@@ -1,0 +1,16 @@
+{
+  "name": "sigelo-pap-profile",
+  "private": true,
+  "description": "Profile draft: a sigelo identity as the Personal Agent identification step of PAP 0.1, verified offline",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "sigelo": "^0.1.22"
+  }
+}

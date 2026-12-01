@@ -1,2 +1,18 @@
 node_modules/
 dist/
+*.tgz
+.DS_Store
+*.local.json
+*.key
+# apps/web/copy.mjs output: the vendored files, as their sources are (apps/web/vendor.json lists them)
+/apps/web/vendor/
+# apps/android: the page copied in by assets.mjs, and Gradle's output
+/apps/android/app/src/main/assets/
+/apps/android/.gradle/
+/apps/android/build/
+/apps/android/app/build/
+/apps/android/local.properties
+# relay/site/build.mjs: the dark pages, built beside dist/, never deployed
+dist-dark/
+# CI's checkout of the protocol repository (SIGELO_PROTOCOL_DIR)
+/protocol/

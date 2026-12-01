@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The apps repository's CI: every app, relay and site suite (test.mjs at the root), with the
+# protocol from npm (each package's lockfile) and, for the cross-checks (test vectors, the Go
+# verifier, accept/'s drop-ins, sigelo.io's build), a checkout of csigelo/sigelo in protocol/
+# (SIGELO_PROTOCOL_DIR). The key agent also on Windows (its named pipe).
+name: apps
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  identity-strings:
+    permissions: { contents: read }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+      - name: no home paths or private addresses
+        run: |
+          if git grep -nIE '(/home/[a-z][a-z0-9_-]*/|/Users/[A-Za-z][A-Za-z0-9_-]*/|C:\\Users\\|/root/\.|192\.168\.[0-9]+\.[0-9]+|10\.[0-9]+\.[0-9]+\.[0-9]+|fd[0-9a-f]{2}:)' -- . ':!*.md' ':!*test*' ':!*/testdata/*' | grep -vE 'example|placeholder|\$HOME|~/' ; then
+            echo '::error title=home path or private address in tracked file::reword it; the full identity gate runs before every export'; exit 1
+          fi
+          echo 'ok: no home paths or private addresses in tracked non-doc files'
+
+  suites:
+    permissions: { contents: read }
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      SIGELO_PROTOCOL_DIR: ${{ github.workspace }}/protocol
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+        with: { repository: csigelo/sigelo, path: protocol, persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (tag v7)
+        with: { node-version: '24' }
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (tag v7)
+        with: { go-version-file: protocol/go/go.mod, cache-dependency-path: protocol/go/go.sum }
+      # the pass door's drop-ins (protocol/accept: no lockfile, no dev dependencies) for test-pass.ts and the MCP suite
+      - run: |
+          [ -d protocol ] || exit 1
+          (cd protocol/accept/node && npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock --silent)
+          (cd protocol/accept/pass && npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock --silent)
+      # failures as annotations (a job's log needs a token to read, its annotations do not)
+      - run: |
+          npm ci --ignore-scripts && npm test 2>&1 | tee "$RUNNER_TEMP/apps-out" || {
+            { grep -E '^(FAIL|     )' "$RUNNER_TEMP/apps-out" | head -n 20; tail -n 3 "$RUNNER_TEMP/apps-out"; } | grep . | cut -c1-900 | sed 's/%/%25/g; s/^/::error title=apps npm test::/'; exit 1; }
+          tail -1 "$RUNNER_TEMP/apps-out" | grep -q '^ALL PASS'
+
+  keyagent-windows:
+    permissions: { contents: read }
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      SIGELO_PROTOCOL_DIR: ${{ github.workspace }}/protocol
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+        with: { repository: csigelo/sigelo, path: protocol, persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (tag v7)
+        with: { node-version: '24' }
+      - run: (cd apps/contact && npm ci --ignore-scripts) && (cd apps/agent && npm ci --ignore-scripts) && (cd apps/keeper && npm ci --ignore-scripts && npx tsc) && (cd apps/integrations/mcp && npm ci --ignore-scripts) && (cd apps/keyagent && npm ci --ignore-scripts)
+      - run: |
+          node test.mjs 2>&1 | tee "$RUNNER_TEMP/keyagent-out" || {
+            { grep '^FAIL ' "$RUNNER_TEMP/keyagent-out" | head -n 7; tail -n 3 "$RUNNER_TEMP/keyagent-out"; } | grep . | cut -c1-900 | sed 's/%/%25/g; s/^/::error title=keyagent node test.mjs::/'; exit 1; }
+          grep -q '^ALL PASS keyagent' "$RUNNER_TEMP/keyagent-out"
+        working-directory: apps/keyagent
+
+  apps-required:
+    needs: [identity-strings, suites, keyagent-windows]
+    if: always()
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key) \(.value.result)"' | tee "$RUNNER_TEMP/needs"
+          if grep -v ' success$' "$RUNNER_TEMP/needs"; then echo '::error title=apps-required::a job above did not succeed'; exit 1; fi

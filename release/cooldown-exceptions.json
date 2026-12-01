@@ -1,0 +1,8 @@
+[
+  {
+    "package": "esbuild",
+    "version": "0.28.2",
+    "reason": "apps/plugins, dev only: its install script fetches the binary that an optional @esbuild/* dependency already ships; never run (ignore-scripts)",
+    "expires": null
+  }
+]

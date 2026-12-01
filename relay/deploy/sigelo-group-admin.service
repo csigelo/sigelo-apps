@@ -1,0 +1,39 @@
+# relay/deploy/sigelo-group-admin.service — a supergroup's admin agent on the relay host:
+# `sigelo-agent watch` on its own identity, always on. Made admin of the group by its owner, it renews
+# the group's key after a leave or a kick and lets in joiners of an auto link (approve: auto) while the
+# humans sleep; a model it may serve moderates only through MCP, within its operator's rules and limits
+# (`sigelo-agent group moderate`). README.md "A supergroup's admin agent".
+# SPDX-License-Identifier: AGPL-3.0-only
+# Installed as /etc/systemd/system/sigelo-group-admin.service. Code root-owned in
+# /opt/sigelo-group-admin (sigelo-agent and sigelo-contact, from the release tarballs: nothing on the
+# host fetches), its identity and group files in /var/lib/sigelo-group-admin (0700), config in
+# /etc/sigelo-group-admin.env. It runs as sigelo-group-admin, a system user with no shell and no ssh,
+# apart from the relay's user: it reads nothing of the relay's. It holds its own key only: never the
+# group owner's, which stays where the owner keeps it.
+[Unit]
+Description=sigelo group admin agent: renews a supergroup's keys and lets joiners in (sigelo-agent watch)
+After=network-online.target sigelo-relay.service
+Wants=network-online.target
+
+[Service]
+User=sigelo-group-admin
+Group=sigelo-group-admin
+EnvironmentFile=/etc/sigelo-group-admin.env
+Environment=SIGELO_IDENTITY=/var/lib/sigelo-group-admin/admin.local.json
+WorkingDirectory=/var/lib/sigelo-group-admin
+ExecStart=/usr/bin/node /opt/sigelo-group-admin/node_modules/sigelo-agent/dist/cli.js watch --identity /var/lib/sigelo-group-admin/admin.local.json --spool /var/lib/sigelo-group-admin/spool --quiet
+Restart=always
+RestartSec=15
+StateDirectory=sigelo-group-admin
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

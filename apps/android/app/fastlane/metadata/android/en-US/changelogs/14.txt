@@ -1,0 +1,4 @@
+Groups can live at your relay: invite links, roles, moderation, polls, pins, files up to 8 MiB, and an event history for admins.
+Group messages wake the phone through your relay.
+Calls go to a Bluetooth or wired headset; a ring during a call answers busy.
+A chat opens at its first new message.

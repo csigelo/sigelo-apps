@@ -1,0 +1,53 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# Home-relay groups: the wire (`sigelo-group/2`)
+
+Code: `home-wire.mjs` (pure: no network, no file, no clock). Fixtures: `fixtures/group-v2.json`, written
+by `gen-group2.mjs` from documented seeds; `test-group2.mjs` checks the code against them. Today's
+pairwise groups (`sigelo-group/1`, group.mjs) are unchanged, except that none is made any more: their creator moves them
+(group.mjs `move`, design/groups-build.md §5, §4.11), each member invited over its pairing. The home relay's side:
+relay/home.mjs. The member's side: `group2.mjs` (the CLI's home-group verbs, apps/agent/GROUPS.md). The app uses it too (page.mjs, apps/web): home groups, files, the picture, push wakes.
+
+```sh
+node apps/contact/test-group2.mjs           # the code against fixtures/group-v2.json → ALL PASS (n)
+node apps/contact/gen-group2.mjs --check    # the fixture rebuilt from its seeds, byte for byte
+```
+
+## How a message travels
+
+1. The sender signs the body with its identity key: `sig` over `"sigelo\n" ‖ JCS(body)` (SPEC §3).
+2. It encodes `{body, sig, chain?}` as JCS, pads it (0x80, then zeros to a multiple of 256) and
+   seals it under its message key. Sign first, then encrypt.
+3. It publishes one entry to the group's topic at the home relay. The relay checks the write
+   credential and stores the bytes. It never sees a body, a name or a role.
+4. A member opens the header (who sent it, which counter), derives the message key, opens the
+   body, parses it strictly (duplicate keys refused, the bytes must be the JCS of what they parse
+   to), checks its table, then the signature under the sender's chain. All offline.
+
+A member whose app is not reading the group is woken by the home relay (relay/push.mjs): its phone
+registers push at every home relay it uses (carrier.mjs `setHomes`). An admin's app has the relay
+forget a kicked member's account, so it is woken no more.
+
+## The bodies
+
+Every body is `{v: "sigelo-group/2", typ, gid, mid, iat, from, epoch, at, ...}` and has exactly its
+keys: an unknown key or a missing one is refused. The tables are `BODIES` in home-wire.mjs. 31 types:
+
+- **Shape and membership:** `create`, `join` (door only, epoch and at 0), `add`, `leave`, `kick`,
+  `unbar`, `role`, `kind`, `profile`, `handover`, `settings`, `link`, `unlink`, `state`, `moved`, `end`.
+- **Keys:** `epoch`, `vault`, `welcome`, `history`, `history_ask`, `answer` (reply topic only).
+- **Content:** `msg`, `edit`, `delete`, `react`, `pin`, `poll`, `vote`, `poll_end`, `blob`.
+- **Reserved:** `call`, refused until group calls are built.
+
+## Event history
+
+What happened in a group (joins, leaves, kicks, bans, roles, settings, links, renewals, edits, deletes, pins), from the
+member's own groups file: no relay, no new wire. `group2.mjs` `events`; the CLI's `group events`, MCP `sigelo_group`
+`events`, the app's group info → Event history. The owner and admins see every kind, a moderator what it may act on.
+Each kind, who sees it and what is kept: [GROUPS-REFERENCE.md](GROUPS-REFERENCE.md#event-history).
+
+## The rest
+
+In [GROUPS-REFERENCE.md](GROUPS-REFERENCE.md): [the entry](GROUPS-REFERENCE.md#the-entry) (bytes, credential, door request, answer), [keys](GROUPS-REFERENCE.md#keys) (labels,
+letters, boxes), [the bodies in detail](GROUPS-REFERENCE.md#the-bodies-in-detail) (settings, files and the picture, roles, invite),
+[supergroups](GROUPS-REFERENCE.md#supergroups) (slot, card, the sigelo community), [event history](GROUPS-REFERENCE.md#event-history),
+[refusals](GROUPS-REFERENCE.md#refusals).

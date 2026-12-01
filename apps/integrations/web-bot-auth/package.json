@@ -1,0 +1,16 @@
+{
+  "name": "sigelo-web-bot-auth",
+  "private": true,
+  "description": "Web Bot Auth (RFC 9421 + the IETF webbotauth drafts) for a sigelo agent: signed requests, key directory, offline verification",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "sigelo": "^0.1.22"
+  }
+}
