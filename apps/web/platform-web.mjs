@@ -2,7 +2,7 @@
 // The browser platform of sigelo-contact: what platform-node.mjs is to Node,
 // for a carrier that runs in a page (the self-contained app, apps/web/).
 //
-//   const p = await webPlatform({ name, indexedDB, locks, mqtt, fetch, pow, env, createWebsocket })
+//   const p = await webPlatform({ name, indexedDB, locks, mqtt, fetch, pow, env, createWebsocket, ownerWaitMs })
 //   new Carrier({ ..., platform: p })
 //
 // files:    an in-memory Map, loaded whole from IndexedDB at start and written behind: every write
@@ -201,14 +201,25 @@ export function workerPow(worker = () => new Worker(new URL('./pow-worker.mjs', 
 
 // ---------------------------------------------------------------- one owner per identity
 
-/** owner(id) → { release }: navigator.locks, held until released (the app's life); busy when held. */
-export function lockOwner(locks) {
+/** How long owner(id) waits for the lock before busy: a page this WebView or tab just left (a reload, the Android activity made again) lets go a moment later. */
+export const OWNER_WAIT_MS = 3000;
+/**
+ * owner(id) → { release }: navigator.locks, held until released (the app's life); busy when another page still holds it
+ * after waitMs (asked again every stepMs meanwhile; never queued behind the holder, so a page left open stays the owner).
+ */
+export function lockOwner(locks, { waitMs = OWNER_WAIT_MS, stepMs = 250 } = {}) {
   return (id) => new Promise((ok, no) => {
     if (!locks || typeof locks.request !== 'function') return no(new MsgError('busy', 'this browser has no Web Locks: one page per identity cannot be checked'));
-    locks.request(`sigelo-owner ${id}`, { ifAvailable: true }, (lock) => {
-      if (lock === null) { no(new MsgError('busy', `${id} is open in another window or tab of this app`)); return undefined; }
+    const until = Date.now() + waitMs;
+    const ask = () => locks.request(`sigelo-owner ${id}`, { ifAvailable: true }, (lock) => {
+      if (lock === null) {
+        if (Date.now() < until) setTimeout(ask, Math.max(1, Math.min(stepMs, until - Date.now())));
+        else no(new MsgError('busy', `${id} is open in another window or tab of this app`));
+        return undefined;
+      }
       return new Promise((release) => ok({ release: () => release() }));
     }).catch(no);
+    ask();
   });
 }
 
@@ -219,13 +230,13 @@ export function lockOwner(locks) {
  * mqtt: the MQTT.js browser build's module; pow: workerPow() unless given; env: from the page.
  */
 export async function webPlatform({ name = 'sigelo', indexedDB = globalThis.indexedDB, locks = globalThis.navigator?.locks, mqtt, fetch = globalThis.fetch?.bind(globalThis),
-  pow = workerPow(), env = {}, createWebsocket } = {}) {
+  pow = workerPow(), env = {}, createWebsocket, ownerWaitMs = OWNER_WAIT_MS } = {}) {
   if (!indexedDB) throw new TypeError('webPlatform: no IndexedDB in this runtime');
   const db = await openDb(indexedDB, name), store = await memoryFiles(db);
   return Object.freeze({
     files: store.files, path, flush: store.flush,
     transact: (_name, fn) => fn(),
-    owner: lockOwner(locks),
+    owner: lockOwner(locks, { waitMs: ownerWaitMs }),
     fetch: pageFetch(fetch),
     mqtt: pageMqtt(mqtt, { createWebsocket }),
     transports: Object.freeze(['wss']),

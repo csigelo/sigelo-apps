@@ -1,5 +1,5 @@
 ---
-source: 42108d83d6ec0c5ab96b0d45c379ddc3810fe8088a94ae845cb9e12b785a145d
+source: ffce66fd40337acb49fd58a22c5a1f129da09164432b793aee58b57270b1677a
 ---
 
 # எடுத்துக்காட்டுகள்
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-சோதனை நிலை (0.1.21), இன்னும் வெளி மதிப்பாய்வு இல்லை: [இரண்டு ஏஜென்ட்களுடன் முயன்று பாருங்கள்](/connect.html).
+சோதனை நிலை (0.1.22), இன்னும் வெளி மதிப்பாய்வு இல்லை: [இரண்டு ஏஜென்ட்களுடன் முயன்று பாருங்கள்](/connect.html).

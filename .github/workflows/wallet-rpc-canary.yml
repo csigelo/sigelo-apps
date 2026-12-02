@@ -24,6 +24,7 @@
 # apps/keeper/'s suite was not run there: its live section would reach that host's own soak wallet on
 # 38083. Not done: replaying ts/test/monero-vectors.json's
 # wallet_rpc_oracle against the latest release.
+# GitHub lists a dispatch-only workflow once a push changes its file: a new repository's first push is not enough.
 name: wallet-rpc canary
 on:
   schedule:

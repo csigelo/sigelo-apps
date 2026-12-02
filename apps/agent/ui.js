@@ -5724,9 +5724,13 @@
         ? h('p', { class: 'wrap' }, mine.text.length > 280 ? `${mine.text.slice(0, 280)}…` : mine.text)
         : row({ title: mine.name, sub: `${mbOf(mine.size)}${mine.type ? ` · ${mine.type}` : ''}` })));
       put(say, S.note ? inlineError(S.note) : null);
-      if (!S.snap) { put(lst, h('p', { class: 'pad muted' }, 'Loading…')); return; }
-      await groupsNow();
+      // Not readable (another window holds this identity, busy; the page did not start): why, never "Loading…" for good.
+      if (!S.snap) { put(lst, S.fatal ? inlineError(S.fatal) : h('p', { class: 'pad muted' }, 'Loading…')); return; }
+      // The chats from this page's own state at once, no relay waited for; the groups' list read (local too), then drawn again.
       draw();
+      const had = S.groups;
+      await groupsNow();
+      if (S.groups !== had && SH.cur === mine) draw();
     };
   });
   LOCAL?.shared?.on?.((x) => {

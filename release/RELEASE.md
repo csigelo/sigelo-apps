@@ -34,7 +34,8 @@ from a PUBLIC clone, never the private tree. `$S`: a scratch directory.
    csigelo/sigelo-apps -f tag=v<v>` (the seven). A new package has no trusted publisher: `npm publish
    <pkg>-<v>.tgz` once by token, add the publisher, dispatch.
 10. `gh workflow run mcp-registry.yml -R csigelo/sigelo-apps`; `site/deploy/mirror-release.sh v<v>
-   <host-alias>`; commit its SHA256SUMS; deploy.
+   <host-alias> --clone ../sigelo-public --apps ../sigelo-apps-public`;
+   commit its SHA256SUMS; deploy.
 
 ## Nightly on the maintainer's host
 

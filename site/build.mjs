@@ -89,6 +89,9 @@ export const RELEASE = latestRelease();
 // Before any mirror, ts/package.json's.
 export const RELEASED = RELEASE ? RELEASE.tag.slice(1) : pkg('ts/package.json').version;
 // The npm packages of version v, in NPM_PACKAGES order.
+// v0.1.22 on: two releases, the protocol's (csigelo/sigelo: `sigelo` only) and the apps' (csigelo/sigelo-apps).
+const SPLIT_RELEASE = cmpTag(`v${RELEASED}`, 'v0.1.22') >= 0;
+const APPS_REPO = 'https://github.com/csigelo/sigelo-apps';
 export const packagesAt = (v) => NPM_PACKAGES.filter((n) => !PACKAGE_SINCE[n] || cmpTag(`v${v}`, `v${PACKAGE_SINCE[n]}`) >= 0);
 
 // ---------------------------------------------------------------------------------------------
@@ -667,12 +670,16 @@ ${L('schema/', '/raw/schema/bundle.json', `${SCHEMAS.length} files, ${kb(SCHEMAS
       impl('apps/agent'), impl('apps/keeper'), impl('apps/integrations/mcp'), impl('apps/kit'),
     ],
     release: { version: VERSION, published: true, artefacts: [
-      ...packagesAt(VERSION).map((n) => `${n}-${VERSION}.tgz`),
+      ...(SPLIT_RELEASE ? ['sigelo'] : packagesAt(VERSION)).map((n) => `${n}-${VERSION}.tgz`),
       ...['linux-amd64', 'linux-arm64', 'darwin-amd64', 'darwin-arm64', 'windows-amd64.exe'].map((t) => `sigelo-verify-${t}`),
       `sigelo-verify-src-${VERSION}.tar.gz`, `sigelo-${VERSION}.cdx.json`, 'test-vectors.json', 'SHA256SUMS'],
       ...(RELEASE && { tag: RELEASE.tag, mirror: MIRROR, github: `${REPO}/releases/tag/${RELEASE.tag}`,
         sha256sums: `${MIRROR}${RELEASE.tag}/SHA256SUMS`,
-        files: RELEASE.files.map((f) => ({ name: f.name, sha256: f.sha256, url: `${MIRROR}${RELEASE.tag}/${f.name}` })) }) },
+        files: RELEASE.files.map((f) => ({ name: f.name, sha256: f.sha256, url: `${MIRROR}${RELEASE.tag}/${f.name}` })) }),
+      // From v0.1.22 the apps are a second release, csigelo/sigelo-apps, mirrored in <tag>/apps/.
+      ...(SPLIT_RELEASE && { apps: { repository: APPS_REPO, artefacts: [...packagesAt(VERSION).filter((n) => n !== 'sigelo').map((n) => `${n}-${VERSION}.tgz`),
+        `sigelo-${VERSION}.cdx.json`, 'SHA256SUMS'], apk: `sigelo-${VERSION}.apk`,
+        ...(RELEASE && { github: `${APPS_REPO}/releases/tag/${RELEASE.tag}`, mirror: `${MIRROR}${RELEASE.tag}/apps/` }) } }) },
     official: {
       statement: `${ORIGIN}/security.html#official-channels`,
       domains: OFFICIAL.domains.map((d) => d.name), content: CONTENT_HOSTS,

@@ -325,6 +325,17 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   ok(/setIntent\(i\);\s*opened\(i\);\s*shared\(i\);/.test(ma) && /if \(saved == null\) shared\(getIntent\(\)\);/.test(ma) && /Intent\.ACTION_SEND\.equals\(i\.getAction\(\)\)/.test(ma)
     && /FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY\) != 0\) return;/.test(ma) && !/ACTION_SEND_MULTIPLE/.test(code(ma) + code(jbl)),
     'share: ACTION_SEND handed to the bridge at a start (not a restart, not from the recent apps) and onNewIntent; SEND_MULTIPLE nowhere');
+  // One page per process (2026-12-02: a share opened a second page, refused busy by the identity's lock, "Loading…" forever):
+  // a second MainActivity hands its intent to the running one, brings that task to the front and finishes before any WebView.
+  const oc = /protected void onCreate\(Bundle saved\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+  const od = /protected void onDestroy\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+  ok(/private static WeakReference<MainActivity> running = new WeakReference<>\(null\);/.test(ma)
+    && /MainActivity other = running\.get\(\);\s*if \(other != null && other != this && !other\.isFinishing\(\) && !other\.isDestroyed\(\)\) \{\s*handedOver = true;\s*other\.handOver\(getIntent\(\)\);\s*finish\(\);\s*return;\s*\}\s*running = new WeakReference<>\(this\);/.test(oc)
+    && oc.indexOf('other.handOver') >= 0 && oc.indexOf('other.handOver') < oc.indexOf('new WebView(this)')
+    && /private void handOver\(Intent i\) \{[\s\S]*?opened\(i\);\s*shared\(i\);[\s\S]*?getAppTasks\(\)[\s\S]*?if \(id == getTaskId\(\)\) \{\s*t\.moveToFront\(\);/.test(ma)
+    && /^\s*if \(handedOver\) \{\s*super\.onDestroy\(\);\s*return;\s*\}\s*if \(running\.get\(\) == this\) running = new WeakReference<>\(null\);\s*if \(isFinishing\(\)\) StayConnected\.follow\(this, false\);/.test(od)
+    && /android:launchMode="singleTask"/.test(read(MAIN, 'AndroidManifest.xml')),
+    'share: one page per process: a second MainActivity (a share started beside the running one) hands its intent over (open, share), brings the running task to the front and finishes before a WebView; its onDestroy ends nothing of the running one\'s (Stay connected)');
   ok(/return "content"\.equals\(u\.getScheme\(\)\) && a != null && !a\.equals\(PhotoProvider\.AUTHORITY\) && !a\.equals\(pkg\) && !a\.startsWith\(pkg \+ "\."\);/.test(jbl)
     && /if \(!foreign\(u\)\) \{\s*holdShare\(seq, null, null, null, refusedShare\(/.test(jbl) && /if \(seq != shareSeq\) return;/.test(jbl)
     && /if \(shareEv != null\) \{\s*post\(mine, shareEv\);/.test(jbl) && /static final int SHARE_TEXT_MAX = 100_000;/.test(jbl) && /TEXT_MAX = 100_000/.test(read(REPO, 'apps', 'contact', 'page.mjs'))

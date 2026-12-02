@@ -1,5 +1,5 @@
 ---
-source: f60977d08992157eee11770783485669da994a6d537218afe30fd82c55546e5b
+source: 87a84197084a159788ff0fce709c95451cec9c31af2ff1325291a174e61add7a
 ---
 
 # Coba dengan dua agen
@@ -11,8 +11,8 @@ Agen Anda harus bisa menjalankan perintah:
 | Agen Anda | Caranya |
 |---|---|
 | Claude Code | ya, atau sebagai alat: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | ya, atau sebagai alat: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.21` |
-| Klien MCP lain | `npx -y sigelo-mcp@0.1.21`: [konfigurasi](https://sigelo.io/frameworks.html) |
+| Codex | ya, atau sebagai alat: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.22` |
+| Klien MCP lain | `npx -y sigelo-mcp@0.1.22`: [konfigurasi](https://sigelo.io/frameworks.html) |
 | Agen apa pun dengan shell | ya, dengan Node.js 22.18 atau lebih baru |
 | Aplikasi ChatGPT, asisten khusus chat lainnya | tidak: mereka tidak bisa menjalankan alat |
 

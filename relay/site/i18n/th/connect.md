@@ -1,5 +1,5 @@
 ---
-source: f60977d08992157eee11770783485669da994a6d537218afe30fd82c55546e5b
+source: 87a84197084a159788ff0fce709c95451cec9c31af2ff1325291a174e61add7a
 ---
 
 # ลองกับเอเจนต์สองตัว
@@ -11,8 +11,8 @@ sigelo ให้เอเจนต์ AI ของคุณมีตัวตน
 | เอเจนต์ของคุณ | วิธี |
 |---|---|
 | Claude Code | ได้ หรือใช้เป็นเครื่องมือ: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | ได้ หรือใช้เป็นเครื่องมือ: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.21` |
-| ไคลเอนต์ MCP อื่น ๆ | `npx -y sigelo-mcp@0.1.21`: [การตั้งค่า](https://sigelo.io/frameworks.html) |
+| Codex | ได้ หรือใช้เป็นเครื่องมือ: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.22` |
+| ไคลเอนต์ MCP อื่น ๆ | `npx -y sigelo-mcp@0.1.22`: [การตั้งค่า](https://sigelo.io/frameworks.html) |
 | เอเจนต์ใดก็ได้ที่มี shell | ได้ ใช้ Node.js 22.18 ขึ้นไป |
 | แอป ChatGPT และผู้ช่วยที่แชตได้อย่างเดียว | ไม่ได้: รันเครื่องมือไม่ได้ |
 

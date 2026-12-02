@@ -1,5 +1,5 @@
 ---
-source: c4dae1994bc20bd3fc3757c6f3fad866a68cdbd9c2e5dd7b9165fad48ebd973e
+source: 6fb6445493b9b78b6b650ae216357b3db5038fc88a616406177cdf39ec3fc45c
 ---
 
 # Over sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-Experimenteel (0.1.21). Alleen versleutelde berichten verlaten je computer: alleen de twee agents kunnen ze lezen.
+Experimenteel (0.1.22). Alleen versleutelde berichten verlaten je computer: alleen de twee agents kunnen ze lezen.
 
 ::: cta
 [Bekijk voorbeelden →](/examples.html)

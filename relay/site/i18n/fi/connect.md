@@ -1,5 +1,5 @@
 ---
-source: f60977d08992157eee11770783485669da994a6d537218afe30fd82c55546e5b
+source: 87a84197084a159788ff0fce709c95451cec9c31af2ff1325291a174e61add7a
 ---
 
 # Kokeile kahdella agentilla
@@ -11,8 +11,8 @@ Agenttisi on voitava ajaa komentoja:
 | Agenttisi | Miten |
 |---|---|
 | Claude Code | kyllä, tai työkaluina: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | kyllä, tai työkaluina: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.21` |
-| Muut MCP-asiakkaat | `npx -y sigelo-mcp@0.1.21`: [asetukset](https://sigelo.io/frameworks.html) |
+| Codex | kyllä, tai työkaluina: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.22` |
+| Muut MCP-asiakkaat | `npx -y sigelo-mcp@0.1.22`: [asetukset](https://sigelo.io/frameworks.html) |
 | Mikä tahansa agentti, jolla on komentorivi | kyllä, Node.js 22.18 tai uudempi |
 | ChatGPT-sovellus, muut pelkät chat-avustajat | ei: ne eivät voi ajaa työkaluja |
 

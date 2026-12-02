@@ -128,8 +128,9 @@ not hold a connection for a new identity), v0.1.17's (0.1.17 / 9, `commit:` 0018
 (0.1.18 / 10, `commit:` a03d859, the v0.1.18 tag), nor v0.1.19's (0.1.19 / 11, `commit:` 257d267, the v0.1.19 tag;
 it could not send a file over 1 MiB), nor v0.1.20's (0.1.20 / 12, `commit:` 2538043, the v0.1.20 tag), nor v0.1.21's (0.1.21 / 13, `commit:` 21dc1ac,
 the v0.1.21 tag in csigelo/sigelo). v0.1.22, the first release from csigelo/sigelo-apps, is the version to submit:
-the recipe names 0.1.22 / 14; its `commit:` stays 21dc1ac until the apps repository's v0.1.22 tag exists, and the
-merge request opens after its compare run (fdroid/MR.md).
+the recipe names 0.1.22 / 14, `commit:` b8f67df (the v0.1.22 tag in csigelo/sigelo-apps, released 2026-12-02,
+APK 03f5d7a8…). The merge request opens after its compare run (fdroid/MR.md), which waits until GitHub lists
+android-reproduce.yml in csigelo/sigelo-apps (the next apps sync).
 
 ## Steps and who acts
 

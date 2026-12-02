@@ -14,10 +14,10 @@ on:
     inputs:
       ref:
         description: 'the other tree to rebuild (tag or commit)'
-        default: 'v0.1.10'
+        default: 'v0.1.22'
       expect:
         description: "SHA-256 of CI's unsigned APK for that tree (the android workflow's SHA256SUMS)"
-        default: '8670f3137f3d96619bd27e3359a5e40b7fd63b4914ea7d182283c51cff186faa'
+        default: '1bbad3159b4fdf593d509c6be517831ce6341ba257885ba1fffc2cda6d492557'
 permissions: {}
 jobs:
   build:

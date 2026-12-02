@@ -3,6 +3,7 @@ package io.sigelo.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
@@ -31,6 +32,7 @@ import android.webkit.WebViewClient;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -74,6 +76,9 @@ import java.util.regex.Pattern;
  *
  * Share into sigelo (the manifest's ACTION_SEND filter; SigeloBridge "share-take", "share-drop"): one text or one file
  * from another app, at a start or onNewIntent, held by the bridge for the page as {ev:"share"} (a start: once its port is open).
+ * One page per process: a second MainActivity (a share Android started in the sending app's task, beside the one running)
+ * hands its intent to the running one, brings that one's task to the front and finishes before it makes a WebView; its page
+ * would have opened the identity a second time, refused busy by the page's lock (platform-web.mjs lockOwner).
  *
  * Stay connected (StayConnected, SigeloBridge "stay"): with the switch on, the foreground service is started as the
  * app leaves the screen (onPause, still in front: allowed) and keeps this process, this WebView and its relay
@@ -114,8 +119,13 @@ public final class MainActivity extends Activity {
         HEADERS = Collections.unmodifiableMap(h);
     }
 
+    /** The MainActivity whose page runs in this process (onCreate to onDestroy); a second one hands over to it (handOver). */
+    private static WeakReference<MainActivity> running = new WeakReference<>(null);
+
     private WebView web;
     private SigeloBridge bridge;
+    /** This one handed its intent to the running one and finished in onCreate: no page, nothing of its own to end. */
+    private boolean handedOver;
     private ValueCallback<Uri[]> pendingFiles;
     private PermissionRequest pendingCamera;
     private Runnable afterAuth, authCancelled;
@@ -132,6 +142,15 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        // Another MainActivity runs its page here already: the intent to it, its task in front, this one gone (no second page).
+        MainActivity other = running.get();
+        if (other != null && other != this && !other.isFinishing() && !other.isDestroyed()) {
+            handedOver = true;
+            other.handOver(getIntent());
+            finish();
+            return;
+        }
+        running = new WeakReference<>(this);
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         web = new WebView(this);
         setContentView(web);
@@ -163,6 +182,29 @@ public final class MainActivity extends Activity {
         setIntent(i);
         opened(i);
         shared(i);
+    }
+
+    /** A second MainActivity's intent (onCreate): as onNewIntent would bring it, then this task in front. */
+    @SuppressWarnings("deprecation")   // RecentTaskInfo.persistentId: the task's id on API 28 (taskId from 29)
+    private void handOver(Intent i) {
+        if (i != null && (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            opened(i);
+            shared(i);
+        }
+        ActivityManager am = getSystemService(ActivityManager.class);
+        if (am == null) return;
+        for (ActivityManager.AppTask t : am.getAppTasks()) {
+            try {
+                ActivityManager.RecentTaskInfo info = t.getTaskInfo();
+                int id = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? info.taskId : info.persistentId;
+                if (id == getTaskId()) {
+                    t.moveToFront();
+                    return;
+                }
+            } catch (RuntimeException e) {
+                // a task gone meanwhile: the next
+            }
+        }
     }
 
     /** A notification's tap: its tag (checked: this activity is the launcher's, any app can start it) to the page, once. */
@@ -262,6 +304,11 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (handedOver) {
+            super.onDestroy();
+            return;
+        }
+        if (running.get() == this) running = new WeakReference<>(null);
         if (isFinishing()) StayConnected.follow(this, false);
         if (bridge != null) bridge.close();
         if (web != null) web.destroy();

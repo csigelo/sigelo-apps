@@ -30,7 +30,7 @@ library, no tracker), AGPL-3.0-only.
 
 Reproducible build: `Binaries:` is our release APK, `AllowedAPKSigningKeys:` its certificate. A run
 that rebuilds the tag the way the build server does (Debian's OpenJDK 21) and copies our signature
-onto it: <REPRODUCE-RUN-URL>. Release: https://github.com/csigelo/sigelo-apps/releases (the first apps-repository tag)
+onto it: <REPRODUCE-RUN-URL>. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.22
 
 Notes for review:
 - `npm ci --ignore-scripts` in prebuild fetches the page's JavaScript packages (all MIT, sigelo among them), pinned by
@@ -67,15 +67,15 @@ Notes for review:
 
 ## After v0.1.22: the steps
 
-1. Release v0.1.22 (release/RELEASE.md), the first from csigelo/sigelo-apps. The APK ceremony signs with `--alignment-preserved` and
+1. Done 2026-12-02: v0.1.22, the first release from csigelo/sigelo-apps (APK sha256 03f5d7a8…). The APK ceremony signs with `--alignment-preserved` and
    its last line (the signed APK begins with the unsigned one) is silent.
-2. Here: in `io.sigelo.app.yml` set `versionName: 0.1.22`, `versionCode: 14`, `CurrentVersion`,
+2. Done (`commit:` b8f67df35062…): in `io.sigelo.app.yml` set `versionName: 0.1.22`, `versionCode: 14`, `CurrentVersion`,
    `CurrentVersionCode`, and `commit:` to `git -C <sigelo-apps clone> rev-parse 'v0.1.22^{commit}'`;
    add `app/fastlane/metadata/android/en-US/changelogs/14.txt`; `node apps/android/check.mjs`.
 3. The compare run on the tag; its verdict must say REPRODUCIBLE and
    `ref: the published sigelo-0.1.22.apk vs debian-21: MATCH`:
    ```sh
-   gh workflow run android-reproduce.yml -R csigelo/sigelo-apps --ref main -f ref=v0.1.22 -f expect=<CI unsigned SHA-256 of v0.1.22>
+   gh workflow run android-reproduce.yml -R csigelo/sigelo-apps --ref main -f ref=v0.1.22 -f expect=1bbad3159b4fdf593d509c6be517831ce6341ba257885ba1fffc2cda6d492557
    ```
 4. F-Droid's own build, on the VPS or the laptop (Docker, about 30 minutes; the container is
    thrown away, so `--on-server` may run the recipe's `sudo` in it):
