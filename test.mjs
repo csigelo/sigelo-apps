@@ -57,7 +57,11 @@ for (const [name, dir, cmd, good] of SUITES.filter(([name]) => picked(name))) {
   const skips = (out.match(/^SKIP\b.*$/gm) ?? []).length;
   // the verdict reads stdout: npm's notices go to stderr
   if (r.status === 0 && good(r.stdout ?? '')) { n++; console.log(`ok   ${name} (${s} s${skips ? `, ${skips} SKIP` : ''})`); }
-  else { fail.push(name); console.log(`FAIL ${name} (exit ${r.status}, ${s} s)\n${out.trimEnd().split('\n').slice(-15).map((l) => `     ${l}`).join('\n')}`); }
+  else {
+    // the suite's own FAIL lines first: the tail below is often a child's stderr (the 1624 s agent run printed only that)
+    const fails = (r.stdout ?? '').split('\n').filter((l) => /^\s*FAIL\b/.test(l)).slice(0, 20);
+    fail.push(name); console.log(`FAIL ${name} (exit ${r.status}, ${s} s)\n${[...fails, ...out.trimEnd().split('\n').slice(-15)].map((l) => `     ${l}`).join('\n')}`);
+  }
 }
 if (!picked('site')) { /* not asked for */ }
 else if (PROTO && existsSync(join(PROTO, 'SPEC.md'))) {

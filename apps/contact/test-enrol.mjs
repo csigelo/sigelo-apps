@@ -143,7 +143,12 @@ const dir = mkdtempSync(join(tmpdir(), 'sigelo-enrol-'));
 const relay = await startRelay({ host: HOST, db: join(dir, 'relay.db'), tcpPort: 0, httpPort: 0, loginRate: 100000, verifyBudget: 1e9, clock: () => Math.floor(Date.now() / 1000), diskUsed: () => 0.1,
   // One network (loopback): an enrolment's park, its fetches and its spend at the grant each count as a lookup.
   park: { lookups: { n: 1000, window: 600 }, parks: { n: 1000, window: 3600 }, lookupsAll: { n: 8000, window: 600 } },
-  log: () => {}, policy: (ctx) => relayPolicy(ctx, { pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } } }) });
+  // The subscribe brake ten times over (RATE.subscribe: 20 a second, 256 at once): the owner here makes ~20
+  // invites and reconnects, ~1,400 SUBSCRIBEs in a few minutes, each connection asking every open invite
+  // topic again. On a phone that left ~0 tokens; on a faster CI runner the brake refused an invite's own
+  // topic ("rate", run 46774361909). The brake itself is tested in relay/test/allowance.mjs and test-carrier.mjs.
+  log: () => {}, policy: (ctx) => relayPolicy(ctx, { pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } },
+    rate: { subscribe: { perSecond: 200, burst: 2560 }, network: { subscribe: { perSecond: 2000, burst: 20000 } } } }) });
 const endpoints = { [HOST]: { mqtt: `mqtt://127.0.0.1:${relay.ports.tcp}`, http: `http://127.0.0.1:${relay.ports.http}` } };
 // An agent in memory: its identity file's content (sigelo-agent's Store) and a carrier on it.
 function agent(label, store) {

@@ -20,7 +20,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAgent, unit } from './agent.mjs';
 import { GROUP2_TYPS } from './policy.mjs';
 import { encode, keychain, keyclient, MAX_LINE, PROTOCOL, S } from './protocol.mjs';
@@ -237,9 +237,33 @@ function build() {
   // The policy's home-group list is home-wire.mjs's: a body added there without a rule here is red.
   const wire = join(ROOT, 'apps', 'contact', 'home-wire.mjs');
   if (existsSync(wire)) {
-    const Wm = await import(wire), want = Wm.TYPS.filter((t) => !Wm.RESERVED.includes(t));
+    const Wm = await import(pathToFileURL(wire).href), want = Wm.TYPS.filter((t) => !Wm.RESERVED.includes(t));
     ok(JSON.stringify([...want].sort()) === JSON.stringify([...GROUP2_TYPS].sort()), 'the key agent signs every sigelo-group/2 body home-wire.mjs defines, none reserved', `wire ${want} policy ${GROUP2_TYPS}`);
   } else console.log('SKIP the sigelo-group/2 list against home-wire.mjs: no apps/contact here');
+}
+
+{
+  // Windows: import() of an absolute path ("D:\\a\\...") is ERR_UNSUPPORTED_ESM_URL_SCHEME, so every dynamic
+  // import in this agent and in the suites section 5 runs takes a URL (pathToFileURL, new URL) or a
+  // specifier, never a path from join() or resolve(), nor a name bound to one.
+  const pathImports = (text) => {
+    const paths = new Set([...text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:join|resolve)\(/g)].map((m) => m[1])), at = [];
+    text.split('\n').forEach((line, i) => {
+      for (const m of line.matchAll(/(?<![\w.$])import\(\s*([\w$]+)?(\()?/g)) if (m[1] && (m[2] ? /^(join|resolve)$/.test(m[1]) : paths.has(m[1]))) at.push(i + 1);
+      if (/['"]--(?:import|loader|experimental-loader)['"]\s*,\s*(?!pathToFileURL)[\w$]+\s*[,\]]/.test(line)) at.push(i + 1);
+    });
+    return at;
+  };
+  const files = [...readdirSync(HERE).filter((f) => f.endsWith('.mjs')).map((f) => join(HERE, f)),
+    join(ROOT, 'apps', 'agent', 'test-contact.ts'), join(ROOT, 'apps', 'integrations', 'mcp', 'test.mjs')].filter((f) => existsSync(f));
+  const bad = files.flatMap((f) => pathImports(readFileSync(f, 'utf8')).map((n) => `${f.slice(ROOT.length + 1)}:${n}`));
+  ok(files.length >= 5 && bad.length === 0, `every dynamic import in the key agent and its suites takes a file URL, never a path (${files.length} files)`, bad.join(' '));
+  // the shape the Windows job of run 46774361909 failed on (a path from join() given to import), spelt so that this line is not one
+  const I = 'import', caught = pathImports(`const wire = join(ROOT, 'w.mjs');\nconst W = await ${I}(wire);\nawait ${I}(join(D, 'x.mjs'));\nspawn(node, ['--${I}', hook, f]);\nawait ${I}(pathToFileURL(wire).href);`);
+  let threw = '';
+  const drive = 'D:\\a\\sigelo\\apps\\contact\\home-wire.mjs';   // a name, not a literal: publish.sh's import check reads literals
+  try { await import(drive); } catch (e) { threw = e.code; }
+  ok(JSON.stringify(caught) === '[2,3,4]' && threw === 'ERR_UNSUPPORTED_ESM_URL_SCHEME', 'the check finds a bare path import (a Windows drive path given to import() is ERR_UNSUPPORTED_ESM_URL_SCHEME here too)', `${caught} ${threw}`);
 }
 
 // ── 2. the agent as a process ───────────────────────────────────────────────────────────────

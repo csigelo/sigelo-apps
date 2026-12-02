@@ -19,9 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+      # Lines naming a reserved range (a coturn denied-peer-ip rule, a list marked "reserved ranges") are
+      # blocklists, not an address of ours.
       - name: no home paths or private addresses
         run: |
-          if git grep -nIE '(/home/[a-z][a-z0-9_-]*/|/Users/[A-Za-z][A-Za-z0-9_-]*/|C:\\Users\\|/root/\.|192\.168\.[0-9]+\.[0-9]+|10\.[0-9]+\.[0-9]+\.[0-9]+|fd[0-9a-f]{2}:)' -- . ':!*.md' ':!*test*' ':!*/testdata/*' | grep -vE 'example|placeholder|\$HOME|~/' ; then
+          if git grep -nIE '(/home/[a-z][a-z0-9_-]*/|/Users/[A-Za-z][A-Za-z0-9_-]*/|C:\\Users\\|/root/\.|192\.168\.[0-9]+\.[0-9]+|10\.[0-9]+\.[0-9]+\.[0-9]+|fd[0-9a-f]{2}:)' -- . ':!*.md' ':!*test*' ':!*/testdata/*' | grep -vE 'example|placeholder|\$HOME|~/|denied-peer-ip=|reserved ranges' ; then
             echo '::error title=home path or private address in tracked file::reword it; the full identity gate runs before every export'; exit 1
           fi
           echo 'ok: no home paths or private addresses in tracked non-doc files'
@@ -42,9 +44,13 @@ jobs:
         with: { node-version: '24' }
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (tag v7)
         with: { go-version-file: protocol/go/go.mod, cache-dependency-path: protocol/go/go.sum }
-      # the pass door's drop-ins (protocol/accept: no lockfile, no dev dependencies) for test-pass.ts and the MCP suite
+      # the pass door's drop-ins (protocol/accept: no lockfile, no dev dependencies) for test-pass.ts and the MCP suite.
+      # Each depends on sigelo as file:../../ts, a link to protocol/ts: its dist/ is built first (run 46774361909:
+      # "Cannot find package .../accept/pass/node_modules/sigelo/dist/sigelo.js" without it).
       - run: |
           [ -d protocol ] || exit 1
+          (cd protocol/ts && npm ci --ignore-scripts --no-audit --no-fund --silent && npm run build --silent)
+          test -f protocol/ts/dist/sigelo.js
           (cd protocol/accept/node && npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock --silent)
           (cd protocol/accept/pass && npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock --silent)
       # failures as annotations (a job's log needs a token to read, its annotations do not)
