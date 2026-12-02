@@ -2020,6 +2020,42 @@ try {
   await app.local.shared.drop();
   ok(seen[1]?.error?.check === 'share' && seen[2]?.text === 'hi' && F3.state.share === null && B.boot({ storage: memStore(), session: memStore(), indexedDB: new FakeIDB() }).local.shared === undefined,
     'local.shared: a refusal as {error}, a text as {text}; drop() empties the shell; a page without the shell has no local.shared');
+
+  // 2026-12-02 (0.1.22, "Sharing doesn't work"): a share opened the identity a second time (a second page), refused busy, and
+  // "Share to…" said "Loading…" for good. One page takes the identity's lock once, a share at its start or while it runs changes
+  // nothing of that, its chats read from the page's own state (no relay); only a real second page is refused busy.
+  {
+    const SD = await import(pathToFileURL(join(HERE, 'seed.mjs')).href);
+    const { mnemonicFromRoot } = await import('sigelo/dist/keys.js');
+    const { did: didOf } = await import('sigelo');
+    const S = new Uint8Array(32).fill(9); S[31] = 0x0f;
+    const F4 = fakeShell({ mode: 'self' }), idb4 = new FakeIDB(), pow4 = A.androidPow(W.workerPow(() => new FakeWorker()));
+    const p0 = await A.androidPlatform({ bridge: await F4.connect(), mqtt: mqttEsm, indexedDB: idb4, pow: pow4 });
+    await SD.restoreInto(p0, { words: mnemonicFromRoot(S), name: 'share', relay: 'relay.test', restore: {}, seat: 'here', now: 1761400000 });
+    const did4 = didOf(JSON.parse(new TextDecoder().decode(await W.loadIdentity(p0))).genesis);
+    const held = async () => ((await navigator.locks.query()).held ?? []).filter((l) => l.name === `sigelo-owner ${did4}`).length;
+    // Cold start by a share (the APK the Owner shared: application/octet-stream, before the page is up).
+    F4.share({ name: 'sigelo-0.1.22.apk', type: 'application/octet-stream', bytes: new Uint8Array(1200).fill(1) });
+    const a4 = B.boot({ shell: F4.shell, target: F4.target, mqtt: mqttEsm, indexedDB: idb4, storage: memStore(), session: memStore(), reload() {}, pow: pow4 });
+    const seen4 = [];
+    a4.local.shared.on((x) => seen4.push(x));
+    const r4 = await a4.ready.catch((e) => e);
+    const st1 = await a4.local.call('GET', '/api/state?since=0');
+    ok(typeof r4?.call === 'function' && st1.status === 200 && Array.isArray(st1.body.groups?.contacts) && await until(() => seen4.length === 1, 3000) && seen4[0].name === 'sigelo-0.1.22.apk' && await held() === 1,
+      `share, cold start: the page starts once, its identity's lock taken once, the share told, the chats readable from the page's state (${st1.status} ${JSON.stringify(st1.body.error ?? null)})`);
+    // A share while it runs (in front or in the background): told to the same page; no second lock, the state still readable.
+    F4.share({ name: 'IMG_2.jpg', type: 'image/jpeg', bytes: new Uint8Array(10).fill(3) });
+    await until(() => seen4.length === 2, 3000);
+    const st2 = await a4.local.call('GET', '/api/state?since=0'), t4 = await a4.local.shared.take();
+    ok(seen4[1]?.name === 'IMG_2.jpg' && st2.status === 200 && await held() === 1 && /^[0-9a-f]{32}$/.test(t4.doc ?? '') && t4.name === 'IMG_2.jpg',
+      `share, while running: the same page is told, its lock still held once, the state read, the file taken as a doc to send (${st2.status})`);
+    // A real second page of the same identity (a second window): still refused busy, after the short wait; the first goes on.
+    const a5 = B.boot({ shell: F4.shell, target: F4.target, mqtt: mqttEsm, indexedDB: idb4, storage: memStore(), session: memStore(), reload() {}, pow: pow4 });
+    const r5 = await a5.ready.catch((e) => e), st3 = await a4.local.call('GET', '/api/state?since=0');
+    ok(r5?.check === 'busy' && /is open in another window or tab of this app/.test(r5.message) && st3.status === 200 && await held() === 1,
+      `share: a real second page of the identity is still refused busy; the first page goes on (${r5?.check})`);
+    try { await r4.stop?.(); } catch {}
+  }
 }
 
 report();

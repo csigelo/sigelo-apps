@@ -311,7 +311,7 @@
   },
   "vendor/ui.js": {
    "from": "apps/agent/ui.js",
-   "sha256": "b25d97dae7401ee9b928aa42a0520afc281a1e7ed6aa988e4166cef2f2cb21f5"
+   "sha256": "3960de30a5577d6502ffd99ba5e1788c7ca4889c56746069b938030b47ffe43e"
   }
  }
 }

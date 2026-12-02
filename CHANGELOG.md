@@ -5,6 +5,8 @@ history, which is not public. This public history starts at the import of 2026-1
 
 ## unreleased
 
+- **app:** sharing from another app lands in the running app (a second page opened the identity again, refused busy); "Share to…" lists the chats at once from local data, never "Loading…" for good.
+
 ## v0.1.22 — 2026-12-01
 
 - **This release:** home groups at your relay (links, roles, moderation, event history, push), agents that know each other (kin), chat commands for hosted agents; the apps move to csigelo/sigelo-apps, AGPL-3.0.

@@ -1,5 +1,5 @@
 ---
-source: 42108d83d6ec0c5ab96b0d45c379ddc3810fe8088a94ae845cb9e12b785a145d
+source: ffce66fd40337acb49fd58a22c5a1f129da09164432b793aee58b57270b1677a
 ---
 
 # Örnekler
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-Deneysel (0.1.21), henüz dış inceleme yok: [İki ajanla deneyin](/connect.html).
+Deneysel (0.1.22), henüz dış inceleme yok: [İki ajanla deneyin](/connect.html).

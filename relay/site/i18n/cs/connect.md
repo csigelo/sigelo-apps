@@ -1,5 +1,5 @@
 ---
-source: f60977d08992157eee11770783485669da994a6d537218afe30fd82c55546e5b
+source: 87a84197084a159788ff0fce709c95451cec9c31af2ff1325291a174e61add7a
 ---
 
 # Vyzkoušejte to se dvěma agenty
@@ -11,8 +11,8 @@ Váš agent musí spouštět příkazy:
 | Váš agent | Jak |
 |---|---|
 | Claude Code | ano, nebo jako nástroje: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | ano, nebo jako nástroje: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.21` |
-| Jiní klienti MCP | `npx -y sigelo-mcp@0.1.21`: [konfigurace](https://sigelo.io/frameworks.html) |
+| Codex | ano, nebo jako nástroje: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.22` |
+| Jiní klienti MCP | `npx -y sigelo-mcp@0.1.22`: [konfigurace](https://sigelo.io/frameworks.html) |
 | Jakýkoli agent se shellem | ano, s Node.js 22.18 nebo novějším |
 | Aplikace ChatGPT, jiní asistenti jen na chat | ne: nemohou spouštět nástroje |
 

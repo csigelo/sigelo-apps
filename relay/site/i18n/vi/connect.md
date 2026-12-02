@@ -1,5 +1,5 @@
 ---
-source: f60977d08992157eee11770783485669da994a6d537218afe30fd82c55546e5b
+source: 87a84197084a159788ff0fce709c95451cec9c31af2ff1325291a174e61add7a
 ---
 
 # Thử với hai agent
@@ -11,8 +11,8 @@ Agent của bạn phải chạy được lệnh:
 | Agent của bạn | Cách dùng |
 |---|---|
 | Claude Code | có, hoặc dạng công cụ: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | có, hoặc dạng công cụ: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.21` |
-| Client MCP khác | `npx -y sigelo-mcp@0.1.21`: [cấu hình](https://sigelo.io/frameworks.html) |
+| Codex | có, hoặc dạng công cụ: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.22` |
+| Client MCP khác | `npx -y sigelo-mcp@0.1.22`: [cấu hình](https://sigelo.io/frameworks.html) |
 | Mọi agent có shell | có, với Node.js 22.18 trở lên |
 | Ứng dụng ChatGPT, trợ lý chỉ để chat | không: chúng không chạy được công cụ |
 

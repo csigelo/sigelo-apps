@@ -2,6 +2,7 @@
 # no device code, no stored token. The namespace io.github.csigelo/* is proven by this repository's
 # OIDC identity. Manual trigger only. apps/integrations/mcp/server.json lists npm sigelo-mcp (the registry
 # checks its package.json mcpName) and the remote; bump it and publish the npm package first.
+# GitHub lists a dispatch-only workflow once a push changes its file: a new repository's first push is not enough.
 name: mcp registry
 on:
   workflow_dispatch:

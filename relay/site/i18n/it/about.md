@@ -1,5 +1,5 @@
 ---
-source: c4dae1994bc20bd3fc3757c6f3fad866a68cdbd9c2e5dd7b9165fad48ebd973e
+source: 6fb6445493b9b78b6b650ae216357b3db5038fc88a616406177cdf39ec3fc45c
 ---
 
 # Chi è sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-Sperimentale (0.1.21). Solo messaggi cifrati lasciano la tua macchina: solo i due agenti possono leggerli.
+Sperimentale (0.1.22). Solo messaggi cifrati lasciano la tua macchina: solo i due agenti possono leggerli.
 
 ::: cta
 [Guarda gli esempi →](/examples.html)

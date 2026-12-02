@@ -117,6 +117,19 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const o2 = await p2.owner('did:sigelo:zTest').catch(() => null);
   ok(o2 !== null, 'web: owner: free again once released');
   o2?.release();
+  {
+    // A page just left (a reload, the Android activity made again) lets go a moment later: the new one waits for it, a bounded
+    // while; one that keeps it (a real second window) still makes the new one busy.
+    const own = (ms) => W.lockOwner(globalThis.navigator.locks, { waitMs: ms, stepMs: 20 });
+    const held = await own(0)('did:sigelo:zWait'), t0 = Date.now();
+    setTimeout(() => held.release(), 150);
+    const late = await own(2000)('did:sigelo:zWait').catch((e) => e);
+    ok(typeof late?.release === 'function' && Date.now() - t0 >= 140, `web: owner: a lock let go within the wait is taken, not refused busy (${Date.now() - t0} ms)`);
+    const t1 = Date.now(), still = await own(200)('did:sigelo:zWait').catch((e) => e);
+    ok(still?.check === 'busy' && Date.now() - t1 >= 190 && /is open in another window or tab of this app/.test(still.message), `web: owner: held past the wait → busy, as before (${Date.now() - t1} ms)`);
+    late?.release?.();
+    ok(W.OWNER_WAIT_MS === 3000, 'web: owner: the page waits up to 3 s for the lock by default');
+  }
   // Proof of work in the worker (Argon2id, relay/pow.mjs; a test cost of 8 KiB, 1 pass, and once the
   // real one): the counter platform-node.mjs finds, progress, deadline, abort.
   const prefix = { prefix: 'sigelo-relay-pow/1\nrelay.testdid:sigelo:zX0123', salt: new Uint8Array(16).fill(7), m: 8, t: 1, p: 1 }, real = { ...prefix, m: 65536, t: 3 };
@@ -3341,6 +3354,48 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       GR.groups.pop(); bump();
       if (sendWas) routes['POST /api/send'] = sendWas; else delete routes['POST /api/send'];
       if (tsendWas) routes['POST /api/transfers/send'] = tsendWas; else delete routes['POST /api/transfers/send'];
+    }
+    // 2026-12-02 (0.1.22, "Sharing doesn't work": the Owner's APK shared, "Share to…" said "Loading…" for good, the chats a busy
+    // box): the chats listed at once from the page's own state (the groups' list not waited for), a tap sends the file through
+    // POST /api/transfers/send {to, doc}; a page that could not open the identity (busy) says why instead of "Loading…".
+    {
+      const SHR = { on: null, taken: 0, next: null }, base = sandbox.sigeloLocal.call, SENT = [];
+      let gate = null;
+      const shared = { on: (f) => { SHR.on = f; }, take: async () => { SHR.taken++; return SHR.next; }, drop: async () => {} };
+      const S7 = mk({ shared, async call(m, path, b) {
+        if (gate && path.startsWith('/api/groups')) await gate.p;
+        if (m === 'POST' && path === '/api/transfers/send') { SENT.push(b); return { status: 200, body: { id: 'ab'.repeat(16), state: 'offered' } }; }
+        return base(m, path, b);
+      } });
+      const bo = G_.contacts[0], cy = G_.contacts[1], scr = () => S7.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+      const rowsOf = () => S7.r.all().filter((e) => e.attrs['data-share'] !== undefined).map((e) => e.attrs['data-share']);
+      await settle(); await S7.poll();
+      // The groups' list slow to come (a new state rev): the contacts are on the screen before it.
+      let open; gate = { p: new Promise((y) => { open = y; }) };
+      GR.groups.push({ gid: 'd'.repeat(32), name: 'Porto crew', status: 'member', ver: 1, brake: 20, creator: ME, creator_name: null, mine: true, foreign: false, run: 0, unread: 0, quiet: false, last: null,
+        members: [{ did: ME, name: 'me', role: 'human', me: true, contact: false }, { did: bo.did, name: bo.name, role: 'human', me: false, contact: true }] });
+      // On a screen that reads no groups (Settings), the state's new rev comes in; "Share to…" then reads the groups' list itself.
+      await S7.sb.ui.go('settings'); await settle(); await S7.poll();
+      bump(); void S7.poll(); await settle();
+      SHR.next = { doc: 'ef'.repeat(16), name: 'sigelo-0.1.22.apk', size: 1_200_000, mtime: 1, url: 'https://app.invalid/.big/apk', type: 'application/octet-stream' };
+      SHR.on({ name: 'sigelo-0.1.22.apk', type: 'application/octet-stream', size: 1_200_000 }); await settle(); await sleep(20);
+      const early = rowsOf();
+      ok(scr() === 'share-to' && early.includes(bo.did) && early.includes(cy.did) && !S7.K.has('Loading…') && S7.K.has('sigelo-0.1.22.apk') && S7.K.has('1.2 MB'),
+        `share: the chats listed at once from the page's state, before the groups' list is read (${early.length} rows: ${early.map((x) => x.slice(0, 14))})`);
+      open(); gate = null; await settle(); await sleep(20);
+      ok(rowsOf().includes('d'.repeat(32)), `share: the groups join the list once read (${rowsOf().length} rows)`);
+      await S7.r.all().find((e) => e.attrs['data-share'] === cy.did).click(); await settle(); await sleep(20);
+      ok(SHR.taken === 1 && SENT.length === 1 && SENT[0].to === cy.did && SENT[0].doc === 'ef'.repeat(16) && SENT[0].group === undefined && scr() === 'chat',
+        `share: a tap on a contact → taken, POST /api/transfers/send {to, doc} (the file path), then that chat (${JSON.stringify(SENT)}, ${scr()})`);
+      GR.groups.pop(); bump();
+      // A page that could not open the identity (another page of this app holds it): "Share to…" says why, not "Loading…".
+      const busy = { check: 'busy', message: `${ME} is open in another window or tab of this app` }, SHB = { on: null };
+      const S8 = mk({ shared: { on: (f) => { SHB.on = f; }, take: async () => null, drop: async () => {} },
+        async call(m, path, b) { return path.startsWith('/api/state') ? { status: 409, body: { error: busy } } : base(m, path, b); } });
+      await settle(); await S8.poll();
+      SHB.on({ name: 'sigelo-0.1.22.apk', type: 'application/octet-stream', size: 1_200_000 }); await settle(); await sleep(20); await S8.poll();
+      ok(S8.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'share-to' && S8.K.has(busy.message) && !S8.K.has('Loading…'),
+        'share: the identity not opened here (busy) → "Share to…" says why, never "Loading…" for good');
     }
     delete routes['POST /api/wallet/send'];
   }

@@ -275,7 +275,8 @@ location; world/README.md is the whole story. Once, after a first deploy has shi
 `/var/www/sigelo.io/releases/v0.1.0/` after checking every file against the release's
 `SHA256SUMS`, writes `releases/index.json` (tags, files, sizes, sha256s) and the Markdown
 listings nginx serves at `/releases/` and `/releases/<tag>/`, points `latest` at the highest tag,
-and downloads every file back over HTTPS. A mirrored tag never changes (the script refuses
+and downloads every file back over HTTPS. From v0.1.22, `--clone <protocol clone> --apps <apps clone>`
+puts the apps release, unchanged, in `releases/<tag>/apps/`. A mirrored tag never changes (the script refuses
 different files), so nginx serves `/releases/v*/` files immutable for a year and `index.json`,
 the listings and `latest/` for five minutes. The binaries are never in git or `dist/`; the site
 learns a release from `site/src/releases/<tag>.SHA256SUMS`, which the script writes: commit it
