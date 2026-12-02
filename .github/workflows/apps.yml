@@ -40,9 +40,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
         with: { repository: csigelo/sigelo, path: protocol, persist-credentials: false, fetch-depth: 0 }
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (tag v7)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.0.0 (tag v7)
         with: { node-version: '24' }
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (tag v7)
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.0.0 (tag v7)
         with: { go-version-file: protocol/go/go.mod, cache-dependency-path: protocol/go/go.sum }
       # the pass door's drop-ins (protocol/accept: no lockfile, no dev dependencies) for test-pass.ts and the MCP suite.
       # Each depends on sigelo as file:../../ts, a link to protocol/ts: its dist/ is built first (run 46774361909:
@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
         with: { repository: csigelo/sigelo, path: protocol, persist-credentials: false }
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (tag v7)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.0.0 (tag v7)
         with: { node-version: '24' }
       - run: (cd apps/contact && npm ci --ignore-scripts) && (cd apps/agent && npm ci --ignore-scripts) && (cd apps/keeper && npm ci --ignore-scripts && npx tsc) && (cd apps/integrations/mcp && npm ci --ignore-scripts) && (cd relay && npm ci --ignore-scripts) && (cd apps/keyagent && npm ci --ignore-scripts)
       - run: |
