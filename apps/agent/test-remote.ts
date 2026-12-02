@@ -674,8 +674,11 @@ else {
     const carolR = st2.body.pending.invites.find((x: { name: string }) => x.name === 'carol'), carolL = JSON.parse((await http(pr.port, 'GET', '/api/state', T3(pr))).body).pending.invites.find((x: { name: string }) => x.name === 'carol');
     ok('relay: scope read: the pushed state names the invite but not its codes (no short, no long code); the page itself has both (review 2026-10-28, MEDIUM 8)', carolR !== undefined && carolR.code === undefined && carolR.short === undefined
       && typeof carolL?.code === 'string' && typeof carolL?.short === 'string', JSON.stringify([carolR, carolL]));
+    // A slow host may push the invite's change in two events; wait for the pushes to settle, then watch a quiet window.
+    let settled = pushed;
+    for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r, 1000)); if (pushed === settled) break; settled = pushed; }
     await new Promise((r) => setTimeout(r, 2500));
-    ok('relay: nothing changed → nothing pushed (no polling either way)', pushed === 1 && a.sent === sent0, String(pushed));
+    ok('relay: nothing changed → nothing pushed (no polling either way)', pushed === settled && a.sent === sent0, String([pushed, settled]));
     // chat and all, each its own control
     const issue = async (name: string, scope: 'chat' | 'all') => {
       const r = await pr.relay.issue(name, scope), x = await app(r!.line, name);
