@@ -427,7 +427,8 @@ process.kill(process.pid, 'SIGKILL');   // between rotate and its write
   ok(lu.path === '/cfg/systemd/user/sigelo-key-agent.service' && lu.text.includes(`ExecStart="${process.execPath.replace(/\\/g, '\\\\')}" "${AGENT.replace(/\\/g, '\\\\')}" "start" "--socket" "/run/user/1000/sigelo/agent.sock" "--allow-payments" "--idle" "600"`) && /UMask=0077/.test(lu.text) && /^Restart=always$/m.test(lu.text) && !lu.text.includes('@ARGS@'), 'install-unit, Linux: a user unit starting the agent on the default socket', lu.text);
   ok(mu.path.endsWith('Library/LaunchAgents/io.sigelo.key-agent.plist') && mu.text.includes('<string>/var/folders/x/T/sigelo/agent.sock</string>') && mu.text.includes('<string>--allow-payments</string>') && !mu.text.includes('@ARGS@'), 'install-unit, macOS: a LaunchAgent with the same arguments', mu.text);
   const ar = agentRun(['install-unit', '--print', '--allow-rotate', '--allow-attest', 'x.test']);
-  ok(ar.status === 0 && ar.stdout.includes('"start"') && ar.stdout.includes('"--allow-rotate" "--allow-attest" "x.test"'), 'install-unit passes --allow-rotate through as the other --allow-* flags', ar.stdout + ar.stderr);
+  if (process.platform === 'win32') ok(ar.status !== 0 && /on Windows start the agent by hand/.test(ar.stdout + ar.stderr), 'install-unit on Windows (the real CLI): refused, by hand, --allow-rotate or not', ar.stdout + ar.stderr);
+  else ok(ar.status === 0 && ar.stdout.includes('"start"') && ar.stdout.includes('"--allow-rotate" "--allow-attest" "x.test"'), 'install-unit passes --allow-rotate through as the other --allow-* flags', ar.stdout + ar.stderr);
   ok(/on Windows start the agent by hand/.test(code(() => unit('win32', f)) ?? ''), 'install-unit on Windows: refused, by hand');
   if (process.platform === 'linux') {
     const cfg = join(TMP, 'cfg'), env = { XDG_CONFIG_HOME: cfg, XDG_RUNTIME_DIR: join(TMP, 'rt') };
