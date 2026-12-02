@@ -1099,7 +1099,7 @@ ${code.slice(60)}
       r = await a.call('sigelo_inbox', { wait: 2 });
       const fi = r.data?.messages?.[0];
       ok(r.data?.messages.length === 1 && fi.type === 'file' && fi.name === 'notes.txt' && fi.size === fileBytes.length && fi.sha256 === createHash('sha256').update(fileBytes).digest('hex')
-        && fi.path === join(dir, 'alice.local.files', `bob-${createHash('sha256').update(bDid).digest('hex').slice(0, 16)}`, `${fi.sha256.slice(0, 8)}-notes.txt`) && readFileSync(fi.path, 'utf8') === fileBytes && (statSync(fi.path).mode & 0o777) === 0o600,
+        && fi.path === join(dir, 'alice.local.files', `bob-${createHash('sha256').update(bDid).digest('hex').slice(0, 16)}`, `${fi.sha256.slice(0, 8)}-notes.txt`) && readFileSync(fi.path, 'utf8') === fileBytes && (process.platform === 'win32' || (statSync(fi.path).mode & 0o777) === 0o600),
         'relay: sigelo_inbox returns {type: file, name, size, sha256, path}; the file is there, byte-exact, 0600', r.text.slice(0, 400));
 
       // A voice message (sigelo-voice/0, as the phone app sends it): returned with its fields and one line.
@@ -1120,7 +1120,7 @@ ${code.slice(60)}
       const r1 = await a.call('sigelo_inbox', { wait: 2 });
       ok(r1.data?.messages.map((m) => m.content).join() === 'the meeting moved to 3pm' && r1.data.more === 2 && r1.text.length <= 24000, 'relay: the first result stops before the big message and says 2 more', r1.text.slice(0, 200));
       const heldFile = join(dir, 'alice.local.held.json');
-      ok(existsSync(heldFile) && (statSync(heldFile).mode & 0o777) === 0o600, 'relay: the two that did not fit are held in a 0600 file beside the identity');
+      ok(existsSync(heldFile) && (process.platform === 'win32' || (statSync(heldFile).mode & 0o777) === 0o600), 'relay: the two that did not fit are held in a 0600 file beside the identity');
       a.close();
       await a.exited;
       const a2 = client({ ...env, SIGELO_IDENTITY: join(dir, 'alice.local.json') });
