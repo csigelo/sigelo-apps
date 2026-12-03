@@ -2329,13 +2329,16 @@
     });
     return sent;
   }
-  /** The system's camera: the photo goes at once to this chat (contact, agent or group). */
+  const NO_CAMERA_APP = 'No camera app answered. Pick a photo instead.';
+  /** A camera app (any the phone has; several: the system's chooser): the photo goes at once to this chat (contact, agent or group). */
   async function shoot(target, who) {
     let d;
     try { d = await backend.call('POST', '/api/transfers/photo'); } catch (e) {
-      // No camera app (0.1.16: the stock one disabled, the tap did nothing): said in one line, and the photo picker instead.
+      // No camera app that can take it (0.1.16: the stock one disabled; 0.1.23: its own permissions off, it only complained):
+      // the photo taken here (the page's own viewfinder) where this phone keeps one; else one line and the photo picker.
       if (e?.check === 'no_camera' || e?.check === 'no_camera_app') {
-        const line = { message: 'No camera app on this phone: choose a photo instead.' };
+        if (S.transferSettings?.shot && typeof navigator.mediaDevices?.getUserMedia === 'function') return shootHere(target, who);
+        const line = { message: NO_CAMERA_APP };
         S.note = line; void refresh();
         await pickAndSend(target, who, true);
         if (!S.note) S.note = line;   // the send cleared it: kept in the chat, beside the photo sent
@@ -2353,6 +2356,57 @@
     }
     if (!d || d.cancelled) return;
     await sendDoc(target, d, who, true);
+  }
+  /**
+   * No camera app answered: the photo taken in a sheet here (the WebView's camera: MainActivity grants this origin video
+   * only once CAMERA is allowed), the viewfinder a picture's (video.scan), one shutter; Pick a photo instead. The frame as a
+   * JPEG (no location in it), written to the shell as a recording is, kept as a doc, then sent as a photo taken is.
+   */
+  async function shootHere(target, who) {
+    const cam = h('div', { class: 'stack' }), say = h('div');
+    let stream = null, done = false;
+    const stop = () => { stream?.getTracks().forEach((t) => t.stop()); stream = null; };
+    const instead = async () => { done = true; stop(); await closeSheet(); await pickAndSend(target, who, true); };
+    put(cam, h('p', { class: 'help' }, 'Starting the camera…'));
+    sheet({ title: 'Take a photo', lead: `To ${who}. No camera app answered: take it here.`, onClose: () => { done = true; stop(); }, body: [cam, say] });
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }); } catch {
+      if (done) return;
+      put(cam, h('p', { class: 'help', 'data-shot': 'none' }, NO_CAMERA_APP), btn('Pick a photo', () => instead(), { kind: 'pri' }));
+      return;
+    }
+    if (done) { stop(); return; }
+    const video = h('video', { class: 'scan', muted: true, playsInline: true, 'aria-label': 'Camera' });
+    video.srcObject = stream;
+    const snap = async () => {
+      let bytes;
+      try { bytes = await frameJpeg(video); } catch (e) { put(say, inlineError(e.message ? e : { message: 'The camera gave no picture. Try again.' })); return; }
+      done = true; stop(); await closeSheet();
+      await sendShot(target, bytes, who);
+    };
+    put(cam, video, h('div', { class: 'btns' }, btn('Take the photo', snap, { kind: 'pri', ic: 'camera' }), btn('Pick a photo instead', () => instead())));
+    await video.play?.().catch(() => {});
+  }
+  /** The viewfinder's frame now, as a JPEG (its full size). */
+  async function frameJpeg(video) {
+    const w = video.videoWidth || 0, ht = video.videoHeight || 0;
+    if (!w || !ht) throw new Error('The camera has no picture yet. Try again.');
+    const cv = h('canvas', { width: w, height: ht }), g = cv.getContext?.('2d');
+    if (!g) throw new Error('This page can\'t read pictures.');
+    g.drawImage(video, 0, 0, w, ht);
+    const b = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.9));
+    if (!b || !b.size) throw new Error('The camera gave no picture. Try again.');
+    return new Uint8Array(await b.arrayBuffer());
+  }
+  /** A photo taken here: to the shell in pieces (as a recording goes), kept as a doc, then to this chat as a photo. */
+  async function sendShot(target, bytes, who) {
+    const rec = randHex(16), t = new Date(), p2 = (n) => String(n).padStart(2, '0');
+    const name = `IMG_${t.getFullYear()}${p2(t.getMonth() + 1)}${p2(t.getDate())}_${p2(t.getHours())}${p2(t.getMinutes())}${p2(t.getSeconds())}.jpg`;
+    let d = null;
+    await act(async () => {
+      for (let off = 0; off < bytes.length; off += VOICE_PART) await backend.call('POST', '/api/transfers/voice-part', { rec, offset: off, data: b64(bytes.subarray(off, off + VOICE_PART)) });
+      d = await backend.call('POST', '/api/transfers/keep', { rec, name });
+    });
+    if (d?.doc) await sendDoc(target, d, who, true);
   }
   // Several files at once: each its own transfer and bubble, sent in order; a receiver keeps 8 waiting from one contact.
   const PICK_SEND_MAX = 8;

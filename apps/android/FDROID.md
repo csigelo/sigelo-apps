@@ -128,9 +128,11 @@ not hold a connection for a new identity), v0.1.17's (0.1.17 / 9, `commit:` 0018
 (0.1.18 / 10, `commit:` a03d859, the v0.1.18 tag), nor v0.1.19's (0.1.19 / 11, `commit:` 257d267, the v0.1.19 tag;
 it could not send a file over 1 MiB), nor v0.1.20's (0.1.20 / 12, `commit:` 2538043, the v0.1.20 tag), nor v0.1.21's (0.1.21 / 13, `commit:` 21dc1ac,
 the v0.1.21 tag in csigelo/sigelo), nor v0.1.22's (0.1.22 / 14, `commit:` b8f67df, the v0.1.22 tag in
-csigelo/sigelo-apps, the first release from there, APK 03f5d7a8…). v0.1.23, an apps release alone, is the version to
-submit: the recipe names 0.1.23 / 15; its `commit:` stays b8f67df until the v0.1.23 tag exists in csigelo/sigelo-apps,
-and the merge request opens after its compare run (fdroid/MR.md).
+csigelo/sigelo-apps, the first release from there, APK 03f5d7a8…). v0.1.23, an apps release alone (2026-12-03), is the version to
+submit: the recipe names 0.1.23 / 15, `commit:` 23b0f5b4ff55 (the v0.1.23 tag in csigelo/sigelo-apps; signed APK
+a4a58257236f…, CI's unsigned 793b292731ad…); its compare run, 47106617660 (2026-12-03, `ref=v0.1.23`): `ref: the published sigelo-0.1.23.apk vs debian-21:
+MATCH`; Debian 21's unsigned build = CI's (793b292731ad); verdict REPRODUCIBLE, the recipe as written. The merge
+request is the next step (fdroid/MR.md).
 
 ## Steps and who acts
 

@@ -2834,9 +2834,50 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     routes['POST /api/transfers/pick'] = () => ({ doc: 'ce'.repeat(16), name: 'IMG_7.jpg', size: 1000, mtime: 1, url: 'https://app.invalid/.big/y' });
     const picks0 = calls.filter(([, p]) => p === '/api/transfers/pick').length;
     await choose('Camera');
-    ok(has('No camera app on this phone: choose a photo instead.') && calls.filter(([, p]) => p === '/api/transfers/pick').length === picks0 + 1 && calls.filter(([, p]) => p === '/api/transfers/pick').at(-1)[2]?.images === true
+    ok(has('No camera app answered. Pick a photo instead.') && calls.filter(([, p]) => p === '/api/transfers/pick').length === picks0 + 1 && calls.filter(([, p]) => p === '/api/transfers/pick').at(-1)[2]?.images === true
       && sandbox.sent?.doc === 'ce'.repeat(16) && sandbox.sent.to === bo.did,
       `no camera app (no_camera): said in one line, the photo picker (images) opened instead, the photo to this chat (${JSON.stringify(sandbox.sent)})`);
+    // 0.1.23 (the stock Camera's own permissions off, another camera app installed): no camera app answered, and this phone keeps
+    // a photo the page took (settings shot): the page's own viewfinder in a sheet, one shutter; the frame as a JPEG to the shell in
+    // pieces (voice-part), kept as a doc (POST /api/transfers/keep), then to this chat as a photo. No camera at all: the line and the picker.
+    {
+      const SHOT = { asked: null, tracks: 0, deny: false, parts: [], kept: null }, jpg = new Uint8Array(300_000).map((_, i) => i % 251);
+      Object.assign(TS, { shot: true });
+      sandbox.navigator.mediaDevices = { getUserMedia: async (c) => { SHOT.asked = c; if (SHOT.deny) throw Object.assign(new Error('no camera'), { name: 'NotFoundError' }); return { getTracks: () => [{ stop() { SHOT.tracks++; } }] }; } };
+      Object.assign(sandbox, { Blob, crypto: globalThis.crypto });
+      const ctxWas = El.prototype.getContext;
+      El.prototype.getContext = function () { return this.tagName === 'CANVAS' ? { drawImage: (v, x, y, w, ht) => { SHOT.drawn = [v.tagName, w, ht]; } } : null; };
+      El.prototype.toBlob = function (cb, type, q) { SHOT.blob = [type, q, this.attrs.width, this.attrs.height]; cb(new Blob([jpg], { type })); };
+      Object.assign(routes, {
+        'POST /api/transfers/voice-part': (b) => { SHOT.parts.push(b); return { rec: b.rec, size: b.offset + Buffer.from(b.data, 'base64').length }; },
+        'POST /api/transfers/keep': (b) => { SHOT.kept = b; return { doc: 'c1'.repeat(16), name: b.name, size: jpg.length, mtime: 1, url: 'https://app.invalid/.big/z' }; },
+      });
+      // The settings read again (a toggle's answer merges them, as the voice block below does).
+      await sandbox.ui.go('settings'); await settle(); await poll();
+      const klS = aria('Keep location in photos', 'INPUT'); klS.checked = false; fire(klS, 'change'); await settle();
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+      const sent0 = sandbox.sent;
+      await choose('Camera');
+      const vid = root.all().find((e) => e.tagName === 'VIDEO' && e.attrs['aria-label'] === 'Camera');
+      ok(sheet() && sh1() === 'Take a photo' && has('No camera app answered: take it here.') && vid && SHOT.asked?.video?.facingMode === 'environment' && SHOT.asked.audio === false && btn('Take the photo') && btn('Pick a photo instead'),
+        `no camera app, this phone keeps a photo taken here: the page's viewfinder in a sheet (getUserMedia, video only, the back camera), a shutter and Pick a photo instead (${sh1()})`);
+      if (vid) Object.assign(vid, { videoWidth: 1920, videoHeight: 1080 });
+      await btn('Take the photo')?.click(); await settle(); await poll();
+      const whole = Buffer.concat(SHOT.parts.map((x) => Buffer.from(x.data, 'base64')));
+      ok(!sheet() && SHOT.tracks === 1 && SHOT.blob?.[0] === 'image/jpeg' && SHOT.drawn?.join() === 'VIDEO,1920,1080' && SHOT.parts.length === 3 && SHOT.parts.every((x) => x.rec === SHOT.kept?.rec && /^[0-9a-f]{32}$/.test(x.rec))
+        && whole.equals(Buffer.from(jpg)) && /^IMG_\d{8}_\d{6}\.jpg$/.test(SHOT.kept?.name ?? '') && sandbox.sent !== sent0 && sandbox.sent?.doc === 'c1'.repeat(16) && sandbox.sent.to === bo.did,
+        `the shutter: the frame at full size as a JPEG, the camera let go, the bytes in pieces (voice-part) under one rec, kept (keep, IMG_….jpg), sent to this chat as a photo (${JSON.stringify([SHOT.parts.length, SHOT.kept, sandbox.sent])})`);
+      // No camera reachable from the page either: the plain line and the picker, from the sheet.
+      SHOT.deny = true;
+      const picksB = calls.filter(([, p]) => p === '/api/transfers/pick').length;
+      await choose('Camera');
+      const line = has('No camera app answered. Pick a photo instead.') && sheet() && btn('Pick a photo');
+      await btn('Pick a photo')?.click(); await settle(); await poll();
+      ok(line && !sheet() && calls.filter(([, p]) => p === '/api/transfers/pick').length === picksB + 1 && sandbox.sent?.doc === 'ce'.repeat(16),
+        'no camera app and no camera for the page: "No camera app answered. Pick a photo instead." and Pick a photo opens the picker, the photo to this chat');
+      El.prototype.getContext = ctxWas; delete El.prototype.toBlob; delete TS.shot; delete sandbox.navigator.mediaDevices;
+      delete routes['POST /api/transfers/voice-part']; delete routes['POST /api/transfers/keep'];
+    }
     // The camera refused once: the next tap asks again (a line says so); refused for good: the tap opens the settings page.
     routes['POST /api/transfers/photo'] = () => ({ __error: { check: 'camera_permission', message: 'the camera is not allowed for Sigelo: tap Camera again to allow it' } });
     await choose('Camera');

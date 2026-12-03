@@ -107,7 +107,12 @@ export function redact(s: string): string {
       (m, k: string, v: string) => (v.replace(/^["']/, '').startsWith('[redacted') ? m : `${k}${/^["']/.test(v) ? `${v[0]}${R}${v[0]}` : R}`))
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, `$1${R}@`)
     .replace(/\b(?:sk-ant-[\w-]{10,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abpr]-[\w-]{10,}|AKIA[0-9A-Z]{16})\b/g, R)
-    .replace(/(^|[^:\w])[0-9a-fA-F]{64}(?![0-9a-fA-F])/g, `$1${R}`)
+    // 64 hex: a secret (an identity seed, a Monero key), unless the line names it a digest (sha256, SHA256SUMS,
+    // checksum, hash, fingerprint, certificate) or it sits in sha256sum's "<hex>  <file>" form.
+    .replace(/(^|[^:\w])([0-9a-fA-F]{64})(?![0-9a-fA-F])/g, (m: string, pre: string, _hex: string, at: number, whole: string) => {
+      const before = whole.slice(Math.max(0, at - 200), at + pre.length), after = whole.slice(at + m.length, at + m.length + 3);
+      return /sha-?256|sha256sums|checksum|digest|\bhash|fingerprint|certificate|\bcert\b/i.test(before) || /^  \S/.test(after) ? m : `${pre}${R}`;
+    })
     .replace(/\b[48][1-9A-HJ-NP-Za-km-z]{94}(?:[1-9A-HJ-NP-Za-km-z]{11})?\b/g, R);
 }
 /** A long text in parts of at most max characters, cut at a paragraph, else a line, else a space; "(i/n)" first when more than one. */

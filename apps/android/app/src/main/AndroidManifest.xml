@@ -39,10 +39,14 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <!-- Android 11+ package visibility: without it resolveActivity finds no camera app even when one is there. -->
+    <!-- Android 11+ package visibility: without it no camera app is seen even when one is there. STILL_IMAGE_CAMERA: an
+         installed camera app (an implicit IMAGE_CAPTURE reaches the preinstalled one only); BigFiles.cameraApps. -->
     <queries>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
         </intent>
         <!-- Push (UnifiedPush.java): the distributors installed, each a receiver of REGISTER. -->
         <intent>
