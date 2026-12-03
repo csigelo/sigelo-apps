@@ -256,7 +256,9 @@ const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
 // "full" can be locked: cancelled), the form and the wipe, the app lock's settings, notifications (shown: state.notes) and
 // their open event (open(tag) now; pendingOpen: posted once right after the next connect, as a start by a tap), and a share
 // from another app (share({text} | {name, type, bytes} | {uri}): held as SigeloBridge.shared holds it, told now and to each new
-// connect while held; a uri not another app's content refused; share-take makes the file a doc of the profile named).
+// connect while held; a uri not another app's content refused; a file copied as it arrives (HeldShare.java: state.shareCopy, the
+// page reads the copy, never the sender's bytes again; over 16 GiB refused), share-take makes the copy a doc of the profile
+// named, share-drop deletes it).
 // hosts: name → { port: local port }.
 const PRIVATE = (h) => { const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h); if (!m) return false; const [a, b] = [Number(m[1]), Number(m[2])]; return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254); };
 function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
@@ -323,9 +325,10 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
         if (!h?.held) throw Object.assign(new Error('nothing shared'), { check: 'share' });
         const profile = profileOf(m);
         state.share = null;
+        state.shareCopy = null;
         return h.text !== undefined ? { text: h.text } : { ...newDoc(profile, h.name, h.bytes), type: h.type };
       }
-      case 'share-drop': state.share = null; return {};
+      case 'share-drop': state.share = null; state.shareCopy = null; return {};
       default: throw Object.assign(new Error(`no op ${m.op}`), { check: 'op' });
     }
   }
@@ -504,12 +507,17 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
   const nudge = () => current?.postMessage(JSON.stringify({ ev: 'nudge' }));
   const event = (ev) => current?.postMessage(JSON.stringify(ev));
   // An app's share (MainActivity's ACTION_SEND → SigeloBridge.shared): the latest held, told to the page now when it is connected.
-  const share = ({ text, name, type = 'application/octet-stream', bytes, uri } = {}) => {
+  const share = ({ text, name, type = 'application/octet-stream', bytes, uri, size } = {}) => {
     const own = uri !== undefined && !/^content:\/\/(?!io\.sigelo\.app(\.|\/|$))/.test(uri);
+    const huge = bytes !== undefined && (size ?? bytes.length) > 16 * 2 ** 30;
     const ev = own ? { ev: 'share', error: { check: 'share', message: 'this file cannot be shared into Sigelo' } }
       : text !== undefined ? (text.length > 100_000 ? { ev: 'share', error: { check: 'share', message: 'the text is too long for a message (at most 100000 characters)' } } : { ev: 'share', text })
-        : { ev: 'share', name, type, size: bytes.length };
-    state.share = { ev, held: !ev.error, text: ev.error ? undefined : text, name, type, bytes };
+        : huge ? { ev: 'share', error: { check: 'share', message: 'this file is too large to share into Sigelo (at most 16 GiB)' } }
+          : { ev: 'share', name, type, size: bytes.length };
+    // A file: copied the moment it arrives (HeldShare.take), before the sending app's grant can end; the page reads the copy.
+    const copy = !ev.error && bytes !== undefined ? Buffer.from(bytes) : undefined;
+    state.shareCopy = copy ?? null;
+    state.share = { ev, held: !ev.error, text: ev.error ? undefined : text, name, type, bytes: copy };
     if (current) { current.postMessage(JSON.stringify(ev)); if (ev.error) state.share = null; }
   };
   const cut = () => { for (const s of live) s.destroy(); };
@@ -1643,6 +1651,41 @@ try {
     ok(shared[1].name === 'notes.txt' && shared[1].size === fbytes.length && ask.body.error?.check === 'direct_ask' && tr.status === 200 && /^[0-9a-f]{32}$/.test(tr.body.id ?? '')
       && outs.some((r) => r.id === tr.body.id && r.name === 'notes.txt' && r.size === fbytes.length && r.sha256 === createHash('sha256').update(fbytes).digest('hex')),
       `share → a file: the event (name, size), share-take → a doc, POST /api/transfers/send {to, doc} → a transfer to that chat (${tr.status} ${JSON.stringify(tr.body).slice(0, 160)})`);
+    // 0.1.22/0.1.23 ("The grant to read it is gone", then "Nothing shared"): the file is copied as its intent arrives, so the
+    // page reads the copy even once the sending app's bytes are out of reach (here: changed after the share); the transfer
+    // carries what was shared. Over 16 GiB refused at once with a plain sentence; Cancel (share-drop) deletes the copy.
+    {
+      const orig = new TextEncoder().encode('held share\n'.repeat(300)), want = createHash('sha256').update(orig).digest('hex');
+      X.sh.share({ name: 'held.txt', type: 'text/plain', bytes: orig });
+      await until(() => shared.length === 3, 2000);
+      orig.fill(0);   // the sender's side gone (its grant ended): only the copy is left to read
+      const hs = await X.b.shareTake('p1'), ht = await X.call('POST', '/api/transfers/send', { to: CY.did, doc: hs.doc, direct: true });
+      const outs2 = (await X.call('GET', '/api/transfers')).body.out ?? [];
+      ok(shared[2].name === 'held.txt' && hs.type === 'text/plain' && ht.status === 200 && outs2.some((r) => r.id === ht.body.id && r.name === 'held.txt' && r.sha256 === want) && X.sh.state.shareCopy === null,
+        `share → a file read from its copy: the sender's bytes gone after the share, the transfer still carries what was shared (${ht.status} ${JSON.stringify(ht.body).slice(0, 120)})`);
+      X.sh.share({ name: 'huge.mkv', type: 'video/x-matroska', bytes: new Uint8Array(1), size: 17 * 2 ** 30 });
+      await until(() => shared.length === 4, 2000);
+      const hugeTake = await X.b.shareTake('p1').then(() => 'taken', (e) => e.check);
+      ok(shared[3].error?.message === 'this file is too large to share into Sigelo (at most 16 GiB)' && hugeTake === 'share' && X.sh.state.shareCopy === null,
+        `share → a file over 16 GiB: refused at once with a plain sentence, nothing held (${JSON.stringify(shared[3])})`);
+      X.sh.share({ name: 'drop.txt', bytes: new Uint8Array(10) });
+      await until(() => shared.length === 5, 2000);
+      const heldBefore = X.sh.state.shareCopy?.length;
+      await X.b.shareDrop();
+      ok(heldBefore === 10 && X.sh.state.shareCopy === null && await X.b.shareTake('p1').then(() => 'taken', (e) => e.check) === 'share', 'share → Cancel (share-drop): the copy deleted, nothing left to take');
+    }
+    // A photo the page took itself (no camera app answered): written with voice-part, kept (POST /api/transfers/keep) as a doc
+    // of this phone, then sent as a photo taken is; the name checked; settings say shot.
+    {
+      const jpg = Buffer.alloc(200_000, 7), rec = 'a1'.repeat(16), st = (await X.call('GET', '/api/transfers/settings')).body;
+      for (let off = 0; off < jpg.length; off += 128 * 1024) await X.call('POST', '/api/transfers/voice-part', { rec, offset: off, data: jpg.subarray(off, off + 128 * 1024).toString('base64') });
+      const bad = await X.call('POST', '/api/transfers/keep', { rec, name: '../x.jpg' }), kd = await X.call('POST', '/api/transfers/keep', { rec, name: 'IMG_20261203_101500.jpg' });
+      const ks = await X.call('POST', '/api/transfers/send', { to: CY.did, doc: kd.body.doc, direct: true });
+      const outs3 = (await X.call('GET', '/api/transfers')).body.out ?? [];
+      ok(st.shot === true && bad.status === 400 && kd.status === 200 && /^[0-9a-f]{32}$/.test(kd.body.doc ?? '') && kd.body.size === jpg.length && ks.status === 200
+        && outs3.some((r) => r.id === ks.body.id && r.name === 'IMG_20261203_101500.jpg' && r.sha256 === createHash('sha256').update(jpg).digest('hex')),
+        `a photo taken in the page: voice-part pieces, keep → a doc (a bad name refused 400), sent as a transfer with its bytes (${kd.status} ${JSON.stringify(kd.body).slice(0, 120)})`);
+    }
     // UX review 10 over the real page: a default route for everyone (Settings → Privacy) means no direct_ask; a contact's
     // own route (their page, More) is kept and listed, null gives the default back.
     {

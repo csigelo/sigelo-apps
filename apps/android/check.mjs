@@ -164,10 +164,11 @@ const man = xml['apps/android/app/src/main/AndroidManifest.xml'];
   ok(pv.length === 1 && pv[0].attrs['android:name'] === '.PhotoProvider' && pv[0].attrs['android:authorities'] === 'io.sigelo.app.photos' && pv[0].attrs['android:exported'] === 'false'
     && pv[0].attrs['android:grantUriPermissions'] === 'true' && all(pv[0], 'grant-uri-permission').length === 0 && all(pv[0], 'meta-data').length === 0,
     'manifest: one provider, PhotoProvider (io.sigelo.app.photos), not exported, reached only through the camera intent\'s grant');
-  // Android 11+ package visibility: the camera intent declared, so resolveActivity sees a camera app (BigFiles cameraApp).
+  // Android 11+ package visibility: the capture intent and a camera app's STILL_IMAGE_CAMERA declared, so an installed camera
+  // app is seen too (BigFiles cameraApps: an implicit capture intent reaches the preinstalled camera only).
   const qs = all(man, 'queries');
-  ok(qs.length === 1 && all(qs[0], 'intent').length === 2 && all(qs[0], 'action').map((a) => a.attrs['android:name']).join() === 'android.media.action.IMAGE_CAPTURE,org.unifiedpush.android.distributor.REGISTER' && all(qs[0], 'package').length === 0 && all(qs[0], 'provider').length === 0,
-    'manifest: <queries> names the camera intent and UnifiedPush\'s REGISTER (the distributors) only (no package, no provider)');
+  ok(qs.length === 1 && all(qs[0], 'intent').length === 3 && all(qs[0], 'action').map((a) => a.attrs['android:name']).join() === 'android.media.action.IMAGE_CAPTURE,android.media.action.STILL_IMAGE_CAMERA,org.unifiedpush.android.distributor.REGISTER' && all(qs[0], 'package').length === 0 && all(qs[0], 'provider').length === 0,
+    'manifest: <queries> names the capture intent, STILL_IMAGE_CAMERA (camera apps) and UnifiedPush\'s REGISTER (the distributors) only (no package, no provider)');
   const dx = xml['apps/android/app/src/main/res/xml/data_extraction_rules.xml'];
   const domains = (k) => all(all(dx, k)[0] ?? { kids: [] }, 'exclude').map((e) => `${e.attrs.domain}:${e.attrs.path}`).sort().join();
   ok(all(dx, 'include').length === 0 && domains('cloud-backup') === 'database:.,external:.,file:.,root:.,sharedpref:.' && domains('device-transfer') === domains('cloud-backup'), 'data extraction: every domain excluded from backup and transfer');
@@ -236,7 +237,7 @@ ok(/storeType 'pkcs12'/.test(app) && /sigelo\.debugKeystore/.test(app) && /tasks
 
 // ================================================================ Java
 const java = Object.fromEntries(walk(JAVA).filter((f) => f.endsWith('.java')).map((f) => [f.slice(JAVA.length + 1), read(f)]));
-ok(Object.keys(java).sort().join() === 'BigFiles.java,CallService.java,MainActivity.java,Ntfy.java,PhotoProvider.java,PushClient.java,SigeloBridge.java,StayConnected.java,UnifiedPush.java,WebPush.java', `java: MainActivity, SigeloBridge, BigFiles, PhotoProvider, StayConnected, CallService, UnifiedPush, WebPush, PushClient and Ntfy (${Object.keys(java)})`);
+ok(Object.keys(java).sort().join() === 'BigFiles.java,CallService.java,HeldShare.java,MainActivity.java,Ntfy.java,PhotoProvider.java,PushClient.java,SigeloBridge.java,StayConnected.java,UnifiedPush.java,WebPush.java', `java: MainActivity, SigeloBridge, BigFiles, HeldShare, PhotoProvider, StayConnected, CallService, UnifiedPush, WebPush, PushClient and Ntfy (${Object.keys(java)})`);
 ok(Object.values(java).every((t) => balanced(code(t)) && /^package io\.sigelo\.app;$/m.test(t) && [...t.matchAll(/^import ([\w.]+);$/gm)].every((m) => /^(android|java|javax|org\.json)\./.test(m[1]))),
   'java: braces balanced, package io.sigelo.app, no import but the platform\'s (no AndroidX)');
 const A = await import(pathToFileURL(join(REPO, 'apps', 'web', 'platform-android.mjs')).href).catch(() => null);
@@ -313,7 +314,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   }
   ok(/requestPermissions\(new String\[\] \{POST_NOTIFICATIONS\}, REQ_NOTIFY\)/.test(ma) && /if \(req == REQ_NOTIFY\) \{/.test(ma) && /if \(req != REQ_CAMERA\) \{\s*super\.onRequestPermissionsResult/.test(ma) && /Build\.VERSION\.SDK_INT < 33 \|\| checkSelfPermission\(POST_NOTIFICATIONS\)/.test(ma),
     'notify: POST_NOTIFICATIONS asked when the page asks (Android 13+), its own request code; the camera\'s path as before');
-  ok(/protected void onNewIntent\(Intent i\) \{\s*super\.onNewIntent\(i\);\s*setIntent\(i\);\s*opened\(i\);/.test(ma) && /if \(saved == null\) opened\(getIntent\(\)\);/.test(ma) && /SigeloBridge\.OPEN\.equals\(i\.getAction\(\)\)/.test(ma)
+  ok(/protected void onNewIntent\(Intent i\) \{\s*super\.onNewIntent\(i\);\s*HeldShare held = HeldShare\.take\(this, i, null\);[^\n]*\n\s*setIntent\(i\);\s*opened\(i\);/.test(ma) && /if \(saved == null\) opened\(getIntent\(\)\);/.test(ma) && /SigeloBridge\.OPEN\.equals\(i\.getAction\(\)\)/.test(ma)
     && /if \(port != null\) postOpen\(port, tag\);\s*else pendingOpen = tag;/.test(jbl) && /if \(pendingOpen != null\) \{\s*String tag = pendingOpen;\s*pendingOpen = null;\s*postOpen\(mine, tag\);/.test(jbl) && /put\("ev", "open"\)\.put\("tag", tag\)/.test(jbl)
     && /if \(typeof m\?\.ev === 'string'\) \{[\s\S]{0,400}?return;\n\s*\}\n\s*const w = waiting\.get\(m\?\.id\);/.test(pa),
     'open event: a tap (onNewIntent, or the start\'s intent) posts {ev:"open", tag}, kept until the page\'s port is open and posted once; the page routes ev messages to their listeners, never to a request waiting');
@@ -322,7 +323,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   // Share into sigelo (0.1.20): ACTION_SEND at a start or onNewIntent to the bridge; a file another app's content URI only (never
   // file://, never this app's own authorities: it would send the app's private files); one held, the latest wins; told to every new port.
   const bf = java['BigFiles.java'];
-  ok(/setIntent\(i\);\s*opened\(i\);\s*shared\(i\);/.test(ma) && /if \(saved == null\) shared\(getIntent\(\)\);/.test(ma) && /Intent\.ACTION_SEND\.equals\(i\.getAction\(\)\)/.test(ma)
+  ok(/setIntent\(i\);\s*opened\(i\);\s*shared\(i, held\);/.test(ma) && /if \(saved == null\) shared\(getIntent\(\), held\);/.test(ma) && /Intent\.ACTION_SEND\.equals\(i\.getAction\(\)\)/.test(ma)
     && /FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY\) != 0\) return;/.test(ma) && !/ACTION_SEND_MULTIPLE/.test(code(ma) + code(jbl)),
     'share: ACTION_SEND handed to the bridge at a start (not a restart, not from the recent apps) and onNewIntent; SEND_MULTIPLE nowhere');
   // The busy card's Try again (ui.js busyCard, UX review 5) reloads the page: the bridge tells a share it still holds to the new
@@ -357,18 +358,47 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   const oc = /protected void onCreate\(Bundle saved\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
   const od = /protected void onDestroy\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
   ok(/private static WeakReference<MainActivity> running = new WeakReference<>\(null\);/.test(ma)
-    && /MainActivity other = running\.get\(\);\s*if \(other != null && other != this && !other\.isFinishing\(\) && !other\.isDestroyed\(\)\) \{\s*handedOver = true;\s*other\.handOver\(getIntent\(\)\);\s*finish\(\);\s*return;\s*\}\s*running = new WeakReference<>\(this\);/.test(oc)
+    && /MainActivity other = running\.get\(\);\s*boolean second = other != null && other != this && !other\.isFinishing\(\) && !other\.isDestroyed\(\);/.test(oc)
+    && /if \(second\) \{\s*handedOver = true;\s*other\.handOver\(getIntent\(\), held\);\s*if \(held == null\) finish\(\);\s*return;\s*\}\s*running = new WeakReference<>\(this\);/.test(oc)
     && oc.indexOf('other.handOver') >= 0 && oc.indexOf('other.handOver') < oc.indexOf('new WebView(this)')
-    && /private void handOver\(Intent i\) \{[\s\S]*?opened\(i\);\s*shared\(i\);[\s\S]*?getAppTasks\(\)[\s\S]*?if \(id == getTaskId\(\)\) \{\s*t\.moveToFront\(\);/.test(ma)
+    && /private void handOver\(Intent i, HeldShare held\) \{[\s\S]*?opened\(i\);\s*shared\(i, held\);[\s\S]*?getAppTasks\(\)[\s\S]*?if \(id == getTaskId\(\)\) \{\s*t\.moveToFront\(\);/.test(ma)
+    && ['onStart', 'onResume'].every((f) => new RegExp(`protected void ${f}\\(\\) \\{\\s*super\\.${f}\\(\\);\\s*if \\(handedOver\\) return;`).test(ma)) && /protected void onPause\(\) \{\s*if \(handedOver\) \{\s*super\.onPause\(\);\s*return;/.test(ma)
     && /^\s*if \(handedOver\) \{\s*super\.onDestroy\(\);\s*return;\s*\}\s*if \(running\.get\(\) == this\) running = new WeakReference<>\(null\);\s*if \(isFinishing\(\)\) StayConnected\.follow\(this, false\);/.test(od)
     && /android:launchMode="singleTask"/.test(read(MAIN, 'AndroidManifest.xml')),
-    'share: one page per process: a second MainActivity (a share started beside the running one) hands its intent over (open, share), brings the running task to the front and finishes before a WebView; its onDestroy ends nothing of the running one\'s (Stay connected)');
-  ok(/return "content"\.equals\(u\.getScheme\(\)\) && a != null && !a\.equals\(PhotoProvider\.AUTHORITY\) && !a\.equals\(pkg\) && !a\.startsWith\(pkg \+ "\."\);/.test(jbl)
-    && /if \(!foreign\(u\)\) \{\s*holdShare\(seq, null, null, null, refusedShare\(/.test(jbl) && /if \(seq != shareSeq\) return;/.test(jbl)
+    'share: one page per process: a second MainActivity (a share started beside the running one) hands its intent and its file\'s copy over (open, share), brings the running task to the front and finishes before a WebView (once the shared stream is open); no lock, page or Stay connected of its own meanwhile; its onDestroy ends nothing of the running one\'s');
+  const hs = java['HeldShare.java'] ?? '';
+  ok(/return "content"\.equals\(u\.getScheme\(\)\) && a != null && !a\.equals\(PhotoProvider\.AUTHORITY\) && !a\.equals\(pkg\) && !a\.startsWith\(pkg \+ "\."\);/.test(hs)
+    && /if \(!foreign\(app, u\)\) \{\s*h\.finish\(-1, "share", NOT_OURS\);/.test(hs) && /if \(seq != shareSeq\) \{\s*if \(file != null\) file\.drop\(\);\s*return;/.test(jbl)
     && /if \(shareEv != null\) \{\s*post\(mine, shareEv\);/.test(jbl) && /static final int SHARE_TEXT_MAX = 100_000;/.test(jbl) && /TEXT_MAX = 100_000/.test(read(REPO, 'apps', 'contact', 'page.mjs'))
-    && /JSONObject shared\(String profile, Uri u\)[\s\S]*?keepDoc\(profile, doc, "u:" \+ u\);\s*return describe\(profile, doc, "u:" \+ u\);/.test(bf)
-    && /case "share-take":\s*shareTake\(to, id, m\);/.test(jbl) && /if \(text == null && u == null\) \{\s*fail\(to, id, "share", "nothing shared"\);/.test(jbl),
-    'share: a file only another app\'s content URI (file:// and the app\'s own authorities refused), the latest share wins, told again to each new page; a text at most the page\'s TEXT_MAX; share-take makes the URI a doc of the profile named (as big-pick), refused "share" when nothing is held');
+    && /JSONObject held\(String profile, HeldShare h\)[\s\S]*?File from = h\.claim\(\);[\s\S]*?keepDoc\(profile, doc, "f:" \+ file\);\s*return describe\(profile, doc, "f:" \+ file\);/.test(bf)
+    && /case "share-take":\s*shareTake\(to, id, m\);/.test(jbl) && /if \(text == null && f == null\) \{\s*fail\(to, id, "share", "nothing shared"\);/.test(jbl),
+    'share: a file only another app\'s content URI (file:// and the app\'s own authorities refused), the latest share wins, told again to each new page; a text at most the page\'s TEXT_MAX; share-take makes the copy a doc of the profile named (as big-pick), refused "share" when nothing is held');
+  // 0.1.22/0.1.23 ("The grant to read it is gone (pick it again)", then "Nothing shared"): the read grant Android attaches to a
+  // shared URI ends with the activity that received it (a second instance hands over and finishes). The URI is read only
+  // inside HeldShare (take, then its copy thread), started first thing where the intent arrives (MainActivity's onCreate and
+  // onNewIntent), the intent emptied of it at once; nothing else in the app reads EXTRA_STREAM, and the page reads the copy.
+  {
+    const takes = [...code(ma).matchAll(/HeldShare\.take\(/g)].length, cOnly = (t) => code(t);
+    const onc = /protected void onCreate\(Bundle saved\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', oni = /protected void onNewIntent\(Intent i\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+    const others = Object.entries(java).filter(([n]) => n !== 'HeldShare.java').map(([, t]) => cOnly(t)).join('\n');
+    const takeFn = /static HeldShare take\(Activity a, Intent i, Runnable opened\) \{([\s\S]*?)\n    \}\n/.exec(hs)?.[1] ?? '';
+    const copyFn = /private void copy\(Context app, Uri u, String given, Handler main, Runnable opened\) \{([\s\S]*?)\n    \}\n/.exec(hs)?.[1] ?? '';
+    const hc = cOnly(hs), fnOf = (sig) => { const i = hc.indexOf(sig), j = hc.indexOf('\n    }\n', i); return i < 0 || j < 0 ? null : hc.slice(i, j); };
+    const tc = fnOf('static HeldShare take('), cc = fnOf('private void copy('), rest = tc && cc ? hc.replace(tc, '').replace(cc, '') : 'getContentResolver';
+    ok(takes === 2 && /Runnable whenOpen = null;\s*if \(second\) whenOpen = this::finish;\s*HeldShare held = saved == null \? HeldShare\.take\(this, getIntent\(\), whenOpen\) : null;/.test(onc)
+      && onc.indexOf('HeldShare.take(') < onc.indexOf('other.handOver') && onc.indexOf('HeldShare.take(') < onc.indexOf('new WebView(this)')
+      && /^\s*super\.onNewIntent\(i\);\s*HeldShare held = HeldShare\.take\(this, i, null\);/.test(oni)
+      && !/EXTRA_STREAM|openFileDescriptor\(u|openInputStream\(|getParcelableExtra\(Intent\.EXTRA_STREAM/.test(others) && !/"u:" \+ u\b|shareUri/.test(others)
+      && /i\.removeExtra\(Intent\.EXTRA_STREAM\);\s*i\.setClipData\(null\);/.test(takeFn) && takeFn.indexOf('removeExtra') < takeFn.indexOf('COPY.execute')
+      && /cr\.openFileDescriptor\(u, "r"\)/.test(copyFn) && /finally \{\s*if \(opened != null\) main\.post\(opened\);/.test(copyFn)
+      && !/getContentResolver|openFileDescriptor|EXTRA_STREAM|\.query\(/.test(rest),
+      'share: the shared URI is read only where its intent arrives (HeldShare.take from MainActivity\'s onCreate, before the hand-over and any WebView, and onNewIntent; the copy thread it starts), the intent emptied of it at once; nothing else reads EXTRA_STREAM or the URI; a second instance finishes once the stream is open');
+    ok(/static final long MAX = 16L << 30;/.test(hs) && /if \(said > MAX\) \{\s*finish\(-1, "share", TOO_LARGE\);/.test(hs) && /if \(got > MAX\) \{\s*why = TOO_LARGE;/.test(hs) && /getUsableSpace\(\) < said \+ SPARE/.test(hs)
+      && /"this file is too large to share into Sigelo \(at most 16 GiB\)"/.test(hs) && /new File\(c\.getCacheDir\(\), "share"\)/.test(hs) && !/getExternal|Environment\.|MediaStore/.test(hs)
+      && /private void dropShare\(\) \{\s*if \(shareFile != null\) shareFile\.drop\(\);/.test(jbl) && /case "share-drop":\s*dropShare\(\);/.test(jbl) && /if \(shareFile != null && shareFile != file\) shareFile\.drop\(\);/.test(jbl)
+      && /if \(saved == null\) HeldShare\.sweep\(this\);/.test(ma) && /File from = h\.claim\(\);\s*String doc = newToken\(\), file = doc \+ h\.ext\(\);\s*File to = new File\(photos\(activity\), file\);/.test(bf),
+      'share: the copy in the app\'s cache only (cache/share, then beside the photos once taken); at most 16 GiB and never closer than SPARE to a full phone, refused with a plain sentence; deleted on Cancel, on a later share, and stale ones at a start');
+  }
 }
 {
   // Stay connected (StayConnected.java): the process kept, not a socket of its own; no wake lock, no exact alarm, no boot start.
@@ -526,11 +556,28 @@ ok(/onShowFileChooser/.test(ma) && /ACTION_GET_CONTENT/.test(ma) && /FileChooser
     'big files: partials in private no-backup storage per profile; landed in Downloads through MediaStore, pending until whole, a 1 MiB buffer; Android 9 asks the storage permission; a failure said (land)');
   ok(/MediaStore\.ACTION_IMAGE_CAPTURE\)\.putExtra\(MediaStore\.EXTRA_OUTPUT, out\)/.test(bf) && /PhotoProvider\.uriOf\(f\.getName\(\)\)/.test(bf) && /requestPermissions\(new String\[\] \{Manifest\.permission\.CAMERA\}, REQ_CAMERA_PHOTO\)/.test(bf)
     && /if \(!keep\) stripLocation\(f\);/.test(bf) && /import android\.media\.ExifInterface;/.test(bf) && /TAG_GPS_LATITUDE/.test(bf) && /x\.saveAttributes\(\)/.test(bf)
-    && /takePersistableUriPermission\(u, Intent\.FLAG_GRANT_READ_URI_PERMISSION\)/.test(bf) && /ACTION_OPEN_DOCUMENT/.test(bf),
+    && /takePersistableUriPermission\(us\.get\(k\), Intent\.FLAG_GRANT_READ_URI_PERMISSION\)/.test(bf) && /ACTION_OPEN_DOCUMENT/.test(bf),
     'big files: the system camera into the cache through PhotoProvider, CAMERA asked at the first photo, location tags removed unless kept (the platform\'s ExifInterface); the picker\'s read grant kept');
-  ok(/new Intent\(MediaStore\.ACTION_IMAGE_CAPTURE\)\.resolveActivity\(activity\.getPackageManager\(\)\) != null/.test(bf) && /if \(!cameraApp\(\)\) throw new SigeloBridge\.Refused\("no_camera", /.test(bf)
-    && bf.indexOf('if (!cameraApp())') < bf.indexOf('requestPermissions(new String[] {Manifest.permission.CAMERA}, REQ_CAMERA_PHOTO)') && /r\.no\("no_camera", /.test(bf) && !/no_camera_app/.test(bf),
-    'big files: no app answers the camera intent → refused no_camera before CAMERA is asked (and if the start still finds none)');
+  ok(/if \(cameraApps\(\)\.isEmpty\(\)\) throw new SigeloBridge\.Refused\("no_camera", NO_CAMERA\);/.test(bf)
+    && bf.indexOf('if (cameraApps().isEmpty())') < bf.indexOf('requestPermissions(new String[] {Manifest.permission.CAMERA}, REQ_CAMERA_PHOTO)') && /r\.no\("no_camera", NO_CAMERA\);/.test(bf) && !/no_camera_app/.test(bf),
+    'big files: no camera app that can take the photo → refused no_camera before CAMERA is asked (and if the start still finds none)');
+  // 0.1.23 (the stock Camera's own permissions revoked, another camera app installed: the stock one opened, said "allow Camera,
+  // Nearby devices in Settings" and nothing was taken). Every camera app is found (an implicit capture intent reaches the
+  // preinstalled one only on Android 11+: STILL_IMAGE_CAMERA too, then the capture activity by package), one whose own CAMERA is
+  // off left out, each launched explicitly; several: the system's chooser; a refusal to start → no_camera (the page's own camera).
+  { const cams = /private List<ComponentName> cameraApps\(\) \{([\s\S]*?)\n    \}\n/.exec(bf)?.[1] ?? '', sh = /private void shoot\(\) \{([\s\S]*?)\n    \}\n/.exec(bf)?.[1] ?? '';
+    ok(/new String\[\] \{MediaStore\.ACTION_IMAGE_CAPTURE, MediaStore\.INTENT_ACTION_STILL_IMAGE_CAMERA\}/.test(cams) && /pm\.checkPermission\(Manifest\.permission\.CAMERA, p\) != PackageManager\.PERMISSION_GRANTED\) continue;/.test(cams)
+      && /p\.equals\(activity\.getPackageName\(\)\)/.test(cams) && /new Intent\(MediaStore\.ACTION_IMAGE_CAPTURE\)\.setPackage\(p\)/.test(cams) && /ri\.activityInfo\.exported/.test(cams)
+      && /each\[k\] = capture\(out\)\.setComponent\(apps\.get\(k\)\);/.test(sh) && /Intent\.createChooser\(each\[0\], "Take the photo with"\)\.putExtra\(Intent\.EXTRA_INITIAL_INTENTS, Arrays\.copyOfRange\(each, 1, each\.length\)\)/.test(sh)
+      && /catch \(ActivityNotFoundException \| SecurityException e\) \{\s*pendingPhoto = null;\s*r\.no\("no_camera", NO_CAMERA\);/.test(sh) && !/resolveActivity\(/.test(code(bf))
+      && /putExtra\(MediaStore\.EXTRA_OUTPUT, out\)\s*\.addFlags\(Intent\.FLAG_GRANT_WRITE_URI_PERMISSION \| Intent\.FLAG_GRANT_READ_URI_PERMISSION\);\s*i\.setClipData\(ClipData\.newRawUri\("", out\)\);/.test(bf),
+      'camera: every camera app found (capture intent and STILL_IMAGE_CAMERA, then capture by package), one whose own CAMERA is off left out, this app never; each launched explicitly into PhotoProvider (one URI granted); several: the system\'s chooser; a refused start: no_camera'); }
+  // The page's side: no_camera → its own viewfinder (getUserMedia, which MainActivity grants this origin), the frame kept through
+  // voice-part and POST /api/transfers/keep as a doc, sent as a photo; else the plain line and the picker.
+  { const ui = read(REPO, 'apps', 'agent', 'ui.js'), pg = read(REPO, 'apps', 'contact', 'page.mjs');
+    ok(/if \(S\.transferSettings\?\.shot && typeof navigator\.mediaDevices\?\.getUserMedia === 'function'\) return shootHere\(target, who\);/.test(ui) && ui.includes("const NO_CAMERA_APP = 'No camera app answered. Pick a photo instead.';")
+      && /backend\.call\('POST', '\/api\/transfers\/keep', \{ rec, name \}\)/.test(ui) && /'POST \/api\/transfers\/keep': \(b\) => serial\(/.test(pg) && /shot: docs && typeof host\.rec\?\.keep === 'function'/.test(pg),
+      'camera: no camera app → the page\'s own viewfinder and shutter (the photo kept as a doc through voice-part and keep, sent as a photo), else "No camera app answered. Pick a photo instead." and the picker'); }
   ok(/setType\(m\.optBoolean\("images", false\) \? "image\/\*" : "\*\/\*"\)/.test(bf), 'big files: the picker for pictures only when the page asks images (the composer\'s Photo), any file otherwise');
   ok(/putExtra\(Intent\.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple\)/.test(bf) && /getClipData\(\)/.test(bf) && /put\("docs", a\)\.put\("picked", picked\)/.test(bf) && /PICK_MAX = 16/.test(bf),
     'big files: several picked at once when the page asks multiple (EXTRA_ALLOW_MULTIPLE, the ClipData\'s items in order, at most 16) → {docs, picked}');

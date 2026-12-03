@@ -76,8 +76,11 @@ import java.util.regex.Pattern;
  *
  * Share into sigelo (the manifest's ACTION_SEND filter; SigeloBridge "share-take", "share-drop"): one text or one file
  * from another app, at a start or onNewIntent, held by the bridge for the page as {ev:"share"} (a start: once its port is open).
+ * A file is copied into the cache the moment its intent arrives (HeldShare.take, first thing in onCreate and onNewIntent):
+ * the read grant Android attaches to it ends with the activity that received it, and the page reads the copy only.
  * One page per process: a second MainActivity (a share Android started in the sending app's task, beside the one running)
- * hands its intent to the running one, brings that one's task to the front and finishes before it makes a WebView; its page
+ * hands its intent and its file's copy to the running one, brings that one's task to the front and finishes (once the file's
+ * stream is open) before it makes a WebView; its page
  * would have opened the identity a second time, refused busy by the page's lock (platform-web.mjs lockOwner).
  *
  * Stay connected (StayConnected, SigeloBridge "stay"): with the switch on, the foreground service is started as the
@@ -142,15 +145,23 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        // Another MainActivity runs its page here already: the intent to it, its task in front, this one gone (no second page).
         MainActivity other = running.get();
-        if (other != null && other != this && !other.isFinishing() && !other.isDestroyed()) {
+        boolean second = other != null && other != this && !other.isFinishing() && !other.isDestroyed();
+        // A shared file first of all (HeldShare): its copy started while the read grant Android gave this activity holds (it
+        // ends with this activity); from here on the intent carries no URI. Not at a restart (the grant is gone by then).
+        Runnable whenOpen = null;
+        if (second) whenOpen = this::finish;
+        HeldShare held = saved == null ? HeldShare.take(this, getIntent(), whenOpen) : null;
+        // Another MainActivity runs its page here already: the intent and the copy to it, its task in front, this one gone (no
+        // second page): at once, or once the shared file's stream is open (finishing sooner would end the grant first).
+        if (second) {
             handedOver = true;
-            other.handOver(getIntent());
-            finish();
+            other.handOver(getIntent(), held);
+            if (held == null) finish();
             return;
         }
         running = new WeakReference<>(this);
+        if (saved == null) HeldShare.sweep(this);
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         web = new WebView(this);
         setContentView(web);
@@ -173,23 +184,29 @@ public final class MainActivity extends Activity {
         // Started by a tap on one of our notifications (not a restart that brings back the same intent).
         if (saved == null) opened(getIntent());
         // Started by a share from another app (ACTION_SEND): held for the page (a restart does not bring it twice).
-        if (saved == null) shared(getIntent());
+        if (saved == null) shared(getIntent(), held);
     }
 
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        HeldShare held = HeldShare.take(this, i, null);   // first: the copy while this activity's grant holds
         setIntent(i);
         opened(i);
-        shared(i);
+        shared(i, held);
     }
 
-    /** A second MainActivity's intent (onCreate): as onNewIntent would bring it, then this task in front. */
+    /**
+     * A second MainActivity's intent (onCreate) and the copy of its shared file it started (held: null when none; never the
+     * URI, which the intent no longer carries): as onNewIntent would bring them, then this task in front.
+     */
     @SuppressWarnings("deprecation")   // RecentTaskInfo.persistentId: the task's id on API 28 (taskId from 29)
-    private void handOver(Intent i) {
+    private void handOver(Intent i, HeldShare held) {
         if (i != null && (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             opened(i);
-            shared(i);
+            shared(i, held);
+        } else if (held != null) {
+            held.drop();
         }
         ActivityManager am = getSystemService(ActivityManager.class);
         if (am == null) return;
@@ -217,13 +234,17 @@ public final class MainActivity extends Activity {
 
     /**
      * A share from another app (the manifest's ACTION_SEND filter): to the bridge, which holds one at a time (a second replaces
-     * it) and tells the page. The lock is asked as at any start or return (onStart): the page stays hidden until then.
+     * it) and tells the page; a file as its copy (held, HeldShare.take), never its URI. The lock is asked as at any start or
+     * return (onStart): the page stays hidden until then.
      */
-    private void shared(Intent i) {
-        if (i == null || !Intent.ACTION_SEND.equals(i.getAction()) || bridge == null) return;
+    private void shared(Intent i, HeldShare held) {
+        if (i == null || !Intent.ACTION_SEND.equals(i.getAction()) || bridge == null) {
+            if (held != null) held.drop();
+            return;
+        }
         // Opened again from the recent apps, the task's first intent comes back with it: that share was handled then.
         if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
-        bridge.shared(i);
+        bridge.shared(i, held);
     }
 
     /** Set by the bridge (secure, door) while a new identity's words are on screen: Back does nothing then. Else Back is the page's. */
@@ -247,6 +268,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        if (handedOver) return;   // a second instance waiting for its shared file's stream: no page, no lock of its own
         if (awayAt >= 0 && bridge != null && SystemClock.elapsedRealtime() - awayAt >= bridge.lockAfter() * 60_000L) locked = true;
         awayAt = -1;
         // Our own prompt in front (afterAuth set) hid this activity: its answer comes in onActivityResult.
@@ -291,12 +313,17 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (handedOver) return;
         if (web != null) web.onResume();
         UnifiedPush.seen(this);   // a push wake's notification: the app is open, the page fetches
     }
 
     @Override
     protected void onPause() {
+        if (handedOver) {
+            super.onPause();
+            return;
+        }
         if (web != null) web.onPause();   // animations only: the page's JavaScript (the carrier) runs on
         StayConnected.follow(this, StayConnected.on(this));
         super.onPause();

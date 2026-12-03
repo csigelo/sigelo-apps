@@ -3,6 +3,11 @@
 Short commit hashes cited in this repository refer to the pre-publication development
 history, which is not public. This public history starts at the import of 2026-10-13.
 
+## unreleased
+
+- **app, Android:** Camera opens any camera app on the phone (several: Android's chooser), not just the stock one; with none, the photo is taken in the app, else "No camera app answered. Pick a photo instead."
+- **app, Android:** a file shared from another app is copied into the app's cache as it arrives: sending it no longer fails with "The grant to read it is gone"; over 16 GiB: one plain sentence; Cancel deletes the copy.
+
 ## v0.1.23 — 2026-12-03
 
 - **This release:** the apps alone, from csigelo/sigelo-apps: one page per own agent, the Agents tab, plain words for errors and busy, files by a Privacy setting, code boxes with Copy, the share fix.

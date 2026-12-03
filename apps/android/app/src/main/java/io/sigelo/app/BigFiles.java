@@ -5,11 +5,14 @@ import android.Manifest;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.media.ExifInterface;
 import android.media.MediaScannerConnection;
@@ -40,10 +43,15 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
@@ -56,10 +64,11 @@ import java.util.regex.Pattern;
  *   big-pick   the system's document picker (ACTION_OPEN_DOCUMENT; images: pictures only); the read grant kept (a resume after a
  *              restart still reads it) → {doc, name, size, mtime} | {cancelled}; multiple: several may be chosen (EXTRA_ALLOW_MULTIPLE,
  *              at most PICK_MAX) → {docs: [{doc, name, size, mtime}, …], picked: how many were chosen} | {cancelled}
- *   big-photo  the system's camera (ACTION_IMAGE_CAPTURE) into this app's cache through PhotoProvider; CAMERA
- *              asked at the first (declared for the scan, Android refuses the intent until it is granted);
- *              the location tags removed unless keepLocation → {doc, name, size, mtime} | {cancelled};
- *              refused no_camera when no app answers the intent (the page offers the picker instead)
+ *   big-photo  a camera app (ACTION_IMAGE_CAPTURE, explicit per app; several: the system's chooser) into this app's cache
+ *              through PhotoProvider; CAMERA asked at the first (declared for the scan, Android refuses the intent until it
+ *              is granted); the location tags removed unless keepLocation → {doc, name, size, mtime} | {cancelled};
+ *              refused no_camera when no camera app can take it (none, or only ones whose own camera permission is off):
+ *              the page takes the photo itself (getUserMedia, big-keep), else offers the picker
  *   big-hash   each 1 MiB chunk's SHA-256 and the whole file's, here (the page would take minutes) → {name, size, mtime, sha256, hashes}
  *   big-stat   {size, mtime}: the sender checks the file is still the one hashed
  *   a range    GET ORIGIN/.big/<doc>?size=&mtime=&from=&to= (MainActivity.serve → range): those bytes (≤ 1 MiB),
@@ -76,7 +85,8 @@ import java.util.regex.Pattern;
  *              in the cache beside the photos, under its name → {doc, name, size, mtime, url}: sent as a photo is
  *   big-url    a file that landed (a content URI of the media store) as a doc the page reads → {doc, name, size, mtime, url}:
  *              a voice message played in the page (read back by range)
- *   shared     a file shared into sigelo from another app (SigeloBridge share-take) as a doc of the profile: → as big-pick
+ *   held       a file shared into sigelo from another app (SigeloBridge share-take), copied when its intent arrived (HeldShare),
+ *              as a doc of the profile: → as big-pick
  *   mic        RECORD_AUDIO asked at a tap on Voice (before the page's getUserMedia, the only dialog: MainActivity grants
  *              the WebView's own ask once the permission exists) → {granted: true}; refused mic_permission (the next tap
  *              asks again); once Android no longer shows the dialog (refused twice, "don't ask again") mic_blocked at
@@ -261,8 +271,9 @@ final class BigFiles {
 
     void photo(JSONObject m, Reply r) throws SigeloBridge.Refused {
         String profile = profileOf(m);
-        // No app answers the camera intent (0.1.16: the stock camera disabled, the tap did nothing): said, before CAMERA is asked.
-        if (!cameraApp()) throw new SigeloBridge.Refused("no_camera", "no camera app on this phone");
+        // No camera app that can take it (0.1.16: the stock camera disabled, the tap did nothing; 0.1.23: the stock camera's own
+        // permissions off, it opened only to say so): said before CAMERA is asked; the page takes the photo itself then.
+        if (cameraApps().isEmpty()) throw new SigeloBridge.Refused("no_camera", NO_CAMERA);
         if (pendingPhoto != null) pendingPhoto.no("cancelled", "another photo");
         pendingPhoto = r;
         pendingPhotoProfile = profile;
@@ -285,23 +296,69 @@ final class BigFiles {
     private void shoot() {
         Reply r = pendingPhoto;
         if (r == null) return;
+        List<ComponentName> apps = cameraApps();
+        if (apps.isEmpty()) {
+            pendingPhoto = null;
+            r.no("no_camera", NO_CAMERA);
+            return;
+        }
         String doc = newToken();
         File f = new File(photos(activity), doc + ".jpg");
         Uri out = PhotoProvider.uriOf(f.getName());
-        Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
-            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // One app: straight to it. Several: the system's chooser offers each (an explicit intent per app: the person's own
+        // camera app too, which an implicit capture intent no longer reaches on Android 11+).
+        Intent[] each = new Intent[apps.size()];
+        for (int k = 0; k < each.length; k++) each[k] = capture(out).setComponent(apps.get(k));
+        Intent go = each[0];
+        if (each.length > 1) {
+            go = Intent.createChooser(each[0], "Take the photo with").putExtra(Intent.EXTRA_INITIAL_INTENTS, Arrays.copyOfRange(each, 1, each.length))
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
         pendingPhotoDoc = doc;
         try {
-            activity.startActivityForResult(i, REQ_PHOTO);
-        } catch (ActivityNotFoundException e) {
+            activity.startActivityForResult(go, REQ_PHOTO);
+        } catch (ActivityNotFoundException | SecurityException e) {
             pendingPhoto = null;
-            r.no("no_camera", "no camera app on this phone");
+            r.no("no_camera", NO_CAMERA);
         }
     }
 
-    /** An app answers ACTION_IMAGE_CAPTURE (Android 11+: seen through the manifest's <queries>). */
-    private boolean cameraApp() {
-        return new Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(activity.getPackageManager()) != null;
+    private static final String NO_CAMERA = "no camera app can take the photo";
+
+    /** The capture intent: the photo into this app's cache through PhotoProvider, the one URI granted (write and read). */
+    private static Intent capture(Uri out) {
+        Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.setClipData(ClipData.newRawUri("", out));
+        return i;
+    }
+
+    /**
+     * The camera apps that can take the photo, each by its activity (an explicit intent per app). Android 11+ lets an
+     * implicit ACTION_IMAGE_CAPTURE reach the preinstalled camera only, so an installed camera app is found by its
+     * STILL_IMAGE_CAMERA launcher as well (both in the manifest's <queries>), then asked for ACTION_IMAGE_CAPTURE by package.
+     * Left out: an app whose own CAMERA permission is off (0.1.23: the stock Camera, its permissions revoked, opened only to
+     * say "allow Camera, Nearby devices in Settings" and nothing was taken), and this app.
+     */
+    private List<ComponentName> cameraApps() {
+        PackageManager pm = activity.getPackageManager();
+        Set<String> pkgs = new LinkedHashSet<>();
+        for (String action : new String[] {MediaStore.ACTION_IMAGE_CAPTURE, MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA}) {
+            for (ResolveInfo ri : pm.queryIntentActivities(new Intent(action), 0)) {
+                if (ri.activityInfo != null) pkgs.add(ri.activityInfo.packageName);
+            }
+        }
+        List<ComponentName> out = new ArrayList<>();
+        for (String p : pkgs) {
+            if (p.equals(activity.getPackageName()) || pm.checkPermission(Manifest.permission.CAMERA, p) != PackageManager.PERMISSION_GRANTED) continue;
+            for (ResolveInfo ri : pm.queryIntentActivities(new Intent(MediaStore.ACTION_IMAGE_CAPTURE).setPackage(p), 0)) {
+                if (ri.activityInfo != null && ri.activityInfo.exported) {
+                    out.add(new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name));
+                    break;
+                }
+            }
+        }
+        return out;
     }
 
     /** The microphone for a voice message: RECORD_AUDIO asked at the first, its answer to the page. */
@@ -529,25 +586,23 @@ final class BigFiles {
         return describe(profile, doc, "f:" + file);
     }
 
-    /** A shared file's name and size (SigeloBridge.shared, off the main thread), before a profile holds it as a doc. */
-    JSONObject peek(Uri u) throws SigeloBridge.Refused, JSONException {
-        String where = "u:" + u;
-        return new JSONObject().put("name", nameOf(where)).put("size", statOf(where)[0]);
-    }
-
     /**
-     * A file shared into sigelo (SigeloBridge share-take) as a doc of this profile, sent as a picked one is (big-hash, ranges).
-     * The sending app's grant lasts while this activity does; kept for good when it was given persistable (rarely).
+     * A file shared into sigelo (SigeloBridge share-take) as a doc of this profile: the copy HeldShare made when the intent
+     * arrived (never the sending app's URI, whose grant ends with the activity that received it), moved beside the photos and
+     * sent as a photo taken is (big-hash, ranges). → as big-pick
      */
-    JSONObject shared(String profile, Uri u) throws SigeloBridge.Refused, JSONException {
-        try {
-            activity.getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (SecurityException e) {
-            // not persistable: it reads while the grant lasts (a resume after a restart: file_changed)
+    JSONObject held(String profile, HeldShare h) throws SigeloBridge.Refused, JSONException {
+        File from = h.claim();
+        String doc = newToken(), file = doc + h.ext();
+        File to = new File(photos(activity), file);
+        if (!from.renameTo(to)) {
+            //noinspection ResultOfMethodCallIgnored
+            from.delete();
+            throw new SigeloBridge.Refused("share", HeldShare.UNREADABLE);
         }
-        String doc = newToken();
-        keepDoc(profile, doc, "u:" + u);
-        return describe(profile, doc, "u:" + u);
+        prefs.edit().putString("name." + file, h.name()).apply();
+        keepDoc(profile, doc, "f:" + file);
+        return describe(profile, doc, "f:" + file);
     }
 
     /** A file that landed (the media store's content URI) as a doc the page reads by its URL: one doc per URI. */

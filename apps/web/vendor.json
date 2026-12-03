@@ -195,7 +195,7 @@
   },
   "vendor/contact/page.mjs": {
    "from": "apps/contact/page.mjs",
-   "sha256": "02ccf0f452085316324a0611f38251bd925359d3a70e5f587965e0ab89cd56c3"
+   "sha256": "92cbd2f493eba14c8faffaa11d5531743e66786c365c7e4146e88dcdb5989cf1"
   },
   "vendor/contact/photo.mjs": {
    "from": "apps/contact/photo.mjs",
@@ -311,7 +311,7 @@
   },
   "vendor/ui.js": {
    "from": "apps/agent/ui.js",
-   "sha256": "2e82f23a74ca342733ae2c7673415bd8397cd72597192e0cf0ceb3f46904f13e"
+   "sha256": "49922b4b05750d305b9ddb5aa61942c9fa6536afd2d0f843c67664de6572c5a3"
   }
  }
 }

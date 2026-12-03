@@ -30,7 +30,7 @@ library, no tracker), AGPL-3.0-only.
 
 Reproducible build: `Binaries:` is our release APK, `AllowedAPKSigningKeys:` its certificate. A run
 that rebuilds the tag the way the build server does (Debian's OpenJDK 21) and copies our signature
-onto it: <REPRODUCE-RUN-URL>. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.23
+onto it: https://github.com/csigelo/sigelo-apps/actions/runs/47106617660. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.23
 
 Notes for review:
 - `npm ci --ignore-scripts` in prebuild fetches the page's JavaScript packages (all MIT, sigelo among them), pinned by
@@ -70,13 +70,14 @@ Notes for review:
 1. Release v0.1.23, the apps alone (release/RELEASE.md). The APK ceremony signs with `--alignment-preserved` and
    its last line (the signed APK begins with the unsigned one) is silent.
 2. Here: `versionName: 0.1.23`, `versionCode: 15`, `CurrentVersion`, `CurrentVersionCode` and
-   `changelogs/15.txt` are set; `commit:` is still v0.1.22's (b8f67df35062…): set it to
-   `git -C <sigelo-apps clone> rev-parse 'v0.1.23^{commit}'`; `node apps/android/check.mjs`.
+   `changelogs/15.txt` are set; `commit:` is v0.1.23's, 23b0f5b4ff556d255358f874ca95e5fb682583dd
+   (`git -C <sigelo-apps clone> rev-parse 'v0.1.23^{commit}'`, set 2026-12-03); `node apps/android/check.mjs`.
 3. The compare run on the tag; its verdict must say REPRODUCIBLE and
    `ref: the published sigelo-0.1.23.apk vs debian-21: MATCH`:
    ```sh
-   gh workflow run android-reproduce.yml -R csigelo/sigelo-apps --ref main -f ref=v0.1.23 -f expect=<CI unsigned SHA-256 of v0.1.23>
+   gh workflow run android-reproduce.yml -R csigelo/sigelo-apps --ref main -f ref=v0.1.23 -f expect=793b292731addd7cf3c1d3b48a307fc680c8aad5106bad1df8656a412773fded
    ```
+   Done 2026-12-03: run 47106617660, REPRODUCIBLE, published APK vs debian-21: MATCH.
 4. F-Droid's own build, on the VPS or the laptop (Docker, about 30 minutes; the container is
    thrown away, so `--on-server` may run the recipe's `sudo` in it):
    ```sh

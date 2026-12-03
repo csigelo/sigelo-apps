@@ -2130,7 +2130,9 @@ function transferRoutes({ X, engine, host, carrier, identity, serial, contactOf,
   const strip = ({ file: _f, ...r }) => r;
   const docs = typeof host.pick === 'function';
   const settings = async () => ({ ...X.settings({ identity }), tor_daemon: await X.torCaps(X.torConfig()), direct_available: (await X.loadRtc()) !== null,
-    pick: docs, camera: typeof host.photo === 'function', open: typeof host.open === 'function', voice: typeof host.rec?.keep === 'function', mic: typeof host.mic === 'function' });
+    pick: docs, camera: typeof host.photo === 'function', open: typeof host.open === 'function', voice: typeof host.rec?.keep === 'function', mic: typeof host.mic === 'function',
+    // shot: a photo the page took itself (no camera app answered) kept here as a doc (POST /api/transfers/keep).
+    shot: docs && typeof host.rec?.keep === 'function' });
   // A file to send: a path on this computer, or a doc picked on this phone (never both, each where it is).
   const sourceOf = (b) => {
     if (docs) return typeof b['doc'] === 'string' && b['doc'] !== '' ? { doc: b['doc'] } : refuse(400, 'body', 'doc: a file picked on this phone (POST /api/transfers/pick or /photo)');
@@ -2220,6 +2222,13 @@ function transferRoutes({ X, engine, host, carrier, identity, serial, contactOf,
       if (off + bytes.length > VOICE_SIZE_MAX) refuse(400, 'voice', `a voice message is at most ${VOICE_SIZE_MAX / 2 ** 20} MiB`);
       await host.rec.write(rec, off, bytes);
       return { rec, size: off + bytes.length };
+    }) }),
+    // A photo the page took itself (no camera app answered: its own viewfinder, a JPEG with no location in it), written with
+    // voice-part as a recording is, kept as a doc of this phone → { doc, name, size, mtime, url }: then sent as a photo taken is.
+    ...(docs && host.rec && { 'POST /api/transfers/keep': (b) => serial(async () => {
+      const rec = recOf(b), name = b['name'];
+      if (typeof name !== 'string' || !/^[A-Za-z0-9_-]{1,64}\.jpg$/.test(name)) refuse(400, 'body', 'name: a photo\'s name (letters, digits, _ and -, then .jpg)');
+      return call(() => host.rec.keep(rec, name));
     }) }),
     // A voice message's recording that landed here, to play: {id, type, data (base64)}.
     ...(host.rec && { 'GET /api/transfers/audio': (_, q) => call(async () => {
