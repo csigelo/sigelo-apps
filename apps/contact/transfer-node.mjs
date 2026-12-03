@@ -13,7 +13,8 @@
 //   accept({ carrier, identity, id, direct, via, local })      the receiver's yes (free disk checked); the engine offers
 //   decline / cancel / resume / forget({ carrier, identity, id, local })
 //   intake({ carrier, identity, compared }) → the files asked: manifests and ends filed by a process with no engine (inbox)
-//   list({ carrier, identity }) → { out, in, direct, auto, settings }; setDirect({ carrier, identity, contact, on });
+//   list({ carrier, identity }) → { out, in, direct, route, auto, settings }; setDirect({ carrier, identity, contact, on });
+//   setRoute({ carrier, identity, contact, route }) (direct, relay, tor; null: the default)
 //   setAuto({ carrier, identity, contact, mb }); settings({ identity, patch })
 //   const e = new Engine({ carrier, identity, rtc, tor, stun, pro, compared, onEvent }); e.kick(); await e.idle(); e.live(); await e.close()
 //
@@ -43,7 +44,7 @@ import { sendable, transact } from './platform-node.mjs';
 import * as E from './transfer-engine.mjs';
 import { CHUNK, MAX_SIZE, T, TRANSFER_LABEL, chunkLength, chunksOf, deframer, enframe, frames, readFrame } from './transfer.mjs';
 
-export const { FILE_V, contactOf, directFor, trustOf } = E;
+export const { FILE_V, contactOf, directFor, routeFor, trustOf } = E;
 export { TRANSFER_LABEL };
 const TOR_CONNECT_MS = 120_000, TOR_PROBE_MS = 1500;
 
@@ -169,6 +170,7 @@ export const cancel = (o) => E.cancel({ ...o, io: ioOf(o) });
 export const forget = (o) => E.forget({ ...o, io: ioOf(o) });
 export const list = (o) => E.list({ ...o, io: ioOf(o) });
 export const setDirect = (o) => E.setDirect({ ...o, io: ioOf(o) });
+export const setRoute = (o) => E.setRoute({ ...o, io: ioOf(o) });
 export const setAuto = (o) => E.setAuto({ ...o, io: ioOf(o) });
 export const settings = ({ identity, patch, now }) => E.settings({ io: nodeIo(identity), patch, ...(now !== undefined && { now }) });
 /** The STUN servers for a transfer with contact c: SIGELO_STUN, else this agent's relay host and the contact's, port 3478. */

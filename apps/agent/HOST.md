@@ -19,7 +19,8 @@ Use this folder) and start a new session there; the chat stays. Only folders ins
 home); hidden folders are not listed, links out of it are refused. The choice is kept in `<name>.folder.json` beside the spool
 and wins over `--cwd` until the unit's `--cwd` itself changes. **Login**: signed in as the account `claude auth status` names,
 not signed in, not known, or signing in; Sign in opens the link and takes the code. **New session**: forgets the conversation,
-keeps the chat and settings; it waits for a running turn.
+keeps the chat and settings; it waits for a running turn. A rename of the agent in the app reaches the host too: its own lines
+use that name from then on, kept in `<name>.settings.json` beside the spool.
 Service: `service install --host claude`, one unit per identity.
 SDK: `sigelo-agent sdk install` (checked; skipped by npm: `~/.local/share/sigelo-agent/sdk`).
 `host acp -- <command…>`: the same with any ACP agent; its permission requests are approvals.

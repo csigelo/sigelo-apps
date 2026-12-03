@@ -1,0 +1,4 @@
+One page per agent of yours: its settings, session and messages; a gear in its chat opens it.
+The Agents tab lists yours, friends' agents and those waiting for you; one Add an agent.
+Errors in plain words. How files go is one Privacy setting, never a question mid-send.
+Code in a message sits in a box with Copy. Sharing from another app lands in the open app.

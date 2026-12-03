@@ -33,7 +33,7 @@ const DIST = join(SITE, 'dist');
 const ORIGIN = 'https://sigelo.io';
 if (!existsSync(join(DIST, 'index.html'))) { console.error('FAIL no site/dist/index.html: run node site/build.mjs first'); process.exit(1); }
 // The tables the build renders from (importing it builds nothing): the official names and the page list.
-const { DOMAINS, HOSTS, CONTENT_HOSTS, REPOSITORIES, PAGES: PAGE_LIST, REPO, RELAY_LIVE, OFFICIAL, BEFORE_LAUNCH, PAYMENT_PLACES, VALUE_SOURCES, securityDomainsLine, packagesAt, RELEASED, BRAND, BRAND_FILES, PROTO, at, lastCommit } = await import('../build.mjs');
+const { DOMAINS, HOSTS, CONTENT_HOSTS, REPOSITORIES, PAGES: PAGE_LIST, REPO, RELAY_LIVE, OFFICIAL, BEFORE_LAUNCH, PAYMENT_PLACES, VALUE_SOURCES, securityDomainsLine, packagesAt, RELEASED, APPS_RELEASED, APPS_TAG, BRAND, BRAND_FILES, PROTO, at, lastCommit } = await import('../build.mjs');
 // A repository path, in this tree or in the protocol checkout (site/build.mjs `at`, SIGELO_PROTOCOL_DIR).
 const atj = (...p) => at(join(...p));
 const git = (...a) => execFileSync('git', ['-C', ROOT, ...a], { encoding: 'utf8' }).trim();
@@ -504,6 +504,11 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
     && rel.files.length === sums.length && rel.files.every((f, i) => f.sha256 === sums[i][0] && f.name === sums[i][1] && f.url === `${ORIGIN}/releases/${rel.tag}/${f.name}`),
     `index.json: release.mirror, and release.files = site/src/releases/${rel.tag}.SHA256SUMS (${rel.files?.length} files)`);
   if (rel.tag === `v${rel.version}`) ok([...rel.files.map((f) => f.name), 'SHA256SUMS'].sort().join() === [...rel.artefacts].sort().join(), `index.json: release.files of ${rel.tag} = release.artefacts (+ SHA256SUMS)`);
+  // The apps may release alone (a later tag, sigelo unchanged): their version and mirror follow the highest apps tag.
+  if (rel.apps) ok(rel.apps.version === APPS_RELEASED && (!APPS_TAG || (rel.apps.tag === APPS_TAG && rel.apps.mirror === `${ORIGIN}/releases/${APPS_TAG}/apps/`))
+    && rel.apps.artefacts.includes(`sigelo-agent-${APPS_RELEASED}.tgz`) && readFileSync(join(SITE, 'src', 'adopt.md'), 'utf8').includes('sigelo-agent@{{apps_version}}')
+    && readFileSync(join(DIST, 'adopt.md'), 'utf8').includes(`npm i -g sigelo-agent@${APPS_RELEASED}`) && readFileSync(join(DIST, 'adopt.md'), 'utf8').includes(`npm i sigelo@${rel.version}`),
+    `index.json: release.apps at v${APPS_RELEASED} (${APPS_TAG ?? 'no tag'}); /adopt installs sigelo-agent@${APPS_RELEASED} and sigelo@${rel.version}`);
   ok(!files.some((f) => f.startsWith('/releases/')), 'dist has no /releases/ (the mirror lives on the server, outside dist/)');
   // The official names: index.json `official`, SECURITY.md "Official channels", one line on / and
   // /contact, all following site/src/official.mjs OFFICIAL: DOMAINS from the relay launch
@@ -534,8 +539,8 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
     && of.parked?.join() === domains.filter((d) => d.role === 'parked').map((d) => d.name).join()
     && JSON.stringify(of.reserved) === JSON.stringify(Object.fromEntries(domains.filter((d) => d.role === 'reserved').map((d) => [d.name, d.what])))
     && of.repositories?.join() === OFFICIAL.repositories.join() && of.repository === REPO && JSON.stringify(of.payment_details_only_on) === JSON.stringify(OFFICIAL.payment_places)
-    && of.npm_user === 'csigelo' && of.maintainer === 'csigelo' && of.packages?.join() === packagesAt(RELEASED).join() && of.releases?.includes(`${ORIGIN}/releases/`),
-    `index.json: official follows OFFICIAL (domains, content, redirects, pending, reserved, parked, repositories, payment places), issuer_did = world.issuer, npm_user, the ${of.packages?.length} packages of v${RELEASED} (sigelo-contact from 0.1.2, which SECURITY.md must then name: below), maintainer`);
+    && of.npm_user === 'csigelo' && of.maintainer === 'csigelo' && of.packages?.join() === packagesAt(APPS_RELEASED).join() && of.releases?.includes(`${ORIGIN}/releases/`),
+    `index.json: official follows OFFICIAL (domains, content, redirects, pending, reserved, parked, repositories, payment places), issuer_did = world.issuer, npm_user, the ${of.packages?.length} packages of v${APPS_RELEASED} (sigelo-contact from 0.1.2, which SECURITY.md must then name: below), maintainer`);
   // SECURITY.md's "Nobody from the project…" line, as data: a payment address comes only with an
   // invoice the buyer asked for, over the SimpleX address on /contact (sigelo.ai's index.json has the
   // same two fields; relay/site/build.mjs --launch refuses the older ones).

@@ -3,8 +3,32 @@
 Short commit hashes cited in this repository refer to the pre-publication development
 history, which is not public. This public history starts at the import of 2026-10-13.
 
-## unreleased
+## v0.1.23 — 2026-12-03
 
+- **This release:** the apps alone, from csigelo/sigelo-apps: one page per own agent, the Agents tab, plain words for errors and busy, files by a Privacy setting, code boxes with Copy, the share fix.
+- **Wire:** `sigelo/0` unchanged since 0.1.21 (last changed 2026-10-19); `sigelo-group/2` unchanged since 0.1.22. The files route is a local setting; `sigelo-host-set/0` `{name}` and `{ask}` are app to own host only.
+- **npm:** `sigelo` stays at 0.1.22 (ts/src unchanged); the seven app packages move to 0.1.23 and pin `sigelo@^0.1.22`. Apps-only releases: release/RELEASE.md, VERSIONING.md §4.
+- **release:** pack-test.sh installs the `sigelo` the apps pin; mirror-release.sh `--apps-only` mirrors an apps tag alone, `latest` stays the protocol's; sigelo.io installs the apps at their own tag.
+- **site deploy:** deploy.sh and check.mjs take ts/, world/, accept/ and test-vectors.json from `SIGELO_PROTOCOL_DIR` (a protocol clone) and refuse before the upload without it.
+- **relay:** ws 8.23.1 (the ping-flood fix), as in apps/contact; the relay deploys from the apps repository (relay/ a subfolder, `--from DIR`, the apps commit recorded).
+- **CI:** the apps repository's first runs: Windows file URLs, the key agent's install-unit refused on Windows, the MCP test's file modes only where the platform has them.
+- **app:** a gear in the header of every chat with your own agent opens its page (model, effort, permissions, session); its name opens the same page.
+- **app, agent:** before your agent has said what can be set, its page shows the rows as "Not known yet" and that it asks; after 15 s, Ask again (its host sends them again) and Message.
+- **app:** one page per own agent: settings, session, allowance, its messages and alerts, about. The chat, the Agents tab and a group's member row open it; its name and kind read the same in every view.
+- **app:** a "/" button beside "+" in your agent's chat lists every command it takes, one line each; the first time, one line under the box says so. Typing "/" still works.
+- **app:** "busy" said as one plain card everywhere: "Sigelo is open somewhere else on this phone. Close it there, then try again." with Try again and Cancel, no identity shown; Share to… says "Still connecting…".
+- **app:** every error in plain words: one table from each refusal's code to a sentence; no code and no identity string reaches a screen; "Copy details" copies the technical text for support.
+- **app:** the Agents tab lists every agent you talk to: Yours (online, model and allowance on the row), Friends' agents, Waiting for you; one "Add an agent". Only the empty state says where an agent's key comes from.
+- **app:** Add an agent: "Enrol one of mine" (key from my words) or "Add someone's agent" (code or link). Renamed: "How old this identity is", "Public code for your website or shop", "Its messages", "Friends' agents".
+- **app:** first run: "Name this phone" with no question about agents, the test network under More options; an empty Chats says "Share your code with a person, or add your agent." with those two buttons.
+- **app:** New group is name, who, create; where the group lives (its relay) sits under More options. One kind of group on screen: no "Move to a home group" card (a row under the group's More options).
+- **app, agent:** renaming your agent in the app reaches its host: it uses the new name in its own lines and keeps it across restarts (beside its spool).
+- **app:** an own agent online for a minute that never said what can be set: its page says "This agent runs without a host, so it has no settings here" and hides the Session card, until it does.
+- **app:** an agent's page allows screenshots again (its settings are what people share to ask for help); only the sheets that show a secret (words, keys, codes) block them.
+- **app:** a send never asks how it goes: Settings, Privacy sets it for everyone (through the relay, direct, Tor), a person's page under More. A photo shows one state word; Files shows no address.
+- **app:** a person's Chat settings show what people use: the four words, Message, Introduce, Mute, Can call me, Rename. "This is", Their files, How files go, Clear, Delete and Block sit under More.
+- **app:** the profile chip shows your name only; the Profiles sheet says once what the four words are for. "Tap your name to switch profiles" shows only with two profiles or more.
+- **app:** code in a bubble is delimited: a fenced block is one bordered box with Copy in its corner (exactly its text); ``` inside a longer fence or mid-line no longer splits it; inline code has its own background.
 - **app:** sharing from another app lands in the running app (a second page opened the identity again, refused busy); "Share to…" lists the chats at once from local data, never "Loading…" for good.
 
 ## v0.1.22 — 2026-12-01

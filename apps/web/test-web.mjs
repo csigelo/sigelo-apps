@@ -498,6 +498,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     sh1: () => root.all().find((e) => e.className === 'sheet')?.all().find((e) => e.tagName === 'H1')?.textContent,
     field: (label) => { const l = root.all().find((e) => e.tagName === 'LABEL' && e.textContent === label); return l ? root.all().find((e) => (e.attrs.id ?? e.id) === l.attrs.for) : undefined; },
   });
+  const AGENT_PAGE = 'agent';   // the one agent page's screen
   const PKG_VERSION = JSON.parse(readFileSync(join(HERE, '..', 'agent', 'package.json'), 'utf8')).version;
   const root = new El('main'), body = new El('body'), intervals = [];
   const W_ = { workers: [{ worker: 0, name: 'phone', did: 'did:sigelo:zPhone000000000000000000000000000000000000000000', original: 'did:sigelo:zPhone000000000000000000000000000000000000000000', rank: 'full', placed: 'device', at: 1761400000, status: 'enrolled', revoked: null, seen: null, tier: null, contact: null, local: 'phone', attested_until: null, enrolling: null }] };
@@ -594,23 +595,48 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   sandbox.globalThis = sandbox;
   scroll.win = sandbox.window;
   vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sandbox);
+  {
+    // UX review 8: each renamed label gone in its old form, from the app (ui.js), the page's API (page.mjs) and UI-API.md.
+    const OLD = ['Enrol agent', 'Proof of age', 'Public invite', 'What it may do', 'Their agents', 'Other agents', 'Agents of your contacts'];
+    const srcs = [join(HERE, 'vendor', 'ui.js'), join(REPO, 'apps', 'contact', 'page.mjs'), join(REPO, 'apps', 'agent', 'UI-API.md')].map((f) => readFileSync(f, 'utf8'));
+    const left = OLD.filter((t) => srcs.some((s) => s.includes(t)));
+    ok(left.length === 0, `renames: no "Enrol agent", "Proof of age", "Public invite", "What it may do", "Their agents", "Other agents", "Agents of your contacts" left (${left})`);
+  }
   const settle = () => sleep(30);
   const poll = async () => { await intervals.find(([, ms]) => ms === 2000)[0](); await settle(); };
   const { btn, aria, has, h1, sheet, sh1 } = kit(root);
   const back = async () => { await aria('Back', 'BUTTON').click(); await settle(); await poll(); };
   const tabBtn = (t) => root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-tab'] === t);
   await settle(); await poll();
-  ok(h1() === 'Chats' && has('No chats yet') && btn('Start a chat') && btn('Enrol an agent') && btn('New chat')?.className === 'fab'
+  ok(h1() === 'Chats' && has('No chats yetShare your code with a person, or add your agent.') && btn('Share my code')?.className === 'btn pri' && btn('Add an agent') && !btn('Start a chat') && !btn('Enrol an agent') && btn('New chat')?.className === 'fab'
     && root.all().filter((e) => e.attrs['data-tab']).map((e) => e.textContent).join() === 'Chats,Agents,Me' && tabBtn('chats').attrs['aria-current'] === 'page',
-    'ui.js: the first screen is Chats (empty: No chats yet, Start a chat, Enrol an agent), the New chat button; tabs Chats, Agents, Me (Wallet off: no tab)');
-  ok(root.all().some((e) => e.className === 'pchip' && e.textContent.includes('Sigelo') && e.textContent.includes('amber · otter · violin · harbor')), 'top bar: the profile chip, the name and the four words (GET /api/me)');
+    'ui.js: the first screen is Chats (empty, UX review 13: "No chats yet. Share your code with a person, or add your agent.", Share my code, Add an agent), the New chat button; tabs Chats, Agents, Me (Wallet off: no tab)');
+  await btn('Add an agent').click(); await settle();
+  ok(sh1() === 'Add an agent' && sheet().all().some((e) => e.attrs['data-add'] === 'enrol') && sheet().all().some((e) => e.attrs['data-add'] === 'code'), 'empty Chats: Add an agent opens the chooser (Enrol one of mine, Add someone\'s agent)');
+  await aria('Close', 'BUTTON').click(); await settle();
+  await btn('Share my code').click(); await settle();
+  ok(sh1() === 'New chat' && btn('Make my code'), 'empty Chats: Share my code opens New chat (Make my code, then Share)');
+  await aria('Close', 'BUTTON').click(); await settle(); await poll();
+  { const pch = root.all().find((e) => e.className === 'pchip');
+    ok(pch?.textContent === 'Sigelo' && !pch.textContent.includes('amber') && !/Connect|connected/.test(pch.textContent) && /Profiles$/.test(pch.attrs['aria-label'] ?? ''),
+      `top bar (UX review 12): the profile chip says the name only, no four words, no state word (${pch?.textContent} | ${pch?.attrs['aria-label']})`); }
   await tabBtn('agents').click(); await settle(); await poll();
   const rows = () => root.all().filter((e) => e.attrs['data-worker'] !== undefined);
   ok(h1() === 'Agents' && rows().length === 1 && rows()[0].textContent.includes('phone') && rows()[0].textContent.includes('a device that holds your identity') && !rows()[0].textContent.includes('FULL')
-    && calls.some(([m, p]) => m === 'GET' && p === '/api/agents/workers') && btn('Enrol agent')?.className === 'fab' && !btn('Enrol agent').disabled && tabBtn('agents').attrs['aria-current'] === 'page',
-    'ui.js: Agents, a row per worker from GET /api/agents/workers (its name, where it is, in words: no FULL or SAFE); Enrol agent ready (a keeper, the seat here)');
-  ok(root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).join() === 'Your agents,Agents of your contacts' && has('No agents yet. Once a friend introduces their agent to you, it shows here.'),
-    'Agents: two sections, Your agents and Agents of your contacts; the second empty says how one comes');
+    && calls.some(([m, p]) => m === 'GET' && p === '/api/agents/workers') && btn('Add an agent')?.className === 'fab' && !btn('Add an agent').disabled && tabBtn('agents').attrs['aria-current'] === 'page',
+    'ui.js: Agents, a row per worker from GET /api/agents/workers (its name, where it is, in words: no FULL or SAFE); Add an agent ready (a keeper, the seat here)');
+  // UX review 6 (mockup 06): Yours, Friends' agents (Waiting for you once something waits); one action, Add an agent.
+  ok(root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).join() === 'Yours,Friends\' agents' && has('None yet. Once a friend introduces their agent to you, it shows here.')
+    && has('Tap one: settings, session, allowance, history.') && root.all().filter((e) => e.className === 'fab').length === 1 && !has('25 words') && !has('keeper') && !has('Your agents') && !has('Agents of your contacts'),
+    'Agents: two sections, Yours and Friends\' agents (empty: how one comes); one Add an agent; no 25 words or keeper talk while it has agents');
+  {
+    const was = W_.workers.splice(0); await poll();
+    const em = root.all().find((e) => e.attrs['data-agents-empty'] === '');
+    ok(em?.textContent.includes('No agents of yours yet') && em.textContent.includes('Its key comes from your 25 words') && !rows().length && root.all().filter((e) => e.className === 'fab').map((e) => e.textContent).join() === 'Add an agent'
+      && root.all().filter((e) => e.tagName === 'BUTTON' && /enrol/i.test(e.textContent)).length === 0,
+      `Agents, none of mine: the empty state says, in plain words, where its key comes from (the 25 words); the one action stays Add an agent (${em?.textContent})`);
+    W_.workers.push(...was); await poll();
+  }
   await tabBtn('chats').click(); await settle(); await poll();
   await btn('New chat').click(); await settle();
   ok(sheet() && sh1() === 'New chat' && btn('Make my code') && aria('Their code', 'INPUT') && btn('Pair') && has('Scan their QR') && has('New group') && has('Your own agent?') && (sandbox.unlocks ?? 0) === 0,
@@ -672,7 +698,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   await poll();
   ok(has('vps is ready') && !calls.some(([m, p]) => p === '/api/words') && btn('Done') && btn('Message vps'), 'enrol: ready with no further tap (no POST /api/words); Message vps and Done');
   await btn('Done').click(); await settle(); await poll();
-  ok(h1() === 'Agents' && rows().length === 2 && rows()[1].textContent.includes('vps') && rows()[1].textContent.includes('on another machine'), 'Done: back on the Agents list, vps enrolled, on another machine');
+  ok(h1() === 'Agents' && rows().length === 2 && rows()[1].textContent.includes('vps') && !rows()[1].textContent.includes('on another machine'), 'Done: back on the Agents list, vps enrolled (no "on another machine" on the row: how it works there, once said)');
   // The automatic tries paused for the day: when the next is, and Try now (POST /api/pow/try).
   sandbox.capped = { relay: 'relay.sigelo.ai', next: now() + 3600 };
   await poll();
@@ -682,7 +708,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   sandbox.capped = null; await poll();
   // Not connected: the card says why (me.error: the page keeps the last login's failure across a restart), else what happens meanwhile.
   sandbox.offline = true; sandbox.meError = 'proof of work: this app cannot run the search here (no Worker / no WebAssembly)'; await poll();
-  ok(has('Not connected') && has(sandbox.meError) && !has('Your messages wait here') && btn('Retry'), 'Not connected: the card says why (me.error), Retry');
+  ok(has('Not connected') && has('Proof of work: this app cannot run the search here (no Worker / no WebAssembly).') && !has('Your messages wait here') && btn('Retry'), 'Not connected: the card says why (me.error, in plain words: no code), Retry');
   sandbox.meError = null; await poll();
   ok(has('Not connected') && has('Your messages wait here and go when you\'re back online.'), 'Not connected, no error known: what happens meanwhile');
   // Back to the front (visibilitychange): a failure to connect inside the grace window is not said, a quiet sync goes at
@@ -693,7 +719,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   await settle(); await poll();
   const inGrace = !has('Not connected') && sandbox.ui.graceLeft() > 0 && calls.filter(([, p]) => p === '/api/sync').length === syncs0 + 1;
   sandbox.meError = 'closed: this relay admits only its operator\'s agents'; await poll();
-  const refusal = has('Not connected') && has('closed: this relay admits only its operator\'s agents');
+  const refusal = has('Not connected') && has('This relay admits only its operator\'s agents') && !has('closed:');
   sandbox.meError = 'connect: cannot reach the relay relay.sigelo.ai: Unable to resolve host "relay.sigelo.ai"'; await poll();
   const hidden2 = !has('Not connected');
   sandbox.ui.graceOver(); await poll();
@@ -752,7 +778,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   if (W_.workers.at(-1)?.name === 'stuck') W_.workers.pop();
   await poll();
   await rows()[1].click(); await settle(); await poll();
-  ok(h1() === 'vps' && has('Enrolled') && has('Vouched for until') && has('Rename') && btn('Revoke vps') && btn('Message') === undefined, 'an agent\'s page: Enrolled, Vouched for until, Rename, Revoke vps (no Message before its contact comes)');
+  ok(h1() === 'vps' && has('Enrolled') && has('vouched for until') && has('Rename') && btn('Revoke vps') && btn('Message') === undefined, 'an agent\'s page: Enrolled (· vouched for until), Rename, Revoke vps (no Message before its contact comes)');
   void btn('Revoke vps').click(); await settle();
   ok(sheet() && sh1() === 'Revoke vps?' && has('It can no longer message as you or spend.') && btn('Keep vps'), 'Revoke: a sheet naming it, what it means, Keep vps');
   await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Revoke vps').at(-1).click(); await settle(); await poll();
@@ -807,37 +833,98 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ana.busy = false; ana.busy_n = 0; await poll(); await back();
   }
   {
-    // Agent settings (UI-API.md): a contact that announced them gets a row in its chat settings and a page.
-    const ana = G_.mine.find((c) => c.name === 'ana'), settingsRow = () => root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Agent settings'));
-    await sandbox.ui.go('chat-info', ana.did); await settle(); await poll();
-    ok(h1() === 'Chat settings' && !settingsRow(), 'agent settings: no row while the agent has said none');
-    // An agent keeps its tier, as trust (2026-11-27): What it may do, Works for me / Just a count / Reads the web; Mute; no Can call me.
+    // UX review 1 (mockup 01): a gear in the header of every chat with my own agent, always there, opening its page; the name
+    // opens the same page. A person's chat and a friend's agent have none.
+    const ana = G_.mine.find((c) => c.name === 'ana'), bo = G_.contacts.find((c) => c.name === 'bo'), scr = () => root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+    const gear = () => root.all().find((e) => e.tagName === 'HEADER')?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Agent settings');
+    await sandbox.ui.go('chat', ana.did); await settle(); await poll();
+    ok(gear() && !ana.host, 'gear: in the header of my own agent\'s chat, before it said anything');
+    await gear().click(); await settle(); await poll();
+    const viaGear = scr();
+    await back();
+    await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
+    ok(viaGear === AGENT_PAGE && scr() === AGENT_PAGE, `gear: the gear and the name open the same page, the agent's (${viaGear}, ${scr()})`);
+    await back(); await back();
+    await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+    ok(!gear(), 'gear: none in a person\'s chat');
+    await back();
+    { const tierWas = ana.tier, oursWas = ana.ours; Object.assign(ana, { tier: 'friend', ours: false }); await sandbox.ui.go('chat', ana.did); await settle(); await poll();
+      ok(!gear(), 'gear: none for an agent that is not mine'); Object.assign(ana, { tier: tierWas, ours: oursWas }); await back(); }
+  }
+  {
+    // UX review 2 (mockup 02): before its host said what can be set, the agent page shows the rows grayed, "Not known yet",
+    // "Asking its computer…"; after 15 s why, Ask again (POST /api/host/ask) and Message; a backend that cannot ask: re-read, said.
+    const ana = G_.mine.find((c) => c.name === 'ana');
+    routes['POST /api/host/ask'] = (b) => ({ did: b.contact, status: 'sent' });
+    await sandbox.ui.go(AGENT_PAGE, ana.did); await settle(); await poll();
+    const grey = () => root.all().filter((e) => e.attrs['data-not-known'] === '' && e.className === 'list off');
+    const greyText = grey().map((e) => e.textContent).join('|');
+    ok(grey().length === 2 && greyText === 'ModelNot known yetEffortNot known yetPermissionsNot known yet|Work folderNot known yetLoginNot known yetNew sessionNot known yet' && has('Asking its computer…') && !btn('Ask again'),
+      `waiting: Model, Effort, Permissions and the session's rows grayed, "Not known yet"; "Asking its computer…"; no Ask again before 15 s (${greyText})`);
+    vm.runInContext('globalThis.__now = Date.now; Date.now = () => globalThis.__now() + 16000;', sandbox); await poll();
+    ok(has('No answer after 15 s. It may be busy or asleep; this page fills in by itself when it answers.') && btn('Ask again') && btn('Message ana'), 'waiting: after 15 s, why, Ask again and Message ana');
+    await btn('Ask again').click(); await settle();
+    ok(JSON.stringify(calls.filter(([, p]) => p === '/api/host/ask').at(-1)?.[2]) === JSON.stringify({ contact: ana.did }) && !btn('Ask again') && has('Asking its computer…'), 'waiting: Ask again → POST /api/host/ask {contact}; asking again, the 15 s anew');
+    vm.runInContext('Date.now = () => globalThis.__now() + 40000;', sandbox); await poll();
+    delete routes['POST /api/host/ask'];
+    await btn('Ask again').click(); await settle(); await poll();
+    ok(root.all().find((e) => e.attrs['data-still-waiting'] === '')?.textContent === 'Still waiting; it answers when its computer is on.', 'waiting: a backend that cannot ask → read again, "Still waiting; it answers when its computer is on."');
+    {
+      // UX review B: online (its presence) 60 s on this page and still no capability message → it runs without a host: one line
+      // in place of "Not known yet", no Session card; the moment its caps come, the settings; presence not known: still asking.
+      const hl = () => root.all().find((e) => e.attrs['data-hostless'] === ''), secsB = () => root.all().filter((e) => e.className === 'sec').map((e) => e.textContent);
+      ok(!hl() && has('Not known yet'), 'never reports: at 40 s online, still asking (Not known yet)');
+      vm.runInContext('Date.now = () => globalThis.__now() + 61000;', sandbox); await poll();
+      ok(hl()?.textContent === 'This agent runs without a host, so it has no settings here.' && !has('Not known yet') && !has('Asking its computer') && secsB().includes('Settings') && !secsB().includes('Session') && !has('Work folder'),
+        `never reports: online 60 s with no caps → "This agent runs without a host, so it has no settings here", no Session card (${secsB()})`);
+      ana.host = { at: now(), fields: [{ key: 'model', value: 'opus', options: [{ value: 'opus', label: 'Opus' }] }] }; await poll();
+      ok(!hl() && root.all().some((e) => e.attrs['data-field'] === 'model'), 'never reports: its caps arrive → the settings at once');
+      delete ana.host; await poll();
+      ok(hl(), 'never reports: no caps again → the line again');
+      const on = ana.online; ana.online = null; await poll();
+      ok(!hl() && has('Asking its computer…') && has('Not known yet'), 'never reports: presence not known → "Asking its computer…", never the line');
+      ana.online = on; await poll();
+    }
+    vm.runInContext('Date.now = globalThis.__now;', sandbox);
+    ana.host = { at: now(), fields: [{ key: 'model', value: 'opus', options: [{ value: 'opus', label: 'Opus' }] }] }; await poll();
+    ok(grey().length === 0 && !has('Not known yet') && !has('Asking its computer'), 'waiting: its settings arrive → the page fills in by itself');
+    delete ana.host; routes['POST /api/host/ask'] = (b) => ({ did: b.contact, status: 'sent' });
+    await back();
+  }
+  {
+    // UX review 3 (mockup 03): one agent page. Chat settings of an own agent is its page: Settings (a row per field, a sheet of
+    // its choices), its messages and alerts (the trust, Mute, Sees when I'm online), About; no Can call me.
+    const ana = G_.mine.find((c) => c.name === 'ana'), scr = () => root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+    const fieldRow = (k) => root.all().find((e) => e.attrs['data-field'] === k), secs = () => root.all().filter((e) => e.className === 'sec').map((e) => e.textContent);
+    await sandbox.ui.go('chat-info', ana.did); await settle(); await poll(); await settle();
+    ok(scr() === 'agent' && h1() === 'ana' && has('Not known yet'), `one page: Chat settings of my own agent is its page (${scr()}, ${h1()})`);
     const trustOwn = aria('Works for me', 'INPUT');
-    ok(has('What it may do') && trustOwn?.checked === true && aria('Just a count', 'INPUT') && aria('Reads the web', 'INPUT') && aria('Mute', 'INPUT')?.checked === false && !has('Can call me') && !has('Show them'),
-      'chat settings, an agent: What it may do (Works for me, checked; Just a count; Reads the web), Mute off, no Can call me');
+    ok(secs().includes('Its messages and alerts') && trustOwn?.checked === true && aria('Reads the web', 'INPUT') && aria('Mute', 'INPUT')?.checked === false && aria('Sees when I\'m online', 'INPUT') && !has('Can call me') && !has('Show them') && !has('What it may do'),
+      `one page, its messages and alerts: the trust (Works for me, checked; Reads the web), Mute off, Sees when I'm online; no Can call me (${secs()})`);
     ana.host = { at: now(), fields: [{ key: 'model', value: '', options: [{ value: '', label: 'Default' }, { value: 'small', label: 'Small' }] }, { key: 'effort', value: '', options: [], off: 'This model has no effort levels' },
       { key: 'permissionMode', value: 'default', options: [{ value: 'default', label: 'Ask first' }, { value: 'auto', label: 'Auto (a classifier decides)' }] }] };
     await poll();
-    ok(settingsRow()?.textContent === 'Agent settingsModel, Effort, Permissions', `agent settings: the row names its fields (${settingsRow()?.textContent})`);
+    ok(fieldRow('model')?.textContent === 'ModelDefault' && fieldRow('model').tagName === 'BUTTON' && fieldRow('permissionMode')?.textContent === 'PermissionsAsk first' && has('Changes apply from its next turn.') && !has('Not known yet'),
+      `one page, Settings: a row per field, its value in the agent's words (${fieldRow('model')?.textContent}, ${fieldRow('permissionMode')?.textContent})`);
+    ok(fieldRow('effort')?.tagName === 'DIV' && fieldRow('effort').className.includes('dim') && fieldRow('effort').textContent === 'EffortDefaultThis model has no effort levels', 'one page: a field it cannot set: grayed, no tap, its value and one line why');
     { const modeWas = sandbox.sigeloLocal.mode; sandbox.sigeloLocal.mode = () => ({ kind: 'remote' }); await poll();
-      ok(!settingsRow(), 'agent settings: no row on a phone controlling a computer\'s page (POST /api/host/set is never remote)');
+      ok(!fieldRow('model') && !has('Not known yet'), 'one page: no settings on a phone controlling a computer\'s page (POST /api/host/set is never remote)');
       sandbox.sigeloLocal.mode = modeWas; await poll(); }
-    { const tierWas = ana.tier, oursWas = ana.ours; Object.assign(ana, { tier: 'friend', ours: false }); await poll();
-      ok(!settingsRow(), 'agent settings: no row for a contact that is not an own agent (a friend\'s caps set nothing)');
-      Object.assign(ana, { tier: tierWas, ours: oursWas }); await poll(); }
-    await settingsRow().click(); await settle(); await poll();
-    const fld = (l) => kit(root).field(l);
-    ok(h1() === 'Agent settings' && has('Changes apply from its next turn.') && fld('Model')?.tagName === 'SELECT' && !fld('Model').disabled && fld('Model').value === ''
-      && fld('Permissions').value === 'default' && fld('Permissions').kids.map((o) => o.textContent).join() === 'Ask first,Auto (a classifier decides)',
-      'agent settings: a picker per field, the value in use chosen, the choices in the agent\'s words');
-    ok(fld('Effort')?.disabled === true && fld('Effort').kids.length === 1 && fld('Effort').kids[0].textContent === 'Default' && has('This model has no effort levels'), 'agent settings: a field it cannot set: grayed, its value only, one line why');
-    fld('Model').value = 'small'; fire(fld('Model'), 'change'); await settle(); await poll();
+    { const tierWas = ana.tier, oursWas = ana.ours; Object.assign(ana, { tier: 'friend', ours: false }); await poll(); await settle(); await poll();
+      ok(scr() === 'chat-info' && h1() === 'Chat settings' && !fieldRow('model'), `one page: an agent not mine has Chat settings, no settings (a friend's caps set nothing) (${scr()})`);
+      Object.assign(ana, { tier: tierWas, ours: oursWas }); await poll(); await settle(); await poll(); }
+    ok(scr() === 'agent', 'one page: mine again → its page');
+    await fieldRow('model').click(); await settle();
+    const radio = (t) => sheet()?.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs['aria-label'] === t);
+    ok(sh1() === 'Model' && radio('Default')?.checked === true && radio('Small') && sheet().textContent.includes('Changes apply from its next turn.'), 'one page: Model → a sheet of its choices, the one in use chosen');
+    const small = radio('Small'); small.checked = true; fire(small, 'change'); await settle(); await poll(); await settle();
     const sent = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
-    ok(sent?.contact === ana.did && sent.key === 'model' && sent.value === 'small' && has('Next turn: Small') && fld('Model').value === 'small',
-      `agent settings: a change → POST /api/host/set {contact, key, value}; "Next turn: Small" in place, no chat message (${JSON.stringify(sent)})`);
+    ok(sent?.contact === ana.did && sent.key === 'model' && sent.value === 'small' && !sheet() && fieldRow('model')?.textContent === 'ModelDefault · next turn: Small',
+      `one page: a choice → POST /api/host/set {contact, key, value}; "next turn: Small" on the row, no chat message (${JSON.stringify(sent)}, ${fieldRow('model')?.textContent})`);
+    ok(root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent === '● Online · Default', `one page: the head says online and how it works (${root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent})`);
     ana.host.note = 'Model not changed: no answer within 15 s'; await poll();
-    ok(root.all().some((e) => e.attrs['data-host-note'] === '' && e.textContent === 'Model not changed: no answer within 15 s'), 'agent settings: the agent\'s note shown in place');
-    delete ana.host; await back(); await back();
+    ok(root.all().some((e) => e.attrs['data-host-note'] === '' && e.textContent === 'Model not changed: no answer within 15 s'), 'one page: the agent\'s note shown in place');
+    delete ana.host; await back();
   }
   {
     // The Session card: the work folder (a sheet that browses its computer's folders),
@@ -851,9 +938,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       { key: 'permissionMode', value: 'default', options: [{ value: 'default', label: 'Ask first' }] }],
       session: { folder: `${P}/shop-site`, home: HOME, root: HOME, started: now() - (2 * 3600 + 14 * 60 + 5), resumed: false, login: { state: 'signed_in', account: 'you@example.org', here: true } } };
     await sandbox.ui.go('host-settings', ana.did); await settle(); await poll();
-    ok(h1() === 'Agent settings' && root.all().find((e) => e.attrs['data-host-online'] === 'yes')?.textContent === 'Its computer is online'
-      && root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).join() === 'How it works,Session' && has('Changes apply from its next turn.') && kit(root).field('Model')?.value === 'opus',
-      'session card: "Its computer is online", How it works (the pickers), then Session');
+    const fieldRow = (k) => root.all().find((e) => e.attrs['data-field'] === k);
+    ok(h1() === 'ana' && root.all().find((e) => e.attrs['data-host-online'] === 'yes')?.textContent === 'Its computer is online'
+      && root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).slice(0, 2).join() === 'Settings,Session' && has('Changes apply from its next turn.') && fieldRow('model')?.textContent === 'ModelOpus'
+      && root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent === '● Online · Opus, high effort',
+      'session card: the agent page (Agent settings of before): "Its computer is online", Settings (the rows), then Session; the head "Online · Opus, high effort"');
     ok(rowOf('folder')?.textContent === 'Work folder~/projects/shop-site' && rowOf('folder').tagName === 'BUTTON' && loginOf()?.textContent === 'LoginSigned in as you@example.orgSign in again'
       && rowOf('new')?.textContent === 'New sessionThis one started 2 h 14 min ago' && rowOf('new').className.includes('danger') && !has('cwd'),
       `session card: Work folder (~ for its home), Login (signed in as the account, Sign in again), New session (red, its age); no "cwd" (${rowOf('new')?.textContent})`);
@@ -900,8 +989,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(root.all().find((e) => e.attrs['data-session-note'] === '')?.textContent === 'Not changed: only folders inside /home/op can be used.', 'session card: a refusal from its computer said under the card');
     delete ana.host.session_ev;
 
-    // The login sheet (panel 3).
+    // The login sheet (panel 3). UX review C: the agent page lets screenshots through; the login sheet (its code) keeps them out.
+    const secWas = sandbox.sigeloLocal.secure, secC = []; sandbox.sigeloLocal.secure = async (on) => { secC.push(on); };
+    await poll();
+    ok(secC.length === 0, 'screenshots: the agent page sets no FLAG_SECURE (UX review C)');
     await loginOf().all().find((e) => e.tagName === 'BUTTON').click(); await settle();
+    ok(secC.join() === 'true', `screenshots: its login sheet (a code is pasted there) sets FLAG_SECURE (${secC})`);
     ok(sh1() === 'Sign in again' && shas('It runs the sign-in on its computer.') && JSON.stringify(lastCall('/api/host/login')) === JSON.stringify({ contact: ana.did, do: 'start' }) && shas('Asking its computer…'),
       'login sheet: Sign in again → POST /api/host/login {do: start}; waiting for the link');
     const URL_ = 'https://login.example/oauth/authorize?code=true&client_id=x&state=abc';
@@ -922,6 +1015,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(shas('✓ Signed in as new@example.org') && sbtn('Done'), 'login sheet: done: signed in as the account');
     await sbtn('Done').click(); await settle(); await poll();
     ok(!sheet() && loginOf()?.textContent === 'LoginSigned in as new@example.orgSign in again', 'login row: the new account');
+    ok(secC.at(-1) === false, `screenshots: the login sheet closed → FLAG_SECURE off again on the agent page (${secC})`);
+    if (secWas === undefined) delete sandbox.sigeloLocal.secure; else sandbox.sigeloLocal.secure = secWas;
     await loginOf().all().find((e) => e.tagName === 'BUTTON').click(); await settle();
     delete ana.host.login_ev; await poll();
     await sbtn('Cancel sign-in').click(); await settle(); await poll();
@@ -940,7 +1035,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Its computer offline (panel 5): grayed, the last known values, "Changes wait for it".
     ana.online = false; ana.last_seen = now() - 14 * 60; await poll();
     ok(root.all().find((e) => e.attrs['data-host-online'] === 'no')?.textContent === 'Its computer is offline · seen 14 min ago' && root.all().find((e) => e.attrs['data-offline'] === '')?.textContent === 'Last known values. Changes wait for it.'
-      && kit(root).field('Model')?.disabled === true && kit(root).field('Model').value === 'opus' && rowOf('folder')?.tagName === 'DIV' && rowOf('new')?.tagName === 'DIV'
+      && fieldRow('model')?.tagName === 'DIV' && fieldRow('model').textContent === 'ModelOpus' && rowOf('folder')?.tagName === 'DIV' && rowOf('new')?.tagName === 'DIV'
       && loginOf().all().find((e) => e.tagName === 'BUTTON')?.disabled === true && root.all().find((e) => e.attrs['data-session'] === '')?.className.includes('off') && rowOf('folder').textContent === 'Work folder~/projects/shop-site',
       'offline: "Its computer is offline · seen 14 min ago", "Last known values. Changes wait for it.", every control grayed with its last value');
     ana.online = wasOnline; delete ana.last_seen; delete ana.host;
@@ -954,8 +1049,20 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const text = aria('Message', 'TEXTAREA');
     text.value = '/'; fire(text, 'input'); await settle();
     ok(list()?.hidden === true && cmdBtns().length === 0, 'chat commands: "/" with no commands from the agent → no list');
+    ok(!root.all().some((e) => e.attrs['aria-label'] === 'Commands' && e.tagName === 'BUTTON'), '"/" button: none before the agent said its commands');
     ana.host = { at: now(), fields: [], commands: [{ name: 'compact', args: '[focus]', help: 'summarise the conversation so far' }, { name: 'clear', help: 'a new conversation' }, { name: 'status', help: 'model, effort, folder' }] };
     await poll();
+    // UX review 4 (mockup 04): a "/" beside "+" lists every command, one line each; the first time, one line under the box.
+    const slashBtn = () => root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Commands'), hintEl = () => root.all().find((e) => e.attrs['data-cmd-hint'] === '');
+    ok(slashBtn()?.textContent === '/' && slashBtn().className === 'ib slash' && hintEl()?.hidden === false && hintEl().textContent === 'ana takes commands: tap / to see them' && list().hidden,
+      `"/" button: beside "+" once my agent said its commands; the first time, "ana takes commands: tap / to see them" under the box (${hintEl()?.textContent})`);
+    await slashBtn().click(); await settle();
+    ok(!list().hidden && list().all().find((e) => e.className === 'cmdhead')?.textContent === 'Commands ana takes' && cmdBtns().length === 3 && cmdBtns()[2].textContent === '/statusmodel, effort, folder' && hintEl().hidden === true,
+      '"/" button: the full list under "Commands ana takes", each with its one line; the hint gone once it was used');
+    await slashBtn().click(); await settle();
+    ok(list().hidden, '"/" button: a second tap closes the list');
+    await poll();
+    ok(hintEl().hidden === true, '"/" hint: not shown again');
     text.value = '/'; fire(text, 'input'); await settle();
     ok(!list().hidden && cmdBtns().map((e) => e.textContent).join('|') === '/compact [focus]summarise the conversation so far|/cleara new conversation|/statusmodel, effort, folder',
       `chat commands: "/" lists the agent's commands, each with what it takes and one line (${cmdBtns().map((e) => e.textContent).join('|')})`);
@@ -973,6 +1080,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await aria('Send', 'BUTTON').click(); await settle();
     if (sendWas) routes['POST /api/send'] = sendWas; else delete routes['POST /api/send'];
     ok(calls.some(([, p, b]) => p === '/api/send' && b.to === ana.did && b.text === '/status') && text.value === '', 'chat commands: Send → POST /api/send with the text as typed (the host reads it)');
+    { const bo = G_.contacts.find((c) => c.name === 'bo'); bo.host = { at: now(), fields: [], commands: [{ name: 'status', help: 'x' }] };
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+      ok(!root.all().some((e) => e.attrs['aria-label'] === 'Commands' && e.tagName === 'BUTTON'), '"/" button: none in a chat that is not my agent\'s'); delete bo.host; await back(); }
     delete ana.host; await poll(); await back();
   }
   await chatRow('bo').click(); await settle(); await poll();
@@ -993,6 +1103,41 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     'Chat settings, a person: no tier (normal or muted: Mute, off), Sees when I\'m online off (deny), Block');
   seesMe.checked = true; fire(seesMe, 'change'); await settle();
   ok(calls.some(([m, p, b]) => p === '/api/presence' && b.contact === G_.contacts[0].did && b.allow === true), 'Sees when I\'m online on → POST /api/presence {contact, allow: true}');
+  {
+    // UX review 9: every refusal in plain words. Each code ui.js tests and apps/contact/page.mjs refuses with has a sentence in
+    // ui.js's SAY table; a refusal shown never carries its code or an identity string; "Copy details" copies the technical text.
+    const src = readFileSync(join(HERE, '..', 'agent', 'ui.js'), 'utf8'), pg = readFileSync(join(HERE, '..', 'contact', 'page.mjs'), 'utf8');
+    const say = src.slice(src.indexOf('  const SAY = {'), src.indexOf('  const DID_RE'));
+    const codes = [...new Set([...[...src.matchAll(/check [!=]== '([a-z_]+)'/g)].map((m) => m[1]), ...[...pg.matchAll(/refuse\(\d+, '([a-z_]+)'/g)].map((m) => m[1])])];
+    const missing = codes.filter((c) => !new RegExp(`\\n    ${c}: `).test(say) && c !== 'pow_confirm');
+    ok(codes.length > 50 && missing.length === 0, `errors: every code of ui.js and page.mjs has its sentence in SAY (${codes.length} codes; missing: ${missing})`);
+    const DIDX = 'did:sigelo:zQ7hYx9rF4nWaV8Hs000000000000000000000000';
+    const was = routes['POST /api/notify'], shown = [];
+    // (seat_elsewhere: said by the tabs' seat banner, not here; pow_confirm: a question, not a refusal.)
+    for (const check of codes.filter((c) => c !== 'pow_confirm' && c !== 'seat_elsewhere')) {
+      routes['POST /api/notify'] = () => ({ __error: { check, message: `${check}: ${DIDX} is open in another window or tab of this app` } });
+      const mute = aria('Mute', 'INPUT'); mute.checked = !mute.checked; fire(mute, 'change'); await settle();
+      const t = root.all().filter((e) => e.className === 'err' || e.attrs['data-busy'] === '').map((e) => e.textContent).join(' ');
+      shown.push([check, t]);
+    }
+    routes['POST /api/notify'] = was;
+    const bad = shown.filter(([c, t]) => !t || t.includes('did:') || t.includes(`${c}:`) || /\b[a-z]+_[a-z_]+\b/.test(t));
+    ok(bad.length === 0, `errors: no refusal shown with its code or an identity string, every one said (${bad.map(([c, t]) => `${c} → ${t}`).slice(0, 4).join(' | ')})`);
+    ok(shown.find(([c]) => c === 'not_contact')?.[1] === 'Not a contact any more.' && shown.find(([c]) => c === 'name_taken')?.[1] === 'Another contact has that name. Choose another.',
+      `errors: by the table (not_contact, name_taken: ${shown.find(([c]) => c === 'name_taken')?.[1]})`);
+    routes['POST /api/notify'] = () => ({ __error: { check: 'not_contact', message: `${DIDX} is not a contact` } });
+    { const mute = aria('Mute', 'INPUT'); mute.checked = !mute.checked; fire(mute, 'change'); await settle(); }
+    routes['POST /api/notify'] = was;
+    await btn('Copy details').click(); await settle();
+    // A pairing that failed (Requests): who (never its DID), why in words, Copy details.
+    sandbox.pending = { failed: [{ name: null, did: DIDX, code: 'invite', detail: `invite: ${DIDX} refused the code` }] };
+    await sandbox.ui.go('requests'); await settle(); await poll();
+    const fc = root.all().find((e) => e.attrs['data-failed'] === '');
+    ok(fc?.textContent === 'A pairing: That code does not work. Ask for a new one.Copy details' && !has('did:'), `errors: a failed pairing said in words, no DID, Copy details (${fc?.textContent})`);
+    delete sandbox.pending; await back();
+    ok(sandbox.copied === `not_contact: HTTP 409: ${DIDX} is not a contact`, `errors: Copy details copies the technical text (the code, the status, the message) for support (${sandbox.copied})`);
+    await poll();
+  }
   await back(); await back();
   ok(h1() === 'Chats', 'Back, Back: the chat, then Chats');
 
@@ -1122,6 +1267,28 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(!hostile.length && !tags(b5, 'A').length && textOf(5).textContent.includes('<img src=x onerror=alert(1)> click (javascript:alert(1)) <script>x</script>')
         && !tags(bub(6), 'SCRIPT').length && tags(bub(6), 'PRE')[0]?.textContent === '<script>alert(1)</script>',
         'hostile text stays inert text: <img onerror>, a javascript: link (shown as "label (url)", not a link), <script> in a fence or out of one');
+      // Item 14: a block is one box with Copy in its corner; inline code marked; ``` inside a block (a longer fence, or mid-line)
+      // never splits it; a long block stays one box; Copy gives exactly the block (no fence, no added line break).
+      {
+        const IN = 'A fence inside:\n```sh\necho "```"\n```\nend', LONG = Array.from({ length: 120 }, (_, i) => `line ${i} ${'x'.repeat(i % 50)}`).join('\n');
+        MSGS[bo.did].push(m(8, 'in', `\`\`\`\`md\n${IN}\n\`\`\`\`\nafter`, null), m(9, 'in', `\`\`\`\n${LONG}\n\`\`\``, null), m(10, 'in', 'say ``` mid-line, then `x` and ``a`b`` stay apart', null));
+        sandbox.seq += 1; await poll(); await poll();
+        const boxes = (n) => bub(n)?.all().filter((e) => e.className === 'codeblock') ?? [];
+        const b8 = boxes(8)[0], cb8 = b8?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'copycode');
+        ok(boxes(5).length === 1 && boxes(8).length === 1 && tags(b8, 'PRE').length === 1 && tags(b8, 'PRE')[0].textContent === IN && b8.kids[0] === cb8 && textOf(8).textContent.endsWith('after'),
+          `a block holding \`\`\` (a four-backtick fence, a line with \`\`\` in it): one box, its text whole, Copy its first child (${boxes(8).length} ${JSON.stringify(tags(b8 ?? b5, 'PRE')[0]?.textContent)})`);
+        sandbox.copied = null; await cb8.click();
+        ok(sandbox.copied === IN && !sandbox.copied.endsWith('\n') && !sandbox.copied.startsWith('`'), `Copy on that box: exactly the block, no fence, no trailing line break (${JSON.stringify(sandbox.copied)})`);
+        ok(boxes(9).length === 1 && tags(boxes(9)[0], 'PRE')[0].textContent === LONG, 'a long block (120 lines): one box');
+        sandbox.copied = null; await boxes(9)[0].all().find((e) => e.className === 'copycode').click();
+        ok(sandbox.copied === LONG, 'its Copy: the 120 lines exactly');
+        const ic = (n) => tags(bub(n), 'CODE').filter((e) => (e.className ?? e.attrs.class) === 'icode');
+        ok(ic(5).length === 1 && ic(5)[0].textContent === 'ls -l' && !boxes(10).length && ic(10).map((e) => e.textContent).join('|') === 'x|a`b' && textOf(10).textContent.startsWith('say ``` mid-line'), `inline code marked (class icode); \`\`\` mid-line makes no box (${ic(10).map((e) => e.textContent)})`);
+        const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8');
+        ok(/\.msg \.codeblock \{[^}]*border: 1px solid var\(--border\)/.test(css) && /\.msg \.codeblock pre \{[^}]*overflow-x: auto;[^}]*white-space: pre;/.test(css) && /\.msg code\.icode \{[^}]*border/.test(css) && /\.msg\.out code\.icode, \.msg\.out \.codeblock \{ background: var\(--surface\); \}/.test(css),
+          'ui.css: the box bordered in the palette, sideways scroll, no wrapping; inline code bordered; on my bubble --surface');
+        MSGS[bo.did].splice(-3, 3);
+      }
       ok(textOf(7).kids.every((k) => !k.tagName || k.tagName === 'A') && textOf(7).textContent === CMD && tags(bub(7), 'A').length === 1,
         'a message with no Markdown renders as before: its text, its https:// link');
       // The system's Copy (the copy event): all of a bubble's text → the text as written; a part of a block → that part.
@@ -1282,6 +1449,24 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
     const nt = aria('Mute', 'INPUT');
     ok(nt?.checked === false && !aria('Notifications', 'INPUT') && btn('Clear this chat') && btn('Rename') === undefined, 'Chat settings: one alert control, Mute (off), no Notifications switch; Clear this chat');
+    // UX review 11: what people use on top (the four words, Message, Introduce, Mute, Rename); "This is", how online shows,
+    // Clear, Delete and Block under a folded More, kept open across a redraw once opened.
+    {
+      const more = () => root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-chat-more'] === bo.did);
+      const inMore = (el) => Boolean(el && more()?.all().includes(el));
+      const rowT = (t) => root.all().find((e) => e.tagName !== 'DETAILS' && /\brow\b/.test(e.className ?? '') && e.textContent.startsWith(t));
+      const top = [rowT('Message'), rowT('Introduce to someone'), aria('Mute', 'INPUT'), rowT('Rename')];
+      const under = [aria('This is', 'DIV') ?? root.all().find((e) => e.attrs.role === 'radiogroup' && e.attrs['aria-label'] === 'This is'), aria('Sees when I\'m online', 'INPUT'),
+        btn('Clear this chat') ?? rowT('Clear this chat'), rowT('Delete this chat'), btn('Block bo…')];
+      ok(more() && more().open !== true && more().all().find((e) => e.tagName === 'SUMMARY')?.textContent === 'More' && top.every((e) => e && !inMore(e)) && under.every((e) => e && inMore(e))
+        && !root.all().some((e) => /^words4/.test(e.className ?? '') && inMore(e)) && !more().all().some((e) => e.textContent === 'Compare four words'),
+        `Chat settings (trimmed): the four words, Message, Introduce, Mute, Rename on top; This is, Sees when I'm online, Clear, Delete, Block under a folded More (${top.map((e) => Boolean(e) && !inMore(e))} | ${under.map(inMore)})`);
+      const t = root.textContent;
+      ok(t.indexOf('Introduce to someone') < t.indexOf('Mute') && t.indexOf('Mute') < t.indexOf('More') && t.indexOf('More') < t.indexOf('This is'), 'Chat settings: the order, Introduce, Mute, then More, This is inside');
+      more().open = true; fire(more(), 'toggle'); await poll(); await settle();
+      ok(more()?.open === true, 'More stays open across a redraw once opened');
+      more().open = false; fire(more(), 'toggle'); await poll(); await settle();
+    }
     nt.checked = true; fire(nt, 'change'); await settle(); await poll();
     ok(calls.some(([, p, b]) => p === '/api/notify' && b.chat === bo.did && b.on === false) && has('No alerts; its count stays, grey') && aria('Mute', 'INPUT')?.checked === true, 'Mute on → POST /api/notify {chat, on: false} (the same field, inverted)');
     void btn('Clear this chat').click(); await settle();
@@ -1530,15 +1715,20 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(has('New group') && has('Anyone with its link can ask to join') && has('Join a group') && has('With its code or link'), 'New chat: New group (a home group, joined by link) and Join a group');
     await btnS('New group').click(); await settle(); await poll();
     const hName = kit(root).field('Group name'), homeRow = () => root.all().find((e) => e.attrs['data-home']);
-    ok(h1() === 'New group' && hName && homeRow()?.textContent.includes('relay.sigelo.ai (yours)') && btn('Create group')?.disabled && has('People join with a link or code you share'),
-      `new group (home): a name, the home relay (yours), Create group dark without a name (${homeRow()?.textContent})`);
+    const gFold = () => root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-group-options'] === '');
+    // UX review 7 (mockup 07): name, who, create; where it lives (the relay) folded under More options, after who.
+    const order7 = () => { const t = root.textContent; return [t.indexOf('Group name'), t.indexOf('Invite contacts'), t.indexOf('Anyone else joins with a link you share afterwards.'), t.indexOf('More options')]; };
+    ok(h1() === 'New group' && hName && gFold() && gFold().open !== true && gFold().all().includes(homeRow()) && homeRow()?.textContent.includes('relay.sigelo.ai (your relay)') && btn('Create group')?.disabled
+      && order7().every((x, k, a) => x >= 0 && (k === 0 || x > a[k - 1])) && !has('Home relay') && !has('home group') && !has('People join with a link or code you share'),
+      `new group (mockup 07): a name, Invite contacts, "Anyone else joins with a link", then More options (folded) holding where it lives (your relay); Create group dark without a name (${order7()}, ${homeRow()?.textContent})`);
     hName.value = 'Porto'; fire(hName, 'input'); await settle();
+    gFold().open = true; fire(gFold(), 'toggle');
     await homeRow().click(); await settle();
-    ok(sheet() && sh1() === 'Home relay' && has('Where the group lives'), 'new group: the home relay row opens a sheet to pick another');
-    const hr = kit(root).field('Home relay'); hr.value = 'Relay.Example.org'; await btn('Use this relay').click(); await settle(); await settle();
-    ok(!sheet() && homeRow()?.textContent.includes('relay.example.org') && !homeRow().textContent.includes('(yours)') && has('First time at relay.example.org: a few seconds of work.'), `new group: another home relay, said; the first visit's work said (${homeRow()?.textContent})`);
+    ok(sheet() && sh1() === 'Where it lives' && has('The relay the group lives at'), 'new group: More options → Where it lives opens a sheet to pick another relay');
+    const hr = kit(root).field('Relay'); hr.value = 'Relay.Example.org'; await btn('Use this relay').click(); await settle(); await settle();
+    ok(!sheet() && gFold()?.open === true && homeRow()?.textContent.includes('relay.example.org') && !homeRow().textContent.includes('(your relay)') && has('First time at relay.example.org: a few seconds of work.'), `new group: another relay, said, the fold open; the first visit's work said (${homeRow()?.textContent})`);
     await homeRow().click(); await settle();
-    kit(root).field('Home relay').value = ''; await btn('Use this relay').click(); await settle(); await settle();
+    kit(root).field('Relay').value = ''; await btn('Use this relay').click(); await settle(); await settle();
     // Step 8: contacts to invite, ticked (New team is gone): quiet ones not offered; one ticked counts, untick it again.
     const picks = () => root.all().filter((e) => e.attrs['data-pick']).map((e) => e.attrs['data-pick']);
     const pickBox = (d) => root.all().find((e) => e.attrs['data-pick'] === d)?.children?.find?.((x) => x.tagName === 'INPUT') ?? root.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'checkbox' && e.parent?.attrs?.['data-pick'] === d);
@@ -1767,15 +1957,20 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     Object.assign(gOf(IGID), { status: 'member', role: 'member', joining: null, members: [{ did: bo.did, name: 'bo', kind: 'human', role: 'owner', me: false, contact: true }, { did: ME, name: 'me', kind: 'human', role: 'member', me: true, contact: false }] }); bump();
     routes['POST /api/groups/move'] = (b) => { const g = gOf(b.group); Object.assign(g, { status: 'moved', moved: { gid: IGID, name: 'Shipyard', home: 'relay.sigelo.ai' } }); gOf(IGID).moved_from = g.gid; bump(); return { group: g, home: gOf(IGID), copies: [], unreached: [] }; };
     await sandbox.ui.go('group-info', crew.gid); await settle(); await poll();
-    ok(root.all().some((e) => e.attrs['data-move'] === crew.gid) && btn('Move to a home group'), 'group info of a group of contacts of mine: Move to a home group');
-    void btn('Move to a home group').click(); await settle(); await settle();
+    {
+      // UX review 7: no Move card; the move is a row under the group's More options (its creator's only).
+      const fold = root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-group-more'] === crew.gid), mv = root.all().find((e) => e.attrs['data-move'] === crew.gid);
+      ok(fold && mv && fold.all().includes(mv) && mv.tagName === 'BUTTON' && mv.textContent.startsWith('Move it to your relay') && !root.all().some((e) => e.className === 'card' && e.attrs['data-move'] !== undefined)
+        && !has('home group') && !btn('Move to a home group'), 'group info of a group of contacts of mine: no Move card; "Move it to your relay" under More options');
+    }
+    void root.all().find((e) => e.attrs['data-move'] === crew.gid).click(); await settle(); await settle();
     ok(sheet() && sh1() === `Move ${crew.name}?`, 'Move asks first');
     await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Move').at(-1).click(); await settle(); await poll(); await settle(); await poll();
     ok(calls.some(([, p, b]) => p === '/api/groups/move' && b.group === crew.gid) && h1() === 'Shipyard' && btn('Messages from before the move'), 'Move → POST /api/groups/move {group}; its home group\'s chat, the old messages a tap away');
     await sandbox.ui.home('chats'); await settle(); await poll();
     ok(!root.all().some((e) => e.attrs['data-chat'] === crew.gid) && root.all().some((e) => e.attrs['data-chat'] === IGID), 'Chats: the moved group under its home group, not a row of its own');
     await sandbox.ui.go('group', crew.gid); await settle(); await poll();
-    ok(card('moved')?.textContent.includes('This group moved to a home group') && btn('Open it') && noComposer(), 'the old chat: moved, read-only, Open it');
+    ok(card('moved')?.textContent.includes('This group moved to your relay') && !has('home group') && btn('Open it') && noComposer(), 'the old chat: moved (no "home group" said), read-only, Open it');
     Object.assign(gOf(IGID), { role: 'owner', mine: true }); bump();
     await sandbox.ui.go('group-new', IGID); await settle(); await poll();
     ok(h1() === 'Add people' && has('Invite link') && !has('Make a group code'), 'Add people of a home group: contacts to tick, or its invite link (no group code)');
@@ -2039,11 +2234,22 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const scoutRow = () => rows().find((e) => e.textContent.includes('scout') && e.attrs['data-worker'] === String(SW));
     const reqRow = () => root.all().find((e) => e.attrs['data-request'] === NONCE);
     const card = () => root.all().find((e) => e.attrs['data-allowances'] !== undefined);
-    ok(h1() === 'Agents' && card()?.textContent.includes('Allowances this month') && card().textContent.includes('0.12 of 0.50 XMR spent by your agents') && has('Needs you') && reqRow()?.textContent.includes('Asks to pay 0.03 XMR')
-      && scoutRow()?.textContent.includes('0.12 of 0.50 XMR this month') && calls.some(([m, p]) => m === 'GET' && p === '/api/keeper'),
-      'Agents (Wallet on): the allowances card (0.12 of 0.50 XMR spent by your agents), Needs you (scout asks to pay 0.03 XMR), the allowance line on its row (GET /api/keeper)');
+    const secs6 = () => root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).join();
+    ok(h1() === 'Agents' && !card() && secs6() === 'Yours,Friends\' agents,Waiting for you' && reqRow()?.textContent.includes('scout asks to pay 0.03 XMR') && reqRow().textContent.includes('seat-hold service')
+      && scoutRow()?.textContent.includes('0.12 of 0.50 XMR this month') && scoutRow().textContent.includes('Online') && calls.some(([m, p]) => m === 'GET' && p === '/api/keeper'),
+      `Agents (Wallet on, mockup 06): Yours, Friends' agents, Waiting for you (scout asks to pay 0.03 XMR, its reason); the allowance on scout's row, no sum card (GET /api/keeper) (${secs6()})`);
+    {
+      const sc = G_.mine.find((c) => c.did === SCOUT);
+      sc.host = { at: now(), fields: [{ key: 'model', value: 'opus', options: [{ value: 'opus', label: 'Opus' }] }, { key: 'effort', value: 'high', options: [{ value: 'high', label: 'High' }] }] }; await poll();
+      ok(/Online · Opus, high effort/.test(scoutRow()?.textContent ?? '') && scoutRow().textContent.includes('0.12 of 0.50 XMR this month') && scoutRow().tagName === 'BUTTON',
+        `Agents, a row of mine: its name, online, its model and effort, its allowance (${scoutRow()?.textContent})`);
+      delete sc.host;
+      const ana = G_.mine.find((c) => c.name === 'ana'), anaRow = root.all().find((e) => e.attrs['data-own-agent'] === ana?.did);
+      ok(!ana || (anaRow?.textContent.includes('ana') && !root.all().some((e) => e.attrs['data-their-agent'] === ana.did)), 'Agents: an agent paired as mine (no worker) is under Yours too, never a friend\'s');
+      if (anaRow) { await anaRow.click(); await settle(); await poll(); ok(root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'agent' && h1() === 'ana', 'Agents: its row opens the one agent page'); await back(); }
+    }
     walletOff(); await poll();
-    ok(!card() && !scoutRow()?.textContent.includes('XMR') && scoutRow()?.textContent.includes('on another machine') && reqRow(), 'Wallet off: no allowances card and no allowance line (where it runs instead); Needs you stays (an approval is not the wallet)');
+    ok(!card() && !scoutRow()?.textContent.includes('XMR') && !scoutRow()?.textContent.includes('on another machine') && reqRow(), 'Wallet off: no allowance line; Waiting for you stays (an approval is not the wallet)');
     SET.wallet = true;
     await poll();
     // Task 4: the request, then Approve.
@@ -2120,6 +2326,63 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     SET.wallet = false; KS.k = K_; await poll();
     ok(has('Turn on Wallet to see scout\'s address and set its allowance.') && btn('Turn on Wallet') && !has(SADDR), 'Wallet off: the agent page says Turn on Wallet, no address');
     SET.wallet = true;
+    {
+      // UX review 3 (mockup 03): one agent page from the three doors (the chat's gear, the Agents tab's row, a group's member
+      // row); its name and kind the same in every view, renamed once here.
+      const scr = () => root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'], secs = () => root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).join();
+      const scout = G_.mine.find((c) => c.did === SCOUT), GID = 'f'.repeat(32);
+      GR.groups.push({ gid: GID, name: 'Trips', status: 'member', ver: 1, brake: 20, creator: G_.contacts[0].did, creator_name: 'bo', mine: false, foreign: false, run: 0, unread: 0, quiet: false, last: null,
+        members: [{ did: ME, name: 'creator', role: 'human', me: true, contact: false }, { did: G_.contacts[0].did, name: 'bo', role: 'human', me: false, contact: true }, { did: SCOUT, name: 'scout-in-roster', role: 'agent', me: false, contact: true }] }); bump();
+      Object.assign(routes, {
+        'POST /api/agents/rename': (b) => { const w = W_.workers.find((x) => x.worker === b.worker); w.name = b.name; const c = [...G_.mine, ...G_.contacts].find((x) => x.did === w.contact); if (c) c.name = b.name; return { worker: b.worker, name: b.name }; },
+        'POST /api/rename': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.contact); c.name = b.name; return { did: c.did, name: b.name }; },
+      });
+      const doors = [];
+      await sandbox.ui.go('chat', SCOUT); await settle(); await poll();
+      await root.all().find((e) => e.tagName === 'HEADER').all().find((e) => e.attrs['aria-label'] === 'Agent settings').click(); await settle(); await poll();
+      doors.push([scr(), h1(), secs()]); await back();
+      await sandbox.ui.go('agents'); await settle(); await poll();
+      await scoutRow().click(); await settle(); await poll();
+      doors.push([scr(), h1(), secs()]); await back();
+      await sandbox.ui.go('group-info', GID); await settle(); await poll();
+      const mrow = () => root.all().find((e) => e.attrs['data-member'] === SCOUT);
+      ok(mrow()?.textContent.startsWith('scout') && !mrow().textContent.includes('scout-in-roster') && mrow().tagName === 'BUTTON', `a group's member row: my agent by the name given here, not the roster's (${mrow()?.textContent})`);
+      await mrow().click(); await settle(); await poll();
+      doors.push([scr(), h1(), secs()]); await back();
+      ok(doors.every((d) => d[0] === 'agent' && d[1] === 'scout' && d[2] === doors[0][2]) && doors[0][2].startsWith('Settings,Session,Address,Allowance') && doors[0][2].includes('Its messages and alerts,About'),
+        `one page: the gear, the Agents row and the group's member row land on the same page (${JSON.stringify(doors)})`);
+      // One name: renamed on its page (a name the keeper takes: the worker, its contact follows), shown in every view.
+      await sandbox.ui.go('agent', SCOUT); await settle(); await poll();
+      await root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Rename')).click(); await settle();
+      sheet().all().find((e) => e.tagName === 'INPUT').value = 'scouty';
+      await btn('Save').click(); await settle(); await poll();
+      ok(calls.some(([, p, b]) => p === '/api/agents/rename' && b.worker === SW && b.name === 'scouty') && h1() === 'scouty', 'one name: Rename on the page → POST /api/agents/rename {worker, name}');
+      const names = async () => {
+        const out = [];
+        await sandbox.ui.go('chat', SCOUT); await settle(); await poll(); out.push(root.all().find((e) => e.className === 'who')?.all().find((e) => e.tagName === 'B')?.textContent); await back();
+        await sandbox.ui.go('agents'); await settle(); await poll(); out.push(rows().find((e) => e.attrs['data-worker'] === String(SW))?.all().find((e) => e.tagName === 'B')?.textContent);
+        await sandbox.ui.go('group-info', GID); await settle(); await poll(); out.push(mrow()?.all().find((e) => e.tagName === 'B')?.textContent); await back();
+        await sandbox.ui.go('agent', SW); await settle(); await poll(); out.push(h1()); await back();
+        return out;
+      };
+      const n1 = await names();
+      ok(n1.every((x) => x === 'scouty'), `one name: the chat, the Agents row, the group row and its page all say scouty (${n1})`);
+      // A name the keeper's rule does not take: the contact's name, which every view shows.
+      await sandbox.ui.go('agent', SW); await settle(); await poll();
+      await root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Rename')).click(); await settle();
+      sheet().all().find((e) => e.tagName === 'INPUT').value = 'Scout Two';
+      await btn('Save').click(); await settle(); await poll(); await back();
+      const n2 = await names();
+      ok(calls.some(([, p, b]) => p === '/api/rename' && b.contact === SCOUT && b.name === 'Scout Two') && n2.every((x) => x === 'Scout Two'), `one name: "Scout Two" → POST /api/rename on its contact; every view says it (${n2})`);
+      // One kind: an agent of mine stays an agent wherever a kind was chosen.
+      scout.kind = 'person'; scout.kind_set = true; await poll();
+      await sandbox.ui.go('chat', SCOUT); await settle(); await poll();
+      const chatAv = root.all().find((e) => e.className === 'who')?.all().find((e) => /^av/.test(e.className))?.className;
+      await back();
+      ok(chatAv === 'av ag' && /^av ag/.test(scoutRow()?.all().find((e) => /^av/.test(e.className))?.className ?? 'av ag'), `one kind: my agent with kind person chosen still shows the agent mark (${chatAv})`);
+      scout.kind = 'agent'; scout.kind_set = false; scout.name = 'scout'; W_.workers.find((x) => x.worker === SW).name = 'scout';
+      GR.groups.pop(); bump(); await poll();
+    }
     // Task 10: revoke from Chats in 4 taps (Agents, the agent, Revoke, Revoke in the sheet).
     await sandbox.ui.go('chats'); await settle(); await poll();
     taps = 0;
@@ -2129,11 +2392,27 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(sheet() && sh1() === 'Revoke scout?' && btn('Keep scout'), 'Revoke scout: the confirm sheet names it, Keep scout');
     await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Revoke scout').at(-1).click(); taps++; await settle(); await poll();
     ok(taps === 4 && calls.some(([, p, b]) => p === '/api/agents/revoke' && b.worker === SW), 'task 10, 4 taps: Agents, scout, Revoke scout, Revoke scout (confirmed) → POST /api/agents/revoke');
-    // Task 3: enrol from Chats in 4 taps (Agents, Enrol agent, Make a code, They match), the code with QR and Share, the words on both sides.
+    // Task 3: enrol from Chats in 5 taps (Agents, Add an agent, Enrol one of mine, Make a code, They match), the code with QR and Share, the words on both sides.
     await sandbox.ui.go('chats'); await settle(); await poll();
     taps = 0;
     await tabBtn('agents').click(); taps++; await settle(); await poll();
-    await btn('Enrol agent').click(); taps++; await settle(); await poll();
+    await btn('Add an agent').click(); taps++; await settle();
+    // UX review 8, the rule: Enrol for one of mine (its key derived from my words), Add for anyone else's (a code or a link).
+    const addRow = (k) => sheet()?.all().find((e) => e.attrs['data-add'] === k);
+    ok(sh1() === 'Add an agent' && addRow('enrol')?.textContent === 'Enrol one of mineIts key comes from my words' && addRow('enrol').tagName === 'BUTTON'
+      && addRow('code')?.textContent === 'Add someone\'s agentWith a code or a link' && addRow('code').tagName === 'BUTTON',
+      `Add an agent: a chooser, "Enrol one of mine" (its key comes from my words) and "Add someone's agent" (a code or a link) (${addRow('enrol')?.textContent}, ${addRow('code')?.textContent})`);
+    await addRow('code').click(); await settle(); await poll();
+    ok(h1() === 'Enter their code' && !sheet(), 'Add someone\'s agent → Enter their code (a code or its link)');
+    await back();
+    { const wr = routes['GET /api/agents/workers']; routes['GET /api/agents/workers'] = () => ({ ...wr(), seat: 'elsewhere' }); await poll();
+      await btn('Add an agent').click(); await settle();
+      ok(addRow('enrol')?.tagName === 'DIV' && addRow('enrol').className.includes('dim') && addRow('enrol').textContent.includes('enrol it on the device that signs in as you') && addRow('code')?.tagName === 'BUTTON' && !btn('Add an agent').disabled,
+        `Add an agent, the seat elsewhere: still there (someone's agent); Enrol one of mine grayed with where (${addRow('enrol')?.textContent})`);
+      routes['GET /api/agents/workers'] = wr;
+      await aria('Close', 'BUTTON').click(); await settle(); await poll(); }
+    await btn('Add an agent').click(); await settle(); await poll();
+    await addRow('enrol').click(); taps++; await settle(); await poll();
     kit(root).field('Agent name').value = 'notes';
     await btn('Make a code').click(); taps++; await settle(); await poll();
     const nw = W_.workers.at(-1);
@@ -2142,7 +2421,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(h1() === 'Same words on notes?' && has('harvest') && btn('They differ'), 'enrol: its four words, to compare with the ones the agent shows');
     await btn('They match').click(); taps++; await settle();
     Object.assign(nw.enrolling, { state: 'enrolled', words_ok: true }); Object.assign(nw, { status: 'enrolled', contact: null }); await poll();
-    ok(taps === 4 && has('notes is ready') && btn('Done')?.className === 'btn pri' && !calls.some(([, p, b]) => p === '/api/send' && b.to === nw.did), 'task 3, 4 taps: Agents, Enrol agent, Make a code, They match; ready, Done first, no first message sent');
+    ok(taps === 5 && has('notes is ready') && btn('Done')?.className === 'btn pri' && !calls.some(([, p, b]) => p === '/api/send' && b.to === nw.did), 'task 3, 5 taps: Agents, Add an agent, Enrol one of mine, Make a code, They match; ready, Done first, no first message sent');
     await btn('Done').click(); await settle(); await poll();
     // A contact's kind: set by hand in Chat settings; the mark follows the API's kind.
     const cy = G_.contacts.find((c) => c.name === 'cy');
@@ -2216,8 +2495,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     SCOUT_W.status = 'enrolled'; SCOUT_W.revoked = null;
     await tabBtn('agents').click(); await settle(); await poll(); await poll();
     const sRow = rows().find((e) => e.attrs['data-worker'] === String(SCOUT_W.worker));
-    ok(sRow?.textContent.includes('0.12 of 0.50 XMR this monthSyncing… 3 days behind') && sRow.all().some((e) => e.attrs['data-sync'] === 'syncing') && root.all().find((e) => e.attrs['data-allowances'] !== undefined)?.textContent.includes('Syncing… 3 days behind'),
-      'Agents: the allowance line and the allowances card carry the wallet\'s state (Syncing… 3 days behind)');
+    ok(sRow?.textContent.includes('0.12 of 0.50 XMR this monthSyncing… 3 days behind') && sRow.all().some((e) => e.attrs['data-sync'] === 'syncing') && !root.all().some((e) => e.attrs['data-allowances'] !== undefined),
+      'Agents: the allowance line on the row carries the wallet\'s state (Syncing… 3 days behind); no sum card (mockup 06)');
     await sRow.click(); await settle(); await poll();
     ok(root.all().find((e) => e.attrs['data-allowance-card'] !== undefined)?.textContent.includes('Syncing… 3 days behind'), 'the agent\'s page: its allowance card carries the same state');
     // Can't reach the node; can't reach the wallet service: said, Retry (POST /api/wallet/sync), the last balance greyed.
@@ -2355,7 +2634,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   }
 
   // ---- Pass 5: Me, a picture, People and teams, a person, a team, sign and check (and the
-  // signed bubble: task 11), the public invite, proof of age; task 12 from Me (3 taps)
+  // signed bubble: task 11), the public code, how old this identity is; task 12 from Me (3 taps)
   {
     SET.wallet = false;
     const bo = G_.contacts.find((c) => c.name === 'bo'), ST = 'sigelo-statement/0 eyJhIjoxfQ', PIC = {};
@@ -2391,8 +2670,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Task 12 from Me (3 taps): Me, My code and my QR, Make a code: the code with its QR, Share and Copy.
     let taps = 0;
     await tabBtn('me').click(); taps++; await settle(); await poll();
-    ok(has('People and teams') && has('For your website or shop · off') && has('Sign or check a message') && has('Show since when this identity exists') && has('Devices and computers')
-      && aria('Add your picture', 'BUTTON') && btn('My code and my QR') && btn('Scan'), 'Me: who I am (the picture button, name, four words), My code and my QR, Scan; People and teams, Public invite (off), Sign or check, Proof of age; Devices, Settings');
+    ok(has('People and teams') && has('Public code for your website or shopOff') && has('Sign or check a message') && has('How old this identity isIts first day, and who vouches for it') && has('Devices and computers')
+      && !has('Public invite') && !has('Proof of age') && aria('Add your picture', 'BUTTON') && btn('My code and my QR') && btn('Scan'),
+      'Me: who I am (the picture button, name, four words), My code and my QR, Scan; People and teams, Public code for your website or shop (Off), Sign or check, How old this identity is; Devices, Settings (no Public invite, no Proof of age)');
     await btn('My code and my QR').click(); taps++; await settle(); await poll();
     await btn('Make a code').click(); taps++; await settle(); await poll();
     ok(taps === 3 && h1() === 'My code' && has('K7F3-Q9ZP') && btn('Share') && btn('Copy'), 'task 12 from Me, 3 taps: Me, My code and my QR, Make a code: the code (and its QR), Share, Copy');
@@ -2422,19 +2702,22 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       && !root.all().some((e) => e.attrs['data-person'] === G_.contacts.find((c) => c.name === 'booker').did),
     'People and teams: people with their agents (bo: 1 agent, words ✓; his agent not a person), the team (a group with agents), Add a person, New group');
     await boRow.click(); await settle(); await poll();
-    ok(h1() === 'bo' && btn('Message') && has('Their agents') && has('booker') && has('paired with you · bookings') && has('research') && has('they offer it: research') && btn('Add') && has('Together in') && has('Studio')
+    ok(h1() === 'bo' && btn('Message') && has('Friends\' agents') && !has('Their agents') && has('booker') && has('paired with you · bookings') && has('research') && has('they offer it: research') && btn('Add') && has('Together in') && has('Studio')
       && aria('Picture for bo', 'BUTTON') && btn('Chat settings'), 'a person: the picture button (a local one), four words, their agents (paired: booker; offered: research, Add), Together in Studio, Chat settings');
     await btn('Chat settings').click(); await settle(); await poll();
-    ok(h1() === 'Chat settings' && has('Their agents') && has('1 paired · 1 more offered') && aria('Picture for bo', 'BUTTON'), 'Chat settings: Their agents (1 paired · 1 more offered), the picture button');
+    ok(h1() === 'Chat settings' && has('Friends\' agents') && !has('Their agents') && has('1 paired · 1 more offered') && aria('Picture for bo', 'BUTTON'), 'Chat settings: Friends\' agents (1 paired · 1 more offered), the picture button');
+    { const mo = root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-chat-more']), w4 = root.all().find((e) => /^words4/.test(e.className ?? ''));
+      const fa = root.all().find((e) => e.tagName === 'B' && e.textContent === 'Friends\' agents'), ident = root.all().find((e) => e.className === 'pad ident');
+      ok(mo && fa && ident && !mo.all().includes(fa) && !mo.all().includes(ident) && (!w4 || ident.all().includes(w4)), `Chat settings (UX review 11): the name and its four words, Friends' agents on top, not under More (${Boolean(mo)} ${Boolean(fa)} ${Boolean(ident)})`); }
     await aria('Picture for bo', 'BUTTON').click(); await settle();
     ok(sh1() === 'Picture for bo' && has('On this device only.'), 'a contact\'s picture: a local one, on this device only');
     await aria('Close', 'BUTTON').click(); await settle();
     // Agents: yours and your contacts' apart, each section with its heading; bo's booker (paired) and research (offered) in the second.
     await sandbox.ui.go('agents'); await settle(); await poll();
     const secs = root.all().filter((e) => e.className === 'sec').map((e) => e.textContent), their = root.all().find((e) => e.attrs['data-their-agent'] === G_.contacts.find((c) => c.name === 'booker').did);
-    ok(h1() === 'Agents' && secs.indexOf('Your agents') >= 0 && secs.indexOf('Your agents') < secs.indexOf('Agents of your contacts') && their?.textContent.includes('bo\'s agent · bookings')
+    ok(h1() === 'Agents' && secs.indexOf('Yours') >= 0 && secs.indexOf('Yours') < secs.indexOf('Friends\' agents') && their?.textContent.includes('bo\'s agent · bookings')
       && has('bo offers it: research') && !has('Once a friend introduces their agent to you'),
-      `Agents: Your agents, then Agents of your contacts (booker: bo's agent; research: bo offers it), apart (${secs})`);
+      `Agents: Yours, then Friends' agents (booker: bo's agent; research: bo offers it), apart (${secs})`);
     await sandbox.ui.go('team', TEAM); await settle(); await poll();
     const at = root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === '@');
     ok(h1() === 'Studio' && has('A team is a group where each person brings their agents.') && has('You') && has('bo\'s agent') && at.length === 2 && btn('Open chat'), 'a team: You, then each person with the agents they brought (booker: bo\'s agent), @ to ask, Open chat');
@@ -2466,15 +2749,15 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     kit(root).field('Paste a signed message').value = 'changed\nsigelo-statement/0 eyJiIjoyfQ';
     await btn('Check').click(); await settle(); await poll();
     ok(h1() === 'Signed message' && has('✗ Not a valid signature') && has('changed after it was signed') && has('Do not trust what it says.'), 'Check: a tampered one → Not a valid signature, why, do not trust it');
-    // Public invite (mock: off, new, on): off says Pro → Make → Valid for, I approve each, per day → Make it → the PUB code, its words,
+    // Public code for your website or shop (mock: off, new, on): off says Pro → Make → Valid for, I approve each, per day → Make it → the PUB code, its words,
     // Share, Copy, Waiting for your OK (Approve), the counts, Pause, Stop for good (confirmed) → cancel.
     await sandbox.ui.go('invite'); await settle(); await poll();
-    ok(h1() === 'Public invite' && has('One code for all') && has('It lasts for months') && has('comes with Pro') && btn('Make a public invite'), 'Public invite, off: one code for all, for months, with Pro; Make a public invite');
-    await btn('Make a public invite').click(); await settle(); await poll();
+    ok(h1() === 'Public code for your website or shop' && has('One code for all') && has('It lasts for months') && has('comes with Pro') && btn('Make a public code'), 'Public code for your website or shop, off: one code for all, for months, with Pro; Make a public code');
+    await btn('Make a public code').click(); await settle(); await poll();
     ok(kit(root).field('Valid for')?.value === '6' && kit(root).field('New chats per day at most')?.value === '50' && has('I approve each new chat') && has('Who answers') && btn('Make it'),
-      'Make a public invite: Valid for (6 months), I approve each new chat, at most 50 a day, who answers, Make it');
+      'Make a public code: Valid for (6 months), I approve each new chat, at most 50 a day, who answers, Make it');
     await btn('Make it').click(); await settle(); await poll(); await poll();
-    ok(calls.some(([, p, b]) => p === '/api/invite' && b.public === true && b.months === 6 && b.cap === 50 && b.open === false) && h1() === 'Public invite' && root.all().some((e) => e.attrs['data-public'] !== undefined)
+    ok(calls.some(([, p, b]) => p === '/api/invite' && b.public === true && b.months === 6 && b.cap === 50 && b.open === false) && h1() === 'Public code for your website or shop' && root.all().some((e) => e.attrs['data-public'] !== undefined)
       && has('PUB-7Q4K-M2XD') && has('Answered by you · until') && btn('Share') && btn('Copy') && has('Waiting for your OK (1)') && has('1 of at most 50') && btn('Pause') && btn('Stop for good'),
       'Make it → POST /api/invite {public, months, cap, open}: the PUB code, its words, Share, Copy, one waiting, the day\'s count, Pause, Stop for good');
     await btn('Approve').click(); await settle(); await poll();
@@ -2482,13 +2765,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await btn('Pause').click(); await settle(); await poll();
     ok(calls.some(([, p, b]) => p === '/api/public/set' && b.paused === true) && btn('Resume'), 'Pause → POST /api/public/set {paused: true}; Resume offered');
     void btn('Stop for good').click(); await settle();
-    ok(sh1() === 'Stop this public invite?' && has('The code stops working everywhere it is posted. Chats already started stay.') && btn('Keep it'), 'Stop for good: a sheet naming it, what it does, Keep it');
+    ok(sh1() === 'Stop this public code?' && has('The code stops working everywhere it is posted. Chats already started stay.') && btn('Keep it'), 'Stop for good: a sheet naming it, what it does, Keep it');
     await btn('Stop it').click(); await settle(); await poll();
     ok(calls.some(([, p, b]) => p === '/api/invite/cancel' && b.id === 'pub1') && has('One code for all'), 'Stop it → POST /api/invite/cancel; off again');
-    // Proof of age: what shows its age today (GET /api/attestations), the Monero record said to be not in this version.
+    // How old this identity is: what shows its age today (GET /api/attestations), the Monero record said to be not in this version.
     await sandbox.ui.go('age'); await settle(); await poll();
-    ok(h1() === 'Proof of age' && has('1f916.ai') && has('vouched for it on') && has('invited by a member') && has('its own date, not proven') && has('not in this version') && !btn('Record it'),
-      'Proof of age: the genesis date (its own word), each service that vouches for it with the day; the Monero record: not in this version (no Record it)');
+    ok(h1() === 'How old this identity is' && has('1f916.ai') && has('vouched for it on') && has('invited by a member') && has('its own date, not proven') && has('not in this version') && !btn('Record it'),
+      'How old this identity is: the genesis date (its own word), each service that vouches for it with the day; the Monero record: not in this version (no Record it)');
     // Settings → Backup and recovery: the recovery fact; About: licence and links.
     await sandbox.ui.go('set-backup'); await settle(); await poll();
     ok(has('What they restore') && has('Your 25 words restore the vault and every keeper wallet; keeper settings are re-entered.'), 'Backup and recovery: the recovery fact');
@@ -2526,6 +2809,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       'POST /api/transfers/open': (b) => { sandbox.opened = b; return { opened: b.id }; },
       'POST /api/transfers/settings': (b) => { Object.assign(TS, b); return TS; },
       'POST /api/transfers/auto': (b) => { sandbox.auto = b; if (b.mb === null) delete TL.auto[b.contact]; else TL.auto[b.contact] = b.mb; return { did: b.contact, name: bo.name, auto_mb: b.mb ?? TS.auto_mb }; },
+      'POST /api/transfers/direct': (b) => { sandbox.route = b; TL.route ??= {}; if (b.route === null) delete TL.route[b.contact]; else TL.route[b.contact] = b.route; return { did: b.contact, name: bo.name, route: b.route, uses: b.route ?? TS.route ?? 'relay' }; },
     });
     sandbox.transfers = { asked: 0, active: 0 };
     await sandbox.ui.go('chat', bo.did); await settle(); await poll();
@@ -2597,8 +2881,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // A blob: URL (0.1.17: the phone showed no preview: the app's CSP allows img-src 'self' blob:, never data:).
     const pimg = bubble?.all().find((e) => e.tagName === 'IMG');
     const csp = /img-src ([^;]*)/.exec(readFileSync(join(HERE, 'index.html'), 'utf8'))?.[1] ?? '';
-    ok(bubble?.textContent.includes('Full size · 3.2 MB · tap to open') && pimg?.attrs.src?.startsWith('blob:') && csp.split(' ').includes('blob:') && !csp.includes('data:'),
-      `a photo: the preview as a blob: URL the page's CSP allows (img-src ${csp}), "Full size · 3.2 MB" and its state (${bubble?.textContent} ${pimg?.attrs.src})`);
+    const words_ = (b) => (b?.all() ?? []).filter((e) => e.attrs['data-state-word']).map((e) => e.textContent);
+    ok(words_(bubble).join() === 'Tap to open' && !bubble.textContent.includes('Full size') && pimg?.attrs.src?.startsWith('blob:') && csp.split(' ').includes('blob:') && !csp.includes('data:'),
+      `a photo: the preview as a blob: URL the page's CSP allows (img-src ${csp}), one state word, Tap to open (${bubble?.textContent} ${pimg?.attrs.src})`);
     const blobBytes = pimg ? new Uint8Array(await (await fetch(pimg.attrs.src)).arrayBuffer()) : null;
     ok(blobBytes && Buffer.from(blobBytes).toString('base64') === jpeg, 'the blob: URL holds the preview\'s JPEG bytes');
     await aria('Open the full photo', 'BUTTON').click(); await settle();
@@ -2609,8 +2894,31 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     sandbox.seq += 1; await poll(); await poll();
     const larger = root.all().find((e) => e.attrs['data-photo'] === SHA2)?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Show the photo larger');
     await larger?.click(); await settle();
-    ok(larger && sheet() && sh1() === 'IMG_3.jpg' && has('Full size · 2.1 MB · coming') && root.all().some((e) => e.className === 'pad stack photo-view'), 'a photo still coming: a tap shows the preview large in a sheet, and that the full size is coming');
+    ok(larger && sheet() && sh1() === 'IMG_3.jpg' && has('Receiving…') && root.all().some((e) => e.className === 'pad stack photo-view'), 'a photo still coming: a tap shows the preview large in a sheet, and that it is coming (Receiving…)');
     await aria('Close', 'BUTTON')?.click(); await settle();
+    // UX review 10: a photo bubble carries one state word at a time, never two: mine Sending…, Sent, Failed with the plain
+    // sentence; theirs asked: no word, Get full size with its size. The ticks only beside Sent.
+    {
+      const P1 = 'a1'.repeat(32), P2 = 'a2'.repeat(32), P3 = 'a3'.repeat(32), P4 = 'a4'.repeat(32), P5 = 'a5'.repeat(32);
+      const pm = (n, dir, sha, status = dir === 'out' ? 'queued' : null) => ({ n, dir, at: now(), iat: now(), text: 'Photo', label: 'sigelo-photo/0', status, code: null, detail: null, link: null, photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: sha, size: 1500000, name: `p${n}.jpg` } });
+      MSGS[bo.did] = [...MSGS[bo.did], pm(30, 'out', P1), pm(31, 'out', P2, 'seen'), pm(32, 'out', P3, 'sent'), pm(33, 'in', P4), pm(34, 'out', P5, 'sent')];
+      TL.out.push({ id: 'c1'.repeat(16), to: bo.did, contact: 'bo', name: 'p30.jpg', size: 1500000, sha256: P1, state: 'active', live: 'direct', sent: 500000 },
+        { id: 'c2'.repeat(16), to: bo.did, contact: 'bo', name: 'p31.jpg', size: 1500000, sha256: P2, state: 'done', path_used: 'relay', sent: 1500000 },
+        { id: 'c3'.repeat(16), to: bo.did, contact: 'bo', name: 'p32.jpg', size: 1500000, sha256: P3, state: 'failed', reason: 'tor', detail: 'tor: connect to abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvw.onion:443 refused' },
+        { id: 'c5'.repeat(16), to: bo.did, contact: 'bo', name: 'p34.jpg', size: 1500000, sha256: P5, state: 'offered', sent: 0 });
+      TL.in.push({ id: 'c4'.repeat(16), from: bo.did, contact: 'bo', name: 'p33.jpg', size: 1500000, sha256: P4, state: 'asked', got: 0 });
+      sandbox.seq += 1; await poll(); await poll();
+      const pb = (sha) => root.all().find((e) => e.attrs['data-photo'] === sha);
+      const whyP = (sha) => pb(sha)?.all().find((e) => e.className === 'help why')?.textContent ?? '';
+      ok(words_(pb(P1)).join() === 'Sending…' && words_(pb(P5)).join() === 'Sending…' && words_(pb(P2)).join() === 'Sent' && words_(pb(P3)).join() === 'Failed' && words_(pb(P4)).length === 0,
+        `photo bubbles: one state word each: Sending… (moving, and waiting for them), Sent, Failed; theirs asked: none (${[P1, P5, P2, P3, P4].map((x) => words_(pb(x)).join('+')).join(' | ')})`);
+      ok(!/waiting|moving|%|delivered|not sent|Full size ·/.test(pb(P1).textContent + pb(P5).textContent + pb(P2).textContent) && pb(P2).textContent.includes('✓✓') && !pb(P1).textContent.includes('✓') && !pb(P5).textContent.includes('✓'),
+        `never two: no second state beside the word ("waiting to send", a percent, "delivered"); the ticks only beside Sent (${pb(P1).textContent} | ${pb(P5).textContent} | ${pb(P2).textContent})`);
+      ok(whyP(P3).length > 0 && !/onion|:443/.test(pb(P3).textContent) && /^[A-Z]/.test(whyP(P3)), `Failed with the plain sentence, no Tor address in it (${whyP(P3)})`);
+      ok(pb(P4).all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Get full size · 1.5 MB'), 'theirs asked: Get full size with its size, no state word');
+      TL.out = TL.out.filter((x) => ![P1, P2, P3, P5].includes(x.sha256)); TL.in = TL.in.filter((x) => x.sha256 !== P4);
+      MSGS[bo.did] = MSGS[bo.did].filter((m) => !(m.n >= 30 && m.n <= 34)); sandbox.seq += 1; await poll(); await poll();
+    }
     // (0.1.19) Files in a chat: mine has its own bubble (name, size, the lane, its state); one that did not go offers the relay
     // lane up to 8 MiB exactly, Retry past it; theirs over the relay says so; a tap on mine opens it.
     {
@@ -2628,7 +2936,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         `my file's own bubble: name, size, the lane and its state (${fb_(F1)?.textContent})`);
       const bt = (sha, l) => fb_(sha)?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === l);
       const why = (sha) => fb_(sha)?.all().find((e) => e.className === 'help why')?.textContent;
-      ok(why(F2) === 'over the relay: Failed to fetch' && fb_(F2).textContent.includes('failed') && typeof why(F3) === 'string' && why(F3).length > 0 && !why(F1),
+      ok(why(F2) === 'Over the relay: Failed to fetch.' && fb_(F2).textContent.includes('failed') && typeof why(F3) === 'string' && why(F3).length > 0 && !why(F1),
         `one that failed says why under "failed", in the transfers card's words (${why(F2)} | ${why(F3)})`);
       ok(bt(F2, 'Send over the relay') && !bt(F2, 'Retry') && bt(F3, 'Retry') && !bt(F3, 'Send over the relay'), 'one that did not go: exactly 8 MiB offers Send over the relay; 8 MiB + 1 byte offers Retry');
       await bt(F2, 'Send over the relay').click(); await settle();
@@ -2739,6 +3047,56 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(calls.some(([, p, b]) => p === '/api/transfers/settings' && b?.keep_location === true), 'Keep location in photos on → POST /api/transfers/settings {keep_location: true}');
     await sandbox.ui.go('files'); await settle(); await poll();
     ok(has('Accept without asking up to') && btn('Choose a file and send') && !has('File on this computer'), 'Files on the phone: the accept rule\'s size, the picker (no path)');
+    // UX review 10: the Files screen shows no Tor address and no raw endpoint (they are under Copy details), no Tor or
+    // direct switches; it names how files go and leads to Settings → Privacy.
+    {
+      const ONION = 'abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvw.onion';
+      TL.out.push({ id: 'd1'.repeat(16), to: bo.did, contact: 'bo', name: 'tor.bin', size: 2000, sha256: 'd1'.repeat(32), state: 'failed', reason: 'tor', detail: `tor: connect to ${ONION}:443 refused` },
+        { id: 'd2'.repeat(16), to: bo.did, contact: 'bo', name: 'ip.bin', size: 2000, sha256: 'd2'.repeat(32), state: 'failed', reason: 'send', detail: 'no answer from 203.0.113.7:3478 nor [2001:db8::1]:3478 nor turn://relay.sigelo.ai:3478' });
+      TL.direct = { [bo.did]: true };
+      await poll(); await poll();
+      const t = root.textContent;
+      ok(!/\.onion|203\.0\.113\.7|2001:db8|:3478|:443|turn:\/\//.test(t) && !has('Tor when there is no direct path') && !has('Direct on') && !aria('Tor only', 'INPUT') && !has('install sigelo-transfer'),
+        `Files: no onion address, no IP or host:port, no Tor checkbox, no direct switches (${t.match(/.{0,40}(onion|203\.0|2001:|:3478|:443).{0,20}/)?.[0] ?? 'none'})`);
+      const fcard = (n) => root.all().find((e) => e.className === 'card' && e.textContent.includes(n));
+      const cd = fcard('tor.bin')?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Copy details');
+      ok(cd && fcard('ip.bin')?.all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Copy details'), 'Files: a card whose words had an address taken out offers Copy details');
+      await cd?.click(); await settle();
+      ok(String(sandbox.copied ?? '').includes(`${ONION}:443`), `Copy details carries the raw text (the address) for support (${sandbox.copied})`);
+      const hl = root.all().find((e) => e.attrs['data-route-link'] === '');
+      ok(hl?.textContent.includes('How files go') && hl.textContent.includes('Through the relay'), `Files: "How files go" names the route (the default: Through the relay) (${hl?.textContent})`);
+      TL.out = TL.out.filter((x) => !['tor.bin', 'ip.bin'].includes(x.name)); TL.direct = {};
+      await hl.click(); await settle(); await poll(); await settle();
+      ok(h1() === 'Privacy', `"How files go" opens Settings → Privacy (${h1()})`);
+    }
+    // Settings → Privacy: the route for everyone, a round trip (POST /api/transfers/settings {route}); Tor offered only
+    // where a tor daemon answers.
+    {
+      const rr = (l) => root.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs.name === 'How files go' && e.attrs['aria-label'] === l);
+      ok(rr('Through the relay')?.checked === true && rr('Direct')?.checked === false && !rr('Tor') && has('Your own agents: always direct'),
+        'Privacy: How files go, Through the relay by default, Direct; no Tor without a tor daemon');
+      rr('Direct').checked = true; fire(rr('Direct'), 'change'); await settle(); await settle(); await poll(); await settle();
+      ok(calls.some(([, p, b]) => p === '/api/transfers/settings' && b?.route === 'direct') && TS.route === 'direct' && rr('Direct')?.checked === true && rr('Through the relay')?.checked === false,
+        `Privacy: Direct → POST /api/transfers/settings {route: direct}, read back checked (${TS.route})`);
+      TS.tor_daemon = { serve: true, connect: true }; await sandbox.ui.go('settings'); await settle(); await sandbox.ui.go('set-privacy'); await settle(); await poll(); await settle();
+      ok(rr('Tor') && aria('Tor when there is no direct path', 'INPUT'), 'Privacy: with a tor daemon, Tor among the choices and the Tor fallback switch');
+      rr('Through the relay').checked = true; fire(rr('Through the relay'), 'change'); await settle(); await settle();
+      TS.tor_daemon = { serve: false, connect: false };
+      ok(TS.route === 'relay', 'Privacy: back to Through the relay');
+    }
+    // A send never asks (no "Direct with …?" sheet): a host with no route yet (409 direct_ask) gets the default (relay) and the
+    // same send goes again, once.
+    {
+      const sendWas = routes['POST /api/transfers/send'], sends = [];
+      delete TS.route;
+      routes['POST /api/transfers/send'] = (b) => { sends.push(b); return TS.route ? { id: 'ef'.repeat(16), state: 'offered' } : { __error: { check: 'direct_ask', message: 'direct shows bo this device\'s public and local addresses; say once whether it may' } }; };
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+      await aria('Attach', 'BUTTON').click(); await settle();
+      await root.all().find((e) => e.className === 'pick' && e.textContent === 'Camera').click(); await settle(); await settle(); await poll();
+      ok(!sheet() && !has('Direct with') && !has('Allow direct') && TS.route === 'relay' && sends.length === 2 && sends.every((b) => b.direct === undefined && b.to === bo.did),
+        `a photo sent where no route was set: no question, the default (relay) kept, the send again with nothing added (${sends.length} sends, route ${TS.route}, sheet ${sheet() ? sh1() : 'none'})`);
+      routes['POST /api/transfers/send'] = sendWas;
+    }
     await sandbox.ui.go('chat-info', bo.did); await settle(); await poll(); await settle();
     const ta = aria('Their files without asking', 'SELECT');
     ok(ta?.value === '' && ta.kids.map((x) => x.textContent).join('|') === 'Default (up to 25 MB)|Always ask|Up to 10 MB|Up to 25 MB|Up to 100 MB|Up to 500 MB|Up to 2000 MB',
@@ -2748,6 +3106,24 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await poll(); const ta2 = aria('Their files without asking', 'SELECT');
     ta2.value = ''; fire(ta2, 'change'); await settle();
     ok(sandbox.auto?.mb === null && !(bo.did in TL.auto), 'Default → POST /api/transfers/auto {contact, mb: null}');
+    // UX review 10: how files go with this person, their own route over the default (Settings → Privacy), in a sheet.
+    {
+      const rrow = () => root.all().find((e) => e.attrs['data-route-row'] === bo.did);
+      const rr = (l) => root.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs.name === 'How files go with them' && e.attrs['aria-label'] === l);
+      ok(rrow()?.textContent.includes('How files go') && rrow().textContent.includes('Default (through the relay)'), `Chat settings: How files go, the default named (${rrow()?.textContent})`);
+      await rrow().click(); await settle();
+      ok(sheet() && sh1() === 'How files go with bo' && rr('Default (through the relay)')?.checked === true && rr('Direct') && !rr('Tor'), 'its sheet: Default checked, Direct and Through the relay, no Tor without a daemon');
+      rr('Direct').checked = true; fire(rr('Direct'), 'change'); await settle(); await settle(); await poll(); await settle();
+      ok(sandbox.route?.contact === bo.did && sandbox.route.route === 'direct' && TL.route[bo.did] === 'direct' && !sheet() && rrow()?.textContent.includes('Direct') && !rrow().textContent.includes('Default'),
+        `Direct for bo → POST /api/transfers/direct {contact, route: direct}; the row says Direct (${rrow()?.textContent})`);
+      await sandbox.ui.go('set-privacy'); await settle(); await poll(); await settle();
+      const own = root.all().find((e) => e.attrs['data-route'] === bo.did);
+      ok(own?.textContent.includes('bo') && own.textContent.includes('Direct'), `Privacy lists bo's own choice (${own?.textContent})`);
+      await own.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Default').click(); await settle(); await settle();
+      ok(sandbox.route?.route === null && !(bo.did in TL.route), 'Privacy: Default → POST /api/transfers/direct {contact, route: null}');
+      await sandbox.ui.go('chat-info', bo.did); await settle(); await poll(); await settle();
+      ok(rrow()?.textContent.includes('Default (through the relay)'), `round trip: the person's page reads the default again (${rrow()?.textContent})`);
+    }
     // Voice messages: "Voice" in the "+" once this page can record (getUserMedia and
     // MediaRecorder); the recorder (voice-web.mjs) over a fake MediaRecorder; the recording in pieces, then sent.
     {
@@ -2993,7 +3369,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(A6.K.has('Above your 0.05 XMR limit: Send asks your lock.'), 'Check and send above the limit: said before Send');
     LK.refuse = true;
     await A6.K.btn('Send 0.20 XMR').click(); await settle();
-    ok(LK.unlocks.length === u0 + 1 && LK.unlocks.at(-1)?.force === true && SENDS.length === 1 && A6.K.has('the screen lock was not confirmed'), 'Send above the limit: the screen lock asked again (force); not confirmed → nothing sent, said');
+    ok(LK.unlocks.length === u0 + 1 && LK.unlocks.at(-1)?.force === true && SENDS.length === 1 && A6.K.has('The screen lock was not confirmed.'), 'Send above the limit: the screen lock asked again (force); not confirmed → nothing sent, said');
     LK.refuse = false;
     await A6.K.btn('Send 0.20 XMR').click(); await settle();
     ok(LK.unlocks.length === u0 + 2 && SENDS.length === 2 && SENDS[1].id === 'r200000000000', 'Send above the limit, the lock confirmed → sent');
@@ -3070,7 +3446,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const ready = S6.K.has('Ready: ntfy wakes sigelo when a message waits.') && S6.K.has('Relay: registered.') && !S6.K.has('push.sigelo.ai/upAbc');
       PS.relay = { state: 'refused', code: 'push', detail: 'endpoint: not a public address' };
       PS.change(); await settle(); await sleep(30); await S6.poll();
-      ok(ready && S6.K.has('Relay refused: endpoint: not a public address'), 'the push app\'s answer (onChange): "Ready: ntfy wakes sigelo…", "Relay: registered."; the endpoint never shown; a relay refusal said by its words');
+      ok(ready && S6.K.has('The relay refused it. Not a public address.'), 'the push app\'s answer (onChange): "Ready: ntfy wakes sigelo…", "Relay: registered."; the endpoint never shown; a relay refusal said by its words');
       await pick('Off');
       await S6.sb.ui.go('settings'); await settle(); await S6.poll();
       ok(PS.calls.at(-1) === '{"mode":"off"}' && notifyRow()?.textContent.includes('Off'), `Off from Push app: push turned off; Settings names the mode Off (${PS.calls.at(-1)})`);
@@ -3341,7 +3717,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       SHR.next = { doc: 'cd'.repeat(16), name: 'report.mkv', size: 9_000_000_000, mtime: 1, url: 'https://app.invalid/.big/m', type: 'video/x-matroska' };
       SHR.on({ name: 'report.mkv', type: 'video/x-matroska', size: 9_000_000_000 }); await settle(); await sleep(20); await S6.poll();
       await S6.r.all().find((e) => e.attrs['data-share'] === bo.did).click(); await settle(); await sleep(20); await S6.poll();
-      const refused = scr() === 'share-to' && S6.K.has('report.mkv is larger than the relay lane takes');
+      const refused = scr() === 'share-to' && S6.K.has('report.mkv is larger than the relay lane takes.');
       await S6.K.btn('Cancel').click(); await settle(); await S6.poll();
       ok(refused && SHR.drops === 0 && scr() !== 'share-to', `share: a refused file says why and stays; Cancel leaves (a file already taken: nothing held in the shell to drop) (${scr()})`);
       SHR.on({ text: 'never mind' }); await settle(); await sleep(20); await S6.poll();
@@ -3350,7 +3726,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(SHR.drops === 1 && S6.K.has('Nothing to share') && scr() === 'share-to', `share: Back drops a share not taken (share-drop); the screen with nothing pending says so (${SHR.drops})`);
       // (The sandbox's timers are cut to 10 ms: the toast looked for at once.)
       SHR.on({ error: { check: 'share', message: 'this file cannot be shared into Sigelo' } });
-      ok(body.all().some((e) => e.className === 'toast' && e.textContent === 'this file cannot be shared into Sigelo'), 'share: a refusal by the shell said in a toast');
+      ok(body.all().some((e) => e.className === 'toast' && e.textContent === 'This file cannot be shared into Sigelo.'), 'share: a refusal by the shell said in a toast');
       GR.groups.pop(); bump();
       if (sendWas) routes['POST /api/send'] = sendWas; else delete routes['POST /api/send'];
       if (tsendWas) routes['POST /api/transfers/send'] = tsendWas; else delete routes['POST /api/transfers/send'];
@@ -3394,8 +3770,31 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         async call(m, path, b) { return path.startsWith('/api/state') ? { status: 409, body: { error: busy } } : base(m, path, b); } });
       await settle(); await S8.poll();
       SHB.on({ name: 'sigelo-0.1.22.apk', type: 'application/octet-stream', size: 1_200_000 }); await settle(); await sleep(20); await S8.poll();
-      ok(S8.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'share-to' && S8.K.has(busy.message) && !S8.K.has('Loading…'),
-        'share: the identity not opened here (busy) → "Share to…" says why, never "Loading…" for good');
+      const card8 = () => S8.r.all().find((e) => e.attrs['data-busy'] === '');
+      ok(S8.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'share-to' && card8()?.textContent.startsWith('Sigelo is open somewhere else on this phone. Close it there, then try again.The file waits here.')
+        && !S8.K.has('Loading…') && !S8.K.has(ME) && !S8.K.has('did:') && !S8.K.has('busy'),
+        `share, busy (UX review 5, mockup 05): one plain card, "Sigelo is open somewhere else on this phone. Close it there, then try again.", the file waits; no DID, no code, never "Loading…" (${card8()?.textContent})`);
+      const reloads0 = S8.sb.reloads ?? sandbox.reloads ?? 0;
+      await card8().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Try again').click(); await settle();
+      ok((sandbox.reloads ?? 0) > reloads0, 'share, busy: Try again → the page again from its start (local.reload; the shell keeps the share)');
+      await card8().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Cancel').click(); await settle();
+      ok(S8.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] !== 'share-to', 'share, busy: Cancel drops the share and leaves');
+      // The same card on the Chats tab (the state never read), no DID.
+      await S8.poll();
+      ok(card8()?.textContent.startsWith('Sigelo is open somewhere else on this phone.') && !S8.K.has('did:'), `busy: the Chats tab shows the same card, no DID (${card8()?.textContent})`);
+      // The page not answering yet: "Connecting…", after 5 s "Still connecting…", never "Loading…"; Cancel under it.
+      const SHC = { on: null };
+      const S9 = mk({ shared: { on: (f) => { SHC.on = f; }, take: async () => null, drop: async () => {} },
+        async call(m, path, b) { return path.startsWith('/api/state') ? new Promise(() => {}) : base(m, path, b); } });
+      await settle();
+      SHC.on({ name: 'IMG_2041.jpg', type: 'image/jpeg', size: 3_200_000 }); await settle(); await sleep(20);
+      const conn = () => S9.r.all().find((e) => e.attrs['data-connecting'] === '')?.textContent;
+      const c0 = conn();
+      vm.runInContext('globalThis.__now9 = Date.now; Date.now = () => globalThis.__now9() + 6000;', S9.sb); await sleep(40);
+      const c1 = conn();
+      vm.runInContext('Date.now = globalThis.__now9;', S9.sb);
+      ok(c0 === 'Connecting…' && c1 === 'Still connecting…' && !S9.K.has('Loading…') && S9.K.btn('Cancel'), `share: waiting for the page: "Connecting…", after 5 s "Still connecting…", with Cancel (${c0}, ${c1})`);
+      await S9.K.btn('Cancel').click(); await settle();
     }
     delete routes['POST /api/wallet/send'];
   }
@@ -3423,8 +3822,19 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const K = kit(root2), poll2 = async () => { await iv2.find(([, ms]) => ms === 2000)[0](); await settle(); };
     await settle(); await poll2();
     const chip = root2.all().find((e) => e.className === 'pchip');
-    ok(chip?.textContent.includes('Profile 1') && chip.textContent.includes('apple · brave · cider · delta'), 'the chip: the profile in use, its name and four words');
+    ok(chip?.textContent === 'Profile 1' && !chip.textContent.includes('apple'), `the chip: the profile in use, its name only (${chip?.textContent})`);
+    // The "switch profiles" hint (UX review 12): only with two profiles or more.
+    const hintOn = () => root2.all().some((e) => e.className === 'hint' && e.textContent.includes('Tap your name at the top to switch profiles.'));
+    const chatRows2 = root2.all().filter((e) => /\brow\b/.test(e.className ?? '') && e.attrs['data-chat']).length + root2.all().filter((e) => e.className === 'list').length;
+    ok(hintOn() && chatRows2 > 0, `the hint: shown with 3 profiles (${hintOn()})`);
+    const P3 = P.profiles; P.profiles = P3.slice(0, 1);
+    await chip.click(); await settle(); await K.aria('Close', 'BUTTON')?.click(); await settle(); await poll2();
+    ok(!hintOn() && root2.all().some((e) => e.className === 'pchip'), 'the hint: none with one profile (nothing to switch to)');
+    P.profiles = P3; await chip.click(); await settle(); await K.aria('Close', 'BUTTON')?.click(); await settle(); await poll2();
+    ok(hintOn(), 'the hint: back with two or more');
     await chip.click(); await settle();
+    const wl = root2.all().filter((e) => e.attrs['data-words-line'] === '');
+    ok(wl.length === 1 && wl[0].textContent === 'Your four words: people compare them with theirs to know it is really you.', `Profiles sheet: the four words said once, what they are for (${wl.map((e) => e.textContent)})`);
     const cards = () => root2.all().filter((e) => e.attrs['data-profile']);
     ok(K.sheet() && K.sh1() === 'Profiles' && cards().length === 3 && cards()[0].textContent.includes('apple · brave · cider · delta') && cards()[0].textContent.includes('Wallet off') && cards()[0].all().some((e) => e.attrs['aria-label'] === 'In use')
       && cards()[1].textContent.includes('A computer\'s page') && cards()[2].textContent.includes('Not set up yet') && !cards()[1].all().some((e) => e.attrs['aria-label'] === 'In use') && K.btn('Add') && !K.btn('Add').disabled && K.btn('Manage'),
@@ -3603,7 +4013,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await settle();
     const U = sb4.ui, quiet4 = async (p) => { try { await p; } catch {} await settle(); };
     ok(sec4.join() === 'false', 'secret screens: the first draw (Chats) clears a flag a reload may have left, once');
-    const SECRET = ['requests', 'my-code', 'enter-code', 'scan', 'enrol', 'agent', 'receive', 'backup-make', 'words-show', 'words-change', 'words-set', 'words-remove', 'seat-take'];
+    const SECRET = ['requests', 'my-code', 'enter-code', 'scan', 'enrol', 'receive', 'backup-make', 'words-show', 'words-change', 'words-set', 'words-remove', 'seat-take'];
     const bad = [];
     for (const v of SECRET) {
       const n = sec4.length;
@@ -3613,9 +4023,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       if (!on || sec4.length !== n + 2 || sec4.at(-1) !== false) bad.push(v);
     }
     ok(bad.length === 0 && SECRET.every((v) => U.screens.includes(v)), `secret screens: each of the ${SECRET.length} sets FLAG_SECURE on entering and clears it on Back${bad.length ? ` (wrong: ${bad.join(', ')})` : ''}`);
-    const SHAREABLE = ['chats', 'people', 'settings', 'me', 'wallet', 'agents', 'invite', 'set-backup', 'devices', 'about'], n0 = sec4.length;
-    for (const v of SHAREABLE) { await quiet4(U.go(v)); await quiet4(U.back()); }
-    ok(sec4.length === n0, 'secret screens: chats, people, settings, Me, Wallet, Agents, the public invite, Backup and recovery, Devices (a phone) and About never set it');
+    const SHAREABLE = ['chats', 'people', 'settings', 'me', 'wallet', 'agents', 'invite', 'set-backup', 'devices', 'about', 'agent', 'host-settings'], n0 = sec4.length;
+    for (const v of SHAREABLE) { await quiet4(U.go(v, v === 'agent' ? 0 : v === 'host-settings' ? 'did:sigelo:zNobody' : undefined)); await quiet4(U.back()); }
+    ok(sec4.length === n0, 'secret screens: chats, people, settings, Me, Wallet, Agents, the public code, Backup and recovery, Devices (a phone), About and the agent page (UX review C) never set it');
     await quiet4(U.go('my-code')); await quiet4(U.go('enter-code'));
     const n1 = sec4.length;
     await quiet4(U.back());
@@ -3770,11 +4180,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(A.callBtn() === undefined && whoA().includes('agent') && !whoA().includes('support desk'), `kinds: an agent's chat: "agent", no Call button (${whoA()})`);
     A.peer.kind = 'person'; await A.poll(); await A.poll();
     ok(A.callBtn() !== undefined && !/agent|desk/.test(whoA()), 'kinds: a person again: the Call button back, no label');
-    // "Always relay my media": Settings → Chats, its cost said; on, with no TURN from this relay, a call fails at once.
+    // "Always relay my media": Settings → Privacy (UX review 10: no longer under Chats), its cost said; on, with no TURN from
+    // this relay, a call fails at once.
     await A.sb.ui.go('set-chats'); await settle(); await A.poll();
+    ok(!A.root.all().some((e) => e.tagName === 'INPUT' && e.attrs['aria-label'] === 'Always relay my media'), 'relay media: no longer under Settings → Chats and history');
+    await A.sb.ui.go('set-privacy'); await settle(); await A.poll(); await settle();
     const relaySw = () => A.root.all().find((e) => e.tagName === 'INPUT' && e.attrs['aria-label'] === 'Always relay my media');
     const relayHelp = () => relaySw()?.parentNode?.parentNode?.textContent ?? '';
-    ok(relaySw() && relaySw().checked === false && A.root.textContent.includes('Privacy'), 'relay media: a switch in Settings → Chats, Privacy, off by default');
+    ok(relaySw() && relaySw().checked === false && A.root.textContent.includes('Privacy'), 'relay media: a switch in Settings → Privacy, off by default');
     relaySw().checked = true; fire(relaySw(), 'change'); await settle(); await A.poll(); await A.poll();
     ok(A.settings.relay_media === true && relaySw()?.checked === true && /through the relay host/.test(A.root.textContent) && /how much, not what/.test(A.root.textContent) && /slower/.test(A.root.textContent),
       `relay media on: POST /api/settings {relay_media: true}; its help says the cost (${relayHelp().slice(0, 200)})`);
@@ -4134,6 +4547,11 @@ try {
   ok(hs1.status === 200 && hs1.body.host.fields[0].next === 'small' && setGot.length === 1 && JSON.stringify(setGot[0].content) === '{"key":"model","value":"small"}' && await nIn() === m0,
     `agent settings: POST /api/host/set → sigelo-host-set/0 {key, value} to the agent, marked next, no message (${JSON.stringify([hs1.body, setGot.map((m) => m.content)])})`);
   ok(hsBad.status === 400 && hsBad.body.error.check === 'body' && hsOff.status === 409 && hsOff.body.error.check === 'host_off', 'agent settings: a value not offered → 400 body; a field it cannot set → 409 host_off');
+  {
+    // Ask again (the agent page waiting for its settings): POST /api/host/ask, to an own agent only (the sending: test-ui.ts).
+    const notOwn = await call(A, 'POST', '/api/host/ask', { contact: CY.did });
+    ok((await cyAt()).ours !== true && (await cyAt()).tier !== 'own' && notOwn.status === 409 && notOwn.body.error.check === 'host_not_own', `agent settings: POST /api/host/ask to an agent not mine → 409 host_not_own (${JSON.stringify(notOwn.body)})`);
+  }
   // The Session card (2026-11-28): caps.session kept; POST /api/host/dirs, /session, /login send their labels to the agent; its
   // answers on the same labels kept beside the caps (host.dirs, host.session_ev, host.login_ev), never messages.
   const SESS = { folder: '/home/op/p', home: '/home/op', root: '/home/op', started: 1795000000, resumed: false, login: { state: 'signed_in', account: 'you@example.org', here: true } };
@@ -4217,6 +4635,21 @@ try {
   release2();
   ok(await until(() => A.acks > a0, 10000), 'flush released: then acknowledged');
   ok(await until(async () => (await call(A, 'GET', `/api/messages?contact=${encodeURIComponent(CY.did)}`)).body.messages.some((m) => m.text === 'acknowledged after the commit')), 'and read in the page');
+  {
+    // UX review A: a rename of an own agent that sent its caps also tells its host: sigelo-host-set/0 {name} (it says that name
+    // in its lines and keeps it; sigelo-agent-host.ts, test-host.ts); an agent not mine is told nothing.
+    const st = async () => { const b = (await call(A, 'GET', '/api/state')).body.groups; return [...b.mine, ...b.contacts].find((c) => c.did === CY.did); };
+    const was = await st(), n0 = await nIn();
+    // After the flush rule's check: the tier's presence publish and a receipt's ack may run side by side there (each flushed
+    // before it went), which that check's strict order counts.
+    await call(A, 'POST', '/api/tier', { contact: CY.did, tier: 'own' });
+    const rn = await call(A, 'POST', '/api/rename', { contact: CY.did, name: 'scout' }), got = [];
+    await until(async () => { got.push(...(await node.inbox({ wait: 0.5 })).messages.filter((m) => m.label === 'sigelo-host-set/0')); return got.length > 0; });
+    await call(A, 'POST', '/api/tier', { contact: CY.did, tier: was.tier });
+    const rn2 = await call(A, 'POST', '/api/rename', { contact: CY.did, name: was.name }), more = (await node.inbox({ wait: 1 })).messages.filter((m) => m.label === 'sigelo-host-set/0');
+    ok(rn.status === 200 && rn.body.name === 'scout' && got.length === 1 && JSON.stringify(got[0].content) === '{"name":"scout"}' && rn2.status === 200 && more.length === 0 && (await st()).name === was.name && await nIn() === n0,
+      `the host follows a rename: POST /api/rename of an own agent with caps → sigelo-host-set/0 {name: "scout"}, no message; not mine → nothing sent (${JSON.stringify([rn.body, got.map((m) => m.content), more.length])})`);
+  }
   // Groups (GROUPS.md; design/groups-build.md step 8): New group with a contact makes a home group and invites it over the
   // pairing; the Node agent's handle() files the invitation (the page is a friend there), it joins, the page lets it in
   // without a tap; its message read and labelled in the page, the page's read there.

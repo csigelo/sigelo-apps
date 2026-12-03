@@ -1,8 +1,12 @@
 # site/deploy/ — putting site/dist on https://sigelo.io
 
-One command per deploy, from the machine that holds the repository and the deploy key:
+One command per deploy, from the machine that holds the repository and the deploy key. sigelo.io
+publishes the protocol's files and runs the world on its library: in the apps repository,
+`SIGELO_PROTOCOL_DIR` names a clone of csigelo/sigelo with `ts/` installed (`cd ts && npm ci`), read by
+the build, the tests, the world step and `check.mjs`; unset there, `deploy.sh` refuses before it builds.
 
 ```sh
+export SIGELO_PROTOCOL_DIR=../sigelo-public      # the protocol clone (the apps repository)
 site/deploy/deploy.sh sigelo@sigelo.io             # build, test, upload, nginx config, check
 site/deploy/deploy.sh sigelo@sigelo.io --dry-run   # print every command, run none
 node site/deploy/check.mjs                         # the post-deploy check alone, any time
@@ -276,7 +280,9 @@ location; world/README.md is the whole story. Once, after a first deploy has shi
 `SHA256SUMS`, writes `releases/index.json` (tags, files, sizes, sha256s) and the Markdown
 listings nginx serves at `/releases/` and `/releases/<tag>/`, points `latest` at the highest tag,
 and downloads every file back over HTTPS. From v0.1.22, `--clone <protocol clone> --apps <apps clone>`
-puts the apps release, unchanged, in `releases/<tag>/apps/`. A mirrored tag never changes (the script refuses
+puts the apps release, unchanged, in `releases/<tag>/apps/`; an apps release alone (the protocol
+unchanged) adds `--apps-only` and fetches nothing from csigelo/sigelo, `latest` staying the highest
+protocol tag. The apps' sums go to `site/src/releases/<tag>.apps.SHA256SUMS`. A mirrored tag never changes (the script refuses
 different files), so nginx serves `/releases/v*/` files immutable for a year and `index.json`,
 the listings and `latest/` for five minutes. The binaries are never in git or `dist/`; the site
 learns a release from `site/src/releases/<tag>.SHA256SUMS`, which the script writes: commit it

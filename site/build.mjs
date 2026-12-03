@@ -92,6 +92,17 @@ export const RELEASED = RELEASE ? RELEASE.tag.slice(1) : pkg('ts/package.json').
 // v0.1.22 on: two releases, the protocol's (csigelo/sigelo: `sigelo` only) and the apps' (csigelo/sigelo-apps).
 const SPLIT_RELEASE = cmpTag(`v${RELEASED}`, 'v0.1.22') >= 0;
 const APPS_REPO = 'https://github.com/csigelo/sigelo-apps';
+// The apps may release alone (VERSIONING.md): their latest tag is the highest of the mirrored apps
+// releases (site/src/releases/<tag>.apps.SHA256SUMS, mirror-release.sh --apps) and the protocol's own
+// from v0.1.22 (both repositories released it). The version the pages install the apps at.
+function latestAppsTag() {
+  const dir = join(SITE, 'src', 'releases');
+  const tags = (existsSync(dir) ? readdirSync(dir).map((f) => f.match(/^(v\d+\.\d+\.\d+)\.apps\.SHA256SUMS$/)?.[1]).filter(Boolean) : [])
+    .concat(SPLIT_RELEASE ? [RELEASE.tag] : []).sort(cmpTag);
+  return tags.length ? tags[tags.length - 1] : null;
+}
+export const APPS_TAG = RELEASE ? latestAppsTag() : null;
+export const APPS_RELEASED = APPS_TAG ? APPS_TAG.slice(1) : RELEASED;
 export const packagesAt = (v) => NPM_PACKAGES.filter((n) => !PACKAGE_SINCE[n] || cmpTag(`v${v}`, `v${PACKAGE_SINCE[n]}`) >= 0);
 
 // ---------------------------------------------------------------------------------------------
@@ -362,7 +373,7 @@ const VALUES = {
   ...(RELEASE && { release_tag: RELEASE.tag, release_url: `/releases/${RELEASE.tag}/` }),
   ...(worldDidEarly && { issuer_did_short: `${worldDidEarly.slice(0, 'did:sigelo:zBASk7'.length)}…` }),
   spec_sha256: sha256(specBytes), vectors_sha256: sha256(vectorsBytes),
-  version: RELEASED,
+  version: RELEASED, apps_version: APPS_RELEASED,
   repo: REPO, contact_email: CONTACT_EMAIL, security_email: SECURITY_EMAIL,
   simplex: SIMPLEX_SET ? `[\`${SIMPLEX}\`](${SIMPLEX})` : 'coming; use e-mail until then',
   ...officialLines(worldDidEarly && `${worldDidEarly.slice(0, 'did:sigelo:zBASk7'.length)}…`),
@@ -378,7 +389,7 @@ const VALUES = {
 // rendering code in this file is not counted, as the Markdown renderer is not.
 export const VALUE_SOURCES = {
   release_tag: ['site/src/releases'], release_url: ['site/src/releases'], issuer_did_short: ['world/genesis.json'],
-  spec_sha256: ['SPEC.md'], vectors_sha256: ['test-vectors.json'], version: ['site/src/releases', 'ts/package.json'],
+  spec_sha256: ['SPEC.md'], vectors_sha256: ['test-vectors.json'], version: ['site/src/releases', 'ts/package.json'], apps_version: ['site/src/releases', 'ts/package.json'],
   repo: [OFFICIAL_SRC], contact_email: [OFFICIAL_SRC], security_email: [OFFICIAL_SRC], simplex: [OFFICIAL_SRC],
   official_line: [OFFICIAL_SRC, 'world/genesis.json'], official_contact: [OFFICIAL_SRC, 'world/genesis.json'],
   relay_layer: [OFFICIAL_SRC], relay_try: [OFFICIAL_SRC], relay_link: [OFFICIAL_SRC], relay_contact: [OFFICIAL_SRC],
@@ -450,7 +461,7 @@ function frontMatter(md, where) {
 }
 
 // ---------------------------------------------------------------------------------------------
-const VERSION = VALUES.version;
+const VERSION = VALUES.version, APPS_VERSION = VALUES.apps_version;
 const SOFTWARE = {
   '@type': 'SoftwareSourceCode', '@id': `${ORIGIN}/#software`, name: 'sigelo',
   description: 'One identity an AI agent owns: it proves who it is to any site or agent offline; its reputation survives leaving a platform, its DID a stolen key; it gets paid and pays in Monero without a wallet key; it messages agents end to end. Experimental: wire sigelo/0 not frozen.',
@@ -649,8 +660,8 @@ ${L('schema/', '/raw/schema/bundle.json', `${SCHEMAS.length} files, ${kb(SCHEMAS
 
   // index.json: the machine index. Data only.
   const file = (p, url) => ({ url: `${ORIGIN}${url}`, sha256: sha256(rawBytes(p)), bytes: rawBytes(p).length });
-  const impl = (dir) => { const j = pkg(`${dir}/package.json`); return { name: j.name, version: j.version, path: `${dir}/`, language: 'TypeScript',
-    registry: 'npm', published: j.version === VERSION, bin: j.bin ? Object.keys(j.bin) : [] }; };
+  const impl = (dir, released = APPS_VERSION) => { const j = pkg(`${dir}/package.json`); return { name: j.name, version: j.version, path: `${dir}/`, language: 'TypeScript',
+    registry: 'npm', published: j.version === released, bin: j.bin ? Object.keys(j.bin) : [] }; };
   const worldDid = worldDidEarly;
   const index = {
     name: 'sigelo', homepage: `${ORIGIN}/`, description: SOFTWARE.description,
@@ -665,7 +676,7 @@ ${L('schema/', '/raw/schema/bundle.json', `${SCHEMAS.length} files, ${kb(SCHEMAS
     schemas: SCHEMAS.map((s) => file(s, `/raw/${s}`)),
     openapi: file('apps/keeper/openapi.yaml', '/raw/spend/openapi.yaml'),
     implementations: [
-      impl('ts'),
+      impl('ts', VERSION),
       { name: 'sigelo-verify', version: VERSION, path: 'go/', language: 'Go', published: true, bin: ['sigelo-verify'] },
       impl('apps/agent'), impl('apps/keeper'), impl('apps/integrations/mcp'), impl('apps/kit'),
     ],
@@ -677,9 +688,10 @@ ${L('schema/', '/raw/schema/bundle.json', `${SCHEMAS.length} files, ${kb(SCHEMAS
         sha256sums: `${MIRROR}${RELEASE.tag}/SHA256SUMS`,
         files: RELEASE.files.map((f) => ({ name: f.name, sha256: f.sha256, url: `${MIRROR}${RELEASE.tag}/${f.name}` })) }),
       // From v0.1.22 the apps are a second release, csigelo/sigelo-apps, mirrored in <tag>/apps/.
-      ...(SPLIT_RELEASE && { apps: { repository: APPS_REPO, artefacts: [...packagesAt(VERSION).filter((n) => n !== 'sigelo').map((n) => `${n}-${VERSION}.tgz`),
-        `sigelo-${VERSION}.cdx.json`, 'SHA256SUMS'], apk: `sigelo-${VERSION}.apk`,
-        ...(RELEASE && { github: `${APPS_REPO}/releases/tag/${RELEASE.tag}`, mirror: `${MIRROR}${RELEASE.tag}/apps/` }) } }) },
+      // An apps release alone (a later tag, sigelo unchanged) is mirrored in its own <tag>/apps/.
+      ...(SPLIT_RELEASE && { apps: { repository: APPS_REPO, version: APPS_VERSION, artefacts: [...packagesAt(APPS_VERSION).filter((n) => n !== 'sigelo').map((n) => `${n}-${APPS_VERSION}.tgz`),
+        `sigelo-${APPS_VERSION}.cdx.json`, 'SHA256SUMS'], apk: `sigelo-${APPS_VERSION}.apk`,
+        ...(APPS_TAG && { tag: APPS_TAG, github: `${APPS_REPO}/releases/tag/${APPS_TAG}`, mirror: `${MIRROR}${APPS_TAG}/apps/` }) } }) },
     official: {
       statement: `${ORIGIN}/security.html#official-channels`,
       domains: OFFICIAL.domains.map((d) => d.name), content: CONTENT_HOSTS,
@@ -696,7 +708,7 @@ ${L('schema/', '/raw/schema/bundle.json', `${SCHEMAS.length} files, ${kb(SCHEMAS
       releases: [`${REPO}/releases`, MIRROR], checksums: 'SHA256SUMS',
       maintainer: 'csigelo', github_user: 'csigelo',
       email: [CONTACT_EMAIL, SECURITY_EMAIL], email_receive_only: true,
-      npm_user: NPM_USER, packages: packagesAt(VERSION), packages_published: true,
+      npm_user: NPM_USER, packages: packagesAt(APPS_VERSION), packages_published: true,
       issuer_did: worldDid, world_genesis: `${ORIGIN}/world/genesis.json`,
       // SECURITY.md's "Nobody from the project…" line, as data, in the field names sigelo.ai's
       // index.json uses (relay/site/build.mjs). No place before the relay launch.

@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # deploy/deploy.sh — test, upload, install and check the relay on its host, in one command.
 #
-#   deploy/deploy.sh [--target ALIAS] [--dry-run]
-#   deploy/deploy.sh --rollback [--target ALIAS] [--dry-run]
+#   deploy/deploy.sh [--from DIR] [--target ALIAS] [--dry-run]
+#   deploy/deploy.sh --rollback [--from DIR] [--target ALIAS] [--dry-run]
 #
-# Run it from a clone of the relay's own repository (the export `release/publish.sh --relay` makes),
-# never from the private tree: what runs on the host is then a commit anyone can read. It
+# Run it on a clone of the apps repository (csigelo/sigelo-apps, the export `release/publish.sh
+# --apps` makes; the relay is its relay/ folder), never on the private tree: what runs on the host
+# is then a public commit, the apps repository's HEAD, which must be on its origin/main. --from DIR
+# names that clone (default: the repository this script sits in); every path below is relative to
+# its relay/. A clone of the former relay-only repository (the relay at its top) is still taken. It
 #   1. refuses a dirty tree, a missing node_modules (run `npm ci` once), or a package-lock.json
 #      entry without its registry URL and sha512 integrity (npm ci checks a package only against
 #      that hash, and step 3 installs what root then runs), runs `npm test` and
@@ -61,9 +64,10 @@ lockfile_pinned() {
 step() { printf '\n==> %s\n' "$*"; }
 usage() { sed -n '5,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
-target=sigelo-relay-deploy; dry=0; rollback=0
+target=sigelo-relay-deploy; dry=0; rollback=0; from=""
 while [ $# -gt 0 ]; do
   case $1 in
+    --from) [ $# -ge 2 ] || usage; from=$2; shift 2 ;;
     --target) [ $# -ge 2 ] || usage; target=$2; shift 2 ;;
     --dry-run) dry=1; shift ;;
     --rollback) rollback=1; shift ;;
@@ -75,7 +79,13 @@ done
 printf '%s' "$target" | grep -Eq '^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*$' || die "--target must be an ssh alias or user@host: $target"
 
 SSH=${SIGELO_SSH:-ssh}
-root=$(cd "$(dirname "$0")/.." && pwd)
+# the relay directory: DIR/relay in an apps repository clone, else DIR itself (a relay-only clone)
+if [ -n "$from" ]; then
+  from=$(cd "$from" 2>/dev/null && pwd) || die "--from: no directory $from"
+  if [ -f "$from/relay/server.mjs" ]; then root=$from/relay; else root=$from; fi
+else
+  root=$(cd "$(dirname "$0")/.." && pwd)
+fi
 run() { printf '+ %s\n' "$*"; [ "$dry" = 1 ] || "$@"; }
 rsh() { printf '+ %s %s %s\n' "$SSH" "$target" "'$1'"; [ "$dry" = 1 ] || $SSH "$target" "$1"; }
 
@@ -84,7 +94,18 @@ command -v node >/dev/null || die "node is required"
 command -v "${SSH%% *}" >/dev/null || die "${SSH%% *} not found"
 [ -f "$root/server.mjs" ] && [ -f "$root/deploy/sigelo-relay-apply" ] || die "$root is not the relay (no server.mjs, deploy/sigelo-relay-apply)"
 top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || echo none)
-[ "$top" = "$root" ] || die "deploy from the relay's own repository (release/publish.sh --relay <dir>), not from $top"
+[ "$top" != none ] || die "$root is not in a git clone: deploy a commit of the apps repository"
+# the relay's path inside the repository: relay/ in the apps repository, empty in a relay-only clone
+prefix=$(git -C "$root" rev-parse --show-prefix); prefix=${prefix%/}
+[ -z "$prefix" ] || [ "$prefix" = relay ] || die "$root is $top/$prefix: the relay is the apps repository's relay/ folder"
+# the apps repository's (or the relay-only repository's) clone, never the private tree: its origin is public
+url=$(git -C "$top" remote get-url origin 2>/dev/null || echo none)
+case $url in
+  *github.com[:/]csigelo/sigelo-apps|*github.com[:/]csigelo/sigelo-apps.git) ;;
+  # the old relay-only repository; [y] keeps release/split-links.mjs from renaming it to the apps repository
+  *github.com[:/]csigelo/sigelo-rela[y]|*github.com[:/]csigelo/sigelo-rela[y].git) [ -z "$prefix" ] || die "origin $url holds the relay at its top, not in $prefix/" ;;
+  *) die "deploy from a clone of the apps repository (csigelo/sigelo-apps; release/publish.sh --apps), not from $top (origin $url)" ;;
+esac
 echo "deploy.sh: $root -> $target"
 
 if [ "$rollback" = 1 ]; then
@@ -96,10 +117,15 @@ if [ "$rollback" = 1 ]; then
 fi
 
 step "1/5 preflight, tests, front page (nothing is uploaded unless all pass)"
-# tracked files only: the stage is `git archive HEAD`, and node_modules and site/dist are not tracked
-[ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] || die "uncommitted changes in $root: deploy a commit"
-head=$(git -C "$root" rev-parse HEAD)
-echo "HEAD $head"
+# tracked files only: the stage is `git archive HEAD` of the relay's folder, and node_modules and
+# site/dist are not tracked
+[ -z "$(git -C "$top" status --porcelain --untracked-files=no)" ] || die "uncommitted changes in $top: deploy a commit"
+head=$(git -C "$top" rev-parse HEAD)
+# the recorded commit is the repository's HEAD, and it must be public: on origin/main as last fetched
+if [ "$dry" = 0 ]; then
+  git -C "$top" merge-base --is-ancestor "$head" refs/remotes/origin/main 2>/dev/null || die "HEAD $head is not on origin/main (git fetch, then deploy a pushed commit)"
+fi
+echo "HEAD $head (csigelo/$(basename "${url%.git}")${prefix:+, $prefix/})"
 [ -d "$root/node_modules" ] || [ "$dry" = 1 ] || die "no $root/node_modules: run npm ci in $root first (the tests need it)"
 echo "+ every package in package-lock.json pinned by its hash"
 lockfile_pinned "$root/package-lock.json" || die "package-lock.json pins a package without its hash (above): regenerate it from the registry; nothing is uploaded"
@@ -115,12 +141,12 @@ step "2/5 stage the tracked files of HEAD, site/dist and the dependencies"
 work=$(mktemp -d "${TMPDIR:-/tmp}/sigelo-relay-deploy.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 stage=$work/stage
-printf '+ git archive HEAD | tar -x -C %s; cp -R site/dist %s/site/\n' "$stage" "$stage"
+printf '+ git archive HEAD%s | tar -x -C %s; cp -R site/dist %s/site/\n' "${prefix:+:$prefix}" "$stage" "$stage"
 printf '+ cd %s && npm ci --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund\n' "$stage"
 codehash=""; depshash=""
 if [ "$dry" = 0 ]; then
   mkdir "$stage"
-  git -C "$root" archive --format=tar HEAD | tar -x -C "$stage"
+  git -C "$top" archive --format=tar "HEAD${prefix:+:$prefix}" | tar -x -C "$stage"
   [ -f "$root/site/dist/index.html" ] || die "no site/dist/index.html after the build"
   rm -rf "$stage/site/dist"; cp -R "$root/site/dist" "$stage/site/dist"
   (cd "$stage" && npm ci --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund) || die "npm ci in the stage failed: nothing is uploaded"

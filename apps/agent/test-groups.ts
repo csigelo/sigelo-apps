@@ -144,7 +144,7 @@ try {
   ok('the update line is not shown to them', ![ma, mb].some((r) => r.messages.some((m) => m.content === 'This group moved. Update sigelo to keep reading it.')));
   await cli('lead', 'group', 'sync');
   const sa = JSON.parse((await cli('a', 'group', 'sync')).stdout || '{}') as { groups?: { name: string; status: string; members: unknown[] }[] };
-  ok('lead\'s sync lets them in: a is a member of the home group crew', sa.groups?.some((x) => x.name === 'crew' && x.status === 'member'), JSON.stringify(sa));
+  ok('lead\'s sync lets them in: a is a member of the home group crew', !!sa.groups?.some((x) => x.name === 'crew' && x.status === 'member'), JSON.stringify(sa));
   const hs = await cli('lead', 'group', 'send', 'crew', 'in the new home');
   ok('lead: group send crew goes to the home group now', hs.status === 0 && (JSON.parse(hs.stdout || '{}') as { seq?: number }).seq !== undefined, hs.stdout + hs.stderr);
   ok('a reads it', (await inbox('a')).messages.some((m) => m.label === 'sigelo-group/2' && m.content === 'in the new home'));

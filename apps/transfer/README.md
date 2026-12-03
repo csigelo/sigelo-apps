@@ -5,7 +5,7 @@ The direct path of `sigelo-agent transfer`: one WebRTC data channel between two 
 [werift](https://github.com/shinyoshiaki/werift-webrtc) 0.26.0 (pure TypeScript; no native code, no
 install script). The relay carries only the signed introduction; the bytes go agent to agent.
 
-On npm from 0.1.21, beside the agent: `npm i -g sigelo-agent@0.1.22 sigelo-transfer@0.1.22`
+On npm from 0.1.21, beside the agent: `npm i -g sigelo-agent@0.1.23 sigelo-transfer@0.1.23`
 (sigelo-contact finds it by name). Without it, an agent sends over Tor (when a tor daemon answers) or,
 up to 8 MiB, in-band with `send-file`. In a repository checkout `apps/transfer/` sits beside
 `apps/contact/`: run `npm ci` in it.

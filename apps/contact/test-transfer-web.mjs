@@ -168,6 +168,14 @@ const TURN = { urls: ['turn:relay.test:3478?transport=udp', 'turn:relay.test:347
   // "Always relay my media" (UI-API.md "Settings"): the policy, the page's peer under it, the engine's.
   ok(eng({}, {}).policyNow() === 'all' && eng({ policy: () => 'relay' }, {}).policyNow() === 'relay' && eng({ env: { SIGELO_ICE_POLICY: 'relay' } }, {}).policyNow() === 'relay'
     && eng({ policy: () => { throw new Error('x'); } }, {}).policyNow() === 'all', 'the engine\'s policy: the setting (policy()) or SIGELO_ICE_POLICY=relay; else all');
+  {
+    // A contact's route "relay" (the app's How files go): the direct lane only through TURN for that contact alone.
+    let rec = JSON.stringify({ v: E.FILE_V, out: {}, in: {}, direct: { 'did:x:r': 'relay', 'did:x:d': true }, auto: {}, settings: {} });
+    const io = { lock: (f) => f(), read: () => rec, write: (t) => { rec = t; } };
+    const e = eng({ io }, {});
+    ok(e.policyNow({ did: 'did:x:r', tier: 'friend' }) === 'relay' && e.policyNow({ did: 'did:x:d', tier: 'friend' }) === 'all' && e.policyNow() === 'all',
+      'the engine\'s policy per contact: route relay → relay for that one; direct → all');
+  }
   ok(await failure(() => webPeer({ stun: ['relay.test:3478'], turn: null, RTC: R, policy: 'relay' })) === 'relay_only', 'rtc-web peer(): relay only without TURN: refused relay_only, no connection made');
   cfg = null;
   class RS { constructor(c) { cfg = c; this.iceGatheringState = 'complete'; this.localDescription = null; } addEventListener() {} createDataChannel() { return { readyState: 'connecting', addEventListener() {} }; }

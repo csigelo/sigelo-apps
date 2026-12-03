@@ -376,9 +376,24 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     JSON.stringify(tRef.map((r) => [r.status, r.j['error']?.check])) === JSON.stringify([[404, 'transfer_unknown'], [400, 'body'], [404, 'not_contact'], [400, 'body'], [400, 'body'], [400, 'body']]), JSON.stringify(tRef.map((r) => r.j)));
   const tSet = await tr('POST', '/api/transfers/settings', { tor: false, prefer: 'private' });
   ok('ui transfers: settings kept (tor off, prefer private), the tor daemon probed', tSet.status === 200 && tSet.j['tor'] === false && tSet.j['prefer'] === 'private' && typeof tSet.j['tor_daemon']?.serve === 'boolean', JSON.stringify(tSet.j));
-  ok('ui.js: the Files view (Accept / Decline → /api/transfers/accept, decline; the direct question; progress; Tor checkbox off without a daemon)',
-    js.body.includes('function viewTransfers(') && js.body.includes('/api/transfers/accept') && js.body.includes('/api/transfers/decline') && js.body.includes("e?.check !== 'direct_ask'") && js.body.includes('No tor daemon found'));
-  ok('ui.js: photos and files from every chat: one "+" (Photo, Camera, File), the shell\'s picker, a preview of at most 64 KB, "Full size · …" and its state, a group\'s per member and "pair with them", Keep location, the accept rule\'s size, the phone app\'s no-path words, an agent\'s Attach, a contact\'s size in Chat settings',
+  // UX review 10: the route (direct, relay, tor) for everyone and per contact; a send never asks.
+  const rDef = await tr('POST', '/api/transfers/settings', { route: 'tor' }), rBad = await tr('POST', '/api/transfers/settings', { route: 'carrier pigeon' }), rGet = await tr('GET', '/api/transfers/settings');
+  const rOff = await tr('POST', '/api/transfers/settings', { route: null }), rC = [await tr('POST', '/api/transfers/direct', { contact: 'did:sigelo:zNope', route: 'relay' }), await tr('POST', '/api/transfers/direct', { contact: 'did:sigelo:zNope', route: 'fast' })];
+  ok('ui transfers: the route for everyone kept (tor), read back, null clears it; not one of direct, relay, tor → 400; per contact: unknown 404 not_contact, a bad route 400',
+    rDef.status === 200 && rDef.j['route'] === 'tor' && rGet.j['route'] === 'tor' && rBad.status === 400 && rOff.j['route'] === null && rC[0]!.status === 404 && rC[0]!.j['error']?.check === 'not_contact' && rC[1]!.status === 400, JSON.stringify([rDef.j, rBad.j, rOff.j, rC.map((r) => r.j)]));
+  ok('ui.js: the Files view (Accept / Decline → /api/transfers/accept, decline; progress; no Tor checkbox, no direct switches, how files go named and set in Settings → Privacy)',
+    js.body.includes('function viewTransfers(') && js.body.includes('/api/transfers/accept') && js.body.includes('/api/transfers/decline') && js.body.includes("e?.check !== 'direct_ask'") && !js.body.includes('No tor daemon found')
+    && !js.body.includes("'Tor only'") && js.body.includes("screen('set-privacy'") && js.body.includes("go('set-privacy')"));
+  ok('ui.js: a person\'s Chat settings trimmed (UX review 11): "This is", Their files, how files go, online, Clear, Delete and Block under a folded More, its open state kept',
+    js.body.includes("h('details', { class: 'more', 'data-chat-more': did, ...(moreOpen && { open: true }) }, h('summary', null, 'More'),") && js.body.includes("more.addEventListener('toggle', () => { moreOpen = more.open === true; });"));
+  ok('ui.js: the profile chip says the name only; the four words said once on the Profiles sheet; the switch hint only with two profiles or more (UX review 12)',
+    js.body.includes("h('span', { class: 't' }, h('b', null, profileName()))") && !js.body.includes("h('b', null, profileName()), h('small'") && js.body.includes("'Your four words: people compare them with theirs to know it is really you.'")
+    && js.body.includes('(S.profiles?.profiles?.length ?? 0) >= 2 && rows.length'));
+  ok('ui.js: code in a bubble delimited (item 14): a block as one box with Copy (exactly its text), a fence closed only by as many backticks, inline code marked; no regex lookbehind (older WebKitGTK)',
+    js.body.includes("return copy(safeText(body));") && js.body.includes("(FENCE_END.exec(l)?.[1].length ?? 0) >= f[1].length") && js.body.includes("h('code', { class: 'icode' }, m[3])") && !/\(\?<[!=]/.test(js.body));
+  ok('ui.js: no question in the middle of a send (UX review 10): no "Direct with", no Allow direct; direct_ask takes the default route and sends again',
+    !js.body.includes('Direct with') && !js.body.includes('Allow direct') && js.body.includes("backend.call('POST', '/api/transfers/settings', { route: ROUTE_DEFAULT })"));
+  ok('ui.js: photos and files from every chat: one "+" (Photo, Camera, File), the shell\'s picker, a preview of at most 64 KB, one state word, a group\'s per member and "pair with them", Keep location, the accept rule\'s size, the phone app\'s no-path words, an agent\'s Attach, a contact\'s size in Chat settings',
     js.body.includes("['camera', 'Camera', () => shoot(target, who)]") && js.body.includes("['image', 'Photo', () => pickAndSend(target, who, true)]") && js.body.includes("'/api/transfers/photo'") && js.body.includes("'/api/transfers/pick'") && js.body.includes('PHOTO_MAX = 64 * 1024') && js.body.includes('Full size from ${m.name}: pair with them')
     && js.body.includes('Keep location in photos') && js.body.includes('Accept without asking up to') && js.body.includes("NO_DIRECT = 'Could not connect directly; try from your computer, or wait for the Pro relay path.'")
     && js.body.includes("'/api/transfers/open'") && js.body.includes("GM.set(fileChoices({ group: gid }, g.name, ts, false))") && js.body.includes("fileChoices({ to: did }, c.name, ts, !w)")
@@ -562,7 +577,12 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       const tq = await A.call('POST', '/api/tier', { contact: bob!.did, tier: 'own' });
       const inMine = ((await A.call('GET', '/api/state'))['groups'].mine as { did: string; tier: string }[]).find((c) => c.did === bob!.did);
       ok('ui e2e: /api/tier own → {did, name, tier}; the contact moves to Mine', tq['http'] === 200 && tq['tier'] === 'own' && tq['name'] === 'bob' && inMine?.tier === 'own', JSON.stringify(tq));
+      // Ask again (UI-API.md POST /api/host/ask): sent to an own agent (sigelo-host-set/0 {ask: "caps"}; a page drops it, a host answers).
+      const ha = await A.call('POST', '/api/host/ask', { contact: bob!.did });
+      ok('ui e2e: /api/host/ask to a contact of tier own → sent', ha['http'] === 200 && ha['did'] === bob!.did && ha['status'] === 'sent', JSON.stringify(ha));
       const tf = await A.call('POST', '/api/tier', { contact: bob!.did, tier: 'friend' });
+      const hn = await A.call('POST', '/api/host/ask', { contact: bob!.did });
+      ok('ui e2e: /api/host/ask to one not mine → 409 host_not_own', hn['http'] === 409 && hn['error']?.check === 'host_not_own', JSON.stringify(hn));
       ok('ui e2e: /api/tier back to friend; a bad tier → 400; no contact → 404', tf['tier'] === 'friend' && (await A.call('POST', '/api/tier', { contact: bob!.did, tier: 'vip' }))['http'] === 400
         && (await A.call('POST', '/api/tier', { contact: 'did:sigelo:zNope', tier: 'quiet' }))['http'] === 404);
       // Presence: bob's page lets alice see when bob is online; alice's state shows it, then nothing once denied.
@@ -669,7 +689,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       const stMsg = await until(async () => ((await B.call('GET', `/api/messages?contact=${encodeURIComponent(aliceAtB0)}`))['messages'] as { label: string; statement?: { valid: boolean; by: { kind: string; name: string }; text: string } }[]).find((m) => m.label === 'sigelo-statement/0'));
       ok('ui statements: sent in a chat (labelled sigelo-statement/0); a forged one refused 400 statement; bob\'s message carries statement {valid, by alice, the text}', sendSt['http'] === 200 && sendSt['label'] === 'sigelo-statement/0'
         && badSt['http'] === 400 && badSt['error']?.check === 'statement' && stMsg?.statement?.valid === true && stMsg.statement.by.kind === 'contact' && stMsg.statement.text === 'I agree to share the flat costs, 4 ways.', JSON.stringify(stMsg).slice(0, 300));
-      // Proof of age: what the bundle shows (its genesis date; no attestation on a human root).
+      // How old this identity is: what the bundle shows (its genesis date; no attestation on a human root).
       const age = await A.call('GET', '/api/attestations');
       ok('ui proof of age: GET /api/attestations → the genesis date, the attestations verified (none here)', age['http'] === 200 && typeof age['created'] === 'string' && Array.isArray(age['attestations']) && age['rejected'] === 0, JSON.stringify(age));
       // The public invite (sigelo-public/0): a PUB code with its words and link; bob's use of it a request; approve; Pause; Stop for good.

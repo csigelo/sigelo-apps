@@ -125,14 +125,17 @@
 // host_peer); checked (capsOf: keys model, effort, permissionMode; others dropped; commands [{name, args?, help}], the chat
 // commands it takes, a malformed row dropped), kept as data.host[did], never in the
 // history; the contact's `host`. POST /api/host/set sends HOST_SET_LABEL {key, value} (a choice it offered) and marks it
-// next until the agent says again. A HOST_SET_LABEL that reaches a page: dropped (a page hosts nothing).
+// next until the agent says again. POST /api/host/ask sends HOST_SET_LABEL {ask: "caps"}: the host sends its caps again (the
+// agent page's Ask again). A rename of an own agent that sent its caps (POST /api/rename, /api/agents/rename) also sends
+// HOST_SET_LABEL {name}: the host says that name in its own lines and keeps it (hostName). A HOST_SET_LABEL that reaches a
+// page: dropped (a page hosts nothing).
 // The Session card (2026-11-28): the caps' `session` {folder, home, root, started, resumed, login: {state, account?, here},
 // waits?} (sessionOf; malformed: dropped, the fields kept). POST /api/host/dirs, /api/host/session, /api/host/login send
 // HOST_DIRS_LABEL {path, into?, id}, HOST_SESSION_LABEL {do, path?}, HOST_LOGIN_LABEL {do, code?}; the agent's answers on the
 // same labels are kept beside its caps (host.dirs, host.session_ev, host.login_ev; checked by dirsOf, sessionEvOf,
 // loginEvOf), never in the history; the code a person pastes is sent, never kept.
 //
-// The public invite (UI-API.md "Public invite"): a public code (sigelo-public/0, carrier.mjs invitePublic), PUB-…
+// The public invite (UI-API.md "Public code"): a public code (sigelo-public/0, carrier.mjs invitePublic), PUB-…
 // with the four words and a link, for 1, 6 or 12 months, Pro only, kept in the contact store; each use a request to
 // approve (/api/public/approve, /refuse) unless open; Pause and the cap: /api/public/set; Stop for good (Revoke for
 // all): /api/invite/cancel {id}. An earlier version's 7-day long code (data.public) runs out as an ordinary invite.
@@ -883,6 +886,14 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   };
   // The contact holding a worker's original DID, live, or null.
   const contactOfWorker = (w) => carrier.contacts().contacts.find((x) => !x.revoked && x.chain.includes(w.original)) ?? null;
+  // A rename told to the agent's host (UX review A): an own agent that sent its caps (a host) gets HOST_SET_LABEL {name}; it
+  // says that name in its own lines and keeps it. Not sent (offline, refused): the rename stands here, the host keeps its own.
+  const hostName = async (c, name) => {
+    if (!c || !data.host?.[c.did] || typeof name !== 'string' || !(c.ours === true || c.tier === 'own' || c.chain?.some((d) => workerDids.has(d)))) return;
+    // Kept before anything else goes or is acknowledged (the flush rule), as every route that sends does.
+    try { await carrier.send(c.did, { name }, { label: HOST_SET_LABEL }); } catch {}
+    saveData();
+  };
   // A contact's kind (UI-API.md "Kinds"): person, agent or desk (a support desk). The human's choice (POST /api/kind,
   // data.kind) wins; else what the contact said of itself once paired (carrier.mjs "Kinds": kind_peer agent or desk);
   // else an agent when the page knows it is one (my agent: ours by its operator attestation, on this machine, or a
@@ -1527,7 +1538,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       if (typeof b['statement'] !== 'string' || b['statement'].length > 4 * TEXT_MAX) refuse(400, 'body', 'statement: the signed text, as it was shared');
       return checked(checkStatement(b['statement'], nowS()));
     },
-    // Proof of age (Me → Proof of age): what this identity's own bundle shows of its age, checked (SPEC §9): the day its
+    // How old this identity is (Me → How old this identity is): what this identity's own bundle shows of its age, checked (SPEC §9): the day its
     // genesis names (its own word) and each attestation a world signed, with when.
     'GET /api/attestations': () => {
       const bundle = carrier.identity().bundle, r = verify(bundle, nowS());
@@ -1589,7 +1600,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       changed();
       return { cancelled: true, ...(r.unparked !== undefined && { unparked: r.unparked }), ...(r.detail && { detail: r.detail }) };
     }),
-    // A public code's requests and settings (UI-API.md "Public invite").
+    // A public code's requests and settings (UI-API.md "Public code").
     'POST /api/public/approve': (b) => serial(async () => {
       if (typeof b['id'] !== 'string') refuse(400, 'body', 'id: a request\'s id (pending.public.requests[].id)');
       const r = await carrier.approvePublic(b['id'], { started: startedBy(b) }).catch((e) => (e.check === 'challenge_unknown' ? refuse(404, 'request', e.message) : Promise.reject(e)));
@@ -1634,7 +1645,9 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     }),
     'POST /api/rename': (b) => serial(async () => {
       // A name another live contact holds is refused (409 name_taken): `send <name>` would refuse both.
-      return carrier.rename(contactOf(b['contact']).did, cleanName(b['name'], 'name'));
+      const c = contactOf(b['contact']), r = await carrier.rename(c.did, cleanName(b['name'], 'name'));
+      await hostName(c, r?.name ?? b['name']);
+      return r;
     }),
     'POST /api/tier': (b) => serial(async () => {
       const c = contactOf(b['contact']), tier = b['tier'];
@@ -1659,6 +1672,15 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       delete h.note;
       saveData(); changed();
       return { did: c.did, host: h, status: r.status };
+    }),
+    // Ask again (the agent page waiting for its settings): HOST_SET_LABEL {ask: "caps"}, which a host answers with its caps
+    // (sigelo-agent-host.ts; an older host notes "Not a setting" and sends them too). My own agents only; nothing kept.
+    'POST /api/host/ask': (b) => serial(async () => {
+      const c = contactOf(b['contact']);
+      if (!(c.ours === true || c.tier === 'own' || c.chain?.some((d) => workerDids.has(d)))) refuse(409, 'host_not_own', 'only your own agent is asked for its settings');
+      const r = await carrier.send(c.did, { ask: 'caps' }, { label: HOST_SET_LABEL });
+      saveData(); changed();
+      return { did: c.did, status: r.status };
     }),
     // The Session card (the header's): a folder listing, a new session (or in another folder), the login; the agent answers on the
     // same label. Only to an agent whose caps carry the session.
@@ -1963,6 +1985,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       if (same) refuse(409, 'name_taken', `${name} is worker ${same[0]} already: another name`);
       const c = contactOfWorker(w);
       if (c && c.name !== name) carrier.rename(c.did, name);
+      if (c) await hostName(c, name);
       await K.update((x) => { if (x.workers[i]) x.workers[i].name = name; });
       changed();
       return { worker: i, name };
@@ -2238,7 +2261,12 @@ function transferRoutes({ X, engine, host, carrier, identity, serial, contactOf,
     'POST /api/transfers/cancel': (b) => serial(() => call(async () => strip(await X.cancel({ carrier, identity, id: idOf(b), engine })))),
     'POST /api/transfers/forget': (b) => serial(() => call(async () => strip(X.forget({ carrier, identity, id: idOf(b), engine })))),
     'POST /api/transfers/direct': (b) => serial(() => call(async () => {
-      if (typeof b['on'] !== 'boolean') refuse(400, 'body', 'on: true or false');
+      // A contact's route (Settings → Privacy's choice, per contact): direct, relay, tor, or null (the default again).
+      if (b['route'] !== undefined) {
+        if (b['route'] !== null && !['direct', 'relay', 'tor'].includes(b['route'])) refuse(400, 'body', 'route: direct, relay, tor or null (the default)');
+        return X.setRoute({ carrier, identity, contact: contactOf(b['contact']).did, route: b['route'] });
+      }
+      if (typeof b['on'] !== 'boolean') refuse(400, 'body', 'on: true or false (or route)');
       return X.setDirect({ carrier, identity, contact: contactOf(b['contact']).did, on: b['on'] });
     })),
     'GET /api/transfers/settings': () => settings(),
@@ -2248,6 +2276,7 @@ function transferRoutes({ X, engine, host, carrier, identity, serial, contactOf,
       if (b['prefer'] !== undefined) { if (b['prefer'] !== 'fast' && b['prefer'] !== 'private') refuse(400, 'body', 'prefer: fast or private'); patch.prefer = b['prefer']; }
       if (b['auto_mb'] !== undefined) { if (typeof b['auto_mb'] !== 'number' || !Number.isFinite(b['auto_mb']) || b['auto_mb'] < 0) refuse(400, 'body', 'auto_mb: a size in MB, 0: always ask'); patch.auto_mb = b['auto_mb']; }
       if (b['keep_location'] !== undefined) { if (typeof b['keep_location'] !== 'boolean') refuse(400, 'body', 'keep_location: true or false'); patch.keep_location = b['keep_location']; }
+      if (b['route'] !== undefined) { if (b['route'] !== null && !['direct', 'relay', 'tor'].includes(b['route'])) refuse(400, 'body', 'route: direct, relay, tor or null'); patch.route = b['route']; }
       X.settings({ identity, patch });
       return settings();
     })),
