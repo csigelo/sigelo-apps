@@ -7,8 +7,7 @@ Artefacts are built from a PUBLIC clone, never the private tree. `$S`: a scratch
 **Apps alone.** When ts/src is unchanged, only the apps release: ts/ keeps its version, the seven apps
 take `<v>` (build.sh, npm-publish.yml and release-apps.yml check each repository's own packages). Skip
 steps 2-8; mirror with `--apps-only`. First done for v0.1.23 (2026-12-03). The site names the apps
-release once `site/src/releases/<v>.apps.SHA256SUMS` (the mirror's output) is in the tree it deploys from: a
-deploy from the apps clone before the next `--apps` sync still installs the apps at the previous tag.
+release once `site/src/releases/<v>.apps.SHA256SUMS` is in the deployed tree: deploy after the next `--apps` sync.
 
 1. Private repo: every apps package.json and lockfile (and ts/'s, unless alone),
    `apps/integrations/mcp/server.json` at `<v>`; go/go.mod `toolchain` at the latest Go patch;
