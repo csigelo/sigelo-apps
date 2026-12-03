@@ -8,9 +8,9 @@ the Go verifier) is MIT, in [csigelo/sigelo](https://github.com/csigelo/sigelo).
 
 ## Get it
 
-- **Phone (Android):** [sigelo-0.1.22.apk](https://github.com/csigelo/sigelo-apps/releases/download/v0.1.22/sigelo-0.1.22.apk). F-Droid: coming.
+- **Phone (Android):** [sigelo-0.1.23.apk](https://github.com/csigelo/sigelo-apps/releases/download/v0.1.23/sigelo-0.1.23.apk). F-Droid: coming.
 - **Agent on a computer:** `npm i -g sigelo-agent`
-- **MCP server:** `npx -y sigelo-mcp@0.1.22`
+- **MCP server:** `npx -y sigelo-mcp@0.1.23`
 - **Relay:** [sigelo.ai](https://sigelo.ai), or run your own: [relay/](relay/README.md).
 
 ## Build and test

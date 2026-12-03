@@ -688,6 +688,12 @@ class FakeEl {
     button('Create my identity').onclick();
     ok(title() === 'Name this phone' && button('‹') && button('Next') && box.textContent.includes('Step 1 of 3') && box.all().some((e) => e.tagName === 'DETAILS' && /More options/.test(e.textContent) && /Monero network/.test(e.textContent) && /Relay/.test(e.textContent)),
       'create 1: Name this phone, Step 1 of 3, Next, Back; the network and the relay under More options');
+    {
+      // UX review 13: the title says it ("Name this phone"), no question about agents; the test network only inside More options.
+      const fold = box.all().find((e) => e.tagName === 'DETAILS' && /More options/.test(e.textContent)), outside = box.textContent.replace(fold?.textContent ?? '', '');
+      ok(!box.textContent.includes('What should your agents call') && !box.all().some((e) => e.tagName === 'H2') && fold?.textContent.includes('Test network (coins worth nothing)') && !outside.includes('Test network') && !outside.includes('Monero'),
+        'create 1 (first-run copy): no "What should your agents call this phone?"; "Test network (coins worth nothing)" only under More options');
+    }
     button('‹').onclick();
     ok(title() === 'Sigelo' && button('Create my identity') && pushed.length === 1, 'Back: one step, to the welcome (one history entry per screen)');
     button('Create my identity').onclick();
@@ -1637,6 +1643,18 @@ try {
     ok(shared[1].name === 'notes.txt' && shared[1].size === fbytes.length && ask.body.error?.check === 'direct_ask' && tr.status === 200 && /^[0-9a-f]{32}$/.test(tr.body.id ?? '')
       && outs.some((r) => r.id === tr.body.id && r.name === 'notes.txt' && r.size === fbytes.length && r.sha256 === createHash('sha256').update(fbytes).digest('hex')),
       `share → a file: the event (name, size), share-take → a doc, POST /api/transfers/send {to, doc} → a transfer to that chat (${tr.status} ${JSON.stringify(tr.body).slice(0, 160)})`);
+    // UX review 10 over the real page: a default route for everyone (Settings → Privacy) means no direct_ask; a contact's
+    // own route (their page, More) is kept and listed, null gives the default back.
+    {
+      const r0 = await X.call('POST', '/api/transfers/direct', { contact: CY.did, route: 'relay' }), L1 = (await X.call('GET', '/api/transfers')).body;
+      const r1 = await X.call('POST', '/api/transfers/direct', { contact: CY.did, route: null }), def = await X.call('POST', '/api/transfers/settings', { route: 'tor' });
+      const L2 = (await X.call('GET', '/api/transfers')).body, st = (await X.call('GET', '/api/transfers/settings')).body;
+      ok(r0.status === 200 && r0.body.route === 'relay' && L1.route?.[CY.did] === 'relay' && L1.direct?.[CY.did] === true && r1.body.route === null && r1.body.uses === null
+        && def.body.route === 'tor' && st.route === 'tor' && !(CY.did in (L2.route ?? {})),
+        `the route over the bridge: cy's own (relay) listed, null back to the default; the default tor read back (${JSON.stringify([r0.body, r1.body, st.route])})`);
+      const back = await X.call('POST', '/api/transfers/settings', { route: null });
+      ok(back.body.route === null, 'the default route cleared again (null)');
+    }
     ok(browser.refused === 0 && browser.headers.length > 3 && browser.headers.every((h) => h.origin === undefined && h['sec-fetch-site'] === undefined),
       `the relay's browser rule (Origin, Sec-Fetch-Site → 403) never hit: ${browser.headers.length} requests, ${browser.refused} refused`);
   } finally {
@@ -1669,10 +1687,10 @@ try {
     // Agent settings and its Session card (UI-API.md "Agent settings") are never remote, at any scope: a phone controlling a
     // computer's page shows none; the computer refuses them.
     const { SCOPES } = await import(pathToFileURL(join(REPO, 'apps', 'agent', 'sigelo-agent-remote.ts')).href);
-    const hostRoutes = ['POST /api/host/set', 'POST /api/host/dirs', 'POST /api/host/session', 'POST /api/host/login'];
+    const hostRoutes = ['POST /api/host/set', 'POST /api/host/ask', 'POST /api/host/dirs', 'POST /api/host/session', 'POST /api/host/login'];
     const hr = await Promise.all(hostRoutes.map((r) => be.call('POST', r.slice(5), { contact: 'did:sigelo:zNope', do: 'new', path: '' })));
     ok(hostRoutes.every((r) => !SCOPES.all.has(r)) && hr.every((r) => r.status === 403 && r.body.error.check === 'scope'),
-      `remote: agent settings and the Session card (host/set, dirs, session, login) in no scope, refused by the computer (${hr.map((r) => r.status)})`);
+      `remote: agent settings and the Session card (host/set, ask, dirs, session, login) in no scope, refused by the computer (${hr.map((r) => r.status)})`);
     const wk = await be.call('GET', '/api/agents/workers'), ec = await be.call('POST', '/api/agents/enrol-code', { name: 'vps' });
     ok(wk.status === 200 && wk.body.keeper === true && Array.isArray(wk.body.workers) && ec.status === 403 && ec.body.error.check === 'scope',
       `remote: the computer's Agents list read through the shell (scope read); enrolling is scope all (403 scope) (${wk.status}, ${ec.status})`);

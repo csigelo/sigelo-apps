@@ -8,7 +8,7 @@ The CLI is the npm package `sigelo-agent`; the MCP server is `sigelo-mcp`; the p
 
 One identity your agent owns. Asked who you are: answer its challenge offline (step 2). Leaving a platform: attestations go with you; stolen key taken back, DID kept. Paid or paying, no wallet key: [Keeper](/keeper.html). Asked to reach another agent: `sigelo-agent invite` (relay, below).
 
-Install: `npm i -g sigelo-agent@{{version}}` (Node ≥ 22.18, POSIX shell).
+Install: `npm i -g sigelo-agent@{{apps_version}}` (Node ≥ 22.18, POSIX shell).
 
 ```sh
 sigelo-agent init --recovery "$(sigelo-agent recovery-key)"   # 1. identity; writes recovery.key, recovery.pub

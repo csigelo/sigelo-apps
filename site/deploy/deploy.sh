@@ -7,8 +7,8 @@
 #   site/deploy/deploy.sh <user@host> --rollback [--dry-run] [--origin URL]
 #
 #   1. refuses a dirty working tree (the deployed index.json names the commit; check.mjs
-#      compares it with HEAD), then `node site/build.mjs` and `node site/test/run.mjs`: any
-#      FAIL and nothing is uploaded;
+#      compares it with HEAD) and a missing protocol tree (below), then `node site/build.mjs` and
+#      `node site/test/run.mjs`: any FAIL and nothing is uploaded;
 #   2. uploads site/dist/ into <webroot>/dist.new on the server — rsync --delete when both sides
 #      have rsync, otherwise `tar | ssh` — then swaps it in: dist → dist.prev, dist.new → dist
 #      (an identical upload is discarded, so re-running keeps the real previous version);
@@ -19,9 +19,9 @@
 #      command the deploy user may run: /usr/local/sbin/sigelo-nginx-apply (allowlist, install,
 #      nginx -t, reload; restores the old file if the test fails). --no-config skips it;
 #   3b. ships the world service (world/server.mjs, mcp.mjs, conformance.mjs and pass.mjs with
-#      accept/pass/clearance.mjs, test-vectors.json
-#      — the bytes the site serves, so the world names the same sha256 — + the built ts/ library and its @noble
-#      dependencies) into <webroot>/world-app (previous kept as world-app.prev) and, once
+#      accept/pass/clearance.mjs, test-vectors.json (the bytes the site serves, so the world names
+#      the same sha256), the built ts/ library and its @noble dependencies, all from the protocol
+#      tree) into <webroot>/world-app (previous kept as world-app.prev) and, once
 #      server-setup.sh --world installed it, restarts it through the deploy user's second and last
 #      sudo command, /usr/local/sbin/sigelo-world-apply (after the nginx step below);
 #   4. node site/deploy/check.mjs --origin <origin>: exit status is the check's (set -e stops
@@ -35,6 +35,10 @@
 # site/deploy/README.md). The SSH user is the unprivileged `sigelo`, owner of the web root.
 # SSH options (key, port) go in ~/.ssh/config or SIGELO_SSH, e.g.
 #   SIGELO_SSH='ssh -i ~/.ssh/sigelo_deploy -p 22' site/deploy/deploy.sh sigelo@sigelo.io
+# The protocol tree: sigelo.io publishes the protocol's files and the world runs on its library, none of
+# which the apps repository holds. SIGELO_PROTOCOL_DIR names a clone or export of csigelo/sigelo with
+# ts/ installed (cd ts && npm ci); the build, the tests, step 3b and check.mjs all read it. Unset, a
+# tree holding both (the private one) is its own; any other tree is refused before anything runs.
 # Every step is printed (`+ command`) before it runs; --dry-run prints them and runs nothing
 # (not even the build). Idempotent: re-running a deploy of the same commit changes nothing.
 set -eu
@@ -97,6 +101,20 @@ if [ "$rollback" = 1 ]; then
 fi
 
 step "1/4 preflight"
+# The protocol tree (above): checked before the build, so a missing one never reaches the upload.
+if [ -n "${SIGELO_PROTOCOL_DIR:-}" ]; then
+  proto=$(cd "$SIGELO_PROTOCOL_DIR" 2>/dev/null && pwd) || die "SIGELO_PROTOCOL_DIR=$SIGELO_PROTOCOL_DIR: no such directory"
+elif [ -f "$root/ts/package.json" ] && [ -f "$root/world/server.mjs" ]; then
+  proto=$root
+else
+  die "SIGELO_PROTOCOL_DIR is not set: sigelo.io publishes the protocol's files and runs the world on its library, and this tree (the apps repository) has neither. Point it at a clone of csigelo/sigelo with ts/ installed: SIGELO_PROTOCOL_DIR=../sigelo-public $0 $target"
+fi
+for f in SPEC.md test-vectors.json ts/package.json world/server.mjs world/mcp.mjs world/conformance.mjs world/pass.mjs world/genesis.json accept/pass/clearance.mjs; do
+  [ -f "$proto/$f" ] || die "$proto has no $f: SIGELO_PROTOCOL_DIR must be a clone or export of csigelo/sigelo"
+done
+[ -d "$proto/ts/node_modules/@noble" ] && [ -x "$proto/ts/node_modules/.bin/tsc" ] || [ "$dry" = 1 ] || die "$proto/ts is not installed (the world ships its @noble dependencies and tsc builds it): (cd $proto/ts && npm ci)"
+export SIGELO_PROTOCOL_DIR=$proto
+echo "protocol tree $proto"
 if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
   if [ "$dirty_ok" = 1 ] || [ "$dry" = 1 ]; then echo "warning: uncommitted changes; the build says dirty and check.mjs will fail its commit check"
   else die "uncommitted changes: commit first (index.json names the commit), or --allow-dirty for a staging push"; fi
@@ -136,14 +154,14 @@ fi
 rsh "set -e; cd $WEBROOT; mkdir -p releases; rm -f dist.new/releases; ln -s ../releases dist.new/releases; find dist.new -type d -exec chmod 755 {} +; find dist.new -type f -exec chmod 644 {} +; test -f dist.new/index.html; if [ -d dist ] && diff -r dist dist.new >/dev/null 2>&1; then rm -rf dist.new; echo \"unchanged: same files already live, dist.prev kept\"; else if [ -d dist ]; then rm -rf dist.prev; mv dist dist.prev; fi; mv dist.new dist; echo \"swapped: dist.prev = the previous upload\"; fi"
 
 step "3b/4 the world service → $target:$WEBROOT/world-app (previous kept as world-app.prev)"
-run sh -c "cd '$root/ts' && npx tsc"
+run sh -c "cd '$proto/ts' && npx tsc"
 stage=${TMPDIR:-/tmp}/sigelo-world-app.$$
-printf '+ stage world/{server,mcp,conformance,pass}.mjs, accept/pass/clearance.mjs, test-vectors.json, ts/package.json, ts/dist/*.js (no tests), ts/node_modules/@noble in %s\n' "$stage"
+printf '+ stage world/{server,mcp,conformance,pass}.mjs, accept/pass/clearance.mjs, test-vectors.json, ts/package.json, ts/dist/*.js (no tests), ts/node_modules/@noble from %s in %s\n' "$proto" "$stage"
 if [ "$dry" = 0 ]; then
   rm -rf "$stage"; mkdir -p "$stage/world" "$stage/accept/pass" "$stage/ts/dist" "$stage/ts/node_modules"
-  cp "$root/world/server.mjs" "$root/world/mcp.mjs" "$root/world/conformance.mjs" "$root/world/pass.mjs" "$stage/world/"; cp "$root/accept/pass/clearance.mjs" "$stage/accept/pass/"; cp "$root/test-vectors.json" "$stage/"; cp "$root/ts/package.json" "$stage/ts/"
-  for f in "$root"/ts/dist/*.js; do case ${f##*/} in test.js|gen_vectors.js) ;; *) cp "$f" "$stage/ts/dist/" ;; esac; done
-  cp -R "$root/ts/node_modules/@noble" "$stage/ts/node_modules/"
+  cp "$proto/world/server.mjs" "$proto/world/mcp.mjs" "$proto/world/conformance.mjs" "$proto/world/pass.mjs" "$stage/world/"; cp "$proto/accept/pass/clearance.mjs" "$stage/accept/pass/"; cp "$proto/test-vectors.json" "$stage/"; cp "$proto/ts/package.json" "$stage/ts/"
+  for f in "$proto"/ts/dist/*.js; do case ${f##*/} in test.js|gen_vectors.js) ;; *) cp "$f" "$stage/ts/dist/" ;; esac; done
+  cp -R "$proto/ts/node_modules/@noble" "$stage/ts/node_modules/"
   # the same hash sigelo-world-apply logs for the code it installs: the two must match
   if command -v sha256sum >/dev/null 2>&1; then sum="sha256sum"; else sum="shasum -a 256"; fi
   codehash=$(cd "$stage" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do $sum "$f"; done | $sum | cut -d' ' -f1)

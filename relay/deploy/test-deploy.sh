@@ -1,10 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 # deploy/test-deploy.sh — deploy/deploy.sh against a host played by a stub (SIGELO_SSH), on a copy
-# of this relay's files committed in a scratch repository. npm and every node script are
+# of this relay's files committed as relay/ in a scratch repository laid out as the apps
+# repository (origin csigelo/sigelo-apps, each commit on origin/main). npm and every node script are
 # stubbed (the suites deploy.sh runs are tested on their own; `npm ci` writes one stand-in
 # dependency); `node -e` runs for real. Checks:
 #   - a package-lock.json entry without its sha512 integrity: refused, the entry named, nothing sent;
+#   - a HEAD not on origin/main, or a clone whose origin is not the apps repository: refused,
+#     nothing sent;
+#   - the stage holds relay/'s files at its top (server.mjs, deploy/), nothing else of the repository;
 #   - the host reports another code sha256 than the one staged: rolled back, then refused;
 #   - the host reports the staged code sha256 and another deps sha256 (node_modules changed in the
 #     stage after the upload): rolled back, then refused;
@@ -20,21 +24,24 @@ n=0; failed=0
 ok() { n=$((n + 1)); if [ "$1" = 0 ]; then echo "ok $2"; else failed=$((failed + 1)); echo "FAIL $2"; fi; }
 
 # The release: this relay's files (not node_modules, site/dist or .git), its build output stood in
-# for, in a repository of its own.
-repo=$work/relay; mkdir "$repo"
+# for, as relay/ of a repository laid out as the apps repository (another top-level file beside it).
+apps=$work/apps; repo=$apps/relay; mkdir -p "$repo"
+echo 'not the relay' > "$apps/apps-only.txt"
 (cd "$here" && find . \( -path ./node_modules -o -path ./site/dist -o -path ./.git \) -prune -o -type f -print) | while IFS= read -r f; do
   mkdir -p "$repo/$(dirname "$f")"; cp "$here/$f" "$repo/$f"
 done
 mkdir -p "$repo/node_modules" "$repo/site/dist"
 echo '<h1>stand-in</h1>' > "$repo/site/dist/index.html"
-printf 'node_modules/\ndist/\n' > "$repo/.gitignore"
+printf 'node_modules/\ndist/\n' > "$apps/.gitignore"
 lock() {  # a lockfile whose one package carries the integrity $1 ("" = none)
   printf '{"name":"sigelo-relay","lockfileVersion":3,"packages":{"":{"name":"sigelo-relay"},"node_modules/x":{"version":"1.0.0","resolved":"https://registry.npmjs.org/x/-/x-1.0.0.tgz"%s}}}\n' \
     "${1:+,\"integrity\":\"$1\"}" > "$repo/package-lock.json"
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid add -A
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm "lockfile" --allow-empty
+  git -C "$apps" update-ref refs/remotes/origin/main HEAD   # pushed
 }
-git -C "$repo" init -q
+git -C "$apps" init -q
+git -C "$apps" remote add origin git@github.com:csigelo/sigelo-apps.git
 
 # The stubs: npm and node scripts succeed; the host answers as HOSTHASH, HOSTDEPS and ROLLBACK_RC
 # say and logs each command it is sent.
@@ -48,7 +55,7 @@ shift
 echo "$*" >> "$LOG"
 case "$*" in
   "command -v rsync"*) exit 1 ;;
-  *"tar -xf -"*) cat > /dev/null ;;
+  *"tar -xf -"*) tar -tf - > "$LOG.staged" ;;
   *--rollback*) echo "[sigelo-relay-apply] rolled back: code sha256 0000 deps sha256 0000"; exit "${ROLLBACK_RC:-0}" ;;
   *sigelo-relay-apply*) echo "[sigelo-relay-apply] installed: code sha256 $HOSTHASH deps sha256 $HOSTDEPS" ;;
 esac
@@ -89,9 +96,21 @@ has "$work/out" "rolling back failed"; said=$?
 [ "$rc" != 0 ] && [ "$said" = 0 ]; ok $? "the rollback fails too: deploy.sh fails, saying the release is still live"
 
 deploy "$staged" 0 "$stagedDeps"
+grep -qx './server.mjs' "$work/log.staged" && grep -qx './deploy/deploy.sh' "$work/log.staged" && ! grep -q 'apps-only.txt$\|^\./relay/' "$work/log.staged"; ok $? "the stage holds relay/'s files at its top and nothing else of the repository"
+has "$work/out" "HEAD $(git -C "$apps" rev-parse HEAD) (csigelo/sigelo-apps, relay/)"; ok $? "the recorded commit is the apps repository's HEAD"
 has "$work/log" "--rollback"; back=$?
 has "$work/out" "deploy.sh: deployed"; done=$?
 has "$work/log" "npm"; fetched=$?
 [ "$rc" = 0 ] && [ "$back" != 0 ] && [ "$done" = 0 ] && [ "$fetched" != 0 ]; ok $? "the host reports both staged sha256s: deployed, nothing rolled back, and the host was asked to install nothing"
+
+git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm "not pushed" --allow-empty
+deploy "$staged" 0 "$stagedDeps"
+has "$work/out" "is not on origin/main"; said=$?
+[ "$rc" != 0 ] && [ "$said" = 0 ] && [ ! -s "$work/log" ]; ok $? "a HEAD not on origin/main: refused, nothing sent to the host"
+git -C "$apps" update-ref refs/remotes/origin/main HEAD
+git -C "$apps" remote set-url origin git@example.invalid:someone/private.git
+deploy "$staged" 0 "$stagedDeps"
+has "$work/out" "deploy from a clone of the apps repository"; said=$?
+[ "$rc" != 0 ] && [ "$said" = 0 ] && [ ! -s "$work/log" ]; ok $? "a clone whose origin is not the apps repository (the private tree): refused, nothing sent to the host"
 
 if [ "$failed" = 0 ]; then echo "ALL PASS ($n)"; else echo "$failed FAILED of $n"; exit 1; fi

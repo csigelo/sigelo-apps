@@ -14,8 +14,7 @@ sigelo-agent transfer decline <id>               # or no
 
 Both sides need a live session while the bytes move: `send`, `accept` and `resume` stay connected
 until the transfer ends (`--wait <s>`, default 3600; `0` returns at once), or a running
-`sigelo-agent watch`, `ui` or MCP server on that identity does it (an MCP server moving a file holds
-the identity's lock as a page does). Beside a watcher the verbs queue
+`sigelo-agent watch`, `ui` or MCP server on that identity does it. Beside a watcher the verbs queue
 for it; beside a page they refuse (`busy`): use its Files view.
 
 ## Verbs
@@ -40,23 +39,25 @@ as an event `{type: "transfer", what: "asked", id, file, size}`. Page: the Files
 
 - **A manifest is a question,** unless the accept rule answers: up to 25 MB (`--auto`, per contact `auto`) from own agents,
   own contacts and compared friends lands unasked if direct, Tor or the relay (8 MiB) carries it; others ask.
-  Name, size, SHA-256 and the chunk list's hash, under 1 KiB. Only the
+  Under 1 KiB: name, size, SHA-256, the chunk list's hash. Only the
   receiver's operator (CLI, page) or its agent (MCP, told by the operator) says yes. At most 8 wait
   per contact, 64 in all; more are answered `busy`. A manifest lives 7 days.
 - **Direct shows the contact your public and LAN addresses.** On for your own agents; asked once for
-  every other contact (`direct_ask` until you say on or off). Off: Tor, else no
-  path.
+  every other contact (`direct_ask` until answered). Off: Tor, else no path.
+- **The route** (the app's Settings → Privacy): `direct`, `relay` (the direct lane only through the relay's TURN
+  for that contact: it sees the relay's address) or `tor` (direct off), per contact or as the default for everyone
+  (`settings.route`). With a default set, nothing is asked; the app sets `relay` when a host had none.
 - **Tor is a checkbox** (`settings --tor`), on by default, used only when a tor daemon answers:
   `SIGELO_TOR="<control host:port>[,<socks host:port>]"` (default `127.0.0.1:9051,127.0.0.1:9050`;
   `off`), `SIGELO_TOR_PASSWORD` for a hashed control password; a readable cookie or no auth works
-  without it. Nothing is installed for it.
+  without it.
 
 ## Paths
 
 Free: direct, then Tor, else no path (up to 8 MiB: the relay lane). `--via tor`: Tor only. Pro:
 `prefer fast` (direct, then Tor) or `private` (Tor first).
 
-**Direct:** WebRTC data channel (ICE, DTLS, SCTP) on werift (`npm i -g sigelo-transfer@0.1.22`, no
+**Direct:** WebRTC data channel (ICE, DTLS, SCTP) on werift (`npm i -g sigelo-transfer@0.1.23`, no
 native code).
 Candidates (3 s gathering) ride the signed offer and answer. werift 0.26.0 checks only the
 DTLS fingerprint; `sigelo-transfer` adds the handshake signature and Finished checks, else
@@ -66,12 +67,12 @@ direct stays off. STUN: 3478 on both relay hosts (`SIGELO_STUN`,
 **Tor:** the side that serves (the sender if it can) adds an ephemeral v3 onion with its key discarded
 and client authorization for a fresh x25519 key, and sends address, port, key and a 32-byte token
 signed through the relay; the other connects over SOCKS and sends the token first. Any other stream
-is closed. `DEL_ONION` when done. Publishing takes 10 to 60 s; expect 0.5 to 3 MB/s.
+is closed. `DEL_ONION` when done; expect 0.5 to 3 MB/s.
 
 ## On the wire and on disk
 
 Pull by index: the receiver asks for chunks of 1 MiB, at most 8 not yet written, and asks again only
-after writing (the back-pressure); each comes in frames of at most 64 KiB. The list of chunk hashes
+after writing; each comes in frames of at most 64 KiB. The list of chunk hashes
 comes first, checked against the manifest; each chunk is checked by SHA-256 (a bad one is asked once
 more, then `chunk_hash`); at the end the whole file is read back and checked.
 
@@ -83,12 +84,11 @@ manifest. The sender reads the file in place and ends `file_changed` if its size
 Partials go 7 days after the last byte, or at `forget`. State: `<identity>.transfers.json` (0600).
 
 **The relay lane:** up to 8 MiB, to an own agent or a compared friend, no path or a drop not back in 20 s
-sends it over `sigelo-file/0` once, unasked; the receiver's record ends `relayed`. The chat names
-the lane, else offers Retry.
+sends it over `sigelo-file/0` once, unasked; the receiver's record ends `relayed`.
 
 ## The phone app
 
-It sends and receives by itself while open (a lock may cut it; it resumes on return).
+It sends and receives by itself while open.
 Files come from the system's picker or camera and land in Downloads. A photo's preview
 (`sigelo-photo/0`, ≤ 64 KB) goes at once; location tags are removed unless Settings keeps them. A
 group: one transfer per member you are paired with.
@@ -102,5 +102,5 @@ group: one transfer per member you are paired with.
 | The relay host's STUN port | both public addresses, seconds before | nothing |
 | Size, duration | nobody but the two | nobody but the two |
 
-THREAT-MODEL §2.18, §3.14–§3.16. Measured on a low-end ARM64 machine over loopback:
-2.6 MB/s direct; across real networks, not yet.
+THREAT-MODEL §2.18, §3.14–§3.16. Measured over loopback on a low-end ARM64 machine:
+2.6 MB/s direct.

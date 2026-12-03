@@ -13,8 +13,14 @@
 //     tor: null | { caps(), serve(engine, side, r, a), connect(engine, side, r, x, a), close(a) },
 //     flushEach: chunks between flushes (Node 8; the phone 1: the bitmap saved after every chunk) }
 //
-// The records file: { v, out: { id: sender's record }, in: { id: receiver's record }, direct: { DID: true|false },
-// auto: { DID: MB (0: always ask) }, settings: { tor, prefer, auto_mb, keep_location } }.
+// The records file: { v, out: { id: sender's record }, in: { id: receiver's record }, direct: { DID: true|false|"relay" },
+// auto: { DID: MB (0: always ask) }, settings: { tor, prefer, auto_mb, keep_location, route } }.
+//
+// The route (how a contact's files go, the app's Settings → Privacy): "direct" (the direct lane, the contact sees this
+// device's addresses), "relay" (the direct lane only through the relay's TURN, as "Always relay my media" for that
+// contact alone: the contact sees the relay's address) or "tor" (no direct lane: Tor, else the relay lane up to 8 MiB).
+// Per contact: direct[DID] (true: direct, "relay", false: tor); else own agents and contacts direct; else settings.route,
+// the default for everyone; none set (the CLI's start): asked (direct_ask), as before.
 //
 // The accept rule: a file lands without a question up to the size set
 // (settings.auto_mb, default 25 MB; per contact auto[DID]) from own agents and own contacts (tier own,
@@ -86,8 +92,14 @@ export function contactOf(carrier, who) {
   return hit[0];
 }
 const own = (c) => c.tier === 'own' || c.ours === true;
-/** May this contact learn this agent's addresses (direct)? true, false, or null: not asked yet (never for own). */
-export const directFor = (s, c) => (Object.hasOwn(s.direct, c.did) ? s.direct[c.did] : own(c) ? true : null);
+export const ROUTES = ['direct', 'relay', 'tor'];
+const routeOfDirect = (v) => (v === true ? 'direct' : v === 'relay' ? 'relay' : v === false ? 'tor' : null);
+const directOfRoute = (r) => (r === 'direct' ? true : r === 'relay' ? 'relay' : r === 'tor' ? false : undefined);
+const routeDefault = (s) => (ROUTES.includes(s.settings?.route) ? s.settings.route : null);
+/** How this contact's files go: "direct", "relay" or "tor"; null: not asked yet (no choice for them, no default). */
+export const routeFor = (s, c) => (Object.hasOwn(s.direct, c.did) ? routeOfDirect(s.direct[c.did]) : own(c) ? 'direct' : routeDefault(s));
+/** May this contact learn this agent's addresses (direct)? true (direct, or through the relay's TURN), false, or null: not asked yet (never for own). */
+export const directFor = (s, c) => { const r = routeFor(s, c); return r === null ? null : r !== 'tor'; };
 const decideDirect = (s, c, direct) => {
   if (direct === true || direct === false) { s.direct[c.did] = direct; return direct; }
   const d = directFor(s, c);
@@ -101,7 +113,7 @@ export function trustOf(c, compared = () => false) {
   return compared(c.did) ? 'compared' : 'other';
 }
 export const autoDefault = (s) => (Number.isFinite(s.settings.auto_mb) && s.settings.auto_mb >= 0 ? s.settings.auto_mb : AUTO_MB);
-const settingsOf = (s) => ({ tor: s.settings.tor !== false, prefer: s.settings.prefer === 'private' ? 'private' : 'fast', auto_mb: autoDefault(s), keep_location: s.settings.keep_location === true });
+const settingsOf = (s) => ({ tor: s.settings.tor !== false, prefer: s.settings.prefer === 'private' ? 'private' : 'fast', auto_mb: autoDefault(s), keep_location: s.settings.keep_location === true, route: routeDefault(s) });
 const sendMsg = (carrier, to, content, local) => carrier.send(to, content, { label: TRANSFER_LABEL, internal: TRANSFER_SEND, local });
 
 // ---------------------------------------------------------------- the verbs
@@ -276,7 +288,9 @@ export function list({ carrier, io, engine = null }) {
     return {
       out: Object.values(s.out).map((r) => { const { file: _f, ...x } = live(r); return x; }).sort(sort),
       in: Object.values(s.in).map((r) => (stale(r, now) && !engine?.attempts.get(r.id)?.channel ? { ...live(r), state: 'interrupted', reason: 'stalled', detail: staleDetail(r) } : live(r))).sort(sort),
-      direct: { ...s.direct },
+      // direct: true|false for older pages ("relay" reads true: the direct lane, through TURN); route: each one's route.
+      direct: Object.fromEntries(Object.entries(s.direct).map(([k, v]) => [k, v !== false])),
+      route: Object.fromEntries(Object.entries(s.direct).map(([k, v]) => [k, routeOfDirect(v)])),
       auto: { ...s.auto },
       settings: settingsOf(s),
     };
@@ -286,6 +300,15 @@ export function setDirect({ carrier, io, contact, on }) {
   if (typeof on !== 'boolean') fail('usage', 'on: true or false');
   const c = contactOf(carrier, contact);
   return state(io, nowS(carrier), (s) => { s.direct[c.did] = on; return { did: c.did, name: c.name, direct: on }; });
+}
+/** A contact's route ("direct", "relay", "tor"), or null: back to the default (own: direct; else settings.route). */
+export function setRoute({ carrier, io, contact, route }) {
+  if (route !== null && !ROUTES.includes(route)) fail('usage', 'route: direct, relay, tor or null (the default)');
+  const c = contactOf(carrier, contact);
+  return state(io, nowS(carrier), (s) => {
+    if (route === null) delete s.direct[c.did]; else s.direct[c.did] = directOfRoute(route);
+    return { did: c.did, name: c.name, route, uses: routeFor(s, c) };
+  });
 }
 const mbOk = (x) => Number.isFinite(x) && x >= 0 && x <= MAX_SIZE / 1e6;
 /** A contact's own size for the accept rule: MB (0: always ask), or null: the default. */
@@ -297,14 +320,17 @@ export function setAuto({ carrier, io, contact, mb }) {
     return { did: c.did, name: c.name, auto_mb: mb };
   });
 }
-/** The settings, patched: { tor: true|false, prefer: 'fast'|'private', auto_mb: MB (0: always ask), keep_location: camera photos keep their location tags (default false: removed) }. */
+/** The settings, patched: { tor: true|false, prefer: 'fast'|'private', auto_mb: MB (0: always ask), keep_location: camera photos keep their location tags (default false: removed),
+ *  route: 'direct'|'relay'|'tor' (how files go for everyone without a choice of their own), null: none (asked) }. */
 export function settings({ io, patch = {}, now = Math.floor(Date.now() / 1000) }) {
   if (patch.tor !== undefined && typeof patch.tor !== 'boolean') fail('usage', 'tor: on or off');
   if (patch.prefer !== undefined && patch.prefer !== 'fast' && patch.prefer !== 'private') fail('usage', 'prefer: fast or private');
   if (patch.auto_mb !== undefined && !mbOk(patch.auto_mb)) fail('usage', 'auto_mb: 0 (always ask) to 17179');
   if (patch.keep_location !== undefined && typeof patch.keep_location !== 'boolean') fail('usage', 'keep_location: true or false');
+  if (patch.route !== undefined && patch.route !== null && !ROUTES.includes(patch.route)) fail('usage', 'route: direct, relay, tor or null');
   return state(io, now, (s) => {
     for (const k of ['tor', 'prefer', 'auto_mb', 'keep_location']) if (patch[k] !== undefined) s.settings[k] = patch[k];
+    if (patch.route === null) delete s.settings.route; else if (patch.route !== undefined) s.settings.route = patch.route;
     return settingsOf(s);
   });
 }
@@ -351,11 +377,15 @@ export class Engine {
   stunOf(c) { return this.stun ?? stunFor(this.carrier, c, this.env); }
   /** The TURN server for an attempt starting now (relay/turn.mjs, fresh credentials), or null: STUN alone, as before.
    *  rtc: the direct path's module; only one with TURN_OK true gets one (werift: apps/transfer/rtc.mjs, with its DTLS checks). */
-  /** The ICE policy of an attempt starting now: "relay" when the setting or SIGELO_ICE_POLICY says so, else "all". */
-  policyNow() { let p = null; try { p = typeof this.policy === 'function' ? this.policy() : this.policy; } catch {} return p === 'relay' || this.env.SIGELO_ICE_POLICY === 'relay' ? 'relay' : 'all'; }
+  /** The ICE policy of an attempt starting now: "relay" when the setting, SIGELO_ICE_POLICY or contact c's route says so, else "all". */
+  policyNow(c = null) {
+    let p = null; try { p = typeof this.policy === 'function' ? this.policy() : this.policy; } catch {}
+    if (p === 'relay' || this.env.SIGELO_ICE_POLICY === 'relay') return 'relay';
+    return c && this.st((s) => routeFor(s, c)) === 'relay' ? 'relay' : 'all';
+  }
   /** The direct lane's peer for an attempt, under the policy: { peer, turn } or { peer: null } (relay only, no TURN). */
   async #peerFor(rtc, c) {
-    const policy = this.policyNow(), turn = await this.turnOf(rtc);
+    const policy = this.policyNow(c), turn = await this.turnOf(rtc);
     if (policy === 'relay' && turn === null) return { peer: null, turn: null };
     return { peer: await rtc.peer({ stun: this.stunOf(c), turn, gatherMs: GATHER_MS, ...(policy === 'relay' && { policy }) }), turn };
   }

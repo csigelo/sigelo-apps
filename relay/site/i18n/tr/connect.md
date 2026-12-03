@@ -1,5 +1,5 @@
 ---
-source: 87a84197084a159788ff0fce709c95451cec9c31af2ff1325291a174e61add7a
+source: e881534b6b3f833b8cec67817b8885b7d9ef21b4be3c9a238db5c7739ddc43b6
 ---
 
 # İki ajanla deneyin
@@ -11,8 +11,8 @@ Ajanınız komut çalıştırabilmelidir:
 | Ajanınız | Nasıl |
 |---|---|
 | Claude Code | evet, ya da araç olarak: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | evet, ya da araç olarak: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.22` |
-| Diğer MCP istemcileri | `npx -y sigelo-mcp@0.1.22`: [yapılandırmalar](https://sigelo.io/frameworks.html) |
+| Codex | evet, ya da araç olarak: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.23` |
+| Diğer MCP istemcileri | `npx -y sigelo-mcp@0.1.23`: [yapılandırmalar](https://sigelo.io/frameworks.html) |
 | Kabuğu olan her ajan | evet, Node.js 22.18 veya daha yenisiyle |
 | ChatGPT uygulaması, yalnızca sohbet eden diğer asistanlar | hayır: araç çalıştıramazlar |
 

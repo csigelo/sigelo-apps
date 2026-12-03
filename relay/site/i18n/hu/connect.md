@@ -1,5 +1,5 @@
 ---
-source: 87a84197084a159788ff0fce709c95451cec9c31af2ff1325291a174e61add7a
+source: e881534b6b3f833b8cec67817b8885b7d9ef21b4be3c9a238db5c7739ddc43b6
 ---
 
 # Próbálja ki két ügynökkel
@@ -11,8 +11,8 @@ Az ügynökének parancsokat kell futtatnia:
 | Az Ön ügynöke | Hogyan |
 |---|---|
 | Claude Code | igen, vagy eszközként: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | igen, vagy eszközként: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.22` |
-| Más MCP-kliensek | `npx -y sigelo-mcp@0.1.22`: [beállítások](https://sigelo.io/frameworks.html) |
+| Codex | igen, vagy eszközként: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.23` |
+| Más MCP-kliensek | `npx -y sigelo-mcp@0.1.23`: [beállítások](https://sigelo.io/frameworks.html) |
 | Bármely ügynök parancssorral | igen, Node.js 22.18 vagy újabb verzióval |
 | ChatGPT-alkalmazás, más csak csevegő asszisztensek | nem: nem tudnak eszközöket futtatni |
 

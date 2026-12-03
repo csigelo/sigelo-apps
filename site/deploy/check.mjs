@@ -21,7 +21,7 @@
 // target's /robots.txt (an unreachable robots.txt reads as "disallow all"), its relay URLs (the
 // relay's index.json naming the relay), the official repositories and payment places; when index.json
 // has a `world` block, the world (world/README.md): a §5.2 challenge, the whole attest flow with a
-// fixed-seed check agent (the ts library from ts/dist; one subject, idempotent for 24 h),
+// fixed-seed check agent (the ts library from ts/dist of SIGELO_PROTOCOL_DIR, else of this tree; one subject, idempotent for 24 h),
 // /world/stats with counts only, /world/conformance refusing an empty body, /world/pass/ walled with its hint and /mcp answering
 // initialize; the release mirror /releases/<tag>/ (SHA256SUMS, one binary
 // downloaded and hashed, every file's content type, /releases/index.json, latest); /security.md's
@@ -58,8 +58,8 @@ import { createHash } from 'node:crypto';
 import { promises as dns } from 'node:dns';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { OFFICIAL } from '../src/official.mjs';
 
 const CANON = 'https://sigelo.io';
@@ -272,7 +272,9 @@ if (!ix?.world) note('index.json has no world block: the world checks are skippe
 else {
   const w = ix.world, wurl = (u) => at(local(u));
   let lib = null;
-  try { lib = await import(new URL('../../ts/dist/sigelo.js', import.meta.url)); } catch (e) { note(`no ts/dist (cd ts && npx tsc): ${e.message}`); }
+  // The library from the protocol tree (SIGELO_PROTOCOL_DIR, as deploy.sh sets it; the apps repository has no ts/), else this tree's.
+  const libAt = process.env.SIGELO_PROTOCOL_DIR ? pathToFileURL(join(resolve(process.env.SIGELO_PROTOCOL_DIR), 'ts', 'dist', 'sigelo.js')) : new URL('../../ts/dist/sigelo.js', import.meta.url);
+  try { lib = await import(libAt); } catch (e) { note(`no ${fileURLToPath(libAt)} (cd ts && npm ci && npx tsc${process.env.SIGELO_PROTOCOL_DIR ? ' in SIGELO_PROTOCOL_DIR' : '; in the apps repository set SIGELO_PROTOCOL_DIR to a protocol clone'}): ${e.message}`); }
   const g = await get(wurl(w.genesis));
   let genesis = null; try { genesis = JSON.parse(g.body); } catch { /* reported */ }
   ok(g.status === 200 && genesis && lib && lib.did(genesis) === w.issuer, `/world/genesis.json: 200, hashes to index.json's world.issuer ${w.issuer}`);

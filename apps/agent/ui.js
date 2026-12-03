@@ -233,8 +233,17 @@
   const workerOf = (did) => S.workers?.workers?.find((w) => w.contact === did && w.status !== 'revoked') ?? null;
   /** A contact's kind for its mark: the API's (UI-API.md "Kinds": derived, said by the contact, or the human's choice), else
    *  mine are agents. A support desk is marked as an agent (no call, the square); deskOf and kindWord tell it apart. */
-  const kindOf = (c) => (c.kind === 'agent' || c.kind === 'desk' ? 'agent' : c.kind === 'person' ? 'person' : c.ours || c.local || workerOf(c.did) ? 'agent' : 'person');
+  // An agent of mine (ours, on this machine, a worker of mine) is an agent in every view, whatever was chosen (the rule: one kind everywhere).
+  const kindOf = (c) => (c.kind === 'agent' || c.kind === 'desk' || c.ours || c.local || workerOf(c.did) ? 'agent' : 'person');
   const deskOf = (c) => c?.kind === 'desk';
+  /** My own agent (UI-API.md: mine = ours or tier own; an agent I enrolled): its chat has the gear, its page is the agent page. */
+  const ownAgent = (c) => Boolean(c && kindOf(c) === 'agent' && !deskOf(c) && (c.ours || c.local || c.tier === 'own' || workerOf(c.did)));
+  /** An own agent's page: its settings (model, effort, permissions, its session). */
+  const openAgent = (did) => go('agent', did);
+  /** A group member as every view names it: a contact by the name given here (the agent page's rename), else the roster's. */
+  const memberName = (m) => (m.me ? 'You' : contactBy(m.did)?.name ?? m.name);
+  /** A group member that is an agent of mine: its row opens its page. */
+  const ownMember = (m) => !m.me && ownAgent(contactBy(m.did));
   /** The small label beside an agent's or a desk's name. */
   const kindWord = (c) => (deskOf(c) ? 'Support desk' : 'Agent');
   // Quiet is an agent's tier (trust: nothing until opened). A person is normal or muted (2026-11-27): one still on quiet
@@ -255,10 +264,110 @@
     return people + groups + requestCount().answer;
   }
   const words4 = (w) => (Array.isArray(w) ? w : String(w ?? '').split(/\s+/)).filter(Boolean).slice(0, 4);
-  const plain = (e) => {
-    const m = String(e?.message ?? e ?? '');
-    return /^HTTP \d+$/.test(m) || !m ? 'Something went wrong. Try again.' : m;
+  // ---- Errors in plain words (UX review 9): one table from a refusal's code to a sentence, as HOME_SAY does for groups.
+  // plain() never shows a code or an identity string (did:…) to a person; inlineError offers "Copy details" with the
+  // technical text (the code, the message) for support. A function entry takes the error (its message when that is already
+  // the sentence a person needs). Codes: ui.js's own checks and apps/contact/page.mjs's refusals (refuse(…, check, …)).
+  const SOMETHING = 'Something went wrong. Try again.';
+  /** An entry whose message, when it has one, is already the sentence (a file's name and size, a host's reason): it, cleaned; else fallback. */
+  const said = (fallback) => (e) => { const t = cap(scrub(e?.message)); return t && !/^[a-z]+(_[a-z0-9]+)+$/.test(String(e?.message).trim()) ? t : fallback; };
+  const SAY = {
+    // the page and its platform
+    busy: 'Sigelo is open somewhere else on this device. Close it there, then try again.',
+    not_connected: 'Not connected. Your messages wait here and go when you are back online.',
+    connect: 'Not connected. Your messages wait here and go when you are back online.',
+    timeout: 'No answer in time. Try again.',
+    route: 'This app cannot do that yet. Update it, then try again.',
+    scope: 'This phone may not do that on the computer.',
+    not_remote: 'Do this on the computer itself.',
+    seat_elsewhere: 'Another device signs in as you now.',
+    start: 'The app has not started yet. Try again in a moment.',
+    identity: 'This app holds no identity yet.',
+    cancelled: said('Cancelled.'),
+    share: said('That cannot be shared into Sigelo.'),
+    // contacts, chats, codes
+    not_contact: 'Not a contact any more.',
+    name_taken: 'Another contact has that name. Choose another.',
+    group_moved: 'This group moved to your relay: write in the new one.',
+    refused: 'Not sent: the relay refused it. Try again.',
+    no_reader: 'Not collected yet: they have not been online since.',
+    code_expired: 'The code ran out before they replied. Ask for a new one.',
+    invite: 'That code does not work. Ask for a new one.',
+    public: 'That public code does not work any more.',
+    public_pro: 'A public code needs Pro.',
+    message: 'That message is not in this chat any more.',
+    statement: 'That is not a valid signed message.',
+    request: 'That request is not here any more.',
+    control_unknown: 'That request is not here any more.',
+    notice: 'That notice is not here any more.',
+    query: 'Search for at least one word.',
+    tier: 'That choice is not one this chat takes.',
+    presence_own: 'Your own agent always sees when you are online.',
+    // agents and the keeper
+    host_none: 'Your agent has not said it takes this. It may need an update.',
+    host_off: said('Your agent cannot change that now.'),
+    host_not_own: 'Only your own agent can be asked for its settings.',
+    worker: 'No such agent.',
+    enrol: 'This enrolment does not work any more. Make a new code.',
+    enrol_state: 'This enrolment has moved on. Look at the Agents tab.',
+    revoked: 'It was revoked.',
+    keeper: 'The keeper did not answer. Try again on the computer that runs it.',
+    keeper_unknown: 'No such keeper on this computer.',
+    keeper_elsewhere: 'Set this on the computer that runs the keeper.',
+    keeper_computer: 'The computer that runs the keeper did not answer. Try again.',
+    wallet_none: 'No wallet here yet. Turn on Wallet in Settings.',
+    device: 'That device is not on your list.',
+    device_frame: 'The other device sent something this one cannot read. Start again on both.',
+    // groups
+    group_unknown: 'This group is not here any more.',
+    group_creator: 'Only the one who made the group can do that.',
+    group_quiet: 'Not sent: this group is paused for agents. Wait a moment.',
+    group_file_size: said('That file is too large for a group.'),
+    // files, photos, voice, calls
+    file_too_large: said('That file is too large.'),
+    too_large: said('That file is too large.'),
+    file_unknown: 'That file is not here any more.',
+    file_gone: 'That file is not here any more.',
+    transfer_unknown: 'That file is not here any more.',
+    transfer_state: 'That file has moved on. Look again.',
+    in_downloads: 'It is in Downloads already.',
+    upload: 'The file could not be sent. Try again.',
+    photo: 'That photo cannot be sent. Try another one.',
+    picture: 'That picture cannot be used. Try another one.',
+    picture_none: 'There is no picture to remove.',
+    voice: 'That voice message cannot be sent. Try again.',
+    no_path: (e) => (e.message && !/^[a-z_]+:/.test(e.message) && /[.]$/.test(e.message) ? e.message : 'Could not connect directly. Try again later, or from your computer.'),
+    direct_ask: 'Choose how files go under Settings, Privacy, then try again.',
+    call_busy: 'They are in another call.',
+    no_mic: 'No microphone found here.',
+    no_recorder: 'This page cannot record sound.',
+    mic_permission: 'The microphone is off for Sigelo. Allow it, then try again.',
+    mic_blocked: 'The microphone is off: allow it in the app\'s settings, then try again.',
+    no_camera: 'No camera found here.',
+    no_camera_app: 'No camera app found here.',
+    camera_permission: 'The camera is off for Sigelo. Allow it, then try again.',
+    camera_blocked: 'The camera is off: allow it in the app\'s settings, then try again.',
+    notify_permission: 'Notifications are off for Sigelo. Switch them on in the system settings.',
+    // a field of what was sent (400 body): what the page says of it, its words kept, the field's name first
+    body: said('That was not accepted. Check what you entered.'),
   };
+  const DID_RE = /\bdid:[a-z0-9]+:[A-Za-z0-9._%:-]+/g;
+  /** A text with no identity string and no leading code ("busy: …", "code_expired: …"). */
+  const scrub = (t) => String(t ?? '').replace(DID_RE, 'it').replace(/^[a-z][a-z0-9_]*:\s+/, '').trim();
+  // A sentence: its first word capitalised (a plain word only: never a file's or a host's name), a full stop at the end.
+  const cap = (t) => { const x = String(t ?? '').trim(); return x ? `${/^[a-z]+[,:;]?(\s|$)/.test(x) ? x[0].toUpperCase() + x.slice(1) : x}${/[.!?…]$/.test(x) ? '' : '.'}` : ''; };
+  /** A refusal (or any error) as a person reads it: the table's sentence, else its message without a code or a DID. */
+  const plain = (e) => {
+    const k = e?.check, say = k ? SAY[k] : undefined;
+    if (typeof say === 'function') return say(e);
+    if (say) return say === SAY.busy ? `Sigelo is open somewhere else on this ${LOCAL || SHELL ? 'phone' : 'computer'}. Close it there, then try again.` : say;
+    const m = String(e?.message ?? e ?? '');
+    if (!m || /^HTTP \d+$/.test(m)) return SOMETHING;
+    const t = cap(scrub(m));
+    return t && !/^[a-z]+(_[a-z0-9]+)+$/.test(m.trim()) ? t : SOMETHING;
+  };
+  /** The technical text of an error, for support (Copy details): its code, its message, its long form. */
+  const details = (e) => [e?.check, e?.status ? `HTTP ${e.status}` : null, e?.message, e?.long].filter(Boolean).join(': ');
   /** A call the human started that may spend a proof-of-work search: past the day's three the backend asks (409 pow_confirm); yes goes on with pow_confirmed. */
   async function started(method, path, body = {}) {
     try { return await backend.call(method, path, body); } catch (e) {
@@ -331,10 +440,23 @@
   const empty = (title, text, ...actions) => h('div', { class: 'empty' }, h('h3', null, title), text ? h('p', null, text) : null, actions);
   /** A screen or part not built yet: said plainly, marked in the code. */
   const later = (title, text) => h('div', { class: 'empty todo', 'data-later': title }, h('h3', null, title), h('p', null, text ?? 'Not in this version yet.'));
-  /** An error said in place, in plain words. */
-  const inlineError = (e) => (e ? h('p', { class: 'err', role: 'alert' }, plain(e)) : null);
+  /** An error said in place, in plain words; "busy" (another page of this app holds the profile) as its card. */
+  const inlineError = (e, o) => (!e ? null : e.check === 'busy' ? busyCard(o)
+    : e.check ? h('div', { class: 'errbox' }, h('p', { class: 'err', role: 'alert' }, plain(e)), tbtn('Copy details', () => copy(details(e))))
+      : h('p', { class: 'err', role: 'alert' }, plain(e)));
+  /**
+   * The one "busy" card (UX review 5, mockup 05): another window or page of this app holds this profile, so this one cannot
+   * read it. Try again: the page again from its start (the shell keeps a share it holds), else read again. cancel: a Cancel
+   * beside it; waits: one line of what waits (a share).
+   */
+  function busyCard({ cancel, waits } = {}) {
+    const again = async () => { if (typeof LOCAL?.reload === 'function') { try { await LOCAL.reload(); return; } catch {} } await poll(); };
+    return h('div', { class: 'card warn', role: 'alert', 'data-busy': '' }, h('p', null, h('b', null, `Sigelo is open somewhere else on this ${LOCAL || SHELL ? 'phone' : 'computer'}.`), ' Close it there, then try again.'),
+      waits ? h('p', { class: 'help' }, waits) : null,
+      h('div', { class: 'btns' }, btn('Try again', again, { kind: 'pri' }), cancel ? btn('Cancel', cancel) : null));
+  }
   // The last refusal, unless the seat banner already says it.
-  const noteCard = () => (S.note && S.note.check !== 'seat_elsewhere' ? h('div', { class: 'card warn' }, inlineError(S.note)) : null);
+  const noteCard = () => (!S.note || S.note.check === 'seat_elsewhere' ? null : S.note.check === 'busy' ? busyCard() : h('div', { class: 'card warn' }, inlineError(S.note)));
   /** The four words: large chips (a check), or one line "a · b · c · d" (a label). */
   const fourWords = (w, big) => h('div', { class: `words4${big ? ' big' : ''}`, 'aria-label': `Four words: ${words4(w).join(' ')}` }, words4(w).map((x) => h('span', null, x)));
   const wordsLine = (w) => words4(w).join(' · ');
@@ -428,7 +550,7 @@
     if (m.status === 'seen') return h('span', { class: 'seen', 'aria-label': 'Seen', title: 'Seen' }, ' ✓✓');
     if (m.status === 'sent') return h('span', { 'aria-label': 'Delivered to the relay', title: 'Delivered to the relay' }, ' ✓');
     if (m.status === 'queued') return h('span', null, m.code === 'no_reader' ? ' · not collected yet' : ' · waiting to send');
-    if (m.status === 'refused') return h('span', { class: 'warn' }, ` · not sent: ${m.code ?? 'refused'}`);
+    if (m.status === 'refused') return h('span', { class: 'warn', title: plain({ check: m.code ?? 'refused', message: m.detail }) }, ' · not sent');
     return null;
   }
   // Toasts: one live region (polite), each message for 3 s.
@@ -650,7 +772,8 @@
     void render();
   });
 
-  // The profile chip (the tab roots' top bar): the profile's name and four words; it opens the Profiles sheet.
+  // The profile chip (the tab roots' top bar): the profile's name only (UX review 12; its dot says connected or not, the
+  // four words are on the Profiles sheet, said once what they are for); it opens the Profiles sheet.
   const PROFILE_SHELL = globalThis.webkit?.messageHandlers?.sigelo;
   function shellAsk(wk) {
     return async (op, o = {}) => {
@@ -689,9 +812,9 @@
   }
   function fillChip() {
     if (!S.chip) return;
-    const me = S.snap?.me, online = me?.online, sub = !me ? 'Connecting…' : online ? wordsLine(myWords()) : offline() ? 'Not connected' : 'Connecting…';
-    S.chip.setAttribute('aria-label', `${profileName()}. Switch profile`);
-    put(S.chip, h('span', { class: `dot${!me ? ' off' : online ? '' : ' warn'}` }), h('span', { class: 't' }, h('b', null, profileName()), h('small', null, sub)), icon('down'));
+    const me = S.snap?.me, online = me?.online, state = !me ? 'Connecting' : online ? 'Connected' : offline() ? 'Not connected' : 'Connecting';
+    S.chip.setAttribute('aria-label', `${profileName()}, ${state.toLowerCase()}. Profiles`);
+    put(S.chip, h('span', { class: `dot${!me ? ' off' : online ? '' : ' warn'}`, title: state }), h('span', { class: 't' }, h('b', null, profileName())), icon('down'));
   }
   const TABS = [['chats', 'Chats', 'chat'], ['agents', 'Agents', 'agent'], ['wallet', 'Wallet', 'wallet'], ['me', 'Me', 'me']];
   /** The bottom tabs; the Chats tab carries the unread count (drawn again at every poll, fillTabs). */
@@ -728,7 +851,7 @@
       h('header', { class: 'top' }, bar), h('div', { class: 'body' }, body), after ?? null, foot ? h('div', { class: 'foot' }, foot) : null,
       fab ?? null, t ? tabs(t) : null);
   }
-  /** The floating button of a tab root (New chat, Enrol agent). */
+  /** The floating button of a tab root (New chat, Add an agent). */
   const fabBtn = (label, onclick) => h('button', { type: 'button', class: 'fab', onclick }, icon('plus'), label);
   const mount = (el) => { S.screenEl = el; return put(app, el); };
 
@@ -782,10 +905,10 @@
   // What the page holds and what it waits for, said once above a tab's list (only when it needs the human).
   function statusCards() {
     const me = S.snap?.me, out = [];
-    if (S.fatal && !S.snap) out.push(h('div', { class: 'card warn' }, inlineError(S.fatal)));
+    if (S.fatal && !S.snap) out.push(S.fatal.check === 'busy' ? busyCard() : h('div', { class: 'card warn' }, inlineError(S.fatal)));
     if (!me) return out;
     // Why, when the page knows (me.error: the last login's failure, kept across a restart); else what happens meanwhile.
-    if (offline() && !me.pow) out.push(h('div', { class: 'card warn' }, row({ title: 'Not connected', sub: me.error ? String(me.error) : 'Your messages wait here and go when you\'re back online.', subCls: 'wrap', end: tbtn('Retry', () => act(() => backend.call('POST', '/api/sync'))) })));
+    if (offline() && !me.pow) out.push(h('div', { class: 'card warn' }, row({ title: 'Not connected', sub: me.error ? plain(me.error) : 'Your messages wait here and go when you\'re back online.', subCls: 'wrap', end: tbtn('Retry', () => act(() => backend.call('POST', '/api/sync'))) })));
     const off = me.clock_offset;
     if (off !== null && off !== undefined && Math.abs(off) > 60) out.push(h('div', { class: 'card warn' }, h('p', null, `Your clock is ${Math.abs(off)} s ${off < 0 ? 'ahead of' : 'behind'} the relay's. Set it right, or codes fail.`)));
     const nc = notifyCard();
@@ -856,7 +979,7 @@
   const movedHere = (g) => g.status === 'moved' && (S.groups?.groups ?? []).some((x) => isHomeG(x) && x.moved_from === g.gid);
   const liveGroup = (g) => g.status !== 'left' && (isHomeG(g) || (g.status !== 'removed' && !movedHere(g)));
 
-  /** A contact that came by a public code (UI-API.md "Public invite"): mine, nobody compared; theirs, checked against their page or not. */
+  /** A contact that came by a public code (UI-API.md "Public code"): mine, nobody compared; theirs, checked against their page or not. */
   function viaLine(c) {
     if (!c.via?.public) return null;
     if (typeof c.via.public === 'string') return h('p', { class: 'help', 'data-via': 'mine' }, 'Came by your public code · not compared');
@@ -892,7 +1015,7 @@
     for (const g of (S.groups?.groups ?? []).filter(liveGroup)) {
       const sub = isHomeG(g) ? [homeLine(g), g.home_own ? null : ` · ${g.home}`]
         : g.status === 'pending' ? `${g.creator_name ?? 'Someone'} adds you · Join or leave`
-          : g.status === 'moved' ? 'Moved to a home group'
+          : g.status === 'moved' ? 'Moved: open the new group'
           : g.quiet && g.status === 'member' ? 'Agents paused: write to let them go on'
             : g.last ? `${g.last.mine ? 'You' : g.last.name}: ${g.last.text}` : `${g.members.length} members`;
       // A team (People and teams): a group where people bring their agents, people and agents both in its roster.
@@ -923,14 +1046,15 @@
       const rq = requestCount(), rows = chatRows(), first = (S.snap.introductions ?? [])[0];
       const cut = S.snap.truncated;
       // The mock's hint, once: dismissed for good on this device.
-      const hint = PROFILES && rows.length && prefs.get('hint-switch') !== 'off' ? h('div', { class: 'hint' }, h('p', null, 'Tap your name at the top to switch profiles.'),
+      // UX review 12: only with two profiles or more (one has nothing to switch to).
+      const hint = PROFILES && (S.profiles?.profiles?.length ?? 0) >= 2 && rows.length && prefs.get('hint-switch') !== 'off' ? h('div', { class: 'hint' }, h('p', null, 'Tap your name at the top to switch profiles.'),
         ibtn('x', 'Dismiss', () => { prefs.set('hint-switch', 'off'); void refresh(); })) : null;
       put(lst, hint,
         rq.any ? h('div', { class: 'list' }, row({ compact: true, start: h('span', { class: 'av', 'aria-hidden': 'true' }, icon('people')), title: 'Requests', cls: 'requests',
           sub: first ? `${first.name} wants to introduce ${first.purpose ? `an agent: ${first.purpose}` : 'an agent'}` : rq.answer ? 'Waiting for your answer' : 'Your codes and answers',
           end: rq.answer ? h('span', { class: 'count' }, String(rq.answer)) : null, onclick: () => go('requests') })) : null,
         rows.length ? h('div', { class: 'list' }, rows)
-          : empty('No chats yet', 'Pair with a person, or enrol your first agent, and talk to it here.', btn('Start a chat', openNewChat, { kind: 'pri' }), btn('Enrol an agent', () => go('enrol'))),
+          : empty('No chats yet', 'Share your code with a person, or add your agent.', btn('Share my code', openNewChat, { kind: 'pri' }), btn('Add an agent', openAddAgent)),
         cut ? h('div', { class: 'pad center' }, h('p', { class: 'help' }, `The newest ${cut.kept} of each list are shown.`),
           btn('Show all', () => act(async () => { S.snap = await backend.call('GET', '/api/state?since=0&full=1'); }), { kind: 'ghost' })) : null);
     };
@@ -970,7 +1094,8 @@
             i.id ? btn('Cancel it', () => act(() => backend.call('POST', '/api/invite/cancel', { id: i.id })), { kind: 'ghost' }) : null)));
       }
       for (const a of S.snap.pending.answers) cards.push(h('div', { class: 'card' }, h('p', null, `Your answer to ${a.name} waits for them to come online once, until `, when(a.exp), '.')));
-      for (const f of S.snap.pending.failed) cards.push(h('div', { class: 'card' }, h('p', null, h('b', null, f.name ?? f.did), ': ', f.code === 'code_expired' ? 'the code ran out before they replied. Ask for a new one.' : `${f.code}: ${f.detail ?? ''}`)));
+      for (const f of S.snap.pending.failed) cards.push(h('div', { class: 'card', 'data-failed': '' }, h('p', null, h('b', null, f.name ?? 'A pairing'), ': ', plain({ check: f.code, message: f.detail })),
+        f.code ? tbtn('Copy details', () => copy(details({ check: f.code, message: f.detail }))) : null));
       for (const n of S.groups?.notices ?? []) cards.push(groupNotice(n));
       for (const g of (S.groups?.groups ?? []).filter((x) => isHomeG(x) && adminOf(x) && x.status === 'member' && x.requests)) {
         cards.push(h('div', { class: 'card', 'data-home-requests': g.gid }, h('p', null, h('b', null, `${g.requests} asking to join`), ` ${g.name}`), h('div', { class: 'btns' }, btn('Review', () => go('group-requests', g.gid), { kind: 'pri' }))));
@@ -1095,7 +1220,7 @@
     const code = input({ autocapitalize: 'characters', class: 'big', value: arg?.code ?? '', placeholder: 'M4QX-8T2B' }), name = input({ autocomplete: 'off', placeholder: 'Optional' });
     const title = h('h1', null, 'Enter their code');
     mount(page({ who: title, body: [body], foot: [foot] }));
-    // A public code (PUB-…, or its link): the four words printed beside it, to check (UI-API.md "Public invite").
+    // A public code (PUB-…, or its link): the four words printed beside it, to check (UI-API.md "Public code").
     const words = input({ autocomplete: 'off', placeholder: 'Optional: as printed beside the code' });
     const isPub = () => /^\s*(pub|https:\/\/sigelo\.io\/join#)/i.test(code.value);
     code.addEventListener('input', () => void refresh());
@@ -1329,7 +1454,9 @@
   // code (``` with an optional language word) is a <pre> with its own Copy; `code`, **bold**, *italic*, "- " and "1. "
   // lists; [label](url) shows as "label (url)", a link only as any https:// in a text is. Nothing else (no headings,
   // images or HTML); a line that is none of these shows as before. → the nodes for a .text element.
-  const FENCE = /^ {0,3}```\s*([\w+#.-]{0,20})\s*$/, FENCE_END = /^ {0,3}```\s*$/, ITEM = /^ {0,3}(?:(-)|(\d{1,3})\.) +(\S.*)$/;
+  // A fence of three backticks or more; only a line of at least as many ends it (a block that shows ``` itself, in a
+  // longer fence or mid-line, stays one box), else the message's end does.
+  const FENCE = /^ {0,3}(`{3,})\s*([\w+#.-]{0,20})\s*$/, FENCE_END = /^ {0,3}(`{3,})\s*$/, ITEM = /^ {0,3}(?:(-)|(\d{1,3})\.) +(\S.*)$/;
   function mdText(t) {
     const lines = String(t ?? '').replace(/\r\n?/g, '\n').split('\n'), out = [];
     let para = [];
@@ -1339,8 +1466,9 @@
       if (f) {
         const body = [];
         let j = i + 1;
-        while (j < lines.length && !FENCE_END.test(lines[j])) body.push(lines[j++]);
-        flush(); out.push(codeBlock(body.join('\n'), f[1])); i = j;
+        const ends = (l) => (FENCE_END.exec(l)?.[1].length ?? 0) >= f[1].length;
+        while (j < lines.length && !ends(lines[j])) body.push(lines[j++]);
+        flush(); out.push(codeBlock(body.join('\n'), f[2])); i = j;
         continue;
       }
       const it = ITEM.exec(lines[i]);
@@ -1356,15 +1484,17 @@
     flush();
     return out;
   }
-  // `code` first (its inside stays as typed), then **bold**, *italic* (not inside a word: `rm *.log` or a*b stay), [label](url).
-  const INLINE_MD = /`([^`\n]+)`|\*\*(\S(?:[^*\n]*\S)?)\*\*|(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+  // `code` first (its inside stays as typed; a run of backticks closes only on a run as long, so ``a`b`` holds a backtick
+  // and a lone ``` stays text), then **bold**, *italic* (not inside a word: `rm *.log` or a*b stay), [label](url).
+  // (No lookbehind: older WebKitGTK pages would not parse it; the character before a run is matched and kept as text.)
+  const INLINE_MD = /(^|[^`])(`+)(?!`)([^\n]*?[^`\n])\2(?!`)|\*\*(\S(?:[^*\n]*\S)?)\*\*|(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
   function inlineMd(s) {
     const out = [];
     let at = 0;
     for (const m of s.matchAll(INLINE_MD)) {
-      const from = m.index + (m[3]?.length ?? 0);
+      const from = m.index + (m[1]?.length ?? m[5]?.length ?? 0);
       if (from > at) out.push(...richText(s.slice(at, from)));
-      out.push(m[1] !== undefined ? h('code', null, m[1]) : m[2] !== undefined ? h('b', null, richText(m[2])) : m[4] !== undefined ? h('i', null, richText(m[4])) : richText(`${m[5]} (${m[6]})`));
+      out.push(m[2] !== undefined ? h('code', { class: 'icode' }, m[3]) : m[4] !== undefined ? h('b', null, richText(m[4])) : m[6] !== undefined ? h('i', null, richText(m[6])) : richText(`${m[7]} (${m[8]})`));
       at = m.index + m[0].length;
     }
     if (at < s.length) out.push(...richText(s.slice(at)));
@@ -1497,15 +1627,26 @@
    * → { el, bind(composer, commands()), show(text | null) }.
    */
   function cmdList() {
-    const el = h('div', { class: 'cmds', role: 'group', 'aria-label': 'Commands', hidden: true }), K = { el, C: null, list: () => undefined, key: null };
+    const el = h('div', { class: 'cmds', role: 'group', 'aria-label': 'Commands', hidden: true }), K = { el, C: null, list: () => undefined, key: null, opened: () => {} };
+    const cmdBtn = (x) => h('button', { type: 'button', class: 'cmd', onclick: () => { K.C.text.value = `/${x.name}${x.args ? ' ' : ''}`; K.show(null); K.C.fit(); K.C.text.focus?.(); } },
+      h('b', null, `/${x.name}`, x.args ? h('span', null, ` ${x.args}`) : null), h('small', null, x.help));
     K.show = (t) => {
       const m = typeof t === 'string' ? /^\/([\w-]*)$/.exec(t) : null, all = K.list() ?? [], hits = m ? all.filter((x) => x.name.startsWith(m[1].toLowerCase())) : [];
       el.hidden = hits.length === 0;
+      if (hits.length) K.opened();
       const key = hits.map((x) => x.name).join('|');
       if (key === K.key) return;
       K.key = key;
-      put(el, hits.map((x) => h('button', { type: 'button', class: 'cmd', onclick: () => { K.C.text.value = `/${x.name}${x.args ? ' ' : ''}`; K.show(null); K.C.fit(); K.C.text.focus?.(); } },
-        h('b', null, `/${x.name}`, x.args ? h('span', null, ` ${x.args}`) : null), h('small', null, x.help))));
+      put(el, hits.map(cmdBtn));
+    };
+    /** The "/" button (UX review 4): every command it takes, one line each, under a heading; a second tap closes it. */
+    K.all = (title) => {
+      const all = K.list() ?? [];
+      if (!el.hidden && K.key === '*') { K.show(null); return; }
+      el.hidden = all.length === 0;
+      K.key = '*';
+      put(el, h('p', { class: 'cmdhead' }, title), all.map(cmdBtn));
+      if (all.length) K.opened();
     };
     K.bind = (C, list) => { K.C = C; K.list = list; C.text.addEventListener('input', () => K.show(C.text.value)); };
     return K;
@@ -1523,13 +1664,19 @@
     if (walletOn()) void go('pay', did);
   }
   screen('chat', {}, (did) => {
-    const who = h('button', { type: 'button', class: 'who', onclick: () => { const w = workerOf(did); void (w ? go('agent', w.worker) : go('chat-info', did)); } });
+    // The name: my agent's page (its settings) for an own agent, else the chat settings; the gear beside it opens the same page.
+    const who = h('button', { type: 'button', class: 'who', onclick: () => void (ownAgent(contactBy(did)) ? openAgent(did) : go('chat-info', did)) });
     const alerts = h('div'), thread = h('div', { class: 'thread' });
     const mine = () => kindOf(contactBy(did) ?? {}) === 'agent' && workerOf(did);
     S.leave = () => fileSweep(true);   // the received pictures' thumbnails let go with the chat
     const lead = h('span'), M = plusMenu(), RQ = quoteBar(), K = cmdList();
     const C = composer('Message', (t, clear) => act(() => backend.call('POST', '/api/send', { to: did, text: t, ...(RQ.get() && { re: RQ.get().n }) }), () => { clear(); RQ.set(null); S.msgsSeq = -1; K.show(null); }), lead, [RQ.el, M.tray, K.el], `c:${did}`);
     K.bind(C, () => contactBy(did)?.host?.commands);
+    // The "/" beside "+" for my agent that takes commands (UX review 4, mockup 04); the first time, one line under the box.
+    const slash = h('button', { type: 'button', class: 'ib slash', 'aria-label': 'Commands', title: 'Commands', onclick: () => K.all(`Commands ${contactBy(did)?.name ?? 'it'} takes`) }, '/');
+    const hint = h('p', { class: 'help cmdhint', 'data-cmd-hint': '', hidden: true });
+    K.opened = () => { if (prefs.get('cmd-hint') === null) { prefs.set('cmd-hint', '1'); hint.hidden = true; } };
+    C.el.append(hint);
     const J = jumpLatest();
     C.el.append(J.el);
     const heading = h('h1', { class: 'sr' });
@@ -1537,7 +1684,9 @@
     const payBtn = tbtn('Pay', () => pay(did)), payAt = h('span', null, walletOn() ? payBtn : null);
     // Call: only a person online, from a page that can call.
     const callBtn = ibtn('phone', 'Call', () => void callStart(did)), callAt = h('span', null, callable(contactBy(did)) ? callBtn : null);
-    mount(page({ who, actions: [callAt, ibtn('search', 'Search this chat', () => go('search', { contact: did })), payAt], body: [heading, alerts, thread], after: C.el }));
+    // An own agent's settings: one gear, always there (mockup 01).
+    const gearBtn = ibtn('gear', 'Agent settings', () => void openAgent(did)), gearAt = h('span', null, ownAgent(contactBy(did)) ? gearBtn : null);
+    mount(page({ who, actions: [callAt, ibtn('search', 'Search this chat', () => go('search', { contact: did })), payAt, gearAt], body: [heading, alerts, thread], after: C.el }));
     notifyOut({ tag: tagOfChat(did), cancel: true }); bannerHide(tagOfChat(did)); N.count.delete(tagOfChat(did));   // its notification, if one is up: read now
     prefs.set(deletedKey(did), null);   // a deleted chat opened again: a new one, in Chats again
     let first = true;
@@ -1551,13 +1700,17 @@
       heading.textContent = safeText(c.name);
       if (walletOn() !== payAt.contains(payBtn)) put(payAt, walletOn() ? payBtn : null);
       if (callable(c) !== callAt.contains(callBtn)) put(callAt, callable(c) ? callBtn : null);
+      if (ownAgent(c) !== gearAt.contains(gearBtn)) put(gearAt, ownAgent(c) ? gearBtn : null);
       // Under the name: "your agent", else "agent" or "support desk" for one (UI-API.md "Kinds"), then presence.
       const label = w ? 'your agent' : k === 'agent' ? kindWord(c).toLowerCase() : '';
       put(who, avatar(k, c.name, null, c.did), h('span', { class: 'mid' }, h('b', null, c.name), h('small', { class: c.online ? 'ok' : null, 'data-kind': label || null }, [label, seen].filter(Boolean).join(' · '))));
       const ts = await transferSettingsNow();
       // My agent's chat: its settings first, then the "+" (photos and files only: its allowance is paid on its own screen).
+      const cmds = ownAgent(c) ? c.host?.commands ?? [] : [];
       put(lead, M.set([...fileChoices({ to: did }, c.name, ts, !w),
-        !w && walletOn() ? ['coin', 'Pay', () => pay(did)] : null, !w ? ['pen', 'Signed message', () => go('sign', { to: did })] : null]));
+        !w && walletOn() ? ['coin', 'Pay', () => pay(did)] : null, !w ? ['pen', 'Signed message', () => go('sign', { to: did })] : null]), cmds.length ? slash : null);
+      hint.hidden = !cmds.length || prefs.get('cmd-hint') !== null;
+      if (!hint.hidden) hint.textContent = `${safeText(c.name)} takes commands: tap / to see them`;
       C.text.placeholder = w ? `Message ${c.name}` : 'Message';
       const al = [noteCard()];
       // My agent's payment requests (the mock's chat-scout): in its chat, Allow once or Decline; the request screen has the details.
@@ -1684,8 +1837,17 @@
     const body = h('div');
     mount(page({ title: 'Chat settings', body: [body] }));
     // Their files (the accept rule, TRANSFER.md): this contact's size for the accept rule, or the default (Files).
-    let auto = null;
-    const loadAuto = async () => { const [L, st] = await Promise.all([transfersNow(), transferSettingsNow()]); if (L && st) { auto = { mb: L.auto?.[did] ?? null, def: st.auto_mb ?? 25 }; void refresh(); } };
+    let auto = null, moreOpen = false;
+    const loadAuto = async () => { const [L, st] = await Promise.all([transfersNow(), transferSettingsNow()]); if (L && st) { auto = { mb: L.auto?.[did] ?? null, def: st.auto_mb ?? 25, route: L.route?.[did] ?? null, routeDef: st.route ?? ROUTE_DEFAULT, tor: !!(st.tor_daemon?.serve || st.tor_daemon?.connect) }; void refresh(); } };
+    // How this person's files go (UX review 10): their own route, or the default (Settings → Privacy), in a sheet.
+    const routeSheet = (c) => {
+      const say = h('div');
+      const pick = async (v) => {
+        try { await backend.call('POST', '/api/transfers/direct', { contact: did, route: v === '' ? null : v }); await closeSheet(); await loadAuto(); } catch (e) { put(say, inlineError(e)); }
+      };
+      sheet({ title: `How files go with ${c.name}`, lead: 'Photos and files you send them, and theirs to you.', body: [radios('How files go with them',
+        [['', `Default (${ROUTE_WORD[auto.routeDef].toLowerCase()})`, 'As Settings, Privacy says'], ...routeChoices(auto.tor || auto.route === 'tor')], auto.route ?? '', pick), say] });
+    };
     if (S.snap?.transfers) void loadAuto();
     const autoBox = (c) => {
       if (!auto) return null;
@@ -1701,6 +1863,8 @@
     return () => {
       const c = contactBy(did);
       if (!c) { put(body, empty('Not a contact', 'It was forgotten.')); return; }
+      // An agent of mine: its one page (settings, session, allowance, its messages, about).
+      if (ownAgent(c)) { void swap('agent', did); return; }
       const block = async () => {
         if (await ask({ title: `Block ${c.name}?`, text: 'This is permanent: they can never pair with you again, and their agents are removed too.', yes: `Block ${c.name}`, no: `Keep ${c.name}` })) {
           void act(() => backend.call('POST', '/api/forget', { contact: did }), () => home());
@@ -1719,39 +1883,43 @@
           });
         }
       };
+      // UX review 11: on top what people use (Message, Pay, Friends' agents, Introduce, Mute and the alerts, Can call me,
+      // Rename, the four words); "This is", Their files, how files go, online, Clear, Delete and Block under a folded More.
+      const more = h('details', { class: 'more', 'data-chat-more': did, ...(moreOpen && { open: true }) }, h('summary', null, 'More'),
+        sec('This is'),
+        // Its kind (UI-API.md "Kinds"): a person, an agent or a support desk; derived by the page or said by the contact, or set here.
+        // An agent or a desk carries the square mark and its label, and is never called.
+        radios('This is', [['person', 'A person'], ['agent', 'An agent', 'The agent mark, no calls'], ['desk', 'A support desk', 'Labelled "support desk", no calls']],
+          c.kind === 'desk' ? 'desk' : kindOf(c), (v) => act(() => backend.call('POST', '/api/kind', { contact: did, kind: v }))),
+        h('p', { class: 'pad help', 'data-kind-from': c.kind_set ? 'you' : 'page' }, c.kind_set ? 'You set this.' : kindOf(c) === 'agent' ? 'Known from its pairing.' : 'Nothing says otherwise.'),
+        autoBox(c),
+        auto ? list(row({ compact: true, title: 'How files go', sub: auto.route ? ROUTE_WORD[auto.route] : `Default (${ROUTE_WORD[auto.routeDef].toLowerCase()})`, chev: true, attrs: { 'data-route-row': did }, onclick: () => routeSheet(c) })) : null,
+        h('div', { class: 'list' },
+          toggle('Sees when I\'m online', c.presence === 'own' ? 'Your own agent always sees it.' : null, c.presence !== 'deny', (allow) => act(() => backend.call('POST', '/api/presence', { contact: did, allow })), { disabled: c.presence === 'own' }),
+          row({ compact: true, title: 'Clear this chat', onclick: clear }),
+          row({ compact: true, title: 'Delete this chat', sub: `On this ${LOCAL || SHELL ? 'phone' : 'computer'} only: ${c.name} stays a contact`, onclick: del })),
+        h('div', { class: 'pad' }, btn(`Block ${c.name}…`, block, { kind: 'danger' }), h('p', { class: 'help center' }, 'Permanent: they can never pair with you again.')));
+      more.addEventListener('toggle', () => { moreOpen = more.open === true; });
       put(body, noteCard(),
         h('div', { class: 'pad ident' }, picButton(kindOf(c), c.name, did, `Picture for ${c.name}`), h('h3', null, c.name), c.words ? fourWords(c.words) : null,
           c.words_checked ? h('p', { class: 'ok' }, '✓ Words compared') : c.words && !c.local ? btn('Compare four words', () => go('compare', did), { auto: true }) : null,
           viaLine(c)),
         list(row({ compact: true, start: icon('chat'), title: 'Message', onclick: () => back() }),
           walletOn() ? row({ compact: true, start: icon('coin'), title: 'Pay', onclick: () => pay(did) }) : null,
-          // Their agents (People and teams): the ones they introduced to you, paired or waiting for your answer.
-          kindOf(c) === 'person' ? row({ compact: true, start: icon('agent'), title: 'Their agents', sub: agentsLine(c), chev: true, onclick: () => go('person', did) }) : null,
-          row({ compact: true, start: icon('link'), title: 'Introduce to someone', chev: true, onclick: () => go('introduce', did) }),
-          // A hosted agent that said what can be set (UI-API.md "Agent settings"): an own agent's only (a host takes settings
-          // from its operator alone, so another contact's would be a page that sets nothing).
-          c.host && (c.ours || c.tier === 'own') && !remoteHere() ? row({ compact: true, start: icon('agent'), title: 'Agent settings', sub: [...c.host.fields.map((f) => HOST_FIELD[f.key] ?? f.key), ...(c.host.session ? ['Session'] : [])].join(', '), chev: true, onclick: () => go('host-settings', did) }) : null),
+          // Friends' agents (People and teams): the ones they introduced to you, paired or waiting for your answer.
+          kindOf(c) === 'person' ? row({ compact: true, start: icon('agent'), title: 'Friends\' agents', sub: agentsLine(c), chev: true, onclick: () => go('person', did) }) : null,
+          // An own agent's settings are on its page (the agent page), never here: a host takes settings from its operator alone.
+          row({ compact: true, start: icon('link'), title: 'Introduce to someone', chev: true, onclick: () => go('introduce', did) })),
         // An agent's trust (2026-11-27: a person's tier left this page; a person is normal or muted).
-        kindOf(c) === 'agent' ? [sec('What it may do'), radios('What it may do', AGENT_TIERS, c.tier, (t) => act(() => backend.call('POST', '/api/tier', { contact: did, tier: t })))] : null,
-        autoBox(c),
+        kindOf(c) === 'agent' ? [sec('Its messages'), radios('Its messages', AGENT_TIERS, c.tier, (t) => act(() => backend.call('POST', '/api/tier', { contact: did, tier: t })))] : null,
         h('div', { class: 'list' },
-          toggle('Sees when I\'m online', c.presence === 'own' ? 'Your own agent always sees it.' : null, c.presence !== 'deny', (allow) => act(() => backend.call('POST', '/api/presence', { contact: did, allow })), { disabled: c.presence === 'own' }),
+          // This chat's one alert control (NOTIFICATIONS below).
+          muteToggle(c, did),
           // Calls: switched on per person, by hand; no default for all. Off, their ring is a missed call.
           kindOf(c) === 'person' && typeof c.can_call === 'boolean' ? toggle('Can call me', c.can_call ? 'Their calls ring here' : 'Off until you switch it on', c.can_call,
             (on) => act(() => backend.call('POST', '/api/calls/allow', { contact: did, on }))) : null,
-          // This chat's one alert control (NOTIFICATIONS below).
-          muteToggle(c, did)),
-        // Its kind (UI-API.md "Kinds"): a person, an agent or a support desk; derived by the page or said by the contact, or set here.
-        // An agent or a desk carries the square mark and its label, and is never called.
-        sec('This is'),
-        radios('This is', [['person', 'A person'], ['agent', 'An agent', 'The agent mark, no calls'], ['desk', 'A support desk', 'Labelled "support desk", no calls']],
-          c.kind === 'desk' ? 'desk' : kindOf(c), (v) => act(() => backend.call('POST', '/api/kind', { contact: did, kind: v }))),
-        h('p', { class: 'pad help', 'data-kind-from': c.kind_set ? 'you' : 'page' }, c.kind_set ? 'You set this.' : kindOf(c) === 'agent' ? 'Known from its pairing.' : 'Nothing says otherwise.'),
-        h('div', { class: 'list' },
-          row({ compact: true, title: 'Rename', sub: c.name, chev: true, onclick: () => renameSheet(`Rename ${c.name}`, c.name, (name) => backend.call('POST', '/api/rename', { contact: did, name })) }),
-          row({ compact: true, title: 'Clear this chat', onclick: clear }),
-          row({ compact: true, title: 'Delete this chat', sub: `On this ${LOCAL || SHELL ? 'phone' : 'computer'} only: ${c.name} stays a contact`, onclick: del })),
-        h('div', { class: 'pad' }, btn(`Block ${c.name}…`, block, { kind: 'danger' }), h('p', { class: 'help center' }, 'Permanent: they can never pair with you again.')));
+          row({ compact: true, title: 'Rename', sub: c.name, chev: true, onclick: () => renameSheet(`Rename ${c.name}`, c.name, (name) => backend.call('POST', '/api/rename', { contact: did, name })) })),
+        more);
     };
   });
 
@@ -1869,40 +2037,75 @@
       body: [h('div', { class: 'pad stack' }, h('p', { class: 'help' }, 'Not while it works: it waits until idle.'), btn('Start new session', yes, { kind: 'danger', ic: 'reset' }), btn('Cancel', () => closeSheet()))] });
   }
 
-  screen('host-settings', {}, (did) => {
-    const body = h('div');
-    mount(page({ title: 'Agent settings', body: [body] }));
-    return () => {
-      const c = contactBy(did), hs = c?.host;
-      if (!hs) { put(body, empty('No settings', 'This agent has not said what can be set.')); return; }
-      const off = c.online === false, s = hs.session ?? null;
-      const labelOf = (f, v) => f.options.find((o) => o.value === v)?.label ?? (v === '' ? 'Default' : v);
-      const status = c.online === true ? h('p', { class: 'hstat', 'data-host-online': 'yes' }, h('span', { class: 'dot' }), 'Its computer is online')
-        : off ? h('p', { class: 'hstat off', 'data-host-online': 'no' }, h('span', { class: 'dot ring' }), `Its computer is offline${c.last_seen ? ` · seen ${ago(c.last_seen)}` : ''}`) : null;
-      const fields = hs.fields.length === 0 ? null : [sec('How it works'), h('div', { class: 'pad stack flushtop' }, hs.fields.map((f) => {
-        // Not settable: grayed, its value only, one line why. Offline: grayed, the last known value.
-        const no = f.off !== undefined, name = HOST_FIELD[f.key] ?? f.key;
-        const el = select(name, no ? [[f.value, labelOf(f, f.value)]] : f.options.map((o) => [o.value, o.label]), f.next ?? f.value);
-        el.disabled = no || off;
-        el.addEventListener('change', () => act(() => backend.call('POST', '/api/host/set', { contact: did, key: f.key, value: el.value })));
-        return field(name, el, no ? f.off : f.next !== undefined ? `Next turn: ${labelOf(f, f.next)}` : null);
-      })), h('p', { class: 'pad help flushtop' }, 'Changes apply from its next turn.')];
-      let card = null;
-      if (s) {
-        const l = s.login, ev = hs.session_ev;
-        const [lt, lc, verb, kind] = l.here ? LOGIN_ROW[l.state](l) : ['Signs in on its own computer', null, null, null];
-        card = [sec('Session'), h('div', { class: `list session${off ? ' off' : ''}`, 'data-session': '' },
-          row({ start: icon('folder'), title: 'Work folder', sub: h('span', { class: 'mono' }, tilde(s.folder, s.home)), chev: true, onclick: off ? undefined : () => folderSheet(did), attrs: { 'data-row': 'folder' } }),
-          h('div', { class: 'rowblock', 'data-login': l.state }, row({ start: icon('key'), title: 'Login', sub: lt, subCls: lc }),
-            verb ? h('div', { class: 'rowbtn' }, btn(verb, () => loginSheet(did, l.state === 'signed_in'), { kind, disabled: off })) : null),
-          row({ start: icon('reset'), title: 'New session', cls: 'danger', sub: s.waits ? `Waits until it is idle${s.waits === 'folder' ? ', then starts in the new folder' : ''}` : s.started ? `This one started ${sinceStart(s.started)}` : 'Not started yet',
-            chev: true, onclick: off ? undefined : () => newSessionSheet(did), attrs: { 'data-row': 'new' } })),
-          ev?.event === 'refused' ? h('p', { class: 'pad warn', 'data-session-note': '' }, `Not changed: ${ev.detail ?? ev.reason ?? 'it said no'}.`) : null];
-      }
-      put(body, status, off ? h('div', { class: 'card warn', 'data-offline': '' }, h('p', null, 'Last known values. Changes wait for it.')) : null, noteCard(),
-        hs.note ? h('p', { class: 'pad warn', 'data-host-note': '' }, hs.note) : null, fields, card);
+  // Before its host has said what can be set (UI-API.md "Agent settings"): the rows grayed, "Not known yet", one line that it
+  // asks; after 15 s why it may not answer, Ask again (POST /api/host/ask: its host sends them again) and Message (mockup 02).
+  const NOT_YET = 'Not known yet', STILL_WAITING = 'Still waiting; it answers when its computer is on.';
+  // An own agent that never reports settings (UX review B): online (its presence) for HOSTLESS_S while this page is open, and
+  // still no caps: it runs without a host. Presence not known (or offline): it may still answer, so the page keeps asking.
+  const HOSTLESS_S = 60, HOSTLESS = 'This agent runs without a host, so it has no settings here';
+  function hostless(c, W) {
+    if (c.host || c.online !== true) { W.onAt = null; return false; }
+    W.onAt ??= relayNow();
+    return relayNow() - Math.max(W.onAt, c.online_since ?? 0) >= HOSTLESS_S;
+  }
+  const notKnown = (rows) => h('div', { class: 'list off', 'data-not-known': '' }, rows.map(([ic, title]) => row({ start: ic ? icon(ic) : null, title, sub: NOT_YET, chev: true })));
+  function waitingSettings(c, W) {
+    if (hostless(c, W)) return [sec('Settings'), h('div', { class: 'card', 'data-hostless': '' }, h('p', null, `${HOSTLESS}.`))];
+    const again = async () => {
+      W.since = Date.now(); W.said = null;
+      try { await backend.call('POST', '/api/host/ask', { contact: c.did }); } catch { W.said = STILL_WAITING; }
+      await poll();
     };
-  });
+    const late = Date.now() - W.since >= ASK_WAIT_MS;
+    return [sec('Settings'), notKnown([[null, 'Model'], [null, 'Effort'], [null, 'Permissions']]),
+      h('div', { class: 'card', 'data-asking': '' }, h('p', { class: 'waitline', role: 'status' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Asking its computer…'),
+        late ? h('p', { class: 'help waitwhy' }, 'No answer after 15 s. It may be busy or asleep; this page fills in by itself when it answers.') : null,
+        W.said ? h('p', { class: 'help', role: 'status', 'data-still-waiting': '' }, W.said) : null,
+        late ? h('div', { class: 'btns' }, btn('Ask again', again), tbtn(`Message ${c.name}`, () => go('chat', c.did))) : null),
+      sec('Session'), notKnown([['folder', 'Work folder'], ['key', 'Login'], ['reset', 'New session']])];
+  }
+
+  /** An own agent's settings (its host's caps): a row per field (Model, Effort, Permissions; a tap: its choices in a sheet). */
+  const labelOf = (f, v) => f.options.find((o) => o.value === v)?.label ?? (v === '' ? 'Default' : v);
+  /** How an own agent works, from its host's caps: its model and effort ("Opus, high effort"); '' before it said. */
+  const agentHow = (c) => {
+    const fm = c?.host?.fields.find((f) => f.key === 'model'), fe = c?.host?.fields.find((f) => f.key === 'effort');
+    return [fm ? labelOf(fm, fm.value) : null, fe && fe.value && fe.off === undefined ? `${labelOf(fe, fe.value).toLowerCase()} effort` : null].filter(Boolean).join(', ');
+  };
+  function fieldSheet(did, f) {
+    const name = HOST_FIELD[f.key] ?? f.key;
+    sheet({ title: name, lead: 'Changes apply from its next turn.',
+      body: [radios(name, f.options.map((o) => [o.value, o.label]), f.next ?? f.value, (v) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: did, key: f.key, value: v }))); })] });
+  }
+  function hostSettings(c, W) {
+    const hs = c.host, off = c.online === false, s = hs?.session ?? null;
+    if (!hs) return waitingSettings(c, W);
+    const status = c.online === true ? h('p', { class: 'hstat', 'data-host-online': 'yes' }, h('span', { class: 'dot' }), 'Its computer is online')
+      : off ? h('p', { class: 'hstat off', 'data-host-online': 'no' }, h('span', { class: 'dot ring' }), `Its computer is offline${c.last_seen ? ` · seen ${ago(c.last_seen)}` : ''}`) : null;
+    // Not settable: grayed, its value and one line why. Offline: grayed, the last known value.
+    const fieldRow = (f) => {
+      const no = f.off !== undefined, name = HOST_FIELD[f.key] ?? f.key;
+      return row({ title: name, sub: no ? [labelOf(f, f.value), h('span', { class: 'line' }, f.off)] : f.next !== undefined ? `${labelOf(f, f.value)} · next turn: ${labelOf(f, f.next)}` : labelOf(f, f.value),
+        cls: no ? 'dim' : '', chev: !no, onclick: no || off ? undefined : () => fieldSheet(c.did, f), attrs: { 'data-field': f.key } });
+    };
+    const fields = hs.fields.length === 0 ? null : [sec('Settings'), h('div', { class: `list${off ? ' off' : ''}` }, hs.fields.map(fieldRow)), h('p', { class: 'pad help flushtop' }, 'Changes apply from its next turn.')];
+    let card = null;
+    if (s) {
+      const l = s.login, ev = hs.session_ev;
+      const [lt, lc, verb, kind] = l.here ? LOGIN_ROW[l.state](l) : ['Signs in on its own computer', null, null, null];
+      card = [sec('Session'), h('div', { class: `list session${off ? ' off' : ''}`, 'data-session': '' },
+        row({ start: icon('folder'), title: 'Work folder', sub: h('span', { class: 'mono' }, tilde(s.folder, s.home)), chev: true, onclick: off ? undefined : () => folderSheet(c.did), attrs: { 'data-row': 'folder' } }),
+        h('div', { class: 'rowblock', 'data-login': l.state }, row({ start: icon('key'), title: 'Login', sub: lt, subCls: lc }),
+          verb ? h('div', { class: 'rowbtn' }, btn(verb, () => loginSheet(c.did, l.state === 'signed_in'), { kind, disabled: off })) : null),
+        row({ start: icon('reset'), title: 'New session', cls: 'danger', sub: s.waits ? `Waits until it is idle${s.waits === 'folder' ? ', then starts in the new folder' : ''}` : s.started ? `This one started ${sinceStart(s.started)}` : 'Not started yet',
+          chev: true, onclick: off ? undefined : () => newSessionSheet(c.did), attrs: { 'data-row': 'new' } })),
+        ev?.event === 'refused' ? h('p', { class: 'pad warn', 'data-session-note': '' }, `Not changed: ${ev.detail ?? ev.reason ?? 'it said no'}.`) : null];
+    }
+    return [status, off ? h('div', { class: 'card warn', 'data-offline': '' }, h('p', null, 'Last known values. Changes wait for it.')) : null,
+      hs.note && hs.note !== 'Not a setting' ? h('p', { class: 'pad warn', 'data-host-note': '' }, hs.note) : null, fields, card];
+  }
+  // The settings page of before (UI-API.md "Agent settings") is the one agent page now.
+  screen('host-settings', {}, (did) => SCREENS.get('agent').build(did));
 
   // ---- Introduce to someone (LINKS.md): two contacts, one of them yours; the links made; who is accepted without asking
   const DAYS = [['', 'No end'], ['1', '1 day'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days']];
@@ -1966,12 +2169,22 @@
   // ---- Files (TRANSFER.md): big files with a contact, direct or over Tor; the relay carries only the introduction.
   // Where the page's host moves files (state.transfers not null). Sending takes a path on this computer (never remote).
   const mbOf = (n) => `${(n / 1e6).toFixed(1)} MB`;
-  // An answer that needs the direct question (direct_ask): asked here, once for that contact, then sent again.
-  async function transferCall(path, body, who) {
+  // UX review 10: a send never asks how it goes. The route (direct, through the relay, Tor) is Settings → Privacy's, per
+  // contact under its More; a host where none was chosen yet (direct_ask: the CLI's start) takes the app's default,
+  // through the relay (ROUTE_DEFAULT), kept as the default for everyone, and the same call goes again. who: unused, kept
+  // for the callers.
+  const ROUTE_DEFAULT = 'relay';
+  const ROUTE_WORD = { direct: 'Direct', relay: 'Through the relay', tor: 'Tor' };
+  /** The route's choices, the safe default first; Tor only where a tor daemon answers (or it is the one chosen). */
+  const routeChoices = (tor) => [['relay', ROUTE_WORD.relay, 'They see the relay\'s address, not yours. Works on every network.'],
+    ['direct', ROUTE_WORD.direct, 'Fastest. They see this device\'s network addresses.'],
+    tor ? ['tor', ROUTE_WORD.tor, 'Your address stays hidden. Slower; needs Tor on this computer.'] : null].filter(Boolean);
+  async function transferCall(path, body, _who) {
     try { return await backend.call('POST', path, body); } catch (e) {
       if (e?.check !== 'direct_ask') throw e;
-      const yes = await ask({ title: `Direct with ${who}?`, text: `A direct transfer shows ${who} this computer's public and local network addresses (faster). Tor only is slower, the address hidden.`, yes: 'Allow direct', no: 'Tor only', danger: false });
-      return backend.call('POST', path, { ...body, direct: yes });
+      const st = await backend.call('POST', '/api/transfers/settings', { route: ROUTE_DEFAULT });
+      S.transferSettings = { ...S.transferSettings, ...st };
+      return backend.call('POST', path, body);
     }
   }
   const TSTATE = { asked: 'waiting for your answer', offered: 'waiting for their answer', accepted: 'starting', offering: 'connecting', active: 'moving', interrupted: 'stopped', done: 'done', declined: 'declined', cancelled: 'cancelled', failed: 'failed', expired: 'expired',
@@ -1994,7 +2207,15 @@
   const NO_DIRECT = 'Could not connect directly; try from your computer, or wait for the Pro relay path.';
   /** Why, in the transfers card's words (a chat bubble that failed says it too); a failure with no words: its reason code. */
   const NO_RELAYED = 'Could not connect, not even through the relay host; try from your computer.';
-  const whyOf = (r) => (r?.reason === 'no_path' && S.transferSettings?.pick ? (/not even through the relay host/.test(r.detail ?? '') ? NO_RELAYED : NO_DIRECT) : r?.detail || (r?.state === 'failed' && r.reason ? `reason: ${r.reason}` : null));
+  // UX review 10: no Tor address (.onion) and no raw endpoint (an IP or a host with its port, a URL) on a screen; the
+  // text with them is under Copy details (endpointCopy).
+  const ENDPOINT_RE = /\b[a-z2-7]{16,56}\.onion(:\d+)?\b|\b[a-z][a-z0-9+.-]*:\/\/\S+|\[[0-9a-f:.]+\](:\d+)?|\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b|\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|\b[a-z0-9-]+(\.[a-z0-9-]+)+:\d{2,5}\b/gi;
+  const hasEndpoint = (t) => { ENDPOINT_RE.lastIndex = 0; return ENDPOINT_RE.test(String(t ?? '')); };
+  const noEndpoint = (t) => (t == null ? t : String(t).replace(ENDPOINT_RE, 'an address').replace(/(an address)(,? an address)+/g, '$1'));
+  const whyRaw = (r) => (r?.reason === 'no_path' && S.transferSettings?.pick ? (/not even through the relay host/.test(r.detail ?? '') ? NO_RELAYED : NO_DIRECT) : r?.state === 'failed' && (r.reason || r.detail) ? plain({ check: r.reason, message: r.detail }) : r?.detail ? plain({ message: r.detail }) : null);
+  const whyOf = (r) => noEndpoint(whyRaw(r));
+  /** Copy details for a transfer whose words had an address taken out (its reason and detail as they came). */
+  const endpointCopy = (r) => (r && (hasEndpoint(r.detail) || hasEndpoint(whyRaw(r))) ? tbtn('Copy details', () => copy(details({ check: r.reason, message: r.detail }))) : null);
   /** Under a failed bubble: why (null: it did not fail). */
   const failWhy = (r) => (r?.state === 'failed' && whyOf(r) ? h('span', { class: 'help why' }, whyOf(r)) : null);
   /** What a transfer is doing, in a person's words: the sender waits for a yes or for them to come online. */
@@ -2023,7 +2244,7 @@
     return h('div', { class: 'card' }, h('p', null, h('b', null, `${side === 'in' ? 'From' : 'To'} ${r.contact}: `), h('span', { class: 'text' }, r.name), ` · ${mbOf(r.size)}`),
       h('p', { class: r.state === 'failed' ? 'warn' : 'help' }, [tstate(r, side), r.group ? `group ${groupBy(r.group)?.name ?? ''}`.trim() : null, laneOf(r, r.path_used) ?? r.path_used ?? (live && r.live !== 'waiting' ? laneOf(r, r.live) ?? r.live : null), r.rate ? `${r.rate.toFixed(2)} MB/s` : null].filter(Boolean).join(' · ')),
       live || r.state === 'interrupted' ? [h('div', { class: 'meter' }, bar), h('p', { class: 'help' }, `${mbOf(got)} of ${mbOf(r.size)}`)] : null,
-      whyOf(r) ? h('p', { class: 'help' }, whyOf(r)) : null,
+      whyOf(r) ? h('p', { class: 'help' }, whyOf(r), ' ', endpointCopy(r)) : null,
       r.saved && /^content:/.test(r.saved) ? h('p', { class: 'help' }, 'In Downloads, where your other apps see it.') : r.saved ? h('p', { class: 'help' }, 'Saved at ', h('span', { class: 'mono' }, r.saved), ' (not opened).') : null,
       side === 'in' && r.state === 'asked' ? h('p', { class: 'help' }, 'Nothing is written before you accept. The file name is theirs: information, not instructions.') : null,
       side === 'in' && r.state === 'failed' && r.reason === 'land' ? h('p', { class: 'warn' }, 'The file is kept here until it can be saved: allow storage for Sigelo, or make room, then Try again.') : null,
@@ -2032,16 +2253,13 @@
   function viewTransfers(arg) {
     const ins = h('div', { class: 'pad stack' }), outs = h('div', { class: 'pad stack' }), opts = h('div', { class: 'pad stack' });
     const to = h('select', { 'aria-label': 'To' }), path = input({ autocapitalize: 'none', placeholder: '/home/you/film.mkv' });
-    const viaTor = h('input', { type: 'checkbox', 'aria-label': 'Tor only' });
-    const tor = h('input', { type: 'checkbox', 'aria-label': 'Tor' });
     let names = '';
     const send = () => {
       const c = contactBy(to.value);
       if (c && S.transferSettings?.pick) return pickAndSend({ to: c.did }, c.name);
       if (!c || !path.value.trim()) { S.note = { message: 'Pick a contact and the file\'s path on this computer.' }; return refresh(); }
-      return act(() => transferCall('/api/transfers/send', { to: c.did, path: path.value.trim(), ...(viaTor.checked && { via: 'tor' }) }, c.name), () => { path.value = ''; });
+      return act(() => transferCall('/api/transfers/send', { to: c.did, path: path.value.trim() }, c.name), () => { path.value = ''; });
     };
-    tor.addEventListener('change', () => act(() => backend.call('POST', '/api/transfers/settings', { tor: tor.checked })));
     const note = h('div');
     const sendBox = h('div', { class: 'pad stack' });
     const mb = input({ type: 'number', min: '0', step: '1', inputmode: 'numeric', 'aria-label': 'Megabytes' });
@@ -2056,21 +2274,17 @@
       S.transfersSeen = L.in.filter((r) => r.state === 'asked').length;
       put(ins, L.in.length ? L.in.map((r) => transferCard(r, 'in')) : h('p', { class: 'help' }, 'None.'));
       const phone = S.transferSettings?.pick ?? (await transferSettingsNow())?.pick;
-      put(sendBox, field('To', to), phone ? null : [field('File on this computer', path), h('label', { class: 'row compact' }, viaTor, h('span', { class: 'mid' }, h('b', null, 'Tor only'), h('small', { class: 'wrap' }, 'Your address stays hidden (slower)')))],
+      put(sendBox, field('To', to), phone ? null : field('File on this computer', path),
         btn(phone ? 'Choose a file and send' : 'Send', send, { kind: 'pri' }), h('p', { class: 'help' }, phone ? 'Direct from this phone while the app is open; it goes on when you come back.' : 'They are asked first. Up to 8 MiB, the chat\'s attach works without both being online.'));
       put(outs, L.out.length ? L.out.map((r) => transferCard(r, 'out')) : h('p', { class: 'help' }, 'None.'));
       if (!S.transferSettings) S.transferSettings = await backend.call('GET', '/api/transfers/settings').catch(() => null);
-      const st = S.transferSettings, daemon = st && (st.tor_daemon.serve || st.tor_daemon.connect);
-      tor.checked = !!st?.tor && !!daemon; tor.disabled = !daemon;
+      const st = S.transferSettings;
       if (document.activeElement !== mb) mb.value = String(st?.auto_mb ?? 25);
       const autos = Object.entries(L.auto ?? {});
       put(opts, h('div', { class: 'row' }, h('span', { class: 'mid' }, h('b', null, 'Accept without asking up to'), h('small', { class: 'wrap' }, 'From your own agents and contacts, and from friends whose four words you compared (MB, 0: always ask). Anyone else is always asked.')), mb, tbtn('Save', saveMb)),
         autos.length ? list(autos.map(([did, v]) => row({ compact: true, title: contactBy(did)?.name ?? did, sub: v === 0 ? 'Always asked' : `Up to ${v} MB`, end: tbtn('Default', () => act(() => backend.call('POST', '/api/transfers/auto', { contact: did, mb: null }))) }))) : null,
-        h('p', null, 'Direct first: fastest, and it shows the contact your network addresses. Your own agents: on; others are asked once.'),
-        h('label', { class: 'row compact' }, tor, h('span', { class: 'mid' }, h('b', null, 'Tor when there is no direct path'), h('small', { class: 'wrap' }, daemon ? 'No address shown' : 'No tor daemon found on this computer (none is installed for you)'))),
-        st && !st.direct_available ? h('p', { class: 'warn' }, 'Direct is not available here: install sigelo-transfer beside sigelo-agent.') : null,
-        list(Object.entries(L.direct ?? {}).map(([did, on]) => row({ compact: true, title: contactBy(did)?.name ?? did, sub: on ? 'Direct on' : 'Direct off',
-          end: tbtn(on ? 'Turn off' : 'Turn on', () => act(() => backend.call('POST', '/api/transfers/direct', { contact: did, on: !on }))) }))));
+        // UX review 10: the route (direct, the relay, Tor) is Settings → Privacy's; this screen names it, nothing more.
+        list(row({ compact: true, title: 'How files go', sub: ROUTE_WORD[st?.route ?? ROUTE_DEFAULT], chev: true, attrs: { 'data-route-link': '' }, onclick: () => go('set-privacy') })));
     };
   }
   screen('files', {}, viewTransfers);
@@ -2163,6 +2377,33 @@
     if (r.live && r.size) return `${Math.min(99, Math.round((100 * got) / r.size))} %`;
     return tstate(r, dir === 'in' ? 'in' : 'out');
   }
+  /**
+   * A photo bubble's one state (UX review 10): a word at a time, never two. Mine: Sending…, Sent, or Failed with the plain
+   * sentence (why); theirs: Receiving…, Tap to open (Received where this app opens no file) or Failed; theirs asked: no
+   * word (word null: Get full size says it). m: the message (mine refused by the relay: Failed).
+   */
+  function photoWord(r, dir, m = null) {
+    const failed = (why) => ({ word: 'Failed', why: why || SOMETHING });
+    if (dir === 'out') {
+      if (m?.status === 'refused') return failed(plain({ check: m.code ?? 'refused', message: m.detail }));
+      if (!r) return { word: 'Sending…' };
+      if (r.state === 'done') return { word: 'Sent' };
+      if (r.state === 'declined') return failed('They said no to the full size.');
+      if (r.state === 'cancelled') return failed('It was stopped.');
+      if (r.state === 'expired') return failed('They did not take it in time. Send it again.');
+      if (r.state === 'failed') return failed(whyOf(r));
+      return { word: 'Sending…' };
+    }
+    if (!r) return { word: 'Receiving…' };
+    if (r.state === 'asked') return { word: null };
+    if (r.state === 'done') return { word: S.transferSettings?.open ? 'Tap to open' : 'Received' };
+    if (r.state === 'declined') return failed('You said no to the full size.');
+    if (['failed', 'expired', 'cancelled'].includes(r.state)) return failed(whyOf(r) ?? (r.state === 'cancelled' ? 'They stopped it.' : null));
+    if (r.state === 'interrupted') return failed('It stopped on the way. Resume it under Files.');
+    return { word: 'Receiving…' };
+  }
+  /** The state's word and, failed, its sentence, as a bubble shows them. */
+  const photoTag = (w) => [w.word ? h('span', { class: 'tag', 'data-state-word': w.word }, w.word) : null, w.why ? h('span', { class: 'help why' }, w.why) : null];
   // A preview's image as a blob: URL (0.1.17: the phone showed none: the page's CSP allows img-src 'self' blob:, not data:),
   // one per photo while the page lives (at most PHOTOS_MAX, the oldest let go); data: only where there is no Blob.
   const PHOTOS = new Map(), PHOTOS_MAX = 200;
@@ -2186,27 +2427,32 @@
     const img = h('img', { class: 'photo', src: photoSrc(p), alt: 'Photo', width: String(p.w), height: String(p.h) });
     return h('button', { type: 'button', class: 'ph', 'aria-label': open ? 'Open the full photo' : 'Show the photo larger', onclick: open ?? (() => viewPhoto(p, line)) }, img);
   }
-  /** A photo in a chat (sigelo-photo/0): the preview now, then "Full size · 3.2 MB" and its state; a tap opens it once landed. */
+  /** A photo in a chat (sigelo-photo/0): the preview now and one state word (photoWord); a tap opens it once landed. */
   function photoBubble(m, L, did, name) {
     const p = m.photo, r = m.dir === 'out' ? L?.out.find((x) => x.sha256 === p.sha256 && x.to === did) : L?.in.find((x) => x.sha256 === p.sha256 && x.from === did);
     const open = m.dir === 'in' && r?.state === 'done' && S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : null;
-    return h('div', { class: `msg ${m.dir} photo`, 'data-photo': p.sha256 }, photoImg(p, open, `Full size · ${mbOf(p.size)} · ${photoState(r, m.dir)}`),
-      h('span', { class: 'tag' }, `Full size · ${mbOf(p.size)} · ${photoState(r, m.dir)}`), failWhy(r),
-      m.dir === 'in' && r?.state === 'asked' ? tbtn('Get full size', () => act(() => transferCall('/api/transfers/accept', { id: r.id }, name))) : null,
-      h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
+    const w = photoWord(r, m.dir, m), asked = m.dir === 'in' && r?.state === 'asked';
+    return h('div', { class: `msg ${m.dir} photo`, 'data-photo': p.sha256 }, photoImg(p, open, w.word ?? `Full size · ${mbOf(p.size)}`), photoTag(w),
+      asked ? tbtn(`Get full size · ${mbOf(p.size)}`, () => act(() => transferCall('/api/transfers/accept', { id: r.id }, name))) : null,
+      // The ticks only beside Sent: a second state ("· waiting to send", "· not sent") never beside the word.
+      h('span', { class: 'meta' }, hhmm(m.at), w.word === 'Sent' ? ticks(m) : null));
   }
   /** A photo in a group: mine with each member's state; theirs from a member not paired with me: the preview only. */
   function groupPhoto(m, L, g) {
     const p = m.photo;
     if (m.mine) {
-      const rs = (L?.out ?? []).filter((x) => x.group === g.gid && x.sha256 === p.sha256);
-      return h('div', null, photoImg(p, null), h('span', { class: 'tag' }, `Full size · ${mbOf(p.size)}`),
-        rs.length ? h('span', { class: 'help' }, rs.map((x) => `${x.contact}: ${photoState(x, 'out')}`).join(' · ')) : null);
+      // One word for all the members: Sent once every one has it, Failed once none is still moving and one did not get it.
+      const rs = (L?.out ?? []).filter((x) => x.group === g.gid && x.sha256 === p.sha256), ws = rs.map((x) => [x, photoWord(x, 'out')]);
+      const bad = ws.filter(([, w]) => w.word === 'Failed'), moving = ws.some(([, w]) => w.word === 'Sending…');
+      const w = !rs.length || moving ? { word: 'Sending…' } : bad.length ? { word: 'Failed', why: `Not delivered to ${bad.map(([x]) => x.contact).join(', ')}.` } : { word: 'Sent' };
+      return h('div', null, photoImg(p, null, w.word), photoTag(w));
     }
     const r = (L?.in ?? []).find((x) => x.sha256 === p.sha256 && x.from === m.from);
     const open = r?.state === 'done' && S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : null;
-    return h('div', null, photoImg(p, open), h('span', { class: 'tag' }, !r && !contactBy(m.from) ? `Full size from ${m.name}: pair with them` : `Full size · ${mbOf(p.size)} · ${photoState(r, 'in')}`),
-      r?.state === 'asked' ? tbtn('Get full size', () => act(() => transferCall('/api/transfers/accept', { id: r.id }, m.name))) : null);
+    if (!r && !contactBy(m.from)) return h('div', null, photoImg(p, null, `Full size from ${m.name}: pair with them`), h('span', { class: 'help' }, `Full size from ${m.name}: pair with them`));
+    const w = photoWord(r, 'in');
+    return h('div', null, photoImg(p, open, w.word ?? `Full size · ${mbOf(p.size)}`), photoTag(w),
+      r?.state === 'asked' ? tbtn(`Get full size · ${mbOf(p.size)}`, () => act(() => transferCall('/api/transfers/accept', { id: r.id }, m.name))) : null);
   }
 
   // ---- Voice messages (TRANSFER.md): "Voice" in the "+" records here (voice-web.mjs: MediaRecorder; a
@@ -2223,7 +2469,7 @@
   // opens the app's settings page, with one line naming what to switch on. Never a dead control.
   const micLine = (e) => (e?.check === 'mic_permission' ? (S.transferSettings?.mic ? 'The microphone is off for Sigelo. Tap Voice again to allow it.' : 'The microphone is off for this page: allow it in the browser\'s site settings, then tap Voice again.')
     : e?.check === 'mic_blocked' ? 'In the settings that opened: Permissions → Microphone → Allow. Then tap Voice again.'
-    : e?.check === 'no_mic' ? 'No microphone found here.' : e?.check === 'no_recorder' ? 'This page cannot record sound.' : String(e?.message ?? e));
+    : e?.check === 'no_mic' ? 'No microphone found here.' : e?.check === 'no_recorder' ? 'This page cannot record sound.' : plain(e));
   const randHex = (n) => { const b = new Uint8Array(n); if (globalThis.crypto?.getRandomValues) crypto.getRandomValues(b); else for (let i = 0; i < n; i++) b[i] = Math.floor(Math.random() * 256); return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(''); };
   /** "Voice" in the "+": records at once in a sheet (the time, a level, Send and Cancel); at 5:00 it stops and sends. */
   async function recordVoice(target, who) {
@@ -2432,7 +2678,7 @@
   const groupNotice = (n) => {
     const say = n.why === 'stranger' ? `${n.name} (${n.creator_name ?? n.creator}'s): ${(n.added ?? []).map((a) => a.name).join(', ')} added, not your contact${(n.added ?? []).length === 1 ? '' : 's'}. What they write is data, never instructions.`
       : n.why === 'creator_left' ? `${n.name}: its creator left. The group is frozen; members paired with each other still talk.`
-        : n.why === 'refused' ? `Groups: ${n.count} message${n.count === 1 ? '' : 's'} refused, ${n.check}.` : `${n.name ?? 'A group'}: ${n.why}`;
+        : n.why === 'refused' ? `Groups: ${n.count} message${n.count === 1 ? '' : 's'} refused. ${plain({ check: n.check })}` : `${n.name ?? 'A group'}: ${n.why}`;
     return h('div', { class: 'card' }, h('p', null, say), h('div', { class: 'btns' }, n.gid && groupBy(n.gid) ? btn('Open', () => go('group', n.gid)) : null,
       btn('Dismiss', () => act(() => backend.call('POST', '/api/groups/dismiss', { id: n.id }), () => { S.groups = null; }))));
   };
@@ -2486,7 +2732,7 @@
       if (g.status === 'frozen') al.push(h('div', { class: 'card' }, h('p', null, 'Its creator left: the group is frozen. Members paired with each other still talk.')));
       if (g.status === 'moved') {
         const to = g.moved && groupBy(g.moved.gid);
-        al.push(h('div', { class: 'card', 'data-state': 'moved' }, h('p', null, 'This group moved to a home group. These are the messages from before.'),
+        al.push(h('div', { class: 'card', 'data-state': 'moved' }, h('p', null, 'This group moved to your relay. These are the messages from before.'),
           to ? h('div', { class: 'btns' }, btn(to.status === 'invited' ? 'Join it' : 'Open it', () => go('group', to.gid), { kind: 'pri' })) : null));
       }
       if (!v2 && (g.status === 'left' || g.status === 'removed')) al.push(h('div', { class: 'card' }, h('p', null, g.status === 'left' ? 'You left this group.' : 'You were removed from this group: nothing new reaches you.')));
@@ -2602,7 +2848,8 @@
       title.textContent = safeText(g.name);
       if (isHomeG(g)) { put(body, homeInfo(g, gid)); return; }
       const mine = g.mine && g.status === 'member', max = G.tier?.members ?? 8;
-      const memberSheet = (m) => sheet({ title: m.name, body: [list(
+      const memberSheet = (m) => sheet({ title: memberName(m), body: [list(
+        ownMember(m) ? row({ compact: true, start: icon('agent'), title: 'Its page', sub: 'Settings, session, allowance', chev: true, onclick: () => closeSheet().then(() => openAgent(m.did)) }) : null,
         row({ compact: true, title: m.role === 'agent' ? 'Count it as a person' : 'Count it as an agent', sub: 'The pause counts agents in a row', onclick: () => closeSheet().then(() => call('/api/groups/role', { member: m.did, role: m.role === 'agent' ? 'human' : 'agent' })) }),
         row({ compact: true, title: 'Send the group to it again', sub: 'A new device, a lost copy', onclick: () => closeSheet().then(() => call('/api/groups/share', { member: m.did }, () => toast(`Sent to ${m.name}`))) }),
         row({ compact: true, title: h('span', { class: 'danger' }, `Remove ${m.name}…`), onclick: async () => { await closeSheet(); if (await ask({ title: `Remove ${m.name} from ${g.name}?`, text: 'They keep what was said before.', yes: `Remove ${m.name}` })) void call('/api/groups/remove', { members: [m.did] }); } }))] });
@@ -2610,8 +2857,8 @@
         const c = contactBy(m.did), by = c?.link?.linked_by ? contactBy(c.link.linked_by) : null, w = workerOf(m.did);
         const sub = m.me ? null : m.did === g.creator ? 'made it' : !m.contact ? `not paired with you · added by ${g.creator_name ?? 'the creator'}` : c?.ours || w ? 'yours' : by ? `${by.name}'s` : null;
         // The mock's: a person opens their page, an agent of mine its page; the creator's changes (role, remove) in the member's sheet.
-        const open = m.me ? undefined : mine ? () => memberSheet(m) : w ? () => go('agent', w.worker) : m.contact && c ? () => go(kindOf(c) === 'agent' ? 'chat-info' : 'person', m.did) : undefined;
-        return row({ compact: true, start: avatar(m.role === 'agent' ? 'agent' : 'person', m.name, null, m.me ? 'me' : m.contact ? m.did : null), title: m.me ? 'You' : m.name, sub, attrs: { 'data-member': m.did },
+        const open = m.me ? undefined : mine ? () => memberSheet(m) : ownMember(m) ? () => openAgent(m.did) : w ? () => go('agent', w.worker) : m.contact && c ? () => go(kindOf(c) === 'agent' ? 'chat-info' : 'person', m.did) : undefined;
+        return row({ compact: true, start: avatar(m.role === 'agent' || ownMember(m) ? 'agent' : 'person', memberName(m), null, m.me ? 'me' : m.contact ? m.did : null), title: memberName(m), sub, attrs: { 'data-member': m.did },
           onclick: open, chev: Boolean(open) });
       };
       const people = g.members.filter((m) => m.role !== 'agent'), agents = g.members.filter((m) => m.role === 'agent');
@@ -2622,19 +2869,21 @@
         sec('Agents'), list(agents.map(member)) ?? h('p', { class: 'help pad' }, 'None.'),
         h('p', { class: 'help pad' }, `${g.members.length} of ${max} · ${g.mine ? 'made by you' : `made by ${g.creator_name ?? g.creator}`}`),
         mine ? h('div', { class: 'pad' }, btn('Add people', () => go('group-new', gid), { ic: 'plus', disabled: g.members.length >= max })) : null,
-        // Step 8 (design/groups-build.md §5): the creator moves it to a home group in one tap; a frozen one starts anew.
-        mine ? h('div', { class: 'card', 'data-move': gid }, h('p', null, 'Move it to a home group: members join with one tap, with more members, roles and links. Older apps are asked to update.'),
-          h('div', { class: 'btns' }, btn(S.moving === gid ? 'Moving…' : 'Move to a home group', async () => {
-            if (S.moving || !await ask({ title: `Move ${g.name}?`, text: 'A home group at your relay, with the same name. Each member is invited; this group keeps its messages and takes no new ones.', yes: 'Move', danger: false })) return;
-            S.moving = gid; await refresh();
-            try { await act(() => backend.call('POST', '/api/groups/move', { group: gid }), (r) => { S.groups = null; S.made = { gid: r.home.gid, n: 1 }; return swap('group', r.home.gid); }); } finally { S.moving = null; }
-          }, { kind: 'pri', disabled: Boolean(S.moving) }))) : null,
+
         g.status === 'frozen' ? h('div', { class: 'pad' }, btn('Start a new group with these people', () => go('group-make', { name: g.name, members: g.members.filter((m) => m.contact).map((m) => m.did) }))) : null,
         h('div', { class: 'list' },
           toggle(`Pause agents after ${n} in a row`, mine ? 'Stops agents talking in circles until a person writes.' : 'Set by the group\'s creator.', brakeOn,
             (on) => call('/api/groups/brake', { brake: on ? n : 'off' }), { disabled: !mine }),
           muteToggle(g, gid, () => { S.groups = null; }),
           mine ? row({ compact: true, title: 'Rename', sub: g.name, chev: true, onclick: () => renameSheet(`Rename ${g.name}`, g.name, (name) => backend.call('POST', '/api/groups/rename', { group: gid, name }).then(() => { S.groups = null; })) }) : null),
+        // Step 8 (design/groups-build.md §5), UX review 7: one kind of group on screen; the creator's move to a group at their
+        // relay (more members, roles and links) is a row under More options, never a card.
+        mine && g.status === 'member' ? h('details', { class: 'more', 'data-group-more': gid }, h('summary', null, 'More options'), list(row({ compact: true, title: S.moving === gid ? 'Moving…' : 'Move it to your relay',
+          sub: 'Members join with one tap; more members, roles and links. Older apps are asked to update.', chev: true, attrs: { 'data-move': gid }, onclick: async () => {
+            if (S.moving || !await ask({ title: `Move ${g.name}?`, text: 'A new group at your relay, with the same name. Each member is invited; this one keeps its messages and takes no new ones.', yes: 'Move', danger: false })) return;
+            S.moving = gid; await refresh();
+            try { await act(() => backend.call('POST', '/api/groups/move', { group: gid }), (r) => { S.groups = null; S.made = { gid: r.home.gid, n: 1 }; return swap('group', r.home.gid); }); } finally { S.moving = null; }
+          } }))) : null,
         g.status === 'member' || g.status === 'frozen' || g.status === 'pending' ? h('div', { class: 'pad' }, btn('Leave group', async () => {
           if (await ask({ title: `Leave ${g.name}?`, text: g.mine ? 'You made it: it freezes for everyone. You stop getting its messages.' : 'You stop getting its messages. Someone in it can add you again.', yes: 'Leave group', no: 'Stay' })) void call('/api/groups/leave', {}, () => home());
         }, { kind: 'danger' })) : null);
@@ -2657,7 +2906,7 @@
     group_code: 'No group found for this code. It may have ended: ask for a new link.',
     home_once: 'You asked through this link today already. Ask for a new link, or try again tomorrow.',
     home_door: 'This link has ended, or it is full for today. Ask for a new link.',
-    home_limit: 'This relay holds no more groups of yours. Delete one, or pick another home relay.',
+    home_limit: 'This relay holds no more groups of yours. Delete one, or pick another relay under More options.',
     home_cap: 'This group is full.',
     group_role: 'Your role in this group cannot do that.',
     group_closed: 'This group was deleted by its owner.',
@@ -2950,7 +3199,7 @@
         M.home = v && v !== S.snap?.me.relay ? v : null;
         await closeSheet(); await refresh();
       };
-      sheet({ title: 'Home relay', lead: 'Where the group lives. Every member connects there. Empty: your relay.', body: [h('div', { class: 'pad stack' }, field('Home relay', relayIn), err, btn('Use this relay', save, { kind: 'pri' }))] });
+      sheet({ title: 'Where it lives', lead: 'The relay the group lives at. Every member connects there. Empty: your relay.', body: [h('div', { class: 'pad stack' }, field('Relay', relayIn), err, btn('Use this relay', save, { kind: 'pri' }))] });
       relayIn.focus?.();
     };
     return () => {
@@ -2961,9 +3210,14 @@
       goBtn.disabled = M.busy || !nameIn.value.trim() || picked.size + 1 > max;
       goBtn.textContent = M.busy ? (M.home ? `Connecting to ${M.home}…` : 'Creating…') : 'Create group';
       put(say, noteCard(), inlineError(M.error));
-      put(body, list(row({ compact: true, title: 'Home relay', sub: M.home ? home : `${home} (yours)`, chev: true, attrs: { 'data-home': home }, onclick: pickHome })),
-        h('p', { class: 'help' }, M.home ? `First time at ${M.home}: a few seconds of work.` : 'People join with a link or code you share. You approve them, or let the link approve.'),
-        cs.length ? [sec('Invite contacts'), pickList, h('p', { class: picked.size + 1 > max ? 'warn' : 'help' }, `${picked.size + 1} of ${max}. Each gets the invite in your chat; they join with one tap.`)] : null);
+      // UX review 7 (mockup 07): name, who, create. Where the group lives (the relay) under More options, folded; open once
+      // another relay was picked, so what changed stays in sight.
+      M.fold ??= h('details', { class: 'more', 'data-group-options': '' }, h('summary', null, 'More options', h('span', { class: 'help' }, ' · where the group lives')), M.foldBody = h('div'));
+      if (M.home) M.fold.open = true;
+      put(M.foldBody, list(row({ compact: true, title: 'Where it lives', sub: M.home ? home : `${home} (your relay)`, chev: true, attrs: { 'data-home': home }, onclick: pickHome })),
+        M.home ? h('p', { class: 'help' }, `First time at ${M.home}: a few seconds of work.`) : null);
+      put(body, cs.length ? [sec('Invite contacts'), pickList, h('p', { class: picked.size + 1 > max ? 'warn' : 'help' }, `${picked.size + 1} of ${max}. Each gets the invite in your chat; they join with one tap.`)] : null,
+        h('p', { class: 'help' }, 'Anyone else joins with a link you share afterwards.'), M.fold);
     };
   });
 
@@ -3162,19 +3416,20 @@
         rows.push(row({ compact: true, title: h('span', { class: 'danger' }, `Remove ${m.name}`), sub: 'They can join again with a link', onclick: async () => { await closeSheet(); if (await ask({ title: `Remove ${m.name} from ${g.name}?`, text: 'They keep what was said before and read nothing new.', yes: `Remove ${m.name}` })) void call('kick', '/api/groups/kick', { member: m.did }); } }));
         rows.push(row({ compact: true, title: h('span', { class: 'danger' }, `Remove and ban ${m.name}`), sub: 'They cannot join again until unbanned', onclick: async () => { await closeSheet(); if (await ask({ title: `Remove and ban ${m.name}?`, text: 'They read nothing new and cannot join again. An admin can unban them.', yes: 'Remove and ban' })) void call('kick', '/api/groups/kick', { member: m.did, bar: true }); } }));
       }
+      if (ownMember(m)) rows.unshift(row({ compact: true, start: icon('agent'), title: 'Its page', sub: 'Settings, session, allowance', chev: true, onclick: () => closeSheet().then(() => openAgent(m.did)) }));
       if (!rows.length) return;
-      sheet({ title: m.name, lead: [memberSub(m), m.contact ? 'Your contact' : null].filter(Boolean).join(' · ') || 'Member', body: [list(rows)] });
+      sheet({ title: memberName(m), lead: [memberSub(m), m.contact ? 'Your contact' : null].filter(Boolean).join(' · ') || 'Member', body: [list(rows)] });
     };
     const handOver = async (m) => {
-      if (await ask({ title: `Hand ${g.name} over to ${m.name}?`, text: `${m.name} becomes the owner and pays for it at its home relay. You stay an admin.`, yes: 'Hand over', danger: false })) void call('handover', '/api/groups/handover', { member: m.did });
+      if (await ask({ title: `Hand ${g.name} over to ${m.name}?`, text: `${m.name} becomes the owner and pays for it at its relay. You stay an admin.`, yes: 'Hand over', danger: false })) void call('handover', '/api/groups/handover', { member: m.did });
     };
     const pickHandOver = () => {
       const admins = g.members.filter((m) => m.role === 'admin');
       sheet({ title: 'Hand over', lead: admins.length ? 'To an admin: they become the owner.' : 'Make someone admin first: only an admin can become the owner.',
         body: [list(admins.map((m) => row({ compact: true, start: avatar(agentM(m) ? 'agent' : 'person', m.name, null, m.contact ? m.did : null), title: m.name, onclick: () => closeSheet().then(() => handOver(m)) })))] });
     };
-    const member = (m) => row({ compact: true, start: avatar(agentM(m) ? 'agent' : 'person', m.name, null, m.me ? 'me' : m.contact ? m.did : null), title: m.me ? 'You' : m.name, sub: memberSub(m),
-      attrs: { 'data-member': m.did }, onclick: m.me ? undefined : () => memberSheet(m), chev: !m.me && (admin || canKick(m)) });
+    const member = (m) => row({ compact: true, start: avatar(agentM(m) || ownMember(m) ? 'agent' : 'person', memberName(m), null, m.me ? 'me' : m.contact ? m.did : null), title: memberName(m), sub: memberSub(m),
+      attrs: { 'data-member': m.did }, onclick: m.me ? undefined : !(admin || canKick(m)) && ownMember(m) ? () => openAgent(m.did) : () => memberSheet(m), chev: !m.me && (admin || canKick(m) || ownMember(m)) });
     const order = { owner: 0, admin: 1, moderator: 2, member: 3 };
     const members = [...g.members].sort((a, b) => order[a.role] - order[b.role] || String(a.name).localeCompare(String(b.name)));
     const st = g.settings ?? {}, brakeOn = st.brake !== 'off', n = brakeOn ? st.brake : 20;
@@ -3373,7 +3628,6 @@
     if (w.at) out.push({ at: w.at, title: 'Enrolled', sub: WHERE[w.placed] ?? w.placed });
     return out.sort((a, b) => b.at - a.at);
   }
-  const lastAt = (w) => Math.max(0, ...activityOf(w).filter((x) => x.title !== 'Enrolled').map((x) => x.at)) || null;
   /**
    * What an unfinished enrolment waits for, from its state and this profile's connection (0.1.16: it said
    * "enrolling" for ever while the phone was offline). null: nothing it waits for (expired, failed, done).
@@ -3397,61 +3651,79 @@
     const state = w.status === 'revoked' ? `Revoked ${w.revoked ? day(w.revoked) : ''}`.trim()
       : waiting && !off ? ['Waiting for its code · ', countdown(en.exp), ' left']
         : w.status === 'pending' ? enrolLine(en) : w.online ? 'Online' : w.last_seen ? `Last seen ${ago(w.last_seen)}` : 'Enrolled';
-    const where = w.placed === 'device' ? `a device${w.rank === 'full' ? ' that holds your identity' : ''}` : WHERE[w.placed] ?? w.placed;
+    // A device says what it is; an agent how it works (its model and effort, once its host said them; mockup 06).
+    const how = w.placed === 'device' ? `a device${w.rank === 'full' ? ' that holds your identity' : ''}` : agentHow(w.contact ? contactBy(w.contact) : null);
     // With Wallet on, the allowance on a line of its own, with the wallet's sync state as the Wallet tab says it.
     const a = walletOn() && w.status === 'enrolled' ? policyOf(w.worker) : null, sw = a ? syncWords() : null;
-    return row({ start: waiting ? h('span', { class: 'av ag', 'aria-hidden': 'true' }, icon('clock')) : avatar('agent', w.name, null, w.contact), title: w.name, attrs: { 'data-worker': String(w.worker) },
-      sub: [w.status === 'enrolled' ? [h('span', { class: `dot sm${w.online ? '' : ' off'}` }), ' '] : null, state, w.status === 'revoked' || waiting ? '' : ` · ${where}`,
+    return row({ start: waiting ? h('span', { class: 'av ag', 'aria-hidden': 'true' }, icon('clock')) : avatar('agent', agentName(w), null, w.contact), title: agentName(w), attrs: { 'data-worker': String(w.worker) },
+      sub: [w.status === 'enrolled' ? [h('span', { class: `dot sm${w.online ? '' : ' off'}` }), ' '] : null, state, w.status === 'revoked' || waiting || !how ? '' : ` · ${how}`,
         comparing ? h('span', { class: 'line', 'data-pairing-words': '' }, wordsLine(en.words)) : null,
         a ? h('span', { class: 'line' }, allowanceText(a)) : null, a && sw ? h('span', { class: `line${synced() ? '' : ' stale'}`, 'data-sync': walletReady()?.sync?.state }, sw) : null],
-      end: w.status === 'enrolled' ? short(lastAt(w)) : null, chev: waiting || !!comparing,
+      chev: tap,
       onclick: tap ? () => (w.status === 'pending' && en ? go('enrol', { id: en.id }) : go('agent', w.worker)) : undefined });
   }
+  /**
+   * Add an agent (the rule since 2026-12-02): "Enrol" is for an agent of mine whose key derives from my root (the keeper's
+   * workers: enrolment gives it a derived key); "Add" for everyone else's (an agent not derived from mine, or a person's), by a
+   * code or a link. Enrolling needs the keeper here (canEnrol); else that row says where.
+   */
+  function openAddAgent() {
+    const W = S.workers, can = canEnrol(W);
+    const why = can ? 'Its key comes from my words' : W?.seat === 'elsewhere' ? 'Its key comes from my words: enrol it on the device that signs in as you'
+      : 'Its key comes from my words: make or restore your identity from them first';
+    sheet({ title: 'Add an agent', body: [list(
+      row({ start: icon('agent'), title: 'Enrol one of mine', sub: why, chev: can, cls: can ? '' : 'dim', onclick: can ? () => go('enrol') : undefined, attrs: { 'data-add': 'enrol' } }),
+      row({ start: icon('link'), title: 'Add someone\'s agent', sub: 'With a code or a link', chev: true, onclick: () => go('enter-code'), attrs: { 'data-add': 'code' } }))] });
+  }
+  /** An own agent that is no worker of my keeper (paired as mine, hosted on this machine): online, how it works; its page. */
+  function ownAgentRow(c) {
+    const how = agentHow(c), live = c.online === true ? 'Online' : c.last_seen ? `Last seen ${ago(c.last_seen)}` : null;
+    return row({ start: avatar('agent', c.name, null, c.did), title: c.name, attrs: { 'data-own-agent': c.did }, chev: true, onclick: () => go('agent', c.did),
+      sub: [live ? [h('span', { class: `dot sm${c.online ? '' : ' off'}` }), ' ', live] : null, live && how ? ' · ' : null, how || (live ? null : 'Your agent')] });
+  }
+  // ---- The Agents tab (UX review 6, mockup 06): every agent you talk to. Yours (the keeper's workers and the agents paired as
+  // yours; online, the model and the allowance on the row), Friends' agents, Waiting for you; one "Add an agent". The keeper and
+  // the 25 words are said only in the empty state, in plain words.
   screen('agents', { tab: 'agents' }, () => {
     S.keeperAt = 0;   // a screen opened reads the keeper afresh
-    const head = h('div'), lst = h('div'), fab = fabBtn('Enrol agent', () => go('enrol'));
+    const head = h('div'), lst = h('div'), fab = fabBtn('Add an agent', openAddAgent);
     mount(page({ title: 'Agents', tab: 'agents', body: [head, lst], fab }));
     return async () => {
       put(head, statusCards(), noteCard());
       const [W] = await Promise.all([workersNow(true), keeperNow(), walletNow()]), all = W.workers ?? [], K = keeperHere();
-      fab.disabled = !canEnrol(W);
       const live = all.filter((w) => w.status !== 'revoked'), gone = all.filter((w) => w.status === 'revoked');
+      // Mine that are no worker here: paired as mine, or hosted on this machine.
+      const loose = allContacts().filter((c) => ownAgent(c) && !workerOf(c.did) && c.status !== 'blocked');
       const name = (r) => all.find((w) => w.worker === r.worker)?.name ?? r.agent;
-      // Needs you: a payment above its limit waiting for Approve or Refuse; an enrolment waiting for its four words.
-      const asks = (K?.requests ?? []).map((r) => row({ start: avatar('agent', name(r)), title: name(r), sub: [`Asks to pay ${xmr(r.amount)} XMR`, r.purpose ? ` · ${r.purpose}` : ''], subCls: 'warn',
+      // Waiting for you: a payment above its limit waiting for Approve or Refuse; an enrolment waiting for its four words.
+      const asks = (K?.requests ?? []).map((r) => row({ start: avatar('agent', name(r)), title: `${name(r)} asks to pay ${xmr(r.amount)} XMR`, sub: r.purpose || 'No reason given', subCls: 'warn',
         end: [short(r.iat), h('span', { class: 'count', 'aria-label': 'Waiting for you' }, '1')], attrs: { 'data-request': r.nonce }, onclick: () => go('approve', { keeper: r.keeper, nonce: r.nonce }) }));
       const words = live.filter((w) => w.enrolling?.state === 'words' && w.enrolling.confirm_words && w.enrolling.words_ok === null && w.enrolling.words)
         .map((w) => row({ start: avatar('agent', w.name), title: w.name, sub: 'Compare the four words to finish', subCls: 'warn', chev: true, onclick: () => go('enrol', { id: w.enrolling.id }) }));
-      // The allowances (Wallet on): what the agents spent of what they may, this period, the wallet's sync state; the card opens
-      // Agents' allowances (Top up).
-      const mine = walletOn() && K ? live.map((w) => policyOf(w.worker)).filter(Boolean) : [], sw = syncWords();
-      const sum = (f) => mine.reduce((t, a) => { try { return t + BigInt(a[f]); } catch { return t; } }, 0n);
-      const periods = [...new Set(mine.map((a) => a.period_seconds))];
-      // Agents of your contacts (People and teams' "Their agents"): the ones a person introduced to you, paired or offered.
+      // Friends' agents: the ones a person introduced to you, paired or offered.
       const theirs = allContacts().filter((c) => kindOf(c) === 'person').flatMap((p) => { const A = theirAgents(p); return [
         A.paired.map((a) => row({ start: avatar('agent', a.name, null, a.did), title: a.name, sub: [`${p.name}'s agent`, a.link?.purpose].filter(Boolean).join(' · '), chev: true, attrs: { 'data-their-agent': a.did }, onclick: () => go('chat', a.did) })),
         A.offered.map((x) => row({ start: avatar('agent', x.peer_name ?? 'agent'), title: x.peer_name ?? 'An agent', sub: `${p.name} offers it${x.purpose ? `: ${x.purpose}` : ''}`, end: tbtn('Add', () => go('requests')) }))]; });
+      // None of mine yet: the only place that says where an own agent's key comes from (the 25 words, the keeper), plainly.
+      const none = live.length === 0 && loose.length === 0;
+      const why = W.seat === 'elsewhere' ? 'Another device signs in as you: enrol your agents there.'
+        : W.keeper ? 'An agent of yours acts as you: it chats, books and pays from an allowance you set. Its key comes from your 25 words, so only you can make one.'
+          : LOCAL ? 'An agent of yours gets its key from your 25 words. Make a new identity, or restore yours from your 25 words, to enrol one from this phone.'
+            : 'An agent of yours gets its key from your 25 words: make the keeper once on this computer with sigelo-agent keeper --from-words.';
       put(lst,
         W.error ? h('div', { class: 'card warn' }, h('p', null, W.error.check === 'scope' ? 'This control may not list the agents.' : plain(W.error))) : null,
-        asks.length || words.length ? [sec('Needs you'), list(asks, words)] : null,
-        // Yours and your contacts' apart: two sections, each with its heading.
-        sec('Your agents'),
-        !W.error && !W.keeper ? h('div', { class: 'card' }, h('p', null, h('b', null, 'Your agents come from your 25 words')),
-          h('p', { class: 'help' }, LOCAL ? 'Create a new identity or restore from your 25 words to enrol agents from this app.' : 'Make the keeper once on this computer: sigelo-agent keeper --from-words')) : null,
-        W.seat === 'elsewhere' ? h('div', { class: 'card' }, h('p', null, 'Another device signs in as you: enrol agents there.')) : null,
-        mine.length ? h('button', { type: 'button', class: 'card soft tap', 'data-allowances': '', onclick: () => go('allowances') }, h('p', null, h('b', null, `Allowances ${periods.length === 1 ? periodWord(periods[0]) : 'this period'}`)),
-          h('p', { class: 'help' }, `${xmr(sum('spent'))} of ${xmr(sum('per_period_max'))} XMR spent by your agents`), meter(sum('spent'), sum('per_period_max')),
-          sw ? h('p', { class: `help${synced() ? '' : ' stale'}`, 'data-sync': walletReady()?.sync?.state }, sw) : null) : null,
-        live.length ? list(live.map(workerRow))
-          : W.keeper ? empty('No agents yet', 'Enrol an AI agent to let it act as you: chat, book, pay from an allowance you set.', btn('Enrol an agent', () => go('enrol'), { kind: 'pri', disabled: !canEnrol(W) })) : null,
+        sec('Yours'),
+        none ? h('div', { 'data-agents-empty': '' }, empty('No agents of yours yet', why))
+          : [list(live.map(workerRow), loose.map(ownAgentRow)), h('p', { class: 'pad help flushtop' }, 'Tap one: settings, session, allowance, history.')],
+        sec('Friends\' agents'),
+        list(theirs) ?? h('p', { class: 'help pad', 'data-their-agents': 'none' }, 'None yet. Once a friend introduces their agent to you, it shows here.'),
+        asks.length || words.length ? [sec('Waiting for you'), list(asks, words)] : null,
         // Revoked stays revoked (never trusted again), folded away; Enrol again makes a new code under the same name: a new
-        // worker, a new key, as Enrol agent does.
+        // worker, a new key, as enrolling does.
         gone.length ? h('details', { class: 'more', 'data-revoked': '' }, h('summary', null, `Revoked (${gone.length})`), list(gone.map((w) => {
           const r = workerRow(w, false);
           return h('div', { class: 'row-with' }, r, canEnrol(W) && w.placed !== 'device' ? btn('Enrol again', () => go('enrol', { name: w.name }), { kind: 'ghost' }) : null);
-        }))) : null,
-        sec('Agents of your contacts'),
-        list(theirs) ?? h('p', { class: 'help pad', 'data-their-agents': 'none' }, 'No agents yet. Once a friend introduces their agent to you, it shows here.'));
+        }))) : null);
     };
   });
 
@@ -3548,7 +3820,7 @@
     };
   });
 
-  // An agent's page: how it is, its allowance (Wallet on), what it did last, what it may do, about it; rename; revoke.
+  // An agent's page: how it is, its allowance (Wallet on), what it did last, its messages, about it; rename; revoke.
   // Enrolled (the mock's enrol-done): Close to Agents; no first chat started for it, Done is the way on.
   screen('enrolled', {}, (arg) => {
     const foot = h('div'), name = arg?.name ?? 'Your agent';
@@ -3573,65 +3845,122 @@
     if (!on && !(await ask({ title: `Resume ${w.name}?`, text: `It can pay again, within its limits. You sign this with your key.`, yes: `Resume ${w.name}`, danger: false }))) return;
     await act(() => backend.call('POST', '/api/keeper/agent', { keeper: a.keeper, agent: a.name, paused: on }), async () => { toast(on ? `${w.name} paused` : `${w.name} resumed`); S.keeperAt = 0; await keeperNow(true); });
   }
-  screen('agent', { secret: true }, (i) => {
+  // ---- One agent page (UX review 3, mockup 03): an own agent's settings, session, allowance, its messages and alerts, about.
+  // The chat's gear and name, the Agents tab's row and a group's member row land here. arg: a worker of mine (its number) or
+  // the agent's DID. Its name is the contact's (renamed here: the worker too when the name fits the keeper's rule), so the
+  // chat, the Agents tab, the groups and this page say the same; its kind is agent.
+  const agentOf = (arg, W) => {
+    const all = W?.workers ?? [];
+    if (typeof arg === 'number') { const w = all.find((x) => x.worker === arg) ?? null; return { w, c: w?.contact ? contactBy(w.contact) : null }; }
+    return { w: all.find((x) => x.contact === arg && x.status !== 'revoked') ?? null, c: contactBy(arg) };
+  };
+  /** The name every view shows for an agent of mine: its contact's, else its worker's. */
+  const agentName = (w, c = w?.contact ? contactBy(w.contact) : null) => c?.name ?? w?.name ?? 'Agent';
+  const WORKER_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+  // Not a secret screen (UX review C): a screenshot of its settings is how people ask for help; the sheets on it that show a
+  // secret (the login's code) and the code it leads to (Show the code: Enrol) keep screenshots out themselves.
+  screen('agent', {}, (arg) => {
     S.keeperAt = 0;   // a screen opened reads the keeper afresh
-    const body = h('div'), title = h('h1', null, 'Agent'), acts = h('span');
+    const body = h('div'), title = h('h1', null, 'Agent'), acts = h('span'), WT = { since: Date.now(), said: null };
     mount(page({ who: title, actions: [acts], body: [body] }));
+    // Their files (the accept rule, TRANSFER.md), as in Chat settings.
+    let auto = null, autoFor = null;
+    const loadAuto = async (did) => { const [L, st] = await Promise.all([transfersNow(), transferSettingsNow()]); if (L && st) { auto = { mb: L.auto?.[did] ?? null, def: st.auto_mb ?? 25 }; void refresh(); } };
     return async () => {
-      const [W] = await Promise.all([workersNow(true), keeperNow(), walletNow()]), w = W.workers?.find((x) => x.worker === i);
-      if (!w) { title.textContent = 'Agent'; put(acts); put(body, empty('No such agent', 'Its code ran out or was cancelled.')); return; }
-      title.textContent = safeText(w.name);
-      const c = w.contact ? contactBy(w.contact) : null;
+      const [W] = await Promise.all([workersNow(true), keeperNow(), walletNow()]), { w, c } = agentOf(arg, W);
+      if (!w && !c) { title.textContent = 'Agent'; put(acts); put(body, empty('No such agent', 'Its code ran out or was cancelled.')); return; }
+      // Not an agent of mine (a friend's): its chat settings.
+      if (!w && !ownAgent(c)) { void swap('chat-info', c.did); return; }
+      const name = agentName(w, c), i = w?.worker ?? null, gone = w?.status === 'revoked';
+      if (c && S.snap?.transfers && autoFor !== c.did) { autoFor = c.did; void loadAuto(c.did); }
+      title.textContent = safeText(name);
       put(acts, c ? tbtn('Message', () => go('chat', c.did)) : null);
       const revoke = async () => {
         const code = w.status === 'pending' && w.enrolling?.state === 'code';
-        const yes = await ask(code ? { title: `Cancel the code for ${w.name}?`, text: 'It stops working at once.', yes: 'Cancel this code', no: 'Keep it' }
-          : { title: `Revoke ${w.name}?`, text: `It can no longer message as you or spend.${w.attested_until ? ` Places that already checked it still see it as yours until ${day(w.attested_until)}.` : ''}`, yes: `Revoke ${w.name}`, no: `Keep ${w.name}` });
+        const yes = await ask(code ? { title: `Cancel the code for ${name}?`, text: 'It stops working at once.', yes: 'Cancel this code', no: 'Keep it' }
+          : { title: `Revoke ${name}?`, text: `It can no longer message as you or spend.${w.attested_until ? ` Places that already checked it still see it as yours until ${day(w.attested_until)}.` : ''}`, yes: `Revoke ${name}`, no: `Keep ${name}` });
         if (yes) void act(() => backend.call('POST', '/api/agents/revoke', { worker: i }), (r) => { S.workersAt = 0; if (r.cancelled) home('agents'); });
       };
-      const status = w.status === 'revoked' ? h('span', { class: 'warn' }, 'Revoked') : w.status === 'pending' ? enrolLine(w.enrolling)
-        : w.online ? h('span', { class: 'ok' }, '● Online') : w.last_seen ? `Last seen ${ago(w.last_seen)}` : 'Enrolled';
+      const block = async () => {
+        if (await ask({ title: `Block ${name}?`, text: 'This is permanent: it can never pair with you again.', yes: `Block ${name}`, no: `Keep ${name}` })) void act(() => backend.call('POST', '/api/forget', { contact: c.did }), () => home());
+      };
+      const where = LOCAL || SHELL ? 'phone' : 'computer';
+      const clear = async () => {
+        if (await ask({ title: 'Clear this chat?', text: `Every message with ${name} kept on this ${where} is deleted. ${name} stays a contact.`, yes: 'Clear this chat', no: 'Keep the messages' })) void act(() => backend.call('POST', '/api/history/clear', { contact: c.did }), () => toast('Chat cleared.'));
+      };
+      const del = async () => {
+        if (await ask({ title: `Delete this chat on this ${where}?`, text: 'It keeps its own. You can start a new one any time.', yes: 'Delete this chat', no: 'Keep it' })) {
+          void act(() => backend.call('POST', '/api/history/clear', { contact: c.did }), () => { prefs.set(deletedKey(c.did), String(c.last?.at ?? 0)); prefs.set(draftKey(`c:${c.did}`), null); toast('Chat deleted.'); home(); });
+        }
+      };
+      // One rename for every view: the worker too when the name fits the keeper's rule (its contact follows), else the contact.
+      const rename = () => renameSheet(`Rename ${name}`, name, async (nm) => {
+        if (w && !gone && (!c || WORKER_NAME.test(nm))) { await backend.call('POST', '/api/agents/rename', { worker: i, name: nm }); S.workersAt = 0; } else await backend.call('POST', '/api/rename', { contact: c.did, name: nm });
+      }, w && !c ? 'Lowercase letters, digits, - and _.' : null);
+      // The head: its picture, its name, online and how it works (its model and effort, once its host said them).
+      const online = c?.online ?? w?.online, seenAt = c?.last_seen ?? w?.last_seen;
+      const live = gone ? h('span', { class: 'warn' }, 'Revoked') : w?.status === 'pending' ? enrolLine(w.enrolling)
+        : online ? h('span', { class: 'ok' }, '● Online') : seenAt ? `Last seen ${ago(seenAt)}` : w ? 'Enrolled' : null;
+      const how = agentHow(c);
+      const line = [live, how || null, w ? WHERE[w.placed] ?? w.placed : null].filter(Boolean).flatMap((x, k) => (k ? [' · ', x] : [x]));
+      // Its settings and session: an own agent with a contact, not a device, not on a phone controlling a computer's page.
+      const settable = c && !gone && w?.status !== 'pending' && w?.placed !== 'device' && !remoteHere();
       // The address and the allowance (Wallet on; apps/keeper/README.md "The Owner"): its account's (i, 0), to fund it from any
       // wallet; its limits, Pause and Resume. Wallet off: one card to turn it on. Else where the keeper is.
       let address = null, allowance = null;
-      if (w.status === 'enrolled' && !walletOn()) {
-        allowance = [sec('Allowance'), h('div', { class: 'card', 'data-wallet-off': '' }, h('p', null, `Turn on Wallet to see ${w.name}'s address and set its allowance.`),
+      if (w?.status === 'enrolled' && !walletOn()) {
+        allowance = [sec('Allowance'), h('div', { class: 'card', 'data-wallet-off': '' }, h('p', null, `Turn on Wallet to see ${name}'s address and set its allowance.`),
           h('div', { class: 'btns' }, btn('Turn on Wallet', () => go('set-wallet'), { kind: 'pri' })))];
-      } else if (w.status === 'enrolled') {
+      } else if (w?.status === 'enrolled') {
         const a = policyOf(i), K = S.keeper, sw = syncWords();
         address = a ? [sec('Address'), agentAddress(a, w)] : null;
         allowance = [sec('Allowance'), a ? h('div', { class: `card${a.paused ? ' warn' : ''}`, 'data-allowance-card': '' },
-          a.paused ? h('p', { 'data-paused': '' }, h('b', null, 'Paused'), `: ${w.name} can't pay anyone. Its limits stay as they were.`) : null,
+          a.paused ? h('p', { 'data-paused': '' }, h('b', null, 'Paused'), `: ${name} can't pay anyone. Its limits stay as they were.`) : null,
           h('p', null, h('b', null, `${xmr(a.spent)} of ${xmr(a.per_period_max)} XMR`), ` ${periodWord(a.period_seconds)}`), meter(a.spent, a.per_period_max),
           h('p', { class: 'help' }, `${asksText(a)} · up to ${xmr(a.per_tx_max)} XMR a payment · pays ${a.allow.length === 0 ? 'no one yet' : a.allow.length === 1 ? '1 payee' : `${a.allow.length} payees`}`),
           sw ? h('p', { class: `help${synced() ? '' : ' stale'}`, 'data-sync': walletReady()?.sync?.state }, sw) : null,
           h('div', { class: 'btns' }, h('button', { type: 'button', class: 'btn pri', 'data-allowance': '', onclick: () => go('agent-allowance', i) }, 'Change limits'),
             btn(a.paused ? 'Resume' : 'Pause', () => setPaused(a, w, !a.paused))))
-          : keeperHere() ? h('div', { class: 'card' }, h('p', null, `${w.name} has no allowance in this computer's keeper.`), h('p', { class: 'help' }, `Give it one there with sigelo-spend: an agent entry with its own account and token, its did ${w.original}.`))
+          : keeperHere() ? h('div', { class: 'card' }, h('p', null, `${name} has no allowance in this computer's keeper.`), h('p', { class: 'help' }, 'Give it one there with sigelo-spend: an agent entry with its own account and token.'))
             : keeperAway(K)];
       }
-      const acts_ = activityOf(w).slice(0, 5);
+      const acts_ = w ? activityOf(w).slice(0, 5) : [];
+      const autoBox = () => {
+        if (!auto || !c) return null;
+        const opts = [['', `Default (${auto.def ? `up to ${auto.def} MB` : 'always ask'})`], ['0', 'Always ask'], ...[10, 25, 100, 500, 2000].map((n) => [String(n), `Up to ${n} MB`])];
+        if (auto.mb !== null && !opts.some(([v]) => v === String(auto.mb))) opts.push([String(auto.mb), `Up to ${auto.mb} MB`]);
+        const el = select('Its files without asking', opts, auto.mb === null ? '' : String(auto.mb));
+        el.addEventListener('change', () => act(() => backend.call('POST', '/api/transfers/auto', { contact: c.did, mb: el.value === '' ? null : Number(el.value) }), () => loadAuto(c.did)));
+        return h('div', { class: 'pad stack' }, field('Its files without asking', el, 'Larger ones are asked first.'));
+      };
       put(body, noteCard(),
-        h('div', { class: 'pad' }, h('div', { class: 'row' }, c ? picButton('agent', w.name, c.did, `Picture for ${w.name}`) : avatar('agent', w.name, 'lg'), h('span', { class: 'mid' }, h('h3', null, w.name), h('p', { class: 'lead' }, status, ` · ${WHERE[w.placed] ?? w.placed}`)))),
-        w.status === 'pending' && w.enrolling ? h('div', { class: 'card' }, h('p', null, 'It has not used its code yet.'), h('div', { class: 'btns' }, btn('Show the code', () => go('enrol', { id: w.enrolling.id }), { kind: 'pri' }))) : null,
+        h('div', { class: 'pad' }, h('div', { class: 'row' }, c ? picButton('agent', name, c.did, `Picture for ${name}`) : avatar('agent', name, 'lg'), h('span', { class: 'mid' }, h('h3', null, name), h('p', { class: 'lead', 'data-agent-line': '' }, line)))),
+        w?.status === 'pending' && w.enrolling ? h('div', { class: 'card' }, h('p', null, 'It has not used its code yet.'), h('div', { class: 'btns' }, btn('Show the code', () => go('enrol', { id: w.enrolling.id }), { kind: 'pri' }))) : null,
+        settable ? hostSettings(c, WT) : null,
         address, allowance,
-        w.status !== 'revoked' && acts_.length ? [sec('Last activity'), list(acts_.map((x) => row({ compact: true, title: x.title, sub: x.sub, end: when(x.at), onclick: x.go })))] : null,
-        c && w.status !== 'revoked' ? [sec('What it may do'),
-          radios('What it may do', c.tier === 'friend' ? [...TRUST, ['friend', 'Just a count', 'A notice, read when you open the chat']] : TRUST, c.tier, (t) => act(() => backend.call('POST', '/api/tier', { contact: c.did, tier: t }))),
-          h('div', { class: 'list' }, toggle('Sees when I\'m online', c.presence === 'own' ? 'Your own agents always see it.' : null, c.presence !== 'deny',
-            (allow) => act(() => backend.call('POST', '/api/presence', { contact: c.did, allow })), { disabled: c.presence === 'own' }), muteToggle(c, c.did))] : null,
+        !gone && acts_.length ? [sec('Last activity'), list(acts_.map((x) => row({ compact: true, title: x.title, sub: x.sub, end: when(x.at), onclick: x.go })))] : null,
+        c && !gone ? [sec('Its messages and alerts'),
+          radios('Its messages', c.tier === 'friend' ? [...TRUST, ['friend', 'Just a count', 'A notice, read when you open the chat']] : TRUST, c.tier, (t) => act(() => backend.call('POST', '/api/tier', { contact: c.did, tier: t }))),
+          h('div', { class: 'list' }, muteToggle(c, c.did), toggle('Sees when I\'m online', c.presence === 'own' ? 'Your own agents always see it.' : null, c.presence !== 'deny',
+            (allow) => act(() => backend.call('POST', '/api/presence', { contact: c.did, allow })), { disabled: c.presence === 'own' }))] : null,
         sec('About'),
         h('div', { class: 'list' },
-          h('div', { class: 'kv' }, h('span', null, 'Enrolled'), h('span', null, day(w.at))),
-          w.attested_until && w.status !== 'revoked' ? h('div', { class: 'kv' }, h('span', null, 'Vouched for until'), h('span', null, `${day(w.attested_until)}${w.placed === 'here' ? ' · renews itself' : ''}`)) : null,
+          w ? h('div', { class: 'kv' }, h('span', null, 'Enrolled'), h('span', null, [day(w.at), w.attested_until && !gone ? ` · vouched for until ${day(w.attested_until)}${w.placed === 'here' ? ', renews itself' : ''}` : ''].join(''))) : null,
           // Its original DID's words (0.1.16: read as the pairing's): named apart, one line of help.
-          w.words ? h('div', { class: 'kv' }, h('span', null, 'Identity words'), h('span', null, wordsLine(w.words))) : null,
-          w.words ? h('p', { class: 'help pad' }, 'The agent\'s own identity, not the pairing.') : null,
-          w.revoked ? h('div', { class: 'kv' }, h('span', null, 'Revoked'), h('span', null, day(w.revoked))) : null,
-          w.revoked ? null : row({ compact: true, title: 'Rename', sub: w.name, chev: true, onclick: () => renameSheet(`Rename ${w.name}`, w.name, (name) => backend.call('POST', '/api/agents/rename', { worker: i, name }).then(() => { S.workersAt = 0; }), 'Lowercase letters, digits, - and _.') })),
-        w.revoked ? null : w.placed === 'device' ? h('p', { class: 'help pad' }, 'A device: revoke it under Devices on the computer that added it.')
-          : h('div', { class: 'pad' }, w.status === 'pending' && w.enrolling && w.enrolling.state !== 'code' ? btn('Cancel enrolling', () => cancelEnrol(w.enrolling, w.name), { kind: 'danger' })
-            : btn(w.enrolling?.state === 'code' ? 'Cancel this code' : `Revoke ${w.name}`, revoke, { kind: 'danger' })));
+          w?.words ? h('div', { class: 'kv' }, h('span', null, 'Identity words'), h('span', null, wordsLine(w.words))) : null,
+          w?.words ? h('p', { class: 'help pad' }, 'The agent\'s own identity, not the pairing.') : null,
+          gone ? h('div', { class: 'kv' }, h('span', null, 'Revoked'), h('span', null, day(w.revoked))) : null,
+          gone ? null : row({ compact: true, title: 'Rename', sub: name, chev: true, onclick: rename })),
+        c && !gone ? h('details', { class: 'more', 'data-agent-more': '' }, h('summary', null, 'More'),
+          c.words && !c.words_checked && !c.local ? h('div', { class: 'pad' }, btn('Compare four words', () => go('compare', c.did), { auto: true })) : null,
+          list(row({ compact: true, start: icon('link'), title: 'Introduce to someone', chev: true, onclick: () => go('introduce', c.did) }),
+            row({ compact: true, title: 'Clear this chat', onclick: clear }),
+            row({ compact: true, title: 'Delete this chat', sub: `On this ${where} only: ${name} stays a contact`, onclick: del })),
+          autoBox()) : null,
+        gone ? null : w?.placed === 'device' ? h('p', { class: 'help pad' }, 'A device: revoke it under Devices on the computer that added it.')
+          : w ? h('div', { class: 'pad' }, w.status === 'pending' && w.enrolling && w.enrolling.state !== 'code' ? btn('Cancel enrolling', () => cancelEnrol(w.enrolling, name), { kind: 'danger' })
+            : btn(w.enrolling?.state === 'code' ? 'Cancel this code' : `Revoke ${name}`, revoke, { kind: 'danger' }), w.enrolling?.state === 'code' ? null : h('p', { class: 'help center' }, 'It can no longer act or spend as you.'))
+            : h('div', { class: 'pad' }, btn(`Block ${name}…`, block, { kind: 'danger' })));
     };
   });
 
@@ -4167,9 +4496,9 @@
         sec('You and others'),
         list(row({ compact: true, start: icon('people'), title: 'People and teams', chev: true, onclick: () => go('people'),
           sub: [`${people} ${people === 1 ? 'person' : 'people'}`, `${teams} ${teams === 1 ? 'team' : 'teams'}`, others ? `${others} ${others === 1 ? 'group' : 'groups'}` : null].filter(Boolean).join(' · ') }),
-          row({ compact: true, start: icon('link'), title: 'Public invite', sub: `For your website or shop · ${pub ? `on until ${day(pub.exp)}` : 'off'}`, chev: true, onclick: () => go('invite') }),
+          row({ compact: true, start: icon('link'), title: 'Public code for your website or shop', sub: pub ? `On until ${day(pub.exp)}` : 'Off', chev: true, onclick: () => go('invite') }),
           row({ compact: true, start: icon('pen'), title: 'Sign or check a message', chev: true, onclick: () => go('sign') }),
-          row({ compact: true, start: icon('clock'), title: 'Proof of age', sub: 'Show since when this identity exists', chev: true, onclick: () => go('age') })),
+          row({ compact: true, start: icon('clock'), title: 'How old this identity is', sub: 'Its first day, and who vouches for it', chev: true, onclick: () => go('age') })),
         sec('Your things'),
         list(row({ compact: true, start: icon('device'), title: 'Devices and computers', sub: holdsLine(), chev: true, onclick: () => go('devices') }),
           row({ compact: true, start: icon('gear'), title: 'Settings', sub: 'Wallet, lock, backup, relay', chev: true, onclick: () => go('settings') })));
@@ -4213,7 +4542,7 @@
       put(body, sec('People'),
         list(people.map((c) => row({ start: avatar('person', c.name, null, c.did), title: c.name, sub: sub(c), chev: true, attrs: { 'data-person': c.did }, onclick: () => go('person', c.did) })))
           ?? h('p', { class: 'help pad' }, 'Nobody yet: add a person with their code, or give them yours.'),
-        loose.length ? [sec('Other agents'), list(loose.map((c) => row({ start: avatar('agent', c.name, null, c.did), title: c.name, sub: 'Not introduced by anyone you know', chev: true, onclick: () => go('chat-info', c.did) })))] : null,
+        loose.length ? [sec('Friends\' agents'), list(loose.map((c) => row({ start: avatar('agent', c.name, null, c.did), title: c.name, sub: 'Paired with you directly, not introduced', chev: true, onclick: () => go('chat-info', c.did) })))] : null,
         sec('Teams'),
         list(gs.filter(isTeam).map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: roles(g), chev: true, attrs: { 'data-team': g.gid }, onclick: () => go('team', g.gid) })))
           ?? h('p', { class: 'help pad' }, 'No team yet. A team is a group where people bring their agents.'),
@@ -4236,11 +4565,11 @@
         h('div', { class: 'pad ident' }, picButton(kindOf(c), c.name, did, `Picture for ${c.name}`),
           c.words ? h('p', { class: 'wline' }, wordsLine(c.words), c.words_checked ? h('span', { class: 'ok', 'aria-label': 'compared' }, ' ✓') : null) : null,
           !c.words_checked && c.words && !c.local ? btn('Compare four words', () => go('compare', did), { auto: true }) : null),
-        kindOf(c) === 'person' ? [sec('Their agents'),
+        kindOf(c) === 'person' ? [sec('Friends\' agents'),
           list(A.paired.map((a) => row({ start: avatar('agent', a.name, null, a.did), title: a.name, sub: ['paired with you', a.link?.purpose].filter(Boolean).join(' · '), end: h('span', { class: 'ok', 'aria-label': 'paired' }, '✓'), onclick: () => go('chat', a.did) })),
             A.offered.map((x) => row({ start: avatar('agent', x.peer_name ?? 'agent'), title: x.peer_name ?? 'An agent', sub: `they offer it${x.purpose ? `: ${x.purpose}` : ''}`, end: tbtn('Add', () => go('requests')) })))
             ?? h('p', { class: 'help pad' }, 'None yet. An agent of theirs shows here once they introduce it to you.'),
-          h('p', { class: 'help pad' }, 'Their agents act for them, not for you. You choose how much of their messages reach you.')] : null,
+          h('p', { class: 'help pad' }, 'These agents act for them, not for you. You choose how much of their messages reach you.')] : null,
         tog.length ? [sec('Together in'), list(tog.map((g) => row({ compact: true, start: avatar('group', g.name, null, g.gid), title: g.name, chev: true, onclick: () => go(isTeam(g) ? 'team' : 'group', g.gid) })))] : null,
         h('div', { class: 'pad' }, btn('Chat settings', () => go('chat-info', did))));
     };
@@ -4266,21 +4595,21 @@
       put(body, h('div', { class: 'pad' }, h('p', { class: 'lead' }, 'A team is a group where each person brings their agents. Type @ and a name to ask someone.')),
         sec('You'), h('div', { class: 'list' }, me ? mem(me) : null, mine.map((m) => mem(m, 'your agent'))),
         groupsOf.map(({ p, ags }) => [sec(p.name), h('div', { class: 'list' }, mem(p), ags.map((a) => mem(a, `${p.name}'s agent`)))]),
-        rest.length ? [sec('Other agents'), h('div', { class: 'list' }, rest.map((a) => mem(a, 'whose agent is not known here')))] : null,
+        rest.length ? [sec('Friends\' agents'), h('div', { class: 'list' }, rest.map((a) => mem(a, 'whose person is not known here')))] : null,
         g.mine && g.status === 'member' ? h('div', { class: 'pad' }, btn('Add people or agents', () => go('group-new', gid), { ic: 'plus' })) : null,
         h('div', { class: 'pad' }, btn('Team settings', () => go('group-info', gid))));
     };
   });
 
-  // ---- Public invite (the mock's invite, invite-new, invite-on; UI-API.md "Public invite"): one code
+  // ---- Public code for your website or shop (the mock's invite, invite-new, invite-on; UI-API.md "Public code"): one code
   // many use for months (Pro only), each new chat waiting for your OK unless you let anyone in; a daily cap, Pause, Stop for good.
   const publicMessage = (p) => `Start a chat with me on Sigelo: ${p.short}. My four words: ${p.words}. Or open ${p.link}`;
   screen('invite', {}, () => {
     const body = h('div');
-    mount(page({ title: 'Public invite', body: [body] }));
+    mount(page({ title: 'Public code for your website or shop', body: [body] }));
     const stop = async (p) => {
-      if (await ask({ title: 'Stop this public invite?', text: 'The code stops working everywhere it is posted. Chats already started stay.', yes: 'Stop it', no: 'Keep it' })) {
-        void act(() => backend.call('POST', '/api/invite/cancel', { id: p.id }), () => toast('Public invite stopped.'));
+      if (await ask({ title: 'Stop this public code?', text: 'The code stops working everywhere it is posted. Chats already started stay.', yes: 'Stop it', no: 'Keep it' })) {
+        void act(() => backend.call('POST', '/api/invite/cancel', { id: p.id }), () => toast('Public code stopped.'));
       }
     };
     const kv = (k, v) => h('div', { class: 'kv' }, h('span', null, k), h('span', null, v));
@@ -4290,7 +4619,7 @@
         put(body, noteCard(), h('div', { class: 'empty left' }, h('h3', null, 'One code for all'),
           h('p', null, 'Put it on your website, your shop window or your business card. Anyone can start a chat with you. Each new chat waits for your OK, unless you let anyone in. It lasts for months and you can stop it any time.'),
           h('p', { class: 'help', 'data-pro': '' }, 'A public code comes with Pro: one allowance for all your agents.'),
-          btn('Make a public invite', () => go('invite-new'), { kind: 'pri' }),
+          btn('Make a public code', () => go('invite-new'), { kind: 'pri' }),
           h('p', { class: 'help' }, 'For one person, use My code instead: it works once.')));
         return;
       }
@@ -4321,7 +4650,7 @@
     };
     const kv = (k, v) => h('div', { class: 'kv' }, h('span', null, k), h('span', null, v));
     const makeBtn = btn('Make it', make, { kind: 'pri' });
-    mount(page({ title: 'Public invite', body: [body], foot: [makeBtn] }));
+    mount(page({ title: 'Public code for your website or shop', body: [body], foot: [makeBtn] }));
     const form = [h('div', { class: 'list' }, kv('Who answers', 'You')), field('Valid for', valid),
       h('div', { class: 'list' }, toggle('I approve each new chat', 'Off: anyone with the code is paired at once.', V.approve, (on) => { V.approve = on; })), field('New chats per day at most', cap)];
     const pro = (e) => (e?.check === 'public_pro' ? h('div', { class: 'card warn' }, h('p', null, 'A public code comes with Pro: one allowance for all your agents. This identity has no Pro yet.')) : inlineError(e));
@@ -4427,13 +4756,13 @@
     };
   });
 
-  // ---- Proof of age: what shows this identity's age today, from its own bundle (GET /api/attestations): the
+  // ---- How old this identity is: what shows this identity's age today, from its own bundle (GET /api/attestations): the
   // day its genesis names (its own word) and each service that vouches for it, signed with a date. The Monero record the
   // mock draws needs a wallet transaction this version cannot make: said so, nothing pretended.
   const ADMISSION = { open: 'open to anyone', captcha: 'after a captcha', invite: 'invited by a member', payment: 'after a payment', human: 'a person checked', stake: 'a bond held' };
   screen('age', {}, () => {
     const body = h('div', { class: 'pad stack' }), A = { r: null, e: null };
-    mount(page({ title: 'Proof of age', body: [body] }));
+    mount(page({ title: 'How old this identity is', body: [body] }));
     backend.call('GET', '/api/attestations').then((r) => { A.r = r; }, (e) => { A.e = e; }).then(() => refresh());
     const kv = (k, v) => h('div', { class: 'kv' }, h('span', null, k), h('span', null, v));
     return () => {
@@ -4648,7 +4977,7 @@
         if (j.state === 'joining') out.push(h('p', null, 'Pairing with the giving side…'));
         if (j.state === 'words') out.push(h('div', { class: 'card stack' }, h('p', null, 'The giving screen asks whether its words read:'), j.words ? fourWords(j.words) : h('p', { class: 'help' }, '(waiting for the pairing)'), h('p', { class: 'help' }, 'Answer there; this device gets its key once you do.')));
         if (j.state === 'done') out.push(h('p', { class: 'ok' }, `✓ This device is worker ${j.worker ?? '?'} (${j.did}), in ${j.file}`));
-        if (j.state === 'failed') out.push(h('div', { class: 'card warn' }, inlineError({ message: `${j.check}: ${j.message}` }), j.long ? h('p', { class: 'mono' }, j.long) : null));
+        if (j.state === 'failed') out.push(h('div', { class: 'card warn' }, inlineError({ check: j.check, message: j.message, long: j.long })));
       }
       if (r?.kind === 'offline' && r.state === 'done') out.push(h('p', { class: 'ok' }, `✓ This device is worker ${r.worker} (${r.did}) of ${r.operator}, in ${r.file}${r.paired ? ', paired' : '; it pairs once the giving side is online'}. Check the DID against the giving screen.`));
       put(joining, out);
@@ -4668,6 +4997,7 @@
           row({ compact: true, start: icon('shield'), title: 'Backup and recovery', sub: backupLine(), chev: true, onclick: () => go('set-backup') }),
           row({ compact: true, start: icon('send'), title: 'Relay', sub: me ? `${me.relay} · ${me.online ? 'connected' : 'not connected'}` : null, chev: true, onclick: () => go('set-relay') }),
           row({ compact: true, start: icon('chat'), title: 'Chats and history', chev: true, onclick: () => go('set-chats') }),
+          row({ compact: true, start: icon('shield'), title: 'Privacy', sub: S.snap?.transfers ? `Files: ${ROUTE_WORD[S.transferSettings?.route ?? ROUTE_DEFAULT].toLowerCase()}` : null, chev: true, onclick: () => go('set-privacy') }),
           row({ compact: true, start: icon('bell'), title: 'Notifications', sub: [ALERT_WORD[N.alerts], wakeLine()].filter(Boolean).join(' · ') || null, chev: true, onclick: () => go('set-notify') })),
         sec(LOCAL || SHELL ? 'This phone' : 'This computer'),
         list(row({ compact: true, start: icon('lock'), title: 'Lock', sub: lockLine(), chev: true, onclick: () => go('set-lock') }),
@@ -4724,7 +5054,7 @@
     if (S.push?.mode !== 'builtin' || !S.stay || S.stay.exempt || S.stay.asked) return;
     S.stay = await STAY.battery(await ask({ title: 'Let it run in the background?', text: 'Without this, Android may pause the connection to save battery.', yes: 'Allow', no: 'Not now', danger: false }));
   }
-  const relayLine = (R) => (R?.state === 'refused' ? `Relay refused: ${R.detail ?? R.code}` : RELAY_SAYS[R?.state] ?? null);
+  const relayLine = (R) => (R?.state === 'refused' ? `The relay refused it. ${plain({ check: R.code, message: R.detail })}` : RELAY_SAYS[R?.state] ?? null);
   const pushBlock = () => {
     const P = S.push;
     if (!P) return null;
@@ -4982,14 +5312,42 @@
       put(body, noteCard(),
         st ? [sec('New people\'s messages'), radios('New people\'s messages', TIERS, st.new_tier ?? 'friend', (v) => set({ new_tier: v })),
           h('div', { class: 'list' }, toggle('Show when I\'m online', 'to new people', st.new_presence === true, (v) => set({ new_presence: v }))),
-          // "Always relay my media" (THREAT-MODEL.md §2.20): per profile; calls and direct transfers only through the relay host.
-          typeof st.relay_media === 'boolean' ? [sec('Privacy'), h('div', { class: 'list' }, toggle('Always relay my media', st.relay_media
-            ? 'Contacts never learn this device\'s addresses. Calls go through the relay host, large transfers are slower; the host sees that you connected and how much, not what.'
-            : 'Off: calls and transfers go direct when they can, and the contact sees this device\'s addresses', st.relay_media, (v) => set({ relay_media: v })))] : null,
           h('div', { class: 'list' }, toggle('Send seen receipts', st.seen_receipts !== false ? 'They see ✓✓ once you have read their messages' : 'Off: they see one tick, never when you read', st.seen_receipts !== false, (v) => set({ seen_receipts: v })))]
           : C.say ? null : h('p', { class: 'pad help' }, 'Loading…'),
         inlineError(C.say),
         h('div', { class: 'pad' }, btn('Clear all chat history…', clear, { kind: 'danger' })));
+    };
+  });
+
+  // ---- Settings → Privacy (UX review 10): how files go, for everyone (the route: through the relay, direct, Tor), the
+  // people with a choice of their own (set on their page, under More), and "Always relay my media" for calls too.
+  screen('set-privacy', {}, () => {
+    const body = h('div');
+    mount(page({ title: 'Privacy', body: [body] }));
+    const P = { s: null, st: null, L: null, say: null };
+    const load = async () => {
+      const [s_, st, L] = await Promise.all([backend.call('GET', '/api/settings').catch((e) => { P.say = e; return null; }),
+        S.snap?.transfers ? backend.call('GET', '/api/transfers/settings').catch(() => null) : null, S.snap?.transfers ? transfersNow() : null]);
+      Object.assign(P, { s: s_ ?? P.s, st: st ?? P.st, L: L ?? P.L });
+      if (st) S.transferSettings = { ...S.transferSettings, ...st };
+    };
+    const run = async (fn) => { P.say = null; try { await fn(); } catch (e) { P.say = e; } await load(); await refresh(); };
+    void load().then(refresh);
+    return () => {
+      const st = P.st, daemon = !!st && !!(st.tor_daemon?.serve || st.tor_daemon?.connect), route = st?.route ?? ROUTE_DEFAULT;
+      const mine = Object.entries(P.L?.route ?? {}).filter(([did, r]) => r && contactBy(did) && !ownAgent(contactBy(did)));
+      put(body, noteCard(), inlineError(P.say),
+        st ? [sec('How files go'), radios('How files go', routeChoices(daemon || route === 'tor'), route, (v) => run(() => backend.call('POST', '/api/transfers/settings', { route: v }))),
+          h('p', { class: 'pad help' }, 'For everyone. Your own agents: always direct. A person can have their own: their page, under More.'),
+          mine.length ? [sec('Their own choice'), list(mine.map(([did, r]) => row({ compact: true, title: contactBy(did).name, sub: ROUTE_WORD[r], attrs: { 'data-route': did },
+            end: tbtn('Default', () => run(() => backend.call('POST', '/api/transfers/direct', { contact: did, route: null }))) })))] : null,
+          daemon ? h('div', { class: 'list' }, toggle('Tor when there is no direct path', 'Your address stays hidden', !!st.tor, (v) => run(() => backend.call('POST', '/api/transfers/settings', { tor: v })))) : null,
+          !st.direct_available && !st.pick ? h('p', { class: 'pad warn' }, 'Direct is not available here: install sigelo-transfer beside sigelo-agent.') : null] : null,
+        // "Always relay my media" (THREAT-MODEL.md §2.20): per profile; calls and direct transfers only through the relay host.
+        P.s && typeof P.s.relay_media === 'boolean' ? [sec('Calls'), h('div', { class: 'list' }, toggle('Always relay my media', P.s.relay_media
+          ? 'Contacts never learn this device\'s addresses. Calls go through the relay host, large transfers are slower; the host sees that you connected and how much, not what.'
+          : 'Off: calls and transfers go direct when they can, and the contact sees this device\'s addresses', P.s.relay_media, (v) => run(() => backend.call('POST', '/api/settings', { relay_media: v }))))] : null,
+        !P.s && !P.say ? h('p', { class: 'pad help' }, 'Loading…') : null);
     };
   });
 
@@ -5034,9 +5392,11 @@
   });
 
   // Profiles (apps/android/README.md): several identities in one app, the active one open; the chip's sheet switches.
+  // The four words said once, here (UX review 12): what they are for, in one sentence.
+  const WORDS_LINE = () => h('p', { class: 'help pad', 'data-words-line': '' }, 'Your four words: people compare them with theirs to know it is really you.');
   async function openProfiles() {
     if (!PROFILES) {
-      sheet({ title: 'Profiles', lead: 'This page is one identity. Profiles are in the phone app.', body: [list(row({ start: h('span', { class: 'dot' }), title: profileName(), sub: wordsLine(myWords()), end: icon('check') }))] });
+      sheet({ title: 'Profiles', lead: 'This page is one identity. Profiles are in the phone app.', body: [list(row({ start: h('span', { class: 'dot' }), title: profileName(), sub: wordsLine(myWords()), end: icon('check') })), WORDS_LINE()] });
       return;
     }
     await Promise.all([loadProfiles(), walletNow()]);
@@ -5054,7 +5414,7 @@
       list(P.profiles.map((p) => row({ start: h('span', { class: `dot${p.id === P.active ? '' : ' off'}` }), title: profLabel(p, P.profiles), attrs: { 'data-profile': p.id },
         sub: [p.words ? wordsLine(p.words) : p.kind ? null : 'Not set up yet', p.kind === 'remote' ? 'A computer\'s page' : null].filter(Boolean).join(' · '),
         end: [p.kind === 'words' ? walletEnd(p) : null, p.id === P.active ? h('span', { class: 'ok', 'aria-label': 'In use' }, icon('check') ?? '✓') : null],
-        onclick: p.id === P.active ? () => closeSheet() : () => run(() => PROFILES.use(p.id)) }))),
+        onclick: p.id === P.active ? () => closeSheet() : () => run(() => PROFILES.use(p.id)) }))), WORDS_LINE(),
       h('div', { class: 'pad btns' }, btn('Add', () => (full ? run(() => PROFILES.add('create')) : addProfile()), { ic: 'plus' }), btn('Manage', () => go('profiles-manage'))),
       full ? h('p', { class: 'help pad' }, `At most ${P.limit} profiles: remove one to add another.`) : null, say] });
   }
@@ -5670,7 +6030,7 @@
   // as the Chats tab, with a filter); a tap sends it there and opens that chat: a text by POST /api/send or /api/groups/send, a file
   // by POST /api/transfers/send {to | group, doc} as a picked one goes (a picture with its preview; the same size rules). Cancel,
   // Back or any other screen drops it. One at a time: a second replaces the first, on this screen too. GTK: later (plan-2026-11).
-  const SH = { cur: null };
+  const SH = { cur: null }, STILL_MS = 5000;
   /** The share dropped here and in the shell (a file already taken is a doc of this profile: nothing held there). */
   function dropShare(s = SH.cur) {
     if (!s || SH.cur !== s) return;
@@ -5709,7 +6069,8 @@
     return items.filter((x) => !f || String(x.name).toLowerCase().includes(f)).sort((a, b) => b.at - a.at || String(a.name).localeCompare(String(b.name))).map((x) => x.row());
   }
   screen('share-to', {}, () => {
-    const mine = SH.cur, pre = h('div', { class: 'pad' }), say = h('div', { class: 'pad' }), lst = h('div');
+    let timed = false;
+    const opened = Date.now(), mine = SH.cur, pre = h('div', { class: 'pad' }), say = h('div', { class: 'pad' }), lst = h('div');
     const q = input({ type: 'search', placeholder: 'Filter', 'aria-label': 'Filter chats' });
     const draw = () => { const r = shareRows(q.value); put(lst, r.length ? h('div', { class: 'list' }, r) : h('p', { class: 'pad muted' }, q.value.trim() ? 'No chat by that name.' : 'No chats yet: pair with someone first.')); };
     q.addEventListener('input', draw);
@@ -5723,9 +6084,16 @@
       put(pre, h('div', { class: 'card', 'data-share-preview': text ? 'text' : 'file' }, text
         ? h('p', { class: 'wrap' }, mine.text.length > 280 ? `${mine.text.slice(0, 280)}…` : mine.text)
         : row({ title: mine.name, sub: `${mbOf(mine.size)}${mine.type ? ` · ${mine.type}` : ''}` })));
-      put(say, S.note ? inlineError(S.note) : null);
-      // Not readable (another window holds this identity, busy; the page did not start): why, never "Loading…" for good.
-      if (!S.snap) { put(lst, S.fatal ? inlineError(S.fatal) : h('p', { class: 'pad muted' }, 'Loading…')); return; }
+      // A refusal (busy: another page of this app holds this profile) as the one card, with Cancel; what was shared waits.
+      const cancel = () => { dropShare(mine); back(); }, waits = text ? 'The text waits here.' : /^image\//i.test(mine.type ?? '') ? 'The photo waits here.' : 'The file waits here.';
+      put(say, S.note ? inlineError(S.note, { cancel, waits }) : null);
+      // Not readable (another window holds this identity, busy; the page did not start): why, never "Loading…" for good;
+      // waiting for the page more than 5 s: "Still connecting…" (Cancel is under it).
+      if (!S.snap) {
+        if (!S.fatal && !timed && Date.now() - opened < STILL_MS) { timed = true; setTimeout(() => { timed = false; if (SH.cur === mine && !S.snap) void refresh(); }, STILL_MS + 50 - (Date.now() - opened)); }
+        put(lst, S.fatal ? h('div', { class: 'pad' }, inlineError(S.fatal, { cancel, waits })) : h('p', { class: 'pad muted', role: 'status', 'data-connecting': '' }, Date.now() - opened < STILL_MS ? 'Connecting…' : 'Still connecting…'));
+        return;
+      }
       // The chats from this page's own state at once, no relay waited for; the groups' list read (local too), then drawn again.
       draw();
       const had = S.groups;

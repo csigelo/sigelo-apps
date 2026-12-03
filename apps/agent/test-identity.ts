@@ -59,7 +59,7 @@ ok('init over an identity: refused, naming it and where a code goes, never "move
       && JSON.stringify(at.body['claims']) === JSON.stringify(claims) && (at.body['exp'] as number) - (at.body['iat'] as number) === 7 * 86400
       && at.body['admission'] === 'invite' && at.body['admission_by'] === iss.did && verifySig(iss.genesis.key, at.body, at.sig), a.stdout + a.stderr);
   rr(HS, ['add-issuer', JSON.stringify(iss.genesis)]);
-  const add = rr(HS, ['add-attestation', '-'], a.stdout), b = JSON.parse(rr(HS, ['bundle']).stdout) as Bundle, v = verify(b, Math.floor(Date.now() / 1000) + 5);
+  const add = rr(HS, ['add-attestation', '-'], a.stdout), b = JSON.parse(rr(HS, ['bundle']).stdout) as import('sigelo').Bundle, v = verify(b, Math.floor(Date.now() / 1000) + 5);
   ok('…the subject stores it (add-attestation -) and its bundle verifies with the claim, none rejected', add.status === 0 && (v.attestations[iss.did] ?? []).some((x) => x.ctx === 'sigelo-service/0' && JSON.stringify(x.claims) === JSON.stringify(claims)) && v.rejected.attestations === 0, add.stderr + JSON.stringify(v));
   const no = (args: string[], code: string, input?: string): boolean => { const r = rr(HI, ['attest', ...args], input); return r.status !== 0 && r.stdout === '' && r.stderr.includes(code); };
   const base = ['--subject', sub.did, '--claims', '{"a":1}'];

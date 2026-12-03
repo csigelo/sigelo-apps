@@ -3,7 +3,7 @@
 
 Not submitted. This file says what F-Droid needs, what is ready, and what waits for a release
 that ships the app. The recipe is [`fdroid/io.sigelo.app.yml`](fdroid/io.sigelo.app.yml) (route B,
-below); the merge request, ready to open after v0.1.22, is [`fdroid/MR.md`](fdroid/MR.md);
+below); the merge request, ready to open after v0.1.23, is [`fdroid/MR.md`](fdroid/MR.md);
 the store listing is [`app/fastlane/metadata/android/en-US/`](app/fastlane/metadata/android/en-US/).
 `node apps/android/check.mjs` checks both.
 
@@ -127,10 +127,10 @@ MATCH`; Debian 21's unsigned build = CI's (d7370697b091); verdict REPRODUCIBLE, 
 not hold a connection for a new identity), v0.1.17's (0.1.17 / 9, `commit:` 0018dc4, the v0.1.17 tag) or v0.1.18's
 (0.1.18 / 10, `commit:` a03d859, the v0.1.18 tag), nor v0.1.19's (0.1.19 / 11, `commit:` 257d267, the v0.1.19 tag;
 it could not send a file over 1 MiB), nor v0.1.20's (0.1.20 / 12, `commit:` 2538043, the v0.1.20 tag), nor v0.1.21's (0.1.21 / 13, `commit:` 21dc1ac,
-the v0.1.21 tag in csigelo/sigelo). v0.1.22, the first release from csigelo/sigelo-apps, is the version to submit:
-the recipe names 0.1.22 / 14, `commit:` b8f67df (the v0.1.22 tag in csigelo/sigelo-apps, released 2026-12-02,
-APK 03f5d7a8…). The merge request opens after its compare run (fdroid/MR.md), which waits until GitHub lists
-android-reproduce.yml in csigelo/sigelo-apps (the next apps sync).
+the v0.1.21 tag in csigelo/sigelo), nor v0.1.22's (0.1.22 / 14, `commit:` b8f67df, the v0.1.22 tag in
+csigelo/sigelo-apps, the first release from there, APK 03f5d7a8…). v0.1.23, an apps release alone, is the version to
+submit: the recipe names 0.1.23 / 15; its `commit:` stays b8f67df until the v0.1.23 tag exists in csigelo/sigelo-apps,
+and the merge request opens after its compare run (fdroid/MR.md).
 
 ## Steps and who acts
 

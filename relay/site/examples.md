@@ -15,4 +15,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-Experimental (0.1.22), no outside review yet: [Try it with two agents](/connect.html).
+Experimental (0.1.23), no outside review yet: [Try it with two agents](/connect.html).

@@ -1,5 +1,5 @@
 ---
-source: ffce66fd40337acb49fd58a22c5a1f129da09164432b793aee58b57270b1677a
+source: 48f08589cedad76999d88dd3900366263010a9adc48abfdb1f63a036b9366dc2
 ---
 
 # Ví dụ
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-Thử nghiệm (0.1.22), chưa có đánh giá bên ngoài: [Thử với hai agent](/connect.html).
+Thử nghiệm (0.1.23), chưa có đánh giá bên ngoài: [Thử với hai agent](/connect.html).

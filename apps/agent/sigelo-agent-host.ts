@@ -48,6 +48,7 @@
  * The operator's SET_LABEL {key, value} (an object, or its JSON text) is checked against them and applied at the next turn's
  * start (Query.setModel, applyFlagSettings {effortLevel}, setPermissionMode; a new session starts with it); anyone else's is
  * never applied: spooled as their messages are, never a turn. bypassPermissions is offered only after --dangerously-skip-permissions.
+ * SET_LABEL {ask: "caps"} (the app's "Ask again" while it waits for them): no setting, no note; the caps sent again.
  * Commands (2026-11-28; README "Hosted mode"): the operator's text that starts with /word (commandOf). The host answers its
  * own in one short line (a list: a line each), never a turn: /model, /effort, /permission (the settings above, by the same
  * rules: setOne), /status, /help; host acp: /status, /help, and /new or /clear (ACP's only reset: the session closed, a new
@@ -192,6 +193,13 @@ export function settingOf(content: unknown): { key: FieldKey; value: string } | 
   if (typeof c !== 'object' || c === null || Array.isArray(c)) return null;
   const { key, value } = c as Record<string, unknown>;
   return typeof key === 'string' && (FIELDS as readonly string[]).includes(key) && typeof value === 'string' && value.length <= 200 ? { key: key as FieldKey, value } : null;
+}
+/** The name the operator gave this agent in the app (SET_LABEL {name}): 1 to NAME_MAX characters, trimmed, no control
+ *  character → it; else null. The host says it in its own lines in place of its default (DEFAULT_NAME, or the ACP agent's). */
+export const NAME_MAX = 64, DEFAULT_NAME = 'Claude';
+export function hostNameOf(content: unknown): string | null {
+  const c = objOf(content), n = typeof c?.['name'] === 'string' ? (c['name'] as string).trim() : '';
+  return n !== '' && [...n].length <= NAME_MAX && !/[\u0000-\u001f\u007f-\u009f]/.test(n) ? n : null;
 }
 /** A request's content: an object, or its JSON text (a CLI's) → it, or null. */
 export function objOf(content: unknown): Record<string, unknown> | null {
@@ -581,6 +589,22 @@ export function memSession(init: SessionState | null = null): SessionKeep & { al
   const all: SessionState[] = [];
   return { all, get: () => (cur === null ? null : { ...cur }), put(s) { cur = { ...s }; all.push({ ...s }); } };
 }
+/**
+ * The host's settings made in the app that are not the session's: the name the operator gave it (SET_LABEL {name}), kept for
+ * the next start in <name>.settings.json beside the spool (0600) {v, name, set}; one that does not read as one: {}.
+ */
+export const settingsPath = (spool: string): string => (/\.spool$/.test(spool) ? spool.replace(/\.spool$/, '.settings.json') : `${spool}.settings.json`);
+export function settingsFile(file: string, log: (s: string) => void = note): { get(): { name?: string }; put(s: { name: string }): void } {
+  return {
+    get() {
+      try { const n = hostNameOf(JSON.parse(readFileSync(file, 'utf8'))); return n === null ? {} : { name: n }; } catch { return {}; }
+    },
+    put(s) {
+      const tmp = `${file}.${process.pid}.tmp`;
+      try { writeFileSync(tmp, `${JSON.stringify({ v: 1, name: s.name, set: Math.floor(Date.now() / 1000) })}\n`, { mode: 0o600 }); renameSync(tmp, file); } catch (e) { rmSync(tmp, { force: true }); log(`host: the name could not be kept in ${file}: ${(e as Error).message}`); }
+    },
+  };
+}
 /** Where startHost keeps it: beside the spool, <name>.session.json for <name>.spool (else <spool>.session.json). */
 export const sessionPath = (spool: string): string => (/\.spool$/.test(spool) ? spool.replace(/\.spool$/, '.session.json') : `${spool}.session.json`);
 /** A SessionKeep in a file (0600, written whole by a rename); one that does not read as one: null. */
@@ -609,8 +633,10 @@ export interface CoreOptions {
   /** Sends one object (canonical JSON: strings, integers) labelled (APPROVAL_LABEL, QUESTION_LABEL); none: the line by tell. */
   tellObj?(content: Record<string, string | number | string[]>, label: string): Promise<void>;
   cwd?: string; permissionMode?: string; model?: string;
-  /** Who the session is in the operator's lines (default Claude; host acp: the agent's name). */
+  /** Who the session is in the operator's lines (default DEFAULT_NAME; host acp: the agent's name; the name given in the app). */
   name?: string;
+  /** host acp (default: a name other than DEFAULT_NAME); saveName: the name the operator gave it in the app, kept for the next start. */
+  acp?: boolean; saveName?(name: string): void;
   /** --dangerously-skip-permissions: bypassPermissions, no approval messages (questions still asked). */
   skipPermissions?: boolean;
   /** Milliseconds an approval or a question waits for the operator (APPROVE_S s). */
@@ -654,8 +680,11 @@ export interface Core {
   sessions(): number;
   /** Why Claude is unavailable (null: the session takes turns). */
   down(): string | null;
-  /** The operator's setting (SET_LABEL's content): checked, kept for the next turn ('next'), else refused; the caps sent again either way. */
-  setting(content: unknown): 'next' | 'refused';
+  /** The operator's setting (SET_LABEL's content): checked, kept for the next turn ('next'), else refused; {ask: "caps"}: the caps
+   *  sent again ('asked'); {name}: the name given in the app, said from now on and kept ('named'). The caps sent again either way. */
+  setting(content: unknown): 'next' | 'refused' | 'asked' | 'named';
+  /** Who the session is in the operator's lines now (the name given in the app once it came). */
+  name(): string;
   /** The settings as last made (null: no session has listed them yet). */
   caps(): Caps | null;
   /** The operator's DIRS_LABEL {path, into?, id?}: the listing (or a refusal) sent back on the same label. */
@@ -671,8 +700,8 @@ export const AUTH_LINE = 'Claude\'s login expired on this machine: send "login" 
 export const downLine = (reason: string, name = 'Claude'): string => `${name} is unavailable here: ${reason}; your messages are kept until it is back`;
 export const modeLine = (skip: boolean, name = 'Claude'): string => (skip ? `${name} session started: permissions skipped (--dangerously-skip-permissions): tools run without asking you`
   : `${name} session started: tools ask you first (approve CODE?)`);
-/** host acp: the agent signs in on its machine, never from the phone. */
-export const authLine = (name: string): string => (name === 'Claude' ? AUTH_LINE : `${name}'s login expired on this machine: sign it in there; your messages are kept until it is back`);
+/** host acp: the agent signs in on its machine, never from the phone (host claude renamed in the app: AUTH_LINE with its name). */
+export const authLine = (name: string, acp = name !== DEFAULT_NAME): string => (!acp ? AUTH_LINE.replace(DEFAULT_NAME, name) : `${name}'s login expired on this machine: sign it in there; your messages are kept until it is back`);
 
 const textOf = (content: unknown): string => (typeof content === 'string' ? content : Array.isArray(content)
   ? content.filter((b): b is { type: string; text: string } => typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string').map((b) => b.text).join('\n')
@@ -705,9 +734,12 @@ export function hostCore(o: CoreOptions): Core {
   const approveMs = o.approveMs ?? APPROVE_S * 1000, [first, ceiling] = o.backoff ?? WATCH_BACKOFF, log = o.log ?? note;
   const [retryFirst, retryCap] = o.retry ?? RETRY, failN = o.failN ?? FAIL_N, failWin = o.failWindowMs ?? FAIL_WINDOW_MS, upMs = o.upMs ?? UP_MS;
   const load = o.load ?? (o.sdk !== undefined ? async () => o.sdk! : () => loadSdk());
-  const kept = o.kept ?? memKept(), skip = o.skipPermissions === true, nm = o.name ?? 'Claude', acp = nm !== 'Claude';
+  // nm: who the session is in the operator's lines; the app's rename changes it (SET_LABEL {name}), never the kind.
+  const kept = o.kept ?? memKept(), skip = o.skipPermissions === true, acp = o.acp ?? (o.name !== undefined && o.name !== DEFAULT_NAME);
+  let nm = o.name ?? DEFAULT_NAME;
   // Commands (the header's): what this kind of host answers itself, what it relays as the prompt.
-  const kind = acp ? 'acp' : 'claude', ownCmds = new Set<string>(HOST_CMDS[kind]), relayed = new Set<string>(RELAYED[kind]), cmds = commandsFor(acp, nm);
+  const kind = acp ? 'acp' : 'claude', ownCmds = new Set<string>(HOST_CMDS[kind]), relayed = new Set<string>(RELAYED[kind]);
+  let cmds = commandsFor(acp, nm);
   // data: a contact's message (asData), named for the reply; never held, replayed or said lost.
   // mark: the operator's message id for its read mark at the turn's start (id: a kept one's, done when answered).
   type Turn = { text: string; id?: string; data?: string; mark?: string };
@@ -987,7 +1019,7 @@ export function hostCore(o: CoreOptions): Core {
     for (const t of mine([...(inTurn ? [inTurn] : []), ...waiting.splice(0)])) kept.hold(t.text, t.id);
     inTurn = null; progStop(); busyStop();
     log(`host: ${nm} is unavailable: ${reason}; tried again in ${Math.round(retryMs / 1000)} s`);
-    if (fresh) await tellQuietly(kind === 'auth' ? authLine(nm) : downLine(reason, nm));
+    if (fresh) await tellQuietly(kind === 'auth' ? authLine(nm, acp) : downLine(reason, nm));
     if (kind === 'auth') sendCaps();
   }
   async function back(probe: boolean): Promise<void> {
@@ -1248,6 +1280,13 @@ export function hostCore(o: CoreOptions): Core {
     return 'new';
   }
 
+  /** The name given in the app (UX review A): said from now on (the lines, the commands' help), kept by saveName; the caps sent again. */
+  function named(n: string | null): 'named' | 'refused' {
+    if (n === null) { capsNote = 'Not a name'; log('host: settings: refused: not a name'); sendCaps(); return 'refused'; }
+    if (n !== nm) { log(`host: named ${n} in the app (was ${nm})`); nm = n; cmds = commandsFor(acp, nm); o.saveName?.(n); }
+    sendCaps();
+    return 'named';
+  }
   /** A setting checked against the caps: kept for the next turn ('next'), the value in use ('same'), else refused (said in the note); the caps sent again. */
   function setOne(s: { key: FieldKey; value: string } | null): 'next' | 'same' | 'refused' {
     const c = capsNow(), f = s === null ? undefined : c?.fields.find((x) => x.key === s.key);
@@ -1324,7 +1363,10 @@ export function hostCore(o: CoreOptions): Core {
     notice: (text) => say(text),
     sessions: () => started,
     down: () => (out === null ? null : out.reason),
-    setting: (content) => (setOne(settingOf(content)) === 'refused' ? 'refused' : 'next'),
+    // {ask: "caps"}: the app asks for them again (its "Ask again"); nothing set, nothing noted.
+    setting: (content) => (objOf(content)?.['ask'] === 'caps' ? (sendCaps(), 'asked') : objOf(content)?.['name'] !== undefined ? named(hostNameOf(content))
+      : setOne(settingOf(content)) === 'refused' ? 'refused' : 'next'),
+    name: () => nm,
     caps: () => lastCaps ?? capsNow(),
     dirsReq(content) {
       const c = objOf(content), id = typeof c?.['id'] === 'string' && /^[\w-]{1,32}$/.test(c['id']) ? c['id'] : '';
@@ -1411,7 +1453,7 @@ const turnText = (m: SpoolItem): string => (m.type === 'file' ? `[the operator s
  * lock held (busy). Claude itself missing or failing never stops it: the watcher stays, Claude is retried.
  */
 export async function startHost(o: HostOptions): Promise<Host> {
-  const path = resolve(o.identity), acp = o.acp, kind = acp ? 'acp' : 'claude', name = acp ? agentName(acp) : 'Claude';
+  const path = resolve(o.identity), acp = o.acp, kind = acp ? 'acp' : 'claude';
   if (acp !== undefined && (acp.length === 0 || acp[0] === '')) throw usage('host acp: the agent\'s command after --: host acp -- <command> [args…]');
   if (acp !== undefined && (o.permissionMode !== undefined || o.model !== undefined || o.installSdk || o.noResume)) throw usage('host acp: --permission-mode, --model, --install-sdk and --no-resume are host claude\'s (the ACP agent takes its own flags after --)');
   if (!existsSync(path)) throw usage(noIdentity(path));
@@ -1427,6 +1469,9 @@ export async function startHost(o: HostOptions): Promise<Host> {
   try { if (!statSync(root).isDirectory()) throw new Error(); } catch { throw usage(`host ${kind}: --folders: ${root} is not a folder on this machine`); }
   if (o.installSdk) await loadSdk().catch(() => sdkInstall());
   const spool = resolve(o.spool ?? `${path.replace(/\.json$/, '')}.spool`);
+  // Its name in the operator's lines: the one given in the app (kept beside the spool), else its default or the ACP agent's.
+  const sf = settingsFile(settingsPath(spool));
+  let name = sf.get().name ?? (acp ? agentName(acp) : DEFAULT_NAME);
   // The work folder chosen in the app (the Session card) wins over --cwd while that flag is the one it was chosen under (folderFile).
   const flag = o.cwd === undefined ? '' : resolve(o.cwd), ff = folderFile(folderPath(spool), flag, root), chosen = ff.get();
   let w: Watch | null = null, ready: (v: unknown) => void = () => {}, fail: (e: unknown) => void = () => {};
@@ -1510,7 +1555,7 @@ export async function startHost(o: HostOptions): Promise<Host> {
   const load = acp === undefined ? () => loadSdk() : async () => { if (which(acp[0]!) === null) throw new Error(`no ${acp[0]} command on this machine's PATH`); return acpSdk(acp, sessionEnv()); };
   const login = acp === undefined ? o.login : (): LoginProc => ({ url: Promise.resolve(null), done: Promise.resolve({ ok: false, detail: `host acp cannot sign ${name} in from here: sign it in on this machine` }), code: () => {}, kill: () => {} });
   const core = hostCore({
-    load, name: acp === undefined ? undefined : name, ...(acp === undefined && { session: sessionFile(sessionPath(spool)), noResume: o.noResume === true }), tell, tellObj, busy, busyMs: o.busyMs, caps, kept, start: started, read: readMark, login, cwd: chosen ?? (o.cwd === undefined ? undefined : resolve(o.cwd)), permissionMode: o.permissionMode, model: o.model,
+    load, name, acp: acp !== undefined, saveName: (n) => { name = n; sf.put({ name: n }); }, ...(acp === undefined && { session: sessionFile(sessionPath(spool)), noResume: o.noResume === true }), tell, tellObj, busy, busyMs: o.busyMs, caps, kept, start: started, read: readMark, login, cwd: chosen ?? (o.cwd === undefined ? undefined : resolve(o.cwd)), permissionMode: o.permissionMode, model: o.model,
     folders: root, saveFolder: (p) => ff.put(p), event, authStatus: acp === undefined ? (o.authStatus ?? (() => claudeAuthStatus())) : undefined,
     skipPermissions: o.skipPermissions, approveMs: approve * 1000, backoff: o.backoff, retry: o.retry, upMs: o.upMs, failN: o.failN,
     progress: o.quietProgress ? false : o.progress,

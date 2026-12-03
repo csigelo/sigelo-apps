@@ -242,7 +242,8 @@ export function firstRun(box, api, { show = true } = {}) {
     const name = text({ value: C.name, attrs: { maxlength: '20' } });
     const relay = text({ value: C.relay }), net = netSelect(C.net);
     const next = button(C.join ? 'Join' : 'Next', null, true);
-    const s = screen({ title: 'Name this phone', steps: C.join ? null : step(1), h2: C.join ? null : 'What should your agents call this phone?',
+    // UX review 13: the first screen says what it asks in its title, no question about agents yet; the network under More options.
+    const s = screen({ title: 'Name this phone', steps: C.join ? null : step(1),
       lead: C.join ? 'We make your identity on this phone now. Then you protect it with 25 words or a password.' : null, primary: next,
       body: [field('Name', name, `${NAME_RULE} People you pair with name you themselves.`), fold('More options', field('Monero network', net), field('Relay', relay))] });
     next.onclick = busy(next, s, async () => {

@@ -269,6 +269,24 @@ try {
   // The direct switch: friend contacts are asked once; own ones are on.
   ok(await failure(() => send(file('small.bin', seeded('s', 1000)))) === 'direct_ask', 'send to a friend contact, the direct switch not set: direct_ask');
   ok(X.list({ carrier: A.c, identity: A.identity }).out.length === 0, 'and nothing was sent');
+  // The route (the app's Settings → Privacy): a default for everyone answers instead of the question; per contact over it.
+  const R = (direct, settings = {}) => ({ direct, settings });
+  ok(X.routeFor(R({}, { route: 'relay' }), { did: 'd', tier: 'friend' }) === 'relay' && X.directFor(R({}, { route: 'relay' }), { did: 'd', tier: 'friend' }) === true
+    && X.directFor(R({}, { route: 'tor' }), { did: 'd', tier: 'friend' }) === false && X.routeFor(R({}, { route: 'tor' }), { did: 'd', tier: 'own' }) === 'direct'
+    && X.routeFor(R({ d: 'relay' }, { route: 'tor' }), { did: 'd', tier: 'friend' }) === 'relay' && X.routeFor(R({ d: false }), { did: 'd', tier: 'own' }) === 'tor',
+    'routeFor: per contact first ("relay" kept), own direct, then the default; directFor reads relay as direct, tor as off');
+  const dset = X.settings({ identity: A.identity, patch: { route: 'relay' } });
+  const noFile = await failure(() => send(join(dir, 'not-there.bin')));
+  ok(dset.route === 'relay' && noFile !== 'direct_ask' && noFile !== 'accepted' && !(Object.keys(X.list({ carrier: A.c, identity: A.identity }).route).length), `a default route set: the send is not asked (it got to the file: ${noFile}), nothing kept per contact`);
+  const sr = X.setRoute({ carrier: A.c, identity: A.identity, contact: 'bob', route: 'tor' }), L1 = X.list({ carrier: A.c, identity: A.identity });
+  ok(sr.route === 'tor' && sr.uses === 'tor' && L1.route[sr.did] === 'tor' && L1.direct[sr.did] === false, 'setRoute: bob tor, listed (route tor, direct false)');
+  X.setRoute({ carrier: A.c, identity: A.identity, contact: 'bob', route: 'relay' });
+  const L2 = X.list({ carrier: A.c, identity: A.identity });
+  ok(L2.route[sr.did] === 'relay' && L2.direct[sr.did] === true, 'setRoute relay: listed relay, direct true for older pages');
+  const back = X.setRoute({ carrier: A.c, identity: A.identity, contact: 'bob', route: null });
+  ok(back.route === null && back.uses === 'relay' && !(sr.did in X.list({ carrier: A.c, identity: A.identity }).route) && await failure(() => X.setRoute({ carrier: A.c, identity: A.identity, contact: 'bob', route: 'fast' })) === 'usage',
+    'setRoute null: the default again (relay); a route not one of three: usage');
+  ok(X.settings({ identity: A.identity, patch: { route: null } }).route === null && await failure(() => X.settings({ identity: A.identity, patch: { route: 'x' } })) === 'usage', 'settings route null: none again; a bad one: usage');
   A.c.setTier('bob', 'own'); B.c.setTier('alice', 'own');
   // The accept rule would land small files from an own contact unasked: asked here until its own part below.
   ok(X.settings({ identity: B.identity }).auto_mb === 25 && X.settings({ identity: B.identity, patch: { auto_mb: 0 } }).auto_mb === 0, 'the accept rule: 25 MB by default; 0 (always ask) kept');

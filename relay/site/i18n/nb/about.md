@@ -1,5 +1,5 @@
 ---
-source: 6fb6445493b9b78b6b650ae216357b3db5038fc88a616406177cdf39ec3fc45c
+source: 6f17c22bdbe9fc8c254516a0aa57e5ff6a4e207a48e3ece2bd3907dadc9388f1
 ---
 
 # Om sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-Eksperimentell (0.1.22). Bare krypterte meldinger forlater maskinen din: bare de to agentene kan lese dem.
+Eksperimentell (0.1.23). Bare krypterte meldinger forlater maskinen din: bare de to agentene kan lese dem.
 
 ::: cta
 [Se eksempler →](/examples.html)

@@ -325,6 +325,33 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   ok(/setIntent\(i\);\s*opened\(i\);\s*shared\(i\);/.test(ma) && /if \(saved == null\) shared\(getIntent\(\)\);/.test(ma) && /Intent\.ACTION_SEND\.equals\(i\.getAction\(\)\)/.test(ma)
     && /FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY\) != 0\) return;/.test(ma) && !/ACTION_SEND_MULTIPLE/.test(code(ma) + code(jbl)),
     'share: ACTION_SEND handed to the bridge at a start (not a restart, not from the recent apps) and onNewIntent; SEND_MULTIPLE nowhere');
+  // The busy card's Try again (ui.js busyCard, UX review 5) reloads the page: the bridge tells a share it still holds to the new
+  // page (shareEv posted to each new port), so "The photo waits here" holds; the reload is the bridge's.
+  { const ui = read(REPO, 'apps', 'agent', 'ui.js');
+    ok(/if \(shareEv != null\) \{\s*post\(mine, shareEv\);/.test(jbl) && /function busyCard\(\{ cancel, waits \} = \{\}\) \{[\s\S]{0,200}?LOCAL\?\.reload/.test(ui) && /case "reload":/.test(jbl)
+      && ui.includes("'Still connecting…'") && !/'Loading…'/.test(ui.slice(ui.indexOf("screen('share-to'"), ui.indexOf('LOCAL?.shared?.on?.('))),
+      'share, busy: Try again reloads the page (the bridge\'s reload) and the held share is told to the new page; Share to… says "Still connecting…", never "Loading…"'); }
+  // UX review 10 (the page the app ships): no question in the middle of a send; how files go is Settings → Privacy's, per
+  // person under More; Tor offered only where a tor daemon answers (never on the phone); the Files screen names no address.
+  { const ui = read(REPO, 'apps', 'agent', 'ui.js');
+    ok(!ui.includes('Direct with') && !ui.includes('Allow direct') && ui.includes("screen('set-privacy'") && /const routeChoices = \(tor\) => \[/.test(ui) && /tor \? \['tor'/.test(ui)
+      && ui.includes("'POST', '/api/transfers/direct', { contact: did, route:") && !ui.includes('No tor daemon found'),
+      'UX review 10: no mid-send network question; Settings → Privacy holds how files go (Tor only with a daemon), a person\'s own route on their page'); }
+  // UX review 11: a person's Chat settings, the rarely used under one folded More (a long scroll on a small screen, trimmed).
+  { const ui = read(REPO, 'apps', 'agent', 'ui.js'), page_ = ui.slice(ui.indexOf("screen('chat-info'"), ui.indexOf('// ---- A hosted agent\'s settings'));
+    const more = page_.slice(page_.indexOf("'data-chat-more'"), page_.indexOf("more.addEventListener('toggle'"));
+    ok(more.length > 0 && ["radios('This is'", 'autoBox(c)', "title: 'How files go'", "toggle('Sees when I\\'m online'", "title: 'Clear this chat'", "title: 'Delete this chat'", 'btn(`Block ${c.name}…`'].every((x) => more.includes(x))
+      && page_.indexOf('muteToggle(c, did)') > page_.indexOf("'data-chat-more'") && !more.includes('muteToggle'),
+      'UX review 11: Chat settings for a person: This is, Their files, How files go, online, Clear, Delete, Block under More; Mute on top'); }
+  // UX review 12: the chip on every tab root is the name only; the hint about switching only with two profiles or more.
+  { const ui = read(REPO, 'apps', 'agent', 'ui.js'), fill = ui.slice(ui.indexOf('function fillChip()'), ui.indexOf('const TABS = '));
+    ok(fill.includes("h('b', null, profileName())") && !fill.includes('wordsLine') && /PROFILES && \(S\.profiles\?\.profiles\?\.length \?\? 0\) >= 2 && rows\.length && prefs\.get\('hint-switch'\)/.test(ui),
+      'UX review 12: the profile chip shows the name only; the switch hint only with two profiles or more'); }
+  // Item 14: a code block's Copy goes the app's one copy path (copy(): the clipboard, else a prompt to copy from), its text as is.
+  { const ui = read(REPO, 'apps', 'agent', 'ui.js'), css = read(REPO, 'apps', 'agent', 'ui.css');
+    ok(/class: 'copycode'[^\n]*return copy\(safeText\(body\)\);/.test(ui) && /async function copy\(text, btn\) \{\s*try \{ await navigator\.clipboard\.writeText\(text\);/.test(ui)
+      && /\.msg \.codeblock \{[^}]*border: 1px solid var\(--border\)/.test(css) && !/\(\?<[!=]/.test(ui),
+      'item 14: a code block bordered, its Copy through copy() (the clipboard) with its text exactly; no lookbehind for older WebViews'); }
   // One page per process (2026-12-02: a share opened a second page, refused busy by the identity's lock, "Loading…" forever):
   // a second MainActivity hands its intent to the running one, brings that task to the front and finishes before any WebView.
   const oc = /protected void onCreate\(Bundle saved\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';

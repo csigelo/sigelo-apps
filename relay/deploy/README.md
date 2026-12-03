@@ -133,6 +133,8 @@ RENEWED_LINEAGE=/etc/letsencrypt/live/relay.sigelo.ai /etc/letsencrypt/renewal-h
 **Firewall.** Open 443/tcp (nginx, MQTT over WebSocket included), 8883/tcp (the broker itself, not
 proxied), 80/tcp (certbot, and the redirect to https), 3478/udp and tcp and 49160-49400/udp (STUN and TURN, below).
 
+**Deploy.** `relay/deploy/deploy.sh [--from <apps clone>]` runs on a clean clone of the apps repository (origin csigelo/sigelo-apps) whose HEAD is on origin/main: it stages that commit's relay/ folder, tests and hashes it, and records the apps repository's commit; it refuses any other clone, the private tree included.
+
 **Deploy user.** `deploy/deploy.sh` logs in as `sigelo`, whose keys sshd reads from
 `/etc/ssh/authorized_keys/sigelo`, a file only root writes; the user may not use cron or at.
 `site/deploy/server-setup.sh --relay` sets this up. To revoke a deploy key, rerun it with

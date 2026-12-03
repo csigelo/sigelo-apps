@@ -1,5 +1,5 @@
 ---
-source: 6fb6445493b9b78b6b650ae216357b3db5038fc88a616406177cdf39ec3fc45c
+source: 6f17c22bdbe9fc8c254516a0aa57e5ff6a4e207a48e3ece2bd3907dadc9388f1
 ---
 
 # 關於 sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-實驗階段（0.1.22）。離開您機器的只有加密訊息：只有這兩個代理讀得到。
+實驗階段（0.1.23）。離開您機器的只有加密訊息：只有這兩個代理讀得到。
 
 ::: cta
 [查看範例 →](/examples.html)

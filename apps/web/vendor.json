@@ -195,7 +195,7 @@
   },
   "vendor/contact/page.mjs": {
    "from": "apps/contact/page.mjs",
-   "sha256": "d30726bce297c0894db8cd8c163c1a0fe7b5f3bcdb37a4627b6ce97403d84119"
+   "sha256": "02ccf0f452085316324a0611f38251bd925359d3a70e5f587965e0ab89cd56c3"
   },
   "vendor/contact/photo.mjs": {
    "from": "apps/contact/photo.mjs",
@@ -239,11 +239,11 @@
   },
   "vendor/contact/transfer-engine.mjs": {
    "from": "apps/contact/transfer-engine.mjs",
-   "sha256": "eff7314be5df19b8323abfeef12134f8b5bc70ab64b90397c76dcb54763cf38a"
+   "sha256": "315c0cfe2ac31cd2530ac5ed3d8394e5d482e0c85c52f03f56f92ae4d04bdcc3"
   },
   "vendor/contact/transfer-web.mjs": {
    "from": "apps/contact/transfer-web.mjs",
-   "sha256": "1ae5eaf655b0dcd89de6e6ef4d942c79e777ffde1d60c9ef86e0a46aec696f05"
+   "sha256": "48efccf81f63fe3d85083d2fdca65872a1d108384b11ace318bd74c8b706982f"
   },
   "vendor/contact/transfer.mjs": {
    "from": "apps/contact/transfer.mjs",
@@ -275,7 +275,7 @@
   },
   "vendor/package.json": {
    "from": "apps/agent/package.json",
-   "sha256": "41d5350bce3e27e9fe3d1868f2d2d8f27dab19dd1179403ace2ddcfbbbd5f74a"
+   "sha256": "c2b1e1e84aba0d28ac0652f04272e3af3e854cbf55bfdf6696accf96a0511c1e"
   },
   "vendor/remote-client.mjs": {
    "from": "apps/agent/remote-client.mjs",
@@ -307,11 +307,11 @@
   },
   "vendor/ui.css": {
    "from": "apps/agent/ui.css",
-   "sha256": "d2224a358da6638323a9ff2abc50657f7854d3a2928932fa750350b0ed2aa089"
+   "sha256": "b5f52bb95203b8dc1c0929b1e5955afb895afed3f4f6d83e6d217ff9a2fa43b5"
   },
   "vendor/ui.js": {
    "from": "apps/agent/ui.js",
-   "sha256": "3960de30a5577d6502ffd99ba5e1788c7ca4889c56746069b938030b47ffe43e"
+   "sha256": "2e82f23a74ca342733ae2c7673415bd8397cd72597192e0cf0ceb3f46904f13e"
   }
  }
 }

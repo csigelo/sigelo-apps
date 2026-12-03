@@ -311,6 +311,27 @@ const until = async (f: () => boolean, ms = 5000): Promise<boolean> => { const e
       && await set({ key: 'cwd', value: '/' }) === 'refused' && await set('model small') === 'refused' && last().note === 'Not a setting'
       && f('model').next === 'small' && f('permissionMode').next === undefined, JSON.stringify(last()));
   ok('…its JSON text (a CLI\'s) is taken too: permissionMode plan → next', await set('{"key":"permissionMode","value":"plan"}') === 'next' && f('permissionMode').next === 'plan' && last().note === undefined);
+  { const n = caps.length;
+    ok('…{ask: "caps"} (the app\'s Ask again): the caps sent again, nothing set, no note', await set({ ask: 'caps' }) === 'asked' && caps.length === n + 1 && last().note === undefined && f('permissionMode').next === 'plan' && f('model').next === 'small', JSON.stringify(last())); }
+  {
+    // UX review A: the name given in the app ({name}): said from now on, kept (saveName); not a name: refused, said in the note.
+    const saved: string[] = [], c2: Caps[] = [], s2: string[] = [];
+    const core2 = H.hostCore({ sdk: fake, tell: async (t) => { s2.push(t); }, caps: async (c) => { c2.push(c); }, saveName: (n) => { saved.push(n); }, progress: false, backoff: [30, 60], log: () => {} });
+    await until(() => c2.length >= 1);
+    const before = core2.name(), n0 = c2.length, r1 = core2.setting({ name: '  scout ' });
+    ok('host name: its default (DEFAULT_NAME) first; {name: " scout "} → named, said from now on (trimmed), kept once (saveName), the caps sent again',
+      before === H.DEFAULT_NAME && r1 === 'named' && core2.name() === 'scout' && saved.join() === 'scout' && await until(() => c2.length > n0), JSON.stringify([before, r1, saved]));
+    core2.input('/help');
+    ok('…its own lines say it: /help ends "any other /command goes to scout as typed", /login names it',
+      await until(() => s2.some((s) => s.includes('any other /command goes to scout as typed') && s.includes('/login: sign scout in again from here'))), JSON.stringify(s2.at(-1)));
+    ok('…the same name again (its JSON text, a CLI\'s): named, not kept twice', core2.setting(JSON.stringify({ name: 'scout' })) === 'named' && saved.length === 1);
+    const bad = [{ name: '' }, { name: '   ' }, { name: 'a\nb' }, { name: 'x'.repeat(65) }, { name: 7 }].map((x) => core2.setting(x));
+    ok('…not a name (empty, blank, a control character, over 64, not a string) → refused, "Not a name" in the note; the name stays',
+      bad.every((r) => r === 'refused') && core2.name() === 'scout' && await until(() => c2.at(-1)?.note === 'Not a name'), JSON.stringify([bad, c2.at(-1)?.note]));
+    ok('…the kind stays: a host claude named scout says its login line as claude does ("send login"); an ACP agent\'s says sign it in there',
+      H.authLine('scout', false).startsWith('scout\'s login expired on this machine: send "login"') && H.authLine('Hermes').includes('sign it in there') && H.authLine(H.DEFAULT_NAME) === H.AUTH_LINE);
+    await core2.close();
+  }
   core.input('hello');
   await until(() => sent.includes('hi operator'));
   ok('…applied at the next turn\'s start, before it (setModel, setPermissionMode); announced again with the new values, nothing waiting',
@@ -1033,6 +1054,17 @@ console.log('up to date in 2s');
   ok('host acp: caps.session: the folder, the login unknown and not from here', c3[0]?.session?.folder === join(R, 'a10') && JSON.stringify(c3[0]?.session?.login) === '{"state":"unknown","here":false}', JSON.stringify(c3[0]?.session));
   await ac.close();
 
+  {
+    // The name given in the app (UX review A), kept beside the spool for the next start.
+    const D = tmpHome('host-settingsfile'), sp = H.settingsPath(join(D, 'agent.local.spool'));
+    ok('settingsPath: <name>.settings.json beside <name>.spool', sp === join(D, 'agent.local.settings.json') && H.settingsPath(join(D, 'box')) === join(D, 'box.settings.json'));
+    const sf = H.settingsFile(sp, () => {});
+    ok('settingsFile: none yet → {}', sf.get().name === undefined);
+    sf.put({ name: 'scout' });
+    ok('settingsFile: kept (0600), read back', sf.get().name === 'scout' && (process.platform === 'win32' || (statSync(sp).mode & 0o777) === 0o600));
+    writeFileSync(sp, '{"v":1,"name":"a\\u0007b"}');
+    ok('settingsFile: a kept name that is not one → {}', sf.get().name === undefined);
+  }
   // The folder chosen in the app, kept beside the spool: it wins over the same --cwd; a changed --cwd wins over it.
   const D = tmpHome('host-folderfile'), ff = H.folderPath(join(D, 'agent.local.spool'));
   ok('folderPath: <name>.folder.json beside <name>.spool', ff === join(D, 'agent.local.folder.json') && H.folderPath(join(D, 'box')) === join(D, 'box.folder.json'));
@@ -1263,10 +1295,20 @@ try {
       && (process.platform === 'win32' || (statSync(H.folderPath(SPOOL)).mode & 0o777) === 0o600), JSON.stringify(nw));
   await cw('send', 'agent', JSON.stringify({ do: 'folder', path: V }), '--label', H.SESSION_LABEL);
   const rf = await labelled(H.SESSION_LABEL, (c) => c['event'] === 'refused');
+  // UX review A: the name given in the app (the operator's sigelo-host-set/0 {name}), said in its lines, kept beside the spool;
+  // the pal's never applied.
+  await cp('send', 'agent', JSON.stringify({ name: 'mallory' }), '--label', H.SET_LABEL);
+  await cw('send', 'agent', JSON.stringify({ name: 'scout' }), '--label', H.SET_LABEL);
+  const named = await until(() => { try { return JSON.parse(readFileSync(H.settingsPath(SPOOL), 'utf8'))['name'] === 'scout'; } catch { return false; } }, 30000);
+  ok('the name given in the app on the relay: the operator\'s {name} → the host says it (core.name) and keeps it beside the spool (<name>.settings.json, 0600); the pal\'s not applied',
+    named && host.core.name() === 'scout' && (process.platform === 'win32' || (statSync(H.settingsPath(SPOOL)).mode & 0o777) === 0o600), JSON.stringify([host.core.name()]));
   ok('…a folder outside --folders: refused (outside), nothing changed', rf?.['reason'] === 'outside' && JSON.parse(readFileSync(H.folderPath(SPOOL), 'utf8'))['cwd'] === join(FR, 'two'), JSON.stringify(rf));
   await host.close();
   host = await H.startHost({ identity: file(V), spool: SPOOL, approveTimeout: 60, backoff: [50, 100], quiet: true, folders: F, cwd: join(F, 'one'), noResume: true });
   ok('host started again with the same --cwd (the systemd unit\'s): the folder chosen in the app wins', await until(() => host!.core.caps()?.session?.folder === join(FR, 'two'), 20000), JSON.stringify(host.core.caps()?.session));
+  await cw('send', 'agent', '/help');
+  ok('…and the name given in the app: kept across the restart, said in its lines (/help: any other /command goes to scout as typed)',
+    host.core.name() === 'scout' && await opGets((s) => s.includes('any other /command goes to scout as typed')) !== undefined, host.core.name());
   await host.close();
   host = await H.startHost({ identity: file(V), spool: SPOOL, approveTimeout: 60, backoff: [50, 100], quiet: true, folders: F, cwd: F, noResume: true });
   ok('…the unit\'s --cwd edited since: it wins, the kept choice dropped', await until(() => host!.core.caps()?.session?.folder === FR, 20000) && !existsSync(H.folderPath(SPOOL)), JSON.stringify(host.core.caps()?.session));

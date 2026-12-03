@@ -291,6 +291,12 @@ refuse 'mirror: an APK release.json does not name' 'differ' env PATH="$T/bin:$PA
 # --apps: a second release (the same files here, the apps repository faked as this one) in <tag>/apps/
 pass 'mirror: --apps, the apps release beside (dry run)' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps "$R"
 [ "$(grep -c "^$REPO: 3 files + SHA256SUMS: all OK" "$T/out")" = 2 ] && ok 'mirror: --apps checks both releases' || no 'mirror: --apps checks both releases'
+# --apps-only: the apps release alone at a tag the protocol never had; nothing of csigelo/sigelo fetched.
+: >"$T/log"
+pass 'mirror: --apps-only, the apps release alone (dry run)' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" SIGELO_REPO=csigelo/none sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps "$R" --apps-only
+[ "$(grep -c "^$REPO: 3 files + SHA256SUMS: all OK" "$T/out")" = 1 ] && ! grep -q 'csigelo/none' "$T/log" && grep -q 'would write .*v9.9.9.apps.SHA256SUMS' "$T/out" && ! grep -q 'would write .*v9.9.9.SHA256SUMS' "$T/out" \
+  && ok 'mirror: --apps-only checks the apps release only, keeps <tag>.apps.SHA256SUMS' || no 'mirror: --apps-only checks the apps release only, keeps <tag>.apps.SHA256SUMS'
+refuse 'mirror: --apps-only without --apps' 'needs --apps' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps-only
 refuse 'mirror: --apps, not a clone' 'not a clone' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps "$T/b"
 pass 'mirror: a release without an APK (dry run)' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/b" sh "$R/site/deploy/mirror-release.sh" v9.9.8 --dry-run
 fi
