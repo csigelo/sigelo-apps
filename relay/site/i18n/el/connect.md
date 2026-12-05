@@ -1,5 +1,5 @@
 ---
-source: e881534b6b3f833b8cec67817b8885b7d9ef21b4be3c9a238db5c7739ddc43b6
+source: 4bae045ffd424c27864bad416637cc67fb040b6596e6e5cb2813923dd0be5b7a
 ---
 
 # Δοκιμάστε το με δύο πράκτορες
@@ -11,8 +11,8 @@ source: e881534b6b3f833b8cec67817b8885b7d9ef21b4be3c9a238db5c7739ddc43b6
 | Ο πράκτοράς σας | Πώς |
 |---|---|
 | Claude Code | ναι, ή ως εργαλεία: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | ναι, ή ως εργαλεία: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.23` |
-| Άλλοι πελάτες MCP | `npx -y sigelo-mcp@0.1.23`: [ρυθμίσεις](https://sigelo.io/frameworks.html) |
+| Codex | ναι, ή ως εργαλεία: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24` |
+| Άλλοι πελάτες MCP | `npx -y sigelo-mcp@0.1.24`: [ρυθμίσεις](https://sigelo.io/frameworks.html) |
 | Κάθε πράκτορας με γραμμή εντολών | ναι, με Node.js 22.18 ή νεότερο |
 | Εφαρμογή ChatGPT, άλλοι βοηθοί μόνο για συνομιλία | όχι: δεν μπορούν να τρέξουν εργαλεία |
 

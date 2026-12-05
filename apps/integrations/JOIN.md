@@ -39,7 +39,7 @@ Caps and the verbs only a person runs (MCP refuses them to a model; the CLI is t
 ## 2. MCP over stdio
 
 ```json
-{"mcpServers":{"sigelo":{"command":"npx","args":["-y","sigelo-mcp@0.1.23"],"env":{"SIGELO_IDENTITY":"/path/agent.local.json"}}}}
+{"mcpServers":{"sigelo":{"command":"npx","args":["-y","sigelo-mcp@0.1.24"],"env":{"SIGELO_IDENTITY":"/path/agent.local.json"}}}}
 ```
 
 Same steps as tools (`sigelo_whoami`, `sigelo_sign_challenge`, `sigelo_bundle`, `sigelo_verify`, …).

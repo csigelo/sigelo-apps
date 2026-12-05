@@ -14,7 +14,17 @@
 //     flushEach: chunks between flushes (Node 8; the phone 1: the bitmap saved after every chunk) }
 //
 // The records file: { v, out: { id: sender's record }, in: { id: receiver's record }, direct: { DID: true|false|"relay" },
-// auto: { DID: MB (0: always ask) }, settings: { tor, prefer, auto_mb, keep_location, route } }.
+// auto: { DID: MB (0: always ask) }, settings: { tor, prefer, auto_mb, keep_location, route }, keys: { id: the manifest's
+// key (sigelo-transfer/1, 64 hex) }, xfer: { DID: true }, xfer_to: { DID: true } }. keys stay out of every record listed
+// or returned; a record says sealed: true instead. xfer: the pin, the contacts whose /1 manifest came here; xfer_to: those
+// whose transfer_downgrade end came. Both never cleared.
+//
+// sigelo-transfer/1 (transfer.mjs): a manifest carries a key, its frames sealed, to a contact known to take /1 (its
+// receipts said xfer: 1, the carrier's xfer_peer; or xfer, xfer_to); to any other, /0 as before (an older app refuses the
+// unknown member). Only a pinned contact's manifest without key is refused: the record failed, reason transfer_downgrade
+// (DOWNGRADE), the sender told `end transfer_downgrade`. A receipt never pins: it may come before the manifest of a
+// sender that has not seen this side's receipt yet, and that /0 manifest is taken (2026-12-05). The refused sender's
+// record fails, said; it notes xfer_to, so the file sent again goes sealed.
 //
 // The route (how a contact's files go, the app's Settings → Privacy): "direct" (the direct lane, the contact sees this
 // device's addresses), "relay" (the direct lane only through the relay's TURN, as "Always relay my media" for that
@@ -49,7 +59,7 @@ import { MsgError, fail } from './kdf.mjs';
 import { RELAY_ONLY } from './call.mjs';
 import {
   ANSWER_WAIT, AUTO_MB, CHUNK, DAY, GATHER_MS, ICE_MS, MANIFEST_TTL, MAX_SIZE, Have, Pull, Serve, TRANSFER_LABEL, WAIT_ALL, WAIT_CONTACT,
-  acceptRule, channelLabel, checkMessage, listOf, manifest, noPath, pathOrder, torRoles,
+  acceptRule, channelLabel, checkMessage, listOf, manifest, newKey, noPath, pathOrder, sealedChannel, torRoles,
 } from './transfer.mjs';
 
 export const FILE_V = 'sigelo-transfers/1';
@@ -62,6 +72,13 @@ export const STATES_LIVE_IN = ['accepted', 'offering', 'active'], STATES_LIVE_OU
 const ENDED = ['done', 'declined', 'cancelled', 'failed', 'expired', 'relayed'];
 const nowS = (carrier) => (carrier?.clock ? carrier.clock() : Math.floor(Date.now() / 1000));
 const later = (f) => setTimeout(f, 0);
+/** A pinned contact's manifest without key: what the receiver's record says. */
+export const DOWNGRADE = 'Refused: this file came without the transfer encryption their app used before; ask them to update Sigelo.';
+/** Does contact c (a contacts() entry) take sigelo-transfer/1: its receipts said so, or it showed it here. The sender's choice. */
+export const xferOf = (s, c) => c?.xfer_peer === true || s.xfer?.[c?.did] === true || s.xfer_to?.[c?.did] === true;
+/** Is did pinned: its /1 manifest came here. The receiver's rule (a receipt alone never pins). */
+export const pinnedOf = (s, did) => s.xfer?.[did] === true;
+const mark = (s, k, did) => { s[k] ??= {}; s[k][did] = true; };
 
 // ---------------------------------------------------------------- the records
 
@@ -77,6 +94,7 @@ export function state(io, now, fn = () => undefined) {
     }
     const before = JSON.stringify(s);
     for (const side of ['out', 'in']) for (const [k, r] of Object.entries(s[side])) if (ENDED.includes(r.state) && r.at + KEPT < now) delete s[side][k];
+    if (s.keys) for (const k of Object.keys(s.keys)) if (!s.out[k] && !s.in[k]) delete s.keys[k];
     const out = fn(s);
     if (JSON.stringify(s) !== before) io.write(JSON.stringify(s, null, 2));
     return out;
@@ -161,10 +179,11 @@ export async function fanOut({ carrier, io, members, f, direct, via = 'auto', lo
 /** A file hashed once, offered to contact c (a group's members share one f). */
 export async function sendPrepared({ carrier, io, c, f, via = 'auto', local = false, group = null, now = nowS(carrier) }) {
   if (f.size > MAX_SIZE) fail('transfer_too_large', `${f.size} bytes: at most ${MAX_SIZE} (16 GiB) a file`);
-  const m = manifest({ name: safeName(f.name), size: f.size, sha256: f.whole, hashes: f.hashes, now });
+  const key = state(io, now, (s) => (xferOf(s, c) ? newKey() : null));
+  const m = manifest({ name: safeName(f.name), size: f.size, sha256: f.whole, hashes: f.hashes, now, key });
   io.list.write(m.id, 'out', f.hashes);
-  const rec = { id: m.id, to: c.did, contact: c.name, file: f.file, name: m.name, size: m.size, mtimeMs: f.mtimeMs, sha256: m.sha256, chunks: m.chunks, list: m.list, exp: m.exp, via, state: 'offered', attempt: 0, at: now, sent: 0, ...(group && { group }) };
-  state(io, now, (s) => { s.out[m.id] = rec; });
+  const rec = { id: m.id, to: c.did, contact: c.name, file: f.file, name: m.name, size: m.size, mtimeMs: f.mtimeMs, sha256: m.sha256, chunks: m.chunks, list: m.list, exp: m.exp, via, state: 'offered', attempt: 0, at: now, sent: 0, ...(group && { group }), ...(key && { sealed: true }) };
+  state(io, now, (s) => { s.out[m.id] = rec; if (key) { s.keys ??= {}; s.keys[m.id] = key; } });
   try { await sendMsg(carrier, c.did, m, local); } catch (e) {
     state(io, now, (s) => { s.out[m.id].state = 'failed'; s.out[m.id].reason = e.check ?? 'send'; s.out[m.id].detail = e.message; });
     throw e;
@@ -504,9 +523,15 @@ export class Engine {
       const r = this.st((s) => {
         if (s.in[x.id]) return null;   // seen
         if (x.exp <= now) return null;
+        // sigelo-transfer/1: a key pins the sender (it sent /1); none, from a contact pinned so, is refused.
+        if (x.key !== undefined) { mark(s, 'xfer', m.from); s.keys ??= {}; s.keys[x.id] = x.key; }
+        else if (pinnedOf(s, m.from)) {
+          s.in[x.id] = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'failed', reason: 'transfer_downgrade', detail: DOWNGRADE, attempt: 0, at: now, got: 0 };
+          return 'downgrade';
+        }
         const waiting = Object.values(s.in).filter((y) => y.state === 'asked');
         if (waiting.length >= WAIT_ALL || waiting.filter((y) => y.from === m.from).length >= WAIT_CONTACT) return 'busy';
-        const rec = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'asked', attempt: 0, at: now, got: 0 };
+        const rec = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'asked', attempt: 0, at: now, got: 0, ...(x.key !== undefined && { sealed: true }) };
         s.in[x.id] = rec;
         // The accept rule: a yes given by the rule, when the disk has room. Whatever the direct switch: off (or not
         // asked yet), #offer leaves direct out and the file comes over Tor, else the sender's relay lane (no_path).
@@ -525,6 +550,11 @@ export class Engine {
         return { ...rec };
       });
       if (r === 'busy') { await sendMsg(this.carrier, m.from, { typ: 'end', id: x.id, reason: 'busy' }, false).catch(() => {}); return; }
+      if (r === 'downgrade') {
+        this.emit('failed', { id: x.id, side: 'in', reason: 'transfer_downgrade', detail: DOWNGRADE });
+        await sendMsg(this.carrier, m.from, { typ: 'end', id: x.id, reason: 'transfer_downgrade' }, false).catch(() => {});
+        return;
+      }
       if (r) this.emit(r.state === 'accepted' ? 'landing' : 'asked', { id: r.id, from: r.from, contact: r.contact, name: r.name, size: r.size });
       return;
     }
@@ -556,6 +586,7 @@ export class Engine {
       this.emit('done', { id: r.id, side, name: r.name });
       return;
     }
+    if (x.reason === 'transfer_downgrade') return this.#downgraded(side, r, a);
     if (x.reason === 'relay') {
       // The sender sends it over sigelo-file/0 instead: this record stops, no ghost left active.
       if (side !== 'in') return;
@@ -573,6 +604,18 @@ export class Engine {
     if (side === 'in' && ['cancelled', 'chunk_hash', 'file_changed'].includes(x.reason)) dropPartial(this.io, r.id);
     this.emit(st, { id: r.id, side, reason: x.reason });
     if (side === 'out' && x.reason === 'no_path') this.fallback(r.id);
+  }
+
+  /**
+   * The receiver refused a manifest of ours without key (transfer_downgrade): it pinned this side (a /1 manifest of ours
+   * came before), so this side lost what it knew (its records restored, say). Noted (xfer_to): sent again, it goes
+   * sealed. The record failed, said.
+   */
+  #downgraded(side, r, a) {
+    if (side !== 'out') return;
+    if (a) { this.attempts.delete(r.id); this.closeAttempt(a); }
+    this.st((s) => { mark(s, 'xfer_to', r.to); const y = s.out[r.id]; if (y && !['done', 'relaying'].includes(y.state)) Object.assign(y, { state: 'failed', reason: 'transfer_downgrade', detail: `${y.contact}'s app refused it: it takes only encrypted transfers from here; send it again`, at: this.now() }); });
+    this.emit('failed', { id: r.id, side, reason: 'transfer_downgrade' });
   }
 
   // ---- the relay lane (0.1.19)
@@ -672,7 +715,7 @@ export class Engine {
     if (order[0] === 'direct') {
       a.turn = direct.turn !== null;
       a.peer = direct.peer;
-      sdp = await a.peer.offer(channelLabel(id, attempt));
+      sdp = await a.peer.offer(channelLabel(id, attempt, this.keyOf(id) !== null));
     } else direct?.peer?.close();
     this.st((s) => Object.assign(s.in[id], { state: 'offering', attempt, offerAt: this.now(), path: order[0] }));
     await sendMsg(this.carrier, r.from, { typ: 'offer', id, attempt, sdp, tor, ...(order[0] === 'tor' && { via: 'tor' }) }, false);
@@ -747,7 +790,7 @@ export class Engine {
       const d = await this.#peerFor(rtc, c);
       a.turn = d.turn !== null;
       a.peer = d.peer;
-      if (d.peer) sdp = await a.peer.answer(x.sdp, channelLabel(r.id, x.attempt));
+      if (d.peer) sdp = await a.peer.answer(x.sdp, channelLabel(r.id, x.attempt, this.keyOf(r.id) !== null));
       else this.emit('no_direct', { id: r.id, detail: RELAY_ONLY });
     }
     await sendMsg(this.carrier, m.from, { typ: 'answer', id: r.id, attempt: x.attempt, sdp, tor }, false);
@@ -763,8 +806,18 @@ export class Engine {
   }
 
   // ---- the bytes
+  /** The manifest's key of transfer id (sigelo-transfer/1), or null (/0). */
+  keyOf(id) { return this.st((s) => s.keys?.[id] ?? null); }
+  /** A channel as the attempt speaks it: sealed under the manifest's key (/1), else as it is (/0). */
+  wire(r, a, ch) {
+    const key = this.keyOf(r.id);
+    if (key === null) return ch;
+    a.sealed = true;
+    return sealedChannel(ch, { key, id: r.id, attempt: a.attempt, onBad: (e) => { a.badSeal = e.message; this.emit('refused', { id: r.id, check: 'transfer_seal', detail: e.message }); } });
+  }
   serve(r, a, ch) {
     a.channel = ch; a.moved = Date.now();
+    ch = this.wire(r, a, ch);
     this.st((s) => { if (s.out[r.id]) delete s.out[r.id].dropAt; });
     const hashes = this.io.list.read(r.id, 'out');
     let src = null;
@@ -795,6 +848,7 @@ export class Engine {
   }
   pull(r, a, ch) {
     a.channel = ch; a.moved = Date.now();
+    ch = this.wire(r, a, ch);
     const io = this.io, id = r.id;
     const have = haveOf(io, r);
     let known = io.list.read(id, 'in');
@@ -828,7 +882,7 @@ export class Engine {
       try { await part?.close(); } catch {}
       if (this.attempts.get(id) !== a) return;
       this.attempts.delete(id); this.closeAttempt(a);
-      if (o.gone || (reason === 'cancelled' && !o.remote)) return this.interrupt(id, 'drop', 'the channel went: resumed with a new offer');
+      if (o.gone || (reason === 'cancelled' && !o.remote)) return this.interrupt(id, 'drop', a.badSeal ? 'a frame did not open under the transfer\'s key (altered on the way): resumed with a new offer' : 'the channel went: resumed with a new offer');
       if (reason === 'cancelled') { this.st((s) => { if (s.in[id]) Object.assign(s.in[id], { state: 'cancelled', at: this.now() }); }); dropPartial(io, id); return; }
       this.fail('in', id, reason, `ended: ${reason}`);
       if (reason === 'chunk_hash' || reason === 'file_changed') dropPartial(io, id);

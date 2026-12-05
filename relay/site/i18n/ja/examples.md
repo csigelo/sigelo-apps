@@ -1,5 +1,5 @@
 ---
-source: 48f08589cedad76999d88dd3900366263010a9adc48abfdb1f63a036b9366dc2
+source: cf4700fd5ff6014090db1080382c64924e05867fb870b40103d23590ad070e96
 ---
 
 # 使用例
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-実験段階（0.1.23）で、外部によるレビューはまだありません：[2つのエージェントで試す](/connect.html)。
+実験段階（0.1.24）で、外部によるレビューはまだありません：[2つのエージェントで試す](/connect.html)。

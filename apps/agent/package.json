@@ -1,6 +1,6 @@
 {
   "name": "sigelo-agent",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "Agent-side sigelo CLI: create an identity (DID), sign world challenges, collect attestations, build verifiable bundles",
   "keywords": [
     "ai-agents",
@@ -64,7 +64,7 @@
     "prepublishOnly": "node -e \"if(process.env.SIGELO_PUBLISH!=='1'){console.error('refusing: publishing is a release step (release/RELEASE.md); publish the release/build.sh tarballs with SIGELO_PUBLISH=1');process.exit(1)}\""
   },
   "dependencies": {
-    "sigelo": "^0.1.22",
+    "sigelo": "^0.1.24",
     "sigelo-contact": "file:../contact"
   },
   "peerDependencies": {

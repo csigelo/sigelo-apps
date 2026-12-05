@@ -57,11 +57,15 @@ const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence'
   'GET /api/transfers/settings', 'POST /api/transfers/settings', 'POST /api/kind',
   'GET /api/keeper', 'POST /api/keeper/agent', 'POST /api/keeper/policy', 'POST /api/keeper/approvers', 'POST /api/keeper/approve', 'POST /api/keeper/refuse', 'POST /api/keeper/restart',
   'POST /api/wallet/review', 'POST /api/wallet/send', 'GET /api/wallet/services', 'POST /api/wallet/service', 'GET /api/wallet/nodes', 'POST /api/wallet/node',
-  'POST /api/statement/sign'];
+  'POST /api/statement/sign',
+  // A standby's "Get the file" (multi-device M2): the seat sends a file's bytes to this device.
+  'POST /api/files/fetch'];
 export const SCOPES: Record<Scope, ReadonlySet<string>> = { read: new Set(READ), chat: new Set(CHAT), all: new Set(ALL) };
 export const isScope = (s: unknown): s is Scope => s === 'read' || s === 'chat' || s === 'all';
 /** Moving keys needs a human at the computer: never remote, whatever the scope. */
 export const deviceRoute = (pathname: string): boolean => pathname === '/api/devices' || pathname.startsWith('/api/devices/');
+/** Who sends and receives as you (multi-device M3, the seat): a human at the device, never remote, whatever the scope. */
+export const seatRoute = (pathname: string): boolean => pathname === '/api/seat' || pathname.startsWith('/api/seat/');
 
 // ---- base45 (RFC 9285)
 const B45 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
@@ -95,6 +99,7 @@ export async function remoteCall(scope: Scope, msg: { method: string; path: stri
   const b = msg.body === undefined ? {} : msg.body;
   if (url === null || !url.pathname.startsWith('/api/') || url.origin !== 'http://remote') return [404, { error: { check: 'route', message: 'not a route' } }];
   if (deviceRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'device routes are never remote: moving keys needs a human at the computer' } }];
+  if (seatRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'the seat is never remote: taking it needs a human at that device' } }];
   // The device's own (its picker, its camera, opening a file there): a human holding that phone, never a control.
   if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
   // A call holds the microphone of the device whose page took it: a human there, never a control.

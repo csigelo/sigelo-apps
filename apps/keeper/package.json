@@ -1,6 +1,6 @@
 {
   "name": "sigelo-spend",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "Monero keeper for AI agents: bounded per-agent spending and receiving, the agent never holds a key (sigelo)",
   "keywords": [
     "monero",
@@ -50,7 +50,7 @@
     "prepublishOnly": "node -e \"if(process.env.SIGELO_PUBLISH!=='1'){console.error('refusing: publishing is a release step (release/RELEASE.md); publish the release/build.sh tarballs with SIGELO_PUBLISH=1');process.exit(1)}\""
   },
   "dependencies": {
-    "sigelo": "^0.1.22"
+    "sigelo": "^0.1.24"
   },
   "devDependencies": {
     "typescript": "5.9.3"

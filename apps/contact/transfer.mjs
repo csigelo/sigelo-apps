@@ -7,16 +7,30 @@
 // over an abstract channel, and the order the paths are tried in.
 //
 // The messages (content of a TRANSFER_LABEL message; id: 32 hex digits, one per file offered):
-//   manifest  sender → receiver   {typ, id, name, size, sha256 (the file), chunk, chunks, list (SHA-256 of the chunk hashes), exp}
+//   manifest  sender → receiver   {typ, id, name, size, sha256 (the file), chunk, chunks, list (SHA-256 of the chunk hashes), exp, key?}
+//             key (sigelo-transfer/1): 32 random bytes, 64 hex; only to a contact known to take it (below)
 //   offer     receiver → sender   {typ, id, attempt, sdp (null: no direct path from this side), tor: {serve, connect}, via?: "tor"}
 //   answer    sender → receiver   {typ, id, attempt, sdp, tor}
 //   onion     the side that serves {typ, id, attempt, onion (56 base32), port, auth (x25519 client key, base64, or null), token (64 hex)}
 //   end       either side          {typ, id, reason, attempt?}   reason one of REASONS
+// End `transfer_downgrade`: a manifest without key from a contact that sent /1 before, refused (below).
 // End `relay` (0.1.19): the sender sends the file over sigelo-file/0 instead (file.mjs, at most 8 MiB); the receiver's
 // record stops there (relayed), its partial dropped.
 // The receiver offers because it pulls. Offer and answer ride signed envelopes naming id and attempt,
 // so the two identities authenticate the DTLS fingerprints and the onion address: the relay cannot sit
-// in the middle. Data channel label: `sigelo-transfer/0 <id> <attempt>`; any other is closed.
+// in the middle. Data channel label: `sigelo-transfer/0 <id> <attempt>`, or /1 for a manifest with key; any other is closed.
+//
+// sigelo-transfer/1 (design/pq-kex.md §2): the frames sealed under the manifest's key, so a file's bytes rest on the
+// X-Wing (ML-KEM-768 + X25519) envelope that carried the key, not on the channel's classical key exchange alone
+// (DTLS ECDHE, a Tor circuit): what is recorded today cannot be read once X25519 or P-256 alone falls. Per attempt
+// k = HKDF-SHA256(key, salt "sigelo-transfer/1", info id (16 bytes) ‖ attempt (u32 BE)); every frame but TOKEN goes as
+//   [type][nonce: 12 random bytes][AES-256-GCM(k, nonce, the frame after its type byte, AAD type ‖ id ‖ attempt)][tag: 16]
+// SEAL = 28 bytes more a frame, and a sealed frame is still at most FRAME bytes: DATA_MAX and HASHES_PER_FRAME leave
+// room for it (on /0 too: the receiver takes any length up to FRAME). A frame that does not open ends the attempt.
+// Who speaks /1: a contact whose seen receipt said xfer: 1 (carrier.mjs, xfer_peer) or whose /1 manifest or
+// transfer_downgrade end came here. A sender adds key only for such a contact (an older receiver refuses the unknown
+// field). The pin is the receiver's: a contact whose /1 manifest came, kept for good; a manifest without key from it
+// is refused (transfer_downgrade). A receipt never pins (it may come before a sender knows this side takes /1).
 //
 // The frames (binary, at most FRAME bytes each; on a Tor stream each behind a u32 BE length):
 //   LIST   sender    [1][u32 first index][32-byte chunk hashes…]   checked whole against the manifest's list
@@ -27,13 +41,15 @@
 // Back-pressure: the receiver asks again only after writing to disk; the sender stops above HIGH
 // buffered and goes on below LOW. A chunk whose SHA-256 is not the list's is asked once more, then
 // the transfer ends chunk_hash. Nothing is written before the receiver's operator said yes.
+import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, concatBytes, hexToBytes, randomBytes } from '@noble/hashes/utils.js';
+import { bytesToHex, concatBytes, hexToBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { fail } from './kdf.mjs';
 
 export const TRANSFER_LABEL = 'sigelo-transfer/0';
 export const CHUNK = 1 << 20, MAX_SIZE = 16 * 2 ** 30, MAX_CHUNKS = MAX_SIZE / CHUNK;
-export const FRAME = 65536, DATA_HEAD = 9, DATA_MAX = FRAME - DATA_HEAD, HASHES_PER_FRAME = Math.floor((FRAME - 5) / 32);
+export const TRANSFER_V1 = 'sigelo-transfer/1', NONCE = 12, TAG = 16, SEAL = NONCE + TAG;
+export const FRAME = 65536, DATA_HEAD = 9, DATA_MAX = FRAME - SEAL - DATA_HEAD, HASHES_PER_FRAME = Math.floor((FRAME - SEAL - 5) / 32);
 export const OUTSTANDING = 8, HIGH = 4 * CHUNK, LOW = CHUNK, RETRIES = 1;
 // Timings: a manifest lives 7 days; candidates gathered 3 s; an offer waits 10 minutes
 // for its answer, then ICE has 30 s.
@@ -43,7 +59,7 @@ export const WAIT_CONTACT = 8, WAIT_ALL = 64;
 // The accept rule's default: files up to 25 MB land without a question
 // from own agents and contacts and from friends whose words were compared.
 export const AUTO_MB = 25;
-export const REASONS = ['done', 'declined', 'cancelled', 'no_path', 'try_tor', 'chunk_hash', 'file_changed', 'busy', 'relay'];
+export const REASONS = ['done', 'declined', 'cancelled', 'no_path', 'try_tor', 'chunk_hash', 'file_changed', 'busy', 'relay', 'transfer_downgrade'];
 export const TYPS = ['manifest', 'offer', 'answer', 'onion', 'end'];
 export const T = { LIST: 1, WANT: 2, DATA: 3, END: 4, TOKEN: 5 };
 export const NAME_MAX_IN = 1024, SDP_MAX = 16384, ATTEMPT_MAX = 1000;
@@ -64,12 +80,15 @@ export const sha256Hex = (b) => hex(sha256(b));
 
 // ---------------------------------------------------------------- the messages
 
-/** A manifest for a file whose chunk hashes are known. → the message content. */
-export function manifest({ id = newId(), name, size, sha256: whole, hashes, now, h = sha256 }) {
+/** A manifest for a file whose chunk hashes are known (key: 64 hex, sigelo-transfer/1; null: /0). → the message content. */
+export function manifest({ id = newId(), name, size, sha256: whole, hashes, now, h = sha256, key = null }) {
   if (!int(size, 0, MAX_SIZE)) fail('transfer_too_large', `${size} bytes: at most ${MAX_SIZE} (16 GiB) a file`);
   if (hashes.length !== chunksOf(size) * 32) throw new TypeError('hashes: 32 bytes per chunk');
-  return { typ: 'manifest', id, name, size, sha256: whole, chunk: CHUNK, chunks: chunksOf(size), list: listOf(hashes, h), exp: now + MANIFEST_TTL };
+  if (key !== null && (typeof key !== 'string' || !HEX64.test(key))) throw new TypeError('key: 64 lowercase hex digits');
+  return { typ: 'manifest', id, name, size, sha256: whole, chunk: CHUNK, chunks: chunksOf(size), list: listOf(hashes, h), exp: now + MANIFEST_TTL, ...(key !== null && { key }) };
 }
+/** A transfer key (sigelo-transfer/1): 32 random bytes, hex. */
+export const newKey = (rng = randomBytes) => hex(rng(32));
 
 const SHAPES = {
   manifest: ['name', 'size', 'sha256', 'chunk', 'chunks', 'list', 'exp'],
@@ -78,7 +97,7 @@ const SHAPES = {
   onion: ['attempt', 'onion', 'port', 'auth', 'token'],
   end: ['reason'],
 };
-const MAY = { offer: ['via'], end: ['attempt'] };
+const MAY = { manifest: ['key'], offer: ['via'], end: ['attempt'] };
 /** A TRANSFER_LABEL message's content, checked for shape (transfer_message, transfer_too_large). → it. */
 export function checkMessage(x) {
   const bad = (why) => fail('transfer_message', `not a ${TRANSFER_LABEL} message: ${why}`);
@@ -97,6 +116,7 @@ export function checkMessage(x) {
       if (x.chunk !== CHUNK) bad(`chunk: ${CHUNK}`);
       if (x.chunks !== chunksOf(x.size)) bad(`chunks: ${x.size} bytes go in ${chunksOf(x.size)}`);
       if (!int(x.exp, 0, Number.MAX_SAFE_INTEGER)) bad('exp: unix seconds');
+      if (Object.hasOwn(x, 'key') && (typeof x.key !== 'string' || !HEX64.test(x.key))) bad('key: 64 lowercase hex digits');
       break;
     case 'offer': case 'answer':
       if (x.sdp !== null && (typeof x.sdp !== 'string' || x.sdp.length === 0 || x.sdp.length > SDP_MAX)) bad(`sdp: null or 1 to ${SDP_MAX} characters`);
@@ -116,8 +136,8 @@ export function checkMessage(x) {
   return x;
 }
 
-/** The data channel's label for an attempt. */
-export const channelLabel = (id, attempt) => `${TRANSFER_LABEL} ${id} ${attempt}`;
+/** The data channel's label for an attempt: sigelo-transfer/0, or /1 when the manifest had a key. */
+export const channelLabel = (id, attempt, sealed = false) => `${sealed ? TRANSFER_V1 : TRANSFER_LABEL} ${id} ${attempt}`;
 
 // ---------------------------------------------------------------- the frames
 
@@ -171,6 +191,88 @@ export function deframer(max = FRAME) {
 }
 /** A frame for a byte stream: its u32 BE length, then the frame. */
 export const enframe = (f) => { const b = new Uint8Array(4 + f.length); put32(b, 0, f.length); b.set(f, 4); return b; };
+
+// ---------------------------------------------------------------- sigelo-transfer/1: sealed frames
+
+const u32be = (n) => { const b = new Uint8Array(4); put32(b, 0, n); return b; };
+const bind = (id, attempt) => {
+  if (typeof id !== 'string' || !ID.test(id)) throw new TypeError('id: 32 lowercase hex digits');
+  if (!int(attempt, 1, ATTEMPT_MAX)) throw new TypeError(`attempt: 1 to ${ATTEMPT_MAX}`);
+  return concatBytes(hexToBytes(id), u32be(attempt));
+};
+/** An attempt's frame key: HKDF-SHA256(key, salt "sigelo-transfer/1", info id ‖ attempt), 32 bytes. key: 64 hex or 32 bytes. */
+export function frameKey(key, id, attempt) {
+  const k = typeof key === 'string' && HEX64.test(key) ? hexToBytes(key) : key;
+  if (!(k instanceof Uint8Array) || k.length !== 32) throw new TypeError('key: 32 bytes');
+  return hkdf(sha256, k, utf8ToBytes(TRANSFER_V1), bind(id, attempt), 32);
+}
+/**
+ * The sealer of an attempt (WebCrypto AES-256-GCM: the page's and Node's own). → { seal(frame) → sealed, open(sealed) → frame }
+ * (both async); open refuses (transfer_seal) a frame that is short, long or does not authenticate.
+ */
+export function sealer(key, id, attempt, { subtle = globalThis.crypto.subtle, rng = randomBytes } = {}) {
+  const b = bind(id, attempt), aad = (t) => { const a = new Uint8Array(1 + b.length); a[0] = t; a.set(b, 1); return a; };
+  const k = subtle.importKey('raw', frameKey(key, id, attempt), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  return {
+    async seal(f) {
+      if (!(f instanceof Uint8Array) || f.length < 2 || f.length > FRAME - SEAL) fail('transfer_frame', `a frame to seal is 2 to ${FRAME - SEAL} bytes`);
+      const iv = rng(NONCE), ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(f[0]), tagLength: 128 }, await k, f.subarray(1)));
+      const s = new Uint8Array(1 + NONCE + ct.length);
+      s[0] = f[0]; s.set(iv, 1); s.set(ct, 1 + NONCE);
+      return s;
+    },
+    async open(s) {
+      if (!(s instanceof Uint8Array) || s.length < 2 + SEAL || s.length > FRAME) fail('transfer_seal', `a sealed frame is ${2 + SEAL} to ${FRAME} bytes`);
+      let body;
+      try { body = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: s.subarray(1, 1 + NONCE), additionalData: aad(s[0]), tagLength: 128 }, await k, s.subarray(1 + NONCE))); } catch {
+        fail('transfer_seal', 'a frame that does not open under this attempt\'s key: altered, or not this transfer\'s');
+      }
+      const f = new Uint8Array(1 + body.length);
+      f[0] = s[0]; f.set(body, 1);
+      return f;
+    },
+  };
+}
+/**
+ * A channel (the shape above) whose frames go sealed (sigelo-transfer/1): sends are sealed at once and go in order;
+ * frames received open in order. The first that does not open: onBad(error), the channel closed, nothing after it
+ * delivered. buffered() counts frames still being sealed; 'low' also when they are all out and the channel is below LOW.
+ */
+export function sealedChannel(ch, { key, id, attempt, onBad = () => {}, subtle, rng } = {}) {
+  const box = sealer(key, id, attempt, { ...(subtle && { subtle }), ...(rng && { rng }) });
+  const on = { frame: [], low: [], close: [] };
+  let out = Promise.resolve(), inn = Promise.resolve(), pending = 0, closed = false, bad = false;
+  const lowNow = () => { for (const f of on.low) f(); };
+  ch.on('close', () => { closed = true; for (const f of on.close) f(); });
+  ch.on('low', lowNow);
+  ch.on('frame', (s) => {
+    if (bad) return;
+    const p = box.open(s).then((f) => ({ f }), (e) => ({ e }));
+    inn = inn.then(() => p).then(({ f, e }) => {
+      if (bad || closed) return;
+      if (e) { bad = true; try { onBad(e); } catch {} try { ch.close(); } catch {} return; }
+      for (const g of on.frame) g(f);
+    });
+  });
+  return {
+    send(f) {
+      if (closed || bad) throw new Error('closed');
+      const n = f.length + SEAL;
+      pending += n;
+      const p = box.seal(f).then((s) => ({ s }), (e) => ({ e }));
+      out = out.then(() => p).then(({ s, e }) => {
+        pending -= n;
+        if (closed) return;
+        if (e) { try { ch.close(); } catch {} return; }
+        try { ch.send(s); } catch { return; }
+        if (pending === 0 && ch.buffered() < LOW) lowNow();
+      });
+    },
+    buffered: () => ch.buffered() + pending,
+    close: () => ch.close(),
+    on(e, fn) { on[e].push(fn); },
+  };
+}
 
 // ---------------------------------------------------------------- the chunk bitmap (<id>.have)
 

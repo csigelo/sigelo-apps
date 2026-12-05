@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The direct path of a transfer in a page (apps/agent/TRANSFER.md "The phone app"): the WebView's own RTCPeerConnection
 // behind the interface of apps/transfer/rtc.mjs (werift, Node), so transfer-engine.mjs drives both alike
-// and a phone talks to a Node agent or another phone over the same `sigelo-transfer/0` channel.
+// and a phone talks to a Node agent or another phone over the same `sigelo-transfer/0` or `/1` channel.
 //
 //   const p = await peer({ stun, turn, gatherMs, RTC, policy })   RTC: the constructor (default globalThis.RTCPeerConnection);
 //                                                     turn: { urls, username, credential } (carrier.turnServer) or null;

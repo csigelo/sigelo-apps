@@ -68,12 +68,14 @@
 //                                                 permission asked at the first); refused "land" with why (no permission, no room)
 //   → {op:"big-open", id, uri | doc, name}        ← {id}         a file that landed (uri) or one this phone sent (doc), in the system's viewer
 //   → {op:"big-awake", id, on}                    ← {id}         FLAG_KEEP_SCREEN_ON while a transfer moves
-//   → {op:"stay", id, on?, battery?, notifications?} ← {id, on, exempt, asked, notify, notifyAsked, notifyBlocked}  Stay connected
+//   → {op:"stay", id, on?, battery?, notifications?} ← {id, on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet}  Stay connected
 //                                                 (StayConnected.java): on kept for the phone (default true; not per profile), the foreground
 //                                                 service follows; battery true: the system's prompt, each tap; notifications true: the system's
-//                                                 prompt while Android still shows it, else (notifyBlocked) the app's notification settings;
+//                                                 prompt while Android still shows it, else (notifyBlocked) the app's notification settings, or
+//                                                 the messages channel's own page when that channel is what is off or silent (notifyQuiet);
 //                                                 false only remembers the page's why was declined; exempt: battery optimisation off for the
-//                                                 app; notify: notifications allowed. Anything but booleans refused "stay"
+//                                                 app; notify: notifications allowed (the permission, the app's switch, the channel not off).
+//                                                 Anything but booleans refused "stay"
 //   → {op:"push", id, mode?, distributor?}        ← {id, mode, on, state, reason, distributors: [{id, name}], distributor, endpoint, p256dh, auth}
 //                                                 Push for the phone (not per profile): mode builtin (the default:
 //                                                 PushClient.java's own stream to push.sigelo.ai), app (UnifiedPush.java: the distributor named,
@@ -97,6 +99,10 @@
 //                                                 state only. held: another call (GSM, another VoIP app) took the voice focus. Every change
 //                                                 (a headset connected or gone, the focus lost or back): the event {ev:"route", current,
 //                                                 available, held}
+//   → {op:"call-ringback", id, on}               ← {id, sound}  the caller's ringback while the far end rings (CallService): the
+//                                                 voice-call stream on the call's route (a Bluetooth headset: once its SCO link is up, at
+//                                                 most 3 s later); off stops it. sound false: no call audio, another call holds the focus,
+//                                                 or the tone refused (the screen says no sound)
 //   → {op:"call-ring", id, on, name?}             ← {id, busy}   an incoming call while the app runs (in front, or kept by Stay connected): the
 //                                                 ringtone and vibration as the ringer mode allows (silent: none), and a heads-up notification
 //                                                 ("Incoming call", the caller's name; its tap opens the app); off: both stop. Closed app: B1/push.
@@ -126,7 +132,7 @@ import { streamSocket, wsOverStream } from './ws-over-stream.mjs';
 export const BRIDGE = 'sigelo-bridge/0';
 export const OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'mode', 'wiped', 'secure', 'bars', 'reload', 'open-settings', 'clip-clear', 'clip-copy', 'share', 'unlock', 'forget-profile', 'lock', 'notify', 'stay', 'push',
   'big-pick', 'big-photo', 'big-hash', 'big-stat', 'big-write', 'big-flush', 'big-digest', 'big-drop', 'big-free', 'big-land', 'big-open', 'big-awake',
-  'big-keep', 'big-url', 'mic', 'app-settings', 'share-take', 'share-drop', 'call', 'call-speaker', 'call-route', 'call-ring']);
+  'big-keep', 'big-url', 'mic', 'app-settings', 'share-take', 'share-drop', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback']);
 const PUSH_STATES = new Set(['off', 'none', 'pick', 'registering', 'ok', 'failed', 'unregistered', 'unavailable']);
 export const PUSH_MODES = Object.freeze(['builtin', 'app', 'off']);
 /** The shell's push answer or event → { mode, on, state, reason, distributors, distributor, endpoint, p256dh, auth } (unknown parts dropped). */
@@ -265,15 +271,15 @@ function makeBridge(info, port) {
       return {};
     },
     /**
-     * Stay connected → { on, exempt, asked, notify, notifyAsked, notifyBlocked }: { on } the switch; { battery } / { notifications }:
-     * true asks the system (notifyBlocked: Android no longer shows the prompt, its settings page opens), false remembers a declined why.
-     * Non-booleans refused "stay".
+     * Stay connected → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet }: { on } the switch; { battery } / { notifications }:
+     * true asks the system (notifyBlocked: Android no longer shows the prompt, its settings page opens; notifyQuiet: allowed, but the
+     * messages channel is silent in Android, that channel's page opens), false remembers a declined why. Non-booleans refused "stay".
      */
     async stay(o = {}) {
       const x = {};
       for (const k of ['on', 'battery', 'notifications']) if (o[k] !== undefined) { if (typeof o[k] !== 'boolean') throw new MsgError('stay', `${k}: true or false`); x[k] = o[k]; }
       const r = await request('stay', x);
-      return { on: r.on === true, exempt: r.exempt === true, asked: r.asked === true, notify: r.notify === true, notifyAsked: r.notifyAsked === true, notifyBlocked: r.notifyBlocked === true };
+      return { on: r.on === true, exempt: r.exempt === true, asked: r.asked === true, notify: r.notify === true, notifyAsked: r.notifyAsked === true, notifyBlocked: r.notifyBlocked === true, notifyQuiet: r.notifyQuiet === true };
     },
     /** Push (Built in or the push app) → the shell's state (pushState); { mode, distributor } as the op takes them. Anything else refused "push". */
     async push(o = {}) {
@@ -379,6 +385,8 @@ export function callAudio(bridge) {
     /** The call's audio mode and its foreground service, on at Call or Accept, off at the end. */
     async audio({ on, name: n } = {}) { await bridge.request('call', { on: on === true, ...(on === true && { name: name(n) }) }); },
     async speaker(on) { await bridge.request('call-speaker', { on: on === true }); },
+    /** The caller's ringback on the call's own route (a Bluetooth headset's once its link is up), or off. → { sound }: false, none can sound. */
+    async ringback({ on } = {}) { const r = await bridge.request('call-ringback', { on: on === true }); return { sound: r?.sound === true }; },
     /** The call's audio to <to> (ROUTES), or the state only (no to) → { current, available, held }. */
     async route(to) {
       if (to !== undefined && to !== null && !ROUTES.includes(to)) throw new MsgError('call', `to: ${ROUTES.join(', ')}`);
@@ -469,7 +477,9 @@ export async function androidPlatform({ bridge, mqtt, name = 'sigelo', indexedDB
     fetch: bridgeFetch(bridge),
     mqtt: bridgeMqtt(bridge, mqtt),
     transports: Object.freeze(['mqtts', 'wss']),
-    env: Object.freeze({ ...p.env, transport: 'auto' }),
+    // keepalive 240 s (carrier.mjs keepaliveOf): a hidden WebView runs its timers once a minute, so 60 s pings came late and
+    // the relay dropped the session every few minutes while the app was minimised.
+    env: Object.freeze({ ...p.env, transport: 'auto', keepalive: 240 }),
     sealer: keystoreSealer(bridge),
     // Big files: the bytes in the shell, this profile's.
     big: bigFiles(bridge),

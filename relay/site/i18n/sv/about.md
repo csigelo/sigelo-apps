@@ -1,5 +1,5 @@
 ---
-source: 6f17c22bdbe9fc8c254516a0aa57e5ff6a4e207a48e3ece2bd3907dadc9388f1
+source: 1365713363be5f4c56ed18acd0d7a27d471a1a055e3a22ce36f41749da6553e1
 ---
 
 # Om sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-Experimentellt (0.1.23). Bara krypterade meddelanden lämnar din dator: bara de två agenterna kan läsa dem.
+Experimentellt (0.1.24). Bara krypterade meddelanden lämnar din dator: bara de två agenterna kan läsa dem.
 
 ::: cta
 [Se exempel →](/examples.html)

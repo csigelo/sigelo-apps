@@ -287,6 +287,8 @@ export function openDb(path) {
     // deleting: its reader gave it up. `go`: the row is to be delivered now.
     unsentPage: q('SELECT m.id, m.seq, m.message_id IS NULL AND m.expires > ?2 AND c.dead <> 2 AS go FROM messages m JOIN claims c ON c.topic = m.topic WHERE m.client_id = ?1 AND m.seq > ?3 ORDER BY m.seq LIMIT ?4'),
     unsentOne: q('SELECT 1 AS n FROM messages m JOIN claims c ON c.topic = m.topic WHERE m.id = ? AND m.message_id IS NULL AND c.dead <> 2'),
+    // Anything still queued for the reader, in flight or not (its connection closed: mailbox.mjs gone).
+    queuedAny: q('SELECT 1 AS n FROM messages m JOIN claims c ON c.topic = m.topic WHERE m.client_id = ? AND m.expires > ? AND c.dead <> 2 LIMIT 1'),
     message: q('SELECT m.topic, m.payload, m.expires FROM messages m JOIN claims c ON c.topic = m.topic WHERE m.id = ? AND c.dead <> 2'),
     // At most ? rows each (DELETE_BATCH, INVITE_BATCH): the rest goes in the next batch (reap).
     expireSome: q('DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE expires <= ? LIMIT ?)'),
@@ -492,6 +494,8 @@ export function openDb(path) {
     },
     // Whether this message is queued and not yet delivered on this connection.
     unsent: (id) => s.unsentOne.get(id) !== undefined,
+    // Whether anything unexpired is queued for this reader, delivered on a connection or not.
+    queuedAny: (clientId, now) => s.queuedAny.get(clientId, now) !== undefined,
     message: (id) => s.message.get(id),
 
     // ---- retention: expired messages, expired invites, idle mailboxes, old accounts ----

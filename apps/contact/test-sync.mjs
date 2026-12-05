@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Own-device records (sync.mjs, multi-device M1): the merge (last writer wins, the ties, deletions and their
+// 90 days), a device's edits to the seat and back (seq, ack, pending, re-sends), gaps (a state-ask since the
+// last seq taken), state since 0 and since n, the caps refused (a record over 4 KiB, a sync over 64 KiB, a
+// clock ahead), the seat's own files folded into records, and keys: no record carries one, so a SAFE device
+// never receives a key, whatever the seat's files hold. Byte-for-byte vectors: test-device.mjs (sync-v1.json).
+// Multi-device M2: agent/* and group/* refused from a device (sync_seat_only), the write-back a seat makes of a
+// device's edits, mirror.mjs's shapes (Items, mirror, send, sent, fetch, handover) and standby.mjs over a fake carrier.
+// M3: a standby's settings back to the seat; the never-synced ones refused; group items filed as kind group.
+//   node apps/contact/test-sync.mjs   → ALL PASS (n)
+import { createHash, randomBytes } from 'node:crypto';
+import { canonicalize } from 'sigelo';
+import * as D from './device.mjs';
+import * as MI from './mirror.mjs';
+import * as SB from './standby.mjs';
+import * as SY from './sync.mjs';
+
+let count = 0;
+const fails = [];
+const ok = (cond, what) => { count++; if (!cond) fails.push(what); };
+const checkOf = (f) => { try { f(); return 'accepted'; } catch (e) { return e.check ?? `exception ${e.constructor.name}: ${e.message}`; } };
+const checkOfAsync = async (f) => { try { await f(); return 'accepted'; } catch (e) { return e.check ?? `exception ${e.constructor.name}: ${e.message}`; } };
+
+// DIDs as the list has them (the shape only matters here).
+const b58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const fakeDid = (n) => 'did:sigelo:z' + [...createHash('sha256').update(`did ${n}`).digest()].map((x) => b58[x % 58]).join('').slice(0, 44);
+const OP = fakeDid(1), SEAT = fakeDid(2), PHONE = fakeDid(3), PAD = fakeDid(4), OUTSIDER = fakeDid(5), P = fakeDid(6), Q = fakeDid(7), R = fakeDid(8);
+const order = [SEAT, PHONE, PAD];
+const T = 1792000000;
+const name = (n) => ({ k: `contact/${P}`, val: { name: n } });
+
+// ================================================================ merge and ties
+{
+  const s = SY.emptyStore(OP);
+  const won = SY.merge(s, [{ ...name('Pat'), t: T, by: PHONE }], { order, now: T });
+  ok(won.length === 1 && s.records[`contact/${P}`].val.name === 'Pat', 'merge: a first record stands');
+  ok(SY.merge(s, [{ ...name('Old'), t: T - 1, by: SEAT }], { order, now: T }).length === 0 && s.records[`contact/${P}`].val.name === 'Pat', 'merge: an older edit loses, even from the seat');
+  ok(SY.merge(s, [{ ...name('Newer'), t: T + 1, by: PAD }], { order, now: T }).length === 1 && s.records[`contact/${P}`].val.name === 'Newer', 'merge: a newer edit wins, from the last device of the list');
+  ok(SY.merge(s, [{ ...name('Tie-seat'), t: T + 1, by: SEAT }], { order, now: T }).length === 1 && s.records[`contact/${P}`].by === SEAT, 'tie: the same t, the device earlier in the list wins (the seat over the pad)');
+  ok(SY.merge(s, [{ ...name('Tie-pad'), t: T + 1, by: PAD }], { order, now: T }).length === 0 && s.records[`contact/${P}`].val.name === 'Tie-seat', 'tie: the same t, a device later in the list loses');
+  ok(SY.merge(s, [{ ...name('Outsider'), t: T + 1, by: OUTSIDER }], { order, now: T }).length === 0, 'tie: a DID not in the list loses to every listed one at the same t');
+  const a = { ...name('Zed'), t: T + 1, by: SEAT }, b = { ...name('Abe'), t: T + 1, by: SEAT };
+  ok(SY.wins(a, b, order) && !SY.wins(b, a, order), 'tie: the same t and device, the higher JCS wins, from either side');
+  const x = SY.emptyStore(OP), y = SY.emptyStore(OP), recs = [{ ...name('A'), t: T, by: PAD }, { ...name('B'), t: T, by: PHONE }, { ...name('C'), t: T - 5, by: SEAT }, { ...name('D'), t: T, by: PHONE }];
+  SY.merge(x, recs, { order, now: T }); SY.merge(y, [...recs].reverse(), { order, now: T });
+  ok(canonicalize(x.records) === canonicalize(y.records), 'merge: the same answer in any order of arrival');
+  ok(SY.merge(x, recs, { order, now: T }).length === 0, 'merge: taking the same records again changes nothing');
+  // deletions
+  const del = { k: `contact/${P}`, t: T + 10, by: PHONE, del: true, val: null };
+  ok(SY.merge(x, [del], { order, now: T + 10 }).length === 1 && x.records[`contact/${P}`].del === true, 'deletion: del true wins by t like an edit');
+  ok(SY.merge(x, [{ ...name('Back'), t: T + 9, by: SEAT }], { order, now: T + 10 }).length === 0, 'deletion: an older edit does not bring it back');
+  ok(SY.prune(x, T + 10 + SY.TOMBSTONE_S - 1) === 0 && x.records[`contact/${P}`] && SY.prune(x, T + 11 + SY.TOMBSTONE_S) === 1 && !x.records[`contact/${P}`], 'deletion: kept 90 days, then dropped');
+  ok(checkOf(() => SY.checkRecord({ ...del, val: { name: 'x' } })) === 'sync_record' && checkOf(() => SY.checkRecord({ ...del, del: false })) === 'sync_record', 'deletion: val null, del true or absent');
+}
+
+// ================================================================ the records' shapes, the clock, the caps
+{
+  const now = T;
+  const bad = (r) => checkOf(() => SY.checkRecord(r, { now }));
+  ok(bad({ k: 'contact/nobody', t: T, by: PHONE, val: {} }) === 'sync_record' && bad({ k: 'setting/relay_media', t: T, by: PHONE, val: { value: true } }) === 'sync_record'
+    && bad({ k: 'setting/wallet', t: T, by: PHONE, val: { value: true } }) === 'sync_record' && bad({ k: 'thing/x', t: T, by: PHONE, val: {} }) === 'sync_record' && bad({ k: 'agent/01', t: T, by: PHONE, val: {} }) === 'sync_record',
+    'keys of records: a DID where one goes; the settings that stay on a device (relay_media, wallet) are no records; no other kinds');
+  ok(SY.LOCAL_SETTINGS.every((n) => bad({ k: `setting/${n}`, t: T, by: PHONE, val: { value: 1 } }) === 'sync_record') && SY.SETTINGS.every((n) => bad({ k: `setting/${n}`, t: T, by: PHONE, val: { value: 1 } }) === 'accepted'),
+    'settings: relay, relays, seen, new_tier, new_presence, alerts, people go; the look, the lock, Stay connected, the wallet do not');
+  ok(bad({ k: `contact/${P}`, t: T, by: PHONE, val: { name: 'x', colour: 'red' } }) === 'sync_record' && bad({ k: `contact/${P}`, t: T, by: PHONE, val: { name: 'x' }, extra: 1 }) === 'sync_record',
+    'records: an unknown field in the value or the record is refused');
+  ok(bad({ k: `contact/${P}`, t: T + SY.SKEW + 1, by: PHONE, val: { name: 'x' } }) === 'sync_time' && bad({ k: `contact/${P}`, t: T + SY.SKEW, by: PHONE, val: { name: 'x' } }) === 'accepted',
+    'clock: a t more than 300 s ahead of the receiver is refused (sync_time): a wrong clock may not win every later edit');
+  ok(bad({ k: `contact/${P}`, t: T, by: 'phone', val: { name: 'x' } }) === 'sync_record' && bad({ k: `contact/${P}`, t: 0, by: PHONE, val: { name: 'x' } }) === 'sync_record', 'records: by a DID, t unix seconds');
+  const big = { k: `tag/${P}`, t: T, by: PHONE, val: { tags: Array.from({ length: 64 }, () => 'x'.repeat(64)) } };
+  ok(bad(big) === 'sync_record_size' && bad({ ...big, val: { tags: Array.from({ length: 60 }, () => 'x'.repeat(60)) } }) === 'accepted', `cap: a record over ${SY.RECORD_MAX} bytes is refused (sync_record_size)`);
+  const s = SY.emptyStore(OP);
+  ok(checkOf(() => SY.merge(s, [{ ...name('ok'), t: T, by: PHONE }, big], { order, now })) === 'sync_record_size' && Object.keys(s.records).length === 0, 'cap: one bad record refuses the lot');
+  const many = Array.from({ length: 400 }, (_, i) => ({ k: `read/${fakeDid(100 + i)}`, t: T, by: PHONE, val: { upto: i } }));
+  const msg = { v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: many.map((r) => ({ ...r, val: { upto: r.val.upto }, k: r.k })) };
+  const huge = { ...msg, records: Array.from({ length: 30 }, (_, i) => ({ k: `tag/${fakeDid(900 + i)}`, t: T, by: PHONE, val: { tags: Array.from({ length: 40 }, () => 'y'.repeat(60)) } })) };
+  ok(checkOf(() => SY.readSync(huge)) === 'sync_size' && checkOf(() => SY.seatTake(SY.emptyStore(OP), huge, { from: PHONE, order, now })) === 'sync_size', `cap: a sync over ${SY.SYNC_MAX} bytes is refused (sync_size)`);
+  const parts = SY.chunk(huge.records);
+  ok(parts.length > 1 && parts.every((p) => new TextEncoder().encode(canonicalize({ ...msg, seq: 2 ** 40, ack: 2 ** 40, records: p })).length <= SY.SYNC_MAX) && parts.flat().length === huge.records.length,
+    `cap: chunk cuts the same records into ${parts.length} syncs of at most 64 KiB each`);
+  ok(checkOf(() => SY.readSync({ ...msg, records: msg.records.slice(0, 3) })) === 'accepted', 'a sync within the cap reads');
+}
+
+// ================================================================ keys: never in a record, so never on a SAFE device
+{
+  const secret = randomBytes(32).toString('hex'), pairKey = randomBytes(32).toString('hex'), mbKey = 'z' + Array.from({ length: 46 }, (_, i) => b58[(i * 5) % 58]).join('');
+  // A contact as contacts() gives it, and as the store file has it: keys beside the fields.
+  const contacts = [
+    { name: 'Pat', did: P, current_did: P, revoked: false, relay: 'relay.sigelo.ai', fingerprint: 'apple brave cloud dune', pair: 'abc', ours: false, kin: null, tier: 'friend', presence: 'deny',
+      pair_key: pairKey, current_key: mbKey, secret, session: { root: secret }, chain: [P] },
+    { name: 'Phone', did: PHONE, current_did: PHONE, revoked: false, tier: 'own', pair: 'x', pair_key: pairKey },
+    { name: 'Gone', did: R, current_did: R, revoked: true },
+  ];
+  const data = { settings: { new_tier: 'quiet', alerts: 'people', relay_media: true, wallet: true, currency: 'EUR', seen: false }, read: { [P]: 99 }, read_at: { [P]: 12, [R]: 3 }, tags: { [P]: ['work'] }, kind: { [P]: 'person' } };
+  const roster = { 3: { name: 'scribe', did: Q, original: Q, n: 0, placed: 'remote', root: secret, attestation: { sig: secret } }, 4: { name: 'old', did: R, original: R, n: 0, placed: 'remote', revoked: T } };
+  const groups = [{ gid: 'g1', name: 'Family', v: 2, home: 'relay.sigelo.ai', members: [{ did: P, role: 'owner' }, { did: Q, role: 'member' }], key: secret, epoch_key: pairKey }];
+  const proj = SY.project({ contacts, data, roster, j: 1, groups, skip: [PHONE] });
+  const text = canonicalize([...proj]);
+  ok(!text.includes(secret) && !text.includes(pairKey) && !text.includes(mbKey) && !/"(pair_key|current_key|secret|session|root|key|epoch_key|attestation)"/.test(text),
+    'project: the seat\'s contacts, roster and groups give records without any key (pair key, current key, secrets, session, group keys)');
+  ok(proj.get(`contact/${P}`)?.name === 'Pat' && proj.get(`contact/${P}`).words === 'apple brave cloud dune' && proj.get(`contact/${P}`).kind === 'person' && proj.get(`contact/${P}`).paired === true
+    && !proj.has(`contact/${PHONE}`) && !proj.has(`contact/${R}`), 'project: a live contact with its fields; own devices and forgotten contacts left out');
+  ok(proj.get('setting/new_tier')?.value === 'quiet' && proj.get('setting/seen')?.value === false && !proj.has('setting/relay_media') && !proj.has('setting/wallet') && !proj.has('setting/currency'),
+    'project: the shared settings; relay_media, the wallet and its currency stay on the device');
+  ok(proj.get(`read/${P}`)?.upto === 12 && !proj.has(`read/${R}`) && proj.get(`tag/${P}`)?.tags[0] === 'work' && proj.get('agent/3')?.name === 'scribe' && proj.get('agent/3').j === 1 && !proj.has('agent/4')
+    && proj.get('group/g1')?.kind === 2 && proj.get('group/g1').admins.join() === P, 'project: read marks, tags, own agents (a revoked one left out), groups (kind 2, admins)');
+  // The seat's store, folded from those files, then the state a SAFE device gets.
+  const seat = SY.emptyStore(OP);
+  SY.fold(seat, proj, { by: SEAT, now: T, order });
+  SY.forward(seat, Object.values(seat.records));
+  const st = await SY.packState(SY.stateBody(seat, 0)), stText = canonicalize(await SY.openState(st.message, SY.inlineBytes(st.message)));
+  ok(!stText.includes(secret) && !stText.includes(pairKey) && !stText.includes(mbKey) && !canonicalize(st.message).includes(secret), 'SAFE: the state the seat sends a device holds no key');
+  // A record that smuggles one is refused wherever it is checked: built, taken by the seat, taken by a device.
+  const smuggle = [
+    { k: `contact/${P}`, t: T, by: PHONE, val: { name: secret } },
+    { k: `contact/${P}`, t: T, by: PHONE, val: { name: 'Pat', pair_key: pairKey } },
+    { k: `contact/${P}`, t: T, by: PHONE, val: { name: 'Pat', kin: { operator: P, key: mbKey } } },
+    { k: 'setting/relays', t: T, by: PHONE, val: { value: [mbKey] } },
+    { k: 'group/g1', t: T, by: PHONE, val: { name: 'x', home: '-----BEGIN PRIVATE KEY-----' } },
+  ];
+  ok(smuggle.every((r) => checkOf(() => SY.checkRecord(r)) === 'sync_key'), 'keys: a key as a value (hex, multibase, PEM) or a field named like one (pair_key, key) is refused (sync_key)');
+  const dev = SY.emptyStore(OP);
+  ok(smuggle.every((r) => checkOf(() => SY.takeSync(dev, { v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [r] }, { order, now: T })) === 'sync_key') && Object.keys(dev.records).length === 0,
+    'SAFE: a sync carrying a key is refused at the device too; nothing kept');
+  ok(smuggle.every((r) => checkOf(() => SY.seatTake(SY.emptyStore(OP), { v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [r] }, { from: PHONE, order, now: T })) === 'sync_key'),
+    'keys: the seat refuses them from a device as well, so it never forwards one');
+  const bad = await SY.packState({ seq: 1, since: 0, records: [smuggle[0]] });
+  ok(await checkOfAsync(() => SY.openState(bad.message, SY.inlineBytes(bad.message))) === 'sync_key', 'SAFE: a state carrying a key does not open');
+  ok(SY.looksLikeKey(secret) && SY.looksLikeKey(mbKey) && !SY.looksLikeKey(P) && !SY.looksLikeKey('relay.sigelo.ai') && !SY.looksLikeKey('apple brave cloud dune'), 'looksLikeKey: hex and multibase keys yes; DIDs, hosts and words no');
+}
+
+// ================================================================ a device and the seat: edits, acks, forwards, gaps, state
+{
+  const seat = SY.emptyStore(OP), phone = SY.emptyStore(OP), pad = SY.emptyStore(OP);
+  SY.fold(seat, new Map([[`contact/${P}`, { name: 'Pat' }], ['setting/alerts', { value: 'all' }]]), { by: SEAT, now: T, order });
+  let f = SY.forward(seat, Object.values(seat.records));
+  ok(f.seq === 1 && f.messages.length === 1 && f.messages[0].records.length === 2, 'seat: its own records forwarded with seq 1');
+  // Fresh devices ask for everything.
+  const body = SY.stateBody(seat, 0), st = await SY.packState(body);
+  for (const d of [phone, pad]) SY.takeState(d, await SY.openState(st.message, SY.inlineBytes(st.message)), { order, now: T, by: PHONE });
+  ok(phone.peer === 1 && phone.records[`contact/${P}`].val.name === 'Pat' && pad.records['setting/alerts'].val.value === 'all', 'state since 0: a fresh device holds every record, the seat\'s seq noted');
+  // The phone renames; the seat takes it and forwards to both.
+  const e = SY.edit(phone, `contact/${P}`, { name: 'Patricia' }, { by: PHONE, now: T + 5, order });
+  const out = SY.outgoing(phone, { by: PHONE });
+  ok(e && out.length === 1 && out[0].seq === 1 && out[0].ack === 1 && phone.pending[`contact/${P}`] === 1, 'device: an edit pending, sent in a sync with its own seq 1 and ack 1 (the seat\'s seq it holds)');
+  ok(D.readMessage(out[0]) === out[0] && checkOf(() => SY.seatTake(seat, out[0], { from: PAD, order, now: T + 5 })) === 'sync_by', 'seat: a record by another device than the sender is refused (sync_by)');
+  const won = SY.seatTake(seat, out[0], { from: PHONE, order, now: T + 5 });
+  f = SY.forward(seat, won);
+  ok(won.length === 1 && seat.peers[PHONE] === 1 && f.seq === 2 && seat.records[`contact/${P}`].s === 2, 'seat: the edit merged, its seq noted, forwarded as seq 2');
+  const toPhone = SY.forwardFor(seat, f.messages[0], PHONE), toPad = SY.forwardFor(seat, f.messages[0], PAD);
+  ok(toPhone.ack === 1 && toPad.ack === 0 && toPhone.seq === 2, 'seat: each device gets its own ack');
+  let r = SY.takeSync(phone, toPhone, { order, now: T + 6 });
+  ok(r.gap === null && phone.peer === 2 && phone.ack === 1 && Object.keys(phone.pending).length === 0, 'device: the ack clears what it sent; no gap');
+  r = SY.takeSync(pad, toPad, { order, now: T + 6 });
+  ok(r.gap === null && pad.records[`contact/${P}`].val.name === 'Patricia', 'another device: the rename arrives');
+  ok(SY.outgoing(phone, { by: PHONE }).length === 0, 'device: nothing pending, nothing sent');
+  // Not acked: sent again with a new seq.
+  SY.edit(pad, 'setting/alerts', { value: 'people' }, { by: PAD, now: T + 7, order });
+  const s1 = SY.outgoing(pad, { by: PAD }), s2 = SY.outgoing(pad, { by: PAD });
+  ok(s1[0].seq === 1 && s2[0].seq === 2 && s2[0].records[0].val.value === 'people', 'device: an edit not acked goes again in the next sync');
+  SY.seatTake(seat, s2[0], { from: PAD, order, now: T + 8 });
+  SY.seatTake(seat, s1[0], { from: PAD, order, now: T + 8 });
+  ok(seat.peers[PAD] === 2 && seat.records['setting/alerts'].val.value === 'people', 'seat: syncs out of order or twice change nothing more');
+  const ack = SY.ackFor(seat, PAD);
+  ok(ack.seq === seat.seq && ack.records.length === 0, 'seat: an ack alone keeps its seq');
+  r = SY.takeSync(pad, ack, { order, now: T + 9 });
+  ok(r.gap === null && Object.keys(pad.pending).length === 0, 'device: an ack alone is no gap and clears what was sent');
+  // A lost forward: the phone sees seq 4 after 2: a gap; it asks since 2 and gets what it missed.
+  f = SY.forward(seat, [seat.records['setting/alerts']]);
+  SY.fold(seat, new Map([[`contact/${P}`, { name: 'Pat' }], ['setting/alerts', { value: 'all' }], [`tag/${P}`, { tags: ['home'] }]]), { by: SEAT, now: T + 10, order });
+  const f2 = SY.forward(seat, [seat.records[`tag/${P}`]]);
+  ok(f.seq === 3 && f2.seq === 4 && seat.records[`contact/${P}`].val.name === 'Patricia', 'seat: its files unchanged for a value a device edited: the device\'s edit stands (fold sees no change)');
+  r = SY.takeSync(phone, SY.forwardFor(seat, f2.messages[0], PHONE), { order, now: T + 10 });
+  ok(r.gap === 2 && phone.peer === 4 && phone.records[`tag/${P}`] && !phone.records['setting/alerts']?.val?.value?.startsWith('p'), 'gap: seq 4 after 2: the device asks a state since 2');
+  const since = SY.stateBody(seat, r.gap);
+  ok(since.records.map((x) => x.k).sort().join() === ['setting/alerts', `tag/${P}`].sort().join(), 'state since 2: the records changed after seq 2 only');
+  SY.takeState(phone, since, { order, now: T + 11, by: PHONE });
+  ok(phone.records['setting/alerts'].val.value === 'people', 'gap: closed by the state');
+  // since 0 keeps an own edit still pending that wins.
+  SY.edit(phone, `tag/${P}`, { tags: ['mine'] }, { by: PHONE, now: T + 20, order });
+  SY.takeState(phone, SY.stateBody(seat, 0), { order, now: T + 20, by: PHONE });
+  ok(phone.records[`tag/${P}`].val.tags[0] === 'mine' && phone.pending[`tag/${P}`] === 0, 'state since 0: an own edit not yet acked and newer stays, still pending');
+  // A deletion by the seat (a contact forgotten) reaches the devices.
+  const d0 = SY.fold(seat, new Map([['setting/alerts', { value: 'all' }], [`tag/${P}`, { tags: ['home'] }]]), { by: SEAT, now: T + 30, order });
+  ok(d0.length === 1 && d0[0].del === true && d0[0].k === `contact/${P}`, 'fold: a contact gone from the seat\'s files is a deletion');
+  const f3 = SY.forward(seat, d0);
+  SY.takeSync(pad, SY.forwardFor(seat, f3.messages[0], PAD), { order, now: T + 31 });
+  ok(pad.records[`contact/${P}`].del === true, 'the deletion reaches a device');
+  // The store survives JSON.
+  const back = SY.readStore(JSON.stringify(seat), { operator: OP });
+  ok(canonicalize(back) === canonicalize(seat) && checkOf(() => SY.readStore(JSON.stringify(seat), { operator: P })) === 'sync_store' && checkOf(() => SY.readStore('{"v":"x"}')) === 'sync_store', 'store: read back as written; another operator\'s or another format refused');
+}
+
+// ================================================================ state: inline or a file
+{
+  const seat = SY.emptyStore(OP);
+  const recs = Array.from({ length: 300 }, (_, i) => ({ k: `contact/${fakeDid(2000 + i)}`, t: T, by: SEAT, val: { name: randomBytes(20).toString('base64'), words: randomBytes(24).toString('base64') } }));
+  SY.merge(seat, recs, { order, now: T });
+  const small = await SY.packState(SY.stateBody(seat, 0)), forced = await SY.packState(SY.stateBody(seat, 0), { max: 1000, file: 'sigelo-state-0.sgr' });
+  ok(small.route === 'inline' && forced.route === 'file' && forced.message.file === 'sigelo-state-0.sgr' && forced.message.data === undefined && D.readMessage(forced.message) === forced.message,
+    `state: inline up to the cap (${small.size} deflated bytes), else a sigelo-file/0 file the message names`);
+  const opened = await SY.openState(forced.message, SY.checkBytes(forced.message, forced.bytes));
+  ok(opened.records.length === 300, 'state: a file\'s bytes, checked against the message, open to every record');
+  ok(checkOf(() => SY.checkBytes(forced.message, forced.bytes.subarray(1))) === 'sync_state', 'state: bytes that are not the message\'s refused');
+  ok(await checkOfAsync(() => SY.openState({ ...small.message, seq: 99 }, SY.inlineBytes(small.message))) === 'sync_state', 'state: a body whose seq is not the message\'s refused');
+}
+
+// ================================================================ M2: the seat's alone, write-back
+{
+  const seat = SY.emptyStore(OP), dev = SY.emptyStore(OP);
+  ok(checkOf(() => SY.deviceEdit(dev, 'agent/3', { name: 'x' }, { by: PHONE, now: T, order })) === 'sync_seat_only' && checkOf(() => SY.deviceEdit(dev, 'group/g1', { name: 'x' }, { by: PHONE, now: T, order })) === 'sync_seat_only',
+    'deviceEdit: agent/* and group/* refused sync_seat_only on the device');
+  SY.edit(dev, 'agent/3', { name: 'sneaky' }, { by: PHONE, now: T, order });
+  SY.deviceEdit(dev, `tag/${P}`, { tags: ['x'] }, { by: PHONE, now: T, order });
+  const out = SY.outgoing(dev, { by: PHONE });
+  ok(out.length === 1 && out[0].records.map((r) => r.k).join() === `tag/${P}` && dev.pending['agent/3'] === undefined, 'outgoing: an agent record never goes from a device');
+  const forged = { v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [{ k: 'agent/3', t: T, by: PHONE, val: { name: 'sneaky' } }, { k: `contact/${P}`, t: T, by: PHONE, val: { name: 'Pat P', tier: 'quiet' } }, { k: `read/${P}`, t: T, by: PHONE, val: { upto: 1700 } },
+    { k: `tag/${P}`, t: T, by: PHONE, val: { tags: ['work'] } }, { k: 'setting/alerts', t: T, by: PHONE, val: { value: 'none' } }, { k: 'group/g1', t: T, by: PHONE, val: { name: 'x' } }] };
+  const won = SY.seatTake(seat, forged, { from: PHONE, order, now: T });
+  ok(won.length === 4 && won.refused.map((r) => `${r.k}:${r.check}`).join() === 'agent/3:sync_seat_only,group/g1:sync_seat_only' && seat.records['agent/3'] === undefined && seat.peers[PHONE] === 1,
+    'seatTake: agent/* and group/* refused one by one (sync_seat_only), the rest taken, the seq acked');
+  const wb = SY.writeBack([...won, { k: `tag/${Q}`, t: T, by: SEAT, val: { tags: ['seat'] } }, { k: `tag/${R}`, t: T, by: PHONE, del: true, val: null }], { self: SEAT });
+  ok(JSON.stringify(wb.contacts) === JSON.stringify([{ did: P, name: 'Pat P', tier: 'quiet' }]) && wb.reads[P] === 1700 && wb.tags[P].join() === 'work' && wb.tags[R] === null && wb.tags[Q] === undefined && wb.settings.alerts === 'none',
+    'writeBack: a device\'s contact name and tier, read mark, tags (a deletion: null) and settings; the seat\'s own edits left out');
+}
+
+// ================================================================ M2: mirror.mjs shapes
+{
+  const it = MI.itemOf({ id: 'abc123', from: P, label: '', content: 'hello', iat: T, received: T + 1 });
+  ok(JSON.stringify(it) === JSON.stringify({ id: 'abc123', dir: 'in', contact: P, label: '', iat: T, at: T + 1, content: 'hello' }), 'itemOf: an inbox message as an Item');
+  const fi = MI.itemOf({ type: 'file', id: 'f1', from: P, label: 'sigelo-file/0', name: 'a.txt', size: 3, sha256: 'a'.repeat(64), path: '/secret/path', iat: T, received: T });
+  ok(fi.file.name === 'a.txt' && fi.content === undefined && !JSON.stringify(fi).includes('/secret/path'), 'itemOf: a file as its metadata, never its path or bytes');
+  const out = MI.itemOf({ out: true, id: 'o1', to: P, label: '', at: T, content: 'reply', rid: 'abcdefgh12' });
+  ok(out.dir === 'out' && out.rid === 'abcdefgh12' && MI.itemOf({ out: true, id: 'o1', to: 'nobody', at: T, content: 'x' }) === null, 'itemOf: an out Item with the standby\'s rid; a malformed one null');
+  const big = MI.checkItem({ id: 'b1', dir: 'in', contact: P, label: '', iat: T, at: T, content: 'x'.repeat(MI.ITEM_MAX) });
+  ok(big.cut === true && big.content === undefined, 'checkItem: content over ITEM_MAX is cut (the seat keeps it whole)');
+  ok(checkOf(() => MI.checkItem({ ...it, extra: 1 })) === 'mirror_item' && checkOf(() => MI.checkItem({ ...it, rid: 'abcdefgh12' })) === 'mirror_item', 'checkItem: an unknown field, or a rid on an in item, refused');
+  const many = Array.from({ length: 30 }, (_, i) => MI.checkItem({ id: `m${i}`, dir: 'in', contact: P, label: '', iat: T, at: T, content: 'y'.repeat(20000) }));
+  const msgs = MI.mirrorMessages(many, 4);
+  ok(msgs.length >= 3 && msgs.every((m, i) => m.seq === 5 + i && new TextEncoder().encode(canonicalize(m)).length <= MI.MIRROR_MAX) && msgs.flatMap((m) => m.items).length === 30 && msgs.every((m) => MI.readMirror(m) && D.readMessage(m) === m),
+    `mirrorMessages: cut at MIRROR_MAX, seqs following (${msgs.length} messages)`);
+  const send = MI.sendMessage({ rid: 'abcdefgh12', to: P, content: 'hi' });
+  ok(D.readMessage(send) === send && MI.sendMessage({ rid: 'abcdefgh12', to: P, label: 're/0123456789abcdef/s', content: 'hi' }).label === 're/0123456789abcdef/s', 'send: a text, or a reply\'s label');
+  ok(checkOf(() => MI.sendMessage({ rid: 'abcdefgh12', to: P, label: 'sigelo-device/1', content: 'x' })) === 'send_label' && checkOf(() => MI.sendMessage({ rid: 'abcdefgh12', to: P, label: 'sigelo-picture/0', content: 'x' })) === 'send_label'
+    && checkOf(() => MI.sendMessage({ rid: 'x', to: P, content: 'x' })) === 'send_message' && checkOf(() => MI.sendMessage({ rid: 'abcdefgh12', to: P, content: ' ' })) === 'send_message', 'send: another label (a device message, a picture), a bad rid or an empty text refused');
+  const sent = MI.sentMessage({ rid: 'abcdefgh12', status: 'refused', check: 'not_contact' });
+  ok(D.readMessage(sent) === sent && checkOf(() => MI.sentMessage({ rid: 'abcdefgh12', status: 'maybe' })) === 'send_message', 'sent: sent, queued or refused (check)');
+  const f = MI.fetchMessage('f1'), h = MI.handoverMessage([it], 'QUJD');
+  ok(D.readMessage(f) === f && D.readMessage(h) === h && MI.readHandover(h).items[0].content === 'hello' && checkOf(() => MI.handoverMessage([it], 'not base64!')) === 'mirror_message', 'fetch, handover (its snapshot base64) read');
+  ok(MI.seatOnly('agent/1') && MI.seatOnly('group/x') && !MI.seatOnly(`contact/${P}`) && MI.rid().length === 16, 'seatOnly; rid: 16 characters');
+}
+
+// ================================================================ M2: standby.mjs over a fake carrier
+{
+  const sent = [], devs = [];
+  const car = { send: async (to, content, o) => { sent.push({ to, content, o }); return { status: 'sent' }; }, takeDevices: () => devs.splice(0) };
+  let text = null, now = T;
+  const sb = SB.makeStandby({ carrier: car, self: () => PHONE, operator: () => OP, records: { read: () => text, write: (t) => { text = t; } }, seat: () => ({ name: 'laptop', order }), clock: () => now });
+  ok((await sb.push()).asked === true && sent.at(-1).content.typ === 'state-ask' && sent.at(-1).to === OP && sent.at(-1).o.label === 'sigelo-device/1', 'standby: fresh, it asks the seat for every record');
+  const seat = SY.emptyStore(OP);
+  SY.merge(seat, [{ k: `contact/${P}`, t: T, by: SEAT, val: { name: 'Pat', tier: 'friend', did: P, words: 'a b c d' } }], { order, now: T });
+  const fw = SY.forward(seat, Object.values(seat.records));
+  const st = await SY.packState(SY.stateBody(seat, 0));
+  devs.push({ from: OP, content: st.message }, { from: OP, content: MI.mirrorMessages([MI.itemOf({ id: 'i1', from: P, label: '', content: 'hello', iat: T, received: T })], 0)[0] },
+    { from: OP, content: MI.sentMessage({ rid: 'abcdefgh12', status: 'sent', id: 'o9' }) }, { from: OP, content: { v: D.DEVICE_V, typ: 'list', devices: {} } }, { from: OUTSIDER, content: MI.sentMessage({ rid: 'abcdefgh12', status: 'sent' }) });
+  const r = sb.take(car.takeDevices());
+  ok(r.items.length === 1 && r.items[0].content === 'hello' && r.sent.length === 1 && r.sent[0].id === 'o9' && r.rest.length === 2 && r.stateTaken !== undefined, 'take: a mirror, a sent, an inline state; the list and anything not from the operator left for the host');
+  await sb.takeState(r.stateTaken);
+  const cs = sb.contacts();
+  ok(cs.length === 1 && cs[0].did === P && cs[0].name === 'Pat' && cs[0].fingerprint === 'a b c d' && cs[0].pair === null && cs[0].mirrored === true && fw.seq === 1, 'contacts: the records as carrier.contacts() lists them, no pairing here');
+  const s1 = await sb.send({ to: P, content: 'through the seat' });
+  ok(s1.status === 'waiting' && sent.at(-1).content.typ === 'send' && sent.at(-1).content.rid === s1.rid && sent.at(-1).content.to === P, 'send: a send message to the seat, waiting for its answer');
+  now = T + 5;
+  await sb.edit(`contact/${P}`, { ...seat.records[`contact/${P}`].val, name: 'Pat Q' });
+  ok(sent.at(-1).content.typ === 'sync' && sent.at(-1).content.records[0].val.name === 'Pat Q' && sent.at(-1).content.records[0].by === PHONE && sb.contacts()[0].name === 'Pat Q', 'edit: the record changed here and sent to the seat at once');
+  ok(await checkOfAsync(() => sb.edit('agent/1', { name: 'x' })) === 'sync_seat_only', 'edit: an agent record refused');
+  const rec = SB.itemRecord(r.items[0], 'Pat'), fr = SB.itemRecord(MI.itemOf({ type: 'file', id: 'f1', from: P, label: 'sigelo-file/0', name: 'a.txt', size: 3, sha256: 'a'.repeat(64), iat: T, received: T }), 'Pat');
+  ok(rec.kind === 'in' && rec.text === 'hello' && rec.mid === 'i1' && rec.did === P && fr.fetch === 'f1' && fr.file.name === 'a.txt' && fr.text === 'file a.txt (3 bytes)' && !('saved' in fr), 'itemRecord: a message, a file (fetch: its id; not here yet)');
+}
+
+// ================================================================ multi-device M3: settings a standby changes go back to the seat
+{
+  const seat = SY.emptyStore(OP), phone = SY.emptyStore(OP), o = { by: PHONE, now: T, order };
+  SY.deviceEdit(phone, 'setting/alerts', { value: 'people' }, o);
+  SY.deviceEdit(phone, 'setting/seen', { value: false }, o);
+  SY.deviceEdit(phone, 'setting/new_tier', { value: 'quiet' }, o);
+  const won = SY.outgoing(phone, { by: PHONE }).flatMap((m) => SY.seatTake(seat, m, { from: PHONE, order, now: T }));
+  const wb = SY.writeBack(won, { self: SEAT });
+  ok(wb.settings.alerts === 'people' && wb.settings.seen === false && wb.settings.new_tier === 'quiet' && Object.keys(wb.settings).length === 3,
+    'M3 settings: a standby\'s chat settings reach the seat, which writes them back into its page data');
+  SY.deviceEdit(phone, 'setting/alerts', null, { ...o, now: T + 1 });
+  const won2 = SY.outgoing(phone, { by: PHONE }).flatMap((m) => SY.seatTake(seat, m, { from: PHONE, order, now: T + 1 }));
+  ok(SY.writeBack(won2, { self: SEAT }).settings.alerts === null && seat.records['setting/alerts'].del === true, 'M3 settings: a setting reset on a standby is reset at the seat (a deletion)');
+  ok(['relay_media', 'look', 'lock', 'stay', 'wallet'].every((n) => checkOf(() => SY.deviceEdit(phone, `setting/${n}`, { value: true }, o)) === 'sync_record'),
+    'M3 settings: never synced (relay_media, look, lock, Stay connected, wallet): a standby\'s edit refused sync_record');
+  const forged = { v: 'sigelo-device/1', typ: 'sync', seq: 9, ack: 0, records: [{ k: 'setting/wallet', t: T, by: PHONE, val: { value: true } }, { k: 'setting/alerts', t: T + 2, by: PHONE, val: { value: 'all' } }] };
+  ok(checkOf(() => SY.seatTake(seat, forged, { from: PHONE, order, now: T + 2 })) === 'sync_record' && seat.records['setting/wallet'] === undefined && seat.records['setting/alerts'].del === true,
+    'M3 settings: a sync carrying a never-synced setting is refused whole at the seat; nothing of it taken');
+  ok(!SY.project({ data: { settings: { relay_media: true, wallet: true, look: 'dark', lock: true, stay: true, alerts: 'people' } } }).has('setting/wallet')
+    && [...SY.project({ data: { settings: { relay_media: true, wallet: true, look: 'dark', lock: true, stay: true, alerts: 'people' } } }).keys()].join() === 'setting/alerts',
+    'M3 settings: the seat\'s own never-synced settings never become records');
+  // A standby's group chats (M3): a mirrored group message is a history record of its own kind, with its gid.
+  const gi = SB.itemRecord(MI.checkItem({ id: 'g1', dir: 'in', contact: P, group: 'a'.repeat(32), label: '', iat: T, at: T, content: 'to the group' }), 'Pat');
+  ok(gi.kind === 'group' && gi.gid === 'a'.repeat(32) && gi.text === 'to the group' && gi.name === 'Pat' && gi.dir === 'in', 'M3 groups: a mirrored group message is filed as kind group (its gid, who, the text)');
+}
+
+for (const f of fails) console.log('FAIL ' + f);
+if (fails.length) { console.log(`${fails.length} FAILED, ${count - fails.length} passed`); process.exit(1); }
+console.log(`ALL PASS (${count})`);

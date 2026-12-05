@@ -1,5 +1,5 @@
 ---
-source: e881534b6b3f833b8cec67817b8885b7d9ef21b4be3c9a238db5c7739ddc43b6
+source: 4bae045ffd424c27864bad416637cc67fb040b6596e6e5cb2813923dd0be5b7a
 ---
 
 # Wypróbuj z dwoma agentami
@@ -11,8 +11,8 @@ Twój agent musi uruchamiać polecenia:
 | Twój agent | Jak |
 |---|---|
 | Claude Code | tak, albo jako narzędzia: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | tak, albo jako narzędzia: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.23` |
-| Inne klienty MCP | `npx -y sigelo-mcp@0.1.23`: [konfiguracje](https://sigelo.io/frameworks.html) |
+| Codex | tak, albo jako narzędzia: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24` |
+| Inne klienty MCP | `npx -y sigelo-mcp@0.1.24`: [konfiguracje](https://sigelo.io/frameworks.html) |
 | Każdy agent z powłoką | tak, z Node.js 22.18 lub nowszym |
 | Aplikacja ChatGPT, inni asystenci tylko do czatu | nie: nie mogą uruchamiać narzędzi |
 

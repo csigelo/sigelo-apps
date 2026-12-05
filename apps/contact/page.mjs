@@ -26,6 +26,15 @@
 // confirm(name, match) → whether one was pending } (relay controls whose four words wait: the
 // Controls card; routes in no remote scope, so never asked over the relay or the LAN).
 //
+// Multi-device M2 (design/multi-device §3). hooks.standby(carrier) → standby.mjs's makeStandby over that carrier (a device
+// identity's): the page is a standby's. Its contacts are the seat's records, its chats the seat's mirror (history records
+// with `mid`), POST /api/send goes through the seat (status `waiting` until the seat answers `sent`; state's `standby`:
+// { seat, waiting } for "Waiting for <seat>"), a rename, a tier, a tag and a read mark are record edits (the seat sends
+// the seen receipt), POST /api/files/fetch asks the seat for a mirrored file's bytes; every other write is refused 409
+// standby. At the seat: p.applyBack(writeBack) writes a standby's edits into the contact store and the page's data
+// (data.read_at: the newest shown message's iat per contact, the read record's value), p.fileLines(lines) files the
+// device rounds' history lines (messages sent for a standby, a handover's Items), each once.
+//
 // Groups (apps/agent/GROUPS.md): groups: group.mjs (the module) and groupsFile
 // (groupsPath of the identity). Each drain hands the carrier's group messages to group.mjs handle(), here
 // in code: without it the page never takes a roster, carries a copy on or files a message. The page's
@@ -67,6 +76,7 @@
 // Phone), which reaches it by /api/calls*. hooks.calls, where the host has a shell: { alert({on, id, did, name}) the ring
 // (the phone app: ringtone, vibration, a heads-up; the seam the push build wires to a full-screen ring; it may answer
 // { busy }: another app's call, the Line answers busy), audio({on, id, name}) the call's audio mode (CallService),
+// ringback({on, id}) the caller's ringback on the call's route (→ { sound: false }: none can sound there),
 // speaker(on), route(to?) the audio output (→ { current, available, held }), missed({did, name}) a missed call's
 // notification at once (tag chat:<did>, as the page's poll raises it, which then replaces it: a page started by a push
 // wake tells nothing at its first look), mic(), micSettings() }. "Can call me" (decision 2026-11-17):
@@ -92,8 +102,9 @@
 // contact's {sent, told}. Chat defaults (data.settings): new_tier and new_presence, given to a contact at its pairing.
 // Alerts (Settings → Notifications, "Alert me about", 2026-11-27): data.settings.alerts all | people | none, read by the
 // page's notifications and its banner alike; an older data.settings.notify maps (false → none, else all). A chat's
-// Mute: data.notify (a contact DID or gid → false). A person is normal or muted: quiet is an agent's tier (trust); a
-// person on quiet before is muted and filed friend, once (settlePeople, data.settings.people).
+// Notifications: data.notify (a contact DID or gid → false: Quiet, no alert, its count kept grey; "off": Off, no alert
+// and no count, its messages still received; none: On). A person is normal or quiet: quiet is an agent's tier (trust); a
+// person on quiet before is Quiet and filed friend, once (settlePeople, data.settings.people).
 //
 // The Wallet settings (UI-API.md "Wallet"): per profile, in data.settings: wallet (the
 // switch, default off), prices (a local price, opt-in, default off) and currency (one of CURRENCIES). Read in state's
@@ -164,6 +175,9 @@ import { didWords } from './short.mjs';
 import { FILE_LABEL } from './file.mjs';
 import { PHOTO_LABEL, checkPhoto } from './photo.mjs';
 import { VOICE_LABEL, VOICE_SIZE_MAX, checkVoice } from './voice.mjs';
+import { itemRecord } from './standby.mjs';
+import { checkItem, itemOf } from './mirror.mjs';
+import { SETTINGS as SYNCED_SETTINGS } from './sync.mjs';
 
 // The tiers a new contact may be given at its pairing (Settings → Chats: new people's messages).
 const TIER_NEW = new Set(['own', 'friend', 'quiet']);
@@ -174,6 +188,8 @@ const DAY = 86400, TAG_MAX = 20, NAME_MAX = 64, TEXT_MAX = 100_000;
 const AGENT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const goodRelay = (h) => { try { checkRelay(h); return true; } catch { return false; } };
 const nowS = () => Math.floor(Date.now() / 1000);
+// A seat heard of within this many seconds: taking it from there needs a second confirm (multi-device M3, decision G).
+export const SEAT_RECENT_S = 3600;
 /** The limits a policy-change sets (apps/keeper/policychange.ts SETTABLE). */
 const KEEPER_FIELDS = ['per_tx_max', 'per_period_max', 'period_seconds', 'rate_per_minute', 'approval_above', 'max_delegates', 'allow', 'paused'];
 const hexOf = (n) => bytesToHex(randomBytes(n));
@@ -357,9 +373,11 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   let seq = 0;
   const fold = (r) => {
     seq = Math.max(seq, r.n);
+    // A standby's file fetched from the seat (multi-device M2): where it was saved, beside its message.
+    if (r.kind === 'saved') { const m = recs.find((x) => x.n === r.ref); if (m) m.saved = r.saved; return; }
     if (r.kind !== 'status') { recs.push(r); if (r.kind === 'out' && r.id) outById.set(r.id, r); return; }
     const m = r.id ? outById.get(r.id) : undefined;
-    if (m) Object.assign(m, { status: r.status, code: r.code, detail: r.detail, n: r.n });
+    if (m) Object.assign(m, { status: r.status, code: r.code, detail: r.detail, n: r.n, ...(r.mid !== undefined && { mid: r.mid }) });
   };
   const had = store.readHistory();
   if (had !== null) for (const l of had.split('\n')) { try { if (l) fold(JSON.parse(l)); } catch {} }
@@ -372,13 +390,19 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   };
   let data;
   try { data = JSON.parse(store.readData() ?? 'null') ?? {}; } catch { data = {}; }
-  for (const k of ['tags', 'checked', 'read', 'controls', 'settings', 'gread', 'seen', 'notify', 'kind', 'pics', 'pic_sent', 'pic_peer', 'host']) data[k] ??= {};
+  for (const k of ['tags', 'checked', 'read', 'read_at', 'controls', 'settings', 'gread', 'seen', 'notify', 'kind', 'pics', 'pic_sent', 'pic_peer', 'host']) data[k] ??= {};
   data.gnotices ??= [];
   delete data.waiting;   // kept by an earlier page; the carrier says it now (contacts: prekeys, waiting)
   const saveData = () => store.writeData(JSON.stringify(data));
+  // Read marks a standby moved while no page ran here (multi-device M2: the seat wrote read_at only): the counter catches up.
+  for (const [d, upto] of Object.entries(data.read_at)) {
+    let n = data.read[d] ?? 0;
+    for (const r of recs) if (r.kind === 'in' && r.did === d && Number.isSafeInteger(r.iat) && r.iat <= upto) n = Math.max(n, r.n);
+    if (n !== (data.read[d] ?? 0)) data.read[d] = n;
+  }
 
   // ---- live status, not kept
-  const live = { online: new Set(), pow: null, powDone: null, error: null, seatGone: null, powCapped: null, powConfirm: null };
+  const live = { online: new Set(), pow: null, powDone: null, error: null, seatGone: null, powCapped: null, powConfirm: null, taking: false };
   // The last login's failure and the day's cap, kept (data.offline) so that the "Not connected" card says why after a restart
   // too; gone once connected. A cap whose next try has passed is not brought back.
   if (typeof data.offline?.error === 'string') live.error = data.offline.error;
@@ -572,7 +596,118 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     changed();
   };
   const kept = () => (typeof data.settings.relay === 'string' && goodRelay(data.settings.relay) ? data.settings.relay : null);
-  const carrier = makeCarrier(onEvent, kept() !== null ? { relay: kept() } : {});
+  // Standby (multi-device M2, hooks.standby: standby.mjs's makeStandby over this carrier, a device identity's): the
+  // contacts are the seat's records, the chats its mirror, a send goes through the seat (it waits for it: "Waiting for
+  // <seat>"), a rename, a tag or a read mark is an edit of a record. The page's carrier is then a view of the device's.
+  const raw = makeCarrier(onEvent, kept() !== null ? { relay: kept() } : {});
+  const sb = hooks.standby ? hooks.standby(raw) : null;
+  let sbRest = [];
+  const seatName = () => sb?.seat()?.name ?? 'your main device';
+  const recordVal = (k) => { const r = sb.records().records[k]; return r && r.del !== true ? r.val : null; };
+  const sbTags = (d) => recordVal(`tag/${d}`)?.tags ?? data.tags[d];
+  const sbOver = sb && {
+    contacts: () => ({ contacts: sb.contacts(), invites: [], answers: [], failed: [], renewing: [], publics: [] }),
+    sendAll: async (to, texts, o = {}) => {
+      const c = sb.contacts().find((x) => x.did === to || x.name === to) ?? refuse(404, 'not_contact', `${String(to)} is not a contact`), out = [];
+      for (const t of texts) { const r = await sb.send({ to: c.did, label: o.label ?? '', content: t }); out.push({ status: 'waiting', id: r.rid, to: c.did, name: c.name }); }
+      return out;
+    },
+    rename: async (who, name) => { const v = recordVal(`contact/${who}`) ?? refuse(404, 'not_contact', `${String(who)} is not a contact`); await sb.edit(`contact/${who}`, { ...v, name }); return { did: who, name }; },
+    setTier: async (who, tier) => { const v = recordVal(`contact/${who}`) ?? refuse(404, 'not_contact', `${String(who)} is not a contact`); await sb.edit(`contact/${who}`, { ...v, tier }); return { did: who, name: v.name, tier }; },
+    // A read mark moved here: the read record; the seat sends the seen receipt (§3 "Read state").
+    seen: async (to, upto) => { if (upto > (recordVal(`read/${to}`)?.upto ?? 0)) await sb.edit(`read/${to}`, { upto }); return { status: 'sent' }; },
+    observe: () => null,
+    inbox: async (o) => {
+      const b = await raw.inbox(o), msgs = raw.takeDevices(), r = sb.take(msgs);
+      // The seat seen (multi-device M3, "Last seen"): any message of its own here.
+      if (msgs.some((m) => m?.from === sb.operator())) { data.seat_seen = nowS(); saveData(); }
+      sbRest = [...sbRest, ...r.rest].slice(-64);   // for the host's device round (none in the app: the newest kept)
+      if (r.stateTaken) { try { await sb.takeState(r.stateTaken); } catch {} }
+      mirrorIn(r.items); sentIn(r.sent);
+      // A file the seat sent for a tap (fetch): beside the mirrored message it belongs to, never a message of its own.
+      const op = sb.operator?.() ?? null, keep = [];
+      for (const m of b.messages) {
+        const at = m['type'] === 'file' && m['from'] === op ? recs.find((x) => x.fetch !== undefined && x.file?.sha256 === m['sha256'] && !x.saved) : undefined;
+        if (at) record({ kind: 'saved', ref: at.n, saved: m['path'] }); else keep.push(m);
+      }
+      if (r.records) { settingsIn(); changed(); }
+      return { ...b, messages: keep };
+    },
+    takeDevices: () => { const x = sbRest; sbRest = []; return x; },
+    // The device's own carrier, for the host's device round (its operator is a contact there, not a record).
+    raw,
+  };
+  const carrier = sb ? new Proxy(raw, { get: (t, p) => (p in sbOver ? sbOver[p] : ((v) => (typeof v === 'function' ? v.bind(t) : v))(Reflect.get(t, p, t))) }) : raw;
+  // A standby's chat settings as the records give them (multi-device M3, §2): the synced ones only, never relay_media, look,
+  // lock, Stay connected or the wallet's; nor the relay, which keeps this device's own connection where it is.
+  function settingsIn() {
+    let moved = false;
+    for (const n of SYNCED_SETTINGS) {
+      const r = sb.records().records[`setting/${n}`];
+      if (!r || n === 'relay' || n === 'relays') continue;
+      const v = r.del === true || !r.val ? undefined : r.val.value;
+      if (JSON.stringify(v) === JSON.stringify(data.settings[n])) continue;
+      if (v === undefined) delete data.settings[n]; else data.settings[n] = v;
+      moved = true;
+    }
+    if (moved) saveData();
+  }
+  // The seat as this page sees it (multi-device M3, GET /api/seat): here (this device sends and receives as you), standby
+  // (another one does; reads: whether this one reads through it), free (a list names no holder), taking (a take under way),
+  // none (an agent of the operator's, no device of its list).
+  // seen: when the seat was last heard of (a standby's: its messages, or its presence), recent: within SEAT_RECENT_S (a take
+  // then needs a second confirm, decision G); take: "here" (POST /api/seat/take), "terminal" (sigelo-agent device seat take)
+  // or null (this device cannot hold it: SAFE).
+  function seatView() {
+    const st = hooks.seat?.() ?? null, t = nowS(), take = hooks.seatTake?.() ?? null;
+    let seen = null;
+    if (sb) {
+      const op = sb.operator(), c = (() => { try { return raw.contacts().contacts.find((x) => x.did === op) ?? null; } catch { return null; } })();
+      seen = Math.max(data.seat_seen ?? 0, c?.online ? t : c?.last_seen ?? 0) || null;
+    } else if (Number.isSafeInteger(st?.seen)) seen = st.seen;
+    const out = (state, holder, extra = {}) => ({ state, holder, epoch: st?.epoch ?? null, seen, recent: seen !== null && t - seen < SEAT_RECENT_S, take, ...extra });
+    if (live.taking) return out('taking', st?.holder ?? null, { reads: false });
+    // An agent of the operator's, not a device of its list: no seat here or there to speak of.
+    if (!sb && hooks.agentOnly?.()) return out('none', null, { reads: false, take: null });
+    if (sb) return sb.seat() ? out('standby', sb.seat().name, { reads: true }) : out('free', null, { reads: false });
+    if (live.seatGone !== null) return out('standby', live.seatGone, { reads: false });
+    if (st && st.here === false) return out('standby', st.holder, { reads: false });
+    return out('here', st?.holder ?? null, { reads: false, take: null });
+  }
+  // A standby's group chats (multi-device M3): the mirrored group messages in its history (kind group), named by the group
+  // records; read here, written on the seat.
+  function sbGroups() {
+    const by = new Map();
+    for (const r of recs) if (r.kind === 'group' && typeof r.gid === 'string') { const l = by.get(r.gid) ?? []; l.push(r); by.set(r.gid, l); }
+    for (const [k, r] of Object.entries(sb.records().records)) if (k.startsWith('group/') && r.del !== true && r.val && !by.has(k.slice(6))) by.set(k.slice(6), []);
+    const names = new Map(sb.contacts().map((c) => [c.did, c.name]));
+    return [...by.entries()].map(([g, items]) => {
+      const v = recordVal(`group/${g}`) ?? {}, last = items.at(-1), m = data.gread[g];
+      const unread = items.filter((i) => i.dir !== 'out' && (!m || i.n > (m.n ?? 0))).length;
+      return { gid: g, name: typeof v.name === 'string' ? v.name : 'A group', v: 1, status: 'member', standby: true, mine: false, ver: 0, run: 0, brake: 'off',
+        members: (Array.isArray(v.members) ? v.members : []).map((d) => ({ did: d, name: names.get(d) ?? d.slice(-8), role: (v.admins ?? []).includes(d) ? 'admin' : 'member', kind: null })),
+        unread, quiet: false, notify: false, notifications: 'off', picture: null,
+        last: last ? { name: last.dir === 'out' ? null : last.name ?? names.get(last.did) ?? null, role: null, text: String(last.text ?? '').slice(0, 200), at: last.at, mine: last.dir === 'out' } : null };
+    });
+  }
+  // Mirrored Items into the history (once each): a send of mine the seat made (rid) marks that message sent.
+  function mirrorIn(items) {
+    const names = new Map(sb ? sb.contacts().map((c) => [c.did, c.name]) : []);
+    for (const it of items) {
+      if (recs.some((r) => r.mid === it.id)) continue;
+      const mine = it.rid !== undefined ? outById.get(it.rid) : undefined;
+      if (mine) { if (mine.status !== 'sent') record({ kind: 'status', id: it.rid, status: 'sent', mid: it.id }); else mine.mid = it.id; continue; }
+      record(itemRecord(it, names.get(it.contact) ?? null));
+    }
+  }
+  // The seat's answers to my sends: sent, queued there, or refused (why).
+  function sentIn(sent) {
+    for (const x of sent) {
+      const m = outById.get(x.rid);
+      if (!m || (m.status === 'sent' && x.status === 'sent')) continue;
+      record({ kind: 'status', id: x.rid, status: x.status, code: x.check ?? null, detail: x.status === 'refused' ? `${seatName()} could not send it${x.check ? ` (${x.check})` : ''}` : null, ...(x.id !== undefined && { mid: x.id }) });
+    }
+  }
   // Home groups: the carrier's sessions at their home relays, and a sync at each `home` it says (the header's "Home groups").
   let homing = null, homeAgain = false;
   function homeRound() {
@@ -617,13 +752,15 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     line: ({ did, dir, text, call }) => { record({ kind: dir, did, name: liveContact(did)?.name ?? null, text, label: CALL_LABEL, call }); if (call?.state === 'missed') missedNote(did); },
     alert: (x) => { try { return CH.alert?.(x); } catch { return undefined; } },
     audio: (x) => { try { void Promise.resolve(CH.audio?.(x)).catch(() => {}); } catch {} },
+    // The caller's ringback, where the host plays it (the phone app: on the call's route); a refusal: no sound there.
+    ringback: (x) => { if (typeof CH.ringback !== 'function') return undefined; try { return Promise.resolve(CH.ringback(x)).catch(() => ({ sound: false })); } catch { return { sound: false }; } },
     changed: () => changed(),
   });
   // A missed call told at once (CH.missed), not only by the page's poll: as the poll would (alerts for people, the chat
   // not muted, not a quiet contact); the poll's own notification has the same tag (chat:<did>) and replaces it.
   function missedNote(did) {
     const c = liveContact(did);
-    if (typeof CH.missed !== 'function' || !c || alertsOf() === 'none' || data.notify?.[did] === false || c.tier === 'quiet') return;
+    if (typeof CH.missed !== 'function' || !c || alertsOf() === 'none' || !notifyOf(did) || c.tier === 'quiet') return;
     try { void Promise.resolve(CH.missed({ did, name: c.name })).catch(() => {}); } catch {}
   }
   const callRound = () => { try { for (const m of carrier.takeCalls()) line.receive(m); } catch (err) { live.error = `calls: ${err.message}`; } };
@@ -670,7 +807,9 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       defer(() => void serial(() => G.add({ carrier, file: groupsFile, group: gid, members: [d], humans: [d] })).then(() => changed(), (err) => { gnote({ type: 'group', why: 'refused', check: err.check ?? 'group', count: 1 }); saveData(); changed(); }));
     }
   }
-  const notifyOf = (chat) => data.notify[chat] !== false;
+  // A chat's notifications: on (none kept), quiet (false: the older Mute), off ("off").
+  const notifyOf = (chat) => data.notify[chat] === undefined;
+  const levelOf = (chat) => (data.notify[chat] === 'off' ? 'off' : data.notify[chat] === undefined ? 'on' : 'quiet');
   const ALERTS = ['all', 'people', 'none'];
   const alertsOf = () => (ALERTS.includes(data.settings.alerts) ? data.settings.alerts : data.settings.notify === false ? 'none' : 'all');
   // The public invite as the state shows it (carrier.mjs publicView): the first public code of mine, or null.
@@ -735,6 +874,8 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     try { await look(); } catch {}
     await settlePeople();
     await carrier.start({ started: 'user' });
+    // A standby: its edits not acked yet, and every record asked for when it has none (sync.mjs).
+    if (sb) { try { await sb.push(); } catch (err) { live.error = `standby: ${err.message}`; } }
     await drain();
     void linkRound();
     picturesDue();
@@ -743,7 +884,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   // A person is normal or muted (the header's): one on quiet from before is muted and filed friend, once a profile. Its kind
   // as the chat list takes it (the human's, the contact's word, my agent, a worker, a group's agent): an agent keeps quiet.
   async function settlePeople() {
-    if (data.settings.people === 1) return;
+    if (data.settings.people === 1 || sb) return;
     try {
       if (K) await workers().catch(() => null);
       const local = hooks.agents?.() ?? [], roles = rosterAgents();
@@ -951,12 +1092,13 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       return {
         did: x.did, name: x.name, name_from: x.name_from ?? null, current_did: x.current_did, relay: x.relay, re_pair: x.re_pair, words: x.fingerprint, pair,
         // A sibling proven by its operator attestation and my commitment (kin.mjs) needs no words, as an enrolled worker does not.
-        words_checked: pair !== null && (data.checked[x.did] === pair || Boolean(x.kin)), kin: x.kin ?? null, tags: data.tags[x.did] ?? [],
+        // A standby's contacts (records) were compared where they paired: at the seat.
+        words_checked: x.mirrored === true || (pair !== null && (data.checked[x.did] === pair || Boolean(x.kin))), kin: x.kin ?? null, tags: (sb ? sbTags(x.did) : data.tags[x.did]) ?? [],
         // Came by a public code (carrier.mjs via): mine ({public: id}, nobody compared) or theirs ({public: true, words}).
         via: x.via ?? null,
         local: agent?.name ?? null, mine, unread: msgs.filter((r) => r.kind === 'in' && r.n > read && (!r.call || r.call.state === 'missed')).length,
         last: last ? { dir: last.kind, text: textOf(last.text).slice(0, 200), at: last.at, status: statusOf(last, x.seen_upto), ...(last.call && { call: last.call.state }) } : null,
-        notify: notifyOf(x.did), seen_upto: x.seen_upto ?? null,
+        notify: notifyOf(x.did), notifications: levelOf(x.did), seen_upto: x.seen_upto ?? null,
         // A busy mark (carrier.mjs "Busy marks"): their agent works on a turn; the chat's wheel, never a message.
         busy: x.busy === true, busy_n: x.busy === true ? (x.busy_n ?? 1) : 0,
         // A hosted agent's settings (the header's), as it last said them; null: it never did.
@@ -1012,6 +1154,8 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       // The live call (GET /api/calls has the rest), or null: the page's call screen and its poll.
       call: (({ id, did, name, dir, state } = {}) => (id ? { id, did, name, dir, state } : null))(line.view() ?? undefined),
       events: recs.filter((r) => r.kind === 'event' && r.n > since).slice(-50),
+      // A standby (multi-device M2): the device holding the seat (the chats come through it) and my messages waiting for it.
+      standby: sb ? { seat: seatName(), waiting: recs.filter((r) => r.kind === 'out' && r.status === 'waiting').length, seen: seatView().seen } : null,
     };
   }
 
@@ -1050,7 +1194,28 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       for (const [check, n] of by) { gnote({ type: 'group', why: 'refused', check, count: n }); noted = true; }
       if (noted) saveData();
       if (noted || r.filed || r.notices.length || r.joined.length || r.removed.length) changed();
+      mirrorGroups();
     } catch (err) { live.error = `groups: ${err.message}`; }
+  }
+  // A seat's group messages go to its standbys too (multi-device M2): the Items after the last one passed on, each group's
+  // (data.gmirror: gid → its newest mid passed on; from the first look on, as a standby's history starts at its join).
+  function mirrorGroups() {
+    if (sb || typeof carrier.mirrorTo !== 'function' || carrier.mirrorTo().length === 0) return;
+    const gm = (data.gmirror ??= {}), items = [];
+    let moved = false;
+    for (const g of G.list({ carrier, file: groupsFile })) {
+      const h = G.history({ carrier, file: groupsFile, group: g.gid });
+      if (!h.length || gm[g.gid] === h.at(-1).mid) continue;
+      if (gm[g.gid] !== undefined) {
+        for (const i of h.slice(h.findIndex((x) => x.mid === gm[g.gid]) + 1)) {
+          const it = itemOf({ id: i.mid, from: i.from, label: '', content: typeof i.content === 'string' ? i.content : i.content ?? null, iat: i.iat, received: i.received ?? i.iat });
+          try { if (it) items.push(checkItem({ ...it, group: g.gid, ...(i.mine === true && { dir: 'out' }) })); } catch {}
+        }
+      }
+      gm[g.gid] = h.at(-1).mid; moved = true;
+    }
+    if (items.length) carrier.mirrorItems(items);
+    if (moved) saveData();
   }
   // Unread in a group: the items after the newest shown (data.gread), none of mine.
   const unreadIn = (gid, items) => {
@@ -1066,7 +1231,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     return gs.map((g) => {
       const items = ['member', 'frozen'].includes(g.status) ? G.history({ carrier, file: groupsFile, group: g.gid }) : [];
       const last = items.at(-1);
-      return { ...g, unread: unreadIn(g.gid, items), quiet: brakeQuiet(g), notify: notifyOf(g.gid), picture: picRev(`l:${g.gid}`),
+      return { ...g, unread: unreadIn(g.gid, items), quiet: brakeQuiet(g), notify: notifyOf(g.gid), notifications: levelOf(g.gid), picture: picRev(`l:${g.gid}`),
         last: last ? { name: last.mine ? null : last.name, role: last.role ?? null, text: textOf(last.content).slice(0, 200), at: last.received ?? last.iat, mine: last.mine === true } : null };
     });
   }
@@ -1076,6 +1241,10 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   }
   // /api/state's chats: the badge (unread in all), invitations waiting, notices. Never fails the state.
   function chatsState() {
+    if (sb) {
+      const gs = sbGroups();
+      return { unread: gs.reduce((a, g) => a + g.unread, 0), invited: 0, notices: 0, rev: `${hashOf(gs.map((g) => `${g.gid.slice(0, 8)}.${g.last?.at ?? 0}.${g.unread}`).join(' '))}.0` };
+    }
     const g1 = Boolean(G && groupsFile && carrier.platform.files.read(groupsFile) !== null);
     if (!g1 && !(G2 && groups2File && carrier.platform.files.read(groups2File) !== null)) return { unread: 0, invited: 0, notices: data.gnotices.length, rev: `0.${data.gnotices.length}` };
     try {
@@ -1191,7 +1360,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
         invited: g.status === 'invited' && f.invited ? { by: f.invited.by, name: nameOf(f.invited.by, f.invited.name), at: f.invited.at, exp: f.invited.exp } : null, moved_from: f.moved_from ?? null,
         run: 0, quiet: false, ver: `${f.seq ?? 0}.${g.requests}.${g.role}.${members.length}.${g.epoch}.${(g.links ?? []).length}`,
         // The picture: one set on this device, else the group's (an admin's, in the log: step 7).
-        unread: unreadIn(g.gid, items), notify: notifyOf(g.gid), picture: picRev(`l:${g.gid}`) ?? (g.settings?.avatar ? `a${g.settings.avatar.sha256.slice(0, 16)}` : null),
+        unread: unreadIn(g.gid, items), notify: notifyOf(g.gid), notifications: levelOf(g.gid), picture: picRev(`l:${g.gid}`) ?? (g.settings?.avatar ? `a${g.settings.avatar.sha256.slice(0, 16)}` : null),
         last: lastM ? { name: lastM.mine ? null : nameOf(lastM.from, lastM.name), role: lastM.role, kind: lastM.kind, text: homeText(lastM).slice(0, 200), at: lastM.iat, mine: lastM.mine === true } : null };
     });
   }
@@ -1793,9 +1962,12 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       // read before the mark moves: the page opens the chat there ("New messages"). null: nothing was unread.
       const read = data.read[d] ?? 0, unreadFrom = all.find((r) => r.kind === 'in' && r.n > read && (!r.call || r.call.state === 'missed'))?.n ?? null;
       // Read: the page has shown them; a seen receipt when one is due (the header's).
-      if (read < seq) { data.read[d] = seq; saveData(); }
-      receipt(d);
-      return { seq, unread_from: unreadFrom, messages: msgs.map((r) => ({ n: r.n, dir: r.kind, at: r.at, iat: r.iat ?? null, text: textOf(r.text), label: r.label ?? '', status: statusOf(r, x.seen_upto), code: r.code ?? null, detail: r.detail ?? null, link: r.link ?? null,
+      if (read < seq) { data.read[d] = seq; data.read_at[d] = Math.max(data.read_at[d] ?? 0, shownUpto(d)); saveData(); }
+      // A standby's read mark is a record (multi-device §3): the seat sends the receipt once any device moves it.
+      if (sb) { const up = shownUpto(d); if (up > 0) void serial(() => carrier.seen(d, up)).catch(() => {}); } else receipt(d);
+      // A mirrored file (multi-device M2): fetch true until its bytes came from the seat; then where they were saved, as a received one says.
+      return { seq, unread_from: unreadFrom, messages: msgs.map((r) => ({ n: r.n, dir: r.kind, at: r.at, iat: r.iat ?? null, text: textOf(r.fetch !== undefined && typeof r.saved === 'string' ? `${r.text}, saved at ${r.saved}` : r.text), label: r.label ?? '', status: statusOf(r, x.seen_upto), code: r.code ?? null, detail: r.detail ?? null, link: r.link ?? null,
+        ...(r.fetch !== undefined && typeof r.saved !== 'string' && { fetch: true }),
         ...(RE_LABEL.test(r.label ?? '') && { re: reOf(r) }),
         ...(r.label === STATEMENT_LABEL && { statement: statementOf(r) }), ...(r.photo && { photo: r.photo }), ...(r.voice && { voice: r.voice }), ...(r.file && { file: r.file }), ...(r.call && { call: r.call }),
         ...(r.approval && { approval: r.approval }), ...(r.question && { question: r.question }) })) };
@@ -1816,15 +1988,16 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       changed();
       return { cleared: true };
     }),
-    // Notifications for one chat (a contact's DID or a group's gid): on (the default) or off.
+    // Notifications for one chat (a contact's DID or a group's gid): level on (the default), quiet or off; or (older) on:
+    // true for on, false for quiet.
     'POST /api/notify': (b) => serial(async () => {
-      const chat = b['chat'], on = b['on'];
-      if (typeof on !== 'boolean') refuse(400, 'body', 'on: true or false');
+      const chat = b['chat'], lv = b['level'] !== undefined ? b['level'] : b['on'] === true ? 'on' : b['on'] === false ? 'quiet' : null;
+      if (!['on', 'quiet', 'off'].includes(lv)) refuse(400, 'body', 'level: on, quiet or off (or on: true or false)');
       const isGroup = typeof chat === 'string' && ((G && groupsFile && G.list({ carrier, file: groupsFile }).some((g) => g.gid === chat)) || isHome(chat));
       const id = isGroup ? chat : contactOf(chat).did;
-      if (on) delete data.notify[id]; else data.notify[id] = false;
+      if (lv === 'on') delete data.notify[id]; else data.notify[id] = lv === 'off' ? 'off' : false;
       saveData(); changed();
-      return { chat: id, notify: on };
+      return { chat: id, notify: lv === 'on', notifications: lv };
     }),
     // Settings: the relay new codes name (above). relay: a host[:port], or "" / null for relay.sigelo.ai.
     'GET /api/settings': () => settingsAll(),
@@ -2058,7 +2231,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     stun: (c) => stunOf(carrier.relay, c?.relay),
     turn: () => (globalThis.process?.env?.SIGELO_TURN === 'off' ? null : carrier.turnServer?.() ?? null),   // SIGELO_TURN=off: STUN alone (the transfer engine reads it too)
     policy: relayMedia,
-    can: { speaker: typeof CH.speaker === 'function', mic: typeof CH.mic === 'function', ring: typeof CH.alert === 'function', route: typeof CH.route === 'function' },
+    can: { speaker: typeof CH.speaker === 'function', mic: typeof CH.mic === 'function', ring: typeof CH.alert === 'function', ringback: typeof CH.ringback === 'function', route: typeof CH.route === 'function' },
     hooks: { speaker: CH.speaker, mic: CH.mic, micSettings: CH.micSettings, route: CH.route },
     allow: (c, on) => { if (on === null) delete data.calls[c.did]; else data.calls[c.did] = on; saveData(); changed(); },
     allowOf: (c) => canCall(c),
@@ -2100,6 +2273,89 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       return { ...r, groups: [...r.groups, ...homeList()], home: { relay: carrier.relay } };
     };
   }
+  // A standby's tap on a mirrored file (multi-device M2): the seat sends its bytes; GET /api/files/data reads them once here.
+  routes['POST /api/files/fetch'] = (b) => serial(async () => {
+    const d = contactOf(b['contact']).did, n = b['n'];
+    const r = Number.isSafeInteger(n) ? recs.find((x) => x.n === n && x.did === d && x.file) : undefined;
+    if (!r) refuse(404, 'file_unknown', 'no file in that message');
+    if (typeof r.saved === 'string') return { here: true };
+    if (!sb || r.fetch === undefined) refuse(409, 'file_unknown', 'not a file to ask for: it is here or nowhere');
+    await sb.fetch(r.fetch);
+    return { asked: true, from: seatName() };
+  });
+  // A standby changes only what records carry (names, tiers, tags, read marks, chat settings) and sends through the seat:
+  // anything else is done on the device that holds the seat (pairing, groups, agents, calls, pictures, …).
+  // The seat (multi-device M3): its state; a take where the host can make one (the app's router), else how.
+  routes['GET /api/seat'] = () => seatView();
+  routes['POST /api/seat/take'] = async () => {
+    const v = seatView();
+    if (v.state === 'here') refuse(409, 'seat_here', 'this device holds the seat already');
+    if (v.take === 'terminal') refuse(409, 'seat_terminal', `In a terminal on this computer: sigelo-agent device seat take (it asks ${v.holder ?? 'the seat'}), or --force if that one is lost.`);
+    refuse(409, 'seat_cannot', 'Only a device holding your identity (FULL) takes the seat: this one reads through it.');
+  };
+  if (sb) {
+    const ok = new Set(['POST /api/send', 'POST /api/rename', 'POST /api/tier', 'POST /api/tag', 'POST /api/notify', 'POST /api/settings', 'POST /api/history/clear', 'POST /api/sync', 'POST /api/files/fetch', 'POST /api/seat/take']);
+    for (const k of Object.keys(routes)) if (k.startsWith('POST ') && !ok.has(k)) routes[k] = () => refuse(409, 'standby', `Do this on ${seatName()}: this device reads through it.`);
+    // Settings of the records (§2) go to the seat as edits (multi-device M3); the rest stay on this device.
+    const setRoute = routes['POST /api/settings'];
+    routes['POST /api/settings'] = async (b) => {
+      const was = Object.fromEntries(SYNCED_SETTINGS.map((n) => [n, JSON.stringify(data.settings[n] ?? null)]));
+      const r = await setRoute(b);
+      await serial(async () => {
+        for (const n of SYNCED_SETTINGS) {
+          const v = data.settings[n] ?? null;
+          if (JSON.stringify(v) !== was[n]) { try { await sb.edit(`setting/${n}`, v === null ? null : { value: v }); } catch (err) { live.error = `standby: ${err.message}`; } }
+        }
+      });
+      return r;
+    };
+    // Group chats (multi-device M3): read from the mirror; written on the seat.
+    routes['GET /api/groups'] = () => ({ tier: null, groups: sbGroups(), notices: [] });
+    routes['GET /api/groups/history'] = (_, q) => {
+      const g = q.get('group') ?? refuse(400, 'body', 'group: its gid'), one = sbGroups().find((x) => x.gid === g) ?? refuse(404, 'group_unknown', `no group ${g} here`);
+      const items = recs.filter((r) => r.kind === 'group' && r.gid === g), last = items.at(-1), m0 = data.gread[g];
+      const unreadFrom = items.find((i) => i.dir !== 'out' && (!m0 || i.n > (m0.n ?? 0)))?.mid ?? null;
+      if (last && data.gread[g]?.mid !== last.mid) { data.gread[g] = { mid: last.mid, at: last.at, n: last.n }; saveData(); }
+      return { group: { ...one, unread: 0 }, unread_from: unreadFrom, messages: items.slice(-200).map((i) => ({ mid: i.mid, re: null, from: i.did, name: i.name ?? i.did.slice(-8), role: null, tier: null, mine: i.dir === 'out',
+        operator: false, note: null, text: String(i.text ?? ''), mentions: [], mentioned: false, via: null, photo: null, at: i.at })) };
+    };
+    // A tag is a record too.
+    const tagRoute = routes['POST /api/tag'];
+    routes['POST /api/tag'] = async (b) => { const r = await tagRoute(b); const d = contactOf(b['contact']).did; await serial(() => sb.edit(`tag/${d}`, r.tags.length ? { tags: r.tags } : null)); return r; };
+  }
+  /**
+   * The seat's side (multi-device M2): records a standby edited, written back here (sync.mjs writeBack: names and
+   * tiers into the contact store, tags, read marks with their seen receipts, chat settings), and history lines the
+   * device rounds made (messages sent for a standby, a handover's Items), each once.
+   */
+  function applyBack(wb) {
+    for (const x of wb.contacts ?? []) {
+      try {
+        const c = carrier.contacts().contacts.find((y) => y.did === x.did && !y.revoked);
+        if (!c) continue;
+        if (x.name && x.name !== c.name) carrier.rename(c.did, x.name);
+        if (x.tier && x.tier !== c.tier) carrier.setTier(c.did, x.tier);
+      } catch {}
+    }
+    for (const [d, tags] of Object.entries(wb.tags ?? {})) { if (tags && tags.length) data.tags[d] = tags; else delete data.tags[d]; }
+    for (const [k, v] of Object.entries(wb.settings ?? {})) if (SYNCED_SETTINGS.includes(k)) { if (v === null) delete data.settings[k]; else data.settings[k] = v; }
+    for (const [d, upto] of Object.entries(wb.reads ?? {})) {
+      if (upto <= (data.read_at[d] ?? 0)) continue;
+      data.read_at[d] = upto;
+      let n = data.read[d] ?? 0;
+      for (const r of recs) if (r.kind === 'in' && r.did === d && Number.isSafeInteger(r.iat) && r.iat <= upto) n = Math.max(n, r.n);
+      data.read[d] = n;
+      receipt(d);
+    }
+    saveData(); changed();
+  }
+  function fileLines(lines) {
+    for (const l of lines ?? []) {
+      if (l.kind === 'out' && l.id && outById.has(l.id)) continue;
+      if (recs.some((r) => r.kind === l.kind && r.did === l.did && ((l.mid !== undefined && r.mid === l.mid) || (r.iat !== undefined && r.iat === l.iat && r.text === l.text)))) continue;
+      record(l);
+    }
+  }
   // One handler for every listener: the route's answer as [status, JSON value].
   async function dispatch(method, url, b) {
     const route = routes[`${method} ${url.pathname}`];
@@ -2109,7 +2365,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     }
   }
   return {
-    carrier, routes, dispatch, start, halt, serial, refuse, contactOf, cleanName, record, seen, data, saveData, live, recs, linkRound, drain, line,
+    carrier, routes, dispatch, start, halt, serial, refuse, contactOf, cleanName, record, seen, data, saveData, live, recs, linkRound, drain, line, applyBack, fileLines,
     setDevices: (d) => { devices = d; },
     onChange: (f) => { watchers.add(f); return () => watchers.delete(f); },
   };

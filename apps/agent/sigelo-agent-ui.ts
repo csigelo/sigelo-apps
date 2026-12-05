@@ -45,7 +45,7 @@ import * as id from './sigelo-agent.ts';
 import { signer } from './sigelo-agent-keys.ts';
 import { withLock } from './sigelo-agent-monero.ts';
 import { enrolInto, keeperPath, readKeeper, rootOf, workersOf, writeKeeper, type Keeper } from './sigelo-agent-enrol.ts';
-import { deviceRound, hasTty, seatGate, seatInfo, terminalQr, ttyLine, ttyWrite, type DevMsg } from './sigelo-agent-device.ts';
+import { deviceRound, hasTty, hereOf, recordsPath, seatGate, seatInfo, seatOfList, terminalQr, ttyLine, ttyWrite, type DevMsg } from './sigelo-agent-device.ts';
 import { CONTROL_NAME, controlLine, defaultAddress, isRelay, isScope, lanControls, loadAead, newControl, openRequest, R_BODY_MAX, remoteCall, sealAnswer, type AnyControl, type Control, type Scope } from './sigelo-agent-remote.ts';
 import { relayControls, type RelayCarrier, type Relays } from './sigelo-agent-control.ts';
 import { devicePage, type DevicePage } from './sigelo-agent-device.ts';
@@ -161,7 +161,7 @@ interface PageLib {
     store: { readHistory(): string | null; append(line: string): void; clearHistory(): void; readData(): string | null; writeData(text: string): void;
       readPicture(name: string): Uint8Array | null; writePicture(name: string, bytes: Uint8Array | null): void };
     hooks: { me(): { did: string; original: string; chain: string[] }; meInfo(): { identity_file: string; recovery: string; key: string; erase: string; restored?: unknown };
-      agents(): Agent[]; seat(): unknown; deviceRound(): Promise<{ gave?: string }>; defer(f: () => void): void; hidden(x: { did?: unknown; name?: unknown }): boolean;
+      agents(): Agent[]; seat(): unknown; seatTake?(): string | null; deviceRound(): Promise<{ gave?: string }>; defer(f: () => void): void; hidden(x: { did?: unknown; name?: unknown }): boolean; standby?: (carrier: unknown) => unknown;
       transfers: { lib: unknown; identity: string; make(carrier: unknown, onEvent: (e: unknown) => void, o: { compared(did: string): boolean; policy?: () => string }): unknown; rec?: unknown };
       controls: { pending(): { name: string; scope: string; words: string | null }[]; confirm(name: string, match: boolean): Promise<boolean> };
       keeper: { read(): Promise<Keeper | null>; root(k: Keeper): Promise<{ K: Uint8Array; recovery: string }>; update(fn: (k: Keeper) => void): Promise<void> } };
@@ -169,12 +169,16 @@ interface PageLib {
     carrier: unknown; routes: Record<string, Route>; dispatch(method: string, url: URL, b: Record<string, unknown>): Promise<[number, unknown]>;
     start(): Promise<void>; halt(): Promise<void>; serial<T>(f: () => Promise<T>): Promise<T>; data: unknown; saveData(): void;
     live: { online: Set<string>; seatGone: string | null }; seen(did: string): number | null; setDevices(d: DevicePage): void; onChange(f: () => void): () => void;
+    applyBack(wb: unknown): void; fileLines(lines: Record<string, unknown>[]): void;
   };
 }
 const refuse = (status: number, check: string, message: string): never => { throw Object.assign(new Error(message), { check, status }); };
 
 export interface UiOptions {
   identity: string; agents?: string; carrier?: Record<string, unknown>; port?: number;
+  /** The seat elsewhere: start as a standby over this machine's device of the list (multi-device M2). Since M3 the page does
+   *  so whenever the seat is elsewhere and a device of the list is here; false: refuse seat_elsewhere instead. */
+  standby?: boolean;
   /** A LAN listener for remote controls: on `listen` (else the default route's address); `name` made if new, in `scope` (chat).
    *  relay: no listener; `name` is a relay control (sigelo-agent-control.ts): its SIGELO:CTL: code when it is not paired yet. */
   remote?: { listen?: string; name?: string; scope?: Scope; relay?: boolean };
@@ -188,7 +192,7 @@ export interface UiRelay {
   issue(name: string, scope: Scope): Promise<{ line: string; exp: number } | null>;
   confirm(name: string, match: boolean): Promise<boolean>; revoke(name: string): Promise<boolean>;
 }
-export interface Ui { url: string; port: number; token: string; remote: { ip: string; port: number; name: string | null; line: string | null } | null; relay: UiRelay; close(): Promise<void> }
+export interface Ui { url: string; port: number; token: string; standby: string | null; remote: { ip: string; port: number; name: string | null; line: string | null } | null; relay: UiRelay; close(): Promise<void> }
 
 const dataPath = (identity: string): string => `${resolve(identity).replace(/\.json$/, '')}.ui.json`;
 /** `ui --controls`: name, scope, created, last used; never the key. */
@@ -252,12 +256,21 @@ export async function startUi(o: UiOptions): Promise<Ui> {
       await loadAead();
     }
   }
-  // The operator's seat (DEVICES.md): this machine's device inbox first; elsewhere the page does not start.
-  try { await seatGate(path, 'ui'); } catch (e) { refuse(409, (e as Fail).check ?? 'seat_elsewhere', (e as Error).message); }
-  const release = takeLock(path);
+  // The operator's seat (DEVICES.md): this machine's device inbox first. Elsewhere, with this machine's own device of the
+  // list here, the page starts as a standby (multi-device M2): over that device's identity, reading through the seat.
+  let standbyAs: { name: string; file: string; did: string } | null = null;
+  try { await seatGate(path, 'ui'); } catch (e) {
+    // Multi-device M3: the seat elsewhere and this machine's device of the list here: a standby (--standby or not).
+    standbyAs = o.standby !== false && (e as Fail).check === 'seat_elsewhere' && seatOfList(path) ? hereOf(path) : null;
+    if (!standbyAs) refuse(409, (e as Fail).check ?? 'seat_elsewhere', (e as Error).message);
+  }
+  // The page's own files and its carrier: the device's on a standby (its history, its data), else yours.
+  const pagePath = standbyAs?.file ?? path, loadPage = (): id.Store => (standbyAs ? id.load(pagePath) : loadMe());
+  const release = takeLock(pagePath);
   const { lib, short, link: L } = await contactLib();
   // The routes over the carrier, shared with the self-contained app (apps/contact/page.mjs, apps/web/router.mjs).
   const P = await contactModule<PageLib>('page');
+  const SBL = await contactModule<{ makeStandby(o: object): unknown }>('standby');
   // Transfers (TRANSFER.md): the page owns the session, so its engine moves the files (apps/contact/page.mjs hooks.transfers).
   const TX = await contactModule<{ Engine: new (o: object) => unknown; voiceFiles(identity: string): unknown }>('transfer-node');
   // Groups (GROUPS.md): the page handles them at each drain (apps/contact/page.mjs groupRound); the verbs beside it refuse busy.
@@ -267,9 +280,9 @@ export async function startUi(o: UiOptions): Promise<Ui> {
   const linksFile = L.linksPath(path);
   const UNLOGGED = (lib as unknown as { UNLOGGED: RegExp }).UNLOGGED;
   let devices: DevicePage | null = null, relay: Relays | null = null, handling = Promise.resolve();
-  const base = path.replace(/\.json$/, ''), historyFile = `${base}.history.jsonl`, dataFile = `${base}.ui.json`, picturesDir = `${base}.pictures`;
+  const base = pagePath.replace(/\.json$/, ''), historyFile = `${base}.history.jsonl`, dataFile = `${base}.ui.json`, picturesDir = `${base}.pictures`;
   // The relay new codes name: SIGELO_RELAY (or the caller's carrier.relay) wins over the page's setting (apps/contact/page.mjs).
-  const paths = lib.pathsFor(path), opts = { ...lib.optionsFromEnv(), ...o.carrier } as { endpoints?: object; relay?: string };
+  const paths = lib.pathsFor(pagePath), opts = { ...lib.optionsFromEnv(), ...o.carrier } as { endpoints?: object; relay?: string };
   const me = (): { store: id.Store; did: string; original: string; chain: string[]; geneses: Record<string, Genesis> } => {
     const store = loadMe(), chain = id.chainOf(store), gs = [store.genesis, ...store.rotations.map((r) => r.next_genesis)];
     return { store, did: did(id.head(store)), original: chain[0]!, chain, geneses: Object.fromEntries(gs.map((g) => [did(g), g])) };
@@ -278,7 +291,7 @@ export async function startUi(o: UiOptions): Promise<Ui> {
   // History (`.history.jsonl`, appended, 0600) and the page's data (`.ui.json`, written whole): this host's files.
   const page = P.makePage({
     makeCarrier: (onEvent, kept) => new lib.Carrier({
-      identity: () => { const s = loadMe(); return { sign: signer(path, s).sign, bundle: id.bundleOf(s) }; },
+      identity: () => { const s = loadPage(); return { sign: signer(pagePath, s).sign, bundle: id.bundleOf(s) }; },
       ...paths, ...kept, ...opts, keep: true, onEvent,
     }),
     relayFixed: typeof opts.relay === 'string' ? opts.relay : null,
@@ -307,11 +320,17 @@ export async function startUi(o: UiOptions): Promise<Ui> {
       agents: () => agents(),
       // The seat (DEVICES.md); device messages after each drain: wiped answers, a standby asking for the seat.
       seat: () => seatInfo(path),
+      // Multi-device M3: a FULL standby here takes the seat in a terminal (device seat take); GET /api/seat says so.
+      seatTake: () => (standbyAs ? 'terminal' : null),
+      // A standby (multi-device M2, sigelo-contact standby.mjs): the device's records beside its file; the seat named by the list.
+      ...(standbyAs && { standby: (car: unknown) => SBL.makeStandby({ carrier: car, self: () => standbyAs!.did, operator: () => seatOfList(path)!.operator, seat: () => seatOfList(path),
+        records: { read: () => { try { return readFileSync(recordsPath(pagePath), 'utf8'); } catch { return null; } }, write: (t: string) => writePrivate(recordsPath(pagePath), t) } }) }),
       // The relay controls' requests are split from the device messages first (sigelo-agent-control.ts).
       deviceRound: async () => {
         const msgs = (page.carrier as { takeDevices(): DevMsg[] }).takeDevices();
         const [mine, rest] = relay ? relay.split(msgs) as [DevMsg[], DevMsg[]] : [[], msgs];
-        const r = await deviceRound(page.carrier, path, undefined, (l) => note(l), rest);
+        // The seat's effects (multi-device M2): a standby's edits and the lines of its sends into this page.
+        const r = await deviceRound((page.carrier as { raw?: unknown }).raw ?? page.carrier, pagePath, undefined, (l) => note(l), rest, { back: (wb) => page.applyBack(wb), lines: (ls) => page.fileLines(ls) });
         if (relay) {
           for (const p of relay.look()) paired(p);
           if (r.gave !== undefined) await relay.refuseAll(mine, r.gave);
@@ -321,7 +340,7 @@ export async function startUi(o: UiOptions): Promise<Ui> {
         return r;
       },
       defer: (f) => { setImmediate(f); },
-      transfers: { lib: TX, identity: path, make: (carrier, onEvent, o) => new TX.Engine({ carrier, identity: path, onEvent, compared: o.compared, ...(o.policy && { policy: o.policy }) }), rec: TX.voiceFiles(path) },
+      transfers: { lib: TX, identity: pagePath, make: (carrier, onEvent, o) => new TX.Engine({ carrier, identity: pagePath, onEvent, compared: o.compared, ...(o.policy && { policy: o.policy }) }), rec: TX.voiceFiles(pagePath) },
       hidden: (x) => relay?.hidden(x) ?? false,
       // The Controls card (GET /api/controls, POST /api/controls/confirm): relay controls paired, their
       // four words not confirmed; the same effect as the terminal's y/N (relayTerminal).
@@ -366,8 +385,11 @@ export async function startUi(o: UiOptions): Promise<Ui> {
     o = { ...o, remote: { ...o.remote, ...(name !== undefined && { name }) } };
   }
   // Devices (sigelo-agent-device.ts): before the first inbox, so its enrolment messages are kept apart.
-  devices = await devicePage({ op: path, agentsDir, carrier, online: () => page.live.online.has(carrier.relay), seen: page.seen });
-  page.setDevices(devices);
+  // On a standby the devices are added and revoked at the seat: no device routes here.
+  if (!standbyAs) {
+    devices = await devicePage({ op: path, agentsDir, carrier, online: () => page.live.online.has(carrier.relay), seen: page.seen });
+    page.setDevices(devices);
+  }
   await page.start();
   let relayLine: { name: string; line: string | null; exp: number | null } | null = null;
   if (o.remote?.relay) {
@@ -543,7 +565,7 @@ export async function startUi(o: UiOptions): Promise<Ui> {
     return r;
   };
   // Devices: the writes through this carrier one at a time; a scan runs its own (another identity file).
-  for (const [k, f] of Object.entries(devices.routes)) routes[k] = k.startsWith('POST ') && k !== 'POST /api/devices/scan' ? (b) => serial(async () => f(b)) : (b) => f(b);
+  for (const [k, f] of Object.entries(devices?.routes ?? {})) routes[k] = k.startsWith('POST ') && k !== 'POST /api/devices/scan' ? (b) => serial(async () => f(b)) : (b) => f(b);
 
   // ---- HTTP: the page's listener (pageServer) over this page's routes
   let port = 0;
@@ -600,7 +622,7 @@ export async function startUi(o: UiOptions): Promise<Ui> {
   } catch (e) { await stopAll(); throw e; }
   const rl = relay;
   return {
-    url: `http://127.0.0.1:${port}/#t=${token}`, port, token, remote,
+    url: `http://127.0.0.1:${port}/#t=${token}`, port, token, remote, standby: standbyAs ? seatOfList(path)?.name ?? null : null,
     relay: {
       name: relayLine?.name ?? null, line: relayLine?.line ?? null, exp: relayLine?.exp ?? null,
       paired: () => (early.length ? Promise.resolve(early.shift()!) : new Promise((ok) => { waiters.push(ok); })),
@@ -679,16 +701,17 @@ function openBrowser(url: string): void {
   try { const c = spawn(cmd as string, args as string[], { detached: true, stdio: 'ignore' }); c.on('error', () => {}); c.unref(); } catch {}
 }
 
-const USAGE = 'ui [--no-open | --app] [--identity <file>] [--port <p>] [--remote [--relay | --listen <ip>] [--name <control>] [--scope read|chat|all]] | ui --controls | ui --revoke-control <name>';
+const USAGE = 'ui [--no-open | --app] [--standby] [--identity <file>] [--port <p>] [--remote [--relay | --listen <ip>] [--name <control>] [--scope read|chat|all]] | ui --controls | ui --revoke-control <name>';
 /** `sigelo-agent ui [--no-open | --app] [--port <p>] [--remote …]`. Runs until SIGINT/SIGTERM (`--app`: or stdin's end). `--controls`, `--revoke-control <name>`: print, exit. */
 export async function main(rest: string[]): Promise<number> {
   let noOpen = false, app = false, flag: string | undefined, port: number | undefined, remote = false, listen: string | undefined, name: string | undefined, scope: string | undefined;
-  let list = false, revoke: string | undefined, viaRelay = false;
+  let list = false, revoke: string | undefined, viaRelay = false, standby = false;
   const value = (i: number): string | undefined => (rest[i + 1] !== undefined && !rest[i + 1]!.startsWith('--') ? rest[i + 1] : undefined);
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!, v = value(i);
     if (a === '--no-open') noOpen = true;
     else if (a === '--app') app = true;
+    else if (a === '--standby') standby = true;
     else if (a === '--identity' && v !== undefined && flag === undefined) { flag = v; i++; }
     else if (a === '--operator') continue;
     else if (a === '--port' && v !== undefined && /^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65535 && port === undefined) { port = Number(v); i++; }
@@ -716,10 +739,11 @@ export async function main(rest: string[]): Promise<number> {
   }
   let ui: Ui;
   try {
-    ui = await startUi({ identity: path, ...(port !== undefined && { port }), ...(remote && { remote: { ...(listen !== undefined && { listen }), ...(name !== undefined && { name }), ...(scope !== undefined && { scope: scope as Scope }), ...(viaRelay && { relay: true }) } }) });
+    ui = await startUi({ identity: path, ...(standby && { standby: true }), ...(port !== undefined && { port }), ...(remote && { remote: { ...(listen !== undefined && { listen }), ...(name !== undefined && { name }), ...(scope !== undefined && { scope: scope as Scope }), ...(viaRelay && { relay: true }) } }) });
   } catch (e) { note((e as Error).message); return (e as Fail).status === 400 ? 2 : 1; }
   console.log(ui.url);
   note(`your page (experimental): ${ui.url} (this machine only; the link is its key: do not share it). Ctrl-C stops it.`);
+  if (ui.standby !== null) note(`standby: the seat is with ${ui.standby}; this page reads and sends through it (sigelo-agent device seat take moves it here)`);
   if (ui.remote) {
     if (ui.remote.line !== null) console.log(ui.remote.line);
     const names = listControls(path).map((c) => `${c.name} (${c.scope})`).join(', ');

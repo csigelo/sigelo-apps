@@ -6,7 +6,8 @@
 // checks it, the online QR text; QR symbols v1–v20 through PNG and back through the decoder, with
 // errors and rotation; zbarimg on the same PNGs when it is on PATH; and UNLOGGED (carrier.mjs).
 // D3: the seat in the signed list (validity, epoch monotonic, stale seats), sealed snapshots (seal,
-// open, tamper, wrong K, the size path).
+// open, tamper, wrong K, the size path). Records (multi-device M1): sync.mjs against fixtures/sync-v1.json
+// (gen-sync.mjs): the caps, last writer wins, the sync and state-ask messages and the state's bytes.
 //   node apps/contact/test-device.mjs   → ALL PASS (n)
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, hkdfSync, randomBytes } from 'node:crypto';
@@ -19,6 +20,7 @@ import { keeperRoot, mnemonicFromRoot, recoveryCommitment, rootFromMnemonic, vau
 import { UNLOGGED } from './carrier.mjs';
 import * as C from './control.mjs';
 import * as D from './device.mjs';
+import * as SY from './sync.mjs';
 import { operatorAttestation, operatorIdentity, workerIdentity } from './enrol.mjs';
 import { makeInvite } from './invite.mjs';
 import * as RS from './restore.mjs';
@@ -438,6 +440,35 @@ ok(UNLOGGED.test('sigelo-device/1') && UNLOGGED.test('sigelo-identity/0') && UNL
   ok(ck(() => RS.restoreFromRoot(new Uint8Array(32), { name: 'phone', relay: 'relay.sigelo.ai', now })) === 'restore' && ck(() => RS.restoreFromRoot(new Uint8Array(32).fill(0xff), { name: 'phone', relay: 'relay.sigelo.ai', now })) === 'restore',
     'restoreFromRoot: zero and S >= l refused (not canonical: a wallet would show other words)');
   S.fill(0);
+}
+
+// ================================================================ records (multi-device M1): sync.mjs against fixtures/sync-v1.json (gen-sync.mjs)
+{
+  const sx = JSON.parse(readFileSync(join(HERE, 'fixtures', 'sync-v1.json'), 'utf8'));
+  const gen = spawnSync(process.execPath, [join(HERE, 'gen-sync.mjs'), '--check'], { encoding: 'utf8' });
+  ok(gen.status === 0, `gen-sync.mjs --check: ${(gen.stderr || gen.stdout).trim()}`);
+  ok(SY.RECORD_MAX === sx.caps.record && SY.SYNC_MAX === sx.caps.sync && SY.STATE_INLINE_MAX === sx.caps.state_inline && SY.TOMBSTONE_S === sx.caps.tombstone_days * 86400 && SY.SKEW === sx.caps.skew,
+    'records: the caps as the fixture pins them (a record 4 KiB, a sync 64 KiB, a state inline 192 KiB deflated; deletions 90 days; clocks 300 s)');
+  ok(sx.records.every((r) => canonicalize(SY.checkRecord(r, { now: sx.now })) === canonicalize(r)), 'records: every fixture record (contact, read, tag, setting, agent, group, a deletion) checks and keeps its wire form');
+  ok(sx.merge.every((c) => (SY.wins(c.a, c.b, sx.order) ? 'a' : 'b') === c.winner && (SY.wins(c.b, c.a, sx.order) ? 'b' : 'a') === c.winner), `records: last writer wins as the fixture works it out (${sx.merge.map((c) => c.winner).join('')}), from either side`);
+  ok(canonicalize(SY.readSync(sx.sync.message)) === sx.sync.jcs && new TextEncoder().encode(sx.sync.jcs).length === sx.sync.bytes && D.readMessage(sx.sync.message) === sx.sync.message,
+    'sync: the message JCS byte for byte; device.mjs readMessage takes it');
+  ok(canonicalize(SY.stateAsk(0)) === sx.state_ask.jcs && SY.readStateAsk(sx.state_ask.message) === 0 && D.readMessage(sx.state_ask.message) === sx.state_ask.message, 'state-ask: the message JCS byte for byte');
+  const st = SY.emptyStore(sx.devices.A);
+  SY.merge(st, sx.records, { order: sx.order, now: sx.now });
+  st.seq = sx.state.body.seq;
+  const body = SY.stateBody(st, 0);
+  ok(canonicalize(body) === canonicalize(sx.state.body) && hex(createHash('sha256').update(canonicalize(body)).digest()) === sx.state.jcs_sha256, 'state: the body from a store holding the records, keys in order, byte for byte');
+  const packed = await SY.packState(body, { deflated: Buffer.from(sx.state.deflated, 'hex') });
+  ok(canonicalize(packed.message) === sx.state.jcs && packed.route === 'inline' && D.readMessage(packed.message) === packed.message, 'state: the inline message (sha256, size, base64 of the pinned deflate-raw) byte for byte');
+  const opened = await SY.openState(sx.state.message, SY.inlineBytes(sx.state.message));
+  ok(canonicalize(opened) === canonicalize(sx.state.body), 'state: the fixture\'s message opens to its body');
+  const fresh = await SY.packState(body);
+  ok(canonicalize(await SY.openState(fresh.message, SY.inlineBytes(fresh.message))) === canonicalize(body), 'state: this zlib\'s deflate opens to the same body');
+  ok(checkOf(() => SY.inlineBytes({ ...sx.state.message, sha256: '0'.repeat(64) })) === 'sync_state' && checkOf(() => D.readMessage({ ...sx.state.message, file: 'x' })) === 'device_message'
+    && checkOf(() => D.readMessage({ v: D.DEVICE_V, typ: 'sync', seq: -1, ack: 0, records: [] })) === 'device_message' && checkOf(() => D.readMessage({ v: D.DEVICE_V, typ: 'state-ask' })) === 'device_message',
+    'state, sync, state-ask: a wrong sha256, data and a file both, a negative seq, no since: refused');
+  ok(D.SNAP_FILES.includes('records'), 'snapshots carry the seat\'s records file (records move with the seat)');
 }
 
 report();

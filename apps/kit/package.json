@@ -1,6 +1,6 @@
 {
   "name": "sigelo-recovery-kit",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "sigelo recovery kit: air-gapped root ceremony script, printed procedures, drill scheduler and self-grading timeline, runbook bound to your installation. Software you run; the vendor never holds keys.",
   "keywords": [
     "key-recovery",
@@ -65,6 +65,6 @@
     "prepublishOnly": "node -e \"if(process.env.SIGELO_PUBLISH!=='1'){console.error('refusing: publishing is a release step (release/RELEASE.md); publish the release/build.sh tarballs with SIGELO_PUBLISH=1');process.exit(1)}\""
   },
   "dependencies": {
-    "sigelo": "^0.1.22"
+    "sigelo": "^0.1.24"
   }
 }

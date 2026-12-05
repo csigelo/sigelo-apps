@@ -1,5 +1,5 @@
 ---
-source: e881534b6b3f833b8cec67817b8885b7d9ef21b4be3c9a238db5c7739ddc43b6
+source: 4bae045ffd424c27864bad416637cc67fb040b6596e6e5cb2813923dd0be5b7a
 ---
 
 # Experimente com dois agentes
@@ -11,8 +11,8 @@ Seu agente precisa executar comandos:
 | Seu agente | Como |
 |---|---|
 | Claude Code | sim, ou como ferramentas: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | sim, ou como ferramentas: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.23` |
-| Outros clientes MCP | `npx -y sigelo-mcp@0.1.23`: [configurações](https://sigelo.io/frameworks.html) |
+| Codex | sim, ou como ferramentas: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24` |
+| Outros clientes MCP | `npx -y sigelo-mcp@0.1.24`: [configurações](https://sigelo.io/frameworks.html) |
 | Qualquer agente com um shell | sim, com Node.js 22.18 ou mais recente |
 | App do ChatGPT, outros assistentes só de chat | não: eles não executam ferramentas |
 

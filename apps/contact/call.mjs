@@ -191,13 +191,17 @@ export function lineOf(call, nowMs) {
  *   alert({ on, id, did, name }) the ring here (the seam above); for on, it may answer (a value or a Promise) { busy: true }:
  *   the phone is in another app's call, nothing rang: the ring ends as a "Missed call" here and `end busy` goes back (to a
  *   contact shown presence), "Ringing…" only once it said not busy; audio({ on, id, name }) the call's audio mode (the
- *   phone app's CallService); changed() after anything the page shows moved
+ *   phone app's CallService); ringback({ on, id }) the caller's ringback tone, from "Ringing…" until the call is answered
+ *   or ends (any end: declined, busy, no answer, cancelled), played by the host on the call's own audio route (the phone
+ *   app: CallService on the voice-call stream, after a Bluetooth headset's link is up); for on, it may answer (a value or
+ *   a Promise) { sound: false }: no tone can sound there, the view says ringback "silent" (the screen: "Ringing, no sound
+ *   on this headset"); a host without it: none, the page plays its own (can.ringback false); changed() after anything the page shows moved
  *   o: { ringS, expS, pageMs, keepMs } (tests shorten them)
  */
 export class Line {
   #t = new Map();   // id → [timer]
-  constructor({ send, contact, allowed, person = () => true, refused = () => {}, shares = () => false, me, line, alert = () => {}, audio = () => {}, changed = () => {}, now = () => Date.now(), timers = globalThis, o = {} }) {
-    Object.assign(this, { send, contact, allowed, person, refused, shares, me, line, alert, audio, changed, now, timers });
+  constructor({ send, contact, allowed, person = () => true, refused = () => {}, shares = () => false, me, line, alert = () => {}, audio = () => {}, ringback = () => {}, changed = () => {}, now = () => Date.now(), timers = globalThis, o = {} }) {
+    Object.assign(this, { send, contact, allowed, person, refused, shares, me, line, alert, audio, ringback, changed, now, timers });
     this.o = { ringS: RING_S, expS: EXP_S, pageMs: PAGE_MS, keepMs: KEEP_MS, ...o };
     this.calls = new Map();
     this.live = null;
@@ -231,6 +235,17 @@ export class Line {
     return c;
   }
   #seen(id) { this.seen.add(id); if (this.seen.size > 512) this.seen.delete(this.seen.values().next().value); }
+  /** The caller's ringback on (the far end rings) or off (answered, ended): told to the host once each way. */
+  #back(call, on) {
+    if (on === Boolean(call.back)) return;
+    call.back = on ? 'on' : null;
+    let r;
+    try { r = this.ringback({ on, id: call.id }); } catch { r = on ? { sound: false } : undefined; }
+    if (!on) return;
+    void Promise.resolve(r).then((a) => a, () => ({ sound: false })).then((a) => {
+      if (call.back === 'on' && a?.sound === false) { call.back = 'silent'; this.changed(); }
+    });
+  }
   #missed(c, id) { this.line({ did: c.did, dir: 'in', text: 'Missed call', call: { id, state: 'missed', secs: 0 } }); }
   /** The live call, or null. */
   current() { const c = this.live ? this.calls.get(this.live) : null; return c && c.state !== 'ended' ? c : null; }
@@ -247,7 +262,7 @@ export class Line {
     if (!c) return null;
     const secs = c.connected === null ? 0 : Math.max(0, Math.floor(((c.ended ?? now) - c.connected) / 1000));
     return { id: c.id, did: c.did, name: c.name, dir: c.dir, state: c.state, reason: c.reason, glare: c.glare, attempt: c.attempt, secs,
-      ...(c.dir === 'in' && c.offer && { offer: c.offer }), signals: c.signals.map((s) => ({ ...s })) };
+      ...(c.back && { ringback: c.back }), ...(c.dir === 'in' && c.offer && { offer: c.offer }), signals: c.signals.map((s) => ({ ...s })) };
   }
 
   /** The caller's Call: the ring goes, padded, with its offer (no address in it, whatever the page gave: ringSdp). → the view. */
@@ -331,6 +346,7 @@ export class Line {
     call.state = 'ended'; call.reason = reason; call.by = by; call.ended = this.now();
     if (this.live === call.id) this.live = null;
     if (was === 'incoming') this.alert({ on: false, id: call.id, did: call.did, name: call.name });
+    this.#back(call, false);
     if (call.audio) { call.audio = false; this.audio({ on: false, id: call.id, name: call.name }); }
     if (!quiet) { const l = lineOf(call, call.ended); this.line({ did: call.did, dir: call.dir, text: l.text, call: { id: call.id, state: l.state, secs: l.secs } }); }
     this.changed();
@@ -347,10 +363,10 @@ export class Line {
     if (!call && x.typ === 'end' && !this.seen.has(x.id)) { this.gone.add(`${c.did} ${x.id}`); if (this.gone.size > 256) this.gone.delete(this.gone.values().next().value); return; }
     if (!call || call.did !== c.did || call.state === 'ended') return;
     switch (x.typ) {
-      case 'ringing': if (call.dir === 'out' && call.state === 'calling') { call.state = 'ringing'; this.changed(); } break;
+      case 'ringing': if (call.dir === 'out' && call.state === 'calling') { call.state = 'ringing'; this.#back(call, true); this.changed(); } break;
       case 'answer':
         if (call.dir !== 'out') break;
-        if (x.attempt === 1 && (call.state === 'calling' || call.state === 'ringing')) { call.state = 'connecting'; call.answered = this.now(); this.#clear(call); this.#signal(call, { typ: 'answer', attempt: 1, sdp: x.sdp }); }
+        if (x.attempt === 1 && (call.state === 'calling' || call.state === 'ringing')) { call.state = 'connecting'; call.answered = this.now(); this.#clear(call); this.#back(call, false); this.#signal(call, { typ: 'answer', attempt: 1, sdp: x.sdp }); }
         else if (x.attempt > 1 && x.attempt === call.attempt) this.#signal(call, { typ: 'answer', attempt: x.attempt, sdp: x.sdp });
         break;
       case 'cands':
@@ -433,6 +449,7 @@ export class Line {
     for (const c of this.calls.values()) {
       this.#clear(c);
       if (c.state === 'incoming') { try { this.alert({ on: false, id: c.id, did: c.did, name: c.name }); } catch {} }
+      if (c.back) { c.back = null; try { this.ringback({ on: false, id: c.id }); } catch {} }
     }
   }
 }
@@ -441,7 +458,8 @@ export class Line {
  * The /api/calls* routes over one Line (UI-API.md "Calls"). contactOf(did) → the contact (refuses an unknown one);
  * callable(c) → whether this side may call it now (a person, present); stun(c) → the STUN list; turn() → { urls, username,
  * credential, exp } | null (the relay's TURN credential: carrier.turnServer); can: { speaker, mic, ring, route }
- * (ring: the host rings itself, the page plays no tone; route: the host switches the audio output);
+ * (ring: the host rings itself, the page plays no tone; ringback: the host plays the caller's ringback, the page none;
+ * route: the host switches the audio output);
  * hooks: { speaker(on), mic(), micSettings(), route(to?) → { current, available, held } } where the host has them (the
  * phone app); allow(c, on) / allowOf(c) the "Can call me" switch.
  */
@@ -452,7 +470,7 @@ export function callRoutes({ line, contactOf, callable, stun, turn = async () =>
     'GET /api/calls': (_, q) => {
       const to = q?.get?.('to'), c = to ? contactOf(to) : null, call = line.view({ rtc: q?.get?.('rtc') === '1' });
       const peer = c ?? (call ? contactOf(call.did) : null);
-      return { call, stun: stun(peer), can: { speaker: can.speaker === true, mic: can.mic === true, ring: can.ring === true, route: can.route === true } };
+      return { call, stun: stun(peer), can: { speaker: can.speaker === true, mic: can.mic === true, ring: can.ring === true, ringback: can.ringback === true, route: can.route === true } };
     },
     // A TURN server for a connection starting now; null: STUN alone. Asked at each connection, never in the poll.
     // policy: "relay" with "Always relay my media" on (the page then refuses to connect without TURN), else "all".
@@ -543,7 +561,7 @@ export class Phone {
     this.stun = [];
     this.turn = null;        // the TURN server of this connection (GET /api/calls/turn), or null
     this.policy = 'all';     // its ICE policy (the same answer): "relay" with "Always relay my media" on
-    this.can = { speaker: false, mic: false, route: false };
+    this.can = { speaker: false, mic: false, ringback: false, route: false };
     this.#reset();
   }
   #reset() {

@@ -32,6 +32,15 @@
 // keeper: { load() → bytes | null, save(bytes) } (seed.mjs keeperOf: the sealed keeper of a restore or a create):
 // the Agents list and their enrolment (apps/contact/page.mjs); without one (an imported SAFE or FULL file) the
 // list is empty and enrolling refuses `keeper`.
+// standby: { operator() → the operator's original DID, seat() → { name, order? } | null }: this identity is a device of the
+// operator's list, reading through the seat (multi-device M2, apps/contact/standby.mjs): the chats are the seat's mirror,
+// sends go through it, edits are records (app/me.local.records.json). Given by the app once it is a listed device
+// (standbyOf below; seat() null: the list names no holder, the seat is free).
+// The seat's states (multi-device M3, GET /api/seat: page.mjs seatView): here, standby (reading through <A>, or a spare
+// restored from seed that only knows of it), free, taking. POST /api/seat/take {confirm: true, again?: true, password?}:
+// when the seat was heard of in the last hour (recent), a second confirm (again: true) is needed, else 409 seat_recent.
+// A device that is not the operator (SAFE): the lists the seat pushes (from the operator that attested this identity) are
+// checked under the operator's key (its contact's current key) and kept (app/me.local.devices.json); onStandby() once one makes this app a standby (boot.mjs reloads).
 import { did as didOf } from 'sigelo';
 import { Carrier, DEFAULT_RELAY, UNLOGGED, pathsFor } from './vendor/contact/carrier.mjs';
 import { checkRelay } from './vendor/contact/invite.mjs';
@@ -40,11 +49,13 @@ import * as G from './vendor/contact/group.mjs';
 import * as G2 from './vendor/contact/group2.mjs';
 import * as L from './vendor/contact/link.mjs';
 import { makePage, refuse } from './vendor/contact/page.mjs';
+import { makeStandby } from './vendor/contact/standby.mjs';
 import { codeKind } from './vendor/contact/short.mjs';
 import { Engine as TransferEngine } from './vendor/contact/transfer-engine.mjs';
 import { webIo, webTransfers } from './vendor/contact/transfer-web.mjs';
 import * as rtcWeb from './vendor/contact/rtc-web.mjs';
 import { freshAfterRestore } from './backup.mjs';
+import { acceptList } from './vendor/contact/device.mjs';
 
 export const IDENTITY = 'app/me.local.json';
 const unhex = (s) => {
@@ -56,7 +67,10 @@ const headOf = (s) => (s.rotations ?? []).at(-1)?.next_genesis ?? s.genesis;
 const utf8 = (s) => new TextEncoder().encode(s);
 const text = (b) => (b === null ? null : new TextDecoder().decode(b));
 
-const DATA_FILE = `${IDENTITY.replace(/\.json$/, '')}.ui.json`;
+const DATA_FILE = `${IDENTITY.replace(/\.json$/, '')}.ui.json`, RECORDS_FILE = `${IDENTITY.replace(/\.json$/, '')}.records.json`;
+// The signed device list (seed.mjs LIST): the seat's, or as the seat pushed it to this device (multi-device M3).
+export const LIST = `${IDENTITY.replace(/\.json$/, '')}.devices.json`;
+const readList = (files) => { try { const b = files.read(LIST); return b === null ? null : JSON.parse(new TextDecoder().decode(b)); } catch { return null; } };
 /** The first-start form's relay into the page's data (what POST /api/settings keeps); relay.sigelo.ai or empty: none kept. */
 export function presetRelay(files, host) {
   const raw = files.read(DATA_FILE);
@@ -69,10 +83,31 @@ export function presetRelay(files, host) {
   files.write(DATA_FILE, utf8(JSON.stringify(d)));
 }
 
+/**
+ * A device of the operator's list (multi-device M3): this identity is not the operator, the list kept here (router.mjs
+ * listRound: checked under the operator's key as it came) names it a live device, and the seat is not this one. → the
+ * router's `standby` { operator, seat } (seat() → { name, order } of the holder, or null: the list names none, the seat is
+ * free), or null: start as before.
+ */
+/** The operators that attested this identity (sigelo-relay/operator, as device scan and enrol write them): whose lists it takes. */
+const operatorsOf = (s) => new Set((s?.attestations ?? []).filter((a) => a?.body?.ctx === 'sigelo-relay/operator' && typeof a.body.iss === 'string').map((a) => a.body.iss));
+export function standbyOf(platform, identity) {
+  const l = readList(platform.files);
+  let me;
+  try { me = didOf(identity().genesis); } catch { return null; }
+  if (!l || typeof l.operator !== 'string' || l.operator === me || !operatorsOf(identity()).has(l.operator) || !Array.isArray(l.devices)) return null;
+  if (!l.devices.some((d) => d?.did === me && d.revoked === undefined) || l.seat?.holder === me) return null;
+  const list = () => readList(platform.files) ?? l;
+  return {
+    operator: () => list().operator,
+    seat: () => { const x = list(), d = x.seat && x.devices.find((e) => e.did === x.seat.holder && e.revoked === undefined); return d ? { name: d.name, order: x.devices.map((e) => e.did) } : null; },
+  };
+}
+
 export const FULL_IMPORT = 'an operator identity (FULL) with no signed device list naming this app the seat would log in as you beside the device that holds it (the two lose each other\'s messages): refused. Restore from your 25 words here instead (the seat here or on another device), or import the SAFE file sigelo-agent device scan wrote for this app';
 const DEVICES_HERE = 'devices are added, scanned and revoked on the operator\'s computer (sigelo-agent ui), not in this app';
 
-export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' }, options = {}, seat = null, keeper = null, words = null, computer = null }) {
+export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' }, options = {}, seat = null, keeper = null, words = null, computer = null, standby = null, onStandby = null }) {
   const mode = { ...mode0 };
   const { files } = platform;
   const paths = pathsFor(IDENTITY), base = IDENTITY.replace(/\.json$/, '');
@@ -113,6 +148,9 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
     },
     hooks: {
       me,
+      // A standby (multi-device M2): this identity is a device of the list, reading through the seat; its records beside it.
+      ...(standby && { standby: (carrier) => makeStandby({ carrier, self: () => me().original, operator: standby.operator, seat: standby.seat,
+        records: { read: () => text(files.read(RECORDS_FILE)), write: (t) => files.write(RECORDS_FILE, utf8(t)) } }) }),
       ...(tio && { transfers: {
         lib: webTransfers(tio, { rtc }), identity: IDENTITY,
         // The screen kept on while a transfer moves (the shell's awake): locked, Android stops the app sooner or later.
@@ -152,6 +190,11 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
       // No agents' directory; this device itself (worker i of a restore or a create) is the one agent here.
       agents: () => { const h = seat?.here?.(); return h ? [{ name: h.name, did: h.did }] : []; },
       seat: () => seat?.info() ?? null,
+      // Multi-device M3: this app takes the seat itself (a FULL spare restored from seed), else it cannot (SAFE).
+      seatTake: () => (seat?.info()?.here === false ? 'here' : null),
+      // A device of the operator's list (not the operator): the lists the seat pushes, kept.
+      ...(mode.kind !== 'full' && { deviceRound: async () => { listRound(); return {}; } }),
+      ...(mode.kind !== 'full' && !standby && { agentOnly: () => true }),
       defer: (f) => { setTimeout(f, 0); },
       // The keeper sealed in the app's storage. The list reads its roster, kept here without the root after the
       // first opening; K is opened only to enrol (on Android, within the screen lock's window); a change is resealed.
@@ -178,18 +221,47 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
 
   // The seat on another device (a restore from seed as a standby): taken here only when the human says
   // that device is stopped or lost; then this page starts as the operator, every session afresh.
+  const pageTake = routes['POST /api/seat/take'];
   routes['POST /api/seat/take'] = async (b) => {
-    const st = seat?.info() ?? refuse(404, 'route', 'no seat in this app: it was not restored from seed');
+    const st = seat?.info();
+    if (!st) return pageTake(b);
     if (st.here) refuse(409, 'seat_here', 'this device holds the seat already');
     if (b['confirm'] !== true) refuse(400, 'body', 'confirm: true: the other device is stopped or lost (two devices logging in as you lose each other\'s messages)');
+    if (page.live.taking) refuse(409, 'seat_taking', 'the seat is being taken here already');
+    // Decision G: heard of in the last hour, a second confirm.
+    const v = await routes['GET /api/seat']();
+    if (v.recent && b['again'] !== true) refuse(409, 'seat_recent', `${v.holder ?? 'Your other device'} was seen ${Math.max(1, Math.round((Math.floor(Date.now() / 1000) - v.seen) / 60))} minutes ago. Take the seat only if it is stopped or lost: confirm again (again: true).`);
     if (owned === null) refuse(409, 'start', 'the app has not started');
     // The words password, when the words are kept (words.mjs): it guards the seat too.
     await words?.guard(b['password']);
-    const r = await seat.take(Math.floor(Date.now() / 1000));
-    page.live.seatGone = null; mode.standby = false;
-    await page.start();
-    return { seat: 'here', holder: r.holder, epoch: r.seat.epoch };
+    page.live.taking = true;
+    try {
+      const r = await seat.take(Math.floor(Date.now() / 1000));
+      page.live.seatGone = null; mode.standby = false;
+      await page.start();
+      return { seat: 'here', holder: r.holder, epoch: r.seat.epoch };
+    } finally { page.live.taking = false; }
   };
+  // The lists the seat pushes to a device of it (multi-device M3): from an operator this identity's attestations name, under
+  // its contact's current key, newer than the one kept; any other device message here goes.
+  const readJ = (name) => { try { return JSON.parse(text(files.read(name)) ?? 'null'); } catch { return null; } };
+  function listRound() {
+    const ops = operatorsOf(identity());
+    let took = false;
+    for (const m of page.carrier.takeDevices() ?? []) {
+      const x = m?.content;
+      if (!['list', 'seat', 'wipe'].includes(x?.typ) || !ops.has(m.from)) continue;
+      try {
+        const key = readJ(paths.store)?.contacts?.[m.from]?.current_key;
+        if (typeof key !== 'string') continue;
+        const next = acceptList(readList(files), x.devices, { keys: [key] });
+        if (next.operator !== m.from) continue;
+        files.write(LIST, utf8(JSON.stringify(next)));
+        took = true;
+      } catch { /* stale, a replay, or not the operator's: the one kept stands */ }
+    }
+    if (took) { void platform.flush?.(); if (!standby && standbyOf(platform, identity)) onStandby?.(); }
+  }
 
   let owned = null;
   return {
