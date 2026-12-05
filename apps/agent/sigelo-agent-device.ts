@@ -14,6 +14,16 @@
  * `take --force` imports the newest snapshot held and starts every session afresh. A standby keeps
  * the operator's state only sealed (<identity>.snapshot.sgs). Device messages are handled wherever
  * the inbox is read: inbox, watch, the page, MCP (deviceRound).
+ * Records (multi-device M1, apps/contact/sync.mjs): what a person sees and edits, the same on every device of the
+ * list, SAFE included, never a key. The seat folds its own files into records (<operator>.records.json) and
+ * forwards what changed as `sync`; a device sends its edits as `sync` (kept in <device>.records.json until the
+ * seat acks them) and asks `state-ask` when fresh or after a gap; the seat answers `state`. Last writer wins.
+ * Mirroring (multi-device M2, apps/contact/mirror.mjs): the seat's carrier keeps every message it takes or sends as an
+ * Item for its standbys (setMirror, at every seat round) and sends one `mirror` per device a round; a device files them
+ * in its page history (never inbox.log). A standby replies through the seat (`device send`, its page): the seat sends
+ * as you and answers `sent`; `fetch` asks for a mirrored file's bytes; an old seat hands over what it never passed on
+ * (`handover`). A standby's record edits (`device edit`, its page) are written back into the seat's files (names and
+ * tiers, tags, read marks with the seen receipt, chat settings); agents and groups change at the seat only.
  * The protocol side is apps/contact/device.mjs (frames, the sealed container, the material, the list),
  * apps/contact/enrol.mjs (the online flow) and apps/contact/qr*.mjs; this file is argv, the terminal and files.
  *
@@ -26,7 +36,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -55,9 +65,16 @@ export const USAGE = `Devices (DEVICES.md): this account on a phone or a second 
   device list [--json]                     the devices of your roster: name, rank, worker, DID, paired, revoked
   device revoke <name> [--lost] [--wait <s>]  wipe a device you hold (it deletes its keys, answers); --lost: revoke
                                            and forget it now, and print the steps that need your 25 words
-  device sync [--wait <s>] [--renew]       the seat: the signed list and a snapshot to every device, renewals due
-                                           (--renew: all now); their answers read
-  device sync --identity <device file>     on a device: take the list, seat, snapshot, renewal or wipe that came
+  device sync [--wait <s>] [--renew] [--full]  the seat: the signed list, a snapshot, your records (contacts, groups,
+                                           agents, chat settings, read marks, tags) to every device, renewals due
+                                           (--renew: all now; --full: every record again); their answers read
+  device sync --identity <device file> [--full]  on a device: send its record edits; take the list, seat, snapshot,
+                                           records, renewal or wipe that came (--full: ask for every record again)
+  device send --identity <device file> --to <contact> --text <t> [--wait <s>]
+                                           on a standby: a message through the seat, which sends it as you
+  device edit --identity <device file> --contact <c> --name <n> | --tier <t> | --tag <a,b> | --read <unix s>
+                                           on a device: rename, tier, tags, read mark; sent to the seat (agents
+                                           and groups change at the seat only: sync_seat_only)
   device seat [status]                     who holds the seat (logs in as you), its epoch, the snapshot held here
   device seat init --name <n>              once, on the machine that logs in as you: it becomes device <n>, the seat
   device seat give <name> [--with-history] the seat: the snapshot to <name>, the seat to it; this machine stops
@@ -419,9 +436,12 @@ interface Seat { holder: string; epoch: number; iat: number }
 interface List { v: string; operator: string; seq: number; iat: number; devices: Entry[]; seat?: Seat; sig: string }
 export interface DevMsg { from: string; name: string; current_did: string; content: { typ: string; devices?: List; name?: string; worker?: number } & Record<string, unknown> }
 // The carrier as these verbs use it beyond enrol's: device messages, sent and taken apart.
-interface DevCarrier { send(to: string, content: object, o: { label: string; internal: symbol }): Promise<{ status: string }>; takeDevices(): DevMsg[];
-  inbox(o: object): Promise<Batch>; forget(did: string): Promise<{ released?: boolean }>; contacts(): { contacts: { did: string; current_did: string; chain: string[]; revoked: boolean; name: string; fingerprint?: string | null }[] };
-  sendFile(to: string, path: string): Promise<{ status: string }>; freshEpochs(o: { only?: string[]; retire?: boolean }): string[];
+interface DevCarrier { send(to: string, content: unknown, o: { label?: string; internal?: symbol; rid?: string }): Promise<{ status: string; id?: string; code?: string }>; takeDevices(): DevMsg[];
+  inbox(o: object): Promise<Batch>; forget(did: string): Promise<{ released?: boolean }>; contacts(): { contacts: { did: string; current_did: string; chain: string[]; revoked: boolean; name: string; tier?: string; fingerprint?: string | null }[] };
+  sendFile(to: string, file: string | { bytes: Uint8Array; name: string }): Promise<{ status: string }>; freshEpochs(o: { only?: string[]; retire?: boolean }): string[];
+  rename(who: string, name: string): unknown; setTier(who: string, tier: string): unknown; seen(to: string, upto: number): Promise<unknown>;
+  history(o?: object): { messages: Record<string, unknown>[] }; setMirror(dids: string[]): string[]; mirrorTo(): string[]; mirrorItems(items: unknown[]): number; retryHeld(): { opened: number; held: number };
+  mergeHeld(state: unknown): { opened: number; held: number }; heldCount(): { held: number; alt: number };
   invite(o: object): Promise<{ code: string }>; accept(code: string, o: object): Promise<{ status: string; contact?: { did: string } }>; start(): Promise<void>;
   stop(): Promise<void>; storePath: string }
 const dc = (c: unknown): DevCarrier => c as DevCarrier;
@@ -560,9 +580,10 @@ function operatorOf(c: unknown, file: string): { did: string; current_did: strin
   return { did: ct.did, current_did: ct.current_did, current_key: rec!.current_key, name: ct.name, fingerprint: ct.fingerprint };
 }
 
-interface Handled { material?: { file: string; wrapped: boolean; operator: string }; list?: number; wipe?: boolean; refused: string[]; seat?: { epoch: number; holder: string; mine: boolean; imported?: number | null }; snapshot?: number; renewed?: number; used?: unknown[] }
+interface Handled { material?: { file: string; wrapped: boolean; operator: string }; list?: number; wipe?: boolean; refused: string[]; seat?: { epoch: number; holder: string; mine: boolean; imported?: number | null }; snapshot?: number; renewed?: number; used?: unknown[];
+  records?: number; state?: number; asked?: number; mirrored?: number; answered?: number; handover?: number }
 type FileItem = { type?: string; from?: string; sha256?: string; path?: string; name?: string };
-/** The device: its device messages (from its operator only): material, list, wipe, seat, snapshot, renew. A wipe answers `wiped`; the caller deletes after stopping the carrier. items: the batch's messages, where a snapshot's file is (taken: `used`). */
+/** The device: its device messages (from its operator only): material, list, wipe, seat, snapshot, renew, sync, state. A wipe answers `wiped`; the caller deletes after stopping the carrier. items: the batch's messages, where a snapshot's file is (taken: `used`). */
 async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], items: unknown[] = []): Promise<Handled> {
   const out: Handled = { refused: [] }, self = did(load(file).genesis), op = operatorOf(c, file), t = nowS();
   for (const m of msgs) {
@@ -593,6 +614,10 @@ async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], item
         if (got !== null) out.snapshot = got;
       } else if (x.typ === 'renew') {
         out.renewed = renewHere(file, op!, x['attestation'] as Attestation, x['issuer'] as Genesis, t);
+      } else if (x.typ === 'sync' || x.typ === 'state') {
+        await takeRecords(c, file, op!.did, x, items as FileItem[], out, t);
+      } else if (x.typ === 'mirror' || x.typ === 'sent') {
+        await takeMirror(file, op!.did, x, out);
       } else if (x.typ === 'list' || x.typ === 'wipe' || x.typ === 'seat') {
         const cur = readList(file), next = x.devices!;
         try { dev.acceptList(cur, next, { keys: [op!.current_key] }); } catch (e) {
@@ -608,7 +633,34 @@ async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], item
           const mine = next.seat.holder === self, full = fullHere(op!.did);
           out.seat = { epoch: next.seat.epoch, holder: next.seat.holder, mine };
           if (full && mine) out.seat.imported = await takeUp(full, dev, next);
-          else if (full) await park(full, dev, next);
+          else if (full) {
+            // The seat moved away (§1): what this machine took as the seat and never passed on goes to the new seat, with its
+            // sessions sealed under K (multi-device M3: the new seat opens what it holds for want of them), before the park.
+            const items = await pendingOf(full), sessions = await sessionsSnapshot(full, dev, next).catch((e: Error) => { out.refused.push(`handover: its sessions not sealed (${e.message})`); return null; });
+            await park(full, dev, next);
+            if (items.length || sessions) {
+              const mi = await contactModule<Mod>('mirror');
+              try {
+                // Together when they fit one device message; else the Items, then the sessions as a file and a message naming it.
+                const inline = sessions && sessions.length <= HANDOVER_MAX ? sessions.toString('base64') : null;
+                if (inline !== null && JSON.stringify(items).length + inline.length <= HANDOVER_MAX) await sendDevice(c, op!.did, mi.handoverMessage(items, inline));
+                else {
+                  if (items.length) await sendDevice(c, op!.did, mi.handoverMessage(items));
+                  if (inline !== null) await sendDevice(c, op!.did, mi.handoverMessage([], inline));
+                  else if (sessions) {
+                    const dir = mkdtempSync(join(tmpdir(), 'sigelo-handover-')), f = join(dir, `sigelo-handover-${next.seat.epoch}.sgs`);
+                    try {
+                      writeFileSync(f, sessions, { mode: 0o600 });
+                      const r = await dc(c).sendFile(op!.did, f);
+                      if (r.status === 'refused') refuse('device_handover', `the sessions file was refused: ${JSON.stringify(r)}`);
+                    } finally { rmSync(dir, { recursive: true, force: true }); }
+                    await sendDevice(c, op!.did, mi.handoverMessage([], undefined, createHash('sha256').update(sessions).digest('hex')));
+                  }
+                }
+                out.handover = items.length;
+              } catch (e) { out.refused.push(`handover: not sent (${(e as Error).message})`); }
+            }
+          }
         }
         if (x.typ === 'wipe') {
           const meE = next.devices.find((d) => d.did === self)!;
@@ -640,19 +692,21 @@ function wipeHere(file: string, operator: string): string[] {
 }
 
 /** The device: read its inbox (up to wait s, until a list or a wipe came, when untilList), act on its device messages; the rest goes back for `inbox`. */
-async function receive(file: string, wait: number, untilList: boolean | ((h: Handled) => boolean)): Promise<Handled & { offline?: string }> {
+async function receive(file: string, wait: number, untilList: boolean | ((h: Handled) => boolean), before?: (c: unknown) => Promise<void>): Promise<Handled & { offline?: string }> {
   const dev = await contactModule<Dev>('device'), { lib } = await libs(), c = carrierFor(lib, file);
   const all: Handled = { refused: [] };
   let opDid = '', offline: string | undefined;
   try {
     opDid = operatorOf(c, file)?.did ?? '';
+    if (before) await before(c);
     const end = Date.now() + wait * 1000;
     for (;;) {
       const b = await dc(c).inbox({ wait: Math.max(0, Math.ceil((end - Date.now()) / 1000)) });
       if (b.offline !== undefined) { putBack(heldPath(file), { messages: b.messages, events: b.events, dropped: b.dropped }); offline = b.offline; break; }
       const h = await onDevice(c, file, dev, dc(c).takeDevices(), b.messages);
       putBack(heldPath(file), { messages: b.messages.filter((m) => !h.used?.includes(m)), events: b.events, dropped: b.dropped });
-      Object.assign(all, { ...h, refused: [...all.refused, ...h.refused], material: h.material ?? all.material, list: h.list ?? all.list, seat: h.seat ?? all.seat, snapshot: h.snapshot ?? all.snapshot, renewed: h.renewed ?? all.renewed });
+      Object.assign(all, { ...h, refused: [...all.refused, ...h.refused], material: h.material ?? all.material, list: h.list ?? all.list, seat: h.seat ?? all.seat, snapshot: h.snapshot ?? all.snapshot, renewed: h.renewed ?? all.renewed,
+        records: h.records !== undefined || all.records !== undefined ? (all.records ?? 0) + (h.records ?? 0) : undefined, state: h.state ?? all.state, asked: h.asked ?? all.asked });
       if (all.wipe || !untilList || (untilList === true ? all.list !== undefined : untilList(all)) || Date.now() >= end) break;
     }
   } finally { await c.stop(); }
@@ -665,6 +719,11 @@ const say = (h: Handled): void => {
   if (h.list !== undefined) note(`device list ${h.list} taken`);
   if (h.snapshot !== undefined) note(`a sealed snapshot of your state (seat epoch ${h.snapshot}) is kept here`);
   if (h.renewed !== undefined) note(`this device's attestation is renewed until ${until(h.renewed)}`);
+  if (h.records !== undefined) note(`records: ${h.records} changed here${h.state !== undefined ? ` (the seat's state ${h.state} taken)` : ''}`);
+  if (h.asked !== undefined) note(`records: a gap; every record changed after ${h.asked} asked of the seat`);
+  if (h.mirrored) note(`${h.mirrored} message(s) from the seat into this device's history`);
+  if (h.answered) note(`the seat answered ${h.answered} of this device's message(s)`);
+  if (h.handover) note(`${h.handover} message(s) this machine took as the seat handed over to the new seat`);
   if (h.seat) note(h.seat.mine ? `the seat is this device's now (epoch ${h.seat.epoch})${h.seat.imported ? `: your state imported (snapshot epoch ${h.seat.imported})` : h.seat.imported === null ? ': no snapshot here yet' : ''}` : `the seat moved (epoch ${h.seat.epoch}): another device logs in as you`);
   if (h.wipe) note('the operator revoked this device: its keys and files here are deleted');
 };
@@ -752,7 +811,7 @@ function keepSnapshot(op: string, dev: Dev, bytes: Uint8Array): number | null {
 // The operator's files a snapshot carries (devices.md §4.4), by name; history and log only with --with-history.
 async function snapFiles(op: string): Promise<Record<string, string>> {
   const { lib, enrol } = await libs(), p = lib.pathsFor(op) as { store: string; state: string; log?: string }, base = op.replace(/\.json$/, '');
-  return { carrier: p.state, contacts: p.store, ui: `${base}.ui.json`, enrol: enrol.enrolPath(op), held: heldPath(op), history: `${base}.history.jsonl`, log: p.log ?? `${base}.inbox.log` };
+  return { carrier: p.state, contacts: p.store, ui: `${base}.ui.json`, enrol: enrol.enrolPath(op), held: heldPath(op), records: recordsPath(op), history: `${base}.history.jsonl`, log: p.log ?? `${base}.inbox.log` };
 }
 /** The operator's state as a snapshot for `list` (its seat epoch and seq), sealed under K_j. */
 async function buildSnapshot(op: string, dev: Dev, list: List, history: boolean): Promise<{ bytes: Uint8Array; body: { epoch: number; seq: number; iat: number; files: Record<string, string> } }> {
@@ -777,6 +836,9 @@ async function importSnapshot(op: string, dev: Dev, bytes: Uint8Array, o: { only
   let b: { epoch: number; files: Record<string, string> };
   try { b = dev.openSnapshot(bytes, K, { operator: did(load(op).genesis) }) as typeof b; } finally { K.fill(0); }
   const where = await snapFiles(op);
+  // Envelopes this state held (carrier.mjs retryHeld: an epoch or a prekey only the snapshot's state has) stay held.
+  let held: unknown = undefined;
+  try { held = (JSON.parse(readFileSync(where['carrier']!, 'utf8')) as { held_env?: unknown }).held_env; } catch {}
   for (const [k, f] of Object.entries(where)) {
     const text = b.files[k];
     if (typeof text !== 'string') continue;
@@ -789,10 +851,59 @@ async function importSnapshot(op: string, dev: Dev, bytes: Uint8Array, o: { only
     const r = JSON.parse(b.files['roster']) as Keeper['workers'];
     writeKeeper(op, (x) => { for (const [i, w] of Object.entries(r)) x.workers[i] = { ...x.workers[i], ...w }; });
   }
+  if (Array.isArray(held) && held.length && existsSync(where['carrier']!)) {
+    withLock(where['carrier']!, () => { const st = JSON.parse(readFileSync(where['carrier']!, 'utf8')) as { held_env?: unknown[] }; st.held_env = [...(st.held_env ?? []), ...held as unknown[]]; writePrivate(where['carrier']!, JSON.stringify(st)); });
+  }
   const { lib } = await libs(), c = carrierFor(lib, op);
   let restarted: string[];
-  try { restarted = dc(c).freshEpochs({ ...(o.only && { only: o.only }), retire: o.retire }); } finally { await c.stop(); }
+  try {
+    const r = dc(c).retryHeld();
+    if (r.opened) note(`${r.opened} message(s) held here open with the seat's state`);
+    restarted = dc(c).freshEpochs({ ...(o.only && { only: o.only }), retire: o.retire });
+  } finally { await c.stop(); }
   return { epoch: b.epoch, restarted: restarted.length };
+}
+// A handover's sealed sessions inline (base64) beside its Items in one device message up to this many bytes (the relay's cap:
+// 256 KiB); larger, as a sigelo-file/0 file first.
+const HANDOVER_MAX = 192 * 1024;
+/**
+ * The old seat's sessions for a handover (multi-device M3): its carrier state's peers only (no inbox, no log), sealed under
+ * K_j as a snapshot; FULL devices only open it. → the sealed bytes, or null when there is no state here.
+ */
+async function sessionsSnapshot(op: string, dev: Dev, list: List): Promise<Buffer | null> {
+  const where = await snapFiles(op);
+  let peers: Record<string, unknown>;
+  try { peers = (JSON.parse(readFileSync(where['carrier']!, 'utf8')) as { peers?: Record<string, { session?: unknown }> }).peers ?? {}; } catch { return null; }
+  const only = Object.fromEntries(Object.entries(peers).filter(([, e]) => (e as { session?: unknown })?.session).map(([d, e]) => [d, { session: (e as { session: unknown }).session }]));
+  if (Object.keys(only).length === 0) return null;
+  const body = dev.snapshotBody({ operator: list.operator, epoch: Math.max(1, (list.seat?.epoch ?? 2) - 1), seq: list.seq, iat: nowS(), files: { carrier: JSON.stringify({ peers: only }), contacts: '{}', devices: JSON.stringify(list) } });
+  const { K } = rootOf(readKeeper(op));
+  try { return Buffer.from(dev.sealSnapshot(body, K) as Uint8Array); } finally { K.fill(0); }
+}
+/** Sessions handed over as a file not here yet (sha256 → when asked): tried again at each seat round, 7 days. */
+const handoverWaitPath = (op: string): string => op.replace(/\.json$/, '') + '.handover.json';
+/** An old seat's sealed sessions opened with K and merged (carrier.mjs mergeHeld). → retryHeld's { opened, held }. */
+function mergeSessions(c: unknown, op: string, dev: Dev, bytes: Uint8Array): { opened: number; held: number } {
+  const { K } = rootOf(readKeeper(op));
+  let b: { files: Record<string, string> };
+  try { b = dev.openSnapshot(bytes, K, { operator: did(load(op).genesis) }) as typeof b; } finally { K.fill(0); }
+  return dc(c).mergeHeld(JSON.parse(b.files['carrier']!));
+}
+/** The sessions files waited for (handover snapshot_sha256) that came: merged, their files deleted. → how many opened. */
+async function handoverFiles(c: unknown, op: string, dev: Dev, add?: string): Promise<{ took: number; opened: number }> {
+  const f = handoverWaitPath(op), t = nowS();
+  let wait: Record<string, number> = {};
+  try { wait = JSON.parse(readFileSync(f, 'utf8')) as Record<string, number>; } catch {}
+  if (add) wait[add] = t;
+  let took = 0, opened = 0;
+  for (const [sha, at] of Object.entries(wait)) {
+    if (at < t - 7 * 86400) { delete wait[sha]; continue; }
+    const p = findReceived(op, sha);
+    if (!p) continue;
+    try { opened += mergeSessions(c, op, dev, new Uint8Array(readFileSync(p))).opened; took++; } finally { rmSync(p, { force: true }); delete wait[sha]; }
+  }
+  if (Object.keys(wait).length) writePrivate(f, JSON.stringify(wait)); else rmSync(f, { force: true });
+  return { took, opened };
 }
 /** The seat came here by a give: the snapshot held imported once (it must be of this epoch). → its epoch, or null when none of this epoch is here. */
 async function takeUp(op: string, dev: Dev, list: List): Promise<number | null> {
@@ -817,7 +928,7 @@ export const parkedPath = (op: string, epoch: number): string => {
  */
 async function park(op: string, dev: Dev, list: List): Promise<string | null> {
   if (lockHolder(op) !== null) return null;
-  const where = await snapFiles(op), plain = ['carrier', 'contacts', 'ui', 'enrol', 'held'].map((k) => where[k]!).filter((f) => existsSync(f));
+  const where = await snapFiles(op), plain = ['carrier', 'contacts', 'ui', 'enrol', 'held', 'records'].map((k) => where[k]!).filter((f) => existsSync(f));
   if (!existsSync(where['carrier']!)) return null;
   const was = { ...list, seq: Math.max(1, list.seq), seat: list.seat ? { ...list.seat, epoch: Math.max(1, list.seat.epoch - 1) } : undefined } as List;
   const { bytes } = await buildSnapshot(op, dev, was, false), file = parkedPath(op, was.seat?.epoch ?? 1);
@@ -938,14 +1049,21 @@ async function giveSeat(c: unknown, op: string, dev: Dev, to: Entry, history: bo
  * the seat went, and what a wipe deleted. said: where notes go.
  */
 // taken: the device messages already taken from the carrier (the page keeps its relay controls' apart).
-export async function deviceRound(c: unknown, file: string, batch?: Batch, said: (s: string) => void = note, taken?: DevMsg[]): Promise<{ batch?: Batch; gave?: string; wiped?: string[] }> {
+// effects: where the seat's history lines and write-backs go (a running page's hooks); none: into the files (fileEffects).
+export async function deviceRound(c: unknown, file: string, batch?: Batch, said: (s: string) => void = note, taken?: DevMsg[], effects?: SeatEffects): Promise<{ batch?: Batch; gave?: string; wiped?: string[] }> {
   const dev = await contactModule<Dev>('device');
   if (operatorRole(file)) {
-    const gone = await onOperator(c, file, dev, said, taken);
+    const fx = effects ?? fileEffects(file, c);
+    const gone = await onOperator(c, file, dev, said, taken, fx);
     if (gone.gave === undefined && seatHere(file)) {
+      // Envelopes held while an old seat's sessions are here (mergeHeld): tried again, as more may have come since.
+      if (existsSync(handoverWaitPath(file))) { try { const w = await handoverFiles(c, file, dev); if (w.took) said(`sessions handed over taken: ${w.opened} held message(s) opened`); } catch (e) { said(`handover: ${(e as Error).message}`); } }
+      const hc = dc(c).heldCount?.();
+      if (hc?.held && hc.alt) { const o = dc(c).retryHeld(); if (o.opened) said(`${o.opened} held message(s) opened`); }
       const n = await pushSnapshots(c, file, dev, false), r = await renewDue(c, file, dev, false);
       if (n) said(`snapshot sent to ${n} standby device(s)`);
       if (r.length) said(`renewed: ${r.join(', ')}`);
+      try { await seatRecords(c, file, [], { said, fx }); } catch (e) { said(`records: ${(e as Error).message}`); }
     }
     return { ...(batch && { batch }), ...(gone.gave !== undefined && { gave: gone.gave }) };
   }
@@ -957,12 +1075,363 @@ export async function deviceRound(c: unknown, file: string, batch?: Batch, said:
   if (h.seat) said(h.seat.mine ? `the seat is this device's now (epoch ${h.seat.epoch})` : `the seat moved (epoch ${h.seat.epoch})`);
   if (h.snapshot !== undefined) said(`a sealed snapshot (epoch ${h.snapshot}) is kept`);
   if (h.renewed !== undefined) said(`attestation renewed until ${until(h.renewed)}`);
+  if (h.records) said(`records: ${h.records} changed`);
+  if (h.mirrored) said(`${h.mirrored} message(s) from the seat`);
+  if (h.handover) said(`${h.handover} message(s) handed over to the new seat`);
   const rest = batch && { ...batch, messages: batch.messages.filter((m) => !h.used?.includes(m)) };
   if (!h.wipe) return { ...(rest && { batch: rest }) };
   await dc(c).stop();
   const gone = wipeHere(file, opDid);
   said('the operator revoked this device: its keys and files here are deleted');
   return { ...(rest && { batch: rest }), wiped: gone };
+}
+
+// ---------------------------------------------------------------- records (multi-device M1, apps/contact/sync.mjs)
+
+type Sync = Mod;
+/** An identity's records beside it (x.json → x.records.json, 0600): the seat's beside the operator file, a device's beside its own. */
+export const recordsPath = (file: string): string => file.replace(/\.json$/, '') + '.records.json';
+function readRecords(sy: Sync, file: string, operator: string): Mod {
+  let text: string;
+  try { text = readFileSync(recordsPath(file), 'utf8'); } catch { return sy.emptyStore(operator) as Mod; }
+  return sy.readStore(text, { operator }) as Mod;
+}
+/** The store changed under its lock and written whole. → what fn returned. */
+function withRecords<T>(sy: Sync, file: string, operator: string, fn: (st: Mod) => T): T {
+  return withLock(recordsPath(file), () => {
+    const st = readRecords(sy, file, operator), was = existsSync(recordsPath(file)) ? JSON.stringify(st) : null, r = fn(st), now = JSON.stringify(st);
+    if (now !== was) writePrivate(recordsPath(file), now);
+    return r;
+  });
+}
+const stateInlineMax = (sy: Sync): number => { const v = Number(process.env['SIGELO_STATE_INLINE_MAX']); return Number.isSafeInteger(v) && v > 0 ? v : sy.STATE_INLINE_MAX as number; };
+
+/** What the seat's own files give as records (sync.mjs project): its contacts (not its devices), the page's data, the roster, the groups. Never a key. */
+async function projectionOf(c: unknown, op: string, l: List | null, sy: Sync): Promise<Map<string, unknown>> {
+  const contacts = (c as { contacts(): { contacts: unknown[] } }).contacts().contacts;
+  let data: unknown = {};
+  try { data = JSON.parse(readFileSync(op.replace(/\.json$/, '') + '.ui.json', 'utf8')); } catch {}
+  const k = readKeeper(op), groups: unknown[] = [];
+  for (const [name, path] of [['group', 'groupsPath'], ['group2', 'groups2Path']] as const) {
+    try {
+      const G = await contactModule<Mod>(name), file = G[path](op) as string;
+      if (existsSync(file)) groups.push(...(G['list']({ carrier: c, file }) as { v?: number }[]).map((g) => ({ ...g, v: name === 'group2' ? 2 : 1 })));
+    } catch {}
+  }
+  return sy.project({ contacts, data, roster: k.workers, j: k.keeper, groups, skip: l?.devices.map((d) => d.did) ?? [] }) as Map<string, unknown>;
+}
+
+/** One state to one device: inline, or its bytes as a sigelo-file/0 file first, then the message naming it. */
+async function sendState(c: unknown, sy: Sync, to: string, body: { seq: number; since: number }): Promise<string> {
+  const p = await sy.packState(body, { max: stateInlineMax(sy) }) as { bytes: Uint8Array; route: string; message: Record<string, unknown> };
+  if (p.route === 'inline') { await sendDevice(c, to, p.message); return 'inline'; }
+  const dir = mkdtempSync(join(tmpdir(), 'sigelo-state-')), f = join(dir, p.message['file'] as string);
+  try {
+    writeFileSync(f, p.bytes, { mode: 0o600 });
+    const r = await dc(c).sendFile(to, f);
+    if (r.status === 'refused') refuse('sync_state', `the state file was refused: ${JSON.stringify(r)}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  await sendDevice(c, to, p.message);
+  return 'file';
+}
+
+/**
+ * The seat's records round: the syncs and state-asks of live devices (msgs) taken, its own files folded in
+ * (an edit there is a record by this device), what changed forwarded to every live paired device with its
+ * ack (an ack alone to a device whose sync changed nothing), a state to each that asked (full: to all).
+ * Only where the seat is (a list without a seat: the operator's own computer). → { took, sent, states }.
+ */
+async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: boolean; said?: (s: string) => void; fx?: SeatEffects } = {}): Promise<{ took: number; sent: number; states: number; refused: number }> {
+  const said = o.said ?? note, l = readList(op), here = hereOf(op), none = { took: 0, sent: 0, states: 0, refused: 0 };
+  if (l?.seat && here?.did !== l.seat.holder) return none;
+  const paired = new Set(dc(c).contacts().contacts.filter((x) => !x.revoked).map((x) => x.did));
+  const targets = l ? live(l).filter((d) => d.did !== here?.did && paired.has(d.did)) : [];
+  // Mirroring (multi-device M2): every live paired standby but those marked mirror: false.
+  syncMirror(c, targets.filter((d) => (d as Entry & { mirror?: boolean }).mirror !== false).map((d) => d.did));
+  if (!targets.length) return none;
+  const sy = await contactModule<Sync>('sync'), me = did(load(op).genesis), by = here?.did ?? me, order = l!.devices.map((d) => d.did), t = nowS();
+  const proj = await projectionOf(c, op, l, sy);
+  let took = 0, refused = 0;
+  const fromDevices: Mod[] = [];
+  const plan = withRecords(sy, op, me, (st) => {
+    sy.prune(st, t);
+    const changed: Mod[] = [], acks = new Set<string>(), asks = new Map<string, number>();
+    for (const m of msgs) {
+      try {
+        if (m.content.typ === 'sync') {
+          const w = sy.seatTake(st, m.content, { from: m.from, order, now: t }) as Mod[] & { refused: { k: string; check: string }[] };
+          changed.push(...w); fromDevices.push(...w); took += w.length; acks.add(m.from);
+          for (const r of w.refused) { refused++; said(`device: records from ${nameOf(l!, m.from)}: ${r.k} refused (${r.check}): agents and groups change at the seat only`); }
+        }
+        else asks.set(m.from, Math.min(asks.get(m.from) ?? Infinity, sy.readStateAsk(m.content) as number));
+      } catch (e) { said(`device: records from ${nameOf(l!, m.from)}: ${(e as Error).message}`); }
+    }
+    changed.push(...(sy.fold(st, proj, { by, now: t, order }) as Mod[]));
+    const fwd = changed.length ? sy.forward(st, changed) as { messages: Mod[] } : null;
+    return targets.map((d) => ({
+      d,
+      msgs: fwd ? fwd.messages.map((p) => sy.forwardFor(st, p, d.did) as object) : acks.has(d.did) ? [sy.ackFor(st, d.did) as object] : [],
+      state: o.full ? sy.stateBody(st, 0) as { seq: number; since: number } : asks.has(d.did) ? sy.stateBody(st, asks.get(d.did)) as { seq: number; since: number } : null,
+    }));
+  });
+  let sent = 0, states = 0;
+  for (const p of plan) {
+    try {
+      for (const m of p.msgs) { await sendDevice(c, p.d.did, m); sent++; }
+      if (p.state) { await sendState(c, sy, p.d.did, p.state); states++; }
+    } catch (e) { said(`records to ${p.d.name}: not sent (${(e as Error).message}); it asks again after the gap`); }
+  }
+  // A standby's edits written back into this seat's own files (an edit on a standby lands in the seat's page too).
+  if (fromDevices.length) {
+    const wb = sy.writeBack(fromDevices, { self: by }) as WriteBack;
+    if (wb.contacts.length || Object.keys(wb.tags).length || Object.keys(wb.reads).length || Object.keys(wb.settings).length) {
+      try { await (o.fx ?? fileEffects(op, c)).back(wb); } catch (e) { said(`records: not written back (${(e as Error).message})`); }
+    }
+  }
+  return { took, sent, states, refused };
+}
+
+/** The device takes a sync or a state from its operator (the seat) into its records; a gap: a state-ask since the last seq taken. */
+async function takeRecords(c: unknown, file: string, opDid: string, x: Record<string, unknown>, items: FileItem[], out: Handled, t: number): Promise<void> {
+  const sy = await contactModule<Sync>('sync'), self = did(load(file).genesis), order = readList(file)?.devices.map((d) => d.did) ?? [];
+  if (x['typ'] === 'sync') {
+    const r = withRecords(sy, file, opDid, (st) => sy.takeSync(st, x, { order, now: t }) as { won: unknown[]; gap: number | null });
+    out.records = (out.records ?? 0) + r.won.length;
+    if (r.gap !== null) { await sendDevice(c, opDid, sy.stateAsk(r.gap)); out.asked = r.gap; }
+    return;
+  }
+  sy.readState(x);
+  let bytes: Uint8Array;
+  if (typeof x['data'] === 'string') bytes = sy.inlineBytes(x) as Uint8Array;
+  else {
+    const sha = x['sha256'] as string, it = items.find((m) => m?.type === 'file' && m.sha256 === sha && m.from === opDid);
+    const path = it?.path ?? findReceived(file, sha);
+    if (!path) refuse('sync_state', 'its file has not come (yet): device sync --identity again later');
+    bytes = sy.checkBytes(x, new Uint8Array(readFileSync(path!))) as Uint8Array;
+    rmSync(path!, { force: true });
+    if (it) (out.used ??= []).push(it);
+  }
+  const body = await sy.openState(x, bytes);
+  const n = withRecords(sy, file, opDid, (st) => sy.takeState(st, body, { order, now: t, by: self }) as number);
+  out.records = (out.records ?? 0) + n;
+  out.state = x['seq'] as number;
+}
+
+/** The device sends its record edits not yet acked (syncs) and, fresh or full, asks for every record. → { sent, asked }. */
+async function devicePush(c: unknown, file: string, full: boolean): Promise<{ sent: number; asked: boolean }> {
+  const o = operatorOf(c, file);
+  if (!o) return { sent: 0, asked: false };
+  const sy = await contactModule<Sync>('sync'), self = did(load(file).genesis);
+  const { msgs, ask } = withRecords(sy, file, o.did, (st) => ({ msgs: sy.outgoing(st, { by: self }) as object[], ask: full || (st.peer === 0 && Object.keys(st.records).length === 0) }));
+  let sent = 0;
+  for (const m of msgs) { await sendDevice(c, o.did, m); sent += (m as { records: unknown[] }).records.length; }
+  if (ask) await sendDevice(c, o.did, sy.stateAsk(0));
+  return { sent, asked: ask };
+}
+
+// ---------------------------------------------------------------- mirroring and replies (multi-device M2, apps/contact/mirror.mjs, standby.mjs)
+
+interface WriteBack { contacts: { did: string; name?: string; tier?: string }[]; tags: Record<string, string[] | null>; reads: Record<string, number>; settings: Record<string, unknown> }
+/** Where a seat's device round puts what it changed beyond records: a running page (its applyBack, fileLines), else the files. */
+export interface SeatEffects { back(wb: WriteBack): Promise<void> | void; lines(l: Record<string, unknown>[]): Promise<void> | void }
+type Line = Record<string, unknown>;
+/** An identity's page history beside it (x.json → x.history.jsonl, 0600, a JSON line each). */
+const historyPath = (file: string): string => file.replace(/\.json$/, '') + '.history.jsonl';
+/**
+ * Lines appended to an identity's page history, numbered after its last (no page runs on it: a page holds its own):
+ * lines, or a function of what is there ({ mids, ids }: the mirrored Items and my out messages) → lines; a mirrored
+ * one there already is skipped. → how many went in.
+ */
+function appendHistory(file: string, lines: Line[] | ((seen: { mids: Set<string>; ids: Set<string> }) => Line[])): number {
+  const f = historyPath(file);
+  return withLock(f, () => {
+    let text = '';
+    try { text = readFileSync(f, 'utf8'); } catch {}
+    let n = 0;
+    const mids = new Set<string>(), ids = new Set<string>();
+    for (const l of text.split('\n')) {
+      if (!l) continue;
+      try { const r = JSON.parse(l) as Line; n = Math.max(n, Number(r['n']) || 0); if (typeof r['mid'] === 'string') mids.add(r['mid']); if (r['kind'] === 'out' && typeof r['id'] === 'string') ids.add(r['id']); } catch {}
+    }
+    let out = '', added = 0;
+    for (const l of typeof lines === 'function' ? lines({ mids, ids }) : lines) {
+      if (l['kind'] !== 'status' && typeof l['mid'] === 'string' && mids.has(l['mid'])) continue;
+      if (typeof l['mid'] === 'string') mids.add(l['mid']);
+      out += JSON.stringify({ n: ++n, at: nowS(), ...l }) + '\n';
+      added++;
+    }
+    if (out) appendFileSync(f, out, { mode: 0o600 });
+    return added;
+  });
+}
+/** A seat's effects with no page running: names and tiers into the contact store, tags, read marks (the seen receipt sent) and settings into the page's data file, lines into its history. */
+function fileEffects(op: string, c: unknown): SeatEffects {
+  return {
+    back: async (wb) => {
+      for (const x of wb.contacts) {
+        try {
+          const ct = dc(c).contacts().contacts.find((y) => y.did === x.did && !y.revoked);
+          if (!ct) continue;
+          if (x.name && x.name !== ct.name) dc(c).rename(ct.did, x.name);
+          if (x.tier && x.tier !== ct.tier) dc(c).setTier(ct.did, x.tier);
+        } catch (e) { note(`records: ${x.did}: ${(e as Error).message}`); }
+      }
+      const uiFile = op.replace(/\.json$/, '') + '.ui.json', receipts: [string, number][] = [];
+      withLock(uiFile, () => {
+        let d: Mod = {};
+        try { d = JSON.parse(readFileSync(uiFile, 'utf8')) as Mod; } catch {}
+        for (const k of ['tags', 'read_at', 'settings']) d[k] ??= {};
+        for (const [x, tags] of Object.entries(wb.tags)) { if (tags?.length) d['tags'][x] = tags; else delete d['tags'][x]; }
+        for (const [k, v] of Object.entries(wb.settings)) { if (v === null) delete d['settings'][k]; else d['settings'][k] = v; }
+        for (const [x, upto] of Object.entries(wb.reads)) if (upto > (d['read_at'][x] ?? 0)) { d['read_at'][x] = upto; if (d['settings']['seen'] !== false) receipts.push([x, upto]); }
+        writePrivate(uiFile, JSON.stringify(d));
+      });
+      for (const [x, upto] of receipts) { try { await dc(c).seen(x, upto); } catch {} }
+    },
+    lines: (ls) => { appendHistory(op, ls); },
+  };
+}
+/** The carrier mirrors to exactly these devices (set only when it changed: a state write). */
+function syncMirror(c: unknown, dids: string[]): void {
+  const car = dc(c);
+  if (typeof car.mirrorTo !== 'function') return;
+  if (car.mirrorTo().join() !== [...new Set(dids)].sort().join()) car.setMirror(dids);
+}
+/** What the operator's carrier state here took as the seat and has not passed on (carrier.mjs mirrorPendingOf). */
+async function pendingOf(op: string): Promise<unknown[]> {
+  try {
+    const { lib } = await libs(), l = lib as unknown as { pathsFor(f: string): { state: string }; mirrorPendingOf(st: unknown): unknown[] };
+    return l.mirrorPendingOf(JSON.parse(readFileSync(l.pathsFor(op).state, 'utf8')));
+  } catch { return []; }
+}
+/** The seat: a standby's send (it goes as you, the answer `sent`, the out message mirrored), fetch (a file's bytes) or handover (an old seat's Items). */
+async function seatAct(c: unknown, op: string, d: Entry, x: Mod, fx: SeatEffects, said: (s: string) => void): Promise<void> {
+  const mi = await contactModule<Mod>('mirror'), l = readList(op), here = hereOf(op);
+  if (l?.seat && here?.did !== l.seat.holder) refuse('seat_elsewhere', `${x['typ']} from ${d.name}, but this machine does not hold the seat`);
+  if (x['typ'] === 'send') {
+    const answer = (rid: string, status: string, o: { id?: string; check?: string } = {}): Promise<void> => sendDevice(c, d.did, mi.sentMessage({ rid, status, ...o }));
+    let m: Mod;
+    try { m = mi.readSend(x); } catch (e) {
+      if (typeof x['rid'] === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(x['rid'])) await answer(x['rid'], 'refused', { check: (e as { check?: string }).check ?? 'send_message' });
+      throw e;
+    }
+    const devices = new Set(l?.devices.map((e) => e.did) ?? []), ct = dc(c).contacts().contacts.find((y) => !y.revoked && y.did === m['to'] && !devices.has(y.did));
+    if (!ct) { await answer(m['rid'], 'refused', { check: 'not_contact' }); refuse('not_contact', `${d.name} sends to ${m['to']}, not a contact of yours`); }
+    let r: { status: string; id?: string; code?: string };
+    try { r = await dc(c).send(ct!.did, m['content'], { label: m['label'] ?? '', rid: m['rid'] }); } catch (e) {
+      r = /queued/.test((e as Error).message) ? { status: 'queued' } : { status: 'refused', code: (e as { check?: string }).check ?? 'send' };
+    }
+    const status = r.status === 'sent' || r.status === 'queued' ? r.status : 'refused';
+    await answer(m['rid'], status, { ...(r.id !== undefined && { id: r.id }), ...(r.code !== undefined && { check: r.code }) });
+    await fx.lines([{ kind: 'out', did: ct!.did, id: r.id ?? null, text: m['content'], label: m['label'] ?? '', status, ...(r.code !== undefined && { code: r.code }), via: d.name }]);
+    said(`a message to ${ct!.name} sent as you for ${d.name} (${status})`);
+    return;
+  }
+  if (x['typ'] === 'fetch') {
+    const m = mi.readFetch(x), it = dc(c).history().messages.find((y) => y['type'] === 'file' && y['id'] === m['file'] && typeof y['path'] === 'string');
+    if (!it || !existsSync(it['path'] as string)) refuse('file_unknown', `${d.name} asks for a file that is not here (${m['file']})`);
+    await dc(c).sendFile(d.did, { bytes: new Uint8Array(readFileSync(it!['path'] as string)), name: String(it!['name'] ?? 'file') });
+    said(`${String(it!['name'])} sent to ${d.name} (it asked)`);
+    return;
+  }
+  if (d.rank !== 'full') refuse('device_seat', `a handover from ${d.name}, not a FULL device: ignored`);
+  const m = mi.readHandover(x), SB = await contactModule<Mod>('standby'), names = new Map(dc(c).contacts().contacts.map((y) => [y.did, y.name]));
+  if ((m['items'] as unknown[]).length) {
+    await fx.lines((m['items'] as Mod[]).map((it) => SB.itemRecord(it, names.get(it['contact']) ?? null) as Line));
+    dc(c).mirrorItems(m['items']);
+    said(`${d.name} handed over ${(m['items'] as unknown[]).length} message(s) it took as the seat`);
+  }
+  // Its sessions (multi-device M3, the lossless take): opened with K, kept apart; what waits here for them opens now.
+  if (typeof m['snapshot'] === 'string') {
+    const r = mergeSessions(c, op, await contactModule<Dev>('device'), new Uint8Array(Buffer.from(m['snapshot'] as string, 'base64')));
+    said(`${d.name} handed over its sessions: ${r.opened} message(s) held here opened${r.held ? `, ${r.held} still held` : ''}`);
+  } else if (typeof m['snapshot_sha256'] === 'string') {
+    // As a file sent before the message: here now, or at a later round.
+    const r = await handoverFiles(c, op, await contactModule<Dev>('device'), m['snapshot_sha256'] as string);
+    said(r.took ? `${d.name} handed over its sessions: ${r.opened} message(s) held here opened` : `${d.name} handed over its sessions as a file, not here yet: taken at a later round`);
+  }
+}
+/** The device: a mirror into its history (once each; a send of mine the seat made marks my message sent), a sent answer as my message's status. */
+async function takeMirror(file: string, opDid: string, x: Mod, out: Handled): Promise<void> {
+  const mi = await contactModule<Mod>('mirror'), SB = await contactModule<Mod>('standby'), sy = await contactModule<Sync>('sync');
+  if (x['typ'] === 'sent') {
+    const s = mi.readSent(x);
+    appendHistory(file, [{ kind: 'status', id: s['rid'], status: s['status'], code: s['check'] ?? null, ...(typeof s['id'] === 'string' && { mid: s['id'] }) }]);
+    out.answered = (out.answered ?? 0) + 1;
+    return;
+  }
+  const m = mi.readMirror(x), st = readRecords(sy, file, opDid) as { records: Record<string, { del?: boolean; val: Mod | null }> };
+  const names = new Map(Object.entries(st.records).filter(([k, r]) => k.startsWith('contact/') && r.del !== true && r.val).map(([k, r]) => [k.slice(8), r.val!['name']]));
+  out.mirrored = (out.mirrored ?? 0) + appendHistory(file, ({ ids }) => (m['items'] as Mod[]).map((it) => (it['rid'] !== undefined && ids.has(it['rid'])
+    ? { kind: 'status', id: it['rid'], status: 'sent', mid: it['id'] } : SB.itemRecord(it, names.get(it['contact']) ?? null) as Line)));
+}
+/** A device's contact among its records, by name or original DID. */
+function recordContact(st: { records: Record<string, { del?: boolean; val: Mod | null }> }, who: string): { did: string; name: string; val: Mod } {
+  for (const [k, r] of Object.entries(st.records)) {
+    if (!k.startsWith('contact/') || r.del === true || !r.val) continue;
+    if (k.slice(8) === who || r.val['name'] === who) return { did: k.slice(8), name: String(r.val['name'] ?? k.slice(8)), val: r.val };
+  }
+  return refuse('not_contact', `${JSON.stringify(who)} is not among this device's contacts (its records): device sync --identity first`);
+}
+const deviceFile = (f: Map<string, string>, verb: string): string => {
+  const id = f.get('--identity');
+  if (id === undefined) throw usageError(`device ${verb}: --identity <device file> (this verb runs on a device)`);
+  const file = resolve(id);
+  if (!existsSync(file)) throw usageError(`device ${verb}: no identity at ${file}`);
+  if (existsSync(keeperPath(file))) throw usageError(`device ${verb}: ${file} is your identity, not a device's: on the seat, use send`);
+  return file;
+};
+/** The seat as this device's list names it: its device name and the list's DIDs (for the merge's ties). */
+export function seatOfList(file: string): { name: string; order: string[]; operator: string } | null {
+  const l = readList(file);
+  return l?.seat ? { name: nameOf(l, l.seat.holder), order: l.devices.map((d) => d.did), operator: l.operator } : null;
+}
+/** device send --identity <file> --to <contact> --text <t>: a message through the seat (it sends it as you). */
+async function deviceSend(f: Map<string, string>): Promise<number> {
+  const file = deviceFile(f, 'send'), to = f.get('--to'), text = f.get('--text'), wait = seconds(f.get('--wait'), 0);
+  if (!to || text === undefined || text.trim() === '') throw usageError('device send: --to <contact> --text <message>');
+  holderFor(file, 'device send');
+  const mi = await contactModule<Mod>('mirror'), sy = await contactModule<Sync>('sync'), seatL = seatOfList(file);
+  let res: Mod = {};
+  const h = await receive(file, wait, (x) => (x.answered ?? 0) > 0, async (c) => {
+    const o = operatorOf(c, file) ?? refuse('device_from', 'this device has no operator paired: device sync --identity first');
+    const ct = recordContact(readRecords(sy, file, o.did) as never, to), rid = mi.rid() as string;
+    let status = 'waiting';
+    try { await sendDevice(c, o.did, mi.sendMessage({ rid, to: ct.did, content: text })); } catch (e) { if (!/queued/.test((e as Error).message)) throw e; status = 'queued'; }
+    appendHistory(file, [{ kind: 'out', did: ct.did, name: ct.name, id: rid, text, label: '', status: 'waiting' }]);
+    res = { rid, to: ct.did, name: ct.name, status };
+  });
+  say(h);
+  if (res['rid'] === undefined) return 1;
+  const answered = h.answered ? 'answered' : 'waiting';
+  if (!h.answered) note(`waiting for ${seatL?.name ?? 'the seat'}: it sends it as you when it reads its inbox`);
+  out({ ...res, seat: seatL?.name ?? null, state: answered });
+  return 0;
+}
+/** device edit --identity <file> --contact <c> (--name <n> | --tier <t> | --tag <a,b> | --read <unix s>) | --agent <i> …: an edit of this device's records, sent to the seat. */
+async function deviceEditVerb(f: Map<string, string>): Promise<number> {
+  const file = deviceFile(f, 'edit'), sy = await contactModule<Sync>('sync'), l = readList(file);
+  if (!l) refuse('device_list', 'this device has no list yet: device sync --identity first');
+  const self = did(load(file).genesis), order = l!.devices.map((d) => d.did), t = nowS();
+  let k: string, val: Mod | null;
+  if (f.has('--agent')) { k = `agent/${f.get('--agent')}`; val = { name: f.get('--name') ?? null }; }
+  else {
+    const who = f.get('--contact') ?? (() => { throw usageError('device edit: --contact <name or DID> and one of --name, --tier, --tag, --read'); })();
+    const ct = recordContact(readRecords(sy, file, l!.operator) as never, who);
+    if (f.has('--name')) { k = `contact/${ct.did}`; val = { ...ct.val, name: f.get('--name') }; }
+    else if (f.has('--tier')) { k = `contact/${ct.did}`; val = { ...ct.val, tier: f.get('--tier') }; }
+    else if (f.has('--tag')) { const tags = f.get('--tag')!.split(',').map((x) => x.trim()).filter(Boolean); k = `tag/${ct.did}`; val = tags.length ? { tags } : null; }
+    else if (f.has('--read')) { const n = Number(f.get('--read')); if (!Number.isSafeInteger(n) || n < 0) throw usageError('device edit --read: unix seconds'); k = `read/${ct.did}`; val = { upto: n }; }
+    else throw usageError('device edit: one of --name, --tier, --tag, --read');
+  }
+  holderFor(file, 'device edit');
+  const rec = withRecords(sy, file, l!.operator, (st) => sy.deviceEdit(st, k, val, { by: self, now: t, order }));
+  let pushed = { sent: 0, asked: false };
+  const h = await receive(file, 0, false, async (c) => { pushed = await devicePush(c, file, false); });
+  say(h);
+  if (h.offline !== undefined) note(`offline: ${h.offline}: the edit is kept and goes at the next device sync`);
+  out({ k, edited: rec !== null, sent: pushed.sent });
+  return 0;
 }
 
 // ---------------------------------------------------------------- device seat …
@@ -1185,9 +1654,10 @@ async function list(f: Map<string, string>): Promise<number> {
 
 // ---------------------------------------------------------------- revoke, sync (the operator)
 
-/** The operator: device messages taken (wiped answers: the device is forgotten; seat-ask: the seat goes to the asker). → the names forgotten, and to whom the seat went. */
-async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) => void = note, taken?: DevMsg[]): Promise<string[] & { gave?: string }> {
-  const list = readList(op), gone: string[] & { gave?: string } = [];
+/** The operator: device messages taken (wiped answers: the device is forgotten; seat-ask: the seat goes to the asker; sync and state-ask: seatRecords). → the names forgotten, and to whom the seat went. */
+type Gone = string[] & { gave?: string; records?: { took: number; sent: number; states: number; refused: number } };
+async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) => void = note, taken?: DevMsg[], fx: SeatEffects = fileEffects(op, c)): Promise<Gone> {
+  const list = readList(op), gone: Gone = [], recs: DevMsg[] = [];
   for (const m of taken ?? dc(c).takeDevices()) {
     const d = list?.devices.find((x) => x.did === m.from);
     try {
@@ -1203,13 +1673,29 @@ async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) =>
         said(`the seat went to ${d!.name} (it asked; epoch ${r.epoch}, the snapshot ${r.route}): this machine no longer logs in as you`);
         continue;
       }
-      if (x.typ !== 'wiped') refuse('device_message', `${x.typ} from ${d!.name}: only wiped and seat-ask go this way`);
+      if (x.typ === 'sync' || x.typ === 'state-ask') {
+        // Records only from a live device of the list (multi-device §6).
+        if (d!.revoked !== undefined) refuse('device_revoked', `${x.typ} from ${d!.name}, revoked: ignored`);
+        recs.push(m);
+        continue;
+      }
+      // Multi-device M2: a standby's send, fetch, or an old seat's handover (live devices only, SAFE too: decision E).
+      if (x.typ === 'send' || x.typ === 'fetch' || x.typ === 'handover') {
+        if (d!.revoked !== undefined) refuse('device_revoked', `${x.typ} from ${d!.name}, revoked: ignored`);
+        if (gone.gave !== undefined) refuse('seat_elsewhere', `${x.typ} from ${d!.name}, but the seat went to ${gone.gave}`);
+        await seatAct(c, op, d!, x as Mod, fx, said);
+        continue;
+      }
+      if (x.typ !== 'wiped') refuse('device_message', `${x.typ} from ${d!.name}: only wiped, seat-ask, sync, state-ask, send, fetch and handover go this way`);
       if (d!.revoked === undefined) refuse('device_wipe', `${d!.name} says it wiped itself, but it is not revoked: ignored`);
       await dc(c).forget(m.from);
       writeKeeper(op, (k) => { if (k.workers[d!.worker]) k.workers[d!.worker]!.revoked ??= d!.revoked; });
       gone.push(d!.name);
       said(`${d!.name} wiped its keys and is forgotten`);
     } catch (e) { said(`device: ${(e as Error).message}`); }
+  }
+  if (recs.length && gone.gave === undefined) {
+    try { gone.records = await seatRecords(c, op, recs, { said, fx }); } catch (e) { said(`records: ${(e as Error).message}`); }
   }
   return gone;
 }
@@ -1276,17 +1762,20 @@ async function revoke(name: string | undefined, f: Map<string, string>): Promise
   return 0;
 }
 
-/** device sync: the operator sends its list to every live device and reads their answers; on a device (--identity), it takes what came. */
+/** device sync: the operator sends its list, snapshot and records to every live device and reads their answers; on a device (--identity), it sends its record edits and takes what came. */
 async function sync(f: Map<string, string>): Promise<number> {
-  const wait = seconds(f.get('--wait'), 0), id = f.get('--identity');
+  const wait = seconds(f.get('--wait'), 0), id = f.get('--identity'), full = f.has('--full');
   if (id !== undefined && !existsSync(keeperPath(resolve(id)))) {
     const file = resolve(id);
     if (!existsSync(file)) throw usageError(`device sync: no identity at ${file}`);
     holderFor(file, 'device sync');
-    const h = await receive(file, wait, false);
+    let pushed = { sent: 0, asked: false };
+    const h = await receive(file, wait, full ? (x) => x.state !== undefined : false, async (c) => { pushed = await devicePush(c, file, full); });
     say(h);
     if (h.offline !== undefined) { note(`offline: ${h.offline}`); return 1; }
-    out({ list: h.list ?? readList(file)?.seq ?? null, full: !!h.material, wiped: !!h.wipe, refused: h.refused.length });
+    if (pushed.sent) note(`records: ${pushed.sent} edit(s) sent to the seat`);
+    out({ list: h.list ?? readList(file)?.seq ?? null, full: !!h.material, wiped: !!h.wipe, refused: h.refused.length,
+      records: { sent: pushed.sent, asked: pushed.asked, changed: h.records ?? 0, state: h.state ?? null } });
     return h.refused.length ? 1 : 0;
   }
   const op = operatorPath(id), dev = await contactModule<Dev>('device');
@@ -1294,7 +1783,7 @@ async function sync(f: Map<string, string>): Promise<number> {
   holderFor(op, 'device sync');
   await seatGate(op, 'device sync');
   const list = readList(op) ?? bumpList(op, dev, (ds) => ds), { lib } = await libs(), c = carrierFor(lib, op);
-  let synced = 0, gone: string[] & { gave?: string } = [], snaps = 0, renewed: string[] = [];
+  let synced = 0, gone: Gone = [], snaps = 0, renewed: string[] = [], records = { took: 0, sent: 0, states: 0, refused: 0 };
   try {
     const b = await dc(c).inbox({ wait });
     report(op, { delivered: [], placed: [], refused: [], sent: [], rest: { messages: b.messages, events: b.events, dropped: b.dropped } });
@@ -1305,9 +1794,11 @@ async function sync(f: Map<string, string>): Promise<number> {
       synced = await pushList(c, now, op, now.seat ? 'seat' : 'list');
       renewed = await renewDue(c, op, dev, f.has('--renew'));
       snaps = await pushSnapshots(c, op, dev, true);
+      const r0 = gone.records, r1 = await seatRecords(c, op, [], { full });
+      records = { took: (r0?.took ?? 0) + r1.took, sent: (r0?.sent ?? 0) + r1.sent, states: (r0?.states ?? 0) + r1.states, refused: (r0?.refused ?? 0) + r1.refused };
     }
   } finally { await c.stop(); }
-  out({ list: (readList(op) ?? list).seq, synced, forgot: gone, ...(gone.gave !== undefined && { seat_to: gone.gave }), snapshots: snaps, renewed });
+  out({ list: (readList(op) ?? list).seq, synced, forgot: gone, ...(gone.gave !== undefined && { seat_to: gone.gave }), snapshots: snaps, renewed, records });
   return 0;
 }
 
@@ -1562,10 +2053,13 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
     if (!lost) wipes.add(name);
     return { device: name, rank: d.rank, worker: d.worker, revoked: l.devices.find((x) => x.name === name)!.revoked, lost, wiped: false, forgot, list: l.seq, synced, ...(lost && { steps: stepsOf(op, dev, d, k) }) };
   }
-  async function syncR(): Promise<unknown> {
+  async function syncR(b: Record<string, unknown>): Promise<unknown> {
+    if (b['full'] !== undefined && typeof b['full'] !== 'boolean') no(400, 'body', 'full: true or false');
     const l = readList(op) ?? bumpList(op, dev, (ds) => ds), gone = await onOperator(c, op, dev);
     for (const n of gone) wipes.delete(n);
-    return { list: l.seq, synced: await pushList(c, l, op), forgot: gone };
+    const synced = await pushList(c, l, op), r0 = gone.records, r1 = gone.gave === undefined ? await seatRecords(c, op, [], { full: b['full'] === true }) : { took: 0, sent: 0, states: 0 };
+    const records = { took: (r0?.took ?? 0) + r1.took, sent: (r0?.sent ?? 0) + r1.sent, states: (r0?.states ?? 0) + r1.states };
+    return { list: l.seq, synced, forgot: gone, records };
   }
 
   const { LABEL_ENROL } = enrol as unknown as { LABEL_ENROL: string };
@@ -1580,7 +2074,7 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
       'POST /api/devices/words': (b) => call(() => wordsOnce(b))(),
       'POST /api/devices/scan': (b) => call(() => scan(b))(),
       'POST /api/devices/revoke': (b) => call(() => revokeR(b))(),
-      'POST /api/devices/sync': call(syncR),
+      'POST /api/devices/sync': (b) => call(() => syncR(b ?? {}))(),
     },
   };
 }
@@ -1594,8 +2088,10 @@ export async function main(rest: string[]): Promise<number> {
     if (verb === 'show-qr') return await showQr(flags(args, ['--png', '--identity'], ['--operator']));
     if (verb === 'list') return await list(flags(args, ['--identity'], ['--json', '--operator']));
     if (verb === 'revoke') { const named = args[0] !== undefined && !args[0].startsWith('--'); return await revoke(named ? args[0] : undefined, flags(named ? args.slice(1) : args, ['--wait', '--identity'], ['--lost', '--operator'])); }
-    if (verb === 'sync') return await sync(flags(args, ['--wait', '--identity'], ['--operator', '--renew']));
+    if (verb === 'sync') return await sync(flags(args, ['--wait', '--identity'], ['--operator', '--renew', '--full']));
     if (verb === 'seat') return await seat(args);
-    throw usageError(`device: ${JSON.stringify(verb ?? '')} is not a verb (add, scan, show-qr, list, revoke, sync, seat)`);
+    if (verb === 'send') return await deviceSend(flags(args, ['--identity', '--to', '--text', '--wait'], []));
+    if (verb === 'edit') return await deviceEditVerb(flags(args, ['--identity', '--contact', '--name', '--tier', '--tag', '--read', '--agent'], []));
+    throw usageError(`device: ${JSON.stringify(verb ?? '')} is not a verb (add, scan, show-qr, list, revoke, sync, seat, send, edit)`);
   } catch (e) { return failed(e); }
 }

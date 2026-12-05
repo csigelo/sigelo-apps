@@ -188,6 +188,9 @@ export function firstRun(box, api, { show = true } = {}) {
     current = prev; prev();
   };
   addEventListener('popstate', onPop);
+  // The system Back (the Android app asks the page, ui.js sigeloBack while ui.js's page is hidden): the screen before, never
+  // into the entries home() or a reload left behind; nothing behind the door; on the first screen the app leaves.
+  globalThis.sigeloSetupBack = () => { if (door) return 'page'; if (!stack.length) return 'exit'; history.back(); return 'page'; };
 
   // ---- the welcome
   function welcome() {

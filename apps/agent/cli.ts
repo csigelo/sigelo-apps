@@ -72,6 +72,7 @@ The human's page (UI-API.md):
                                          words, messages, your agents; $SIGELO_HUMAN, else
                                          ~/.config/sigelo/me.local.json (made by keeper --from-words)
   ui --port <p>                          keep one port (an installed page keeps its origin); taken: port_taken
+  ui --standby                           the seat on another device: this machine's page reads through it
   ui --remote [--listen <ip>] [--name <control>] [--scope read|chat|all]
                                          also a LAN listener, sealed per control; prints the control's SIGELO:UI: text
   ui --remote --relay [--name <control>] [--scope …]

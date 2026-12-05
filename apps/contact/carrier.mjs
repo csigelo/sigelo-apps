@@ -42,7 +42,7 @@
 //                                            (their newest seen receipt: my messages sealed at or before it were shown; null: none) and
 //                                            seen_peer (a receipt came: they read receipts), busy (their busy mark is on), busy_n
 //                                            (agents running by it, 0 when off), busy_peer (they take busy marks), host_peer (they
-//                                            take a hosted agent's settings), tier
+//                                            take a hosted agent's settings), xfer_peer (they take sigelo-transfer/1), tier
 //                                            (store.mjs: own, friend, quiet) and tier_by, prekeys: its
 //                                            bundle is here (false: messages wait for it), waiting: why they wait, or null;
 //                                            failed: pairing_failed events (code_expired: an answer that outlived its code) until inbox
@@ -99,6 +99,16 @@
 //   c.takeCalls()                          call.mjs's: the sigelo-call/0 messages this process received (never in inbox(),
 //                                            the log, onEvent, nor the state file: held in memory until taken; a `call`
 //                                            event without content says one came), taken
+//   c.setMirror(dids), c.mirrorTo()        a seat's standbys (multi-device M2, mirror.mjs): every message received (files: their
+//                                            metadata) or sent is kept as an Item in the inbox lock, before the PUBACK, and each
+//                                            round sends one `mirror` per device (sigelo-device/1); c.mirrorItems(items) adds the
+//                                            caller's (a group's message, a handover's); c.mirrorPending() → what is not passed on
+//                                            yet (mirrorPendingOf(state) without a carrier): what an old seat hands over
+//   c.retryHeld()                          envelopes held (epoch_unknown, prekey_unknown, prekey_reused: kept 7 days, not
+//                                            dropped) opened again once another copy's state is here → { opened, held }
+//   c.mergeHeld(state), c.heldCount()      another copy's carrier state (an old seat's, a handover's snapshot, multi-device
+//                                            M3): its sessions kept apart 7 days to open what is held, then retryHeld
+//                                            → { opened, held }; heldCount() → { held, alt }
 //   c.freshEpochs({ only, retire })        every session (or only's) afresh, as after a rotation (a snapshot's
 //                                            state imported where the seat moved, devices.md §4.3) → the DIDs
 //   c.answeredBy(nonce)                    the original DID that paired through this agent's code `nonce`, or null
@@ -269,7 +279,9 @@
 //     the first as a message with that label, and never sends one: its messages stay at one tick.
 //     Once paired, each side also sends one {seen: 0, name, kind?}: its display name and kind (the "Names" below).
 //     Every receipt (the name's too) carries busy: true: this side takes busy marks (below), and host: true: it takes a
-//     hosted agent's settings (sigelo-host-caps/0, apps/contact/page.mjs "Agent settings"); kept as host_peer (contacts()).
+//     hosted agent's settings (sigelo-host-caps/0, apps/contact/page.mjs "Agent settings"); kept as host_peer (contacts()),
+//     and xfer: 1: it takes sigelo-transfer/1 (sealed transfer frames, transfer.mjs); kept as xfer_peer (contacts()), never
+//     cleared, not even by a re-pairing (transfer-engine.mjs then sends them /1; it never refuses on a receipt alone).
 //   - Busy marks (label BUSY_LABEL, inside the envelope; 2026-11-19): {busy: true|false}, a hosted agent's "I am
 //     working on it" (sigelo-agent-host.ts): on at a turn's start and every 20 s while it runs, off before its reply;
 //     n (optional, an integer 2..99): that many agents run (the session and its subagents), kept as busy_n (absent: 1).
@@ -327,6 +339,7 @@ import { kin } from './kin.mjs';
 import { ENROL_TTL_MAX, SHORT_TTL, SHORT_TTL_MAX, SHORT_TTL_MIN, codeHash, codeKind, didWords, fingerprint, formatShort, giftHash, isEnrolCode, makeShort, normaliseShort, relayTag, stripEnrol, tagOf } from './short.mjs';
 import { REGISTRY_URL, RELEASE_DID, loadRegistry, readTable, remember, resolveTag } from './relays.mjs';
 import { FILE_LABEL, MAX_FILE, assemble, checkChunk, checkManifest, chunkHead, isManifest, safeName, splitFile } from './file.mjs';
+import { itemOf, mirrorMessages } from './mirror.mjs';
 // Every file, lock, network and CPU call goes through a platform (README.md "Platforms"): Node's by default.
 import { platform as nodePlatform } from './platform-node.mjs';
 export { proxyFor } from './platform-node.mjs';
@@ -402,6 +415,26 @@ const GROUPS_MAX = 256;
 // `device` verbs (takeDevices); sent only with DEVICE_SEND: one carries the operator's keys.
 export const DEVICE_LABEL = 'sigelo-device/1', DEVICE_SEND = Symbol('sigelo-device send');
 const DEVICES_MAX = 16;
+// Mirroring (multi-device M2, mirror.mjs; setMirror): Items waiting for the next round, at most MIRROR_QUEUE (the oldest
+// go, counted mirror_full). Envelopes this state cannot open for want of an epoch or a prekey another copy of it took
+// (a seat that moved): held HELD_S, at most HELD_MAX, for retryHeld once that copy's state is here (handover).
+const MIRROR_QUEUE = 2000, HELD_MAX = 256, HELD_S = 7 * 86400;
+const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
+// What a standby's chat shows: messages, replies, files (metadata), photos, voice, statements, a hosted agent's prompts.
+// Never pictures, a hosted agent's settings, nor the carrier's or the verbs' own labels.
+const MIRRORED = /^(?!sigelo-)|^sigelo-(file|photo|voice|statement|approval|question)\/0$/;
+/**
+ * What a seat took and has not passed on to its standbys yet (its state file's JSON): the Items waiting for a round
+ * and those inside mirror messages not yet acknowledged by the relay (an outbox, a frame pending). → [Item], each once.
+ */
+export function mirrorPendingOf(st) {
+  const out = new Map(), add = (it) => { if (it && typeof it.id === 'string' && !out.has(`${it.dir}:${it.id}`)) out.set(`${it.dir}:${it.id}`, it); };
+  for (const it of st?.mirror?.items ?? []) add(it);
+  const fromMsg = (x) => { if (x?.label === DEVICE_LABEL && x.content?.typ === 'mirror' && Array.isArray(x.content.items)) for (const it of x.content.items) add(it); };
+  for (const e of Object.values(st?.peers ?? {})) for (const x of e?.outbox ?? []) fromMsg(x);
+  for (const p of st?.pending ?? []) fromMsg(p?.item);
+  return [...out.values()];
+}
 // Transfers (transfer.mjs, sigelo-transfer/0): the introduction of a big file, sent direct or over Tor
 // (apps/agent/TRANSFER.md). The same: kept apart in st.transfers (at most TRANSFERS_MAX) for the transfer
 // engine, never logged (an offer carries addresses, an onion message a client key); sent only with TRANSFER_SEND.
@@ -435,6 +468,8 @@ export const BUSY_LABEL = 'sigelo-busy/0', BUSY_SEND = Symbol('sigelo-busy send'
 // version ignores the member, as it ignores busy and host; the pairing card (invite.mjs) refuses an unknown field, so
 // the kind does not go there. A claim only: it can make a contact less (no call), never more than a person.
 export const THEIR_NAME_MAX = 40;
+// A re-pairing writes the contact's entry afresh; xfer_peer goes with it (the header's "Seen receipts").
+const pinOf = (e) => (e?.xfer_peer === true ? { xfer_peer: true } : {});
 export const KINDS = Object.freeze(['person', 'agent', 'desk']);
 // Replies (0.1.17: "reply to messages"): a message that answers one names it in its label, re/<h>/<s|r>, h the first 16
 // hex of SHA-256 over the quoted text, s when the sender quotes its own message, r the recipient's. The envelope's body is
@@ -480,6 +515,12 @@ export const WS_PATH = '/mqtt';
 // connection (limitPackets).
 export const MAX_PACKET = 1024 * 1024 + 1024;
 const TICK = 3600 * 1000, BACKOFF = [1000, 60000];
+// The MQTT keepalive, seconds: 60, unless the platform's env asks another (10 … the relay's 600). The Android page asks
+// 240 (platform-android.mjs): hidden five minutes, a WebView runs its timers once a minute (Chromium's intensive
+// throttling), so a 60 s ping came up to a minute late, the relay (1.5 × keepalive) dropped the session every few
+// minutes, and each message in a gap waited for a push wake. At 240 the slack (120 s) covers that minute both ways.
+export const KEEPALIVE_S = 60, KEEPALIVE_MIN_S = 10, KEEPALIVE_MAX_S = 600;
+export const keepaliveOf = (platform) => { const k = platform?.env?.keepalive; return Number.isInteger(k) && k >= KEEPALIVE_MIN_S && k <= KEEPALIVE_MAX_S ? k : KEEPALIVE_S; };
 // A connection that held this long resets the backoff when it closes; a shorter one does not, so a
 // relay that accepts and closes at once is dialled ever more slowly, as one that refuses is.
 const STABLE_MS = 60000;
@@ -1084,7 +1125,7 @@ export function limitPackets(stream, max, cut) {
 function mqttConnect(platform, url, creds, link, onPacket, timeout = CONNECT_MS) {
   return new Promise((resolve, reject) => {
     const client = platform.mqtt(url, { protocolVersion: 4, clean: false, clientId: creds.clientId, username: creds.username, password: creds.password,
-      reconnectPeriod: 0, connectTimeout: timeout, keepalive: 60, resubscribe: false, wsOptions: { maxPayload: MAX_PACKET + 5, perMessageDeflate: false },
+      reconnectPeriod: 0, connectTimeout: timeout, keepalive: keepaliveOf(platform), resubscribe: false, wsOptions: { maxPayload: MAX_PACKET + 5, perMessageDeflate: false },
       ...(creds.will && { will: creds.will }) });
     link.client = client;
     // connect() has built the socket and nothing has arrived yet. The cut is permanent at a relay
@@ -1379,7 +1420,7 @@ export class Carrier {
     try { k = this.#selfKind(); } catch {}
     if (k !== 'agent' && k !== 'desk') k = null;
     if (n === null && k === null) return;
-    this.#entry(st, did).outbox.push({ id: randomId(), label: SEEN_LABEL, content: { seen: 0, ...(n !== null && { name: n }), ...(k !== null && { kind: k }), busy: true, host: true } });
+    this.#entry(st, did).outbox.push({ id: randomId(), label: SEEN_LABEL, content: { seen: 0, ...(n !== null && { name: n }), ...(k !== null && { kind: k }), busy: true, host: true, xfer: 1 } });
   }
 
   #note(st, now, ev) {
@@ -1529,7 +1570,7 @@ export class Carrier {
       if (route.type === 'peer') link.absent.delete(route.did);
     } catch (e) {
       if (route?.type === 'answer') this.#renewSoon();
-      if (e instanceof MsgError && !INTERNAL.has(e.check)) this.#drop(e.check, e.message, route);
+      if (e instanceof MsgError && !INTERNAL.has(e.check)) this.#drop(e.check, e.message, route, t, bytes);
       else if (!this.#undeliverable(t, bytes, e)) {
         this.#emit({ type: 'error', relay: link.relay, check: e.check ?? 'internal', detail: e.message });
         link.client?.end(true);
@@ -1577,12 +1618,19 @@ export class Carrier {
   // knows, so every later envelope fails alike. It is owed a bundle whose `known` names the DID held here (known_due; #next, at
   // most every RESYNC after the last bundle), on which it sends its rotation notice again
   // (#onPrekeys): within the hour, not when this agent next writes or its bundle falls due.
-  #drop(check, detail, route) {
+  #drop(check, detail, route, t, bytes) {
     try {
-      this.#locked(({ st }) => {
+      this.#locked(({ now, st }) => {
         st.dropped[check] = (st.dropped[check] ?? 0) + 1;
         const p = route?.type === 'peer' ? st.peers[route.did] : null;
         if (p && RESYNC_CHECKS.has(check)) p.resync_due = true;
+        // Held, not lost (multi-device §1): another copy of this state (the old seat's) may open it; retryHeld.
+        if (p && RESYNC_CHECKS.has(check) && bytes) {
+          const h = (st.held_env ??= []).filter((x) => x.at > now - HELD_S);
+          h.push({ did: route.did, topic: t, bytes: b64(bytes), at: now, check });
+          if (h.length > HELD_MAX) { st.dropped.held_full = (st.dropped.held_full ?? 0) + h.length - HELD_MAX; h.splice(0, h.length - HELD_MAX); }
+          st.held_env = h;
+        }
         if (p && check === 'from') p.known_due = true;
       });
     } catch {}
@@ -1712,6 +1760,8 @@ export class Carrier {
       // busy: true: they take busy marks (the header's "Busy marks").
       if (r.body.content?.busy === true) this.#entry(st, c.did).busy_peer = true;
       if (r.body.content?.host === true) this.#entry(st, c.did).host_peer = true;
+      // xfer: 1: they take sigelo-transfer/1 (the header's "Seen receipts").
+      if (r.body.content?.xfer === 1) this.#entry(st, c.did).xfer_peer = true;
       // Its kind (the header's "Kinds"): agent or desk kept; person, or anything else, says nothing.
       const said = r.body.content?.kind;
       if (said === 'agent' || said === 'desk') this.#entry(st, c.did).kind_peer = said;
@@ -1750,6 +1800,8 @@ export class Carrier {
       const id = idOf('sigelo-msg-id/0', c.did, r.epoch, r.n);
       const m = { id, from: c.did, name: c.name, current_did: r.body.from, label: r.body.label, content: r.body.content, iat: r.body.iat, received: now, last_resort: r.last_resort, ...signedOf(r, c) };
       received(st, id, c.did, now);
+      // Mirrored in this lock, before the PUBACK (multi-device §1): a seat that acknowledged it has passed it on.
+      this.#mirrorKeep(st, m);
       // A message ends the contact's busy mark (its reply is here).
       this.#entry(st, c.did).busy_until = 0;
       // Plaintext at rest: kept only for inbox() (keep), and only so many (the header).
@@ -1892,6 +1944,7 @@ export class Carrier {
     const item = { type: 'file', id, from: c.did, contact: c.name, current_did: r.body.from, label: FILE_LABEL, name: p.name, size: p.size, sha256: p.sha256, path,
       iat: r.body.iat, received: now, last_resort: r.last_resort };
     received(st, id, c.did, now);
+    this.#mirrorKeep(st, item);
     this.#entry(st, c.did).busy_until = 0;
     // Kept for inbox() as a message is (#onPeer), and so many at most.
     if (this.keep) {
@@ -2133,7 +2186,7 @@ export class Carrier {
     if (frame.length > INVITE_BYTES) {
       return [this.#unpair(ctx, entry, { code: 'too_large', detail: `the reply is ${frame.length} bytes, more than an invite topic holds (${INVITE_BYTES}): this agent's chain is too long` })];
     }
-    st.peers[c.did] = { session: dumpSession(s), announced: me.current_did, known: me.current_did, outbox: st.peers[c.did]?.outbox ?? [], prekeys_resend: false, prekeys_iat: now };
+    st.peers[c.did] = { session: dumpSession(s), announced: me.current_did, known: me.current_did, outbox: st.peers[c.did]?.outbox ?? [], prekeys_resend: false, prekeys_iat: now, ...pinOf(st.peers[c.did]) };
     this.#queue(st, { ...entry, bytes: frame });
     this.#tellName(st, c.did);
     // Who answered this code (answeredBy): saved with the pairing, whoever reads the paired event.
@@ -2193,7 +2246,7 @@ export class Carrier {
     if (frame.length > INVITE_BYTES) return [this.#unpair(ctx, entry, { code: 'too_large', detail: `the reply is ${frame.length} bytes, more than an invite topic holds (${INVITE_BYTES}): this agent's chain is too long` })];
     p.chats++;
     store.save();
-    st.peers[c.did] = { session: dumpSession(s), announced: me.current_did, known: me.current_did, outbox: st.peers[c.did]?.outbox ?? [], prekeys_resend: false, prekeys_iat: now };
+    st.peers[c.did] = { session: dumpSession(s), announced: me.current_did, known: me.current_did, outbox: st.peers[c.did]?.outbox ?? [], prekeys_resend: false, prekeys_iat: now, ...pinOf(st.peers[c.did]) };
     this.#queue(st, { ...entry, bytes: frame });
     this.#tellName(st, c.did);
     this.#routes = new Map();
@@ -2279,7 +2332,7 @@ export class Carrier {
       if (!(e instanceof MsgError)) throw e;
       events.push({ type: 'dropped', check: e.check, detail: `the reply's prekeys: ${e.message}` });
     }
-    st.peers[c.did] = { session: dumpSession(s), announced: held, known: held, outbox: st.peers[c.did]?.outbox ?? [], prekeys_resend: false, prekeys_iat: 0 };
+    st.peers[c.did] = { session: dumpSession(s), announced: held, known: held, outbox: st.peers[c.did]?.outbox ?? [], prekeys_resend: false, prekeys_iat: 0, ...pinOf(st.peers[c.did]) };
     this.#tellName(st, c.did);
     for (const [x] of waiting) this.#handshakes.set(x, { contact: { name: c.name, did: c.did, current_did: c.current_did, fingerprint: wordsOf(res.pair_key), ...pub } });
     this.#routes = new Map();
@@ -2489,6 +2542,9 @@ export class Carrier {
   }
 
   async #flushing(link) {
+    // One mirror per standby per round (multi-device §3): the Items kept since the last one.
+    this.#mirrorOn ??= this.#read(({ st }) => (st.mirror?.to?.length ?? 0) > 0);
+    if (this.#mirrorOn) this.#locked((ctx) => this.#mirrorRound(ctx));
     for (;;) {
       if (!link.up) return;
       const e = this.#locked((ctx) => this.#next(ctx, link));
@@ -3614,7 +3670,7 @@ export class Carrier {
             // Presence (the header's): what this contact sees of mine, and theirs as read now (null: not known).
             presence: store.presenceOf(c, now), online: st.presence?.[c.did]?.online ?? null, online_since: st.presence?.[c.did]?.since ?? null, last_seen: st.presence?.[c.did]?.last_seen ?? null,
             seen_upto: e?.seen_upto ?? null, seen_peer: e?.seen_peer === true,
-            busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
+            busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, xfer_peer: e?.xfer_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
             kind_peer: e?.kind_peer ?? null };
         }),
         invites: Object.values(s.invites).filter((p) => p.exp > now).map((p) => ({ name: p.name, exp: p.exp, relay: p.relay,
@@ -3632,9 +3688,10 @@ export class Carrier {
 
   // expires (unix seconds, optional): past it the message is dropped from the outbox unsent (refused
   // `expired`): a remote control's request or pushed state is worth minutes (apps/contact/control.mjs TTL).
-  async send(to, content, { label = '', local = false, internal, expires } = {}) {
+  // rid: a standby's request this send answers (multi-device M2): its mirrored Item carries it.
+  async send(to, content, { label = '', local = false, internal, expires, rid } = {}) {
     if (expires !== undefined && !Number.isSafeInteger(expires)) fail('body', 'expires: unix seconds');
-    const [r] = await this.#sendAll(to, [content], label, false, local, internal, expires);
+    const [r] = await this.#sendAll(to, [content], label, false, local, internal, expires, null, rid);
     // side: whose quota a quota_storage is (relay/allowance.mjs), on the error too.
     if (r.status === 'refused') throw Object.assign(new MsgError(r.code, `refused (${r.detail})`), r.side && { side: r.side });
     return r;
@@ -3648,7 +3705,7 @@ export class Carrier {
   // A seen receipt (the header's "Seen receipts"): every message of to's sealed at or before upto was shown.
   async seen(to, upto, { local = false } = {}) {
     if (!Number.isSafeInteger(upto) || upto < 0) fail('body', 'upto: unix seconds, 0 for none yet');
-    return this.send(to, { seen: upto, busy: true, host: true }, { label: SEEN_LABEL, local, internal: SEEN_SEND });
+    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1 }, { label: SEEN_LABEL, local, internal: SEEN_SEND });
   }
 
   // A busy mark (the header's "Busy marks"): on, a turn runs for to; off, it ended. Only to a contact that
@@ -3693,7 +3750,7 @@ export class Carrier {
   // spool: every content after the first waits on disk (#spool), as a file's chunks do. local: queued
   // only, for the started carrier of this identity in another process (inbox's local, for sending).
   // replyTo: the id of a message received (reply): its record keeps these ids, queued, in the same lock.
-  async #sendAll(to, contents, label, spool, local = false, internal = null, expires = undefined, replyTo = null) {
+  async #sendAll(to, contents, label, spool, local = false, internal = null, expires = undefined, replyTo = null, rid = undefined) {
     if (typeof label !== 'string') fail('body', 'label must be a string');
     if (label === LABEL_PREKEYS || label === OPERATOR_LABEL) fail('body', `the label ${JSON.stringify(label)} is the carrier's own`);
     if (label.startsWith('sigelo-link/') && internal !== LINK_SEND) fail('body', `the label ${JSON.stringify(label)} is the link handler's own (sigelo-agent link)`);
@@ -3732,6 +3789,11 @@ export class Carrier {
         return id;
       });
       if (replyTo !== null) received(st, replyTo, c.did, now).reply = { ids, wait: ids, status: 'queued', queued: now, label, ...(spool && { file: contents[0]?.name ?? null }) };
+      // What I send goes to my standbys too, in this lock (a file: its manifest's metadata only).
+      if (!internal) {
+        if (label === FILE_LABEL) { const f = contents[0]; if (f && typeof f === 'object') this.#mirrorKeep(st, { out: true, id: ids[0], to: c.did, label, at: now, file: { id: ids[0], name: f.name, size: f.size, sha256: f.sha256 } }); }
+        else contents.forEach((content, i) => this.#mirrorKeep(st, { out: true, id: ids[i], to: c.did, label, at: now, content, ...(i === 0 && typeof rid === 'string' && { rid }) }));
+      }
       return { ids, c };
     });
     if (local) return ids.map((id) => ({ status: 'queued', id, to: c.did, name: c.name, detail: 'kept for the process that holds this identity\'s relay session: it sends it' }));
@@ -4022,6 +4084,118 @@ export class Carrier {
   }
   takeGroups() { return this.#locked(({ st }) => { const l = st.groups ?? []; st.groups = []; return l; }); }
   takeDevices() { return this.#locked(({ st }) => { const l = st.devices ?? []; st.devices = []; return l; }); }
+
+  // ---- mirroring (multi-device M2, mirror.mjs): only a seat sets it, to its standbys' device DIDs
+  #mirrorOn = null;
+  /**
+   * The device DIDs every Item goes to (the seat's live standbys without mirror: false; [] or null: none, and what
+   * waited is dropped). From now on what this carrier receives (messages, files) or sends (not its own labels) is
+   * kept as an Item in the same lock as the inbox item, before the PUBACK, and the next round sends one `mirror`
+   * per device. → the DIDs.
+   */
+  setMirror(dids) {
+    const to = [...new Set(Array.isArray(dids) ? dids.filter((d) => typeof d === 'string' && d.startsWith('did:sigelo:')) : [])].sort();
+    this.#locked(({ st }) => {
+      if (to.length === 0) { delete st.mirror; return; }
+      st.mirror = { to, items: st.mirror?.items ?? [], seq: st.mirror?.seq ?? {} };
+    });
+    this.#mirrorOn = to.length > 0;
+    return to;
+  }
+  /** Items the caller filed itself (a group's message, a handover's) passed on at the next round as well. → how many were kept. */
+  mirrorItems(items) {
+    if (!Array.isArray(items) || items.length === 0) return 0;
+    return this.#locked(({ st }) => { let n = 0; for (const it of items) if (this.#mirrorKeep(st, { item: it })) n++; return n; });
+  }
+  /** The device DIDs mirrored to now ([]: none). */
+  mirrorTo() { return this.#read(({ st }) => st.mirror?.to?.slice() ?? []); }
+  /** What waits to be passed on (mirrorPendingOf this state): for a handover. */
+  mirrorPending() { return this.#read(({ st }) => mirrorPendingOf(st)); }
+  // An Item kept for the standbys: not from or to one of them, only what a chat shows (MIRRORED). → whether it was kept.
+  #mirrorKeep(st, m) {
+    const to = st.mirror?.to;
+    if (!to?.length) return false;
+    const it = m.item !== undefined ? m.item : itemOf(m);
+    if (!it || to.includes(it.contact) || !MIRRORED.test(it.label)) return false;
+    const q = st.mirror.items;
+    if (q.some((x) => x.id === it.id && x.dir === it.dir)) return false;
+    q.push(it);
+    if (q.length > MIRROR_QUEUE) { st.dropped.mirror_full = (st.dropped.mirror_full ?? 0) + q.length - MIRROR_QUEUE; q.splice(0, q.length - MIRROR_QUEUE); }
+    return true;
+  }
+  // The round's mirrors: the Items kept, as one message per live device (more when larger than MIRROR_MAX), into
+  // its outbox under DEVICE_LABEL; then none wait. A device that is no live contact here gets none of them.
+  #mirrorRound({ store, st }) {
+    const m = st.mirror;
+    if (!m?.items?.length) return;
+    for (const d of m.to) {
+      const c = store.lookup(d);
+      if (!c || c.revoked || !c.pair_key) continue;
+      const msgs = mirrorMessages(m.items, m.seq[d] ?? 0), outbox = this.#entry(st, c.did).outbox;
+      for (const x of msgs) outbox.push({ id: randomId(), label: DEVICE_LABEL, content: x });
+      m.seq[d] = msgs.at(-1)?.seq ?? m.seq[d];
+    }
+    m.items = [];
+  }
+
+  /**
+   * The envelopes held (#drop: epoch_unknown, prekey_unknown, prekey_reused) opened again, as after a handover's
+   * state came: those that open now become messages (events, the inbox), those that still fail the same way stay
+   * until HELD_S, the rest go. No session. → { opened, held }.
+   */
+  retryHeld() {
+    const events = [];
+    const r = this.#locked((ctx) => {
+      const { now, st } = ctx, keep = [];
+      let opened = 0;
+      for (const [k, v] of Object.entries(st.held_alt ?? {})) if (!(v?.at > now - HELD_S)) delete st.held_alt[k];
+      for (const h of (st.held_env ?? []).filter((x) => x.at > now - HELD_S)) {
+        try { events.push(...this.#onPeer(ctx, h.did, h.topic, unb64(h.bytes))); opened++; } catch (e) {
+          if (!(e instanceof MsgError)) throw e;
+          if (!RESYNC_CHECKS.has(e.check)) continue;
+          const got = this.#onAlt(ctx, h);
+          if (got) { events.push(...got); opened++; } else keep.push(h);
+        }
+      }
+      if (keep.length) st.held_env = keep; else delete st.held_env;
+      if (st.held_alt && Object.keys(st.held_alt).length === 0) delete st.held_alt;
+      return { opened, held: keep.length };
+    });
+    for (const e of events) this.#emit(e);
+    return r;
+  }
+  // A held envelope opened under another copy's session of its writer (held_alt, mergeHeld): that session in place for
+  // the opening only, then kept advanced in held_alt; this state's own session and its resync mark stay as they were.
+  // → the events, or null (no such session, or it cannot open it either).
+  #onAlt(ctx, h) {
+    const alt = ctx.st.held_alt?.[h.did];
+    if (!alt?.session) return null;
+    const e = this.#entry(ctx.st, h.did), own = e.session, due = e.resync_due;
+    e.session = alt.session;
+    try { const ev = this.#onPeer(ctx, h.did, h.topic, unb64(h.bytes)); alt.session = e.session; return ev; } catch (x) {
+      if (x instanceof MsgError) return null;
+      throw x;
+    } finally { e.session = own; e.resync_due = due; }
+  }
+  /**
+   * Another copy's sessions (an old seat's carrier state, from a handover's snapshot, multi-device M3): each live contact's
+   * kept beside this state's as held_alt for HELD_S, never in place of it (this state's epochs stay the ones that send),
+   * then retryHeld: an envelope held here that this state cannot open opens under that copy's. → retryHeld's { opened, held }.
+   */
+  mergeHeld(other) {
+    this.#locked(({ now, store, st }) => {
+      const alt = { ...(st.held_alt ?? {}) };
+      for (const [did, x] of Object.entries(isObject(other?.peers) ? other.peers : {})) {
+        const c = store.lookup(did);
+        if (!c || c.revoked || !c.pair_key || !isObject(x?.session)) continue;
+        alt[c.did] = { session: x.session, at: now };
+      }
+      if (Object.keys(alt).length) st.held_alt = alt;
+    });
+    return this.retryHeld();
+  }
+  /** Envelopes held, and whether another copy's sessions are here to try them with (mergeHeld). → { held, alt }. */
+  heldCount() { return this.#read(({ st }) => ({ held: st.held_env?.length ?? 0, alt: Object.keys(st.held_alt ?? {}).length })); }
   // pick(message) → take it (default all); the rest stay for a later take (an engine's).
   takeCalls(pick = () => true) { const took = this.#calls.filter((m) => pick(m)); this.#calls = this.#calls.filter((m) => !took.includes(m)); return took; }
   takeTransfers(pick = () => true) { return this.#locked(({ st }) => { const l = st.transfers ?? [], took = l.filter((m) => pick(m)); st.transfers = l.filter((m) => !took.includes(m)); return took; }); }
@@ -4030,6 +4204,7 @@ export class Carrier {
   deliver(item) {
     const it = { ...item, received: item.received ?? this.#read(({ now }) => now) };
     this.#locked(({ st }) => {
+      this.#mirrorKeep(st, it);
       if (!this.keep) return;
       st.inbox.push(it);
       if (st.inbox.length > INBOX_MAX) { const n = st.inbox.length - INBOX_MAX; st.inbox.splice(0, n); st.dropped.inbox_full = (st.dropped.inbox_full ?? 0) + n; }

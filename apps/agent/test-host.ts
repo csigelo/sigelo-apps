@@ -19,6 +19,7 @@ import type { Caps } from './sigelo-agent-host.ts';
 const TOKEN = 'abcdefghijklmnopqrstuvwx', HEX = 'ab'.repeat(32);
 // ── the fake SDK ──────────────────────────────────────────────────────────────────────────────────
 const turns: string[] = [];
+let overflowed = false, limited = true;
 let queries = 0, authGate: (() => boolean) | null = null;
 const seen: Record<string, unknown>[] = [];
 type Opts = Parameters<H.Sdk['query']>[0]['options'];
@@ -77,6 +78,12 @@ async function* script(text: string, o: Opts): AsyncGenerator<H.SdkMsg> {
   if (text === 'init') { yield { type: 'system', subtype: 'init', model: 'claude-fake-1' } as H.SdkMsg; yield result('inited'); return; }
   // Slash commands as the SDK's CLI runs them from the prompt text (sdk.d.ts SDKCompactBoundaryMessage, SDKConversationResetMessage):
   // no assistant text, an empty result.
+  // The context filled by itself mid-turn (trigger auto): the boundary, then the turn goes on and answers.
+  // The context full: the API refuses the prompt (the CLI: result success, is_error, the API text); the second time it fits.
+  // The allowance used up: the API refuses with its usage-limit text (the CLI: result success, is_error); later it is back.
+  if (text === 'limited') { if (limited) { yield { type: 'result', subtype: 'success', is_error: true, result: 'You\u2019ve hit your usage limit \u00b7 resets 6pm (UTC)', session_id: 's1' } as H.SdkMsg; return; } yield result('limit lifted'); return; }
+  if (text === 'overflow') { if (!overflowed) { overflowed = true; yield { type: 'result', subtype: 'success', is_error: true, result: 'Prompt is too long', session_id: 's1' } as H.SdkMsg; return; } yield result('fits now'); return; }
+  if (text === 'autocompact') { yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 180000, post_tokens: 9000 } } as H.SdkMsg; await new Promise((r) => setTimeout(r, 50)); yield result('after the summary'); return; }
   if (/^\/compact\b/.test(text)) { yield { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 5000, post_tokens: 900 } } as H.SdkMsg; yield result(''); return; }
   if (text === '/clear' || text === '/new') { yield { type: 'conversation_reset', trigger: 'clear' } as H.SdkMsg; yield result(''); return; }
   if (text === '/usage') { yield { type: 'system', subtype: 'local_command_output', content: 'usage: 3 % of the week' } as H.SdkMsg; yield result(''); return; }
@@ -415,6 +422,15 @@ const until = async (f: () => boolean, ms = 5000): Promise<boolean> => { const e
   core.input('/model small'); await after(1);
   ok('…the value in use asked again: said, nothing waits', sent[0] === 'Model: Small already' && caps.at(-1)!.fields[0]!.next === undefined, JSON.stringify(sent));
   sent.length = 0;
+  core.input('overflow'); await until(() => sent.includes('fits now'));
+  ok('the context full (the API refused the prompt): said so at once, /compact run, the message run again, once (the Owner saw only "ended without an answer")',
+    sent[0] === 'context full: the conversation is being summarised, then your message runs again' && sent[1] === 'conversation compacted (5000 → 900 tokens)' && sent[2] === 'fits now' && sent.length === 3
+      && turns.slice(-3).join('|') === 'overflow|/compact|overflow', JSON.stringify([sent, turns.slice(-3)]));
+  sent.length = 0;
+  core.input('autocompact'); await until(() => sent.includes('after the summary'));
+  ok('the context filled by itself mid-turn: one plain line at once, then the answer (the Owner took a silent minute for a dead session)',
+    sent[0] === 'context full: the conversation so far was summarised; continuing' && sent[1] === 'after the summary' && sent.length === 2, JSON.stringify(sent));
+  sent.length = 0;
   ok('/compact <focus> → relayed as the prompt text, a turn; its empty answer said in one line with the tokens', core.input('/compact keep the API notes') === 'turn' && await after(1)
     && turns.at(-1) === '/compact keep the API notes' && sent[0] === 'conversation compacted (5000 → 900 tokens)', JSON.stringify(sent));
   sent.length = 0;
@@ -718,7 +734,9 @@ process.env['PATH'] = `${BIN}${delimiter}${process.env['PATH'] ?? ''}`;
   turns.length = 0;
   ok('…the operator\'s messages held, not turns', core.input('hello', 'a1') === 'held' && core.input('what', 'a2') === 'held' && turns.length === 0);
   await new Promise((r) => setTimeout(r, 700));
-  ok('…retried (1 min doubling to 30 min; here ms) and said once, not at each retry', sent.filter((t) => t.startsWith('Claude is unavailable')).length === 1 && sent.length === 1, JSON.stringify(sent));
+  ok('…retried (1 min doubling to 30 min; here ms) and said once, not at each retry; a message held while down: told so once (every 10 min at most), with the reason and the count',
+    sent.filter((t) => t.startsWith('Claude is unavailable')).length === 1 && sent.length === 2
+      && sent[1] === 'Claude is still unavailable here: the Claude Agent SDK is not installed (on this machine: sigelo-agent sdk install); your message is kept (1 waiting) and goes in by itself once it is back; trying again now', JSON.stringify(sent));
   have = true;
   ok('back: one line, then the held messages go into the session in order, answered',
     await has((t) => t === 'Claude is back on this machine: your 2 kept messages go in now, in order') && await has((t) => t === 'echo: what') && turns.join() === 'hello,what'
@@ -738,6 +756,44 @@ process.env['PATH'] = `${BIN}${delimiter}${process.env['PATH'] ?? ''}`;
   have = true;
   ok('back with more than 20 held (or older than 24 h): the operator told how many wait in the spool, none replayed',
     await until(() => sent.some((t) => t.startsWith('Claude is back on this machine; 21 of your messages wait in the spool'))) && turns.length === 0 && kept.list().length === 0 && sent[0] === 'Claude is unavailable here: boom; your messages are kept until it is back', JSON.stringify(sent));
+  await core.close();
+}
+{
+  // The allowance used up: said once with the API's words, the message held, tried again until it is back, then it goes in.
+  const sent: string[] = [];
+  const core = H.hostCore({ sdk: fake, tell: async (t) => { sent.push(t); }, retry: [100, 400], upMs: 100, backoff: [20, 40], log: () => {} });
+  turns.length = 0;
+  core.input('limited', 'l1');
+  ok('host: the allowance used up → out, said once with the API\'s words, the message held (the Owner read "ended without an answer")',
+    await until(() => sent.some((t) => t.startsWith('Claude is out of allowance on this machine: You\u2019ve hit your usage limit \u00b7 resets 6pm (UTC); your messages are kept'))) && !sent.some((t) => t.includes('ended without an answer')) && (core.down() ?? '').includes('usage limit'), JSON.stringify(sent));
+  await new Promise((r) => setTimeout(r, 250));
+  ok('…tried again while still limited: nothing more said', sent.filter((t) => t.startsWith('Claude is out of allowance')).length === 1, JSON.stringify(sent));
+  limited = false;
+  ok('…back: the held message goes in by itself, answered', await until(() => sent.includes('limit lifted')) && sent.includes('Claude is back on this machine: your 1 kept message goes in now, in order') && core.down() === null, JSON.stringify(sent));
+  await core.close();
+}
+{
+  // The SDK does not load: the host runs sdk install itself (heal), then loads again; the operator told once; no 30-minute wait.
+  let have = false, healed = 0;
+  const sent: string[] = [];
+  const core = H.hostCore({ load: async () => { if (!have) throw Object.assign(new Error(H.SDK_MISSING), { missing: true, detail: 'beside: gone; /side: not there' }); return fake; },
+    heal: async (p) => { healed++; p('npm install (fake)'); have = true; return 0; }, tell: async (t) => { sent.push(t); }, retry: [100, 400], upMs: 100, backoff: [20, 40], log: () => {} });
+  turns.length = 0;
+  core.input('hello');
+  ok('host: the SDK missing → installed by the host itself, said once, the message answered; never "unavailable" (2026-12-05: it waited 14 h)',
+    await until(() => sent.includes('hi operator')) && healed === 1 && sent[0] === 'Claude cannot start here: the Claude Agent SDK is not installed (on this machine: sigelo-agent sdk install); installing the SDK now (a few minutes)'
+      && !sent.some((t) => t.startsWith('Claude is unavailable')) && core.down() === null, JSON.stringify(sent));
+  await core.close();
+}
+{
+  // The install failing: unavailable as before, the reason with what each place said; no second install within HEAL_MS.
+  let healed = 0;
+  const sent: string[] = [];
+  const core = H.hostCore({ load: async () => { throw Object.assign(new Error(H.SDK_MISSING), { missing: true, detail: 'beside: gone; /side: not there' }); },
+    heal: async () => { healed++; return 1; }, tell: async (t) => { sent.push(t); }, retry: [100, 200], upMs: 100, backoff: [20, 40], log: () => {} });
+  ok('…the install failing: unavailable, said once (what each place said goes to the log); one install, not one per retry',
+    await until(() => sent.some((t) => t.startsWith('Claude is unavailable here: the Claude Agent SDK is not installed (on this machine: sigelo-agent sdk install); your messages are kept')))
+      && await new Promise((r) => setTimeout(r, 500, true)) && healed === 1, JSON.stringify([sent, healed]));
   await core.close();
 }
 {
@@ -898,7 +954,9 @@ console.log('up to date in 2s');
       r.status === 0 && r.stderr.includes(`sdk install: npm install --no-save --include=peer --ignore-scripts ${spec} (in this checkout`)
       && ran().some((x) => X.samePath(x.cwd, import.meta.dirname) && x.args === `install --no-save --include=peer --ignore-scripts ${spec}`)
       && (r.stderr.includes('installed and it loads (beside this sigelo-agent)') || (r.stderr.includes(`installing it in ${sideCli} instead`) && r.stderr.includes(`it loads (${sideCli})`))), r.stderr + JSON.stringify(ran()));
-    ok('sigelo-agent sdk (no install) → exit 2; the no-SDK line names sdk install', (await cliIn({ PATH: `${nb}${delimiter}${PATH0}`, HOME: N }, N)('sdk')).status === 2 && H.SDK_MISSING.includes('sigelo-agent sdk install'));
+    ok('sigelo-agent sdk where (the restart check) → exit 0 and where it loads from, or exit 1 with why',
+    await H.sdkMain(['where']) === (await H.sdkWhere() === null ? 1 : 0));
+  ok('sigelo-agent sdk (no install) → exit 2; the no-SDK line names sdk install', (await cliIn({ PATH: `${nb}${delimiter}${PATH0}`, HOME: N }, N)('sdk')).status === 2 && H.SDK_MISSING.includes('sigelo-agent sdk install'));
     process.env['PATH'] = join(N, 'nowhere');
     const nn: string[] = [];
     ok('…npm not on PATH: said in our own line', await H.sdkInstall((l) => nn.push(l), p, { verify: loadsIn(), side }) === 1 && nn[1] === 'sdk install: npm did not run (npm is not on this machine\'s PATH): the SDK is not installed', JSON.stringify(nn));

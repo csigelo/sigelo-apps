@@ -30,7 +30,9 @@
 // the relay's claim brake, this week's mailbox of every contact first, a round stopped at the
 // brake, and what it refused asked again an hour later, not sooner; a full disk between the
 // handshake's two files, on either side, heals at the next delivery; notices from whoever holds K:
-// one refused is not checked again, past NOTICE_CHECKS an hour none is, a recovery still is.
+// one refused is not checked again, past NOTICE_CHECKS an hour none is, a recovery still is. Mirroring (multi-device M2):
+// the Item kept before the PUBACK, one mirror a round, files as metadata, sent messages too; held envelopes opened later;
+// M3: mergeHeld opens them with an old seat's sessions, kept apart, this state's own untouched.
 //   node apps/contact/test-carrier.mjs   → ALL PASS (n)
 // The relay is its own AGPL package, absent from this one's export: SIGELO_RELAY_DIR, else ../../relay;
 // without it only the fixture part runs, and the run says SKIP for the rest.
@@ -47,7 +49,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { connect } from 'mqtt';
 import { canonicalize, did, keygen, rotate, sign, verify, verifySig } from 'sigelo';
-import { Carrier, INVITE_BYTES, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_TTL_S, TYP_NOTICE, V as CARRIER_V, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal } from './carrier.mjs';
+import { readHandover, handoverMessage } from './mirror.mjs';
+import { mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_TTL_S, TYP_NOTICE, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal } from './carrier.mjs';
 import { MAX_ENVELOPE, header, pad } from './envelope.mjs';
 import { V as STORE_V, answerId, buildAnswer, checkAnswer, checkReply, inviteKeys, makeInvite, parseInvite } from './invite.mjs';
 import { isoWeek, pairId, topic } from './kdf.mjs';
@@ -701,6 +704,97 @@ try {
     await gus.send('fay', say('gus after')); const fb = await fay.inbox({ wait: 2 });
     ok(gb.messages.some((m) => m.content === 'fay after') && fb.messages.some((m) => m.content === 'gus after'), 'after it, messages go both ways on new epochs');
     await Promise.allSettled([fay.stop(), gus.stop()]);
+  }
+
+  // ================================================================ mirroring (multi-device M2, mirror.mjs): a seat passes on what it takes and sends
+  {
+    // seat logs in as the operator; standby is one of its devices (a contact of it); cora writes to the seat.
+    const Se = agent('seat'), Dv = agent('standby'), Co = agent('cora');
+    let atEvent = null;
+    const seatC = make(Se, { onEvent: (e) => { events.seat.push(e); if (e.type === 'message' && atEvent === null) atEvent = mirrorPendingOf(stateOf(Se)); } });
+    const dev = make(Dv), cora = make(Co);
+    const pair = async (a, b, an, bn) => { const code = (await a.invite({ name: bn })).code; await b.accept(code, { name: an, wait: 0.3 }); await a.inbox(); await b.inbox(); await a.inbox(); };
+    await pair(seatC, dev, 'seat', 'standby'); await pair(seatC, cora, 'seat', 'cora');
+    ok(JSON.stringify(seatC.setMirror([Dv.original, 'nonsense', Dv.original])) === JSON.stringify([Dv.original]) && stateOf(Se).mirror.to.join() === Dv.original, 'setMirror: the standbys\' device DIDs, kept in the state');
+    for (const x of ['m0', 'm1', 'm2']) await cora.send('seat', x);
+    const got = await seatC.inbox();
+    ok(got.messages.map((m) => m.content).join() === 'm0,m1,m2' && atEvent?.length === 1 && atEvent[0].content === 'm0' && atEvent[0].dir === 'in' && atEvent[0].contact === Co.original,
+      `the Item is in the state file when its message event fires, inside the delivery's lock: before the PUBACK (${JSON.stringify(atEvent)})`);
+    ok(mirrorPendingOf(stateOf(Se)).length === 0 && !stateOf(Se).mirror.items.length, 'after the round, nothing waits: the mirrors were acknowledged by the relay');
+    await dev.inbox();
+    const mirrors = dev.takeDevices().filter((m) => m.content?.typ === 'mirror'), items = mirrors.flatMap((m) => m.content.items);
+    ok(items.map((x) => x.content).join() === 'm0,m1,m2' && items.every((x) => x.dir === 'in' && x.contact === Co.original && x.label === '' && Number.isSafeInteger(x.iat) && typeof x.id === 'string')
+      && mirrors.every((m, i) => m.from === Se.original && m.label === 'sigelo-device/1' && m.content.seq === i + 1) && mirrors.length <= 2,
+    `the standby gets them as mirror messages from the seat (sigelo-device/1), seq 1, 2…, one a round (${mirrors.length} for 3 items)`);
+    ok(!dev.history().messages.some((m) => m.label === 'sigelo-device/1') && (await dev.inbox()).messages.length === 0, 'never in the standby\'s inbox or its log');
+    await seatC.send('cora', 'my reply');
+    await seatC.seen(Co.original, now);
+    await seatC.send('standby', 'to the device itself');
+    await dev.inbox();
+    const out = dev.takeDevices().filter((m) => m.content?.typ === 'mirror').flatMap((m) => m.content.items);
+    ok(out.length === 1 && out[0].dir === 'out' && out[0].content === 'my reply' && out[0].contact === Co.original, `what the seat sends is mirrored too (dir out); a seen receipt and a message to the device are not (${JSON.stringify(out.map((x) => x.content))})`);
+    // A file: its metadata only (a tap asks for the bytes: fetch).
+    await cora.sendFile('seat', { bytes: utf8('a small file'), name: 'note.txt' });
+    await seatC.inbox(); await dev.inbox();
+    const fi = dev.takeDevices().filter((m) => m.content?.typ === 'mirror').flatMap((m) => m.content.items);
+    ok(fi.length === 1 && fi[0].file?.name === 'note.txt' && fi[0].file.size === 12 && /^[0-9a-f]{64}$/.test(fi[0].file.sha256) && fi[0].content === undefined && fi[0].label === 'sigelo-file/0',
+      'a file is mirrored as its metadata only (name, size, sha256), never its bytes');
+    // Handover (§1): what an old seat took and did not pass on travels whole; here the Items seen at the first event.
+    ok(readHandover(handoverMessage(atEvent)).items[0].content === 'm0', 'handover: the Items an old seat never passed on, checked');
+    ok(readHandover(handoverMessage(atEvent, 'U0dTMQ==')).snapshot === 'U0dTMQ==' && (() => { try { readHandover({ ...handoverMessage([]), snapshot: 'not base64!' }); return false; } catch (e) { return e.check === 'mirror_message'; } })(),
+      'handover: its snapshot (the old seat\'s sessions, sealed) travels as base64; anything else refused');
+    ok(readHandover(handoverMessage([], undefined, 'a'.repeat(64))).snapshot_sha256 === 'a'.repeat(64) && (() => { try { readHandover({ ...handoverMessage([], 'AA=='), snapshot_sha256: 'a'.repeat(64) }); return false; } catch (e) { return e.check === 'mirror_message'; } })(),
+      'handover: larger sessions go as a file, named by snapshot_sha256 (never both)');
+    seatC.setMirror([]);
+    await cora.send('seat', 'after');
+    await seatC.inbox();
+    ok(stateOf(Se).mirror === undefined && mirrorPendingOf(stateOf(Se)).length === 0, 'setMirror([]): mirroring off, nothing kept');
+    await Promise.allSettled([seatC.stop(), dev.stop(), cora.stop()]);
+  }
+  {
+    // Held envelopes (§1): a state that cannot open an envelope (its epoch began in another copy of it) keeps it
+    // 7 days; once that copy's state is here, retryHeld opens it.
+    const Qn = agent('quint'), Ur = agent('ursa'), quint = make(Qn), ursa = make(Ur);
+    const code = (await quint.invite({ name: 'ursa' })).code;
+    await ursa.accept(code, { name: 'quint', wait: 0.3 });
+    await quint.inbox(); await ursa.inbox(); await quint.inbox();
+    await quint.send('ursa', 'first');
+    ok((await ursa.inbox()).messages.map((m) => m.content).join() === 'first', 'quint begins an epoch; ursa opens it');
+    const ep = stateOf(Ur).peers[Qn.original].session.in.epochs;
+    editState(Ur, (x) => { x.peers[Qn.original].session.in.epochs = []; });
+    await quint.send('ursa', 'held');
+    const box = await ursa.inbox(), held = stateOf(Ur).held_env ?? [];
+    const why = Object.keys(box.dropped).filter((k) => ['epoch_unknown', 'prekey_unknown', 'prekey_reused'].includes(k));
+    ok(box.messages.length === 0 && why.length === 1 && held.length === 1 && held[0].did === Qn.original && typeof held[0].bytes === 'string',
+      `a state without that epoch cannot open the next envelope (${why.join()}): held, not lost`);
+    ok(JSON.stringify(ursa.retryHeld()) === JSON.stringify({ opened: 0, held: 1 }), 'retryHeld before the state came: still held');
+    editState(Ur, (x) => { x.peers[Qn.original].session.in.epochs = ep; });
+    const r = ursa.retryHeld(), box2 = await ursa.inbox();
+    ok(r.opened === 1 && r.held === 0 && box2.messages.map((m) => m.content).join() === 'held' && stateOf(Ur).held_env === undefined, `the epoch back (a handover's state), retryHeld opens it (${JSON.stringify(r)})`);
+    editState(Ur, (x) => { x.held_env = [{ did: Qn.original, topic: 'x', bytes: 'AA==', at: now - 8 * DAY, check: 'epoch_unknown' }]; });
+    ok(JSON.stringify(ursa.retryHeld()) === JSON.stringify({ opened: 0, held: 0 }), 'one held past 7 days goes');
+    // Multi-device M3, the lossless take: the old seat's state comes in a handover's snapshot; mergeHeld keeps its
+    // sessions apart and opens what is held here with them, never replacing this state's own (its epochs send).
+    await quint.send('ursa', 'second');
+    ok((await ursa.inbox()).messages.map((m) => m.content).join() === 'second', 'quint writes on; ursa opens it');
+    // The old seat's state has the epoch; the new seat's (a snapshot from before it began) has not.
+    const oldSeat = JSON.parse(JSON.stringify(stateOf(Ur)));
+    editState(Ur, (x) => { x.peers[Qn.original].session.in.epochs = []; });
+    const mine = JSON.stringify(stateOf(Ur).peers[Qn.original].session);
+    await quint.send('ursa', 'after the take');
+    const box3 = await ursa.inbox();
+    const held3 = stateOf(Ur).held_env ?? [];
+    ok(box3.messages.length === 0 && held3.length === 1, `the new seat's older copy has no such epoch: held (${Object.keys(box3.dropped).join()})`);
+    ok(JSON.stringify(ursa.heldCount()) === JSON.stringify({ held: 1, alt: 0 }), 'heldCount: one held, no other copy here yet');
+    const m3 = ursa.mergeHeld({ peers: { [Qn.original]: oldSeat.peers[Qn.original], 'did:sigelo:zNobody': { session: {} } } }), box4 = await ursa.inbox();
+    ok(m3.opened === 1 && m3.held === 0 && box4.messages.map((m) => m.content).join() === 'after the take', `mergeHeld: the old seat's session opens it (${JSON.stringify(m3)})`);
+    const st4 = stateOf(Ur);
+    ok(JSON.stringify(st4.peers[Qn.original].session) === mine && Object.keys(st4.held_alt ?? {}).join() === Qn.original && st4.held_env === undefined,
+      'mergeHeld: this state\'s own session untouched; the other copy\'s kept apart (held_alt), only for a live contact');
+    editState(Ur, (x) => { x.held_alt[Qn.original].at = now - 8 * DAY; });
+    ursa.retryHeld();
+    ok(stateOf(Ur).held_alt === undefined, 'the other copy\'s sessions go after 7 days');
+    await Promise.allSettled([quint.stop(), ursa.stop()]);
   }
 
   // ================================================================ the owner's verbs: cancel an invite, rename a contact
@@ -1972,6 +2066,18 @@ try {
   ok(!texts('bob').includes('after forget') && q('SELECT count(*) AS n FROM messages WHERE account = ?', accountOf(B.original))[0].n === 0, 'nobody reads it, and nothing is queued for bob');
   await refuses(() => bob.send('alice', 'x'), 'not_contact', 'bob cannot write to a forgotten contact by name');
   await refuses(() => bob.send(A.original, 'x'), 'revoked', 'nor by DID');
+
+  // ================================================================ the keepalive the platform asks (the Android page: 240 s, its hidden timers run once a minute)
+  {
+    ok(KEEPALIVE_S === 60 && keepaliveOf(undefined) === 60 && keepaliveOf({ env: {} }) === 60 && keepaliveOf({ env: { keepalive: 240 } }) === 240 && keepaliveOf({ env: { keepalive: 10 } }) === 10 && keepaliveOf({ env: { keepalive: 600 } }) === 600
+      && keepaliveOf({ env: { keepalive: 9 } }) === 60 && keepaliveOf({ env: { keepalive: 601 } }) === 60 && keepaliveOf({ env: { keepalive: '240' } }) === 60 && keepaliveOf({ env: { keepalive: 240.5 } }) === 60,
+      'keepaliveOf: 60 s unless the platform\'s env asks an integer of 10 to 600');
+    const np = alice.platform, asked = [];
+    const spy = { ...np, env: { ...np.env, keepalive: 240 }, mqtt: (u, o) => { asked.push(o.keepalive); return np.mqtt(u, o); } };
+    const a2 = make(A, { platform: spy, keep: false });   // a session of its own on alice's files (her started carrier reconnects after, with its backoff)
+    await a2.sync();
+    ok(asked.length >= 1 && asked.every((k) => k === 240), `the carrier's CONNECT carries the platform's keepalive (${asked})`);
+  }
 
   blind('after the whole run');
 } catch (e) {

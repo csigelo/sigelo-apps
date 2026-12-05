@@ -72,7 +72,7 @@ Each regenerates byte for byte from seeds (`gen-*.mjs`).
    until the contact confirms it, so recovery beats a thief (SPEC §7.1). After a recovery both
    mark the pairing `re_pair`: only that notice goes under `K` until a new code replaces it.
 
-Key agreement: hybrid post-quantum (X25519 + ML-KEM-768).
+Key agreement: X-Wing (ML-KEM-768 + X25519); signatures Ed25519.
 
 ## What it does not do
 

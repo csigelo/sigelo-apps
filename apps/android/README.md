@@ -75,7 +75,14 @@ confirmation, except that payment). The FULL key's 5 minutes stay the inner guar
 A new message, a group's message or a payment request: a system notification with the sender's, the
 group's or the agent's name and a generic line ("New message"), never the message's text. On the lock
 screen only "sigelo" and "New message". One channel, "Messages and payment requests". A tap opens that
-chat, group or request. Android 13 and later ask the permission when the page first asks.
+chat, group or request. Android 13 and later ask the permission when the page first asks. The channel turned off in
+Android's settings counts as notifications off (the page's card, Settings → Notifications' row; nothing is dropped in silence);
+set to silent there, the row says "Notifications are silent" and its tap opens that channel's own page.
+
+While the app is minimised its page runs on, hidden: Chromium runs a hidden page's timers once a minute after five
+minutes, so the relay session's keepalive is 240 s on the phone (carrier.mjs keepaliveOf; 60 s came late and the relay
+dropped the session every few minutes). Relay data of more than a ping holds a 10 s partial wake lock (SigeloBridge
+holdForData), so under Doze the page opens the message and posts its notification before the phone sleeps again.
 
 The sealed files are in the app's private storage, with the contacts, ratchets and history. The seed
 is opened at start and lives in the app's memory while it runs. Nothing is in a backup or moved to a
@@ -143,7 +150,9 @@ yet measured on a phone: the delay of a wake, a distributor's own battery cost.
 Choices left open by the push design: the wake's 32 bytes are `"sigelo-push/0 wake"` and zeros, compared after
 opening; the relay always sends VAPID (RFC 8292) and the connector gives no VAPID key at REGISTER (optional in AND_3);
 the registration rides the MQTT session (`$sigelo/push`, offered by GET /challenge), sealed at rest under a key file
-beside the relay's database, 90 days; one wake per gap, a later one at least 5 s after the last (held, not dropped).
+beside the relay's database, 90 days; one wake per gap, a later one at least 5 s after the last (held, not dropped), and one more 15
+minutes after it while the phone stays away (its "New activity" dismissed, or the wake lost); a reader whose connection closes with
+mail still queued for it (written to a dead socket) is woken at that close.
 One registration per phone, given to the relay of each profile that runs: an inactive profile's mail wakes the
 phone, which fetches for the active profile only (as without push). Departure from the design: Stay connected keeps
 the process, not the WebView, so a wake with no page alive cannot open the identity and fetch in the background; it

@@ -474,9 +474,9 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     && vv.status === 200 && vv.body === readFileSync(join(import.meta.dirname, '..', 'contact', 'voice.mjs'), 'utf8') && JSON.parse(vs.body).voice === true && JSON.parse(vs.body).mic === false, vs.body.slice(0, 200));
   const cj = await http(P, 'GET', '/call.mjs', {}), cs = await http(P, 'GET', '/api/calls', T), st2 = await http(P, 'GET', '/api/state', T);
   const ghost = await http(P, 'POST', '/api/calls/start', W, { to: 'did:sigelo:zNobody', sdp: 'v=0' }), noRoute = await http(P, 'POST', '/api/calls/route', W, { to: 'speaker' });
-  ok('ui calls: the page\'s Phone (call.mjs, sigelo-contact\'s byte for byte) served as JavaScript; GET /api/calls answers no call, no speaker, no mic, no ring, no audio route (no shell; no POST /api/calls/route); state has call: null; a call to no contact refused 404',
+  ok('ui calls: the page\'s Phone (call.mjs, sigelo-contact\'s byte for byte) served as JavaScript; GET /api/calls answers no call, no speaker, no mic, no ring, no ringback (the page plays its own), no audio route (no shell; no POST /api/calls/route); state has call: null; a call to no contact refused 404',
     cj.status === 200 && String(cj.headers['content-type']).startsWith('text/javascript') && cj.body === readFileSync(join(import.meta.dirname, '..', 'contact', 'call.mjs'), 'utf8')
-    && cs.status === 200 && JSON.parse(cs.body).call === null && JSON.stringify(JSON.parse(cs.body).can) === '{"speaker":false,"mic":false,"ring":false,"route":false}'
+    && cs.status === 200 && JSON.parse(cs.body).call === null && JSON.stringify(JSON.parse(cs.body).can) === '{"speaker":false,"mic":false,"ring":false,"ringback":false,"route":false}'
     && (JSON.parse(st2.body) as { call?: unknown }).call === null && ghost.status === 404 && noRoute.status === 404, `${cs.body.slice(0, 200)} ${ghost.status} ${ghost.body.slice(0, 120)} ${noRoute.status}`);
   ok('ui devices: the page has a Devices view: camera by getUserMedia (feature-detected), an image file, paste; BarcodeDetector first, jsQR after', /getUserMedia/.test(js.body) && /enumerateDevices/.test(js.body)
     && /createImageBitmap/.test(js.body) && /BarcodeDetector/.test(js.body) && /\/qr-decode\.mjs/.test(js.body) && /\/api\/devices\/scan/.test(js.body));
@@ -712,7 +712,13 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       const nf = await A.call('POST', '/api/notify', { chat: bob!.did, on: false }), nfRow = ((await A.call('GET', '/api/state'))['groups'].contacts as { did: string; notify: boolean }[]).find((c) => c.did === bob!.did);
       ok('ui notify: POST /api/notify {chat, on: false} → the contact\'s notify false; no such chat → 404', nf['notify'] === false && nfRow?.notify === false
         && (await A.call('POST', '/api/notify', { chat: 'did:sigelo:zNope', on: false }))['http'] === 404, JSON.stringify(nf));
-      await A.call('POST', '/api/notify', { chat: bob!.did, on: true });
+      // The three levels (0.1.23: Notifications in place of Mute): quiet (on: false, the older form), off, on; a level not one of them refused.
+      const lvOf = async () => ((await A.call('GET', '/api/state'))['groups'].contacts as { did: string; notify: boolean; notifications: string }[]).find((c) => c.did === bob!.did);
+      const lq = await lvOf(), lo = await A.call('POST', '/api/notify', { chat: bob!.did, level: 'off' }), lor = await lvOf(), lbad = await A.call('POST', '/api/notify', { chat: bob!.did, level: 'loud' });
+      const lon = await A.call('POST', '/api/notify', { chat: bob!.did, level: 'on' }), lonr = await lvOf();
+      ok('ui notify: levels: on: false is quiet; level off → notify false, notifications off; on again; level "loud" → 400', nf['notifications'] === 'quiet' && lq?.notifications === 'quiet'
+        && lo['notifications'] === 'off' && lo['notify'] === false && lor?.notifications === 'off' && lor?.notify === false && lbad['http'] === 400
+        && lon['notifications'] === 'on' && lonr?.notify === true && lonr?.notifications === 'on', JSON.stringify([nf, lo, lbad, lon]));
       const cl = await B.call('POST', '/api/history/clear', { contact: acc['contact'].did });
       ok('ui history: clear one chat ({contact}) → its messages gone, here and in the file', cl['cleared'] === true && (await msgsOf(B, acc['contact'].did)).length === 0
         && !readFileSync(join(B.dir, 'me.local.history.jsonl'), 'utf8').includes('hello bob'), JSON.stringify(cl));

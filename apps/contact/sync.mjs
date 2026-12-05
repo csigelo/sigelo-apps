@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Own-device state sync, contract sigelo-device/1 (multi-device §2, "Records"): what a person sees and
+// edits (contacts, groups, own agents, chat settings, read marks, tags) as records, the same on every device
+// of the signed list, SAFE included. No keys ever: a record's value is an allowlist of fields per kind, and a
+// string that looks like a key or a secret is refused (sync_key); session material moves only in the sealed
+// snapshot (device.mjs SGS1), to FULL devices. Pure: no network, no files; sigelo-agent's `device sync`
+// and the page drive it (apps/agent/sigelo-agent-device.ts).
+//
+// Carried end to end on the device channel (operator DID at the seat ↔ each device DID, a sigelo-msg/0
+// envelope labelled sigelo-device/1, JCS JSON), the seat in the middle:
+//   sync       device ↔ seat   { v, typ: "sync", seq, ack, records: [Record] }    at most SYNC_MAX bytes (JCS)
+//   state-ask  device → seat   { v, typ: "state-ask", since }                    since 0: everything
+//   state      seat → device   { v, typ: "state", seq, since, sha256, size, data? | file? }
+//              data: base64 of deflate-raw(JCS({ seq, since, records })), inline when the deflated bytes are at
+//              most STATE_INLINE_MAX, else those bytes as a sigelo-file/0 file of that sha256 (`file`: its name)
+// seq: the sender's own counter (one per device; the seat's for what it forwards), ack: the highest seq of
+// the receiver's the sender took. A sync with no records is an ack: it does not move seq.
+//
+// Record = { k, t, by, del?, val }    at most RECORD_MAX bytes (JCS)
+//   k    contact/<original DID> | group/<id> | agent/<i> | setting/<name> | read/<original DID> | tag/<original DID>
+//   t    unix seconds of the edit; by: the editing device's DID; del: true, a deletion (val null), kept TOMBSTONE_S
+//   val  contact: { name, kind, tier, presence, did, words, ours, kin, relay, paired }
+//        group: { name, kind: 1 | 2, members, admins, home? }   agent: { name, did, n, j, tier, placed }
+//        setting: { value }   (relay, relays, seen, new_tier, new_presence, alerts, people; never relay_media,
+//        the look, the lock, Stay connected, the wallet)   read: { upto }   tag: { tags }
+// Merge, per k, last writer wins: the higher t; at the same t the device earlier in the signed list
+// (`order`, its device DIDs in list order; a DID not in it after all of them); at the same t and device,
+// the record whose JCS sorts higher (a rule of this module: one answer everywhere). A t more than SKEW
+// ahead of `now` is refused (sync_time): a wrong clock may not win every later edit.
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { canonicalize, parse } from 'sigelo';
+import { DEVICE_V, deflateRaw, inflateRaw } from './device.mjs';
+import { fail } from './kdf.mjs';
+import { seatOnly } from './mirror.mjs';
+
+export const RECORDS_V = 'sigelo-records/1';
+export const RECORD_MAX = 4 * 1024, SYNC_MAX = 64 * 1024, STATE_INLINE_MAX = 192 * 1024, STATE_PLAIN_MAX = 16 * 1024 * 1024;
+export const TOMBSTONE_S = 90 * 86400, SKEW = 300;
+export const KINDS = Object.freeze(['contact', 'group', 'agent', 'setting', 'read', 'tag']);
+export const SETTINGS = Object.freeze(['relay', 'relays', 'seen', 'new_tier', 'new_presence', 'alerts', 'people']);
+// Settings that stay on their device (design multi-device §2): never a record.
+export const LOCAL_SETTINGS = Object.freeze(['relay_media', 'look', 'lock', 'stay', 'wallet', 'prices', 'currency']);
+const FIELDS = Object.freeze({
+  contact: ['name', 'kind', 'tier', 'presence', 'did', 'words', 'ours', 'kin', 'relay', 'paired'],
+  group: ['name', 'kind', 'members', 'admins', 'home'],
+  agent: ['name', 'did', 'n', 'j', 'tier', 'placed'],
+  setting: ['value'],
+  read: ['upto'],
+  tag: ['tags'],
+});
+
+const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
+const DID = /^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{8,128}$/;
+const GROUP_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const bytesOf = (x) => utf8ToBytes(canonicalize(x)).length;
+const int = (n, lo = 0) => Number.isSafeInteger(n) && n >= lo;
+
+// ---------------------------------------------------------------- no keys
+
+// What a key or a secret looks like as text: 64 or more hex digits (a seed, a root, a pair key), a
+// multibase base58 key (z…, 40 or more characters, outside a DID), or a PEM block. A field name that
+// names one (key, secret, seed, root, priv) is refused as well, at any depth.
+const KEYISH = [/^[0-9a-fA-F]{64,}$/, /^z[1-9A-HJ-NP-Za-km-z]{40,}$/, /-----BEGIN /];
+const KEY_FIELD = /key|secret|seed|root|priv|mnemonic|words_secret/i;
+/** Whether a string looks like key material (and is not a DID). */
+export const looksLikeKey = (s) => typeof s === 'string' && !s.startsWith('did:') && KEYISH.some((re) => re.test(s));
+// A value of a record: null, booleans, whole or finite numbers, strings (at most 1,024 characters), arrays
+// (at most 1,000) and objects (depth 4) of those; no key material anywhere.
+function checkValue(v, where, depth = 0) {
+  if (v === null || typeof v === 'boolean') return;
+  if (typeof v === 'number') { if (!Number.isFinite(v)) fail('sync_record', `${where}: a finite number`); return; }
+  if (typeof v === 'string') {
+    if (v.length > 1024) fail('sync_record', `${where}: at most 1,024 characters`);
+    if (looksLikeKey(v)) fail('sync_key', `${where}: looks like a key or a secret: records carry none`);
+    return;
+  }
+  if (depth >= 4) fail('sync_record', `${where}: nested too deep`);
+  if (Array.isArray(v)) {
+    if (v.length > 1000) fail('sync_record', `${where}: at most 1,000 entries`);
+    v.forEach((x, i) => checkValue(x, `${where}[${i}]`, depth + 1));
+    return;
+  }
+  if (!isObject(v)) fail('sync_record', `${where}: not JSON`);
+  for (const [k, x] of Object.entries(v)) {
+    if (KEY_FIELD.test(k)) fail('sync_key', `${where}.${k}: a field named like a key: records carry none`);
+    checkValue(x, `${where}.${k}`, depth + 1);
+  }
+}
+
+// ---------------------------------------------------------------- records
+
+/** The kind and subject of a record key: { kind, id }; sync_record when it is none of KINDS' forms. */
+export function readKey(k) {
+  if (typeof k !== 'string' || k.length > 200) fail('sync_record', 'k: a record key');
+  const at = k.indexOf('/'), kind = k.slice(0, at), id = k.slice(at + 1);
+  if (at < 1 || !KINDS.includes(kind)) fail('sync_record', `k ${JSON.stringify(k)}: ${KINDS.map((x) => `${x}/…`).join(', ')}`);
+  const good = kind === 'group' ? GROUP_ID.test(id) : kind === 'agent' ? /^(0|[1-9]\d{0,8})$/.test(id) : kind === 'setting' ? SETTINGS.includes(id) : DID.test(id);
+  if (!good) fail('sync_record', `k ${JSON.stringify(k)}: ${kind === 'setting' ? `a setting of ${SETTINGS.join(', ')}` : kind === 'agent' ? 'agent/<worker index>' : kind === 'group' ? 'group/<id>' : `${kind}/<original DID>`}`);
+  return { kind, id };
+}
+
+function checkVal(kind, val, k) {
+  if (!isObject(val)) fail('sync_record', `${k}: val, an object`);
+  const extra = Object.keys(val).filter((f) => !FIELDS[kind].includes(f));
+  if (extra.length) fail(KEY_FIELD.test(extra[0]) ? 'sync_key' : 'sync_record', `${k}: no field ${JSON.stringify(extra[0])} in a ${kind} record (${FIELDS[kind].join(', ')})`);
+  checkValue(val, k);
+  const str = (f, max = 200) => { if (val[f] !== undefined && val[f] !== null && (typeof val[f] !== 'string' || val[f].length > max)) fail('sync_record', `${k}: ${f}, text of at most ${max} characters`); };
+  const did = (f) => { if (val[f] !== undefined && val[f] !== null && (typeof val[f] !== 'string' || !DID.test(val[f]))) fail('sync_record', `${k}: ${f}, a DID`); };
+  const dids = (f) => { if (val[f] !== undefined && (!Array.isArray(val[f]) || val[f].length > 1000 || val[f].some((x) => typeof x !== 'string' || !DID.test(x)))) fail('sync_record', `${k}: ${f}, DIDs`); };
+  if (kind === 'contact') { str('name'); str('kind', 20); str('tier', 20); str('words'); str('relay'); did('did'); }
+  else if (kind === 'group') { str('name'); str('home'); dids('members'); dids('admins'); if (val.kind !== undefined && val.kind !== 1 && val.kind !== 2) fail('sync_record', `${k}: kind 1 or 2`); }
+  else if (kind === 'agent') { str('name'); did('did'); str('tier', 20); str('placed', 20); for (const f of ['n', 'j']) if (val[f] !== undefined && !int(val[f])) fail('sync_record', `${k}: ${f}, a whole number`); }
+  else if (kind === 'read') { if (!int(val.upto)) fail('sync_record', `${k}: upto, a whole number`); }
+  else if (kind === 'tag') { if (!Array.isArray(val.tags) || val.tags.length > 64 || val.tags.some((x) => typeof x !== 'string' || x.length > 64)) fail('sync_record', `${k}: tags, at most 64 texts`); }
+  else if (kind === 'setting' && !('value' in val)) fail('sync_record', `${k}: value`);
+}
+
+/**
+ * A record checked: its key, t, by, del, its value's fields for its kind (no key material), at most
+ * RECORD_MAX bytes; t at most SKEW ahead of `now` when now is given. → the record as it goes on the wire
+ * (only k, t, by, del?, val).
+ */
+export function checkRecord(r, { now } = {}) {
+  if (!isObject(r)) fail('sync_record', 'a record: an object');
+  const extra = Object.keys(r).filter((f) => !['k', 't', 'by', 'del', 'val'].includes(f));
+  if (extra.length) fail('sync_record', `a record: no field ${JSON.stringify(extra[0])} (k, t, by, del, val)`);
+  const { kind } = readKey(r.k);
+  if (!int(r.t, 1)) fail('sync_record', `${r.k}: t, unix seconds`);
+  if (now !== undefined && r.t > now + SKEW) fail('sync_time', `${r.k}: t ${r.t} is ahead of this clock (${now}): check the editing device's clock`);
+  if (typeof r.by !== 'string' || !DID.test(r.by)) fail('sync_record', `${r.k}: by, the editing device's DID`);
+  if (r.del !== undefined && r.del !== true) fail('sync_record', `${r.k}: del, true or absent`);
+  if (r.del === true) { if (r.val !== null) fail('sync_record', `${r.k}: a deletion carries val null`); }
+  else checkVal(kind, r.val, r.k);
+  const w = { k: r.k, t: r.t, by: r.by, ...(r.del === true && { del: true }), val: r.del === true ? null : r.val };
+  const n = bytesOf(w);
+  if (n > RECORD_MAX) fail('sync_record_size', `${r.k}: ${n} bytes, at most ${RECORD_MAX}`);
+  return w;
+}
+/** The wire form of a stored record (the local stamp `s` dropped). */
+export const wire = (r) => ({ k: r.k, t: r.t, by: r.by, ...(r.del === true && { del: true }), val: r.del === true ? null : r.val });
+
+/** Whether record a wins over b (b may be absent): higher t; then the device earlier in `order`; then the higher JCS. */
+export function wins(a, b, order = []) {
+  if (!b) return true;
+  if (a.t !== b.t) return a.t > b.t;
+  const rank = (d) => { const i = order.indexOf(d); return i < 0 ? order.length : i; };
+  const ra = rank(a.by), rb = rank(b.by);
+  if (ra !== rb) return ra < rb;
+  const ja = canonicalize(wire(a)), jb = canonicalize(wire(b));
+  return ja > jb;
+}
+
+// ---------------------------------------------------------------- the store (one per identity file, 0600)
+
+/**
+ * A device's records as kept beside its identity (x.json → x.records.json), and the seat's beside the operator's:
+ *   { v, operator, seq, ack, peer, records: { k: Record & { s } }, base, peers, pending }
+ * seq: this side's counter (syncs sent; at the seat, forwards); ack: (device) the highest of its seqs the seat
+ * took; peer: (device) the highest seat seq taken; s: (seat) the seat seq at which the record last changed;
+ * base: (seat) k → SHA-256 of the value its own files last gave (fold); peers: (seat) device DID → the highest
+ * seq taken from it; pending: (device) k → the seq it went in (0: not yet), until the seat acks it.
+ */
+export const emptyStore = (operator) => ({ v: RECORDS_V, operator, seq: 0, ack: 0, peer: 0, records: {}, base: {}, peers: {}, pending: {} });
+/** A store read back (JSON text or object), its shape checked; a missing field takes its empty value. */
+export function readStore(x, { operator } = {}) {
+  const s = typeof x === 'string' ? JSON.parse(x) : x;
+  if (!isObject(s) || s.v !== RECORDS_V) fail('sync_store', `not a ${RECORDS_V} store`);
+  if (operator !== undefined && s.operator !== operator) fail('sync_store', `the records of ${s.operator}, not of ${operator}`);
+  const out = { ...emptyStore(s.operator), ...s };
+  for (const f of ['seq', 'ack', 'peer']) if (!int(out[f])) fail('sync_store', `${f}: a whole number`);
+  for (const f of ['records', 'base', 'peers', 'pending']) if (!isObject(out[f])) fail('sync_store', `${f}: an object`);
+  return out;
+}
+
+/** Deletions older than TOMBSTONE_S dropped. → how many. */
+export function prune(store, now) {
+  let n = 0;
+  for (const [k, r] of Object.entries(store.records)) if (r.del === true && r.t < now - TOMBSTONE_S) { delete store.records[k]; delete store.pending[k]; n++; }
+  return n;
+}
+
+/** Records merged into the store, last writer wins (each checked first: one bad record refuses the lot). → those that won, stored. */
+export function merge(store, records, { order = [], now, s } = {}) {
+  if (!Array.isArray(records)) fail('sync_message', 'records: a list');
+  const rs = records.map((r) => checkRecord(r, { now })), won = [];
+  for (const r of rs) {
+    const cur = store.records[r.k];
+    if (cur && canonicalize(wire(cur)) === canonicalize(r)) continue;
+    if (!wins(r, cur, order)) continue;
+    store.records[r.k] = { ...r, ...(s !== undefined && { s }) };
+    won.push(r);
+  }
+  return won;
+}
+
+/** A local edit on a device: the record by this device at `now`, merged; when it won, pending until the seat acks. → the record, or null (a newer one stands). */
+export function edit(store, k, val, { by, now, order = [] }) {
+  const r = val === null ? { k, t: now, by, del: true, val: null } : { k, t: now, by, val };
+  const won = merge(store, [r], { order, now });
+  if (!won.length) return null;
+  store.pending[k] = 0;
+  return won[0];
+}
+
+// ---------------------------------------------------------------- the device side
+
+/**
+ * The syncs a device sends: its pending records (those still its own edits), in messages of at most
+ * SYNC_MAX bytes, each with the next seq. Re-sends what was sent and not acked yet. → [message].
+ */
+export function outgoing(store, { by }) {
+  const recs = [];
+  for (const k of Object.keys(store.pending).sort()) {
+    const r = store.records[k];
+    if (!r || r.by !== by || seatOnly(k)) { delete store.pending[k]; continue; }   // a newer edit from elsewhere stands (or the seat's alone): nothing to send
+    recs.push(wire(r));
+  }
+  const msgs = chunk(recs).map((records) => ({ v: DEVICE_V, typ: 'sync', seq: ++store.seq, ack: store.peer, records }));
+  for (const m of msgs) for (const r of m.records) store.pending[r.k] = m.seq;
+  return msgs;
+}
+
+/** Records cut into lists whose sync message stays within max bytes (JCS). */
+export function chunk(records, max = SYNC_MAX) {
+  const head = bytesOf({ v: DEVICE_V, typ: 'sync', seq: Number.MAX_SAFE_INTEGER, ack: Number.MAX_SAFE_INTEGER, records: [] });
+  const out = [];
+  let cur = [], size = head;
+  for (const r of records) {
+    const n = bytesOf(r) + 1;
+    if (head + n > max) fail('sync_record_size', `${r.k}: too large for one sync`);
+    if (size + n > max && cur.length) { out.push(cur); cur = []; size = head; }
+    cur.push(r); size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/** A sync message's shape and size checked (records each checked at merge). → the message. */
+export function readSync(m) {
+  if (!isObject(m) || m.v !== DEVICE_V || m.typ !== 'sync') fail('sync_message', `not a ${DEVICE_V} sync`);
+  if (!int(m.seq) || !int(m.ack) || !Array.isArray(m.records)) fail('sync_message', 'sync: seq, ack, records');
+  const n = bytesOf(m);
+  if (n > SYNC_MAX) fail('sync_size', `a sync of ${n} bytes, at most ${SYNC_MAX}: send several`);
+  return m;
+}
+
+/**
+ * The device takes a sync from the seat: the records merged, its own acked edits no longer pending, the
+ * seat's seq noted. A gap (the seat's seq jumped past the next one): → gap, the seq to ask a state since.
+ * → { won, gap: null | since }.
+ */
+export function takeSync(store, m, { order = [], now }) {
+  readSync(m);
+  const won = merge(store, m.records, { order, now });
+  if (m.ack > store.ack) store.ack = Math.min(m.ack, store.seq);
+  for (const [k, q] of Object.entries(store.pending)) if (q > 0 && q <= store.ack) delete store.pending[k];
+  let gap = null;
+  if (m.records.length && m.seq > store.peer + 1) gap = store.peer;
+  if (m.seq > store.peer) store.peer = m.seq;
+  return { won, gap };
+}
+
+// ---------------------------------------------------------------- the seat side
+
+/**
+ * The seat takes a sync from device `from` (a live device of the list: the caller checks): every record's
+ * `by` must be `from` (a device sends its own edits only). → the records that won.
+ */
+export function seatTake(store, m, { from, order = [], now }) {
+  readSync(m);
+  for (const r of m.records) if (!isObject(r) || r.by !== from) fail('sync_by', `a record by ${isObject(r) ? r.by : '?'} from ${from}: a device sends its own edits only`);
+  // agent/* and group/* are the seat's alone (multi-device M2): refused one by one, the rest taken.
+  for (const r of m.records) checkRecord(r, { now });   // every one checked first: a key anywhere refuses the lot
+  const refused = m.records.filter((r) => seatOnly(r.k)).map((r) => ({ k: r.k, check: 'sync_seat_only' }));
+  const won = merge(store, m.records.filter((r) => !seatOnly(r.k)), { order, now });
+  if (m.seq > (store.peers[from] ?? 0)) store.peers[from] = m.seq;
+  return Object.assign(won, { refused });
+}
+
+/** A device's own edit (edit), refused sync_seat_only for agent/* and group/*: those change at the seat only. */
+export function deviceEdit(store, k, val, o) {
+  if (seatOnly(k)) fail('sync_seat_only', `${k}: changed at the seat only (agents and groups are its files)`);
+  return edit(store, k, val, o);
+}
+
+/**
+ * What the seat writes back into its own files for records that won and are not its own edits (by ≠ self): a
+ * contact's name and tier (the contact store), tags, read marks and settings (the page's data). The rest (kind,
+ * presence, words, …) are the seat's to say. → { contacts: [{ did, name?, tier? }], tags: { did: [..] | null },
+ * reads: { did: upto }, settings: { name: value | null } }.
+ */
+export function writeBack(won, { self }) {
+  const out = { contacts: [], tags: {}, reads: {}, settings: {} };
+  for (const r of won) {
+    if (!isObject(r) || r.by === self || seatOnly(r.k)) continue;
+    let kind, id;
+    try { ({ kind, id } = readKey(r.k)); } catch { continue; }
+    const v = r.del === true ? null : r.val;
+    if (kind === 'contact' && v) out.contacts.push({ did: id, ...(typeof v.name === 'string' && v.name.trim() !== '' && { name: v.name }), ...(TIERS.has(v.tier) && { tier: v.tier }) });
+    else if (kind === 'tag') out.tags[id] = v && Array.isArray(v.tags) ? v.tags.slice() : null;
+    else if (kind === 'read' && v && int(v.upto)) out.reads[id] = v.upto;
+    else if (kind === 'setting') out.settings[id] = v ? v.value : null;
+  }
+  return out;
+}
+
+/**
+ * The seat's own edits: what its files give now (`proj`, k → val, from project()) against what they gave
+ * last time (base). A changed value is an edit by `by` at `now`; a key gone, a deletion. A device's newer
+ * edit stays until the seat's files change that value again. → the records that won.
+ */
+export function fold(store, proj, { by, now, order = [] }) {
+  const edits = [];
+  for (const [k, val] of proj) {
+    const h = bytesToHex(sha256(utf8ToBytes(canonicalize(val))));
+    if (store.base[k] === h) continue;
+    store.base[k] = h;
+    const cur = store.records[k];
+    if (cur && cur.del !== true && canonicalize(cur.val) === canonicalize(val)) continue;
+    edits.push({ k, t: now, by, val });
+  }
+  for (const k of Object.keys(store.base)) {
+    if (proj.has(k)) continue;
+    delete store.base[k];
+    const cur = store.records[k];
+    if (cur && cur.del !== true) edits.push({ k, t: now, by, del: true, val: null });
+  }
+  return merge(store, edits, { order, now });
+}
+
+/**
+ * What the seat forwards after a round: the records that changed, stamped with the next seq (several
+ * messages when larger than SYNC_MAX). → { seq, messages: [{ seq, records }] } (the caller adds each
+ * device's ack: forwardFor).
+ */
+export function forward(store, changed) {
+  const last = new Map();
+  for (const r of changed) last.set(r.k, r);
+  const parts = chunk([...last.values()].map(wire));
+  const messages = parts.map((records) => {
+    const seq = ++store.seq;
+    for (const r of records) if (store.records[r.k]) store.records[r.k].s = seq;
+    return { seq, records };
+  });
+  return { seq: store.seq, messages };
+}
+/** One forwarded part as device `did` gets it: with its ack (the highest seq of its the seat took). */
+export const forwardFor = (store, part, did) => ({ v: DEVICE_V, typ: 'sync', seq: part.seq, ack: store.peers[did] ?? 0, records: part.records });
+/** An ack alone for device `did` (no records: seq stays the seat's current). */
+export const ackFor = (store, did) => ({ v: DEVICE_V, typ: 'sync', seq: store.seq, ack: store.peers[did] ?? 0, records: [] });
+
+// ---------------------------------------------------------------- state
+
+/** A state-ask checked. → since. */
+export function readStateAsk(m) {
+  if (!isObject(m) || m.v !== DEVICE_V || m.typ !== 'state-ask' || !int(m.since)) fail('sync_message', 'state-ask: since, a whole number');
+  return m.since;
+}
+export const stateAsk = (since) => ({ v: DEVICE_V, typ: 'state-ask', since });
+
+/** The state body since seq `since` (0: every record, deletions too): { seq, since, records }, records in key order. */
+export function stateBody(store, since = 0) {
+  const records = Object.keys(store.records).sort().map((k) => store.records[k]).filter((r) => since === 0 || (r.s ?? 0) > since).map(wire);
+  return { seq: store.seq, since, records };
+}
+
+const b64 = (b) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = (s) => { let t; try { t = atob(s); } catch { return null; } const u = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; };
+
+/**
+ * A state body as it goes: deflate-raw of its JCS (deflated: those bytes when given, the fixture's), its
+ * sha256 and size, and the route: 'inline' (at most STATE_INLINE_MAX deflated bytes: the message carries
+ * them as data) or 'file' (a sigelo-file/0 file, the message names it). → { bytes, sha256, size, route, message }.
+ */
+export async function packState(body, { deflated, max = STATE_INLINE_MAX, file } = {}) {
+  const bytes = deflated ?? await deflateRaw(utf8ToBytes(canonicalize(body)));
+  const sha = bytesToHex(sha256(bytes)), route = bytes.length <= max ? 'inline' : 'file';
+  const message = { v: DEVICE_V, typ: 'state', seq: body.seq, since: body.since, sha256: sha, size: bytes.length, ...(route === 'inline' ? { data: b64(bytes) } : { file: file ?? `sigelo-state-${body.seq}.sgr` }) };
+  return { bytes, sha256: sha, size: bytes.length, route, message };
+}
+
+/** A state message's shape (data inline or a file, one of them). → the message. */
+export function readState(m) {
+  if (!isObject(m) || m.v !== DEVICE_V || m.typ !== 'state') fail('sync_message', `not a ${DEVICE_V} state`);
+  if (!int(m.seq) || !int(m.since) || typeof m.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(m.sha256) || !int(m.size)) fail('sync_message', 'state: seq, since, sha256, size');
+  if ((typeof m.data === 'string') === (m.file !== undefined)) fail('sync_message', 'state: data inline or a file, one of them');
+  if (m.file !== undefined && (typeof m.file !== 'string' || m.file.length > 200)) fail('sync_message', 'state: file, a name');
+  return m;
+}
+/** The deflated bytes of an inline state, checked against its sha256 and size. */
+export function inlineBytes(m) {
+  readState(m);
+  const b = typeof m.data === 'string' ? unb64(m.data) : null;
+  if (!b || b64(b) !== m.data) fail('sync_state', 'state: data, canonical base64');
+  return checkBytes(m, b);
+}
+/** Bytes that came for state message m (inline or as its file), checked: sha256 and size. → the bytes. */
+export function checkBytes(m, b) {
+  if (b.length !== m.size || bytesToHex(sha256(b)) !== m.sha256) fail('sync_state', 'the state does not match its sha256: not taken');
+  return b;
+}
+/** The state body from its deflated bytes: { seq, since, records } (each record checked), seq and since as the message says. */
+export async function openState(m, bytes) {
+  let body;
+  try { body = parse(new TextDecoder('utf-8', { fatal: true }).decode(await inflateRaw(bytes, STATE_PLAIN_MAX))); } catch (e) { fail('sync_state', `the state does not read (${e.message})`); }
+  if (!isObject(body) || Object.keys(body).some((k) => !['seq', 'since', 'records'].includes(k)) || body.seq !== m.seq || body.since !== m.since || !Array.isArray(body.records)) fail('sync_state', 'state: { seq, since, records }, as its message says');
+  body.records.forEach((r) => checkRecord(r));
+  return body;
+}
+
+/**
+ * The device takes a state: since 0 replaces every record (its own edits still pending stay where they
+ * win), else the records merge. The seat's seq is noted. → how many records changed.
+ */
+export function takeState(store, body, { order = [], now, by }) {
+  let n = 0;
+  if (body.since === 0) {
+    const mine = Object.keys(store.pending).map((k) => store.records[k]).filter((r) => r && r.by === by);
+    const before = canonicalize(Object.keys(store.records).sort().map((k) => wire(store.records[k])));
+    store.records = {};
+    merge(store, body.records, { order, now });
+    for (const r of mine) if (wins(r, store.records[r.k], order)) store.records[r.k] = wire(r);
+    for (const k of Object.keys(store.pending)) if (store.records[k]?.by !== by) delete store.pending[k];
+    n = before === canonicalize(Object.keys(store.records).sort().map((k) => wire(store.records[k]))) ? 0 : body.records.length;
+    store.peer = body.seq;
+  } else {
+    n = merge(store, body.records, { order, now }).length;
+    if (body.seq > store.peer) store.peer = body.seq;
+  }
+  return n;
+}
+
+// ---------------------------------------------------------------- what the seat's files give
+
+const TIERS = new Set(['own', 'friend', 'quiet']);
+/**
+ * The records of the seat's own state, k → val (no keys: only the fields of each kind):
+ *   contacts  carrier.contacts().contacts (the live ones; `skip`: DIDs left out, the devices of the list)
+ *   data      the page's data (x.ui.json): settings, read_at, tags, kind
+ *   roster    the keeper's workers { i: { name, did, n, placed, revoked? } }, keeper j; tiers: original DID → tier
+ *   groups    [{ gid, name, v?, home?, members: [{ did, role }] }] (group.mjs and group2.mjs list())
+ */
+export function project({ contacts = [], data = {}, roster = {}, j = null, groups = [], skip = [] } = {}) {
+  const out = new Map(), put = (k, val) => { try { readKey(k); checkVal(readKey(k).kind, val, k); out.set(k, val); } catch {} };
+  const kinds = isObject(data.kind) ? data.kind : {}, tiers = new Map();
+  for (const c of contacts) {
+    if (!c || c.revoked || typeof c.did !== 'string' || skip.includes(c.did)) continue;
+    tiers.set(c.did, c.tier ?? null);
+    put(`contact/${c.did}`, {
+      name: typeof c.name === 'string' ? c.name : null, kind: typeof kinds[c.did] === 'string' ? kinds[c.did] : c.kind_peer ?? null,
+      tier: TIERS.has(c.tier) ? c.tier : null, presence: c.presence ?? null, did: c.current_did ?? c.did,
+      words: typeof c.fingerprint === 'string' ? c.fingerprint : null, ours: typeof c.ours === 'boolean' ? c.ours : null,
+      kin: isObject(c.kin) ? { operator: c.kin.operator ?? null, exp: c.kin.exp ?? null } : null, relay: c.relay ?? null, paired: c.pair !== null && c.pair !== undefined,
+    });
+  }
+  const settings = isObject(data.settings) ? data.settings : {};
+  for (const n of SETTINGS) if (settings[n] !== undefined) put(`setting/${n}`, { value: settings[n] });
+  // read_at: the page's newest shown message of each contact by its iat (unix seconds, the seen receipt's), one
+  // number on every device; data.read is the page's own history counter, meaningless elsewhere.
+  for (const [d, upto] of Object.entries(isObject(data.read_at) ? data.read_at : {})) if (tiers.has(d) && int(upto)) put(`read/${d}`, { upto });
+  for (const [d, tags] of Object.entries(isObject(data.tags) ? data.tags : {})) if (tiers.has(d) && Array.isArray(tags) && tags.length) put(`tag/${d}`, { tags });
+  for (const [i, w] of Object.entries(roster)) {
+    if (!w || w.revoked !== undefined || !/^(0|[1-9]\d*)$/.test(i)) continue;
+    const orig = w.original ?? w.did;
+    put(`agent/${i}`, { name: w.name ?? null, did: w.did ?? null, n: int(w.n) ? w.n : 0, ...(int(j, 1) && { j }), tier: tiers.get(orig) ?? null, placed: w.placed ?? null });
+  }
+  for (const g of groups) {
+    if (!g || typeof g.gid !== 'string') continue;
+    const ms = Array.isArray(g.members) ? g.members.filter((m) => m && typeof m.did === 'string') : [];
+    put(`group/${g.gid}`, { name: g.name ?? null, kind: g.v === 2 ? 2 : 1, members: ms.map((m) => m.did), admins: ms.filter((m) => ['owner', 'admin', 'creator'].includes(m.role)).map((m) => m.did), ...(typeof g.home === 'string' && { home: g.home }) });
+  }
+  return out;
+}

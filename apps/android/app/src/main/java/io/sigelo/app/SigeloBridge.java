@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.PowerManager;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
@@ -119,8 +120,9 @@ import javax.net.ssl.SSLSocketFactory;
  *   big-awake   big files (BigFiles: the system's picker and camera, ranges read from the file itself, partials
  *          written at offsets, Downloads). Every one names its profile.
  *   stay          Stay connected (StayConnected): {on?, battery?, notifications?} → {on, exempt, asked, notify, notifyAsked,
- *          notifyBlocked}; on kept for the phone (default true), the foreground service follows; battery and notifications
- *          ask the system at each tap while Android still shows its prompt, then open the app's page in its settings. Its event, no id: {ev:"nudge"} (its alarm, the end of Doze): the page's carrier
+ *          notifyBlocked, notifyQuiet}; on kept for the phone (default true), the foreground service follows; battery and notifications
+ *          ask the system at each tap while Android still shows its prompt, then open the app's page in its settings (the messages
+ *          channel's own page when that channel is off or silent: notifyQuiet). Its event, no id: {ev:"nudge"} (its alarm, the end of Doze): the page's carrier
  *          reconnects when down.
  *   push          Push (UnifiedPush.java, PushClient.java): {mode?: builtin | app | off, distributor?} → {mode, on,
  *          state (off | none | pick | registering | ok | failed | unregistered | unavailable), reason, distributors: [{id,
@@ -179,6 +181,15 @@ public final class SigeloBridge {
     private final ExecutorService io = Executors.newCachedThreadPool();
     private final Map<Integer, Conn> streams = new ConcurrentHashMap<>();
     private final AtomicInteger nextStream = new AtomicInteger();
+    /**
+     * Relay data arriving while the phone sleeps (Doze: the packet woke it, nothing keeps it awake): the CPU held RELAY_WAKE_MS
+     * so the page opens the message and posts its notification before the phone sleeps again. Only for a read of more than
+     * RELAY_WAKE_MIN bytes: a PINGRESP, PUBACK or SUBACK (a few bytes) holds nothing. Timed, never counted: each burst moves
+     * the end; honoured under Doze while a foreground service (Built in push) keeps this process.
+     */
+    private static final long RELAY_WAKE_MS = 10_000L;
+    private static final int RELAY_WAKE_MIN = 32;
+    private PowerManager.WakeLock relayLock;   // made at the first burst (holdForData, any thread)
     final BigFiles big;
     private WebMessagePort port;   // the main thread's: the page's current port
     private String pendingOpen;    // the main thread's: a tapped notification's tag waiting for the page's port
@@ -393,8 +404,12 @@ public final class SigeloBridge {
         port = null;
     }
 
-    /** The app ends: every stream closed, no thread left; a call's audio and ring with it (its page is gone). */
+    /** The app ends: every stream closed, no thread left; a call's audio and ring with it (its page is gone); the relay data's wake lock let go. */
     void close() {
+        synchronized (this) {
+            if (relayLock != null && relayLock.isHeld()) relayLock.release();
+            relayLock = null;
+        }
         try {
             CallService.ring(activity, false, null);
             CallService.call(activity, false, null);
@@ -661,6 +676,7 @@ public final class SigeloBridge {
             case "call-speaker":
             case "call-route":
             case "call-ring":
+            case "call-ringback":
                 callOp(to, id, m, op);
                 break;
             case "app-settings":
@@ -766,8 +782,8 @@ public final class SigeloBridge {
     // ---------------------------------------------------------------- calls (CallService)
 
     /**
-     * call, call-speaker, call-ring: {on} a boolean, name (on only) 1 to NOTE_MAX characters; else refused "call".
-     * call-ring answers {busy} (another app's call: nothing rang). call-route: {to?} one of CallService.ROUTES → {current,
+     * call, call-speaker, call-ring, call-ringback: {on} a boolean, name (on only) 1 to NOTE_MAX characters; else refused "call".
+     * call-ring answers {busy} (another app's call: nothing rang); call-ringback {sound} (false: no tone can sound). call-route: {to?} one of CallService.ROUTES → {current,
      * available, held}; anything else refused "call".
      */
     private void callOp(WebMessagePort to, int id, JSONObject m, String op) {
@@ -801,6 +817,7 @@ public final class SigeloBridge {
             JSONObject r = ok(id);
             if (op.equals("call")) CallService.call(activity, on, name);
             else if (op.equals("call-speaker")) CallService.speaker(activity, on);
+            else if (op.equals("call-ringback")) r.put("sound", CallService.ringback(activity, on));
             else r.put("busy", CallService.ring(activity, on, name));
             post(to, r);
         } catch (Refused e) {
@@ -881,6 +898,18 @@ public final class SigeloBridge {
             nm.createNotificationChannel(new NotificationChannel(CHANNEL, c.getString(R.string.notify_channel), NotificationManager.IMPORTANCE_HIGH));
         }
         return CHANNEL;
+    }
+
+    /** The messages channel's importance as its user left it (NotificationManager.IMPORTANCE_*), or -1 before it is made. */
+    static int channelImportance(Context c) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        NotificationChannel ch = nm == null ? null : nm.getNotificationChannel(CHANNEL);
+        return ch == null ? -1 : ch.getImportance();
+    }
+
+    /** The messages channel turned off in the system's settings: a notification on it is dropped without a word. */
+    static boolean channelOff(Context c) {
+        return channelImportance(c) == NotificationManager.IMPORTANCE_NONE;
     }
 
     /** A string field of 1 to NOTE_MAX characters, else null. */
@@ -1083,6 +1112,19 @@ public final class SigeloBridge {
         return c;
     }
 
+    /** More than a ping came from the relay: the CPU held RELAY_WAKE_MS for the page (above). */
+    private synchronized void holdForData() {
+        PowerManager.WakeLock w = relayLock;
+        if (w == null) {
+            PowerManager pm = activity.getSystemService(PowerManager.class);
+            if (pm == null) return;
+            w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sigelo:relay");
+            w.setReferenceCounted(false);
+            relayLock = w;
+        }
+        w.acquire(RELAY_WAKE_MS);
+    }
+
     /** One TLS stream: a reader thread posting what arrives, one writer thread so writes keep their order. */
     private final class Conn {
         final int id;
@@ -1104,6 +1146,7 @@ public final class SigeloBridge {
                 try {
                     InputStream in = s.getInputStream();
                     for (int n; (n = in.read(b)) >= 0; ) {
+                        if (n > RELAY_WAKE_MIN) holdForData();
                         if (n > 0) post(to, new JSONObject().put("s", id).put("data", Base64.encodeToString(b, 0, n, Base64.NO_WRAP)));
                     }
                 } catch (IOException | JSONException e) {

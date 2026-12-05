@@ -116,7 +116,7 @@ public final class StayConnected extends Service {
     private static JSONObject state(MainActivity a) throws JSONException {
         SharedPreferences p = prefs(a);
         return new JSONObject().put("on", on(a)).put("exempt", exempt(a)).put("asked", p.getBoolean(ASKED, false))
-                .put("notify", a.notificationsAllowed()).put("notifyAsked", p.getBoolean(NOTIFY_ASKED, false)).put("notifyBlocked", blocked(a));
+                .put("notify", a.notificationsAllowed()).put("notifyAsked", p.getBoolean(NOTIFY_ASKED, false)).put("notifyBlocked", blocked(a)).put("notifyQuiet", a.notificationsQuiet());
     }
 
     /**
@@ -131,11 +131,12 @@ public final class StayConnected extends Service {
 
     /**
      * SigeloBridge "stay" (main thread): {on?: boolean, battery?: boolean, notifications?: boolean} → {on, exempt, asked,
-     * notify, notifyAsked, notifyBlocked}. on: kept, the service follows at once. The asks come from a tap (the switch
+     * notify, notifyAsked, notifyBlocked, notifyQuiet}. on: kept, the service follows at once. The asks come from a tap (the switch
      * turned on, Settings' row), never at a start, and a refusal is never final: battery true shows the system's "ignore
      * battery optimisations" prompt each time (its list when that screen is missing); notifications true asks
-     * POST_NOTIFICATIONS while Android still shows the prompt, after that opens the app's notification settings. false:
-     * the page's one-line why was declined, only remembered. The answer once the prompt is answered (notifications) or at once.
+     * POST_NOTIFICATIONS while Android still shows the prompt, after that opens the app's notification settings, or the
+     * messages channel's own page when that channel is what is off (notify false) or silent (notifyQuiet: no sound, no
+     * banner). false: the page's one-line why was declined, only remembered. The answer once the prompt is answered (notifications) or at once.
      */
     @SuppressLint("BatteryLife")   // asked on the user's tap only, never at a start
     static void op(MainActivity a, JSONObject m, Answer answer) throws SigeloBridge.Refused, JSONException {
@@ -154,21 +155,31 @@ public final class StayConnected extends Service {
                 open(a, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
             }
         }
-        if (m.has("notifications") && !a.notificationsAllowed() && m.getBoolean("notifications")) {
-            if (!blocked(a)) {
-                p.edit().putBoolean(NOTIFY_ASKED, true).apply();
-                a.askNotifications(granted -> {
-                    try {
-                        answer.give(state(a));
-                    } catch (JSONException e) {
-                        // nothing to say it with
-                    }
-                });
-                return;
+        if (m.has("notifications") && m.getBoolean("notifications")) {
+            if (!a.notificationsAllowed()) {
+                if (!blocked(a)) {
+                    p.edit().putBoolean(NOTIFY_ASKED, true).apply();
+                    a.askNotifications(granted -> {
+                        try {
+                            answer.give(state(a));
+                        } catch (JSONException e) {
+                            // nothing to say it with
+                        }
+                    });
+                    return;
+                }
+                // The messages channel turned off: its own page (the app's says nothing of it); else the app's notification settings.
+                open(a, SigeloBridge.channelOff(a) ? channelSettings(a) : new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.getPackageName()));
+            } else if (a.notificationsQuiet()) {
+                open(a, channelSettings(a));   // allowed but silent: where its sound and banner come back
             }
-            open(a, new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.getPackageName()));
         }
         answer.give(state(a));
+    }
+
+    /** The messages channel's page in the system's settings (importance, sound, banner). */
+    private static Intent channelSettings(Activity a) {
+        return new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID, SigeloBridge.CHANNEL);
     }
 
     /** A system screen; false when this phone has none. */

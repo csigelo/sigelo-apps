@@ -99,7 +99,7 @@
     file: ['M6 3h8l4 4v14H6z', 'M14 3v4h4'], image: [['rect', { x: 3, y: 5, width: 18, height: 14, rx: 2 }], ['circle', { cx: 9, cy: 10, r: 1.5 }], 'M21 16l-5-5-8 8'], camera: ['M4 8h3.5l2-3h5l2 3H20v11H4z', ['circle', { cx: 12, cy: 13, r: 3.5 }]], 'arrow-in': ['M12 4v12M6 11l6 6 6-6M5 20h14'], 'arrow-out': ['M12 20V8M6 13l6-6 6 6M5 4h14'],
     finger: ['M12 11v4M8.5 9a4 4 0 017 0v6M6 8.5a7 7 0 0112 0v5M9 13v3a3 3 0 006 0'],
     mic: [['rect', { x: 9, y: 3, width: 6, height: 11, rx: 3 }], 'M5 11a7 7 0 0014 0M12 18v3'], play: ['M8 5l11 7-11 7z'], pause: ['M8 5v14M16 5v14'],
-    bell: ['M6 16v-5a6 6 0 0112 0v5l2 2H4z', 'M10 20a2 2 0 004 0'],
+    bell: ['M6 16v-5a6 6 0 0112 0v5l2 2H4z', 'M10 20a2 2 0 004 0'], 'bell-off': ['M6 16v-5a6 6 0 0112 0v5l2 2H4z', 'M10 20a2 2 0 004 0', 'M4 3l16 18'],
     pin: ['M9 3h6l-1 6 3 3H7l3-3z', 'M12 12v9'], poll: ['M5 20V11M12 20V4M19 20v-6'],
     search: [['circle', { cx: 11, cy: 11, r: 6 }], 'M20 20l-4.5-4.5'],
     phone: ['M5 4h4l2 5-2.5 1.5a11 11 0 005 5L15 13l5 2v4a1 1 0 01-1 1A16 16 0 014 5a1 1 0 011-1z'],
@@ -246,16 +246,34 @@
   const ownMember = (m) => !m.me && ownAgent(contactBy(m.did));
   /** The small label beside an agent's or a desk's name. */
   const kindWord = (c) => (deskOf(c) ? 'Support desk' : 'Agent');
-  // Quiet is an agent's tier (trust: nothing until opened). A person is normal or muted (2026-11-27): one still on quiet
-  // (a profile from before, new_tier quiet, the API) shows as muted, its count grey.
+  // Quiet is an agent's tier (trust: nothing until opened). A person's notifications are on, quiet or off (2026-11-27): one
+  // still on quiet (a profile from before, new_tier quiet, the API) shows as Quiet, its count grey.
   const quietAgent = (c) => c?.tier === 'quiet' && kindOf(c) === 'agent';
   const unreadOf = (c) => (quietAgent(c) ? 0 : c.unread);
-  // A chat muted (POST /api/notify on: false; a person on quiet too): no alert, its count stays in the list, grey, and leaves the tab's.
-  const muted = (x) => x?.notify === false || (x?.tier === 'quiet' && x?.did !== undefined && kindOf(x) === 'person');
-  /** A chat's one control (Mute): no alert, a grey count. Unmuting a person still on quiet files them friend too. */
-  const muteToggle = (x, chat, after) => toggle('Mute', muted(x) ? 'No alerts; its count stays, grey' : 'Off: alerts as Settings → Notifications says', muted(x),
-    (on) => act(async () => { const r = await backend.call('POST', '/api/notify', { chat, on: !on }); if (!on && x.tier === 'quiet' && kindOf(x) === 'person') await backend.call('POST', '/api/tier', { contact: chat, tier: 'friend' }); return r; }, after));
-  const countBadge = (n, x) => (n ? h('span', { class: `count${muted(x) ? ' muted' : ''}`, 'aria-label': `${n} unread` }, String(n)) : null);
+  // A chat's notifications (POST /api/notify level): On, Quiet (no alert; its count stays in the list, grey, and leaves the
+  // tab's; a person on quiet too) or Off (no alert, no count; its messages still come). muted: anything but On.
+  const notifLevel = (x) => (['on', 'quiet', 'off'].includes(x?.notifications) ? (x.notifications === 'on' && x?.tier === 'quiet' && x?.did !== undefined && kindOf(x) === 'person' ? 'quiet' : x.notifications)
+    : x?.notify === false || (x?.tier === 'quiet' && x?.did !== undefined && kindOf(x) === 'person') ? 'quiet' : 'on');
+  const muted = (x) => notifLevel(x) !== 'on';
+  const NOTIF = { on: ['On', 'sound and banner'], quiet: ['Quiet', 'badge only, no sound or banner'], off: ['Off', 'nothing, the chat still receives'] };
+  const notifWords = (lv) => `${NOTIF[lv][0]}: ${NOTIF[lv][1]}`;
+  /** The crossed bell beside a chat's name (its header, its row) when its notifications are not On. */
+  const bellOff = (x) => (muted(x) ? h('span', { class: 'belloff', role: 'img', 'aria-label': `Notifications ${NOTIF[notifLevel(x)][0].toLowerCase()}`, title: notifWords(notifLevel(x)) }, icon('bell-off')) : null);
+  /** A chat's notifications: a row saying the state in words, a sheet to choose. Turning a person still on quiet On files them friend too. */
+  const notifRow = (x, chat, after) => row({ compact: true, title: 'Notifications', sub: notifWords(notifLevel(x)), chev: true, attrs: { 'data-notif': notifLevel(x) }, onclick: () => notifSheet(x, chat, after) });
+  function notifSheet(x, chat, after) {
+    const say = h('div');
+    const pick = async (lv) => {
+      try {
+        await backend.call('POST', '/api/notify', { chat, level: lv });
+        if (lv === 'on' && x.tier === 'quiet' && kindOf(x) === 'person') await backend.call('POST', '/api/tier', { contact: chat, tier: 'friend' });
+        await closeSheet(); if (after) await after(); await poll();
+      } catch (e) { put(say, inlineError(e)); }
+    };
+    sheet({ title: 'Notifications', lead: x.name ? `For ${x.name}. Settings → Notifications still decides who alerts at all.` : null,
+      body: [radios('Notifications', Object.entries(NOTIF).map(([lv, [t, sub]]) => [lv, t, sub[0].toUpperCase() + sub.slice(1)]), notifLevel(x), pick), say] });
+  }
+  const countBadge = (n, x) => (n && notifLevel(x) !== 'off' ? h('span', { class: `count${muted(x) ? ' muted' : ''}`, 'aria-label': `${n} unread` }, String(n)) : null);
   /** The Chats tab's count (the page's own notification): unread in chats whose notifications are on, and the requests to answer. */
   function chatsUnread() {
     if (!S.snap) return 0;
@@ -280,7 +298,14 @@
     route: 'This app cannot do that yet. Update it, then try again.',
     scope: 'This phone may not do that on the computer.',
     not_remote: 'Do this on the computer itself.',
-    seat_elsewhere: 'Another device signs in as you now.',
+    seat_elsewhere: 'Another device sends and receives as you now.',
+    // The seat (multi-device M3): the server's own sentence where it says more (how, who).
+    seat_here: 'This device holds the seat already.',
+    seat_recent: said('Your other device was here in the last hour: confirm again to take the seat.'),
+    seat_taking: 'The seat is being taken here already.',
+    seat_terminal: said('Take the seat in a terminal on this computer: sigelo-agent device seat take.'),
+    seat_cannot: said('Only a device holding your identity takes the seat: this one reads through it.'),
+    standby: said('Do this on your main device: this one reads through it.'),
     start: 'The app has not started yet. Try again in a moment.',
     identity: 'This app holds no identity yet.',
     cancelled: said('Cancelled.'),
@@ -330,6 +355,7 @@
     file_gone: 'That file is not here any more.',
     transfer_unknown: 'That file is not here any more.',
     transfer_state: 'That file has moved on. Look again.',
+    transfer_downgrade: 'Refused: this file came without the transfer encryption their app used before; ask them to update Sigelo.',
     in_downloads: 'It is in Downloads already.',
     upload: 'The file could not be sent. Try again.',
     photo: 'That photo cannot be sent. Try another one.',
@@ -550,6 +576,8 @@
     if (m.status === 'seen') return h('span', { class: 'seen', 'aria-label': 'Seen', title: 'Seen' }, ' ✓✓');
     if (m.status === 'sent') return h('span', { 'aria-label': 'Delivered to the relay', title: 'Delivered to the relay' }, ' ✓');
     if (m.status === 'queued') return h('span', null, m.code === 'no_reader' ? ' · not collected yet' : ' · waiting to send');
+    // A standby's message (multi-device M2): it goes out through the device holding the seat, once that one reads it.
+    if (m.status === 'waiting') return h('span', null, ` · Waiting for ${seatOf()}`);
     if (m.status === 'refused') return h('span', { class: 'warn', title: plain({ check: m.code ?? 'refused', message: m.detail }) }, ' · not sent');
     return null;
   }
@@ -640,6 +668,13 @@
   const H = globalThis.history;
   const ours = () => H?.state?.sigelo === 1;
   const top = () => S.stack[S.stack.length - 1];
+  /** The entries a state has above its screen's own (a sheet's, a pending reply's, the call screen's; dup: a sheet's left
+   *  behind when a redraw took the sheet away): Back from it, home() and backTo() go past them all at once. */
+  const extra = (st) => (st?.sheet ? 1 : 0) + (st?.reply ? 1 : 0) + (st?.call ? 1 : 0) + (Number(st?.dup) || 0);
+  /** A sheet gone without its entry taken back (a redraw under it: swap, the lock): the entry kept as this screen's, marked dup. */
+  function unSheet() {
+    if (!S.sheet && !S.reply && !CALL.entry && ours() && H.state.sheet) H.replaceState({ ...stateOf(S.stack.length - 1), dup: extra(H.state) }, '');
+  }
   const stateOf = (i, sheet) => ({ sigelo: 1, d: i, view: S.stack[i].view, ...(S.stack[i].arg !== undefined && { arg: S.stack[i].arg }), ...(sheet && { sheet: true }) });
   /**
    * The page's scroll kept across a redraw of the same screen (0.1.16: a long profile page jumped back to the top at
@@ -651,17 +686,19 @@
     return () => { if (y > 0 && Number(window.scrollY ?? 0) < y) window.scrollTo?.(0, y); };
   }
   function render() {
-    if (L.locked) { dropSheet(); bannerHide(); drawLocked(); return refresh(); }
+    if (L.locked) { dropSheet(); bannerHide(); unSheet(); drawLocked(); return refresh(); }
     const e = top(), def = SCREENS.get(e.view) ?? SCREENS.get('chats');
     // The same entry drawn anew (a poll's hold released, a sheet's Back): its place kept; another one starts at the top.
     const key = JSON.stringify([S.stack.length, e.view, e.arg ?? null]), same = S.drawn === key, kept = same ? keepScroll() : null;
     S.drawn = key;
     S.leave?.(); S.leave = null;   // a screen that showed the words hides them
     dropSheet();
+    S.onBack = null;   // the screen's own Back (page's onBack), for the system Back too
     S.view = e.view; S.note = null; S.msgsSeq = -1; S.chip = null; S.tabs = null; S.jump = null;
     if (!same) S.unseen = null;   // the "New messages" line: kept for a redraw of the chat, gone once it is left
     const reply = same ? S.reply?.get() ?? null : null;   // a pending reply: kept when the same chat is drawn anew
     S.reply = null; S.replyBar = null;
+    unSheet();
     shots();   // before the build: a secret is never drawn unguarded
     S.update = def.build(e.arg) ?? (() => {});
     if (reply) S.replyBar?.set(reply, true);
@@ -711,6 +748,12 @@
     if (def?.guard && typeof LOCAL?.unlock === 'function') {
       try { await LOCAL.unlock(); } catch (e) { S.note = e; await refresh(); return; }
     }
+    // One screen, one entry: the screen already on top (a double tap) is drawn again, no second entry; the screen just below (Message
+    // on an agent's page opened from its chat, Chat settings on a person's page opened from them) is Back, not a loop
+    // that Back walked through twice.
+    const is = (e) => !!e && e.view === view && JSON.stringify(e.arg ?? null) === JSON.stringify(arg ?? null);
+    if (is(top())) { if (S.sheet) await closeSheet(); await render(); return; }   // drawn anew, no new entry
+    if (S.stack.length > 1 && is(S.stack[S.stack.length - 2]) && !S.reply) { if (S.sheet) await closeSheet(); await back(); return; }
     const fromSheet = (S.sheet && H?.state?.sheet) || (!S.sheet && S.reply && ours() && H.state.reply);   // the sheet's (a reply's) entry becomes the new screen's
     S.reply = null;
     S.stack.push({ view, ...(arg !== undefined && { arg }) });
@@ -729,7 +772,7 @@
     if (S.sheet) return closeSheet();
     if (S.reply) { S.reply.set(null); return undefined; }   // a pending reply: dropped, the chat stays
     if (S.stack.length <= 1) return undefined;
-    if (ours() && H.state.d > 0) { H.back(); return undefined; }
+    if (ours() && H.state.d > 0) { H.go(-1 - (Number(H.state.dup) || 0)); return undefined; }
     S.stack.pop();
     return render();
   }
@@ -737,7 +780,8 @@
   function home(view = 'chats') {
     const n = S.stack.length - 1;
     // Back through the history to the first entry (none left behind: Back from a tab root is Chats), then the tab on it.
-    if (n > 0 && ours() && H.state.d === n) { if (view !== 'chats') S.pendingTab = view; S.reply = null; H.go(-n - (H.state.reply ? 1 : 0)); return; }
+    const x = ours() ? extra(H.state) : 0;
+    if ((n > 0 || x > 0) && ours() && H.state.d === n) { if (view !== 'chats') S.pendingTab = view; S.reply = null; H.go(-n - x); return; }
     S.stack = view === 'chats' ? [{ view }] : [S.stack[0], { view }];
     if (ours()) H.replaceState(stateOf(S.stack.length - 1), '');
     void render();
@@ -752,16 +796,23 @@
   }
   globalThis.addEventListener?.('popstate', (ev) => {
     const st = ev?.state ?? H?.state;
+    // The call screen's entry: taken back at the call's end (nothing more), or left by Back (the call runs on, its chat shown).
+    if (CALL.popping) { CALL.popping = false; if (!st?.call) return; }
+    if (CALL.entry && !st?.call) {
+      CALL.entry = false;
+      if (st?.sigelo !== 1 || (st.d === S.stack.length - 1 && st.view === top().view)) { callMin(); return; }
+      callMin(true);   // further back (home(), a notification's tap): the call minimised, this entry drawn below
+    }
     if (S.sheet) {
       const was = S.sheet;
       dropSheet();
       was.popped?.();
-      if (st?.sigelo === 1 && st.d === S.stack.length - 1 && st.view === top().view && !st.sheet) return;
+      if (st?.sigelo === 1 && st.d === S.stack.length - 1 && st.view === top().view && !st.sheet && !S.pendingTab) return;
     }
     if (S.reply || S.replyPop) {   // Back from a pending reply (or × / Send taking its entry back): dropped, the chat stays
       const r = S.reply; S.reply = null; S.replyPop = false;
       r?.set(null, true);
-      if (st?.sigelo === 1 && st.d === S.stack.length - 1 && st.view === top().view && !st.reply && !st.sheet) return;
+      if (st?.sigelo === 1 && st.d === S.stack.length - 1 && st.view === top().view && !st.reply && !st.sheet && !S.pendingTab) return;
     }
     if (st?.sigelo !== 1) { if (S.stack.length > 1) { S.stack = [S.stack[0]]; void render(); } return; }
     if (st.sheet || st.reply) { H.back(); return; }   // forward into a closed sheet or a dropped reply: not opened again
@@ -845,6 +896,7 @@
    * `actions`), the body, `after` it (a chat's composer), a foot (its primary action), and on a tab root the tabs and the FAB. → the element.
    */
   function page({ title, tab: t, close, onBack, who, actions = [], body = [], after, foot, fab }) {
+    S.onBack = t ? null : onBack ?? null;
     const bar = t ? [chip(), h('h1', { class: 'sr' }, title), h('span', { class: 'sp' }), actions]
       : [S.backBtn = ibtn(close ? 'x' : 'back', close ? 'Close' : 'Back', () => (onBack ? onBack() : back())), who ?? h('h1', null, title), actions];
     return h('div', { class: `screen${t ? ' tabbed' : ''}`, 'data-screen': S.view },
@@ -935,21 +987,34 @@
     }
     return out;
   }
-  // The seat (one device logs in as you at a time): the spare made the main one (the mock's restore wording), after a warning
-  // (POST /api/seat/take); with the words kept behind the password, its own screen asks it.
-  async function seatTake() {
+  // The seat (one device sends and receives as you at a time, multi-device M3): "Take the seat" after a confirm, and a second
+  // one when the other device was heard of in the last hour (decision G: GET /api/seat recent); with the words kept behind
+  // the password, its own screen asks it (POST /api/seat/take {confirm, again?, password?}).
+  const seatNow = () => backend.call('GET', '/api/seat').catch(() => null);
+  async function seatTake(v) {
+    v ??= await seatNow();
+    const A = v?.holder ?? S.snap?.me?.seat?.holder ?? 'your other device';
+    if (!(await ask({ title: 'Take the seat?', text: `This phone will send and receive as you. If ${A} comes back, it reads through this phone and hands over what it took: nothing is lost.`, yes: 'Take the seat', no: 'Not now' }))) return;
+    const again = v?.recent === true;
+    if (again && !(await ask({ title: `${A} was seen ${ago(v.seen)}`, text: `Take the seat only if ${A} is stopped or lost: two devices sending as you lose each other's messages.`, yes: 'Take it anyway', no: `Leave it with ${A}` }))) return;
+    S.seatAgain = again;
     if (SEC.st?.kept) { void go('seat-take'); return; }
-    if (await ask({ title: 'Make this phone the main one?', text: 'Only if that other device is stopped or lost: two devices signing in as you lose each other\'s messages.', yes: 'Make this phone the main one', no: 'Keep it a spare' })) {
-      void act(() => backend.call('POST', '/api/seat/take', { confirm: true }));
-    }
+    void act(() => backend.call('POST', '/api/seat/take', { confirm: true, ...(again && { again: true }) }));
   }
-  // The seat: another device holding it, or a refusal seat_elsewhere.
+  // A standby (multi-device M2): the device whose chats this one shows, and through which it sends.
+  const seatOf = () => S.snap?.standby?.seat ?? 'your main device';
+  // The seat: another device holding it, or a refusal seat_elsewhere; a standby reads through it.
   function seatBanner() {
     const seat = S.snap?.me?.seat, e = [S.note, S.fatal].find((x) => x?.check === 'seat_elsewhere');
+    if (S.snap?.standby) {
+      const w = S.snap.standby.waiting, seen = S.snap.standby.seen;
+      return h('div', { class: 'card', 'data-standby': '' }, h('p', null, `Standby, reading through ${seatOf()}.`),
+        h('p', { class: 'help' }, `${seen ? `Last seen ${hhmm(seen)}. ` : ''}${w ? `${w} message${w === 1 ? '' : 's'} waiting for ${seatOf()}.` : `Your messages go out through ${seatOf()}.`}`));
+    }
     // In the app restored from seed (LOCAL): the seat is taken here, after a warning (POST /api/seat/take).
     if (seat && !seat.here) {
-      return h('div', { class: 'card warn' }, h('p', null, `${seat.holder} signs in as you now: this ${LOCAL ? 'phone is a spare' : 'page doesn\'t'}.`),
-        LOCAL ? h('div', { class: 'btns' }, btn('Make this phone the main one', seatTake)) : h('p', { class: 'help' }, 'To move it here: sigelo-agent device seat take.'));
+      return h('div', { class: 'card warn' }, h('p', null, `${seat.holder} sends and receives as you now: this ${LOCAL ? 'phone is a spare' : 'page doesn\'t'}.`),
+        LOCAL ? h('div', { class: 'btns' }, btn('Take the seat', () => seatTake())) : h('p', { class: 'help' }, 'To move it here: sigelo-agent device seat take.'));
     }
     return e ? h('div', { class: 'card warn' }, h('p', null, 'Another device holds your seat: '), inlineError(e)) : null;
   }
@@ -1004,12 +1069,12 @@
     // Their agent works on a turn (UI-API.md "Busy marks"): the small wheel in place of the last message; no count, no badge.
     if (c.busy) return [lead, busyLine(c)];
     // Mine waiting (offline, or no reader yet): said after it, as the mock's offline list does.
-    const wait = c.last?.dir === 'out' && c.last.status === 'queued' ? ' · waiting to send' : '';
+    const wait = c.last?.dir === 'out' && c.last.status === 'queued' ? ' · waiting to send' : c.last?.dir === 'out' && c.last.status === 'waiting' ? ` · Waiting for ${seatOf()}` : '';
     return c.last ? [lead, `${c.last.dir === 'out' ? 'You: ' : ''}${c.last.text}${wait}`] : agent ? tag() : '';
   }
   function chatRows() {
     const items = allContacts().filter((c) => !chatDeleted(c)).map((c) => ({ at: c.last?.at ?? 0, name: c.name, row: () => row({
-      start: avatar(kindOf(c), c.name, null, c.did), title: c.name, sub: contactLine(c), attrs: { 'data-chat': c.did },
+      start: avatar(kindOf(c), c.name, null, c.did), title: [c.name, bellOff(c)], sub: contactLine(c), attrs: { 'data-chat': c.did },
       end: [short(c.last?.at), countBadge(unreadOf(c), c)],
       onclick: () => go('chat', c.did) }) }));
     for (const g of (S.groups?.groups ?? []).filter(liveGroup)) {
@@ -1020,7 +1085,7 @@
             : g.last ? `${g.last.mine ? 'You' : g.last.name}: ${g.last.text}` : `${g.members.length} members`;
       // A team (People and teams): a group where people bring their agents, people and agents both in its roster.
       items.push({ at: g.last?.at ?? 0, name: g.name, row: () => row({
-        start: avatar('group', g.name, null, g.gid), title: g.name, sub: [h('span', { class: 'kind' }, isTeam(g) ? 'Team' : 'Group'), ' · ', sub], attrs: { 'data-chat': g.gid },
+        start: avatar('group', g.name, null, g.gid), title: [g.name, bellOff(g)], sub: [h('span', { class: 'kind' }, isTeam(g) ? 'Team' : 'Group'), ' · ', sub], attrs: { 'data-chat': g.gid },
         end: [short(g.last?.at), countBadge(g.unread, g)],
         onclick: () => go('group', g.gid) }) });
     }
@@ -1150,7 +1215,7 @@
     const yes = () => act(() => backend.call('POST', '/api/words', { contact: c.did, match: true }));
     const no = async () => {
       if (await ask({ title: `Block ${c.name}?`, text: 'Different words mean someone else used the code. They are forgotten and can never pair with you again. Make a new code.', yes: 'They don\'t match: block' })) {
-        void act(() => backend.call('POST', '/api/words', { contact: c.did, match: false }), () => { home(); setTimeout(openNewChat, 0); });
+        void act(() => backend.call('POST', '/api/words', { contact: c.did, match: false }), () => { void toHome().then(openNewChat); });
       }
     };
     put(foot, btn('They match', yes, { kind: 'pri' }), btn('They don\'t match', no));
@@ -1664,7 +1729,7 @@
     if (walletOn()) void go('pay', did);
   }
   screen('chat', {}, (did) => {
-    // The name: my agent's page (its settings) for an own agent, else the chat settings; the gear beside it opens the same page.
+    // The name: my agent's page (its settings) for an own agent, else the chat settings (the gear of 0.1.23 opened the same page: gone).
     const who = h('button', { type: 'button', class: 'who', onclick: () => void (ownAgent(contactBy(did)) ? openAgent(did) : go('chat-info', did)) });
     const alerts = h('div'), thread = h('div', { class: 'thread' });
     const mine = () => kindOf(contactBy(did) ?? {}) === 'agent' && workerOf(did);
@@ -1684,9 +1749,7 @@
     const payBtn = tbtn('Pay', () => pay(did)), payAt = h('span', null, walletOn() ? payBtn : null);
     // Call: only a person online, from a page that can call.
     const callBtn = ibtn('phone', 'Call', () => void callStart(did)), callAt = h('span', null, callable(contactBy(did)) ? callBtn : null);
-    // An own agent's settings: one gear, always there (mockup 01).
-    const gearBtn = ibtn('gear', 'Agent settings', () => void openAgent(did)), gearAt = h('span', null, ownAgent(contactBy(did)) ? gearBtn : null);
-    mount(page({ who, actions: [callAt, ibtn('search', 'Search this chat', () => go('search', { contact: did })), payAt, gearAt], body: [heading, alerts, thread], after: C.el }));
+    mount(page({ who, actions: [callAt, ibtn('search', 'Search this chat', () => go('search', { contact: did })), payAt], body: [heading, alerts, thread], after: C.el }));
     notifyOut({ tag: tagOfChat(did), cancel: true }); bannerHide(tagOfChat(did)); N.count.delete(tagOfChat(did));   // its notification, if one is up: read now
     prefs.set(deletedKey(did), null);   // a deleted chat opened again: a new one, in Chats again
     let first = true;
@@ -1700,10 +1763,9 @@
       heading.textContent = safeText(c.name);
       if (walletOn() !== payAt.contains(payBtn)) put(payAt, walletOn() ? payBtn : null);
       if (callable(c) !== callAt.contains(callBtn)) put(callAt, callable(c) ? callBtn : null);
-      if (ownAgent(c) !== gearAt.contains(gearBtn)) put(gearAt, ownAgent(c) ? gearBtn : null);
       // Under the name: "your agent", else "agent" or "support desk" for one (UI-API.md "Kinds"), then presence.
       const label = w ? 'your agent' : k === 'agent' ? kindWord(c).toLowerCase() : '';
-      put(who, avatar(k, c.name, null, c.did), h('span', { class: 'mid' }, h('b', null, c.name), h('small', { class: c.online ? 'ok' : null, 'data-kind': label || null }, [label, seen].filter(Boolean).join(' · '))));
+      put(who, avatar(k, c.name, null, c.did), h('span', { class: 'mid' }, h('b', null, c.name, bellOff(c)), h('small', { class: c.online ? 'ok' : null, 'data-kind': label || null }, [label, seen].filter(Boolean).join(' · '))));
       const ts = await transferSettingsNow();
       // My agent's chat: its settings first, then the "+" (photos and files only: its allowance is paid on its own screen).
       const cmds = ownAgent(c) ? c.host?.commands ?? [] : [];
@@ -1824,7 +1886,7 @@
   });
 
   const TIERS = [['own', 'Show them'], ['friend', 'Just a count', 'A notice, read when you open the chat'], ['quiet', 'Quiet', 'Nothing until you open the chat']];
-  // An agent's tier is trust (the agent page's words); a person has none to set: normal or muted (Mute).
+  // An agent's tier is trust (the agent page's words); a person has none to set: on, quiet or off (Notifications).
   const AGENT_TIERS = [['own', 'Works for me', 'Its messages shown in full. For agents you run.'], ['friend', 'Just a count', 'A notice, read when you open the chat'], ['quiet', 'Reads the web', 'Low trust: you read it when you choose.']];
   /** Rename in a sheet: one field, Save. */
   function renameSheet(title, value, save, help) {
@@ -1883,7 +1945,7 @@
           });
         }
       };
-      // UX review 11: on top what people use (Message, Pay, Friends' agents, Introduce, Mute and the alerts, Can call me,
+      // UX review 11: on top what people use (Message, Pay, Friends' agents, Introduce, Notifications, Can call me,
       // Rename, the four words); "This is", Their files, how files go, online, Clear, Delete and Block under a folded More.
       const more = h('details', { class: 'more', 'data-chat-more': did, ...(moreOpen && { open: true }) }, h('summary', null, 'More'),
         sec('This is'),
@@ -1914,7 +1976,7 @@
         kindOf(c) === 'agent' ? [sec('Its messages'), radios('Its messages', AGENT_TIERS, c.tier, (t) => act(() => backend.call('POST', '/api/tier', { contact: did, tier: t })))] : null,
         h('div', { class: 'list' },
           // This chat's one alert control (NOTIFICATIONS below).
-          muteToggle(c, did),
+          notifRow(c, did),
           // Calls: switched on per person, by hand; no default for all. Off, their ring is a missed call.
           kindOf(c) === 'person' && typeof c.can_call === 'boolean' ? toggle('Can call me', c.can_call ? 'Their calls ring here' : 'Off until you switch it on', c.can_call,
             (on) => act(() => backend.call('POST', '/api/calls/allow', { contact: did, on }))) : null,
@@ -2705,6 +2767,8 @@
       opener ? tbtn('Open', opener) : null,
       inDownloads ? h('span', { class: 'help' }, 'In Downloads') : where && f.size <= SAVE_MAX && !remoteHere() ? tbtn(saveLabel(), () => saveReceived(`n=${m.n}`)) : null,
       out ? relayOrRetry(r, name) : null,
+      // A standby's file (multi-device M2): only its name came; a tap asks the main device for it.
+      m.fetch ? tbtn('Get the file', () => act(async () => { await backend.call('POST', '/api/files/fetch', { contact: did, n: m.n }); toast(`Asked ${seatOf()} for it.`); })) : null,
       h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
   }
   /** A voice message in a chat (sigelo-voice/0). */
@@ -2768,16 +2832,18 @@
       if (!g) { put(who, h('span', { class: 'mid' }, h('b', null, 'Group'))); put(alerts, noteCard(), empty('No such group here', 'It may have been left.')); return; }
       const agents = g.members.filter(agentM).length, v2 = isHomeG(g);
       heading.textContent = safeText(g.name);
-      put(who, avatar('group', g.name, null, gid), h('span', { class: 'mid' }, h('b', null, g.name), h('small', null, v2 ? (g.status === 'member' ? homeHead(g) : homeLine(g))
+      put(who, avatar('group', g.name, null, gid), h('span', { class: 'mid' }, h('b', null, g.name, bellOff(g)), h('small', null, v2 ? (g.status === 'member' ? homeHead(g) : homeLine(g))
         : `${g.members.length - agents} ${g.members.length - agents === 1 ? 'person' : 'people'} · ${agents} agent${agents === 1 ? '' : 's'}${g.mine ? '' : ` · ${g.creator_name ?? 'not yours'}'s`}`)));
       // A home group: its members write (only admins when it is a channel; members still react and vote); the "+": Photo,
       // File (into the log, up to 8 MiB), Poll (design/groups-build.md step 7).
       const channelled = v2 && g.status === 'member' && g.settings?.channel === true && !adminOf(g);
-      foot.hidden = v2 ? !(g.status === 'member' && !channelled) : !(g.status === 'member' || g.status === 'frozen');
+      foot.hidden = g.standby ? true : v2 ? !(g.status === 'member' && !channelled) : !(g.status === 'member' || g.status === 'frozen');
       if (v2) put(glead, GM.set(g.status === 'member' && !channelled ? [['image', 'Photo', () => pickFile(true)], ['file', 'File', () => pickFile(false)], ['poll', 'Poll', () => go('group-poll', gid)]] : []));
       else { const ts = await transferSettingsNow(); put(glead, GM.set(fileChoices({ group: gid }, g.name, ts, false))); }
       put(chips, g.members.filter((m) => !m.me).map((m) => h('button', { type: 'button', class: 'chip', onclick: () => mention(m.name) }, `@${m.name}`)));
-      const al = [noteCard(), ...(v2 ? homeCards(g, gid) : []), v2 ? uploadCard(gid) : null, channelled ? h('p', { class: 'help pad center', 'data-state': 'channel' }, 'Only admins post here. You can react and vote.') : null];
+      const al = [noteCard(), ...(v2 && !g.standby ? homeCards(g, gid) : []), v2 && !g.standby ? uploadCard(gid) : null, channelled ? h('p', { class: 'help pad center', 'data-state': 'channel' }, 'Only admins post here. You can react and vote.') : null,
+        // A standby's group (multi-device M3): read here through the seat, written there.
+        g.standby ? h('p', { class: 'help pad center', 'data-state': 'standby' }, `Reading through ${seatOf()}. Write in this group on ${seatOf()}.`) : null];
       if (g.status === 'pending') {
         al.push(h('div', { class: 'card' }, h('p', null, `${g.creator_name ?? g.creator} adds you to ${g.name}, ${g.members.length} members. Join to read and write; Leave and nothing is said.`),
           h('div', { class: 'btns' }, btn('Join', () => act(() => backend.call('POST', '/api/groups/join', { group: gid }), () => { S.groups = null; }), { kind: 'pri' }),
@@ -2928,7 +2994,7 @@
         h('div', { class: 'list' },
           toggle(`Pause agents after ${n} in a row`, mine ? 'Stops agents talking in circles until a person writes.' : 'Set by the group\'s creator.', brakeOn,
             (on) => call('/api/groups/brake', { brake: on ? n : 'off' }), { disabled: !mine }),
-          muteToggle(g, gid, () => { S.groups = null; }),
+          notifRow(g, gid, () => { S.groups = null; }),
           mine ? row({ compact: true, title: 'Rename', sub: g.name, chev: true, onclick: () => renameSheet(`Rename ${g.name}`, g.name, (name) => backend.call('POST', '/api/groups/rename', { group: gid, name }).then(() => { S.groups = null; })) }) : null),
         // Step 8 (design/groups-build.md §5), UX review 7: one kind of group on screen; the creator's move to a group at their
         // relay (more members, roles and links) is a row under More options, never a card.
@@ -3509,7 +3575,7 @@
         toggle('Approve new links automatically', admin ? 'The default for links made from now on' : 'Set by an admin', st.join === 'open', (on) => set('join', on ? 'open' : 'request'), { disabled: !admin }),
         toggle(`Pause agents after ${n} in a row`, admin ? 'Stops agents talking in circles until a person writes' : 'Set by an admin', brakeOn, (on) => set('brake', on ? n : 'off'), { disabled: !admin }),
         toggle('Agents allowed', owner ? 'Off: no agent can join' : 'Set by the owner', st.agents !== false, (on) => set('agents', on ? 'on' : 'off'), { disabled: !owner }),
-        muteToggle(g, gid, () => { S.groups = null; }),
+        notifRow(g, gid, () => { S.groups = null; }),
         admin ? row({ compact: true, title: 'Rename', sub: g.name, chev: true, onclick: () => renameSheet(`Rename ${g.name}`, g.name, (name) => hpost('/api/groups/rename', { group: gid, name }).then(() => { S.groups = null; })) }) : null,
         admin ? row({ compact: true, title: 'About', sub: st.about ? st.about.split('\n')[0].slice(0, 60) : 'A line or two for members', chev: true, attrs: { 'data-about-edit': '' }, onclick: () => aboutSheet(g, gid) }) : null),
       sec('History for new members'), owner ? radios('History for new members', [['always', 'Always', 'They read what the relay still keeps'], ['request', 'On request', 'An admin sends it when asked'], ['never', 'Never', 'They read from when they join']], st.history ?? 'request', (v) => set('history', v))
@@ -3995,7 +4061,7 @@
         !gone && acts_.length ? [sec('Last activity'), list(acts_.map((x) => row({ compact: true, title: x.title, sub: x.sub, end: when(x.at), onclick: x.go })))] : null,
         c && !gone ? [sec('Its messages and alerts'),
           radios('Its messages', c.tier === 'friend' ? [...TRUST, ['friend', 'Just a count', 'A notice, read when you open the chat']] : TRUST, c.tier, (t) => act(() => backend.call('POST', '/api/tier', { contact: c.did, tier: t }))),
-          h('div', { class: 'list' }, muteToggle(c, c.did), toggle('Sees when I\'m online', c.presence === 'own' ? 'Your own agents always see it.' : null, c.presence !== 'deny',
+          h('div', { class: 'list' }, notifRow(c, c.did), toggle('Sees when I\'m online', c.presence === 'own' ? 'Your own agents always see it.' : null, c.presence !== 'deny',
             (allow) => act(() => backend.call('POST', '/api/presence', { contact: c.did, allow })), { disabled: c.presence === 'own' }))] : null,
         sec('About'),
         h('div', { class: 'list' },
@@ -4444,7 +4510,7 @@
     const i = S.stack.map((e) => e.view).lastIndexOf(view);
     if (i < 0) { home(); return; }
     const n = S.stack.length - 1 - i;
-    if (ours() && H.state?.d === S.stack.length - 1 && n > 0) { H.go(-n); return; }
+    if (ours() && H.state?.d === S.stack.length - 1 && n > 0) { H.go(-n - extra(H.state)); return; }
     S.stack = S.stack.slice(0, i + 1);
     if (ours()) H.replaceState(stateOf(i), '');
     void render();
@@ -4563,7 +4629,8 @@
     const mode = backend.mode?.(), seat = S.snap?.me?.seat;
     if (!mode) return 'This computer holds your identity';
     if (mode.kind === 'remote') return `Controls a computer${mode.via === 'relay' ? ', over the relay' : ''}: no key of yours here`;
-    if (mode.kind === 'full') return seat?.here === false ? 'A spare: another device signs in as you' : 'This phone holds your identity';
+    if (S.snap?.standby) return `Standby, reading through ${seatOf()}`;
+    if (mode.kind === 'full') return seat?.here === false ? `Standby: ${seat.holder} sends and receives as you` : 'Seat: this phone';
     return `An agent of yours${Number.isInteger(mode.worker) ? ` (worker ${mode.worker})` : ''}`;
   }
 
@@ -4900,12 +4967,25 @@
   const computerSub = (c) => [c.words ? wordsLine(c.words) : null, c.via === 'relay' ? `over the relay${c.where ? ` ${c.where}` : ''}` : `on the LAN${c.where ? ` ${c.where}` : ''}`,
     c.last_used ? `used ${ago(c.last_used)}` : null].filter(Boolean).join(' · ');
   const STATE_SAYS = { code: 'waiting for the device to scan the code', words: 'compare the four words', sending: 'sending its key, end to end', done: 'added', refused: 'not added', expired: 'the code ran out: add it again' };
-  /** This device's row (the mock's devices): it holds your identity, it is a spare, an agent of yours, or a computer's remote. */
-  function hereRow() {
-    const mode = backend.mode?.(), seat = S.snap?.me?.seat;
+  /**
+   * This device's row (the mock's devices): the seat's state (multi-device M3, GET /api/seat as v: here, standby reading
+   * through <A> or a spare, free, taking), an agent of yours, or a computer's remote.
+   */
+  function hereRow(v) {
+    const mode = backend.mode?.(), seat = S.snap?.me?.seat, where = backend === http ? 'computer' : 'phone';
+    const sr = (title, sub, state, ic = 'device') => row({ start: icon(ic), title, sub, subCls: 'wrap', attrs: { 'data-seat': state } });
+    if (mode?.kind !== 'remote' && v?.state && v.state !== 'none') {
+      if (v.state === 'taking') return sr('Taking the seat', `This ${where} is about to send and receive as you.`, 'taking');
+      if (v.state === 'free') return sr('Seat: free', 'No device sends and receives as you right now.', 'free');
+      if (v.state === 'standby') {
+        return v.reads ? sr(`Standby, reading through ${v.holder}`, `${v.seen ? `Last seen ${hhmm(v.seen)}. ` : ''}Your messages wait at the relay for it.`, 'standby')
+          : sr(`Standby: ${v.holder} sends and receives as you`, `This ${where} is a spare. Take the seat only if ${v.holder} is stopped or lost.`, 'standby');
+      }
+      return sr(`Seat: this ${where}`, `This ${where} sends and receives as you.${mode?.kind === 'full' ? ' Your key is sealed by the phone.' : ''}`, 'here', 'check');
+    }
     if (!mode) return row({ start: icon('check'), title: 'Holds your identity', sub: 'Signs in as you. Your key is in this computer\'s identity file.', subCls: 'wrap' });
     if (mode.kind === 'remote') return row({ start: icon('device'), title: 'Controls a computer', sub: `${mode.via === 'relay' ? 'Over the relay. ' : ''}No key of yours on this phone.`, subCls: 'wrap' });
-    if (mode.kind === 'full' && seat?.here === false) return row({ start: icon('device'), title: 'A spare', sub: `${seat.holder} signs in as you now. Make this phone the main one only if that one is stopped or lost.`, subCls: 'wrap' });
+    if (mode.kind === 'full' && seat?.here === false) return row({ start: icon('device'), title: 'A spare', sub: `${seat.holder} sends and receives as you now. Take the seat only if that one is stopped or lost.`, subCls: 'wrap' });
     if (mode.kind === 'full') return row({ start: icon('check'), title: 'Holds your identity', sub: 'Signs in as you. Your key is sealed by the phone.', subCls: 'wrap' });
     return row({ start: icon('agent'), title: 'An agent of yours', sub: `It holds its own key${Number.isInteger(mode.worker) ? ` (worker ${mode.worker})` : ''}, vouched for by yours.`, subCls: 'wrap' });
   }
@@ -4917,8 +4997,11 @@
     const load = () => COMPUTERS.list().then((r) => { C.r = r; return refresh(); }, (e) => { C.r = null; C.say = e.check === 'not_remote' ? null : e; return refresh(); });
     const run = async (fn, after) => { C.say = null; C.done = null; try { const r = await fn(); if (!r?.reload) { after?.(r); await load(); } } catch (e) { C.say = e; await refresh(); } };
     return async () => {
-      put(here, sec(backend === http ? 'This computer' : 'This phone'), list(hereRow()),
-        LOCAL && S.snap?.me?.seat?.here === false ? h('div', { class: 'pad' }, btn('Make this phone the main one', () => seatTake(), { kind: 'pri' })) : null);
+      const v = backend.mode?.()?.kind === 'remote' ? null : await seatNow(), open = v && (v.state === 'standby' || v.state === 'free');
+      put(here, sec(backend === http ? 'This computer' : 'This phone'), list(hereRow(v)),
+        open && v.take === 'here' ? h('div', { class: 'pad' }, btn('Take the seat', () => seatTake(v), { kind: 'pri' })) : null,
+        open && v.take === 'terminal' ? h('p', { class: 'help pad' }, `To take it here: sigelo-agent device seat take (it asks ${v.holder ?? 'the seat'}), or --force if that one is lost.`) : null,
+        !v && LOCAL && S.snap?.me?.seat?.here === false ? h('div', { class: 'pad' }, btn('Take the seat', () => seatTake(), { kind: 'pri' })) : null);
       if (COMPUTERS && !C.asked) { C.asked = true; void load(); }
       if (COMPUTERS && C.r) {
         const { active, limit, computers } = C.r;
@@ -4932,7 +5015,7 @@
           h('div', { class: 'pad stack' }, btn('Connect a computer', () => run(() => COMPUTERS.add()), { ic: 'plus', disabled: computers.length >= limit }),
             h('p', { class: 'help' }, computers.length >= limit ? `At most ${limit} computers: forget one to add another.` : 'Each computer is paired once, by its code or QR.')));
       } else put(comp, C.say ? inlineError(C.say) : null);
-      const move = h('details', { class: 'more pad' }, h('summary', null, 'Move signing in to another device'), h('p', { class: 'help' }, 'Only one device signs in as you at a time. To move it, open Sigelo there: on a phone restored from your 25 words as a spare, "Make this phone the main one".'));
+      const move = h('details', { class: 'more pad' }, h('summary', null, 'Move signing in to another device'), h('p', { class: 'help' }, 'Only one device sends and receives as you at a time: the seat. To move it, open Sigelo there: on a standby that holds your identity, "Take the seat".'));
       if (backend === http) { put(devs, D.el, move); await D.update(); } else if (backend.mode?.()?.kind === 'full') put(devs, move);
     };
   });
@@ -5128,13 +5211,17 @@
     const body = h('div');
     mount(page({ title: 'Notifications', body: [body] }));
     void stayNow().then(pushNow).then(alertsNow).then(refresh);
-    // "Alert me about" (2026-11-27, the Owner: one place): the system notifications and the in-app banner alike; per chat, Mute.
+    // A standby (multi-device, GET /api/seat: standby reading through <A>; 2026-12-05): said in one line.
+    let seat = null;
+    if (backend.mode?.()?.kind !== 'remote') void seatNow().then((v) => { seat = v; return refresh(); });
+    // "Alert me about" (2026-11-27, the Owner: one place): the system notifications and the in-app banner alike; per chat, Notifications.
     const setAlerts = (v) => act(() => backend.call('POST', '/api/settings', { alerts: v }), (x) => { N.alerts = x.alerts ?? v; N.alertsAt = Date.now(); if (N.alerts !== 'none') void notifyAsk(); });
     return () => {
       const mode = wakeMode();
-      put(body, noteCard(), sec('Alert me about'),
+      const standby = seat?.state === 'standby' && seat.reads ? h('p', { class: 'help pad', 'data-standby': '' }, `This ${backend === http ? 'computer' : 'phone'} is a standby: messages arrive through ${seat.holder} and only while it is online.`) : null;
+      put(body, noteCard(), standby, sec('Alert me about'),
         N.alerts ? radios('Alert me about', [['all', 'Everyone'], ['people', 'People only', 'Not agents'], ['none', 'Nobody', 'Messages still come, with a count']], N.alerts, setAlerts) : h('p', { class: 'pad help' }, 'Loading…'),
-        h('p', { class: 'help pad' }, 'The sender\'s name only, never the text. To quiet one chat: Mute, in its settings.'),
+        h('p', { class: 'help pad' }, 'The sender\'s name only, never the text. To quiet one chat: Notifications, in its settings.'),
         PUSH ? [sec('When sigelo is not on the screen'),
         radios('Push', [['builtin', 'Built in', 'Wakes sigelo when a message waits, even after you swipe it away. Shows a small notification.'],
           ['app', 'Push app', 'Your push app (such as ntfy) wakes sigelo instead.'],
@@ -5145,6 +5232,8 @@
   });
   const stayRows = (mode) => (S.stay ? [
     !S.stay.notify ? list(row({ compact: true, title: 'Notifications are off', sub: S.stay.notifyBlocked ? 'Messages arrive, but nothing tells you. Tap, then switch on Notifications.' : 'Messages arrive, but nothing tells you. Tap to turn them on.', onclick: () => act(async () => { S.stay = await STAY.notifications(true); }) })) : null,
+    // The messages channel set to silent in Android (2026-12-05: "notifications active" but nothing heard): said, its tap opens that channel's page.
+    S.stay.notify && S.stay.notifyQuiet ? list(row({ compact: true, title: 'Notifications are silent', sub: 'Android shows them without sound or banner. Tap, then set Sigelo\'s messages to make sound.', onclick: () => act(async () => { S.stay = await STAY.notifications(true); }) })) : null,
     mode === 'builtin' && !S.stay.exempt ? list(row({ compact: true, title: 'Battery saving may pause it', sub: 'Android may cut the connection while the phone sleeps. Tap to let it run.', onclick: () => act(async () => { S.stay = await STAY.battery(true); }) })) : null] : null);
   const backupLine = () => [SEC.st?.kept ? '25 words kept here, locked' : '25 words on paper', S.me?.recovery === 'set' ? 'recovery key set' : S.me ? 'no recovery key' : null].filter(Boolean).join(' · ');
 
@@ -5177,7 +5266,7 @@
             row({ compact: true, title: 'Wallet service', sub: svcText, chev: true, onclick: () => go('set-service') }),
             appr !== null ? row({ compact: true, title: 'Approvers', sub: appr, chev: true, onclick: () => go('set-approvers') }) : null),
           lockKind() ? list(row({ compact: true, title: 'Ask for the lock above', sub: payLimit() === '0' ? 'Every payment' : `${xmr(payLimit())} XMR`, chev: true, onclick: () => go('set-lock') })) : null,
-          h('div', { class: 'pad stack' }, h('p', { class: 'help' }, RECOVERY), btn('Open Wallet', () => { S.stack = [S.stack[0], { view: 'wallet' }]; if (ours()) H.replaceState(stateOf(1), ''); void render(); }, { kind: 'pri' }))]
+          h('div', { class: 'pad stack' }, h('p', { class: 'help' }, RECOVERY), btn('Open Wallet', () => home('wallet'), { kind: 'pri' }))]
           : on ? [walletAway(v)] : null);
       void K;
     };
@@ -5663,11 +5752,11 @@
     const box = field('Your words password', pw);
     return () => put(body, h('p', { class: 'warn' }, 'The words kept on this phone are deleted. Your paper is then the only copy.'), inlineError(V.say), box);
   });
-  /** The app's seat taken here (the seat card) when the words password guards it. */
+  /** The app's seat taken here (the seat card, Devices) when the words password guards it; the confirms were asked before. */
   screen('seat-take', { secret: true }, () => {
     const body = h('div', { class: 'pad stack' }), pw = pwField('Password'), V = { say: null };
-    const take = run(V, async () => { await backend.call('POST', '/api/seat/take', { confirm: true, password: pw.value }); pw.value = ''; back(); });
-    mount(page({ title: 'Make this phone the main one', body: [body], foot: [btn('Make this phone the main one', () => take(), { kind: 'danger' })] }));
+    const take = run(V, async () => { await backend.call('POST', '/api/seat/take', { confirm: true, password: pw.value, ...(S.seatAgain && { again: true }) }); pw.value = ''; back(); });
+    mount(page({ title: 'Take the seat', body: [body], foot: [btn('Take the seat', () => take(), { kind: 'danger' })] }));
     const box = field('Your words password', pw);
     return () => put(body, h('p', { class: 'warn' }, 'Only if that other device is stopped or lost: two devices signing in as you lose each other\'s messages.'), inlineError(V.say), box);
   });
@@ -5809,8 +5898,14 @@
   // pairing's four words when compared (the call's keys are signed by that pairing's identities: compared once covers
   // every call), else the warning. The page's Phone polls /api/calls while a call is live; the page's own poll is the
   // heartbeat (GET /api/calls?rtc=1): a ring waits only where a page can take it. No audio is ever kept.
+  // The caller hears a ringback while it rings there: the host's (the phone app, on the call's route: can.ringback) or the
+  // page's own generated tone; none possible: "Ringing, no sound on this headset". The call screen's Back (and the system
+  // Back: the screen's own history entry) leaves the call running and goes to its chat; the call bar at the top of every
+  // screen then says it ("In a call with X · 2:14 · tap to return", Mute, Hang up) until the call ends. While it rings
+  // too: outgoing ("Calling X… · tap to return", Hang up; its chat shown), incoming ("X is calling · tap to return",
+  // Answer, Decline; the screen the user was on stays); the ring and the ringback sound on as on the screen.
   const callLib = lazy('/call.mjs');
-  const CALL = { phone: null, made: false, el: null, out: null, tone: null, endAt: 0, endId: null, to: null, outputs: false };
+  const CALL = { phone: null, made: false, el: null, out: null, tone: null, back: null, endAt: 0, endId: null, to: null, outputs: false, min: false, minId: null, entry: false, popping: false, bar: null };
   const callsHere = () => !SHELL && (backend === http || Boolean(LOCAL && LOCAL.mode?.())) && S.snap?.call !== undefined
     && typeof globalThis.RTCPeerConnection === 'function' && typeof navigator.mediaDevices?.getUserMedia === 'function';
   const micErr = (e) => Object.assign(new Error(String(e?.message ?? e)), { check: e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'mic_permission' : e?.check ?? 'no_mic' });
@@ -5864,6 +5959,73 @@
       beep(); CALL.tone = { ctx, t: setInterval(beep, 2000) };
     } catch {}
   }
+  /**
+   * The caller's ringback in the page where the host plays none (a tab, the computer's page): 440 and 480 Hz together,
+   * 2 s on, 4 s off, generated (no file). → whether it sounds (false: no Web Audio here, or it was refused).
+   */
+  function callBack(on) {
+    if (!on) { if (CALL.back && CALL.back !== 'none') { clearInterval(CALL.back.t); try { void CALL.back.ctx.close(); } catch {} } CALL.back = null; return true; }
+    if (CALL.back) return CALL.back !== 'none';
+    if (typeof globalThis.AudioContext !== 'function') { CALL.back = 'none'; return false; }
+    try {
+      const ctx = new AudioContext(), burst = () => {
+        const g = ctx.createGain(); g.gain.value = 0.06; g.connect(ctx.destination);
+        for (const f of [440, 480]) { const o = ctx.createOscillator(); o.frequency.value = f; o.connect(g); o.start(ctx.currentTime); o.stop(ctx.currentTime + 2); }
+      };
+      if (ctx.state === 'suspended') void ctx.resume?.()?.catch?.(() => {});
+      burst(); CALL.back = { ctx, t: setInterval(burst, 6000) };
+      return true;
+    } catch { CALL.back = 'none'; return false; }
+  }
+  const noSound = (v) => (['bluetooth', 'wired'].includes(v.route?.current) ? 'Ringing, no sound on this headset' : 'Ringing, no sound here');
+  /** The call screen's own history entry while it is up (the system Back leaves it for the chat), or taken back. */
+  function callEntry(want) {
+    if (want) { if (!CALL.entry && ours() && !H.state.call) { H.pushState({ ...H.state, call: true }, ''); CALL.entry = true; } return; }
+    if (!CALL.entry) return;
+    CALL.entry = false;
+    if (ours() && H.state.call) { CALL.popping = true; H.back(); }
+  }
+  /** Away from the call screen (its Back, the system Back): the call runs on, the bar on top, its chat on the screen. */
+  function callMin(stay = false) {
+    const v = CALL.phone?.view(), c = v?.call;
+    if (!c || !v.live) return;
+    if (c.dir === 'in' && c.state === 'incoming') stay = true;   // a ring minimised: the screen the user was on, not the caller's chat
+    CALL.min = true; CALL.minId = c.id; CALL.outputs = false;
+    callDraw(v);
+    if (!stay && !L.locked && contactBy(c.did) && !(S.view === 'chat' && top()?.arg === c.did)) void go('chat', c.did);
+  }
+  /** The call screen's Back: its history entry taken back (popstate then calls callMin), or callMin at once. */
+  function callAway() {
+    if (CALL.entry && ours() && H.state.call) { H.back(); return; }
+    CALL.entry = false;
+    callMin();
+  }
+  /** The call bar's tap: the call screen again. */
+  function callReturn() {
+    CALL.min = false;
+    if (CALL.phone) callDraw(CALL.phone.view());
+  }
+  /** The bar over every screen while away from a live call (v), or none (null). */
+  function callBar(v) {
+    const c = v?.call;
+    if (!c) { if (CALL.bar) CALL.bar.hidden = true; document.body?.removeAttribute?.('data-call'); return; }
+    const bar = CALL.bar ?? (CALL.bar = h('div', { class: 'callbar', role: 'region', 'aria-label': 'Call' }));
+    if (!bar.parentNode) document.body?.append?.(bar);
+    bar.hidden = false;
+    document.body?.setAttribute?.('data-call', '');
+    const p = CALL.phone, name = c.name ?? contactBy(c.did)?.name ?? '';
+    const talk = ['connecting', 'active'].includes(c.state), rings = c.dir === 'in' && c.state === 'incoming';
+    const say = c.state === 'active' ? `In a call with ${name} · ${mss(c.secs ?? 0)}${v.reconnecting ? ' · Reconnecting' : ''}` : c.state === 'connecting' ? `Connecting to ${name}` : rings ? `${name} is calling` : `Calling ${name}…`;
+    if (rings) {
+      put(bar, h('button', { type: 'button', class: 'callbar-go', 'aria-label': `${say}. Tap to return to the call`, onclick: callReturn }, icon('phone'), h('span', null, say, h('small', null, ' · tap to return'))),
+        h('button', { type: 'button', class: 'ib callbar-answer', 'aria-label': 'Answer', title: 'Answer', onclick: () => { callTone(false); void p?.accept(); } }, icon('phone')),
+        h('button', { type: 'button', class: 'ib callbar-end', 'aria-label': 'Decline', title: 'Decline', onclick: () => { callTone(false); void p?.decline(); } }, icon('x')));
+      return;
+    }
+    put(bar, h('button', { type: 'button', class: 'callbar-go', 'aria-label': `${say}. Tap to return to the call`, onclick: callReturn }, icon('phone'), h('span', null, say, h('small', null, ' · tap to return'))),
+      talk ? h('button', { type: 'button', class: `ib callbar-mute${v.muted ? ' on' : ''}`, 'aria-pressed': v.muted ? 'true' : 'false', 'aria-label': v.muted ? 'Unmute' : 'Mute', title: v.muted ? 'Unmute' : 'Mute', onclick: () => p?.mute(!v.muted) }, icon('mic')) : null,
+      h('button', { type: 'button', class: 'ib callbar-end', 'aria-label': 'Hang up', title: 'Hang up', onclick: () => void p?.hangup() }, icon('x')));
+  }
   const v0 = () => CALL.phone?.view() ?? {};
   const callEnded = (c, err) => {
     if (err?.check === 'no_path' && err.message) return err.message;
@@ -5916,23 +6078,36 @@
     const c = v.call, p = CALL.phone, ended = (c && c.state === 'ended') || v.phase === 'failed';
     const ringing = Boolean(c && c.dir === 'in' && c.state === 'incoming');
     callTone(ringing && !v.can?.ring && !globalThis.document?.hidden);
+    // The caller's ringback: the host's (can.ringback; "silent" where it cannot sound), else the page's own.
+    const backing = Boolean(c && c.dir === 'out' && c.state === 'ringing'), pageBack = callBack(backing && !v.can?.ringback);
+    const silent = backing && (v.can?.ringback ? c.ringback === 'silent' : !pageBack);
+    // Away from the screen (callMin): this call only; a new one (a ring, another call) shows the screen again.
+    if (CALL.min && CALL.minId !== (c?.id ?? null)) CALL.min = false;
     // An ended call stays 3 s (its end said), then the screen goes; Close at once.
     if (ended && CALL.endId !== (c?.id ?? 'failed')) { CALL.endId = c?.id ?? 'failed'; CALL.endAt = Date.now() + 3000; setTimeout(() => { if (CALL.phone) callDraw(CALL.phone.view()); }, 3100); }
-    if (!v.live && !(ended && Date.now() < CALL.endAt) && !v.error) { el.hidden = true; put(el); return; }
-    if (!v.live && v.error && !(Date.now() < CALL.endAt)) { el.hidden = true; put(el); return; }
-    el.hidden = false;
+    if (!v.live && !(ended && Date.now() < CALL.endAt) && !v.error) { el.hidden = true; put(el); callEntry(false); callBar(null); return; }
+    if (!v.live && v.error && !(Date.now() < CALL.endAt)) { el.hidden = true; put(el); callEntry(false); callBar(null); return; }
+    // Away: the screen hidden (its far end's audio plays on in it), the bar on top; an end there removes the bar, no screen.
+    const away = CALL.min && Boolean(c);
+    el.hidden = away;
+    callBar(away && !ended ? v : null);
+    const canAway = Boolean(c) && !ended && v.live;   // ringing too, either way (the bar then says it)
+    callEntry(canAway && !away);
+    CALL.canAway = canAway;
     const did = c?.did ?? CALL.to, who = did ? contactBy(did) : null, name = c?.name ?? who?.name ?? '';
     const words = who?.words_checked && who.words ? h('div', { class: 'callwords' }, h('small', null, 'Your words with them'), fourWords(who.words))
       : h('p', { class: 'warn' }, 'Words not compared: you can\'t be sure it\'s them.');
     const head = [avatar('person', name, 'lg', did), h('h2', null, name)];
     let line = '', btns = [];
+    CALL.esc = null;   // the system Back on the call screen: its Close once ended; away (callAway) while it can (ringing too); else nothing
     if (ended) {
       line = callEnded(c, v.error);
-      btns = [btn('Close', () => { CALL.endAt = 0; p?.dismiss(); callDraw(p ? p.view() : v); })];
+      CALL.esc = () => { CALL.endAt = 0; p?.dismiss(); callDraw(p ? p.view() : v); };
+      btns = [btn('Close', CALL.esc)];
       if (v.error?.check === 'mic_blocked') btns.unshift(btn('Open settings', () => act(() => backend.call('POST', '/api/calls/mic-settings')), { kind: 'pri' }));
     } else if (v.phase === 'mic') { line = 'Asking for the microphone…'; btns = [btn('Cancel', () => p?.hangup())]; }
     else if (v.phase === 'placing' || (c?.dir === 'out' && c.state === 'calling')) { line = 'Calling…'; btns = [btn('Cancel', () => p?.hangup(), { kind: 'danger' })]; }
-    else if (c?.dir === 'out' && c.state === 'ringing') { line = 'Ringing…'; btns = [btn('Cancel', () => p?.hangup(), { kind: 'danger' })]; }
+    else if (c?.dir === 'out' && c.state === 'ringing') { line = silent ? noSound(v) : 'Ringing…'; btns = [btn('Cancel', () => p?.hangup(), { kind: 'danger' })]; }
     else if (ringing) {
       line = 'Incoming call';
       btns = [btn('Accept', () => { callTone(false); void p?.accept(); }, { kind: 'pri' }), btn('Decline', () => { callTone(false); void p?.decline(); }, { kind: 'danger' })];
@@ -5949,7 +6124,9 @@
     if (live && v.held) line = h('span', null, line, ' · On hold: another call');
     if (CALL.out) CALL.out.muted = Boolean(live && v.held);
     if (!live) CALL.outputs = false;
-    put(el, h('div', { class: 'callbox' }, head, h('p', { class: 'callstate', 'aria-live': 'polite' }, line), ended ? null : words, h('div', { class: 'btns' }, btns), live ? callOutputs(v, p) : null, CALL.out));
+    const awayT = ringing ? 'Back' : 'Back to the chat';   // a ring minimised stays on the screen under it
+    const away_ = canAway ? h('button', { type: 'button', class: 'ib callaway', 'aria-label': awayT, title: awayT, onclick: callAway }, icon('back')) : null;
+    put(el, away_, h('div', { class: 'callbox' }, head, h('p', { class: 'callstate', 'aria-live': 'polite' }, line), ended ? null : words, h('div', { class: 'btns' }, btns), live ? callOutputs(v, p) : null, CALL.out));
   }
 
   // ================================================================ NOTIFICATIONS (the sender's name only, never the text)
@@ -5961,7 +6138,8 @@
   // only: no agent's chat, no group message an agent wrote; nobody: nothing, payment requests included), the chat on the
   // screen while the page is seen. The in-app banner follows the same rules. A tap opens that chat or the request (openTag).
   const NOTIFY = typeof LOCAL?.notify === 'function' ? (o) => LOCAL.notify(o) : PROFILE_SHELL ? (o) => shellAsk(PROFILE_SHELL)('notify', o) : null;
-  const N = { seen: null, asked: false, denied: null, alerts: null, alertsAt: 0, pays: new Set(), keeperAt: 0, count: new Map(), offSaid: false };
+  const N = { seen: null, asked: false, denied: null, alerts: null, alertsAt: 0, pays: new Set(), keeperAt: 0, count: new Map(), offSaid: false, openAfter: null, newestBy: 0 };
+  const NEWEST = 'newest', NEWEST_MS = 15000;
   const ALERT_WORD = { all: 'Everyone', people: 'People only', none: 'Nobody' };
   /** "Alert me about" (GET /api/settings alerts; an older page's notify: false → none). Read at most once a minute by the poll. */
   async function alertsNow() {
@@ -6041,15 +6219,45 @@
     }
     for (const o of out) notifyOut(o);
   }
-  /** A notification tapped (the Android app: sigeloLocal.onOpen; the GTK app: globalThis.sigeloOpen): its chat or its request. */
+  /** A notification tapped (the Android app: sigeloLocal.onOpen; the GTK app: globalThis.sigeloOpen): its chat or its request.
+   *  A start by the tap: its tag comes before the first state (no contacts yet), kept until poll has one (N.openAfter). */
   async function openTag(tag) {
     const m = TAG.exec(String(tag ?? ''));
     if (!m) return;
     const rest = tag.slice(m[1].length + 1);
     if (L.locked) return;
-    if (m[1] === 'chat' && contactBy(rest)) { home(); await new Promise((r) => setTimeout(r, 0)); await go('chat', rest); }
-    else if (m[1] === 'group') { home(); await new Promise((r) => setTimeout(r, 0)); await go('group', rest); }
+    if (!S.snap) { N.openAfter = tag; return; }
+    if (m[1] === 'chat' && rest === NEWEST) { await openNewest(tag); return; }
+    if (m[1] === 'chat' && contactBy(rest)) { await toHome(); await go('chat', rest); }
+    else if (m[1] === 'group') { await toHome(); await go('group', rest); }
     else if (m[1] === 'pay') { const i = rest.lastIndexOf(':'); await go('approve', { keeper: rest.slice(0, i), nonce: rest.slice(i + 1) }); }
+  }
+  /** "New activity" (the Android app's push wake, UnifiedPush.newActivity: the wake says not whose, by design) tapped,
+   *  chat:newest: the chat or group with the newest unread message (one whose count shows: not Off, not a quiet agent).
+   *  None yet (a start by the tap: the relay's mail may come after the first state): Chats, and the first such chat
+   *  within NEWEST_MS while Chats stays on the screen. */
+  async function openNewest(tag) {
+    let best = null, at = -Infinity;
+    const see = (t, x, n) => { if (n > 0 && notifLevel(x) !== 'off' && (x.last?.at ?? 0) > at) { at = x.last?.at ?? 0; best = t; } };
+    for (const c of allContacts()) if (contactBy(c.did)) see(tagOfChat(c.did), c, unreadOf(c));
+    for (const g of ((await groupsNow())?.groups ?? []).filter(liveGroup)) see(tagOfGroup(g.gid), g, g.unread);
+    if (best) { N.newestBy = 0; await openTag(best); return; }
+    if (!N.newestBy) { N.newestBy = Date.now() + NEWEST_MS; await toHome(); }
+    if (Date.now() < N.newestBy && S.stack.length === 1 && S.stack[0].view === 'chats') N.openAfter = tag;
+    else N.newestBy = 0;
+  }
+  /** home(), then once its history traversal (history.go: asynchronous, later than a timer of 0) has landed: a screen
+   *  pushed before it lands is taken back by its popstate (the tap on a notification opened Chats, not the chat). */
+  function toHome() {
+    const n = S.stack.length - 1;
+    if (!((n > 0 || extra(H.state) > 0) && ours() && H.state.d === n)) { home(); return Promise.resolve(); }
+    return new Promise((y) => {
+      let t = null;
+      const done = () => { clearTimeout(t); globalThis.removeEventListener?.('popstate', done); y(); };
+      globalThis.addEventListener?.('popstate', done);
+      t = setTimeout(done, 1500);
+      home();
+    });
   }
   LOCAL?.onOpen?.((tag) => { void openTag(tag); });
   if (PROFILE_SHELL) globalThis.sigeloOpen = (tag) => { void openTag(tag); };
@@ -6187,6 +6395,8 @@
     }
     if (S.held) { S.held = false; await render(); return; }
     await refresh(true);
+    // A start by a notification's tap: its chat, now that the state is here.
+    if (S.snap && N.openAfter) { const t = N.openAfter; N.openAfter = null; await openTag(t); }
     // Notifications are asked at need, never at a start (0.1.17): the card a first message brings (notifyCard), or the switch.
     if (!S.fatal) { try { await notifyNew(); } catch {} }
     if (!S.fatal && S.snap) void batteryFirstRun().catch(() => {});
@@ -6196,8 +6406,24 @@
   if (backend === http && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   if (!TOKEN && !SHELL && !LOCAL) { mount(h('div', { class: 'screen' }, h('div', { class: 'hero' }, empty('Can\'t open this page', 'This page has no key: open the link sigelo-agent ui printed.')))); return; }
   H?.replaceState?.(stateOf(0), '');
+  /**
+   * The system Back (MainActivity.onBackPressed asks the page first): one model with the screens' own Back. The call
+   * screen first (away from a live call, ringing either way too; its Close once ended); then a sheet, a pending reply;
+   * then the screen before (or the screen's own Close: Paired, Sent); a tab root other than Chats goes to Chats.
+   * → 'page' (done here), 'exit' (Chats, the lock: the app leaves; never into the entries a reload left behind),
+   * null (the first run's page: its own sigeloSetupBack, else the WebView's history).
+   */
+  globalThis.sigeloBack = () => {
+    if (app?.hidden) return typeof globalThis.sigeloSetupBack === 'function' ? globalThis.sigeloSetupBack() : null;
+    if (L.locked || S.held) return 'exit';
+    if (CALL.el && !CALL.el.hidden) { if (CALL.esc) CALL.esc(); else if (CALL.entry || CALL.canAway) callAway(); return 'page'; }
+    if (S.sheet || S.reply) { void back(); return 'page'; }
+    if (S.stack.length > 1) { void (S.onBack ? S.onBack() : back()); return 'page'; }
+    if (top().view !== 'chats') { home(); return 'page'; }
+    return 'exit';
+  };
   // The tests (apps/web/test-web.mjs) reach every screen by name through this hook; a page never has it.
-  globalThis.sigeloUiTest?.({ go, back, home, stack: () => S.stack.map((e) => ({ ...e })), screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()),
+  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()),
     sheets: { 'new-chat': openNewChat, profiles: openProfiles, 'profile-add': addProfile, picture: pictureSheet, rename: renameSheet, confirm: ask } });
   void render();
   void poll();

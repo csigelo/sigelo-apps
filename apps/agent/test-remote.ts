@@ -169,7 +169,7 @@ await page.close();
 {
   const all = [...readFileSync(join(import.meta.dirname, 'UI-API.md'), 'utf8').matchAll(/^\| `((?:GET|POST) \/api\/[a-z_/-]+)`/gm)].map((m) => m[1]!);
   // The device routes (D4) are documented too, and in no scope: deviceRoute refuses them before any scope.
-  const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic'].includes(x) && !x.includes(' /api/calls'));
+  const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), seats = all.filter((x) => rm.seatRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !seats.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic'].includes(x) && !x.includes(' /api/calls'));
   const [r, c, a] = [rm.SCOPES.read, rm.SCOPES.chat, rm.SCOPES.all];
   const calls = all.filter((x) => x.includes(' /api/calls'));
   ok('remote: the call routes of UI-API.md are in no scope, refused 403 remote', calls.length >= 10 && !calls.some((x) => a.has(x) || c.has(x) || r.has(x))
@@ -177,6 +177,8 @@ await page.close();
   ok('remote: every UI-API.md route but the device ones is in scope all; read ⊂ chat ⊂ all', routes.length >= 17 && routes.every((x) => a.has(x)) && a.size === routes.length
     && [...r].every((x) => c.has(x)) && [...c].every((x) => a.has(x)), JSON.stringify(routes.filter((x) => !a.has(x))));
   ok('remote: the device routes of UI-API.md (list, add, confirm, words, scan, revoke, sync) are in no scope', devices.length === 7 && !devices.some((x) => a.has(x) || c.has(x) || r.has(x)), JSON.stringify(devices));
+  ok('remote: the seat routes of UI-API.md (GET /api/seat, POST /api/seat/take) are in no scope, refused 403 remote at any scope', seats.length === 2 && !seats.some((x) => a.has(x) || c.has(x) || r.has(x))
+    && (await Promise.all(seats.map(async (x) => (await rm.remoteCall('all', { method: x.split(' ')[0]!, path: x.split(' ')[1]! }, {}, async () => [200, {}]))))).every(([st, b]) => st === 403 && (b as { error: { check: string } }).error.check === 'remote'), JSON.stringify(seats));
 }
 
 // ── review 2026-10-28: a code that pairs is read only by the scope that may pair (MEDIUM 8); the LAN
@@ -424,6 +426,10 @@ else {
     ok('remote e2e home groups: sync → 200; every action on a gid that is none → 404 group_unknown; a code that is none → 400',
       hsy.status === 200 && hgs.every((x) => x.status === 404 && x.body.error.check === 'group_unknown') && hpv.status === 400, JSON.stringify([hsy, hgs, hpv]).slice(0, 900));
     for (const x of [...HGR, 'POST /api/groups/sync', 'POST /api/groups/preview']) done_.set(x, 200);
+    // A standby's "Get the file" (multi-device M2), sealed (scope all): on this page (no standby) a contact that is none → 404.
+    const ff = await call('POST', '/api/files/fetch', { contact: 'did:sigelo:zNope', n: 1 });
+    ok('remote e2e files/fetch: reaches the route (a contact that is none → 404 not_contact)', ff.status === 404 && ff.body.error.check === 'not_contact', JSON.stringify(ff));
+    done_.set('POST /api/files/fetch', 200);
     const all = [...rm.SCOPES.all], missed = all.filter((x) => done_.get(x) !== 200);
     ok(`remote e2e: every route in scope all answered 200 sealed (${all.length})`, missed.length === 0, JSON.stringify(missed));
   } finally {

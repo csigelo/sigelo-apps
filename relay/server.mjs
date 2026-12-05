@@ -345,7 +345,7 @@ export async function startRelay(cfg) {
     keepaliveLimit: KEEPALIVE_MAX,
   });
   policy.attach?.({ broker, notify: m.notify, inform: m.inform, sessionOf: a.sessionOf });   // M4: a login's operator/licence notice, then its group tier
-  broker.on('clientDisconnect', (client) => { log(`disconnect ${a.prefixOf(client)}`); presence.end(client, a.sessionOf(client)?.account); home?.gone(client); });
+  broker.on('clientDisconnect', (client) => { log(`disconnect ${a.prefixOf(client)}`); presence.end(client, a.sessionOf(client)?.account); home?.gone(client); m.gone(client); });
   const onError = (client, err) => { if (!err.login) log(`error ${a.prefixOf(client)} ${err.check ?? 'protocol'}`); };
   broker.on('clientError', onError);
   broker.on('connectionError', onError);

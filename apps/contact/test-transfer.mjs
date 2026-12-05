@@ -18,8 +18,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keygen } from 'sigelo';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  CHUNK, DATA_MAX, FRAME, HIGH, LOW, MAX_SIZE, OUTSTANDING, REASONS, T, TRANSFER_LABEL, Have, Pull, Serve, channelLabel, checkMessage, chunkLength, chunksOf,
-  deframer, enframe, frames, listOf, manifest, newId, pathOrder, readFrame, torRoles,
+  CHUNK, DATA_MAX, FRAME, HASHES_PER_FRAME, HIGH, LOW, MAX_SIZE, OUTSTANDING, REASONS, SEAL, T, TRANSFER_LABEL, TRANSFER_V1, Have, Pull, Serve, channelLabel, checkMessage, chunkLength, chunksOf,
+  deframer, enframe, frameKey, frames, listOf, manifest, newId, newKey, pathOrder, readFrame, sealedChannel, sealer, torRoles,
 } from './transfer.mjs';
 
 let count = 0;
@@ -78,11 +78,43 @@ const NOW = Date.parse('2026-11-03T12:00:00Z') / 1000;
   for (const [f, what] of [[new Uint8Array([9, 0]), 'type 9'], [new Uint8Array([T.WANT, 0, 0]), 'a short WANT'], [new Uint8Array(FRAME + 1), 'past 64 KiB'], [new Uint8Array([T.END, 99]), 'an END reason past the list'], [new Uint8Array([T.LIST, 0, 0, 0, 0, 1]), 'a LIST of part of a hash']]) {
     ok(checkOf(() => readFrame(f)) === 'transfer_frame', `readFrame, ${what}: transfer_frame`);
   }
-  ok(frames.data(0, 0, new Uint8Array(DATA_MAX)).length === FRAME && Math.ceil(CHUNK / DATA_MAX) === 17, 'a full DATA frame is 64 KiB; a chunk goes in 17');
+  ok(frames.data(0, 0, new Uint8Array(DATA_MAX)).length === FRAME - SEAL && SEAL === 28 && Math.ceil(CHUNK / DATA_MAX) === 17, 'a full DATA frame is 64 KiB less the 28 bytes /1 seals with; a chunk still goes in 17');
+  ok(frames.list(0, new Uint8Array(HASHES_PER_FRAME * 32)).length + SEAL <= FRAME && frames.list(0, new Uint8Array((HASHES_PER_FRAME + 1) * 32)).length + SEAL > FRAME, `a full LIST frame sealed fits 64 KiB (${HASHES_PER_FRAME} hashes)`);
   const df = deframer(), parts = [enframe(frames.want(1, 2)), enframe(frames.end('done'))], all = new Uint8Array([...parts[0], ...parts[1]]);
   const got = [...df(all.subarray(0, 5)), ...df(all.subarray(5, 12)), ...df(all.subarray(12))];
   ok(got.length === 2 && readFrame(got[0]).n === 2 && readFrame(got[1]).reason === 'done', 'stream frames: split anywhere, read whole');
   ok(checkOf(() => deframer()(new Uint8Array([0, 1, 0, 1]))) === 'transfer_frame', 'a stream frame length past 64 KiB: transfer_frame');
+
+  // sigelo-transfer/1: the key in the manifest, the frames sealed (design/pq-kex.md §2).
+  const key = newKey(), mk = manifest({ id: 'ab'.repeat(16), name: 'film.mkv', size: bytes.length, sha256: m.sha256, hashes, now: NOW, key });
+  ok(TRANSFER_V1 === 'sigelo-transfer/1' && /^[0-9a-f]{64}$/.test(key) && mk.key === key && checkOf(() => checkMessage(mk)) === 'accepted' && !('key' in m), 'a manifest with key (64 hex): accepted; without one, as before (no key member)');
+  for (const [x, what] of [[{ ...mk, key: key.toUpperCase() }, 'in capitals'], [{ ...mk, key: key.slice(2) }, 'short'], [{ ...mk, key: null }, 'null'], [{ ...offer, key }, 'on an offer']]) ok(checkOf(() => checkMessage(x)) === 'transfer_message', `checkMessage, a key ${what}: transfer_message`);
+  ok(checkOf(() => checkMessage({ typ: 'end', id, reason: 'transfer_downgrade' })) === 'accepted' && readFrame(frames.end('transfer_downgrade')).reason === 'transfer_downgrade', 'end transfer_downgrade: a reason');
+  ok(channelLabel(id, 3, true) === `sigelo-transfer/1 ${id} 3` && channelLabel(id, 3, false) === `sigelo-transfer/0 ${id} 3`, 'channel label: /1 for a manifest with key, /0 without');
+  const fk = frameKey(key, id, 1);
+  ok(fk.length === 32 && Buffer.from(fk).equals(Buffer.from(frameKey(Buffer.from(key, 'hex'), id, 1))) && !Buffer.from(fk).equals(Buffer.from(frameKey(key, id, 2))) && !Buffer.from(fk).equals(Buffer.from(frameKey(key, 'ef'.repeat(16), 1))),
+    'the frame key: one per transfer and attempt');
+  // The frame key pinned: HKDF-SHA256(key, salt "sigelo-transfer/1", info id ‖ attempt u32 BE), as node:crypto computes it.
+  const { hkdfSync } = await import('node:crypto');
+  const want = Buffer.from(hkdfSync('sha256', Buffer.alloc(32, 7), Buffer.from('sigelo-transfer/1'), Buffer.concat([Buffer.from(id, 'hex'), Buffer.from([0, 0, 0, 3])]), 32));
+  ok(want.equals(Buffer.from(frameKey(new Uint8Array(32).fill(7), id, 3))), 'the frame key is node:crypto\'s HKDF of the same inputs');
+  const box = sealer(key, id, 1), full = frames.data(0, 0, new Uint8Array(DATA_MAX).fill(5)), sealed = await box.seal(full);
+  ok(sealed.length === FRAME && sealed.length - full.length === 28 && sealed[0] === T.DATA, `a full DATA frame sealed: exactly 65,536 bytes (${sealed.length}), 28 more, its type byte in clear`);
+  const back = await box.open(sealed);
+  ok(Buffer.from(back).equals(Buffer.from(full)) && !Buffer.from(sealed.subarray(13, 13 + 64)).equals(Buffer.from(full.subarray(1, 65))), 'opens to the frame; the body is not in clear');
+  const s1 = await box.seal(frames.want(1, 2)), s2 = await box.seal(frames.want(1, 2));
+  ok(s1.length === 7 + 28 && !Buffer.from(s1).equals(Buffer.from(s2)), 'a WANT sealed: 35 bytes, a fresh nonce each time');
+  const refusedOpen = async (x, b = box) => { try { await b.open(x); return 'accepted'; } catch (e) { return e.check; } };
+  const flip = (x, i) => { const y = x.slice(); y[i] ^= 1; return y; };
+  ok(await refusedOpen(flip(sealed, 0)) === 'transfer_seal' && await refusedOpen(flip(sealed, 5)) === 'transfer_seal' && await refusedOpen(flip(sealed, 40000)) === 'transfer_seal' && await refusedOpen(flip(sealed, sealed.length - 1)) === 'transfer_seal',
+    'one bit flipped (the type, the nonce, the body, the tag): transfer_seal');
+  ok(await refusedOpen(sealed, sealer(key, id, 2)) === 'transfer_seal' && await refusedOpen(sealed, sealer(key, 'ef'.repeat(16), 1)) === 'transfer_seal' && await refusedOpen(sealed, sealer(newKey(), id, 1)) === 'transfer_seal',
+    'another attempt, another transfer, another key: transfer_seal (a frame cannot be replayed across them)');
+  ok(await refusedOpen(new Uint8Array(FRAME + 1)) === 'transfer_seal' && await refusedOpen(s1.subarray(0, 29)) === 'transfer_seal', 'a sealed frame past 64 KiB, or too short to hold a frame: transfer_seal');
+  ok(await (async () => { try { await box.seal(new Uint8Array(FRAME - SEAL + 1)); return 'accepted'; } catch (e) { return e.check; } })() === 'transfer_frame', 'a frame too large to seal within 64 KiB: transfer_frame');
+  // AES-256-GCM over full frames, this machine (design/pq-kex.md §5 measured WebCrypto at 83 MB/s on the phone).
+  { const t0 = performance.now(), n = 160; for (let i = 0; i < n; i++) await box.open(await box.seal(full)); const ms = performance.now() - t0;
+    console.log(`sigelo-transfer/1 seal+open of full frames, WebCrypto here: ${(n * full.length / 1e6 / (ms / 1000)).toFixed(0)} MB/s; overhead ${SEAL} B a frame, ${(100 * SEAL / FRAME).toFixed(3)} %`); }
 
   // The bitmap.
   const h = new Have(10);
@@ -130,9 +162,12 @@ export function fakePair({ dropAfter = Infinity, alter = () => null } = {}) {
   return [end(a, b), end(b, a), { a, b }];
 }
 /** One attempt: the sender serving bytes, the receiver pulling into disk (a Map). → { reason, disk, have, hashes, maxOut }. */
-export function attempt(bytes, m, hashes, { have, known = null, drop, alter, readHook, disk = new Map() } = {}) {
+export function attempt(bytes, m, hashes, { have, known = null, drop, alter, readHook, disk = new Map(), key = null, bad = [] } = {}) {
   return new Promise((resolve) => {
-    const [ca, cb, raw] = fakePair({ dropAfter: drop, alter });
+    const [ra, rb, raw] = fakePair({ dropAfter: drop, alter });
+    // sigelo-transfer/1: both ends sealed under the key (alter then sees sealed frames).
+    const wrap = (c) => (key ? sealedChannel(c, { key, id: m.id, attempt: 1, onBad: (e) => bad.push(e.check) }) : c);
+    const ca = wrap(ra), cb = wrap(rb);
     let ends = 0, result = {}, maxBuf = 0, out = 0, maxOut = 0;
     const done = () => { if (++ends === 2) resolve({ ...result, disk, have, maxBuf, maxOut }); };
     const serve = new Serve({ m, hashes, channel: ca, read: async (i) => { await readHook?.(i); maxBuf = Math.max(maxBuf, raw.a.buffered); return bytes.subarray(i * CHUNK, (i + 1) * CHUNK); }, onEnd: (r, o) => { result.sender = r; result.senderRemote = o.remote; done(); } });
@@ -202,6 +237,28 @@ export function attempt(bytes, m, hashes, { have, known = null, drop, alter, rea
   const ended = new Promise((res) => new Serve({ m, hashes, channel: ca, read: async () => new Uint8Array(1), onEnd: (r) => res(r) }).start());
   cb.send(frames.want(m.chunks - 1, 2));
   ok(await ended === 'cancelled', 'a WANT past the file: the sender ends it');
+
+  // sigelo-transfer/1 over the fake channel: a whole file sealed, a drop and the resume, a frame altered on the way.
+  const key = newKey(), mk = { ...m, key };
+  let maxSealed = 0, clear = 0;
+  const watch = (f) => { maxSealed = Math.max(maxSealed, f.length); if (f[0] === T.DATA && Buffer.from(f).includes(Buffer.from(bytes.subarray(CHUNK, CHUNK + 32)))) clear++; return null; };
+  const s1 = await attempt(bytes, mk, hashes, { have: new Have(m.chunks), key, alter: watch });
+  ok(s1.receiver === 'done' && s1.sender === 'done' && s1.have.done() && Buffer.concat([...Array(m.chunks).keys()].map((i) => s1.disk.get(i))).equals(Buffer.from(bytes)), '/1: a whole file sealed, done on both sides, whole', JSON.stringify({ r: s1.receiver, s: s1.sender }));
+  ok(maxSealed === FRAME && clear === 0, `/1: the largest frame on the channel is 65,536 bytes sealed (${maxSealed}); no file bytes in clear (${clear})`);
+  ok(s1.maxOut <= OUTSTANDING && s1.maxBuf <= HIGH + CHUNK + 17 * (9 + SEAL), `/1: back-pressure as before (${s1.maxOut} outstanding, ${s1.maxBuf} buffered)`);
+  const s2 = await attempt(bytes, mk, hashes, { have: new Have(m.chunks), key, drop: 200 });
+  const had1 = s2.have.count();
+  const s3 = await attempt(bytes, mk, hashes, { have: s2.have, known: s2.hashes, disk: new Map(s2.disk), key });
+  ok(s2.receiver === 'cancelled' && had1 > 0 && had1 < m.chunks && s3.receiver === 'done' && s3.have.done(), `/1: a drop (${had1} of ${m.chunks} kept), then the resume: done`);
+  // A frame altered on the way (what DTLS would let through only if broken): refused, the attempt ends, nothing of it written.
+  let hit = 0;
+  const tamper = (f, who) => { if (who === 'a' && f[0] === T.DATA && hit++ === 20) { const g = f.slice(); g[500] ^= 1; return g; } return null; };
+  const bad = [], s4 = await attempt(bytes, mk, hashes, { have: new Have(m.chunks), key, alter: tamper, bad });
+  ok(bad.length === 1 && bad[0] === 'transfer_seal' && s4.receiver === 'cancelled' && !s4.have.done() && s4.disk.size < 2, `/1: a DATA frame altered: refused (transfer_seal), the attempt ended, its chunk never written (${s4.disk.size} written)`, JSON.stringify({ bad, r: s4.receiver }));
+  // /0 on one side, /1 on the other (never happens: both read the one manifest): nothing passes.
+  const [p0, p1] = fakePair(), q1 = sealedChannel(p1, { key, id: m.id, attempt: 1, onBad: (e) => bad.push(e.check) });
+  const mixed = await new Promise((res) => { new Serve({ m, hashes, channel: p0, read: async (i) => bytes.subarray(i * CHUNK, (i + 1) * CHUNK), onEnd: () => {} }).start(); const pl = new Pull({ m, have: new Have(m.chunks), channel: q1, write: async () => {}, flush: async () => {}, onEnd: (r) => res(r) }); pl.start(); });
+  ok(mixed === 'cancelled' && bad.at(-1) === 'transfer_seal', 'a clear frame on a sealed channel: refused');
 }
 
 // Where sigelo-transfer is looked for (transfer-node.mjs rtcDirs): the global layout `npm i -g sigelo-agent sigelo-transfer`
@@ -327,6 +384,53 @@ try {
   const box = (await B.c.inbox()).messages.filter((m) => m.type === 'file' && m.transfer === r2.id);
   ok(box.length === 1 && box[0].path === doneIn.saved && box[0].size === big.length, 'one inbox item {type: "file", transfer}');
   ok(readdirSync(join(B.c.filesDir, '.transfer')).filter((n) => n.startsWith(r2.id)).length === 0, 'no partials left');
+  // Neither side has said it takes sigelo-transfer/1 (no receipt yet): /0, as with an older app.
+  const cOf = (x, name) => x.c.contacts().contacts.find((c) => c.name === name);
+  ok(doneIn.sealed === undefined && A.rec('out', r2.id).sealed === undefined && cOf(A, 'bob').xfer_peer === false && cOf(B, 'alice').xfer_peer === false, '/1 ↔ /0: a contact that never said xfer gets /0 (no key, frames as before)');
+
+  // sigelo-transfer/1. Alice's receipt says xfer: 1: bob holds her as xfer_peer, but a receipt never pins. Bob's has not
+  // come to her yet, so her file goes without key, and bob takes it: the receipt may come before such a manifest.
+  const { DOWNGRADE } = await import('./transfer-engine.mjs');
+  const { TRANSFER_SEND } = await import('./carrier.mjs');
+  await A.c.seen('bob', 0);
+  ok(await until(async () => { await B.c.inbox(); return cOf(B, 'alice').xfer_peer === true; }), 'alice\'s receipt carries xfer: 1: bob holds her as xfer_peer');
+  const r2e = await send(file('early.bin', seeded('early', 1000)));
+  ok(r2e.sealed === undefined, 'alice does not know bob takes /1 yet: her manifest has no key');
+  ok(await until(() => B.rec('in', r2e.id)?.state === 'asked') && B.rec('in', r2e.id).sealed === undefined, 'bob takes it (asked, /0): his receipt-only knowledge of her pins nothing', JSON.stringify(B.rec('in', r2e.id)));
+  await X.decline({ carrier: B.c, identity: B.identity, id: r2e.id });
+  // A /1 manifest from alice pins her at bob. Sent by hand here, so alice's records know nothing of it: a sender that
+  // lost what it knew (its records restored, say). Her next file goes without key: bob refuses it; she notes it.
+  const k1 = manifest({ name: 'k1.bin', size: 10, sha256: 'ab'.repeat(32), hashes: new Uint8Array(32), now, key: newKey() });
+  await A.c.send('bob', k1, { label: TRANSFER_LABEL, internal: TRANSFER_SEND });
+  ok(await until(() => B.rec('in', k1.id)?.state === 'asked') && B.rec('in', k1.id).sealed === true, 'a manifest with key: asked, sealed; bob pins alice');
+  await X.decline({ carrier: B.c, identity: B.identity, id: k1.id });
+  const SMB = Math.max(1, Math.round(MB / 2)), sb = seeded('sealed', SMB * 1000 * 1000), sbPath = file('sealed.bin', sb), r2s = await send(sbPath);
+  ok(r2s.sealed === undefined, 'alice, still without bob\'s receipt: no key');
+  ok(await until(() => B.rec('in', r2s.id)?.reason === 'transfer_downgrade'), 'bob, who pinned alice, refuses a manifest without key: transfer_downgrade', JSON.stringify(B.rec('in', r2s.id)));
+  ok(B.rec('in', r2s.id).state === 'failed' && B.rec('in', r2s.id).detail === DOWNGRADE && !existsSync(join(B.c.filesDir, '.transfer', `${r2s.id}.part`)), `the record says it in one sentence ("${DOWNGRADE}"); nothing written`);
+  ok(await until(() => A.rec('out', r2s.id)?.reason === 'transfer_downgrade') && A.rec('out', r2s.id).state === 'failed' && /send it again/.test(A.rec('out', r2s.id).detail), 'alice\'s record: failed, transfer_downgrade, "send it again"', JSON.stringify(A.rec('out', r2s.id)));
+  const r2k = (await send(sbPath)).id;
+  ok(A.rec('out', r2k).sealed === true, 'sent again: with a key (the refusal told alice bob takes /1)');
+  ok(await until(() => B.rec('in', r2k)?.state === 'asked') && B.rec('in', r2k).sealed === true, 'bob gets the sealed manifest: asked');
+  X.accept({ carrier: B.c, identity: B.identity, id: r2k }); B.e.kick();
+  ok(await until(() => B.rec('in', r2k)?.state === 'done', 900000), `${SMB} MB sealed, direct: done`, JSON.stringify(B.rec('in', r2k)));
+  const atS = (w) => B.events.find((e) => e.id === r2k && e.what === w)?.at_ms;
+  await until(() => atS('done') !== undefined);
+  const secsS = (atS('done') - atS('active')) / 1000;
+  console.log(`sigelo-transfer/1 direct over werift, both agents in this process: ${SMB} MB in ${secsS.toFixed(1)} s = ${(SMB / secsS).toFixed(2)} MB/s`);
+  ok(B.rec('in', r2k).path_used === 'direct' && createHash('sha256').update(readFileSync(B.rec('in', r2k).saved)).digest('hex') === createHash('sha256').update(sb).digest('hex'), '/1 ↔ /1: whole, over the direct path');
+  ok(await until(() => A.rec('out', r2k)?.state === 'done'), 'the sender: done');
+  const keys = JSON.parse(readFileSync(X.transfersPath(B.identity), 'utf8')).keys ?? {};
+  ok(typeof keys[r2k] === 'string' && !JSON.stringify(X.list({ carrier: B.c, identity: B.identity })).includes(keys[r2k]) && !JSON.stringify(X.list({ carrier: A.c, identity: A.identity })).includes(keys[r2k]) && !JSON.stringify(B.events).includes(keys[r2k]),
+    'the key stays in the transfers file: never in a listed record nor an event');
+  await B.c.seen('alice', 0);
+  ok(await until(async () => { await A.c.inbox(); return cOf(A, 'bob').xfer_peer === true; }), 'bob\'s receipt: alice holds him as xfer_peer too');
+  // A rolled-back app (a manifest without key, as an older one sends it) to a contact that pinned it: refused.
+  const old = manifest({ name: 'old.bin', size: 10, sha256: 'ab'.repeat(32), hashes: new Uint8Array(32), now });
+  old.list = listOf(new Uint8Array(32));
+  await A.c.send('bob', old, { label: TRANSFER_LABEL, internal: TRANSFER_SEND });
+  ok(await until(() => B.rec('in', old.id)?.reason === 'transfer_downgrade') && B.rec('in', old.id).state === 'failed' && B.events.some((e) => e.what === 'failed' && e.id === old.id && e.reason === 'transfer_downgrade'),
+    'pinned: a manifest without key is refused (transfer_downgrade), never taken as /0', JSON.stringify(B.rec('in', old.id)));
 
   // A drop midway: interrupted, resumed by a new offer, only the rest asked; done.
   const mid = seeded('mid', 24 * CHUNK + 3), r3 = await send(file('mid.bin', mid));
@@ -336,6 +440,7 @@ try {
   B.e.attempts.get(r3.id)?.channel?.close();
   ok(await until(() => B.rec('in', r3.id)?.state === 'done', 300000), 'cut midway: resumed and done', JSON.stringify(B.rec('in', r3.id)));
   ok(B.rec('in', r3.id).attempt >= 2 && B.events.some((e) => e.what === 'interrupted' && e.id === r3.id), `the resume was a new attempt (${B.rec('in', r3.id).attempt})`);
+  ok(r3.sealed === true && B.rec('in', r3.id).sealed === true, '/1 from now on: the resumed transfer was sealed, each attempt under its own key');
   ok(createHash('sha256').update(readFileSync(B.rec('in', r3.id).saved)).digest('hex') === createHash('sha256').update(mid).digest('hex'), 'the resumed file is whole');
 
   // The file changed after it was offered: file_changed on both sides.
@@ -397,6 +502,7 @@ try {
   await until(() => B.rec('in', r7.id)?.state === 'asked');
   X.accept({ carrier: B.c, identity: B.identity, id: r7.id }); B.e.kick();   // direct is off at bob: Tor
   ok(await until(() => B.rec('in', r7.id)?.state === 'done', 120000), 'direct off at the receiver: over Tor, done', JSON.stringify(B.rec('in', r7.id)));
+  ok(B.rec('in', r7.id)?.sealed === true, 'over Tor, sealed too (the token first, in clear, then sealed frames)');
   ok(B.rec('in', r7.id)?.path_used === 'tor' && createHash('sha256').update(readFileSync(B.rec('in', r7.id).saved)).digest('hex') === createHash('sha256').update(tf).digest('hex'), 'the file came over the onion stream, whole');
   ok(fake.log.some((l) => /^ADD_ONION NEW:ED25519-V3 Flags=DiscardPK,V3Auth Port=\d+,127\.0\.0\.1:\d+ ClientAuthV3=[A-Z2-7]{52}$/.test(l)), 'ADD_ONION: a fresh key discarded, client authorization', fake.log.join(' | '));
   ok(fake.log.some((l) => /^ONION_CLIENT_AUTH_ADD [a-z2-7]{56} x25519:/.test(l)) && fake.authOk > 0, 'the connector adds the client key, and it is the service\'s');

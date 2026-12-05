@@ -1,0 +1,4 @@
+Calls: a ringback while it rings, Back to the chat during a call, a call bar on every screen.
+Notifications per chat: On, Quiet or Off. Camera opens any camera app; shared files are kept.
+A tap on a notification opens its chat. Messages arrive while the phone sleeps.
+Several devices: one holds the seat, the others read and reply through it.

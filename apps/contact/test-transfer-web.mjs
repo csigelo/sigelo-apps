@@ -127,7 +127,7 @@ export function fakeShell({ landFails = null } = {}) {
 // ================================================================ a group's fan-out over a fake carrier
 {
   const sh = fakeShell(), io = webIo({ files: sh.files, big: sh.big }), X = webTransfers(io);
-  const contacts = [{ did: 'did:sigelo:zBob', name: 'bob', tier: 'own' }, { did: 'did:sigelo:zDan', name: 'dan', tier: 'friend' }, { did: 'did:sigelo:zEve', name: 'eve', tier: 'own' }];
+  const contacts = [{ did: 'did:sigelo:zBob', name: 'bob', tier: 'own', xfer_peer: true }, { did: 'did:sigelo:zDan', name: 'dan', tier: 'friend' }, { did: 'did:sigelo:zEve', name: 'eve', tier: 'own' }];
   const out = [];
   const carrier = { clock: () => 1_800_000_000, contacts: () => ({ contacts }), async send(to, content, o) { out.push({ to, content, label: o.label }); return { status: to === 'did:sigelo:zEve' ? 'queued' : 'sent' }; } };
   const f = await X.prepare({ doc: sh.big.add('IMG.jpg', seeded('photo', 3 * CHUNK + 7)).doc });
@@ -137,7 +137,10 @@ export function fakeShell({ landFails = null } = {}) {
   ok(r.sent.map((x) => x.name).join() === 'bob,dan,eve' && r.unpaired.map((x) => x.name).join() === 'carol' && r.failed.length === 0, 'one transfer per paired member; carol (through the creator) unpaired', JSON.stringify(r));
   const ms = out.filter((x) => x.content.typ === 'manifest');
   ok(ms.length === 3 && new Set(ms.map((x) => x.content.id)).size === 3 && ms.every((x) => x.content.sha256 === f.whole && x.label === 'sigelo-transfer/0'), 'three manifests: own ids, one sha256');
+  const kb = ms.find((x) => x.to === 'did:sigelo:zBob').content.key;
+  ok(/^[0-9a-f]{64}$/.test(kb) && ms.filter((x) => x.to !== 'did:sigelo:zBob').every((x) => !('key' in x.content)), 'sigelo-transfer/1 to bob alone (his receipts said xfer: 1): a key in his manifest; dan and eve /0, no key');
   const L = X.list({ carrier });
+  ok(L.out.find((x) => x.to === 'did:sigelo:zBob').sealed === true && L.out.filter((x) => x.to !== 'did:sigelo:zBob').every((x) => x.sealed === undefined) && !JSON.stringify(L).includes(kb), 'listed: bob\'s sealed, the key itself never');
   ok(L.out.length === 3 && L.out.every((x) => x.state === 'offered' && x.group === 'cd'.repeat(16)), 'eve offline (queued): her manifest waits at the relay; every record offered, named by the group');
   ok(!sh.files.names().some((n) => n.endsWith('.part')) && sh.big.ops.length === 0, 'nothing read nor written yet: the bytes go when each member offers');
   ok(X.settings({ patch: { keep_location: true } }).keep_location === true && X.settings({}).auto_mb === 25, 'settings: keep_location kept, auto_mb 25 by default');
@@ -256,6 +259,11 @@ try {
   ok(await until(() => pRec('out', r1.id)?.state === 'done'), 'the phone record: done');
   ok(nRec('in', r1.id).relayed === false && pRec('out', r1.id).relayed === false, 'both records: relayed false (the selected pair is direct: the transfers list says "direct")', JSON.stringify([nRec('in', r1.id).relayed, pRec('out', r1.id).relayed]));
   ok(sh.big.ops.filter((x) => x === 'read').length === 4, `read by range, one per chunk (${sh.big.ops.filter((x) => x === 'read').length})`);
+  ok(nRec('in', r1.id).sealed === undefined && pRec('out', r1.id).sealed === undefined, '/1 ↔ /0: no receipt said xfer yet: /0, as with an older app');
+  // Receipts both ways (xfer: 1): from now on sigelo-transfer/1; each side pins the other at its first /1 manifest.
+  await P.c.seen('node', 0); await N.c.seen('phone', 0);
+  const cOf = (c, name) => c.contacts().contacts.find((x) => x.name === name);
+  ok(await until(async () => { await P.c.inbox(); await N.c.inbox(); return cOf(P.c, 'node').xfer_peer === true && cOf(N.c, 'phone').xfer_peer === true; }), 'the receipts said xfer: 1: each holds the other as xfer_peer');
 
   // Computer → phone: 6 MB; it lands in Downloads through the shell; the bitmap saved after every chunk.
   sh.big.ops.length = 0;
@@ -263,6 +271,7 @@ try {
   writeFileSync(join(dir, 'film.bin'), film);
   const r2 = await X.send({ carrier: N.c, identity: N.identity, to: 'phone', path: join(dir, 'film.bin') });
   ok(await until(() => pRec('in', r2.id)?.state === 'done', 120000), 'computer → phone: landed', JSON.stringify(pRec('in', r2.id)));
+  ok(pRec('in', r2.id).sealed === true && nRec('out', r2.id).sealed === true, '/1 ↔ /1: computer → phone sealed (the page\'s WebCrypto opens it)');
   ok(sh.big.landed.length === 1 && sha(sh.big.landed[0].bytes) === sha(film) && pRec('in', r2.id).saved === 'content://media/external/downloads/1', 'in Downloads whole (MediaStore\'s URI kept as saved)');
   ok(sh.big.ops.filter((x) => x === 'flush').length >= 7, `a flush after every chunk (${sh.big.ops.filter((x) => x === 'flush').length} for 7 chunks)`);
   ok(!sh.files.names().some((n) => n.includes(r2.id)), 'no bitmap nor list left in the page\'s files');
@@ -276,7 +285,13 @@ try {
   ok(await until(() => (P.e.progress(r3.id)?.got ?? 0) >= 3 * CHUNK, 120000), 'the third transfer is under way');
   P.e.attempts.get(r3.id)?.channel?.close();
   ok(await until(() => pRec('in', r3.id)?.state === 'done', 120000), 'cut midway: resumed and done', JSON.stringify(pRec('in', r3.id)));
-  ok(pRec('in', r3.id).attempt >= 2 && sha(sh.big.landed.at(-1).bytes) === sha(mid), 'a new attempt; the file whole');
+  ok(pRec('in', r3.id).attempt >= 2 && sha(sh.big.landed.at(-1).bytes) === sha(mid) && pRec('in', r3.id).sealed === true, 'a new attempt (sealed under its own key); the file whole');
+  // The phone pinned the computer (its /1 manifests came): a manifest without key from it (a rolled-back app) is refused, said in one sentence.
+  const { TRANSFER_SEND } = await import('./carrier.mjs');
+  const { manifest: mf } = await import('./transfer.mjs');
+  const old = mf({ name: 'old.bin', size: 10, sha256: 'ab'.repeat(32), hashes: new Uint8Array(32), now });
+  await N.c.send('phone', old, { label: 'sigelo-transfer/0', internal: TRANSFER_SEND });
+  ok(await until(() => pRec('in', old.id)?.reason === 'transfer_downgrade') && pRec('in', old.id).state === 'failed' && pRec('in', old.id).detail === E.DOWNGRADE, 'pinned: refused, transfer_downgrade, the page\'s sentence', JSON.stringify(pRec('in', old.id)));
 
   // Downloads refuses (no storage permission, a full disk): said in the record, the partial kept; resume tries again.
   const sh2 = sh.big.land;

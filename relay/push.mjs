@@ -13,10 +13,14 @@
 // Wake: a message stored for an account whose session is not connected (mailbox.mjs) → one POST to
 // its endpoint: RFC 8291 (aes128gcm, RFC 8188) encrypting WAKE, 32 bytes that are the same for every
 // cause: no account, no sender, no kind, no count. VAPID (RFC 8292) names this relay. At most one
-// until the account next logs in (connected), at least GAP_MS apart (a later one waits, never
-// dropped), at most IN_FLIGHT POSTs at once and QUEUE waiting relay-wide (past that: dropped and
-// logged). A 404 or 410 deletes the registration (the distributor forgot it); any other failure
-// lets the next message try again.
+// until the account next logs in (connected), or until REWAKE_MS have passed with the account still
+// away (its first wake dismissed or lost: a message stored then wakes it again; before 2026-12-05 a
+// dismissed "New activity" meant silence until the app was opened), at least GAP_MS apart (a later
+// one waits, never dropped), at most IN_FLIGHT POSTs at once and QUEUE waiting relay-wide (past
+// that: dropped and logged). A 404 or 410 deletes the registration (the distributor forgot it);
+// any other failure lets the next message try again. The reader's connection closing with
+// messages still queued for it wakes it too (mailbox.mjs gone: they were written to a socket that
+// was dead, and nothing else would have).
 //
 // The POST: https only, to a public address (every address the name resolves to, an IP literal
 // too: no loopback, private, link-local, CGNAT, multicast, documentation or translation range), no
@@ -38,7 +42,7 @@ export const PUSH_TOPIC = '$sigelo/push', PUSH_V = 'sigelo-push/0';
 // What every wake carries: the label, then zeros, 32 bytes. The phone opens it under its keys
 // (RFC 8291) and wants exactly this.
 export const WAKE = Buffer.concat([Buffer.from(`${PUSH_V} wake`, 'utf8'), Buffer.alloc(32 - Buffer.byteLength(`${PUSH_V} wake`))]);
-export const RS = 4096, TTL = 86400, POST_MS = 5000, REPLY_MAX = 4096, URL_MAX = 1024, KEEP_DAYS = 90, GAP_MS = 5000, IN_FLIGHT = 32, QUEUE = 4096, VAPID_HOURS = 12;
+export const RS = 4096, TTL = 86400, POST_MS = 5000, REPLY_MAX = 4096, URL_MAX = 1024, KEEP_DAYS = 90, GAP_MS = 5000, REWAKE_MS = 15 * 60_000, IN_FLIGHT = 32, QUEUE = 4096, VAPID_HOURS = 12;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS push (
@@ -202,7 +206,8 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
   };
   const doPost = send ?? ((url, body, headers) => post(url, body, headers, { anyAddress, ca }));
 
-  const woken = new Set();     // accounts woken since their last login: no second wake until then
+  const woken = new Set();     // accounts woken since their last login: no second wake until then, or until REWAKE_MS
+  const asked = new Map();     // account → ms of the last wake that went through (the REWAKE_MS gate)
   const last = new Map();      // account → ms of its last POST (the gap)
   const timers = new Map();    // account → the timer of a wake waiting for the gap
   const queue = [];            // accounts waiting for a POST slot
@@ -261,10 +266,14 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
     queue.push(account);
   };
 
-  // A message was stored for the account, whose session is not connected.
+  // A message was stored for the account, whose session is not connected (or its connection just
+  // closed with messages queued). Woken already: again only REWAKE_MS after that wake, the account
+  // still away; a wake waiting for the gap or a slot is one.
   function wake(account) {
-    if (closed || woken.has(account) || s.get.get(account) === undefined) return;
+    if (closed || s.get.get(account) === undefined) return;
+    if (woken.has(account) && (timers.has(account) || queue.includes(account) || now() - (asked.get(account) ?? -Infinity) < REWAKE_MS)) return;
     woken.add(account);
+    asked.set(account, now());
     const wait = (last.get(account) ?? -Infinity) + GAP_MS - now();
     if (wait > 0) { timers.set(account, setTimeout(() => { timers.delete(account); enqueue(account); }, wait)); return; }
     enqueue(account);
@@ -273,6 +282,7 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
   // The account logged in: its app is awake; the next gap may wake it again.
   function connected(account) {
     woken.delete(account);
+    asked.delete(account);
     clearTimeout(timers.get(account));
     timers.delete(account);
   }
@@ -282,6 +292,7 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
     s.old.run(dayOf(t) - KEEP_DAYS * DAY);
     s.orphans.run();
     for (const [a, at] of last) if (at < now() - GAP_MS) last.delete(a);
+    for (const [a, at] of asked) if (at < now() - REWAKE_MS) asked.delete(a);
   }
 
   return {

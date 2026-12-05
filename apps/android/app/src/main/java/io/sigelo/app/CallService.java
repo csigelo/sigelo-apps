@@ -23,6 +23,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
+import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -42,7 +43,7 @@ import org.json.JSONObject;
 /**
  * A voice call's audio (apps/contact/call.mjs; the page's side apps/web/platform-android.mjs
  * callAudio). The media itself is the WebView's own RTCPeerConnection: this class only holds what Android needs around it.
- * Four bridge operations (SigeloBridge "call", "call-speaker", "call-route", "call-ring"), all on the main thread:
+ * Five bridge operations (SigeloBridge "call", "call-speaker", "call-route", "call-ring", "call-ringback"), all on the main thread:
  *
  *   call {on, name}   on: this service in the foreground, type microphone, started while the activity is on the screen (the
  *          page asks at Call or Accept, a tap), so the microphone stays allowed with the screen locked or another app in
@@ -70,6 +71,11 @@ import org.json.JSONObject;
  *          service starts, as Android 14 requires. → {busy}: another app holds a call (the audio mode IN_CALL,
  *          IN_COMMUNICATION, call screening or a redirect, and no call of ours): nothing rings, and the page answers the
  *          caller busy and keeps a "Missed call" (call.mjs Line).
+ *   call-ringback {on}  the caller's ringback while the far end rings (call.mjs Line, from "Ringing…" to the answer or the
+ *          end): ToneGenerator's ringback on the voice-call stream, so on the call's own route; on a Bluetooth headset only
+ *          once its SCO link is up (the communication device on Android 12+, the SCO state before), at the latest BACK_WAIT_MS
+ *          after. → false: no tone can sound (no call audio, another call holds the focus, the tone refused): the page says so.
+ *          off, or the call's audio off: it stops.
  *
  * Roaming: while a call lasts, the default network is watched (registerDefaultNetworkCallback,
  * ACCESS_NETWORK_STATE, no prompt); a change (Wi-Fi to mobile data, a new network) goes to the page as {ev:"network"}, and
@@ -93,6 +99,11 @@ public final class CallService extends Service {
     private static PowerManager.WakeLock proximity;
     private static Ringtone tone;
     private static Vibrator buzz;
+    /** The caller's ringback: the tone, and whether it waits for a Bluetooth headset's link. */
+    private static ToneGenerator back;
+    private static boolean backWaits;
+    private static final long BACK_WAIT_MS = 3_000L;
+    private static final Runnable BACK_ANYWAY = () -> backStart(true);
     private static boolean on, held, scoAsked, scoUp;
     /** The routes a call can take, in the order the page shows them; a call starts on the first of PREFERRED there. */
     static final String EARPIECE = "earpiece", SPEAKER = "speaker", BLUETOOTH = "bluetooth", WIRED = "wired";
@@ -206,6 +217,51 @@ public final class CallService extends Service {
                 .build();
         nm.notify(NOTE_RING, n);
         return false;
+    }
+
+    /** The caller's ringback on (the far end rings) or off. → false: no tone can sound here; the page says so. */
+    static boolean ringback(Context c, boolean want) {
+        appContext = c.getApplicationContext();
+        backStop();
+        if (!want) return false;
+        if (!on || held) return false;
+        try {
+            back = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, 80);
+        } catch (RuntimeException e) {
+            back = null;   // no output for the voice-call stream here
+            return false;
+        }
+        backWaits = true;
+        if (backStart(false)) return back != null;
+        MAIN.postDelayed(BACK_ANYWAY, BACK_WAIT_MS);
+        return true;
+    }
+
+    /** The waiting ringback started once the route is up (anyway: after BACK_WAIT_MS). → true: it was started now, or refused. */
+    private static boolean backStart(boolean anyway) {
+        if (back == null || !backWaits) return false;
+        if (!anyway && !routeUp()) return false;
+        MAIN.removeCallbacks(BACK_ANYWAY);
+        backWaits = false;
+        if (!back.startTone(ToneGenerator.TONE_SUP_RINGTONE)) { back.release(); back = null; }
+        return true;
+    }
+
+    private static void backStop() {
+        MAIN.removeCallbacks(BACK_ANYWAY);
+        backWaits = false;
+        if (back != null) { back.stopTone(); back.release(); back = null; }
+    }
+
+    /** The call's route ready for sound: anything but Bluetooth at once; a Bluetooth headset once its link is up. */
+    private static boolean routeUp() {
+        if (!BLUETOOTH.equals(routeNow)) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AudioManager am = appContext == null ? null : appContext.getSystemService(AudioManager.class);
+            AudioDeviceInfo d = am == null ? null : am.getCommunicationDevice();
+            return d != null && BLUETOOTH.equals(kindOf(d.getType()));
+        }
+        return scoUp;
     }
 
     /**
@@ -396,7 +452,7 @@ public final class CallService extends Service {
         };
         am.registerAudioDeviceCallback(plugWatch, MAIN);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            AudioManager.OnCommunicationDeviceChangedListener l = d -> changed(app);
+            AudioManager.OnCommunicationDeviceChangedListener l = d -> { backStart(false); changed(app); };
             am.addOnCommunicationDeviceChangedListener(app.getMainExecutor(), l);
             deviceWatch = l;
             return;
@@ -406,7 +462,7 @@ public final class CallService extends Service {
             public void onReceive(Context c, Intent i) {
                 if (isInitialStickyBroadcast()) return;   // the last state from before this call: not news
                 int s = i.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, AudioManager.SCO_AUDIO_STATE_ERROR);
-                if (s == AudioManager.SCO_AUDIO_STATE_CONNECTED) scoUp = true;
+                if (s == AudioManager.SCO_AUDIO_STATE_CONNECTED) { scoUp = true; backStart(false); }
                 else if (s == AudioManager.SCO_AUDIO_STATE_DISCONNECTED) {
                     scoUp = false;
                     // The headset's link went (switched off, out of reach, or it never came up): the next best route.
@@ -452,6 +508,7 @@ public final class CallService extends Service {
     @SuppressWarnings("deprecation")   // setSpeakerphoneOn: before Android 12 only
     private static void audioOff(Context app) {
         watchRoutes(app, false);
+        backStop();
         AudioManager am = app.getSystemService(AudioManager.class);
         if (am != null && on) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.clearCommunicationDevice();

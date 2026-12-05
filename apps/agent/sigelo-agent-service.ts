@@ -52,16 +52,16 @@ const note = (s: string): void => { process.stderr.write(`sigelo-agent: ${s}\n`)
 const say = (s: string): void => { process.stdout.write(`${s}\n`); };
 
 /** What the service runs: node, this CLI, watch for `identity` spooling to `spool`; the environment it keeps. */
-export interface Plan { node: string; cli: string; identity: string; spool: string; env: Record<string, string>; host?: 'claude'; cwd?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data' }
+export interface Plan { node: string; cli: string; identity: string; spool: string; env: Record<string, string>; host?: 'claude'; cwd?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean }
 // The variables a watcher needs as this shell has them (the relay, the key's provider); never a secret.
 const KEPT = ['SIGELO_RELAY', 'SIGELO_RELAY_ENDPOINTS', 'SIGELO_RELAY_TRANSPORT', 'SIGELO_SHORT_RELAY', 'SIGELO_KEY_PROVIDER', 'SIGELO_KEY_AGENT', 'SIGELO_NAME', 'HTTPS_PROXY', 'NO_PROXY'];
-export function planFor(identity: string, spool?: string, env: NodeJS.ProcessEnv = process.env, cli = process.argv[1] ?? '', o: { host?: 'claude'; cwd?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data' } = {}): Plan {
+export function planFor(identity: string, spool?: string, env: NodeJS.ProcessEnv = process.env, cli = process.argv[1] ?? '', o: { host?: 'claude'; cwd?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean } = {}): Plan {
   const id = resolve(identity);
   const kept = Object.fromEntries([...KEPT, ...(o.host ? ['PATH'] : [])].filter((k) => typeof env[k] === 'string' && env[k] !== '').map((k) => [k, env[k]!]));
   return { node: process.execPath, cli: resolve(cli), identity: id, spool: resolve(spool ?? `${id.replace(/\.json$/, '')}.spool`), env: { SIGELO_IDENTITY: id, ...kept },
-    ...(o.host && { host: o.host, cwd: resolve(o.cwd ?? process.cwd()), ...(o.skipPermissions && { skipPermissions: true }), ...(o.quietProgress && { quietProgress: true }), ...(o.others && { others: o.others }) }) };
+    ...(o.host && { host: o.host, cwd: resolve(o.cwd ?? process.cwd()), ...(o.skipPermissions && { skipPermissions: true }), ...(o.quietProgress && { quietProgress: true }), ...(o.others && { others: o.others }), installSdk: o.installSdk !== false }) };
 }
-export const argsOf = (p: Plan): string[] => [p.node, p.cli, ...(p.host ? ['host', p.host] : ['watch']), '--identity', p.identity, '--spool', p.spool, ...(p.host && p.cwd ? ['--cwd', p.cwd] : []), ...(p.host && p.skipPermissions ? ['--dangerously-skip-permissions'] : []), ...(p.host && p.quietProgress ? ['--quiet-progress'] : []), ...(p.host && p.others ? ['--others', p.others] : []), '--quiet'];
+export const argsOf = (p: Plan): string[] => [p.node, p.cli, ...(p.host ? ['host', p.host] : ['watch']), '--identity', p.identity, '--spool', p.spool, ...(p.host && p.cwd ? ['--cwd', p.cwd] : []), ...(p.host && p.skipPermissions ? ['--dangerously-skip-permissions'] : []), ...(p.host && p.quietProgress ? ['--quiet-progress'] : []), ...(p.host && p.installSdk ? ['--install-sdk'] : []), ...(p.host && p.others ? ['--others', p.others] : []), '--quiet'];
 const what = (p: Plan): string => (p.host ? `sigelo-agent host ${p.host}` : 'sigelo-agent watch');
 
 // systemd: a word with a space, a quote or a backslash in double quotes, escaped; % doubled (a specifier otherwise).
