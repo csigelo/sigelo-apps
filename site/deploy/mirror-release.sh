@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # site/deploy/mirror-release.sh — mirrors a GitHub release of csigelo/sigelo to https://sigelo.io/releases/<tag>/.
 #
-#   site/deploy/mirror-release.sh <tag> [user@host] [--clone DIR] [--apps DIR [--apps-only]] [--origin URL] [--no-verify] [--dry-run]
+#   site/deploy/mirror-release.sh <tag> [<user@host>] [--clone DIR] [--apps DIR [--apps-only]] [--origin URL] [--no-verify] [--dry-run]
 #
 # From v0.1.22 a version is two releases: the protocol's (csigelo/sigelo) and the apps' (csigelo/sigelo-apps,
 # $SIGELO_APPS_REPO). --apps DIR (a clone of the apps repository holding the tag) mirrors the apps release
@@ -23,7 +23,7 @@
 #      site build reads the mirrored release from it (index.json release.files, /verify); with --apps
 #      also <tag>.apps.SHA256SUMS, the apps release's (the version the pages install the apps at);
 #   3. uploads the files with a generated index.md listing to <webroot>/releases.incoming/<tag> on
-#      the server (default host sigelo@sigelo.io), checks them there again with sha256sum -c (apps/ too) and
+#      the server (<user@host>, or $SIGELO_SITE_HOST: no default), checks them there again with sha256sum -c (apps/ too) and
 #      moves them to <webroot>/releases/<tag>/ (dirs 0755, files 0644, owned by the deploy user).
 #      A tag already mirrored is never changed: identical files are "unchanged", different ones
 #      are refused (nginx serves /releases/v*/ files as immutable for a year);
@@ -64,7 +64,8 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$tag" ] || usage
 [ $apps_only = 0 ] || [ -n "$apps" ] || die "--apps-only needs --apps DIR (a clone of the apps repository holding the tag)"
-target=${target:-sigelo@sigelo.io}
+target=${target:-${SIGELO_SITE_HOST:-}}
+[ -n "$target" ] || die "no target: give <user@host> or set SIGELO_SITE_HOST"
 printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || die "tag must look like v1.2.3: $tag"
 printf '%s' "$target" | grep -Eq '^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.:-]*$' || die "target must look like user@host: $target"
 case $origin in https://*|http://*) ;; *) die "--origin must be an http(s) URL" ;; esac

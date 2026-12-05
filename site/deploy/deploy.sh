@@ -34,7 +34,7 @@
 # The server is prepared ONCE by site/deploy/server-setup.sh (as root, by hand; see
 # site/deploy/README.md). The SSH user is the unprivileged `sigelo`, owner of the web root.
 # SSH options (key, port) go in ~/.ssh/config or SIGELO_SSH, e.g.
-#   SIGELO_SSH='ssh -i ~/.ssh/sigelo_deploy -p 22' site/deploy/deploy.sh sigelo@sigelo.io
+#   SIGELO_SSH='ssh -i ~/.ssh/sigelo_deploy -p 22' site/deploy/deploy.sh <user@host>
 # The protocol tree: sigelo.io publishes the protocol's files and the world runs on its library, none of
 # which the apps repository holds. SIGELO_PROTOCOL_DIR names a clone or export of csigelo/sigelo with
 # ts/ installed (cd ts && npm ci); the build, the tests, step 3b and check.mjs all read it. Unset, a

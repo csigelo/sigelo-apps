@@ -19,7 +19,7 @@ mailboxes and get store-and-forward while offline. One SQLite file.
 | `RELAY_DB` | `/var/lib/sigelo-relay/relay.db` | SQLite, WAL |
 | `RELAY_TLS_CERT`, `RELAY_TLS_KEY` | none | PEM files; MQTT over TLS on `RELAY_TLS_PORT` (8883), all interfaces; SIGHUP re-reads them |
 | `RELAY_TCP_PORT` | off | plain MQTT on 127.0.0.1, for tests |
-| `RELAY_HTTP_PORT` | 8791 | `/challenge`, `/check`, `/park`, `/licence`, `/gift`, `/stats` and MQTT over WebSocket (`/mqtt`) on 127.0.0.1, for nginx |
+| `RELAY_HTTP_PORT` | 8791 | `/challenge`, `/check`, `/park`, `/licence`, `/gift` and MQTT over WebSocket (`/mqtt`) on 127.0.0.1, for nginx; `/stats` for the host only |
 | `RELAY_LOGIN_RATE` | 30 | a minute per /24 (IPv4) or /48 (IPv6): CONNECTs and POST /check together; GET /challenge separately at twice this (every device behind one address counts; a refusal is logged `challenge_rate`) |
 | `RELAY_MAX_SESSIONS` | 16000 | sessions connected at once (about 2 GB over TLS, under the unit's 3 GB): past it a CONNECT gets `relay_full` |
 | `RELAY_MAX_PER_PREFIX` | 1000 | sessions connected at once per /24 or /48: past it a CONNECT gets `rate`; taking over one's own session is never refused |
@@ -56,9 +56,10 @@ carrying an operator attestation from one of them for this relay, and nobody els
 - **Kept**: an admitted identity's account and chain while its attestation runs (`closed_members`:
   account hash, exp); the operators' for good. A session is closed when the attestation it logged
   in with expires; the next login is checked again.
-- **Public**: `/stats` says `closed: {operators: [DID…]}` (null on an open relay); its
-  `pow_solved_today` counts first admissions (each is recorded as a proof). GET /park/<hash>
-  needs no login, as on an open relay: a fetched code is useless to someone the relay refuses.
+- **On the host**: `/stats` says `closed: {operators: [DID…]}` (null on an open relay); its
+  `pow_solved_today` counts first admissions (each is recorded as a proof).
+- **Public**: GET /park/<hash> needs no login, as on an open relay: a fetched code is useless to
+  someone the relay refuses.
 
 A colleague's code names the company relay (`sigelo-agent invite --relay <host>`), an outsider's the
 public one. Clients reach the relay as any other: its host in `SIGELO_RELAY` or `--relay`.
@@ -295,10 +296,11 @@ directives remain.
 
 ## Statistics
 
-Counts only, server-side: no script, cookie or tracker on the public pages.
+Counts only, server-side: no script, cookie or tracker on the public pages. Usage counts are
+the operator's: nginx answers 404 for `https://relay.sigelo.ai/stats`.
 
-- **`GET https://relay.sigelo.ai/stats`** (`stats.mjs`; CORS open, cached a minute, computed at
-  most once a minute): `identities` {total, new_today}, `logins_today`, `logins_refused_today`
+- **`GET http://127.0.0.1:8791/stats`**, on the host only (`stats.mjs`; computed at most once a
+  minute): `identities` {total, new_today}, `logins_today`, `logins_refused_today`
   {check: n}, `sessions` {now, peak_today}, `mailboxes_claimed`, `messages` {queued, stored_today,
   delivered_today, refused_today {code: n}}, `pow_solved_today`, `free_queue_used_pct`,
   `pro_licences_active`, `gifts` {issued, redeemed} (gift codes loaded and used, totals; per
@@ -307,14 +309,14 @@ Counts only, server-side: no script, cookie or tracker on the public pages.
   closed relay's operators', account, client id, topic or address (`test/run.mjs` pins the shape
   and looks for every identifier of its run, `test/closed.mjs` for every one but the operators'). The day's counts are kept in memory and written by the sweep each minute to `stats_days`
   (one row a day, numbers only, 90 days); a restart loses a minute of them at most. On a small
-  relay `sessions.now` moves when one agent connects: anyone polling it learns when someone does,
+  relay `sessions.now` moves when one agent connects: whoever reads it learns when someone does,
   not who.
-- **Operator view, on the host only**: `curl -s http://127.0.0.1:8791/stats` (no X-Real-IP) adds
+- **Operator view**: `curl -s http://127.0.0.1:8791/stats` (no X-Real-IP) adds
   `active_identities_7d` and `active_identities_30d`, the accounts whose `last_seen` (day of the last
   login, already kept: What the relay keeps) is in the last 7 or 30 UTC days, and `groups` {total, rows}: the home
-  groups and their log rows (`home.mjs`). nginx sets X-Real-IP on every request it
-  forwards, so the public `/stats` never carries them (`test/run.mjs`). `deploy/stats.sh` reads this
-  view, so `/_stats/` (basic auth) may show them.
+  groups and their log rows (`home.mjs`); a request with X-Real-IP never gets them
+  (`test/run.mjs`). `deploy/stats.sh` reads this view from loopback (it refuses any other URL), so
+  `/_stats/` (basic auth) may show them.
 - **`https://sigelo.ai/_stats/`**, basic auth: `index.html` (GoAccess over the site's
   log, 7 days), `api.html` (the same over relay.sigelo.ai's), `relay.html` (the counts above as
   30-day charts), `summary.txt` and `daily.log` (visits a day, AI agents, programmatic clients and

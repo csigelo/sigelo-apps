@@ -17,7 +17,7 @@ Binaries: https://github.com/csigelo/sigelo-apps/releases/download/v%v/sigelo-%v
 Builds:
   - versionName: 0.1.24
     versionCode: 16
-    commit: 23b0f5b4ff556d255358f874ca95e5fb682583dd
+    commit: 75a76e140cea1fed752ac2cc3b7433eaf30de3db
     subdir: apps/android/app
     sudo:
       - apt-get update

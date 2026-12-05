@@ -7,8 +7,8 @@
 //   node deploy/check.mjs --origin URL --relay HOST [--mqtt HOST:PORT] [--ws HOST:PORT]
 //
 // Checks: the front page (200, HTML) and its headers (HSTS, nosniff, a Content-Security-Policy, a
-// Referrer-Policy, no cookie); /pay-monero.html (301 to /pro.html); https://<relay>/stats (200, the
-// relay's counts, CORS open, cached a minute, no DID or hash); /_stats/ (401 without its password); /llms.txt (200, text); https://<relay>/relay.json (200, JSON, CORS
+// Referrer-Policy, no cookie); /pay-monero.html (301 to /pro.html); https://<relay>/stats (404: the
+// relay's counts stay on the host); /_stats/ (401 without its password); /llms.txt (200, text); https://<relay>/relay.json (200, JSON, CORS
 // open, cached an hour, its first fields);
 // https://<relay>/challenge?did=… (200, a relay-login body naming this relay, a whole pow_bits);
 // https://<relay>/groups when the challenge says home (200, {ok, groups});
@@ -91,14 +91,13 @@ await check('relay.json', `https://${RELAY}/relay.json`, (r, b) => {
   if (missing.length) return `missing ${missing.join(', ')}`;
   return j.endpoints?.mqtt_ws === `wss://${RELAY}/mqtt` ? '' : `endpoints.mqtt_ws ${JSON.stringify(j.endpoints?.mqtt_ws)}, want "wss://${RELAY}/mqtt"`;
 });
-await check('/stats (counts only)', `https://${RELAY}/stats`, (r, b) => {
-  if (!type(r).startsWith('application/json')) return `content-type ${type(r)}`;
-  if (r.headers.get('access-control-allow-origin') !== '*') return 'Access-Control-Allow-Origin is not *';
-  if (!/max-age=60\b/.test(r.headers.get('cache-control') ?? '')) return 'Cache-Control lacks max-age=60';
-  const j = JSON.parse(b);
-  if (j.v !== 'sigelo-relay-stats/0' || !Number.isSafeInteger(j.identities?.total)) return 'not the relay\'s counts (v sigelo-relay-stats/0)';
-  return /did:sigelo:|[0-9a-f]{24}/.test(b) ? 'names a DID or a hash' : '';
-});
+// The relay's counts are usage metrics, the operator's only (deploy/stats.sh reads them on the host).
+{
+  const { r, body, err } = await get(`https://${RELAY}/stats`), name = '/stats 404 from outside (counts on the host only)';
+  if (err) fail(name, err);
+  else if (r.status !== 404 || body.includes('sigelo-relay-stats')) fail(name, `status ${r.status}${body.includes('sigelo-relay-stats') ? ', the counts' : ''}`);
+  else pass(name);
+}
 // The visit statistics are behind basic auth: 401 without credentials, and nothing of them shown.
 {
   const { r, body, err } = await get(`${ORIGIN}/_stats/`), name = '/_stats/ 401 without a password (basic auth)';

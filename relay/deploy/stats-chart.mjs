@@ -90,7 +90,7 @@ svg{width:100%;height:auto;display:block}.grid{stroke:var(--grid);stroke-width:1
 table{width:100%;border-collapse:collapse}td{padding:3px 0;border-bottom:1px solid var(--grid)}td.n{text-align:right;font-variant-numeric:tabular-nums}
 nav{margin-top:18px;color:var(--muted)}nav a{color:var(--accent)}
 </style></head><body><main>
-<h1>sigelo relay: counts</h1><p class="at">${esc(at)} · from https://relay.sigelo.ai/stats · counts only, no identifier · UTC days</p>
+<h1>sigelo relay: counts</h1><p class="at">${esc(at)} · from GET /stats on 127.0.0.1:8791 (the relay host only) · counts only, no identifier · UTC days</p>
 <div class="tiles">${tiles}</div>
 <div class="grid2">${SERIES.map((s) => panel(s, points(days, s.key, last))).join('\n')}
 ${byName('Notices today, by code', m.refused_today)}
@@ -107,7 +107,7 @@ if (process.argv[2] === '--self-test') {
     sessions: { now: 2, peak_today: 3 }, mailboxes_claimed: 4, messages: { queued: 1, stored_today: 2, delivered_today: 3, refused_today: { rate: 1 } },
     pow_solved_today: 1, free_queue_used_pct: evil, pro_licences_active: 0, days: [{ day: '2026-10-13', identities: 4, delivered: 9, refused: 1, login_refused: 1, sessions_peak: 2 }, { day: evil }, { day: '2026-10-14', identities: 5, delivered: 3 }] });
   const bad = [/<script/i.test(html) && 'a script element', /alert\(1\)/.test(html) && 'hostile text', !/<svg/.test(html) && 'no chart', (html.match(/<svg/g) ?? []).length !== 4 && 'not four charts',
-    !html.includes('bundle') && 'a refusal name dropped', /\bon\w+=/.test(html) && 'an event handler', /https?:\/\/(?!relay\.sigelo\.ai\/stats)/.test(html.replace(/<svg[^>]*>/g, '')) && 'something fetched'].filter(Boolean);
+    !html.includes('bundle') && 'a refusal name dropped', /\bon\w+=/.test(html) && 'an event handler', /https?:\/\//.test(html.replace(/<svg[^>]*>/g, '')) && 'something fetched'].filter(Boolean);
   console.log(bad.length ? `FAIL stats-chart.mjs self-test: ${bad.join(', ')}` : 'stats-chart.mjs self-test: escaped, four charts, no script, nothing fetched');
   process.exit(bad.length ? 1 : 0);
 } else if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {

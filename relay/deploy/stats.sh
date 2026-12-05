@@ -26,6 +26,9 @@ set -eu
 LOGS=${1:-/var/log/nginx/sigelo}
 OUT=${2:-/var/www/sigelo.ai/stats}
 URL=${3:-http://127.0.0.1:8791/stats}
+# The counts are the operator's: read on the host from the relay's loopback port only (nginx
+# answers 404 for /stats), without X-Real-IP, so the operator's view.
+case $URL in http://127.0.0.1:*/stats) ;; *) echo "sigelo-relay-stats: STATS_URL must be http://127.0.0.1:<port>/stats" >&2; exit 2 ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 CHART=$HERE/sigelo-relay-stats-chart.mjs
 [ -f "$CHART" ] || CHART=$HERE/stats-chart.mjs

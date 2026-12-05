@@ -61,7 +61,7 @@ with its `package.json`. It makes no external request.
 ## Deploying
 
 ```sh
-site/deploy/deploy.sh sigelo@sigelo.io      # build, test, upload, nginx config, post-deploy check
+site/deploy/deploy.sh <user@host>          # build, test, upload, nginx config, post-deploy check
 node site/deploy/check.mjs                  # the check alone
 ```
 

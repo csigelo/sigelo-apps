@@ -576,6 +576,10 @@ export function deployRefusals(file = DEPLOY) {
     if (s.blocks.flatMap(everyDirective).some((d) => /^proxy_set_header\b/.test(d))) {
       why.push(`${name}: ${label} sets proxy_set_header inside a location (there it drops the server's X-Real-IP, and nginx passes the client's own: any address the client names)`);
     }
+    // GET /stats (relay/stats.mjs): usage counts, the operator's only; read on the host (deploy/stats.sh).
+    if (s.blocks.some((b) => /\/stats\b/.test(b.head) && !b.head.includes('_stats') && everyDirective(b).some((d) => /^proxy_pass\b/.test(d)))) {
+      why.push(`${name}: ${label} proxies /stats (the relay's usage counts are the operator's: loopback only)`);
+    }
     if (inside.some((d) => /^proxy_pass\b/.test(d)) && !s.directives.includes('proxy_set_header X-Real-IP $remote_addr')) {
       why.push(`${name}: ${label} proxies to the relay without "proxy_set_header X-Real-IP $remote_addr;" at its own level (the relay would count every client as one address)`);
     }

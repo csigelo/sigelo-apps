@@ -837,14 +837,12 @@ if (conf) {
   // A browser's request to a relay call is refused before the relay charges it: the relay counts
   // logins and challenges per network before it reads a body, so any web page could otherwise spend
   // that budget from its visitors' browsers and lock every agent on their /24 or /48 out.
-  // GET /stats (counts only, relay/stats.mjs) charges no budget and is open to any page (CORS): the
-  // one proxied location without the refusal.
-  const browserGaps = (t) => serversIn(t).flatMap((s) => s.blocks.filter((b) => b.head !== 'location = /stats' && everyDirective(b).some((d) => d.startsWith('proxy_pass '))))
+  const browserGaps = (t) => serversIn(t).flatMap((s) => s.blocks.filter((b) => everyDirective(b).some((d) => d.startsWith('proxy_pass '))))
     .filter((b) => !b.blocks.some((x) => x.head === (b.head === 'location ^~ /group/' ? 'if ($sigelo_card_browser)' : 'if ($sigelo_browser)') && x.directives.join() === 'return 403')).map((b) => b.head);
   const proxied = servers.flatMap((s) => s.blocks.filter((b) => everyDirective(b).some((d) => d.startsWith('proxy_pass '))));
   const browserMap = conf.blocks.find((b) => b.head === 'map $http_sec_fetch_site$http_origin $sigelo_browser')?.directives ?? [];
   const cardMap = conf.blocks.find((b) => b.head === 'map $http_sec_fetch_site$http_origin $sigelo_card_browser')?.directives ?? [];
-  ok(browserMap.join('|') === 'default 1|"" 0|none 0' && cardMap.join('|') === 'default 1|"" 0|none 0|"cross-sitehttps://sigelo.io" 0|"https://sigelo.io" 0' && proxied.length === 10 && browserGaps(conf).length === 0,
+  ok(browserMap.join('|') === 'default 1|"" 0|none 0' && cardMap.join('|') === 'default 1|"" 0|none 0|"cross-sitehttps://sigelo.io" 0|"https://sigelo.io" 0' && proxied.length === 9 && browserGaps(conf).length === 0,
     `nginx: /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name> and /mqtt answer 403 to a request a browser makes (Sec-Fetch-Site or Origin), before it reaches the relay; /group/<name> but from sigelo.io's /join page${browserGaps(conf).length ? ` (lacking: ${browserGaps(conf).join(', ')})` : ''}`);
   // MQTT over WebSocket (relay/server.mjs): the upgrade passed on over HTTP/1.1, unbuffered, with
   // timeouts above 1.5 times the longest keepalive the relay allows (600 s), and Upgrade and
@@ -867,8 +865,11 @@ if (conf) {
   ok(cors.includes('"~^/group/[a-z0-9-]{3,32}$" "https://sigelo.io"') && !cors.some((d) => d.includes('/group') && d.endsWith('"*"')) && rl['location = /.well-known/sigelo-relay.json']?.includes('root /var/www/acme'),
     'nginx: a card (GET /group/<name>) readable by https://sigelo.io alone (CORS, sigelo.io/join), no other origin; relay.sigelo.ai serves /.well-known/sigelo-relay.json from /var/www/acme (the registry\'s host statement)');
   const relayCacheMap = conf.blocks.find((b) => b.head === 'map $uri $relay_cache')?.directives ?? [];
-  ok(rl['location = /stats']?.includes('proxy_pass http://127.0.0.1:8791') && rl['location = /stats'].some((d) => d.startsWith('limit_req zone=')) && cors.includes('"/stats" "*"')
-    && relayCacheMap.includes('"/stats" "public, max-age=60"'), 'nginx: relay.sigelo.ai/stats proxied to the relay under the rate limit, open to any origin (CORS), cached a minute');
+  // GET /stats (relay/stats.mjs): usage counts, the operator's only. Never proxied: the relay
+  // answers it on 127.0.0.1:8791 for deploy/stats.sh; the public edge says 404.
+  const statsMentions = [cors, relayCacheMap, conf.blocks.find((b) => b.head === 'map $uri $sigelo_robots')?.directives ?? []].flat().filter((d) => d.startsWith('"/stats"'));
+  ok(rl['location = /stats']?.join('|') === 'return 404' && !proxied.some((b) => b.head === 'location = /stats') && statsMentions.length === 0,
+    'nginx: relay.sigelo.ai/stats answers 404, never proxied to the relay (usage counts are the operator\'s), no CORS, cache or robots entry for it');
   const sl = locs(apex)['location ^~ /_stats/'] ?? [];
   const statsMaps = ['map $document_root $sigelo_stats', 'map $sigelo_stats $sigelo_site_cache', 'map $sigelo_stats $sigelo_site_robots'].map((h) => conf.blocks.find((b) => b.head === h)?.directives.join('|'));
   ok(sl.includes(STATS_ROOT) && sl.includes('access_log off') && sl.includes('auth_basic_user_file /etc/nginx/sigelo-stats.htpasswd') && sl.some((d) => /^auth_basic "/.test(d))
@@ -1092,6 +1093,9 @@ try {
   ok(said(gate(anonTop.replace('"~^(?<sigelo_p>/[^?]*)" "$sigelo_p"', '"~^(?<sigelo_p>/.*)" "$sigelo_p"') + relayConf + siteConf(ANON_ON)), /"map \$request_uri \$sigelo_path" is not sigelo\.io's/), 'deploy gate: a path map that keeps the query string (?did=…) is refused');
   ok(said(gate(anonTop + 'map $remote_addr $sigelo_ref {\n    default $remote_addr;\n}\n' + relayConf + siteConf(ANON_ON)), /\$sigelo_ref is set by a second map/), 'deploy gate: a second map setting a variable the format reads is refused');
   ok(said(gate(anonTop + relayConf + siteConf(ANON_ON + `    location ^~ /_stats/ {\n        ${STATS_ROOT};\n    }\n`)), /serves the statistics .* without basic auth/), 'deploy gate: the statistics served without basic auth are refused');
+  ok(said(gate(relayConf.replace('location = /licence {', 'location = /stats { proxy_pass http://127.0.0.1:8791; }\n    location = /licence {')), /proxies \/stats/)
+    && gate(relayConf.replace('location = /licence {', 'location = /stats { return 404; }\n    location = /licence {')).length === 0,
+    'deploy gate: /stats proxied to the relay is refused (usage counts, loopback only); /stats answering 404 passes');
   ok(said(gate(relayConf.replace('location = /licence {', 'location = /licence { error_log /var/log/nginx/licence.log error;')), /logs errors below crit inside it/),
     'deploy gate: an error log below crit inside a location is refused');
   ok(said(gate(relayConf.replace(/\}\n$/, '')), /do not balance/) && said(gate(relayConf.replace('8791; }', '8791 }')), /do not balance/)

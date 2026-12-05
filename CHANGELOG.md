@@ -3,6 +3,13 @@
 Short commit hashes cited in this repository refer to the pre-publication development
 history, which is not public. This public history starts at the import of 2026-10-13.
 
+## unreleased
+
+- **relay:** `/stats` (usage counts) is the operator's: nginx answers 404 for it, `deploy/stats.sh` reads it on the host from 127.0.0.1:8791; the deploy gate refuses a proxied `/stats`.
+- **site deploy:** no default login target: `<user@host>` in the docs, `mirror-release.sh` takes it as an argument or `SIGELO_SITE_HOST` and refuses without one.
+- **release:** syncs reach main by a fast-forward push of the CI-tested commit, never `gh pr merge`; `--check-public` fails on a new public commit whose author or committer zone is not +0000.
+- **release:** the export gate adds generic shapes: addresses at the project domains but contact@, security@, noreply@; zone offsets other than +0000; ssh `user@host` targets.
+
 ## v0.1.24 — 2026-12-05
 
 - **This release:** both repositories: several devices on one identity (phases 1-3), sealed transfers `sigelo-transfer/1`, key-exchange vectors, the ceremony's post-quantum recipient, calls with ringback and a call bar.

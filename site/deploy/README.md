@@ -7,10 +7,10 @@ the build, the tests, the world step and `check.mjs`; unset there, `deploy.sh` r
 
 ```sh
 export SIGELO_PROTOCOL_DIR=../sigelo-public      # the protocol clone (the apps repository)
-site/deploy/deploy.sh sigelo@sigelo.io             # build, test, upload, nginx config, check
-site/deploy/deploy.sh sigelo@sigelo.io --dry-run   # print every command, run none
+site/deploy/deploy.sh <user@host>                  # build, test, upload, nginx config, check
+site/deploy/deploy.sh <user@host> --dry-run        # print every command, run none
 node site/deploy/check.mjs                         # the post-deploy check alone, any time
-site/deploy/deploy.sh sigelo@sigelo.io --rollback  # serve the previous upload again (run again to undo)
+site/deploy/deploy.sh <user@host> --rollback       # serve the previous upload again (run again to undo)
 ```
 
 | File | What | Runs where |
@@ -23,7 +23,7 @@ site/deploy/deploy.sh sigelo@sigelo.io --rollback  # serve the previous upload a
 | `stats-agents.sh` | the agent/human split of the visits as `agents.txt` (≤ 40 lines, small-screen sized); `server-setup.sh --stats` installs it with the 15-minute timer | server: `/usr/local/sbin/sigelo-stats-agents` |
 | `watch.sh` | the watchdog: reachability probes of sigelo.io (site, TLS, `/world/stats`, `/mcp`) and sigelo.ai (front page, `/challenge`, MQTT, TLS), notify when down, throttled | a monitoring machine the operator keeps: `sigelo-watch` + `sigelo-watch.timer` (user) |
 | `apache.conf` | the same behaviour for Apache 2.4; install by hand, deploy with `--no-config` | server |
-| `mirror-release.sh` | `<tag> [user@host]`: `gh release download` → every file against SHA256SUMS → upload to `releases/<tag>/` (never changed once there) → `releases/index.json`, `latest` → re-download over HTTPS and compare | your machine (gh, node, ssh) |
+| `mirror-release.sh` | `<tag> [<user@host>]` (or `SIGELO_SITE_HOST`, no default): `gh release download` → every file against SHA256SUMS → upload to `releases/<tag>/` (never changed once there) → `releases/index.json`, `latest` → re-download over HTTPS and compare | your machine (gh, node, ssh) |
 
 Flags of `deploy.sh`: `--os debian|alpine` (default: the helper detects it), `--dry-run`,
 `--no-config` (files only), `--origin URL` (check a staging origin instead of https://sigelo.io),
@@ -199,7 +199,7 @@ MX, no parking wildcard, DNSSEC on.
 After any DNS change, in this order (deploy first: certbot needs the names in the port-80 server):
 
 ```sh
-site/deploy/deploy.sh sigelo@sigelo.io                  # installs nginx.conf (already done if deployed since)
+site/deploy/deploy.sh <user@host>                       # installs nginx.conf (already done if deployed since)
 scp site/deploy/server-setup.sh <admin>@<host>:/tmp/
 ssh -t <admin>@<host> 'sudo sh /tmp/server-setup.sh --certs'   # adds the pointed names, lists the skipped
 node site/deploy/check.mjs                              # their redirects: ok, or skip while DNS is not pointed
@@ -213,7 +213,7 @@ resolves to. Rerun it whenever another domain has been pointed.
 ## The first deploy, then HSTS
 
 ```sh
-site/deploy/deploy.sh sigelo@sigelo.io --os debian    # or alpine
+site/deploy/deploy.sh <user@host> --os debian         # or alpine
 ```
 
 The first deploys sent `Strict-Transport-Security: max-age=300`, so a TLS mistake on day one could
@@ -396,9 +396,9 @@ then `check.mjs` must say ALL PASS.
 
 ## Rollback
 
-`site/deploy/deploy.sh sigelo@sigelo.io --rollback` swaps `dist` and `dist.prev` on the server
+`site/deploy/deploy.sh <user@host> --rollback` swaps `dist` and `dist.prev` on the server
 (no build, no sudo) and runs the check with `--any-commit`; run it again to roll forward. By hand:
-`ssh sigelo@sigelo.io 'cd /var/www/sigelo.io && mv dist dist.swap && mv dist.prev dist && mv dist.swap dist.prev'`.
+`ssh <user@host> 'cd /var/www/sigelo.io && mv dist dist.swap && mv dist.prev dist && mv dist.swap dist.prev'`.
 A broken nginx config never needs a rollback: the helper keeps the old file when `nginx -t`
 fails, and the last ten installed configs are in `/var/backups/sigelo-nginx/`.
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // relay/stats.mjs — the relay's counts, and nothing else: GET /stats on the loopback HTTP port,
-// which nginx serves as https://relay.sigelo.ai/stats (CORS open, cached 60 s).
+// read on the host by deploy/stats.sh. Usage counts are the operator's: nginx answers 404 for it.
 //
 // Every number is a count of the whole relay: no DID, account, client id, topic, address or prefix,
 // and no list of anything but a closed relay's operators, whom it names by choice (closed.mjs;
@@ -21,9 +21,9 @@
 // whose last_seen (the day of the last login, a column the relay keeps anyway: db.mjs) falls in the
 // last 7 or 30 UTC days, today included. No new column, no new retention. auth.mjs gives that view
 // only to a request on the loopback port with no X-Real-IP (curl on the host); nginx sets X-Real-IP
-// on every request it forwards, so the public https://relay.sigelo.ai/stats never carries them.
+// on every request it forwards, so a proxied request never carries them.
 // It also adds groups {total, rows}: home groups and their log rows (home.mjs), no size, member
-// count or name. Usage counts stay the operator's: the public view has none of a new kind.
+// count or name. The view without them is what a request with X-Real-IP gets.
 import { DAY, dayOf } from './db.mjs';
 
 export const KEEP_DAYS = 90, HISTORY_DAYS = 30, CACHE_SECONDS = 60;
@@ -57,7 +57,7 @@ function counted(json) {
 // db: db.mjs; clock() → unix seconds; sessions() → sessions connected now (auth.mjs);
 // policy: allowance.mjs's (freeQueue, freeUsed, giftTotals), or {} without M4. closed: a closed
 // relay's operators, original DIDs (closed.mjs), or null: the one identifier the report holds,
-// public by the operator's choice (deploy/README.md "Closed relay").
+// shown on the host (deploy/README.md "Closed relay").
 // → { count(kind, name?), sessions(n), flush(now), report({ operator }?), close() }.
 // groups() → home.mjs's counts {total, rows} (home groups and their log rows), or null without it.
 export function relayStats({ db, clock, sessions = () => 0, policy = {}, closed = null, groups = () => null }) {

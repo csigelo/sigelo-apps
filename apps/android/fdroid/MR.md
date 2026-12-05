@@ -30,7 +30,7 @@ library, no tracker), AGPL-3.0-only.
 
 Reproducible build: `Binaries:` is our release APK, `AllowedAPKSigningKeys:` its certificate. A run
 that rebuilds the tag the way the build server does (Debian's OpenJDK 21) and copies our signature
-onto it: <REPRODUCE-RUN-URL>. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.24
+onto it: https://github.com/csigelo/sigelo-apps/actions/runs/47553723031. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.24
 
 Notes for review:
 - `npm ci --ignore-scripts` in prebuild fetches the page's JavaScript packages (all MIT, sigelo among them), pinned by
@@ -75,7 +75,7 @@ Notes for review:
 3. The compare run on the tag; its verdict must say REPRODUCIBLE and
    `ref: the published sigelo-0.1.24.apk vs debian-21: MATCH`:
    ```sh
-   gh workflow run android-reproduce.yml -R csigelo/sigelo-apps --ref main -f ref=v0.1.24 -f expect=<CI unsigned SHA-256 of v0.1.24>
+   gh workflow run android-reproduce.yml -R csigelo/sigelo-apps --ref main -f ref=v0.1.24 -f expect=c407c136142952ecb357df0197c6a67d832b83c3ad4425f2f41aa4263132036d
    ```
 4. F-Droid's own build, on the VPS or the laptop (Docker, about 30 minutes; the container is
    thrown away, so `--on-server` may run the recipe's `sudo` in it):
