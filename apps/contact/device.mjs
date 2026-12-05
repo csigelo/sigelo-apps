@@ -58,6 +58,18 @@
 //              (base64, at most INLINE_MAX sealed bytes) or as a sigelo-file/0 file of that sha256
 //   renew     { v, typ: "renew", attestation }           the device's operator attestation, renewed by the seat
 //
+//   Records (multi-device M1; apps/contact/sync.mjs has their format, the merge and the caps):
+//   sync      { v, typ: "sync", seq, ack, records }     a device's edits to the seat, the seat's merged ones to each device
+//   state-ask { v, typ: "state-ask", since }            a device asks the seat for every record changed after seq since (0: all)
+//   state     { v, typ: "state", seq, since, sha256, size, data? | file? }  the records, deflate-raw(JCS), inline
+//              (base64, at most sync.mjs STATE_INLINE_MAX deflated bytes) or as a sigelo-file/0 file of that sha256
+//   Mirroring (multi-device M2; apps/contact/mirror.mjs has their format and checks):
+//   mirror    { v, typ: "mirror", seq, items }         the seat passes what it received or sent to each standby
+//   send      { v, typ: "send", rid, to, label?, content }  a standby's message, sent by the seat as you; sent: its answer
+//   sent      { v, typ: "sent", rid, status, id?, check? }
+//   fetch     { v, typ: "fetch", file }                 a standby asks for a mirrored file's bytes
+//   handover  { v, typ: "handover", items }             an old seat's items never passed on, to the new seat
+//
 // The device list, sigelo-devices/1 (devices.md §4.1): local inventory of the operator's own devices,
 //   { v, operator, seq, iat, devices: [{ name, worker, did, rank, added, by, revoked? }], seat?, sig }
 // sig = the operator's signature over "sigelo\n" ‖ JCS({ v, typ: "device-list", operator, seq, iat,
@@ -69,7 +81,7 @@
 //
 // Snapshots (devices.md §4.4): the operator's files as the seat holds them, for FULL standbys only:
 //   body   = { v, typ: "snapshot", operator, epoch, seq, iat, files: { carrier, contacts, ui?, enrol?,
-//            devices, held?, roster?, history?, log? } }   each a file's text, as it is on disk
+//            devices, held?, roster?, records?, history?, log? } }   each a file's text, as it is on disk
 //   sealed = "SGS1" (4) ‖ nonce (24) ‖ XChaCha20-Poly1305(key, nonce, aad = these 28 bytes,
 //            deflate-raw(JCS(body)))   key = HKDF-SHA256(K_j, salt "sigelo-device/1", info "snapshot")
 // Opened only where K_j is; at rest on a standby only sealed. history and log only with --with-history.
@@ -570,7 +582,8 @@ export function checkMaterial(c, { from, self, now }) {
   return { operator, keeper: { v: KEEPER_V, keeper: k.keeper, root_hex: k.root_hex, recovery: k.recovery, ...(isObject(k.me) && { me: k.me }), workers: k.workers }, devices };
 }
 
-/** A device message's shape (§7.2): material, list, wipe, wiped, seat-ask, seat, snapshot, renew. → the message. */
+/** A device message's shape (§7.2): material, list, wipe, wiped, seat-ask, seat, snapshot, renew; sync, state-ask, state (sync.mjs);
+ *  mirror, send, sent, fetch, handover (mirror.mjs checks them whole). → the message. */
 export function readMessage(c) {
   if (!isObject(c) || c.v !== DEVICE_V || typeof c.typ !== 'string') fail('device_message', `not a ${DEVICE_V} message`);
   if (c.typ === 'list' || c.typ === 'wipe' || c.typ === 'seat') { if (!isObject(c.devices)) fail('device_message', `${c.typ}: devices`); }
@@ -580,7 +593,16 @@ export function readMessage(c) {
     if (!Number.isSafeInteger(c.epoch) || !Number.isSafeInteger(c.seq) || typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || !Number.isSafeInteger(c.size)) fail('device_message', 'snapshot: epoch, seq, sha256, size');
     if ((typeof c.data === 'string') === (c.file !== undefined)) fail('device_message', 'snapshot: data inline or a file, one of them');
   } else if (c.typ === 'renew') { if (!isObject(c.attestation) || !isObject(c.attestation.body) || typeof c.attestation.sig !== 'string') fail('device_message', 'renew: attestation'); }
-  else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot or renew`);
+  else if (c.typ === 'sync') { if (!Number.isSafeInteger(c.seq) || c.seq < 0 || !Number.isSafeInteger(c.ack) || c.ack < 0 || !Array.isArray(c.records)) fail('device_message', 'sync: seq, ack, records'); }
+  else if (c.typ === 'state-ask') { if (!Number.isSafeInteger(c.since) || c.since < 0) fail('device_message', 'state-ask: since'); }
+  else if (c.typ === 'state') {
+    if (!Number.isSafeInteger(c.seq) || c.seq < 0 || !Number.isSafeInteger(c.since) || c.since < 0 || typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || !Number.isSafeInteger(c.size)) fail('device_message', 'state: seq, since, sha256, size');
+    if ((typeof c.data === 'string') === (c.file !== undefined)) fail('device_message', 'state: data inline or a file, one of them');
+  } else if (c.typ === 'mirror' || c.typ === 'handover') { if (!Array.isArray(c.items) || (c.typ === 'mirror' && (!Number.isSafeInteger(c.seq) || c.seq < 1))) fail('device_message', `${c.typ}: items${c.typ === 'mirror' ? ', seq' : ''}`); }
+  else if (c.typ === 'send') { if (typeof c.rid !== 'string' || typeof c.to !== 'string' || typeof c.content !== 'string') fail('device_message', 'send: rid, to, content'); }
+  else if (c.typ === 'sent') { if (typeof c.rid !== 'string' || typeof c.status !== 'string') fail('device_message', 'sent: rid, status'); }
+  else if (c.typ === 'fetch') { if (typeof c.file !== 'string') fail('device_message', 'fetch: file'); }
+  else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch or handover`);
   return c;
 }
 
@@ -590,7 +612,7 @@ export const SNAP_MAGIC = 'SGS1', SNAP_HEAD = 28;
 // Sealed snapshots up to this size go inline in one sigelo-device/1 message; larger ones as a sigelo-file/0 file.
 export const INLINE_MAX = 48 * 1024;
 // The files a snapshot may carry; history and log only with --with-history.
-export const SNAP_FILES = Object.freeze(['carrier', 'contacts', 'ui', 'enrol', 'devices', 'held', 'roster', 'history', 'log']);
+export const SNAP_FILES = Object.freeze(['carrier', 'contacts', 'ui', 'enrol', 'devices', 'held', 'roster', 'records', 'history', 'log']);
 export const SNAP_HISTORY = Object.freeze(['history', 'log']);
 const SNAP_PLAIN_MAX = 64 * 1024 * 1024;
 /** The snapshot key: HKDF-SHA256(K_j, salt "sigelo-device/1", info "snapshot"), 32 bytes. */

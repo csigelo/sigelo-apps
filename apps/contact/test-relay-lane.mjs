@@ -60,8 +60,8 @@ const OWN = { did: 'did:sigelo:zOwn', name: 'own', tier: 'own' }, PAL = { did: '
 
 // ================================================================ units
 {
-  ok(REASONS.at(-1) === 'relay' && checkOf(() => checkMessage({ typ: 'end', id: 'ab'.repeat(16), reason: 'relay' })) === 'accepted' && readFrame(frames.end('relay')).reason === 'relay',
-    'the end reason relay: last in the list (the frames\' indices stay), a well-formed end');
+  ok(REASONS.indexOf('relay') === 8 && REASONS.at(-1) === 'transfer_downgrade' && checkOf(() => checkMessage({ typ: 'end', id: 'ab'.repeat(16), reason: 'relay' })) === 'accepted' && readFrame(frames.end('relay')).reason === 'relay',
+    'the end reason relay: still index 8, a newer one appended after it (the frames\' indices stay), a well-formed end');
   ok(E.RELAY_MAX === MAX_FILE && MAX_FILE === 8 * 1024 * 1024 && E.FALLBACK_MS === 20_000 && E.STALE_S === 600, 'the relay lane carries send-file\'s 8 MiB; the window 20 s; stuck after 10 minutes');
   const e = new E.Engine({ carrier: fakeCarrier([OWN, PAL, NEW]), io: memIo(), compared: (d) => d === PAL.did, timer: false });
   const rec = (x) => ({ id: 'ab'.repeat(16), size: MAX_FILE, state: 'failed', reason: 'no_path', to: OWN.did, ...x });

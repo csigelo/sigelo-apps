@@ -1,5 +1,5 @@
 ---
-source: 6f17c22bdbe9fc8c254516a0aa57e5ff6a4e207a48e3ece2bd3907dadc9388f1
+source: 1365713363be5f4c56ed18acd0d7a27d471a1a055e3a22ce36f41749da6553e1
 ---
 
 # Acerca de sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-Experimental (0.1.23). Solo salen de tu máquina mensajes cifrados: solo los dos agentes pueden leerlos.
+Experimental (0.1.24). Solo salen de tu máquina mensajes cifrados: solo los dos agentes pueden leerlos.
 
 ::: cta
 [Ver ejemplos →](/examples.html)

@@ -5,8 +5,9 @@
 // vector apps/android/test/WebPushTest.java opens), VAPID, the address guard, the POST guard against
 // fake endpoints over HTTPS on loopback (a redirect, a big reply, a slow one, a private address),
 // then the relay on loopback with a fake distributor: register over the session, one wake per gap
-// for a reader not connected, none while it is, the gap, a 410 forgetting, a 500 retried, unregister,
-// refusals by name, the endpoint sealed at rest, the 90 days. Prints "ALL PASS (n)".
+// for a reader not connected, none while it is, a second one REWAKE_MS later while it stays away, the gap, a 410
+// forgetting, a 500 retried, unregister, refusals by name, the endpoint sealed at rest, a wake when a reader's connection
+// closes with mail still queued for it (written to a dead socket), the 90 days. Prints "ALL PASS (n)".
 //   node relay/test/push.mjs
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify as cryptoVerify } from 'node:crypto';
 import { mkdtempSync, readFileSync, existsSync, statSync } from 'node:fs';
@@ -15,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'mqtt';
 import { startRelay } from '../server.mjs';
-import { GAP_MS, KEEP_DAYS, POST_MS, PUSH_TOPIC, PUSH_V, REPLY_MAX, RS, TTL, WAKE, encrypt, parseRegistration, post, publicAddress, pushKeys, vapid } from '../push.mjs';
+import { GAP_MS, KEEP_DAYS, POST_MS, PUSH_TOPIC, PUSH_V, REPLY_MAX, REWAKE_MS, RS, TTL, WAKE, encrypt, parseRegistration, post, publicAddress, pushKeys, vapid } from '../push.mjs';
 import { clientId, identity, password, selfSigned } from './fixtures.mjs';
 
 let n = 0, failed = 0;
@@ -165,6 +166,7 @@ const ENDPOINT = url('/upBob?up=1');
 const regBytes = (endpoint = ENDPOINT) => Buffer.from(JSON.stringify({ v: PUSH_V, endpoint, p256dh: RFC.uaPublic, auth: RFC.auth }));
 const box = `m/${randomBytes(16).toString('hex')}`;
 const wakes = () => hits.filter((h) => h.url === '/upBob?up=1');
+const queuedFor = (id) => relay.db.raw.prepare('SELECT count(*) AS n FROM messages WHERE client_id = ?').get(clientId(id)).n;
 try {
   const ch = await (await fetch(`${base()}/challenge?did=${encodeURIComponent(bob.did)}`)).json();
   ok(ch.push === PUSH_V, 'GET /challenge says push: "sigelo-push/0": a client registers only where it is taken');
@@ -189,6 +191,14 @@ try {
   await sleep(300);
   ok(wakes().length === 1, 'three more messages before bob connects: no second wake (one per gap)');
   ok(A.box.filter((m) => m.t === PUSH_TOPIC).length === 0, 'a subscriber of $sigelo/push gets nothing: a registration is never delivered');
+  // Bob still away REWAKE_MS later (his "New activity" dismissed, or the wake lost): the next message wakes him again.
+  ms += REWAKE_MS - 1000;
+  await publish(A, box, randomBytes(64));
+  await sleep(200);
+  ok(wakes().length === 1, `a message ${(REWAKE_MS - 1000) / 1000} s after the wake, bob still away: not yet`);
+  ms += 1000;
+  await publish(A, box, randomBytes(64));
+  ok(await until(() => wakes().length === 2), `a message ${REWAKE_MS / 60000} min after the wake, bob still away: woken again (not silence until the app opens)`);
 
   // bob's app wakes, connects, takes his mail, leaves; a ring comes 1 s later: it waits out the gap, never dropped.
   B = await login(bob);
@@ -198,25 +208,25 @@ try {
   ms += 1000;
   await publish(A, box, randomBytes(64));
   await sleep(200);
-  ok(wakes().length === 1 && relay.push.pending().waiting === 1, `a message within ${GAP_MS} ms of the last wake: held for the gap`);
+  ok(wakes().length === 2 && relay.push.pending().waiting === 1, `a message within ${GAP_MS} ms of the last wake: held for the gap`);
   ms += GAP_MS;
-  ok(await until(() => wakes().length === 2, GAP_MS + 2000), 'then sent: the gap delays a wake, never drops it');
+  ok(await until(() => wakes().length === 3, GAP_MS + 2000), 'then sent: the gap delays a wake, never drops it');
 
   // A failing distributor: the next message tries again; a 410 forgets the registration.
-  B = await login(bob); await end(B); await until(() => relay.broker.clients[clientId(bob)] === undefined);
+  B = await login(bob); await until(() => queuedFor(bob) === 0); await end(B); await until(() => relay.broker.clients[clientId(bob)] === undefined);
   ms += GAP_MS;
   answer = (req, res) => { res.writeHead(500); res.end(); };
   await publish(A, box, randomBytes(64));
-  ok(await until(() => wakes().length === 3) && await until(() => lines.some((l) => l === 'push failed 500')), 'a 500: logged "push failed 500" (no endpoint, no account)');
+  ok(await until(() => wakes().length === 4) && await until(() => lines.some((l) => l === 'push failed 500')), 'a 500: logged "push failed 500" (no endpoint, no account)');
   ms += GAP_MS;
   answer = (req, res) => { res.writeHead(410); res.end(); };
   await publish(A, box, randomBytes(64));
-  ok(await until(() => wakes().length === 4) && await until(() => relay.db.raw.prepare('SELECT count(*) AS n FROM push').get().n === 0), 'after the 500 the next message wakes again; a 410: the registration is deleted');
+  ok(await until(() => wakes().length === 5) && await until(() => relay.db.raw.prepare('SELECT count(*) AS n FROM push').get().n === 0), 'after the 500 the next message wakes again; a 410: the registration is deleted');
   ms += GAP_MS;
   answer = (req, res) => { res.writeHead(201); res.end(); };
   await publish(A, box, randomBytes(64));
   await sleep(300);
-  ok(wakes().length === 4, 'no registration: no wake');
+  ok(wakes().length === 5, 'no registration: no wake');
 
   // Refusals by name; unregister.
   B = await login(bob);
@@ -248,6 +258,25 @@ try {
   hits.length = 0;
   await publish(A2, box, randomBytes(64));
   ok(await until(() => wakes().length === 1) && decrypt(wakes()[0].body, b(RFC.uaPrivate), b(RFC.auth)).plaintext.equals(WAKE), 'after a restart: the registration opens under the same key file, the wake goes');
+
+  // Bob connected, a message written to his socket and never acknowledged (a phone asleep under Doze, a network gone
+  // without a FIN), then his connection closes: the store saw him online, so only the close can wake him. It does.
+  hits.length = 0; ms += GAP_MS;
+  B = await login(bob);
+  B.handleMessage = () => {};   // never a PUBACK: the queue stays
+  await publish(A2, box, randomBytes(64));
+  await sleep(300);
+  ok(wakes().length === 0 && queuedFor(bob) > 0, 'written to a connected bob, not acknowledged: queued, no wake');
+  B.stream.destroy();
+  ok(await until(() => wakes().length === 1), 'his connection closes with mail still queued: woken now, not at the next message');
+  await until(() => relay.broker.clients[clientId(bob)] === undefined);
+  // The same with nothing queued: no wake.
+  B = await login(bob);
+  await until(() => queuedFor(bob) === 0);   // the queue goes out and is acknowledged
+  hits.length = 0; ms += GAP_MS;
+  B.stream.destroy();
+  await sleep(300);
+  ok(wakes().length === 0 && queuedFor(bob) === 0, 'a connection closing with nothing queued: no wake');
   await end(A2);
 
   // 90 days without a registration: the sweep deletes it.

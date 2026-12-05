@@ -86,7 +86,7 @@ public final class UnifiedPush extends BroadcastReceiver {
             TEMP = CONN + "TEMP_UNAVAILABLE", MESSAGE = CONN + "MESSAGE";
     static final String ON = "push_on", DISTRIBUTOR = "push_dist", TOKEN = "push_token", ENDPOINT = "push_endpoint", STATE = "push_state",
             REASON = "push_reason", PUB = "push_pub", KEYS = "push_keys";
-    private static final String KEYSTORE = "AndroidKeyStore", ALIAS = "sigelo-push", WAKE_TAG = "wake";
+    private static final String KEYSTORE = "AndroidKeyStore", ALIAS = "sigelo-push", WAKE_TAG = "wake", NEWEST = "chat:newest";
     static final String MODE = "push_mode", BUILTIN = "builtin", APP = "app", OFF = "off";
     private static final int ENDPOINT_MAX = 1024, REASON_MAX = 200;
 
@@ -418,13 +418,19 @@ public final class UnifiedPush extends BroadcastReceiver {
         newActivity(c);
     }
 
-    /** The one notification "New activity" (no name, no count), tapped: the app. → false when notifications are not allowed. */
+    /**
+     * The one notification "New activity" (no name, no count), tapped: the app at the chat with the newest unread message
+     * (the tag chat:newest, resolved by the page once its state is in: the wake says not whose, by design), else Chats.
+     * → false when notifications are not allowed (the permission, the app's switch, or its messages channel turned off).
+     */
     static boolean newActivity(Context c) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         boolean allowed = nm != null && nm.areNotificationsEnabled()
-                && (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED);
+                && (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED)
+                && !SigeloBridge.channelOff(c);
         if (!allowed) return false;
-        Intent open = new Intent(c, MainActivity.class).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        Intent open = new Intent(c, MainActivity.class).setAction(SigeloBridge.OPEN).putExtra(SigeloBridge.EXTRA_OPEN, NEWEST)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent tap = PendingIntent.getActivity(c, WAKE_TAG.hashCode(), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         nm.notify(WAKE_TAG, WAKE_TAG.hashCode(), new Notification.Builder(c, SigeloBridge.channel(c))
                 .setSmallIcon(R.drawable.ic_launcher_foreground)

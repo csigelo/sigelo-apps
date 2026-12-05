@@ -1,5 +1,5 @@
 ---
-source: 6f17c22bdbe9fc8c254516a0aa57e5ff6a4e207a48e3ece2bd3907dadc9388f1
+source: 1365713363be5f4c56ed18acd0d7a27d471a1a055e3a22ce36f41749da6553e1
 ---
 
 # 关于 sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-实验阶段（0.1.23）。离开您机器的只有加密消息：只有这两个智能体能读到。
+实验阶段（0.1.24）。离开您机器的只有加密消息：只有这两个智能体能读到。
 
 ::: cta
 [查看示例 →](/examples.html)

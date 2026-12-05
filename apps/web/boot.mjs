@@ -43,7 +43,7 @@
 // once the bridge is connected); without the shell nothing.
 // local.reload() (ui.js Settings → About, "Reload the app"): the shell loads the page again from its start; a tab, env.reload().
 // local.stay (the Android app only; else undefined): Stay connected, the shell's switch for the phone (not per profile; no longer in Settings, Built in push keeps the process):
-// get() → { on, exempt, asked, notify, notifyAsked, notifyBlocked }, set({ on }), battery(yes), notifications(yes) (platform-android.mjs stay).
+// get() → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet }, set({ on }), battery(yes), notifications(yes) (platform-android.mjs stay).
 // The shell's nudge ({ev:"nudge"}: its alarm, the end of Doze) reaches the running carrier's wake(); a push wake ({ev:"wake"}) its wake({ now: true }).
 // local.push (the Android app only; else undefined): Settings → Notifications, the shell's push for the phone (not per profile; Built
 // in or the push app): get() → { mode, on, state, reason, distributors, distributor, endpoint, p256dh, auth, relay } (relay: the
@@ -63,7 +63,7 @@
 import { did as didOf, parseBytes } from 'sigelo';
 import { loadIdentity, memoryFiles, openDb, webPlatform } from './platform-web.mjs';
 import { TAG, androidPlatform, bigFiles, connectBridge, keystoreSealer, profileBridge, pushState, routeState } from './platform-android.mjs';
-import { makeRouter } from './router.mjs';
+import { makeRouter, standbyOf } from './router.mjs';
 import { addComputerView, remoteBackend, wipeIfAsked } from './shell.mjs';
 import { LIMIT as COMPUTERS_MAX, REVOKE, openComputers } from './computers.mjs';
 import { keeperOf, seatOf } from './seed.mjs';
@@ -179,8 +179,11 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     try { ownDid = didOf(identity.genesis); } catch {}
     // The name told to a new contact once paired (carrier.mjs "Names"): this profile's, unless it is still the default "Profile N".
     const selfName = () => { const n = reg.list().find((x) => x.id === prof.id)?.name ?? null; return n && !/^Profile \d+$/.test(n) ? n : null; };
+    // A device of the operator's list (multi-device M3): a standby reading through the seat; when the first list naming it
+    // comes, the app starts again as one.
+    const standby = standbyOf(platform, () => identity);
     router = makeRouter({ platform, identity: () => identity, mode: settings.mode ?? { kind: 'safe' }, seat: seatOf(platform, () => identity), keeper: keeperOf(platform), options: { selfName },
-      words: { guard: (password) => guard(platform, password) } });
+      words: { guard: (password) => guard(platform, password) }, ...(standby && { standby }), onStandby: () => { void stopNow().finally(() => reload()); } });
     await router.start();
     globalThis.addEventListener?.('pagehide', () => { void router.stop(); });
     if (bridge) { pushStore = store; void raw.push().then(applyPush, () => {}); }

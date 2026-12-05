@@ -18,7 +18,7 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 const PROTO = process.env.SIGELO_PROTOCOL_DIR || (existsSync(join(ROOT, 'SPEC.md')) ? ROOT : null);
 const env = { ...process.env, npm_config_loglevel: 'warn', npm_config_update_notifier: 'false' };
 delete env.SIGELO_IDENTITY; // never the maintainer's live identity (tests make their own)
-const ci = 'npm ci --ignore-scripts --no-audit --no-fund --silent';
+const ci = 'npm ci --ignore-scripts --no-audit --no-fund --loglevel=error';   // not --silent: a failed install said nothing in CI (2026-12-03)
 const last = (re) => (out) => re.test(out.trimEnd().split('\n').at(-1) ?? '');
 
 // [name, directory, command, the output's test]
@@ -28,7 +28,7 @@ const SUITES = [
   // tests sigelo-transfer beside it
   ['install: relay, transfer, contact, agent', '.', `(cd relay && ${ci}) && (cd apps/transfer && ${ci}) && (cd apps/contact && ${ci}) && (cd apps/agent && ${ci})`, () => true],
   ['transfer: loopback data channel', 'apps/transfer', `${ci} && npm test`, last(/^ALL PASS/)],
-  ['contact: tests and fixtures', 'apps/contact', `${ci} && npm test && node gen-invite.mjs --check && node gen-envelope.mjs --check && node gen-carrier.mjs --check && node gen-short.mjs --check && node gen-device.mjs --check`, () => true],
+  ['contact: tests and fixtures', 'apps/contact', `${ci} && npm test && node gen-invite.mjs --check && node gen-envelope.mjs --check && node gen-carrier.mjs --check && node gen-short.mjs --check && node gen-device.mjs --check && node gen-sync.mjs --check`, () => true],
   ['agent CLI (apps/agent)', 'apps/agent', `${ci} && npm test`, (o) => ['identity', 'contact', 'ui', 'watch', 'enrol'].every((f) => new RegExp(`^ALL PASS test-${f}\\.ts `, 'm').test(o)) && last(/^ALL PASS/)(o)],
   ['keeper (apps/keeper)', 'apps/keeper', `${ci} && npm test`, (o) => /^ALL PASS$/m.test(o)],
   ['mcp server', 'apps/integrations/mcp', `${ci} && npm test`, (o) => /ALL PASS/.test(o)],

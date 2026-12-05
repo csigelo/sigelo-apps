@@ -1,0 +1,378 @@
+{
+  "v": "sigelo-device/1",
+  "note": "gen-sync.mjs; test-device.mjs checks sync.mjs against it",
+  "now": 1792000060,
+  "caps": {
+    "record": 4096,
+    "sync": 65536,
+    "state_inline": 196608,
+    "tombstone_days": 90,
+    "skew": 300
+  },
+  "devices": {
+    "A": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+    "B": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+    "C": "did:sigelo:zFL3citGe9ZkSD5qcxQAbzbSb2dc9cC22aX1Ynnh9U2fT"
+  },
+  "order": [
+    "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+    "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY"
+  ],
+  "records": [
+    {
+      "k": "contact/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+      "t": 1792000000,
+      "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+      "val": {
+        "name": "Pat",
+        "kind": "person",
+        "tier": "friend",
+        "presence": "deny",
+        "did": "did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+        "words": "apple brave cloud dune",
+        "ours": false,
+        "kin": null,
+        "relay": "relay.sigelo.ai",
+        "paired": true
+      }
+    },
+    {
+      "k": "read/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+      "t": 1792000005,
+      "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+      "val": {
+        "upto": 42
+      }
+    },
+    {
+      "k": "tag/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+      "t": 1792000006,
+      "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+      "val": {
+        "tags": [
+          "work"
+        ]
+      }
+    },
+    {
+      "k": "setting/new_tier",
+      "t": 1792000007,
+      "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+      "val": {
+        "value": "quiet"
+      }
+    },
+    {
+      "k": "agent/3",
+      "t": 1792000008,
+      "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+      "val": {
+        "name": "scribe",
+        "did": "did:sigelo:z4u2R7BdPCUhLKjmLxSkEE5aCrs2bPXCabWicgwDQE2zs",
+        "n": 0,
+        "j": 1,
+        "tier": "own",
+        "placed": "remote"
+      }
+    },
+    {
+      "k": "group/g1",
+      "t": 1792000009,
+      "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+      "val": {
+        "name": "Family",
+        "kind": 2,
+        "members": [
+          "did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+          "did:sigelo:z4u2R7BdPCUhLKjmLxSkEE5aCrs2bPXCabWicgwDQE2zs"
+        ],
+        "admins": [
+          "did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL"
+        ],
+        "home": "relay.sigelo.ai"
+      }
+    },
+    {
+      "k": "contact/did:sigelo:z4u2R7BdPCUhLKjmLxSkEE5aCrs2bPXCabWicgwDQE2zs",
+      "t": 1792000010,
+      "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+      "del": true,
+      "val": null
+    }
+  ],
+  "merge": [
+    {
+      "why": "the higher t wins",
+      "a": {
+        "k": "setting/alerts",
+        "t": 1792000001,
+        "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+        "val": {
+          "value": "none"
+        }
+      },
+      "b": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+        "val": {
+          "value": "all"
+        }
+      },
+      "winner": "a"
+    },
+    {
+      "why": "the same t: the device earlier in the list wins",
+      "a": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+        "val": {
+          "value": "none"
+        }
+      },
+      "b": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+        "val": {
+          "value": "all"
+        }
+      },
+      "winner": "b"
+    },
+    {
+      "why": "the same t: a listed device wins over one not in the list",
+      "a": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zFL3citGe9ZkSD5qcxQAbzbSb2dc9cC22aX1Ynnh9U2fT",
+        "val": {
+          "value": "none"
+        }
+      },
+      "b": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+        "val": {
+          "value": "all"
+        }
+      },
+      "winner": "b"
+    },
+    {
+      "why": "the same t and device: the higher JCS wins",
+      "a": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+        "val": {
+          "value": "all"
+        }
+      },
+      "b": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+        "val": {
+          "value": "people"
+        }
+      },
+      "winner": "b"
+    },
+    {
+      "why": "a deletion wins like any edit, by t",
+      "a": {
+        "k": "setting/alerts",
+        "t": 1792000002,
+        "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+        "del": true,
+        "val": null
+      },
+      "b": {
+        "k": "setting/alerts",
+        "t": 1792000001,
+        "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+        "val": {
+          "value": "all"
+        }
+      },
+      "winner": "a"
+    },
+    {
+      "why": "a deletion at the same t loses to the earlier device",
+      "a": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+        "del": true,
+        "val": null
+      },
+      "b": {
+        "k": "setting/alerts",
+        "t": 1792000000,
+        "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+        "val": {
+          "value": "all"
+        }
+      },
+      "winner": "b"
+    }
+  ],
+  "sync": {
+    "message": {
+      "v": "sigelo-device/1",
+      "typ": "sync",
+      "seq": 7,
+      "ack": 3,
+      "records": [
+        {
+          "k": "contact/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+          "t": 1792000000,
+          "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+          "val": {
+            "name": "Pat",
+            "kind": "person",
+            "tier": "friend",
+            "presence": "deny",
+            "did": "did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+            "words": "apple brave cloud dune",
+            "ours": false,
+            "kin": null,
+            "relay": "relay.sigelo.ai",
+            "paired": true
+          }
+        },
+        {
+          "k": "read/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+          "t": 1792000005,
+          "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+          "val": {
+            "upto": 42
+          }
+        },
+        {
+          "k": "tag/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+          "t": 1792000006,
+          "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+          "val": {
+            "tags": [
+              "work"
+            ]
+          }
+        }
+      ]
+    },
+    "jcs": "{\"ack\":3,\"records\":[{\"by\":\"did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR\",\"k\":\"contact/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL\",\"t\":1792000000,\"val\":{\"did\":\"did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL\",\"kin\":null,\"kind\":\"person\",\"name\":\"Pat\",\"ours\":false,\"paired\":true,\"presence\":\"deny\",\"relay\":\"relay.sigelo.ai\",\"tier\":\"friend\",\"words\":\"apple brave cloud dune\"}},{\"by\":\"did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY\",\"k\":\"read/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL\",\"t\":1792000005,\"val\":{\"upto\":42}},{\"by\":\"did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR\",\"k\":\"tag/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL\",\"t\":1792000006,\"val\":{\"tags\":[\"work\"]}}],\"seq\":7,\"typ\":\"sync\",\"v\":\"sigelo-device/1\"}",
+    "bytes": 788
+  },
+  "state_ask": {
+    "message": {
+      "v": "sigelo-device/1",
+      "typ": "state-ask",
+      "since": 0
+    },
+    "jcs": "{\"since\":0,\"typ\":\"state-ask\",\"v\":\"sigelo-device/1\"}"
+  },
+  "state": {
+    "body": {
+      "seq": 12,
+      "since": 0,
+      "records": [
+        {
+          "k": "agent/3",
+          "t": 1792000008,
+          "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+          "val": {
+            "name": "scribe",
+            "did": "did:sigelo:z4u2R7BdPCUhLKjmLxSkEE5aCrs2bPXCabWicgwDQE2zs",
+            "n": 0,
+            "j": 1,
+            "tier": "own",
+            "placed": "remote"
+          }
+        },
+        {
+          "k": "contact/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+          "t": 1792000000,
+          "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+          "val": {
+            "name": "Pat",
+            "kind": "person",
+            "tier": "friend",
+            "presence": "deny",
+            "did": "did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+            "words": "apple brave cloud dune",
+            "ours": false,
+            "kin": null,
+            "relay": "relay.sigelo.ai",
+            "paired": true
+          }
+        },
+        {
+          "k": "contact/did:sigelo:z4u2R7BdPCUhLKjmLxSkEE5aCrs2bPXCabWicgwDQE2zs",
+          "t": 1792000010,
+          "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+          "del": true,
+          "val": null
+        },
+        {
+          "k": "group/g1",
+          "t": 1792000009,
+          "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+          "val": {
+            "name": "Family",
+            "kind": 2,
+            "members": [
+              "did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+              "did:sigelo:z4u2R7BdPCUhLKjmLxSkEE5aCrs2bPXCabWicgwDQE2zs"
+            ],
+            "admins": [
+              "did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL"
+            ],
+            "home": "relay.sigelo.ai"
+          }
+        },
+        {
+          "k": "read/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+          "t": 1792000005,
+          "by": "did:sigelo:zFfzi237H5KjdhFb2ma1BW2PAFxVn8WjyzQt4h5VTQCNY",
+          "val": {
+            "upto": 42
+          }
+        },
+        {
+          "k": "setting/new_tier",
+          "t": 1792000007,
+          "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+          "val": {
+            "value": "quiet"
+          }
+        },
+        {
+          "k": "tag/did:sigelo:z2MNhThReiek1JsxsgJr8a4TiWYtvjPKeuuGfJ7iCRovL",
+          "t": 1792000006,
+          "by": "did:sigelo:zHh9W4W6pXukUkHX5C1BjSAhWyrEvseANhqfXzmYECBCR",
+          "val": {
+            "tags": [
+              "work"
+            ]
+          }
+        }
+      ]
+    },
+    "jcs_sha256": "efdb9e691ea2f5c3c4b44b02e6a8411e2acd9f9cdb04ae599980195c9e5f6c17",
+    "deflated": "ad546b6fa24014fd2b663e932a54abe59bb2ba465da3d616cdc66c06b8c2f018701e3ee37fef80a9db75d34dda850f0c172ee7de39e7dc3921066eca3c8ecc9f27e41c90893ce2999cf810a7e6b11f3cda75fb215bc8e839ea2f1a96de099fda817d60dd2d87f638d8ac17c764d9b53ad60c692852bf631fa8a8deab4820536f3e1ab5fc6a69688b63649e72f89b227569cc9a1d6f623d07a361988cf64f51b7dbc016e386335958d8b189ebefbe4dbbc6912bd850c16a8822b3a6ee380185c65d461c50dfb218bb90e333485291bf1104988ad31d45e7b356ce16dd940aec8aea7b18e3c7389807332010e903bee7fe80b5707d4eeca5d886932148f97d3d68126b966e4737dcd4fec1cd276123a278a1328e8bc71c2c03c6538aae544db050412a99527c8d630e8a344c584e9a60328f1870a06e9eeb013da86406313e149caaf5eed2d91d26bfc95d3302aa9886761727219c6531541c86b75071e3547a154f52f84080defa488cfb66bf310cbda0e71809d63bb63169f7f62fb4658787e354d483c6cb7c6a8d97aa8607f15bab1f69f14943bdd3427fd322e7b08c6ef3167d96caaceaeb37b23f5e65c75e42683e815f977ea5a1202d04fe5ba58b130c0d259038c0feaf90f6f5d15d5d4dd8c309890fe5f8212af68cbdb2a6b171954566224566dd28eddce02004a17e95c2ee57313a7f566e5e2bab45e63c6d240151deb925b05f164b0fd75e1568e12835fb115a9dcf4a650e1b95aa0cc7497190d4ceaf",
+    "message": {
+      "v": "sigelo-device/1",
+      "typ": "state",
+      "seq": 12,
+      "since": 0,
+      "sha256": "8fab49b63ab8f57d3b22dc7ecf3307ba3dd4c57abb2625c603eeb0658714a8aa",
+      "size": 545,
+      "data": "rVRrb6JAFP0rZj6TKlSr5ZuyukZdo9YWzcZsBrjC8BhwHj7jf++Aqdt1003ahQ8MFy7n3jnn3DkhBm7KPI7MnyfkHJCJPOKZnPgQp+axHzzadfshW8joOeovGpbeCZ/agX1g3S2H9jjYrBfHZNm1OtYMaShSv2MfqKjeq0ggU28+GrX8amloi2NknnL4myJ1acyaHW9iPQejYZiM9k9Rt9vAFuOGM1lY2LGJ6+++TbvGkSvYUMFqiCKzpu44AYXGXUYcUN+yGLuQ4zNIUpG/EQSYitMdReezVs4W3ZQK7IrqexjjxziYBzMgEOkDvuf+gLVwfU7spdiGkyFI+X09aBJrlm5HN9zU/sHNJ2EjonihMo6LxxwsA8ZTiq5UTbBQQSqZUnyNYw6KNExYTppgMo8YcKBunusBPahkBjE+FJyq9e7S2R0mv8ldMwKqmIZ2FychnGUxVByGt1Bx41R6FU9S+ECA3vpIjPtmvzEMvaDnGAnWO7Yxaff2L7Rlh4fjVNSDxst8ao2XqoYH8VurH2nxSUO900J/0yLnsIxu8xZ9lsqs6us3sj9eZcdeQmg+gV+XfqWhIC0E/lulixMMDSWQOMD+r5D29dFdXU3YwwmJD+X4ISr2jL2yprFxlUVmIkVm3Sjt3OAgBKF+lcLuVzE6f1ZuXiurReY8bSQBUd65JbBfFksP114VaOEoNfsRWp3PSmUOG5WqDMdJcZDUzq8="
+    },
+    "jcs": "{\"data\":\"rVRrb6JAFP0rZj6TKlSr5ZuyukZdo9YWzcZsBrjC8BhwHj7jf++Aqdt1003ahQ8MFy7n3jnn3DkhBm7KPI7MnyfkHJCJPOKZnPgQp+axHzzadfshW8joOeovGpbeCZ/agX1g3S2H9jjYrBfHZNm1OtYMaShSv2MfqKjeq0ggU28+GrX8amloi2NknnL4myJ1acyaHW9iPQejYZiM9k9Rt9vAFuOGM1lY2LGJ6+++TbvGkSvYUMFqiCKzpu44AYXGXUYcUN+yGLuQ4zNIUpG/EQSYitMdReezVs4W3ZQK7IrqexjjxziYBzMgEOkDvuf+gLVwfU7spdiGkyFI+X09aBJrlm5HN9zU/sHNJ2EjonihMo6LxxwsA8ZTiq5UTbBQQSqZUnyNYw6KNExYTppgMo8YcKBunusBPahkBjE+FJyq9e7S2R0mv8ldMwKqmIZ2FychnGUxVByGt1Bx41R6FU9S+ECA3vpIjPtmvzEMvaDnGAnWO7Yxaff2L7Rlh4fjVNSDxst8ao2XqoYH8VurH2nxSUO900J/0yLnsIxu8xZ9lsqs6us3sj9eZcdeQmg+gV+XfqWhIC0E/lulixMMDSWQOMD+r5D29dFdXU3YwwmJD+X4ISr2jL2yprFxlUVmIkVm3Sjt3OAgBKF+lcLuVzE6f1ZuXiurReY8bSQBUd65JbBfFksP114VaOEoNfsRWp3PSmUOG5WqDMdJcZDUzq8=\",\"seq\":12,\"sha256\":\"8fab49b63ab8f57d3b22dc7ecf3307ba3dd4c57abb2625c603eeb0658714a8aa\",\"since\":0,\"size\":545,\"typ\":\"state\",\"v\":\"sigelo-device/1\"}"
+  }
+}

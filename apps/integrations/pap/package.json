@@ -11,6 +11,6 @@
     "test": "node test.mjs"
   },
   "dependencies": {
-    "sigelo": "^0.1.22"
+    "sigelo": "^0.1.24"
   }
 }

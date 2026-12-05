@@ -7,7 +7,7 @@
 //   2. platform-web.mjs over a minimal in-memory IndexedDB: files, write-behind and flush, a failed
 //      commit, a reload, navigator.locks owner, the PoW worker, the sealed identity, the transports;
 //   3. router.mjs against the in-process relay (relay/server.mjs) over MQTT.js's browser build and
-//      Node's WebSocket: the UI-API.md routes, a pairing each way with a Node peer, send and read,
+//      Node's WebSocket: the UI-API.md routes, a pairing each way with a Node peer, send and read, a standby (M2),
 //      links, devices, agents, pushed changes, a restart from IndexedDB, one owner, and the flush
 //      rule: nothing published and nothing acknowledged while a write is not committed.
 //   node apps/web/copy.mjs && node apps/web/test-web.mjs   → ALL PASS (n)
@@ -291,7 +291,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   // The words password guards the seat: the router asks words.guard (words.mjs) before the take.
   const WD = await import(pathToFileURL(join(HERE, 'words.mjs')).href), WL = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'words-lock.mjs')).href);
   const slept = [], fastGate = WL.wrongGate({ sleep: async (ms) => { slept.push(ms); } });
-  const me2 = JSON.parse(new TextDecoder().decode(await W.loadIdentity(p2))), r2 = mk({ platform: p2, identity: () => me2, mode: { kind: 'full', standby: true }, seat: SD.seatOf(p2, () => me2), options: { registry: false },
+  // SEEN2: when the seat was heard of (multi-device M3: a seat object that knows it; the restored spare's own does not).
+  const SEEN2 = { at: null }, seat2 = SD.seatOf(p2, () => me2), seatSeen = { ...seat2, info: () => { const i = seat2.info(); return i && SEEN2.at !== null ? { ...i, seen: SEEN2.at } : i; } };
+  const me2 = JSON.parse(new TextDecoder().decode(await W.loadIdentity(p2))), r2 = mk({ platform: p2, identity: () => me2, mode: { kind: 'full', standby: true }, seat: seatSeen, options: { registry: false },
     words: { guard: (pw) => WD.guard(p2, pw, fastGate) } });
   let started = 0;
   r2.carrier.start = async () => { started++; };
@@ -333,15 +335,26 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     `standby: the agents list reads (the seat elsewhere); enrol-code refused seat_elsewhere: indices are given at the seat only (${ec2.status})`);
   const noConfirm = await r2.call('POST', '/api/seat/take', {});
   ok(noConfirm.status === 400 && started === 0, 'standby: POST /api/seat/take without confirm → 400, nothing started');
+  // Multi-device M3: the seat's state; heard of in the last hour, a second confirm (decision G).
+  const sv0 = (await r2.call('GET', '/api/seat')).body;
+  ok(sv0.state === 'standby' && sv0.holder === 'another device' && sv0.reads === false && sv0.take === 'here' && sv0.recent === false && sv0.seen === null,
+    `M3 GET /api/seat on the spare: standby, not reading through it (it only knows of it), take here (${JSON.stringify(sv0)})`);
+  SEEN2.at = Math.floor(Date.now() / 1000) - 600;
+  const sv1 = (await r2.call('GET', '/api/seat')).body, rc = await r2.call('POST', '/api/seat/take', { confirm: true });
+  ok(sv1.recent === true && rc.status === 409 && rc.body.error.check === 'seat_recent' && /10 minutes ago/.test(rc.body.error.message) && started === 0,
+    `M3 take, the seat seen 10 minutes ago: refused seat_recent without a second confirm (again: true); nothing started (${rc.body.error?.message})`);
+  SEEN2.at = null;
   ok(await checkOf(() => WD.guard(p2, undefined, fastGate)) === 'accepted', 'words guard: no words kept → no password asked (the guards of before)');
   await WD.keepWords(p2, words, 'correct horse', { iterations: 1000 });
   const tNo = await r2.call('POST', '/api/seat/take', { confirm: true }), tBad = await r2.call('POST', '/api/seat/take', { confirm: true, password: 'correct horsf' }), tBad2 = await r2.call('POST', '/api/seat/take', { confirm: true, password: 'x' });
   ok(tNo.status === 403 && tNo.body.error.check === 'words_password_needed' && tBad.status === 403 && tBad.body.error.check === 'words_password' && tBad.body.error.message === 'Wrong password.' && tBad2.status === 403
     && slept.join() === '2000,4000' && started === 0 && p2.files.read('words.sealed') !== null,
     `seat take with the words kept: no password → 403 words_password_needed; a wrong one → 403 "Wrong password." after 2 s, then 4 s (the gate doubling: ${slept}); nothing started`);
-  const tk = await r2.call('POST', '/api/seat/take', { confirm: true, password: 'correct horse' });
+  const tk = await r2.call('POST', '/api/seat/take', { confirm: true, again: true, password: 'correct horse' });
   ok(tk.status === 200 && tk.body.seat === 'here' && tk.body.holder === 'tab' && started === 1 && (await r2.call('GET', '/api/state')).body.me.seat.here === true && r2.mode().standby === false,
     `seat take: the list signed naming this device, the page starts as the operator (${JSON.stringify(tk.body)})`);
+  const sv2 = (await r2.call('GET', '/api/seat')).body, rt = await r2.call('POST', '/api/seat/take', { confirm: true, again: true });
+  ok(sv2.state === 'here' && sv2.holder === 'tab' && sv2.take === null && rt.body.error?.check === 'seat_here', `M3 GET /api/seat after the take: here, "tab"; another take 409 seat_here (${JSON.stringify(sv2)})`);
   await r2.stop();
 }
 
@@ -479,6 +492,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     insert(ref, k, off) { for (const x of k) { const n = x instanceof Node_ ? x : new Text_(x); n.remove(); n.parent = this; this.kids.splice(this.kids.indexOf(ref) + off, 0, n); if (off) ref = n; } }
     contains(x) { for (let n = x; n; n = n.parent) if (n === this) return true; return false; }
     setAttribute(k, v) { this.attrs[k] = String(v); }
+    removeAttribute(k) { delete this.attrs[k]; }
     getAttribute(k) { return this.attrs[k] ?? null; }
     addEventListener(t, f, o) { const l = (this.on[t] ??= []); if (o === true || o?.capture) l.unshift(f); else l.push(f); }
     focus() { focus.el = this; }
@@ -506,7 +520,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const G_ = { mine: [], contacts: [] };
   const snap = () => ({ seq: sandbox.seq ?? 1, now: now(), enrol_words: sandbox.enrolWords ?? [], me: { did: 'did:sigelo:zMe', relay: 'relay.sigelo.ai', online: sandbox.offline !== true, clock_offset: 0, clock_checked: now(), retention_days: 7, error: sandbox.meError ?? null, pow: null, pow_done_ms: null, seat: { holder: 'phone', epoch: 1, here: true }, pow_capped: sandbox.capped ?? null, pow_confirm: null,
       wallet: { on: SET.wallet === true, prices: SET.prices === true, currency: SET.currency ?? null } },
-    groups: { mine: G_.mine, contacts: G_.contacts }, chats: { ...GR.chats }, ...(sandbox.transfers && { transfers: sandbox.transfers }), pending: { invites: [], paired: [], answers: [], failed: [], public: null, ...sandbox.pending }, introductions: sandbox.intro ?? [], events: [] });
+    groups: { mine: G_.mine, contacts: G_.contacts }, chats: { ...GR.chats }, ...(sandbox.transfers && { transfers: sandbox.transfers }), pending: { invites: [], paired: [], answers: [], failed: [], public: null, ...sandbox.pending }, introductions: sandbox.intro ?? [], events: [], standby: sandbox.standby ?? null });
   // Groups (GROUPS.md) as GET /api/groups and /api/groups/history answer; rev bumped at each change.
   const ME = 'did:sigelo:zMe', GR = { tier: { tier: 'free', groups: 3, members: 8, told: true }, groups: [], notices: [], history: {}, chats: { unread: 0, invited: 0, notices: 0, rev: '0' } };
   const bump = () => { GR.chats.rev = String(Number(GR.chats.rev) + 1); };
@@ -522,7 +536,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // The wallet (UI-API.md "Wallet"): this phone has none until pass 4's block gives it a computer's (WAL.v).
     'GET /api/wallet': () => (SET.wallet !== true ? { on: false } : WAL.v ?? { on: true, where: 'none' }),
     'POST /api/settings': (b) => { const { relay, ...rest } = b; if (relay) RELAY.added = [relay, ...(RELAY.added ?? []).filter((x) => x !== relay)]; if (relay !== undefined) RELAY.relay = relay || 'relay.sigelo.ai'; Object.assign(SET, rest); return settingsNow(); },
-    'POST /api/notify': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.chat) ?? gOf(b.chat); c.notify = b.on; return { chat: b.chat, notify: b.on }; },
+    'POST /api/notify': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.chat) ?? gOf(b.chat); c.notifications = b.level ?? (b.on ? 'on' : 'quiet'); c.notify = c.notifications === 'on'; return { chat: b.chat, notify: c.notify, notifications: c.notifications }; },
     'POST /api/history/clear': (b) => { if (b.contact) MSGS[b.contact] = []; return { cleared: true, ...(b.contact && { contact: b.contact }) }; },
     'POST /api/invite': (b) => ({ id: b.group ? 'g1' : 'i1', name: 'contact-1a2b', code: 'sgl1example', exp: now() + 86400, short: b.group ? 'G5TR-2KXA' : 'K7F3-Q9ZP', short_exp: now() + 600, relay: 'relay.sigelo.ai' }),
     'POST /api/accept': (b) => { const d = G_.contacts.find((x) => x.name === 'eve'); return { status: 'connected', contact: { did: d.did, name: d.name, fingerprint: d.words, pair: 'p', tier: 'friend' } }; },
@@ -536,6 +550,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       return { worker: i, name: b.name, did: d, original: d, tier: b.tier ?? 'own', ...e };
     },
     'POST /api/words': () => ({ checked: true }),
+    'POST /api/files/fetch': () => ({ asked: true, from: 'laptop' }),
     // unread_from (Unread position): UNSEEN[did], said at one look only, as the read mark moves.
     'GET /api/messages': (b, path) => { const d = decodeURIComponent(/contact=([^&]+)/.exec(path)?.[1] ?? ''), u = UNSEEN[d] ?? null; delete UNSEEN[d]; return { seq: 1, unread_from: u, messages: MSGS[d] ?? [] }; },
     'POST /api/presence': (b) => ({ did: b.contact, name: 'bo', presence: b.allow ? 'allow' : 'deny' }),
@@ -605,6 +620,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const settle = () => sleep(30);
   const poll = async () => { await intervals.find(([, ms]) => ms === 2000)[0](); await settle(); };
   const { btn, aria, has, h1, sheet, sh1 } = kit(root);
+  // A chat's Notifications (0.1.23: the Mute switch was unclear): its row (data-notif: the level), the sheet's choice picked.
+  const notifRow = () => root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-notif'] !== undefined);
+  const notifPick = async (lv) => {
+    await notifRow()?.click(); await settle();
+    const r = root.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs.name === 'Notifications' && e.value === lv);
+    if (r) { r.checked = true; fire(r, 'change'); }
+    await settle();
+  };
   const back = async () => { await aria('Back', 'BUTTON').click(); await settle(); await poll(); };
   const tabBtn = (t) => root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-tab'] === t);
   await settle(); await poll();
@@ -833,23 +856,18 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ana.busy = false; ana.busy_n = 0; await poll(); await back();
   }
   {
-    // UX review 1 (mockup 01): a gear in the header of every chat with my own agent, always there, opening its page; the name
-    // opens the same page. A person's chat and a friend's agent have none.
+    // UX review 1 (mockup 01) put a gear in the header of my own agent's chat; it opened the same page as the name, so it is
+    // gone (2026-12-03): the name alone opens the agent page; no chat has a gear.
     const ana = G_.mine.find((c) => c.name === 'ana'), bo = G_.contacts.find((c) => c.name === 'bo'), scr = () => root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
     const gear = () => root.all().find((e) => e.tagName === 'HEADER')?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Agent settings');
     await sandbox.ui.go('chat', ana.did); await settle(); await poll();
-    ok(gear() && !ana.host, 'gear: in the header of my own agent\'s chat, before it said anything');
-    await gear().click(); await settle(); await poll();
-    const viaGear = scr();
-    await back();
+    ok(!gear() && !ana.host, 'gear: none in the header of my own agent\'s chat');
     await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
-    ok(viaGear === AGENT_PAGE && scr() === AGENT_PAGE, `gear: the gear and the name open the same page, the agent's (${viaGear}, ${scr()})`);
+    ok(scr() === AGENT_PAGE, `gear: the name opens the agent page (${scr()})`);
     await back(); await back();
     await sandbox.ui.go('chat', bo.did); await settle(); await poll();
     ok(!gear(), 'gear: none in a person\'s chat');
     await back();
-    { const tierWas = ana.tier, oursWas = ana.ours; Object.assign(ana, { tier: 'friend', ours: false }); await sandbox.ui.go('chat', ana.did); await settle(); await poll();
-      ok(!gear(), 'gear: none for an agent that is not mine'); Object.assign(ana, { tier: tierWas, ours: oursWas }); await back(); }
   }
   {
     // UX review 2 (mockup 02): before its host said what can be set, the agent page shows the rows grayed, "Not known yet",
@@ -893,14 +911,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   }
   {
     // UX review 3 (mockup 03): one agent page. Chat settings of an own agent is its page: Settings (a row per field, a sheet of
-    // its choices), its messages and alerts (the trust, Mute, Sees when I'm online), About; no Can call me.
+    // its choices), its messages and alerts (the trust, Notifications, Sees when I'm online), About; no Can call me.
     const ana = G_.mine.find((c) => c.name === 'ana'), scr = () => root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
     const fieldRow = (k) => root.all().find((e) => e.attrs['data-field'] === k), secs = () => root.all().filter((e) => e.className === 'sec').map((e) => e.textContent);
     await sandbox.ui.go('chat-info', ana.did); await settle(); await poll(); await settle();
     ok(scr() === 'agent' && h1() === 'ana' && has('Not known yet'), `one page: Chat settings of my own agent is its page (${scr()}, ${h1()})`);
     const trustOwn = aria('Works for me', 'INPUT');
-    ok(secs().includes('Its messages and alerts') && trustOwn?.checked === true && aria('Reads the web', 'INPUT') && aria('Mute', 'INPUT')?.checked === false && aria('Sees when I\'m online', 'INPUT') && !has('Can call me') && !has('Show them') && !has('What it may do'),
-      `one page, its messages and alerts: the trust (Works for me, checked; Reads the web), Mute off, Sees when I'm online; no Can call me (${secs()})`);
+    ok(secs().includes('Its messages and alerts') && trustOwn?.checked === true && aria('Reads the web', 'INPUT') && notifRow()?.attrs['data-notif'] === 'on' && !aria('Mute', 'INPUT') && aria('Sees when I\'m online', 'INPUT') && !has('Can call me') && !has('Show them') && !has('What it may do'),
+      `one page, its messages and alerts: the trust (Works for me, checked; Reads the web), Notifications (On), Sees when I'm online; no Can call me (${secs()})`);
     ana.host = { at: now(), fields: [{ key: 'model', value: '', options: [{ value: '', label: 'Default' }, { value: 'small', label: 'Small' }] }, { key: 'effort', value: '', options: [], off: 'This model has no effort levels' },
       { key: 'permissionMode', value: 'default', options: [{ value: 'default', label: 'Ask first' }, { value: 'auto', label: 'Auto (a classifier decides)' }] }] };
     await poll();
@@ -1099,8 +1117,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   ok(!btn('Pay'), 'the Wallet off again: no Pay');
   await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
   const seesMe = aria('Sees when I\'m online', 'INPUT');
-  ok(h1() === 'Chat settings' && seesMe && seesMe.checked === false && !has('Their messages') && !has('Show them') && !has('Just a count') && !has('What it may do') && aria('Mute', 'INPUT')?.checked === false && btn('Block bo…'),
-    'Chat settings, a person: no tier (normal or muted: Mute, off), Sees when I\'m online off (deny), Block');
+  ok(h1() === 'Chat settings' && seesMe && seesMe.checked === false && !has('Their messages') && !has('Show them') && !has('Just a count') && !has('What it may do') && notifRow()?.textContent === 'NotificationsOn: sound and banner' && !aria('Mute', 'INPUT') && btn('Block bo…'),
+    'Chat settings, a person: no tier; Notifications, "On: sound and banner" (no Mute switch); Sees when I\'m online off (deny), Block');
   seesMe.checked = true; fire(seesMe, 'change'); await settle();
   ok(calls.some(([m, p, b]) => p === '/api/presence' && b.contact === G_.contacts[0].did && b.allow === true), 'Sees when I\'m online on → POST /api/presence {contact, allow: true}');
   {
@@ -1116,7 +1134,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // (seat_elsewhere: said by the tabs' seat banner, not here; pow_confirm: a question, not a refusal.)
     for (const check of codes.filter((c) => c !== 'pow_confirm' && c !== 'seat_elsewhere')) {
       routes['POST /api/notify'] = () => ({ __error: { check, message: `${check}: ${DIDX} is open in another window or tab of this app` } });
-      const mute = aria('Mute', 'INPUT'); mute.checked = !mute.checked; fire(mute, 'change'); await settle();
+      await notifPick('quiet');
       const t = root.all().filter((e) => e.className === 'err' || e.attrs['data-busy'] === '').map((e) => e.textContent).join(' ');
       shown.push([check, t]);
     }
@@ -1126,9 +1144,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(shown.find(([c]) => c === 'not_contact')?.[1] === 'Not a contact any more.' && shown.find(([c]) => c === 'name_taken')?.[1] === 'Another contact has that name. Choose another.',
       `errors: by the table (not_contact, name_taken: ${shown.find(([c]) => c === 'name_taken')?.[1]})`);
     routes['POST /api/notify'] = () => ({ __error: { check: 'not_contact', message: `${DIDX} is not a contact` } });
-    { const mute = aria('Mute', 'INPUT'); mute.checked = !mute.checked; fire(mute, 'change'); await settle(); }
+    await notifPick('quiet');
     routes['POST /api/notify'] = was;
     await btn('Copy details').click(); await settle();
+    if (sheet()) { await sandbox.ui.back(); await settle(); }
     // A pairing that failed (Requests): who (never its DID), why in words, Copy details.
     sandbox.pending = { failed: [{ name: null, did: DIDX, code: 'invite', detail: `invite: ${DIDX} refused the code` }] };
     await sandbox.ui.go('requests'); await settle(); await poll();
@@ -1153,6 +1172,22 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const outs = root.all().filter((e) => e.className === 'msg out');
     ok(outs.length === 3 && outs[0].textContent.endsWith('✓✓') && outs[0].all().some((e) => e.attrs['aria-label'] === 'Seen') && outs[1].textContent.endsWith(' ✓') && outs[1].all().some((e) => e.attrs['aria-label'] === 'Delivered to the relay')
       && outs[2].textContent.endsWith('waiting to send') && has('Today'), `a chat: a day line; ✓✓ seen, ✓ at the relay, waiting said in words (${outs.map((e) => e.textContent).join(' | ')})`);
+    // A standby (multi-device M2): its message waits for the device holding the seat, said by that device's name; the
+    // chats say whose chats these are; a mirrored file offers "Get the file".
+    {
+      sandbox.standby = { seat: 'laptop', waiting: 1 };
+      MSGS[bo.did].push(m(5, 'out', 'from the standby', 'waiting'), { ...m(6, 'in', 'file a.txt (3 bytes)', null), file: { name: 'a.txt', size: 3, sha256: 'a'.repeat(64), via: 'mirror', transfer: null }, fetch: true });
+      sandbox.seq = (sandbox.seq ?? 1) + 1; await poll(); await poll();
+      const last = root.all().filter((e) => e.className === 'msg out').at(-1)?.textContent ?? '';
+      const get = root.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Get the file');
+      await get?.click(); await settle();
+      const asked = calls.some(([mm, pp, bb]) => mm === 'POST' && pp === '/api/files/fetch' && bb.contact === bo.did && bb.n === 6);
+      await back();
+      ok(last.endsWith('Waiting for laptop') && asked && has('Standby, reading through laptop.') && has('1 message waiting for laptop.'),
+        `standby: "Waiting for laptop" on my message, "Get the file" asks the seat (POST /api/files/fetch), the chats' banner "Standby, reading through laptop." (${last})`);
+      MSGS[bo.did].splice(-2); sandbox.standby = null; sandbox.seq += 1; await poll();
+      await chatRow('bo').click(); await settle(); await poll();
+    }
     // Jump to latest (0.1.19: long agent chats): scrolled up by more than a screen, a round button above the composer; new
     // messages then bump its count and leave the view where it is; a tap lands at the bottom and hides it.
     {
@@ -1447,36 +1482,61 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       'task 11, 2 taps: the chat, then their message: Signed message (who, the words compared, not changed, the text)');
     await back();
     await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
-    const nt = aria('Mute', 'INPUT');
-    ok(nt?.checked === false && !aria('Notifications', 'INPUT') && btn('Clear this chat') && btn('Rename') === undefined, 'Chat settings: one alert control, Mute (off), no Notifications switch; Clear this chat');
-    // UX review 11: what people use on top (the four words, Message, Introduce, Mute, Rename); "This is", how online shows,
+    ok(notifRow()?.attrs['data-notif'] === 'on' && has('On: sound and banner') && !aria('Mute', 'INPUT') && !aria('Notifications', 'INPUT') && btn('Clear this chat') && btn('Rename') === undefined,
+      'Chat settings: one alert control, the Notifications row ("On: sound and banner"), no Mute switch; Clear this chat');
+    // UX review 11: what people use on top (the four words, Message, Introduce, Notifications, Rename); "This is", how online shows,
     // Clear, Delete and Block under a folded More, kept open across a redraw once opened.
     {
       const more = () => root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-chat-more'] === bo.did);
       const inMore = (el) => Boolean(el && more()?.all().includes(el));
       const rowT = (t) => root.all().find((e) => e.tagName !== 'DETAILS' && /\brow\b/.test(e.className ?? '') && e.textContent.startsWith(t));
-      const top = [rowT('Message'), rowT('Introduce to someone'), aria('Mute', 'INPUT'), rowT('Rename')];
+      const top = [rowT('Message'), rowT('Introduce to someone'), notifRow(), rowT('Rename')];
       const under = [aria('This is', 'DIV') ?? root.all().find((e) => e.attrs.role === 'radiogroup' && e.attrs['aria-label'] === 'This is'), aria('Sees when I\'m online', 'INPUT'),
         btn('Clear this chat') ?? rowT('Clear this chat'), rowT('Delete this chat'), btn('Block bo…')];
       ok(more() && more().open !== true && more().all().find((e) => e.tagName === 'SUMMARY')?.textContent === 'More' && top.every((e) => e && !inMore(e)) && under.every((e) => e && inMore(e))
         && !root.all().some((e) => /^words4/.test(e.className ?? '') && inMore(e)) && !more().all().some((e) => e.textContent === 'Compare four words'),
-        `Chat settings (trimmed): the four words, Message, Introduce, Mute, Rename on top; This is, Sees when I'm online, Clear, Delete, Block under a folded More (${top.map((e) => Boolean(e) && !inMore(e))} | ${under.map(inMore)})`);
+        `Chat settings (trimmed): the four words, Message, Introduce, Notifications, Rename on top; This is, Sees when I'm online, Clear, Delete, Block under a folded More (${top.map((e) => Boolean(e) && !inMore(e))} | ${under.map(inMore)})`);
       const t = root.textContent;
-      ok(t.indexOf('Introduce to someone') < t.indexOf('Mute') && t.indexOf('Mute') < t.indexOf('More') && t.indexOf('More') < t.indexOf('This is'), 'Chat settings: the order, Introduce, Mute, then More, This is inside');
+      ok(t.indexOf('Introduce to someone') < t.indexOf('Notifications') && t.indexOf('Notifications') < t.indexOf('More') && t.indexOf('More') < t.indexOf('This is'), 'Chat settings: the order, Introduce, Notifications, then More, This is inside');
       more().open = true; fire(more(), 'toggle'); await poll(); await settle();
       ok(more()?.open === true, 'More stays open across a redraw once opened');
       more().open = false; fire(more(), 'toggle'); await poll(); await settle();
     }
-    nt.checked = true; fire(nt, 'change'); await settle(); await poll();
-    ok(calls.some(([, p, b]) => p === '/api/notify' && b.chat === bo.did && b.on === false) && has('No alerts; its count stays, grey') && aria('Mute', 'INPUT')?.checked === true, 'Mute on → POST /api/notify {chat, on: false} (the same field, inverted)');
+    await notifRow().click(); await settle();
+    const nRadios = root.all().filter((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs.name === 'Notifications');
+    ok(sh1() === 'Notifications' && nRadios.map((e) => `${e.value}:${e.checked}`).join() === 'on:true,quiet:false,off:false' && has('Sound and banner') && has('Badge only, no sound or banner') && has('Nothing, the chat still receives'),
+      'Notifications: a sheet of three, On (chosen), Quiet, Off, each said in words', nRadios.map((e) => `${e.value}:${e.checked}`).join());
+    await sandbox.ui.back(); await settle();
+    await notifPick('quiet'); await poll();
+    ok(calls.some(([, p, b]) => p === '/api/notify' && b.chat === bo.did && b.level === 'quiet') && !sheet() && has('Quiet: badge only, no sound or banner') && notifRow()?.attrs['data-notif'] === 'quiet', 'Notifications → Quiet: POST /api/notify {chat, level: quiet}; the row says "Quiet: badge only, no sound or banner"');
     void btn('Clear this chat').click(); await settle();
     ok(sheet() && sh1() === 'Clear this chat?' && has('Every message with bo kept on this phone is deleted. bo stays a contact.') && btn('Keep the messages'), 'Clear this chat: a sheet naming it, Keep the messages');
     await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Clear this chat').at(-1).click(); await settle(); await poll();
     ok(calls.some(([, p, b]) => p === '/api/history/clear' && b.contact === bo.did) && MSGS[bo.did].length === 0, 'Clear this chat (confirmed) → POST /api/history/clear {contact}');
     await back(); await back();
     const cnt = chatRow('bo').all().find((e) => /^count/.test(e.className));
-    ok(h1() === 'Chats' && cnt?.className === 'count muted' && !tabBtn('chats').textContent.startsWith('2'), 'muted: the row\'s count grey, the Chats tab\'s count without it');
-    bo.notify = true;
+    const bell = (name) => chatRow(name)?.all().find((e) => e.className === 'belloff');
+    ok(h1() === 'Chats' && cnt?.className === 'count muted' && !tabBtn('chats').textContent.startsWith('2') && bell('bo')?.attrs['aria-label'] === 'Notifications quiet' && !bell('cy'),
+      'Quiet: the row\'s count grey, the Chats tab\'s count without it, a crossed bell on its row (none on another)');
+    await chatRow('bo').click(); await settle(); await poll();
+    const hdrBell = () => root.all().find((e) => e.className === 'who')?.all().find((e) => e.className === 'belloff');
+    ok(hdrBell()?.attrs['aria-label'] === 'Notifications quiet', 'Quiet: the crossed bell in the chat\'s header too');
+    await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
+    await notifPick('off'); await poll();
+    ok(calls.some(([, p, b]) => p === '/api/notify' && b.chat === bo.did && b.level === 'off') && has('Off: nothing, the chat still receives'), 'Notifications → Off: POST /api/notify {level: off}; "Off: nothing, the chat still receives"');
+    await back(); await poll();
+    ok(hdrBell()?.attrs['aria-label'] === 'Notifications off', 'Off: the crossed bell in the header');
+    await back(); await poll();
+    ok(bell('bo')?.attrs['aria-label'] === 'Notifications off' && !chatRow('bo').all().some((e) => /^count/.test(e.className)) && !tabBtn('chats').textContent.startsWith('2'), 'Off: the crossed bell on its row, no count there nor in the tab');
+    await chatRow('bo').click(); await settle(); await poll();
+    await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
+    await notifPick('on'); await poll();
+    ok(calls.some(([, p, b]) => p === '/api/notify' && b.chat === bo.did && b.level === 'on') && has('On: sound and banner'), 'Notifications → On again: POST /api/notify {level: on}');
+    await back(); await poll();
+    ok(!hdrBell(), 'On: no crossed bell in the header');
+    await back(); await poll();
+    ok(!bell('bo'), 'On: no crossed bell on the row');
+    bo.notify = true; bo.notifications = 'on';
     // Delete this chat (Chat settings): local only. Its messages cleared here (POST /api/history/clear), no forget, the contact
     // kept; out of Chats until a message comes, or the chat is opened again from the contact (a new empty one).
     const cy = G_.contacts.find((c) => c.name === 'cy');
@@ -1598,11 +1658,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Unread position in a group: opened with bo's message unread, the line above it (its mid), scrolled there; Back: none.
     {
       scroll.into = []; UNSEEN[g.gid] = '3'.repeat(16);
+      await sandbox.ui.back(); await settle(); await poll();   // out of it first: a screen never opens on itself (one entry)
       await sandbox.ui.go('group', g.gid); await settle(); await poll();
       const l = root.all().find((e) => e.attrs['data-unseen'] !== undefined), nx = l?.parent.kids[l.parent.kids.indexOf(l) + 1];
       const opened = l?.textContent === 'New messages' && nx?.attrs['data-mid'] === '3'.repeat(16) && scroll.into.some(([e, o]) => e === l && o?.block === 'start');
       await sandbox.ui.back(); await settle(); await poll();
       ok(opened && !root.all().some((e) => e.attrs['data-unseen'] !== undefined), `unread position, a group: "New messages" above the first unread (by its mid), scrolled to; left: gone (${opened})`);
+      await sandbox.ui.go('group', g.gid); await settle(); await poll();
     }
     await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
     const member = (d) => root.all().find((e) => e.attrs['data-member'] === d);
@@ -1661,10 +1723,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await back();
     await root.all().find((e) => e.attrs['data-chat'] === g.gid).click(); await settle(); await poll();
     await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
-    const gn = aria('Mute', 'INPUT');
-    gn.checked = true; fire(gn, 'change'); await settle();
-    ok(calls.some(([, p, b]) => p === '/api/notify' && b.chat === g.gid && b.on === false), 'group info: Mute on → POST /api/notify {chat: gid, on: false}');
-    gOf(g.gid).notify = true;
+    ok(notifRow()?.attrs['data-notif'] === 'on' && !aria('Mute', 'INPUT'), 'group info: the Notifications row (On), no Mute switch');
+    await notifPick('quiet'); await poll();
+    ok(calls.some(([, p, b]) => p === '/api/notify' && b.chat === g.gid && b.level === 'quiet') && has('Quiet: badge only, no sound or banner'), 'group info: Notifications → Quiet: POST /api/notify {chat: gid, level: quiet}');
+    gOf(g.gid).notify = true; gOf(g.gid).notifications = 'on';
     await back(); await back();
   }
 
@@ -2339,7 +2401,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       });
       const doors = [];
       await sandbox.ui.go('chat', SCOUT); await settle(); await poll();
-      await root.all().find((e) => e.tagName === 'HEADER').all().find((e) => e.attrs['aria-label'] === 'Agent settings').click(); await settle(); await poll();
+      await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
       doors.push([scr(), h1(), secs()]); await back();
       await sandbox.ui.go('agents'); await settle(); await poll();
       await scoutRow().click(); await settle(); await poll();
@@ -3310,7 +3372,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       replaceState(st) { this.e[this.i] = { state: JSON.parse(JSON.stringify(st)) }; },
       go(n) { const j = Math.max(0, Math.min(this.e.length - 1, this.i + n)); if (j === this.i) return; this.i = j; setTimeout(() => (lis.get('popstate') ?? []).forEach((f) => f({ state: this.state })), 0); },
       back() { this.go(-1); } };
-    const sysBack = async () => { if (H.i > 0) H.back(); else H.left++; await settle(); await sleep(20); };
+    // MainActivity.onBackPressed: the page asked first (sigeloBack: 'page' done, 'exit' leaves); no answer: its history.
+    const sysBack = async () => { const r = sbB.sigeloBack?.(); if (r === 'exit') H.left++; else if (r !== 'page') { if (H.i > 0) H.back(); else H.left++; } await settle(); await sleep(20); };
     const sbB = { ...sandbox, document: docOf(rootB), history: H, setInterval: (f, ms) => { ivB.push([f, ms]); return ivB.length; },
       addEventListener: (t, f) => { (lis.get(t) ?? lis.set(t, []).get(t)).push(f); }, sigeloUiTest: (t) => { sbB.ui = t; },
       localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } } };
@@ -3331,15 +3394,18 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       for (const how of ['system', 'button']) {
         sbB.ui.home('chats'); await settle(); await sleep(20); await pollB();
         if (view() !== 'chats' || H.i !== 0) { bad.push(`${s}: not back at Chats first (${view()}, ${H.i})`); continue; }
-        await sbB.ui.go('settings'); await settle(); await pollB();
+        const from = s === 'settings' ? 'me' : 'settings';   // a screen never sits on itself (go: no second entry)
+        await sbB.ui.go(from); await settle(); await pollB();
         await sbB.ui.go(s, args[s]); await settle(); await pollB();
         const at = view(), depth = H.i;
+        // Chats from a screen on it: the screen just below, so Back to it (one entry each), not a second Chats on top.
+        if (s === 'chats') { if (at !== 'chats' || depth !== 0) bad.push(`chats: opened as ${at} at ${depth}, not Back to the first entry`); visited++; continue; }
         if (at !== s && !(s === 'compare' && at === 'paired')) { bad.push(`${s}: opened as ${at}`); continue; }
         if (how === 'button' && roots.has(s)) { visited++; continue; }   // a tab root has the tabs, not a Back
         if (how === 'system') await sysBack();
         else { const b = topBtn(); if (!b) { bad.push(`${s}: no Back or Close in its top bar`); continue; } await b.click(); await settle(); await sleep(20); }
         await pollB();
-        const want = how === 'button' && closesTo[at] ? closesTo[at] : 'settings';
+        const want = closesTo[at] ?? from;   // the system Back is the screen's own Back or Close (one model)
         if (view() !== want || H.left) bad.push(`${s} (${how} Back from depth ${depth}): ${view()}, not ${want}${H.left ? ', left the app' : ''}`);
         visited++;
       }
@@ -3367,8 +3433,90 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const fromTab = view();
     await sysBack();
     ok(bad.length === 0 && visited >= 2 * sbB.ui.screens.length + 12 && fromTab === 'chats' && H.left === 1 && view() === 'chats',
-      `Back everywhere: ${sbB.ui.screens.length} screens (the system Back and their own Back or Close) and ${Object.keys(sheetsOf).length} sheets, each back to the screen before it (the mock's Close: paired → Chats, enrolled → Agents, sent → Wallet); a tab root back to Chats; only Chats, the first screen, leaves the app (${bad.slice(0, 6).join('; ')})`);
+      `Back everywhere: ${sbB.ui.screens.length} screens (the system Back and their own Back or Close) and ${Object.keys(sheetsOf).length} sheets, each back to the screen before it (the mock's Close: paired → Chats, enrolled → Agents, sent → Wallet; the system Back the same); a tab root back to Chats; only Chats, the first screen, leaves the app (${bad.slice(0, 6).join('; ')})`);
     void roots;
+
+    // The audit of Back (2026-12-05): each path that went wrong on the phone.
+    const reset = async () => { sbB.ui.home('chats'); await settle(); await sleep(20); await pollB(); H.left = 0; };
+    // 1. A double tap: the same screen opened twice is one entry; one Back.
+    await reset();
+    await sbB.ui.go('settings'); await settle(); await sbB.ui.go('settings'); await settle(); await pollB();
+    const twice = H.i;
+    await sysBack(); await pollB();
+    ok(twice === 1 && view() === 'chats' && H.i === 0 && !H.left, `Back: a screen opened twice (a double tap) is one entry, one Back to Chats (${twice}, ${view()}, ${H.i})`);
+    // 1b. The screen just below opened again (Message on an agent's page opened from its chat): Back to it, no loop.
+    await reset();
+    await sbB.ui.go('settings'); await settle(); await sbB.ui.go('about'); await settle(); await pollB();
+    await sbB.ui.go('settings'); await settle(); await sleep(20); await pollB();
+    const looped = view() === 'settings' && H.i === 1 && sbB.ui.stack().length === 2;
+    await sysBack(); await pollB();
+    ok(looped && view() === 'chats' && H.i === 0 && !H.left, `Back: the screen just below opened again is Back to it, not a loop Back walks twice (${looped}, ${view()}, ${H.i})`);
+    // 2. A screen swapped while a sheet was up (a sheet's step done): its entry left behind is gone past at once.
+    await reset();
+    await sbB.ui.go('settings'); await settle(); await pollB();
+    void sbB.ui.sheets.profiles(); await settle(); await sleep(20);
+    await sbB.ui.swap('about'); await settle(); await pollB();
+    const swapped = view() === 'about' && !KB.sheet();
+    await sysBack(); await pollB();
+    ok(swapped && view() === 'chats' && H.i === 0 && !H.left, `Back: a screen that replaced one under a sheet goes back past it, not to the screen it replaced (${swapped}, ${view()}, ${H.i})`);
+    // 3. home() (Done, a notification's tap) while a sheet is up: Chats, the first entry (it stopped one entry short).
+    await reset();
+    await sbB.ui.go('settings'); await settle(); await sbB.ui.go('about'); await settle(); await pollB();
+    void sbB.ui.sheets.profiles(); await settle(); await sleep(20);
+    sbB.ui.home(); await settle(); await sleep(20); await pollB();
+    const homed = view() === 'chats' && H.i === 0 && !KB.sheet();
+    await sysBack();
+    ok(homed && H.left === 1, `home() over a sheet: Chats at the first entry, the sheet closed; Back then leaves (${view()}, ${H.i}, ${H.left})`);
+    // 3b. home('agents') over a sheet on Chats itself (no screen to go back through): Agents, the sheet closed.
+    await reset();
+    void sbB.ui.sheets.profiles(); await settle(); await sleep(20);
+    sbB.ui.home('agents'); await settle(); await sleep(20); await pollB();
+    ok(view() === 'agents' && H.i === 1 && !KB.sheet(), `home('agents') over a sheet on Chats: Agents on Chats, the sheet closed (${view()}, ${H.i}, ${!!KB.sheet()})`);
+    // 4. A tab root other than Chats on the first entry (a stack left as [Agents]): Back goes to Chats, never out.
+    await reset();
+    await sbB.ui.swap('agents'); await settle(); await pollB();
+    await sysBack(); await pollB();
+    const toChats = view() === 'chats' && !H.left;
+    await sysBack();
+    ok(toChats && H.left === 1, `Back on a tab root: Agents → Chats; only Chats leaves the app (${toChats}, ${H.left})`);
+    // 5. Wallet's settings, Open Wallet: Wallet on Chats (it replaced the deep entry: Back went to Settings).
+    await reset();
+    await sbB.ui.go('settings'); await settle(); await sbB.ui.go('set-wallet'); await settle(); await pollB();
+    const walWas = [SET.wallet, WAL.v];
+    SET.wallet = true; WAL.v = { on: true, where: 'local' };
+    await pollB(); await sbB.ui.go('set-wallet'); await settle(); await pollB(); await pollB();
+    const open = KB.btn('Open Wallet');
+    if (open) { await open.click(); await settle(); await sleep(20); await pollB(); }
+    const atWallet = view() === 'wallet' && H.i === 1;
+    await sysBack(); await pollB();
+    [SET.wallet, WAL.v] = walWas;
+    ok(!!open && atWallet && view() === 'chats' && H.i === 0, `Settings → Wallet → Open Wallet: Wallet over Chats; Back is Chats, not Settings (${!!open}, ${atWallet}, ${view()}, ${H.i})`);
+    await reset();
+  }
+
+  // Back after a reload (Reload the app, Take the seat, a profile switch): the old page's entries are behind the new one.
+  // The system Back asks the page: on Chats it leaves; never back into those entries (each loaded the whole app again).
+  {
+    const rootR = new El('main'), ivR = [], lis = new Map();
+    const old = [{ sigelo: 1, d: 0, view: 'chats' }, { sigelo: 1, d: 1, view: 'me' }, { sigelo: 1, d: 2, view: 'devices' }];
+    const H = { e: old.map((state) => ({ state })), i: 2, left: 0, gone: 0,
+      get state() { return this.e[this.i].state; }, get length() { return this.e.length; },
+      pushState(st) { this.e.splice(this.i + 1); this.e.push({ state: JSON.parse(JSON.stringify(st)) }); this.i++; },
+      replaceState(st) { this.e[this.i] = { state: JSON.parse(JSON.stringify(st)) }; },
+      go(n) { const j = Math.max(0, Math.min(this.e.length - 1, this.i + n)); if (j === this.i) return; if (j < 2) this.gone++; this.i = j; setTimeout(() => (lis.get('popstate') ?? []).forEach((f) => f({ state: this.state })), 0); },
+      back() { this.go(-1); } };
+    const sbR = { ...sandbox, document: docOf(rootR), history: H, setInterval: (f, ms) => { ivR.push([f, ms]); return ivR.length; },
+      addEventListener: (t, f) => { (lis.get(t) ?? lis.set(t, []).get(t)).push(f); }, sigeloUiTest: (t) => { sbR.ui = t; },
+      localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } } };
+    sbR.globalThis = sbR;
+    vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sbR);
+    await settle(); await ivR.find(([, ms]) => ms === 2000)[0](); await settle();
+    const viewR = () => rootR.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+    await sbR.ui.go('settings'); await settle();
+    const a = sbR.sigeloBack?.(); await settle(); await sleep(20);
+    const b = viewR() === 'chats' && H.i === 2;
+    const c = sbR.sigeloBack?.();
+    ok(a === 'page' && b && c === 'exit' && H.gone === 0 && H.i === 2, `Back after a reload: Settings → Chats in the page; on Chats the app leaves, never into the old page's entries (${a}, ${b}, ${c}, ${H.gone}, ${H.i})`);
   }
 
   // ---- Pass 6: the lock (Settings → Lock) and the pay limit, the notifications (the sender's name only), over fake shells.
@@ -3420,7 +3568,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // exemption, each after one line why; a refusal leaves a row whose tap asks again. Push app: no push app said with what to
     // install; several picked from; the push app's answer and the relay's said; Off turns push off.
     {
-      const ST = { st: { on: false, exempt: false, asked: false, notify: false, notifyAsked: false, notifyBlocked: false }, calls: [] };
+      const ST = { st: { on: false, exempt: false, asked: false, notify: false, notifyAsked: false, notifyBlocked: false, notifyQuiet: false }, calls: [] };
       const say = (k, v) => { ST.calls.push(`${k}:${v}`); return { ...ST.st }; };
       const PS = { st: { mode: 'builtin', on: true, state: 'ok', reason: null, distributors: [], distributor: null, endpoint: 'https://push.sigelo.ai/upAbcdef012345?up=1', p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) },
         relay: { state: 'registered', relay: 'relay.sigelo.ai' }, calls: [], next: () => ({}), change: null };
@@ -3465,6 +3613,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(rowTap && nTap && ST.calls.at(-1) === 'battery:true', `a refusal never final: the row names what to switch on and its tap opens the system's page; the battery row's tap asks again (${ST.calls.slice(-2)})`);
       PS.st = { ...PS.st, state: 'unavailable' }; PS.change(); await settle(); await sleep(30); await S6.poll();
       ok(S6.K.has('Not connected now; it retries by itself.') && !S6.K.has('Relay: registered.'), 'Built in reconnecting: said, it retries by itself');
+      // The messages channel set to silent in Android (notifyQuiet): a row says so; its tap asks the shell, which opens that channel's page.
+      ST.st.notify = true; ST.st.notifyBlocked = false; ST.st.notifyQuiet = true; ST.calls.length = 0;
+      await S6.sb.ui.go('set-notify'); await settle(); await S6.poll();
+      const quietRow = S6.r.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Notifications are silent'));
+      await quietRow?.click(); await settle();
+      ok(quietRow && quietRow.textContent.includes('Android shows them without sound or banner.') && !S6.K.has('Notifications are off') && ST.calls.join() === 'notifications:true',
+        `the messages channel silent in Android: "Notifications are silent" (not "off"), its tap asks the shell to open that channel's settings (${ST.calls})`);
+      ST.st.notifyQuiet = false;
 
       // Push app, none installed: said, with what to install, Built in offered.
       ST.st.notify = true; ST.st.notifyBlocked = false; ST.calls.length = 0;
@@ -3608,6 +3764,55 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const openedChat = N6.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'chat' && N6.r.all().some((e) => e.className === 'who' && e.textContent.includes(cy.name));
     OPEN.forEach((f) => f('javascript:alert(1)')); await settle();
     ok(OPEN.length === 1 && openedChat && N6.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'chat', 'a notification tapped (onOpen): its chat opens; anything not a chat, group or pay tag is ignored');
+    // The tap that started the app (the bridge's early event: the tag before the first state, no contacts yet), and a tap
+    // while deep in the app with the WebView's history (history.go lands later than a timer of 0): both end in the chat.
+    {
+      const fakeH = (lis) => {
+        const H = { ents: [], at: 0, state: null };
+        const pop = () => { for (const f of lis.popstate ?? []) f({ state: H.state }); };
+        Object.assign(H, { pushState(st) { H.ents.splice(H.at + 1); H.ents.push(st); H.at += 1; H.state = st; }, replaceState(st) { H.ents[H.at] = st; H.state = st; },
+          back() { H.go(-1); }, go(n) { const to = Math.max(0, H.at + n); setTimeout(() => { H.at = to; H.state = H.ents[to]; pop(); }, 5); } });   // the sandbox's timers wait 10 ms at most: the landing after a timer of 0, before toHome's fallback
+        return H;
+      };
+      const screenOf = (X) => X.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+      const inChat = (X, c) => screenOf(X) === 'chat' && X.r.all().some((e) => e.className === 'who' && e.textContent.includes(c.name));
+      const lisC = {}, HC = fakeH(lisC), early = [];
+      const NC = mk({ notify: async () => ({}), onOpen: (f) => { early.push(f); f(`chat:${cy.did}`); } }, { extra: { history: HC, addEventListener: (t, f) => { (lisC[t] ??= []).push(f); }, removeEventListener: (t, f) => { lisC[t] = (lisC[t] ?? []).filter((x) => x !== f); } } });
+      await settle(); await NC.poll(); await sleep(60); await NC.poll();
+      const cold = early.length === 1 && inChat(NC, cy) && JSON.stringify(NC.sb.ui.stack().map((e) => e.view)) === '["chats","chat"]' && HC.state?.view === 'chat' && HC.state.d === 1;
+      // Deep in the app (Settings → Lock), then the tap: Chats under the chat, one Back to Chats.
+      await NC.sb.ui.go('settings'); await settle(); await NC.sb.ui.go('set-lock'); await settle();
+      const deep = NC.sb.ui.stack().length === 4 && HC.at === 3;
+      early[0](`chat:${bo.did}`); await sleep(120); await settle(); await NC.poll();
+      const warm = inChat(NC, bo) && JSON.stringify(NC.sb.ui.stack().map((e) => e.view)) === '["chats","chat"]' && HC.at === 1 && HC.state?.view === 'chat';
+      ok(cold && deep && warm, `a notification's tap opens its chat: at a start by the tap (its tag before the first state: kept until the contacts are there) and from a screen deep in the app (after history.go has landed) (${JSON.stringify([cold, deep, warm, screenOf(NC), NC.sb.ui.stack(), HC.at])})`);
+    }
+    // "New activity" tapped (the push wake: not whose, by design): chat:newest opens the chat with the newest unread message;
+    // none unread: Chats, then the first one the relay's mail brings while Chats stays on the screen.
+    {
+      const all = [...G_.mine, ...G_.contacts], was = all.map((c) => [c.unread, c.last]), gWas = GR.groups.map((g) => g.unread);
+      const screenOf = (X) => X.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+      const inChat = (X, c) => screenOf(X) === 'chat' && X.r.all().some((e) => e.className === 'who' && e.textContent.includes(c.name));
+      for (const c of all) c.unread = 0;
+      for (const g of GR.groups) g.unread = 0;
+      bo.unread = 1; bo.last = { dir: 'in', text: 'older', at: now() + 30 };
+      cy.unread = 2; cy.last = { dir: 'in', text: 'newer', at: now() + 31 };
+      bump();
+      const XO = [], X1 = mk({ notify: async () => ({}), onOpen: (f) => { XO.push(f); f('chat:newest'); } });
+      await settle(); await X1.poll(); await sleep(30); await X1.poll();
+      const newer = inChat(X1, cy) && JSON.stringify(X1.sb.ui.stack().map((e) => e.view)) === '["chats","chat"]';
+      bo.unread = 0; cy.unread = 0; bump();
+      const X2 = mk({ notify: async () => ({}), onOpen: (f) => { f('chat:newest'); } });
+      await settle(); await X2.poll(); await sleep(30); await X2.poll();
+      const none = screenOf(X2) === 'chats' && X2.sb.ui.stack().length === 1;
+      bo.unread = 1; bo.last = { dir: 'in', text: 'fetched now', at: now() + 32 }; bump();
+      await X2.poll(); await sleep(30); await X2.poll();
+      const later = inChat(X2, bo);
+      ok(newer && none && later, `"New activity" tapped (chat:newest): two chats unread, the newer opens; none: Chats, then the chat the mail brings (${JSON.stringify([newer, none, later, screenOf(X2)])})`);
+      all.forEach((c, i) => { [c.unread, c.last] = was[i]; });
+      GR.groups.forEach((g, i) => { g.unread = gWas[i]; });
+      bump();
+    }
     // A group: its name, and who wrote (a name), never the text.
     GR.groups.push({ gid: 'b'.repeat(32), name: 'Porto', status: 'member', ver: 1, brake: 20, creator: ME, creator_name: null, mine: true, foreign: false, run: 0, unread: 1, quiet: false,
       last: { mine: false, name: 'Tomás', text: 'table for 5', at: now() + 9 }, members: [{ did: ME, name: 'me', role: 'human', me: true, contact: false }] });
@@ -4027,10 +4232,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await b3('Remove Profile 1').click(); await settle();
     ok(removed.at(-1)?.[1].password === 'battery staple' && removed.at(-1)[1].words === true && removed.at(-1)[1].name === 'Profile 1', 'Remove a profile: ticked, named and the password → profiles.remove');
     PW.standby = true; await backTo(); await backTo(); await tab3('chats').click(); await settle(); await poll3();
-    await b3('Make this phone the main one').click(); await settle(); await poll3();
-    ok(K.h1() === 'Make this phone the main one' && K.field('Your words password') && has3('stopped or lost'), 'Seat card with kept words (a spare): Make this phone the main one opens its screen (the warning, the password)');
+    void b3('Take the seat').click(); await settle(); await settle();
+    ok(K.sh1() === 'Take the seat?', 'Seat card (a spare): Take the seat asks first');
+    await root3.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Take the seat').at(-1).click(); await settle(); await poll3();
+    ok(K.h1() === 'Take the seat' && K.field('Your words password') && has3('stopped or lost'), 'Seat card with kept words (a spare): Take the seat, confirmed, opens its screen (the warning, the password)');
     K.field('Your words password').value = 'battery staple';
-    await root3.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Make this phone the main one').at(-1).click(); await settle();
+    await root3.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Take the seat').at(-1).click(); await settle();
     ok(posted.some(([m, p, b]) => m === 'POST' && p === '/api/seat/take' && b.confirm === true && b.password === 'battery staple'), 'Take the seat: POST /api/seat/take {confirm, password}');
     PW.standby = false;
     await toBackup();
@@ -4130,6 +4337,96 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(K.btn('Connect a computer')?.disabled === true && K.has('At most 8 computers'), 'Computers: at 8, Connect a computer off, the limit said');
   }
 
+  // ---- Multi-device M3: the seat's states on Me → Devices and computers (GET /api/seat): "Seat: this phone", "Standby,
+  // reading through laptop", free, taking; Take the seat with a second confirm when the other device was seen in the last
+  // hour (decision G); a standby's group chat (read here, written on the seat).
+  {
+    const root3 = new El('main'), iv3 = [], posted = [], t0 = Math.floor(Date.now() / 1000);
+    const SV = { v: { state: 'here', holder: 'phone', epoch: 1, reads: false, seen: null, recent: false, take: null } }, STB = { on: false }, GID = 'c'.repeat(32);
+    const sgroup = { gid: GID, name: 'Family', v: 1, status: 'member', standby: true, mine: false, ver: 0, run: 0, brake: 'off', members: [{ did: 'did:sigelo:zKa', name: 'ka', role: 'member', kind: null }],
+      unread: 1, quiet: false, notify: false, notifications: 'off', picture: null, last: { name: 'ka', role: null, text: 'hello family', at: t0, mine: false } };
+    const st = () => ({ ...snap(), standby: STB.on ? { seat: 'laptop', waiting: 0, seen: t0 - 600 } : null, chats: { unread: STB.on ? 1 : 0, invited: 0, notices: 0, rev: STB.on ? 's1' : '0' } });
+    const sb = { ...sandbox, document: docOf(root3), setInterval: (f, ms) => { iv3.push([f, ms]); return iv3.length; }, history: { replaceState() {}, pushState() {}, back() {} }, sigeloUiTest: (t) => { sb.ui = t; },
+      sigeloLocal: { ...sandbox.sigeloLocal, mode: () => ({ kind: 'full' }), async call(method, path, b) {
+        posted.push([method, path, b]);
+        const f = { 'GET /api/state': st, 'GET /api/agents/workers': () => ({ keeper: true, seat: 'here', workers: [] }), 'GET /api/me': () => ({ did: 'did:sigelo:zA', original: 'did:sigelo:zA', recovery: 'set', key: 'browser', relay: 'relay.sigelo.ai', retention_days: 7, erase: '' }),
+          'GET /api/seat': () => SV.v, 'POST /api/seat/take': () => ({ seat: 'here', holder: 'tab', epoch: 2 }),
+          'GET /api/groups': () => ({ tier: null, groups: STB.on ? [sgroup] : [], notices: [] }),
+          'GET /api/groups/history': () => ({ group: { ...sgroup, unread: 0 }, unread_from: null, messages: [{ mid: 'm1', re: null, from: 'did:sigelo:zKa', name: 'ka', role: null, tier: null, mine: false, operator: false, note: null, text: 'hello family', mentions: [], mentioned: false, via: null, photo: null, at: t0 }] }) }[`${method} ${path.split('?')[0]}`];
+        return f ? { status: 200, body: JSON.parse(JSON.stringify(f())) } : { status: 404, body: { error: { check: 'route', message: 'no' } } };
+      } } };
+    sb.globalThis = sb;
+    vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sb);
+    const K = kit(root3), poll3 = async () => { await iv3.find(([, ms]) => ms === 2000)[0](); await settle(); };
+    const seatRow = () => root3.all().find((e) => e.attrs?.['data-seat']);
+    const open = async () => {
+      await root3.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-tab'] === 'me').click(); await settle(); await poll3();
+      await root3.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Devices and computers')).click(); await settle(); await poll3(); await settle(); await poll3();
+    };
+    const again = async () => { await K.aria('Back', 'BUTTON').click(); await settle(); await open(); };
+    await settle(); await poll3();
+    await open();
+    ok(seatRow()?.attrs['data-seat'] === 'here' && seatRow().textContent.includes('Seat: this phone') && seatRow().textContent.includes('This phone sends and receives as you.') && !K.btn('Take the seat'),
+      `M3 Devices: the seat here: "Seat: this phone", no Take the seat (${seatRow()?.textContent})`);
+    SV.v = { state: 'standby', holder: 'laptop', epoch: 1, reads: true, seen: t0 - 7200, recent: false, take: 'here' };
+    await again();
+    ok(seatRow()?.attrs['data-seat'] === 'standby' && seatRow().textContent.includes('Standby, reading through laptop') && seatRow().textContent.includes('Your messages wait at the relay for it.') && K.btn('Take the seat'),
+      `M3 Devices: a standby: "Standby, reading through laptop", last seen, Take the seat (${seatRow()?.textContent})`);
+    // Seen two hours ago: one confirm, then the take.
+    void K.btn('Take the seat').click(); await settle();
+    ok(K.sh1() === 'Take the seat?' && K.has('nothing is lost'), 'M3 take: a confirm first ("Take the seat?": the other one reads through this phone when it comes back, nothing lost)');
+    await root3.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Take the seat').at(-1).click(); await settle(); await settle();
+    const tk1 = posted.filter(([m, p]) => m === 'POST' && p === '/api/seat/take');
+    ok(tk1.length === 1 && tk1[0][2].confirm === true && tk1[0][2].again === undefined && !K.sheet(), `M3 take, the seat not seen in the last hour: one confirm, POST /api/seat/take {confirm} (${JSON.stringify(tk1.map((x) => x[2]))})`);
+    // Seen 10 minutes ago (decision G): a second confirm, then {confirm, again}; "Leave it with laptop" sends nothing.
+    SV.v = { ...SV.v, seen: t0 - 600, recent: true };
+    await again();
+    void K.btn('Take the seat').click(); await settle();
+    await root3.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Take the seat').at(-1).click(); await settle(); await settle();
+    ok(K.sh1() === 'laptop was seen 10 min ago' && K.has('only if laptop is stopped or lost') && K.btn('Take it anyway'), `M3 take, seen 10 minutes ago: a second confirm (${K.sh1()})`);
+    await K.btn('Leave it with laptop').click(); await settle();
+    ok(posted.filter(([m, p]) => m === 'POST' && p === '/api/seat/take').length === 1, 'M3 take: "Leave it with laptop" at the second confirm sends nothing');
+    void K.btn('Take the seat').click(); await settle();
+    await root3.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Take the seat').at(-1).click(); await settle(); await settle();
+    await K.btn('Take it anyway').click(); await settle(); await settle();
+    const tk2 = posted.filter(([m, p]) => m === 'POST' && p === '/api/seat/take').at(-1)?.[2];
+    ok(tk2?.confirm === true && tk2.again === true, `M3 take after the second confirm: POST /api/seat/take {confirm, again} (${JSON.stringify(tk2)})`);
+    SV.v = { state: 'free', holder: null, epoch: 2, reads: false, seen: null, recent: false, take: 'here' };
+    await again();
+    ok(seatRow()?.attrs['data-seat'] === 'free' && seatRow().textContent.includes('Seat: free') && K.btn('Take the seat'), `M3 Devices: the seat free, Take the seat (${seatRow()?.textContent})`);
+    SV.v = { state: 'taking', holder: null, epoch: 2, reads: false, seen: null, recent: false, take: 'here' };
+    await again();
+    ok(seatRow()?.attrs['data-seat'] === 'taking' && seatRow().textContent.includes('Taking the seat') && !K.btn('Take the seat'), 'M3 Devices: taking, no second Take');
+    SV.v = { state: 'standby', holder: 'laptop', epoch: 1, reads: true, seen: null, recent: false, take: null };
+    await again();
+    ok(seatRow()?.textContent.includes('Standby, reading through laptop') && !K.btn('Take the seat'), 'M3 Devices: a SAFE standby (take null): no Take the seat');
+    SV.v = { state: 'standby', holder: 'laptop', epoch: 1, reads: true, seen: null, recent: false, take: 'terminal' };
+    await again();
+    ok(!K.btn('Take the seat') && K.has('To take it here: sigelo-agent device seat take'), 'M3 Devices: a computer\'s standby: the terminal command, no button');
+    // Settings → Notifications on a standby (2026-12-05): one plain line; none on the seat, none on a spare.
+    const standbyLine = () => root3.all().find((e) => e.tagName === 'P' && e.attrs?.['data-standby'] === '');
+    const notifyAgain = async () => { await sb.ui.go('set-notify'); await settle(); await poll3(); await settle(); await poll3(); };
+    await notifyAgain();
+    ok(standbyLine()?.textContent === 'This phone is a standby: messages arrive through laptop and only while it is online.' && K.has('Alert me about'), `standby: Settings → Notifications says it in one line (${standbyLine()?.textContent})`);
+    SV.v = { state: 'here', holder: 'phone', epoch: 1, reads: false, seen: null, recent: false, take: null };
+    await sb.ui.back(); await settle(); await notifyAgain();
+    ok(!standbyLine() && K.has('Alert me about'), 'standby line: none on the seat (GET /api/seat here)');
+    SV.v = { state: 'standby', holder: 'laptop', epoch: 1, reads: false, seen: null, recent: false, take: 'here' };
+    await sb.ui.back(); await settle(); await notifyAgain();
+    ok(!standbyLine() && K.has('Alert me about'), 'standby line: none on a spare not reading through the seat');
+    await sb.ui.back(); await settle();
+    // A standby's group chat: listed, read, no composer, written on the seat.
+    STB.on = true;
+    await K.aria('Back', 'BUTTON').click(); await settle();
+    await root3.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-tab'] === 'chats').click(); await settle(); await poll3(); await settle(); await poll3();
+    const grow = root3.all().find((e) => e.tagName === 'BUTTON' && e.textContent.includes('Family'));
+    ok(Boolean(grow) && K.has('Standby, reading through laptop.'), `M3 standby: its group chat is listed with the chats (${grow?.textContent ?? 'none'})`);
+    await grow?.click(); await settle(); await poll3(); await settle();
+    const composer = root3.all().find((e) => e.tagName === 'TEXTAREA');
+    ok(K.has('hello family') && K.has('Write in this group on laptop.') && root3.all().some((e) => e.attrs?.['data-state'] === 'standby') && (!composer || root3.all().some((e) => e.hidden === true && e.all?.().includes(composer))),
+      'M3 standby group chat: the mirrored message shown; written on the seat ("Write in this group on laptop."), no composer');
+  }
+
   // ---- Calls (apps/contact/call.mjs), two pages: alice's and bob's ui.js, each over its own host (a Line,
   // the /api/calls routes, its chat lines), the two Lines wired as the relay carries sigelo-call/0, a fake
   // RTCPeerConnection between them (apps/contact/test-fake-rtc.mjs: they meet only on each other's ICE credentials and
@@ -4142,8 +4439,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const PO = { gatherMs: 30, lateMs: 150, iceMs: 1500, disconnectedMs: 300, retryMs: 600, lostMs: 3000, statsMs: 80, pollMs: 40 };
     const net = fakeNet(), world = {};
     const CALLMOD = { ...CM, Phone: class extends CM.Phone { constructor(x) { super({ ...x, o: PO }); } } };
-    const pageOf = (name, peerName, { route = false } = {}) => {
-      const P = { name, routeAsked: [], R: { current: 'bluetooth', available: ['earpiece', 'speaker', 'bluetooth'], held: false }, did: `did:sigelo:z${name}00000000000000000000000000000000000000000`, lines: [], seq: 1, settings: { calls: true }, allow: {}, sent: [] };
+    const pageOf = (name, peerName, { route = false, hist = false, ringback = false } = {}) => {
+      const P = { name, routeAsked: [], backs: [], rbSound: true, acs: [], R: { current: 'bluetooth', available: ['earpiece', 'speaker', 'bluetooth'], held: false }, did: `did:sigelo:z${name}00000000000000000000000000000000000000000`, lines: [], seq: 1, settings: { calls: true }, allow: {}, sent: [] };
       const peerDid = `did:sigelo:z${peerName}00000000000000000000000000000000000000000`;
       P.peer = { did: peerDid, name: peerName, current_did: null, relay: 'relay.sigelo.ai', re_pair: null, words: 'amber otter violin harbor', pair: 'p', words_checked: true, tags: [], local: null, mine: null, unread: 0, last: null,
         waiting: null, not_collected: 0, queued: 0, status: 'ok', ours: false, tier: 'friend', link: null, online: true, online_since: now() - 60, last_seen: null, presence: 'allow', kind: 'person', kind_set: false };
@@ -4154,12 +4451,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         send: async (to, content) => { P.sent.push(content); const x = JSON.parse(JSON.stringify(content)); setTimeout(() => world[to]?.line.receive({ from: P.did, content: x }), 2); return { status: 'sent' }; },
         contact: (d) => (d === peerDid ? P.peer : null), allowed: canCall, shares: (c) => c.presence === 'allow', me: () => P.did,
         line: (l) => { P.lines.push({ n: ++P.seq, dir: l.dir, at: now(), iat: null, text: l.text, label: CM.CALL_LABEL, status: null, code: null, detail: null, link: null, call: l.call }); },
+        // The phone app's ringback (CallService through the shell), for alice only: its answer as P.rbSound says.
+        ...(ringback && { ringback: (x) => { P.backs.push(x); return x.on ? Promise.resolve({ sound: P.rbSound }) : undefined; } }),
         changed: () => { P.seq++; }, o: { ringS: 3, expS: 4, pageMs: 1500, keepMs: 1200 },
       });
       const cr = CM.callRoutes({ line: P.line, contactOf: (d) => (d === peerDid ? P.peer : (() => { throw Object.assign(new Error('not a contact'), { check: 'not_contact', status: 404 }); })()),
         callable: (c) => (c.online === true ? true : { check: 'call_offline', message: 'not online' }), stun: () => ['relay.sigelo.ai:3478'], policy: () => (P.settings.relay_media ? 'relay' : 'all'),
         // The phone app's audio route (CallService through the shell), for alice only.
-        ...(route && { can: { route: true }, hooks: { route: async (to) => { P.routeAsked.push(to); if (to) P.R.current = to; return { ...P.R }; } } }),
+        ...(route && { can: { route: true, ringback }, hooks: { route: async (to) => { P.routeAsked.push(to); if (to) P.R.current = to; return { ...P.R }; } } }),
         allow: (c, on) => { if (on === null) delete P.allow[c.did]; else P.allow[c.did] = on; P.seq++; }, allowOf: (c) => canCall(c) });
       const peerNow = () => ({ ...P.peer, can_call: canCall(P.peer), can_call_set: typeof P.allow[peerDid] === 'boolean' });
       const R = {
@@ -4177,7 +4476,20 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       P.calls = [];
       const r = new El('main'), b = new El('body'), iv = [], d = docOf(r);
       d.body = b;
-      const sb = { ...sandbox, document: d, setInterval: (f, ms) => { iv.push([f, ms]); return iv.length; }, history: { replaceState() {}, pushState() {}, back() {} }, sigeloUiTest: (t) => { sb.ui = t; },
+      // A WebView's history (alice: pushState, back, popstate; the system Back as MainActivity does it), else none.
+      const lis = new Map();
+      const HS = hist ? { e: [{ state: null }], i: 0, get state() { return this.e[this.i].state; },
+        pushState(st) { this.e.splice(this.i + 1); this.e.push({ state: JSON.parse(JSON.stringify(st)) }); this.i++; },
+        replaceState(st) { this.e[this.i] = { state: JSON.parse(JSON.stringify(st)) }; },
+        go(n) { const j = Math.max(0, Math.min(this.e.length - 1, this.i + n)); if (j === this.i) return; this.i = j; setTimeout(() => (lis.get('popstate') ?? []).forEach((f) => f({ state: this.state })), 0); },
+        back() { this.go(-1); } } : { replaceState() {}, pushState() {}, back() {} };
+      P.H = HS; P.sysBack = async () => { const a = sb.sigeloBack?.(); if (a !== 'page' && a !== 'exit' && HS.i > 0) HS.back(); await settle(); await sleep(20); await settle(); };
+      // Web Audio as a tab has it: the oscillators made, the context closed (the page's ring and ringback).
+      class AC { constructor() { P.acs.push(this); this.state = 'running'; this.oscs = []; this.closed = false; this.currentTime = 0; this.destination = {}; }
+        createGain() { return { gain: { value: 0 }, connect: (x) => x }; }
+        createOscillator() { const o = { frequency: { value: 0 }, connect: (x) => x, start() {}, stop() {} }; this.oscs.push(o); return o; }
+        close() { this.closed = true; return Promise.resolve(); } }
+      const sb = { ...sandbox, document: d, setInterval: (f, ms) => { iv.push([f, ms]); return iv.length; }, history: HS, addEventListener: (t, f) => { (lis.get(t) ?? lis.set(t, []).get(t)).push(f); }, AudioContext: AC, sigeloUiTest: (t) => { sb.ui = t; },
         RTCPeerConnection: net.RTC, navigator: { clipboard: { writeText: async () => {} }, mediaDevices: { getUserMedia: async (c) => { P.asked = c; return net.media(); } } }, sigeloCall: CALLMOD,
         localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } },
         sigeloLocal: { ...sandbox.sigeloLocal, onChange() {}, mode: () => ({ kind: 'full' }), onRoute(fn) { P.onRoute = fn; },
@@ -4195,10 +4507,15 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       P.shows = (t) => { const s = P.screen(); return Boolean(s && !s.hidden && s.textContent.includes(t)); };
       P.cbtn = (t) => P.screen()?.all().find((e) => e.tagName === 'BUTTON' && (e.textContent === t || e.attrs['aria-label'] === t));
       P.callBtn = () => r.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Call');
+      P.bar = () => b.all().find((e) => e.className === 'callbar');
+      P.barOn = () => Boolean(P.bar() && !P.bar().hidden);
+      P.bbtn = (t) => P.bar()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === t);
+      P.view = () => r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+      P.tones = (f) => P.acs.flatMap((a) => a.oscs).filter((o) => o.frequency.value === f).length;
       world[P.did] = P;
       return P;
     };
-    const A = pageOf('alice', 'bob', { route: true }), B = pageOf('bob', 'alice');
+    const A = pageOf('alice', 'bob', { route: true, hist: true, ringback: true }), B = pageOf('bob', 'alice');
     const pollBoth = async () => { await A.poll(); await B.poll(); };
     const waitFor = async (f, ms = 8000) => { const t = Date.now() + ms; while (Date.now() < t) { await pollBoth(); if (await f()) return true; await sleep(40); } return false; };
     await settle(); await pollBoth();
@@ -4241,12 +4558,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // 1. A call: Calling…, Ringing…, the ring at bob's, Accept, active both sides, Mute, Hang up, the lines.
     await A.callBtn().click(); await settle();
     ok(await waitFor(() => A.shows('Ringing…') && A.shows('bob')), 'calls: the caller\'s screen, "Ringing…" once bob\'s side rings', A.screen()?.textContent);
+    ok(A.backs.length === 1 && A.backs[0].on === true && A.tones(440) === 0, 'ringback: the phone app\'s host plays it at "Ringing…" (can.ringback), the page none', JSON.stringify(A.backs));
     ok(A.asked?.audio?.echoCancellation === true && A.asked.audio.noiseSuppression === true && A.asked.audio.autoGainControl === true, 'calls: the microphone asked with echo cancellation, noise suppression and gain');
     ok(await waitFor(() => B.shows('Incoming call') && B.shows('alice') && B.cbtn('Accept') && B.cbtn('Decline')), 'calls: the callee\'s screen: the name, Incoming call, Accept, Decline', B.screen()?.textContent);
     ok(B.shows('Your words with them') && B.screen().all().some((e) => e.className === 'words4'), 'calls: the pairing\'s four words on the call screen (compared once, every call)');
     await B.cbtn('Accept').click(); await settle();
     ok(await waitFor(() => A.shows('· Direct') && B.shows('· Direct') && A.cbtn('Hang up') && B.cbtn('Hang up')), 'calls: active on both sides: the timer, "Direct", Hang up', `${A.screen()?.textContent} / ${B.screen()?.textContent}`);
     ok(B.cbtn('Mute') && !B.cbtn('Speaker'), 'calls: Mute; no Speaker where the shell has none (a tab)');
+    ok(A.backs.length === 2 && A.backs[1].on === false, 'ringback: off once answered', JSON.stringify(A.backs));
     // The audio output (alice: the phone app's routes): one control, the output in use; three outputs: a tap opens the choices.
     const isOut = (e) => e.tagName === 'BUTTON' && String(e.attrs['aria-label'] ?? '').startsWith('Audio output');
     const outBtn = (P) => P.screen()?.all().find(isOut);
@@ -4278,14 +4597,119 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(await waitFor(() => { sawR.a ||= A.shows('Reconnecting…'); sawR.b ||= B.shows('Reconnecting…'); return sawR.a && sawR.b; }, 3000) || (sawR.a || sawR.b), 'calls: roaming: "Reconnecting…" on the call screen', `${A.screen()?.textContent} / ${B.screen()?.textContent}`);
     ok(await waitFor(() => A.shows('· Direct') && B.shows('· Direct')), 'calls: roaming: the restart connects, the call goes on');
     await sleep(1100); await pollBoth();
-    await A.cbtn('Hang up').click(); await settle();
+    // Away from the call screen (0.1.23: no way to reach the rest of the app during a call): its Back goes to the chat,
+    // the call runs on, the call bar on every screen (the time, Mute, Hang up), its tap back to the call; the system Back too.
+    ok(A.cbtn('Back to the chat') && A.H.state?.call === true && !A.barOn(), 'call screen: a Back control; its own history entry while it is up; no bar', JSON.stringify(A.H.state));
+    await A.cbtn('Back to the chat')?.click(); await settle(); await sleep(30); await settle();
+    ok(A.screen().hidden === true && A.barOn() && A.view() === 'chat' && !A.H.state?.call && A.body.attrs['data-call'] === '', 'call screen\'s Back: the screen hidden, its chat shown, the call bar on top', `${A.view()} ${JSON.stringify(A.H.state)}`);
+    const barText = () => A.bar()?.textContent ?? '';
+    ok(/^In a call with bob · \d+:\d\d · tap to return$/.test(barText()) && A.bbtn('Unmute')?.attrs['aria-pressed'] === 'true' && A.bbtn('Hang up'), `call bar: "In a call with bob · m:ss · tap to return", Mute (pressed on the screen before: Unmute), Hang up (${barText()})`);
+    const t1 = barText();
+    ok(await waitFor(() => barText() !== t1 && A.line.view()?.state === 'active' && B.shows('· Direct')), `call bar: the call runs on while away, the time counting (${t1} → ${barText()})`);
+    await A.bbtn('Unmute')?.click(); await settle();
+    ok(A.bbtn('Mute')?.attrs['aria-pressed'] === 'false' && A.line.view()?.state === 'active', 'call bar: Unmute there (the microphone on again), the bar says Mute');
+    await A.bbtn('Mute')?.click(); await settle();
+    ok(A.bbtn('Unmute')?.attrs['aria-pressed'] === 'true' && A.line.view()?.state === 'active', 'call bar: Mute there, the bar says Unmute');
+    await A.sb.ui.go('set-privacy'); await settle(); await A.poll();
+    ok(A.barOn() && A.view() === 'set-privacy' && A.screen().hidden === true, 'call bar: on another screen too (Settings → Privacy)');
+    await A.bar()?.all().find((e) => e.className === 'callbar-go')?.click(); await settle();
+    ok(A.screen().hidden === false && !A.barOn() && A.shows('· Direct') && A.H.state?.call === true && A.body.attrs['data-call'] === undefined, 'call bar\'s tap: the call screen again, the bar gone', JSON.stringify(A.H.state));
+    await A.sysBack(); await A.poll();
+    ok(A.screen().hidden === true && A.barOn() && A.view() === 'chat' && A.line.view()?.state === 'active', 'the system Back on the call screen: the same, the call runs on, its chat, the bar', `${A.view()} ${A.screen().hidden}`);
+    await A.bar()?.all().find((e) => e.className === 'callbar-go')?.click(); await settle();
+    ok(A.screen().hidden === false && !A.barOn(), 'the bar\'s tap: back on the call screen');
+    await A.cbtn('Back to the chat')?.click(); await settle(); await sleep(30); await settle();
+    // Hang up from the bar: the call ends, the bar goes (no call screen shown for its end while away).
+    await A.bbtn('Hang up')?.click(); await settle();
+    ok(await waitFor(() => !A.barOn() && A.screen().hidden === true && A.line.view()?.state === 'ended') && A.body.attrs['data-call'] === undefined, 'call bar: Hang up there ends the call; the bar gone, no call screen');
     ok(await waitFor(() => A.lines.at(-1)?.text?.startsWith('Call · 0:0') && B.lines.at(-1)?.text?.startsWith('Call · 0:0')), 'calls: Hang up: "Call · 0:0x" in both chats', JSON.stringify([A.lines.at(-1), B.lines.at(-1)]));
     ok(await waitFor(() => B.shows('Call ended')), 'calls: the far side says "Call ended"', B.screen()?.textContent);
     ok(await waitFor(() => A.screen()?.hidden === true && B.screen()?.hidden === true), 'calls: then the call screen goes');
     A.sb.ui.go('chat', B.did); await settle(); await A.poll(); await A.poll();
     ok(A.root.all().some((e) => e.className === 'callline out' && e.textContent.includes('Call · 0:0')), 'calls: the line in the chat, as a call line (never a bubble)');
     await sleep(1300);
+    // Ringback where it cannot sound (the phone app's shell says sound: false): said on the screen, the headset named.
+    A.rbSound = false; A.R.available = ['earpiece', 'speaker', 'bluetooth']; A.R.current = 'bluetooth';
+    await A.sb.ui.go('chat', B.did); await settle(); await A.poll();
+    await A.callBtn().click(); await settle();
+    ok(await waitFor(() => A.shows('Ringing, no sound on this headset')), 'ringback: none can sound on the headset: "Ringing, no sound on this headset"', A.screen()?.textContent);
+    ok(await waitFor(() => B.cbtn('Decline')), 'calls: ringing (no ringback sound there)');
+    // Back while it rings (2026-12-05: minimise it to a call bar, answer or hang up later): the ring minimised to the bar,
+    // the screen under it kept; the bar says who calls, Answer, Decline; its tap the ringing screen again.
+    const ringAt = B.view(), ctxRing = B.acs.at(-1), ringBack = B.sb.sigeloBack?.(); await settle(); await sleep(20); await settle();
+    const barB = () => B.bar()?.textContent ?? '';
+    ok(ringBack === 'page' && B.screen().hidden === true && B.barOn() && B.view() === ringAt && barB() === 'alice is calling · tap to return' && B.bbtn('Answer') && B.bbtn('Decline') && !B.bbtn('Mute') && !B.bbtn('Hang up'),
+      `the system Back while a call rings (incoming): the screen under it stays, the bar "alice is calling · tap to return", Answer, Decline (${ringBack}, ${B.view()}, ${barB()})`);
+    ok(ctxRing && ctxRing.closed === false && B.line.view()?.state === 'incoming' && A.backs.at(-1)?.on === true, 'ringing minimised: the ring sounds on (the page\'s ring not stopped), the call still rings at the caller');
+    await B.bar()?.all().find((e) => e.className === 'callbar-go')?.click(); await settle();
+    ok(B.screen().hidden === false && !B.barOn() && B.cbtn('Accept') && B.cbtn('Decline') && B.cbtn('Back'), 'the ringing bar\'s tap: the ringing screen again (Accept, Decline, its Back), the bar gone');
+    await B.cbtn('Back')?.click(); await settle();
+    ok(B.screen().hidden === true && B.barOn() && B.view() === ringAt, 'the ringing screen\'s own Back: minimised the same way');
+    const declB = B.calls.length;
+    await B.bbtn('Decline')?.click(); await settle();
+    ok(B.calls.slice(declB).some(([m, p]) => m === 'POST' && p === '/api/calls/decline'), 'the ringing bar\'s Decline: POST /api/calls/decline, as the screen\'s Decline');
+    ok(await waitFor(() => A.shows('bob declined')) && A.backs.at(-1)?.on === false, 'ringback: off at Decline', JSON.stringify(A.backs.slice(-2)));
+    ok(await waitFor(() => !B.barOn() && B.screen().hidden === true) && B.body.attrs['data-call'] === undefined, 'the ringing bar declined: the bar gone, no call screen');
+    const endBack = A.sb.sigeloBack?.(); await settle();
+    ok(endBack === 'page' && A.screen().hidden === true, `the system Back on a call's end screen: its Close (${endBack}, ${A.screen().hidden})`);
+    A.rbSound = true;
+    await sleep(1300); await pollBoth();
+    // Outgoing, minimised while it rings: Back to the chat, the bar "Calling bob… · tap to return", Hang up (no Mute); the
+    // ringback sounds on. Bob minimises his ring too, Answers from the bar: connected, both bars the in-call bar.
+    await A.sb.ui.go('chat', B.did); await settle(); await A.poll(); await A.poll();
+    await A.callBtn().click(); await settle();
+    ok(await waitFor(() => A.shows('Ringing…') && B.cbtn('Accept')), 'calls: ringing for the minimised try', A.screen()?.textContent);
+    ok(A.cbtn('Back to the chat') && A.H.state?.call === true, 'the outgoing ringing screen: its Back, its own history entry', JSON.stringify(A.H.state));
+    await A.sysBack(); await A.poll();
+    const barA = () => A.bar()?.textContent ?? '';
+    ok(A.screen().hidden === true && A.barOn() && A.view() === 'chat' && !A.H.state?.call && barA() === 'Calling bob… · tap to return' && A.bbtn('Hang up') && !A.bbtn('Mute') && !A.bbtn('Answer'),
+      `the system Back while it rings (outgoing): its chat, the bar "Calling bob… · tap to return", Hang up (${A.view()}, ${barA()})`);
+    ok(A.backs.at(-1)?.on === true && A.line.view()?.state === 'ringing', 'outgoing ringing minimised: the ringback on as before, still ringing');
+    await A.bar()?.all().find((e) => e.className === 'callbar-go')?.click(); await settle();
+    ok(A.screen().hidden === false && !A.barOn() && A.shows('Ringing…') && A.H.state?.call === true, 'the outgoing bar\'s tap: the ringing screen again, its history entry back', JSON.stringify(A.H.state));
+    await A.sysBack(); await A.poll();
+    ok(A.barOn() && A.view() === 'chat', 'minimised again');
+    const bAt = B.view(); await B.sb.sigeloBack?.(); await settle(); await sleep(20); await settle();
+    ok(B.barOn() && B.view() === bAt && B.bbtn('Answer'), 'bob minimises his ring');
+    const accB = B.calls.length;
+    await B.bbtn('Answer')?.click(); await settle();
+    ok(await until(() => B.calls.slice(accB).some(([m, p]) => m === 'POST' && p === '/api/calls/accept'), 5000), 'the ringing bar\'s Answer: POST /api/calls/accept, as the screen\'s Accept');
+    ok(await waitFor(() => /^In a call with bob · \d+:\d\d · tap to return$/.test(barA()) && /^In a call with alice · \d+:\d\d · tap to return$/.test(barB()) && A.bbtn('Mute') && B.bbtn('Mute')) && A.screen().hidden === true && B.screen().hidden === true,
+      `connected while minimised: both bars the in-call bar (time, Mute, Hang up), no call screen (${barA()} / ${barB()})`);
+    ok(A.backs.at(-1)?.on === false, 'ringback off once answered (minimised too)');
+    const endA = A.calls.length;
+    await A.bbtn('Hang up')?.click(); await settle();
+    ok(A.calls.slice(endA).some(([m, p]) => m === 'POST' && p === '/api/calls/end'), 'the bar\'s Hang up: POST /api/calls/end, as the screen\'s');
+    ok(await waitFor(() => !A.barOn() && !B.barOn() && A.line.view()?.state === 'ended'), 'ended while minimised: both bars gone');
+    await sleep(1300); await pollBoth();
+    // Outgoing minimised, Hang up from the bar while it rings: the ring at bob's stops, the bar gone.
+    await A.callBtn().click(); await settle();
+    ok(await waitFor(() => A.shows('Ringing…') && B.cbtn('Accept')), 'calls: ringing for the cancelled try');
+    await A.sysBack(); await A.poll();
+    const endA2 = A.calls.length;
+    await A.bbtn('Hang up')?.click(); await settle();
+    ok(A.calls.slice(endA2).some(([m, p]) => m === 'POST' && p === '/api/calls/end') && await waitFor(() => !A.barOn() && !B.cbtn('Accept') && A.backs.at(-1)?.on === false), 'outgoing bar\'s Hang up while it rings: the call cancelled, its ring gone at bob\'s, the bar gone');
+    await sleep(1300); await pollBoth();
+    // A tab (bob): the page's own ringback, generated (440 and 480 Hz), stopped at the end; no Web Audio: said.
+    await B.sb.ui.go('chat', A.did); await settle(); await B.poll();
+    const acs0 = B.acs.length;
+    await B.callBtn().click(); await settle();
+    ok(await waitFor(() => B.shows('Ringing…') && B.tones(440) > 0 && B.tones(480) > 0), 'ringback in a tab: the page\'s own tone (440 and 480 Hz) while it rings there', `${B.screen()?.textContent} ${B.acs.length}`);
+    const ctxB = B.acs[B.acs.length - 1];
+    ok(await waitFor(() => A.cbtn('Decline')), 'calls: ringing at alice');
+    await A.cbtn('Decline').click(); await settle();
+    ok(await waitFor(() => B.shows('alice declined')) && ctxB.closed === true && B.acs.length === acs0 + 1, 'ringback in a tab: stopped (its context closed) at Decline');
+    await sleep(1300); await pollBoth();
+    const acWas = B.sb.AudioContext; delete B.sb.AudioContext;
+    await B.callBtn().click(); await settle();
+    ok(await waitFor(() => B.shows('Ringing, no sound here')), 'ringback in a tab without Web Audio: "Ringing, no sound here"', B.screen()?.textContent);
+    ok(await waitFor(() => A.cbtn('Decline')), 'calls: ringing at alice again');
+    await A.cbtn('Decline').click(); await settle();
+    ok(await waitFor(() => B.shows('alice declined')), 'calls: declined');
+    B.sb.AudioContext = acWas;
+    await sleep(1300); await pollBoth();
     // 2. Decline.
+    await A.sb.ui.go('chat', B.did); await settle(); await A.poll();
     await A.callBtn().click(); await settle();
     ok(await waitFor(() => B.cbtn('Decline')), 'calls: ringing again');
     await B.cbtn('Decline').click(); await settle();
@@ -4342,7 +4766,7 @@ const { startRelay } = await import(pathToFileURL(join(RELAY_DIR, 'server.mjs'))
 const { relayPolicy } = await import(pathToFileURL(join(RELAY_DIR, 'allowance.mjs')).href);
 const { keygen } = await import('sigelo');
 const nodeLib = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'carrier.mjs')).href);
-const { makeRouter, IDENTITY } = await import(pathToFileURL(join(HERE, 'router.mjs')).href);
+const { makeRouter, IDENTITY } = await import(pathToFileURL(join(HERE, 'router.mjs')).href), RT = await import(pathToFileURL(join(HERE, 'router.mjs')).href);
 
 const HOST = 'relay.test', CREATED = '2026-10-01T00:00:00Z';
 const dir = mkdtempSync(join(tmpdir(), 'sigelo-web-'));
@@ -4360,7 +4784,7 @@ function agent(label) {
 // The flush rule, watched: a flush completed between any two PUBLISH or PUBACK (each waits for one),
 // and while a flush is held (gate) nothing is published and nothing acknowledged.
 const watch = { publishes: 0, acks: 0, unflushed: [], tick: 0 };
-async function webApp(a, idb = new FakeIDB(), name = 'app', big = null, calls = null) {
+async function webApp(a, idb = new FakeIDB(), name = 'app', big = null, calls = null, ropts = {}) {
   const p = await W.webPlatform({ name, indexedDB: idb, mqtt: mqttEsm, pow: W.workerPow(() => new FakeWorker()), env: { relay: HOST } });
   let flushedAt = 0, sentAt = 0;
   const app = { idb, gate: null, flushing: 0, publishes: 0, acks: 0, delivered: 0 };
@@ -4381,7 +4805,7 @@ async function webApp(a, idb = new FakeIDB(), name = 'app', big = null, calls = 
     ...(calls && { calls }),
   };
   app.platform = platform;
-  app.router = makeRouter({ platform, identity: () => a.store, options: relayOpts });
+  app.router = makeRouter({ platform, identity: () => a.store, options: relayOpts, ...ropts });
   return app;
 }
 const gated = (x) => { let open; x.gate = { promise: new Promise((r) => { open = r; }) }; return () => { x.gate = null; open(); }; };
@@ -4402,7 +4826,7 @@ try {
   await A.router.start(); await B.router.start();
   ok(A.router.carrier.transport === 'wss' && A.router.carrier.platform === A.platform, 'router: the carrier runs on the web platform, MQTT over WebSocket');
   const st0 = await call(A, 'GET', '/api/state?since=0');
-  ok(st0.status === 200 && Object.keys(st0.body).sort().join() === 'call,chats,enrol_words,events,groups,introductions,me,now,pending,seq,transfers' && st0.body.transfers === null && st0.body.call === null && st0.body.me.did === ADA.did
+  ok(st0.status === 200 && Object.keys(st0.body).sort().join() === 'call,chats,enrol_words,events,groups,introductions,me,now,pending,seq,standby,transfers' && st0.body.standby === null && st0.body.transfers === null && st0.body.call === null && st0.body.me.did === ADA.did
     && Object.keys(st0.body.me).sort().join() === 'clock_checked,clock_offset,did,error,online,picture,pow,pow_capped,pow_confirm,pow_done_ms,relay,retention_days,seat,wallet' && st0.body.me.seat === null && st0.body.me.picture === null && st0.body.me.pow_capped === null
     && JSON.stringify(st0.body.me.wallet) === JSON.stringify({ on: false, prices: false, currency: null }),
   `GET /api/state: UI-API.md's keys, me.did (${JSON.stringify(st0.body).slice(0, 200)})`);
@@ -4455,7 +4879,7 @@ try {
   const paired = await until(async () => (await call(A, 'GET', '/api/state')).body.groups.contacts.some((c) => c.did === CY.did));
   const cyRow = (await call(A, 'GET', '/api/state')).body.groups.contacts.find((c) => c.did === CY.did);
   ok(paired && cyRow.name === 'cy' && cyRow.words === node.contacts().contacts[0].fingerprint, `pair: the Node agent accepted the app's short code; both hold the same four words (${acc.status})`);
-  ok(Object.keys(cyRow).sort().join() === 'busy,busy_n,can_call,can_call_set,current_did,did,host,kin,kind,kind_set,last,last_seen,link,local,mine,name,name_from,not_collected,notify,online,online_since,ours,pair,picture,picture_local,presence,queued,re_pair,relay,seen_upto,status,tags,tier,unread,via,waiting,words,words_checked',
+  ok(Object.keys(cyRow).sort().join() === 'busy,busy_n,can_call,can_call_set,current_did,did,host,kin,kind,kind_set,last,last_seen,link,local,mine,name,name_from,not_collected,notifications,notify,online,online_since,ours,pair,picture,picture_local,presence,queued,re_pair,relay,seen_upto,status,tags,tier,unread,via,waiting,words,words_checked',
     `a contact in groups: UI-API.md's keys (${Object.keys(cyRow).sort()})`);
   ok(await until(async () => (await call(A, 'GET', '/api/state')).body.me.online), 'GET /api/state: online once paired, the session up (MQTT.js over WebSocket, proof of work in the worker)');
   ok((await call(A, 'GET', '/api/state')).body.pending.paired.some((x) => x.id === inv.body.id && x.paired === CY.did), 'GET /api/state: pending.paired names the invite that paired');
@@ -5041,6 +5465,107 @@ try {
   }
   ok((await call(moved, 'POST', '/api/history/clear')).body.cleared === true && (await call(moved, 'GET', `/api/messages?contact=${encodeURIComponent(CY.did)}`)).body.messages.length === 0, 'POST /api/history/clear');
   ok((await call(moved, 'POST', '/api/forget', { contact: CY.did })).body.forgotten === CY.did, 'POST /api/forget');
+  // Multi-device M2 (apps/contact/standby.mjs, mirror.mjs): the app as a standby, reading through a seat. The seat is a Node
+  // carrier logged in as the operator, its device round played here by hand (sigelo-agent's own: test-devices.ts): it
+  // answers the state-ask, mirrors what it takes, sends what the standby asks as the operator, and sends the seen receipt
+  // when the standby's read record moves.
+  {
+    const MI = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'mirror.mjs')).href), SY = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'sync.mjs')).href);
+    const OPA = agent('opa'), DVA = agent('dva'), KA = agent('ka'), seatC = nodeAgent(OPA), ka = nodeAgent(KA), idb = new FakeIDB(), T0 = () => Math.floor(Date.now() / 1000);
+    // The device's file as device scan writes it: an operator attestation of OPA's (multi-device M3: whose lists it takes).
+    const { attest } = await import('sigelo');
+    DVA.store.attestations = [attest({ secret: OPA.secret, iss: OPA.did, sub: DVA.did, iat: T0() - 60, exp: T0() + 14 * 86400, ctx: 'sigelo-relay/operator', admission: 'invite', admission_by: OPA.did, claims: { relay: HOST } })];
+    DVA.store.issuers = [OPA.store.genesis];
+    const dev = { label: nodeLib.DEVICE_LABEL, internal: nodeLib.DEVICE_SEND };
+    // The device pairs with the operator first (as device add does), then the app runs as a standby of that seat.
+    const d0 = await webApp(DVA, idb, 'dva');
+    await d0.router.start();
+    const inv = await call(d0, 'POST', '/api/invite', { name: 'opa' });
+    await seatC.accept(inv.body.short, { wait: 5, name: 'dva' });
+    ok(await until(async () => { await seatC.inbox({ wait: 0.5 }); return seatC.contacts().contacts.some((c) => c.did === DVA.did && c.prekeys); }), 'standby: the device and the operator pair');
+    const c2 = (await seatC.invite({ name: 'ka' })).code;
+    await ka.accept(c2, { name: 'opa', wait: 0.3 }); await seatC.inbox(); await ka.inbox(); await seatC.inbox();
+    await d0.router.stop();
+    const D = await webApp(DVA, idb, 'dva', null, null, { standby: { operator: () => OPA.did, seat: () => ({ name: 'laptop' }) } });
+    const recs = SY.emptyStore(OPA.did);
+    const GID = 'e'.repeat(32);
+    SY.merge(recs, [{ k: `contact/${KA.did}`, t: T0(), by: OPA.did, val: { name: 'ka', tier: 'friend', did: KA.did } }, { k: `group/${GID}`, t: T0(), by: OPA.did, val: { name: 'Team', kind: 1, members: [KA.did], admins: [] } }], { now: T0() });
+    seatC.setMirror([DVA.did]);
+    const seatRound = async () => {
+      await seatC.inbox({ wait: 0.5 });
+      for (const m of seatC.takeDevices()) {
+        if (m.from !== DVA.did) continue;
+        const x = m.content;
+        if (x.typ === 'state-ask') await seatC.send(DVA.did, (await SY.packState(SY.stateBody(recs, 0))).message, dev);
+        else if (x.typ === 'sync') {
+          const w = SY.seatTake(recs, x, { from: DVA.did, now: T0() }), wb = SY.writeBack(w, { self: OPA.did });
+          for (const [d, upto] of Object.entries(wb.reads)) await seatC.seen(d, upto);
+          await seatC.send(DVA.did, SY.ackFor(recs, DVA.did), dev);
+        } else if (x.typ === 'send') {
+          const q = MI.readSend(x), r = await seatC.send(q.to, q.content, { label: q.label ?? '', rid: q.rid });
+          await seatC.send(DVA.did, MI.sentMessage({ rid: q.rid, status: r.status, id: r.id }), dev);
+        }
+      }
+    };
+    await D.router.start();
+    const rowKa = async () => { const st = (await call(D, 'GET', '/api/state')).body; return { st, row: [...st.groups.mine, ...st.groups.contacts].find((c) => c.did === KA.did) }; };
+    ok(await until(async () => { await seatRound(); return (await rowKa()).row?.name === 'ka'; }), 'standby: its contacts are the seat\'s records (a state asked at its start)');
+    const s1 = (await rowKa()).st;
+    ok(s1.standby.seat === 'laptop' && s1.standby.waiting === 0 && Object.keys(s1.standby).join() === 'seat,waiting,seen' && (await rowKa()).row.words_checked === true, `standby: state says whose chats these are (${JSON.stringify(s1.standby)})`);
+    await ka.send('opa', 'hello from ka');
+    const msgsKa = async () => (await call(D, 'GET', `/api/messages?contact=${encodeURIComponent(KA.did)}`)).body.messages;
+    const seatAt = T0();
+    ok(await until(async () => { await seatRound(); return (await msgsKa()).some((m) => m.dir === 'in' && m.text === 'hello from ka'); }), 'standby: a message to the seat reaches the standby (mirror)');
+    const sendR = await call(D, 'POST', '/api/send', { to: KA.did, text: 'reply from the standby' });
+    ok(sendR.status === 200 && sendR.body.status === 'waiting' && (await call(D, 'GET', '/api/state')).body.standby.waiting === 1, `standby: a send waits for the seat ("Waiting for laptop") (${JSON.stringify(sendR.body).slice(0, 120)})`);
+    let kaGot = [];
+    ok(await until(async () => { await seatRound(); kaGot.push(...(await ka.inbox({ wait: 0.3 })).messages); return kaGot.some((m) => m.content === 'reply from the standby' && m.from === OPA.did); }),
+      'standby: the seat sends it as the operator; the contact gets it from the operator');
+    ok(await until(async () => { await seatRound(); const ms = (await msgsKa()).filter((m) => m.dir === 'out'); return ms.length === 1 && ms[0].status === 'sent' && (await call(D, 'GET', '/api/state')).body.standby.waiting === 0; }),
+      'standby: the seat\'s answer marks it sent; its mirrored copy is not a second message');
+    // The read mark: the chat shown above moved this device's read record; the seat sends the seen receipt.
+    ok(await until(async () => { await msgsKa(); await seatRound(); await ka.inbox({ wait: 0.3 }); const c = ka.contacts().contacts.find((x) => x.did === OPA.did); return c?.seen_upto >= seatAt - 5; }),
+      'standby: its read mark moves the seat\'s seen receipt (the contact sees its message read)');
+    const iv = await call(D, 'POST', '/api/invite', {}), rn = await call(D, 'POST', '/api/rename', { contact: KA.did, name: 'Kay' });
+    ok(iv.status === 409 && iv.body.error.check === 'standby' && /laptop/.test(iv.body.error.message) && rn.status === 200, 'standby: pairing is the seat\'s (409 standby, "Do this on laptop"); a rename is a record edit');
+    ok(await until(async () => { await seatRound(); return recs.records[`contact/${KA.did}`]?.val?.name === 'Kay' && recs.records[`contact/${KA.did}`].by === DVA.did; }), 'standby: the rename reaches the seat as its record');
+    // Multi-device M3. The seat's state as this standby sees it; it cannot take the seat (SAFE).
+    const sv = (await call(D, 'GET', '/api/seat')).body, tkS = await call(D, 'POST', '/api/seat/take', { confirm: true });
+    ok(sv.state === 'standby' && sv.holder === 'laptop' && sv.reads === true && typeof sv.seen === 'number' && sv.seen >= seatAt - 5 && sv.recent === true && sv.take === null && tkS.status === 409 && tkS.body.error.check === 'seat_cannot',
+      `M3 GET /api/seat on a standby: reading through laptop, last seen now (its messages); POST /api/seat/take 409 seat_cannot (SAFE) (${JSON.stringify(sv)})`);
+    ok(typeof (await call(D, 'GET', '/api/state')).body.standby.seen === 'number', 'M3 state.standby.seen: the banner\'s "Last seen"');
+    // Settings (§2): the synced ones go to the seat as records; relay_media stays here.
+    const setR = await call(D, 'POST', '/api/settings', { new_tier: 'quiet', relay_media: true });
+    ok(setR.status === 200 && await until(async () => { await seatRound(); return recs.records['setting/new_tier']?.val?.value === 'quiet' && recs.records['setting/new_tier'].by === DVA.did; })
+      && recs.records['setting/relay_media'] === undefined && (await call(D, 'GET', '/api/settings')).body.relay_media === true,
+      'M3 settings: new_tier changed on the standby reaches the seat as setting/new_tier; relay_media stays on the device, never a record');
+    // The seat's setting comes back to the standby (not the relay).
+    SY.merge(recs, [{ k: 'setting/alerts', t: T0() + 1, by: OPA.did, val: { value: 'people' } }, { k: 'setting/relay', t: T0() + 1, by: OPA.did, val: { value: 'elsewhere.example.org' } }], { now: T0() + 1 });
+    for (const part of SY.forward(recs, [recs.records['setting/alerts'], recs.records['setting/relay']]).messages) await seatC.send(DVA.did, SY.forwardFor(recs, part, DVA.did), dev);
+    ok(await until(async () => { await call(D, 'GET', '/api/state'); const st = (await call(D, 'GET', '/api/settings')).body; return st.alerts === 'people'; }) && (await call(D, 'GET', '/api/settings')).body.relay !== 'elsewhere.example.org',
+      'M3 settings: the seat\'s alerts setting reaches the standby; the relay record leaves its own connection alone');
+    // A group chat through the seat: its message mirrored; listed and read here, written on the seat.
+    seatC.mirrorItems([{ id: 'f'.repeat(32), dir: 'in', contact: KA.did, group: GID, label: '', iat: T0(), at: T0(), content: 'hello team' }]);
+    const gl = async () => (await call(D, 'GET', '/api/groups')).body.groups.find((g) => g.gid === GID);
+    ok(await until(async () => { await seatRound(); return (await gl())?.last?.text === 'hello team'; }) && (await gl()).name === 'Team' && (await gl()).standby === true && (await gl()).unread === 1,
+      'M3 standby groups: a group message mirrored; the group listed by its record\'s name, unread 1, standby');
+    const gh = (await call(D, 'GET', `/api/groups/history?group=${GID}`)).body, gs = await call(D, 'POST', '/api/groups/send', { group: GID, text: 'x' });
+    ok(gh.messages.length === 1 && gh.messages[0].text === 'hello team' && gh.messages[0].name === 'Kay' && gh.messages[0].mine === false && (await gl()).unread === 0 && gs.status === 409 && gs.body.error.check === 'standby',
+      `M3 standby groups: the chat reads (who, the text; read now); writing is the seat's (409 standby) (${JSON.stringify(gh.messages[0] ?? null).slice(0, 160)})`);
+    // The list the seat pushes (M3 boot wiring): checked under the operator's key, kept; then standbyOf makes the app a standby.
+    const DV = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'device.mjs')).href), { sign: signW } = await import('sigelo');
+    const LAP = agent('lap').did, devs = [{ name: 'laptop', worker: 0, did: LAP, rank: 'full', added: T0(), by: OPA.did }, { name: 'dva', worker: 1, did: DVA.did, rank: 'safe', added: T0(), by: OPA.did }];
+    const forged = DV.signList({ operator: OPA.did, seq: 1, iat: T0(), devices: devs, seat: { holder: LAP, epoch: 1, iat: T0() } }, (b) => signW(KA.secret, b));
+    await seatC.send(DVA.did, { v: 'sigelo-device/1', typ: 'list', devices: forged }, dev);
+    await until(async () => { await seatC.inbox({ wait: 0.3 }); await call(D, 'GET', '/api/state'); return false; }, 1500);
+    ok(D.platform.files.read(RT.LIST) === null && RT.standbyOf(D.platform, () => DVA.store) === null, 'M3 lists: one not signed by the operator\'s key is not kept');
+    const good = DV.signList({ operator: OPA.did, seq: 1, iat: T0(), devices: devs, seat: { holder: LAP, epoch: 1, iat: T0() } }, (b) => signW(OPA.secret, b));
+    await seatC.send(DVA.did, { v: 'sigelo-device/1', typ: 'list', devices: good }, dev);
+    ok(await until(async () => { await seatC.inbox({ wait: 0.3 }); await call(D, 'GET', '/api/state'); return D.platform.files.read(RT.LIST) !== null; }) && RT.standbyOf(D.platform, () => DVA.store)?.seat()?.name === 'laptop'
+      && RT.standbyOf(D.platform, () => OPA.store) === null && RT.standbyOf(D.platform, () => KA.store) === null,
+      'M3 lists: the operator\'s list kept; standbyOf: this identity a live device of it, the seat laptop (boot.mjs starts it as a standby); not for the operator, not for another identity');
+    await D.router.stop(); await seatC.stop(); await ka.stop();
+  }
   ok(!existsSync(join(dir, 'app')) && !existsSync(join(process.cwd(), 'app')), 'nothing of the app reached the disk');
   await moved.router.stop(); A = null;
   await node.stop?.();

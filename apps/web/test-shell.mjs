@@ -472,8 +472,8 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
             if (m.notifications === true && !state.granted) {
               if (state.denials < 2) { st.notifyAsked = true; state.opened.push('notify-prompt'); state.asked++; state.granted = state.grantOnAsk ?? false; if (!state.granted) state.denials++; }
               else state.opened.push('notify-settings');
-            }
-            post({ id: m.id, ...st, notify: state.granted, notifyBlocked: state.denials >= 2 });
+            } else if (m.notifications === true && state.quiet) state.opened.push('notify-channel');   // allowed but the channel silent: its own page
+            post({ id: m.id, ...st, notify: state.granted, notifyBlocked: state.denials >= 2, notifyQuiet: state.granted && state.quiet === true });
           }
           else if (m.op === 'push') {
             if ('mode' in m && !['builtin', 'app', 'off'].includes(m.mode)) throw Object.assign(new Error('mode'), { check: 'push' });
@@ -702,8 +702,12 @@ class FakeEl {
       ok(!box.textContent.includes('What should your agents call') && !box.all().some((e) => e.tagName === 'H2') && fold?.textContent.includes('Test network (coins worth nothing)') && !outside.includes('Test network') && !outside.includes('Monero'),
         'create 1 (first-run copy): no "What should your agents call this phone?"; "Test network (coins worth nothing)" only under More options');
     }
+    const sysOne = globalThis.sigeloSetupBack?.();   // the system Back (MainActivity asks the page): one screen back
+    const sysHome = title() === 'Sigelo' && globalThis.sigeloSetupBack?.() === 'exit';   // on the welcome: the app leaves
+    ok(sysOne === 'page' && sysHome, `the system Back in the first run: the screen before; on the welcome the app leaves, never into old entries (${sysOne}, ${sysHome})`);
+    button('Create my identity').onclick();
     button('‹').onclick();
-    ok(title() === 'Sigelo' && button('Create my identity') && pushed.length === 1, 'Back: one step, to the welcome (one history entry per screen)');
+    ok(title() === 'Sigelo' && button('Create my identity') && pushed.length === 2, 'Back: one step, to the welcome (one history entry per screen)');
     button('Create my identity').onclick();
     box.all().find((e) => e.tagName === 'SELECT').value = 'stagenet';
     await button('Next').onclick();
@@ -1375,6 +1379,11 @@ class FakeEl {
       const t1 = await bt.stay({ on: true, notifications: true }), t2 = await bt.stay({ notifications: true });   // allowed: the second asks nothing
       ok(t1.notify === true && t1.notifyAsked === true && FT.state.opened.join() === 'notify-prompt' && t2.notify === true && FT.state.asked === 1,
         `stay: notifications asked once at the switch (the system's prompt), allowed: nothing more opens (${FT.state.opened})`);
+      // The messages channel silenced in Android (2026-12-05): allowed, notifyQuiet; a tap opens that channel's own settings page.
+      FT.state.quiet = true;
+      const q1 = await bt.stay(), q2 = await bt.stay({ notifications: true });
+      ok(t1.notifyQuiet === false && q1.notify === true && q1.notifyQuiet === true && q2.notifyQuiet === true && FT.state.opened.join() === 'notify-prompt,notify-channel',
+        `stay: the messages channel silenced in Android: notify true and notifyQuiet; notifications true opens that channel's page (${FT.state.opened})`);
       ok((boot(null)).stay === undefined, 'stay: none without the shell (a tab, a computer\'s page)');
       // The nudge: to a listener of that kind only, never kept for a later one; the early open still reaches onOpen.
       const FN = fakeShell({ mode: 'self' }), bn = await FN.connect(), got = [], opens = [];
@@ -1424,6 +1433,12 @@ class FakeEl {
         && miss?.tag === 'chat:did:sigelo:zAnn' && miss.title === 'Ann' && miss.text === 'Missed call' && A.OPS.includes('call-route')
         && A.routeState({ current: 'x', available: 'speaker' }).current === null && A.routeState({ current: 'x', available: 'speaker' }).available.length === 0,
         'callAudio: ring → {busy}; route() the state, route(to) switches, an unknown route refused "call" before the shell; the state cleaned (ROUTES order, unknown dropped, held a boolean); missed → notify, tag chat:<did>, "Missed call"');
+      // The caller's ringback: call-ringback {on} → {sound} (false: no tone can sound; a missing answer is no sound either).
+      const rbs = [], cr = A.callAudio({ request: async (op, m) => { rbs.push([op, m]); return op === 'call-ringback' ? (m.on ? { id: 4, sound: rbs.length === 1 } : { id: 5 }) : {}; } });
+      const rb1 = await cr.ringback({ on: true }), rb2 = await cr.ringback({ on: true }), rb3 = await cr.ringback({ on: false });
+      ok(A.OPS.includes('call-ringback') && rb1.sound === true && rb2.sound === false && rb3.sound === false && rbs.map(([op, m]) => `${op}:${m.on}`).join() === 'call-ringback:true,call-ringback:true,call-ringback:false'
+        && rbs.every(([, m]) => Object.keys(m).join() === 'on'),
+        'callAudio: ringback({on}) → call-ringback {on} only; {sound} as the shell says, false when it says nothing');
       const Lp = boot(FP), lg = await Lp.push.get();
       ok(lg.state === 'ok' && lg.relay === null && (await Lp.push.set({ mode: 'off' })).state === 'off' && FP.state.push.mode === 'off' && boot(null).push === undefined,
         'local.push: get and set through the shell (relay null with no carrier: no identity here); none without the shell');
@@ -1522,7 +1537,8 @@ try {
   ok(await checkOf(() => bridge.open(bad, { kind: 'identity' })) === 'sealed' && await checkOf(() => bridge.open(sealed, { kind: 'control' })) === 'sealed', 'seal: changed, or opened as another kind: refused');
   // The platform: transports, the identity through the sealer, the proof of work and its fallback.
   const idb = new FakeIDB(), p = await A.androidPlatform({ bridge, mqtt: mqttEsm, indexedDB: idb, pow: A.androidPow(W.workerPow(() => new FakeWorker())) });
-  ok(p.transports.join() === 'mqtts,wss' && p.env.transport === 'auto' && Object.isFrozen(p) && typeof p.sealer?.seal === 'function', 'platform: transports mqtts and wss, auto, the keystore sealer');
+  ok(p.transports.join() === 'mqtts,wss' && p.env.transport === 'auto' && p.env.keepalive === 240 && Object.isFrozen(p) && typeof p.sealer?.seal === 'function',
+    'platform: transports mqtts and wss, auto, a 240 s keepalive (a hidden WebView runs its timers once a minute), the keystore sealer');
   ok(await W.loadIdentity(p) === null, 'platform: no identity yet');
   await W.saveIdentity(p, idf, undefined, { full: false });
   ok(p.files.read('identity.keystore')?.[1] === 0 && p.files.read('identity.sealed') === null && !idb.dbs.get('sigelo').stores.get('keys').has('identity'), 'platform: the identity sealed by the shell (identity.keystore); no WebCrypto key made');

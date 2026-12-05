@@ -477,8 +477,19 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     if (presence !== null) r.presence = presence.sweep(now);
     return r;
   };
+  // The reader's connection closed (server.mjs clientDisconnect: Aedes has forgotten the client, so
+  // online says whether another connection of its took over) with messages still queued for it: they
+  // were written to a socket that was dead (a phone asleep, a network gone) and never acknowledged,
+  // and store() saw the reader online, so nothing woke its phone. The wake now (push.mjs: none
+  // without a registration, one per gap), as if stored while away.
+  function gone(client) {
+    const session = client && sessionOf(client);
+    if (push === null || !session || online(client.id)) return;
+    try { if (db.queuedAny(client.id, clock())) push.wake(session.account); } catch { /* the database closing */ }
+  }
+
   // Before the database closes: no batch runs after it.
   const close = () => { closed = true; clearImmediate(reaping); reaping = null; };
 
-  return { persistence, authorizePublish, authorizeSubscribe, forward, sweep, notify, inform, close };
+  return { persistence, authorizePublish, authorizeSubscribe, forward, gone, sweep, notify, inform, close };
 }

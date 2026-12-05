@@ -7,7 +7,7 @@ openapi: 3.1.0
 # dialect), so a sigelo bundle or §6.3 invoice here is exactly the SPEC object.
 info:
   title: sigelo-spend keeper
-  version: 0.1.23
+  version: 0.1.24
   summary: The bounded-spending keeper (MONERO.md §4) — loopback HTTP, one agent per bearer token.
   license: { name: AGPL-3.0-only, identifier: AGPL-3.0-only }
   description: |

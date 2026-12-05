@@ -596,6 +596,72 @@ for (const how of ['promise', 'sync']) {
     ok(S.balanced(id), 'answered, then hung up: the ring\'s off at Accept only, nothing after', JSON.stringify(S.alerts)); }
 }
 
+// 7b. The caller's ringback (0.1.23: "Ringing" on the screen, nothing heard on a Bluetooth headset): the host's ringback
+// hook on at "Ringing…", off at the answer and at every end (declined, busy, no answer, cancelled, lost, the page halted);
+// a host that cannot sound it (sound: false, a refusal) makes the view say "silent"; can.ringback says the host plays it.
+{
+  const caller = ({ sound } = {}) => {
+    const S = { backs: [], sent: [] }, bob = { did: DIDS.bob, name: 'bob', presence: 'allow' };
+    S.line = new Line({ send: async (to, content) => { S.sent.push(content); return { status: 'sent' }; }, contact: (d) => (d === DIDS.bob ? bob : null),
+      allowed: () => true, shares: () => true, me: () => DIDS.alice, line: () => {},
+      ringback: (x) => { S.backs.push(x); return x.on ? (sound === 'reject' ? Promise.reject(new Error('no tone')) : sound === 'throw' ? (() => { throw new Error('no tone'); })() : sound === false ? Promise.resolve({ sound: false }) : { sound: true }) : undefined; }, o: FAST });
+    S.from = (content) => S.line.receive({ from: DIDS.bob, content });
+    S.place = async () => (await S.line.start(bob, SDP)).id;
+    S.balanced = (id) => { const a = S.backs.filter((x) => x.id === id); return a.length === 2 && a[0].on === true && a[1].on === false; };
+    return S;
+  };
+  {
+    const S = caller(), id = await S.place();
+    ok(S.backs.length === 0 && S.line.view().ringback === undefined, 'ringback: none while "Calling…" (the far end not ringing yet)', JSON.stringify(S.backs));
+    S.from({ typ: 'ringing', id }); await sleep(5);
+    ok(S.backs.length === 1 && S.backs[0].on === true && S.backs[0].id === id && S.line.view().state === 'ringing' && S.line.view().ringback === 'on', 'ringback: on at "Ringing…", the view says it', JSON.stringify([S.backs, S.line.view().ringback]));
+    S.from({ typ: 'ringing', id }); await sleep(5);
+    ok(S.backs.length === 1, 'ringback: a repeated "ringing" turns it on once');
+    S.from(padded({ typ: 'answer', id, attempt: 1, sdp: SDP }));
+    ok(S.balanced(id) && S.line.view().state === 'connecting' && S.line.view().ringback === undefined, 'ringback: off at the answer, gone from the view', JSON.stringify(S.backs));
+    S.from({ typ: 'end', id, reason: 'hangup' });
+    ok(S.balanced(id), 'ringback: answered then ended: nothing more', JSON.stringify(S.backs));
+    S.line.close();
+  }
+  const ends = {
+    declined: async (S, id) => { S.from({ typ: 'end', id, reason: 'declined' }); },
+    busy: async (S, id) => { S.from({ typ: 'end', id, reason: 'busy' }); },
+    'no answer': async (S, id) => { await until(() => S.line.calls.get(id)?.state === 'ended', 3000); },
+    'cancelled here': async (S, id) => { await S.line.end(id, 'hangup'); },
+    unavailable: async (S, id) => { S.from({ typ: 'end', id, reason: 'unavailable' }); },
+    'the page halted (close)': async (S) => { S.line.close(); },
+  };
+  for (const [what, f] of Object.entries(ends)) {
+    const S = caller(), id = await S.place();
+    S.from({ typ: 'ringing', id }); await sleep(5);
+    await f(S, id);
+    ok(S.balanced(id), `ringback: stopped when ${what}: one on, then its off`, JSON.stringify(S.backs));
+    if (what !== 'the page halted (close)') ok(S.line.calls.get(id)?.state === 'ended' && S.line.view()?.ringback === undefined, `ringback: ${what}: the ended call's view says none`);
+    S.line.close();
+    ok(S.backs.length === 2, `ringback: ${what}: no second off at close`, JSON.stringify(S.backs));
+  }
+  // Busy before any "ringing" (the callee's phone in another call): never on, never off.
+  { const S = caller(), id = await S.place(); S.from({ typ: 'end', id, reason: 'busy' }); S.line.close(); ok(S.backs.length === 0, 'ringback: busy before ringing: none at all', JSON.stringify(S.backs)); }
+  // No sound where the host plays it: "silent" in the view (the screen: "Ringing, no sound on this headset").
+  for (const how of [false, 'reject', 'throw']) {
+    const S = caller({ sound: how }), id = await S.place();
+    S.from({ typ: 'ringing', id });
+    ok(await until(() => S.line.view()?.ringback === 'silent', 500) && S.line.view().state === 'ringing', `ringback: the host cannot sound it (${how === false ? 'sound: false' : how}): the view says "silent"`, JSON.stringify(S.line.view()));
+    S.from(padded({ typ: 'answer', id, attempt: 1, sdp: SDP }));
+    ok(S.balanced(id) && S.line.view().ringback === undefined, `ringback: silent (${how}), then answered: off all the same`, JSON.stringify(S.backs));
+    S.line.close();
+  }
+  // The incoming side never plays one.
+  { const S = caller(), id = 'f1'.repeat(16); S.line.pageAt = Date.now(); S.from(padded({ typ: 'ring', id, attempt: 1, sdp: SDP, exp: Math.floor(Date.now() / 1000) + 50, text: OLD_TEXT })); await S.line.decline(id); S.line.close();
+    ok(S.backs.length === 0, 'ringback: never for an incoming call', JSON.stringify(S.backs)); }
+  // can.ringback: the host plays it (the page then plays none).
+  {
+    const S = caller(), mk = (can) => callRoutes({ line: S.line, contactOf: () => null, callable: () => true, stun: () => [], can, allow: () => {}, allowOf: () => true });
+    ok(mk({ ringback: true })['GET /api/calls'](null, new URLSearchParams()).can.ringback === true && mk({})['GET /api/calls'](null, new URLSearchParams()).can.ringback === false, 'GET /api/calls: can.ringback true where the host plays it, else false');
+    S.line.close();
+  }
+}
+
 // ================================================================ two carriers: the label kept apart
 const RELAY_DIR = process.env.SIGELO_RELAY_DIR ?? join(HERE, '..', '..', 'relay');
 if (!existsSync(join(RELAY_DIR, 'server.mjs')) || !existsSync(join(RELAY_DIR, 'node_modules'))) {

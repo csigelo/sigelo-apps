@@ -3,10 +3,60 @@
 Short commit hashes cited in this repository refer to the pre-publication development
 history, which is not public. This public history starts at the import of 2026-10-13.
 
-## unreleased
+## v0.1.24 — 2026-12-05
 
+- **This release:** both repositories: several devices on one identity (phases 1-3), sealed transfers `sigelo-transfer/1`, key-exchange vectors, the ceremony's post-quantum recipient, calls with ringback and a call bar.
+- **Also:** Back on a call or a ring keeps it in a bar; a Notifications row; any camera app; a held share; taps open the chat; push wakes, keepalive; seven Back fixes; the host repairs its SDK, says its limits.
+- **Wire:** `sigelo/0` unchanged since 0.1.21 (changed 2026-10-19). New: `sigelo-transfer/1` (`/0` kept), `sigelo-records/1` (local store); `sigelo-device/1` adds sync, state(-ask), mirror, fetch, send(t), handover.
+- **npm:** `sigelo` 0.1.24 (ts/src: the ceremony's `age1pq1…` recipient and `--recipient-file`); the seven app packages 0.1.24, pinning `sigelo@^0.1.24`.
+- **app:** Back while a call rings (either way) minimises it to the call bar: "X is calling" with Answer and Decline, or "Calling X…" with Hang up; a tap reopens the call. The ring keeps sounding.
+- **app:** on a standby phone, Settings → Notifications says it plainly: messages arrive through the main device, and only while that one is online.
+- **android:** relay data arriving while the phone sleeps holds a 10 s wake lock (not for pings), so the message is opened and its notification posted before the CPU sleeps again (Doze: the page never ran).
+- **android:** the relay session's keepalive is 240 s on the phone (60 before): a hidden WebView runs its timers once a minute, so pings came late and the relay dropped the session every few minutes while minimised.
+- **android:** the Messages channel turned off in Android counts as notifications off (the card, Settings' row; no silent drop); set to silent, Settings says "Notifications are silent", the tap opens that channel.
+- **relay:** a reader whose connection closes with messages still queued for it (written to a dead socket, never acknowledged) is woken at once, not at its next message.
+- **relay:** a second push wake 15 minutes after the first while the phone stays away (its "New activity" dismissed, or lost); before, one wake per login: a dismissed one meant silence until the app was opened.
+- **app:** Back after a reload (Reload the app, Take the seat, a profile switch) leaves from Chats. Before: it walked into the old page's screens, loading the whole app again at each press.
+- **app:** the system Back does what the screen's own Back or Close does (Paired, Sent, Ready close to their list); a tab root other than Chats goes to Chats; Back while a call rings does nothing.
+- **app:** opening the screen just below (Message on an agent's page opened from its chat) goes back to it instead of adding a loop that Back had to walk twice; a double tap adds no second entry.
+- **app:** a sheet replaced by a new screen or cut by the lock no longer leaves a Back that does nothing; Done or a notification tap over a sheet lands on Chats, not one screen short.
+- **app:** Wallet settings → Open Wallet: Back is Chats, not Settings. Four words don't match: the New chat sheet opens over Chats instead of closing again at once.
+- **host:** a message sent while Claude is unavailable is answered at once (every 10 min at most): what is wrong, that it is kept with how many, that it is tried again now. Before: nothing.
+- **host:** the SDK not loading: both places tried whatever the first failure, what each said in the log; with `--install-sdk` (in every unit `service install` writes) the host runs `sdk install` itself.
+- **host:** before, a checkout copy of the SDK gone after an `npm ci` left `host claude` saying "unavailable" every 30 min until a hand ran `sdk install` (14 h on 2026-12-04).
+- **host:** the allowance used up is said so, with the API's words ("out of allowance on this machine: …"); the message is kept and goes in by itself once it is back. Before: "ended without an answer".
+- **host:** the context full (the API refused the prompt) is said so: "context full: the conversation is being summarised, then your message runs again", then /compact runs and the message once more.
+- **host:** a turn that ended without an answer now says the API's reason; a summary that happens by itself mid-turn gets one line at once.
+- **devices:** Devices shows the seat: "Seat: this phone", "Standby, reading through <device>" with when it was last seen, or free. "Take the seat" asks again when that device was seen in the last hour.
+- **devices:** a take loses nothing when the old seat returns: it becomes a standby and hands over what it never passed on, with its sessions sealed, so messages held at the new seat open.
+- **devices:** `ui` and the app start as a standby by themselves when the seat is on another device (`ui --standby` still works); a standby shows group chats and its chat settings sync back.
+- **devices:** contacts, groups, own agents, chat settings, read marks and tags sync between your devices as records (last edit wins); never a key, so a SAFE device gets none.
+- **devices:** the seat passes every message it gets or sends to your other devices; they keep them in their own history. Files come as name and size; "Get the file" asks for them.
+- **devices:** a standby replies through the seat, which sends as you; until then the chat says "Waiting for <device>". The chats say "Standby, reading through <device>".
+- **devices:** a name, tier, tag or read mark changed on a standby lands in the seat's own files; a read mark there sends the seen receipt. Agents and groups change at the seat only.
+- **cli:** `device send` and `device edit` on a device: a message through the seat; a rename, tier, tag or read mark sent to the seat.
+- **carrier:** a message the seat acknowledged is kept for its standbys in the same step; an envelope it cannot open for want of another copy's keys is held 7 days, not dropped.
+- **cli:** `device sync --full` sends every record again (at the seat) or asks the seat for every record (on a device, `--identity`); `device sync` on a device also sends its record edits.
+- **app, Android:** a tap on "New activity" (the push wake, which does not say whose) opens the chat with the newest unread message, else Chats.
+- **app, Android:** a tap on a message notification opens that chat, also when the app was closed.
+- **app:** the "/" commands list no longer overlaps its rows when it is longer than the box; the gear in my own agent's chat header is gone (the name opens the same page).
 - **app, Android:** Camera opens any camera app on the phone (several: Android's chooser), not just the stock one; with none, the photo is taken in the app, else "No camera app answered. Pick a photo instead."
 - **app, Android:** a file shared from another app is copied into the app's cache as it arrives: sending it no longer fails with "The grant to read it is gone"; over 16 GiB: one plain sentence; Cancel deletes the copy.
+- **calls:** the caller hears a ringback while it rings at the other end: on Android on the call's own route (a Bluetooth headset once its link is up), in a browser a generated tone.
+- **calls:** the ringback stops at the answer, decline, no answer, busy or cancel; where no tone can sound, the screen says "Ringing, no sound on this headset".
+- **calls:** Back on the call screen (or the system Back) returns to the chat while the call goes on.
+- **calls:** a call bar on top of every screen ("In a call with X · 2:14 · tap to return", Mute, Hang up) brings the call back and goes when it ends.
+- **app:** the Mute switch is now a Notifications row on a contact's and a group's page: On (sound and banner), Quiet (badge only) or Off (nothing, the chat still receives), chosen in a sheet.
+- **app:** a small crossed bell beside the name in the chat and in the chat list when its notifications are not On.
+- **transfers:** big files direct or over Tor go `sigelo-transfer/1` between two apps of this version: each frame sealed (AES-256-GCM, 28 bytes more) under a key the manifest carries inside the X-Wing envelope.
+- **transfers:** so a recording of the bytes no longer rests on the channel's X25519 or P-256 alone. Receipts say `xfer: 1`, and files to that contact carry a key.
+- **transfers:** a file from a pinned contact without a key is refused (`transfer_downgrade`, one sentence on the page). Older apps get `/0` as before.
+- **transfers:** a contact is pinned only once a file with a key came from it, never by a receipt alone: a file sent before the sender saw your receipt is taken, not refused.
+- **contact, key exchange:** no wire change. `@noble/post-quantum` pinned to exactly 0.7.1; `fixtures/kem-vectors.json` holds X-Wing and ML-KEM-768 known answers (draft-ietf-hpke-pq, as Go 1.27.1 ships them).
+- **contact, key exchange:** `test-kem-vectors.mjs` pins them byte for byte; `crosscheck/run.sh` section `xwing` checks noble against Go `crypto/hpke`, `crypto/mlkem` and node:crypto.
+- **ceremony:** `sigelo-offline ceremony` takes a post-quantum age recipient (`age1pq1…`, `age-keygen -pq`, age 1.3+) and `--recipient-file`.
+- **ceremony:** a classical `age1…` recipient still works, with one warning: it is refused from the next release.
+- **ceremony:** the 25 words, the DID and `backup.age`'s contents are unchanged.
 
 ## v0.1.23 — 2026-12-03
 

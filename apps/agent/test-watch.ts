@@ -321,13 +321,14 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
   ok('service: the macOS LaunchAgent: RunAtLoad, KeepAlive, the same arguments, XML-escaped', pl.includes('<key>KeepAlive</key><true/>') && pl.includes('<key>RunAtLoad</key><true/>') && pl.includes('&quot;') === false && pl.includes('Ana "the" agent') && pl.includes(`<string>${CLI}</string>`));
   ok('service: Windows: the schtasks command, ONLOGON', /^schtasks \/Create \/SC ONLOGON .*\/TN sigelo-watch-[0-9a-f]{8} \/TR ".*watch --identity .*--quiet"$/.test(S.schtasksOf(p)), S.schtasksOf(p));
   const ph = S.planFor(id, undefined, { PATH: '/usr/bin:/x', SIGELO_RELAY: 'relay.example', SIGELO_SECRET_THING: 'x' } as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H }), bh = S.parseUnit(S.unitOf(ph));
-  ok('service --host claude: the unit runs host claude --identity --spool --cwd --quiet, PATH kept (the SDK finds claude), no secret',
-    JSON.stringify(bh.exec) === JSON.stringify([process.execPath, CLI, 'host', 'claude', '--identity', id, '--spool', join(H, 'my agent %1.local.spool'), '--cwd', H, '--quiet'])
+  ok('service --host claude: the unit runs host claude --identity --spool --cwd --install-sdk --quiet (the host installs the SDK itself when it does not load; 2026-12-05), PATH kept (the SDK finds claude), no secret',
+    JSON.stringify(bh.exec) === JSON.stringify([process.execPath, CLI, 'host', 'claude', '--identity', id, '--spool', join(H, 'my agent %1.local.spool'), '--cwd', H, '--install-sdk', '--quiet'])
       && bh.env['PATH'] === '/usr/bin:/x' && !('SIGELO_SECRET_THING' in bh.env) && S.unitOf(ph).includes('(sigelo-agent host claude)') && !('PATH' in back.env), JSON.stringify(bh));
   const ps = S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H, skipPermissions: true });
-  ok('service --host claude --dangerously-skip-permissions: the flag in the unit, before --quiet', S.parseUnit(S.unitOf(ps)).exec.slice(-2).join(' ') === '--dangerously-skip-permissions --quiet');
+  ok('service --host claude --dangerously-skip-permissions: the flag in the unit, before --quiet', S.parseUnit(S.unitOf(ps)).exec.slice(-3).join(' ') === '--dangerously-skip-permissions --install-sdk --quiet');
+  ok('…installSdk false: the flag left out', !S.argsOf(S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H, installSdk: false })).includes('--install-sdk'));
   const pq = S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H, quietProgress: true, others: 'data' });
-  ok('service --host claude --quiet-progress --others data: passed through into the unit', S.parseUnit(S.unitOf(pq)).exec.slice(-4).join(' ') === '--quiet-progress --others data --quiet');
+  ok('service --host claude --quiet-progress --others data: passed through into the unit', S.parseUnit(S.unitOf(pq)).exec.slice(-5).join(' ') === '--quiet-progress --install-sdk --others data --quiet');
   ok('service: one name per identity: 8 hex of its path\'s sha256 (unit, LaunchAgent label, task); another file, another name',
     /^sigelo-watch-[0-9a-f]{8}\.service$/.test(S.namesOf(id).unit) && S.namesOf(id).label === `io.sigelo.watch.${S.tagOf(id)}` && S.namesOf(id).task === `sigelo-watch-${S.tagOf(id)}` && S.tagOf(id) !== S.tagOf(`${id}2`) && S.plistOf(p).includes(`<string>io.sigelo.watch.${S.tagOf(id)}</string>`));
   {

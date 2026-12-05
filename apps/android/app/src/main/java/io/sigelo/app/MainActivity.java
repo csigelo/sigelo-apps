@@ -227,6 +227,8 @@ public final class MainActivity extends Activity {
     /** A notification's tap: its tag (checked: this activity is the launcher's, any app can start it) to the page, once. */
     private void opened(Intent i) {
         if (i == null || !SigeloBridge.OPEN.equals(i.getAction()) || bridge == null) return;
+        // Opened again from the recent apps, a task a tap started brings that tap's intent back: that chat was opened then.
+        if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         String tag = i.getStringExtra(SigeloBridge.EXTRA_OPEN);
         i.removeExtra(SigeloBridge.EXTRA_OPEN);
         bridge.opened(tag);
@@ -254,12 +256,22 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (door) return;
-        // The page keeps one history entry per screen (welcome.mjs, ui.js): Back goes one screen back,
-        // and leaves the app only from the first one.
-        if (web != null && web.canGoBack()) {
-            web.goBack();
-            return;
-        }
+        // The page decides (ui.js sigeloBack: the call screen, a sheet, the screen before; "exit" on Chats, the first
+        // screen). The WebView's own history is not asked first: a reload (Reload the app, a profile switch, a standby)
+        // leaves the old page's entries behind it, and Back walked into them, loading the whole app again each time.
+        // A page without the hook (no answer, or not loaded): its history, one screen per entry, as before.
+        final WebView w = web;
+        if (w == null) { leave(); return; }
+        w.evaluateJavascript("typeof sigeloBack === 'function' ? sigeloBack() : null", (r) -> {
+            if (w != web || door || "\"page\"".equals(r)) return;
+            if (!"\"exit\"".equals(r) && w.canGoBack()) { w.goBack(); return; }
+            leave();
+        });
+    }
+
+    /** Back on the first screen: the app leaves. */
+    @SuppressWarnings("deprecation")
+    private void leave() {
         // Stay connected or Built in push: the page (and its connection) kept, the app only minimised.
         if (StayConnected.on(this) || UnifiedPush.BUILTIN.equals(UnifiedPush.mode(this))) moveTaskToBack(true);
         else super.onBackPressed();
@@ -501,18 +513,31 @@ public final class MainActivity extends Activity {
     void openSettings() {
         startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
-    /** Notifications are refused for good: POST_NOTIFICATIONS blocked, or turned off in the system's settings. */
+    /**
+     * Notifications are refused for good: POST_NOTIFICATIONS blocked, turned off in the system's settings, or the messages
+     * channel turned off there (no prompt fixes any of the three: the page opens the app's settings).
+     */
     boolean notificationsBlocked() {
         NotificationManager nm = getSystemService(NotificationManager.class);
-        return (Build.VERSION.SDK_INT >= 33 && blocked(POST_NOTIFICATIONS)) || (nm != null && !nm.areNotificationsEnabled()
-            && (Build.VERSION.SDK_INT < 33 || checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED));
+        boolean granted = Build.VERSION.SDK_INT < 33 || checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        return (Build.VERSION.SDK_INT >= 33 && blocked(POST_NOTIFICATIONS)) || (nm != null && !nm.areNotificationsEnabled() && granted) || (granted && SigeloBridge.channelOff(this));
     }
 
-    /** Notifications may be shown: POST_NOTIFICATIONS granted (Android 13+) and not turned off in the system's settings. */
+    /**
+     * Notifications may be shown: POST_NOTIFICATIONS granted (Android 13+), not turned off in the system's settings, and the
+     * messages channel not turned off there either (a channel at importance none posts nothing, silently: before 2026-12-05
+     * the page took that for allowed).
+     */
     boolean notificationsAllowed() {
         NotificationManager nm = getSystemService(NotificationManager.class);
         boolean granted = Build.VERSION.SDK_INT < 33 || checkSelfPermission(POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
-        return granted && nm != null && nm.areNotificationsEnabled();
+        return granted && nm != null && nm.areNotificationsEnabled() && !SigeloBridge.channelOff(this);
+    }
+
+    /** Allowed, but the messages channel was set below default importance in the system's settings: shown with no sound and no banner. */
+    boolean notificationsQuiet() {
+        int i = SigeloBridge.channelImportance(this);
+        return notificationsAllowed() && i >= 0 && i < NotificationManager.IMPORTANCE_DEFAULT;
     }
 
     /** The page's ask for notifications: POST_NOTIFICATIONS requested when not granted (Android 13+); answer(allowed), on this thread. */

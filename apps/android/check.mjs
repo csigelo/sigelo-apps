@@ -8,7 +8,8 @@
 // icon from assets/brand/app-icon.svg), the Gradle files (AGP pinned, minSdk 28, targetSdk 35, no
 // dependency, braces balanced), the wrapper (its jar by SHA-256, the distribution pinned), the Java
 // (the bridge's operations as platform-android.mjs sends them, the WebView's settings, every asset
-// type served; the app lock, notifications (their channel at high importance) and their open event), the version (one source), the F-Droid
+// type served; the app lock, notifications (their channel at high importance, a channel turned off or silenced told) and their open event,
+// the wake lock relay data holds under Doze), the version (one source), the F-Droid
 // listing, icon and draft recipe (FDROID.md; its steps walked over this tree), the workflow (actions
 // pinned by SHA, no secret, the outputs), and assets/web/ as assets.mjs writes it when it is there.
 import { createHash } from 'node:crypto';
@@ -302,6 +303,14 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     && /static boolean newActivity\(Context c\) \{[\s\S]*?if \(!allowed\) return false;[\s\S]*?\.setContentText\(c\.getString\(R\.string\.push_wake\)\)[\s\S]*?return true;\s*\}/.test(java['UnifiedPush.java'])
     && /if \(b\.wake\(\)\) return;\s*\}\s*newActivity\(c\);/.test(java['UnifiedPush.java']),
     'notify {wake: true}: the push wake\'s one "New activity" (UnifiedPush.newActivity, as with no page), refused notify_permission when not allowed');
+  {
+    // "New activity" tapped (2026-12-04): the tag chat:newest (no sender: the wake has none), the page opens the newest unread chat.
+    const na = /static boolean newActivity\(Context c\) \{([\s\S]*?)\n    \}\n/.exec(java['UnifiedPush.java'])?.[1] ?? '';
+    ok(/NEWEST = "chat:newest";/.test(java['UnifiedPush.java']) && new RegExp(tagJ).test('chat:newest')
+      && /new Intent\(c, MainActivity\.class\)\.setAction\(SigeloBridge\.OPEN\)\.putExtra\(SigeloBridge\.EXTRA_OPEN, NEWEST\)\s*\.addFlags\(Intent\.FLAG_ACTIVITY_SINGLE_TOP \| Intent\.FLAG_ACTIVITY_CLEAR_TOP\)/.test(na)
+      && /PendingIntent\.getActivity\(c, WAKE_TAG\.hashCode\(\), open, PendingIntent\.FLAG_IMMUTABLE \| PendingIntent\.FLAG_UPDATE_CURRENT\)/.test(na),
+      '"New activity" tapped: the open event with the tag chat:newest (an immutable tap, as a message\'s), which the page resolves to the newest unread chat');
+  }
   // The messages channel: a new id at high importance (shown over another app); the first one, "messages", left as its user set it.
   {
     const up = code(java['UnifiedPush.java']), all = Object.values(java).map(code).join('\n');
@@ -309,7 +318,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     ok(/static final String CHANNEL = "messages_high",/.test(jbl) && /static String channel\(Context c\) \{\s*NotificationManager nm = c\.getSystemService\(NotificationManager\.class\);\s*if \(nm != null && nm\.getNotificationChannel\(CHANNEL\) == null\) \{\s*nm\.createNotificationChannel\(new NotificationChannel\(CHANNEL, c\.getString\(R\.string\.notify_channel\), NotificationManager\.IMPORTANCE_HIGH\)\);/.test(jbl)
       && /channel\(activity\);/.test(nb) && /new Notification\.Builder\(c, SigeloBridge\.channel\(c\)\)/.test(up) && /\.setCategory\(Notification\.CATEGORY_MESSAGE\)/.test(up)
       && made === 1
-      && !/"messages"/.test(all) && !/IMPORTANCE_DEFAULT/.test(all) && !/deleteNotificationChannel/.test(all),
+      && !/"messages"/.test(all) && !/new NotificationChannel\([^;]*IMPORTANCE_DEFAULT/.test(all) && !/deleteNotificationChannel/.test(all),
       `notify: messages and the "New activity" wake on channel "messages_high" (importance high, category message), made in one place, once (a user's own setting kept); "messages" never made again nor deleted`);
   }
   ok(/requestPermissions\(new String\[\] \{POST_NOTIFICATIONS\}, REQ_NOTIFY\)/.test(ma) && /if \(req == REQ_NOTIFY\) \{/.test(ma) && /if \(req != REQ_CAMERA\) \{\s*super\.onRequestPermissionsResult/.test(ma) && /Build\.VERSION\.SDK_INT < 33 \|\| checkSelfPermission\(POST_NOTIFICATIONS\)/.test(ma),
@@ -318,6 +327,12 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     && /if \(port != null\) postOpen\(port, tag\);\s*else pendingOpen = tag;/.test(jbl) && /if \(pendingOpen != null\) \{\s*String tag = pendingOpen;\s*pendingOpen = null;\s*postOpen\(mine, tag\);/.test(jbl) && /put\("ev", "open"\)\.put\("tag", tag\)/.test(jbl)
     && /if \(typeof m\?\.ev === 'string'\) \{[\s\S]{0,400}?return;\n\s*\}\n\s*const w = waiting\.get\(m\?\.id\);/.test(pa),
     'open event: a tap (onNewIntent, or the start\'s intent) posts {ev:"open", tag}, kept until the page\'s port is open and posted once; the page routes ev messages to their listeners, never to a request waiting');
+  {
+    const op = /private void opened\(Intent i\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+    ok(/SigeloBridge\.OPEN\.equals\(i\.getAction\(\)\)[\s\S]*?if \(\(i\.getFlags\(\) & Intent\.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY\) != 0\) return;[\s\S]*?getStringExtra\(SigeloBridge\.EXTRA_OPEN\)[\s\S]*?bridge\.opened\(tag\);/.test(op)
+      && /\(i\.getFlags\(\) & Intent\.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY\) == 0\) \{\s*opened\(i\);/.test(ma),
+      'open event: a task a tap started, opened again from the recent apps, does not open that old chat again (FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY, as a share)');
+  }
 }
 {
   // Share into sigelo (0.1.20): ACTION_SEND at a start or onNewIntent to the bridge; a file another app's content URI only (never
@@ -342,8 +357,8 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   { const ui = read(REPO, 'apps', 'agent', 'ui.js'), page_ = ui.slice(ui.indexOf("screen('chat-info'"), ui.indexOf('// ---- A hosted agent\'s settings'));
     const more = page_.slice(page_.indexOf("'data-chat-more'"), page_.indexOf("more.addEventListener('toggle'"));
     ok(more.length > 0 && ["radios('This is'", 'autoBox(c)', "title: 'How files go'", "toggle('Sees when I\\'m online'", "title: 'Clear this chat'", "title: 'Delete this chat'", 'btn(`Block ${c.name}…`'].every((x) => more.includes(x))
-      && page_.indexOf('muteToggle(c, did)') > page_.indexOf("'data-chat-more'") && !more.includes('muteToggle'),
-      'UX review 11: Chat settings for a person: This is, Their files, How files go, online, Clear, Delete, Block under More; Mute on top'); }
+      && page_.indexOf('notifRow(c, did)') > page_.indexOf("'data-chat-more'") && !more.includes('notifRow'),
+      'UX review 11: Chat settings for a person: This is, Their files, How files go, online, Clear, Delete, Block under More; Notifications on top'); }
   // UX review 12: the chip on every tab root is the name only; the hint about switching only with two profiles or more.
   { const ui = read(REPO, 'apps', 'agent', 'ui.js'), fill = ui.slice(ui.indexOf('function fillChip()'), ui.indexOf('const TABS = '));
     ok(fill.includes("h('b', null, profileName())") && !fill.includes('wordsLine') && /PROFILES && \(S\.profiles\?\.profiles\?\.length \?\? 0\) >= 2 && rows\.length && prefs\.get\('hint-switch'\)/.test(ui),
@@ -422,6 +437,23 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     'stay: started as the app leaves the screen (onPause), stopped when it finishes; Back on the first screen minimises while it or Built in push is on (the page and its connection kept)');
   ok(/StayConnected\.page = this;/.test(jbl) && /if \(StayConnected\.page == this\) StayConnected\.page = null;/.test(jbl) && /put\("ev", "nudge"\)/.test(jbl) && /case "stay":\s*try \{\s*StayConnected\.op\(activity, m,/.test(jbl),
     'stay: the bridge answers "stay" through StayConnected.op and posts {ev:"nudge"} to the page; registered while open');
+  // Relay data while the phone sleeps (2026-12-05): a timed partial wake lock per read of more than a ping, so the page opens the
+  // message and posts its notification under Doze; never counted, never held open, released with the bridge; no exact alarm.
+  const jc = code(jbl);
+  ok(/RELAY_WAKE_MS = 10_000L;/.test(jbl) && /RELAY_WAKE_MIN = 32;/.test(jbl) && /if \(n > RELAY_WAKE_MIN\) holdForData\(\);/.test(jbl)
+    && /private synchronized void holdForData\(\)/.test(jbl) && /newWakeLock\(PowerManager\.PARTIAL_WAKE_LOCK, "sigelo:relay"\)/.test(jbl) && /w\.setReferenceCounted\(false\);/.test(jbl) && /w\.acquire\(RELAY_WAKE_MS\);/.test(jbl)
+    && !/\.acquire\(\)/.test(jc) && (jbl.match(/newWakeLock\(/g) ?? []).length === 1 && /void close\(\) \{\s*synchronized \(this\) \{\s*if \(relayLock != null && relayLock\.isHeld\(\)\) relayLock\.release\(\);\s*relayLock = null;/.test(jbl) && !/setExact|setAlarmClock|FULL_WAKE_LOCK|SCREEN_BRIGHT/.test(jc),
+    'bridge: relay data of more than a ping (32 bytes) holds a 10 s partial wake lock, timed and not counted, so a message is opened and told under Doze; one lock, released with the bridge; no bare acquire, no exact alarm');
+  // The messages channel turned off or silenced in Android (2026-12-05: "notifications active" and nothing heard): off counts as not allowed
+  // (notify refused, the wake's "New activity" withheld, stay's notify false); silent is said (stay notifyQuiet); a tap opens that channel's own page.
+  ok(/static int channelImportance\(Context c\) \{[\s\S]*?return ch == null \? -1 : ch\.getImportance\(\);/.test(jbl) && /static boolean channelOff\(Context c\) \{\s*return channelImportance\(c\) == NotificationManager\.IMPORTANCE_NONE;/.test(jbl)
+    && /boolean notificationsAllowed\(\) \{[\s\S]*?&& !SigeloBridge\.channelOff\(this\);\s*\}/.test(ma) && /boolean notificationsBlocked\(\) \{[\s\S]*?\(granted && SigeloBridge\.channelOff\(this\)\);/.test(ma)
+    && /boolean notificationsQuiet\(\) \{\s*int i = SigeloBridge\.channelImportance\(this\);\s*return notificationsAllowed\(\) && i >= 0 && i < NotificationManager\.IMPORTANCE_DEFAULT;/.test(ma)
+    && /\.put\("notifyQuiet", a\.notificationsQuiet\(\)\)/.test(sc) && /if \(m\.has\("notifications"\) && m\.getBoolean\("notifications"\)\) \{\s*if \(!a\.notificationsAllowed\(\)\) \{\s*if \(!blocked\(a\)\) \{/.test(sc)
+    && /SigeloBridge\.channelOff\(a\) \? channelSettings\(a\) : new Intent\(Settings\.ACTION_APP_NOTIFICATION_SETTINGS\)/.test(sc) && /else if \(a\.notificationsQuiet\(\)\) \{\s*open\(a, channelSettings\(a\)\);/.test(sc)
+    && /new Intent\(Settings\.ACTION_CHANNEL_NOTIFICATION_SETTINGS\)\.putExtra\(Settings\.EXTRA_APP_PACKAGE, a\.getPackageName\(\)\)\.putExtra\(Settings\.EXTRA_CHANNEL_ID, SigeloBridge\.CHANNEL\)/.test(sc)
+    && /&& !SigeloBridge\.channelOff\(c\);\s*if \(!allowed\) return false;/.test(java['UnifiedPush.java']) && /notifyQuiet: r\.notifyQuiet === true/.test(pa),
+    'notify: the messages channel turned off in Android counts as not allowed (notify, stay, the wake\'s "New activity"); silenced, stay says notifyQuiet; the tap opens that channel\'s own settings page');
 }
 {
   const strings = read(MAIN, 'res', 'values', 'strings.xml');
@@ -514,13 +546,18 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     && /setUsage\(AudioAttributes\.USAGE_NOTIFICATION_RINGTONE\)/.test(cs) && /NotificationManager\.IMPORTANCE_HIGH\)/.test(cs) && /ch\.setSound\(null, null\);/.test(cs) && /\.setCategory\(Notification\.CATEGORY_CALL\)/.test(cs)
     && /\.setPublicVersion\(shown\)/.test(cs) && !/setFullScreenIntent|USE_FULL_SCREEN_INTENT/.test(csc) && /ring\(app, false, null\);\s*app\.startForegroundService/.test(cs),
     'call-ring: the ringtone in normal mode only, the vibration unless silent, a heads-up (high, category call; the lock screen without the name); no full-screen intent (the app closed rings nothing: B1); stopped once the call starts');
-  ok(/case "call":\s*case "call-speaker":\s*case "call-route":\s*case "call-ring":\s*callOp\(to, id, m, op\);/.test(jbl) && /if \(!\(v instanceof Boolean\)\) \{\s*fail\(to, id, "call", "on: true or false"\);/.test(jbl)
+  ok(/case "call":\s*case "call-speaker":\s*case "call-route":\s*case "call-ring":\s*case "call-ringback":\s*callOp\(to, id, m, op\);/.test(jbl) && /if \(!\(v instanceof Boolean\)\) \{\s*fail\(to, id, "call", "on: true or false"\);/.test(jbl)
     && /if \(t != null && !CallService\.ROUTES\.contains\(t\)\) \{\s*fail\(to, id, "call", "to: earpiece, speaker, bluetooth or wired"\);/.test(jbl) && /post\(to, CallService\.route\(activity, \(String\) t\)\.put\("id", id\)\);/.test(jbl)
     && /ROUTES = Arrays\.asList\(EARPIECE, SPEAKER, BLUETOOTH, WIRED\);/.test(cs) && /EARPIECE = "earpiece", SPEAKER = "speaker", BLUETOOTH = "bluetooth", WIRED = "wired";/.test(cs)
     && /put\("ev", "hangup"\)/.test(jbl) && /post\(port, state\.put\("ev", "route"\)\);/.test(jbl) && /CallService\.ring\(activity, false, null\);\s*CallService\.call\(activity, false, null\);/.test(jbl)
-    && /SigeloBridge b = StayConnected\.page;\s*if \(b != null\) b\.hangup\(\);/.test(cs) && /'call', 'call-speaker', 'call-route', 'call-ring'/.test(read(REPO, 'apps', 'web', 'platform-android.mjs'))
+    && /SigeloBridge b = StayConnected\.page;\s*if \(b != null\) b\.hangup\(\);/.test(cs) && /'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback'/.test(read(REPO, 'apps', 'web', 'platform-android.mjs'))
     && /ROUTES = Object\.freeze\(\['earpiece', 'speaker', 'bluetooth', 'wired'\]\)/.test(read(REPO, 'apps', 'web', 'platform-android.mjs')),
-    'call: the bridge answers call, call-speaker, call-route, call-ring (booleans only; a route one of the four, the page\'s list the same; refused "call"), posts {ev:"hangup"} from the notification\'s Hang up and {ev:"route"} at a route change, and turns both off when the page goes');
+    'call: the bridge answers call, call-speaker, call-route, call-ring, call-ringback (booleans only; a route one of the four, the page\'s list the same; refused "call"), posts {ev:"hangup"} from the notification\'s Hang up and {ev:"route"} at a route change, and turns both off when the page goes');
+  ok(/new ToneGenerator\(AudioManager\.STREAM_VOICE_CALL, 80\)/.test(cs) && /back\.startTone\(ToneGenerator\.TONE_SUP_RINGTONE\)/.test(cs) && /if \(!on \|\| held\) return false;/.test(cs)
+    && /if \(!BLUETOOTH\.equals\(routeNow\)\) return true;/.test(cs) && /am\.getCommunicationDevice\(\);\s*return d != null && BLUETOOTH\.equals\(kindOf\(d\.getType\(\)\)\);/.test(cs) && /return scoUp;/.test(cs)
+    && /scoUp = true; backStart\(false\);/.test(cs) && /d -> \{ backStart\(false\); changed\(app\); \}/.test(cs) && /MAIN\.postDelayed\(BACK_ANYWAY, BACK_WAIT_MS\);/.test(cs)
+    && /private static void audioOff\(Context app\) \{\s*watchRoutes\(app, false\);\s*backStop\(\);/.test(cs) && /else if \(op\.equals\("call-ringback"\)\) r\.put\("sound", CallService\.ringback\(activity, on\)\);/.test(jbl),
+    'call-ringback: the caller\'s ringback on the voice-call stream (the call\'s route), a Bluetooth headset\'s once its link is up (at most 3 s later), {sound: false} with no call audio, the focus held or the tone refused; stopped with the call\'s audio');
   ok(/MAIN\.removeCallbacks\(RING_OVER\);/.test(cs) && /MAIN\.postDelayed\(RING_OVER, RING_MAX_MS\);/.test(cs) && /RING_MAX_MS = 75_000L/.test(cs)
     && /if \(port != null\) \{\s*try \{\s*CallService\.ring\(activity, false, null\);\s*CallService\.call\(activity, false, null\);/.test(jbl),
     'call-ring: stops by itself after 75 s (a ring lives 60 s); a reload of the page stops its ring and its call\'s audio');

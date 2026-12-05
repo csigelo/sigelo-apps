@@ -325,8 +325,8 @@ export async function contactDependency(spec: string): Promise<unknown> {
   return import(pathToFileURL(createRequire(join(contactDir(), 'package.json')).resolve(spec)).href);
 }
 
-/** Another module of the same sigelo-contact (device, qr, qr-decode, page), from the directory contactLib checks. */
-export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin'): Promise<T> {
+/** Another module of the same sigelo-contact (device, sync, mirror, standby, qr, qr-decode, page), from the directory contactLib checks. */
+export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'sync' | 'mirror' | 'standby' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin'): Promise<T> {
   await contactLib();
   try { return await import(pathToFileURL(join(contactDir(), `${name}.mjs`)).href) as T; } catch (e) {
     if (absent(e)) throw notFound(`sigelo-contact is incomplete: ${(e as Error).message.split('\n')[0]}`);

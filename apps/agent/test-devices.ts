@@ -12,10 +12,13 @@
 // the signed list synced to every device; revoke: a wipe answered (a SAFE and a FULL device), --lost
 // for a FULL one (the steps printed), refusals.
 // The seat (D3): an operator (device main after seat init) and two FULL devices, a contact paired as
-// the operator; the standby refuses seat_elsewhere (ui, invite, enrol, inbox, device add) after reading
+// the operator; the standby refuses seat_elsewhere (invite, enrol, inbox, device add; ui starts as a standby) after reading
 // its device inbox, yet signs as you; snapshots sent (as a file) and kept sealed; give, take (asked,
 // answered at the seat's inbox), take --force (fresh epochs: messages both ways); device identities
-// keep their own sessions throughout.
+// keep their own sessions throughout. Records (multi-device M1): the seat's contacts reach the standbys as
+// records without a key; an edit on one reaches the seat and the other. M2: the seat writes a standby's edits back
+// into its own files; the mirror reaches both standbys' history; a reply through the seat; a read mark's receipt. M3: after
+// take --force the old seat comes back a standby (ui starts as one), hands over what it never passed on and its sessions.
 //   node test-devices.ts   → ALL PASS test-devices.ts (n ok)
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -360,10 +363,13 @@ try {
     ok('carl paired with you at the seat (invite --operator, accept)', inv.status === 0 && acc.status === 0 && opHas(OP3), inv.stderr + acc.stderr);
 
     // Standby: every relay verb as you refuses, after reading its device inbox; signing as you works.
-    const ui = await cli(ALPHA, ['ui', '--no-open']), invA = await cli(ALPHA, ['invite', '--operator', '--name', 'x']), enA = await cli(ALPHA, ['enrol', '--name', 'x']);
+    const invA = await cli(ALPHA, ['invite', '--operator', '--name', 'x']), enA = await cli(ALPHA, ['enrol', '--name', 'x']);
     const inA = await cli(ALPHA, ['inbox', '--operator']), addA = await cli(ALPHA, ['device', 'add', '--name', 'x', '--yes-words-checked']);
-    ok('the standby refuses seat_elsewhere, exit 1: ui, invite, enrol, inbox, device add', [ui, invA, enA, inA, addA].every((r) => r.status === 1 && r.stderr.includes('seat_elsewhere') && r.stderr.includes('main')),
-      [ui, invA, enA, inA, addA].map((r) => `${r.status} ${r.stderr}`).join('\n'));
+    ok('the standby refuses seat_elsewhere, exit 1: invite, enrol, inbox, device add', [invA, enA, inA, addA].every((r) => r.status === 1 && r.stderr.includes('seat_elsewhere') && r.stderr.includes('main')),
+      [invA, enA, inA, addA].map((r) => `${r.status} ${r.stderr}`).join('\n'));
+    // Multi-device M3: ui there starts as a standby on its own (no --standby), reading through main.
+    const ui = await cli(ALPHA, ['ui', '--app']);
+    ok('M3: ui on the standby starts as one, reading through main (ui --app: until stdin ends)', ui.status === 0 && ui.stderr.includes('the seat is with main'), ui.stdout + ui.stderr);
     ok('…and allocates no worker index there', !Object.values((readJ(meOf(ALPHA).replace(/\.json$/, '.keeper.json')) as { workers: Record<string, { name: string }> }).workers).some((w) => w.name === 'x'));
     const sigA = spawnSync('node', [CLI, 'bundle', '--operator'], { env: env(ALPHA), encoding: 'utf8' });
     const opDid3 = (JSON.parse(spawnSync('node', [CLI, 'whoami', '--operator'], { env: env(OP3), encoding: 'utf8' }).stdout) as { did: string }).did;
@@ -383,9 +389,89 @@ try {
     ok('…it opens under K_1 (epoch 1): your contact store in it names carl; at rest only sealed', opened.epoch === 1 && opened.files['contacts']!.includes(carlDid) && !readFileSync(snapA).includes(Buffer.from(carlDid))
       && (statSync(snapA).mode & 0o777) === 0o600);
     // Files naming carl in plaintext; the inbox log and the page history stay where they were written (§4.4: never in a snapshot without --with-history).
-    const plainIn = (h: string): string[] => { const hit: string[] = []; const w = (d: string): void => { for (const f of readdirSync(d, { withFileTypes: true })) { const p = join(d, f.name); if (f.isDirectory()) w(p); else if (!/\.(inbox\.log|history\.jsonl)$/.test(f.name) && readFileSync(p).includes(Buffer.from(carlDid))) hit.push(p); } }; w(h); return hit; };
+    // A device's records (multi-device §2: what a person sees, on every device, no keys) are plaintext by design: not the operator's state.
+    const plainIn = (h: string): string[] => { const hit: string[] = []; const w = (d: string): void => { for (const f of readdirSync(d, { withFileTypes: true })) { const p = join(d, f.name); if (f.isDirectory()) w(p); else if (!/\.(inbox\.log|history\.jsonl)$/.test(f.name) && !/^sigelo\.[a-z0-9_-]+\.local\.records\.json$/.test(f.name) && readFileSync(p).includes(Buffer.from(carlDid))) hit.push(p); } }; w(h); return hit; };
     const plainOn = (h: string): boolean => plainIn(h).length > 0;
     ok('…and no file on the standby names carl in plaintext', !plainOn(ALPHA));
+
+    // Records (multi-device M1, apps/contact/sync.mjs): the seat's contacts reach every device as records, never a key;
+    // an edit on a device reaches the seat and, from there, the other devices.
+    type Recs = { seq: number; pending: Record<string, number>; records: Record<string, { by: string; t: number; val: Record<string, unknown> | null }> };
+    const recOf = (f: string): Recs | null => { try { return readJ(f.replace(/\.json$/, '.records.json')) as unknown as Recs; } catch { return null; } };
+    const carlRec = `contact/${carlDid}`, ra = recOf(alphaFile), opStore = readJ(me3.replace(/\.json$/, '.contacts.json'))['contacts'] as Record<string, Record<string, unknown>>;
+    const carlKeys = Object.values(opStore).filter((x) => x['did'] === carlDid).flatMap((x) => ['pair_key', 'current_key'].map((k) => x[k]).filter((v): v is string => typeof v === 'string'));
+    ok('records: the seat forwards its records as they change (its inbox rounds, device sync); alpha holds carl as a record (its name, its DID)', json(sy.stdout)['records'] !== undefined && ra?.records[carlRec]?.val?.['did'] === carlDid && typeof ra.records[carlRec]!.val!['name'] === 'string', sy.stdout + JSON.stringify(ra));
+    const alphaText = readFileSync(alphaFile.replace(/\.json$/, '.records.json'), 'utf8');
+    ok('records: no key of carl\'s (pair key, current key) in the device\'s records', carlKeys.length >= 1 && carlKeys.every((k) => !alphaText.includes(k)) && !/"(pair_key|current_key|secret|root_hex)"/.test(alphaText), String(carlKeys.length));
+    const SYm = await import(pathToFileURL(join(CONTACT, 'sync.mjs')).href) as { readStore(t: string): Recs; edit(st: Recs, k: string, val: object, o: { by: string; now: number; order: string[] }): unknown };
+    const alphaDid = list3(OP3).devices.find((d) => d.name === 'alpha')!.did, stA = SYm.readStore(alphaText);
+    SYm.edit(stA, carlRec, { ...stA.records[carlRec]!.val, name: 'Carl M' }, { by: alphaDid, now: now(), order: list3(OP3).devices.map((d) => d.did) });
+    writeFileSync(alphaFile.replace(/\.json$/, '.records.json'), JSON.stringify(stA), { mode: 0o600 });
+    const pa = await cli(ALPHA, ['device', 'sync', '--identity', alphaFile]);
+    ok('records: an edit on alpha (carl renamed) goes to the seat at its device sync', pa.status === 0 && (json(pa.stdout)['records'] as { sent: number }).sent === 1, pa.stdout + pa.stderr);
+    const sy2 = await cli(OP3, ['device', 'sync', '--wait', '5']);
+    const ro = recOf(me3);
+    ok('records: the seat takes it (last writer wins): its records name carl Carl M, by alpha', sy2.status === 0 && (json(sy2.stdout)['records'] as { took: number }).took === 1 && ro?.records[carlRec]?.val?.['name'] === 'Carl M' && ro.records[carlRec]!.by === alphaDid, sy2.stdout + sy2.stderr);
+    await cli(BETA, ['inbox', '--identity', betaFile]);
+    await cli(ALPHA, ['inbox', '--identity', alphaFile]);
+    ok('records: beta has the rename from the seat; alpha\'s edit acked (nothing pending)', recOf(betaFile)?.records[carlRec]?.val?.['name'] === 'Carl M' && Object.keys(recOf(alphaFile)?.pending ?? { x: 1 }).length === 0, JSON.stringify([recOf(betaFile)?.records[carlRec], recOf(alphaFile)?.pending]));
+
+    // Multi-device M2 (apps/contact/mirror.mjs): alpha's rename written back into the seat's own contact store; device edit
+    // (a tag; an agent record refused); the mirror: carl writes to you, both standbys file it in their own history (never
+    // an inbox log); alpha replies through the seat (device send): waiting, then the seat sends it as you, carl gets it from
+    // you, alpha's message is marked sent and beta gets it as yours; alpha's read mark: the seat sends carl the receipt.
+    type HLine = { n: number; kind: string; did?: string; id?: string | null; text?: string; status?: string; mid?: string; via?: string };
+    const histOf = (f: string): HLine[] => {
+      let t = '';
+      try { t = readFileSync(f.replace(/\.json$/, '.history.jsonl'), 'utf8'); } catch {}
+      const ls = t.split('\n').filter(Boolean).map((l) => JSON.parse(l) as HLine), byId = new Map(ls.filter((l) => l.kind === 'out' && l.id).map((l) => [l.id!, l]));
+      for (const l of ls) if (l.kind === 'status' && l.id && byId.has(l.id)) byId.get(l.id)!.status = l.status;
+      return ls.filter((l) => l.kind !== 'status');
+    };
+    const opStore2 = () => Object.values(readJ(me3.replace(/\.json$/, '.contacts.json'))['contacts'] as Record<string, Record<string, unknown>>);
+    ok('M2 write-back: the seat\'s own contact store names carl Carl M (a standby\'s edit lands in the seat\'s page)', opStore2().some((x) => x['did'] === carlDid && x['name'] === 'Carl M'), JSON.stringify(opStore2().map((x) => x['name'])));
+    const agE = await cli(ALPHA, ['device', 'edit', '--identity', alphaFile, '--agent', '0', '--name', 'x']);
+    ok('M2: device edit of an agent record on a device → sync_seat_only, exit 1 (agents change at the seat only)', agE.status === 1 && agE.stderr.includes('sync_seat_only'), agE.stderr);
+    const tgE = await cli(ALPHA, ['device', 'edit', '--identity', alphaFile, '--contact', 'Carl M', '--tag', 'work,friends']);
+    ok('M2: device edit --tag on alpha: sent to the seat', tgE.status === 0 && json(tgE.stdout)['sent'] === 1, tgE.stdout + tgE.stderr);
+    const syT = await cli(OP3, ['device', 'sync', '--wait', '5']), uiT = (() => { try { return readJ(me3.replace(/\.json$/, '.ui.json')) as { tags?: Record<string, string[]> }; } catch { return {}; } })();
+    ok('M2 write-back: the seat takes alpha\'s tags into its page data', syT.status === 0 && uiT.tags?.[carlDid]?.join() === 'work,friends', syT.stdout + syT.stderr + JSON.stringify(uiT));
+    const cs1 = await cli(CARL, ['send', 'op', 'hello you']);
+    const si1 = await cli(OP3, ['inbox', '--operator']);
+    ok('M2: carl writes to you; the seat reads it', cs1.status === 0 && si1.stdout.includes('hello you'), cs1.stderr + si1.stdout + si1.stderr);
+    await cli(ALPHA, ['device', 'sync', '--identity', alphaFile]); await cli(BETA, ['inbox', '--identity', betaFile]);
+    const hiA = histOf(alphaFile).find((l) => l.kind === 'in' && l.text === 'hello you'), inB = histOf(betaFile).find((l) => l.kind === 'in' && l.text === 'hello you');
+    const devLogs = [alphaFile, betaFile].map((f) => { try { return readFileSync(f.replace(/\.json$/, '.inbox.log'), 'utf8'); } catch { return ''; } }).join('');
+    ok('M2 mirror: alpha and beta file carl\'s message in their own history (from carl, its mirror id); never in an inbox log', hiA?.did === carlDid && typeof hiA.mid === 'string' && inB?.did === carlDid && !devLogs.includes('hello you'),
+      JSON.stringify([hiA, inB]));
+    const ds1 = await cli(ALPHA, ['device', 'send', '--identity', alphaFile, '--to', 'Carl M', '--text', 'hi from alpha']);
+    const mine0 = histOf(alphaFile).find((l) => l.kind === 'out' && l.text === 'hi from alpha');
+    ok('M2 reply: device send on alpha → waiting for main (the seat), its message filed here as waiting', ds1.status === 0 && json(ds1.stdout)['state'] === 'waiting' && json(ds1.stdout)['seat'] === 'main'
+      && ds1.stderr.includes('waiting for main') && mine0?.status === 'waiting', ds1.stdout + ds1.stderr);
+    const si2 = await cli(OP3, ['inbox', '--operator']), ci2 = await cli(CARL, ['inbox']);
+    ok('M2 reply: the seat sends it as you; carl gets it from you', si2.status === 0 && ci2.stdout.includes('hi from alpha'), si2.stderr + ci2.stdout + ci2.stderr);
+    await cli(ALPHA, ['device', 'sync', '--identity', alphaFile]); await cli(BETA, ['inbox', '--identity', betaFile]);
+    const outsA = histOf(alphaFile).filter((l) => l.kind === 'out' && l.text === 'hi from alpha'), outB = histOf(betaFile).find((l) => l.kind === 'out' && l.text === 'hi from alpha');
+    const seatOut = histOf(me3).find((l) => l.kind === 'out' && l.text === 'hi from alpha');
+    ok('M2 reply: alpha\'s message marked sent (once, its mirror is no second copy); beta has it as yours; the seat\'s history has it, via alpha', outsA.length === 1 && outsA[0]!.status === 'sent' && outB?.did === carlDid
+      && seatOut?.via === 'alpha', JSON.stringify([outsA, outB, seatOut]));
+    // Read state (§3): alpha's read mark moves; the seat sends carl the seen receipt.
+    const iatOf = (JSON.parse(spawnSync('node', [CLI, 'contacts'], { env: env(CARL), encoding: 'utf8' }).stdout) as { contacts: { name: string; seen_upto: number | null }[] }).contacts;
+    const rdE = await cli(ALPHA, ['device', 'edit', '--identity', alphaFile, '--contact', 'Carl M', '--read', String(now())]);
+    await cli(OP3, ['device', 'sync', '--wait', '5']); await cli(CARL, ['inbox']);
+    const seenNow = (JSON.parse(spawnSync('node', [CLI, 'contacts'], { env: env(CARL), encoding: 'utf8' }).stdout) as { contacts: { name: string; seen_upto: number | null }[] }).contacts.find((x) => x.name === 'op')?.seen_upto;
+    ok('M2 read state: alpha\'s read mark (device edit --read) reaches the seat, which sends carl its seen receipt', rdE.status === 0 && typeof seenNow === 'number' && seenNow >= now() - 120
+      && (iatOf.find((x) => x.name === 'op')?.seen_upto ?? 0) < seenNow, JSON.stringify([iatOf, seenNow]) + rdE.stderr);
+    // carl's name back by an edit on alpha (the steps below send to carl by name); the two messages the give's snapshot
+    // must carry, sent again (the inbox reads above took the first ones).
+    const backE = await cli(ALPHA, ['device', 'edit', '--identity', alphaFile, '--contact', 'Carl M', '--name', 'carl']);
+    await cli(OP3, ['device', 'sync', '--wait', '5']);
+    ok('M2: device edit --name on alpha renames carl back; the seat writes it into its contact store', backE.status === 0 && opStore2().some((x) => x['did'] === carlDid && x['name'] === 'carl'), backE.stdout + backE.stderr);
+    await cli(ALPHA, ['send', 'operator', 'from alpha itself', '--identity', alphaFile]);
+    await cli(CARL, ['send', 'op', 'before give']);
+    // The standby's page (ui --standby): it starts over alpha's own identity, reading through main; --app ends with stdin.
+    const uiS = await cli(ALPHA, ['ui', '--standby', '--app']);
+    ok('M2: ui --standby on alpha starts its page as a standby (ui --app: until stdin ends)', uiS.status === 0 && /http:\/\/127\.0\.0\.1:\d+/.test(uiS.stdout), uiS.stdout + uiS.stderr);
 
     // give: the seat to alpha; the snapshot goes; main stops logging in as you.
     const gv = await cli(OP3, ['device', 'seat', 'give', 'alpha']);
@@ -438,9 +524,22 @@ try {
     // Review 2026-10-28, MEDIUM 6: the new seat syncs first, so beta's batch holds the epoch-4 list and snapshot together.
     const fsy = await cli(ALPHA, ['device', 'sync']);
     ok('alpha (the seat by force) runs device sync: the list and its snapshot go to the standbys', fsy.status === 0 && (json(fsy.stdout)['snapshots'] as number) >= 1, fsy.stdout + fsy.stderr);
-    const bIn = await cli(BETA, ['inbox', '--operator']), bUi = await cli(BETA, ['ui', '--no-open']);
-    ok('beta, back: it reads its device inbox first, sees epoch 4 and refuses (inbox, ui): seat_elsewhere; its state sealed away', bIn.status === 1 && bIn.stderr.includes('seat_elsewhere') && bUi.status === 1 && bUi.stderr.includes('seat_elsewhere')
-      && !existsSync(meOf(BETA).replace(/\.json$/, '.contacts.json')) && !plainOn(BETA), bIn.stderr + bUi.stderr + plainIn(BETA).join());
+    // Multi-device M3, the lossless take: beta took carl's message as the seat and lost the network before passing it on
+    // (an Item kept, no mirror sent). Back, it hands that over with its sessions; alpha files it and keeps beta's sessions.
+    const betaCar = meOf(BETA).replace(/\.json$/, '.carrier.json'), lostId = 'ab'.repeat(16), tl = now();
+    writeFileSync(betaCar, JSON.stringify({ ...readJ(betaCar), mirror: { to: [alphaDid], seq: {}, items: [{ id: lostId, dir: 'in', contact: carlDid, label: '', iat: tl, at: tl, content: 'taken by beta, never passed on' }] } }));
+    const bIn = await cli(BETA, ['inbox', '--operator']), bUi = await cli(BETA, ['ui', '--app']);
+    ok('beta, back: it reads its device inbox first, sees epoch 4 and refuses inbox --operator (seat_elsewhere); its state sealed away', bIn.status === 1 && bIn.stderr.includes('seat_elsewhere')
+      && !existsSync(meOf(BETA).replace(/\.json$/, '.contacts.json')) && !plainOn(BETA), bIn.stderr + plainIn(BETA).join());
+    ok('M3: beta, back, hands over what it took as the seat (1 message) with its sessions', bIn.stderr.includes('1 message(s) this machine took as the seat'), bIn.stderr);
+    ok('M3: ui on beta (no --standby) starts as a standby, reading through alpha', bUi.status === 0 && /http:\/\/127\.0\.0\.1:\d+/.test(bUi.stdout) && bUi.stderr.includes('the seat is with alpha'), bUi.stdout + bUi.stderr);
+    let alErr = '';
+    for (let k = 0; k < 4; k++) { alErr += (await cli(ALPHA, ['inbox', '--operator', '--wait', '3'])).stderr; if (alErr.includes('handed over its sessions')) break; }
+    const alHist = readFileSync(meOf(ALPHA).replace(/\.json$/, '.history.jsonl'), 'utf8');
+    ok('M3: alpha (the seat) files the handed over message in its history and takes beta\'s sessions (sealed under K, opened there)', alHist.includes('taken by beta, never passed on') && alErr.includes('beta handed over 1 message(s)') && alErr.includes('handed over its sessions'),
+      `beta: ${bIn.stderr}\nalpha: ${alErr}`);
+    const alSt = readJ(meOf(ALPHA).replace(/\.json$/, '.carrier.json')) as { held_alt?: Record<string, unknown> };
+    ok('M3: beta\'s sessions kept apart at alpha (held_alt: carl), alpha\'s own untouched', Object.keys(alSt.held_alt ?? {}).includes(carlDid), JSON.stringify(Object.keys(alSt.held_alt ?? {})));
     const parkedB = readdirSync(dirname(meOf(BETA))).filter((f) => /^me\.local\.parked\.3(-\d+)?\.sgs$/.test(f));
     const pb = parkedB[0] ? dv.openSnapshot(new Uint8Array(readFileSync(join(dirname(meOf(BETA)), parkedB[0]))), K3) : undefined;
     const heldB = dv.openSnapshot(new Uint8Array(readFileSync(meOf(BETA).replace(/\.json$/, '.snapshot.sgs'))), K3);
@@ -484,8 +583,8 @@ try {
       const secret = Uint8Array.from(Buffer.from(r.identity.secret, 'hex')), tab = { name: 'rtab', worker: 1, did: 'did:sigelo:zTabTabTabTabTabTabTabTabTabTabTabTab', rank: 'full', added: t0, by: r.did };
       const moved = DV.signList({ operator: r.did, seq: 2, iat: t0 + 1, devices: [...r.list.devices, tab], seat: DV.nextSeat(r.list.seat, tab.did, t0 + 1) }, (b) => signWith(secret, b));
       put(me.replace(/\.json$/, '.devices.json'), moved); put(dev.replace(/\.json$/, '.devices.json'), moved);
-      const in2 = await cli(REST, ['inbox', '--operator']), ui2 = await cli(REST, ['ui', '--no-open']);
-      ok('seed-restored, the seat elsewhere: inbox --operator and ui refuse seat_elsewhere (rtab), exit 1', in2.status === 1 && in2.stderr.includes('seat_elsewhere') && in2.stderr.includes('rtab') && ui2.status === 1 && ui2.stderr.includes('seat_elsewhere'), in2.stderr + ui2.stderr);
+      const in2 = await cli(REST, ['inbox', '--operator']), ui2 = await cli(REST, ['ui', '--app']);
+      ok('seed-restored, the seat elsewhere: inbox --operator refuses seat_elsewhere (rtab), exit 1; ui starts as a standby reading through rtab (M3)', in2.status === 1 && in2.stderr.includes('seat_elsewhere') && in2.stderr.includes('rtab') && ui2.status === 0 && ui2.stderr.includes('the seat is with rtab'), in2.stderr + ui2.stderr);
       const tk = await cli(REST, ['device', 'seat', 'take', '--force']);
       const in3 = await cli(REST, ['inbox', '--operator']);
       ok('seed-restored: device seat take --force takes it back (epoch 3), then it logs in as you again', tk.status === 0 && json(tk.stdout)['seat'] === 3 && json(tk.stdout)['holder'] === 'rphone' && in3.status === 0, tk.stdout + tk.stderr + in3.stderr);
