@@ -190,6 +190,12 @@ origin only. Over it, `sigelo-bridge/0` (listed in `apps/web/platform-android.mj
   Android 9 asks the storage permission); `big-open`; `big-awake` keeps the screen on while a transfer moves; `big-forget` lets a doc go (a file
   kept here deleted, a picked file's read grant released). At a start, files left in the old `cache/photos` move to
   `files/photos`, a copy kept to open or share a received file is deleted after a day, a file no doc names after an hour.
+- Picture in picture (the page's video player; the manifest's `supportsPictureInPicture`, `configChanges` keeping the page across the
+  resize): `pip` says while a video may go small (ready, no call live or ringing) and its size, `pip-rect` where its picture sits.
+  Home shrinks the app to the video's aspect from that rect (`onUserLeaveHint`; Android 12+ `setAutoEnterEnabled` while it
+  plays, seamless resize off); never with a call's audio on or the lock up. One action, Pause or Play: an immutable broadcast to
+  this package, received unexported, told to the page as `{ev:"pip-action"}`; `{ev:"pip", on}` in and out; dismissed: `close`.
+  The WebView is not paused in the small window; back to full screen after the lock's minutes asks the screen lock.
 - Share into sigelo (0.1.20): a share target (`ACTION_SEND`: text, pictures, any file; no new permission). The shell holds one share,
   the latest winning, and tells the page `{ev:"share"}` (behind the lock); `share-take` makes a file a doc of the profile, sent as a
   picked one is; `share-drop`. A `file://` or this app's own URI is refused.

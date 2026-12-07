@@ -57,6 +57,8 @@
 // local.onNetwork(fn) (the Android app only): fn() at each change of the default network while a call lasts (CallService).
 // local.onRoute(fn) (the Android app only): fn({ current, available, held }) at each change of a call's audio route or focus (CallService).
 // local.bars (the Android app only; else undefined): bars("#rrggbb") the system bars in the page's background (no action bar).
+// local.pip (the Android app only; else undefined): picture in picture for ui.js's player: set({ on, playing, w, h, enter }) → { supported },
+// rect({ x, y, w, h }) where the picture sits, onEvent(fn) fn({ ev: 'pip', on } | { ev: 'pip-action', action: 'play' | 'pause' | 'close' }).
 // local.powEngine() (ui.js Settings → About): the proof of work's engine, 'wasm' | 'js' (both in a Worker) | null (none here).
 // local.saveFile(name, bytes) (ui.js: a received file's "Save to Downloads"): as the backup's file, the Android app's Downloads
 // (MediaStore, no storage permission from Android 10), a tab's download → { name, where: 'Downloads' | 'download' }; local.saves: which.
@@ -431,6 +433,16 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     }) : undefined,
     // The system bars in the page's background ("#rrggbb", ui.js at each change of the look); a page has none.
     bars: shell ? async (colour) => (await shellOf()).bars(colour) : undefined,
+    // Picture in picture (ui.js's player): the shell told while a video may go small; its window's events. A page has none.
+    pip: shell ? Object.freeze({
+      set: async (o) => (await shellOf()).pip(o ?? {}),
+      rect: async (r) => (await shellOf()).pipRect(r ?? {}),
+      onEvent(fn) {
+        if (typeof fn !== 'function') return;
+        const pass = (m) => { try { fn(m.ev === 'pip' ? { ev: 'pip', on: m.on === true } : { ev: 'pip-action', action: ['play', 'pause', 'close'].includes(m.action) ? m.action : 'none' }); } catch {} };
+        rawP.then((r) => { r?.onEvent(pass, 'pip'); r?.onEvent(pass, 'pip-action'); }, () => {});
+      },
+    }) : undefined,
     // FLAG_SECURE while the kept words are on the screen (ui.js Settings → Backup and recovery → Show my 25 words).
     async secure(on) { if (raw) await raw.secure(on); },
     profiles,

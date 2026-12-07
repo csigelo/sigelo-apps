@@ -74,10 +74,13 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Sigelo">
 
+        <!-- Picture in picture (MainActivity.pip): a video playing in the page's player goes small when the user leaves
+             (Home); configChanges keeps the page across the window's resize (no restart, the video plays on). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

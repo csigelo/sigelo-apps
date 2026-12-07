@@ -9,6 +9,7 @@
 // dependency, braces balanced), the wrapper (its jar by SHA-256, the distribution pinned), the Java
 // (the bridge's operations as platform-android.mjs sends them, the WebView's settings, every asset
 // type served; the app lock, notifications (their channel at high importance, a channel turned off or silenced told) and their open event,
+// picture in picture for the page's player (the manifest's flag, Home and auto-enter, never with a call's audio, its action and events),
 // the wake lock relay data holds under Doze; a doc let go deletes its file), the version (one source), the F-Droid
 // listing, icon and draft recipe (FDROID.md; its steps walked over this tree), the workflow (actions
 // pinned by SHA, no secret, the outputs), and assets/web/ as assets.mjs writes it when it is there.
@@ -340,6 +341,39 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   // no scheduleAtFixedRate, no MediaStore.getVersion, no body sensors; none may arrive unnoticed (docs/PLAY.md lists them).
   ok(!/JobScheduler|JobService|JobInfo|scheduleAtFixedRate|MediaStore\.getVersion|BODY_SENSORS|elegantTextHeight|announceForAccessibility/.test(Object.values(java).map(code).join('\n') + read(MAIN, 'AndroidManifest.xml')),
     'Android 16: no jobs (JobScheduler quota), no fixed-rate schedule, no MediaStore version, no body sensors, no elegant-text or accessibility announcements in the app');
+}
+// Picture in picture (the page's player, ui.js "THE PLAYER"): the manifest allows it and keeps the page across the resize; the
+// page says when (a video ready, no call live or ringing) and the shell checks a call's audio too; Home shrinks it (Android 12+:
+// auto-enter while it plays) to the video's aspect from the picture's rect; one action, a broadcast that is ours only; the page
+// told in and out ({ev:"pip"}), the window's buttons and its close ({ev:"pip-action"}); the WebView not paused in the window.
+{
+  const act = all(man, 'activity')[0]?.attrs ?? {}, cc = String(act['android:configChanges'] ?? '').split('|');
+  ok(act['android:supportsPictureInPicture'] === 'true' && ['orientation', 'screenSize', 'screenLayout', 'smallestScreenSize'].every((k) => cc.includes(k)),
+    `pip: MainActivity supportsPictureInPicture, configChanges covers the resize (orientation, screenSize, screenLayout, smallestScreenSize) (${act['android:supportsPictureInPicture']} ${cc})`);
+  const mc = code(ma), ui = read(REPO, 'apps', 'agent', 'ui.js'), boot = read(REPO, 'apps', 'web', 'boot.mjs'), pa = read(REPO, 'apps', 'web', 'platform-android.mjs');
+  ok(/protected void onUserLeaveHint\(\) \{\s*super\.onUserLeaveHint\(\);\s*if \(Build\.VERSION\.SDK_INT < 31 && pipPlaying\) pipEnter\(\);/.test(ma)
+    && /if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.S\) b\.setAutoEnterEnabled\(auto\)\.setSeamlessResizeEnabled\(false\);/.test(ma)
+    && /boolean auto = pipOn && pipPlaying && !locked && !callAudio\(\);/.test(ma) && /if \(!pipOn \|\| locked \|\| callAudio\(\) \|\| isInPictureInPictureMode\(\)\) return;\s*try \{\s*enterPictureInPictureMode\(pipParams\(\)\);/.test(ma)
+    && /return am != null && am\.getMode\(\) != AudioManager\.MODE_NORMAL;/.test(ma) && /setAspectRatio\(new Rational\(w, h\)\)/.test(ma) && /if \(pipRect != null\) b\.setSourceRectHint\(pipRect\);/.test(ma)
+    && /PIP_LONG = 235, PIP_SHORT = 100;/.test(ma) && /hasSystemFeature\(PackageManager\.FEATURE_PICTURE_IN_PICTURE\)/.test(ma),
+    'pip: Home shrinks a playing video (onUserLeaveHint before Android 12; auto-enter from 12, seamless resize off), never with the lock up or a call\'s audio on, at the video\'s aspect inside Android\'s limits, from the picture\'s rect');
+  ok(/new Intent\(PIP_ACTION\)\.setPackage\(getPackageName\(\)\)\.putExtra\(EXTRA_PIP, playing \? "pause" : "play"\)/.test(ma) && /PendingIntent\.getBroadcast\([^;]*PendingIntent\.FLAG_IMMUTABLE/.test(ma)
+    && /new RemoteAction\(Icon\.createWithResource\(this, playing \? R\.drawable\.ic_pip_pause : R\.drawable\.ic_pip_play\), label, label, pi\)/.test(ma)
+    && /if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU\) registerReceiver\(pipReceiver, f, Context\.RECEIVER_NOT_EXPORTED\);/.test(ma)
+    && /if \(bridge != null && \("play"\.equals\(a\) \|\| "pause"\.equals\(a\)\)\) bridge\.pipAction\(a\);/.test(ma) && /unregisterReceiver\(pipReceiver\)/.test(mc),
+    'pip: one action (Pause while it plays, Play while paused), an immutable broadcast to this package, received unexported, only play or pause passed on; let go at onDestroy');
+  ok(/public void onPictureInPictureModeChanged\(boolean in, Configuration c\) \{[\s\S]*?bridge\.pipChanged\(in\);/.test(ma) && /if \(web != null && !isInPictureInPictureMode\(\)\) web\.onPause\(\);/.test(ma)
+    && /private void pipClosed\(\) \{[\s\S]*?bridge\.pipAction\("close"\);/.test(ma) && /if \(pipLeft\) pipClosed\(\);/.test(ma) && /if \(pipLeft\) pipBack\(\);/.test(ma)
+    && /private void pipBack\(\) \{[\s\S]*?bridge\.lockAfter\(\) \* 60_000L\) locked = true;[\s\S]*?if \(locked && afterAuth == null\) lockNow\(\);/.test(ma),
+    'pip: the page told in and out; the WebView kept running in the window; dismissed: close (playback ends); back to full screen: the screen lock as at a return when away that long');
+  ok(/case "pip": \{[\s\S]*?activity\.pip\(on, Boolean\.TRUE\.equals\(m\.opt\("playing"\)\), w, h, Boolean\.TRUE\.equals\(m\.opt\("enter"\)\)\)/.test(jbl) && /case "pip-rect": \{[\s\S]*?activity\.pipRect\(x, y, w, h\);/.test(jbl)
+    && /new JSONObject\(\)\.put\("ev", "pip"\)\.put\("on", on\)/.test(jbl) && /new JSONObject\(\)\.put\("ev", "pip-action"\)\.put\("action", action\)/.test(jbl)
+    && ops.includes('pip') && ops.includes('pip-rect') && /export const PIP_MAX = 16384;/.test(pa) && /private static final int PIP_MAX = 16384;/.test(jbl),
+    'pip: the bridge\'s pip and pip-rect (sizes checked on both sides), its events pip and pip-action');
+  ok(/const on = d\.phase === 'ready' && PL\.cur === d && S\.view === 'player' && !L\.locked && !callBusy\(\);/.test(ui) && /const callBusy = \(\) => Boolean\(CALL\.phone\?\.view\?\.\(\)\?\.live\)/.test(ui)
+    && /pip: shell \? Object\.freeze\(\{/.test(boot) && existsSync(join(MAIN, 'res', 'drawable', 'ic_pip_play.xml')) && existsSync(join(MAIN, 'res', 'drawable', 'ic_pip_pause.xml'))
+    && !/pip|Picture/i.test(code(java['CallService.java'])),
+    'pip: the page allows it only with a video ready and no call live or ringing (ui.js callBusy), through boot.mjs local.pip; the call\'s code untouched');
 }
 {
   // Notifications: only what the page gives, its name kept off the lock screen, the tap's intent immutable and ours, the tag checked.

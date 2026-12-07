@@ -134,12 +134,21 @@
 //                                                 1 to SHARE_OUT_MAX characters) or a file this profile kept (big-keep): its
 //                                                 PhotoProvider URI as EXTRA_STREAM, its type by the name's extension, read granted
 //                                                 to the app chosen only; refused "share" (a bad text or name, an unknown doc)
+//   → {op:"pip", id, on, playing?, w?, h?, enter?}  ← {id, supported}  picture in picture (MainActivity.pip): on while a video is
+//                                                 ready in the player (ui.js) and no call is live or ringing; playing (its play or pause
+//                                                 action, and auto-enter on Android 12+ only while it plays), w and h the video's size (the
+//                                                 window's aspect, 1:2.39 to 2.39:1); enter: small now (the player's button). off: never small.
+//                                                 supported false: no picture in picture on this phone (the page hides its button)
+//   → {op:"pip-rect", id, x, y, w, h}             ← {id}         where the video's picture sits in the page (CSS px): the window's
+//                                                 source rect hint, so the shrink starts from the picture
 //   any ← {id, error:{check, message}}
 // Events, the shell's own (no id; never an answer): ← {ev:"open", tag} one of our notifications tapped (the app running: at
 // once; started by the tap: kept by the shell until the page's port is open, then posted once); ← {ev:"nudge"} Stay
 // connected's alarm (at most every 15 minutes) or the end of Doze: the carrier reconnects, with its backoff, when down;
 // ← {ev:"wake"} a push wake (mail waits at the relay): the carrier logs in at once; ← {ev:"push", …as the op answers} the
 // distributor's answer (a new endpoint, a failure, unregistered);
+// ← {ev:"pip", on} the app went into the small window (on) or out of it (the page shows the video alone while on);
+// ← {ev:"pip-action", action} the small window's play, pause or close (close: the window dismissed; playback ends);
 // ← {ev:"share", text} | {ev:"share", name, type, size} | {ev:"share", error:{check, message}} something shared into sigelo from
 // another app (MainActivity's ACTION_SEND: at once, and to each new page while held; one at a time, the latest wins), or why the
 // shell refused it (a file:// or the app's own URI, a text too long). Kept here until a listener is set (bridge.onEvent).
@@ -159,7 +168,7 @@ export const SHARE_OUT_MAX = 100_000;
 export const MAKERS = Object.freeze(['samsung', 'xiaomi', 'huawei', 'honor', 'oppo', 'oneplus', 'realme', 'vivo']);
 export const OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'mode', 'wiped', 'secure', 'bars', 'reload', 'open-settings', 'clip-clear', 'clip-copy', 'copy', 'share', 'unlock', 'forget-profile', 'lock', 'notify', 'stay', 'push',
   'big-pick', 'big-photo', 'big-hash', 'big-stat', 'big-write', 'big-flush', 'big-digest', 'big-drop', 'big-free', 'big-land', 'big-open', 'big-awake',
-  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back']);
+  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect']);
 const PUSH_STATES = new Set(['off', 'none', 'pick', 'registering', 'ok', 'failed', 'unregistered', 'unavailable']);
 export const PUSH_MODES = Object.freeze(['builtin', 'app', 'off']);
 /** The shell's push answer or event → { mode, on, state, reason, distributors, distributor, endpoint, p256dh, auth } (unknown parts dropped). */
@@ -200,6 +209,8 @@ export const TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/;
 /** The app lock's choices of minutes away (SigeloBridge.LOCK_AFTER). */
 export const LOCK_AFTER = Object.freeze([1, 5, 15, 60]);
 export const NOTE_MAX = 100;
+/** The largest side a picture in picture size or rect may name (SigeloBridge.PIP_MAX). */
+export const PIP_MAX = 16384;
 const line = (v, what) => { if (typeof v !== 'string' || v.length === 0 || v.length > NOTE_MAX) throw new MsgError('notify', `${what}: 1 to ${NOTE_MAX} characters`); return v; };
 const tagOf = (t) => { if (typeof t !== 'string' || !TAG.test(t)) throw new MsgError('notify', 'tag: chat:, group: or pay: and up to 200 letters, digits or : . _ -'); return t; };
 export const b64 = (b) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
@@ -359,6 +370,26 @@ function makeBridge(info, port) {
     },
     /** The share the shell holds dropped (Cancel). */
     async shareDrop() { await request('share-drop'); },
+    /**
+     * Picture in picture (MainActivity.pip): { on, playing, w, h, enter } while a video is ready in the player, { on: false }
+     * when not (closed, a call). → { supported }. Checked here first: booleans, a size of 1 to PIP_MAX each side; else refused "pip".
+     */
+    async pip(o = {}) {
+      if (typeof o.on !== 'boolean') throw new MsgError('pip', 'on: true or false');
+      const x = { on: o.on };
+      if (o.on) {
+        for (const k of ['playing', 'enter']) if (o[k] !== undefined) { if (typeof o[k] !== 'boolean') throw new MsgError('pip', `${k}: true or false`); x[k] = o[k]; }
+        for (const k of ['w', 'h']) { if (!Number.isInteger(o[k]) || o[k] < 1 || o[k] > PIP_MAX) throw new MsgError('pip', `${k}: 1 to ${PIP_MAX}`); x[k] = o[k]; }
+      }
+      const r = await request('pip', x);
+      return { supported: r.supported === true };
+    },
+    /** Where the video's picture sits (CSS px, whole numbers): the small window grows out of it. Else refused "pip". */
+    async pipRect(o = {}) {
+      const x = {};
+      for (const k of ['x', 'y', 'w', 'h']) { if (!Number.isInteger(o[k]) || Math.abs(o[k]) > PIP_MAX || ((k === 'w' || k === 'h') && o[k] < 1)) throw new MsgError('pip', `${k}: a whole number of pixels`); x[k] = o[k]; }
+      await request('pip-rect', x);
+    },
     /** fn(event) for the shell's events ({ ev: "open", tag }, { ev: "nudge" }, { ev: "share", … }), or those of kind ev only; those it takes that came before it, at once. → stop(). */
     onEvent(fn, ev) {
       const l = { fn, ev };

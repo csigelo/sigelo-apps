@@ -444,6 +444,15 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
           else if (m.op === 'secure') { state.secure = m.on === true; state.door = state.secure && m.door === true; state.secureLog.push(`${state.secure}${state.door ? '+door' : ''}`); post({ id: m.id }); }
           // Predictive Back's word (SigeloBridge back → MainActivity.backRoot): a boolean only, anything else read as false.
           else if (m.op === 'back') { state.backLog.push(m.root === true); post({ id: m.id }); }
+          // Picture in picture (SigeloBridge pip, pip-rect → MainActivity.pip, pipRect): booleans, sizes 1 to 16384; the phone may have none.
+          else if (m.op === 'pip') {
+            if (typeof m.on !== 'boolean' || (m.on && [m.w, m.h].some((x) => !Number.isInteger(x) || x < 1 || x > 16384))) throw Object.assign(new Error('pip'), { check: 'pip' });
+            (state.pipLog ??= []).push(m.on ? { on: true, playing: m.playing === true, w: m.w, h: m.h, enter: m.enter === true } : { on: false });
+            post({ id: m.id, supported: state.pipNone !== true });
+          } else if (m.op === 'pip-rect') {
+            if (['x', 'y', 'w', 'h'].some((k) => !Number.isInteger(m[k])) || m.w < 1 || m.h < 1) throw Object.assign(new Error('pip'), { check: 'pip' });
+            state.pipRect = { x: m.x, y: m.y, w: m.w, h: m.h }; post({ id: m.id });
+          }
           else if (m.op === 'clip-clear') { state.clipCleared++; state.clip = null; post({ id: m.id }); }
           else if (m.op === 'clip-copy') { state.clip = { text: m.text, clear: m.clear }; post({ id: m.id }); }
           else if (m.op === 'share') { state.shared = m.text; post({ id: m.id }); }
@@ -2153,6 +2162,51 @@ try {
     `back: told at once (false: the page keeps Back), again only when the answer changes, once per burst; a root that throws reads false (${F.state.backLog})`);
   ok(A.watchBack(bridge, { doc: null, Observer: Obs }) === null && A.watchBack(bridge, { doc: {}, Observer: undefined }) === null && A.watchBack(null, { doc: {}, Observer: Obs }) === null,
     'back: no document, no MutationObserver or no bridge: nothing watched (Back stays the page\'s)');
+}
+
+// ================================================================ picture in picture (SigeloBridge pip, pip-rect; MainActivity.pip; boot.mjs
+// local.pip, ui.js's player): checked in the page before the shell sees them; the shell's events pip and pip-action passed on, an
+// unknown action as none; a phone without picture in picture says so (supported false)
+{
+  const F = fakeShell({ mode: 'self' });
+  const bridge = await F.connect();
+  const r1 = await bridge.pip({ on: true, playing: true, w: 1920, h: 1080 });
+  await bridge.pipRect({ x: 0, y: 112, w: 400, h: 225 });
+  const r0 = await bridge.pip({ on: false });
+  const n = F.state.pipLog.length;
+  const bad = [await checkOf(() => bridge.pip({})), await checkOf(() => bridge.pip({ on: true, w: 0, h: 9 })), await checkOf(() => bridge.pip({ on: true, w: 16, h: 9, playing: 'yes' })),
+    await checkOf(() => bridge.pip({ on: true, w: 1.5, h: 9 })), await checkOf(() => bridge.pipRect({ x: 0, y: 0, w: 0, h: 10 })), await checkOf(() => bridge.pipRect({ x: 0.5, y: 0, w: 10, h: 10 }))];
+  ok(A.OPS.includes('pip') && A.OPS.includes('pip-rect') && r1.supported === true && r0.supported === true && JSON.stringify(F.state.pipLog) === JSON.stringify([{ on: true, playing: true, w: 1920, h: 1080, enter: false }, { on: false }])
+    && JSON.stringify(F.state.pipRect) === JSON.stringify({ x: 0, y: 112, w: 400, h: 225 }) && bad.every((c) => c === 'pip') && F.state.pipLog.length === n,
+    `pip: on with the video's size and playing, off; the picture's rect; a missing on, a size out of range, a non-boolean or a fraction refused "pip" before the shell (${bad})`);
+  F.state.pipNone = true;
+  ok((await bridge.pip({ on: true, playing: false, w: 9, h: 16, enter: true })).supported === false && F.state.pipLog.at(-1).enter === true, 'pip: enter (the player\'s button); a phone without picture in picture answers supported false');
+  F.state.pipNone = false;
+  // boot.mjs local.pip: the same through the page's local API; the shell's events as the player reads them.
+  const B = await import(pathToFileURL(join(HERE, 'boot.mjs')).href);
+  const saved = Object.fromEntries(['document', 'location', 'history', 'addEventListener', 'removeEventListener'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  Object.assign(globalThis, { document: { createElement: (t) => new FakeEl(t) }, location: { hash: '', reload() {} }, history: { pushState() {}, back() {} }, addEventListener() {}, removeEventListener() {} });
+  const memStore = () => { const m = new Map(); return { m, get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+  const F2 = fakeShell({ mode: 'self' }), got = [];
+  let app = null;
+  try {
+    app = B.boot({ shell: F2.shell, target: F2.target, box: new FakeEl('section'), main: new FakeEl('main'), mqtt: mqttEsm, indexedDB: new FakeIDB(), storage: memStore(), session: memStore(), reload() {}, pow: A.androidPow(W.workerPow(() => new FakeWorker())) });
+    const L = app.local;
+    L.pip.onEvent((m) => got.push(m));
+    const s1 = await L.pip.set({ on: true, playing: false, w: 640, h: 480 });
+    await L.pip.rect({ x: 4, y: 8, w: 300, h: 225 });
+    await sleep(20);
+    for (const ev of [{ ev: 'pip', on: true }, { ev: 'pip-action', action: 'pause' }, { ev: 'pip-action', action: 'play' }, { ev: 'pip-action', action: 'close' }, { ev: 'pip-action', action: 'rm -rf' }, { ev: 'pip', on: 'yes' }]) F2.event(ev);
+    await until(() => got.length === 6, 2000);
+    ok(s1.supported === true && JSON.stringify(F2.state.pipLog?.[0]) === JSON.stringify({ on: true, playing: false, w: 640, h: 480, enter: false }) && F2.state.pipRect?.y === 8
+      && got.map((m) => (m.ev === 'pip' ? `pip:${m.on}` : m.action)).join() === 'pip:true,pause,play,close,none,pip:false',
+      `pip: boot.mjs local.pip set, rect and the events (an unknown action read as none, a non-boolean on as false) (${got.map((m) => JSON.stringify(m)).join(' ')})`);
+    ok(B.boot({ shell: null, box: new FakeEl('section'), main: new FakeEl('main'), mqtt: mqttEsm, indexedDB: new FakeIDB(), storage: memStore(), session: memStore(), reload() {}, pow: A.androidPow(W.workerPow(() => new FakeWorker())) }).local.pip === undefined,
+      'pip: a page without the shell (a browser tab) has no local.pip (the player uses the browser\'s own, or none)');
+  } finally {
+    try { await (await app?.ready)?.stop?.(); } catch {}
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
 }
 
 // ================================================================ share into sigelo (0.1.20; SigeloBridge share-take, share-drop,

@@ -1549,12 +1549,12 @@ try {
     turns.length = 0; got.length = 0;
     host = await H.startHost({ identity: file(V), spool: SPOOL, approveTimeout: 60, backoff: [50, 100], quiet: true, noResume: true });
     await cw('send', 'agent', 'hello');
-    const first = await opGets((s) => s === 'hi operator');
+    const first = await opGets((s) => s === 'hi operator', 120000);   // a slow machine: the watcher logs in, the scan runs, then the turn
     const t0 = turns.find((t) => t.endsWith('\n\nhello')) ?? '';
     ok('host on the relay: a link filed while it was down → its notice before the next turn (marked, kin, the purpose and note), the operator gets the answer only',
       first !== undefined && t0.startsWith('<sigelo-link-notice>\nFrom your host, not a message. Your operator linked you with pal (') && t0.includes('your operator\'s agent too')
         && t0.includes('\nPurpose: review the docs\nNote: start with the README\n') && !got.some((m) => JSON.stringify(m).includes('review the docs') || JSON.stringify(m).includes('sigelo-link-notice')), JSON.stringify([turns, got]));
-    ok('…kept told beside the spool (spool.linked.json)', await until(() => H.linkedFile(H.linkedPath(SPOOL)).get().includes(`${palDid} K7F3Q9ZP`), 10000), readFileSync(H.linkedPath(SPOOL), 'utf8'));
+    ok('…kept told beside the spool (spool.linked.json)', await until(() => H.linkedFile(H.linkedPath(SPOOL)).get().includes(`${palDid} K7F3Q9ZP`), 30000), existsSync(H.linkedPath(SPOOL)) ? readFileSync(H.linkedPath(SPOOL), 'utf8') : '(no linked file yet)');
     await host.close();
     turns.length = 0; got.length = 0;
     host = await H.startHost({ identity: file(V), spool: SPOOL, approveTimeout: 60, backoff: [50, 100], quiet: true, noResume: true });

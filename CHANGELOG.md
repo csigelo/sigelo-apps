@@ -8,6 +8,8 @@ history, which is not public. This public history starts at the import of 2026-1
 - **calls:** video, opt-in: Camera beside Mute, the camera asked at the tap; the far end full screen, yours in a tile you drag; Switch camera; Back to the bar stops your camera. Both off: the call as before.
 - **calls:** video rides a second connection beside the call's, whose SDP, ICE and restarts never change; `sigelo-call/0` adds `voffer`, `vanswer`, `vcands`, `vstate`, which older apps ignore.
 - **calls:** audio first: video at 320×240, 15 fps, 300 kbit/s (150 through TURN) pauses itself on a weak link ("Video paused: weak connection") and resumes once clean; relay only covers it.
+- **app:** videos play in the app's own player, full screen: from a chat, Media, Files, a listing's or a profile's clip; play, seek, mute, speed, swipe down or Back closes; the WebView's codecs, else Open with….
+- **android:** picture in picture: Home while a video plays shrinks it to a small window with Pause or Play; never during a call; a tap brings the player back. Bridge ops `pip`, `pip-rect`; events `pip`, `pip-action`.
 - **apps:** build and run against sigelo 0.1.24 too: the words' twelve Monero languages when the protocol package has them, English otherwise (`--lang` says so).
 - **relay:** a delivery to a connected session with no PUBACK in 20 s (`RELAY_PUSH_UNACKED_MS`) wakes its phone; pings do not count; one wake per 15 min as before; counted in `/stats`.
 - **app:** page bodies capped per route: 256 KiB, `POST /api/market/assets` a 2 MiB file as base64, 64 MiB with `digital: true`, read once, `413 body` above; remote uploads stay ≤ 1 MiB sealed (UI-API.md).

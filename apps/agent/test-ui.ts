@@ -432,6 +432,14 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     && js.body.includes("read: () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`), openWith: sys })") && js.body.includes("'Shown without scripts or remote content'") && js.body.includes("title: t('Open with…')")
     && js.body.includes("const HTML_DROP = new Set('script style template iframe frame frameset object embed") && js.body.includes("el = ok ? docLink(u, []) : h('span');")
     && !/DOMParser|srcdoc|createContextualFragment/.test(js.body) && css.body.includes('.reader { padding: var(--s4) var(--s4) var(--s8); max-width: 70ch;') && css.body.includes('.rnote {'));
+  ok('ui.js: the player (a video in the app): every way a video opens routes to it (readKind video, up to SAVE_MAX), clips too; the WebView\'s own <video>, its object URL revoked at close; picture in picture never during a call (the call bar stays above it); its style served',
+    js.body.includes("screen('player', {}, () => {") && js.body.includes("if (videoType(name) || /^video\\//.test(tx)) return Number(size) > SAVE_MAX ? null : 'video';") && js.body.includes("if (readKind(o.name, o.type, 0) === 'video') return playerOpen(o);")
+    && js.body.includes("clipTile({ url: () => assetUrl(e.media), type: e.media.type, label: t('Play the preview clip'), title: t('Preview clip') })") && js.body.includes("await playerOpen({ name: t('Clip'), type: a.type, url: () => u });")
+    && js.body.includes("const on = d.phase === 'ready' && PL.cur === d && S.view === 'player' && !L.locked && !callBusy();") && js.body.includes("if (d.own && d.src) { try { URL.revokeObjectURL(d.src); } catch {} }")
+    && js.body.includes("'This video cannot be played here: the format is not supported by this phone\\'s player.'") && !/ffmpeg/i.test(js.body.slice(js.body.indexOf('THE PLAYER'), js.body.indexOf("screen('select-text'")))
+    && css.body.includes('.screen[data-player] { position: fixed; inset: 0; z-index: 19;') && css.body.includes('body[data-call] .screen[data-player] { top: calc(48px + env(safe-area-inset-top)); }')
+    && /\.callbar \{ position: fixed; top: 0; left: 0; right: 0; z-index: 24;/.test(css.body) && css.body.includes('.screen[data-player][data-faded] > .top, .screen[data-player][data-faded] > .pbar { opacity: 0; pointer-events: none; }')
+    && css.body.includes('body[data-pip] > :not(#app)') && css.body.includes('.pspeed { min-width: 44px; min-height: 44px;'));
   ok('ui.js: no question in the middle of a send (UX review 10): no "Direct with", no Allow direct; direct_ask takes the default route and sends again',
     !js.body.includes('Direct with') && !js.body.includes('Allow direct') && js.body.includes("backend.call('POST', '/api/transfers/settings', { route: ROUTE_DEFAULT })"));
   ok('ui.js: photos and files from every chat: one "+" (Photo, Camera, File), the shell\'s picker, a preview of at most 64 KB, one state word, a group\'s per member and "pair with them", Keep location, the accept rule\'s size, the phone app\'s no-path words, an agent\'s Attach, a contact\'s size in Chat settings',
@@ -763,8 +771,8 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       ok('ui settings: alerts none / people kept (notify false / true for an older page); an older page\'s notify false → none', an['alerts'] === 'none' && an['notify'] === false && apl['alerts'] === 'people' && apl['notify'] === true && aOld['alerts'] === 'none', JSON.stringify([an, apl, aOld].map((x) => x['alerts'])));
       await B.call('POST', '/api/settings', { alerts: 'all' });
       await A.call('POST', '/api/send', { to: bob!.did, text: 'unseen' });
-      const got3 = await until(async () => (await msgsOf(B, acc['contact'].did)).find((m) => m.text === 'unseen'));
-      await new Promise((r) => setTimeout(r, 2500));
+      const got3 = await until(async () => (await msgsOf(B, acc['contact'].did)).find((m) => m.text === 'unseen'), 40000);
+      await new Promise((r) => setTimeout(r, 4000));   // a seen receipt would take this long at most; a slow machine needs the room
       ok('ui seen receipts: off on bob\'s page: he reads it, alice keeps one tick (sent)', got3 !== undefined && (await msgsOf(A, bob!.did)).find((m) => m.text === 'unseen')?.status === 'sent');
       await B.call('POST', '/api/settings', { seen_receipts: true });
       // Pictures (UI-API.md "Pictures"): mine end to end to a contact that reads them (bob: his receipts came), a cap of 64 KiB,

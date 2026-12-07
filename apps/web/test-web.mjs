@@ -3995,6 +3995,224 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await sandbox.ui.go('chats'); await settle(); await poll();
   }
 
+  // ---- The player (the operator: "play videos in the app like Telegram"; ui.js "THE PLAYER", UI-API.md "Player"): a video
+  // whose bytes are here opens full screen in the page's <video>: the file read (GET /api/files/data) while "Loading the
+  // video…" shows, play and pause, the seek bar with the time, mute, speed, More (Open with…, Save to gallery), the controls
+  // fading while it plays; Back, Escape and a swipe down close it and end playback (its object URL revoked). The Android
+  // app's picture in picture through sigeloLocal.pip: allowed while a video is ready and no call is live or ringing, the
+  // page alone on the video in the small window ({ev:"pip"}), its buttons ({ev:"pip-action"}); a browser's own on a button
+  // where document.pictureInPictureEnabled. Every way a video opens, walked by taps from Chats: the reachability table.
+  {
+    const bo = G_.contacts[0], t0 = now() - 600, sha = (c) => c.repeat(64);
+    const V = { film: sha('7'), mine: sha('8'), mkv: sha('b'), gone: sha('c'), media: sha('e') };
+    const fmv = (n, dir, s, name, size) => ({ n, dir, at: t0 + n, iat: t0 + n, text: dir === 'out' ? `File: ${name}` : `file ${name} (${size} bytes), saved at /files/bo/${name}`, label: 'sigelo-file/0', status: dir === 'out' ? 'sent' : null,
+      code: null, detail: null, link: null, ...(dir === 'out' && { kept: true }), file: { name, size, sha256: s, via: 'relay', transfer: null } });
+    const FILES = { 51: 'film.mp4', 52: 'mine.webm', 53: 'odd.mkv', 54: 'gone.mp4', 55: 'beach.mov' }, reads = [];
+    const msgsWas = MSGS[bo.did] ?? [], was = { files: routes['GET /api/files/data'], tl: routes['GET /api/transfers'], browse: routes['GET /api/browse'], orph: routes['GET /api/files/orphans'] };
+    MSGS[bo.did] = [...msgsWas, fmv(51, 'in', V.film, 'film.mp4', 3000), fmv(52, 'out', V.mine, 'mine.webm', 2000), fmv(53, 'in', V.mkv, 'odd.mkv', 900), fmv(54, 'in', V.gone, 'gone.mp4', 900)];
+    const TLV = { out: [], in: [{ id: 'f1'.repeat(16), from: bo.did, contact: 'bo', name: 'trip.mp4', size: 4000, sha256: sha('f'), state: 'done', saved: '/files/bo/trip.mp4', path_used: 'relay' }], direct: {}, auto: {}, settings: {} };
+    Object.assign(routes, {
+      'GET /api/files/data': (_, path) => {
+        reads.push(path.split('?')[1]);
+        const n = Number(/n=(\d+)/.exec(path)?.[1]), name = /id=f1/.test(path) ? 'trip.mp4' : /orphan=/.test(path) ? 'old.mp4' : FILES[n] ?? 'x.mp4';
+        if (name === 'gone.mp4') return { __error: { check: 'file_gone', message: 'gone.mp4 is not on this device any more' } };
+        return { name, size: 6, data: Buffer.from([0, 0, 0, 24, 0x66, 0x74]).toString('base64') };
+      },
+      'GET /api/transfers': () => TLV,
+      'GET /api/files/orphans': () => ({ files: [{ id: 'o1', name: 'old.mp4', size: 6, dir: 'in', chat: 'zed', open: false }], count: 1, bytes: 6 }),
+      'GET /api/browse': (_b, path) => {
+        const u = new URLSearchParams(path.split('?')[1]), tab = u.get('tab'), items = tab === 'media' ? [fmv(55, 'in', V.media, 'beach.mov', 5000)] : [];
+        return { chat: u.get('contact'), kind: 'contact', tab, counts: { media: 1, files: 0, voice: 0, links: 0 }, items, older: null };
+      },
+    });
+    // The fake DOM's <video>: play and pause as a page's, their events; the box it is laid out in.
+    const media0 = { play: El.prototype.play, pause: El.prototype.pause, load: El.prototype.load, rect: El.prototype.getBoundingClientRect, pip: El.prototype.requestPictureInPicture };
+    El.prototype.play = async function play() { this.paused = false; fire(this, 'play'); };
+    El.prototype.pause = function pause() { if (this.paused === false) { this.paused = true; fire(this, 'pause'); } };
+    El.prototype.load = function load() {};
+    El.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 800 });
+    const L0 = sandbox.sigeloLocal, keep = { pip: L0.pip, openFile: L0.openFile, saveGallery: L0.saveGallery }, pipLog = [], rects = [], opened = [], gallery = [];
+    let pipFn = null;
+    L0.pip = { set: async (o) => { pipLog.push(o); return { supported: true }; }, rect: async (r) => { rects.push(r); }, onEvent(fn) { pipFn = fn; } };
+    L0.openFile = async (name, bytes) => { opened.push([name, bytes.length]); };
+    L0.saveGallery = async (name, bytes) => { gallery.push([name, bytes.length]); return { name, where: 'gallery' }; };
+    const revoke0 = URL.revokeObjectURL, revoked = [];
+    URL.revokeObjectURL = (u) => { revoked.push(u); return revoke0(u); };
+    const view = () => sandbox.ui.stack().at(-1)?.view, scr = () => root.all().find((e) => e.attrs['data-player'] !== undefined);
+    const vid = () => scr()?.all().find((e) => e.tagName === 'VIDEO'), stage = () => scr()?.all().find((e) => e.className === 'pstage');
+    const ctl = (label) => scr()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === label);
+    const ready = (v, w = 1280, hh = 720, d = 90) => { Object.assign(v, { duration: d, videoWidth: w, videoHeight: hh, currentTime: 0 }); fire(v, 'loadedmetadata'); };
+    const ev = (el, type, o) => { for (const f of el.on[type] ?? []) f({ target: el, button: 0, preventDefault() {}, stopPropagation() {}, ...o }); };
+    const REACH = [];
+    let taps = 0;
+    const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; await el.click(); await settle(); await poll(); await settle(); };
+    const fromStart = async () => { taps = 0; sandbox.ui.home('chats'); await settle(); await poll(); };
+    const opens = (name) => view() === 'player' && h1() === name && vid()?.src?.startsWith?.('blob:');
+    const reached = (feature, path, okv) => { REACH.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps from Chats (${path}) (${h1()})`); };
+    const closeIt = async () => { ok(backOf(sandbox) === 'page', 'player: the system Back is the page\'s'); await settle(); await poll(); };
+    try {
+      sandbox.seq += 1; await poll(); await poll();
+      // A chat's bubble: Chats → the chat → Open.
+      await fromStart();
+      await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat');
+      const fb = (s) => root.all().find((e) => e.attrs['data-file'] === s), ob = (s) => fb(s)?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Open');
+      await tap(ob(V.film), 'Open on film.mp4');
+      const loading = scr()?.attrs['data-player'] === 'loading' && has('Loading the video…');
+      reached('Video player: a video in a chat', 'the chat, Open', opens('film.mp4') && reads.includes('n=51'));
+      ok(loading && scr().attrs['data-player'] === 'loading' && scr().all().find((e) => e.className === 'pbar')?.hidden === true && vid().attrs.playsinline === '',
+        `player: opens at once in its loading state ("Loading the video…", no controls yet) while the file is read; the picture plays inline (${scr()?.attrs['data-player']})`);
+      const v = vid();
+      ready(v); await settle();
+      ok(scr().attrs['data-player'] === 'ready' && ctl('Pause') && ctl('Mute') && ctl('Play in a small window') && ctl('More') && ctl('Back') && scr().all().some((e) => e.tagName === 'INPUT' && e.attrs.type === 'range' && e.attrs['aria-label'] === 'Position')
+        && [ctl('Pause'), ctl('Mute'), ctl('More'), ctl('Back')].every((b) => b.className.split(' ').includes('ib') && b.attrs.title === b.attrs['aria-label']),
+        'player: ready and playing (autoplay): Pause, the seek bar (Position), Mute, speed, Play in a small window, More, Back; every icon button a 44 px .ib with its label and title');
+      ok(JSON.stringify(pipLog.at(-1)) === JSON.stringify({ on: true, playing: true, w: 1280, h: 720 }) && JSON.stringify(rects.at(-1)) === JSON.stringify({ x: 0, y: 288, w: 400, h: 225 }),
+        `pip: the shell told a video may go small (playing, 1280×720) and where its picture sits (letterboxed: ${JSON.stringify(rects.at(-1))})`);
+      await ctl('Pause').click(); await settle();
+      ok(v.paused === true && ctl('Play') && !ctl('Pause') && scr().all().find((e) => e.className === 'pbig')?.hidden === false && pipLog.at(-1).playing === false,
+        'player: Pause pauses (the label becomes Play, the big play mark shows); the shell told it is paused (no auto-enter)');
+      const seek = scr().all().find((e) => e.attrs.type === 'range');
+      seek.value = '500'; fire(seek, 'input'); fire(seek, 'change');
+      const times = scr().all().filter((e) => e.className === 'ptime').map((e) => e.textContent);
+      ok(v.currentTime === 45 && times.join() === '0:45,1:30' && seek.attrs['aria-valuetext'] === '0:45 of 1:30', `player: the seek bar moves the video, the time follows (${times}, ${seek.attrs['aria-valuetext']})`);
+      await ctl('Mute').click(); await settle();
+      const sp = () => scr().all().find((e) => e.className === 'pspeed');
+      const speeds = [];
+      for (let i = 0; i < 3; i++) { await sp().click(); await settle(); speeds.push(`${sp().textContent}:${v.playbackRate}:${sp().attrs['aria-label']}`); }
+      ok(v.muted === true && ctl('Mute').attrs['aria-pressed'] === 'true' && speeds.join('|') === '1.5×:1.5:Playback speed: 1.5×|2×:2:Playback speed: 2×|1×:1:Playback speed: 1×',
+        `player: Mute pressed (aria-pressed); speed 1× → 1.5× → 2× → 1× (${speeds.join('|')})`);
+      await ctl('Play').click(); await sleep(40); await settle();
+      const faded = scr().attrs['data-faded'] === '';
+      await stage().click();
+      const shown = scr().attrs['data-faded'] === undefined;
+      await settle();
+      ok(faded && shown, 'player: the controls fade a moment after Play (3 s; the tests\' clock is short), a tap on the picture brings them back');
+      // The small window (the Android app): the page shows the video alone; its buttons play and pause; out of it, the player again.
+      pipFn({ ev: 'pip', on: true }); await settle();
+      const alone = body.attrs['data-pip'] === '' && scr().attrs['data-faded'] === '';
+      pipFn({ ev: 'pip-action', action: 'pause' }); await settle();
+      const p1 = v.paused;
+      pipFn({ ev: 'pip-action', action: 'play' }); await settle();
+      pipFn({ ev: 'pip', on: false });
+      const full = body.attrs['data-pip'] === undefined && scr().attrs['data-faded'] === undefined;
+      await settle();
+      ok(alone && p1 === true && v.paused === false && full && view() === 'player',
+        'pip: {ev:"pip", on} → the video alone (body[data-pip], no controls); the window\'s Pause and Play act on it; out of it → the full player, controls shown');
+      // A call: never small. Live or ringing (the call bar's mark here), the video pauses, the shell is told off, the button goes.
+      const n0 = pipLog.length;
+      body.setAttribute('data-call', ''); await poll(); await settle();
+      const during = { paused: v.paused, off: pipLog.slice(n0).some((o) => o.on === false), button: ctl('Play in a small window')?.hidden };
+      await ctl('Play').click(); await settle(); await poll();
+      ok(during.paused === true && during.off && during.button === true && pipLog.at(-1).on === false && !pipLog.slice(n0).some((o) => o.on === true),
+        `pip: never during a call: it pauses once, the shell told off (no auto-enter), the button hidden; played again during it, still never small (${JSON.stringify(pipLog.slice(n0))})`);
+      body.removeAttribute('data-call'); await poll(); await settle();
+      ok(pipLog.at(-1).on === true && ctl('Play in a small window')?.hidden === false, 'pip: the call over, allowed again');
+      // The small window's own button (the player's): enter now.
+      await ctl('Play in a small window').click(); await settle();
+      ok(pipLog.at(-1).enter === true && pipLog.at(-1).w === 1280, 'pip: Play in a small window → the shell asked to go small now (enter)');
+      // More: Open with… (the system's way, as before) and Save to gallery.
+      await ctl('More').click(); await settle();
+      const rowsM = sheet()?.all().filter((e) => e.tagName === 'BUTTON' && e.className.startsWith('row')).map((e) => e.textContent);
+      await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Save to gallery').click(); await settle(); await settle();
+      await ctl('More').click(); await settle();
+      await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Open with…').click(); await settle(); await settle();
+      ok(rowsM?.join('|') === 'Open with…|Save to gallery' && JSON.stringify(gallery) === JSON.stringify([['film.mp4', 6]]) && JSON.stringify(opened.at(-1)) === JSON.stringify(['film.mp4', 6]) && v.paused === true,
+        `player: More → Open with… (the system's viewer, the video paused) and Save to gallery (its bytes) (${rowsM})`);
+      // Swipe down closes it: playback ends, its object URL let go, the shell told it may not go small.
+      const src = v.src;
+      await ctl('Play').click(); await settle();
+      ev(stage(), 'pointerdown', { clientX: 200, clientY: 100 }); ev(stage(), 'pointermove', { clientX: 205, clientY: 260 });
+      const dragged = stage().style.transform === 'translateY(160px)';
+      ev(stage(), 'pointermove', { clientX: 205, clientY: 300 }); ev(stage(), 'pointerup', { clientX: 205, clientY: 300 }); await settle(); await poll();
+      ok(dragged && view() === 'chat' && v.paused === true && revoked.includes(src) && pipLog.at(-1).on === false,
+        `player: a swipe down follows the finger and closes it: the chat again, playback ended, its object URL revoked, never small after (${view()})`);
+      // A short drag, sideways or up: nothing closes.
+      await ob(V.film).click(); await settle(); await settle(); ready(vid()); await settle();
+      ev(stage(), 'pointerdown', { clientX: 200, clientY: 100 }); ev(stage(), 'pointermove', { clientX: 320, clientY: 120 }); ev(stage(), 'pointerup', { clientX: 320, clientY: 120 }); await settle();
+      ev(stage(), 'pointerdown', { clientX: 200, clientY: 300 }); ev(stage(), 'pointermove', { clientX: 200, clientY: 340 }); ev(stage(), 'pointerup', { clientX: 200, clientY: 340 }); await settle();
+      ok(view() === 'player', 'player: a sideways drag or a short one does not close it');
+      // Escape closes it too; and the system Back.
+      ev(scr(), 'keydown', { key: ' ', target: scr() }); await settle();
+      const spaced = vid().paused === true;
+      ev(scr(), 'keydown', { key: 'Escape', target: scr() }); await settle(); await poll();
+      ok(spaced && view() === 'chat', 'player: Space plays and pauses, Escape closes it');
+      await ob(V.film).click(); await settle(); await settle();
+      await closeIt();
+      ok(view() === 'chat' && !scr(), 'player: the system Back closes it: the chat again');
+      // The sent one (the chat's copy kept): the same player.
+      await fromStart();
+      await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat');
+      await tap(ob(V.mine), 'Open on mine');
+      reached('Video player: a video I sent', 'the chat, Open (mine)', opens('mine.webm') && reads.includes('n=52'));
+      await closeIt();
+      // A format this phone's player does not take: the error state in words, Open with…; a file not here: Try again.
+      await ob(V.mkv).click(); await settle(); await settle();
+      vid().error = { code: 4 }; fire(vid(), 'error'); await settle();
+      const er = scr().all().find((e) => e.attrs['data-player-error'] !== undefined);
+      ok(er?.attrs['data-player-error'] === 'format' && er.textContent.includes('Can\'t play this video') && er.textContent.includes('This video cannot be played here: the format is not supported by this phone\'s player.')
+        && er.all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Open with…') && er.hidden === false && vid().hidden === true && er.all().find((e) => e.attrs.role === 'alert'),
+        `player: a format the phone cannot play: "Can't play this video", why in plain words (an alert), Open with… (${er?.textContent})`);
+      await er.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Open with…').click(); await settle(); await settle();
+      ok(opened.at(-1)?.[0] === 'odd.mkv', 'player: its Open with… hands the file to the system\'s viewer');
+      await closeIt();
+      await ob(V.gone).click(); await settle(); await settle();
+      const er2 = scr().all().find((e) => e.attrs['data-player-error'] !== undefined);
+      ok(er2?.attrs['data-player-error'] === 'read' && er2.textContent.includes('That file is not here any more.') && er2.all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Try again'),
+        `player: a file that cannot be read: what happened, Try again, Open with… (${er2?.textContent})`);
+      await closeIt();
+      // The chat's page → Media: a video's tile (a play mark, its name).
+      await fromStart();
+      await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat');
+      await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'who'), 'the chat\'s header');
+      await sleep(20); await settle(); await poll();
+      const tileV = root.all().find((e) => e.attrs['data-bmedia'] === V.media);
+      ok(tileV?.tagName === 'BUTTON' && tileV.attrs['aria-label'] === 'Open beach.mov' && tileV.all().some((e) => e.tagName === 'svg' || e.attrs?.class === 'ic'), 'Media: a video\'s tile, a play mark, Open <name>');
+      await tap(tileV, 'the video\'s tile');
+      reached('Video player: the chat\'s Media tab', 'the chat, its header, a video in Media', opens('beach.mov') && reads.includes('n=55'));
+      await closeIt();
+      // Files (Me → Settings → Chats and history → Files): a video received, and one of a deleted chat.
+      sandbox.transfers = { asked: 0, active: 0 }; sandbox.seq += 1; await poll();
+      await fromStart();
+      await tap(tabBtn('me'), 'Me'); await tap(aria('Settings', 'BUTTON'), 'Settings');
+      await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Chats and history')), 'Chats and history');
+      await tap(root.all().find((e) => e.attrs['data-files-link'] !== undefined), 'Files');
+      const cardOf = (name) => root.all().find((e) => e.className === 'card' && e.textContent.includes(name));
+      await tap(cardOf('trip.mp4')?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Open'), 'Open on trip.mp4');
+      reached('Video player: Files (a video received)', 'Me, Settings, Chats and history, Files, Open', opens('trip.mp4') && reads.includes(`id=${'f1'.repeat(16)}`));
+      await closeIt();
+      taps -= 1;
+      await tap(cardOf('old.mp4')?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Open'), 'Open on old.mp4');
+      reached('Video player: Files (a deleted chat\'s video)', 'Me, Settings, Chats and history, Files, Open', opens('old.mp4') && reads.includes('orphan=o1'));
+      await closeIt();
+      sandbox.transfers = undefined; sandbox.seq += 1; await poll();
+      // A browser tab (no shell): no picture in picture of the app's; the browser's own on the button where it has one.
+      delete L0.pip;
+      await fromStart();
+      await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat');
+      await ob(V.film).click(); await settle(); await settle(); ready(vid()); await settle();
+      const none = !ctl('Play in a small window');
+      await closeIt();
+      sandbox.document.pictureInPictureEnabled = true;
+      El.prototype.requestPictureInPicture = async function rpip() { sandbox.pipAsked = this; };
+      await ob(V.film).click(); await settle(); await settle(); ready(vid()); await settle();
+      await ctl('Play in a small window').click(); await settle();
+      ok(none && sandbox.pipAsked === vid(), 'pip, a browser: no button without the browser\'s picture in picture; with it, the button asks the browser\'s own (requestPictureInPicture)');
+      await closeIt();
+      delete sandbox.document.pictureInPictureEnabled;
+      if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, okv]) => `| ${f} | ${n} | ${p} | ${okv ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(REACH.length === 5 && REACH.every(([, n, , okv]) => okv && n <= 5), `reachability: every way a video opens in a chat or Files within 5 taps of Chats (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    } finally {
+      Object.assign(El.prototype, { play: media0.play, pause: media0.pause, load: media0.load, getBoundingClientRect: media0.rect, requestPictureInPicture: media0.pip });
+      for (const k of ['play', 'pause', 'load', 'getBoundingClientRect', 'requestPictureInPicture']) if (El.prototype[k] === undefined) delete El.prototype[k];
+      URL.revokeObjectURL = revoke0;
+      for (const [k, x] of Object.entries(keep)) { if (x === undefined) delete L0[k]; else L0[k] = x; }
+      for (const [k, x] of Object.entries({ 'GET /api/files/data': was.files, 'GET /api/transfers': was.tl, 'GET /api/browse': was.browse, 'GET /api/files/orphans': was.orph })) { if (x) routes[k] = x; else delete routes[k]; }
+      MSGS[bo.did] = msgsWas; body.removeAttribute('data-call'); body.removeAttribute('data-pip'); delete sandbox.pipAsked;
+      sandbox.transfers = undefined; sandbox.seq += 1;
+      await sandbox.ui.go('chats'); await settle(); await poll();
+    }
+  }
+
   const MARKET_DATA = [];   // the fake market's answers, learned as data by the fixture-language pass below
   // ---- Market (design/market.md §5, UI-API.md "Market"; slice M1c): Settings → Market (the switch, like Wallet), the tab, the
   // seller setup (one question a screen), the editor (blur validation, the route's 400, draft kept and restored, cover,
@@ -4225,6 +4443,16 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     reached('Entry view', 'Market, Search, a result', h1() === 'Kaffee, geröstet, 1 kg' && JSON.stringify(want?.want) === JSON.stringify([hex64(11), hex64(13), hex64(12)]) && want.listing === ASK
       && root.all().some((e) => e.tagName === 'B' && e.textContent === 'Arabica' || e.tagName === 'STRONG' && e.textContent === 'Arabica') && has('Includes 7 % VAT') && has('Available: 40') && has('Paid before delivery') && has('Paid on delivery')
       && root.all().some((e) => e.tagName === 'VIDEO') && btn('Request contact') && has('Digital file · 3.2 MB · delivered in the chat after payment') && !JSON.stringify(want?.want).includes(hex64(14)));
+    // Its clip (a video): its first frame on a button; a tap plays it full screen in the app's player; Back, the entry again.
+    const vt = root.all().find((e) => e.attrs['data-vtile'] !== undefined);
+    ok(vt?.tagName === 'BUTTON' && vt.attrs['aria-label'] === 'Play the preview clip' && vt.all().some((e) => e.tagName === 'VIDEO' && e.attrs['aria-hidden'] === 'true' && e.attrs.tabindex === '-1')
+      && !root.all().some((e) => e.tagName === 'VIDEO' && e.attrs.controls !== undefined), 'Entry view: the clip a button (Play the preview clip) over its first frame (a silent, unfocusable <video>), no inline player');
+    await tap(vt, 'the clip'); await sleep(20); await settle();
+    const mv = root.all().find((e) => e.attrs['data-player'] !== undefined)?.all().find((e) => e.tagName === 'VIDEO');
+    reached('Video player: a listing\'s clip', 'Market, Search, a result, the clip', sandbox.ui.stack().at(-1)?.view === 'player' && h1() === 'Preview clip' && /^blob:/.test(mv?.src ?? ''));
+    await back(); await sleep(30); await settle(); await poll();
+    ok(h1() === 'Kaffee, geröstet, 1 kg' && btn('Request contact'), 'the player\'s Back: the entry again');
+    taps -= 1;   // the walk to Request contact goes on from the entry view, not through the clip
     await tap(btn('Request contact'), 'Request contact');
     ok(sh1() === 'Request contact' && !field('Your offer, tax in') && aria('Paid on delivery', 'INPUT'), 'Request contact: the sheet (a fixed price: no price field; how to pay: two choices)');
     const pod = aria('Paid on delivery', 'INPUT'); pod.checked = true; fire(pod, 'change');
@@ -4282,7 +4510,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     reached('Their listings (a contact\'s page)', 'Me, People and teams, the person, Their listings', h1() === 'Rösterei Sella' && has('Kaffee, geröstet, 1 kg'));
     // The table, printed with the run (the report carries it).
     if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, v]) => `| ${f} | ${n} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
-    ok(REACH.length === 13 && REACH.every(([, n, , v]) => v && n <= 5), `reachability: every Market feature within 5 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    ok(REACH.length === 14 && REACH.every(([, n, , v]) => v && n <= 5), `reachability: every Market feature within 5 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
     await fromStart();
     G_.contacts.splice(G_.contacts.indexOf(SELLER), 1);
     G_.contacts.splice(G_.contacts.findIndex((c) => c.name === 'Newbuyer'), 1);
@@ -4456,8 +4684,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await root.all().find((e) => e.attrs['data-pf-badge'] === 'age').click(); await settle();
     ok(/^On sigelo since/.test(sh1() ?? '') && has('Checked here from its signed chain, offline.'), 'the age badge: tap → the facts, checked offline, never asserted');
     await aria('Close', 'BUTTON').click(); await settle();
-    await btn('Play clip').click(); await settle(); await sleep(30); await settle();
-    ok(pcalls('/api/profile/fetch').some(([, , b]) => b.want?.[0] === hex64(34)) && root.all().some((e) => e.tagName === 'VIDEO'), 'Play clip → POST /api/profile/fetch {did, want: [the clip]}, then played');
+    await tap(btn('Play clip'), 'Play clip'); await sleep(30); await settle();
+    // The clip full screen in the app's player (a video; a sound would play in place), from the URL the profile keeps.
+    const pfv = root.all().find((e) => e.attrs['data-player'] !== undefined)?.all().find((e) => e.tagName === 'VIDEO');
+    ok(pcalls('/api/profile/fetch').some(([, , b]) => b.want?.[0] === hex64(34)), 'Play clip → POST /api/profile/fetch {did, want: [the clip]}');
+    reached('Video player: a profile post\'s clip', 'the ring, Play clip', sandbox.ui.stack().at(-1)?.view === 'player' && h1() === 'Clip' && /^blob:/.test(pfv?.src ?? '') && aria('Back', 'BUTTON'));
+    await back(); await sleep(20); await settle(); await poll();
+    ok(h1() === 'Kay Roastwell' && btn('Play clip'), 'the player\'s Back: the profile again');
     await tap(root.all().find((e) => e.attrs['data-pf-tab'] === 'haves'), 'Haves');
     const card = root.all().find((e) => e.attrs['data-mk-result'] === 'kh1');
     ok(card && card.textContent.includes('Coffee beans, Guji, 250 g') && !root.all().some((e) => e.attrs['data-mk-seller'] !== undefined), 'Haves: the Market\'s entry card (no seller link inside their own profile)');
@@ -4519,7 +4752,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     sw.checked = false; fire(sw, 'change'); await settle();
 
     if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, v]) => `| ${f} | ${n} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
-    ok(REACH.length === 10 && REACH.every(([, n, , v]) => v && n <= 5), `reachability: every profile screen within 5 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    ok(REACH.length === 11 && REACH.every(([, n, , v]) => v && n <= 5), `reachability: every profile screen within 5 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
     await fromStart();
     G_.contacts.splice(G_.contacts.indexOf(KAY), 1); G_.contacts.splice(G_.contacts.indexOf(OLGA), 1);
     await poll();

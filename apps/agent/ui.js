@@ -216,6 +216,7 @@
     more: ['M5 12h.01M12 12h.01M19 12h.01'], globe: [['circle', { cx: 12, cy: 12, r: 9 }], 'M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18'],
     bt: ['M7 7l10 10-5 5V2l5 5L7 17'], bag: ['M5 8h14l-1 12H6z', 'M9 8V6a3 3 0 016 0v2'],
     bold: ['M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z'], list: ['M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01'], code: ['M9 8l-4 4 4 4M15 8l4 4-4 4'],
+    mute: ['M4 9v6h4l5 4V5L8 9z', 'M16 9.5l5 5M21 9.5l-5 5'], pip: [['rect', { x: 3, y: 5, width: 18, height: 14, rx: 2 }], ['rect', { x: 12, y: 12, width: 6, height: 4, rx: 1 }]],
     smile: [['circle', { cx: 12, cy: 12, r: 9 }], 'M8.5 14a4 4 0 007 0M9 9.5h.01M15 9.5h.01'], headset: ['M4 15v-3a8 8 0 0116 0v3', ['rect', { x: 3, y: 14, width: 4, height: 6, rx: 1.5 }], ['rect', { x: 17, y: 14, width: 4, height: 6, rx: 1.5 }]],
   };
   const SVG = 'http://www.w3.org/2000/svg';
@@ -463,6 +464,10 @@
     file_unknown: t.k('That file is not here any more.'),
     file_bytes: t.k('That file cannot be opened here: save it instead.'),
     file_gone: t.k('That file is not here any more.'),
+    // The player (a video): a format the WebView or the browser cannot decode; a read that stopped; a clip whose phone is offline.
+    video_format: () => (LOCAL || SHELL || PROFILE_SHELL ? t('This video cannot be played here: the format is not supported by this phone\'s player.') : t('This video cannot be played here: the format is not supported by this browser.')),
+    video_read: said(t.k('The video stopped loading.')),
+    video_gone: said(t.k('The clip is not here now: the phone that has it is offline.')),
     transfer_unknown: t.k('That file is not here any more.'),
     transfer_state: t.k('That file has moved on. Look again.'),
     transfer_fwd: t.k('Files can\'t be forwarded from here.'),
@@ -7226,14 +7231,17 @@
   const RD_MAX = 2 * 2 ** 20;
   const RD = { cur: null };
   const READ_EXT = { md: 'md', markdown: 'md', html: 'html', htm: 'html', txt: 'text', log: 'text', json: 'text', csv: 'text' };
-  /** The reader's kind for a file: 'md', 'html', 'text' (up to RD_MAX), else null (the system's way). */
+  /** The reader's kind for a file: 'md', 'html', 'text' (up to RD_MAX), 'video' (the player, up to SAVE_MAX), else null (the system's way). */
   function readKind(name, type, size) {
     const tx = String(type ?? '').split(';')[0].trim().toLowerCase();
+    // A video (VIDEO_TYPES, or its type says so) plays in the app's player, its bytes read whole: up to SAVE_MAX.
+    if (videoType(name) || /^video\//.test(tx)) return Number(size) > SAVE_MAX ? null : 'video';
     const k = tx === 'text/markdown' ? 'md' : tx === 'text/html' ? 'html' : READ_EXT[/\.([a-z0-9]+)$/i.exec(String(name ?? ''))?.[1]?.toLowerCase() ?? ''] ?? null;
     return k === 'text' && Number(size) > RD_MAX ? null : k;
   }
   /** o: { name, size, type?, read() → { name, blob | bytes }, openWith() | null }: the reader on top. */
   function readerOpen(o) {
+    if (readKind(o.name, o.type, 0) === 'video') return playerOpen(o);
     RD.cur = { name: o.name, size: o.size, kind: readKind(o.name, o.type, 0) ?? 'text', read: o.read, openWith: o.openWith ?? null, phase: 'loading', raw: false, urls: [] };
     return go('reader');
   }
@@ -7490,6 +7498,280 @@
     mount(page({ title: d.name, actions: [rawB, moreB], body: [docEl] }));
     draw();
     if (d.phase === 'loading') void load();
+  });
+  // ================================================================ THE PLAYER (a video, in the app)
+  // The operator: "play videos in the app like Telegram". A video whose bytes this page holds (readKind 'video': a chat's
+  // bubble, the Media and Files tabs, Files, a deleted chat's, a group's) or a clip (a market entry's, a profile post's)
+  // opens full screen here, in the page's own <video> (what it plays is what the system's WebView or the browser decodes:
+  // no codec of ours). Its file is read as the reader reads one (GET /api/files/data, a kept copy) into one object URL,
+  // revoked when the player closes; a clip plays from the URL its screen already holds. Play and pause, a seek bar with the
+  // time, mute, speed (1×, 1.5×, 2×), More (Open with…, Save); the controls fade 3 s after a tap while it plays, a tap brings
+  // them back. Back (the screen's, the system's), Escape and a swipe down close it, and playback ends with it.
+  // Picture in picture: the Android app's (LOCAL.pip, bridge "pip"): while a video plays here and no call is live or ringing,
+  // the shell may shrink the app to a small window when the operator leaves (Home); the page then shows the video alone
+  // ({ev:"pip", on}) and the window's play and pause come back as {ev:"pip-action"}; its close ends playback. Elsewhere the
+  // browser's own (requestPictureInPicture) on a button, where document.pictureInPictureEnabled; else no button.
+  const PL = { cur: null, inPip: false, act: null, mode: null, heard: false, supported: true };
+  const VIDEO_TYPES = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', '3gp': 'video/3gpp' };
+  const videoType = (name) => VIDEO_TYPES[/\.([a-z0-9]+)$/i.exec(String(name ?? ''))?.[1]?.toLowerCase() ?? ''] ?? null;
+  const SPEEDS = [1, 1.5, 2], PL_FADE = 3000, PL_SWIPE = 96, PL_SKIP = 5;
+  /** The Android app's picture in picture (boot.mjs local.pip), its events listened to from the first player on. */
+  const pipx = () => {
+    const x = LOCAL?.pip ?? null;
+    if (x && !PL.heard) { PL.heard = true; x.onEvent?.((m) => { if (m.ev === 'pip') pipMode(m.on === true); else if (m.ev === 'pip-action') PL.act?.(m.action); }); }
+    return x;
+  };
+  /** h:mm:ss past the hour, else m:ss. */
+  const hms = (s) => { const x = Math.max(0, Math.floor(Number(s) || 0)), hh = Math.floor(x / 3600); return hh ? `${hh}:${String(Math.floor((x % 3600) / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}` : mss(x); };
+  /** A call live or ringing on this page (the call object's view, the call screen up, the call bar): no picture in picture then. */
+  const callBusy = () => Boolean(CALL.phone?.view?.()?.live) || Boolean(CALL.el && !CALL.el.hidden) || document.body?.getAttribute?.('data-call') != null;
+  /** o: { name, size?, type?, read?() → { name, blob | bytes }, url?() → a URL another part keeps (or null), openWith() | null, title? }. */
+  function playerOpen(o) {
+    PL.cur = { name: o.name, title: o.title ?? o.name, size: o.size ?? null, type: o.type ?? null, read: o.read ?? null, url: o.url ?? null, openWith: o.openWith ?? null,
+      phase: 'loading', err: null, src: null, own: false, blob: null, bytes: null, at: 0, speed: 1, muted: false };
+    return go('player');
+  }
+  // The shell's picture in picture: the page shows the video alone while the window is small, the full player again after;
+  // the small window's play, pause and close act on the playing video (PL.act), none open: nothing.
+  function pipMode(on) {
+    PL.inPip = on === true;
+    if (PL.inPip) document.body?.setAttribute?.('data-pip', ''); else document.body?.removeAttribute?.('data-pip');
+    PL.mode?.(PL.inPip);
+  }
+  /** A video's bytes out of the app, as Save puts them: the gallery (the Android app), else Downloads or the download. */
+  async function saveVideo(name, bytes) {
+    try {
+      const r = typeof LOCAL?.saveGallery === 'function' ? await LOCAL.saveGallery(name, bytes) : typeof LOCAL?.saveFile === 'function' ? await LOCAL.saveFile(name, bytes) : { name: download(name, bytes), where: 'download' };
+      toast(r.where === 'gallery' ? t('Saved to your gallery: {name}', { name: r.name }) : r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
+    } catch (e) { toast(plain(e)); }
+  }
+  /** A clip's frame as a button (a market entry's, a profile post's): its first frame, a play mark; a tap plays it full screen. */
+  function clipTile({ url, type, label, title }) {
+    const v = h('video', { class: 'vt-frame', muted: true, playsInline: true, preload: 'metadata', tabindex: '-1', 'aria-hidden': 'true' });
+    void Promise.resolve(url()).then((u) => { if (u) v.src = u; }, () => {});
+    return h('button', { type: 'button', class: 'mk-clip vtile', 'aria-label': label, 'data-vtile': '', onclick: () => playerOpen({ name: title, type, url }) },
+      v, h('span', { class: 'vt-play', 'aria-hidden': 'true' }, icon('play')));
+  }
+  screen('player', {}, () => {
+    const d = PL.cur;
+    if (!d) {
+      mount(page({ title: t('Video'), body: [empty(t('No video open'), t('Tap a video in a chat, under Files or on a profile to play it here.'))] }));
+      return;
+    }
+    const v = h('video', { class: 'pvideo', playsInline: true, preload: 'metadata', 'aria-label': t('Video: {name}', { name: d.title }) });
+    v.setAttribute('playsinline', '');
+    const playing = () => v.paused === false && !v.ended;
+    const big = h('button', { type: 'button', class: 'pbig', tabindex: '-1', 'aria-hidden': 'true', onclick: (ev) => { ev.stopPropagation?.(); toggle(); } }, icon('play'));
+    const wait = h('span', { class: 'pwait', hidden: true }, spinner());
+    const load_ = h('div', { class: 'pload', 'data-player-loading': '' }, h('div', { class: 'pskel', 'aria-hidden': 'true' }, spinner()),
+      h('p', { role: 'status' }, t('Loading the video…')), d.size ? h('small', null, mbOf(d.size)) : null);
+    const errBox = h('div', { class: 'perr', hidden: true });
+    const stage = h('div', { class: 'pstage' }, v, big, wait, load_, errBox);
+    const playB = ibtn('play', t('Play'), () => toggle(), 'pplay');
+    const seek = h('input', { type: 'range', class: 'pseek', min: '0', max: '1000', step: '1', value: '0', 'aria-label': t('Position') });
+    const cur = h('span', { class: 'ptime', 'aria-hidden': 'true' }, '0:00'), dur = h('span', { class: 'ptime', 'aria-hidden': 'true' }, '0:00');
+    const muteB = ibtn('speaker', t('Mute'), () => { v.muted = !v.muted; d.muted = v.muted; draw(); wake(); }, 'pmute');
+    const speedB = h('button', { type: 'button', class: 'pspeed', onclick: () => { d.speed = SPEEDS[(SPEEDS.indexOf(d.speed) + 1) % SPEEDS.length]; v.playbackRate = d.speed; draw(); wake(); } });
+    const PIPX = pipx();
+    const pipB = (PIPX && PL.supported) || (document.pictureInPictureEnabled === true && typeof v.requestPictureInPicture === 'function') ? ibtn('pip', t('Play in a small window'), () => small(), 'ppip') : null;
+    const bar = h('div', { class: 'pbar', role: 'group', 'aria-label': t('Video controls') }, seek, h('div', { class: 'prow' }, playB, cur, h('span', { class: 'psep', 'aria-hidden': 'true' }, '/'), dur, h('span', { class: 'sp' }), muteB, speedB, pipB));
+    const menu = () => sheet({ title: d.title, body: [list(
+      d.openWith ? row({ compact: true, start: icon('ext'), title: t('Open with…'), onclick: () => closeSheet().then(() => { v.pause?.(); return d.openWith(); }) }) : null,
+      d.blob || d.bytes ? row({ compact: true, start: icon('image'), title: typeof LOCAL?.saveGallery === 'function' ? t('Save to gallery') : saveLabel(),
+        onclick: () => closeSheet().then(async () => saveVideo(d.name, d.bytes ?? new Uint8Array(await d.blob.arrayBuffer()))) }) : null)] });
+    const moreB = h('button', { type: 'button', class: 'ib', 'aria-label': t('More'), title: t('More'), 'aria-haspopup': 'dialog', onclick: menu }, icon('more'));
+    const scr = page({ title: d.title, actions: [moreB], body: [stage], after: bar });
+    scr.setAttribute('data-player', '');
+    const close = () => { if (S.view === 'player' && PL.cur === d) void back(); };
+    // The controls: shown at a tap or a key, faded PL_FADE after while it plays (never while one of them has the focus).
+    let fadeT = 0;
+    // A control the keyboard is on (:focus-visible: not one a finger just tapped) keeps them up.
+    const focusIn = () => { const a = document.activeElement; let kb = false; try { kb = a?.matches?.(':focus-visible') === true; } catch {} return kb && (bar.contains?.(a) || scr.childNodes?.[0]?.contains?.(a)) === true; };
+    function wake() {
+      scr.removeAttribute('data-faded');
+      clearTimeout(fadeT);
+      if (playing()) fadeT = setTimeout(() => { if (playing() && !focusIn() && !S.sheet) scr.setAttribute('data-faded', ''); }, PL_FADE);
+    }
+    async function toggle() {
+      if (d.phase !== 'ready') return;
+      if (playing()) v.pause?.();
+      else {
+        if (v.ended) v.currentTime = 0;
+        try { await v.play?.(); } catch (e) { if (e?.name === 'NotSupportedError') fail({ check: 'video_format' }); }
+      }
+      draw(); wake();
+    }
+    // The Android app's small window now (its button), else the browser's.
+    async function small() {
+      if (callBusy()) return;
+      if (PIPX) { await Promise.resolve(PIPX.set({ on: true, playing: playing(), w: v.videoWidth || 16, h: v.videoHeight || 9, enter: true })).catch((e) => toast(plain(e))); return; }
+      try { if (document.pictureInPictureElement === v) await document.exitPictureInPicture?.(); else await v.requestPictureInPicture?.(); } catch (e) { toast(plain(e)); }
+    }
+    // What the shell is told: may it go small (a video ready here, no call), playing or not (its button and auto-enter), the
+    // video's aspect; and where the video's picture sits (the shrink animation starts from it). Told only when it changes.
+    let told = '0', rectTold = null, callPaused = false;
+    function pipTell() {
+      if (!PIPX) return;
+      const on = d.phase === 'ready' && PL.cur === d && S.view === 'player' && !L.locked && !callBusy();
+      const w = v.videoWidth || 16, hh = v.videoHeight || 9, key = on ? `1|${playing()}|${w}x${hh}` : '0';
+      if (key !== told) {
+        told = key;
+        void Promise.resolve(PIPX.set(on ? { on: true, playing: playing(), w, h: hh } : { on: false })).then((r) => { if (r?.supported === false) { PL.supported = false; if (pipB) pipB.hidden = true; } }, () => {});
+      }
+      const r = on ? v.getBoundingClientRect?.() : null;
+      if (!r || !r.width || !r.height) return;
+      // object-fit: contain: the picture inside the element's box.
+      const k = Math.min(r.width / w, r.height / hh), pw = Math.round(w * k), ph = Math.round(hh * k);
+      const rect = { x: Math.round(r.left + (r.width - pw) / 2), y: Math.round(r.top + (r.height - ph) / 2), w: pw, h: ph }, rk = JSON.stringify(rect);
+      if (rk !== rectTold) { rectTold = rk; void Promise.resolve(PIPX.rect(rect)).catch(() => {}); }
+    }
+    function fail(e) {
+      d.phase = 'error'; d.err = e; draw(); pipTell();
+    }
+    const formatLine = () => plain({ check: 'video_format' });
+    function draw() {
+      const on = playing(), ready = d.phase === 'ready';
+      scr.setAttribute('data-player', d.phase);
+      put(playB, icon(on ? 'pause' : 'play'));
+      playB.setAttribute('aria-label', on ? t('Pause') : t('Play')); playB.setAttribute('title', on ? t('Pause') : t('Play'));
+      put(big, icon('play'));
+      big.hidden = !ready || on;
+      v.hidden = d.phase === 'error';
+      load_.hidden = d.phase !== 'loading';
+      bar.hidden = !ready;
+      if (pipB) pipB.hidden = callBusy() || (Boolean(PIPX) && !PL.supported);
+      muteB.setAttribute('aria-pressed', v.muted ? 'true' : 'false');
+      put(muteB, icon(v.muted ? 'mute' : 'speaker'));
+      const sp = `${t.num(d.speed)}×`;
+      speedB.textContent = sp; speedB.setAttribute('aria-label', t('Playback speed: {v}', { v: sp }));
+      time();
+      if (d.phase === 'error') {
+        const fmt = d.err?.check === 'video_format';
+        put(errBox, h('h3', null, t('Can\'t play this video')),
+          h('p', { role: 'alert' }, fmt ? formatLine() : t('{reason} Try again{v}.', { reason: plain(d.err), v: d.openWith ? t(', or open it with another app') : '' })),
+          d.openWith ? btn(t('Open with…'), () => d.openWith(), { kind: 'pri', ic: 'ext' }) : null,
+          fmt ? null : btn(t('Try again'), () => { d.phase = 'loading'; d.err = null; draw(); void load(); }, { kind: d.openWith ? '' : 'pri' }),
+          !fmt && d.err?.check ? tbtn(t('Copy details'), () => copy(details(d.err))) : null);
+        errBox.hidden = false;
+        errBox.setAttribute('data-player-error', fmt ? 'format' : 'read');
+      } else { errBox.hidden = true; put(errBox); }
+    }
+    function time() {
+      const D = Number.isFinite(v.duration) ? v.duration : 0, T = Number(v.currentTime) || 0;
+      cur.textContent = hms(T); dur.textContent = hms(D);
+      if (!seeking) seek.value = String(D > 0 ? Math.round((1000 * T) / D) : 0);
+      seek.setAttribute('aria-valuetext', t('{time} of {length}', { time: hms(T), length: hms(D) }));
+    }
+    let seeking = false;
+    seek.addEventListener('input', () => { seeking = true; const D = Number(v.duration) || 0; if (D > 0) v.currentTime = (Number(seek.value) / 1000) * D; time(); wake(); });
+    seek.addEventListener('change', () => { seeking = false; time(); });
+    v.addEventListener('loadedmetadata', () => {
+      if (PL.cur !== d) return;
+      d.phase = 'ready'; v.playbackRate = d.speed; v.muted = d.muted;
+      if (d.at > 0 && Number(v.duration) > d.at) v.currentTime = d.at;
+      draw(); pipTell(); wake();
+    });
+    for (const ev of ['play', 'pause', 'ended', 'volumechange', 'ratechange']) v.addEventListener(ev, () => { draw(); pipTell(); if (ev === 'pause' || ev === 'ended') { scr.removeAttribute('data-faded'); clearTimeout(fadeT); } });
+    v.addEventListener('playing', () => { wait.hidden = true; });
+    v.addEventListener('waiting', () => { wait.hidden = false; });
+    v.addEventListener('timeupdate', () => {
+      // Drawn over (the lock, another screen): a video left behind stops.
+      if (!app.contains?.(v)) { v.pause?.(); return; }
+      d.at = Number(v.currentTime) || 0; time();
+    });
+    v.addEventListener('error', () => { if (PL.cur !== d || d.phase === 'error' || !v.getAttribute?.('src') && !v.src) return; const c = v.error?.code; fail(c === 3 || c === 4 ? { check: 'video_format' } : { check: 'video_read', message: v.error?.message || t('The video stopped loading.') }); });
+    v.addEventListener('leavepictureinpicture', () => { draw(); });
+    // A tap on the picture: the controls (or they fade at once while it plays); a swipe down closes the player.
+    let sw = null, swiped = false;
+    stage.addEventListener('pointerdown', (ev) => { if (ev.button > 0 || d.phase === 'error') return; sw = { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0, moved: false }; swiped = false; });
+    stage.addEventListener('pointermove', (ev) => {
+      if (!sw) return;
+      const dy = (Number(ev.clientY) || 0) - sw.y, dx = (Number(ev.clientX) || 0) - sw.x;
+      if (!sw.moved && (dy < 12 || Math.abs(dx) > dy)) return;
+      sw.moved = true;
+      stage.style.transform = `translateY(${Math.max(0, dy)}px)`;
+      stage.style.opacity = String(Math.max(0.4, 1 - Math.max(0, dy) / 600));
+    });
+    const swipeEnd = (ev) => {
+      if (!sw) return;
+      const dy = (Number(ev?.clientY) || 0) - sw.y, moved = sw.moved;
+      sw = null; stage.style.transform = ''; stage.style.opacity = '';
+      if (!moved) return;
+      swiped = true;
+      if (dy > PL_SWIPE) close();
+    };
+    stage.addEventListener('pointerup', swipeEnd);
+    stage.addEventListener('pointercancel', () => { sw = null; stage.style.transform = ''; stage.style.opacity = ''; });
+    stage.addEventListener('click', () => {
+      if (swiped) { swiped = false; return; }
+      if (d.phase !== 'ready') return;
+      if (scr.getAttribute('data-faded') != null || !playing()) wake();
+      else { clearTimeout(fadeT); scr.setAttribute('data-faded', ''); }
+    });
+    // Keys: Space or K play and pause, the arrows 5 s, M mute, Escape closes (a sheet's own Escape first).
+    scr.addEventListener('keydown', (ev) => {
+      if (S.sheet) return;
+      const tag = ev.target?.tagName, k = ev.key;
+      if (k === 'Escape') { ev.preventDefault?.(); close(); return; }
+      if (d.phase !== 'ready') return;
+      if ((k === ' ' || k === 'k') && tag !== 'BUTTON' && tag !== 'INPUT') { ev.preventDefault?.(); void toggle(); }
+      else if ((k === 'ArrowLeft' || k === 'ArrowRight') && tag !== 'INPUT') { ev.preventDefault?.(); v.currentTime = Math.max(0, (Number(v.currentTime) || 0) + (k === 'ArrowLeft' ? -PL_SKIP : PL_SKIP)); time(); wake(); }
+      else if (k === 'm') { v.muted = !v.muted; d.muted = v.muted; draw(); wake(); }
+      else wake();
+    });
+    // The shell's picture in picture: the video alone, playing on; back to the full player after. Its window's buttons.
+    PL.mode = (on) => { if (PL.cur !== d) return; scr.setAttribute('data-faded', ''); if (!on) { draw(); wake(); } };
+    PL.act = (a) => {
+      if (PL.cur !== d) return;
+      if (a === 'play' && !playing()) void toggle();
+      else if (a === 'pause' && playing()) void toggle();
+      else if (a === 'close') { v.pause?.(); close(); }
+    };
+    const onResize = () => { rectTold = null; pipTell(); };
+    globalThis.addEventListener?.('resize', onResize);
+    S.leave = () => {
+      clearTimeout(fadeT);
+      d.at = Number(v.currentTime) || d.at;
+      v.pause?.();
+      try { if (document.pictureInPictureElement === v) void document.exitPictureInPicture?.()?.catch?.(() => {}); } catch {}
+      v.removeAttribute?.('src'); try { v.load?.(); } catch {}
+      if (d.own && d.src) { try { URL.revokeObjectURL(d.src); } catch {} }
+      d.src = null; d.own = false;
+      if (d.phase === 'ready') d.phase = 'loading';
+      if (PL.act && PL.cur === d) { PL.act = null; PL.mode = null; }
+      globalThis.removeEventListener?.('resize', onResize);
+      if (PIPX && told !== '0') void Promise.resolve(PIPX.set({ on: false })).catch(() => {});
+      if (PL.inPip) pipMode(false);
+    };
+    async function load() {
+      try {
+        let u;
+        if (d.url) {
+          u = await d.url();
+          if (!u) throw { check: 'video_gone', message: t('The clip is not here now: the phone that has it is offline.') };
+        } else {
+          const x = await d.read(), type = videoType(x.name ?? d.name) ?? d.type ?? 'video/mp4';
+          d.bytes = x.bytes ?? null;
+          d.blob = x.blob && x.blob.type === type ? x.blob : new Blob([x.blob ?? x.bytes], { type });
+          u = URL.createObjectURL(d.blob); d.own = true;
+        }
+        if (PL.cur !== d || !app.contains?.(v)) { if (d.own) { try { URL.revokeObjectURL(u); } catch {} d.own = false; } return; }
+        d.src = u; v.src = u;
+        // Started at once (the tap that opened it): a page that refuses autoplay shows the big Play instead.
+        void Promise.resolve(v.play?.()).catch((e) => { if (e?.name === 'NotSupportedError') fail({ check: 'video_format' }); else draw(); });
+      } catch (e) { fail(e); }
+    }
+    mount(scr);
+    draw();
+    void load();
+    return () => {
+      // A call that comes in or starts: the video pauses (its sound over a call), once per call; never small then.
+      const busy = callBusy();
+      if (busy && !callPaused && playing()) { v.pause?.(); callPaused = true; }
+      if (!busy) callPaused = false;
+      if (pipB) pipB.hidden = busy || (Boolean(PIPX) && !PL.supported);
+      pipTell();
+    };
   });
   screen('select-text', {}, () => {
     const tx = SEL.cur;
@@ -8255,7 +8537,9 @@
       title.textContent = titleIn(e);
       void fetchAssets(e);
       const frame = (a, i, cls, label = t('Picture {n}', { n: i + 1 })) => (V.assets && !V.missing.includes(a.sha256) ? assetPic(a, label, cls) : h('span', { class: `${cls} mk-wait`, role: 'img', 'aria-label': V.assets ? t('Not here: the seller is offline') : label }));
-      const clip = e.media ? (V.assets && !V.missing.includes(e.media.sha256) ? (() => { const m = h(String(e.media.type).startsWith('audio/') ? 'audio' : 'video', { class: 'mk-clip', controls: true, preload: 'metadata', 'aria-label': t('Preview clip') }); void assetUrl(e.media).then((u) => { if (u) m.src = u; }); return m; })() : h('span', { class: 'mk-clip mk-wait', role: 'img', 'aria-label': t('Loading the clip') })) : null;
+      // A sound plays in place; a video shows its first frame, a tap plays it full screen (the player).
+      const clip = e.media ? (V.assets && !V.missing.includes(e.media.sha256) ? (String(e.media.type).startsWith('audio/') ? (() => { const m = h('audio', { class: 'mk-clip', controls: true, preload: 'metadata', 'aria-label': t('Preview clip') }); void assetUrl(e.media).then((u) => { if (u) m.src = u; }); return m; })()
+        : clipTile({ url: () => assetUrl(e.media), type: e.media.type, label: t('Play the preview clip'), title: t('Preview clip') })) : h('span', { class: 'mk-clip mk-wait', role: 'img', 'aria-label': t('Loading the clip') })) : null;
       put(body,
         h('div', { class: 'mk-gallery', role: 'group', 'aria-label': t('Pictures') }, e.cover ? h('span', { class: 'mk-pic hero' }, h('img', { src: photoSrc(e.cover), alt: t('Cover') })) : null, (e.gallery ?? []).map((a, i) => frame(a, i, 'mk-pic hero'))),
         h('div', { class: 'pad stack' },
@@ -8686,8 +8970,11 @@
         const r = V.prof?.mine ? { assets: [{ sha256: c.sha256, type: 'video/mp4' }] } : await backend.call('POST', '/api/profile/fetch', { did, want: [c.sha256] });
         const a = r.assets?.[0];
         if (!a) { put(slot, h('p', { class: 'help' }, t('Not here: their phone is offline.'))); return; }
-        const u = await pfAssetUrl(c.sha256, a.type), m = h(String(a.type).startsWith('audio/') ? 'audio' : 'video', { class: 'mk-clip', controls: true, preload: 'metadata', 'aria-label': t('Clip') });
-        if (u) m.src = u;
+        const u = pfAssetUrl(c.sha256, a.type);
+        // A video: full screen in the player (Back comes back here); a sound plays in place.
+        if (!String(a.type).startsWith('audio/')) { put(slot); await playerOpen({ name: t('Clip'), type: a.type, url: () => u }); return; }
+        const m = h('audio', { class: 'mk-clip', controls: true, preload: 'metadata', 'aria-label': t('Clip') }), x = await u;
+        if (x) m.src = x;
         put(slot, m);
       } catch (e) { put(slot, inlineError(e)); }
     };

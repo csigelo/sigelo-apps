@@ -638,6 +638,45 @@ a.row.blink { text-decoration: none; }
 @keyframes rskel { to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .rskel i { animation: none; opacity: 1; } }
 
+/* ---- The player (a video in the app): full screen over the app (the call bar and the call screen stay above it),
+   the picture black in both themes as media viewers are, its controls on solid dark bars (contrast on any frame), 44 px
+   targets; they fade 3 s after a tap while it plays ([data-faded]), never under reduced motion's animation. The error
+   card follows the theme. In the Android app's small window ([data-pip] on the body) only the picture shows. */
+.screen[data-player] { position: fixed; inset: 0; z-index: 19; min-height: 0; background: #000; color: #fff; overflow: hidden; }
+body[data-call] .screen[data-player] { top: calc(48px + env(safe-area-inset-top)); }
+.screen[data-player] > .top { position: absolute; top: 0; inset-inline: 0; z-index: 2; padding-top: max(var(--s1), env(safe-area-inset-top)); background: rgba(0,0,0,.6); border-bottom: 0; color: #fff; transition: opacity .2s; }
+.screen[data-player] > .body { position: absolute; inset: 0; display: flex; }
+.pstage { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; min-width: 0; touch-action: pan-x; }
+.pvideo { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.pbig { position: absolute; display: inline-flex; align-items: center; justify-content: center; width: 72px; height: 72px; border: 0; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; cursor: pointer; }
+.pbig .ic { width: 36px; height: 36px; }
+.pwait { position: absolute; pointer-events: none; }
+.pwait .spin, .pskel .spin { width: 32px; height: 32px; border-width: 3px; border-color: rgba(255,255,255,.25); border-top-color: #fff; }
+.pload { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s2); padding: var(--s4); text-align: center; opacity: 0; animation: rskel .2s ease-out .1s forwards; }
+.pload p { margin: 0; } .pload small { color: rgba(255,255,255,.75); }
+.pskel { display: flex; align-items: center; justify-content: center; width: min(100%, 480px); aspect-ratio: 16 / 9; border-radius: 8px; background: #1c1c1c; }
+.perr { position: relative; max-width: 420px; margin: var(--s4); padding: var(--s4); border-radius: var(--r); background: var(--surface); color: var(--text); display: flex; flex-direction: column; gap: var(--s3); }
+.perr h3 { margin: 0; font-size: 18px; } .perr p { margin: 0; }
+.screen[data-player] > .pbar { position: absolute; inset-inline: 0; bottom: 0; z-index: 2; padding: var(--s2) var(--s2) max(var(--s2), env(safe-area-inset-bottom)); background: rgba(0,0,0,.6); transition: opacity .2s; }
+.pbar .prow { display: flex; align-items: center; gap: var(--s1); }
+.pbar .sp { flex: 1; }
+.pbar .ib, .screen[data-player] > .top .ib { color: #fff; }
+.pbar .ib[aria-pressed="true"] { background: rgba(255,255,255,.2); }
+.ptime { font-size: 14px; font-variant-numeric: tabular-nums; color: #fff; } .psep { color: rgba(255,255,255,.75); font-size: 14px; }
+.pseek { display: block; width: 100%; min-height: 44px; margin: 0; accent-color: #fff; background: none; cursor: pointer; }
+.pspeed { min-width: 44px; min-height: 44px; padding: 0 var(--s2); border: 0; border-radius: 22px; background: none; color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+.screen[data-player] :focus-visible { outline-color: #fff; }
+.screen[data-player][data-faded] > .top, .screen[data-player][data-faded] > .pbar { opacity: 0; pointer-events: none; }
+.screen[data-player][data-faded] { cursor: none; }
+@media (prefers-reduced-motion: reduce) { .screen[data-player] > .top, .screen[data-player] > .pbar { transition: none; } .pload { animation: none; opacity: 1; } .pwait .spin, .pskel .spin { animation: none; } }
+body[data-pip] > :not(#app), body[data-pip] #app > :not([data-player]), body[data-pip] .screen[data-player] > :not(.body), body[data-pip] .pstage > :not(.pvideo) { display: none !important; }
+body[data-pip] .screen[data-player] { top: 0; }
+body[data-pip] #app { padding-top: 0; }
+/* A clip's frame (a market entry's, a profile post's): its first picture, a play mark; a tap plays it full screen. */
+.vtile { position: relative; display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9; height: auto; padding: 0; border: 0; overflow: hidden; background: #000; cursor: pointer; }
+.vtile .vt-frame { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.vt-play { position: absolute; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; }
+
 /* ---- Market (design/market.md §5): cards, pictures in grey frames of their size until their bytes are here, the
    editor's strips, the formatting bar. 8 px rhythm; targets 44 px; tokens only, so both themes follow. */
 .mk-pic { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 48px; height: 48px; border-radius: 8px; overflow: hidden; background: var(--surface-2); color: var(--text-2); }

@@ -607,6 +607,34 @@ element's tags are dropped, a picture becomes its alt text. Nothing in the file 
 page's CSP (`img-src 'self' blob:`) is the second wall. "Shown without scripts or remote content" heads it. A link opens
 in the system's browser only after "Open this link?" shows its address.
 
+## Player
+
+A video (`.mp4`, `.m4v`, `.webm`, `.mov`, `.mkv`, `.3gp`, or a `video/*` type, up to 64 MiB) whose bytes this page holds
+opens in the app's player, full screen, as the reader takes a document: from a chat's bubble (received, or mine with the
+chat's copy kept), the chat's Media and Files tabs, Files (by its transfer; a deleted chat's), a group's file; a market
+entry's clip and a profile post's clip open there too, from the URL their screen already holds (a sound still plays in
+place). The bytes are read once (`GET /api/files/data`, as Save reads them) into one object URL, revoked when the player
+closes; "Loading the video…" shows meanwhile. It plays in the page's own `<video>` (`playsinline`): **the codecs are the
+system WebView's (Android) or the browser's**, nothing of ours (no ffmpeg); one it cannot decode shows "This video cannot
+be played here: the format is not supported by this phone's player." and **Open with…** (the system's way, as before).
+Controls: play and pause, a seek bar with the time (Position, its value said as "0:45 of 1:30"), mute, speed (1×, 1.5×,
+2×), More (Open with…, Save to gallery or Downloads), and picture in picture where there is one; they fade 3 s after a tap
+while it plays and come back at a tap (never while the keyboard is on one of them). Back (the screen's, the system's),
+Escape and a swipe down close it, and playback ends with it. Keys: Space or K, the arrows (5 s), M. The device may turn to
+landscape (nothing locks the orientation). With the screen off it plays on only as far as the WebView or the browser
+does: a foreground media service for the player is out of scope. A call coming in or starting pauses it, once.
+
+**Picture in picture.** The Android app: while a video is ready in the player and no call is live or ringing (the call object's
+view, the call screen, the call bar), the page tells the shell `pip {on: true, playing, w, h}` (else `{on: false}`) and
+where the picture sits, `pip-rect {x, y, w, h}` (CSS px). Home then shrinks the app to a small window of the video's
+aspect, grown from that rect (Android 12+ by itself while it plays: `setAutoEnterEnabled`; seamless resize off), with one
+action, Pause or Play; the player's own button asks `pip {…, enter: true}`. The shell also refuses while a call's audio is
+on (the audio mode not normal), or the lock is up. Its events: `{ev:"pip", on}` (the page shows the video alone,
+`body[data-pip]`, playing on; out of it, the full player), `{ev:"pip-action", action}` (`play`, `pause`; `close` when the
+window was dismissed: playback ends and the player closes). Back to full screen after the app lock's minutes asks the
+screen lock, as a return does. The GTK app has none. A browser tab: the browser's own (`requestPictureInPicture`) on the
+same button where `document.pictureInPictureEnabled`, else no button.
+
 ## Remote
 
 `ui --remote [--listen <ip>] [--name <control>] [--scope read|chat|all]` adds a listener on a LAN address

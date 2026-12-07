@@ -359,11 +359,11 @@
   },
   "vendor/ui.css": {
    "from": "apps/agent/ui.css",
-   "sha256": "19c48b3e5779142f199a6109171c91060abd6f0a4780770fdfb67b7586634583"
+   "sha256": "7e10e2abea50122d8fa8625bcaf401ff9ef36d075d23125a0e2d6e9e7442d7b8"
   },
   "vendor/ui.js": {
    "from": "apps/agent/ui.js",
-   "sha256": "ae8f8df2289d17a0c65be6a615eb5b58556eda017fef98544f3d7e83e8000930"
+   "sha256": "5172d44c1a29312d65de6f53d9e3089301476063b05bf97877cd1738d41f2ea0"
   }
  }
 }

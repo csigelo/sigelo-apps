@@ -6,18 +6,29 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.KeyguardManager;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Icon;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Rational;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -92,13 +103,24 @@ import java.util.regex.Pattern;
  * app leaves the screen (onPause, still in front: allowed) and keeps this process, this WebView and its relay
  * connection alive; Back on the first screen then moves the task back instead of finishing it. Built in push
  * (PushClient, started at each start by UnifiedPush.refresh) keeps the process the same way, and Back does the same.
+ *
+ * Picture in picture (SigeloBridge "pip", "pip-rect"; the manifest's supportsPictureInPicture): while the page's player has a
+ * video ready and no call is live or ringing (the page's word; here, no call audio either), leaving the app (Home: onUserLeaveHint,
+ * or Android 12+'s auto-enter while it plays) shrinks it to a small window of the video's aspect, grown from the picture's rect
+ * (setSourceRectHint), with one action, Pause or Play (a broadcast to this activity, back to the page as {ev:"pip-action"});
+ * the page is told {ev:"pip", on} and shows the video alone. Out of it: the full player again (the screen lock asked as at a
+ * return when away that long); its close (the window dismissed): {ev:"pip-action", action:"close"}, playback ends.
  */
 public final class MainActivity extends Activity {
     static final String HOST = "appassets.androidplatform.net";
     static final String ORIGIN = "https://" + HOST;
     static final String START = ORIGIN + "/index.html";
 
-    private static final int REQ_FILE = 1, REQ_CAMERA = 2, REQ_AUTH = 3, REQ_NOTIFY = 4;
+    private static final int REQ_FILE = 1, REQ_CAMERA = 2, REQ_AUTH = 3, REQ_NOTIFY = 4, REQ_PIP_PLAY = 5, REQ_PIP_PAUSE = 6;
+    /** The small window's actions come back as this broadcast (ours only: setPackage, an immutable PendingIntent). */
+    static final String PIP_ACTION = "io.sigelo.app.PIP", EXTRA_PIP = "pip";
+    /** The widest and the tallest small window asked (Android allows 1:2.39 to 2.39:1; a little inside it). */
+    private static final int PIP_LONG = 235, PIP_SHORT = 100;
     /** WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | APPEARANCE_LIGHT_NAVIGATION_BARS (API 30). */
     private static final int LIGHT_BARS = 8 | 16;
     /** The page's asks (SigeloBridge "unlock"): not asked again within this long of the last confirmation (elapsed time, ms). */
@@ -168,6 +190,7 @@ public final class MainActivity extends Activity {
         running = new WeakReference<>(this);
         if (saved == null) HeldShare.sweep(this);
         if (saved == null) BigFiles.sweep(this);
+        pipListen();
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         web = new WebView(this);
         // The WebView in a frame: from Android 15 the window is edge to edge (targetSdk 36 cannot opt out on Android 16), and
@@ -345,6 +368,7 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         if (handedOver) return;   // a second instance waiting for its shared file's stream: no page, no lock of its own
+        stoppedNow = false;
         if (awayAt >= 0 && bridge != null && SystemClock.elapsedRealtime() - awayAt >= bridge.lockAfter() * 60_000L) locked = true;
         awayAt = -1;
         // Our own prompt in front (afterAuth set) hid this activity: its answer comes in onActivityResult.
@@ -354,6 +378,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         if (afterAuth == null) awayAt = SystemClock.elapsedRealtime();
+        stoppedNow = true;
+        if (pipLeft) pipClosed();
         super.onStop();
     }
 
@@ -365,6 +391,7 @@ public final class MainActivity extends Activity {
             return;
         }
         locked = true;
+        if (pipOn) pipApply();   // never small while the lock is up
         if (web != null) web.setVisibility(View.INVISIBLE);
         // Not confirmed: to the background, still locked; asked again when it comes back (onStart).
         confirmCredential(this::showPage, () -> moveTaskToBack(true));
@@ -372,6 +399,7 @@ public final class MainActivity extends Activity {
 
     private void showPage() {
         locked = false;
+        if (pipOn) pipApply();   // auto-enter again, now that the page shows
         if (web != null) web.setVisibility(View.VISIBLE);
     }
 
@@ -390,6 +418,8 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (handedOver) return;
+        resumedNow = true;
+        if (pipLeft) pipBack();
         if (web != null) web.onResume();
         UnifiedPush.seen(this);   // a push wake's notification: the app is open, the page fetches
     }
@@ -400,7 +430,9 @@ public final class MainActivity extends Activity {
             super.onPause();
             return;
         }
-        if (web != null) web.onPause();   // animations only: the page's JavaScript (the carrier) runs on
+        resumedNow = false;
+        // animations only: the page's JavaScript (the carrier) runs on. In the small window not even those: the video plays.
+        if (web != null && !isInPictureInPictureMode()) web.onPause();
         StayConnected.follow(this, StayConnected.on(this));
         super.onPause();
     }
@@ -413,6 +445,8 @@ public final class MainActivity extends Activity {
         }
         if (running.get() == this) running = new WeakReference<>(null);
         if (isFinishing()) StayConnected.follow(this, false);
+        if (pipReceiver != null) unregisterReceiver(pipReceiver);
+        pipReceiver = null;
         if (bridge != null) bridge.close();
         if (web != null) web.destroy();
         web = null;
@@ -458,6 +492,8 @@ public final class MainActivity extends Activity {
         public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
             // A page loading (a start, Reload the app, a profile switch): Back is the page's until it says otherwise.
             if (v == web) backRoot(false);
+            // No player in a page loading: never small until it says so.
+            if (v == web) pip(false, false, 16, 9, false);
         }
 
         @Override
@@ -727,6 +763,158 @@ public final class MainActivity extends Activity {
         d.setSystemUiVisibility(light ? d.getSystemUiVisibility() | flags : d.getSystemUiVisibility() & ~flags);
         // Android 11+: the theme's light bars are the insets controller's, which the flags above do not undo alone.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && w.getInsetsController() != null) w.getInsetsController().setSystemBarsAppearance(light ? LIGHT_BARS : 0, LIGHT_BARS);
+    }
+
+    // ---------------------------------------------------------------- picture in picture (the page's player)
+
+    /** May the app go small (the page's word), is its video playing, its size; the picture's rect in the window; elapsedRealtime it went small. */
+    private boolean pipOn, pipPlaying, pipLeft;
+    /** Between onResume and onPause; between onStop and onStart (out of the small window: which way it went, in any order). */
+    private boolean resumedNow, stoppedNow;
+    private int pipW = 16, pipH = 9;
+    private Rect pipRect;
+    private long pipAt = -1;
+    private BroadcastReceiver pipReceiver;
+
+    /** The small window's Play and Pause (pipAction): broadcast to this process only, then to the page as {ev:"pip-action"}. */
+    private void pipListen() {
+        pipReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                String a = i.getStringExtra(EXTRA_PIP);
+                if (bridge != null && ("play".equals(a) || "pause".equals(a))) bridge.pipAction(a);
+            }
+        };
+        IntentFilter f = new IntentFilter(PIP_ACTION);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(pipReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(pipReceiver, f);
+    }
+
+    /** Picture in picture on this phone (a device may leave it out, or the user turned it off for the app). */
+    private boolean pipSupported() {
+        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    /** A call's audio on this phone (ours, CallService's mode; or another app's, or the system's own): never small then. */
+    private boolean callAudio() {
+        AudioManager am = getSystemService(AudioManager.class);
+        return am != null && am.getMode() != AudioManager.MODE_NORMAL;
+    }
+
+    /**
+     * The page's word (SigeloBridge "pip", main thread): on while a video is ready in its player and no call is live or ringing,
+     * playing or not, the video's size; enter: small now (the player's button). → false: no picture in picture here.
+     */
+    boolean pip(boolean on, boolean playing, int w, int h, boolean enter) {
+        if (!pipSupported()) {
+            pipOn = pipPlaying = false;
+            return false;
+        }
+        pipOn = on;
+        pipPlaying = on && playing;
+        if (on) {
+            pipW = w;
+            pipH = h;
+        } else {
+            pipRect = null;
+        }
+        pipApply();
+        if (on && enter) pipEnter();
+        return true;
+    }
+
+    /** Where the video's picture sits in the page (CSS px; SigeloBridge "pip-rect"): in the window's pixels, the shrink's start. */
+    void pipRect(int x, int y, int w, int h) {
+        if (web == null) return;
+        float k = getResources().getDisplayMetrics().density;   // the page's viewport is the device's width: 1 CSS px = density px
+        int[] at = new int[2];
+        web.getLocationInWindow(at);
+        pipRect = new Rect(at[0] + Math.round(x * k), at[1] + Math.round(y * k), at[0] + Math.round((x + w) * k), at[1] + Math.round((y + h) * k));
+        if (pipOn) pipApply();
+    }
+
+    /** The small window's one action: Pause while the video plays, Play while it is paused. */
+    private RemoteAction pipAction(boolean playing) {
+        Intent i = new Intent(PIP_ACTION).setPackage(getPackageName()).putExtra(EXTRA_PIP, playing ? "pause" : "play");
+        PendingIntent pi = PendingIntent.getBroadcast(this, playing ? REQ_PIP_PAUSE : REQ_PIP_PLAY, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        String label = getString(playing ? R.string.pip_pause : R.string.pip_play);
+        return new RemoteAction(Icon.createWithResource(this, playing ? R.drawable.ic_pip_pause : R.drawable.ic_pip_play), label, label, pi);
+    }
+
+    /** The window's parameters now: the video's aspect (kept inside Android's limits), the rect, the action; Android 12+ auto-enter while it plays. */
+    private PictureInPictureParams pipParams() {
+        int w = pipW, h = pipH;
+        if ((long) w * PIP_SHORT > (long) h * PIP_LONG) {
+            w = PIP_LONG;
+            h = PIP_SHORT;
+        } else if ((long) h * PIP_SHORT > (long) w * PIP_LONG) {
+            w = PIP_SHORT;
+            h = PIP_LONG;
+        }
+        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder().setAspectRatio(new Rational(w, h))
+                .setActions(Collections.singletonList(pipAction(pipPlaying)));
+        if (pipRect != null) b.setSourceRectHint(pipRect);
+        boolean auto = pipOn && pipPlaying && !locked && !callAudio();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) b.setAutoEnterEnabled(auto).setSeamlessResizeEnabled(false);
+        return b.build();
+    }
+
+    private void pipApply() {
+        try {
+            setPictureInPictureParams(pipParams());
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            // refused (a size Android will not take, or the activity going): as it was
+        }
+    }
+
+    /** Small now, if the page allows it and nothing forbids it (the lock up, a call's audio). */
+    private void pipEnter() {
+        if (!pipOn || locked || callAudio() || isInPictureInPictureMode()) return;
+        try {
+            enterPictureInPictureMode(pipParams());
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            // not now (Android refused it): the app leaves as it would have
+        }
+    }
+
+    /** Home (or Recents) while a video plays: small. Android 12+ goes small by itself (setAutoEnterEnabled), so not twice. */
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (Build.VERSION.SDK_INT < 31 && pipPlaying) pipEnter();   // 31: Android 12, VERSION_CODES.S
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean in, Configuration c) {
+        super.onPictureInPictureModeChanged(in, c);
+        if (handedOver) return;
+        if (bridge != null) bridge.pipChanged(in);
+        if (in) {
+            pipAt = SystemClock.elapsedRealtime();
+            pipLeft = false;
+        } else if (resumedNow) {
+            pipBack();        // tapped back to full screen, resumed already
+        } else if (stoppedNow) {
+            pipClosed();      // dismissed, stopped already
+        } else {
+            pipLeft = true;   // the one that follows says which: onResume (full screen) or onStop (dismissed)
+        }
+    }
+
+    /** The small window dismissed: playback ends ({ev:"pip-action", action:"close"}); away since it went small. */
+    private void pipClosed() {
+        pipLeft = false;
+        if (pipAt >= 0) awayAt = awayAt >= 0 ? Math.min(awayAt, pipAt) : pipAt;
+        pipAt = -1;
+        if (bridge != null) bridge.pipAction("close");
+    }
+
+    /** Back to full screen from the small window: the screen lock asked as at a return, when away that long since it went small. */
+    private void pipBack() {
+        pipLeft = false;
+        if (pipAt >= 0 && bridge != null && SystemClock.elapsedRealtime() - pipAt >= bridge.lockAfter() * 60_000L) locked = true;
+        pipAt = -1;
+        if (locked && afterAuth == null) lockNow();
     }
 
     void modeChanged() {

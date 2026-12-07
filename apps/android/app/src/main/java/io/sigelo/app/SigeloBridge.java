@@ -142,6 +142,11 @@ import javax.net.ssl.SSLSocketFactory;
  *          during a call): the caller restarts ICE.
  *   The shell's own event, no id: {ev:"open", tag} when one of our notifications is tapped (MainActivity
  *          onNewIntent; at a start by the tap, kept until the page's port is open, then posted once).
+ *   pip, pip-rect   picture in picture for the page's player (MainActivity.pip): {on, playing?, w?, h?, enter?} → {supported}: on
+ *          while a video is ready there and no call is live or ringing (playing: its action and Android 12+'s auto-enter; w and h
+ *          its size, 1 to PIP_MAX; enter: small now); {x, y, w, h} the picture's rect in CSS px. Refused "pip" (a size out of
+ *          range). Its events, no id: {ev:"pip", on} into or out of the small window; {ev:"pip-action", action} its Play or
+ *          Pause (play | pause), or close when it was dismissed.
  *   share-take, share-drop   share into sigelo (MainActivity's ACTION_SEND, shared below): one share held here, a second
  *          replacing it, told to the page as {ev:"share", text} or {ev:"share", name, type, size} (at once, and again to each
  *          new port while it is held), or {ev:"share", error:{check, message}} when refused here (a file:// or this app's own
@@ -178,6 +183,8 @@ public final class SigeloBridge {
      */
     static final String CHANNEL = "messages_high", OPEN = "io.sigelo.app.OPEN", EXTRA_OPEN = "open";
     private static final int NOTE_MAX = 100;
+    /** The largest side a picture in picture size or rect may name (platform-android.mjs PIP_MAX). */
+    private static final int PIP_MAX = 16384;
     /** The app lock's choices: minutes away before the screen lock is asked again at a return. */
     static final int[] LOCK_AFTER = {1, 5, 15, 60};
 
@@ -717,6 +724,30 @@ public final class SigeloBridge {
                 activity.backRoot(Boolean.TRUE.equals(m.opt("root")));
                 post(to, ok(id));
                 break;
+            case "pip": {
+                boolean on = Boolean.TRUE.equals(m.opt("on"));
+                int w = m.optInt("w", 16), h = m.optInt("h", 9);
+                if (on && (w < 1 || h < 1 || w > PIP_MAX || h > PIP_MAX)) {
+                    fail(to, id, "pip", "w, h: 1 to " + PIP_MAX);
+                    break;
+                }
+                try {
+                    post(to, ok(id).put("supported", activity.pip(on, Boolean.TRUE.equals(m.opt("playing")), w, h, Boolean.TRUE.equals(m.opt("enter")))));
+                } catch (JSONException e) {
+                    fail(to, id, "pip", "no answer");
+                }
+                break;
+            }
+            case "pip-rect": {
+                int x = m.optInt("x", 0), y = m.optInt("y", 0), w = m.optInt("w", 0), h = m.optInt("h", 0);
+                if (w < 1 || h < 1 || w > PIP_MAX || h > PIP_MAX || Math.abs(x) > PIP_MAX || Math.abs(y) > PIP_MAX) {
+                    fail(to, id, "pip", "a rect of whole pixels");
+                    break;
+                }
+                activity.pipRect(x, y, w, h);
+                post(to, ok(id));
+                break;
+            }
             case "app-settings":
                 try {
                     big.appSettings();
@@ -922,6 +953,26 @@ public final class SigeloBridge {
         if (port == null) return;
         try {
             post(port, new JSONObject().put("ev", "hangup"));
+        } catch (JSONException e) {
+            // nothing to say it with
+        }
+    }
+
+    /** Into or out of the small window (MainActivity, main thread): {ev:"pip", on}; the page shows the video alone while on. */
+    void pipChanged(boolean on) {
+        if (port == null) return;
+        try {
+            post(port, new JSONObject().put("ev", "pip").put("on", on));
+        } catch (JSONException e) {
+            // nothing to say it with
+        }
+    }
+
+    /** The small window's Play or Pause, or its close (MainActivity, main thread): {ev:"pip-action", action} to the page's player. */
+    void pipAction(String action) {
+        if (port == null) return;
+        try {
+            post(port, new JSONObject().put("ev", "pip-action").put("action", action));
         } catch (JSONException e) {
             // nothing to say it with
         }
