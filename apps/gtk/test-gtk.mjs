@@ -31,7 +31,9 @@ const S = join(P, 'share', 'sigelo-app');
 const want = ['bin/sigelo-app', 'share/applications/io.sigelo.App.desktop', 'share/icons/hicolor/scalable/apps/io.sigelo.App.svg', 'share/sigelo-app/sigelo-app.js',
   'share/sigelo-app/lib/remote-client.mjs', 'share/sigelo-app/lib/jcs.js', 'share/sigelo-app/lib/noble-ciphers/chacha.js', 'share/sigelo-app/web/start.html', 'share/sigelo-app/web/ui.js',
   'share/sigelo-app/web/shim-zlib.mjs', 'share/sigelo-app/web/shim-kdf.mjs', 'share/sigelo-app/web/seed-check.mjs', 'share/sigelo-app/web/monero-words.js', 'share/sigelo-app/web/welcome.mjs',
-  'share/sigelo-app/web/words-lock.mjs'];
+  'share/sigelo-app/web/words-lock.mjs',
+  // Monero's twelve word lists where the installed sigelo has them (0.1.25 or later); English otherwise.
+  ...['mnemonic.js', 'monero-wordlists.js'].filter((f) => existsSync(join(ROOT, 'apps', 'contact', 'node_modules', 'sigelo', 'dist', f))).map((f) => `share/sigelo-app/web/${f}`)];
 ok('install.sh --prefix: the launcher, desktop file, icon, app and page files', ins.status === 0 && want.every((f) => existsSync(join(P, f))), ins.stderr + want.filter((f) => !existsSync(join(P, f))).join(' '));
 ok('install.sh: QR reading installed beside the page (apps/contact/qr-decode.mjs, qr.mjs), no "scanning off" warning', ['qr-decode.mjs', 'qr.mjs'].every((f) => existsSync(join(S, 'web', f))) && !/scanning off/.test(ins.stderr), ins.stderr);
 const pkgSrc = readFileSync(join(ROOT, 'apps', 'agent', 'package.json'), 'utf8');
@@ -171,8 +173,8 @@ const gjs = (vars) => new Promise((resolve) => { vars = { SIGELO_APP_DEBUG: '1',
 // beside it refuses busy, so the page's route does it (UI-API.md /api/agents/*). No relay here: the code is refused connect.
 {
   const web = readFileSync(join(S, 'web', 'ui.js'), 'utf8');
-  ok('installed page (design/ux1): Chats first, the New chat button, the enrol code big, the relay picker\'s Test', web.includes("stack: [{ view: 'chats' }]") && web.includes("'/api/agents/enrol-code'")
-    && web.includes("fabBtn('New chat'") && web.includes("h('p', { class: 'code' }, en.code)") && web.includes("'/api/relays/test'"));
+  ok('installed page (design/ux1): Chats first, the New button, the enrol code big, the relay picker\'s Test', web.includes("stack: [{ view: 'chats' }]") && web.includes("'/api/agents/enrol-code'")
+    && web.includes("fabBtn('New'") && web.includes("h('p', { class: 'code' }, en.code)") && web.includes("'/api/relays/test'"));
   const { request } = await import('node:http');
   const c = spawn(process.execPath, [CLI, 'ui', '--app', '--identity', human], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let so = '';

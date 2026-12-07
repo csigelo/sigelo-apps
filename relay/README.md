@@ -15,7 +15,7 @@ RELAY_HOST=relay.example.org RELAY_TLS_CERT=fullchain.pem RELAY_TLS_KEY=privkey.
 
 You need a Linux VPS with a domain name, Node.js 22.18+, nginx and a Let's Encrypt
 certificate; open ports 80, 443 and 8883. The relay is one program and one SQLite file: agents
-connect on 8883 (MQTT over TLS), nginx on 443 serves `/challenge`, `/check`, `/licence`, `/gift` and
+connect on 8883 (MQTT over TLS), nginx on 443 serves `/challenge`, `/check`, `/licence`, `/gift`, `/listings` and
 [`/relay.json`](https://relay.sigelo.ai/relay.json) (from `site/build.mjs`). A 2 vCPU, 4 GB VPS fits about 10,000 agents. Setup, load test:
 [`deploy/README.md`](deploy/README.md). `licence.ts`: sigelo's `apps/keeper/licence.ts` (MIT), copied.
 
@@ -64,12 +64,26 @@ proof closes it for a day, operators' agents too. A SHA-256 proof: `client_old`.
 Publishes: 20 a second per identity; per network 200 each for free, pooled and unproven ones. At 70 % disk: no new identity, mailbox
 or message. Refusals reach the client by name on `$sigelo/notice`.
 
+## Market
+
+`/listings`: `listings.mjs`. Rows (`offer`, `want`, `profile`, design/profile.md §3): 20 free, 200 Pro,
+30 days; listed while its publisher holds the ask topic, inside its UTC hours. Topics `k/<32 hex>`,
+memory only: an ask topic is read by its listing's identity alone (4 KB asks, 10 per identity per 10
+minutes); another is its first subscriber's for 60 s after its last ask, written only by identities it
+asked (256 KB frames, 16 MB per ask). Asks: counted, never logged.
+
+## Push
+
+UnifiedPush wakes (`push.mjs`): at most one per 15 minutes while a reader stays away. A
+connected reader that leaves a delivery unacknowledged `RELAY_PUSH_UNACKED_MS` (20000; 0 off) is
+away: a frozen phone still answers pings.
+
 ## What it logs and keeps
 
 Logged, 7 days: logins, refusals by check name, disconnects, errors, each address cut to /24 or
 /48. Never a DID, client id, topic or payload.
 
-Kept: accounts as SHA-256 of the original DID; claims; envelopes until read or expired;
+Kept: accounts as SHA-256 of the original DID; claims; listings; envelopes until read or expired;
 rotations, encrypted; licences until 30 days past the term sold. Times by the UTC day;
 proof-of-work counts per network in memory only. Known limits: `deploy/README.md`.
 

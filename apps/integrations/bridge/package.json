@@ -1,0 +1,10 @@
+{
+  "name": "sigelo-bridge",
+  "private": true,
+  "description": "A sigelo agent as a channel on Telegram: customers' messages to the desk as marked data, its replies back",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "bin": { "sigelo-bridge": "cli.mjs" },
+  "scripts": { "test": "node test.mjs" }
+}

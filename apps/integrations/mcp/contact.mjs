@@ -428,7 +428,9 @@ export async function load({ installed, id, env = process.env, clock, debug = ()
       const notes = err.split('\n').map((l) => l.replace(/^sigelo-agent: /, '')).filter(Boolean);
       let result = null;
       try { result = out.trim() ? JSON.parse(out) : null; } catch { result = out.trim(); }
-      if (code === 0 || code === 3) { done({ status: code === 3 ? 'pending' : notes.some((l) => l.includes('nothing pending here')) ? 'nothing' : 'done', ...(result !== null && { result }), notes }); return; }
+      // enrol --finish on the machine: exit 1 with "not joined within" when the operator's grant has not come yet: pending.
+      const waiting = code === 1 && args[1] === '--finish' && notes.some((l) => l.startsWith('enrol: not joined within'));
+      if (code === 0 || code === 3 || waiting) { done({ status: code !== 0 ? 'pending' : notes.some((l) => l.includes('nothing pending here')) ? 'nothing' : 'done', ...(result !== null && { result }), notes }); return; }
       fail(Object.assign(new Error(notes.join('; ') || `sigelo-agent ${args[0]}: exit ${code}`), { check: code === 2 ? 'usage' : code === null ? 'timeout' : 'enrol' }));
     });
   });

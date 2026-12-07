@@ -28,12 +28,17 @@
 //   → {op:"secure", id, on, door?}                 ← {id}         FLAG_SECURE on the window (no screenshot, no recents
 //                                                                 thumbnail) while a seed screen is up; door: the system
 //                                                                 Back swallowed too (a new identity's words, create.mjs)
+//   → {op:"back", id, root}                       ← {id}         would Back leave the app from here (ui.js sigeloBackRoot; watchBack,
+//                                                                 at each change of the page): true lets the system's predictive Back
+//                                                                 (its animation to the home screen) take over; false, the page's
 //   → {op:"bars", id, colour}                      ← {id}         the system bars (and the window behind the page) in the page's
 //                                                                 background, "#rrggbb": dark icons on a light one (no action bar)
 //   → {op:"reload", id}                            ← {id}         the page loaded again from its start (Settings → About)
 //   → {op:"clip-clear", id}                        ← {id}         the clipboard cleared (after the words were pasted)
 //   → {op:"clip-copy", id, text, clear}            ← {id}         text on the clipboard marked sensitive (no preview), cleared
 //                                                                 by the shell after `clear` seconds (stagenet words only)
+//   → {op:"copy", id, text}                        ← {id}         a message's text on the clipboard (ui.js Copy where the WebView
+//                                                                 refuses its own): plain, not sensitive, kept; 1 to SHARE_OUT_MAX
 //   → {op:"share", id, text}                       ← {id}         the system's share sheet with a ready-to-send message
 //                                                                 (a pairing or enrol code and its instructions link)
 //   → {op:"unlock", id, force?}                    ← {id}         the screen lock confirmed, before a screen that shows or
@@ -64,17 +69,24 @@
 //   → {op:"big-hash"|"big-stat", id, profile, doc} ← {id, name, size, mtime, sha256, hashes (base64)} | {id, size, mtime}
 //   GET ORIGIN/.big/<doc>?size=&mtime=&profile=&from=a&to=b (≤ 1 MiB; no Range header) ← 200 those bytes, 409 when size or mtime moved (fetch, no base64)
 //   → {op:"big-write", id, profile, part, offset, data} | big-flush | big-digest | big-drop {part} | big-free ← {id} | {id, sha256} | {id, free}
-//   → {op:"big-land", id, profile, part, name}    ← {id, uri, name}  the partial moved into Downloads (MediaStore; Android 9: the storage
-//                                                 permission asked at the first); refused "land" with why (no permission, no room)
-//   → {op:"big-open", id, uri | doc, name}        ← {id}         a file that landed (uri) or one this phone sent (doc), in the system's viewer
+//   → {op:"big-land", id, profile, part, name, gallery?} ← {id, uri, name}  the partial moved into Downloads (Save to Downloads, a
+//                                                 backup), or (gallery: a photo or a video, Save to gallery) into Pictures or Movies
+//                                                 (MediaStore; Android 9: the storage permission asked at the first); the operator's
+//                                                 tap only, never a file received; refused "land" with why (no permission, no room)
+//   → {op:"big-open", id, uri | doc, name}        ← {id}         a file kept here (doc: sent or received) or one an app of before
+//                                                 put in Downloads (uri), in the system's viewer
 //   → {op:"big-awake", id, on}                    ← {id}         FLAG_KEEP_SCREEN_ON while a transfer moves
-//   → {op:"stay", id, on?, battery?, notifications?} ← {id, on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet}  Stay connected
+//   → {op:"stay", id, on?, battery?, notifications?, maker?, makerDone?} ← {id, on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet,
+//                                                 maker, makerOwn, makerDone}  Stay connected
 //                                                 (StayConnected.java): on kept for the phone (default true; not per profile), the foreground
 //                                                 service follows; battery true: the system's prompt, each tap; notifications true: the system's
 //                                                 prompt while Android still shows it, else (notifyBlocked) the app's notification settings, or
 //                                                 the messages channel's own page when that channel is what is off or silent (notifyQuiet);
 //                                                 false only remembers the page's why was declined; exempt: battery optimisation off for the
 //                                                 app; notify: notifications allowed (the permission, the app's switch, the channel not off).
+//                                                 maker: one of MAKERS (Build.MANUFACTURER; Redmi and POCO as xiaomi), else "": a maker
+//                                                 that stops apps beyond Android's rules; maker true opens its own page (makerOwn: one
+//                                                 resolves here), else the app's info page; makerDone kept for the install.
 //                                                 Anything but booleans refused "stay"
 //   → {op:"push", id, mode?, distributor?}        ← {id, mode, on, state, reason, distributors: [{id, name}], distributor, endpoint, p256dh, auth}
 //                                                 Push for the phone (not per profile): mode builtin (the default:
@@ -83,8 +95,14 @@
 //                                                 means app) or off (both ended, the keys erased); state off | none (no distributor) | pick
 //                                                 (several, none chosen) | registering | ok (endpoint, p256dh, auth given) | failed (reason) |
 //                                                 unregistered | unavailable (Built in: reconnecting). Anything else refused "push"
-//   → {op:"big-keep", id, profile, part, name}    ← as big-pick   a voice message's recording (written with big-write) kept as a file to send
-//   → {op:"big-url", id, profile, uri}            ← as big-pick   a file that landed, as a doc the page fetches whole (a voice message played)
+//   → {op:"big-keep", id, profile, part, name, temp?} ← as big-pick   a partial kept as a file of the app's (files/photos): a file received,
+//                                                 whole and checked (transfer-web.mjs land), or a voice message's recording kept to send;
+//                                                 temp: a copy only to open or share a received file, deleted at a start a day later
+//   → {op:"big-forget", id, profile, doc}         ← {id, gone}   a doc let go (Cancel or × on the compose screen, its transfer or chat
+//                                                 removed): a file kept here (a photo taken, a shared-in copy) deleted, a picked file's read
+//                                                 grant released (the picked file itself untouched); an unknown doc: gone false
+//   → {op:"big-url", id, profile, uri}            ← as big-pick   a file an app of before put in Downloads, as a doc the page fetches
+//                                                 whole (a voice message played)
 //   → {op:"mic", id, profile}                     ← {id, granted:true}  RECORD_AUDIO asked at the first; refused "mic_permission"
 //                                                 (a refusal remembered: no second dialog, refused at once until allowed in Settings)
 //   → {op:"app-settings", id}                     ← {id}         the app's page in the system settings (to allow the microphone)
@@ -111,6 +129,11 @@
 //                                                 (another app's ACTION_SEND), gone from it then: a text, or a file as a doc of this profile
 //                                                 (sent as a picked one is, its limits too); nothing held: refused "share"
 //   → {op:"share-drop", id}                       ← {id}         the share held dropped (the page's Cancel)
+//   → {op:"share-out", id, text} | {op:"share-out", id, profile, doc, name}  ← {id}  a message out of the app (ui.js Share…): the
+//                                                 system's share sheet (ACTION_SEND through the chooser) with its text (EXTRA_TEXT,
+//                                                 1 to SHARE_OUT_MAX characters) or a file this profile kept (big-keep): its
+//                                                 PhotoProvider URI as EXTRA_STREAM, its type by the name's extension, read granted
+//                                                 to the app chosen only; refused "share" (a bad text or name, an unknown doc)
 //   any ← {id, error:{check, message}}
 // Events, the shell's own (no id; never an answer): ← {ev:"open", tag} one of our notifications tapped (the app running: at
 // once; started by the tap: kept by the shell until the page's port is open, then posted once); ← {ev:"nudge"} Stay
@@ -130,9 +153,13 @@ import { checkNetwork, webPlatform, workerPow } from './platform-web.mjs';
 import { streamSocket, wsOverStream } from './ws-over-stream.mjs';
 
 export const BRIDGE = 'sigelo-bridge/0';
-export const OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'mode', 'wiped', 'secure', 'bars', 'reload', 'open-settings', 'clip-clear', 'clip-copy', 'share', 'unlock', 'forget-profile', 'lock', 'notify', 'stay', 'push',
+/** The longest text share-out takes (SigeloBridge.SHARE_OUT_MAX): a message's whole text, well under a binder transaction. */
+export const SHARE_OUT_MAX = 100_000;
+/** The makers the shell names in "stay" (StayConnected.maker): anything else is read as none. */
+export const MAKERS = Object.freeze(['samsung', 'xiaomi', 'huawei', 'honor', 'oppo', 'oneplus', 'realme', 'vivo']);
+export const OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'mode', 'wiped', 'secure', 'bars', 'reload', 'open-settings', 'clip-clear', 'clip-copy', 'copy', 'share', 'unlock', 'forget-profile', 'lock', 'notify', 'stay', 'push',
   'big-pick', 'big-photo', 'big-hash', 'big-stat', 'big-write', 'big-flush', 'big-digest', 'big-drop', 'big-free', 'big-land', 'big-open', 'big-awake',
-  'big-keep', 'big-url', 'mic', 'app-settings', 'share-take', 'share-drop', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback']);
+  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back']);
 const PUSH_STATES = new Set(['off', 'none', 'pick', 'registering', 'ok', 'failed', 'unregistered', 'unavailable']);
 export const PUSH_MODES = Object.freeze(['builtin', 'app', 'off']);
 /** The shell's push answer or event → { mode, on, state, reason, distributors, distributor, endpoint, p256dh, auth } (unknown parts dropped). */
@@ -146,6 +173,27 @@ export function pushState(r = {}) {
     distributor: str(r.distributor, /^[A-Za-z0-9._]{1,200}$/),
     endpoint: ok ? str(r.endpoint, /^https:\/\/.{1,1016}$/) : null, p256dh: ok ? str(r.p256dh, /^[A-Za-z0-9_-]{87}$/) : null, auth: ok ? str(r.auth, /^[A-Za-z0-9_-]{22}$/) : null,
   };
+}
+/**
+ * Predictive Back (MainActivity.syncBack): the shell told whether Back would leave the app from here, at once and after each
+ * change of the page (a microtask after the mutations; told only when the answer changes). root: sigeloBackRoot, false when
+ * absent or throwing (the page keeps Back). → { tell, stop }, or null without a document or a MutationObserver.
+ */
+export function watchBack(bridge, { doc = globalThis.document, Observer = globalThis.MutationObserver, root = () => globalThis.sigeloBackRoot?.() === true } = {}) {
+  if (!bridge || !doc || typeof Observer !== 'function') return null;
+  let told = null, queued = false;
+  const tell = () => {
+    queued = false;
+    let r = false;
+    try { r = root() === true; } catch {}
+    if (r === told) return;
+    told = r;
+    bridge.request('back', { root: r }).catch(() => {});
+  };
+  const o = new Observer(() => { if (!queued) { queued = true; queueMicrotask(tell); } });
+  o.observe(doc.documentElement ?? doc, { subtree: true, childList: true, attributes: true });
+  tell();
+  return { tell, stop: () => o.disconnect() };
 }
 /** A notification's tag (SigeloBridge.TAG): what it is about, given back when it is tapped. */
 export const TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/;
@@ -247,7 +295,19 @@ function makeBridge(info, port) {
     async clipClear() { await request('clip-clear'); },
     /** Text on the clipboard, marked sensitive, emptied by the shell after `clear` seconds (1 to 300). */
     async clipCopy(text, { clear = 60 } = {}) { await request('clip-copy', { text: String(text), clear }); },
+    /** A message's text on the clipboard (copy): plain, kept; 1 to SHARE_OUT_MAX characters, else refused "clip". */
+    async copy(text) {
+      const t = String(text);
+      if (t === '' || t.length > SHARE_OUT_MAX) throw new MsgError('clip', `a text of 1 to ${SHARE_OUT_MAX} characters`);
+      await request('copy', { text: t });
+    },
     async share(text) { await request('share', { text: String(text) }); },
+    /** A message's text out of the app (ui.js Share…): the system's share sheet; 1 to SHARE_OUT_MAX characters, else refused "share". */
+    async shareOut(text) {
+      const t = String(text);
+      if (t === '' || t.length > SHARE_OUT_MAX) throw new MsgError('share', `a text of 1 to ${SHARE_OUT_MAX} characters`);
+      await request('share-out', { text: t });
+    },
     /** The screen lock (MainActivity.unlock): resolves once confirmed; refused `cancelled`. force: asked even if confirmed a moment ago. */
     async unlock({ force = false } = {}) { await request('unlock', force === true ? { force: true } : {}); },
     /** The app lock's settings → { on, after (minutes), secure (the phone has a screen lock) }. */
@@ -271,15 +331,17 @@ function makeBridge(info, port) {
       return {};
     },
     /**
-     * Stay connected → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet }: { on } the switch; { battery } / { notifications }:
+     * Stay connected → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet, maker (MAKERS or null), makerOwn, makerDone }:
+     * { maker: true } opens the maker's page (else the app's info page), { makerDone: true } keeps Done; { on } the switch; { battery } / { notifications }:
      * true asks the system (notifyBlocked: Android no longer shows the prompt, its settings page opens; notifyQuiet: allowed, but the
      * messages channel is silent in Android, that channel's page opens), false remembers a declined why. Non-booleans refused "stay".
      */
     async stay(o = {}) {
       const x = {};
-      for (const k of ['on', 'battery', 'notifications']) if (o[k] !== undefined) { if (typeof o[k] !== 'boolean') throw new MsgError('stay', `${k}: true or false`); x[k] = o[k]; }
+      for (const k of ['on', 'battery', 'notifications', 'maker', 'makerDone']) if (o[k] !== undefined) { if (typeof o[k] !== 'boolean') throw new MsgError('stay', `${k}: true or false`); x[k] = o[k]; }
       const r = await request('stay', x);
-      return { on: r.on === true, exempt: r.exempt === true, asked: r.asked === true, notify: r.notify === true, notifyAsked: r.notifyAsked === true, notifyBlocked: r.notifyBlocked === true, notifyQuiet: r.notifyQuiet === true };
+      return { on: r.on === true, exempt: r.exempt === true, asked: r.asked === true, notify: r.notify === true, notifyAsked: r.notifyAsked === true, notifyBlocked: r.notifyBlocked === true, notifyQuiet: r.notifyQuiet === true,
+        maker: MAKERS.includes(r.maker) ? r.maker : null, makerOwn: r.makerOwn === true, makerDone: r.makerDone === true };
     },
     /** Push (Built in or the push app) → the shell's state (pushState); { mode, distributor } as the op takes them. Anything else refused "push". */
     async push(o = {}) {
@@ -311,7 +373,8 @@ function makeBridge(info, port) {
  * Big files through the shell (SigeloBridge "big-*", BigFiles.java): platform.big as
  * apps/contact/transfer-web.mjs takes it. The page never holds a file whole: a doc names one the system's
  * picker or camera gave, read by range from the app's origin (fetch, no base64); what is received is written
- * at offsets into a partial in the shell, then moved into Downloads. Every call names this profile.
+ * at offsets into a partial in the shell, then kept there as a file of the app's own (keep): it reaches Downloads or the
+ * gallery only by the operator's Save to Downloads or Save to gallery (land). Every call names this profile.
  */
 export function bigFiles(bridge, { profile = bridge.profile ?? 'p1', fetch: get = globalThis.fetch?.bind(globalThis), origin = globalThis.location?.origin ?? 'https://appassets.androidplatform.net' } = {}) {
   const req = (op, x = {}) => bridge.request(op, { profile, ...x });
@@ -349,14 +412,19 @@ export function bigFiles(bridge, { profile = bridge.profile ?? 'p1', fetch: get 
     async sha256(part) { return String((await req('big-digest', { part: id(part, 'part') })).sha256); },
     async drop(part) { await req('big-drop', { part: id(part, 'part') }); },
     async free() { return Number((await req('big-free')).free); },
-    /** The partial moved into Downloads → { uri, name }; refused `land` with why (no permission, no room). */
-    async land(part, name) { const x = await req('big-land', { part: id(part, 'part'), name: String(name) }); return { uri: String(x.uri), name: String(x.name) }; },
+    /** The partial moved into Downloads, or (gallery) Pictures or Movies → { uri, name }: the operator's Save to Downloads, Save
+     *  to gallery or a backup only (boot.mjs saveFile), never a file received; refused `land` with why (no permission, no room). */
+    async land(part, name, { gallery = false } = {}) { const x = await req('big-land', { part: id(part, 'part'), name: String(name), ...(gallery === true && { gallery: true }) }); return { uri: String(x.uri), name: String(x.name) }; },
     // (0.1.19) A doc (32 hex: a file this phone sent) opens where it is; anything else is a landed file's URI.
     async open(uri, name) { await req('big-open', { ...(/^[0-9a-f]{32}$/.test(String(uri)) ? { doc: String(uri) } : { uri: String(uri) }), name: String(name ?? '') }); },
     async awake(on) { await req('big-awake', { on: on === true }); },
     // Voice messages (apps/contact/voice-web.mjs): the recording written as a partial (write), kept as a file to send.
     /** The partial <part> kept as a file under name → { doc, name, size, mtime, url }: sent as a photo is. */
-    async keep(part, name) { return desc(await req('big-keep', { part: id(part, 'part'), name: String(name) })); },
+    async keep(part, name, { temp = false } = {}) { return desc(await req('big-keep', { part: id(part, 'part'), name: String(name), ...(temp === true && { temp: true }) })); },
+    /** A doc let go: a file kept here deleted, a picked one's read grant released → true when it was one. */
+    async forget(doc) { return (await req('big-forget', { doc: id(doc, 'doc') })).gone === true; },
+    /** A kept file (keep's doc) out of the app through the system's share sheet, read granted to the app chosen (share-out). */
+    async share(doc, name) { await req('share-out', { doc: id(doc, 'doc'), name: String(name ?? '') }); },
     /** A file that landed (its content URI) as a doc the page reads → { doc, name, size, mtime, url }. */
     async url(uri) { return desc(await req('big-url', { uri: String(uri) })); },
     /** RECORD_AUDIO asked at the first voice message → true; refused mic_permission. */

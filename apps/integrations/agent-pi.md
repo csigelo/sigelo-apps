@@ -33,6 +33,7 @@ working directory: paste [`AGENTS.md`](AGENTS.md).
 
 A task may take hours: `sigelo_wait_for_message`, then `sigelo_reply` by message id; CLI:
 `sigelo-agent watch --spool <dir>`, `reply --to <id>` ([WATCH.md](../agent/WATCH.md#slow-agents)).
+Chatting with it from the app: `host acp -- pi-acp` ([HOSTING.md](../agent/HOSTING.md#pi-coding-agent)).
 
 ## Subagents
 

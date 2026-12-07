@@ -12,7 +12,7 @@
 //     RELAY_TCP_PORT    plain MQTT on 127.0.0.1 only (tests; unset = off)
 //     RELAY_HTTP_PORT   GET /challenge, POST /check, POST /park, GET, POST and DELETE /park/<hash>
 //                       (short invite codes: park.mjs), POST /licence, POST /gift (gift codes:
-//                       gifts.mjs), GET /stats (counts only: stats.mjs) and MQTT over WebSocket
+//                       gifts.mjs), POST and DELETE /listings, GET /listings/<cat> (listings.mjs), GET /stats (counts only: stats.mjs) and MQTT over WebSocket
 //                       (an upgrade at /mqtt, subprotocol mqtt) on 127.0.0.1 for nginx (default
 //                       8791). Each takes the client's address from X-Real-IP, believed from
 //                       loopback only (auth.mjs clientAddress)
@@ -26,6 +26,8 @@
 //                       allowance.mjs relayPolicyFromEnv
 //     RELAY_PUSH        off: no UnifiedPush wakes (push.mjs); else on
 //     RELAY_PUSH_KEY    the wakes' key file (default push.key beside RELAY_DB; made at the first start, 0600)
+//     RELAY_PUSH_UNACKED_MS  a delivery to a connected session not acknowledged in this many ms wakes
+//                       its phone (push.mjs; default 20000; 0 = off)
 //     RELAY_TURN_SECRET_FILE  coturn's static-auth-secret, one line (turn.mjs): logged-in identities get
 //                       TURN credentials over $sigelo/turn and GET /challenge says turn. Default: the
 //                       systemd credential turn-secret ($CREDENTIALS_DIRECTORY/turn-secret) when there
@@ -58,6 +60,7 @@ import { PRESENCE_WILL, presence as presenceMarkers } from './presence.mjs';
 import { pushKeys, pushWakes } from './push.mjs';
 import { homes } from './home.mjs';
 import { readSecret, turnCredentials } from './turn.mjs';
+import { market as marketOf } from './listings.mjs';
 
 export { WS_PATH, prefixOf };
 
@@ -282,17 +285,17 @@ export async function startRelay(cfg) {
   const diskUsed = cfg.diskUsed ?? diskUsage(dirname(cfg.db), log);
   const diskFull = () => diskUsed() >= FULL;
   const policy = typeof cfg.policy === 'function' ? cfg.policy({ db, host: cfg.host, clock, log }) : cfg.policy ?? {};   // M4: a factory gets the db
-  let broker, a;
+  let broker, a, market;
   const closed = cfg.closed ? closedRelay({ db, host: cfg.host, operators: cfg.closed }) : null;
   // GET /stats: counts only (stats.mjs), and a closed relay's operators; sessions read from auth once it exists.
-  const stats = relayStats({ db, clock, sessions: () => a?.sessions() ?? 0, policy, closed: closed?.operators ?? null, groups: () => home?.counts() ?? null });
+  const stats = relayStats({ db, clock, sessions: () => a?.sessions() ?? 0, policy, closed: closed?.operators ?? null, groups: () => home?.counts() ?? null, listings: () => market?.count() ?? null });
   // Short invite codes, in memory only, and public codes, in the database (park.mjs); cfg.park:
   // its limits, for tests. Pro: an account that draws on a licence (allowance.mjs pool).
   const park = parking({ host: cfg.host, clock, db, pro: (account, now) => (policy.pool?.(account, now) ?? null) !== null, ...cfg.park });
   // An enrolment code's answer topic waiting counts against no mailbox (park.mjs enrolTopics).
   policy.setEnrolHeld?.((account, now) => park.enrolTopics(account, now, (t) => db.claim(t)));
   // UnifiedPush wakes (push.mjs): cfg.push false = off; else its options (tests: anyAddress, ca, send). GET /challenge says so.
-  const push = cfg.push === false ? null : pushWakes({ db, host: cfg.host, clock, log, keyFile: cfg.pushKey ?? join(dirname(cfg.db), 'push.key'), ...(cfg.push ?? {}) });
+  const push = cfg.push === false ? null : pushWakes({ db, host: cfg.host, clock, log, stats, keyFile: cfg.pushKey ?? join(dirname(cfg.db), 'push.key'), ...(cfg.push ?? {}) });
   // TURN credentials (turn.mjs): cfg.turnSecret, the secret coturn shares; none = off. GET /challenge says so.
   const turn = cfg.turnSecret ? turnCredentials({ secret: cfg.turnSecret, host: cfg.host, clock, ...(cfg.turnPerHour && { perHour: cfg.turnPerHour }) }) : null;
   // Home-relay groups (home.mjs): cfg.home false = off; cfg.operator: the operator's original DID
@@ -301,13 +304,15 @@ export async function startRelay(cfg) {
   const home = cfg.home === false ? null : homes({ db, host: cfg.host, clock, policy, stats, log, diskFull, operator: cfg.operator ?? null, limits: cfg.homeLimits, push,
     sealKey: pushKeys(cfg.pushKey ?? join(dirname(cfg.db), 'push.key')).seal });
   park.setGroups?.(home?.codes ?? null);
-  a = auth({ push: push !== null, turn: turn !== null, home, db, host: cfg.host, clock, diskFull, loginRate: cfg.loginRate, verifyBudget: cfg.verifyBudget, maxSessions: cfg.maxSessions, maxPerPrefix: cfg.maxPerPrefix,
+  // The market's pointers and ask lane (listings.mjs); cfg.market: its limits, for tests (pro too).
+  market = marketOf({ db, clock, policy, stats, pro: (account, now) => (policy.pool?.(account, now) ?? null) !== null, ...cfg.market });
+  a = auth({ market,  push: push !== null, turn: turn !== null, home, db, host: cfg.host, clock, diskFull, loginRate: cfg.loginRate, verifyBudget: cfg.verifyBudget, maxSessions: cfg.maxSessions, maxPerPrefix: cfg.maxPerPrefix,
     unprovenSeconds: cfg.unprovenSeconds ?? UNPROVEN_SECONDS, policy, log, stats, park, closed });
   const held = partials(cfg.partialPerPrefix ?? PARTIAL_PER_PREFIX, cfg.partialMax ?? PARTIAL_MAX), frameMs = cfg.frameMs ?? FRAME_MS;
   const early = partials(cfg.earlyPerPrefix ?? EARLY_PER_PREFIX, cfg.earlyMax ?? EARLY_MAX);
   // Presence markers (presence.mjs): the relay's offline goes to the readers through the broker.
   const presence = presenceMarkers({ clock, publish: (packet) => broker.publish(packet, () => {}), policy });
-  const m = mailboxes({ db, clock, diskFull, sessionOf: a.sessionOf, online: (id) => broker.clients[id] !== undefined, policy, stats, members: closed, presence, guard: park.guard, push, turn, home });
+  const m = mailboxes({ db, clock, diskFull, sessionOf: a.sessionOf, online: (id) => broker.clients[id] !== undefined, policy, stats, members: closed, presence, guard: park.guard, push, turn, home, lane: market.lane });
   // Every delivery: first the reader's order (mailbox.mjs forward: a live publish waits while the
   // queue goes out). Then a reader past MAX_BACKLOG: this delivery is not written (forwarding null
   // never deletes it: mailbox.mjs deletes on a PUBACK only), and the reader is closed once Aedes is
@@ -345,7 +350,7 @@ export async function startRelay(cfg) {
     keepaliveLimit: KEEPALIVE_MAX,
   });
   policy.attach?.({ broker, notify: m.notify, inform: m.inform, sessionOf: a.sessionOf });   // M4: a login's operator/licence notice, then its group tier
-  broker.on('clientDisconnect', (client) => { log(`disconnect ${a.prefixOf(client)}`); presence.end(client, a.sessionOf(client)?.account); home?.gone(client); m.gone(client); });
+  broker.on('clientDisconnect', (client) => { log(`disconnect ${a.prefixOf(client)}`); presence.end(client, a.sessionOf(client)?.account); home?.gone(client); market.lane.gone(client); m.gone(client); });
   const onError = (client, err) => { if (!err.login) log(`error ${a.prefixOf(client)} ${err.check ?? 'protocol'}`); };
   broker.on('clientError', onError);
   broker.on('connectionError', onError);
@@ -363,7 +368,7 @@ export async function startRelay(cfg) {
     a.attach(client, prefix);
     // Every socket closes, whatever ended it: the session caps count down, and a session that set
     // the presence will goes offline (once: clientDisconnect may have said so first).
-    net.once('close', () => { a.detach(client); presence.end(client, a.sessionOf(client)?.account); home?.gone(client); });
+    net.once('close', () => { a.detach(client); presence.end(client, a.sessionOf(client)?.account); home?.gone(client); market.lane.gone(client); });
   };
   const onSocket = (sock) => onStream(sock, sock.remoteAddress);
   const listen = (server, port, host) => new Promise((resolve, reject) => {
@@ -408,6 +413,7 @@ export async function startRelay(cfg) {
   const sweep = (now) => {
     park.sweep(now ?? clock());
     turn?.tidy(now ?? clock());
+    market.sweep(now ?? clock());
     home?.sweep(now ?? clock());   // before mailbox.mjs's: its checkpoint truncates the WAL after both
     const r = m.sweep(now);
     if (r.expired || r.invites || r.idle || r.accounts || r.presence) log(`sweep expired=${r.expired} invites=${r.invites} idle=${r.idle} accounts=${r.accounts} presence=${r.presence}`);
@@ -431,7 +437,7 @@ export async function startRelay(cfg) {
     park.sweep(clock());   // the public codes' counts of the day to the file (park.mjs)
     db.close();
   }
-  return { broker, db, auth: a, mailboxes: m, presence, push, turn, park, stats, closed, home, sweep, ports, reloadTls, close, partial: () => held.total, early: () => early.total };
+  return { broker, db, auth: a, mailboxes: m, presence, push, turn, park, market, stats, closed, home, sweep, ports, reloadTls, close, partial: () => held.total, early: () => early.total };
 }
 
 function fromEnv(env) {
@@ -452,12 +458,13 @@ function fromEnv(env) {
     loginRate: Number(env.RELAY_LOGIN_RATE ?? 30),
     maxSessions: Number(env.RELAY_MAX_SESSIONS ?? MAX_SESSIONS), maxPerPrefix: Number(env.RELAY_MAX_PER_PREFIX ?? MAX_PER_PREFIX),
     policy: relayPolicyFromEnv(env, die),   // M4: RELAY_VENDOR_DID, RELAY_PRO_STORAGE_MB, RELAY_POW_* (allowance.mjs)
-    ...(env.RELAY_PUSH === 'off' && { push: false }), ...(env.RELAY_PUSH_KEY && { pushKey: env.RELAY_PUSH_KEY }),
+    ...(env.RELAY_PUSH === 'off' ? { push: false } : env.RELAY_PUSH_UNACKED_MS !== undefined && { push: { unackedMs: Number(env.RELAY_PUSH_UNACKED_MS) } }), ...(env.RELAY_PUSH_KEY && { pushKey: env.RELAY_PUSH_KEY }),
     ...(env.RELAY_HOME === 'off' && { home: false }), ...(env.RELAY_OPERATOR_DID && { operator: env.RELAY_OPERATOR_DID }),
   };
   if (env.RELAY_HOME !== undefined && env.RELAY_HOME !== 'on' && env.RELAY_HOME !== 'off') die('RELAY_HOME: on or off');
   if (env.RELAY_OPERATOR_DID && !/^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(env.RELAY_OPERATOR_DID)) die('RELAY_OPERATOR_DID: the operator\'s original DID, did:sigelo:z…');
   if (env.RELAY_PUSH !== undefined && env.RELAY_PUSH !== 'on' && env.RELAY_PUSH !== 'off') die('RELAY_PUSH: on or off');
+  if (env.RELAY_PUSH_UNACKED_MS !== undefined && (!/^\d+$/.test(env.RELAY_PUSH_UNACKED_MS) || !Number.isSafeInteger(Number(env.RELAY_PUSH_UNACKED_MS)))) die('RELAY_PUSH_UNACKED_MS: want whole milliseconds (0 = off)');
   const cred = env.CREDENTIALS_DIRECTORY ? join(env.CREDENTIALS_DIRECTORY, 'turn-secret') : null;
   const turnFile = env.RELAY_TURN_SECRET_FILE || (cred && existsSync(cred) ? cred : null);
   if (turnFile) { try { cfg.turnSecret = readSecret(turnFile); } catch (e) { die(`RELAY_TURN_SECRET_FILE: ${e.message}`); } }

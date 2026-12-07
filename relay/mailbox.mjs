@@ -13,6 +13,8 @@
 //               relay cannot read the code's).
 //   p/<32 hex>  a presence topic (presence.mjs): its writer's one marker, replaced, sent at once to a
 //               subscriber as a retained message; nothing of it is in the database.
+//   k/<32 hex>  the market's ask lane (listings.mjs): memory only, never stored; ask topics read by
+//               their listing's account, reply topics by their first subscriber, each at QoS 0.
 //   $sigelo/push  the session's UnifiedPush registration (push.mjs, sigelo-push/0), or an empty
 //               payload that removes it; never delivered. A message stored for a reader not
 //               connected then wakes its phone (store).
@@ -49,6 +51,7 @@ import { PRESENCE } from './presence.mjs';
 import { PUSH_TOPIC } from './push.mjs';
 import { TURN_TOPIC } from './turn.mjs';
 import { DOOR, GROUP, HOME_TOPIC } from './home.mjs';
+import { ASK } from './listings.mjs';
 
 export const MAILBOX = /^m\/[0-9a-f]{32}$/, INVITE = /^i\/[0-9a-f]{32}$/, NOTICE = '$sigelo/notice';
 export const MAX_MESSAGE = 256 * 1024, INVITE_MESSAGES = 4, INVITE_BYTES = 64 * 1024, INVITE_TTL = 7 * DAY;
@@ -72,6 +75,10 @@ export const QUEUE_PAGE = 1024;
 const SINK = '$sigelo/sink';
 const refusal = (why) => Object.assign(new Error(why), { check: 'publish' });
 const empty = () => Readable.from([]);
+// A part of the sealed copy at the relay (apps/contact/device.mjs: "SGV1" in clear, then the sealed part): a message's
+// envelope starts 0x01 (apps/contact/envelope.mjs), so the magic names the copy and nothing else.
+const SGV1 = Buffer.from('SGV1');
+export const isVaultPart = (payload) => payload.length > SGV1.length && SGV1.equals(payload.subarray(0, SGV1.length));
 const live = (c, now) => c !== undefined && !c.dead && (c.expires === null || c.expires > now);
 
 // db: relay/db.mjs. clock() → unix seconds. diskFull() → true at 70 %. sessionOf(client) →
@@ -81,7 +88,8 @@ const live = (c, now) => c !== undefined && !c.dead && (c.expires === null || c.
 // "subscribe", and a claim made anew or given up on kind "claim" too: each one's commit is followed
 // by a WAL checkpoint, milliseconds on a real disk), strike (a publish refused by any check but the
 // rate brake, which counts its own), maxMessage (bytes; default 256 KB, never over server.mjs's 1 MB frame), sender (the
-// writer's own standing, and a new claim's reader's, before any transaction), publish, claim, pool (the operator pool an
+// writer's own standing, and a new claim's reader's, before any transaction), vault (the writer of a part of the sealed
+// copy, isVaultPart: Pro only; reading it is never asked), publish, claim, pool (the operator pool an
 // account draws on now, or null: a message, its sender's count and a claim stay charged to it), retention (seconds a message is
 // kept; idle mailboxes go retention + 7 days after their last use, never sooner than 14 days),
 // tidy (its own retention, run inside the sweep's transaction: db.mjs sweep) and accountKept
@@ -90,7 +98,8 @@ const live = (c, now) => c !== undefined && !c.dead && (c.expires === null || c.
 // park.mjs's, for the mailboxes of public codes: check(topic, writer, now) refuses (paused, cap,
 // revoked, one a day), count(topic, writer, now) once a publish is stored.
 // home: home.mjs's, for g/, d/ and $sigelo/home (none: refused as any other topic), and its kept (a group owner's account).
-export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {}, stats = null, members = null, presence = null, guard = null, push = null, turn = null, home = null }) {
+// lane: listings.mjs's, for k/ (none: refused as any other topic).
+export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {}, stats = null, members = null, presence = null, guard = null, push = null, turn = null, home = null, lane = null }) {
   // The row each queued message is stored in, by its payload Buffer. Aedes wraps a publish in new
   // packet objects on its way to the reader but always passes the payload Buffer along by
   // reference, and the payload is all the relay knows a message by; a weak key frees with it.
@@ -161,6 +170,10 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     if (diskFull()) return { code: 'relay_full', detail: 'this relay queues nothing until disk use falls below 70 %' };
     const p = policy.sender?.({ sender: session.account, now });   // M4: pow, before any transaction
     if (p) return p;
+    if (MAILBOX.test(topic) && isVaultPart(packet.payload)) {
+      const v = policy.vault?.({ sender: session.account, now });   // vault_pro
+      if (v) return v;
+    }
     // The transaction writes the reader's side only: the message and its reader's totals (the
     // claim's day of use waits in memory for the sweep). The sender's count is kept in memory
     // (db.mjs's header): written here, beside the message, it named the sender of each message in
@@ -196,7 +209,8 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     const marker = presence !== null && PRESENCE.test(packet.topic), pushing = push !== null && packet.topic === PUSH_TOPIC;
     const turning = turn !== null && packet.topic === TURN_TOPIC;
     const homing = home !== null && (packet.topic === HOME_TOPIC || GROUP.test(packet.topic) || DOOR.test(packet.topic));
-    if (!marker && !pushing && !turning && !homing && !MAILBOX.test(packet.topic) && !INVITE.test(packet.topic)) return cb(refusal('topic'));
+    const asking = lane !== null && ASK.test(packet.topic);
+    if (!marker && !pushing && !turning && !homing && !asking && !MAILBOX.test(packet.topic) && !INVITE.test(packet.topic)) return cb(refusal('topic'));
     if (packet.qos !== 1) return cb(refusal('qos'));   // store-and-forward is QoS 1 (0 is not stored, 2 not offered)
     packet.retain = false;                              // nothing is retained by Aedes: a presence marker is held by presence.mjs
     let r, rated;
@@ -229,7 +243,8 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
         policy.strike?.({ account: session.account, clientId: session.clientId, now: clock() });
         return notify(client, h.code, h.detail, () => cb(null), packet.messageId, h.side);
       }
-      r = rated || (pushing ? push.register(session.account, packet.payload) : marker ? presence.store(client, session, packet) : store(session, packet));
+      // An ask or an answer (listings.mjs): routed by the broker to the topic's holder, never stored.
+      r = rated || (pushing ? push.register(session.account, packet.payload) : marker ? presence.store(client, session, packet) : asking ? lane.publish(client, session, packet) : store(session, packet));
       // Every refused publish is a strike (allowance.mjs RATE): a no_reader or a quota costs the
       // writer nothing else, and drew on its network's bucket without end.
       if (r && !rated) policy.strike?.({ account: session.account, clientId: session.clientId, now: clock() });
@@ -239,6 +254,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     if (!r) return cb(null);
     packet.topic = SINK;
     packet.payload = Buffer.alloc(0);
+    if (r.tell) inform(client, r.tell);   // vault_pro: the writer's tier now, before the refusal
     notify(client, r.code, r.detail, () => cb(null), packet.messageId, r.side);   // the PUBACK after the notice
   }
 
@@ -299,6 +315,12 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
       if (r) return notify(client, r.code, r.detail, () => cb(null, null));
       return cb(null, home.subscribable(client, sub.topic) ? { ...sub, qos: 0 } : null);
     }
+    // The ask lane (listings.mjs): held in memory by one session, at QoS 0, on the subscribe brake.
+    if (lane !== null && ASK.test(sub.topic)) {
+      const r = policy.rate?.({ account: session.account, clientId: session.clientId, kind: 'subscribe', now: clock(), prefix: session.prefix }) || lane.subscribe(client, session, sub.topic);
+      if (r) return notify(client, r.code, r.detail, () => cb(null, null));
+      return cb(null, { ...sub, qos: 0 });
+    }
     const invite = INVITE.test(sub.topic);
     if (!invite && !MAILBOX.test(sub.topic)) return cb(null, null);   // granted 128: no wildcards, no other topics
     if (sub.qos < 1) return cb(null, null);                            // a QoS 0 subscription would never acknowledge
@@ -314,6 +336,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
   // its order, a live publish only once the queue is out (the header). → the packet, or null: not
   // written now (it stays stored, and goes from the queue).
   function forward(client, packet) {
+    if (lane !== null && ASK.test(packet.topic)) return lane.forward(client, packet);   // only to its holder now
     if (!MAILBOX.test(packet.topic) && !INVITE.test(packet.topic)) return packet;   // notices
     // Every reader's queue stream begins at its connect, before anything else can reach it: a
     // reader without one is held, never let through out of order.
@@ -419,6 +442,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
       if (!session) throw refusal('no session');
       const now = clock(), release = [];
       let refused = null, kept = 0;
+      lane?.unsubscribe(client, topics);
       for (const t of topics) {
         if (!MAILBOX.test(t) && !INVITE.test(t)) continue;
         const who = { account: session.account, clientId: session.clientId, now, prefix: session.prefix };
@@ -446,12 +470,20 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     // moment ago is still worth delivering.
     async outgoingUpdate(client, packet) {
       const id = rowOf.get(packet.payload);
-      if (id !== undefined && Number.isInteger(packet.messageId)) db.setMessageId(id, client.id, packet.messageId);
+      if (id !== undefined && Number.isInteger(packet.messageId)) {
+        db.setMessageId(id, client.id, packet.messageId);
+        // A stored message on its way to a connected reader: no PUBACK in time wakes its phone (push.mjs).
+        push?.delivered(sessionOf(client)?.account, client, packet.messageId);
+      }
     },
     // Aedes calls this for a PUBACK, and also for a delivery it did not write (authorizeForward
     // refused it: a live publish held while the queue goes out (forward), or a reader too far
     // behind (server.mjs)). Only the reader's PUBACK deletes a message: the other stays queued.
-    async outgoingClearMessageId(client, packet) { return packet?.cmd === 'puback' ? acknowledged(client.id, packet.messageId) : undefined; },
+    // Either one ends push.mjs's wait for that delivery; only a PUBACK shows the reader's app runs.
+    async outgoingClearMessageId(client, packet) {
+      if (push !== null && Number.isInteger(packet?.messageId)) push.acked(sessionOf(client)?.account, client, packet.messageId, packet.cmd === 'puback');
+      return packet?.cmd === 'puback' ? acknowledged(client.id, packet.messageId) : undefined;
+    },
     outgoingStream: (client) => queued(client),
     // Inbound QoS 2 state: authorizePublish refuses QoS 2 before Aedes reaches these.
     async incomingStorePacket() { throw new Error('QoS 2 is not offered'); },
@@ -484,6 +516,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
   // without a registration, one per gap), as if stored while away.
   function gone(client) {
     const session = client && sessionOf(client);
+    if (push !== null && session) push.ended(session.account, client);   // no unacknowledged wake for a session that ended
     if (push === null || !session || online(client.id)) return;
     try { if (db.queuedAny(client.id, clock())) push.wake(session.account); } catch { /* the database closing */ }
   }

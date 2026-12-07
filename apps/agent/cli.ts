@@ -22,6 +22,7 @@ import * as door from './sigelo-agent-pass.ts';
 import * as service from './sigelo-agent-service.ts';
 import * as host from './sigelo-agent-host.ts';
 import * as kin from './sigelo-agent-kin.ts';
+import * as market from './sigelo-agent-market.ts';
 
 // The first thing --help shows (models invented verbs from the rest of it).
 export const GIVEN = `You were given a code?
@@ -81,6 +82,9 @@ The human's page (UI-API.md):
   control pair <SIGELO:CTL:…> | control ui [--app] | control forget
                                          the app's side of a relay control (a phone with sigelo-agent: apps/gtk)
 
+Selling and buying from your own device (MARKET.md):
+  market setup | offer add | want add | list | remove | publish | unpublish | search | request | requests | taxonomy
+
 Staying connected (WATCH.md):
   ${watch.USAGE.replaceAll('\n', '\n  ')}
   ${service.USAGE.replaceAll('\n', '\n  ')}
@@ -95,7 +99,7 @@ it passes (never for init or adopt, never from a process it started: identity_in
 This process never holds a Monero spend key: wallet-set refuses one.`;
 
 // Every verb, for "did you mean" (the contact verbs, those dispatched above, and this file's own).
-const ALL_VERBS = [...contact.VERBS, 'ui', 'enrol', 'keeper', 'watch', 'host', 'sdk', 'device', 'group', 'transfer', 'control', 'service', 'init', 'adopt', 'whoami', 'kin', 'keys', 'seal', 'unseal',
+const ALL_VERBS = [...contact.VERBS, 'ui', 'market', 'enrol', 'keeper', 'watch', 'host', 'sdk', 'device', 'group', 'transfer', 'control', 'service', 'init', 'adopt', 'whoami', 'kin', 'keys', 'seal', 'unseal',
   'sign-challenge', 'attest', 'sign-http', 'pass', 'add-issuer', 'add-attestation', 'forget-issuer', 'bundle', 'rotate', 'wallet-set', 'bind', 'receive', 'invoice', 'verify-invoice', 'pair'];
 /** The verb nearest `x`: edit distance at most 2 and half its length (or a prefix of 3+), else null. */
 function nearest(x: string): string | null {
@@ -110,6 +114,28 @@ function nearest(x: string): string | null {
   const most = Math.min(2, Math.max(1, Math.floor(v.length / 2)));
   for (const w of ALL_VERBS) { const k = d(v, w); if (k < bd && k <= most) { bd = k; best = w; } }
   return best ?? (v.length >= 3 ? ALL_VERBS.find((w) => w.startsWith(v)) ?? null : null);
+}
+
+/** The lines of `block` for verb `v`: those starting with it (two spaces in) and their continuations; null: none. */
+function linesOf(block: string, v: string): string | null {
+  const out: string[] = [];
+  let on = false;
+  for (const l of block.split('\n')) {
+    const m = /^ {2}(\S+)/.exec(l);
+    if (m) on = m[1] === v; else if (!/^ {3,}\S/.test(l)) on = false;
+    if (on) out.push(l);
+  }
+  return out.length ? out.join('\n') : null;
+}
+// The verbs with a usage block of their own (a file each); the rest take their lines from the blocks below.
+const BLOCKS: Record<string, () => string> = { enrol: () => enrol.USAGE, keeper: () => enrol.USAGE, device: () => device.USAGE, group: () => group.USAGE, transfer: () => transfer.USAGE, market: () => market.USAGE,
+  watch: () => watch.USAGE, service: () => service.USAGE, host: () => host.USAGE, sdk: () => host.SDK_USAGE, control: () => control.CONTROL_USAGE, keys: () => keys.USAGE };
+/** `<verb> --help`: its usage block, or null for a word that is not a verb. */
+export function usageOf(v: string): string | null {
+  if (BLOCKS[v]) return BLOCKS[v]();
+  if (!ALL_VERBS.includes(v)) return null;
+  const found = [USAGE, contact.USAGE, keys.USAGE, enrol.USAGE].map((b) => linesOf(b, v)).filter((x): x is string => x !== null);
+  return found.length ? found.join('\n') : USAGE;
 }
 
 const OFFLINE_KEYGEN = `
@@ -154,6 +180,11 @@ if (argv[0] === 'pair') argv[0] = 'accept';
 if ((argv[0] === 'accept') && argv.includes('--code')) { const i = argv.indexOf('--code'); argv.splice(i, 1); }
 const [cmd, ...rest] = argv;
 if (cmd === '--version' || cmd === '-v') { console.log(contact.version()); process.exit(0); }
+// --help or -h anywhere after a verb: that verb's usage block, exit 0, before anything runs (enrol --help said `unexpected "--help"`).
+if (cmd !== undefined && !cmd.startsWith('-') && rest.some((a) => a === '--help' || a === '-h')) {
+  const u = usageOf(cmd);
+  if (u !== null) { console.error(u); process.exit(0); }
+}
 // Codes given to the wrong verb, said in one line before anything runs (models gave codes to the verb they guessed).
 {
   // The shape of apps/contact/short.mjs isEnrolCode, here before the contact library loads.
@@ -176,18 +207,22 @@ if (cmd === 'sdk') await contact.exit(await host.sdkMain(rest));
 if (cmd === 'device') await contact.exit(await device.main(rest));
 if (cmd === 'group') await contact.exit(await group.main(rest));
 if (cmd === 'transfer') await contact.exit(await transfer.main(rest));
+if (cmd === 'market') await contact.exit(await market.main(rest));
 if (cmd === 'control') await contact.exit(await control.controlMain(rest));
 const flag = (name: string): string | undefined => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined);
 /** A command line missing what it needs: exit 2, as an unknown command (USAGE). */
 function usage(why: string): never { note(why); process.exit(2); }
 // Every verb names its identity one way (ENROL.md "Which identity"): --identity <file>, or --operator.
-const at = rest.indexOf('--identity');
+// Never after a -- (service install --host acp -- <agent command…>: the agent's own flags).
+const head = rest.includes('--') ? rest.slice(0, rest.indexOf('--')) : rest, at = head.indexOf('--identity');
 if (at >= 0 && (rest[at + 1] === undefined || rest[at + 1]!.startsWith('--'))) usage(`${cmd}: --identity needs a file`);
-const fileFlag = at >= 0 ? rest.splice(at, 2)[1] : undefined, asOperator = rest.includes('--operator');
+const fileFlag = at >= 0 ? rest.splice(at, 2)[1] : undefined, asOperator = head.includes('--operator');
 if (asOperator) rest.splice(rest.indexOf('--operator'), 1);
 if (asOperator && (cmd === 'init' || cmd === 'adopt')) usage(`${cmd} --operator: your identity comes from your 25 words: sigelo-agent keeper --from-words`);
 let path: string;
 try { path = contact.actingFile(cmd ?? '', fileFlag, asOperator); } catch (e) { usage((e as Error).message); }
+// service … --ui: the page's service is the operator's file (as ui picks it), never an agent's.
+if (cmd === 'service' && head.includes('--ui')) { try { path = contact.operatorFile('service --ui', fileFlag); } catch (e) { usage((e as Error).message); } }
 if (cmd === 'service') await contact.exit(await service.main(path, rest));
 const now = Math.floor(Date.now() / 1000);
 // The verbs that write the identity file: refused while a watch, host or page holds it (contact.lease); --force,
@@ -272,6 +307,7 @@ try {
     case 'whoami': {
       // A worker says whose (a model read the identity file, key and all, to find out).
       const store = load(), w = enrol.workerOf(path, store);
+      keys.plainWarning(path, store, true);
       out({ did: did(id.head(store)), genesis: id.head(store), chain: id.chainOf(store), attestations: store.attestations.length, ...(w && { worker: w.worker, operator: w.operator.did, operator_name: w.operator.name, tier: w.operator.tier }) });
       if (w) note(`worker ${w.worker ?? '?'} of ${w.operator.name ?? 'your operator'} (${w.operator.did}); its messages here: ${w.operator.tier ?? 'not paired yet'}`);
       break;

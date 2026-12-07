@@ -14,7 +14,7 @@
  * before anything is read or written, and every signature is checked against the head genesis
  * key before it leaves (`key_mismatch`).
  */
-import { copyFileSync, existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, randomBytes, scryptSync, sign as edSign, verify as edVerify } from 'node:crypto';
 import type { Admission, Attestation, AttestationBody, Genesis, Rotation } from 'sigelo';
 import { decodeKey, did, keygen, rotate as rotation, sign, SigeloError, structure, verifySig, VERSION } from 'sigelo';
@@ -122,11 +122,22 @@ function withSeed<T>(s: Store, fn: (seed: Uint8Array) => T, env: Env = process.e
   try { return fn(seed); } finally { seed.fill(0); }
 }
 let warned = false;
-/** A plain-hex key: said on stderr once per process, every start. */
-function plainWarning(path: string, s: Store): void {
+const WARN_EVERY_MS = 86_400_000;
+/** The marker beside the identity file: `<file>.warned`, its mtime the last warning, its text the DID it was for. */
+export const warnedPath = (path: string): string => `${path}.warned`;
+/**
+ * A plain-hex key: said on stderr once per process, and once a day per identity (the marker); `always`: every
+ * time (whoami, keys status). A file not there (a test's stand-in path) gets no marker.
+ */
+export function plainWarning(path: string, s: Store, always = false): void {
   if (warned || providerOf(s) !== 'file' || isSealed(s)) return;
+  const d = did(head(s)), mark = warnedPath(path);
+  if (!always) {
+    try { if (Date.now() - statSync(mark).mtimeMs < WARN_EVERY_MS && readFileSync(mark, 'utf8') === d) return; } catch {}
+  }
   warned = true;
   console.error(`sigelo-agent: identity key in plain hex at ${path}; set SIGELO_KEY_PROVIDER=keychain|agent or seal it: sigelo-agent seal --passphrase-file <file>`);
+  if (existsSync(path)) { try { writeFileSync(mark, d, { mode: 0o600 }); } catch {} }
 }
 
 /**
@@ -300,6 +311,7 @@ export function main(args: string[], path: string, s: Store, env: Env = process.
   const verb = args[0];
   if (verb === 'status' || verb === 'show') {
     const p = providerOf(s), d = did(head(s));
+    plainWarning(path, s, true);
     let code = 'ok';   // an agent signs no probe body (§4.3): its key for this DID must be the head key
     try { if (p !== 'agent') signer(path, s, env).sign({ v: 'sigelo-keys/0', typ: 'probe', did: d }); else if (request({ op: 'pubkey', did: d }, env)['key'] !== head(s).key) fail('key_mismatch', d); } catch (e) { code = (e as { check?: string }).check ?? 'error'; }
     return { did: d, provider: p, ...(isSealed(s) && { sealed: true }), file: path, key_agent: env['SIGELO_KEY_AGENT'] ?? null, signs: code === 'ok', ...(code !== 'ok' && { code }) };

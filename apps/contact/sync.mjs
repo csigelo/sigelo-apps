@@ -21,7 +21,7 @@
 //   t    unix seconds of the edit; by: the editing device's DID; del: true, a deletion (val null), kept TOMBSTONE_S
 //   val  contact: { name, kind, tier, presence, did, words, ours, kin, relay, paired }
 //        group: { name, kind: 1 | 2, members, admins, home? }   agent: { name, did, n, j, tier, placed }
-//        setting: { value }   (relay, relays, seen, new_tier, new_presence, alerts, people; never relay_media,
+//        setting: { value }   (relay, relays, seen, new_tier, new_presence, alerts, people, restore_age, market; never relay_media,
 //        the look, the lock, Stay connected, the wallet)   read: { upto }   tag: { tags }
 // Merge, per k, last writer wins: the higher t; at the same t the device earlier in the signed list
 // (`order`, its device DIDs in list order; a DID not in it after all of them); at the same t and device,
@@ -38,9 +38,17 @@ export const RECORDS_V = 'sigelo-records/1';
 export const RECORD_MAX = 4 * 1024, SYNC_MAX = 64 * 1024, STATE_INLINE_MAX = 192 * 1024, STATE_PLAIN_MAX = 16 * 1024 * 1024;
 export const TOMBSTONE_S = 90 * 86400, SKEW = 300;
 export const KINDS = Object.freeze(['contact', 'group', 'agent', 'setting', 'read', 'tag']);
-export const SETTINGS = Object.freeze(['relay', 'relays', 'seen', 'new_tier', 'new_presence', 'alerts', 'people']);
+export const SETTINGS = Object.freeze(['relay', 'relays', 'seen', 'new_tier', 'new_presence', 'alerts', 'people', 'restore_age', 'market']);
+// How far back a new device of the list gets the seat's history at its join (multi-device M4, "restore age"): the
+// setting restore_age, a week when unset; all: everything the seat holds.
+export const RESTORE_AGES = Object.freeze({ day: 86400, week: 7 * 86400, month: 30 * 86400, all: null });
+export const RESTORE_AGE_DEFAULT = 'week';
+/** The restore age's seconds (null: everything) for a setting's value; anything else: the default's. */
+export const restoreAgeOf = (v) => (Object.hasOwn(RESTORE_AGES, v) ? RESTORE_AGES[v] : RESTORE_AGES[RESTORE_AGE_DEFAULT]);
+/** The Items a new device gets at its join: those of the seat's history (Items, any order) within the restore age, oldest first. */
+export const joinItems = (items, { age, now }) => items.filter((it) => age === null || it.at >= now - age).sort((a, b) => a.at - b.at);
 // Settings that stay on their device (design multi-device §2): never a record.
-export const LOCAL_SETTINGS = Object.freeze(['relay_media', 'look', 'lock', 'stay', 'wallet', 'prices', 'currency']);
+export const LOCAL_SETTINGS = Object.freeze(['relay_media', 'ring_calls', 'look', 'lock', 'stay', 'wallet', 'prices', 'currency']);
 const FIELDS = Object.freeze({
   contact: ['name', 'kind', 'tier', 'presence', 'did', 'words', 'ours', 'kin', 'relay', 'paired'],
   group: ['name', 'kind', 'members', 'admins', 'home'],

@@ -1026,7 +1026,7 @@ const statsShape = (s) => {
   return why;
 };
 // As nginx forwards it (X-Real-IP set): the public view. Without it, from loopback: the operator's.
-const OPERATOR_KEYS = ['active_identities_7d', 'active_identities_30d', 'groups'];
+const OPERATOR_KEYS = ['active_identities_7d', 'active_identities_30d', 'groups', 'market', 'push'];
 const getStats = async (r = relay) => { const res = await fetch(`${base(r)}/stats`, { headers: { 'x-real-ip': '192.0.2.7' } }); return { status: res.status, type: res.headers.get('content-type'), text: await res.text() }; };
 {
   const got = await getStats(), s = JSON.parse(got.text), why = statsShape(s);
@@ -1081,8 +1081,8 @@ const getStats = async (r = relay) => { const res = await fetch(`${base(r)}/stat
   // loopback request without X-Real-IP only; the public view (through nginx) never has the keys.
   const opView = async () => (await fetch(`${base(S2)}/stats`)).json();
   const o1 = await opView();
-  ok(o1.active_identities_7d === 2 && o1.active_identities_30d === 2 && Object.keys(o1.groups ?? {}).sort().join() === 'rows,total' && whole(o1.groups.total) && whole(o1.groups.rows) && OPERATOR_KEYS.every((k) => !(k in c)) && Object.keys(o1).filter((k) => !OPERATOR_KEYS.includes(k)).sort().join() === STATS_KEYS,
-    `GET /stats from loopback without X-Real-IP: active_identities_7d 2, _30d 2, groups {total, rows} (home.mjs), beside the public keys (${o1.active_identities_7d}, ${o1.active_identities_30d})`);
+  ok(o1.active_identities_7d === 2 && o1.active_identities_30d === 2 && Object.keys(o1.groups ?? {}).sort().join() === 'rows,total' && whole(o1.groups.total) && whole(o1.groups.rows) && Object.keys(o1.push ?? {}).sort().join() === 'unacked_today,wakes_today' && whole(o1.push.wakes_today) && whole(o1.push.unacked_today) && OPERATOR_KEYS.every((k) => !(k in c)) && Object.keys(o1).filter((k) => !OPERATOR_KEYS.includes(k)).sort().join() === STATS_KEYS,
+    `GET /stats from loopback without X-Real-IP: active_identities_7d 2, _30d 2, groups {total, rows} (home.mjs), push {wakes_today, unacked_today}, beside the public keys (${o1.active_identities_7d}, ${o1.active_identities_30d})`);
   snow += 6 * DAY;
   const o2 = await opView(), p2 = (await getStats(S2)).text;
   ok(o2.active_identities_7d === 1 && o2.active_identities_30d === 2, `GET /stats operator view six days on: alice (seen six days ago) in the 7 days, bob (seven) only in the 30 (${o2.active_identities_7d}, ${o2.active_identities_30d})`);

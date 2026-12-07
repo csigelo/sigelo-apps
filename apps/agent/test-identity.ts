@@ -446,7 +446,7 @@ if (!existsSync(built) && !hasGo) {
   const rl = (...a: string[]): { status: number | null; stdout: string; stderr: string } => spawnSync('node', [CLI, ...a, '--identity', f], { env: { PATH: process.env['PATH'], SIGELO_KEY_PROVIDER: 'file', HOME: HL }, encoding: 'utf8' });
   const made = JSON.parse(rl('init', '--no-recovery').stdout) as { did: string; genesis: Genesis };
   // The holder: a live process that is not this test (an ancestor of the CLI children).
-  const holder = spawn('node', ['-e', 'setTimeout(() => {}, 600000)'], { stdio: 'ignore' }), hp = holder.pid!;
+  const holder = spawn('node', ['-e', 'setTimeout(() => {}, 600000)', 'sigelo-agent'], { stdio: 'ignore' }), hp = holder.pid!;
   try {
     writeFileSync(lock, `${hp} watch`);
     const before = readFileSync(f, 'utf8'), r = rl('rotate');
@@ -478,6 +478,25 @@ if (!existsSync(built) && !hasGo) {
   const stale = rl('rotate');
   ok('…a lock whose pid is gone does not block: rotated', stale.status === 0 && (JSON.parse(stale.stdout || '{}') as { chain?: string[] }).chain?.length === 3, stale.stderr);
   rmSync(HL, { recursive: true, force: true });
+}
+
+// --help (or -h) anywhere after any verb: that verb's usage block on stderr, exit 0, nothing run (enrol --help said `unexpected "--help"`).
+{
+  const { VERBS } = await import('./sigelo-agent-contact.ts');
+  const own = ['ui', 'enrol', 'keeper', 'watch', 'host', 'sdk', 'device', 'group', 'transfer', 'control', 'service', 'init', 'adopt', 'whoami', 'kin', 'keys', 'seal', 'unseal',
+    'sign-challenge', 'attest', 'sign-http', 'pass', 'add-issuer', 'add-attestation', 'forget-issuer', 'bundle', 'rotate', 'wallet-set', 'bind', 'receive', 'invoice', 'verify-invoice'];
+  const HH = tmpHome('id-help'), bad: string[] = [];
+  const help = (a: string[]) => spawnSync('node', [CLI, ...a], { env: { PATH: process.env['PATH'], SIGELO_KEY_PROVIDER: 'file', HOME: HH }, encoding: 'utf8' });
+  for (const v of [...new Set([...VERBS, ...own])]) {
+    const r = help([v, '--help']);
+    if (r.status !== 0 || !r.stderr.includes(v) || /unexpected|not a verb|no verb|unknown flag/.test(r.stderr) || r.stdout !== '') bad.push(`${v}: exit ${r.status} ${r.stderr.slice(0, 120)}`);
+  }
+  const late = help(['enrol', '--finish', '-h']), sub = help(['device', 'add', '--help']);
+  ok(`every verb (${VERBS.length + own.length}) answers --help with its usage block, exit 0 (${bad.join(' | ')})`, bad.length === 0);
+  ok('-h, and --help after other arguments: the same, exit 0; the enrol block names enrol --finish; nothing written', late.status === 0 && late.stderr.includes('enrol --finish [--wait <s>]')
+    && sub.status === 0 && sub.stderr.includes('device add --name') && !existsSync(join(HH, '.config')), late.stderr.slice(0, 200) + sub.stderr.slice(0, 200));
+  ok('a word that is not a verb with --help: still "not a verb", exit 2', help(['bogus', '--help']).status === 2);
+  rmSync(HH, { recursive: true, force: true });
 }
 
 console.log(`HOME was ${HOME}`);

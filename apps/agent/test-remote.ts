@@ -100,6 +100,19 @@ ok('remote: the LAN listener: GET /r, /, /ui.js, /api/* with the token, /r/, OPT
 ok('remote: not JSON or not a request → 400 / 403, no body', (await post('nope')).status === 400 && (await post('{}')).status === 403 && (await post('[1]')).body === '');
 const big = await post(Buffer.alloc(1024 * 1024 + 10, 0x20));
 ok('remote: a body over 1 MiB → 413 (or the connection cut), never 200', big.status === 413 || big.status === -1, String(big.status));
+{
+  // Uploads over the LAN (UI-API.md "Market"): one sealed request ≤ 1 MiB. A 512 KiB gallery picture fits (opened, here
+  // refused by the read scope, not by its size); a 1 MiB clip does not (413, no body): clips and digital files go at the computer.
+  // ctr: above the requests sent by hand (next … next + 3), below the client made again after the restart (next + 10).
+  const up = await rc.remoteClient(line, { ctr: next + 4 });
+  const pic = Buffer.alloc(512 * 1024, 9); Buffer.from([0xff, 0xd8, 0xff, 0xe0]).copy(pic);
+  const sealedPic = rc.sealRequest(tab.deps, ctl, next + 9, { method: 'POST', path: '/api/market/assets', body: { type: 'image/jpeg', data: pic.toString('base64') } });
+  const p = await up.call('POST', '/api/market/assets', { type: 'image/jpeg', data: pic.toString('base64') });
+  let clip = 0;
+  try { await up.call('POST', '/api/market/assets', { type: 'video/mp4', data: Buffer.alloc(1024 * 1024, 3).toString('base64') }); } catch (e) { clip = (e as { status?: number }).status ?? -2; }
+  ok('remote: a 512 KiB picture sealed is under 1 MiB and reaches the route (403 scope here); a 1 MiB clip sealed → 413, never opened',
+    sealedPic.length <= rm.R_BODY_MAX && p.status === 403 && p.body.error.check === 'scope' && (clip === 413 || clip === -1), `${sealedPic.length} ${JSON.stringify(p).slice(0, 200)} ${clip}`);
+}
 // The local listener's rules, unchanged beside it.
 ok('remote: the local listener still checks Host, token and Origin', (await http(page.port, 'GET', '/api/state', { ...T, Host: `127.0.0.1:${R}` })).status === 403
   && (await http(page.port, 'GET', '/api/state', {})).status === 403
@@ -148,9 +161,9 @@ ok('remote: transfers: the list and an answer in scope all; sending a file by it
 }
 // D4: the device routes are real here (the page's Devices view), and still never remote, at any scope (apps.md §6.2).
 const DEV: [string, string, object?][] = [['GET', '/api/devices'], ['POST', '/api/devices/add', { name: 'phone' }], ['POST', '/api/devices/confirm', { id: 'x', match: true }], ['POST', '/api/devices/words', { id: 'x' }],
-  ['POST', '/api/devices/scan', { text: 'K7F3-Q9ZP' }], ['POST', '/api/devices/revoke', { name: 'phone', lost: true }], ['POST', '/api/devices/sync']];
+  ['POST', '/api/devices/scan', { text: 'K7F3-Q9ZP' }], ['POST', '/api/devices/revoke', { name: 'phone', lost: true }], ['POST', '/api/devices/sync'], ['GET', '/api/devices/vault'], ['POST', '/api/devices/vault', { on: true }]];
 const devLocal = await http(page.port, 'GET', '/api/devices', { 'X-Sigelo-Token': page.token }), devRemote = await Promise.all(DEV.map(([m, p, b]) => full.call(m, p, b)));
-ok('remote: every device route (list, add, confirm, words, scan, revoke, sync) → sealed 403 remote at scope all, while the local page answers GET /api/devices 200; nothing added',
+ok('remote: every device route (list, add, confirm, words, scan, revoke, sync, the sealed copy) → sealed 403 remote at scope all, while the local page answers GET /api/devices 200; nothing added',
   devLocal.status === 200 && devRemote.every((r) => r.status === 403 && r.body.error.check === 'remote') && (JSON.parse((await http(page.port, 'GET', '/api/devices', { 'X-Sigelo-Token': page.token })).body) as { adding: unknown[] }).adding.length === 0,
   JSON.stringify(devRemote.map((r) => r.status)));
 await page.close();
@@ -167,18 +180,28 @@ await page.close();
 
 // ── the scope table covers every route of UI-API.md; read ⊂ chat ⊂ all
 {
-  const all = [...readFileSync(join(import.meta.dirname, 'UI-API.md'), 'utf8').matchAll(/^\| `((?:GET|POST) \/api\/[a-z_/-]+)`/gm)].map((m) => m[1]!);
+  const all = [...readFileSync(join(import.meta.dirname, 'UI-API.md'), 'utf8').matchAll(/^\| `((?:GET|POST|PUT|DELETE) \/api\/[a-z_/:-]+)`/gm)].map((m) => m[1]!);
   // The device routes (D4) are documented too, and in no scope: deviceRoute refuses them before any scope.
-  const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), seats = all.filter((x) => rm.seatRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !seats.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic'].includes(x) && !x.includes(' /api/calls'));
+  const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), seats = all.filter((x) => rm.seatRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !seats.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic', 'POST /api/transfers/discard', 'POST /api/files/orphans/open'].includes(x) && !x.includes(' /api/calls'));
   const [r, c, a] = [rm.SCOPES.read, rm.SCOPES.chat, rm.SCOPES.all];
   const calls = all.filter((x) => x.includes(' /api/calls'));
   ok('remote: the call routes of UI-API.md are in no scope, refused 403 remote', calls.length >= 10 && !calls.some((x) => a.has(x) || c.has(x) || r.has(x))
     && (await Promise.all(calls.map(async (x) => (await rm.remoteCall('all', { method: x.split(' ')[0]!, path: x.split(' ')[1]! }, {}, async () => [200, {}]))[0]))).every((s) => s === 403), JSON.stringify(calls));
   ok('remote: every UI-API.md route but the device ones is in scope all; read ⊂ chat ⊂ all', routes.length >= 17 && routes.every((x) => a.has(x)) && a.size === routes.length
     && [...r].every((x) => c.has(x)) && [...c].every((x) => a.has(x)), JSON.stringify(routes.filter((x) => !a.has(x))));
-  ok('remote: the device routes of UI-API.md (list, add, confirm, words, scan, revoke, sync) are in no scope', devices.length === 7 && !devices.some((x) => a.has(x) || c.has(x) || r.has(x)), JSON.stringify(devices));
+  ok('remote: the device routes of UI-API.md (list, add, confirm, words, scan, revoke, sync, the sealed copy: GET and POST) are in no scope', devices.length === 9 && !devices.some((x) => a.has(x) || c.has(x) || r.has(x)), JSON.stringify(devices));
   ok('remote: the seat routes of UI-API.md (GET /api/seat, POST /api/seat/take) are in no scope, refused 403 remote at any scope', seats.length === 2 && !seats.some((x) => a.has(x) || c.has(x) || r.has(x))
     && (await Promise.all(seats.map(async (x) => (await rm.remoteCall('all', { method: x.split(' ')[0]!, path: x.split(' ')[1]! }, {}, async () => [200, {}]))))).every(([st, b]) => st === 403 && (b as { error: { check: string } }).error.check === 'remote'), JSON.stringify(seats));
+}
+
+// ── the market's routes (MARKET.md): the catalog read, a search chat (it asks in this identity's name), editing all; an entry by
+// its id in the path is checked by its pattern
+{
+  const routes = { 'GET /api/market/catalog': 1, 'GET /api/market/search': 1, 'POST /api/market/request': 1, 'POST /api/market/entries': 1, 'PUT /api/market/entries/:id': 1, 'DELETE /api/market/entries/:id': 1, 'POST /api/market/publish': 1 };
+  const st = async (scope: 'read' | 'chat' | 'all', method: string, path: string): Promise<number> => (await rm.remoteCall(scope, { method, path, body: {} }, routes, async () => [200, {}]))[0];
+  const got = [await st('read', 'GET', '/api/market/catalog'), await st('read', 'GET', '/api/market/search?q=coffee'), await st('chat', 'GET', '/api/market/search?q=coffee'), await st('chat', 'POST', '/api/market/request'),
+    await st('chat', 'PUT', '/api/market/entries/abcd12'), await st('all', 'PUT', '/api/market/entries/abcd12'), await st('all', 'DELETE', '/api/market/entries/abcd12'), await st('chat', 'POST', '/api/market/publish'), await st('all', 'POST', '/api/market/publish')];
+  ok('remote: market: catalog read; search and request chat; an entry edited (PUT, DELETE by id) and publish all', JSON.stringify(got) === JSON.stringify([200, 403, 200, 200, 403, 200, 200, 403, 200]), JSON.stringify(got));
 }
 
 // ── review 2026-10-28: a code that pairs is read only by the scope that may pair (MEDIUM 8); the LAN
@@ -300,6 +323,11 @@ else {
     // Search (scope read, UI-API.md "Search"): the page's own history, found through the control, sealed.
     const found = await call('GET', `/api/search?q=${encodeURIComponent('TO THE phone')}&contact=${encodeURIComponent(bob!.did)}`);
     ok('remote e2e: GET /api/search sealed, the answer found by its text in that chat', found.status === 200 && (found.body.hits as { text: string; dir: string }[]).some((x) => x.text === 'to the phone' && x.dir === 'in'), JSON.stringify(found.body).slice(0, 300));
+    // Browse (scope read, UI-API.md "Browse"): a link sent in that chat, listed under links through the control, sealed.
+    const lsend = await call('POST', '/api/send', { to: bob!.did, text: 'notes at https://example.org/notes' });
+    const br = await call('GET', `/api/browse?tab=links&contact=${encodeURIComponent(bob!.did)}`);
+    ok('remote e2e: GET /api/browse sealed, the link sent in that chat listed under links', lsend.status === 200 && br.status === 200 && br.body.chat === bob!.did && br.body.counts.links >= 1
+      && (br.body.items as { url?: string; dir: string }[]).some((x) => x.url === 'https://example.org/notes' && x.dir === 'out'), JSON.stringify(br.body).slice(0, 300));
     const inv2 = await bcall('POST', '/api/invite', { name: 'alice2' });
     const acc2 = await call('POST', '/api/accept', { code: inv2.short });
     const inv3 = await call('POST', '/api/invite', { name: 'later', long: true }), cancel = await call('POST', '/api/invite/cancel', { id: inv3.body.id });
@@ -370,7 +398,14 @@ else {
       && !ro.has('POST /api/picture') && ch.has('POST /api/picture') && !ch.has('POST /api/statement/sign') && rm.SCOPES.all.has('POST /api/statement/sign'));
     const nf = await call('POST', '/api/notify', { chat: bob!.did, on: false });
     ok('remote e2e: a chat\'s notifications (scope all) → 200 sealed', nf.status === 200 && nf.body.notify === false, JSON.stringify(nf));
-    const me2 = await call('GET', '/api/me'), fg = await call('POST', '/api/forget', { contact: bob!.did }), cl = await call('POST', '/api/history/clear');
+    // Files of a deleted chat (UI-API.md): a computer keeps no copies (count 0: the sheets show no box); files passes through.
+    const fk = await call('GET', `/api/files/kept?contact=${encodeURIComponent(bob!.did)}&forget=1`), fo = await call('GET', '/api/files/orphans');
+    const fc = await call('POST', '/api/history/clear', { contact: bob!.did, files: false }), fx = await call('POST', '/api/history/clear', { contact: bob!.did, files: 'x' });
+    const fn = await call('POST', '/api/files/orphans/delete', { id: 'nope' }), fd = await call('POST', '/api/files/orphans/delete', { all: true });
+    ok('remote e2e files of a deleted chat: kept 0 here, none listed; clear {files: false} 200, a bad files 400; delete all 200, an unknown id 404',
+      fk.status === 200 && fk.body.count === 0 && fk.body.bytes === 0 && fo.status === 200 && fo.body.count === 0 && fc.status === 200 && fc.body.cleared === true
+      && fx.status === 400 && fd.status === 200 && fd.body.deleted === 0 && fn.status === 404, JSON.stringify([fk, fo, fc, fx, fd, fn]).slice(0, 600));
+    const me2 = await call('GET', '/api/me'), fg = await call('POST', '/api/forget', { contact: bob!.did, files: false }), cl = await call('POST', '/api/history/clear');
     ok('remote e2e: me, forget, history/clear → 200', me2.status === 200 && fg.body.forgotten === bob!.did && cl.body.cleared === true);
     const se = await call('GET', '/api/settings'), sp = await call('POST', '/api/settings', { relay: 'corp.example.com' }), rl = await call('GET', '/api/relays');
     ok('remote e2e: settings and relays sealed (scope all): the setting kept, SIGELO_RELAY-like caller relay still fixed; no registry → []', se.status === 200 && sp.body.relay === 'corp.example.com' && sp.body.fixed === 'relay.test'
@@ -430,6 +465,41 @@ else {
     const ff = await call('POST', '/api/files/fetch', { contact: 'did:sigelo:zNope', n: 1 });
     ok('remote e2e files/fetch: reaches the route (a contact that is none → 404 not_contact)', ff.status === 404 && ff.body.error.check === 'not_contact', JSON.stringify(ff));
     done_.set('POST /api/files/fetch', 200);
+    // The market (MARKET.md), sealed (scope all): each route reaches the page's market; PUT and DELETE by the entry's id in the path.
+    {
+      const jpg = Buffer.alloc(2000, 5); Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0, 0, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00, 0x40]).copy(jpg);
+      const su = await call('PUT', '/api/market/catalog', { name: 'Remote Shop', country: 'DE', currency: 'EUR' });
+      const cv = await call('POST', '/api/market/assets', { cover: true, data: jpg.toString('base64') });
+      const en = await call('POST', '/api/market/entries', { kind: 'offer', cat: '50201706', title: 'Coffee', price: '18.90', vat_rate: 7, unit: 'piece', cover: cv.body.cover });
+      const id = String(en.body.entry?.id ?? 'none0');
+      const ed = await call('PUT', `/api/market/entries/${id}`, { title: 'Coffee, 1 kg' });
+      const reads = await Promise.all([call('GET', '/api/market/catalog'), call('GET', '/api/market/notice'), call('GET', '/api/market/taxonomy?q=coffee'), call('GET', '/api/market/requests?sent=1')]);
+      const pb0 = await call('POST', '/api/market/publish', {}), ack = await call('POST', '/api/market/notice/ack', {});
+      const refusals = await Promise.all([call('GET', `/api/market/assets?sha256=${'e'.repeat(64)}`), call('GET', '/api/market/search?q=zzzz'), call('POST', '/api/market/fetch', { listing: 'x' }),
+        call('POST', '/api/market/request', { listing: 'x', entry: 'y' }), call('POST', '/api/market/requests/answer', { id: 'nope', answer: 'accept' })]);
+      const pb1 = await call('POST', '/api/market/publish', {}), un = await call('POST', '/api/market/unpublish', {}), del = await call('DELETE', `/api/market/entries/${id}`);
+      ok('remote e2e market: setup, a cover, an entry, PUT and DELETE by id, reads, publish (409 market_notice, then 200), unpublish; refusals by name (404 asset, 400 market_cat, 400 market_listing, 404 request)',
+        su.status === 200 && cv.status === 200 && en.status === 200 && ed.status === 200 && ed.body.entry.title === 'Coffee, 1 kg' && reads.every((x) => x.status === 200) && pb0.status === 409 && pb0.body.error.check === 'market_notice'
+        && ack.status === 200 && JSON.stringify(refusals.map((x) => x.status)) === '[404,400,400,400,404]' && pb1.status === 200 && un.status === 200 && del.status === 200,
+        JSON.stringify([su, en, ed, pb0, refusals, pb1, un, del].map((x) => [x.status, x.body])).slice(0, 900));
+      for (const x of ['GET /api/market/catalog', 'GET /api/market/requests', 'GET /api/market/notice', 'GET /api/market/taxonomy', 'GET /api/market/assets', 'GET /api/market/search', 'POST /api/market/fetch', 'POST /api/market/request',
+        'POST /api/market/requests/answer', 'PUT /api/market/catalog', 'POST /api/market/entries', 'PUT /api/market/entries/:id', 'DELETE /api/market/entries/:id', 'POST /api/market/assets', 'POST /api/market/publish', 'POST /api/market/unpublish', 'POST /api/market/notice/ack']) done_.set(x, 200);
+    }
+    // The profile (PROFILE.md), sealed (scope all): saved (My contacts: no notice), a post, reads, publish; refusals by name.
+    {
+      const jpg = Buffer.alloc(2000, 5); Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0, 0, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00, 0x40]).copy(jpg);
+      const av = await call('POST', '/api/profile/assets', { kind: 'avatar', data: jpg.toString('base64') });
+      const sv = await call('PUT', '/api/profile', { name: 'Remote', about: 'Hello', avatar: av.body.avatar });
+      const po = await call('POST', '/api/profile/story', { text: 'First post' });
+      const reads = await Promise.all([call('GET', '/api/profile'), call('GET', '/api/profile/kept'), call('POST', '/api/profile/publish', {})]);
+      const refusals = await Promise.all([call('GET', `/api/profile/assets?sha256=${'e'.repeat(64)}`), call('GET', '/api/profile/view?did=x'), call('POST', '/api/profile/fetch', { did: 'x', want: [] }),
+        call('POST', '/api/profile/keep', { did: 'x' }), call('POST', '/api/profile/forget', { did: 'x' }), call('DELETE', '/api/profile/story?id=nope')]);
+      ok('remote e2e profile: an avatar, the profile saved, a post, reads, publish; refusals by name (404 file, 400 profile_did ×4, 404 story_unknown)',
+        av.status === 200 && sv.status === 200 && sv.body.profile.name === 'Remote' && po.status === 200 && reads.every((x) => x.status === 200) && JSON.stringify(refusals.map((x) => x.status)) === '[404,400,400,400,400,404]',
+        JSON.stringify([av, sv, po, reads, refusals].map((x) => (Array.isArray(x) ? x.map((y) => [y.status, y.body]) : [x.status, x.body]))).slice(0, 900));
+      for (const x of ['GET /api/profile', 'GET /api/profile/kept', 'GET /api/profile/assets', 'GET /api/profile/view', 'POST /api/profile/fetch', 'POST /api/profile/keep', 'POST /api/profile/forget',
+        'PUT /api/profile', 'POST /api/profile/assets', 'POST /api/profile/story', 'DELETE /api/profile/story', 'POST /api/profile/publish']) done_.set(x, 200);
+    }
     const all = [...rm.SCOPES.all], missed = all.filter((x) => done_.get(x) !== 200);
     ok(`remote e2e: every route in scope all answered 200 sealed (${all.length})`, missed.length === 0, JSON.stringify(missed));
   } finally {

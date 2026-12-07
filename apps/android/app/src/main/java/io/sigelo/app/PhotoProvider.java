@@ -3,6 +3,7 @@ package io.sigelo.app;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
+import android.content.Context;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -17,9 +18,10 @@ import java.util.regex.Pattern;
 
 /**
  * The one file a camera app may write: content://io.sigelo.app.photos/<32 hex>.jpg,
- * a file in this app's cache (cache/photos/), reached only through a grant the camera intent carries
+ * a file in this app's private files (files/photos/, BigFiles.photos), reached only through a grant the camera intent carries
  * (not exported, grantUriPermissions). androidx's FileProvider does the same but is a dependency; this app
- * has none. Also what big-open hands the viewer (a kept file: <32 hex>.<ext>, its type by the extension, a read grant).
+ * has none. Also what big-open hands the viewer and share-out the app chosen in the share sheet (a kept file: <32 hex>.<ext>,
+ * its type by the extension, a read grant; its name the one it was kept under, BigFiles.keep's "name." entry).
  * Nothing else is served: no other name, no directory, no query beyond name and size.
  */
 public final class PhotoProvider extends ContentProvider {
@@ -38,10 +40,7 @@ public final class PhotoProvider extends ContentProvider {
     private File fileOf(Uri u) throws FileNotFoundException {
         String n = u.getLastPathSegment();
         if (u.getPathSegments().size() != 1 || n == null || !NAME.matcher(n).matches() || getContext() == null) throw new FileNotFoundException("not ours");
-        File d = new File(getContext().getCacheDir(), "photos");
-        //noinspection ResultOfMethodCallIgnored
-        d.mkdirs();
-        return new File(d, n);
+        return new File(BigFiles.photos(getContext()), n);
     }
 
     @Override
@@ -66,7 +65,8 @@ public final class PhotoProvider extends ContentProvider {
             return null;
         }
         MatrixCursor c = new MatrixCursor(new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-        c.addRow(new Object[] {f.getName(), f.length()});
+        String kept = getContext().getSharedPreferences("sigelo", Context.MODE_PRIVATE).getString("name." + f.getName(), null);
+        c.addRow(new Object[] {kept == null || kept.isEmpty() ? f.getName() : kept, f.length()});
         return c;
     }
 

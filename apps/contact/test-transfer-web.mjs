@@ -38,13 +38,13 @@ const seeded = (seed, n) => {
 };
 
 /** The platform's files (sync, in memory) and a fake shell's big-file bridge, the bytes in memory as the shell keeps them on disk. */
-export function fakeShell({ landFails = null } = {}) {
+export function fakeShell({ landFails = null, keepFails = null } = {}) {
   const m = new Map();
   const files = { read: (n) => m.get(n) ?? null, write: (n, b) => { m.set(n, Uint8Array.from(b)); }, remove: (n) => { m.delete(n); }, names: () => [...m.keys()] };
-  const docs = new Map(), parts = new Map(), landed = [], ops = [];
+  const docs = new Map(), parts = new Map(), landed = [], kept = [], ops = [];
   let docN = 0;
   const big = {
-    ops, docs, parts, landed, free: async () => 1e12,
+    ops, docs, parts, landed, kept, free: async () => 1e12,
     add(name, bytes, mtime = 1000) { const doc = `d${++docN}`; docs.set(doc, { name, bytes, mtime }); return { doc, name, size: bytes.length, mtime }; },
     pick: async () => null,
     async hash(doc) {
@@ -69,6 +69,14 @@ export function fakeShell({ landFails = null } = {}) {
     async flush() { ops.push('flush'); },
     async sha256(part) { return sha(parts.get(part) ?? new Uint8Array(0)); },
     async drop(part) { parts.delete(part); },
+    // A partial kept as a file of the app's (BigFiles.keep: files/photos), a doc: where a file received lands.
+    async keep(part, name) {
+      if (keepFails) throw Object.assign(new Error(keepFails), { check: 'voice' });
+      const bytes = parts.get(part); if (!bytes) throw Object.assign(new Error('nothing written for this part'), { check: 'voice' });
+      parts.delete(part); kept.push({ name, bytes });
+      return big.add(name, bytes);
+    },
+    // Downloads (MediaStore): the operator's Save to Downloads only; a file received never comes here.
     async land(part, name) {
       if (landFails) throw Object.assign(new Error(landFails), { check: 'land' });
       const bytes = parts.get(part); parts.delete(part);
@@ -265,18 +273,21 @@ try {
   const cOf = (c, name) => c.contacts().contacts.find((x) => x.name === name);
   ok(await until(async () => { await P.c.inbox(); await N.c.inbox(); return cOf(P.c, 'node').xfer_peer === true && cOf(N.c, 'phone').xfer_peer === true; }), 'the receipts said xfer: 1: each holds the other as xfer_peer');
 
-  // Computer → phone: 6 MB; it lands in Downloads through the shell; the bitmap saved after every chunk.
+  // Computer → phone: 6 MB; it lands in the app's private files through the shell (keep: a doc), never Downloads; the
+  // bitmap saved after every chunk.
   sh.big.ops.length = 0;
   const film = seeded('film', 6 * CHUNK + 5);
   writeFileSync(join(dir, 'film.bin'), film);
   const r2 = await X.send({ carrier: N.c, identity: N.identity, to: 'phone', path: join(dir, 'film.bin') });
   ok(await until(() => pRec('in', r2.id)?.state === 'done', 120000), 'computer → phone: landed', JSON.stringify(pRec('in', r2.id)));
   ok(pRec('in', r2.id).sealed === true && nRec('out', r2.id).sealed === true, '/1 ↔ /1: computer → phone sealed (the page\'s WebCrypto opens it)');
-  ok(sh.big.landed.length === 1 && sha(sh.big.landed[0].bytes) === sha(film) && pRec('in', r2.id).saved === 'content://media/external/downloads/1', 'in Downloads whole (MediaStore\'s URI kept as saved)');
+  const doc2 = /^doc:(d\d+)$/.exec(pRec('in', r2.id).saved ?? '')?.[1];
+  ok(sh.big.kept.length === 1 && sha(sh.big.kept[0].bytes) === sha(film) && doc2 && sha(sh.big.docs.get(doc2)?.bytes ?? new Uint8Array(0)) === sha(film) && sh.big.landed.length === 0 && !sh.big.parts.has(r2.id),
+    `kept by the app whole (a doc of its own, saved as doc:…), nothing in Downloads, the partial gone (${pRec('in', r2.id).saved})`);
   ok(sh.big.ops.filter((x) => x === 'flush').length >= 7, `a flush after every chunk (${sh.big.ops.filter((x) => x === 'flush').length} for 7 chunks)`);
   ok(!sh.files.names().some((n) => n.includes(r2.id)), 'no bitmap nor list left in the page\'s files');
   const item = (await P.c.inbox()).messages.find((m) => m.type === 'file' && m.transfer === r2.id);
-  ok(item?.path === pRec('in', r2.id).saved, 'one inbox item, its path the Downloads URI');
+  ok(item?.path === pRec('in', r2.id).saved, 'one inbox item, its path the app\'s doc');
 
   // A drop midway into the phone: interrupted, resumed with only the rest.
   X.settings({ identity: N.identity });
@@ -285,7 +296,7 @@ try {
   ok(await until(() => (P.e.progress(r3.id)?.got ?? 0) >= 3 * CHUNK, 120000), 'the third transfer is under way');
   P.e.attempts.get(r3.id)?.channel?.close();
   ok(await until(() => pRec('in', r3.id)?.state === 'done', 120000), 'cut midway: resumed and done', JSON.stringify(pRec('in', r3.id)));
-  ok(pRec('in', r3.id).attempt >= 2 && sha(sh.big.landed.at(-1).bytes) === sha(mid) && pRec('in', r3.id).sealed === true, 'a new attempt (sealed under its own key); the file whole');
+  ok(pRec('in', r3.id).attempt >= 2 && sha(sh.big.kept.at(-1).bytes) === sha(mid) && pRec('in', r3.id).sealed === true && sh.big.landed.length === 0, 'a new attempt (sealed under its own key); the file whole, kept in the app');
   // The phone pinned the computer (its /1 manifests came): a manifest without key from it (a rolled-back app) is refused, said in one sentence.
   const { TRANSFER_SEND } = await import('./carrier.mjs');
   const { manifest: mf } = await import('./transfer.mjs');
@@ -293,17 +304,18 @@ try {
   await N.c.send('phone', old, { label: 'sigelo-transfer/0', internal: TRANSFER_SEND });
   ok(await until(() => pRec('in', old.id)?.reason === 'transfer_downgrade') && pRec('in', old.id).state === 'failed' && pRec('in', old.id).detail === E.DOWNGRADE, 'pinned: refused, transfer_downgrade, the page\'s sentence', JSON.stringify(pRec('in', old.id)));
 
-  // Downloads refuses (no storage permission, a full disk): said in the record, the partial kept; resume tries again.
-  const sh2 = sh.big.land;
-  sh.big.land = async () => { throw Object.assign(new Error('no permission to write to Downloads'), { check: 'land' }); };
+  // The shell cannot keep it (a full disk): said in the record, the partial kept; resume tries again.
+  const sh2 = sh.big.keep;
+  sh.big.keep = async () => { throw Object.assign(new Error('no room left on the phone'), { check: 'voice' }); };
   const small = seeded('small', CHUNK + 1); writeFileSync(join(dir, 'small.bin'), small);
   const r4 = await X.send({ carrier: N.c, identity: N.identity, to: 'phone', path: join(dir, 'small.bin') });
-  ok(await until(() => pRec('in', r4.id)?.reason === 'land', 120000), 'Downloads refused: failed, reason land', JSON.stringify(pRec('in', r4.id)));
-  ok(/could not be saved: no permission/.test(pRec('in', r4.id).detail) && sh.big.parts.has(r4.id), 'the reason said; the partial kept');
-  sh.big.land = sh2;
+  ok(await until(() => pRec('in', r4.id)?.reason === 'land', 120000), 'not kept: failed, reason land', JSON.stringify(pRec('in', r4.id)));
+  ok(/could not be saved: no room/.test(pRec('in', r4.id).detail) && sh.big.parts.has(r4.id), 'the reason said; the partial kept');
+  sh.big.keep = sh2;
   PX.resume({ carrier: P.c, id: r4.id }); P.e.kick();
   ok(await until(() => pRec('in', r4.id)?.state === 'done', 60000), 'resume: saved again without the network', JSON.stringify(pRec('in', r4.id)));
   ok(await until(() => nRec('out', r4.id)?.state === 'done', 60000), 'and the sender told done');
+  ok(/^doc:d\d+$/.test(pRec('in', r4.id).saved ?? '') && sh.big.landed.length === 0, 'every file received kept privately by the app: nothing reached Downloads (only the operator\'s Save puts one there)');
 
   // The sender's file moved before the offer: file_changed.
   const d5 = sh.big.add('moved.jpg', seeded('m5', 2000));

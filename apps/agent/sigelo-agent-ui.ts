@@ -21,6 +21,8 @@
  * The JSON API is UI-API.md. Key: the file key (decision 6; K1-K2 before a public release).
  * `--remote`: a second listener on the LAN, `POST /r` only, sealed per control (sigelo-agent-remote.ts),
  * into the same routes, within the control's scope; `/api/devices/*` never.
+ * The page's address (with its token) in `<file>.ui.url`, 0600, while it runs: `ui` again (no other flag but --no-open), the
+ * file held by a page (a login service: service install --ui), prints it and opens the browser there instead of refusing.
  * `--app`: for a shell that shows the page itself (apps/gtk): no browser opened, and the page stops when
  * stdin ends, so a shell that dies takes its page (and the file's lock) with it.
  * Transfers (TRANSFER.md, apps/contact/transfer-node.mjs): the page's engine answers offers and moves the
@@ -49,13 +51,94 @@ import { deviceRound, hasTty, hereOf, recordsPath, seatGate, seatInfo, seatOfLis
 import { CONTROL_NAME, controlLine, defaultAddress, isRelay, isScope, lanControls, loadAead, newControl, openRequest, R_BODY_MAX, remoteCall, sealAnswer, type AnyControl, type Control, type Scope } from './sigelo-agent-remote.ts';
 import { relayControls, type RelayCarrier, type Relays } from './sigelo-agent-control.ts';
 import { devicePage, type DevicePage } from './sigelo-agent-device.ts';
-import { agentsDirFor, busyText, contactDir, contactLib, contactModule, humanPath, insideAgents, operatorFile, lockHolder, lockPath, safeJson, safeText, unreadable, type LinkLib } from './sigelo-agent-contact.ts';
+import { agentsDirFor, busyText, contactDir, contactLib, contactModule, heldLocks, humanPath, insideAgents, operatorFile, lockHolder, lockPath, pidAlive, safeJson, safeText, unreadable, type LinkLib } from './sigelo-agent-contact.ts';
 import type { GroupLib } from './sigelo-agent-group.ts';
 import * as spend from './sigelo-agent-spend.ts';
 import { makeWallet, rpc as walletRpc, CURRENCIES, type WalletData } from './sigelo-agent-wallet.ts';
 
 export const OPERATOR_CTX = 'sigelo-relay/operator';
-const DAY = 86400, OPERATOR_DAYS = 90, RENEW_DAYS = 14, BODY_MAX = 256 * 1024;
+const DAY = 86400, OPERATOR_DAYS = 90, RENEW_DAYS = 14;
+// Request bodies (UI-API.md): 256 KiB a route; POST /api/market/assets carries a file as base64 in JSON: the base64 of
+// 2 MiB (a picture or clip), of 64 MiB with `digital: true` (MARKET.md), each with 64 KiB for the rest of the JSON.
+const b64Of = (n: number): number => Math.ceil(n / 3) * 4;
+export const BODY_MAX = 256 * 1024, ASSET_BODY_MAX = b64Of(2 * 1024 * 1024) + 64 * 1024, DIGITAL_BODY_MAX = b64Of(64 * 1024 * 1024) + 64 * 1024;
+/** The page's per-route caps: the largest body read for the route, and (after the read) the cap its JSON asks for. */
+export const UI_BODY_CAPS: Record<string, { max: number; of?(b: Record<string, unknown>): number }> = {
+  'POST /api/market/assets': { max: DIGITAL_BODY_MAX, of: (b) => (b['digital'] === true ? DIGITAL_BODY_MAX : ASSET_BODY_MAX) },
+};
+const tooLarge = (max: number): Fail => Object.assign(new Error(`body too large: at most ${max} bytes on this route`), { check: 'body', status: 413 });
+
+/**
+ * A request's body into one buffer, at most `max` bytes: sized by Content-Length when given (one allocation, no
+ * list of chunks joined after), else grown by doubling. Over the cap: `413 body`, the rest read and dropped.
+ */
+export function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
+  return new Promise((ok, no) => {
+    const cl = req.headers['content-length'] === undefined ? NaN : Number(req.headers['content-length']);
+    const drop = (): void => { req.removeAllListeners('data'); req.resume(); no(tooLarge(max)); };
+    if (cl > max) return drop();
+    let buf = Buffer.allocUnsafe(Number.isSafeInteger(cl) ? cl : Math.min(max, 64 * 1024)), n = 0;
+    req.on('data', (d: Buffer) => {
+      if (n + d.length > max) return drop();
+      if (n + d.length > buf.length) { const b = Buffer.allocUnsafe(Math.min(max, Math.max(buf.length * 2, n + d.length))); buf.copy(b, 0, 0, n); buf = b; }
+      d.copy(buf, n); n += d.length;
+    });
+    req.on('end', () => ok(buf.subarray(0, n)));
+    req.on('error', no);
+  });
+}
+
+/**
+ * The body as a JSON object. A large one (a file as base64) is not decoded whole into a string beside its bytes:
+ * its longest top-level string value, when written without escapes, is read straight from the bytes and the rest
+ * parsed apart, so a 64 MiB upload is the bytes once and the string once, never two copies of the text.
+ */
+export function parseBody(buf: Buffer): Record<string, unknown> {
+  const bad = (m: string): Fail => Object.assign(new Error(m), { check: 'body', status: 400 });
+  if (buf.length === 0) return {};
+  let v: unknown, big: { key: string; s: number; e: number } | null = null;
+  if (buf.length > 1024 * 1024) big = longestString(buf);
+  try {
+    if (big === null) v = JSON.parse(buf.toString('utf8'));
+    else {
+      v = JSON.parse(Buffer.concat([buf.subarray(0, big.s), buf.subarray(big.e)]).toString('utf8'));
+      if (typeof v === 'object' && v !== null && !Array.isArray(v) && (v as Record<string, unknown>)[big.key] === '') (v as Record<string, unknown>)[big.key] = buf.toString('utf8', big.s, big.e);
+      else throw new Error('shape');
+    }
+  } catch { throw bad('not JSON'); }
+  if (typeof v === 'object' && v !== null && !Array.isArray(v)) return v as Record<string, unknown>;
+  throw bad('a JSON object');
+}
+
+// The longest string value at the top level of a JSON object (bytes s..e, inside its quotes), when its key is there once
+// and the value has no escape (base64 has none); else null and the body is parsed whole.
+function longestString(b: Buffer): { key: string; s: number; e: number } | null {
+  let i = 0, depth = 0, key: string | null = null, best: { key: string; s: number; e: number } | null = null;
+  const keys = new Map<string, number>();
+  const ws = (c: number): boolean => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09;
+  while (i < b.length) {
+    const c = b[i]!;
+    if (c === 0x22) {
+      const s = i + 1;
+      let esc = false;
+      for (i = s; i < b.length && b[i] !== 0x22; i++) if (b[i] === 0x5c) { esc = true; i++; }
+      if (i >= b.length) return null;
+      const e = i++;
+      if (depth !== 1) continue;
+      let j = i;
+      while (j < b.length && ws(b[j]!)) j++;
+      if (b[j] === 0x3a) {
+        try { key = JSON.parse(b.toString('utf8', s - 1, e + 1)) as string; } catch { return null; }
+        keys.set(key, (keys.get(key) ?? 0) + 1);
+      } else if (key !== null && !esc && (best === null || e - s > best.e - best.s)) best = { key, s, e };
+      continue;
+    }
+    if (c === 0x7b || c === 0x5b) depth++;
+    else if (c === 0x7d || c === 0x5d) depth--;
+    i++;
+  }
+  return best !== null && keys.get(best.key) === 1 ? best : null;
+}
 const STATIC: Record<string, [string, string]> = {
   '/': ['ui.html', 'text/html'], '/ui.html': ['ui.html', 'text/html'], '/ui.js': ['ui.js', 'text/javascript'], '/ui.css': ['ui.css', 'text/css'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/sw.js': ['sw.js', 'text/javascript'], '/icon.svg': ['icon.svg', 'image/svg+xml'],
@@ -103,7 +186,8 @@ export function takeLock(identity: string, kind: 'ui' | 'watch' = 'ui', spool: s
     try {
       const fd = openSync(f, 'wx', 0o600);
       writeSync(fd, mine); closeSync(fd);
-      return () => { try { if (readFileSync(f, 'utf8').trim() === mine) rmSync(f, { force: true }); } catch {} };
+      heldLocks.add(f);
+      return () => { heldLocks.delete(f); try { if (readFileSync(f, 'utf8').trim() === mine) rmSync(f, { force: true }); } catch {} };
     } catch (e) {
       if ((e as { code?: string }).code !== 'EEXIST') throw e;
       const h = lockHolder(identity);
@@ -111,7 +195,11 @@ export function takeLock(identity: string, kind: 'ui' | 'watch' = 'ui', spool: s
         const what = kind === 'ui' ? (h.kind === 'ui' ? 'a second page' : 'a page') : (h.kind === 'watch' ? 'a second watcher' : 'a watcher');
         throw Object.assign(new Error(busyText(identity, h, what)), { check: 'busy' });
       }
-      rmSync(f, { force: true });   // left by a process that is gone
+      // Left by a process that is gone; or its pid now runs something else (lockHolder: this process, pid 1, not sigelo): said.
+      let was = NaN;
+      try { was = Number(/^(\d+)/.exec(readFileSync(f, 'utf8').trim())?.[1]); } catch {}
+      if (Number.isSafeInteger(was) && was > 0 && pidAlive(was)) process.stderr.write(`sigelo-agent: stale lock from pid ${was} taken over (${f})\n`);
+      rmSync(f, { force: true });
     }
   }
   throw new Error(`cannot take ${f}`);
@@ -155,6 +243,7 @@ type Fail = Error & { check?: string; long?: string; status?: number };
 type Route = (b: Record<string, unknown>, q: URLSearchParams) => unknown;
 /** apps/contact/page.mjs: the routes over the carrier, shared with the self-contained app. */
 interface PageLib {
+  routeKey(method: string, pathname: string): { key: string; id?: string };
   makePage(o: {
     makeCarrier: (onEvent: (e: Ev) => void, kept: { relay?: string }) => unknown; link: LinkLib; relayFixed: string | null; linksFile: string; enrolFile: string; codeKind: (t: string) => string; unlogged: RegExp;
     groups: GroupLib; groupsFile: string; groups2: unknown; groups2File: string;
@@ -194,6 +283,8 @@ export interface UiRelay {
 }
 export interface Ui { url: string; port: number; token: string; standby: string | null; remote: { ip: string; port: number; name: string | null; line: string | null } | null; relay: UiRelay; close(): Promise<void> }
 
+/** The running page's address (its token in it), 0600, beside the file: `ui` opens it when a page holds the file. */
+export const urlPath = (identity: string): string => `${resolve(identity).replace(/\.json$/, '')}.ui.url`;
 const dataPath = (identity: string): string => `${resolve(identity).replace(/\.json$/, '')}.ui.json`;
 /** `ui --controls`: name, scope, created, last used; never the key. */
 export function listControls(identity: string): { name: string; scope: Scope; created: number; last_used: number | null; relay?: { paired: boolean; confirmed: boolean } }[] {
@@ -569,7 +660,8 @@ export async function startUi(o: UiOptions): Promise<Ui> {
 
   // ---- HTTP: the page's listener (pageServer) over this page's routes
   let port = 0;
-  const { server, token } = pageServer({ port: () => port, has: (k) => routes[k] !== undefined, dispatch, onPost: () => relay?.changed() });
+  // A route with an id in its path (PUT and DELETE /api/market/entries/<id>) is found by its pattern (page.mjs routeKey).
+  const { server, token } = pageServer({ port: () => port, has: (k) => { const [m, p] = k.split(' '); return routes[P.routeKey(m!, p!).key] !== undefined; }, dispatch, onPost: () => relay?.changed(), caps: UI_BODY_CAPS });
 
   // ---- the LAN listener (--remote): POST /r, sealed; everything else a status and no body.
   const bare = (res: ServerResponse, status: number): void => { res.writeHead(status, { 'Content-Length': '0' }); res.end(); };
@@ -639,7 +731,7 @@ export async function startUi(o: UiOptions): Promise<Ui> {
  * the static files, `/api/*` with the token in X-Sigelo-Token, Host checked, Origin and JSON on writes,
  * no cookies, the CSP. has(METHOD path): whether the route exists; dispatch: its answer.
  */
-export function pageServer(o: { port(): number; has(key: string): boolean; dispatch(method: string, url: URL, b: Record<string, unknown>): Promise<[number, unknown]>; onPost?(): void }): { server: ReturnType<typeof createServer>; token: string } {
+export function pageServer(o: { port(): number; has(key: string): boolean; dispatch(method: string, url: URL, b: Record<string, unknown>): Promise<[number, unknown]>; onPost?(): void; caps?: typeof UI_BODY_CAPS }): { server: ReturnType<typeof createServer>; token: string } {
   const token = randomBytes(16).toString('hex'), tokenBytes = Buffer.from(token);
   const hosts = (): Set<string> => new Set([`127.0.0.1:${o.port()}`, `localhost:${o.port()}`]);
   const secure = (res: ServerResponse): void => {
@@ -653,16 +745,13 @@ export function pageServer(o: { port(): number; has(key: string): boolean; dispa
     res.end(safeJson(JSON.stringify(v)));
   };
   const deny = (res: ServerResponse, why: string): void => json(res, 403, { error: { check: 'forbidden', message: why } });
-  const body = (req: IncomingMessage): Promise<Record<string, unknown>> => new Promise((ok, no) => {
-    const parts: Buffer[] = [];
-    let n = 0;
-    req.on('data', (d: Buffer) => { n += d.length; if (n > BODY_MAX) { no(Object.assign(new Error('body too large'), { check: 'body', status: 413 })); req.destroy(); } else parts.push(d); });
-    req.on('end', () => {
-      if (n === 0) return ok({});
-      try { const v = JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown; if (typeof v === 'object' && v !== null && !Array.isArray(v)) ok(v as Record<string, unknown>); else no(Object.assign(new Error('a JSON object'), { check: 'body', status: 400 })); } catch { no(Object.assign(new Error('not JSON'), { check: 'body', status: 400 })); }
-    });
-    req.on('error', no);
-  });
+  // The route's cap (caps: by `METHOD path`; else BODY_MAX); over it, or over what its JSON asks for, 413 body.
+  const body = async (req: IncomingMessage, key: string): Promise<Record<string, unknown>> => {
+    const cap = o.caps?.[key], buf = await readBody(req, cap?.max ?? BODY_MAX), b = parseBody(buf);
+    const max = cap?.of?.(b) ?? cap?.max ?? BODY_MAX;
+    if (buf.length > max) throw tooLarge(max);
+    return b;
+  };
   // One handler for both listeners (apps/contact/page.mjs dispatch): the route's answer as [status, JSON value].
   const server = createServer((req, res) => {
     secure(res);
@@ -671,7 +760,9 @@ export function pageServer(o: { port(): number; has(key: string): boolean; dispa
       if (!hosts().has(host)) return deny(res, 'host');
       const url = new URL(req.url ?? '/', `http://${host}`);
       if (!url.pathname.startsWith('/api/')) {
-        const f = STATIC[url.pathname];
+        // A language file of the page (design/localization.md: i18n/<tag>.json, a lower-case BCP 47 tag; never the tests' fixture).
+        const lang = /^\/i18n\/([a-z]{2,3}(?:-[a-z0-9]{2,8})*)\.json$/.exec(url.pathname)?.[1];
+        const f = STATIC[url.pathname] ?? (lang && existsSync(staticFile(`i18n/${lang}.json`)) ? [`i18n/${lang}.json`, 'application/json'] as [string, string] : undefined);
         if (req.method !== 'GET' || f === undefined) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found'); }
         res.writeHead(200, { 'Content-Type': `${f[1]}; charset=utf-8` });
         return res.end(readFileSync(staticFile(f[0])));
@@ -679,18 +770,19 @@ export function pageServer(o: { port(): number; has(key: string): boolean; dispa
       const given = Buffer.from(String(req.headers['x-sigelo-token'] ?? ''));
       if (given.length !== tokenBytes.length || !timingSafeEqual(given, tokenBytes)) return deny(res, 'token');
       if (req.method !== 'GET') {
-        if (req.method !== 'POST') return deny(res, 'method');
+        if (req.method !== 'POST' && req.method !== 'PUT' && req.method !== 'DELETE') return deny(res, 'method');
         if (req.headers.origin === undefined || !hosts().has(req.headers.origin.replace(/^http:\/\//, '')) || !req.headers.origin.startsWith('http://')) return deny(res, 'origin');
         if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return deny(res, 'content-type');
       }
       if (!o.has(`${req.method} ${url.pathname}`)) return json(res, 404, { error: { check: 'route', message: `no ${req.method} ${url.pathname}` } });
       let b: Record<string, unknown> = {};
-      try { if (req.method === 'POST') b = await body(req); } catch (e) {
+      try { if (req.method === 'POST' || req.method === 'PUT') b = await body(req, `${req.method} ${url.pathname}`); } catch (e) {
         const f = e as Fail;
+        if (f.status === 413) res.setHeader('Connection', 'close');
         return json(res, f.status ?? 400, { error: { check: f.check ?? 'body', message: f.message } });
       }
       json(res, ...(await o.dispatch(req.method!, url, b)));
-      if (req.method === 'POST') o.onPost?.();
+      if (req.method !== 'GET') o.onPost?.();
     })().catch(() => { try { res.destroy(); } catch {} });
   });
   return { server, token };
@@ -737,11 +829,25 @@ export async function main(rest: string[]): Promise<number> {
     note(`control ${revoke} revoked: its key (or, over the relay, its contact) is forgotten here; a device holding it controls nothing`);
     return 0;
   }
+  // A page runs already on this file (the login service, another terminal): its address, opened, instead of "busy".
+  const running = uiHolder(path);
+  if (running !== null && !app && !remote && !standby && port === undefined) {
+    let url = '';
+    try { url = readFileSync(urlPath(path), 'utf8').trim(); } catch {}
+    if (/^http:\/\/127\.0\.0\.1:\d+\/#t=[0-9a-f]{32}$/.test(url)) {
+      console.log(url);
+      note(`your page runs already (pid ${running})${noOpen ? '' : ': opened in your browser'}. The link is its key: do not share it.`);
+      if (!noOpen) openBrowser(url);
+      return 0;
+    }
+  }
   let ui: Ui;
   try {
     ui = await startUi({ identity: path, ...(standby && { standby: true }), ...(port !== undefined && { port }), ...(remote && { remote: { ...(listen !== undefined && { listen }), ...(name !== undefined && { name }), ...(scope !== undefined && { scope: scope as Scope }), ...(viaRelay && { relay: true }) } }) });
   } catch (e) { note((e as Error).message); return (e as Fail).status === 400 ? 2 : 1; }
   console.log(ui.url);
+  const uf = urlPath(path);
+  try { writePrivate(uf, `${ui.url}\n`); } catch {}
   note(`your page (experimental): ${ui.url} (this machine only; the link is its key: do not share it). Ctrl-C stops it.`);
   if (ui.standby !== null) note(`standby: the seat is with ${ui.standby}; this page reads and sends through it (sigelo-agent device seat take moves it here)`);
   if (ui.remote) {
@@ -756,6 +862,7 @@ export async function main(rest: string[]): Promise<number> {
     if (app) { process.stdin.once('end', () => ok()).once('error', () => ok()).resume(); }
   });
   await ui.close();
+  try { if (readFileSync(uf, 'utf8').trim() === ui.url) rmSync(uf, { force: true }); } catch {}
   return 0;
 }
 

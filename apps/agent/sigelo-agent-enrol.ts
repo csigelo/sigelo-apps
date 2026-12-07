@@ -20,7 +20,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { did, keygen, parseBytes, VERSION } from 'sigelo';
-import { keeperRoot, mnemonicFromRoot, newRootBytes, parseRoot, recoveryCommitment, vaultFromRoot } from 'sigelo/dist/keys.js';
+import * as keys from 'sigelo/dist/keys.js';
+import { keeperRoot, newRootBytes, recoveryCommitment, vaultFromRoot } from 'sigelo/dist/keys.js';
 import { bundleOf, head, identityPath, load, save, type Store } from './sigelo-agent.ts';
 import { main as keysMain, signer } from './sigelo-agent-keys.ts';
 import * as keychain from './sigelo-agent-keychain.ts';
@@ -36,7 +37,12 @@ export const USAGE = `Own agents, derived from your seed (ENROL.md): worker i of
        [--restore-height <h> | --restore-date <YYYY-MM-DD>]   written (the phone app's restore); --net mainnet|stagenet
                                            and the wallet's birth, kept in the keeper file for its wallet restore
        [--made-here]                       the words were just made by keeper --new-words (kept: Me says "Created on")
-  keeper --new-words [--net <n>]           the phone app's create: 25 new words and their wallet's address as JSON on
+       [--lang <l>]                        the words' Monero language (de es pt fr it nl ru ja zh eo jbo en): read in any
+                                           of the twelve without it; words two of them decode are asked on the terminal
+                                           (typed words) or refused naming both, until --lang says which
+  keeper --from-words --restore [--name <n>] [--take [--again]]  a new machine from the sealed copy at the relay (device
+                                           vault): the seat seen within a day, both ways offered (exit 3); else taken here
+  keeper --new-words [--net <n>] [--lang <l>]  the phone app's create: 25 new words and their wallet's address as JSON on
                                            stdout, piped only (never a terminal); writes nothing
   enrol --name <n> [--index <i>]           worker i (next free): a one-time enrol code (ENROL-K7F3-Q9ZP, 10 minutes) for
        [--wait <s>] [--identity <file>]    the other machine; it joins you, then takes on worker i's identity, run by you;
@@ -50,8 +56,12 @@ export const USAGE = `Own agents, derived from your seed (ENROL.md): worker i of
   enrol --name <n> --here                  worker i into this machine's agents' directory, for a sub-agent
   enrol --restore <i> [--rotate] [--here]  place worker i again: the same DID; --rotate: its next key (rotation n+1);
                                            the tier stays unless --tier
-  enrol --finish [--wait <s>]              finish what is pending here, either side (kept 24 hours)
-  enrol --list | --cancel <code|name|id>   your pending enrolments; drop one (its code stops working, at the relay too)
+  enrol --finish [--wait <s>] [--json]     finish what is pending here, either side (kept 24 hours), waiting up to
+                                           --wait s (default 120) for the other side; exit 1 with why when it does not come
+  enrol status                             either side: on a worker, this machine's own enrolment (its step, time left,
+                                           what next, the four words again at that step); on an operator, as --list
+  enrol --list | --cancel <code|name|id>   your pending enrolments; drop one (its code stops working, at the relay too;
+                                           a machine that joined is told, and its enrol --finish is refused)
   init --enrol <code> [--wait <s>]         on the other machine (no identity yet): join the operator, then become its
        [--service]                         worker, filing it as "operator" (or its label); --wait 0 to 300 s, default 60
                                            (under a 120 s tool cap); cut off, or a refused proof of work: the code is not
@@ -76,6 +86,7 @@ export interface Enrol {
   issue(o: object): Promise<{ short: string; short_exp: number; id: string; did: string; original: string; enrol_code?: string; relay: string }>;
   accept(o: object): Promise<{ status: string; did: string; contact?: { name: string; did: string; fingerprint?: string } }>;
   resumeAnswer?(o: object): Promise<number>;
+  tellCancelled?(carrier: Carrier, temp: string): Promise<boolean>;
   complete(o: object): Promise<Out>;
   workerChain(K: Uint8Array, i: number, n: number, recovery: string): { original: string; did: string };
   operatorChain(S: Uint8Array, n: number): { genesis: Store['genesis']; rotations: Store['rotations']; secret: Uint8Array; original: string; did: string };
@@ -91,12 +102,25 @@ export interface Libs { lib: { Carrier: new (o: object) => Carrier; pathsFor(p: 
 // JOIN_WAIT: init --enrol's default wait, 60 s (at 120 s it equalled common agent tool
 // caps, and a host killed it mid-step); enrol --finish takes it up. NAME: an agent's contact name, dots allowed
 // (k.bench-1); FILE_NAME: one that also names a file (--here: sigelo.<name>.local.json, the MCP profile pattern).
-const WAIT_MAX = 300, JOIN_WAIT = 60, TTL_MAX = 86400, KEEPER_V = 'sigelo-keeper-hot/0', NAME = /^[a-z0-9](?:[a-z0-9_-]|\.(?=[a-z0-9_-])){0,63}$/, FILE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+// FINISH_WAIT: enrol --finish's default wait for the other side (the operator's grant), 120 s.
+const WAIT_MAX = 300, JOIN_WAIT = 60, FINISH_WAIT = 120, TTL_MAX = 86400, KEEPER_V = 'sigelo-keeper-hot/0', NAME = /^[a-z0-9](?:[a-z0-9_-]|\.(?=[a-z0-9_-])){0,63}$/, FILE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const note = (s: string): void => console.error(`sigelo-agent: ${safeText(s)}`);
 const out = (x: unknown): void => console.log(safeJson(JSON.stringify(x, null, 2)));
 const nowS = (): number => Math.floor(Date.now() / 1000);
 const until = (t: number): string => new Date(t * 1000).toISOString().replace('.000', '');
 const usageError = (why: string): Error => Object.assign(new Error(why), { usage: true });
+/**
+ * The words' languages as the installed sigelo has them: Monero's twelve where keys.ts has mnemonicLanguage (sigelo
+ * 0.1.25 or later), else English only (0.1.24: `--lang en`, any other code refused saying so). Read at run time, typed here.
+ */
+type WordsApi = { mnemonicLanguage?: (code: string) => { code: string; name: string }; mnemonicFromRoot: (S: Uint8Array, lang?: string) => string; parseRoot: (text: string, lang?: string) => Uint8Array };
+const W = keys as unknown as WordsApi, { mnemonicFromRoot, parseRoot } = W;
+const mnemonicLanguage = typeof W.mnemonicLanguage === 'function' ? W.mnemonicLanguage : (code: string): { code: string; name: string } => {
+  if (code === 'en') return { code, name: 'English' };
+  throw new Error(`mnemonic: this protocol package has English only (sigelo 0.1.25 or later has all twelve Monero languages), not ${JSON.stringify(code)}`);
+};
+/** A --lang value: a Monero word list's code (keys.ts mnemonicLanguage), else a usage error naming them. */
+const langOf = (v: string): string => { try { return mnemonicLanguage(v).code; } catch (e) { throw usageError(`--lang: ${(e as Error).message.replace(/^mnemonic: /, '')}`); } };
 function seconds(v: string | undefined, dflt: number, max = WAIT_MAX): number {
   if (v === undefined) return dflt;
   if (!/^\d+$/.test(v) || Number(v) > max) throw usageError(`--wait: whole seconds, 0 to ${max}${max > WAIT_MAX ? ' (the code\'s --ttl)' : ''}, not ${JSON.stringify(v)}`);
@@ -279,20 +303,51 @@ function walletMeta(f: Map<string, string>): { net?: string; restore_height?: nu
  */
 function newWordsMain(rest: string[]): number {
   try {
-    const f = flags(rest, ['--net'], ['--new-words']), net = f.get('--net') ?? 'mainnet';
+    const f = flags(rest, ['--net', '--lang'], ['--new-words']), net = f.get('--net') ?? 'mainnet', lang = langOf(f.get('--lang') ?? 'en');
     if (net !== 'mainnet' && net !== 'stagenet') throw usageError(`--net: mainnet or stagenet, not ${JSON.stringify(net)}`);
     if (process.stdout.isTTY) throw usageError('keeper --new-words: for the phone app, its output piped; on a terminal the words would stay in its scrollback (on a computer: sigelo-offline new, offline)');
     const S = newRootBytes(), v = vaultFromRoot(S, net);
-    try { process.stdout.write(`${JSON.stringify({ words: mnemonicFromRoot(S), vault: v.address, net })}\n`); } finally { S.fill(0); v.b.fill(0); v.a.fill(0); }
+    try { process.stdout.write(`${JSON.stringify({ words: mnemonicFromRoot(S, lang), vault: v.address, net, ...(lang !== 'en' && { lang }) })}\n`); } finally { S.fill(0); v.b.fill(0); v.a.fill(0); }
     return 0;
   } catch (e) { return failed(e); }
 }
 
-/** sigelo-agent keeper [--from-words [--replace-me] [--rotate-me] [--keychain] [--net n] [--restore-height h | --restore-date d]] [--keeper j] [--identity f] → exit code. */
+/**
+ * The root from the 25 words read (readWords), in any of Monero's twelve languages; `lang` restricts it to one.
+ * Words two languages both decode (keys.ts MnemonicAmbiguous): typed on a terminal, the person is asked which
+ * language the paper is in; piped, refused naming both (--lang). Never echoed.
+ */
+async function wordsRoot(lang: string | undefined): Promise<Uint8Array> {
+  const typed = process.stdin.isTTY === true, text = await readWords();
+  try { return parseRoot(text, lang); } catch (e) {
+    const c = (e as { code?: string; candidates?: string[] }).candidates;
+    if ((e as { code?: string }).code !== 'mnemonic_ambiguous' || !typed || !c) throw e;
+    const { ttyLine } = await import('./sigelo-agent-device.ts');
+    const a = (await ttyLine(`sigelo-agent: these words are valid in ${c.map((x) => `${mnemonicLanguage(x).name} (${x})`).join(' and ')}. Which language is your paper in? [${c.join('/')}] `)).trim().toLowerCase();
+    if (!c.includes(a)) throw e;
+    return parseRoot(text, a);
+  }
+}
+
+/** sigelo-agent keeper [--from-words [--replace-me] [--rotate-me] [--keychain] [--net n] [--restore-height h | --restore-date d] [--lang l]] [--keeper j] [--identity f] → exit code. */
 export async function keeperMain(rest: string[]): Promise<number> {
   if (rest.includes('--new-words')) return newWordsMain(rest);
   try {
-    const f = flags(rest, ['--keeper', '--identity', '--net', '--restore-height', '--restore-date'], ['--from-words', '--replace-me', '--rotate-me', '--operator', '--keychain', '--made-here']), op = operatorPath(f.get('--identity'));
+    const f = flags(rest, ['--keeper', '--identity', '--net', '--restore-height', '--restore-date', '--name', '--lang'], ['--from-words', '--replace-me', '--rotate-me', '--operator', '--keychain', '--made-here', '--restore', '--take', '--again']), op = operatorPath(f.get('--identity'));
+    if (f.has('--lang') && !f.has('--from-words')) throw usageError('keeper: --lang goes with --from-words (or --new-words): it names the words\' language');
+    const lang = f.has('--lang') ? langOf(f.get('--lang')!) : undefined;
+    if ((f.has('--take') || f.has('--again') || f.has('--name')) && !f.has('--restore')) throw usageError('keeper: --name, --take and --again go with --restore');
+    // Multi-device M4: the sealed copy at the relay read with the words (sigelo-agent-device.ts restoreMain); nothing
+    // written until the seat is taken here.
+    if (f.has('--restore')) {
+      if (!f.has('--from-words')) throw usageError('keeper --restore goes with --from-words: the words open the copy');
+      for (const x of ['--replace-me', '--rotate-me', '--keychain', '--made-here']) if (f.has(x)) throw usageError(`keeper --restore: no ${x}`);
+      const j = index('--keeper', f.get('--keeper') ?? '1');
+      if (j === 0) throw usageError('keeper: not 0: K_0 is the agents\' keeper of the ceremony');
+      let S: Uint8Array;
+      try { S = await wordsRoot(lang); } catch (e) { throw Object.assign(new Error(`keeper: ${(e as Error).message}`), { check: 'keeper_words' }); }
+      try { const { restoreMain } = await import('./sigelo-agent-device.ts'); return await restoreMain(op, f, S, j); } finally { S.fill(0); }
+    }
     if ((f.has('--replace-me') || f.has('--rotate-me')) && !f.has('--from-words')) throw usageError('keeper: --replace-me and --rotate-me go with --from-words: they need the words');
     const meta = { ...walletMeta(f), ...(f.has('--made-here') && { made: 'here' }) }, wrap = f.has('--keychain');
     if ((wrap || Object.keys(meta).length) && !f.has('--from-words')) throw usageError('keeper: --keychain, --net, --restore-height, --restore-date and --made-here go with --from-words');
@@ -304,7 +359,7 @@ export async function keeperMain(rest: string[]): Promise<number> {
       const j = index('--keeper', f.get('--keeper') ?? '1');
       if (j === 0) throw usageError('keeper: not 0: K_0 is the agents\' keeper of the ceremony (sigelo-spend), and worker i under it would be its account i\'s identity. Take an index no sigelo-spend keeper of yours runs on (default 1)');
       let S: Uint8Array;
-      try { S = parseRoot(await readWords()); } catch (e) { throw Object.assign(new Error(`keeper: ${(e as Error).message}`), { check: 'keeper_words' }); }
+      try { S = await wordsRoot(lang); } catch (e) { throw Object.assign(new Error(`keeper: ${(e as Error).message}`), { check: 'keeper_words' }); }
       const K = keeperRoot(S, j), recovery = recoveryCommitment(S), file = keeperPath(op), hex = Buffer.from(K).toString('hex');
       try {
         const old = existsSync(file) ? readKeeper(op) : undefined;
@@ -375,14 +430,17 @@ function failed(e: unknown): number {
  * Only beside no page (holderFor refused one before the run), so the page never writes it at the same time.
  */
 export function markChecked(op: string, c: Carrier, placed: Placed[]): number {
-  const mine = placed.filter((p) => p.verified === true && p.i !== undefined);
-  if (mine.length === 0) return 0;
-  const file = op.replace(/\.json$/, '') + '.ui.json', cs = c.contacts().contacts;
+  return markPairs(op, c, placed.filter((p) => p.verified === true && p.i !== undefined).map((p) => p.original));
+}
+/** The contacts holding these DIDs words-checked in `path`'s page data (`x.ui.json`), as markChecked; → how many. */
+export function markPairs(path: string, c: Carrier, dids: string[]): number {
+  if (dids.length === 0) return 0;
+  const file = path.replace(/\.json$/, '') + '.ui.json', cs = c.contacts().contacts;
   let d: { checked?: Record<string, string> } = {};
   try { d = JSON.parse(readFileSync(file, 'utf8')) as typeof d; } catch {}
   d.checked ??= {};
   let n = 0;
-  for (const p of mine) { const x = cs.find((y) => y.did === p.original && !y.revoked); if (x?.pair) { d.checked[x.did] = x.pair; n++; } }
+  for (const w of dids) { const x = cs.find((y) => y.did === w && !y.revoked); if (x?.pair && d.checked[x.did] !== x.pair) { d.checked[x.did] = x.pair; n++; } }
   if (n === 0) return 0;
   const tmp = join(dirname(file), `.${basename(file)}.${randomBytes(8).toString('hex')}.tmp`);
   writeFileSync(tmp, JSON.stringify(d), { mode: 0o600, flag: 'wx' });
@@ -448,6 +506,8 @@ async function place(opPath: string, f: Map<string, string>): Promise<number> {
     i = index('--restore', f.get('--restore')!);
     const w = k.workers[i];
     if (!w) note(`worker ${i} is not in the roster of ${keeperPath(opPath)}: placing it from K all the same (rotation 0 unless your contacts know more)`);
+    // Revoked stays revoked: its index is never placed again (it once lost its revoked mark here, silently).
+    if (w?.revoked !== undefined) throw Object.assign(new Error(`enrol --restore ${i}: ${w.name} (worker ${i}) is revoked, and a revoked agent is never placed again. Enrol a new one instead: sigelo-agent enrol --name ${w.name}`), { check: 'revoked', brief: true });
     name ??= w?.name;
     if (name === undefined) throw usageError(`enrol --restore ${i}: worker ${i} has no name in the roster: give one with --name`);
     n = (w?.n ?? 0) + (f.has('--rotate') ? 1 : 0);
@@ -568,25 +628,118 @@ const placer = (l: Libs, path: string, wait: () => number) => async (x: { identi
 /** The machine, after the code: the temporary identity runs the enrolment until placed or `wait`. */
 // init --enrol --service: the listener installed as a service once placed (sigelo-agent-service.ts).
 let serviceAsked = false;
+// --json (enrol --finish, init --enrol): the result as JSON on stdout even when not joined; else JSON only once joined.
+let jsonAsked = false;
+const PROGRESS_MS = 20_000;
+/** run, with a plain progress line every 20 s while it waits for the operator. */
+async function ticking<T>(left: () => number, run: () => Promise<T>): Promise<T> {
+  const t = setInterval(() => { if (left() > 0) note(`enrol: still waiting for the operator's grant (${left()} s left)`); }, PROGRESS_MS);
+  try { return await run(); } finally { clearInterval(t); }
+}
+const NOT_JOINED = (wait: number): string => `enrol: not joined within ${wait} s: the operator's grant has not come (the app gives it by itself while it is open and online; an operator at a terminal runs sigelo-agent enrol --finish there); then here: sigelo-agent enrol --finish`;
+// The temporary identity's one contact: the operator it reached through the code.
+const operatorOfTemp = (l: Libs, temp: string): string | undefined => { try { return carrierFor(l.lib, temp, true).contacts().contacts.find((x) => !x.revoked)?.did; } catch { return undefined; } };
+/**
+ * The machine, placed: its own pairing with the operator (the worker's invite, accepted) until the operator's side
+ * takes it, inbox rounds until joined or `left` runs out. own: no four words for it, marked checked here: the invite
+ * came end to end over the pairing the enrol code made, so whoever answers it is the party that held the code.
+ */
+async function awaitGrant(l: Libs, path: string, left: () => number, operator: string | undefined, own: boolean): Promise<{ joined: boolean; offline?: string }> {
+  const c = carrierFor(l.lib, path);
+  try {
+    for (;;) {
+      if (c.contacts().answers.length === 0) { if (own && operator) markPairs(path, c, [operator]); return { joined: true }; }
+      if (left() <= 0) return { joined: false };
+      const b = await c.inbox({ wait: left(), paired: true });
+      report(path, { delivered: [], placed: [], refused: [], sent: [], rest: b, ...(b.offline !== undefined && { offline: b.offline }) } as Out, operator, own);
+      if (b.offline !== undefined) return { joined: false, offline: b.offline };
+    }
+  } finally { await c.stop(); }
+}
 async function asMachine(l: Libs, path: string, temp: string, wait: number, said?: string, own = true): Promise<number> {
-  const res = await runMachine(l, path, temp, wait);
+  const end = Date.now() + wait * 1000, left = (): number => Math.max(0, Math.ceil((end - Date.now()) / 1000));
+  const res = await ticking(left, () => runMachine(l, path, temp, wait));
+  // The temporary pairing's own words are the operator's to ask (shown at init --enrol), not a check here.
+  if (own) said ??= operatorOfTemp(l, temp);
   report(temp, res, said, own);
   const p = res.placed[0];
   if (p) {
     dropTemp(temp);
-    out({ did: p.did, original: p.original, worker: p.worker, operator: p.operator, status: p.status });
-    if (p.status !== 'connected') { note('enrol: the worker joins the operator once the operator runs sigelo-agent enrol --finish; then here: sigelo-agent enrol --finish'); return 3; }
+    const result = { did: p.did, original: p.original, worker: p.worker, operator: p.operator };
+    if (p.status !== 'connected') note(`enrol: ${left() > 0 ? `waiting up to ${left()} s` : 'waiting'} for the operator's grant (the app gives it by itself; an operator at a terminal runs sigelo-agent enrol --finish there)`);
+    const g = await ticking(left, () => awaitGrant(l, path, left, p.operator, own));
+    if (!g.joined) {
+      if (jsonAsked) out({ ...result, status: 'waiting' });
+      if (g.offline !== undefined) return 1;
+      note(NOT_JOINED(wait));
+      return 3;
+    }
+    if (p.status !== 'connected') note('enrol: joined: the operator\'s grant came; this worker and its operator are paired');
+    out({ ...result, status: 'connected' });
     // Always reachable by its owner (WATCH.md "Always on"): the service, now with --service, else offered in one line.
     if (serviceAsked) return await (await import('./sigelo-agent-service.ts')).main(path, ['install']);
     note('enrol: run sigelo-agent service install to receive your owner\'s messages at all times');
     return 0;
   }
+  // Cancelled by the operator (the app's Cancel enrolment, enrol --cancel): over, said plainly; nothing left pending here.
+  if ((res.status ?? []).some((x) => x.check === CANCELLED)) {
+    dropJoining(l, path, temp);
+    note('enrol: refused: your operator cancelled this enrolment, so nothing was placed here and nothing is pending. Ask them for a new code, then: sigelo-agent init --enrol <code>');
+    return 1;
+  }
   if (res.offline !== undefined) { debug(res.lastError, { identity: temp, relay: l.lib.optionsFromEnv().relay ?? l.lib.DEFAULT_RELAY }); return 1; }
+  // Joined during this run (the operator's side took the pairing meanwhile): the joined line, with its four words.
+  if (own) sayJoined(l, path, temp);
   // The operator's word on this request (enrol.mjs "The machine is told why"), one line; else the generic one.
   const said_ = res.status?.at(-1);
-  note(said_ ? `enrol: not done yet: ${said_.check}: ${said_.detail}; then here: sigelo-agent enrol --finish` : 'enrol: not done yet; kept 24 hours: run sigelo-agent enrol --finish here (again later if it says pending); the code is not spent');
+  note(said_ ? `enrol: not done yet: ${said_.check}: ${said_.detail}; then here: sigelo-agent enrol --finish` : `${NOT_JOINED(wait)} (kept 24 hours; the code is not spent)`);
   return 3;
 }
+
+/** The line init --enrol says once the code's pairing is made, and says again at that step (enrol --finish, enrol status). */
+const joinedLine = (did_: string, words: string | null | undefined): string => `joined ${did_} through the enrol code${words ? ` (four words, only if your operator asks: ${words})` : ''}`;
+/**
+ * This machine's own enrolment, as far as it got: `code` (the code fetched, its pairing not made yet), `words` (joined
+ * through the code; the operator may compare the four words before its grant), `grant` (the identity replaced, its own
+ * pairing with the operator not taken yet), `joined` (a worker, nothing pending). [] when this identity is not enrolling.
+ */
+export interface Step { step: 'code' | 'words' | 'grant' | 'joined'; temp?: string; operator?: string | null; words?: string | null; exp?: number; worker?: number | null; operator_name?: string | null; said?: { check: string; detail: string } }
+export function machineSteps(l: Libs, agentPath: string): Step[] {
+  const now = nowS(), steps: Step[] = [];
+  const joining = l.enrol.pending(l.enrol.enrolPath(agentPath), now, (s) => Object.values(s.joining)).filter((j) => typeof j.temp === 'string' && existsSync(j.temp));
+  for (const j of joining) {
+    let c: { did: string; fingerprint?: string | null } | undefined;
+    try { c = (carrierFor(l.lib, j.temp!, true).contacts().contacts as { did: string; revoked: boolean; fingerprint?: string | null }[]).find((x) => !x.revoked); } catch {}
+    steps.push({ step: c ? 'words' : 'code', temp: j.temp!, operator: c?.did ?? j.code_did, words: c?.fingerprint ?? null, exp: j.exp, ...(j.status && { said: { check: j.status.check, detail: j.status.detail } }) });
+  }
+  if (steps.length > 0 || !existsSync(agentPath)) return steps;
+  let w: ReturnType<typeof workerOf> = null;
+  try { w = workerOf(agentPath, load(agentPath)); } catch { return steps; }
+  if (!w) return steps;
+  let answers: { exp?: number }[] = [];
+  try { answers = carrierFor(l.lib, agentPath).contacts().answers as { exp?: number }[]; } catch {}
+  const exp = answers.reduce((m, a) => Math.max(m, a.exp ?? 0), 0);
+  steps.push({ step: answers.length > 0 ? 'grant' : 'joined', operator: w.operator.did, operator_name: w.operator.name, worker: w.worker, ...(answers.length > 0 && exp > 0 && { exp }) });
+  return steps;
+}
+// The temporary identities whose joined line this run said already (once per run).
+const saidJoined = new Set<string>();
+/** At the words step: the joined line again, with the four words, as init --enrol said it; once per run. */
+function sayJoined(l: Libs, agentPath: string, temp: string): void {
+  if (saidJoined.has(temp)) return;
+  const s = machineSteps(l, agentPath).find((x) => x.temp === temp);
+  if (s?.step === 'words' && s.operator) { saidJoined.add(temp); note(joinedLine(s.operator, s.words)); }
+}
+const leftText = (exp: number | undefined): string => {
+  const s = Math.max(0, (exp ?? 0) - nowS());
+  return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${s} s`;
+};
+// The cancelled enrolment's leftovers on the machine: its joining entry and its temporary identity.
+function dropJoining(l: Libs, path: string, temp: string): void {
+  l.enrol.pending(l.enrol.enrolPath(path), nowS(), (s) => { for (const [k, j] of Object.entries(s.joining)) if (j.temp === temp) delete s.joining[k]; });
+  try { dropTemp(temp); } catch {}
+}
+const CANCELLED = 'enrol_cancelled';
 
 /** The machine's enrolment rounds as its temporary identity, until placed or `wait` s (also the page's device scan). */
 export async function runMachine(l: Libs, path: string, temp: string, wait: number): Promise<Out> {
@@ -596,7 +749,7 @@ export async function runMachine(l: Libs, path: string, temp: string, wait: numb
   try {
     // An answer a refused proof of work withdrew goes again from the pending entry (else the enrolment stalled).
     await l.enrol.resumeAnswer?.({ carrier: c, file, temp, wait: Math.min(left(), 30) });
-    return await l.enrol.complete({ carrier: c, file: l.enrol.enrolPath(path), temp, wait: left(), until: (o: Out) => o.placed.length > 0, place: placer(l, path, left) });
+    return await l.enrol.complete({ carrier: c, file: l.enrol.enrolPath(path), temp, wait: left(), until: (o: Out) => o.placed.length > 0 || (o.status ?? []).some((x) => x.check === CANCELLED), place: placer(l, path, left) });
   } finally { await c.stop(); }
 }
 
@@ -611,17 +764,20 @@ async function finish(opFlag: string | undefined, wait: number): Promise<number>
   if (temps.length > 0 || answering) holderFor(agentPath, 'enrol --finish');
   if (issued) holderFor(opPath, 'enrol --finish');
   if (issued) await (await import('./sigelo-agent-device.ts')).seatGate(opPath, 'enrol --finish');
-  let code = 0;
-  for (const t of temps) code = Math.max(code, await asMachine(l, agentPath, t, left()));
+  // The machine's side waits for the operator's grant (one run, not one a minute): joined → 0, else the reason and 1.
+  let code = 0, machine = 0;
+  // At the words step (a run cut off after joining): the four words again, as init --enrol said them.
+  for (const t of temps) { sayJoined(l, agentPath, t); machine = Math.max(machine, await asMachine(l, agentPath, t, left())); }
   if (answering) {
-    const c = carrierFor(lib, agentPath);
-    try {
-      const b = await c.inbox({ wait: left(), paired: true });
-      report(agentPath, { delivered: [], placed: [], refused: [], sent: [], rest: b, ...(b.offline !== undefined && { offline: b.offline }) });
-      if (b.offline !== undefined) code = 1;
-      else if (c.contacts().answers.length > 0) { note('enrol: the worker still waits for the operator (sigelo-agent enrol --finish there)'); code = code || 3; }
-    } finally { await c.stop(); }
+    let op: string | undefined;
+    try { op = workerOf(agentPath, load(agentPath))?.operator.did; } catch {}
+    note(`enrol: waiting up to ${left()} s for the operator's grant (the app gives it by itself; an operator at a terminal runs sigelo-agent enrol --finish there)`);
+    const g = await ticking(left, () => awaitGrant(l, agentPath, left, op, true));
+    if (g.offline !== undefined) machine = 1;
+    else if (!g.joined) { note(NOT_JOINED(wait)); machine = 1; }
+    else note('enrol: joined: the operator\'s grant came; this worker and its operator are paired');
   }
+  code = machine === 3 ? 1 : machine;
   if (issued) {
     checkOperator(opPath);
     const keeper = rootOf(readKeeper(opPath)), c = carrierFor(lib, opPath), file = enrol.enrolPath(opPath);
@@ -650,6 +806,33 @@ async function listPending(opFlag: string | undefined): Promise<number> {
   return 0;
 }
 
+/** One step of this machine's enrolment, said in plain words (enrol status). */
+function sayStep(x: Step): void {
+  const who = `${x.operator_name ?? 'your operator'} (${x.operator ?? '?'})`;
+  if (x.step === 'code') note(`enrol: step: waiting for the code: this machine fetched the enrol code; its pairing with the operator is not made yet; ${leftText(x.exp)} left of its 24 hours. Next: sigelo-agent enrol --finish`);
+  else if (x.step === 'words') {
+    note(joinedLine(x.operator!, x.words));
+    note(`enrol: step: joined, words pending: the operator's side checks this pairing (its app may ask the four words above), then sends the grant; ${leftText(x.exp)} left of its 24 hours. Next: sigelo-agent enrol --finish`);
+  } else if (x.step === 'grant') note(`enrol: step: waiting for the grant: this machine is worker ${x.worker ?? '?'} of ${who}; its pairing waits for the operator's side (the app gives it by itself while it is open and online)${x.exp ? `; ${leftText(x.exp)} left` : ''}. Next: sigelo-agent enrol --finish`);
+  else note(`enrol: step: joined: this machine is worker ${x.worker ?? '?'} of ${who}; nothing pending`);
+  if (x.said) note(`enrol: the operator says: ${x.said.check}: ${x.said.detail}`);
+}
+/**
+ * enrol status: on a worker (no operator identity here), this identity's own enrolment, step by step; on an operator,
+ * its pending enrolments as enrol --list (and this machine's own, when one is pending). JSON on stdout.
+ */
+async function statusMain(opFlag: string | undefined): Promise<number> {
+  const opPath = operatorPath(opFlag), agentPath = agentFileFor(opPath), l = await libs();
+  const operator = existsSync(opPath) && resolve(opPath) !== resolve(agentPath);
+  const steps = machineSteps(l, agentPath).filter((x) => !operator || x.step !== 'joined');
+  for (const x of steps) sayStep(x);
+  if (operator) return await listPending(opFlag);
+  if (steps.length === 0) note(`enrol: nothing pending here: ${agentPath} is not enrolling and is no operator's worker (an enrol code you were given: sigelo-agent init --enrol <code>)`);
+  out(steps.map((x) => ({ step: x.step, operator: x.operator ?? null, ...(x.operator_name !== undefined && { operator_name: x.operator_name }), ...(x.worker !== undefined && { worker: x.worker }),
+    ...(x.step === 'words' && { words: x.words ?? null }), ...(x.exp !== undefined && { until: until(x.exp) }), ...(x.said && { check: x.said.check, detail: x.said.detail }) })));
+  return 0;
+}
+
 /** enrol --cancel <enrol code | name | id>: the code stops working here and at the relay, its temporary contact is
  *  forgotten, and the worker index goes back (revoked instead when its key went already), as the page's Cancel. */
 async function cancelPending(opFlag: string | undefined, what: string): Promise<number> {
@@ -667,7 +850,10 @@ async function cancelPending(opFlag: string | undefined, what: string): Promise<
   const c = carrierFor(lib, opPath);
   try {
     if (e.short_hash) { try { await (c as unknown as { cancelInvite(h: string, o: object): Promise<unknown> }).cancelInvite(e.short_hash, { relay: e.relay }); } catch {} }
-    if (e.temp) { try { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(e.temp); } catch {} }
+    // The machine told first (enrol_cancelled): its next enrol --finish is refused in one line instead of waiting. Its
+    // temporary DID: the request's, else whoever paired through this code (no request seen yet).
+    const temp = e.temp ?? (c as unknown as { answeredBy(n: string): string | null }).answeredBy(id);
+    if (temp) { try { await enrol.tellCancelled?.(c, temp); } catch {} try { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(temp); } catch {} }
   } finally { await c.stop(); }
   enrol.pending(file, nowS(), (s) => { delete s.issued[id]; });
   let revoked = false;
@@ -681,23 +867,32 @@ async function cancelPending(opFlag: string | undefined, what: string): Promise<
   return 0;
 }
 
-/** sigelo-agent enrol …; → the exit code (0 done, 1 refused or offline, 2 usage, 3 still pending). */
+/** sigelo-agent enrol …; → the exit code (0 done, 1 refused or offline, or --finish on the machine not joined within --wait, 2 usage, 3 still pending). */
 export async function main(rest: string[]): Promise<number> {
   try {
-    const f = flags(rest, ['--name', '--wait', '--identity', '--index', '--restore', '--tier', '--operator-name', '--ttl', '--cancel', '--enrol'], ['--finish', '--here', '--rotate', '--operator', '--confirm-words', '--list']);
+    // enrol status: either side (statusMain); --list stays the operator's.
+    if (rest[0] === 'status') { const g = flags(rest.slice(1), ['--identity'], ['--operator']); return await statusMain(g.get('--identity')); }
+    const f = flags(rest, ['--name', '--wait', '--identity', '--index', '--restore', '--tier', '--operator-name', '--ttl', '--cancel', '--enrol'], ['--finish', '--here', '--rotate', '--operator', '--confirm-words', '--list', '--json']);
+    jsonAsked = f.has('--json');
     // enrol --enrol <code> (a model's guess): the machine's verb is init --enrol.
     if (f.has('--enrol')) throw Object.assign(usageError('enrol is the operator\'s verb (it makes a code). On the machine that got the code: sigelo-agent init --enrol <code>'), { brief: true });
     const alone = (k: string): void => { if ([...f.keys()].some((x) => ![k, '--identity', '--operator'].includes(x))) throw usageError(`enrol: ${k} takes only --identity`); };
-    if (f.has('--list')) { alone('--list'); return await listPending(f.get('--identity')); }
+    if (f.has('--list')) {
+      alone('--list');
+      // No operator identity here (a worker): its own enrolment is enrol status's, said in one line.
+      if (!existsSync(operatorPath(f.get('--identity')))) throw Object.assign(usageError('enrol --list: the enrolments an operator issued; there is no operator identity here. This machine\'s own enrolment: sigelo-agent enrol status'), { brief: true });
+      return await listPending(f.get('--identity'));
+    }
     if (f.has('--cancel')) { alone('--cancel'); return await cancelPending(f.get('--identity'), f.get('--cancel')!); }
     if (f.has('--here') && (f.has('--confirm-words') || f.has('--operator-name'))) throw usageError('enrol --here: no code: --confirm-words and --operator-name go with a code');
-    if (f.has('--finish') && [...f.keys()].some((k) => !['--finish', '--wait', '--identity', '--operator'].includes(k))) throw usageError('enrol: --finish takes only --wait and --identity');
+    if (f.has('--json') && !f.has('--finish')) throw usageError('enrol: --json goes with --finish');
+    if (f.has('--finish') && [...f.keys()].some((k) => !['--finish', '--wait', '--identity', '--operator', '--json'].includes(k))) throw usageError('enrol: --finish takes only --wait, --identity and --json');
     if (f.has('--rotate') && !f.has('--restore')) throw usageError('enrol: --rotate goes with --restore <i>');
     if (f.has('--index') && f.has('--restore')) throw usageError('enrol: --index or --restore, not both');
     if (f.has('--here') && f.has('--wait')) throw usageError('enrol: --here waits for nothing (no --wait)');
     // own is the default, detected by the attestation; --tier lowers it at enrolment.
     if (f.has('--tier') && f.get('--tier') !== 'friend' && f.get('--tier') !== 'quiet') throw usageError(`enrol --tier: friend or quiet, not ${JSON.stringify(f.get('--tier'))} (own is the default)`);
-    if (f.has('--finish')) return await finish(f.get('--identity'), seconds(f.get('--wait'), 0));
+    if (f.has('--finish')) return await finish(f.get('--identity'), seconds(f.get('--wait'), FINISH_WAIT));
     return await place(operatorPath(f.get('--identity')), f);
   } catch (e) { return failed(e); }
 }
@@ -717,6 +912,7 @@ export async function initEnrol(path: string, code: string, rest: string[], o: {
   try {
     const wait = seconds(flag('--wait'), JOIN_WAIT), name = flag('--name'), end = Date.now() + wait * 1000, left = (): number => Math.max(0, Math.ceil((end - Date.now()) / 1000));
     serviceAsked = rest.includes('--service') && !o.words;
+    jsonAsked = rest.includes('--json');
     // --name named the OPERATOR here before (an agent ran `--name <its own name>` and filed its operator so).
     // The operator chooses the agent's name; this side files the operator as "operator" (or its label).
     if (name !== undefined && !o.words) note(`init --enrol: --name ${JSON.stringify(name)} is not used: your operator names this agent, and it is filed here as "operator" (or the label your operator chose)`);
@@ -732,6 +928,7 @@ export async function initEnrol(path: string, code: string, rest: string[], o: {
     const was = l.enrol.pending(file, nowS(), (s) => Object.values(s.joining).find((j) => typeof j.temp === 'string' && existsSync(j.temp) && (hash !== null ? j.short_hash === hash : j.long === given)));
     if (was?.temp) {
       note(`init --enrol: this code is pending here already (since ${until(was.exp - 86400)}): taken up again, nothing fetched twice. If this run is cut off: sigelo-agent enrol --finish`);
+      if (!o.words) sayJoined(l, path, was.temp);
       return await asMachine(l, path, was.temp, wait, undefined, !o.words);
     }
     // Temporary: it only pairs. Its recovery commits to a random key nobody keeps; it lives minutes.
@@ -753,7 +950,7 @@ export async function initEnrol(path: string, code: string, rest: string[], o: {
     note(`the code names ${j.did}: your operator's DID (sigelo-agent whoami there)`);
     // Own enrolment: the operator's side checks the result by derivation; the four words are shown, not asked.
     if (j.contact && o.words) note(`paired with ${j.contact.did} as "${j.contact.name}". Check with them: ${j.contact.fingerprint}`);
-    else if (j.contact) note(`joined ${j.contact.did} through the enrol code${j.contact.fingerprint ? ` (four words, only if your operator asks: ${j.contact.fingerprint})` : ''}`);
+    else if (j.contact) { saidJoined.add(temp); note(joinedLine(j.contact.did, j.contact.fingerprint)); }
     return await asMachine(l, path, temp, left(), j.contact?.did, !o.words);
   } catch (e) {
     const k = e;

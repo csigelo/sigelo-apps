@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -19,6 +20,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
@@ -28,6 +30,9 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -162,9 +167,16 @@ public final class MainActivity extends Activity {
         }
         running = new WeakReference<>(this);
         if (saved == null) HeldShare.sweep(this);
+        if (saved == null) BigFiles.sweep(this);
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         web = new WebView(this);
-        setContentView(web);
+        // The WebView in a frame: from Android 15 the window is edge to edge (targetSdk 36 cannot opt out on Android 16), and
+        // the frame's padding keeps the page out from under the bars, the cutout and the keyboard (edgeToEdge).
+        FrameLayout frame = new FrameLayout(this);
+        frame.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(frame);
+        if (Build.VERSION.SDK_INT >= 35) edgeToEdge(frame);
+        syncBack();
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -250,11 +262,50 @@ public final class MainActivity extends Activity {
     }
 
     /** Set by the bridge (secure, door) while a new identity's words are on screen: Back does nothing then. Else Back is the page's. */
-    volatile boolean door;
+    private volatile boolean door;
+    /** The page's word (bridge "back", boot.mjs watchBack): Back would leave the app from here. Not yet said, or a page loading: false. */
+    private boolean backRoot;
+    /** Android 13+: the OnBackInvokedCallback (an Object: the type is API 33) and whether it is registered now. */
+    private Object backCallback;
+    private boolean backRegistered;
 
+    void door(boolean on) {
+        door = on;
+        syncBack();
+    }
+
+    void backRoot(boolean root) {
+        backRoot = root;
+        syncBack();
+    }
+
+    /**
+     * Predictive Back (Android 13+, the manifest's enableOnBackInvokedCallback; targetSdk 36 on Android 16 no longer calls
+     * onBackPressed). The page's callback is registered while the page has somewhere to go back to (a sheet, a screen
+     * before, the call screen, a page not yet loaded or not saying), while the door is shut, and when this activity is not
+     * its task's root. Only on the first screen with nothing open is it removed: Back is then the system's, which plays its
+     * animation to the home screen and moves the task back (Android 12+ does not finish a launcher's root activity), what
+     * leave() does. The WebView gives no preview of a screen inside the page: there Back is plain, as before.
+     */
+    private void syncBack() {
+        if (Build.VERSION.SDK_INT < 33 || handedOver) return;
+        boolean want = door || !backRoot || !isTaskRoot();
+        if (want == backRegistered) return;
+        if (backCallback == null) backCallback = (OnBackInvokedCallback) this::back;
+        OnBackInvokedDispatcher d = getOnBackInvokedDispatcher();
+        if (want) d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, (OnBackInvokedCallback) backCallback);
+        else d.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
+        backRegistered = want;
+    }
+
+    /** Android 9 to 12L: the system's Back still arrives here (from 13 the callback above, syncBack). */
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        back();
+    }
+
+    private void back() {
         if (door) return;
         // The page decides (ui.js sigeloBack: the call screen, a sheet, the screen before; "exit" on Chats, the first
         // screen). The WebView's own history is not asked first: a reload (Reload the app, a profile switch, a standby)
@@ -275,6 +326,19 @@ public final class MainActivity extends Activity {
         // Stay connected or Built in push: the page (and its connection) kept, the app only minimised.
         if (StayConnected.on(this) || UnifiedPush.BUILTIN.equals(UnifiedPush.mode(this))) moveTaskToBack(true);
         else super.onBackPressed();
+    }
+
+    /**
+     * Android 15+ draws the window edge to edge: the frame padded by the system bars, the display cutout and the keyboard
+     * (the larger of each side), so the page sits where it sat before and the keyboard still resizes it (adjustResize no
+     * longer does it here). Behind the bars the window's background shows: the page's colour (bars).
+     */
+    private static void edgeToEdge(View frame) {
+        frame.setOnApplyWindowInsetsListener((v, in) -> {
+            Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            v.setPadding(i.left, i.top, i.right, i.bottom);
+            return WindowInsets.CONSUMED;
+        });
     }
 
     @Override
@@ -388,6 +452,12 @@ public final class MainActivity extends Activity {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
             return serve(r);
+        }
+
+        @Override
+        public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
+            // A page loading (a start, Reload the app, a profile switch): Back is the page's until it says otherwise.
+            if (v == web) backRoot(false);
         }
 
         @Override
@@ -642,9 +712,10 @@ public final class MainActivity extends Activity {
     /**
      * The status and navigation bars in the page's own background (SigeloBridge "bars": its theme and colour, the
      * system's day and night), the window's too (seen while the page is hidden for the lock): dark icons on a light
-     * colour, light ones on a dark colour. Android 15 as well: the app is not edge to edge there (values-v35).
+     * colour, light ones on a dark colour. Android 15+: the bars are see-through (edge to edge), the window's colour shows
+     * behind them and the colour setters do nothing; the icons' appearance still applies.
      */
-    @SuppressWarnings("deprecation")   // the bars' colours and the light-bar flags: what API 28 to 35 share without AndroidX
+    @SuppressWarnings("deprecation")   // the bars' colours and the light-bar flags: what API 28 to 34 share without AndroidX
     void bars(int colour) {
         Window w = getWindow();
         w.setStatusBarColor(colour);

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-<!-- sigelo for Android (apps/android/README.md). minSdk 28 and targetSdk 35 are in app/build.gradle.
+<!-- sigelo for Android (apps/android/README.md). minSdk 28 and targetSdk 36 are in app/build.gradle.
      Permissions: the network (the relay, a computer on the LAN), the camera (asked at the first scan
      or the first photo), the microphone (asked at the first voice message or call), notifications (asked when the page asks, Android 13+; a name only, never a
      message), and on Android 9 only the shared storage, for a received file to land in Downloads
@@ -52,6 +52,16 @@
         <intent>
             <action android:name="org.unifiedpush.android.distributor.REGISTER" />
         </intent>
+        <!-- Settings → Notifications on makers that stop apps beyond Android's rules (StayConnected.makerPages): each
+             maker's own settings app, so its page is resolved before it is opened. Names only; nothing is read from them. -->
+        <package android:name="com.samsung.android.lool" />
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oppo.safe" />
+        <package android:name="com.oneplus.security" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.vivo.permissionmanager" />
     </queries>
 
     <application
@@ -61,6 +71,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Sigelo">
 
         <activity
@@ -150,5 +161,7 @@
             android:exported="false"
             android:stopWithTask="true"
             android:foregroundServiceType="microphone" />
+        <!-- The system WebView reports usage to its maker when the user allows diagnostics: opted out (docs/PLAY.md). -->
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
     </application>
 </manifest>

@@ -5,7 +5,9 @@
 // and Back can go anywhere among them.
 //   create   apps/contact/create.mjs newSeed (S drawn here, the network held from the draw to the end),
 //            the three words checked here, then createInto (create.mjs): sealed under the FULL key
-//   restore  restoreInto (seed.mjs), the same seal
+//   restore  the sealed copy at the relay read with the words first (seed.mjs readCopy; multi-device M4): the seat seen within
+//            a day: "Add this phone from <A>" (restoreInto as a spare) first, "Take the seat here" second (restoreTaken; within
+//            the hour a second confirm); no copy: add from another device, or start here (restoreInto); the same seal
 //   or       Keep it safe → Set a password (keepWords: words.mjs, sealed as a third kind): the words kept, never shown
 //   then     the Lock step (the Android app: bridge.unlock, the screen lock once), then You're set (the four words)
 //   backup   restoreBackup (backup.mjs): a backup file and its password, the same identity as on the old phone (same
@@ -19,7 +21,7 @@ import { newSeed } from './vendor/contact/create.mjs';
 import { holdNetwork, saveIdentity } from './platform-web.mjs';
 import { presetRelay } from './router.mjs';
 import { createInto } from './create.mjs';
-import { restoreInto } from './seed.mjs';
+import { readCopy, restoreInto, restoreTaken } from './seed.mjs';
 import { keepWords } from './words.mjs';
 import { restoreBackup } from './backup.mjs';
 import { pairComputer } from './shell.mjs';
@@ -38,9 +40,11 @@ const wordsOf = (did) => { try { return didWords(did); } catch { return null; } 
  * (profiles.mjs; leave: the welcome's way back to the other profiles, for one added and not set up yet; others(): the
  * original DIDs of the other profiles; rename(name): this one named as in a restored backup)
  */
-export function setupApi(platform, { bridge = null, mqtt, storage = globalThis.localStorage, reload = () => { location.hash = ''; location.reload(); }, seal = './vendor/icon.svg', profile = {}, words = {} } = {}) {
-  let session = null, release = null;
-  const drop = () => { session?.discard(); session = null; release?.(); release = null; };
+// vaultRead (tests): how V_j reads the topic, as seed.mjs netRead ({ platform, reader, relay, topic } → parts).
+export function setupApi(platform, { bridge = null, mqtt, storage = globalThis.localStorage, reload = () => { location.hash = ''; location.reload(); }, seal = './vendor/icon.svg', profile = {}, words = {}, vaultRead } = {}) {
+  let session = null, release = null, copy = null;
+  const dropCopy = () => { copy?.acc?.drop(); copy = null; };
+  const drop = () => { session?.discard(); session = null; release?.(); release = null; dropCopy(); };
   const mode = async (m) => { if (bridge) await bridge.request('mode', { mode: m }); await profile.kind?.(m === 'remote' ? 'remote' : 'words'); };
   return {
     seal,
@@ -66,11 +70,28 @@ export function setupApi(platform, { bridge = null, mqtt, storage = globalThis.l
     // Keep it safe → Set a password (welcome.mjs): the words kept behind the password (words.mjs).
     keepWords: (list, password) => keepWords(platform, list, password, words),
     checkWords,
-    async restore({ words, name, height, net, elsewhere, relay }) {
-      const restore = parseRestore(height, Math.floor(Date.now() / 1000));
+    // The copy read first (choice absent), kept between the screens (the read took it off the relay); then add or take.
+    copy: true,
+    async restore({ words, name, height, net, elsewhere, relay, choice, again }) {
+      const now = Math.floor(Date.now() / 1000), restore = parseRestore(height, now);
+      if (choice === undefined && elsewhere === undefined) {
+        dropCopy();
+        try { copy = await readCopy(platform, words, { relay, now, ...(vaultRead && { read: vaultRead }) }); } catch (e) { copy = { acc: null, got: null, offline: true, why: e?.message }; }
+        const g = copy.got;
+        if (!g) { dropCopy(); return { choose: { copy: false, holder: null, ...(copy?.offline && { offline: true }) } }; }
+        if (g.offer.recent) return { choose: { copy: true, holder: g.offer.holder, seen: g.offer.seen, hour: g.offer.hour } };
+        choice = 'take';
+      }
+      if (choice !== undefined && choice !== 'add' && choice !== 'take') throw new Error('choice: add or take');
+      const g = choice === 'take' ? copy?.got ?? null : null;
+      if (g?.offer.hour && again !== true) return { confirm: { holder: g.offer.holder, seen: g.offer.seen } };
       await mode('self');
-      const r = await restoreInto(platform, { words, name, relay, net, restore, seat: elsewhere ? 'elsewhere' : 'here' });
-      return { ok: true, words: wordsOf(r?.did) };
+      let r;
+      if (g) { r = await restoreTaken(platform, copy.acc, g.body, { name, relay, net, restore, now }); copy = null; } else {
+        dropCopy();
+        r = await restoreInto(platform, { words, name, relay, net, restore, seat: choice === 'add' || elsewhere ? 'elsewhere' : 'here' });
+      }
+      return { ok: true, words: wordsOf(r?.did), ...(g && { devices: r.devices }) };
     },
     /** A backup file (bytes) and its password → { ok, words }; refused: words_password (after the gate's delay), backup_*. */
     async restoreBackup(bytes, password) {

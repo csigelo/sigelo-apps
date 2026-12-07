@@ -86,7 +86,9 @@ interface Car {
   setHomes(fn: (() => string[]) | null): void;
 }
 /** A contact as the carrier lists it (the fields a host reads). */
-export interface WatchContact { name: string; did: string; current_did?: string; chain: string[]; revoked?: boolean; tier?: string; presence?: string; host_peer?: boolean }
+/** link: the operator's introduction this contact came with (store.mjs; kind and note since the host's link notice). */
+export interface WatchContact { name: string; did: string; current_did?: string; chain: string[]; revoked?: boolean; tier?: string; presence?: string; host_peer?: boolean; ours?: boolean;
+  kin?: { operator: string; exp: number } | null; link?: { id: string; purpose: string; linked_by: string; expires: number | null; kind?: string; note?: string } | null }
 /** An own message offered to a router (sigelo-agent-host.ts): its id, sender, sender's name, text or file. */
 export type Routed = Item & { id: string; sender: string };
 export interface WatchOptions {
@@ -99,6 +101,8 @@ export interface WatchOptions {
   carrier?: Record<string, unknown>;
   /** Where lines go (stdout). */
   print?: (line: string) => void;
+  /** The prefix of its log lines (connected, disconnected, …): default "watch"; host: "host" (the host holds the watcher). */
+  who?: string;
   syncMs?: number;
   /** An own direct message, before --spool or --on-message: true takes it (handled there), false leaves it to them. */
   route?: (m: Routed) => boolean | Promise<boolean>;
@@ -108,9 +112,14 @@ export interface WatchOptions {
   home?: (i: HomeItem) => void;
   /** Told when a message waits for someone else to read: spooled (own, not routed), or a friend's in the inbox. */
   told?: (t: { name: string; where: 'spool' | 'inbox'; count?: number }) => void;
+  /** After each link round (links filed, ended, or none): the host's link notices (sigelo-agent-host.ts linkNotices). */
+  links?: () => void;
 }
 export interface Watch {
   relay: string; close(): Promise<void>; idle(): Promise<void>; /** Resolves when the watcher stopped by itself: the seat went to another device. */ ended: Promise<string>;
+  /** Resolves at the session's first login to the relay (the host's first lines wait for it: two sends that each dialled
+   *  at once logged in twice under one client id, the relay closed the first, its message said queued). */
+  up: Promise<void>;
   /** The contacts, as the carrier lists them; a send on the watcher's session. */
   contacts(): WatchContact[]; send(to: string, text: string | Record<string, unknown>, label?: string): Promise<{ status: string; detail?: string }>;
   /** Read marks on the watcher's session (carrier.mjs read): the senders of these items get a seen receipt, once per message. */
@@ -147,7 +156,7 @@ function hook(cmd: string, json: unknown, env: Record<string, string>, ms: numbe
 }
 
 export async function startWatch(o: WatchOptions): Promise<Watch> {
-  const path = resolve(o.identity);
+  const path = resolve(o.identity), who = o.who ?? 'watch';
   if (!existsSync(path)) throw Object.assign(new Error(noIdentity(path)), { usage: true });
   try { id.load(path); } catch (e) { throw unreadable(path, e); }
   // The operator's seat: this machine's device inbox first; elsewhere, refused (seat_elsewhere).
@@ -174,13 +183,13 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       try {
         next = id.load(path);
         chain = verify({ v: 'sigelo/0', typ: 'bundle', genesis: next.genesis, rotations: next.rotations, bindings: [], attestations: [], issuers: [] }, Math.floor(Date.now() / 1000)).chain;
-      } catch (e) { note(`watch: identity not reloaded: ${path} does not load or verify (${(e as Error).message.split('\n')[0]}); still head ${was.at(-1)}`); return; }
+      } catch (e) { note(`${who}: identity not reloaded: ${path} does not load or verify (${(e as Error).message.split('\n')[0]}); still head ${was.at(-1)}`); return; }
       // Where the two chains part: none (it extends the served one), or at a RECOVERY rotation (SPEC §7.1, invariant 4:
       // recovery beats key, whatever the served chain says after that node). A voluntary fork or another genesis: refused.
       const k = was.findIndex((d, i) => chain[i] !== d);
       const recovered = k > 0 && next.rotations.find((r) => r.body.id === chain[k - 1] && r.body.next === chain[k])?.body.reason === 'recovery';
       if (chain.join(' ') !== id.chainOf(next).join(' ') || (k >= 0 && !recovered) || (k < 0 && chain.length < was.length)) {
-        note(`watch: identity not reloaded: ${path}'s chain does not extend the one served (a fork, or another identity); still head ${was.at(-1)}`);
+        note(`${who}: identity not reloaded: ${path}'s chain does not extend the one served (a fork, or another identity); still head ${was.at(-1)}`);
         return;
       }
       served = next;
@@ -189,7 +198,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       if (at !== undefined) {
         // As device seat take --force: every session afresh, one-time keys retired (a thief's copy may hold the old state).
         note(`identity reloaded: head ${chain.at(-1)} (a recovery from ${at.body.id}; every session afresh)`);
-        setImmediate(() => { try { carrier.freshEpochs({ retire: true }); } catch (e) { note(`watch: fresh sessions: ${(e as Error).message}`); } void carrier.sync().catch(() => {}); });
+        setImmediate(() => { try { carrier.freshEpochs({ retire: true }); } catch (e) { note(`${who}: fresh sessions: ${(e as Error).message}`); } void carrier.sync().catch(() => {}); });
         return;
       }
       // A new head: the carrier's next round sends each contact the chain (carrier.mjs, the contact notice).
@@ -212,7 +221,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     const pushes = o.onMessage !== undefined || spool !== null;
     // Handled one at a time, in order of arrival.
     let queue: Promise<unknown> = Promise.resolve();
-    const later = (fn: () => Promise<unknown> | unknown): void => { queue = queue.then(fn).catch((e) => note(`watch: ${(e as Error).message}`)); };
+    const later = (fn: () => Promise<unknown> | unknown): void => { queue = queue.then(fn).catch((e) => note(`${who}: ${(e as Error).message}`)); };
 
     let carrier: Car;
     // Queued in the outbox and sent on this session (a round now): a direct send while the session is still
@@ -220,9 +229,9 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     const mark = async (items: unknown[]): Promise<void> => {
       try {
         const r = await carrier.read(items, { local: true });
-        for (const x of r) if (x.error) note(`watch: read mark to ${x.to}: ${x.error}`);
+        for (const x of r) if (x.error) note(`${who}: read mark to ${x.to}: ${x.error}`);
         if (r.length > 0) void carrier.sync().catch(() => {});
-      } catch (e) { note(`watch: read marks: ${(e as Error).message}`); }
+      } catch (e) { note(`${who}: read marks: ${(e as Error).message}`); }
     };
     const tierOf = (m: Item): Item | undefined => carrier.peek().find((x) => same(x, m));
     async function onMessage(m: Item): Promise<void> {
@@ -300,10 +309,11 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         const n = { type: 'link', id: x.id, from: x.from, name: x.name, peer: x.peer, peer_name: x.peer_name, purpose: x.purpose, note: x.note };
         await run(o.onNotice, n, { ...base, SIGELO_TYPE: 'link', SIGELO_FROM: x.from, SIGELO_NAME: x.name });
       }
+      try { o.links?.(); } catch (e) { say(`links: ${(e as Error).message}`); }
     });
     // Device messages: by code, in the queue. The seat given away: the watcher stops (it no longer logs in as you).
-    let endWith: (why: string) => void = () => {};
-    const ended = new Promise<string>((r) => { endWith = r; });
+    let endWith: (why: string) => void = () => {}, wentUp: () => void = () => {};
+    const ended = new Promise<string>((r) => { endWith = r; }), up = new Promise<void>((r) => { wentUp = r; });
     const deviceTurn = (): void => later(async () => {
       const r = await deviceRound(carrier, path, undefined, say);
       if (r.gave !== undefined) { say(`the seat went to ${r.gave}: this watcher stops`); endWith(`seat: ${r.gave}`); }
@@ -358,7 +368,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       later(async () => {
         homeDue = false;
         if (!(HG['live']!({ carrier: null, file: homeFile }) as number)) return;
-        try { await HG['sync']!({ carrier, file: homeFile, take: false }); } catch (e) { note(`watch: home groups: ${(e as Error).message}`); }
+        try { await HG['sync']!({ carrier, file: homeFile, take: false }); } catch (e) { note(`${who}: home groups: ${(e as Error).message}`); }
         const waiting: HomeItem[] = [];
         HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => { waiting.push(x); return false; } });
         const contacts = carrier.contacts().contacts;
@@ -433,21 +443,23 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         else await run(o.onNotice, { type: 'call', what: 'missed', id: x.id, from: m.from, name: m.name }, { ...base, SIGELO_TYPE: 'call', SIGELO_FROM: m.from, SIGELO_NAME: m.name });
       }
     });
+    let mkRef: { round(): Promise<unknown> } | null = null;
     const onEvent = (e: Ev): void => {
       if (e.type === 'transfer') void engine?.kick();
       if (e.type === 'call') callTurn();
       if (e.type === 'group') groupTurn();
       if (e.type === 'link' || e.type === 'paired') linkRound();
+      if (e.type === 'paired') setTimeout(() => void mkRef?.round().catch(() => {}), 0);   // a market request accepted: its entry line goes now
       if (e.type === 'device') deviceTurn();
       if (e.type === 'home') homeTurn();
       switch (e.type) {
         case 'message': case 'file': offer(e as unknown as Item); break;
         case 'paired': case 'kin': case 'pairing_failed': later(() => onPairing(e)); break;
         case 'tier': say(`tier ${String(e['name'])}: ${String(e['tier'])}`); break;
-        case 'connected': note(`watch: connected to ${String(e['relay'])}`); break;
-        case 'disconnected': note(`watch: disconnected from ${String(e['relay'])}; reconnecting`); break;
-        case 'error': note(`watch: ${String(e['relay'] ?? '')} ${String(e['check'])}: ${String(e['detail'])}`); break;
-        case 'pow': note('watch: proof of work for a new identity: about 30 s on a phone, minutes under load'); break;
+        case 'connected': note(`${who}: connected to ${String(e['relay'])}`); wentUp(); break;
+        case 'disconnected': note(`${who}: disconnected from ${String(e['relay'])}; reconnecting`); break;
+        case 'error': note(`${who}: ${String(e['relay'] ?? '')} ${String(e['check'])}: ${String(e['detail'])}`); break;
+        case 'pow': note(`${who}: proof of work for a new identity: about 30 s on a phone, minutes under load`); break;
       }
     };
     carrier = new lib.Carrier({
@@ -456,16 +468,21 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       ...lib.pathsFor(path), ...lib.optionsFromEnv(), backoff: WATCH_BACKOFF, selfName: () => selfNameOf(path), selfKind: () => selfKindOf(path), ...o.carrier, keep: true, onEvent,
     }) as unknown as Car;
     carrier.setHomes(homesOf);
+    // The market (MARKET.md, market.mjs): a published catalog is answered while the watcher runs, its listings renewed.
+    const MKL = await (await import('./sigelo-agent-contact.ts')).contactModule<{ makeMarket(o: object): { attach(): void; round(): Promise<unknown> }; runOp(m: unknown, op: string, o: unknown): Promise<unknown> }>('market');
+    const mk = mkRef = MKL.makeMarket({ carrier, base: path.replace(/\.json$/, ''), onEvent: (e: { type?: string; did?: string }) => { if (e.type === 'market_request') say(`market: a contact request from ${String(e.did)}: sigelo-agent market requests`); } });
     const X = await (await import('./sigelo-agent-contact.ts')).contactModule<{ Engine: new (o: object) => { kick(): Promise<void>; close(): Promise<void> } }>('transfer-node');
     engine = new X.Engine({ carrier, identity: path, onEvent: onTransfer });
     // What waited before this start: own pushed, one notice per friend.
     for (const m of carrier.peek()) if (m.tier === 'own' || m.tier === 'friend') offer(m);
     // A CLI or MCP accept or invite beside us (sigelo-agent-contact.ts askWatcher): run on this session, answered.
     const askRound = (): void => later(async () => {
-      const n = await serveAsks(path, (op: Ask, args: unknown[]) => (op === 'home' ? homeAsk(args) : (carrier as unknown as Record<Ask, (...a: unknown[]) => Promise<unknown>>)[op](...args)));
+      const n = await serveAsks(path, (op: Ask, args: unknown[]) => (op === 'home' ? homeAsk(args) : op === 'market' ? MKL.runOp(mk, String(args[0]), args[1]) : (carrier as unknown as Record<Ask, (...a: unknown[]) => Promise<unknown>>)[op](...args)));
       if (n > 0) linkRound();
     });
     await carrier.start();
+    mk.attach();
+    void mk.round().catch(() => {});
     askRound();
     linkRound();
     deviceTurn();
@@ -490,7 +507,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     watchFile(path, { interval: RELOAD_MS, persistent: false }, reload);
     let closed = false;
     return {
-      relay: carrier.relay, ended,
+      relay: carrier.relay, ended, up,
       contacts: () => carrier.contacts().contacts,
       send: (to, text, label = '') => carrier.send(to, text, { label }),
       read: mark,

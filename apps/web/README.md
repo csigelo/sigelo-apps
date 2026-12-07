@@ -33,6 +33,7 @@ node apps/web/test-shell.mjs    # the Android app's page side over a fake shell 
 | `setup.mjs` | The first run's work in this page (welcome.mjs's api): create, restore, restore a backup, connect, and the import under Advanced; the shell's form set only when a path commits |
 | `shell.mjs` | In the Android app: the remote form (a computer's page, on the LAN or over the relay), its pairing and `connectLan` |
 | `seed.mjs` | Restore from seed: `restoreInto` (derive with `apps/contact/restore.mjs`, seal, write; the network held), `seatOf` for the router |
+| `seat.mjs` | The app holding the seat (multi-device): the seat's duties at each drain as `sigelo-agent ui` does them (mirror, a standby's send, fetch and records, renewals, snapshots, the sealed copy) |
 | `create.mjs` | Create my identity: `createInto` (commit with `apps/contact/create.mjs`, then sealed as `seed.mjs` writes a restore) |
 | `backup.mjs` | The backup file (`sigelo-backup/0`, `.sbk`): a profile encrypted under the words password (`words-lock.mjs` `lockBytes`), written to Downloads or downloaded; restored as the same device, every session afresh at its first start; `sigeloLocal.backup` |
 | `words.mjs` | The words password: the kept words (`apps/contact/words-lock.mjs`, sealed as kind `words`), `sigeloLocal.words`, the guards of profile removal and the seat |
@@ -110,8 +111,11 @@ removes the material (a relay database at the next start); `sigeloLocal.computer
 ## Restore from seed (seed.mjs)
 
 Restore from 25 words, one screen: the box checked as it is typed (count, the first word not in the
-Monero list by position, the checksum), the month they were made (a block height under More options),
-and whether this identity is in use on another device (main or spare); network, name and relay folded.
+Monero list by position, the checksum), the month they were made (a block height under More options);
+network, name and relay folded. Then the sealed copy at the relay (multi-device M4, `readCopy`), if you keep
+one: its seat seen within a day, "Add this phone from <A>" (a spare) or "Take the seat here" (`restoreTaken`:
+the copy's list, contacts, sessions and groups; within the hour a second confirm); no copy, add from another
+device or start here.
 `apps/contact/restore.mjs` derives what `sigelo-agent keeper --from-words` writes: the operator identity
 (`operatorIdentity(S, 0)`) and the keeper file (K_1, the recovery commitment, `created`, `net`,
 `restore_height` or `restore_date`; neither given → `restore_height: 0`), this device as worker 0 of
@@ -190,7 +194,8 @@ in Node: the RFC 6455 framing (against `ws` and a raw server for every failure),
 keystore seal, and two apps over mqtts and wss behind a stand-in nginx that refuses browser requests.
 Restore from seed is tested in both files:
 - test-web: the page's files equal `keeper --from-words` for a fixed mnemonic (same DID, same K_1);
-  the router as seat and as standby, and the take.
+  the router as seat and as standby, and the take; the app as the seat with two standbys (mirror, a standby's send,
+  a rename back, a ring to both with the first answer winning, the sealed copy's switch and Refresh).
 - test-shell: the keystore seals of the identity and keeper under the FULL key; no word, key or
   K_1 in the clear in storage; nothing logged; the network refused during the restore;
   `FLAG_SECURE` and the clipboard; no "show seed".

@@ -83,7 +83,7 @@ ok(![...files].some((f) => !f.endsWith('.png') && read(f).includes('{{')), 'dist
 // index +5, the link to the relay's FAQ under the cards; faq, the twelfth page (≤ 420 words).
 // pro +15, the Free/Pro table's Groups row, a table row only: no prose.
 const PROSE_BUDGET = { index: 190, connect: 235, pro: 180, enterprise: 130, contact: 110, about: 180, examples: 170 };
-const FILE_BUDGET = { index: 270, connect: 450, pro: 295, enterprise: 135, contact: 110, privacy: 530, terms: 530, agents: 370, faq: 335, about: 205, examples: 200, 404: 40 };
+const FILE_BUDGET = { index: 270, connect: 450, pro: 295, enterprise: 135, contact: 110, privacy: 530, terms: 580, agents: 370, faq: 335, about: 205, examples: 200, 404: 40 };
 const words = (s) => s.split(/[ \t\n\r\f\v]+/).filter(Boolean).length;
 const extra = (slug) => (slug === 'pro' && r.pending ? words(VENDOR_PENDING) : 0);
 const budget = (slug) => FILE_BUDGET[slug] + extra(slug);
@@ -830,10 +830,10 @@ if (conf) {
   const locs = (s) => Object.fromEntries((s?.blocks ?? []).map((b) => [b.head, everyDirective(b)]));
   ok(servers.every((s) => s.blocks.every((b) => !everyDirective(b).some((d) => d.startsWith('add_header ')))), 'nginx: no add_header in a location (it would drop every inherited header)');
   const rl = locs(relay);
-  ok(['location = /challenge', 'location = /check', 'location = /park', 'location ^~ /park/', 'location = /licence', 'location = /gift', 'location = /groups', 'location ^~ /group/'].every((l) => rl[l]?.includes('proxy_pass http://127.0.0.1:8791') && rl[l].some((d) => d.startsWith('limit_req zone=')))
+  ok(['location = /challenge', 'location = /check', 'location = /park', 'location ^~ /park/', 'location = /licence', 'location = /gift', 'location = /groups', 'location ^~ /group/', 'location = /listings', 'location ^~ /listings/'].every((l) => rl[l]?.includes('proxy_pass http://127.0.0.1:8791') && rl[l].some((d) => d.startsWith('limit_req zone=')))
     && rl['location = /relay.json'] && rl['location = /llms.txt'] && rl['location = /robots.txt']?.includes('try_files /relay-robots.txt =404')
     && rl['location /']?.includes('return 301 https://sigelo.ai$request_uri') && rl['location = /']?.includes('try_files /index.html =404'),
-  'nginx: relay.sigelo.ai proxies /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name> to 127.0.0.1:8791 under a rate limit, serves the front page, relay.json, llms.txt and its robots.txt, sends the rest to sigelo.ai');
+  'nginx: relay.sigelo.ai proxies /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name>, /listings, /listings/<cat> to 127.0.0.1:8791 under a rate limit, serves the front page, relay.json, llms.txt and its robots.txt, sends the rest to sigelo.ai');
   // A browser's request to a relay call is refused before the relay charges it: the relay counts
   // logins and challenges per network before it reads a body, so any web page could otherwise spend
   // that budget from its visitors' browsers and lock every agent on their /24 or /48 out.
@@ -842,8 +842,8 @@ if (conf) {
   const proxied = servers.flatMap((s) => s.blocks.filter((b) => everyDirective(b).some((d) => d.startsWith('proxy_pass '))));
   const browserMap = conf.blocks.find((b) => b.head === 'map $http_sec_fetch_site$http_origin $sigelo_browser')?.directives ?? [];
   const cardMap = conf.blocks.find((b) => b.head === 'map $http_sec_fetch_site$http_origin $sigelo_card_browser')?.directives ?? [];
-  ok(browserMap.join('|') === 'default 1|"" 0|none 0' && cardMap.join('|') === 'default 1|"" 0|none 0|"cross-sitehttps://sigelo.io" 0|"https://sigelo.io" 0' && proxied.length === 9 && browserGaps(conf).length === 0,
-    `nginx: /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name> and /mqtt answer 403 to a request a browser makes (Sec-Fetch-Site or Origin), before it reaches the relay; /group/<name> but from sigelo.io's /join page${browserGaps(conf).length ? ` (lacking: ${browserGaps(conf).join(', ')})` : ''}`);
+  ok(browserMap.join('|') === 'default 1|"" 0|none 0' && cardMap.join('|') === 'default 1|"" 0|none 0|"cross-sitehttps://sigelo.io" 0|"https://sigelo.io" 0' && proxied.length === 11 && browserGaps(conf).length === 0,
+    `nginx: /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name>, /listings, /listings/<cat> and /mqtt answer 403 to a request a browser makes (Sec-Fetch-Site or Origin), before it reaches the relay; /group/<name> but from sigelo.io's /join page${browserGaps(conf).length ? ` (lacking: ${browserGaps(conf).join(', ')})` : ''}`);
   // MQTT over WebSocket (relay/server.mjs): the upgrade passed on over HTTP/1.1, unbuffered, with
   // timeouts above 1.5 times the longest keepalive the relay allows (600 s), and Upgrade and
   // Connection set at the server's level beside X-Real-IP (a location setting its own would drop it).
@@ -857,6 +857,7 @@ if (conf) {
   // GET /park/<hash>: its path is a short invite code's hash (relay/park.mjs), 40 bits a log reader
   // could search through while the code is good, so it is never logged.
   ok(rl['location ^~ /park/']?.includes('access_log off') && !rl['location = /park']?.some((d) => d.startsWith('access_log')), 'nginx: GET /park/<hash> is not logged (the path is a short code\'s hash); POST /park logs as /park');
+  ok(rl['location ^~ /listings/']?.includes('access_log off'), 'nginx: GET /listings/<cat> is not logged (the path names the category looked up)');
   const noRefusal = nginxTree(confText.replace(/( {4}location = \/check \{\n) {8}if \(\$sigelo_browser\) \{\n {12}return 403;\n {8}\}\n/, '$1'));
   ok(noRefusal && browserGaps(noRefusal).join() === 'location = /check', 'nginx: a proxied location without the browser refusal is caught');
   const cors = conf.blocks.find((b) => b.head === 'map $uri $sigelo_cors')?.directives ?? [];

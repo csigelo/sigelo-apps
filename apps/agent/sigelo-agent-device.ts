@@ -79,7 +79,14 @@ export const USAGE = `Devices (DEVICES.md): this account on a phone or a second 
   device seat init --name <n>              once, on the machine that logs in as you: it becomes device <n>, the seat
   device seat give <name> [--with-history] the seat: the snapshot to <name>, the seat to it; this machine stops
   device seat take [--wait <s>]            a FULL standby: ask the seat for it (it sends the snapshot)
-  device seat take --force                 the seat is lost or off: the newest snapshot here, every session afresh`;
+  device seat take --force [--again]       the seat is lost or off: the newest snapshot here, every session afresh;
+                                           the seat seen within the hour: a second confirm (--again)
+  device add --name <n> --keep [--offline] a backup-only device: SAFE, no chats, never the seat; it keeps the sealed copy
+                                           and writes it back to the relay when the seat has been silent a day
+  device vault [status | on | off | refresh]  the seat: a sealed copy of your devices and contacts at the relay (off by
+                                           default; the relay learns its size and when it was refreshed); off: deleted
+  keeper --from-words --restore [--name <n>] [--take [--again]]  a new machine: the copy read with your words alone;
+                                           the seat seen within a day: add it from there (or --take; within the hour --again)`;
 
 // apps/contact/ is plain JavaScript: its modules are typed loosely here, as contactLib's are.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -200,6 +207,7 @@ async function add(f: Map<string, string>): Promise<number> {
   checkFree(k, name);
   await seatGate(op, 'device add');
   const full = f.has('--full');
+  if (full && f.has('--keep')) throw usageError('device add --keep: a backup-only device is SAFE: never with --full');
   if (full) {
     if (f.has('--yes-words-checked')) throw usageError('device add --full: no --yes-words-checked: the words and FULL are confirmed on this terminal');
     if (!hasTty()) refuse('device_tty', 'a FULL device is confirmed on this terminal (/dev/tty): run it in a terminal');
@@ -251,7 +259,7 @@ async function addOnline(op: string, k: Keeper, name: string, days: number, tier
       note(`device add: not done within ${wait} s; kept 24 hours: sigelo-agent enrol --finish once the device has run${full ? '. Your identity and keeper root did not go: they go only within 10 minutes of the words; add it again for FULL' : ''}`);
       return 3;
     }
-    const list = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, rank)]);
+    const list = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, rank, f.has('--keep'))]);
     let sent = false;
     if (full) {
       if (!dev.gateOpen(confirmedAt, nowS())) note('device add: more than 10 minutes since the words were confirmed: your identity and keeper root were not sent. The device is SAFE now: revoke it and add it again with --full');
@@ -262,7 +270,7 @@ async function addOnline(op: string, k: Keeper, name: string, days: number, tier
       }
     }
     const pushed = await pushList(c, list, op);
-    out({ device: name, rank: full && !sent ? 'safe' : rank, worker: i, words_checked: !checked, did: done.did, original: done.original, via: 'online', ours: done.ours, tier: done.tier, exp: done.exp, list: list.seq, synced: pushed });
+    out({ device: name, rank: full && !sent ? 'safe' : rank, worker: i, words_checked: !checked, did: done.did, original: done.original, via: 'online', ours: done.ours, tier: done.tier, exp: done.exp, list: list.seq, synced: pushed, ...(f.has('--keep') && { keep: true }) });
     return full && !sent ? 1 : 0;
   } finally { await c.stop(); }
 }
@@ -288,7 +296,7 @@ async function addOffline(op: string, k: Keeper, name: string, days: number, tie
     const invite = (await (c as unknown as { invite(o: object): Promise<{ code: string }> }).invite({ name, ttl: 7 * 86400, local: true })).code;
     c.presetTier(w.original, tier ?? 'own');
     writeKeeper(op, (x) => { x.workers[i] = { name, n: 0, did: w.did, original: w.original, placed: 'device', rank, via: 'offline', at: now, attestation }; });
-    const list = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, rank)]);
+    const list = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, rank, f.has('--keep'))]);
     seq = list.seq;
     const safe = { name, identity, i, n: 0, invite, exp: now + dev.OFFLINE_EXP };
     const material = full ? dev.compactFull({ ...safe, operator: operatorPayload(op), keeper: keeperPayload(op), devices: list }) : dev.compactSafe(safe);
@@ -304,7 +312,7 @@ async function addOffline(op: string, k: Keeper, name: string, days: number, tie
   await ttyLine(`The words for ${name} (type them on the device; never photograph them with the frames):\n\n    ${words}\n\nThe device shows worker ${i}, ${w.did}.\nPress Enter once typed: the screen is cleared. `);
   await ttyWrite(CLEAR);
   note(`device ${name} added offline${full ? ', FULL' : ''}. Its invite lives 7 days: run sigelo-agent inbox (or the page) once online before the device connects, so its answer is read; then sigelo-agent device sync sends the device list to every device`);
-  out({ device: name, rank, worker: i, did: w.did, original: w.original, via: 'offline', frames: frames.length, exp: now + 7 * 86400, list: seq });
+  out({ device: name, rank, worker: i, did: w.did, original: w.original, via: 'offline', frames: frames.length, exp: now + 7 * 86400, list: seq, ...(f.has('--keep') && { keep: true }) });
   return 0;
 }
 
@@ -431,7 +439,7 @@ async function finishInvite(into: string, wait: number): Promise<number> {
 
 // ---------------------------------------------------------------- the list, the material (D2)
 
-interface Entry { name: string; worker: number; did: string; rank: string; added: number; by: string; revoked?: number }
+interface Entry { name: string; worker: number; did: string; rank: string; added: number; by: string; revoked?: number; role?: string; mirror?: boolean; seen?: number }
 interface Seat { holder: string; epoch: number; iat: number }
 interface List { v: string; operator: string; seq: number; iat: number; devices: Entry[]; seat?: Seat; sig: string }
 export interface DevMsg { from: string; name: string; current_did: string; content: { typ: string; devices?: List; name?: string; worker?: number } & Record<string, unknown> }
@@ -450,7 +458,9 @@ const dc = (c: unknown): DevCarrier => c as DevCarrier;
 export const listPath = (file: string): string => file.replace(/\.json$/, '') + '.devices.json';
 const readList = (file: string): List | null => { try { return JSON.parse(readFileSync(listPath(file), 'utf8')) as List; } catch { return null; } };
 const opDids = (op: string): { original: string; current: string; key: string } => { const s = load(op); return { original: did(s.genesis), current: did(head(s)), key: head(s).key }; };
-const entryFor = (op: string, name: string, worker: number, original: string, rank: string): Entry => ({ name, worker, did: original, rank, added: nowS(), by: opDids(op).current });
+// keep (multi-device M4, design §5): a backup-only device, SAFE, no chats (mirror false), never the seat; it keeps the sealed copy.
+// It gets the list, its renewals and the copy's parts only (device.mjs standbysOf, keepRefuses): never a mirror or a record.
+const entryFor = (op: string, name: string, worker: number, original: string, rank: string, keep = false): Entry => ({ name, worker, did: original, rank, added: nowS(), by: opDids(op).current, ...(keep && { role: 'keep', mirror: false }) });
 
 /**
  * The operator's list changed by fn, signed with seq + 1 and saved, under the keeper's lock. The first
@@ -581,11 +591,12 @@ function operatorOf(c: unknown, file: string): { did: string; current_did: strin
 }
 
 interface Handled { material?: { file: string; wrapped: boolean; operator: string }; list?: number; wipe?: boolean; refused: string[]; seat?: { epoch: number; holder: string; mine: boolean; imported?: number | null }; snapshot?: number; renewed?: number; used?: unknown[];
-  records?: number; state?: number; asked?: number; mirrored?: number; answered?: number; handover?: number }
+  records?: number; state?: number; asked?: number; mirrored?: number; answered?: number; handover?: number; kept?: number }
 type FileItem = { type?: string; from?: string; sha256?: string; path?: string; name?: string };
 /** The device: its device messages (from its operator only): material, list, wipe, seat, snapshot, renew, sync, state. A wipe answers `wiped`; the caller deletes after stopping the carrier. items: the batch's messages, where a snapshot's file is (taken: `used`). */
 async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], items: unknown[] = []): Promise<Handled> {
   const out: Handled = { refused: [] }, self = did(load(file).genesis), op = operatorOf(c, file), t = nowS();
+  if (op && msgs.some((m) => m.from === op.did)) heardSeat(file);
   for (const m of msgs) {
     try {
       if (!op || m.from !== op.did) refuse('device_from', `a device message from ${m.name} (${m.from}), not your operator: ignored`);
@@ -612,6 +623,21 @@ async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], item
         if (createHash('sha256').update(bytes).digest('hex') !== x['sha256']) refuse('device_snapshot', 'the snapshot does not match its sha256: not kept');
         const got = keepSnapshot(opFile!, dev, new Uint8Array(bytes));
         if (got !== null) out.snapshot = got;
+      } else if (x.typ === 'vault') {
+        // A keep device's part of the parked copy (multi-device M4): kept sealed, the newest copy only; it has no key to it.
+        let bytes: Buffer;
+        if (typeof x['data'] === 'string') bytes = Buffer.from(x['data'] as string, 'base64');
+        else {
+          const sha = x['sha256'] as string, it = (items as FileItem[]).find((m) => m?.type === 'file' && m.sha256 === sha && m.from === op!.did);
+          const path = it?.path ?? findReceived(file, sha);
+          if (!path) refuse('device_vault', 'its file has not come (yet): device sync --identity again later');
+          bytes = readFileSync(path!);
+          rmSync(path!, { force: true });
+          if (it) (out.used ??= []).push(it);
+        }
+        if (createHash('sha256').update(bytes).digest('hex') !== x['sha256']) refuse('device_vault', 'the part does not match its sha256: not kept');
+        keepPart(file, dev, x, new Uint8Array(bytes));
+        out.kept = (out.kept ?? 0) + 1;
       } else if (x.typ === 'renew') {
         out.renewed = renewHere(file, op!, x['attestation'] as Attestation, x['issuer'] as Genesis, t);
       } else if (x.typ === 'sync' || x.typ === 'state') {
@@ -668,6 +694,8 @@ async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], item
           out.wipe = true;
           return out;
         }
+      } else if (x.typ === 'call') {
+        // A call's signalling (multi-device, call.mjs): a page's; with none running here nothing rings.
       } else refuse('device_message', `${x.typ} is the operator's to read`);
     } catch (e) {
       const ch = (e as { check?: string }).check ?? 'error';
@@ -724,6 +752,7 @@ const say = (h: Handled): void => {
   if (h.mirrored) note(`${h.mirrored} message(s) from the seat into this device's history`);
   if (h.answered) note(`the seat answered ${h.answered} of this device's message(s)`);
   if (h.handover) note(`${h.handover} message(s) this machine took as the seat handed over to the new seat`);
+  if (h.kept) note(`${h.kept} part(s) of the sealed copy kept here (this device cannot open them)`);
   if (h.seat) note(h.seat.mine ? `the seat is this device's now (epoch ${h.seat.epoch})${h.seat.imported ? `: your state imported (snapshot epoch ${h.seat.imported})` : h.seat.imported === null ? ': no snapshot here yet' : ''}` : `the seat moved (epoch ${h.seat.epoch}): another device logs in as you`);
   if (h.wipe) note('the operator revoked this device: its keys and files here are deleted');
 };
@@ -811,7 +840,8 @@ function keepSnapshot(op: string, dev: Dev, bytes: Uint8Array): number | null {
 // The operator's files a snapshot carries (devices.md §4.4), by name; history and log only with --with-history.
 async function snapFiles(op: string): Promise<Record<string, string>> {
   const { lib, enrol } = await libs(), p = lib.pathsFor(op) as { store: string; state: string; log?: string }, base = op.replace(/\.json$/, '');
-  return { carrier: p.state, contacts: p.store, ui: `${base}.ui.json`, enrol: enrol.enrolPath(op), held: heldPath(op), records: recordsPath(op), history: `${base}.history.jsonl`, log: p.log ?? `${base}.inbox.log` };
+  return { carrier: p.state, contacts: p.store, ui: `${base}.ui.json`, enrol: enrol.enrolPath(op), held: heldPath(op), records: recordsPath(op), groups: `${base}.groups.json`, groups2: `${base}.groups2.json`,
+    history: `${base}.history.jsonl`, log: p.log ?? `${base}.inbox.log` };
 }
 /** The operator's state as a snapshot for `list` (its seat epoch and seq), sealed under K_j. */
 async function buildSnapshot(op: string, dev: Dev, list: List, history: boolean): Promise<{ bytes: Uint8Array; body: { epoch: number; seq: number; iat: number; files: Record<string, string> } }> {
@@ -928,7 +958,7 @@ export const parkedPath = (op: string, epoch: number): string => {
  */
 async function park(op: string, dev: Dev, list: List): Promise<string | null> {
   if (lockHolder(op) !== null) return null;
-  const where = await snapFiles(op), plain = ['carrier', 'contacts', 'ui', 'enrol', 'held', 'records'].map((k) => where[k]!).filter((f) => existsSync(f));
+  const where = await snapFiles(op), plain = ['carrier', 'contacts', 'ui', 'enrol', 'held', 'records', 'groups', 'groups2'].map((k) => where[k]!).filter((f) => existsSync(f));
   if (!existsSync(where['carrier']!)) return null;
   const was = { ...list, seq: Math.max(1, list.seq), seat: list.seat ? { ...list.seat, epoch: Math.max(1, list.seat.epoch - 1) } : undefined } as List;
   const { bytes } = await buildSnapshot(op, dev, was, false), file = parkedPath(op, was.seat?.epoch ?? 1);
@@ -1064,10 +1094,17 @@ export async function deviceRound(c: unknown, file: string, batch?: Batch, said:
       if (n) said(`snapshot sent to ${n} standby device(s)`);
       if (r.length) said(`renewed: ${r.join(', ')}`);
       try { await seatRecords(c, file, [], { said, fx }); } catch (e) { said(`records: ${(e as Error).message}`); }
+      // The seat's `seen` in the signed list (its own, each device's last word), every 6 hours: what a restore reads.
+      try { await stampList(c, file, dev, SEEN_EVERY); } catch (e) { said(`device list: ${(e as Error).message}`); }
+    }
+    if (gone.gave === undefined && (seatHere(file) || !readList(file)?.seat)) {
+      try { const v = await vaultRound(c, file); if (v) said(`the sealed copy at the relay refreshed (copy ${v.seq}, ${v.size} bytes)`); } catch (e) { said(`the sealed copy: ${(e as Error).message}`); }
     }
     return { ...(batch && { batch }), ...(gone.gave !== undefined && { gave: gone.gave }) };
   }
   const msgs = taken ?? dc(c).takeDevices();
+  // A keep device (multi-device M4): the seat silent a day, its copy goes back to the relay.
+  try { if (await keepRepost(c, file)) said('the seat has been silent a day: the kept copy is written to the relay again'); } catch (e) { said(`the kept copy: ${(e as Error).message}`); }
   if (msgs.length === 0) return { ...(batch && { batch }) };
   const opDid = operatorOf(c, file)?.did ?? '', h = await onDevice(c, file, dev, msgs, batch?.messages ?? []);
   for (const r of h.refused) said(`device: ${r}`);
@@ -1141,12 +1178,34 @@ async function sendState(c: unknown, sy: Sync, to: string, body: { seq: number; 
  * ack (an ack alone to a device whose sync changed nothing), a state to each that asked (full: to all).
  * Only where the seat is (a list without a seat: the operator's own computer). → { took, sent, states }.
  */
+/**
+ * The seat's history a new device gets at its join (multi-device M4, "restore age"): the page's lines (in and out, plain
+ * messages) within the restore age (the setting restore_age, a week by default), as Items, oldest first.
+ */
+function joinItems(c: unknown, op: string, sy: Sync, mi: Mod): Mod[] {
+  let age: number | null = null, lines: Mod[] = [];
+  try { age = sy.restoreAgeOf((JSON.parse(readFileSync(op.replace(/\.json$/, '') + '.ui.json', 'utf8')) as Mod)['settings']?.['restore_age']) as number | null; } catch { age = sy.restoreAgeOf(undefined) as number | null; }
+  try { lines = readFileSync(historyPath(op), 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) as Mod; } catch { return null; } }).filter((x): x is Mod => x !== null); } catch {}
+  const items = lines.filter((l) => (l['kind'] === 'in' || l['kind'] === 'out') && typeof l['did'] === 'string' && typeof l['text'] === 'string' && !l['photo'] && !l['voice'] && !l['file'])
+    .map((l) => mi.itemOf(l['kind'] === 'out' ? { out: true, id: String(l['id'] ?? `o${l['n']}`), to: l['did'], label: l['label'] ?? '', content: l['text'], at: l['at'] }
+      : { id: String(l['mid'] ?? `i${l['n']}`), from: l['did'], label: l['label'] ?? '', content: l['text'], iat: l['iat'] ?? l['at'], received: l['at'] }) as Mod | null)
+    .filter((x): x is Mod => x !== null);
+  // What the carrier took (its inbox log), for a seat that runs no page: each once.
+  const t = nowS(), have = new Set(items.map((x) => `${x['dir']}:${x['id']}`));
+  try {
+    for (const m of dc(c).history({ since: age === null ? 0 : t - age }).messages) {
+      const it = mi.itemOf(m) as Mod | null;
+      if (it && !have.has(`${it['dir']}:${it['id']}`)) { items.push(it); have.add(`${it['dir']}:${it['id']}`); }
+    }
+  } catch {}
+  return sy.joinItems(items, { age, now: t }) as Mod[];
+}
 async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: boolean; said?: (s: string) => void; fx?: SeatEffects } = {}): Promise<{ took: number; sent: number; states: number; refused: number }> {
   const said = o.said ?? note, l = readList(op), here = hereOf(op), none = { took: 0, sent: 0, states: 0, refused: 0 };
   if (l?.seat && here?.did !== l.seat.holder) return none;
   const paired = new Set(dc(c).contacts().contacts.filter((x) => !x.revoked).map((x) => x.did));
-  const targets = l ? live(l).filter((d) => d.did !== here?.did && paired.has(d.did)) : [];
-  // Mirroring (multi-device M2): every live paired standby but those marked mirror: false.
+  const dv = await contactModule<Dev>('device'), targets = (l ? dv.standbysOf(l, { here: here?.did, paired }) : []) as Entry[];
+  // Mirroring (multi-device M2): every live paired standby but those marked mirror: false (keep devices are no standbys).
   syncMirror(c, targets.filter((d) => (d as Entry & { mirror?: boolean }).mirror !== false).map((d) => d.did));
   if (!targets.length) return none;
   const sy = await contactModule<Sync>('sync'), me = did(load(op).genesis), by = here?.did ?? me, order = l!.devices.map((d) => d.did), t = nowS();
@@ -1175,10 +1234,13 @@ async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: b
     }));
   });
   let sent = 0, states = 0;
+  const mi = await contactModule<Mod>('mirror'), joined = plan.some((p) => p.state?.since === 0 && !o.full) ? joinItems(c, op, sy, mi) : [];
   for (const p of plan) {
     try {
       for (const m of p.msgs) { await sendDevice(c, p.d.did, m); sent++; }
       if (p.state) { await sendState(c, sy, p.d.did, p.state); states++; }
+      // A device that asked for everything (a new one): the history of the restore age, as mirrors (its own seq, from 1).
+      if (p.state?.since === 0 && !o.full && joined.length && (p.d as Entry & { mirror?: boolean }).mirror !== false) for (const m of mi.mirrorMessages(joined, 0) as object[]) await sendDevice(c, p.d.did, m);
     } catch (e) { said(`records to ${p.d.name}: not sent (${(e as Error).message}); it asks again after the gap`); }
   }
   // A standby's edits written back into this seat's own files (an edit on a standby lands in the seat's page too).
@@ -1457,7 +1519,11 @@ async function seat(args: string[]): Promise<number> {
     if (name === undefined) throw usageError('device seat give <name>: which device (device list names them)');
     return await seatGive(name, flags(rest.slice(1), ['--identity'], ['--with-history', '--operator']), dev);
   }
-  if (sub === 'take') return await seatTake(flags(rest, ['--identity', '--wait'], ['--force', '--operator']), dev);
+  if (sub === 'take') {
+    const f = flags(rest, ['--identity', '--wait'], ['--force', '--again', '--operator']);
+    if (f.has('--again') && !f.has('--force')) throw usageError('device seat take --again: the second confirm of --force (the seat seen within the hour)');
+    return await seatTake(f, dev);
+  }
   throw usageError(`device seat: ${JSON.stringify(sub)} is not a verb (status, init, give, take)`);
 }
 
@@ -1551,7 +1617,14 @@ async function seatTake(f: Map<string, string>, dev: Dev): Promise<number> {
     note(`this machine (${here!.name}) holds the seat, epoch ${l.seat!.epoch}`);
     return 0;
   }
-  if (force) return await forceTake(op, dev, l, here!);
+  if (force) {
+    // Decision G, as the app's Take the seat: the seat heard of within the hour, a second confirm (--again).
+    const seen = await seatSeen(l, here!.file), t = nowS();
+    if (seen !== null && t - seen < HOUR && !f.has('--again')) {
+      refuse('seat_recent', `${nameOf(l, l.seat!.holder)} was seen ${Math.max(1, Math.round((t - seen) / 60))} minutes ago. Take the seat only if it is stopped or lost: again with --force --again`);
+    }
+    return await forceTake(op, dev, l, here!);
+  }
   const { lib } = await libs(), c = carrierFor(lib, here!.file);
   try {
     const o = operatorOf(c, here!.file);
@@ -1570,6 +1643,19 @@ async function seatTake(f: Map<string, string>, dev: Dev): Promise<number> {
   return h.seat?.imported ? 0 : 1;
 }
 
+/** When the seat was last heard of from this device: the list's seen of its holder, or the operator's presence here. → unix seconds | null. */
+async function seatSeen(l: List, deviceFile: string): Promise<number | null> {
+  const holder = l.devices.find((d) => d.did === l.seat?.holder), t = nowS();
+  let seen = Number.isSafeInteger(holder?.seen) ? holder!.seen! : 0;
+  try {
+    const { lib } = await libs(), c = carrierFor(lib, deviceFile);
+    try {
+      const ct = (dc(c).contacts().contacts as { did: string; online?: boolean | null; last_seen?: number | null }[]).find((x) => x.did === l.operator);
+      if (ct?.online === true) seen = t; else if (Number.isSafeInteger(ct?.last_seen)) seen = Math.max(seen, ct!.last_seen!);
+    } finally { await dc(c).stop(); }
+  } catch {}
+  return seen > 0 ? seen : null;
+}
 /** take --force: the newest snapshot here imported, the seat written to this device at epoch + 1, every session afresh. */
 async function forceTake(op: string, dev: Dev, cur: List, here: { name: string; file: string; did: string }): Promise<number> {
   const t = nowS(), me = load(op);
@@ -1663,6 +1749,11 @@ async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) =>
     try {
       const x = dev.readMessage(m.content) as DevMsg['content'];
       if (!d) refuse('device_from', `a device message from ${m.name} (${m.from}), not a device of your list: ignored`);
+      if (dev.keepRefuses(d, x.typ)) {
+        const rid = (x as Mod)['rid'];
+        if (x.typ === 'send' && typeof rid === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(rid)) await sendDevice(c, d!.did, (await contactModule<Mod>('mirror')).sentMessage({ rid, status: 'refused', check: dev.KEEP_ONLY }) as object);
+        refuse(dev.KEEP_ONLY as string, `${x.typ}${x.typ === 'call' && (x as Mod)['page'] !== undefined ? ' {page}' : ''} from ${d!.name}, a backup-only device: refused`);
+      }
       if (x.typ === 'seat-ask') {
         if (gone.gave !== undefined) refuse('seat_elsewhere', `${d!.name} asks for the seat, but it went to ${gone.gave} already`);
         if (d!.revoked !== undefined || d!.rank !== 'full') refuse('device_seat', `${d!.name} asks for the seat, but it is not a live FULL device: ignored`);
@@ -1679,6 +1770,8 @@ async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) =>
         recs.push(m);
         continue;
       }
+      // A standby's call signalling (multi-device, call.mjs): the seat's page takes it first; with no page here nothing rings.
+      if (x.typ === 'call') continue;
       // Multi-device M2: a standby's send, fetch, or an old seat's handover (live devices only, SAFE too: decision E).
       if (x.typ === 'send' || x.typ === 'fetch' || x.typ === 'handover') {
         if (d!.revoked !== undefined) refuse('device_revoked', `${x.typ} from ${d!.name}, revoked: ignored`);
@@ -1769,13 +1862,17 @@ async function sync(f: Map<string, string>): Promise<number> {
     const file = resolve(id);
     if (!existsSync(file)) throw usageError(`device sync: no identity at ${file}`);
     holderFor(file, 'device sync');
-    let pushed = { sent: 0, asked: false };
-    const h = await receive(file, wait, full ? (x) => x.state !== undefined : false, async (c) => { pushed = await devicePush(c, file, full); });
+    let pushed = { sent: 0, asked: false }, reposted = false;
+    const h = await receive(file, wait, full ? (x) => x.state !== undefined : false, async (c) => {
+      pushed = await devicePush(c, file, full);
+      try { reposted = await keepRepost(c, file); } catch (e) { note(`the kept copy: ${(e as Error).message}`); }
+    });
+    if (reposted) note('the seat has been silent a day: the kept copy is written to the relay again');
     say(h);
     if (h.offline !== undefined) { note(`offline: ${h.offline}`); return 1; }
     if (pushed.sent) note(`records: ${pushed.sent} edit(s) sent to the seat`);
     out({ list: h.list ?? readList(file)?.seq ?? null, full: !!h.material, wiped: !!h.wipe, refused: h.refused.length,
-      records: { sent: pushed.sent, asked: pushed.asked, changed: h.records ?? 0, state: h.state ?? null } });
+      records: { sent: pushed.sent, asked: pushed.asked, changed: h.records ?? 0, state: h.state ?? null }, kept: readKept(file).seq ?? null, reposted });
     return h.refused.length ? 1 : 0;
   }
   const op = operatorPath(id), dev = await contactModule<Dev>('device');
@@ -1783,7 +1880,7 @@ async function sync(f: Map<string, string>): Promise<number> {
   holderFor(op, 'device sync');
   await seatGate(op, 'device sync');
   const list = readList(op) ?? bumpList(op, dev, (ds) => ds), { lib } = await libs(), c = carrierFor(lib, op);
-  let synced = 0, gone: Gone = [], snaps = 0, renewed: string[] = [], records = { took: 0, sent: 0, states: 0, refused: 0 };
+  let synced = 0, gone: Gone = [], snaps = 0, renewed: string[] = [], records = { took: 0, sent: 0, states: 0, refused: 0 }, vault: number | null = null;
   try {
     const b = await dc(c).inbox({ wait });
     report(op, { delivered: [], placed: [], refused: [], sent: [], rest: { messages: b.messages, events: b.events, dropped: b.dropped } });
@@ -1796,10 +1893,296 @@ async function sync(f: Map<string, string>): Promise<number> {
       snaps = await pushSnapshots(c, op, dev, true);
       const r0 = gone.records, r1 = await seatRecords(c, op, [], { full });
       records = { took: (r0?.took ?? 0) + r1.took, sent: (r0?.sent ?? 0) + r1.sent, states: (r0?.states ?? 0) + r1.states, refused: (r0?.refused ?? 0) + r1.refused };
+      try { vault = (await vaultRound(c, op))?.seq ?? null; } catch (e) { note(`the sealed copy: ${(e as Error).message}`); }
     }
   } finally { await c.stop(); }
-  out({ list: (readList(op) ?? list).seq, synced, forgot: gone, ...(gone.gave !== undefined && { seat_to: gone.gave }), snapshots: snaps, renewed, records });
+  out({ list: (readList(op) ?? list).seq, synced, forgot: gone, ...(gone.gave !== undefined && { seat_to: gone.gave }), snapshots: snaps, renewed, records, vault });
   return 0;
+}
+
+// ---------------------------------------------------------------- the vault (multi-device M4, apps/contact/vault.mjs, design §4, §5)
+//
+// The parked copy at the relay, off by default (device vault on; the page's switch): the seat refreshes it on a change at
+// most hourly and at least daily (vaultRound, at every seat round); V_j (worker VAULT_I of K_j, <operator>.vault-reader.json,
+// attested anew at each refresh) takes the older copies only after the relay accepted every new part; each keep device (role keep) gets
+// them as `vault` messages and keeps the newest (<device>.vault.json), and reposts them when the seat has been silent a day.
+// A restore (keeper --from-words --restore) reads it as V_j with the words alone.
+
+interface VaultLocal { v: string; on?: boolean; seq?: number; at?: number; hash?: string; size?: number; parts?: number; error?: string; tried?: number; restored?: number }
+const vaultLocalPath = (op: string): string => op.replace(/\.json$/, '') + '.vault.json';
+export const readVaultLocal = (op: string): VaultLocal => { try { return JSON.parse(readFileSync(vaultLocalPath(op), 'utf8')) as VaultLocal; } catch { return { v: 'sigelo-vault-local/1' }; } };
+function writeVaultLocal(op: string, fn: (x: VaultLocal) => void): VaultLocal {
+  return withLock(vaultLocalPath(op), () => { const x = readVaultLocal(op); fn(x); save(vaultLocalPath(op), x as never); return x; });
+}
+const readerPath = (op: string): string => op.replace(/\.json$/, '') + '.vault-reader.json';
+const VAULT_RETRY = 600, SEEN_EVERY = 6 * HOUR;
+const vaultRelay = (c: unknown): string => (c as { relay: string }).relay;
+
+/** V_j's identity beside the operator's (0600), attested by the operator for VAULT_DAYS, and a carrier on it. */
+async function readerCarrier(op: string, relay: string): Promise<unknown> {
+  const { lib, enrol } = await libs(), dev = await contactModule<Dev>('device'), va = await contactModule<Mod>('vault');
+  const k = readKeeper(op), { K, recovery } = rootOf(k), me = load(op), t = nowS();
+  try {
+    const v = enrol.workerChain(K, dev.VAULT_I, 0, recovery) as { original: string; secret?: Uint8Array };
+    v.secret?.fill(0);
+    const attestation = enrol.operatorAttestation({ sign: signer(op, me).sign, iss: did(head(me)), sub: v.original, relay, now: t, days: dev.VAULT_DAYS });
+    const id = va.readerIdentity({ K, recovery, attestation, issuer: head(me) }) as Store;
+    withLock(readerPath(op), () => save(readerPath(op), { ...id, provider: 'file' } as never));
+  } finally { K.fill(0); }
+  return carrierFor(lib, readerPath(op), true);
+}
+/** What the copy holds that a refresh follows (seen stamps and iat aside): the list's devices and seat, the records. */
+function vaultHash(l: List, records: unknown[]): string {
+  const ds = l.devices.map(({ seen: _s, ...d }) => d as Entry);
+  return createHash('sha256').update(JSON.stringify([ds, l.seat ?? null, records])).digest('hex');
+}
+/** The seat's records in their wire form (sync.mjs), for the copy: its files folded in first (as seatRecords folds them). */
+async function wireRecords(c: unknown, op: string, l: List | null): Promise<unknown[]> {
+  const sy = await contactModule<Sync>('sync'), me = did(load(op).genesis), here = hereOf(op), proj = await projectionOf(c, op, l, sy), t = nowS();
+  return withRecords(sy, op, me, (st) => {
+    sy.prune(st, t);
+    sy.fold(st, proj, { by: here?.did ?? me, now: t, order: l?.devices.map((d) => d.did) ?? [] });
+    return Object.values((st as { records: Record<string, Mod> }).records).map((r) => sy.wire(r));
+  });
+}
+/** V_j's files beside the operator's (its identity, its carrier's state), gone once a read or a refresh is done. */
+function dropReader(op: string): void {
+  const f = readerPath(op), base = basename(f).replace(/\.json$/, '');
+  try { for (const x of readdirSync(dirname(f))) if (x === basename(f) || x.startsWith(`${base}.`)) rmSync(join(dirname(f), x), { recursive: true, force: true }); } catch {}
+}
+/**
+ * The seat's list with `seen` stamped (the holder now, each device its last word here: the carrier's presence), signed anew
+ * and pushed to every device when the holder's stamp is older than `every`. → the list as it stands.
+ */
+async function stampList(c: unknown, op: string, dev: Dev, every: number): Promise<List | null> {
+  const l = readList(op), here = hereOf(op), t = nowS();
+  if (!l?.seat || !here || l.seat.holder !== here.did) return l;
+  const mine = l.devices.find((d) => d.did === here.did) as Entry & { seen?: number } | undefined;
+  if (mine?.seen !== undefined && t - mine.seen < every) return l;
+  const seen: Record<string, number> = {};
+  for (const x of dc(c).contacts().contacts as unknown as { did: string; online?: boolean; last_seen?: number | null }[]) {
+    if (x.online) seen[x.did] = t; else if (Number.isSafeInteger(x.last_seen)) seen[x.did] = x.last_seen!;
+  }
+  const next = bumpList(op, dev, (ds) => dev.stampSeen(ds, { holder: here.did, seen, now: t }) as Entry[]);
+  save(listPath(here.file), next as never);
+  await pushList(c, next, op, 'list');
+  return next;
+}
+/** One part to a keep device: inline (base64) or as a sigelo-file/0 file first. */
+async function sendPart(c: unknown, dev: Dev, to: string, part: Uint8Array, h: { j: number; seq: number; part: number; parts: number }, topic: string): Promise<void> {
+  const sha256 = createHash('sha256').update(part).digest('hex'), meta = { v: 'sigelo-device/1', typ: 'vault', j: h.j, seq: h.seq, topic, part: h.part, parts: h.parts, sha256, size: part.length };
+  if (part.length <= inlineMax(dev)) { await sendDevice(c, to, { ...meta, data: Buffer.from(part).toString('base64') }); return; }
+  const dir = mkdtempSync(join(tmpdir(), 'sigelo-vault-')), f = join(dir, `sigelo-vault-${h.seq}-${h.part}.sgv`);
+  try {
+    writeFileSync(f, part, { mode: 0o600 });
+    const r = await dc(c).sendFile(to, f);
+    if (r.status === 'refused') refuse('device_vault', `the part was refused: ${JSON.stringify(r)}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  await sendDevice(c, to, { ...meta, file: basename(f) });
+}
+/**
+ * The seat's refresh of the copy, when on and due (force: now): the list stamped, the body (list, records, the sealed
+ * snapshot) sealed into parts, the seat writes, V_j takes the older copies, each keep device gets the parts. → what was written, or null.
+ * A vault_pro refusal (a licence lapsed since the login) leaves the old copy; the tier notice with it pauses the switch.
+ */
+export async function vaultRound(c: unknown, op: string, force = false): Promise<{ seq: number; size: number; parts: number; dropped: number; keep: number } | null> {
+  const st = readVaultLocal(op), t = nowS();
+  if (!st.on) return null;
+  // Not on a Pro licence (the relay's word at the last login): no refresh, so the copy written before stays until it expires.
+  if ((await contactModule<Mod>('vault')).vaultPro(c) === false) return null;
+  const l0 = readList(op), here = hereOf(op);
+  if (l0?.seat && here?.did !== l0.seat.holder) return null;
+  if (!force && Number.isSafeInteger(st.at) && t - st.at! < 3600) return null;
+  if (!force && Number.isSafeInteger(st.tried) && t - st.tried! < VAULT_RETRY) return null;
+  const dev = await contactModule<Dev>('device'), va = await contactModule<Mod>('vault');
+  const l1 = l0 ?? bumpList(op, dev, (ds) => ds), records = await wireRecords(c, op, l1), hash = vaultHash(l1, records);
+  if (!force && !va.refreshDue(st, { now: t, hash })) return null;
+  writeVaultLocal(op, (x) => { x.tried = t; });
+  try {
+    const l = (await stampList(c, op, dev, HOUR)) ?? l1, k = readKeeper(op);
+    const { bytes } = await buildSnapshot(op, dev, l, false), seq = (st.seq ?? 0) + 1;
+    const body = dev.vaultBody({ operator: l.operator, j: k.keeper, seq, iat: t, devices: l, records, snapshot: Buffer.from(bytes).toString('base64') });
+    const { K } = rootOf(k);
+    let parts: Uint8Array[], topic: string;
+    try { parts = dev.sealVault(body, K) as Uint8Array[]; topic = dev.vaultTopic(K) as string; } finally { K.fill(0); }
+    const reader = await readerCarrier(op, vaultRelay(c));
+    let dropped = 0;
+    try { ({ dropped } = await va.refreshVault({ seat: c, reader, relay: vaultRelay(c), topic, parts }) as { dropped: number }); } finally { await (reader as { stop(): Promise<void> }).stop(); dropReader(op); }
+    const paired = new Set(dc(c).contacts().contacts.filter((x) => !x.revoked).map((x) => x.did));
+    let keep = 0;
+    for (const d of live(l).filter((x) => (x as Entry & { role?: string }).role === 'keep' && paired.has(x.did))) {
+      try { for (const p of parts) await sendPart(c, dev, d.did, p, dev.readVaultHeader(p), topic); keep++; } catch (e) { note(`the copy to ${d.name}: not sent (${(e as Error).message})`); }
+    }
+    const size = parts.reduce((a, p) => a + p.length, 0);
+    writeVaultLocal(op, (x) => { Object.assign(x, { seq, at: t, hash, size, parts: parts.length }); delete x.error; delete x.tried; });
+    return { seq, size, parts: parts.length, dropped, keep };
+  } catch (e) {
+    writeVaultLocal(op, (x) => { x.error = (e as Error).message.slice(0, 200); });
+    throw e;
+  }
+}
+/** The copy taken off the relay: V_j reads (and so deletes) every part there. → how many parts went. */
+async function vaultDrop(c: unknown, op: string): Promise<number> {
+  const va = await contactModule<Mod>('vault'), dev = await contactModule<Dev>('device'), { K } = rootOf(readKeeper(op));
+  let topic: string;
+  try { topic = dev.vaultTopic(K) as string; } finally { K.fill(0); }
+  const reader = await readerCarrier(op, vaultRelay(c));
+  try { return (await va.readVault(reader, { relay: vaultRelay(c), topic, quietMs: 800, waitMs: 5000 }) as unknown[]).length; } finally { await (reader as { stop(): Promise<void> }).stop(); dropReader(op); }
+}
+
+// A keep device's copy (<device>.vault.json): the newest parts, when the seat last spoke, when it last reposted.
+interface Kept { v: string; topic?: string; j?: number; seq?: number; parts?: string[]; heard?: number; posted?: number }
+const keptPath = (file: string): string => file.replace(/\.json$/, '') + '.vault.json';
+const readKept = (file: string): Kept => { try { return JSON.parse(readFileSync(keptPath(file), 'utf8')) as Kept; } catch { return { v: 'sigelo-vault-kept/1' }; } };
+/** A part from the seat kept when it is of the newest copy (a newer seq starts a new one). */
+function keepPart(file: string, dev: Dev, x: Mod, bytes: Uint8Array): void {
+  const h = dev.readVaultHeader(bytes) as { j: number; seq: number; part: number; parts: number };
+  if (h.seq !== x['seq'] || h.part !== x['part'] || h.parts !== x['parts'] || h.j !== x['j']) refuse('device_vault', 'the part is not the one its message names');
+  withLock(keptPath(file), () => {
+    const k = readKept(file);
+    if ((k.seq ?? 0) > h.seq) return;
+    if (k.seq !== h.seq) Object.assign(k, { topic: x['topic'], j: h.j, seq: h.seq, parts: Array.from({ length: h.parts }, () => '') });
+    k.parts![h.part] = Buffer.from(bytes).toString('base64');
+    k.heard = nowS();
+    save(keptPath(file), k as never);
+  });
+}
+/** A keep device: its copy written back to the topic when the seat has been silent a day (at most weekly). → whether it went. */
+async function keepRepost(c: unknown, file: string): Promise<boolean> {
+  if (!existsSync(keptPath(file))) return false;
+  const k = readKept(file), va = await contactModule<Mod>('vault'), t = nowS();
+  const parts = (k.parts ?? []).filter((p) => p !== ''), whole = parts.length === (k.parts?.length ?? -1);
+  const silence = Number(process.env['SIGELO_KEEP_SILENCE_S'] ?? NaN), o = Number.isSafeInteger(silence) && silence >= 0 ? { silence, every: silence } : {};
+  if (!whole || !va.repostDue({ ...k, parts }, t, o) || typeof k.topic !== 'string') return false;
+  const r = await va.publishVault(c, { relay: vaultRelay(c), topic: k.topic, parts: parts.map((p) => new Uint8Array(Buffer.from(p, 'base64'))) }) as { code: string }[];
+  if (r.length) { note(`the kept copy: not reposted (${r.map((x) => x.code).join(', ')})`); return false; }
+  withLock(keptPath(file), () => { const x = readKept(file); x.posted = t; save(keptPath(file), x as never); });
+  return true;
+}
+/** When this device last heard its seat (any device message from it): a keep device's silence clock. */
+function heardSeat(file: string): void {
+  if (!existsSync(keptPath(file))) return;
+  withLock(keptPath(file), () => { const x = readKept(file); x.heard = nowS(); save(keptPath(file), x as never); });
+}
+
+/** sigelo-agent device vault [status | on | off | refresh]: the parked copy at the relay, on the seat. */
+async function vaultVerb(args: string[]): Promise<number> {
+  const sub = args[0] === undefined || args[0].startsWith('--') ? 'status' : args[0], rest = sub === args[0] ? args.slice(1) : args;
+  if (!['status', 'on', 'off', 'refresh'].includes(sub)) throw usageError(`device vault: ${JSON.stringify(sub)} is not a verb (status, on, off, refresh)`);
+  const f = flags(rest, ['--identity'], ['--operator']), op = operatorPath(f.get('--identity')), va = await contactModule<Mod>('vault');
+  checkOperator(op, false, 'device vault');
+  readKeeper(op);
+  const { lib } = await libs(), c = carrierFor(lib, op), told = (): boolean | null => va.vaultPro(c) as boolean | null;
+  // pro: the relay's word at the last login (false: not on a Pro licence; on, the last copy stays until `paused`).
+  const show = (x: VaultLocal, more: object = {}): void => {
+    const pro = told(), paused = pro === false && x.on === true ? va.pausedUntil(x) as number | null : null;
+    out({ on: x.on === true, seq: x.seq ?? null, at: x.at ?? null, size: x.size ?? null, parts: x.parts ?? null, error: x.error ?? null, says: va.VAULT_SAYS, pro, paused, ...more });
+  };
+  try {
+    if (sub === 'status') { show(readVaultLocal(op)); return 0; }
+    holderFor(op, 'device vault');
+    await seatGate(op, 'device vault');
+    if (sub !== 'off' && told() === false) { note(va.VAULT_NEEDS_PRO as string); return 1; }
+    if (sub === 'off') {
+      writeVaultLocal(op, (x) => { x.on = false; delete x.at; delete x.hash; delete x.size; delete x.parts; delete x.error; delete x.tried; });
+      const dropped = await vaultDrop(c, op);
+      note(`the copy at the relay is off${dropped ? ` and gone (${dropped} part(s))` : ''}: restoring from your words needs another of your devices online`);
+      show(readVaultLocal(op), { dropped });
+      return 0;
+    }
+    writeVaultLocal(op, (x) => { x.on = true; });
+    const r = await vaultRound(c, op, true);
+    note(r ? `a sealed copy of your devices and contacts is at the relay (copy ${r.seq}, ${r.size} bytes${r.keep ? `; ${r.keep} keep device(s) hold it too` : ''}); refreshed on a change at most hourly, at least daily` : 'not refreshed: this machine does not hold the seat');
+    show(readVaultLocal(op), r ? { dropped: r.dropped, keep: r.keep } : {});
+    return r ? 0 : 1;
+  } finally { await c.stop(); }
+}
+
+/**
+ * keeper --from-words --restore (design §4 "Restore from the 25 words"): S from the words, V_j reads the copy. No copy:
+ * nothing written, the online path named (exit 3). A copy whose seat was seen within a day, and no --take: both ways
+ * offered, nothing written (exit 3). Else (or --take; seen within the hour: --take --again) the seat is taken here: the
+ * identity, the keeper with the roster, this machine device <name> (worker max + 1, FULL), the list at epoch + 1, the
+ * snapshot imported, every session afresh; then a login, the list to every device and a fresh copy.
+ */
+export async function restoreMain(op: string, f: Map<string, string>, S: Uint8Array, j: number): Promise<number> {
+  const RS = await contactModule<Mod>('restore'), va = await contactModule<Mod>('vault'), dev = await contactModule<Dev>('device'), { lib } = await libs();
+  const name = f.get('--name') ?? 'computer', take = f.has('--take'), again = f.has('--again');
+  try { dev.checkName(name); } catch (e) { throw usageError(`keeper --restore --name: ${(e as Error).message.replace(/^device_name: /, '')}`); }
+  if (existsSync(listPath(op))) refuse('restore_exists', `${listPath(op)} exists: this machine is a device of your list already (device seat status)`);
+  type Got = { body: Mod; list: List; offer: { holder: string | null; seen: number | null; recent: boolean; hour: boolean; offers: string[] } } | null;
+  const recent = process.env['SIGELO_RESTORE_RECENT_S'] ? { recentS: Number(process.env['SIGELO_RESTORE_RECENT_S']) } : {}, t = nowS();
+  let acc = RS.vaultAccessRoot(S, { j, ...recent }), relay = '';
+  // V_j's read of its topic (its files beside the operator's, gone after). → the newest whole copy there, or null.
+  const readOne = async (a: Mod): Promise<Got> => {
+    const rp = readerPath(op);
+    mkdirSync(dirname(rp), { recursive: true, mode: 0o700 });
+    save(rp, { ...a['reader'], provider: 'file' } as never);
+    const reader = carrierFor(lib, rp, true);
+    relay = vaultRelay(reader);
+    let parts: Uint8Array[];
+    try { parts = await va.readVault(reader, { relay, topic: a['topic'] }) as Uint8Array[]; } finally { await (reader as { stop(): Promise<void> }).stop(); dropReader(op); }
+    return a['open'](parts, t) as Got;
+  };
+  try {
+    if (existsSync(op) && did(load(op).genesis) !== acc.operator) refuse('keeper_me', `${op} holds another identity: restore into another --identity`);
+    let got = await readOne(acc);
+    // A copy marked retired (its keeper root given up after a recovery): the next keeper's copy, read the same way (§4 step 2).
+    for (let hop = 0; got?.body['retired'] !== undefined && hop < 4; hop++) {
+      const next = RS.vaultAccessRoot(S, { j: got.body['retired'] as number, ...recent }), g2 = await readOne(next);
+      if (!g2) { next.drop(); break; }
+      acc.drop(); acc = next; got = g2;
+    }
+    if (!got) {
+      note(`no sealed copy of your devices at the relay (it is off, or ran out). Add this machine from a device of yours that is online: there, sigelo-agent device add --name ${name} --full; here, sigelo-agent device scan. No device left: sigelo-agent keeper --from-words, then device seat init (your contacts pair again)`);
+      out({ vault: null, offers: ['add'], holder: null, seen: null });
+      return 3;
+    }
+    const o = got.offer;
+    if (o.recent && !take) {
+      note(`${o.holder} was seen ${Math.max(1, Math.round((t - o.seen!) / 60))} minutes ago. Add this machine from ${o.holder} (no loss): there, sigelo-agent device add --name ${name} --full; here, sigelo-agent device scan. Or take the seat here: keeper --from-words --restore --take`);
+      out({ vault: { seq: got.body['seq'], iat: got.body['iat'] }, offers: o.offers, holder: o.holder, seen: o.seen });
+      return 3;
+    }
+    if (o.hour && !again) refuse('seat_recent', `${o.holder} was seen ${Math.max(1, Math.round((t - o.seen!) / 60))} minutes ago. Take the seat only if it is stopped or lost: again with --again`);
+    const r = acc.take(got.body, { name, relay, now: t }) as { identity: Store; keeper: Keeper; device: Store; list: List; notes: { here: { name: string; did: string; worker: number }; imported: number }; snapshot: Uint8Array | null; records: unknown[] };
+    // The files as keeper --from-words and device seat init write them, the seat this machine's.
+    const file = join(agentsDirFor(op), `sigelo.${name}.local.json`);
+    if (existsSync(file)) refuse('enrol_exists', `${file} exists: another --name`);
+    mkdirSync(dirname(op), { recursive: true, mode: 0o700 });
+    if (!existsSync(op)) withLock(op, () => save(op, r.identity));
+    withLock(keeperPath(op), () => save(keeperPath(op), r.keeper as never));
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    withLock(file, () => save(file, sealed(r.device, provider())));
+    withLock(listPath(op), () => save(listPath(op), r.list as never));
+    save(listPath(file), r.list as never);
+    writeSeatLocal(op, (x) => { x.here = { name, file, did: r.notes.here.did }; x.imported = r.notes.imported; });
+    writeVaultLocal(op, (x) => { x.on = true; x.seq = got.body['seq'] as number; x.restored = t; });
+    let restarted = 0;
+    if (r.snapshot) restarted = (await importSnapshot(op, dev, r.snapshot, { retire: true })).restarted;
+    // The copy's records, where its snapshot carried none (merged: the newer edit of each wins).
+    if (r.records.length) {
+      const sy = await contactModule<Sync>('sync');
+      withRecords(sy, op, acc.operator, (st) => sy.merge(st, r.records, { now: t, order: r.list.devices.map((d) => d.did) }));
+    }
+    // This device paired with you (device seat init's way), a login as you, the list to every device, a fresh copy.
+    const c = carrierFor(lib, op);
+    let synced = 0, copy: Awaited<ReturnType<typeof vaultRound>> = null;
+    try {
+      if (!r.snapshot) restarted = dc(c).freshEpochs({ retire: true }).length;
+      c.presetTier(r.notes.here.did, 'own');
+      await dc(c).start();
+      const inv = await dc(c).invite({ name, short: false }), d = carrierFor(lib, file);
+      try { await dc(d).accept(inv.code, { name: 'operator', wait: 30 }); } finally { await d.stop(); }
+      const b = await dc(c).inbox({ wait: 0 });
+      report(op, { delivered: [], placed: [], refused: [], sent: [], rest: { messages: b.messages, events: b.events, dropped: b.dropped } });
+      synced = await pushList(c, r.list, op, 'seat');
+      try { copy = await vaultRound(c, op, true); } catch (e) { note(`the fresh copy: not written (${(e as Error).message}); the next round tries again`); }
+    } finally { await c.stop(); }
+    note(`restored from your words and the sealed copy ${got.body['seq']}: this machine is device ${name} and holds the seat (epoch ${r.list.seat!.epoch}); every session starts afresh. Devices not seen since: revoke them (sigelo-agent device revoke <name>)`);
+    out({ holder: name, epoch: r.list.seat!.epoch, holds: true, restored: true, vault: got.body['seq'], devices: r.list.devices.length, restarted, synced, copy: copy?.seq ?? null });
+    return 0;
+  } finally { acc.drop(); }
 }
 
 // ---------------------------------------------------------------- the page (D4, UI-API.md "Devices")
@@ -1861,8 +2244,11 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
     look();
     const t = nowS();
     for (const [k, v] of words) if (v.exp <= t) words.delete(k);
-    return { devices: rows.map((r) => ({ ...r, seen: o.seen(r.original) })), list: signed ? { seq: signed.seq, iat: signed.iat } : null,
-      adding: [...adds.values()].filter((a) => a.state !== 'done' || t - a.at < 3600).map(pub), joining };
+    // seen: the page's last word from it, else the list's stamp; restored: when this machine took the seat from the sealed
+    // copy (multi-device M4): a device not seen since gets "Revoke" first.
+    const entry = (r: Row): (Entry & { role?: string; seen?: number }) | undefined => signed?.devices.find((x) => x.worker === r.worker);
+    return { devices: rows.map((r) => ({ ...r, role: entry(r)?.role ?? null, seen: Math.max(o.seen(r.original) ?? 0, entry(r)?.seen ?? 0) || null })), list: signed ? { seq: signed.seq, iat: signed.iat } : null,
+      restored: readVaultLocal(op).restored ?? null, adding: [...adds.values()].filter((a) => a.state !== 'done' || t - a.at < 3600).map(pub), joining };
   }
 
   async function add(b: Record<string, unknown>): Promise<unknown> {
@@ -2053,6 +2439,26 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
     if (!lost) wipes.add(name);
     return { device: name, rank: d.rank, worker: d.worker, revoked: l.devices.find((x) => x.name === name)!.revoked, lost, wiped: false, forgot, list: l.seq, synced, ...(lost && { steps: stepsOf(op, dev, d, k) }) };
   }
+  // The switch (Settings → Devices): the sealed copy at the relay, off by default. on: refreshed now; off: deleted there.
+  async function vaultView(): Promise<unknown> {
+    const va = await contactModule<Mod>('vault'), x = readVaultLocal(op);
+    return { on: x.on === true, seq: x.seq ?? null, at: x.at ?? null, size: x.size ?? null, parts: x.parts ?? null, error: x.error ?? null, label: va.VAULT_SWITCH, says: va.VAULT_SAYS };
+  }
+  async function vaultR(b: Record<string, unknown>): Promise<unknown> {
+    if ((b['on'] !== undefined && typeof b['on'] !== 'boolean') || (b['refresh'] !== undefined && b['refresh'] !== true) || (b['on'] === undefined && b['refresh'] === undefined)) no(400, 'body', 'on: true or false; or refresh: true');
+    const l = readList(op);
+    if (l?.seat && !seatHere(op)) no(409, 'seat_elsewhere', `the seat is with ${l.devices.find((x) => x.did === l.seat!.holder)?.name ?? "another device"}: turn the copy on or off there`);
+    if (b['on'] === false) {
+      writeVaultLocal(op, (x) => { x.on = false; delete x.at; delete x.hash; delete x.size; delete x.parts; delete x.error; delete x.tried; });
+      const dropped = o.online() ? await vaultDrop(c, op) : 0;
+      return { ...(await vaultView() as object), dropped };
+    }
+    if (b['on'] === true) writeVaultLocal(op, (x) => { x.on = true; });
+    if (!readVaultLocal(op).on) no(409, 'vault_off', 'the copy is off: turn it on first');
+    if (!o.online()) no(409, 'offline', 'not connected to the relay: the copy is written at the next round');
+    const r = await vaultRound(c, op, true);
+    return { ...(await vaultView() as object), ...(r && { dropped: r.dropped, keep: r.keep }) };
+  }
   async function syncR(b: Record<string, unknown>): Promise<unknown> {
     if (b['full'] !== undefined && typeof b['full'] !== 'boolean') no(400, 'body', 'full: true or false');
     const l = readList(op) ?? bumpList(op, dev, (ds) => ds), gone = await onOperator(c, op, dev);
@@ -2075,6 +2481,8 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
       'POST /api/devices/scan': (b) => call(() => scan(b))(),
       'POST /api/devices/revoke': (b) => call(() => revokeR(b))(),
       'POST /api/devices/sync': (b) => call(() => syncR(b ?? {}))(),
+      'GET /api/devices/vault': call(vaultView),
+      'POST /api/devices/vault': (b) => call(() => vaultR(b ?? {}))(),
     },
   };
 }
@@ -2083,7 +2491,7 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
 export async function main(rest: string[]): Promise<number> {
   const [verb, ...args] = rest;
   try {
-    if (verb === 'add') return await add(flags(args, ['--name', '--wait', '--tier', '--days', '--png', '--words', '--identity'], ['--offline', '--paged', '--yes-words-checked', '--operator', '--full']));
+    if (verb === 'add') return await add(flags(args, ['--name', '--wait', '--tier', '--days', '--png', '--words', '--identity'], ['--offline', '--paged', '--yes-words-checked', '--operator', '--full', '--keep']));
     if (verb === 'scan') return await scan(args);
     if (verb === 'show-qr') return await showQr(flags(args, ['--png', '--identity'], ['--operator']));
     if (verb === 'list') return await list(flags(args, ['--identity'], ['--json', '--operator']));
@@ -2092,6 +2500,7 @@ export async function main(rest: string[]): Promise<number> {
     if (verb === 'seat') return await seat(args);
     if (verb === 'send') return await deviceSend(flags(args, ['--identity', '--to', '--text', '--wait'], []));
     if (verb === 'edit') return await deviceEditVerb(flags(args, ['--identity', '--contact', '--name', '--tier', '--tag', '--read', '--agent'], []));
-    throw usageError(`device: ${JSON.stringify(verb ?? '')} is not a verb (add, scan, show-qr, list, revoke, sync, seat, send, edit)`);
+    if (verb === 'vault') return await vaultVerb(args);
+    throw usageError(`device: ${JSON.stringify(verb ?? '')} is not a verb (add, scan, show-qr, list, revoke, sync, seat, send, edit, vault)`);
   } catch (e) { return failed(e); }
 }

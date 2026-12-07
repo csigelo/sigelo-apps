@@ -23,16 +23,34 @@
 //   takeSeat(notes, identity, now) → { list, notes }   standby → seat: the list naming this device
 //                                 (epoch 1: the other device's list is not known here, so this is
 //                                 `seat take --force` semantics; the caller warns first)
+//   takeSeatBack(notes, list, identity, now) → { list, notes, fresh: true }   a device that held the seat and lost it (the
+//                                 list here names another holder) takes it back: the list at seq + 1, its devices kept,
+//                                 the seat epoch + 1 naming it; fresh: every session afresh at the start (`seat take --force`
+//                                 with no snapshot imported); the old seat hands over when it comes back
 //
+// From the vault (multi-device M4, design §4: the parked copy at the relay, device.mjs SGV1, vault.mjs):
+//   vaultAccess(text, o)        → { reader, topic, operator, j, open(parts, now), take(body, o), drop() }: V_j's identity (to log
+//                                 in and read the topic), and the words' S kept in this closure until drop() (or take)
+//       open(parts, now)        → { body, list, offer } the newest whole copy among the parts read, opened with R_j, its list
+//                                 verified under the operator's chain (rotations 0 to OP_ROTATIONS of the words); offer:
+//                                 restoreOffer of that list; null when no whole copy is among them
+//       take(body, o)           → restoreFromWords' files with the seat taken here: the operator at the rotation that signed
+//                                 the list, the roster from the snapshot's, this device worker max + 1 (FULL), the list at
+//                                 seat epoch + 1, the notes imported at that epoch; snapshot: the sealed SGS1 bytes, files:
+//                                 its opened texts (an app writes them), records: the copy's. o: { name, relay, net, restore, now }
+//   vaultAccessRoot(S, o)       the same from the root S (a copy kept; S stays the caller's)
+//   restoreOffer(list, now, recentS)  → { holder, seen, recent, hour, offers }: the seat seen within recentS (a day): both,
+//                                 "add" first ("Add this phone from <A>"), then "take"; else "take" only; hour: within the
+//                                 hour, take needs a second confirm (decision G)
 // S, K_j and the operator key are zeroed before return; the words are never kept. What stays in the
 // files is what the CLI writes (the identity's secret and K_j as hex).
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { did as didOf, sign as signWith } from 'sigelo';
 import { keeperRoot, recoveryCommitment, rootFromMnemonic } from 'sigelo/dist/keys.js';
-import { MONERO_WORDS } from 'sigelo/dist/monero-words.js';
+import { listsOf, mnemonicLanguage } from './mnemonic-langs.mjs';
 import { scReduce32 } from 'sigelo/dist/monero.js';
-import { DEVICE_DAYS, KEEPER_V, checkName, nextSeat, signList } from './device.mjs';
-import { operatorAttestation, operatorIdentity, workerChain, workerIdentity } from './enrol.mjs';
+import { DEVICE_DAYS, KEEPER_V, VAULT_I, checkList, checkName, newestVault, nextSeat, openSnapshot, openVault, signList, vaultTopic } from './device.mjs';
+import { operatorAttestation, operatorChain, operatorIdentity, workerChain, workerIdentity } from './enrol.mjs';
 import { checkRelay } from './invite.mjs';
 import { checkNow, fail } from './kdf.mjs';
 
@@ -40,10 +58,9 @@ export const WORD_COUNT = 25, KEEPER_J = 1, NETS = Object.freeze(['mainnet', 'st
 export const SEAT_LOCAL_V = 'sigelo-seat-local/1';
 // Monero's first block (2014-04-18): no wallet is older. A height above this is not a Monero height.
 const FIRST_DAY = Date.UTC(2014, 3, 18), HEIGHT_MAX = 2 ** 31 - 1;
-// Words match on their first three letters (keys.ts decodeMoneroWords): the whole word or exactly the prefix.
-const BY_PREFIX = new Map(MONERO_WORDS.map((w) => [w.slice(0, 3), w]));
-const inList = (w) => { const x = BY_PREFIX.get(w.slice(0, 3)); return x !== undefined && (w === x || w === x.slice(0, 3)); };
-const split = (text) => String(text ?? '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+// A word is in one of Monero's twelve lists (English only with sigelo 0.1.24), whole or as exactly its prefix (mnemonic-langs.mjs).
+const inList = (w) => listsOf(w).length > 0;
+const split = (text) => String(text ?? '').trim().split(/[\s\u0085]+/u).filter(Boolean);
 const day = (now) => new Date(now * 1000).toISOString().slice(0, 10);
 
 /** The words as typed so far: their count, the first one not in the list, and, at 25, the checksum. */
@@ -53,7 +70,9 @@ export function checkWords(text) {
   if (words.length < WORD_COUNT) return { count: words.length, ok: false, bad: null, error: null };
   if (words.length > WORD_COUNT) return { count: words.length, ok: false, bad: null, error: `${words.length} words: a Monero seed has ${WORD_COUNT}` };
   try { rootFromMnemonic(words.join(' ')).fill(0); } catch (e) {
-    return { count: WORD_COUNT, ok: false, bad: null, error: /checksum/.test(e.message) ? 'the checksum (the 25th word) does not match: a word is mistyped or out of order'
+    // Two languages both decode them (keys.ts MnemonicAmbiguous): named, never guessed.
+    if (e?.candidates) return { count: WORD_COUNT, ok: false, bad: null, error: `these words are valid in more than one language (${e.candidates.map((c) => mnemonicLanguage(c).name).join(', ')}): say which`, candidates: [...e.candidates] };
+    return { count: WORD_COUNT, ok: false, bad: null, error: /mixes alphabets/.test(e.message) ? 'a word mixes alphabets' : /checksum/.test(e.message) ? 'the checksum (the 25th word) does not match: a word is mistyped or out of order'
       : 'these words are not a seed this app can restore (not a canonical Monero seed)' };
   }
   return { count: WORD_COUNT, ok: true, bad: null, error: null };
@@ -159,5 +178,108 @@ export function takeSeat(notes, identity, now) {
     const entry = { ...notes.entry, added: now };
     const list = signList({ operator: original, seq: 1, iat: now, devices: [entry], seat: nextSeat(undefined, entry.did, now) }, (b) => signWith(secret, b));
     return { list, notes: { v: SEAT_LOCAL_V, here: notes.here, imported: 1 } };
+  } finally { secret.fill(0); }
+}
+
+/** The seat taken back by a device that held it (see the header); seat_here when it holds it, device_seat when not FULL there. */
+export function takeSeatBack(notes, list, identity, now) {
+  checkNow(now);
+  const original = didOf(identity.genesis), here = notes?.here;
+  if (notes?.v !== SEAT_LOCAL_V || notes.elsewhere || typeof here?.did !== 'string') fail('seat_here', 'this device was not the seat: takeSeat');
+  checkList(list, { keys: [identity.genesis.key, ...(identity.rotations ?? []).map((r) => r.next_genesis.key)], operator: original });
+  if (!list.seat || list.seat.holder === here.did) fail('seat_here', 'this device holds the seat already');
+  const e = list.devices.find((d) => d.did === here.did && d.revoked === undefined);
+  if (!e || e.rank !== 'full') fail('device_seat', 'this device is not a live FULL device of the list: the seat goes to one only');
+  const secret = hexToBytes(identity.secret);
+  try {
+    const next = signList({ operator: original, seq: list.seq + 1, iat: now, devices: list.devices, seat: nextSeat(list.seat, here.did, now) }, (b) => signWith(secret, b));
+    return { list: next, notes: { v: SEAT_LOCAL_V, here, imported: next.seat.epoch }, fresh: true };
+  } finally { secret.fill(0); }
+}
+
+// ---------------------------------------------------------------- from the vault (multi-device M4)
+
+// The rotations of the words' operator a copy's list may be signed at (derived ones: keeper --from-words --rotate-me).
+export const OP_ROTATIONS = 8;
+export const RECENT_S = 86400, HOUR_S = 3600;
+const fromB64 = (s) => { const t = atob(s), u = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; };
+
+/** What a restore offers for the list of a copy (its seat's `seen`, else the list's iat): see the header. */
+export function restoreOffer(list, now, recentS = RECENT_S) {
+  const holder = list?.seat ? list.devices.find((d) => d.did === list.seat.holder) : null;
+  if (!holder) return { holder: null, seen: null, recent: false, hour: false, offers: ['take'] };
+  const seen = Number.isSafeInteger(holder.seen) ? holder.seen : list.iat, ago = now - seen;
+  return { holder: holder.name, seen, recent: ago < recentS, hour: ago < Math.min(HOUR_S, recentS), offers: ago < recentS ? ['add', 'take'] : ['take'] };
+}
+
+/** The vault of the words (see the header): o { j (the keeper, 1), now, recentS }. The caller calls drop() (take does). */
+export function vaultAccess(text, o = {}) {
+  const c = checkWords(text);
+  if (!c.ok) fail('restore_words', c.error ?? `${c.count} of ${WORD_COUNT} words`);
+  return access(rootFromMnemonic(split(text).join(' ')), o);
+}
+/** The same from the root S (32 bytes, canonical; a copy is kept, S stays the caller's to zero). */
+export function vaultAccessRoot(S, o = {}) {
+  if (!(S instanceof Uint8Array) || S.length !== 32 || !canonical(S)) fail('restore', 'a canonical root of 32 bytes (0 < S < l)');
+  return access(Uint8Array.from(S), o);
+}
+function access(S0, { j = KEEPER_J, recentS = RECENT_S } = {}) {
+  if (!Number.isSafeInteger(j) || j < 1) fail('restore', 'keeper: 1 or more');
+  let S = S0, K = keeperRoot(S, j);
+  const recovery = recoveryCommitment(S), original = didOf(operatorIdentity(S, 0).genesis);
+  const v = workerChain(K, VAULT_I, 0, recovery), reader = { v: 'sigelo/0', secret: bytesToHex(v.secret), genesis: v.genesis, rotations: v.rotations, attestations: [], issuers: [] };
+  v.secret.fill(0);
+  const topic = vaultTopic(K), alive = () => S ?? fail('restore', 'the words were dropped: type them again');
+  let signedAt = 0;
+  const api = {
+    reader, topic, operator: original, j,
+    open(parts, now) {
+      alive();
+      const w = newestVault(parts);
+      if (!w) return null;
+      const body = openVault(w.parts, K, { operator: original });
+      const keys = Array.from({ length: OP_ROTATIONS + 1 }, (_, n) => { const x = operatorChain(S, n); x.secret.fill(0); return { n, key: (x.rotations.at(-1)?.next_genesis ?? x.genesis).key }; });
+      const hit = keys.find((k) => { try { checkList(body.devices, { keys: [k.key], operator: original }); return true; } catch { return false; } });
+      if (!hit) fail('device_vault_list', 'the copy\'s device list is not signed by your identity: not taken');
+      signedAt = hit.n;
+      return { body, list: body.devices, offer: restoreOffer(body.devices, now, recentS) };
+    },
+    take(body, o) {
+      alive();
+      try { return takeHere(S, K, body, { ...o, j, n: signedAt }); } finally { api.drop(); }
+    },
+    drop() { S?.fill(0); K?.fill(0); S = null; K = null; },
+  };
+  return api;
+}
+
+// The seat taken here from a copy: the files restoreFromWords writes, with the copy's roster, list and snapshot.
+function takeHere(S, K, body, { name, relay, net = 'mainnet', restore = {}, now, j, n }) {
+  checkOptions({ name, relay, net, restore, now, j });
+  const recovery = recoveryCommitment(S), identity = operatorIdentity(S, n), original = didOf(identity.genesis), meta = restore ?? {};
+  const list0 = body.devices;
+  let files = null, roster = {};
+  const snapshot = typeof body.snapshot === 'string' ? fromB64(body.snapshot) : null;
+  if (snapshot) {
+    files = openSnapshot(snapshot, K, { operator: original }).files;
+    try { roster = JSON.parse(files.roster ?? '{}') ?? {}; } catch { roster = {}; }
+  }
+  if (list0.devices.some((d) => d.name === name && d.revoked === undefined)) fail('device_name', `${name} is a device of your list already: another name for this one`);
+  const used = [...Object.keys(roster).map(Number), ...list0.devices.map((d) => d.worker)].filter((i) => Number.isSafeInteger(i) && i !== VAULT_I);
+  const i = used.length ? Math.max(...used) + 1 : 0;
+  const secret = hexToBytes(identity.secret);
+  try {
+    const cur = didOf(identity.rotations.at(-1)?.next_genesis ?? identity.genesis), w = workerChain(K, i, 0, recovery);
+    w.secret.fill(0);
+    const attestation = operatorAttestation({ secret, iss: cur, sub: w.original, relay, now, days: DEVICE_DAYS });
+    const device = workerIdentity({ K, i, n: 0, recovery, attestation, issuer: identity.rotations.at(-1)?.next_genesis ?? identity.genesis });
+    const workers = {};
+    for (const [k, x] of Object.entries(roster)) if (x && typeof x === 'object') workers[k] = x;
+    workers[i] = { name, n: 0, did: w.did, original: w.original, placed: 'device', rank: 'full', via: 'here', at: now, attestation, until: attestation.body.exp };
+    const keeper = { v: KEEPER_V, keeper: j, root_hex: bytesToHex(K), recovery, created: day(now), net, ...meta, workers, me: { n, did: cur, original } };
+    const entry = { name, worker: i, did: w.original, rank: 'full', added: now, by: cur, seen: now };
+    const list = signList({ operator: original, seq: list0.seq + 1, iat: now, devices: [...list0.devices, entry], seat: nextSeat(list0.seat, w.original, now) }, (b) => signWith(secret, b));
+    const notes = { v: SEAT_LOCAL_V, here: { name, did: w.original, worker: i }, imported: list.seat.epoch, restored: now };
+    return { identity, keeper, device, list, notes, did: original, worker: w.original, snapshot, files, records: body.records };
   } finally { secret.fill(0); }
 }

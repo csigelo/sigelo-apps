@@ -3,8 +3,11 @@
 
 The page of `sigelo-agent ui` as an Android app: a WebView around [apps/web](../web/README.md) and a
 small bridge in Java for what a page cannot do. No AndroidX, no dependency but the platform; minSdk 28
-(Android 9), targetSdk 35. No action bar: the page's own top bar is the
-top, the status and navigation bars take its background; Reload is in Settings → About.
+(Android 9), targetSdk 36. No action bar: the page's own top bar is the
+top, the status and navigation bars take its background (Android 15+: edge to edge, the page padded clear of
+the bars, the cutout and the keyboard); Reload is in Settings → About. Back is predictive from Android 13: the
+system's (its animation to the home screen) only where the page would leave the app, the page's everywhere else
+(docs/PLAY.md "Predictive back").
 
 ## The first run
 
@@ -178,11 +181,15 @@ origin only. Over it, `sigelo-bridge/0` (listed in `apps/web/platform-android.mj
 - `unlock` (the screen lock; `force` skips the minute's window), `lock` (the lock's settings, kept by the shell),
   `notify` (show, cancel, ask the permission); the shell's event `{ev:"open", tag}` when a notification is tapped.
 - Big files (`BigFiles.java`): `big-pick` (the system's document picker, the read grant
-  kept), `big-photo` (the system's camera into the app's cache through `PhotoProvider`, not exported; CAMERA asked
+  kept), `big-photo` (the system's camera into the app's private files, `files/photos`, through `PhotoProvider`, not exported; CAMERA asked
   at the first photo; location tags removed unless kept), `big-hash`, `big-stat`; the page reads a file by range
   at `/.big/<doc>` (409 once it changed); `big-write` / `big-flush` / `big-digest` / `big-drop` a partial in
-  private storage; `big-land` moves it into Downloads (MediaStore, pending until whole; Android 9 asks the storage
-  permission); `big-open`; `big-awake` keeps the screen on while a transfer moves.
+  private storage; `big-keep` keeps a file received, whole and checked, as the app's own (`files/photos`, a doc: the
+  chat's copy, never Downloads); `big-land` (only the operator's Save to Downloads, Save to gallery or a backup) moves a
+  partial into Downloads, or with `gallery` (a photo or a video) into Pictures or Movies (MediaStore, pending until whole;
+  Android 9 asks the storage permission); `big-open`; `big-awake` keeps the screen on while a transfer moves; `big-forget` lets a doc go (a file
+  kept here deleted, a picked file's read grant released). At a start, files left in the old `cache/photos` move to
+  `files/photos`, a copy kept to open or share a received file is deleted after a day, a file no doc names after an hour.
 - Share into sigelo (0.1.20): a share target (`ACTION_SEND`: text, pictures, any file; no new permission). The shell holds one share,
   the latest winning, and tells the page `{ev:"share"}` (behind the lock); `share-take` makes a file a doc of the profile, sent as a
   picked one is; `share-drop`. A `file://` or this app's own URI is refused.
@@ -208,9 +215,9 @@ the page's tests, copies the page in, checks the project, then builds:
 - `sigelo-<commit>-debug.apk`: signed with a key made in that run and thrown away;
 - `SHA256SUMS`.
 
-The artifact `sigelo-android` holds them for 30 days. No secret is used. Gradle 8.10.2 comes from the
+The artifact `sigelo-android` holds them for 30 days. No secret is used. Gradle 8.11.1 comes from the
 wrapper, pinned by the distribution's SHA-256; the wrapper jar is Gradle's (validated in the run);
-the Android Gradle Plugin is pinned to 8.8.2.
+the Android Gradle Plugin is pinned to 8.9.3 (the first for API 36 is 8.9.1).
 
 F-Droid: not submitted yet; [FDROID.md](FDROID.md) has the readiness, the draft recipe and the
 store listing (`app/fastlane/`, its icon drawn by `icon.mjs`).

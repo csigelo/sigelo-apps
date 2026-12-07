@@ -648,6 +648,15 @@ export function relayPolicy({ db, host, clock, log = () => {} }, config = {}) {
       return { code: 'pow', detail: 'a new identity proves work once, before its first claim or message: log in again with pow, to the pow_bits GET /challenge gives' };
     },
 
+    // A part of the sealed copy at the relay (mailbox.mjs isVaultPart), before any transaction: written only by an
+    // account that draws on a Pro licence now. Its reader (V_j) reads what is queued whatever its tier, so a copy written
+    // under a licence that lapsed since restores until it expires. The refusal carries the tier notice (tell): a licence
+    // that lapsed since the writer's login shows at once, not at its next login.
+    vault({ sender, now }) {
+      const t = tierOf(sender, now);
+      return t.pool ? null : { code: 'vault_pro', detail: 'Keeping a sealed copy at the relay needs a Pro licence.', tell: groupTier(t) };
+    },
+
     // A message to store, inside the transaction that stores it: the sender's proof of work (asked
     // already by sender(), and again here so no path stores for an unproven sender), its count,
     // then the reader's queue, then (free readers) the relay's and the network's share of it. Each

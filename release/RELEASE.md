@@ -72,11 +72,10 @@ sh release/publish.sh --check-public
 SIGELO_AUTHOR="$A" SIGELO_GO_MODULE=github.com/csigelo/sigelo/go sh release/publish.sh
 SIGELO_AUTHOR="$A" sh release/publish.sh --apps ../sigelo-apps-public
 export GIT_SSH_COMMAND='ssh -i ~/.ssh/sigelo_ed25519 -o IdentitiesOnly=yes'
-git -C ../sigelo-public push -f origin HEAD:sync
-gh workflow run conformance.yml -R csigelo/sigelo --ref sync   # apps: apps.yml, android.yml
-git -C ../sigelo-public push origin <sha>:main   # jobs green, read by hand
+git -C ../sigelo-public push -f origin HEAD:sync && gh pr create -R csigelo/sigelo -B main -H sync -f
+git -C ../sigelo-public push origin <sha>:main   # once every check is green
 ```
 
-Never `gh pr merge` (it restamps committer dates; `--check-public` refuses them).
+Never `gh pr merge`: it restamps committer dates.
 
 Never exported: internal planning.

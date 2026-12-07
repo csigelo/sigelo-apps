@@ -32,6 +32,7 @@ mailboxes and get store-and-forward while offline. One SQLite file.
 | `RELAY_FREE_QUEUE_MB` | half the room below 70 % on the database's disk at start | the free tier's ceiling: every queued message and every identity row (accounts with their chains, claims, chain DIDs) counted; past it free readers take nothing more, free identities no new mailbox, and no new free identity, nor a longer chain of one, is stored (one recovery edge still is, so an owner takes a stolen key back). Set it on a disk whose other files keep growing |
 | `RELAY_PUSH` | on | `off`: no UnifiedPush wakes, and GET /challenge does not offer them (`push.mjs`) |
 | `RELAY_PUSH_KEY` | `push.key` beside `RELAY_DB` | the wakes' key file: the seal of the registrations at rest and the VAPID key; made at the first start, 0600; lost or replaced, the registrations kept no longer open and each phone registers again at its next login. `backup.sh` archives it as `push.key`, 0600; to restore, with the relay stopped and before `--restore`: `install -m 0600 -o sigelo-relay -g sigelo-relay push.key /var/lib/sigelo-relay/push.key` (over the one the first start made) |
+| `RELAY_PUSH_UNACKED_MS` | 20000 | a delivery to a connected session that no PUBACK follows in this many ms wakes its phone as if it were away (a ping does not count); `0`: off |
 | `RELAY_TURN_SECRET_FILE` | the systemd credential `turn-secret`, if any | coturn's `static-auth-secret`, one line: logged-in identities get TURN credentials (`turn.mjs`) and GET /challenge says `turn`; none = no TURN ("STUN and TURN" below) |
 | `RELAY_HOME` | on | `off`: no home-relay groups (`home.mjs`), and GET /challenge does not say `home` |
 | `RELAY_OPERATOR_DID` | unset | this relay's operator identity, its original DID, as the signed registry lists it: the supergroup slots it sells are checked against it (`node home.mjs slot <file>`, step 8); unset: none sold |
@@ -396,7 +397,8 @@ the operator's: nginx answers 404 for `https://relay.sigelo.ai/stats`.
    (over the smaller of the writer's and the reader's largest: 256 KB free, 1 MB in a Pro pool),
    `quota_storage` (the reader's allowance, the free tier's ceiling, past half of it a network's
    share, a pooled reader's share from writers outside its pool: a quarter of the pool, at least
-   free's, or an invite full), `quota_messages`,
+   free's, or an invite full), `quota_messages`, `vault_pro` (a part of the sealed copy at the relay,
+   `SGV1` first, from a writer on no Pro licence; its reader reads what is there whatever the tier),
    `quota_mailboxes` (the identity's or pool's claims, or the free tier's ceiling), `pow` (a first claim or message without a proof), `rate` (publishes,
    topics subscribed and unsubscribed, or mailboxes claimed anew and given up, too fast, per
    identity or per /24 or /48, where free, pooled and unproven identities count apart; a refused
@@ -523,6 +525,10 @@ a group 30 days unused past it, or at `drop`.
 Push registrations (`push.mjs`, `sigelo-push/0`): one per account, its endpoint URL and RFC 8291 keys sealed under
 `RELAY_PUSH_KEY`, the day of its last registration; gone 90 days after it, with the account, at a 404 or 410 from
 the push service, or when the phone removes it. In memory only: which accounts were woken since their last login.
+
+An erasure (privacy.md: a request signed by the identity's recovery key; `db.mjs` `erase`, with the relay stopped)
+deletes the account's rows in one transaction, with every account it attested here (a member of its pool, a reader
+that claimed under it: the sealed copy's V_j, its agents) and their mailboxes; one holding its own licence keeps its rows.
 
 
 The database holds no DID in the clear: accounts are SHA-256 of the original DID; claims and

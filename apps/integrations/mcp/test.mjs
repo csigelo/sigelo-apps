@@ -215,7 +215,7 @@ try {
 
   // The lease: beside a live watch/host holding the file, no tool writes it (identity_in_use); its reads go on.
   {
-    const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { stdio: 'ignore' }), lockFile = idFile.replace(/\.json$/, '.ui.pid');
+    const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)', 'sigelo-agent'], { stdio: 'ignore' }), lockFile = idFile.replace(/\.json$/, '.ui.pid');
     try {
       writeFileSync(lockFile, `${holder.pid} watch`);
       const before = readFileSync(idFile, 'utf8');

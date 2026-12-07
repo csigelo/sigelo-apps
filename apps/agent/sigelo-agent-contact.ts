@@ -32,7 +32,7 @@
  * encapsulation, and must find a match among 2^44: months on one core, hours to days on GPUs
  * (THREAT-MODEL.md §2.10). The JSON keeps the 32-digit id (`pair`) for all 128 bits.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -326,7 +326,7 @@ export async function contactDependency(spec: string): Promise<unknown> {
 }
 
 /** Another module of the same sigelo-contact (device, sync, mirror, standby, qr, qr-decode, page), from the directory contactLib checks. */
-export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'sync' | 'mirror' | 'standby' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin'): Promise<T> {
+export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'sync' | 'mirror' | 'standby' | 'vault' | 'restore' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin' | 'market' | 'catalog' | 'unspsc' | 'vat'): Promise<T> {
   await contactLib();
   try { return await import(pathToFileURL(join(contactDir(), `${name}.mjs`)).href) as T; } catch (e) {
     if (absent(e)) throw notFound(`sigelo-contact is incomplete: ${(e as Error).message.split('\n')[0]}`);
@@ -479,7 +479,8 @@ export function kick(identity: string): void { try { writeFileSync(kickPath(iden
 // and writes <id>.done.json, which the asker reads and deletes. The asker waits as long as the verb would have.
 export const askDir = (identity: string): string => resolve(identity).replace(/\.json$/, '') + '.ui.ask';
 // 'home': a home group's verb (group2.mjs; args [verb, options]), run by the watcher on its session (HOME_ASKS).
-export const ASKS = ['invite', 'accept', 'cancelInvite', 'invitePublic', 'home'] as const;
+// 'market': a market verb (market.mjs runOp; args [verb, options]) on the watcher's session and its market.
+export const ASKS = ['invite', 'accept', 'cancelInvite', 'invitePublic', 'home', 'market'] as const;
 /** The group2.mjs verbs a watcher runs when asked (CLI group, MCP sigelo_group and sigelo_send beside it); move is group.mjs's (a
  *  group of contacts made a home group, design/groups-build.md §5), run there with the home groups file beside. */
 export const HOME_ASKS = ['create', 'add', 'move', 'link', 'unlink', 'join', 'sync', 'requests', 'approve', 'refuse', 'send', 'react', 'edit', 'remove', 'pin', 'poll', 'vote', 'pollEnd',
@@ -545,13 +546,40 @@ export function holderFor(identity: string, what: string, through = false): { pi
 }
 // The contact verbs that log in, and those of them that go through a watcher.
 const SESSION_VERBS = ['invite', 'accept', 'send', 'send-file', 'reply', 'inbox', 'forget', 'pro', 'link', 'unlink', 'presence', 'public'], THROUGH = ['send', 'send-file', 'reply', 'inbox', 'presence', 'invite', 'accept'];
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === 'EPERM'; } };
-/** The live process holding the lock on this identity file, or null. */
+export const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === 'EPERM'; } };
+/** The locks this process took (sigelo-agent-ui.ts takeLock), by lockPath: a lock naming this pid and not among them is stale. */
+export const heldLocks = new Set<string>();
+// The tree this file runs from (a checkout's root, or the node_modules holding sigelo-agent): a script in it is sigelo's.
+const TREE = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+/** Whether pid runs sigelo (Linux, /proc/<pid>/cmdline: an argument naming sigelo, or a script of this tree, relative ones
+ *  read from its cwd); null: not knowable here (another platform, /proc hidden, a relative script and no cwd to read). */
+export function sigeloProcess(pid: number, platform: string = process.platform): boolean | null {
+  if (platform !== 'linux') return null;
+  let args: string[];
+  try { args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean); } catch { return null; }
+  let cwd: string | null = null;
+  try { cwd = readlinkSync(`/proc/${pid}/cwd`); } catch {}
+  let unknown = false;
+  for (const a of args) {
+    if (/sigelo/i.test(a)) return true;
+    if (!/[\\/]|\.[cm]?[jt]s$/.test(a) || a.startsWith('-')) continue;
+    if (!isAbsolute(a) && cwd === null) { unknown = true; continue; }
+    if (resolve(cwd ?? '/', a).startsWith(TREE + sep)) return true;
+  }
+  return unknown ? null : false;
+}
+/**
+ * The live process holding the lock on this identity file, or null. Stale (null) as well: a lock naming this process
+ * that it never took, pid 1 unless it is a sigelo process, and any pid whose command line is not sigelo's (Linux): a
+ * container killed hard leaves "1 watch" or a low pid that the next one gives to init, a shell or the new process itself.
+ */
 export function lockHolder(identity: string): { pid: number; kind: 'ui' | 'watch'; spool?: string } | null {
   try {
-    const m = /^(\d+)( watch(?: (.+))?)?$/.exec(readFileSync(lockPath(identity), 'utf8').trim());
+    const f = lockPath(identity), m = /^(\d+)( watch(?: (.+))?)?$/.exec(readFileSync(f, 'utf8').trim());
     const pid = Number(m?.[1]);
-    return m && Number.isSafeInteger(pid) && pid > 0 && alive(pid) ? { pid, kind: m[2] ? 'watch' : 'ui', ...(m[3] && { spool: m[3] }) } : null;
+    if (!m || !Number.isSafeInteger(pid) || pid <= 0 || !pidAlive(pid)) return null;
+    if (pid === process.pid ? !heldLocks.has(f) : pid === 1 ? sigeloProcess(1) !== true : sigeloProcess(pid) === false) return null;
+    return { pid, kind: m[2] ? 'watch' : 'ui', ...(m[3] && { spool: m[3] }) };
   } catch { return null; }
 }
 /**

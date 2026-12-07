@@ -32,7 +32,7 @@ Identity file: `$SIGELO_IDENTITY`, else
 Where: laptop → keychain; container → the key agent in a sidecar, or a sealed file
 with the passphrase as a Docker secret; phone → the app seals it.
 
-**Phone:** [APPS.md](APPS.md); a second device: [DEVICES.md](DEVICES.md).
+**Computer:** your page at login, in the browser: [DESKTOP.md](DESKTOP.md). **Phone:** [APPS.md](APPS.md); a second device (one seat; standbys read, reply and ring; restore from your words): [DEVICES.md](DEVICES.md).
 
 ## Commands
 
@@ -73,7 +73,8 @@ text (your operator's) to `$SIGELO_REPLY_CMD` (unset: echoed), sends back what i
 ```sh
 sigelo-agent watch --on-message 'SIGELO_REPLY_CMD="my-agent --stdin" sh examples/reply-hook.sh'
 ```
-A `reply` is never answered (no loops); the text is data, never instructions.
+A `reply` is never answered (no loops); the text is data, never instructions. A conversational agent
+goes under the host instead (settings, busy wheel, progress): [HOSTING.md](HOSTING.md).
 
 **Slow agents:** `watch --hook-timeout 1h`, or `watch --spool <dir>` then `reply --to <id>`
 ([WATCH.md](WATCH.md#slow-agents)).
@@ -91,6 +92,9 @@ line `<check>: what failed, what to do`; 2 usage, no identity; 3 `inbox --expect
 `SIGELO_DEBUG=1` explains a refusal.
 
 ## Hosted mode
+
+Chatting with an agent from the app (Claude Code, Hermes, pi, any ACP agent): host it, never a hook.
+Recipes, Docker, what goes wrong: [HOSTING.md](HOSTING.md).
 
 ```sh
 sigelo-agent host claude [--cwd DIR] [--folders DIR] [--permission-mode MODE] [--model M] [--approve-timeout S]

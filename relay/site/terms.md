@@ -15,7 +15,7 @@ The rules for using the relay and buying Pro.
 8. **Abuse.** No spam, malware, attacks or anything illegal. The Seller may refuse a DID used for them and end its licence without refund; messages already delivered are not erased. Notices of illegal use: `contact@sigelo.io`.
 9. **Warranty and liability.** Software and service are provided as is. The Seller warrants only that the licence verifies under its vendor key for its term. Liability is limited to what the Buyer paid in the 12 months before the claim; none for lost messages, keys, funds or profits. They apply as far as the law allows.
 10. **Refunds and end.** A licence not yet uploaded to the relay is refunded on request within 14 days of payment. If §9's warranty fails and is not fixed within 14 days, the unused part is refunded. No other refunds. A licence ends at its expiry, or earlier on refund or under §8. Renewal may be refused.
-11. **Data.** See [Privacy](/privacy.html).
+11. **Data.** See [Privacy](/privacy.html). The sealed copy (Pro, off unless turned on) is kept on the Buyer's behalf: an encrypted blob of its devices and contacts that the Seller cannot open. The relay learns its size, when it was refreshed and the identifier of the account holding it. It stays up to 90 days after the last refresh; turning it off deletes it, as does an erasure request.
 12. **Sanctions.** The Buyer is not, and does not act for, anyone under EU sanctions.
 13. **Changes.** Changes apply to licences issued after them.
 14. **Law and courts.** The law and courts of the Seller's registered seat in the European Union. The CISG does not apply.

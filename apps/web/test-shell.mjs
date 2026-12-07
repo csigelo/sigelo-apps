@@ -263,7 +263,7 @@ const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
 const PRIVATE = (h) => { const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h); if (!m) return false; const [a, b] = [Number(m[1]), Number(m[2])]; return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254); };
 function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
   const target = new EventTarget(), keys = new Map(), log = { ops: [], streams: [], seals: [], bigUrls: [], bigRanges: 0 };
-  const state = { mode, wipe, locked: false, secure: false, door: false, secureLog: [], clipCleared: 0, clip: null,
+  const state = { mode, wipe, locked: false, secure: false, door: false, secureLog: [], backLog: [], clipCleared: 0, clip: null,
     lock: { on: true, after: 1, secure: true }, granted: true, asked: 0, notes: new Map(), pendingOpen: null, forced: [],
     // Stay connected (StayConnected.java): the switch for the phone, its two asks (each once, then the system's page), what opened.
     stay: { on: true, exempt: false, asked: false, notifyAsked: false }, opened: [], denials: 0,
@@ -442,9 +442,19 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
             state.mode = m.mode; post({ id: m.id, mode: state.mode });
           } else if (m.op === 'wiped') { state.wipe = false; post({ id: m.id }); }
           else if (m.op === 'secure') { state.secure = m.on === true; state.door = state.secure && m.door === true; state.secureLog.push(`${state.secure}${state.door ? '+door' : ''}`); post({ id: m.id }); }
+          // Predictive Back's word (SigeloBridge back → MainActivity.backRoot): a boolean only, anything else read as false.
+          else if (m.op === 'back') { state.backLog.push(m.root === true); post({ id: m.id }); }
           else if (m.op === 'clip-clear') { state.clipCleared++; state.clip = null; post({ id: m.id }); }
           else if (m.op === 'clip-copy') { state.clip = { text: m.text, clear: m.clear }; post({ id: m.id }); }
           else if (m.op === 'share') { state.shared = m.text; post({ id: m.id }); }
+          // Copy on a message where the WebView refuses its clipboard (SigeloBridge copy): plain, kept.
+          else if (m.op === 'copy') { if (typeof m.text !== 'string' || m.text === '' || m.text.length > 100_000) throw Object.assign(new Error('a text'), { check: 'clip' }); state.copied = m.text; post({ id: m.id }); }
+          // Share… on a message (SigeloBridge share-out): a text, or a file kept here (big-keep's doc) through the share sheet.
+          else if (m.op === 'share-out') {
+            if (m.text !== undefined) { if (typeof m.text !== 'string' || m.text === '' || m.text.length > 100_000) throw Object.assign(new Error('a text'), { check: 'share' }); state.sharedOut = { text: m.text }; }
+            else { const d = docOf(m); state.sharedOut = { doc: m.doc, name: m.name, kept: d.name, bytes: d.bytes }; }
+            post({ id: m.id });
+          }
           else if (m.op === 'bars') { if (typeof m.colour !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(m.colour)) throw Object.assign(new Error('colour'), { check: 'bars' }); state.bars = m.colour; post({ id: m.id }); }
           else if (m.op === 'reload') { state.reloads = (state.reloads ?? 0) + 1; post({ id: m.id }); }
           else if (m.op === 'lock') {
@@ -687,12 +697,17 @@ class FakeEl {
   for (const k of Object.keys(keep)) console[k] = (...a) => { said.push(a.map(String).join(' ')); };
   try {
     const api = SU.setupApi(p, { bridge, mqtt: mqttEsm, storage: new Map(), reload: () => { reloaded++; } });
+    globalThis.sigeloI18n = { t: (k) => k, many: () => false, choices: () => [['', 'Device language (English)'], ['en', 'English']], choice: '', onChange: () => () => {} };
+    { const b1 = new FakeEl('div'), f1 = WM.firstRun(b1, { advanced: [] }); ok(!b1.all().some((e) => e.className === 'bar lang'), 'welcome: one language shipped, no Language row'); f1.stop(); }
+    delete globalThis.sigeloI18n;
     const fr = WM.firstRun(box, api);
     const welcome = buttons().filter((b) => b.parent?.className === 'choices').map((b) => b.textContent);
     ok(welcome.join('|') === 'Create my identity|Restore from 25 words|Restore from a backup|Use my computer instead' && !box.all().some((e) => ['INPUT', 'TEXTAREA'].includes(e.tagName))
       && box.textContent.includes('One identity for you and your agents.') && box.textContent.includes('Chat with people and agents, privately. Let your agents act for you, within limits you set.')
       && box.all().some((e) => e.tagName === 'DETAILS' && e.textContent.includes('Import a device file')) && F.state.mode === null,
       'welcome (the mock\'s words): sigelo, what it is, Create my identity, Restore from 25 words, Restore from a backup, Use my computer instead (no invite code where the shell keeps none); no field; the import under Advanced; no form set yet');
+    // Language (design/localization.md): English alone (no page t(), or one language shipped): no Language row on the welcome.
+    ok(!box.all().some((e) => e.className === 'bar lang') && WM.t('Name: {rule}', { rule: 'x' }) === 'Name: x' && WM.t('{a} {b}', { a: 1 }) === '1 {b}', 'welcome: English alone, no Language row; t() the English with its {names} filled');
     button('Create my identity').onclick();
     ok(title() === 'Name this phone' && button('‹') && button('Next') && box.textContent.includes('Step 1 of 3') && box.all().some((e) => e.tagName === 'DETAILS' && /More options/.test(e.textContent) && /Monero network/.test(e.textContent) && /Relay/.test(e.textContent)),
       'create 1: Name this phone, Step 1 of 3, Next, Back; the network and the relay under More options');
@@ -831,8 +846,9 @@ class FakeEl {
     const S0 = new Uint8Array(32).fill(7); S0[31] = 0x0e;
     const words = mnemonicFromRoot(S0);
     const F3 = fakeShell({ mode: null }), b3 = await F3.connect(), p3 = await A.androidPlatform({ bridge: b3, mqtt: mqttEsm, indexedDB: new FakeIDB(), pow: A.androidPow(W.workerPow(() => new FakeWorker())) });
-    let reloads = 0;
-    const box3 = new FakeEl('div'), fr3 = WM.firstRun(box3, SU.setupApi(p3, { bridge: b3, mqtt: mqttEsm, storage: new Map(), reload: () => { reloads++; } }));
+    let reloads = 0, reads = 0;
+    // The sealed copy's read (multi-device M4): none at the relay here (a vault off).
+    const box3 = new FakeEl('div'), fr3 = WM.firstRun(box3, SU.setupApi(p3, { bridge: b3, mqtt: mqttEsm, storage: new Map(), reload: () => { reloads++; }, vaultRead: async () => { reads++; return []; } }));
     const b = (t) => box3.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith(t)), t3 = () => box3.all().find((e) => e.tagName === 'H1')?.textContent;
     b('Restore from 25 words').onclick();
     const ta = box3.all().find((e) => e.tagName === 'TEXTAREA'), count = () => box3.all().find((e) => e.id === 'seed-count')?.textContent;
@@ -844,9 +860,8 @@ class FakeEl {
     const seatRadios = box3.all().filter((e) => e.tagName === 'INPUT' && e.name === 'seed-seat');
     ok(t3() === 'Restore' && /word 25 is not in the Monero word list/.test(bad) && off && count() === '25 words, checked' && !b('Restore').disabled && F3.state.secure === true
       && box3.textContent.includes('Your 25 words, in order') && box3.textContent.includes('When were they made? (optional)') && box3.textContent.includes('Makes the wallet ready faster. Empty: it reads from the start.')
-      && box3.textContent.includes('Is this identity already in use on another device?') && box3.textContent.includes('No, make this phone the main one') && box3.textContent.includes('Yes, keep this phone as a spare')
-      && seatRadios.length === 2 && seatRadios.find((e) => e.value === 'here')?.checked === true && box3.all().some((e) => e.tagName === 'DETAILS' && /More options/.test(e.textContent) && /Relay/.test(e.textContent)),
-      `restore (one screen, the mock's words): the words checked as typed (${bad}), Restore only on a good checksum; when they were made; main or spare (main the default); More options; FLAG_SECURE on`);
+      && !box3.textContent.includes('Is this identity already in use on another device?') && seatRadios.length === 0 && box3.all().some((e) => e.tagName === 'DETAILS' && /More options/.test(e.textContent) && /Relay/.test(e.textContent)),
+      `restore (one screen, the mock's words): the words checked as typed (${bad}), Restore only on a good checksum; when they were made; no main-or-spare question (the sealed copy decides); More options; FLAG_SECURE on`);
     b('‹').onclick();
     ok(box3.all().find((e) => e.tagName === 'H1')?.textContent === 'Sigelo', 'Back from Restore: to the welcome');
     await sleep(20);
@@ -857,6 +872,11 @@ class FakeEl {
     ta2.value = words; ta2.on.input.forEach((f) => f());
     box3.all().find((e) => e.tagName === 'INPUT' && e.type === 'month').value = '2024-02';
     await b('Restore').onclick();
+    await until(() => t3() === 'No sealed copy found', 10000);
+    ok(reads === 1 && b('Add this phone from another device')?.className === 'primary' && b('Start here as the main one') && box3.textContent.includes('You do not keep a sealed copy at the relay.')
+      && box3.textContent.includes('Your contacts come from another of your devices: add this phone from it.') && W.network.held === 0,
+      `restore, no sealed copy (M4): "Add this phone from another device" first, "Start here as the main one" second (${t3()})`);
+    await b('Start here as the main one').onclick();
     await until(() => t3() === 'Lock', 10000);
     await b('Use my phone').onclick();
     await until(() => t3() === 'Restored', 3000);
@@ -868,6 +888,55 @@ class FakeEl {
     ok(reloads === 1 && F3.state.mode === 'self' && kp.restore_date === '2024-02-01' && F3.state.secure === false && W.network.held === 0 && !F3.log.seals.some((x) => x.kind === 'words'),
       `restore: sealed, the month as its first day (${kp.restore_date}), the form set to self at the commit, FLAG_SECURE off, the page restarts; no words kept`);
     fr3.stop();
+  }
+  // Multi-device M4: the sealed copy found, its seat seen minutes ago: "Add this phone from main" first, "Take the seat here"
+  // second; take asks again (seen within the hour), then the seat is here: the copy's list at epoch + 1, its contacts back.
+  {
+    const { mnemonicFromRoot } = await import('sigelo/dist/keys.js');
+    const DV = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'device.mjs')).href), RS = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'restore.mjs')).href);
+    const S0 = new Uint8Array(32).fill(7); S0[31] = 0x0c;
+    const words = mnemonicFromRoot(S0), t = Math.floor(Date.now() / 1000), old = RS.restoreFromWords(words, { name: 'main', relay: 'relay.sigelo.ai', now: t - 86400 });
+    const K = Uint8Array.from(Buffer.from(old.keeper.root_hex, 'hex')), sec = Uint8Array.from(Buffer.from(old.identity.secret, 'hex'));
+    const { sign } = await import('sigelo');
+    const list = DV.signList({ ...old.list, seq: 2, iat: t - 300, devices: old.list.devices.map((d) => ({ ...d, seen: t - 300 })) }, (x) => sign(sec, x));
+    const contacts = JSON.stringify({ contacts: { 'did:sigelo:zCarl': { did: 'did:sigelo:zCarl', name: 'carl' } } });
+    const snap = DV.sealSnapshot(DV.snapshotBody({ operator: old.did, epoch: 1, seq: 2, iat: t - 300, files: { carrier: '{"peers":{}}', contacts, devices: JSON.stringify(list), roster: JSON.stringify(old.keeper.workers) } }), K);
+    const parts = DV.sealVault(DV.vaultBody({ operator: old.did, j: 1, seq: 4, iat: t - 300, devices: list, records: [], snapshot: Buffer.from(snap).toString('base64') }), K);
+    const run = async () => {
+      const F = fakeShell({ mode: null }), bb = await F.connect(), pp = await A.androidPlatform({ bridge: bb, mqtt: mqttEsm, indexedDB: new FakeIDB(), pow: A.androidPow(W.workerPow(() => new FakeWorker())) });
+      const box = new FakeEl('div'), fr = WM.firstRun(box, SU.setupApi(pp, { bridge: bb, mqtt: mqttEsm, storage: new Map(), reload: () => {}, vaultRead: async () => parts }));
+      const b = (x) => box.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith(x)), title = () => box.all().find((e) => e.tagName === 'H1')?.textContent;
+      b('Restore from 25 words').onclick();
+      const ta = box.all().find((e) => e.tagName === 'TEXTAREA');
+      ta.value = words; ta.on.input.forEach((f) => f());
+      await b('Restore').onclick();
+      await until(() => title() === 'Your other device', 10000);
+      return { F, pp, box, fr, b, title };
+    };
+    const x = await run();
+    ok(x.b('Add this phone from main')?.className === 'primary' && x.b('Take the seat here') && /main was seen \d+ minutes ago\./.test(x.box.textContent) && x.box.textContent.includes('Adding this phone from main loses nothing.'),
+      `restore, the copy found and its seat seen minutes ago: "Add this phone from main" first, "Take the seat here" second (${x.title()})`);
+    await x.b('Take the seat here').onclick();
+    await until(() => x.title() === 'Take the seat here?', 5000);
+    ok(x.b('Take the seat') && x.box.textContent.includes('Take the seat only if main is stopped or lost.'), 'take, seen within the hour: a second confirm (decision G)');
+    await x.b('Take the seat').onclick();
+    await until(() => x.title() === 'Lock', 10000);
+    await x.b('Use my phone').onclick();
+    await until(() => x.title() === 'Restored', 3000);
+    const rd = (n) => JSON.parse(new TextDecoder().decode(x.pp.files.read(n)));
+    const nl = rd('app/me.local.devices.json'), cs = rd('app/me.local.contacts.json'), vj = rd('app/me.local.vault.json');
+    ok(nl.seat.epoch === 2 && nl.devices.length === 2 && nl.devices.find((d) => d.did === nl.seat.holder)?.name === 'phone' && cs.contacts['did:sigelo:zCarl']?.name === 'carl' && vj.pending === true && vj.seq === 4
+      && x.pp.files.read('app/backup-restored.json') !== null && rd('app/settings.json').mode.standby === false,
+      'take: the seat here (the copy\'s list at epoch + 1, this phone added), the contacts back, every session afresh at the first start, the copy to write again');
+    x.fr.stop();
+    const y = await run();
+    await y.b('Add this phone from main').onclick();
+    await until(() => y.title() === 'Lock', 10000);
+    await y.b('Use my phone').onclick();
+    await until(() => y.title() === 'Restored', 3000);
+    ok(y.box.textContent.includes('Now add this phone on main: Devices, Add a device.') && JSON.parse(new TextDecoder().decode(y.pp.files.read('app/settings.json'))).mode.standby === true && y.pp.files.read('app/me.local.devices.json') === null,
+      'add: this phone a spare (it never logs in as you), told to add it on main');
+    y.fr.stop();
   }
   // Connect: an 8-character code is all the first screen asks; a plain tab says it needs the app.
   {
@@ -1223,6 +1292,23 @@ class FakeEl {
     ok(op.opened === 'diagram.png' && bo?.name === 'diagram.png' && bo.kept === 'diagram.png' && Buffer.from(bo.bytes).toString() === 'png!' && odd.kept === 'file' && odd.name === 'notes.p-n-g'
       && empty === 'file' && F.state.big.parts.size === 0 && F.state.big.landed.length === before,
       `local.openFile: big-write, big-keep (its extension; "file" when it has none served), big-open by the doc; nothing into Downloads; an empty file refused (${JSON.stringify({ op, kept: bo?.kept, odd: odd?.kept, empty })})`);
+    // Share… (a message out of the app): a text as it is (share-out {text}); a file kept as Open keeps one (big-write, big-keep),
+    // then share-out {profile, doc, name}; an empty file refused; nothing into Downloads.
+    const before2 = F.state.big.landed.length, ops2 = F.log.ops.length;
+    await L.shareOut({ text: 'Meet at noon' });
+    const t1 = F.state.sharedOut;
+    await L.shareOut({ name: 'notes.pdf', bytes: new TextEncoder().encode('hello'), type: 'application/pdf' });
+    const f1 = F.state.sharedOut, emptyS = await checkOf(() => L.shareOut({ name: 'zero.pdf', bytes: new Uint8Array(0) }));
+    const tooLong = await checkOf(() => L.shareOut({ text: 'x'.repeat(100_001) }));
+    ok(t1?.text === 'Meet at noon' && f1?.name === 'notes.pdf' && f1.kept === 'notes.pdf' && Buffer.from(f1.bytes).toString() === 'hello' && /^[0-9a-f]{32}$/.test(f1.doc)
+      && emptyS === 'file' && tooLong === 'share' && F.state.big.parts.size === 0 && F.state.big.landed.length === before2 && F.log.ops.slice(ops2).includes('share-out'),
+      `local.shareOut: a text by share-out {text}; a file by big-write, big-keep, then share-out {doc, name}; empty and too long refused (${JSON.stringify({ t1, name: f1?.name, emptyS, tooLong })})`);
+    // Copy (ui.js, the WebView refusing navigator.clipboard): the text as it is by the copy op, its line breaks kept; too long refused.
+    const ops3 = F.log.ops.length;
+    await L.copy('ls -l\ncd /tmp');
+    const cp1 = F.state.copied, cpLong = await checkOf(() => L.copy('x'.repeat(100_001)));
+    ok(cp1 === 'ls -l\ncd /tmp' && cpLong === 'clip' && F.log.ops.slice(ops3).join() === 'copy' && F.state.clip?.text !== cp1,
+      `local.copy: a message's text by the copy op (not clip-copy, never emptied), its line breaks kept; too long refused (${JSON.stringify({ cp1, cpLong })})`);
     // The same phone: Profiles → Add → Restore from a backup, with the file of p1: refused, the same DID.
     await L.profiles.add('backup');
     await stopAll();
@@ -2044,6 +2130,29 @@ try {
   ok((await big.hash(kept.doc)).sha256 === createHash('sha256').update(audio).digest('hex'), 'voice: the kept recording hashed in the shell as any file sent');
   const lu = await big.url(landed.uri);
   ok(lu.name === 'film.mkv' && lu.size === 2097152 && await checkOf(() => big.url('file:///etc/passwd')) === 'big', 'voice: a landed file as a doc to read back (content://media/ only)');
+}
+
+// ================================================================ predictive Back (MainActivity.syncBack; boot.mjs watchBack): the shell
+// told whether Back would leave the app from here, at once and after each change of the page, only when the answer changes
+{
+  const F = fakeShell({ mode: 'self' });
+  const bridge = await F.connect();
+  let mutate = null, watched = null, disconnected = false, root = false;
+  class Obs { constructor(f) { mutate = f; } observe(t, o) { watched = o; } disconnect() { disconnected = true; } }
+  const w = A.watchBack(bridge, { doc: { documentElement: {} }, Observer: Obs, root: () => root });
+  await sleep(20);
+  const first = [...F.state.backLog];
+  mutate(); mutate(); await sleep(20);   // nothing changed: not told again
+  root = true; mutate(); mutate(); mutate(); await sleep(20);   // a burst of mutations: told once
+  const second = [...F.state.backLog];
+  const w2 = A.watchBack(bridge, { doc: { documentElement: {} }, Observer: Obs, root: () => { throw new Error('no page'); } });
+  await sleep(20);
+  w.stop();
+  ok(A.OPS.includes('back') && first.join() === 'false' && second.join() === 'false,true' && watched?.subtree === true && watched.childList === true && watched.attributes === true
+    && F.state.backLog.join() === 'false,true,false' && disconnected && w2 !== null,
+    `back: told at once (false: the page keeps Back), again only when the answer changes, once per burst; a root that throws reads false (${F.state.backLog})`);
+  ok(A.watchBack(bridge, { doc: null, Observer: Obs }) === null && A.watchBack(bridge, { doc: {}, Observer: undefined }) === null && A.watchBack(null, { doc: {}, Observer: Obs }) === null,
+    'back: no document, no MutationObserver or no bridge: nothing watched (Back stays the page\'s)');
 }
 
 // ================================================================ share into sigelo (0.1.20; SigeloBridge share-take, share-drop,

@@ -96,6 +96,8 @@ import javax.net.ssl.SSLSocketFactory;
  *   secure        FLAG_SECURE on the window while a secret screen is up (the list: UI-API.md "Secret
  *          screens"; no screenshot, no recents thumbnail, no screen recording); off again after. door: while on, the system
  *          Back does nothing (a new identity's words: the review screen's one button is the only way on).
+ *   back          root: would Back leave the app from here (the page says so at each change); true lets the system's
+ *          predictive Back take over (its animation to the home screen), false keeps it the page's (MainActivity.syncBack).
  *   clip-clear    the system clipboard emptied (the page asks after the words were pasted).
  *   share         the system's share sheet (ACTION_SEND, text/plain) with a message the page wrote: a code and how to use it.
  *   bars          the status and navigation bars (and the window behind the page) in the page's background,
@@ -103,6 +105,8 @@ import javax.net.ssl.SSLSocketFactory;
  *   reload        the page loaded again from its start (MainActivity.reload): Settings → About's "Reload the app".
  *   clip-copy     text on the clipboard marked sensitive (no preview; stagenet words only), emptied
  *          after `clear` seconds (1 to 300) unless something else was copied since.
+ *   copy          a message's text on the clipboard as the user copied it (the page's Copy where the WebView refuses its own
+ *          clipboard): plain, not marked sensitive, never emptied; 1 to SHARE_OUT_MAX characters, else refused "clip".
  *   unlock        the screen lock, before a screen that shows or spends the identity (MainActivity.unlock:
  *          not again within a minute of the last confirmation unless force, a payment above the pay limit;
  *          none set on the phone: ok).
@@ -117,8 +121,8 @@ import javax.net.ssl.SSLSocketFactory;
  *          wake's "New activity" (UnifiedPush.newActivity), for a wake the page cannot tell is its own profile's.
  *          Not allowed: refused "notify_permission".
  *   big-pick, big-photo, big-hash, big-stat, big-write, big-flush, big-digest, big-drop, big-free, big-land, big-open,
- *   big-awake   big files (BigFiles: the system's picker and camera, ranges read from the file itself, partials
- *          written at offsets, Downloads). Every one names its profile.
+ *   big-awake, big-forget   big files (BigFiles: the system's picker and camera, ranges read from the file itself, partials
+ *          written at offsets, Downloads; a doc let go, its file of ours deleted). Every one names its profile.
  *   stay          Stay connected (StayConnected): {on?, battery?, notifications?} → {on, exempt, asked, notify, notifyAsked,
  *          notifyBlocked, notifyQuiet}; on kept for the phone (default true), the foreground service follows; battery and notifications
  *          ask the system at each tap while Android still shows its prompt, then open the app's page in its settings (the messages
@@ -145,10 +149,13 @@ import javax.net.ssl.SSLSocketFactory;
  *          its copy (HeldShare, made as the intent arrived) is whole. share-take {profile} → {text} | as big-pick plus type
  *          (the copy a doc of that profile, BigFiles.held: sent as a photo taken is); the share is gone from here then.
  *          share-drop: gone, its copy deleted (the page's Cancel). Nothing shared: refused "share".
+ *   share-out   the reverse (the page's Share… on a message): {text} (1 to SHARE_OUT_MAX characters) or {profile, doc, name}
+ *          (a file big-keep kept) through the system's share sheet; a file as its PhotoProvider URI, read granted to the app
+ *          chosen only. Refused "share" (a bad text, a doc not kept here), "file" (unknown doc), "open" (no app takes it).
  */
 public final class SigeloBridge {
     static final String SHELL = "sigelo-shell/0", PORT_MESSAGE = "sigelo-bridge/0";
-    private static final String KEYSTORE = "AndroidKeyStore", CLIP_LABEL = "sigelo stagenet words";
+    private static final String KEYSTORE = "AndroidKeyStore", CLIP_LABEL = "sigelo stagenet words", COPY_LABEL = "sigelo";
     // Aliases by the byte that starts a sealed blob after its version: 0 SAFE identity, 1 FULL identity, 2 a computer's text.
     // Profile p1 keeps these; profile <id> has "sigelo-<id>" + the suffix of the same index.
     private static final String[] ALIASES = {"sigelo-identity", "sigelo-identity-full", "sigelo-control"};
@@ -200,6 +207,8 @@ public final class SigeloBridge {
     private int shareSeq;
     /** A shared text at most this long: the page's limit for a message (apps/contact/page.mjs TEXT_MAX). */
     static final int SHARE_TEXT_MAX = 100_000;
+    /** A text shared out at most this long (platform-android.mjs SHARE_OUT_MAX): a message's whole text. */
+    static final int SHARE_OUT_MAX = 100_000;
 
     SigeloBridge(MainActivity activity, WebView web) {
         this.activity = activity;
@@ -532,7 +541,7 @@ public final class SigeloBridge {
                 else activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 // FLAG_SECURE already blanks the recents thumbnail; from API 33 the recents screenshot is refused too.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) activity.setRecentsScreenshotEnabled(!on);
-                activity.door = on && m.optBoolean("door", false);
+                activity.door(on && m.optBoolean("door", false));
                 post(to, ok(id));
                 break;
             }
@@ -559,6 +568,23 @@ public final class SigeloBridge {
                     ClipDescription d = cm.getPrimaryClipDescription();
                     if (d == null || CLIP_LABEL.contentEquals(d.getLabel() == null ? "" : d.getLabel())) cm.clearPrimaryClip();
                 }, clear * 1000L);
+                post(to, ok(id));
+                break;
+            }
+            case "copy": {
+                // Copy on a message (the WebView's own clipboard refused): plain text, its own label (clip-copy's emptying
+                // never takes it), no sensitive flag: the system's preview shows it as any copy.
+                String text = m.optString("text");
+                ClipboardManager cm = activity.getSystemService(ClipboardManager.class);
+                if (text.isEmpty() || text.length() > SHARE_OUT_MAX) {
+                    fail(to, id, "clip", "a text of 1 to " + SHARE_OUT_MAX + " characters");
+                    break;
+                }
+                if (cm == null) {
+                    fail(to, id, "clip", "no clipboard");
+                    break;
+                }
+                cm.setPrimaryClip(ClipData.newPlainText(COPY_LABEL, text));
                 post(to, ok(id));
                 break;
             }
@@ -658,6 +684,9 @@ public final class SigeloBridge {
             case "big-drop":
                 answer(to, id, () -> big.drop(m).put("id", id));
                 break;
+            case "big-forget":
+                answer(to, id, () -> big.forgetDoc(m).put("id", id));
+                break;
             case "big-free":
                 answer(to, id, () -> big.free(m).put("id", id));
                 break;
@@ -672,12 +701,21 @@ public final class SigeloBridge {
                 dropShare();
                 post(to, ok(id));
                 break;
+            case "share-out":
+                shareOut(to, id, m);
+                break;
             case "call":
             case "call-speaker":
             case "call-route":
             case "call-ring":
             case "call-ringback":
                 callOp(to, id, m, op);
+                break;
+            case "back":
+                // Would Back leave the app from here (boot.mjs watchBack, ui.js sigeloBackRoot): only then the system's
+                // predictive Back (MainActivity.syncBack). A boolean only; anything else is read as false (the page keeps Back).
+                activity.backRoot(Boolean.TRUE.equals(m.opt("root")));
+                post(to, ok(id));
                 break;
             case "app-settings":
                 try {
@@ -689,6 +727,35 @@ public final class SigeloBridge {
                 break;
             default:
                 fail(to, id, "op", "no operation " + op);
+        }
+    }
+
+    /**
+     * A message out of the app (the page's Share…): its text (EXTRA_TEXT), or a file this profile kept (big-keep) as a stream
+     * the app chosen may read (BigFiles.shareIntent), through the system's share sheet.
+     */
+    private void shareOut(WebMessagePort to, int id, JSONObject m) {
+        Intent send;
+        if (m.has("text")) {
+            String text = m.optString("text");
+            if (text.isEmpty() || text.length() > SHARE_OUT_MAX) {
+                fail(to, id, "share", "a text of 1 to " + SHARE_OUT_MAX + " characters");
+                return;
+            }
+            send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+        } else {
+            try {
+                send = big.shareIntent(m);
+            } catch (Refused e) {
+                fail(to, id, e.check, e.getMessage());
+                return;
+            }
+        }
+        try {
+            activity.startActivity(Intent.createChooser(send, null));
+            post(to, ok(id));
+        } catch (android.content.ActivityNotFoundException e) {
+            fail(to, id, "open", "no app on this phone takes it");
         }
     }
 

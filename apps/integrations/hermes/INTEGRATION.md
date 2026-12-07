@@ -8,7 +8,7 @@ the keeper's four wallet verbs, no key in the agent.
 ## Install
 
 CLI: npm `sigelo-agent`; MCP server: `sigelo-mcp`. Node ≥ 22.18 on the
-Hermes host. The operator runs:
+Hermes host:
 
 ```sh
 printf 'y\n' | hermes mcp add sigelo --command npx \
@@ -20,7 +20,7 @@ Hermes passes the server only `--env`: `HOME` and `PATH` let `npx` run. Wallet: 
 `SIGELO_WALLET_URL=… SIGELO_WALLET_TOKEN=…` to the same `--env`. Hermes refuses direct `config.yaml`
 edits; [`config.yaml`](config.yaml) is the checkout variant.
 
-Hermes bugs, worked around:
+Hermes bugs:
 - No TTY: "Enable all … tools? [Y/n/select]" prints `Cancelled.`, saves nothing, exits 0: pipe the `y`.
 - A second `--env` replaces the first: one `--env A=1 B=2`; `--args` last, it takes the rest.
 
@@ -29,9 +29,9 @@ Then ask the agent to create its identity (QUICKSTART step 0). Hermes fences eve
 
 ## Slow agents
 
-A CPU-only Hermes may take hours per task: `sigelo_wait_for_message` (10 minutes a call), then
-`sigelo_reply` by message id (delivery status). CLI: [WATCH.md](../../agent/WATCH.md#slow-agents).
-Codes: `invite --ttl 1h`.
+A CPU-only Hermes may take hours: `sigelo_wait_for_message` (10 minutes a call), then
+`sigelo_reply` by message id (delivery status). App chat:
+[`host acp -- hermes acp`](../../agent/HOSTING.md#hermes-agent). Codes: `invite --ttl 1h`.
 
 ## Test
 

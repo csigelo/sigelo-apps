@@ -146,13 +146,18 @@ function totalsMatch(r) {
     && q(`SELECT pool, count(*) AS n, sum(${c}) AS bytes FROM messages WHERE pool IS NOT NULL GROUP BY pool ORDER BY pool`) === q('SELECT pool, n, bytes FROM pool_queue ORDER BY pool');
 }
 // A publish the relay refused: the sender's notice names `code`, and nothing new is queued or delivered.
+// "Nothing new" = no row of t that was not there before: a reader's earlier deliveries leave the queue when its
+// PUBACK reaches the relay, which may be after got() saw them (the client keeps a message before it acknowledges
+// it), so a count taken before could drop meanwhile (a failure seen once under load).
+const rowsOf = (t, r = relay) => new Set(r.db.raw.prepare('SELECT id FROM messages WHERE topic = ?').all(t).map((x) => x.id));
 async function refusedPublish(c, t, size, code, what, reader) {
-  const before = queued(t).n, seen = reader ? got(reader, t).length : 0;
+  const before = rowsOf(t), seen = reader ? got(reader, t).length : 0;
   c.box.length = 0;
   await publish(c, t, randomBytes(size));
-  const named = await noticed(c, code);
+  const named = await until(() => notices(c).some((x) => x.code === code), 10000);
   await sleep(50);
-  ok(named && queued(t).n === before && (!reader || got(reader, t).length === seen), `${what}: refused ${code} (${notices(c).map((x) => x.code).join() || 'no notice'})`);
+  const added = [...rowsOf(t)].filter((id) => !before.has(id)).length;
+  ok(named && added === 0 && (!reader || got(reader, t).length === seen), `${what}: refused ${code} (${notices(c).map((x) => x.code).join() || 'no notice'}${added ? `; ${added} queued` : ''})`);
 }
 const tierOf = (id) => pol.tierOf(accountOf(id.original), now);
 // A login whose proof of work misses the difficulty (the first such c for this login's nonce): it fails
@@ -2081,6 +2086,82 @@ const fresh = (name, extra = {}) => {
   await publish(f.client, `p/${randomBytes(16).toString('hex')}`, randomBytes(318));
   ok(await noticed(f.client, 'pow'), `presence: the first marker of an identity that has proven no work: pow, as its first claim (${notices(f.client).map((x) => x.code)})`);
   w.client.end(true); f.client.end(true);
+}
+
+// ================================================================ the sealed copy at the relay: Pro to write, anyone to read
+{
+  // A part of the copy (apps/contact/device.mjs SGV1) on V_j's mailbox: written only while the writer draws on a Pro
+  // licence; the copy written then is read by V_j after the licence lapsed. A message's envelope (0x01 first) is not asked.
+  const saved = now, opv = identity('vault operator'), vj = identity('vault reader'), fz = identity('vault free'), VT = topic();
+  const part = () => Buffer.concat([Buffer.from('SGV1'), randomBytes(80)]);
+  (await login(opv, { pow: true })).client?.end(true);
+  const up = await upload(licence(opv, { vendor: rotated(vendor, 'vendor 2'), exp: now + 2 * DAY }));   // the vendor's current key (above)
+  const lr = await login(vj, { pow: true, bundle: withVouch(vj, opv, vouch(opv, vj)) });
+  const sub = await subscribe(lr.client, VT);
+  ok(up.ok === true && sub === 1 && tierOf(vj).pool === accountOf(opv.original), 'V_j, attested by a licensed operator, claims the copy\'s mailbox');
+  await end(lr.client);
+  const lf = await login(fz, { pow: true });
+  lf.client.box.length = 0;
+  await publish(lf.client, VT, part());
+  ok(await noticed(lf.client, 'vault_pro') && queued(VT).n === 0, 'free tier: a part of the copy is refused vault_pro, nothing stored');
+  ok(notices(lf.client).find((x) => x.code === 'vault_pro')?.detail === 'Keeping a sealed copy at the relay needs a Pro licence.', 'the refusal is one plain sentence');
+  lf.client.box.length = 0;
+  await publish(lf.client, VT, Buffer.concat([Buffer.from([1]), Buffer.from('SGV1'), randomBytes(80)]));
+  await sleep(50);
+  ok(notices(lf.client).length === 0 && queued(VT).n === 1, 'free tier: an ordinary message to the same mailbox is stored');
+  await end(lf.client);
+  const lo = await login(opv);
+  lo.client.box.length = 0;
+  await publish(lo.client, VT, part());
+  await sleep(50);
+  ok(notices(lo.client).length === 0 && queued(VT).n === 2, `Pro: the operator writes a part of the copy (${notices(lo.client).map((x) => x.code).join() || 'no notice'})`);
+  await end(lo.client);
+  now += 2 * DAY + 1;
+  const ll = await login(opv);
+  const wrote = queued(VT).n;
+  ll.client.box.length = 0;
+  await publish(ll.client, VT, part());
+  ok(await noticed(ll.client, 'vault_pro') && queued(VT).n === wrote && tierOf(opv).pool === null, 'the licence lapsed: the operator\'s next part is refused vault_pro, nothing stored');
+  // Lapsed since this session's login (told pro then): the refusal comes after a tier notice, free, so the app pauses at once.
+  const told = allNotices(ll.client), vIdx = told.findIndex((x) => x.code === 'vault_pro');
+  ok(vIdx > 0 && told[vIdx - 1].code === 'tier' && told[vIdx - 1].tier === 'free',
+    `the vault_pro refusal comes right after the tier now, free (${told.map((x) => `${x.code}${x.tier ? ':' + x.tier : ''}`).join()})`);
+  await end(ll.client);
+  const lv = await login(vj, { bundle: withVouch(vj, opv, vouch(opv, vj, { iat: saved - 60 })) });
+  await subscribe(lv.client, VT);
+  ok(await until(() => got(lv.client, VT).some((m) => Buffer.from(m.p).subarray(0, 4).toString() === 'SGV1')), 'the licence lapsed: V_j still reads the part written under it');
+  await end(lv.client);
+  now = saved;
+}
+
+// ================================================================ an erasure: the operator and the accounts it attested
+{
+  // db.mjs erase (the runbook's erasure request, privacy.md): the operator's rows, and in the same transaction the
+  // accounts it attested here: the sealed copy's reader V_j (its claim, the part queued) and an agent of its pool.
+  // A licensed identity carrying its attestation keeps its own rows; a stranger is untouched.
+  const ope = identity('erased operator'), vje = identity('erased reader'), age = identity('erased agent'), lic2 = identity('licensed too'), str = identity('erasure stranger');
+  const VE = topic(), AE = topic(), LE = topic(), SE = topic();
+  for (const x of [ope, lic2]) (await login(x, { pow: true })).client?.end(true);
+  const ups = [await upload(licence(ope, { vendor: rotated(vendor, 'vendor 2') })), await upload(licence(lic2, { vendor: rotated(vendor, 'vendor 2') }))];
+  const reader = async (x, t) => { const l = await login(x, { pow: true, bundle: withVouch(x, ope, vouch(ope, x)) }); const g = await subscribe(l.client, t); await end(l.client); return g; };
+  const subs = [await reader(vje, VE), await reader(age, AE), await reader(lic2, LE)];
+  const ls = await login(str, { pow: true });
+  const gs = await subscribe(ls.client, SE);
+  await end(ls.client);
+  const lw = await login(ope);
+  for (const [t, p] of [[VE, Buffer.concat([Buffer.from('SGV1'), randomBytes(80)])], [AE, Buffer.from([1, 2, 3])], [LE, Buffer.from([4])], [SE, Buffer.from([5])]]) await publish(lw.client, t, p);
+  await end(lw.client);
+  const rowsOf = (x) => ['accounts', 'claims', 'messages'].map((t) => relay.db.raw.prepare(`SELECT count(*) AS n FROM ${t} WHERE account = ?`).get(accountOf(x.original)).n).join();
+  ok(ups.every((u) => u.ok) && subs.concat(gs).every((g) => g === 1) && [vje, age, lic2, str].every((x) => rowsOf(x) === '1,1,1') && tierOf(vje).pool === accountOf(ope.original),
+    `erasure, set up: V_j and an agent attested by the operator, a licensed identity carrying its attestation, a stranger, each with a mailbox and a message (${[vje, age, lic2, str].map(rowsOf).join(' ')})`);
+  const counted = relay.db.erase(accountOf(ope.original), { count: true });
+  ok(counted.attested === 2 && rowsOf(vje) === '1,1,1' && counted.rows['claims.account'] === 2, `count (an access request): the two accounts it attested, nothing deleted (${JSON.stringify(counted)})`);
+  const erased = relay.db.erase(accountOf(ope.original));
+  const gone = (x) => ['accounts', 'claims', 'messages', 'pool_members', 'pow_proofs', 'vouched'].every((t) => relay.db.raw.prepare(`SELECT count(*) AS n FROM ${t} WHERE account = ?`).get(accountOf(x.original)).n === 0);
+  ok(erased.attested === 2 && gone(vje) && gone(age) && queued(VE).n === 0 && queued(AE).n === 0 && relay.db.raw.prepare('SELECT count(*) AS n FROM licences WHERE operator = ?').get(accountOf(ope.original)).n === 0
+    && relay.db.raw.prepare('SELECT count(*) AS n FROM pool_members WHERE operator = ?').get(accountOf(ope.original)).n === 0,
+    `erased: the operator's rows and licence, V_j's account, claim and sealed part, its agent's, in one transaction (${JSON.stringify(erased)})`);
+  ok(rowsOf(lic2) === '1,1,1' && rowsOf(str) === '1,1,1' && queued(LE).n === 1 && queued(SE).n === 1, 'a licensed identity it attested keeps its own rows (its pool row goes); the stranger is untouched');
 }
 
 // The main relay's totals after everything above: deliveries, expiry, mailboxes given up.

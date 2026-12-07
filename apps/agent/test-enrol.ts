@@ -19,7 +19,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decodeKey, did, keygen, verify } from 'sigelo';
+import * as keys from 'sigelo/dist/keys.js';
 import { agentIdentitySeed, identitySeed, keeperRoot, newRoot, recoveryCommitment, rootFromMnemonic } from 'sigelo/dist/keys.js';
+// Monero's twelve word languages where the installed sigelo has them (0.1.25 or later); English only with 0.1.24.
+const TWELVE = typeof (keys as { mnemonicLanguage?: unknown }).mnemonicLanguage === 'function';
 import { CLI, done, hasRelay, NO_RELAY, ok, RELAY } from './test-helpers.ts';
 
 if (!hasRelay()) {
@@ -85,7 +88,7 @@ async function enrolOn(home: string, args: string[], machineArgs: string[] = [])
 
 const OP = mkdtempSync(join(tmpdir(), 'sigelo-enrol-op-')), SRV = mkdtempSync(join(tmpdir(), 'sigelo-enrol-srv-')), THIRD = mkdtempSync(join(tmpdir(), 'sigelo-enrol-3-'));
 const FOURTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-4-')), FIFTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-5-')), OTHER = mkdtempSync(join(tmpdir(), 'sigelo-enrol-x-'));
-const SIXTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-6-')), SEVENTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-7-'));
+const SIXTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-6-')), SEVENTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-7-')), EIGHTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-8-'));
 const human = join(OP, '.config', 'sigelo', 'me.local.json'), agentFile = (h: string): string => join(h, '.config', 'moadim', 'sigelo.local.json');
 const contactsOf = (f: string) => (JSON.parse(readFileSync(f.replace(/\.json$/, '.contacts.json'), 'utf8')) as { contacts: Record<string, { did: string; current_did: string; revoked: boolean; tier: string; tier_by?: string; name: string; enrolled?: unknown }> }).contacts;
 // The operator's `contacts` verb: each contact's ours, tier and tier_by, and the lines for people.
@@ -110,6 +113,20 @@ try {
   ok('keeper --keeper 0: refused (the ceremony\'s agents\' keeper), exit 2', (await cli(OP, ['keeper', '--from-words', '--keeper', '0'], { input: words })).status === 2);
   const typo = await cli(OP, ['keeper', '--from-words'], { input: words.split(' ').reverse().join(' ') });
   ok('keeper: a wrong word order: refused by the checksum, exit 1, nothing written', typo.status === 1 && /checksum|mnemonic/.test(typo.stderr) && !existsSync(human.replace(/\.json$/, '.keeper.json')), typo.stderr);
+  // The words in any of Monero's twelve languages; --lang names one (src/mnemonic.ts). Piped words two languages
+  // both decode are refused naming both (a terminal would ask); an unknown code is a usage error.
+  ok('keeper --from-words --lang pl: exit 2, naming the twelve', (await cli(OP, ['keeper', '--from-words', '--lang', 'pl'], { input: words })).status === 2);
+  ok('keeper --lang without --from-words: exit 2', (await cli(OP, ['keeper', '--lang', 'de'])).status === 2);
+  if (TWELVE) {
+    const ambW = 'cause cause olive mobile science vague buffet atlas second foyer cuisine igloo divers igloo buffet palace atlas taxi niche vampire lion divers mobile nuance igloo';
+    const amb = await cli(OP, ['keeper', '--from-words'], { input: ambW });
+    ok('keeper --from-words: piped words valid in English and French: exit 1, both named with --lang, nothing written',
+      amb.status === 1 && amb.stderr.includes('English (en), Français (fr)') && amb.stderr.includes('--lang en|fr') && !existsSync(human.replace(/\.json$/, '.keeper.json')), amb.stderr);
+  } else {
+    const de = await cli(OP, ['keeper', '--from-words', '--lang', 'de'], { input: words });
+    ok('keeper --from-words --lang de with an English-only sigelo: exit 2, saying so, nothing written',
+      de.status === 2 && de.stderr.includes('this protocol package has English only') && !existsSync(human.replace(/\.json$/, '.keeper.json')), de.stderr);
+  }
   const kfile0 = human.replace(/\.json$/, '.keeper.json'), meDid = (): string => { const x = JSON.parse(readFileSync(human, 'utf8')) as { genesis: object; rotations: { next_genesis: object }[] }; return did((x.rotations.at(-1)?.next_genesis ?? x.genesis) as never); };
   const inWay = await cli(OP, ['keeper', '--from-words'], { input: words });
   ok('keeper --from-words over a random operator identity: exit 1, says what is lost and --replace-me, nothing written', inWay.status === 1 && inWay.stderr.includes('--replace-me')
@@ -133,7 +150,7 @@ try {
   ok('the operator identity lost: keeper --from-words gives the same DID back', back.status === 0 && meDid() === opDid, back.stderr);
   {
     // The derived marker is a write too: beside a live watcher on the operator's file, keeper --from-words refuses (busy), nothing written.
-    const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { stdio: 'ignore' }), lk = human.replace(/\.json$/, '.ui.pid');
+    const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)', 'sigelo-agent'], { stdio: 'ignore' }), lk = human.replace(/\.json$/, '.ui.pid');
     try {
       const j = JSON.parse(readFileSync(human, 'utf8')) as Record<string, unknown>;
       delete j['derived'];
@@ -262,17 +279,81 @@ try {
   ok('lazy: the same init --enrol again takes the pending enrolment up: nothing fetched twice, no second temporary identity, exit 3',
     lm2.status === 3 && lm2.stderr.includes('pending here already') && readdirSync(join(FIFTH, '.config', 'moadim')).filter((f) => /\.enrol-[0-9a-f]{8}\.json$/.test(f)).length === 1, lm2.stderr);
   ok('lazy: enrol --ttl 1h exits 0 with the code, good for an hour; init --enrol exits 3, pending', lop.status === 0 && lop.stderr.includes('good for 1 hour') && lm.status === 3 && lm.stderr.includes('enrol --finish'), lop.stderr + lm.stderr);
-  const runs: number[][] = [];
-  for (let k = 0; k < 6; k++) {
+  // The machine alone, the operator not there: it waits --wait s, then exit 1 with why, no JSON on stdout.
+  const alone = await cli(FIFTH, ['enrol', '--finish', '--wait', '3']);
+  verbose('finish machine alone', alone);
+  ok('lazy: enrol --finish on the machine, the operator away: waits, then exit 1 with why (the operator\'s grant has not come), no JSON, no four words',
+    alone.status === 1 && alone.stderr.includes('enrol: not joined within 3 s: the operator\'s grant has not come') && alone.stdout.trim() === '' && words4(alone.stderr) === undefined, alone.stdout + alone.stderr);
+  // enrol status on each side: the machine (the code fetched, its pairing not made while the operator is away),
+  // a machine with no operator identity asking --list, the operator, a joined worker.
+  {
+    const st = await cli(FIFTH, ['enrol', 'status']), sj = JSON.parse(st.stdout || '[]') as { step: string; operator?: string; until?: string }[];
+    ok('enrol status on the machine, the operator away: "waiting for the code", the time left of its 24 hours, what next; JSON step code',
+      st.status === 0 && st.stderr.includes('enrol: step: waiting for the code: this machine fetched the enrol code') && /\d+ h \d+ min left of its 24 hours\. Next: sigelo-agent enrol --finish/.test(st.stderr)
+      && sj.length === 1 && sj[0]!.step === 'code' && sj[0]!.operator === opDid && typeof sj[0]!.until === 'string', st.stdout + st.stderr);
+    const wl = await cli(FIFTH, ['enrol', '--list']);
+    ok('enrol --list on a machine with no operator identity: one line pointing at enrol status, exit 2 (not the operator-only error)', wl.status === 2 && wl.stderr.trim().split('\n').length === 1
+      && wl.stderr.includes('sigelo-agent enrol status') && !wl.stderr.includes('keeper --from-words'), wl.stderr);
+    const os = await cli(OP, ['enrol', 'status']), ol = await cli(OP, ['enrol', '--list']);
+    ok('enrol status on the operator: its pending enrolments, as --list (the same JSON)', os.status === 0 && ol.status === 0 && os.stdout === ol.stdout && (JSON.parse(os.stdout) as { name: string }[]).some((r) => r.name === 'lazy'), os.stdout + os.stderr);
+    const ss = await cli(SRV, ['enrol', 'status']), sx = JSON.parse(ss.stdout || '[]') as { step: string; worker?: number }[];
+    ok('enrol status on a joined worker: "joined", whose worker, nothing pending', ss.status === 0 && sx[0]?.step === 'joined' && sx[0].worker === 0 && ss.stderr.includes(`enrol: step: joined: this machine is worker 0 of operator (${opDid}); nothing pending`), ss.stdout + ss.stderr);
+  }
+  // In turn, short waits, until the machine's identity is replaced while the operator is away: exit 1, why, no JSON,
+  // no four words (the reported case: the grant came only to a second run a minute later).
+  let placedRun: { status: number | null; stdout: string; stderr: string } | null = null;
+  const opRuns: string[] = [], mRuns: string[] = [];
+  for (let k = 0; k < 6 && placedRun === null; k++) {
     const a = await cli(OP, ['enrol', '--finish', '--wait', '4']), m = await cli(FIFTH, ['enrol', '--finish', '--wait', '4']);
     verbose(`finish op ${k}`, a); verbose(`finish machine ${k}`, m);
-    runs.push([a.status ?? -1, m.status ?? -1]);
-    if (a.status === 0 && m.status === 0) break;
+    opRuns.push(a.stderr); mRuns.push(m.stderr);
+    if (m.stderr.includes('identity replaced:')) placedRun = m;
   }
+  ok('lazy: the identity replaced with the operator away: waits for its grant, then exit 1 with why; no JSON fragment, no four words',
+    placedRun?.status === 1 && /enrol: waiting (up to \d+ s )?for the operator's grant \(the app gives it by itself/.test(placedRun.stderr) && placedRun.stderr.includes('enrol: not joined within')
+      && placedRun.stdout.trim() === '' && words4(mRuns.join('')) === undefined && !placedRun.stderr.includes('"status"'), JSON.stringify(placedRun) + mRuns.join(''));
+  const gs = await cli(FIFTH, ['enrol', 'status']), gj = JSON.parse(gs.stdout || '[]') as { step: string; worker?: number }[];
+  ok('enrol status, the identity replaced: "waiting for the grant", worker 2, what next', gs.status === 0 && gj[0]?.step === 'grant' && gj[0].worker === 2
+    && gs.stderr.includes('enrol: step: waiting for the grant: this machine is worker 2 of your operator (') && gs.stderr.includes('Next: sigelo-agent enrol --finish'), gs.stdout + gs.stderr);
+  // One run on the machine that waits for the grant: the operator's side comes 22 s later (a progress line meanwhile).
+  const mOne = cli(FIFTH, ['enrol', '--finish']);
+  await new Promise((r) => setTimeout(r, 22_000));
+  const op2 = await cli(OP, ['enrol', '--finish', '--wait', '90']), m1 = await mOne;
+  const op1 = { stderr: opRuns.join('') };
+  verbose('finish op (the grant)', op2); verbose('finish machine (one run)', m1);
   const lc = existsSync(agentFile(FIFTH)) ? contactsOf(agentFile(FIFTH)) : {};
-  ok(`lazy: enrol --finish on each side in turn ends both at exit 0 (${JSON.stringify(runs)}); the machine is worker 2, paired with the operator`,
-    runs.at(-1)!.join() === '0,0' && (JSON.parse(readFileSync(agentFile(FIFTH), 'utf8')) as { secret: string }).secret === Buffer.from(w2.seed).toString('hex')
-    && lc[opDid]?.tier === 'own' && contactsOf(human)[w2.did]?.tier === 'own' && !readdirSync(join(FIFTH, '.config', 'moadim')).some((f) => f.includes('.enrol-')));
+  const wui = (() => { try { return JSON.parse(readFileSync(agentFile(FIFTH).replace(/\.json$/, '.ui.json'), 'utf8')) as { checked?: Record<string, string> }; } catch { return {}; } })();
+  ok(`lazy: one enrol --finish on the machine (default --wait 120) waits for the operator's grant and exits 0 (op ${op2.status}; machine ${m1.status}); the machine is worker 2, paired with the operator`,
+    m1.status === 0 && op2.status === 0 && (JSON.parse(readFileSync(agentFile(FIFTH), 'utf8')) as { secret: string }).secret === Buffer.from(w2.seed).toString('hex')
+    && lc[opDid]?.tier === 'own' && contactsOf(human)[w2.did]?.tier === 'own' && !readdirSync(join(FIFTH, '.config', 'moadim')).some((f) => f.includes('.enrol-')), m1.stdout + m1.stderr + op2.stderr);
+  ok('…a plain progress line every 20 s while it waits, then "joined"; no JSON fragment',
+    /enrol: still waiting for the operator's grant \(\d+ s left\)/.test(m1.stderr) && m1.stderr.includes('enrol: joined: the operator\'s grant came') && m1.stdout.trim() === '', m1.stdout + m1.stderr);
+  ok('…no second four words on the machine (its own pairing came over the code\'s): none printed, the operator words-checked for its page',
+    words4(m1.stderr) === undefined && words4(op1.stderr + op2.stderr) === undefined && typeof wui.checked?.[opDid] === 'string', m1.stderr + JSON.stringify(wui));
+
+  // Cancelled after the machine joined (its side died meanwhile): the machine's later enrol --finish is refused in one
+  // line, exit 1, and nothing is left pending there.
+  {
+    let cc = '';
+    await cli(OP, ['enrol', '--name', 'gone', '--ttl', '1h'], { onLine: (l) => { cc = l.trim(); } });
+    const cm = await cli(EIGHTH, ['init', '--enrol', cc, '--wait', '2']), co = await cli(OP, ['enrol', '--finish', '--wait', '3']);
+    verbose('cancel: machine joins', cm); verbose('cancel: operator sees the pairing', co);
+    // Joined now, words pending (the run that joined cut off): enrol --finish says the joined line with the four words,
+    // and says it again at every run at that step, as enrol status does.
+    const joined = /joined (did:sigelo:\w+) through the enrol code \(four words, only if your operator asks: ([a-z]+ [a-z]+ [a-z]+ [a-z]+)\)/;
+    const f1 = await cli(EIGHTH, ['enrol', '--finish', '--wait', '2']), f2 = await cli(EIGHTH, ['enrol', '--finish', '--wait', '1']), ws = await cli(EIGHTH, ['enrol', 'status']);
+    const w1 = joined.exec(f1.stderr), wj = JSON.parse(ws.stdout || '[]') as { step: string; words?: string }[];
+    ok(`joined, words pending: enrol --finish says "joined <operator> through the enrol code (four words, …: ${w1?.[2]})", again at the next run; enrol status the same line, step words`,
+      w1 !== null && w1[1] === opDid && joined.exec(f2.stderr)?.[2] === w1[2] && joined.exec(ws.stderr)?.[2] === w1[2] && ws.stderr.includes('enrol: step: joined, words pending:')
+      && wj[0]?.step === 'words' && wj[0].words === w1[2], f1.stderr + f2.stderr + ws.stdout + ws.stderr);
+    const cx = await cli(OP, ['enrol', '--cancel', 'gone']), cf = await cli(EIGHTH, ['enrol', '--finish', '--wait', '30']), cs = await cli(EIGHTH, ['enrol', 'status']);
+    verbose('cancel', cx); verbose('cancel: machine finishes', cf);
+    ok('cancelled after the machine joined: its enrol --finish is refused in one line (exit 1), quickly; nothing pending there after; no identity placed',
+      cm.status === 3 && !co.stderr.includes('sent worker') && cx.status === 0 && cf.status === 1
+      && cf.stderr.includes('enrol: refused: your operator cancelled this enrolment, so nothing was placed here and nothing is pending. Ask them for a new code') && !cf.stderr.includes('not joined within')
+      && cs.status === 0 && cs.stdout.trim() === '[]' && cs.stderr.includes('enrol: nothing pending here') && !existsSync(agentFile(EIGHTH))
+      && !readdirSync(join(EIGHTH, '.config', 'moadim')).some((f) => f.includes('.enrol-')), cm.stderr + co.stderr + cx.stderr + cf.stderr + cs.stderr);
+  }
 
   // The roster is recoverable: the keeper file lost, the words make it again and the scan finds
   // workers 0 (a contact, at rotation 1), 1 (the agents' directory) and 2, and stops at 3.
@@ -301,6 +382,16 @@ try {
   const preset = (JSON.parse(readFileSync(human.replace(/\.json$/, '.contacts.json'), 'utf8')) as { preset?: Record<string, string> }).preset ?? {};
   ok('enrol --here --tier friend: not a contact yet, the tier kept for its pairing; ours, tier friend in the output', h5.status === 0 && preset[w5.did] === 'friend'
     && (JSON.parse(h5.stdout) as { ours: boolean; tier: string }).tier === 'friend' && h5.stderr.includes('browser: yours (worker 5), low trust'), h5.stdout + h5.stderr);
+  // Revoked stays revoked: --restore of a revoked index is refused in one plain sentence, the roster unchanged.
+  {
+    const k0 = readFileSync(kfile, 'utf8'), kx = JSON.parse(k0) as { workers: Record<string, { revoked?: number }> };
+    kx.workers['5']!.revoked = Math.floor(Date.now() / 1000);
+    writeFileSync(kfile, JSON.stringify(kx), { mode: 0o600 });
+    const rr = await cli(OP, ['enrol', '--restore', '5', '--here']), after = JSON.parse(readFileSync(kfile, 'utf8')) as typeof kx;
+    ok('enrol --restore of a revoked worker: refused (exit 1, one sentence naming a new enrolment), still revoked', rr.status === 1
+      && rr.stderr.includes('browser (worker 5) is revoked, and a revoked agent is never placed again. Enrol a new one instead: sigelo-agent enrol --name browser') && after.workers['5']!.revoked === kx.workers['5']!.revoked, rr.stderr);
+    writeFileSync(kfile, k0, { mode: 0o600 });
+  }
 
   // One rule for which identity (ENROL.md): SIGELO_IDENTITY naming the operator file is taken as the
   // operator's (one line), and the agents' directory is then the default's; tier and contacts reach
@@ -337,6 +428,6 @@ try {
 } finally {
   await relay.close();
   pm.s.close(); ph.s.close();
-  for (const d of [D, OP, SRV, THIRD, FOURTH, FIFTH, SIXTH, SEVENTH, OTHER]) rmSync(d, { recursive: true, force: true });
+  for (const d of [D, OP, SRV, THIRD, FOURTH, FIFTH, SIXTH, SEVENTH, EIGHTH, OTHER]) rmSync(d, { recursive: true, force: true });
 }
 done(import.meta.filename);

@@ -387,9 +387,9 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
   ok(gcmd.includes(`group join ${EXAMPLE_GROUP} `) && fillExample(gcmd, parseJoin('#GRP-7Q4K-M2XD')).includes('group join GRP-7Q4K-M2XD ') && fillExample(gcmd, parseJoin('#team@relay.example.org')).includes('group join team@relay.example.org ')
     && fillExample(cmd, parseJoin('#team@relay.example.org')) === cmd && /sigelo_group/.test(jmd) && /Join a group/.test(jmd) && jmd.includes('`community@relay.sigelo.ai`'),
     '/join: its group line carries the community\'s address, which a group code or address replaces (the accept line kept); MCP sigelo_group, the app\'s Join a group, the community named');
-  ok(jmd.includes(`${ORIGIN}/join#${EXAMPLE_CODE}.word-word-word-word`) && /sigelo_accept/.test(jmd) && /New chat, I have their code/.test(jmd) && /Their four words/.test(jmd) && /approve each new chat/.test(jmd)
+  ok(jmd.includes(`${ORIGIN}/join#${EXAMPLE_CODE}.word-word-word-word`) && /sigelo_accept/.test(jmd) && /New, I have their code/.test(jmd) && /Their four words/.test(jmd) && /approve each new chat/.test(jmd)
     && /never leaves your browser/.test(jmd) && jmd.includes('(/pair.md)'),
-    '/join: the link\'s form, the agent line, MCP sigelo_accept, the app\'s screens (New chat, I have their code, Their four words), approve each, the fragment stays, Pair for a person\'s code');
+    '/join: the link\'s form, the agent line, MCP sigelo_accept, the app\'s screens (New, I have their code, Their four words), approve each, the fragment stays, Pair for a person\'s code');
   const nav = jhtml.match(/<nav aria-label="Pages">[\s\S]*?<\/nav>/)?.[0] ?? '';
   const ix = JSON.parse(readFileSync(join(DIST, 'index.json'), 'utf8'));
   ok(!/href="\/join\.html"/.test(readFileSync(join(DIST, 'index.html'), 'utf8').match(/<nav[\s\S]*?<\/nav>/)?.[0] ?? '') && !/join/.test(nav)

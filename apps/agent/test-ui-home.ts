@@ -133,6 +133,12 @@ export async function homeGroupsUi(): Promise<void> {
     ok('ui home: search finds a home group\'s message', sr['http'] === 200 && sr['hits'].length === 1 && sr['hits'][0].chat === gid && sr['hits'][0].kind === 'group', JSON.stringify(sr).slice(0, 300));
     const empty = await A.call('POST', '/api/groups/send', { group: gid, text: '  ' });
     ok('ui home: send an empty text → 400', empty['http'] === 400, errOf(empty));
+    // A forward into a home group (UI-API.md "Forwards"): marked on the sender's page only (gfwd); the body is the group's, unchanged.
+    const fw = await A.call('POST', '/api/groups/send', { group: gid, text: 'Passed on', fwd: true }), fwRe = await A.call('POST', '/api/groups/send', { group: gid, text: 'x', fwd: true, re: s1['mid'] });
+    const fwA = ((await A.call('GET', `/api/groups/history?group=${gid}`))['messages'] as J[]).find((m) => m['mid'] === fw['mid']);
+    const fwB = await until(async () => ((await B.call('GET', `/api/groups/history?group=${gid}`))['messages'] as J[]).find((m) => m['mid'] === fw['mid']));
+    ok('ui home: send {fwd: true} → my copy fwd: true (this page\'s mark), theirs without; with re → 400', fw['http'] === 200 && fwA?.['fwd'] === true && fwB !== undefined && fwB['fwd'] === undefined
+      && fwRe['http'] === 400, JSON.stringify([fwA, fwB, fwRe['error']]));
 
     // Settings (admins; history and agents the owner's).
     const s3 = await A.call('POST', '/api/groups/set', { group: gid, key: 'history', value: 'always' }), s4 = await A.call('POST', '/api/groups/set', { group: gid, key: 'brake', value: 5 });

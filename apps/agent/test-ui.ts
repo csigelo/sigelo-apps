@@ -44,6 +44,12 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     root.status === 200 && String(root.headers['content-security-policy']).startsWith("default-src 'self'") && root.headers['x-content-type-options'] === 'nosniff'
       && root.headers['referrer-policy'] === 'no-referrer' && root.headers['set-cookie'] === undefined && root.body.includes('/ui.js'), JSON.stringify(root.headers));
   const js = await http(P, 'GET', '/ui.js', {});
+  // Languages (design/localization.md, i18n/README.md): a language file beside ui.js, never the tests' fixture; the keys check.
+  const enJ = await http(P, 'GET', '/i18n/en.json', {}), fixJ = await http(P, 'GET', '/i18n/test.json', {}), badJ = await http(P, 'GET', '/i18n/..%2fui.json', {});
+  ok('ui: /i18n/<tag>.json served as JSON beside ui.js; the fixture (test.json) and anything else under /i18n/ not',
+    enJ.status === 200 && String(enJ.headers['content-type']).startsWith('application/json') && JSON.parse(enJ.body).lang === 'en' && fixJ.status === 404 && badJ.status === 404);
+  const i18nCheck = spawnSync(process.execPath, [join(import.meta.dirname, 'i18n', 'check.mjs')], { encoding: 'utf8' });
+  ok('i18n/check.mjs: every key of ui.js and the welcome in every language file, {names} kept, plurals complete, under the cap', i18nCheck.status === 0 && /^ALL PASS i18n/m.test(i18nCheck.stdout), `${i18nCheck.stdout}${i18nCheck.stderr}`.slice(-600));
   ok('ui: ui.js served, with the token read from the fragment and sent as X-Sigelo-Token, text by textContent only',
     js.status === 200 && js.body.includes('X-Sigelo-Token') && !/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(js.body));
   ok('ui: no token → 403', (await http(P, 'GET', '/api/state', {})).status === 403);
@@ -65,8 +71,20 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   ok('ui controls: GET /api/controls → {pending: []}; confirm of no pending control → 404 control_unknown; match not a boolean → 400; no token → 403',
     ctl0.status === 200 && JSON.parse(ctl0.body).pending.length === 0 && ctlNo.status === 404 && JSON.parse(ctlNo.body).error.check === 'control_unknown' && ctlBad.status === 400 && ctlTok.status === 403, ctl0.body + ctlNo.body);
   ok('ui.js: a control to confirm under Requests (the four words, Confirm / Refuse → POST /api/controls/confirm), a pushed state cut short ("The newest … are shown", "Show all" → full=1), a linked contact\'s message marked',
-    js.body.includes('wants to control this computer') && js.body.includes('/api/controls/confirm') && js.body.includes("btn('Confirm'") && js.body.includes("btn('Refuse'")
-    && js.body.includes('The newest ${cut.kept}') && js.body.includes("btn('Show all'") && js.body.includes('full=1') && js.body.includes('m.link ? h(\'span\', { class: \'help\' }, `Introduced: ${m.link.purpose}`)'));
+    js.body.includes('wants to control this computer') && js.body.includes('/api/controls/confirm') && js.body.includes("btn(t('Confirm')") && js.body.includes("btn(t('Refuse')")
+    && js.body.includes("The newest {kept} of each list are shown.', { kept: cut.kept })") && js.body.includes("btn(t('Show all')") && js.body.includes('full=1') && js.body.includes("m.link ? h('span', { class: 'help' }, t('Introduced: {purpose}', { purpose: m.link.purpose })"));
+  // The Market (design/market.md §5; test-web.mjs drives every screen in a DOM): opt-in per identity in Settings, the tab, the
+  // editor, the setup, the notice before the first Publish, Search, an entry, requests; a PUT or DELETE sends its body here too.
+  ok('ui.js: the Market screens (tab, editor, setup, search, entry, requests, Settings → Market) over /api/market/*, the notice from its route, PUT and DELETE with a body',
+    ['market', 'market-edit', 'market-setup', 'market-search', 'market-entry', 'market-requests', 'set-market'].every((x) => js.body.includes(`screen('${x}'`))
+    && js.body.includes("backend.call('GET', '/api/market/notice')") && js.body.includes("'/api/market/notice/ack'") && js.body.includes("'/api/market/requests/answer'")
+    && js.body.includes("...(method !== 'GET' && { body: JSON.stringify(body ?? {}) })"));
+  // The profile (design/profile.md §5; test-web.mjs drives every screen in a DOM): My profile, the story composer, a profile, Kept;
+  // the entry points (Me, a contact's page and chat settings, the chat list's ring, a search result's seller), Stories in Notifications.
+  ok('ui.js: the profile screens (My profile, a profile, Kept profiles, the story composer) over /api/profile*, the ring in Chats, Stories under Notifications (off)',
+    ['my-profile', 'profile', 'profile-kept'].every((x) => js.body.includes(`screen('${x}'`)) && js.body.includes('function storySheet(') && js.body.includes("backend.call('PUT', '/api/profile'")
+    && js.body.includes("'/api/profile/story'") && js.body.includes('/api/profile/view?did=') && js.body.includes("class: 'pf-ring'") && js.body.includes("'data-mk-seller': r.did")
+    && js.body.includes("prefs.get(`stories-notify:${meKey()}`) === 'on'") && js.body.includes("t('Everyone also learns when this {v} is online.'"));
   // Jump to latest (0.1.19): the computer page serves the same ui.js as the phone and GTK (test-web.mjs drives it in a DOM).
   const css = await http(P, 'GET', '/ui.css', {});
   ok('ui.js: jump to latest in the chat and the group chat (a round button in the composer, the count, the view kept), its style served',
@@ -76,8 +94,17 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   ok('ui.js: a banner for a message in a chat not on the screen (its name and count, a tap opens it, gone after 4 s, none while locked), its style served',
     js.body.includes("class: 'inbanner'") && js.body.includes('bannerHere(\'chat\', c.did)') && js.body.includes('if (L.locked) { dropSheet(); bannerHide();') && js.body.includes('}, 4000);')
     && css.body.includes('.inbanner {') && css.body.includes('env(safe-area-inset-top)'));
+  // Copy and Select text (the computer's page serves the same ui.js; test-web.mjs drives them in a DOM). A message's sheet
+  // says Copy; "Copy text" is the reader's menu alone.
+  ok('ui.js: a held message has Copy (the page\'s clipboard, else the shell\'s copy, else Select text) and Select text (a screen of its own, Copy all); a code block its own Copy; served with their style',
+    (js.body.match(/copyRows\((m|x)\.text, after\)/g) ?? []).length === 2 && js.body.includes("title: t('Copy'), onclick: () => { const p = toClipboard(tx);") && js.body.includes("title: t('Select text')")
+    && js.body.includes("screen('select-text'") && js.body.includes("btn(t('Copy all')") && js.body.includes("typeof LOCAL?.copy === 'function'") && js.body.includes("class: 'copycode'")
+    && (js.body.match(/title: t\('Copy text'\)/g) ?? []).length === 1 && js.body.indexOf("title: t('Copy text')") > js.body.indexOf("screen('reader', {}") && css.body.includes('.seltext {') && /\.msg \.codeblock pre \{[^}]*overflow-x: auto;/.test(css.body));
   ok('ui.js: one notification per chat with a count ("3 new messages", reset when the chat opens), not "New message" again at each',
-    js.body.includes('`${n} new messages`') && js.body.includes('countLine(noteCount(tag, unreadOf(c)))') && js.body.includes('N.count.delete(tagOfChat(did))') && js.body.includes('N.count.delete(tagOfGroup(gid))'));
+    js.body.includes("t.n(n, '{n} new message', '{n} new messages')") && js.body.includes('countLine(noteCount(tag, unreadOf(c)))') && js.body.includes('N.count.delete(tagOfChat(did))') && js.body.includes('N.count.delete(tagOfGroup(gid))'));
+  ok('ui.js: a browser tab (no bridge) uses the browser\'s Notification while hidden, asked from Settings → Notifications; the title carries the Chats count',
+    js.body.includes("typeof LOCAL?.notify !== 'function' && !PROFILE_SHELL && !SHELL && typeof globalThis.Notification === 'function'") && js.body.includes('WEB_NOTE.requestPermission')
+      && js.body.includes('Notifications in this browser') && js.body.includes('if (!S.fatal) tabTitle();'));
   ok('ui.js: a notification refused for want of the permission brings the card back once a session, pointing to the system setting',
     js.body.includes("if (e?.check === 'notify_permission') notifyOff();") && js.body.includes('N.offSaid = true; N.denied = \'off\';') && js.body.includes('Settings → Apps → Sigelo → Notifications'));
   // The keeper of this computer (UI-API.md "Keeper", sigelo-agent-spend.ts): a sigelo-spend directory registered on this host,
@@ -374,6 +401,14 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     await tr('POST', '/api/transfers/send', { to: 'did:sigelo:zNope' }), await tr('POST', '/api/transfers/settings', { prefer: 'cheap' }), await tr('POST', '/api/transfers/direct', { contact: 'did:sigelo:zNope', on: 'yes' })];
   ok('ui transfers: unknown id 404 transfer_unknown; a bad id, no path, a bad prefer, on not a boolean 400; unknown contact 404 not_contact',
     JSON.stringify(tRef.map((r) => [r.status, r.j['error']?.check])) === JSON.stringify([[404, 'transfer_unknown'], [400, 'body'], [404, 'not_contact'], [400, 'body'], [400, 'body'], [400, 'body']]), JSON.stringify(tRef.map((r) => r.j)));
+  // Letting go (does a picture sent stay on the device?): the discard route is a phone's alone; a computer reads its files
+  // in place and never deletes one through the app.
+  const tDisc = await tr('POST', '/api/transfers/discard', { docs: ['ab'.repeat(16)] });
+  ok('ui transfers: no discard on a computer (404 route): the app deletes no file of the computer\'s', tDisc.status === 404 && tDisc.j['error']?.check === 'route', JSON.stringify(tDisc.j));
+  // Files of a deleted chat: a computer keeps no copies (its files stay where they are): nothing to count, none listed.
+  const [tKept, tOrph, tOrphDel] = [await tr('GET', '/api/files/kept'), await tr('GET', '/api/files/orphans'), await tr('POST', '/api/files/orphans/delete', { all: true })];
+  ok('ui transfers: a computer keeps none of a chat\'s files: kept 0 (the sheets show no box), none listed, delete all deletes none',
+    tKept.status === 200 && tKept.j['count'] === 0 && tKept.j['bytes'] === 0 && tOrph.j['count'] === 0 && tOrphDel.status === 200 && tOrphDel.j['deleted'] === 0, JSON.stringify([tKept.j, tOrph.j, tOrphDel.j]));
   const tSet = await tr('POST', '/api/transfers/settings', { tor: false, prefer: 'private' });
   ok('ui transfers: settings kept (tor off, prefer private), the tor daemon probed', tSet.status === 200 && tSet.j['tor'] === false && tSet.j['prefer'] === 'private' && typeof tSet.j['tor_daemon']?.serve === 'boolean', JSON.stringify(tSet.j));
   // UX review 10: the route (direct, relay, tor) for everyone and per contact; a send never asks.
@@ -385,19 +420,45 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     js.body.includes('function viewTransfers(') && js.body.includes('/api/transfers/accept') && js.body.includes('/api/transfers/decline') && js.body.includes("e?.check !== 'direct_ask'") && !js.body.includes('No tor daemon found')
     && !js.body.includes("'Tor only'") && js.body.includes("screen('set-privacy'") && js.body.includes("go('set-privacy')"));
   ok('ui.js: a person\'s Chat settings trimmed (UX review 11): "This is", Their files, how files go, online, Clear, Delete and Block under a folded More, its open state kept',
-    js.body.includes("h('details', { class: 'more', 'data-chat-more': did, ...(moreOpen && { open: true }) }, h('summary', null, 'More'),") && js.body.includes("more.addEventListener('toggle', () => { moreOpen = more.open === true; });"));
+    js.body.includes("h('details', { class: 'more', 'data-chat-more': did, ...(moreOpen && { open: true }) }, h('summary', null, t('More')),") && js.body.includes("more.addEventListener('toggle', () => { moreOpen = more.open === true; });"));
   ok('ui.js: the profile chip says the name only; the four words said once on the Profiles sheet; the switch hint only with two profiles or more (UX review 12)',
     js.body.includes("h('span', { class: 't' }, h('b', null, profileName()))") && !js.body.includes("h('b', null, profileName()), h('small'") && js.body.includes("'Your four words: people compare them with theirs to know it is really you.'")
     && js.body.includes('(S.profiles?.profiles?.length ?? 0) >= 2 && rows.length'));
   ok('ui.js: code in a bubble delimited (item 14): a block as one box with Copy (exactly its text), a fence closed only by as many backticks, inline code marked; no regex lookbehind (older WebKitGTK)',
     js.body.includes("return copy(safeText(body));") && js.body.includes("(FENCE_END.exec(l)?.[1].length ?? 0) >= f[1].length") && js.body.includes("h('code', { class: 'icode' }, m[3])") && !/\(\?<[!=]/.test(js.body));
+  ok('ui.js: the reader (a Markdown, HTML or text file in the app): opened from a chat, Files and a deleted chat\'s file by its bytes, Open with… the system\'s way; HTML rebuilt from an allowlist (no parser, nothing fetched); 2 MB shown at most; its style served',
+    js.body.includes("screen('reader', {}, () => {") && js.body.includes('const RD_MAX = 2 * 2 ** 20;') && js.body.includes("READ_EXT = { md: 'md', markdown: 'md', html: 'html', htm: 'html', txt: 'text', log: 'text', json: 'text', csv: 'text' }")
+    && js.body.includes("readerOpen({ name: r.name, size: r.size, read: () => fileRead(`id=${r.id}`), openWith: sysOpen })") && js.body.includes("openWith: sysOpen ?? (sysOpenable(o.name) ? () => openReceived(key, () => fileRead(q), true) : null)")
+    && js.body.includes("read: () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`), openWith: sys })") && js.body.includes("'Shown without scripts or remote content'") && js.body.includes("title: t('Open with…')")
+    && js.body.includes("const HTML_DROP = new Set('script style template iframe frame frameset object embed") && js.body.includes("el = ok ? docLink(u, []) : h('span');")
+    && !/DOMParser|srcdoc|createContextualFragment/.test(js.body) && css.body.includes('.reader { padding: var(--s4) var(--s4) var(--s8); max-width: 70ch;') && css.body.includes('.rnote {'));
   ok('ui.js: no question in the middle of a send (UX review 10): no "Direct with", no Allow direct; direct_ask takes the default route and sends again',
     !js.body.includes('Direct with') && !js.body.includes('Allow direct') && js.body.includes("backend.call('POST', '/api/transfers/settings', { route: ROUTE_DEFAULT })"));
   ok('ui.js: photos and files from every chat: one "+" (Photo, Camera, File), the shell\'s picker, a preview of at most 64 KB, one state word, a group\'s per member and "pair with them", Keep location, the accept rule\'s size, the phone app\'s no-path words, an agent\'s Attach, a contact\'s size in Chat settings',
-    js.body.includes("['camera', 'Camera', () => shoot(target, who)]") && js.body.includes("['image', 'Photo', () => pickAndSend(target, who, true)]") && js.body.includes("'/api/transfers/photo'") && js.body.includes("'/api/transfers/pick'") && js.body.includes('PHOTO_MAX = 64 * 1024') && js.body.includes('Full size from ${m.name}: pair with them')
-    && js.body.includes('Keep location in photos') && js.body.includes('Accept without asking up to') && js.body.includes("NO_DIRECT = 'Could not connect directly; try from your computer, or wait for the Pro relay path.'")
+    js.body.includes("['camera', t('Camera'), () => shoot(target, who)]") && js.body.includes("['image', t('Photo'), () => pickAndSend(target, who, true)]") && js.body.includes("'/api/transfers/photo'") && js.body.includes("'/api/transfers/pick'") && js.body.includes('PHOTO_MAX = 64 * 1024') && js.body.includes("Full size from {name}: pair with them', { name: m.name })")
+    && js.body.includes('Keep location in photos') && js.body.includes('Accept without asking up to') && js.body.includes("NO_DIRECT = t.k('Could not connect directly; try from your computer, or wait for the Pro relay path.')")
     && js.body.includes("'/api/transfers/open'") && js.body.includes("GM.set(fileChoices({ group: gid }, g.name, ts, false))") && js.body.includes("fileChoices({ to: did }, c.name, ts, !w)")
-    && js.body.includes("M.plus = ibtn('plus', 'Attach',") && js.body.includes("select('Their files without asking'") && js.body.includes("'/api/transfers/auto', { contact: did,"));
+    && js.body.includes("M.plus = ibtn('plus', t('Attach'),") && js.body.includes("select(t('Their files without asking')") && js.body.includes("'/api/transfers/auto', { contact: did,"));
+  ok('ui.js: Save to gallery (a photo or a video, sent or received) in the message sheet (its own rows, galleryRows) and the photo viewer; another file Save to Downloads; the bytes by GET /api/files/data?n=&any=1',
+    js.body.includes('...galleryRows(m, after),') && js.body.includes("title: media ? t('Save to gallery') : saveLabel()") && js.body.includes("btn(t('Save to gallery'), () => closeSheet().then(() => saveCopy(m, true))")
+    && js.body.includes("saveBytes(Number.isSafeInteger(m.n) ? `n=${m.n}&any=1` : `group=${encodeURIComponent(m.gid)}&mid=${m.mid}`, media)") && js.body.includes("backend.call('GET', `/api/files/data?${q}`)") && js.body.includes("typeof LOCAL?.saveGallery === 'function'"));
+  // Deleting a chat asks about its files: "Also delete its files" with their count and size, ticked, on Delete, Clear, Block and
+  // Leave group and Clear all history (askFiles, GET /api/files/kept); unticked they stay, under Files → From a deleted chat.
+  ok('ui.js: Delete chat, Clear, Block, Leave group and Clear all history ask "Also delete its files" (count and size, ticked; none kept: no box); Files lists those kept, Open, Save, Delete, Delete all',
+    js.body.includes("async function askFiles(o, q, label = t('Also delete its files'))") && js.body.includes("backend.call('GET', `/api/files/kept${q ? `?${q}` : ''}`)") && js.body.includes("k?.count > 0 ? h('input', { type: 'checkbox', checked: true,")
+    && (js.body.match(/await askFiles\(/g) ?? []).length === 8 && js.body.includes("`contact=${encodeURIComponent(did)}&forget=1`") && js.body.includes("`group=${encodeURIComponent(gid)}`") && js.body.includes("'Also delete their files'")
+    && js.body.includes("sec(t('From a deleted chat'))") && js.body.includes("btn(t('Delete all from deleted chats')") && js.body.includes("'/api/files/orphans/delete', { all: true }") && js.body.includes("'/api/files/orphans/open', { id: o.id }")
+    && js.body.includes("saveBytes(q, media)") && js.body.includes("const filesSay = (n, bytes) =>"));
+  ok('ui.js: a file received stays in the app (doc:): Open by its transfer, "Kept in the app" and Save to Downloads, never "In Downloads"; a group of contacts\' kept copies and received files in its Media and Files tabs (keptFileAct), Save to gallery on a kept group photo',
+    js.body.includes("/^(content|doc):/.test(r.saved ?? '')") && js.body.includes("r.saved && /^doc:/.test(r.saved) ? h('p', { class: 'help' }, t('Kept in the app, private to it. {saveLabel} lets your other apps see it.', { saveLabel: saveLabel() }))")
+    && js.body.includes("const actOf = (m) => (o.did ? fileAct(m, st.L, o.did) : m.kept || m.file?.transfer ? keptFileAct(m, o.gid) : homeFileAct(m, o.gid));")
+    && js.body.includes("const q = m.file?.transfer ? `id=${m.file.transfer}` : `group=${encodeURIComponent(gid)}&mid=${m.mid}`, key = `k:${q}`;")
+    && js.body.includes("photoImg(p, null, w.word, m.kept ? { ...m, gid: g.gid } : null)")
+    && js.body.includes("typeof m.gid === 'string' && typeof m.mid === 'string' && m.kept === true"));
+  ok('ui.js: the compose screen lets go what it did not send (Cancel, ×, left, past 8): POST /api/transfers/discard with those docs; a doc sent never, one still sending only once the send ends',
+    js.body.includes("void backend.call('POST', '/api/transfers/discard', { docs }).catch(() => {});") && js.body.includes('composeDrop([it]); a.draw();')
+    && js.body.includes("const cancel = () => { if (a && AT.cur === a) { AT.cur = null; if (!a.busy) composeDrop(a.items); } back(); };")
+    && js.body.includes('if (AT.cur !== a) { composeDrop(a.items); return; }') && js.body.includes('composeDrop(docs.slice(PICK_SEND_MAX));'));
   // The Session card (UI-API.md "Agent settings"): the computer page has its three routes, under the same token and Origin rules.
   const nope = 'did:sigelo:zNope';
   const hsr = [await tr('POST', '/api/host/dirs', { contact: nope, path: '' }), await tr('POST', '/api/host/session', { contact: nope, do: 'new' }), await tr('POST', '/api/host/login', { contact: nope, do: 'start' }),
@@ -483,6 +544,60 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   if (posixModes) {
     ok('ui: me.local.history.jsonl and me.local.ui.json are 0600', ['history.jsonl', 'ui.json'].every((x) => (statSync(join(humanDir, `me.local.${x}`)).mode & 0o777) === 0o600));
   }
+  // Request bodies (UI-API.md "Bodies"): 256 KiB a route; POST /api/market/assets the base64 of a 2 MiB file, of 64 MiB
+  // with digital: true; above, 413 body (a Content-Length over the cap before any byte is kept).
+  {
+    const MiB = 1024 * 1024, err = (r: Res): string => { try { return (JSON.parse(r.body) as { error: { check: string } }).error.check; } catch { return ''; } };
+    const big = await http(P, 'POST', '/api/send', W, { to: 'did:sigelo:zNope', text: 'x'.repeat(300 * 1024) });
+    ok('ui bodies: 256 KiB stays the cap of every other route (POST /api/send of 300 KiB → 413 body)', big.status === 413 && err(big) === 'body', `${big.status} ${big.body.slice(0, 200)}`);
+    const su = await http(P, 'PUT', '/api/market/catalog', W, { name: 'Body Shop', country: 'DE', currency: 'EUR' });
+    const clip = await http(P, 'POST', '/api/market/assets', W, { type: 'video/mp4', data: Buffer.alloc(MiB, 3).toString('base64') });
+    ok('ui bodies: POST /api/market/assets takes a 1 MiB clip (1.4 MB of JSON)', su.status === 200 && clip.status === 200 && JSON.parse(clip.body).size === MiB, `${su.status} ${clip.status} ${clip.body.slice(0, 200)}`);
+    const pdf = Buffer.alloc(10 * MiB, 7); pdf.write('%PDF-1.4');
+    const dg = await http(P, 'POST', '/api/market/assets', W, { digital: true, type: 'application/pdf', data: pdf.toString('base64') });
+    ok('ui bodies: digital: true takes a 10 MiB file (14 MB of JSON)', dg.status === 200 && JSON.parse(dg.body).size === 10 * MiB, `${dg.status} ${dg.body.slice(0, 200)}`);
+    const over = await http(P, 'POST', '/api/market/assets', W, { type: 'video/mp4', data: Buffer.alloc(3 * MiB, 3).toString('base64') });
+    ok('ui bodies: without digital: true, past the base64 of 2 MiB → 413 body', over.status === 413 && err(over) === 'body', `${over.status} ${over.body.slice(0, 200)}`);
+    // A Content-Length past the digital cap: refused at once, nothing kept (a few bytes sent, then the socket closed).
+    const early = await new Promise<Res>((resolve) => {
+      const r = request({ host: '127.0.0.1', port: P, method: 'POST', path: '/api/market/assets', headers: { Host: `127.0.0.1:${P}`, ...W, 'Content-Length': String(ui.DIGITAL_BODY_MAX + 1) } }, (res) => {
+        let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => { r.destroy(); resolve({ status: res.statusCode ?? 0, headers: res.headers, body: b }); });
+      });
+      r.on('error', () => resolve({ status: -1, headers: {}, body: '' }));
+      r.write('{"digital":true,"data":"');
+    });
+    ok('ui bodies: a Content-Length past the base64 of 64 MiB → 413 body before the body is read, Connection: close',
+      early.status === 413 && err(early) === 'body' && early.headers['connection'] === 'close' && ui.DIGITAL_BODY_MAX === Math.ceil(64 * MiB / 3) * 4 + 64 * 1024, `${early.status} ${early.body}`);
+    // The parse: a long value without escapes read from the bytes, the rest parsed; escapes, a key twice, not an object: as JSON.parse says.
+    const pb = (v: string): unknown => { try { return ui.parseBody(Buffer.from(v)); } catch (e) { return (e as { check?: string; status?: number }).status; } };
+    const long = 'A'.repeat(2 * MiB), esc = JSON.stringify({ a: 1, data: `${'B'.repeat(2 * MiB)}\n"` }), twice = `{"data":"${long}","data":"x"}`;
+    ok('ui bodies: parseBody: a long value out of the bytes as JSON.parse reads it; escapes, a duplicate key, nested and not-an-object as JSON.parse',
+      JSON.stringify(pb(JSON.stringify({ x: { y: '"{' }, data: long, n: [1, '}'] }))) === JSON.stringify({ x: { y: '"{' }, data: long, n: [1, '}'] })
+      && (pb(esc) as { data: string }).data === JSON.parse(esc).data && (pb(twice) as { data: string }).data === 'x'
+      && pb(`[${JSON.stringify(long)}]`) === 400 && pb(`{"data":"${long}"`) === 400 && JSON.stringify(pb('')) === '{}');
+    // Memory: a page server in a child whose V8 heap is capped at 24 MiB takes a 10 MiB file (14 MB of base64): the text
+    // is the bytes once and one string outside the heap, so the heap at the route grows by less than 4 MiB.
+    const child = spawn(process.execPath, ['--max-old-space-size=24', '--input-type=module', '-e', `
+      const { pageServer, UI_BODY_CAPS } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'sigelo-agent-ui.ts')).href)});
+      let port = 0;
+      const heap = () => Math.round(process.memoryUsage().heapUsed / 1024);
+      const { server, token } = pageServer({ port: () => port, has: () => true, caps: UI_BODY_CAPS, dispatch: async (m, u, b) => [200, m === 'GET' ? { heap: heap() } : { size: Buffer.from(b.data, 'base64').length, heap: heap() }] });
+      server.listen(0, '127.0.0.1', () => { port = server.address().port; console.log(JSON.stringify({ port, token })); });
+      process.stdin.on('end', () => process.exit(0)); process.stdin.resume();
+    `], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let cerr = ''; child.stderr.on('data', (d) => { cerr += d; });
+    const ci = await new Promise<{ port: number; token: string } | null>((resolve) => { child.stdout.once('data', (d) => resolve(JSON.parse(String(d)))); child.once('exit', () => resolve(null)); });
+    let base = NaN, at: Res = { status: 0, headers: {}, body: '' };
+    if (ci !== null) {
+      const CW = { 'X-Sigelo-Token': ci.token, Origin: `http://127.0.0.1:${ci.port}`, 'Content-Type': 'application/json' };
+      base = (JSON.parse((await http(ci.port, 'GET', '/api/x', CW)).body) as { heap: number }).heap;
+      at = await http(ci.port, 'POST', '/api/market/assets', CW, { digital: true, type: 'application/pdf', data: pdf.toString('base64') }).catch(() => at);
+    }
+    child.stdin.end();
+    const got = at.status === 200 ? JSON.parse(at.body) as { size: number; heap: number } : null;
+    ok('ui bodies: a 10 MiB upload under a 24 MiB V8 heap: 200, the heap at the route < 4 MiB over the page\'s own',
+      got !== null && got.size === 10 * MiB && got.heap - base < 4096, `${at.status} base ${base} KiB, at the route ${got?.heap} KiB ${cerr.slice(-300)}`);
+  }
   let second = '';
   try { await ui.startUi({ identity: human, agents: agentsDir, carrier: unreachable }); } catch (e) { second = (e as Error).message; }
   ok('ui: a second page on the same file is refused (pid lock)', second.includes(`is open in sigelo-agent ui (pid ${process.pid})`), second);
@@ -536,13 +651,21 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   const meRes = url ? await http(Number(url[1]), 'GET', '/api/me', { 'X-Sigelo-Token': url[2]! }) : null;
   ok('ui (CLI) after keeper --from-words: the page answers for the root identity of the words',
     kp.status === 0 && existsSync(made) && first?.did !== undefined && meRes?.status === 200 && (JSON.parse(meRes.body) as { did: string }).did === first.did, `${kp.stderr}\n${out}\n${err}`);
+  // A page runs on the file (the login service, service install --ui): ui again prints its address (opened in the browser
+  // without --no-open) instead of refusing; the address in <file>.ui.url, 0600, gone when the page stops.
+  const reopen = spawnSync('node', [CLI, 'ui', '--no-open'], { env, encoding: 'utf8' }), uf = ui.urlPath(made);
+  ok('ui (CLI) while a page runs on the file: its address printed (the same link), exit 0, "runs already"; the address file 0600',
+    reopen.status === 0 && url !== null && reopen.stdout.trim() === url[0] && reopen.stderr.includes('your page runs already') && readFileSync(uf, 'utf8').trim() === url[0]
+      && (!posixModes || (statSync(uf).mode & 0o777) === 0o600), reopen.stdout + reopen.stderr);
+  const busyApp = spawnSync('node', [CLI, 'ui', '--app'], { env, encoding: 'utf8', input: '' });
+  ok('ui --app while a page runs: still refused (a shell needs its own page)', busyApp.status !== 0, busyApp.stderr);
   const exited = new Promise<number | null>((r) => cli.on('close', r));
   cli.kill('SIGTERM');
   const code = await exited;
   // Windows has no SIGTERM: kill() ends the process at once, no handler runs and the lock file
   // stays; a dead pid in it holds nothing (lockHolder checks the pid), so the next ui starts.
   ok('ui (CLI): SIGTERM stops it, exit 0, lock gone (Windows: ended at once, the stale lock holds nothing)',
-    posixModes ? code === 0 && !existsSync(ui.lockPath(made)) : code !== 0 && ui.uiHolder(made) === null);
+    posixModes ? code === 0 && !existsSync(ui.lockPath(made)) && !existsSync(ui.urlPath(made)) : code !== 0 && ui.uiHolder(made) === null);
 
   // End to end against the relay the contact tests use, in this process.
   if (!hasRelay()) console.log(`SKIP ui end to end: ${NO_RELAY}`);
@@ -625,6 +748,14 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
         && readFileSync(join(A.dir, 'me.local.history.jsonl'), 'utf8').split('\n').filter(Boolean).length >= 3);
       const seenB = await until(async () => (await msgsOf(B, acc['contact'].did)).find((m) => m.dir === 'out' && m.status === 'seen'));
       ok('ui seen receipts: and back: bob\'s message seen once alice\'s page showed it', seenB !== undefined);
+      // Forwards (UI-API.md "Forwards"): fwd: true labels the text `forwarded` (carrier.mjs FWD_LABEL), both sides read fwd; never with re.
+      const fw = await A.call('POST', '/api/send', { to: bob!.did, text: 'passed on', fwd: true });
+      const fwRe = await A.call('POST', '/api/send', { to: bob!.did, text: 'x', fwd: true, re: fw['n'] }), fwBad = await A.call('POST', '/api/send', { to: bob!.did, text: 'x', fwd: 'yes' });
+      type Fw = { dir: string; text: string; label: string; fwd?: boolean };
+      const fwIn = await until(async () => ((await B.call('GET', `/api/messages?contact=${encodeURIComponent(acc['contact'].did)}`))['messages'] as Fw[]).find((m) => m.text === 'passed on'));
+      const fwOut = ((await A.call('GET', `/api/messages?contact=${encodeURIComponent(bob!.did)}`))['messages'] as Fw[]).find((m) => m.text === 'passed on');
+      ok('ui forwards: POST /api/send {fwd: true} → labelled forwarded; mine and theirs carry fwd: true; with re or not true → 400', fw['http'] === 200 && fw['label'] === 'forwarded'
+        && fwOut?.fwd === true && fwIn?.fwd === true && fwIn.label === 'forwarded' && fwRe['http'] === 400 && fwBad['http'] === 400, JSON.stringify([fw, fwIn, fwRe['error']]));
       const s0 = await B.call('GET', '/api/settings'), off = await B.call('POST', '/api/settings', { seen_receipts: false }), badSet = await B.call('POST', '/api/settings', { seen_receipts: 'no' });
       ok('ui settings: GET /api/settings has the chat defaults (seen_receipts on, alerts all and notify on, new_tier friend, new_presence off, no calls default); seen_receipts false kept; not a boolean → 400',
         s0['seen_receipts'] === true && s0['alerts'] === 'all' && s0['notify'] === true && !('calls' in s0) && s0['new_tier'] === 'friend' && s0['new_presence'] === false && off['seen_receipts'] === false && badSet['http'] === 400, JSON.stringify([s0, off]));
@@ -851,6 +982,16 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
           const back = await until(async () => ((await bc.inbox({ wait: 2 })).messages as { content: unknown; label: string }[]).find((m) => m.content === 'yes AB2C'));
           ok('ui approvals: Allow = POST /api/send {text: "yes CODE", re: n} → a reply quoting it (re.n the approval); the agent receives the text "yes AB2C"',
             ans['http'] === 200 && String(ans['label']).startsWith('re/') && out?.re?.n === ap?.n && out?.re?.dir === 'in' && back !== undefined && String(back.label).startsWith('re/'), JSON.stringify([ans, out, back]));
+          // Progress lines (label progress): never unread, never the chat's preview or time; the answer after them is.
+          await bc.send(op, 'working: Bash: ls', { label: 'progress' });
+          await bc.send(op, 'working: Read: a.ts', { label: 'progress' });
+          await bc.send(op, 'the answer', { label: '' });
+          type St = { did: string; unread: number; last: { text: string; at: number } | null };
+          const st = await until(async () => ((await A.call('GET', '/api/state'))['groups'].mine as St[]).find((c) => c.did === bd && c.unread > 0));
+          const r1 = await A.call('GET', `/api/messages?contact=${encodeURIComponent(bd)}`), from = r1['unread_from'];
+          const ins = (r1['messages'] as PM[]).filter((m) => m.dir === 'in' && (m.label === 'progress' || m.text === 'the answer'));
+          ok('ui progress lines: labelled progress in GET /api/messages; never unread (1: the answer, unread_from its n), never the preview (last: the answer)',
+            st?.unread === 1 && st.last?.text === 'the answer' && ins.map((m) => m.label).join() === 'progress,progress,' && from === ins[2]?.n, JSON.stringify([st, ins, from]));
         } finally { await bc.stop(); }
       }
       const taken = await A.call('POST', '/api/rename', { contact: group.mine[0] && (group.mine[0] as unknown as { did: string }).did, name: 'Bob B' });
@@ -1115,6 +1256,64 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   ok('search: nothing asked of the carrier (no send, no sync, no receipt, no relay)', called.length === 0, called.join());
   ok('search: foldMap and matchIn as units (İ, a decomposed é, an emoji cut whole)', P.foldMap('İstanbul').f.startsWith('i') && P.matchIn('café x', P.foldMap('CAFÉ').f)?.mark.join() === '0,5'
     && !/^…[\udc00-\udfff]/.test(P.matchIn('😀'.repeat(100) + 'hit', 'hit')?.snippet ?? ''));
+}
+
+// ── browse (UI-API.md "Browse"): GET /api/browse over a seeded history: a contact's media (a photo, a picture file), files,
+// voice and links (http and https only, trailing punctuation off, a signed message by its text), newest first; the counts;
+// a page and Load older (before); the index kept up to date as a record comes and dropped with the history; a group's from
+// its history; the refusals; and no call of the carrier (nothing fetched, nothing sent).
+{
+  type Item = { n?: number; mid?: string; dir: string; at: number; url?: string; host?: string; photo?: { sha256: string }; file?: { name: string }; voice?: { sha256: string; duration_s?: number }; text?: string };
+  type Ans = { chat: string; kind: string; counts: Record<string, number>; items: Item[]; older: number | null; skip?: string[]; error?: { check: string } };
+  type Page = { dispatch(m: string, u: URL, b?: unknown): Promise<[number, Ans]>; record(r: object): unknown };
+  const { contactModule } = await import('./sigelo-agent-contact.ts');
+  const P = await contactModule<{ makePage(o: object): Page; linksIn(t: string): { url: string; host: string }[] }>('page');
+  const A = 'did:sigelo:zAna', B = 'did:sigelo:zBo', GID = 'c'.repeat(32), called: string[] = [];
+  const person = (d: string, name: string) => ({ did: d, name, chain: [d], revoked: false, pair: null });
+  const real: Record<string, unknown> = { contacts: () => ({ contacts: [person(A, 'ana'), person(B, 'bo')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test' };
+  const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => { called.push(k); }) });
+  const sha = (c: string) => c.repeat(64), ph = { type: 'image/jpeg', data: '/9j/', w: 4, h: 3, sha256: sha('a'), size: 2000, name: 'p.jpg' }, vo = { name: 'v.webm', type: 'audio/webm', size: 900, sha256: sha('c'), duration_s: 7 };
+  const G = { list: () => [{ gid: GID, name: 'Trip', status: 'member' }],
+    history: () => [{ mid: 'm1', from: B, name: 'bo', photo: { ...ph, sha256: sha('d') }, content: 'Photo', received: 30 }, { mid: 'm2', from: B, name: 'bo', voice: vo, content: 'Voice message', received: 40 },
+      { mid: 'm3', mine: true, content: 'map at https://maps.example/x', received: 50 }] };
+  const st = 'Read https://signed.example/doc\n-- Signed with sigelo by able baker charlie delta. Check it in the sigelo app.\nsigelo-statement/0 aHR0cHM6Ly9oaWRkZW4uZXhhbXBsZQ';
+  const lines = [{ n: 1, at: 10, kind: 'in', did: A, text: 'see https://example.org/a, and http://x.test/b?c=1.' }, { n: 2, at: 20, kind: 'out', did: A, text: 'Photo', label: 'sigelo-photo/0', photo: ph },
+    { n: 3, at: 30, kind: 'in', did: A, text: 'file report.pdf', label: 'sigelo-file/0', file: { name: 'report.pdf', size: 1200, sha256: sha('b'), via: 'relay', transfer: null }, saved: '/tmp/report.pdf' },
+    { n: 4, at: 40, kind: 'in', did: A, text: 'file cat.JPG', file: { name: 'cat.JPG', size: 3000, sha256: sha('e'), via: 'relay', transfer: null } },
+    { n: 5, at: 50, kind: 'in', did: A, text: 'Voice message', label: 'sigelo-voice/0', voice: vo }, { n: 6, at: 60, kind: 'in', did: A, text: st, label: 'sigelo-statement/0' },
+    { n: 7, at: 70, kind: 'in', did: A, text: 'ftp://no.example and https://example.org/a' }, { n: 8, at: 80, kind: 'in', did: B, text: 'https://other.example' },
+    { n: 9, at: 90, kind: 'event', type: 'paired', did: A, name: 'ana' }];
+  const page = P.makePage({ makeCarrier: () => carrier, link: {}, linksFile: 'links.json', groups: G, groupsFile: 'groups.json', enrolFile: null, codeKind: () => 'invite', unlogged: /^$/,
+    store: { readHistory: () => lines.map((l) => JSON.stringify(l) + '\n').join(''), append() {}, clearHistory() {}, readData: () => null, writeData() {} },
+    hooks: { me: () => ({ did: 'did:sigelo:zMe', original: 'did:sigelo:zMe', chain: ['did:sigelo:zMe'] }), defer() {}, every() {} } });
+  const look = async (qs: string) => { const [status, body] = await page.dispatch('GET', new URL(`http://127.0.0.1/api/browse?${qs}`)); return { status, ...body }; };
+  const a = `contact=${encodeURIComponent(A)}`, links = await look(`${a}&tab=links`);
+  ok('browse: a contact\'s counts by tab (a picture file is media; ftp left out; a call or an event in none)', links.status === 200 && links.kind === 'contact' && JSON.stringify(links.counts) === '{"media":2,"files":1,"voice":1,"links":4}', JSON.stringify(links.counts));
+  ok('browse: links newest first, each with its host, trailing punctuation off; a signed message by its text, never its statement line',
+    links.items.map((x) => `${x.n}:${x.host}:${x.url}`).join(' ') === '7:example.org:https://example.org/a 6:signed.example:https://signed.example/doc 1:x.test:http://x.test/b?c=1 1:example.org:https://example.org/a' && links.older === null,
+    links.items.map((x) => `${x.n}:${x.url}`).join(' '));
+  const media = await look(`${a}&tab=media`), files = await look(`${a}&tab=files`), voice = await look(`${a}&tab=voice`);
+  ok('browse: media (the photo, the picture file), files, voice: each as GET /api/messages gives it', media.items.map((x) => x.n).join() === '4,2' && media.items[1]!.photo?.sha256 === sha('a') && media.items[0]!.file?.name === 'cat.JPG'
+    && files.items.map((x) => x.file?.name).join() === 'report.pdf' && files.items[0]!.text === 'file report.pdf' && voice.items[0]!.voice?.duration_s === 7, JSON.stringify(files.items[0]));
+  ok('browse: files say the photos\' and voice messages\' sha256 (their transfers are not files)', JSON.stringify(files.skip) === JSON.stringify([sha('a'), sha('c')]) && media.skip === undefined, JSON.stringify(files.skip));
+  const p1 = await look(`${a}&tab=links&limit=3`), p2 = await look(`${a}&tab=links&limit=3&before=${p1.older}`);
+  ok('browse: a page (limit), then Load older (before = older) to the oldest', p1.items.length === 3 && p1.older === 1 && p2.items.map((x) => x.url).join() === 'https://example.org/a' && p2.older === null, `${p1.older} ${p2.items.length}`);
+  page.record({ kind: 'in', did: A, text: 'new one: https://new.example/x)' });
+  page.record({ kind: 'in', did: B, text: 'not hers: https://b.example' });
+  const after = await look(`${a}&tab=links`);
+  ok('browse: the index kept up to date as a record comes (that chat\'s only)', after.counts.links === 5 && after.items[0]!.url === 'https://new.example/x', JSON.stringify(after.counts));
+  const g = await look(`group=${GID}&tab=media`), gl = await look(`group=${GID}&tab=links`);
+  ok('browse: a group\'s from its history (photo, voice, links; no pins in a group of contacts)', g.kind === 'group' && JSON.stringify(g.counts) === '{"media":1,"files":0,"voice":1,"links":1}' && g.items[0]!.mid === 'm1' && g.items[0]!.dir === 'in'
+    && gl.items[0]!.host === 'maps.example' && gl.items[0]!.dir === 'out', JSON.stringify(g.counts));
+  const bad = await look(`${a}&tab=gifs`), both = await look(`${a}&group=${GID}&tab=media`), none = await look('tab=media'), nog = await look(`group=${'b'.repeat(32)}&tab=media`), lim = await look(`${a}&tab=media&limit=61`), who = await look('contact=did:sigelo:zGone&tab=media');
+  ok('browse: a wrong tab, both or neither chat, a limit over the page → 400; no such group → 404 group_unknown; a stranger → 404 not_contact',
+    [bad, both, none, lim].every((x) => x.status === 400) && nog.status === 404 && nog.error?.check === 'group_unknown' && who.status === 404 && who.error?.check === 'not_contact');
+  await page.dispatch('POST', new URL('http://127.0.0.1/api/history/clear'), { contact: A });
+  const cleared = await look(`${a}&tab=links`);
+  ok('browse: a chat cleared, its index with it', cleared.status === 200 && cleared.counts.links === 0 && cleared.items.length === 0, JSON.stringify(cleared.counts));
+  ok('browse: nothing asked of the carrier (nothing fetched, nothing sent)', called.length === 0, called.join());
+  ok('browse: linksIn as a unit (http and https, each once, a bracket and a full stop off)', JSON.stringify(P.linksIn('(https://a.example/p). http://a.example/p https://a.example/p javascript:x')) === '[{"url":"https://a.example/p","host":"a.example"},{"url":"http://a.example/p","host":"a.example"}]',
+    JSON.stringify(P.linksIn('(https://a.example/p). http://a.example/p https://a.example/p')));
 }
 
 // ── home groups in the page (design/groups-build.md step 6): test-ui-home.ts, four pages on the in-process relay.

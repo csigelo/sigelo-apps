@@ -37,13 +37,23 @@ export interface Control { id: string; key: string; scope: Scope; ctr: number; c
 // The wallet (sigelo-agent-wallet.ts): its state, history and the price are read (the balance is the computer's, shown to
 // whoever reads the chats); a sync, a receive address and its note are chat; Send (money leaves), the wallet service and
 // the node are all.
-const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'GET /api/search', 'GET /api/links', 'GET /api/agents/workers', 'GET /api/groups', 'GET /api/groups/history', 'GET /api/groups/requests', 'GET /api/groups/file', 'POST /api/groups/events', 'GET /api/transfers',
-  'GET /api/wallet', 'GET /api/wallet/history', 'GET /api/wallet/tx', 'GET /api/price', 'GET /api/picture', 'GET /api/attestations', 'POST /api/statement/check'];
+const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'GET /api/search', 'GET /api/browse', 'GET /api/links', 'GET /api/agents/workers', 'GET /api/groups', 'GET /api/groups/history', 'GET /api/groups/requests', 'GET /api/groups/file', 'POST /api/groups/events', 'GET /api/transfers',
+  'GET /api/wallet', 'GET /api/wallet/history', 'GET /api/wallet/tx', 'GET /api/price', 'GET /api/picture', 'GET /api/attestations', 'POST /api/statement/check',
+  // Files of a deleted chat: what a delete would take, and those kept (a computer keeps none: the sheets show no box).
+  'GET /api/files/kept', 'GET /api/files/orphans',
+  // The market (MARKET.md): the own catalog, the requests, the notice, the categories, a picture kept here.
+  'GET /api/market/catalog', 'GET /api/market/requests', 'GET /api/market/notice', 'GET /api/market/taxonomy', 'GET /api/market/assets',
+  // The profile (PROFILE.md): the own one, the kept list, a file kept here.
+  'GET /api/profile', 'GET /api/profile/kept', 'GET /api/profile/assets'];
 const CHAT = [...READ, 'POST /api/send', 'POST /api/accept', 'POST /api/invite', 'POST /api/invite/cancel', 'POST /api/public/approve', 'POST /api/public/refuse', 'POST /api/public/set', 'POST /api/words', 'POST /api/rename', 'POST /api/tag', 'POST /api/sync',
   'POST /api/links/answer', 'POST /api/pow/try', 'POST /api/wallet/sync', 'POST /api/wallet/receive', 'POST /api/wallet/label', 'POST /api/groups/send', 'POST /api/groups/create', 'POST /api/groups/add', 'POST /api/groups/rename', 'POST /api/groups/join', 'POST /api/groups/share', 'POST /api/groups/dismiss', 'POST /api/picture',
   'POST /api/groups/preview', 'POST /api/groups/sync', 'POST /api/groups/history',
   // Home groups in the chat (design/groups-build.md step 7): what a member writes; a delete and a pin (moderation) and the picture are all.
-  'POST /api/groups/react', 'POST /api/groups/edit', 'POST /api/groups/poll', 'POST /api/groups/vote', 'POST /api/groups/poll_end', 'POST /api/groups/file'];
+  'POST /api/groups/react', 'POST /api/groups/edit', 'POST /api/groups/poll', 'POST /api/groups/vote', 'POST /api/groups/poll_end', 'POST /api/groups/file',
+  // The market: a search asks sellers in this identity's name (browsing is named), a request and its answer pair as accept does.
+  'GET /api/market/search', 'POST /api/market/fetch', 'POST /api/market/request', 'POST /api/market/requests/answer',
+  // The profile: another's asked in this identity's name (its publisher sees who asks), kept or forgotten.
+  'GET /api/profile/view', 'POST /api/profile/fetch', 'POST /api/profile/keep', 'POST /api/profile/forget'];
 const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/notify', 'POST /api/history/clear', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
   'POST /api/groups/remove', 'POST /api/groups/leave', 'POST /api/groups/role', 'POST /api/groups/brake',
   // Home groups (design/groups-build.md step 6): running one (links, requests, roles, removals, settings, its end) is all.
@@ -59,7 +69,11 @@ const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence'
   'POST /api/wallet/review', 'POST /api/wallet/send', 'GET /api/wallet/services', 'POST /api/wallet/service', 'GET /api/wallet/nodes', 'POST /api/wallet/node',
   'POST /api/statement/sign',
   // A standby's "Get the file" (multi-device M2): the seat sends a file's bytes to this device.
-  'POST /api/files/fetch'];
+  'POST /api/files/fetch', 'POST /api/files/orphans/delete',
+  // The market: what is sold and in whose name (setup, entries, pictures, publishing, the notice) is the operator's.
+  'PUT /api/market/catalog', 'POST /api/market/entries', 'PUT /api/market/entries/:id', 'DELETE /api/market/entries/:id', 'POST /api/market/assets', 'POST /api/market/publish', 'POST /api/market/unpublish', 'POST /api/market/notice/ack',
+  // The profile: what is shown in this identity's name (the profile, a post, a file, publishing) is the operator's.
+  'PUT /api/profile', 'POST /api/profile/assets', 'POST /api/profile/story', 'DELETE /api/profile/story', 'POST /api/profile/publish'];
 export const SCOPES: Record<Scope, ReadonlySet<string>> = { read: new Set(READ), chat: new Set(CHAT), all: new Set(ALL) };
 export const isScope = (s: unknown): s is Scope => s === 'read' || s === 'chat' || s === 'all';
 /** Moving keys needs a human at the computer: never remote, whatever the scope. */
@@ -101,13 +115,15 @@ export async function remoteCall(scope: Scope, msg: { method: string; path: stri
   if (deviceRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'device routes are never remote: moving keys needs a human at the computer' } }];
   if (seatRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'the seat is never remote: taking it needs a human at that device' } }];
   // The device's own (its picker, its camera, opening a file there): a human holding that phone, never a control.
-  if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
+  if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part', '/api/transfers/discard'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
   // A call holds the microphone of the device whose page took it: a human there, never a control.
   if (url.pathname === '/api/calls' || url.pathname.startsWith('/api/calls/')) return [403, { error: { check: 'remote', message: 'calls are never remote: a call is taken on the device that rings' } }];
   if (url.pathname === '/api/transfers/send') return [403, { error: { check: 'remote', message: 'sending a file of the computer by its path is never remote: a human at the computer picks it' } }];
   if (url.pathname === '/api/files/data') return [403, { error: { check: 'remote', message: 'the files received on the computer are never read remotely: save them there' } }];
-  if (!SCOPES[scope].has(`${msg.method} ${url.pathname}`)) {
-    return routes[`${msg.method} ${url.pathname}`] ? [403, { error: { check: 'scope', message: `${msg.method} ${url.pathname} is outside this control's scope (${scope})` } }]
+  // A route with an id in its path is checked by its pattern (page.mjs routeKey).
+  const key = /^\/api\/market\/entries\/[a-z0-9]{4,12}$/.test(url.pathname) ? `${msg.method} /api/market/entries/:id` : `${msg.method} ${url.pathname}`;
+  if (!SCOPES[scope].has(key)) {
+    return routes[key] ? [403, { error: { check: 'scope', message: `${msg.method} ${url.pathname} is outside this control's scope (${scope})` } }]
       : [404, { error: { check: 'route', message: `no ${msg.method} ${url.pathname}` } }];
   }
   if (typeof b !== 'object' || b === null || Array.isArray(b)) return [400, { error: { check: 'body', message: 'a JSON object' } }];
@@ -161,7 +177,7 @@ export function openRequest(controls: Record<string, Control>, raw: unknown): { 
   let msg: unknown;
   try { msg = JSON.parse(Buffer.from(plain).toString('utf8')); } catch { return null; }
   const m = msg as { method?: unknown; path?: unknown };
-  if (typeof msg !== 'object' || msg === null || (m.method !== 'GET' && m.method !== 'POST') || typeof m.path !== 'string') return null;
+  if (typeof msg !== 'object' || msg === null || !['GET', 'POST', 'PUT', 'DELETE'].includes(m.method as string) || typeof m.path !== 'string') return null;
   return { name: hit[0], c: hit[1], ctr: ctr as number, msg: msg as { method: string; path: string; body?: unknown } };
 }
 /** The answer to an opened request, sealed under its control's key and ctr. */

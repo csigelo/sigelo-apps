@@ -4,7 +4,7 @@
 // as approvals, errors, the agent's exit, close; then the CLI's argument checks.
 //   node test-acp.ts   → ALL PASS test-acp.ts (n ok)
 import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { done, ok, tmpHome } from './test-helpers.ts';
 import * as A from './sigelo-agent-acp.ts';
@@ -64,7 +64,7 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   ok('…and the new session takes the next message (the hosting note again)', c.input('hey') === 'turn' && await has((t) => t === 'echo: hey (2 blocks)'), JSON.stringify(sent));
   // Commands (sigelo-agent-host.ts "Commands"): host acp answers /status and /help, and /new is ACP's session/new; the rest go as typed.
   sent.length = 0;
-  ok('host acp /status: the host\'s lines, no prompt to the agent', c.input('/status') === 'command' && await has((t) => t.startsWith('Model: ') && t.includes('\nSession: ')) && !logged().some((m) => JSON.stringify(m.params ?? {}).includes('/status')), JSON.stringify(sent));
+  ok('host acp /status: the host\'s lines, no prompt to the agent; an agent that offers no settings says so', c.input('/status') === 'command' && await has((t) => t.startsWith('Agent: fake over ACP: ready, up under a minute\nSettings: none offered over ACP\n') && t.includes('\nSession: ')) && !logged().some((m) => JSON.stringify(m.params ?? {}).includes('/status')), JSON.stringify(sent));
   const news = logged().filter((m) => m.method === 'session/new').length;
   sent.length = 0;
   ok('host acp /new: the child stopped, a new one, initialize and session/new again; one line, no "session restarted"', c.input('/new') === 'command' && await has((t) => t === 'a new fake session: the conversation starts afresh; this chat stays')
@@ -107,8 +107,8 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
 }
 {
   const { c, sent, has } = core({ env: { FAKE_ACP_AUTH: '1' }, failN: 1 });
-  ok('session/new needs a login (-32000) → unavailable, sign it in on this machine, the agent\'s methods named (never the login flow of the phone)',
-    await has((t) => t.startsWith('fake is unavailable here: the session failed: the ACP agent needs signing in on this machine first (fake login)')), JSON.stringify(sent));
+  ok('session/new needs a login (-32000) → "did not start" (sign it in on this machine, the agent\'s methods named; never the login flow of the phone), no "session started"',
+    await has((t) => t === 'fake did not start: the ACP agent needs signing in on this machine first (fake login): sign it in there, it is tried again; trying again; your messages are kept until it is back') && !sent.some((x) => x.t.includes('session started')), JSON.stringify(sent));
   await c.close();
 }
 {
@@ -121,14 +121,171 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   ok('a command not on PATH → unavailable, said', await has((t) => t.includes('no no-such-acp-agent-here command on this machine\'s PATH')), JSON.stringify(sent));
   await c.close();
 }
+// ── whether the agent runs (Caps.agent): started at once, failed, ready ───────────────────────────────
+{
+  rmSync(LOG, { force: true });
+  const caps: H.Caps[] = [];
+  const { c, sent, has } = core({ env: { FAKE_ACP_CONFIG: 'full', FAKE_ACP_LOG: LOG }, caps: async (x) => { caps.push(x); } });
+  ok('host acp starts the agent at once, no message needed: initialize and session/new; caps agent starting, then ready with its name and version',
+    await until(() => caps.at(-1)?.agent?.state === 'ready') && logged().some((m) => m.method === 'session/new') && !logged().some((m) => m.method === 'session/prompt')
+      && caps.some((x) => x.agent?.state === 'starting') && caps.at(-1)!.agent!.name === 'Fake Agent' && caps.at(-1)!.agent!.version === '1.2.3' && Number.isInteger(caps.at(-1)!.agent!.since)
+      && await has((t) => t === 'fake session started: tools ask you first (approve CODE?)') && !sent.some((x) => x.t.includes('is ready')), JSON.stringify([caps.map((x) => x.agent), sent]));
+  await c.close();
+}
+{
+  const broken = join(home, 'broken');
+  writeFileSync(broken, '');
+  const caps: H.Caps[] = [];
+  const { c, sent, has } = core({ env: { FAKE_ACP_BROKEN: broken }, caps: async (x) => { caps.push(x); }, failN: 50, backoff: [30, 60] });
+  ok('an agent that does not start: caps agent failed, why; "did not start: <why>; trying again" said once, never "session started" or "session restarted"',
+    await has((t) => t === 'fake did not start: broken here (-32603); trying again; your messages are kept until it is back') && await until(() => caps.filter((x) => x.agent?.state === 'failed').length >= 3)
+      && caps.at(-1)!.agent!.why!.includes('broken here') && sent.filter((x) => x.t.startsWith('fake did not start')).length === 1 && !sent.some((x) => /session (started|restarted)/.test(x.t)), JSON.stringify([sent, caps.at(-1)?.agent]));
+  sent.length = 0;
+  ok('…/status: not starting, its reason, the last failure', c.input('/status') === 'command' && await has((t) => /^Agent: fake over ACP: (not starting: .*broken here|starting)/.test(t) && t.includes('\nLast failure: ') && t.includes('broken here')), JSON.stringify(sent));
+  rmSync(broken);
+  ok('…it comes up: "fake is ready" once, then the mode line; caps agent ready', await has((t) => t === 'fake is ready') && await has((t) => t.startsWith('fake session started'))
+    && await until(() => caps.at(-1)?.agent?.state === 'ready') && sent.filter((x) => x.t === 'fake is ready').length === 1, JSON.stringify(sent));
+  await c.close();
+}
+// ── the agent's settings (the app's Agent settings over ACP) ──────────────────────────────────────
+{
+  const caps: H.Caps[] = [], last = (): H.Caps => caps.at(-1)!, f = (k: string) => last().fields.find((x) => x.key === k);
+  const { c, sent, has } = core({ env: { FAKE_ACP_CONFIG: 'full', FAKE_ACP_LOG: LOG }, caps: async (x) => { caps.push(x); } });
+  const set = async (x: unknown): Promise<string> => { const n = caps.length, r = c.setting(x); await until(() => caps.length > n); await new Promise((ok) => setTimeout(ok, 50)); return r; };
+  await until(() => caps.some((x) => x.fields.length > 0));
+  ok('acpOptions: select config options (groups flattened, boolean ones left out); legacy modes only for a category they lack',
+    JSON.stringify(A.acpOptions([{ id: 'm', name: 'M', category: 'model', currentValue: 'a', options: [{ group: 'g', name: 'G', options: [{ value: 'a', name: 'A' }] }] }, { id: 'b', type: 'boolean', currentValue: true }],
+      { currentModeId: 'x', availableModes: [{ id: 'x' }] }, { currentModelId: 'z', availableModels: [{ modelId: 'z', name: 'Zed' }] }))
+      === '[{"id":"m","name":"M","category":"model","value":"a","options":[{"value":"a","name":"A"}],"via":"config"},{"id":"mode","name":"Mode","category":"mode","value":"x","options":[{"value":"x","name":"x"}],"via":"mode"}]');
+  ok('host acp caps: model, effort (thought_level), permissionMode (a permission-like mode), then the agent\'s own (style) under its id; labels the agent\'s names; no boolean; settable at once (now); the note names the agent',
+    last().fields.filter((x) => x.key !== 'progress').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:small,effort:Thinking:low,permissionMode:Approvals:ask,style:Style:terse'
+      && f('effort')!.options.map((x) => x.label).join() === 'Low,High' && f('model')!.options.map((x) => x.value).join() === 'small,big' && last().fields.every((x) => x.off === undefined)
+      && last().now === true && last().note === 'Fake Agent 1.2.3 over ACP', JSON.stringify(last()));
+  ok('…its commands: /model and /effort (it offers both), /new /clear /status /help', (last().commands ?? []).map((x) => x.name).join() === 'new,clear,model,effort,progress,status,help', JSON.stringify(last().commands));
+  ok('…a setting goes to the agent at once: session/set_config_option {configId, value}, the caps again with the answer\'s value',
+    await set({ key: 'model', value: 'big' }) === 'next' && await until(() => f('model')?.value === 'big')
+      && logged().some((m) => m.method === 'session/set_config_option' && m.params?.['configId'] === 'model' && m.params['value'] === 'big' && m.params['sessionId'] === 'sess-1'), JSON.stringify(last()));
+  ok('…the agent\'s own option too, by its id', await set({ key: 'style', value: 'terse' }) === 'next' && await set({ key: 'effort', value: 'high' }) === 'next' && await until(() => f('effort')?.value === 'high'), JSON.stringify(last()));
+  ok('…the agent refusing it: the value kept, its error in the note', await set({ key: 'style', value: 'chatty' }) === 'next' && await until(() => /^Style not changed: not allowed now/.test(last().note ?? '')) && f('style')?.value === 'terse', JSON.stringify(last()));
+  ok('…a value it does not offer, a key it does not have: refused, said', await set({ key: 'model', value: 'huge' }) === 'refused' && last().note === 'Model: not one of its choices'
+    && await set({ key: 'web', value: 'true' }) === 'refused' && last().note === 'web: not one of its choices', JSON.stringify(last()));
+  sent.length = 0;
+  ok('/model: the value and its choices; /model small: set now', c.input('/model') === 'command' && await has((t) => t === 'Model: Big; choices: small, big')
+    && c.input('/model small') === 'command' && await has((t) => t === 'Model: Small now') && f('model')?.value === 'small', JSON.stringify(sent));
+  ok('/help lists the choices of /model and /effort; /status names the agent and its settings', c.input('/help') === 'command' && await has((t) => t.includes('/model [value|list]: show or set the model (small, big)'))
+    && c.input('/status') === 'command' && await has((t) => t.startsWith('Agent: Fake Agent 1.2.3 over ACP: ready, up under a minute\nModel: Small\nThinking: High\nApprovals: Ask first\nStyle: Terse\n')), JSON.stringify(sent));
+  const n = caps.length;
+  ok('config_option_update from the agent → the caps again, its value', c.input('switch') === 'turn' && await has((t) => t === 'switched') && await until(() => caps.length > n && f('model')?.value === 'big'), JSON.stringify(last()));
+  await c.close();
+}
+{
+  const caps: H.Caps[] = [], last = (): H.Caps => caps.at(-1)!, f = (k: string) => last().fields.find((x) => x.key === k);
+  const { c, sent, has } = core({ env: { FAKE_ACP_CONFIG: 'legacy', FAKE_ACP_LOG: LOG }, caps: async (x) => { caps.push(x); } });
+  await until(() => caps.some((x) => x.fields.length > 0));
+  ok('a legacy agent (modes, models; no configOptions): model; its modes (not permission ones) a field of their own; no note',
+    last().fields.filter((x) => x.key !== 'progress').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:m1,mode:Mode:code' && f('model')!.options.map((x) => x.label).join() === 'Model One,Model Two' && last().note === undefined, JSON.stringify(last()));
+  ok('…set: session/set_mode, session/set_model', c.setting({ key: 'mode', value: 'architect' }) === 'next' && c.setting({ key: 'model', value: 'm2' }) === 'next'
+    && await until(() => f('mode')?.value === 'architect' && f('model')?.value === 'm2')
+    && logged().some((m) => m.method === 'session/set_mode' && m.params?.['modeId'] === 'architect') && logged().some((m) => m.method === 'session/set_model' && m.params?.['modelId'] === 'm2'), JSON.stringify(last()));
+  ok('…/effort is not its (none offered): it goes to the agent as typed', c.input('/effort high') === 'turn' && await has((t) => t === 'echo: /effort high (2 blocks)'), JSON.stringify(sent));
+  c.setting({ key: 'mode', value: 'code' });
+  await until(() => f('mode')?.value === 'code');
+  ok('…current_mode_update → the caps again', c.input('mode') === 'turn' && await until(() => f('mode')?.value === 'architect'), JSON.stringify(last()));
+  await c.close();
+}
+{
+  const caps: H.Caps[] = [];
+  const { c } = core({ caps: async (x) => { caps.push(x); } });
+  ok('an agent that offers nothing: the three, each off "<name> offers no settings over ACP"; no /model, /effort',
+    await until(() => caps.some((x) => x.fields.length > 0)) && caps.at(-1)!.fields.filter((x) => x.key !== 'progress').map((x) => `${x.key}:${x.off}`).join() === 'model:fake offers no settings over ACP,effort:fake offers no settings over ACP,permissionMode:fake offers no settings over ACP' && caps.at(-1)!.fields.find((x) => x.key === 'progress')?.off === undefined
+      && !(caps.at(-1)!.commands ?? []).some((x) => x.name === 'model' || x.name === 'effort'), JSON.stringify(caps.at(-1)));
+  await c.close();
+}
+// ── the conversation across host restarts (session/load) ─────────────────────────────────────────
+{
+  const STORE = join(home, 'sessions.json'), LOAD = { FAKE_ACP_LOAD: '1', FAKE_ACP_STORE: STORE, FAKE_ACP_LOG: LOG };
+  rmSync(LOG, { force: true }); rmSync(STORE, { force: true });
+  const k1 = H.memSession();
+  let { c, sent, has } = core({ env: LOAD, session: k1 });
+  ok('host acp keeps the ACP session id beside the spool: blank until a turn of its own ended, then kept',
+    await has((t) => t.startsWith('fake session started')) && await until(() => k1.get()?.id === 'sess-1') && k1.get()!.blank === true
+      && c.input('one') === 'turn' && await has((t) => t === 'echo: one (2 blocks)') && await until(() => k1.get()?.blank === undefined) && k1.get()!.cwd === process.cwd(), JSON.stringify([k1.all, sent]));
+  await c.close();
+  rmSync(LOG, { force: true });
+  const k2 = H.memSession(k1.get()), caps: H.Caps[] = [];
+  ({ c, sent, has } = core({ env: LOAD, session: k2, progress: [0, 8, 60_000], caps: async (x) => { caps.push(x); } }));
+  const ld = (): Record<string, unknown> | undefined => logged().find((m) => m.method === 'session/load')?.params;
+  ok('host restart, the agent offers loadSession: session/load {sessionId, cwd, mcpServers}, no session/new; "Back. Same conversation." before the mode line',
+    await has((t) => t.startsWith('fake session started')) && ld()?.['sessionId'] === 'sess-1' && ld()?.['cwd'] === process.cwd() && JSON.stringify(ld()?.['mcpServers']) === '[]'
+      && !logged().some((m) => m.method === 'session/new') && sent[0]?.t === H.RESUMED_LINE && sent[1]?.t.startsWith('fake session started') === true, JSON.stringify([sent, logged().map((m) => m.method)]));
+  ok('…the replayed history is ignored: no old answer sent again, no progress line for its tool calls', !sent.some((x) => x.t.includes('echo: one') || x.label === 'progress'), JSON.stringify(sent));
+  ok('…the next turn goes into the same session without the hosting note; /status and the caps say resumed',
+    c.input('two') === 'turn' && await has((t) => t === 'echo: two (1 blocks)') && c.input('/status') === 'command' && await has((t) => /\nConversation: resumed, under a minute old\n/.test(t))
+      && await until(() => caps.at(-1)?.session?.resumed === true) && k2.get()?.id === 'sess-1', JSON.stringify([sent, caps.at(-1)?.session]));
+  sent.length = 0;
+  ok('…/new: a new session, the old id never resumed (kept blank until the new one\'s, sess-2, blank too)', c.input('/new') === 'command' && await has((t) => t.startsWith('a new fake session'))
+    && await until(() => k2.get()?.id === 'sess-2') && k2.get()!.blank === true && k2.all.some((x) => x.id === 'sess-1' && x.blank === true), JSON.stringify(k2.all));
+  await c.close();
+  rmSync(LOG, { force: true });
+  ({ c, sent, has } = core({ env: LOAD, session: H.memSession(k2.get()) }));
+  ok('…started again after /new with no turn: fresh, silent (no session/load)', await has((t) => t.startsWith('fake session started')) && !logged().some((m) => m.method === 'session/load') && !sent.some((x) => x.t === H.RESUMED_LINE || x.t === H.RESUME_FAILED), JSON.stringify(sent));
+  await c.close();
+  rmSync(LOG, { force: true });
+  const gone = H.memSession({ ...k1.get()!, id: 'sess-gone' });
+  ({ c, sent, has } = core({ env: LOAD, session: gone }));
+  ok('session/load refused (an unknown session) → session/new; "Started a new conversation (the old one could not be resumed)", never "Back"; the new id kept',
+    await has((t) => t === H.RESUME_FAILED) && await has((t) => t.startsWith('fake session started')) && logged().some((m) => m.method === 'session/new') && !sent.some((x) => x.t === H.RESUMED_LINE)
+      && await until(() => gone.get()?.id !== 'sess-gone') && c.input('/status') === 'command' && await has((t) => t.includes('\nConversation: fresh\n')), JSON.stringify([sent, gone.all]));
+  await c.close();
+  rmSync(LOG, { force: true });
+  ({ c, sent, has } = core({ env: LOAD, session: H.memSession(k1.get()), noResume: true }));
+  ok('--no-resume: session/new, no session/load', await has((t) => t.startsWith('fake session started')) && !logged().some((m) => m.method === 'session/load'), JSON.stringify(sent));
+  await c.close();
+  rmSync(LOG, { force: true });
+  ({ c, sent, has } = core({ env: { FAKE_ACP_STORE: STORE, FAKE_ACP_LOG: LOG }, session: H.memSession(k1.get()) }));
+  ok('an agent without loadSession: session/new as before, nothing said about it; /status "not resumable over ACP: fake does not offer it"',
+    await has((t) => t.startsWith('fake session started')) && !logged().some((m) => m.method === 'session/load') && !sent.some((x) => x.t === H.RESUMED_LINE || x.t === H.RESUME_FAILED)
+      && c.input('/status') === 'command' && await has((t) => t.includes('\nConversation: not resumable over ACP: fake does not offer it\n')), JSON.stringify(sent));
+  await c.close();
+  ({ c, sent, has } = core({ sdk: A.acpSdk(CMD, { ...process.env, FAKE_ACP_HANG: 'new' }, 300), failN: 1 }));
+  ok('the start timeout (acpSdk startMs, host acp --start-timeout): session/new unanswered → "did not answer session/new within 0.3 s"',
+    await has((t) => t.includes('the ACP agent did not answer session/new within 0.3 s (host acp --start-timeout)')), JSON.stringify(sent));
+  await c.close();
+  ok('ACP_START_MS: 300 s', A.ACP_START_MS === 300_000);
+}
+// Link notices (sigelo-agent-host.ts linkNotice): host acp puts them before the next turn the same way, in the prompt's text block.
+{
+  rmSync(LOG, { force: true });
+  const told: string[][] = [];
+  const { c, sent, has } = core({ env: { FAKE_ACP_LOG: LOG }, linkTold: (ids) => { told.push(ids); } });
+  await has((t) => t.startsWith('fake session started'));
+  const text = H.linkNotice({ name: 'vps-b', did: 'did:sigelo:zB', link: { id: 'K7F3Q9ZP', purpose: 'review the pull requests', expires: null } }, 'kin');
+  c.linkNotices([{ id: 'did:sigelo:zB K7F3Q9ZP', text }]);
+  c.input('what');
+  await until(() => told.length === 1);
+  const pr = logged().filter((m) => m.method === 'session/prompt').map((m) => (m.params?.['prompt'] ?? []) as { text: string }[]);
+  ok('host acp: a link notice before the next turn: the hosting note, then the notice and the operator\'s text in one block; told once answered',
+    pr.length === 1 && pr[0]!.length === 2 && pr[0]![1]!.text === `${text}\n\nwhat` && JSON.stringify(told) === '[["did:sigelo:zB K7F3Q9ZP"]]', JSON.stringify(pr));
+  c.input('again');
+  await has((t) => t === 'echo: again (1 blocks)');
+  ok('…the turn after: the text alone', ((logged().filter((m) => m.method === 'session/prompt').at(-1)?.params?.['prompt'] ?? []) as { text: string }[])[0]?.text === 'again', JSON.stringify(sent));
+  await c.close();
+}
 ok('every fake agent stopped', await until(() => fakes() === 0), String(fakes()));
 
 // ── the CLI's arguments ───────────────────────────────────────────────────────────────────────────
 {
   const err = console.error; const lines: string[] = []; console.error = (s: string) => { lines.push(String(s)); };
-  const codes = [await H.main(['acp']), await H.main(['acp', '--quiet']), await H.main(['acp', '--model', 'x', '--identity', join(home, 'none.json'), '--', 'gemini']), await H.main(['codex'])];
+  const codes = [await H.main(['acp']), await H.main(['acp', '--quiet']), await H.main(['acp', '--model', 'x', '--identity', join(home, 'none.json'), '--', 'gemini']), await H.main(['codex']),
+    await H.main(['acp', '--start-timeout', 'soon', '--', 'gemini']), await H.main(['claude', '--start-timeout', '60', '--identity', join(home, 'none.json')])];
   console.error = err;
-  ok('host acp: no command after -- → 2; a host claude flag → 2; an unknown host → 2, naming both', codes.join() === '2,2,2,2' && lines.some((l) => l.includes('--permission-mode, --model, --install-sdk and --no-resume are host claude\'s')) && lines.some((l) => l.includes('host claude or host acp')), JSON.stringify(lines.map((l) => l.split('\n')[0])));
+  ok('host acp: no command after -- → 2; a host claude flag → 2; an unknown host → 2, naming both', codes.slice(0, 4).join() === '2,2,2,2' && lines.some((l) => l.includes('--permission-mode, --model and --install-sdk are host claude\'s')) && lines.some((l) => l.includes('host claude or host acp')), JSON.stringify(lines.map((l) => l.split('\n')[0])));
+  ok('--start-timeout: not a duration → 2; on host claude → 2 (host acp\'s); the usage names it', codes.slice(4).join() === '2,2' && lines.some((l) => l.includes('--start-timeout: whole seconds')) && lines.some((l) => l.includes('host claude: --start-timeout is host acp\'s')) && H.USAGE.includes('[--start-timeout <s|5m>]'), JSON.stringify(lines.map((l) => l.split('\n')[0])));
+}
+{
+  const help = (a: string[]) => spawnSync(process.execPath, [join(import.meta.dirname, 'cli.ts'), ...a], { env: { PATH: process.env['PATH'], HOME: home, SIGELO_KEY_PROVIDER: 'file' }, encoding: 'utf8' });
+  const h1 = help(['host', '--help']), h2 = help(['host', 'acp', '--help']);
+  ok('host --help, host acp --help: the usage first (host acp\'s --start-timeout in it), exit 0, no error line', [h1, h2].every((r) => r.status === 0 && r.stderr.startsWith('host claude [') && r.stderr.includes('[--start-timeout <s|5m>]') && !/which host|is not one|unexpected/.test(r.stderr)), h1.stderr.slice(0, 200) + h2.stderr.slice(0, 200));
 }
 rmSync(home, { recursive: true, force: true });
 done(import.meta.filename);

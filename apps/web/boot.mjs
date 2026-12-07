@@ -43,7 +43,8 @@
 // once the bridge is connected); without the shell nothing.
 // local.reload() (ui.js Settings → About, "Reload the app"): the shell loads the page again from its start; a tab, env.reload().
 // local.stay (the Android app only; else undefined): Stay connected, the shell's switch for the phone (not per profile; no longer in Settings, Built in push keeps the process):
-// get() → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet }, set({ on }), battery(yes), notifications(yes) (platform-android.mjs stay).
+// get() → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet, maker, makerOwn, makerDone }, set({ on }), battery(yes), notifications(yes),
+// makerPage() (the maker's own page, else the app's info page), makerDone() (platform-android.mjs stay).
 // The shell's nudge ({ev:"nudge"}: its alarm, the end of Doze) reaches the running carrier's wake(); a push wake ({ev:"wake"}) its wake({ now: true }).
 // local.push (the Android app only; else undefined): Settings → Notifications, the shell's push for the phone (not per profile; Built
 // in or the push app): get() → { mode, on, state, reason, distributors, distributor, endpoint, p256dh, auth, relay } (relay: the
@@ -59,10 +60,16 @@
 // local.powEngine() (ui.js Settings → About): the proof of work's engine, 'wasm' | 'js' (both in a Worker) | null (none here).
 // local.saveFile(name, bytes) (ui.js: a received file's "Save to Downloads"): as the backup's file, the Android app's Downloads
 // (MediaStore, no storage permission from Android 10), a tab's download → { name, where: 'Downloads' | 'download' }; local.saves: which.
+// local.saveGallery(name, bytes) (the Android app only; else undefined): a photo or a video into the gallery (MediaStore Pictures
+// or Movies, big-land gallery) → { name, where: 'gallery' }; the operator's tap only, nothing else puts a file there.
 // local.openFile(name, bytes) (the Android app only; else undefined): a received file in the system's viewer (big-keep, big-open).
+// local.copy(text) (the Android app only; else undefined): a message's text on the system clipboard (ui.js Copy, where the
+// WebView refuses navigator.clipboard), plain (copy).
+// local.shareOut({ text } | { name, bytes }) (the Android app only; else undefined): a message out of the app (ui.js Share…), the
+// system's share sheet: a text as it is, a file kept beside the photos as openFile keeps one, then shared (share-out).
 import { did as didOf, parseBytes } from 'sigelo';
 import { loadIdentity, memoryFiles, openDb, webPlatform } from './platform-web.mjs';
-import { TAG, androidPlatform, bigFiles, connectBridge, keystoreSealer, profileBridge, pushState, routeState } from './platform-android.mjs';
+import { TAG, androidPlatform, bigFiles, connectBridge, keystoreSealer, profileBridge, pushState, routeState, watchBack } from './platform-android.mjs';
 import { makeRouter, standbyOf } from './router.mjs';
 import { addComputerView, remoteBackend, wipeIfAsked } from './shell.mjs';
 import { LIMIT as COMPUTERS_MAX, REVOKE, openComputers } from './computers.mjs';
@@ -89,6 +96,8 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
   const rawP = shell ? connectBridge({ shell, ...(target && { target }) }) : Promise.resolve(null);
   rawP.catch(() => {});
   const shellOf = async () => raw ?? (await rawP);
+  // Predictive Back: the shell told, at each change of the page, whether Back would leave the app (platform-android.mjs watchBack).
+  rawP.then((r) => { if (r) watchBack(r); }, () => {});
   // Stay connected's nudge: the running carrier reconnects, with its backoff, at each relay that is down (nothing else).
   rawP.then((r) => r?.onEvent(() => { try { router?.carrier?.wake?.(); } catch {} }, 'nudge'), () => {});
   // A push wake (UnifiedPush): mail waits at the relay; the carrier logs in at once, past any backoff. The wake does not say
@@ -308,26 +317,41 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
 
   // ---- Settings → Backup and recovery → Back up this profile (backup.mjs): the file, written where the owner takes it from
   /** The file out of the app: the Android app's Downloads (written in parts by the shell, then moved there), a tab's download. */
-  async function saveFile(name, bytes) {
+  async function saveFile(name, bytes, { gallery = false } = {}) {
     if (!raw) return { name: (await download(name, bytes)) ?? name, where: 'download' };
     const big = bigFiles(raw, { profile: prof.id }), part = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
     try {
       for (let at = 0; at < bytes.length; at += 512 * 1024) await big.write(part, at, bytes.subarray(at, at + 512 * 1024));
       await big.flush(part);
-      return { name: (await big.land(part, name)).name, where: 'Downloads' };
+      return { name: (await big.land(part, name, { gallery })).name, where: gallery ? 'gallery' : 'Downloads' };
     } catch (e) { try { await big.drop(part); } catch {} throw e; }
   }
-  /** A received file in the system's viewer (the bubble's Open): kept beside the photos as a voice message is (big-keep), then
-   *  big-open with a read grant. The cache file takes the name's extension (its MIME type), "file" when it has none we serve. */
+  /** A received file in the system's viewer (the bubble's Open): kept beside the photos as a voice message is (big-keep, temp:
+   *  deleted at a start a day later), then big-open with a read grant. The cache file takes the name's extension (its MIME
+   *  type), "file" when it has none we serve. */
   async function openFile(name, bytes) {
     if (!bytes.length) throw Object.assign(new Error(`${name} is empty: nothing to open`), { check: 'file' });
     const big = bigFiles(await shellOf(), { profile: prof.id }), part = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
     try {
       for (let at = 0; at < bytes.length; at += 512 * 1024) await big.write(part, at, bytes.subarray(at, at + 512 * 1024));
       await big.flush(part);
-      const d = await big.keep(part, /\.[a-z0-9]{1,10}$/i.test(name) ? name : 'file');
+      const d = await big.keep(part, /\.[a-z0-9]{1,10}$/i.test(name) ? name : 'file', { temp: true });
       await big.open(d.doc, name);
       return { opened: name };
+    } catch (e) { try { await big.drop(part); } catch {} throw e; }
+  }
+  /** A message out of the app (ui.js Share…): a text, or a file's bytes kept as openFile keeps them, then the share sheet. */
+  async function shareOut(x) {
+    const sh = await shellOf();
+    if (typeof x?.text === 'string') return sh.shareOut(x.text);
+    const name = String(x?.name ?? ''), bytes = x?.bytes;
+    if (!(bytes instanceof Uint8Array) || !bytes.length) throw Object.assign(new Error(`${name} is empty: nothing to share`), { check: 'file' });
+    const big = bigFiles(sh, { profile: prof.id }), part = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    try {
+      for (let at = 0; at < bytes.length; at += 512 * 1024) await big.write(part, at, bytes.subarray(at, at + 512 * 1024));
+      await big.flush(part);
+      const d = await big.keep(part, /\.[a-z0-9]{1,10}$/i.test(name) ? name : 'file', { temp: true });
+      await big.share(d.doc, name);
     } catch (e) { try { await big.drop(part); } catch {} throw e; }
   }
   const backup = Object.freeze({
@@ -392,7 +416,8 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     async powEngine() { const f = own?.pow?.engine; return typeof f === 'function' ? f() : undefined; },
     // Stay connected (Settings): the shell's switch and its two asks; a page has none.
     stay: shell ? Object.freeze({ get: async () => (await shellOf()).stay(), set: async ({ on } = {}) => (await shellOf()).stay({ on }),
-      battery: async (yes) => (await shellOf()).stay({ battery: yes === true }), notifications: async (yes) => (await shellOf()).stay({ notifications: yes === true }) }) : undefined,
+      battery: async (yes) => (await shellOf()).stay({ battery: yes === true }), notifications: async (yes) => (await shellOf()).stay({ notifications: yes === true }),
+      makerPage: async () => (await shellOf()).stay({ maker: true }), makerDone: async () => (await shellOf()).stay({ makerDone: true }) }) : undefined,
     // Push (Settings → Notifications): the shell's push state (Built in or the push app), for the phone, with this profile's
     // relay's side (carrier pushStatus); set({ mode, distributor }) through the shell, then to the carrier. A page has none.
     push: shell ? Object.freeze({
@@ -416,8 +441,14 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     // A received file out of the app: where the backup goes, by the same path.
     saveFile: async (name, bytes) => saveFile(String(name), bytes),
     saves: shell ? 'Downloads' : 'download',
+    // Save to gallery (a photo or a video, sent or received): the Android app's Pictures or Movies; elsewhere none (the download).
+    saveGallery: shell ? async (name, bytes) => saveFile(String(name), bytes, { gallery: true }) : undefined,
     // The bubble's Open: the Android app's system viewer; elsewhere none (ui.js opens the bytes in a tab).
     openFile: shell ? async (name, bytes) => openFile(String(name), bytes) : undefined,
+    // The message sheet's Share…: the Android app's share sheet; elsewhere none (ui.js: the page's, else Copy or the download).
+    shareOut: shell ? async (x) => shareOut(x) : undefined,
+    // Copy where the WebView refuses its own clipboard: the shell's (ui.js tries navigator.clipboard first).
+    copy: shell ? async (text) => (await shellOf()).copy(String(text)) : undefined,
     words: wordsApi(() => own, { unlock: async () => { if (raw) await raw.unlock(); }, withProfile, original: () => ownDid }),
   });
   return { ready, local, registry: regP };

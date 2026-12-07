@@ -22,6 +22,15 @@
 // messages still queued for it wakes it too (mailbox.mjs gone: they were written to a socket that
 // was dead, and nothing else would have).
 //
+// Unacknowledged: a session counts as connected until its keepalive runs out (1.5 × its keepalive,
+// minutes for a phone), and a phone frozen in Doze can keep its socket (and even its pings) alive
+// without running the app. So a QoS 1 delivery to a connected session that no PUBACK follows in
+// UNACKED_MS (RELAY_PUSH_UNACKED_MS; 0 = off) wakes the account as if it were away (wake: the same
+// dedupe and REWAKE_MS). One timer per account, started by a delivery when none runs; any PUBACK
+// stops it (restarted from then while deliveries are still unacknowledged); a ping does not; the
+// session's end drops it (gone wakes then). A timer that fired starts again only with the next
+// delivery. Counted (stats.mjs): wakes sent, and wakes this rule asked for; nothing else.
+//
 // The POST: https only, to a public address (every address the name resolves to, an IP literal
 // too: no loopback, private, link-local, CGNAT, multicast, documentation or translation range), no
 // redirect followed, at most REPLY_MAX bytes of the reply read, POST_MS in all: no SSRF.
@@ -42,7 +51,7 @@ export const PUSH_TOPIC = '$sigelo/push', PUSH_V = 'sigelo-push/0';
 // What every wake carries: the label, then zeros, 32 bytes. The phone opens it under its keys
 // (RFC 8291) and wants exactly this.
 export const WAKE = Buffer.concat([Buffer.from(`${PUSH_V} wake`, 'utf8'), Buffer.alloc(32 - Buffer.byteLength(`${PUSH_V} wake`))]);
-export const RS = 4096, TTL = 86400, POST_MS = 5000, REPLY_MAX = 4096, URL_MAX = 1024, KEEP_DAYS = 90, GAP_MS = 5000, REWAKE_MS = 15 * 60_000, IN_FLIGHT = 32, QUEUE = 4096, VAPID_HOURS = 12;
+export const RS = 4096, TTL = 86400, POST_MS = 5000, REPLY_MAX = 4096, URL_MAX = 1024, KEEP_DAYS = 90, GAP_MS = 5000, REWAKE_MS = 15 * 60_000, UNACKED_MS = 20_000, IN_FLIGHT = 32, QUEUE = 4096, VAPID_HOURS = 12;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS push (
@@ -173,10 +182,12 @@ export function pushKeys(file) {
 /**
  * db: db.mjs; host: the relay's name (VAPID's sub); clock() → unix seconds; log(line); keyFile;
  * online(account) → is its session connected now; send(url, body, headers) → status (post, by
- * default; tests: anyAddress, ca); now(): milliseconds, for the gap.
- * → { register, wake, connected, tidy, has, close, pending }.
+ * default; tests: anyAddress, ca); now(): milliseconds, for the gap; unackedMs: UNACKED_MS (0: off);
+ * stats: stats.mjs's (count 'wakes', 'unacked'), or null.
+ * → { register, wake, connected, delivered, acked, ended, tidy, has, close, pending }.
  */
-export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress = false, ca, send = null, now = () => Date.now() }) {
+export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress = false, ca, send = null, now = () => Date.now(), unackedMs = UNACKED_MS, stats = null }) {
+  if (!Number.isSafeInteger(unackedMs) || unackedMs < 0) throw new Error('unackedMs: whole milliseconds, 0 = off');
   const keys = pushKeys(keyFile);
   db.rebuild(SCHEMA, ['push']);
   db.keepSorted(SCHEMA, ['push']);
@@ -211,6 +222,7 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
   const last = new Map();      // account → ms of its last POST (the gap)
   const timers = new Map();    // account → the timer of a wake waiting for the gap
   const queue = [];            // accounts waiting for a POST slot
+  const unacked = new Map();   // account → { client, ids: packet ids written and not acknowledged, timer } (the header)
   let inFlight = 0, closed = false;
 
   // A registration (payload: bytes) for the account → null when kept (or removed), else { code: "push", detail }.
@@ -253,7 +265,7 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
       } else if (status === null || status < 200 || status > 299) {
         woken.delete(account);   // the next message tries again
         log(`push failed ${why ?? status}`);
-      }
+      } else stats?.count('wakes');
     }
     next();
   }
@@ -269,18 +281,51 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
   // A message was stored for the account, whose session is not connected (or its connection just
   // closed with messages queued). Woken already: again only REWAKE_MS after that wake, the account
   // still away; a wake waiting for the gap or a slot is one.
+  // → true when a wake was asked for now.
   function wake(account) {
-    if (closed || s.get.get(account) === undefined) return;
-    if (woken.has(account) && (timers.has(account) || queue.includes(account) || now() - (asked.get(account) ?? -Infinity) < REWAKE_MS)) return;
+    if (closed || s.get.get(account) === undefined) return false;
+    if (woken.has(account) && (timers.has(account) || queue.includes(account) || now() - (asked.get(account) ?? -Infinity) < REWAKE_MS)) return false;
     woken.add(account);
     asked.set(account, now());
     const wait = (last.get(account) ?? -Infinity) + GAP_MS - now();
-    if (wait > 0) { timers.set(account, setTimeout(() => { timers.delete(account); enqueue(account); }, wait)); return; }
+    if (wait > 0) { timers.set(account, setTimeout(() => { timers.delete(account); enqueue(account); }, wait)); return true; }
     enqueue(account);
+    return true;
   }
+
+  // Unacknowledged deliveries (the header). client: the Aedes client (a later connection of the
+  // account replaces the entry; an earlier one's events are ignored), id: the packet id.
+  const arm = (account, u) => {
+    u.timer = setTimeout(() => {
+      u.timer = null;
+      if (closed || unacked.get(account) !== u) return;
+      if (wake(account)) { stats?.count('unacked'); log('push wake unacked'); }
+    }, unackedMs);
+  };
+  const drop = (account) => { const u = unacked.get(account); if (u) { clearTimeout(u.timer); unacked.delete(account); } };
+  // A QoS 1 delivery written (or about to be) to the account's connected session.
+  function delivered(account, client, id) {
+    if (closed || unackedMs === 0 || !account) return;
+    let u = unacked.get(account);
+    if (!u || u.client !== client) { drop(account); u = { client, ids: new Set(), timer: null }; unacked.set(account, u); }
+    u.ids.add(id);
+    if (u.timer === null) arm(account, u);
+  }
+  // A PUBACK (puback true): the app runs; the timer stops, and starts again for what is still out.
+  // A delivery not written after all (puback false): no longer waited for; nothing else changes.
+  function acked(account, client, id, puback = true) {
+    const u = unacked.get(account);
+    if (!u || u.client !== client) return;
+    u.ids.delete(id);
+    if (u.ids.size === 0) return drop(account);
+    if (puback) { clearTimeout(u.timer); arm(account, u); }
+  }
+  // The session ended (mailbox.mjs gone wakes for what it left queued).
+  function ended(account, client) { if (unacked.get(account)?.client === client) drop(account); }
 
   // The account logged in: its app is awake; the next gap may wake it again.
   function connected(account) {
+    drop(account);
     woken.delete(account);
     asked.delete(account);
     clearTimeout(timers.get(account));
@@ -296,10 +341,10 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
   }
 
   return {
-    register, wake, connected, tidy,
+    register, wake, connected, delivered, acked, ended, tidy,
     has: (account) => s.get.get(account) !== undefined,
-    pending: () => ({ inFlight, queued: queue.length, waiting: timers.size, woken: woken.size }),
+    pending: () => ({ inFlight, queued: queue.length, waiting: timers.size, woken: woken.size, unacked: unacked.size }),
     vapidPublic: () => { const j = keys.vapid.export({ format: 'jwk' }); return b64u(Buffer.concat([Buffer.from([4]), Buffer.from(j.x, 'base64url'), Buffer.from(j.y, 'base64url')])); },
-    close() { closed = true; for (const t of timers.values()) clearTimeout(t); timers.clear(); queue.length = 0; },
+    close() { closed = true; for (const t of timers.values()) clearTimeout(t); timers.clear(); for (const a of [...unacked.keys()]) drop(a); queue.length = 0; },
   };
 }

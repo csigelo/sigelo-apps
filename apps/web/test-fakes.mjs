@@ -94,11 +94,13 @@ export class FakeBig {
   async sha256(part) { return Buffer.from(this.sha(this.parts.get(part) ?? new Uint8Array(0))).toString('hex'); }
   async drop(part) { this.parts.delete(part); }
   async free() { return 1e12; }
-  async land(part, name) { this.landed.push({ name, bytes: this.parts.get(part) }); this.parts.delete(part); return { uri: `content://media/external/downloads/${this.landed.length}`, name }; }
+  async land(part, name, o) { this.landed.push({ name, bytes: this.parts.get(part), ...(o?.gallery && { gallery: true }) }); this.parts.delete(part); return { uri: `content://media/external/downloads/${this.landed.length}`, name }; }
   async open(uri, name) { this.opened.push({ uri, name }); }
   async awake(on) { this.awakes.push(on); }
   // Voice messages: a recording written as a partial kept as a doc; a landed file as a doc again; RECORD_AUDIO.
-  async keep(part, name) { const b = this.parts.get(part); if (!b) throw Object.assign(new Error('no recording written for this part'), { check: 'voice' }); this.parts.delete(part); this.kept = [...(this.kept ?? []), name]; return this.add(name, b); }
+  async keep(part, name, o) { const b = this.parts.get(part); if (!b) throw Object.assign(new Error('no recording written for this part'), { check: 'voice' }); this.parts.delete(part); this.kept = [...(this.kept ?? []), name]; if (o?.temp) this.temps = [...(this.temps ?? []), name]; return this.add(name, b); }
+  // A doc let go (big-forget): its file gone here; forgotten lists each, in order.
+  async forget(doc) { this.forgotten = [...(this.forgotten ?? []), doc]; return this.docs.delete(doc); }
   async url(uri) { const i = Number(/\/(\d+)$/.exec(String(uri))?.[1]) - 1, l = this.landed[i]; if (!l) throw Object.assign(new Error('uri: a file that landed in Downloads'), { check: 'big' }); return this.add(l.name, l.bytes); }
   async appSettings() { this.settingsOpened = (this.settingsOpened ?? 0) + 1; }
   async mic() { this.micAsked = (this.micAsked ?? 0) + 1; if (this.micBlocked) throw Object.assign(new Error('Android no longer asks'), { check: 'mic_blocked' }); if (this.micDenied) throw Object.assign(new Error('the microphone is not allowed for Sigelo'), { check: 'mic_permission' }); return true; }

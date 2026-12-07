@@ -14,12 +14,12 @@ def debugPassword = providers.gradleProperty('sigelo.debugPassword')
 
 android {
     namespace 'io.sigelo.app'
-    compileSdk 35
+    compileSdk 36
 
     defaultConfig {
         applicationId 'io.sigelo.app'
         minSdk 28
-        targetSdk 35
+        targetSdk 36
         versionCode 16
         versionName '0.1.24'
     }

@@ -15,12 +15,12 @@ the store listing is [`app/fastlane/metadata/android/en-US/`](app/fastlane/metad
   page's npm packages (@noble, MQTT.js) are MIT. The relay is not in the APK and not needed to
   build it (the page's tests only). The recipe skips it, and the tests.
 - **No proprietary dependency:** no Gradle dependency at all, no AndroidX, no Google library. The
-  Android Gradle Plugin 8.8.2 comes from Google's Maven, which F-Droid's scanner allows.
+  Android Gradle Plugin 8.9.3 comes from Google's Maven, which F-Droid's scanner allows.
 - **No tracker, no ads.** No dependency metadata block in the APK (`dependenciesInfo` off).
 - **No binary in the repository:** `apps/web/vendor/` and `app/src/main/assets/` are not committed
   (`vendor.json` lists hashes only). F-Droid's scanner (fdroidserver at commit 2d1e622, run here on a
   clean checkout and again with `node_modules/` in place): no error, no warning; it removes
-  `gradlew` and the wrapper jar and uses its own Gradle at the wrapper's version (8.10.2).
+  `gradlew` and the wrapper jar and uses its own Gradle at the wrapper's version (8.11.1).
 - **Anti-features:** no NonFreeNet (the relay is free software). TetheredNet is possible: the
   relay is AGPL and anyone can run one, but this app has no control to pick it (`settings.relay` is
   read, never set by the page). Add a relay field before submitting, or accept the label. The app
@@ -52,7 +52,7 @@ fdroidserver's source (`execute_sudo.py`, `common.py`, `build_local_run.py`, `bu
   reads from is made by a step: `ts/node_modules` and `apps/contact/node_modules` by `npm ci`, `ts/dist` by `tsc`.
 - Reproducible input: assets.mjs copies its sources byte for byte (copy.mjs's walk is its one list of them; the
   version About shows is `apps/agent/package.json`, vendored as it is); nothing time- or path-dependent is added.
-- Gradle: F-Droid's own (`gradlew-fdroid`), 8.10.2 by the wrapper's version and SHA-256, with
+- Gradle: F-Droid's own (`gradlew-fdroid`), 8.11.1 by the wrapper's version and SHA-256 (the same in F-Droid's gradle-transparency-log), with
   `LC_ALL=C.UTF-8`, `TZ=Etc/UTC`, `SOURCE_DATE_EPOCH` (unused here), no daemon. It first strips
   `signingConfigs` from `app/build.gradle` (tried: still valid; only the debug build had one).
 - Network: neither the docs nor the code cut it off. The build image (Debian trixie,
@@ -95,7 +95,7 @@ What can differ between CI and F-Droid's build, and where it stands:
 |---|---|---|
 | Signing | apksigner (build-tools 35) re-pads the stored entries (`classes.dex`, `resources.arsc`) unless `--alignment-preserved`: v0.1.10's signed APK fails F-Droid's signature copy against CI's own unsigned build (tried with fdroidserver's `verify_apks`) | the ceremony signs with `--alignment-preserved` and checks the signed APK begins with the unsigned one; v0.1.10 stays off F-Droid |
 | JDK | javac's output differs between majors; CI had Temurin 17, F-Droid's image Debian's default, 21 | CI on Temurin 21; the recipe sets `java`/`javac` to OpenJDK 21; class files stay Java 17 (`--release` is not possible beside AGP's `-bootclasspath`) |
-| D8 | before R8 8.7.20 the dex could depend on the CPU count | AGP 8.8.2 (the newest on Gradle 8.10.2) |
+| D8 | before R8 8.7.20 the dex could depend on the CPU count | AGP 8.9.3 (every AGP from 8.8 has the fix; API 36 needs 8.9.1+, on Gradle 8.11.1) |
 | Deflate | Temurin bundles zlib, Debian's JDK uses the system's | the compare run names "compression only" if so |
 | Zip | AGP ≥ 7.1: fixed order, every entry dated 1981-01-01 (seen in v0.1.10's APK) | nothing |
 | VCS info | `version-control-info.textproto` says `NO_SUPPORTED_VCS_FOUND` (the Gradle root is not the git root): the same everywhere | nothing |

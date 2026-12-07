@@ -166,6 +166,8 @@ export function padded(content) {
 
 /** The chat line a call leaves: { text, state } ("Call · 4:12", "Missed call", "Declined"). */
 export function lineOf(call, nowMs) {
+  // Multi-device: the call was answered on another of this identity's devices (its media there, not here).
+  if (call.reason === 'elsewhere') return { text: call.dir === 'in' ? 'Answered on another device' : 'Call on another device', state: 'elsewhere', secs: 0 };
   if (call.connected !== null) {
     const s = Math.max(0, Math.floor(((call.ended ?? nowMs) - call.connected) / 1000));
     return call.reason === 'lost' ? { text: `Connection lost · ${mss(s)}`, state: 'lost', secs: s } : { text: `Call · ${mss(s)}`, state: 'done', secs: s };
@@ -176,6 +178,35 @@ export function lineOf(call, nowMs) {
   return r === 'declined' ? { text: 'Declined', state: 'declined', secs: 0 } : r === 'busy' ? { text: 'Busy', state: 'busy', secs: 0 }
     : r === 'cancelled' || r === 'hangup' ? { text: 'Cancelled', state: 'cancelled', secs: 0 } : r === 'no_path' ? { text: 'Could not connect', state: 'failed', secs: 0 }
       : { text: 'No answer', state: 'no_answer', secs: 0 };
+}
+
+// ================================================================ own devices (multi-device, design §3 "Calls")
+// The seat's Line rings the standbys too: sigelo-device/1 messages of typ `call`, between the seat and each device of its
+// list, end to end like every device message:
+//   { v, typ: "call", contact, msg, elsewhere? }   either way: msg a sigelo-call/0 content (checked as above) of the call with
+//                                                  that contact (its original DID); seat → device elsewhere: true, another of
+//                                                  this identity's devices answered (end hangup) or declined (end declined)
+//   { v, typ: "call", page }                       device → seat: its page polled with rtc (true; again every PAGE_LEASE_MS
+//                                                  while it does) or stopped (false, PAGE_MS after its last poll, or "Ring this
+//                                                  device for calls" switched off: no true then while it is off)
+// The seat forwards a ring to each standby whose page is live, the first answer wins, the others get end; cands, restart
+// and end pass both ways; a standby's Call rings the contact from the seat. The media stays device to device.
+export const DEVICE_V = 'sigelo-device/1';
+/** Milliseconds: a standby's live page said again at most this often (the seat counts it live for this plus PAGE_MS). */
+export const PAGE_LEASE_MS = 300000;
+/** Milliseconds added to ICE_MS on a standby's page: its signalling takes one more relay hop each way, through the seat. */
+export const PROXY_MS = 5000;
+export const deviceCall = (contact, msg, elsewhere = false) => ({ v: DEVICE_V, typ: 'call', contact, msg, ...(elsewhere && { elsewhere: true }) });
+export const pageBeacon = (on) => ({ v: DEVICE_V, typ: 'call', page: on === true });
+/** A device's call message checked exactly → { contact, msg, elsewhere? } | { page }; null otherwise. */
+export function readDeviceCall(x) {
+  if (x === null || typeof x !== 'object' || Array.isArray(x) || x.v !== DEVICE_V || x.typ !== 'call') return null;
+  const keys = Object.keys(x);
+  if (x.page !== undefined) return typeof x.page === 'boolean' && keys.length === 3 ? { page: x.page } : null;
+  if (keys.some((k) => !['v', 'typ', 'contact', 'msg', 'elsewhere'].includes(k)) || typeof x.contact !== 'string' || !/^did:sigelo:\S{1,200}$/.test(x.contact)) return null;
+  if (x.elsewhere !== undefined && x.elsewhere !== true) return null;
+  try { checkSignal(x.msg); } catch { return null; }
+  return { contact: x.contact, msg: x.msg, ...(x.elsewhere === true && { elsewhere: true }) };
 }
 
 // ================================================================ the host's half
@@ -196,13 +227,16 @@ export function lineOf(call, nowMs) {
  *   app: CallService on the voice-call stream, after a Bluetooth headset's link is up); for on, it may answer (a value or
  *   a Promise) { sound: false }: no tone can sound there, the view says ringback "silent" (the screen: "Ringing, no sound
  *   on this headset"); a host without it: none, the page plays its own (can.ringback false); changed() after anything the page shows moved
+ *   rings() → "Ring this device for calls" (default true); false: a ring here neither sounds nor shows (no alert, no screen),
+ *   the standbys still ring and the signalling still passes here; none answering, it rings out (no answer, a "Missed call")
  *   o: { ringS, expS, pageMs, keepMs } (tests shorten them)
  */
 export class Line {
   #t = new Map();   // id → [timer]
-  constructor({ send, contact, allowed, person = () => true, refused = () => {}, shares = () => false, me, line, alert = () => {}, audio = () => {}, ringback = () => {}, changed = () => {}, now = () => Date.now(), timers = globalThis, o = {} }) {
-    Object.assign(this, { send, contact, allowed, person, refused, shares, me, line, alert, audio, ringback, changed, now, timers });
-    this.o = { ringS: RING_S, expS: EXP_S, pageMs: PAGE_MS, keepMs: KEEP_MS, ...o };
+  constructor({ send, contact, allowed, person = () => true, refused = () => {}, shares = () => false, me, line, alert = () => {}, audio = () => {}, ringback = () => {}, changed = () => {}, rings = () => true, now = () => Date.now(), timers = globalThis, devices = null, o = {} }) {
+    Object.assign(this, { send, contact, allowed, person, refused, shares, me, line, alert, audio, ringback, changed, rings, now, timers, devices });
+    this.o = { ringS: RING_S, expS: EXP_S, pageMs: PAGE_MS, keepMs: KEEP_MS, leaseMs: PAGE_LEASE_MS + PAGE_MS, ...o };
+    this.pages = new Map();    // a standby's device DID → when it last said its page is live (the seat's, multi-device)
     this.calls = new Map();
     this.live = null;
     this.pageAt = -Infinity;
@@ -256,8 +290,9 @@ export class Line {
     if (rtc) this.pageAt = now;
     let c = this.current();
     if (c?.checking) return null;   // a ring the host is still asking about (busy elsewhere?): not on a screen yet
+    if (c?.on || c?.selfOut === 'busy' || c?.selfOut === 'off') return null;   // its media on another of my devices, or this one busy while they ring
     // An ended call stays KEEP_MS for the screen; one that never rang here (busy elsewhere) is only its chat line.
-    if (!c) { for (const x of this.calls.values()) if (x.ended !== null && !x.unshown && now - x.ended < this.o.keepMs && (!c || x.ended > c.ended)) c = x; }
+    if (!c) { for (const x of this.calls.values()) if (x.ended !== null && !x.unshown && !x.on && now - x.ended < this.o.keepMs && (!c || x.ended > c.ended)) c = x; }
     for (const [id, x] of this.calls) if (x.ended !== null && now - x.ended >= this.o.keepMs) this.calls.delete(id);
     if (!c) return null;
     const secs = c.connected === null ? 0 : Math.max(0, Math.floor(((c.ended ?? now) - c.connected) / 1000));
@@ -289,6 +324,7 @@ export class Line {
       if (call.state !== 'incoming') bad('call_state', 'that call is not ringing here', 409);
       call.state = 'connecting'; call.answered = this.now();
       this.alert({ on: false, id, did: call.did, name: call.name });
+      if (call.fan) this.#fanEnd(call, 'hangup', true);   // answered here: the standbys stop
       if (!call.audio) { call.audio = true; this.audio({ on: true, id, name: call.name }); }
     } else if (attempt !== call.attempt || call.state === 'incoming') bad('call_state', `no restart ${attempt} to answer`, 409);
     await this.#say(call, { typ: 'answer', id, attempt, sdp });
@@ -337,7 +373,7 @@ export class Line {
     return this.view();
   }
   /** The live call ended from outside the page (the Hang up in the phone notification). */
-  async hangup() { const c = this.current(); return c ? this.end(c.id, 'hangup') : null; }
+  async hangup() { const c = this.current(); return c && !c.on ? this.end(c.id, 'hangup') : null; }
 
   #finish(call, reason, by, { quiet = false } = {}) {
     if (call.state === 'ended') return;
@@ -345,10 +381,11 @@ export class Line {
     const was = call.state;
     call.state = 'ended'; call.reason = reason; call.by = by; call.ended = this.now();
     if (this.live === call.id) this.live = null;
-    if (was === 'incoming') this.alert({ on: false, id: call.id, did: call.did, name: call.name });
+    if (was === 'incoming' && call.selfOut !== 'unavailable' && call.selfOut !== 'off') this.alert({ on: false, id: call.id, did: call.did, name: call.name });
     this.#back(call, false);
     if (call.audio) { call.audio = false; this.audio({ on: false, id: call.id, name: call.name }); }
-    if (!quiet) { const l = lineOf(call, call.ended); this.line({ did: call.did, dir: call.dir, text: l.text, call: { id: call.id, state: l.state, secs: l.secs } }); }
+    if (call.fan || call.on) this.#fanEnd(call, reason);
+    if (!quiet) { const l = lineOf(call.on && call.answered !== null ? { ...call, reason: 'elsewhere' } : call, call.ended); this.line({ did: call.did, dir: call.dir, text: l.text, call: { id: call.id, state: l.state, secs: l.secs } }); }
     this.changed();
   }
 
@@ -362,6 +399,7 @@ export class Line {
     const call = this.calls.get(x.id);
     if (!call && x.typ === 'end' && !this.seen.has(x.id)) { this.gone.add(`${c.did} ${x.id}`); if (this.gone.size > 256) this.gone.delete(this.gone.values().next().value); return; }
     if (!call || call.did !== c.did || call.state === 'ended') return;
+    if (call.on) return this.#onDevice(call, x);
     switch (x.typ) {
       case 'ringing': if (call.dir === 'out' && call.state === 'calling') { call.state = 'ringing'; this.#back(call, true); this.changed(); } break;
       case 'answer':
@@ -400,7 +438,8 @@ export class Line {
         if (this.me() < c.did) return;
         // Theirs stands: mine goes without a word (it is dropped there) and theirs is taken at once.
         this.#finish(live, 'glare', 'me', { quiet: true });
-        glare = true;
+        // A standby's call (multi-device): that device takes theirs when it rings there; nothing is taken here at once.
+        glare = !live.on;
       } else {
         // "Busy" says this side is online, in a call: only to a contact that may see it (as "Ringing…"); else it rings out.
         if (this.shares(c)) this.#reply(c.did, { typ: 'end', id: x.id, reason: 'busy' });
@@ -410,10 +449,17 @@ export class Line {
     const exp = Math.min(x.exp, nowS + this.o.expS);
     const call = { id: x.id, did: c.did, name: c.name, dir: 'in', state: 'incoming', at: now, answered: null, connected: null, ended: null, reason: null, by: null, glare, attempt: 1, n: 0, signals: [], offer: x.sdp, exp, audio: false };
     this.calls.set(x.id, call); this.live = x.id;
+    // Multi-device: the ring goes on to every standby whose page is live; none: nothing more than this device's own ring.
+    const fan = this.#live();
+    if (fan.length) { call.fan = new Map(fan.map((d) => [d, 'rung'])); for (const d of fan) this.#dev(d, c.did, x); }
+    // "Ring this device for calls" off: nothing sounds or shows here; the standbys ring on, else it rings out (a glare's
+    // ring is this device's own call going on: taken as before).
+    const off = !glare && !this.#rings();
+    if (off) { call.selfOut = 'off'; call.unshown = true; }
     // "Ringing…" says this side is online: only to a contact that may see it (decision 2026-11-17).
-    const ringing = () => { if (call.state === 'incoming' && this.shares(c)) void this.send(c.did, { typ: 'ringing', id: x.id }).catch(() => {}); };
+    const ringing = () => { if (call.state === 'incoming' && !call.rang && this.shares(c)) { call.rang = true; void this.send(c.did, { typ: 'ringing', id: x.id }).catch(() => {}); } };
     let rang;
-    try { rang = glare ? undefined : this.alert({ on: true, id: x.id, did: c.did, name: c.name }); } catch {}
+    try { rang = glare || off ? undefined : this.alert({ on: true, id: x.id, did: c.did, name: c.name }); } catch {}
     if (typeof rang?.then === 'function') {
       // The host asks its shell first (the phone app: is another app's call going on?): "Ringing…" once it says no.
       call.checking = true;
@@ -423,26 +469,139 @@ export class Line {
         if (a?.busy === true) return this.#busyElsewhere(call, c);
         ringing(); this.changed();
       });
-    } else if (rang?.busy === true) { this.#busyElsewhere(call, c); return; }
+    } else if (rang?.busy === true) { this.#busyElsewhere(call, c); if (call.state === 'ended') return; }
     else ringing();
     this.#after(call, Math.max(0, exp * 1000 - now), () => { if (call.state === 'incoming') this.#finish(call, 'no_answer', 'them'); });
     // No page here that can take a call (none polled with rtc lately): unavailable, once the page had its chance.
     const check = () => {
       if (call.state !== 'incoming') return;
       if (this.now() - this.pageAt <= this.o.pageMs) return;
+      if (this.#ringsOn(call)) { this.#selfOut(call, 'unavailable'); return; }   // standbys ring on: this device stops
       this.#finish(call, 'unavailable', 'me');
       // Its quick answer says this side's carrier runs: only to a contact shown this side's presence; else it rings out.
       if (this.shares(c)) this.#reply(c.did, { typ: 'end', id: x.id, reason: 'unavailable' });
     };
-    if (now - this.pageAt > this.o.pageMs) this.#after(call, this.o.pageMs, check);
+    if (!off && now - this.pageAt > this.o.pageMs) this.#after(call, this.o.pageMs, check);
     this.changed();
   }
   /** The phone is in another app's call (the host's alert said busy): no ring, a "Missed call" here, `end busy` to a
    *  contact that may see this side online (as for a second sigelo call); else its call rings out. */
   #busyElsewhere(call, c) {
+    if (this.#ringsOn(call)) { this.#selfOut(call, 'busy'); return; }   // standbys ring on
     call.unshown = true;
     this.#finish(call, 'busy', 'me');
     if (this.shares(c)) this.#reply(c.did, { typ: 'end', id: call.id, reason: 'busy' });
+  }
+  // ---------------------------------------------------------------- own devices (multi-device, design §3 "Calls")
+  // Only where the host gave `devices` (the seat's page: { list() → its standbys' device DIDs, send(did, content) }) and a
+  // standby said its page is live: else none of this runs, and the Line is the single device's above, message for message.
+  /** The standbys whose page said it is live (a beacon within leaseMs, none saying it stopped since). */
+  #live() {
+    if (!this.devices || this.pages.size === 0) return [];
+    const now = this.now(), listed = new Set(this.devices.list());
+    return [...this.pages].filter(([d, at]) => listed.has(d) && now - at <= this.o.leaseMs).map(([d]) => d);
+  }
+  #dev(did, contact, msg, elsewhere = false) { try { void Promise.resolve(this.devices.send(did, deviceCall(contact, msg, elsewhere))).catch(() => {}); } catch {} }
+  /** A standby still ringing for this call. */
+  #ringsOn(call) { return Boolean(call.fan && [...call.fan.values()].includes('rung')); }
+  /** "Ring this device for calls" (the host's rings()): on unless it says false. */
+  #rings() { try { return this.rings() !== false; } catch { return true; } }
+  /** This device cannot take the call (no page, or busy in another app's call) while standbys ring on. */
+  #selfOut(call, why) {
+    if (call.selfOut === 'busy' || call.selfOut === 'off') return;
+    if (why === 'unavailable' && !call.checking) { try { this.alert({ on: false, id: call.id, did: call.did, name: call.name }); } catch {} }
+    call.selfOut = why; this.changed();
+  }
+  /** Every standby still in the call told it ended (answered here: `elsewhere`; declined on one of mine: declined, by me). */
+  #fanEnd(call, reason, here = false) {
+    if (!REASONS.includes(reason)) return;   // glare, unsent: nothing to say
+    const mine = here || (reason === 'declined' && call.by === 'me');
+    for (const [d, s] of call.fan ?? []) if (s === 'rung') { call.fan.set(d, 'out'); this.#dev(d, call.did, { typ: 'end', id: call.id, reason }, mine); }
+    if (call.on && !call.told) { call.told = true; this.#dev(call.on, call.did, { typ: 'end', id: call.id, reason }); }
+  }
+  /** No standby rings any more and this device is out too: the call ends as a single device's would (busy or unavailable). */
+  #fanDone(call, c) {
+    if (!call.selfOut || this.#ringsOn(call)) return;
+    const busy = call.selfOut === 'busy' || [...call.fan.values()].includes('busy'), why = busy ? 'busy' : 'unavailable';
+    if (call.selfOut === 'off' && !busy) return;   // this device not rung by choice: it rings out (no answer), as unanswered
+    if (busy) call.unshown = true;
+    this.#finish(call, why, 'me');
+    if (this.shares(c)) this.#reply(c.did, { typ: 'end', id: call.id, reason: why });
+  }
+  /** The contact's message for a call whose media is on a standby (call.on): passed on to it as it came. */
+  #onDevice(call, x) {
+    this.#dev(call.on, call.did, x);
+    if (x.typ === 'ringing' && call.dir === 'out' && call.state === 'calling') { call.state = 'ringing'; this.changed(); }
+    else if (x.typ === 'answer' && x.attempt === 1 && call.dir === 'out' && (call.state === 'calling' || call.state === 'ringing')) { call.state = 'connecting'; call.answered = this.now(); this.#clear(call); this.changed(); }
+    else if (x.typ === 'end') { call.told = true; this.#finish(call, x.reason, 'them'); }
+  }
+  /**
+   * The seat: a standby's page beacon or call message ({ from: its device DID, content: deviceCall | pageBeacon }), taken
+   * from the device inbox. A ring from a standby goes to the contact under this identity; its answer to a ring here goes
+   * if it is the first; its candidates, restarts and end go on while the call is its own.
+   */
+  device({ from, content }) {
+    const x = readDeviceCall(content);
+    if (!x || !this.devices || !this.devices.list().includes(from)) { this.dropped++; return; }
+    if (x.page !== undefined) { if (x.page) this.pages.set(from, this.now()); else this.pages.delete(from); return; }
+    const c = this.contact(x.contact);
+    if (!c) { this.dropped++; return; }
+    const m = x.msg;
+    if (m.typ === 'ring') return this.#proxyOut(from, c, m);
+    const call = this.calls.get(m.id);
+    if (!call || call.did !== c.did) return;
+    if (call.state === 'ended') { if (m.typ !== 'end' && REASONS.includes(call.reason)) this.#dev(from, c.did, { typ: 'end', id: m.id, reason: call.reason }); return; }
+    if (call.on === from) {
+      // Its own call: what it says goes to the contact (the end ends it here too).
+      if (m.typ === 'end') { call.told = true; void this.#say(call, m).catch(() => {}); this.#finish(call, m.reason, 'me'); return; }
+      if (m.typ !== 'ringing') void this.#say(call, m).catch(() => {});
+      return;
+    }
+    if (call.dir !== 'in' || call.fan?.get(from) !== 'rung') {
+      // Too late: another device took it (or this one never rang for it).
+      if (m.typ === 'answer') this.#dev(from, c.did, { typ: 'end', id: m.id, reason: 'hangup' }, true);
+      return;
+    }
+    if (m.typ === 'ringing') { if (call.state === 'incoming' && !call.rang && this.shares(c)) { call.rang = true; void this.send(c.did, { typ: 'ringing', id: m.id }).catch(() => {}); } return; }
+    if (m.typ === 'answer' && m.attempt === 1 && call.state === 'incoming') {
+      // The first answer wins: it goes to the caller under this identity; the ring stops here and on the others.
+      call.fan.set(from, 'on'); call.on = from;
+      call.state = 'connecting'; call.answered = this.now();
+      if (!call.selfOut && !call.checking) { try { this.alert({ on: false, id: call.id, did: call.did, name: call.name }); } catch {} }
+      this.#clear(call);
+      for (const [d, s] of call.fan) if (s === 'rung') { call.fan.set(d, 'out'); this.#dev(d, c.did, { typ: 'end', id: call.id, reason: 'hangup' }, true); }
+      void this.#say(call, m).catch(() => {});
+      this.changed();
+      return;
+    }
+    if (m.typ === 'end' && call.state === 'incoming') {
+      if (m.reason === 'declined') { call.fan.set(from, 'out'); this.#finish(call, 'declined', 'me'); void this.#say(call, { typ: 'end', id: call.id, reason: 'declined' }).catch(() => {}); return; }
+      call.fan.set(from, m.reason === 'busy' ? 'busy' : 'out');
+      this.#fanDone(call, c);
+    }
+  }
+  /** A standby's Call: the ring goes to the contact from here; the call is that device's (call.on), its media there. */
+  #proxyOut(from, c, m) {
+    if (this.seen.has(m.id)) return;
+    this.#seen(m.id);
+    const busy = this.current();
+    if (busy || !this.person(c)) { this.#dev(from, c.did, { typ: 'end', id: m.id, reason: busy ? 'busy' : 'unavailable' }); return; }
+    let sdp;
+    try { sdp = checkSdp(ringSdp(m.sdp)); } catch { this.dropped++; return; }
+    const now = this.now();
+    const call = { id: m.id, did: c.did, name: c.name, dir: 'out', state: 'calling', at: now, answered: null, connected: null, ended: null, reason: null, by: null, glare: false, attempt: 1, n: 0, signals: [], audio: false, on: from };
+    this.calls.set(m.id, call); this.live = m.id;
+    void this.#say(call, { ...m, sdp }).catch(() => { this.#finish(call, 'unavailable', 'me', { quiet: true }); });   // the device told (#fanEnd)
+    // A backstop past the standby's own RING_S (it ends the call itself): a standby gone silent does not hold the line.
+    this.#after(call, this.o.expS * 1000, () => { if (call.state === 'calling' || call.state === 'ringing') { void this.#say(call, { typ: 'end', id: call.id, reason: 'no_answer' }).catch(() => {}); this.#finish(call, 'no_answer', 'me'); } });
+    this.changed();
+  }
+  /** A standby: the seat says another of my devices answered (reason hangup) or declined this ring. */
+  elsewhere(id, reason = 'hangup') {
+    const call = typeof id === 'string' ? this.calls.get(id) : undefined;
+    if (!call || call.state === 'ended') return;
+    if (reason === 'declined') this.#finish(call, 'declined', 'me');
+    else this.#finish(call, 'elsewhere', 'them');
   }
   /** The Line done (the page halted): its timers off, and a ring still sounding here stopped (its exp timer is gone with them). */
   close() {

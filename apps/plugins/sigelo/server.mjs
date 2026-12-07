@@ -3031,6 +3031,7 @@ __export(sigelo_agent_keys_exports, {
   isSealed: () => isSealed,
   main: () => main,
   passphrase: () => passphrase,
+  plainWarning: () => plainWarning,
   providerOf: () => providerOf,
   rotate: () => rotate2,
   sealAgain: () => sealAgain,
@@ -3039,9 +3040,10 @@ __export(sigelo_agent_keys_exports, {
   seedOf: () => seedOf,
   signChallenge: () => signChallenge2,
   signer: () => signer,
-  unsealSeed: () => unsealSeed
+  unsealSeed: () => unsealSeed,
+  warnedPath: () => warnedPath
 });
-import { copyFileSync, existsSync as existsSync2, readFileSync as readFileSync3 } from "node:fs";
+import { copyFileSync, existsSync as existsSync2, readFileSync as readFileSync3, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash, createPrivateKey, createPublicKey, randomBytes as randomBytes5, scryptSync, sign as edSign, verify as edVerify } from "node:crypto";
 function fail2(code, detail) {
   throw Object.assign(new SigeloError(`${code}: ${detail}`), { check: code });
@@ -3119,10 +3121,23 @@ function withSeed(s, fn, env2 = process.env) {
     seed.fill(0);
   }
 }
-function plainWarning(path, s) {
+function plainWarning(path, s, always = false) {
   if (warned || providerOf(s) !== "file" || isSealed(s)) return;
+  const d = did(head(s)), mark = warnedPath(path);
+  if (!always) {
+    try {
+      if (Date.now() - statSync(mark).mtimeMs < WARN_EVERY_MS && readFileSync3(mark, "utf8") === d) return;
+    } catch {
+    }
+  }
   warned = true;
   console.error(`sigelo-agent: identity key in plain hex at ${path}; set SIGELO_KEY_PROVIDER=keychain|agent or seal it: sigelo-agent seal --passphrase-file <file>`);
+  if (existsSync2(path)) {
+    try {
+      writeFileSync2(mark, d, { mode: 384 });
+    } catch {
+    }
+  }
 }
 function httpBase(base2) {
   const last = base2.slice(base2.lastIndexOf("\n") + 1);
@@ -3267,6 +3282,7 @@ function main(args, path, s, env2 = process.env) {
   const verb = args[0];
   if (verb === "status" || verb === "show") {
     const p = providerOf(s), d = did(head(s));
+    plainWarning(path, s, true);
     let code = "ok";
     try {
       if (p !== "agent") signer(path, s, env2).sign({ v: "sigelo-keys/0", typ: "probe", did: d });
@@ -3280,7 +3296,7 @@ function main(args, path, s, env2 = process.env) {
   if (verb === "to-agent") return toAgent(path, env2);
   return null;
 }
-var PROVIDERS, SEAL_V, SCRYPT, PASS_MIN, PASS_ENV, derived, isSealed, needPass, unb, sealAad, warned, PKCS8, SPKI, edRaw, signChallenge2, RESERVED_CTX, SUB, commit, toAgent, USAGE;
+var PROVIDERS, SEAL_V, SCRYPT, PASS_MIN, PASS_ENV, derived, isSealed, needPass, unb, sealAad, warned, WARN_EVERY_MS, warnedPath, PKCS8, SPKI, edRaw, signChallenge2, RESERVED_CTX, SUB, commit, toAgent, USAGE;
 var init_sigelo_agent_keys = __esm({
   "apps/agent/sigelo-agent-keys.ts"() {
     "use strict";
@@ -3305,6 +3321,8 @@ var init_sigelo_agent_keys = __esm({
 scrypt ${w.n} ${w.r} ${w.p}
 ${head(s).key}`, "utf8");
     warned = false;
+    WARN_EVERY_MS = 864e5;
+    warnedPath = (path) => `${path}.warned`;
     PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
     SPKI = Buffer.from("302a300506032b6570032100", "hex");
     edRaw = (seed, msg) => {
@@ -3454,7 +3472,7 @@ __export(http_exports, {
   serveHttp: () => serveHttp
 });
 import { randomBytes as randomBytes6, createHash as createHash2, timingSafeEqual } from "node:crypto";
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync4, writeFileSync as writeFileSync3 } from "node:fs";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
 import { dirname as dirname2, join as join2 } from "node:path";
@@ -3500,7 +3518,7 @@ function token(base2, given) {
   }
   mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
   const t = randomBytes6(32).toString("base64url");
-  writeFileSync2(file, t + "\n", { mode: 384, flag: "wx" });
+  writeFileSync3(file, t + "\n", { mode: 384, flag: "wx" });
   return { file, token: t, made: true };
 }
 async function serveHttp({ argv: argv2, answer: answer2, parseBytes: parseBytes3, base: base2, versions, modern = [], info, env: env2 = process.env }) {

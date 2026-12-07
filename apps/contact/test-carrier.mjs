@@ -48,9 +48,11 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { connect } from 'mqtt';
-import { canonicalize, did, keygen, rotate, sign, verify, verifySig } from 'sigelo';
+import { attest, canonicalize, did, keygen, rotate, sign, verify, verifySig } from 'sigelo';
 import { readHandover, handoverMessage } from './mirror.mjs';
-import { mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_TTL_S, TYP_NOTICE, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal } from './carrier.mjs';
+import { KEEP_ONLY, keepRefuses, newestVault, readVaultHeader, sealVault, standbysOf, vaultBody } from './device.mjs';
+import { pausedUntil, readVault, refreshVault, vaultPro } from './vault.mjs';
+import { DEVICE_LABEL, DEVICE_SEND, mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_TTL_S, TYP_NOTICE, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal } from './carrier.mjs';
 import { MAX_ENVELOPE, header, pad } from './envelope.mjs';
 import { V as STORE_V, answerId, buildAnswer, checkAnswer, checkReply, inviteKeys, makeInvite, parseInvite } from './invite.mjs';
 import { isoWeek, pairId, topic } from './kdf.mjs';
@@ -750,6 +752,29 @@ try {
     await seatC.inbox();
     ok(stateOf(Se).mirror === undefined && mirrorPendingOf(stateOf(Se)).length === 0, 'setMirror([]): mirroring off, nothing kept');
     await Promise.allSettled([seatC.stop(), dev.stop(), cora.stop()]);
+  }
+  {
+    // A backup-only device (role keep, design §5): paired with the seat like a standby, but the seat's mirror set
+    // (device.mjs standbysOf) leaves it out: no chat reaches it; its call message stays for the device round (refused there).
+    const Se = agent('kseat'), Dv = agent('kstandby'), Kp = agent('kdrawer'), Co = agent('kcora');
+    const seatC = make(Se), dev = make(Dv), keep = make(Kp), cora = make(Co);
+    const pair = async (a, b, an, bn) => { const code = (await a.invite({ name: bn })).code; await b.accept(code, { name: an, wait: 0.3 }); await a.inbox(); await b.inbox(); await a.inbox(); };
+    await pair(seatC, dev, 'seat', 'standby'); await pair(seatC, keep, 'seat', 'drawer'); await pair(seatC, cora, 'seat', 'cora');
+    const l = { devices: [{ name: 'standby', did: Dv.original, rank: 'safe' }, { name: 'drawer', did: Kp.original, rank: 'safe', role: 'keep', mirror: false }] };
+    const to = seatC.setMirror(standbysOf(l, { here: Se.original, paired: new Set(seatC.contacts().contacts.map((x) => x.did)) }).map((d) => d.did));
+    ok(to.join() === Dv.original, 'keep device: the seat\'s mirror set (standbysOf) holds the standby, never the keep device');
+    await cora.send('seat', 'for the standby only');
+    await seatC.inbox(); await dev.inbox(); await keep.inbox();
+    const kGot = keep.takeDevices();
+    ok(dev.takeDevices().some((m) => m.content?.typ === 'mirror') && !kGot.some((m) => m.content?.typ === 'mirror'), `keep device: a contact's message is mirrored to the standby, nothing to the keep device (${kGot.map((m) => m.content?.typ).join()})`);
+    await keep.send('seat', { v: 'sigelo-device/1', typ: 'call', page: true }, { label: DEVICE_LABEL, internal: DEVICE_SEND });
+    await dev.send('seat', { v: 'sigelo-device/1', typ: 'call', page: true }, { label: DEVICE_LABEL, internal: DEVICE_SEND });
+    await seatC.inbox();
+    const mine = seatC.mirrorTo(), took = seatC.takeDevices((x) => x?.content?.typ === 'call' && mine.includes(x?.from)), left = seatC.takeDevices();
+    ok(took.length === 1 && took[0].from === Dv.original && left.some((m) => m.from === Kp.original && m.content?.typ === 'call'), 'keep device: the page takes only its standbys\' call messages (mirrorTo); a keep device\'s is left for the device round');
+    ok(keepRefuses(l.devices[1], 'call') && keepRefuses(l.devices[1], 'send') && !keepRefuses(l.devices[1], 'wiped') && !keepRefuses(l.devices[0], 'send') && KEEP_ONLY === 'device_backup_only',
+      'keep device: its send, fetch, call, sync and state-ask refused (device_backup_only); its wiped answer and a standby\'s send are not');
+    await Promise.allSettled([seatC.stop(), dev.stop(), keep.stop(), cora.stop()]);
   }
   {
     // Held envelopes (§1): a state that cannot open an envelope (its epoch began in another copy of it) keeps it
@@ -2066,6 +2091,46 @@ try {
   ok(!texts('bob').includes('after forget') && q('SELECT count(*) AS n FROM messages WHERE account = ?', accountOf(B.original))[0].n === 0, 'nobody reads it, and nothing is queued for bob');
   await refuses(() => bob.send('alice', 'x'), 'not_contact', 'bob cannot write to a forgotten contact by name');
   await refuses(() => bob.send(A.original, 'x'), 'revoked', 'nor by DID');
+
+  // ================================================================ the sealed copy: a refresh writes first, then takes the older copy
+  {
+    // Its own relay, clock and vendor: the operator's licence lapses between its seat's login and a refresh.
+    let t = now;
+    const V = agent('vault vendor'), O = agent('vault op'), VJ = agent('vault reader');
+    const relay5 = await startRelay({ ...cfg, db: join(dir, 'vault.db'), tcpPort: 0, httpPort: 0, clock: () => t, log: () => {},
+      policy: (ctx) => relayPolicy(ctx, { vendor: V.original, pow: { bits: 2, loadBits: 4, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } }, freeQueue: 64 * 1024 * 1024, tiers: { free: TEST_FREE, pro: TIERS.pro } }) });
+    const ep5 = { [HOST]: { mqtt: `mqtt://127.0.0.1:${relay5.ports.tcp}`, http: `http://127.0.0.1:${relay5.ports.http}` } };
+    try {
+      const lic = { attestation: attest({ secret: V.secret, iss: V.did, sub: O.original, iat: t - 60, exp: t + 2 * DAY, ctx: 'sigelo-relay', admission: 'payment',
+        claims: { tier: 'pro', storage_mb: 1024, msgs_day: 50000, retention_days: 90, groups: 3 } }), issuer: V.bundle.genesis, rotations: [] };
+      const up = await (await fetch(`${ep5[HOST].http}/licence`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(lic) })).json();
+      VJ.bundle.attestations.push(attest({ secret: O.secret, iss: O.did, sub: VJ.original, iat: t - 60, exp: t + 30 * DAY, ctx: 'sigelo-relay/operator', admission: 'invite', admission_by: O.did, claims: { relay: HOST } }));
+      VJ.bundle.issuers.push(O.bundle.genesis);
+      const seat = make(O, { endpoints: ep5, clock: () => t }), reader = make(VJ, { endpoints: ep5, clock: () => t });
+      await seat.start();   // started: the link its first write opens stays up (one login, told Pro)
+      const K = new Uint8Array(32).fill(9), T5 = `m/${'5a'.repeat(16)}`, list = { v: 'sigelo-device-list/1', operator: O.original, seq: 1, iat: t, devices: [], sig: 'x' };
+      const copy = (seq) => sealVault(vaultBody({ operator: O.original, j: 1, seq, iat: t, devices: list }), K);
+      const there = () => relay5.db.raw.prepare('SELECT payload FROM messages WHERE topic = ?').all(T5).map((m) => readVaultHeader(Uint8Array.from(m.payload)).seq).join();
+      const o = { seat, reader, relay: HOST, topic: T5, quietMs: 300, waitMs: 3000 };
+      const r1 = await refreshVault({ ...o, parts: copy(1) });
+      ok(up.ok === true && seat.groupTier?.tier === 'pro' && vaultPro(seat) === true, `the seat logs in on a Pro licence: told pro (${JSON.stringify(seat.groupTier)})`);
+      ok(r1.dropped === 0 && there() === '1', `the first refresh: nobody held the topic (no_reader), V_j claims it, copy 1 is written (${there()})`);
+      const r2 = await refreshVault({ ...o, parts: copy(2) });
+      ok(r2.dropped === 1 && there() === '2', `the next: copy 2 written first, then V_j takes copy 1 and leaves copy 2 (${JSON.stringify(r2)}, ${there()})`);
+      // The licence lapses; the seat's session (logged in as Pro) goes on.
+      t += 2 * DAY + 1;
+      const logins = seen('vault op', (e) => e.type === 'connected').length, vjIn = seen('vault reader', (e) => e.type === 'connected').length;
+      let check = null;
+      try { await refreshVault({ ...o, parts: copy(3) }); } catch (e) { check = e.check; }
+      ok(check === 'vault_pro' && there() === '2' && seen('vault op', (e) => e.type === 'connected').length === logins && seen('vault reader', (e) => e.type === 'connected').length === vjIn,
+        `lapsed since the seat's login (no login since): copy 3 refused vault_pro, V_j never logged in, copy 2 untouched (${check}, ${there()})`);
+      ok(seat.groupTier?.tier === 'free' && vaultPro(seat) === false && pausedUntil({ at: t }) === t + 90 * DAY,
+        `the refusal carries the tier: the seat reads free at once (the switch paused), not at its next login (${JSON.stringify(seat.groupTier)})`);
+      const back = newestVault(await readVault(reader, { relay: HOST, topic: T5, quietMs: 300, waitMs: 3000 }));
+      ok(back?.seq === 2 && there() === '', 'a restore after the lapse reads copy 2 whole');
+      await seat.stop();
+    } finally { await relay5.close(); }
+  }
 
   // ================================================================ the keepalive the platform asks (the Android page: 240 s, its hidden timers run once a minute)
   {

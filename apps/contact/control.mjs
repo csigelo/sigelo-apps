@@ -119,7 +119,7 @@ export const stale = (c, nowS) => Number.isSafeInteger(c?.exp) && c.exp <= nowS;
 export function readControl(c) {
   if (!isObject(c) || c.v !== CONTROL_V) fail('control_message', `not a ${CONTROL_V} message`);
   if (c.typ === 'request') {
-    if (typeof c.id !== 'string' || !ID.test(c.id) || (c.method !== 'GET' && c.method !== 'POST') || typeof c.path !== 'string' || c.path.length > 2048) fail('control_message', 'request: id, method GET or POST, path');
+    if (typeof c.id !== 'string' || !ID.test(c.id) || !['GET', 'POST', 'PUT', 'DELETE'].includes(c.method) || typeof c.path !== 'string' || c.path.length > 2048) fail('control_message', 'request: id, method GET, POST, PUT or DELETE, path');
     if (c.body !== undefined && !isObject(c.body)) fail('control_message', 'request: body, a JSON object');
   } else if (c.typ === 'response') {
     if (typeof c.id !== 'string' || !ID.test(c.id) || !Number.isSafeInteger(c.status)) fail('control_message', 'response: id, status');
@@ -226,7 +226,7 @@ export function makeControl({ operator, timeout = CALL_TIMEOUT, now = () => Date
       if (method === 'GET' && url.pathname === '/api/state' && state !== null && now() - asked < RENEW * 1000 && url.searchParams.get('full') !== '1') {
         return { status: 200, body: JSON.parse(JSON.stringify(local(Number(url.searchParams.get('since') ?? 0) || 0))) };
       }
-      if (method === 'POST') kept.clear();
+      if (method !== 'GET') kept.clear();
       const hit = method === 'GET' && KEPT.has(url.pathname) ? kept.get(path) : undefined;
       if (hit && now() - hit.at < KEEP_GET * 1000 && now() < lease) return JSON.parse(JSON.stringify(hit.r));
       const r = await ask(method, path, body);

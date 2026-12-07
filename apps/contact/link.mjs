@@ -5,7 +5,7 @@
 // never printed), checks the code names A, and offers it to agent B with the purpose; B accepts
 // because the offer comes from its operator and the code names the A it was told of; A checks that
 // the DID that answered is the B it was asked for. Both file `link` on the contact (store.mjs
-// setLink): {id, purpose, linked_by, expires, tier}. A link sets a tier (friend or quiet, or none:
+// setLink): {id, purpose, linked_by, expires, tier, kind, note?}. A link sets a tier (friend or quiet, or none:
 // computed) and a purpose, never `ours`, never own.
 //
 // External (apps/agent/LINKS.md): B is X, a contact of the operator's that is not its own. A files
@@ -358,7 +358,9 @@ async function onMessage(carrier, file, m, out, wait) {
   if (x.expires !== undefined && x.expires <= now) return refuse(carrier, out, m.from, x.id, 'link_expired', 'the link expired before it was made');
   const peer = x.typ === 'ask' ? x.peer : x.from;
   if (mine.chain.includes(peer)) return refuse(carrier, out, m.from, x.id, 'link_peer', 'a link to this agent itself');
-  const base = { id: x.id, purpose: x.purpose, linked_by: m.from, expires: x.expires ?? null, tier: x.tier ?? null };
+  // kind (own: an offer from this agent's operator, or an own ask; external: an ask for a contact of the operator's) and the
+  // offer's note: kept on the record (local, never sent) for the host's notice (sigelo-agent-host.ts linkNotice).
+  const base = { id: x.id, purpose: x.purpose, linked_by: m.from, expires: x.expires ?? null, tier: x.tier ?? null, kind: x.typ === 'ask' ? x.kind : 'own', ...(x.note && { note: x.note }) };
   const had = holding(carrier, peer);
   if (had?.link) return refuse(carrier, out, m.from, x.id, had.link.id === x.id ? 'link_stale' : 'link_exists', `${had.name} is linked already (${had.link.id})`);
   if (x.typ === 'offer' && x.paired && !had) return refuse(carrier, out, m.from, x.id, 'link_peer', `the offer says this agent is paired with ${x.from}; it is not`);
@@ -514,7 +516,7 @@ async function answered(carrier, file, key, r, out, wait) {
     out.refused.push({ id: r.id, check: 'link_refused', detail: `the introduction from ${r.from} refused, and told`, from: r.from, silent: true });
     return;
   }
-  const tier = r.answer.tier ?? 'quiet', base = { id: r.id, purpose: r.purpose, linked_by: r.from, expires: r.expires, tier, ...(r.note && { note: r.note }) };
+  const tier = r.answer.tier ?? 'quiet', base = { id: r.id, purpose: r.purpose, linked_by: r.from, expires: r.expires, tier, kind: 'external', ...(r.note && { note: r.note }) };
   const had = holding(carrier, r.peer);
   if (r.paired || had) {
     drop();

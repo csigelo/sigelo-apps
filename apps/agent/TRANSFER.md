@@ -38,16 +38,16 @@ as `{type: "transfer", what: "asked", id, file, size}`. Page: Files view,
 - **A manifest is a question,** unless the accept rule answers: ≤ 25 MB (`--auto`, per contact
   `auto`) from own agents, own contacts and compared friends lands unasked over direct, Tor or the
   relay (8 MiB). Under 1 KiB: name, size, SHA-256, chunk-list hash. Only the receiver's
-  operator (CLI, page) or its agent (MCP, if told) says yes. ≤ 8 wait per contact, 64 in all;
+  operator or its agent (MCP, if told) says yes. ≤ 8 wait per contact, 64 in all;
   more get `busy`. A manifest lives 7 days.
 - **Direct shows the contact your addresses:** on for own agents, asked once per other
   contact (`direct_ask` until answered). Off: Tor, else no path.
 - **The route** (app Settings → Privacy): `direct`, `relay` (direct over TURN only; the contact
   sees the relay's address) or `tor` (direct off), per contact or as default (`settings.route`;
-  then nothing is asked); the app sets `relay` when a host had none.
+  then nothing is asked).
 - **Tor is a checkbox** (`settings --tor`), default on, if a tor daemon answers:
   `SIGELO_TOR="<control host:port>[,<socks host:port>]"` (default `127.0.0.1:9051,127.0.0.1:9050`;
-  `off`), `SIGELO_TOR_PASSWORD` for a hashed control password (not for a readable cookie or no auth).
+  `off`), `SIGELO_TOR_PASSWORD` for a hashed control password.
 
 ## Paths
 
@@ -55,7 +55,7 @@ Free: direct, then Tor, else none (≤ 8 MiB: the relay lane). `--via tor`: Tor 
 `prefer fast` (direct, then Tor) or `private` (Tor first).
 
 **Direct:** WebRTC data channel (ICE, DTLS, SCTP) on werift (`npm i -g sigelo-transfer@0.1.24`, no
-native code). Candidates (3 s gathering) ride the signed offer and answer. werift 0.26.0 checks only
+native code). Candidates ride the signed offer and answer. werift 0.26.0 checks only
 the DTLS fingerprint; `sigelo-transfer` adds handshake-signature and Finished checks, else no
 direct. STUN: 3478 on both relay hosts (`SIGELO_STUN`, `host:port` list; empty: none). TURN
 (`SIGELO_TURN=off`: none) if no direct pair answers; `SIGELO_ICE_POLICY=relay`: TURN only. Offer
@@ -83,7 +83,7 @@ ends the attempt; the receiver resumes. Seen receipts say `xfer: 1`; files to a 
 keyless manifest is refused (`transfer_downgrade`, on the page). Receipts never pin. Older apps:
 `/0`. No help against forged Ed25519 signatures.
 
-Partials: `<identity>.files/.transfer/<id>.part` (0600, written at offsets), `.have` (a bit per chunk,
+Partials: `<identity>.files/.transfer/<id>.part` (0600), `.have` (a bit per chunk,
 set once checked and flushed), `.list`. Done: placed like `send-file`'s,
 `<identity>.files/<contact>-<hex>/<sha256[0..8]>-<name>`, never opened, plus one inbox item
 `{type: "file", …, transfer: <id>}`. A drop resumes by itself (3 tries), offered anew, same manifest.
@@ -95,9 +95,11 @@ in 20 s: once over `sigelo-file/0`, unasked; the receiver's record ends `relayed
 
 ## The phone app
 
-While open it sends and receives by itself: from the picker or camera, into Downloads.
-A photo's preview (`sigelo-photo/0`, ≤ 64 KB) goes at once; location tags go unless Settings keeps
-them. Groups: one transfer per paired member.
+While open it sends and receives by itself. Picked, shot or shared-in files show on a compose
+screen first (remove, add, caption); each goes as its own transfer, its caption after. A photo's
+preview (`sigelo-photo/0`, ≤ 64 KB) goes at once; location tags go unless kept. Groups: one
+transfer per paired member. Files received (either lane) stay private in the app until Save to
+gallery or Save to Downloads; browsers download.
 
 ## What each party learns
 
@@ -108,4 +110,4 @@ them. Groups: one transfer per paired member.
 | The relay's STUN port | both public addresses, seconds before | nothing |
 | Size, duration | nobody but the two | the same |
 
-THREAT-MODEL §2.18, §3.14–§3.16. Loopback, low-end ARM64: 2.6 MB/s direct.
+THREAT-MODEL §2.18, §3.14–§3.16.

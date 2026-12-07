@@ -12,7 +12,8 @@
 //   await r.stop()
 //
 // seat: after a restore from seed (seed.mjs seatOf): { info() → {holder, epoch, here} | null, take(now),
-// here() → this device {name, did, worker} | null, restored() → {on, keeper, seat} | null }. info().here false: the seat is on another device: start()
+// here() → this device {name, did, worker} | null, restored() → {on, keeper, seat} | null, copy(carrier) (multi-device M4: after a
+// take from the sealed copy, the copy written again once started), vault() → what this app knows of the copy }. info().here false: the seat is on another device: start()
 // takes the owner lock but never logs in (writes refused 409 seat_elsewhere, the page's banner), until
 // POST /api/seat/take {confirm: true, password?} signs the list naming this device (seat take --force semantics;
 // password: the words password, needed when the words are kept, words.mjs).
@@ -39,6 +40,10 @@
 // The seat's states (multi-device M3, GET /api/seat: page.mjs seatView): here, standby (reading through <A>, or a spare
 // restored from seed that only knows of it), free, taking. POST /api/seat/take {confirm: true, again?: true, password?}:
 // when the seat was heard of in the last hour (recent), a second confirm (again: true) is needed, else 409 seat_recent.
+// This app holding the seat (seat.mjs, multi-device): after each drain the seat's duties as `sigelo-agent ui` does them:
+// the mirror to the standbys, their send, fetch, records and handover, renewals, the list's seen, snapshots to FULL
+// standbys, the sealed copy (GET/POST /api/devices/vault here as on a computer). Its keys come from the keeper, opened
+// once after a start or a take and at the copy's switch or Refresh; a round never opens it (the screen lock would ask).
 // A device that is not the operator (SAFE): the lists the seat pushes (from the operator that attested this identity) are
 // checked under the operator's key (its contact's current key) and kept (app/me.local.devices.json); onStandby() once one makes this app a standby (boot.mjs reloads).
 import { did as didOf } from 'sigelo';
@@ -48,14 +53,16 @@ import { enrolPath } from './vendor/contact/enrol.mjs';
 import * as G from './vendor/contact/group.mjs';
 import * as G2 from './vendor/contact/group2.mjs';
 import * as L from './vendor/contact/link.mjs';
-import { makePage, refuse } from './vendor/contact/page.mjs';
+import { makePage, refuse, routeKey } from './vendor/contact/page.mjs';
 import { makeStandby } from './vendor/contact/standby.mjs';
 import { codeKind } from './vendor/contact/short.mjs';
 import { Engine as TransferEngine } from './vendor/contact/transfer-engine.mjs';
-import { webIo, webTransfers } from './vendor/contact/transfer-web.mjs';
+import { docOfSaved, webIo, webTransfers } from './vendor/contact/transfer-web.mjs';
 import * as rtcWeb from './vendor/contact/rtc-web.mjs';
 import { freshAfterRestore } from './backup.mjs';
 import { acceptList } from './vendor/contact/device.mjs';
+import { VAULT_SAYS, VAULT_SWITCH } from './vendor/contact/vault.mjs';
+import { makeSeat } from './seat.mjs';
 
 export const IDENTITY = 'app/me.local.json';
 const unhex = (s) => {
@@ -119,6 +126,9 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
   let roster = null;
   const opened = async () => { const b = await keeper.load(); if (b === null) return null; try { return JSON.parse(text(b)); } finally { b.fill(0); } };
   const strip = (k) => { if (k === null) return null; const { root_hex: _, ...rest } = k; return rest; };
+  // This app holds the seat (multi-device): the seat's duties at every drain (seat.mjs), as `sigelo-agent ui` does them.
+  const seatHere = () => mode.kind === 'full' && seat?.info()?.here === true;
+  let duty = null;
   const env = Object.fromEntries(Object.entries(platform.env ?? {}).filter(([k, v]) => v !== undefined && v !== null && ['relay', 'endpoints', 'retentionDays', 'shortRelay', 'registry'].includes(k)));
   // The transfers' io, the records in this profile's files, the bytes in the shell.
   const big = platform.big ?? null, rtc = typeof globalThis.RTCPeerConnection === 'function' ? rtcWeb : null;
@@ -163,13 +173,24 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
           } });
           return e;
         },
-        pick: (o) => big.pick(o), photo: (o) => big.photo(o), open: (uri, name) => big.open(uri, name),
+        // Open: a file received (kept by the app: its doc; one of before in Downloads: its URI) or one I sent (its doc).
+        pick: (o) => big.pick(o), photo: (o) => big.photo(o), open: (saved, name) => big.open(docOfSaved(saved) ?? saved, name),
+        // A doc let go (the compose screen's Cancel, a sent file's transfer or chat removed): a file kept here deleted.
+        ...(big.forget && { discard: (doc) => big.forget(doc) }),
+        // The chat's own copy of a file sent or received (its doc), read whole by range (GET /api/files/data: Save to gallery,
+        // Save to Downloads, Open, a thumbnail).
+        bytes: async (doc) => {
+          const d = await big.stat(doc), out = new Uint8Array(d.size);
+          for (let o = 0; o < d.size; o += 1 << 20) out.set(await big.read(doc, o, Math.min(1 << 20, d.size - o), d), o);
+          return out;
+        },
         // Voice messages: the recording in the shell (a partial, then a file sent as a photo is), RECORD_AUDIO asked
-        // first; one that landed read back by range from the app's origin to play (at most 16 MiB).
+        // first; one that landed read back by range from the app's origin to play (at most 16 MiB): kept by the app (its
+        // doc), or one of before in Downloads (its URI made a doc).
         ...(big.keep && { rec: {
           write: (rec, offset, bytes) => big.write(rec, offset, bytes), keep: (rec, name) => big.keep(rec, name),
           read: async (saved) => {
-            const d = await big.url(saved), out = new Uint8Array(d.size);
+            const kept = docOfSaved(saved), d = kept !== null ? { doc: kept, ...(await big.stat(kept)) } : await big.url(saved), out = new Uint8Array(d.size);
             for (let o = 0; o < d.size; o += 1 << 20) out.set(await big.read(d.doc, o, Math.min(1 << 20, d.size - o), { size: d.size, mtime: d.mtime }), o);
             return out;
           },
@@ -184,16 +205,23 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
         ...(platform.calls.missed && { missed: (x) => platform.calls.missed(x) }),
         ...(big?.mic && { mic: () => big.mic(), micSettings: () => big.appSettings() }),
       } }),
+      // A chat deleted, its history cleared or its contact forgotten: its transfers, the files kept to send them and those
+      // received into this page's storage go too (page.mjs dropChatFiles).
+      dropFiles: true,
       meInfo: () => ({ identity_file: IDENTITY, recovery: headOf(identity()).recovery === null ? 'none' : 'set', key: 'browser',
         erase: 'On the machine holding the recovery key, with this identity\'s file: SIGELO_IDENTITY=<file> sigelo-agent erase-request --recovery-key <your recovery.key>',
         ...(seat?.restored() && { restored: seat.restored() }) }),
       // No agents' directory; this device itself (worker i of a restore or a create) is the one agent here.
       agents: () => { const h = seat?.here?.(); return h ? [{ name: h.name, did: h.did }] : []; },
       seat: () => seat?.info() ?? null,
+      // This device's own identity (paired with you while it holds the seat, seat.mjs): not a contact to show.
+      hidden: (x) => typeof x?.did === 'string' && x.did === seat?.here?.()?.did,
       // Multi-device M3: this app takes the seat itself (a FULL spare restored from seed), else it cannot (SAFE).
       seatTake: () => (seat?.info()?.here === false ? 'here' : null),
       // A device of the operator's list (not the operator): the lists the seat pushes, kept.
       ...(mode.kind !== 'full' && { deviceRound: async () => { listRound(); return {}; } }),
+      // The seat here: mirror, a standby's send, fetch and records, renewals, snapshots, the sealed copy (seat.mjs).
+      ...(mode.kind === 'full' && seat && { deviceRound: async () => (seatHere() ? duty.round() : {}) }),
       ...(mode.kind !== 'full' && !standby && { agentOnly: () => true }),
       defer: (f) => { setTimeout(f, 0); },
       // The keeper sealed in the app's storage. The list reads its roster, kept here without the root after the
@@ -213,11 +241,38 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
     },
   });
   const { routes, serial } = page;
+  duty = makeSeat({
+    platform, identity, page: () => page, here: () => seat?.here?.() ?? null, roster: () => roster,
+    openKeeper: async () => { if (!keeper) return null; const k = await opened(); if (k) roster = strip(k); return k; },
+    // V_j's carrier (the sealed copy's reader): files apart, the page's relay options.
+    readerCarrier: (id, file, relay) => new Carrier({ identity: () => ({ secret: unhex(id.secret), bundle: bundleOf(id) }), ...pathsFor(file), ...env, ...options, relay, keep: true, platform }),
+    groups: [{ mod: G, file: G.groupsPath(IDENTITY), v: 1 }, { mod: G2, file: G2.groups2Path(IDENTITY), v: 2 }],
+    ...(Number.isSafeInteger(platform.env?.seatCheckS) && { checkS: platform.env.seatCheckS }),
+  });
+  // The keys the seat's rounds need, derived while the keeper is open once after a start or a take (the screen lock just
+  // confirmed); only when there is something to do with them: other devices in the list, or the copy on.
+  const primeSeat = async () => {
+    if (!seatHere() || !keeper) return;
+    if (duty.keys()) { try { await duty.pairDevice(); } catch {} return; }
+    const l = readList(files), v = seat?.vault?.();
+    if (!(l?.devices ?? []).some((d) => d.revoked === undefined && d.did !== seat.here()?.did) && v?.on !== true) return;
+    try { await duty.primeNow(); } catch { /* not confirmed: the copy and the snapshot wait for the next tap */ }
+    // This device's own identity paired with you (once), so a take by force elsewhere reaches it (seat.mjs checkDevice).
+    try { await duty.pairDevice(); } catch { /* offline: at the next start or take */ }
+  };
   // No agents' directory here: the list is empty, and naming one is naming none.
   routes['GET /api/agents'] = () => [];
   for (const r of ['POST /api/agents/enrol', 'POST /api/agents/pair']) routes[r] = (b) => refuse(404, 'agent', `no agent ${JSON.stringify(b['agent'])} in this app`);
   routes['GET /api/devices'] = () => ({ devices: [], list: null, adding: [], joining: null });
-  for (const r of ['add', 'confirm', 'words', 'scan', 'revoke', 'sync']) routes[`POST /api/devices/${r}`] = () => serial(async () => refuse(409, 'not_here', DEVICES_HERE));
+  for (const r of ['add', 'confirm', 'words', 'scan', 'revoke', 'sync', 'vault']) routes[`POST /api/devices/${r}`] = () => serial(async () => refuse(409, 'not_here', DEVICES_HERE));
+  // The sealed copy (multi-device M4): at the seat, its switch and Refresh here as on a computer (seat.mjs); elsewhere only
+  // what this app knows of it (written once after a take from it, seed.mjs copyAgain).
+  routes['GET /api/devices/vault'] = () => (seatHere() ? duty.vaultView()
+    : { on: false, seq: null, at: null, size: null, parts: null, error: null, ...(seat?.vault?.() ?? {}), here: false, label: VAULT_SWITCH, says: VAULT_SAYS });
+  routes['POST /api/devices/vault'] = (b) => serial(async () => {
+    if (!seatHere()) refuse(409, 'not_here', seat?.info() ? 'the copy is turned on and off on the device that holds the seat' : DEVICES_HERE);
+    return duty.vaultSet(b, { online: () => page.live.online.has(page.carrier.relay) });
+  });
 
   // The seat on another device (a restore from seed as a standby): taken here only when the human says
   // that device is stopped or lost; then this page starts as the operator, every session afresh.
@@ -238,7 +293,10 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
     try {
       const r = await seat.take(Math.floor(Date.now() / 1000));
       page.live.seatGone = null; mode.standby = false;
+      // Taken back after the seat moved away: every session afresh (the other seat used them meanwhile), as at a restore.
+      await freshAfterRestore(platform, page.carrier);
       await page.start();
+      void primeSeat();
       return { seat: 'here', holder: r.holder, epoch: r.seat.epoch };
     } finally { page.live.taking = false; }
   };
@@ -265,7 +323,7 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
 
   let owned = null;
   return {
-    platform, carrier: page.carrier, page,
+    platform, carrier: page.carrier, page, seat: duty,
     async start() {
       const st = seat?.info();
       // FULL with no signed device list naming the seat (an imported operator file): it would log in as
@@ -278,8 +336,12 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
       // Standby: the owner lock held, nothing sent; reads answer, writes are refused seat_elsewhere.
       if (st && st.here === false) { page.live.seatGone = st.holder; return; }
       try { await page.start(); } catch (e) { owned.release(); owned = null; throw e; }
+      // After a take from the sealed copy (multi-device M4): the copy written again (the restore's read took it off the relay).
+      if (seat?.copy) void seat.copy(page.carrier).catch(() => {});
+      void primeSeat();
     },
     async stop() {
+      duty.drop();
       await page.halt();
       try { await page.carrier.stop(); } finally { owned?.release(); owned = null; }
     },
@@ -288,10 +350,11 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
       let url;
       try { url = new URL(path, 'http://app'); } catch { return { status: 404, body: { error: { check: 'route', message: 'not a route' } } }; }
       if (url.origin !== 'http://app' || !url.pathname.startsWith('/api/')) return { status: 404, body: { error: { check: 'route', message: `no ${method} ${url.pathname}` } } };
-      if (!routes[`${method} ${url.pathname}`]) return { status: 404, body: { error: { check: 'route', message: `no ${method} ${url.pathname}` } } };
+      if (!routes[routeKey(method, url.pathname).key]) return { status: 404, body: { error: { check: 'route', message: `no ${method} ${url.pathname}` } } };
       const b = body === undefined || body === null ? {} : body;
-      if (method === 'POST' && (typeof b !== 'object' || Array.isArray(b))) return { status: 400, body: { error: { check: 'body', message: 'a JSON object' } } };
-      const [status, value] = await page.dispatch(method, url, method === 'POST' ? JSON.parse(JSON.stringify(b)) : {});
+      const withBody = method === 'POST' || method === 'PUT';
+      if (withBody && (typeof b !== 'object' || Array.isArray(b))) return { status: 400, body: { error: { check: 'body', message: 'a JSON object' } } };
+      const [status, value] = await page.dispatch(method, url, withBody ? JSON.parse(JSON.stringify(b)) : {});
       // As it would arrive over HTTP: JSON, nothing shared with the router's own objects.
       return { status, body: JSON.parse(JSON.stringify(value)) };
     },

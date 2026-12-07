@@ -36,6 +36,7 @@ const record = {
   tools: { node: process.version, age: e('SK_AGE'), sigelo_offline: e('SK_OFFJS'), sigelo_offline_sha256: e('SK_OFFSHA'), kit: e('SK_KIT') },
   people: { operator: e('SK_OPERATOR') || null, witnesses: e('SK_WITNESS') || null },
   words_shown: 'once, on /dev/tty of the host above; never on stdout, stderr or in a file',
+  words_language: pub.words_language ?? 'en',
   vendor: 'The vendor never receives, holds, escrows or sees any seed, key, backup.age, share or token of yours.',
 };
 const text = JSON.stringify(record, null, 2) + '\n';

@@ -4,7 +4,7 @@
 #
 #   run.sh --out <dir on removable media> --recipient <age1…> --net <mainnet|stagenet|testnet>
 #          [--keepers N] [--treasury-keeper j] [--keepers-out <dir>] [--operator <name>] [--witness <name>]…
-#          [--i-am-online-on-purpose]
+#          [--i-am-online-on-purpose] [--lang <de|es|pt|fr|it|nl|ru|ja|zh|eo|jbo|en>]
 #   run.sh --verify-paper --out <dir>      type the 25 words from the paper; checks them against fingerprint.txt
 #
 # What it does, in order, and refuses at the first failure with nothing written:
@@ -15,7 +15,8 @@
 #      there (ceremony-record.json matching backup.age) is reported and nothing is generated —
 #      a rerun never makes a second root;
 #   4. runs `sigelo-offline ceremony --human`: the 25 words go to this terminal (/dev/tty) only,
-#      never to stdout, stderr or a file; backup.age is encrypted to the Owner's age recipient;
+#      never to stdout, stderr or a file, in --lang's Monero language (default English), named
+#      above them; backup.age is encrypted to the operator's age recipient;
 #   5. moves backup.age + fingerprint.txt + the public output into <out>, the keeper packages
 #      (plaintext keeper keys) into <keepers-out> (default <out>/keepers-move-then-shred);
 #   6. writes <out>/ceremony-record.json — what, when, which host (a hash), which tools — and no
@@ -37,7 +38,7 @@ done
 here=$(cd "$(dirname "$self")" && pwd)
 kit=$(dirname "$here")
 
-out= rcpt= net= keepers=1 tk= kout= operator= witness= online_ok=0 verify=0
+out= rcpt= net= keepers=1 tk= kout= operator= witness= online_ok=0 verify=0 lang=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--out) out=${2:?--out needs a value}; shift 2 ;;
@@ -49,6 +50,7 @@ while [ $# -gt 0 ]; do
 	--operator) operator=${2:?--operator needs a value}; shift 2 ;;
 	--witness) witness="${witness:+$witness; }${2:?--witness needs a value}"; shift 2 ;;
 	--i-am-online-on-purpose) online_ok=1; shift ;;
+	--lang) lang=${2:?--lang needs a value}; shift 2 ;;
 	--verify-paper) verify=1; shift ;;
 	-h | --help) usage; exit 0 ;;
 	*) die 2 "unknown argument $1 (the 25 words never go on the command line) — see --help" ;;
@@ -71,6 +73,10 @@ else
 	die 2 "cannot find the sigelo package's dist/offline.js (npm install the sigelo and sigelo-recovery-kit tarballs side by side, or set SIGELO_OFFLINE). Nothing was written."
 fi
 [ -f "$off" ] || die 2 "$off does not exist (in a clone: npm run build in ts/). Nothing was written."
+# Monero's twelve word languages: sigelo 0.1.25 or later (mnemonic.js beside offline.js); English only before, and no --lang.
+langs=0; [ -f "$(dirname "$off")/mnemonic.js" ] && langs=1
+[ $langs = 1 ] || [ -z "$lang" ] || [ "$lang" = en ] || die 2 "--lang: this protocol package has English only (sigelo 0.1.25 or later has all twelve Monero languages). Nothing was written."
+[ $langs = 1 ] || lang=
 if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum "$1" | cut -d' ' -f1; }; else sum() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
 field() { node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const v = r[process.argv[2]]; console.log(v === undefined || v === null ? "" : v)' "$1" "$2"; }
 
@@ -79,6 +85,10 @@ if [ $verify = 1 ]; then
 	[ -f "$out/fingerprint.txt" ] && [ -f "$out/ceremony-record.json" ] || die 2 "$out has no fingerprint.txt and ceremony-record.json — point --out at the ceremony's directory"
 	vnet=$(field "$out/ceremony-record.json" net)
 	vk=$(field "$out/ceremony-record.json" keepers)
+	# the paper's language, as the record says (a record without one: any of the twelve)
+	vlang=${lang:-$(field "$out/ceremony-record.json" words_language)}
+	[ $langs = 1 ] || [ -z "$vlang" ] || [ "$vlang" = en ] || die 2 "the paper's words are in \"$vlang\": this protocol package has English only (sigelo 0.1.25 or later has all twelve Monero languages)"
+	[ $langs = 1 ] || vlang=
 	words=
 	if [ -t 0 ]; then
 		printf 'Type the 25 words from the paper (they are not shown), Enter after each line; Ctrl-D when done.\n' >&2
@@ -93,7 +103,7 @@ if [ $verify = 1 ]; then
 	[ -t 0 ] && { stty echo 2>/dev/null || true; printf '\n' >&2; }
 	# printf is a shell builtin: the words travel through a pipe, never through argv (ps shows argv).
 	# restore's stdout (keeper roots) is discarded; its stderr never names a typed word.
-	if err=$(printf '%s\n' "$words" | node "$off" restore --words - --keepers "$vk" --fingerprint "$out/fingerprint.txt" --net "$vnet" 2>&1 >/dev/null); then
+	if err=$(printf '%s\n' "$words" | node "$off" restore --words - --keepers "$vk" --fingerprint "$out/fingerprint.txt" --net "$vnet" ${vlang:+--lang "$vlang"} 2>&1 >/dev/null); then
 		words=
 		echo "PAPER OK: the 25 words reproduce fingerprint.txt ($vnet, $vk keeper(s)). Put the paper in the vault."
 		exit 0
@@ -162,6 +172,7 @@ mkdir -p "$out"; chmod 700 "$out"
 stage=$out/.stage
 set -- ceremony --net "$net" --recipient "$rcpt" --out "$stage" --keepers "$keepers" --human
 [ -n "$tk" ] && set -- "$@" --treasury-keeper "$tk"
+[ -n "$lang" ] && set -- "$@" --lang "$lang"
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 rc=0
 node "$off" "$@" >"$out/.ceremony-public.json" || rc=$?
@@ -193,7 +204,7 @@ kit ceremony: done. In $out: backup.age, fingerprint.txt, ceremony-public.json, 
 Keeper packages (PLAINTEXT keeper keys): $kout
 
 Printed procedure, CEREMONY.md section 4 — tick each box on the paper copy:
-  [ ] The 25 words are on paper, numbered 1-25, in pen, read back once. No photo, no copy typed anywhere.
+  [ ] The 25 words are on paper, numbered 1-25, in pen, their language named above them, read back once. No photo, no copy typed anywhere.
   [ ] This terminal's scrollback is cleared and any recording of it stopped; the terminal is closed.
   [ ] Paper check now: sh '$self' --verify-paper --out '$out'  -> PAPER OK
   [ ] Each keeper-<j>.json moved to its keeper host by hand, then shredded here (and the directory removed).

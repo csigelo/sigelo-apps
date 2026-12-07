@@ -14,7 +14,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keygen } from 'sigelo';
-import { ROUTES, CALL_LABEL, MAX_BPS, MIN_BPS, NO_PATH, NO_PATH_RELAYED, OLD_TEXT, RELAY_ONLY, policyOf, relayOnly, TURN_FRESH_S, iceServersOf, relayedOf, PAD, REASONS, TYPS, Line, Phone, barsOf, callRoutes, checkSdp, checkSignal, lineOf, nextBps, opusTune, padded, stunOf } from './call.mjs';
+import { standbysOf } from './device.mjs';
+import { PAGE_LEASE_MS, PAGE_MS, PROXY_MS, ICE_MS, deviceCall, pageBeacon, readDeviceCall, ROUTES, CALL_LABEL, MAX_BPS, MIN_BPS, NO_PATH, NO_PATH_RELAYED, OLD_TEXT, RELAY_ONLY, policyOf, relayOnly, TURN_FRESH_S, iceServersOf, relayedOf, PAD, REASONS, TYPS, Line, Phone, barsOf, callRoutes, checkSdp, checkSignal, lineOf, nextBps, opusTune, padded, stunOf } from './call.mjs';
 import { fakeNet } from './test-fake-rtc.mjs';
 
 let count = 0;
@@ -76,13 +77,13 @@ const DIDS = { alice: 'did:sigelo:zAlice', bob: 'did:sigelo:zBob', carol: 'did:s
 const FAST = { ringS: 1, expS: 3, pageMs: 600, keepMs: 800 };
 const PFAST = { gatherMs: 30, lateMs: 200, iceMs: 3000, disconnectedMs: 300, retryMs: 500, lostMs: 1500, statsMs: 60, pollMs: 20 };
 /** A host: its Line, its contacts, its chat lines, the page's api over callRoutes, and its Phone. */
-function host(name, net, world, { turn = undefined, policy = undefined, hooks = undefined, can = undefined } = {}) {
-  const H = { name, did: DIDS[name], lines: [], alerts: [], audio: [], allow: {}, sent: [], offline: false, world };
+function host(name, net, world, { turn = undefined, policy = undefined, hooks = undefined, can = undefined, did = DIDS[name], lineO = {} } = {}) {
+  const H = { name, did, lines: [], alerts: [], audio: [], allow: {}, sent: [], offline: false, world };
   H.contacts = Object.fromEntries(Object.entries(DIDS).filter(([n]) => n !== name).map(([n, d]) => [d, { did: d, name: n, online: true, tier: 'friend', presence: 'allow', relay: 'relay.test' }]));
   H.line = new Line({
     send: async (to, content) => { H.sent.push(content); const x = JSON.parse(JSON.stringify(content)); setTimeout(() => world[to]?.line.receive({ from: H.did, content: x }), 2); return { status: 'sent' }; },
     contact: (d) => H.contacts[d] ?? null, allowed: (c) => H.allow[c.did] ?? c.tier !== 'quiet', shares: (c) => c.presence === 'allow', me: () => H.did,
-    line: (l) => H.lines.push(l), alert: (x) => H.alerts.push(x), audio: (x) => H.audio.push(x), o: FAST,
+    line: (l) => H.lines.push(l), alert: (x) => H.alerts.push(x), audio: (x) => H.audio.push(x), o: FAST, ...lineO,
   });
   const routes = callRoutes({ line: H.line, contactOf: (d) => H.contacts[d] ?? (() => { throw Object.assign(new Error('not a contact'), { check: 'not_contact', status: 404 }); })(),
     callable: (c) => (c.online === true ? true : { check: 'call_offline', message: 'not online' }), stun: (c) => stunOf('relay.test', c?.relay), ...(turn && { turn }), ...(policy && { policy }), ...(hooks && { hooks }), ...(can && { can }), allow: () => {}, allowOf: () => true });
@@ -660,6 +661,351 @@ for (const how of ['promise', 'sync']) {
     ok(mk({ ringback: true })['GET /api/calls'](null, new URLSearchParams()).can.ringback === true && mk({})['GET /api/calls'](null, new URLSearchParams()).can.ringback === false, 'GET /api/calls: can.ringback true where the host plays it, else false');
     S.line.close();
   }
+}
+
+
+// ================================================================ own devices: ring all (multi-device, design §3 "Calls")
+// The seat (alice's identity, its page's Line given its standbys) and two standbys (devices of alice's list, each its own
+// Line and Phone): their call messages pass through the seat as the relay carries sigelo-device/1 (a few ms each way).
+{
+  ok(PAGE_LEASE_MS === 300000 && PAGE_MS === 10000 && PROXY_MS === 5000 && ICE_MS === 15000, 'own devices: a page lease of 5 minutes, PAGE_MS 10 s; ICE 15 s, 5 s more on a standby\'s page');
+  ok(readDeviceCall(pageBeacon(true))?.page === true && readDeviceCall(pageBeacon(false))?.page === false && readDeviceCall(deviceCall(DIDS.carol, ring)).contact === DIDS.carol
+    && readDeviceCall(deviceCall(DIDS.carol, { typ: 'end', id: ID, reason: 'hangup' }, true)).elsewhere === true
+    && readDeviceCall({ ...deviceCall(DIDS.carol, ring), extra: 1 }) === null && readDeviceCall(deviceCall(DIDS.carol, { ...ring, extra: 1 })) === null
+    && readDeviceCall({ ...pageBeacon(true), contact: DIDS.carol }) === null && readDeviceCall({ ...deviceCall(DIDS.carol, ring), v: 'sigelo-device/0' }) === null && readDeviceCall(deviceCall('carol', ring)) === null,
+  'own devices: the call message (contact, msg checked exactly, elsewhere) and the page beacon; anything else refused');
+}
+const DEV = { d1: 'did:sigelo:zDevOne', d2: 'did:sigelo:zDevTwo' };
+const MO = { ringS: 3, expS: 4, pageMs: 600, keepMs: 800 };
+/** alice's seat with standbys d1 and d2 (live: their page beacons sent at once), carol and bob the contacts. */
+function family(net, world, { live = ['d1', 'd2'], seatO = {} } = {}) {
+  const devs = {}, toDev = (d, content) => { const x = JSON.parse(JSON.stringify(content)); setTimeout(() => devs[d]?.fromSeat(x), 3); return Promise.resolve({ status: 'sent' }); };
+  const S = host('alice', net, world, { lineO: { o: MO, devices: { list: () => Object.values(DEV), send: (d, content) => { S.devSent.push([d, content]); return toDev(d, content); } }, ...seatO } });
+  S.devSent = [];
+  for (const [k, did] of Object.entries(DEV)) {
+    const D = host(k, net, world, { did, lineO: { o: MO, me: () => DIDS.alice, shares: () => true, allowed: () => true,
+      send: async (to, content) => { D.sent.push(content); const x = JSON.parse(JSON.stringify(deviceCall(to, content))); setTimeout(() => S.line.device({ from: did, content: x }), 3); return { status: 'sent' }; } } });
+    D.fromSeat = (x) => { D.got.push(x); const m = readDeviceCall(x); if (!m || m.page !== undefined) return; if (m.elsewhere) D.line.elsewhere(m.msg.id, m.msg.reason); else D.line.receive({ from: m.contact, content: m.msg }); };
+    D.got = [];
+    D.beacon = (on = true) => S.line.device({ from: did, content: JSON.parse(JSON.stringify(pageBeacon(on))) });
+    devs[did] = D;
+    if (live.includes(k)) D.beacon(true);
+  }
+  return { S, D1: devs[DEV.d1], D2: devs[DEV.d2] };
+}
+const idle = (...hs) => until(() => hs.every((h) => !h.phone.view().live));
+const fpIn = (sdp) => /^a=fingerprint:(.*)$/m.exec(sdp ?? '')?.[1]?.trim();
+
+// 9. A ring fans out to both standbys; the first answer wins; the other stops; cands, restart, end both ways.
+{
+  const net = fakeNet(), world = {}, C = host('carol', net, world), { S, D1, D2 } = family(net, world);
+  await sleep(60);
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(S) && await rings(D1) && await rings(D2), 'ring all: the seat rings, and both standbys with a live page');
+  ok(D1.alerts.some((x) => x.on && x.did === DIDS.carol) && D2.alerts.some((x) => x.on && x.did === DIDS.carol) && S.alerts.some((x) => x.on), 'ring all: each device\'s host rings (the alert seam), the caller named');
+  ok(S.devSent.filter(([, c]) => c.msg?.typ === 'ring').map(([d]) => d).sort().join() === [DEV.d1, DEV.d2].sort().join()
+    && S.devSent.every(([, c]) => c.msg?.typ !== 'ring' || JSON.stringify(c.msg) === JSON.stringify(C.sent.find((x) => x.typ === 'ring'))),
+    'ring all: the seat forwards the ring as it came (padded, no address) to each live standby, once');
+  ok(await until(() => state(C) === 'ringing') && C.sent.filter((x) => x.typ === 'ring').length === 1, '"Ringing…" to the caller, one ring sent');
+  await sleep(150);
+  await D1.phone.accept();
+  ok(await until(() => state(C) === 'active' && state(D1) === 'active'), 'the first answer wins: the caller and that standby connected (media device to device)');
+  const ans = S.sent.find((x) => x.typ === 'answer'), pcD1 = [...net.pcs].find((p) => p.type === 'answer');
+  ok(ans && JSON.stringify(ans).length === PAD && fpIn(ans.sdp) === fpIn(D1.sent.find((x) => x.typ === 'answer')?.sdp) && fpIn(ans.sdp) === fpIn(pcD1?.local?.sdp ?? pcD1?.localDescription?.sdp ?? ans.sdp),
+    'the answer goes to the caller from the seat (under its pairing), padded, carrying the answering standby\'s own DTLS fingerprint');
+  ok(await until(() => state(D2) === 'ended' && D2.lines.at(-1)?.text === 'Answered on another device' && D2.phone.pc === null), 'the other standby stops: "Answered on another device", nothing gathered there', JSON.stringify(D2.lines));
+  ok(S.alerts.some((x) => !x.on) && S.line.view() === null && S.phone.pc === null && S.line.current()?.on === DEV.d1, 'the seat stops ringing; its page shows nothing; the call is that standby\'s (the seat busy meanwhile)');
+  ok(D2.alerts.some((x) => !x.on) && D2.got.some((x) => x.elsewhere === true && x.msg.typ === 'end'), 'the other standby\'s ring off: told by the seat (end, elsewhere)');
+  const sigs = (H) => H.line.view()?.signals.filter((x) => x.typ === 'cands').length ?? 0;
+  ok(C.sent.some((x) => x.typ === 'cands') && await until(() => sigs(D1) === C.sent.filter((x) => x.typ === 'cands').length && sigs(C) === D1.sent.filter((x) => x.typ === 'cands').length),
+    'cands both ways through the seat: every batch the caller sent reached the standby, and every one it sent (late ones) the caller', `${sigs(D1)} ${sigs(C)} ${D1.sent.filter((x) => x.typ === 'cands').length}`);
+  ok(C.stream?.id && D1.stream?.id && !D2.stream, 'audio between the caller and the answering standby only');
+  // A restart (the caller's network changed): through the seat both ways, connected again.
+  await sleep(200);
+  const r0 = C.sent.filter((x) => x.typ === 'restart').length;
+  net.fail();
+  ok(await until(() => C.sent.filter((x) => x.typ === 'restart').length > r0, 1500) && await until(() => D1.line.view()?.signals.some((x) => x.typ === 'restart'), 1500), 'restart: the caller\'s fresh offer reaches the standby through the seat');
+  ok(await until(() => !C.phone.view().reconnecting && !D1.phone.view().reconnecting && [...net.pcs].every((p) => p.iceConnectionState === 'connected'), 4000) && state(C) === 'active',
+    'restart: the standby answers it through the seat; connected again');
+  await sleep(1100);
+  await D1.phone.hangup();
+  ok(await until(() => state(C) === 'ended' && state(D1) === 'ended' && S.line.current() === null), 'end from the standby: through the seat to the caller; the seat\'s call over');
+  ok(D1.lines.at(-1)?.text.startsWith('Call · 0:0') && C.lines.at(-1)?.text.startsWith('Call · 0:0') && S.lines.at(-1)?.text === 'Answered on another device' && S.lines.at(-1).call.state === 'elsewhere',
+    'the lines: the call on the standby and the caller, "Answered on another device" at the seat', JSON.stringify([D1.lines.at(-1), S.lines.at(-1)]));
+  // The caller hangs up a call a standby answered: the end goes on to it.
+  await until(() => !C.phone.view().live && !D1.phone.view().live);
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D2), 'again: the standbys ring');
+  await D2.phone.accept();
+  ok(await until(() => state(C) === 'active' && state(D2) === 'active') && await until(() => state(D1) === 'ended'), 'again: the other standby answers this time; the first stops');
+  await C.phone.hangup();
+  ok(await until(() => state(D2) === 'ended' && D2.phone.pc === null && S.line.current() === null), 'end from the caller: passed on to the standby; its connection closed');
+  // A late answer (it crossed the winner's): that device is told the call is taken elsewhere, the caller hears one answer.
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D1) && await rings(D2), 'a third ring');
+  const nAns = S.sent.filter((x) => x.typ === 'answer').length;
+  await Promise.all([D1.phone.accept(), D2.phone.accept()]);
+  ok(await until(() => state(C) === 'active') && S.sent.filter((x) => x.typ === 'answer').length === nAns + 1, 'two answers at once: one goes to the caller');
+  ok(await until(() => [D1, D2].filter((D) => state(D) === 'active').length === 1 && [D1, D2].filter((D) => state(D) === 'ended').length === 1), 'the other is ended at once (its connection closed)');
+  await C.phone.hangup();
+  await until(() => S.line.current() === null);
+  stop(C, S, D1, D2);
+}
+
+// 10. Cancelled, declined on a standby, the seat with no page, no standby page live, standbys out.
+{
+  const net = fakeNet(), world = {}, C = host('carol', net, world), { S, D1, D2 } = family(net, world);
+  await sleep(60);
+  // The caller gives up before an answer: every device stops, a "Missed call" on each.
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D1) && await rings(D2), 'cancel: ringing on both standbys');
+  await C.phone.hangup();
+  ok(await until(() => [S, D1, D2].every((H) => state(H) === 'ended' && H.lines.at(-1)?.text === 'Missed call')), 'cancel: the caller\'s end reaches every device ("Missed call" on each)');
+  // Declined on one standby: declined for all (the caller hears "Declined"; the others say "Declined", by me).
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D1) && await rings(D2), 'decline: ringing');
+  await D2.phone.decline();
+  ok(await until(() => C.lines.at(-1)?.text === 'Declined' && state(S) === 'ended' && state(D1) === 'ended'), 'decline on a standby: the caller hears declined; the seat and the other standby stop');
+  ok(D1.lines.at(-1)?.text === 'Declined' && S.lines.at(-1)?.text === 'Declined' && D2.lines.at(-1)?.text === 'Declined', 'decline: "Declined" on every device', JSON.stringify([S.lines.at(-1), D1.lines.at(-1)]));
+  // The seat's page gone (no poll): its ring stops after pageMs, the standbys ring on and one answers.
+  S.offline = true;
+  await sleep(MO.pageMs + 50);
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D1), 'the seat without a page: the standbys ring');
+  await sleep(MO.pageMs + 200);
+  ok(state(S) === 'incoming' && S.line.current()?.selfOut === 'unavailable' && S.alerts.at(-1)?.on === false && !C.sent.some((x) => x.typ === 'end' && x.reason === 'unavailable') && state(C) !== 'ended',
+    'the seat without a page: it stops ringing, says nothing to the caller while a standby rings');
+  await D1.phone.accept();
+  ok(await until(() => state(C) === 'active' && state(D1) === 'active'), 'the seat without a page: a standby answers, connected');
+  await D1.phone.hangup();
+  await until(() => S.line.current() === null);
+  // ... and every standby out too (no page there: their own Line says unavailable): the caller hears unavailable once.
+  D1.offline = true; D2.offline = true;
+  await sleep(MO.pageMs + 50);
+  const u0 = world[DIDS.carol].lines.length;
+  await sleep(600);
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await until(() => C.lines.length > u0 && state(C) === 'ended' && C.line.view()?.reason === 'unavailable', 3000) && [S, D1, D2].every((H) => state(H) === 'ended'), 'no page anywhere: the caller hears unavailable (presence shared), every device ended', JSON.stringify([C.line.view(), state(S), state(D1), state(D2)]));
+  S.offline = false; D1.offline = false; D2.offline = false;
+  // A standby whose page stopped (its beacon false) and one never live: not rung, the seat alone rings.
+  D1.beacon(false); D2.beacon(false);
+  await sleep(50);
+  await sleep(600);
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(S), 'no standby page live: the seat rings');
+  await sleep(200);
+  ok(D1.line.view() === null && D2.line.view()?.state !== 'incoming' && !S.devSent.slice(-5).some(([, c]) => c.msg?.typ === 'ring' && c.msg.id === S.line.view().id), 'no standby page live: no ring forwarded, none rings', JSON.stringify(S.devSent.slice(-3).map(([d, c]) => [d, c.msg?.typ])));
+  await C.phone.hangup();
+  await until(() => state(S) === 'ended');
+  stop(C, S, D1, D2);
+}
+
+// 10b. Only a live page is rung; a device not in the seat's list is not heard.
+{
+  const net = fakeNet(), world = {}, C = host('carol', net, world), { S, D1, D2 } = family(net, world, { live: ['d1'] });
+  await sleep(60);
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D1) && await rings(S), 'one live standby page: it rings beside the seat');
+  await sleep(200);
+  ok(D2.line.view() === null && D2.alerts.length === 0 && D2.got.length === 0, 'the standby whose page never said it is live: not rung, nothing sent to it');
+  const drop0 = S.line.dropped;
+  S.line.device({ from: 'did:sigelo:zStranger', content: pageBeacon(true) });
+  S.line.device({ from: DEV.d2, content: { v: 'sigelo-device/1', typ: 'call', contact: DIDS.carol, msg: { typ: 'answer', id: S.line.view().id, attempt: 1, sdp: SDP } } });
+  ok(S.line.dropped === drop0 + 1 && state(S) === 'incoming' && !S.sent.some((x) => x.typ === 'answer') && await until(() => D2.got.some((x) => x.elsewhere === true)),
+    'a beacon from a device not in the list: dropped; an answer from a device that was not rung: nothing goes to the caller, that device told the call is elsewhere');
+  await C.phone.hangup();
+  await until(() => state(S) === 'ended' && state(D1) === 'ended');
+  stop(C, S, D1, D2);
+}
+
+// 10c. A backup-only device (role keep, design §5) is never rung: the seat's device list (device.mjs standbysOf, the
+// carrier's mirror set) leaves it out, so its page beacon is dropped and a ring goes to the standby only.
+{
+  const net = fakeNet(), world = {}, C = host('carol', net, world), { S, D1, D2 } = family(net, world, { live: [] });
+  const l = { devices: [{ name: 'd1', did: DEV.d1, rank: 'safe' }, { name: 'd2', did: DEV.d2, rank: 'safe', role: 'keep', mirror: false }] };
+  S.line.devices = { ...S.line.devices, list: () => standbysOf(l, { here: DIDS.alice, paired: new Set(Object.values(DEV)) }).map((d) => d.did) };
+  const drop0 = S.line.dropped;
+  D1.beacon(true); D2.beacon(true);
+  ok(S.line.dropped === drop0 + 1 && S.line.pages.has(DEV.d1) && !S.line.pages.has(DEV.d2), 'keep device: its page beacon is dropped at the seat (not in its device list); the standby\'s is taken');
+  await sleep(60);
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D1) && await rings(S), 'keep device: a contact\'s ring rings the seat and the standby');
+  await sleep(200);
+  ok(D2.line.view() === null && D2.alerts.length === 0 && D2.got.length === 0 && !S.devSent.some(([d]) => d === DEV.d2), 'keep device: never rung, nothing of the call sent to it');
+  await C.phone.hangup();
+  await until(() => state(S) === 'ended' && state(D1) === 'ended');
+  stop(C, S, D1, D2);
+}
+
+// 11. A call from a standby: the ring goes from the seat (the contact sees alice), the media device to device.
+{
+  const net = fakeNet(), world = {}, C = host('carol', net, world), { S, D1, D2 } = family(net, world);
+  await sleep(60);
+  const placed = await D1.phone.place(DIDS.carol);
+  ok(placed.dir === 'out' && /^[0-9a-f]{32}$/.test(placed.id), 'a standby\'s Call: its Line starts the call');
+  ok(await rings(C) && C.line.view().did === DIDS.alice && D2.line.view() === null, 'the contact rings, from alice (the seat sent the ring under its pairing); the other standby does not ring');
+  const r = S.sent.find((x) => x.typ === 'ring');
+  ok(r && JSON.stringify(r).length === PAD && !/candidate/.test(r.sdp) && r.id === placed.id && S.line.current()?.on === DEV.d1 && S.line.view() === null, 'the ring as it left the standby (padded, no address), the seat\'s call is that standby\'s, not on its page');
+  ok(await until(() => state(D1) === 'ringing'), '"Ringing…" back to the standby through the seat');
+  await C.phone.accept();
+  ok(await until(() => state(C) === 'active' && state(D1) === 'active'), 'answered: the standby and the contact connected');
+  ok(C.stream?.id && D1.stream?.id && S.phone.pc === null && !S.audio.length, 'audio between the standby and the contact; nothing at the seat (no audio mode there)');
+  const sigs = (H) => H.line.view()?.signals.filter((x) => x.typ === 'cands').length ?? 0;
+  ok(D1.sent.some((x) => x.typ === 'cands') && await until(() => sigs(C) === D1.sent.filter((x) => x.typ === 'cands').length && sigs(D1) === C.sent.filter((x) => x.typ === 'cands').length),
+    'a standby\'s call: its cands reach the contact through the seat, and the contact\'s (late ones) reach it', `${sigs(C)} ${sigs(D1)}`);
+  const r0 = D1.sent.filter((x) => x.typ === 'restart').length;
+  D1.phone.networkChanged();
+  ok(await until(() => D1.sent.filter((x) => x.typ === 'restart').length === r0 + 1, 1500) && await until(() => C.line.view()?.signals.some((x) => x.typ === 'restart'), 1500)
+    && await until(() => !D1.phone.view().reconnecting && [...net.pcs].every((p) => p.iceConnectionState === 'connected'), 4000), 'a standby\'s call: its restart through the seat, answered, connected again');
+  // Busy at the seat while it lasts: a call from the seat's own page, or another standby's, is refused.
+  ok(await failure(() => S.line.start(C.contacts[DIDS.alice] ?? { did: DIDS.carol, name: 'carol' }, SDP)) === 'call_busy', 'the seat is busy while a standby\'s call lasts');
+  await C.phone.hangup();
+  ok(await until(() => state(D1) === 'ended' && S.line.current() === null), 'the contact hangs up: the end reaches the standby; the seat\'s call over');
+  ok(S.lines.at(-1)?.text === 'Call on another device' && S.lines.at(-1).dir === 'out' && D1.lines.at(-1)?.text.startsWith('Call · '), 'the lines: "Call on another device" at the seat, the call on the standby', JSON.stringify(S.lines.at(-1)));
+  // Cancelled from the standby before an answer.
+  await idle(C, S, D1, D2); await D2.phone.place(DIDS.carol);
+  ok(await rings(C), 'a call from the other standby rings');
+  await D2.phone.hangup();
+  ok(await until(() => C.lines.at(-1)?.text === 'Missed call' && D2.lines.at(-1)?.text === 'Cancelled' && S.line.current() === null), 'cancelled on the standby: a missed call there, "Cancelled" here, the seat free');
+  stop(C, S, D1, D2);
+}
+
+// 12. The seat alone, as before: a Line given `devices` but no live standby page sends, schedules and says exactly what the
+// Line without them does (the same ring, a fake clock and fake timers on both: every message, chat line, alert and timer).
+{
+  const run = async (devices) => {
+    let t = 1_800_000_000_000;
+    const timers = [], log = [];
+    const T = { setTimeout: (f, ms) => { timers.push({ f, ms, at: t }); log.push(['timer', ms]); return timers.length; }, clearTimeout: (i) => { log.push(['clear', i]); } };
+    const L = new Line({ send: async (to, content) => { log.push(['send', to, JSON.stringify(content)]); return { status: 'sent' }; }, contact: (d) => ({ did: d, name: 'carol', presence: 'allow' }), allowed: () => true,
+      shares: () => true, me: () => DIDS.alice, line: (l) => log.push(['line', JSON.stringify(l)]), alert: (x) => log.push(['alert', JSON.stringify(x)]), audio: (x) => log.push(['audio', JSON.stringify(x)]),
+      changed: () => log.push(['changed']), now: () => t, timers: T, ...(devices && { devices }), o: FAST });
+    const id1 = 'c1'.repeat(16), id2 = 'c2'.repeat(16), id3 = 'c3'.repeat(16);
+    const ringOf = (id) => padded({ typ: 'ring', id, attempt: 1, sdp: SDP, exp: Math.floor(t / 1000) + 50, text: OLD_TEXT });
+    // A ring with a page: accepted, candidates, a restart, ended by the caller.
+    L.view({ rtc: true });
+    L.receive({ from: DIDS.carol, content: ringOf(id1) });
+    log.push(['view', JSON.stringify(L.view())]);
+    await L.accept(id1, SDP);
+    L.receive({ from: DIDS.carol, content: { typ: 'cands', id: id1, attempt: 1, cands: ['candidate:1 1 udp 1 192.0.2.1 5000 typ host'] } });
+    await L.cands(id1, 1, ['candidate:2 1 udp 1 198.51.100.1 5000 typ host']);
+    L.connected(id1);
+    L.receive({ from: DIDS.carol, content: padded({ typ: 'restart', id: id1, attempt: 2, sdp: SDP }) });
+    await L.accept(id1, SDP, 2);
+    t += 5000;
+    L.receive({ from: DIDS.carol, content: { typ: 'end', id: id1, reason: 'hangup' } });
+    log.push(['view', JSON.stringify(L.view())]);
+    // A ring with no page: unavailable after pageMs; a declined one; an outgoing call answered and hung up.
+    t += 60_000;
+    L.receive({ from: DIDS.carol, content: ringOf(id2) });
+    for (const x of timers.splice(0).sort((a, b) => a.at + a.ms - (b.at + b.ms))) { t = Math.max(t, x.at + x.ms); x.f(); }
+    L.view({ rtc: true });
+    L.receive({ from: DIDS.carol, content: ringOf(id3) });
+    await L.decline(id3);
+    const out = await L.start({ did: DIDS.carol, name: 'carol' }, SDP);
+    L.receive({ from: DIDS.carol, content: { typ: 'ringing', id: out.id } });
+    L.receive({ from: DIDS.carol, content: padded({ typ: 'answer', id: out.id, attempt: 1, sdp: SDP }) });
+    await L.end(out.id);
+    for (const x of timers.splice(0)) x.f();
+    // The call ids of the outgoing call are random: compared by position.
+    return log.map((e) => e.map((v) => (typeof v === 'string' ? v.replaceAll(out.id, '<out>') : v)));
+  };
+  const before = await run(null), withDevices = await run({ list: () => Object.values(DEV), send: () => { throw new Error('nothing goes to a device'); } });
+  const differ = before.findIndex((e, i) => JSON.stringify(e) !== JSON.stringify(withDevices[i]));
+  ok(before.length > 40 && before.length === withDevices.length && differ === -1, `the seat alone: given its standbys but none live, every message, line, alert, view and timer the same as a single device's (${before.length} events)`,
+    differ === -1 ? before.length : `${JSON.stringify(before[differ])} vs ${JSON.stringify(withDevices[differ])}`);
+  ok(before.some((e) => e[0] === 'send' && e[2].includes('"unavailable"')) && before.some((e) => e[0] === 'send' && e[2].includes('"answer"')) && before.some((e) => e[0] === 'send' && e[2].includes('"declined"'))
+    && before.some((e) => e[0] === 'send' && e[2].includes('"typ":"ring"')) && before.filter((e) => e[0] === 'timer').length >= 4,
+    'the seat alone: the run covers an answer, unavailable, a decline, an outgoing call and their timers');
+}
+
+// 13. "Ring this device for calls" off (the host's rings() false; a standby also stops its page beacon, page.mjs): that
+// device takes no part in incoming rings; the others ring; the signalling still passes the seat; calls out work.
+{
+  const net = fakeNet(), world = {}, C = host('carol', net, world), { S, D1, D2 } = family(net, world);
+  await sleep(60);
+  // A standby off: its beacon false (page.mjs, at the switch), so the seat forwards it no ring; the seat and the other ring.
+  D1.line.rings = () => false; D1.beacon(false);
+  const g0 = D1.got.length, a0 = D1.alerts.length;
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(S) && await rings(D2), 'ring off on a standby: the seat and the other standby ring');
+  await sleep(200);
+  const id13 = S.line.view()?.id;
+  ok(D1.line.view() === null && D1.got.length === g0 && D1.alerts.length === a0 && !S.devSent.some(([d, c]) => d === DEV.d1 && c.msg?.id === id13), 'ring off on a standby: no ring forwarded to it, nothing rings or shows there');
+  await D2.phone.accept();
+  ok(await until(() => state(C) === 'active' && state(D2) === 'active'), 'ring off on a standby: the other standby answers, connected');
+  await C.phone.hangup();
+  ok(await until(() => state(D2) === 'ended' && S.line.current() === null), 'ring off on a standby: ended');
+  // A ring that still reaches it (sent before its beacon false arrived): nothing sounds or shows there either.
+  D1.beacon(true);
+  await sleep(200);
+  const a1 = D1.alerts.length;
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D2) && await until(() => D1.got.some((x) => x.msg?.typ === 'ring' && x.msg.id === S.line.view()?.id)), 'a ring that reached a standby with ring off anyway: the others ring');
+  await sleep(150);
+  ok(D1.line.view() === null && D1.alerts.length === a1 && D1.phone.call === null && D1.line.current()?.selfOut === 'off', 'that standby: no alert, no screen');
+  await C.phone.hangup();
+  ok(await until(() => state(D2) === 'ended' && D1.line.current() === null && D1.lines.at(-1)?.text === 'Missed call'), 'the caller\'s end reaches it: "Missed call" there');
+  D1.line.rings = () => true;
+  // The seat off: no ring there (no alert, no screen), its standbys rung, the first answer wins, the signalling through it.
+  S.line.rings = () => false;
+  const sa = S.alerts.length;
+  await sleep(200);
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D1) && await rings(D2), 'ring off on the seat: both standbys ring');
+  ok(await until(() => state(C) === 'ringing'), 'ring off on the seat: the caller hears "Ringing…" as before');
+  await sleep(150);
+  ok(S.alerts.length === sa && S.line.view() === null && S.phone.call?.id !== S.line.current()?.id && S.phone.call?.state !== 'incoming' && S.line.current()?.selfOut === 'off', 'ring off on the seat: no alert, no call screen there (GET /api/calls null)', JSON.stringify([S.alerts.slice(sa), S.line.view(), S.phone.call?.state, S.line.current()?.selfOut]));
+  await D2.phone.accept();
+  ok(await until(() => state(C) === 'active' && state(D2) === 'active') && await until(() => state(D1) === 'ended'), 'ring off on the seat: the first answer wins, connected through its signalling; the other standby stops');
+  ok(S.alerts.length === sa && S.line.view() === null && S.line.current()?.on === DEV.d2, 'ring off on the seat: still nothing there; the call is that standby\'s');
+  await C.phone.hangup();
+  ok(await until(() => state(D2) === 'ended' && S.line.current() === null) && S.lines.at(-1)?.text === 'Answered on another device', 'ring off on the seat: ended; "Answered on another device" there');
+  // The seat off, a standby declines: declined for all, as before.
+  await idle(C, S, D1, D2); await C.phone.place(DIDS.alice);
+  ok(await rings(D1) && await rings(D2), 'ring off on the seat: ringing again');
+  await D1.phone.decline();
+  ok(await until(() => C.lines.at(-1)?.text === 'Declined' && S.line.current() === null && state(D2) === 'ended'), 'ring off on the seat: a standby declines, the caller hears declined');
+  // Calls out from a device with ring off: the seat's own, and a standby's through the seat.
+  await idle(C, S, D1, D2); await S.phone.place(DIDS.carol);
+  ok(await rings(C), 'ring off on the seat: it calls out, the contact rings');
+  await C.phone.accept();
+  ok(await until(() => state(C) === 'active' && state(S) === 'active'), 'ring off on the seat: its outgoing call connects');
+  await S.phone.hangup();
+  await until(() => state(C) === 'ended' && state(S) === 'ended');
+  D1.line.rings = () => false;
+  await idle(C, S, D1, D2); await D1.phone.place(DIDS.carol);
+  ok(await rings(C), 'ring off on a standby: it calls out through the seat, the contact rings');
+  await C.phone.accept();
+  ok(await until(() => state(C) === 'active' && state(D1) === 'active'), 'ring off on a standby: its outgoing call connects');
+  await D1.phone.hangup();
+  await until(() => state(C) === 'ended' && S.line.current() === null);
+  stop(C, S, D1, D2);
+}
+
+// 13b. The seat off and no standby page live (or a single device off): the caller sees what an unanswered ring gives,
+// "Ringing…" then "No answer" at its own RING_S, the same timing as a ringing seat nobody answers; "Missed call" here.
+{
+  const outcome = async (off) => {
+    const net = fakeNet(), world = {}, C = host('carol', net, world), { S, D1, D2 } = family(net, world, { live: [] });
+    S.line.rings = () => !off;
+    await sleep(60);
+    await idle(C, S, D1, D2);
+    const t0 = Date.now(), a0 = S.alerts.length;
+    await C.phone.place(DIDS.alice);
+    const rang = await until(() => state(C) === 'ringing');
+    await until(() => state(C) === 'ended', 5000);
+    const r = { rang, ms: Date.now() - t0, reason: C.line.view()?.reason ?? C.lines.at(-1)?.call?.state, text: C.lines.at(-1)?.text, alerts: S.alerts.slice(a0).filter((x) => x.on).length,
+      shown: S.states.some((v) => v?.call?.dir === 'in') };
+    await until(() => state(S) === 'ended' || S.line.current() === null);
+    r.here = S.lines.at(-1)?.text;
+    stop(C, S, D1, D2);
+    return r;
+  };
+  const on = await outcome(false), off = await outcome(true);
+  ok(on.rang && off.rang && on.text === 'No answer' && off.text === 'No answer' && Math.abs(on.ms - off.ms) < 400 && off.ms >= FAST.ringS * 1000 - 50,
+    'ring off with no other device live: the caller hears "Ringing…" then "No answer" at its RING_S, as for a ring nobody answers', JSON.stringify([on, off]));
+  ok(on.alerts === 1 && off.alerts === 0 && off.here === 'Missed call' && on.here === 'Missed call', 'ring off with no other device live: nothing rang there, a "Missed call" line as before', JSON.stringify([on, off]));
 }
 
 // ================================================================ two carriers: the label kept apart

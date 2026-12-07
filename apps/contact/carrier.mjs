@@ -91,8 +91,9 @@
 //                                            log or onEvent: a `group` event without content says one came), taken
 //   c.groupTier                            what this agent's relay told its last login of its group tier ($sigelo/notice
 //                                            "tier": { tier, groups: { max, members } }, event `group_tier`), or null
-//   c.takeDevices()                        device.mjs's: the sigelo-device/1 messages received (never in inbox(), the
+//   c.takeDevices(pick?)                   device.mjs's: the sigelo-device/1 messages received (never in inbox(), the
 //                                            log or onEvent: a `device` event without content says one came), taken
+//                                            (pick: only those it says, the rest kept)
 //   c.takeTransfers(), c.deliver(item)     transfer-node.mjs's: the sigelo-transfer/0 messages received (never in inbox(),
 //                                            the log or onEvent: a `transfer` event without content says one came), taken;
 //                                            a file a transfer saved whole, as an inbox item (kept as #onFile keeps one)
@@ -121,6 +122,14 @@
 //   c.lastError                            the error behind the last offline of inbox or forget (SIGELO_DEBUG)
 //   c.clockOffset(), await c.checkClock()  → { relay, offset, checked } | null: the relay's clock less this one's, seconds
 //   await c.start(), c.sync(), c.stop()    stay connected, reconnecting with backoff; events reach onEvent
+//   c.setLane({ topics, onMessage, onRound }) the market's ask topics (market.mjs, relay/listings.mjs "The ask lane"): held at QoS 0 at
+//                                          the own relay after every connect and each round; an ask on one goes to onMessage (memory
+//                                          only, never the inbox); onRound at each round. c.laneRefresh(), c.laneHeld() → { topic: held }
+//   await c.laneAsk([{ topic, reply, bytes }], { ms, done, keep }) asks published, each reply topic held first → Map reply →
+//                                          { frames, refused }; c.laneListen(reply, fn) frames on a reply topic kept (keep) to fn;
+//                                          await c.laneSend(topic, frames) an answer → null or the refusal; await c.relayHttp(method,
+//                                          path, body) the own relay over HTTPS, any method but GET with the login fields (a session
+//                                          first when this identity has proven no work there)
 //   await c.tryNow({ confirmed })          the human's "Try now": a login at each relay in use not connected
 //   c.wake({ now })                        a nudge from outside (the Android app's Stay connected: its alarm, the end of
 //                                          Doze): a started carrier retries, with its backoff, each relay in use that is
@@ -481,6 +490,10 @@ export const quoteHash = (text) => hex(sha256(utf8ToBytes(String(text)))).slice(
 export const reLabel = (text, own) => `re/${quoteHash(text)}/${own ? 's' : 'r'}`;
 /** A received message's label read as a reply: { sha, by: "them" (its sender quoted its own) | "me" }, or null. */
 export const reOf = (label) => { const m = RE_LABEL.exec(typeof label === 'string' ? label : ''); return m ? { sha: m[1], by: m[2] === 's' ? 'them' : 'me' } : null; };
+// Forwards: a message passed on from another chat carries the label FWD_LABEL and nothing else of where it came from (no
+// sender, no chat: the body is exact, as above). An older client shows the label as a tag, the word itself; a forward is
+// never a reply (one label a message).
+export const FWD_LABEL = 'forwarded';
 const NAME_BAD = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 /** A name as a peer sent it, for display: trimmed, control and bidi characters dropped, at most THEIR_NAME_MAX; else null. */
 export function theirName(v) {
@@ -570,6 +583,9 @@ const RESYNC_CHECKS = new Set(['epoch_unknown', 'prekey_reused', 'prekey_unknown
 // was refused. Refused once, it was never asked again while the connection lasted. Not at every
 // round either: sync() may run often, and each topic the brake refuses again is a strike there.
 const ASK_AGAIN = 3000;
+// The market's lane (relay/listings.mjs): its topics and the refusals its notices name.
+export const LANE_TOPIC = /^k\/[0-9a-f]{32}$/;
+const LANE_CODES = new Set(['ask_taken', 'too_large', 'pow', 'ask_rate', 'no_reader', 'ask_full', 'ask_unasked', 'ask_budget', 'rate', 'relay_full']);
 const SUBSCRIBE_CODES = new Set(['mailbox_taken', 'quota_mailboxes', 'pow', 'relay_full', 'rate']);
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 // Special-use and local names (RFC 6761, 6762, 7686, 8375), the top-level names ICANN will never
@@ -1122,6 +1138,8 @@ export function limitPackets(stream, max, cut) {
 // url: mqtts://, or wss:// (MQTT over WebSocket: through the HTTPS proxy when one applies, platform-node.mjs proxyFor;
 // a frame over the largest packet, its fixed header included, refused by ws before it is held).
 // creds.will: the presence will of a started carrier (the header's "Presence").
+// handleMessage's callback with it: this delivery is not acknowledged on this connection (mqttConnect, 'keep').
+const KEPT = new Error('kept: not acknowledged on this connection');
 function mqttConnect(platform, url, creds, link, onPacket, timeout = CONNECT_MS) {
   return new Promise((resolve, reject) => {
     const client = platform.mqtt(url, { protocolVersion: 4, clean: false, clientId: creds.clientId, username: creds.username, password: creds.password,
@@ -1138,7 +1156,15 @@ function mqttConnect(platform, url, creds, link, onPacket, timeout = CONNECT_MS)
     // QoS 1: MQTT.js acknowledges once this calls back, so a delivery is acknowledged only after
     // what it carried is saved, and committed (platform.flush: a browser's storage writes behind;
     // a failed commit acknowledges nothing). Packets are handled one at a time, in order.
-    client.handleMessage = (packet, done) => { onPacket(packet).then(async (ack) => ack && (await platform.flush(), true)).then((ack) => { if (ack) done(); }, () => client.end(true)); };
+    // 'keep' (onPacket): the packet is passed without its PUBACK, so the ones after it (a SUBACK) are read; the relay
+    // holds the message in flight and delivers it again at the next connection. The public way: handleMessage's callback
+    // given an error (its DoneCallback): MQTT.js then sends no PUBACK and reads the next packet (handlers/publish.js,
+    // browser build alike).
+    client.handleMessage = (packet, done) => {
+      onPacket(packet).then(async (ack) => (ack === 'keep' ? ack : ack && (await platform.flush(), true))).then((ack) => {
+        if (ack === 'keep') done(KEPT); else if (ack) done();
+      }, () => client.end(true));
+    };
     const cleanup = () => { client.off('connect', ok); client.off('error', no); client.off('close', closed); };
     const ok = () => { cleanup(); resolve(client); };
     const no = (e) => { cleanup(); client.end(true); reject(e); };
@@ -1177,6 +1203,7 @@ class Link {
     // Presence: the contacts' marker topics subscribed on this connection; this agent's markers
     // published on it (topic → its contact); when it connected (a marker's since); the will set.
     this.presenceIn = new Set(); this.presenceOut = new Map(); this.onlineAt = 0; this.will = false;
+    this.laneIn = new Set();   // the market's ask topics (setLane) subscribed on this connection
   }
   // Nothing delivered for QUIET ms since connecting: the relay's queue for this agent is drained.
   get quiet() { return Date.now() - Math.max(this.lastIn, this.since) >= QUIET; }
@@ -1203,6 +1230,7 @@ export class Carrier {
   #push = undefined; #pushState = { state: 'none' }; #turn = null;   // #turn: the last TURN credential (turnServer)   // setPush: undefined = never set (nothing sent), null = off
   #mineMemo = null; #clocks = new Map(); #selfName = () => null; #selfKind = () => null; #homes = null;   // #homes: setHomes's fn
   #calls = [];   // the sigelo-call/0 messages received, until takeCalls (memory only: the header's "Calls")
+  #lane = null; #laneWait = new Map();   // the market's lane (setLane) and the reply topics an ask waits on (laneAsk)
 
   constructor({ identity, store, state, relay = DEFAULT_RELAY, endpoints = {}, retentionDays, clock = () => Math.floor(Date.now() / 1000),
     onEvent, keep, backoff = BACKOFF, tick = TICK, files, log, transport = 'auto', shortRelay = DEFAULT_RELAY, registry = REGISTRY_URL, registryPin = RELEASE_DID, relays, registryFile,
@@ -1486,8 +1514,11 @@ export class Carrier {
   #relaysInUse() {
     // Read before the state's lock: setHomes's fn reads the groups file under its own.
     const homes = this.#started ? this.#homesNow() : [];
+    const lane = this.#started && this.#laneTopics().length > 0;
     return this.#read(({ now, store, st }) => {
       const s = store.load().s, r = new Set();
+      // The market's ask topics are held at this agent's own relay (setLane): a seller with no contact stays there.
+      if (lane) r.add(this.relay);
       for (const c of Object.values(s.contacts)) if (!c.revoked) r.add(c.relay);
       for (const p of [...Object.values(s.invites), ...Object.values(s.accepts), ...Object.values(s.publics ?? {})]) if (p.exp > now) r.add(p.relay);
       for (const p of st.pending) r.add(p.relay);
@@ -1536,17 +1567,26 @@ export class Carrier {
 
   // → true when the delivery may be acknowledged: what it carried is saved, or it is refused for
   // good (counted under its check). False: this process failed; the connection is closed without
-  // the acknowledgement and the relay delivers it again.
+  // the acknowledgement and the relay delivers it again. 'keep': never acknowledged on this
+  // connection (the relay delivers it again at the next), the ones after it go on (mqttConnect).
   async #onPacket(link, packet) {
     link.lastIn = Date.now();
     const t = packet.topic, bytes = Uint8Array.from(packet.payload);
     if (t === NOTICE) { this.#onNotice(link, bytes); return true; }
+    // The market's lane (setLane, laneAsk): an ask on one of this agent's ask topics, or a frame on a reply topic it holds.
+    // Memory only, never the state or the inbox; the handler queues its own work (#later), never awaited here.
+    if (LANE_TOPIC.test(t)) {
+      const w = this.#laneWait.get(t);
+      try { if (w) w(bytes); else this.#lane?.onMessage?.(t, bytes); } catch (e) { this.#emit({ type: 'error', relay: link.relay, check: e.check ?? 'lane', detail: e.message }); }
+      return true;
+    }
     // A home relay's group rows and a joiner's reply topic (home()): the caller's, saved before the
-    // acknowledgement (onInbox throws: not acknowledged, delivered again).
+    // acknowledgement (onInbox throws: not acknowledged, delivered again; returns false: left at the
+    // relay unacknowledged, 'keep', the packets after it handled: vault.mjs readVault).
     const tap = this.#homeTaps.get(link.relay);
     if (tap && (HOME_ROW.test(t) || tap.inbox.has(t))) {
       try {
-        if (HOME_ROW.test(t)) { if (bytes.length >= 9) tap.rows.push({ topic: t, lane: bytes[0], seq: Number(new DataView(bytes.buffer, bytes.byteOffset + 1, 8).getBigUint64(0)), bytes: bytes.subarray(9) }); } else tap.onInbox(t, bytes);
+        if (HOME_ROW.test(t)) { if (bytes.length >= 9) tap.rows.push({ topic: t, lane: bytes[0], seq: Number(new DataView(bytes.buffer, bytes.byteOffset + 1, 8).getBigUint64(0)), bytes: bytes.subarray(9) }); } else if (tap.onInbox(t, bytes) === false) return 'keep';
         tap.at = Date.now();
         return true;
       } catch (e) { this.#emit({ type: 'error', relay: link.relay, check: e.check ?? 'internal', detail: e.message }); return false; }
@@ -2655,6 +2695,8 @@ export class Carrier {
     if (stale.length > 0 && link.quiet) await this.#unsubscribe(link, stale);
     if (!link.up) return;
     await this.#presence(link);
+    if (!link.up) return;
+    if (link.own) await this.#laneRound(link);
     if (!link.up) return;
     await this.#pushOut(link);
     await this.#flush(link);
@@ -4083,7 +4125,11 @@ export class Carrier {
     return r.body.groups.filter((g) => typeof g?.name === 'string' && typeof g.about === 'string').map((g) => ({ name: g.name, about: g.about }));
   }
   takeGroups() { return this.#locked(({ st }) => { const l = st.groups ?? []; st.groups = []; return l; }); }
-  takeDevices() { return this.#locked(({ st }) => { const l = st.devices ?? []; st.devices = []; return l; }); }
+  takeDevices(pick) {
+    if (typeof pick !== 'function') return this.#locked(({ st }) => { const l = st.devices ?? []; st.devices = []; return l; });
+    // Only those pick() says (a seat's page takes its standbys' call messages before the device round); the rest wait.
+    return this.#locked(({ st }) => { const l = st.devices ?? [], took = l.filter((m) => pick(m)); if (took.length) st.devices = l.filter((m) => !took.includes(m)); return took; });
+  }
 
   // ---- mirroring (multi-device M2, mirror.mjs): only a seat sets it, to its standbys' device DIDs
   #mirrorOn = null;
@@ -4274,6 +4320,152 @@ export class Carrier {
     return { name: c.name, did: c.did, revoked: true, released, ...(offline && { offline }) };
   }
 
+  // ---- the market's lane (market.mjs; relay/listings.mjs "The ask lane")
+
+  #laneTopics() { try { const l = this.#lane?.topics?.() ?? []; return Array.isArray(l) ? l.filter((t) => LANE_TOPIC.test(t)) : []; } catch { return []; } }
+  // SUBSCRIBE at QoS 0 (the lane is never queued) → Map topic → null (granted) or the refusal { code, detail }.
+  async #laneSub(link, topics) {
+    const out = new Map();
+    for (let i = 0; i < topics.length && link.up; i += MAX_TOPICS) {
+      const chunk = topics.slice(i, i + MAX_TOPICS);
+      link.collect = [];
+      let granted, notes;
+      try {
+        granted = await link.request('SUBACK', (cb) => link.client.subscribe(chunk, { qos: 0 }, (err, _subs, packet) =>
+          (packet?.granted ? cb(null, packet.granted) : cb(new MsgError('connect', err?.message ?? 'no SUBACK')))));
+        notes = link.collect;
+      } finally { link.collect = null; }
+      const why = notes.find((n) => LANE_CODES.has(n.code)) ?? { code: 'subscribe', detail: 'refused by the relay' };
+      chunk.forEach((t, j) => out.set(t, granted[j] === 128 ? why : null));
+    }
+    return out;
+  }
+  async #laneUnsub(link, topics) {
+    if (!link.up || topics.length === 0) return;
+    await link.request('UNSUBACK', (cb) => link.client.unsubscribe(topics, (err) => cb(err && new MsgError('connect', err.message))));
+  }
+  // One PUBLISH at QoS 1 on the lane → null, or the relay's refusal (its notice, written before the PUBACK).
+  async #lanePub(link, t, bytes) {
+    // The flush rule (#publish): nothing leaves before the state is committed, the lane included.
+    await this.platform.flush();
+    await this.#throttle(link);
+    link.collect = [];
+    try {
+      const id = await link.request('PUBACK', (cb) => link.client.publish(t, bytes, { qos: 1 }, (err, packet) => (err ? cb(new MsgError('connect', err.message)) : cb(null, packet?.messageId))));
+      return link.collect.find((n) => LANE_CODES.has(n.code) && (n.id === undefined || n.id === id)) ?? null;
+    } finally { link.collect = null; }
+  }
+  // Each round at the own relay: the lane's ask topics held (QoS 0), those it no longer names given up.
+  async #laneRound(link) {
+    const want = this.#laneTopics(), fresh = want.filter((t) => !link.laneIn.has(t));
+    if (fresh.length > 0) {
+      for (const [t, why] of await this.#laneSub(link, fresh)) {
+        if (why === null) link.laneIn.add(t); else this.#emit({ type: 'notice', relay: link.relay, code: why.code, detail: why.detail, lane: t });
+      }
+    }
+    const gone = [...link.laneIn].filter((t) => !want.includes(t));
+    if (gone.length > 0 && link.up) { await this.#laneUnsub(link, gone); for (const t of gone) link.laneIn.delete(t); }
+  }
+
+  /**
+   * The market's lane (market.mjs): lane = { topics() → the ask topics this agent holds (k/ + 32 hex), onMessage(topic, bytes)
+   * an ask on one of them (memory only; queue work with laneSend, never block), onRound() → Promise its periodic work
+   * (each hourly round: renewals) } or null. A started carrier subscribes to the topics after every connect, at each round
+   * and at once here; the own relay counts as in use while there are any.
+   */
+  setLane(lane) {
+    if (lane !== null && (typeof lane !== 'object' || typeof lane.topics !== 'function')) throw new TypeError('setLane: { topics(), onMessage(topic, bytes), onRound()? } or null');
+    this.#lane = lane;
+    const own = this.#links.get(this.relay);
+    if (own) own.laneIn.clear();
+    if (!this.#started) return;
+    if (own?.up) this.#refreshSoon(this.relay);
+    else if (this.#laneTopics().length > 0 && !this.#timers.has(this.relay) && !this.#connecting.has(this.relay)) this.#retry(this.relay, 0);
+  }
+  /** The ask topics again at once (after a POST /listings made one an ask topic). */
+  laneRefresh() { const own = this.#links.get(this.relay); if (own) { own.laneIn.clear(); if (own.up) this.#refreshSoon(this.relay); } }
+  /** Whether the own relay's session holds each ask topic now → { topic: true | false }. */
+  laneHeld() { const own = this.#links.get(this.relay); return Object.fromEntries(this.#laneTopics().map((t) => [t, Boolean(own?.up && own.laneIn.has(t))])); }
+
+  /**
+   * Asks on the lane, at this agent's own relay: for each { topic, bytes, reply }, its reply topic held (QoS 0), then the
+   * ask published; frames on the reply topics gathered until done(results) or ms. A session of its own when not started.
+   * → Map reply → { frames: [bytes], refused: { code, detail } | null }.
+   */
+  async laneAsk(asks, { ms = 20000, done = () => false, started, keep = false } = {}) {
+    const out = new Map(asks.map((a) => [a.reply, { frames: [], refused: null }]));
+    for (const a of asks) {
+      if (!LANE_TOPIC.test(a.topic) || !LANE_TOPIC.test(a.reply) || !(a.bytes instanceof Uint8Array)) fail('lane', 'an ask is { topic, reply: k/ and 32 hex, bytes }');
+      a.wait = (b) => out.get(a.reply).frames.push(b);
+      this.#laneWait.set(a.reply, a.wait);
+    }
+    const serial = (work) => new Promise((resolve, reject) => this.#later(() => work().then(resolve, reject)));
+    let link = this.#links.get(this.relay), opened = null;
+    try {
+      if (!link?.up) link = opened = await this.#connect(this.relay, started);
+      await serial(async () => {
+        if (!link.up) fail('connect', `the connection to ${this.relay} closed`);
+        const subs = await this.#laneSub(link, asks.map((a) => a.reply));
+        for (const a of asks) {
+          const why = subs.get(a.reply) ?? null;
+          if (why) { out.get(a.reply).refused = why; continue; }
+          const r = await this.#lanePub(link, a.topic, a.bytes);
+          if (r) out.get(a.reply).refused = { code: r.code, detail: r.detail };
+        }
+      });
+      const end = Date.now() + ms;
+      while (Date.now() < end && link.up && !done(out)) await sleep(40);
+      // keep (a started carrier): the reply topics stay held, for laneListen (the relay frees them 60 s after the ask).
+      if (!(keep && this.#started)) await serial(async () => { await this.#laneUnsub(link, asks.map((a) => a.reply)); }).catch(() => {});
+    } finally {
+      for (const a of asks) if (this.#laneWait.get(a.reply) === a.wait) this.#laneWait.delete(a.reply);
+      if (opened && !this.#started && this.#links.get(this.relay) === opened) { await this.#drain(); await this.#hangUp(opened); }
+    }
+    return out;
+  }
+  /**
+   * A reply topic held by this agent for a while (laneAsk's, kept): frames on it go to onFrame(bytes) until stopped.
+   * → { stop() }. Only on a connected own relay; nothing is subscribed by itself (laneAsk did it).
+   */
+  laneListen(reply, onFrame) {
+    if (!LANE_TOPIC.test(reply)) fail('lane', 'a reply topic is k/ and 32 hex');
+    this.#laneWait.set(reply, onFrame);
+    return { stop: () => { if (this.#laneWait.get(reply) === onFrame) this.#laneWait.delete(reply); } };
+  }
+  /** Frames to a reply topic on the own relay's session (the answer to an ask) → null, or the first refusal { code, detail }. */
+  laneSend(topic, frames, { started } = {}) {
+    return new Promise((resolve, reject) => this.#later(async () => {
+      try {
+        let link = this.#links.get(this.relay), opened = null;
+        if (!link?.up) {
+          if (this.#started) fail('connect', `not connected to ${this.relay}`);
+          link = opened = await this.#dial(this.relay, started);
+        }
+        try {
+          for (const f of frames) { const r = await this.#lanePub(link, topic, f); if (r) return resolve({ code: r.code, detail: r.detail }); }
+          resolve(null);
+        } finally { if (opened && this.#links.get(this.relay) === opened) await this.#hangUp(opened); }
+      } catch (e) { reject(e); }
+    }));
+  }
+  /**
+   * An HTTP call at this agent's own relay (the market's /listings): GET as it is; any other method with the login
+   * fields of POST /park (a fresh challenge each) merged into body. → { status, body }.
+   */
+  async relayHttp(method, path, body = null, { started } = {}) {
+    const ep = endpointOf(this.relay, this.endpoints);
+    let b = body;
+    if (method !== 'GET') {
+      // A login with proof of work over HTTP proves nothing lasting (relay/listings.mjs: pow): one session first, then none.
+      const proven = this.#read(({ st }) => st.relays[this.relay]?.proven === true);
+      if (!proven && !this.#links.get(this.relay)?.up) await this.#session([this.relay], {}, started);
+      const creds = await this.#credentials(this.relay, ep, started);
+      b = { username: creds.username, client_id: creds.clientId, password: creds.password, ...(body ?? {}) };
+    }
+    const r = await http(this.platform, `${ep.http}${path}`, { method, ...(b !== null && { body: JSON.stringify(b) }) });
+    return { status: r.status, body: r.body, retryAfter: r.retryAfter };
+  }
+
   // ---- staying connected
 
   /** started: 'user' when the human opened this (the page's start): its first login asks past the cap (pow_confirm). */
@@ -4289,6 +4481,10 @@ export class Carrier {
   // force (sync, the caller's): a relay waiting for its next automatic try (#powWait) is tried now too.
   #round(force = false) {
     this.#later(() => this.#locked((ctx) => this.#expireKeys(ctx)));
+    // The market (setLane): its ask topics subscribed afresh (a relay may have dropped a hold), and its own work (renewals).
+    const own = this.#links.get(this.relay);
+    if (own) own.laneIn.clear();
+    if (this.#lane?.onRound) this.#later(async () => { try { await this.#lane?.onRound?.(); } catch (e) { this.#emit({ type: 'error', check: e.check ?? 'lane', detail: e.message }); } });
     this.#renewSoon();
     for (const l of this.#links.values()) l.absent.clear();   // an absent contact may be back: try once more
     for (const r of this.#relaysInUse()) {

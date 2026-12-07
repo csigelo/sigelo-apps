@@ -8,7 +8,9 @@
 // the earlier pairing kept). External: a hotel (an identity of its own, the operator's contact) is
 // introduced to vps-a with a note: pending at the hotel, a `watch --on-notice` event, accepted beside
 // that watcher at quiet; refused silently; an allow rule accepts by itself; deny stops it. And no link
-// message in any inbox output, history or inbox.log.
+// message in any inbox output, history or inbox.log. Told (LINKS.md): the hosted agents (`host`, in this process, a
+// fake SDK) get the link's notice before their next turn, kin wording, purpose and note; one offline gets it at its
+// next start; the hotel's only after its operator accepts (the notice as linkNotices makes it from its contacts).
 //   node test-links.ts   → ALL PASS test-links.ts (n ok)
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,6 +18,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newRoot } from 'sigelo/dist/keys.js';
 import { lockPath } from './sigelo-agent-contact.ts';
+import { operatorsOf } from './sigelo-agent-device.ts';
+import * as H from './sigelo-agent-host.ts';
+import type { WatchContact } from './sigelo-agent-watch.ts';
 import { CLI, done, hasRelay, NO_RELAY, ok, startTestRelay } from './test-helpers.ts';
 
 if (!hasRelay()) {
@@ -73,6 +78,31 @@ const fa = agentFile(HA), fb = agentFile(HB), fc = agentFile(HC), fx = agentFile
 const until = async (f: () => boolean, ms = 60_000): Promise<boolean> => { const end = Date.now() + ms; while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 250)); return f(); };
 // The label and a long code (sgl1…); not the temp directories' names, which say links.
 const noLink = (s: string): boolean => !s.includes('sigelo-link/') && !/sgl1[1-9A-HJ-NP-Za-km-z]{16}/.test(s);
+// The link notices an agent's host makes from its contacts as they are now (H.linkNotices).
+const noticesOf = async (home: string, f: string): Promise<{ id: string; text: string }[]> => H.linkNotices(json<{ contacts: WatchContact[] }>(await cli(home, ['contacts'])).contacts ?? [], operatorsOf(f));
+// Hosted agents in this process: a fake SDK that answers every turn "ok" and keeps each turn by the host's work folder.
+const hostTurns = new Map<string, string[]>();
+H.setSdk({
+  query({ prompt, options }) {
+    const at = String(options['cwd']), it = prompt[Symbol.asyncIterator]();
+    async function* run(): AsyncGenerator<H.SdkMsg> {
+      for (;;) {
+        const r = await it.next();
+        if (r.done) return;
+        hostTurns.set(at, [...(hostTurns.get(at) ?? []), r.value.message.content]);
+        yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+      }
+    }
+    return Object.assign(run(), { close() { void it.return?.(undefined); } });
+  },
+});
+const hosts: H.Host[] = [];
+const hostOn = async (home: string, f: string): Promise<H.Host> => {
+  const h = await H.startHost({ identity: f, cwd: home, folders: home, noResume: true, quiet: true, backoff: [50, 100], syncMs: 1000 });
+  hosts.push(h);
+  return h;
+};
+const turnsAt = (home: string): string[] => hostTurns.get(home) ?? [];
 
 try {
   const kp = await cli(OP, ['keeper', '--from-words'], { input: newRoot() });
@@ -200,6 +230,7 @@ try {
   ok('watch --on-notice at the hotel: {type: "link", id, from, purpose, note}', await until(() => lines().length > 0) && lines()[0]!['type'] === 'link' && lines()[0]!['id'] === rx1.id
     && lines()[0]!['from'] === Object.keys(contactsOf(fx))[0] && lines()[0]!['purpose'] === 'book rooms for the offsite' && lines()[0]!['note'] === 'Ask for the group rate.' && lines()[0]!['peer'] === dA, JSON.stringify(lines()) + wx.out());
   ok('never taken unasked: the hotel has no contact for vps-a', !byName(fx, 'vps-a'));
+  ok('told: no link notice at the hotel before its operator accepts', (await noticesOf(HX, fx)).length === 0);
   const xl = await cli(HX, ['links']);
   ok('links on the hotel: the introduction, its purpose and note, no code', xl.status === 0 && json<{ received: { id: string; note: string }[] }>(xl).received?.[0]?.id === rx1.id && xl.stderr.includes(`links accept ${rx1.id}`) && noLink(xl.stdout + xl.stderr), xl.stdout + xl.stderr);
   const ownX = await cli(HX, ['links', 'accept', rx1.id, '--tier', 'own']);
@@ -218,6 +249,10 @@ try {
   ok('accepted: the hotel files vps-a at quiet with the purpose; vps-a files the hotel at friend; the operator: linked', xa1?.link?.id === rx1.id && xa1.tier === 'quiet' && xa1.link.purpose === 'book rooms for the offsite'
     && ax1?.link?.id === rx1.id && ax1.tier === 'friend' && json<{ made: { id: string; status: string }[] }>(await cli(OP, ['links', '--operator'])).made?.find((x) => x.id === rx1.id)?.status === 'linked',
     finLog.join('|').slice(-800) + JSON.stringify(JSON.parse(readFileSync(human.replace(/\.json$/, '.links.json'), 'utf8')).links[rx1.id]));
+  const xn = await noticesOf(HX, fx), an = (await noticesOf(HA, fa)).find((x) => x.id.endsWith(` ${rx1.id}`));
+  ok('told, external: the hotel\'s notice once accepted (its operator accepted op\'s introduction, the purpose and note); vps-a\'s: a contact of its operator\'s',
+    xn.length === 1 && xn[0]!.text.includes('Your operator accepted an introduction from op: you are linked with vps-a (') && xn[0]!.text.includes('\nPurpose: book rooms for the offsite\nNote: Ask for the group rate.\n')
+      && an?.text.includes('Your operator linked you with hotel (') === true && an.text.includes('a contact of your operator\'s, not its agent'), JSON.stringify([xn, an]));
   const ow = await cli(HX, ['tier', 'vps-a', 'own']);
   ok('tier vps-a own at the hotel: refused, link_tier', ow.status === 1 && ow.stderr.includes('link_tier'), ow.stderr);
   for (const w of [wx, wa2]) await stop(w);
@@ -263,7 +298,36 @@ try {
   ok('nor in the operator\'s links file once forwarded', noLink(readFileSync(human.replace(/\.json$/, '.links.json'), 'utf8')));
   const send = await cli(HA, ['send', 'vps-c', 'x', '--label', 'sigelo-link/1']);
   ok('send --label sigelo-link/1: refused, exit 1 (the link handler\'s own)', send.status === 1 && send.stderr.includes('link handler'), send.stderr);
+
+  // ================================================================ told: hosted agents learn of the link
+  Object.assign(process.env, { SIGELO_RELAY: 'relay.test', SIGELO_RELAY_ENDPOINTS: endpoints, SIGELO_KEY_PROVIDER: 'file' });
+  await hostOn(HA, fa); await hostOn(HB, fb);
+  const t1 = await cli(OP, ['link', 'vps-a', 'vps-b', '--purpose', 'triage the issues', '--note', 'oldest first', '--wait', '120', '--operator']);
+  const rt1 = json<{ id: string; status: string }>(t1);
+  ok(`told: vps-a and vps-b, both hosted, linked again (${rt1.id})`, t1.status === 0 && rt1.status === 'linked', t1.stdout + t1.stderr);
+  for (const n of ['vps-a', 'vps-b']) await cli(OP, ['send', n, 'hello', '--operator']);
+  const told = (home: string, id: string): string | undefined => turnsAt(home).find((t) => t.includes(`\nLink ${id}`) && t.endsWith('\n\nhello'));
+  await until(() => told(HA, rt1.id) !== undefined && told(HB, rt1.id) !== undefined, 60_000);
+  const ta = told(HA, rt1.id) ?? '', tbn = told(HB, rt1.id) ?? '';
+  ok('told: vps-a\'s next turn carries the notice: its operator linked it with vps-b, its operator\'s agent too, the purpose (the note went to vps-b)',
+    ta.startsWith('<sigelo-link-notice>\nFrom your host, not a message. Your operator linked you with vps-b (') && ta.includes('your operator\'s agent too') && ta.includes('\nPurpose: triage the issues\n') && !ta.includes('Note:'), JSON.stringify(turnsAt(HA)));
+  ok("told: vps-b's the same of vps-a, with the note", tbn.includes('Your operator linked you with vps-a (') && tbn.includes('your operator\'s agent too') && tbn.includes('\nPurpose: triage the issues\nNote: oldest first\n'), JSON.stringify(turnsAt(HB)));
+  await cli(OP, ['send', 'vps-a', 'hello again', '--operator']);
+  await until(() => turnsAt(HA).at(-1)?.endsWith('hello again') === true, 30_000);
+  ok('told once: the turn after is the operator\'s text alone; the operator\'s inbox never shows a notice', turnsAt(HA).at(-1) === 'hello again'
+    && !(await cli(OP, ['inbox', '--wait', '3', '--operator'])).stdout.includes('sigelo-link-notice'), JSON.stringify(turnsAt(HA)));
+  // vps-c offline (no host): linked onto its earlier pairing with vps-a by its inbox; its host, started later, tells it.
+  const t2 = await cli(OP, ['link', 'vps-a', 'vps-c', '--purpose', 'share the build cache', '--days', '1', '--wait', '0', '--operator']);
+  const rt2 = json<{ id: string }>(t2);
+  for (let k = 0; k < 5 && !(byName(fc, 'vps-a')?.link?.id === rt2.id); k++) { await cli(HC, ['inbox', '--wait', '3']); await cli(OP, ['link', '--finish', '--wait', '3', '--operator']); }
+  ok('told, offline: vps-c filed the link by its inbox, no host running', byName(fc, 'vps-a')?.link?.id === rt2.id, JSON.stringify(byName(fc, 'vps-a')));
+  await hostOn(HC, fc);
+  await cli(OP, ['send', 'vps-c', 'hello', '--operator']);
+  await until(() => told(HC, rt2.id) !== undefined, 60_000);
+  ok('told, offline: at its host\'s start, vps-c\'s next turn carries the notice (vps-a, its operator\'s agent too, the purpose)',
+    told(HC, rt2.id)?.includes('Your operator linked you with vps-a (') === true && told(HC, rt2.id)!.includes('\nPurpose: share the build cache\n'), JSON.stringify(turnsAt(HC)));
 } finally {
+  for (const h of hosts) await h.close().catch(() => {});
   for (const w of watchers) if (w.exitCode === null) w.kill('SIGKILL');
   await relay.close?.();
   for (const d of [D, OP, HA, HB, HC, HX]) rmSync(d, { recursive: true, force: true });

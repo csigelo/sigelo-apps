@@ -9,7 +9,7 @@
 //   node test-keys.ts
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createPublicKey, verify as edVerify } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeKey, did, sign, verifySig, VERSION, type Genesis } from 'sigelo';
 import * as keys from './sigelo-agent-keys.ts';
@@ -195,6 +195,19 @@ const file = (name: string, s: object): string => { const p = join(HOME, name); 
   ok('unseal: plain hex again, the same key', un.status === 0 && /^[0-9a-f]{64}$/.test(plainNow.secret as string) && verifySig(after.rotations[0]!.next_genesis.key, vec.body, keys.signer(p, plainNow).sign(vec.body)), un.stderr);
   const warn = cli(p, {}, 'sign-challenge', JSON.stringify({ ...body, did: did(after.rotations[0]!.next_genesis) }));
   ok('a plain file: the plain-hex warning, once, naming the file and seal', warn.status === 0 && warn.stderr.split(`identity key in plain hex at ${p}; set SIGELO_KEY_PROVIDER=keychain|agent or seal it: sigelo-agent seal`).length === 2, warn.stderr);
+  // Once a day per identity (its marker <file>.warned, the DID in it), not on every call; whoami and keys status always say it.
+  {
+    const line = `identity key in plain hex at ${p}`, mark = keys.warnedPath(p), b2 = { ...body, did: did(after.rotations[0]!.next_genesis) };
+    const second = cli(p, {}, 'sign-challenge', JSON.stringify(b2)), who = cli(p, {}, 'whoami'), ks = cli(p, {}, 'keys', 'status');
+    ok('the plain-hex warning: a marker beside the file (the DID in it); a second call the same day says nothing; whoami and keys status always say it',
+      existsSync(mark) && readFileSync(mark, 'utf8') === did(after.rotations[0]!.next_genesis) && second.status === 0 && !second.stderr.includes(line)
+      && who.status === 0 && who.stderr.includes(line) && ks.status === 0 && ks.stderr.includes(line), second.stderr + who.stderr + ks.stderr);
+    utimesSync(mark, new Date(Date.now() - 25 * 3600_000), new Date(Date.now() - 25 * 3600_000));
+    const nextDay = cli(p, {}, 'sign-challenge', JSON.stringify(b2));
+    writeFileSync(mark, 'did:sigelo:zAnother');
+    const other = cli(p, {}, 'sign-challenge', JSON.stringify(b2));
+    ok('…said again a day later, and for another identity at the same path', nextDay.stderr.includes(line) && other.stderr.includes(line), nextDay.stderr + other.stderr);
+  }
   const se = cli(p, {}, 'seal', '--passphrase-file', PF, '--keep-plain'), resealed = load(p);
   ok('seal --keep-plain: sealed in place, <file>.bak holds the plain key (0600)', se.status === 0 && keys.isSealed(resealed) && /^[0-9a-f]{64}$/.test((load(`${p}.bak`).secret as string)) && (process.platform === 'win32' || (statSync(`${p}.bak`).mode & 0o777) === 0o600), se.stderr);
   const again = cli(p, {}, 'seal', '--passphrase-file', PF);

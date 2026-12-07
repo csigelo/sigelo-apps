@@ -23,7 +23,7 @@
 // a merge and a rename keep all of it. Ours (oursOf) is that mark alone, whatever the tier: an own
 // agent the owner set to friend or quiet is ours and low trust. preset: the owner's tier for a DID
 // not yet a contact (an agent enrolled before it pairs), filed by the admit that makes it one.
-// link (link.mjs, sigelo-link/1): {id, purpose, linked_by, expires, tier, prior?}, the operator's
+// link (link.mjs, sigelo-link/1): {id, purpose, linked_by, expires, tier, kind?, note?, prior?}, the operator's
 // introduction this contact came with (prior: {tier, tier_by}, the pairing was there before: an end
 // restores them instead of forgetting). Kept by a re-pair, a merge and a rename; gone with revoke. A
 // link never writes operator_exp, so never ours; while it lasts a contact that is not ours cannot be

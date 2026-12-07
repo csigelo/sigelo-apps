@@ -3,7 +3,7 @@
 //   node test-watch.ts   (SKIPs without relay/ and its node_modules)
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, startTestRelay, tmpHome } from './test-helpers.ts';
 
@@ -49,7 +49,7 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       for (const n of ['mine', 'pal', 'hotel']) code[n] = (await cli('alice', 'invite', '--long', '--name', n)).stdout.trim();
       ok('watch: usage errors exit 2', (await cli('alice', 'watch', '--on-message')).status === 2 && (await cli('alice', 'watch', '--nope')).status === 2);
       w1 = watcher();
-      ok('watch: connects, says so on stderr, holds the lock ("<pid> watch")', await until(() => w1!.err.includes('connected to relay.test'))
+      ok('watch: connects, says so on stderr (watch: connected to …), holds the lock ("<pid> watch")', await until(() => w1!.err.includes('sigelo-agent: watch: connected to relay.test'))
         && readFileSync(lockPath(join(H, 'alice.local.json')), 'utf8').endsWith(' watch'), w1.err);
       const second = await cli('alice', 'watch');
       ok('watch: a second watcher on the file → exit 1, saying who holds it', second.status === 1 && second.stderr.includes('is watched by sigelo-agent watch'), second.stderr);
@@ -306,6 +306,61 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
   }
 }
 
+// ── the pid lock taken over when stale (sigelo-agent-contact.ts lockHolder, sigelo-agent-ui.ts takeLock): a container killed
+// hard leaves "1 watch" or a low pid that the next one gives to init, a shell or the new process itself.
+{
+  const C = await import('./sigelo-agent-contact.ts'), UI = await import('./sigelo-agent-ui.ts');
+  const H = tmpHome('lock'), idf = join(H, 'lk.local.json'), lk = C.lockPath(idf);
+  const take = (): { err: string; release?: () => void; thrown?: string } => {
+    const w = process.stderr.write.bind(process.stderr);
+    let err = '';
+    (process.stderr as { write: unknown }).write = (c: string | Uint8Array): boolean => { err += String(c); return true; };
+    try { const release = UI.takeLock(idf, 'watch'); return { err, release }; } catch (e) { return { err, thrown: (e as Error).message }; } finally { (process.stderr as { write: unknown }).write = w; }
+  };
+  const spawned = (cmd: string, args: string[]): Promise<{ pid: number; kill: () => void }> => new Promise((ok, no) => {
+    const c = spawn(cmd, args, { stdio: 'ignore', cwd: ROOT });
+    c.once('spawn', () => setTimeout(() => ok({ pid: c.pid!, kill: () => c.kill() }), 150)); c.once('error', no);
+  });
+  // This process's own pid, a lock it never took (the new process given the old one's pid).
+  writeFileSync(lk, `${process.pid} watch`);
+  const own0 = C.lockHolder(idf), t1 = take();
+  const held = C.lockHolder(idf), t2 = take();
+  ok('lock: one naming this process, never taken by it: stale (no holder); takeLock takes it over with one line; then held: a second takeLock here refused (busy)',
+    own0 === null && t1.release !== undefined && t1.err === `sigelo-agent: stale lock from pid ${process.pid} taken over (${lk})\n` && held?.pid === process.pid && held.kind === 'watch'
+      && t2.thrown?.includes(`is watched by sigelo-agent watch (pid ${process.pid})`) === true, JSON.stringify([own0, t1.err, held, t2]));
+  t1.release?.();
+  ok('lock: released: the file gone, no holder', !existsSync(lk) && C.lockHolder(idf) === null);
+  // pid 1 (init in a container, launchd, systemd): stale unless it runs sigelo itself (Linux: its command line).
+  writeFileSync(lk, '1 watch');
+  if (C.sigeloProcess(1) !== true) {
+    const t = take();
+    ok('lock: "1 watch" (pid 1 not sigelo): no holder; taken over, said', C.lockHolder(idf)?.pid === process.pid && t.release !== undefined && (t.err === '' ? !C.pidAlive(1) : t.err.includes('stale lock from pid 1 taken over')), JSON.stringify(t));
+    t.release?.();
+  } else console.log('SKIP lock pid 1: pid 1 runs sigelo here');
+  // A live pid running something else (sleep): stale where the command line can be read (Linux); elsewhere a holder, as before.
+  const sl = process.platform === 'win32' ? null : await spawned('sleep', ['600']).catch(() => null);
+  if (sl) {
+    try {
+      writeFileSync(lk, `${sl.pid} watch`);
+      const known = C.sigeloProcess(sl.pid), h = C.lockHolder(idf), t = take();
+      ok(process.platform === 'linux' ? 'lock: a live pid that is not a sigelo process (sleep): no holder; taken over, said' : 'lock: a live pid, its command line not readable here: a holder, refused as before',
+        process.platform === 'linux' ? known === false && h === null && t.release !== undefined && t.err.includes(`stale lock from pid ${sl.pid} taken over`) : known === null && h?.pid === sl.pid && t.thrown !== undefined, JSON.stringify([known, h, t]));
+      t.release?.();
+    } finally { sl.kill(); }
+  }
+  // A live sigelo process (an argument naming sigelo; a script of this tree by a relative path): the holder, refused as ever.
+  for (const [what, args] of [['its argument names sigelo-agent', ['-e', 'setTimeout(() => {}, 600000)', 'sigelo-agent']], ['a script of this tree, relative to its cwd', ['-e', 'setTimeout(() => {}, 600000)', './apps/agent/cli.ts']]] as const) {
+    const sg = await spawned(process.execPath, [...args]);
+    try {
+      writeFileSync(lk, `${sg.pid} watch`);
+      const h = C.lockHolder(idf), t = take();
+      ok(`lock: a live sigelo process (${what}): the holder; takeLock refused (busy), the lock left`, C.sigeloProcess(sg.pid) !== false && h?.pid === sg.pid && t.thrown?.includes(`(pid ${sg.pid})`) === true && t.err === '' && readFileSync(lk, 'utf8') === `${sg.pid} watch`, JSON.stringify([h, t]));
+    } finally { sg.kill(); }
+  }
+  ok('lock: sigeloProcess off Linux: not knowable (null)', C.sigeloProcess(process.pid, 'darwin') === null && C.sigeloProcess(process.pid, 'win32') === null);
+  rmSync(H, { recursive: true, force: true });
+}
+
 // ── service (sigelo-agent-service.ts, WATCH.md "Always on"): the unit written and read back, nothing installed ──────
 // SIGELO_SERVICE_DIR: a temporary directory; SIGELO_SERVICE_DRY=1: no systemctl, what would run printed.
 {
@@ -329,6 +384,25 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
   ok('…installSdk false: the flag left out', !S.argsOf(S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H, installSdk: false })).includes('--install-sdk'));
   const pq = S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H, quietProgress: true, others: 'data' });
   ok('service --host claude --quiet-progress --others data: passed through into the unit', S.parseUnit(S.unitOf(pq)).exec.slice(-5).join(' ') === '--quiet-progress --install-sdk --others data --quiet');
+  {
+    // --host acp -- <command…>: the agent's command found on PATH → its full path, its directory first in the unit's PATH;
+    // host claude's --install-sdk never written; not found: written as given, PATH as it was.
+    const ab = join(H, 'acpbin');
+    mkdirSync(ab, { recursive: true });
+    fakeExe(ab, 'my-agent', '');
+    const pa = S.planFor(id, undefined, { PATH: `${ab}${delimiter}/usr/bin` } as NodeJS.ProcessEnv, CLI, { host: 'acp', acp: ['my-agent', '--acp', '--identity', 'its-own'], cwd: H, quietProgress: true, skipPermissions: true });
+    const ba = S.parseUnit(S.unitOf(pa)), full = ba.exec[ba.exec.indexOf('--') + 1] ?? '';
+    ok('service --host acp: the unit runs host acp --identity --spool --cwd --dangerously-skip-permissions --quiet-progress --quiet -- <full path> <its args>, no --install-sdk',
+      JSON.stringify(ba.exec) === JSON.stringify([process.execPath, CLI, 'host', 'acp', '--identity', id, '--spool', join(H, 'my agent %1.local.spool'), '--cwd', H, '--dangerously-skip-permissions', '--quiet-progress', '--quiet', '--', full, '--acp', '--identity', 'its-own'])
+        && full.startsWith(join(ab, 'my-agent')) && S.unitOf(pa).includes('(sigelo-agent host acp)') && S.identityOfRun(ba.exec, ba.env) === id, JSON.stringify(ba.exec));
+    const pb = S.planFor(id, undefined, { PATH: '/usr/bin' } as NodeJS.ProcessEnv, CLI, { host: 'acp', acp: [join(ab, 'my-agent')], cwd: H }), bb = S.parseUnit(S.unitOf(pb));
+    ok('service --host acp: the agent\'s directory put first in the unit\'s PATH when it is not there (a service\'s PATH is short)', bb.env['PATH'] === `${ab}${delimiter}/usr/bin` && ba.env['PATH'] === `${ab}${delimiter}/usr/bin`, JSON.stringify([bb.env, ba.env]));
+    const pn = S.planFor(id, undefined, { PATH: '/usr/bin' } as NodeJS.ProcessEnv, CLI, { host: 'acp', acp: ['no-such-agent-here', '-v'], cwd: H }), bn = S.parseUnit(S.unitOf(pn));
+    ok('service --host acp: a command not on PATH written as given, PATH unchanged', bn.exec.slice(-3).join(' ') === '-- no-such-agent-here -v' && bn.env['PATH'] === '/usr/bin', JSON.stringify(bn));
+    const pt = S.argsOf(S.planFor(id, undefined, { PATH: '/usr/bin' } as NodeJS.ProcessEnv, CLI, { host: 'acp', acp: ['a'], cwd: H, startTimeout: '10m' }));
+    ok('service --host acp --start-timeout: passed on to host acp (before --quiet); host claude: never written', pt.slice(pt.indexOf('--start-timeout'), pt.indexOf('--start-timeout') + 3).join(' ') === '--start-timeout 10m --quiet'
+      && !S.argsOf(S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H, startTimeout: '10m' })).includes('--start-timeout'), JSON.stringify(pt));
+  }
   ok('service: one name per identity: 8 hex of its path\'s sha256 (unit, LaunchAgent label, task); another file, another name',
     /^sigelo-watch-[0-9a-f]{8}\.service$/.test(S.namesOf(id).unit) && S.namesOf(id).label === `io.sigelo.watch.${S.tagOf(id)}` && S.namesOf(id).task === `sigelo-watch-${S.tagOf(id)}` && S.tagOf(id) !== S.tagOf(`${id}2`) && S.plistOf(p).includes(`<string>io.sigelo.watch.${S.tagOf(id)}</string>`));
   {
@@ -376,6 +450,8 @@ if (a.includes('is-active') || a.includes('print')) {
     ok('service install --host claude: B\'s legacy unit and timer retired, B\'s own sigelo-watch-<tag>.service enabled, the skip flag in it',
       ib.status === 0 && ib.stdout.includes('retired the earlier sigelo-watch.timer and sigelo-watch.service') && existsSync(join(U, nb)) && calls().includes(`systemctl --user enable --now ${nb}`) && !existsSync(join(U, 'sigelo-watch.timer'))
         && S.parseUnit(readFileSync(join(U, nb), 'utf8')).exec.includes('--dangerously-skip-permissions') && ib.stdout.includes(`journalctl --user -u ${nb.replace('.service', '')}`), ib.stdout + ib.stderr);
+    const t1 = await runB('service', 'install', '--start-timeout', '5m'), t2 = await runB('service', 'install', '--host', 'claude', '--start-timeout', '5m'), t3 = await runB('service', 'install', '--host', 'acp', '--start-timeout', 'soon', '--', 'x');
+    ok('service install --start-timeout: without --host acp → 2 (usage); not a duration → 2, said', t1.status === 2 && t2.status === 2 && t3.status === 2 && t3.stderr.includes('--start-timeout: whole seconds'), t1.stderr + t3.stderr);
     // A conflict, made by hand: the legacy unit and timer for A beside A's own unit.
     legacy(A);
     writeFileSync(join(fb, 'active'), `${nb}\n`);
@@ -423,6 +499,40 @@ if (a.includes('is-active') || a.includes('print')) {
       wa.status === 0 && wa.stdout.indexOf('First retire the earlier task sigelo-watch, it runs this identity: schtasks /End /TN sigelo-watch, then schtasks /Delete /TN sigelo-watch /F') === 0
         && wr.stdout.includes('the earlier task runs this identity too: schtasks /End /TN sigelo-watch') && ws.units.length === 1 && ws.units[0]!.legacy && ws.units[0]!.identity === A && ws.units[0]!.mine
         && wb.stdout.includes(`The earlier task sigelo-watch is left: it runs another identity (${B})`) && wb.stdout.includes(`/TN ${S.namesOf(A).task} /TR`), wa.stdout + wr.stdout + wb.stdout + JSON.stringify(ws));
+
+    // --ui (design/platforms.md D0): the operator's page (ui --no-open) as a login service; the operator file, never an agent's.
+    // Linux and macOS against the fake systemctl and launchctl; Windows: the Startup folder's .cmd (dry: not started here).
+    const HU = join(H, 'ui-home'), human = join(HU, '.config', 'sigelo', 'me.local.json'), UU = join(H, 'ui-units'), un = S.uiNamesOf(human);
+    mkdirSync(dirname(human), { recursive: true });
+    const envU = { PATH: `${fb}${delimiter}${env0.PATH}`, HOME: HU, SIGELO_KEY_PROVIDER: 'file', SIGELO_SERVICE_DIR: UU, SIGELO_RELAY: 'relay.example' };
+    const runUL = cliIn({ ...envU, SIGELO_SERVICE_OS: 'linux' }, H), runUM = cliIn({ ...envU, SIGELO_SERVICE_OS: 'darwin' }, H), runUW = cliIn({ ...envU, SIGELO_SERVICE_OS: 'win32', SIGELO_SERVICE_DRY: '1' }, H);
+    const noOp = await runUL('service', 'install', '--ui');
+    writeFileSync(human, '{}');
+    const bad = await runUL('service', 'install', '--ui', '--host', 'claude');
+    const iu = await runUL('service', 'install', '--ui'), uf = join(UU, un.unit), ub = existsSync(uf) ? S.parseUnit(readFileSync(uf, 'utf8')) : null;
+    ok('service install --ui (Linux): no operator file → 2 (keeper --from-words); with another flag → 2 (usage); then sigelo-ui-<tag>.service runs ui --no-open --identity <operator file>, Restart=always, enabled and started; "Open it: sigelo-agent ui"',
+      noOp.status === 2 && noOp.stderr.includes('keeper --from-words') && bad.status === 2 && iu.status === 0 && /^sigelo-ui-[0-9a-f]{8}\.service$/.test(un.unit)
+        && ub !== null && ub.exec.slice(2).join(' ') === `ui --no-open --identity ${human}` && ub.restart === 'always' && ub.wanted === 'default.target' && ub.env['SIGELO_RELAY'] === 'relay.example' && !('SIGELO_IDENTITY' in ub.env)
+        && calls().includes(`systemctl --user enable --now ${un.unit}`) && iu.stdout.includes('Open it: sigelo-agent ui'), noOp.stderr + iu.stdout + iu.stderr);
+    const su = await runUL('service', 'status', '--ui'), sj2 = JSON.parse(su.stdout || '{}') as { installed?: boolean; unit?: string; running?: boolean };
+    const ru = await runUL('service', 'remove', '--ui');
+    ok('service status --ui: installed, its unit, no page running (exit 3, said); remove --ui: disable --now, the unit gone',
+      su.status === 3 && sj2.installed === true && sj2.unit === un.unit && sj2.running === false && su.stderr.includes('no page holds')
+        && ru.status === 0 && calls().includes(`systemctl --user disable --now ${un.unit}`) && !existsSync(uf), su.stdout + su.stderr + ru.stdout);
+    const im2 = await runUM('service', 'install', '--ui'), pf = join(UU, `${un.label}.plist`), pl2 = existsSync(pf) ? readFileSync(pf, 'utf8') : '';
+    const rm3 = await runUM('service', 'remove', '--ui');
+    ok('service install --ui (macOS): io.sigelo.ui.<tag>.plist, ui --no-open, RunAtLoad and KeepAlive, launchctl bootstrap; remove: bootout, gone',
+      im2.status === 0 && pl2.includes('<string>ui</string><string>--no-open</string><string>--identity</string>') && pl2.includes('<key>KeepAlive</key><true/>') && pl2.includes('<key>RunAtLoad</key><true/>')
+        && calls().includes(`launchctl bootstrap gui/${process.getuid?.() ?? 0} ${pf}`) && rm3.status === 0 && calls().includes(`launchctl bootout gui/${process.getuid?.() ?? 0}/${un.label}`) && !existsSync(pf), im2.stdout + im2.stderr);
+    const iw = await runUW('service', 'install', '--ui'), wf = join(UU, un.startup), cmd = existsSync(wf) ? readFileSync(wf, 'utf8') : '';
+    const sw2 = JSON.parse((await runUW('service', 'status', '--ui')).stdout || '{}') as { installed?: boolean; unit?: string };
+    const rw = await runUW('service', 'remove', '--ui');
+    ok('service install --ui (Windows): sigelo-ui-<tag>.cmd in the Startup folder (no admin): CRLF, the environment set, start "sigelo page" /min node cli ui --no-open --identity; started now (dry); status sees it; remove deletes it',
+      iw.status === 0 && cmd.includes('\r\n') && cmd.includes('set "SIGELO_RELAY=relay.example"') && cmd.includes(`start "sigelo page" /min "${process.execPath}" "${CLI}" ui --no-open --identity ${/\s/.test(human) ? `"${human}"` : human}`)
+        && iw.stderr.includes(`(dry run) cmd /c ${wf}`) && sw2.installed === true && sw2.unit === un.startup && rw.status === 0 && !existsSync(wf), iw.stdout + iw.stderr + cmd);
+    const pu = S.uiPlanFor(join(HU, '50%.json'), { PATH: '/usr/bin', SIGELO_IDENTITY: join(HU, 'agent.json'), SIGELO_SECRET_THING: 'x' } as NodeJS.ProcessEnv, CLI);
+    ok('service --ui: % doubled in the .cmd and the unit; SIGELO_IDENTITY kept when it names an agent (the page lists its directory); nothing else of the environment',
+      S.uiStartupOf(pu).includes('50%%.json') && S.parseUnit(S.uiUnitOf(pu)).exec.at(-1) === join(HU, '50%.json') && pu.env['SIGELO_IDENTITY'] === join(HU, 'agent.json') && !('SIGELO_SECRET_THING' in pu.env));
   }
   if (process.platform === 'linux') {
     const env = { PATH: process.env['PATH'] ?? '', HOME: H, SIGELO_KEY_PROVIDER: 'file', SIGELO_IDENTITY: join(H, 'svc.local.json'), SIGELO_SERVICE_DIR: join(H, 'units'), SIGELO_SERVICE_DRY: '1' };
@@ -439,11 +549,46 @@ if (a.includes('is-active') || a.includes('print')) {
     const rm = await run('service', 'remove');
     ok('service remove: the unit gone, disable --now (dry)', rm.status === 0 && !existsSync(unit) && rm.stderr.includes(`systemctl --user disable --now ${un}`), rm.stdout + rm.stderr);
     ok('service: a bad subcommand, or --dangerously-skip-permissions without --host → exit 2', (await run('service', 'start')).status === 2 && (await run('service', 'install', '--dangerously-skip-permissions')).status === 2);
-    const hi = await run('service', 'install', '--host', 'claude', '--cwd', H);
+    // A fake claude on PATH: `claude auth status --json` answers what auth.json holds (logged out first).
+    const cb = join(H, 'cbin');
+    mkdirSync(cb, { recursive: true });
+    fakeExe(cb, 'claude', `process.stdout.write(require('fs').readFileSync(require('path').join(__dirname, 'auth.json'), 'utf8'));`);
+    writeFileSync(join(cb, 'auth.json'), '{"loggedIn": false}');
+    const runC = cliIn({ ...env, PATH: `${cb}${delimiter}${env.PATH}` }, H);
+    const hi = await runC('service', 'install', '--host', 'claude', '--cwd', H);
     const HS = await import('./sigelo-agent-host.ts'), sdkHere = await import(HS.SDK_MODULE).then(() => true, () => false);
+    const hint = `hint: --folders <dir> limits the folders the operator's app may pick as the session's work folder (default: ${H})`;
+    ok('service install --host claude, claude logged out: said in one line, installed anyway (exit 0); --folders not given: the hint is the last line',
+      hi.status === 0 && hi.stderr.includes('service: claude auth status must say logged in on this machine before the service can answer; it is installed anyway')
+        && hi.stdout.trim().split('\n').at(-1) === hint && existsSync(unit), hi.stdout + hi.stderr);
+    writeFileSync(join(cb, 'auth.json'), '{"loggedIn": true, "email": "you@example.org"}');
+    const fo = join(H, 'work');
+    mkdirSync(fo, { recursive: true });
+    const hf = await runC('service', 'install', '--host', 'claude', '--cwd', H, '--folders', fo), ux = S.parseUnit(readFileSync(unit, 'utf8')).exec;
+    ok('service install --host claude --folders: written into the unit (host claude --folders); logged in: no login line; no hint',
+      hf.status === 0 && ux[ux.indexOf('--folders') + 1] === fo && !hf.stderr.includes('claude auth status') && !hf.stdout.includes('hint:'), hf.stdout + hf.stderr + JSON.stringify(ux));
+    ok('service install: --folders without --host → exit 2', (await run('service', 'install', '--folders', fo)).status === 2);
     ok(`service install --host claude: the unit runs host claude in --cwd (dry)${sdkHere ? '' : '; without the SDK said, written all the same (host keeps the listener)'}`,
       hi.status === 0 && S.parseUnit(readFileSync(unit, 'utf8')).exec.slice(2, 4).join(' ') === 'host claude' && hi.stdout.includes('sigelo-agent host claude for') && (sdkHere || (hi.stderr.includes(HS.SDK_MISSING) && hi.stderr.includes('keeps the listener'))), hi.stdout + hi.stderr);
     ok('service install: --host other than claude, or --cwd without --host → exit 2', (await run('service', 'install', '--host', 'codex')).status === 2 && (await run('service', 'install', '--cwd', H)).status === 2);
+    // --host acp: the agent's command after -- (its own --identity stays its own), found on PATH; refused without it.
+    const ab = join(H, 'acpbin2');
+    mkdirSync(ab, { recursive: true });
+    fakeExe(ab, 'my-agent', '');
+    const runA = cliIn({ ...env, PATH: `${ab}${delimiter}${env.PATH}` }, H);
+    const unitBefore = existsSync(unit) ? readFileSync(unit, 'utf8') : null, bare = await runA('service', 'install', '--host', 'acp'), empty = await runA('service', 'install', '--host', 'acp', '--');
+    ok('service install --host acp without -- <command>, or with nothing after --: exit 2, the form said; nothing written',
+      bare.status === 2 && empty.status === 2 && bare.stderr.includes('service install --host acp: the agent\'s command after --: service install --host acp -- <command> [args…]') && (existsSync(unit) ? readFileSync(unit, 'utf8') : null) === unitBefore, bare.stderr + empty.stderr);
+    ok('service install: -- <command> without --host acp (none, or claude), or for status → exit 2',
+      (await runA('service', 'install', '--', 'my-agent')).status === 2 && (await runA('service', 'install', '--host', 'claude', '--', 'my-agent')).status === 2 && (await runA('service', 'status', '--', 'x')).status === 2);
+    const ia = await runA('service', 'install', '--host', 'acp', '--cwd', H, '--quiet-progress', '--', 'my-agent', '--acp', '--identity', 'its-own'), ua = S.parseUnit(readFileSync(unit, 'utf8'));
+    ok('service install --host acp -- my-agent …: exit 0, the unit runs host acp for this identity with the agent\'s full path and its own flags after --; said; no claude login asked',
+      ia.status === 0 && ua.exec.slice(2, 4).join(' ') === 'host acp' && ua.exec[ua.exec.indexOf('--identity') + 1] === join(H, 'svc.local.json')
+        && ua.exec.slice(ua.exec.indexOf('--')).join(' ') === `-- ${join(ab, 'my-agent')} --acp --identity its-own` && ua.exec.includes('--quiet-progress') && !ua.exec.includes('--install-sdk')
+        && ia.stdout.includes(`sigelo-agent host acp --quiet-progress -- ${join(ab, 'my-agent')} --acp --identity its-own for`) && !ia.stderr.includes('claude auth status') && !ia.stderr.includes('not on this machine'), ia.stdout + ia.stderr + JSON.stringify(ua.exec));
+    const nf = await runA('service', 'install', '--host', 'acp', '--', 'no-such-agent-here');
+    ok('service install --host acp -- <a command not on PATH>: said in one line, installed anyway as given (exit 0)',
+      nf.status === 0 && nf.stderr.includes('service: no-such-agent-here is not on this machine\'s PATH; the unit runs it as given') && S.parseUnit(readFileSync(unit, 'utf8')).exec.at(-1) === 'no-such-agent-here', nf.stdout + nf.stderr);
     await run('service', 'remove');
     rmSync(H, { recursive: true, force: true });
   }

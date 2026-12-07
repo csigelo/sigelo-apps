@@ -14,8 +14,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.ComponentName;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.Build;
@@ -28,6 +30,8 @@ import android.provider.Settings;
 
 import org.json.JSONException;
 import org.json.JSONObject;
+
+import java.util.Locale;
 
 /**
  * Stay connected: a foreground service of type specialUse while the switch is on
@@ -56,7 +60,7 @@ import org.json.JSONObject;
  * WAKE_MS while the page's carrier logs in and fetches, then stops, unless the switch is on (then it runs on as above).
  */
 public final class StayConnected extends Service {
-    static final String CHANNEL = "connection", ON = "stay_on", ASKED = "stay_battery_asked", NOTIFY_ASKED = "stay_notify_asked";
+    static final String CHANNEL = "connection", ON = "stay_on", ASKED = "stay_battery_asked", NOTIFY_ASKED = "stay_notify_asked", MAKER_DONE = "stay_maker_done";
     private static final String POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";   // Manifest.permission's, API 33
     private static final String NUDGE = "io.sigelo.app.NUDGE";
     static final String WAKE = "io.sigelo.app.WAKE";
@@ -115,8 +119,82 @@ public final class StayConnected extends Service {
 
     private static JSONObject state(MainActivity a) throws JSONException {
         SharedPreferences p = prefs(a);
+        String mk = maker();
         return new JSONObject().put("on", on(a)).put("exempt", exempt(a)).put("asked", p.getBoolean(ASKED, false))
-                .put("notify", a.notificationsAllowed()).put("notifyAsked", p.getBoolean(NOTIFY_ASKED, false)).put("notifyBlocked", blocked(a)).put("notifyQuiet", a.notificationsQuiet());
+                .put("notify", a.notificationsAllowed()).put("notifyAsked", p.getBoolean(NOTIFY_ASKED, false)).put("notifyBlocked", blocked(a)).put("notifyQuiet", a.notificationsQuiet())
+                .put("maker", mk).put("makerOwn", !mk.isEmpty() && makerPage(a, mk) != null).put("makerDone", p.getBoolean(MAKER_DONE, false));
+    }
+
+    // ---------------------------------------------------------------- makers that stop apps beyond Android's own rules
+    // The makers, and the settings the page's row names for each: dontkillmyapp.com (its pages samsung, xiaomi, huawei (which
+    // covers Honor), oppo, oneplus, realme, vivo). Redmi and POCO are Xiaomi's (the same MIUI/HyperOS settings).
+    // The activities: the AutoStarter library's list (github.com/judemanutd/AutoStarter, AutoStartPermissionHelper.kt), the
+    // only published source of them (dontkillmyapp.com gives none). Each is opened only when it resolves on this phone and is
+    // exported; else the app's own info page. check.mjs keeps them to this list; the manifest's <queries> names their packages
+    // (Android 11+ package visibility: without it none would resolve).
+
+    /** The maker as the page names it ("" when not one of the listed): Build.MANUFACTURER, lowercased and trimmed. */
+    static String maker() {
+        String m = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim().toLowerCase(Locale.ROOT);
+        switch (m) {
+            case "xiaomi": case "redmi": case "poco": return "xiaomi";
+            case "samsung": case "huawei": case "honor": case "oppo": case "oneplus": case "realme": case "vivo": return m;
+            default: return "";
+        }
+    }
+
+    /** The maker's own pages, most specific first ({package, activity}); none listed for realme. */
+    private static String[][] makerPages(String mk) {
+        switch (mk) {
+            case "samsung": return new String[][] {
+                {"com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"},
+                {"com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"}};
+            case "xiaomi": return new String[][] {
+                {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"}};
+            case "huawei": return new String[][] {
+                {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                {"com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"}};
+            case "honor": return new String[][] {
+                {"com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"}};
+            case "oppo": return new String[][] {
+                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
+                {"com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"}};
+            case "oneplus": return new String[][] {   // OxygenOS before ColorOS's internals, then ColorOS's (OxygenOS 12 on)
+                {"com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"}};
+            case "vivo": return new String[][] {
+                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+                {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+                {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"}};
+            default: return new String[0][];
+        }
+    }
+
+    /** The first of the maker's pages that resolves here to an exported activity; null when none does. */
+    private static Intent makerPage(Activity a, String mk) {
+        PackageManager pm = a.getPackageManager();
+        for (String[] c : makerPages(mk)) {
+            Intent i = new Intent().setComponent(new ComponentName(c[0], c[1]));
+            ResolveInfo r = pm.resolveActivity(i, 0);
+            if (r != null && r.activityInfo != null && r.activityInfo.exported) return i;
+        }
+        return null;
+    }
+
+    /** The maker's page when it resolves, else (or when it refuses to start) the app's own info page. */
+    private static void openMakerPage(Activity a, String mk) {
+        Intent own = makerPage(a, mk);
+        if (own != null) {
+            try {
+                a.startActivity(own);
+                return;
+            } catch (ActivityNotFoundException | SecurityException e) {
+                // resolved but refused: the app's own page below
+            }
+        }
+        open(a, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.getPackageName(), null)));
     }
 
     /**
@@ -130,8 +208,10 @@ public final class StayConnected extends Service {
     }
 
     /**
-     * SigeloBridge "stay" (main thread): {on?: boolean, battery?: boolean, notifications?: boolean} → {on, exempt, asked,
-     * notify, notifyAsked, notifyBlocked, notifyQuiet}. on: kept, the service follows at once. The asks come from a tap (the switch
+     * SigeloBridge "stay" (main thread): {on?, battery?, notifications?, maker?, makerDone?: boolean} → {on, exempt, asked,
+     * notify, notifyAsked, notifyBlocked, notifyQuiet, maker, makerOwn, makerDone}. maker: a listed maker's name ("" for any
+     * other); maker true opens its own page (makerOwn: one resolves here), else the app's info page; makerDone kept for the
+     * install (the page's Done). on: kept, the service follows at once. The asks come from a tap (the switch
      * turned on, Settings' row), never at a start, and a refusal is never final: battery true shows the system's "ignore
      * battery optimisations" prompt each time (its list when that screen is missing); notifications true asks
      * POST_NOTIFICATIONS while Android still shows the prompt, after that opens the app's notification settings, or the
@@ -141,7 +221,7 @@ public final class StayConnected extends Service {
     @SuppressLint("BatteryLife")   // asked on the user's tap only, never at a start
     static void op(MainActivity a, JSONObject m, Answer answer) throws SigeloBridge.Refused, JSONException {
         SharedPreferences p = prefs(a);
-        for (String k : new String[] {"on", "battery", "notifications"}) {
+        for (String k : new String[] {"on", "battery", "notifications", "maker", "makerDone"}) {
             if (m.has(k) && !(m.opt(k) instanceof Boolean)) throw new SigeloBridge.Refused("stay", k + ": true or false");
         }
         if (m.has("on")) {
@@ -155,6 +235,8 @@ public final class StayConnected extends Service {
                 open(a, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
             }
         }
+        if (m.has("makerDone")) p.edit().putBoolean(MAKER_DONE, m.getBoolean("makerDone")).apply();
+        if (m.has("maker") && m.getBoolean("maker") && !maker().isEmpty()) openMakerPage(a, maker());
         if (m.has("notifications") && m.getBoolean("notifications")) {
             if (!a.notificationsAllowed()) {
                 if (!blocked(a)) {

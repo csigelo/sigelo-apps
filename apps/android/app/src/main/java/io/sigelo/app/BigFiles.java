@@ -9,6 +9,7 @@ import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -47,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -59,12 +61,13 @@ import java.util.regex.Pattern;
  * Big files for the page (the page's side: apps/web/platform-android.mjs "big-*",
  * apps/contact/transfer-web.mjs). The page never holds a file whole: it names one by a doc (a token this
  * class keeps, per profile) and reads it by byte range; it writes what it receives into a partial here
- * at offsets, then has the partial moved into Android's Downloads.
+ * at offsets, then has the partial kept as a file of the app's own (big-keep). Only the operator's Save to Downloads or
+ * Save to gallery (big-land) puts a file into Downloads, Pictures or Movies.
  *
  *   big-pick   the system's document picker (ACTION_OPEN_DOCUMENT; images: pictures only); the read grant kept (a resume after a
  *              restart still reads it) → {doc, name, size, mtime} | {cancelled}; multiple: several may be chosen (EXTRA_ALLOW_MULTIPLE,
  *              at most PICK_MAX) → {docs: [{doc, name, size, mtime}, …], picked: how many were chosen} | {cancelled}
- *   big-photo  a camera app (ACTION_IMAGE_CAPTURE, explicit per app; several: the system's chooser) into this app's cache
+ *   big-photo  a camera app (ACTION_IMAGE_CAPTURE, explicit per app; several: the system's chooser) into this app's private files
  *              through PhotoProvider; CAMERA asked at the first (declared for the scan, Android refuses the intent until it
  *              is granted); the location tags removed unless keepLocation → {doc, name, size, mtime} | {cancelled};
  *              refused no_camera when no camera app can take it (none, or only ones whose own camera permission is off):
@@ -76,14 +79,18 @@ import java.util.regex.Pattern;
  *              the whole file, up to 64 MiB (a photo the page downscales for its preview).
  *   big-write  bytes at an offset of <part>.part in this profile's private storage; big-flush: on disk (fsync)
  *   big-digest the partial read back whole (SHA-256); big-drop: gone; big-free: bytes free here
- *   big-land   the partial moved into Downloads (MediaStore, IS_PENDING until the copy is whole, a 1 MiB
+ *   big-land   (Save to Downloads, Save to gallery, a backup) the partial moved into Downloads, or with gallery (a photo or a video) into Pictures or Movies (MediaStore, IS_PENDING until the copy is whole, a 1 MiB
  *              buffer; Android 9: the public folder, WRITE_EXTERNAL_STORAGE asked at the first) → {uri, name};
  *              refused "land" with why (no permission, no room): the page says it, the partial kept
- *   big-open   a file that landed (uri), or one this phone sent (doc), opened by the system's viewer (ACTION_VIEW, a read grant)
+ *   big-open   a file kept here (doc: sent or received), or one an app of before put in Downloads (uri), opened by the system's viewer (ACTION_VIEW, a read grant)
  *   big-awake  FLAG_KEEP_SCREEN_ON while a transfer moves
- *   big-keep   a recording the page wrote into <part>.part (a voice message, apps/contact/voice-web.mjs) kept as a file
- *              in the cache beside the photos, under its name → {doc, name, size, mtime, url}: sent as a photo is
- *   big-url    a file that landed (a content URI of the media store) as a doc the page reads → {doc, name, size, mtime, url}:
+ *   big-keep   a partial kept as a file in files/photos beside the photos, under its name → {doc, name, size, mtime, url}: a
+ *              file received, whole and checked (apps/contact/transfer-web.mjs land), or a recording the page wrote (a voice
+ *              message, apps/contact/voice-web.mjs), sent as a photo is;
+ *              temp: a copy made only to open or share a received file, deleted at a start STALE_MS later (sweep)
+ *   big-forget a doc let go (the compose screen's Cancel or ×, a sent file's transfer removed, its chat deleted): a file
+ *              kept here deleted, a picked file's read grant released (the file itself untouched) → {gone}
+ *   big-url    a file an app of before put in Downloads (a content URI of the media store) as a doc the page reads → {doc, name, size, mtime, url}:
  *              a voice message played in the page (read back by range)
  *   held       a file shared into sigelo from another app (SigeloBridge share-take), copied when its intent arrived (HeldShare),
  *              as a doc of the profile: → as big-pick
@@ -151,7 +158,7 @@ final class BigFiles {
 
     // ---------------------------------------------------------------- docs: what the page may read
 
-    /** A doc kept: "u:<content uri>" (picked) or "f:<file in the cache's photos>" (taken), per profile. */
+    /** A doc kept: "u:<content uri>" (picked) or "f:<file in files/photos>" (taken), per profile. */
     private void keepDoc(String profile, String doc, String where) {
         prefs.edit().putString("doc." + profile + "." + doc, where).apply();
     }
@@ -162,11 +169,20 @@ final class BigFiles {
         return w;
     }
 
-    static File photos(Activity a) {
-        File d = new File(a.getCacheDir(), "photos");
+    /**
+     * The files kept here (a photo taken, a shared-in copy, a recording, the chat's copy of each sent): files/photos, the app's
+     * private storage, which Android never clears on its own (cache/photos before: its files moved here at a start, sweep).
+     */
+    static File photos(Context a) {
+        File d = new File(a.getFilesDir(), "photos");
         //noinspection ResultOfMethodCallIgnored
         d.mkdirs();
         return d;
+    }
+
+    /** Where kept files were before (the cache: Android may clear it when space runs low). */
+    static File oldPhotos(Context a) {
+        return new File(a.getCacheDir(), "photos");
     }
 
     private long[] statOf(String where) throws SigeloBridge.Refused {
@@ -325,7 +341,7 @@ final class BigFiles {
 
     private static final String NO_CAMERA = "no camera app can take the photo";
 
-    /** The capture intent: the photo into this app's cache through PhotoProvider, the one URI granted (write and read). */
+    /** The capture intent: the photo into this app's private files (files/photos) through PhotoProvider, the one URI granted (write and read). */
     private static Intent capture(Uri out) {
         Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
             .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -562,7 +578,7 @@ final class BigFiles {
         return new JSONObject().put("name", nameOf(where)).put("size", size).put("mtime", st[1]).put("sha256", hexOf(whole.digest())).put("hashes", Base64.encodeToString(hashes, Base64.NO_WRAP));
     }
 
-    /** A recording written into <part>.part, kept as a file the page sends (a doc), under its name. */
+    /** A partial written into <part>.part (a file received, a recording), kept as a file of the app's (a doc), under its name. */
     JSONObject keep(JSONObject m) throws Exception {
         String profile = profileOf(m);
         File f = partOf(m);
@@ -570,9 +586,11 @@ final class BigFiles {
         synchronized (this) {
             release(f);
         }
-        if (!f.isFile() || f.length() == 0) throw new SigeloBridge.Refused("voice", "no recording written for this part");
+        if (!f.isFile() || f.length() == 0) throw new SigeloBridge.Refused("voice", "nothing written for this part");
+        // The file's own name: the doc and an extension PhotoProvider serves (a received file's may be anything: none then).
         int dot = name.lastIndexOf('.');
-        String doc = newToken(), file = doc + (dot > 0 ? name.substring(dot).toLowerCase(Locale.ROOT) : "");
+        String ext = dot > 0 ? name.substring(dot).toLowerCase(Locale.ROOT) : "";
+        String doc = newToken(), file = doc + (ext.matches("\\.[a-z0-9]{1,10}") ? ext : "");
         File to = new File(photos(activity), file);
         if (!f.renameTo(to)) {
             try (InputStream in = new FileInputStream(f); OutputStream out = new FileOutputStream(to)) {
@@ -581,7 +599,9 @@ final class BigFiles {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
         }
-        prefs.edit().putString("name." + file, name).apply();
+        SharedPreferences.Editor e = prefs.edit().putString("name." + file, name);
+        if (m.optBoolean("temp", false)) e.putLong("tmp." + file, System.currentTimeMillis());
+        e.apply();
         keepDoc(profile, doc, "f:" + file);
         return describe(profile, doc, "f:" + file);
     }
@@ -771,12 +791,16 @@ final class BigFiles {
     void land(JSONObject m, Reply r, java.util.concurrent.Executor io) throws SigeloBridge.Refused {
         File f = partOf(m);
         String name = clean(m.optString("name"));
+        // gallery (Save to gallery): a photo into Pictures, a video into Movies, through the media store's own collections.
+        boolean gallery = m.optBoolean("gallery", false);
+        String t = typeOf(name);
+        if (gallery && !t.startsWith("image/") && !t.startsWith("video/")) throw new SigeloBridge.Refused("land", "only a photo or a video goes to the gallery");
         if (Build.VERSION.SDK_INT >= 29) {
-            io.execute(() -> landQ(f, name, r));
+            io.execute(() -> landQ(f, name, gallery, r));
             return;
         }
         // Android 9: the public folder needs WRITE_EXTERNAL_STORAGE (declared for API 28 only), asked at the first.
-        Runnable go = () -> io.execute(() -> landLegacy(f, name, r));
+        Runnable go = () -> io.execute(() -> landLegacy(f, name, gallery, r));
         if (activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
             go.run();
             return;
@@ -794,7 +818,7 @@ final class BigFiles {
     }
 
     @TargetApi(29)
-    private void landQ(File f, String name, Reply r) {
+    private void landQ(File f, String name, boolean gallery, Reply r) {
         synchronized (this) {
             release(f);
         }
@@ -802,11 +826,12 @@ final class BigFiles {
         ContentValues v = new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
         v.put(MediaStore.MediaColumns.MIME_TYPE, typeOf(name));
-        v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        boolean video = typeOf(name).startsWith("video/");
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, !gallery ? Environment.DIRECTORY_DOWNLOADS : video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES);
         v.put(MediaStore.MediaColumns.IS_PENDING, 1);
         Uri u;
         try {
-            u = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            u = cr.insert(!gallery ? MediaStore.Downloads.EXTERNAL_CONTENT_URI : video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
         } catch (RuntimeException e) {
             r.no("land", "Downloads refused the file: " + e.getMessage());
             return;
@@ -831,12 +856,13 @@ final class BigFiles {
         landed(r, u, name);
     }
 
-    private void landLegacy(File f, String name, Reply r) {
+    private void landLegacy(File f, String name, boolean gallery, Reply r) {
         synchronized (this) {
             release(f);
         }
+        String where = !gallery ? Environment.DIRECTORY_DOWNLOADS : typeOf(name).startsWith("video/") ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES;
         @SuppressWarnings("deprecation")
-        File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File dir = Environment.getExternalStoragePublicDirectory(where);
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
         File to = new File(dir, name);
@@ -899,6 +925,20 @@ final class BigFiles {
         }
     }
 
+    /**
+     * share-out of a kept file (big-keep: beside the photos): its PhotoProvider URI as the stream, its type by the name's
+     * extension, read granted to the app chosen only (the chooser carries the grant of its ClipData). Nothing else is shared.
+     */
+    Intent shareIntent(JSONObject m) throws SigeloBridge.Refused {
+        String where = docOf(profileOf(m), hex32(m, "doc"));
+        if (!where.startsWith("f:")) throw new SigeloBridge.Refused("share", "only a file kept here is shared");
+        String name = clean(m.optString("name"));
+        Uri u = PhotoProvider.uriOf(where.substring(2));
+        Intent i = new Intent(Intent.ACTION_SEND).setType(typeOf(name)).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.setClipData(ClipData.newRawUri(name, u));
+        return i;
+    }
+
     void awake(boolean on) {
         if (on) activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -914,8 +954,93 @@ final class BigFiles {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
         }
+        List<String> keys = new ArrayList<>();
+        for (String k : prefs.getAll().keySet()) if (k.startsWith("doc." + profile + ".")) keys.add(k);
+        letGo(keys);
+    }
+
+    // ---------------------------------------------------------------- letting go (big-forget, forget-profile, sweep)
+
+    /** A file kept to open or share a received one (big-keep temp): deleted at a start after this. */
+    static final long STALE_MS = 24L * 3600 * 1000;
+    /** A file in files/photos no doc names (a capture whose answer never came): deleted at a start after this. */
+    static final long ORPHAN_MS = 3600L * 1000;
+
+    /**
+     * big-forget: a doc let go (the compose screen's Cancel or ×, a sent file's transfer removed, its chat deleted or its
+     * contact forgotten). A file kept here (f:: a photo taken, a shared-in copy, a recording) deleted with its name; a picked
+     * file's read grant released (the file is the operator's own, untouched); either only once no other doc names it. An
+     * unknown doc: nothing to do. → {gone}
+     */
+    JSONObject forgetDoc(JSONObject m) throws Exception {
+        String key = "doc." + profileOf(m) + "." + hex32(m, "doc");
+        boolean had = prefs.getString(key, null) != null;
+        if (had) letGo(java.util.Collections.singletonList(key));
+        return new JSONObject().put("gone", had);
+    }
+
+    /** These doc keys removed; what each named let go once no other doc names it. */
+    private void letGo(List<String> keys) {
+        Map<String, ?> all = prefs.getAll();
+        Set<String> dropping = new HashSet<>(keys), still = new HashSet<>();
+        for (Map.Entry<String, ?> x : all.entrySet()) if (x.getKey().startsWith("doc.") && !dropping.contains(x.getKey()) && x.getValue() instanceof String) still.add((String) x.getValue());
         SharedPreferences.Editor e = prefs.edit();
-        for (String k : prefs.getAll().keySet()) if (k.startsWith("doc." + profile + ".")) e.remove(k);
+        for (String k : keys) {
+            Object w = all.get(k);
+            e.remove(k);
+            if (w instanceof String && still.add((String) w)) letGoOf(activity, e, (String) w);
+        }
+        e.apply();
+    }
+
+    /** What a doc named, let go: a file of ours (files/photos) deleted with its name, a picked file's persisted read grant released. */
+    private static void letGoOf(Context c, SharedPreferences.Editor e, String where) {
+        if (where.startsWith("f:")) {
+            String f = where.substring(2);
+            if (f.length() < 32 || !HEX32.matcher(f.substring(0, 32)).matches() || f.indexOf('/') >= 0) return;
+            //noinspection ResultOfMethodCallIgnored
+            new File(photos(c), f).delete();
+            e.remove("name." + f).remove("tmp." + f);
+        } else if (where.startsWith("u:")) {
+            try {
+                c.getContentResolver().releasePersistableUriPermission(Uri.parse(where.substring(2)), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException | IllegalArgumentException x) {
+                // no persisted grant (a landed file's, or one never persisted): nothing to release
+            }
+        }
+    }
+
+    /**
+     * At a start (MainActivity, the first instance): a copy kept to open or share a received file (big-keep temp) older than
+     * STALE_MS, with its docs, and a file in files/photos no doc names older than ORPHAN_MS, deleted.
+     */
+    static void sweep(Context c) {
+        File[] was = oldPhotos(c).listFiles();
+        if (was != null) for (File f : was) {
+            //noinspection ResultOfMethodCallIgnored
+            if (!f.renameTo(new File(photos(c), f.getName()))) f.delete();
+        }
+        SharedPreferences p = c.getSharedPreferences("sigelo", Context.MODE_PRIVATE);
+        Map<String, ?> all = p.getAll();
+        long now = System.currentTimeMillis();
+        Set<String> stale = new HashSet<>(), named = new HashSet<>();
+        for (Map.Entry<String, ?> x : all.entrySet()) {
+            if (x.getKey().startsWith("tmp.") && x.getValue() instanceof Long && now - (Long) x.getValue() > STALE_MS) stale.add("f:" + x.getKey().substring(4));
+        }
+        SharedPreferences.Editor e = p.edit();
+        for (Map.Entry<String, ?> x : all.entrySet()) {
+            if (!x.getKey().startsWith("doc.") || !(x.getValue() instanceof String)) continue;
+            if (stale.contains(x.getValue())) e.remove(x.getKey());
+            else named.add((String) x.getValue());
+        }
+        for (String w : stale) letGoOf(c, e, w);
+        File[] fs = photos(c).listFiles();
+        if (fs != null) for (File f : fs) {
+            if (named.contains("f:" + f.getName()) || now - f.lastModified() <= ORPHAN_MS) continue;
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            e.remove("name." + f.getName()).remove("tmp." + f.getName());
+        }
         e.apply();
     }
 

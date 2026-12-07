@@ -84,7 +84,8 @@
 // refused or held its request). The operator answers the temporary identity with a status, label
 // LABEL_ENROL, {v, typ: "status", check, detail}: no key, no secret, no other DID; the check is the
 // operator's (enrol_proof, enrol_unpaired, enrol_from, enrol_used, enrol_done, enrol_words while the
-// words gate holds the key, device_words when they differed, or the failed send's check). Sent once
+// words gate holds the key, device_words when they differed, enrol_cancelled once the operator cancelled it
+// (tellCancelled: the machine stops there), or the failed send's check). Sent once
 // per reason, again when the reason changes: the pending file's `told` { temp DID: { check, exp } }.
 // The machine takes a status only from the contact it paired with through the code, keeps the last in
 // its joining entry (`status`), and complete() hands it out (`status`).
@@ -208,6 +209,7 @@ const TOLD = {
   enrol_done: 'this worker was placed already: nothing more is sent',
   enrol_words: 'the operator\'s app waits for its human to compare the four words: check that both sides show the same',
   device_words: 'the operator said the four words differ: the key was not sent and the code is dropped; ask for a new code',
+  enrol_cancelled: 'the operator cancelled this enrolment: nothing will be sent; ask them for a new code',
 };
 /** The operator's status for the machine: why its request is refused or held. No key, no DID. */
 export const statusMessage = (check, detail) => ({ v: ENROL_V, typ: TYP_STATUS, check, detail });
@@ -447,6 +449,17 @@ async function tell(carrier, file, to, check, detail, out) {
     pendingOf(carrier)(file, nowOf(carrier), (s) => { (s.told ??= {})[to] = { check, detail: words, exp: now + PENDING_TTL }; });
     out.told.push({ to, check, detail: words });
   } catch (e) { if (!(e instanceof MsgError)) throw e; }
+}
+
+/**
+ * The operator cancelled an enrolment (the app's Cancel, enrol --cancel): its temporary DID `temp` is told so,
+ * check enrol_cancelled, before it is forgotten, so the machine that finishes later gets a plain refusal instead
+ * of waiting. Best effort (offline: it waits until its entry runs out). → true when sent.
+ */
+export async function tellCancelled(carrier, temp) {
+  const c = temp ? readStore(carrier).contacts[temp] : null;
+  if (!c || c.revoked || !c.pair_key) return false;
+  try { await carrier.send(c.did, statusMessage('enrol_cancelled', TOLD.enrol_cancelled), { label: LABEL_ENROL }); return true; } catch (e) { if (!(e instanceof MsgError)) throw e; return false; }
 }
 
 // The machine: the operator's status, from the contact it paired with through a code → true when taken.

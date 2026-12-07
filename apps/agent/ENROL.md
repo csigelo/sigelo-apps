@@ -19,6 +19,9 @@ your own agent skips them: your side derives worker i's DID and marks it checked
 sigelo-agent keeper --from-words          # type the 25 words; nothing is shown (or pipe them on stdin)
 ```
 
+The words may be in any of Monero's twelve languages; words valid in two are asked about, or name one with `--lang de`.
+The twelve languages need sigelo 0.1.25 or later; English otherwise.
+
 One command makes both. Your operator identity, `~/.config/sigelo/me.local.json` (or
 `$SIGELO_HUMAN`), is the root identity of the words: `identitySeed(S, n)`, its genesis pinned like a
 worker's and committing to the seed's recovery key. It is worker-like: run the command again after a
@@ -62,11 +65,16 @@ Remote: the server makes a temporary identity only to reach you; the four words 
 Then you send the worker's identity (key, chain, attestation) once over that end-to-end channel
 (label `sigelo-identity/0`) with an invite the worker answers, so its contacts start with you. The
 temporary DID is forgotten on both sides and its mailboxes given up. Without `--wait`, or with
-either side offline, run `sigelo-agent enrol --finish` on each side in turn (pending 24 hours).
+either side offline, run `sigelo-agent enrol --finish` (pending 24 hours): it waits up to 120 s (`--wait`) for the
+other side, the app's grant included, and exits 1 with why when it does not come.
 The code is spent at the grant, not at its fetch: a refused proof of work, a crash or a tool timeout
 (under a 120 s tool cap pass `--wait 60`) leaves it pending on the server, and `enrol --finish`, or the
 same `init --enrol` again, takes it up. A new identity holding a live enrol code proves the base work only.
-`enrol --list` shows yours; `enrol --cancel <code|name>` stops one, at the relay too.
+`enrol --list` shows yours; `enrol --cancel <code|name>` (or the app's Cancel enrolment, on the four words' screen too)
+stops one, at the relay too: a server that joined is told (`enrol_cancelled`), and its `enrol --finish` is refused in
+one line, nothing left pending. `enrol status` works on both sides: on the server, its step (waiting for the code;
+joined, words pending, with the four words again; waiting for the grant; joined), the time left and what next; on
+yours, the same list as `--list`. `enrol --finish` says the joined line and its four words again at that step.
 A lost key is sent again: the server asks again at most once a minute, and you resend a refused one.
 A request you refuse or hold is answered with why (label `sigelo-enrol/1`, `{typ: "status", check,
 detail}`, no key): `enrol --finish` on the server prints `not done yet: <check>: <detail>`; the app shows the same.

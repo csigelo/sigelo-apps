@@ -223,6 +223,30 @@ function openChain(originalDid, account, blob) {
   return rotations;
 }
 
+// An erasure (privacy.md; the operator's runbook, with the relay stopped): every row keyed by the account, in this
+// file's tables, operator.mjs's and allowance.mjs's (one this file lacks is skipped). An operator's goes with the
+// accounts it attested here, a member of its pool or a reader that claimed under it (the sealed copy's V_j, its
+// agents), their mailboxes and queues with them; one holding a licence of its own keeps all but its pool row.
+// count: rows counted, nothing deleted (an access request). → { rows: { '<table>.<column>': n }, attested: n }.
+export const ERASED = [['messages', 'account'], ['claims', 'account'], ['pool_members', 'account'], ['pool_members', 'operator'], ['pow_proofs', 'account'],
+  ['vouched', 'account'], ['licences', 'operator'], ['operator_retired', 'operator'], ['chain_dids', 'account'], ['listings', 'account'], ['accounts', 'account']];
+function eraseRows(db, account, count) {
+  const has = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
+  const all = (sql) => (has.has(sql.match(/FROM (\w+)/)[1]) ? db.prepare(sql).all(account).map((r) => r.a) : []);
+  const own = new Set(all('SELECT operator AS a FROM licences WHERE operator <> ?'));
+  const attested = [...new Set([...all('SELECT account AS a FROM pool_members WHERE operator = ?'), ...all('SELECT DISTINCT account AS a FROM claims WHERE pool = ?')])]
+    .filter((a) => a !== account && !own.has(a)).sort();
+  const rows = {};
+  for (const a of [account, ...attested]) {
+    for (const [t, c] of ERASED) {
+      if (!has.has(t)) continue;
+      const n = count ? db.prepare(`SELECT count(*) AS n FROM ${t} WHERE ${c} = ?`).get(a).n : Number(db.prepare(`DELETE FROM ${t} WHERE ${c} = ?`).run(a).changes);
+      rows[`${t}.${c}`] = (rows[`${t}.${c}`] ?? 0) + n;
+    }
+  }
+  return { rows, attested: attested.length };
+}
+
 export function openDb(path) {
   const db = new DatabaseSync(path);
   // WAL: readers never block the one writer. secure_delete: an acknowledged or expired message is
@@ -412,6 +436,8 @@ export function openDb(path) {
     rowBytes: () => s.rowBytes.get()?.bytes ?? 0,
     // What one account's row, sealed chain and chain DIDs take, as ROWS counts them: 0 for none.
     rowsOf: (account) => s.rowsOf.get(account)?.bytes ?? 0,
+    // An erasure or an access request's count (eraseRows), in one transaction.
+    erase: (account, { count = false } = {}) => tx(() => eraseRows(db, account, count)),
     // Messages sent today: as written, plus those counted since the last flush.
     sentToday: (account, now) => {
       const a = s.account.get(account);

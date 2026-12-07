@@ -69,9 +69,12 @@
 //   sent      { v, typ: "sent", rid, status, id?, check? }
 //   fetch     { v, typ: "fetch", file }                 a standby asks for a mirrored file's bytes
 //   handover  { v, typ: "handover", items }             an old seat's items never passed on, to the new seat
+//   The vault (multi-device M4; below):
+//   vault     { v, typ: "vault", j, seq, topic, part, parts, sha256, size, data? | file? }  one SGV1 part of the parked copy, to
+//              each keep device (role keep), inline (base64, at most INLINE_MAX) or as a sigelo-file/0 file of that sha256
 //
 // The device list, sigelo-devices/1 (devices.md §4.1): local inventory of the operator's own devices,
-//   { v, operator, seq, iat, devices: [{ name, worker, did, rank, added, by, revoked? }], seat?, sig }
+//   { v, operator, seq, iat, devices: [{ name, worker, did, rank, added, by, revoked?, role?, mirror?, seen? }], seat?, sig }
 // sig = the operator's signature over "sigelo\n" ‖ JCS({ v, typ: "device-list", operator, seq, iat,
 // devices, seat? }): a typ no bundle accepts. seat = { holder: a live FULL device's DID, epoch ≥ 1, iat }
 // (D3; a D2 list has none, and verifies as before): the one device that logs in as the operator.
@@ -81,7 +84,7 @@
 //
 // Snapshots (devices.md §4.4): the operator's files as the seat holds them, for FULL standbys only:
 //   body   = { v, typ: "snapshot", operator, epoch, seq, iat, files: { carrier, contacts, ui?, enrol?,
-//            devices, held?, roster?, records?, history?, log? } }   each a file's text, as it is on disk
+//            devices, held?, roster?, records?, groups?, groups2?, history?, log? } }   each a file's text, as it is on disk
 //   sealed = "SGS1" (4) ‖ nonce (24) ‖ XChaCha20-Poly1305(key, nonce, aad = these 28 bytes,
 //            deflate-raw(JCS(body)))   key = HKDF-SHA256(K_j, salt "sigelo-device/1", info "snapshot")
 // Opened only where K_j is; at rest on a standby only sealed. history and log only with --with-history.
@@ -89,7 +92,7 @@ import { argon2id as nobleArgon2id } from '@noble/hashes/argon2.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 as nobleSha256 } from '@noble/hashes/sha2.js';
-import { hexToBytes, randomBytes } from '@noble/hashes/utils.js';
+import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js';
 import { canonicalize, decodeKey, did as didOf, multibase, parse, sign as signWith, verify as verifyBundle, verifySig } from 'sigelo';
 import { WORDS } from './bip39-english.mjs';
 import { IDENTITY_PATH, OPERATOR_CTX, PINNED_CREATED, checkIdentity, identityMessage, pinnedIdentity, workerChain } from './enrol.mjs';
@@ -408,7 +411,12 @@ const checkEntry = (d) => {
   if (!RANKS.includes(d.rank)) fail('device_list', `${d.name}: rank safe or full`);
   if (!Number.isSafeInteger(d.added) || typeof d.by !== 'string') fail('device_list', `${d.name}: added, by`);
   if (d.revoked !== undefined && !Number.isSafeInteger(d.revoked)) fail('device_list', `${d.name}: revoked, unix seconds`);
-  const extra = Object.keys(d).filter((k) => !['name', 'worker', 'did', 'rank', 'added', 'by', 'revoked'].includes(k));
+  // Multi-device M4: role "keep" (a backup-only device, SAFE, never the seat), mirror false (no mirror to it), seen (the
+  // seat's last word from it, unix seconds; the seat's own entry: when it signed).
+  if (d.role !== undefined && (d.role !== 'keep' || d.rank !== 'safe')) fail('device_list', `${d.name}: role keep, on a SAFE device only`);
+  if (d.mirror !== undefined && d.mirror !== false) fail('device_list', `${d.name}: mirror false or absent`);
+  if (d.seen !== undefined && (!Number.isSafeInteger(d.seen) || d.seen < 0)) fail('device_list', `${d.name}: seen, unix seconds`);
+  const extra = Object.keys(d).filter((k) => !['name', 'worker', 'did', 'rank', 'added', 'by', 'revoked', 'role', 'mirror', 'seen'].includes(k));
   if (extra.length) fail('device_list', `${d.name}: unknown field ${extra[0]}`);
 };
 /** The body the operator signs: typ device-list, a slot no bundle accepts; the seat when the list has one. */
@@ -471,6 +479,15 @@ export function revokeIn(devices, name, now) {
 }
 /** The list entry naming `did` (the device's original DID), live, or null. */
 export const entryOf = (l, did) => l?.devices.find((d) => d.did === did && d.revoked === undefined) ?? null;
+
+// A backup-only device (role keep, design §5): the seat sends it the list, its renewals and the sealed copy's parts, never a
+// mirror or a record, and never rings it; what a standby asks of the seat (KEEP_REFUSED) is refused from it, KEEP_ONLY.
+export const KEEP_ONLY = 'device_backup_only', KEEP_REFUSED = Object.freeze(['send', 'fetch', 'call', 'sync', 'state-ask']);
+export const isKeep = (d) => d?.role === 'keep';
+/** The seat's standbys in l (mirror, records, rings): live, paired (a Set of DIDs), not `here`, no keep device. */
+export const standbysOf = (l, { here, paired }) => (l?.devices ?? []).filter((d) => d.revoked === undefined && d.did !== here && paired.has(d.did) && !isKeep(d));
+/** Whether the seat refuses this message typ from device d (a keep device's send, fetch, call, sync, state-ask). */
+export const keepRefuses = (d, typ) => isKeep(d) && KEEP_REFUSED.includes(typ);
 
 /**
  * What a lost device needs (devices.md §9.2): `now`, the steps without words (the caller does them),
@@ -583,7 +600,7 @@ export function checkMaterial(c, { from, self, now }) {
 }
 
 /** A device message's shape (§7.2): material, list, wipe, wiped, seat-ask, seat, snapshot, renew; sync, state-ask, state (sync.mjs);
- *  mirror, send, sent, fetch, handover (mirror.mjs checks them whole). → the message. */
+ *  mirror, send, sent, fetch, handover (mirror.mjs checks them whole); vault (a part of the parked copy, to a keep device). → the message. */
 export function readMessage(c) {
   if (!isObject(c) || c.v !== DEVICE_V || typeof c.typ !== 'string') fail('device_message', `not a ${DEVICE_V} message`);
   if (c.typ === 'list' || c.typ === 'wipe' || c.typ === 'seat') { if (!isObject(c.devices)) fail('device_message', `${c.typ}: devices`); }
@@ -602,7 +619,12 @@ export function readMessage(c) {
   else if (c.typ === 'send') { if (typeof c.rid !== 'string' || typeof c.to !== 'string' || typeof c.content !== 'string') fail('device_message', 'send: rid, to, content'); }
   else if (c.typ === 'sent') { if (typeof c.rid !== 'string' || typeof c.status !== 'string') fail('device_message', 'sent: rid, status'); }
   else if (c.typ === 'fetch') { if (typeof c.file !== 'string') fail('device_message', 'fetch: file'); }
-  else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch or handover`);
+  else if (c.typ === 'call') { if (typeof c.page !== 'boolean' && (typeof c.contact !== 'string' || c.msg === null || typeof c.msg !== 'object')) fail('device_message', 'call: contact and msg, or page'); }
+  else if (c.typ === 'vault') {
+    if (!Number.isSafeInteger(c.j) || !Number.isSafeInteger(c.seq) || c.seq < 1 || !Number.isSafeInteger(c.part) || !Number.isSafeInteger(c.parts) || c.part < 0 || c.part >= c.parts || c.parts > VAULT_PARTS
+      || typeof c.topic !== 'string' || !VAULT_TOPIC.test(c.topic) || typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || !Number.isSafeInteger(c.size)) fail('device_message', 'vault: j, seq, part, parts, topic, sha256, size');
+    if ((typeof c.data === 'string') === (c.file !== undefined)) fail('device_message', 'vault: data inline or a file, one of them');
+  } else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch, call, handover or vault`);
   return c;
 }
 
@@ -612,7 +634,8 @@ export const SNAP_MAGIC = 'SGS1', SNAP_HEAD = 28;
 // Sealed snapshots up to this size go inline in one sigelo-device/1 message; larger ones as a sigelo-file/0 file.
 export const INLINE_MAX = 48 * 1024;
 // The files a snapshot may carry; history and log only with --with-history.
-export const SNAP_FILES = Object.freeze(['carrier', 'contacts', 'ui', 'enrol', 'devices', 'held', 'roster', 'records', 'history', 'log']);
+// groups, groups2 (multi-device M4): the group files, their keys with them, so a group moves with the seat.
+export const SNAP_FILES = Object.freeze(['carrier', 'contacts', 'ui', 'enrol', 'devices', 'held', 'roster', 'records', 'groups', 'groups2', 'history', 'log']);
 export const SNAP_HISTORY = Object.freeze(['history', 'log']);
 const SNAP_PLAIN_MAX = 64 * 1024 * 1024;
 /** The snapshot key: HKDF-SHA256(K_j, salt "sigelo-device/1", info "snapshot"), 32 bytes. */
@@ -637,25 +660,32 @@ export function snapshotBody({ operator, epoch, seq, iat, files, history = false
 }
 /** The body sealed under K (the keeper root): SGS1 ‖ nonce ‖ XChaCha20-Poly1305. nonce: random unless given. */
 export function sealSnapshot(body, K, { nonce } = {}) {
+  const key = snapshotKey(K);
+  try { return sealSnapshotUnder(body, key, { nonce }); } finally { key.fill(0); }
+}
+/** The same under the snapshot key itself (snapshotKey(K), kept by a seat that does not hold K open): the caller zeroes it. */
+export function sealSnapshotUnder(body, key, { nonce } = {}) {
   checkSnapshotBody(body);
+  if (!(key instanceof Uint8Array) || key.length !== 32) fail('device_snapshot', 'the snapshot key: 32 bytes');
   nonce ??= randomBytes(24);
   if (nonce.length !== 24) fail('device_snapshot', 'nonce: 24 bytes');
   const h = new Uint8Array(SNAP_HEAD);
   h.set(new TextEncoder().encode(SNAP_MAGIC), 0); h.set(nonce, 4);
-  const key = snapshotKey(K);
-  try {
-    const ct = xchacha20poly1305(key, nonce, h).encrypt(deflateRawSync(new TextEncoder().encode(canonicalize(body)), { level: 9 }));
-    const out = new Uint8Array(SNAP_HEAD + ct.length);
-    out.set(h); out.set(ct, SNAP_HEAD);
-    return out;
-  } finally { key.fill(0); }
+  const ct = xchacha20poly1305(key, nonce, h).encrypt(deflateRawSync(new TextEncoder().encode(canonicalize(body)), { level: 9 }));
+  const out = new Uint8Array(SNAP_HEAD + ct.length);
+  out.set(h); out.set(ct, SNAP_HEAD);
+  return out;
 }
 /** A sealed snapshot opened with K: → its body. device_snapshot: not one; device_snapshot_key: K does not open it (another keeper, or tampered). */
 export function openSnapshot(c, K, { operator } = {}) {
-  if (!(c instanceof Uint8Array) || c.length < SNAP_HEAD + 16 || new TextDecoder().decode(c.subarray(0, 4)) !== SNAP_MAGIC) fail('device_snapshot', `not a ${SNAP_MAGIC} snapshot`);
   const key = snapshotKey(K);
+  try { return openSnapshotUnder(c, key, { operator }); } finally { key.fill(0); }
+}
+/** The same with the snapshot key itself (snapshotKey(K)): the caller zeroes it. */
+export function openSnapshotUnder(c, key, { operator } = {}) {
+  if (!(c instanceof Uint8Array) || c.length < SNAP_HEAD + 16 || new TextDecoder().decode(c.subarray(0, 4)) !== SNAP_MAGIC) fail('device_snapshot', `not a ${SNAP_MAGIC} snapshot`);
   let plain;
-  try { plain = xchacha20poly1305(key, c.slice(4, SNAP_HEAD), c.subarray(0, SNAP_HEAD)).decrypt(c.subarray(SNAP_HEAD)); } catch { fail('device_snapshot_key', 'this keeper root does not open the snapshot (another keeper, or it was changed on the way)'); } finally { key.fill(0); }
+  try { plain = xchacha20poly1305(key, c.slice(4, SNAP_HEAD), c.subarray(0, SNAP_HEAD)).decrypt(c.subarray(SNAP_HEAD)); } catch { fail('device_snapshot_key', 'this keeper root does not open the snapshot (another keeper, or it was changed on the way)'); }
   let b;
   try { b = parse(new TextDecoder('utf-8', { fatal: true }).decode(inflateRawSync(plain, { maxOutputLength: SNAP_PLAIN_MAX }))); } catch (e) { fail('device_snapshot', `the opened snapshot does not read (${e.message})`); }
   checkSnapshotBody(b);
@@ -664,3 +694,137 @@ export function openSnapshot(c, K, { operator } = {}) {
 }
 /** Whether snapshot a (epoch, seq, iat) is newer than b (or b is none). */
 export const newerSnapshot = (a, b) => !b || a.epoch > b.epoch || (a.epoch === b.epoch && (a.seq > b.seq || (a.seq === b.seq && a.iat > b.iat)));
+
+// ---------------------------------------------------------------- the vault (multi-device M4, design §4)
+//
+// The parked copy at the relay: SGV1 parts on a mailbox topic that V_j claims (V_j: worker VAULT_I of K_j, a reader
+// only, never allocated by enrolment). Key and topic come from K_j, so any FULL seat refreshes it without the words,
+// and the words rebuild it. Body (JCS, then deflate-raw, cut into at most VAULT_PARTS parts):
+//   { v, typ: "vault", operator, j, seq, iat, devices, records, snapshot?, retired? }
+//   devices: the signed list; records: the seat's records (sync.mjs wire form); snapshot: base64 of the sealed SGS1;
+//   retired: j + 1, the copy of a keeper root given up (read V_(j+1)'s instead).
+// A part, each sealed alone (a part read without the others proves nothing; open takes them all):
+//   "SGV1" (4) ‖ j (1) ‖ seq (8, u64 BE) ‖ part (1) ‖ parts (1) ‖ nonce (24)
+//   ‖ XChaCha20-Poly1305(R_j, nonce, aad = these 39 bytes, the part's slice of deflate-raw(JCS(body)))
+//   R_j = HKDF-SHA256(K_j, salt "sigelo-device/1", info "vault key", 32)
+//   topic = "m/" ‖ hex HKDF-SHA256(R_j, no salt, info "sigelo-device/1 vault topic", 16)
+// A keep device (role keep) gets the same parts as `vault` messages and keeps the newest; the header (seq) is all it reads.
+export const VAULT_MAGIC = 'SGV1', VAULT_HEAD = 39, VAULT_I = 2 ** 31 - 1, VAULT_PARTS = 32;
+// A part whole is at most VAULT_PART bytes: under the relay's message cap (256 KiB) with room for the PUBLISH.
+export const VAULT_PART = 240 * 1024;
+const VAULT_CHUNK = VAULT_PART - VAULT_HEAD - 16, VAULT_PLAIN_MAX = 64 * 1024 * 1024;
+export const VAULT_TOPIC = /^m\/[0-9a-f]{32}$/;
+// V_j's operator attestation lasts this long; every refresh renews it.
+export const VAULT_DAYS = 30;
+const te = (s) => new TextEncoder().encode(s);
+
+/** R_j: HKDF-SHA256(K_j, salt "sigelo-device/1", info "vault key"), 32 bytes. The caller zeroes it. */
+export const vaultKey = (K) => {
+  if (!(K instanceof Uint8Array) || K.length !== 32) fail('device_vault', 'the keeper root: 32 bytes');
+  return hkdf(nobleSha256, K, te(DEVICE_V), te('vault key'), 32);
+};
+/** The vault's mailbox topic from K_j: m/ ‖ 32 hex. */
+export function vaultTopic(K) {
+  const R = vaultKey(K);
+  try { return vaultTopicOf(R); } finally { R.fill(0); }
+}
+/** The topic from R_j itself. */
+export const vaultTopicOf = (R) => `m/${bytesToHex(hkdf(nobleSha256, R, undefined, te('sigelo-device/1 vault topic'), 16))}`;
+
+function checkVaultBody(b) {
+  if (!isObject(b) || b.v !== DEVICE_V || b.typ !== 'vault') fail('device_vault', `not a ${DEVICE_V} vault`);
+  const extra = Object.keys(b).filter((k) => !['v', 'typ', 'operator', 'j', 'seq', 'iat', 'devices', 'records', 'snapshot', 'retired'].includes(k));
+  if (extra.length) fail('device_vault', `unknown field ${extra[0]}`);
+  if (typeof b.operator !== 'string' || !b.operator.startsWith('did:sigelo:') || !Number.isSafeInteger(b.j) || b.j < 1 || b.j > 255 || !Number.isSafeInteger(b.seq) || b.seq < 1 || !Number.isSafeInteger(b.iat)) fail('device_vault', 'operator, j (1 to 255), seq ≥ 1, iat');
+  if (!isObject(b.devices) || !Array.isArray(b.records)) fail('device_vault', 'devices: the signed list; records: an array');
+  if (b.snapshot !== undefined && typeof b.snapshot !== 'string') fail('device_vault', 'snapshot: base64 of the sealed snapshot');
+  if (b.retired !== undefined && b.retired !== b.j + 1) fail('device_vault', 'retired: j + 1');
+  return b;
+}
+/** The vault body: the operator's original DID, keeper j, the refresh counter seq, the list, the records, the sealed snapshot (base64). */
+export function vaultBody({ operator, j, seq, iat, devices, records = [], snapshot, retired }) {
+  return checkVaultBody({ v: DEVICE_V, typ: 'vault', operator, j, seq, iat, devices, records, ...(snapshot !== undefined && { snapshot }), ...(retired !== undefined && { retired }) });
+}
+function vaultHeader(j, seq, part, parts, nonce) {
+  const h = new Uint8Array(VAULT_HEAD);
+  h.set(te(VAULT_MAGIC), 0); h[4] = j;
+  new DataView(h.buffer).setBigUint64(5, BigInt(seq));
+  h[13] = part; h[14] = parts; h.set(nonce, 15);
+  return h;
+}
+/** The body sealed under R_j (from K): → its parts (Uint8Array each, at most VAULT_PART bytes). nonces: one per part, random unless given. */
+export function sealVault(body, K, { nonces } = {}) {
+  const R = vaultKey(K);
+  try { return sealVaultUnder(body, R, { nonces }); } finally { R.fill(0); }
+}
+/** The same under R_j itself (vaultKey(K), kept by a seat that does not hold K open): the caller zeroes it. */
+export function sealVaultUnder(body, R, { nonces } = {}) {
+  checkVaultBody(body);
+  if (!(R instanceof Uint8Array) || R.length !== 32) fail('device_vault', 'the vault key: 32 bytes');
+  const plain = deflateRawSync(te(canonicalize(body)), { level: 9 }), parts = Math.max(1, Math.ceil(plain.length / VAULT_CHUNK));
+  if (parts > VAULT_PARTS) fail('device_vault_size', `${plain.length} bytes deflated: more than ${VAULT_PARTS} parts`);
+  const out = [];
+  for (let p = 0; p < parts; p++) {
+    const nonce = nonces?.[p] ?? randomBytes(24);
+    if (!(nonce instanceof Uint8Array) || nonce.length !== 24) fail('device_vault', 'nonce: 24 bytes');
+    const h = vaultHeader(body.j, body.seq, p, parts, nonce), ct = xchacha20poly1305(R, nonce, h).encrypt(plain.subarray(p * VAULT_CHUNK, (p + 1) * VAULT_CHUNK));
+    const x = new Uint8Array(VAULT_HEAD + ct.length);
+    x.set(h); x.set(ct, VAULT_HEAD);
+    out.push(x);
+  }
+  return out;
+}
+/** A part's header, read without a key (a keep device keeps the newest by it): → { j, seq, part, parts }. device_vault: not a part. */
+export function readVaultHeader(c) {
+  if (!(c instanceof Uint8Array) || c.length < VAULT_HEAD + 16 || c.length > VAULT_PART || new TextDecoder().decode(c.subarray(0, 4)) !== VAULT_MAGIC) fail('device_vault', `not a ${VAULT_MAGIC} part`);
+  const seq = new DataView(c.buffer, c.byteOffset, c.length).getBigUint64(5), j = c[4], part = c[13], parts = c[14];
+  if (seq < 1n || seq > BigInt(Number.MAX_SAFE_INTEGER) || j < 1 || parts < 1 || parts > VAULT_PARTS || part >= parts) fail('device_vault', 'a part header out of range');
+  return { j, seq: Number(seq), part, parts };
+}
+/**
+ * The newest complete copy among parts read (several refreshes, repeats, any order): → { j, seq, parts: [Uint8Array] in
+ * order }, or null when no seq has all its parts.
+ */
+export function newestVault(parts) {
+  const by = new Map();
+  for (const c of parts) {
+    let h;
+    try { h = readVaultHeader(c); } catch { continue; }
+    const k = `${h.j}/${h.seq}/${h.parts}`, g = by.get(k) ?? { j: h.j, seq: h.seq, n: h.parts, at: new Map() };
+    if (!g.at.has(h.part)) g.at.set(h.part, c);
+    by.set(k, g);
+  }
+  const whole = [...by.values()].filter((g) => g.at.size === g.n).sort((a, b) => b.seq - a.seq || b.j - a.j);
+  if (!whole.length) return null;
+  const g = whole[0];
+  return { j: g.j, seq: g.seq, parts: Array.from({ length: g.n }, (_, i) => g.at.get(i)) };
+}
+/** One copy's parts (all of one seq, in order) opened with K: → the body. device_vault_key: K does not open it; operator: whose it must be. */
+export function openVault(parts, K, { operator } = {}) {
+  if (!Array.isArray(parts) || parts.length === 0) fail('device_vault', 'no parts');
+  const hs = parts.map(readVaultHeader), { j, seq } = hs[0], n = hs[0].parts;
+  if (parts.length !== n || hs.some((h, i) => h.j !== j || h.seq !== seq || h.parts !== n || h.part !== i)) fail('device_vault', 'the parts are not one whole copy, in order');
+  const R = vaultKey(K), plain = [];
+  try {
+    for (const c of parts) {
+      try { plain.push(xchacha20poly1305(R, c.slice(15, VAULT_HEAD), c.subarray(0, VAULT_HEAD)).decrypt(c.subarray(VAULT_HEAD))); } catch { fail('device_vault_key', 'this keeper root does not open the copy (another keeper, or it was changed on the way)'); }
+    }
+  } finally { R.fill(0); }
+  const all = new Uint8Array(plain.reduce((a, p) => a + p.length, 0));
+  let at = 0;
+  for (const p of plain) { all.set(p, at); at += p.length; }
+  let b;
+  try { b = parse(new TextDecoder('utf-8', { fatal: true }).decode(inflateRawSync(all, { maxOutputLength: VAULT_PLAIN_MAX }))); } catch (e) { fail('device_vault', `the opened copy does not read (${e.message})`); }
+  checkVaultBody(b);
+  if (b.j !== j || b.seq !== seq) fail('device_vault', 'the body is not the copy its headers name');
+  if (operator !== undefined && b.operator !== operator) fail('device_vault', `a copy of ${b.operator}, not of ${operator}`);
+  return b;
+}
+/** The list's entries with `seen` stamped: the holder's at now, the others' from seen (did → unix seconds) when newer. */
+export function stampSeen(devices, { holder, seen = {}, now }) {
+  return devices.map((d) => {
+    if (d.revoked !== undefined) return d;
+    const t = d.did === holder ? now : Math.max(d.seen ?? 0, seen[d.did] ?? 0);
+    return t > 0 && t !== d.seen ? { ...d, seen: t } : d;
+  });
+}

@@ -13,6 +13,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { deflateRawSync } from 'node:zlib';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalize, did, sign, verifySig } from 'sigelo';
@@ -169,7 +170,7 @@ for (const v of fx.base45_rfc9285) {
   ok(checkOf(() => D.checkList(l2, { keys: [op2.genesis.key] })) === 'device_list_sig', 'checkList: another key: device_list_sig');
   const l2b = D.signList({ operator: did(op2.genesis), seq: 9, iat: fx.now, devices: [e0] }, (b) => sign(Buffer.from(op2.secret, 'hex'), b));
   ok(checkOf(() => D.acceptList(l1, l2b, { keys: [op2.genesis.key] })) === 'device_list_operator', 'acceptList: another operator\'s list, even well signed: device_list_operator');
-  ok(checkOf(() => D.signList({ operator: opDid, seq: 3, iat: fx.now, devices: [e0, { ...e1, name: 'phone' }] }, signOp)) === 'device_list' && checkOf(() => D.signList({ operator: opDid, seq: 3, iat: fx.now, devices: [{ ...e0, seen: 1 }] }, signOp)) === 'device_list'
+  ok(checkOf(() => D.signList({ operator: opDid, seq: 3, iat: fx.now, devices: [e0, { ...e1, name: 'phone' }] }, signOp)) === 'device_list' && checkOf(() => D.signList({ operator: opDid, seq: 3, iat: fx.now, devices: [{ ...e0, spare: 1 }] }, signOp)) === 'device_list'
     && checkOf(() => D.signList({ operator: opDid, seq: 0, iat: fx.now, devices: [] }, signOp)) === 'device_list' && checkOf(() => D.checkList({ ...l1, extra: 1 }, { keys: [op.genesis.key] })) === 'device_list', 'the list\'s shape: two devices of one name, an unknown field, seq 0: device_list');
   const rv = D.revokeIn(l2.devices, 'tab', fx.now + 5);
   ok(rv[1].revoked === fx.now + 5 && rv[0].revoked === undefined && D.entryOf({ devices: rv }, e1.did) === null && D.entryOf({ devices: rv }, fx.worker) === e0, 'revokeIn: tab marked revoked, phone not; entryOf names live devices only');
@@ -351,7 +352,7 @@ ok(UNLOGGED.test('sigelo-device/1') && UNLOGGED.test('sigelo-identity/0') && UNL
     'control text refused: another prefix, a character outside the alphabet, a host that is not one');
   const q = C.requestMessage({ id: '0123456789abcdef', method: 'GET', path: '/api/state?since=3' }), a = C.responseMessage({ id: q.id, status: 200, body: { x: 1 } }), e = C.eventsMessage({ seq: 4, since: 3, state: { seq: 4 } });
   ok(C.readControl(q) === q && C.readControl(a) === a && C.readControl(e) === e && q.v === 'sigelo-device/1' && D.DEVICE_V === q.v, 'request, response, events: sigelo-device/1, read back');
-  ok([{ ...q, method: 'PUT' }, { ...q, id: 'xyz' }, { ...q, body: [1] }, { ...a, status: '200' }, { ...e, state: null }, { ...q, typ: 'material' }, { ...q, v: 'sigelo-device/0' }].every((m) => bad(() => C.readControl(m)) === 'control_message'),
+  ok([{ ...q, method: 'PATCH' }, { ...q, id: 'xyz' }, { ...q, body: [1] }, { ...a, status: '200' }, { ...e, state: null }, { ...q, typ: 'material' }, { ...q, v: 'sigelo-device/0' }].every((m) => bad(() => C.readControl(m)) === 'control_message'),
     'control messages refused: a method, an id, a body not an object, a status, a state, a typ, a version');
   const id1 = C.newControlIdentity(), id2 = C.newControlIdentity();
   ok(id1.control === true && /^[0-9a-f]{64}$/.test(id1.secret) && id1.genesis.recovery === null && id1.attestations.length === 0 && did(id1.genesis) !== did(id2.genesis),
@@ -404,6 +405,19 @@ ok(UNLOGGED.test('sigelo-device/1') && UNLOGGED.test('sigelo-identity/0') && UNL
   ok(D.checkList(t.list, { keys: [opKey], operator: r.did }) === t.list && t.list.seat.holder === w0.original && t.notes.imported === 1 && !t.notes.elsewhere, 'takeSeat: the standby signs the list naming itself, notes say here');
   const ck = (f) => checkOf(f);
   ok(ck(() => RS.takeSeat(r.notes, r.identity, now)) === 'seat_here' && ck(() => RS.takeSeat(e.notes, operatorIdentity(keeperRoot(S, 9), 0), now)) === 'seat_here', 'takeSeat refused: the seat is here already; another operator\'s notes');
+  // A device that held the seat and lost it (a take by force elsewhere): it takes it back, the list kept, every session afresh.
+  {
+    const sec = Uint8Array.from(Buffer.from(r.identity.secret, 'hex')), lap = { name: 'lap', worker: 3, did: 'did:sigelo:zLapLapLapLapLapLapLapLapLapLapLapLapLap', rank: 'full', added: now, by: r.did };
+    const moved = D.signList({ operator: r.did, seq: 2, iat: now + 1, devices: [...r.list.devices, lap], seat: D.nextSeat(r.list.seat, lap.did, now + 1) }, (b) => sign(sec, b));
+    const b = RS.takeSeatBack(r.notes, moved, r.identity, now + 2);
+    ok(D.checkList(b.list, { keys: [opKey], operator: r.did }) === b.list && b.list.seq === 3 && b.list.seat.holder === w0.original && b.list.seat.epoch === 3 && b.list.devices.length === 2 && b.fresh === true && b.notes.imported === 3,
+      'takeSeatBack: the list at seq + 1, its devices kept, the seat at epoch + 1 naming this device; every session afresh');
+    const safe = D.signList({ ...moved, seq: 3, devices: moved.devices.map((d) => (d.did === w0.original ? { ...d, rank: 'safe' } : d)) }, (x) => sign(sec, x));
+    ok(ck(() => RS.takeSeatBack(r.notes, r.list, r.identity, now)) === 'seat_here' && ck(() => RS.takeSeatBack(e.notes, moved, r.identity, now)) === 'seat_here' && ck(() => RS.takeSeatBack(r.notes, safe, r.identity, now)) === 'device_seat'
+      && ck(() => RS.takeSeatBack(r.notes, moved, operatorIdentity(keeperRoot(S, 9), 0), now)) !== 'accepted',
+      'takeSeatBack refused: the seat here already; a spare\'s notes (takeSeat); not FULL in the list; another operator\'s list');
+    sec.fill(0);
+  }
   ok(ck(() => RS.restoreFromWords(words, { ...o, name: 'My Phone' })) === 'device_name' && ck(() => RS.restoreFromWords(words, { ...o, net: 'testnet' })) === 'restore_net'
     && ck(() => RS.restoreFromWords(words, { ...o, seat: 'maybe' })) === 'restore_seat' && ck(() => RS.restoreFromWords(words, { ...o, j: 0 })) === 'restore'
     && ck(() => RS.restoreFromWords(words, { ...o, restore: { restore_height: -1 } })) === 'restore_height' && ck(() => RS.restoreFromWords(words, { ...o, relay: 'a/b' })) !== 'accepted',
@@ -469,6 +483,74 @@ ok(UNLOGGED.test('sigelo-device/1') && UNLOGGED.test('sigelo-identity/0') && UNL
     && checkOf(() => D.readMessage({ v: D.DEVICE_V, typ: 'sync', seq: -1, ack: 0, records: [] })) === 'device_message' && checkOf(() => D.readMessage({ v: D.DEVICE_V, typ: 'state-ask' })) === 'device_message',
     'state, sync, state-ask: a wrong sha256, data and a file both, a negative seq, no since: refused');
   ok(D.SNAP_FILES.includes('records'), 'snapshots carry the seat\'s records file (records move with the seat)');
+}
+
+// ================================================================ the vault (multi-device M4): SGV1 against fixtures/vault-v1.json (gen-vault.mjs)
+{
+  const vx = JSON.parse(readFileSync(join(HERE, 'fixtures', 'vault-v1.json'), 'utf8'));
+  const gen = spawnSync(process.execPath, [join(HERE, 'gen-vault.mjs'), '--check'], { encoding: 'utf8' });
+  ok(gen.status === 0, `gen-vault.mjs --check: ${(gen.stderr || gen.stdout).trim()}`);
+  const K = new Uint8Array(Buffer.from(vx.K, 'hex')), parts = vx.parts.map((x) => new Uint8Array(Buffer.from(x, 'hex')));
+  ok(D.VAULT_I === vx.vault_i && D.VAULT_HEAD === vx.head_bytes && D.VAULT_PART === vx.part_max && D.VAULT_PARTS === vx.parts_max,
+    'vault: V_j at worker 2^31 - 1, a 39-byte header, parts of at most 240 KiB, at most 32 (as the fixture pins them)');
+  ok(hex(D.vaultKey(K)) === vx.R && D.vaultTopic(K) === vx.topic, 'vault: R_j and the topic from K_j byte for byte');
+  ok(canonicalize(D.readVaultHeader(parts[0])) === canonicalize({ j: 1, parts: 1, part: 0, seq: 3 }) && hex(parts[0].subarray(0, 39)) === vx.header, 'vault: the header (SGV1, j, seq u64 BE, part, parts, nonce) reads without a key');
+  ok(canonicalize(D.openVault(parts, K, { operator: vx.operator })) === canonicalize(vx.body), 'vault: the fixture\'s part opens to its body');
+  ok(D.checkList(vx.body.devices, { keys: [vx.operator_key], operator: vx.operator }).seq === 5 && vx.body.devices.devices[1].role === 'keep' && vx.body.devices.devices[0].seen > 0,
+    'vault: its list (a keep device, seen stamps) verifies under the operator\'s key');
+  const same = deflateRawSync(Buffer.from(canonicalize(vx.body)), { level: 9 }).toString('hex') === vx.deflated;
+  const sealed = D.sealVault(vx.body, K, { nonces: [new Uint8Array(Buffer.from(vx.nonce, 'hex'))] });
+  ok(!same || (sealed.length === 1 && hex(sealed[0]) === vx.parts[0]), `vault: sealVault with the fixture's nonce gives its part byte for byte${same ? '' : ' (skipped: this zlib deflates otherwise)'}`);
+  const flip = Uint8Array.from(parts[0]); flip[60] ^= 1;
+  const hd = Uint8Array.from(parts[0]); hd[12] ^= 1;
+  ok(checkOf(() => D.openVault([flip], K)) === 'device_vault_key' && checkOf(() => D.openVault([hd], K)) === 'device_vault_key' && checkOf(() => D.openVault(parts, new Uint8Array(32).fill(9))) === 'device_vault_key'
+    && checkOf(() => D.openVault(parts, K, { operator: 'did:sigelo:zOther' })) === 'device_vault' && checkOf(() => D.readVaultHeader(new Uint8Array(80))) === 'device_vault',
+    'vault: a flipped byte, a changed header, another K, another operator, not SGV1: refused');
+  // Several parts, several copies, any order: the newest whole one.
+  const big = { ...vx.body, seq: 9, snapshot: randomBytes(400 * 1024).toString('base64') };
+  const many = D.sealVault(big, K), older = D.sealVault({ ...vx.body, seq: 8 }, K);
+  ok(many.length >= 2 && many.every((x) => x.length <= D.VAULT_PART) && canonicalize(D.openVault(many, K)) === canonicalize(big), `vault: a large copy in ${many.length} parts of at most 240 KiB, opened whole`);
+  const pick = D.newestVault([many.at(-1), ...older, ...many.slice().reverse(), many[0]]), partial = D.newestVault([many[0], ...older]);
+  ok(pick.seq === 9 && pick.parts.length === many.length && canonicalize(D.openVault(pick.parts, K)) === canonicalize(big) && partial.seq === 8 && D.newestVault([many[1]]) === null,
+    'vault: the newest whole copy among repeats and older ones, any order; a copy with a part missing is passed over');
+  ok(checkOf(() => D.openVault(many.slice().reverse(), K)) === 'device_vault' && checkOf(() => D.sealVault({ ...vx.body, snapshot: randomBytes(9 * 1024 * 1024).toString('base64') }, K)) === 'device_vault_size',
+    'vault: parts out of order, or a copy over 32 parts: refused');
+  const msg = { v: D.DEVICE_V, typ: 'vault', j: 1, seq: 3, topic: vx.topic, part: 0, parts: 1, sha256: '0'.repeat(64), size: parts[0].length, data: 'AA==' };
+  ok(D.readMessage(msg) === msg && checkOf(() => D.readMessage({ ...msg, file: 'x' })) === 'device_message' && checkOf(() => D.readMessage({ ...msg, part: 1 })) === 'device_message' && checkOf(() => D.readMessage({ ...msg, topic: 'i/00' })) === 'device_message',
+    'vault message: taken; data and a file, a part past parts, another topic: refused');
+  // The list's M4 fields: role keep (SAFE only), mirror false, seen.
+  const op = operatorIdentity(Uint8Array.from({ length: 32 }, (_, i) => (i === 31 ? 0x0a : 3)), 0), sg = (b) => sign(Buffer.from(op.secret, 'hex'), b), opd = did(op.genesis);
+  const e0 = { name: 'main', worker: 0, did: opd.replace('z', 'z1'), rank: 'full', added: 1, by: opd };
+  const signed = (ds) => checkOf(() => D.signList({ operator: opd, seq: 1, iat: 2, devices: ds }, sg));
+  ok(signed([e0, { ...e0, name: 'drawer', worker: 1, did: opd.replace('z', 'z2'), rank: 'safe', role: 'keep', mirror: false, seen: 5 }]) === 'accepted'
+    && signed([{ ...e0, role: 'keep' }]) === 'device_list' && signed([{ ...e0, mirror: true }]) === 'device_list' && signed([{ ...e0, seen: -1 }]) === 'device_list' && signed([{ ...e0, flag: 1 }]) === 'device_list',
+    'list: role keep on a SAFE device, mirror false, seen; keep on FULL, mirror true, a negative seen, an unknown field: refused');
+  const st = D.stampSeen([e0, { ...e0, name: 'b', did: 'did:sigelo:zB', seen: 50 }, { ...e0, name: 'c', did: 'did:sigelo:zC', revoked: 3 }], { holder: e0.did, seen: { 'did:sigelo:zB': 40, 'did:sigelo:zC': 99 }, now: 100 });
+  ok(st[0].seen === 100 && st[1].seen === 50 && st[2].seen === undefined, 'stampSeen: the holder now, another the newer of its two, a revoked one untouched');
+}
+// The restore from a copy (restore.mjs vaultAccess): the words open it, its list verified, the offer, the seat taken here.
+{
+  const S = new Uint8Array(32).fill(5); S[31] = 0x0a;
+  const words = mnemonicFromRoot(S), now = 1792000000;
+  const made = RS.restoreFromWords(words, { name: 'main', relay: 'relay.sigelo.ai', now: now - 86400 * 3 });
+  const K = Uint8Array.from(Buffer.from(made.keeper.root_hex, 'hex')), secret = Buffer.from(made.identity.secret, 'hex');
+  const listAt = (seen) => D.signList({ ...made.list, seq: 2, iat: now - 100, devices: made.list.devices.map((d) => ({ ...d, seen })) }, (b) => sign(secret, b));
+  const snap = D.sealSnapshot(D.snapshotBody({ operator: made.did, epoch: 1, seq: 2, iat: now - 100, files: { carrier: '{"peers":{}}', contacts: '{"contacts":{}}', devices: '{}', roster: JSON.stringify({ 0: made.keeper.workers[0], 4: { name: 'scribe', n: 0 } }) } }), K);
+  const bodyAt = (seen, seq = 2) => D.vaultBody({ operator: made.did, j: 1, seq, iat: now - 100, devices: listAt(seen), records: [], snapshot: Buffer.from(snap).toString('base64') });
+  const acc = RS.vaultAccess(words);
+  ok(acc.topic === D.vaultTopic(K) && did(acc.reader.genesis) !== made.did && acc.reader.attestations.length === 0 && acc.operator === made.did, 'vaultAccess: the topic of K_1, V_1\'s own DID, unattested for a read');
+  ok(acc.open([], now) === null, 'vaultAccess: nothing read, no copy');
+  const recent = acc.open(D.sealVault(bodyAt(now - 600), K), now), old = acc.open([...D.sealVault(bodyAt(now - 3 * 86400, 1), K), ...D.sealVault(bodyAt(now - 2 * 86400, 3), K)], now);
+  ok(canonicalize(recent.offer) === canonicalize({ holder: 'main', seen: now - 600, recent: true, hour: true, offers: ['add', 'take'] }) && old.body.seq === 3
+    && canonicalize(old.offer.offers) === canonicalize(['take']) && old.offer.recent === false, 'offer: the seat seen 10 minutes ago: add first, then take (a second confirm); two days ago: take only, from the newest copy');
+  const forged = D.vaultBody({ operator: made.did, j: 1, seq: 4, iat: now, devices: D.signList({ ...made.list, seq: 3 }, (b) => sign(new Uint8Array(32).fill(1), b)), records: [] });
+  ok(checkOf(() => acc.open(D.sealVault(forged, K), now)) === 'device_vault_list', 'vaultAccess: a copy whose list another key signed: refused');
+  const t = acc.take(old.body, { name: 'phone', relay: 'relay.sigelo.ai', now });
+  ok(t.list.seat.epoch === 2 && t.list.seat.holder === t.worker && t.list.devices.length === 2 && t.list.seq === 3 && D.checkList(t.list, { keys: [made.identity.genesis.key], operator: made.did })
+    && t.keeper.workers[5]?.name === 'phone' && t.keeper.workers[4]?.name === 'scribe' && t.notes.imported === 2 && t.files.roster && t.snapshot.length === snap.length && t.identity.secret === made.identity.secret,
+    'take: this device worker max + 1 (5, past the roster\'s 4), FULL, the list at epoch + 1 naming it, the roster and the snapshot\'s files back, the same identity');
+  ok(checkOf(() => acc.open([], now)) === 'restore' && checkOf(() => RS.vaultAccess(words).take(old.body, { name: 'main', relay: 'relay.sigelo.ai', now })) === 'device_name',
+    'vaultAccess: the words dropped after the take; a name the list holds: refused');
 }
 
 report();

@@ -12,13 +12,18 @@
 //   hash(doc) → { size, mtime, sha256, hashes }      in the shell (each 1 MiB chunk and the whole), hashes: bytes
 //   stat(doc) → { size, mtime }                      read(doc, offset, length, { size, mtime }) → bytes (a range; file_changed when either moved)
 //   write(part, offset, bytes); flush(part); sha256(part) → hex; drop(part); free() → bytes
-//   land(part, name) → { uri, name }                 the partial moved into Android's Downloads (MediaStore, pending until whole)
-// part: the transfer id. Partials live in the app's private storage until they land.
+//   keep(part, name) → { doc, … }                     the partial kept as a file of the app's own (files/photos), a doc: where a
+//                                                    file received lands (never Downloads: Save to gallery or Save to Downloads only)
+// part: the transfer id. Partials live in the app's private storage, then the file received stays there as a doc.
 import { CHUNK, chunkLength } from './transfer.mjs';
 import { fail } from './kdf.mjs';
 import * as E from './transfer-engine.mjs';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
+/** A record's `saved` for a file received on the phone: the app's own doc, never a path or a content URI. */
+export const DOC = 'doc:';
+/** The doc a `saved` names (a file received kept by the app), else null (a path, a content URI of before). */
+export const docOfSaved = (saved) => (typeof saved === 'string' && saved.startsWith(DOC) && saved.length > DOC.length ? saved.slice(DOC.length) : null);
 
 export function webIo({ files, big, base = 'app/me.local', flushEach = 1 }) {
   const file = `${base}.transfers.json`, dir = `${base}.files/.transfer/`;
@@ -47,7 +52,9 @@ export function webIo({ files, big, base = 'app/me.local', flushEach = 1 }) {
       sha256: (id) => big.sha256(id),
     },
     free: () => { refresh(); return freeBytes; },
-    async land(r) { const x = await big.land(r.id, r.name); refresh(); return x.uri; },
+    // A file received, whole and checked: kept privately by the app (saved: `doc:<doc>`, read, opened and let go by its doc);
+    // the gallery or Downloads only by the operator's Save to gallery or Save to Downloads (apps/web/boot.mjs saveFile).
+    async land(r) { const x = await big.keep(r.id, r.name); refresh(); return `${DOC}${x.doc}`; },
     async prepare({ doc }) {
       if (typeof doc !== 'string' || doc === '') fail('usage', 'doc: a file picked on this phone');
       const h = await big.hash(doc);

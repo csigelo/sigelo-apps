@@ -7,7 +7,9 @@
 // then the relay on loopback with a fake distributor: register over the session, one wake per gap
 // for a reader not connected, none while it is, a second one REWAKE_MS later while it stays away, the gap, a 410
 // forgetting, a 500 retried, unregister, refusals by name, the endpoint sealed at rest, a wake when a reader's connection
-// closes with mail still queued for it (written to a dead socket), the 90 days. Prints "ALL PASS (n)".
+// closes with mail still queued for it (written to a dead socket), the 90 days, a delivery to a connected session that
+// no PUBACK follows in UNACKED_MS (pings or not; the rewake, the drop's wake deduped, none acknowledged in time or
+// without an endpoint). Prints "ALL PASS (n)".
 //   node relay/test/push.mjs
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify as cryptoVerify } from 'node:crypto';
 import { mkdtempSync, readFileSync, existsSync, statSync } from 'node:fs';
@@ -284,6 +286,61 @@ try {
   relay.sweep(now);
   ok(relay.db.raw.prepare('SELECT count(*) AS n FROM push').get().n === 0, `${KEEP_DAYS} days without a registration: the row goes at the sweep`);
   await end(A);
+
+  // Unacknowledged: bob's session stays connected (a phone frozen in Doze: the socket open, even its
+  // pings answered) while what is written to it gets no PUBACK. UNACKED_MS later his phone is woken.
+  await relay.close();
+  const U = 500;
+  relay = await startRelay({ ...cfg, db: join(dir, 'unacked.db'), push: { ...T, now: () => ms, unackedMs: U } });
+  const ub = `m/${randomBytes(16).toString('hex')}`, uc = `m/${randomBytes(16).toString('hex')}`;
+  const pushStats = () => relay.stats.report({ operator: true }).push;
+  hits.length = 0; ms += REWAKE_MS;
+  B = await login(bob);
+  await subscribe(B, ub);
+  await publish(B, PUSH_TOPIC, regBytes());
+  let pongs = 0;
+  B.on('packetreceive', (p) => { if (p.cmd === 'pingresp') pongs++; });
+  // Never a PUBACK, while the client goes on reading (a stalled handleMessage would stop it reading the PINGRESPs).
+  const sendPacket = B._sendPacket.bind(B);
+  B._sendPacket = (p, ...r) => (p.cmd === 'puback' ? r.find((f) => typeof f === 'function')?.() : sendPacket(p, ...r));
+  const ping = setInterval(() => B.stream.write(Buffer.from([0xc0, 0])), 100);   // PINGREQ, all along
+  const A3 = await login(alice);
+  await publish(A3, ub, randomBytes(64));
+  await sleep(U / 2);
+  ok(wakes().length === 0, `written to a connected bob, no PUBACK yet (${U / 2} ms): no wake`);
+  ok(await until(() => wakes().length === 1, U + 1500) && pongs >= 3, `no PUBACK in ${U} ms: one wake, though his pings went on (${pongs} answered)`);
+  clearInterval(ping);
+  ok(decrypt(wakes()[0].body, b(RFC.uaPrivate), b(RFC.auth)).plaintext.equals(WAKE), 'the unacknowledged wake is the same WAKE as any other');
+  ok(await until(() => pushStats()?.unacked_today === 1 && pushStats().wakes_today === 1) && lines.includes('push wake unacked') && !('push' in relay.stats.publicReport()),
+    `GET /stats, operator view: push {wakes_today, unacked_today} counted (${JSON.stringify(pushStats())}); logged as "push wake unacked"; not in the proxied view`);
+  await publish(A3, ub, randomBytes(64));
+  await sleep(U + 300);
+  ok(wakes().length === 1 && pushStats().unacked_today === 1, 'another message unacknowledged within REWAKE_MS: no second wake');
+  ms += REWAKE_MS;
+  await publish(A3, ub, randomBytes(64));
+  ok(await until(() => wakes().length === 2, U + 1500) && pushStats().unacked_today === 2, `still unacknowledged ${REWAKE_MS / 60000} min later, a new message: woken again`);
+  B.stream.destroy();
+  await until(() => relay.broker.clients[clientId(bob)] === undefined);
+  await sleep(300);
+  ok(wakes().length === 2 && queuedFor(bob) > 0 && relay.push.pending().unacked === 0, 'then his session drops with mail queued: no second wake for the same silence (the drop-time wake deduped)');
+  // He comes back and acknowledges in time: no wake.
+  B = await login(bob);
+  await subscribe(B, ub);
+  await until(() => queuedFor(bob) === 0);
+  ms += GAP_MS;
+  await publish(A3, ub, randomBytes(64));
+  await until(() => queuedFor(bob) === 0);
+  await sleep(U + 300);
+  ok(wakes().length === 2 && relay.push.pending().unacked === 0, 'acknowledged in time: no wake, no timer left');
+  // carol, no endpoint, never acknowledging: nothing.
+  const C = await login(carol);
+  await subscribe(C, uc);
+  C.handleMessage = () => {};
+  const before = hits.length;
+  await publish(A3, uc, randomBytes(64));
+  await sleep(U + 300);
+  ok(hits.length === before && pushStats().unacked_today === 2 && queuedFor(carol) > 0, 'a session without a registered endpoint, unacknowledged: no POST, nothing counted');
+  await Promise.all([end(A3), end(B), end(C)]);
 
   // RELAY_PUSH off: GET /challenge says nothing; no table is written.
   await relay.close();

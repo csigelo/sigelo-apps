@@ -5,11 +5,11 @@
 // The manifest and resources (well-formed, fifteen permissions (storage on Android 9 only; the microphone for voice messages and calls; a call's
 // foreground service, audio, proximity lock and ring vibration, Bluetooth up to Android 11 only; boot for Built in push), one provider not exported, four services (Stay
 // connected, Built in push, the push connector's raise, a call), two receivers (the push app's, Built in push's boot), no backup, references resolve, the
-// icon from assets/brand/app-icon.svg), the Gradle files (AGP pinned, minSdk 28, targetSdk 35, no
+// icon from assets/brand/app-icon.svg), the Gradle files (AGP pinned, minSdk 28, targetSdk 36, no
 // dependency, braces balanced), the wrapper (its jar by SHA-256, the distribution pinned), the Java
 // (the bridge's operations as platform-android.mjs sends them, the WebView's settings, every asset
 // type served; the app lock, notifications (their channel at high importance, a channel turned off or silenced told) and their open event,
-// the wake lock relay data holds under Doze), the version (one source), the F-Droid
+// the wake lock relay data holds under Doze; a doc let go deletes its file), the version (one source), the F-Droid
 // listing, icon and draft recipe (FDROID.md; its steps walked over this tree), the workflow (actions
 // pinned by SHA, no secret, the outputs), and assets/web/ as assets.mjs writes it when it is there.
 import { createHash } from 'node:crypto';
@@ -22,8 +22,19 @@ const HERE = dirname(fileURLToPath(import.meta.url)), REPO = join(HERE, '..', '.
 const MAIN = join(HERE, 'app', 'src', 'main'), JAVA = join(MAIN, 'java', 'io', 'sigelo', 'app');
 // The Gradle wrapper's jar for the version gradle-wrapper.properties names (services.gradle.org
 // publishes it as gradle-<v>-wrapper.jar.sha256; CI's wrapper-validation checks it again).
-const WRAPPER = { version: '8.10.2', jar: '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046', dist: '31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26' };
-const AGP = '8.8.2';
+const WRAPPER = { version: '8.11.1', jar: '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046', dist: 'f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6' };
+const AGP = '8.9.3';   // 8.9.1+: API 36 (developer.android.com/build/releases/about-agp); 8.9 needs Gradle 8.11.1
+// The makers' own settings pages StayConnected may open (package/activity), from the AutoStarter library's list
+// (github.com/judemanutd/AutoStarter, AutoStartPermissionHelper.kt); a new one is added here first, with its source.
+const MAKER_PAGES = Object.freeze([
+  'com.samsung.android.lool/com.samsung.android.sm.battery.ui.BatteryActivity', 'com.samsung.android.lool/com.samsung.android.sm.ui.battery.BatteryActivity',
+  'com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity',
+  'com.huawei.systemmanager/com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity', 'com.huawei.systemmanager/com.huawei.systemmanager.optimize.process.ProtectActivity',
+  'com.coloros.safecenter/com.coloros.safecenter.permission.startup.StartupAppListActivity', 'com.coloros.safecenter/com.coloros.safecenter.startupapp.StartupAppListActivity',
+  'com.oppo.safe/com.oppo.safe.permission.startup.StartupAppListActivity',
+  'com.oneplus.security/com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity',
+  'com.iqoo.secure/com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity', 'com.vivo.permissionmanager/com.vivo.permissionmanager.activity.BgStartUpManagerActivity',
+  'com.iqoo.secure/com.iqoo.secure.ui.phoneoptimize.BgStartUpManager']);
 // The APK signing certificate (release/apk-ceremony.md; public: each release.json with an APK names it).
 const APK_CERT = '0e2f720cc60ca706adf97fd724e478c3601fb6ee8c35d4ed63973236f5994b21';
 
@@ -167,9 +178,12 @@ const man = xml['apps/android/app/src/main/AndroidManifest.xml'];
     'manifest: one provider, PhotoProvider (io.sigelo.app.photos), not exported, reached only through the camera intent\'s grant');
   // Android 11+ package visibility: the capture intent and a camera app's STILL_IMAGE_CAMERA declared, so an installed camera
   // app is seen too (BigFiles cameraApps: an implicit capture intent reaches the preinstalled camera only).
+  // The makers' settings apps (StayConnected.makerPages) by package, so their pages resolve; no QUERY_ALL_PACKAGES.
   const qs = all(man, 'queries');
-  ok(qs.length === 1 && all(qs[0], 'intent').length === 3 && all(qs[0], 'action').map((a) => a.attrs['android:name']).join() === 'android.media.action.IMAGE_CAPTURE,android.media.action.STILL_IMAGE_CAMERA,org.unifiedpush.android.distributor.REGISTER' && all(qs[0], 'package').length === 0 && all(qs[0], 'provider').length === 0,
-    'manifest: <queries> names the capture intent, STILL_IMAGE_CAMERA (camera apps) and UnifiedPush\'s REGISTER (the distributors) only (no package, no provider)');
+  ok(qs.length === 1 && all(qs[0], 'intent').length === 3 && all(qs[0], 'action').map((a) => a.attrs['android:name']).join() === 'android.media.action.IMAGE_CAPTURE,android.media.action.STILL_IMAGE_CAMERA,org.unifiedpush.android.distributor.REGISTER'
+    && all(qs[0], 'package').map((x) => x.attrs['android:name']).sort().join() === [...new Set(MAKER_PAGES.map((c) => c.split('/')[0]))].sort().join() && all(qs[0], 'provider').length === 0
+    && !all(man, 'uses-permission').some((x) => x.attrs['android:name'] === 'android.permission.QUERY_ALL_PACKAGES'),
+    'manifest: <queries> names the capture intent, STILL_IMAGE_CAMERA (camera apps), UnifiedPush\'s REGISTER (the distributors) and the makers\' settings packages only (no provider, no QUERY_ALL_PACKAGES)');
   const dx = xml['apps/android/app/src/main/res/xml/data_extraction_rules.xml'];
   const domains = (k) => all(all(dx, k)[0] ?? { kids: [] }, 'exclude').map((e) => `${e.attrs.domain}:${e.attrs.path}`).sort().join();
   ok(all(dx, 'include').length === 0 && domains('cloud-backup') === 'database:.,external:.,file:.,root:.,sharedpref:.' && domains('device-transfer') === domains('cloud-backup'), 'data extraction: every domain excluded from backup and transfer');
@@ -191,12 +205,17 @@ const man = xml['apps/android/app/src/main/AndroidManifest.xml'];
   ok(missing.length === 0 && refs.size > 8, `resources: every reference resolves (${refs.size}; missing ${missing})`);
   {
     // No action bar: the page's own top bar; the system bars in its paper, dark icons, until the page names its background.
-    const th = read(MAIN, 'res', 'values', 'themes.xml'), th35 = read(MAIN, 'res', 'values-v35', 'themes.xml');
+    const th = read(MAIN, 'res', 'values', 'themes.xml');
     const item = (n, v) => th.includes(`<item name="android:${n}">${v}</item>`);
-    ok(th.includes('parent="@android:style/Theme.Material.Light.NoActionBar"') && !/ActionBar"|DarkActionBar/.test(th.replace('Light.NoActionBar"', '')) && !/DarkActionBar/.test(th35)
+    ok(th.includes('parent="@android:style/Theme.Material.Light.NoActionBar"') && !/ActionBar"|DarkActionBar/.test(th.replace('Light.NoActionBar"', ''))
       && ['windowBackground', 'statusBarColor', 'navigationBarColor'].every((n) => item(n, '@color/sigelo_paper')) && item('windowLightStatusBar', 'true') && item('windowLightNavigationBar', 'true')
-      && th35.includes('<style name="Theme.Sigelo" parent="Base.Sigelo">') && th35.includes('<item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>'),
-      'theme: the platform\'s Material without an action bar (no AndroidX), the system bars and the window in paper with dark icons; Android 15 not edge to edge (the WebView below the status bar)');
+      && th.includes('<style name="Theme.Sigelo" parent="Base.Sigelo" />'),
+      'theme: the platform\'s Material without an action bar (no AndroidX), the system bars and the window in paper with dark icons');
+    // Android 16 (targetSdk 36) ignores the edge-to-edge opt-out: none is left (it would differ between 15 and 16), and no
+    // other values-v* theme (developer.android.com/about/versions/16/behavior-changes-16 "Edge to edge opt-out going away").
+    const resDirs = readdirSync(join(MAIN, 'res'));
+    ok(!resDirs.some((d) => /^values-v\d+$/.test(d)) && !xmlFiles.some((f) => read(f).includes('windowOptOutEdgeToEdgeEnforcement')),
+      'edge to edge: no windowOptOutEdgeToEdgeEnforcement anywhere, no values-v* override (the opt-out is gone with targetSdk 36)');
   }
 }
 {
@@ -220,7 +239,7 @@ ok([settings, root, app].every((t) => balanced(code(t))), 'gradle: braces and br
 ok(new RegExp(`id 'com\\.android\\.application' version '${AGP.replace(/\./g, '\\.')}' apply false`).test(root) && (code(root).match(/\bid\b/g) ?? []).length === 1, `gradle: one plugin, the Android Gradle Plugin, pinned (${AGP})`);
 ok(/include ':app'/.test(settings) && /FAIL_ON_PROJECT_REPOS/.test(settings) && !/maven\s*\{/.test(code(settings)) && !/jcenter/.test(settings), 'settings.gradle: one module; repositories google() and mavenCentral() only, none per project (F-Droid\'s scanner rejects another maven repo: CI\'s Central mirror is an init script, android.yml)');
 const num = (k) => Number(new RegExp(`\\b${k}\\s+(\\d+)`).exec(app)?.[1]);
-ok(num('minSdk') === 28 && num('targetSdk') === 35 && num('compileSdk') === 35, `app/build.gradle: minSdk 28, targetSdk 35, compileSdk 35 (${num('minSdk')}, ${num('targetSdk')}, ${num('compileSdk')})`);
+ok(num('minSdk') === 28 && num('targetSdk') === 36 && num('compileSdk') === 36, `app/build.gradle: minSdk 28, targetSdk 36, compileSdk 36 (${num('minSdk')}, ${num('targetSdk')}, ${num('compileSdk')})`);
 ok(/namespace 'io\.sigelo\.app'/.test(app) && /applicationId 'io\.sigelo\.app'/.test(app), 'app/build.gradle: io.sigelo.app');
 ok(!/\bdependencies\s*\{/.test(code(app)) && !/androidx|implementation|kotlin/i.test(code(app) + code(root)) && /android\.useAndroidX=false/.test(props), 'gradle: no dependency, no AndroidX, no Kotlin');
 const release = /release\s*\{([^}]*)\}/.exec(code(app))?.[1] ?? '';
@@ -279,6 +298,49 @@ ok(/private boolean locked = true;/.test(ma) && /protected void onStart\(\) \{[\
 // refuses the recents screenshot while on; the op is the page's (platform-android.mjs OPS).
 ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);\s*else activity\.getWindow\(\)\.clearFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);[\s\S]*?if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU\) activity\.setRecentsScreenshotEnabled\(!on\);[\s\S]*?break;/.test(jbl)
   && ops.includes('secure'), 'secret screens: secure sets and clears FLAG_SECURE (no screenshot, no recording, a blank recents thumbnail), the recents screenshot refused too from API 33');
+// Android 16 (targetSdk 36; developer.android.com/about/versions/16/behavior-changes-16). Predictive back: onBackPressed is
+// no longer called there and KEYCODE_BACK no longer dispatched, so the app opts in (enableOnBackInvokedCallback) and registers
+// its own callback while the page has somewhere to go back to; only on the first screen with nothing open (ui.js
+// sigeloBackRoot, told by boot.mjs watchBack as bridge "back") is Back the system's, with its animation to the home screen.
+{
+  const appAttrs = all(man, 'application')[0]?.attrs ?? {}, act = all(man, 'activity')[0]?.attrs ?? {};
+  ok(appAttrs['android:enableOnBackInvokedCallback'] === 'true' && act['android:enableOnBackInvokedCallback'] === undefined,
+    'predictive back: the manifest opts in (enableOnBackInvokedCallback="true" on the application, not refused on the activity)');
+  ok(all(man, 'meta-data').some((m) => m.attrs['android:name'] === 'android.webkit.WebView.MetricsOptOut' && m.attrs['android:value'] === 'true'),
+    'WebView metrics: the manifest opts out (android.webkit.WebView.MetricsOptOut), so the system WebView reports no usage for this app');
+  ok(/boolean want = door \|\| !backRoot \|\| !isTaskRoot\(\);/.test(ma) && /if \(Build\.VERSION\.SDK_INT < 33 \|\| handedOver\) return;/.test(ma)
+    && /d\.registerOnBackInvokedCallback\(OnBackInvokedDispatcher\.PRIORITY_DEFAULT, \(OnBackInvokedCallback\) backCallback\);/.test(ma)
+    && /else d\.unregisterOnBackInvokedCallback\(\(OnBackInvokedCallback\) backCallback\);/.test(ma) && /backCallback = \(OnBackInvokedCallback\) this::back;/.test(ma)
+    && !/PRIORITY_OVERLAY|OnBackAnimationCallback/.test(code(ma)),
+    'predictive back: the page\'s callback (Android 13+) registered unless the page says Back would leave from here, never while the door is shut or the activity is not its task\'s root');
+  ok(/public void onBackPressed\(\) \{\s*back\(\);\s*\}/.test(ma) && /private void back\(\) \{\s*if \(door\) return;/.test(ma)
+    && /evaluateJavascript\("typeof sigeloBack === 'function' \? sigeloBack\(\) : null"/.test(ma) && !/KEYCODE_BACK|onKeyDown|onKeyUp|dispatchKeyEvent/.test(code(ma)),
+    'predictive back: one Back for both paths (onBackPressed before Android 13, the callback after) that asks the page first; no key event relied on (Android 16 sends none)');
+  ok(/void door\(boolean on\) \{\s*door = on;\s*syncBack\(\);/.test(ma) && /void backRoot\(boolean root\) \{\s*backRoot = root;\s*syncBack\(\);/.test(ma)
+    && /public void onPageStarted\(WebView v, String url, android\.graphics\.Bitmap icon\) \{[\s\S]{0,200}?if \(v == web\) backRoot\(false\);/.test(ma)
+    && /activity\.door\(on && m\.optBoolean\("door", false\)\);/.test(jbl) && /case "back":[\s\S]{0,400}?activity\.backRoot\(Boolean\.TRUE\.equals\(m\.opt\("root"\)\)\);\s*post\(to, ok\(id\)\);/.test(jbl) && ops.includes('back'),
+    'predictive back: the door and the page\'s word ("back", a boolean only) re-sync the callback; a page loading has Back again until it says otherwise');
+  const boot = read(REPO, 'apps', 'web', 'boot.mjs'), pa = read(REPO, 'apps', 'web', 'platform-android.mjs'), ui = read(REPO, 'apps', 'agent', 'ui.js'), wel = read(REPO, 'apps', 'web', 'welcome.mjs');
+  ok(/rawP\.then\(\(r\) => \{ if \(r\) watchBack\(r\); \}/.test(boot) && /export function watchBack\(/.test(pa) && /bridge\.request\('back', \{ root: r \}\)/.test(pa)
+    && /globalThis\.sigeloBackRoot = \(\) => \{/.test(ui) && /globalThis\.sigeloSetupBackRoot = \(\) => !door && !stack\.length;/.test(wel),
+    'predictive back: the page tells the shell at each change (boot.mjs → watchBack → "back"), from ui.js sigeloBackRoot and the first run\'s sigeloSetupBackRoot');
+  // Edge to edge (Android 15+, no opt-out from 16): the WebView in a frame padded by the bars, the cutout and the keyboard.
+  ok(/FrameLayout frame = new FrameLayout\(this\);\s*frame\.addView\(web,/.test(ma) && /setContentView\(frame\);\s*if \(Build\.VERSION\.SDK_INT >= 35\) edgeToEdge\(frame\);/.test(ma)
+    && /in\.getInsets\(WindowInsets\.Type\.systemBars\(\) \| WindowInsets\.Type\.displayCutout\(\) \| WindowInsets\.Type\.ime\(\)\);\s*v\.setPadding\(i\.left, i\.top, i\.right, i\.bottom\);/.test(ma)
+    && !/setContentView\(web\)/.test(ma),
+    'edge to edge: Android 15+ pads the page\'s frame by the system bars, the display cutout and the keyboard (adjustResize does not there); the window\'s colour behind the bars');
+  // Large screens: Android 16 ignores orientation and resizability limits on sw600dp+; the app sets none, so nothing changes.
+  ok(!all(man, 'activity').some((a) => ['android:screenOrientation', 'android:resizeableActivity', 'android:minAspectRatio', 'android:maxAspectRatio'].some((k) => k in a.attrs))
+    && !/setRequestedOrientation|PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY/.test(Object.values(java).map(code).join('\n') + read(MAIN, 'AndroidManifest.xml')),
+    'large screens: no orientation, resizability or aspect-ratio limit, and no opt-out of Android 16\'s (the page reflows; configChanges keeps it across a rotation)');
+  // 16 KB pages: no native code in the APK (Java and the page only), so nothing to align.
+  const nativeFiles = walk(join(HERE, 'app', 'src')).filter((f) => /\.so$|\.c$|\.cpp$|CMakeLists\.txt$|Android\.mk$/.test(f) || f.split(sep).includes('jniLibs'));
+  ok(nativeFiles.length === 0 && !/externalNativeBuild|ndkVersion|abiFilters|jniLibs/.test(code(app)), `16 KB pages: no native library in the APK (no .so, no jniLibs, no NDK build) (${nativeFiles.map(rel)})`);
+  // Android 16's other changes for targetSdk 36 that the app does not touch: no JobScheduler or WorkManager (the quota),
+  // no scheduleAtFixedRate, no MediaStore.getVersion, no body sensors; none may arrive unnoticed (docs/PLAY.md lists them).
+  ok(!/JobScheduler|JobService|JobInfo|scheduleAtFixedRate|MediaStore\.getVersion|BODY_SENSORS|elegantTextHeight|announceForAccessibility/.test(Object.values(java).map(code).join('\n') + read(MAIN, 'AndroidManifest.xml')),
+    'Android 16: no jobs (JobScheduler quota), no fixed-rate schedule, no MediaStore version, no body sensors, no elegant-text or accessibility announcements in the app');
+}
 {
   // Notifications: only what the page gives, its name kept off the lock screen, the tap's intent immutable and ours, the tag checked.
   const nb = /private void notification\(WebMessagePort to, int id, JSONObject m\) \{([\s\S]*?)\n    \}\n/.exec(jbl)?.[1] ?? '';
@@ -356,18 +418,26 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   // UX review 11: a person's Chat settings, the rarely used under one folded More (a long scroll on a small screen, trimmed).
   { const ui = read(REPO, 'apps', 'agent', 'ui.js'), page_ = ui.slice(ui.indexOf("screen('chat-info'"), ui.indexOf('// ---- A hosted agent\'s settings'));
     const more = page_.slice(page_.indexOf("'data-chat-more'"), page_.indexOf("more.addEventListener('toggle'"));
-    ok(more.length > 0 && ["radios('This is'", 'autoBox(c)', "title: 'How files go'", "toggle('Sees when I\\'m online'", "title: 'Clear this chat'", "title: 'Delete this chat'", 'btn(`Block ${c.name}…`'].every((x) => more.includes(x))
+    ok(more.length > 0 && ["radios(t('This is')", 'autoBox(c)', "title: t('How files go')", "toggle(t('Sees when I\\'m online')", "title: t('Clear this chat')", "title: t('Delete this chat')", "btn(t('Block {name}…', { name: c.name })"].every((x) => more.includes(x))
       && page_.indexOf('notifRow(c, did)') > page_.indexOf("'data-chat-more'") && !more.includes('notifRow'),
       'UX review 11: Chat settings for a person: This is, Their files, How files go, online, Clear, Delete, Block under More; Notifications on top'); }
   // UX review 12: the chip on every tab root is the name only; the hint about switching only with two profiles or more.
   { const ui = read(REPO, 'apps', 'agent', 'ui.js'), fill = ui.slice(ui.indexOf('function fillChip()'), ui.indexOf('const TABS = '));
     ok(fill.includes("h('b', null, profileName())") && !fill.includes('wordsLine') && /PROFILES && \(S\.profiles\?\.profiles\?\.length \?\? 0\) >= 2 && rows\.length && prefs\.get\('hint-switch'\)/.test(ui),
       'UX review 12: the profile chip shows the name only; the switch hint only with two profiles or more'); }
-  // Item 14: a code block's Copy goes the app's one copy path (copy(): the clipboard, else a prompt to copy from), its text as is.
+  // Item 14: a code block's Copy goes the app's one copy path (copy() → toClipboard(): the page's clipboard, refused the shell's
+  // copy op, else execCommand; none: the Select text screen), its text as is.
   { const ui = read(REPO, 'apps', 'agent', 'ui.js'), css = read(REPO, 'apps', 'agent', 'ui.css');
-    ok(/class: 'copycode'[^\n]*return copy\(safeText\(body\)\);/.test(ui) && /async function copy\(text, btn\) \{\s*try \{ await navigator\.clipboard\.writeText\(text\);/.test(ui)
+    ok(/class: 'copycode'[^\n]*return copy\(safeText\(body\)\);/.test(ui) && /async function toClipboard\(text\) \{\s*const tx = String\(text\);\s*try \{ await navigator\.clipboard\.writeText\(tx\); return true; \} catch \{\}\s*if \(typeof LOCAL\?\.copy === 'function'\)/.test(ui)
+      && /async function copy\(text, btn\) \{\s*if \(await toClipboard\(text\)\) toast\(t\('Copied'\)\);/.test(ui)
       && /\.msg \.codeblock \{[^}]*border: 1px solid var\(--border\)/.test(css) && !/\(\?<[!=]/.test(ui),
-      'item 14: a code block bordered, its Copy through copy() (the clipboard) with its text exactly; no lookbehind for older WebViews'); }
+      'item 14: a code block bordered, its Copy through copy() (the clipboard, else the shell\'s copy op) with its text exactly; no lookbehind for older WebViews'); }
+  // Copy on a message (the WebView refused navigator.clipboard): the copy op, plain text under its own label (clip-copy's
+  // emptying of the stagenet words never takes it), no sensitive flag, at most SHARE_OUT_MAX.
+  { const cp = /case "copy": \{([\s\S]*?)\n            \}\n/.exec(jbl)?.[1] ?? '';
+    ok(ops.includes('copy') && /ClipData\.newPlainText\(COPY_LABEL, text\)/.test(cp) && !/IS_SENSITIVE|postDelayed|clearPrimaryClip/.test(cp) && /text\.length\(\) > SHARE_OUT_MAX/.test(cp)
+      && /COPY_LABEL = "sigelo";/.test(jbl) && /async copy\(text\) \{/.test(pa),
+      'copy: a message\'s text on the clipboard, plain, its own label, not sensitive, never emptied; at most SHARE_OUT_MAX'); }
   // One page per process (2026-12-02: a share opened a second page, refused busy by the identity's lock, "Loading…" forever):
   // a second MainActivity hands its intent to the running one, brings that task to the front and finishes before any WebView.
   const oc = /protected void onCreate\(Bundle saved\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
@@ -395,7 +465,8 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   {
     const takes = [...code(ma).matchAll(/HeldShare\.take\(/g)].length, cOnly = (t) => code(t);
     const onc = /protected void onCreate\(Bundle saved\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', oni = /protected void onNewIntent\(Intent i\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
-    const others = Object.entries(java).filter(([n]) => n !== 'HeldShare.java').map(([, t]) => cOnly(t)).join('\n');
+    // share-out (BigFiles.shareIntent) puts a URI of ours into an outgoing intent: a write, never a read of one given.
+    const others = Object.entries(java).filter(([n]) => n !== 'HeldShare.java').map(([, t]) => cOnly(t)).join('\n').replace('.putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)', '');
     const takeFn = /static HeldShare take\(Activity a, Intent i, Runnable opened\) \{([\s\S]*?)\n    \}\n/.exec(hs)?.[1] ?? '';
     const copyFn = /private void copy\(Context app, Uri u, String given, Handler main, Runnable opened\) \{([\s\S]*?)\n    \}\n/.exec(hs)?.[1] ?? '';
     const hc = cOnly(hs), fnOf = (sig) => { const i = hc.indexOf(sig), j = hc.indexOf('\n    }\n', i); return i < 0 || j < 0 ? null : hc.slice(i, j); };
@@ -435,6 +506,18 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   ok(/StayConnected\.follow\(this, StayConnected\.on\(this\)\);\s*super\.onPause\(\);/.test(ma) && /if \(isFinishing\(\)\) StayConnected\.follow\(this, false\);/.test(ma)
     && /if \(StayConnected\.on\(this\) \|\| UnifiedPush\.BUILTIN\.equals\(UnifiedPush\.mode\(this\)\)\) moveTaskToBack\(true\);\s*else super\.onBackPressed\(\);/.test(ma) && !/StayConnected/.test(code(ma).replace(/[\s\S]*?protected void onCreate/, '').split('onBackPressed')[0]),
     'stay: started as the app leaves the screen (onPause), stopped when it finishes; Back on the first screen minimises while it or Built in push is on (the page and its connection kept)');
+  // Makers that stop apps beyond Android's rules: Build.MANUFACTURER lowercased and trimmed; their pages only from MAKER_PAGES,
+  // each opened only once resolveActivity finds it exported here, else the app's own info page; the web's MAKERS the same makers.
+  const pairs = [...sc.matchAll(/\{"([\w.]+)", "([\w.]+)"\}/g)].map((x) => `${x[1]}/${x[2]}`);
+  const makersJava = [...(sc.match(/static String maker\(\) \{[\s\S]*?\n {4}\}/)?.[0] ?? '').matchAll(/case "(\w+)":/g)].map((x) => x[1]).sort();
+  const pa = read(REPO, 'apps', 'web', 'platform-android.mjs'), makersWeb = JSON.parse((pa.match(/export const MAKERS = Object\.freeze\((\[[^\]]*\])\)/)?.[1] ?? '[]').replace(/'/g, '"'));
+  ok(pairs.length > 0 && pairs.every((x) => MAKER_PAGES.includes(x)) && MAKER_PAGES.every((x) => pairs.includes(x))
+    && /Build\.MANUFACTURER\.trim\(\)\.toLowerCase\(Locale\.ROOT\)/.test(sc) && /ResolveInfo r = pm\.resolveActivity\(i, 0\);\s*if \(r != null && r\.activityInfo != null && r\.activityInfo\.exported\) return i;/.test(sc)
+    && /Intent own = makerPage\(a, mk\);\s*if \(own != null\) \{\s*try \{\s*a\.startActivity\(own\);/.test(sc) && (sc.match(/setComponent\(/g) ?? []).length === 1
+    && /open\(a, new Intent\(Settings\.ACTION_APPLICATION_DETAILS_SETTINGS, Uri\.fromParts\("package", a\.getPackageName\(\), null\)\)\);/.test(sc)
+    && makersJava.join() === 'honor,huawei,oneplus,oppo,poco,realme,redmi,samsung,vivo,xiaomi' && makersWeb.join() === 'samsung,xiaomi,huawei,honor,oppo,oneplus,realme,vivo'
+    && /put\("maker", mk\)\.put\("makerOwn",/.test(sc) && /putBoolean\(MAKER_DONE, m\.getBoolean\("makerDone"\)\)/.test(sc),
+    `stay: the maker hint: Build.MANUFACTURER lowercased; its pages in the allowlist only (${pairs.filter((x) => !MAKER_PAGES.includes(x)).join(' ') || 'all listed'}), each guarded by resolveActivity (exported), else the app's info page; Done kept; the web's MAKERS the same`);
   ok(/StayConnected\.page = this;/.test(jbl) && /if \(StayConnected\.page == this\) StayConnected\.page = null;/.test(jbl) && /put\("ev", "nudge"\)/.test(jbl) && /case "stay":\s*try \{\s*StayConnected\.op\(activity, m,/.test(jbl),
     'stay: the bridge answers "stay" through StayConnected.op and posts {ev:"nudge"} to the page; registered while open');
   // Relay data while the phone sleeps (2026-12-05): a timed partial wake lock per read of more than a ping, so the page opens the
@@ -594,7 +677,7 @@ ok(/onShowFileChooser/.test(ma) && /ACTION_GET_CONTENT/.test(ma) && /FileChooser
   ok(/MediaStore\.ACTION_IMAGE_CAPTURE\)\.putExtra\(MediaStore\.EXTRA_OUTPUT, out\)/.test(bf) && /PhotoProvider\.uriOf\(f\.getName\(\)\)/.test(bf) && /requestPermissions\(new String\[\] \{Manifest\.permission\.CAMERA\}, REQ_CAMERA_PHOTO\)/.test(bf)
     && /if \(!keep\) stripLocation\(f\);/.test(bf) && /import android\.media\.ExifInterface;/.test(bf) && /TAG_GPS_LATITUDE/.test(bf) && /x\.saveAttributes\(\)/.test(bf)
     && /takePersistableUriPermission\(us\.get\(k\), Intent\.FLAG_GRANT_READ_URI_PERMISSION\)/.test(bf) && /ACTION_OPEN_DOCUMENT/.test(bf),
-    'big files: the system camera into the cache through PhotoProvider, CAMERA asked at the first photo, location tags removed unless kept (the platform\'s ExifInterface); the picker\'s read grant kept');
+    'big files: the system camera into the app\'s private files through PhotoProvider, CAMERA asked at the first photo, location tags removed unless kept (the platform\'s ExifInterface); the picker\'s read grant kept');
   ok(/if \(cameraApps\(\)\.isEmpty\(\)\) throw new SigeloBridge\.Refused\("no_camera", NO_CAMERA\);/.test(bf)
     && bf.indexOf('if (cameraApps().isEmpty())') < bf.indexOf('requestPermissions(new String[] {Manifest.permission.CAMERA}, REQ_CAMERA_PHOTO)') && /r\.no\("no_camera", NO_CAMERA\);/.test(bf) && !/no_camera_app/.test(bf),
     'big files: no camera app that can take the photo → refused no_camera before CAMERA is asked (and if the start still finds none)');
@@ -612,24 +695,70 @@ ok(/onShowFileChooser/.test(ma) && /ACTION_GET_CONTENT/.test(ma) && /FileChooser
   // The page's side: no_camera → its own viewfinder (getUserMedia, which MainActivity grants this origin), the frame kept through
   // voice-part and POST /api/transfers/keep as a doc, sent as a photo; else the plain line and the picker.
   { const ui = read(REPO, 'apps', 'agent', 'ui.js'), pg = read(REPO, 'apps', 'contact', 'page.mjs');
-    ok(/if \(S\.transferSettings\?\.shot && typeof navigator\.mediaDevices\?\.getUserMedia === 'function'\) return shootHere\(target, who\);/.test(ui) && ui.includes("const NO_CAMERA_APP = 'No camera app answered. Pick a photo instead.';")
+    ok(/if \(S\.transferSettings\?\.shot && typeof navigator\.mediaDevices\?\.getUserMedia === 'function'\) return shootHere\(target, who\);/.test(ui) && ui.includes("const NO_CAMERA_APP = t.k('No camera app answered. Pick a photo instead.');")
       && /backend\.call\('POST', '\/api\/transfers\/keep', \{ rec, name \}\)/.test(ui) && /'POST \/api\/transfers\/keep': \(b\) => serial\(/.test(pg) && /shot: docs && typeof host\.rec\?\.keep === 'function'/.test(pg),
       'camera: no camera app → the page\'s own viewfinder and shutter (the photo kept as a doc through voice-part and keep, sent as a photo), else "No camera app answered. Pick a photo instead." and the picker'); }
   ok(/setType\(m\.optBoolean\("images", false\) \? "image\/\*" : "\*\/\*"\)/.test(bf), 'big files: the picker for pictures only when the page asks images (the composer\'s Photo), any file otherwise');
   ok(/putExtra\(Intent\.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple\)/.test(bf) && /getClipData\(\)/.test(bf) && /put\("docs", a\)\.put\("picked", picked\)/.test(bf) && /PICK_MAX = 16/.test(bf),
     'big files: several picked at once when the page asks multiple (EXTRA_ALLOW_MULTIPLE, the ClipData\'s items in order, at most 16) → {docs, picked}');
-  ok(/MediaStore\.Downloads\.EXTERNAL_CONTENT_URI/.test(bf) && /RELATIVE_PATH, Environment\.DIRECTORY_DOWNLOADS/.test(bf) && /IS_PENDING, 1/.test(bf),
-    'big files: a file landed or saved (Save to Downloads) goes into Downloads through MediaStore, pending until whole (no storage permission from Android 10)');
-  ok(/Pattern\.compile\("\^\[0-9a-f\]\{32\}\(\\\\\.\[a-z0-9\]\{1,10\}\)\?\$"\)/.test(pp) && /getPathSegments\(\)\.size\(\) != 1/.test(pp) && /getCacheDir\(\), "photos"\)/.test(pp) && (pp.match(/throw new UnsupportedOperationException/g) ?? []).length === 3
+  ok(/MediaStore\.Downloads\.EXTERNAL_CONTENT_URI/.test(bf) && /RELATIVE_PATH, !gallery \? Environment\.DIRECTORY_DOWNLOADS : video \? Environment\.DIRECTORY_MOVIES : Environment\.DIRECTORY_PICTURES\)/.test(bf) && /IS_PENDING, 1/.test(bf)
+    && /if \(gallery && !t\.startsWith\("image\/"\) && !t\.startsWith\("video\/"\)\) throw new SigeloBridge\.Refused\("land"/.test(bf),
+    'big files: a file landed or saved (Save to Downloads) goes into Downloads, Save to gallery (a photo or a video only) into Pictures or Movies, through MediaStore, pending until whole (no storage permission from Android 10)');
+  ok(/Pattern\.compile\("\^\[0-9a-f\]\{32\}\(\\\\\.\[a-z0-9\]\{1,10\}\)\?\$"\)/.test(pp) && /getPathSegments\(\)\.size\(\) != 1/.test(pp) && /return new File\(BigFiles\.photos\(getContext\(\)\), n\);/.test(pp) && /File d = new File\(a\.getFilesDir\(\), "photos"\);/.test(bf) && (pp.match(/throw new UnsupportedOperationException/g) ?? []).length === 3
     && /getMimeTypeFromExtension\(n\.substring\(dot \+ 1\)\.toLowerCase\(Locale\.ROOT\)\)/.test(pp) && /"application\/octet-stream"/.test(pp),
-    'PhotoProvider: one name shape (32 hex, an optional short lowercase extension) in cache/photos, its type by that extension; no insert, delete or update');
-  ok(/String doc = newToken\(\), file = doc \+ \(dot > 0 \? name\.substring\(dot\)\.toLowerCase\(Locale\.ROOT\) : ""\);/.test(bf) && /u = where\.startsWith\("f:"\) \? PhotoProvider\.uriOf\(where\.substring\(2\)\)/.test(bf)
+    'PhotoProvider: one name shape (32 hex, an optional short lowercase extension) in files/photos (private, never cleared by Android), its type by that extension; no insert, delete or update');
+  ok(/String ext = dot > 0 \? name\.substring\(dot\)\.toLowerCase\(Locale\.ROOT\) : "";\s*String doc = newToken\(\), file = doc \+ \(ext\.matches\("\\\\\.\[a-z0-9\]\{1,10\}"\) \? ext : ""\);/.test(bf) && /u = where\.startsWith\("f:"\) \? PhotoProvider\.uriOf\(where\.substring\(2\)\)/.test(bf)
     && /setDataAndType\(u, typeOf\(clean\(m\.optString\("name"\)\)\)\)\.addFlags\(Intent\.FLAG_GRANT_READ_URI_PERMISSION\)/.test(bf),
     'big files: a received file\'s Open (boot.mjs openFile): big-keep beside the photos under its extension, big-open through PhotoProvider with its type and a read grant');
+  {
+    // Share… on a message (share-out): a text as EXTRA_TEXT, or a file kept here (big-keep, "f:") as its PhotoProvider URI with
+    // a read grant the chooser carries (ClipData); nothing picked elsewhere (a "u:" doc) goes out; the op is the page's.
+    const si = /Intent shareIntent\(JSONObject m\) throws SigeloBridge\.Refused \{([\s\S]*?)\n    \}\n/.exec(bf)?.[1] ?? '';
+    const so = /private void shareOut\(WebMessagePort to, int id, JSONObject m\) \{([\s\S]*?)\n    \}\n/.exec(jbl)?.[1] ?? '';
+    ok(/if \(!where\.startsWith\("f:"\)\) throw new SigeloBridge\.Refused\("share"/.test(si) && /PhotoProvider\.uriOf\(where\.substring\(2\)\)/.test(si)
+      && /putExtra\(Intent\.EXTRA_STREAM, u\)\.addFlags\(Intent\.FLAG_GRANT_READ_URI_PERMISSION\)/.test(si) && /i\.setClipData\(ClipData\.newRawUri\(name, u\)\)/.test(si) && !/FLAG_GRANT_WRITE|PERSISTABLE/.test(si)
+      && /text\.length\(\) > SHARE_OUT_MAX/.test(so) && /putExtra\(Intent\.EXTRA_TEXT, text\)/.test(so) && /big\.shareIntent\(m\)/.test(so) && /Intent\.createChooser\(send, null\)/.test(so)
+      && /case "share-out":\s*shareOut\(to, id, m\);/.test(jbl) && ops.includes('share-out') && /static final int SHARE_OUT_MAX = 100_000;/.test(jbl) && /export const SHARE_OUT_MAX = 100_000;/.test(pa),
+      'share-out: a message\'s text (EXTRA_TEXT, at most SHARE_OUT_MAX) or a file kept here (its PhotoProvider URI, read granted through the chooser\'s ClipData, never write) to the system\'s share sheet');
+  }
   ok(/requestPermissions\(new String\[\] \{Manifest\.permission\.RECORD_AUDIO\}, REQ_MIC\)/.test(bf) && /shouldShowRequestPermissionRationale\(Manifest\.permission\.RECORD_AUDIO\)/.test(bf) && /r\.no\("mic_blocked", MIC_BLOCKED\)/.test(bf)
     && /r\.no\("mic_permission", MIC_OFF\)/.test(bf) && /ACTION_APPLICATION_DETAILS_SETTINGS, Uri\.fromParts\("package", activity\.getPackageName\(\), null\)/.test(bf)
     && /if \(!s\.startsWith\("content:\/\/media\/"\)\) throw new SigeloBridge\.Refused\("big", "uri: a file that landed in Downloads"\);/.test(bf),
     'voice: RECORD_AUDIO asked at a tap (mic), asked again after a refusal while Android shows its dialog, then mic_blocked; app-settings opens the app\'s settings page; big-url takes landed files only');
+  {
+    // Letting go (does a picture sent stay on the phone?): big-forget deletes a file kept in cache/photos (or releases a picked
+    // file's grant) once no other doc names it; forget-profile lets go every doc of the profile; at a start a temp copy (Open,
+    // Share… of a received file) after a day and a file no doc names after an hour are deleted. The camera writes into the
+    // cache only (PhotoProvider): nothing of ours goes into MediaStore but a landing in Downloads (big-land).
+    const lg = /private void letGo\(List<String> keys\) \{([\s\S]*?)\n    \}\n/.exec(bf)?.[1] ?? '', lo = /private static void letGoOf\(Context c, SharedPreferences\.Editor e, String where\) \{([\s\S]*?)\n    \}\n/.exec(bf)?.[1] ?? '';
+    const sw = /static void sweep\(Context c\) \{([\s\S]*?)\n    \}\n/.exec(bf)?.[1] ?? '', fp = /void forget\(String profile\) \{([\s\S]*?)\n    \}\n/.exec(bf)?.[1] ?? '';
+    ok(/case "big-forget":\s*answer\(to, id, \(\) -> big\.forgetDoc\(m\)\.put\("id", id\)\);/.test(jbl) && ops.includes('big-forget')
+      && /still\.add\(\(String\) w\)\) letGoOf\(activity, e, \(String\) w\);/.test(lg) && /!dropping\.contains\(x\.getKey\(\)\)/.test(lg)
+      && /new File\(photos\(c\), f\)\.delete\(\);/.test(lo) && /HEX32\.matcher\(f\.substring\(0, 32\)\)\.matches\(\) \|\| f\.indexOf\('\/'\) >= 0\) return;/.test(lo)
+      && /releasePersistableUriPermission\(Uri\.parse\(where\.substring\(2\)\), Intent\.FLAG_GRANT_READ_URI_PERMISSION\)/.test(lo)
+      && /letGo\(keys\);/.test(fp) && /STALE_MS = 24L \* 3600 \* 1000;/.test(bf) && /ORPHAN_MS = 3600L \* 1000;/.test(bf)
+      && /named\.contains\("f:" \+ f\.getName\(\)\) \|\| now - f\.lastModified\(\) <= ORPHAN_MS\) continue;/.test(sw) && /stale\.add\("f:"/.test(sw)
+      && /if \(saved == null\) BigFiles\.sweep\(this\);/.test(ma) && /if \(m\.optBoolean\("temp", false\)\) e\.putLong\("tmp\." \+ file/.test(bf)
+      && /for \(File f : was\) \{[\s\S]*?f\.renameTo\(new File\(photos\(c\), f\.getName\(\)\)\)/.test(sw)
+      && (Object.values(java).map(code).join('\n').match(/MediaStore\.(Images|Video)\.\w+/g) ?? []).length === 2
+      && /private void landQ\(File f, String name, boolean gallery, Reply r\) \{[\s\S]*?MediaStore\.Video\.Media\.EXTERNAL_CONTENT_URI : MediaStore\.Images\.Media\.EXTERNAL_CONTENT_URI/.test(bf),
+      'letting go: big-forget deletes a kept file (32-hex name, no slash) or releases a picked file\'s grant once no other doc names it; forget-profile lets go each doc; at a start the old cache/photos moved into files/photos, a temp copy after a day and an unnamed file after an hour deleted; the gallery only through big-land gallery (Save to gallery)');
+    // Nothing else writes to Downloads either: a file received is kept by the app (transfer-web.mjs land → big-keep, saved
+    // doc:…); MediaStore.Downloads and the public folders appear only in big-land (landQ, landLegacy: Android 9); the page
+    // sends big-land from platform-android.mjs land() alone, and calls that only from boot.mjs saveFile (the operator's Save
+    // to Downloads, Save to gallery, a backup).
+    // The page's JavaScript with its comments blanked (its strings kept: the op's name is one).
+    const jall = Object.values(java).map(code).join('\n'), web = (f) => read(REPO, ...f.split('/')).replace(/\/\*[\s\S]*?\*\/|(^|[\s;])\/\/[^\n]*/g, (m, pre) => pre ?? ' ');
+    const pages = [...readdirSync(join(REPO, 'apps', 'web')).filter((n) => n.endsWith('.mjs') && !n.startsWith('test-')).map((n) => `apps/web/${n}`),
+      ...readdirSync(join(REPO, 'apps', 'contact')).filter((n) => n.endsWith('.mjs') && !n.startsWith('test-') && !n.startsWith('gen-')).map((n) => `apps/contact/${n}`), 'apps/agent/ui.js'];
+    const landers = pages.filter((f) => /\bbig\.land\(|\.land\(part\b/.test(web(f))), senders = pages.filter((f) => /'big-land'/.test(web(f).replace(/export const OPS = Object\.freeze\(\[[^\]]*\]\)/, '')));
+    const tw = web('apps/contact/transfer-web.mjs'), ioLand = /async land\(r\) \{([^\n]*)\}/.exec(tw)?.[1] ?? '';
+    ok((jall.match(/MediaStore\.Downloads\.\w+/g) ?? []).length === 1 && (jall.match(/Environment\.DIRECTORY_DOWNLOADS/g) ?? []).length === 2 && (jall.match(/getExternalStoragePublicDirectory/g) ?? []).length === 1
+      && /private void landQ\([\s\S]*?MediaStore\.Downloads\.EXTERNAL_CONTENT_URI/.test(bf) && /private void landLegacy\([\s\S]*?Environment\.DIRECTORY_DOWNLOADS[\s\S]*?getExternalStoragePublicDirectory\(where\)/.test(bf)
+      && JSON.stringify(landers) === '["apps/web/boot.mjs"]' && /async function saveFile\(name, bytes, \{ gallery = false \} = \{\}\) \{[\s\S]*?await big\.land\(part, name, \{ gallery \}\)/.test(web('apps/web/boot.mjs'))
+      && JSON.stringify(senders) === '["apps/web/platform-android.mjs"]' && /big\.keep\(r\.id, r\.name\)/.test(ioLand) && !/\.land\(/.test(ioLand),
+      `nothing else writes to Downloads: a file received kept by the app (webIo land → big-keep); MediaStore.Downloads and the public folders only in big-land; big-land called only by boot.mjs saveFile (the operator's Save) (${JSON.stringify([landers, senders])})`);
+  }
   ok(/FLAG_KEEP_SCREEN_ON/.test(bf) && /if \(bridge != null && bridge\.big\.permission\(req, grants\)\) return;/.test(ma) && /if \(bridge != null && bridge\.bigResult\(req, result, data\)\) return;/.test(ma),
     'big files: the screen kept on while a transfer moves; the picker\'s, camera\'s and permissions\' answers routed to BigFiles');
 }

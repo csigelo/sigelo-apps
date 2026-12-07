@@ -23,18 +23,32 @@
  *
  * `service install --host claude [--cwd DIR]`: the unit runs `sigelo-agent host claude` instead (sigelo-agent-host.ts: the
  * operator's messages go into a Claude session it holds), in DIR (default: where install ran), PATH kept so
- * the SDK finds `claude`; --dangerously-skip-permissions, --quiet-progress and --others data written into it (host claude's flags).
+ * the SDK finds `claude`; --folders, --dangerously-skip-permissions, --quiet-progress and --others data written into it (host claude's
+ * flags). Before it is written, `claude auth status` is asked: not logged in is said, the unit installed all the same.
+ * `service install --host acp [same flags] -- <agent command…>`: the unit runs `sigelo-agent host acp … -- <command…>`, the
+ * command found on PATH at install and written as its absolute path (its directory put first in the unit's PATH); not
+ * found: said, written as given (host acp tells the operator until it is there). No SDK and no login asked: the agent's own.
+ * --start-timeout (host acp's only) written into it as given, checked as a duration first.
  *
- * SIGELO_SERVICE_DIR: where the unit or plist is written (tests); SIGELO_SERVICE_DRY=1: nothing is run
+ * `service install | status | remove --ui` (design/platforms.md D0): the operator's page, `sigelo-agent ui --no-open` for the
+ * operator's file, started at login and kept served at its local address; `sigelo-agent ui` then opens the running page in
+ * the browser (the page's address in <file>.ui.url, 0600, sigelo-agent-ui.ts). One per operator file, named by the same tag:
+ *   Linux    ~/.config/systemd/user/sigelo-ui-<tag>.service (Restart=always), systemctl --user enable --now
+ *   macOS    ~/Library/LaunchAgents/io.sigelo.ui.<tag>.plist (RunAtLoad, KeepAlive), launchctl bootstrap gui/<uid>
+ *   Windows  sigelo-ui-<tag>.cmd in the user's Startup folder (no admin, no scheduled task): at each login it starts the page
+ *            in a minimised window (closing it stops the page; no restart), started once now; remove deletes it and stops
+ *            the page this machine's lock names.
+ *
+ * SIGELO_SERVICE_DIR: where the unit, plist or Startup file is written (tests); SIGELO_SERVICE_DRY=1: nothing is run
  * (no systemctl, launchctl): what would run is printed; SIGELO_SERVICE_OS: linux, darwin or win32 instead of
  * this machine's (tests). Nothing here needs root.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { lockHolder } from './sigelo-agent-contact.ts';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { duration, lockHolder } from './sigelo-agent-contact.ts';
 import { notFound, spawnArgs, which } from './sigelo-agent-exec.ts';
 import { identityPath } from './sigelo-agent.ts';
 
@@ -52,16 +66,27 @@ const note = (s: string): void => { process.stderr.write(`sigelo-agent: ${s}\n`)
 const say = (s: string): void => { process.stdout.write(`${s}\n`); };
 
 /** What the service runs: node, this CLI, watch for `identity` spooling to `spool`; the environment it keeps. */
-export interface Plan { node: string; cli: string; identity: string; spool: string; env: Record<string, string>; host?: 'claude'; cwd?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean }
+export interface Plan { node: string; cli: string; identity: string; spool: string; env: Record<string, string>; host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string }
 // The variables a watcher needs as this shell has them (the relay, the key's provider); never a secret.
 const KEPT = ['SIGELO_RELAY', 'SIGELO_RELAY_ENDPOINTS', 'SIGELO_RELAY_TRANSPORT', 'SIGELO_SHORT_RELAY', 'SIGELO_KEY_PROVIDER', 'SIGELO_KEY_AGENT', 'SIGELO_NAME', 'HTTPS_PROXY', 'NO_PROXY'];
-export function planFor(identity: string, spool?: string, env: NodeJS.ProcessEnv = process.env, cli = process.argv[1] ?? '', o: { host?: 'claude'; cwd?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean } = {}): Plan {
+export function planFor(identity: string, spool?: string, env: NodeJS.ProcessEnv = process.env, cli = process.argv[1] ?? '', o: { host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string } = {}): Plan {
   const id = resolve(identity);
   const kept = Object.fromEntries([...KEPT, ...(o.host ? ['PATH'] : [])].filter((k) => typeof env[k] === 'string' && env[k] !== '').map((k) => [k, env[k]!]));
+  // host acp: the agent's command on PATH → its absolute path, its directory first in the unit's PATH (a service's PATH is short).
+  let acp = o.host === 'acp' ? [...(o.acp ?? [])] : undefined;
+  if (acp && acp.length > 0) {
+    const f = which(acp[0]!, env);
+    if (f !== null) {
+      acp[0] = resolve(f);
+      const d = dirname(acp[0]), path = (kept['PATH'] ?? '').split(delimiter).filter(Boolean);
+      if (!path.includes(d)) kept['PATH'] = [d, ...path].join(delimiter);
+    }
+  }
   return { node: process.execPath, cli: resolve(cli), identity: id, spool: resolve(spool ?? `${id.replace(/\.json$/, '')}.spool`), env: { SIGELO_IDENTITY: id, ...kept },
-    ...(o.host && { host: o.host, cwd: resolve(o.cwd ?? process.cwd()), ...(o.skipPermissions && { skipPermissions: true }), ...(o.quietProgress && { quietProgress: true }), ...(o.others && { others: o.others }), installSdk: o.installSdk !== false }) };
+    ...(o.host && { host: o.host, ...(acp && { acp }), cwd: resolve(o.cwd ?? process.cwd()), ...(o.folders !== undefined && { folders: resolve(o.folders) }), ...(o.skipPermissions && { skipPermissions: true }), ...(o.quietProgress && { quietProgress: true }), ...(o.others && { others: o.others }), ...(o.host === 'claude' && { installSdk: o.installSdk !== false }), ...(o.host === 'acp' && o.startTimeout !== undefined && { startTimeout: o.startTimeout }) }) };
 }
-export const argsOf = (p: Plan): string[] => [p.node, p.cli, ...(p.host ? ['host', p.host] : ['watch']), '--identity', p.identity, '--spool', p.spool, ...(p.host && p.cwd ? ['--cwd', p.cwd] : []), ...(p.host && p.skipPermissions ? ['--dangerously-skip-permissions'] : []), ...(p.host && p.quietProgress ? ['--quiet-progress'] : []), ...(p.host && p.installSdk ? ['--install-sdk'] : []), ...(p.host && p.others ? ['--others', p.others] : []), '--quiet'];
+export const argsOf = (p: Plan): string[] => [p.node, p.cli, ...(p.host ? ['host', p.host] : ['watch']), '--identity', p.identity, '--spool', p.spool, ...(p.host && p.cwd ? ['--cwd', p.cwd] : []), ...(p.host && p.folders ? ['--folders', p.folders] : []), ...(p.host && p.skipPermissions ? ['--dangerously-skip-permissions'] : []), ...(p.host && p.quietProgress ? ['--quiet-progress'] : []), ...(p.host === 'claude' && p.installSdk ? ['--install-sdk'] : []), ...(p.host && p.others ? ['--others', p.others] : []), ...(p.host === 'acp' && p.startTimeout ? ['--start-timeout', p.startTimeout] : []), '--quiet',
+  ...(p.host === 'acp' && p.acp ? ['--', ...p.acp] : [])];
 const what = (p: Plan): string => (p.host ? `sigelo-agent host ${p.host}` : 'sigelo-agent watch');
 
 // systemd: a word with a space, a quote or a backslash in double quotes, escaped; % doubled (a specifier otherwise).
@@ -201,28 +226,145 @@ export function legacyFor(dir: string, os: string, identity: string): Legacy | n
   return { names: [TASK], files: [], identity: id, mine: same(id, identity) };
 }
 
-export const USAGE = `service install [--spool <dir>] [--host claude [--cwd <dir>] [--dangerously-skip-permissions] [--quiet-progress] [--others data]] | service status | service remove
+// ---- --ui: the operator's page as a login service (design/platforms.md D0).
+/** The page's unit, LaunchAgent label and Startup file for an operator file. */
+export const uiNamesOf = (identity: string): { unit: string; label: string; startup: string } => {
+  const t = tagOf(identity);
+  return { unit: `sigelo-ui-${t}.service`, label: `io.sigelo.ui.${t}`, startup: `sigelo-ui-${t}.cmd` };
+};
+/** What the page service runs: node, this CLI, ui --no-open for `identity`; the environment it keeps (PATH: the keychain's tools). */
+export interface UiPlan { node: string; cli: string; identity: string; env: Record<string, string> }
+export function uiPlanFor(identity: string, env: NodeJS.ProcessEnv = process.env, cli = process.argv[1] ?? ''): UiPlan {
+  const id = resolve(identity);
+  // SIGELO_IDENTITY (the agents' directory the page lists) kept only when it names another file than the operator's.
+  const keep = [...KEPT, 'PATH', 'XDG_CONFIG_HOME', ...(env['SIGELO_IDENTITY'] && resolve(env['SIGELO_IDENTITY']) !== id ? ['SIGELO_IDENTITY'] : [])];
+  return { node: process.execPath, cli: resolve(cli), identity: id, env: Object.fromEntries(keep.filter((k) => typeof env[k] === 'string' && env[k] !== '').map((k) => [k, env[k]!])) };
+}
+export const uiArgsOf = (p: UiPlan): string[] => [p.node, p.cli, 'ui', '--no-open', '--identity', p.identity];
+/** The page's systemd user unit. */
+export const uiUnitOf = (p: UiPlan): string => ['[Unit]', 'Description=sigelo: your page at login (sigelo-agent ui)', 'Wants=network-online.target', 'After=network-online.target', '',
+  '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${uiArgsOf(p).map(sdWord).join(' ')}`,
+  'Restart=always', `RestartSec=${RESTART_S}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
+/** The page's macOS LaunchAgent. */
+export function uiPlistOf(p: UiPlan, label = uiNamesOf(p.identity).label): string {
+  const str = (s: string): string => `<string>${xml(s)}</string>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key>${str(label)}
+  <key>ProgramArguments</key><array>${uiArgsOf(p).map(str).join('')}</array>
+  <key>EnvironmentVariables</key><dict>${Object.entries(p.env).map(([k, v]) => `<key>${xml(k)}</key>${str(v)}`).join('')}</dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>${RESTART_S}</integer>
+  <key>StandardErrorPath</key>${str(`${p.identity.replace(/\.json$/, '')}.ui.log`)}
+</dict></plist>
+`;
+}
+/** Windows: the Startup folder's .cmd (CRLF; % doubled; a value with a quote or a line break left out, said by uiMain). */
+export function uiStartupOf(p: UiPlan): string {
+  const pc = (s: string): string => s.replace(/%/g, '%%'), q = (s: string): string => `"${pc(s)}"`;
+  const env = Object.entries(p.env).filter(([k, v]) => k !== 'PATH' && !/["\r\n]/.test(v));
+  const [node, cli, ...rest] = uiArgsOf(p);
+  return ['@echo off', 'rem sigelo: your page at login (sigelo-agent service install --ui); stop it for good: sigelo-agent service remove --ui',
+    ...env.map(([k, v]) => `set "${k}=${pc(v)}"`), `start "sigelo page" /min ${q(node!)} ${q(cli!)} ${rest.map((a) => (/[\s&^|<>()]/.test(a) ? q(a) : pc(a))).join(' ')}`, ''].join('\r\n');
+}
+const startupDir = (): string => process.env['SIGELO_SERVICE_DIR'] || join(process.env['APPDATA'] || join(homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+/** The page now (a Windows Startup file run once, detached: its own minimised window); dry: said. */
+function launch(file: string): void {
+  if (dry()) { note(`(dry run) cmd /c ${file}`); return; }
+  try { const c = spawn('cmd', ['/c', file], { detached: true, stdio: 'ignore', windowsHide: true }); c.on('error', () => {}); c.unref(); } catch {}
+}
+
+/** `service install | status | remove --ui` for the operator file `path`; → the exit code. */
+function uiMain(sub: string, path: string, os: 'linux' | 'darwin' | 'win32' | 'other'): number {
+  const p = uiPlanFor(path), n = uiNamesOf(p.identity), uid = process.getuid?.() ?? 0, h = lockHolder(p.identity), held = h?.kind === 'ui' ? h.pid : null;
+  if (os === 'other') { say(`No login service on this system: run sigelo-agent ui --identity ${p.identity} yourself.`); return sub === 'status' ? 3 : 0; }
+  const dir = os === 'win32' ? startupDir() : dirFor(os), file = join(dir, os === 'linux' ? n.unit : os === 'darwin' ? `${n.label}.plist` : n.startup);
+  const name = os === 'linux' ? n.unit : os === 'darwin' ? n.label : n.startup;
+  if (sub === 'install') {
+    if (!existsSync(p.identity)) { note(`service: no operator identity at ${p.identity}: make it once from your 25 words: sigelo-agent keeper --from-words`); return 2; }
+    mkdirSync(dir, { recursive: true });
+    const again = existsSync(file);
+    if (os === 'win32') {
+      writeFileSync(file, uiStartupOf(p));
+      const left = Object.entries(p.env).filter(([k, v]) => k !== 'PATH' && /["\r\n]/.test(v)).map(([k]) => k);
+      if (left.length) note(`service: ${left.join(', ')} left out of ${file} (a quote or a line break in the value)`);
+      say(`wrote ${file}: sigelo-agent ui for ${p.identity}, started at each login in a minimised window (closing it stops the page).`);
+      if (held !== null) say(`A page runs already (pid ${held}): it stays; from the next login this one starts it.`);
+      else { launch(file); say('started now.'); }
+    } else if (os === 'linux') {
+      writeFileSync(file, uiUnitOf(p), { mode: 0o644 });
+      say(`wrote ${file}: sigelo-agent ui for ${p.identity}, restarted always`);
+      const a = run('systemctl', ['--user', 'daemon-reload']), b = a.ok ? run('systemctl', ['--user', 'enable', '--now', n.unit]) : a;
+      if (!b.ok) { note(`service: systemctl --user did not take it (${b.out}): the unit is written; start it with systemctl --user enable --now ${n.unit}`); return 1; }
+      if (again) run('systemctl', ['--user', 'restart', n.unit]);
+      say(`enabled and started (systemctl --user enable --now ${n.unit}). Its log: journalctl --user -u ${n.unit.replace(/\.service$/, '')}`);
+    } else {
+      writeFileSync(file, uiPlistOf(p, n.label), { mode: 0o644 });
+      say(`wrote ${file}: sigelo-agent ui for ${p.identity}, kept alive`);
+      if (again) run('launchctl', ['bootout', `gui/${uid}/${n.label}`]);
+      const r = run('launchctl', ['bootstrap', `gui/${uid}`, file]);
+      if (!r.ok) { note(`service: launchctl did not load it (${r.out}): load it with launchctl bootstrap gui/${uid} ${file}`); return 1; }
+      say(`loaded (launchctl bootstrap gui/${uid}). Check: launchctl print gui/${uid}/${n.label}`);
+    }
+    if (held !== null && os !== 'win32') say(`A page runs already (pid ${held}, not this service): the service takes over once it stops.`);
+    say('Open it: sigelo-agent ui (opens the running page in your browser). Calls work in the browser tab.');
+    return 0;
+  }
+  if (sub === 'status') {
+    const active = os === 'linux' ? (run('systemctl', ['--user', 'is-active', n.unit]).out.split('\n')[0] || 'inactive') : os === 'darwin' ? run('launchctl', ['print', `gui/${uid}/${n.label}`]).ok : null;
+    say(JSON.stringify({ installed: existsSync(file), unit: name, file, active, running: held !== null, pid: held }, null, 2));
+    if (held === null) note(`service: no page holds ${p.identity} now${existsSync(file) ? (os === 'win32' ? ': sign out and in, or run sigelo-agent ui' : '') : ': sigelo-agent service install --ui'}`);
+    return held !== null ? 0 : 3;
+  }
+  const had = existsSync(file);
+  if (os === 'linux') { run('systemctl', ['--user', 'disable', '--now', n.unit]); rmSync(file, { force: true }); run('systemctl', ['--user', 'daemon-reload']); }
+  else if (os === 'darwin') { run('launchctl', ['bootout', `gui/${uid}/${n.label}`]); rmSync(file, { force: true }); }
+  else {
+    rmSync(file, { force: true });
+    if (held !== null) { if (dry()) note(`(dry run) stop pid ${held}`); else try { process.kill(held); } catch {} }
+  }
+  say(had ? `removed ${file}; the page stopped.` : `no page service for ${p.identity} here (${file}); nothing removed.`);
+  return 0;
+}
+
+export const USAGE = `service install [--spool <dir>] [--host claude|acp [--cwd <dir>] [--folders <dir>] [--dangerously-skip-permissions] [--quiet-progress] [--others data] [--start-timeout <s|5m>]] [-- <agent command…>] | service status | service remove
       the listener as a service of this machine, one per identity (systemd user unit sigelo-watch-<tag>; macOS LaunchAgent;
       Windows: the step printed): sigelo-agent watch --spool <dir> --quiet for this identity, restarted always; inbox and
       the MCP read its spool; --host claude: it runs host claude instead (a Claude session in <dir>, default here, fed the
-      operator's messages); an earlier sigelo-watch (and its timer) running this identity is retired; status lists every
-      sigelo unit here and any two that claim one identity`;
+      operator's messages; --folders: the folders the operator's app may pick from, default the home folder); --host acp
+      -- <agent command…>: host acp with that agent, its command found on PATH now and written as its full path (--start-timeout passed on); an earlier sigelo-watch (and its timer) running this identity is retired; status lists every
+      sigelo unit here and any two that claim one identity
+service install --ui | service status --ui | service remove --ui
+      your page (sigelo-agent ui) at login, kept served on this machine: systemd user unit, macOS LaunchAgent, Windows
+      Startup folder; then sigelo-agent ui opens it in the browser`;
 
 /** sigelo-agent service …; → the exit code. */
 export async function main(path: string, rest: string[]): Promise<number> {
-  const [sub, ...more] = rest, os = platformOf();
+  const [sub, ...args] = rest, os = platformOf();
+  // --ui: the operator's page (cli.ts passes the operator file); nothing else goes with it.
+  if (args.includes('--ui')) {
+    if (args.length !== 1 || !['install', 'status', 'remove'].includes(sub ?? '')) { note(`usage: ${USAGE}`); return 2; }
+    return uiMain(sub!, path, os);
+  }
+  // --host acp: the agent's command is everything after the first --.
+  const dd = args.indexOf('--'), more = dd >= 0 ? args.slice(0, dd) : args, agent = dd >= 0 ? args.slice(dd + 1) : undefined;
   const f: Record<string, string> = {};
   let skip = false, quietProgress = false;
   for (let i = 0; i < more.length; i += 2) {
     const k = more[i]!, v = more[i + 1];
     if (k === '--dangerously-skip-permissions' && sub === 'install' && !skip) { skip = true; i--; continue; }
     if (k === '--quiet-progress' && sub === 'install' && !quietProgress) { quietProgress = true; i--; continue; }
-    if (!['--spool', '--host', '--cwd', '--others'].includes(k) || v === undefined || f[k] !== undefined || sub !== 'install') { note(`usage: ${USAGE}`); return 2; }
+    if (!['--spool', '--host', '--cwd', '--folders', '--others', '--start-timeout'].includes(k) || v === undefined || f[k] !== undefined || sub !== 'install') { note(`usage: ${USAGE}`); return 2; }
     f[k] = v;
   }
-  if (!['install', 'status', 'remove'].includes(sub ?? '') || (f['--host'] !== undefined && f['--host'] !== 'claude') || (f['--others'] !== undefined && !['spool', 'data'].includes(f['--others']))
-    || ((f['--cwd'] !== undefined || f['--others'] !== undefined || skip || quietProgress) && f['--host'] === undefined)) { note(`usage: ${USAGE}`); return 2; }
-  const p = planFor(path, f['--spool'], process.env, process.argv[1] ?? '', f['--host'] ? { host: 'claude', cwd: f['--cwd'], skipPermissions: skip, quietProgress, ...(f['--others'] === 'data' && { others: 'data' as const }) } : {}), dir = dirFor(os);
+  if (f['--host'] === 'acp' && sub === 'install' && (agent === undefined || agent.length === 0 || agent[0] === '')) { note(`service install --host acp: the agent's command after --: service install --host acp -- <command> [args…]\n${USAGE}`); return 2; }
+  if (!['install', 'status', 'remove'].includes(sub ?? '') || (f['--host'] !== undefined && f['--host'] !== 'claude' && f['--host'] !== 'acp') || (agent !== undefined && f['--host'] !== 'acp') || (f['--others'] !== undefined && !['spool', 'data'].includes(f['--others']))
+    || ((f['--cwd'] !== undefined || f['--folders'] !== undefined || f['--others'] !== undefined || skip || quietProgress) && f['--host'] === undefined)
+    || (f['--start-timeout'] !== undefined && f['--host'] !== 'acp')) { note(`usage: ${USAGE}`); return 2; }
+  if (f['--start-timeout'] !== undefined) try { duration(f['--start-timeout'], '--start-timeout'); } catch (e) { note(`service: ${(e as Error).message}`); return 2; }
+  const p = planFor(path, f['--spool'], process.env, process.argv[1] ?? '', f['--host'] ? { host: f['--host'] as 'claude' | 'acp', ...(agent && { acp: agent }), cwd: f['--cwd'], folders: f['--folders'], skipPermissions: skip, quietProgress, ...(f['--others'] === 'data' && { others: 'data' as const }), ...(f['--start-timeout'] !== undefined && { startTimeout: f['--start-timeout'] }) } : {}), dir = dirFor(os);
   const u = unitFor(dir, os, p.identity), n = namesOf(p.identity), uid = process.getuid?.() ?? 0;
   const short = u.name.replace(/\.service$/, '');
   // Never two units on one identity: the legacy install when it runs this identity, and any other per-identity unit
@@ -241,7 +383,17 @@ export async function main(path: string, rest: string[]): Promise<number> {
   if (sub === 'install') {
     if (!existsSync(p.identity)) { note(`service: no identity at ${p.identity}: enrol or init first`); return 2; }
     // --host claude: without the SDK the unit still runs (host keeps the listener, the operator told why); said here.
-    if (p.host) try { await (await import('./sigelo-agent-host.ts')).loadSdk(); } catch (e) { note(`service: ${(e as Error).message}; the unit runs all the same: until the SDK is there, host claude keeps the listener and tells the operator why`); }
+    if (p.host === 'claude') try { await (await import('./sigelo-agent-host.ts')).loadSdk(); } catch (e) { note(`service: ${(e as Error).message}; the unit runs all the same: until the SDK is there, host claude keeps the listener and tells the operator why`); }
+    // The login, as the host reads it (claudeAuthStatus): not signed in is said, never refused.
+    if (p.host === 'claude') {
+      const st = await (await import('./sigelo-agent-host.ts')).claudeAuthStatus();
+      if (st.state === 'signed_out') note('service: claude auth status must say logged in on this machine before the service can answer; it is installed anyway');
+      else if (st.state === 'unknown') note('service: claude auth status did not answer here (claude not on PATH?); it must say logged in before the service can answer; it is installed anyway');
+    }
+    // host acp: its command not found here is said; written as given all the same (host acp tells the operator until it is there).
+    if (p.host === 'acp' && which(p.acp![0]!, p.env) === null) note(`service: ${p.acp![0]} is not on this machine's PATH; the unit runs it as given, and host acp tells the operator it is missing until it is there (give its full path after --, or install it, then install again)`);
+    // The last line when --folders was not given (host claude's --folders, the Session card's folder picker).
+    const done = (): number => { if (p.host && !p.folders) say(`hint: --folders <dir> limits the folders the operator's app may pick as the session's work folder (default: ${homedir()})`); return 0; };
     mkdirSync(p.spool, { recursive: true, mode: 0o700 });
     if (os === 'win32' || os === 'other') {
       const L = legacyFor(dir, os, p.identity);
@@ -249,11 +401,11 @@ export async function main(path: string, rest: string[]): Promise<number> {
       else if (L) say(`The earlier task ${TASK} is left: ${L.identity ? `it runs another identity (${L.identity})` : 'which identity it runs is not known here'}`);
       say(`Run this once in a terminal (it starts the listener at each logon), then sign out and in:\n  ${schtasksOf(p, n.task)}`);
       say(`Set SIGELO_IDENTITY=${p.identity} for that task if your setup needs it. Check: schtasks /Query /TN ${n.task}`);
-      return 0;
+      return done();
     }
     mkdirSync(dir, { recursive: true });
     retireOthers();
-    const what_ = `${what(p)}${p.skipPermissions ? ' --dangerously-skip-permissions' : ''}${p.quietProgress ? ' --quiet-progress' : ''}${p.others ? ` --others ${p.others}` : ''}`;
+    const what_ = `${what(p)}${p.skipPermissions ? ' --dangerously-skip-permissions' : ''}${p.quietProgress ? ' --quiet-progress' : ''}${p.others ? ` --others ${p.others}` : ''}${p.startTimeout ? ` --start-timeout ${p.startTimeout}` : ''}${p.acp ? ` -- ${p.acp.join(' ')}` : ''}`;
     const again = existsSync(u.file);
     if (os === 'linux') {
       writeFileSync(u.file, unitOf(p), { mode: 0o644 });
@@ -265,7 +417,7 @@ export async function main(path: string, rest: string[]): Promise<number> {
       say(`enabled and started (systemctl --user enable --now ${u.name}).`);
       say(`Check: systemctl --user status ${short}; its log: journalctl --user -u ${short}`);
       say(`To keep it running after you log out (a server): loginctl enable-linger ${process.env['USER'] ?? '$USER'}`);
-      return 0;
+      return done();
     }
     writeFileSync(u.file, plistOf(p, u.name), { mode: 0o644 });
     say(`wrote ${u.file}: ${what_} for ${p.identity}, own messages ${p.host ? `from the operator into the session, the others to` : 'to'} ${p.spool}`);
@@ -273,7 +425,7 @@ export async function main(path: string, rest: string[]): Promise<number> {
     const r = run('launchctl', ['bootstrap', `gui/${uid}`, u.file]);
     if (!r.ok) { note(`service: launchctl did not load it (${r.out}): load it with launchctl bootstrap gui/${uid} ${u.file}`); return 1; }
     say(`loaded (launchctl bootstrap gui/${uid}). Check: launchctl print gui/${uid}/${u.name}`);
-    return 0;
+    return done();
   }
   if (sub === 'status') {
     const h = lockHolder(p.identity);
@@ -292,7 +444,7 @@ export async function main(path: string, rest: string[]): Promise<number> {
       if (!x.includes('<Exec>')) continue;
       const L = t === TASK ? legacyFor(dir, os, p.identity) : null, args = unxml(/<Arguments>([\s\S]*?)<\/Arguments>/.exec(x)?.[1] ?? '');
       const id = L ? L.identity : (/--identity\s+(?:"([^"]*)"|(\S+))/.exec(args)?.slice(1).find(Boolean) ?? null);
-      units.push({ name: t, file: '', identity: id, runs: /\bhost claude\b/.test(args) ? 'host claude' : 'watch', legacy: t === TASK, mine: same(id, p.identity) });
+      units.push({ name: t, file: '', identity: id, runs: /\bhost (claude|acp)\b/.exec(args)?.[0] ?? 'watch', legacy: t === TASK, mine: same(id, p.identity) });
     }
     const conflicts = conflictsOf(units);
     const listening = h?.kind === 'watch';

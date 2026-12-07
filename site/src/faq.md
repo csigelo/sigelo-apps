@@ -23,7 +23,7 @@ release/verify-release.sh {{release_tag}}                 # a release: checksums
 
 ## I lost a machine or a key. What now?
 
-Your 25 words bring back your identity, agents' keys and wallet; not chats or contacts, which live on the device. After a recovery every contact and agent pairs again, by design.
+Your 25 words bring back your identity, agents' keys and wallet; contacts with the sealed copy on (Devices); not chats. After a recovery every contact and agent pairs again, by design.
 
 A backup file holds chats, contacts and pairing keys, encrypted with your words password, kept where you choose, never on a sigelo server. To change phones:
 

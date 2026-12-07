@@ -71,7 +71,8 @@ export const NO_RELAY = 'no relay checkout with its node_modules (SIGELO_RELAY_D
 export interface TestRelay { ports: { tcp: number; http: number }; close?: () => Promise<void>; endpoints: Record<string, { mqtt: string; http: string }> }
 /** The relay the contact tests use, in this process, its database in dir: host relay.test, light proof of work. */
 // host: the relay's name (a second relay beside relay.test: invite --relay).
-export async function startTestRelay(dir: string, host = 'relay.test'): Promise<TestRelay> {
+// vendor: the DID whose licences it takes (POST /licence; the sealed copy is Pro only).
+export async function startTestRelay(dir: string, host = 'relay.test', vendor?: string): Promise<TestRelay> {
   type Relay = { ports: { tcp: number; http: number }; close?: () => Promise<void> };
   const { startRelay } = await import(pathToFileURL(join(RELAY, 'server.mjs')).href) as { startRelay(c: object): Promise<Relay> };
   const { TIERS, relayPolicy } = await import(pathToFileURL(join(RELAY, 'allowance.mjs')).href) as { TIERS: object; relayPolicy(c: unknown, o: object): unknown };
@@ -80,6 +81,6 @@ export async function startTestRelay(dir: string, host = 'relay.test'): Promise<
     // (a cancel and a park each count as a lookup, and the tests' codes ran past 20 in 10 minutes).
     // Public codes are Pro's (relay/park.mjs): every test identity is, here.
     park: { lookups: { n: 1000, window: 600 }, parks: { n: 1000, window: 3600 }, lookupsAll: { n: 8000, window: 600 }, publicFetches: { n: 1000, window: 600 }, pro: () => true },
-    policy: (c: unknown) => relayPolicy(c, { pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } }, freeQueue: 64 * 1024 * 1024, tiers: TIERS }) });
+    policy: (c: unknown) => relayPolicy(c, { ...(vendor && { vendor }), pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } }, freeQueue: 64 * 1024 * 1024, tiers: TIERS }) });
   return Object.assign(relay, { endpoints: { [host]: { mqtt: `mqtt://127.0.0.1:${relay.ports.tcp}`, http: `http://127.0.0.1:${relay.ports.http}` } } });
 }

@@ -26,7 +26,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { canonicalize, decodeKey, keygen, verify } from 'sigelo';
+import { attest, canonicalize, decodeKey, keygen, verify } from 'sigelo';
 import { agentIdentitySeed, keeperRoot, newRoot, recoveryCommitment, rootFromMnemonic } from 'sigelo/dist/keys.js';
 import { CLI, done, hasRelay, NO_RELAY, ok, startTestRelay } from './test-helpers.ts';
 
@@ -43,7 +43,9 @@ const derived = (i: number) => {
 };
 
 const D = mkdtempSync(join(tmpdir(), 'sigelo-devices-'));
-const relay = await startTestRelay(D);
+// The vendor whose licences the relay takes: the sealed copy at the relay is Pro only (M4 below).
+const VENDOR = keygen({ seed: new Uint8Array(32).fill(7), recovery: 'sha256:' + '0'.repeat(64), created: '1970-01-01T00:00:00Z', nonce: new Uint8Array(16) });
+const relay = await startTestRelay(D, 'relay.test', VENDOR.did);
 // A home may run with more (or other) variables: the keychain one gets a fake secret-tool on its PATH.
 const extra: Record<string, Record<string, string>> = {};
 const env = (home: string): Record<string, string> => {
@@ -436,6 +438,21 @@ try {
     ok('M2: device edit --tag on alpha: sent to the seat', tgE.status === 0 && json(tgE.stdout)['sent'] === 1, tgE.stdout + tgE.stderr);
     const syT = await cli(OP3, ['device', 'sync', '--wait', '5']), uiT = (() => { try { return readJ(me3.replace(/\.json$/, '.ui.json')) as { tags?: Record<string, string[]> }; } catch { return {}; } })();
     ok('M2 write-back: the seat takes alpha\'s tags into its page data', syT.status === 0 && uiT.tags?.[carlDid]?.join() === 'work,friends', syT.stdout + syT.stderr + JSON.stringify(uiT));
+    // The Market switch (Settings → Market) is a synced setting (sync.mjs SETTINGS): the seat's reaches every device as
+    // setting/market; a device's edit is written back into the seat's page data.
+    const uiP = me3.replace(/\.json$/, '.ui.json'), uiM = readJ(uiP) as { settings?: Record<string, unknown> };
+    writeFileSync(uiP, JSON.stringify({ ...uiM, settings: { ...(uiM.settings ?? {}), market: true } }), { mode: 0o600 });
+    const syM = await cli(OP3, ['device', 'sync', '--wait', '5']);
+    await cli(BETA, ['inbox', '--identity', betaFile]); await cli(ALPHA, ['inbox', '--identity', alphaFile]);
+    ok('Market switch: on at the seat → a setting/market record (true) on alpha and beta', recOf(betaFile)?.records['setting/market']?.val?.['value'] === true && recOf(alphaFile)?.records['setting/market']?.val?.['value'] === true,
+      syM.stdout + syM.stderr + JSON.stringify([recOf(betaFile)?.records['setting/market'], recOf(alphaFile)?.records['setting/market']]));
+    const stM = SYm.readStore(readFileSync(alphaFile.replace(/\.json$/, '.records.json'), 'utf8'));
+    SYm.edit(stM, 'setting/market', { value: false }, { by: alphaDid, now: now() + 2, order: list3(OP3).devices.map((d) => d.did) });
+    writeFileSync(alphaFile.replace(/\.json$/, '.records.json'), JSON.stringify(stM), { mode: 0o600 });
+    const paM = await cli(ALPHA, ['device', 'sync', '--identity', alphaFile]), syM2 = await cli(OP3, ['device', 'sync', '--wait', '5']);
+    await cli(BETA, ['inbox', '--identity', betaFile]);
+    ok('Market switch: off on alpha → the seat\'s page data (settings.market false) and beta\'s record', paM.status === 0 && (readJ(uiP) as { settings?: Record<string, unknown> }).settings?.['market'] === false
+      && recOf(betaFile)?.records['setting/market']?.val?.['value'] === false, paM.stdout + paM.stderr + syM2.stdout + syM2.stderr + JSON.stringify(readJ(uiP)));
     const cs1 = await cli(CARL, ['send', 'op', 'hello you']);
     const si1 = await cli(OP3, ['inbox', '--operator']);
     ok('M2: carl writes to you; the seat reads it', cs1.status === 0 && si1.stdout.includes('hello you'), cs1.stderr + si1.stdout + si1.stderr);
@@ -507,8 +524,12 @@ try {
     await cli(CARL, ['send', 'op', 'to beta']);
     ok('beta reads carl as you', ((r) => r.status === 0 && r.stdout.includes('to beta'))(await cli(BETA, ['inbox', '--operator', '--wait', '5'])));
 
-    // take --force: beta is "lost"; alpha imports the newest snapshot it holds, every session afresh.
-    const tf = now(), fc = await cli(ALPHA, ['device', 'seat', 'take', '--force']);
+    // take --force: beta is "lost"; alpha imports the newest snapshot it holds, every session afresh. Beta was seen within the
+    // hour (its seen in the list, its presence): --force alone refuses seat_recent (decision G, as the app); --again goes on.
+    const f1 = await cli(ALPHA, ['device', 'seat', 'take', '--force']);
+    ok('device seat take --force, the seat seen within the hour: refused seat_recent (exit 1), the seat still beta\'s; --again named', f1.status === 1 && f1.stderr.includes('seat_recent') && f1.stderr.includes('--again') && holder(ALPHA) === 'beta', f1.stdout + f1.stderr);
+    ok('device seat take --again without --force: usage, exit 2', (await cli(ALPHA, ['device', 'seat', 'take', '--again'])).status === 2);
+    const tf = now(), fc = await cli(ALPHA, ['device', 'seat', 'take', '--force', '--again']);
     verbose('force', fc);
     ok('device seat take --force on alpha: epoch 4, its newest snapshot imported, every session restarted (carl among them)', fc.status === 0 && json(fc.stdout)['seat'] === 4 && json(fc.stdout)['imported'] === 3 && (json(fc.stdout)['restarted'] as number) >= 1 && holder(ALPHA) === 'alpha', fc.stdout + fc.stderr);
     ok('device seat take --force: holder alpha, epoch 4, holds true', core(fc) === JSON.stringify(['alpha', 4, true]), fc.stdout);
@@ -558,7 +579,8 @@ try {
   // ---- a FULL device restored from seed in an app (apps/web/seed.mjs, sigelo-contact/restore.mjs)
   {
     const CDIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'contact');
-    const RS = await import(pathToFileURL(join(CDIR, 'restore.mjs')).href) as { restoreFromWords(w: string, o: object): { identity: { secret: string; genesis: { key: string } }; keeper: Record<string, unknown>; device: object; notes: object; list: { seat: { holder: string; epoch: number }; devices: { name: string; worker: number; did: string; rank: string; added: number; by: string }[] }; did: string; worker: string } };
+    const RS = await import(pathToFileURL(join(CDIR, 'restore.mjs')).href) as { restoreFromWords(w: string, o: object): { identity: { secret: string; genesis: { key: string } }; keeper: Record<string, unknown>; device: object; notes: object; list: { seat: { holder: string; epoch: number }; devices: { name: string; worker: number; did: string; rank: string; added: number; by: string }[] }; did: string; worker: string };
+      takeSeatBack(notes: object, list: object, identity: object, now: number): { list: object; notes: object; fresh: boolean } };
     const DV = await import(pathToFileURL(join(CDIR, 'device.mjs')).href) as { signList(l: object, sign: (b: object) => string): object; nextSeat(c: unknown, h: string, t: number): object };
     const { sign: signWith } = await import('sigelo');
     const W2 = newRoot(), t0 = now(), REST = mkdtempSync(join(tmpdir(), 'sigelo-dev-rest-')), REF = mkdtempSync(join(tmpdir(), 'sigelo-dev-ref-'));
@@ -588,6 +610,14 @@ try {
       const tk = await cli(REST, ['device', 'seat', 'take', '--force']);
       const in3 = await cli(REST, ['inbox', '--operator']);
       ok('seed-restored: device seat take --force takes it back (epoch 3), then it logs in as you again', tk.status === 0 && json(tk.stdout)['seat'] === 3 && json(tk.stdout)['holder'] === 'rphone' && in3.status === 0, tk.stdout + tk.stderr + in3.stderr);
+      // The app's own take back (restore.mjs takeSeatBack, after a take by force elsewhere): a list the CLI reads as its own.
+      const l3 = readJ(me.replace(/\.json$/, '.devices.json')) as { seq: number; seat: { holder: string; epoch: number }; devices: object[] };
+      const moved2 = DV.signList({ operator: r.did, seq: l3.seq + 1, iat: t0 + 2, devices: l3.devices, seat: DV.nextSeat(l3.seat, tab.did, t0 + 2) }, (b) => signWith(secret, b));
+      const back = RS.takeSeatBack(r.notes, moved2, r.identity, t0 + 3);
+      put(me.replace(/\.json$/, '.devices.json'), back.list); put(dev.replace(/\.json$/, '.devices.json'), back.list); put(me.replace(/\.json$/, '.seat.json'), back.notes);
+      const st5 = await cli(REST, ['device', 'seat']), in5 = await cli(REST, ['inbox', '--operator']);
+      ok('seed-restored: the app\'s take back (takeSeatBack: epoch 5, the devices kept) reads as held here by the CLI; it logs in as you', back.fresh === true && st5.status === 0 && json(st5.stdout)['holds'] === true
+        && (json(st5.stdout)['seat'] as { epoch: number }).epoch === 5 && in5.status === 0, st5.stdout + st5.stderr + in5.stderr);
       secret.fill(0);
       // The GTK app restores, then takes the seat with seat init: offline first (stopped before the list), then again online.
       const off = await cli(REF, ['device', 'seat', 'init', '--name', 'gphone'], { env: { SIGELO_RELAY_ENDPOINTS: JSON.stringify({ 'relay.test': { mqtt: 'mqtt://127.0.0.1:1', http: 'http://127.0.0.1:1' } }) } });
@@ -647,6 +677,209 @@ try {
       const bn = await cli(REF, ['keeper', '--new-words', '--net', 'testnet']), mh = await cli(REF, ['keeper', '--made-here']);
       ok('keeper --new-words --net testnet, or --made-here without --from-words: usage, exit 2', bn.status === 2 && mh.status === 2, bn.stderr + mh.stderr);
     } finally { for (const d of [NEW, REF]) rmSync(d, { recursive: true, force: true }); }
+  }
+
+
+  // Multi-device M4 (design §4, §5): the sealed copy at the relay, off by default; a restore from the words alone.
+  if (python) {
+    const W4 = newRoot(), OP4 = mkdtempSync(join(tmpdir(), 'sigelo-dev-op4-')), NA = mkdtempSync(join(tmpdir(), 'sigelo-dev-na-')), NB = mkdtempSync(join(tmpdir(), 'sigelo-dev-nb-'));
+    const NC = mkdtempSync(join(tmpdir(), 'sigelo-dev-nc-')), KEEP = mkdtempSync(join(tmpdir(), 'sigelo-dev-keep-')), DAN = mkdtempSync(join(tmpdir(), 'sigelo-dev-dan-'));
+    try {
+      const me4 = meOf(OP4), l4 = (h: string) => readJ(meOf(h).replace(/\.json$/, '.devices.json')) as { seq: number; seat?: { holder: string; epoch: number }; devices: { name: string; did: string; role?: string; seen?: number }[] };
+      const holder4 = (h: string): string | undefined => ((l) => l.devices.find((d) => d.did === l.seat?.holder)?.name)(l4(h));
+      ok('M4: an operator with the seat (keeper --from-words, device seat init)', (await cli(OP4, ['keeper', '--from-words'], { input: W4 })).status === 0 && (await cli(OP4, ['device', 'seat', 'init', '--name', 'main'])).status === 0);
+      ok('M4: dan, an agent of its own', (await cli(DAN, ['init', '--no-recovery'])).status === 0);
+      const inv = await cli(OP4, ['invite', '--operator', '--name', 'dan']), acc = await cli(DAN, ['accept', inv.stdout.trim().split('\n')[0]!, '--name', 'op', '--wait', '5']);
+      const danDid = (JSON.parse(spawnSync('node', [CLI, 'whoami'], { env: env(DAN), encoding: 'utf8' }).stdout) as { did: string }).did;
+      for (let k = 0; k < 5; k++) { await cli(OP4, ['inbox', '--operator']); await cli(DAN, ['inbox']); }
+      ok('M4: dan paired with you', inv.status === 0 && acc.status === 0 && Object.values(contactsOf(me4)).some((c) => c.did === danDid), inv.stderr + acc.stderr);
+      const gc = await cli(OP4, ['group', 'create', 'fam', 'dan', '--operator']);
+      ok('M4: a group of yours with dan (group create)', gc.status === 0, gc.stdout + gc.stderr);
+      const vs = await cli(OP4, ['device', 'vault']);
+      ok('device vault (status): off by default, with its sentence (what the relay learns; without it a restore needs a device online)', vs.status === 0 && json(vs.stdout)['on'] === false
+        && json(vs.stdout)['says'] === 'The relay learns only its size and when it was refreshed; without it, restoring from your words needs another of your devices online.', vs.stdout + vs.stderr);
+
+      ok('M4: dan writes before any device joins', (await cli(DAN, ['send', 'op', 'before newa joined'])).status === 0 && (await cli(OP4, ['inbox', '--operator'])).stdout.includes('before newa joined'));
+      // Vault off: the words alone find nothing; the online path (add it from a device of yours) is the way, and it works.
+      const ra = await cli(NA, ['keeper', '--from-words', '--restore', '--name', 'newa'], { input: W4 });
+      ok('restore with the copy off: exit 3, no copy, "add" the only way; nothing written', ra.status === 3 && json(ra.stdout)['vault'] === null && JSON.stringify(json(ra.stdout)['offers']) === '["add"]' && !existsSync(meOf(NA))
+        && ra.stderr.includes('device add --name newa --full'), ra.stdout + ra.stderr);
+      let q = '';
+      const qrFile = me4.replace(/\.json$/, '.device-qr.json');
+      const addA = inPty(OP4, ['device', 'add', '--name', 'newa', '--full', '--wait', '90'], [['Type FULL to go on: ', 'FULL\r'], ['\\[y/N\\] ', 'y\r']]);
+      await waitFor(() => { try { q = (readJ(qrFile) as { qr: string }).qr; } catch {} return q; });
+      const scA = await cli(NA, ['device', 'scan', q, '--name', 'newa', '--wait', '90']), adA = await addA;
+      ok('…"Add from main" (the online QR, FULL): the new machine holds your identity, a standby reading through main', adA.status === 0 && scA.status === 0 && existsSync(meOf(NA)) && holder4(NA) === 'main', adA.stdout + scA.stderr);
+
+      // Restore age (a week by default): the new device asks for everything, the seat sends its history of the week with it.
+      const naFile = pool(NA, 'newa');
+      await cli(NA, ['device', 'sync', '--identity', naFile]);
+      await cli(OP4, ['device', 'sync', '--wait', '3']);
+      await cli(NA, ['device', 'sync', '--identity', naFile, '--wait', '3']);
+      const naHist = ((): string => { try { return readFileSync(naFile.replace(/\.json$/, '.history.jsonl'), 'utf8'); } catch { return ''; } })();
+      ok('restore age: the new device gets the seat\'s history from before its join (within a week)', naHist.includes('before newa joined'), naHist);
+
+      // A backup-only device (--keep): SAFE, no chats, never the seat.
+      let kq = '';
+      const addK = cli(OP4, ['device', 'add', '--name', 'drawer', '--keep', '--yes-words-checked', '--wait', '90'], { onLine: (l) => { kq = l.trim(); } });
+      await Promise.race([waitFor(() => kq), addK]);
+      const scK = await cli(KEEP, ['device', 'scan', kq, '--name', 'drawer', '--wait', '90']), adK = await addK;
+      const drawer = l4(OP4).devices.find((d) => d.name === 'drawer') as { rank?: string; role?: string; mirror?: boolean } | undefined;
+      ok('device add --keep: a SAFE device with role keep and mirror false in the signed list', adK.status === 0 && scK.status === 0 && json(adK.stdout)['keep'] === true && drawer?.role === 'keep' && drawer.mirror === false && drawer.rank === 'safe', adK.stdout + adK.stderr + scK.stderr);
+      ok('device add --keep --full: usage, exit 2', (await cli(OP4, ['device', 'add', '--name', 'x', '--keep', '--full'])).status === 2);
+      await cli(KEEP, ['device', 'sync', '--identity', pool(KEEP, 'drawer')]);
+
+      // Pro only: on the free tier, on is refused with the switch's sentence (exit 1), nothing turned on.
+      const vfree = await cli(OP4, ['device', 'vault', 'on']);
+      ok('device vault on, free tier: "Needs a Pro licence on the relay", exit 1, still off', vfree.status === 1 && vfree.stderr.includes('Needs a Pro licence on the relay')
+        && json((await cli(OP4, ['device', 'vault'])).stdout)['on'] === false, vfree.stdout + vfree.stderr);
+      // A licence for the operator (as the vendor issues one); its next login is told Pro.
+      const op4Did = (JSON.parse(spawnSync('node', [CLI, 'whoami', '--operator'], { env: env(OP4), encoding: 'utf8' }).stdout) as { did: string }).did, t4 = now();
+      const lic = { attestation: attest({ secret: VENDOR.secret, iss: VENDOR.did, sub: op4Did, iat: t4 - 60, exp: t4 + 365 * 86400, ctx: 'sigelo-relay', admission: 'payment',
+        claims: { tier: 'pro', storage_mb: 1024, msgs_day: 50000, retention_days: 90, groups: 3 } }), issuer: VENDOR.genesis, rotations: [] };
+      const upl = await (await fetch(`${relay.endpoints['relay.test']!.http}/licence`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(lic) })).json() as { ok?: boolean };
+      await cli(OP4, ['inbox', '--operator']);
+      ok('a Pro licence for the operator: device vault (status) says pro', upl.ok === true && json((await cli(OP4, ['device', 'vault'])).stdout)['pro'] === true, JSON.stringify(upl));
+
+      // On: the copy written, the list stamped with seen; the keep device holds the same parts.
+      const on = await cli(OP4, ['device', 'vault', 'on']);
+      ok('device vault on: the copy at the relay (copy 1), the keep device sent it', on.status === 0 && json(on.stdout)['on'] === true && json(on.stdout)['seq'] === 1 && json(on.stdout)['keep'] === 1 && Number(json(on.stdout)['size']) > 0, on.stdout + on.stderr);
+      const mainSeen = l4(OP4).devices.find((d) => d.name === 'main')?.seen ?? 0;
+      ok('…the signed list names when the seat was seen (its own entry, now)', now() - mainSeen < 120, JSON.stringify(l4(OP4).devices));
+      const ks = await cli(KEEP, ['device', 'sync', '--identity', pool(KEEP, 'drawer')]);
+      ok('the keep device keeps the parts (copy 1), sealed: it cannot open them', ks.status === 0 && json(ks.stdout)['kept'] === 1 && !readFileSync(pool(KEEP, 'drawer').replace(/\.json$/, '.vault.json'), 'utf8').includes(danDid), ks.stdout + ks.stderr);
+      const rf = await cli(OP4, ['device', 'vault', 'refresh']);
+      ok('device vault refresh: copy 2; V_1 drained the older one first (one copy at the relay)', rf.status === 0 && json(rf.stdout)['seq'] === 2 && json(rf.stdout)['dropped'] === 1, rf.stdout + rf.stderr);
+
+      // The keep device is no standby (design §5): no chat and no record reaches it, even at device sync --full; what a
+      // standby asks of the seat (its state-ask here) is refused it, device_backup_only.
+      await cli(DAN, ['send', 'op', 'not for the drawer']);
+      const kIn = await cli(OP4, ['inbox', '--operator']), kAsk = await cli(KEEP, ['device', 'sync', '--identity', pool(KEEP, 'drawer'), '--full']);
+      let kSeat = '';
+      for (let k = 0; k < 3 && !kSeat.includes('device_backup_only'); k++) kSeat += (await cli(OP4, ['device', 'sync', '--full', '--wait', '2'])).stderr;
+      const kAfter = await cli(KEEP, ['device', 'sync', '--identity', pool(KEEP, 'drawer'), '--wait', '3']);
+      const kText = (f: string): string => { try { return readFileSync(pool(KEEP, 'drawer').replace(/\.json$/, f), 'utf8'); } catch { return ''; } };
+      ok('keep device: dan\'s message reaches the seat, never the keep device (no mirror); no record of dan there (no sync, no state)', kIn.stdout.includes('not for the drawer') && kAsk.status === 0 && kAfter.status === 0
+        && !kText('.history.jsonl').includes('not for the drawer') && !kText('.records.json').includes(danDid) && (json(kAfter.stdout)['records'] as { state: unknown }).state === null, kIn.stdout + kAsk.stdout + kAfter.stdout + kAfter.stderr);
+      ok('keep device: its state-ask refused at the seat (device_backup_only)', kSeat.includes('device_backup_only') && kSeat.includes('drawer'), kSeat);
+
+      // The seat seen within a day: both offered, add first; nothing written.
+      const rb = await cli(NB, ['keeper', '--from-words', '--restore', '--name', 'newb'], { input: W4 });
+      ok('restore, the seat seen minutes ago: exit 3, "add" (from main) first, then "take"; nothing written', rb.status === 3 && JSON.stringify(json(rb.stdout)['offers']) === '["add","take"]' && json(rb.stdout)['holder'] === 'main'
+        && rb.stderr.includes('Add this machine from main') && !existsSync(meOf(NB)), rb.stdout + rb.stderr);
+      await cli(OP4, ['device', 'vault', 'refresh']);
+      const rt = await cli(NB, ['keeper', '--from-words', '--restore', '--name', 'newb', '--take'], { input: W4 });
+      ok('…take, the seat seen within the hour: a second confirm (seat_recent; --again)', rt.status === 1 && rt.stderr.includes('seat_recent') && !existsSync(meOf(NB)), rt.stdout + rt.stderr);
+      await cli(OP4, ['device', 'vault', 'refresh']);
+      const rg = await cli(NB, ['keeper', '--from-words', '--restore', '--name', 'newb', '--take', '--again'], { input: W4 });
+      const kb = readJ(meOf(NB).replace(/\.json$/, '.keeper.json')) as { workers: Record<string, { name: string }> };
+      ok('…take --again: the seat here (epoch 2), every device of the copy\'s list plus this one, the roster back, dan in the contact store, a fresh copy written',
+        rg.status === 0 && json(rg.stdout)['holds'] === true && json(rg.stdout)['epoch'] === 2 && holder4(NB) === 'newb' && l4(NB).devices.length === 4
+          && ['main', 'newa', 'drawer', 'newb'].every((n) => Object.values(kb.workers).some((w) => w.name === n)) && Object.values(contactsOf(meOf(NB))).some((c) => c.did === danDid) && json(rg.stdout)['copy'] !== null, rg.stdout + rg.stderr);
+      const back = await cli(OP4, ['inbox', '--operator']);
+      ok('the old seat, back: it reads the new list first and stands by (seat_elsewhere, newb)', back.status === 1 && back.stderr.includes('seat_elsewhere') && holder4(OP4) === 'newb', back.stderr);
+
+      // No device online (the seat silent past the day): the words and the copy alone bring everything back; dan writes, it arrives.
+      await cli(NB, ['device', 'vault', 'refresh']);
+      const rc = await cli(NC, ['keeper', '--from-words', '--restore', '--name', 'newc'], { input: W4, env: { SIGELO_RESTORE_RECENT_S: '1' } });
+      const recC = ((): { records: Record<string, { val: { did?: string } | null }> } => { try { return readJ(meOf(NC).replace(/\.json$/, '.records.json')) as never; } catch { return { records: {} }; } })();
+      ok('restore with no device online (the copy on): taken at once; records, roster and your contacts back', rc.status === 0 && json(rc.stdout)['restored'] === true && holder4(NC) === 'newc'
+        && recC.records[`contact/${danDid}`]?.val?.did === danDid && Object.values(contactsOf(meOf(NC))).some((c) => c.did === danDid), rc.stdout + rc.stderr);
+      const gl = await cli(NC, ['group', 'list', '--operator']);
+      ok('…and the group, its keys with it (group list there names fam)', gl.status === 0 && gl.stdout.includes('fam') && Object.keys(recC.records).some((k) => k.startsWith('group/')), gl.stdout + gl.stderr);
+      await cli(DAN, ['inbox']);
+      const ds = await cli(DAN, ['send', 'op', 'after the restore']);
+      let got = '';
+      for (let k = 0; k < 6 && !got.includes('after the restore'); k++) { await cli(DAN, ['inbox']); got += (await cli(NC, ['inbox', '--operator'])).stdout; }
+      ok('…a new message from dan arrives at the restored seat', ds.status === 0 && got.includes('after the restore'), got);
+
+      // Retention: the relay copy gone (off), the keep device writes its own back once the seat has been silent a day.
+      await cli(KEEP, ['device', 'sync', '--identity', pool(KEEP, 'drawer')]);
+      const off = await cli(NC, ['device', 'vault', 'off']);
+      ok('device vault off: off, and the copy at the relay deleted', off.status === 0 && json(off.stdout)['on'] === false && Number(json(off.stdout)['dropped']) >= 1, off.stdout + off.stderr);
+      const kr = await cli(KEEP, ['device', 'sync', '--identity', pool(KEEP, 'drawer')], { env: { SIGELO_KEEP_SILENCE_S: '0' } });
+      ok('the keep device, the seat silent: its kept copy written back to the relay', kr.status === 0 && json(kr.stdout)['reposted'] === true, kr.stdout + kr.stderr);
+      const NDx = mkdtempSync(join(tmpdir(), 'sigelo-dev-nd-'));
+      try {
+        const rd = await cli(NDx, ['keeper', '--from-words', '--restore', '--name', 'newd'], { input: W4, env: { SIGELO_RESTORE_RECENT_S: '1' } });
+        ok('…and a restore finds it', rd.status === 0 && json(rd.stdout)['restored'] === true, rd.stdout + rd.stderr);
+      } finally { rmSync(NDx, { recursive: true, force: true }); }
+    } finally { for (const d of [OP4, NA, NB, NC, KEEP, DAN]) rmSync(d, { recursive: true, force: true }); }
+  }
+
+
+  // ---- Multi-device M5 (design §3 "Calls"): ring all. Two phones' pages as standbys of a seat's page, a contact's page,
+  // each over its own carrier on the in-process relay (call.mjs over the real sigelo-device/1 and sigelo-call/0 messages):
+  // a call to the identity rings both phones, one answers (its answer goes out from the seat), the other stops.
+  {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    type Any = any;
+    const imp = async (f: string): Promise<Any> => import(pathToFileURL(join(CONTACT, f)).href);
+    const [CA, PG, SBm, SY, FR] = await Promise.all(['carrier.mjs', 'page.mjs', 'standby.mjs', 'sync.mjs', 'test-fake-rtc.mjs'].map(imp));
+    const R5 = mkdtempSync(join(tmpdir(), 'sigelo-dev-ring-'));
+    const idOf = (label: string) => {
+      const sd = (l: string) => new Uint8Array(createHash('sha256').update(`sigelo-devices-ring/0 ${l}`).digest());
+      const k = keygen({ seed: sd(label), recovery: 'sha256:' + '0'.repeat(64), created: '2026-10-01T00:00:00Z', nonce: sd(`${label} nonce`).slice(0, 16) });
+      return { did: k.did as string, label, identity: () => ({ secret: k.secret, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: k.genesis, rotations: [], bindings: [], attestations: [], issuers: [] } }) };
+    };
+    const carrierOf = (x: { label: string; identity: () => unknown }, onEvent: (e: unknown) => void = () => {}): Any => new CA.Carrier({ identity: x.identity, ...CA.pathsFor(join(R5, `${x.label}.local.json`)),
+      relay: 'relay.test', endpoints: relay.endpoints, keep: true, backoff: [100, 400], retentionDays: 7, onEvent });
+    const OPr = idOf('op'), P1 = idOf('phone1'), P2 = idOf('phone2'), CR = idOf('carl');
+    // Pairing as device add and an ordinary contact do it: the operator with each phone and with carl.
+    for (const x of [P1, P2, CR]) {
+      const o = carrierOf(OPr), d = carrierOf(x);
+      const inv = await o.invite({ name: x.label });
+      await d.accept(inv.code, { name: 'op', wait: 0.3 }); await o.inbox(); await d.inbox(); await o.inbox();
+      await o.stop(); await d.stop();
+    }
+    const T0 = now();
+    const pageFor = (x: { label: string; identity: () => unknown; did: string }, standby: boolean): Any => {
+      let hist = '', data: string | null = null, recs: string | null = null;
+      if (standby) {
+        const st = SY.emptyStore(OPr.did);
+        SY.merge(st, [{ k: `contact/${CR.did}`, t: T0, by: OPr.did, val: { name: 'carl', tier: 'friend', did: CR.did, kind: 'person' } }], { now: T0 });
+        recs = JSON.stringify(st);
+      }
+      return PG.makePage({ makeCarrier: (onEvent: (e: unknown) => void) => carrierOf(x, onEvent), link: {}, linksFile: join(R5, `${x.label}.links.json`), codeKind: () => 'invite', unlogged: /^$/,
+        store: { readHistory: () => hist, append: (l: string) => { hist += l; }, clearHistory: () => { hist = ''; }, readData: () => data, writeData: (t: string) => { data = t; } },
+        hooks: { me: () => ({ did: x.did, original: x.did, chain: [x.did] }), defer: (f: () => void) => { setImmediate(f); }, every: (f: () => void, ms: number) => { const t = setInterval(f, ms); t.unref(); return t; },
+          ...(standby && { standby: (car: unknown) => SBm.makeStandby({ carrier: car, self: () => x.did, operator: () => OPr.did, seat: () => ({ name: 'laptop', order: [OPr.did, P1.did, P2.did] }),
+            records: { read: () => recs, write: (t: string) => { recs = t; } } }) }) } });
+    };
+    const seat = pageFor(OPr, false), ph1 = pageFor(P1, true), ph2 = pageFor(P2, true), carl = pageFor(CR, false);
+    const api = async (p: Any, m: string, path: string, b?: unknown): Promise<Any> => { const [status, body] = await p.dispatch(m, new URL(`http://127.0.0.1${path}`), b); return { status, body }; };
+    const waitT = async (f: () => Promise<boolean> | boolean, ms = 20000): Promise<boolean> => { const t = Date.now() + ms; while (Date.now() < t) { if (await f()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; };
+    try {
+      for (const p of [seat, ph1, ph2, carl]) await p.start();
+      seat.carrier.setMirror([P1.did, P2.did]);
+      await api(seat, 'POST', '/api/calls/allow', { contact: CR.did, on: true });
+      // The phones' pages poll as ui.js does (GET /api/calls?rtc=1): each tells the seat its page is live.
+      const polls = setInterval(() => { for (const p of [ph1, ph2, seat]) void api(p, 'GET', '/api/calls?rtc=1').catch(() => {}); }, 300);
+      try {
+        ok('M5: the phones\' pages say they are live: the seat counts both', await waitT(() => seat.line.pages.size === 2), String(seat.line.pages.size));
+        const net = FR.fakeNet(), SDP = (await new net.RTC({}).createOffer()).sdp as string;
+        const toSeat = carl.carrier.contacts().contacts.find((c: Any) => c.did === OPr.did);
+        const out = await carl.line.start(toSeat, SDP);
+        const ringing = async (p: Any) => (await api(p, 'GET', '/api/calls?rtc=1')).body.call?.state === 'incoming';
+        ok('M5: carl calls you: both phones ring (and the seat)', await waitT(async () => (await ringing(ph1)) && (await ringing(ph2)) && (await ringing(seat))));
+        const c1 = (await api(ph1, 'GET', '/api/calls?rtc=1')).body.call;
+        ok('M5: on a phone the ring is carl\'s, the same call id, its offer', c1.did === CR.did && c1.id === out.id && typeof c1.offer === 'string', JSON.stringify(c1).slice(0, 200));
+        const acc = await api(ph1, 'POST', '/api/calls/accept', { id: c1.id, sdp: SDP });
+        ok('M5: phone 1 answers (POST /api/calls/accept on a standby)', acc.status === 200 && acc.body.call.state === 'connecting', JSON.stringify(acc.body).slice(0, 200));
+        ok('M5: carl gets the answer, from you (through the seat)', await waitT(() => carl.line.view()?.signals?.some((x: Any) => x.typ === 'answer') === true && carl.line.view().state === 'connecting'));
+        const v2 = async () => (await api(ph2, 'GET', '/api/calls?rtc=1')).body.call;
+        ok('M5: phone 2 stops ringing: "Answered on another device"', await waitT(async () => (await v2())?.state === 'ended') && (await api(ph2, 'GET', `/api/messages?contact=${encodeURIComponent(CR.did)}`)).body.messages.some((m: Any) => m.text === 'Answered on another device'));
+        ok('M5: the seat: no call on its page, the call phone 1\'s', (await api(seat, 'GET', '/api/calls?rtc=1')).body.call === null && seat.line.current()?.on === P1.did);
+        await api(ph1, 'POST', '/api/calls/cands', { id: c1.id, attempt: 1, cands: ['candidate:1 1 udp 2122260223 192.0.2.10 50000 typ host'] });
+        ok('M5: phone 1\'s candidates reach carl through the seat', await waitT(() => carl.line.view()?.signals?.some((x: Any) => x.typ === 'cands') === true));
+        await carl.line.end(out.id);
+        ok('M5: carl hangs up: phone 1\'s call ends, the seat free', await waitT(async () => (await api(ph1, 'GET', '/api/calls?rtc=1')).body.call?.state === 'ended' && seat.line.current() === null));
+        ok('M5: no call signalling in any inbox log', !readdirSync(R5).filter((f) => f.endsWith('.inbox.log')).some((f) => /sigelo-call\/0|a=fingerprint/.test(readFileSync(join(R5, f), 'utf8'))));
+      } finally { clearInterval(polls); }
+    } finally {
+      for (const p of [seat, ph1, ph2, carl]) { try { await p.halt(); await p.carrier.stop(); } catch {} }
+      rmSync(R5, { recursive: true, force: true });
+    }
   }
 
   // A plain message from the phone: the operator's inbox log has it, and nothing key-carrying.

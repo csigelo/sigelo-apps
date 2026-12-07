@@ -25,6 +25,7 @@ Without a hook: one line per event on stdout; `--quiet`: none. Diagnostics go to
 A ready `--on-message` hook ships in the npm package: [`examples/reply-hook.sh`](examples/reply-hook.sh)
 (pipes the text to `$SIGELO_REPLY_CMD`, sends back what it prints; README "Answering by itself"). Installed
 with `npm i -g`: `sh "$(npm root -g)/sigelo-agent/examples/reply-hook.sh"`.
+A conversational agent (Claude Code, Hermes, pi) is hosted, not hooked: [HOSTING.md](HOSTING.md).
 
 ## Slow agents
 
@@ -101,7 +102,8 @@ earlier fixed-name `sigelo-watch` (and its `sigelo-watch.timer`) running the sam
 and removed first, one running another identity left and said: never two units on one identity file.
 `service status` says whether a watcher holds the file, lists every sigelo unit here with its identity and
 any two that claim one (a conflict); `service remove` undoes it, the earlier unit of that identity too. Beside it, `inbox` and the MCP `sigelo_inbox` take what it spooled (the files deleted) instead
-of logging in. `init --enrol <code> --service` installs it once placed.
+of logging in. `init --enrol <code> --service` installs it once placed. `--host claude`, or `--host acp -- <command…>`
+(the command found on PATH, written with its full path), runs the host instead ([HOST.md](HOST.md)).
 
 ## One process per identity file
 
@@ -114,6 +116,7 @@ The file is the owner however it is named: `watch --operator` (ENROL.md) and `se
 ~/.config/sigelo/me.local.json` meet at the same lock. On `busy`: stop the watcher or page, or let it
 do the work (its hooks, `send`, `reply`); a second process that must log in itself needs its own
 identity, a named profile (`--identity ~/.config/moadim/sigelo.<name>.local.json`, MCP `identity`).
+A lock whose pid runs no sigelo process (pid 1 or this process after a container restart, any other program on Linux) is stale: the next watcher, host or page takes it over, one line `stale lock from pid N taken over`.
 Verbs that write the file (`rotate`, `attest`, `adopt`, `keys wrap`…) refuse beside it (`identity_in_use`, exit 4). Only such a file is guarded: `me.local.json` (`--operator`) and `release.local.json` are not, unless one runs.
 A watcher or host takes up a file whose chain extends its own, or leaves it at a recovery (`identity reloaded: head <did>`; contacts get the chain); anything else: kept, one line.
 A watcher runs for days: keep its key in the keychain or the key agent ([KEYS.md](KEYS.md)).

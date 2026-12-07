@@ -23,6 +23,7 @@
 //                 (policy.licence, M4: operator.mjs)
 //   POST /gift    {username, client_id, password, code_hash}: a gift code redeemed by the operator
 //                 identity → {ok: true, exp, months} | {ok: false, check, detail} (policy.gift: gifts.mjs)
+//   POST /listings, DELETE /listings, GET /listings/<cat>   the market's pointers (listings.mjs), when a market is given
 //
 // MQTT 3.1.1 can only say "bad user name or password", so the outcome of every CONNECT is kept for
 // 5 minutes under a hash of its credentials: POST /check with the same credentials names the
@@ -211,7 +212,7 @@ function checkPow(pow, ctx, policy) {
 // asked, all stored).
 // log(line): never a DID or topic. closed: closed.mjs's, on a closed relay (null: open): a login it
 // does not admit is refused `closed`, and no challenge asks proof of work.
-export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERIFY_BUDGET, maxSessions = MAX_SESSIONS, maxPerPrefix = MAX_PER_PREFIX, unprovenSeconds = UNPROVEN_SECONDS, policy = {}, log, stats = null, park = null, closed = null, push = false, turn = false, home = null }) {
+export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERIFY_BUDGET, maxSessions = MAX_SESSIONS, maxPerPrefix = MAX_PER_PREFIX, unprovenSeconds = UNPROVEN_SECONDS, policy = {}, log, stats = null, park = null, closed = null, push = false, turn = false, home = null, market = null }) {
   const sessions = new WeakMap();   // Aedes client → { account, clientId, prefix }
   const prefixes = new WeakMap();   // Aedes client → address cut to /24 or /48
   const counted = new WeakMap();    // Aedes client with a session → its prefix, until its socket closes
@@ -767,6 +768,19 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
         const c = home.card(asked, clock());
         if (c === null) return send(404, { ok: false, check: 'home_name', detail: 'no group has this name here, or its slot ended' });
         return send(200, { ok: true, ...c });
+      }
+      // The market's pointers (listings.mjs): its brakes, then the body and the login, there.
+      if (market && (url.pathname === '/listings' || url.pathname.startsWith('/listings/'))) {
+        const prefix = httpPrefix(req);
+        return await market.http(req, url, {
+          send, prefix,
+          body: async () => { try { return parseBytes(await readBody(req)); } catch (e) { if (e.status) throw e; throw httpFail(400, `body is not strict JSON: ${e.message}`); } },
+          login: async (b) => {
+            const o = await attempt({ username: b.username, clientId: b.client_id, clean: false, password: Buffer.from(b.password, 'utf8'), prefix });
+            if (o.check === 'internal') throw httpFail(503, o.detail);
+            return o;
+          },
+        });
       }
       // MQTT over WebSocket is an upgrade (server.mjs); a plain request gets here.
       if (url.pathname === WS_PATH) throw httpFail(426, 'MQTT over WebSocket: send a WebSocket upgrade with subprotocol mqtt');

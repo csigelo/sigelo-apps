@@ -27,7 +27,7 @@ let dist;
 try { dist = dirname(createRequire(join(KIT, 'package.json')).resolve('sigelo/dist/offline.js')); } catch { dist = join(KIT, '..', '..', 'ts', 'dist'); }
 const OFFLINE = join(dist, 'offline.js');
 const { MONERO_WORDS } = await import(pathToFileURL(join(dist, 'monero-words.js')).href);
-const { rootFromMnemonic, recoverySeed } = await import(pathToFileURL(join(dist, 'keys.js')).href);
+const { mnemonicFromRoot, rootFromMnemonic, recoverySeed } = await import(pathToFileURL(join(dist, 'keys.js')).href);
 const hex = (b) => Buffer.from(b).toString('hex');
 const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 const has = (cmd) => spawnSync(cmd, ['--version']).error === undefined;
@@ -145,6 +145,13 @@ t('restore --words from the terminal\'s words passes the fingerprint check and p
 const vp = plain(['--verify-paper', '--out', outA], {}, wordsA.split(' ').slice(0, 12).join(' ') + '\n' + wordsA.split(' ').slice(12).join(' ') + '\n');
 t('--verify-paper: the words typed on two lines reproduce fingerprint.txt: PAPER OK, exit 0, nothing echoed', vp.code === 0 && vp.out.includes('PAPER OK') && !pairLeak(vp.out + vp.err, wordsA));
 const w = wordsA.split(' '); [w[3], w[4]] = [w[4], w[3]];
+// Monero's twelve word languages: sigelo 0.1.25 or later (dist/mnemonic.js); English only before.
+if (existsSync(join(dist, 'mnemonic.js'))) {
+  const wordsDe = mnemonicFromRoot(rootFromMnemonic(wordsA), 'de');
+  const vde = plain(['--verify-paper', '--out', outA, '--lang', 'de'], {}, wordsDe + '\n'), vdeRec = plain(['--verify-paper', '--out', outA], {}, wordsDe + '\n');
+  t('--verify-paper --lang de: the same root\'s German words are PAPER OK; without it the record\'s words_language (en) is the hint, and they do not match',
+    rec.words_language === 'en' && vde.code === 0 && vde.out.includes('PAPER OK') && vdeRec.code === 1 && !pairLeak(vde.out + vde.err + vdeRec.err, wordsA));
+} else console.log('SKIP --verify-paper --lang de: this protocol package has English only');
 const vbad = plain(['--verify-paper', '--out', outA], {}, w.join(' ') + '\n');
 t('--verify-paper: two swapped words: PAPER DOES NOT MATCH, exit 1, the words not echoed', vbad.code === 1 && vbad.err.includes('DOES NOT MATCH') && !pairLeak(vbad.out + vbad.err, wordsA));
 const typo = wordsA.replace(/^\S+/, 'sigeloo');

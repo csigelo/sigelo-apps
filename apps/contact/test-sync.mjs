@@ -14,6 +14,7 @@ import * as D from './device.mjs';
 import * as MI from './mirror.mjs';
 import * as SB from './standby.mjs';
 import * as SY from './sync.mjs';
+import * as VA from './vault.mjs';
 
 let count = 0;
 const fails = [];
@@ -302,6 +303,71 @@ const name = (n) => ({ k: `contact/${P}`, val: { name: n } });
   // A standby's group chats (M3): a mirrored group message is a history record of its own kind, with its gid.
   const gi = SB.itemRecord(MI.checkItem({ id: 'g1', dir: 'in', contact: P, group: 'a'.repeat(32), label: '', iat: T, at: T, content: 'to the group' }), 'Pat');
   ok(gi.kind === 'group' && gi.gid === 'a'.repeat(32) && gi.text === 'to the group' && gi.name === 'Pat' && gi.dir === 'in', 'M3 groups: a mirrored group message is filed as kind group (its gid, who, the text)');
+}
+
+// ================================================================ multi-device M4: restore age, the vault's refresh rule, a keep device's repost
+{
+  const T = 1792000000, D1 = 'did:sigelo:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH';
+  ok(SY.SETTINGS.includes('restore_age') && checkOf(() => SY.checkRecord({ k: 'setting/restore_age', t: T, by: D1, val: { value: 'month' } }, { now: T })) === 'accepted',
+    'restore age: a synced setting (setting/restore_age), so every device shows the same choice');
+  ok(SY.restoreAgeOf('day') === 86400 && SY.restoreAgeOf('week') === 7 * 86400 && SY.restoreAgeOf('month') === 30 * 86400 && SY.restoreAgeOf('all') === null && SY.restoreAgeOf(undefined) === 7 * 86400 && SY.restoreAgeOf('year') === 7 * 86400,
+    'restore age: a day, a week, a month or everything; unset or unknown: a week');
+  const it = (id, at) => ({ id, dir: 'in', contact: D1, label: '', iat: at, at, content: id });
+  const items = [it('c', T - 3 * 86400), it('a', T - 40 * 86400), it('d', T - 60), it('b', T - 8 * 86400)];
+  const ids = (age) => SY.joinItems(items, { age, now: T }).map((x) => x.id).join('');
+  ok(ids(SY.restoreAgeOf('day')) === 'd' && ids(SY.restoreAgeOf('week')) === 'cd' && ids(SY.restoreAgeOf('month')) === 'bcd' && ids(SY.restoreAgeOf('all')) === 'abcd',
+    'restore age: what a new device gets at its join, oldest first: a day 1, a week 2, a month 3, everything 4 of the seat\'s messages');
+  const st = { on: true };
+  ok(VA.refreshDue({ on: false }, { now: T, hash: 'x' }) === false && VA.refreshDue(st, { now: T, hash: 'x' }) === true, 'vault refresh: never when off; at once when on and never written');
+  const w = { on: true, at: T, hash: 'x' };
+  ok(!VA.refreshDue(w, { now: T + 600, hash: 'y' }) && VA.refreshDue(w, { now: T + 3600, hash: 'y' }) && !VA.refreshDue(w, { now: T + 7200, hash: 'x' }) && VA.refreshDue(w, { now: T + 86400, hash: 'x' }),
+    'vault refresh: a change within the hour waits; a change after an hour goes; no change waits a day, then goes');
+  const kept = { parts: ['AA=='], heard: T, posted: 0 };
+  ok(!VA.repostDue(kept, T + 3600) && VA.repostDue(kept, T + 86400) && !VA.repostDue({ ...kept, posted: T + 86400 }, T + 2 * 86400) && VA.repostDue({ ...kept, posted: T + 86400 }, T + 8 * 86400 + 1) && !VA.repostDue({ heard: T }, T + 9e5),
+    'keep device: reposts once the seat is silent a day, then at most weekly (two copies at most); nothing kept, nothing posted');
+  ok(VA.VAULT_SWITCH === 'Keep a sealed copy of my devices and contacts at the relay' && /size and when it was refreshed/.test(VA.VAULT_SAYS) && /another of your devices online/.test(VA.VAULT_SAYS),
+    'the switch and its one sentence, in the design\'s wording');
+  // The read and the write over a carrier's home(): what V_j takes, what any identity writes (a fake carrier: the relay's own is test-devices.ts).
+  const queue = [], fake = { home: async (relay, fn, o = {}) => { for (const b of queue.splice(0)) setTimeout(() => o.onInbox?.(o.inbox[0], b), 20); return fn({ claim: async () => {}, publish: async (t, b) => { queue.push(b); return null; } }); } };
+  const topic = `m/${'ab'.repeat(16)}`;
+  await VA.publishVault(fake, { relay: 'relay.test', topic, parts: [Uint8Array.of(1), Uint8Array.of(2)] });
+  const read = await VA.readVault(fake, { relay: 'relay.test', topic, quietMs: 200, waitMs: 2000 });
+  ok(read.length === 2 && read[0][0] === 1 && queue.length === 0 && await checkOfAsync(() => VA.readVault(fake, { relay: 'relay.test', topic: 'i/x' })) === 'device_vault',
+    'vault: written by one carrier, read (and so taken) by V_j\'s; a topic that is no mailbox refused');
+  // The refresh order over a fake relay queue: the new parts first; V_j takes only the older copies, after every part went.
+  const K = new Uint8Array(32).fill(7), list = { v: 'sigelo-device-list/1', operator: D1, seq: 1, iat: T, devices: [], sig: 'x' };
+  const copy = (seq) => D.sealVault(D.vaultBody({ operator: D1, j: 1, seq, iat: T, devices: list }), K);
+  const relayQ = { held: false, q: [], refuse: null };
+  const rel = { home: async (relay, fn, o = {}) => {
+    const kept = [];
+    if (relayQ.held && o.inbox?.includes(topic)) for (const b of relayQ.q.splice(0)) { if (kept.length || o.onInbox?.(topic, b) === false) kept.push(b); }   // false: unacknowledged, and nothing after it handled
+    relayQ.q.unshift(...kept);
+    return fn({ claim: async () => { relayQ.held = true; }, publish: async (t, b) => (relayQ.refuse ? { code: relayQ.refuse, detail: 'x' } : !relayQ.held ? { code: 'no_reader', detail: 'x' } : (relayQ.q.push(b), null)) });
+  } };
+  const seqs = () => relayQ.q.map((b) => D.readVaultHeader(b).seq).join();
+  const r1 = await VA.refreshVault({ seat: rel, reader: rel, relay: 'relay.test', topic, parts: copy(1), quietMs: 50, waitMs: 300 });
+  ok(r1.dropped === 0 && relayQ.held && seqs() === '1', 'vault refresh, the first: no_reader, so V_j claims, the seat writes again: copy 1 is the one there');
+  const r2 = await VA.refreshVault({ seat: rel, reader: rel, relay: 'relay.test', topic, parts: copy(2), quietMs: 50, waitMs: 300 });
+  ok(r2.dropped === 1 && seqs() === '2', 'vault refresh: copy 2 written first, then V_j takes copy 1 and leaves copy 2 unacknowledged');
+  relayQ.refuse = 'vault_pro';
+  ok(await checkOfAsync(() => VA.refreshVault({ seat: rel, reader: rel, relay: 'relay.test', topic, parts: copy(3), quietMs: 50, waitMs: 300 })) === 'vault_pro' && seqs() === '2',
+    'vault refresh refused (a licence lapsed since the login): vault_pro, and copy 2 stays whole: V_j never logged in');
+  relayQ.refuse = null;
+  // Pro only: the relay's word at the last login (carrier.groupTier); a refusal vault_pro says the switch's sentence.
+  ok(VA.vaultPro({ groupTier: { tier: 'pro' } }) === true && VA.vaultPro({ groupTier: { tier: 'free' } }) === false && VA.vaultPro({ groupTier: null }) === null
+    && VA.pausedUntil({ at: T }) === T + 90 * 86400 && VA.pausedUntil({}) === null && VA.VAULT_NEEDS_PRO === 'Needs a Pro licence on the relay',
+    'vault: Pro from the relay\'s tier notice (untold: null); paused, the last copy kept 90 days from its refresh');
+}
+
+// A backup-only device (role keep, design §5): never among the seat's standbys (mirror, records, rings); what a standby
+// asks of the seat is refused from it (device_backup_only); the list, renewals and the copy's parts are not asks.
+{
+  const l = { devices: [{ name: 'seat', did: SEAT, rank: 'full' }, { name: 'phone', did: PHONE, rank: 'safe' }, { name: 'pad', did: PAD, rank: 'safe', role: 'keep', mirror: false },
+    { name: 'gone', did: P, rank: 'safe', revoked: T }, { name: 'later', did: Q, rank: 'full' }] };
+  ok(D.standbysOf(l, { here: SEAT, paired: new Set([SEAT, PHONE, PAD, P]) }).map((d) => d.name).join() === 'phone',
+    'standbysOf: live, paired, not here, never a keep device (pad), never a revoked one or one not paired yet');
+  ok(D.KEEP_REFUSED.every((t) => D.keepRefuses(l.devices[2], t)) && ['wiped', 'list', 'renew', 'vault'].every((t) => !D.keepRefuses(l.devices[2], t)) && !D.keepRefuses(l.devices[1], 'send') && D.KEEP_ONLY === 'device_backup_only',
+    'keepRefuses: a keep device\'s send, fetch, call, sync, state-ask (device_backup_only); its wiped answer, and a standby\'s asks, are not');
 }
 
 for (const f of fails) console.log('FAIL ' + f);
