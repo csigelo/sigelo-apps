@@ -141,6 +141,7 @@ const PADDED = new Set(['ring', 'answer', 'restart']);
 /** A sigelo-call/0 content checked exactly → the same object; refused (check call, sdp…) otherwise. */
 export function checkSignal(x) {
   if (x === null || typeof x !== 'object' || Array.isArray(x)) bad('call', 'an object');
+  if (VIDEO_TYPS.includes(x.typ)) return checkVideoSignal(x);   // video: its own messages and checks (below)
   if (!TYPS.includes(x.typ)) bad('call', 'typ: one of ' + TYPS.join(', '));
   if (typeof x.id !== 'string' || !ID.test(x.id)) bad('call', 'id: 32 hex digits');
   const want = new Set(['typ', 'id', ...KEYS[x.typ], ...(PADDED.has(x.typ) ? ['pad'] : [])]);
@@ -156,6 +157,64 @@ export function checkSignal(x) {
   if (x.typ === 'cands') checkCands(x.cands);
   if (x.typ === 'end' && !REASONS.includes(x.reason)) bad('call', 'reason: one of ' + REASONS.join(', '));
   return x;
+}
+
+// ================================================================ video (design/calls.md "Video")
+// Opt-in, on a call already taken: a SECOND RTCPeerConnection beside the call's, video only, its own ICE and DTLS (a fresh
+// certificate), the same STUN, TURN and relay policy; the call's own connection, its SDP and its restarts are never touched
+// (an audio-only call is the call above, message for message). Four more sigelo-call/0 messages, only once answered:
+//   voffer   caller   {seq, sdp, pad}   the video connection seq (1, 2, … a fresh one after a failure); always the caller's
+//                     (one side offers: no glare), at its Camera or at the callee's vstate on
+//   vanswer  callee   {seq, sdp, pad}
+//   vcands   either   {seq, cands}      the late candidates of connection seq
+//   vstate   either   {seq, cam}        this side's camera: on, off, paused (weak connection, or the screen away); seq counts
+// voffer and vanswer padded to VPAD characters of JSON; an SDP must hold one video stream and exactly one sha-256 DTLS
+// fingerprint, as the call's. An older app drops these as an unknown typ: the caller's offer then goes unanswered and the
+// screen says VIDEO_NONE after VIDEO_WAIT_MS. Audio first: the video sender is capped (VIDEO_BPS, VIDEO_RELAY_BPS through
+// TURN, 15 fps, motion kept over resolution, priority very-low) and pauses itself while the call's own reading (its loss,
+// round trip, bitrate stepped down, Reconnecting) says the link is weak; it resumes after VIDEO_CLEAN clean reads.
+export const VIDEO_TYPS = Object.freeze(['voffer', 'vanswer', 'vcands', 'vstate']);
+export const VCAMS = Object.freeze(['on', 'off', 'paused']);
+export const VPAD = 16384, VSDP_MAX = 12288, VSEQ_MAX = 1000000;
+/** The camera asked: 320 × 240 at 15 fps, at most 640 × 480. */
+export const VIDEO = Object.freeze({ width: { ideal: 320, max: 640 }, height: { ideal: 240, max: 480 }, frameRate: { ideal: 15, max: 15 } });
+/** Bits a second: the video sender's cap, direct and through TURN. */
+export const VIDEO_BPS = 300000, VIDEO_RELAY_BPS = 150000;
+/** Milliseconds for an answer to a voffer (or for the caller's offer after this side's vstate on); clean reads before resuming. */
+export const VIDEO_WAIT_MS = 15000, VIDEO_CLEAN = 3;
+export const VIDEO_NONE = 'No video from their app: it may need an update.';
+const VKEYS = { voffer: ['seq', 'sdp'], vanswer: ['seq', 'sdp'], vcands: ['seq', 'cands'], vstate: ['seq', 'cam'] };
+const VPADDED = new Set(['voffer', 'vanswer']);
+/** A video connection's SDP: ASCII, one video stream, exactly one sha-256 DTLS fingerprint; else refused. */
+export function checkVideoSdp(sdp) {
+  if (typeof sdp !== 'string' || sdp.length === 0 || sdp.length > VSDP_MAX) bad('sdp', `an SDP of 1 to ${VSDP_MAX} characters`);
+  if (!sdp.startsWith('v=0') || /[^\x20-\x7e\r\n\t]/.test(sdp)) bad('sdp', 'not an SDP');
+  const fp = sdp.match(/^a=fingerprint:.*$/gim) ?? [];
+  if (fp.length !== 1) bad('sdp_fingerprint', `exactly one DTLS fingerprint, not ${fp.length}`);
+  if (!/^a=fingerprint:sha-256 ([0-9a-f]{2}:){31}[0-9a-f]{2}\s*$/i.test(fp[0])) bad('sdp_fingerprint', 'the fingerprint is not sha-256');
+  const m = sdp.match(/^m=\S+/gm) ?? [];
+  if (m.length !== 1 || m[0] !== 'm=video') bad('sdp_media', 'one video stream, nothing else');
+  return sdp;
+}
+/** A video message (voffer, vanswer, vcands, vstate) checked exactly → the same object; refused otherwise. */
+export function checkVideoSignal(x) {
+  if (x === null || typeof x !== 'object' || Array.isArray(x) || !VIDEO_TYPS.includes(x.typ)) bad('call', 'typ: one of ' + VIDEO_TYPS.join(', '));
+  if (typeof x.id !== 'string' || !ID.test(x.id)) bad('call', 'id: 32 hex digits');
+  const want = new Set(['typ', 'id', ...VKEYS[x.typ], ...(VPADDED.has(x.typ) ? ['pad'] : [])]);
+  for (const k of Object.keys(x)) if (!want.has(k)) bad('call', `${x.typ}: no member ${JSON.stringify(k).slice(0, 40)}`);
+  for (const k of VKEYS[x.typ]) if (x[k] === undefined) bad('call', `${x.typ}: ${k} missing`);
+  if (x.pad !== undefined && (typeof x.pad !== 'string' || x.pad.length > VPAD || /[^.]/.test(x.pad))) bad('call', 'pad: dots');
+  if (!isInt(x.seq) || x.seq < 1 || x.seq > VSEQ_MAX) bad('call', `seq: 1 to ${VSEQ_MAX}`);
+  if (x.sdp !== undefined) checkVideoSdp(x.sdp);
+  if (x.typ === 'vcands') checkCands(x.cands);
+  if (x.typ === 'vstate' && !VCAMS.includes(x.cam)) bad('call', 'cam: one of ' + VCAMS.join(', '));
+  return x;
+}
+/** A video message as it leaves: voffer and vanswer padded with dots to VPAD characters of JSON. */
+export function vpadded(content) {
+  if (!VPADDED.has(content.typ)) return content;
+  const len = JSON.stringify({ ...content, pad: '' }).length;
+  return { ...content, pad: '.'.repeat(Math.max(0, VPAD - len)) };
 }
 
 /** content padded with dots to PAD characters of JSON (ring, answer, restart). */
@@ -279,6 +338,22 @@ export class Line {
     void Promise.resolve(r).then((a) => a, () => ({ sound: false })).then((a) => {
       if (call.back === 'on' && a?.sound === false) { call.back = 'silent'; this.changed(); }
     });
+  }
+  /** A video message from the contact: kept for the page once the call was answered (an offer only from the caller, an
+   *  answer only from the callee); else dropped. */
+  #video(call, x) {
+    if (call.answered === null || (x.typ === 'voffer' && call.dir !== 'in') || (x.typ === 'vanswer' && call.dir !== 'out')) return;
+    const { typ, seq } = x;
+    this.#signal(call, typ === 'vcands' ? { typ, seq, cands: x.cands } : typ === 'vstate' ? { typ, seq, cam: x.cam } : { typ, seq, sdp: x.sdp });
+  }
+  /** POST /api/calls/video: the page's video message to the contact (voffer from the caller, vanswer from the callee). */
+  async video(id, x) {
+    const call = this.#mine(id);
+    if (call.answered === null || call.on) bad('call_state', 'video goes only on a call taken on this device', 409);
+    const m = checkVideoSignal({ ...x, id });
+    if ((m.typ === 'voffer' && call.dir !== 'out') || (m.typ === 'vanswer' && call.dir !== 'in')) bad('call_state', `${m.typ}: not from this side`, 409);
+    await this.send(call.did, vpadded(m));
+    return { sent: true };
   }
   #missed(c, id) { this.line({ did: c.did, dir: 'in', text: 'Missed call', call: { id, state: 'missed', secs: 0 } }); }
   /** The live call, or null. */
@@ -420,6 +495,7 @@ export class Line {
         }
         break;
       case 'end': this.#finish(call, x.reason, 'them'); break;
+      case 'voffer': case 'vanswer': case 'vcands': case 'vstate': this.#video(call, x); break;   // video: only on a call taken
     }
   }
   #ring(c, x) {
@@ -650,6 +726,8 @@ export function callRoutes({ line, contactOf, callable, stun, turn = async () =>
     'POST /api/calls/restart': async (b) => ({ call: await line.restart(idOf(b), attemptOf(b, 0), b['sdp']) }),
     'POST /api/calls/connected': (b) => ({ call: line.connected(idOf(b)) }),
     'POST /api/calls/end': async (b) => ({ call: await line.end(idOf(b), b['reason'] ?? 'hangup') }),
+    // Video (design/calls.md "Video"): one message of the second connection, { id, typ, seq, sdp | cands | cam }.
+    'POST /api/calls/video': async (b) => line.video(idOf(b), Object.fromEntries(['typ', 'seq', 'sdp', 'cands', 'cam'].filter((k) => b[k] !== undefined).map((k) => [k, b[k]]))),
     ...(typeof hooks.speaker === 'function' && { 'POST /api/calls/speaker': async (b) => { if (typeof b['on'] !== 'boolean') bad('body', 'on: true or false'); await hooks.speaker(b['on']); return { speaker: b['on'] }; } }),
     // The audio output: to one of ROUTES, or (no to) the state only → { current, available, held }.
     ...(typeof hooks.route === 'function' && { 'POST /api/calls/route': async (b) => {
@@ -724,6 +802,7 @@ export class Phone {
     this.#reset();
   }
   #reset() {
+    if (this.v) this.#vEnd();   // video: the last call's second connection and camera gone
     this.pc = null; this.stream = null; this.id = null; this.attempt = 1; this.applied = 0; this.pending = []; this.remote = false;
     this.ever = false; this.muted = false; this.speakerOn = false; this.phase = null; this.error = null; this.place_ = null;
     this.audioRoute = null; this.held = false;
@@ -740,7 +819,7 @@ export class Phone {
   view() {
     const c = this.call;
     return { call: c, phase: this.phase, error: this.error, muted: this.muted, speaker: this.speakerOn, can: this.can, reconnecting: this.reconnecting, route: this.audioRoute, held: this.held,
-      quality: this.reconnecting ? 0 : this.quality, relayed: this.relayed === true, bps: this.bps, loss: this.loss, rtt: this.rtt, live: Boolean(c && c.state !== 'ended') || this.phase === 'mic' || this.phase === 'placing' };
+      quality: this.reconnecting ? 0 : this.quality, relayed: this.relayed === true, bps: this.bps, loss: this.loss, rtt: this.rtt, live: Boolean(c && c.state !== 'ended') || this.phase === 'mic' || this.phase === 'placing', video: this.#vView() };
   }
   #changed() { try { this.onState(this.view()); } catch {} }
 
@@ -753,6 +832,7 @@ export class Phone {
     const run = this.#q.then(() => this.#sync(r.call ?? null));
     this.#q = run.catch(() => {});
     await run;
+    if (r.call?.signals?.some((s) => VIDEO_TYPS.includes(s.typ))) void this.#vRun(() => this.#vSync(r.call));   // video: its own queue, not awaited
     return r;
   }
   #loop() {
@@ -1059,11 +1139,306 @@ export class Phone {
     if (call.state !== 'ended') this.#loop();
   }
   #close() {
+    if (this.v) this.#vEnd();   // video: the second connection and the camera go with the call
     for (const k of ['ice', 'disc', 'retry', 'lost', 'stats']) this.#stop(k);
     this.reconnecting = false;
     try { this.pc?.close(); } catch {}
     for (const t of this.stream?.getTracks?.() ?? []) { try { t.stop(); } catch {} }
     this.pc = null; this.stream = null; this.place_ = null; this.remote = false; this.pending = [];
     try { this.onStream(null); } catch {}
+  }
+
+  // ---------------------------------------------------------------- video (design/calls.md "Video")
+  // A second RTCPeerConnection, video only, made on the first Camera of either side; the call's own connection (this.pc),
+  // its SDP, its timers and its restarts are never touched from here. Its messages are worked on their own queue (#vq).
+  #vq = Promise.resolve();
+  #vRun(f) { const r = this.#vq.then(f); this.#vq = r.catch(() => {}); return r; }
+  /**
+   * The page's camera and video elements: camera(facing) → a MediaStream with one video track (getUserMedia({ video:
+   * { ...VIDEO, facingMode } }); refused: camera_permission, no_camera); onVideo(stream | null) the far end's video;
+   * onPreview(stream | null) this side's. Without it the page still receives the far end's video, it shows no Camera.
+   */
+  useVideo({ camera, onVideo = () => {}, onPreview = () => {} } = {}) { this.vh = { camera, onVideo, onPreview }; }
+  /** view().video: mine and theirs on or off; paused: this side's sending (weak, away); theirsPaused; facing; can; error. */
+  #vView() {
+    const v = this.v;
+    return { mine: v?.mine ?? 'off', theirs: v && v.theirs !== 'off' ? 'on' : 'off', theirsPaused: v?.theirs === 'paused', paused: v?.mine === 'on' ? v.paused : null,
+      facing: v?.facing ?? 'user', can: typeof this.vh?.camera === 'function', since: v?.since ?? 0, error: v?.error ?? null };
+  }
+  #v() {
+    if (this.v && this.v.id === this.id) return this.v;
+    if (this.v) this.#vEnd();
+    this.v = { id: this.id, mine: 'off', theirs: 'off', paused: null, facing: 'user', since: 0, error: null, stream: null, remote: null, told: 'off', mySeq: 0, theirSeq: 0,
+      pc: null, tr: null, seq: 0, applied: 0, answered: false, hasRemote: false, pending: [], early: null, policy: 'all', relayed: null, clean: 0, downAt: 0, rebuilt: 0 };
+    this.#start('vwatch', this.o.statsMs, () => this.#vWatch());
+    return this.v;
+  }
+  #vErr(e) { return { check: e?.check ?? 'camera', message: String(e?.message ?? e) }; }
+  #vOut(v, sdp) { return v.policy === 'relay' ? relayOnly(sdp) : sdp; }
+  #vTracks(v) { for (const t of v.stream?.getTracks?.() ?? []) { try { t.stop(); } catch {} } v.stream = null; try { this.vh?.onPreview(null); } catch {} }
+
+  /** Camera: this side's camera on (the permission asked at this tap only) or off. The call's audio goes on as it was. */
+  async video(on) {
+    const c = this.call;
+    if (!c || c.state !== 'active' || !this.id || !this.pc) return;
+    if (on && typeof this.vh?.camera !== 'function') return;
+    const v = this.#v();
+    if (on) {
+      if (v.mine === 'on') return;
+      v.error = null;
+      let s;
+      try { s = await this.vh.camera(v.facing); } catch (e) { v.error = this.#vErr(e); this.#changed(); return; }
+      if (this.v !== v || this.call?.state !== 'active') { for (const t of s?.getTracks?.() ?? []) { try { t.stop(); } catch {} } return; }
+      for (const t of s.getVideoTracks?.() ?? []) { try { t.contentHint = 'motion'; } catch {} }
+      v.stream = s; v.mine = 'on';
+      try { this.vh.onPreview(s); } catch {}
+      this.#changed();
+      await this.#vRun(async () => {
+        this.#vSay();
+        if (v.pc) await this.#vSend();
+        else if (this.call?.dir === 'out') await this.#vOffer();
+        // The callee waits for the caller's offer (its app answers our vstate on with one); none: their app has no video.
+        else this.#start('vwait', this.o.videoWaitMs ?? VIDEO_WAIT_MS, () => { if (this.v === v && !v.pc && v.mine === 'on') this.#vNone(v); });
+      });
+    } else {
+      if (v.mine === 'off') return;
+      v.mine = 'off'; v.paused = v.paused === 'away' ? 'away' : null;
+      this.#vTracks(v);
+      await this.#vRun(async () => { await this.#vSend(); this.#vSay(); });
+    }
+    this.#changed();
+  }
+  /** Switch camera (front, back): the other one asked, sent in place of this one. */
+  async flip() {
+    const v = this.v;
+    if (!v || v.mine !== 'on' || v.paused === 'away') return;
+    const facing = v.facing === 'user' ? 'environment' : 'user';
+    let s;
+    try { s = await this.vh.camera(facing); } catch (e) { v.error = this.#vErr(e); this.#changed(); return; }
+    if (this.v !== v || v.mine !== 'on') { for (const t of s?.getTracks?.() ?? []) { try { t.stop(); } catch {} } return; }
+    const old = v.stream;
+    v.stream = s; v.facing = facing;
+    for (const t of s.getVideoTracks?.() ?? []) { try { t.contentHint = 'motion'; } catch {} }
+    try { this.vh.onPreview(s); } catch {}
+    await this.#vRun(() => this.#vSend());
+    for (const t of old?.getTracks?.() ?? []) { try { t.stop(); } catch {} }
+    this.#changed();
+  }
+  /** The call screen away (Back to the bar, the page hidden): this side's camera stopped and nothing sent (battery); the far
+   *  end's video still received. Back on the screen: the camera again, sending once the link allows. */
+  async videoAway(away) {
+    const v = this.v;
+    if (!v) return;
+    if (away) {
+      if (v.paused === 'away') return;
+      v.paused = 'away';
+      if (v.mine === 'on') this.#vTracks(v);
+      await this.#vRun(async () => { await this.#vSend(); this.#vSay(); });
+    } else {
+      if (v.paused !== 'away') return;
+      v.paused = null; v.clean = 0;
+      if (v.mine === 'on') {
+        try { const s = await this.vh.camera(v.facing); if (this.v !== v || v.mine !== 'on') { for (const t of s?.getTracks?.() ?? []) t.stop?.(); return; } v.stream = s; try { this.vh.onPreview(s); } catch {} }
+        catch (e) { v.error = this.#vErr(e); v.mine = 'off'; }
+      }
+      await this.#vRun(async () => { await this.#vSend(); this.#vSay(); });
+    }
+    this.#changed();
+  }
+  /** This side's camera told to the contact (vstate), once per change: on, off, or paused (weak, away). */
+  #vSay() {
+    const v = this.v;
+    if (!v || !this.id) return;
+    const cam = v.mine === 'off' ? 'off' : v.paused ? 'paused' : 'on';
+    if (cam === v.told) return;
+    v.told = cam;
+    void this.api('POST', '/api/calls/video', { id: this.id, typ: 'vstate', seq: ++v.mySeq, cam }).catch(() => {});
+  }
+  /** The video connection: the call's STUN, a TURN credential asked now, the relay policy ("Always relay my media": TURN only). */
+  async #vPc(v) {
+    let certificates, turn = null, policy = this.policy;
+    try { if (typeof this.RTC.generateCertificate === 'function') certificates = [await this.RTC.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' })]; } catch {}
+    try { const r = await this.api('GET', '/api/calls/turn'); turn = r?.turn && Array.isArray(r.turn.urls) ? r.turn : null; if (r?.policy === 'relay') policy = 'relay'; } catch {}
+    if (policy === 'relay' && !turn) throw Object.assign(new Error(RELAY_ONLY), { check: 'relay_only' });
+    v.policy = policy;
+    const pc = new this.RTC({ iceServers: iceServersOf(policy === 'relay' ? [] : this.stun, turn), bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require',
+      ...(policy === 'relay' && { iceTransportPolicy: 'relay' }), ...(certificates && { certificates }) });
+    pc.addEventListener('track', (ev) => { if (this.v !== v || v.pc !== pc) return; v.remote = ev.streams?.[0] ?? null; try { this.vh?.onVideo(v.remote); } catch {} });
+    return pc;
+  }
+  /** VP8 first where the browser says (smaller SDP, a software encoder everywhere). */
+  #vCodecs(tr) {
+    try {
+      const caps = globalThis.RTCRtpSender?.getCapabilities?.('video')?.codecs ?? [];
+      const keep = caps.filter((x) => /^video\/(vp8|rtx)$/i.test(x.mimeType));
+      if (typeof tr?.setCodecPreferences === 'function' && keep.some((x) => /vp8/i.test(x.mimeType))) tr.setCodecPreferences(keep);
+    } catch {}
+  }
+  /** The video sender as this side wants it: the camera's track or none; sending only while on and not paused; capped. */
+  async #vSend() {
+    const v = this.v, snd = v?.tr?.sender;
+    if (!snd) return;
+    const track = v.mine === 'on' && v.stream ? v.stream.getVideoTracks?.()[0] ?? null : null;
+    try { if (snd.track !== track) await snd.replaceTrack(track); } catch {}
+    try {
+      const p = snd.getParameters();
+      if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
+      const e = p.encodings[0];
+      e.active = Boolean(track) && !v.paused;
+      e.maxBitrate = v.policy === 'relay' || v.relayed === true || this.relayed === true ? VIDEO_RELAY_BPS : VIDEO_BPS;
+      e.maxFramerate = 15; e.priority = 'very-low'; e.networkPriority = 'very-low';
+      p.degradationPreference = 'maintain-framerate';
+      await snd.setParameters(p);
+    } catch {}
+  }
+  #vDrop(v) {
+    try { v.pc?.close(); } catch {}
+    v.pc = null; v.tr = null; v.answered = false; v.up = false; v.hasRemote = false; v.pending = []; v.downAt = 0; v.relayed = null;
+    if (v.remote) { v.remote = null; try { this.vh?.onVideo(null); } catch {} }
+  }
+  /** No video came from the contact's app (an older app drops these messages): said; this side's camera off. */
+  #vNone(v) {
+    v.error = { check: 'video_none', message: VIDEO_NONE };
+    this.#stop('vwait');
+    this.#vDrop(v);
+    if (v.mine === 'on') { v.mine = 'off'; this.#vTracks(v); this.#vSay(); }
+    this.#changed();
+  }
+  /** The caller: a fresh video connection (seq + 1), its offer, gathered as the call's answer is. */
+  async #vOffer() {
+    const v = this.v;
+    if (!v || this.call?.dir !== 'out' || !this.id) return;
+    this.#vDrop(v);
+    v.rebuilt = this.now();
+    try {
+      const pc = v.pc = await this.#vPc(v);
+      const seq = ++v.seq;
+      v.tr = pc.addTransceiver('video', { direction: 'sendrecv' });
+      this.#vCodecs(v.tr);
+      await this.#vSend();
+      await pc.setLocalDescription(await pc.createOffer());
+      const sdp = this.#vOut(v, await this.#gathered(pc, this.o.gatherMs));
+      if (this.v !== v || v.pc !== pc) return;
+      await this.api('POST', '/api/calls/video', { id: this.id, typ: 'voffer', seq, sdp });
+      this.#start('vwait', this.o.videoWaitMs ?? VIDEO_WAIT_MS, () => { if (this.v === v && v.pc === pc && !v.answered) this.#vNone(v); });
+      void this.#vLate(v, pc, seq, sdp);
+    } catch (e) {
+      v.error = this.#vErr(e); this.#vDrop(v);
+      if (v.mine === 'on') { v.mine = 'off'; this.#vTracks(v); this.#vSay(); }
+      this.#changed();
+    }
+  }
+  /** The callee: the caller's offer answered on a fresh connection (an older one closed), this side's camera on it if on. */
+  async #vAnswer(v, s) {
+    this.#vDrop(v);
+    const pc = v.pc = await this.#vPc(v);
+    v.seq = s.seq;
+    await pc.setRemoteDescription({ type: 'offer', sdp: noMdns(s.sdp) });
+    v.hasRemote = true;
+    v.tr = pc.getTransceivers?.()[0] ?? null;
+    if (v.tr) { try { v.tr.direction = 'sendrecv'; } catch {} this.#vCodecs(v.tr); }
+    await this.#vSend();
+    await pc.setLocalDescription(await pc.createAnswer());
+    const sdp = this.#vOut(v, await this.#gathered(pc, this.o.gatherMs));
+    if (this.v !== v || v.pc !== pc) return;
+    await this.api('POST', '/api/calls/video', { id: this.id, typ: 'vanswer', seq: s.seq, sdp });
+    v.answered = true;
+    this.#stop('vwait');
+    await this.#vSend();
+    if (v.early?.seq === s.seq) for (const c of v.early.cands) await this.#vAdd(v, c);
+    v.early = null;
+    void this.#vLate(v, pc, s.seq, sdp);
+  }
+  async #vAdd(v, c) {
+    if (/ [0-9a-f-]+\.local /i.test(c)) return;
+    if (!v.hasRemote) { v.pending.push(c); return; }
+    try { await v.pc?.addIceCandidate({ candidate: c, sdpMLineIndex: 0 }); } catch {}
+  }
+  /** The candidates found after the video SDP left, once (gathering done, or lateMs), in vcands. */
+  async #vLate(v, pc, seq, sent) {
+    await this.#gathered(pc, this.o.lateMs);
+    if (this.v !== v || v.pc !== pc || !this.id) return;
+    const had = new Set(candsIn(sent)), more = candsIn(this.#vOut(v, pc.localDescription?.sdp ?? '')).filter((c) => !had.has(c)).slice(0, CANDS_MAX);
+    if (more.length) await this.api('POST', '/api/calls/video', { id: this.id, typ: 'vcands', seq, cands: more }).catch(() => {});
+  }
+  /** The contact's video messages in the Line's view (each once, in order). */
+  async #vSync(call) {
+    if (!call || call.id !== this.id || !this.pc || call.state === 'ended') return;
+    const v = this.#v();
+    for (const s of call.signals) {
+      if (!VIDEO_TYPS.includes(s.typ) || s.n <= v.applied) continue;
+      v.applied = s.n;
+      try {
+        if (s.typ === 'vstate' && s.seq > v.theirSeq) {
+          v.theirSeq = s.seq;
+          if (v.theirs === 'off' && s.cam !== 'off') v.since = this.now();
+          v.theirs = s.cam;
+          // Their camera on and no video connection yet: the caller makes one (this side's camera may stay off).
+          if (s.cam !== 'off' && !v.pc && this.call?.dir === 'out' && !this.reconnecting) await this.#vOffer();
+        } else if (s.typ === 'voffer' && this.call?.dir === 'in' && s.seq > v.seq) await this.#vAnswer(v, s);
+        else if (s.typ === 'vanswer' && this.call?.dir === 'out' && s.seq === v.seq && v.pc && !v.answered) {
+          await v.pc.setRemoteDescription({ type: 'answer', sdp: noMdns(s.sdp) });
+          v.hasRemote = true; v.answered = true;
+          this.#stop('vwait');
+          for (const c of v.pending.splice(0)) await this.#vAdd(v, c);
+          await this.#vSend();
+        } else if (s.typ === 'vcands') {
+          if (s.seq === v.seq && v.pc) for (const c of s.cands) await this.#vAdd(v, c);
+          else if (s.seq > v.seq) v.early = { seq: s.seq, cands: s.cands };
+        }
+      } catch (e) { v.error = this.#vErr(e); }
+      if (this.v !== v) return;
+    }
+    this.#changed();
+  }
+  /**
+   * Every statsMs while video is in this call: audio first. Weak (the call Reconnecting, its bitrate stepped down, its loss
+   * at 5 % or its round trip at 400 ms, the video's own loss at 10 %, the video connection down): this side stops sending
+   * video at once ("Video paused: weak connection"); VIDEO_CLEAN clean reads in a row: it sends again. A video connection
+   * down RETRY_MS while the call is connected: the caller makes a fresh one (a network change restarted only the call's).
+   */
+  async #vWatch() {
+    const v = this.v;
+    if (!v) return;
+    let vloss = null;
+    const pc = v.pc;
+    if (pc && v.answered) {
+      try {
+        const r = await pc.getStats();
+        r.forEach((x) => { if (x.type === 'remote-inbound-rtp' && x.kind === 'video' && typeof x.fractionLost === 'number') vloss = Math.max(vloss ?? 0, x.fractionLost); });
+        v.relayed = relayedOf(r);
+      } catch {}
+    }
+    if (this.v !== v) return;
+    // Not connected: counted weak only once it had been (a connection still being made sends nothing anyway); either way,
+    // down RETRY_MS while the call is connected, the caller makes a fresh one.
+    const st = pc?.iceConnectionState, stuck = Boolean(pc && v.answered && !['connected', 'completed'].includes(st));
+    if (pc && !stuck && v.answered) v.up = true;
+    const down = stuck && v.up === true;
+    v.downAt = stuck ? v.downAt || this.now() : 0;
+    const loss = this.loss ?? 0, rtt = this.rtt ?? 0;
+    const weak = this.reconnecting || this.bps < MAX_BPS || loss >= 0.05 || rtt >= 0.4 || (vloss ?? 0) >= 0.1 || (down && v.mine === 'on');
+    const clean = !this.reconnecting && this.bps >= MAX_BPS && loss < 0.02 && rtt < 0.3 && (vloss ?? 0) < 0.05 && !down;
+    if (v.mine === 'on' && v.paused !== 'away') {
+      if (weak) {
+        v.clean = 0;
+        if (v.paused !== 'weak') { v.paused = 'weak'; await this.#vRun(async () => { await this.#vSend(); this.#vSay(); }); this.#changed(); }
+      } else if (v.paused === 'weak') {
+        v.clean = clean ? v.clean + 1 : 0;
+        if (v.clean >= VIDEO_CLEAN) { v.paused = null; v.clean = 0; await this.#vRun(async () => { await this.#vSend(); this.#vSay(); }); this.#changed(); }
+      } else await this.#vRun(() => this.#vSend());   // the cap follows the path (TURN: lower)
+    }
+    const wanted = v.mine === 'on' || v.theirs !== 'off';
+    if (this.call?.dir === 'out' && wanted && !this.reconnecting && v.downAt && this.now() - v.downAt >= this.o.retryMs && this.now() - v.rebuilt >= this.o.retryMs) { v.rebuilt = this.now(); void this.#vRun(() => this.#vOffer()); }
+    if (this.v === v) this.#start('vwatch', this.o.statsMs, () => this.#vWatch());
+  }
+  /** The call ended (or a new one began): the video connection closed, the camera stopped, both elements emptied. */
+  #vEnd() {
+    const v = this.v;
+    this.v = null;
+    this.#stop('vwatch'); this.#stop('vwait');
+    if (!v) return;
+    this.#vDrop(v);
+    this.#vTracks(v);
   }
 }

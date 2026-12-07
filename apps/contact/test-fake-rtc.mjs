@@ -99,3 +99,41 @@ export function fakeNet({ lateMs = 60, connectMs = 15 } = {}) {
   net.heal = () => { net.blocked = false; for (const p of net.pcs) p.try(); };
   return net;
 }
+
+// Video (test-call-video.mjs, test-web.mjs's video call): withVideo(net) gives net.RTC transceivers, as call.mjs's second
+// connection uses them (addTransceiver, getTransceivers, a sender's replaceTrack and parameters), an SDP with one video
+// stream on a connection that has one, a remote video stream at connection, getStats of kind video (net.vloss, else
+// net.loss); net.camera(facing) a stream with one video track; net.transceivers counts addTransceiver calls. A connection
+// with no transceiver is fakeNet's, byte for byte.
+export function withVideo(net) {
+  const Base = net.RTC;
+  net.transceivers = 0; net.cameras = [];
+  class VTrack { constructor(kind, facing) { this.kind = kind; this.facing = facing; this.enabled = true; this.stopped = false; this.id = `t${++seq}`; } stop() { this.stopped = true; } }
+  const tr = (kind, direction) => ({ kind, direction, mid: '0', codecs: null, setCodecPreferences(c) { this.codecs = c; },
+    sender: { track: null, p: { encodings: [{}] }, replaced: 0, async replaceTrack(t) { this.track = t; this.replaced++; }, getParameters() { return JSON.parse(JSON.stringify(this.p)); }, async setParameters(p) { this.p = JSON.parse(JSON.stringify(p)); } },
+    receiver: { track: new VTrack(kind) } });
+  class VPC extends Base {
+    constructor(cfg) { super(cfg); this.transceivers = []; }
+    addTransceiver(kind, init = {}) { net.transceivers++; const t = tr(kind, init.direction ?? 'sendrecv'); this.transceivers.push(t); return t; }
+    getTransceivers() { return this.transceivers; }
+    sdp(type) {
+      const s = super.sdp(type);
+      if (!this.transceivers.length) return s;
+      return s.replace('m=audio 9 UDP/TLS/RTP/SAVPF 111', 'm=video 9 UDP/TLS/RTP/SAVPF 96').replace('a=rtpmap:111 opus/48000/2', 'a=rtpmap:96 VP8/90000')
+        .replace('a=fmtp:111 minptime=10;useinbandfec=1\r\n', '').replace('a=sendrecv', `a=${this.transceivers[0].direction}`);
+    }
+    async setRemoteDescription(d) { if (/^m=video/m.test(d.sdp) && !this.transceivers.length) this.transceivers.push(tr('video', 'recvonly')); return super.setRemoteDescription(d); }
+    emit(t, ev = {}) {
+      if (t === 'track' && this.transceivers.length) { const track = new VTrack('video'); ev = { streams: [{ id: ev.streams?.[0]?.id, video: true, getVideoTracks: () => [track], getTracks: () => [track] }] }; }
+      return super.emit(t, ev);
+    }
+    async getStats() {
+      const r = await super.getStats();
+      if (!this.transceivers.length) return r;
+      return new Map([...r].map(([k, x]) => [k, x.kind === 'audio' ? { ...x, kind: 'video', ...(x.type === 'remote-inbound-rtp' && { fractionLost: net.vloss ?? net.loss }) } : x]));
+    }
+  }
+  net.RTC = VPC;
+  net.camera = async (facing = 'user') => { const t = new VTrack('video', facing); net.cameras.push(t); return { id: `c${++seq}`, getVideoTracks: () => [t], getTracks: () => [t], getAudioTracks: () => [] }; };
+  return net;
+}

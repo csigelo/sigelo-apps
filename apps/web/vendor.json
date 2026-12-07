@@ -135,7 +135,7 @@
   },
   "vendor/contact/call.mjs": {
    "from": "apps/contact/call.mjs",
-   "sha256": "2321cd530fb105a2999c117cacbec31ace302ca20fcef95d4a8b7dd6c5038bc8"
+   "sha256": "4594f704790bf620263bd058e2370070f8b1ddb5d5a40d2718fe6f9cf44def06"
   },
   "vendor/contact/carrier.mjs": {
    "from": "apps/contact/carrier.mjs",
@@ -359,11 +359,11 @@
   },
   "vendor/ui.css": {
    "from": "apps/agent/ui.css",
-   "sha256": "8a0625cf4ce1e5854393667adfea72b70e653d7b74d88651a085556ccadc35aa"
+   "sha256": "19c48b3e5779142f199a6109171c91060abd6f0a4780770fdfb67b7586634583"
   },
   "vendor/ui.js": {
    "from": "apps/agent/ui.js",
-   "sha256": "d24fba983255c3cc4b63bd7edd9202ba59cbbb1f7a792cd14e9febfe0888795a"
+   "sha256": "ae8f8df2289d17a0c65be6a615eb5b58556eda017fef98544f3d7e83e8000930"
   }
  }
 }

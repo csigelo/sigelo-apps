@@ -5911,9 +5911,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   // "Can call me" switch and the Settings default.
   {
     const CM = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'call.mjs')).href);
-    const { fakeNet } = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'test-fake-rtc.mjs')).href);
+    const { fakeNet, withVideo } = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'test-fake-rtc.mjs')).href);
     const PO = { gatherMs: 30, lateMs: 150, iceMs: 1500, disconnectedMs: 300, retryMs: 600, lostMs: 3000, statsMs: 80, pollMs: 40 };
-    const net = fakeNet(), world = {};
+    const net = withVideo(fakeNet()), world = {};
     const CALLMOD = { ...CM, Phone: class extends CM.Phone { constructor(x) { super({ ...x, o: PO }); } } };
     const pageOf = (name, peerName, { route = false, hist = false, ringback = false, standby = false, did = null } = {}) => {
       const P = { name, routeAsked: [], backs: [], rbSound: true, acs: [], R: { current: 'bluetooth', available: ['earpiece', 'speaker', 'bluetooth'], held: false }, did: did ?? `did:sigelo:z${name}00000000000000000000000000000000000000000`, lines: [], seq: 1, settings: { calls: true }, allow: {}, sent: [] };
@@ -5968,7 +5968,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         createOscillator() { const o = { frequency: { value: 0 }, connect: (x) => x, start() {}, stop() {} }; this.oscs.push(o); return o; }
         close() { this.closed = true; return Promise.resolve(); } }
       const sb = { ...sandbox, document: d, setInterval: (f, ms) => { iv.push([f, ms]); return iv.length; }, history: HS, addEventListener: (t, f) => { (lis.get(t) ?? lis.set(t, []).get(t)).push(f); }, AudioContext: AC, sigeloUiTest: (t) => { sb.ui = t; },
-        RTCPeerConnection: net.RTC, navigator: { clipboard: { writeText: async () => {} }, mediaDevices: { getUserMedia: async (c) => { P.asked = c; return net.media(); } } },
+        RTCPeerConnection: net.RTC, navigator: { clipboard: { writeText: async () => {} }, mediaDevices: { getUserMedia: async (c) => {
+          // A call's camera (video only): refused as a browser refuses (P.camDeny), else the fake's; the microphone as before.
+          if (c?.video) { P.vasked = c; if (P.camDeny) throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }); return net.camera(c.video.facingMode); }
+          P.asked = c; return net.media(); },
+        // The phone app (alice) has a front and a back camera; bob's tab one.
+        enumerateDevices: async () => (route ? [{ kind: 'videoinput' }, { kind: 'videoinput' }, { kind: 'audioinput' }] : [{ kind: 'videoinput' }]) } },
         // A standby's page asks its Phone for ICE_MS + PROXY_MS (kept here, the fast timers otherwise).
         sigeloCall: standby ? { ...CM, Phone: class extends CM.Phone { constructor(x) { P.phoneO = x.o; super({ ...x, o: { ...PO, ...(x.o && { iceMs: PO.iceMs + x.o.iceMs - CM.ICE_MS }) } }); } } } : CALLMOD,
         localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } },
@@ -6108,6 +6113,72 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     A.sb.ui.go('chat', B.did); await settle(); await A.poll(); await A.poll();
     ok(A.root.all().some((e) => e.className === 'callline out' && e.textContent.includes('Call · 0:0')), 'calls: the line in the chat, as a call line (never a bubble)');
     await sleep(1300);
+    // ---- Video (design/calls.md "Video"): Camera beside Mute (the camera asked at the tap only), the far end full screen,
+    // this side in a tile (dragged to a corner, or a tap to the next one), Switch camera with two cameras, "alice turned the
+    // camera on", Back to the bar (this side's camera stopped, nothing sent, still receiving), a weak link's pause, the camera
+    // off, a refused camera (the call stays audio), the end. Video off on both sides: the screen as an audio call's.
+    {
+      await A.sb.ui.go('chat', B.did); await settle(); await A.poll();
+      await A.callBtn()?.click(); await settle();
+      ok(await waitFor(() => B.cbtn('Accept')), 'video: a call rings');
+      await B.cbtn('Accept').click(); await settle();
+      ok(await waitFor(() => A.shows('· Direct') && B.shows('· Direct')), 'video: the call active');
+      const cam = (P) => P.screen()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Camera');
+      const tileOf = (P) => P.screen()?.all().find((e) => String(e.className).startsWith('calltile'));
+      const stageOf = (P) => P.screen()?.all().find((e) => e.className === 'callvid');
+      const labels = (P) => P.screen()?.all().find((e) => e.className === 'btns')?.all().filter((e) => e.tagName === 'BUTTON').map((e) => e.attrs['aria-label'] ?? e.textContent) ?? [];
+      ok(cam(A)?.attrs['aria-pressed'] === 'false' && cam(A).textContent === 'Camera' && !tileOf(A) && !stageOf(A) && A.screen().attrs['data-video'] === undefined && A.vasked === undefined
+        && labels(A).slice(0, 2).join() === 'Mute,Camera' && labels(A).at(-1) === 'Hang up' && !A.cbtn('Switch camera') && A.shows('· Direct') && A.screen().all().some((e) => e.className === 'av lg' || String(e.className).includes('lg')),
+        'video: off both sides: the screen as an audio call\'s (the picture, the timer, Mute, the output, Hang up) with Camera beside Mute; nothing asked', labels(A).join());
+      await cam(A).click(); await settle();
+      ok(A.vasked?.video?.facingMode === 'user' && A.vasked.audio === false && A.vasked.video.frameRate?.max === 15 && A.vasked.video.width?.ideal === 320, 'video: Camera asks the camera at the tap: the front one, 320 wide, 15 fps, no microphone', JSON.stringify(A.vasked));
+      ok(await waitFor(() => tileOf(A) && cam(A)?.attrs['aria-pressed'] === 'true' && tileOf(A).className.includes('mirror')), 'video: this side in a tile (mirrored: the front camera), Camera pressed');
+      ok(await waitFor(() => stageOf(B) && B.screen().attrs['data-video'] === '' && B.shows('alice turned the camera on')), 'video: the callee: alice full screen, "alice turned the camera on"', B.screen()?.textContent);
+      ok(A.screen().attrs['data-video'] === undefined && !stageOf(A), 'video: the caller: bob\'s camera off, no full-screen video there (the picture as before)');
+      const c0 = tileOf(A).className;
+      await tileOf(A).click(); await settle();
+      ok(c0.includes('c0') && tileOf(A).className.includes('c1') && tileOf(A).attrs['aria-label'] === 'Your camera. Tap to move it to another corner.', 'video: the tile, a button: a tap moves it to the next corner (no drag needed)', tileOf(A).className);
+      A.sb.innerWidth = 400; A.sb.innerHeight = 800;
+      const ev = (t, x, y) => { for (const f of tileOf(A).on[t] ?? []) f({ clientX: x, clientY: y, pointerId: 1 }); };
+      ev('pointerdown', 60, 120); ev('pointermove', 200, 400); ev('pointermove', 370, 700);
+      ok(String(tileOf(A).style.transform).startsWith('translate('), 'video: the tile follows a drag');
+      ev('pointerup', 370, 700); await settle();
+      await tileOf(A).click(); await settle();
+      ok(tileOf(A).className.includes('c3') && tileOf(A).style.transform === '', 'video: let go near the bottom right: it settles in that corner (the click after a drag moves nothing)', tileOf(A).className);
+      ok(await waitFor(() => A.cbtn('Switch camera')) && !B.cbtn('Switch camera'), 'video: Switch camera where the device has two cameras; not in a tab with one (and not before the camera is on)');
+      await A.cbtn('Switch camera').click(); await settle();
+      ok(await waitFor(() => A.vasked.video.facingMode === 'environment' && tileOf(A) && !tileOf(A).className.includes('mirror')), 'video: Switch camera: the back one, not mirrored');
+      await cam(B).click(); await settle();
+      ok(await waitFor(() => stageOf(A) && A.screen().attrs['data-video'] === '' && tileOf(B) && A.shows('bob turned the camera on')), 'video: both on: each sees the other full screen and itself in the tile', A.screen()?.textContent);
+      // Back: the bar (as for an audio call), this side's camera stopped and nothing sent; the far end's video still received.
+      await A.cbtn('Back to the chat')?.click(); await settle(); await sleep(30); await settle();
+      ok(A.screen().hidden === true && A.barOn() && /^In a call with bob · \d+:\d\d · tap to return$/.test(A.bar()?.textContent ?? ''), 'video: Back: the screen hidden, the call bar as for an audio call', A.bar()?.textContent);
+      ok(await waitFor(() => B.shows('alice\'s video is paused')) && net.cameras.filter((t) => t.facing === 'environment').every((t) => t.stopped) && stageOf(A)?.srcObject,
+        'video: away, this side\'s camera stopped and nothing sent (bob sees "alice\'s video is paused"); bob\'s video still received', B.screen()?.textContent);
+      await A.bar()?.all().find((e) => e.className === 'callbar-go')?.click(); await settle();
+      ok(await waitFor(() => !B.shows('video is paused') && tileOf(A) && net.cameras.at(-1).facing === 'environment' && !net.cameras.at(-1).stopped), 'video: back on the screen: the camera again, sending, the tile back');
+      // A weak link: video paused before audio suffers; then back.
+      net.loss = 0.2;
+      ok(await waitFor(() => A.shows('Video paused: weak connection') && B.shows('Video paused: weak connection')), 'video: a weak link: "Video paused: weak connection" on both screens', A.screen()?.textContent);
+      ok(A.shows('Hang up') && A.line.view()?.state === 'active', 'video: the call goes on');
+      net.loss = 0;
+      ok(await waitFor(() => !A.shows('Video paused') && !B.shows('Video paused'), 6000), 'video: clean again: sending again');
+      // The camera off: the tile here goes, alice's video there goes; bob's still shown here.
+      await cam(A).click(); await settle();
+      ok(await waitFor(() => !tileOf(A) && cam(A)?.attrs['aria-pressed'] === 'false' && !stageOf(B) && B.screen().attrs['data-video'] === undefined && stageOf(A)), 'video: Camera off: the tile gone, alice\'s video gone on bob\'s screen, bob\'s still on alice\'s');
+      // A refused camera (bob's browser): said, the call stays audio.
+      await cam(B).click(); await settle();
+      ok(await waitFor(() => !tileOf(B) && !stageOf(A)), 'video: bob\'s camera off too: both screens as an audio call\'s');
+      B.camDeny = true;
+      await cam(B).click(); await settle();
+      ok(await waitFor(() => B.shows('The camera is off for this page: allow it in the browser\'s site settings, then tap Camera.')) && !tileOf(B) && cam(B)?.attrs['aria-pressed'] === 'false' && B.line.view()?.state === 'active',
+        'video: the camera refused: said on the screen, Camera not pressed, the call goes on as audio', B.screen()?.textContent);
+      await A.cbtn('Hang up').click(); await settle();
+      ok(await waitFor(() => B.shows('Call ended')) && net.cameras.every((t) => t.stopped) && ![...net.pcs].length, 'video: Hang up: the call and its video end, every camera stopped, every connection closed');
+      ok(await waitFor(() => A.screen()?.hidden === true && B.screen()?.hidden === true), 'video: then the call screen goes');
+      B.camDeny = false;
+      await sleep(1300);
+    }
     // Ringback where it cannot sound (the phone app's shell says sound: false): said on the screen, the headset named.
     A.rbSound = false; A.R.available = ['earpiece', 'speaker', 'bluetooth']; A.R.current = 'bluetooth';
     await A.sb.ui.go('chat', B.did); await settle(); await A.poll();

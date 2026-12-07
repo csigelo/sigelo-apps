@@ -484,6 +484,9 @@
     no_camera_app: t.k('No camera app found here.'),
     camera_permission: t.k('The camera is off for Sigelo. Allow it, then try again.'),
     camera_blocked: t.k('The camera is off: allow it in the app\'s settings, then try again.'),
+    // a call's video (design/calls.md "Video")
+    video_none: t.k('No video from their app: it may need an update.'),
+    relay_only: t.k('Relay only is on and this relay offers no relay path.'),
     notify_permission: t.k('Notifications are off for Sigelo. Switch them on in the system settings.'),
     // the market (MARKET.md, UI-API.md "Market")
     market_price: t.k('Enter a price like 18.90'),
@@ -6527,10 +6530,18 @@
   // too: outgoing ("Calling X… · tap to return", Hang up; its chat shown), incoming ("X is calling · tap to return",
   // Answer, Decline; the screen the user was on stays); the ring and the ringback sound on as on the screen.
   const callLib = lazy('/call.mjs');
-  const CALL = { phone: null, made: false, el: null, out: null, tone: null, back: null, endAt: 0, endId: null, to: null, outputs: false, min: false, minId: null, entry: false, popping: false, bar: null };
+  const CALL = { phone: null, made: false, el: null, out: null, tone: null, back: null, endAt: 0, endId: null, to: null, outputs: false, min: false, minId: null, entry: false, popping: false, bar: null,
+    vid: null, vidSt: null, pre: null, preSt: null, tile: null, corner: 0, cams: 0, drag: null };
   const callsHere = () => !SHELL && (backend === http || Boolean(LOCAL && LOCAL.mode?.())) && S.snap?.call !== undefined
     && typeof globalThis.RTCPeerConnection === 'function' && typeof navigator.mediaDevices?.getUserMedia === 'function';
   const micErr = (e) => Object.assign(new Error(String(e?.message ?? e)), { check: e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'mic_permission' : e?.check ?? 'no_mic' });
+  const camErr = (e) => Object.assign(new Error(String(e?.message ?? e)), { check: e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'camera_permission' : e?.check ?? 'no_camera' });
+  /** A call's camera (front: user, back: environment), 320 × 240 at 15 fps (call.mjs VIDEO); the cameras counted for Switch camera. */
+  async function camNow(facing) {
+    const st = await navigator.mediaDevices.getUserMedia({ video: { ...CALL.lib.VIDEO, facingMode: facing }, audio: false }).catch((e) => { throw camErr(e); });
+    void Promise.resolve(navigator.mediaDevices.enumerateDevices?.()).then((l) => { if (Array.isArray(l)) { CALL.cams = l.filter((d) => d.kind === 'videoinput').length; if (CALL.phone) callDraw(CALL.phone.view()); } }).catch(() => {});
+    return st;
+  }
   /** The page's Phone, made once (call.mjs, or the test's globalThis.sigeloCall). */
   async function phoneNow() {
     if (CALL.phone || CALL.made) return CALL.phone;
@@ -6543,6 +6554,8 @@
       onState: (v) => callDraw(v), onStream: (st) => callOut(st),
       // A standby (multi-device): its signalling goes through the seat, one more relay hop each way; ICE waits that much longer.
       ...(S.snap?.standby && typeof C.PROXY_MS === 'number' && { o: { iceMs: C.ICE_MS + C.PROXY_MS } }) });
+    // Video (design/calls.md "Video"): the camera asked only at the Camera tap; the far end's video and this side's preview.
+    if (typeof CALL.phone.useVideo === 'function' && C.VIDEO) CALL.phone.useVideo({ camera: camNow, onVideo: (st) => callVid(st), onPreview: (st) => callPre(st) });
     return CALL.phone;
   }
   /** At every poll: the heartbeat, and an incoming ring found. */
@@ -6575,6 +6588,66 @@
     if (!CALL.out) CALL.out = h('audio', { autoplay: true, 'aria-hidden': 'true' });
     try { CALL.out.srcObject = stream; if (stream) void CALL.out.play?.()?.catch?.(() => {}); } catch {}
   }
+  /** The far end's video: one <video> behind the call screen (muted: the sound is the call's own <audio>), never recorded. */
+  function callVid(stream) {
+    if (!CALL.vid) CALL.vid = h('video', { class: 'callvid', autoplay: true, playsInline: true, muted: true, 'aria-hidden': 'true' });
+    CALL.vidSt = stream ?? null;
+    try { CALL.vid.srcObject = stream ?? null; if (stream) void CALL.vid.play?.()?.catch?.(() => {}); } catch {}
+    if (CALL.phone) callDraw(CALL.phone.view());
+  }
+  /** This side's camera, in the small tile (mirrored for the front camera). */
+  function callPre(stream) {
+    if (!CALL.pre) CALL.pre = h('video', { autoplay: true, playsInline: true, muted: true, 'aria-hidden': 'true' });
+    CALL.preSt = stream ?? null;
+    try { CALL.pre.srcObject = stream ?? null; if (stream) void CALL.pre.play?.()?.catch?.(() => {}); } catch {}
+    if (CALL.phone) callDraw(CALL.phone.view());
+  }
+  /**
+   * The preview tile: a button over the far end's video, in a corner (top right first). Drag it anywhere, it settles in the
+   * nearest corner; a tap (or Enter) moves it to the next corner, the same without dragging (WCAG 2.5.7).
+   */
+  function callTile(vd) {
+    const tile = CALL.tile ?? (CALL.tile = h('button', { type: 'button', class: 'calltile c0', 'aria-label': t('Your camera. Tap to move it to another corner.'),
+      onclick: () => { if (CALL.drag?.moved) { CALL.drag = null; return; } CALL.drag = null; CALL.corner = (CALL.corner + 1) % 4; if (CALL.phone) callDraw(CALL.phone.view()); },
+      onpointerdown: (e) => { CALL.drag = { x: e.clientX, y: e.clientY, moved: false }; try { tile.setPointerCapture?.(e.pointerId); } catch {} },
+      onpointermove: (e) => {
+        const d = CALL.drag;
+        if (!d) return;
+        const dx = e.clientX - d.x, dy = e.clientY - d.y;
+        if (!d.moved && Math.hypot(dx, dy) < 8) return;
+        d.moved = true;
+        if (tile.style) tile.style.transform = `translate(${dx}px, ${dy}px)`;
+      },
+      onpointerup: (e) => {
+        const d = CALL.drag;
+        if (!d?.moved) return;
+        if (tile.style) tile.style.transform = '';
+        const w = globalThis.innerWidth ?? 0, hh = globalThis.innerHeight ?? 0;
+        // The corner nearest where it was let go: 0 top right, 1 top left, 2 bottom left, 3 bottom right.
+        const left = e.clientX < w / 2, top_ = e.clientY < hh / 2;
+        CALL.corner = top_ ? (left ? 1 : 0) : (left ? 2 : 3);
+        if (CALL.phone) callDraw(CALL.phone.view());
+      } }));
+    tile.className = `calltile c${CALL.corner}${vd.facing === 'user' ? ' mirror' : ''}`;
+    if (CALL.pre && CALL.pre.parentNode !== tile) put(tile, CALL.pre);
+    return tile;
+  }
+  /** What the screen says of video: the camera refused or missing, a pause, their camera just turned on (5 s). */
+  function callVideoNote(vd, name) {
+    const e = vd?.error;
+    if (e) {
+      if (e.check === 'camera_permission') return v0().can?.mic ? t('The camera is off for Sigelo: tap Camera again, or allow it in the app\'s settings.') : t('The camera is off for this page: allow it in the browser\'s site settings, then tap Camera.');
+      if (e.check === 'no_camera') return t('No camera found here.');
+      if (e.check === 'video_none') return t('No video from their app: it may need an update.');
+      return e.check === 'relay_only' ? t('Relay only is on and this relay offers no relay path.') : t('The camera could not start.');
+    }
+    if (vd?.mine === 'on' && vd.paused === 'weak') return t('Video paused: weak connection');
+    if (vd?.theirs === 'on' && vd.theirsPaused) return t('{name}\'s video is paused', { name });
+    if (vd?.theirs === 'on' && Date.now() - (vd.since ?? 0) < 5000) return t('{name} turned the camera on', { name });
+    return null;
+  }
+  // The page hidden (another app, the screen off): this side's camera stopped and nothing sent; back: as before.
+  globalThis.document?.addEventListener?.('visibilitychange', () => { const p = CALL.phone; if (p?.v) void p.videoAway(Boolean(document.hidden) || CALL.min); });
   /** A ring in the page itself where no shell rings (a tab): a soft two-tone every 2 s while it rings. */
   function callTone(on) {
     if (!on) { if (CALL.tone) { clearInterval(CALL.tone.t); try { void CALL.tone.ctx.close(); } catch {} CALL.tone = null; } return; }
@@ -6616,6 +6689,7 @@
     if (!c || !v.live) return;
     if (c.dir === 'in' && c.state === 'incoming') stay = true;   // a ring minimised: the screen the user was on, not the caller's chat
     CALL.min = true; CALL.minId = c.id; CALL.outputs = false;
+    if (v.video?.mine === 'on' || v.video?.theirs === 'on') void CALL.phone.videoAway(true);   // video: nothing sent while away (battery), still received
     callDraw(v);
     if (!stay && !L.locked && contactBy(c.did) && !(S.view === 'chat' && top()?.arg === c.did)) void go('chat', c.did);
   }
@@ -6628,6 +6702,7 @@
   /** The call bar's tap: the call screen again. */
   function callReturn() {
     CALL.min = false;
+    if (CALL.phone?.v && !globalThis.document?.hidden) void CALL.phone.videoAway(false);
     if (CALL.phone) callDraw(CALL.phone.view());
   }
   /** The bar over every screen while away from a live call (v), or none (null). */
@@ -6689,6 +6764,18 @@
     return h('button', { type: 'button', class: `ib callout${now === 'speaker' ? ' on' : ''}`, 'aria-label': t('Audio output: {v}', { v: t(OUTPUT[now][0]) }), ...(others.length > 1 && { 'aria-expanded': CALL.outputs ? 'true' : 'false' }),
       onclick: () => { if (others.length === 1) pick(others[0]); else { CALL.outputs = !CALL.outputs; if (p) callDraw(p.view()); } } }, icon(OUTPUT[now][1]), t(OUTPUT[now][0]));
   }
+  /** Camera, beside Mute: where this page has a camera (a tab, the phone app); pressed while this side sends video. */
+  function callCam(v, p) {
+    const vd = v.video;
+    if (!vd?.can) return null;
+    const on = vd.mine === 'on';
+    return h('button', { type: 'button', class: `ib callcam${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false', 'aria-label': t('Camera'), onclick: () => void p?.video(!on) }, icon('camera'), t('Camera'));
+  }
+  /** Switch camera (front, back): while this side's camera is on and the device has two. */
+  function callFlip(v, p) {
+    if (v.video?.mine !== 'on' || CALL.cams < 2) return null;
+    return h('button', { type: 'button', class: 'ib callflip', 'aria-label': t('Switch camera'), onclick: () => void p?.flip() }, icon('reset'), t('Switch camera'));
+  }
   /** The choices, below the buttons, once the output control was opened (three or more outputs). */
   function callOutputs(v, p) {
     const r = v.route, there = r?.available ?? [];
@@ -6741,6 +6828,7 @@
     else if (c?.state === 'active') {
       line = h('span', null, h('b', { class: 'calltime' }, mss(c.secs ?? 0)), v.relayed ? t(' · Via relay ') : t(' · Direct '), callBars(v.quality));
       btns = [h('button', { type: 'button', class: `ib callmute${v.muted ? ' on' : ''}`, 'aria-pressed': v.muted ? 'true' : 'false', 'aria-label': v.muted ? t('Unmute') : t('Mute'), onclick: () => p?.mute(!v.muted) }, icon('mic'), v.muted ? t('Unmute') : t('Mute')),
+        callCam(v, p), callFlip(v, p),
         callOutput(v, p),
         btn(t('Hang up'), () => p?.hangup(), { kind: 'danger' })];
     }
@@ -6749,9 +6837,14 @@
     if (live && v.held) line = h('span', null, line, t(' · On hold: another call'));
     if (CALL.out) CALL.out.muted = Boolean(live && v.held);
     if (!live) CALL.outputs = false;
+    // Video: the far end's full screen while it sends, this side's preview in a tile; both off: the screen as an audio call.
+    const vd = live && c.state === 'active' ? v.video : null, stage = vd?.theirs === 'on' && !vd.theirsPaused && CALL.vidSt ? CALL.vid : null;
+    const tile = vd?.mine === 'on' && CALL.preSt ? callTile(vd) : null, vnote = vd ? callVideoNote(vd, name) : null;
+    if (stage) { el.setAttribute?.('data-video', ''); head.splice(0, 1); } else el.removeAttribute?.('data-video');
+    if (vnote) line = h('span', null, line, h('span', { class: 'callnote' }, ` · ${vnote}`));
     const awayT = ringing ? t('Back') : t('Back to the chat');   // a ring minimised stays on the screen under it
     const away_ = canAway ? h('button', { type: 'button', class: 'ib callaway', 'aria-label': awayT, title: awayT, onclick: callAway }, icon('back')) : null;
-    put(el, away_, h('div', { class: 'callbox' }, head, h('p', { class: 'callstate', 'aria-live': 'polite' }, line), ended ? null : words, h('div', { class: 'btns' }, btns), live ? callOutputs(v, p) : null, CALL.out));
+    put(el, stage, away_, tile, h('div', { class: 'callbox' }, head, h('p', { class: 'callstate', 'aria-live': 'polite' }, line), ended ? null : words, h('div', { class: 'btns' }, btns), live ? callOutputs(v, p) : null, CALL.out));
   }
 
   // ================================================================ NOTIFICATIONS (the sender's name only, never the text)
