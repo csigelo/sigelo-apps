@@ -78,7 +78,7 @@ interface Car {
   start(): Promise<void>; stop(): Promise<void>; sync(o?: { wait?: number }): Promise<void>;
   peek(): Item[]; take(pick: (m: Item, tier: string) => boolean): Item[];
   contacts(): { contacts: WatchContact[] };
-  send(to: string, content: string | Record<string, unknown>, o?: { label?: string }): Promise<{ status: string; detail?: string }>;
+  send(to: string, content: string | Record<string, unknown>, o?: { label?: string; local?: boolean }): Promise<{ status: string; detail?: string }>;
   read(items: unknown[], o?: { local?: boolean }): Promise<{ to: string; error?: string }[]>;
   busy(to: string, on: boolean, o?: { local?: boolean; n?: number }): Promise<{ status: string }>;
   takeCalls(): { from: string; name: string; content: unknown }[];
@@ -224,13 +224,18 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     const later = (fn: () => Promise<unknown> | unknown): void => { queue = queue.then(fn).catch((e) => note(`${who}: ${(e as Error).message}`)); };
 
     let carrier: Car;
+    // closed: close() began. From then on nothing here dials the relay: a send on the stopped carrier would log in a
+    // session of its own under this identity, which closes the next watcher's (the relay keeps one) and takes the
+    // messages meant for it (CI: a host closed before its login check answered sent its settings that way, and the
+    // next host's first message went to that session, never to a turn).
+    let closed = false;
     // Queued in the outbox and sent on this session (a round now): a direct send while the session is still
     // connecting (start() does not wait for it) would log in a second one, and the relay keeps one.
     const mark = async (items: unknown[]): Promise<void> => {
       try {
         const r = await carrier.read(items, { local: true });
         for (const x of r) if (x.error) note(`${who}: read mark to ${x.to}: ${x.error}`);
-        if (r.length > 0) void carrier.sync().catch(() => {});
+        if (r.length > 0 && !closed) void carrier.sync().catch(() => {});
       } catch (e) { note(`${who}: read marks: ${(e as Error).message}`); }
     };
     const tierOf = (m: Item): Item | undefined => carrier.peek().find((x) => same(x, m));
@@ -505,13 +510,14 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     const kicks = kickPath(path), onKick = (): void => { void engine?.kick(); askRound(); carrier.sync().then(() => { linkRound(); groupTurn(); }, () => {}); };
     watchFile(kicks, { interval: KICK_MS, persistent: false }, onKick);
     watchFile(path, { interval: RELOAD_MS, persistent: false }, reload);
-    let closed = false;
     return {
       relay: carrier.relay, ended, up,
       contacts: () => carrier.contacts().contacts,
-      send: (to, text, label = '') => carrier.send(to, text, { label }),
+      // Once closed: kept in the outbox for the next session of this identity (local), never sent on one of its own.
+      send: (to, text, label = '') => carrier.send(to, text, { label, local: closed }),
       read: mark,
-      busy: (to, on, n) => carrier.busy(to, on, { n }),
+      // A busy mark once closed: moot (no turn runs here any more), never sent.
+      busy: async (to, on, n) => (closed ? { status: 'skipped' } : carrier.busy(to, on, { n })),
       idle: async () => { await new Promise((r) => setTimeout(r, NOTICE_MS + 50)); await queue; },
       async close() {
         if (closed) return;

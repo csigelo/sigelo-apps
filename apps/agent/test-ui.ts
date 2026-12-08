@@ -770,10 +770,20 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       const an = await B.call('POST', '/api/settings', { alerts: 'none' }), apl = await B.call('POST', '/api/settings', { alerts: 'people' }), aOld = await B.call('POST', '/api/settings', { notify: false });
       ok('ui settings: alerts none / people kept (notify false / true for an older page); an older page\'s notify false → none', an['alerts'] === 'none' && an['notify'] === false && apl['alerts'] === 'people' && apl['notify'] === true && aOld['alerts'] === 'none', JSON.stringify([an, apl, aOld].map((x) => x['alerts'])));
       await B.call('POST', '/api/settings', { alerts: 'all' });
+      // A receipt covers alice's messages sent in its second or before (statusOf: at <= seen_upto, whole seconds). So first bob's
+      // receipt for 'passed on' (sent while his were on) is in, and 'unseen' goes in a later second: else that receipt, late
+      // on a slow machine, turned 'unseen' seen though his page sent none for it.
+      const fwSeen = await until(async () => (await msgsOf(A, bob!.did)).find((m) => m.text === 'passed on' && m.status === 'seen'), 40000);
+      const upto = ((await A.call('GET', '/api/state'))['groups'].contacts as { did: string; seen_upto: number | null }[]).find((c) => c.did === bob!.did)?.seen_upto ?? 0;
+      while (Math.floor(Date.now() / 1000) <= upto) await new Promise((r) => setTimeout(r, 100));
       await A.call('POST', '/api/send', { to: bob!.did, text: 'unseen' });
       const got3 = await until(async () => (await msgsOf(B, acc['contact'].did)).find((m) => m.text === 'unseen'), 40000);
-      await new Promise((r) => setTimeout(r, 4000));   // a seen receipt would take this long at most; a slow machine needs the room
-      ok('ui seen receipts: off on bob\'s page: he reads it, alice keeps one tick (sent)', got3 !== undefined && (await msgsOf(A, bob!.did)).find((m) => m.text === 'unseen')?.status === 'sent');
+      // Its status settled (queued until the relay's acknowledgement came), then room for a receipt that should not come.
+      const st3 = await until(async () => (await msgsOf(A, bob!.did)).find((m) => m.text === 'unseen' && m.status !== 'queued'), 40000);
+      await new Promise((r) => setTimeout(r, 4000));
+      const un = (await msgsOf(A, bob!.did)).find((m) => m.text === 'unseen');
+      ok('ui seen receipts: off on bob\'s page: he reads it, alice keeps one tick (sent)', fwSeen !== undefined && got3 !== undefined && st3 !== undefined && un?.status === 'sent',
+        JSON.stringify([fwSeen?.status, upto, got3 !== undefined, un]));
       await B.call('POST', '/api/settings', { seen_receipts: true });
       // Pictures (UI-API.md "Pictures"): mine end to end to a contact that reads them (bob: his receipts came), a cap of 64 KiB,
       // JPEG or WebP by their bytes; his own, a local one over it, removed; never in the history.

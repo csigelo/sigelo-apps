@@ -1878,10 +1878,14 @@ export async function startHost(o: HostOptions): Promise<Host> {
   // The work folder chosen in the app (the Session card) wins over --cwd while that flag is the one it was chosen under (folderFile).
   const flag = o.cwd === undefined ? '' : resolve(o.cwd), ff = folderFile(folderPath(spool), flag, root), chosen = ff.get();
   let w: Watch | null = null, ready: (v: unknown) => void = () => {}, fail: (e: unknown) => void = () => {};
+  // shut: close() ran the core down. What the core says after that (its login check, its first lines answered late) is a
+  // stopped host's: dropped, never sent (a send then would wait for the next host and say what is no longer so).
+  let shut = false;
   const started = new Promise((ok, no) => { ready = ok; fail = no; });
   started.catch(() => {});
   const op = (): WatchContact | null => (w === null ? null : operatorContact(w.contacts(), operatorsOf(path)));
   const tell = async (text: string, label = ''): Promise<void> => {
+    if (shut) return;
     const c = op();
     if (c === null) throw new Error('no operator contact to send to (pair with the operator first)');
     const r = await w!.send(c.did, text, label);
@@ -1889,6 +1893,7 @@ export async function startHost(o: HostOptions): Promise<Host> {
   };
   // The busy mark (carrier.mjs busy): skipped by the carrier for an operator app that never said it reads them.
   const busy = async (on: boolean, n: number): Promise<void> => {
+    if (shut) return;
     const c = op();
     if (c === null) throw new Error('no operator contact to send to (pair with the operator first)');
     await w!.busy(c.did, on, n);
@@ -1897,6 +1902,7 @@ export async function startHost(o: HostOptions): Promise<Host> {
   // back until then goes once it did (checked every CAPS_POLL_MS).
   let capsDue: Caps | null = null;
   const caps = async (c: Caps): Promise<void> => {
+    if (shut) return;
     const to = op();
     if (to === null || to.host_peer !== true) { capsDue = c; return; }
     capsDue = null;
@@ -1905,6 +1911,7 @@ export async function startHost(o: HostOptions): Promise<Host> {
   };
   // The Session card's answers and events: to an operator whose app takes the settings (host_peer), never as a message.
   const event = async (content: Record<string, unknown>, label: string): Promise<void> => {
+    if (shut) return;
     const to = op();
     if (to === null || to.host_peer !== true) return;
     const r = await w!.send(to.did, content, label);
@@ -1913,6 +1920,7 @@ export async function startHost(o: HostOptions): Promise<Host> {
   const capsTimer = setInterval(() => { const c = capsDue; if (c !== null && w !== null && op()?.host_peer === true) void caps(c).catch((e: Error) => note(`host: settings: ${e.message}`)); }, o.capsMs ?? CAPS_POLL_MS);
   capsTimer.unref();
   const tellObj = async (content: Record<string, string | number | string[]>, label: string): Promise<void> => {
+    if (shut) return;
     const c = op();
     if (c === null) throw new Error('no operator contact to send to (pair with the operator first)');
     const r = await w!.send(c.did, content, label);
@@ -2043,7 +2051,7 @@ export async function startHost(o: HostOptions): Promise<Host> {
   void Promise.race([w.up, new Promise<void>((r) => { upT = setTimeout(r, UP_WAIT_MS); })]).then(() => { clearTimeout(upT); ready(undefined); });
   return {
     relay: w.relay, core, watch: w, ended: w.ended,
-    async close() { clearInterval(capsTimer); await core.close(); await w!.close(); },
+    async close() { clearInterval(capsTimer); await core.close(); shut = true; await w!.close(); },
   };
 }
 

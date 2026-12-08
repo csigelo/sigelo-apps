@@ -746,7 +746,8 @@ const LINK = 'https://example.com/oauth/authorize?code=true&state=xyz';
 const LINK_NOW = 'https://claude.com/cai/oauth/authorize?code=true&client_id=00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference&code_challenge=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde&code_challenge_method=S256&state=ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210_-xyzab';
 const REFUSED_NOW = 'Login failed: That code wasn\'t accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.';
 fakeExe(BIN, 'claude', `const fs = require('fs'), path = require('path'), d = __dirname;
-if (process.argv[2] === 'auth' && process.argv[3] === 'status') { const f = path.join(d, 'status.json'); process.stdout.write(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '{"loggedIn": false, "authMethod": "none"}'); process.exit(0); }
+if (process.argv[2] === 'auth' && process.argv[3] === 'status') { const f = path.join(d, 'status.json'), slow = path.join(d, 'slow');
+  if (fs.existsSync(slow)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(fs.readFileSync(slow, 'utf8'))); process.stdout.write(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '{"loggedIn": false, "authMethod": "none"}'); process.exit(0); }
 fs.writeFileSync(path.join(d, 'args'), process.argv.slice(2).join(' ') + '\\n');
 fs.writeFileSync(path.join(d, 'browser'), String(process.env.BROWSER));
 const now = fs.existsSync(path.join(d, 'wording'));
@@ -1536,9 +1537,19 @@ try {
   ok('…and /progress off: kept across the restart (the caps\' progress field off, /status "Progress lines: Off")',
     await opGets((s) => s.includes('\nProgress lines: Off\n')) !== undefined && await until(() => host!.core.caps()?.fields.find((x) => x.key === 'progress')?.value === 'off', 20000), JSON.stringify(host.core.caps()?.fields));
   await host.close();
+  // Its login check (the fake `claude auth status`) answers only after the close below, as on a slow machine: what the core
+  // says then is a stopped host's (asserted below the link notice).
+  writeFileSync(join(BIN, 'slow'), '1500');
   host = await H.startHost({ identity: file(V), spool: SPOOL, approveTimeout: 60, backoff: [50, 100], quiet: true, folders: F, cwd: F, noResume: true });
   ok('…the unit\'s --cwd edited since: it wins, the kept choice dropped', await until(() => host!.core.caps()?.session?.folder === FR, 20000) && !existsSync(H.folderPath(SPOOL)), JSON.stringify(host.core.caps()?.session));
   await host.close();
+  rmSync(join(BIN, 'slow'), { force: true });
+  // Closed: a send on its watcher is kept for the next session of this identity, never sent on a session of its own (that
+  // login closed the next host's and took its messages: the next host's first message never became a turn); its core's
+  // lines are dropped.
+  const late = await host.watch.send(wDid, 'sent after close');
+  await host.core.notice('said after close');
+  ok('host closed: a send on its watcher → queued for the next session (no login of its own); its core says nothing more', late.status === 'queued', JSON.stringify(late));
   host = null;
   // A link filed while the host was down (as an inbox beside it files one, link.mjs): at the next start, put before the
   // session's first turn, never sent to the operator; kept told beside the spool, so never again after a restart.
@@ -1551,6 +1562,9 @@ try {
     await cw('send', 'agent', 'hello');
     const first = await opGets((s) => s === 'hi operator', 120000);   // a slow machine: the watcher logs in, the scan runs, then the turn
     const t0 = turns.find((t) => t.endsWith('\n\nhello')) ?? '';
+    ok('…the closed host\'s: its send kept went with the next host; its core\'s line and its late settings never',
+      await opGets((s) => s === 'sent after close') !== undefined && !got.some((m) => m.content === 'said after close')
+        && !got.some((m) => m.label === H.CAPS_LABEL && (m.content as Caps).session?.folder === FR && (m.content as Caps).session?.login.state === 'signed_out'), JSON.stringify(got.map((m) => [m.label, m.content])).slice(0, 2000));
     ok('host on the relay: a link filed while it was down → its notice before the next turn (marked, kin, the purpose and note), the operator gets the answer only',
       first !== undefined && t0.startsWith('<sigelo-link-notice>\nFrom your host, not a message. Your operator linked you with pal (') && t0.includes('your operator\'s agent too')
         && t0.includes('\nPurpose: review the docs\nNote: start with the README\n') && !got.some((m) => JSON.stringify(m).includes('review the docs') || JSON.stringify(m).includes('sigelo-link-notice')), JSON.stringify([turns, got]));
