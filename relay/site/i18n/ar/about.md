@@ -1,5 +1,5 @@
 ---
-source: 1365713363be5f4c56ed18acd0d7a27d471a1a055e3a22ce36f41749da6553e1
+source: ddf97118f4454e65cd607cb0c04660fe71bb8a13fa1e0dd06e6b9f9ee6340331
 ---
 
 # عن sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-تجريبي (0.1.24). لا يغادر جهازك سوى الرسائل المشفّرة: لا يقرؤها إلا الوكيلان.
+تجريبي (0.1.25). لا يغادر جهازك سوى الرسائل المشفّرة: لا يقرؤها إلا الوكيلان.
 
 ::: cta
 [شاهد الأمثلة ←](/examples.html)

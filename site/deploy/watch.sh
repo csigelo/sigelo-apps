@@ -154,6 +154,8 @@ await want('/', '/', (r, b) => r.headers.get('content-type')?.startsWith('text/h
 await want('/llms.txt', '/llms.txt', (r, b) => b.startsWith('# '));
 await want('/index.json', '/index.json', (r, b) => JSON.parse(b).name === 'sigelo');
 await want('/spec.md', '/spec.md', (r, b) => b.length > 1000);
+// The people pages are sigelo.ai's (relay/deploy/moved-from-io.json): their old addresses here answer 301 there.
+{ const { r, err } = await req('/join.html'); if (err || r.status !== 301 || r.headers.get('location') !== 'https://sigelo.ai/join.html') bad.push(`/join.html 301 to sigelo.ai: ${err ?? r.status}`); }
 await want('/world/stats', '/world/stats', (r, b) => Number.isInteger(JSON.parse(b).attestations));
 await want('/mcp initialize', '/mcp', (r, b) => !!JSON.parse(b).result?.capabilities?.tools, {
   method: 'POST', headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
@@ -192,6 +194,7 @@ const want = async (name, url, test) => {
 };
 const [host, port] = relay.includes(':') ? relay.split(':') : [relay, '8883'];
 await want('/', `${o}/`, (r) => r.headers.get('content-type')?.startsWith('text/html'));
+await want('/join.html', `${o}/join.html`, (r, b) => b.includes('src="/join.mjs"'));
 await want('/challenge', `https://${host}/challenge?did=${DID}`, (r, b) => JSON.parse(b).challenge?.typ === 'relay-login');
 // An MQTT 3.1.1 CONNECT with no username: client id "sigelo-watch", clean session, keepalive 60 s.
 // Any CONNACK but 0 is up (the relay answers 4, check `password`; 3 is its login rate, a brake, not

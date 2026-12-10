@@ -1,0 +1,3167 @@
+{
+ "lang": "de",
+ "source": "dadccbc333fb9d477866502bdc72536dc7b0dffbc7c587284d5503348ec7696f",
+ "note": "The strings of de.json the draft is unsure of, for the reviewer: drafter (an ambiguous English, a guess), length (over 2.5 times the English), placeholder (a {name} ui.js fills with English), piece (joined to other text by ui.js). Fix the string in de.json, then delete its entry; the language ships with none left.",
+ "flags": [
+  {
+   "key": " (yours)",
+   "draft": " (von Ihnen)",
+   "why": [
+    "drafter: Fragment after a contact name in a select; gender of the noun unknown, so used neutral „(von Ihnen)“."
+   ]
+  },
+  {
+   "key": " A keeper from 0.1.15 uses it from its next payment; an older one after a restart.",
+   "draft": " Ein Keeper ab 0.1.15 nutzt es ab der nächsten Zahlung, ein älterer erst nach einem Neustart.",
+   "why": [
+    "drafter: „it“ (the saved setting) unclear; rendered as „es“. Same for 15, 17, 18.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Close it there, then try again.",
+   "draft": " Schließen Sie es dort und versuchen Sie es erneut.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " It doesn't answer right now.",
+   "draft": " Er antwortet gerade nicht.",
+   "why": [
+    "drafter: „It“ = the price source (e.g. CoinGecko); assumed masculine „Er“ (der Dienst).",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Places that already checked it still see it as yours until {date}.",
+   "draft": " Stellen, die ihn schon geprüft haben, sehen ihn bis {date} weiter als Ihren.",
+   "why": [
+    "drafter: „it“ = the revoked agent's vouching/attestation; used „ihn … als Ihren“ (der Agent)."
+   ]
+  },
+  {
+   "key": " Signed by you; the keeper checked it and uses it from its next payment.",
+   "draft": " Von Ihnen signiert; der Keeper hat es geprüft und nutzt es ab der nächsten Zahlung.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " The keeper uses it from its next payment.",
+   "draft": " Der Keeper nutzt es ab der nächsten Zahlung.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " This keeper is from before 0.1.15: it uses it after a restart.",
+   "draft": " Dieser Keeper ist älter als 0.1.15: Er nutzt es erst nach einem Neustart.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Your key is sealed by the phone.",
+   "draft": " Ihr Schlüssel ist vom Handy versiegelt.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Your licence here: Pro.",
+   "draft": " Ihre Lizenz hier: Pro.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Your licence here: free tier (no Pro).",
+   "draft": " Ihre Lizenz hier: kostenlose Stufe (kein Pro).",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " and others",
+   "draft": " und andere",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " at today's price",
+   "draft": " zum heutigen Kurs",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " in its account · {amount} left {periodWord}",
+   "draft": " auf seinem Konto · {periodWord} noch {amount} übrig",
+   "why": [
+    "drafter: {periodWord} is filled with „heute“/„diese Woche“/„in {round} h“; reordered to „{periodWord} noch {amount} übrig“. Reads oddly with „in 5 h“."
+   ]
+  },
+  {
+   "key": " left {when}.",
+   "draft": " übrig {when}.",
+   "why": [
+    "drafter: {when} filled from A.when (likely „heute“/„diese Woche“); word order „übrig {when}“ assumed; may need „{when} übrig“."
+   ]
+  },
+  {
+   "key": " left, once",
+   "draft": " gültig, einmalig",
+   "why": [
+    "drafter: Fragment after a countdown („5:00 left, once“); rendered „gültig, einmalig“ – check it reads after the timer.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " that holds your identity",
+   "draft": " mit Ihrer Identität",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " used your last code.",
+   "draft": " hat Ihren letzten Code genutzt.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " wants to introduce ",
+   "draft": " möchte Ihnen vorstellen: ",
+   "why": [
+    "drafter: Followed by the introduced agent's name and „.“; „möchte Ihnen vorstellen: X.“ — check the punctuation join.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " {name} was told in its chat.",
+   "draft": " {name} wurde in seinem Chat informiert.",
+   "why": [
+    "drafter: „its chat“: gender of {name} unknown (person or agent); used „seinem“."
+   ]
+  },
+  {
+   "key": " · Direct ",
+   "draft": " · Direkt ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · On hold: another call",
+   "draft": " · Gehalten: anderer Anruf",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · Reconnecting",
+   "draft": " · Neu verbinden",
+   "why": [
+    "drafter: Status in a call line; „Neu verbinden“ may read as an action, not a state; alternative „Verbindet neu“.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · Reconnecting…",
+   "draft": " · Neu verbinden…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · Via relay ",
+   "draft": " · Über Relay ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · agent",
+   "draft": " · Agent",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · not collected yet",
+   "draft": " · noch nicht abgeholt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · not sent",
+   "draft": " · nicht gesendet",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · paused",
+   "draft": " · pausiert",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · resumed",
+   "draft": " · fortgesetzt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · sending…",
+   "draft": " · wird gesendet…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · tap to return",
+   "draft": " · Tippen zum Zurückkehren",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · via the creator",
+   "draft": " · über den Ersteller",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · waiting to send",
+   "draft": " · wartet auf Versand",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · where the group lives",
+   "draft": " · wo die Gruppe liegt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · your agent",
+   "draft": " · Ihr Agent",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · yours",
+   "draft": " · Ihrer",
+   "why": [
+    "drafter: Fragment after the kind „Agent“; „Ihrer“ assumes masculine (der Agent).",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · {name}'s",
+   "draft": " · von {name}",
+   "why": [
+    "drafter: {name} may be the English fallback „not yours“ (t('not yours')); assumed „von {name}“."
+   ]
+  },
+  {
+   "key": ", not up to date",
+   "draft": ", nicht aktuell",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", or open it with another app",
+   "draft": ", oder öffnen Sie sie mit einer anderen App",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", over the relay",
+   "draft": ", über das Relay",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", paired",
+   "draft": ", gekoppelt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", renews itself",
+   "draft": ", erneuert sich selbst",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", then starts in the new folder",
+   "draft": ", startet dann im neuen Ordner",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", until ",
+   "draft": ", bis ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", yours",
+   "draft": ", Ihre",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", yours: tap to take it back",
+   "draft": ", Ihre: tippen, um sie zurückzunehmen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ". A new code appears when this one is used.",
+   "draft": ". Ein neuer Code erscheint, sobald dieser genutzt wird.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ". They show in Chats, with the four words, once they answer.",
+   "draft": ". Sie erscheinen in Chats mit den vier Wörtern, sobald sie antworten.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "18.90",
+   "draft": "18,90",
+   "why": [
+    "drafter: Placeholder price: changed decimal point to comma (German format); revert if the input parser only accepts a dot."
+   ]
+  },
+  {
+   "key": "24.90",
+   "draft": "24,90",
+   "why": [
+    "drafter: Same as 90: decimal comma in a placeholder price."
+   ]
+  },
+  {
+   "key": ": they join {gname}",
+   "draft": ": Sie treten {gname} bei",
+   "why": [
+    "drafter: „they join“ ambiguous (the code user, singular); used „Sie treten … bei“ – capital „Sie“ could be read as the formal you; maybe „man tritt {gname} bei“."
+   ]
+  },
+  {
+   "key": "; it held your identity: the steps with your 25 words follow",
+   "draft": "; es hatte Ihre Identität: Es folgen die Schritte mit Ihren 25 Wörtern",
+   "why": [
+    "drafter: Fragment joined to „It is revoked and forgotten now{v}.“; assumed the device as „es“ (das Gerät).",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "; it pairs once the giving side is online",
+   "draft": "; die Kopplung erfolgt, sobald die gebende Seite online ist",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "A computer's page",
+   "draft": "Seite eines Computers",
+   "why": [
+    "drafter: Label for a remote kind; „A computer's page“ rendered „Seite eines Computers“ – meaning (web UI of a computer) uncertain."
+   ]
+  },
+  {
+   "key": "A starting price",
+   "draft": "Ein Ab-Preis",
+   "why": [
+    "drafter: „A starting price“ (aria-label of a 'from' checkbox) rendered „Ein Ab-Preis“; maybe „Preis ab“."
+   ]
+  },
+  {
+   "key": "A support desk",
+   "draft": "Ein Support",
+   "why": [
+    "drafter: „A support desk“ – contact kind; rendered „Ein Support“; „support desk“ has no glossary entry (consider „Ein Kundendienst“)."
+   ]
+  },
+  {
+   "key": "A want: sellers find it",
+   "draft": "Gesuch: Verkäufer finden es",
+   "why": [
+    "drafter: „A want“ → „Gesuch“; „es“ refers to the listing."
+   ]
+  },
+  {
+   "key": "Accepted, you chat. Declined, they stay a member you cannot ask again for 7 days.",
+   "draft": "Angenommen: Sie chatten. Abgelehnt: Die Person bleibt Mitglied, Sie können sie 7 Tage lang nicht erneut fragen.",
+   "why": [
+    "drafter: Rephrased: 'cannot ask again' = you cannot ask them again for 7 days"
+   ]
+  },
+  {
+   "key": "Add",
+   "draft": "Hinzufügen",
+   "why": [
+    "length: 3.3 times the English"
+   ]
+  },
+  {
+   "key": "Age and your contacts' word are the hard parts; counted orders can be bought.",
+   "draft": "Alter und das Wort Ihrer Kontakte sind schwer zu erlangen; gezählte Bestellungen lassen sich kaufen.",
+   "why": [
+    "drafter: 'your contacts' word' (vouching) rendered literally 'das Wort Ihrer Kontakte'; 'hard parts' read as hard to obtain/fake"
+   ]
+  },
+  {
+   "key": "Allow sigelo in the Startup manager, and set its Battery usage to Run in background.",
+   "draft": "Erlauben Sie sigelo im Autostart-Manager und stellen Sie die Akkunutzung auf „Im Hintergrund ausführen“.",
+   "why": [
+    "drafter: OPPO settings names („Startup manager“, „Battery usage“, „Run in background“) guessed; the real German OPPO/ColorOS menu labels may differ."
+   ]
+  },
+  {
+   "key": "Another device holds your seat: ",
+   "draft": "Ein anderes Gerät hat Ihren Sitz: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Answer {when}",
+   "draft": "Antwort {when}",
+   "why": [
+    "drafter: „Answer {when}“ = deadline to answer (e.g. „in 3 Tagen“); „Antwort {when}“ may need „Antworten bis {when}“ depending on {when}."
+   ]
+  },
+  {
+   "key": "Anyone vouched for by {who}{v}",
+   "draft": "Jeder, für den {who} bürgt{v}",
+   "why": [
+    "drafter: {v} is \" (context)\"; fine. But „Anyone vouched for by“ vs a rule list: rendered „Jeder, für den {who} bürgt“; {who} may be „you“ → „Jeder, für den Sie bürgt“ is wrong grammar."
+   ]
+  },
+  {
+   "key": "As Settings, Privacy says",
+   "draft": "Wie unter Einstellungen, Datenschutz",
+   "why": [
+    "drafter: Option description; rendered „Wie unter Einstellungen, Datenschutz“ (dropped „says“)."
+   ]
+  },
+  {
+   "key": "Ask again to pay above",
+   "draft": "Erneut fragen bei Zahlungen über",
+   "why": [
+    "drafter: Select label for a lock re-ask threshold (options: every payment / amounts); „Erneut fragen bei Zahlungen über“ – check with „Jede Zahlung“ option."
+   ]
+  },
+  {
+   "key": "Ask for the lock above",
+   "draft": "Sperre abfragen über",
+   "why": [
+    "drafter: Row title „Ask for the lock above“ (sub = amount or „Every payment“); rendered „Sperre abfragen über“, meaning uncertain."
+   ]
+  },
+  {
+   "key": "Asked {a_name} for a one-use code for {b_name}. {v} are told who and what for (one offline when it next runs). It shows below as it goes.",
+   "draft": "{a_name} um einen Einmal-Code für {b_name} gebeten. {v} erfahren, wer und wofür (wer offline ist, beim nächsten Start). Der Fortschritt erscheint unten.",
+   "why": [
+    "drafter: {v} is a whole clause („Once {b_name}'s operator accepts, both“) or a subject; German verb „erfahren“ assumes plural subject."
+   ]
+  },
+  {
+   "key": "Calling…",
+   "draft": "Anruf läuft…",
+   "why": [
+    "drafter: Outgoing call state; „Anruf läuft…“ could be read as an active call; alternative „Ruft an…“."
+   ]
+  },
+  {
+   "key": "Cash on delivery (the carrier's remittance)",
+   "draft": "Nachnahme (Inkasso durch den Zusteller)",
+   "why": [
+    "drafter: 'carrier's remittance' rendered as Inkasso durch den Zusteller (COD collection)"
+   ]
+  },
+  {
+   "key": "Changes apply at once while it is idle, else from its next turn.",
+   "draft": "Änderungen gelten sofort, wenn er gerade nichts tut, sonst ab seinem nächsten Zug.",
+   "why": [
+    "drafter: \"it\" = the agent (der Agent, er); \"turn\" rendered Zug: check it reads as the agent's turn, not a game move"
+   ]
+  },
+  {
+   "key": "Changes apply from its next turn.",
+   "draft": "Änderungen gelten ab seinem nächsten Zug.",
+   "why": [
+    "drafter: „its next turn“ (an agent's turn) rendered „nächsten Zug“; maybe „nächsten Durchlauf“."
+   ]
+  },
+  {
+   "key": "Coin",
+   "draft": "Krypto",
+   "why": [
+    "drafter: 'Coin' assumed = another cryptocurrency (chain address), rendered 'Krypto'"
+   ]
+  },
+  {
+   "key": "Commands {v} takes",
+   "draft": "Befehle, die {v} versteht",
+   "why": [
+    "drafter: {v} is the contact name or the English fallback 'it' (ui.js: contactBy(did)?.name ?? 'it'); the fallback stays English in German."
+   ]
+  },
+  {
+   "key": "Contacts never learn this device's addresses. Calls go through the relay host, large transfers are slower; the host sees that you connected and how much, not what.",
+   "draft": "Kontakte erfahren nie die Adressen dieses Geräts. Anrufe laufen über den Relay-Host, große Übertragungen sind langsamer; der Host sieht, dass Sie verbunden waren und wie viel, aber nicht was.",
+   "why": [
+    "drafter: Long help text; German ~15% longer on a narrow screen."
+   ]
+  },
+  {
+   "key": "Default ({v})",
+   "draft": "Standard ({v})",
+   "why": [
+    "drafter: {v} is a route word lowercased by code (.toLowerCase()), e.g. „über das relay“ – lowercasing breaks German nouns (Relay, Tor)."
+   ]
+  },
+  {
+   "key": "Delete this chat on this {v}?",
+   "draft": "Diesen Chat auf diesem {v} löschen?",
+   "why": [
+    "drafter: {v} is the English word 'phone' or 'computer' from code (LOCAL || SHELL ? 'phone' : 'computer'); German shows „diesem phone“. Needs translated device words (Handy/Computer, gender: diesem works for both).",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Delete this chat on this {where}?",
+   "draft": "Diesen Chat auf diesem {where} löschen?",
+   "why": [
+    "drafter: {where} probably the English 'phone'/'computer' like 601; assumed a noun taking „diesem“."
+   ]
+  },
+  {
+   "key": "Description in it",
+   "draft": "Beschreibung in dieser Sprache",
+   "why": [
+    "drafter: 'Description in it' = in the chosen translation language; rendered „Beschreibung in dieser Sprache“."
+   ]
+  },
+  {
+   "key": "Different words? Someone else used the code. Choose \"They don't match\" and make a new one.",
+   "draft": "Andere Wörter? Jemand anders hat den Code benutzt. Wählen Sie „Sie stimmen nicht überein“ und erstellen Sie einen neuen.",
+   "why": [
+    "drafter: Quotes the button „They don't match“; rendered „Sie stimmen nicht überein“ – must match that button's German in another chunk."
+   ]
+  },
+  {
+   "key": "Different words? Someone else used the code. Choose \"They don't match\", answer no on the computer, and make a new code there.",
+   "draft": "Andere Wörter? Jemand anders hat den Code benutzt. Wählen Sie „Sie stimmen nicht überein“, antworten Sie am Computer mit Nein und erstellen Sie dort einen neuen Code.",
+   "why": [
+    "drafter: Quotes the button „They don't match“ (see 623); must match the button's German."
+   ]
+  },
+  {
+   "key": "Done ({word}). {name} was told.",
+   "draft": "Erledigt ({word}). {name} wurde informiert.",
+   "why": [
+    "drafter: {word} is the answer word (e.g. yes/no, allowed/denied); probably English or a code value; not checked."
+   ]
+  },
+  {
+   "key": "Done: {x}",
+   "draft": "Erledigt: {x}",
+   "why": [
+    "drafter: {x} is a step text from the backend (r.steps.now), likely English."
+   ]
+  },
+  {
+   "key": "Each",
+   "draft": "Je",
+   "why": [
+    "drafter: Label 'Each' before a period select (day/week/…); rendered „Je“; depends on how the period options read."
+   ]
+  },
+  {
+   "key": "Each line is a signed object: an order signed by both, a buyer's feedback, a missed delivery proved by the seller's own signature. A seller can hide feedback, never change it; your contacts' word comes from them.",
+   "draft": "Jede Zeile ist ein signiertes Objekt: eine von beiden signierte Bestellung, eine Bewertung des Käufers, eine versäumte Lieferung, belegt durch die Signatur des Verkäufers selbst. Ein Verkäufer kann Bewertungen ausblenden, nie ändern; das Wort Ihrer Kontakte kommt von ihnen.",
+   "why": [
+    "drafter: Long text; 'your contacts' word' rendered literally"
+   ]
+  },
+  {
+   "key": "Encrypted with your words password. Never sent to a Sigelo server.",
+   "draft": "Mit Ihrem Wörter-Passwort verschlüsselt. Nie an einen Sigelo-Server gesendet.",
+   "why": [
+    "drafter: 'words password' is not in the glossary; rendered „Wörter-Passwort“ (also 951)."
+   ]
+  },
+  {
+   "key": "Enrol as my agent on Sigelo: code {code}, once, until {time}. On the agent's machine: {command}  How: {ENROL_HOW}",
+   "draft": "Registrieren Sie sich als mein Agent auf Sigelo: Code {code}, einmalig, bis {time}. Auf dem Rechner des Agenten: {command}  So geht's: {ENROL_HOW}",
+   "why": [
+    "drafter: Message sent to the agent's operator; 'enrol' is not in the glossary, rendered „registrieren“ throughout (670, 671, 673-677, 938). Double space before „So geht's“ kept as in the English."
+   ]
+  },
+  {
+   "key": "Enter a price like 18.90",
+   "draft": "Geben Sie einen Preis wie 18.90 ein",
+   "why": [
+    "drafter: Kept the example with a decimal point (18.90); German users write 18,90 – depends on whether the input accepts a comma."
+   ]
+  },
+  {
+   "key": "Enter an amount in XMR, like 0.25",
+   "draft": "Geben Sie einen Betrag in XMR ein, z. B. 0.25",
+   "why": [
+    "drafter: Kept 0.25 with a point; German would write 0,25 if the field accepts a comma."
+   ]
+  },
+  {
+   "key": "Enter the VAT rate in percent, like 19 or 25.5",
+   "draft": "Geben Sie den MwSt.-Satz in Prozent ein, z. B. 19 oder 25.5",
+   "why": [
+    "drafter: Kept 25.5 with a point (VAT_RE); German writes 25,5 if accepted."
+   ]
+  },
+  {
+   "key": "Enter the earlier price, above today's, like 24.90",
+   "draft": "Geben Sie den früheren Preis ein, höher als heute, z. B. 24.90",
+   "why": [
+    "drafter: Kept 24.90 with a point; see 682."
+   ]
+  },
+  {
+   "key": "Every message kept on this {v} is deleted. Your contacts stay.",
+   "draft": "Alle auf diesem {v} gespeicherten Nachrichten werden gelöscht. Ihre Kontakte bleiben.",
+   "why": [
+    "drafter: {v} = English 'phone'/'computer' from code; stays English in the German sentence.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Every message with {name} kept on this {v} is deleted. {name2} stays a contact.",
+   "draft": "Alle auf diesem {v} gespeicherten Nachrichten mit {name} werden gelöscht. {name2} bleibt ein Kontakt.",
+   "why": [
+    "drafter: {v} = English 'phone'/'computer' from code; stays English.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Every message with {name} kept on this {where} is deleted. {name2} stays a contact.",
+   "draft": "Alle auf diesem {where} gespeicherten Nachrichten mit {name} werden gelöscht. {name2} bleibt ein Kontakt.",
+   "why": [
+    "drafter: {where} probably English 'phone'/'computer' like 699."
+   ]
+  },
+  {
+   "key": "Everyone also learns when this {v} is online.",
+   "draft": "Alle erfahren auch, wann dieses {v} online ist.",
+   "why": [
+    "drafter: {v} = English 'phone'/'computer' (deviceWord()); stays English, and „dieses“ (neuter) is wrong for „Computer“ (dieser)."
+   ]
+  },
+  {
+   "key": "Feedback",
+   "draft": "Bewertungen",
+   "why": [
+    "drafter: Feedback rendered as 'Bewertungen' throughout (no glossary term); trust part label"
+   ]
+  },
+  {
+   "key": "Files: {v}",
+   "draft": "Dateien: {v}",
+   "why": [
+    "drafter: {v} is the route word lowercased by code; German nouns like „Relay“ come out lowercase."
+   ]
+  },
+  {
+   "key": "First",
+   "draft": "Erster",
+   "why": [
+    "drafter: 'First' = first party chosen for an introduction (select label, beside 'Second'); rendered „Erster“."
+   ]
+  },
+  {
+   "key": "For every agent of this keeper. You answer under Agents → Needs you.",
+   "draft": "Für jeden Agenten dieses Keepers. Sie antworten unter Agenten → Braucht Sie.",
+   "why": [
+    "drafter: Menu path Agents → Needs you rendered „Agenten → Braucht Sie“; must match those labels' German."
+   ]
+  },
+  {
+   "key": "For everyone. Your own agents: always direct. A person can have their own: their page, under More.",
+   "draft": "Für alle. Ihre eigenen Agenten: immer direkt. Für eine Person geht es auch einzeln: auf ihrer Seite, unter „Mehr“.",
+   "why": [
+    "drafter: Refers to the menu „More“ („Mehr“); must match that label. Source 'A person can have their own' rephrased as a per-person setting."
+   ]
+  },
+  {
+   "key": "For one person, use My code instead: it works once.",
+   "draft": "Für eine Person nehmen Sie stattdessen „Mein Code“: Er gilt nur einmal.",
+   "why": [
+    "drafter: Quotes the screen name „My code“ as „Mein Code“; must match that label."
+   ]
+  },
+  {
+   "key": "Found {hours}, while this app runs.",
+   "draft": "Auffindbar {hours}, solange diese App läuft.",
+   "why": [
+    "drafter: {hours} comes from hoursText(); assumed a phrase like „9–17 Uhr“ that fits after „Auffindbar“; word order not checked."
+   ]
+  },
+  {
+   "key": "Full size from {name}: pair with them",
+   "draft": "Volle Größe von {name}: erst koppeln",
+   "why": [
+    "drafter: 'pair with them' shortened to „erst koppeln“ to avoid repeating {name}."
+   ]
+  },
+  {
+   "key": "Gone",
+   "draft": "Nicht mehr da",
+   "why": [
+    "length: 3.3 times the English"
+   ]
+  },
+  {
+   "key": "Haves",
+   "draft": "Biete",
+   "why": [
+    "drafter: Profile tab 'Haves' (beside Story / Wants) rendered as classified-ad „Biete“; 'Wants' should then be „Suche“ in another chunk."
+   ]
+  },
+  {
+   "key": "Held as",
+   "draft": "Rolle",
+   "why": [
+    "drafter: 'Held as' (how this device holds the identity) has no natural German; rendered „Rolle“."
+   ]
+  },
+  {
+   "key": "How files go",
+   "draft": "Dateiversand",
+   "why": [
+    "drafter: 'How files go' rendered as the noun „Dateiversand“ (also 486, 833, 834); covers both directions only loosely."
+   ]
+  },
+  {
+   "key": "How the second files the first",
+   "draft": "Wie der Zweite den Ersten einstuft",
+   "why": [
+    "drafter: Unclear verb 'files' (= classifies into the tiers As usual / Just a count / Quiet); rendered „einstuft“."
+   ]
+  },
+  {
+   "key": "How yours files the other",
+   "draft": "Wie Ihrer den anderen einstuft",
+   "why": [
+    "drafter: Same as 837: 'How yours files the other' rendered „Wie Ihrer den anderen einstuft“; „Ihrer“ (your agent/contact) is vague."
+   ]
+  },
+  {
+   "key": "In Battery, App launch, set sigelo to Manage manually and turn on all its switches.",
+   "draft": "Unter Akku, App-Start sigelo auf „Manuell verwalten“ stellen und alle Schalter einschalten.",
+   "why": [
+    "drafter: Huawei settings menu names (Akku, App-Start, Manuell verwalten) guessed; real German EMUI labels may differ."
+   ]
+  },
+  {
+   "key": "In Battery, Background usage limits, add sigelo to Never sleeping apps.",
+   "draft": "Unter Akku, Hintergrundnutzungslimits sigelo zu „Nie schlafende Apps“ hinzufügen.",
+   "why": [
+    "drafter: Samsung menu names (Hintergrundnutzungslimits, Nie schlafende Apps) guessed; real One UI German labels may differ."
+   ]
+  },
+  {
+   "key": "In Battery, turn off Advanced optimization, and set sigelo's Battery optimization to Don't optimize.",
+   "draft": "Unter Akku „Erweiterte Optimierung“ ausschalten und die Akkuoptimierung von sigelo auf „Nicht optimieren“ stellen.",
+   "why": [
+    "drafter: OnePlus menu names (Erweiterte Optimierung, Akkuoptimierung, Nicht optimieren) guessed; real German labels may differ."
+   ]
+  },
+  {
+   "key": "In sigelo's app info, turn on Allow auto-launch and Allow background activity.",
+   "draft": "In den App-Infos von sigelo „Autostart erlauben“ und „Hintergrundaktivität erlauben“ einschalten.",
+   "why": [
+    "drafter: realme menu names (Autostart erlauben, Hintergrundaktivität erlauben) guessed."
+   ]
+  },
+  {
+   "key": "In the settings that opened: Permissions → Microphone → Allow. Then tap Voice again.",
+   "draft": "In den geöffneten Einstellungen: Berechtigungen → Mikrofon → Zulassen. Dann erneut auf „Sprache“ tippen.",
+   "why": [
+    "drafter: Quotes a button 'Voice' rendered „Sprache“; unclear whether it is the voice-message or voice-call button; must match its German."
+   ]
+  },
+  {
+   "key": "Install ntfy (F-Droid), and in its settings set the server to push.sigelo.ai, or your own. Or use Built in.",
+   "draft": "Installieren Sie ntfy (F-Droid) und stellen Sie dort den Server auf push.sigelo.ai oder Ihren eigenen ein. Oder nutzen Sie „Integriert“.",
+   "why": [
+    "drafter: Quotes the option 'Built in' as „Integriert“; must match that option's German."
+   ]
+  },
+  {
+   "key": "It",
+   "draft": "Der Agent",
+   "why": [
+    "drafter: Fallback for a missing agent name in „{v} forgets this conversation…“; rendered „Der Agent“ (German needs a gendered pronoun; „Es“ would be wrong).",
+    "length: 4.5 times the English"
+   ]
+  },
+  {
+   "key": "It does not check.",
+   "draft": "Die Prüfung schlägt fehl.",
+   "why": [
+    "drafter: 'It does not check' (signature fails verification) rephrased as „Die Prüfung schlägt fehl.“"
+   ]
+  },
+  {
+   "key": "It goes from your story at the next ask. Copies others already read stay with them.",
+   "draft": "Er verschwindet beim nächsten Abruf aus Ihrer Story. Kopien, die andere schon gelesen haben, bleiben bei ihnen.",
+   "why": [
+    "drafter: 'story' (profile part) kept as „Story“; 'at the next ask' rendered „beim nächsten Abruf“ – unsure what 'ask' means here."
+   ]
+  },
+  {
+   "key": "It is deleted from this {v}.",
+   "draft": "Wird von diesem {v} gelöscht.",
+   "why": [
+    "drafter: {v} = English 'phone'/'computer' from code; stays English.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "It keeps its own. You can start a new one any time.",
+   "draft": "Die andere Seite behält ihren Chat. Sie können jederzeit einen neuen beginnen.",
+   "why": [
+    "drafter: 'It keeps its own' (agent/contact keeps its chat) rendered with „Die andere Seite“ to avoid a gendered pronoun."
+   ]
+  },
+  {
+   "key": "It may have been left.",
+   "draft": "Vielleicht wurde sie verlassen.",
+   "why": [
+    "drafter: 'It may have been left' (you may have left the group) kept passive „Vielleicht wurde sie verlassen.“; ambiguous who left."
+   ]
+  },
+  {
+   "key": "It stopped on the way. Resume it under Files.",
+   "draft": "Unterwegs abgebrochen. Unter „Dateien“ fortsetzen.",
+   "why": [
+    "drafter: Assumed 'It' is a file transfer; „Unterwegs abgebrochen“ (no pronoun)."
+   ]
+  },
+  {
+   "key": "It was revoked.",
+   "draft": "Wurde widerrufen.",
+   "why": [
+    "drafter: Unclear what was revoked (agent or device); rendered without pronoun."
+   ]
+  },
+  {
+   "key": "Its keeper runs on {computer}.{v}",
+   "draft": "Sein Keeper läuft auf {computer}.{v}",
+   "why": [
+    "drafter: {v} is a raw error text from the keeper (K.via.error), likely English."
+   ]
+  },
+  {
+   "key": "Its login (optional)",
+   "draft": "Seine Zugangsdaten (optional)",
+   "why": [
+    "drafter: 'Its login' (beside a node URL) assumed to be credentials; rendered „Zugangsdaten“."
+   ]
+  },
+  {
+   "key": "Its long code works until ",
+   "draft": "Sein langer Code gilt bis ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Its messages and alerts",
+   "draft": "Seine Nachrichten und Hinweise",
+   "why": [
+    "drafter: 'alerts' rendered „Hinweise“; unsure whether it means notifications (Benachrichtigungen)."
+   ]
+  },
+  {
+   "key": "Its words password",
+   "draft": "Wörter-Passwort der Datei",
+   "why": [
+    "drafter: 'Its words password' (backup file's) rendered „Wörter-Passwort der Datei“; glossary has no term for 'words password'."
+   ]
+  },
+  {
+   "key": "Kept by the keeper on this computer, which uses a change from its next payment.",
+   "draft": "Vom Keeper auf diesem Computer aufbewahrt; er nutzt dafür Wechselgeld aus seiner nächsten Zahlung.",
+   "why": [
+    "drafter: „uses a change from its next payment“ unklar (Monero-Wechselgeld?); als „Wechselgeld aus seiner nächsten Zahlung“ übersetzt."
+   ]
+  },
+  {
+   "key": "Key",
+   "draft": "Schlüssel",
+   "why": [
+    "length: 3.0 times the English"
+   ]
+  },
+  {
+   "key": "Last known values. Changes wait for it.",
+   "draft": "Letzte bekannte Werte. Änderungen warten, bis es wieder erreichbar ist.",
+   "why": [
+    "drafter: „Changes wait for it“: Bezug von „it“ unklar (offline Computer/Keeper?); als „bis es wieder erreichbar ist“ übersetzt."
+   ]
+  },
+  {
+   "key": "Linked to the buyer once paid, for the days above; an hour's service: for its paid hours. Buyers never see which agent.",
+   "draft": "Nach der Zahlung für die oben genannten Tage mit dem Käufer verbunden; bei Stundenservice für die bezahlten Stunden. Käufer sehen nie, welcher Agent.",
+   "why": [
+    "drafter: Fragment-like English ('an hour's service: for its paid hours'); slightly rephrased"
+   ]
+  },
+  {
+   "key": "Make me an approver",
+   "draft": "Mich zum Freigeber machen",
+   "why": [
+    "drafter: Glossar „approve → erlauben“ passt schlecht als Rollenname; „Freigeber“ gewählt (Keeper-Approver)."
+   ]
+  },
+  {
+   "key": "Making the cover…",
+   "draft": "Vorschaubild wird erstellt…",
+   "why": [
+    "drafter: „cover“ unklar (Titelbild/Vorschaubild?); „Vorschaubild“ angenommen."
+   ]
+  },
+  {
+   "key": "Money your agents may spend, kept apart from your wallet. ",
+   "draft": "Geld, das Ihre Agenten ausgeben dürfen, getrennt von Ihrer Wallet. ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Mute",
+   "draft": "Stummschalten",
+   "why": [
+    "length: 3.3 times the English"
+   ]
+  },
+  {
+   "key": "No VAT: {why}",
+   "draft": "Keine MwSt.: {why}",
+   "why": [
+    "drafter: {why} is the invoice note, may be English free text (e.g. reverse charge)"
+   ]
+  },
+  {
+   "key": "No camera found: take a photo or a screenshot and use \"From an image\", or paste the text.",
+   "draft": "Keine Kamera gefunden: Machen Sie ein Foto oder einen Screenshot und nutzen Sie „Aus einem Bild“ oder fügen Sie den Text ein.",
+   "why": [
+    "drafter: Verweist auf Knopf „From an image“ aus anderem Chunk; „Aus einem Bild“ angenommen, bitte abgleichen (auch 1181)."
+   ]
+  },
+  {
+   "key": "No category for this word. Try another, like coffee or nails.",
+   "draft": "Keine Kategorie für dieses Wort. Versuchen Sie ein anderes, z. B. Kaffee oder Maniküre.",
+   "why": [
+    "drafter: Beispielwörter müssen deutsche Kategorie-Stichwörter treffen; „nails“ als „Maniküre“ gewählt. Prüfen, ob Suche deutsche Wörter erkennt."
+   ]
+  },
+  {
+   "key": "No longer {v}",
+   "draft": "Nicht mehr {v}",
+   "why": [
+    "drafter: {v} wird mit EN „an admin“/„a moderator“ gefüllt; DE braucht „Admin“/„Moderator“ ohne Artikel."
+   ]
+  },
+  {
+   "key": "Nobody else. It stays on this {v}.",
+   "draft": "Sonst niemand. Es bleibt auf diesem {v}.",
+   "why": [
+    "drafter: {v} = deviceWord(), vermutlich EN „phone“/„computer“; DE braucht „Handy“/„Computer“."
+   ]
+  },
+  {
+   "key": "None",
+   "draft": "Keine",
+   "why": [
+    "drafter: \"None\" counts tools, skills or servers: Keine assumed (plural); could be Keiner"
+   ]
+  },
+  {
+   "key": "None: a stolen key could not be moved.",
+   "draft": "Keine: Ein gestohlener Schlüssel ließe sich nicht umziehen.",
+   "why": [
+    "drafter: Sinn unklar („None: a stolen key could not be moved“, Schlüsselrotation?); wörtlich übersetzt."
+   ]
+  },
+  {
+   "key": "Not changed: {v}.",
+   "draft": "Nicht geändert: {v}.",
+   "why": [
+    "drafter: {v} = Detail oder EN-Fallback „it said no“ aus anderem Chunk; Satzbau ungeprüft."
+   ]
+  },
+  {
+   "key": "Not kept on this phone ({v}): write these words down now. They are the only copy.",
+   "draft": "Nicht auf diesem Handy gespeichert ({v}): Schreiben Sie diese Wörter jetzt auf. Sie sind die einzige Kopie.",
+   "why": [
+    "drafter: Inhalt von {v} unbekannt (nicht in ui.js gefunden)."
+   ]
+  },
+  {
+   "key": "Not paid. The keeper refuses this payment until {time}.{told}",
+   "draft": "Nicht bezahlt. Der Keeper lehnt diese Zahlung bis {time} ab.{told}",
+   "why": [
+    "drafter: {told} wird angehängt (Inhalt unbekannt, evtl. EN-Satz); Leerzeichen/Satzbau prüfen (auch 1296)."
+   ]
+  },
+  {
+   "key": "Note for the second (told it with the purpose)",
+   "draft": "Notiz für den Zweiten (mit dem Zweck übermittelt)",
+   "why": [
+    "drafter: „the second (told it with the purpose)“ mehrdeutig; als „Notiz für den Zweiten (mit dem Zweck übermittelt)“ übersetzt."
+   ]
+  },
+  {
+   "key": "On this device only. Theirs, if they sent one, shows again when you remove this one.",
+   "draft": "Nur auf diesem Gerät. Das des Kontakts, falls gesendet, erscheint wieder, wenn Sie dieses entfernen.",
+   "why": [
+    "drafter: Bezug unklar (was ist „this one“/„theirs“: Bild oder Name des Kontakts?); neutral „Das des Kontakts“ gewählt."
+   ]
+  },
+  {
+   "key": "On this {v} only: {name} stays a contact",
+   "draft": "Nur auf diesem {v}: {name} bleibt Kontakt",
+   "why": [
+    "drafter: {v} vermutlich EN „phone“/„computer“; DE braucht „Handy“/„Computer“ (Dativ „diesem“ passt für beide).",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "On this {where} only: {name} stays a contact",
+   "draft": "Nur auf diesem {where}: {name} bleibt Kontakt",
+   "why": [
+    "drafter: {where} vermutlich EN „phone“/„computer“; DE braucht „Handy“/„Computer“."
+   ]
+  },
+  {
+   "key": "Once linked, both",
+   "draft": "Sobald verknüpft: beide",
+   "why": [
+    "drafter: Fragment, eingesetzt in „{v} are told who and what for…“; DE-Verbstellung zwingt zur Konstruktion „Sobald verknüpft: beide erfahren…“. Hauptsatz muss als „{v} erfahren …“ übersetzt sein."
+   ]
+  },
+  {
+   "key": "Once {b_name}'s operator accepts, both",
+   "draft": "Sobald der Betreiber von {b_name} annimmt: beide",
+   "why": [
+    "drafter: Wie 1387: Fragment vor „are told…“; „Sobald der Betreiber von {b_name} annimmt: beide“ angenommen."
+   ]
+  },
+  {
+   "key": "Over the relay. ",
+   "draft": "Über das Relay. ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Owner's four words: ",
+   "draft": "Vier Wörter des Inhabers: ",
+   "why": [
+    "drafter: 'the group owner' of a group link rendered 'Inhaber'; check consistency with other owner strings.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Paid through",
+   "draft": "Bezahlt über",
+   "why": [
+    "drafter: the key source (subscription or API key): Bezahlt über assumed"
+   ]
+  },
+  {
+   "key": "Pair the computer that runs the keeper: Me → Devices and computers.",
+   "draft": "Koppeln Sie den Computer, auf dem der Keeper läuft: Ich → Geräte und Computer.",
+   "why": [
+    "drafter: Menu path 'Me → Devices and computers' translated as 'Ich → Geräte und Computer'; must match the German labels of those screens."
+   ]
+  },
+  {
+   "key": "Pair with me on Sigelo: code {code}, once, until {time}. How: {PAIR_HOW}",
+   "draft": "Koppeln Sie sich mit mir auf Sigelo: Code {code}, einmalig, bis {time}. So geht's: {PAIR_HOW}",
+   "why": [
+    "drafter: Message the user sends to a friend; glossary 'Sie' applied, but a personal invite may read better with 'du'."
+   ]
+  },
+  {
+   "key": "Pairing with the giving side…",
+   "draft": "Kopplung mit der gebenden Seite…",
+   "why": [
+    "drafter: 'the giving side' (device transfer) is unclear; rendered literally 'der gebenden Seite'."
+   ]
+  },
+  {
+   "key": "Post",
+   "draft": "Veröffentlichen",
+   "why": [
+    "length: 3.8 times the English"
+   ]
+  },
+  {
+   "key": "Prices come from {v} through this {v2}: it learns that a price was asked, and from which address on the internet; never your wallet, balance or payments. Asked at most every 10 minutes.",
+   "draft": "Preise kommen von {v} über diesen {v2}. Der Anbieter erfährt, dass ein Preis abgefragt wurde und von welcher Internetadresse; nie Ihre Wallet, Ihr Guthaben oder Ihre Zahlungen. Höchstens alle 10 Minuten abgefragt.",
+   "why": [
+    "drafter: {v2} is filled with untranslated English 'computer' or with t(\"computer's page\"); 'über diesen {v2}' only fits the masculine 'Computer'. Code should pass a translated noun."
+   ]
+  },
+  {
+   "key": "Published · every part Only me",
+   "draft": "Veröffentlicht · jeder Teil „Nur ich“",
+   "why": [
+    "drafter: 'Only me' is a quoted option label; assumed its German is 'Nur ich' (same for 1694)."
+   ]
+  },
+  {
+   "key": "Published · shown while this {v} is online",
+   "draft": "Veröffentlicht · sichtbar, solange dieses {v} online ist",
+   "why": [
+    "drafter: {v} is the English word 'phone'/'computer' (deviceWord, not translated); 'dieses {v}' only fits 'Handy', not 'Computer' (dieser)."
+   ]
+  },
+  {
+   "key": "Published · your contacts see it while this {v} is online",
+   "draft": "Veröffentlicht · Ihre Kontakte sehen es, solange dieses {v} online ist",
+   "why": [
+    "drafter: {v} is filled with English 'phone'/'computer' (deviceWord); 'dieses {v}' kept as in existing strings; fits Handy, not Computer (dieser)"
+   ]
+  },
+  {
+   "key": "Raw",
+   "draft": "Quelltext",
+   "why": [
+    "length: 3.0 times the English"
+   ]
+  },
+  {
+   "key": "Reading through {seatOf}. Write in this group on {seatOf2}.",
+   "draft": "Lesen über {seatOf}. Zum Schreiben in dieser Gruppe: {seatOf2}.",
+   "why": [
+    "drafter: {seatOf} is a device name or the fallback 'your main device'; second half rephrased to 'Zum Schreiben in dieser Gruppe: {seatOf2}.' to avoid a case clash."
+   ]
+  },
+  {
+   "key": "Recording ",
+   "draft": "Aufnahme ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Refused: {why}",
+   "draft": "Abgelehnt: {why}",
+   "why": [
+    "drafter: {why} is the seller's free-text reason, may be English"
+   ]
+  },
+  {
+   "key": "Relay only is on and this relay offers no relay path.",
+   "draft": "„Nur Relay“ ist an, und dieses Relay bietet keinen Relay-Weg.",
+   "why": [
+    "drafter: 'Relay only' assumed to be a setting label rendered „Nur Relay“; check against that setting's translation."
+   ]
+  },
+  {
+   "key": "Repeat it",
+   "draft": "Passwort wiederholen",
+   "why": [
+    "drafter: ui.js compares the label to the English 'Repeat it' to set autocomplete=new-password; translating it breaks that check (code should compare a key, not t() output)."
+   ]
+  },
+  {
+   "key": "Retry",
+   "draft": "Erneut versuchen",
+   "why": [
+    "length: 3.2 times the English"
+   ]
+  },
+  {
+   "key": "Saved at ",
+   "draft": "Gespeichert unter ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Saved on this machine: ",
+   "draft": "Auf diesem Rechner gespeichert: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Saved · only on this {v}",
+   "draft": "Gespeichert · nur auf diesem {v}",
+   "why": [
+    "drafter: {v} is English 'phone'/'computer'; 'auf diesem {v}' assumes it gets translated (Handy/Computer both fit 'diesem')"
+   ]
+  },
+  {
+   "key": "Seal (the sigelo.io colours)",
+   "draft": "Siegel (die Farben von sigelo.io)",
+   "why": [
+    "drafter: Theme colour name 'Seal' (pun on sigelo) rendered 'Siegel'; may better stay 'Seal'."
+   ]
+  },
+  {
+   "key": "Seat: this {where}",
+   "draft": "Sitz: dieses {where}",
+   "why": [
+    "drafter: {where} is probably 'phone'/'computer' (maybe English); 'dieses {where}' wrong gender for 'Computer'."
+   ]
+  },
+  {
+   "key": "Second",
+   "draft": "Zweiter",
+   "why": [
+    "drafter: Select label for the second contact in an introduction; 'Zweiter' must match 'First' (assumed 'Erster')."
+   ]
+  },
+  {
+   "key": "Send the group to it again",
+   "draft": "Gruppe erneut dorthin senden",
+   "why": [
+    "drafter: 'it' unclear (a device or member?); rendered 'dorthin'."
+   ]
+  },
+  {
+   "key": "Send them",
+   "draft": "Diese senden",
+   "why": [
+    "drafter: 'Send them' (history items?) unclear; rendered 'Diese senden'."
+   ]
+  },
+  {
+   "key": "Sent to {length}; {v} can't play it (not paired with you)",
+   "draft": "An {length} gesendet; {v} kann es nicht abspielen (nicht mit Ihnen gekoppelt)",
+   "why": [
+    "drafter: {v} is a comma-joined list of names, so the verb may need plural ('können'); used singular 'kann'. Should use the plural form like 1758."
+   ]
+  },
+  {
+   "key": "Sent {when}",
+   "draft": "Gesendet {when}",
+   "why": [
+    "drafter: {when} comes from when(); format unknown (time or relative); 'Gesendet {when}' assumed (same for 1603)."
+   ]
+  },
+  {
+   "key": "Shown as from 18.90; buyers may offer theirs",
+   "draft": "Angezeigt als „ab 18,90“; Käufer können eigene Preise bieten",
+   "why": [
+    "drafter: Example price '18.90' written German-style as '18,90'; revert if the app shows dot decimals."
+   ]
+  },
+  {
+   "key": "Shown in English: Monero has no {language} list.",
+   "draft": "Auf Englisch angezeigt: Monero hat keine Liste auf {language}.",
+   "why": [
+    "drafter: {language} from Intl.DisplayNames in UI locale (e.g. 'Deutsch'); 'Liste auf Deutsch' assumed"
+   ]
+  },
+  {
+   "key": "Sigelo is open somewhere else on this {v}.",
+   "draft": "Sigelo ist an anderer Stelle auf diesem {v} geöffnet.",
+   "why": [
+    "drafter: {v} is the English word 'phone'/'computer' in the code, not translated.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Since {date}",
+   "draft": "Seit {date}",
+   "why": [
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Skills",
+   "draft": "Skills",
+   "why": [
+    "drafter: Skills kept English as the product names it; Fähigkeiten possible"
+   ]
+  },
+  {
+   "key": "Specialist link days",
+   "draft": "Verknüpfung des Spezialisten (Tage)",
+   "why": [
+    "drafter: Field label for days a specialist agent stays linked to the buyer; rendered 'Verknüpfung des Spezialisten (Tage)'."
+   ]
+  },
+  {
+   "key": "Start a chat with me on Sigelo: {short}. My four words: {words}. Or open {link}",
+   "draft": "Chatten Sie mit mir auf Sigelo: {short}. Meine vier Wörter: {words}. Oder öffnen Sie {link}",
+   "why": [
+    "drafter: Same as 1451: shared message to another person, written with 'Sie'."
+   ]
+  },
+  {
+   "key": "Take a coin?",
+   "draft": "Kryptowährung annehmen?",
+   "why": [
+    "drafter: 'coin' (another cryptocurrency) rendered 'Kryptowährung'; check the setup step it belongs to."
+   ]
+  },
+  {
+   "key": "Take it",
+   "draft": "Aufnehmen",
+   "why": [
+    "drafter: Assumed camera context (take the photo) → 'Aufnehmen'; could be 'accept' elsewhere."
+   ]
+  },
+  {
+   "key": "Talk",
+   "draft": "Kontakt aufnehmen",
+   "why": [
+    "drafter: 'Talk' button opens a contact request to a matched seller; rendered 'Kontakt aufnehmen'",
+    "length: 4.3 times the English"
+   ]
+  },
+  {
+   "key": "The keeper gives it to you as its owner: save its limits here once, with the keeper running.",
+   "draft": "Der Keeper gibt es Ihnen als Eigentümer: Speichern Sie seine Limits hier einmal, während der Keeper läuft.",
+   "why": [
+    "drafter: „it“ unclear (likely the allowance/limits key); rendered as „es“."
+   ]
+  },
+  {
+   "key": "The mark shows again",
+   "draft": "Das Zeichen erscheint wieder",
+   "why": [
+    "drafter: „The mark“ = default avatar mark? Rendered „Das Zeichen“."
+   ]
+  },
+  {
+   "key": "The pause counts agents in a row",
+   "draft": "Die Pause zählt Agenten in Folge",
+   "why": [
+    "drafter: Meaning unclear (group pause counting consecutive agent messages?); literal."
+   ]
+  },
+  {
+   "key": "The transfer's reference, the carrier's remittance or the transaction id.",
+   "draft": "Verwendungszweck der Überweisung, Inkasso-Beleg des Zustellers oder Transaktions-ID.",
+   "why": [
+    "drafter: 'carrier's remittance' rendered 'Inkasso-Beleg des Zustellers'"
+   ]
+  },
+  {
+   "key": "Their files without asking",
+   "draft": "Dateien des Kontakts ohne Nachfrage",
+   "why": [
+    "drafter: Select label for auto-accept size; assumed „their“ = contact."
+   ]
+  },
+  {
+   "key": "Their four words: ",
+   "draft": "Vier Wörter des Gegenübers: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Their listings",
+   "draft": "Inserate dieses Profils",
+   "why": [
+    "drafter: „Their listings“: owner unknown (contact/seller); used „dieses Profils“ to avoid Sie/ihre clash."
+   ]
+  },
+  {
+   "key": "They",
+   "draft": "Jemand",
+   "why": [
+    "drafter: Fallback display name „They“; „Sie“ would read as formal you, used „Jemand“."
+   ]
+  },
+  {
+   "key": "They received it",
+   "draft": "Von der anderen Seite erhalten",
+   "why": [
+    "drafter: 'They received it' (seller-side status) rendered 'Von der anderen Seite erhalten'"
+   ]
+  },
+  {
+   "key": "This one started {sinceStart}",
+   "draft": "Diese Sitzung startete {sinceStart}",
+   "why": [
+    "drafter: {sinceStart} assumed to be translated „vor 5 Min.“ style; else word order breaks."
+   ]
+  },
+  {
+   "key": "This {v} is a standby: messages arrive through {holder} and only while it is online.",
+   "draft": "Dieses Gerät ({v}) ist ein Standby-Gerät: Nachrichten kommen über {holder} und nur, solange es online ist.",
+   "why": [
+    "drafter: {v} is a hard-coded English word ('computer'/'phone'), not translated; wrapped as „Dieses Gerät ({v})“.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "This {where} is a spare. Take the seat only if {holder} is stopped or lost.",
+   "draft": "Dieses Gerät ({where}) ist ein Ersatz. Übernehmen Sie den Sitz nur, wenn {holder} gestoppt oder verloren ist.",
+   "why": [
+    "drafter: {where} is a hard-coded English word ('computer'/'phone'); wrapped as „Dieses Gerät ({where})“."
+   ]
+  },
+  {
+   "key": "This {where} is about to send and receive as you.",
+   "draft": "Dieses Gerät ({where}) sendet und empfängt gleich in Ihrem Namen.",
+   "why": [
+    "drafter: {where} is a hard-coded English word; wrapped as „Dieses Gerät ({where})“."
+   ]
+  },
+  {
+   "key": "This {where} sends and receives as you.{v}",
+   "draft": "Dieses Gerät ({where}) sendet und empfängt in Ihrem Namen.{v}",
+   "why": [
+    "drafter: {where} hard-coded English word; {v} assumed a translated full sentence with leading space."
+   ]
+  },
+  {
+   "key": "Unban",
+   "draft": "Sperre aufheben",
+   "why": [
+    "length: 3.0 times the English"
+   ]
+  },
+  {
+   "key": "Unmute",
+   "draft": "Stummschaltung aufheben",
+   "why": [
+    "length: 3.8 times the English"
+   ]
+  },
+  {
+   "key": "Up",
+   "draft": "Nach oben",
+   "why": [
+    "length: 4.5 times the English"
+   ]
+  },
+  {
+   "key": "Up to {amount} XMR a payment, {amount2} XMR {periodWord}; {v}; pays {v2}.",
+   "draft": "Bis zu {amount} XMR pro Zahlung, {amount2} XMR {periodWord}; {v}; zahlt {v2}.",
+   "why": [
+    "drafter: Joined fragments: {periodWord}, {v} („never asks you“…), {v2}; assumed translated phrases fit after „zahlt“."
+   ]
+  },
+  {
+   "key": "Use",
+   "draft": "Verwenden",
+   "why": [
+    "length: 3.0 times the English"
+   ]
+  },
+  {
+   "key": "VAT number (optional)",
+   "draft": "USt-IdNr. (optional)",
+   "why": [
+    "drafter: Glossary VAT=MwSt., but the German term for VAT number is „USt-IdNr.“; used that (also 2399)."
+   ]
+  },
+  {
+   "key": "Voice",
+   "draft": "Sprachnachricht",
+   "why": [
+    "length: 3.0 times the English"
+   ]
+  },
+  {
+   "key": "Waiting for its code · ",
+   "draft": "Warten auf den Code · ",
+   "why": [
+    "drafter: Followed by countdown and a hard-coded English ' left' in code; German would need „noch … übrig“.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Waiting for {name}. Works once, for ",
+   "draft": "Warten auf {name}. Gilt einmal, noch ",
+   "why": [
+    "drafter: Fragment followed by countdown then '.'; assumed countdown is a time like 9:41 („noch 9:41.“)."
+   ]
+  },
+  {
+   "key": "Waits until it is idle{v}",
+   "draft": "Wartet, bis sie frei ist{v}",
+   "why": [
+    "drafter: {v} = „, then starts in the new folder“ fragment; „sie“ assumes session (die Sitzung)."
+   ]
+  },
+  {
+   "key": "What shows its age today",
+   "draft": "Was heute ihr Alter zeigt",
+   "why": [
+    "drafter: Section heading meaning unclear (what proves identity age today?); literal."
+   ]
+  },
+  {
+   "key": "When were they made? (optional)",
+   "draft": "Wann wurden sie erstellt? (optional)",
+   "why": [
+    "drafter: „they“ referent unknown (photos? items?); literal with „sie“."
+   ]
+  },
+  {
+   "key": "Word{v} {wrong} did not match. Check your paper, then try again.",
+   "draft": "Wort{v} {wrong} stimmte nicht. Prüfen Sie Ihr Papier und versuchen Sie es erneut.",
+   "why": [
+    "drafter: „Word{v}“ looks like English plural suffix 's'; German needs Wort/Wörter and stimmte/stimmten."
+   ]
+  },
+  {
+   "key": "Works once, for ",
+   "draft": "Gilt einmal, noch ",
+   "why": [
+    "drafter: Fragment followed by countdown; assumed time value („noch 9:41“).",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "XMR. Left {periodWord}: {amount}.",
+   "draft": "XMR. Übrig {periodWord}: {amount}.",
+   "why": [
+    "drafter: {periodWord} assumed a German phrase like „pro Tag“; „Übrig pro Tag“ reads oddly, may need „Übrig {periodWord}“ review."
+   ]
+  },
+  {
+   "key": "You answer under Agents → Needs you.",
+   "draft": "Sie antworten unter Agenten → „Braucht Sie“.",
+   "why": [
+    "drafter: References tab label „Needs you“; translation must match wherever that label is translated."
+   ]
+  },
+  {
+   "key": "You aren't an approver yet: turn on \"I approve its payments\" under Advanced.",
+   "draft": "Sie sind noch kein Genehmiger: Schalten Sie unter Erweitert „Ich erlaube seine Zahlungen“ ein.",
+   "why": [
+    "drafter: „approver“ = „Genehmiger“ (glossary has only the verb erlauben); quoted label must match the actual toggle text."
+   ]
+  },
+  {
+   "key": "You: ",
+   "draft": "Sie: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Your clock is {abs} s {v} the relay's. Set it right, or codes fail.",
+   "draft": "Ihre Uhr geht {abs} s {v} gegenüber dem Relay. Stellen Sie sie richtig, sonst schlagen Codes fehl.",
+   "why": [
+    "drafter: {v} is t('ahead of') → 'vor', but the code passes the literal English 'behind' for the other case, so German shows 'behind'. Code fix needed (use t('behind') → 'nach').",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Your paired contacts, while this {v} is online.",
+   "draft": "Ihre gekoppelten Kontakte, solange dieses {v} online ist.",
+   "why": [
+    "drafter: {v} is deviceWord(): literal English 'phone'/'computer', not translated. Assumed it becomes Handy/Computer; 'dieses' only fits a neuter word (Handy), Computer needs 'dieser'."
+   ]
+  },
+  {
+   "key": "Your request to them waits for an answer: one in 7 days.",
+   "draft": "Ihre Anfrage wartet auf Antwort: eine in 7 Tagen.",
+   "why": [
+    "drafter: 'one in 7 days' unclear: read as 'an answer within 7 days' and kept literal 'eine in 7 Tagen'"
+   ]
+  },
+  {
+   "key": "Your words are in {language}",
+   "draft": "Ihre Wörter sind auf {language}",
+   "why": [
+    "drafter: {language} = V.lname, maybe the English or native name of the word list language; 'auf {language}' assumed"
+   ]
+  },
+  {
+   "key": "Your {v}code {v2}",
+   "draft": "Ihr {v}Code {v2}",
+   "why": [
+    "drafter: {v} is the literal English 'group ' (not translated) and {v2} the short code; German shows 'Ihr group Code'. Needs code change (e.g. a separate 'Your group code {v2}' string)."
+   ]
+  },
+  {
+   "key": "You{v}",
+   "draft": "Sie{v}",
+   "why": [
+    "drafter: {v} is t(' and others') joined after 'You'; assumed it renders ' und andere' → 'Sie und andere'."
+   ]
+  },
+  {
+   "key": "a bond held",
+   "draft": "Kaution hinterlegt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a device",
+   "draft": "ein Gerät",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a group",
+   "draft": "eine Gruppe",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a member",
+   "draft": "Mitglied",
+   "why": [
+    "drafter: Role word: rendered as bare noun 'Mitglied'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a moderator",
+   "draft": "Moderator",
+   "why": [
+    "drafter: Role word: rendered as bare noun 'Moderator'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a person",
+   "draft": "Person",
+   "why": [
+    "drafter: Used in '{by} marked {to} as {v}': rendered as bare noun 'Person' ('als Person').",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a person checked",
+   "draft": "Person geprüft",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a-z, 0-9, _ and -. It becomes an agent of yours with its own key, vouched for 14 days and renewed. To give it your identity too, use a terminal: sigelo-agent device add --name <n> --full.",
+   "draft": "a-z, 0-9, _ und -. Es wird ein Agent von Ihnen mit eigenem Schlüssel, für 14 Tage verbürgt und dann verlängert. Um ihm auch Ihre Identität zu geben, nutzen Sie ein Terminal: sigelo-agent device add --name <n> --full.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "added",
+   "draft": "hinzugefügt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "after a captcha",
+   "draft": "nach einem Captcha",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "after a payment",
+   "draft": "nach einer Zahlung",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "agent not starting",
+   "draft": "Agent startet nicht",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "ahead",
+   "draft": "vor",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "ahead of",
+   "draft": "vor",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "always ask",
+   "draft": "immer fragen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "an admin",
+   "draft": "Admin",
+   "why": [
+    "drafter: Role word for '{by} made {to} {role}' / 'Was {v}': rendered as bare noun 'Admin' (no article).",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "an agent",
+   "draft": "Agent",
+   "why": [
+    "drafter: 'an agent' is used in '{by} marked {to} as {v}' and '{name} wants to introduce {v}': rendered as bare noun 'Agent'; the introduce string was restructured to '{name} möchte vorstellen: {v}'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "an agent: {purpose}",
+   "draft": "Agent: {purpose}",
+   "why": [
+    "drafter: Same as 'an agent': bare 'Agent: {purpose}' after '{name} möchte vorstellen:'."
+   ]
+  },
+  {
+   "key": "an earlier key of theirs, since replaced",
+   "draft": "ein früherer Schlüssel der Person, inzwischen ersetzt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "an identity you don't know",
+   "draft": "einer Ihnen unbekannten Identität",
+   "why": [
+    "drafter: Fills '✓ Signiert von {name}' (assumed): rendered dative 'einer Ihnen unbekannten Identität'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "anyone with the code, at once",
+   "draft": "alle mit dem Code, sofort",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "as of its last sync (not known)",
+   "draft": "Stand der letzten Synchronisierung (unbekannt)",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "asks every time",
+   "draft": "fragt jedes Mal",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "backup only",
+   "draft": "nur Sicherung",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "badge only, no sound or banner",
+   "draft": "nur Zähler, kein Ton oder Banner",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "bank transfer",
+   "draft": "Überweisung",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "behind",
+   "draft": "nach",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "big center",
+   "draft": "big center",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "bitcoin",
+   "draft": "bitcoin",
+   "why": [
+    "drafter: Placeholder example for a chain name: kept 'bitcoin' unchanged.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "came over the relay instead",
+   "draft": "kam stattdessen über das Relay",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "came whole, not saved",
+   "draft": "vollständig angekommen, nicht gespeichert",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "cancelled",
+   "draft": "abgebrochen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "card",
+   "draft": "Karte",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "card center",
+   "draft": "card center",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "card tap",
+   "draft": "card tap",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "cash",
+   "draft": "Bargeld",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "cash on delivery",
+   "draft": "Nachnahme",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "checking…",
+   "draft": "wird geprüft…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "class",
+   "draft": "Klasse",
+   "why": [
+    "drafter: Product taxonomy level (segment/family/class/commodity, UNSPSC-like): 'Klasse'. Context also shows a code compare k === 'class'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "coffee",
+   "draft": "Kaffee",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "coffee, nails, translation",
+   "draft": "Kaffee, Nägel, Übersetzung",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "coin",
+   "draft": "Krypto",
+   "why": [
+    "drafter: 'coin' assumed = another cryptocurrency, rendered 'Krypto'",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "coming",
+   "draft": "kommt an",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "compare the four words",
+   "draft": "die vier Wörter vergleichen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "compared",
+   "draft": "verglichen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "computer",
+   "draft": "Computer",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "computer's page",
+   "draft": "Seite des Computers",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "confirmed",
+   "draft": "bestätigt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "connected",
+   "draft": "verbunden",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "connected · in use",
+   "draft": "verbunden · in Gebrauch",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "connecting",
+   "draft": "verbindet",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "declined",
+   "draft": "abgelehnt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "delivered",
+   "draft": "zugestellt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "device",
+   "draft": "Gerät",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "direct",
+   "draft": "direkt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "doesn't answer",
+   "draft": "antwortet nicht",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "done",
+   "draft": "fertig",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "each waits for your OK",
+   "draft": "jeder wartet auf Ihr OK",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "edited · ",
+   "draft": "bearbeitet · ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "escrow",
+   "draft": "Treuhand",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "expired",
+   "draft": "abgelaufen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "failed",
+   "draft": "fehlgeschlagen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "failed to start",
+   "draft": "Start fehlgeschlagen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "family",
+   "draft": "Familie",
+   "why": [
+    "drafter: Product taxonomy level: 'Familie'; check the market's German category naming.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "from a contact",
+   "draft": "von einem Kontakt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "github.com/csigelo/sigelo-apps",
+   "draft": "github.com/csigelo/sigelo-apps",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "going over the relay",
+   "draft": "läuft über das Relay",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "holds your identity",
+   "draft": "hält Ihre Identität",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "host:port of a Monero node, yours or one you trust. It is tested before it is added.",
+   "draft": "host:port eines Monero-Nodes, Ihres eigenen oder eines vertrauenswürdigen. Er wird vor dem Hinzufügen getestet.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "https://buy.stripe.com/…",
+   "draft": "https://buy.stripe.com/…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "ib back",
+   "draft": "ib back",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "in it",
+   "draft": "darin",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "in the identity file, not sealed",
+   "draft": "in der Identitätsdatei, nicht versiegelt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "in use",
+   "draft": "in Gebrauch",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "in {n} days",
+   "draft": {
+    "one": "morgen",
+    "other": "in {n} Tagen"
+   },
+   "why": [
+    "drafter: Plural one-form is the code's 'tomorrow' (t.n(d, 'tomorrow', 'in {n} days')): one = 'morgen'."
+   ]
+  },
+  {
+   "key": "invited by a member",
+   "draft": "von einem Mitglied eingeladen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "invites you",
+   "draft": "lädt Sie ein",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "it said no",
+   "draft": "abgelehnt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "item",
+   "draft": "Artikel",
+   "why": [
+    "drafter: Taxonomy level 'commodity' shown as 'item': rendered 'Artikel'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "its last sync",
+   "draft": "letzte Synchronisierung",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "just now",
+   "draft": "gerade eben",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "known after its first turn",
+   "draft": "bekannt nach seinem ersten Zug",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "landing (under your size)",
+   "draft": "kommt an (unter Ihrer Größe)",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "lead center",
+   "draft": "lead center",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "lead strong",
+   "draft": "lead strong",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "lets people in",
+   "draft": "lässt Leute herein",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "linked by you",
+   "draft": "von Ihnen verknüpft",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "made by you",
+   "draft": "von Ihnen erstellt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "made it",
+   "draft": "hat sie erstellt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "moved it here",
+   "draft": "hat sie hierher verlegt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "moved this group here",
+   "draft": "hat diese Gruppe hierher verlegt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "moving",
+   "draft": "wird übertragen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "muted say",
+   "draft": "muted say",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "never asks",
+   "draft": "fragt nie",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "never asks you",
+   "draft": "fragt Sie nie",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "new",
+   "draft": "neu",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no end",
+   "draft": "kein Ende",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no one yet",
+   "draft": "noch niemanden",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no reason given",
+   "draft": "kein Grund angegeben",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no recovery key",
+   "draft": "kein Notfallschlüssel",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no tracking",
+   "draft": "keine Sendungsverfolgung",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no transfers here",
+   "draft": "keine Übertragungen hier",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "node.example.org:18089",
+   "draft": "node.example.org:18089",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not added",
+   "draft": "nicht hinzugefügt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not checked",
+   "draft": "nicht geprüft",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not connected",
+   "draft": "nicht verbunden",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not paired yet",
+   "draft": "noch nicht gekoppelt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not seen since you restored",
+   "draft": "seit Ihrer Wiederherstellung nicht gesehen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not yours",
+   "draft": "nicht Ihre",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "notes",
+   "draft": "Notizen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "nothing, the chat still receives",
+   "draft": "nichts, der Chat empfängt weiter",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "on another machine",
+   "draft": "auf einem anderen Rechner",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "on this machine",
+   "draft": "auf diesem Rechner",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "online",
+   "draft": "online",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "online now",
+   "draft": "jetzt online",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "open to anyone",
+   "draft": "offen für alle",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "or type ",
+   "draft": "oder eingeben ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "over Tor",
+   "draft": "über Tor",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "page doesn't",
+   "draft": "diese Seite nicht",
+   "why": [
+    "drafter: Joined into '{holder} … als Sie: {v}.' Moved 'this' into the fragments: 'diese Seite nicht' (= this page doesn't [send and receive]).",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "paid by the sender",
+   "draft": "zahlt der Absender",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "paired",
+   "draft": "gekoppelt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "paired with you",
+   "draft": "mit Ihnen gekoppelt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "phone",
+   "draft": "Handy",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "phone is a spare",
+   "draft": "dieses Handy ist ein Ersatzgerät",
+   "why": [
+    "drafter: Joined into '{holder} … als Sie: {v}.' with 'this' moved into the fragment: 'dieses Handy ist ein Ersatzgerät'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "pinned · ",
+   "draft": "angeheftet · ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "progress indeterminate",
+   "draft": "progress indeterminate",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "quiet",
+   "draft": "leise",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "ready",
+   "draft": "bereit",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "receiving…",
+   "draft": "wird empfangen…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "recovery key set",
+   "draft": "Notfallschlüssel gesetzt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "relay.example.org",
+   "draft": "relay.example.org",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "relay.sigelo.ai",
+   "draft": "relay.sigelo.ai",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "review the pull requests",
+   "draft": "Pull-Requests prüfen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "right",
+   "draft": "stimmt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "rk_live_…",
+   "draft": "rk_live_…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "scout",
+   "draft": "scout",
+   "why": [
+    "drafter: 'scout' is the sample agent name in the look preview: kept as is; could be localized as a name.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "seal small",
+   "draft": "seal small",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sealed in this app's storage",
+   "draft": "versiegelt im Speicher dieser App",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sealed in this machine's keyring",
+   "draft": "versiegelt im Schlüsselbund dieses Rechners",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "seed-seat",
+   "draft": "seed-seat",
+   "why": [
+    "drafter: 'seed-seat' looks like an internal radio-group name, not UI text: kept unchanged.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "segment",
+   "draft": "Segment",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sending",
+   "draft": "wird gesendet",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sending its key, end to end",
+   "draft": "sendet seinen Schlüssel, Ende-zu-Ende",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sent",
+   "draft": "gesendet",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sigelo.io",
+   "draft": "sigelo.io",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "someone",
+   "draft": "Unbekannt",
+   "why": [
+    "drafter: Fills 'From/To {someone}:' and ' by {to}': rendered 'Unbekannt' so it fits Von/An/von without case changes.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "someone you don't know",
+   "draft": "jemandem Unbekannten",
+   "why": [
+    "drafter: Assumed it fills a 'signed by'-style template: rendered dative 'jemandem Unbekannten'; wrong case if used as subject.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sound and banner",
+   "draft": "Ton und Banner",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "starting",
+   "draft": "startet",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "stopped",
+   "draft": "angehalten",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "subscription",
+   "draft": "Abo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "tap to open",
+   "draft": "zum Öffnen tippen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "testing…",
+   "draft": "wird getestet…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the code ran out: add it again",
+   "draft": "der Code ist abgelaufen: erneut hinzufügen",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the creator",
+   "draft": "dem Ersteller",
+   "why": [
+    "drafter: Fills 'added by {v}': rendered dative 'dem Ersteller' ('von dem Ersteller').",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the default",
+   "draft": "Standard",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the keeper's",
+   "draft": "vom Keeper",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the owner",
+   "draft": "Eigentümer",
+   "why": [
+    "drafter: Role word: rendered as bare noun 'Eigentümer' (no article) to fit '{to} ist jetzt {role}'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the push app",
+   "draft": "die Push-App",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the seat",
+   "draft": "den Sitz",
+   "why": [
+    "drafter: Fills '(it asks {v})': rendered accusative 'den Sitz'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "them",
+   "draft": "der Gegenseite",
+   "why": [
+    "drafter: Fills 'Pairing with {who}…': rendered dative 'der Gegenseite'.",
+    "length: 3.5 times the English",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "they offer it{v}",
+   "draft": "angeboten{v}",
+   "why": [
+    "drafter: Rendered 'angeboten{v}' ({v} = ': purpose') rather than a pronoun subject, for brevity."
+   ]
+  },
+  {
+   "key": "this hour",
+   "draft": "diese Stunde",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this machine",
+   "draft": "dieser Rechner",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this month",
+   "draft": "diesen Monat",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this period",
+   "draft": "diesen Zeitraum",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this week",
+   "draft": "diese Woche",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "to new people",
+   "draft": "für neue Leute",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "today",
+   "draft": "heute",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "unavailable",
+   "draft": "nicht verfügbar",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "under a minute ago",
+   "draft": "vor weniger als einer Minute",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "unknown",
+   "draft": "unbekannt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "up to date",
+   "draft": "aktuell",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "user:password",
+   "draft": "benutzer:passwort",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "via relay",
+   "draft": "über das Relay",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "voice message",
+   "draft": "Sprachnachricht",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "waiting for a free slot (two go at once)",
+   "draft": "wartet auf einen freien Platz (zwei gleichzeitig)",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "waiting for the device to scan the code",
+   "draft": "wartet, bis das Gerät den Code scannt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "waiting for their answer",
+   "draft": "wartet auf die Antwort der Gegenseite",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "waiting for your answer",
+   "draft": "wartet auf Ihre Antwort",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "welcome home",
+   "draft": "welcome home",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "whose person is not known here",
+   "draft": "Person dahinter hier nicht bekannt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "words ✓",
+   "draft": "Wörter ✓",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "worked",
+   "draft": "erledigt",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "working",
+   "draft": "arbeitet",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "working…",
+   "draft": "arbeitet…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "wrap snip",
+   "draft": "wrap snip",
+   "why": [
+    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "you",
+   "draft": "Ihnen",
+   "why": [
+    "drafter: 'you' fills several templates with different German cases: dative 'Ihnen' fits 'Signiert von {name}', but '{who}, verbürgt von {who2}' with who=you would need 'Sie'.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "you approve",
+   "draft": "Sie erlauben",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "you approve each",
+   "draft": "Sie erlauben jeden",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "your agent",
+   "draft": "Ihr Agent",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "your main device",
+   "draft": "Ihr Hauptgerät",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "your other device",
+   "draft": "Ihr anderes Gerät",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "your relay",
+   "draft": "Ihrem Relay",
+   "why": [
+    "drafter: Fills 'at {v}' in the no-invite error: rendered dative 'Ihrem Relay' (assumes 'bei {v}').",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "yours",
+   "draft": "Ihrer",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "{by} left",
+   "draft": "{by} hat die Gruppe verlassen",
+   "why": [
+    "length: 3.2 times the English"
+   ]
+  },
+  {
+   "key": "{by} made {to} {role}",
+   "draft": "{by}: {to} ist jetzt {role}",
+   "why": [
+    "drafter: {role} comes from EV_ROLE ('the owner', 'an admin', …). Restructured to '{by}: {to} ist jetzt {role}' and rendered the roles as bare nouns (Eigentümer, Admin, Moderator, Mitglied) so they also fit 'Was {v}'."
+   ]
+  },
+  {
+   "key": "{filesSay}, deleted from this {v}.",
+   "draft": "{filesSay}, von diesem {v} gelöscht.",
+   "why": [
+    "drafter: {v} is the literal English 'phone'/'computer' in code. Assumed Handy/Computer; 'diesem' fits both.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "{floor} d ago",
+   "draft": "vor {floor} d",
+   "why": [
+    "drafter: Time units kept as symbols: 'vor {floor} d' (German apps often write 'vor 3 T.' / 'vor 3 Tagen')."
+   ]
+  },
+  {
+   "key": "{holder} sends and receives as you now: this {v}.",
+   "draft": "{holder} sendet und empfängt jetzt als Sie: {v}.",
+   "why": [
+    "drafter: Template's 'this' moved into the {v} fragments (see 'phone is a spare', 'page doesn't') because the two need different German genders."
+   ]
+  },
+  {
+   "key": "{how}. The seller answers with the invoice.",
+   "draft": "{how}. Der Verkäufer antwortet mit der Rechnung.",
+   "why": [
+    "drafter: {how} = settleWord sentence like 'Zahlbar bei Lieferung', joined as its own sentence"
+   ]
+  },
+  {
+   "key": "{m} minute{v} ago",
+   "draft": "vor {m} Minute{v}",
+   "why": [
+    "drafter: {v} is an English plural suffix ('' or 's'): German 'Minute'+'s' is wrong. String seems unused in ui.js; should become a t.n plural."
+   ]
+  },
+  {
+   "key": "{name} wants to introduce {v}",
+   "draft": "{name} möchte vorstellen: {v}",
+   "why": [
+    "drafter: Restructured as '{name} möchte vorstellen: {v}' so the {v} fragment (Agent / Agent: purpose) needs no article or case."
+   ]
+  },
+  {
+   "key": "{name}'s support desk",
+   "draft": "Support von {name}",
+   "why": [
+    "drafter: 'support desk' rendered 'Support von {name}'"
+   ]
+  },
+  {
+   "key": "{requests} asking to join",
+   "draft": "Beitrittsanfragen: {requests}",
+   "why": [
+    "drafter: Restructured to 'Beitrittsanfragen: {requests}' to avoid singular/plural verb with a count."
+   ]
+  },
+  {
+   "key": "{round} hour{v} ago",
+   "draft": "vor {round} Stunde{v}",
+   "why": [
+    "drafter: {v} is an English plural suffix ('' or 's'): German 'Stunde'+'s' is wrong. String seems unused in ui.js; should become a t.n plural."
+   ]
+  },
+  {
+   "key": "{voters} voted{v}",
+   "draft": "Abgestimmt: {voters}{v}",
+   "why": [
+    "drafter: '{voters} voted' restructured to 'Abgestimmt: {voters}{v}' to avoid singular/plural verb with a count."
+   ]
+  },
+  {
+   "key": "{v}ready since {replace}",
+   "draft": "{v}bereit · gestartet {replace}",
+   "why": [
+    "drafter: {replace} is sinceStart() with ' ago' stripped by regex; German 'vor …' has no ' ago' suffix, so rendered 'bereit · gestartet vor 2 h' instead of 'ready since 2 h'. Code strips English only."
+   ]
+  },
+  {
+   "key": "{who} offers your {title} at {price}",
+   "draft": "{who} bietet Ihnen {title} für {price} an",
+   "why": [
+    "drafter: 'your {title}': German possessive needs the title's gender; rendered '{who} bietet Ihnen {title} für {price} an'."
+   ]
+  },
+  {
+   "key": "{who} wants your {title} at {price}",
+   "draft": "{who} möchte {title} von Ihnen für {price}",
+   "why": [
+    "drafter: 'your {title}': gender unknown; rendered '{who} möchte {title} von Ihnen für {price}'."
+   ]
+  },
+  {
+   "key": "this seller",
+   "draft": "diesem Verkäufer",
+   "why": [
+    "piece: fills {name} in „Verborgen: Von {name} erscheint nichts mehr“ and „Von {name} erscheint nichts …“; dative chosen for those."
+   ]
+  },
+  {
+   "key": "Show {what} again",
+   "draft": "{what} wieder zeigen",
+   "why": [
+    "placeholder: {what} is a listing title or a seller name as typed (any language); a button label for screen readers."
+   ]
+  },
+  {
+   "key": "Retired",
+   "draft": "Stillgelegt",
+   "why": [
+    "drafter: „Retired“ (no longer needed, its identity kept for reuse) as „Stillgelegt“; it must read apart from „Widerrufen“ (Revoked: compromised). Same for Retire {name}, Retired {v}, Retired ({length})."
+   ]
+  },
+  {
+   "key": " · contacts kept",
+   "draft": " · Kontakte aufbewahrt",
+   "why": [
+    "piece: ui.js joins it after „Stillgelegt {v}“ on one line"
+   ]
+  }
+ ]
+}

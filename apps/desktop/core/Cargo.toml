@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "sigelo-desktop-core"
+version = "0.1.25"
+description = "The desktop shell's rules, without Tauri: the sidecar's handshake, the bridge's checks, the tray's line"
+license = "AGPL-3.0-only"
+edition = "2021"
+rust-version = "1.80"
+publish = false
+
+[dependencies]

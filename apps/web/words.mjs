@@ -7,15 +7,18 @@
 // words.keystore | words.sealed of this profile. Then the same password guards Settings → Backup and recovery (show the words,
 // change, remove), the removal of this profile and taking the seat; without one those keep their guards of before.
 // A wrong password: "Wrong password." after 2 s, doubling per failure in this page's life (the page's gate); no lockout.
+// The words are kept in English (design/words-l10n.md W2: the paper's language is this device's preference, not the
+// identity's): shown in the language reveal asks for, read in any of Monero's twelve when set.
 //
 //   kept(p)                          the profile holds kept words
-//   keepWords(p, words, password, o) encrypt and seal (o.iterations: tests only)
+//   keepWords(p, words, password, o) encrypt and seal, in English (o.lang: the words' list when not English; o.iterations: tests only)
 //   openKept(p, password, gate)      → { words, check }; words_none, words_password
 //   guard(p, password, gate)         none kept: nothing; else the password, refused words_password_needed when empty
 //   wordsApi(p, o)                   what ui.js reads as sigeloLocal.words: status, reveal, change, set, remove, check (boot.mjs)
 //                                    set: none kept yet, the 25 words typed again, checked to make this identity (o.original())
 import { ITERATIONS, checkPassword, gate as pageGate, lockWords, openWords } from './vendor/contact/words-lock.mjs';
-import { restoreFromWords } from './vendor/contact/restore.mjs';
+import { checkWords, restoreFromWords, wordsInLanguage } from './vendor/contact/restore.mjs';
+import { mnemonicLanguage } from './vendor/contact/mnemonic-langs.mjs';
 import { loadSealed, saveSealed } from './platform-web.mjs';
 
 const NAMES = ['words.keystore', 'words.sealed'];
@@ -24,8 +27,10 @@ const fromWords = (p) => { try { return Boolean(JSON.parse(new TextDecoder().dec
 const refuse = (status, check, message) => { throw Object.assign(new Error(message), { status, check }); };
 
 export const kept = (p) => Boolean(p) && NAMES.some((n) => p.files.read(n) !== null);
-export async function keepWords(p, words, password, { iterations = ITERATIONS } = {}) {
-  const { blob } = await lockWords(words, password, { iterations });
+/** 25 words (a list) in English, from list `lang`. */
+const english = (words, lang) => (lang && lang !== 'en' ? wordsInLanguage(words.join(' '), 'en', lang).split(' ') : words);
+export async function keepWords(p, words, password, { iterations = ITERATIONS, lang } = {}) {
+  const { blob } = await lockWords(english(words, lang), password, { iterations });
   try { await saveSealed(p, 'words', blob, undefined, { full: true }); } finally { blob.fill(0); }
 }
 export async function dropWords(p) { for (const n of NAMES) p.files.remove(n); await p.flush(); }
@@ -53,8 +58,18 @@ export function wordsApi(platformOf, { unlock = async () => {}, iterations = ITE
       if (id !== undefined && withProfile) return { here: false, kept: await withProfile(id, (q) => kept(q)) };
       return { here: at() !== null && fromWords(at()), kept: kept(at()), iterations };
     },
-    /** The device lock, then the password → { words: [25] }. */
-    async reveal(password) { await unlock(); return { words: (await openKept(at(), password, gate)).words }; },
+    /**
+     * The device lock, then the password → { words: [25], lang, name }: in Monero list `lang` (the app's language, when
+     * Monero has its list), else as kept (English). The kept words read as English (every copy before W2 is).
+     */
+    async reveal(password, lang) {
+      await unlock();
+      const { words } = await openKept(at(), password, gate);
+      if (lang && lang !== 'en') {
+        try { const L = mnemonicLanguage(lang); return { words: wordsInLanguage(words.join(' '), L.code, 'en').split(' '), lang: L.code, name: L.name }; } catch {}
+      }
+      return { words, lang: 'en', name: 'English' };
+    },
     async change(old, next, repeat) {
       checkPassword(next, repeat);
       await unlock();
@@ -62,19 +77,27 @@ export function wordsApi(platformOf, { unlock = async () => {}, iterations = ITE
       await keepWords(at(), words, next, { iterations });
       return { kept: true };
     },
-    /** None kept: the words typed again, checked to be this identity's (the DID they make), then kept under the new password. */
+    /**
+     * None kept: the words typed again (any of Monero's lists), checked to be this identity's (the DID they make), then kept
+     * under the new password, in English. Words two languages decode: the one that makes this identity is theirs.
+     */
     async set(text, next, repeat) {
       checkPassword(next, repeat);
       const p = at();
       if (!p || !fromWords(p)) refuse(409, 'words_none', 'This identity was not made from 25 words on this phone.');
       if (kept(p)) refuse(409, 'words_kept', 'Your words are kept here already: change the password instead.');
-      let did;
-      try { did = restoreFromWords(text, { name: 'phone', relay: 'relay.sigelo.ai', seat: 'elsewhere', now: Math.floor(Date.now() / 1000) }).did; } catch (e) {
-        refuse(400, 'words_check', `Not your 25 words: ${e.check === 'restore_words' ? e.message.replace(/^restore_words: /, '') : 'they don\'t make a sigelo identity'}.`);
+      let did, lang;
+      const o = { name: 'phone', relay: 'relay.sigelo.ai', seat: 'elsewhere', now: Math.floor(Date.now() / 1000) };
+      const tie = checkWords(text).candidates ?? [undefined];
+      for (const l of tie) {
+        try { did = restoreFromWords(text, { ...o, ...(l && { lang: l }) }).did; lang = l; } catch (e) {
+          refuse(400, 'words_check', `Not your 25 words: ${e.check === 'restore_words' ? e.message.replace(/^restore_words: /, '') : 'they don\'t make a sigelo identity'}.`);
+        }
+        if (did === original()) break;
       }
       if (did !== original()) refuse(400, 'words_other', 'These 25 words make another identity, not this one: check your paper.');
       await unlock();
-      await keepWords(p, String(text).toLowerCase().trim().split(/\s+/), next, { iterations });
+      await keepWords(p, wordsInLanguage(text, 'en', lang).split(' '), next, { iterations });
       return { kept: true };
     },
     /**

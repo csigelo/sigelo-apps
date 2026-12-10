@@ -47,7 +47,7 @@ const SOURCES = [
 // dependencies in Node (nodeDeps) and is given them in the page (shell.mjs). Not followed.
 export const NODE_ONLY = { 'vendor/remote-client.mjs': ['node:module', 'node:url'] };
 // The page's modules (not copied: they are the app), and the QR codec ui.js imports by name.
-const ENTRIES = ['./app.mjs', './boot.mjs', './profiles.mjs', './computers.mjs', './router.mjs', './platform-web.mjs', './platform-stub.mjs', './pow-worker.mjs', './platform-android.mjs', './ws-over-stream.mjs', './shell.mjs', './seed.mjs', './create.mjs', '/qr.mjs', '/qr-decode.mjs', '/voice-web.mjs', '/call.mjs'];
+const ENTRIES = ['./app.mjs', './boot.mjs', './profiles.mjs', './computers.mjs', './router.mjs', './platform-web.mjs', './platform-stub.mjs', './pow-worker.mjs', './platform-android.mjs', './ws-over-stream.mjs', './shell.mjs', './seed.mjs', './create.mjs', '/qr.mjs', '/qr-decode.mjs', '/voice-web.mjs', '/call.mjs', '/four-words.mjs'];
 // The languages ui.js ships (its LANGS; English is ui.js itself): their files, never the tests' fixture (i18n/test.json).
 const LANG_FILES = (() => { try { const m = /const LANGS = (\[.*\]);/.exec(readFileSync(join(REPO, 'apps', 'agent', 'ui.js'), 'utf8')); return JSON.parse(m[1].replace(/'/g, '"')).map(([tag]) => tag).filter((tag) => tag !== 'en').map((tag) => `vendor/i18n/${tag}.json`); } catch { return []; } })();
 // What the page imports only where the protocol package has it (a specifier in a variable, ../contact/mnemonic-langs.mjs):

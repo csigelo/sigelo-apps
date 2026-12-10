@@ -3,8 +3,9 @@
 // The form (the shell's mode) is set only when a path commits: self just before a new or restored
 // identity is sealed, remote once a computer answered. Until then the welcome's three choices stay open
 // and Back can go anywhere among them.
-//   create   apps/contact/create.mjs newSeed (S drawn here, the network held from the draw to the end),
-//            the three words checked here, then createInto (create.mjs): sealed under the FULL key
+//   create   apps/contact/create.mjs newSeed (S drawn here, the network held from the draw to the end; the words in the
+//            app's language where Monero has its list, design/words-l10n.md W2), the three words checked here, then
+//            createInto (create.mjs): sealed under the FULL key
 //   restore  the sealed copy at the relay read with the words first (seed.mjs readCopy; multi-device M4): the seat seen within
 //            a day: "Add this phone from <A>" (restoreInto as a spare) first, "Take the seat here" second (restoreTaken; within
 //            the hour a second confirm); no copy: add from another device, or start here (restoreInto); the same seal
@@ -48,11 +49,12 @@ export function setupApi(platform, { bridge = null, mqtt, storage = globalThis.l
   const mode = async (m) => { if (bridge) await bridge.request('mode', { mode: m }); await profile.kind?.(m === 'remote' ? 'remote' : 'words'); };
   return {
     seal,
-    async newWords(net) {
+    /** → { words, vault, lang, name }: in Monero list `lang` (welcome.mjs moneroCode of the app's language); English without it. */
+    async newWords(net, lang) {
       drop();
       release = holdNetwork();
-      session = newSeed(net);
-      return { words: session.words(), vault: session.vault };
+      try { session = newSeed(net, { lang: lang || 'en' }); } catch (e) { if (e?.check !== 'create_lang') throw e; session = newSeed(net); }
+      return { words: session.words(), vault: session.vault, lang: session.lang, name: session.name };
     },
     async quiz() { if (!session) throw new Error('No words drawn: start again.'); return session.quiz(); },
     async confirm(answers, { name, relay }) {
@@ -68,15 +70,16 @@ export function setupApi(platform, { bridge = null, mqtt, storage = globalThis.l
     },
     discard: drop,
     // Keep it safe → Set a password (welcome.mjs): the words kept behind the password (words.mjs).
-    keepWords: (list, password) => keepWords(platform, list, password, words),
-    checkWords,
+    keepWords: (list, password, lang) => keepWords(platform, list, password, { ...words, ...(lang && { lang }) }),
+    // lang: the language the person chose for words two of Monero's lists decode (welcome.mjs asks).
+    checkWords: (text, lang) => checkWords(text, lang ?? undefined),
     // The copy read first (choice absent), kept between the screens (the read took it off the relay); then add or take.
     copy: true,
-    async restore({ words, name, height, net, elsewhere, relay, choice, again }) {
+    async restore({ words, name, height, net, elsewhere, relay, choice, again, lang }) {
       const now = Math.floor(Date.now() / 1000), restore = parseRestore(height, now);
       if (choice === undefined && elsewhere === undefined) {
         dropCopy();
-        try { copy = await readCopy(platform, words, { relay, now, ...(vaultRead && { read: vaultRead }) }); } catch (e) { copy = { acc: null, got: null, offline: true, why: e?.message }; }
+        try { copy = await readCopy(platform, words, { relay, now, ...(lang && { lang }), ...(vaultRead && { read: vaultRead }) }); } catch (e) { copy = { acc: null, got: null, offline: true, why: e?.message }; }
         const g = copy.got;
         if (!g) { dropCopy(); return { choose: { copy: false, holder: null, ...(copy?.offline && { offline: true }) } }; }
         if (g.offer.recent) return { choose: { copy: true, holder: g.offer.holder, seen: g.offer.seen, hour: g.offer.hour } };
@@ -89,7 +92,7 @@ export function setupApi(platform, { bridge = null, mqtt, storage = globalThis.l
       let r;
       if (g) { r = await restoreTaken(platform, copy.acc, g.body, { name, relay, net, restore, now }); copy = null; } else {
         dropCopy();
-        r = await restoreInto(platform, { words, name, relay, net, restore, seat: choice === 'add' || elsewhere ? 'elsewhere' : 'here' });
+        r = await restoreInto(platform, { words, name, relay, net, restore, seat: choice === 'add' || elsewhere ? 'elsewhere' : 'here', ...(lang && { lang }) });
       }
       return { ok: true, words: wordsOf(r?.did), ...(g && { devices: r.devices }) };
     },

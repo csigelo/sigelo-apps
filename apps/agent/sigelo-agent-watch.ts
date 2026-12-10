@@ -11,7 +11,9 @@
  * and pairings (paired, here the inviter's side completing by itself; kin, another agent of my operator proven; pairing_failed) → --on-pairing
  * CMD with the event as JSON. Env for each: SIGELO_TYPE, SIGELO_FROM (the contact's DID), SIGELO_NAME,
  * SIGELO_TIER, SIGELO_PATH (a file's), SIGELO_IDENTITY, and for a message SIGELO_MSG_ID (its id, also
- * `id` in the JSON: apps/contact/carrier.mjs messageId; a group message's "<gid>.<mid>"). Commands run one at
+ * `id` in the JSON: apps/contact/carrier.mjs messageId; a group message's "<gid>.<mid>"), SIGELO_HOSTED=1 (and `hosted: true`
+ * in the JSON) for a message from a contact that runs `sigelo-agent host` (its read marks or busy marks said so: an agent's
+ * answer; a reply hook skips it, examples/reply-hook.sh). A host's own read marks say hosted: true. Commands run one at
  * a time through the shell, at most --hook-timeout seconds each (SIGELO_HOOK_TIMEOUT; default HOOK_MS;
  * 0: no limit). Without a hook, one line per event on stdout (--quiet: none).
  * The killed-hook rule: a hook that fails or is stopped leaves the message unread; it is offered again
@@ -54,16 +56,18 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { verify } from 'sigelo';
+import { did as didOf, verify } from 'sigelo';
 import * as id from './sigelo-agent.ts';
 import { signer } from './sigelo-agent-keys.ts';
 import { actingFile, contactLib, kinNote, sessionEnv, promptLine, contactModule, debug, duration, HOME_ASKS, introText, kickPath, linkNotes, noIdentity, safeJson, safeText, selfKindOf, selfNameOf, serveAsks, unreadable, type Ask } from './sigelo-agent-contact.ts';
 import type { GroupItem, GroupLib, HomeItem } from './sigelo-agent-group.ts';
 import { takeLock } from './sigelo-agent-ui.ts';
+import * as DV from './sigelo-agent-device.ts';
+import { answerHandover, HANDED_OVER_EXIT, handedOverLine, handedOverOf, park, type HandoverAnswer } from './sigelo-agent-handover.ts';
 import { deviceRound, seatGate } from './sigelo-agent-device.ts';
 
 export const HOOK_MS = 120_000;
-const SYNC_MS = 60_000, KICK_MS = 1000, NOTICE_MS = 300, TEXT_MAX = 200, RELOAD_MS = 2000;
+const SYNC_MS = 60_000, DEAL_TICK_MS = 30_000, KICK_MS = 1000, NOTICE_MS = 300, TEXT_MAX = 200, RELOAD_MS = 2000;
 // A home-group join waiting for an admin: read this often for its first HOME_JOIN_FOR ms (its answer raises no event).
 const HOME_JOIN_MS = 5000, HOME_JOIN_FOR = 600_000;
 // A lost connection (the network, a relay restart, another copy of the identity logging in elsewhere):
@@ -79,7 +83,7 @@ interface Car {
   peek(): Item[]; take(pick: (m: Item, tier: string) => boolean): Item[];
   contacts(): { contacts: WatchContact[] };
   send(to: string, content: string | Record<string, unknown>, o?: { label?: string; local?: boolean }): Promise<{ status: string; detail?: string }>;
-  read(items: unknown[], o?: { local?: boolean }): Promise<{ to: string; error?: string }[]>;
+  read(items: unknown[], o?: { local?: boolean; hosted?: boolean }): Promise<{ to: string; error?: string }[]>;
   busy(to: string, on: boolean, o?: { local?: boolean; n?: number }): Promise<{ status: string }>;
   takeCalls(): { from: string; name: string; content: unknown }[];
   freshEpochs(o: { only?: string[]; retire?: boolean }): string[];
@@ -88,6 +92,10 @@ interface Car {
 /** A contact as the carrier lists it (the fields a host reads). */
 /** link: the operator's introduction this contact came with (store.mjs; kind and note since the host's link notice). */
 export interface WatchContact { name: string; did: string; current_did?: string; chain: string[]; revoked?: boolean; tier?: string; presence?: string; host_peer?: boolean; ours?: boolean;
+  /** It runs a host (its receipts said hosted: true, or it sent busy marks): what it sends is an agent's output; its kind as it said it. */
+  hosted_peer?: boolean; kind_peer?: string | null;
+  /** Its app folds a hosted agent's progress lines (its receipts said fold: true): progress goes live. */
+  fold_peer?: boolean;
   kin?: { operator: string; exp: number } | null; link?: { id: string; purpose: string; linked_by: string; expires: number | null; kind?: string; note?: string } | null }
 /** An own message offered to a router (sigelo-agent-host.ts): its id, sender, sender's name, text or file. */
 export type Routed = Item & { id: string; sender: string };
@@ -114,6 +122,8 @@ export interface WatchOptions {
   told?: (t: { name: string; where: 'spool' | 'inbox'; count?: number }) => void;
   /** After each link round (links filed, ended, or none): the host's link notices (sigelo-agent-host.ts linkNotices). */
   links?: () => void;
+  /** A contact request from a home group, filed in the requests (market.mjs takeGroup): the host tells its operator; nothing accepts it. */
+  asked?: (r: { did: string; name: string; group: string }) => void;
 }
 export interface Watch {
   relay: string; close(): Promise<void>; idle(): Promise<void>; /** Resolves when the watcher stopped by itself: the seat went to another device. */ ended: Promise<string>;
@@ -155,12 +165,33 @@ function hook(cmd: string, json: unknown, env: Record<string, string>, ms: numbe
   });
 }
 
+// The handover mark (sigelo-agent-handover.ts), where it always was for this module's importers.
+export { handedOverOf };
+/** The labels a host acts on at the seat whoever has the hooks (agent seats): settings, the Session card, inline queries. */
+export const SEAT_ONLY = /^sigelo-(host-(set|dirs|session|login)|inline)\/0$/;
 export async function startWatch(o: WatchOptions): Promise<Watch> {
-  const path = resolve(o.identity), who = o.who ?? 'watch';
+  let path = resolve(o.identity);
+  const who = o.who ?? 'watch';
   if (!existsSync(path)) throw Object.assign(new Error(noIdentity(path)), { usage: true });
   try { id.load(path); } catch (e) { throw unreadable(path, e); }
-  // The operator's seat: this machine's device inbox first; elsewhere, refused (seat_elsewhere).
-  await seatGate(path, 'watch');
+  // Handed over (ENROL.md "Retire, reuse"): another copy runs this DID; one line, never a reconnect loop.
+  // Exit HANDED_OVER_EXIT (main): a service unit treats it as done and stays stopped (sigelo-agent-service.ts).
+  const gone = handedOverOf(path);
+  if (gone) { park(path); throw Object.assign(new Error(handedOverLine(who, path, gone)), { check: 'handed_over' }); }
+  park(path, false);
+  // A cluster worker (CLUSTER.md "One DID on several nodes"): at the seat the worker's file runs (given its node's file, it switches);
+  // on a standby the node's own device file runs, what comes in is read from the seat's mirror, sends go through the seat.
+  const role = await DV.clusterRole(path);
+  if (role?.kind === 'seat' && role.worker !== path) { note(`${who}: this node holds the seat: running as the worker (${role.worker})`); return startWatch({ ...o, identity: role.worker }); }
+  const standby = role?.kind === 'standby' ? role : null;
+  if (standby) {
+    path = standby.device;
+    const l = DV.listOf(path), sm = DV.clusterSummary(l);
+    note(`${who}: a standby node of ${standby.operator}: the seat is ${sm?.seat ?? '?'} (it alone logs in as the worker); this node reads through it and sends through it; hooks act ${sm?.hooks === sm?.seat ? 'at the seat' : `on ${sm?.hooks}`}${l && DV.hooksHere(l, didOf(id.load(path).genesis)) ? ' (here)' : ''}`);
+    DV.cursorToEnd(path);
+  } else await seatGate(path, 'watch');
+  // The seat of a cluster with hooks on another node: what comes in is taken here without a hook (that node acts on its mirror).
+  const hooksElsewhere = (): string | null => { if (standby) return null; const l = DV.listOf(path); return l?.cluster && l.seat && !DV.hooksHere(l, l.seat.holder) ? DV.clusterSummary(l)!.hooks : null; };
   if (o.spool !== undefined && o.onMessage !== undefined) throw Object.assign(new Error('watch: --spool or --on-message, not both'), { usage: true });
   const hookMs = o.hookTimeout === undefined ? HOOK_MS : o.hookTimeout * 1000;
   if (!Number.isSafeInteger(hookMs) || hookMs < 0) throw Object.assign(new Error(`watch: --hook-timeout: whole seconds, 0 for no limit, not ${JSON.stringify(o.hookTimeout)}`), { usage: true });
@@ -233,7 +264,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     // connecting (start() does not wait for it) would log in a second one, and the relay keeps one.
     const mark = async (items: unknown[]): Promise<void> => {
       try {
-        const r = await carrier.read(items, { local: true });
+        const r = await carrier.read(items, { local: true, ...(who === 'host' && { hosted: true }) });
         for (const x of r) if (x.error) note(`${who}: read mark to ${x.to}: ${x.error}`);
         if (r.length > 0 && !closed) void carrier.sync().catch(() => {});
       } catch (e) { note(`${who}: read marks: ${(e as Error).message}`); }
@@ -245,9 +276,15 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       const tier = kept.tier ?? 'friend', name = m.contact ?? m.name ?? m.from;
       if (tier === 'own') {
         const { tier: _t, ...rest } = kept;
-        const msgId = lib.messageId(kept), item = { ...rest, id: msgId };
+        // From a contact that runs a host: an agent's output (hosted: the hook's loop guard, examples/reply-hook.sh).
+        const hosted = carrier.contacts().contacts.some((c) => c.hosted_peer === true && c.revoked !== true && (c.did === m.from || c.current_did === m.from || c.chain.includes(m.from)));
+        const msgId = lib.messageId(kept), item = { ...rest, id: msgId, ...(hosted && { hosted: true }) };
         let one = true;                            // taken once handed on: this one message
         const takeIt = (): void => { carrier.take((x) => { if (!one || !same(x, kept)) return false; one = false; return true; }); };
+        // Hooks on another node: what a hook would act on goes there (its mirror); the seat's own (a host's settings, Session
+        // card and inline queries, never mirrored) still goes to the route here.
+        const owner = hooksElsewhere();
+        if (owner !== null && !(o.route !== undefined && SEAT_ONLY.test(String(m.label ?? '')))) { takeIt(); say(`own ${name}: ${msgId} → for ${owner} (cluster hooks act there)`); return; }
         if (o.route !== undefined && await o.route({ ...item, sender: String(name) } as Routed)) { takeIt(); return; }
         if (!pushes) { say(`own ${name}: ${textOf(m)}`); return; }
         if (spool !== null) {
@@ -256,7 +293,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
           say(`own ${name}: ${msgId} → ${f} (answer: sigelo-agent reply --to ${msgId} <text>)`);
           o.told?.({ name: String(name), where: 'spool' });
         } else {
-          const env = { ...base, SIGELO_TYPE: m.type === 'file' ? 'file' : 'message', SIGELO_FROM: m.from, SIGELO_NAME: String(name), SIGELO_TIER: tier, SIGELO_MSG_ID: msgId, ...(m.path !== undefined && { SIGELO_PATH: m.path }) };
+          const env = { ...base, SIGELO_TYPE: m.type === 'file' ? 'file' : 'message', SIGELO_FROM: m.from, SIGELO_NAME: String(name), SIGELO_TIER: tier, SIGELO_MSG_ID: msgId, ...(m.path !== undefined && { SIGELO_PATH: m.path }), ...(hosted && { SIGELO_HOSTED: '1' }) };
           if (!(await run(o.onMessage!, item, env))) return;
         }
         takeIt();
@@ -315,6 +352,14 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         await run(o.onNotice, n, { ...base, SIGELO_TYPE: 'link', SIGELO_FROM: x.from, SIGELO_NAME: x.name });
       }
       try { o.links?.(); } catch (e) { say(`links: ${(e as Error).message}`); }
+      // The trust score's messages (feedback, asks) and rental (trust.mjs, rental.mjs: MARKET.md "Trust", "Services").
+      try { await mkTrust?.handle(); } catch (e) { say(`trust: ${(e as Error).message}`); }
+      try {
+        const rr = await mkRental?.round();
+        for (const x of rr?.linked ?? []) say(`market: linked the specialist for ${x.agreement.slice(0, 12)}… (block ${x.block}, link ${String(x.link)})`);
+        for (const x of rr?.ended ?? []) say(`market: block ${x.block} of ${x.agreement.slice(0, 12)}… ended`);
+        for (const x of rr?.issued ?? []) say(`market: the next invoice is due for ${x.agreement.slice(0, 12)}… (block ${x.block}, ${x.hours} h)`);
+      } catch (e) { say(`rental: ${(e as Error).message}`); }
     });
     // Device messages: by code, in the queue. The seat given away: the watcher stops (it no longer logs in as you).
     let endWith: (why: string) => void = () => {}, wentUp: () => void = () => {};
@@ -323,6 +368,52 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       const r = await deviceRound(carrier, path, undefined, say);
       if (r.gave !== undefined) { say(`the seat went to ${r.gave}: this watcher stops`); endWith(`seat: ${r.gave}`); }
       if (r.wiped) endWith('wiped');
+      else if (standby) await standbyTurn();
+    });
+    // A standby node (agent seats): the seat moved here → stop (started again it runs as the worker); held sends go now; the
+    // mirror's new incoming items handed on as own messages are, only where the list puts the hooks (exactly one node acts).
+    const selfDid = didOf(served.genesis);
+    let seatHereSaid = false;
+    async function standbyTurn(): Promise<void> {
+      const l = DV.listOf(path);
+      if (!l) return;
+      if (l.seat?.holder === selfDid) {
+        if (!seatHereSaid) { seatHereSaid = true; say('the seat is this node\'s now: this watcher stops; start it again (a service restarts by itself) to run as the worker'); endWith('seat: here'); }
+        return;
+      }
+      if (!closed) await DV.flushSeatOut(carrier, path, say);
+      const items = await DV.standbyItems(path);
+      if (items.length === 0) return;
+      if (!DV.hooksHere(l, selfDid)) { DV.advanceCursor(path, items.at(-1)!.n); return; }
+      const sbBase = { SIGELO_IDENTITY: standby!.worker ?? path, SIGELO_STANDBY: '1' };
+      for (const { n, item } of items) {
+        if (item.tier === 'own') {
+          if (o.route !== undefined && await o.route({ ...item, sender: item.name } as unknown as Routed)) { DV.advanceCursor(path, n); continue; }
+          if (!pushes) say(`own ${item.name} (through ${item.via}): ${textOf(item as unknown as Item)}`);
+          else if (spool !== null) {
+            const f = spooled(item.id, item);
+            if (f === null) return;
+            say(`own ${item.name}: ${item.id} → ${f} (answer: sigelo-agent reply --to ${item.id} <text>; it goes through the seat)`);
+            o.told?.({ name: item.name, where: 'spool' });
+          } else {
+            const env = { ...sbBase, SIGELO_TYPE: item.type, SIGELO_FROM: item.from, SIGELO_NAME: item.name, SIGELO_TIER: 'own', SIGELO_MSG_ID: item.id };
+            if (!(await run(o.onMessage!, item, env))) return;
+          }
+        } else if (item.tier === 'friend') {
+          if (o.onNotice === undefined) say(`friend ${item.name}: a new message (not shown: at the seat, or device sync)`);
+          else await run(o.onNotice, { from: item.from, name: item.name, tier: 'friend', count: 1 }, { ...sbBase, SIGELO_TYPE: 'notice', SIGELO_FROM: item.from, SIGELO_NAME: item.name, SIGELO_TIER: 'friend' });
+        }
+        DV.advanceCursor(path, n);
+      }
+    }
+    // Retire with a handover (ENROL.md "Retire, reuse"; apps/contact/handover.mjs): an ask from this worker's operator is
+    // answered with its state, then this watcher stops: another copy runs this DID next (every verb here refuses handed_over).
+    // A standby node of a cluster runs its own device file: no handover is asked of it (the seat's file answers one).
+    const handoverTurn = (): void => later(async () => {
+      if (standby) return;
+      let handed;
+      try { handed = await answerHandover(await contactModule<HandoverAnswer>('handover'), { carrier, identity: served, path, say }); } catch (e) { say(`handover: ${(e as Error).message}`); return; }
+      if (handed) { say(`handed over to its operator: this agent's contacts, sessions and log went end to end; this copy stops acting as ${id.chainOf(served)[0]}`); endWith('handed_over'); }
     });
     // Groups: by code (filed, carried on, rosters taken), then pushed by the sender's tier as messages are:
     // own → --on-message with the item as inbox gives it (group, mid, name, role, tier, note "not your
@@ -374,6 +465,8 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         homeDue = false;
         if (!(HG['live']!({ carrier: null, file: homeFile }) as number)) return;
         try { await HG['sync']!({ carrier, file: homeFile, take: false }); } catch (e) { note(`${who}: home groups: ${(e as Error).message}`); }
+        // Contact requests the sync opened (GROUPS.md "Contact requests"): into the market's requests, the one inbox; never accepted here.
+        if (mkRef) try { for (const x of HG['takeContacts']!({ carrier: null, file: homeFile }) as unknown[]) mkRef.takeGroup(x); } catch (e) { note(`${who}: contact requests: ${(e as Error).message}`); }
         const waiting: HomeItem[] = [];
         HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => { waiting.push(x); return false; } });
         const contacts = carrier.contacts().contacts;
@@ -448,17 +541,25 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         else await run(o.onNotice, { type: 'call', what: 'missed', id: x.id, from: m.from, name: m.name }, { ...base, SIGELO_TYPE: 'call', SIGELO_FROM: m.from, SIGELO_NAME: m.name });
       }
     });
-    let mkRef: { round(): Promise<unknown> } | null = null;
+    let mkRef: { round(): Promise<unknown>; takeGroup(x: unknown): boolean } | null = null;
+    type Ran = { agreement: string; block: number; link?: unknown; hours?: number };
+    let mkTrust: { handle(): Promise<unknown> } | null = null, mkRental: { round(): Promise<{ linked: Ran[]; ended: Ran[]; issued: Ran[] }> } | null = null;
+    // Orders, invoices, agreements (MARKET.md, settle.mjs): their messages go to the deals engine, never to a hook.
+    let dealsRef: { take(m: unknown): Promise<boolean>; tick(): Promise<void> } | null = null, dealLabels = new Set<string>();
+    const dealTurn = (e: Ev): void => later(async () => { for (const m of carrier.take((x: { id?: string }) => x.id === e['id'])) await dealsRef?.take(m); });
     const onEvent = (e: Ev): void => {
       if (e.type === 'transfer') void engine?.kick();
       if (e.type === 'call') callTurn();
       if (e.type === 'group') groupTurn();
-      if (e.type === 'link' || e.type === 'paired') linkRound();
+      if (e.type === 'link' || e.type === 'paired' || e.type === 'trust') linkRound();
       if (e.type === 'paired') setTimeout(() => void mkRef?.round().catch(() => {}), 0);   // a market request accepted: its entry line goes now
       if (e.type === 'device') deviceTurn();
+      if (e.type === 'handover') handoverTurn();
       if (e.type === 'home') homeTurn();
       switch (e.type) {
-        case 'message': case 'file': offer(e as unknown as Item); break;
+        case 'message': if (dealLabels.has(String(e['label']))) dealTurn(e); else offer(e as unknown as Item); break;
+        // A file a deal waits for (a release, MARKET.md): checked against its agreement; offered all the same.
+        case 'file': if (dealsRef) { const f = e; later(() => dealsRef?.take(f)); } offer(e as unknown as Item); break;
         case 'paired': case 'kin': case 'pairing_failed': later(() => onPairing(e)); break;
         case 'tier': say(`tier ${String(e['name'])}: ${String(e['tier'])}`); break;
         case 'connected': note(`${who}: connected to ${String(e['relay'])}`); wentUp(); break;
@@ -474,12 +575,32 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     }) as unknown as Car;
     carrier.setHomes(homesOf);
     // The market (MARKET.md, market.mjs): a published catalog is answered while the watcher runs, its listings renewed.
-    const MKL = await (await import('./sigelo-agent-contact.ts')).contactModule<{ makeMarket(o: object): { attach(): void; round(): Promise<unknown> }; runOp(m: unknown, op: string, o: unknown): Promise<unknown> }>('market');
-    const mk = mkRef = MKL.makeMarket({ carrier, base: path.replace(/\.json$/, ''), onEvent: (e: { type?: string; did?: string }) => { if (e.type === 'market_request') say(`market: a contact request from ${String(e.did)}: sigelo-agent market requests`); } });
+    const MKL = await (await import('./sigelo-agent-contact.ts')).contactModule<{ makeMarket(o: object): { attach(): void; round(): Promise<unknown>; takeGroup(x: unknown): boolean }; runOp(m: unknown, op: string, o: unknown): Promise<unknown> }>('market');
+    const mk = mkRef = MKL.makeMarket({ carrier, base: path.replace(/\.json$/, ''), onEvent: (e: { type?: string; did?: string; group?: string; name?: string }) => {
+      if (e.type !== 'market_request') return;
+      if (e.group === undefined) { say(`market: a contact request from ${String(e.did)}: sigelo-agent market requests`); return; }
+      say(`${safeText(String(e.name))}, from the group ${safeText(e.group)}, wants to be a contact (${String(e.did)}): sigelo-agent market requests`);
+      o.asked?.({ did: String(e.did), name: String(e.name), group: e.group });
+    } });
+    const DLL = await contactModule<{ makeDeals(o: object): { take(m: unknown): Promise<boolean>; tick(): Promise<void>; factsSource: unknown }; runDeal(d: unknown, op: string, o: unknown): Promise<unknown>; DEAL_LABELS: Set<string> }>('settle');
+    const { dealProviders } = await import('./sigelo-agent-market.ts');
+    const deals = dealsRef = DLL.makeDeals({ carrier, market: mk, base: path.replace(/\.json$/, ''), providers: await dealProviders(path),
+      onLine: (l: { name?: string | null; did: string; text: string }) => say(`market: ${l.name ?? l.did}: ${l.text}`) });
+    // Beside it the trust score and rental, on this session (their rounds with the links'): the orders as the deals engine
+    // keeps them (its factsSource), an hour block's next invoice issued by it.
+    const TRL = await contactModule<{ makeTrust(o: object): { handle(): Promise<unknown>; serve(): unknown; took(d: string, e: unknown): void } }>('trust');
+    const RNL = await contactModule<{ makeRental(o: object): NonNullable<typeof mkRental> }>('rental');
+    const FXL = await contactModule<{ makeFacts(o: object): unknown }>('market-facts');
+    const facts = FXL.makeFacts({ carrier, base: path.replace(/\.json$/, ''), source: deals.factsSource });
+    mkTrust = TRL.makeTrust({ carrier, facts });
+    (mk as unknown as { trustWith(t: unknown): void }).trustWith(mkTrust);
+    mkRental = RNL.makeRental({ carrier, file: link.linksPath(path), link, market: mk, facts });
+    dealLabels = DLL.DEAL_LABELS;
+    Object.assign(mk, { deals, runDeal: (op: string, x: unknown) => DLL.runDeal(deals, op, x) });
     const X = await (await import('./sigelo-agent-contact.ts')).contactModule<{ Engine: new (o: object) => { kick(): Promise<void>; close(): Promise<void> } }>('transfer-node');
     engine = new X.Engine({ carrier, identity: path, onEvent: onTransfer });
-    // What waited before this start: own pushed, one notice per friend.
-    for (const m of carrier.peek()) if (m.tier === 'own' || m.tier === 'friend') offer(m);
+    // What waited before this start: deals' messages to their engine; own pushed, one notice per friend.
+    for (const m of carrier.peek()) if (dealLabels.has(String((m as { label?: string }).label))) dealTurn(m as unknown as Ev); else if (m.tier === 'own' || m.tier === 'friend') offer(m);
     // A CLI or MCP accept or invite beside us (sigelo-agent-contact.ts askWatcher): run on this session, answered.
     const askRound = (): void => later(async () => {
       const n = await serveAsks(path, (op: Ask, args: unknown[]) => (op === 'home' ? homeAsk(args) : op === 'market' ? MKL.runOp(mk, String(args[0]), args[1]) : (carrier as unknown as Record<Ask, (...a: unknown[]) => Promise<unknown>>)[op](...args)));
@@ -491,12 +612,16 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     askRound();
     linkRound();
     deviceTurn();
+    handoverTurn();
     callTurn();
     groupTurn();
     homeTurn();
     // Each round: an own message a hook left unread (it failed, or was stopped) is offered again.
-    const again = (): void => { if (pushes) for (const m of carrier.peek()) if (m.tier === 'own') offer(m); };
+    const again = (): void => { if (pushes) for (const m of carrier.peek()) if (m.tier === 'own' && !dealLabels.has(String((m as { label?: string }).label))) offer(m); };
     const timer = setInterval(() => { carrier.sync().then(() => { again(); askRound(); linkRound(); deviceTurn(); groupTurn(); homeTurn(); void engine?.kick(); }, () => {}); }, o.syncMs ?? SYNC_MS);
+    // Deals: the Stripe poll (30 s), escrow (60 s), deadlines (settle.mjs tick).
+    const dealTimer = setInterval(() => later(() => deals.tick()), DEAL_TICK_MS);
+    dealTimer.unref();
     timer.unref();
     // A join waiting for an admin (its answer comes on a reply topic, no event): read often for a while.
     const joinTimer = setInterval(() => {
@@ -507,22 +632,40 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     }, HOME_JOIN_MS);
     joinTimer.unref();
     // A CLI or MCP send beside us queued something: send it now.
-    const kicks = kickPath(path), onKick = (): void => { void engine?.kick(); askRound(); carrier.sync().then(() => { linkRound(); groupTurn(); }, () => {}); };
+    const kicks = kickPath(path), onKick = (): void => { void engine?.kick(); askRound(); carrier.sync().then(() => { linkRound(); groupTurn(); if (standby) deviceTurn(); }, () => {}); };
     watchFile(kicks, { interval: KICK_MS, persistent: false }, onKick);
     watchFile(path, { interval: RELOAD_MS, persistent: false }, reload);
+    // A standby node's contacts: the seat's, as records (no keys); its sends: through the seat.
+    const SBM = standby ? await contactModule<{ contactOfRecord(did: string, v: unknown): WatchContact }>('standby') : null;
+    const standbyContacts = (): WatchContact[] => {
+      try {
+        const st = JSON.parse(readFileSync(path.replace(/\.json$/, '') + '.records.json', 'utf8')) as { records: Record<string, { del?: boolean; val: unknown }> };
+        return Object.entries(st.records).filter(([k, r]) => k.startsWith('contact/') && r.del !== true && r.val).map(([k, r]) => SBM!.contactOfRecord(k.slice(8), r.val));
+      } catch { return []; }
+    };
+    const standbySend = async (to: string, text: string | Record<string, unknown>, label: string): Promise<{ status: string; detail?: string }> => {
+      if (typeof text !== 'string' || !/^(|reply|re\/[0-9a-f]{16}\/[sr])$/.test(label)) return { status: 'refused', detail: 'a standby node sends text through the seat; settings and events are the seat\'s' };
+      const c = standbyContacts().find((x) => x.did === to || x.chain.includes(to));
+      try {
+        const r = await DV.seatSend(carrier, path, { to: c?.did ?? to, name: c?.name ?? to, content: text, label });
+        return r.online === false ? { status: 'queued', detail: `the seat (${r.seat ?? '?'}) is offline: it waits at the relay` } : { status: 'sent' };
+      } catch (e) { return { status: 'refused', detail: (e as Error).message }; }
+    };
     return {
       relay: carrier.relay, ended, up,
-      contacts: () => carrier.contacts().contacts,
+      contacts: () => (standby ? standbyContacts() : carrier.contacts().contacts),
       // Once closed: kept in the outbox for the next session of this identity (local), never sent on one of its own.
-      send: (to, text, label = '') => carrier.send(to, text, { label, local: closed }),
-      read: mark,
+      // A standby node: a text through the seat (it sends as the worker); anything else is the seat's alone.
+      send: (to, text, label = '') => (standby ? standbySend(to, text, label) : carrier.send(to, text, { label, local: closed })),
+      read: standby ? async () => {} : mark,
       // A busy mark once closed: moot (no turn runs here any more), never sent.
-      busy: async (to, on, n) => (closed ? { status: 'skipped' } : carrier.busy(to, on, { n })),
+      busy: async (to, on, n) => (closed || standby ? { status: 'skipped' } : carrier.busy(to, on, { n })),
       idle: async () => { await new Promise((r) => setTimeout(r, NOTICE_MS + 50)); await queue; },
       async close() {
         if (closed) return;
         closed = true;
         clearInterval(timer);
+        clearInterval(dealTimer);
         clearInterval(joinTimer);
         unwatchFile(kicks, onKick);
         unwatchFile(path, reload);
@@ -542,7 +685,7 @@ export const USAGE = `watch [--identity <file> | --operator] [--on-message <cmd>
   --hook-timeout: a hook is stopped after it (default 120 s, $SIGELO_HOOK_TIMEOUT; 0: no limit). A hook
   that fails or is stopped leaves the message unread: offered again at the next round; dedupe on SIGELO_MSG_ID.`;
 
-/** `sigelo-agent watch …`: runs until SIGINT/SIGTERM → 0; 2 usage or no identity; 1 refused (busy). */
+/** `sigelo-agent watch …`: runs until SIGINT/SIGTERM → 0; 2 usage or no identity; 1 refused (busy); HANDED_OVER_EXIT (20) handed over. */
 export async function main(rest: string[]): Promise<number> {
   const o: Partial<WatchOptions> = {};
   let operator = false;
@@ -566,15 +709,15 @@ export async function main(rest: string[]): Promise<number> {
   try { w = await startWatch({ ...o, identity: path } as WatchOptions); } catch (e) {
     note((e as Error).message);
     debug(e, { identity: path });
-    return (e as { usage?: boolean }).usage ? 2 : 1;
+    return (e as { usage?: boolean }).usage ? 2 : (e as { check?: string }).check === 'handed_over' ? HANDED_OVER_EXIT : 1;
   }
   const limit = o.hookTimeout === undefined ? '' : o.hookTimeout === 0 ? '; hooks without a time limit' : `; hooks stopped after ${o.hookTimeout} s`;
   note(`watching ${resolve(path)} at ${w.relay}${o.onMessage || o.onNotice || o.onPairing ? '' : o.spool ? `: own messages to ${resolve(o.spool)}` : ': a line per event'}${limit}. Ctrl-C stops it.`);
   // Its timers do not hold the process (startWatch runs inside others too): with no relay connection yet (no contact, no
   // home group) nothing else would, and the watcher would end at once, its lock left behind.
   const hold = setInterval(() => {}, 1 << 30);
-  await Promise.race([new Promise<void>((ok) => { process.once('SIGINT', () => ok()); process.once('SIGTERM', () => ok()); }), w.ended]);
+  const why = await Promise.race([new Promise<string>((ok) => { process.once('SIGINT', () => ok('signal')); process.once('SIGTERM', () => ok('signal')); }), w.ended]);
   clearInterval(hold);
   await w.close();
-  return 0;
+  return why === 'handed_over' ? HANDED_OVER_EXIT : 0;
 }

@@ -43,7 +43,7 @@ export const CTL_PREFIX = 'SIGELO:CTL:', CONTROL_V = 'sigelo-device/1';
 // A lease of pushed events: this long after the control's last request (seconds); the client renews
 // it with one request (GET /api/state) once RENEW has passed, so an open app costs one request per RENEW.
 export const LEASE = 600, RENEW = 300;
-// An answer longer than this is refused too_large (a free reader's message cap is 256 KiB).
+// An answer longer than this is refused too_large (a relay without allowances caps a message at 256 KiB; free 512 KiB).
 export const ANSWER_MAX = 192 * 1024;
 export const CALL_TIMEOUT = 30_000;
 // A pushed state longer than this goes as a summary (capState): the newest PUSH_KEEP contacts of each

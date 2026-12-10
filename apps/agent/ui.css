@@ -99,6 +99,23 @@ h1[tabindex="-1"]:focus, .panel:focus { outline: none; }
 
 /* ---- lists, rows, sections */
 .sec { font-size: 14px; font-weight: 500; color: var(--text-2); margin: var(--s6) var(--s4) var(--s2); }
+/* a section's count (Contacts: My agents, Their agents, People) and the tab's search, an icon before the box */
+.sec .sec-n { margin-inline-start: var(--s2); font-weight: 400; font-variant-numeric: tabular-nums; }
+/* Contacts: a section header folds its section (a full-width button, 44 px tall; the chevron right when folded, down when open) */
+.sec.fold { display: flex; align-items: center; gap: var(--s2); width: calc(100% - 2 * var(--s4)); min-height: 44px; margin-block: var(--s4) var(--s1); padding: 0; border: 0; background: none; font: inherit; font-size: 14px; font-weight: 500; color: var(--text-2); text-align: start; cursor: pointer; }
+.sec.fold .sec-t { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sec.fold .sec-n { margin-inline-start: 0; }
+.sec.fold .count { margin-inline-start: auto; }
+.sec.fold svg { flex: none; width: 20px; height: 20px; margin-inline-start: auto; transition: transform .15s; }
+.sec.fold .count + svg { margin-inline-start: 0; }
+.sec.fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+[dir="rtl"] .sec.fold[aria-expanded="false"] svg { transform: scaleX(-1); }
+.sec.fold:disabled { cursor: default; }
+.sec.fold + [data-sec-body] > .list:first-child { margin-top: 0; }
+.sec.fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) { .sec.fold svg { transition: none; } }
+.findbar { display: flex; align-items: center; gap: var(--s2); margin: var(--s3) var(--s4) 0; color: var(--text-2); }
+.findbar input { flex: 1; color: var(--text); }
 .list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); margin: var(--s3) var(--s4) 0; overflow: hidden; }
 .sec + .list, .panel > .list:first-of-type { margin-top: 0; }
 .pad .list, .stack .list { margin: 0; }
@@ -211,6 +228,9 @@ h3 { font-size: 20px; font-weight: 600; line-height: 1.25; margin: 0; }
 .words4 span { padding: var(--s2) var(--s3); border-radius: 8px; background: var(--surface-2); font-weight: 500; }
 .words4.big { flex-direction: column; align-items: center; margin: var(--s4) 0; }
 .words4.big span { font-size: 28px; font-weight: 600; padding: var(--s2) var(--s4); min-width: 60%; text-align: center; }
+/* The four words' numbers (design/words-l10n.md W3): the same in every language, read aloud digit by digit. */
+.nums4 { text-align: center; font-variant-numeric: tabular-nums; letter-spacing: .08em; color: var(--text-2); margin: var(--s1) 0 0; }
+.nums4.big { font-size: 20px; font-weight: 600; color: inherit; }
 .code { font: 600 32px/1.2 var(--mono); letter-spacing: .06em; text-align: center; margin: 0; user-select: all; overflow-wrap: anywhere; }
 .code.sm { font-size: 24px; }
 canvas.qr { display: block; margin: 0 auto; max-width: 100%; height: auto; image-rendering: pixelated; background: #fff; border-radius: var(--r); }
@@ -304,6 +324,42 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 .composer .cmds .cmdhead + .cmd { border-top: 1px solid var(--border); }
 .composer .slash { font-family: var(--mono); font-size: 22px; font-weight: 600; }
 .composer .cmdhint { flex: 1 0 100%; margin: 0; text-align: center; }
+/* The smiley's panel (Emoji, GIFs) and "@gif …" results above the box (design/gifs.md): full width, scrolled inside. */
+.composer .emopanel { order: -1; flex: 1 0 100%; display: flex; flex-direction: column; max-height: 45vh; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+.composer .emotabs { display: flex; flex: none; border-bottom: 1px solid var(--border); }
+.composer .emotab { flex: 1; min-height: 44px; border: 0; background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.composer .emotab[aria-selected="true"] { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.composer .emotab:focus-visible, .composer .emo1:focus-visible, .giftile:focus-visible, .gifbox:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.composer .emobody { overflow-y: auto; padding: var(--s2); }
+.composer .emobody .field { margin: 0 0 var(--s2); }
+.composer .emobody .sec { margin: var(--s2) 0; }
+.composer .emobody .empty.small { padding: var(--s4); }
+.composer .emogrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 2px; }
+.composer .emo1 { min-height: 44px; border: 0; border-radius: 8px; background: none; font-size: 24px; cursor: pointer; }
+.gifgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; }
+.giftile { display: block; min-height: 72px; aspect-ratio: 4 / 3; padding: 0; border: 0; border-radius: 8px; background: var(--border); overflow: hidden; cursor: pointer; }
+.giftile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.composer .gifrow { order: -1; flex: 1 0 100%; display: flex; gap: 4px; overflow-x: auto; align-items: center; min-height: 48px; }
+.composer .gifrow .giftile { flex: none; width: auto; height: 96px; min-width: 72px; }
+.composer .gifrow .help { margin: 0 var(--s2); }
+/* "@agent query" above the box: the chooser, Ask, the wheel while it answers, then its rows (the text inserts, the arrow sends). */
+.composer .inrow { order: -1; flex: 1 0 100%; display: flex; flex-direction: column; gap: var(--s2); max-height: 45vh; overflow-y: auto; padding: var(--s2); border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); }
+.composer .inrow > * { flex: none; }
+.composer .inrow .help { margin: 0; }
+.composer .inrow .inpick { display: flex; gap: var(--s2); overflow-x: auto; }
+.composer .inrow .inhead { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.composer .inrow .inwait { display: flex; align-items: center; gap: var(--s2); min-height: 44px; margin: 0; color: var(--text-2); }
+.composer .inrow .inres { display: flex; flex-direction: column; }
+.composer .inrow .inr { display: flex; align-items: stretch; border-top: 1px solid var(--border); }
+.composer .inrow .inr:first-child { border-top: 0; }
+.composer .inrow .intext { flex: 1; min-height: 48px; padding: var(--s2) var(--s3); border: 0; background: none; color: var(--text); font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.composer .inrow .intext:focus-visible, .composer .inrow .insend:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) { .composer .inrow .inwait .spin { animation: none; } }
+/* A GIF in the chat: its loop, silent, the badge on its corner. */
+.msg.gifm { padding: 4px; }
+.gifbox { position: relative; display: block; padding: 0; border: 0; border-radius: 12px; background: var(--border); overflow: hidden; cursor: pointer; }
+.gifbox .gifv { display: block; max-width: min(280px, 70vw); max-height: 280px; min-width: 96px; min-height: 72px; }
+.gifbadge { position: absolute; top: 6px; inset-inline-start: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; font-weight: 700; letter-spacing: .04em; }
 .mentions { display: flex; gap: var(--s2); overflow-x: auto; padding: 0 var(--s2) var(--s2); }
 .chip { flex: none; display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--s4); border-radius: 22px; border: 1px solid var(--border); background: var(--surface); font-size: 14px; font-weight: 500; cursor: pointer; }
 .preview { border-radius: var(--r); border: 1px solid var(--border); background: var(--bg); padding: var(--s3); display: flex; gap: var(--s3); align-items: center; }
@@ -385,9 +441,16 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 button.card.tap.flex { display: flex; align-items: center; gap: var(--s3); }
 button.card.tap.flex .mid small { color: var(--text-2); }
 .msg.prompt { border-color: var(--accent); max-width: 90%; }
+.msg.prompt.done { border-color: var(--border); }
 .msg.prompt .btns { flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); } .msg.prompt .btns > .btn { flex: 1 1 40%; }
 .msg.pay { background: var(--surface); border: 1px solid var(--border); }
 .msg.pay b { display: block; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Orders, invoices, agreements, delivery (ui.js dealCard): a card in the thread; one primary button, the rest secondary. */
+.msg.deal { background: var(--surface); border: 1px solid var(--border); max-width: 90%; display: flex; flex-direction: column; gap: var(--s1); }
+.msg.deal p { margin: 0; } .msg.deal .btns { flex-wrap: wrap; gap: var(--s2); margin-top: var(--s1); } .msg.deal .btns > .btn { flex: 1 1 40%; }
+.msg.deal .btns.stack { flex-direction: column; } .msg.deal .btns.stack > .btn { flex: none; }
+.msg.deal .deal-lines { margin: 0; padding-inline-start: 1.2em; } .msg.deal .deal-acct { display: flex; flex-direction: column; gap: 2px; }
+.msg.deal .mono.wrap { overflow-wrap: anywhere; } .msg.dealline { font-size: 14px; color: var(--text-2); }
 .msg .tag { display: block; font-size: 14px; color: var(--text-2); }
 /* A forwarded message's mark (UI-API.md "Forwards"); the Forward to… list's chosen chats ticked. */
 .msg .fwd { display: block; font-size: 13px; font-style: italic; color: var(--text-2); }
@@ -440,6 +503,9 @@ header.top.plain { border-bottom: 0; }
 .quotebar .ib { flex: none; }
 .quote { display: block; text-align: start; font: inherit; color: inherit; background: none; border: 0; border-inline-start: 3px solid var(--link); padding: 2px 8px; margin: 0 0 4px; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .quote b { display: block; font-size: .85em; overflow: hidden; text-overflow: ellipsis; }
+/* A quote is a tap target (44 px); over a photo it keeps the bubble's inner margin, the picture below it full width. */
+button.quote { min-height: 44px; width: 100%; }
+.msg.photo > .quote { margin: 2px 4px 4px; width: calc(100% - 8px); }
 .msg.hl { outline: 2px solid var(--link); }
 /* Search (0.1.20): the hit marked in its row; the message a hit opened, flashed for 1.2 s (an outline only under reduced motion). */
 .mid > small.snip { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -676,6 +742,43 @@ body[data-pip] #app { padding-top: 0; }
 .vtile { position: relative; display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9; height: auto; padding: 0; border: 0; overflow: hidden; background: #000; cursor: pointer; }
 .vtile .vt-frame { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .vt-play { position: absolute; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; }
+/* ---- Music (an audio file in a chat, the playing bar, the queue): the bar sits where the call bar does, on the page's
+   surface (the call bar is the accent: the two never look alike; a call hides this one), one line that ellipsizes, a
+   2 px progress line; 44 px targets everywhere; the queue's player stays under its rows (sticky) as the list scrolls. */
+.musicbar, .voicebar { position: fixed; top: 0; inset-inline: 0; z-index: 23; display: flex; align-items: center; gap: var(--s1); max-width: 600px; margin: 0 auto; min-height: 48px; padding: env(safe-area-inset-top) var(--s2) 0; background: var(--surface); color: var(--text); border-bottom: 1px solid var(--border); }
+.musicbar[hidden], body[data-call] .musicbar, .voicebar[hidden], body[data-call] .voicebar { display: none; }
+.mbar-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); min-height: 48px; padding: 0 var(--s1); border: 0; background: none; color: inherit; font: inherit; font-size: 15px; text-align: start; cursor: pointer; }
+.mbar-go .ic { flex: none; color: var(--accent); }
+.mbar-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mbar-t b { font-weight: 600; } .mbar-t small { font-size: 14px; color: var(--text-2); }
+.mbar-prog { position: absolute; inset-inline-start: 0; bottom: 0; height: 2px; background: var(--accent); pointer-events: none; }
+body[data-music]:not([data-call]) #app, body[data-vbar]:not([data-call]) #app { padding-top: calc(48px + env(safe-area-inset-top)); }
+body[data-music]:not([data-call]) .top, body[data-vbar]:not([data-call]) .top { top: calc(48px + env(safe-area-inset-top)); }
+body[data-music]:not([data-call]) .inbanner, body[data-vbar]:not([data-call]) .inbanner { top: calc(env(safe-area-inset-top) + 56px); }
+body[data-music]:not([data-call]) .screen[data-player], body[data-vbar]:not([data-call]) .screen[data-player] { top: calc(48px + env(safe-area-inset-top)); }
+/* The voice bar (a voice message playing): the music bar's place and look, one bar at a time; who and when on one line, then
+   Pause/Play, the speed as its own words (1×, 1.5×, 2×: a 44 px pill, tabular figures so it never jumps), Close. */
+.vbar-t { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s1); font-size: 15px; }
+.vbar-t .ic { flex: none; color: var(--accent); }
+.vbar-rate { flex: none; min-width: 52px; min-height: 44px; padding: 0 var(--s2); border: 1px solid var(--border); border-radius: 22px; background: var(--surface-2); color: inherit; font: inherit; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
+.msg.track { min-width: min(260px, 100%); }
+.trk { display: flex; align-items: center; gap: var(--s2); }
+.trk .tplay { flex: none; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.trk .tmid { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.trk .ttitle, .trk .tsub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trk .tsub { font-size: 13px; opacity: .8; font-variant-numeric: tabular-nums; }
+.mq-list .row.on { background: var(--surface-2); }
+.mq-list .row.on b { color: var(--accent); }
+.mq-player { position: sticky; bottom: 0; margin-top: var(--s3); padding: var(--s3) var(--s4) var(--s4); background: var(--bg); border-top: 1px solid var(--border); }
+.mq-now { display: flex; flex-direction: column; min-width: 0; }
+.mq-now b, .mq-now small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mq-now small { color: var(--text-2); font-size: 14px; }
+.mq-player .pseek { accent-color: var(--accent); }
+.mq-times { display: flex; justify-content: space-between; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.mq-ctl { display: flex; align-items: center; justify-content: space-between; margin-top: var(--s1); }
+.mq-ctl .mq-play { min-width: 56px; min-height: 56px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.mq-ctl .ib[aria-pressed="true"] { color: var(--accent); background: var(--surface-2); }
+.mq-ctl .ib:disabled { opacity: .4; cursor: default; }
 
 /* ---- Market (design/market.md §5): cards, pictures in grey frames of their size until their bytes are here, the
    editor's strips, the formatting bar. 8 px rhythm; targets 44 px; tokens only, so both themes follow. */
@@ -764,3 +867,10 @@ button.mk-card { display: flex; }
 [dir="rtl"] .switch input:checked + span::after { transform: translateX(-20px); }
 [dir="rtl"] .back > svg.ic, [dir="rtl"] .row > svg.ic:last-child { transform: scaleX(-1); }
 .mono, code, pre, .code, .code-long, .countdown, .seed-list { unicode-bidi: isolate; direction: ltr; }
+/* The agent page's Session facts (2026-12-08): grayed read-only rows; a count opens its names; a waiting change's own line wraps. */
+.row small .line.wrapline { white-space: normal; overflow: visible; }
+details.inforow + details.inforow, details.inforow + .row, .row + details.inforow { border-top: 1px solid var(--border); }
+details.inforow > summary { list-style: none; cursor: pointer; }
+details.inforow > summary::-webkit-details-marker { display: none; }
+details.inforow[open] > summary > .ic { transform: rotate(90deg); }
+.infolist { margin: 0; padding: 0 var(--s4) var(--s3) var(--s4); font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }

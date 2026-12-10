@@ -7,7 +7,8 @@
 //   node deploy/check.mjs --origin URL --relay HOST [--mqtt HOST:PORT] [--ws HOST:PORT]
 //
 // Checks: the front page (200, HTML) and its headers (HSTS, nosniff, a Content-Security-Policy, a
-// Referrer-Policy, no cookie); /pay-monero.html (301 to /pro.html); https://<relay>/stats (404: the
+// Referrer-Policy, no cookie); /pay-monero.html (301 to /pro.html); each page sigelo.io moved here
+// (moved-from-io.json: 200, HTML); https://<relay>/stats (404: the
 // relay's counts stay on the host); /_stats/ (401 without its password); /llms.txt (200, text); https://<relay>/relay.json (200, JSON, CORS
 // open, cached an hour, its first fields);
 // https://<relay>/challenge?did=… (200, a relay-login body naming this relay, a whole pow_bits);
@@ -27,6 +28,7 @@
 import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import tls from 'node:tls';
+import { readFileSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
 const opts = { '--origin': 'https://sigelo.ai', '--relay': 'relay.sigelo.ai', '--mqtt': '', '--ws': '' };
@@ -80,6 +82,11 @@ await check('front page headers', `${ORIGIN}/`, (r) => {
   if (err) fail(name, err);
   else if (r.status !== 301 || !/\/pro\.html$/.test(r.headers.get('location') ?? '')) fail(name, `status ${r.status}, location ${r.headers.get('location')}`);
   else pass(name);
+}
+// The pages sigelo.io moved here (moved-from-io.json, the list sigelo.io's 301s follow): each answers here.
+{
+  const moved = JSON.parse(readFileSync(new URL('./moved-from-io.json', import.meta.url), 'utf8'));
+  for (const s of moved.slugs) await check(`/${s}.html, moved from sigelo.io`, `${ORIGIN}/${s}.html`, (r, b) => (!type(r).startsWith('text/html') ? `content-type ${type(r)}` : !b.includes('<h1') ? 'no <h1>' : ''));
 }
 await check('llms.txt', `${ORIGIN}/llms.txt`, (r, b) => (!type(r).startsWith('text/') ? `content-type ${type(r)}` : !b.startsWith('# ') ? 'does not start with "# "' : ''));
 await check('relay.json', `https://${RELAY}/relay.json`, (r, b) => {
@@ -154,7 +161,7 @@ else if (m.connack === 3) fail(mqttName, 'CONNACK 3: the login rate (check rate)
 else fail(mqttName, `CONNACK ${m.connack}, want 4 (a login without credentials refused, check password)`);
 const brokerName = `certificate ${MQTT_HOST}:${MQTT_PORT} names ${RELAY} alone`;
 if (m.san === undefined) fail(brokerName, m.err ?? 'no certificate');
-else if (m.san !== `DNS:${RELAY}`) fail(brokerName, `it names ${JSON.stringify(m.san)}: the broker must hold a lineage of its own, for ${RELAY} alone (site/deploy/server-setup.sh --relay, R9)`);
+else if (m.san !== `DNS:${RELAY}`) fail(brokerName, `it names ${JSON.stringify(m.san)}: the broker must hold a lineage of its own, for ${RELAY} alone (as root on the host: sh deploy/cert-lineage.sh --check, then without --check)`);
 else pass(brokerName);
 // MQTT over WebSocket on 443 (nginx location = /mqtt → the relay's HTTP port): the upgrade, then
 // the CONNECT above in one masked binary frame; the answer, CONNACK, in unmasked frames.

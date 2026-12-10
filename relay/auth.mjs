@@ -24,6 +24,7 @@
 //   POST /gift    {username, client_id, password, code_hash}: a gift code redeemed by the operator
 //                 identity → {ok: true, exp, months} | {ok: false, check, detail} (policy.gift: gifts.mjs)
 //   POST /listings, DELETE /listings, GET /listings/<cat>   the market's pointers (listings.mjs), when a market is given
+//   GET  /gifs?q=…, GET /gifs/<id>, GET /gifs/<id>/still   GIF search through the relay (gifs.mjs), when given; 503 gifs_off without a key
 //
 // MQTT 3.1.1 can only say "bad user name or password", so the outcome of every CONNECT is kept for
 // 5 minutes under a hash of its credentials: POST /check with the same credentials names the
@@ -212,7 +213,7 @@ function checkPow(pow, ctx, policy) {
 // asked, all stored).
 // log(line): never a DID or topic. closed: closed.mjs's, on a closed relay (null: open): a login it
 // does not admit is refused `closed`, and no challenge asks proof of work.
-export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERIFY_BUDGET, maxSessions = MAX_SESSIONS, maxPerPrefix = MAX_PER_PREFIX, unprovenSeconds = UNPROVEN_SECONDS, policy = {}, log, stats = null, park = null, closed = null, push = false, turn = false, home = null, market = null }) {
+export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERIFY_BUDGET, maxSessions = MAX_SESSIONS, maxPerPrefix = MAX_PER_PREFIX, unprovenSeconds = UNPROVEN_SECONDS, policy = {}, log, stats = null, park = null, closed = null, push = false, turn = false, home = null, market = null, gifs = null }) {
   const sessions = new WeakMap();   // Aedes client → { account, clientId, prefix }
   const prefixes = new WeakMap();   // Aedes client → address cut to /24 or /48
   const counted = new WeakMap();    // Aedes client with a session → its prefix, until its socket closes
@@ -782,6 +783,8 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
           },
         });
       }
+      // GIF search (gifs.mjs): its brakes and the provider there; the answer streamed for a loop.
+      if (gifs && (url.pathname === '/gifs' || url.pathname.startsWith('/gifs/'))) return await gifs.http(req, res, url, { send, prefix: httpPrefix(req) });
       // MQTT over WebSocket is an upgrade (server.mjs); a plain request gets here.
       if (url.pathname === WS_PATH) throw httpFail(426, 'MQTT over WebSocket: send a WebSocket upgrade with subprotocol mqtt');
       throw httpFail(['/challenge', '/check', '/park'].includes(url.pathname) || (policy.gift && url.pathname === '/gift') ? 405 : 404, `no ${req.method} ${url.pathname}: GET /challenge?did=…, POST /check${park ? ', POST /park, GET /park/<hash>, POST /park/<hash>, DELETE /park/<hash>' : ''}`);

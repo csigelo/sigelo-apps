@@ -54,8 +54,9 @@ try {
   ok(g.home === 'relay.test' && g.role === 'owner' && g.members.length === 1 && g.members[0].name === 'alice' && g.epoch === 1, 'A creates crew at its relay: owner, one member, epoch 1', JSON.stringify(g));
   const l1 = await G2.link({ ...A.o, group: 'crew', approve: 'auto' });
   ok(/^GRP-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(l1.code) && l1.link.endsWith(l1.code) && l1.words.split(' ').length === 4, `A makes a link: ${l1.code}, ${l1.link}, the owner's four words`, JSON.stringify(l1));
-  const jb = await G2.join({ ...B.o, code: l1.link, name: 'bot', kind: 'agent' });
-  ok(jb.status === 'waiting' && jb.words === l1.words, 'B (own relay R2) joins by the link: waiting, the same four words', JSON.stringify(jb));
+  // Written with sigelo.io until the writers flip; read on sigelo.ai too (design/domains.md): B joins by the sigelo.ai form.
+  const jb = await G2.join({ ...B.o, code: l1.link.replace(/^https:\/\/sigelo\.io\/join#/, 'https://sigelo.ai/join#'), name: 'bot', kind: 'agent' });
+  ok(l1.link === `https://sigelo.io/join#${l1.code}` && jb.status === 'waiting' && jb.words === l1.words, 'B (own relay R2) joins by the link, as sigelo.ai/join#…: waiting, the same four words', JSON.stringify(jb));
   const sa = await G2.sync(A.o);
   ok(sa.groups[0].members.length === 2, 'A syncs: the auto link approves B at once (add, welcome, answer)', JSON.stringify(sa.groups[0]));
   const sb = await G2.sync(B.o);

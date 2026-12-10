@@ -1,0 +1,1072 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Orders, invoices, agreements, payment and release between two contacts (design/market.md §2, §6, §7, M3 and M4;
+// apps/agent/MARKET.md "Orders, invoices, delivery"; UI-API.md "Market: orders and invoices"). One engine per identity,
+// run by whatever holds its session: the page (the app) or the watcher (the computer's sidecar, `sigelo-agent watch`,
+// the host). It never holds money: it names where to pay (the seller's own Monero subaddress, Stripe link, coin address,
+// bank account, escrow provider), and moves when a payment is proven or the seller says so.
+//
+//   const D = makeDeals({ carrier, market, base?, clock?, providers?, fetch?, onLine?, onEvent?, sendBig? })
+//   await D.take(m)              a contact's message with a deal label (DEAL_LABELS), or a file (type 'file'): its step
+//   await D.order({ to, lines: [{ entry, qty, title?, gross?, vat_rate? }], settle, listing?, buyer? }) → the buyer's draft;
+//   await D.confirm(id)          … sent (the seller's sidecar answers its invoice, or its agreement first)
+//   await D.invoice(order, { dryRun })   the seller issues (again) by hand; D.paid(invoice, { method, ref }) Mark paid;
+//   await D.claim(invoice, { method, ref, proof? })   the buyer says how it paid (a Monero txid and tx proof are checked)
+//   await D.sign(order)          the buyer signs the seller's agreement (Signed by both)
+//   await D.deliver(order, file) the seller sends a service's result, or a file by hand; D.ship(order, { carrier, tracking });
+//   await D.received(order), D.accept(order)   the buyer: the parcel came; the result is accepted
+//   await D.tick()               polls (Stripe 30 s, escrow 60 s, Monero), deadlines (expired, missed), services' 7 days, overdue
+//   await D.stripeHook(raw, sigHeader), D.escrowHook(raw)   a provider's webhook (UI-API.md "Payment webhooks")
+//   D.orders({ since, peer }), D.invoices({ since }), D.agreements({ since }), D.view(order), D.ubl(invoice)
+//   D.settings(), D.setSettings(patch), D.webhooks(), D.addWebhook({ url, events }), D.removeWebhook(id)
+//   D.factsSource()              the trust score's and rental's reader (factsOf below); D.factsSource.issue(o) an hour block's invoice;
+//                                D.factsSource.block(o) an hour block's link: ran (the seller), up now (the buyer) (rentalBlock)
+//
+// Wire (labels; the content, a JSON object, inside the end-to-end envelope like any message):
+//   sigelo-order/0      { typ: "order", id (16 hex), lines: [{ entry, qty }], settle, listing, buyer: { name, address?, country?, vat_id?, peppol? } }
+//                       address: { street?, zip?, city? } (EN 16931 BT-50, BT-53, BT-52), or one line (older orders); country: ISO 3166 alpha-2
+//                       { typ: "paid", id, invoice (nonce), method, ref, proof? }          the buyer's claim
+//                       { typ: "received", id, sha256? } · { typ: "accepted", id, signed }  the buyer: it came; accepted (signed)
+//                       { typ: "status", id, state, … }   the seller: refused {why}, paid {receipt}, shipped {carrier, tracking},
+//                                                         released {mode, sha256, key?, sealed?}, funded, done, disputed
+//   sigelo-invoice/0    the invoice (invoice.mjs)
+//   sigelo-agreement/0  { id, body, sigs, bundles }  the seller's draft, then the buyer's countersigned copy (agreement.mjs)
+//   sigelo-fact/0       { id, fact }  the buyer's missed fact (agreement.mjs)
+// The state file <base>.deals.json (0600): deals by order id, invoices by nonce, the settings (keys included), the
+// accounting webhooks and what is owed to them, sequence numbers for ?since=.
+import { hmac } from '@noble/hashes/hmac.js';
+import { md5 } from '@noble/hashes/legacy.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { parseBytes, verify } from 'sigelo';
+import { MsgError } from './kdf.mjs';
+import { chainOnly } from './statement.mjs';
+import * as A from './agreement.mjs';
+import * as I from './invoice.mjs';
+import * as V from './delivery.mjs';
+
+export const ORDER_LABEL = 'sigelo-order/0', INVOICE_LABEL = 'sigelo-invoice/0', AGREEMENT_LABEL = 'sigelo-agreement/0', FACT_LABEL = 'sigelo-fact/0';
+export const DEAL_LABELS = new Set([ORDER_LABEL, INVOICE_LABEL, AGREEMENT_LABEL, FACT_LABEL]);
+export const DEALS_V = 'sigelo-deals/0';
+export const DAY = 86400, STRIPE_POLL_S = 30, ESCROW_POLL_S = 60, MONERO_POLL_S = 60, OVERDUE_S = 14 * DAY, STRIPE_TOLERANCE_S = 300, HOOK_TRIES = 5;
+export const EVENTS = ['invoice.issued', 'invoice.paid', 'agreement.signed', 'delivery.done', 'delivery.missed'];
+export const ESCROW_CURRENCIES = { 'escrow.com': ['USD', 'EUR', 'GBP', 'AUD', 'CAD'], trustap: ['USD', 'EUR', 'GBP'], kleros: [] };
+const SETTINGS = ['xmr_rate', 'stripe_whsec', 'public_url', 'escrow', 'deadline_days', 'net_days', 'ahead', 'peppol', 'auto', 'dry_run', 'address', 'contact'];
+const PARTS = (o, keys) => isObj(o) && Object.keys(o).length > 0 && Object.keys(o).every((k) => keys.includes(k) && typeof o[k] === 'string' && o[k] !== '' && o[k].length <= 120 && !/[\u0000-\u001f]/.test(o[k]));
+const fail = (check, why) => { throw new MsgError(check, why); };
+const isObj = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
+const hex = bytesToHex;
+const oneLine = (t, n = 120) => String(t ?? '').replace(/[\u0000-\u001f\u007f‪-‮⁦-⁩]/g, ' ').slice(0, n);
+const money = (c, cur) => `${I.amountOf(c)} ${cur}`;
+const SERVICE_UNITS = new Set(['hour', 'task']);
+const COUNTRY = /^[A-Z]{2}$/;
+/**
+ * The card Stripe reports for a Checkout Session (its payment_intent expanded, with latest_charge; or an older API's
+ * charges): → { brand, last4, network?, network_ref? } for the invoice's BG-18, or null when it does not say.
+ */
+export function cardOf(o) {
+  const pi = isObj(o?.payment_intent) ? o.payment_intent : isObj(o) && o.object === 'payment_intent' ? o : null;
+  const ch = isObj(pi?.latest_charge) ? pi.latest_charge : pi?.charges?.data?.[0];
+  const c = ch?.payment_method_details?.card;
+  if (!isObj(c) || typeof c.last4 !== 'string' || !/^[0-9]{4}$/.test(c.last4) || typeof c.brand !== 'string' || !/^[a-z_]{2,30}$/.test(c.brand)) return null;
+  return { brand: c.brand, last4: c.last4, ...(typeof c.network === 'string' && /^[a-z_]{2,30}$/.test(c.network) && { network: c.network }),
+    ...(typeof c.network_transaction_id === 'string' && /^[\x21-\x7e]{1,100}$/.test(c.network_transaction_id) && { network_ref: c.network_transaction_id }) };
+}
+
+export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(\.carrier)?\.json$/, ''), clock = carrier.clock, providers = {}, fetch: fetchFn = globalThis.fetch?.bind(globalThis), onLine = () => {}, onEvent = () => {}, sendBig = null }) {
+  const F = carrier.platform.files;
+  const path = `${base}.deals.json`;
+  const now = () => clock();
+  const emit = (e) => { try { onEvent(e); } catch {} };
+  const fresh = () => ({ v: DEALS_V, seq: 0, inv_seq: 0, settings: {}, deals: {}, invoices: {}, hooks: [], owed: [], overdue: {}, polled: {} });
+  const read = () => { const b = F.read(path); if (b === null) return fresh(); try { return { ...fresh(), ...parseBytes(b) }; } catch { return fail('market_file', `${path} is not JSON: restore it, or remove it to start again`); } };
+  const locked = (fn) => carrier.platform.transact(path, () => { const s = read(); const r = fn(s); F.write(path, utf8ToBytes(JSON.stringify(s))); return r; }, 'sigelo deals');
+  const bump = (s, o) => { s.seq += 1; o.seq = s.seq; return o; };
+  const me = () => { const id = carrier.identity(), r = verify(chainOnly(id.bundle), now()); return { id, did: r.did, original: r.chain[0] }; };
+  const setup = () => market.market().setup ?? null;
+  const send = async (to, content, label) => {
+    try { return await carrier.send(to, content, { label }); } catch (e) { emit({ type: 'deal_send_failed', to, label, check: e.check ?? 'send', detail: e.message }); return { status: 'refused', code: e.check }; }
+  };
+  const nameOf = (did) => carrier.contacts().contacts.find((c) => c.did === did && !c.revoked)?.name ?? null;
+  const line = (did, dir, kind, id, text) => { try { onLine({ did, name: nameOf(did), dir, kind, id, text }); } catch {} };
+  const dealOf = (s, id) => { const d = s.deals[id]; if (!d) fail('market_order_unknown', `no order ${id} here`); return d; };
+  const invoiceKey = (s, x) => (s.invoices[x] ? x : Object.values(s.invoices).find((v) => v.role === 'seller' && v.invoice.id === x)?.invoice.nonce ?? fail('market_invoice_unknown', `no invoice ${x} here`));
+  // ---- hour rentals (rental.mjs; design/market.md §7): a service's result sold by the hour, access specialist. Its link is
+  // the delivery: a paid block whose link was up is delivered and done at the block's end; one whose link never came up
+  // within A.UP_S of its payment is missed. The deadline's missed does not apply to it.
+  const hourOf = (d) => Boolean(d?.ag && d.ag.body.deliverable.kind === 'result' && d.lines?.[0]?.unit === 'hour');
+  const accessOf = (d) => {
+    const es = d.role === 'seller' ? market.catalog()?.catalog?.entries : Object.values(market.market?.()?.cache ?? {}).find((x) => x?.catalog?.did === d.peer)?.catalog?.entries;
+    return (Array.isArray(es) ? es : []).find((e) => e?.id === d.ag.body.entry)?.access ?? null;
+  };
+  const rentalOf = (d) => hourOf(d) && (d.rental === true || accessOf(d) === 'specialist');
+  /** An hour order's blocks, scheduled (A.blocksOf, A.scheduleOf) from its paid invoices as this side knows them. */
+  const planOf = (s, d) => A.scheduleOf(A.blocksOf(Object.values(s.invoices).filter((r) => r.order === d.id).map((r) => ({ hash: r.key, status: r.status, paid_at: r.paid?.at, lines: r.invoice.lines, block: r.block })), d.ag.body.entry));
+
+  // ---- settings (UI-API.md PUT /api/market/pay): those the M1 setup does not hold
+  function settings() {
+    const s = read().settings, { stripe_whsec: w, escrow, ...rest } = s;
+    const { hook_secret: _h, ...shown } = rest, u = hookUrl(s);
+    return { ...shown, stripe_whsec: Boolean(w), escrow: escrow ? { provider: escrow.provider, key: Boolean(escrow.key) } : null, hook_urls: u ? { stripe: `${u}/stripe`, escrow: `${u}/escrow` } : null };
+  }
+  const hookUrl = (st) => (st.public_url && st.hook_secret ? `${st.public_url.replace(/\/+$/, '')}/hooks/market/${st.hook_secret}` : null);
+  function setSettings(p) {
+    if (!isObj(p)) fail('body', 'an object');
+    for (const k of Object.keys(p)) if (!SETTINGS.includes(k)) fail('body', `${k}: not a payment setting (${SETTINGS.join(', ')})`);
+    const ok = (k, test, why) => { if (p[k] !== undefined && p[k] !== null && !test(p[k])) fail('body', `${k}: ${why}`); };
+    ok('xmr_rate', (x) => typeof x === 'string' && /^[1-9][0-9]{0,12}$/.test(x), 'the price of 1 XMR in the catalog\'s currency, in cents ("15000" for 150.00)');
+    ok('stripe_whsec', (x) => typeof x === 'string' && /^whsec_[A-Za-z0-9]{8,200}$/.test(x), 'a Stripe webhook signing secret, whsec_…');
+    ok('public_url', (x) => typeof x === 'string' && /^https:\/\/[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(\/[\w./-]{0,200})?$/.test(x), 'https://… (your tunnel or reverse proxy to this computer)');
+    ok('escrow', (x) => isObj(x) && Object.hasOwn(ESCROW_CURRENCIES, x.provider) && (x.key === undefined || (typeof x.key === 'string' && x.key.length <= 400)), `{ provider: ${Object.keys(ESCROW_CURRENCIES).join(' | ')}, key? }`);
+    ok('deadline_days', (x) => Number.isSafeInteger(x) && x >= 1 && x <= 365, '1 to 365');
+    ok('net_days', (x) => Number.isSafeInteger(x) && x >= A.DAYS_MIN && x <= A.DAYS_MAX, `${A.DAYS_MIN} to ${A.DAYS_MAX}`);
+    ok('peppol', (x) => typeof x === 'string' && I.PEPPOL.test(x), '"<EAS scheme>:<id>", e.g. 0088:4000001000005');
+    for (const k of ['ahead', 'auto', 'dry_run']) ok(k, (x) => typeof x === 'boolean', 'true or false');
+    // On the invoice (EN 16931 BT-35 to BT-38, BT-40, BG-6): the seller's postal address (its country, 2 letters, over the
+    // setup's on the invoice) and contact.
+    ok('address', (x) => PARTS(x, ['street', 'city', 'zip', 'country']) && (x.country === undefined || COUNTRY.test(x.country)), '{ street?, city?, zip?, country? (2 capital letters) }');
+    ok('contact', (x) => PARTS(x, ['name', 'phone', 'email']), '{ name?, phone?, email? }');
+    locked((s) => {
+      for (const [k, v] of Object.entries(p)) if (v === null) delete s.settings[k]; else s.settings[k] = v;
+      s.settings.hook_secret ??= hex(randomBytes(16));
+    });
+    return settings();
+  }
+
+  // ---- accounting webhooks (UI-API.md POST /api/market/webhooks): POST JSON, signed like Stripe's (t, v1 = HMAC-SHA256)
+  const webhooks = () => read().hooks.map(({ secret: _s, ...h }) => h);
+  function addWebhook({ url, events }) {
+    let u;
+    try { u = new URL(url); } catch { fail('body', 'url: https://…, or http:// on this computer'); }
+    if (!(u.protocol === 'https:' || (u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)))) fail('body', 'url: https://…, or http:// on this computer (127.0.0.1, localhost)');
+    if (!Array.isArray(events) || events.length === 0 || !events.every((e) => EVENTS.includes(e))) fail('body', `events: some of ${EVENTS.join(', ')}`);
+    const h = { id: hex(randomBytes(8)), url: u.href, events: [...new Set(events)], secret: hex(randomBytes(24)), at: now() };
+    locked((s) => { if (s.hooks.length >= 10) fail('market_webhooks', 'at most 10 webhooks'); s.hooks.push(h); });
+    return h;   // the secret: in this answer, then never shown
+  }
+  const removeWebhook = (id) => locked((s) => { const n = s.hooks.length; s.hooks = s.hooks.filter((h) => h.id !== id); s.owed = s.owed.filter((o) => o.hook !== id); if (s.hooks.length === n) fail('market_webhook_unknown', `no webhook ${id}`); return { removed: id }; });
+  /** One event for every webhook that asked for it: queued, then sent (tick sends again what failed, HOOK_TRIES in all). */
+  function notify(s, type, data) {
+    for (const h of s.hooks) if (h.events.includes(type)) s.owed.push({ hook: h.id, body: { id: hex(randomBytes(8)), type, at: now(), data }, tries: 0, next: 0 });
+  }
+  async function deliverHooks() {
+    if (!fetchFn) return;
+    const s = read(), due = s.owed.filter((o) => o.next <= now());
+    if (!due.length) return;
+    const results = [];
+    for (const o of due) {
+      const h = s.hooks.find((x) => x.id === o.hook);
+      if (!h) { results.push([o.body.id, true]); continue; }
+      const raw = JSON.stringify(o.body), t = now();
+      let good = false;
+      try {
+        const r = await fetchFn(h.url, { method: 'POST', headers: { 'content-type': 'application/json', 'sigelo-signature': `t=${t},v1=${hex(hmac(sha256, utf8ToBytes(h.secret), utf8ToBytes(`${t}.${raw}`)))}` }, body: raw, signal: AbortSignal.timeout?.(10000) });
+        good = r.ok;
+      } catch {}
+      results.push([o.body.id, good]);
+    }
+    locked((x) => {
+      for (const [id, good] of results) {
+        const o = x.owed.find((y) => y.body.id === id);
+        if (!o) continue;
+        if (good || ++o.tries >= HOOK_TRIES) x.owed = x.owed.filter((y) => y !== o); else o.next = now() + 60 * 2 ** o.tries;
+      }
+    });
+  }
+  // A step's events: the history line for this side, the accounting webhook, the page's change.
+  const changed = (d) => emit({ type: 'deal', id: d.id, state: d.state });
+
+  // ---- the buyer: a draft, then the order sent
+  async function order({ to, lines, settle = 'prepay', listing = null, buyer = null, draft = true }) {
+    if (typeof to !== 'string' || !nameOf(to)) fail('market_order', 'to: a contact (the seller), paired first by a contact request');
+    if (!A.KINDS.includes(settle)) fail('market_settle', `settle: one of ${A.KINDS.join(', ')}`);
+    if (!Array.isArray(lines) || lines.length === 0 || lines.length > I.LINES_MAX) fail('market_order', `lines: 1 to ${I.LINES_MAX}`);
+    const ls = lines.map((l) => {
+      if (!isObj(l) || typeof l.entry !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(l.entry) || !Number.isSafeInteger(l.qty) || l.qty < 1 || l.qty > I.QTY_MAX) fail('market_order', `a line: { entry, qty 1 to ${I.QTY_MAX} }`);
+      // What the buyer saw (its fetched catalog): shown on the draft; the seller's invoice is what counts.
+      return { entry: l.entry, qty: l.qty, title: oneLine(l.title ?? l.entry, 200), ...(typeof l.gross === 'string' && /^[0-9]{1,14}$/.test(l.gross) && { gross: l.gross, total: String(BigInt(l.gross) * BigInt(l.qty)) }), ...(l.vat_rate !== undefined && { vat_rate: l.vat_rate }) };
+    });
+    const b = buyer ?? {};
+    if (!isObj(b) || (b.name !== undefined && (typeof b.name !== 'string' || b.name.length > 120)) || (b.address !== undefined && !(typeof b.address === 'string' && b.address.length <= 300) && !PARTS(b.address, ['street', 'city', 'zip'])) || (b.country !== undefined && !COUNTRY.test(b.country)) || (b.vat_id !== undefined && !/^[A-Z]{2}[A-Z0-9]{2,13}$/.test(b.vat_id)) || (b.peppol !== undefined && (typeof b.peppol !== 'string' || !I.PEPPOL.test(b.peppol)))) fail('market_order', 'buyer: { name?, address?: { street?, zip?, city? } or a line, country? (2 letters), vat_id?, peppol? } (peppol: "<EAS scheme>:<id>", e.g. 0088:4000001000005)');
+    const id = hex(randomBytes(8)), t = now();
+    const total = ls.every((l) => l.total !== undefined) ? String(ls.reduce((a, l) => a + BigInt(l.total), 0n)) : null;
+    const d = { id, role: 'buyer', peer: to, listing: typeof listing === 'string' ? listing.slice(0, 64) : null, lines: ls, settle, currency: typeof lines[0].currency === 'string' ? lines[0].currency : null, total_gross: total,
+      buyer: { ...(b.name && { name: oneLine(b.name, 120) }), ...(b.address && { address: typeof b.address === 'string' ? oneLine(b.address, 300) : b.address }), ...(b.country && { country: b.country }), ...(b.vat_id && { vat_id: b.vat_id }), ...(b.peppol && { peppol: b.peppol }) },
+      state: 'draft_order', history: [{ state: 'draft_order', at: t }], at: t, agreement: null, ag: null, invoice: null, deadline: null, paid: null, claim: null, shipped: null, release: null, delivered: null, fact: null, escrow: null };
+    locked((s) => { bump(s, d); s.deals[id] = d; });
+    line(to, 'out', 'order', id, `Order: ${ls.map((l) => `${l.qty} × ${l.title}`).join(', ')}${total ? ` · ${money(total, d.currency ?? '')}` : ''}`);
+    changed(d);
+    return draft ? view(id) : confirm(id);
+  }
+  async function confirm(id) {
+    const d = locked((s) => {
+      const x = dealOf(s, id);
+      if (x.role !== 'buyer' || x.state !== 'draft_order') fail('market_state', 'only a draft order of yours is confirmed, once');
+      x.state = 'ordered'; x.history.push({ state: 'ordered', at: now() });
+      return bump(s, x);
+    });
+    await send(d.peer, { typ: 'order', id: d.id, lines: d.lines.map((l) => ({ entry: l.entry, qty: l.qty })), settle: d.settle, listing: d.listing, buyer: d.buyer }, ORDER_LABEL);
+    changed(d);
+    return view(id);
+  }
+
+  // ---- the seller: an order in, priced from the catalog; an agreement where the app delivers, else the invoice
+  async function onOrder(m, o) {
+    const s0 = read();
+    if (s0.deals[o.id]) return;   // the same order again (a resend): once
+    const c = market.catalog()?.catalog, refuse = (why) => send(m.from, { typ: 'status', id: o.id, state: 'refused', why }, ORDER_LABEL);
+    if (!/^[0-9a-f]{16}$/.test(String(o.id))) return;
+    if (!c) return refuse('No catalog here any more.');
+    let lines;
+    try { lines = I.priceLines(c, o.lines); } catch (e) { return refuse(e.message.replace(/^[a-z_]+: /, '')); }
+    if (!A.KINDS.includes(o.settle)) return refuse('Unknown way to pay.');
+    const entries = lines.map((l) => c.entries.find((e) => e.id === l.entry));
+    if (!entries.every((e) => (e.settle ?? ['prepay']).includes(o.settle))) return refuse('This listing is not sold that way: pick another way to pay.');
+    if (o.settle === 'invoice_net' && s0.overdue[m.from]) return refuse('Pay first here: an earlier invoice is overdue.');
+    const digital = entries.find((e) => e.digital), service = entries.find((e) => SERVICE_UNITS.has(e.unit));
+    const withAg = Boolean(digital || service || o.settle === 'escrow');
+    if (withAg && lines.length > 1) return refuse('Order a file or a service on its own: one line.');
+    if (o.settle === 'escrow') {
+      const p = s0.settings.escrow?.provider;
+      if (!p || !providers.escrow) return refuse('This seller has no escrow service set up.');
+      if (!ESCROW_CURRENCIES[p]?.includes(c.seller.currency)) return refuse(`The escrow service does not take ${c.seller.currency}.`);
+    }
+    const b = isObj(o.buyer) ? { name: oneLine(o.buyer.name ?? m.name, 120) || 'Buyer', ...(typeof o.buyer.address === 'string' && { address: oneLine(o.buyer.address, 300) }), ...(PARTS(o.buyer.address, ['street', 'city', 'zip']) && { address: o.buyer.address }), ...(typeof o.buyer.country === 'string' && COUNTRY.test(o.buyer.country) && { country: o.buyer.country }), ...(typeof o.buyer.vat_id === 'string' && /^[A-Z]{2}[A-Z0-9]{2,13}$/.test(o.buyer.vat_id) && { vat_id: o.buyer.vat_id }), ...(typeof o.buyer.peppol === 'string' && I.PEPPOL.test(o.buyer.peppol) && { peppol: o.buyer.peppol }) } : { name: oneLine(m.name, 120) };
+    const t = now(), days = s0.settings.deadline_days ?? 14;
+    const d = { id: o.id, role: 'seller', peer: m.from, listing: typeof o.listing === 'string' ? o.listing.slice(0, 64) : c.ask ?? null, lines, settle: o.settle, currency: c.seller.currency,
+      total_gross: String(lines.reduce((a, l) => a + BigInt(l.total), 0n)), buyer: b, state: withAg ? 'draft' : 'ordered', history: [{ state: withAg ? 'draft' : 'ordered', at: t }], at: t,
+      agreement: null, ag: null, invoice: null, deadline: A.deadlineOf(t, days), paid: null, claim: null, shipped: null, release: null, delivered: null, fact: null, escrow: null };
+    if (withAg) {
+      const e = digital ?? service, who = me();
+      const body = A.checkBody({ v: A.AGREEMENT_V, listing: d.listing ?? '', entry: e.id, seller: who.original, buyer: m.from, gross: d.total_gross, vat_rate: e.vat_rate ?? 0, currency: d.currency,
+        deliverable: digital ? { sha256: e.digital.sha256, size: e.digital.size, ...(e.digital.preview_sha256 && { preview_sha256: e.digital.preview_sha256 }) } : { kind: 'result' },
+        deadline: d.deadline, settle: { kind: o.settle, ...(o.settle === 'escrow' && { provider: s0.settings.escrow.provider }), ...(o.settle === 'invoice_net' && { days: s0.settings.net_days ?? 14 }) }, iat: t });
+      const sg = A.signed(who.id, body);
+      d.ag = { body, sigs: { seller: sg.sig }, bundles: { seller: sg.bundle } };
+      d.agreement = A.hashOf(body);
+    }
+    locked((s) => { bump(s, d); s.deals[d.id] = d; });
+    line(m.from, 'in', 'order', d.id, `Order: ${lines.map((l) => `${l.qty} × ${l.title}`).join(', ')} · ${money(d.total_gross, d.currency)}`);
+    changed(d);
+    if (withAg) {
+      await send(d.peer, { id: d.id, ...d.ag }, AGREEMENT_LABEL);
+      line(d.peer, 'out', 'agreement', d.id, `Agreement: ${d.lines[0].title} · ${money(d.total_gross, d.currency)}, signed by you`);
+      return;
+    }
+    if (s0.settings.auto === false) return;
+    if (o.settle === 'prepay' || o.settle === 'on_delivery') await issue(d.id);
+  }
+
+  // ---- the seller's invoice: from the deal's lines; pay methods from the setup
+  // dry: no Monero subaddress minted (a dry run sends nothing and spends no index).
+  async function payMethods(d, inv, dry = false) {
+    const su = setup() ?? {}, st = read().settings, pay = [];
+    let monero = null;
+    if (d.settle === 'escrow') pay.push({ method: 'escrow', provider: d.escrow.provider, tx: d.escrow.tx, url: d.escrow.url });
+    else if (d.settle === 'on_delivery') pay.push({ method: 'cod' });
+    else {
+      if (su.monero === 'keeper' && providers.monero && st.xmr_rate && !dry) {
+        // Ceiling: the seller is never paid less than the gross at its own rate.
+        const amount = String((BigInt(d.total_gross) * 10n ** 12n + BigInt(st.xmr_rate) - 1n) / BigInt(st.xmr_rate));
+        monero = await providers.monero.invoice({ amount, memo: `${inv.id} ${inv.nonce}`, ttl: Math.max(DAY, (inv.due ?? now() + 7 * DAY) - now()) });
+        pay.push({ method: 'monero', addr: monero.addr, amount });
+      }
+      if (su.stripe_link) pay.push({ method: 'stripe', url: `${su.stripe_link}${su.stripe_link.includes('?') ? '&' : '?'}client_reference_id=${inv.nonce}` });
+      if (su.coin) pay.push({ method: 'coin', chain: su.coin.chain, addr: su.coin.addr });
+      if (su.bank) pay.push({ method: 'transfer', iban: su.bank.iban.replace(/\s/g, ''), ...(su.bank.bic && { bic: su.bank.bic }) });
+    }
+    if (!pay.length) fail('market_pay', 'no way to be paid is set up: market setup --stripe-link, --coin, --iban, or Monero through the keeper with a rate (PUT /api/market/pay xmr_rate)');
+    return { pay, invoice: monero?.invoice ?? null };
+  }
+  async function issue(id, { dryRun = false, block = null, qty = null } = {}) {
+    const s0 = read(), d0 = dealOf(s0, id);
+    // A block (issueBlock): the same order, its one line for qty hours at the agreement's unit price.
+    const d = block === null ? d0 : { ...d0, lines: [{ ...d0.lines[0], qty, total: String(BigInt(d0.lines[0].gross) * BigInt(qty)) }] };
+    if (block !== null) d.total_gross = d.lines[0].total;
+    if (d.role !== 'seller') fail('market_state', 'only the seller invoices');
+    const c = market.catalog()?.catalog, su = setup();
+    if (!c || !su) fail('market_setup', 'set up the market first');
+    const k = d.settle, withAg = d.agreement !== null;
+    const allowed = withAg ? { prepay: 'signed', on_delivery: 'signed', escrow: 'signed', invoice_net: 'delivered' }[k] : { prepay: 'ordered', on_delivery: 'ordered', invoice_net: 'delivered' }[k];
+    if (d.invoice && !dryRun && block === null) fail('market_state', `invoiced already (${s0.invoices[d.invoice]?.invoice.id})`);
+    if (d.state !== allowed && !dryRun && block === null) fail('market_state', `${d.state}: an invoice goes at ${allowed}`);
+    const t = now(), nonce = I.newNonce(), number = `INV-${String(s0.inv_seq + 1).padStart(6, '0')}`;
+    const due = k === 'invoice_net' ? t + (d.ag?.body.settle.days ?? s0.settings.net_days ?? 14) * DAY : k === 'on_delivery' ? null : Math.min(d.deadline, t + 7 * DAY);
+    const zero = d.lines.every((l) => I.tenths(l.vat_rate) === 0);
+    const draft = { id: number, nonce, due };
+    const { pay, invoice } = await payMethods(d, draft, dryRun);
+    const inv = I.buildInvoice({ id: number, order: d.id, nonce, iat: t, currency: d.currency, lines: d.lines.map(({ entry, title, cat, unit, qty, gross, vat_rate, total }) => ({ entry, title, cat, unit, qty, gross, vat_rate, total })),
+      seller: { name: su.name, country: su.country, currency: su.currency, ...(su.vat_id && { vat_id: su.vat_id }), ...(s0.settings.address && { address: s0.settings.address }), ...(s0.settings.contact && { contact: s0.settings.contact }) }, buyer: d.buyer, pay, due,
+      terms: I.termsOf(k, d.ag?.body.settle.days ?? s0.settings.net_days ?? 14), agreement: d.agreement, invoice,
+      ...(zero && { note: d.buyer.vat_id && su.vat_id ? 'Reverse charge: VAT to be accounted for by the buyer' : 'No VAT charged' }) });
+    if (dryRun) return { dry_run: true, invoice: inv };
+    const rec = locked((s) => {
+      const x = dealOf(s, id);
+      s.inv_seq += 1;
+      const r = bump(s, { key: nonce, role: 'seller', peer: x.peer, order: x.id, invoice: inv, status: 'issued', paid: null, at: t, ...(block !== null && { block }) });
+      s.invoices[nonce] = r;
+      x.invoice = nonce;
+      if (A.canStep(x.settle, x.agreement !== null, x.state, 'invoiced')) A.step(x, 'invoiced', t);
+      bump(s, x);
+      notify(s, 'invoice.issued', inv);
+      return r;
+    });
+    await send(d.peer, inv, INVOICE_LABEL);
+    line(d.peer, 'out', 'invoice', d.id, `Invoice ${inv.id}: ${money(inv.total_gross, inv.currency)}`);
+    changed(d);
+    void deliverHooks();
+    return rec;
+  }
+
+  // ---- paid: the seller marks it (Mark paid, a proof checked, a webhook, a poll); a signed receipt goes to the buyer
+  async function markPaid(key, { method, ref, by, card = null }) {
+    const s0 = read(), r0 = s0.invoices[key];
+    if (!r0 || r0.role !== 'seller') fail('market_invoice_unknown', 'no invoice of yours by that id');
+    if (r0.status === 'paid') return r0;
+    const who = me(), d0 = s0.deals[r0.order];
+    const rb = A.receiptBody({ did: who.original, order: r0.order, invoice: r0.invoice.id, agreement: d0?.agreement ?? null, method, ref, total_gross: r0.invoice.total_gross, currency: r0.invoice.currency, iat: now() });
+    const receipt = A.signed(who.id, rb);
+    const d = locked((s) => {
+      const r = s.invoices[key], x = s.deals[r.order];
+      r.status = 'paid'; r.paid = { method, ref, at: now(), by, ...(card && { card }) }; bump(s, r);
+      notify(s, 'invoice.paid', { ...r.invoice, paid: r.paid });
+      if (!x) return null;
+      x.paid = { method, ref, at: now(), receipt };
+      if (A.canStep(x.settle, x.agreement !== null, x.state, 'paid')) A.step(x, 'paid', now());
+      if (x.state === 'paid' && (x.settle === 'on_delivery' || x.settle === 'invoice_net')) A.step(x, 'done', now());
+      return bump(s, x);
+    });
+    if (d) {
+      await send(d.peer, { typ: 'status', id: d.id, state: 'paid', receipt }, ORDER_LABEL);
+      line(d.peer, 'out', 'invoice', d.id, `Paid · ${method}${ref ? ` ${oneLine(ref, 60)}` : ''}`);
+      changed(d);
+      // A block's invoice paid (rental.mjs) moves no state: nothing done or released again.
+      if (d.state !== d0?.state && d.state === 'done') await notifyDone(d);
+      else if (d.state !== d0?.state && d.state === 'paid' && d.agreement && d.ag.body.deliverable.sha256) await release(d.id);
+    }
+    void deliverHooks();
+    return read().invoices[key];
+  }
+  const paid = (x, { method, ref }) => {
+    if (typeof method !== 'string' || !/^[a-z_]{2,20}$/.test(method)) fail('body', 'method: monero, stripe, coin, cod, escrow, transfer or cash');
+    if (typeof ref !== 'string' || ref.trim() === '' || ref.length > 200) fail('body', 'ref: the payment\'s reference (a transfer\'s, a carrier\'s remittance, a txid), 1 to 200 characters');
+    return markPaid(invoiceKey(read(), x), { method, ref: ref.trim(), by: 'hand' });
+  };
+
+  // ---- the buyer's claim: how it paid; a Monero payment is checked at once (tx proof, else the keeper sees it at the poll)
+  async function claim(x, { method, ref, proof }) {
+    const s0 = read(), key = invoiceKey(s0, x), r = s0.invoices[key];
+    if (r.role !== 'buyer') fail('market_state', 'the buyer says it paid; the seller marks it paid');
+    if (typeof method !== 'string' || !I.METHODS.includes(method) || typeof ref !== 'string' || ref === '' || ref.length > 200 || (proof !== undefined && (typeof proof !== 'string' || proof.length > 4000))) fail('body', '{ method, ref, proof? }');
+    locked((s) => { const d = s.deals[r.order]; if (d) { d.claim = { method, ref, at: now(), ...(proof && { proof }) }; bump(s, d); } bump(s, s.invoices[key]); });
+    await send(r.peer, { typ: 'paid', id: r.order, invoice: r.invoice.nonce, method, ref, ...(proof && { proof }) }, ORDER_LABEL);
+    line(r.peer, 'out', 'invoice', r.order, `Paid by ${method}: ${oneLine(ref, 80)}`);
+    return view(r.order);
+  }
+  async function onClaim(m, o) {
+    const s0 = read(), r = s0.invoices[o.invoice];
+    if (!r || r.role !== 'seller' || r.peer !== m.from || r.status === 'paid') return;
+    const c = { method: oneLine(o.method, 20), ref: oneLine(o.ref, 200), at: now(), ...(typeof o.proof === 'string' && { proof: o.proof.slice(0, 4000) }) };
+    locked((s) => { const d = s.deals[r.order]; if (d) { d.claim = c; bump(s, d); } });
+    line(m.from, 'in', 'invoice', r.order, `They paid by ${c.method}: ${c.ref}`);
+    const mo = r.invoice.pay.find((p) => p.method === 'monero');
+    if (c.method === 'monero' && mo && providers.monero?.check) {
+      try {
+        const v = await providers.monero.check({ addr: mo.addr, txid: c.ref, proof: c.proof ?? null, message: r.invoice.nonce });
+        if (v?.good && BigInt(v.received ?? '0') >= BigInt(mo.amount)) await markPaid(r.key, { method: 'monero', ref: c.ref, by: 'proof' });
+      } catch (e) { emit({ type: 'deal_check_failed', id: r.order, detail: e.message }); }
+    }
+  }
+
+  // ---- signing (the buyer), and what follows (the seller)
+  async function sign(id) {
+    const s0 = read(), d = dealOf(s0, id);
+    if (d.role !== 'buyer' || d.state !== 'draft' || !d.ag) fail('market_state', 'only an agreement the seller signed waits for your signature');
+    const who = me(), sg = A.signed(who.id, d.ag.body);
+    A.checkSig(sg.bundle, d.ag.body, sg.sig, d.ag.body.buyer, now());
+    const x = locked((s) => { const y = dealOf(s, id); y.ag.sigs.buyer = sg.sig; y.ag.bundles.buyer = sg.bundle; A.step(y, 'signed', now()); notify(s, 'agreement.signed', { id: y.id, agreement: y.agreement, ...y.ag }); return bump(s, y); });
+    await send(x.peer, { id: x.id, ...x.ag }, AGREEMENT_LABEL);
+    line(x.peer, 'out', 'agreement', x.id, 'Signed by both');
+    changed(x);
+    void deliverHooks();
+    return view(id);
+  }
+  async function onAgreement(m, o) {
+    if (!isObj(o) || typeof o.id !== 'string') return;
+    let ck;
+    try { ck = A.checkAgreement(o, now()); } catch (e) { emit({ type: 'market_dropped', check: e.check ?? 'market_agreement', detail: e.message }); return; }
+    const s0 = read(), d = s0.deals[o.id];
+    if (o.body.seller === m.from && !ck.both) {
+      // The buyer's side: the seller's draft for an order of mine.
+      if (!d || d.role !== 'buyer' || d.peer !== m.from || d.ag) return;
+      const who = me();
+      if (o.body.buyer !== who.original) return;
+      locked((s) => { const y = s.deals[o.id]; y.ag = { body: o.body, sigs: { seller: o.sigs.seller }, bundles: { seller: o.bundles.seller } }; y.agreement = ck.hash; y.deadline = o.body.deadline; y.currency = o.body.currency; y.total_gross = o.body.gross; y.state = 'draft'; y.history.push({ state: 'draft', at: now() }); bump(s, y); });
+      line(m.from, 'in', 'agreement', o.id, `Agreement: ${d.lines[0]?.title ?? o.body.entry} · ${money(o.body.gross, o.body.currency)}`);
+      changed(d);
+      return;
+    }
+    if (o.body.buyer === m.from && ck.both) {
+      // The seller's side: countersigned, the same bytes as the draft.
+      if (!d || d.role !== 'seller' || d.peer !== m.from || d.state !== 'draft' || ck.hash !== d.agreement) return;
+      const x = locked((s) => { const y = s.deals[o.id]; y.ag.sigs.buyer = o.sigs.buyer; y.ag.bundles.buyer = o.bundles.buyer; A.step(y, 'signed', now()); notify(s, 'agreement.signed', { id: y.id, agreement: y.agreement, ...y.ag }); return bump(s, y); });
+      line(m.from, 'in', 'agreement', o.id, 'Signed by both');
+      changed(x);
+      void deliverHooks();
+      await afterSigned(x.id);
+    }
+  }
+  async function afterSigned(id) {
+    const s0 = read(), d = s0.deals[id], k = d.settle;
+    if (s0.settings.ahead === true && d.ag.body.deliverable.sha256) await sendAhead(id);
+    if (k === 'prepay' || k === 'on_delivery') { if (s0.settings.auto !== false) await issue(id); return; }
+    if (k === 'invoice_net') { await release(id); return; }
+    if (k === 'escrow') {
+      const p = s0.settings.escrow.provider;
+      const tx = await providers.escrow.open({ id, provider: p, key: s0.settings.escrow.key ?? null, amount: d.total_gross, currency: d.currency, title: d.lines[0].title, seller: d.ag.body.seller, buyer: d.ag.body.buyer, agreement: d.agreement });
+      if (!tx || typeof tx.tx !== 'string' || !/^https:\/\//.test(String(tx.url))) fail('market_escrow', 'the escrow service gave no transaction');
+      locked((s) => { const y = s.deals[id]; y.escrow = { provider: p, tx: tx.tx, url: tx.url, status: 'pending', polled: 0 }; bump(s, y); });
+      await issue(id);
+    }
+  }
+
+  // ---- release: the file (or its key) once paid, funded, or at signing for invoice_net
+  async function sendAhead(id) {
+    const d = read().deals[id], dv = d.ag.body.deliverable, bytes = market.asset(dv.sha256);
+    if (!bytes) return;
+    const name = digitalName(d);
+    const sl = V.seal(bytes);
+    if (sl.sealed.length > V.FILE_LANE_MAX) return;
+    await carrier.sendFile(d.peer, { bytes: sl.sealed, name: `${name}${V.SEALED_EXT}` });
+    locked((s) => { const y = s.deals[id]; y.release = { mode: 'key', key: sl.key, sealed_sha256: sl.sealed_sha256, ahead_at: now(), at: null }; bump(s, y); });
+    line(d.peer, 'out', 'delivery', id, `Sent ahead, sealed: ${name}`);
+  }
+  const digitalName = (d) => {
+    const e = market.catalog()?.catalog?.entries?.find((x) => x.id === d.ag.body.entry);
+    return String(e?.digital?.name ?? `${d.ag.body.entry}.bin`);
+  };
+  async function release(id) {
+    const s0 = read(), d = s0.deals[id];
+    if (!d || d.role !== 'seller' || !d.agreement) return null;
+    const dv = d.ag.body.deliverable;
+    if (!dv.sha256) return null;   // a service: its result goes by hand (deliver)
+    if (!A.canStep(d.settle, true, d.state, 'released')) return null;
+    let rel;
+    if (d.release?.mode === 'key') {
+      rel = { mode: 'key', key: d.release.key, sealed_sha256: d.release.sealed_sha256 };
+    } else {
+      const bytes = market.asset(dv.sha256);
+      if (!bytes) { emit({ type: 'deal_release_failed', id, detail: 'the file is not here (its entry was removed?)' }); line(d.peer, 'out', 'delivery', id, 'Release failed: the file is not on this device'); return null; }
+      const name = digitalName(d);
+      if (V.laneOf(bytes.length) === 'file') await carrier.sendFile(d.peer, { bytes, name });
+      else if (sendBig) await sendBig(d.peer, { bytes, name });
+      else { line(d.peer, 'out', 'delivery', id, 'Release waits: the file is over 8 MiB, send it as a transfer'); return null; }
+      rel = { mode: 'file' };
+    }
+    const x = locked((s) => { const y = s.deals[id]; y.release = { ...(y.release ?? {}), ...rel, sha256: dv.sha256, at: now() }; A.step(y, 'released', now()); return bump(s, y); });
+    await send(x.peer, { typ: 'status', id, state: 'released', mode: rel.mode, sha256: dv.sha256, ...(rel.mode === 'key' && { key: rel.key, sealed: rel.sealed_sha256 }) }, ORDER_LABEL);
+    line(x.peer, 'out', 'delivery', id, rel.mode === 'key' ? 'Released: the key to the file sent ahead' : `Released: ${digitalName(x)}`);
+    changed(x);
+    return view(id);
+  }
+  /** The seller sends a service's result (or any deliverable by hand): a file of at most 8 MiB here. */
+  async function deliver(id, file) {
+    const d = dealOf(read(), id);
+    if (d.role !== 'seller' || !d.agreement) fail('market_state', 'only the seller delivers on an agreement');
+    const bytes = file?.bytes ?? (typeof file === 'string' && carrier.platform.openPath ? carrier.platform.openPath(file, { base, files: carrier.filesDir, log: carrier.logPath }).bytes : null);
+    const name = file?.name ?? (typeof file === 'string' ? file.split(/[\\/]/).pop() : null);
+    if (!(bytes instanceof Uint8Array) || !name) fail('body', 'a file: { bytes, name }, or a path');
+    const sha = V.shaOf(bytes), dv = d.ag.body.deliverable;
+    if (dv.sha256 && dv.sha256 !== sha) fail('market_delivery', 'not the file the agreement names (its SHA-256 differs)');
+    if (!A.canStep(d.settle, true, d.state, 'released')) fail('market_state', `${d.state}: not yet (paid first${d.settle === 'invoice_net' ? ', or signed for invoice_net' : ''})`);
+    if (bytes.length > V.FILE_LANE_MAX) { if (!sendBig) fail('file_too_large', 'over 8 MiB: send it as a transfer'); await sendBig(d.peer, { bytes, name }); } else await carrier.sendFile(d.peer, { bytes, name });
+    const x = locked((s) => { const y = s.deals[id]; y.release = { mode: 'file', sha256: sha, at: now() }; A.step(y, 'released', now()); return bump(s, y); });
+    await send(x.peer, { typ: 'status', id, state: 'released', mode: 'file', sha256: sha }, ORDER_LABEL);
+    line(x.peer, 'out', 'delivery', id, `Delivered: ${oneLine(name, 80)}`);
+    changed(x);
+    return view(id);
+  }
+
+  // ---- goods: shipped (the seller), received (the buyer)
+  async function ship(id, { carrier: by, tracking } = {}) {
+    if ((by !== undefined && (typeof by !== 'string' || by.length > 40)) || (tracking !== undefined && (typeof tracking !== 'string' || tracking.length > 80))) fail('body', '{ carrier?, tracking? }');
+    const x = locked((s) => { const y = dealOf(s, id); if (y.role !== 'seller') fail('market_state', 'only the seller ships'); A.step(y, 'shipped', now()); y.shipped = { carrier: by ?? null, tracking: tracking ?? null, at: now() }; return bump(s, y); });
+    await send(x.peer, { typ: 'status', id, state: 'shipped', carrier: by ?? null, tracking: tracking ?? null }, ORDER_LABEL);
+    line(x.peer, 'out', 'delivery', id, `Shipped${by ? ` · ${oneLine(by, 40)}` : ''}${tracking ? ` ${oneLine(tracking, 80)}` : ''}`);
+    changed(x);
+    return view(id);
+  }
+  async function received(id) {
+    const x = locked((s) => { const y = dealOf(s, id); if (y.role !== 'buyer') fail('market_state', 'the buyer says it came'); A.step(y, 'delivered', now()); y.delivered = { at: now(), match: true }; afterDelivered(s, y); return bump(s, y); });
+    await send(x.peer, { typ: 'received', id }, ORDER_LABEL);
+    line(x.peer, 'out', 'delivery', id, 'Received');
+    changed(x);
+    if (x.state === 'done') await notifyDone(x);
+    return view(id);
+  }
+  /** After delivered: a file bought before (prepay) is done; the rest waits (payment, the provider, acceptance). */
+  function afterDelivered(s, y) {
+    const file = y.agreement === null || Boolean(y.ag?.body.deliverable.sha256);
+    if (y.settle === 'prepay' && file) A.step(y, 'done', now());
+  }
+  async function notifyDone(d) {
+    locked((s) => notify(s, 'delivery.done', summary(s.deals[d.id])));
+    void deliverHooks();
+  }
+  /** A service's result accepted by the buyer: signed (the accepted signature of §7), done. */
+  async function accept(id) {
+    const d0 = dealOf(read(), id);
+    if (d0.role !== 'buyer' || d0.ag?.body.deliverable.kind !== 'result' || d0.state !== 'delivered') fail('market_state', 'only a delivered result is accepted');
+    const who = me(), sg = A.signed(who.id, { v: 'sigelo-accepted/0', did: who.original, agreement: d0.agreement, sha256: d0.delivered?.sha256 ?? null, iat: now() });
+    const x = locked((s) => { const y = dealOf(s, id); y.accepted = sg; A.step(y, 'done', now()); return bump(s, y); });
+    await send(x.peer, { typ: 'accepted', id, signed: sg }, ORDER_LABEL);
+    line(x.peer, 'out', 'delivery', id, 'Accepted');
+    changed(x);
+    await notifyDone(x);
+    return view(id);
+  }
+
+  // ---- the buyer's side of the seller's statuses, and files
+  async function onStatus(m, o) {
+    const s0 = read(), d = s0.deals[o.id];
+    if (!d || d.role !== 'buyer' || d.peer !== m.from) return;
+    const at = now();
+    switch (o.state) {
+      case 'refused':
+        locked((s) => { const y = s.deals[o.id]; y.state = 'refused'; y.history.push({ state: 'refused', at }); y.why = oneLine(o.why, 200); bump(s, y); });
+        line(m.from, 'in', 'order', o.id, `Refused: ${oneLine(o.why, 200)}`);
+        break;
+      case 'paid': {
+        let rb;
+        try { rb = A.checkReceipt(o.receipt, m.from, at); } catch { return; }
+        const x = locked((s) => {
+          const y = s.deals[o.id];
+          y.paid = { method: rb.method, ref: rb.ref, at, receipt: o.receipt };
+          if (A.canStep(y.settle, y.agreement !== null, y.state, 'paid')) A.step(y, 'paid', at);
+          if (y.state === 'paid' && (y.settle === 'on_delivery' || y.settle === 'invoice_net')) A.step(y, 'done', at);
+          const r = Object.values(s.invoices).find((v) => v.order === y.id && v.invoice.id === rb.invoice) ?? (y.invoice && s.invoices[y.invoice]);
+          if (r) { r.status = 'paid'; r.paid = { method: rb.method, ref: rb.ref, at, by: 'seller' }; bump(s, r); notify(s, 'invoice.paid', { ...r.invoice, paid: r.paid }); }
+          return bump(s, y);
+        });
+        line(m.from, 'in', 'invoice', o.id, `Paid · confirmed by ${nameOf(m.from) ?? 'the seller'}`);
+        if (x.state === 'done' && d.state !== 'done') await notifyDone(x);
+        break;
+      }
+      case 'shipped':
+        locked((s) => { const y = s.deals[o.id]; if (A.canStep(y.settle, y.agreement !== null, y.state, 'shipped')) A.step(y, 'shipped', at); y.shipped = { carrier: o.carrier ? oneLine(o.carrier, 40) : null, tracking: o.tracking ? oneLine(o.tracking, 80) : null, at }; bump(s, y); });
+        line(m.from, 'in', 'delivery', o.id, `Shipped${o.carrier ? ` · ${oneLine(o.carrier, 40)}` : ''}${o.tracking ? ` ${oneLine(o.tracking, 80)}` : ''}`);
+        break;
+      case 'released': {
+        if (!d.ag) return;
+        const want = d.ag.body.deliverable.sha256;
+        locked((s) => {
+          const y = s.deals[o.id];
+          if (y.state === 'paid' || y.state === 'funded' || (y.settle === 'invoice_net' && y.state === 'signed')) A.step(y, 'released', at);
+          y.release = { ...(y.release ?? {}), mode: o.mode === 'key' ? 'key' : 'file', sha256: String(o.sha256), at, ...(o.mode === 'key' && V.KEY_HEX.test(String(o.key)) && { key: o.key, sealed_sha256: String(o.sealed) }) };
+          bump(s, y);
+        });
+        if (want && o.sha256 !== want) { await missed(o.id, 'mismatch'); return; }
+        if (o.mode === 'key') await openAhead(o.id);
+        else await matchFiles(o.id);
+        break;
+      }
+      case 'funded': case 'disputed': case 'done': {
+        const x = locked((s) => { const y = s.deals[o.id]; if (A.canStep(y.settle, y.agreement !== null, y.state, o.state)) A.step(y, o.state, at); if (y.escrow) y.escrow.status = o.state; return bump(s, y); });
+        line(m.from, 'in', 'order', o.id, o.state === 'funded' ? 'Paid into escrow' : o.state === 'disputed' ? 'Disputed at the escrow service' : 'Done');
+        if (x.state === 'done') await notifyDone(x);
+        break;
+      }
+      default: return;
+    }
+    changed(read().deals[o.id]);
+  }
+  // Files from a seller, kept by hash until a release names them (either may come first).
+  async function onFile(m) {
+    if (typeof m.sha256 !== 'string' || typeof m.path !== 'string') return false;
+    const s0 = read(), mine = Object.values(s0.deals).filter((d) => d.role === 'buyer' && d.peer === m.from && d.ag && !A.ENDED.has(d.state));
+    if (!mine.length) return false;
+    locked((s) => { s.files ??= {}; s.files[m.sha256] = { path: m.path, from: m.from, at: now() }; });
+    for (const d of mine) {
+      if (d.release?.mode === 'key' && d.release.key) await openAhead(d.id);
+      else await matchFiles(d.id);
+    }
+    return true;
+  }
+  async function openAhead(id) {
+    const s0 = read(), d = s0.deals[id], rel = d.release;
+    if (!rel?.key || !rel.sealed_sha256 || d.delivered) return;
+    const f = s0.files?.[rel.sealed_sha256];
+    if (!f) return;
+    const sealed = F.read(f.path);
+    if (!sealed) return;
+    let plain;
+    try { plain = V.open(sealed, rel.key); } catch { await missed(id, 'mismatch'); return; }
+    if (!V.matches(d.ag.body.deliverable, plain)) { await missed(id, 'mismatch'); return; }
+    const out = f.path.endsWith(V.SEALED_EXT) ? f.path.slice(0, -V.SEALED_EXT.length) : `${f.path}.open`;
+    F.write(out, plain);
+    await delivered(id, { sha256: V.shaOf(plain), path: out });
+  }
+  async function matchFiles(id) {
+    const s0 = read(), d = s0.deals[id];
+    if (!d.ag || d.delivered || d.state !== 'released') return;
+    const want = d.ag.body.deliverable.sha256 ?? d.release?.sha256;
+    const f = want && s0.files?.[want];
+    if (f) await delivered(id, { sha256: want, path: f.path });
+  }
+  async function delivered(id, { sha256: sha, path: p }) {
+    const x = locked((s) => { const y = s.deals[id]; if (y.state !== 'released') return null; A.step(y, 'delivered', now()); y.delivered = { at: now(), sha256: sha, path: p, match: true }; afterDelivered(s, y); return bump(s, y); });
+    if (!x) return;
+    await send(x.peer, { typ: 'received', id, sha256: sha }, ORDER_LABEL);
+    line(x.peer, 'in', 'delivery', id, x.ag.body.deliverable.sha256 ? 'File received, matches the agreement' : 'Result received');
+    changed(x);
+    if (x.state === 'done') await notifyDone(x);
+  }
+  /** Missed (§7): the buyer's app signs the fact over the agreement and its proof of payment; sent; kept. */
+  async function missed(id, why) {
+    const s0 = read(), d = s0.deals[id];
+    if (!d || d.role !== 'buyer' || !d.agreement || !A.canStep(d.settle, true, d.state, 'missed')) return;
+    const who = me(), proof = d.paid?.receipt ?? (d.claim ? { method: d.claim.method, ref: d.claim.ref, ...(d.claim.proof && { tx_proof: d.claim.proof }) } : d.escrow ? { method: 'escrow', provider: d.escrow.provider, tx: d.escrow.tx } : null);
+    const fact = proof ? A.signed(who.id, A.missedBody({ did: who.original, agreement: d.agreement, proof, iat: now() })) : null;
+    const x = locked((s) => { const y = s.deals[id]; A.step(y, 'missed', now()); y.fact = fact; y.missed_why = why; notify(s, 'delivery.missed', { ...summary(y), why }); return bump(s, y); });
+    if (fact) await send(x.peer, { id, fact }, FACT_LABEL);
+    line(x.peer, 'in', 'delivery', id, why === 'mismatch' ? 'The file does not match the agreement · recorded' : why === 'link' ? 'The link did not come up within 24 hours · recorded' : 'Not delivered by the deadline · recorded');
+    changed(x);
+    void deliverHooks();
+  }
+  async function onFact(m, o) {
+    const d = read().deals[o?.id];
+    if (!d || d.role !== 'seller' || d.peer !== m.from) return;
+    let body;
+    try { body = A.checkFact(o.fact, m.from, now()); } catch { return; }
+    if (body.agreement !== d.agreement) return;
+    const x = locked((s) => { const y = s.deals[o.id]; if (A.canStep(y.settle, true, y.state, 'missed')) A.step(y, 'missed', now()); y.fact = o.fact; notify(s, 'delivery.missed', summary(y)); return bump(s, y); });
+    line(m.from, 'in', 'delivery', o.id, 'Not delivered by the deadline · recorded by the buyer');
+    changed(x);
+    void deliverHooks();
+  }
+  async function onReceived(m, o) {
+    const d = read().deals[o.id];
+    if (!d || d.role !== 'seller' || d.peer !== m.from) return;
+    const x = locked((s) => {
+      const y = s.deals[o.id];
+      if (!A.canStep(y.settle, y.agreement !== null, y.state, 'delivered')) return null;
+      A.step(y, 'delivered', now()); y.delivered = { at: now(), ...(typeof o.sha256 === 'string' && { sha256: o.sha256 }), match: true }; afterDelivered(s, y);
+      return bump(s, y);
+    });
+    if (!x) return;
+    line(m.from, 'in', 'delivery', o.id, x.ag?.body.deliverable.sha256 ? 'They received the file; it matches' : 'They received it');
+    changed(x);
+    if (x.state === 'done') await notifyDone(x);
+    // Escrow: the provider paid out before the buyer said it came; done now.
+    if (x.escrow?.disbursed && x.state === 'delivered') await escrowEvent('payment_disbursed', x.escrow.tx);
+    // invoice_net: the invoice goes once delivered, with its due date.
+    if (x.settle === 'invoice_net' && x.state === 'delivered' && read().settings.auto !== false) await issue(x.id);
+  }
+  async function onAccepted(m, o) {
+    const d = read().deals[o.id];
+    if (!d || d.role !== 'seller' || d.peer !== m.from || d.state !== 'delivered') return;
+    try { const b = A.checkSig(o.signed?.bundle, o.signed?.body, o.signed?.sig, m.from, now()); void b; } catch { return; }
+    if (o.signed.body.agreement !== d.agreement) return;
+    const x = locked((s) => { const y = s.deals[o.id]; y.accepted = o.signed; A.step(y, 'done', now()); return bump(s, y); });
+    line(m.from, 'in', 'delivery', o.id, 'Accepted by the buyer');
+    changed(x);
+    await notifyDone(x);
+  }
+  // The buyer's side of an invoice.
+  async function onInvoice(m, inv) {
+    try { I.checkInvoice(inv); } catch (e) { emit({ type: 'market_dropped', check: 'market_invoice', detail: e.message }); return; }
+    const s0 = read(), d = s0.deals[inv.order];
+    if (!d || d.role !== 'buyer' || d.peer !== m.from || s0.invoices[inv.nonce]) return;
+    if (d.agreement !== inv.agreement) return;
+    const x = locked((s) => {
+      const y = s.deals[inv.order];
+      s.invoices[inv.nonce] = bump(s, { key: inv.nonce, role: 'buyer', peer: m.from, order: y.id, invoice: inv, status: 'issued', paid: null, at: now() });
+      y.invoice = inv.nonce; y.currency = inv.currency; y.total_gross = inv.total_gross; y.lines = inv.lines;
+      y.deadline ??= inv.due;
+      if (A.canStep(y.settle, y.agreement !== null, y.state, 'invoiced')) A.step(y, 'invoiced', now());
+      notify(s, 'invoice.issued', inv);
+      return bump(s, y);
+    });
+    line(m.from, 'in', 'invoice', inv.order, `Invoice ${inv.id}: ${money(inv.total_gross, inv.currency)}`);
+    changed(x);
+    void deliverHooks();
+  }
+
+  /** A message of a contact: a deal label (its step), or a file (a delivery, maybe). → whether it was a deal's. */
+  async function take(m) {
+    if (!isObj(m)) return false;
+    if (m.type === 'file') return onFile(m);
+    if (!DEAL_LABELS.has(m.label) || !isObj(m.content)) return false;
+    const o = m.content;
+    try {
+      if (m.label === INVOICE_LABEL) await onInvoice(m, o);
+      else if (m.label === AGREEMENT_LABEL) await onAgreement(m, o);
+      else if (m.label === FACT_LABEL) await onFact(m, o);
+      else if (o.typ === 'order') await onOrder(m, o);
+      else if (o.typ === 'paid') await onClaim(m, o);
+      else if (o.typ === 'status') await onStatus(m, o);
+      else if (o.typ === 'received') await onReceived(m, o);
+      else if (o.typ === 'accepted') await onAccepted(m, o);
+    } catch (e) { emit({ type: 'market_dropped', check: e.check ?? 'deal', detail: e.message }); }
+    return true;
+  }
+
+  // ---- providers' webhooks: Stripe (Stripe-Signature, t and v1 over "t.raw" with whsec), an escrow service's
+  /** A Stripe event (the raw body as received, its Stripe-Signature header) → { status, handled }. */
+  async function stripeHook(raw, header) {
+    const st = read().settings;
+    if (!st.stripe_whsec) return { status: 400, handled: false, why: 'no webhook secret set (PUT /api/market/pay stripe_whsec)' };
+    if (!stripeSigOk(raw, header, st.stripe_whsec, now())) return { status: 400, handled: false, why: 'Stripe-Signature does not verify' };
+    let ev;
+    try { ev = JSON.parse(raw); } catch { return { status: 400, handled: false, why: 'not JSON' }; }
+    return { status: 200, handled: await stripeSession(ev.type, ev.data?.object) };
+  }
+  async function stripeSession(type, o) {
+    if (!isObj(o) || !(type === 'checkout.session.async_payment_succeeded' || (type === 'checkout.session.completed' && o.payment_status === 'paid'))) return false;
+    const s = read(), r = s.invoices[o.client_reference_id];
+    if (!r || r.role !== 'seller' || r.status === 'paid' || !r.invoice.pay.some((p) => p.method === 'stripe')) return false;
+    // The amount Stripe took, in its smallest unit (cents for EUR), against the gross: a link of another price does not pay this.
+    if (Number.isSafeInteger(o.amount_total) && String(o.currency ?? '').toUpperCase() === r.invoice.currency && BigInt(o.amount_total) < BigInt(r.invoice.total_gross)) return false;
+    // The card (BG-18 on the UBL): from the session where it came expanded (the poll asks so), else asked of Stripe by its
+    // payment_intent with the key (a webhook's session names it only); unknown: left out.
+    let card = cardOf(o);
+    const key = market.market().setup?.stripe_key;
+    if (!card && typeof o.payment_intent === 'string' && key && providers.stripe?.card) { try { card = cardOf(await providers.stripe.card({ key, payment_intent: o.payment_intent })); } catch { card = null; } }
+    await markPaid(r.key, { method: 'stripe', ref: String(o.id ?? 'stripe'), by: 'stripe', card });
+    return true;
+  }
+  /** An escrow service's event { event, tx } (its webhook, or a poll's answer as one). */
+  async function escrowHook(raw) {
+    let ev;
+    try { ev = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return { status: 400, handled: false }; }
+    return { status: 200, handled: await escrowEvent(ev?.event, ev?.tx) };
+  }
+  async function escrowEvent(event, tx) {
+    const d = Object.values(read().deals).find((x) => x.role === 'seller' && x.escrow?.tx === tx);
+    if (!d) return false;
+    const map = { payment_received: 'funded', funded: 'funded', payment_disbursed: 'done', disbursed: 'done', dispute: 'disputed', disputed: 'disputed' };
+    const to = map[event];
+    if (!to) return false;
+    if (to === 'done' && d.state !== 'delivered') { locked((s) => { s.deals[d.id].escrow.disbursed = true; bump(s, s.deals[d.id]); }); return true; }
+    if (!A.canStep('escrow', true, d.state, to)) return false;
+    const x = locked((s) => { const y = s.deals[d.id]; A.step(y, to, now()); y.escrow.status = to; if (to === 'funded') { y.paid = { method: 'escrow', ref: tx, at: now() }; const r = s.invoices[y.invoice]; if (r) { r.status = 'paid'; r.paid = { method: 'escrow', ref: tx, at: now(), by: 'escrow' }; bump(s, r); notify(s, 'invoice.paid', { ...r.invoice, paid: r.paid }); } } return bump(s, y); });
+    await send(x.peer, { typ: 'status', id: x.id, state: to }, ORDER_LABEL);
+    line(x.peer, 'out', 'order', x.id, to === 'funded' ? 'Paid into escrow' : to === 'disputed' ? 'Disputed at the escrow service' : 'Done');
+    changed(x);
+    if (to === 'funded') await release(x.id);
+    if (to === 'done') await notifyDone(x);
+    void deliverHooks();
+    return true;
+  }
+
+  /**
+   * The page's listener's /hooks/market/<secret>/<stripe|escrow> (UI-API.md "Payment webhooks"): the secret in the path
+   * (PUT /api/market/pay makes it; the hook_url names it), then the provider's own check. → [status, text].
+   */
+  async function hook(tail, raw, headers = {}) {
+    const m = /^([0-9a-f]{32})\/(stripe|escrow)$/.exec(String(tail)), sec = read().settings.hook_secret;
+    if (!m || typeof sec !== 'string' || m[1].length !== sec.length || [...m[1]].reduce((a, c, i) => a | (c.charCodeAt(0) ^ sec.charCodeAt(i)), 0) !== 0) return [404, 'not found'];
+    const r = m[2] === 'stripe' ? await stripeHook(raw, headers['stripe-signature']) : await escrowHook(raw);
+    return [r.status, r.status === 200 ? (r.handled ? 'ok' : 'ignored') : 'refused'];
+  }
+
+  // ---- the clock: polls and deadlines
+  async function tick() {
+    const s0 = read(), t = now(), st = s0.settings;
+    // Stripe: with the key and no webhook (no public URL or secret), the sessions every 30 s.
+    const key = market.market().setup?.stripe_key;
+    const stripeOpen = Object.values(s0.invoices).some((r) => r.role === 'seller' && r.status === 'issued' && r.invoice.pay.some((p) => p.method === 'stripe'));
+    if (stripeOpen && key && providers.stripe && !(st.public_url && st.stripe_whsec) && t - (s0.polled.stripe ?? 0) >= STRIPE_POLL_S) {
+      locked((s) => { s.polled.stripe = t; });
+      try { for (const x of await providers.stripe.sessions({ key, since: (s0.polled.stripe ?? t - 7 * DAY) - 3600 })) await stripeSession(x.payment_status === 'paid' ? 'checkout.session.completed' : 'none', x); } catch (e) { emit({ type: 'deal_poll_failed', provider: 'stripe', detail: e.message }); }
+    }
+    // Monero: an unpaid invoice's subaddress, as the keeper sees it (the --tx-notify path), every minute.
+    if (providers.monero?.seen && t - (s0.polled.monero ?? 0) >= MONERO_POLL_S) {
+      locked((s) => { s.polled.monero = t; });
+      for (const r of Object.values(s0.invoices)) {
+        const mo = r.role === 'seller' && r.status === 'issued' && r.invoice.pay.find((p) => p.method === 'monero');
+        if (!mo) continue;
+        try { const v = await providers.monero.seen({ addr: mo.addr, amount: mo.amount }); if (v?.good && BigInt(v.received ?? '0') >= BigInt(mo.amount)) await markPaid(r.key, { method: 'monero', ref: String(v.txid ?? 'monero'), by: 'keeper' }); } catch {}
+      }
+    }
+    // Escrow: the provider's state of each open transaction, every 60 s (no webhook needed).
+    for (const d of Object.values(s0.deals)) {
+      if (d.role !== 'seller' || !d.escrow || A.ENDED.has(d.state) || !providers.escrow?.status || t - (d.escrow.polled ?? 0) < ESCROW_POLL_S) continue;
+      locked((s) => { s.deals[d.id].escrow.polled = t; });
+      try { const ev = await providers.escrow.status({ tx: d.escrow.tx, key: st.escrow?.key ?? null }); if (ev) await escrowEvent(ev, d.escrow.tx); } catch (e) { emit({ type: 'deal_poll_failed', provider: 'escrow', detail: e.message }); }
+    }
+    // Hour rentals (the buyer): each paid block done at its end once its link was seen up; missed when it never came up within a day.
+    for (const d of Object.values(read().deals)) {
+      if (d.role !== 'buyer' || !rentalOf(d) || ['refused', 'draft', 'expired', 'missed', 'disputed'].includes(d.state)) continue;
+      const s1 = read();
+      for (const p of planOf(s1, d)) {
+        const b = s1.deals[d.id].blocks?.[p.block] ?? {};
+        if (b.done || b.missed) continue;
+        if (b.up && t >= p.until) await blockDone(d.id, p);
+        else if (!b.up && t > p.paid_at + A.UP_S) { await blockMissed(d.id, p); break; }
+      }
+    }
+    for (const d of Object.values(read().deals)) {
+      if (A.ENDED.has(d.state) || d.state === 'refused' || d.state === 'draft_order') continue;
+      // Expired: nothing paid by the deadline.
+      if (d.deadline !== null && t > d.deadline && A.canStep(d.settle, d.agreement !== null, d.state, 'expired')) {
+        const x = locked((s) => { const y = s.deals[d.id]; A.step(y, 'expired', t); return bump(s, y); });
+        line(x.peer, x.role === 'buyer' ? 'in' : 'out', 'order', x.id, 'Expired: not paid by the deadline');
+        changed(x);
+        continue;
+      }
+      // Missed: the buyer paid (or funded) and nothing came by the deadline.
+      if (d.role === 'buyer' && d.deadline !== null && t > d.deadline && (d.state === 'paid' || d.state === 'funded') && !rentalOf(d)) { await missed(d.id, 'deadline'); continue; }
+      // A service's result: done after 7 days of silence.
+      if (d.state === 'delivered' && d.ag?.body.deliverable.kind === 'result' && t - (d.delivered?.at ?? t) >= A.SILENCE_S) {
+        const x = locked((s) => { const y = s.deals[d.id]; A.step(y, 'done', t); y.silent = true; return bump(s, y); });
+        line(x.peer, x.role === 'buyer' ? 'out' : 'in', 'delivery', x.id, 'Done: 7 days without an answer');
+        changed(x);
+        await notifyDone(x);
+      }
+    }
+    // invoice_net: 14 days past due and unpaid, that DID pays first from now on (a local mark, no signed fact).
+    locked((s) => {
+      for (const r of Object.values(s.invoices)) if (r.role === 'seller' && r.status === 'issued' && r.invoice.due !== null && s.deals[r.order]?.settle === 'invoice_net' && t > r.invoice.due + OVERDUE_S && !s.overdue[r.peer]) s.overdue[r.peer] = { invoice: r.invoice.id, at: t };
+    });
+    await deliverHooks();
+  }
+
+  // ---- reads
+  const summary = (d) => ({ id: d.id, role: d.role, peer: d.peer, settle: d.settle, state: d.state, total_gross: d.total_gross, currency: d.currency, agreement: d.agreement, invoice: d.invoice, deadline: d.deadline, seq: d.seq });
+  function view(id) {
+    const s = read(), d = dealOf(s, id), r = d.invoice ? s.invoices[d.invoice] : null;
+    const { release: rel, ...rest } = d;
+    return { ...rest, release: rel ? { ...rel, key: d.role === 'seller' ? rel.key : undefined } : null, name: nameOf(d.peer), chain: A.chainOf(d.settle, d.agreement !== null),
+      invoice_doc: r ? { ...r.invoice, status: r.status, paid: r.paid } : null, overdue: Boolean(s.overdue[d.peer]) };
+  }
+  const since = (n) => (x) => (x.seq ?? 0) > (Number.isSafeInteger(n) ? n : 0);
+  function orders({ since: n = 0, peer } = {}) {
+    const s = read(), list = Object.values(s.deals).filter(since(n)).filter((d) => peer === undefined || d.peer === peer).sort((a, b) => a.seq - b.seq);
+    return { orders: list.map((d) => view(d.id)), seq: s.seq };
+  }
+  function invoices({ since: n = 0 } = {}) {
+    const s = read();
+    return { invoices: Object.values(s.invoices).filter(since(n)).sort((a, b) => a.seq - b.seq).map((r) => ({ ...r.invoice, role: r.role, peer: r.peer, status: r.status, paid: r.paid, seq: r.seq })), seq: s.seq };
+  }
+  function agreements({ since: n = 0 } = {}) {
+    const s = read();
+    return { agreements: Object.values(s.deals).filter((d) => d.ag && since(n)(d)).sort((a, b) => a.seq - b.seq).map((d) => ({ id: d.id, hash: d.agreement, role: d.role, peer: d.peer, state: d.state, signed_by_both: Boolean(d.ag.sigs.buyer), ...d.ag, seq: d.seq, fact: d.fact ?? null })), seq: s.seq };
+  }
+  function ubl(x) {
+    const s = read(), r = s.invoices[invoiceKey(s, x)];
+    // The seller's Peppol ID from its settings; the buyer's from the order (on the invoice, buyer.peppol).
+    return I.ublOf(r.invoice, { endpoints: r.role === 'seller' ? { seller: s.settings.peppol } : {}, paid: r.paid?.method ?? null, card: r.paid?.card ?? null });
+  }
+  /**
+   * The trust score's and rental's reader (market-facts.mjs makeFacts({ source })): factsOf this file. Its issue(): the next
+   * invoice of an hour block (rental.mjs), issued like any invoice of the agreement's order.
+   */
+  const factsSource = Object.assign(() => factsOf(read(), me().original), { issue: (o) => issueBlock(o), block: (o) => rentalBlock(o) });
+  /**
+   * An hour block's link (rental.mjs round): the seller's side, { agreement, block, ran: true } at the block's end (the link
+   * ran): the block delivered and done; the buyer's side, { agreement, up } each round: the order is a rental, and when up,
+   * the block running now was seen up (tick then makes it done at its end, never missed). → { rental, block, up? } or null.
+   */
+  async function rentalBlock({ agreement, block = null, ran = false, up = false } = {}) {
+    const s0 = read(), d0 = Object.values(s0.deals).find((x) => x.agreement === agreement && x.ag);
+    if (!d0 || !hourOf(d0) || ['refused', 'draft', 'expired', 'missed', 'disputed'].includes(d0.state)) return null;
+    const t = now(), plan = planOf(s0, d0);
+    if (d0.role === 'seller') {
+      const p = ran === true && plan.find((x) => x.block === block);
+      if (!p || t < p.until || d0.blocks?.[p.block]?.done) return null;
+      await blockDone(d0.id, p);
+      return { rental: true, block: p.block, done: true };
+    }
+    const cur = plan.find((p) => p.from <= t && t < p.until) ?? plan.filter((p) => p.from <= t).at(-1) ?? null, seen = up === true && cur !== null;
+    if (d0.rental === true && (!seen || d0.blocks?.[cur.block]?.up)) return { rental: true, block: cur?.block ?? null };
+    locked((s) => { const y = s.deals[d0.id]; y.rental = true; if (seen) { y.blocks ??= {}; (y.blocks[cur.block] ??= {}).up = t; } bump(s, y); });
+    return { rental: true, block: cur?.block ?? null, ...(seen && { up: true }) };
+  }
+  /** A block delivered by its link: kept; the order's chain walked to done (escrow to delivered: the provider pays out). */
+  async function blockDone(id, p) {
+    const t = now(), was = read().deals[id]?.state;
+    const x = locked((s) => {
+      const y = s.deals[id], b = ((y.blocks ??= {})[p.block] ??= {});
+      if (b.done || b.missed) return null;
+      Object.assign(b, { done: t, from: p.from, until: p.until, hours: p.hours });
+      for (const to of ['released', 'delivered', 'done']) if (!(to === 'done' && y.settle === 'escrow') && A.canStep(y.settle, true, y.state, to)) { A.step(y, to, t); if (to === 'delivered') y.delivered = { at: t, match: true }; }
+      return bump(s, y);
+    });
+    if (!x) return;
+    line(x.peer, x.role === 'buyer' ? 'in' : 'out', 'delivery', id, `Done: ${p.hours} h, the link ran (block ${p.block + 1})`);
+    changed(x);
+    if (x.state === 'done' && was !== 'done') await notifyDone(x);
+  }
+  /** A block whose link never came up (the buyer): missed; the order's state too while it can be (else the fact alone). */
+  async function blockMissed(id, p) {
+    const t = now(), d = read().deals[id];
+    locked((s) => { ((s.deals[id].blocks ??= {})[p.block] ??= {}).missed = t; });
+    if (A.canStep(d.settle, true, d.state, 'missed')) { await missed(id, 'link'); return; }
+    const who = me(), proof = d.paid?.receipt ?? (d.claim ? { method: d.claim.method, ref: d.claim.ref } : null);
+    if (!proof) return;
+    const fact = A.signed(who.id, A.missedBody({ did: who.original, agreement: d.agreement, proof, iat: t }));
+    const x = locked((s) => { const y = s.deals[id]; y.blocks[p.block].fact = fact; notify(s, 'delivery.missed', { ...summary(y), why: 'link', block: p.block }); return bump(s, y); });
+    await send(x.peer, { id, fact }, FACT_LABEL);
+    line(x.peer, 'in', 'delivery', id, `The link did not come up within 24 hours · recorded (block ${p.block + 1})`);
+    changed(x);
+    void deliverHooks();
+  }
+  /**
+   * An hour agreement's next block (rental.mjs, the block rule): an invoice for qty hours of the agreement's entry at the
+   * agreement's price, on the same order, sent like any invoice; its record keeps the block number. → the invoice's record.
+   */
+  async function issueBlock({ agreement, entry, qty, block }) {
+    const d = Object.values(read().deals).find((x) => x.role === 'seller' && x.agreement === agreement);
+    if (!d) fail('market_order_unknown', 'no agreement of yours by that hash');
+    if (d.ag.body.entry !== entry || d.lines[0]?.unit !== 'hour' || !Number.isSafeInteger(qty) || qty < 1 || qty > I.QTY_MAX || !Number.isSafeInteger(block) || block < 1) fail('market_order', 'a block: an hour entry of the agreement, qty and block whole numbers');
+    if (['refused', 'draft', 'expired', 'missed', 'disputed'].includes(d.state)) fail('market_state', `${d.state}: no further block`);
+    return issue(d.id, { block, qty });
+  }
+  return {
+    factsSource, path, settings, setSettings, webhooks, addWebhook, removeWebhook, order, confirm, take, invoice: issue, paid, claim, sign, deliver, ship, received, accept, release, tick,
+    stripeHook, escrowHook, hook, orders, invoices, agreements, view, ubl, read, hookSecret: () => read().settings.hook_secret ?? null,
+  };
+}
+
+/**
+ * The orders of a deals file (its parsed <base>.deals.json; original: this identity's original DID) in the shape the trust
+ * score and rental read (market-facts.mjs): agreements, invoices and facts keyed by SHA-256 of their JCS.
+ *   agreements  { body, sigs, bundles, status, order, at, paid_at?, accepted?, blocks? }   status: the deal's state (§7's words);
+ *               accepted: the buyer's signed sigelo-accepted/0 (a service's result accepted), not a sigelo-fact/0;
+ *               blocks: an hour rental's [{ block, up?, done?, missed? }] (unix seconds), each done block counted in trust D
+ *   invoices    { agreement, status, state, order, iat, title, lines: [{ entry, qty }], seller, buyer, paid_at?, block? }
+ *               status: "paid", "expired" (its order expired unpaid) or "invoiced"; state: its order's (goods have no
+ *               agreement: their invoices are their orders)
+ *   facts       { body, sig, bundle }   the buyer's missed facts
+ */
+export function factsOf(s, original) {
+  const agreements = {}, invoices = {}, facts = {};
+  for (const d of Object.values(s?.deals ?? {})) {
+    const blocks = isObj(d.blocks) ? Object.entries(d.blocks).map(([n, b]) => ({ block: Number(n), ...Object.fromEntries(['up', 'done', 'missed'].filter((k) => Number.isSafeInteger(b?.[k])).map((k) => [k, b[k]])) })).sort((a, b) => a.block - b.block) : null;
+    if (d.ag) agreements[d.agreement] = { body: d.ag.body, sigs: d.ag.sigs, status: d.state, bundles: d.ag.bundles, order: d.id, at: d.at, ...(Number.isSafeInteger(d.paid?.at) && { paid_at: d.paid.at }), ...(d.accepted && { accepted: d.accepted }), ...(blocks && { blocks }) };
+    for (const x of [d.fact, ...Object.values(isObj(d.blocks) ? d.blocks : {}).map((b) => b?.fact)]) if (x) facts[A.hashOf(x.body)] = { body: x.body, sig: x.sig, bundle: x.bundle };
+  }
+  for (const r of Object.values(s?.invoices ?? {})) {
+    const d = s.deals?.[r.order], who = d ? (d.role === 'seller' ? { seller: original, buyer: d.peer } : { seller: d.peer, buyer: original }) : {};
+    const status = r.status === 'paid' ? 'paid' : d?.state === 'expired' ? 'expired' : 'invoiced';
+    invoices[A.hashOf(r.invoice)] = { agreement: r.invoice.agreement, status, state: d?.state ?? null, order: r.order, iat: r.invoice.iat, title: r.invoice.lines[0]?.title ?? null,
+      lines: r.invoice.lines.map((l) => ({ entry: l.entry, qty: l.qty })), ...who, ...(Number.isSafeInteger(r.paid?.at) && { paid_at: r.paid.at }), ...(Number.isSafeInteger(r.block) && { block: r.block }) };
+  }
+  return { agreements, invoices, facts };
+}
+
+/** A deal verb by name (a CLI beside a watcher asks it: market.mjs runOp "deal.<verb>"). */
+export function runDeal(D, op, o = {}) {
+  switch (op) {
+    case 'orders': return D.orders(o);
+    case 'order': return D.order({ ...o, draft: o.draft !== false });
+    case 'invoices': return D.invoices(o);
+    case 'agreements': return D.agreements(o);
+    case 'invoice': return D.invoice(o.order, { dryRun: o.dry_run === true });
+    case 'paid': return D.paid(o.invoice, o);
+    case 'sign': return D.sign(o.order);
+    case 'deliver': return D.deliver(o.order, o.file);
+    case 'ship': return D.ship(o.order, o);
+    case 'ubl': return { xml: D.ubl(o.invoice) };
+    case 'settings': return D.settings();
+    case 'set': return D.setSettings(o);
+  }
+  throw new MsgError('market_op', `no deal verb ${JSON.stringify(op)}`);
+}
+
+/** Stripe's webhook signature (docs.stripe.com/webhooks "verify manually"): t=<unix>,v1=<hex HMAC-SHA256(secret, t.raw)>. */
+export function stripeSigOk(raw, header, secret, nowS, tolerance = STRIPE_TOLERANCE_S) {
+  const parts = String(header ?? '').split(',').map((p) => p.trim().split('='));
+  const t = Number(parts.find(([k]) => k === 't')?.[1]), v1 = parts.filter(([k]) => k === 'v1').map(([, v]) => v);
+  if (!Number.isSafeInteger(t) || Math.abs(nowS - t) > tolerance || !v1.length) return false;
+  const want = hex(hmac(sha256, utf8ToBytes(secret), utf8ToBytes(`${t}.${raw}`)));
+  return v1.some((v) => v.length === want.length && [...v].reduce((a, c, i) => a | (c.charCodeAt(0) ^ want.charCodeAt(i)), 0) === 0);
+}
+/** A Stripe-Signature header for a body (the tests', and the dry run's). */
+export const stripeSign = (raw, secret, t) => `t=${t},v1=${hex(hmac(sha256, utf8ToBytes(secret), utf8ToBytes(`${t}.${raw}`)))}`;
+
+// ---------------------------------------------------------------- providers: the interfaces, stubs over fixtures, live clients
+// Nothing here was called against a live service from this tree: the live clients follow the providers' documentation
+// (design/market.md sources 3 to 6, 10), the stubs answer from fixtures in that documented shape (fixtures/market-pay/).
+
+/**
+ * Stripe over a fixture: { sessions: [checkout.session objects], payment_intents?: { id: payment_intent } }; sessions()
+ * answers those created since; card() a payment_intent as recorded (null: none).
+ */
+export function stubStripe(fixture) {
+  return { dry: true, sessions: async ({ since = 0 } = {}) => (fixture.sessions ?? []).filter((x) => (x.created ?? 0) >= since), card: async ({ payment_intent }) => fixture.payment_intents?.[payment_intent] ?? null };
+}
+/**
+ * Stripe live: GET /v1/checkout/sessions (the key's account, newest 100 since a time, each payment_intent with its
+ * latest_charge expanded: the card's brand and last 4); card(): GET /v1/payment_intents/:id with latest_charge. Not
+ * exercised here.
+ */
+export function liveStripe({ fetch: f = globalThis.fetch }) {
+  const get = async (key, path) => {
+    const r = await f(`https://api.stripe.com/v1/${path}`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout?.(15000) });
+    if (!r.ok) throw new MsgError('stripe', `HTTP ${r.status}`);
+    return r.json();
+  };
+  return {
+    sessions: async ({ key, since }) => (await get(key, `checkout/sessions?limit=100&created[gte]=${Number(since) | 0}&expand[]=data.payment_intent.latest_charge`)).data ?? [],
+    card: async ({ key, payment_intent }) => (/^pi_[A-Za-z0-9]{1,200}$/.test(String(payment_intent)) ? get(key, `payment_intents/${payment_intent}?expand[]=latest_charge`) : null),
+  };
+}
+/** An escrow service over a fixture: open() gives the fixture's next transaction; status(tx) its scripted state. */
+export function stubEscrow(fixture) {
+  const st = new Map();
+  let n = 0;
+  return {
+    dry: true,
+    open: async ({ amount, currency }) => { const tx = `${fixture.tx_prefix ?? 'stub-'}${++n}`; st.set(tx, null); return { tx, url: `${fixture.url ?? 'https://www.escrow.com/transaction/'}${tx}`, amount, currency }; },
+    status: async ({ tx }) => st.get(tx) ?? null,
+    /** The tests' hand on it: the provider's next state for a transaction (payment_received, payment_disbursed, dispute). */
+    set: (tx, ev) => st.set(tx, ev),
+  };
+}
+/**
+ * Monero over the keeper's wallet: invoice() signs a SPEC §6.3 invoice for a fresh subaddress (the agent's, injected:
+ * apps/agent sigelo-agent-watch.ts); check() asks monero-wallet-rpc check_tx_proof (docs.getmonero.org wallet RPC);
+ * seen() lists incoming transfers to the subaddress (get_transfers, the keeper's --tx-notify view).
+ */
+export function moneroRpc({ url, login = null, fetch: f = globalThis.fetch, invoice, account = 0 }) {
+  let nc = 0;
+  const call = async (method, params) => {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: '0', method, params }), u = new URL('/json_rpc', url);
+    let r = await f(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    if (r.status === 401 && login) {
+      const ch = r.headers.get('www-authenticate') ?? '', field = (k) => new RegExp(`${k}="?([^",]*)"?`).exec(ch)?.[1] ?? '';
+      const [user, pass] = [login.slice(0, login.indexOf(':')), login.slice(login.indexOf(':') + 1)], H = (s) => hex(md5(utf8ToBytes(s)));
+      const cnonce = hex(randomBytes(8)), n = String(++nc).padStart(8, '0');
+      const resp = H([H(`${user}:${field('realm')}:${pass}`), field('nonce'), n, cnonce, 'auth', H('POST:/json_rpc')].join(':'));
+      r = await f(u, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Digest username="${user}", realm="${field('realm')}", nonce="${field('nonce')}", uri="/json_rpc", qop=auth, nc=${n}, cnonce="${cnonce}", response="${resp}", algorithm=MD5` }, body });
+    }
+    const j = await r.json();
+    if (j.error) throw new MsgError('monero_rpc', `${method}: ${j.error.message}`);
+    return j.result;
+  };
+  return {
+    invoice,
+    check: async ({ addr, txid, proof, message }) => {
+      if (!proof) return { good: false };
+      const x = await call('check_tx_proof', { txid, address: addr, message, signature: proof });
+      return { good: x.good === true, received: String(x.received ?? 0), confirmations: x.confirmations ?? 0, in_pool: x.in_pool === true };
+    },
+    seen: async ({ addr }) => {
+      const idx = await call('get_address_index', { address: addr });
+      const x = await call('get_transfers', { in: true, pool: true, account_index: idx.index?.major ?? account, subaddr_indices: [idx.index?.minor ?? 0] });
+      const all = [...(x.in ?? []), ...(x.pool ?? [])];
+      const got = all.reduce((a, t) => a + BigInt(t.amount ?? 0), 0n);
+      return { good: all.length > 0, received: String(got), txid: all[0]?.txid ?? null };
+    },
+  };
+}
+/** Monero over a fixture: answers check_tx_proof and get_transfers as recorded per txid / address. */
+export function stubMonero(fixture, invoice) {
+  return {
+    dry: true, invoice,
+    // As the wallet would: the proof is the one recorded for that txid, or it does not check.
+    check: async ({ txid, proof }) => { const x = fixture.check_tx_proof?.[txid]; return x && proof && proof === fixture.tx_proof ? { good: x.good, received: String(x.received), confirmations: x.confirmations } : { good: false }; },
+    seen: async ({ addr }) => { const x = fixture.transfers?.[addr]; return x ? { good: true, received: String(x.amount), txid: x.txid } : { good: false }; },
+  };
+}

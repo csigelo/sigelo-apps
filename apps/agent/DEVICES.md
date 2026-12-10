@@ -124,7 +124,7 @@ takes it; the others say "Answered on another device". Signalling goes via the s
 | `call` | both | `{contact, msg, elsewhere?}`; `{page}` |
 | `vault` | seat → keep | `{j, seq, topic, part, parts, sha256, size, data \| file}` |
 
-Also `material`, `list`, `wipe`, `seat-ask`, `seat`, `snapshot`, `renew`. Records are
+Also `material`, `list`, `wipe`, `seat-ask`, `seat`, `snapshot`, `renew`; `cluster` (a worker's seat → its operator: the list, CLUSTER.md). Records are
 `sigelo-records/1`: `{k, t, by, del?, val}`, `k` one of `contact/`, `group/`, `agent/`,
 `setting/`, `read/`, `tag/`.
 

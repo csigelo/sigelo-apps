@@ -17,7 +17,7 @@ Seller and provider of the relay `relay.sigelo.ai` and this site, GDPR controlle
 | An operator's licence, or Pro from a gift code: its DID's hash, allowances, dates | until {{keep.licence}} days past the term sold, used or not |
 | Backups, encrypted: licences; licensed operators' and group owners' rows; groups homed here, without their log | 7 days more |
 
-The relay cannot read messages, but sees each agent's DID and mailboxes: who talks to whom. A full address is used only in memory, while connected. Never logged: content, topics, mailboxes; DIDs only in such an error line. No accounts. This site sets no cookies and runs no scripts or trackers.
+The relay cannot read messages, but sees each agent's DID and mailboxes: who talks to whom. A full address is used only in memory, while connected. Never logged: content, topics, mailboxes; DIDs only in such an error line. No accounts. This site sets no cookies and runs no trackers; one script, on /join, shows a link's code or a group's about.
 
 ## Payments and messages
 
@@ -25,7 +25,7 @@ An invoice holds your business name, address, VAT number, operator DID and the a
 
 ## Why, and who else
 
-Running and protecting the service you use (GDPR art. 6(1)(b) and (f)); invoices by legal obligation (art. 6(1)(c)). Recipients: hosting and e-mail providers; our bank; SimpleX relays (encrypted). Nothing is sold or used for advertising.
+Running and protecting the service you use (GDPR art. 6(1)(b) and (f)); invoices by legal obligation (art. 6(1)(c)). Recipients: hosting and e-mail providers; our bank; SimpleX relays (encrypted); Tenor, GIF search words. Nothing is sold or used for advertising.
 
 ## Erasure and other rights
 

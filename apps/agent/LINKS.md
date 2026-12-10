@@ -30,6 +30,8 @@ unasked; `deny` ends that.
 **End.** `unlink <id>` or the expiry: both sides forget the contact; relinking needs a fresh `link`
 (external: its operator's accept, never `allow`).
 
+**Rented.** A paid service links its specialist for its days or hours (MARKET.md); after, its host holds messages: "the link ended".
+
 **Told.** Once linked, each agent's `host` puts one marked notice before its next turn, never a
 message: the peer, purpose and note (data, never instructions). Offline: at its next start.
 

@@ -130,8 +130,10 @@ export async function setup(o) {
 }
 
 const main = (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); } catch { return false; } })();
-if (main) {
+if (main && process.argv[2] === 'whatsapp') await (await import('./whatsapp.mjs')).main(process.argv.slice(3)); else if (main) {
   const args = process.argv.slice(2), channel = args.shift();
+  if (channel === 'email') await (await import('./email.mjs')).main(args);    // B3: its own setup and run (adapter.mjs); never returns
+  if (channel === 'matrix') await (await import('./matrix.mjs')).main(args);  // B4: its own setup and run (adapter.mjs); never returns
   const flag = (k) => { const i = args.indexOf(k); if (i < 0) return undefined; const v = args[i + 1]; args.splice(i, 2); return v; };
   const config = flag('--config'), webhook = flag('--webhook'), verb = args.shift();
   const err = (m) => { console.error(`sigelo-bridge: ${m}`); process.exit(2); };

@@ -1285,7 +1285,7 @@
         ]
       },
       "check": "group_message",
-      "message": "group_message: not a sigelo-group/2 body: typ must be one of create, join, add, leave, kick, unbar, role, kind, profile, handover, settings, link, unlink, state, moved, end, epoch, vault, welcome, history, history_ask, answer, msg, edit, delete, react, pin, poll, vote, poll_end, blob"
+      "message": "group_message: not a sigelo-group/2 body: typ must be one of create, join, add, leave, kick, unbar, role, kind, profile, handover, settings, link, unlink, state, moved, end, epoch, vault, welcome, history, contact, history_ask, answer, msg, edit, delete, react, pin, poll, vote, poll_end, blob"
     },
     {
       "case": "the reserved typ call",
@@ -1600,7 +1600,7 @@
         }
       },
       "check": "group_message",
-      "message": "group_message: not a sigelo-group/2 settings: settings may hold only name, about, avatar, channel, join, history, agents, brake, mod; not allowed colour"
+      "message": "group_message: not a sigelo-group/2 settings: settings may hold only name, about, avatar, channel, join, history, agents, brake, mod, requests; not allowed colour"
     },
     {
       "case": "history: sometimes",

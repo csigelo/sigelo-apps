@@ -195,12 +195,13 @@ function setStandby(name) {
   GLib.mkdir_with_parents(GLib.path_get_dirname(standbyPath()), 0o700);
   GLib.file_set_contents(standbyPath(), name);
 }
-/** The words to keeper --from-words --keychain on stdin; then the seat here (seat init) or a standby → {ok, seat, message}. */
-async function restore({ words, name, height, net, elsewhere, made = false }) {
+/** The words to keeper --from-words --keychain on stdin (lang: their Monero list, the page's answer to a tie); then the seat here (seat init) or a standby → {ok, seat, message}. */
+async function restore({ words, name, height, net, elsewhere, made = false, lang }) {
   if (typeof words !== 'string' || typeof name !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,19}$/.test(name)) return { ok: false, message: 'Name for this device: lowercase letters, digits, _ and -, at most 20.' };
   if (net !== 'mainnet' && net !== 'stagenet') return { ok: false, message: 'Network: mainnet or stagenet.' };
+  if (lang !== undefined && lang !== null && !/^[a-z]{2,3}$/.test(lang)) return { ok: false, message: 'Language: a Monero word list code (de, fr, …).' };
   const h = String(height ?? '').trim(), birth = h === '' ? ['--restore-height', '0'] : /^\d+$/.test(h) ? ['--restore-height', h] : ['--restore-date', h];
-  const r = await runAgent(['keeper', '--from-words', '--keychain', '--net', net, ...birth, ...(made ? ['--made-here'] : [])], words);
+  const r = await runAgent(['keeper', '--from-words', '--keychain', '--net', net, ...birth, ...(made ? ['--made-here'] : []), ...(lang ? ['--lang', lang] : [])], words);
   if (r.status !== 0) return { ok: false, message: lastLine(r, 'sigelo-agent keeper') };
   if (elsewhere === true) { setStandby(name); return { ok: true, seat: 'elsewhere' }; }
   const s = await runAgent(['device', 'seat', 'init', '--name', name]);
@@ -689,7 +690,7 @@ if (TEST) {
     } else out = p;
   } else if (TEST === 'restore') {
     // The words from the test's environment here only; the start page hands them over the bridge.
-    out = await restore({ words: GLib.getenv('SIGELO_APP_WORDS') ?? '', name: 'gphone', height: GLib.getenv('SIGELO_APP_HEIGHT') ?? '', net: 'stagenet', elsewhere: GLib.getenv('SIGELO_APP_ELSEWHERE') === '1' });
+    out = await restore({ words: GLib.getenv('SIGELO_APP_WORDS') ?? '', name: 'gphone', height: GLib.getenv('SIGELO_APP_HEIGHT') ?? '', net: 'stagenet', elsewhere: GLib.getenv('SIGELO_APP_ELSEWHERE') === '1', lang: GLib.getenv('SIGELO_APP_LANG') || undefined });
     out.standby = standbyName();
     out.refused = standbyRefusal()?.standby === true;
     if (GLib.getenv('SIGELO_APP_TAKE') === '1') out.take = await take();
@@ -936,7 +937,7 @@ app.connect('activate', () => {
       const c = comps(), remote = byId(activeId())?.kind === 'remote';
       return { identity: GLib.file_test(identityPath(), GLib.FileTest.IS_REGULAR), text: computerNow() !== null && !c.adding, remote, adding: remote && (c.adding === true || !c.list.length), computers: c.list.length, keyring: Secret !== null, standby: standbyName() !== null };
     },
-    async restore(o) { const r = await restore({ words: o.words, name: o.name, height: o.height, net: o.net, elsewhere: o.elsewhere }); if (r.ok) learn({ kind: 'words' }); return r; },
+    async restore(o) { const r = await restore({ words: o.words, name: o.name, height: o.height, net: o.net, elsewhere: o.elsewhere, lang: o.lang }); if (r.ok) learn({ kind: 'words' }); return r; },
     async newwords({ net }) { return newWords(net); },
     async quiz() { return quiz(); },
     async create({ answers, name }) { const r = await create({ answers, name }); if (r.ok) learn({ kind: 'words' }); return r; },

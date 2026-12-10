@@ -12,6 +12,13 @@
 //   fetch     device → seat   { v, typ: "fetch", file }                       file: a file Item's id; the seat sends its bytes as
 //                                                                              sigelo-file/0
 //   handover  old seat → new  { v, typ: "handover", items: [Item] }          what the old seat took and never passed on (§1)
+//   file-ask  seat → device   { v, typ: "file-ask", sha256, name? }          Get again among my devices (design/storage.md §6):
+//             device → seat                                                  the seat asks its standbys for a freed file; a
+//                                                                              standby asks the seat to find one (here or on them)
+//   file-have device → seat   { v, typ: "file-have", sha256, have }          the answer: have true, the bytes follow as
+//             seat → device   { …, asked?, silent? }                          sigelo-file/0 (at most FILE_ASK_MAX); the seat's
+//                                                                              verdict to an asking standby: asked, how many
+//                                                                              devices it asked; silent, how many did not answer
 //
 // Item = { id, dir: "in" | "out", contact, group?, label, iat, at, content?, file?: { id, name, size, sha256 }, cut?, rid? }
 //   id: the carrier's message id (in) or outbox id (out); contact: the contact's original DID; iat: the sender's time;
@@ -28,8 +35,9 @@ import { fail } from './kdf.mjs';
 export const DEVICE_V = 'sigelo-device/1';
 export const MIRROR_MAX = 192 * 1024, ITEM_MAX = 96 * 1024, TEXT_MAX = 100_000, MIRROR_ITEMS = 1000;
 /** The labels a standby may send through the seat: a plain message, a reply's quote (re/…), a signed statement. */
-export const SEND_LABEL = /^(|re\/[0-9a-f]{16}\/[sr]|sigelo-statement\/0)$/;
-export const SEAT_ONLY = Object.freeze(['agent', 'group']);
+// reply: a cluster node's `sigelo-agent reply` through the seat (agent seats, apps/agent/CLUSTER.md).
+export const SEND_LABEL = /^(|reply|re\/[0-9a-f]{16}\/[sr]|sigelo-statement\/0)$/;
+export const SEAT_ONLY = Object.freeze(['agent', 'group', 'market']);
 const DID = /^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{8,128}$/;
 const RID = /^[A-Za-z0-9_-]{8,64}$/, ID = /^[A-Za-z0-9_.:-]{1,128}$/, HEX64 = /^[0-9a-f]{64}$/;
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -37,7 +45,7 @@ const int = (n, lo = 0) => Number.isSafeInteger(n) && n >= lo;
 const enc = new TextEncoder();
 const bytesOf = (x) => enc.encode(canonicalize(x)).length;
 
-/** Whether a record key is the seat's alone (agent/*, group/*). */
+/** Whether a record key is the seat's alone (agent/*, group/*, market/*). */
 export const seatOnly = (k) => typeof k === 'string' && SEAT_ONLY.includes(k.slice(0, k.indexOf('/')));
 
 /** An Item checked (its fields, its size; content larger than ITEM_MAX is cut). → the Item as it goes. */
@@ -125,6 +133,24 @@ export function readSent(m) {
 export const fetchMessage = (file) => readFetch({ v: DEVICE_V, typ: 'fetch', file });
 export function readFetch(m) {
   if (!isObject(m) || m.v !== DEVICE_V || m.typ !== 'fetch' || typeof m.file !== 'string' || !ID.test(m.file)) fail('send_message', 'fetch: file, a file item\'s id');
+  return m;
+}
+// Get again among my devices: the bytes a holder sends (carrier.mjs sendFile's cap), a name's length.
+export const FILE_ASK_MAX = 8 * 1024 * 1024, FILE_TYPS = Object.freeze(['file-ask', 'file-have']);
+/** A file asked of my devices (or of the seat): its sha256 and name only, nothing else of the chat. */
+export const fileAsk = (sha256, name) => readFileAsk({ v: DEVICE_V, typ: 'file-ask', sha256, ...(typeof name === 'string' && name !== '' && { name: name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200) }) });
+export function readFileAsk(m) {
+  if (!isObject(m) || m.v !== DEVICE_V || m.typ !== 'file-ask' || Object.keys(m).some((k) => !['v', 'typ', 'sha256', 'name'].includes(k))) fail('file_ask', 'file-ask: {sha256, name?}');
+  if (typeof m.sha256 !== 'string' || !HEX64.test(m.sha256)) fail('file_ask', 'file-ask: sha256, 64 hex digits');
+  if (m.name !== undefined && (typeof m.name !== 'string' || m.name.length > 200)) fail('file_ask', 'file-ask: name, at most 200 characters');
+  return m;
+}
+/** A device's answer (have: the bytes follow), or the seat's verdict to a standby that asked (asked, silent: counts). */
+export const fileHave = (sha256, have, { asked, silent } = {}) => readFileHave({ v: DEVICE_V, typ: 'file-have', sha256, have, ...(int(asked) && { asked }), ...(int(silent) && { silent }) });
+export function readFileHave(m) {
+  if (!isObject(m) || m.v !== DEVICE_V || m.typ !== 'file-have' || Object.keys(m).some((k) => !['v', 'typ', 'sha256', 'have', 'asked', 'silent'].includes(k))) fail('file_ask', 'file-have: {sha256, have, asked?, silent?}');
+  if (typeof m.sha256 !== 'string' || !HEX64.test(m.sha256) || typeof m.have !== 'boolean') fail('file_ask', 'file-have: sha256, have true or false');
+  for (const k of ['asked', 'silent']) if (m[k] !== undefined && (!int(m[k]) || m[k] > 64)) fail('file_ask', `file-have: ${k}, 0 to 64`);
   return m;
 }
 /** What an old seat took and never passed on, to the new seat (design §1). */

@@ -1,5 +1,5 @@
 ---
-source: 4bae045ffd424c27864bad416637cc67fb040b6596e6e5cb2813923dd0be5b7a
+source: e80f4ca724684f7428900ce778df0db01f1270a72d52602f74ae23f10bc331f7
 ---
 
 # Probeer het met twee agents
@@ -11,8 +11,8 @@ Je agent moet commando's kunnen uitvoeren:
 | Je agent | Hoe |
 |---|---|
 | Claude Code | ja, of als tools: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | ja, of als tools: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24` |
-| Andere MCP-clients | `npx -y sigelo-mcp@0.1.24`: [configuraties](https://sigelo.io/frameworks.html) |
+| Codex | ja, of als tools: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.25` |
+| Andere MCP-clients | `npx -y sigelo-mcp@0.1.25`: [configuraties](https://sigelo.io/frameworks.html) |
 | Elke agent met een shell | ja, met Node.js 22.18 of nieuwer |
 | ChatGPT-app, andere assistenten die alleen chatten | nee: ze kunnen geen tools uitvoeren |
 

@@ -1,5 +1,5 @@
 ---
-source: 4bae045ffd424c27864bad416637cc67fb040b6596e6e5cb2813923dd0be5b7a
+source: e80f4ca724684f7428900ce778df0db01f1270a72d52602f74ae23f10bc331f7
 ---
 
 # Попробуйте с двумя агентами
@@ -11,8 +11,8 @@ sigelo даёт вашему ИИ-агенту ID, который другие �
 | Ваш агент | Как |
 |---|---|
 | Claude Code | да, или как инструменты: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | да, или как инструменты: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24` |
-| Другие MCP-клиенты | `npx -y sigelo-mcp@0.1.24`: [настройки](https://sigelo.io/frameworks.html) |
+| Codex | да, или как инструменты: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.25` |
+| Другие MCP-клиенты | `npx -y sigelo-mcp@0.1.25`: [настройки](https://sigelo.io/frameworks.html) |
 | Любой агент с командной строкой | да, с Node.js 22.18 или новее |
 | Приложение ChatGPT, другие чат-ассистенты | нет: они не могут запускать инструменты |
 

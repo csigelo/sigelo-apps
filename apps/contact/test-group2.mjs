@@ -194,7 +194,7 @@ const ORIG = { A: A.did, B: B0.did, C: C.did };
   const state = F.entries.find((x) => x.label === 'state');
   ok(checkOf(() => W.sealEntry({ topic, epoch: 1, flags: W.FLAG.admin, write: AW[1], HK: K[1].HK, hint: new Uint8Array(8), n: 0, mk: new Uint8Array(32), content: state.content })) === 'group_entry', 'a state part is always kept');
   ok(checkOf(() => W.checkVote({ choices: [2] }, { options: ['a', 'b'], multi: false })) === 'group_message' && checkOf(() => W.checkVote({ choices: [0, 1] }, { options: ['a', 'b'], multi: false })) === 'group_message' && checkOf(() => W.checkVote({ choices: [0, 1] }, { options: ['a', 'b'], multi: true })) === 'accepted', 'a vote against its poll');
-  ok(W.TYPS.length === 31 && W.TYPS.includes('answer') && !W.TYPS.includes('call') && W.RESERVED.includes('call'), '31 body types, call reserved');
+  ok(W.TYPS.length === 32 && W.TYPS.includes('answer') && !W.TYPS.includes('call') && W.RESERVED.includes('call'), '32 body types, call reserved');
 }
 
 for (const f of fails) console.log('FAIL ' + f);

@@ -44,6 +44,7 @@ import { fail, signAs, step } from './kdf.mjs';
 import { checkPhoto } from './photo.mjs';
 import { normaliseShort, formatShort } from './short.mjs';
 import { checkVoice } from './voice.mjs';
+import { linkFor } from './domains.mjs';
 
 export const GROUP2_V = 'sigelo-group/2', HOME_V = 'sigelo-home/0';
 // ---------------------------------------------------------------- the entry
@@ -403,6 +404,7 @@ def('modCaps', (x) => isObject(x) && exactKeys(x, ['kicks', 'deletes']) && Numbe
   && Number.isSafeInteger(x.deletes) && x.deletes >= 0 && x.deletes <= MOD_DELETES, `{kicks: 0 to ${MOD_KICKS}, deletes: 0 to ${MOD_DELETES}}, a UTC day`);
 def('grant', (x) => x === 'admin' || x === 'moderator' || x === 'member', 'admin, moderator or member');
 def('approve', (x) => x === 'auto' || x === 'admin', 'auto or admin');
+def('requests', (x) => x === 'all' || x === 'admins' || x === 'off', 'all, admins or off');
 def('gkey', (x) => unb64u(x)?.length === XWING_PUB, 'an X-Wing public key, 1,216 bytes, unpadded base64url');
 def('kem', (x) => unb64u(x)?.length === XWING_CT, 'an X-Wing ciphertext, 1,120 bytes, unpadded base64url');
 def('key32', (x) => unb64u(x)?.length === 32, '32 bytes, unpadded base64url');
@@ -441,8 +443,9 @@ def('next', (x) => Number.isSafeInteger(x) && x >= 2 && x <= EPOCH_MAX, 'an epoc
 export const SETTINGS = ['name', 'about', 'avatar', 'channel', 'join', 'history', 'agents', 'brake'];
 // Optional settings: never required in create or state; absent = the default. mod: the daily caps of a member that is
 // capped (a moderator, an admin that is an agent), each member's own software counting its own acts (group2.mjs).
-export const OPTIONAL_SETTINGS = ['mod'];
-const SETTING_FIELD = { name: 'name', about: 'about', avatar: 'avatar', channel: 'bool', join: 'join', history: 'history', agents: 'bool', brake: 'brake', mod: 'modCaps' };
+// requests: who may send a member a contact request in the group (a contact body): all (absent), admins, off.
+export const OPTIONAL_SETTINGS = ['mod', 'requests'];
+const SETTING_FIELD = { name: 'name', about: 'about', avatar: 'avatar', channel: 'bool', join: 'join', history: 'history', agents: 'bool', brake: 'brake', mod: 'modCaps', requests: 'requests' };
 export const DEFAULTS = Object.freeze({ about: '', avatar: null, channel: false, join: 'request', history: 'request', agents: true, brake: BRAKE });
 /** Owner-only settings: history for new members, the agent-allowed flag, the moderators' daily caps. */
 export const OWNER_SETTINGS = ['history', 'agents', 'mod'];
@@ -475,6 +478,8 @@ export const BODIES = Object.freeze({
   vault: [R({ to: 'did', kem: 'kem', box: 'box' }), O({})],
   welcome: [R({ to: 'did', kem: 'kem', box: 'box' }), O({})],
   history: [R({ to: 'did', kem: 'kem', box: 'box' }), O({})],
+  // A contact request to one member (its box sealed to that member's gkey; no `to`: the group sees who asks, not whom).
+  contact: [R({ kem: 'kem', box: 'box' }), O({})],
   history_ask: [R({}), O({})],
   answer: [R({ to: 'did', link: 'hex8', write: 'key32', hk: 'key32', start: 'seq1', welcome: 'seq1', mk: 'key32' }), O({})],
   // content
@@ -646,12 +651,12 @@ export function verifyAdd(content, adminChain, now) {
  *   self      the signer's original DID
  *   target    for member/to bodies: {did, role, kind} of the member named (null if not in the group)
  *   author    for edit, delete, poll_end: the original DID that sent `re`; authorRole its role now
- *   channel, agents   the group's settings then
+ *   channel, agents, requests   the group's settings then (requests absent: all)
  *   slot      the entry's keep slot (blob: 9 is the avatar, an admin's)
  * Throws group_member (not in the group) or group_role. Not for join (the door) or answer (reply topic).
  */
 export function authorize(b, ctx) {
-  const { role, self, target = null, author = null, channel = false, agents = true, slot = 0 } = ctx;
+  const { role, self, target = null, author = null, channel = false, agents = true, slot = 0, requests = 'all' } = ctx;
   const no = (why, check = 'group_role') => fail(check, `${an(b.typ)} body ${why}`);
   if (b.typ === 'create') return;
   if (b.typ === 'join' || b.typ === 'answer') no('is not a log body');
@@ -661,6 +666,7 @@ export function authorize(b, ctx) {
   switch (b.typ) {
     case 'leave': if (role === 'owner') no('by the owner: hand over or end the group first'); return;
     case 'profile': case 'history_ask': case 'react': case 'vote': return;
+    case 'contact': if (requests === 'off') no('while contact requests are off here'); if (requests === 'admins' && !at('admin')) no('needs an admin here (contact requests: admins)'); return;
     case 'msg': case 'poll': if (channel && !at('admin')) no('in channel mode: only admins post'); return;
     case 'edit': if (author !== self) no('of someone else\'s message'); return;
     case 'delete': if (author !== self && !at('moderator')) no('of someone else\'s message needs a moderator or admin'); return;
@@ -714,7 +720,7 @@ export function checkVote(vote, poll) {
 
 // ---------------------------------------------------------------- boxes in bodies
 // The plaintexts (JCS, closed tables): vault {V, L: {DID: key}, D?: [{id, seed}]}; welcome {L, chains: [{hint, n, ck}],
-// keys: [{seq, key}], secrets: [{epoch, E}]}; history {secrets: [{epoch, E}]}. All keys base64url.
+// keys: [{seq, key}], secrets: [{epoch, E}]}; history {secrets: [{epoch, E}]}; contact {v, to, invite}. All keys base64url.
 nested('chainRecord', { hint: 'hex8', n: 'n', ck: 'key32' }, {}, '{hint, n, ck}');
 nested('rowKey', { seq: 'seq1', key: 'key32' }, {}, '{seq, key}');
 nested('secret', { epoch: 'epoch', E: 'key32' }, {}, '{epoch, E}');
@@ -727,8 +733,13 @@ def('letterKeys', (x) => isObject(x) && Object.keys(x).length <= 100000 && Objec
 // (§4.15); the link body's own box is sealed under the V of its moment, which a later admin may never hold.
 nested('doorSeed', { id: 'hex8', seed: 'key32' }, {}, '{id, seed}');
 def('doorSeeds', (x) => Array.isArray(x) && x.length >= 1 && x.length <= LINKS_MAX && x.every(F.doorSeed[0]) && new Set(x.map((d) => d.id)).size === x.length, `1 to ${LINKS_MAX} door seeds {id, seed}, each id once`);
-const BOX = { vault: [{ V: 'key32', L: 'letterKeys' }, { D: 'doorSeeds' }], welcome: [{ L: 'key32', chains: 'chains', keys: 'rowKeys', secrets: 'secrets' }], history: [{ secrets: 'secrets' }] };
-/** Seal a vault, welcome or history box to a member's gkey under the body's epoch: → {kem, box}, base64url. */
+// contact: {v: "sigelo-contact-request/0", to (the member asked, original DID), invite (the asker's one-time long code)}.
+export const CONTACT_V = 'sigelo-contact-request/0';
+def('contactV', (x) => x === CONTACT_V, `"${CONTACT_V}"`);
+def('inviteCode', (x) => typeof x === 'string' && x.length >= 16 && x.length <= 1024 && /^[\x21-\x7e]+$/.test(x), 'a long invite code, 16 to 1,024 printable characters');
+const BOX = { vault: [{ V: 'key32', L: 'letterKeys' }, { D: 'doorSeeds' }], welcome: [{ L: 'key32', chains: 'chains', keys: 'rowKeys', secrets: 'secrets' }], history: [{ secrets: 'secrets' }],
+  contact: [{ v: 'contactV', to: 'did', invite: 'inviteCode' }] };
+/** Seal a vault, welcome, history or contact box to a member's gkey under the body's epoch: → {kem, box}, base64url. */
 export function sealBox(purpose, gkey, gid, epoch, pt, rng = randomBytes) {
   checkBoxPlain(purpose, pt);
   const r = kemSeal(gkey, gid, purpose, epoch, enc(pt), rng);
@@ -757,7 +768,7 @@ export const openDoorSeed = (V, gid, link, box) => unseal(vaultKey(V, gid), byte
 // ---------------------------------------------------------------- the invite
 export const INVITE = ['v', 'typ', 'gid', 'name', 'owner', 'home', 'door', 'door_key', 'link', 'by', 'iat', 'exp', 'approve'];
 const INVITE_FIELD = { gid: 'gid', name: 'name', owner: 'did', home: 'host', door: 'door', door_key: 'gkey', link: 'hex8', by: 'did', iat: 'time', exp: 'time', approve: 'approve', moved_from: 'gid' };
-export const GRP_PREFIX = 'GRP', GRP_V = 'sigelo-group/2 code', LINK_BASE = 'https://sigelo.io/join#';
+export const GRP_PREFIX = 'GRP', GRP_V = 'sigelo-group/2 code', LINK_BASE = linkFor('join');
 /** {body, sig, genesis}: the body as INVITE says (moved_from? names a sigelo-group/1 group it replaces), signed by `by`, genesis = by's current genesis. */
 export function checkInvite(inv, now) {
   const no = (why, check = 'group_message') => fail(check, `not a ${GROUP2_V} invite: ${why}`);

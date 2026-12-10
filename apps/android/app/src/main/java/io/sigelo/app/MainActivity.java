@@ -420,7 +420,10 @@ public final class MainActivity extends Activity {
         if (handedOver) return;
         resumedNow = true;
         if (pipLeft) pipBack();
+        // The lifecycle contract (apps/android/README.md): the WebView resumed (the page visible again), then the page told
+        // {ev:"foreground", on:true}: its chat on the screen is seen from here, read and its notification removed.
         if (web != null) web.onResume();
+        if (bridge != null) bridge.foreground(true);
         UnifiedPush.seen(this);   // a push wake's notification: the app is open, the page fetches
     }
 
@@ -431,7 +434,10 @@ public final class MainActivity extends Activity {
             return;
         }
         resumedNow = false;
-        // animations only: the page's JavaScript (the carrier) runs on. In the small window not even those: the video plays.
+        // The page told first ({ev:"foreground", on:false}): from here nothing on its screen is seen, so a message for the chat
+        // it shows raises a notification and is not marked read. Then the WebView paused (document.visibilityState "hidden"):
+        // animations only, the page's JavaScript (the carrier) runs on. In the small window not paused: the video plays.
+        if (bridge != null) bridge.foreground(false);
         if (web != null && !isInPictureInPictureMode()) web.onPause();
         StayConnected.follow(this, StayConnected.on(this));
         super.onPause();

@@ -1,5 +1,5 @@
 ---
-source: 4bae045ffd424c27864bad416637cc67fb040b6596e6e5cb2813923dd0be5b7a
+source: e80f4ca724684f7428900ce778df0db01f1270a72d52602f74ae23f10bc331f7
 ---
 
 # 두 에이전트로 해 보기
@@ -11,8 +11,8 @@ sigelo는 내 AI 에이전트에게 다른 이들이 확인할 수 있는 ID와,
 | 내 에이전트 | 방법 |
 |---|---|
 | Claude Code | 예, 또는 도구로: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | 예, 또는 도구로: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24` |
-| 기타 MCP 클라이언트 | `npx -y sigelo-mcp@0.1.24`: [설정](https://sigelo.io/frameworks.html) |
+| Codex | 예, 또는 도구로: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.25` |
+| 기타 MCP 클라이언트 | `npx -y sigelo-mcp@0.1.25`: [설정](https://sigelo.io/frameworks.html) |
 | 셸을 쓰는 모든 에이전트 | 예, Node.js 22.18 이상 필요 |
 | ChatGPT 앱, 기타 채팅 전용 어시스턴트 | 불가: 도구를 실행할 수 없습니다 |
 

@@ -109,6 +109,12 @@ if [ $verify = 1 ]; then
 		exit 0
 	fi
 	words=
+	# Words two of the twelve lists both decode (a record without words_language, no --lang): not a mismatch, a question.
+	case $err in *'more than one Monero language'*)
+		printf 'PAPER NOT CHECKED: %s\n' "$(printf '%s' "$err" | sed -n 's/.*\(valid in more than one Monero language: [^;]*\).*/these words are \1/p')" >&2
+		echo "Rerun with --lang <the language written above the words> (one of the codes named)." >&2
+		exit 1 ;;
+	esac
 	printf 'PAPER DOES NOT MATCH: %s\n' "$(printf '%s' "$err" | sed 's/"[^"]*"/<a typed word>/g')" >&2
 	echo "Check each word against the screen copy you wrote from; a mismatch now is cheap, one found at a restore is not." >&2
 	exit 1

@@ -69,6 +69,8 @@
 //   sent      { v, typ: "sent", rid, status, id?, check? }
 //   fetch     { v, typ: "fetch", file }                 a standby asks for a mirrored file's bytes
 //   handover  { v, typ: "handover", items }             an old seat's items never passed on, to the new seat
+//   file-ask  { v, typ: "file-ask", sha256, name? }     Get again among my devices: the seat asks its standbys, a standby the seat
+//   file-have { v, typ: "file-have", sha256, have, asked?, silent? }  the answer (have: the bytes follow as sigelo-file/0)
 //   The vault (multi-device M4; below):
 //   vault     { v, typ: "vault", j, seq, topic, part, parts, sha256, size, data? | file? }  one SGV1 part of the parked copy, to
 //              each keep device (role keep), inline (base64, at most INLINE_MAX) or as a sigelo-file/0 file of that sha256
@@ -416,11 +418,14 @@ const checkEntry = (d) => {
   if (d.role !== undefined && (d.role !== 'keep' || d.rank !== 'safe')) fail('device_list', `${d.name}: role keep, on a SAFE device only`);
   if (d.mirror !== undefined && d.mirror !== false) fail('device_list', `${d.name}: mirror false or absent`);
   if (d.seen !== undefined && (!Number.isSafeInteger(d.seen) || d.seen < 0)) fail('device_list', `${d.name}: seen, unix seconds`);
-  const extra = Object.keys(d).filter((k) => !['name', 'worker', 'did', 'rank', 'added', 'by', 'revoked', 'role', 'mirror', 'seen'].includes(k));
+  // A cluster worker's list (agent seats, apps/agent/CLUSTER.md): hooks true on the one node whose hooks act on what comes in.
+  if (d.hooks !== undefined && d.hooks !== true) fail('device_list', `${d.name}: hooks true or absent`);
+  const extra = Object.keys(d).filter((k) => !['name', 'worker', 'did', 'rank', 'added', 'by', 'revoked', 'role', 'mirror', 'seen', 'hooks'].includes(k));
   if (extra.length) fail('device_list', `${d.name}: unknown field ${extra[0]}`);
 };
 /** The body the operator signs: typ device-list, a slot no bundle accepts; the seat when the list has one. */
-export const listBody = (l) => ({ v: LIST_V, typ: LIST_TYP, operator: l.operator, seq: l.seq, iat: l.iat, devices: l.devices, ...(l.seat !== undefined && { seat: l.seat }) });
+// cluster: true (agent seats): the list of a cluster worker, whose devices are its nodes; signed with the rest when present.
+export const listBody = (l) => ({ v: LIST_V, typ: LIST_TYP, operator: l.operator, seq: l.seq, iat: l.iat, devices: l.devices, ...(l.seat !== undefined && { seat: l.seat }), ...(l.cluster === true && { cluster: true }) });
 /** A seat record checked against its list's devices: the holder a live FULL device, epoch ≥ 1. */
 function checkSeat(seat, devices) {
   if (!isObject(seat) || Object.keys(seat).some((k) => !['holder', 'epoch', 'iat'].includes(k))) fail('device_seat', 'seat: {holder, epoch, iat}');
@@ -430,17 +435,20 @@ function checkSeat(seat, devices) {
 }
 function checkListShape(l) {
   if (!isObject(l) || l.v !== LIST_V) fail('device_list', `not a ${LIST_V} list`);
-  const extra = Object.keys(l).filter((k) => !['v', 'operator', 'seq', 'iat', 'devices', 'seat', 'sig'].includes(k));
+  const extra = Object.keys(l).filter((k) => !['v', 'operator', 'seq', 'iat', 'devices', 'seat', 'sig', 'cluster'].includes(k));
   if (extra.length) fail('device_list', `unknown field ${extra[0]}`);
+  if (l.cluster !== undefined && l.cluster !== true) fail('device_list', 'cluster: true or absent');
+  if (l.cluster !== true && Array.isArray(l.devices) && l.devices.some((d) => isObject(d) && d.hooks !== undefined)) fail('device_list', 'hooks: on a cluster worker\'s list only');
   if (typeof l.operator !== 'string' || !l.operator.startsWith('did:sigelo:') || !Number.isSafeInteger(l.seq) || l.seq < 1 || !Number.isSafeInteger(l.iat)) fail('device_list', 'operator, seq ≥ 1, iat');
   if (!Array.isArray(l.devices) || l.devices.length > 64) fail('device_list', 'devices: at most 64');
   l.devices.forEach(checkEntry);
   for (const k of ['name', 'worker']) if (new Set(l.devices.map((d) => d[k])).size !== l.devices.length) fail('device_list', `two devices with one ${k}`);
+  if (l.devices.filter((d) => d.hooks === true).length > 1) fail('device_list', 'hooks: on one node at most');
   if (l.seat !== undefined) checkSeat(l.seat, l.devices);
 }
 /** The list signed: { operator (its original DID), seq, iat, devices, seat? } and sign(body) → the signature. */
-export function signList({ operator, seq, iat, devices, seat }, sign) {
-  const l = { v: LIST_V, operator, seq, iat, devices, ...(seat !== undefined && { seat }) };
+export function signList({ operator, seq, iat, devices, seat, cluster }, sign) {
+  const l = { v: LIST_V, operator, seq, iat, devices, ...(seat !== undefined && { seat }), ...(cluster === true && { cluster: true }) };
   checkListShape(l);
   return { ...l, sig: sign(listBody(l)) };
 }
@@ -482,7 +490,7 @@ export const entryOf = (l, did) => l?.devices.find((d) => d.did === did && d.rev
 
 // A backup-only device (role keep, design §5): the seat sends it the list, its renewals and the sealed copy's parts, never a
 // mirror or a record, and never rings it; what a standby asks of the seat (KEEP_REFUSED) is refused from it, KEEP_ONLY.
-export const KEEP_ONLY = 'device_backup_only', KEEP_REFUSED = Object.freeze(['send', 'fetch', 'call', 'sync', 'state-ask']);
+export const KEEP_ONLY = 'device_backup_only', KEEP_REFUSED = Object.freeze(['send', 'fetch', 'call', 'sync', 'state-ask', 'file-ask', 'file-have']);
 export const isKeep = (d) => d?.role === 'keep';
 /** The seat's standbys in l (mirror, records, rings): live, paired (a Set of DIDs), not `here`, no keep device. */
 export const standbysOf = (l, { here, paired }) => (l?.devices ?? []).filter((d) => d.revoked === undefined && d.did !== here && paired.has(d.did) && !isKeep(d));
@@ -528,8 +536,10 @@ export function compactFull({ operator, keeper, devices, ...safe }) {
   const roster = Object.entries(keeper.workers ?? {}).map(([i, w]) => [Number(i), w.n, w.name]).sort((a, b) => a[0] - b[0]);
   return {
     ...m, rank: 'full',
-    op: { n, secret: operator.secret, ...(n > 0 && { chain: { genesis: operator.genesis, rotations: operator.rotations } }) },
-    keeper: { j: keeper.keeper, root: keeper.root_hex }, roster, devices,
+    op: { n, secret: operator.secret, ...(n > 0 && { chain: { genesis: operator.genesis, rotations: operator.rotations } }),
+      // A cluster worker (agent seats): its own operator's attestation and genesis go with it (an operator's identity has none).
+      ...(operator.cluster === true && { att: { attestations: operator.attestations, issuers: operator.issuers } }) },
+    keeper: { j: keeper.keeper, root: keeper.root_hex, ...(keeper.cluster === true && { cluster: true }) }, roster, devices,
   };
 }
 
@@ -544,7 +554,9 @@ function rebuildFull(m, x, now) {
     if (!isObject(op.chain) || !Array.isArray(op.chain.rotations) || op.chain.rotations.length !== op.n) fail('device_material', `operator rotation ${op.n} needs its chain`);
     ({ genesis, rotations } = op.chain);
   }
-  const operator = opIdentity(op.secret, genesis, rotations, op.n);
+  const cluster = k.cluster === true;
+  if (cluster && (!isObject(op.att) || !Array.isArray(op.att.attestations) || !Array.isArray(op.att.issuers) || m.devices?.cluster !== true)) fail('device_material', 'a cluster worker: op.att {attestations, issuers} and a cluster list');
+  const operator = cluster ? { v: 'sigelo/0', secret: op.secret, genesis, rotations, attestations: op.att.attestations, issuers: op.att.issuers, cluster: true } : opIdentity(op.secret, genesis, rotations, op.n);
   let r;
   try { r = verifyBundle({ v: 'sigelo/0', typ: 'bundle', genesis, rotations, bindings: [], attestations: [], issuers: [] }, now); } catch (e) { fail('device_material', `the operator chain does not verify (${e.message})`); }
   const head = headOf(operator);
@@ -561,7 +573,7 @@ function rebuildFull(m, x, now) {
     const c = workerChain(K, i, n, m.recovery), d = devices.devices.find((y) => y.worker === i);
     workers[i] = { name, n, did: c.did, original: c.original, placed: d ? 'device' : 'remote', at: d?.added ?? devices.iat, ...(d && { rank: d.rank }) };
   }
-  const keeper = { v: KEEPER_V, keeper: k.j, root_hex: k.root, recovery: m.recovery, me: { n: op.n, did: r.did, original: r.chain[0] }, workers };
+  const keeper = { v: KEEPER_V, keeper: k.j, root_hex: k.root, recovery: m.recovery, me: { n: op.n, did: r.did, original: r.chain[0] }, workers, ...(cluster && { cluster: true }) };
   return { operator, keeper, devices };
 }
 
@@ -595,12 +607,14 @@ export function checkMaterial(c, { from, self, now }) {
   const me = entryOf(devices, self);
   if (!me || me.rank !== 'full') fail('device_material', 'the list does not name this device rank full');
   if (workerChain(hexBytes(k.root_hex), me.worker, 0, k.recovery).original !== self) fail('device_material', `the keeper root does not derive this device (worker ${me.worker})`);
-  const operator = Object.fromEntries(Object.entries(op).filter(([y]) => [...keys, 'derived'].includes(y)));
-  return { operator, keeper: { v: KEEPER_V, keeper: k.keeper, root_hex: k.root_hex, recovery: k.recovery, ...(isObject(k.me) && { me: k.me }), workers: k.workers }, devices };
+  // A cluster worker's FULL node (agent seats): its identity keeps its cluster mark; its keeper is the cluster keeper.
+  const operator = Object.fromEntries(Object.entries(op).filter(([y]) => [...keys, 'derived'].includes(y) || (y === 'cluster' && op.cluster === true)));
+  if ((op.cluster === true) !== (k.cluster === true) || (k.cluster === true && devices.cluster !== true)) fail('device_material', 'a cluster worker\'s identity, its cluster keeper and its cluster list go together');
+  return { operator, keeper: { v: KEEPER_V, keeper: k.keeper, root_hex: k.root_hex, recovery: k.recovery, ...(isObject(k.me) && { me: k.me }), workers: k.workers, ...(k.cluster === true && { cluster: true }) }, devices };
 }
 
 /** A device message's shape (§7.2): material, list, wipe, wiped, seat-ask, seat, snapshot, renew; sync, state-ask, state (sync.mjs);
- *  mirror, send, sent, fetch, handover (mirror.mjs checks them whole); vault (a part of the parked copy, to a keep device). → the message. */
+ *  mirror, send, sent, fetch, file-ask, file-have, handover (mirror.mjs checks them whole); vault (a part of the parked copy, to a keep device). → the message. */
 export function readMessage(c) {
   if (!isObject(c) || c.v !== DEVICE_V || typeof c.typ !== 'string') fail('device_message', `not a ${DEVICE_V} message`);
   if (c.typ === 'list' || c.typ === 'wipe' || c.typ === 'seat') { if (!isObject(c.devices)) fail('device_message', `${c.typ}: devices`); }
@@ -619,12 +633,14 @@ export function readMessage(c) {
   else if (c.typ === 'send') { if (typeof c.rid !== 'string' || typeof c.to !== 'string' || typeof c.content !== 'string') fail('device_message', 'send: rid, to, content'); }
   else if (c.typ === 'sent') { if (typeof c.rid !== 'string' || typeof c.status !== 'string') fail('device_message', 'sent: rid, status'); }
   else if (c.typ === 'fetch') { if (typeof c.file !== 'string') fail('device_message', 'fetch: file'); }
+  else if (c.typ === 'file-ask' || c.typ === 'file-have') { if (typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || (c.typ === 'file-have' && typeof c.have !== 'boolean')) fail('device_message', `${c.typ}: sha256${c.typ === 'file-have' ? ', have' : ''}`); }
+  else if (c.typ === 'cluster') { if (!isObject(c.devices) || c.devices.cluster !== true) fail('device_message', 'cluster: devices, a cluster worker\'s list'); }
   else if (c.typ === 'call') { if (typeof c.page !== 'boolean' && (typeof c.contact !== 'string' || c.msg === null || typeof c.msg !== 'object')) fail('device_message', 'call: contact and msg, or page'); }
   else if (c.typ === 'vault') {
     if (!Number.isSafeInteger(c.j) || !Number.isSafeInteger(c.seq) || c.seq < 1 || !Number.isSafeInteger(c.part) || !Number.isSafeInteger(c.parts) || c.part < 0 || c.part >= c.parts || c.parts > VAULT_PARTS
       || typeof c.topic !== 'string' || !VAULT_TOPIC.test(c.topic) || typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || !Number.isSafeInteger(c.size)) fail('device_message', 'vault: j, seq, part, parts, topic, sha256, size');
     if ((typeof c.data === 'string') === (c.file !== undefined)) fail('device_message', 'vault: data inline or a file, one of them');
-  } else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch, call, handover or vault`);
+  } else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch, file-ask, file-have, call, handover, vault or cluster`);
   return c;
 }
 

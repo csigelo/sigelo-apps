@@ -93,6 +93,7 @@ async function relayBackend(bridge, kept, { mqtt, indexedDB, pow, options = {}, 
     call: (method, path, body) => ctl.call(method, path, body),
     onChange: (fn) => ctl.onChange(fn),
     mode: () => ({ kind: 'remote', via: 'relay' }),
+    connected: () => ctl.connected,
     carrier: car, stop: async () => { ctl.stop(); await car.stop(); },
   };
 }
@@ -120,6 +121,18 @@ async function lanBackend(bridge, kept, cid) {
 }
 
 /**
+ * A PUT or DELETE (the market's entry routes) that a computer older than them refused, as the plain line to show:
+ * on the LAN it answers a bare 403 (its sealed-request check knows GET and POST only) though GET /api/me still
+ * answers; over the relay it drops the request unread, so no answer comes although it had answered within the lease
+ * (live). Anything else: r as it came.
+ */
+export async function olderComputer(be, method, r, live) {
+  if ((method !== 'PUT' && method !== 'DELETE') || r?.body?.error?.check !== 'remote') return r;
+  const older = be.mode().via === 'relay' ? r.status === 504 && live : r.status === 403 && (await be.call('GET', '/api/me')).status === 200;
+  return older ? { status: 501, body: { error: { check: 'update_computer', message: 'Update sigelo on that computer.' } } } : r;
+}
+
+/**
  * Its answers while its page is the operator's: the first GET /api/me 200 compared with the profile's (expect,
  * else another computer's); another identity → every call refused other_operator. Else it is learned (did, last used).
  */
@@ -130,7 +143,7 @@ function guarded(be, list, cid, expect) {
     ...be, cid,
     async call(method, path, body) {
       if (refused) return { status: 409, body: { error: { check: 'other_operator', message: refused.message } } };
-      const r = await be.call(method, path, body);
+      const live = be.connected?.() ?? false, r = await olderComputer(be, method, await be.call(method, path, body), live);
       if (!learned && method === 'GET' && String(path).split('?')[0] === '/api/me' && r.status === 200) {
         const did = r.body?.original ?? r.body?.did;
         refused = otherOperator(want(), did);

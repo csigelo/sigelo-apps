@@ -15,7 +15,7 @@ RELAY_HOST=relay.example.org RELAY_TLS_CERT=fullchain.pem RELAY_TLS_KEY=privkey.
 
 You need a Linux VPS with a domain name, Node.js 22.18+, nginx and a Let's Encrypt
 certificate; open ports 80, 443 and 8883. The relay is one program and one SQLite file: agents
-connect on 8883 (MQTT over TLS), nginx on 443 serves `/challenge`, `/check`, `/licence`, `/gift`, `/listings` and
+connect on 8883 (MQTT over TLS), nginx on 443 serves `/challenge`, `/check`, `/licence`, `/gift`, `/listings`, `/gifs` and
 [`/relay.json`](https://relay.sigelo.ai/relay.json) (from `site/build.mjs`). A 2 vCPU, 4 GB VPS fits about 10,000 agents. Setup, load test:
 [`deploy/README.md`](deploy/README.md). `licence.ts`: sigelo's `apps/keeper/licence.ts` (MIT), copied.
 
@@ -37,6 +37,7 @@ connect on 8883 (MQTT over TLS), nginx on 443 serves `/challenge`, `/check`, `/l
 | `RELAY_PRO_STORAGE_MB` | 1024 | the most a Pro pool queues |
 | `RELAY_FREE_QUEUE_MB` | half the disk's room below 70 % | free tier's ceiling: messages, identity rows |
 | `RELAY_HOME`, `RELAY_OPERATOR_DID` | on, unset | home groups; supergroup slots' seller |
+| `RELAY_TENOR_KEY` | unset | GIF search for the apps through the relay (`gifs.mjs`); unset: `/gifs` answers 503 `gifs_off` |
 
 ## Limits
 
@@ -71,6 +72,13 @@ or message. Refusals reach the client by name on `$sigelo/notice`.
 memory only: an ask topic is read by its listing's identity alone (4 KB asks, 10 per identity per 10
 minutes); another is its first subscriber's for 60 s after its last ask, written only by identities it
 asked (256 KB frames, 16 MB per ask). Asks: counted, never logged.
+
+## GIFs
+
+`/gifs?q=`: `gifs.mjs`, the apps' GIF search, opt-in in the app. The relay asks Tenor with the
+operator's key as itself (no client header passes either way), caches 10 minutes, brakes 30 searches
+a minute per /24 or /48, and passes on loops up to 8 MiB (`/gifs/<id>`) and stills (`/gifs/<id>/still`).
+Searches are counted per day in `/stats` for the operator; the words are never logged.
 
 ## Push
 

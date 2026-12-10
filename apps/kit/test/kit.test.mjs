@@ -137,6 +137,20 @@ t('bind refuses key material in kit.json: a secret-named field, seed words, 64 h
 t('the example kit.json and ordinary prose pass the secret check (no false alarm on English)',
   secretProblems(kit, new Set(['the', 'and'])).length === 0 && secretProblems({ x: 'a second person who signs the record and never looks at the screen while the words are shown' }, null).length === 0);
 
+// A paper in another of the twelve lists is key material too (sigelo 0.1.25 or later: dist/mnemonic.js).
+const mn = join(KIT, '..', '..', 'ts', 'dist', 'mnemonic.js');
+if (existsSync(mn)) {
+  const { encodeWords } = await import(mn);
+  const seed = Uint8Array.from({ length: 32 }, (_, i) => i * 7 + 1);
+  const papers = { de: encodeWords(seed, 'de'), ja: encodeWords(seed, 'ja'), deBare: encodeWords(seed, 'de').normalize('NFD').replace(/\p{M}/gu, '') };
+  const out = Object.fromEntries(Object.entries(papers).map(([k, w]) => {
+    writeFileSync(join(tmp, `kit-${k}.json`), JSON.stringify({ ...kit, backup: { ...kit.backup, paper_location: w } }));
+    return [k, node([join(KIT, 'bind.mjs'), '--kit', join(tmp, `kit-${k}.json`), '--record', recPath, '--out', join(tmp, `b-${k}`)])];
+  }));
+  t('bind refuses German and Japanese seed words in kit.json (and German typed without accents), never echoing them, nothing written',
+    Object.entries(out).every(([k, r]) => r.code === 2 && r.err.includes('backup.paper_location: holds 25 seed words') && !r.err.includes(papers[k].split(' ')[1]) && !existsSync(join(tmp, `b-${k}`))));
+} else console.log('SKIP bind and the twelve wordlists: no ts/dist/mnemonic.js');
+
 // --- print ----------------------------------------------------------------------------------
 const pr = sh([join(KIT, 'procedure', 'print.sh'), bound]);
 const prMin = sh([join(KIT, 'procedure', 'print.sh'), bound, join(tmp, 'print-min')], { SIGELO_KIT_RENDERER: 'minimal' });

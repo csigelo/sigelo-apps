@@ -1,0 +1,20 @@
+{
+  "name": "sigelo-desktop",
+  "version": "0.1.25",
+  "private": true,
+  "description": "Sigelo on a computer: the page of sigelo-agent ui --app in a Tauri window, a tray, notifications",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "icons": "tauri icon ../../assets/brand/app-icon.svg -o src-tauri/icons",
+    "node": "node fetch-node.mjs",
+    "agent": "node stage-agent.mjs",
+    "ready": "npm run icons && npm run node && npm run agent",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test": "node test-desktop.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

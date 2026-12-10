@@ -31,8 +31,10 @@ import { files as nodeFiles } from './platform-node.mjs';
 import { checkRelay } from './invite.mjs';
 import { fail } from './kdf.mjs';
 import { ALPHABET, TAG_LENGTH, relayTag } from './short.mjs';
+import { REGISTRY_URL } from './domains.mjs';
 
-export const REGISTRY_URL = 'https://sigelo.ai/relays.json', REGISTRY_CTX = 'sigelo.ai/relays', CACHE_V = 'sigelo-relays-cache/0';
+export { REGISTRY_URL };
+export const REGISTRY_CTX = 'sigelo.ai/relays', CACHE_V = 'sigelo-relays-cache/0';
 // The release identity's original DID: did(release/release-identity.json); relay/site/test.mjs
 // and test-short.mjs check the two agree.
 export const RELEASE_DID = 'did:sigelo:zE1ikihiqKQ7KoFL492kfFrJdUSzPeHNunGnMXLqgVfci';

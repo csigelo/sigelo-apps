@@ -25,7 +25,8 @@
 // It also adds groups {total, rows}: home groups and their log rows (home.mjs), no size, member
 // count or name; market {listings, asks_today}: live pointer rows and asks today (listings.mjs);
 // and push {wakes_today, unacked_today}: wakes sent, and those asked for by an unacknowledged
-// delivery to a connected session (push.mjs).
+// delivery to a connected session (push.mjs); gifs {queries_today}: GIF searches asked through the relay today
+// (gifs.mjs; a count only, never the words).
 // The view without them is what a request with X-Real-IP gets.
 import { DAY, dayOf } from './db.mjs';
 
@@ -36,7 +37,7 @@ CREATE TABLE IF NOT EXISTS stats_days (
   counts TEXT NOT NULL          -- that day's counts, JSON: numbers only (COUNTERS, TAKEN)
 ) STRICT, WITHOUT ROWID;`;
 // Counted in memory per day: plain numbers, and refusals by name (auth.mjs CHECKS, mailbox.mjs codes).
-const COUNTERS = ['logins', 'stored', 'delivered', 'sessions_peak', 'asks', 'wakes', 'unacked'];
+const COUNTERS = ['logins', 'stored', 'delivered', 'sessions_peak', 'asks', 'wakes', 'unacked', 'gif_queries'];
 const BY_NAME = ['login_refused', 'refused'];
 // Read from the tables at each flush, so a past day keeps its last value.
 const TAKEN = ['identities', 'new_identities', 'pow_solved', 'mailboxes', 'queued'];
@@ -124,7 +125,7 @@ export function relayStats({ db, clock, sessions = () => 0, policy = {}, closed 
       const body = api.publicReport();
       if (!operator) return body;
       const d = dayOf(clock()), since = (n) => one('SELECT count(*) AS n FROM accounts WHERE last_seen >= ?', d - (n - 1) * DAY);
-      return { ...body, active_identities_7d: since(7), active_identities_30d: since(30), groups: groups() ?? { total: 0, rows: 0 }, market: { listings: listings() ?? 0, asks_today: cur.asks }, push: { wakes_today: cur.wakes, unacked_today: cur.unacked } };
+      return { ...body, active_identities_7d: since(7), active_identities_30d: since(30), groups: groups() ?? { total: 0, rows: 0 }, market: { listings: listings() ?? 0, asks_today: cur.asks }, push: { wakes_today: cur.wakes, unacked_today: cur.unacked }, gifs: { queries_today: cur.gif_queries } };
     },
     publicReport() {
       const now = clock();

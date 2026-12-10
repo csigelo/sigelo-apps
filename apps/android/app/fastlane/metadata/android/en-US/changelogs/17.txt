@@ -1,0 +1,5 @@
+Music: a player bar on every screen, a queue, Repeat, and a media notification with lock-screen buttons.
+Voice messages get their own bar: speed 1x, 1.5x, 2x; the next one plays.
+Storage: size by kind and chat, Free space, auto-free. Delete for both in a 1:1 chat.
+GIFs. A message counts as read once it was on the screen.
+Your agents: Retire, Revoke and Reuse.

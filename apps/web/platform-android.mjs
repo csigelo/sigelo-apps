@@ -60,6 +60,10 @@
 //                                                                 blocked: Android no longer asks (open-settings instead)
 //   → {op:"notify", id, wake:true}                 ← {id}         the push wake's one "New activity" (no name, no count): a wake
 //                                                                 that may be another profile's (boot.mjs); refused "notify_permission"
+//   → {op:"notify", id, keep:[tags], before, activity?} ← {id, cancelled} the message notifications that are read now removed: each
+//                                                                 of ours tagged chat:… or group:… not in keep (≤ KEEP_MAX: what is still
+//                                                                 unread) posted before `before` (ms since the epoch: when the page read the
+//                                                                 state it judged by); pay:… never. activity and keep empty: "New activity" too
 //   → {op:"open-settings", id}                     ← {id}         this app's page in the system settings
 //   → {op:"big-pick", id, profile, images?, multiple?} | {op:"big-photo", id, profile, keepLocation}  ← {id, doc, name, size, mtime, url} | {id, cancelled:true}
 //                                                 (multiple: ← {id, docs: [{doc, name, size, mtime, url}, …]}, several chosen at once)
@@ -141,14 +145,25 @@
 //                                                 supported false: no picture in picture on this phone (the page hides its button)
 //   → {op:"pip-rect", id, x, y, w, h}             ← {id}         where the video's picture sits in the page (CSS px): the window's
 //                                                 source rect hint, so the shrink starts from the picture
+//   → {op:"media", id, state, kind?, title?, artist?, duration?, position?}  ← {id}  the page's music or voice message now
+//                                                 (MediaPlayback): state playing | paused | stopped; not stopped: kind music | voice,
+//                                                 title 1 to MEDIA_TEXT_MAX characters (never the chat's name), artist up to as many,
+//                                                 duration and position in seconds, 0 to MEDIA_SECONDS_MAX. The media notification,
+//                                                 the session (headset, lock screen), the focus, the mediaPlayback service while it
+//                                                 plays; stopped: all gone. Else refused "media"
 //   any ← {id, error:{check, message}}
 // Events, the shell's own (no id; never an answer): ← {ev:"open", tag} one of our notifications tapped (the app running: at
 // once; started by the tap: kept by the shell until the page's port is open, then posted once); ← {ev:"nudge"} Stay
-// connected's alarm (at most every 15 minutes) or the end of Doze: the carrier reconnects, with its backoff, when down;
-// ← {ev:"wake"} a push wake (mail waits at the relay): the carrier logs in at once; ← {ev:"push", …as the op answers} the
+// connected's alarm (at most every 15 minutes) or the end of Doze: the carrier dials at once, past its backoff, when down;
+// ← {ev:"nudge", probe:true} the end of Doze or a new default network: a session believed up is checked as well (carrier.mjs
+// wake probe: no answer within WAKE_PROBE_MS, cut and dialled again); ← {ev:"foreground", on} the activity resumed (on) or
+// paused (MainActivity onResume/onPause, and at once to each new port): on false nothing on the page's screen is seen (ui.js);
+// ← {ev:"wake"} a push wake (mail waits at the relay): the session checked, else a login at once; ← {ev:"push", …as the op answers} the
 // distributor's answer (a new endpoint, a failure, unregistered);
 // ← {ev:"pip", on} the app went into the small window (on) or out of it (the page shows the video alone while on);
 // ← {ev:"pip-action", action} the small window's play, pause or close (close: the window dismissed; playback ends);
+// ← {ev:"media-action", action, position?} the media notification's, a headset's or the lock screen's button, or the audio
+// focus (lost: pause; back after a call: play): play | pause | previous | next | stop | seek (position, seconds); never kept for later;
 // ← {ev:"share", text} | {ev:"share", name, type, size} | {ev:"share", error:{check, message}} something shared into sigelo from
 // another app (MainActivity's ACTION_SEND: at once, and to each new page while held; one at a time, the latest wins), or why the
 // shell refused it (a file:// or the app's own URI, a text too long). Kept here until a listener is set (bridge.onEvent).
@@ -168,7 +183,7 @@ export const SHARE_OUT_MAX = 100_000;
 export const MAKERS = Object.freeze(['samsung', 'xiaomi', 'huawei', 'honor', 'oppo', 'oneplus', 'realme', 'vivo']);
 export const OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'mode', 'wiped', 'secure', 'bars', 'reload', 'open-settings', 'clip-clear', 'clip-copy', 'copy', 'share', 'unlock', 'forget-profile', 'lock', 'notify', 'stay', 'push',
   'big-pick', 'big-photo', 'big-hash', 'big-stat', 'big-write', 'big-flush', 'big-digest', 'big-drop', 'big-free', 'big-land', 'big-open', 'big-awake',
-  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect']);
+  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect', 'media']);
 const PUSH_STATES = new Set(['off', 'none', 'pick', 'registering', 'ok', 'failed', 'unregistered', 'unavailable']);
 export const PUSH_MODES = Object.freeze(['builtin', 'app', 'off']);
 /** The shell's push answer or event → { mode, on, state, reason, distributors, distributor, endpoint, p256dh, auth } (unknown parts dropped). */
@@ -209,8 +224,16 @@ export const TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/;
 /** The app lock's choices of minutes away (SigeloBridge.LOCK_AFTER). */
 export const LOCK_AFTER = Object.freeze([1, 5, 15, 60]);
 export const NOTE_MAX = 100;
+/** notify {keep}: at most this many tags (SigeloBridge.KEEP_MAX). */
+export const KEEP_MAX = 2000;
 /** The largest side a picture in picture size or rect may name (SigeloBridge.PIP_MAX). */
 export const PIP_MAX = 16384;
+/** A track's title or artist at most this long (MediaPlayback.TEXT_MAX); the page cuts a longer one. */
+export const MEDIA_TEXT_MAX = 200;
+/** A length or a position at most this many seconds (MediaPlayback.SECONDS_MAX): a week. */
+export const MEDIA_SECONDS_MAX = 604_800;
+export const MEDIA_STATES = Object.freeze(['playing', 'paused', 'stopped']);
+export const MEDIA_ACTIONS = Object.freeze(['play', 'pause', 'previous', 'next', 'stop', 'seek']);
 const line = (v, what) => { if (typeof v !== 'string' || v.length === 0 || v.length > NOTE_MAX) throw new MsgError('notify', `${what}: 1 to ${NOTE_MAX} characters`); return v; };
 const tagOf = (t) => { if (typeof t !== 'string' || !TAG.test(t)) throw new MsgError('notify', 'tag: chat:, group: or pay: and up to 200 letters, digits or : . _ -'); return t; };
 export const b64 = (b) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
@@ -239,6 +262,13 @@ export function connectBridge({ shell = globalThis.SigeloShell, target = globalT
 function makeBridge(info, port) {
   let next = 1;
   const waiting = new Map(), streams = new Map(), listeners = new Set(), early = [];
+  // An event with no listener yet, kept for the first (16 at most): never a nudge, a wake or a media button (they say "now"); foreground is
+  // a state, only its latest kept.
+  const keepEarly = (m) => {
+    if (m.ev === 'nudge' || m.ev === 'wake' || m.ev === 'media-action') return;
+    if (m.ev === 'foreground') { const i = early.findIndex((x) => x.ev === 'foreground'); if (i >= 0) early.splice(i, 1); }
+    if (early.length < 16) early.push(m);
+  };
   port.onmessage = (e) => {
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
@@ -247,7 +277,7 @@ function makeBridge(info, port) {
     // A listener may take one kind only (onEvent(fn, ev)); a nudge is never kept (it says "now").
     if (typeof m?.ev === 'string') {
       const to = [...listeners].filter((l) => l.ev === undefined || l.ev === m.ev);
-      if (to.length) for (const l of to) { try { l.fn(m); } catch {} } else if (m.ev !== 'nudge' && m.ev !== 'wake' && early.length < 16) early.push(m);
+      if (to.length) for (const l of to) { try { l.fn(m); } catch {} } else keepEarly(m);
       return;
     }
     const w = waiting.get(m?.id);
@@ -333,9 +363,17 @@ function makeBridge(info, port) {
     /**
      * A system notification ({ tag, title, text }: shown as given), its removal ({ tag, cancel: true }), the permission
      * asked ({ ask: true } → { granted }) or the push wake's "New activity" ({ wake: true }). Checked here before the shell sees it: a bad tag, title or text refused "notify".
+     * { keep: [tags], before, activity }: the chat: and group: notifications not in keep, posted before `before`, removed (and
+     * "New activity" with activity true when keep is empty) → { cancelled }.
      */
-    async notify({ tag, title, text, cancel = false, ask = false, wake = false } = {}) {
+    async notify({ tag, title, text, cancel = false, ask = false, wake = false, keep, before, activity = false } = {}) {
       if (ask === true) { const r = await request('notify', { ask: true }); return { granted: r.granted === true, blocked: r.blocked === true }; }
+      if (keep !== undefined) {
+        if (!Array.isArray(keep) || keep.length > KEEP_MAX) throw new MsgError('notify', `keep: up to ${KEEP_MAX} tags`);
+        if (!Number.isSafeInteger(before) || before < 0) throw new MsgError('notify', 'before: a time in ms');
+        const r = await request('notify', { keep: [...new Set(keep.map(tagOf))], before, activity: activity === true });
+        return { cancelled: Number(r.cancelled) || 0 };
+      }
       if (wake === true) { await request('notify', { wake: true }); return {}; }
       if (cancel === true) { await request('notify', { tag: tagOf(tag), cancel: true }); return {}; }
       await request('notify', { tag: tagOf(tag), title: line(title, 'title'), text: line(text, 'text') });
@@ -390,7 +428,27 @@ function makeBridge(info, port) {
       for (const k of ['x', 'y', 'w', 'h']) { if (!Number.isInteger(o[k]) || Math.abs(o[k]) > PIP_MAX || ((k === 'w' || k === 'h') && o[k] < 1)) throw new MsgError('pip', `${k}: a whole number of pixels`); x[k] = o[k]; }
       await request('pip-rect', x);
     },
-    /** fn(event) for the shell's events ({ ev: "open", tag }, { ev: "nudge" }, { ev: "share", … }), or those of kind ev only; those it takes that came before it, at once. → stop(). */
+    /**
+     * The page's music or voice message now (MediaPlayback): { state, kind, title, artist, duration, position }, { state: 'stopped' }.
+     * Checked here first; else refused "media".
+     */
+    async media(o = {}) {
+      if (!MEDIA_STATES.includes(o.state)) throw new MsgError('media', 'state: playing, paused or stopped');
+      const x = { state: o.state };
+      if (o.state !== 'stopped') {
+        if (o.kind !== 'music' && o.kind !== 'voice') throw new MsgError('media', 'kind: music or voice');
+        if (typeof o.title !== 'string' || o.title === '' || o.title.length > MEDIA_TEXT_MAX) throw new MsgError('media', `title: 1 to ${MEDIA_TEXT_MAX} characters`);
+        if (o.artist !== undefined && (typeof o.artist !== 'string' || o.artist.length > MEDIA_TEXT_MAX)) throw new MsgError('media', `artist: up to ${MEDIA_TEXT_MAX} characters`);
+        Object.assign(x, { kind: o.kind, title: o.title, artist: o.artist ?? '' });
+        for (const k of ['duration', 'position']) {
+          if (o[k] === undefined) continue;
+          if (typeof o[k] !== 'number' || !Number.isFinite(o[k]) || o[k] < 0 || o[k] > MEDIA_SECONDS_MAX) throw new MsgError('media', `${k}: 0 to ${MEDIA_SECONDS_MAX} s`);
+          x[k] = o[k];
+        }
+      }
+      await request('media', x);
+    },
+    /** fn(event) for the shell's events ({ ev: "open", tag }, { ev: "nudge", probe? }, { ev: "foreground", on }, { ev: "share", … }), or those of kind ev only; those it takes that came before it, at once. → stop(). */
     onEvent(fn, ev) {
       const l = { fn, ev };
       listeners.add(l);

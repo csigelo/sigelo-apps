@@ -40,12 +40,16 @@
 // local.notify (the Android app only; else undefined): notify({ tag, title, text }) a system notification shown as given (the page
 // gives a name and a generic line, never a message's text; tag chat:… | group:… | pay:…), notify({ tag, cancel: true }) removes it,
 // notify({ ask: true }) → { granted, blocked } asks the permission (blocked: Android asks no more: openSettings() instead). local.onOpen(fn): fn(tag) when one of them is tapped (a start by the tap:
-// once the bridge is connected); without the shell nothing.
+// once the bridge is connected); without the shell nothing. local.notifyKeep({ keep, before }) (the Android app only): the chat: and
+// group: notifications not in keep, posted before `before`, removed; "New activity" too when keep is empty, unless another
+// profile here registered push (its wake may be that one's). local.foreground() → true | false (the shell's {ev:"foreground"}:
+// the activity resumed or not) | null (no shell, or not said yet); local.onForeground(fn): fn(on) at each change.
 // local.reload() (ui.js Settings → About, "Reload the app"): the shell loads the page again from its start; a tab, env.reload().
 // local.stay (the Android app only; else undefined): Stay connected, the shell's switch for the phone (not per profile; no longer in Settings, Built in push keeps the process):
 // get() → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet, maker, makerOwn, makerDone }, set({ on }), battery(yes), notifications(yes),
 // makerPage() (the maker's own page, else the app's info page), makerDone() (platform-android.mjs stay).
-// The shell's nudge ({ev:"nudge"}: its alarm, the end of Doze) reaches the running carrier's wake(); a push wake ({ev:"wake"}) its wake({ now: true }).
+// The shell's nudge ({ev:"nudge"}: its alarm, the end of Doze, a new network) reaches the running carrier's wake({ probe }) (probe:
+// the end of Doze, a new network: a session believed up is checked too); a push wake ({ev:"wake"}) its wake({ now: true, probe: true }).
 // local.push (the Android app only; else undefined): Settings → Notifications, the shell's push for the phone (not per profile; Built
 // in or the push app): get() → { mode, on, state, reason, distributors, distributor, endpoint, p256dh, auth, relay } (relay: the
 // carrier's pushStatus()), set({ mode, distributor }) the same; onChange(fn) at the push app's answers and Built in's changes. The endpoint and keys go to the active profile's
@@ -59,6 +63,9 @@
 // local.bars (the Android app only; else undefined): bars("#rrggbb") the system bars in the page's background (no action bar).
 // local.pip (the Android app only; else undefined): picture in picture for ui.js's player: set({ on, playing, w, h, enter }) → { supported },
 // rect({ x, y, w, h }) where the picture sits, onEvent(fn) fn({ ev: 'pip', on } | { ev: 'pip-action', action: 'play' | 'pause' | 'close' }).
+// local.media (the Android app only; else undefined): ui.js's music and voice messages to Android's media notification, session
+// and focus (MediaPlayback): set({ state, kind, title, artist, duration, position }) at each change, set({ state: 'stopped' });
+// onAction(fn) fn({ action, position? }) for the shell's {ev:"media-action"} (play | pause | previous | next | stop | seek).
 // local.powEngine() (ui.js Settings → About): the proof of work's engine, 'wasm' | 'js' (both in a Worker) | null (none here).
 // local.saveFile(name, bytes) (ui.js: a received file's "Save to Downloads"): as the backup's file, the Android app's Downloads
 // (MediaStore, no storage permission from Android 10), a tab's download → { name, where: 'Downloads' | 'download' }; local.saves: which.
@@ -71,7 +78,7 @@
 // system's share sheet: a text as it is, a file kept beside the photos as openFile keeps one, then shared (share-out).
 import { did as didOf, parseBytes } from 'sigelo';
 import { loadIdentity, memoryFiles, openDb, webPlatform } from './platform-web.mjs';
-import { TAG, androidPlatform, bigFiles, connectBridge, keystoreSealer, profileBridge, pushState, routeState, watchBack } from './platform-android.mjs';
+import { MEDIA_ACTIONS, TAG, androidPlatform, bigFiles, connectBridge, keystoreSealer, profileBridge, pushState, routeState, watchBack } from './platform-android.mjs';
 import { makeRouter, standbyOf } from './router.mjs';
 import { addComputerView, remoteBackend, wipeIfAsked } from './shell.mjs';
 import { LIMIT as COMPUTERS_MAX, REVOKE, openComputers } from './computers.mjs';
@@ -100,8 +107,13 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
   const shellOf = async () => raw ?? (await rawP);
   // Predictive Back: the shell told, at each change of the page, whether Back would leave the app (platform-android.mjs watchBack).
   rawP.then((r) => { if (r) watchBack(r); }, () => {});
-  // Stay connected's nudge: the running carrier reconnects, with its backoff, at each relay that is down (nothing else).
-  rawP.then((r) => r?.onEvent(() => { try { router?.carrier?.wake?.(); } catch {} }, 'nudge'), () => {});
+  // Stay connected's nudge: the running carrier dials at once (past a backoff's wait) each relay that is down; probe (the end
+  // of Doze, a new default network): a session it believes up is checked too, its socket may have died without a word.
+  rawP.then((r) => r?.onEvent((m) => { try { router?.carrier?.wake?.({ now: true, ...(m?.probe === true && { probe: true }) }); } catch {} }, 'nudge'), () => {});
+  // The activity in front or not ({ev:"foreground", on}, MainActivity onResume/onPause): what ui.js takes as "seen".
+  let front = null;
+  const fronts = new Set();
+  rawP.then((r) => r?.onEvent((m) => { front = m.on === true; for (const f of fronts) { try { f(front); } catch {} } }, 'foreground'), () => {});
   // A push wake (UnifiedPush): mail waits at the relay; the carrier logs in at once, past any backoff. The wake does not say
   // whose: when another profile here registered push too, or none runs here (a computer's, the picker), it may be one that
   // runs only when active, so the shell's one "New activity" as well (a wake per profile: ROADMAP).
@@ -109,8 +121,10 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
   regP.then((r) => { regNow = r; }, () => {});
   const wakeElsewhere = () => typeof router?.carrier?.wake !== 'function'
     || Boolean(regNow?.list().some((p) => p.id !== prof?.id && prefixed(storage, p.id)?.getItem(PUSHED) === '1'));
+  // The relay woke the phone because it saw no session for it (or one that took no delivery): one the carrier believes up is
+  // checked first (probe), the reconnect is at once; the message's own notification follows its arrival.
   rawP.then((r) => r?.onEvent(() => {
-    try { router?.carrier?.wake?.({ now: true }); } catch {}
+    try { router?.carrier?.wake?.({ now: true, probe: true }); } catch {}
     try { if (wakeElsewhere()) void r.notify({ wake: true }).catch(() => {}); } catch {}
   }, 'wake'), () => {});
   // Push (Built in or UnifiedPush): the shell's endpoint and keys to this profile's carrier, which registers them at its
@@ -387,6 +401,12 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     lock: shell ? Object.freeze({ kind: 'screen', get: async () => (await shellOf()).lockGet(), set: async (o) => (await shellOf()).lockSet(o ?? {}) }) : undefined,
     // System notifications (the sender's or group's name only); a page has none.
     notify: shell ? async (o) => (await shellOf()).notify(o ?? {}) : undefined,
+    // The read ones removed: every message notification not in keep (posted before `before`); "New activity" too when nothing
+    // is unread, unless another profile here registered push (the wake may be that one's).
+    notifyKeep: shell ? async ({ keep, before } = {}) => (await shellOf()).notify({ keep, before, activity: !(regNow?.list().some((p) => p.id !== prof?.id && prefixed(storage, p.id)?.getItem(PUSHED) === '1')) }) : undefined,
+    // The activity in front (true), not (false), or not said (null: no shell, or before its first word); fn(on) at each change.
+    foreground: () => front,
+    onForeground(fn) { if (shell && typeof fn === 'function') fronts.add(fn); },
     // This app's page in the system settings: a permission Android no longer asks for (the Android app only).
     openSettings: shell ? async () => (await shellOf()).openSettings() : undefined,
     // fn(tag) when one of our notifications is tapped.
@@ -441,6 +461,20 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
         if (typeof fn !== 'function') return;
         const pass = (m) => { try { fn(m.ev === 'pip' ? { ev: 'pip', on: m.on === true } : { ev: 'pip-action', action: ['play', 'pause', 'close'].includes(m.action) ? m.action : 'none' }); } catch {} };
         rawP.then((r) => { r?.onEvent(pass, 'pip'); r?.onEvent(pass, 'pip-action'); }, () => {});
+      },
+    }) : undefined,
+    // Music and voice messages (ui.js MUSIC): the shell's media notification, session and focus; its buttons back as actions. A page has none.
+    media: shell ? Object.freeze({
+      set: async (o) => (await shellOf()).media(o ?? {}),
+      onAction(fn) {
+        if (typeof fn !== 'function') return;
+        const pass = (m) => {
+          if (!MEDIA_ACTIONS.includes(m.action)) return;
+          const x = { action: m.action };
+          if (m.action === 'seek') { if (typeof m.position !== 'number' || !Number.isFinite(m.position) || m.position < 0) return; x.position = m.position; }
+          try { fn(x); } catch {}
+        };
+        rawP.then((r) => { r?.onEvent(pass, 'media-action'); }, () => {});
       },
     }) : undefined,
     // FLAG_SECURE while the kept words are on the screen (ui.js Settings → Backup and recovery → Show my 25 words).

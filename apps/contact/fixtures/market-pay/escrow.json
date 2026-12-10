@@ -1,0 +1,7 @@
+{
+  "note": "Escrow.com webhook events as its API documentation names them (payment_received, payment_disbursed), not recorded from a live account.",
+  "provider": "escrow.com",
+  "tx_prefix": "3317",
+  "url": "https://www.escrow.com/transaction/",
+  "events": { "funded": { "event": "payment_received", "tx": "{tx}" }, "disbursed": { "event": "payment_disbursed", "tx": "{tx}" }, "dispute": { "event": "dispute", "tx": "{tx}" } }
+}

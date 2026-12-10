@@ -79,8 +79,8 @@ if (process.env['SIGELO_TEST_KEY_AGENT'] === '1') {
   ok('contacts before the recovery: no re_pair', (JSON.parse(cli('contacts').stdout) as { contacts: { re_pair: unknown }[] }).contacts[0]?.re_pair === null);
   // The four words of a pairing (apps/contact/short.mjs), on stderr beside each live contact and in the JSON.
   const cl = cli('contacts'), words = (JSON.parse(cl.stdout) as { contacts: { fingerprint?: string }[] }).contacts[0]?.fingerprint ?? '';
-  ok('contacts: "Check with them:" and four words per live contact, the same words in the JSON (fingerprint)',
-    /^[a-z]+ [a-z]+ [a-z]+ [a-z]+$/.test(words) && cl.stderr.includes(`sigelo-agent: peer: Check with them: ${words}\n`), cl.stderr);
+  ok('contacts: "Check with them:" and four words per live contact, the same words in the JSON (fingerprint), and their numbers (each word\'s place in BIP-39, design/words-l10n.md W3)',
+    /^[a-z]+ [a-z]+ [a-z]+ [a-z]+$/.test(words) && new RegExp(`sigelo-agent: peer: Check with them: ${words} \\(numbers \\d{4} \\d{4} \\d{4} \\d{4}\\)\n`).test(cl.stderr), cl.stderr);
   // A short code is recognised by its shape, typed in two pieces, and fetched first: the relay is unreachable here.
   const sa = cli('accept', 'k7f3', 'q9zp');
   ok('accept K7F3-Q9ZP typed as "k7f3 q9zp", relay unreachable: exit 1 naming connect, no code_checksum, no answer stored',
@@ -447,9 +447,10 @@ if (process.env['SIGELO_TEST_KEY_AGENT'] === '1') {
       ok('invite --public --months 3, and --cap without --public: usage (exit 2)', bad.status === 2 && mixed.status === 2 && mixed.stderr.includes('--public'), bad.stderr + mixed.stderr);
       const inv = await cli('shop', 'invite', '--public', '--json', '--cap', '5', '--name', 'shop'), j = JSON.parse(inv.stdout || '{}') as { short?: string; words?: string; link?: string; id?: string };
       ok('invite --public: a PUB code, its four words, a link', inv.status === 0 && /^PUB-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(j.short ?? '') && (j.words ?? '').split(' ').length === 4 && (j.link ?? '').startsWith('https://sigelo.io/join#'), inv.stderr);
-      const acc = await cli('ann', 'accept', j.short!, '--words', j.words!, '--wait', '0'), aj = JSON.parse(acc.stdout || '{}') as { status?: string };
+      // The link in its sigelo.ai form (design/domains.md: read on both hosts; written with sigelo.io until the writers flip).
+      const acc = await cli('ann', 'accept', j.link!.replace('https://sigelo.io/join#', 'https://sigelo.ai/join#'), '--words', j.words!, '--wait', '0'), aj = JSON.parse(acc.stdout || '{}') as { status?: string };
       const box = await cli('shop', 'inbox'), list = JSON.parse((await cli('shop', 'public')).stdout || '[]') as { requests: { id: string }[] }[];
-      ok('accept PUB-… --words: waiting for approval; the owner\'s inbox names the request; public lists it', acc.status === 0 && aj.status === 'waiting_approval' && box.stderr.includes('public approve') && list[0]?.requests.length === 1, acc.stderr + box.stderr);
+      ok('accept https://sigelo.ai/join#PUB-… --words: waiting for approval; the owner\'s inbox names the request; public lists it', acc.status === 0 && aj.status === 'waiting_approval' && box.stderr.includes('public approve') && list[0]?.requests.length === 1, acc.stderr + box.stderr);
       const ap = await cli('shop', 'public', 'approve', list[0]!.requests[0]!.id);
       const annBox = await cli('ann', 'inbox', '--wait', '5');
       ok('public approve <id>: paired; ann\'s inbox reports it', ap.status === 0 && ap.stderr.includes('not compared') && annBox.status === 0 && annBox.stderr.includes('paired with'), ap.stderr + annBox.stderr);

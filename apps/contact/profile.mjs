@@ -432,7 +432,9 @@ export function makeProfile({ carrier, market, base = carrier.statePath.replace(
       const v = since === undefined ? shown : shown.filter((x) => x.entry.iat > since);
       return { v: ANSWER_V, part, entries: v.slice(page * PAGE, page * PAGE + PAGE).map((x) => ({ entry: x.entry, statement: x.statement })), total: v.length };
     }
-    const c = market.catalog()?.catalog, kind = part === 'haves' ? 'offer' : 'want', es = open(part) && c ? c.entries.filter((e) => e.kind === kind) : [];
+    // The catalog is the one source: its entries as this asker's relation sees them (market.mjs view: public ones to anyone,
+    // contacts ones to a contact, private never; the market's Publish aside), under the part's own switch as a cap.
+    const c = open(part) ? market.view(aud, { published: true }) : null, kind = part === 'haves' ? 'offer' : 'want', es = c ? c.entries.filter((e) => e.kind === kind) : [];
     if (es.length === 0) return { v: ANSWER_V, part, body: null, statement: null };
     const w = who(), body = { v: PART_V, did: w.original, part, iat: now(), ask: c.ask, lang: c.lang, seller: c.seller, entries: es };
     return { v: ANSWER_V, part, body, statement: signStatement(w.id, statementText(PART_V, body), now()) };
@@ -508,6 +510,8 @@ export function makeProfile({ carrier, market, base = carrier.statePath.replace(
       else { try { got = checkAnswer(r.answer, part, did, now()); } catch (e) { why = e.check ?? 'profile_bad'; } }
       // The identity's age, a badge the viewer computes (design/profile.md §2): its genesis, from the chain the statement carries.
       if (got?.statement && part === 'profile') got.created = checkStatement(got.statement, now()).created ?? null;
+      // A part's ask topic, verified: the market's daily match asks a contact's catalog there (contacts-only entries have no pointer).
+      if (got?.body?.ask && (part === 'haves' || part === 'wants')) market.learn?.(did, got.body.ask);
     } else why = 'profile_offline';
     if (got === null) {
       if (had) return out(had.data, { online: false, offline: true, at: had.at, copy: true, why });

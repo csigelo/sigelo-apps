@@ -151,6 +151,51 @@ if (existsSync(join(dist, 'mnemonic.js'))) {
   const vde = plain(['--verify-paper', '--out', outA, '--lang', 'de'], {}, wordsDe + '\n'), vdeRec = plain(['--verify-paper', '--out', outA], {}, wordsDe + '\n');
   t('--verify-paper --lang de: the same root\'s German words are PAPER OK; without it the record\'s words_language (en) is the hint, and they do not match',
     rec.words_language === 'en' && vde.code === 0 && vde.out.includes('PAPER OK') && vdeRec.code === 1 && !pairLeak(vde.out + vde.err + vdeRec.err, wordsA));
+  // Papers in German and Japanese: the ceremony shows the words in that list and names it; the record's words_language is
+  // the hint --verify-paper passes on; backup.age stays English and restores with real age.
+  const anyPair = (s, m) => { const w = m.split(' '), flat = s.split(/\s+/).join(' '); return w.slice(0, -1).some((x, i) => flat.includes(`${x} ${w[i + 1]}`)); };
+  for (const [code, name] of [['de', 'Deutsch'], ['ja', '日本語']]) {
+    const dir = join(tmp, `medium-${code}`, 'root');
+    const c = onPty(`lang-${code}`, cer(dir, ['--lang', code]));
+    const wl = numbered(c.tty), recL = existsSync(join(dir, 'ceremony-record.json')) ? JSON.parse(readFileSync(join(dir, 'ceremony-record.json'), 'utf8')) : {};
+    const S = c.code === 0 ? rootFromMnemonic(wl, code) : null, en = S && mnemonicFromRoot(S);
+    const back = c.code === 0 ? decrypt(dir) : {};
+    t(`ceremony --lang ${code}: 25 ${name} words on the terminal, named above them; the record says ${code}; backup.age holds the same root in English`,
+      c.code === 0 && wl.split(' ').length === 25 && c.tty.includes(`${name} (${code})`) && recL.words_language === code && back.mnemonic === en &&
+      !anyPair(c.out + c.err, wl));
+    const v = plain(['--verify-paper', '--out', dir], {}, wl + '\n');
+    const vEn = plain(['--verify-paper', '--out', dir], {}, (en ?? '') + '\n');
+    t(`--verify-paper on the ${name} paper: PAPER OK from the record's words_language alone; the English words of the same root are not this paper`,
+      v.code === 0 && v.out.includes('PAPER OK') && vEn.code === 1 && !anyPair(v.out + v.err + vEn.err, wl));
+    if (code === 'ja') {
+      // A record from before words_language: the paper's words are taken in any of the twelve lists.
+      const old = join(tmp, 'record-without-language');
+      spawnSync('cp', ['-rp', dir, old]);
+      const r0 = JSON.parse(readFileSync(join(old, 'ceremony-record.json'), 'utf8')); delete r0.words_language;
+      writeFileSync(join(old, 'ceremony-record.json'), JSON.stringify(r0, null, 2) + '\n');
+      const v0 = plain(['--verify-paper', '--out', old], {}, wl + '\n');
+      t('--verify-paper with a record without words_language: the Japanese paper is found among the twelve lists, PAPER OK', v0.code === 0 && v0.out.includes('PAPER OK'));
+    }
+  }
+  // The tie: words English and French both decode (ts/test/words-vectors.json). With no language to go by, run.sh asks
+  // instead of calling the paper a mismatch; --lang en checks it. The ceremony and restore --backup take the root (backup.age is English).
+  const AMB = JSON.parse(readFileSync(join(KIT, '..', '..', 'ts', 'test', 'words-vectors.json'), 'utf8')).wallet_rpc?.ambiguous?.words;
+  if (AMB) {
+    const tie = join(tmp, 'tie'), ambFile = join(tmp, 'amb.txt');
+    writeFileSync(ambFile, AMB + '\n', { mode: 0o600 });
+    const ct = spawnSync(process.execPath, [OFFLINE, 'ceremony', '--import', ambFile, '--i-know-this-seed-was-cold', '--lang', 'en', '--out', tie, '--recipient', RCPT, '--net', 'stagenet']);
+    const rt = spawnSync(process.execPath, [OFFLINE, 'restore', '--backup', join(tie, 'backup.age'), '--identity', join(tmp, 'owner.key'), '--net', 'stagenet']);
+    t('a root whose English words French also decodes: the ceremony makes it and restore --backup (real age) reproduces its fingerprint',
+      ct.status === 0 && rt.status === 0 && JSON.parse(rt.stdout.toString()).fingerprint === readFileSync(join(tie, 'fingerprint.txt'), 'utf8').trim());
+    if (ct.status === 0) {
+      const r0 = { ...rec, keepers: 1 }; delete r0.words_language;
+      writeFileSync(join(tie, 'ceremony-record.json'), JSON.stringify(r0, null, 2) + '\n');
+      const vt = plain(['--verify-paper', '--out', tie], {}, AMB + '\n'), vtEn = plain(['--verify-paper', '--out', tie, '--lang', 'en'], {}, AMB + '\n');
+      t('--verify-paper on a tie with no words_language: PAPER NOT CHECKED naming en and fr, exit 1, never "DOES NOT MATCH", no word echoed; --lang en: PAPER OK',
+        vt.code === 1 && vt.err.includes('PAPER NOT CHECKED') && vt.err.includes('(en)') && vt.err.includes('(fr)') && vt.err.includes('--lang') &&
+        !vt.err.includes('DOES NOT MATCH') && !pairLeak(vt.out + vt.err, AMB) && vtEn.code === 0 && vtEn.out.includes('PAPER OK'));
+    }
+  } else { skip++; console.log('SKIP the tie paper: no ts/test/words-vectors.json beside the kit'); }
 } else console.log('SKIP --verify-paper --lang de: this protocol package has English only');
 const vbad = plain(['--verify-paper', '--out', outA], {}, w.join(' ') + '\n');
 t('--verify-paper: two swapped words: PAPER DOES NOT MATCH, exit 1, the words not echoed', vbad.code === 1 && vbad.err.includes('DOES NOT MATCH') && !pairLeak(vbad.out + vbad.err, wordsA));

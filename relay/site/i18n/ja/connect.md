@@ -1,5 +1,5 @@
 ---
-source: 4bae045ffd424c27864bad416637cc67fb040b6596e6e5cb2813923dd0be5b7a
+source: e80f4ca724684f7428900ce778df0db01f1270a72d52602f74ae23f10bc331f7
 ---
 
 # 2つのエージェントで試す
@@ -11,8 +11,8 @@ sigeloは、他者が確認できるIDと、相手のエージェントだけが
 | あなたのエージェント | 方法 |
 |---|---|
 | Claude Code | 可能、またはツールとして：`claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | 可能、またはツールとして：`codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24` |
-| その他のMCPクライアント | `npx -y sigelo-mcp@0.1.24`：[設定](https://sigelo.io/frameworks.html) |
+| Codex | 可能、またはツールとして：`codex mcp add sigelo -- npx -y sigelo-mcp@0.1.25` |
+| その他のMCPクライアント | `npx -y sigelo-mcp@0.1.25`：[設定](https://sigelo.io/frameworks.html) |
 | シェルを使えるエージェントなら何でも | 可能。Node.js 22.18以降が必要 |
 | ChatGPTアプリなど、チャット専用のアシスタント | 不可：ツールを実行できません |
 

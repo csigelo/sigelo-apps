@@ -35,18 +35,18 @@
  * Images: zbarimg when it is on PATH (execFile, never a shell, 10 s), else PNG built in.
  */
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ReadStream, WriteStream } from 'node:tty';
 import { did, keygen, verify, verifySig, VERSION, type Attestation, type Genesis } from 'sigelo';
-import { addAttestation, addIssuer, bundleOf, identityPath, head, load, save, type Store } from './sigelo-agent.ts';
+import { addAttestation, addIssuer, bundleOf, chainOf, identityPath, head, load, save, type Store } from './sigelo-agent.ts';
 import { seedOf, signer } from './sigelo-agent-keys.ts';
 import * as keychain from './sigelo-agent-keychain.ts';
 import { withLock } from './sigelo-agent-monero.ts';
-import { agentsDirFor, contactModule, debug, heldPath, holderFor, lease, LEASE_EXIT, lockHolder, putBack, safeJson, safeText, type Batch } from './sigelo-agent-contact.ts';
+import { agentsDirFor, contactModule, debug, heldPath, holderFor, kickPath, lease, LEASE_EXIT, lockHolder, putBack, safeJson, safeText, type Batch } from './sigelo-agent-contact.ts';
 import { carrierFor, checkOperator, dropTemp, flags, initEnrol, keeperPath, libs, operatorPath, readKeeper, report, rootOf, runMachine, writeKeeper, type Keeper, type Out } from './sigelo-agent-enrol.ts';
 
 export const USAGE = `Devices (DEVICES.md): this account on a phone or a second computer, by QR (SAFE: an own agent; FULL: you)
@@ -66,7 +66,7 @@ export const USAGE = `Devices (DEVICES.md): this account on a phone or a second 
   device revoke <name> [--lost] [--wait <s>]  wipe a device you hold (it deletes its keys, answers); --lost: revoke
                                            and forget it now, and print the steps that need your 25 words
   device sync [--wait <s>] [--renew] [--full]  the seat: the signed list, a snapshot, your records (contacts, groups,
-                                           agents, chat settings, read marks, tags) to every device, renewals due
+                                           agents, chat settings, read marks, tags, the market) to every device, renewals due
                                            (--renew: all now; --full: every record again); their answers read
   device sync --identity <device file> [--full]  on a device: send its record edits; take the list, seat, snapshot,
                                            records, renewal or wipe that came (--full: ask for every record again)
@@ -85,6 +85,10 @@ export const USAGE = `Devices (DEVICES.md): this account on a phone or a second 
                                            and writes it back to the relay when the seat has been silent a day
   device vault [status | on | off | refresh]  the seat: a sealed copy of your devices and contacts at the relay (off by
                                            default; the relay learns its size and when it was refreshed); off: deleted
+  device … --identity <worker file>       a cluster worker (enrol --cluster; CLUSTER.md "One DID on several nodes"): the same
+                                           verbs for its nodes; one node, the seat, logs in as the worker; no --keep, no vault
+  device cluster [status] --identity <worker file>  its nodes, the seat, which node's hooks act
+  device cluster hooks here|seat|<node> --identity <worker file>  at the seat: the one node whose hooks act (default the seat)
   keeper --from-words --restore [--name <n>] [--take [--again]]  a new machine: the copy read with your words alone;
                                            the seat seen within a day: add it from there (or --take; within the hour --again)`;
 
@@ -194,9 +198,10 @@ function checkFree(k: Keeper, name: string): void {
 
 /** The operator: a device online (the words gate) or offline (frames, then words). */
 async function add(f: Map<string, string>): Promise<number> {
-  const op = operatorPath(f.get('--identity'));
-  checkOperator(op, false, 'device add');
+  const op = principalOf(f.get('--identity'), 'device add'), cluster = clusterOf(op);
   const dev = await contactModule<Dev>('device'), q = await contactModule<Qr>('qr');
+  if (cluster && f.has('--keep')) refuse('cluster_keep', 'device add --keep: a cluster worker keeps no backup-only node (no sealed copy at the relay for a worker): a FULL node is its backup');
+  if (cluster) note(SINGLE_SEAT);
   const name = f.get('--name');
   if (name === undefined) throw usageError('device add: --name <name> is required (lowercase letters, digits, _ and -, at most 20)');
   try { dev.checkName(name); } catch (e) { throw usageError(`device add --name: ${(e as Error).message.replace(/^device_name: /, '')}`); }
@@ -212,7 +217,8 @@ async function add(f: Map<string, string>): Promise<number> {
     if (f.has('--yes-words-checked')) throw usageError('device add --full: no --yes-words-checked: the words and FULL are confirmed on this terminal');
     if (!hasTty()) refuse('device_tty', 'a FULL device is confirmed on this terminal (/dev/tty): run it in a terminal');
     if (keychainOf(load(op)) === 'agent') refuse('key_provider_agent', 'your key is in sigelo-key-agent: it cannot go to a FULL device from here');
-    const a = await ttyLine(`${name} gets your identity and your keeper root: it can sign as you and derive every worker. Lost, it costs your 25 words (DEVICES.md). Type FULL to go on: `);
+    const a = await ttyLine(cluster ? `${name} gets this worker's key (only this worker's: never your keeper root): it can sign as the worker and take its seat. Lost, the worker is rotated by its operator (CLUSTER.md). Type FULL to go on: `
+      : `${name} gets your identity and your keeper root: it can sign as you and derive every worker. Lost, it costs your 25 words (DEVICES.md). Type FULL to go on: `);
     if (a.trim() !== 'FULL') refuse('device_full', 'FULL was not typed: nothing done');
   }
   return f.has('--offline') ? addOffline(op, k, name, days, tier, f, dev, q, full) : addOnline(op, k, name, days, tier, f, dev, q, full);
@@ -439,9 +445,9 @@ async function finishInvite(into: string, wait: number): Promise<number> {
 
 // ---------------------------------------------------------------- the list, the material (D2)
 
-interface Entry { name: string; worker: number; did: string; rank: string; added: number; by: string; revoked?: number; role?: string; mirror?: boolean; seen?: number }
+interface Entry { name: string; worker: number; did: string; rank: string; added: number; by: string; revoked?: number; role?: string; mirror?: boolean; seen?: number; hooks?: boolean }
 interface Seat { holder: string; epoch: number; iat: number }
-interface List { v: string; operator: string; seq: number; iat: number; devices: Entry[]; seat?: Seat; sig: string }
+interface List { v: string; operator: string; seq: number; iat: number; devices: Entry[]; seat?: Seat; sig: string; cluster?: boolean }
 export interface DevMsg { from: string; name: string; current_did: string; content: { typ: string; devices?: List; name?: string; worker?: number } & Record<string, unknown> }
 // The carrier as these verbs use it beyond enrol's: device messages, sent and taken apart.
 interface DevCarrier { send(to: string, content: unknown, o: { label?: string; internal?: symbol; rid?: string }): Promise<{ status: string; id?: string; code?: string }>; takeDevices(): DevMsg[];
@@ -472,7 +478,7 @@ function bumpList(op: string, dev: Dev, fn: (ds: Entry[]) => Entry[], seatFn?: (
     if (cur) dev.checkList(cur, { keys: [me.key], operator: me.original });
     const base = cur?.devices ?? Object.entries(readKeeper(op).workers).filter(([, w]) => w.placed === 'device')
       .map(([i, w]) => ({ name: w.name, worker: Number(i), did: w.original, rank: w.rank ?? 'safe', added: w.at, by: me.current, ...(w.revoked !== undefined && { revoked: w.revoked }) }));
-    const next = dev.signList({ operator: me.original, seq: (cur?.seq ?? 0) + 1, iat: nowS(), devices: fn(base), ...((seatFn || cur?.seat) && { seat: seatFn ? seatFn(cur?.seat) : cur!.seat }) }, signer(op, s).sign) as List;
+    const next = dev.signList({ operator: me.original, seq: (cur?.seq ?? 0) + 1, iat: nowS(), devices: fn(base), ...((seatFn || cur?.seat) && { seat: seatFn ? seatFn(cur?.seat) : cur!.seat }), ...(clusterOf(op) && { cluster: true }) }, signer(op, s).sign) as List;
     save(listPath(op), next as never);
     return next;
   });
@@ -536,10 +542,11 @@ function sealed(id: Store, wrap: boolean): Store {
  * the OS keychain where one answers. Refused when another operator identity is there.
  */
 function writeFull(full: { operator: Store; keeper: Keeper; devices: List }, deviceFile: string): { file: string; wrapped: boolean } {
-  const op = operatorPath(undefined);
-  checkOperator(op, true, 'device scan');
+  // A cluster worker's FULL node: the worker's file beside the node's own (clusterTarget), never the operator's path.
+  const cluster = (full.keeper as Keeper & { cluster?: boolean }).cluster === true, op = cluster ? clusterTarget(deviceFile) : operatorPath(undefined);
+  if (!cluster) checkOperator(op, true, 'device scan');
   const original = did(full.operator.genesis);
-  if (existsSync(op) && did(load(op).genesis) !== original) refuse('device_exists', `${op} holds another identity (${did(load(op).genesis)}): set it aside first; your identity and keeper root were not written`);
+  if (existsSync(op) && did(load(op).genesis) !== original) refuse('device_exists', `${op} holds another identity (${did(load(op).genesis)}): set it aside first; ${cluster ? 'the worker\'s identity was' : 'your identity and keeper root were'} not written`);
   const wrap = provider();
   const id = sealed(full.operator, wrap);
   let keeper: Keeper = full.keeper;
@@ -581,7 +588,7 @@ export function operatorsOf(file: string, now = nowS()): Map<string, number> {
 // seat never logs in beside a newer one.
 function operatorOf(c: unknown, file: string): { did: string; current_did: string; current_key: string; name: string; fingerprint?: string | null } | null {
   const ops = operatorsOf(file), held = readList(file)?.operator;
-  if (typeof held === 'string' && fullHere(held)) ops.set(held, Number.MAX_SAFE_INTEGER);
+  if (typeof held === 'string' && fullHere(held, file)) ops.set(held, Number.MAX_SAFE_INTEGER);
   if (ops.size === 0) return null;
   const exp = (x: { chain: string[] }): number => Math.max(0, ...x.chain.map((d) => ops.get(d) ?? 0));
   const ct = dc(c).contacts().contacts.filter((x) => !x.revoked && exp(x) > 0).sort((a, b) => exp(b) - exp(a))[0];
@@ -602,13 +609,12 @@ async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], item
       if (!op || m.from !== op.did) refuse('device_from', `a device message from ${m.name} (${m.from}), not your operator: ignored`);
       const x = dev.readMessage(m.content) as DevMsg['content'];
       if (x.typ === 'material') {
-        const opFile = operatorPath(undefined);
-        if (existsSync(opFile) && existsSync(keeperPath(opFile)) && did(load(opFile).genesis) === op!.did) refuse('device_material_done', 'your identity is here already: a second material is not taken');
+        if (fullHere(op!.did, file)) refuse('device_material_done', 'your identity is here already: a second material is not taken');
         const full = dev.checkMaterial(x, { from: op, self, now: t }) as { operator: Store; keeper: Keeper; devices: List };
         out.material = { ...writeFull(full, file), operator: op!.current_did };
         out.list = full.devices.seq;
       } else if (x.typ === 'snapshot') {
-        const opFile = fullHere(op!.did);
+        const opFile = fullHere(op!.did, file);
         if (!opFile) refuse('device_snapshot', 'a snapshot, but your identity is not on this device (SAFE): ignored');
         let bytes: Buffer;
         if (typeof x['data'] === 'string') bytes = Buffer.from(x['data'] as string, 'base64');
@@ -652,11 +658,11 @@ async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], item
         }
         if (x.typ === 'wipe' && !next.devices.some((d) => d.did === self && d.revoked !== undefined)) refuse('device_wipe', 'a wipe whose list does not revoke this device: ignored');
         save(listPath(file), next as never);
-        const opFile = operatorPath(undefined);
-        if (existsSync(opFile) && did(load(opFile).genesis) === op!.did) save(listPath(opFile), next as never);
+        const opFile = fullHere(op!.did, file);
+        if (opFile) save(listPath(opFile), next as never);
         out.list = next.seq;
         if (next.seat && next.seat.epoch !== cur?.seat?.epoch) {
-          const mine = next.seat.holder === self, full = fullHere(op!.did);
+          const mine = next.seat.holder === self, full = fullHere(op!.did, file);
           out.seat = { epoch: next.seat.epoch, holder: next.seat.holder, mine };
           if (full && mine) out.seat.imported = await takeUp(full, dev, next);
           else if (full) {
@@ -713,8 +719,8 @@ function wipeHere(file: string, operator: string): string[] {
     if (!existsSync(dirname(f))) return;
     for (const x of readdirSync(dirname(f))) if (x === basename(f) || x.startsWith(`${base}.`)) { rmSync(join(dirname(f), x), { recursive: true, force: true }); gone.push(join(dirname(f), x)); }
   };
-  const op = operatorPath(undefined);
-  if (existsSync(op) && did(load(op).genesis) === operator) drop(op);
+  const op = fullHere(operator, file);
+  if (op) drop(op);
   drop(file);
   return gone;
 }
@@ -783,9 +789,12 @@ export function operatorRole(file: string): boolean {
   try { return existsSync(keeperPath(file)) && readList(file)?.operator === did(load(file).genesis); } catch { return false; }
 }
 /** The operator file of this machine when it is `opDid`'s, with its keeper (a FULL holder), else null. */
-function fullHere(opDid: string): string | null {
-  const op = operatorPath(undefined);
-  try { return existsSync(op) && existsSync(keeperPath(op)) && did(load(op).genesis) === opDid ? op : null; } catch { return null; }
+function fullHere(opDid: string, near?: string): string | null {
+  // A cluster worker's file sits beside its node's (clusterTarget); the operator's at its own path.
+  for (const op of [operatorPath(undefined), ...(near ? [clusterTarget(near), identityPath()] : [])]) {
+    try { if (existsSync(op) && existsSync(keeperPath(op)) && did(load(op).genesis) === opDid) return op; } catch {}
+  }
+  return null;
 }
 /** This machine's own device of the list (its identity file), from the seat notes, else found in the agents' directory. */
 export function hereOf(op: string): { name: string; file: string; did: string } | null {
@@ -793,9 +802,9 @@ export function hereOf(op: string): { name: string; file: string; did: string } 
   if (x && existsSync(x.file) && l?.devices.some((d) => d.did === x.did && d.revoked === undefined)) return x;
   if (!l) return null;
   let files: string[] = [];
-  try { files = readdirSync(agentsDirFor(op)).filter((f) => /^sigelo\.[a-z0-9][a-z0-9_-]{0,63}\.local\.json$/.test(f)); } catch {}
+  try { files = readdirSync(devDir(op)).filter((f) => /^sigelo\.[a-z0-9][a-z0-9_-]{0,63}\.local\.json$/.test(f)); } catch {}
   for (const f of files) {
-    const file = join(agentsDirFor(op), f);
+    const file = join(devDir(op), f);
     let o: string;
     try { o = did(load(file).genesis); } catch { continue; }
     const d = l.devices.find((y) => y.did === o && y.revoked === undefined && y.rank === 'full');
@@ -1061,7 +1070,7 @@ async function pushSnapshots(c: unknown, op: string, dev: Dev, force: boolean): 
  */
 async function giveSeat(c: unknown, op: string, dev: Dev, to: Entry, history: boolean): Promise<{ epoch: number; route: string }> {
   const cur = readList(op)!, me = load(op), t = nowS();
-  const next = dev.signList({ operator: cur.operator, seq: cur.seq + 1, iat: t, devices: cur.devices, seat: dev.nextSeat(cur.seat, to.did, t) }, signer(op, me).sign) as List;
+  const next = dev.signList({ operator: cur.operator, seq: cur.seq + 1, iat: t, devices: cur.devices, seat: dev.nextSeat(cur.seat, to.did, t), cluster: cur.cluster }, signer(op, me).sign) as List;
   const { bytes, body } = await buildSnapshot(op, dev, next, history);
   const route = await sendSnapshot(c, dev, to.did, bytes, body);
   withLock(listPath(op), () => save(listPath(op), next as never));
@@ -1082,6 +1091,10 @@ async function giveSeat(c: unknown, op: string, dev: Dev, to: Entry, history: bo
 // effects: where the seat's history lines and write-backs go (a running page's hooks); none: into the files (fileEffects).
 export async function deviceRound(c: unknown, file: string, batch?: Batch, said: (s: string) => void = note, taken?: DevMsg[], effects?: SeatEffects): Promise<{ batch?: Batch; gave?: string; wiped?: string[] }> {
   const dev = await contactModule<Dev>('device');
+  // A cluster worker's list, from one of the operator's workers (agent seats): kept for the operator's app, never a device message.
+  let all = taken ?? dc(c).takeDevices();
+  if (existsSync(keeperPath(file)) && !clusterOf(file)) all = all.filter((m) => !takeCluster(c, file, m, dev));
+  taken = all;
   if (operatorRole(file)) {
     const fx = effects ?? fileEffects(file, c);
     const gone = await onOperator(c, file, dev, said, taken, fx);
@@ -1096,6 +1109,10 @@ export async function deviceRound(c: unknown, file: string, batch?: Batch, said:
       try { await seatRecords(c, file, [], { said, fx }); } catch (e) { said(`records: ${(e as Error).message}`); }
       // The seat's `seen` in the signed list (its own, each device's last word), every 6 hours: what a restore reads.
       try { await stampList(c, file, dev, SEEN_EVERY); } catch (e) { said(`device list: ${(e as Error).message}`); }
+      // A cluster worker's seat: its list to its operator when it changed (the operator's app shows the nodes and the seat).
+      await tellOperator(c, file, readList(file));
+      // What this node held as a standby and never sent (its watcher stopped first): sent now, as the worker.
+      if (clusterOf(file)) { const h = hereOf(file); if (h) { const n = await flushHeldAsSeat(c, h.file); if (n) said(`${n} message(s) held on this node as a standby sent as the worker`); } }
     }
     if (gone.gave === undefined && (seatHere(file) || !readList(file)?.seat)) {
       try { const v = await vaultRound(c, file); if (v) said(`the sealed copy at the relay refreshed (copy ${v.seq}, ${v.size} bytes)`); } catch (e) { said(`the sealed copy: ${(e as Error).message}`); }
@@ -1158,6 +1175,28 @@ async function projectionOf(c: unknown, op: string, l: List | null, sy: Sync): P
   return sy.project({ contacts, data, roster: k.workers, j: k.keeper, groups, skip: l?.devices.map((d) => d.did) ?? [] }) as Map<string, unknown>;
 }
 
+/**
+ * The seat's market as a section of its records (sync.mjs foldSection, market/…; market.mjs syncOut, syncIn): what its files
+ * give, the mark kept with them, and how records come back into them (the payment settings' address and contact included).
+ * Never the deals file, the Stripe key or the X-Wing seed. null: no market module here.
+ */
+interface MarketSide { proj: Map<string, unknown>; mark: Record<string, string>; take(apply: unknown[], mark: Record<string, string>): void }
+async function marketSide(c: unknown, op: string): Promise<MarketSide | null> {
+  try {
+    const M = await contactModule<Mod>('market'), S = await contactModule<Mod>('settle'), base = op.replace(/\.json$/, '');
+    const m = M['makeMarket']({ carrier: c, base }), d = S['makeDeals']({ carrier: c, market: m, base }), pay = d.settings() as Mod;
+    const { proj, mark } = m.syncOut({ pay }) as { proj: Map<string, unknown>; mark: Record<string, string> };
+    return { proj, mark, take: (apply, next) => { m.syncIn(apply, next, { pay, setPay: (p: Mod) => d.setSettings(p) }); } };
+  } catch { return null; }
+}
+/** The market's section folded into the store (in its lock). → { won, after(): its records taken into the market's files }. */
+function foldMarket(sy: Sync, st: Mod, mk: MarketSide | null, o: { by: string; now: number; order: string[]; said?: (s: string) => void }): { won: Mod[]; after(): void } {
+  if (!mk) return { won: [], after: () => {} };
+  const r = sy.foldSection(st, mk.proj, mk.mark, { prefix: 'market/', by: o.by, now: o.now, order: o.order }) as { won: Mod[]; apply: unknown[]; mark: Record<string, string> };
+  const same = JSON.stringify(r.mark) === JSON.stringify(mk.mark);
+  return { won: r.won, after: () => { if (r.apply.length || !same) { try { mk.take(r.apply, r.mark); } catch (e) { (o.said ?? note)(`records: the market's not taken here (${(e as Error).message})`); } } } };
+}
+
 /** One state to one device: inline, or its bytes as a sigelo-file/0 file first, then the message naming it. */
 async function sendState(c: unknown, sy: Sync, to: string, body: { seq: number; since: number }): Promise<string> {
   const p = await sy.packState(body, { max: stateInlineMax(sy) }) as { bytes: Uint8Array; route: string; message: Record<string, unknown> };
@@ -1207,9 +1246,15 @@ async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: b
   const dv = await contactModule<Dev>('device'), targets = (l ? dv.standbysOf(l, { here: here?.did, paired }) : []) as Entry[];
   // Mirroring (multi-device M2): every live paired standby but those marked mirror: false (keep devices are no standbys).
   syncMirror(c, targets.filter((d) => (d as Entry & { mirror?: boolean }).mirror !== false).map((d) => d.did));
-  if (!targets.length) return none;
+  const mk = l ? await marketSide(c, op) : null;
+  if (!targets.length) {
+    // No standby to tell: the market's section still folded (the copy and a later seat read it) and taken here (a restored seat).
+    if (mk) { const sy = await contactModule<Sync>('sync'), me = did(load(op).genesis), f = withRecords(sy, op, me, (st) => foldMarket(sy, st, mk, { by: here?.did ?? me, now: nowS(), order: l!.devices.map((d) => d.did), said })); f.after(); }
+    return none;
+  }
   const sy = await contactModule<Sync>('sync'), me = did(load(op).genesis), by = here?.did ?? me, order = l!.devices.map((d) => d.did), t = nowS();
   const proj = await projectionOf(c, op, l, sy);
+  let market: { won: Mod[]; after(): void } = { won: [], after: () => {} };
   let took = 0, refused = 0;
   const fromDevices: Mod[] = [];
   const plan = withRecords(sy, op, me, (st) => {
@@ -1226,6 +1271,8 @@ async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: b
       } catch (e) { said(`device: records from ${nameOf(l!, m.from)}: ${(e as Error).message}`); }
     }
     changed.push(...(sy.fold(st, proj, { by, now: t, order }) as Mod[]));
+    market = foldMarket(sy, st, mk, { by, now: t, order, said });
+    changed.push(...market.won);
     const fwd = changed.length ? sy.forward(st, changed) as { messages: Mod[] } : null;
     return targets.map((d) => ({
       d,
@@ -1233,6 +1280,7 @@ async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: b
       state: o.full ? sy.stateBody(st, 0) as { seq: number; since: number } : asks.has(d.did) ? sy.stateBody(st, asks.get(d.did)) as { seq: number; since: number } : null,
     }));
   });
+  market.after();
   let sent = 0, states = 0;
   const mi = await contactModule<Mod>('mirror'), joined = plan.some((p) => p.state?.since === 0 && !o.full) ? joinItems(c, op, sy, mi) : [];
   for (const p of plan) {
@@ -1502,8 +1550,7 @@ async function seat(args: string[]): Promise<number> {
   const sub = args[0] === undefined || args[0].startsWith('--') ? 'status' : args[0], rest = sub === args[0] ? args.slice(1) : args;
   const dev = await contactModule<Dev>('device');
   if (sub === 'status') {
-    const f = flags(rest, ['--identity'], ['--json', '--operator']), op = operatorPath(f.get('--identity'));
-    checkOperator(op, false, 'device seat');
+    const f = flags(rest, ['--identity'], ['--json', '--operator']), op = principalOf(f.get('--identity'), 'device seat');
     const l = readList(op), here = hereOf(op), loc = readSeatLocal(op);
     const r = { seat: l?.seat ? { holder: nameOf(l, l.seat.holder), did: l.seat.holder, epoch: l.seat.epoch, since: l.seat.iat } : null, here: here?.name ?? null, holds: !!l?.seat && here?.did === l.seat.holder, snapshot: existsSync(snapPath(op)) ? loc.held ?? null : null };
     // The three keys every seat verb prints (DEVICES.md "Seat verbs, for scripts"): holder, epoch, holds.
@@ -1528,14 +1575,13 @@ async function seat(args: string[]): Promise<number> {
 }
 
 async function seatInit(f: Map<string, string>, dev: Dev): Promise<number> {
-  const op = operatorPath(f.get('--identity')), name = f.get('--name');
-  checkOperator(op, false, 'device seat init');
+  const op = principalOf(f.get('--identity'), 'device seat init'), name = f.get('--name');
   if (name === undefined) throw usageError('device seat init --name <name>: this machine\'s name among your devices');
   try { dev.checkName(name); } catch (e) { throw usageError(`device seat init --name: ${(e as Error).message.replace(/^device_name: /, '')}`); }
   holderFor(op, 'device seat init');
   const cur = readList(op);
   if (cur?.seat) refuse('seat_exists', `the seat exists already: ${nameOf(cur, cur.seat.holder)}, epoch ${cur.seat.epoch} (device seat status)`);
-  const k = readKeeper(op), file = join(agentsDirFor(op), `sigelo.${name}.local.json`);
+  const k = readKeeper(op), file = join(devDir(op), `sigelo.${name}.local.json`);
   // A run that stopped before the list (offline: the relay did not answer) placed this device already:
   // the same name, FULL, here, its file this worker's. It goes on from there instead of refusing the name.
   const prior = Object.entries(k.workers).find(([, w]) => w.name === name), again = prior !== undefined && prior[1].placed === 'device' && prior[1].via === 'here'
@@ -1571,8 +1617,7 @@ async function seatInit(f: Map<string, string>, dev: Dev): Promise<number> {
 }
 
 async function seatGive(name: string, f: Map<string, string>, dev: Dev): Promise<number> {
-  const op = operatorPath(f.get('--identity'));
-  checkOperator(op, false, 'device seat give');
+  const op = principalOf(f.get('--identity'), 'device seat give');
   holderFor(op, 'device seat give');
   const cur0 = readList(op);
   if (!cur0?.seat) refuse('seat_none', 'no seat yet: sigelo-agent device seat init --name <this machine> first');
@@ -1599,8 +1644,7 @@ async function seatGive(name: string, f: Map<string, string>, dev: Dev): Promise
 }
 
 async function seatTake(f: Map<string, string>, dev: Dev): Promise<number> {
-  const op = operatorPath(f.get('--identity')), wait = seconds(f.get('--wait'), 60), force = f.has('--force');
-  checkOperator(op, false, 'device seat take');
+  const op = principalOf(f.get('--identity'), 'device seat take'), wait = seconds(f.get('--wait'), 60), force = f.has('--force');
   const cur = readList(op), here = hereOf(op);
   if (!cur?.seat) refuse('seat_none', 'no seat yet: the machine that logs in as you runs device seat init --name <its name>');
   if (!here) refuse('device_seat', 'this machine holds no FULL device of your list: add it with device add --full first');
@@ -1659,7 +1703,7 @@ async function seatSeen(l: List, deviceFile: string): Promise<number | null> {
 /** take --force: the newest snapshot here imported, the seat written to this device at epoch + 1, every session afresh. */
 async function forceTake(op: string, dev: Dev, cur: List, here: { name: string; file: string; did: string }): Promise<number> {
   const t = nowS(), me = load(op);
-  const next = dev.signList({ operator: cur.operator, seq: cur.seq + 1, iat: t, devices: cur.devices, seat: dev.nextSeat(cur.seat, here.did, t) }, signer(op, me).sign) as List;
+  const next = dev.signList({ operator: cur.operator, seq: cur.seq + 1, iat: t, devices: cur.devices, seat: dev.nextSeat(cur.seat, here.did, t), cluster: cur.cluster }, signer(op, me).sign) as List;
   let imported: number | null = null, restarted = 0;
   if (existsSync(snapPath(op))) {
     const r = await importSnapshot(op, dev, new Uint8Array(readFileSync(snapPath(op))), { retire: true });
@@ -1683,10 +1727,328 @@ async function forceTake(op: string, dev: Dev, cur: List, here: { name: string; 
   return 0;
 }
 
+// ---------------------------------------------------------------- agent seats: one worker DID on several nodes (CLUSTER.md, design/agent-seats.md)
+//
+// Opt-in only: a worker enrolled with `enrol --cluster` carries `cluster: true` in its file (and its operator's roster). Its device
+// machinery is the operator's, applied to the worker: the worker is the principal (`op` below), its nodes its devices. A node's own DID
+// is worker i of the cluster keeper K_c = HKDF-SHA256(the worker's seed, salt "sigelo-device/1", info "cluster keeper"), beside the worker
+// file (<worker>.keeper.json, cluster: true): nothing of the operator's keeper root. The list carries cluster: true; one entry may carry
+// hooks: true (the node whose hooks act; none: the seat's). No keep device, no sealed copy. Failover is manual (device seat take).
+
+/** One line said wherever a node is added: the single-seat rule. */
+const SINGLE_SEAT = 'a cluster worker: one node at a time, the seat, logs in as the worker; the others read and send through it. No automatic failover: if the seat is lost, take it by hand (device seat take --force) once it is surely off';
+/** The operator DID of a worker file: an operator attestation on its chain by someone outside it (expired or not), else null. */
+export function workerOperatorOf(file: string): string | null {
+  try {
+    const s = load(file), chain = chainOf(s);
+    return s.attestations.find((a) => a.body.ctx === OPERATOR_CTX && chain.includes(a.body.sub) && !chain.includes(a.body.iss))?.body.iss ?? null;
+  } catch { return null; }
+}
+/** Whether `file` is a device of someone's list (its list beside it names another operator). */
+const isDeviceFile = (file: string): boolean => { try { const l = readList(file); return !!l && l.operator !== did(load(file).genesis); } catch { return false; } };
+/** Whether `file` is a worker enrolled with --cluster (its file says so). */
+export const clusterMarked = (file: string): boolean => { try { return (load(file) as Store & { cluster?: unknown }).cluster === true; } catch { return false; } };
+/** Whether `op` is a cluster worker's principal file: its cluster keeper beside it. */
+export const clusterOf = (op: string): boolean => { try { return (JSON.parse(readFileSync(keeperPath(op), 'utf8')) as { cluster?: unknown }).cluster === true; } catch { return false; } };
+/** Where a FULL node keeps the worker's file: beside its own device file. */
+export const clusterTarget = (deviceFile: string): string => join(dirname(resolve(deviceFile)), 'sigelo.local.json');
+/** Where a principal's own device files sit: a cluster worker's beside it, the operator's in the agents' directory. */
+const devDir = (op: string): string => (clusterOf(op) ? dirname(resolve(op)) : agentsDirFor(op));
+const clusterRoot = (seed: Uint8Array): Uint8Array => new Uint8Array(hkdfSync('sha256', seed, 'sigelo-device/1', 'cluster keeper', 32));
+
+/** The cluster keeper beside a cluster worker, made once (K_c from its seed; sealed in the keychain when its key is). */
+function ensureClusterKeeper(op: string): void {
+  if (existsSync(keeperPath(op))) {
+    if (!clusterOf(op)) refuse('cluster_keeper', `${keeperPath(op)} is a keeper root, not a cluster keeper: this is an operator's file, not a worker's`);
+    return;
+  }
+  const s = load(op), p = keychainOf(s);
+  if (p === 'agent') refuse('key_provider_agent', 'the worker\'s key is in sigelo-key-agent: its cluster keeper is derived from the key, here: move the key to a file or the keychain first (KEYS.md)');
+  const seed = seedOf(s), K = clusterRoot(seed);
+  seed.fill(0);
+  const recovery = s.genesis.recovery as string, original = did(s.genesis);
+  try {
+    // head: the worker's DID it was derived at (a rotation since makes it stale: principalOf refuses cluster_stale).
+    const base = { v: 'sigelo-keeper-hot/0', keeper: 1, recovery, workers: {}, cluster: true, head: did(head(s)), created: new Date().toISOString() };
+    const k = p === 'keychain' ? { ...base, provider: 'keychain', root: keychain.wrapRoot(K, original, 1, recovery) } : { ...base, root_hex: Buffer.from(K).toString('hex') };
+    withLock(keeperPath(op), () => { if (!existsSync(keeperPath(op))) writePrivate(keeperPath(op), JSON.stringify(k, null, 2) + '\n'); });
+  } finally { K.fill(0); }
+}
+
+/**
+ * The principal file a device verb acts on: a cluster worker's (--identity <worker file>, enrolled with --cluster; its cluster keeper
+ * made once here), else the operator's (--identity, else $SIGELO_HUMAN, else ~/.config/sigelo/me.local.json).
+ */
+function principalOf(flag: string | undefined, what: string): string {
+  if (flag !== undefined) {
+    const p = resolve(flag);
+    if (existsSync(p) && !existsSync(keeperPath(p)) && workerOperatorOf(p) !== null && !isDeviceFile(p)) {
+      if (!clusterMarked(p)) refuse('cluster_off', `${what}: ${p} is a worker enrolled without --cluster. One DID per node is the default (CLUSTER.md: each node its own worker, named a service). For one DID on several nodes, its operator enrols it again with --cluster`);
+      ensureClusterKeeper(p);
+      return p;
+    }
+    if (existsSync(p) && clusterOf(p)) {
+      const k = JSON.parse(readFileSync(keeperPath(p), 'utf8')) as { head?: string };
+      // A FULL node's copy came with the material: its head is the worker's; a stale one is from before a rotation (a stolen node).
+      if (typeof k.head === 'string' && k.head !== did(head(load(p)))) refuse('cluster_stale', `${what}: ${keeperPath(p)} was made for ${k.head}, before the worker rotated: the old cluster key is not safe (CLUSTER.md "A stolen node"): delete it and ${listPath(p)}, then device seat init again`);
+      return p;
+    }
+  }
+  const op = operatorPath(flag);
+  checkOperator(op, false, what);
+  return op;
+}
+
+/** A cluster's summary, as `device cluster status` and the operator's page show it: nodes, the seat, the hooks' node. */
+export function clusterSummary(l: List | null): { nodes: number; seat: string | null; hooks: string; names: { name: string; rank: string; seat: boolean; hooks: boolean; seen: number | null }[] } | null {
+  if (!l?.cluster) return null;
+  const ds = live(l), h = ds.find((d) => d.hooks === true);
+  return { nodes: ds.length, seat: l.seat ? nameOf(l, l.seat.holder) : null, hooks: h?.name ?? (l.seat ? nameOf(l, l.seat.holder) : 'seat'),
+    names: ds.map((d) => ({ name: d.name, rank: d.rank, seat: l.seat?.holder === d.did, hooks: h ? h.did === d.did : l.seat?.holder === d.did, seen: d.seen ?? null })) };
+}
+/** Whether the hooks of this node act on what comes in (CLUSTER.md "Hooks"): its entry is the hooks' one, or none is and it holds the seat. */
+export function hooksHere(l: List | null, self: string): boolean {
+  if (!l?.cluster) return true;
+  const h = live(l).find((d) => d.hooks === true);
+  return h ? h.did === self : l.seat?.holder === self;
+}
+
+/** device cluster [status] | hooks here|seat|<node>, on a cluster worker (--identity <worker file>). */
+async function clusterVerb(args: string[]): Promise<number> {
+  const sub = args[0] === undefined || args[0].startsWith('--') ? 'status' : args[0], rest = sub === args[0] ? args.slice(1) : args;
+  if (sub === 'status') {
+    const f = flags(rest, ['--identity'], ['--json']), op = principalOf(f.get('--identity'), 'device cluster');
+    if (!clusterOf(op)) refuse('cluster_off', 'device cluster: --identity <worker file> of a worker enrolled with --cluster');
+    const l = readList(op), here = hereOf(op), sm = clusterSummary(l);
+    out({ cluster: true, worker: did(load(op).genesis), here: here?.name ?? null, holder: sm?.seat ?? null, epoch: l?.seat?.epoch ?? null, holds: !!l?.seat && here?.did === l.seat.holder, hooks: sm?.hooks ?? 'seat', nodes: sm?.names ?? [] });
+    if (!l?.seat) note('no seat yet: on the node that runs this worker now, sigelo-agent device seat init --name <its name> --identity <worker file>');
+    return 0;
+  }
+  if (sub !== 'hooks') throw usageError(`device cluster: ${JSON.stringify(sub)} is not a verb (status, hooks)`);
+  const to = rest[0] !== undefined && !rest[0].startsWith('--') ? rest[0] : undefined;
+  if (to === undefined) throw usageError('device cluster hooks here|seat|<node>: the one node whose hooks act on what comes in');
+  const f = flags(rest.slice(1), ['--identity'], []), op = principalOf(f.get('--identity'), 'device cluster hooks');
+  if (!clusterOf(op)) refuse('cluster_off', 'device cluster hooks: --identity <worker file> of a worker enrolled with --cluster');
+  const dev = await contactModule<Dev>('device');
+  holderFor(op, 'device cluster hooks');
+  if (!readList(op)?.seat) refuse('seat_none', 'no seat yet: sigelo-agent device seat init --name <this node> first');
+  try { await seatGate(op, 'device cluster hooks'); } catch (e) {
+    if ((e as { check?: string }).check === 'seat_elsewhere') refuse('seat_elsewhere', `device cluster hooks: the list changes at the seat only: run it there (device cluster hooks ${to === 'here' ? hereOf(op)?.name ?? '<this node>' : to} --identity <worker file>)`);
+    throw e;
+  }
+  const cur = readList(op)!, name = to === 'here' ? hereOf(op)?.name : to === 'seat' ? null : to;
+  if (name === undefined) refuse('device_unknown', 'this machine is no node of the worker');
+  const d = name === null ? null : cur.devices.find((x) => x.name === name);
+  if (name !== null && (!d || d.revoked !== undefined)) refuse('device_unknown', `no live node ${JSON.stringify(name)}: sigelo-agent device list --identity ${op}`);
+  const list = bumpList(op, dev, (ds) => ds.map((x) => { const { hooks: _h, ...r } = x; return name !== null && x.name === name ? { ...r, hooks: true } : r; }));
+  const { lib } = await libs(), c = carrierFor(lib, op);
+  let synced = 0;
+  try { synced = await pushList(c, list, op, cur.seat ? 'seat' : 'list'); await tellOperator(c, op, list); } finally { await c.stop(); }
+  note(name === null ? 'hooks act at the seat (the default): whichever node holds it' : `hooks act on ${name} only: the seat and the other nodes take what comes in without running them`);
+  out({ hooks: name ?? 'seat', list: list.seq, synced });
+  return 0;
+}
+
+/** The seat of a cluster: its signed list to the worker's operator (typ cluster) when it changed, so the operator's app shows the nodes. */
+async function tellOperator(c: unknown, op: string, l: List | null): Promise<void> {
+  if (!l?.cluster) return;
+  const loc = readSeatLocal(op) as SeatLocal & { told?: string };
+  const tag = `${l.seq} ${l.seat?.epoch ?? 0}`;
+  if (loc.told === tag) return;
+  const opDid = workerOperatorOf(op), ct = dc(c).contacts().contacts.find((x) => !x.revoked && (x.did === opDid || x.chain.includes(opDid ?? '')));
+  if (!ct) return;
+  try { await sendDevice(c, ct.did, { v: 'sigelo-device/1', typ: 'cluster', devices: l }); writeSeatLocal(op, (x) => { (x as SeatLocal & { told?: string }).told = tag; }); } catch {}
+}
+/** Where an operator keeps its cluster workers' lists (worker original DID → the list), beside its file. */
+export const clustersPath = (op: string): string => op.replace(/\.json$/, '') + '.clusters.json';
+/** The operator: a cluster worker's list, from that worker (a live contact of the roster, enrolled --cluster), verified under its key. */
+function takeCluster(c: unknown, op: string, m: DevMsg, dev: Dev): boolean {
+  const x = m.content as { typ?: string; devices?: List };
+  if (x?.typ !== 'cluster') return false;
+  try {
+    dev.readMessage(x);
+    const roster = (JSON.parse(readFileSync(keeperPath(op), 'utf8')) as Keeper).workers, w = Object.values(roster).find((y) => y.original === m.from);
+    if (!w || w.revoked !== undefined) refuse('device_from', `a cluster list from ${m.name}, not a worker of yours: ignored`);
+    const rec = (JSON.parse(readFileSync(dc(c).storePath, 'utf8')) as { contacts: Record<string, { current_key: string }> }).contacts[m.from];
+    const l = dev.checkList(x.devices, { keys: [rec!.current_key], operator: m.from }) as List;
+    withLock(clustersPath(op), () => {
+      let all: Record<string, List> = {};
+      try { all = JSON.parse(readFileSync(clustersPath(op), 'utf8')) as Record<string, List>; } catch {}
+      if (!all[m.from] || (all[m.from]!.seat?.epoch ?? 0) < (l.seat?.epoch ?? 0) || all[m.from]!.seq < l.seq) { all[m.from] = l; writePrivate(clustersPath(op), JSON.stringify(all)); }
+    });
+  } catch (e) { note(`device: ${(e as Error).message}`); }
+  return true;
+}
+/** The operator's view of one worker's cluster (its last list), or null. */
+export function clusterOfWorker(op: string, original: string): ReturnType<typeof clusterSummary> {
+  try { return clusterSummary((JSON.parse(readFileSync(clustersPath(op), 'utf8')) as Record<string, List>)[original] ?? null); } catch { return null; }
+}
+
+/**
+ * This node's part in a cluster, for `watch` and `host`: the seat (the worker's file logs in), a standby (its device file runs; what comes
+ * in is read from the seat's mirror; hooks only where the list says), or null (no cluster, or no seat yet: as before).
+ */
+export async function clusterRole(path: string): Promise<null | { kind: 'seat'; worker: string } | { kind: 'standby'; device: string; worker: string | null; operator: string }> {
+  const p = resolve(path);
+  if (clusterOf(p)) {
+    const l0 = readList(p);
+    if (!l0?.seat) return null;
+    const here = hereOf(p);
+    if (!here) return null;
+    if (lockHolder(here.file) === null) { const h = await receive(here.file, 0, false); if (h.seat || h.refused.length) say(h); }
+    const l = readList(p)!;
+    return l.seat!.holder === here.did ? { kind: 'seat', worker: p } : { kind: 'standby', device: here.file, worker: p, operator: l.operator };
+  }
+  const l = readList(p);
+  if (!l?.cluster || !l.seat) return null;
+  let self: string;
+  try { self = did(load(p).genesis); } catch { return null; }
+  if (l.operator === self) return null;
+  const worker = fullHere(l.operator, p);
+  if (l.seat.holder === self) return worker ? { kind: 'seat', worker } : null;
+  return { kind: 'standby', device: p, worker, operator: l.operator };
+}
+
+/**
+ * Whose operators a node's own file serves under (host: the operator's contact): a cluster node's file (its list names the
+ * worker, not itself) → the worker's file beside it (FULL), else null (a SAFE node: none here); anything else → the file
+ * itself. No side effect (clusterRole may take device messages).
+ */
+export function operatorsFileOf(path: string): string | null {
+  const p = resolve(path);
+  if (clusterOf(p)) return p;
+  const l = readList(p);
+  if (!l?.cluster) return p;
+  try { if (l.operator === did(load(p).genesis)) return p; } catch { return p; }
+  return fullHere(l.operator, p);
+}
+
+/** Outgoing messages of a standby node, held until the seat takes them (<device>.seat-out/<rid>.json): its CLI's, sent by its watcher. */
+const seatOutDir = (device: string): string => device.replace(/\.json$/, '') + '.seat-out';
+type SeatOut = { rid: string; to: string; name: string; content: string; label: string; at: number };
+/**
+ * A standby's message through the seat (CLUSTER.md "Standbys"): `send` to the worker DID, which the seat (whichever node holds it) reads
+ * and sends as the worker. It waits at the relay while the seat is off, and goes when a seat comes back, this node's too after a take.
+ * → its rid, and whether the seat is online as this device sees it.
+ */
+export async function seatSend(c: unknown, device: string, x: { to: string; name: string; content: string; label?: string; rid?: string }): Promise<{ rid: string; status: string; seat: string | null; online: boolean | null; last_seen: number | null }> {
+  const mi = await contactModule<Mod>('mirror'), l = readList(device), rid = x.rid ?? (mi.rid() as string);
+  if (!l) refuse('device_list', 'this node has no list yet: device sync --identity first');
+  let status = 'sent';
+  try { await sendDevice(c, l!.operator, mi.sendMessage({ rid, to: x.to, label: x.label ?? '', content: x.content })); } catch (e) { if (!/queued/.test((e as Error).message)) throw e; status = 'queued'; }
+  appendHistory(device, [{ kind: 'out', did: x.to, name: x.name, id: rid, text: x.content, label: x.label ?? '', status: 'waiting' }]);
+  const ct = (dc(c).contacts().contacts as { did: string; online?: boolean | null; last_seen?: number | null }[]).find((y) => y.did === l!.operator);
+  return { rid, status, seat: l!.seat ? nameOf(l!, l!.seat.holder) : null, online: ct?.online ?? null, last_seen: ct?.last_seen ?? l!.devices.find((d) => d.did === l!.seat?.holder)?.seen ?? null };
+}
+/** The held outgoing messages of a standby, sent now through carrier c (its watcher's). → how many went. */
+export async function flushSeatOut(c: unknown, device: string, said: (s: string) => void = note): Promise<number> {
+  const dir = seatOutDir(device);
+  let fs: string[] = [];
+  try { fs = readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { return 0; }
+  let n = 0;
+  for (const f of fs) {
+    try {
+      const x = JSON.parse(readFileSync(join(dir, f), 'utf8')) as SeatOut;
+      const r = await seatSend(c, device, x);
+      rmSync(join(dir, f), { force: true });
+      n++;
+      if (r.online === false) said(`the seat (${r.seat ?? '?'}) is offline: a message to ${x.name} waits at the relay for it (it goes when the seat is back, or once this node takes the seat)`);
+    } catch (e) { said(`a held message (${f}): ${(e as Error).message}; tried again at the next round`); break; }
+  }
+  return n;
+}
+/** The seat: what its own node held as a standby (seat-out), sent as the worker. → how many. */
+async function flushHeldAsSeat(c: unknown, device: string): Promise<number> {
+  const dir = seatOutDir(device);
+  let fs: string[] = [];
+  try { fs = readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { return 0; }
+  let n = 0;
+  for (const f of fs) {
+    try {
+      const x = JSON.parse(readFileSync(join(dir, f), 'utf8')) as SeatOut;
+      await dc(c).send(x.to, x.content, { label: x.label, rid: x.rid });
+      rmSync(join(dir, f), { force: true });
+      n++;
+    } catch (e) { if (/queued/.test((e as Error).message)) { rmSync(join(dir, f), { force: true }); n++; } else break; }
+  }
+  return n;
+}
+/** A contact of a standby node: by name or DID among its records (from the seat). */
+function nodeContact(device: string, operator: string, who: string): Promise<{ did: string; name: string }> {
+  return contactModule<Sync>('sync').then((sy) => recordContact(readRecords(sy, device, operator) as never, who));
+}
+/**
+ * `send` or `reply` on a standby node of a cluster (sigelo-agent-contact.ts, at seat_elsewhere): through the seat, never a login as the
+ * worker. reply: the message's sender, from this node's history (the seat's mirror). Beside the node's watcher it is held for it
+ * (<device>.seat-out) and the watcher sends it now; else sent here on the device's own session. → exit code (0 sent or held).
+ */
+export async function standbyOut(path: string, x: { to?: string; re?: string; text: string; label?: string }): Promise<number | null> {
+  const role = await clusterRole(path);
+  if (role?.kind !== 'standby') return null;
+  const device = role.device, l = readList(device)!;
+  let to: { did: string; name: string };
+  if (x.re !== undefined) {
+    let line: Mod | undefined;
+    try { line = readFileSync(historyPath(device), 'utf8').split('\n').filter(Boolean).map((y) => JSON.parse(y) as Mod).find((y) => y['kind'] === 'in' && y['mid'] === x.re); } catch {}
+    if (!line) refuse('reply_unknown', `no message ${x.re} in this node's history (the seat's mirror): device sync --identity ${device} first`);
+    to = { did: String(line!['did']), name: String(line!['name'] ?? line!['did']) };
+  } else to = await nodeContact(device, l.operator, x.to!);
+  const label = x.label ?? (x.re !== undefined ? 'reply' : '');
+  const seatName = l.seat ? nameOf(l, l.seat.holder) : 'the seat';
+  if (lockHolder(device) !== null) {
+    const mi = await contactModule<Mod>('mirror'), rid = mi.rid() as string, dir = seatOutDir(device);
+    mi.sendMessage({ rid, to: to.did, label, content: x.text });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writePrivate(join(dir, `${Date.now()}-${rid}.json`), JSON.stringify({ rid, to: to.did, name: to.name, content: x.text, label, at: nowS() } satisfies SeatOut));
+    writeFileSync(kickPath(device), String(Date.now()), { mode: 0o600 });
+    note(`a standby node: held for this node's watcher, which sends it through ${seatName}; ${seatName} sends it as the worker`);
+    out({ rid, to: to.did, name: to.name, via: 'seat', seat: seatName, status: 'held' });
+    return 0;
+  }
+  holderFor(device, 'send through the seat');
+  let r: Awaited<ReturnType<typeof seatSend>> | undefined;
+  const h = await receive(device, 0, false, async (c) => { r = await seatSend(c, device, { to: to.did, name: to.name, content: x.text, label }); });
+  for (const e of h.refused) note(`device: ${e}`);
+  if (!r) { note(`offline${h.offline ? `: ${h.offline}` : ''}: nothing sent; try again`); return 1; }
+  if (r.online === false) note(`the seat (${seatName}) is offline${r.last_seen ? ` since ${until(r.last_seen)}` : ''}: your message waits at the relay; it goes when ${seatName} is back, or once this node takes the seat (device seat take --force, by hand)`);
+  else note(`a standby node: sent through ${seatName}, which sends it as the worker`);
+  out({ rid: r.rid, to: to.did, name: to.name, via: 'seat', seat: seatName, status: r.online === false ? 'held' : r.status });
+  return 0;
+}
+
+/** A standby's new incoming items from its history (the seat's mirror) past the cursor, as `inbox` gives a message, with their tier. */
+export async function standbyItems(device: string): Promise<{ n: number; item: { type: string; id: string; from: string; name: string; contact: string; label: string; content: string; iat: number; received: number; tier: string; via: string } }[]> {
+  const l = readList(device);
+  if (!l) return [];
+  const sy = await contactModule<Sync>('sync'), st = readRecords(sy, device, l.operator) as { records: Record<string, { del?: boolean; val: Mod | null }> };
+  const cur = readCursor(device), outv: Awaited<ReturnType<typeof standbyItems>> = [];
+  let lines: Mod[] = [];
+  try { lines = readFileSync(historyPath(device), 'utf8').split('\n').filter(Boolean).map((y) => JSON.parse(y) as Mod); } catch {}
+  for (const y of lines) {
+    if (!(Number(y['n']) > cur) || y['kind'] !== 'in' || typeof y['mid'] !== 'string') continue;
+    const v = st.records[`contact/${String(y['did'])}`]?.val;
+    outv.push({ n: Number(y['n']), item: { type: y['file'] ? 'file' : 'message', id: y['mid'] as string, from: String(y['did']), name: String(y['name'] ?? v?.['name'] ?? y['did']), contact: String(y['name'] ?? v?.['name'] ?? y['did']),
+      label: String(y['label'] ?? ''), content: String(y['text'] ?? ''), iat: Number(y['iat']) || 0, received: Number(y['at']) || 0, tier: String(v?.['tier'] ?? 'friend'), via: l.seat ? nameOf(l, l.seat.holder) : 'seat' } });
+  }
+  return outv;
+}
+const cursorPath = (device: string): string => device.replace(/\.json$/, '') + '.cluster-hooks.json';
+const readCursor = (device: string): number => { try { return Number((JSON.parse(readFileSync(cursorPath(device), 'utf8')) as { n?: number }).n) || 0; } catch { return 0; } };
+/** The standby's hooks cursor moved past history line n (handled, or not this node's to act on). */
+export const advanceCursor = (device: string, n: number): void => { if (n > readCursor(device)) writePrivate(cursorPath(device), JSON.stringify({ n })); };
+/** A history line count, for a node that starts acting: what came before is not handed on again. */
+export function cursorToEnd(device: string): void {
+  let n = 0;
+  try { for (const y of readFileSync(historyPath(device), 'utf8').split('\n')) if (y) { try { n = Math.max(n, Number((JSON.parse(y) as Mod)['n']) || 0); } catch {} } } catch {}
+  if (!existsSync(cursorPath(device))) writePrivate(cursorPath(device), JSON.stringify({ n }));
+}
+/** The list beside a file (the seat's or a node's), for hooks' ownership. */
+export const listOf = (file: string): List | null => readList(file);
+
 // ---------------------------------------------------------------- show-qr, list
 
 async function showQr(f: Map<string, string>): Promise<number> {
-  const op = operatorPath(f.get('--identity')), q = await contactModule<Qr>('qr');
+  const op = principalOf(f.get('--identity'), 'device show-qr'), q = await contactModule<Qr>('qr');
   const p = ((): { qr: string; exp: number; name: string } | null => { try { return JSON.parse(readFileSync(qrPath(op), 'utf8')) as { qr: string; exp: number; name: string }; } catch { return null; } })();
   if (!p || !(p.exp > nowS())) { rmSync(qrPath(op), { force: true }); return refuse('device_qr', 'no online device code pending (it lives 10 minutes, while device add waits): sigelo-agent device add --name <n>'); }
   console.log(p.qr);
@@ -1725,8 +2087,7 @@ async function rowsOf(op: string, c: unknown): Promise<{ rows: Row[]; signed: Li
 }
 
 async function list(f: Map<string, string>): Promise<number> {
-  const op = operatorPath(f.get('--identity'));
-  checkOperator(op, false, 'device list');
+  const op = principalOf(f.get('--identity'), 'device list');
   readKeeper(op);
   const { lib } = await libs(), c = carrierFor(lib, op);
   let r: Awaited<ReturnType<typeof rowsOf>>;
@@ -1772,6 +2133,8 @@ async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) =>
       }
       // A standby's call signalling (multi-device, call.mjs): the seat's page takes it first; with no page here nothing rings.
       if (x.typ === 'call') continue;
+      // Get again among my devices (design/storage.md §6): the seat's page's too; with no page here there is no ask to answer.
+      if (x.typ === 'file-ask' || x.typ === 'file-have') continue;
       // Multi-device M2: a standby's send, fetch, or an old seat's handover (live devices only, SAFE too: decision E).
       if (x.typ === 'send' || x.typ === 'fetch' || x.typ === 'handover') {
         if (d!.revoked !== undefined) refuse('device_revoked', `${x.typ} from ${d!.name}, revoked: ignored`);
@@ -1813,6 +2176,12 @@ async function revokeStart(op: string, c: unknown, name: string, lost: boolean, 
 }
 /** --lost: the steps of 9.2, those done and those needing the words. */
 function stepsOf(op: string, dev: Dev, d: Entry, k: Keeper): { now: string[]; words: string[] } {
+  if (clusterOf(op)) {
+    // A cluster node (agent seats): no words here; a FULL node held the worker's key, so its operator rotates the worker.
+    const i = (load(op) as Store & { enrolled?: { worker?: number | null } }).enrolled?.worker;
+    return { now: [`${d.name} marked revoked in the worker's list, its DID forgotten: it gets nothing more from the seat`],
+      words: d.rank === 'full' ? [`the worker's key may be alive on ${d.name}: its operator, on their own computer: sigelo-agent enrol --restore ${i ?? '<i>'} --rotate (CLUSTER.md "A stolen node"), then the nodes are added again`] : [] };
+  }
   const w = k.workers[d.worker];
   const until = new Date(((w?.attestation?.body.exp ?? (d.added + dev.DEVICE_DAYS * 86400))) * 1000).toISOString().slice(0, 10);
   return dev.lostSteps({ d, n: w?.n ?? 0, j: k.keeper, opN: k.me?.n ?? load(op).rotations.length, until }) as { now: string[]; words: string[] };
@@ -1820,8 +2189,7 @@ function stepsOf(op: string, dev: Dev, d: Entry, k: Keeper): { now: string[]; wo
 
 /** device revoke <name> [--lost]: 9.1 (wipe a reachable device) or 9.2's steps without words. */
 async function revoke(name: string | undefined, f: Map<string, string>): Promise<number> {
-  const op = operatorPath(f.get('--identity')), lost = f.has('--lost'), wait = seconds(f.get('--wait'), 30);
-  checkOperator(op, false, 'device revoke');
+  const op = principalOf(f.get('--identity'), 'device revoke'), lost = f.has('--lost'), wait = seconds(f.get('--wait'), 30);
   if (name === undefined) throw usageError('device revoke <name>: which device (device list names them)');
   const dev = await contactModule<Dev>('device');
   holderFor(op, 'device revoke');
@@ -1848,7 +2216,7 @@ async function revoke(name: string | undefined, f: Map<string, string>): Promise
   const steps = lost ? stepsOf(op, dev, d, k) : null;
   if (steps) {
     for (const x of steps.now) note(`done: ${x}`);
-    note(d.rank === 'full' ? 'with your 25 words, in this order:' : 'with your 25 words, if you want:');
+    if (steps.words.length) note(clusterOf(op) ? 'for the worker\'s operator:' : d.rank === 'full' ? 'with your 25 words, in this order:' : 'with your 25 words, if you want:');
     steps.words.forEach((x, n) => note(`  ${n + 1}. ${x}`));
   }
   out({ device: name, rank: d.rank, worker: d.worker, revoked: list.devices.find((x) => x.name === name)!.revoked, lost, wiped, forgot, list: list.seq, synced, ...(steps && { steps }) });
@@ -1875,8 +2243,7 @@ async function sync(f: Map<string, string>): Promise<number> {
       records: { sent: pushed.sent, asked: pushed.asked, changed: h.records ?? 0, state: h.state ?? null }, kept: readKept(file).seq ?? null, reposted });
     return h.refused.length ? 1 : 0;
   }
-  const op = operatorPath(id), dev = await contactModule<Dev>('device');
-  checkOperator(op, false, 'device sync');
+  const op = principalOf(id, 'device sync'), dev = await contactModule<Dev>('device');
   holderFor(op, 'device sync');
   await seatGate(op, 'device sync');
   const list = readList(op) ?? bumpList(op, dev, (ds) => ds), { lib } = await libs(), c = carrierFor(lib, op);
@@ -1938,12 +2305,16 @@ function vaultHash(l: List, records: unknown[]): string {
 }
 /** The seat's records in their wire form (sync.mjs), for the copy: its files folded in first (as seatRecords folds them). */
 async function wireRecords(c: unknown, op: string, l: List | null): Promise<unknown[]> {
-  const sy = await contactModule<Sync>('sync'), me = did(load(op).genesis), here = hereOf(op), proj = await projectionOf(c, op, l, sy), t = nowS();
-  return withRecords(sy, op, me, (st) => {
+  const sy = await contactModule<Sync>('sync'), me = did(load(op).genesis), here = hereOf(op), proj = await projectionOf(c, op, l, sy), t = nowS(), mk = await marketSide(c, op);
+  const order = l?.devices.map((d) => d.did) ?? [], by = here?.did ?? me;
+  const r = withRecords(sy, op, me, (st) => {
     sy.prune(st, t);
-    sy.fold(st, proj, { by: here?.did ?? me, now: t, order: l?.devices.map((d) => d.did) ?? [] });
-    return Object.values((st as { records: Record<string, Mod> }).records).map((r) => sy.wire(r));
+    sy.fold(st, proj, { by, now: t, order });
+    const f = foldMarket(sy, st, mk, { by, now: t, order });
+    return { f, records: Object.values((st as { records: Record<string, Mod> }).records).map((x) => sy.wire(x)) };
   });
+  r.f.after();
+  return r.records;
 }
 /** V_j's files beside the operator's (its identity, its carrier's state), gone once a read or a refresh is done. */
 function dropReader(op: string): void {
@@ -1987,7 +2358,7 @@ async function sendPart(c: unknown, dev: Dev, to: string, part: Uint8Array, h: {
  */
 export async function vaultRound(c: unknown, op: string, force = false): Promise<{ seq: number; size: number; parts: number; dropped: number; keep: number } | null> {
   const st = readVaultLocal(op), t = nowS();
-  if (!st.on) return null;
+  if (!st.on || clusterOf(op)) return null;
   // Not on a Pro licence (the relay's word at the last login): no refresh, so the copy written before stays until it expires.
   if ((await contactModule<Mod>('vault')).vaultPro(c) === false) return null;
   const l0 = readList(op), here = hereOf(op);
@@ -2069,8 +2440,8 @@ function heardSeat(file: string): void {
 async function vaultVerb(args: string[]): Promise<number> {
   const sub = args[0] === undefined || args[0].startsWith('--') ? 'status' : args[0], rest = sub === args[0] ? args.slice(1) : args;
   if (!['status', 'on', 'off', 'refresh'].includes(sub)) throw usageError(`device vault: ${JSON.stringify(sub)} is not a verb (status, on, off, refresh)`);
-  const f = flags(rest, ['--identity'], ['--operator']), op = operatorPath(f.get('--identity')), va = await contactModule<Mod>('vault');
-  checkOperator(op, false, 'device vault');
+  const f = flags(rest, ['--identity'], ['--operator']), op = principalOf(f.get('--identity'), 'device vault'), va = await contactModule<Mod>('vault');
+  if (clusterOf(op)) refuse('cluster_vault', 'device vault: a cluster worker has no sealed copy at the relay (it is a FULL node\'s job to keep its state): off for workers');
   readKeeper(op);
   const { lib } = await libs(), c = carrierFor(lib, op), told = (): boolean | null => va.vaultPro(c) as boolean | null;
   // pro: the relay's word at the last login (false: not on a Pro licence; on, the last copy stays until `paused`).
@@ -2501,6 +2872,7 @@ export async function main(rest: string[]): Promise<number> {
     if (verb === 'send') return await deviceSend(flags(args, ['--identity', '--to', '--text', '--wait'], []));
     if (verb === 'edit') return await deviceEditVerb(flags(args, ['--identity', '--contact', '--name', '--tier', '--tag', '--read', '--agent'], []));
     if (verb === 'vault') return await vaultVerb(args);
-    throw usageError(`device: ${JSON.stringify(verb ?? '')} is not a verb (add, scan, show-qr, list, revoke, sync, seat, send, edit, vault)`);
+    if (verb === 'cluster') return await clusterVerb(args);
+    throw usageError(`device: ${JSON.stringify(verb ?? '')} is not a verb (add, scan, show-qr, list, revoke, sync, seat, send, edit, vault, cluster)`);
   } catch (e) { return failed(e); }
 }

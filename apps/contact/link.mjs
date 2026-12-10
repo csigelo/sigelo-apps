@@ -16,7 +16,8 @@
 // (answer: accept, or refuse, silent unless tell) or the code lapses (≤ 7 days); an allow rule for
 // that contact accepts it at the rule's tier (default quiet, never own). Purpose and note are data.
 //
-//   operator: link({ carrier, file, a, b, purpose, tierA, tierB, days, ttl, note, relay, nameA, nameB }) →
+//   operator: link({ carrier, file, a, b, purpose, tierA, tierB, days, until, ttl, note, relay, nameA, nameB }) →
+//             (until: the link's end in unix seconds instead of days, for an hour's block: rental.mjs)
 //             the record, pending; the ask is sent to A. nameB: what A files B as (peer_name in the ask),
 //             nameA: what B files A as (peer_name in the offer); without them, the operator's names (name)
 //   X:        answer({ carrier, file, id, accept, tell, tier }) → { id, status }: an introduction
@@ -223,7 +224,7 @@ function contactNamed(carrier, who) {
  * DAYS_EXTERNAL); note: for X (external), data; relay: the relay A's code names (external default:
  * the relay of the operator's pairing with X). → the record { id, a, b, kind, …, status: "pending" }.
  */
-export async function link({ carrier, file, a, b, purpose, tierA, tierB, days, ttl, note, relay, nameA, nameB }) {
+export async function link({ carrier, file, a, b, purpose, tierA, tierB, days, until, ttl, note, relay, nameA, nameB }) {
   for (const t of [tierA, tierB]) {
     if (t === 'own') fail('link_tier', 'a link never makes a contact own: own comes from your operator attestation alone (leave the tier out: two of your agents find each other own)');
     if (t !== undefined && t !== null && !LINK_TIERS.includes(t)) fail('tier', `a link's tier is ${LINK_TIERS.join(' or ')}, not ${JSON.stringify(t)}`);
@@ -241,7 +242,9 @@ export async function link({ carrier, file, a, b, purpose, tierA, tierB, days, t
   if (kind === 'external' && tierB) fail('link_tier', `${B.name} is not yours: how it files ${A.name} is its operator's choice (leave --tier-b out)`);
   const tA = tierA ?? (kind === 'external' ? 'friend' : null), life = days ?? (kind === 'external' ? DAYS_EXTERNAL : null);
   const t = ttl ?? (kind === 'external' ? TTL_EXTERNAL : TTL), at = relay ?? (kind === 'external' && typeof B.relay === 'string' ? B.relay : null);
-  const now = nowOf(carrier), expires = life ? now + life * DAY : null;
+  const now = nowOf(carrier);
+  if (until !== undefined && until !== null && (!Number.isSafeInteger(until) || until <= now || until > now + DAYS_MAX * DAY)) fail('link_days', `until: a time after now, within ${DAYS_MAX} days`);
+  const expires = until ?? (life ? now + life * DAY : null);
   const rec = state(file, now, (s) => {
     let id;
     do id = newId(); while (Object.hasOwn(s.links, id));

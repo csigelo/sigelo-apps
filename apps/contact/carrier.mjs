@@ -42,7 +42,9 @@
 //                                            (their newest seen receipt: my messages sealed at or before it were shown; null: none) and
 //                                            seen_peer (a receipt came: they read receipts), busy (their busy mark is on), busy_n
 //                                            (agents running by it, 0 when off), busy_peer (they take busy marks), host_peer (they
-//                                            take a hosted agent's settings), xfer_peer (they take sigelo-transfer/1), tier
+//                                            take a hosted agent's settings), hosted_peer (they run a host: their receipts said
+//                                            hosted: true, or a busy mark came), fold_peer (their app folds a hosted agent's
+//                                            progress lines: their receipts said fold: true), xfer_peer (they take sigelo-transfer/1), tier
 //                                            (store.mjs: own, friend, quiet) and tier_by, prekeys: its
 //                                            bundle is here (false: messages wait for it), waiting: why they wait, or null;
 //                                            failed: pairing_failed events (code_expired: an answer that outlived its code) until inbox
@@ -82,7 +84,7 @@
 //                                            theirs sealed at or before upto (their iat, unix seconds; 0: none yet) was shown → as send
 //   await c.busy(to, on, { local, n })     a busy mark (BUSY_LABEL, the header's "Busy marks") to contact to: on (a turn runs)
 //                                            or off → as send, or { status: 'skipped' } for a contact that never said it takes them
-//   await c.read(items, { local })         read marks: a seen receipt to each sender of these inbox items, once per message
+//   await c.read(items, { local, hosted }) read marks: a seen receipt to each sender of these inbox items, once per message
 //                                            (own contacts always, others as the app does) → [{ to, upto, status | error }]
 //   await c.home(relay, fn, { inbox, onInbox, started }) a session at a home relay (sigelo-home/0, group2.mjs): fn(h) runs
 //                                            while it is up (h.control, h.publish, h.claim, h.rows, h.notes, h.park, h.fetchCode);
@@ -94,6 +96,8 @@
 //   c.takeDevices(pick?)                   device.mjs's: the sigelo-device/1 messages received (never in inbox(), the
 //                                            log or onEvent: a `device` event without content says one came), taken
 //                                            (pick: only those it says, the rest kept)
+//   c.takeTrust()                          trust.mjs's: the sigelo-feedback/0 and sigelo-feedback-ask/0 messages received
+//                                            (never in inbox(), the log or onEvent: a `trust` event says one came), taken
 //   c.takeTransfers(), c.deliver(item)     transfer-node.mjs's: the sigelo-transfer/0 messages received (never in inbox(),
 //                                            the log or onEvent: a `transfer` event without content says one came), taken;
 //                                            a file a transfer saved whole, as an inbox item (kept as #onFile keeps one)
@@ -121,7 +125,9 @@
 //   await c.forget(did)                    → { name, did, revoked: true, released, offline? }
 //   c.lastError                            the error behind the last offline of inbox or forget (SIGELO_DEBUG)
 //   c.clockOffset(), await c.checkClock()  → { relay, offset, checked } | null: the relay's clock less this one's, seconds
-//   await c.start(), c.sync(), c.stop()    stay connected, reconnecting with backoff; events reach onEvent
+//   await c.start(), c.sync(), c.stop()    stay connected, reconnecting with backoff; events reach onEvent. A SUBACK, PUBACK
+//                                          or UNSUBACK not come within ackMs (ACK_MS, 15 s) cuts the session: dialled again
+//                                          with the backoff, as after any close (a dial's own SUBSCRIBE unanswered alike)
 //   c.setLane({ topics, onMessage, onRound }) the market's ask topics (market.mjs, relay/listings.mjs "The ask lane"): held at QoS 0 at
 //                                          the own relay after every connect and each round; an ask on one goes to onMessage (memory
 //                                          only, never the inbox); onRound at each round. c.laneRefresh(), c.laneHeld() → { topic: held }
@@ -131,9 +137,15 @@
 //                                          path, body) the own relay over HTTPS, any method but GET with the login fields (a session
 //                                          first when this identity has proven no work there)
 //   await c.tryNow({ confirmed })          the human's "Try now": a login at each relay in use not connected
-//   c.wake({ now })                        a nudge from outside (the Android app's Stay connected: its alarm, the end of
-//                                          Doze): a started carrier retries, with its backoff, each relay in use that is
-//                                          down with no try already waiting; nothing else. now (a push wake): at once
+//   c.wake({ now, probe })                 a nudge from outside (the Android app's Stay connected: its alarm, the end of
+//                                          Doze, a new network; the page's Retry, POST /api/sync): a started carrier retries,
+//                                          with its backoff, each relay in use that is down with no try already waiting, none
+//                                          beside a dial in flight. now (a push wake, the shell's nudge, Retry): at once, past
+//                                          a backoff's wait. probe (a push wake,
+//                                          the end of Doze, a new network): a session believed up is checked as well, a
+//                                          SUBSCRIBE to the notice topic answered within WAKE_PROBE_MS, else cut and dialled
+//                                          again (at once with now): a socket dead without a word (a NAT that forgot it, the
+//                                          old network) looked up until its keepalive, minutes later, while the relay woke us
 //   c.setPush(reg | null), c.pushStatus()  a phone app's UnifiedPush endpoint and keys registered at this agent's own relay
 //                                          (sigelo-push/0 on $sigelo/push, relay/push.mjs) at every login; null removes it;
 //                                          and at every home relay in use (setHomes): pushStatus() says the own relay's
@@ -347,6 +359,7 @@ import { Contacts, OPERATOR_CTX, TIERS } from './store.mjs';
 import { kin } from './kin.mjs';
 import { ENROL_TTL_MAX, SHORT_TTL, SHORT_TTL_MAX, SHORT_TTL_MIN, codeHash, codeKind, didWords, fingerprint, formatShort, giftHash, isEnrolCode, makeShort, normaliseShort, relayTag, stripEnrol, tagOf } from './short.mjs';
 import { REGISTRY_URL, RELEASE_DID, loadRegistry, readTable, remember, resolveTag } from './relays.mjs';
+import { RELAY, linkFor } from './domains.mjs';
 import { FILE_LABEL, MAX_FILE, assemble, checkChunk, checkManifest, chunkHead, isManifest, safeName, splitFile } from './file.mjs';
 import { itemOf, mirrorMessages } from './mirror.mjs';
 // Every file, lock, network and CPU call goes through a platform (README.md "Platforms"): Node's by default.
@@ -354,7 +367,7 @@ import { platform as nodePlatform } from './platform-node.mjs';
 export { proxyFor } from './platform-node.mjs';
 
 export const V = 'sigelo-carrier/0';
-export const DEFAULT_RELAY = 'relay.sigelo.ai', MQTT_PORT = 8883, NOTICE = '$sigelo/notice';
+export const DEFAULT_RELAY = RELAY, MQTT_PORT = 8883, NOTICE = '$sigelo/notice';
 export const LABEL_PREKEYS = 'sigelo-msg/0 prekeys', KIND_NOTICE = 4, KIND_PREKEYS = 5, TYP_NOTICE = 'contact-notice';
 export const OPERATOR_LABEL = 'sigelo-operator/0';
 // The relay login: the body GET /challenge answers and the agent signs. A
@@ -406,7 +419,7 @@ const EVENTS_MAX = 1000, INBOX_MAX = 1000;
 // devices', and links' (a live invite code).
 export const LOG_MAX = 500, LOG_BYTES = 4 * 1024 * 1024;
 // Labels whose messages carry keys, device material or a live code (enrol, device, link), and busy marks: never logged.
-export const UNLOGGED = /^sigelo-(identity|enrol|device|link|transfer|busy)\//;
+export const UNLOGGED = /^sigelo-(identity|enrol|device|link|transfer|busy|handover)\//;
 // Links (link.mjs, sigelo-link/1): never an inbox message. Kept apart in the state (st.links, at most
 // LINKS_MAX, the oldest go) for link.mjs handle(), which takeLinks() them; sent only by link.mjs
 // (send's internal: LINK_SEND), so a caller's label (an MCP client's, a model's) cannot forge one.
@@ -424,6 +437,13 @@ const GROUPS_MAX = 256;
 // `device` verbs (takeDevices); sent only with DEVICE_SEND: one carries the operator's keys.
 export const DEVICE_LABEL = 'sigelo-device/1', DEVICE_SEND = Symbol('sigelo-device send');
 const DEVICES_MAX = 16;
+// Handovers (handover.mjs, sigelo-handover/1; design/did-reuse.md): a retiring worker's carrier state, end to end between
+// its operator and it. The same: kept apart in st.handovers (only from an own contact by key, at most HANDOVERS_PER each,
+// HANDOVERS_MAX in all) for handover.mjs, which checks who sent it; never an inbox message nor logged; sent only with
+// HANDOVER_SEND. Once an identity handed its state over (handOver), its state file says so (`handed_over`) and this carrier refuses every operation on it (check handed_over):
+// another copy runs that DID now. A delivery that comes meanwhile is never acknowledged here: the relay keeps it for that copy.
+export const HANDOVER_LABEL = 'sigelo-handover/1', HANDOVER_SEND = Symbol('sigelo-handover send');
+const HANDOVERS_MAX = 8, HANDOVERS_PER = 2;
 // Mirroring (multi-device M2, mirror.mjs; setMirror): Items waiting for the next round, at most MIRROR_QUEUE (the oldest
 // go, counted mirror_full). Envelopes this state cannot open for want of an epoch or a prekey another copy of it took
 // (a seat that moved): held HELD_S, at most HELD_MAX, for retryHeld once that copy's state is here (handover).
@@ -432,6 +452,10 @@ const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x)
 // What a standby's chat shows: messages, replies, files (metadata), photos, voice, statements, a hosted agent's prompts.
 // Never pictures, a hosted agent's settings, nor the carrier's or the verbs' own labels.
 const MIRRORED = /^(?!sigelo-)|^sigelo-(file|photo|voice|statement|approval|question)\/0$/;
+// Delete for both and Get again lines (storage.mjs; design/storage.md §3): passed on only as the page files them (mirrorItems),
+// never as they come or go here: the page writes a line only for a step it took (consent on, a message matched, a first ask),
+// so a standby shows the seat's lines, no more.
+const MIRROR_FILED = /^sigelo-(both|again)\/0$/;
 /**
  * What a seat took and has not passed on to its standbys yet (its state file's JSON): the Items waiting for a round
  * and those inside mirror messages not yet acknowledged by the relay (an outbox, a frame pending). → [Item], each once.
@@ -449,6 +473,11 @@ export function mirrorPendingOf(st) {
 // engine, never logged (an offer carries addresses, an onion message a client key); sent only with TRANSFER_SEND.
 export const TRANSFER_LABEL = 'sigelo-transfer/0', TRANSFER_SEND = Symbol('sigelo-transfer send');
 const TRANSFERS_MAX = 256;
+// Trust (trust.mjs; design/market.md §8): a buyer's signed feedback to the seller (sigelo-feedback/0) and the two-hop ask
+// for a contact's kept feedback (sigelo-feedback-ask/0). The same: kept apart in st.trust (at most TRUST_MAX) for
+// trust.mjs handle(), which checks every signature; never an inbox message; sent only with TRUST_SEND.
+export const FEEDBACK_LABEL = 'sigelo-feedback/0', FEEDBACK_ASK_LABEL = 'sigelo-feedback-ask/0', TRUST_SEND = Symbol('sigelo-trust send');
+const TRUST_MAX = 128;
 // Calls (call.mjs, sigelo-call/0; THREAT-MODEL §2.20): the signalling of a voice call. Kept apart in memory (at most
 // CALLS_MAX) for the page's Line (page.mjs) or watch's answer, in the process that received them; never logged and never
 // in the state file (an SDP carries addresses and a DTLS fingerprint; a ring lives 60 s, a restart cannot wait for
@@ -484,6 +513,7 @@ export const KINDS = Object.freeze(['person', 'agent', 'desk']);
 // hex of SHA-256 over the quoted text, s when the sender quotes its own message, r the recipient's. The envelope's body is
 // exact (envelope.mjs BODY): no member can be added, and a label is free text an older client shows as a tag. Each side
 // finds the quoted message among its own by its text and its author; inbox() gives it as re: {sha, by: me | them}.
+// A photo, a voice message or a file is quoted by "<its label> <its sha256>" (page.mjs quotedText): its texts differ by side.
 export const RE_LABEL = /^re\/([0-9a-f]{16})\/([sr])$/;
 export const quoteHash = (text) => hex(sha256(utf8ToBytes(String(text)))).slice(0, 16);
 /** The label of a reply to `text`, own: the sender's own message, else the recipient's. */
@@ -518,6 +548,8 @@ const QUIET = 400, DRAIN = 4000, ACK_MS = 15000, CONNECT_MS = 15000, HTTP_MS = 1
 // transport "auto": MQTT over TLS gets this long to answer the CONNECT before the dial goes to MQTT
 // over WebSocket on 443. A network that lets only HTTPS out drops 8883 rather than refusing it.
 export const PROBE_MS = 5000;
+/** wake({ probe }): a session believed up answers its SUBACK within this long, else it is cut and dialled again. */
+export const WAKE_PROBE_MS = 5000;
 export const TRANSPORTS = ['mqtts', 'wss', 'auto'];
 // The WebSocket endpoint, as relay.json names it (relay/server.mjs WS_PATH) and as a relay with
 // none is reached: on its HTTPS host.
@@ -545,9 +577,9 @@ const STABLE_MS = 60000;
 const ENDED_LASTS = 300000;
 const ENDED_RETRY = new Set(['rate', 'relay_full', 'connect', 'timeout']);
 // Login refusals no retry can fix.
-const PERMANENT = new Set(['password', 'bundle', 'sig', 'retired_recovery', 'client_id', 'closed', 'challenge', 'relay', 'identity', 'client_old']);
+const PERMANENT = new Set(['password', 'bundle', 'sig', 'retired_recovery', 'client_id', 'closed', 'challenge', 'relay', 'identity', 'client_old', 'handed_over']);
 // A refusal by one of these is this process failing, not a message: the delivery is not acknowledged.
-const INTERNAL = new Set(['lock', 'state', 'store', 'identity', 'time']);
+const INTERNAL = new Set(['lock', 'state', 'store', 'identity', 'time', 'handed_over']);
 // The login checks relay/auth.mjs names on POST /check. Any other word from the relay is `connect`:
 // a check name decides what this client does next, so a relay cannot pick one.
 // client_old: a client of the dropped SHA-256 proof of work (relay/pow.mjs CLIENT_OLD); this one never is.
@@ -763,6 +795,8 @@ export function optionsFromEnv(env = process.env) {
 // One lock for the store and the state (platform.transact: Node's is the lock file `<state>.lock`):
 // every change is load, change, save inside it, so a CLI verb and a long-running carrier on the same
 // identity cannot undo each other.
+// Why every operation of a handed-over identity refuses (handOver), in one line.
+const handedOverWhy = (h) => `this identity was handed over to its operator${Number.isSafeInteger(h?.at) ? ` on ${new Date(h.at * 1000).toISOString().slice(0, 10)}` : ''}: another copy runs it now, and this one no longer sends, reads or logs in (ENROL.md "Retire, reuse")`;
 function loadState(files, path, self) {
   const raw = files.read(path);
   const s = raw !== null ? JSON.parse(textOf(raw)) : { v: V, self, relays: {}, peers: {}, pending: [], inbox: [], events: [], dropped: {}, failing: {}, answered: {} };
@@ -1193,8 +1227,8 @@ async function wsEndpoint(platform, ep) {
 }
 
 class Link {
-  constructor(relay, own) {
-    this.relay = relay; this.own = own; this.client = null; this.subscribed = new Set(); this.refused = new Map();   // topic → when refused
+  constructor(relay, own, ackMs = ACK_MS) {
+    this.relay = relay; this.own = own; this.ackMs = ackMs; this.client = null; this.subscribed = new Set(); this.refused = new Map();   // topic → when refused
     this.absent = new Set();   // contacts whose mailbox nobody held at a publish (no_reader), until the next round
     this.collect = null; this.lastIn = 0; this.since = Date.now(); this.tokens = RATE.burst; this.at = Date.now(); this.pow = false; this.closing = false;
     this.abort = null;   // rejects the PUBLISH or SUBSCRIBE in flight when the connection closes
@@ -1208,11 +1242,19 @@ class Link {
   // Nothing delivered for QUIET ms since connecting: the relay's queue for this agent is drained.
   get quiet() { return Date.now() - Math.max(this.lastIn, this.since) >= QUIET; }
   // One request in flight: its acknowledgement, with a timeout and an abort on close. A request
-  // the cut ended fails with the cut, whichever close reached it first.
+  // the cut ended fails with the cut, whichever close reached it first. No acknowledgement within
+  // ackMs: the session is dead or stuck (the relay up, this connection not served), so it is cut;
+  // its close dials again with the backoff (#closed), a dial's failure through #retry. Left open, it
+  // looked up to every retry and wake while nothing was read on it, until the app was restarted.
   request(what, send) {
     return new Promise((resolve, reject) => {
       const done = (f, v) => { clearTimeout(timer); this.abort = null; f(v); };
-      const timer = setTimeout(() => done(reject, this.cut ?? new MsgError('timeout', `no ${what} from the relay`)), ACK_MS);
+      const timer = setTimeout(() => {
+        const e = this.cut ?? new MsgError('timeout', `no ${what} from the relay`);
+        this.ended ??= { code: 'timeout', detail: e.message };
+        try { this.client?.end(true); } catch {}
+        done(reject, e);
+      }, this.ackMs);
       this.abort = (e) => done(reject, this.cut ?? e);
       send((err, v) => (err ? done(reject, this.cut ?? err) : done(resolve, v)));
     });
@@ -1233,7 +1275,7 @@ export class Carrier {
   #lane = null; #laneWait = new Map();   // the market's lane (setLane) and the reply topics an ask waits on (laneAsk)
 
   constructor({ identity, store, state, relay = DEFAULT_RELAY, endpoints = {}, retentionDays, clock = () => Math.floor(Date.now() / 1000),
-    onEvent, keep, backoff = BACKOFF, tick = TICK, files, log, transport = 'auto', shortRelay = DEFAULT_RELAY, registry = REGISTRY_URL, registryPin = RELEASE_DID, relays, registryFile,
+    onEvent, keep, backoff = BACKOFF, tick = TICK, ackMs = ACK_MS, files, log, transport = 'auto', shortRelay = DEFAULT_RELAY, registry = REGISTRY_URL, registryPin = RELEASE_DID, relays, registryFile,
     platform = nodePlatform, selfName = null, selfKind = null, enrolHash = null }) {
     // enrolHash: the enrolment code this (temporary) identity holds, as its park hash: its first login asks
     // GET /challenge?…&enrol=<hash>, and a relay states the base proof of work for it (relay/park.mjs enrolGrace).
@@ -1266,6 +1308,8 @@ export class Carrier {
     retentionDays ??= RETENTION_DAYS;
     if (onEvent !== undefined && typeof onEvent !== 'function') throw new TypeError('onEvent: a function');
     if (keep !== undefined && typeof keep !== 'boolean') throw new TypeError('keep: true or false');
+    if (!Number.isSafeInteger(ackMs) || ackMs < 1) throw new TypeError('ackMs: a positive integer (ms)');
+    this.ackMs = ackMs;
     Object.assign(this, { identity, storePath: store, statePath: state, relay, endpoints, retention: retentionDays * DAY, clock, onEvent: onEvent ?? (() => {}),
       keep: keep ?? onEvent === undefined, backoff, tick });
     // Files received (#onFile): files, else beside the state as pathsFor names it (x.carrier.json → x.files).
@@ -1328,6 +1372,8 @@ export class Carrier {
     return this.platform.transact(this.statePath, () => {
       const now = checkNow(this.clock()), me = this.#me(now);
       const ctx = { now, me, store: new Contacts(this.storePath, me.did, { mine: () => this.#mine(me, now), files }), st: loadState(files, this.statePath, me.did) };
+      // Handed over (handOver): another copy runs this DID; nothing more is done here, but the handover's own send.
+      if (ctx.st.handed_over && !this.#handing) { this.#handedOver = ctx.st.handed_over; fail('handed_over', handedOverWhy(ctx.st.handed_over)); }
       // Before anything reads the store: a recovery made by another process (sigelo-agent recover)
       // is seen at once. The store's marks are written first; the state keeps the events.
       if (this.#markRecovered(ctx)) saveState(files, this.statePath, ctx.st);
@@ -1340,10 +1386,18 @@ export class Carrier {
     });
   }
   #locked(fn) { return this.#with(true, fn); }
+  #handing = false; #handedOver = null;
 
   // For tiers (store.mjs): this agent's chain, and its operators: the issuers of the unexpired
   // sigelo-relay/operator attestations its bundle carries that verify (operator DID → exp). Kept
   // until the bundle changes or one of them expires.
+  // Who may send a handover message here: my worker (it carries, or carried, an operator attestation of mine) or my
+  // operator (its chain holds an issuer of one in my bundle, expired or not), or ours by key now (store.mjs oursOf).
+  #handoverPeer(store, me, c, now) {
+    if (store.oursOf(c, now) || c.operator_exp !== undefined) return true;
+    return (me.bundle.attestations ?? []).some((a) => a?.body?.ctx === OPERATOR_CTX && c.chain.includes(a.body.iss));
+  }
+
   #mine(me, now) {
     const key = JSON.stringify([me.chain, me.bundle.attestations ?? [], me.bundle.issuers ?? []]), m = this.#mineMemo;
     if (m && m.key === key && now < m.until) return m.value;
@@ -1573,6 +1627,8 @@ export class Carrier {
     link.lastIn = Date.now();
     const t = packet.topic, bytes = Uint8Array.from(packet.payload);
     if (t === NOTICE) { this.#onNotice(link, bytes); return true; }
+    // Handed over (handOver): never acknowledged here, so the relay delivers it to the copy that runs this DID now.
+    if (this.#handedOver) return 'keep';
     // The market's lane (setLane, laneAsk): an ask on one of this agent's ask topics, or a frame on a reply topic it holds.
     // Memory only, never the state or the inbox; the handler queues its own work (#later), never awaited here.
     if (LANE_TOPIC.test(t)) {
@@ -1787,6 +1843,12 @@ export class Carrier {
       l.push({ from: c.did, name: c.name, current_did: r.body.from, label: r.body.label, content: r.body.content, iat: r.body.iat, received: now });
       if (l.length > TRANSFERS_MAX) { st.dropped.transfers_full = (st.dropped.transfers_full ?? 0) + l.length - TRANSFERS_MAX; l.splice(0, l.length - TRANSFERS_MAX); }
       events.push({ type: 'transfer', from: c.did, name: c.name });
+    } else if (r.body.label === FEEDBACK_LABEL || r.body.label === FEEDBACK_ASK_LABEL) {
+      // Feedback and its asks (trust.mjs): kept for handle(), never for inbox() nor onEvent's readers.
+      const l = (st.trust ??= []);
+      l.push({ from: c.did, name: c.name, current_did: r.body.from, label: r.body.label, content: r.body.content, iat: r.body.iat, received: now });
+      if (l.length > TRUST_MAX) { st.dropped.trust_full = (st.dropped.trust_full ?? 0) + l.length - TRUST_MAX; l.splice(0, l.length - TRUST_MAX); }
+      events.push({ type: 'trust', from: c.did, name: c.name });
     } else if (r.body.label === CALL_LABEL) {
       // A call's signalling (call.mjs): kept for the page's Line, never for inbox() nor onEvent's readers.
       // In memory (the header's "Calls"): a delivery whose transaction then fails comes again, and the Line drops the repeat.
@@ -1800,6 +1862,10 @@ export class Carrier {
       // busy: true: they take busy marks (the header's "Busy marks").
       if (r.body.content?.busy === true) this.#entry(st, c.did).busy_peer = true;
       if (r.body.content?.host === true) this.#entry(st, c.did).host_peer = true;
+      // hosted: true: they run sigelo-agent host (its read marks say so): what they send is an agent's output (a reply hook skips it).
+      if (r.body.content?.hosted === true) this.#entry(st, c.did).hosted_peer = true;
+      // fold: true: their app folds a hosted agent's progress lines into one row (page.mjs): the host sends them live.
+      if (r.body.content?.fold === true) this.#entry(st, c.did).fold_peer = true;
       // xfer: 1: they take sigelo-transfer/1 (the header's "Seen receipts").
       if (r.body.content?.xfer === 1) this.#entry(st, c.did).xfer_peer = true;
       // Its kind (the header's "Kinds"): agent or desk kept; person, or anything else, says nothing.
@@ -1825,9 +1891,31 @@ export class Carrier {
     } else if (r.body.label === BUSY_LABEL) {
       // A busy mark (the header's): good for BUSY_TTL_S, never an inbox message nor logged.
       const e = this.#entry(st, c.did), on = r.body.content?.busy === true, n = r.body.content?.n;
+      // Only a host sends them: they run one (hosted_peer, as a receipt's hosted: true says).
+      e.hosted_peer = true;
       e.busy_until = on ? now + BUSY_TTL_S : 0;
       e.busy_n = on && Number.isSafeInteger(n) && n > 1 ? Math.min(n, 99) : 1;
       events.push({ type: 'busy', from: c.did, name: c.name, on, n: e.busy_n });
+    } else if (r.body.label === HANDOVER_LABEL) {
+      // A handover's ask, snapshot or refusal (handover.mjs): kept for it, never for inbox() nor onEvent's readers. Only
+      // between an operator and its worker (#handoverPeer): anyone else's is counted and dropped, so a paired stranger
+      // cannot push the one real snapshot out. At most HANDOVERS_PER from one sender (its oldest go).
+      if (!this.#handoverPeer(store, me, c, now)) st.dropped.handover_from = (st.dropped.handover_from ?? 0) + 1;
+      else {
+        const l = (st.handovers ??= []);
+        l.push({ from: c.did, name: c.name, current_did: r.body.from, label: r.body.label, content: r.body.content, iat: r.body.iat, received: now });
+        const mine = l.filter((x) => x.from === c.did);
+        if (mine.length > HANDOVERS_PER) { const gone = new Set(mine.slice(0, mine.length - HANDOVERS_PER)); st.dropped.handovers_full = (st.dropped.handovers_full ?? 0) + gone.size; st.handovers = l.filter((x) => !gone.has(x)); }
+        // Past HANDOVERS_MAX (that many own senders): the oldest of whoever holds the most, never one sender's only one first.
+        for (let h = st.handovers; h.length > HANDOVERS_MAX;) {
+          const n = new Map();
+          for (const x of h) n.set(x.from, (n.get(x.from) ?? 0) + 1);
+          const top = [...n].sort((a, b) => b[1] - a[1])[0][0];
+          h.splice(h.findIndex((x) => x.from === top), 1);
+          st.dropped.handovers_full = (st.dropped.handovers_full ?? 0) + 1;
+        }
+        events.push({ type: 'handover', from: c.did, name: c.name });
+      }
     } else if (r.body.label === DEVICE_LABEL) {
       // A device message (device.mjs): kept for the `device` verbs, never for inbox() nor onEvent's readers.
       const l = (st.devices ??= []);
@@ -2973,7 +3061,7 @@ export class Carrier {
   }
 
   async #dial(relay, started) {
-    const ep = endpointOf(relay, this.endpoints), link = new Link(relay, relay === this.relay);
+    const ep = endpointOf(relay, this.endpoints), link = new Link(relay, relay === this.relay, this.ackMs);
     const info = link.own && this.#ask ? this.#relayInfo(ep) : null;
     const creds = await this.#credentials(relay, ep, started);
     // A started carrier says it is online (the header's "Presence"): the relay says offline after.
@@ -3017,7 +3105,16 @@ export class Carrier {
     link.client.on('error', () => {});   // a close follows
     link.client.on('close', () => this.#closed(link));
     this.#links.set(relay, link);
-    await link.request('SUBACK', (cb) => link.client.subscribe(NOTICE, { qos: 0 }, (err) => cb(err && new MsgError('connect', err.message))));
+    try {
+      await link.request('SUBACK', (cb) => link.client.subscribe(NOTICE, { qos: 0 }, (err) => cb(err && new MsgError('connect', err.message))));
+    } catch (e) {
+      // No SUBACK: the login held, the session does not. Not left as this relay's link (it looked up, so every retry and wake
+      // passed it by, 'connected' never came, the page said "Not connected" until restarted): cut, and the caller's retry dials.
+      if (this.#links.get(relay) === link) this.#links.delete(relay);
+      link.closing = true;
+      try { link.client.end(true); } catch {}
+      throw e;
+    }
     this.#emit({ type: 'connected', relay });
     if (this.#started && this.#homesNow().includes(relay)) this.#emit({ type: 'home', relay });
     return link;
@@ -3556,7 +3653,7 @@ export class Carrier {
       if (r.status === 429) refuse('rate', `the relay ${at} parks no more codes from this network for now (${relaySays(r.body?.detail)}): ${retryIn(r, 'up to an hour')}`, r);
       if ((r.status === 404 || r.status === 405) && check === null) refuse('park', `the relay ${at} takes no public codes`, r);
       if (r.status !== 200) refuse('connect', `${at}: ${statusWhy(r, 'POST /park')}`, r);
-      if (check === 'public_pro') refuse('public_pro', `a public code comes with Pro: one allowance for all your agents (sigelo.io/pro.html; relay: ${relaySays(r.body?.detail)})`, r);
+      if (check === 'public_pro') refuse('public_pro', `a public code comes with Pro: one allowance for all your agents (${linkFor('pro')}; relay: ${relaySays(r.body?.detail)})`, r);
       if (r.body?.ok !== true) refuse(PARK_CHECKS.has(check) ? check : 'park', `the relay refused the public code (${relaySays(`${check}: ${r.body?.detail}`)})${check === 'park' ? ': an older relay takes no public codes' : ''}`, r);
       const held = Number.isSafeInteger(r.body.exp) && r.body.exp > 0 ? r.body.exp : code.exp;
       this.#locked(({ store }) => { const p = store.load().s.publics[code.nonce]; p.short = pub; store.save(); });
@@ -3712,7 +3809,7 @@ export class Carrier {
             // Presence (the header's): what this contact sees of mine, and theirs as read now (null: not known).
             presence: store.presenceOf(c, now), online: st.presence?.[c.did]?.online ?? null, online_since: st.presence?.[c.did]?.since ?? null, last_seen: st.presence?.[c.did]?.last_seen ?? null,
             seen_upto: e?.seen_upto ?? null, seen_peer: e?.seen_peer === true,
-            busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, xfer_peer: e?.xfer_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
+            busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, hosted_peer: e?.hosted_peer === true, fold_peer: e?.fold_peer === true, xfer_peer: e?.xfer_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
             kind_peer: e?.kind_peer ?? null };
         }),
         invites: Object.values(s.invites).filter((p) => p.exp > now).map((p) => ({ name: p.name, exp: p.exp, relay: p.relay,
@@ -3745,9 +3842,11 @@ export class Carrier {
   async sendAll(to, contents, { label = '', local = false } = {}) { return this.#sendAll(to, contents, label, false, local); }
 
   // A seen receipt (the header's "Seen receipts"): every message of to's sealed at or before upto was shown.
-  async seen(to, upto, { local = false } = {}) {
+  // hosted: this side runs sigelo-agent host (apps/agent/sigelo-agent-watch.ts): the receipt says hosted: true. fold: this side's
+  // app folds a hosted agent's progress lines (page.mjs): fold: true.
+  async seen(to, upto, { local = false, hosted = false, fold = false } = {}) {
     if (!Number.isSafeInteger(upto) || upto < 0) fail('body', 'upto: unix seconds, 0 for none yet');
-    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1 }, { label: SEEN_LABEL, local, internal: SEEN_SEND });
+    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1, ...(hosted === true && { hosted: true }), ...(fold === true && { fold: true }) }, { label: SEEN_LABEL, local, internal: SEEN_SEND });
   }
 
   // A busy mark (the header's "Busy marks"): on, a turn runs for to; off, it ended. Only to a contact that
@@ -3763,7 +3862,7 @@ export class Carrier {
   // its direct messages (group items and ones without iat: none); once per message (the state's read_sent). An own
   // contact (its tier) always; anyone else as the app does: a first one, more only once theirs came (seen_peer).
   // → [{ to, upto, status | error }], one per receipt sent; local: queued for a started carrier elsewhere.
-  async read(items, { local = false } = {}) {
+  async read(items, { local = false, hosted = false } = {}) {
     const due = this.#locked(({ now, store, st }) => {
       const tiers = store.tiers(now), newest = new Map(), out = [];
       for (const m of Array.isArray(items) ? items : []) {
@@ -3784,7 +3883,7 @@ export class Carrier {
     });
     const r = [];
     for (const x of due) {
-      try { r.push({ ...x, status: (await this.seen(x.to, x.upto, { local }))?.status ?? null }); } catch (e) { r.push({ ...x, error: e.message }); }
+      try { r.push({ ...x, status: (await this.seen(x.to, x.upto, { local, hosted }))?.status ?? null }); } catch (e) { r.push({ ...x, error: e.message }); }
     }
     return r;
   }
@@ -3800,8 +3899,10 @@ export class Carrier {
     if (label.startsWith('sigelo-transfer/') && internal !== TRANSFER_SEND) fail('body', `the label ${JSON.stringify(label)} is the transfer engine's own (sigelo-agent transfer)`);
     if (label.startsWith('sigelo-call/') && internal !== CALL_SEND) fail('body', `the label ${JSON.stringify(label)} is the calls' own (the page's call screen)`);
     if (label.startsWith('sigelo-seen/') && internal !== SEEN_SEND) fail('body', `the label ${JSON.stringify(label)} is the seen receipts' own`);
+    if (label.startsWith('sigelo-feedback') && internal !== TRUST_SEND) fail('body', `the label ${JSON.stringify(label)} is the trust score's own (the market)`);
     if (label.startsWith('sigelo-busy/') && internal !== BUSY_SEND) fail('body', `the label ${JSON.stringify(label)} is the busy marks' own`);
     if (label.startsWith('sigelo-device/') && internal !== DEVICE_SEND) fail('body', `the label ${JSON.stringify(label)} is the device verbs' own (sigelo-agent device)`);
+    if (label.startsWith('sigelo-handover/') && internal !== HANDOVER_SEND) fail('body', `the label ${JSON.stringify(label)} is the handover's own (Retire in the app, sigelo-agent enrol --retire)`);
     if (!Array.isArray(contents) || contents.length === 0) fail('body', 'at least one message');
     for (const content of contents) {
       if (content === undefined) fail('body', 'content is required');
@@ -4031,6 +4132,65 @@ export class Carrier {
   presetTier(did, tier) { return this.#locked(({ now, store }) => store.presetTier(did, tier, now)); }
   // Links (link.mjs): the link messages received, taken; a contact's link record set (null: dropped).
   takeLinks() { return this.#locked(({ st }) => { const l = st.links ?? []; st.links = []; return l; }); }
+  takeTrust() { return this.#locked(({ st }) => { const l = st.trust ?? []; st.trust = []; return l; }); }
+  takeHandovers() { return this.#locked(({ st }) => { const l = st.handovers ?? []; st.handovers = []; return l; }); }
+  /** How many handover messages wait for takeHandovers (nothing taken). */
+  handoversWaiting() { return this.#read(({ st }) => (st.handovers ?? []).length); }
+  /** Whether this identity handed its state over (handOver): { at, to, id } from its state file, or null. No session. */
+  handedOver() {
+    if (this.#handedOver) return this.#handedOver;
+    try { const raw = this.platform.files.read(this.statePath); return raw !== null ? JSON.parse(textOf(raw)).handed_over ?? null : null; } catch { return null; }
+  }
+  /**
+   * The handover (handover.mjs answer; design/did-reuse.md): this identity's carrier state goes to `to` (its operator) and
+   * this copy stops acting as it. In one lock: build({ state, store, log }, { now, me }) makes the message from the files'
+   * texts as they are (it throws to refuse: nothing changes); the outboxes to every other contact are emptied here (they
+   * are in the snapshot: the next copy sends them) and the state marked `handed_over` { at, to, id }. Then the message goes,
+   * label HANDOVER_LABEL; only `sent` (the relay holds it) counts: else the mark is taken back, the message withdrawn
+   * (its outbox entry or sealed frame, by label and id), the other outboxes put back as they were, and this copy goes on as
+   * before (handover_unsent). From then on every operation here refuses handed_over, and a delivery is
+   * left at the relay for the next copy. → { status: 'sent', to, id }.
+   */
+  async handOver({ to, id, build }) {
+    if (typeof build !== 'function' || typeof id !== 'string' || id === '') throw new TypeError('handOver: { to, id, build }');
+    const content = this.#locked(({ now, me, store, st }) => {
+      const c = this.#resolve(store, to), { files } = this.platform, text = (p) => { const raw = p === null ? null : files.read(p); return raw === null ? null : textOf(raw); };
+      const out = build({ state: text(this.statePath), store: text(this.storePath), log: text(this.logPath) }, { now, me });
+      // Kept here until the relay holds the snapshot: put back if it does not (they must not be lost, nor go twice).
+      const held = {};
+      for (const [d, e] of Object.entries(st.peers ?? {})) if (d !== c.did && Array.isArray(e?.outbox) && e.outbox.length > 0) { held[d] = e.outbox; e.outbox = []; }
+      st.handed_over = { at: now, to: c.did, id };
+      return { out, to: c.did, at: now, held };
+    });
+    this.#handedOver = { at: content.at, to: content.to, id };
+    this.#handing = true;
+    let r = null, why = null;
+    try { r = await this.send(content.to, content.out, { label: HANDOVER_LABEL, internal: HANDOVER_SEND }); } catch (e) { why = e; }
+    try {
+      if (r?.status === 'sent') return { status: 'sent', to: content.to, id };
+      // Not held by the relay: the copy here goes on. The snapshot withdrawn (outbox and sealed frames alike, found by its
+      // label and ask id: a send that threw has no id), so it never goes later behind its back; the other outboxes back.
+      this.#locked(({ me, store, st }) => {
+        delete st.handed_over;
+        const mine = (x) => x?.label === HANDOVER_LABEL && x.content?.typ === 'snapshot' && x.content?.id === id;
+        const p = st.peers?.[content.to];
+        if (Array.isArray(p?.outbox)) p.outbox = p.outbox.filter((x) => !mine(x));
+        for (const e of (st.pending ?? []).filter((x) => x.peer === content.to && mine(x.item))) {
+          // Its epoch's first envelope never left: the next message begins one afresh (as a refused one, #refused).
+          if (e.kind === KIND.message && e.n === 0) { const s = this.#restore(st, store, me, e.peer); if (s) { restartEpoch(s, unb64(e.bytes)); this.#persist(st, s); } }
+        }
+        st.pending = (st.pending ?? []).filter((x) => !(x.peer === content.to && mine(x.item)));
+        for (const [d, l] of Object.entries(content.held)) {
+          const e = st.peers?.[d];
+          if (!e) continue;
+          const ids = new Set(l.map((x) => x.id));
+          e.outbox = [...l, ...(Array.isArray(e.outbox) ? e.outbox.filter((x) => !ids.has(x.id)) : [])];
+        }
+      });
+      this.#handedOver = null;
+      fail('handover_unsent', `the handover did not reach the relay (${why?.message ?? r?.detail ?? r?.status ?? 'no answer'}): this copy goes on; try again`);
+    } finally { this.#handing = false; }
+  }
   // A session at a group's home relay (sigelo-home/0; group2.mjs). The caller's rows and reply topics
   // reach the tap from the first packet on (a reply queued while away comes right after CONNACK).
   // Every publish of h goes through the carrier's one queue, so a refusal notice names its publish.
@@ -4157,12 +4317,13 @@ export class Carrier {
   mirrorTo() { return this.#read(({ st }) => st.mirror?.to?.slice() ?? []); }
   /** What waits to be passed on (mirrorPendingOf this state): for a handover. */
   mirrorPending() { return this.#read(({ st }) => mirrorPendingOf(st)); }
-  // An Item kept for the standbys: not from or to one of them, only what a chat shows (MIRRORED). → whether it was kept.
+  // An Item kept for the standbys: not from or to one of them, only what a chat shows (MIRRORED; the caller's own Items, from
+  // mirrorItems, MIRROR_FILED too). → whether it was kept.
   #mirrorKeep(st, m) {
     const to = st.mirror?.to;
     if (!to?.length) return false;
     const it = m.item !== undefined ? m.item : itemOf(m);
-    if (!it || to.includes(it.contact) || !MIRRORED.test(it.label)) return false;
+    if (!it || to.includes(it.contact) || !(MIRRORED.test(it.label) || (m.item !== undefined && MIRROR_FILED.test(it.label)))) return false;
     const q = st.mirror.items;
     if (q.some((x) => x.id === it.id && x.dir === it.dir)) return false;
     q.push(it);
@@ -4465,6 +4626,29 @@ export class Carrier {
     const r = await http(this.platform, `${ep.http}${path}`, { method, ...(b !== null && { body: JSON.stringify(b) }) });
     return { status: r.status, body: r.body, retryAfter: r.retryAfter };
   }
+  /**
+   * A GET of bytes at this agent's own relay, no login (GIF search's loops and stills, relay/gifs.mjs): at most max bytes,
+   * no redirect followed. → { status, type, bytes, body (parsed JSON of a refusal, else null), retryAfter }.
+   */
+  async relayBytes(path, max) {
+    const ep = endpointOf(this.relay, this.endpoints), url = `${ep.http}${path}`, at = where(url);
+    let res;
+    try { res = await this.platform.fetch(url, { method: 'GET', signal: AbortSignal.timeout(HTTP_MS * 2) }); } catch (e) {
+      fail('connect', `cannot reach the relay at ${at} (${e.name === 'TimeoutError' ? 'no answer in time' : e.cause?.code ?? e.message})`);
+    }
+    if ((res.status >= 300 && res.status < 400) || res.type === 'opaqueredirect') { try { await (res.body?.cancel?.() ?? res.body?.destroy?.()); } catch {} fail('connect', `${at}: answered ${res.status}, a redirect, which this client does not follow`); }
+    if (Number(res.headers.get('content-length') ?? 0) > max) { try { await (res.body?.cancel?.() ?? res.body?.destroy?.()); } catch {} fail('too_large', `${at}: over ${max} bytes`); }
+    const chunks = [];
+    let n = 0;
+    try {
+      for await (const chunk of res.body ?? []) { n += chunk.length; if (n > max) fail('too_large', `${at}: over ${max} bytes`); chunks.push(chunk); }
+    } catch (e) { if (e instanceof MsgError) throw e; fail('connect', `${at}: the answer broke off (${e.cause?.code ?? e.message}): try again`); }
+    const bytes = concatBytes(...chunks), type = String(res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    let body = null;
+    if (res.status !== 200) { try { body = parseBytes(bytes); } catch {} }
+    const after = Number(res.headers.get('retry-after'));
+    return { status: res.status, type, bytes, body, retryAfter: Number.isSafeInteger(after) && after > 0 ? after : null };
+  }
 
   // ---- staying connected
 
@@ -4509,13 +4693,39 @@ export class Carrier {
 
   /** A nudge from outside (the phone woke): each relay in use down and not already waiting, a retry with the backoff; automatic (no proof-of-work confirmation). */
   // now (a push wake: mail waits at the relay): at once, past a backoff's wait already set.
-  wake({ now = false } = {}) {
+  // probe: a session believed up is checked (#probe); the relay that woke us saw none, or one that took no delivery.
+  wake({ now = false, probe = false } = {}) {
     if (!this.#started) return;
     for (const r of this.#relaysInUse()) {
-      if (this.#links.get(r)?.up || this.#connecting.has(r)) continue;
+      const l = this.#links.get(r);
+      if (l?.up) { if (probe) void this.#probe(l, now); continue; }
+      if (this.#connecting.has(r)) continue;
       if (now && this.#timers.has(r) && !this.#powWaits.has(r)) { clearTimeout(this.#timers.get(r)); this.#timers.delete(r); }
       if (!this.#timers.has(r)) this.#retry(r, now ? 0 : undefined);
     }
+  }
+
+  /**
+   * A session believed up, checked: a SUBSCRIBE to the notice topic (the one every login makes: nothing new held) whose SUBACK
+   * must come within WAKE_PROBE_MS. None: the socket is dead without a word (a NAT that forgot it, a network left; the relay
+   * dropped the session long ago and woke the phone for its mail); it is cut and dialled again, at once with now.
+   * One probe per link at a time; not through link.request (one request in flight: a publish waiting is left alone).
+   */
+  async #probe(link, now) {
+    if (link.probing) return;
+    link.probing = true;
+    const answered = await new Promise((done) => {
+      const t = setTimeout(() => done(false), WAKE_PROBE_MS);
+      try { link.client.subscribe(NOTICE, { qos: 0 }, (err) => { clearTimeout(t); done(!err); }); } catch { clearTimeout(t); done(false); }
+    });
+    link.probing = false;
+    if (answered || this.#links.get(link.relay) !== link || !link.up) return;
+    const r = link.relay;
+    // Our own hang-up (closing: #closed keeps no "the relay ended it" for the backoff and dials nothing); the dial is here,
+    // once the socket is gone: at once for a push wake, else with the backoff.
+    link.closing = true;
+    link.client.once('close', () => { if (this.#started && !this.#timers.has(r) && !this.#connecting.has(r) && !this.#links.get(r)?.up) this.#retry(r, now ? 0 : undefined); });
+    link.client.end(true);
   }
 
   /**

@@ -49,10 +49,11 @@ const api = {
     return { ok: true, message: r.seat === 'here' ? null : r.message };
   },
   discard: () => ask('discard'),
-  checkWords: (t) => checkWords?.(t) ?? { count: 0, ok: false, error: 'the word check is not installed (install.sh)' },
+  // lang: the page's answer when two of Monero's lists decode the words (welcome.mjs asks); keeper --from-words --lang.
+  checkWords: (t, lang) => checkWords?.(t, lang ?? undefined) ?? { count: 0, ok: false, error: 'the word check is not installed (install.sh)' },
   async restore(o) {
     relay = o.relay;
-    const r = await must('restore', { words: o.words, name: o.name, height: o.height, net: o.net, elsewhere: o.elsewhere });
+    const r = await must('restore', { words: o.words, name: o.name, height: o.height, net: o.net, elsewhere: o.elsewhere, ...(o.lang && { lang: o.lang }) });
     return { ok: true, standby: r.seat === 'elsewhere', message: r.seat === 'pending' ? r.message : null };
   },
   async connect(text) {

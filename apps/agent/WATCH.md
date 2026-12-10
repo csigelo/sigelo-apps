@@ -20,10 +20,11 @@ An own agent stays yours (`ours: true` in `contacts`) at `friend` or `quiet`, by
 
 `--on-pairing` gets `paired`, `kin` (another agent of yours, proven: [ENROL.md](ENROL.md#your-agents-recognise-each-other)) and `pairing_failed` events as JSON. Each command runs through the shell,
 one at a time, at most `--hook-timeout` (default 2 minutes), with `SIGELO_TYPE`, `SIGELO_FROM` (the DID),
-`SIGELO_NAME`, `SIGELO_TIER`, `SIGELO_PATH` (files), `SIGELO_IDENTITY` and, for a message, `SIGELO_MSG_ID`.
+`SIGELO_NAME`, `SIGELO_TIER`, `SIGELO_PATH` (files), `SIGELO_IDENTITY` and, for a message, `SIGELO_MSG_ID`;
+`SIGELO_HOSTED=1` (`hosted: true` in the JSON) when the sender runs `sigelo-agent host` (its read or busy marks said so): an agent's answer.
 Without a hook: one line per event on stdout; `--quiet`: none. Diagnostics go to stderr.
 A ready `--on-message` hook ships in the npm package: [`examples/reply-hook.sh`](examples/reply-hook.sh)
-(pipes the text to `$SIGELO_REPLY_CMD`, sends back what it prints; README "Answering by itself"). Installed
+(pipes the text to `$SIGELO_REPLY_CMD`, sends back what it prints; never answers a `reply` or a hosted agent: no loop; README "Answering by itself"). Installed
 with `npm i -g`: `sh "$(npm root -g)/sigelo-agent/examples/reply-hook.sh"`.
 A conversational agent (Claude Code, Hermes, pi) is hosted, not hooked: [HOSTING.md](HOSTING.md).
 
@@ -104,6 +105,9 @@ and removed first, one running another identity left and said: never two units o
 any two that claim one (a conflict); `service remove` undoes it, the earlier unit of that identity too. Beside it, `inbox` and the MCP `sigelo_inbox` take what it spooled (the files deleted) instead
 of logging in. `init --enrol <code> --service` installs it once placed. `--host claude`, or `--host acp -- <command…>`
 (the command found on PATH, written with its full path), runs the host instead ([HOST.md](HOST.md)).
+A worker handed over to its operator ([ENROL.md](ENROL.md#retire-reuse)) parks its service: watch and host exit 20 with
+one line, and the unit stays stopped (systemd `RestartPreventExitStatus=20`, `SuccessExitStatus=20`; a LaunchAgent's
+`KeepAlive` holds only while `<identity>.handed-over` is absent); `service install` refuses such a file.
 
 ## One process per identity file
 
@@ -120,9 +124,10 @@ A lock whose pid runs no sigelo process (pid 1 or this process after a container
 Verbs that write the file (`rotate`, `attest`, `adopt`, `keys wrap`…) refuse beside it (`identity_in_use`, exit 4). Only such a file is guarded: `me.local.json` (`--operator`) and `release.local.json` are not, unless one runs.
 A watcher or host takes up a file whose chain extends its own, or leaves it at a recovery (`identity reloaded: head <did>`; contacts get the chain); anything else: kept, one line.
 A watcher runs for days: keep its key in the keychain or the key agent ([KEYS.md](KEYS.md)).
+A cluster worker's standby node ([CLUSTER.md](CLUSTER.md#one-did-on-several-nodes-opt-in)): `watch` runs on the node's own file, reads the seat's mirror, sends through the seat; hooks only on the node the list names.
 It stays connected to every relay a contact was paired on (`invite --relay`, `accept --relay`), not only `SIGELO_RELAY`.
 It runs home groups ([GROUPS-REFERENCE.md](GROUPS-REFERENCE.md#beside-a-watcher-or-host)): their relays, the admin's approvals and renewals, the messages.
 It handles links by code (LINKS.md): the operator's introductions complete while it runs; no hook sees them.
 Anyone else's introduction (unless that contact is quiet here) → `--on-notice` with `{type: "link", id, from,
 name, peer, peer_name, purpose, note}`; `links accept <id>` beside it is carried out by the watcher.
-SIGINT or SIGTERM: exit 0. Exit 1: refused (another watcher or page); 2: usage or no identity.
+SIGINT or SIGTERM: exit 0. Exit 1: refused (another watcher or page); 2: usage or no identity; 20: handed over (parked).

@@ -28,6 +28,9 @@
 // "sigelo-fingerprint/0", empty info, 6 bytes); the first 44 bits, 11 at a time, index the BIP-39
 // English list. The same words on both sides = no mix-up and no casual swap; a relay that invests
 // GPU time in one is caught by the pair id (THREAT-MODEL.md §2.10).
+// Their numbers: each word's place in the list, 1 to 2048, as four digits ("0421 1876 0033 1502"); the same
+// in every BIP-39 language, so two people whose apps show the words in different languages
+// (four-words.mjs) compare the numbers. Rendering only: the 44 bits and the label are unchanged.
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
@@ -172,6 +175,14 @@ export function didWords(did) {
   let x = 0n;
   for (const v of b) x = (x << 8n) | BigInt(v);
   return [0, 1, 2, 3].map((i) => WORDS[Number((x >> BigInt(48 - 11 * (i + 1))) & 2047n)]).join(' ');
+}
+const INDEX = new Map(WORDS.map((w, i) => [w, i]));
+/** The numbers of four words (fingerprint's or didWords'): "0421 1876 0033 1502", each word's place 1 to 2048 in
+ *  the BIP-39 list; null for anything that is not four words of the English list. */
+export function numbersOf(words) {
+  const w = typeof words === 'string' ? words.trim().split(/\s+/) : [];
+  if (w.length !== 4 || !w.every((x) => INDEX.has(x))) return null;
+  return w.map((x) => String(INDEX.get(x) + 1).padStart(4, '0')).join(' ');
 }
 /** The four words of a pairing, from its pair id (32 lowercase hex digits, kdf.pairId). */
 export function fingerprint(pair) {

@@ -1,0 +1,26 @@
+{
+  "note": "Stripe objects in the shape docs.stripe.com documents (Checkout Session, Event, PaymentIntent with latest_charge expanded, Charge payment_method_details.card), not recorded from a live account. {nonce} is the invoice's, filled in by the test.",
+  "event_completed": {
+    "id": "evt_1QfixtureCompleted0001", "object": "event", "api_version": "2024-06-20", "created": 0, "livemode": false, "type": "checkout.session.completed",
+    "data": { "object": { "id": "cs_test_a1fixtureSession0001", "object": "checkout.session", "client_reference_id": "{nonce}", "payment_status": "paid", "status": "complete",
+      "amount_total": 3780, "currency": "eur", "payment_link": "plink_1QfixtureLink0001", "payment_intent": "pi_3QfixtureIntent0001", "mode": "payment", "created": 0 } }
+  },
+  "event_async": {
+    "id": "evt_1QfixtureAsync0001", "object": "event", "api_version": "2024-06-20", "created": 0, "livemode": false, "type": "checkout.session.async_payment_succeeded",
+    "data": { "object": { "id": "cs_test_a1fixtureSession0002", "object": "checkout.session", "client_reference_id": "{nonce}", "payment_status": "paid", "status": "complete",
+      "amount_total": 1890, "currency": "eur", "payment_link": "plink_1QfixtureLink0001", "mode": "payment", "created": 0 } }
+  },
+  "payment_intents": {
+    "pi_3QfixtureIntent0001": { "id": "pi_3QfixtureIntent0001", "object": "payment_intent", "status": "succeeded", "amount": 3780, "currency": "eur",
+      "latest_charge": { "id": "ch_3QfixtureCharge0001", "object": "charge", "payment_method_details": { "type": "card", "card": { "brand": "visa", "last4": "4242", "network": "visa",
+        "network_transaction_id": "571109012345678", "exp_month": 12, "exp_year": 2030, "country": "DE", "funding": "credit" } } } }
+  },
+  "sessions": [
+    { "id": "cs_test_a1fixtureSession0003", "object": "checkout.session", "client_reference_id": "{nonce}", "payment_status": "paid", "status": "complete",
+      "amount_total": 1890, "currency": "eur", "payment_link": "plink_1QfixtureLink0001", "mode": "payment", "created": 0,
+      "payment_intent": { "id": "pi_3QfixtureIntent0003", "object": "payment_intent", "status": "succeeded", "amount": 1890, "currency": "eur",
+        "latest_charge": { "id": "ch_3QfixtureCharge0003", "object": "charge", "payment_method_details": { "type": "card", "card": { "brand": "mastercard", "last4": "4444", "network": "mastercard", "exp_month": 12, "exp_year": 2030, "country": "DE", "funding": "debit" } } } } },
+    { "id": "cs_test_a1fixtureSession0004", "object": "checkout.session", "client_reference_id": "ffffffffffffffffffffffffffffffff", "payment_status": "unpaid", "status": "open",
+      "amount_total": 1890, "currency": "eur", "payment_link": "plink_1QfixtureLink0001", "mode": "payment", "created": 0 }
+  ]
+}

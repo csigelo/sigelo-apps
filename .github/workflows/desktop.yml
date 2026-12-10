@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The desktop app (apps/desktop, Tauri 2), built from this commit on the three systems' runners: Linux (AppImage,
+# .deb), Windows (.exe installer, .msi), macOS on Apple silicon (.dmg). Unsigned (macOS: an ad-hoc signature only, no
+# notarisation), each system's files with their SHA256SUMS as an artifact. No release step and no secret: a release
+# of these files is a separate, signed step (apps/desktop/README.md). By hand, and on main when the app's files change.
+name: desktop
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/desktop/**'
+      - 'apps/web/platform-tauri.mjs'
+      - '.github/workflows/desktop.yml'
+permissions: {}
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # The shell's rules (core/, no Tauri) and the project's own checks, before three systems build it.
+  rules:
+    permissions: { contents: read }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (tag v7)
+        with: { node-version: '24' }
+      - run: cargo test --locked
+        working-directory: apps/desktop/core
+      - run: node apps/desktop/test-desktop.mjs
+
+  build:
+    needs: rules
+    permissions: { contents: read }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04: the oldest glibc and WebKitGTK 4.1 Tauri builds against, so the AppImage runs on more systems.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: 'appimage,deb' }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, bundles: 'nsis,msi' }
+          - { os: macos-15, target: aarch64-apple-darwin, bundles: 'dmg' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (tag v7)
+        with: { node-version: '24' }
+      - name: Linux libraries (WebKitGTK 4.1, the tray's appindicator)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          rustc --version
+      # Cargo's downloads and the build kept between runs, keyed on the lockfile.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 (tag v6)
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/desktop/src-tauri/target
+          key: desktop-${{ matrix.target }}-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: desktop-${{ matrix.target }}-
+      - name: the agent's sources (the protocol from npm; from ts/ where this tree has it)
+        run: |
+          [ ! -d ts ] || (cd ts && npm ci --ignore-scripts && npx tsc)
+          (cd apps/contact && npm ci --ignore-scripts)
+          (cd apps/agent && npm ci --ignore-scripts)
+      - name: the app's tools, its icons, Node (checked against node.json), the agent staged
+        working-directory: apps/desktop
+        run: |
+          npm ci --ignore-scripts
+          npx tauri icon ../../assets/brand/app-icon.svg -o src-tauri/icons
+          node fetch-node.mjs --target ${{ matrix.target }}
+          node stage-agent.mjs
+      - name: build, unsigned
+        working-directory: apps/desktop
+        run: npx tauri build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+      - name: the files and their SHA256SUMS
+        run: |
+          out="$RUNNER_TEMP/desktop"
+          mkdir -p "$out"
+          b="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          find "$b" -maxdepth 2 -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.dmg' \) -exec cp {} "$out/" \;
+          node apps/desktop/sums.mjs "$out"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 (tag v7)
+        with:
+          name: sigelo-desktop-${{ matrix.target }}
+          path: ${{ runner.temp }}/desktop
+          if-no-files-found: error
+          retention-days: 14

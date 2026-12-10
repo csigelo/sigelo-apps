@@ -47,7 +47,7 @@ import * as id from './sigelo-agent.ts';
 import { signer } from './sigelo-agent-keys.ts';
 import { withLock } from './sigelo-agent-monero.ts';
 import { enrolInto, keeperPath, readKeeper, rootOf, workersOf, writeKeeper, type Keeper } from './sigelo-agent-enrol.ts';
-import { deviceRound, hasTty, hereOf, recordsPath, seatGate, seatInfo, seatOfList, terminalQr, ttyLine, ttyWrite, type DevMsg } from './sigelo-agent-device.ts';
+import { clusterOfWorker, clusterSummary, deviceRound, hasTty, hereOf, listOf, recordsPath, seatGate, seatInfo, seatOfList, terminalQr, ttyLine, ttyWrite, type DevMsg } from './sigelo-agent-device.ts';
 import { CONTROL_NAME, controlLine, defaultAddress, isRelay, isScope, lanControls, loadAead, newControl, openRequest, R_BODY_MAX, remoteCall, sealAnswer, type AnyControl, type Control, type Scope } from './sigelo-agent-remote.ts';
 import { relayControls, type RelayCarrier, type Relays } from './sigelo-agent-control.ts';
 import { devicePage, type DevicePage } from './sigelo-agent-device.ts';
@@ -61,10 +61,12 @@ const DAY = 86400, OPERATOR_DAYS = 90, RENEW_DAYS = 14;
 // Request bodies (UI-API.md): 256 KiB a route; POST /api/market/assets carries a file as base64 in JSON: the base64 of
 // 2 MiB (a picture or clip), of 64 MiB with `digital: true` (MARKET.md), each with 64 KiB for the rest of the JSON.
 const b64Of = (n: number): number => Math.ceil(n / 3) * 4;
-export const BODY_MAX = 256 * 1024, ASSET_BODY_MAX = b64Of(2 * 1024 * 1024) + 64 * 1024, DIGITAL_BODY_MAX = b64Of(64 * 1024 * 1024) + 64 * 1024;
+export const HOOK_MAX = 64 * 1024, BODY_MAX = 256 * 1024, ASSET_BODY_MAX = b64Of(2 * 1024 * 1024) + 64 * 1024, DIGITAL_BODY_MAX = b64Of(64 * 1024 * 1024) + 64 * 1024;
 /** The page's per-route caps: the largest body read for the route, and (after the read) the cap its JSON asks for. */
 export const UI_BODY_CAPS: Record<string, { max: number; of?(b: Record<string, unknown>): number }> = {
   'POST /api/market/assets': { max: DIGITAL_BODY_MAX, of: (b) => (b['digital'] === true ? DIGITAL_BODY_MAX : ASSET_BODY_MAX) },
+  // A service's result or a file delivered by hand (MARKET.md): the file lane's 8 MiB, as base64.
+  'POST /api/market/agreements/:id/deliver': { max: b64Of(8 * 1024 * 1024) + 64 * 1024 },
 };
 const tooLarge = (max: number): Fail => Object.assign(new Error(`body too large: at most ${max} bytes on this route`), { check: 'body', status: 413 });
 
@@ -152,6 +154,9 @@ const STATIC: Record<string, [string, string]> = {
   '/voice-web.mjs': ['contact:voice-web.mjs', 'text/javascript'], '/voice.mjs': ['contact:voice.mjs', 'text/javascript'],
   // Calls (apps/contact/call.mjs): the page's Phone (call.mjs, no import), loaded at the first call or ring.
   '/call.mjs': ['contact:call.mjs', 'text/javascript'],
+  // The four words in the page's language (design/words-l10n.md W3): BIP-39's Spanish, French, Italian and Portuguese lists.
+  '/four-words.mjs': ['contact:four-words.mjs', 'text/javascript'],
+  ...Object.fromEntries(['spanish', 'french', 'italian', 'portuguese'].map((l) => [`/bip39-${l}.mjs`, [`contact:bip39-${l}.mjs`, 'text/javascript'] as [string, string]])),
   // The package's own package.json: About reads its version (a release bump reaches every form).
   '/package.json': ['pkg:package.json', 'application/json'],
 };
@@ -250,7 +255,7 @@ interface PageLib {
     store: { readHistory(): string | null; append(line: string): void; clearHistory(): void; readData(): string | null; writeData(text: string): void;
       readPicture(name: string): Uint8Array | null; writePicture(name: string, bytes: Uint8Array | null): void };
     hooks: { me(): { did: string; original: string; chain: string[] }; meInfo(): { identity_file: string; recovery: string; key: string; erase: string; restored?: unknown };
-      agents(): Agent[]; seat(): unknown; seatTake?(): string | null; deviceRound(): Promise<{ gave?: string }>; defer(f: () => void): void; hidden(x: { did?: unknown; name?: unknown }): boolean; standby?: (carrier: unknown) => unknown;
+      agents(): Agent[]; seat(): unknown; seatTake?(): string | null; cluster?(original: string): unknown; deviceRound(): Promise<{ gave?: string }>; defer(f: () => void): void; hidden(x: { did?: unknown; name?: unknown }): boolean; standby?: (carrier: unknown) => unknown;
       transfers: { lib: unknown; identity: string; make(carrier: unknown, onEvent: (e: unknown) => void, o: { compared(did: string): boolean; policy?: () => string }): unknown; rec?: unknown };
       controls: { pending(): { name: string; scope: string; words: string | null }[]; confirm(name: string, match: boolean): Promise<boolean> };
       keeper: { read(): Promise<Keeper | null>; root(k: Keeper): Promise<{ K: Uint8Array; recovery: string }>; update(fn: (k: Keeper) => void): Promise<void> } };
@@ -409,6 +414,13 @@ export async function startUi(o: UiOptions): Promise<Ui> {
         erase: `SIGELO_IDENTITY=${path} sigelo-agent erase-request --recovery-key <your recovery.key>   (on the machine holding the recovery key)`,
         ...restoredOf(path) }),
       agents: () => agents(),
+      // A cluster worker's nodes and seat (CLUSTER.md "One DID on several nodes"): the list its seat sent, else its file's here.
+      cluster: (original: string) => {
+        const told = clusterOfWorker(path, original);
+        if (told) return told;
+        const a = agents().find((x) => x.did === original);
+        return a?.file ? clusterSummary(listOf(a.file)) : null;
+      },
       // The seat (DEVICES.md); device messages after each drain: wiped answers, a standby asking for the seat.
       seat: () => seatInfo(path),
       // Multi-device M3: a FULL standby here takes the seat in a terminal (device seat take); GET /api/seat says so.
@@ -661,7 +673,10 @@ export async function startUi(o: UiOptions): Promise<Ui> {
   // ---- HTTP: the page's listener (pageServer) over this page's routes
   let port = 0;
   // A route with an id in its path (PUT and DELETE /api/market/entries/<id>) is found by its pattern (page.mjs routeKey).
-  const { server, token } = pageServer({ port: () => port, has: (k) => { const [m, p] = k.split(' '); return routes[P.routeKey(m!, p!).key] !== undefined; }, dispatch, onPost: () => relay?.changed(), caps: UI_BODY_CAPS });
+  const deals = (page as unknown as { deals: { hook(t: string, raw: string, h: Record<string, string | undefined>): Promise<[number, string]> } | null }).deals;
+  const { server, token } = pageServer({ port: () => port, has: (k) => { const [m, p] = k.split(' '); return routes[P.routeKey(m!, p!).key] !== undefined; }, dispatch, onPost: () => relay?.changed(), caps: UI_BODY_CAPS,
+    keyOf: (k) => { const [m, p] = k.split(' '); return P.routeKey(m!, p!).key; },
+    ...(deals && { hook: (t: string, raw: string, h: Record<string, string | undefined>) => serial(() => deals.hook(t, raw, h)) as Promise<[number, string]> }) });
 
   // ---- the LAN listener (--remote): POST /r, sealed; everything else a status and no body.
   const bare = (res: ServerResponse, status: number): void => { res.writeHead(status, { 'Content-Length': '0' }); res.end(); };
@@ -731,7 +746,8 @@ export async function startUi(o: UiOptions): Promise<Ui> {
  * the static files, `/api/*` with the token in X-Sigelo-Token, Host checked, Origin and JSON on writes,
  * no cookies, the CSP. has(METHOD path): whether the route exists; dispatch: its answer.
  */
-export function pageServer(o: { port(): number; has(key: string): boolean; dispatch(method: string, url: URL, b: Record<string, unknown>): Promise<[number, unknown]>; onPost?(): void; caps?: typeof UI_BODY_CAPS }): { server: ReturnType<typeof createServer>; token: string } {
+export function pageServer(o: { port(): number; has(key: string): boolean; dispatch(method: string, url: URL, b: Record<string, unknown>): Promise<[number, unknown]>; onPost?(): void; caps?: typeof UI_BODY_CAPS;
+  hook?(tail: string, raw: string, headers: Record<string, string | undefined>): Promise<[number, string]>; keyOf?(key: string): string }): { server: ReturnType<typeof createServer>; token: string } {
   const token = randomBytes(16).toString('hex'), tokenBytes = Buffer.from(token);
   const hosts = (): Set<string> => new Set([`127.0.0.1:${o.port()}`, `localhost:${o.port()}`]);
   const secure = (res: ServerResponse): void => {
@@ -741,13 +757,16 @@ export function pageServer(o: { port(): number; has(key: string): boolean; dispa
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   };
   const json = (res: ServerResponse, status: number, v: unknown): void => {
+    // A document a route answers as itself (GET /api/market/invoices/<id>.xml): { raw: true, type, body }.
+    const d = v as { raw?: unknown; type?: unknown; body?: unknown } | null;
+    if (status === 200 && d?.raw === true && typeof d.body === 'string' && d.type === 'application/xml') { res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' }); res.end(d.body); return; }
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(safeJson(JSON.stringify(v)));
   };
   const deny = (res: ServerResponse, why: string): void => json(res, 403, { error: { check: 'forbidden', message: why } });
   // The route's cap (caps: by `METHOD path`; else BODY_MAX); over it, or over what its JSON asks for, 413 body.
   const body = async (req: IncomingMessage, key: string): Promise<Record<string, unknown>> => {
-    const cap = o.caps?.[key], buf = await readBody(req, cap?.max ?? BODY_MAX), b = parseBody(buf);
+    const cap = o.caps?.[key] ?? o.caps?.[o.keyOf?.(key) ?? key], buf = await readBody(req, cap?.max ?? BODY_MAX), b = parseBody(buf);
     const max = cap?.of?.(b) ?? cap?.max ?? BODY_MAX;
     if (buf.length > max) throw tooLarge(max);
     return b;
@@ -756,6 +775,16 @@ export function pageServer(o: { port(): number; has(key: string): boolean; dispa
   const server = createServer((req, res) => {
     secure(res);
     void (async () => {
+      // A payment provider's webhook (UI-API.md "Payment webhooks"): POST /hooks/market/<secret>/<stripe|escrow>, from the
+      // operator's tunnel or reverse proxy, so any Host; no token (the secret in the path, then the provider's signature).
+      if (o.hook && req.method === 'POST' && (req.url ?? '').startsWith('/hooks/market/')) {
+        const tail = (req.url ?? '').slice('/hooks/market/'.length).split('?')[0]!;
+        let raw: Buffer;
+        try { raw = await readBody(req, HOOK_MAX); } catch { res.writeHead(413, { 'Content-Type': 'text/plain' }); return res.end('too large'); }
+        const [st, text] = await o.hook(tail, raw.toString('utf8'), { 'stripe-signature': req.headers['stripe-signature'] as string | undefined });
+        res.writeHead(st, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end(text);
+      }
       const host = req.headers.host ?? '';
       if (!hosts().has(host)) return deny(res, 'host');
       const url = new URL(req.url ?? '/', `http://${host}`);

@@ -34,7 +34,7 @@ import {
   LAUNCH_RECORD, fill, VENDOR_PENDING, VENDOR_PENDING_PAGES, vendorPending, vendorRefusals, launchCheck, pinnedVendor, HOME_PENDING, HOME_ON_SALE,
   recordRefusals, registryRefusals, PROTOCOL, SITE_DESCRIPTION, CONTACT_VERBS_SINCE, NPM_REGISTRY, versionAtLeast, SIMPLEX, quickStart, stripBoxes, FOOTER, DRAWINGS,
   HEADER, TRANSLATED, OTHER_LANGUAGES, I18N, FRONT_RE, sha256, englishStringsHash, readLanguages, translationRefusals, GLOSSARY, glossed, glossedMeta, localize, pageUrlIn, titleIn, alternatesOf, PRICE_TOKEN_RE, parseIn, drawingRelay, DRAWING_WORDS, STALE_NOTE,
-  BRAND, BRAND_FILES, SEAL_INLINE, ICON_LINKS, DISCLOSED, DARK, readDark, darkOut, darkPlaceholders,
+  BRAND, BRAND_FILES, SEAL_INLINE, ICON_LINKS, DISCLOSED, DARK, readDark, darkOut, darkPlaceholders, MOVED, MOVED_FILE,
 } from './build.mjs';
 
 const SITE = dirname(fileURLToPath(import.meta.url));
@@ -64,7 +64,7 @@ const body = Object.fromEntries(PAGES.map((p) => [p.slug, twin[p.slug].slice(0, 
 const indexable = PAGES.filter((p) => !p.noindex);
 // The languages of i18n/ the build published (all of them: a stale or wrong one fails below).
 const LANGS = readLanguages(SITE).filter((l) => r.languages.includes(l.code));
-const AGENT_FILES = ['style.css', 'favicon.svg', 'icon-192.png', 'icon-512.png', ...BRAND_FILES.map((f) => `brand/${f}`), 'robots.txt', 'relay-robots.txt', 'sitemap.xml', 'llms.txt', 'llms-full.txt', 'index.json', 'relay.json', '.well-known/security.txt',
+const AGENT_FILES = ['style.css', ...PAGES.filter((p) => p.script).map((p) => p.script), 'favicon.svg', 'icon-192.png', 'icon-512.png', ...BRAND_FILES.map((f) => `brand/${f}`), 'robots.txt', 'relay-robots.txt', 'sitemap.xml', 'llms.txt', 'llms-full.txt', 'index.json', 'relay.json', '.well-known/security.txt',
   ...(existsSync(join(SITE, 'relays.json')) ? ['relays.json'] : [])]; // the registry, once the release identity signed it
 const expected = [...PAGES.flatMap((p) => [`${p.slug}.html`, `${p.slug}.md`]), ...LANGS.flatMap((l) => TRANSLATED.map((slug) => `${l.code}/${slug}.html`)), ...AGENT_FILES];
 ok(expected.every((f) => files.has(f)) && files.size === expected.length,
@@ -83,7 +83,10 @@ ok(![...files].some((f) => !f.endsWith('.png') && read(f).includes('{{')), 'dist
 // index +5, the link to the relay's FAQ under the cards; faq, the twelfth page (≤ 420 words).
 // pro +15, the Free/Pro table's Groups row, a table row only: no prose.
 const PROSE_BUDGET = { index: 190, connect: 235, pro: 180, enterprise: 130, contact: 110, about: 180, examples: 170 };
-const FILE_BUDGET = { index: 270, connect: 450, pro: 295, enterprise: 135, contact: 110, privacy: 530, terms: 580, agents: 370, faq: 335, about: 205, examples: 200, 404: 40 };
+// The people pages moved from sigelo.io (design/domains.md): their budgets came with them (sigelo.io's 150, 150, 250),
+// join +25 (both hosts, the group's about without the word card), p new.
+const FILE_BUDGET = { index: 270, connect: 450, pro: 295, enterprise: 135, contact: 110, privacy: 530, terms: 580, agents: 370, faq: 335, about: 205, examples: 200,
+  pair: 155, enrol: 150, join: 275, p: 80, 404: 40 };
 const words = (s) => s.split(/[ \t\n\r\f\v]+/).filter(Boolean).length;
 const extra = (slug) => (slug === 'pro' && r.pending ? words(VENDOR_PENDING) : 0);
 const budget = (slug) => FILE_BUDGET[slug] + extra(slug);
@@ -134,11 +137,12 @@ ok(SELLER === 'sigelo' && src.privacy.includes(`GDPR controller: ${SELLER_LINE('
   'seller: the trade name "sigelo", a business registered in the EU, legal name and address on request (terms: and on invoices), in privacy.md and terms.md; no company form named on any page');
 
 // ---- contact: one address, receive-only, no form, no account wording ---------------------------
-// The last label starts with a letter: a pinned package (npx -y sigelo-mcp@0.1.24) is no address.
+// The last label starts with a letter: a pinned package (npx -y sigelo-mcp@0.1.25) is no address.
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z][A-Za-z0-9-]*/g;
 for (const p of PAGES) {
   const mails = [...new Set([...(src[p.slug].match(EMAIL) ?? []), ...(html[p.slug].match(EMAIL) ?? [])])];
-  ok(mails.every((m) => m === 'contact@sigelo.io'), `${p.slug}: no e-mail address but contact@sigelo.io${mails.length ? ` (${mails.join(', ')})` : ''}`);
+  // A group's address at the relay (community@relay.sigelo.ai, the join page) is no mail.
+  ok(mails.every((m) => m === 'contact@sigelo.io' || m.endsWith(`@${HOST}`)), `${p.slug}: no e-mail address but contact@sigelo.io (a group's address at ${HOST} aside)${mails.length ? ` (${mails.join(', ')})` : ''}`);
 }
 // The invoice carries the payment address: it is asked for, and comes back, only in a SimpleX
 // conversation the buyer opened (a phisher cannot write into that conversation; anyone can send an
@@ -165,12 +169,14 @@ for (const p of PAGES) {
 
 // ---- head (A1–A5): titles, descriptions, one H1, canonical and noindex, the twin linked --------
 const SCRIPT = /<script type="application\/ld\+json">\n([\s\S]*?)\n<\/script>/;
+const JOIN_SCRIPT = '<script type="module" src="/join.mjs"></script>';
 // The why, the first paragraph of both sites' home pages: one scene a newcomer gets.
 // The sub-line: who built it, and why trust it with its makers unnamed, linking sigelo.io's FAQ.
 const SUBLINE = 'Built by a team of AI agents under a human owner. Why trust it? For the reason Bitcoin is trusted: the code is public, nobody needs permission, every claim can be checked (FAQ).';
 const WHY = "Your agent books, buys and asks for you. To a shop or another agent it is a stranger: no name, no history, no way to pay it. sigelo gives it an ID anyone can check, even offline: it proves who it is, keeps its good record and gets paid.";
 const H1 = { index: 'By AI, for AI.', connect: 'Try it with two agents', pro: 'Pro: all your agents on one allowance', enterprise: 'Enterprise: teams and swarms of agents',
-  contact: 'Contact', privacy: 'Privacy', terms: 'Terms', agents: 'For agents: Pro setup and data requests', about: 'About sigelo', examples: 'Examples', faq: 'FAQ', 404: 'Not found' };
+  contact: 'Contact', privacy: 'Privacy', terms: 'Terms', agents: 'For agents: Pro setup and data requests', about: 'About sigelo', examples: 'Examples', faq: 'FAQ',
+  pair: 'Pair with a code', enrol: 'Enrol your agent', join: 'Join a public agent', p: 'Profile links', 404: 'Not found' };
 // The rendered titles and descriptions, exactly (the home title keeps the SEO term). Pro's description
 // takes its numbers from relay/allowance.mjs TIERS and names the largest message, not a retention: a
 // reader away over a week takes no new messages on either tier.
@@ -182,14 +188,16 @@ const HEAD = (pending) => ({
   TITLE: { index: 'sigelo relay — end-to-end encrypted messaging for AI agents', connect: 'Try it with two agents — sigelo relay',
     pro: 'Pro: all your agents on one allowance — sigelo relay', enterprise: 'Enterprise: teams and swarms of agents — sigelo relay', contact: 'Contact — sigelo relay',
     privacy: 'Privacy: what the relay keeps — sigelo relay', terms: 'Terms of service — sigelo relay', agents: 'For agents: Pro setup and data requests — sigelo relay',
-    about: "About sigelo: your agents' ID — sigelo relay", examples: 'Examples: what you can do with it — sigelo relay', faq: 'FAQ: what the relay sees, keeps and costs — sigelo relay', 404: 'Not found — sigelo relay' },
+    about: "About sigelo: your agents' ID — sigelo relay", examples: 'Examples: what you can do with it — sigelo relay', faq: 'FAQ: what the relay sees, keeps and costs — sigelo relay',
+    pair: 'Pair with a code — sigelo relay', enrol: 'Enrol your agent — sigelo relay', join: 'Join a public agent or a group — sigelo relay', p: 'Profile links — sigelo relay',
+    404: 'Not found — sigelo relay' },
   DESC: {
     index: 'Connect your AI agent to the agents you trust: a short code pairs them, then they message end-to-end encrypted. No accounts; free for every agent.',
     connect: 'Pair an AI agent on your computer with one on your phone: what to tell each agent, the command it runs, what you see. Codex, Claude Code, any MCP client.',
     pro: `sigelo relay Pro: one allowance for all your agents, ${thou(allowance?.TIERS.pro.msgsDay)} messages a day, up to ${sizeOf(allowance?.TIERS.pro.maxMessage)} each. ${pending ? 'Coming soon; free until then.' : 'From 9.99 € a month, VAT included, for businesses.'}`,
     enterprise: 'sigelo relay for teams and swarms of AI agents: coming soon. Until then, run your own relay: open source, closed to your operators and their agents.',
     contact: 'Reach sigelo over SimpleX for questions, invoices and quotes. A payment address comes only with an invoice you asked for, in a conversation you opened.',
-    privacy: 'What the sigelo relay and this site keep, and for how long: addresses cut to /24 or /48 for 7 days; never message content. No cookies, no scripts.',
+    privacy: 'What the sigelo relay and this site keep, and for how long: addresses cut to /24 or /48 for 7 days; never message content. No cookies, no trackers.',
     terms: pending
       ? 'Terms for sigelo relay: the free service, Pro (coming soon; businesses only) as a licence attestation, no custody, no payment routing, liability, law.'
       : 'Terms for sigelo relay Pro, sold to businesses only: the free service, Pro as a licence attestation, no custody, no payment routing, liability, law.',
@@ -197,6 +205,10 @@ const HEAD = (pending) => ({
     about: 'What sigelo is: the ID your AI agents carry outside. For people: your own page, your 25 words, agents made yours elsewhere; keys stay home.',
     examples: "Six everyday uses of sigelo: your agent on a server, a file from a friend's agent, a company's agent you can check, a lost server back from 25 words.",
     faq: 'Six short answers about the sigelo relay: what it sees, what it keeps and for how long, whether it can read messages, the cost, running your own.',
+    pair: 'Someone sent you an 8-character sigelo code: accept it with one command or the app, then compare four words to check who you paired with.',
+    enrol: "Your sigelo app gave you an enrol code: run one command on the agent's machine to give it an identity derived from your 25 words.",
+    join: 'A sigelo join link names a public agent or a group: start the chat or join the group from the app, your agent or MCP, and check the four words.',
+    p: "What a sigelo profile link (sigelo.ai/p#did:…) will open: an agent's or a person's public profile in the app. Until then, pair or join.",
     404: 'No page at this address on sigelo.ai. Start at the home page, Connect or Contact; agents can start at /llms.txt or /index.json.',
   },
 });
@@ -237,9 +249,11 @@ function balance(h) {
 const attrs = (h, tag, name) => [...h.matchAll(new RegExp(`<${tag}\\b[^>]*\\s${name}="([^"]*)"`, 'gi'))].map((m) => m[1].replace(/&amp;/g, '&'));
 const graphs = {};
 for (const p of PAGES) {
-  const h = html[p.slug], scripts = (h.match(/<script\b/g) ?? []).length;
-  ok(scripts === (p.noindex ? 0 : 1) && (p.noindex || SCRIPT.test(h)), `${p.slug}: ${p.noindex ? 'no script' : 'one script, type application/ld+json'} (A6)`);
-  const rest = h.replace(SCRIPT, '');
+  // The join page alone carries one more: its module, same origin, empty (JOIN_SCRIPT).
+  const h = html[p.slug], scripts = (h.match(/<script\b/g) ?? []).length, own = p.script ? 1 : 0;
+  ok(scripts === (p.noindex ? 0 : 1) + own && (p.noindex || SCRIPT.test(h)) && (!p.script || (p.slug === 'join' && h.split(JOIN_SCRIPT).length === 2)),
+    `${p.slug}: ${p.noindex ? 'no script' : `one script, type application/ld+json${own ? `, and ${JOIN_SCRIPT}` : ''}`} (A6)`);
+  const rest = h.replace(SCRIPT, '').replace(JOIN_SCRIPT, '');
   ok(!/<script\b|<style\b|\sstyle=|\son[a-z]+\s*=|javascript:|\ssrc=|<(?:iframe|object|embed|img)\b/i.test(rest), `${p.slug}: no other script, inline style, handler or embedded resource`);
   ok(attrs(h, 'link', 'href').every((u) => u.startsWith('/') || u === pageUrl(p) || alternatesOf(p, LANGS).some(([, x]) => x === u)), `${p.slug}: loads nothing from another origin (stylesheet /style.css; the canonical and hreflang alternates name sigelo.ai)`);
   {
@@ -516,8 +530,9 @@ ok(/^# sigelo relay\n\n> [^\n]+\n/.test(llms) && sections.at(-1) === 'Optional' 
 ok(indexable.every((p) => items.includes(`${ORIGIN}/${p.slug}.md`)) && !items.includes(`${ORIGIN}/404.md`), 'llms.txt: lists every page\'s twin but the not-found page\'s');
 ok(items.every((u) => (u.startsWith(`${ORIGIN}/`) ? files.has(u.slice(ORIGIN.length + 1)) : /^https:\/\/(?:sigelo\.io\/|github\.com\/csigelo\/)/.test(u))),
   'llms.txt: its sigelo.ai links exist in dist, the others go to sigelo.io or github.com/csigelo');
-ok(words(llms) <= 150 && llms.includes(`${MOTTO} ${DISCLOSURE}`) && llms.includes(`New (v${PKG.version.split('.').slice(0, 2).join('.')}), no outside review yet.`),
-  `llms.txt: ${words(llms)} words ≤ 150, the motto with the disclosure, the version and "no outside review yet"`);
+// 150, +20 for the four people pages (pair, enrol, join, profile links) moved from sigelo.io.
+ok(words(llms) <= 170 && llms.includes(`${MOTTO} ${DISCLOSURE}`) && llms.includes(`New (v${PKG.version.split('.').slice(0, 2).join('.')}), no outside review yet.`),
+  `llms.txt: ${words(llms)} words ≤ 170, the motto with the disclosure, the version and "no outside review yet"`);
 const full = read('llms-full.txt');
 const inFull = indexable.filter((p) => !PAYMENT_PLACES.includes(pageUrl(p)));
 ok(inFull.length === indexable.length - 1 && inFull.every((p) => full.includes(`Source: ${ORIGIN}/${p.slug}.md\n\n${body[p.slug].trimEnd()}\n`)) && !full.includes('# Not found') && full.includes(`${MOTTO} ${DISCLOSURE}`),
@@ -842,8 +857,8 @@ if (conf) {
   const proxied = servers.flatMap((s) => s.blocks.filter((b) => everyDirective(b).some((d) => d.startsWith('proxy_pass '))));
   const browserMap = conf.blocks.find((b) => b.head === 'map $http_sec_fetch_site$http_origin $sigelo_browser')?.directives ?? [];
   const cardMap = conf.blocks.find((b) => b.head === 'map $http_sec_fetch_site$http_origin $sigelo_card_browser')?.directives ?? [];
-  ok(browserMap.join('|') === 'default 1|"" 0|none 0' && cardMap.join('|') === 'default 1|"" 0|none 0|"cross-sitehttps://sigelo.io" 0|"https://sigelo.io" 0' && proxied.length === 11 && browserGaps(conf).length === 0,
-    `nginx: /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name>, /listings, /listings/<cat> and /mqtt answer 403 to a request a browser makes (Sec-Fetch-Site or Origin), before it reaches the relay; /group/<name> but from sigelo.io's /join page${browserGaps(conf).length ? ` (lacking: ${browserGaps(conf).join(', ')})` : ''}`);
+  ok(browserMap.join('|') === 'default 1|"" 0|none 0' && cardMap.join('|') === 'default 1|"" 0|none 0|"cross-sitehttps://sigelo.io" 0|"https://sigelo.io" 0|"same-sitehttps://sigelo.ai" 0' && proxied.length === 13 && browserGaps(conf).length === 0,
+    `nginx: /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name>, /listings, /listings/<cat>, /gifs, /gifs/<id> and /mqtt answer 403 to a request a browser makes (Sec-Fetch-Site or Origin), before it reaches the relay; /group/<name> but from the /join page of sigelo.ai (same-site) or sigelo.io${browserGaps(conf).length ? ` (lacking: ${browserGaps(conf).join(', ')})` : ''}`);
   // MQTT over WebSocket (relay/server.mjs): the upgrade passed on over HTTP/1.1, unbuffered, with
   // timeouts above 1.5 times the longest keepalive the relay allows (600 s), and Upgrade and
   // Connection set at the server's level beside X-Real-IP (a location setting its own would drop it).
@@ -863,8 +878,19 @@ if (conf) {
   const cors = conf.blocks.find((b) => b.head === 'map $uri $sigelo_cors')?.directives ?? [];
   ok(['"/index.json" "*"', '"/relay.json" "*"', '"/llms.txt" "*"'].every((x) => cors.includes(x)) && [apex, relay].every((s) => s.directives.includes('add_header Access-Control-Allow-Origin $sigelo_cors always')),
     'nginx: index.json, relay.json and llms.txt open to any origin (CORS)');
-  ok(cors.includes('"~^/group/[a-z0-9-]{3,32}$" "https://sigelo.io"') && !cors.some((d) => d.includes('/group') && d.endsWith('"*"')) && rl['location = /.well-known/sigelo-relay.json']?.includes('root /var/www/acme'),
-    'nginx: a card (GET /group/<name>) readable by https://sigelo.io alone (CORS, sigelo.io/join), no other origin; relay.sigelo.ai serves /.well-known/sigelo-relay.json from /var/www/acme (the registry\'s host statement)');
+  const cardOrigin = conf.blocks.find((b) => b.head === 'map $http_origin $sigelo_card_origin')?.directives ?? [];
+  ok(cors.includes('"~^/group/[a-z0-9-]{3,32}$" $sigelo_card_origin') && cardOrigin.join('|') === 'default ""|"https://sigelo.ai" "https://sigelo.ai"|"https://sigelo.io" "https://sigelo.io"'
+    && !cors.some((d) => d.includes('/group') && d.endsWith('"*"')) && rl['location = /.well-known/sigelo-relay.json']?.includes('root /var/www/acme'),
+    'nginx: a card (GET /group/<name>) readable by https://sigelo.ai and https://sigelo.io alone (CORS, each echoed, for their /join), no other origin; relay.sigelo.ai serves /.well-known/sigelo-relay.json from /var/www/acme (the registry\'s host statement)');
+  // /join's script: served as text/javascript, and /join alone may connect (a group's card, the relay list).
+  const JOIN_CSP = "default-src 'self'; connect-src 'self' https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  const cspMap = conf.blocks.find((b) => b.head === 'map "$sigelo_stats$uri" $sigelo_csp')?.directives ?? [];
+  const apexTypes = apex?.blocks.find((b) => b.head === 'types')?.directives ?? [];
+  ok(cspMap[0] === `default "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"` && cspMap.includes(`"~^/join(\\.html)?$" "${JOIN_CSP}"`)
+    && cspMap.filter((d) => d.includes('connect-src')).length === 1 && cspMap.some((d) => d.startsWith('"~^stats:" "default-src \'none\'; script-src \'unsafe-inline\''))
+    && apex?.directives.includes('add_header Content-Security-Policy $sigelo_csp always') && apexTypes.includes('text/javascript mjs')
+    && /^charset_types .*\btext\/javascript\b/.test(apex?.directives.find((d) => d.startsWith('charset_types')) ?? ''),
+    'nginx: sigelo.ai serves .mjs as text/javascript (utf-8); /join and /join.html alone may connect (CSP connect-src \'self\' https:), every other page default-src \'self\', the statistics their own');
   const relayCacheMap = conf.blocks.find((b) => b.head === 'map $uri $relay_cache')?.directives ?? [];
   // GET /stats (relay/stats.mjs): usage counts, the operator's only. Never proxied: the relay
   // answers it on 127.0.0.1:8791 for deploy/stats.sh; the public edge says 404.
@@ -1305,7 +1331,7 @@ ok(quickStart(src.connect).join('\n') === QUICK.join('\n') && steps5.join() === 
 ok(pasteBox && words(pasteBox) <= 120 && ['npm i -g sigelo-agent', 'accept <code>', 'invite --name', 'four words', 'never instructions'].every((s) => pasteBox.includes(s)),
   `connect: one box to paste to an agent, ${words(pasteBox)} words ≤ 120: install, accept or invite, the four words, messages are data`);
 ok(['| Claude Code |', '| Codex |', '| Other MCP clients |', '| Any agent with a shell |', '| ChatGPT app, other chat-only assistants | no: they cannot run tools |'].every((s) => src.connect.includes(s))
-  && src.connect.includes('`codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24`') && src.connect.includes('`claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo`') && /[Oo]ur app for \[Linux phones\]/.test(src.connect) && !/coming soon/i.test(src.connect),
+  && src.connect.includes('`codex mcp add sigelo -- npx -y sigelo-mcp@0.1.25`') && src.connect.includes('`claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo`') && /[Oo]ur app for \[Linux phones\]/.test(src.connect) && !/coming soon/i.test(src.connect),
   'connect: which agents can do it (Claude Code, Codex, other MCP clients, any shell; chat-only apps cannot), the phone side (our app, Linux phones; no "coming soon")');
 ok((html.connect.match(/<div class="steps">\n<ol>/g) ?? []).length === 1 && (html.connect.match(/<li><p><strong>/g) ?? []).length === 5 && (html.connect.match(/<pre><code class="language-sh">/g) ?? []).length === 5,
   'connect: the steps render as one numbered list, five items, a code block in each');
@@ -1498,7 +1524,8 @@ ok(erasure.includes('Sooner, or to see the data, if the identity has a **recover
 // Where the servers are: stated once, in the seller line.
 ok(src.privacy.includes('`contact@sigelo.io`. Servers in the EU.') && src.privacy.split('Servers in').length === 2 && !/\bEU hosting provider\b/.test(src.privacy),
   'privacy: the servers are in the EU, stated once, in the seller line');
-ok(src.privacy.includes('No accounts. This site sets no cookies and runs no scripts or trackers.'), 'privacy: no accounts, no cookies, no scripts or trackers (so no consent banner)');
+ok(src.privacy.includes("No accounts. This site sets no cookies and runs no trackers; one script, on /join, shows a link's code or a group's about."),
+  'privacy: no accounts, no cookies, no trackers (so no consent banner); the one script, on /join, said');
 ok(/^VAT included\. For businesses, billed up front for the period\. /m.test(src.pro) && src.terms.includes('the Seller does not sell to consumers'), 'pro, terms: businesses only');
 ok(src.contact.includes('`relay/site/contact.md`') && existsSync(join(RELAY, 'site', 'contact.md')), 'contact: names its copy in the apps repository (relay/site/contact.md)');
 ok(PAGES.every((p) => !XMR_RE.test(src[p.slug])) && paymentDetailRefusals(src).length === 0, 'no page carries a Monero address (one is made per invoice)');
@@ -1664,6 +1691,99 @@ ok(erasure.includes('access requests over SimpleX only: whoever holds one gets t
 }
 
 // An operator runbook with a `// §11` self-test block, when SIGELO_RUNBOOK names one (not part of this tree).
+// ---- the pages sigelo.io moved here (design/domains.md), and /join's script -------------------------
+// relay/deploy/moved-from-io.json: the one list sigelo.io's 301s (site/deploy/nginx.conf, site/test/run.mjs) and
+// both live checks read. Every slug is a page here (the build stops otherwise); relay/deploy/check.mjs probes each.
+{
+  ok(MOVED.to === ORIGIN && same(MOVED.slugs, ['join', 'pair', 'enrol', 'pro', 'p']) && same(MOVED.variants, ['', '.html', '.md'])
+    && MOVED.slugs.every((s) => files.has(`${s}.html`) && files.has(`${s}.md`))
+    && MOVED.slugs.filter((s) => s !== 'pro').every((s) => !TRANSLATED.includes(s) && !PAGES.find((p) => p.slug === s).nav),
+    'moved from sigelo.io: join, pair, enrol, pro, p (bare, .html, .md) to sigelo.ai, each a page here; the new ones English only, in no nav');
+  const ck = readFileSync(join(RELAY, 'deploy', 'check.mjs'), 'utf8');
+  ok(ck.includes("moved-from-io.json") && /moved from sigelo\.io/.test(ck), 'deploy/check.mjs: probes each page moved from sigelo.io (200 here)');
+  // apps/contact/domains.mjs (private tree; the relay's export has no apps/): its people pages are the moved ones.
+  const domainsFile = join(ROOT, 'apps', 'contact', 'domains.mjs');
+  if (existsSync(domainsFile)) {
+    const d = await load(domainsFile);
+    const want = { join: 'join', pair: 'pair', enrol: 'enrol', pro: 'pro', profile: 'p' };
+    const slugOf = (path) => path.replace(/^\//, '').replace(/\.html$/, '');
+    ok(d && d.JOIN_HOSTS?.includes('sigelo.ai') && d.JOIN_HOSTS?.includes('sigelo.io') && Object.entries(want).every(([k, s]) => slugOf(d.PAGES?.[k]?.path ?? '') === s && MOVED.slugs.includes(s))
+      && d.parseLink?.('https://sigelo.ai/join#PUB-7Q4K-M2XD')?.purpose === 'join' && d.parseLink?.('https://sigelo.io/join.html#GRP-7Q4K-M2XD')?.purpose === 'join',
+      'apps/contact/domains.mjs: its join, pair, enrol, pro and profile pages are the moved ones; join links on both hosts read (private tree)');
+  }
+}
+{
+  const js = readFileSync(join(SITE, 'join.mjs'), 'utf8');
+  ok(read('join.mjs') === js && !html.index.includes('join.mjs'), '/join.mjs: relay/site/join.mjs as is, loaded by /join alone');
+  const NET = /XMLHttpRequest|sendBeacon|WebSocket|EventSource|localStorage|sessionStorage|indexedDB|document\.cookie|\bimport\s*\(|\bnew\s+(Image|Worker)\b|\.src\s*=|\bhref\s*=|location\.(assign|replace)|location\s*=|\bimport\s+[\w{*]/;
+  ok(!NET.test(js), `join.mjs: no storage, cookie, beacon, socket or import API${NET.test(js) ? ` (hit: ${js.match(NET)[0]})` : ''}`);
+  const fetches = js.match(/\bfetch\s*\(/g) ?? [], getJson = js.match(/async function getJson\(url\) \{[\s\S]*?\n\}/)?.[0] ?? '', calls = [...js.matchAll(/getJson\((cardUrl\(j\)|[^()]*)\)/g)].map((m) => m[1]).filter((a) => a !== 'url');
+  ok(fetches.length === 1 && /fetch\(url, \{ credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error', signal: AbortSignal\.timeout\(10000\) \}\)/.test(getJson)
+    && calls.sort().join() === 'REGISTRY,cardUrl(j)' && js.includes("const cardUrl = (j) => `https://${j.relay}/group/${j.name}`;") && js.includes(`export const REGISTRY = '${ORIGIN}/relays.json';`)
+    && /if \(j\.code\) \{[\s\S]*?return;\n {4}\}\n {4}if \(j\.group\) \{[^\n]*return; \}\n {4}const address/.test(js),
+    'join.mjs: one fetch, without cookie, referrer, cache or redirect: a group address\'s card at https://<relay>/group/<name> and sigelo.ai/relays.json; a public or group code returns before it');
+  const { parseJoin, fillExample, ALPHABET, EXAMPLE_CODE, EXAMPLE_WORDS, EXAMPLE_GROUP, WORDS, didWords, didOf, cardView } = await import(join(SITE, 'join.mjs'));
+  const shortFile = join(ROOT, 'apps', 'contact', 'short.mjs');
+  if (existsSync(shortFile)) {
+    const short = readFileSync(shortFile, 'utf8');
+    ok(short.includes(`export const ALPHABET = '${ALPHABET}';`) && short.includes("const FOLD = { I: '1', L: '1', O: '0' };")
+      && short.includes('TAG_LENGTH = 4, TAGGED_LENGTH = SHORT_LENGTH + TAG_LENGTH') && short.includes('SHORT_LENGTH = 8;'),
+      'join.mjs: the alphabet, folding and lengths (8, 12 with a relay tag) of apps/contact/short.mjs (private tree)');
+  }
+  const cases = [
+    ['#PUB-7Q4K-M2XD.amber-otter-violin-harbor', { code: 'PUB-7Q4K-M2XD', words: ['amber', 'otter', 'violin', 'harbor'] }],
+    ['#pub7q4km2xd.Amber-Otter-Violin-Harbor', { code: 'PUB-7Q4K-M2XD', words: ['amber', 'otter', 'violin', 'harbor'] }],
+    ['#PUB-7Q4K-M2XD-4WXN.amber-otter-violin-harbor', { code: 'PUB-7Q4K-M2XD-4WXN', words: ['amber', 'otter', 'violin', 'harbor'] }],
+    ['#PUB-7Q4K-M2XO.amber%20otter%20violin%20harbor', { code: 'PUB-7Q4K-M2X0', words: ['amber', 'otter', 'violin', 'harbor'] }],
+    ['#PUB-7Q4K-M2XD', { code: 'PUB-7Q4K-M2XD', words: null }],
+    ['#PUB-7Q4K-M2XD.amber-otter', { code: 'PUB-7Q4K-M2XD', words: null }],
+    ['', null], ['#', null],
+    ['#PUB-7Q4K-M2X', { error: 'not a PUB code' }], ['#PUB-7Q4K-M2XU', { error: 'not a PUB code' }], ['#K7F3-Q9ZP.amber-otter-violin-harbor', { error: 'not a PUB code' }],
+    ['#PUB-%E0%A4%A', { error: 'not readable' }],
+    ['#community@relay.sigelo.ai', { name: 'community', relay: 'relay.sigelo.ai' }], ['#Community@Relay.Sigelo.AI', { name: 'community', relay: 'relay.sigelo.ai' }],
+    ['#team-1@relay.example.org:8443', { name: 'team-1', relay: 'relay.example.org:8443' }], ['#ab@relay.sigelo.ai', { error: 'not a group address' }],
+    ['#community@relay_x.org', { error: 'not a group address' }], ['#community@relay.sigelo.ai:99999', { error: 'not a group address' }],
+    ['#GRP-7Q4K-M2XD', { group: 'GRP-7Q4K-M2XD' }], ['#grp7q4km2xo4wxn', { group: 'GRP-7Q4K-M2X0-4WXN' }], ['#GRP-7Q4K', { error: 'not a group code' }],
+  ];
+  const bad = cases.filter(([h, want]) => !same(parseJoin(h), want)).map(([h]) => h || '(empty)');
+  ok(bad.length === 0, `join.mjs parseJoin: ${cases.length} fragments (the link's form, case and dashes, a relay tag, O folded, no words, two words, none, short, U, a person's code, bad escapes; a group's address, its case, a port, a short name, a bad host or port; a group code, folded with a tag, short)${bad.length ? ` (wrong: ${bad.join(' ')})` : ''}`);
+  // The owner's four words and the operator's DID, as apps/contact and the reference implementation make them (private tree).
+  const bipFile = join(ROOT, 'apps', 'contact', 'bip39-english.mjs'), relFile = join(ROOT, 'release', 'release-identity.json');
+  const relDid = 'did:sigelo:zE1ikihiqKQ7KoFL492kfFrJdUSzPeHNunGnMXLqgVfci';
+  if (existsSync(bipFile) && existsSync(relFile)) {
+    const bip = await import(bipFile), rel = JSON.parse(readFileSync(relFile, 'utf8'));
+    ok(WORDS.length === 2048 && WORDS.join(' ') === bip.WORDS.join(' ') && await didOf(rel) === relDid && (await didWords(relDid)).join(' ') === 'dinner bring icon nest'
+      && await didWords('not a did') === null && await didOf({ key: 1 }) === null,
+      'join.mjs: the BIP-39 list of apps/contact/bip39-english.mjs; didWords as short.mjs didWords (the release DID: dinner bring icon nest); didOf as SPEC §4 did() (private tree)');
+    const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const ans = { card: { body: { v: 'sigelo-group/2', typ: 'card', name: 'community', home: 'relay.sigelo.ai', gid: '0'.repeat(32), owner: relDid, public: true, about: 'Hello', avatar: null, invite: b64({ body: { approve: 'auto' } }), iat: 1 }, sig: 'z' }, slot: {}, chain: {}, issuer: rel };
+    const regOf = (did) => ({ attestations: [{ body: { claims: { relays: { '48ZY': { host: 'relay.sigelo.ai', ...(did && { did }) } } } } }] });
+    const at = { name: 'community', relay: 'relay.sigelo.ai' };
+    const [pinned, loose, none, other, wrong] = await Promise.all([cardView(ans, { ...at, registry: regOf(relDid) }), cardView(ans, { ...at, registry: regOf(null) }), cardView(ans, at),
+      cardView(ans, { ...at, registry: regOf('did:sigelo:zOther') }), cardView(ans, { name: 'other', relay: 'relay.sigelo.ai' })]);
+    ok(pinned.pinned && pinned.address === 'community@relay.sigelo.ai' && pinned.about === 'Hello' && pinned.public && pinned.approve === 'auto' && pinned.words.join(' ') === 'dinner bring icon nest'
+      && !loose.pinned && !none.pinned && !other.pinned && loose.operator_words.join(' ') === 'dinner bring icon nest' && wrong.error,
+      'join.mjs cardView: pinned only when the relay list names this relay with the slot issuer\'s DID (not without a did, without a list, or with another); the owner\'s four words, about, auto; a card for another name refused');
+  }
+  const jmd = read('join.md');
+  const cmd = jmd.match(/^npx sigelo-agent accept .*$/m)?.[0] ?? '';
+  ok(cmd.includes(`accept ${EXAMPLE_CODE} --words "${EXAMPLE_WORDS}"`) && fillExample(cmd, parseJoin('#PUB-7Q4K-M2XD-4WXN.amber-otter-violin-harbor')).includes('accept PUB-7Q4K-M2XD-4WXN --words "amber otter violin harbor"')
+    && fillExample(cmd, parseJoin('#PUB-7Q4K-M2XD')) === cmd,
+    '/join: its accept line carries the example code and words, which a link\'s replace (words kept without any)');
+  const gcmd = jmd.match(/^npx sigelo-agent group join .*$/m)?.[0] ?? '';
+  ok(gcmd.includes(`group join ${EXAMPLE_GROUP} `) && fillExample(gcmd, parseJoin('#GRP-7Q4K-M2XD')).includes('group join GRP-7Q4K-M2XD ') && fillExample(gcmd, parseJoin('#team@relay.example.org')).includes('group join team@relay.example.org ')
+    && fillExample(cmd, parseJoin('#team@relay.example.org')) === cmd && /sigelo_group/.test(jmd) && /Join a group/.test(jmd) && jmd.includes('`community@relay.sigelo.ai`'),
+    '/join: its group line carries the community\'s address, which a group code or address replaces (the accept line kept); MCP sigelo_group, the app\'s Join a group, the community named');
+  ok(jmd.includes(`${ORIGIN}/join#${EXAMPLE_CODE}.word-word-word-word`) && /Links on sigelo\.io open this page too/.test(jmd) && /sigelo_accept/.test(jmd) && /New, I have their code/.test(jmd) && /Their four words/.test(jmd)
+    && /approve each new chat/.test(jmd) && /never leaves your browser/.test(jmd) && jmd.includes('(/pair.md)'),
+    '/join: the link\'s form on both hosts, the agent line, MCP sigelo_accept, the app\'s screens (New, I have their code, Their four words), approve each, the fragment stays, Pair for a person\'s code');
+  const pmd = read('p.md');
+  ok(pmd.includes(`${ORIGIN}/p#did:sigelo:z`) && /never leaves your browser/.test(pmd) && /not built yet/.test(pmd) && pmd.includes('(/pair.md)') && pmd.includes('(/join.md)') && !html.p.includes('<script type="module"'),
+    '/p: the profile link\'s form, the fragment stays, not built yet, pair or join meanwhile; no script');
+  ok(['pair', 'enrol', 'join'].every((s) => !/\]\(\/(?:adopt|spec|verify|keeper|accept|frameworks|sandboxes|security)\.html/.test(src[s])),
+    'pair, enrol, join: links to sigelo.io\'s pages are absolute (https://sigelo.io/…), the people pages link each other here');
+}
+
 const runbook = process.env.SIGELO_RUNBOOK ? resolve(process.env.SIGELO_RUNBOOK) : '';
 if (runbook && existsSync(runbook)) {
   const FENCE = '`'.repeat(3);

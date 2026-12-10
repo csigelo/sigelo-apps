@@ -14,7 +14,7 @@ import { core, refuse, S } from './protocol.mjs';
  * test.mjs holds this list equal to home-wire.mjs's, `call` (reserved) excluded.
  */
 export const GROUP2_TYPS = ['create', 'join', 'add', 'leave', 'kick', 'unbar', 'role', 'kind', 'profile', 'handover', 'settings', 'link',
-  'unlink', 'state', 'moved', 'end', 'epoch', 'vault', 'welcome', 'history', 'history_ask', 'answer', 'msg', 'edit', 'delete', 'react',
+  'unlink', 'state', 'moved', 'end', 'epoch', 'vault', 'welcome', 'history', 'history_ask', 'contact', 'answer', 'msg', 'edit', 'delete', 'react',
   'pin', 'poll', 'vote', 'poll_end', 'blob'];
 
 /**
@@ -35,6 +35,9 @@ export const RULES = [
   ...GROUP2_TYPS.map((typ) => ['sigelo-group/2', typ, 'from', null]), // home groups (GROUPS.md): no flag, as sigelo-group/1
   ['sigelo-group/2', 'invite', 'by', null],            // a link's invite, by the admin who made it
   ['sigelo-group/2', 'card', 'owner', null, 'original'], // a supergroup's name card: owner is the original DID (relay/home.mjs)
+  // A retiring worker's snapshot (apps/contact/handover.mjs): state the holder has already, answered only to its
+  // operator's verified ask; signed by its current DID. No flag, as a message.
+  ['sigelo-handover/1', 'snapshot', 'signer', null],
   ['sigelo/0', 'binding', 'id', '--allow-payments'],   // the agent cannot see which subaddresses the wallet issued
   ['sigelo/0', 'invoice', 'did', '--allow-payments'],
   ['sigelo/0', 'attestation', 'iss', '--allow-attest'], // only for a ctx given with --allow-attest <ctx>

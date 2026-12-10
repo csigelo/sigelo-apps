@@ -26,6 +26,7 @@ import { operatorAttestation, operatorIdentity, workerIdentity } from './enrol.m
 import { makeInvite } from './invite.mjs';
 import * as RS from './restore.mjs';
 import * as CR from './create.mjs';
+import { TWELVE } from './mnemonic-langs.mjs';
 import { alnumCapacity, encode, toPng, toTerminal } from './qr.mjs';
 import { jsQR, readPng, scanPng } from './qr-decode.mjs';
 
@@ -454,6 +455,42 @@ ok(UNLOGGED.test('sigelo-device/1') && UNLOGGED.test('sigelo-identity/0') && UNL
   ok(ck(() => RS.restoreFromRoot(new Uint8Array(32), { name: 'phone', relay: 'relay.sigelo.ai', now })) === 'restore' && ck(() => RS.restoreFromRoot(new Uint8Array(32).fill(0xff), { name: 'phone', relay: 'relay.sigelo.ai', now })) === 'restore',
     'restoreFromRoot: zero and S >= l refused (not canonical: a wallet would show other words)');
   S.fill(0);
+}
+
+// ---- the 25 words in the app's language (design/words-l10n.md W2): made, checked and restored in any of Monero's twelve lists;
+// words two lists decode are named with their languages (the app asks which), then read in the one chosen
+if (TWELVE) {
+  const now = 1761400000, ck = (f) => checkOf(f), o = { name: 'phone', relay: 'relay.sigelo.ai', net: 'stagenet', restore: { restore_height: 0 }, now };
+  const S0 = new Uint8Array(32).fill(7); S0[31] = 0x0f;
+  const en = mnemonicFromRoot(S0), de = RS.wordsInLanguage(en, 'de'), ja = RS.wordsInLanguage(de, 'ja');
+  ok(de === mnemonicFromRoot(S0, 'de') && RS.wordsInLanguage(de, 'en') === en && RS.wordsInLanguage(ja, 'en', 'ja') === en && de !== en,
+    'wordsInLanguage: the same root in German, Japanese and back to English; from a list given or found');
+  const ref = RS.restoreFromWords(en, o);
+  ok(RS.checkWords(de).ok && RS.restoreFromWords(de, o).did === ref.did && RS.restoreFromWords(de.toLowerCase(), o).did === ref.did && RS.restoreFromWords(ja.replace(/ /g, '\u3000'), o).did === ref.did,
+    'restoreFromWords: German words (lower case too) and Japanese (U+3000 between) make the identity the English words make');
+  ok(RS.checkWords(de, 'de').ok && /^word 1 is not in the Monero French word list$/.test(RS.checkWords(de, 'fr').error) && RS.checkWords(de, 'fr').bad === 1 && ck(() => RS.restoreFromWords(de, { ...o, lang: 'fr' })) === 'restore_words',
+    'checkWords and restoreFromWords with a language: that list alone (German words read as French: word 1, by position)');
+  // Valid in English and in French (MONERO.md; ts/src/test.ts, monero-wallet-rpc 0.18.5 restores it as two wallets).
+  const amb = 'cause cause olive mobile science vague buffet atlas second foyer cuisine igloo divers igloo buffet palace atlas taxi niche vampire lion divers mobile nuance igloo';
+  const tie = RS.checkWords(amb);
+  ok(tie.ok === false && tie.candidates.join() === 'en,fr' && tie.names.join() === 'English,Français' && /more than one language \(English, Français\)/.test(tie.error),
+    'checkWords: words two lists decode: not ok, both named (candidates en, fr; their own names), never guessed');
+  ok(ck(() => RS.restoreFromWords(amb, o)) === 'restore_words' && RS.checkWords(amb, 'en').ok && RS.restoreFromWords(amb, { ...o, lang: 'en' }).did !== ref.did
+    && ck(() => RS.vaultAccess(amb, {})) === 'restore_words' && typeof RS.vaultAccess(amb, { lang: 'en' }).topic === 'string',
+    'restoreFromWords and vaultAccess: a tie refused until the language is said; then that list alone');
+  // A new identity in German: the words in that list, the check reads them as the wallet does (capitals, no accents, the 4-letter prefix).
+  const s = CR.newSeed('stagenet', { lang: 'de' }), w = s.words(), q = s.quiz();
+  ok(s.lang === 'de' && s.name === 'Deutsch' && RS.checkWords(w.join(' '), 'de').ok && w.join(' ') !== RS.wordsInLanguage(w.join(' '), 'en') && CR.newSeed('stagenet').lang === 'en',
+    'newSeed lang de: its 25 words in the German list, said as Deutsch; English without a language');
+  const fold = (x) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+  ok(s.check(q.map((x, i) => (i === 0 ? fold(w[x - 1]) : i === 1 ? [...w[x - 1]].slice(0, 4).join('') : ` ${w[x - 1]} `))).ok === true,
+    'check: German words pass as the wallet reads them (capitals, accents dropped, exactly the 4-letter prefix)');
+  const r = s.commit({ name: 'phone', relay: 'relay.sigelo.ai', now });
+  ok(r.did === RS.restoreFromWords(w.join(' '), o).did, 'commit: the identity the same German words restore');
+  const s2 = CR.newSeed('stagenet', { lang: 'de' }), w2 = s2.words(), q2 = s2.quiz(), enW = RS.wordsInLanguage(w2.join(' '), 'en').split(' ');
+  ok(s2.check(q2.map((x) => enW[x - 1])).ok === false && ck(() => CR.newSeed('stagenet', { lang: 'pl' })) === 'create_lang',
+    'check: the English word at that place is not the German one (the paper is in German); Polish: no Monero list, create_lang');
+  s2.discard();
 }
 
 // ================================================================ records (multi-device M1): sync.mjs against fixtures/sync-v1.json (gen-sync.mjs)

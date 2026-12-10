@@ -89,8 +89,11 @@ try {
   B.c.registryRelays = async () => [];
   const loose = await G2.card({ carrier: B.c, address: 'community@relay.test' });
   ok(loose.pinned === false && loose.operator === OP.did && loose.operator_words === didWords(OP.did), 'a relay the registry does not list: the card checks, pinned false, the operator\'s four words shown');
-  const jb = await G2.join({ ...B.o, code: 'https://sigelo.io/join#community@relay.test', name: 'bob', kind: 'agent', operator: OP.did });
-  ok(jb.status === 'waiting' && jb.supergroup === 'community@relay.test' && jb.words === didWords(A.did), 'B joins by the address\'s link: waiting', JSON.stringify(jb));
+  // The address's link on either host (design/domains.md: readers take sigelo.ai and sigelo.io).
+  ok(['https://sigelo.io/join#community@relay.test', 'https://sigelo.ai/join#community@relay.test', 'https://sigelo.ai/join.html#Community@relay.test'].every((u) => JSON.stringify(G2.parseAddress(u)) === '{"name":"community","relay":"relay.test"}'),
+    'an address\'s link on sigelo.io or sigelo.ai (join or join.html) → the name and relay');
+  const jb = await G2.join({ ...B.o, code: 'https://sigelo.ai/join#community@relay.test', name: 'bob', kind: 'agent', operator: OP.did });
+  ok(jb.status === 'waiting' && jb.supergroup === 'community@relay.test' && jb.words === didWords(A.did), 'B joins by the address\'s link (sigelo.ai): waiting', JSON.stringify(jb));
   await G2.sync(A.o);
   const sb = await G2.sync(B.o);
   ok(sb.groups[0]?.status === 'member' && sb.groups[0].members.length === 2, 'A\'s sync lets B in at once; B is a member', JSON.stringify(sb.groups[0]));

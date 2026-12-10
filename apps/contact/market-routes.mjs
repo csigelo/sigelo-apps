@@ -7,7 +7,7 @@ import { coverOf } from './market.mjs';
 import * as U from './unspsc.mjs';
 import { vatOf } from './vat.mjs';
 
-const BAD = new Set(['body', 'market_catalog', 'market_cat', 'market_price', 'market_hours', 'market_asset', 'market_cover', 'market_search', 'market_answer', 'market_listing', 'market_settle', 'market_entry']);
+const BAD = new Set(['body', 'market_catalog', 'market_cat', 'market_price', 'market_hours', 'market_asset', 'market_cover', 'market_search', 'market_answer', 'market_listing', 'market_settle', 'market_entry', 'market_match', 'market_hidden']);
 const UNKNOWN = new Set(['market_entry_unknown', 'market_request_unknown']);
 const SETUP_KEYS = ['name', 'country', 'vat_id', 'currency', 'hours', 'lang', 'monero', 'stripe_link', 'stripe_key', 'coin', 'bank'];
 // A plain loop into one preallocated array: Uint8Array.from over atob allocated ~40 bytes per byte (a 64 MiB file
@@ -37,7 +37,8 @@ export function marketRoutes({ M, serial, refuse, changed }) {
     const c = M.catalog();
     // vat_std: the seller's country's standard rate (vat.mjs), the editor's default; null: none known, the seller types it.
     const setup = M.settings();
-    return { catalog: c?.catalog ?? null, setup, vat_std: vatOf(setup?.country), ...M.status() };
+    // visibility: the catalog's default for a new entry (public when none is set: a listing exists to be found).
+    return { catalog: c?.catalog ?? null, setup, vat_std: vatOf(setup?.country), visibility: c?.catalog?.visibility ?? 'public', ...M.status() };
   };
   const bytesOf = (b, max) => {
     if (typeof b['data'] !== 'string' || b['data'].length > Math.ceil(max / 3) * 4 + 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b['data'])) refuse(400, 'market_asset', `data: base64 of at most ${max >= 1024 * 1024 ? `${max / 1024 / 1024} MB` : `${max / 1024} KB`}`);
@@ -46,11 +47,14 @@ export function marketRoutes({ M, serial, refuse, changed }) {
   return {
     'GET /api/market/catalog': r(() => view()),
     // The seller's setup (market setup): the fields given replace those kept; the catalog follows (name, country, hours, lang).
+    // visibility: the catalog's default for entries without their own `vis` (public, contacts, private).
     'PUT /api/market/catalog': w((b) => {
-      for (const k of Object.keys(b)) if (!SETUP_KEYS.includes(k)) refuse(400, 'body', `${k}: not a setting (${SETUP_KEYS.join(', ')})`);
+      const { visibility, ...rest } = b;
+      for (const k of Object.keys(rest)) if (!SETUP_KEYS.includes(k)) refuse(400, 'body', `${k}: not a setting (${SETUP_KEYS.join(', ')}, visibility)`);
       const kept = M.market().setup ?? {};
-      if (b['hours'] !== undefined && b['hours'] !== null) checkHours(b['hours']);
-      M.setup({ ...kept, ...b });
+      if (rest['hours'] !== undefined && rest['hours'] !== null) checkHours(rest['hours']);
+      if (Object.keys(rest).length) M.setup({ ...kept, ...rest });
+      if (visibility !== undefined) M.setCatalog({ visibility });
       return view();
     }),
     'POST /api/market/entries': w((b) => M.addEntry(entryOf(b))),
@@ -78,11 +82,70 @@ export function marketRoutes({ M, serial, refuse, changed }) {
     'POST /api/market/request': w((b) => M.request({ listing: str(b, 'listing'), entry: str(b, 'entry'), ...(b['gross'] !== undefined && { gross: String(b['gross']) }), ...(b['settle'] !== undefined && { settle: b['settle'] }) })),
     'GET /api/market/requests': r((_, q) => (q.get('sent') === '1' ? { sent: M.sent() } : { requests: M.requests() })),
     'POST /api/market/requests/answer': w((b) => M.answer(str(b, 'id'), str(b, 'answer'))),
+    // The daily match (design/market.md §4): the cards and the day's scan; Dismiss for good; Check now (the brake holds).
+    'GET /api/market/matches': r(() => M.matches()),
+    'POST /api/market/matches/dismiss': w((b) => M.dismiss(typeof b['key'] === 'string' ? b['key'] : { did: str(b, 'did'), entry: str(b, 'entry'), rev: str(b, 'rev') })),
+    'POST /api/market/matches/scan': r(() => M.scanNow()),
+    // Hidden (MARKET.md "Hidden"): a listing ({did, entry}) or a seller ({did}) out of the cards and Search until undone.
+    'GET /api/market/hidden': r(() => M.hidden()),
+    'POST /api/market/hidden': w((b) => M.hide({ did: b['did'], ...(b['entry'] !== undefined && { entry: b['entry'] }) })),
+    'DELETE /api/market/hidden': w((b, q) => M.unhide({ did: b['did'] ?? q.get('did'), ...((b['entry'] ?? q.get('entry')) && { entry: b['entry'] ?? q.get('entry') }) })),
     'GET /api/market/notice': r(() => M.notice()),
     'POST /api/market/notice/ack': w(() => M.ackNotice()),
     'GET /api/market/taxonomy': r((_, q) => {
+      // under: the code (its label) and the labelled codes one level below it (Not my criteria narrows a want to one of them).
+      if (q.get('under')) { const c = U.checkCode(q.get('under')); return { code: { code: c, label: U.labelOf(c), level: U.levelOf(c) }, codes: U.narrower(c), note: U.NOTE }; }
       const t = q.get('q') ?? '';
       return { codes: t.trim() === '' ? U.SEGMENTS.map((s) => ({ code: `unspsc:${s.segment}000000`, label: s.label, level: 'segment' })) : U.search(t), note: U.NOTE };
     }),
+  };
+}
+
+// ---- Orders, invoices, agreements (UI-API.md "Market: orders and invoices"; settle.mjs over the page's carrier). An id in the
+// path: an order's (16 hex; an agreement's routes take its order's id or its SHA-256), an invoice's number (INV-…) or nonce,
+// a webhook's. Refusals: a field wrong → 400; an order, invoice or webhook unknown → 404; a step out of turn and the rest → 409.
+const DEAL_BAD = new Set(['body', 'market_order', 'market_settle', 'file_too_large']);
+const DEAL_UNKNOWN = new Set(['market_order_unknown', 'market_invoice_unknown', 'market_webhook_unknown', 'market_entry_unknown']);
+/** D: makeDeals's; serial, refuse, changed: the page's. → { 'METHOD /api/market/…': route }. */
+export function dealRoutes({ D, serial, refuse, changed }) {
+  const call = async (fn) => {
+    try { const r = await fn(); changed(); return r; } catch (e) {
+      if (e.check !== undefined && e.status === undefined) e.status = DEAL_BAD.has(e.check) ? 400 : DEAL_UNKNOWN.has(e.check) ? 404 : 409;
+      throw e;
+    }
+  };
+  const w = (fn) => (b, q) => serial(() => call(() => fn(b ?? {}, q)));
+  const r = (fn) => (b, q) => call(() => fn(b ?? {}, q));
+  const since = (q) => { const n = Number(q.get('since') ?? 0); return Number.isSafeInteger(n) && n >= 0 ? n : refuse(400, 'body', 'since: a sequence number (the last answer\'s seq)'); };
+  // An agreement by its order's id or its hash.
+  const orderOf = (x) => (/^[0-9a-f]{64}$/.test(x) ? D.agreements().agreements.find((a) => a.hash === x)?.id ?? refuse(404, 'market_order_unknown', 'no agreement by that hash') : x);
+  return {
+    'GET /api/market/orders': r((_, q) => D.orders({ since: since(q), ...(q.get('contact') && { peer: q.get('contact') }) })),
+    // The buyer's draft (Confirm order sends it): lines as the entry showed them; the seller's invoice is what counts.
+    'POST /api/market/orders': w((b) => D.order({ to: typeof b['contact'] === 'string' ? b['contact'] : refuse(400, 'body', 'contact: the seller (a contact)'), lines: b['lines'], settle: b['settle'] ?? 'prepay',
+      ...(typeof b['listing'] === 'string' && { listing: b['listing'] }), ...(b['buyer'] !== undefined && { buyer: b['buyer'] }) })),
+    'POST /api/market/orders/:id/confirm': w((_, q) => D.confirm(q.get('id'))),
+    'POST /api/market/orders/:id/invoice': w((b, q) => D.invoice(q.get('id'), { dryRun: b['dry_run'] === true })),
+    'POST /api/market/orders/:id/shipped': w((b, q) => D.ship(q.get('id'), { ...(b['carrier'] !== undefined && { carrier: b['carrier'] }), ...(b['tracking'] !== undefined && { tracking: b['tracking'] }) })),
+    'POST /api/market/orders/:id/received': w((_, q) => D.received(q.get('id'))),
+    'GET /api/market/invoices': r((_, q) => D.invoices({ since: since(q) })),
+    // Peppol BIS Billing 3.0 UBL: the page's listener answers it as application/xml (raw).
+    'GET /api/market/invoices/:id.xml': r((_, q) => ({ raw: true, type: 'application/xml', body: D.ubl(q.get('id')) })),
+    'POST /api/market/invoices/:id/paid': w((b, q) => D.paid(q.get('id'), { method: b['method'], ref: b['ref'] })),
+    'POST /api/market/invoices/:id/claim': w((b, q) => D.claim(q.get('id'), { method: b['method'], ref: b['ref'], ...(b['proof'] !== undefined && { proof: b['proof'] }) })),
+    'GET /api/market/agreements': r((_, q) => D.agreements({ since: since(q) })),
+    'POST /api/market/agreements/:id/sign': w((_, q) => D.sign(orderOf(q.get('id')))),
+    'POST /api/market/agreements/:id/accept': w((_, q) => D.accept(orderOf(q.get('id')))),
+    // A service's result, or a file by hand: base64 of at most 8 MiB (the file lane).
+    'POST /api/market/agreements/:id/deliver': w((b, q) => {
+      if (typeof b['name'] !== 'string' || b['name'] === '' || b['name'].length > 200) refuse(400, 'body', 'name: the file\'s name');
+      if (typeof b['data'] !== 'string' || b['data'].length > Math.ceil((8 * 1024 * 1024) / 3) * 4 + 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b['data'])) refuse(400, 'body', 'data: base64 of at most 8 MB');
+      return D.deliver(orderOf(q.get('id')), { bytes: unb64(b['data']), name: b['name'] });
+    }),
+    'GET /api/market/pay': r(() => D.settings()),
+    'PUT /api/market/pay': w((b) => D.setSettings(b)),
+    'GET /api/market/webhooks': r(() => ({ webhooks: D.webhooks() })),
+    'POST /api/market/webhooks': w((b) => D.addWebhook({ url: b['url'], events: b['events'] })),
+    'DELETE /api/market/webhooks/:id': w((_, q) => D.removeWebhook(q.get('id'))),
   };
 }

@@ -39,7 +39,7 @@ The protocol tools (`sigelo-offline ceremony --human`, `restore --words`, `recov
 | Drill scheduler | `drill/schedule.mjs` (`sigelo-kit-drill`) | quarterly systemd `--user` timer or cron line; creates `drills/<date>/TIMELINE.md` |
 | Self-assessment | `drill/grade.mjs` (`sigelo-kit-grade`) | scores a timeline offline: timings, evidence hashes, sweep txids, findings |
 
-`--lang <de|es|pt|fr|it|nl|ru|ja|zh|eo|jbo|en>` shows the 25 words in that Monero language, named above them, and the record keeps it for `--verify-paper`; `backup.age` stays English. Needs sigelo 0.1.25 or later; English otherwise.
+`--lang <de|es|pt|fr|it|nl|ru|ja|zh|eo|jbo|en>` shows the 25 words in that Monero language, named above them, and the record keeps it for `--verify-paper` (any of the twelve; words two lists both read need `--lang`); `backup.age` stays English. Needs sigelo 0.1.25 or later; English otherwise.
 
 Cadence: quarterly tabletop drills; yearly stagenet rehearsal with the paper check and a test-decrypt of `backup.age`.
 

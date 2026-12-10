@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// site/src/join.mjs — the one script on sigelo.io, served as /join.mjs for /join only.
+// relay/site/join.mjs — the one script on sigelo.ai, served as /join.mjs for /join only (moved from sigelo.io,
+// whose /join now answers 301 here; relay/deploy/moved-from-io.json).
 //
-// Three links open this page; the part after # is read here, in the browser:
-//   https://sigelo.io/join#PUB-7Q4K-M2XD.word-word-word-word   a public code and four words (apps/contact/public.mjs
-//                                                           LINK_BASE): shown with Copy; nothing is sent anywhere.
-//   https://sigelo.io/join#GRP-7Q4K-M2XD                       a group's invite code (apps/contact/home-wire.mjs
+// Three links open this page, on sigelo.ai or sigelo.io (apps/contact/domains.mjs: both hosts, for good); the
+// part after # is read here, in the browser:
+//   https://sigelo.ai/join#PUB-7Q4K-M2XD.word-word-word-word   a public code and four words (apps/contact/public.mjs
+//                                                           publicLink): shown with Copy; nothing is sent anywhere.
+//   https://sigelo.ai/join#GRP-7Q4K-M2XD                       a group's invite code (apps/contact/home-wire.mjs
 //                                                           groupLink): shown with Copy; nothing is sent anywhere.
-//   https://sigelo.io/join#community@relay.sigelo.ai          a supergroup's address (apps/contact/group2.mjs
+//   https://sigelo.ai/join#community@relay.sigelo.ai          a supergroup's address (apps/contact/group2.mjs
 //                                                           parseAddress): the page asks that relay for the card
 //                                                           (GET https://<relay>/group/<name>) and sigelo.ai for its
 //                                                           relay registry (/relays.json), and shows the name, about,
@@ -14,9 +16,9 @@
 //                                                           the relay's operator. No cookie, no referrer, no storage.
 // It checks no signature: the app and the agent check the card offline (group2.mjs checkCard) before
 // they join, and say so on the page. parseJoin, fillExample, didOf, didWords and cardView are pure (the
-// last three async, Web Crypto), for site/test/run.mjs; the rest runs only in a page.
+// last three async, Web Crypto), for relay/site/test.mjs; the rest runs only in a page.
 
-// apps/contact/short.mjs ALPHABET and FOLD (site/test/run.mjs checks they agree).
+// apps/contact/short.mjs ALPHABET and FOLD (relay/site/test.mjs checks they agree).
 export const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const FOLD = { I: '1', L: '1', O: '0' };
 const SEPARATORS = /[\s\-‐-―−]+/g;

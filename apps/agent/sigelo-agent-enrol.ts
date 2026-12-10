@@ -26,7 +26,8 @@ import { bundleOf, head, identityPath, load, save, type Store } from './sigelo-a
 import { main as keysMain, signer } from './sigelo-agent-keys.ts';
 import * as keychain from './sigelo-agent-keychain.ts';
 import { withLock } from './sigelo-agent-monero.ts';
-import { absent, agentFileFor, agentsDirFor, contactLib, debug, duration, heldPath, lifeText, holderFor, humanPath, lockHolder, MISSING, operatorFile, putBack, safeJson, safeText, trustOf, unreadable, type Batch } from './sigelo-agent-contact.ts';
+import { answerHandover } from './sigelo-agent-handover.ts';
+import { absent, contactModule, withNumbers, agentFileFor, agentsDirFor, contactLib, debug, duration, heldPath, lifeText, holderFor, humanPath, lockHolder, MISSING, operatorFile, putBack, safeJson, safeText, trustOf, unreadable, type Batch } from './sigelo-agent-contact.ts';
 
 export const USAGE = `Own agents, derived from your seed (ENROL.md): worker i of your keeper root, restorable from the 25 words
   keeper --from-words [--keeper <j>]       once: your identity (the root identity of the words, when absent) and
@@ -53,9 +54,19 @@ export const USAGE = `Own agents, derived from your seed (ENROL.md): worker i of
                                            inbox, never pushed (default own: pushed in full)
        [--confirm-words]                   ask the four words on this terminal before its key goes (default off)
        [--operator-name <label>]           how it files you (default "operator")
+       [--cluster]                         a cluster worker: one identity on several nodes, one seat (CLUSTER.md); off by default
   enrol --name <n> --here                  worker i into this machine's agents' directory, for a sub-agent
   enrol --restore <i> [--rotate] [--here]  place worker i again: the same DID; --rotate: its next key (rotation n+1);
                                            the tier stays unless --tier
+  enrol --retire <i|name> [--wait <s>]     no longer needed: its DID stays reusable. Live, it is asked for its handover
+       [--no-handover]                     (contacts, sessions, log, attestations: kept sealed here 90 days) and stops;
+                                           --no-handover, or gone: key only, its contacts pair again at reuse
+  enrol --reuse <i|name> [--name <n>]      a retired worker's DID placed again (a code, or --here), with its handover
+       [--rotate] [--here] [--ttl <s>]     when one is kept (no rotation); without, or --rotate (its old copy may
+                                           still run): rotation n+1
+  enrol --revoke <i|name>                  compromised: forgotten here, never placed again (its index stays spent)
+  enrol --hand-over [--wait <s>]           on a worker: answer its operator's handover ask now (a running watch or
+                                           host answers by itself); then this copy stops acting as its DID
   enrol --finish [--wait <s>] [--json]     finish what is pending here, either side (kept 24 hours), waiting up to
                                            --wait s (default 120) for the other side; exit 1 with why when it does not come
   enrol status                             either side: on a worker, this machine's own enrolment (its step, time left,
@@ -172,7 +183,7 @@ type MeStore = Store & { derived?: { path: string; n: number } };
 // root_hex: K plain (0600); or root: K sealed in the OS keychain (a FULL device's, DEVICES.md), provider "keychain".
 // created: the UTC day the file was first made (YYYY-MM-DD), kept after; not signed, read by nothing here.
 export interface Keeper { v: string; keeper: number; root_hex?: string; root?: keychain.WrappedSecret; provider?: string; recovery: string; me?: Me; created?: string;
-  workers: Record<string, { name: string; n: number; did: string; original: string; placed: string; at: number; rank?: string; via?: string; revoked?: number; attestation?: { body: { exp: number; iat: number }; sig: string }; until?: number }> }
+  workers: Record<string, { name: string; n: number; did: string; original: string; placed: string; at: number; rank?: string; cluster?: boolean; via?: string; revoked?: number; retired?: number; reused?: number; retired_was?: number; attestation?: { body: { exp: number; iat: number }; sig: string }; until?: number }> }
 export const keeperPath = (op: string): string => op.replace(/\.json$/, '') + '.keeper.json';
 export function readKeeper(op: string): Keeper {
   const f = keeperPath(op);
@@ -450,7 +461,7 @@ export function markPairs(path: string, c: Carrier, dids: string[]): number {
 /** The optional words gate on this terminal (--confirm-words): y only when the agent's machine shows the same four. */
 async function askWords(o: { name: string | null; i: number; words: string; ask?: boolean }): Promise<boolean> {
   const { ttyLine } = await import('./sigelo-agent-device.ts');
-  const a = await ttyLine(`sigelo-agent: ${o.name ?? `worker ${o.i}`} answered the code. Its machine shows four words: ${o.words}\n  The same there? Its key goes only on y [y/N] `);
+  const a = await ttyLine(`sigelo-agent: ${o.name ?? `worker ${o.i}`} answered the code. Its machine shows four words: ${withNumbers(o.words)}\n  The same there? Its key goes only on y [y/N] `);
   return /^y(es)?$/i.test(a.trim());
 }
 const restored = (w: string): string => `the contacts of the lost copy are gone: it starts with you only. Any contact that invites it again, or that it re-pairs with, sees the same DID ${w}`;
@@ -462,12 +473,12 @@ export function report(path: string, r: Out, said?: string, own = false): void {
   // checked by derivation. A device's (sigelo-agent-device.ts) still shows them: its words gate.
   const mine = new Set<string | undefined>([said, ...(own ? r.placed.flatMap((p) => [p.did, p.original, p.temp ?? undefined, p.operator]) : []), ...(own ? r.delivered.map((d) => d.temp) : [])]);
   for (const e of r.rest.events as { type?: string; name?: string; did?: string; fingerprint?: string | null }[]) {
-    if (e.type === 'paired' && e.fingerprint && !mine.has(e.did) && !(own && / \(enrolling\)$/.test(e.name ?? ''))) note(`paired with ${e.name ?? e.did}. Check with them: ${e.fingerprint}`);
+    if (e.type === 'paired' && e.fingerprint && !mine.has(e.did) && !(own && / \(enrolling\)$/.test(e.name ?? ''))) note(`paired with ${e.name ?? e.did}. Check with them: ${withNumbers(e.fingerprint)}`);
   }
   for (const d of r.delivered) note(`sent worker ${d.did}'s identity to ${d.temp}, end to end, once`);
   for (const p of r.placed) {
     if (p.i !== undefined) note(`${p.name}: enrolled, its identity replaced with yours: worker ${p.i} (${p.did}), run by you until ${until(p.exp)}. Its temporary DID ${p.temp} is forgotten. `
-      + (p.verified ? `Checked: its DID is worker ${p.i} derived here from your words, so no four words to compare${p.words ? ` (if you want them: ${p.words})` : ''}. ` : '') + trustOf(p.name, p.ours, p.tier, p.i));
+      + (p.verified ? `Checked: its DID is worker ${p.i} derived here from your words, so no four words to compare${p.words ? ` (if you want them: ${withNumbers(p.words)})` : ''}. ` : '') + trustOf(p.name, p.ours, p.tier, p.i));
     else note(`enrolled: this machine's identity replaced with the operator's: worker ${p.worker ?? '?'} (${p.did}), run by ${p.operator} until ${until(p.exp)}. The temporary DID ${p.temp} is forgotten`);
   }
   for (const x of r.refused) note(`enrol: ${x.check}: ${x.detail}`);
@@ -486,13 +497,16 @@ function tierFor(c: Carrier, original: string, tier: string | undefined): string
 const gate = async (o: { name: string | null; i: number; words: string; ask?: boolean }): Promise<boolean> => (o.ask ? askWords(o) : true);
 
 /** The operator: worker i derived, then placed here or by a code. */
-async function place(opPath: string, f: Map<string, string>): Promise<number> {
+// reuse (enrol --reuse): a retired worker placed again; sealed: its handover snapshot, kept sealed under K (handover.mjs).
+async function place(opPath: string, f: Map<string, string>, reuse: { sealed: string | null; meta: object | null } | null = null): Promise<number> {
   checkOperator(opPath);
   const k = readKeeper(opPath), { K, recovery } = rootOf(k), { lib, enrol } = await libs();
   const ttl = f.has('--ttl') ? duration(f.get('--ttl')!, '--ttl') : undefined;
   if (ttl !== undefined && (f.has('--here') || ttl < 60 || ttl > TTL_MAX)) throw usageError(f.has('--here') ? 'enrol --here: no code, so no --ttl' : `enrol --ttl: the code lives 60 s to 24 h (default 10m; 1h or 24h for a slow local model), not ${lifeText(ttl)}`);
   // --wait: as long as the code lives, at most (it once stopped at 300 s while --ttl allowed an hour).
   const restore = f.has('--restore'), here = f.has('--here'), wait = seconds(f.get('--wait'), 0, Math.max(WAIT_MAX, ttl ?? 600)), tier = f.get('--tier'), asked = f.has('--confirm-words');
+  // --cluster (CLUSTER.md "One DID on several nodes"): marked in the roster and in the worker's file; a restore keeps the mark.
+  const cluster = f.has('--cluster') || (f.has('--restore') && k.workers[Number(f.get('--restore'))]?.cluster === true);
   const operatorName = f.get('--operator-name');
   if (asked && !(await import('./sigelo-agent-device.ts')).hasTty()) throw usageError('enrol --confirm-words: the four words are asked on this terminal (/dev/tty), and there is none');
   // By a code, the operator identity logs in: not beside its page or watcher (the page enrols too).
@@ -508,6 +522,7 @@ async function place(opPath: string, f: Map<string, string>): Promise<number> {
     if (!w) note(`worker ${i} is not in the roster of ${keeperPath(opPath)}: placing it from K all the same (rotation 0 unless your contacts know more)`);
     // Revoked stays revoked: its index is never placed again (it once lost its revoked mark here, silently).
     if (w?.revoked !== undefined) throw Object.assign(new Error(`enrol --restore ${i}: ${w.name} (worker ${i}) is revoked, and a revoked agent is never placed again. Enrol a new one instead: sigelo-agent enrol --name ${w.name}`), { check: 'revoked', brief: true });
+    if (w?.retired !== undefined && !reuse) throw Object.assign(new Error(`enrol --restore ${i}: ${w.name} (worker ${i}) is retired: place it again with sigelo-agent enrol --reuse ${i} (its handover, when one is kept, comes with it)`), { check: 'retired', brief: true });
     name ??= w?.name;
     if (name === undefined) throw usageError(`enrol --restore ${i}: worker ${i} has no name in the roster: give one with --name`);
     n = (w?.n ?? 0) + (f.has('--rotate') ? 1 : 0);
@@ -519,17 +534,23 @@ async function place(opPath: string, f: Map<string, string>): Promise<number> {
     n = 0;
   }
   const w = enrol.workerChain(K, i, n, recovery);
-  const roster = (placed: string): void => { writeKeeper(opPath, (x) => { x.workers[i] = { name: name!, n, did: w.did, original: w.original, placed, at: nowS() }; }); };
-  if (restore) note(`worker ${i}: ${n > (k.workers[i]?.n ?? 0) ? `rotation ${n}, its next key (the previous one retires), ` : ''}the same DID ${w.original}; ${restored(w.original)}`);
+  const roster = (placed: string): void => { writeKeeper(opPath, (x) => { x.workers[i] = { name: name!, n, did: w.did, original: w.original, placed, at: nowS(), ...(reuse && { reused: nowS(), ...(Number.isSafeInteger(x.workers[i]?.retired) && { retired_was: x.workers[i]!.retired }) }), ...(cluster && { cluster: true }) }; }); };
+  if (restore) note(`worker ${i}: ${n > (k.workers[i]?.n ?? 0) ? `rotation ${n}, its next key (the previous one retires), ` : ''}the same DID ${w.original}; ${reuse?.sealed ? 'its handover comes with it: its contacts, sessions and log' : restored(w.original)}`);
   if (here) {
     const file = join(agentsDir(opPath), `sigelo.${name}.local.json`), s = load(opPath), relay = lib.optionsFromEnv().relay ?? lib.DEFAULT_RELAY, t = nowS();
     const attestation = enrol.operatorAttestation({ sign: signer(opPath, s).sign, iss: did(head(s)), sub: w.original, relay, now: t });
-    const id = enrol.workerIdentity({ K, i, n, recovery, attestation, issuer: head(s) });
+    let id = enrol.workerIdentity({ K, i, n, recovery, attestation, issuer: head(s) });
     mkdirSync(agentsDir(opPath), { recursive: true, mode: 0o700 });
+    let took: { contacts: number; attestations: number } | null = null;
+    // Reuse --here with a handover: the snapshot opened and checked here (as a machine checks it in its grant), its files written.
+    const files = reuse?.sealed ? await openHandover(reuse.sealed, K, i, n, recovery, w.original, enrol) : null;
     withLock(file, () => {
       if (existsSync(file)) throw Object.assign(new Error(`enrol: ${file} exists (${did(load(file).genesis)}): move it away first; nothing written`), { check: 'enrol_exists' });
-      save(file, id);
+      if (files) { took = withHandover(file, { handover: { id: '', iat: 0, files } } as Granted, did(head(s))); id = { ...id, ...handoverAttestations(id, files) }; }
+      save(file, (cluster ? { ...id, cluster: true } : id) as Store);
     });
+    if (reuse) await dropKept(opPath, i);
+    if (took) note(`handover: ${tookLine(took)}`);
     roster('here');
     const oc = carrierFor(lib, opPath);
     let tierNow: string;
@@ -540,8 +561,11 @@ async function place(opPath: string, f: Map<string, string>): Promise<number> {
   }
   const c = carrierFor(lib, opPath), file = enrol.enrolPath(opPath);
   try {
-    const r = await enrol.issue({ carrier: c, file, i, n, name, keeper: { K, recovery }, ...(operatorName !== undefined && { operatorName }), ...(asked && { confirmWords: true }), ...(ttl !== undefined && { ttl }) });
+    const r = await enrol.issue({ carrier: c, file, i, n, name, keeper: { K, recovery }, ...(operatorName !== undefined && { operatorName }), ...(asked && { confirmWords: true }), ...(ttl !== undefined && { ttl }),
+      ...(reuse?.sealed && { handover: reuse.sealed }), ...(cluster && { cluster: true }) });
     roster('remote');
+    // The snapshot now travels with this enrolment (its pending entry); a cancel puts it back (cancelPending).
+    if (reuse?.sealed) { enrol.pending(file, nowS(), (x) => { const e = x.issued[r.id] as Issued & { handover_meta?: object }; if (e && reuse.meta) e.handover_meta = reuse.meta; }); await dropKept(opPath, i); }
     tierFor(c, w.original, tier);
     const shown = r.enrol_code ?? r.short;
     console.log(shown);
@@ -607,14 +631,25 @@ export function keepBak(file: string): string[] {
 
 // The machine's place(): the worker's file written under its lock, then pairing as the worker.
 // The operator is filed as "operator", or as its own label when the enrolment carries one (operator_name).
-const placer = (l: Libs, path: string, wait: () => number) => async (x: { identity: Store; original: string; did: string; invite: string; operator_name?: string; worker?: number | null }, ctx?: { operator?: { did: string } }) => {
+const placer = (l: Libs, path: string, wait: () => number) => async (x: Granted, ctx?: { operator?: { did: string } }) => {
+  let took: { contacts: number; attestations: number } | null = null;
+  if (x.handover) await H();
   const made = withLock(path, () => {
     // enrolled: worker i of which operator (its original DID), for whoami and init's refusal; not signed, read by nothing else.
-    if (!existsSync(path)) { save(path, { ...x.identity, ...(ctx?.operator && { enrolled: { worker: x.worker ?? null, operator: ctx.operator.did } }) } as Store); return true; }
+    if (!existsSync(path)) {
+      // Reuse with a handover (handover.mjs): the retired copy's contacts, sessions, log and the attestations it held,
+      // written before any carrier runs on this identity; the operator left out (it pairs again by the grant's invite).
+      // cluster: a cluster worker's mark (CLUSTER.md "One DID on several nodes"), kept in its file.
+      took = x.handover ? withHandover(path, x, ctx?.operator?.did) : null;
+      save(path, { ...x.identity, ...(took && x.handover && handoverAttestations(x.identity, x.handover.files)), ...(ctx?.operator && { enrolled: { worker: x.worker ?? null, operator: ctx.operator.did } }), ...(x.cluster === true && { cluster: true }) } as Store);
+      return true;
+    }
     if (did(load(path).genesis) !== x.original) throw new l.kdf.MsgError('enrol_exists', `${path} holds another identity: moved it away? nothing replaced`);
     return false;
   });
   note(`identity replaced: ${path} (0600) is now ${x.did}`);
+  if (took) note(`handover: ${tookLine(took)}`);
+  else if (x.handover_refused) note(`handover refused (${x.handover_refused.check}): ${x.handover_refused.detail}. Key only: its contacts must pair again`);
   // With a key agent the worker's key goes there, as init's does (SIGELO_KEY_PROVIDER=agent): a file key
   // beside SIGELO_KEY_AGENT could not pair as the worker (key_agent_mismatch), and every later call failed.
   if (made && (process.env['SIGELO_KEY_AGENT'] || process.env['SIGELO_KEY_PROVIDER'] === 'agent')) {
@@ -622,8 +657,34 @@ const placer = (l: Libs, path: string, wait: () => number) => async (x: { identi
     note(`the worker's key is in the key agent; ${path} holds none`);
   }
   const wc = carrierFor(l.lib, path);
-  try { return await wc.accept(x.invite, { name: x.operator_name ?? 'operator', wait: Math.min(wait(), 60) }); } finally { await wc.stop(); }
+  try {
+    // The sessions came from another copy that may have sent after its snapshot: every one starts afresh (devices.md §4.3).
+    if (took) (wc as Carrier & { freshEpochs(o: { retire?: boolean }): string[] }).freshEpochs({ retire: true });
+    const r = await wc.accept(x.invite, { name: x.operator_name ?? 'operator', wait: Math.min(wait(), 60) });
+    return took ? { ...(r as object), handover: took } : r;
+  } finally { await wc.stop(); }
 };
+/** What a grant carries to the machine (apps/contact/enrol.mjs checkIdentity). */
+interface Granted { identity: Store; original: string; did: string; invite: string; operator_name?: string; worker?: number | null; cluster?: boolean;
+  handover?: { id: string; iat: number; files: HandoverFiles } | null; handover_refused?: { check: string; detail: string } | null }
+interface HandoverFiles { contacts: string; carrier: string; log: string | null; attestations: unknown[]; issuers: unknown[]; bindings: unknown[] }
+let handoverLib: HandoverLib | null = null;
+/** The snapshot's files written beside identity file `path` (handover.mjs importFiles). → what came. */
+function withHandover(path: string, x: Granted, operator: string | undefined): { contacts: number; attestations: number } {
+  const base = path.replace(/\.json$/, '');
+  return handoverLib!.importFiles({ files: x.handover!.files, paths: { store: `${base}.contacts.json`, state: `${base}.carrier.json`, log: `${base}.inbox.log` }, ...(operator && { operator }) });
+}
+/** The identity's attestations with those the retired copy held (about the same DID), the issuers and bindings beside. */
+function handoverAttestations(id: Store, f: HandoverFiles): Pick<Store, 'attestations' | 'issuers' | 'bindings'> {
+  const seen = new Set<string>(), uniq = <T>(xs: T[]): T[] => xs.filter((y) => { const k = JSON.stringify(y); if (seen.has(k)) return false; seen.add(k); return true; });
+  const attestations = uniq([...id.attestations, ...f.attestations] as Store['attestations']);
+  seen.clear();
+  const issuers = uniq([...id.issuers, ...f.issuers] as Store['issuers']);
+  seen.clear();
+  const bindings = uniq([...(id.bindings ?? []), ...f.bindings] as NonNullable<Store['bindings']>);
+  return { attestations, issuers, ...(bindings.length && { bindings }) };
+}
+const tookLine = (t: { contacts: number; attestations: number }): string => `the retired copy's state came with it: ${t.contacts} contact(s), ${t.attestations} attestation(s), its sessions started afresh; its contacts see the same DID`;
 
 /** The machine, after the code: the temporary identity runs the enrolment until placed or `wait`. */
 // init --enrol --service: the listener installed as a service once placed (sigelo-agent-service.ts).
@@ -697,7 +758,7 @@ async function asMachine(l: Libs, path: string, temp: string, wait: number, said
 }
 
 /** The line init --enrol says once the code's pairing is made, and says again at that step (enrol --finish, enrol status). */
-const joinedLine = (did_: string, words: string | null | undefined): string => `joined ${did_} through the enrol code${words ? ` (four words, only if your operator asks: ${words})` : ''}`;
+const joinedLine = (did_: string, words: string | null | undefined): string => `joined ${did_} through the enrol code${words ? ` (four words, only if your operator asks: ${withNumbers(words)})` : ''}`;
 /**
  * This machine's own enrolment, as far as it got: `code` (the code fetched, its pairing not made yet), `words` (joined
  * through the code; the operator may compare the four words before its grant), `grant` (the identity replaced, its own
@@ -794,6 +855,185 @@ async function finish(opFlag: string | undefined, wait: number): Promise<number>
 }
 
 /** The operator's pending enrolments (enrol --list): one line each, and JSON. */
+// ---------------------------------------------------------------- Retire, revoke, reuse (design/did-reuse.md)
+
+interface HandoverLib {
+  importFiles(o: { files: HandoverFiles; paths: { store: string; state: string; log?: string }; operator?: string }): { contacts: number; attestations: number };
+  keptPath(f: string): string; kept<T>(file: string, now: number, fn: (s: { workers: Record<string, KeptEntry> }) => T): T;
+  stateOf(file: string, i: number, now: number): { state: 'ready' | 'asked' | 'none'; entry: KeptEntry | null };
+  ask(o: object): Promise<{ id: string; status: string }>; take(o: object): { ready: number[]; refused: { worker: number; check: string; detail: string }[]; dropped: { from: string; check: string; detail: string }[] };
+  drop(file: string, i: number, now: number): void; open(sealed: string, K: Uint8Array, i: number): unknown;
+  checkSnapshot(s: unknown, o: object): { id: string; iat: number }; filesOf(b: unknown, o: object): HandoverFiles;
+  answer(o: object): Promise<{ handed: { to: string; id: string } | null; refused: { check: string; detail: string }[] }>;
+}
+interface KeptEntry { id: string; original: string; n: number; asked: number; exp: number; sealed?: string; at?: number; refused?: { check: string; detail: string } }
+const H = async (): Promise<HandoverLib> => { handoverLib ??= await contactModule('handover') as unknown as HandoverLib; return handoverLib; };
+const keptOf = (op: string): string => op.replace(/\.json$/, '') + '.handover.json';
+async function dropKept(op: string, i: number): Promise<void> {
+  // Used up by this reuse: a failure to let it go is said (a later Reuse could offer it again), never fatal.
+  try { (await H()).drop(keptOf(op), i, nowS()); } catch (e) { note(`handover: the kept snapshot of worker ${i} not let go (${(e as Error).message}): a later Reuse may offer it again; deleting ${keptOf(op)} lets every kept one go`); }
+}
+async function keepBack(op: string, i: number, sealed: string, meta: object | null): Promise<void> {
+  const h = await H(), t = nowS();
+  h.kept(keptOf(op), t, (x) => { x.workers[String(i)] = { ...(meta as KeptEntry | null ?? { id: '', original: '', n: 0, asked: t }), sealed, at: (meta as KeptEntry | null)?.at ?? t, exp: (meta as KeptEntry | null)?.exp ?? t + 90 * 86400 }; });
+}
+/** A kept snapshot opened and checked for worker i placed at rotation n: → its files (enrol --reuse --here). */
+async function openHandover(sealed: string, K: Uint8Array, i: number, n: number, recovery: string, original: string, enrol: Enrol): Promise<HandoverFiles> {
+  const h = await H(), w = enrol.workerChain(K, i, n, recovery) as unknown as { genesis: Store['genesis']; rotations: Store['rotations'] };
+  const snap = h.open(sealed, K, i), b = h.checkSnapshot(snap, { worker: i, original, geneses: [w.genesis, ...w.rotations.map((r) => (r as { next_genesis: Store['genesis'] }).next_genesis)], now: nowS() });
+  return h.filesOf(b, { original });
+}
+/** Worker i by its index or its name (a live one first, then the last of that name). */
+function workerBy(k: Keeper, v: string, flag: string): number {
+  if (/^\d+$/.test(v)) { const i = index(flag, v); if (!k.workers[i]) throw Object.assign(usageError(`${flag}: no worker ${i} in your roster (enrol --list, or the app's Agents)`), { brief: true }); return i; }
+  const all = Object.entries(k.workers).filter(([, w]) => w.name === v), live = all.filter(([, w]) => w.revoked === undefined);
+  const hit = (live.length ? live : all).at(-1);
+  if (!hit) throw Object.assign(usageError(`${flag}: no worker named ${JSON.stringify(v)} in your roster`), { brief: true });
+  return Number(hit[0]);
+}
+const genesesOf = (enrol: Enrol, K: Uint8Array, recovery: string) => (i: number, n: number): unknown[] => {
+  const w = enrol.workerChain(K, i, n, recovery) as unknown as { genesis: unknown; rotations: { next_genesis: unknown }[] };
+  return [w.genesis, ...w.rotations.map((r) => r.next_genesis)];
+};
+/**
+ * enrol --retire <i|name>: worker i is no longer needed; its DID stays reusable. Live (its contact here), it is asked for
+ * its handover and the answer waited for up to --wait s (default 60; later: enrol --retire again, or the app). Gone, or
+ * --no-handover: key only. Its contact stays (a forget is for good: the DID could not pair here again).
+ */
+async function retireMain(opPath: string, f: Map<string, string>): Promise<number> {
+  checkOperator(opPath);
+  holderFor(opPath, 'enrol --retire');
+  await (await import('./sigelo-agent-device.ts')).seatGate(opPath, 'enrol --retire');
+  const k = readKeeper(opPath), i = workerBy(k, f.get('--retire')!, '--retire'), w = k.workers[i]!, wait = seconds(f.get('--wait'), 60);
+  if (w.revoked !== undefined) throw Object.assign(new Error(`enrol --retire: ${w.name} (worker ${i}) is revoked: it stays so`), { check: 'revoked', brief: true });
+  if (w.placed === 'device') throw Object.assign(new Error(`enrol --retire: ${w.name} is a device: remove it with sigelo-agent device revoke`), { check: 'device', brief: true });
+  const l = await libs(), h = await H(), kf = keptOf(opPath), { K, recovery } = rootOf(k);
+  if (l.enrol.pending(l.enrol.enrolPath(opPath), nowS(), (x) => Object.values(x.issued).some((e) => e.i === i && !e.done))) {
+    throw Object.assign(new Error(`enrol --retire: ${w.name} (worker ${i}) is still being enrolled: cancel that first (sigelo-agent enrol --cancel ${w.name})`), { check: 'enrolling', brief: true });
+  }
+  const c = carrierFor(l.lib, opPath), got: Batch = { messages: [], events: [], dropped: {} };
+  try {
+    const contact = (c.contacts().contacts as { did: string; revoked: boolean; chain?: string[] }[]).find((x) => !x.revoked && (x.chain ?? [x.did]).includes(w.original));
+    const t = w.retired ?? nowS();
+    writeKeeper(opPath, (x) => { if (x.workers[i]) x.workers[i]!.retired = t; });
+    if (f.has('--no-handover') || !contact) {
+      h.drop(kf, i, nowS());
+      note(`${w.name} (worker ${i}) retired: its DID ${w.original} stays yours to reuse (sigelo-agent enrol --reuse ${i}). No handover${contact ? '' : ' (it is no contact here)'}: when it is reused, its contacts must pair again`);
+      out({ worker: i, name: w.name, retired: t, handover: 'none' });
+      return 0;
+    }
+    let st = h.stateOf(kf, i, nowS());
+    // Kept already (a second --retire): said, never asked again (an ask would replace it, and that copy stopped).
+    if (st.state === 'ready') { note(`${w.name} (worker ${i}) is retired and its handover is kept here. Reuse it: sigelo-agent enrol --reuse ${i} --name <new name>`); out({ worker: i, name: w.name, retired: t, handover: 'ready' }); return 0; }
+    if (st.state !== 'asked') { const a = await h.ask({ carrier: c, file: kf, i, n: w.n, original: w.original, to: contact.did }); note(`asked ${w.name} for its handover (${a.status}): its contacts, sessions, log and attestations, end to end`); }
+    const end = Date.now() + wait * 1000;
+    for (;;) {
+      const left = Math.max(0, Math.ceil((end - Date.now()) / 1000)), b = await c.inbox({ wait: Math.min(left, 5) });
+      got.messages.push(...b.messages); got.events.push(...b.events);
+      const r = h.take({ carrier: c, file: kf, K, geneses: genesesOf(l.enrol, K, recovery) });
+      for (const x of r.refused) note(`${w.name} did not hand over (${x.check}): ${x.detail}`);
+      for (const x of r.dropped) note(`handover: not taken from ${x.from} (${x.check})`);
+      st = h.stateOf(kf, i, nowS());
+      if (st.state !== 'asked' || left === 0 || b.offline !== undefined) break;
+    }
+    if (st.state === 'ready') note(`${w.name} (worker ${i}) retired and handed over: its state is kept sealed here for 90 days, and that copy stopped acting as ${w.original}. Reuse it: sigelo-agent enrol --reuse ${i} --name <new name>`);
+    else if (st.state === 'asked') note(`${w.name} (worker ${i}) retired; its handover has not come within ${wait} s (it answers while its watch or host runs, or with sigelo-agent enrol --hand-over there). Later: sigelo-agent enrol --retire ${i} again. Reused before it comes: key only, rotation ${w.n + 1}`);
+    else note(`${w.name} (worker ${i}) retired without a handover: when it is reused, its contacts must pair again`);
+    out({ worker: i, name: w.name, retired: t, handover: st.state });
+    return 0;
+  } finally { putBack(heldPath(opPath), got); await c.stop(); }
+}
+/** enrol --revoke <i|name>: compromised. Its pending enrolment dropped, its contact forgotten for good, its handover let go,
+ *  the index never placed again (as the app's Revoke). */
+async function revokeMain(opPath: string, v: string): Promise<number> {
+  checkOperator(opPath);
+  holderFor(opPath, 'enrol --revoke');
+  await (await import('./sigelo-agent-device.ts')).seatGate(opPath, 'enrol --revoke');
+  const k = readKeeper(opPath), i = workerBy(k, v, '--revoke'), w = k.workers[i]!;
+  if (w.revoked !== undefined) throw Object.assign(new Error(`enrol --revoke: ${w.name} (worker ${i}) is revoked already`), { check: 'revoked', brief: true });
+  if (w.placed === 'device') throw Object.assign(new Error(`enrol --revoke: ${w.name} is a device: sigelo-agent device revoke ${w.name} (it is told to delete its keys)`), { check: 'device', brief: true });
+  const l = await libs(), file = l.enrol.enrolPath(opPath), c = carrierFor(l.lib, opPath);
+  let forgot: string | null = null;
+  try {
+    const open_ = l.enrol.pending(file, nowS(), (x) => Object.entries(x.issued).filter(([, e]) => e.i === i && !e.done));
+    for (const [id, e] of open_) {
+      if (e.short_hash) { try { await (c as unknown as { cancelInvite(h: string, o: object): Promise<unknown> }).cancelInvite(e.short_hash, { relay: e.relay }); } catch {} }
+      const temp = e.temp ?? (c as unknown as { answeredBy(n: string): string | null }).answeredBy(id);
+      if (temp) { try { await l.enrol.tellCancelled?.(c, temp); } catch {} try { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(temp); } catch {} }
+      l.enrol.pending(file, nowS(), (x) => { delete x.issued[id]; });
+    }
+    const contact = (c.contacts().contacts as { did: string; revoked: boolean; chain?: string[] }[]).find((x) => !x.revoked && (x.chain ?? [x.did]).includes(w.original));
+    if (contact) { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(contact.did); forgot = contact.did; }
+  } finally { await c.stop(); }
+  const t = nowS();
+  writeKeeper(opPath, (x) => { if (x.workers[i]) { x.workers[i]!.revoked = t; delete x.workers[i]!.retired; } });
+  (await H()).drop(keptOf(opPath), i, t);
+  note(`${w.name} (worker ${i}) revoked: forgotten here for good, and its index is never placed again. Places that checked it see it as yours until ${until(w.until ?? w.attestation?.body.exp ?? t)}${w.retired !== undefined ? '; it was retired, its kept handover let go' : ''}. A thief that rotated its key first: recover it offline (ENROL.md "Restore, rotate")`);
+  out({ worker: i, name: w.name, revoked: t, forgot, attested_until: w.until ?? w.attestation?.body.exp ?? null });
+  return 0;
+}
+/** enrol --reuse <i|name>: a retired worker placed again, the same DID; with its handover when kept (no rotation unless
+ *  --rotate), else key only at rotation n+1 (the old copy may still run). */
+async function reuseMain(opPath: string, f: Map<string, string>): Promise<number> {
+  checkOperator(opPath);
+  const k = readKeeper(opPath), i = workerBy(k, f.get('--reuse')!, '--reuse'), w = k.workers[i]!;
+  if (w.revoked !== undefined) throw Object.assign(new Error(`enrol --reuse: ${w.name} (worker ${i}) is revoked, and a revoked agent is never placed again. Enrol a new one: sigelo-agent enrol --name ${w.name}`), { check: 'revoked', brief: true });
+  if (w.retired === undefined) throw Object.assign(new Error(`enrol --reuse: ${w.name} (worker ${i}) is not retired: retire it first (sigelo-agent enrol --retire ${i}), or place it again as it is: enrol --restore ${i}`), { check: 'not_retired', brief: true });
+  const name = f.get('--name') ?? w.name;
+  const taken = Object.entries(k.workers).find(([j, x]) => Number(j) !== i && x.name === name && x.revoked === undefined && x.retired === undefined);
+  if (taken) throw Object.assign(usageError(`enrol --reuse --name: ${name} is worker ${taken[0]} already: another name`), { brief: true });
+  const h = await H(), st = h.stateOf(keptOf(opPath), i, nowS()), ready = st.state === 'ready' && typeof st.entry?.sealed === 'string';
+  let rotate = f.has('--rotate') || !ready;
+  if (f.has('--no-rotate') && f.has('--rotate')) throw Object.assign(usageError('enrol --reuse: --rotate or --no-rotate, not both'), { brief: true });
+  // A cluster worker (agent seats): its FULL nodes keep its key and cluster keeper, and a `device seat take --force` there
+  // makes one the DID again. Its next key, unless --no-rotate and the list it last told shows every FULL node revoked.
+  if (w.cluster === true && !rotate) {
+    const full = await fullNodesOf(opPath, w);
+    if (f.has('--no-rotate')) {
+      if (full !== 0) throw Object.assign(new Error(`enrol --reuse --no-rotate: ${w.name} is a cluster worker${full === null ? ' whose node list is not known here' : ` with ${full} FULL node${full === 1 ? '' : 's'} not revoked`}: they hold its key. Revoke them first (sigelo-agent device revoke <node> --identity <its worker file>, at its seat), or reuse it with its next key (no --no-rotate)`), { check: 'cluster_full', brief: true });
+    } else {
+      rotate = true;
+      note(`${w.name} is a cluster worker: its FULL nodes keep its key and cluster keeper (a device seat take --force there would make one this DID again), so it is reused with its next key (rotation ${w.n + 1}); its handover still comes with it. --no-rotate keeps this key once its node list shows every FULL node revoked`);
+    }
+  } else if (f.has('--no-rotate') && rotate) throw Object.assign(usageError(`enrol --reuse --no-rotate: ${ready ? '--rotate given' : `no handover kept for ${w.name}: it is reused with its next key`}`), { brief: true });
+  if (!ready) note(`no handover kept for ${w.name}${st.state === 'asked' ? ' (asked, not come)' : ''}: its contacts must pair again; its next key (rotation ${w.n + 1}), since the old copy may still run`);
+  const g = new Map(f);
+  g.delete('--reuse'); g.delete('--no-rotate'); g.set('--restore', String(i)); g.set('--name', name);
+  if (rotate) g.set('--rotate', ''); else g.delete('--rotate');
+  const { sealed: _s, ...meta } = st.entry ?? {} as KeptEntry;
+  return await place(opPath, g, { sealed: ready ? st.entry!.sealed! : null, meta: ready ? meta : null });
+}
+/** A cluster worker's FULL nodes not revoked, as the list its seat last told (or its file here) says; null: no list known. */
+async function fullNodesOf(opPath: string, w: { name: string; original: string }): Promise<number | null> {
+  const D = await import('./sigelo-agent-device.ts'), local = join(agentsDir(opPath), `sigelo.${w.name}.local.json`);
+  const x = D.clusterOfWorker(opPath, w.original) ?? (existsSync(local) ? D.clusterSummary(D.listOf(local)) : null);
+  return x ? x.names.filter((d) => d.rank === 'full').length : null;
+}
+/** enrol --hand-over, on a worker: its operator's ask answered now (a running watch or host does it by itself). */
+async function handOverMain(f: Map<string, string>): Promise<number> {
+  const path = f.has('--identity') ? resolve(f.get('--identity')!) : agentFileFor(operatorPath(undefined)), wait = seconds(f.get('--wait'), 30);
+  if (!existsSync(path)) throw Object.assign(usageError(`enrol --hand-over: no identity at ${path}`), { brief: true });
+  holderFor(path, 'enrol --hand-over (a running watch or host answers the ask by itself)');
+  const l = await libs(), h = await H(), c = carrierFor(l.lib, path), s = load(path), got: Batch = { messages: [], events: [], dropped: {} };
+  const end = Date.now() + wait * 1000;
+  try {
+    for (;;) {
+      const left = Math.max(0, Math.ceil((end - Date.now()) / 1000)), b = await c.inbox({ wait: Math.min(left, 5) });
+      got.messages.push(...b.messages); got.events.push(...b.events);
+      const handed = await answerHandover(h, { carrier: c, identity: s, path, say: note });
+      if (handed) {
+        note(`handed over to its operator: this agent's contacts, sessions, log and attestations went end to end; this copy no longer acts as ${did(s.genesis)} (its verbs refuse: handed_over). A service here stays stopped (parked); remove it: sigelo-agent service remove`);
+        out({ handed_over: true, to: handed.to, id: handed.id });
+        return 0;
+      }
+      if (left === 0 || b.offline !== undefined) break;
+    }
+    note(`enrol --hand-over: no ask from its operator within ${wait} s (Retire in the operator's app, or sigelo-agent enrol --retire there, asks)`);
+    out({ handed_over: false });
+    return 3;
+  } finally { putBack(heldPath(path), got); await c.stop(); }
+}
+
 async function listPending(opFlag: string | undefined): Promise<number> {
   const opPath = operatorPath(opFlag);
   checkOperator(opPath);
@@ -856,13 +1096,17 @@ async function cancelPending(opFlag: string | undefined, what: string): Promise<
     if (temp) { try { await enrol.tellCancelled?.(c, temp); } catch {} try { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(temp); } catch {} }
   } finally { await c.stop(); }
   enrol.pending(file, nowS(), (s) => { delete s.issued[id]; });
-  let revoked = false;
+  // A reuse's handover goes back to the kept file: the next Reuse takes it again.
+  const back = e as Issued & { handover?: string; handover_meta?: object };
+  if (typeof back.handover === 'string' && back.sent_at === undefined) await keepBack(opPath, e.i, back.handover, back.handover_meta ?? null);
+  let revoked = false, retiredAgain = false;
   writeKeeper(opPath, (k) => {
     const w = k.workers[e.i];
     if (!w || w.placed !== 'remote' || w.revoked !== undefined) return;
-    if (e.sent_at !== undefined) { w.revoked = nowS(); revoked = true; } else delete k.workers[e.i];
+    // A reuse's code: back to retired (never off the roster: a new enrolment would place that index, that DID, again).
+    if (e.sent_at !== undefined) { w.revoked = nowS(); revoked = true; } else if (w.reused !== undefined) { w.retired = Number.isSafeInteger(w.retired_was) ? w.retired_was! : nowS(); delete w.reused; delete w.retired_was; retiredAgain = true; } else delete k.workers[e.i];
   });
-  note(`enrol: worker ${e.i} (${e.name ?? '?'}) cancelled: its code no longer works and nothing more is sent${revoked ? '; its key went already, so it is revoked' : '; the index is free again'}`);
+  note(`enrol: worker ${e.i} (${e.name ?? '?'}) cancelled: its code no longer works and nothing more is sent${revoked ? '; its key went already, so it is revoked' : retiredAgain ? '; it is retired again, its identity kept for reuse' : '; the index is free again'}`);
   out({ id, worker: e.i, cancelled: true, revoked });
   return 0;
 }
@@ -872,7 +1116,7 @@ export async function main(rest: string[]): Promise<number> {
   try {
     // enrol status: either side (statusMain); --list stays the operator's.
     if (rest[0] === 'status') { const g = flags(rest.slice(1), ['--identity'], ['--operator']); return await statusMain(g.get('--identity')); }
-    const f = flags(rest, ['--name', '--wait', '--identity', '--index', '--restore', '--tier', '--operator-name', '--ttl', '--cancel', '--enrol'], ['--finish', '--here', '--rotate', '--operator', '--confirm-words', '--list', '--json']);
+    const f = flags(rest, ['--name', '--wait', '--identity', '--index', '--restore', '--tier', '--operator-name', '--ttl', '--cancel', '--enrol', '--retire', '--reuse', '--revoke'], ['--finish', '--here', '--rotate', '--no-rotate', '--operator', '--confirm-words', '--list', '--json', '--no-handover', '--hand-over', '--cluster']);
     jsonAsked = f.has('--json');
     // enrol --enrol <code> (a model's guess): the machine's verb is init --enrol.
     if (f.has('--enrol')) throw Object.assign(usageError('enrol is the operator\'s verb (it makes a code). On the machine that got the code: sigelo-agent init --enrol <code>'), { brief: true });
@@ -884,6 +1128,13 @@ export async function main(rest: string[]): Promise<number> {
       return await listPending(f.get('--identity'));
     }
     if (f.has('--cancel')) { alone('--cancel'); return await cancelPending(f.get('--identity'), f.get('--cancel')!); }
+    // Retire, revoke, reuse (ENROL.md "Retire, reuse"; design/did-reuse.md); the worker's side of a handover.
+    const only = (k: string, ok: string[]): void => { const x = [...f.keys()].find((y) => ![k, '--identity', '--operator', ...ok].includes(y)); if (x) throw usageError(`enrol ${k}: no ${x} (it takes ${['--identity', ...ok].join(', ')})`); };
+    if (f.has('--hand-over')) { only('--hand-over', ['--wait']); return await handOverMain(f); }
+    if (f.has('--retire')) { only('--retire', ['--wait', '--no-handover']); return await retireMain(operatorPath(f.get('--identity')), f); }
+    if (f.has('--revoke')) { only('--revoke', []); return await revokeMain(operatorPath(f.get('--identity')), f.get('--revoke')!); }
+    if (f.has('--reuse')) { only('--reuse', ['--name', '--rotate', '--no-rotate', '--here', '--ttl', '--wait', '--tier', '--operator-name', '--confirm-words']); return await reuseMain(operatorPath(f.get('--identity')), f); }
+    if (f.has('--no-handover')) throw usageError('enrol: --no-handover goes with --retire');
     if (f.has('--here') && (f.has('--confirm-words') || f.has('--operator-name'))) throw usageError('enrol --here: no code: --confirm-words and --operator-name go with a code');
     if (f.has('--json') && !f.has('--finish')) throw usageError('enrol: --json goes with --finish');
     if (f.has('--finish') && [...f.keys()].some((k) => !['--finish', '--wait', '--identity', '--operator', '--json'].includes(k))) throw usageError('enrol: --finish takes only --wait, --identity and --json');
@@ -949,7 +1200,7 @@ export async function initEnrol(path: string, code: string, rest: string[], o: {
     note(`a temporary identity (${t.did}) reached the operator through the enrol code; then it is replaced with theirs. If this run is cut off (a tool timeout): sigelo-agent enrol --finish takes it up`);
     note(`the code names ${j.did}: your operator's DID (sigelo-agent whoami there)`);
     // Own enrolment: the operator's side checks the result by derivation; the four words are shown, not asked.
-    if (j.contact && o.words) note(`paired with ${j.contact.did} as "${j.contact.name}". Check with them: ${j.contact.fingerprint}`);
+    if (j.contact && o.words) note(`paired with ${j.contact.did} as "${j.contact.name}". Check with them: ${withNumbers(j.contact.fingerprint)}`);
     else if (j.contact) { saidJoined.add(temp); note(joinedLine(j.contact.did, j.contact.fingerprint)); }
     return await asMachine(l, path, temp, left(), j.contact?.did, !o.words);
   } catch (e) {

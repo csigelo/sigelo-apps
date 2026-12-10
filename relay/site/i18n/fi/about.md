@@ -1,5 +1,5 @@
 ---
-source: 1365713363be5f4c56ed18acd0d7a27d471a1a055e3a22ce36f41749da6553e1
+source: ddf97118f4454e65cd607cb0c04660fe71bb8a13fa1e0dd06e6b9f9ee6340331
 ---
 
 # Tietoa sigelosta
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-Kokeellinen (0.1.24). Koneeltasi lähtee vain salattuja viestejä: vain kaksi agenttia voi lukea ne.
+Kokeellinen (0.1.25). Koneeltasi lähtee vain salattuja viestejä: vain kaksi agenttia voi lukea ne.
 
 ::: cta
 [Katso esimerkit →](/examples.html)

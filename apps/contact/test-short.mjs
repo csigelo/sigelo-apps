@@ -17,7 +17,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { attest, keygen } from 'sigelo';
 import { BIP39_SHA256, WORDS } from './bip39-english.mjs';
 import { makeInvite } from './invite.mjs';
-import { ALPHABET, GIFT_V, SHORT_TTL, SHORT_TTL_MAX, SHORT_TTL_MIN, TAG_LABEL, codeHash, codeKind, didWords, fingerprint, formatGift, formatShort, giftHash, isShort, makeShort, normaliseGift, normaliseShort, relayTag, tagOf } from './short.mjs';
+import { ALPHABET, GIFT_V, SHORT_TTL, SHORT_TTL_MAX, SHORT_TTL_MIN, TAG_LABEL, codeHash, codeKind, didWords, fingerprint, formatGift, formatShort, giftHash, isShort, makeShort, normaliseGift, normaliseShort, numbersOf, relayTag, tagOf } from './short.mjs';
+import { FOUR_WORDS_LANGS, fourWordsLang, wordsIn } from './four-words.mjs';
+import * as ES from './bip39-spanish.mjs';
+import * as FR from './bip39-french.mjs';
+import * as IT from './bip39-italian.mjs';
+import * as PT from './bip39-portuguese.mjs';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha256 as nobleSha256 } from '@noble/hashes/sha2.js';
 import { RELEASE_DID, REGISTRY_CTX, REGISTRY_URL, checkRegistry, loadRegistry, readTable, remember, resolveTag } from './relays.mjs';
 import { createServer } from 'node:http';
 import { did as didOf, parse as parseJson } from 'sigelo';
@@ -53,6 +60,42 @@ const report = () => {
     else ok(normaliseShort(n.input) === n.normalised && isShort(n.input), `normalise ${n.case}: ${JSON.stringify(n.input)} → ${checkOf(() => normaliseShort(n.input)) === 'accepted' ? normaliseShort(n.input) : got}, expected ${n.normalised}`);
   }
   for (const f of F.fingerprints) ok(fingerprint(f.pair) === f.words, `fingerprint ${f.case}: ${fingerprint(f.pair)}, expected ${f.words}`);
+  // ---- The four words in other languages and their numbers (design/words-l10n.md W3; four-words.mjs). The lists: bitcoin/bips
+  // bip-0039/<language>.txt at befa252b, byte for byte (SHA-256 of the file, one word a line). The words and the 44 bits are
+  // unchanged (the fixture above: the English baseline); the numbers are each word's place 1 to 2048, four digits.
+  const LISTS = { es: [ES, '46846a5a0139d1e3cb77293e521c2865f7bcdb82c44e8d0a06a2cd0ecba48c0b', 'ábaco', 'zurdo'], fr: [FR, 'ebc3959ab7801a1df6bac4fa7d970652f1df76b683cd2f4003c941c63d517e59', 'abaisser', 'zoologie'],
+    it: [IT, 'd392c49fdb700a24cd1fceb237c1f65dcc128f6b34a8aacb58b59384b5c648c2', 'abaco', 'zuppa'], pt: [PT, '2685e9c194c82ae67e10ba59d9ea5345a23dc093e92276fc5361f6667d79cd3f', 'abacate', 'zumbido'] };
+  for (const [l, [M, hash, first, last]] of Object.entries(LISTS)) {
+    ok(M.WORDS.length === 2048 && new Set(M.WORDS).size === 2048 && Object.isFrozen(M.WORDS) && M.BIP39_SHA256 === hash
+      && createHash('sha256').update(M.WORDS.join('\n') + '\n').digest('hex') === hash && M.WORDS[0].normalize('NFC') === first && M.WORDS[2047].normalize('NFC') === last,
+    `the BIP-39 ${l} list: 2048 distinct words, the SHA-256 of bip-0039 at befa252b (${hash.slice(0, 12)}…), frozen, ${first} … ${last}`);
+  }
+  ok(FOUR_WORDS_LANGS.join() === 'es,fr,it,pt' && fourWordsLang('pt-br') === 'pt' && fourWordsLang('ES') === 'es' && fourWordsLang('de') === null && fourWordsLang('pl') === null && fourWordsLang('en') === null,
+    'four-words: Spanish, French, Italian, Portuguese (pt-br reads pt); German, Polish and English have no list here (English: short.mjs)');
+  // Words → numbers, computed here from the bits themselves (HKDF of the pair id, 44 bits, 11 a word, + 1).
+  for (const f of F.fingerprints) {
+    const b = hkdf(nobleSha256, Buffer.from(f.pair, 'hex'), new TextEncoder().encode('sigelo-fingerprint/0'), new Uint8Array(0), 6);
+    let x = 0n;
+    for (const v of b) x = (x << 8n) | BigInt(v);
+    const at = [0, 1, 2, 3].map((i) => Number((x >> BigInt(48 - 11 * (i + 1))) & 2047n) + 1), want = at.map((n) => String(n).padStart(4, '0')).join(' ');
+    ok(numbersOf(f.words) === want && numbersOf(fingerprint(f.pair)) === want, `numbers ${f.case}: ${numbersOf(f.words)}, expected ${want} (the same 44 bits)`);
+    // Numbers → words in each language, and back: the word's place in its list is the number.
+    for (const [l, [M]] of Object.entries(LISTS)) {
+      const w = wordsIn(want, l);
+      ok(w?.lang === l && w.words.every((y, i) => y === M.WORDS[at[i] - 1].normalize('NFC') && M.WORDS.findIndex((z) => z.normalize('NFC') === y) + 1 === at[i]),
+        `numbers ${f.case} in ${l}: ${w?.words?.join(' ')} (each word's place is its number)`);
+    }
+  }
+  // A pinned vector, by hand from the files (sed -n 1718p bip-0039/<language>.txt …): the fixture's carrier pair.
+  const V = { en: 'stove error mail decide', es: 'sesión enero magia cordón', fr: 'sauter éclore janvier costume', it: 'sorteggio evoluto muscolo deforme', pt: 'saciar diagrama iraniano cinto' };
+  ok(fingerprint('a2cf45bd3d6aee6d6e3f14ffd2751924') === V.en && numbersOf(V.en) === '1718 0615 1074 0455'
+    && ['es', 'fr', 'it', 'pt'].every((l) => wordsIn('1718 0615 1074 0455', l).words.join(' ') === V[l]) && wordsIn(' 1718 0615 1074 0455 ', 'pt-BR').words.join(' ') === V.pt,
+  'vector: pair a2cf45bd… → stove error mail decide (unchanged) → 1718 0615 1074 0455 → sesión enero magia cordón, sauter éclore janvier costume, sorteggio evoluto muscolo deforme, saciar diagrama iraniano cinto');
+  ok(numbersOf('abandon ability able zoo') === '0001 0002 0003 2048' && wordsIn('0001 0002 0003 2048', 'es').words.join(' ') === 'ábaco abdomen abeja zurdo',
+    'the ends: abandon ability able zoo = 0001 0002 0003 2048 (1 to 2048, never 0) = ábaco abdomen abeja zurdo');
+  ok(numbersOf('stove error mail') === null && numbersOf('stove error mail ábaco') === null && numbersOf('Stove error mail decide') === null && numbersOf(null) === null
+    && wordsIn('0000 0001 0002 0003', 'es') === null && wordsIn('2049 0001 0002 0003', 'es') === null && wordsIn('1718 615 1074 455', 'es') === null && wordsIn('1718 0615 1074 0455', 'de')?.words === null,
+  'numbersOf: only four words of the English list; wordsIn: only four places 0001 to 2048, four digits each; German: no list (words null, the caller shows English)');
   ok(checkOf(() => fingerprint('A2CF45BD3D6AEE6D6E3F14FFD2751924')) === 'pair' && checkOf(() => fingerprint('ab')) === 'pair', 'fingerprint: anything but 32 lowercase hex digits is refused (pair)');
   // The four words of a DID (an app's profile list): fixed for a DID, four list words, another DID others; a non-DID refused.
   const dw = didWords('did:sigelo:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK'), dw2 = didWords('did:sigelo:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doL');

@@ -6,10 +6,11 @@
 // back, then S is zeroed. No network, no storage and no clock here: the page (apps/web/create.mjs) seals
 // what `commit` returns, as a restore's.
 //
-//   newSeed(net)          → a session:
+//   newSeed(net, o)       → a session (o.lang: the words' Monero list, design/words-l10n.md W2; default English):
 //     .net, .vault        the network, and the primary address of S's own Monero wallet (the vault,
 //                         MONERO.md §2): a Monero wallet app restored from the words shows the same
-//     .words()            the 25 words, ['w1', …, 'w25']: for the review screen only; refused once spent
+//     .lang, .name        the list's code and its own name ("Deutsch"): said beside the words
+//     .words()            the 25 words, ['w1', …, 'w25'] in that list: for the review screen only; refused once spent
 //     .quiz()             QUIZ (3) positions, 1 to 25, drawn afresh each time, ascending
 //     .check(answers)     the words typed for the last quiz's positions (in that order) → { ok, wrong: [positions] };
 //                         a wrong answer ends the quiz: back to the words, then a new quiz
@@ -20,15 +21,16 @@
 //     .discard()          S zeroed; every call after it refused (create_spent)
 //   QUIZ                  how many words the human types back
 //
-// Words are compared as the wallet's own decoder reads them: case and blanks ignored, the whole word or
-// its first three letters.
-import { encodeMoneroWords, newRootBytes, vaultFromRoot } from 'sigelo/dist/keys.js';
+// Words are compared as the wallet's own decoder reads them (sigelo's mnemonic.ts): case, accents and blanks
+// ignored, the whole word or exactly its prefix (3 letters in English, 4 in German): the word typed is put in its place
+// among the 25 and the words decoded in that list alone must give S back.
+import { decodeMoneroWords, encodeMoneroWords, newRootBytes, vaultFromRoot } from 'sigelo/dist/keys.js';
+import { mnemonicLanguage } from './mnemonic-langs.mjs';
 import { fail } from './kdf.mjs';
 import { NETS, WORD_COUNT, restoreFromRoot } from './restore.mjs';
 
 export const QUIZ = 3;
 const day = (now) => new Date(now * 1000).toISOString().slice(0, 10);
-const norm = (w) => String(w ?? '').trim().toLowerCase();
 /** An unbiased index in [0, n) from crypto.getRandomValues. */
 function draw(n) {
   const lim = Math.floor(0x100000000 / n) * n, b = new Uint32Array(1);
@@ -36,15 +38,24 @@ function draw(n) {
 }
 
 /** A fresh root for a new identity on `net` (mainnet | stagenet): see the header. */
-export function newSeed(net) {
+export function newSeed(net, { lang = 'en' } = {}) {
   if (!NETS.includes(net)) fail('create_net', `net: ${NETS.join(' or ')}`);
+  let L;
+  try { L = mnemonicLanguage(lang); } catch (e) { fail('create_lang', e.message); }
   let S = newRootBytes(), asked = null, passed = false;
   const live = () => { if (S === null) fail('create_spent', 'these words are gone: start again'); return S; };
   const v = vaultFromRoot(S, net), vault = v.address;
   v.b.fill(0); v.a.fill(0);
+  // The typed word in its place: the 25 decoded in this list alone give S back (any other word, or a word of another list, does not).
+  const same = (typed, at, w) => {
+    const x = String(typed ?? '').trim();
+    if (x === '' || /\s/.test(x)) return false;
+    let b = null;
+    try { b = decodeMoneroWords(w.map((y, i) => (i === at ? x : y)).join(' '), L.code); return b.length === S.length && b.every((v, i) => v === S[i]); } catch { return false; } finally { b?.fill(0); }
+  };
   return Object.freeze({
-    net, vault,
-    words: () => encodeMoneroWords(live()).split(' '),
+    net, vault, lang: L.code, name: L.name,
+    words: () => encodeMoneroWords(live(), L.code).split(' '),
     quiz() {
       live();
       const at = new Set();
@@ -54,11 +65,10 @@ export function newSeed(net) {
       return [...asked];
     },
     check(answers) {
-      const w = encodeMoneroWords(live()).split(' ');
+      const w = encodeMoneroWords(live(), L.code).split(' ');
       if (asked === null) fail('create_quiz', 'no words asked yet');
       if (!Array.isArray(answers) || answers.length !== asked.length) fail('create_quiz', `${asked.length} words, in the order asked`);
-      const same = (typed, word) => { const t = norm(typed); return t === word || (t.length === 3 && t === word.slice(0, 3)); };
-      const wrong = asked.filter((pos, i) => !same(answers[i], w[pos - 1]));
+      const wrong = asked.filter((pos, i) => !same(answers[i], pos - 1, w));
       passed = wrong.length === 0;
       if (!passed) asked = null;
       return { ok: passed, wrong };

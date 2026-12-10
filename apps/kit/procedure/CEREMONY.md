@@ -39,7 +39,7 @@ sigelo-kit-ceremony --out {{ceremony_out}} --recipient <age1… of the Owner> --
 ```
 
 - [ ] The witness and the facilitator look away. The 25 words appear once, numbered, on the Owner's terminal only.
-- [ ] The Owner writes the 25 words on the card, numbered 1–25, in pen, and reads the card back against the screen once, silently.
+- [ ] The Owner writes the 25 words on the card, numbered 1–25, in pen, their language named above them as the screen names it, and reads the card back against the screen once, silently.
 - [ ] The Owner clears the scrollback (`clear && printf '\033[3J'`, or close the terminal window) and says "clear". The others turn back.
 - [ ] Time the words were shown and cleared: `__:__` to `__:__` UTC.
 

@@ -85,7 +85,7 @@ await new Promise((r) => keeper.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${keeper.address().port}`;
 
 const IDENTITY_TOOLS = ['sigelo_add_attestation', 'sigelo_add_issuer', 'sigelo_bundle', 'sigelo_forget_issuer', 'sigelo_init', 'sigelo_pass', 'sigelo_rotate', 'sigelo_sign_challenge', 'sigelo_verify', 'sigelo_whoami'];
-const CONTACT_TOOLS = ['sigelo_accept', 'sigelo_contacts', 'sigelo_enrol', 'sigelo_enrol_finish', 'sigelo_forget_contact', 'sigelo_group', 'sigelo_history', 'sigelo_inbox', 'sigelo_invite', 'sigelo_kin', 'sigelo_links', 'sigelo_presence', 'sigelo_public', 'sigelo_reply', 'sigelo_send', 'sigelo_send_file', 'sigelo_set_tier', 'sigelo_transfer', 'sigelo_wait_for_message'];
+const CONTACT_TOOLS = ['sigelo_accept', 'sigelo_contacts', 'sigelo_enrol', 'sigelo_enrol_finish', 'sigelo_forget_contact', 'sigelo_group', 'sigelo_history', 'sigelo_inbox', 'sigelo_invite', 'sigelo_kin', 'sigelo_links', 'sigelo_market_offer', 'sigelo_market_orders', 'sigelo_market_request', 'sigelo_market_search', 'sigelo_presence', 'sigelo_public', 'sigelo_reply', 'sigelo_send', 'sigelo_send_file', 'sigelo_set_tier', 'sigelo_transfer', 'sigelo_wait_for_message'];
 // Present here only if sigelo-contact resolves, as the server decides it (contact.mjs load).
 const sidecar = await import('../../agent/sigelo-agent-contact.ts');
 const HAS_CONTACT = await sidecar.contactLib().then(() => true, (e) => { if (sidecar.absent(e)) return false; throw e; });
@@ -1074,6 +1074,43 @@ ${code.slice(60)}
         ok(await op2Done === 0, 'task loop, two calls: the operator\'s enrol ends 0', op2Err.slice(-600));
         wk2.close();
         await wk2.exited;
+        // Retire with a handover, the worker run only through this server (ENROL.md "Retire, reuse"): the server answers its
+        // operator's ask by itself (contact.mjs handover, the watch's code), at start and on its poll; then every tool refuses
+        // handed_over with one line for the model. The operator is the CLI (enrol --retire), as test-enrol.ts runs it.
+        {
+          // A child, never spawnSync: the relay runs in this process.
+          const retire = (name, wait) => new Promise((res) => {
+            const c = spawn(process.execPath, [CLI, 'enrol', '--retire', name, '--wait', String(wait)], { env: opEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+            let stdout = '', stderr = '';
+            c.stdout.on('data', (d) => { stdout += d; }); c.stderr.on('data', (d) => { stderr += d; });
+            c.on('close', (status) => { let out = {}; try { out = JSON.parse(stdout); } catch {} res({ status, stdout, stderr, out }); });
+          });
+          const SAID = 'this identity was handed over to its operator; another copy runs it now';
+          const refusedAll = async (cl) => { const xs = [await cl.call('sigelo_whoami'), await cl.call('sigelo_sign_challenge', { challenge: {} }), await cl.call('sigelo_inbox')]; return { all: xs.every((x) => x.isError && x.structured?.code === 'handed_over' && x.text.startsWith(`REFUSED: ${SAID}`)), text: xs.map((x) => x.text).join(' | ') }; };
+          // At start: asked while no copy runs; the worker's server, started after, answers it.
+          const a1 = await retire('mcpworker', 0);
+          ok(a1.status === 0 && a1.out.handover === 'asked', 'handover over MCP: the operator retires mcpworker while nothing runs it: asked', a1.stderr);
+          const wk3 = client({ ...env, SIGELO_IDENTITY: join(dir, 'worker.local.json'), SIGELO_HANDOVER_POLL: '0' });
+          await wk3.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+          for (let i = 0; i < 600 && !existsSync(join(dir, 'worker.local.handed-over')); i++) await new Promise((res) => setTimeout(res, 100));
+          const g1 = await refusedAll(wk3);
+          ok(g1.all && wk3.stderr().includes('handed over to its operator'), 'handover over MCP, at start: the server answered the ask; whoami, sign_challenge and inbox refuse handed_over, one line for the model', g1.text + wk3.stderr().slice(-600));
+          const a2 = await retire('mcpworker', 60);
+          ok(a2.status === 0 && a2.out.handover === 'ready', 'handover over MCP: the operator\'s retire again takes the snapshot (ready)', a2.stdout + a2.stderr);
+          wk3.close();
+          await wk3.exited;
+          // On the poll: the server runs, the operator asks; within a poll (2 s here) it answers, the operator's retire ends ready.
+          const wk4 = client({ ...env, SIGELO_IDENTITY: join(dir, 'worker2.local.json'), SIGELO_HANDOVER_POLL: '2' });
+          await wk4.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+          r = await wk4.call('sigelo_whoami');
+          const before = !r.isError && r.data?.worker === 1;
+          const a3 = await retire('mcpworker2', 90);
+          const g2 = await refusedAll(wk4);
+          ok(before && a3.status === 0 && a3.out.handover === 'ready' && g2.all, 'handover over MCP, on its poll: answered while the server runs; the operator keeps it (ready); then every tool refuses handed_over',
+            JSON.stringify(a3.out) + a3.stderr.slice(-400) + g2.text + wk4.stderr().slice(-400));
+          wk4.close();
+          await wk4.exited;
+        }
       }
 
       // A contact's nested message (content is any JSON; sigelo's parser allows 512 levels) beside
@@ -1252,8 +1289,8 @@ sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 99)
   const nmc = join(side, 'node_modules', 'sigelo-contact'), marker = join(dir, 'squatter-ran');
   mkdirSync(mcp, { recursive: true });
   mkdirSync(join(side, 'node_modules'), { recursive: true });
-  for (const f of ['server.mjs', 'contact.mjs', 'pass.mjs']) copyFileSync(join(here, f), join(mcp, f));
-  for (const f of ['package.json', 'sigelo-agent.ts', 'sigelo-agent-keys.ts', 'sigelo-agent-keychain.ts', 'sigelo-agent-keyclient.ts', 'sigelo-agent-adopt.ts', 'sigelo-agent-monero.ts', 'sigelo-agent-contact.ts', 'sigelo-agent-recovery.ts', 'sigelo-agent-pass.ts']) copyFileSync(join(here, '..', '..', 'agent', f), join(side, f));
+  for (const f of ['server.mjs', 'contact.mjs', 'market.mjs', 'pass.mjs']) copyFileSync(join(here, f), join(mcp, f));
+  for (const f of ['package.json', 'sigelo-agent.ts', 'sigelo-agent-keys.ts', 'sigelo-agent-keychain.ts', 'sigelo-agent-keyclient.ts', 'sigelo-agent-adopt.ts', 'sigelo-agent-monero.ts', 'sigelo-agent-contact.ts', 'sigelo-agent-recovery.ts', 'sigelo-agent-pass.ts', 'sigelo-agent-handover.ts']) copyFileSync(join(here, '..', '..', 'agent', f), join(side, f));
   mkdirSync(join(mcp, 'node_modules'), { recursive: true });
   for (const to of [join(copy, 'ts'), join(side, 'node_modules', 'sigelo'), join(mcp, 'node_modules', 'sigelo')]) symlinkSync(SIGELO_DIR, to, 'junction');
   const listOf = async (cl) => { await cl.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } }); return (await cl.rpc('tools/list')).result.tools.map((t) => t.name).sort().join(); };

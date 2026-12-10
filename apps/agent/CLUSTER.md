@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # One identity on several machines
 
-sigelo/0 puts no one key on several machines. What works: a **service** of several
+**The default:** sigelo/0 puts no one key on several machines. What works: a **service** of several
 members, each its own identity (worker i of your keeper root, ENROL.md), named together by an
 attestation from you, the operator.
 
@@ -61,3 +61,32 @@ about the member; it does not judge it. The relying party decides whether your w
 - **No member signs as the service:** there is no service DID. A copy of one key on several
   machines is a FULL device (DEVICES.md), and whoever takes one machine takes the identity; the
   seat lets one machine at a time log in as you, with no automatic failover.
+
+## One DID on several nodes (opt-in)
+
+Not the default: use it only when contacts must see one DID. The operator marks the worker at enrolment, once:
+
+```sh
+sigelo-agent enrol --name farm --cluster                 # or the app: Enrol → Advanced → Cluster
+sigelo-agent init --enrol ENROL-K7F3-Q9ZP                # node-a: the worker's file carries cluster: true
+W=~/.config/moadim/sigelo.local.json
+sigelo-agent device seat init --name node-a --identity $W
+sigelo-agent device add --name node-b --full --identity $W   # then on node-b: device scan <code> --name node-b
+sigelo-agent device cluster hooks node-b --identity $W   # optional: whose hooks act (default the seat's)
+sigelo-agent device seat take --identity $W              # node-b; --force only if node-a is surely off
+```
+
+**One seat.** Only the seat logs in as the worker; a second login would lose messages (the relay keeps one session per DID).
+Failover is manual, as for your devices: an automatic election splits the brain on a network cut. A worker enrolled
+without `--cluster` refuses the device verbs: `cluster_off`.
+
+**Nodes.** A FULL node holds the worker's key and the cluster keeper derived from it, never your keeper root; a SAFE node
+holds neither and never takes the seat. No `--keep`, no vault.
+
+**Standbys** run `watch`, `host` and `send`/`reply` on the worker's file (or the node's): they read the seat's mirror and
+send through it. Seat offline: the message waits at the relay, said so, until a seat reads it, this node after a take.
+Hooks fire on one node only: the one `device cluster hooks` names, else the seat; elsewhere the message is taken unhooked.
+
+**A stolen node.** `device revoke <node> --lost` at the seat. FULL: the key may be alive: you run
+`enrol --restore <i> --rotate`; on the new node delete the old `<worker>.keeper.json` and `.devices.json` (the thief
+has their key), `device seat init` there and add the nodes again.

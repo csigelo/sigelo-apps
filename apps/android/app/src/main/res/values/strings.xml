@@ -15,4 +15,12 @@
     <string name="call_hangup">Hang up</string>
     <string name="pip_play">Play</string>
     <string name="pip_pause">Pause</string>
+    <string name="media_channel">Music and voice messages</string>
+    <string name="media_music">Music</string>
+    <string name="media_voice">Voice message</string>
+    <string name="media_play">Play</string>
+    <string name="media_pause">Pause</string>
+    <string name="media_previous">Previous</string>
+    <string name="media_next">Next</string>
+    <string name="media_stop">Stop</string>
 </resources>

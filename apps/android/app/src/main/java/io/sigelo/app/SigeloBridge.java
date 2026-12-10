@@ -23,6 +23,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.security.keystore.UserNotAuthenticatedException;
+import android.service.notification.StatusBarNotification;
 import android.util.Base64;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -30,6 +31,7 @@ import android.webkit.WebMessage;
 import android.webkit.WebMessagePort;
 import android.webkit.WebView;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -48,7 +50,9 @@ import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -147,6 +151,11 @@ import javax.net.ssl.SSLSocketFactory;
  *          its size, 1 to PIP_MAX; enter: small now); {x, y, w, h} the picture's rect in CSS px. Refused "pip" (a size out of
  *          range). Its events, no id: {ev:"pip", on} into or out of the small window; {ev:"pip-action", action} its Play or
  *          Pause (play | pause), or close when it was dismissed.
+ *   media         music or a voice message playing in the page (MediaPlayback): {state: playing | paused | stopped, kind: music |
+ *          voice, title (1 to MediaPlayback.TEXT_MAX characters), artist?, duration?, position? (seconds, 0 to SECONDS_MAX)};
+ *          stopped needs nothing else. The session (headset, lock screen), the media notification, the focus and the
+ *          foreground service of type mediaPlayback while it plays. Refused "media". Its event, no id: {ev:"media-action",
+ *          action, position?} (play | pause | previous | next | stop | seek): the page runs its own Media Session handlers.
  *   share-take, share-drop   share into sigelo (MainActivity's ACTION_SEND, shared below): one share held here, a second
  *          replacing it, told to the page as {ev:"share", text} or {ev:"share", name, type, size} (at once, and again to each
  *          new port while it is held), or {ev:"share", error:{check, message}} when refused here (a file:// or this app's own
@@ -183,6 +192,8 @@ public final class SigeloBridge {
      */
     static final String CHANNEL = "messages_high", OPEN = "io.sigelo.app.OPEN", EXTRA_OPEN = "open";
     private static final int NOTE_MAX = 100;
+    /** notify {keep}: at most this many tags kept (the page's chats and groups with something unread). */
+    static final int KEEP_MAX = 2000;
     /** The largest side a picture in picture size or rect may name (platform-android.mjs PIP_MAX). */
     private static final int PIP_MAX = 16384;
     /** The app lock's choices: minutes away before the screen lock is asked again at a return. */
@@ -207,6 +218,8 @@ public final class SigeloBridge {
     final BigFiles big;
     private WebMessagePort port;   // the main thread's: the page's current port
     private String pendingOpen;    // the main thread's: a tapped notification's tag waiting for the page's port
+    /** The main thread's: the activity resumed (MainActivity onResume to onPause), told to the page as {ev:"foreground", on}. */
+    private boolean front;
     /** The main thread's: a share waiting for the page (text, or a file copied when it arrived), its event, the latest share's number. */
     private String shareText;
     private HeldShare shareFile;
@@ -282,6 +295,7 @@ public final class SigeloBridge {
             } catch (Refused e) {
                 // nothing on
             }
+            MediaPlayback.stop(activity);   // its <audio> ended with it
         }
         closePort();
         WebMessagePort[] ch = web.createWebMessageChannel();
@@ -294,6 +308,8 @@ public final class SigeloBridge {
             }
         }, main);
         web.postWebMessage(new WebMessage(PORT_MESSAGE, new WebMessagePort[] {ch[1]}), Uri.parse(MainActivity.ORIGIN));
+        // Where the app stands now (in front or not): each page hears it first, then at each change (foreground).
+        postFront(mine);
         // A start by a tap on a notification: its tag once the page's port is open, once.
         if (pendingOpen != null) {
             String tag = pendingOpen;
@@ -432,6 +448,7 @@ public final class SigeloBridge {
         } catch (Refused e) {
             // nothing on
         }
+        MediaPlayback.stop(activity);
         if (StayConnected.page == this) StayConnected.page = null;
         closePort();
         big.close();
@@ -748,6 +765,9 @@ public final class SigeloBridge {
                 post(to, ok(id));
                 break;
             }
+            case "media":
+                media(to, id, m);
+                break;
             case "app-settings":
                 try {
                     big.appSettings();
@@ -948,6 +968,57 @@ public final class SigeloBridge {
         }
     }
 
+    /**
+     * media: the page's player now (MediaPlayback.update). state one of MediaPlayback.STATES; not stopped: kind one of KINDS, title
+     * 1 to TEXT_MAX characters, artist a string up to TEXT_MAX (none: ""), duration and position numbers 0 to SECONDS_MAX (none: -1).
+     * Anything else refused "media".
+     */
+    private void media(WebMessagePort to, int id, JSONObject m) {
+        Object st = m.opt("state"), k = m.opt("kind"), t = m.opt("title"), a = m.opt("artist");
+        if (!(st instanceof String) || !MediaPlayback.STATES.contains(st)) {
+            fail(to, id, "media", "state: playing, paused or stopped");
+            return;
+        }
+        if (MediaPlayback.STOPPED.equals(st)) {
+            MediaPlayback.stop(activity);
+            post(to, ok(id));
+            return;
+        }
+        double d = seconds(m, "duration"), p = seconds(m, "position");
+        if (!(k instanceof String) || !MediaPlayback.KINDS.contains(k) || !(t instanceof String) || ((String) t).isEmpty() || ((String) t).length() > MediaPlayback.TEXT_MAX
+                || (a != null && !(a instanceof String)) || (a instanceof String && ((String) a).length() > MediaPlayback.TEXT_MAX) || Double.isNaN(d) || Double.isNaN(p)) {
+            fail(to, id, "media", "kind: music or voice; title: 1 to " + MediaPlayback.TEXT_MAX + " characters; artist: up to as many; duration, position: 0 to " + (long) MediaPlayback.SECONDS_MAX + " s");
+            return;
+        }
+        try {
+            MediaPlayback.update(activity, (String) st, (String) k, (String) t, a == null ? "" : (String) a, d, p);
+            post(to, ok(id));
+        } catch (RuntimeException e) {
+            fail(to, id, "media", String.valueOf(e.getMessage()));
+        }
+    }
+
+    /** A length or a position in seconds: absent → -1; a number 0 to SECONDS_MAX → it; anything else → NaN (refused). */
+    private static double seconds(JSONObject m, String k) {
+        if (!m.has(k)) return -1;
+        Object v = m.opt(k);
+        if (!(v instanceof Number)) return Double.NaN;
+        double x = ((Number) v).doubleValue();
+        return x >= 0 && x <= MediaPlayback.SECONDS_MAX ? x : Double.NaN;
+    }
+
+    /** A media button, the notification's or the focus (MediaPlayback, main thread): {ev:"media-action", action, position?}. */
+    void mediaAction(String action, double position) {
+        if (port == null) return;
+        try {
+            JSONObject o = new JSONObject().put("ev", "media-action").put("action", action);
+            if (position >= 0) o.put("position", position);
+            post(port, o);
+        } catch (JSONException e) {
+            // nothing to say it with
+        }
+    }
+
     /** The call notification's Hang up (CallService, main thread): {ev:"hangup"} to the page, whose Line ends the call. */
     void hangup() {
         if (port == null) return;
@@ -980,11 +1051,34 @@ public final class SigeloBridge {
 
     // ---------------------------------------------------------------- notifications
 
-    /** StayConnected's nudge (main thread): {ev:"nudge"} to the page, whose carrier reconnects, with its backoff, when down. */
-    void nudge() {
+    /**
+     * The activity in front or not (MainActivity onResume: true, onPause: false; main thread): {ev:"foreground", on} to the
+     * page. The page's own visibility follows the WebView's onPause/onResume, but not in the small window (the video plays
+     * on there): this is what says "seen" for its notifications (ui.js) and its read marks.
+     */
+    void foreground(boolean on) {
+        front = on;
+        if (port != null) postFront(port);
+    }
+
+    private void postFront(WebMessagePort to) {
+        try {
+            post(to, new JSONObject().put("ev", "foreground").put("on", front));
+        } catch (JSONException e) {
+            // nothing to say it with
+        }
+    }
+
+    /**
+     * StayConnected's alarm, the end of Doze, a new default network (main thread): {ev:"nudge"} to the page, whose carrier
+     * dials at once, past its backoff, when down. probe (the end of Doze, a new network): {ev:"nudge", probe:true}, a session
+     * the page believes up is checked too (its socket may have died without a word: a NAT that forgot it, the old network).
+     */
+    void nudge(boolean probe) {
         if (port == null) return;
         try {
-            post(port, new JSONObject().put("ev", "nudge"));
+            JSONObject o = new JSONObject().put("ev", "nudge");
+            post(port, probe ? o.put("probe", true) : o);
         } catch (JSONException e) {
             // nothing to say it with
         }
@@ -1057,6 +1151,10 @@ public final class SigeloBridge {
             else fail(to, id, "notify_permission", "notifications are not allowed for this app");
             return;
         }
+        if (m.has("keep")) {
+            keep(to, id, nm, m);
+            return;
+        }
         Object t = m.opt("tag");
         if (!(t instanceof String) || !TAG.matcher((String) t).matches()) {
             fail(to, id, "notify", "tag: chat:, group: or pay: and up to 200 letters, digits or : . _ -");
@@ -1100,6 +1198,53 @@ public final class SigeloBridge {
                 .build();
         nm.notify(tag, tag.hashCode(), n);
         post(to, ok(id));
+    }
+
+    /**
+     * notify {keep:[tags], before, activity?} (main thread): the page's message notifications that are read now removed. Each of
+     * ours with a chat: or group: tag that is not in keep and was posted before `before` (ms since the epoch: when the page read
+     * the state it judged by; one posted since, a missed call say, is not judged by it) is cancelled; pay: tags are never
+     * touched. activity true and keep empty: the push wake's "New activity" too (nothing unread). → {id, cancelled}.
+     */
+    private void keep(WebMessagePort to, int id, NotificationManager nm, JSONObject m) {
+        JSONArray keep = m.optJSONArray("keep");
+        Object b = m.opt("before");
+        if (keep == null || keep.length() > KEEP_MAX || !(b instanceof Number)) {
+            fail(to, id, "notify", "keep: up to " + KEEP_MAX + " tags; before: a time in ms");
+            return;
+        }
+        Set<String> kept = new HashSet<>();
+        for (int i = 0; i < keep.length(); i++) {
+            Object x = keep.opt(i);
+            if (!(x instanceof String) || !TAG.matcher((String) x).matches()) {
+                fail(to, id, "notify", "keep: chat:, group: or pay: tags");
+                return;
+            }
+            kept.add((String) x);
+        }
+        long before = ((Number) b).longValue();
+        boolean activity = Boolean.TRUE.equals(m.opt("activity"));
+        int n = 0;
+        StatusBarNotification[] up;
+        try {
+            up = nm.getActiveNotifications();
+        } catch (RuntimeException e) {
+            up = new StatusBarNotification[0];
+        }
+        for (StatusBarNotification s : up) {
+            String tag = s.getTag();
+            if (tag == null || s.getPostTime() >= before) continue;
+            boolean message = (tag.startsWith("chat:") || tag.startsWith("group:")) && TAG.matcher(tag).matches() && !kept.contains(tag);
+            if (message || (activity && kept.isEmpty() && UnifiedPush.WAKE_TAG.equals(tag))) {
+                nm.cancel(tag, s.getId());
+                n++;
+            }
+        }
+        try {
+            post(to, ok(id).put("cancelled", n));
+        } catch (JSONException e) {
+            fail(to, id, "notify", "no answer");
+        }
     }
 
     // ---------------------------------------------------------------- https

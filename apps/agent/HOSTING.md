@@ -4,15 +4,19 @@
 A conversational agent → `sigelo-agent host`. A script that reacts to messages → `watch --on-message`
 ([WATCH.md](WATCH.md)). Telegram customers → [sigelo-bridge](../integrations/bridge/README.md).
 
-A hook starts a fresh process per message: no settings, no wheel, no progress, silence until it exits.
+A hook starts a process per message: no settings, no wheel, no progress, silence until it exits.
 The host keeps one agent session running and gives the operator's app:
 
-- **Agent settings**: work folder, login, new session (model, effort and permissions: `host claude` only).
-- **Busy wheel** while a turn runs, `working: …` lines as tools run, `still working` after a quiet minute.
-- **Approvals** as Allow / Deny cards (300 s, then denied; `--approve-timeout`).
-- **Liveness**: `/status` answers at once, mid-turn too (session age, running or idle, queued messages).
-- **/commands**: `/help` lists them; unknown ones go to the agent as typed.
-- **Held messages**: agent down or signed out → kept, replayed in order once it is back.
+- **Agent settings**: work folder, login, new session; `host claude`: model, effort, permissions (idle: at once), tools, MCP, version.
+- **Busy wheel** during a turn; `working: …` lines (an older app: one, then a count); `still working` after a quiet minute.
+- **Quoted answers**: an answer quotes the message it answers (several at once: the last).
+- **Approvals** as Allow / Deny cards (`--approve-timeout`, default 300 s).
+- **Liveness**: `/status` answers at once, mid-turn too.
+- **/commands**: `/help` lists them; others go to the agent.
+- **Held messages**: agent down or signed out → kept, replayed in order; `is back` once a turn was answered.
+- **Login from the chat**: `/login` sends a link; the pasted code shows as `(login code, used)`.
+- **Loop guard**: an agent operator gets at most 10 answers in a row without a person's message; `examples/reply-hook.sh` skips hosted agents.
+- **Inline queries**: `@name question` in any chat; the answer's lines return as rows, never messages. The agent learns the question and the chat's name only.
 
 Before any recipe: an identity enrolled by the operator ([ENROL.md](ENROL.md)); without one the host
 exits 2 (`has no operator … enrol it first`).
@@ -25,8 +29,7 @@ sigelo-agent host claude --cwd ~/work
 sigelo-agent service install --host claude --cwd ~/work      # or: as a service, one unit per identity
 ```
 
-Expect `hosting a Claude session for …`; the app gets every setting. Signed out: `/login` from the app.
-Details: [HOST.md](HOST.md).
+Expect `hosting a Claude session for …`; the app gets every setting. Details: [HOST.md](HOST.md).
 
 ## Hermes Agent
 
@@ -53,7 +56,7 @@ sigelo-agent host acp --cwd ~/work -- pi-acp
 
 pi-acp passes no model flag: pi starts on `defaultProvider`, `defaultModel` and `defaultThinkingLevel` from
 `~/.pi/agent/settings.json`; another `pi` binary: `PI_ACP_PI_COMMAND=/path/to/pi`. pi runs its tools
-without asking (only its extensions ask): few or no cards; its container is the boundary. No model configured: the host says
+without asking (only its extensions ask): few or no cards. No model configured: the host says
 `needs signing in on this machine first`.
 
 ## Any ACP agent
@@ -62,7 +65,7 @@ without asking (only its extensions ask): few or no cards; its container is the 
 sigelo-agent host acp [--cwd DIR] [--approve-timeout S] [--start-timeout S] [--quiet-progress] -- <agent command…>
 ```
 
-The agent runs as the host's child, JSON-RPC on its stdio, one message a line, logs on stderr. It must answer:
+The agent runs as the host's child: JSON-RPC on stdio, a message a line, logs on stderr. It must answer:
 
 - `initialize` with `protocolVersion` 1 (another version: refused, said);
 - `session/new` (absolute `cwd`, no MCP servers); error -32000 means "sign in on this machine";
@@ -70,9 +73,8 @@ The agent runs as the host's child, JSON-RPC on its stdio, one message a line, l
 - `session/prompt`, streaming `agent_message_chunk` text and `tool_call` updates (the progress lines);
 - optionally `session/request_permission`: the approval cards.
 
-Not offered: `fs/*`, `terminal/*` (answered -32601); the agent uses its own tools. A failure: the
-operator reads `session restarted`; three within ten minutes: `<name> is unavailable here: …; your
-messages are kept`, tried again from a minute up to every 30. Settings: the agent's own options, else
+Not offered: `fs/*`, `terminal/*` (answered -32601). A failure: the operator reads `session restarted`;
+three within ten minutes: `<name> is unavailable here: …; your messages are kept`, retried from a minute up to every 30. Settings: the agent's own options, else
 greyed; `/login`: never. A host restart resumes the conversation when the agent offers `session/load`
 (`Back. Same conversation.`; its replayed history is not resent); otherwise it starts fresh and `/status`
 says `not resumable over ACP`. Each start step may take `--start-timeout` (default 300 s).
@@ -80,8 +82,8 @@ says `not resumable over ACP`. Each start step may take `--start-timeout` (defau
 ## Docker
 
 The host and the agent run in one container (the agent is its child), or the host outside with
-`-- docker exec -i <container> hermes acp` (the `--cwd` path must exist inside too; the app shows it
-as `docker`: rename it there).
+`-- docker exec -i <container> hermes acp` (the `--cwd` path must exist inside too; the app names it
+`docker`: rename it).
 
 - Identity on a volume: the spool (`<identity>.spool`), the host's `.json` files and the lock
   (`<identity>.ui.pid`) sit beside it.
@@ -101,10 +103,10 @@ as `docker`: rename it there).
 |---|---|
 | `no … command on this machine's PATH` | the command after `--` is not found where the host runs |
 | `did not answer initialize within 300 s` | not an ACP server, or it hangs while starting; a slow `session/new` (busy machine): raise `--start-timeout` |
-| `Started a new conversation (the old one could not be resumed)` | the agent lost the kept session: a new one runs |
-| `speaks protocol version …` | the agent is not on ACP version 1: update it |
+| `Started a new conversation (the old one could not be resumed)` | the kept session was lost: a new one runs |
+| `speaks protocol version …` | not ACP version 1: update the agent |
 | `needs signing in on this machine first` | sign the agent in where it runs (`hermes model`, pi's settings); retried by itself |
 | `login expired on this machine` | same; messages held meanwhile |
-| a long silence | slow local model: the wheel turns while the turn runs, no time limit; `/status` says `a turn`; new messages queue |
+| a long silence | slow local model: the wheel turns, no time limit; `/status` says `a turn`; new messages queue |
 | `session restarted: your last message was not answered` | the agent died mid-turn: send it again |
 | no wheel, no settings | a hook, not the host: see the top |

@@ -76,10 +76,53 @@ try {
   const sent = json<{ sent?: { state: string }[] }>((await B('market', 'requests', '--sent', '--json')).stdout).sent ?? [];
   ok('requests --sent: one, sent or paired', sent.length === 1 && ['sent', 'paired'].includes(sent[0]!.state), JSON.stringify(sent));
 
+
   const rm = await S('market', 'remove', 'nails');
   ok('remove: published, its listings follow (3 left)', rm.status === 0 && /listings now 3/.test(rm.stderr), rm.stderr);
   const un = await S('market', 'unpublish');
   ok('unpublish: exit 0', un.status === 0 && /unpublished: 3 listings removed/.test(un.stderr), un.stderr);
+  // ---- orders and invoices (MARKET.md "Orders"): the buyer orders by the verb; the seller's watcher answers the invoice; the
+  // seller's verbs run through it: orders, paid, ship, the UBL; a file's agreement signed by the buyer's verb.
+  type Ord = { id: string; state: string; role: string; invoice_doc?: { id: string; total_gross: string; status: string; pay: { method: string }[] } | null };
+  const ordersOf = async (cli: typeof S): Promise<Ord[]> => json<{ orders?: Ord[] }>((await cli('market', 'orders', '--json')).stdout).orders ?? [];
+  await S('market', 'setup', '--iban', 'DE89370400440532013000', '--bic', 'COBADEFFXXX');
+  const sellerDid = (json<{ contacts?: { did: string }[] }>((await B('contacts')).stdout).contacts ?? [])[0]?.did ?? '';
+  const bad = await B('market', 'order', 'nobody', 'coffee');
+  ok('order to someone not paired: exit 1', bad.status === 1 && /pair with the seller first/.test(bad.stderr), bad.stderr);
+  const od = await B('market', 'order', sellerDid, 'coffee', '--qty', '2', '--json');
+  ok('order: sent (2 × coffee, prepay)', od.status === 0 && json<{ state?: string }>(od.stdout).state === 'ordered', od.stdout + od.stderr);
+  let so: Ord[] = [];
+  ok('the seller\'s watcher answered the invoice from its catalog: INV-000001, 37.80, a bank transfer', await until(async () => { so = await ordersOf(S); return so[0]?.state === 'invoiced'; }, 30000)
+    && so[0]!.invoice_doc?.id === 'INV-000001' && so[0]!.invoice_doc.total_gross === '3780' && so[0]!.invoice_doc.pay.some((p) => p.method === 'transfer'), JSON.stringify(so) + w.err);
+  let bo: Ord[] = [];
+  ok('the buyer\'s orders: invoiced (collected without a watcher)', await until(async () => { bo = await ordersOf(B); return bo[0]?.state === 'invoiced'; }, 20000), JSON.stringify(bo));
+  const xml = await S('market', 'invoice', 'INV-000001', '--xml');
+  ok('invoice --xml: Peppol BIS 3.0 UBL, its total and the SEPA code 58', xml.status === 0 && xml.stdout.startsWith('<?xml') && /<cbc:PayableAmount currencyID="EUR">37\.80</.test(xml.stdout) && /name="SEPA credit transfer">58</.test(xml.stdout), xml.stdout.slice(0, 300) + xml.stderr);
+  const pu = await S('market', 'paid', 'INV-000001', '--method', 'transfer');
+  ok('paid without --ref: exit 2', pu.status === 2, pu.stderr);
+  const pd = await S('market', 'paid', 'INV-000001', '--method', 'transfer', '--ref', 'SEPA E2E 1', '--json');
+  ok('paid: through the watcher; the invoice paid', pd.status === 0 && json<{ status?: string }>(pd.stdout).status === 'paid', pd.stdout + pd.stderr);
+  const sh = await S('market', 'ship', so[0]!.id, '--carrier', 'DHL', '--tracking', '0034');
+  ok('ship: shipped', sh.status === 0 && json<{ state?: string }>(sh.stdout).state === 'shipped', sh.stdout + sh.stderr);
+  ok('the buyer sees it paid, then shipped', await until(async () => { bo = await ordersOf(B); return bo[0]?.state === 'shipped'; }, 20000), JSON.stringify(bo));
+  const dr = await S('market', 'invoice', so[0]!.id, '--dry-run');
+  ok('invoice --dry-run of an invoiced order: the invoice it would send, nothing sent', dr.status === 0 && json<{ dry_run?: boolean }>(dr.stdout).dry_run === true, dr.stdout + dr.stderr);
+  // A file: the seller's agreement first, signed by the buyer's verb; Mark paid releases the file; the buyer's orders see it done.
+  writeFileSync(join(H, 'beans.pdf'), '%PDF-1.4 the bean guide\n'.repeat(400));
+  const gd = await S('market', 'offer', 'add', '--id', 'beans', '--cat', '55111500', '--title', 'Bean guide', '--price', '4.99', '--vat-rate', '19', '--digital', join(H, 'beans.pdf'), '--json');
+  ok('a digital offer for the agreement', gd.status === 0, gd.stderr);
+  const og = await B('market', 'order', sellerDid, 'beans', '--json');
+  const gid = json<{ id?: string }>(og.stdout).id ?? '';
+  ok('the buyer gets the seller\'s agreement to sign', await until(async () => (await ordersOf(B)).find((x) => x.id === gid)?.state === 'draft', 30000), JSON.stringify(await ordersOf(B)) + w.err);
+  const sg = await B('market', 'agreement', 'sign', gid);
+  ok('agreement sign: signed by both', sg.status === 0 && /signed by both/.test(sg.stderr), sg.stdout + sg.stderr);
+  ok('the seller\'s watcher invoiced it once signed', await until(async () => (await ordersOf(S)).find((x) => x.id === gid)?.state === 'invoiced', 30000), JSON.stringify(await ordersOf(S)));
+  const gi = (await ordersOf(S)).find((x) => x.id === gid)!.invoice_doc!.id;
+  const gp = await S('market', 'paid', gi, '--method', 'transfer', '--ref', 'SEPA E2E 2');
+  ok('paid: the file released through the watcher', gp.status === 0, gp.stderr);
+  ok('the buyer\'s orders: the file came and matches: done', await until(async () => (await ordersOf(B)).find((x) => x.id === gid)?.state === 'done', 40000), JSON.stringify((await ordersOf(B)).find((x) => x.id === gid)));
+  const dv = await S('market', 'deliver', gid, join(H, 'beans.pdf'));
+  ok('deliver on a done order: refused (exit 1)', dv.status === 1 && /market_state/.test(dv.stderr), dv.stderr);
   // VAT: the country's standard rate when --vat-rate is not given (apps/contact/vat.mjs), decimals kept as "25.5"; a digital file.
   type Ent = { entry?: { vat_rate: number | string; digital?: { name: string; type: string; size: number; sha256: string } } };
   await S('market', 'setup', '--country', 'fi');

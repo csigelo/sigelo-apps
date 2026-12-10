@@ -16,7 +16,7 @@
 // minute that still names /llms.txt (Link rel=describedby); /_stats/ answers 401 (basic auth,
 // noindex, no-store; also as /%5Fstats/ and //_stats/) and is not in the sitemap; the not-found
 // page is noindex (also as /%34%30%34.md); HSTS of a year; http:// → https:// and www → apex
-// 301s; the held domains' 301s (below); every place index.json sends people or agents off this
+// 301s; the people pages' old addresses (relay/deploy/moved-from-io.json) 301 to sigelo.ai; the held domains' 301s (below); every place index.json sends people or agents off this
 // origin answers 200 itself (no redirect) with the content type of what it is: each redirect
 // target's /robots.txt (an unreachable robots.txt reads as "disallow all"), its relay URLs (the
 // relay's index.json naming the relay), the official repositories and payment places; when index.json
@@ -196,6 +196,21 @@ ok(got['/sitemap.xml'].body.toString().startsWith('<?xml') && got['/sitemap.xml'
   }
   const plain = await get(at('/spec.html'));
   ok(plain.status === 200 && plain.type === T.html, `/spec.html without Accept is HTML (got ${show(plain)})`);
+}
+
+// ---- the people pages moved to sigelo.ai (relay/deploy/moved-from-io.json, the list nginx.conf follows) ---
+{
+  const moved = JSON.parse(readFileSync(join(ROOT, 'relay', 'deploy', 'moved-from-io.json'), 'utf8'));
+  const paths = moved.slugs.flatMap((s) => moved.variants.map((v) => `/${s}${v}`));
+  if (NODE) skip(`the ${paths.length} moved paths 301 to sigelo.ai`, 'the node test server does not redirect');
+  else {
+    const wrong = [];
+    for (const p of paths) {
+      const r = await get(at(p), {}, 'manual');
+      if (r.status !== 301 || r.h?.get('location') !== `${moved.to}${p}`) wrong.push(`${p} (${show(r)}, location ${r.h?.get('location')})`);
+    }
+    ok(wrong.length === 0, `the ${paths.length} moved paths (${moved.slugs.join(', ')}; bare, .html, .md) answer 301 to sigelo.ai, the path kept${wrong.length ? ` (wrong: ${wrong.join(', ')})` : ''}`);
+  }
 }
 
 // ---- index.json: commit, sha256s, the immutable copies ----------------------------------------

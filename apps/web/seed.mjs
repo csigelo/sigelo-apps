@@ -49,16 +49,16 @@ const readJson = (files, name) => { const b = files.read(name); if (b === null) 
 
 /**
  * The restore: fields { words, name, relay, net, restore ({} | {restore_height} | {restore_date}), seat
- * ("here" | "elsewhere"), now }. Nothing reaches the network until both sealed files are committed.
+ * ("here" | "elsewhere"), now, lang (the words' Monero list, when two decode them) }. Nothing reaches the network until both sealed files are committed.
  */
-export async function restoreInto(platform, { words, name, relay, net = 'mainnet', restore = {}, seat = 'here', now = Math.floor(Date.now() / 1000) }) {
+export async function restoreInto(platform, { words, name, relay, net = 'mainnet', restore = {}, seat = 'here', now = Math.floor(Date.now() / 1000), lang }) {
   const release = holdNetwork();
   try {
     const host = String(relay ?? '').trim().toLowerCase() || DEFAULT_RELAY;
     // No height and no date: the wallet's birth is unknown, so its scan starts at block 0. Never `created`
     // (the day of this restore), which a wallet restore would read as the birth and miss older payments.
     const from = Object.keys(restore ?? {}).length ? restore : { restore_height: 0 };
-    const r = restoreFromWords(words, { name, relay: host, net, restore: from, seat, now });
+    const r = restoreFromWords(words, { name, relay: host, net, restore: from, seat, now, ...(lang && { lang }) });
     await writeOperator(platform, r, { host, net, seat });
     return { did: r.did, worker: r.worker, seat };
   } finally { release(); }
@@ -140,9 +140,9 @@ async function netRead({ platform, reader, relay, topic }) {
   }
 }
 
-/** The copy read with the words (see the header). o: { relay, now, read (tests: a function as netRead) }. → { acc, got }. */
-export async function readCopy(platform, words, { relay, now = Math.floor(Date.now() / 1000), read = netRead } = {}) {
-  const acc = vaultAccess(words), host = String(relay ?? '').trim().toLowerCase() || platform.env?.relay || DEFAULT_RELAY;
+/** The copy read with the words (see the header). o: { relay, now, read (tests: a function as netRead), lang (a tie) }. → { acc, got }. */
+export async function readCopy(platform, words, { relay, now = Math.floor(Date.now() / 1000), read = netRead, lang } = {}) {
+  const acc = vaultAccess(words, lang ? { lang } : {}), host = String(relay ?? '').trim().toLowerCase() || platform.env?.relay || DEFAULT_RELAY;
   try {
     const parts = await read({ platform, reader: acc.reader, relay: host, topic: acc.topic });
     return { acc, got: acc.open(parts, now) };

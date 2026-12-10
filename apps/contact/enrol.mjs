@@ -104,6 +104,7 @@ import { keepLong, readCode } from './carrier.mjs';
 import { MsgError, checkNow, fail, pairId, signAs, unhex } from './kdf.mjs';
 import { codeHash, codeKind, fingerprint, formatEnrol, normaliseShort, stripEnrol } from './short.mjs';
 import { platform as nodePlatform } from './platform-node.mjs';
+import * as H from './handover.mjs';
 
 export const ENROL_V = 'sigelo-enrol/1';
 export const LABEL_ENROL = 'sigelo-enrol/1', LABEL_IDENTITY = 'sigelo-identity/0';
@@ -223,7 +224,9 @@ export const toldFor = (check, detail) => TOLD[check] ?? `the operator could not
 
 /** The message that carries the worker: its identity file, a long invite to pair as it, and how it files its operator (optional). */
 // id: the code's nonce this grant is for (the machine refuses one for any other code: enrol_replay).
-export const identityMessage = (identity, invite, worker = null, operatorName = null, id = null) => ({ v: ENROL_V, typ: TYP_IDENTITY, identity, invite, worker, ...(operatorName !== null && { operator_name: operatorName }), ...(id !== null && { id }) });
+// handover: the retired worker's snapshot (handover.mjs), when the same DID is placed again with it (Reuse).
+// cluster: true marks a cluster worker (apps/agent/CLUSTER.md "One DID on several nodes"): the machine keeps the mark in its file.
+export const identityMessage = (identity, invite, worker = null, operatorName = null, id = null, handover = null, cluster = false) => ({ v: ENROL_V, typ: TYP_IDENTITY, identity, invite, worker, ...(operatorName !== null && { operator_name: operatorName }), ...(id !== null && { id }), ...(handover !== null && { handover }), ...(cluster === true && { cluster: true }) });
 // The operator's label for itself, as the worker files it: a contact name (1 to 64, no control or bidi characters).
 const LABEL_BAD = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 export const operatorLabel = (v) => (typeof v === 'string' && v.trim() !== '' && [...v.trim()].length <= 64 && !LABEL_BAD.test(v) ? v.trim() : null);
@@ -258,8 +261,18 @@ export function checkIdentity(content, { operator, relay, now, id }) {
   try { code = readCode(content.invite, now); } catch (e) { fail('enrol_invite', `the worker's invite does not parse (${e.message})`); }
   if (code.did !== operator.current_did) fail('enrol_invite', `the worker's invite names ${code.did}, not the operator ${operator.current_did}`);
   const worker = Number.isSafeInteger(content.worker) && content.worker >= 0 ? content.worker : null;
+  // A handover (Reuse, handover.mjs): the snapshot of this same worker, signed by a key of the chain granted here. One
+  // that fails a check is refused alone: the identity is taken, key-only, and the refusal said (handover_refused).
+  let handover = null, handover_refused = null;
+  if (content.handover !== undefined) {
+    try {
+      if (worker === null) fail('handover_index', 'a snapshot in a grant that names no worker index');
+      const hb = H.checkSnapshot(content.handover, { worker, original: r.chain[0], geneses: [x.genesis, ...x.rotations.map((y) => y.next_genesis)], now });
+      handover = { id: hb.id, iat: hb.iat, signer: hb.signer, files: H.filesOf(hb, { original: r.chain[0] }) };
+    } catch (e) { if (!(e instanceof MsgError)) throw e; handover_refused = { check: e.check, detail: e.message }; }
+  }
   return { identity: { v: 'sigelo/0', secret: x.secret, genesis: x.genesis, rotations: x.rotations, attestations: [{ body: b, sig: a.sig }], issuers: x.issuers }, did: r.did, original: r.chain[0], invite: content.invite, worker, exp: b.exp,
-    operator_name: operatorLabel(content.operator_name) ?? 'operator' };
+    operator_name: operatorLabel(content.operator_name) ?? 'operator', handover, handover_refused, ...(content.cluster === true && { cluster: true }) };
 }
 
 // ---------------------------------------------------------------- the pending file
@@ -317,8 +330,10 @@ const checkKeeper = (k) => {
  * stands for (24 hours). The operator attestation is signed here, at derivation time.
  * → { short, short_exp, code, id, did (the worker's current DID), original }.
  */
-export async function issue({ carrier, file, i, n, name, keeper, days = OPERATOR_DAYS, relay, operatorName, started, confirmWords = false, ttl }) {
+export async function issue({ carrier, file, i, n, name, keeper, days = OPERATOR_DAYS, relay, operatorName, started, confirmWords = false, ttl, handover, cluster = false }) {
   checkKeeper(keeper);
+  // handover: a snapshot of worker i the operator keeps sealed (handover.mjs seal): it goes inside the grant (Reuse).
+  if (handover !== undefined && handover !== null) H.open(handover, keeper.K, i);
   if (operatorName !== undefined && operatorName !== null && operatorLabel(operatorName) === null) fail('enrol', 'operatorName: 1 to 64 characters, no control characters');
   const w = workerChain(keeper.K, i, n, keeper.recovery);
   // The temporary identity's contact, named apart from the worker's (forgotten once it has paired).
@@ -328,8 +343,8 @@ export async function issue({ carrier, file, i, n, name, keeper, days = OPERATOR
   const old = liveHolding(carrier, w.original);
   pendingOf(carrier)(file, now, (s) => {
     s.issued[code.nonce] = { key: bytesToHex(enrolKey(code.secret)), i, n, name: name ?? null, did: w.did, original: w.original, old_pair: old ? pairOf(old) : null,
-      relay: code.relay, exp: now + PENDING_TTL, attestation, issuer: me.genesis, ...(operatorLabel(operatorName) !== null && { operator_name: operatorLabel(operatorName) }), ...(confirmWords && { confirm_words: true }),
-      ...(r.short && { short_hash: codeHash(r.short) }) };
+      relay: code.relay, exp: now + PENDING_TTL, attestation, issuer: me.genesis, ...(operatorLabel(operatorName) !== null && { operator_name: operatorLabel(operatorName) }), ...(confirmWords && { confirm_words: true }), ...(cluster === true && { cluster: true }),
+      ...(r.short && { short_hash: codeHash(r.short) }), ...(typeof handover === 'string' && { handover }) };
   });
   // enrol_code: how it is shown to an agent (ENROL-K7F3-Q9ZP, short.mjs), never taken for a pairing code.
   return { ...r, id: code.nonce, did: w.did, original: w.original, ...(r.short && { enrol_code: formatEnrol(normaliseShort(r.short)) }) };
@@ -549,7 +564,9 @@ async function sendIdentity(carrier, file, keeper, id, e, c, out) {
     }
     const identity = workerIdentity({ K: keeper.K, i: e.i, n: e.n, recovery: keeper.recovery, attestation: e.attestation, issuer: e.issuer });
     if (didOf([identity.genesis, ...identity.rotations.map((x) => x.next_genesis)].at(-1)) !== e.did) fail('keeper', `worker ${e.i} derives to another DID than at enrol: the keeper root changed since (sigelo-agent keeper)`);
-    const sent = await carrier.send(c.did, identityMessage(identity, invite, e.i, e.operator_name ?? null, id), { label: LABEL_IDENTITY });
+    // Reuse with a handover: the snapshot kept sealed under K opened here, and sent inside the grant (end to end).
+    const snap = typeof e.handover === 'string' ? H.open(e.handover, keeper.K, e.i) : null;
+    const sent = await carrier.send(c.did, identityMessage(identity, invite, e.i, e.operator_name ?? null, id, snap, e.cluster === true), { label: LABEL_IDENTITY });
     pendingOf(carrier)(file, nowOf(carrier), (s) => { if (s.issued[id]) { s.issued[id].sent_at = nowOf(carrier); delete s.issued[id].needs_send; } });
     out.delivered.push({ id, name: e.name, temp: c.did, did: e.did, status: sent.status });
     await spend(carrier, file, id, e);
@@ -622,7 +639,8 @@ async function onIdentity(carrier, file, temp, m, out, place) {
     let released = false, offline;
     try { ({ released, offline } = await carrier.forget(c.did)); } catch (e) { if (!(e instanceof MsgError)) throw e; offline = e.message; }
     pendingOf(carrier)(file, nowOf(carrier), (y) => { delete y.joining[id]; });
-    out.placed.push({ id, did: x.did, original: x.original, worker: x.worker, exp: x.exp, operator: c.current_did, name: c.name, status: r?.status ?? null, contact: r?.contact ?? null, temp: tempDid, temp_file: temp, released, ...(offline && { temp_offline: offline }) });
+    out.placed.push({ id, did: x.did, original: x.original, worker: x.worker, exp: x.exp, operator: c.current_did, name: c.name, status: r?.status ?? null, contact: r?.contact ?? null, temp: tempDid, temp_file: temp, released, ...(offline && { temp_offline: offline }),
+      ...(x.handover && { handover: { contacts: r?.handover?.contacts ?? null, attestations: x.handover.files.attestations.length, iat: x.handover.iat } }), ...(x.handover_refused && { handover_refused: x.handover_refused }) });
   } catch (e) {
     if (!(e instanceof MsgError)) throw e;
     out.refused.push({ check: e.check, detail: `the worker identity from ${c.name} was not taken: ${e.message.startsWith(`${e.check}: `) ? e.message.slice(e.check.length + 2) : e.message}`, from: m.from });

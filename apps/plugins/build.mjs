@@ -26,6 +26,7 @@ const EDITS = [
   [/lib\('sigelo-agent\/dist\/sigelo-agent-keys\.js', '[^']+'\)/, "import('../../agent/sigelo-agent-keys.ts')"],
   [/lib\('sigelo-agent\/dist\/sigelo-agent-monero\.js', '[^']+'\)/, "import('../../agent/sigelo-agent-monero.ts')"],
   [/lib\('sigelo-agent\/dist\/sigelo-agent-adopt\.js', '[^']+'\)/, "import('../../agent/sigelo-agent-adopt.ts')"],
+  [/lib\('sigelo-agent\/dist\/sigelo-agent-handover\.js', '[^']+'\)/, "import('../../agent/sigelo-agent-handover.ts')"],
   [/const WALLET = Boolean\([^\n]*\);/, 'const WALLET = false; // plugin build: no wallet (apps/plugins/build.mjs)'],
   [/\nif \(WALLET\) TOOLS\.push\(\n[\s\S]*?\n\);\n/, '\n'],
   [/\nasync function wallet\(argv\) \{\n[\s\S]*?\n\}\n/, '\n'],

@@ -35,6 +35,8 @@
 //     RELAY_HOME        off: no home-relay groups (home.mjs); else on. GET /challenge says home
 //     RELAY_OPERATOR_DID  the original DID of this relay's operator, as the signed relay registry lists
 //                       it: the supergroup slots it sells (home.mjs slot) are checked against it; unset = none
+//     RELAY_TENOR_KEY   the operator's Tenor API key: GET /gifs (GIF search for the apps, gifs.mjs) proxies Tenor
+//                       with it; unset = the route answers 503 gifs_off
 //     RELAY_CLOSED_OPERATOR  a closed relay: the original DIDs of its operators, comma-separated
 //                       (at most 8). It admits them and the identities they attest for it, and
 //                       nobody else (closed.mjs); unset = open
@@ -61,6 +63,7 @@ import { pushKeys, pushWakes } from './push.mjs';
 import { homes } from './home.mjs';
 import { readSecret, turnCredentials } from './turn.mjs';
 import { market as marketOf } from './listings.mjs';
+import { gifs as gifsOf } from './gifs.mjs';
 
 export { WS_PATH, prefixOf };
 
@@ -306,7 +309,9 @@ export async function startRelay(cfg) {
   park.setGroups?.(home?.codes ?? null);
   // The market's pointers and ask lane (listings.mjs); cfg.market: its limits, for tests (pro too).
   market = marketOf({ db, clock, policy, stats, pro: (account, now) => (policy.pool?.(account, now) ?? null) !== null, ...cfg.market });
-  a = auth({ market,  push: push !== null, turn: turn !== null, home, db, host: cfg.host, clock, diskFull, loginRate: cfg.loginRate, verifyBudget: cfg.verifyBudget, maxSessions: cfg.maxSessions, maxPerPrefix: cfg.maxPerPrefix,
+  // GIF search (gifs.mjs): cfg.gifs {key, upstream?, fetch?, …limits}; no key = 503 gifs_off.
+  const gifs = gifsOf({ clock, stats, log, ...(cfg.gifs ?? {}) });
+  a = auth({ market, gifs, push: push !== null, turn: turn !== null, home, db, host: cfg.host, clock, diskFull, loginRate: cfg.loginRate, verifyBudget: cfg.verifyBudget, maxSessions: cfg.maxSessions, maxPerPrefix: cfg.maxPerPrefix,
     unprovenSeconds: cfg.unprovenSeconds ?? UNPROVEN_SECONDS, policy, log, stats, park, closed });
   const held = partials(cfg.partialPerPrefix ?? PARTIAL_PER_PREFIX, cfg.partialMax ?? PARTIAL_MAX), frameMs = cfg.frameMs ?? FRAME_MS;
   const early = partials(cfg.earlyPerPrefix ?? EARLY_PER_PREFIX, cfg.earlyMax ?? EARLY_MAX);
@@ -414,6 +419,7 @@ export async function startRelay(cfg) {
     park.sweep(now ?? clock());
     turn?.tidy(now ?? clock());
     market.sweep(now ?? clock());
+    gifs.sweep(now ?? clock());
     home?.sweep(now ?? clock());   // before mailbox.mjs's: its checkpoint truncates the WAL after both
     const r = m.sweep(now);
     if (r.expired || r.invites || r.idle || r.accounts || r.presence) log(`sweep expired=${r.expired} invites=${r.invites} idle=${r.idle} accounts=${r.accounts} presence=${r.presence}`);
@@ -437,7 +443,7 @@ export async function startRelay(cfg) {
     park.sweep(clock());   // the public codes' counts of the day to the file (park.mjs)
     db.close();
   }
-  return { broker, db, auth: a, mailboxes: m, presence, push, turn, park, market, stats, closed, home, sweep, ports, reloadTls, close, partial: () => held.total, early: () => early.total };
+  return { broker, db, auth: a, mailboxes: m, presence, push, turn, park, market, gifs, stats, closed, home, sweep, ports, reloadTls, close, partial: () => held.total, early: () => early.total };
 }
 
 function fromEnv(env) {
@@ -459,8 +465,10 @@ function fromEnv(env) {
     maxSessions: Number(env.RELAY_MAX_SESSIONS ?? MAX_SESSIONS), maxPerPrefix: Number(env.RELAY_MAX_PER_PREFIX ?? MAX_PER_PREFIX),
     policy: relayPolicyFromEnv(env, die),   // M4: RELAY_VENDOR_DID, RELAY_PRO_STORAGE_MB, RELAY_POW_* (allowance.mjs)
     ...(env.RELAY_PUSH === 'off' ? { push: false } : env.RELAY_PUSH_UNACKED_MS !== undefined && { push: { unackedMs: Number(env.RELAY_PUSH_UNACKED_MS) } }), ...(env.RELAY_PUSH_KEY && { pushKey: env.RELAY_PUSH_KEY }),
+    ...(env.RELAY_TENOR_KEY && { gifs: { key: env.RELAY_TENOR_KEY } }),
     ...(env.RELAY_HOME === 'off' && { home: false }), ...(env.RELAY_OPERATOR_DID && { operator: env.RELAY_OPERATOR_DID }),
   };
+  if (env.RELAY_TENOR_KEY !== undefined && env.RELAY_TENOR_KEY !== '' && !/^[A-Za-z0-9_-]{10,100}$/.test(env.RELAY_TENOR_KEY)) die('RELAY_TENOR_KEY: the Tenor API key (letters, digits, _ and -)');
   if (env.RELAY_HOME !== undefined && env.RELAY_HOME !== 'on' && env.RELAY_HOME !== 'off') die('RELAY_HOME: on or off');
   if (env.RELAY_OPERATOR_DID && !/^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{20,60}$/.test(env.RELAY_OPERATOR_DID)) die('RELAY_OPERATOR_DID: the operator\'s original DID, did:sigelo:z…');
   if (env.RELAY_PUSH !== undefined && env.RELAY_PUSH !== 'on' && env.RELAY_PUSH !== 'off') die('RELAY_PUSH: on or off');
