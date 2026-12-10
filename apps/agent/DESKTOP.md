@@ -3,6 +3,8 @@
 
 Your page runs on this machine and opens in your browser. Node ≥ 22.18.
 
+The desktop app (a window, a tray, notifications): [apps/desktop/README.md](../desktop/README.md).
+
 ```sh
 npm i -g sigelo-agent
 sigelo-agent keeper --from-words          # once: your identity from your 25 words

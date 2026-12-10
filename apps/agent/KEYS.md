@@ -23,11 +23,10 @@ or shows a key.
 | `keychain` | nothing: its key is in the OS store | the key, while the session is unlocked | the key |
 | agent, your user | nothing | signatures on known bodies; the store stays readable, the agent restartable with `--allow-rotate` | the key |
 
-The agent signs challenges, relay logins, invite proofs, messages, prekeys, notices and the bodies of
-both group contracts naming its DID (a supergroup card: its original DID); bindings and invoices with `--allow-payments`; attestations with `--allow-attest
-<ctx>`; a rotation only by `rotate`, on an agent started with `--allow-rotate` (`policy_rotation`). Never a
-signed statement (UI-API.md). The boundary against code running as you is an agent under another user: not
-supported yet.
+The agent signs challenges, relay logins, invite proofs, messages, prekeys, notices, handover snapshots and both
+group contracts' bodies naming its DID (a supergroup card: its original DID); bindings and invoices with
+`--allow-payments`; attestations with `--allow-attest <ctx>`; a rotation only by `rotate`, on an agent started with `--allow-rotate` (`policy_rotation`). Never a
+signed statement (UI-API.md). An agent under another user, the boundary against code running as you: not supported yet.
 
 ## Choosing
 
@@ -37,10 +36,9 @@ supported yet.
   `SIGELO_KEY_AGENT` in its clients' env; a `host claude` unit's drop-in: `Wants=` and
   `After=sigelo-key-agent.service`, `Environment=SIGELO_KEY_AGENT=%t/sigelo/agent.sock`. Same uid: it reads the store.
 - **Plain file** (`"provider": "file"`, 0600 hex): what `init` writes where no keychain answers, with a
-  warning. Fine for tests; wrap or move it once a store or agent exists.
+  warning. Fine for tests; wrap or move it later.
 
-`keys wrap` and `to-agent` do not unleak: older copies still hold the key. Rotate after moving a
-copied one.
+`keys wrap` and `to-agent` do not unleak older copies: rotate after moving a copied key.
 
 ## Per OS
 
@@ -58,8 +56,9 @@ A locked store prompts or refuses (`keychain_unavailable`), never a plain key.
 - `sigelo-agent rotate`: `file` writes the new hex; `keychain` seals it under the same item; the agent
   (started with `--allow-rotate`, for a planned rotation) makes the key, pending until the file is written.
 - `recover --recovery-key <file>`: on a clean machine with a copy of the identity file, never the
-  stolen host, the recovery key brought from offline. The new key is written as plain hex,
-  whatever held the old one: `keys wrap` or `keys to-agent` again (until then, `SIGELO_KEY_AGENT`
+  stolen host, the recovery key brought from offline. The new key is plain hex, whatever
+  held the old one: `keys wrap` or `keys to-agent` again (until then, `SIGELO_KEY_AGENT`
   set is `key_agent_mismatch`).
+- The 25 words: any Monero language; the app shows its language's list, keeps them English.
 
-Planned: hardware keys through the agent, FIDO2 `hmac-secret` and OpenPGP cards.
+Planned: hardware keys (FIDO2 `hmac-secret`, OpenPGP cards) through the agent.

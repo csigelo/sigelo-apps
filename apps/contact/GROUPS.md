@@ -30,13 +30,22 @@ forget a kicked member's account, so it is woken no more.
 ## The bodies
 
 Every body is `{v: "sigelo-group/2", typ, gid, mid, iat, from, epoch, at, ...}` and has exactly its
-keys: an unknown key or a missing one is refused. The tables are `BODIES` in home-wire.mjs. 31 types:
+keys: an unknown key or a missing one is refused. The tables are `BODIES` in home-wire.mjs. 32 types:
 
 - **Shape and membership:** `create`, `join` (door only, epoch and at 0), `add`, `leave`, `kick`,
   `unbar`, `role`, `kind`, `profile`, `handover`, `settings`, `link`, `unlink`, `state`, `moved`, `end`.
 - **Keys:** `epoch`, `vault`, `welcome`, `history`, `history_ask`, `answer` (reply topic only).
 - **Content:** `msg`, `edit`, `delete`, `react`, `pin`, `poll`, `vote`, `poll_end`, `blob`.
+- **To one member:** `contact` (below).
 - **Reserved:** `call`, refused until group calls are built.
+
+## Contact requests
+
+Two members pair without a code: `contact` carries `{kem, box}`, the box sealed to one member's `gkey` and holding
+`{v: "sigelo-contact-request/0", to, invite}`, the asker's one-time long code. Everyone sees who asked, only that member opens
+it. Its app files it with the market's requests (`kind: "group"`, market.mjs `takeGroup`); Accept pairs at tier friend, the
+first line "From the group <name>". One request per asker in 7 days; Decline is quiet, Block drops the asker. The setting
+`requests` (an admin's: `all` when absent, `admins`, `off`) says who may send one. A hosted agent's operator is told; nothing accepts it.
 
 ## Event history
 

@@ -316,6 +316,13 @@ try {
   await until(() => turnsAt(HA).at(-1)?.endsWith('hello again') === true, 30_000);
   ok('told once: the turn after is the operator\'s text alone; the operator\'s inbox never shows a notice', turnsAt(HA).at(-1) === 'hello again'
     && !(await cli(OP, ['inbox', '--wait', '3', '--operator'])).stdout.includes('sigelo-link-notice'), JSON.stringify(turnsAt(HA)));
+  // A time-boxed link (a rented specialist's block, MARKET.md "Services") past its end: the host gives no turn from it,
+  // whether it arrives before the link round forgets the contact (held, "the link ended" once: linkHold) or after (dropped).
+  expire(fb, dA);
+  await cli(HA, ['send', 'vps-b', 'after the end']);
+  await new Promise((r) => setTimeout(r, 4000));
+  ok('expired while hosted: no turn from the ended link; vps-b forgot vps-a at its link round', !turnsAt(HB).some((t) => t.includes('after the end')) && (contactsOf(fb)[dA]?.revoked === true || contactsOf(fb)[dA]?.link === undefined),
+    JSON.stringify({ turns: turnsAt(HB).slice(-2), b: contactsOf(fb)[dA] }));
   // vps-c offline (no host): linked onto its earlier pairing with vps-a by its inbox; its host, started later, tells it.
   const t2 = await cli(OP, ['link', 'vps-a', 'vps-c', '--purpose', 'share the build cache', '--days', '1', '--wait', '0', '--operator']);
   const rt2 = json<{ id: string }>(t2);

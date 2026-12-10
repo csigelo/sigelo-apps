@@ -69,8 +69,8 @@ ok('remote: scope read: GET /api/links → the local answer; links/answer and li
 {
   // Agents (the app's main list): the list is read; enrolling, revoking, renaming a worker and the relay Test are all.
   const wk = await tab.call('GET', '/api/agents/workers'), outs = await Promise.all([['POST', '/api/agents/enrol-code', { name: 'vps' }], ['POST', '/api/agents/revoke', { worker: 0 }],
-    ['POST', '/api/agents/rename', { worker: 0, name: 'x' }], ['POST', '/api/relays/test', { relay: 'relay.test' }]].map(([m, p, b]) => tab.call(m as string, p as string, b as object)));
-  ok('remote: scope read: GET /api/agents/workers → the local answer; enrol-code, revoke, rename, relays/test → 403 scope', wk.status === 200 && JSON.stringify(wk.body) === JSON.stringify(await local('/api/agents/workers'))
+    ['POST', '/api/agents/rename', { worker: 0, name: 'x' }], ['POST', '/api/relays/test', { relay: 'relay.test' }], ['POST', '/api/agents/retire', { worker: 0 }], ['POST', '/api/agents/reuse', { worker: 0 }]].map(([m, p, b]) => tab.call(m as string, p as string, b as object)));
+  ok('remote: scope read: GET /api/agents/workers → the local answer; enrol-code, revoke, rename, relays/test, retire, reuse → 403 scope', wk.status === 200 && JSON.stringify(wk.body) === JSON.stringify(await local('/api/agents/workers'))
     && outs.every((r) => r.status === 403 && r.body.error.check === 'scope'), JSON.stringify([wk, outs]));
 }
 const dev = await tab.call('GET', '/api/devices/list'), dev2 = await tab.call('POST', '/api/../api/devices/add', {});
@@ -180,7 +180,7 @@ await page.close();
 
 // ── the scope table covers every route of UI-API.md; read ⊂ chat ⊂ all
 {
-  const all = [...readFileSync(join(import.meta.dirname, 'UI-API.md'), 'utf8').matchAll(/^\| `((?:GET|POST|PUT|DELETE) \/api\/[a-z_/:-]+)`/gm)].map((m) => m[1]!);
+  const all = [...readFileSync(join(import.meta.dirname, 'UI-API.md'), 'utf8').matchAll(/^\| `((?:GET|POST|PUT|DELETE) \/api\/[a-z_/:.-]+)`/gm)].map((m) => m[1]!);
   // The device routes (D4) are documented too, and in no scope: deviceRoute refuses them before any scope.
   const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), seats = all.filter((x) => rm.seatRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !seats.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic', 'POST /api/transfers/discard', 'POST /api/files/orphans/open'].includes(x) && !x.includes(' /api/calls'));
   const [r, c, a] = [rm.SCOPES.read, rm.SCOPES.chat, rm.SCOPES.all];
@@ -202,6 +202,21 @@ await page.close();
   const got = [await st('read', 'GET', '/api/market/catalog'), await st('read', 'GET', '/api/market/search?q=coffee'), await st('chat', 'GET', '/api/market/search?q=coffee'), await st('chat', 'POST', '/api/market/request'),
     await st('chat', 'PUT', '/api/market/entries/abcd12'), await st('all', 'PUT', '/api/market/entries/abcd12'), await st('all', 'DELETE', '/api/market/entries/abcd12'), await st('chat', 'POST', '/api/market/publish'), await st('all', 'POST', '/api/market/publish')];
   ok('remote: market: catalog read; search and request chat; an entry edited (PUT, DELETE by id) and publish all', JSON.stringify(got) === JSON.stringify([200, 403, 200, 200, 403, 200, 200, 403, 200]), JSON.stringify(got));
+  const hr = { 'GET /api/market/hidden': 1, 'POST /api/market/hidden': 1, 'DELETE /api/market/hidden': 1 };
+  const hs = async (scope: 'read' | 'chat' | 'all', method: string): Promise<number> => (await rm.remoteCall(scope, { method, path: '/api/market/hidden', body: {} }, hr, async () => [200, {}]))[0];
+  const hg = [await hs('read', 'GET'), await hs('read', 'POST'), await hs('read', 'DELETE'), await hs('chat', 'POST'), await hs('chat', 'DELETE')];
+  ok('remote: market Hidden: the list read; a hide and its undo chat (as Dismiss)', JSON.stringify(hg) === JSON.stringify([200, 403, 403, 200, 200]), JSON.stringify(hg));
+}
+// ── orders, invoices, agreements (MARKET.md "Orders"): scope all only, each by its pattern (an order's id, INV-…, .xml)
+{
+  const keys = ['GET /api/market/orders', 'POST /api/market/orders/:id/confirm', 'GET /api/market/invoices/:id.xml', 'POST /api/market/invoices/:id/paid', 'POST /api/market/agreements/:id/sign', 'PUT /api/market/pay', 'POST /api/market/webhooks'];
+  const routes = Object.fromEntries(keys.map((k) => [k, 1]));
+  const st = async (scope: 'read' | 'chat' | 'all', method: string, path: string): Promise<number> => (await rm.remoteCall(scope, { method, path, body: {} }, routes, async () => [200, {}]))[0];
+  const calls: [string, string][] = [['GET', '/api/market/orders'], ['POST', '/api/market/orders/0123456789abcdef/confirm'], ['GET', '/api/market/invoices/INV-000001.xml'], ['POST', '/api/market/invoices/INV-000001/paid'],
+    ['POST', '/api/market/agreements/0123456789abcdef/sign'], ['PUT', '/api/market/pay'], ['POST', '/api/market/webhooks']];
+  const got: number[] = [];
+  for (const scope of ['read', 'chat', 'all'] as const) for (const [m, p] of calls) got.push(await st(scope, m, p));
+  ok('remote: orders, invoices (and their UBL), agreements, payment settings, webhooks: scope all only', JSON.stringify(got) === JSON.stringify([...Array(14).fill(403), ...Array(7).fill(200)]), JSON.stringify(got));
 }
 
 // ── review 2026-10-28: a code that pairs is read only by the scope that may pair (MEDIUM 8); the LAN
@@ -398,6 +413,8 @@ else {
       && !ro.has('POST /api/picture') && ch.has('POST /api/picture') && !ch.has('POST /api/statement/sign') && rm.SCOPES.all.has('POST /api/statement/sign'));
     const nf = await call('POST', '/api/notify', { chat: bob!.did, on: false });
     ok('remote e2e: a chat\'s notifications (scope all) → 200 sealed', nf.status === 200 && nf.body.notify === false, JSON.stringify(nf));
+    const rd = await call('POST', '/api/read', { contact: bob!.did });
+    ok('remote e2e: Mark as read (POST /api/read, scope read as a look is) → 200 sealed', rd.status === 200 && rd.body.chat === bob!.did && ro.has('POST /api/read'), JSON.stringify(rd));
     // Files of a deleted chat (UI-API.md): a computer keeps no copies (count 0: the sheets show no box); files passes through.
     const fk = await call('GET', `/api/files/kept?contact=${encodeURIComponent(bob!.did)}&forget=1`), fo = await call('GET', '/api/files/orphans');
     const fc = await call('POST', '/api/history/clear', { contact: bob!.did, files: false }), fx = await call('POST', '/api/history/clear', { contact: bob!.did, files: 'x' });
@@ -419,6 +436,12 @@ else {
       && pt.status === 200 && Array.isArray(pt.body.tried), JSON.stringify([ec3, ew, pt]).slice(0, 600));
     const ec4 = await call('POST', '/api/agents/enrol-code', { name: 'vps4' }), cn = await call('POST', '/api/agents/cancel', { id: ec4.body.id });
     ok('remote e2e agents: Cancel enrolling, sealed → 200, cancelled', ec4.status === 200 && cn.status === 200 && cn.body.cancelled === true, JSON.stringify([ec4, cn]).slice(0, 600));
+    // Retire and reuse (design/did-reuse.md), sealed (scope all): a worker placed here by the CLI (no contact: no handover)
+    // retired, then reused: a code for its next key (rotation 1); an index nobody has: 404 worker.
+    const spr = spawnSync('node', [CLI, 'enrol', '--name', 'spare', '--here', '--identity', join(Ad, 'me.local.json')], { env, encoding: 'utf8' }), si = (JSON.parse(spr.stdout || '{}') as { worker?: number }).worker;
+    const re0 = await call('POST', '/api/agents/retire', { worker: 99 }), re = await call('POST', '/api/agents/retire', { worker: si }), ru = await call('POST', '/api/agents/reuse', { worker: si, name: 'spare2' });
+    ok('remote e2e agents: retire and reuse sealed (scope all): unknown → 404; retired, no handover; reused → an enrol code for rotation 1', spr.status === 0 && re0.status === 404 && re.status === 200
+      && re.body.handover === 'none' && ru.status === 200 && ru.body.rotated === true && ru.body.handover === false && /^ENROL-/.test(ru.body.code), JSON.stringify([spr.stderr, re0, re, ru]).slice(0, 900));
     // Transfers: the list and the settings answer 200; the verbs on a transfer or a contact answer by the route itself (none here: 404).
     const tl = await call('GET', '/api/transfers'), ts = await call('GET', '/api/transfers/settings'), tp = await call('POST', '/api/transfers/settings', { prefer: 'private' });
     const BY_ID = ['accept', 'decline', 'cancel', 'resume', 'relay', 'retry', 'forget'].map((v) => `POST /api/transfers/${v}`);
@@ -458,13 +481,45 @@ else {
       'POST /api/groups/share', 'POST /api/groups/remove', 'POST /api/groups/leave', 'POST /api/groups/role', 'POST /api/groups/move'];
     const nog = 'f'.repeat(32), hgs = await Promise.all(HGR.map((x) => (x.startsWith('GET') ? call('GET', `${x.split(' ')[1]!}?group=${nog}`) : call('POST', x.split(' ')[1]!, { group: nog, id: '1', member: 'did:sigelo:zNope', members: ['did:sigelo:zNope'], key: 'name', value: 'x' }))));
     const hsy = await call('POST', '/api/groups/sync', {}), hpv = await call('POST', '/api/groups/preview', { code: 'GRP-AAAA' });
-    ok('remote e2e home groups: sync → 200; every action on a gid that is none → 404 group_unknown; a code that is none → 400',
+    // A contact request (GROUPS.md "Contact requests"): the gid in the path, checked by its pattern.
+    hgs.push(await call('POST', `/api/groups/${nog}/request`, { member: 'did:sigelo:zNope' }));
+    ok('remote e2e home groups: sync → 200; every action on a gid that is none → 404 group_unknown (a contact request by the gid in its path too); a code that is none → 400',
       hsy.status === 200 && hgs.every((x) => x.status === 404 && x.body.error.check === 'group_unknown') && hpv.status === 400, JSON.stringify([hsy, hgs, hpv]).slice(0, 900));
+    done_.set('POST /api/groups/:gid/request', 200);
     for (const x of [...HGR, 'POST /api/groups/sync', 'POST /api/groups/preview']) done_.set(x, 200);
     // A standby's "Get the file" (multi-device M2), sealed (scope all): on this page (no standby) a contact that is none → 404.
     const ff = await call('POST', '/api/files/fetch', { contact: 'did:sigelo:zNope', n: 1 });
     ok('remote e2e files/fetch: reaches the route (a contact that is none → 404 not_contact)', ff.status === 404 && ff.body.error.check === 'not_contact', JSON.stringify(ff));
     done_.set('POST /api/files/fetch', 200);
+    // GIFs (design/gifs.md), sealed: the lists; search off by default (409 gifs_opt_in, nothing asked of the relay); an unknown id 400 or 404.
+    {
+      const gl = await call('GET', '/api/gifs'), gs = await call('GET', '/api/gifs/search?q=cats'), gf = await call('GET', '/api/gifs/file?id=nope1');
+      const gsend = await call('POST', '/api/gifs/send', { to: 'did:sigelo:zNope', id: '101' }), gfav = await call('POST', '/api/gifs/favourite', { id: '101', on: false }), grm = await call('POST', '/api/gifs/remove', { id: '101' }), gst = await call('GET', '/api/gifs/still?id=101');
+      ok('remote e2e gifs: the lists; search, send and a still refused while search is off (gifs_opt_in); Favourites and Remove answer the lists',
+        gl.status === 200 && gl.body.search === false && gs.body.error?.check === 'gifs_opt_in' && gsend.body.error?.check === 'gifs_opt_in' && gst.body.error?.check === 'gifs_opt_in' && gf.status === 404
+          && gfav.status === 200 && grm.status === 200 && Array.isArray(grm.body.recent), JSON.stringify([gl.body, gs.body, gsend.body, gf.body]));
+      for (const x of ['GET /api/gifs/search', 'GET /api/gifs/file', 'GET /api/gifs/still', 'POST /api/gifs/send']) done_.set(x, 200);
+    }
+    // Inline queries (UI-API.md "Inline queries"), sealed: the route reached (a contact that is none → 404, a body without a query
+    // → 400 before anything is sent); scope chat: a phone asks the computer's own agents; read: refused.
+    {
+      const iq = await call('POST', '/api/inline', { agent: 'did:sigelo:zNope', query: 'pizza' });
+      const ist = async (scope: 'read' | 'chat'): Promise<number> => (await rm.remoteCall(scope, { method: 'POST', path: '/api/inline', body: {} }, { 'POST /api/inline': 1 }, async () => [200, { rows: [] }]))[0];
+      ok('remote e2e inline: POST /api/inline reaches the page sealed (404 not_contact); in scope chat, not read', iq.status === 404 && iq.body.error?.check === 'not_contact' && await ist('chat') === 200 && await ist('read') === 403, JSON.stringify(iq));
+      done_.set('POST /api/inline', 200);
+    }
+    // Storage (design/storage.md), sealed: the totals and the rules answer; a computer keeps its files (409 storage_keeps for a
+    // free and the sweep); a route naming no contact of this page 404 not_contact.
+    {
+      const nope = 'did:sigelo:zNope', st = await call('GET', '/api/storage'), ru = await call('POST', '/api/storage/rules', { days: 30 }), ru0 = await call('POST', '/api/storage/rules', { days: 0, cap: 0 });
+      const keeps = await Promise.all([call('POST', '/api/storage/free', { where: 'here' }), call('POST', '/api/storage/sweep', {})]);
+      const nc = await Promise.all([call('GET', `/api/storage/chat?contact=${nope}`), call('POST', '/api/storage/delete', { contact: nope, where: 'here' }), call('POST', '/api/storage/keep', { contact: nope, keep: 'forever' }),
+        call('POST', '/api/storage/both', { contact: nope, do: 'propose' }), call('POST', '/api/storage/again', { contact: nope, n: 1 }), call('POST', '/api/storage/again/answer', { contact: nope, n: 1, send: false })]);
+      ok('remote e2e storage: the totals (can_free false on a computer) and the rules; free and sweep 409 storage_keeps; a stranger 404 for the rest',
+        st.status === 200 && st.body.can_free === false && ru.body.rules?.days === 30 && ru0.status === 200 && keeps.every((x) => x.body.error?.check === 'storage_keeps') && nc.every((x) => x.status === 404),
+        JSON.stringify([st, ru, keeps, nc].flat().map((x) => [x.status, x.body?.error?.check])));
+      for (const x of rm.SCOPES.all) if (x.includes(' /api/storage')) done_.set(x, 200);
+    }
     // The market (MARKET.md), sealed (scope all): each route reaches the page's market; PUT and DELETE by the entry's id in the path.
     {
       const jpg = Buffer.alloc(2000, 5); Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0, 0, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00, 0x40]).copy(jpg);
@@ -473,17 +528,39 @@ else {
       const en = await call('POST', '/api/market/entries', { kind: 'offer', cat: '50201706', title: 'Coffee', price: '18.90', vat_rate: 7, unit: 'piece', cover: cv.body.cover });
       const id = String(en.body.entry?.id ?? 'none0');
       const ed = await call('PUT', `/api/market/entries/${id}`, { title: 'Coffee, 1 kg' });
+      // The daily match (design/market.md §4): the cards, Check now (with an offer to match), Dismiss for good.
+      const mt = [await call('GET', '/api/market/matches'), await call('POST', '/api/market/matches/scan', {}), await call('POST', '/api/market/matches/dismiss', { key: `did:sigelo:z${'A'.repeat(44)} abcd12 ${'0'.repeat(12)}` })];
+      const hd = [await call('POST', '/api/market/hidden', { did: `did:sigelo:z${'A'.repeat(44)}`, entry: 'abcd12' }), await call('GET', '/api/market/hidden'), await call('DELETE', '/api/market/hidden', { did: `did:sigelo:z${'A'.repeat(44)}`, entry: 'abcd12' })];
       const reads = await Promise.all([call('GET', '/api/market/catalog'), call('GET', '/api/market/notice'), call('GET', '/api/market/taxonomy?q=coffee'), call('GET', '/api/market/requests?sent=1')]);
       const pb0 = await call('POST', '/api/market/publish', {}), ack = await call('POST', '/api/market/notice/ack', {});
       const refusals = await Promise.all([call('GET', `/api/market/assets?sha256=${'e'.repeat(64)}`), call('GET', '/api/market/search?q=zzzz'), call('POST', '/api/market/fetch', { listing: 'x' }),
         call('POST', '/api/market/request', { listing: 'x', entry: 'y' }), call('POST', '/api/market/requests/answer', { id: 'nope', answer: 'accept' })]);
       const pb1 = await call('POST', '/api/market/publish', {}), un = await call('POST', '/api/market/unpublish', {}), del = await call('DELETE', `/api/market/entries/${id}`);
-      ok('remote e2e market: setup, a cover, an entry, PUT and DELETE by id, reads, publish (409 market_notice, then 200), unpublish; refusals by name (404 asset, 400 market_cat, 400 market_listing, 404 request)',
+      ok('remote e2e market: setup, a cover, an entry, PUT and DELETE by id, the matches (cards, Check now, Dismiss), Hidden (hide, list, undo), reads, publish (409 market_notice, then 200), unpublish; refusals by name (404 asset, 400 market_cat, 400 market_listing, 404 request)',
         su.status === 200 && cv.status === 200 && en.status === 200 && ed.status === 200 && ed.body.entry.title === 'Coffee, 1 kg' && reads.every((x) => x.status === 200) && pb0.status === 409 && pb0.body.error.check === 'market_notice'
-        && ack.status === 200 && JSON.stringify(refusals.map((x) => x.status)) === '[404,400,400,400,404]' && pb1.status === 200 && un.status === 200 && del.status === 200,
-        JSON.stringify([su, en, ed, pb0, refusals, pb1, un, del].map((x) => [x.status, x.body])).slice(0, 900));
+        && ack.status === 200 && JSON.stringify(refusals.map((x) => x.status)) === '[404,400,400,400,404]' && pb1.status === 200 && un.status === 200 && del.status === 200
+        && mt.every((x) => x.status === 200) && Array.isArray(mt[0].body.matches) && Array.isArray(mt[1].body.matches) && /abcd12/.test(String(mt[2].body.dismissed))
+        && hd.every((x) => x.status === 200) && hd[1].body.entries?.[0]?.entry === 'abcd12' && hd[2].body.shown === true,
+        JSON.stringify([su, en, ed, ...mt, ...hd, pb0, ...refusals, pb1, un, del].map((x) => [x.status, x.body])).slice(0, 900));
       for (const x of ['GET /api/market/catalog', 'GET /api/market/requests', 'GET /api/market/notice', 'GET /api/market/taxonomy', 'GET /api/market/assets', 'GET /api/market/search', 'POST /api/market/fetch', 'POST /api/market/request',
-        'POST /api/market/requests/answer', 'PUT /api/market/catalog', 'POST /api/market/entries', 'PUT /api/market/entries/:id', 'DELETE /api/market/entries/:id', 'POST /api/market/assets', 'POST /api/market/publish', 'POST /api/market/unpublish', 'POST /api/market/notice/ack']) done_.set(x, 200);
+        'POST /api/market/requests/answer', 'PUT /api/market/catalog', 'POST /api/market/entries', 'PUT /api/market/entries/:id', 'DELETE /api/market/entries/:id', 'POST /api/market/assets', 'POST /api/market/publish', 'POST /api/market/unpublish', 'POST /api/market/notice/ack',
+        'GET /api/market/matches', 'POST /api/market/matches/scan', 'POST /api/market/matches/dismiss', 'GET /api/market/hidden', 'POST /api/market/hidden', 'DELETE /api/market/hidden']) done_.set(x, 200);
+    }
+    // Orders, invoices, agreements (MARKET.md "Orders"), sealed (scope all): the lists, the payment settings and a webhook answer;
+    // an order, invoice or agreement that is none → 404 by name; an order to someone not a contact → 400.
+    {
+      const lists = await Promise.all(['/api/market/orders', '/api/market/invoices?since=0', '/api/market/agreements', '/api/market/pay', '/api/market/webhooks'].map((x) => call('GET', x)));
+      const ps = await call('PUT', '/api/market/pay', { net_days: 14 }), wh = await call('POST', '/api/market/webhooks', { url: 'http://127.0.0.1:9/hook', events: ['invoice.paid'] });
+      const wd = await call('DELETE', `/api/market/webhooks/${String(wh.body.id)}`);
+      const no = '0123456789abcdef', nones = await Promise.all([call('POST', `/api/market/orders/${no}/confirm`, {}), call('POST', `/api/market/orders/${no}/invoice`, {}), call('POST', `/api/market/orders/${no}/shipped`, {}),
+        call('POST', `/api/market/orders/${no}/received`, {}), call('GET', '/api/market/invoices/INV-000009.xml'), call('POST', '/api/market/invoices/INV-000009/paid', { method: 'transfer', ref: 'x' }),
+        call('POST', '/api/market/invoices/INV-000009/claim', { method: 'transfer', ref: 'x' }), call('POST', `/api/market/agreements/${no}/sign`, {}), call('POST', `/api/market/agreements/${no}/accept`, {}),
+        call('POST', `/api/market/agreements/${no}/deliver`, { name: 'r.txt', data: 'aGk=' })]);
+      const ob = await call('POST', '/api/market/orders', { contact: 'did:sigelo:zNope', lines: [{ entry: 'x', qty: 1 }] });
+      ok('remote e2e deals: lists, pay settings, a webhook added and removed; an unknown order, invoice or agreement → 404; an order to no contact → 400',
+        lists.every((x) => x.status === 200) && ps.status === 200 && wh.status === 200 && /^[0-9a-f]{48}$/.test(String(wh.body.secret)) && wd.status === 200 && nones.every((x) => x.status === 404) && ob.status === 400,
+        JSON.stringify([lists, ps, wh, wd, nones, ob].flat().map((x) => [x.status, x.body?.error?.check])).slice(0, 900));
+      for (const x of rm.SCOPES.all) if (x.includes(' /api/market/orders') || x.includes(' /api/market/invoices') || x.includes(' /api/market/agreements') || x.includes(' /api/market/pay') || x.includes(' /api/market/webhooks')) done_.set(x, 200);
     }
     // The profile (PROFILE.md), sealed (scope all): saved (My contacts: no notice), a post, reads, publish; refusals by name.
     {
@@ -854,6 +931,63 @@ else {
     for (const x of apps) { x.ctl.stop(); await x.car.stop(); }
     await pr.close(); await relay.close?.();
   }
+}
+// ── sizes over the relay (UI-API.md "Remote"): a request is one relay message, whose cap is the smaller of the sender's
+// and the reader's tier (relay/allowance.mjs maxMessage: free 512 KiB, Pro 1 MiB). The sender is the app's control identity,
+// never attested, so never pooled: free. A Pro computer does not raise it; past 1 MiB the envelope itself refuses (envelope.mjs MAX_ENVELOPE).
+if (!hasRelay()) console.log(`SKIP remote sizes over the relay: ${NO_RELAY}`);
+else {
+  const { writeFileSync } = await import('node:fs');
+  const { attest, keygen } = await import('sigelo');
+  const C = await import('sigelo-contact/control.mjs' as string) as any, L = await import('sigelo-contact/carrier.mjs' as string) as any;
+  const VENDOR = keygen({ seed: new Uint8Array(32).fill(7), recovery: 'sha256:' + '0'.repeat(64), created: '1970-01-01T00:00:00Z', nonce: new Uint8Array(16) });
+  mkdirSync(join(H, 'r4'), { recursive: true });
+  const relay = await startTestRelay(join(H, 'r4'), 'relay.test', VENDOR.did), carrier = { relay: 'relay.test', endpoints: relay.endpoints };
+  const KiB = 1024, sizes = { '300 KiB': 300 * KiB, '700 KiB': 700 * KiB, '1.1 MiB': 1126 * KiB };
+  // One picture as large as asked: the computer's own answer (400 picture, past 64 KiB) proves the request arrived.
+  const big = (n: number) => ({ of: 'me', type: 'image/jpeg', data: 'A'.repeat(n) });
+  const seen: Record<string, Record<string, { status: number; check?: string; message?: string }>> = {};
+  for (const tier of ['free', 'pro'] as const) {
+    const Pd = dir(`p4-${tier}`), op = join(Pd, 'me.local.json');
+    let pr = await ui.startUi({ identity: op, agents: join(Pd, 'agents'), carrier, remote: { relay: true, name: 'phone', scope: 'all' } });
+    const idf = C.newControlIdentity(), file = join(Pd, 'control.local.json');
+    writeFileSync(file, JSON.stringify(idf), { mode: 0o600 });
+    const bundle = { v: 'sigelo/0', typ: 'bundle', genesis: idf.genesis, rotations: [], bindings: [], attestations: [], issuers: [] };
+    let ctl: any = null;
+    const car = new L.Carrier({ identity: () => ({ secret: new Uint8Array(Buffer.from(idf.secret, 'hex')), bundle }), ...L.pathsFor(file), ...carrier, onEvent: (e: unknown) => ctl?.onEvent(e) });
+    try {
+      const t = C.readControlText(pr.relay.line ?? ''), r = await car.accept(t.code, { relay: t.relay ?? undefined, name: 'computer', wait: 15 });
+      await car.start();
+      // A fresh client per call: a refused send ends the lease, and the next would wait for the probe (PROBE_MIN).
+      const fresh = () => { ctl?.stop(); ctl = C.makeControl({ operator: r.contact.did, timeout: 15000 }); ctl.attach(car); return ctl; };
+      await pr.relay.paired(); await pr.relay.confirm('phone', true);
+      const me = await fresh().call('GET', '/api/me');
+      if (tier === 'pro') {
+        // A licence for the operator (as the vendor issues one), taken at the page's next login.
+        const t4 = Math.floor(Date.now() / 1000);
+        const lic = { attestation: attest({ secret: VENDOR.secret, iss: VENDOR.did, sub: me.body.original ?? me.body.did, iat: t4 - 60, exp: t4 + 365 * 86400, ctx: 'sigelo-relay', admission: 'payment',
+          claims: { tier: 'pro', storage_mb: 1024, msgs_day: 50000, retention_days: 90, groups: 3 } }), issuer: VENDOR.genesis, rotations: [] };
+        await fetch(`${relay.endpoints['relay.test']!.http}/licence`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(lic) });
+        await pr.close();
+        pr = await ui.startUi({ identity: op, agents: join(Pd, 'agents'), carrier });
+      }
+      let st: any;
+      // The page's tier is the relay's word at its last login: asked until it says the tier wanted (Pro: after the new login).
+      for (let i = 0; i < 30 && !(st?.status === 200 && st.body?.me?.tier === tier); i++) { if (i) await new Promise((w) => setTimeout(w, 1000)); st = await fresh().call('GET', '/api/state?full=1'); }
+      seen[tier] = { tier: { status: st?.status, check: st?.body?.me?.tier } };
+      for (const [k, n] of Object.entries(sizes)) {
+        const x = await fresh().call('POST', '/api/picture', big(n));
+        seen[tier]![k] = { status: x.status, check: x.body?.error?.check, message: String(x.body?.error?.message ?? '').slice(0, 120) };
+      }
+    } finally { ctl?.stop(); await car.stop(); await pr.close(); }
+  }
+  const arrived = (x?: { status: number; check?: string }) => x?.status === 400 && x.check === 'picture';
+  const refused = (x: { status: number; check?: string; message?: string } | undefined, why: string) => x?.status === 502 && x.check === 'remote' && String(x.message).includes(why);
+  ok('remote sizes over the relay, free computer: a 300 KiB request arrives (the computer answers it); 1.1 MiB is refused unsent (message_too_large, 502 remote)',
+    seen['free']?.['tier']?.check === 'free' && arrived(seen['free']?.['300 KiB']) && refused(seen['free']?.['1.1 MiB'], 'message_too_large'), JSON.stringify(seen['free']));
+  ok('remote sizes over the relay, Pro computer: 300 KiB arrives; 700 KiB refused too_large (the control identity is free: 512 KiB, Pro does not raise it); 1.1 MiB refused unsent',
+    seen['pro']?.['tier']?.check === 'pro' && arrived(seen['pro']?.['300 KiB']) && refused(seen['pro']?.['700 KiB'], 'too_large') && refused(seen['pro']?.['1.1 MiB'], 'message_too_large'), JSON.stringify(seen['pro']));
+  await relay.close?.();
 }
 rmSync(H, { recursive: true, force: true });
 done(import.meta.filename);

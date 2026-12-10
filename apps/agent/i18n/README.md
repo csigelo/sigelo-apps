@@ -1,37 +1,39 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # The app's languages
 
-`ui.js` and `apps/web/welcome.mjs` write every string as `t('English')`: the English is the key. A language is one
-file here, `<tag>.json` (a lower-case BCP 47 tag). Design: design/localization.md.
+`ui.js` and `apps/web/welcome.mjs` write every string as `t('English')`, the key; whole sentences, `{name}` for values,
+`t.n(n, '1 file', '{n} files')` for counts. Design: design/localization.md.
 
 ```
-node apps/agent/i18n/check.mjs           # every check below; ALL PASS or FAIL lines
-node apps/agent/i18n/check.mjs --write   # en.json and test.json again, after a string changed
-node apps/agent/i18n/check.mjs --stale   # the languages older than the English
+node apps/agent/i18n/check.mjs             # ALL PASS or FAIL lines
+node apps/agent/i18n/check.mjs --write     # en.json, test.json again after a string changed
+node apps/agent/i18n/check.mjs --stale     # each language's keys to translate
+node apps/agent/i18n/check.mjs --lengths   # each language's 20 longest against the English
 ```
 
 ## Files
 
-- `en.json`: the English key list, what a translation starts from. Never fetched.
-- `test.json`: the tests' fixture, every string in «», right to left. In no list and no app.
-- `<tag>.json`: `{lang, name, dir, fallback?, source, reviewed, strings}`; `name` in its own words, `source` the key
-  list's hash (`en.json`). A plural: an object by CLDR category, `{"one": "{n} Datei", "other": "{n} Dateien"}`.
+- `en.json`: the key list. `test.json`: the tests' fixture («», right to left), never shipped.
+- `<tag>.json` (lower-case BCP 47): `{lang, name, dir, source, reviewed, strings}`; `source` en.json's hash; a plural
+  an object by CLDR category.
+- `glossary.json`: fixed terms, words kept English, quotes; checked against relay/site/i18n.
+- `review/<tag>.json`: the strings a draft is unsure of: ambiguous English, over 2.5 times as long, a `{name}` filled
+  with English, a piece joined to other text.
 
-## Add a language
+`de` and `es` are machine drafts: no Settings row; `?lang=de` opens one for that page load.
 
-1. Copy `en.json` to `<tag>.json`; set `lang`, `name`, `dir`; translate every value. Keep each `{name}` as it is.
-   sigelo, relay, Pro, DID and Monero stay English.
-2. A person who reads the language checks every string on the device: buttons a verb, labels a noun, errors what
-   failed and what to do. Then `"reviewed": true`.
-3. `check.mjs` passes; add `[tag, name, dir]` to `LANGS` in `ui.js`. The language then shows in Settings → Language
-   and on the welcome.
+## Review and ship
 
-## The check
+1. Draft every key with the glossary; keep each `{name}` and the spaces at the ends.
+2. A person who reads the language checks every string on the device (`?lang=<tag>`), flagged ones first:
+   buttons a verb, labels a noun, errors what failed and what to do. Fix, delete the flag.
+3. No flags left: `"reviewed": true`; add `[tag, name, dir]` to `LANGS` in `ui.js`: Settings, the welcome and the APK
+   carry it.
 
-Refused: a key missing, a `{name}` changed, a plural category missing, over 160 KB (48 KB gzipped), a language in
-`LANGS` not reviewed, a `t()` whose English is built at run time. An older file's missing key shows in English.
+A key added later shows in English and makes the file stale (a note); translate the keys `--stale` lists, then set
+`source` to the hash it prints.
 
-## Writing strings
+## Refused
 
-Whole sentences: `t('Pay {amount} from allowance', { amount })`, never pieces joined. Counts: `t.n(n, '1 file',
-'{n} files')`. A table built at load marks its keys `t.k('…')` and calls `t()` where it draws them.
+A `{name}` changed, a plural form missing, a kept word dropped, straight quotes, over 320 KB (80 KB gzipped); in `LANGS`:
+a key missing, stale, review flags left, not reviewed.

@@ -5,10 +5,14 @@
 // seat is on another device. No network, no storage and no clock here: the page (apps/web/seed.mjs)
 // seals what this returns, the tests compare it with the CLI's files.
 //
-//   checkWords(text)            → { count, ok, error, bad }   live, for the form: the first word not in
-//                                 the Monero list (by position, never echoed), then the checksum
+//   checkWords(text, lang?)     → { count, ok, error, bad, candidates?, names? }   live, for the form: the first word in
+//                                 none of Monero's lists (by position, never echoed), then the checksum; words two
+//                                 languages decode: candidates (their codes) and names, to ask which (then lang: that
+//                                 list alone, as Monero's explicit language)
+//   wordsInLanguage(text, to, from?) → the same 25 words in Monero list `to` (design/words-l10n.md W2: shown in the app's
+//                                 language; kept in English); read in any of the twelve, or `from` only
 //   parseRestore(text, now)     → {} | { restore_height } | { restore_date }   the height-or-date field
-//   restoreFromWords(text, o)   → { identity, keeper, device, list, notes, did, worker }
+//   restoreFromWords(text, o)   → { identity, keeper, device, list, notes, did, worker }   o.lang: the words' list (a tie)
 //       identity  me.local.json: operatorIdentity(S, 0) (apps/contact/enrol.mjs), `derived` marked
 //       keeper    me.local.keeper.json: sigelo-keeper-hot/0, keeper j (1), root_hex = K_j, the seed's
 //                 recovery commitment, `created` (the UTC day), the wallet metadata `net` and
@@ -46,7 +50,7 @@
 // files is what the CLI writes (the identity's secret and K_j as hex).
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { did as didOf, sign as signWith } from 'sigelo';
-import { keeperRoot, recoveryCommitment, rootFromMnemonic } from 'sigelo/dist/keys.js';
+import { keeperRoot, mnemonicFromRoot, recoveryCommitment, rootFromMnemonic } from 'sigelo/dist/keys.js';
 import { listsOf, mnemonicLanguage } from './mnemonic-langs.mjs';
 import { scReduce32 } from 'sigelo/dist/monero.js';
 import { DEVICE_DAYS, KEEPER_V, VAULT_I, checkList, checkName, newestVault, nextSeat, openSnapshot, openVault, signList, vaultTopic } from './device.mjs';
@@ -63,19 +67,29 @@ const inList = (w) => listsOf(w).length > 0;
 const split = (text) => String(text ?? '').trim().split(/[\s\u0085]+/u).filter(Boolean);
 const day = (now) => new Date(now * 1000).toISOString().slice(0, 10);
 
-/** The words as typed so far: their count, the first one not in the list, and, at 25, the checksum. */
-export function checkWords(text) {
-  const words = split(text), at = words.findIndex((w) => !inList(w));
-  if (at >= 0) return { count: words.length, ok: false, bad: at + 1, error: `word ${at + 1} is not in the Monero word list` };
+/** The words as typed so far: their count, the first one not in the list (`lang`'s, when given), and, at 25, the checksum. */
+export function checkWords(text, lang) {
+  if (lang !== undefined && lang !== null) mnemonicLanguage(lang);
+  const one = lang !== undefined && lang !== null, words = split(text), at = words.findIndex((w) => (one ? !listsOf(w).includes(lang) : !inList(w)));
+  if (at >= 0) return { count: words.length, ok: false, bad: at + 1, error: one ? `word ${at + 1} is not in the Monero ${mnemonicLanguage(lang).english} word list` : `word ${at + 1} is not in the Monero word list` };
   if (words.length < WORD_COUNT) return { count: words.length, ok: false, bad: null, error: null };
   if (words.length > WORD_COUNT) return { count: words.length, ok: false, bad: null, error: `${words.length} words: a Monero seed has ${WORD_COUNT}` };
-  try { rootFromMnemonic(words.join(' ')).fill(0); } catch (e) {
-    // Two languages both decode them (keys.ts MnemonicAmbiguous): named, never guessed.
-    if (e?.candidates) return { count: WORD_COUNT, ok: false, bad: null, error: `these words are valid in more than one language (${e.candidates.map((c) => mnemonicLanguage(c).name).join(', ')}): say which`, candidates: [...e.candidates] };
+  try { rootFromMnemonic(words.join(' '), one ? lang : undefined).fill(0); } catch (e) {
+    // Two languages both decode them (keys.ts MnemonicAmbiguous): named, never guessed; the form asks which (lang).
+    if (e?.candidates) return { count: WORD_COUNT, ok: false, bad: null, error: `these words are valid in more than one language (${e.candidates.map((c) => mnemonicLanguage(c).name).join(', ')}): say which`, candidates: [...e.candidates], names: e.candidates.map((c) => mnemonicLanguage(c).name) };
     return { count: WORD_COUNT, ok: false, bad: null, error: /mixes alphabets/.test(e.message) ? 'a word mixes alphabets' : /checksum/.test(e.message) ? 'the checksum (the 25th word) does not match: a word is mistyped or out of order'
       : 'these words are not a seed this app can restore (not a canonical Monero seed)' };
   }
   return { count: WORD_COUNT, ok: true, bad: null, error: null };
+}
+
+/** The 25 words in Monero list `to`, from the words in any list (or `from` only): checked first, S zeroed. */
+export function wordsInLanguage(text, to, from) {
+  mnemonicLanguage(to);
+  const c = checkWords(text, from);
+  if (!c.ok) fail('restore_words', c.error ?? `${c.count} of ${WORD_COUNT} words`);
+  const S = rootFromMnemonic(split(text).join(' '), from ?? undefined);
+  try { return mnemonicFromRoot(S, to); } finally { S.fill(0); }
 }
 
 /** The "restore height or date" field: digits = a block height, YYYY-MM-DD = a UTC day; empty = neither. */
@@ -109,11 +123,11 @@ function checkMeta(restore) {
  */
 export function restoreFromWords(text, o = {}) {
   checkOptions(o);
-  const c = checkWords(text);
+  const c = checkWords(text, o.lang);
   if (!c.ok) fail('restore_words', c.error ?? `${c.count} of ${WORD_COUNT} words`);
   let S = null;
   try {
-    S = rootFromMnemonic(split(text).join(' '));
+    S = rootFromMnemonic(split(text).join(' '), o.lang ?? undefined);
     return derive(S, o);
   } catch (e) {
     // Never a message that could carry a word: the words were checked above, anything else is ours.
@@ -212,11 +226,11 @@ export function restoreOffer(list, now, recentS = RECENT_S) {
   return { holder: holder.name, seen, recent: ago < recentS, hour: ago < Math.min(HOUR_S, recentS), offers: ago < recentS ? ['add', 'take'] : ['take'] };
 }
 
-/** The vault of the words (see the header): o { j (the keeper, 1), now, recentS }. The caller calls drop() (take does). */
+/** The vault of the words (see the header): o { j (the keeper, 1), now, recentS, lang (the words' list: a tie) }. The caller calls drop() (take does). */
 export function vaultAccess(text, o = {}) {
-  const c = checkWords(text);
+  const c = checkWords(text, o.lang);
   if (!c.ok) fail('restore_words', c.error ?? `${c.count} of ${WORD_COUNT} words`);
-  return access(rootFromMnemonic(split(text).join(' ')), o);
+  return access(rootFromMnemonic(split(text).join(' '), o.lang ?? undefined), o);
 }
 /** The same from the root S (32 bytes, canonical; a copy is kept, S stays the caller's to zero). */
 export function vaultAccessRoot(S, o = {}) {

@@ -43,6 +43,18 @@ setTimeout(() => { console.log(`FAIL the run did not finish in 180 s (${count} c
   const w = 'abandon ability able about', l = publicLink('PUB-7Q4K-M2XD', w);
   ok(l === 'https://sigelo.io/join#PUB-7Q4K-M2XD.abandon-ability-able-about' && readLink(l).code === 'PUB-7Q4K-M2XD' && readLink(l).words === w && normaliseWords('Abandon, ability-able  ABOUT') === w,
     `the link carries the code and the four words (${l})`);
+  // design/domains.md: the link is read back on sigelo.ai and sigelo.io, the page bare, .html or .md; written with sigelo.io until D-D.
+  const frag = l.slice(l.indexOf('#'));
+  const both = ['https://sigelo.ai/join', 'https://sigelo.io/join', 'https://sigelo.ai/join.html', 'https://SIGELO.AI/join.md', 'https://sigelo.io/join.html'].map((u) => readLink(u + frag));
+  const none = ['https://sigelo.com/join', 'http://sigelo.ai/join', 'https://sigelo.ai/pair.html', 'https://sigelo.ai/join/x', 'https://sigelo.ai:8443/join'].map((u) => readLink(u + frag));
+  ok(both.every((r) => r?.code === 'PUB-7Q4K-M2XD' && r.words === w) && none.every((r) => r === null) && readLink('https://sigelo.ai/join#') === null && readLink(42) === null,
+    'a link on sigelo.ai or sigelo.io (join, join.html, join.md) is read back; another host, http, another page, a port: not a link');
+  const D = await import('./domains.mjs');
+  ok(D.linkFor('join', 'GRP-7Q4K-M2XD') === 'https://sigelo.io/join#GRP-7Q4K-M2XD' && D.linkFor('pro') === 'https://sigelo.io/pro.html' && D.linkFor('spec') === 'https://sigelo.io/spec.html'
+    && D.WRITE_PEOPLE_HOST === 'sigelo.io' && D.JOIN_HOSTS.join() === 'sigelo.ai,sigelo.io' && D.RELAY === 'relay.sigelo.ai' && D.PUSH === 'push.sigelo.ai' && D.REGISTRY_URL === 'https://sigelo.ai/relays.json'
+    && D.parseLink('https://sigelo.ai/p#did:sigelo:zA')?.purpose === 'profile' && D.parseLink('https://sigelo.io/enrol.md')?.purpose === 'enrol' && D.parseLink('https://sigelo.ai/spec.html') === null
+    && D.parseLink('https://sigelo.io/spec.html')?.purpose === 'spec' && D.parseLink('https://sigelo.ai/join?x=1#GRP-1') === null && (await failure(() => D.linkFor('nope'))).message.startsWith('domains: no purpose'),
+    'domains.mjs: one host per purpose for writers (people links still sigelo.io), both hosts for people links read back, the protocol on sigelo.io only');
   const s = new Uint8Array(32).fill(1), a = joinerKeys(s, 'zA'), b = joinerKeys(s, 'zB');
   ok(publicKeys(s).answer_topic.startsWith('m/') && a.reply_topic.startsWith('i/') && a.reply_topic !== b.reply_topic, 'the answer topic a mailbox, each joiner\'s reply topic its own');
 }
@@ -105,7 +117,7 @@ try {
 
   // The link with the right words: checked. Another key.
   const dave = agent('dave'), cd = make(dave);
-  ok((await cd.accept(p.link, { name: 'shop', wait: 1 })).status === 'waiting_approval', 'dave accepts the link');
+  ok((await cd.accept(p.link.replace('https://sigelo.io/join#', 'https://sigelo.ai/join.html#'), { name: 'shop', wait: 1 })).status === 'waiting_approval', 'dave accepts the link, as sigelo.ai/join.html#…');
   const r2 = (await ca.inbox({ wait: 2 })).events.find((e) => e.type === 'public_request');
   await ca.approvePublic(r2.id);
   const dbox = await cd.inbox({ wait: 3 });

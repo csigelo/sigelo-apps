@@ -87,7 +87,7 @@ export const EPOCH_MESSAGES = 1000, EPOCH_SECONDS = 7 * 86400, BLOCK = 256, MAX_
 // "Limits", 1 MB for Pro; relay/allowance.mjs). A relay closes the connection, with no
 // notice, on a packet past that and its header room (relay/server.mjs MAX_FRAME), and a carrier
 // sends what it queued first at every connection: an envelope over it would block every later one.
-// A padded plaintext of at most a reader's cap (256 KiB free, 1 MiB Pro) less 1,198 bytes always
+// A padded plaintext of at most a reader's cap (the smaller of sender's and reader's tier: 512 KiB free, 1 MiB Pro; 256 KiB on a relay without allowances) less 1,198 bytes always
 // fits it (the header's "Layout"); up to 1,136 bytes more fits once a reply has stopped its epoch
 // carrying the encapsulation.
 export const MAX_ENVELOPE = 1 << 20;

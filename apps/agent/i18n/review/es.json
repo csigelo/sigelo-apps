@@ -1,0 +1,2893 @@
+{
+ "lang": "es",
+ "source": "dadccbc333fb9d477866502bdc72536dc7b0dffbc7c587284d5503348ec7696f",
+ "note": "The strings of es.json the draft is unsure of, for the reviewer: drafter (an ambiguous English, a guess), length (over 2.5 times the English), placeholder (a {name} ui.js fills with English), piece (joined to other text by ui.js). Fix the string in es.json, then delete its entry; the language ships with none left.",
+ "flags": [
+  {
+   "key": " (yours)",
+   "draft": " (tuyo)",
+   "why": [
+    "drafter: « (tuyo)» after a contact name: masculine assumed (agent/contact)"
+   ]
+  },
+  {
+   "key": " A keeper from 0.1.15 uses it from its next payment; an older one after a restart.",
+   "draft": " Un keeper desde la 0.1.15 lo usa a partir de su próximo pago; uno anterior, tras reiniciarse.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Asked {when}.",
+   "draft": " Pedido {when}.",
+   "why": [
+    "drafter: {when} format unknown (relative «hace 5 min» or a date?); rendered «Pedido {when}.», assumes a relative phrase"
+   ]
+  },
+  {
+   "key": " Close it there, then try again.",
+   "draft": " Ciérralo allí y vuelve a intentarlo.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " It doesn't answer right now.",
+   "draft": " Ahora mismo no responde.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Signed by you; the keeper checked it and uses it from its next payment.",
+   "draft": " Firmado por ti; el keeper lo comprobó y lo usa a partir de su próximo pago.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " The keeper uses it from its next payment.",
+   "draft": " El keeper lo usa a partir de su próximo pago.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " This keeper is from before 0.1.15: it uses it after a restart.",
+   "draft": " Este keeper es anterior a la 0.1.15: lo usa tras reiniciarse.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Your key is sealed by the phone.",
+   "draft": " Tu clave está sellada por el móvil.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Your licence here: Pro.",
+   "draft": " Tu licencia aquí: Pro.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " Your licence here: free tier (no Pro).",
+   "draft": " Tu licencia aquí: nivel gratuito (sin Pro).",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " and others",
+   "draft": " y otros",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " at today's price",
+   "draft": " al precio de hoy",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " in its account · {amount} left {periodWord}",
+   "draft": " en su cuenta · quedan {amount} {periodWord}",
+   "why": [
+    "drafter: {periodWord} assumed translated («hoy», «esta semana»); word order «quedan {amount} {periodWord}»"
+   ]
+  },
+  {
+   "key": " left {when}.",
+   "draft": " restantes {when}.",
+   "why": [
+    "drafter: Follows bold «{amount} XMR»; {when} = periodWord-like («esta semana»?) assumed translated; rendered « restantes {when}.»"
+   ]
+  },
+  {
+   "key": " left, once",
+   "draft": " restantes, un solo uso",
+   "why": [
+    "drafter: Follows a countdown (time left on the code); « restantes, un solo uso» assumes the countdown reads like «5:00»",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " that holds your identity",
+   "draft": " que tiene tu identidad",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " used your last code.",
+   "draft": " usó tu último código.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " wants to introduce ",
+   "draft": " quiere presentarte a ",
+   "why": [
+    "drafter: Fragment between a name and a bold agent name + «.»; added «te» («quiere presentarte a») for natural Spanish",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · Direct ",
+   "draft": " · Directa ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · On hold: another call",
+   "draft": " · En espera: otra llamada",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · Reconnecting",
+   "draft": " · Reconectando",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · Reconnecting…",
+   "draft": " · Reconectando…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · Via relay ",
+   "draft": " · Por relay ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · agent",
+   "draft": " · agente",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · not collected yet",
+   "draft": " · aún no recogido",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · not sent",
+   "draft": " · no enviado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · paused",
+   "draft": " · en pausa",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · resumed",
+   "draft": " · reanudada",
+   "why": [
+    "drafter: \" · resumed\" follows a session: reanudada (feminine, la sesión) assumed",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · seen {ago}",
+   "draft": " · visto {ago}",
+   "why": [
+    "drafter: {ago} assumed to be a translated relative phrase («hace 5 min»); «visto {ago}»"
+   ]
+  },
+  {
+   "key": " · sending…",
+   "draft": " · enviando…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · tap to return",
+   "draft": " · toca para volver",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · via the creator",
+   "draft": " · a través del creador",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · waiting to send",
+   "draft": " · pendiente de envío",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · where the group lives",
+   "draft": " · donde está el grupo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · your agent",
+   "draft": " · tu agente",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": " · yours",
+   "draft": " · tuyo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", not up to date",
+   "draft": ", no actualizado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", or open it with another app",
+   "draft": ", o ábrelo con otra app",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", over the relay",
+   "draft": ", a través del relay",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", paired",
+   "draft": ", emparejado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", renews itself",
+   "draft": ", se renueva solo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", then starts in the new folder",
+   "draft": ", y luego arranca en la nueva carpeta",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", until ",
+   "draft": ", hasta ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", yours",
+   "draft": ", el tuyo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ", yours: tap to take it back",
+   "draft": ", tuya: toca para quitarla",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ". A new code appears when this one is used.",
+   "draft": ". Aparece un código nuevo cuando se usa este.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": ". They show in Chats, with the four words, once they answer.",
+   "draft": ". Aparecen en Chats, con las cuatro palabras, cuando respondan.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "18.90",
+   "draft": "18.90",
+   "why": [
+    "drafter: Price placeholder kept as «18.90»; Spanish uses a decimal comma («18,90») if the input parser accepts it"
+   ]
+  },
+  {
+   "key": "24.90",
+   "draft": "24.90",
+   "why": [
+    "drafter: Price placeholder kept as «24.90»; Spanish uses «24,90» if the input parser accepts it"
+   ]
+  },
+  {
+   "key": "; it held your identity: the steps with your 25 words follow",
+   "draft": "; tenía tu identidad: a continuación, los pasos con tus 25 palabras",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "; it pairs once the giving side is online",
+   "draft": "; se empareja cuando el lado que lo da esté en línea",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "A device or computer code: use it under Me → Devices and computers.",
+   "draft": "Un código de dispositivo u ordenador: úsalo en Yo → Dispositivos y ordenadores.",
+   "why": [
+    "drafter: Assumed the «Me» tab is «Yo» and the section «Dispositivos y ordenadores»; must match the tab/section names in other chunks"
+   ]
+  },
+  {
+   "key": "A month as YYYY-MM, or empty.",
+   "draft": "Un mes como AAAA-MM, o vacío.",
+   "why": [
+    "drafter: Format hint rendered «AAAA-MM» (Spanish convention); input format itself unchanged"
+   ]
+  },
+  {
+   "key": "A new address each time keeps payers from linking you. People you chat with can just use Pay.",
+   "draft": "Una dirección nueva cada vez impide que quienes te pagan te relacionen. A la gente con la que chateas le basta con usar Pagar.",
+   "why": [
+    "drafter: Assumed the «Pay» button is translated «Pagar»"
+   ]
+  },
+  {
+   "key": "A spare",
+   "draft": "De reserva",
+   "why": [
+    "drafter: «A spare» device title rendered «De reserva»; no glossary term for spare"
+   ]
+  },
+  {
+   "key": "A starting price",
+   "draft": "Precio «desde»",
+   "why": [
+    "drafter: «A starting price» = the «from 18.90» checkbox; rendered «Precio «desde»», must match the «from» word used elsewhere"
+   ]
+  },
+  {
+   "key": "About",
+   "draft": "Descripción",
+   "why": [
+    "drafter: Group «About» (its description) rendered «Descripción»; same choice in 176 and 178"
+   ]
+  },
+  {
+   "key": "Above your {lim} XMR limit: Send asks your lock.",
+   "draft": "Por encima de tu límite de {lim} XMR, Enviar pide desbloquear.",
+   "why": [
+    "drafter: «asks your lock» (app lock) rendered «pide desbloquear»; glossary has only the verb bloquear for lock; also assumes the «Send» button is «Enviar»"
+   ]
+  },
+  {
+   "key": "Accepted",
+   "draft": "Aceptadas",
+   "why": [
+    "drafter: Section heading for introductions; feminine «Aceptadas» assumed (presentaciones); same in 185"
+   ]
+  },
+  {
+   "key": "Add yourself, restart the keeper, then approve.",
+   "draft": "Añádete, reinicia el keeper y luego permítelo.",
+   "why": [
+    "drafter: approve rendered «permítelo» (glossary permitir for agent actions) in «Añádete, reinicia el keeper y luego permítelo.»"
+   ]
+  },
+  {
+   "key": "Age",
+   "draft": "Antigüedad",
+   "why": [
+    "length: 3.3 times the English"
+   ]
+  },
+  {
+   "key": "Age and your contacts' word are the hard parts; counted orders can be bought.",
+   "draft": "La antigüedad y la palabra de tus contactos son lo difícil; los pedidos contados se pueden comprar.",
+   "why": [
+    "drafter: 'hard parts' (hard to fake) rendered loosely as «lo difícil»"
+   ]
+  },
+  {
+   "key": "All {count} frame(s) read.",
+   "draft": "Fotogramas leídos: {count}.",
+   "why": [
+    "drafter: «All {count} frame(s) read.» rephrased «Fotogramas leídos: {count}.» to avoid singular/plural agreement"
+   ]
+  },
+  {
+   "key": "Allow sigelo in the Startup manager, and set its Battery usage to Run in background.",
+   "draft": "Permite sigelo en el Gestor de inicio y pon su Uso de batería en Ejecutar en segundo plano.",
+   "why": [
+    "drafter: OPPO/ColorOS menu names («Gestor de inicio», «Uso de batería», «Ejecutar en segundo plano») guessed; should match the real Spanish OPPO UI"
+   ]
+  },
+  {
+   "key": "Another device holds your seat: ",
+   "draft": "Otro dispositivo tiene tu puesto: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Answer {when}",
+   "draft": "Responder {when}",
+   "why": [
+    "drafter: {when} = inDays(exp), assumed «en 5 días»; «Responder {when}» reads as a deadline only if so"
+   ]
+  },
+  {
+   "key": "Approve",
+   "draft": "Permitir",
+   "why": [
+    "drafter: One string used for agent payment approval, group join/history requests and public-code chats; used «Permitir» per glossary (approve → permitir); same in 322 «Permitido»"
+   ]
+  },
+  {
+   "key": "Approvers",
+   "draft": "Aprobadores",
+   "why": [
+    "drafter: «Approvers» rendered «Aprobadores» (also 207, 293, 325): glossary approve → permitir has no good noun form"
+   ]
+  },
+  {
+   "key": "Ask for the lock above",
+   "draft": "Pedir desbloqueo por encima de",
+   "why": [
+    "drafter: «Ask for the lock above» (amount follows on the second line) rendered «Pedir desbloqueo por encima de»"
+   ]
+  },
+  {
+   "key": "Asked again once a day. Each one sees your identity ask.",
+   "draft": "Se vuelve a preguntar una vez al día. Cada uno ve que tu identidad pregunta.",
+   "why": [
+    "drafter: «Each one sees your identity ask.» meaning unclear; rendered «Cada uno ve que tu identidad pregunta.»"
+   ]
+  },
+  {
+   "key": "Asked {a_name} for a one-use code for {b_name}. {v} are told who and what for (one offline when it next runs). It shows below as it goes.",
+   "draft": "Se pidió a {a_name} un código de un solo uso para {b_name}. {v} reciben aviso de quién y para qué (uno sin conexión, cuando vuelva a ejecutarse). Aparece abajo a medida que avanza.",
+   "why": [
+    "drafter: {v} is a translated fragment («Once linked, both» / «Once {b_name}'s operator accepts, both»); assumed it renders «Una vez vinculados, ambos» so «{v} reciben aviso…» agrees"
+   ]
+  },
+  {
+   "key": "Asked {seatOf} for it.",
+   "draft": "Pedido a {seatOf}.",
+   "why": [
+    "drafter: {seatOf} may be «tu dispositivo principal» (translated) or a device name; «Pedido a {seatOf}.» works for both"
+   ]
+  },
+  {
+   "key": "Asking your contacts what they know of them…",
+   "draft": "Preguntando a tus contactos qué saben de él…",
+   "why": [
+    "drafter: Singular 'them' rendered as masculine «de él»"
+   ]
+  },
+  {
+   "key": "Back to Wallet",
+   "draft": "Volver a Monedero",
+   "why": [
+    "drafter: Assumed the Wallet tab is «Monedero»"
+   ]
+  },
+  {
+   "key": "Backup file",
+   "draft": "Archivo de copia de seguridad",
+   "why": [
+    "length: 2.6 times the English"
+   ]
+  },
+  {
+   "key": "Banned",
+   "draft": "Vetados",
+   "why": [
+    "drafter: Group «Banned» rendered «Vetados» to avoid clashing with «Bloqueados» (blocked contacts)"
+   ]
+  },
+  {
+   "key": "By",
+   "draft": "De",
+   "why": [
+    "drafter: «By» label (signer of a message) rendered «De»"
+   ]
+  },
+  {
+   "key": "Coin",
+   "draft": "Criptomoneda",
+   "why": [
+    "drafter: Assumed a crypto coin payment (has a {chain} address): «Criptomoneda»",
+    "length: 3.0 times the English"
+   ]
+  },
+  {
+   "key": "Commands {v} takes",
+   "draft": "Comandos que acepta {v}",
+   "why": [
+    "drafter: {v} is a contact name or the untranslated English fallback 'it' (ui.js 1959); assumed a name."
+   ]
+  },
+  {
+   "key": "Delete this chat on this {v}?",
+   "draft": "¿Eliminar este chat en este {v}?",
+   "why": [
+    "drafter: {v} is filled with the untranslated English 'phone'/'computer' (ui.js 2313); needs t() there. Assumed móvil/ordenador (both masc., 'este' fits).",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Deliver by {date}",
+   "draft": "Entrega hasta el {date}",
+   "why": [
+    "drafter: «hasta el {date}» assumes {date} is a day-month date"
+   ]
+  },
+  {
+   "key": "Different words? Someone else used the code. Choose \"They don't match\" and make a new one.",
+   "draft": "¿Palabras distintas? Otra persona usó el código. Elige «No coinciden» y crea uno nuevo.",
+   "why": [
+    "drafter: Quotes the button 'They don't match' as «No coinciden»; must match that button's Spanish in another chunk. Same in 624."
+   ]
+  },
+  {
+   "key": "Done: {x}",
+   "draft": "Hecho: {x}",
+   "why": [
+    "drafter: {x} = step text from r.steps.now (backend), probably English; Spanish line would mix languages."
+   ]
+  },
+  {
+   "key": "Edit {count}",
+   "draft": "Edición {count}",
+   "why": [
+    "drafter: 'Edit {count}' meaning unclear (event label when a message was edited count times); rendered 'Edición {count}'."
+   ]
+  },
+  {
+   "key": "End",
+   "draft": "Terminar",
+   "why": [
+    "drafter: 'End' appears in a keyboard-key context (ev.key === 'End') and as a button; translated as the button 'Terminar'."
+   ]
+  },
+  {
+   "key": "Enrol an agent",
+   "draft": "Registrar un agente",
+   "why": [
+    "drafter: 'Enrol' not in glossary; used registrar/registrado throughout (670-677, 521, 938). Check consistency with other chunks."
+   ]
+  },
+  {
+   "key": "Enter a price like 18.90",
+   "draft": "Introduce un precio como 18.90",
+   "why": [
+    "drafter: Example numbers kept with a decimal point (18.90; also 687 0.25, 691 25.5, 694 24.90); Spanish uses a comma; depends on what the input accepts."
+   ]
+  },
+  {
+   "key": "Every message kept on this {v} is deleted. Your contacts stay.",
+   "draft": "Se eliminan todos los mensajes guardados en este {v}. Tus contactos se quedan.",
+   "why": [
+    "drafter: {v} filled with untranslated English 'phone'/'computer' (ui.js 6053); assumed móvil/ordenador.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Every message with {name} kept on this {v} is deleted. {name2} stays a contact.",
+   "draft": "Se eliminan todos los mensajes con {name} guardados en este {v}. {name2} sigue siendo un contacto.",
+   "why": [
+    "drafter: {v} filled with untranslated English 'phone'/'computer'; assumed móvil/ordenador.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Everyone also learns when this {v} is online.",
+   "draft": "Todos saben también cuándo está en línea este {v}.",
+   "why": [
+    "drafter: {v} = deviceWord(), untranslated English 'phone'/'computer' (ui.js 8695); assumed móvil/ordenador."
+   ]
+  },
+  {
+   "key": "Fingerprint or PIN · after {afterText}",
+   "draft": "Huella o PIN · tras {afterText}",
+   "why": [
+    "drafter: {afterText} from AFTER list (e.g. 'Immediately'?) may not read after 'tras'; assumed a duration like '5 minutos'."
+   ]
+  },
+  {
+   "key": "For every agent of this keeper. You answer under Agents → Needs you.",
+   "draft": "Para todos los agentes de este keeper. Respondes en Agentes → Te necesitan.",
+   "why": [
+    "drafter: Refers to the tab 'Agents → Needs you'; rendered 'Agentes → Te necesitan'; must match those labels elsewhere."
+   ]
+  },
+  {
+   "key": "For everyone. Your own agents: always direct. A person can have their own: their page, under More.",
+   "draft": "Para todos. Tus propios agentes: siempre directo. Una persona puede tener el suyo: en su página, en Más.",
+   "why": [
+    "drafter: 'More' menu rendered 'Más'; must match that label elsewhere."
+   ]
+  },
+  {
+   "key": "Forget {name}?",
+   "draft": "¿Olvidar {name}?",
+   "why": [
+    "drafter: No personal 'a' before {name} (could be a computer or a person); 'Olvidar a {name}' would be right for people. Same in 748."
+   ]
+  },
+  {
+   "key": "Found {hours}, while this app runs.",
+   "draft": "Te encuentran {hours}, mientras esta app esté en marcha.",
+   "why": [
+    "drafter: {hours} = hoursText(); assumed a phrase like 'de 9 a 17'; word order unverified."
+   ]
+  },
+  {
+   "key": "Frame {v} of {length}",
+   "draft": "Fotograma {v} de {length}",
+   "why": [
+    "drafter: 'Frame' of an animated QR sequence; rendered 'Fotograma'."
+   ]
+  },
+  {
+   "key": "Haves",
+   "draft": "Ofrece",
+   "why": [
+    "drafter: 'Haves' tab (Story/Haves/Wants on a profile); rendered 'Ofrece'; 'Wants' tab should match (e.g. 'Busca')."
+   ]
+  },
+  {
+   "key": "How the second files the first",
+   "draft": "Cómo clasifica el segundo al primero",
+   "why": [
+    "drafter: 'files' = how one contact classifies the other (tiers As usual / Just a count / Quiet); rendered 'clasifica'. Meaning uncertain."
+   ]
+  },
+  {
+   "key": "How yours files the other",
+   "draft": "Cómo clasifica el tuyo al otro",
+   "why": [
+    "drafter: Same as 837: 'files' read as 'clasifica'."
+   ]
+  },
+  {
+   "key": "I approve its agents' payments",
+   "draft": "Apruebo los pagos de sus agentes",
+   "why": [
+    "drafter: Glossary 'approve' = permitir, but 'Permito sus pagos' would invert the meaning of this toggle (I want to approve each); used 'Apruebo'. Same for 842, 844."
+   ]
+  },
+  {
+   "key": "In Battery, App launch, set sigelo to Manage manually and turn on all its switches.",
+   "draft": "En Batería, Inicio de aplicaciones, pon sigelo en Gestionar manualmente y activa todos sus interruptores.",
+   "why": [
+    "drafter: OEM settings menu names (Huawei; also 860 Samsung, 861 OnePlus, 867 realme) translated freely; should match the vendors' real Spanish UI labels."
+   ]
+  },
+  {
+   "key": "Install ntfy (F-Droid), and in its settings set the server to push.sigelo.ai, or your own. Or use Built in.",
+   "draft": "Instala ntfy (F-Droid) y, en sus ajustes, pon como servidor push.sigelo.ai o el tuyo. O usa Integrado.",
+   "why": [
+    "drafter: 'Built in' option rendered 'Integrado'; must match that option's label elsewhere."
+   ]
+  },
+  {
+   "key": "It",
+   "draft": "El agente",
+   "why": [
+    "drafter: Fallback subject for '{v} forgets this conversation…' when no name; rendered 'El agente' rather than a bare pronoun.",
+    "length: 4.5 times the English"
+   ]
+  },
+  {
+   "key": "It cannot open that folder: {detail}.",
+   "draft": "No puede abrir esa carpeta: {detail}.",
+   "why": [
+    "drafter: {detail} is likely a raw (English) error detail."
+   ]
+  },
+  {
+   "key": "It is deleted from this {v}.",
+   "draft": "Se elimina de este {v}.",
+   "why": [
+    "drafter: {v} filled with untranslated English 'phone'/'computer' (ui.js 2719); assumed móvil/ordenador.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Its keeper runs on {computer}.{v}",
+   "draft": "Su keeper funciona en {computer}.{v}",
+   "why": [
+    "drafter: {v} is ' ' + K.via.error, likely a raw English error."
+   ]
+  },
+  {
+   "key": "Its long code works until ",
+   "draft": "Su código largo vale hasta ",
+   "why": [
+    "drafter: Fragment followed by when(date); 'hasta ' assumes a date/time phrase follows ('hasta el …' / 'hasta las …' would need the article).",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Keep it safe",
+   "draft": "A buen recaudo",
+   "why": [
+    "drafter: Screen title; 'it' unknown (words? backup?), so used gender-neutral «A buen recaudo»."
+   ]
+  },
+  {
+   "key": "Kept by the keeper on this computer, which uses a change from its next payment.",
+   "draft": "Lo guarda el keeper de este ordenador, que usa el cambio de su próximo pago.",
+   "why": [
+    "drafter: 'uses a change from its next payment' unclear; assumed the keeper takes it from the change of its next payment («usa el cambio de su próximo pago»)."
+   ]
+  },
+  {
+   "key": "Last asked {ago}",
+   "draft": "Consultado {ago}",
+   "why": [
+    "drafter: Assumed {ago} is a localized phrase like «hace 5 min»; rendered «Consultado {ago}»."
+   ]
+  },
+  {
+   "key": "Last seen {ago}",
+   "draft": "Última vez: {ago}",
+   "why": [
+    "drafter: Assumed {ago} is a localized phrase like «hace 5 min»; rendered «Última vez: {ago}»."
+   ]
+  },
+  {
+   "key": "Login",
+   "draft": "Inicio de sesión",
+   "why": [
+    "length: 3.2 times the English"
+   ]
+  },
+  {
+   "key": "Lost",
+   "draft": "Perdido",
+   "why": [
+    "drafter: Button next to Revoke ('Lost'): kept as adjective «Perdido»; maybe «Marcar como perdido» if it's an action, but that is longer."
+   ]
+  },
+  {
+   "key": "Mark paid",
+   "draft": "Marcar como pagada",
+   "why": [
+    "drafter: Assumed the object is the invoice (factura, feminine): «pagada»"
+   ]
+  },
+  {
+   "key": "Money your agents may spend, kept apart from your wallet. ",
+   "draft": "Dinero que tus agentes pueden gastar, separado de tu monedero. ",
+   "why": [
+    "drafter: Fragment followed by a bold amount and ' left {when}.' (another chunk); word order must work with that joined string.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "New: nothing known about them yet",
+   "draft": "Nuevo: aún no se sabe nada",
+   "why": [
+    "drafter: Gender of 'them' unknown; used «Nuevo» and dropped the pronoun"
+   ]
+  },
+  {
+   "key": "No camera here ({v}): choose a picture instead.",
+   "draft": "No hay cámara ({v}): elige una imagen.",
+   "why": [
+    "drafter: {v} is e.name of a browser error or the English word 'refused'; stays English."
+   ]
+  },
+  {
+   "key": "No end",
+   "draft": "Sin fecha de fin",
+   "why": [
+    "length: 2.7 times the English"
+   ]
+  },
+  {
+   "key": "No longer {v}",
+   "draft": "Ya no es {v}",
+   "why": [
+    "drafter: {v} = translated 'an admin'/'a moderator'; Spanish «Ya no es un admin» reads stiffly (Spanish drops the article); better if the fragments were 'admin'/'moderador'."
+   ]
+  },
+  {
+   "key": "Nobody else. It stays on this {v}.",
+   "draft": "Nadie más. Se queda en este {v}.",
+   "why": [
+    "drafter: {v} = deviceWord(), raw English 'phone'/'computer' in ui.js; needs translating in code. Assumed masculine noun."
+   ]
+  },
+  {
+   "key": "None",
+   "draft": "Ninguno",
+   "why": [
+    "drafter: \"None\" counts tools, skills or servers: Ninguno assumed (masculine)"
+   ]
+  },
+  {
+   "key": "None: a stolen key could not be moved.",
+   "draft": "Ninguno: una clave robada no se podría trasladar.",
+   "why": [
+    "drafter: Referent of 'None' unknown (gender of «Ninguno/Ninguna» guessed masculine)."
+   ]
+  },
+  {
+   "key": "Off",
+   "draft": "Desactivado",
+   "why": [
+    "length: 3.7 times the English"
+   ]
+  },
+  {
+   "key": "On",
+   "draft": "Activado",
+   "why": [
+    "length: 4.0 times the English"
+   ]
+  },
+  {
+   "key": "On this device only. Theirs, if they sent one, shows again when you remove this one.",
+   "draft": "Solo en este dispositivo. La suya, si te enviaron una, vuelve a aparecer cuando quites esta.",
+   "why": [
+    "drafter: Referent of 'Theirs'/'this one' unknown (picture? name?); assumed a feminine noun («La suya… esta»)."
+   ]
+  },
+  {
+   "key": "On this {v} only: {name} stays a contact",
+   "draft": "Solo en este {v}: {name} sigue siendo contacto",
+   "why": [
+    "drafter: {v} is filled with the raw English word 'phone' or 'computer' (not translated in ui.js); Spanish needs «móvil»/«ordenador». Assumed a masculine noun after «este».",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "On this {where} only: {name} stays a contact",
+   "draft": "Solo en este {where}: {name} sigue siendo contacto",
+   "why": [
+    "drafter: {where} likely the same English 'phone'/'computer' word; assumed masculine noun after «este»."
+   ]
+  },
+  {
+   "key": "Once linked, both",
+   "draft": "Una vez enlazados, ambos",
+   "why": [
+    "drafter: Fragment joined as {v} into '{v} are told who and what for…'; assumed «Una vez enlazados, ambos» + plural verb in the other string."
+   ]
+  },
+  {
+   "key": "Once {b_name}'s operator accepts, both",
+   "draft": "Cuando el operador de {b_name} acepte, ambos",
+   "why": [
+    "drafter: Fragment joined as {v} into '{v} are told who and what for…'; assumed «… ambos» + plural verb in the other string."
+   ]
+  },
+  {
+   "key": "Only admins post: {onOffSay}",
+   "draft": "Solo publican los admins: {onOffSay}",
+   "why": [
+    "drafter: {onOffSay} is the raw English 'on'/'off' (onOffSay in ui.js), not translated."
+   ]
+  },
+  {
+   "key": "Only the people you chat with see it: it goes to them end to end, never to the relay in the clear.",
+   "draft": "Solo lo ve la gente con la que chateas: les llega de extremo a extremo, nunca al relay en claro.",
+   "why": [
+    "drafter: Referent of 'it' unknown (profile assumed, masculine «lo»)."
+   ]
+  },
+  {
+   "key": "Only the two of you can read this chat.",
+   "draft": "Este chat solo lo leen las dos personas que lo comparten.",
+   "why": [
+    "drafter: Avoided Spain-only «vosotros» and LatAm «ustedes»; the neutral phrasing is longer than the English."
+   ]
+  },
+  {
+   "key": "Order",
+   "draft": "Pedir",
+   "why": [
+    "drafter: Used both as a button and as a sheet title; rendered as the verb «Pedir»"
+   ]
+  },
+  {
+   "key": "Ordered",
+   "draft": "Pedido realizado",
+   "why": [
+    "drafter: Seller-side state; rendered «Pedido realizado»"
+   ]
+  },
+  {
+   "key": "Over the relay. ",
+   "draft": "A través del relay. ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Owner's four words: ",
+   "draft": "Cuatro palabras del propietario: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Paid through",
+   "draft": "Pagado mediante",
+   "why": [
+    "drafter: the key source (subscription or API key): Pagado mediante assumed"
+   ]
+  },
+  {
+   "key": "Pairing with the giving side…",
+   "draft": "Emparejando con el lado que da el código…",
+   "why": [
+    "drafter: \"the giving side\" = the device showing the code; rendered as \"el lado que da el código\" (adds \"el código\")."
+   ]
+  },
+  {
+   "key": "Pause agents after {n} in a row",
+   "draft": "Pausar agentes tras {n} seguidos",
+   "why": [
+    "drafter: \"after {n} in a row\" is vague (n messages from agents in a row?); kept as \"tras {n} seguidos\"."
+   ]
+  },
+  {
+   "key": "Pause agents after {v} in a row",
+   "draft": "Pausar agentes tras {v} seguidos",
+   "why": [
+    "drafter: Same as 1472 with {v}."
+   ]
+  },
+  {
+   "key": "Phone",
+   "draft": "Móvil",
+   "why": [
+    "drafter: Audio output for the earpiece: glossary phone = móvil, but call menus usually say \"Teléfono\" or \"Auricular\"."
+   ]
+  },
+  {
+   "key": "Pinned{v}: {text}. Go to it",
+   "draft": "Fijado{v}: {text}. Ir a él",
+   "why": [
+    "drafter: {v} is the fragment \", {v} of {length}\" translated elsewhere; \"Ir a él\" assumes el mensaje fijado."
+   ]
+  },
+  {
+   "key": "Prices come from {v} through this {v2}: it learns that a price was asked, and from which address on the internet; never your wallet, balance or payments. Asked at most every 10 minutes.",
+   "draft": "Los precios vienen de {v} a través de este {v2}: sabe que se pidió un precio y desde qué dirección de internet; nunca tu monedero, saldo ni pagos. Se piden como mucho cada 10 minutos.",
+   "why": [
+    "drafter: {v2} is filled with the untranslated English word \"computer\" or with t(\"computer's page\"); assumed a masculine noun after \"este\" (ordenador)."
+   ]
+  },
+  {
+   "key": "Published · shown while this {v} is online",
+   "draft": "Publicado · se muestra mientras este {v} esté conectado",
+   "why": [
+    "drafter: {v} is filled with the raw English word \"phone\"/\"computer\" (deviceWord, not translated): Spanish shows \"este phone\" unless the code passes a translated word; \"este\" assumes móvil/ordenador."
+   ]
+  },
+  {
+   "key": "Raw",
+   "draft": "Sin formato",
+   "why": [
+    "drafter: \"Raw\" toggle (raw message view): rendered \"Sin formato\"; could be \"Original\".",
+    "length: 3.7 times the English"
+   ]
+  },
+  {
+   "key": "Reads the web",
+   "draft": "Lee la web",
+   "why": [
+    "drafter: Trust tier label for a low-trust agent; \"Lee la web\" is literal."
+   ]
+  },
+  {
+   "key": "Recording ",
+   "draft": "Grabando ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Refreshed {when}.",
+   "draft": "Actualizado {when}.",
+   "why": [
+    "drafter: {when} is a relative/absolute time from when(); \"Actualizado {when}\" assumes it reads like \"hace 5 min\" or a date already localized."
+   ]
+  },
+  {
+   "key": "Revoked {v}",
+   "draft": "Revocado {v}",
+   "why": [
+    "drafter: {v} is a date or empty (then trimmed); kept \"Revocado {v}\" without \"el\" so the empty case reads right."
+   ]
+  },
+  {
+   "key": "Saved at ",
+   "draft": "Guardado en ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Saved in Downloads/{name}",
+   "draft": "Guardado en Downloads/{name}",
+   "why": [
+    "drafter: File path: kept the folder name \"Downloads/\" while 1685/1690 say \"Descargas\"; check which the device really shows."
+   ]
+  },
+  {
+   "key": "Saved on this machine: ",
+   "draft": "Guardado en este equipo: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Seat: this {where}",
+   "draft": "Puesto: este {where}",
+   "why": [
+    "drafter: {where} (device word) may also be passed in English; assumed a masculine noun (móvil/ordenador) after \"este\"."
+   ]
+  },
+  {
+   "key": "Seen by the keeper",
+   "draft": "Vistas por el keeper",
+   "why": [
+    "drafter: Heading for addresses the keeper has seen; feminine \"Vistas\" assumes direcciones."
+   ]
+  },
+  {
+   "key": "Send to {n}",
+   "draft": {
+    "one": "Enviar a {n}",
+    "many": "Enviar a {n}",
+    "other": "Enviar a {n}"
+   },
+   "why": [
+    "drafter: \"Send to {n}\" (n > 1): unclear what n counts (chats/contacts); kept as \"Enviar a {n}\" with no noun."
+   ]
+  },
+  {
+   "key": "Sent to {length}; {names} get the preview only (not paired with you)",
+   "draft": {
+    "one": "Enviado a {length}; {names} solo recibe la vista previa (no está emparejado contigo)",
+    "many": "Enviado a {length}; {names} solo reciben la vista previa (no están emparejados contigo)",
+    "other": "Enviado a {length}; {names} solo reciben la vista previa (no están emparejados contigo)"
+   },
+   "why": [
+    "drafter: Plural is chosen by the count of unpaired names (not in the text); one/other forms assume that, and masculine \"emparejado(s)\"."
+   ]
+  },
+  {
+   "key": "Sent to {length}; {v} can't play it (not paired with you)",
+   "draft": "Enviado a {length}; {v} no puede reproducirlo (sin emparejar contigo)",
+   "why": [
+    "drafter: {v} is a comma-joined list of names (one or several) but the string is not pluralized: \"no puede\" is singular; wrong when several names."
+   ]
+  },
+  {
+   "key": "Sent {when}",
+   "draft": "Enviado {when}",
+   "why": [
+    "drafter: Same {when} assumption as 1603."
+   ]
+  },
+  {
+   "key": "Show them",
+   "draft": "Mostrarlos",
+   "why": [
+    "drafter: Notification tier label (show the messages in full); \"Mostrarlos\" assumes \"them\" = mensajes."
+   ]
+  },
+  {
+   "key": "Sigelo is open somewhere else on this {v}.",
+   "draft": "Sigelo está abierto en otro lugar de este {v}.",
+   "why": [
+    "drafter: {v} is the raw English \"phone\"/\"computer\" in the code: same problem as 1565.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Since {date}",
+   "draft": "Desde {date}",
+   "why": [
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Skills",
+   "draft": "Skills",
+   "why": [
+    "drafter: Skills kept English as the product names it; Habilidades possible"
+   ]
+  },
+  {
+   "key": "Specialist link days",
+   "draft": "Días de enlace con el especialista",
+   "why": [
+    "drafter: Field: number of days the specialist agent stays linked to the buyer; check it reads clearly."
+   ]
+  },
+  {
+   "key": "Start new session",
+   "draft": "Empezar sesión nueva",
+   "why": [
+    "drafter: Agent session; used \"Empezar\" (not \"Iniciar\") to avoid clashing with \"Iniciar sesión\" = sign in."
+   ]
+  },
+  {
+   "key": "Synced {date}",
+   "draft": "Sincronizado: {date}",
+   "why": [
+    "drafter: {date} format unknown; used \"Sincronizado: {date}\" to avoid a preposition that may not fit."
+   ]
+  },
+  {
+   "key": "Teal",
+   "draft": "Verde azulado",
+   "why": [
+    "length: 3.3 times the English"
+   ]
+  },
+  {
+   "key": "The keeper gives it to you as its owner: save its limits here once, with the keeper running.",
+   "draft": "El keeper te lo da como su dueño: guarda sus límites aquí una vez, con el keeper en marcha.",
+   "why": [
+    "drafter: Unclear what \"it\" is (likely the agent's allowance/limits); rendered \"te lo da\" literally."
+   ]
+  },
+  {
+   "key": "The pause counts agents in a row",
+   "draft": "La pausa cuenta los agentes seguidos",
+   "why": [
+    "drafter: \"The pause counts agents in a row\": sub-line of \"Count it as an agent/person\" in a group; meaning (the agent pause counts consecutive agent messages, so this member counts toward it) is unclear; literal rendering kept."
+   ]
+  },
+  {
+   "key": "Their four words: ",
+   "draft": "Sus cuatro palabras: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "They",
+   "draft": "Esa persona",
+   "why": [
+    "drafter: \"They\" is a fallback name for an unnamed profile used as a subject in other templates; rendered \"Esa persona\" (could also be an agent).",
+    "length: 2.8 times the English"
+   ]
+  },
+  {
+   "key": "They cannot join again until unbanned",
+   "draft": "No puede volver a unirse hasta que se le quite el veto",
+   "why": [
+    "drafter: \"ban/unban\" rendered \"vetar / quitar el veto\" (no glossary term; \"bloquear\" is reserved for blocking a contact). Same in 2084, 2229, 2388, 2389."
+   ]
+  },
+  {
+   "key": "They say they paid by {method}: {ref}",
+   "draft": "Dice que pagó con {method}: {ref}",
+   "why": [
+    "drafter: {method} is a lowercase payWord (e.g. «pago contra reembolso»); «con {method}» assumed to fit all"
+   ]
+  },
+  {
+   "key": "This {v} is a standby: messages arrive through {holder} and only while it is online.",
+   "draft": "Este dispositivo ({v}) está en espera: los mensajes llegan a través de {holder} y solo mientras esté conectado.",
+   "why": [
+    "drafter: {v} is filled with the English word \"computer\"/\"phone\" in code (not translated); rendered \"Este dispositivo ({v})\" so the English word appears in parentheses. Code should pass a translated word or use two strings.",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "This {where} is a spare. Take the seat only if {holder} is stopped or lost.",
+   "draft": "Este dispositivo ({where}) es de reserva. Toma el puesto solo si {holder} está apagado o perdido.",
+   "why": [
+    "drafter: {where} is the English literal \"computer\"/\"phone\" (ui.js where = ... ? 'computer' : 'phone'); rendered \"Este dispositivo ({where})\". Needs a translated fill or separate strings."
+   ]
+  },
+  {
+   "key": "This {where} is about to send and receive as you.",
+   "draft": "Este dispositivo ({where}) está a punto de enviar y recibir como tú.",
+   "why": [
+    "drafter: Same {where} English-literal fill as 2164; rendered \"Este dispositivo ({where})\"."
+   ]
+  },
+  {
+   "key": "This {where} sends and receives as you.{v}",
+   "draft": "Este dispositivo ({where}) envía y recibe como tú.{v}",
+   "why": [
+    "drafter: Same {where} English-literal fill as 2164; rendered \"Este dispositivo ({where})\"."
+   ]
+  },
+  {
+   "key": "Through an escrow service",
+   "draft": "Con depósito en garantía",
+   "why": [
+    "drafter: \"Escrow service\" rendered \"Con depósito en garantía\" (shorter, drops the word \"servicio\"); check the market payment-term wording."
+   ]
+  },
+  {
+   "key": "Turn on Autostart for sigelo, and in Battery, allow its High background power consumption.",
+   "draft": "Activa el Inicio automático para sigelo y, en Batería, permite su Alto consumo de energía en segundo plano.",
+   "why": [
+    "drafter: Names vivo's own settings labels (Autostart, High background power consumption); Spanish rendered generically, should match the Spanish labels in vivo's Settings if known."
+   ]
+  },
+  {
+   "key": "Turn on Autostart for sigelo, and set its Battery saver to No restrictions.",
+   "draft": "Activa el Inicio automático para sigelo y pon su Ahorro de batería en Sin restricciones.",
+   "why": [
+    "drafter: Names Xiaomi/MIUI settings labels; rendered \"Inicio automático\", \"Ahorro de batería\", \"Sin restricciones\", assumed to match MIUI Spanish."
+   ]
+  },
+  {
+   "key": "Type these on {name} (shown once; never photograph them with the frames):",
+   "draft": "Escribe estas en {name} (se muestran una vez; nunca las fotografíes junto con los fotogramas):",
+   "why": [
+    "drafter: \"frames\" ambiguous (probably the animated QR frames of the device transfer); rendered \"fotogramas\"."
+   ]
+  },
+  {
+   "key": "Up to {amount} XMR a payment, {amount2} XMR {periodWord}; {v}; pays {v2}.",
+   "draft": "Hasta {amount} XMR por pago, {amount2} XMR {periodWord}; {v}; paga a {v2}.",
+   "why": [
+    "drafter: {periodWord} filled with \"today\"/\"this week\"/... and {v2} with \"1 payee\"/\"{n} payees\" (translated elsewhere); \"paga a {v2}\" assumes those render as \"1 destinatario\" etc."
+   ]
+  },
+  {
+   "key": "Waiting for its code · ",
+   "draft": "Esperando su código · ",
+   "why": [
+    "drafter: Fragment followed in code by a countdown and a hardcoded English \" left\" (not translatable): Spanish reads \"Esperando su código · 9:59 left\".",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Waiting for their answer · ends {when}",
+   "draft": "Esperando su respuesta · termina {when}",
+   "why": [
+    "drafter: {when} format unknown (date or relative); «termina {when}» assumed"
+   ]
+  },
+  {
+   "key": "Word{v} {wrong} did not match. Check your paper, then try again.",
+   "draft": "No coincide: palabra{v} {wrong}. Revisa tu papel y vuelve a intentarlo.",
+   "why": [
+    "drafter: {v} is \"s\" (English plural suffix) appended to \"Word\"; reworded to \"No coincide: palabra{v} {wrong}\" so \"palabra\"+\"s\" works and the verb does not need to agree."
+   ]
+  },
+  {
+   "key": "Works once, for ",
+   "draft": "Funciona una vez, durante ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "XMR. Left {periodWord}: {amount}.",
+   "draft": "XMR. Queda {periodWord}: {amount}.",
+   "why": [
+    "drafter: {periodWord} filled with \"today\"/\"this week\"; \"Queda {periodWord}: {amount}\" assumes \"hoy\"/\"esta semana\"."
+   ]
+  },
+  {
+   "key": "You answer under Agents → Needs you.",
+   "draft": "Respondes en Agentes → Te necesitan.",
+   "why": [
+    "drafter: Cross-references the \"Needs you\" section under Agents; assumed it is translated \"Te necesitan\" elsewhere; must match that string."
+   ]
+  },
+  {
+   "key": "You have {amount} XMR (as of {v}) spendable",
+   "draft": "Tienes {amount} XMR disponibles (a fecha de {v})",
+   "why": [
+    "drafter: {v} is a date or \"its last sync\" (translated elsewhere); \"a fecha de {v}\" assumes \"su última sincronización\"."
+   ]
+  },
+  {
+   "key": "You told them: paid by {method}, {ref}",
+   "draft": "Le dijiste: pagado con {method}, {ref}",
+   "why": [
+    "drafter: {method} is a lowercase payWord; «con {method}» assumed to fit all"
+   ]
+  },
+  {
+   "key": "You: ",
+   "draft": "Tú: ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "Your clock is {abs} s {v} the relay's. Set it right, or codes fail.",
+   "draft": "Tu reloj va {abs} s {v} respecto al relay. Ajústalo o los códigos fallarán.",
+   "why": [
+    "drafter: {v} is 'ahead of'/'behind' (ids 2481/2497). Rendered «Tu reloj va {abs} s {v} respecto al relay» with v = «adelantado»/«atrasado», so 2481 'ahead of' = «adelantado» (same as 2480).",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "Your orders with them",
+   "draft": "Tus pedidos con él",
+   "why": [
+    "drafter: Singular 'them' (the seller) rendered as masculine «con él»"
+   ]
+  },
+  {
+   "key": "Your words with them",
+   "draft": "Las palabras entre ambos",
+   "why": [
+    "drafter: 'Your words with them' (the shared four words on the call screen). Rendered «Las palabras entre ambos» to avoid the Spain-only «vuestras»."
+   ]
+  },
+  {
+   "key": "Your {v}code {v2}",
+   "draft": "Tu {v}código {v2}",
+   "why": [
+    "drafter: {v} is filled with the raw English 'group ' (not t()), so Spanish shows «Tu group código K7F3». Needs a code change (e.g. separate keys 'Your code'/'Your group code')."
+   ]
+  },
+  {
+   "key": "a bond held",
+   "draft": "con fianza depositada",
+   "why": [
+    "drafter: Admission/attestation kind 'stake'. Rendered «con fianza depositada»; meaning inferred from the key name.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a device",
+   "draft": "un dispositivo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a group",
+   "draft": "un grupo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a member",
+   "draft": "miembro",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a moderator",
+   "draft": "moderador",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a person",
+   "draft": "una persona",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a person checked",
+   "draft": "revisado por una persona",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "a-z, 0-9, _ and -. It becomes an agent of yours with its own key, vouched for 14 days and renewed. To give it your identity too, use a terminal: sigelo-agent device add --name <n> --full.",
+   "draft": "a-z, 0-9, _ y -. Se convierte en un agente tuyo con su propia clave, avalado 14 días y renovado. Para darle también tu identidad, usa un terminal: sigelo-agent device add --name <n> --full.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "added",
+   "draft": "añadido",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "after a captcha",
+   "draft": "tras un captcha",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "after a payment",
+   "draft": "tras un pago",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "agent not starting",
+   "draft": "el agente no arranca",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "ahead",
+   "draft": "adelantado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "ahead of",
+   "draft": "adelantado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "always ask",
+   "draft": "preguntar siempre",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "an admin",
+   "draft": "admin",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "an agent",
+   "draft": "un agente",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "an earlier key of theirs, since replaced",
+   "draft": "una clave anterior suya, ya sustituida",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "an identity you don't know",
+   "draft": "una identidad que no conoces",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "anyone with the code, at once",
+   "draft": "cualquiera con el código, al momento",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "as of its last sync (not known)",
+   "draft": "a fecha de su última sincronización (desconocida)",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "asks every time",
+   "draft": "pregunta siempre",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "backup only",
+   "draft": "solo copia de seguridad",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "badge only, no sound or banner",
+   "draft": "solo insignia, sin sonido ni banner",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "bank transfer",
+   "draft": "transferencia bancaria",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "behind",
+   "draft": "atrasado",
+   "why": [
+    "drafter: 'behind' serves both the clock sentence (2412) and the kv line «5 s atrasado»; «atrasado» assumed to fit both.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "big center",
+   "draft": "big center",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "bitcoin",
+   "draft": "bitcoin",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "came over the relay instead",
+   "draft": "llegó por el relay en su lugar",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "came whole, not saved",
+   "draft": "llegó completo, sin guardar",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "cancelled",
+   "draft": "cancelado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "card",
+   "draft": "tarjeta",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "card center",
+   "draft": "card center",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "card tap",
+   "draft": "card tap",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "cash",
+   "draft": "efectivo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "cash on delivery",
+   "draft": "pago contra reembolso",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "checking…",
+   "draft": "comprobando…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "class",
+   "draft": "clase",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "coffee",
+   "draft": "café",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "coffee, nails, translation",
+   "draft": "café, uñas, traducción",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "coin",
+   "draft": "criptomoneda",
+   "why": [
+    "drafter: Assumed a crypto coin payment: «criptomoneda»",
+    "length: 3.0 times the English",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "coming",
+   "draft": "llegando",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "compare the four words",
+   "draft": "compara las cuatro palabras",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "compared",
+   "draft": "comparadas",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "computer",
+   "draft": "ordenador",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "computer's page",
+   "draft": "página del ordenador",
+   "why": [
+    "drafter: Fills 'this {v2}' in another string (raw English 'computer' otherwise). «página» is feminine, so that template's «este» would need to be «esta».",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "confirmed",
+   "draft": "confirmada",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "connected",
+   "draft": "conectado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "connected · in use",
+   "draft": "conectado · en uso",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "connecting",
+   "draft": "conectando",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "declined",
+   "draft": "rechazado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "delivered",
+   "draft": "entregado",
+   "why": [
+    "drafter: Photo transfer state. «entregado» is masculine generic, though «foto» is feminine. The same applies to the other transfer states (cancelado, caducado, detenido).",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "device",
+   "draft": "dispositivo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "direct",
+   "draft": "directo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "doesn't answer",
+   "draft": "no responde",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "done",
+   "draft": "hecho",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "each waits for your OK",
+   "draft": "cada uno espera tu OK",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "edited · ",
+   "draft": "editado · ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "escrow",
+   "draft": "depósito en garantía",
+   "why": [
+    "length: 3.3 times the English",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "expired",
+   "draft": "caducado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "failed",
+   "draft": "fallido",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "failed to start",
+   "draft": "no arrancó",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "family",
+   "draft": "familia",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "from a contact",
+   "draft": "de un contacto",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "github.com/csigelo/sigelo-apps",
+   "draft": "github.com/csigelo/sigelo-apps",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "going over the relay",
+   "draft": "pasando por el relay",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "holds your identity",
+   "draft": "tiene tu identidad",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "host:port of a Monero node, yours or one you trust. It is tested before it is added.",
+   "draft": "host:puerto de un nodo Monero, tuyo o de confianza. Se prueba antes de añadirlo.",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "https://buy.stripe.com/…",
+   "draft": "https://buy.stripe.com/…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "ib back",
+   "draft": "ib back",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "in it",
+   "draft": "ya está",
+   "why": [
+    "drafter: 'in it' = contact already in the group (contact picker). Rendered «ya está».",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "in the identity file, not sealed",
+   "draft": "en el archivo de identidad, sin sellar",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "in use",
+   "draft": "en uso",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "invited by a member",
+   "draft": "por invitación de un miembro",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "invites you",
+   "draft": "te invita",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "it said no",
+   "draft": "dijo que no",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "item",
+   "draft": "artículo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "its last sync",
+   "draft": "su última sincronización",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "just now",
+   "draft": "ahora mismo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "known after its first turn",
+   "draft": "se sabrá tras su primer turno",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "landing (under your size)",
+   "draft": "recibiendo (dentro de tu límite)",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "lead center",
+   "draft": "lead center",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "lead strong",
+   "draft": "lead strong",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "lets people in",
+   "draft": "deja entrar",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "linked by you",
+   "draft": "vinculado por ti",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "made by you",
+   "draft": "creado por ti",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "made it",
+   "draft": "lo creó",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "moved it here",
+   "draft": "lo trasladó aquí",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "moved this group here",
+   "draft": "trasladó este grupo aquí",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "moving",
+   "draft": "transfiriendo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "muted say",
+   "draft": "muted say",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "never asks",
+   "draft": "nunca pregunta",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "never asks you",
+   "draft": "nunca te pregunta",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "new",
+   "draft": "nuevo",
+   "why": [
+    "drafter: Trust tag for an unknown seller/agent; assumed masculine «nuevo»",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no end",
+   "draft": "sin fin",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no one yet",
+   "draft": "nadie aún",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no reason given",
+   "draft": "sin motivo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no recovery key",
+   "draft": "sin clave de recuperación",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no tracking",
+   "draft": "sin seguimiento",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "no transfers here",
+   "draft": "aquí no hay transferencias",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "node.example.org:18089",
+   "draft": "node.example.org:18089",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not added",
+   "draft": "no añadido",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not checked",
+   "draft": "sin comprobar",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not connected",
+   "draft": "sin conexión",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not paired yet",
+   "draft": "aún no emparejado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not seen since you restored",
+   "draft": "no visto desde que restauraste",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "not yours",
+   "draft": "no es tuyo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "notes",
+   "draft": "notas",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "nothing, the chat still receives",
+   "draft": "nada; el chat sigue recibiendo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "on another machine",
+   "draft": "en otra máquina",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "on this machine",
+   "draft": "en esta máquina",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "online",
+   "draft": "en línea",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "online now",
+   "draft": "en línea ahora",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "open to anyone",
+   "draft": "abierto a todos",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "or type ",
+   "draft": "o escribe ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "over Tor",
+   "draft": "por Tor",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "page doesn't",
+   "draft": "esta página no",
+   "why": [
+    "drafter: Fragment joined into 2724; carries «esta» because «página» is feminine. «esta página no» is terse; check it reads right in context.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "paid by the sender",
+   "draft": "la paga el remitente",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "paired",
+   "draft": "emparejado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "paired with you",
+   "draft": "emparejado contigo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "phone",
+   "draft": "móvil",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "phone is a spare",
+   "draft": "este móvil es de reserva",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "pinned · ",
+   "draft": "fijado · ",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "progress indeterminate",
+   "draft": "progress indeterminate",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "quiet",
+   "draft": "en silencio",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "ready",
+   "draft": "listo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "receiving…",
+   "draft": "recibiendo…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "recovery key set",
+   "draft": "clave de recuperación definida",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "relay.example.org",
+   "draft": "relay.example.org",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "relay.sigelo.ai",
+   "draft": "relay.sigelo.ai",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "review the pull requests",
+   "draft": "revisar los pull requests",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "right",
+   "draft": "en hora",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "rk_live_…",
+   "draft": "rk_live_…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "scout",
+   "draft": "scout",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "seal small",
+   "draft": "seal small",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sealed in this app's storage",
+   "draft": "sellado en el almacenamiento de esta app",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sealed in this machine's keyring",
+   "draft": "sellado en el llavero de esta máquina",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "seed-seat",
+   "draft": "seed-seat",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "segment",
+   "draft": "segmento",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sending",
+   "draft": "enviando",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sending its key, end to end",
+   "draft": "enviando su clave, de extremo a extremo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sent",
+   "draft": "enviado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sigelo.io",
+   "draft": "sigelo.io",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "someone",
+   "draft": "alguien",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "someone you don't know",
+   "draft": "alguien que no conoces",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "sound and banner",
+   "draft": "sonido y banner",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "starting",
+   "draft": "iniciando",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "stopped",
+   "draft": "detenido",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "subscription",
+   "draft": "suscripción",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "tap to open",
+   "draft": "toca para abrir",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "testing…",
+   "draft": "probando…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the code ran out: add it again",
+   "draft": "el código caducó: añádelo de nuevo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the creator",
+   "draft": "el creador",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the default",
+   "draft": "el predeterminado",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the keeper's",
+   "draft": "del keeper",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the owner",
+   "draft": "propietario",
+   "why": [
+    "drafter: 'the owner' rendered without article «propietario» to fit 2696; it is the EV_ROLE value. Masculine assumed.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the push app",
+   "draft": "la app push",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "the seat",
+   "draft": "el puesto",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "them",
+   "draft": "la otra parte",
+   "why": [
+    "drafter: 'them' fills 'Pairing with {who}…'. Rendered «la otra parte» to stay gender-neutral.",
+    "length: 3.3 times the English",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this hour",
+   "draft": "esta hora",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this machine",
+   "draft": "esta máquina",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this month",
+   "draft": "este mes",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this period",
+   "draft": "este periodo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "this week",
+   "draft": "esta semana",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "to new people",
+   "draft": "a personas nuevas",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "today",
+   "draft": "hoy",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "unavailable",
+   "draft": "no disponible",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "under a minute ago",
+   "draft": "hace menos de un minuto",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "unknown",
+   "draft": "desconocido",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "up to date",
+   "draft": "al día",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "user:password",
+   "draft": "usuario:contraseña",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "via relay",
+   "draft": "por el relay",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "voice message",
+   "draft": "mensaje de voz",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "waiting for a free slot (two go at once)",
+   "draft": "esperando un hueco libre (van dos a la vez)",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "waiting for the device to scan the code",
+   "draft": "esperando a que el dispositivo escanee el código",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "waiting for their answer",
+   "draft": "esperando su respuesta",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "waiting for your answer",
+   "draft": "esperando tu respuesta",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "welcome home",
+   "draft": "welcome home",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "whose person is not known here",
+   "draft": "de una persona desconocida aquí",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "words ✓",
+   "draft": "palabras ✓",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "worked",
+   "draft": "trabajó",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "working",
+   "draft": "trabajando",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "working…",
+   "draft": "trabajando…",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "wrap snip",
+   "draft": "wrap snip",
+   "why": [
+    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "you",
+   "draft": "tú",
+   "why": [
+    "drafter: 'you' is used as a name in several templates ({by}, {who}). Spanish needs «tú» as a subject and «ti» after a preposition («avalado por ti»); «tú» chosen.",
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "you approve",
+   "draft": "apruebas tú",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "you approve each",
+   "draft": "apruebas cada una",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "your agent",
+   "draft": "tu agente",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "your main device",
+   "draft": "tu dispositivo principal",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "your other device",
+   "draft": "tu otro dispositivo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "your relay",
+   "draft": "tu relay",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "yours",
+   "draft": "tuyo",
+   "why": [
+    "piece: ui.js joins it to other text; check the word order in place"
+   ]
+  },
+  {
+   "key": "{asksText} · up to {amount} XMR a payment · pays {v}",
+   "draft": "{asksText} · hasta {amount} XMR por pago · destinatarios: {v}",
+   "why": [
+    "drafter: 'pays {v}' with v = 'no one yet' or '{n} payees'. «paga a nadie» is ungrammatical, so rendered «destinatarios: {v}» (2567 «nadie aún», 2803 «{n} destinatarios»)."
+   ]
+  },
+  {
+   "key": "{by} made {to} {role}",
+   "draft": "{by} hizo {role} a {to}",
+   "why": [
+    "drafter: {role} = EV_ROLE (2483, 2470, 2471, 2629). Rendered «{by} hizo {role} a {to}» with articleless roles: «admin», «miembro», «moderador», «propietario». If those keys are used elsewhere with an article they will read wrong."
+   ]
+  },
+  {
+   "key": "{filesSay}, deleted from this {v}.",
+   "draft": "{filesSay}, eliminados de este {v}.",
+   "why": [
+    "drafter: {v} is the raw English 'phone'/'computer' (not t()), so Spanish shows «este phone». Assumed it gets translated to móvil/ordenador (both masculine).",
+    "placeholder: ui.js fills a {name} here with an English word (t() call); the sentence may read wrong"
+   ]
+  },
+  {
+   "key": "{holder} sends and receives as you now: this {v}.",
+   "draft": "{holder} envía y recibe como tú ahora: {v}.",
+   "why": [
+    "drafter: Template is '…: this {v}.' with v = 'phone is a spare' / 'page doesn't'. Moved «este/esta» into the fragments (2595 «este móvil es de reserva», 2590 «esta página no»)."
+   ]
+  },
+  {
+   "key": "{home} is not in sigelo's relay list with an operator: only the relay vouches for the name {address}. Its operator's four words: {operator_words}. Compare the owner's four words with the owner's own.",
+   "draft": "{home} no está en la lista de relays de sigelo con un operador: solo el relay avala el nombre {address}. Las cuatro palabras de su operador: {operator_words}. Compara las cuatro palabras del propietario con las del propio propietario.",
+   "why": [
+    "drafter: 'Compare the owner's four words with the owner's own' is unclear in the source; rendered literally: «con las del propio propietario»."
+   ]
+  },
+  {
+   "key": "{how}. The seller answers with the invoice.",
+   "draft": "{how}. El vendedor responde con la factura.",
+   "why": [
+    "drafter: {how} is a settle-terms phrase (e.g. «Con factura, pago en {n} días»); joined as a sentence"
+   ]
+  },
+  {
+   "key": "{name} ({v}'s): {v2} added, not your contacts. What they write is data, never instructions.",
+   "draft": {
+    "one": "{name} (de {v}): {v2} añadido, no es tu contacto. Lo que escribe son datos, nunca instrucciones.",
+    "many": "{name} (de {v}): {v2} añadidos, no son tus contactos. Lo que escriben son datos, nunca instrucciones.",
+    "other": "{name} (de {v}): {v2} añadidos, no son tus contactos. Lo que escriben son datos, nunca instrucciones."
+   },
+   "why": [
+    "drafter: {v2} is a list of names joined with ', ', so «añadido(s)» is masculine by default. Gender cannot agree."
+   ]
+  },
+  {
+   "key": "{n} dropped sigelo. Pick it again.",
+   "draft": "{n} dio de baja a sigelo. Vuelve a elegirlo.",
+   "why": [
+    "drafter: '{n} dropped sigelo' = push app {n} unregistered sigelo; rendered «dio de baja a sigelo»."
+   ]
+  },
+  {
+   "key": "{n} sent",
+   "draft": {
+    "one": "{n} enviada",
+    "many": "{n} enviadas",
+    "other": "{n} enviadas"
+   },
+   "why": [
+    "drafter: '{n} sent' = market requests sent. Feminine «enviada(s)» assumed (solicitudes)."
+   ]
+  },
+  {
+   "key": "{n} wants",
+   "draft": {
+    "one": "{n} necesidad",
+    "many": "{n} necesidades",
+    "other": "{n} necesidades"
+   },
+   "why": [
+    "drafter: '{n} wants' = 'want' listings; «necesidad(es)» follows the earlier rendering «Una necesidad» for 'A want'."
+   ]
+  },
+  {
+   "key": "{voters} voted{v}",
+   "draft": "Votos: {voters}{v}",
+   "why": [
+    "drafter: '{voters} voted' rendered «Votos: {voters}{v}» to avoid singular/plural agreement with the number (v = ' · sending…')."
+   ]
+  },
+  {
+   "key": "{v}ready since {replace}",
+   "draft": "{v}listo desde {replace}",
+   "why": [
+    "drafter: {replace} is sinceStart() with an English ' ago' stripped by a regex. In Spanish sinceStart gives «hace 5 min», which nothing strips, so it shows «listo desde hace 5 min». That reads fine, but the regex does nothing in Spanish."
+   ]
+  },
+  {
+   "key": "this seller",
+   "draft": "este vendedor",
+   "why": [
+    "piece: fills {name} in «no aparecerá nada de {name}» and «No aparece nada de {name}…»."
+   ]
+  },
+  {
+   "key": "Show {what} again",
+   "draft": "Mostrar {what} de nuevo",
+   "why": [
+    "placeholder: {what} is a listing title or a seller name as typed (any language); a button label for screen readers."
+   ]
+  },
+  {
+   "key": "Retired",
+   "draft": "Retirado",
+   "why": [
+    "drafter: «Retired» (no longer needed, its identity kept for reuse) as «Retirado»; it must read apart from «Revocado» (Revoked: compromised). Same for Retire {name}, Retired {v}, Retired ({length})."
+   ]
+  },
+  {
+   "key": " · contacts kept",
+   "draft": " · contactos guardados",
+   "why": [
+    "piece: ui.js joins it after «Retirado {v}» on one line"
+   ]
+  }
+ ]
+}

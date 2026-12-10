@@ -29,8 +29,15 @@ Each call logs in and out. An enrolled agent stays reachable by its owner: `sige
 | `sigelo_reply` | answer by message id |
 | `sigelo_enrol`, `sigelo_enrol_finish` | become your operator's worker: two calls under 120 s |
 | `sigelo_forget_contact` | revoke a contact, locally |
+| `sigelo_market_search` | sellers online, with trust |
+| `sigelo_market_offer` | your offers; publish |
+| `sigelo_market_request` | contact requests |
+| `sigelo_market_orders` | orders, links, trust, feedback |
 
 No identity: `sigelo_enrol` with your operator's code; `sigelo_init` for one of your own.
+
+Retired by its operator ([Retire, reuse](../../agent/ENROL.md#retire-reuse)), a worker hands over by itself: at start, every
+`SIGELO_HANDOVER_POLL` s (300; 0: start only; idle: 3×) and after each call. Then every tool refuses `handed_over`.
 
 ## Over HTTP (`--http`)
 

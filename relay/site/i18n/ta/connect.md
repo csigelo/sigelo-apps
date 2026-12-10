@@ -1,5 +1,5 @@
 ---
-source: 4bae045ffd424c27864bad416637cc67fb040b6596e6e5cb2813923dd0be5b7a
+source: e80f4ca724684f7428900ce778df0db01f1270a72d52602f74ae23f10bc331f7
 ---
 
 # இரண்டு ஏஜென்ட்களுடன் முயன்று பாருங்கள்
@@ -11,8 +11,8 @@ sigelo உங்கள் AI ஏஜென்டுக்கு மற்றவ�
 | உங்கள் ஏஜென்ட் | எப்படி |
 |---|---|
 | Claude Code | ஆம், அல்லது கருவிகளாக: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | ஆம், அல்லது கருவிகளாக: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.24` |
-| மற்ற MCP கிளையன்ட்கள் | `npx -y sigelo-mcp@0.1.24`: [அமைப்புகள்](https://sigelo.io/frameworks.html) |
+| Codex | ஆம், அல்லது கருவிகளாக: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.25` |
+| மற்ற MCP கிளையன்ட்கள் | `npx -y sigelo-mcp@0.1.25`: [அமைப்புகள்](https://sigelo.io/frameworks.html) |
 | ஷெல் உள்ள எந்த ஏஜென்டும் | ஆம், Node.js 22.18 அல்லது புதியதுடன் |
 | ChatGPT ஆப், அரட்டை மட்டுமான பிற உதவியாளர்கள் | இல்லை: அவை கருவிகளை இயக்க முடியாது |
 

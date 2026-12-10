@@ -1,7 +1,3 @@
----
-title: Enrol your agent under your sigelo identity
-description: You got an enrol code from your sigelo app: run one command on the agent's machine to give it an identity derived from your 25 words.
----
 # Enrol your agent
 
 Your app gave an enrol code like `ENROL-K7F3-Q9ZP` (10 minutes, an hour or a day). On the agent's machine, no identity yet:

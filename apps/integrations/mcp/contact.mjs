@@ -637,5 +637,32 @@ export async function load({ installed, id, env = process.env, clock, debug = ()
       return r;
     }),
   };
-  return { tools: TOOLS, handlers };
+  // The market (market.mjs beside this file): sigelo_market_search, _offer, _request, _orders, over the same helpers.
+  const mk = await import('./market.mjs');
+  for (const t of mk.MARKET_TOOLS) if (!TOOLS.some((x) => x[0] === t[0])) TOOLS.push(t);
+  Object.assign(handlers, mk.marketTools({ carrier, serial, holder, seat, held, usage, text, contactModule: held.contactModule }));
+  // The handover (apps/agent/ENROL.md "Retire, reuse"): a worker run only through this server answers its operator's ask
+  // as a watch does (sigelo-agent-handover.ts answerHandover, the same code), so its retirement never needs enrol --hand-over
+  // by hand. handover(path, login): an enrolled worker's file only (an operator attestation; not a cluster worker, whose seat
+  // runs a watch), never beside a watch, host or page of it (that one answers); login: one round at the relay first (sync:
+  // what comes waits for sigelo_inbox), else only what a tool's session already brought in. Handed over: the parked mark,
+  // one line on stderr; from then on server.mjs refuses every tool on that file (handed_over). → { to, id } or null.
+  const HO = await import(installed ? 'sigelo-agent/dist/sigelo-agent-handover.js' : '../../agent/sigelo-agent-handover.ts');
+  let handoverLib;
+  const round = serial(async ({ login }, path) => {
+    if (!existsSync(path) || HO.handedOverOf(path)) return null;
+    let s;
+    try { s = id.load(path); } catch { return null; }
+    if (s.cluster === true || !(s.attestations ?? []).some((a) => a?.body?.ctx === 'sigelo-relay/operator')) return null;
+    const h = held.lockHolder(path);
+    if (h && h.pid !== process.pid) return null;
+    const c = carrier(path);
+    if (login) try { await c.sync(); } catch (e) { debug(e, path); return null; }
+    if (c.handoversWaiting() === 0) return null;
+    handoverLib ??= await held.contactModule('handover');
+    const handed = await HO.answerHandover(handoverLib, { carrier: c, identity: s, path, say: (l) => console.error(`sigelo-mcp: ${l}`) });
+    if (handed) console.error(`sigelo-mcp: ${path} handed over to its operator (its contacts, sessions and log went end to end): another copy runs it now; every tool here refuses it (handed_over)`);
+    return handed;
+  });
+  return { tools: TOOLS, handlers, handover: (path, login = false) => round({ login }, path) };
 }

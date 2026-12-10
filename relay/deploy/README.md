@@ -36,6 +36,7 @@ mailboxes and get store-and-forward while offline. One SQLite file.
 | `RELAY_TURN_SECRET_FILE` | the systemd credential `turn-secret`, if any | coturn's `static-auth-secret`, one line: logged-in identities get TURN credentials (`turn.mjs`) and GET /challenge says `turn`; none = no TURN ("STUN and TURN" below) |
 | `RELAY_HOME` | on | `off`: no home-relay groups (`home.mjs`), and GET /challenge does not say `home` |
 | `RELAY_OPERATOR_DID` | unset | this relay's operator identity, its original DID, as the signed registry lists it: the supergroup slots it sells are checked against it (`node home.mjs slot <file>`, step 8); unset: none sold |
+| `RELAY_TENOR_KEY` | unset | the operator's Tenor API key (Google Cloud console, Tenor API): `GET /gifs` proxies the apps' opt-in GIF search with it (`gifs.mjs`, design/gifs.md); unset: `/gifs` answers 503 `gifs_off` and the apps say search is off on this relay |
 | `RELAY_CLOSED_OPERATOR` | unset (open) | a closed relay: the original DIDs of its operators, comma-separated, at most 8 (Closed relay) |
 
 ## Closed relay
@@ -110,8 +111,13 @@ nginx reloads after either. nginx.conf names its lineage, so nginx cannot load i
 issuance, which runs against a port-80-only config (below); both serve `/.well-known/acme-challenge/`
 from `/var/www/acme`, so issuance and renewals work with nginx up and certbot never edits a config.
 `deploy/check.mjs` fails unless the certificate on 8883 names relay.sigelo.ai alone.
-`site/deploy/server-setup.sh --relay` sets this up, and replaces a broker's copy of sigelo.ai's key;
-by hand (the "nginx" steps below then replace the port-80 config with nginx.conf):
+`site/deploy/server-setup.sh --relay` sets this up, and replaces a broker's copy of sigelo.ai's key.
+`deploy/cert-lineage.sh` (as root on the host) checks and repairs it alone: `--check` reports; without it the
+script issues or renews the `relay.sigelo.ai` lineage by webroot, removes any other lineage's stored hook that
+writes the broker's copy (a `--deploy-hook` given at issuance stays in `renewal/<name>.conf` and hands the broker
+sigelo.ai's key at each renewal), writes the deploy hook, points `/etc/sigelo-relay.env` at the copy, copies and
+reloads; files it changes are saved in `/var/backups/cert-lineage-*`. Run `--check` again after; `--self-test` needs no root.
+By hand (the "nginx" steps below then replace the port-80 config with nginx.conf):
 
 ```sh
 install -d /var/www/acme /etc/letsencrypt/renewal-hooks/deploy && install -d -m 0750 -o root -g www-data /var/log/nginx/sigelo
@@ -297,7 +303,7 @@ directives remain.
 
 ## Statistics
 
-Counts only, server-side: no script, cookie or tracker on the public pages. Usage counts are
+Counts only, server-side: no cookie or tracker on the public pages, and one script, /join.mjs on /join, which counts nothing. Usage counts are
 the operator's: nginx answers 404 for `https://relay.sigelo.ai/stats`.
 
 - **`GET http://127.0.0.1:8791/stats`**, on the host only (`stats.mjs`; computed at most once a
@@ -315,7 +321,8 @@ the operator's: nginx answers 404 for `https://relay.sigelo.ai/stats`.
 - **Operator view**: `curl -s http://127.0.0.1:8791/stats` (no X-Real-IP) adds
   `active_identities_7d` and `active_identities_30d`, the accounts whose `last_seen` (day of the last
   login, already kept: What the relay keeps) is in the last 7 or 30 UTC days, and `groups` {total, rows}: the home
-  groups and their log rows (`home.mjs`); a request with X-Real-IP never gets them
+  groups and their log rows (`home.mjs`), and `gifs` {queries_today}: GIF searches through the relay today
+  (`gifs.mjs`; a count, never the words); a request with X-Real-IP never gets them
   (`test/run.mjs`). `deploy/stats.sh` reads this view from loopback (it refuses any other URL), so
   `/_stats/` (basic auth) may show them.
 - **`https://sigelo.ai/_stats/`**, basic auth: `index.html` (GoAccess over the site's

@@ -19,6 +19,8 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -49,8 +51,8 @@ import java.util.Locale;
  *
  * One silent notification ("sigelo · connected", low importance, no action), a tap opens the app. No wake lock.
  * An inexact alarm at most every 15 minutes (setAndAllowWhileIdle: Doze lets one through about that often) and
- * the end of Doze nudge the page ({ev:"nudge"}): its carrier reconnects, with its own backoff, when the connection
- * is down. The two asks (notifications, the battery exemption) come when the user turns the switch on or taps
+ * the end of Doze nudge the page ({ev:"nudge"}): its carrier dials at once when the connection is down; at the end of
+ * Doze and on a new default network with a probe ({ev:"nudge", probe:true}): a connection it believes up is checked too. The two asks (notifications, the battery exemption) come when the user turns the switch on or taps
  * Settings' row, one at a time, each after the page's one line why; never at a start. A refusal is never final: the
  * next tap asks again while Android still shows the prompt, after that it opens the app's page in the system's settings. Notifications denied: the service runs all the same; Android 13+ then shows its
  * notification nowhere but in the quick settings' list of active apps.
@@ -66,6 +68,7 @@ public final class StayConnected extends Service {
     static final String WAKE = "io.sigelo.app.WAKE";
     static final long WAKE_MS = 60_000L;
     private final Handler later = new Handler(Looper.getMainLooper());
+    private ConnectivityManager.NetworkCallback net;
     private final Runnable windowOver = () -> {
         if (!on(this)) stopSelf();
     };
@@ -278,7 +281,7 @@ public final class StayConnected extends Service {
         @Override
         public void onReceive(Context c, Intent i) {
             PowerManager pm = getSystemService(PowerManager.class);
-            if (pm != null && !pm.isDeviceIdleMode()) nudge();   // Doze over: the network is back in full
+            if (pm != null && !pm.isDeviceIdleMode()) nudge(true);   // Doze over: the network is back in full, a session believed up checked
         }
     };
 
@@ -287,13 +290,35 @@ public final class StayConnected extends Service {
         super.onCreate();
         IntentFilter f = new IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(idle, f, Context.RECEIVER_NOT_EXPORTED); else registerReceiver(idle, f);
+        // A new default network (Wi-Fi to mobile and back): the page's relay session rode the old one, or a dial failed on it;
+        // nudged with a probe at once, as PushClient does for Built in push (this runs without it too).
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm != null) {
+            net = new ConnectivityManager.NetworkCallback() {
+                private boolean first = true;
+
+                @Override
+                public void onAvailable(Network n) {
+                    if (first) {   // the network there at the start: nothing to do for it
+                        first = false;
+                        return;
+                    }
+                    later.post(() -> nudge(true));
+                }
+            };
+            try {
+                cm.registerDefaultNetworkCallback(net);
+            } catch (RuntimeException e) {
+                net = null;
+            }
+        }
     }
 
     @Override
     public int onStartCommand(Intent i, int flags, int startId) {
         Notification n = note();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE); else startForeground(NOTE, n);
-        if (i != null && NUDGE.equals(i.getAction())) nudge();
+        if (i != null && NUDGE.equals(i.getAction())) nudge(false);
         if (i != null && WAKE.equals(i.getAction())) {
             later.removeCallbacks(windowOver);
             later.postDelayed(windowOver, WAKE_MS);
@@ -310,6 +335,15 @@ public final class StayConnected extends Service {
         AlarmManager am = getSystemService(AlarmManager.class);
         if (am != null) am.cancel(alarm());
         unregisterReceiver(idle);
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm != null && net != null) {
+            try {
+                cm.unregisterNetworkCallback(net);
+            } catch (IllegalArgumentException e) {
+                // not registered
+            }
+        }
+        net = null;
         super.onDestroy();
     }
 
@@ -318,9 +352,9 @@ public final class StayConnected extends Service {
         return null;
     }
 
-    private void nudge() {
+    private void nudge(boolean probe) {
         SigeloBridge b = page;
-        if (b != null) b.nudge();
+        if (b != null) b.nudge(probe);
     }
 
     /** The alarm: this service again with NUDGE (explicit, not exported); one at a time, each start moves it on. */

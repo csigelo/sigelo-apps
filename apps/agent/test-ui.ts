@@ -50,8 +50,71 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     enJ.status === 200 && String(enJ.headers['content-type']).startsWith('application/json') && JSON.parse(enJ.body).lang === 'en' && fixJ.status === 404 && badJ.status === 404);
   const i18nCheck = spawnSync(process.execPath, [join(import.meta.dirname, 'i18n', 'check.mjs')], { encoding: 'utf8' });
   ok('i18n/check.mjs: every key of ui.js and the welcome in every language file, {names} kept, plurals complete, under the cap', i18nCheck.status === 0 && /^ALL PASS i18n/m.test(i18nCheck.stdout), `${i18nCheck.stdout}${i18nCheck.stderr}`.slice(-600));
+  // L2: German and Spanish, drafts until a person reviews them: served beside ui.js like any language, in no Settings list
+  // (not in LANGS), every key there, the glossary held. A draft's gap is a note, never a refusal; a shipped one is refused.
+  {
+    const C = await import(pathToFileURL(join(import.meta.dirname, 'i18n', 'check.mjs')).href);
+    const I18N = join(import.meta.dirname, 'i18n'), r = C.check();
+    const deJ = await http(P, 'GET', '/i18n/de.json', {}), esJ = await http(P, 'GET', '/i18n/es.json', {});
+    const de = JSON.parse(readFileSync(join(I18N, 'de.json'), 'utf8')), es = JSON.parse(readFileSync(join(I18N, 'es.json'), 'utf8'));
+    ok('ui: /i18n/de.json and /i18n/es.json served; neither in ui.js LANGS (drafts: no Settings row, no APK copy)',
+      deJ.status === 200 && esJ.status === 200 && !r.shipped.some(([x]: [string]) => x === 'de' || x === 'es'));
+    const plurals = [...r.keys].filter(([, v]) => v === 'plural').map(([k]) => k);
+    ok('i18n: de and es: their own names, ltr, not reviewed, every key of the key list, de one/other and es one/many/other for each plural',
+      de.name === 'Deutsch' && es.name === 'Español' && de.dir === 'ltr' && es.dir === 'ltr' && de.reviewed === false && es.reviewed === false
+        && [...r.keys.keys()].every((k) => Object.hasOwn(de.strings, k) && Object.hasOwn(es.strings, k))
+        && plurals.every((k) => ['one', 'other'].every((c) => typeof de.strings[k][c] === 'string') && ['one', 'many', 'other'].every((c) => typeof es.strings[k][c] === 'string')),
+      `${r.missing.de?.length} de and ${r.missing.es?.length} es keys missing`);
+    const rev = (tag: string) => JSON.parse(readFileSync(join(I18N, 'review', `${tag}.json`), 'utf8')) as { flags: { key: string; why: string[] }[] };
+    // a flag on a key the app dropped since is the check's note (the reviewer skips it), not a refusal
+    const gone = (tag: string) => rev(tag).flags.filter((x) => !r.keys.has(x.key)).length;
+    ok('i18n: a review file per draft, every flag with a key and a reason; one on a key dropped since is the check\'s note',
+      ['de', 'es'].every((tag) => rev(tag).flags.length > 0 && rev(tag).flags.every((x) => typeof x.key === 'string' && x.why.length > 0)
+        && (gone(tag) === 0 || r.notes.some((n: string) => n.startsWith(`i18n/review/${tag}.json: ${gone(tag)} flags`)))));
+    // the glossary against the relay site, and a translation against the glossary
+    const g = JSON.parse(readFileSync(join(I18N, 'glossary.json'), 'utf8'));
+    const wrongQuotes = { ...g, langs: { ...g.langs, de: { ...g.langs.de, quotes: ['"', '"'] } } };
+    const notOnSite = { ...g, terms: [...g.terms, { en: 'x', de: 'Kopplungsschlüsselbund', es: 'x', site: true }] };
+    ok('i18n/glossary.json: its quotes are the relay site\'s (build.mjs GLOSSARY), its terms marked site the site\'s words; another quote or word refused',
+      C.glossaryRefusals(g).length === 0 && C.glossaryRefusals(wrongQuotes).some((w: string) => /de: quotes/.test(w)) && C.glossaryRefusals(notOnSite).some((w: string) => /Kopplungsschlüsselbund/.test(w)));
+    ok('i18n: a translation dropping Monero, with straight quotes, or "AI" in Spanish refused; one keeping them passes',
+      C.termRefusals(g, 'de', 'Pay in Monero', 'Mit Geld zahlen').length === 1 && C.termRefusals(g, 'de', 'Choose "Yes"', 'Wählen Sie "Ja"').length === 1
+        && C.termRefusals(g, 'es', 'Ask the AI', 'Pregunta a la AI').length === 1 && C.termRefusals(g, 'de', 'Pay in Monero', 'In Monero zahlen').length === 0);
+    // a copy: a new key in ui.js → the drafts stale, the key a note (--stale lists it); de in LANGS → refused until complete,
+    // current, reviewed and without review flags
+    const T = join(tmpHome('i18n'), 'i18n'), src = join(T, 'ui.js');
+    mkdirSync(join(T, 'review'), { recursive: true });
+    for (const f of ['en.json', 'test.json', 'de.json', 'es.json', 'glossary.json', 'review/de.json', 'review/es.json']) writeFileSync(join(T, f), readFileSync(join(I18N, f)));
+    const ui0 = readFileSync(join(import.meta.dirname, 'ui.js'), 'utf8'), welcome = join(import.meta.dirname, '..', 'web', 'welcome.mjs');
+    writeFileSync(src, `${ui0}\nt('A sentence added after the draft');\n`);
+    const r1 = C.check({ dir: T, sources: [src, welcome] });
+    ok('i18n: a key added after the drafts: they are stale, the key shows in English, a note and no refusal (en.json and test.json are refused until --write)',
+      r1.missing.de.length === r.missing.de.length + 1 && r1.missing.de.includes('A sentence added after the draft') && r1.notes.some((n: string) => /i18n\/de\.json: stale/.test(n))
+        && r1.fails.length > 0 && r1.fails.every((f: string) => /i18n\/(en|test)\.json/.test(f)), r1.fails.join('\n'));
+    writeFileSync(src, ui0.replace("const LANGS = [['en', 'English', 'ltr']];", "const LANGS = [['en', 'English', 'ltr'], ['de', 'Deutsch', 'ltr']];"));
+    const r2 = C.check({ dir: T, sources: [src, welcome] });
+    ok('i18n: de in LANGS while a draft: refused, not reviewed and its review flags left',
+      r2.fails.some((f: string) => /de\.json: in ui\.js LANGS but not reviewed/.test(f)) && r2.fails.some((f: string) => /review flags left/.test(f)), r2.fails.join('\n'));
+    const longest = C.longest(de.strings, r.keys, 20);
+    ok('i18n/check.mjs --lengths: the 20 strings of de longest against their English, for the reviewer', longest.length === 20 && longest[0][2] >= longest[19][2]);
+    console.log(`  i18n: de ${Object.keys(de.strings).length} keys, ${rev('de').flags.length} review flags; es ${Object.keys(es.strings).length} keys, ${rev('es').flags.length} review flags; de longest ${longest.slice(0, 3).map((x: [string, unknown, number]) => `${x[2].toFixed(1)}x ${JSON.stringify(x[0])}`).join(', ')}`);
+  }
   ok('ui: ui.js served, with the token read from the fragment and sent as X-Sigelo-Token, text by textContent only',
     js.status === 200 && js.body.includes('X-Sigelo-Token') && !/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(js.body));
+  // The DOMAINS block (design/domains.md §5): exactly apps/contact/domains.mjs uiBlock(), and the readers built from it
+  // take a join link on sigelo.ai and on sigelo.io (bare, .html, .md), nothing else; writers keep sigelo.io until D-D.
+  {
+    const D = await import(pathToFileURL(join(import.meta.dirname, '..', 'contact', 'domains.mjs')).href);
+    const block = js.body.match(D.UI_BLOCK_RE)?.[0];
+    const DOMAINS = new Function(`${block}\nreturn DOMAINS;`)() as { JOIN_PREFIX: string; JOIN_HOSTS: string[]; WRITE: Record<string, string>; PAGES: Record<string, string> };
+    const GRP_LINK = new RegExp(`^${DOMAINS.JOIN_PREFIX}(?:GRP[-\\s]|[A-Za-z0-9-]{3,32}@)`, 'i');
+    const good = ['https://sigelo.ai/join#GRP-7Q4K-M2XD', 'https://sigelo.io/join#GRP-7Q4K-M2XD', 'https://sigelo.ai/join.html#community@relay.sigelo.ai', 'https://SIGELO.AI/join.md#GRP 7Q4K'];
+    const bad = ['https://sigelo.com/join#GRP-7Q4K-M2XD', 'http://sigelo.ai/join#GRP-7Q4K-M2XD', 'https://evil.sigelo.ai.example/join#GRP-7Q4K-M2XD', 'https://sigelo.ai/joinx#GRP-7Q4K-M2XD', 'https://sigelo.ai/join#PUB-7Q4K-M2XD'];
+    ok('ui.js: the DOMAINS block is apps/contact/domains.mjs uiBlock(), byte for byte; group links read on sigelo.ai and sigelo.io, written with sigelo.io until the writers flip',
+      block === D.uiBlock() && good.every((u) => GRP_LINK.test(u)) && !bad.some((u) => GRP_LINK.test(u)) && DOMAINS.JOIN_HOSTS.join() === 'sigelo.ai,sigelo.io'
+      && DOMAINS.WRITE['join'] === 'sigelo.io' && D.linkFor('pair') === `https://${DOMAINS.WRITE['pair']}${DOMAINS.PAGES['pair']}`
+      && js.body.includes('const PAIR_HOW = linkFor(\'pair\'), ENROL_HOW = linkFor(\'enrol\');') && js.body.includes('const JOIN_RE = GRP_LINK;') && !/sigelo\\\.io\\\/join/.test(js.body), String(block).slice(0, 200));
+  }
   ok('ui: no token → 403', (await http(P, 'GET', '/api/state', {})).status === 403);
   ok('ui: a wrong token → 403', (await http(P, 'GET', '/api/state', { 'X-Sigelo-Token': '0'.repeat(32) })).status === 403);
   const st = await http(P, 'GET', '/api/state', T);
@@ -79,6 +142,24 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     ['market', 'market-edit', 'market-setup', 'market-search', 'market-entry', 'market-requests', 'set-market'].every((x) => js.body.includes(`screen('${x}'`))
     && js.body.includes("backend.call('GET', '/api/market/notice')") && js.body.includes("'/api/market/notice/ack'") && js.body.includes("'/api/market/requests/answer'")
     && js.body.includes("...(method !== 'GET' && { body: JSON.stringify(body ?? {}) })"));
+  // Market M2: Matches today (the daily match's cards, Talk, Dismiss, Check now) and Who sees this per listing in the editor.
+  ok('ui.js: Matches today over /api/market/matches (dismiss, scan), Talk to the request sheet; the editor\'s Who sees this (Everyone, My contacts, Only me) with the profile\'s words, sent as vis',
+    js.body.includes("backend.call('GET', '/api/market/matches')") && js.body.includes("'/api/market/matches/dismiss'") && js.body.includes("'/api/market/matches/scan'")
+    && js.body.includes("btn(t('Talk'), () => requestSheet(mt.ask, res)") && js.body.includes("['contacts', t.k('My contacts')], ['private', t.k('Only me')]") && js.body.includes('help.textContent = visHelp(el.value)')
+    && js.body.includes('vis: E.vis };'));
+  // Hidden and Not my criteria (MARKET.md "Hidden"): a card's ⋯ or hold and an entry's ⋯; Settings → Market → Hidden undoes.
+  ok('ui.js: Hidden over /api/market/hidden (POST, DELETE, GET), the card\'s ⋯ and hold, Not my criteria through PUT /api/market/entries/:id and /taxonomy?under=',
+    js.body.includes("backend.call('POST', '/api/market/hidden'") && js.body.includes("backend.call('DELETE', '/api/market/hidden'") && js.body.includes("backend.call('GET', '/api/market/hidden')")
+    && js.body.includes('() => matchMenu(mt));') && js.body.includes("screen('market-hidden'") && js.body.includes('/api/market/taxonomy?under=') && js.body.includes("backend.call('PUT', `/api/market/entries/${want.id}`, b)"));
+  // Contact requests in a home group (apps/contact/GROUPS.md "Contact requests"; test-web.mjs walks them): Request contact in a
+  // member's sheet (a tap or a long press) and a message's, POST /api/groups/<gid>/request, the requests read as one inbox with
+  // the Market's (kind group) in Requests whether the Market is on or not, the group's requests setting; the route by its gid.
+  const gcReq = await http(P, 'POST', `/api/groups/${'f'.repeat(32)}/request`, W, { member: 'did:sigelo:zNope' });
+  ok('ui.js: Request contact (a member\'s sheet, held or tapped; a message\'s sheet) → POST /api/groups/<gid>/request; group requests in Requests (kind group); the requests setting; the route found by its gid (404 group_unknown)',
+    js.body.includes("backend.call('POST', `/api/groups/${gid}/request`, { member: m.did })") && js.body.includes("return m.me ? el : holdOf(el, () => memberSheet(m));")
+    && js.body.includes("if (canAskIn(g, m)) rows.unshift(askRow(g, gid, m));") && js.body.includes("askRow(g, gid, g.members.find((x) => x.did === m.from))")
+    && js.body.includes("(a?.requests ?? []).filter((r) => r.kind === 'group')") && js.body.includes("cards.unshift(list(asks.map(groupAskRow)))") && js.body.includes("(v) => set('requests', v)")
+    && gcReq.status === 404 && JSON.parse(gcReq.body).error?.check === 'group_unknown', `${gcReq.status} ${gcReq.body.slice(0, 200)}`);
   // The profile (design/profile.md §5; test-web.mjs drives every screen in a DOM): My profile, the story composer, a profile, Kept;
   // the entry points (Me, a contact's page and chat settings, the chat list's ring, a search result's seller), Stories in Notifications.
   ok('ui.js: the profile screens (My profile, a profile, Kept profiles, the story composer) over /api/profile*, the ring in Chats, Stories under Notifications (off)',
@@ -98,13 +179,16 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   // says Copy; "Copy text" is the reader's menu alone.
   ok('ui.js: a held message has Copy (the page\'s clipboard, else the shell\'s copy, else Select text) and Select text (a screen of its own, Copy all); a code block its own Copy; served with their style',
     (js.body.match(/copyRows\((m|x)\.text, after\)/g) ?? []).length === 2 && js.body.includes("title: t('Copy'), onclick: () => { const p = toClipboard(tx);") && js.body.includes("title: t('Select text')")
-    && js.body.includes("screen('select-text'") && js.body.includes("btn(t('Copy all')") && js.body.includes("typeof LOCAL?.copy === 'function'") && js.body.includes("class: 'copycode'")
+    && js.body.includes("screen('select-text'") && js.body.includes("btn(t('Copy all')") && js.body.includes("typeof SYS?.copy === 'function'") && js.body.includes("class: 'copycode'")
     && (js.body.match(/title: t\('Copy text'\)/g) ?? []).length === 1 && js.body.indexOf("title: t('Copy text')") > js.body.indexOf("screen('reader', {}") && css.body.includes('.seltext {') && /\.msg \.codeblock pre \{[^}]*overflow-x: auto;/.test(css.body));
   ok('ui.js: one notification per chat with a count ("3 new messages", reset when the chat opens), not "New message" again at each',
     js.body.includes("t.n(n, '{n} new message', '{n} new messages')") && js.body.includes('countLine(noteCount(tag, unreadOf(c)))') && js.body.includes('N.count.delete(tagOfChat(did))') && js.body.includes('N.count.delete(tagOfGroup(gid))'));
   ok('ui.js: a browser tab (no bridge) uses the browser\'s Notification while hidden, asked from Settings → Notifications; the title carries the Chats count',
-    js.body.includes("typeof LOCAL?.notify !== 'function' && !PROFILE_SHELL && !SHELL && typeof globalThis.Notification === 'function'") && js.body.includes('WEB_NOTE.requestPermission')
+    js.body.includes("typeof LOCAL?.notify !== 'function' && !PROFILE_SHELL && !SHELL && !DESK && typeof globalThis.Notification === 'function'") && js.body.includes('WEB_NOTE.requestPermission')
       && js.body.includes('Notifications in this browser') && js.body.includes('if (!S.fatal) tabTitle();'));
+  ok('ui.js: the Contacts tab (route agents, alias contacts and people): My agents, Contacts, Other agents, each folding (kept on this device) with its count, unread and empty state; one search over the three; its style served',
+    js.body.includes("['agents', t.k('Contacts'), 'people']") && ["foldSec('mine', t('My agents')", "foldSec('people', t('Contacts')", "foldSec('theirs', t('Other agents')", "contacts-fold:", "'aria-expanded': String(!shut)", "'data-contacts-find': ''", "if (view === 'contacts' || view === 'people') { tab('agents'); return; }", "SCREENS.set('people', SCREENS.get('agents'))"].every((x) => js.body.includes(x))
+    && !js.body.includes("screen('people', {}") && css.body.includes('.findbar {') && css.body.includes('.sec .sec-n {') && css.body.includes('.sec.fold {') && /\.sec\.fold \{[^}]*min-height: 44px/.test(css.body));
   ok('ui.js: a notification refused for want of the permission brings the card back once a session, pointing to the system setting',
     js.body.includes("if (e?.check === 'notify_permission') notifyOff();") && js.body.includes('N.offSaid = true; N.denied = \'off\';') && js.body.includes('Settings → Apps → Sigelo → Notifications'));
   // The keeper of this computer (UI-API.md "Keeper", sigelo-agent-spend.ts): a sigelo-spend directory registered on this host,
@@ -541,6 +625,10 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   ok('ui voice: the recorder (voice-web.mjs) and its checks (voice.mjs), sigelo-contact\'s byte for byte, served as JavaScript; settings say voice (the computer keeps recordings), no mic (no shell)',
     vw.status === 200 && String(vw.headers['content-type']).startsWith('text/javascript') && vw.body === readFileSync(join(import.meta.dirname, '..', 'contact', 'voice-web.mjs'), 'utf8')
     && vv.status === 200 && vv.body === readFileSync(join(import.meta.dirname, '..', 'contact', 'voice.mjs'), 'utf8') && JSON.parse(vs.body).voice === true && JSON.parse(vs.body).mic === false, vs.body.slice(0, 200));
+  // The four words in the page's language (design/words-l10n.md W3): four-words.mjs and the BIP-39 lists it imports, sigelo-contact's byte for byte.
+  const fw = await Promise.all(['four-words', 'bip39-spanish', 'bip39-french', 'bip39-italian', 'bip39-portuguese'].map(async (f) => [f, await http(P, 'GET', `/${f}.mjs`, {})] as const));
+  ok('ui four words: /four-words.mjs and the Spanish, French, Italian and Portuguese BIP-39 lists it imports, sigelo-contact\'s byte for byte, served as JavaScript',
+    fw.every(([f, r]) => r.status === 200 && String(r.headers['content-type']).startsWith('text/javascript') && r.body === readFileSync(join(import.meta.dirname, '..', 'contact', `${f}.mjs`), 'utf8')), fw.map(([f, r]) => `${f} ${r.status}`).join(' '));
   const cj = await http(P, 'GET', '/call.mjs', {}), cs = await http(P, 'GET', '/api/calls', T), st2 = await http(P, 'GET', '/api/state', T);
   const ghost = await http(P, 'POST', '/api/calls/start', W, { to: 'did:sigelo:zNobody', sdp: 'v=0' }), noRoute = await http(P, 'POST', '/api/calls/route', W, { to: 'speaker' });
   ok('ui calls: the page\'s Phone (call.mjs, sigelo-contact\'s byte for byte) served as JavaScript; GET /api/calls answers no call, no speaker, no mic, no ring, no ringback (the page plays its own), no audio route (no shell; no POST /api/calls/route); state has call: null; a call to no contact refused 404',
@@ -623,6 +711,53 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   ok('ui: a human file in the agents\' directory is refused', inside.includes('agents\' directory'), inside);
   await page.close();
   ok('ui: closing removes the pid lock', !existsSync(ui.lockPath(human)));
+  // GIFs (design/gifs.md; UI-API.md "GIFs"): through the page's own relay only (a fake one here), opt-in, Recent and
+  // Favourites kept on this device; nothing of the page's own request (its token, its Origin) reaches the relay.
+  {
+    const { createServer } = await import('node:http');
+    const seen: { url: string; headers: Record<string, unknown> }[] = [];
+    const LOOP = Buffer.alloc(4096, 5), STILL = Buffer.from('89504e470d0a1a0a00000000', 'hex');
+    const fake = createServer((req, res) => {
+      seen.push({ url: req.url ?? '', headers: { ...req.headers } });
+      const u = new URL(req.url ?? '/', 'http://relay');
+      if (u.pathname === '/gifs' && u.searchParams.get('q') === 'off') { res.writeHead(503, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: false, check: 'gifs_off', detail: 'GIF search is off on this relay' })); }
+      if (u.pathname === '/gifs') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: true, results: [{ id: '101', title: 'cat 101', url: '/gifs/101', preview: '/gifs/101/still', w: 220, h: 124 }, { id: 'bad id', title: 'x' }], next: '24' })); }
+      if (u.pathname === '/gifs/101') { res.writeHead(200, { 'content-type': 'video/mp4' }); return res.end(LOOP); }
+      if (u.pathname === '/gifs/101/still') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(STILL); }
+      res.writeHead(404, { 'content-type': 'application/json' }); res.end('{"ok":false,"check":"gifs_unknown"}');
+    });
+    await new Promise<void>((r) => fake.listen(0, '127.0.0.1', () => r()));
+    const gseen = () => seen.filter((x) => x.url.startsWith('/gifs'));
+    const fp = (fake.address() as { port: number }).port;
+    const gp = await ui.startUi({ identity: human, agents: agentsDir, carrier: { relay: 'relay.test', endpoints: { 'relay.test': { mqtt: 'mqtt://127.0.0.1:1', http: `http://127.0.0.1:${fp}` } } } });
+    const GT = { 'X-Sigelo-Token': gp.token }, GW = { ...GT, Origin: `http://127.0.0.1:${gp.port}`, 'Content-Type': 'application/json' };
+    const gj = async (method: string, path: string, body?: unknown): Promise<{ status: number; j: Record<string, any> }> => { const r = await http(gp.port, method, path, method === 'GET' ? GT : GW, body); return { status: r.status, j: JSON.parse(r.body) as Record<string, any> }; };
+    const l0 = await gj('GET', '/api/gifs'), s0 = await gj('GET', '/api/settings'), q0 = await gj('GET', '/api/gifs/search?q=cats');
+    ok('ui gifs: off by default (settings gif_search false, GET /api/gifs search false, no lists); a search refused 409 gifs_opt_in, the relay never asked',
+      l0.status === 200 && l0.j['search'] === false && l0.j['recent'].length === 0 && l0.j['favourites'].length === 0 && s0.j['gif_search'] === false && q0.status === 409 && q0.j['error'].check === 'gifs_opt_in' && gseen().length === 0, JSON.stringify([l0.j, q0.j]));
+    const on = await gj('POST', '/api/settings', { gif_search: true }), q1 = await gj('GET', '/api/gifs/search?q=funny%20cats&limit=12');
+    const asked = gseen().at(-1)!, au = new URL(asked.url, 'http://relay');
+    ok('ui gifs: on (POST /api/settings gif_search) → GET /api/gifs/search through the page\'s relay: {results: [{id, title, w, h, preview}], next}; a bad id dropped',
+      on.j['gif_search'] === true && q1.status === 200 && q1.j['results'].length === 1 && q1.j['results'][0].id === '101' && q1.j['results'][0].preview === true && q1.j['results'][0].w === 220 && q1.j['next'] === '24'
+        && au.pathname === '/gifs' && au.searchParams.get('q') === 'funny cats' && au.searchParams.get('limit') === '12', JSON.stringify(q1.j));
+    ok('ui gifs: the relay gets neither the page\'s token nor its Origin or cookie', !JSON.stringify(asked.headers).includes(gp.token) && asked.headers['origin'] === undefined && asked.headers['cookie'] === undefined, JSON.stringify(asked.headers));
+    const off = await gj('GET', '/api/gifs/search?q=off'), still = await gj('GET', '/api/gifs/still?id=101');
+    ok('ui gifs: the relay\'s 503 gifs_off said as gifs_off; a still → {id, type, data}', off.status === 503 && off.j['error'].check === 'gifs_off' && still.j['type'] === 'image/png' && Buffer.from(still.j['data'], 'base64').equals(STILL), JSON.stringify(off.j));
+    const bad = await gj('POST', '/api/gifs/send', { to: 'did:sigelo:zNope', id: '101' }), l1 = await gj('GET', '/api/gifs');
+    ok('ui gifs: POST /api/gifs/send to no contact → refused, nothing kept in Recent', bad.status >= 400 && l1.j['recent'].length === 0, JSON.stringify(bad.j));
+    const fav = await gj('POST', '/api/gifs/favourite', { id: '101', on: true, title: 'cat 101', w: 220, h: 124 });
+    ok('ui gifs: Save to favourites → kept here with its sha256 and size', fav.status === 200 && fav.j['favourites'][0]?.id === '101' && fav.j['favourites'][0].fav === true && fav.j['favourites'][0].size === LOOP.length && /^[0-9a-f]{64}$/.test(fav.j['favourites'][0].sha256), JSON.stringify(fav.j));
+    await gj('POST', '/api/settings', { gif_search: false });
+    const n0 = gseen().length, file = await gj('GET', `/api/gifs/file?sha256=${fav.j['favourites'][0].sha256}`), st2 = await gj('GET', '/api/gifs/still?id=101'), q2 = await gj('GET', '/api/gifs/search?q=cats');
+    ok('ui gifs: search off again: a kept GIF\'s loop and still from this device (the relay not asked), a search 409 gifs_opt_in',
+      file.status === 200 && file.j['name'] === 'cat-101-101.gif.mp4' && Buffer.from(file.j['data'], 'base64').equals(LOOP) && st2.status === 200 && q2.j['error']?.check === 'gifs_opt_in' && gseen().length === n0, JSON.stringify(file.j).slice(0, 200));
+    const rm = await gj('POST', '/api/gifs/remove', { id: '101' }), gone = await gj('GET', '/api/gifs/file?id=101');
+    ok('ui gifs: Remove → out of Favourites and Recent, its bytes gone', rm.j['favourites'].length === 0 && rm.j['recent'].length === 0 && gone.status === 404 && gone.j['error'].check === 'gifs_unknown', JSON.stringify(rm.j));
+    ok('ui gifs: the page served has the panel, the inline @gif search, the loop bubble and the Privacy switch',
+      ['\'/api/gifs/send\'', '/api/gifs/search?q=', 'GIF search through the relay (Tenor)', '@gif', 'gifbadge'].every((x) => js.body.includes(x)));
+    await gp.close();
+    fake.close();
+  }
   // No relay from the caller or SIGELO_RELAY: the setting kept above is the carrier's own relay at the next start.
   {
     const noEnv = process.env['SIGELO_RELAY'];
@@ -756,6 +891,29 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
         && readFileSync(join(A.dir, 'me.local.history.jsonl'), 'utf8').split('\n').filter(Boolean).length >= 3);
       const seenB = await until(async () => (await msgsOf(B, acc['contact'].did)).find((m) => m.dir === 'out' && m.status === 'seen'));
       ok('ui seen receipts: and back: bob\'s message seen once alice\'s page showed it', seenB !== undefined);
+      // Read as seen (UI-API.md): the app looks with peek=1 (no mark moves, no receipt) and marks up to the message seen on the
+      // screen (POST /api/read upto); the rest stay unread; no upto: all. A second apart, so the receipts' seconds tell them apart.
+      {
+        const ad = acc['contact'].did, unreadB = async () => ((await B.call('GET', '/api/state'))['groups'].contacts as { did: string; unread: number }[]).find((c) => c.did === ad)?.unread;
+        await A.call('POST', '/api/send', { to: bob!.did, text: 'seen one' });
+        await new Promise((r) => setTimeout(r, 1100));
+        await A.call('POST', '/api/send', { to: bob!.did, text: 'seen two' });
+        const two = await until(async () => ((await unreadB()) === 2 ? true : undefined));
+        type Pm = { n: number; dir: string; text: string };
+        const p1 = await B.call('GET', `/api/messages?contact=${encodeURIComponent(ad)}&peek=1`), one = (p1['messages'] as Pm[]).find((m) => m.text === 'seen one'), tw = (p1['messages'] as Pm[]).find((m) => m.text === 'seen two');
+        const p2 = await B.call('GET', `/api/messages?contact=${encodeURIComponent(ad)}&peek=1`);
+        ok('ui read as seen: GET /api/messages?peek=1 → unread_from the first unread, again at the next look; nothing read (unread 2)',
+          two === true && p1['unread_from'] === one?.n && p2['unread_from'] === one?.n && (await unreadB()) === 2, JSON.stringify([p1['unread_from'], p2['unread_from'], one?.n]));
+        const r1 = await B.call('POST', '/api/read', { contact: ad, upto: one!.n }), r1b = await B.call('POST', '/api/read', { contact: ad, upto: one!.n });
+        const p3 = await B.call('GET', `/api/messages?contact=${encodeURIComponent(ad)}&peek=1`);
+        const seen1 = await until(async () => ((await msgsOf(A, bob!.did)).find((m) => m.text === 'seen one')?.status === 'seen' ? true : undefined));
+        const st2 = (await msgsOf(A, bob!.did)).find((m) => m.text === 'seen two')?.status;
+        ok('ui read as seen: POST /api/read {contact, upto} → moved, the rest unread (1, unread_from the next); again: not moved; the receipt covers the one seen only',
+          r1['http'] === 200 && r1['moved'] === true && r1b['moved'] === false && (await unreadB()) === 1 && p3['unread_from'] === tw?.n && seen1 === true && st2 === 'sent', JSON.stringify([r1, r1b, p3['unread_from'], st2]));
+        const r2 = await B.call('POST', '/api/read', { contact: ad }), bad = await B.call('POST', '/api/read', { contact: ad, upto: 'x' });
+        const seen2 = await until(async () => ((await msgsOf(A, bob!.did)).find((m) => m.text === 'seen two')?.status === 'seen' ? true : undefined));
+        ok('ui read as seen: POST /api/read without upto → all read (Mark as read), its receipt; a bad upto → 400', r2['moved'] === true && (await unreadB()) === 0 && seen2 === true && bad['http'] === 400, JSON.stringify([r2, bad['error']]));
+      }
       // Forwards (UI-API.md "Forwards"): fwd: true labels the text `forwarded` (carrier.mjs FWD_LABEL), both sides read fwd; never with re.
       const fw = await A.call('POST', '/api/send', { to: bob!.did, text: 'passed on', fwd: true });
       const fwRe = await A.call('POST', '/api/send', { to: bob!.did, text: 'x', fwd: true, re: fw['n'] }), fwBad = await A.call('POST', '/api/send', { to: bob!.did, text: 'x', fwd: 'yes' });
@@ -900,6 +1058,22 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       ok('ui groups: the message on the other page, labelled: name, role owner, kind', seen?.name === 'alice' && seen.role === 'owner', JSON.stringify(seen));
       const gfrom2 = (await B.call('GET', `/api/groups/history?group=${gid}`))['unread_from'];
       ok('ui unread position: GET /api/groups/history → unread_from, the mid of the first item unread before this look (none of mine); the next look: null', gfrom === seen?.mid && gfrom2 === null, JSON.stringify([gfrom, seen?.mid, gfrom2]));
+      {
+        // Read as seen in a group: peek=1 moves no mark; POST /api/read {group, upto: mid} up to the one seen, the rest unread.
+        const gUnread = async () => ((await B.call('GET', '/api/groups'))['groups'] as { gid: string; unread: number }[]).find((g) => g.gid === gid)?.unread;
+        await A.call('POST', '/api/groups/send', { group: gid, text: 'crew one' });
+        await A.call('POST', '/api/groups/send', { group: gid, text: 'crew two' });
+        type Gm = { mid: string; text: string };
+        let h1: Record<string, unknown> = {};
+        await until(async () => { await B.call('POST', '/api/groups/sync', { group: gid }); h1 = await B.call('GET', `/api/groups/history?group=${gid}&peek=1`); return (h1['messages'] as Gm[] ?? []).some((m) => m.text === 'crew two') ? true : undefined; });
+        const g1 = (h1['messages'] as Gm[]).find((m) => m.text === 'crew one'), g2 = (h1['messages'] as Gm[]).find((m) => m.text === 'crew two');
+        const u0 = await gUnread(), r1 = await B.call('POST', '/api/read', { group: gid, upto: g1!.mid });
+        const h2 = await B.call('GET', `/api/groups/history?group=${gid}&peek=1`), u1 = await gUnread();
+        const nope = await B.call('POST', '/api/read', { group: gid, upto: 'f'.repeat(16) }), r2 = await B.call('POST', '/api/read', { group: gid });
+        ok('ui read as seen, a group: peek=1 → unread_from the first (unread 2); POST /api/read {group, upto} → 1 left, unread_from the next; a mid not in it → 404 message; no upto → 0',
+          h1['unread_from'] === g1?.mid && u0 === 2 && r1['moved'] === true && u1 === 1 && h2['unread_from'] === g2?.mid && nope['http'] === 404 && nope['error']?.check === 'message' && r2['moved'] === true && (await gUnread()) === 0,
+          JSON.stringify([h1['unread_from'], u0, r1, u1, h2['unread_from'], nope['error'], r2]));
+      }
       const busyCli = spawnSync('node', [CLI, 'group', 'send', 'crew', 'beside the page'], { env: { PATH: process.env['PATH'], SIGELO_KEY_PROVIDER: 'file', HOME: H, SIGELO_IDENTITY: join(A.dir, 'me.local.json') }, encoding: 'utf8' });
       ok('ui groups: the CLI\'s group send beside the page refuses (exit 1, busy): the page owns the session', busyCli.status === 1 && /busy|page/.test(busyCli.stderr), busyCli.stderr);
       const carrierState = JSON.parse(readFileSync(join(A.dir, 'me.local.carrier.json'), 'utf8')) as { events: unknown[]; inbox: unknown[] };
@@ -1174,7 +1348,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
         mkdirSync(join(H, 'vps'), { recursive: true, mode: 0o700 });
         const joined = await cli(['init', '--enrol', String(ec['code']), '--wait', '90'], { ...relayEnv, SIGELO_IDENTITY: vpsFile });
         const done_ = async () => { const w = (await wl()).workers.find((x) => x.worker === 3); return w?.status === 'enrolled' && w.contact ? w : undefined; };
-        const vps = await until(done_, 30000);
+        let vps = await until(done_, 30000);
         ok('ui agents: a Node agent runs init --enrol CODE → worker 3 on its machine (its key from my keeper root), paired with me', joined.status === 0 && existsSync(vpsFile)
           && load(vpsFile).secret === Buffer.from(agentIdentitySeed(KA, 3, 0)).toString('hex'), joined.out.slice(-600));
         ok('ui agents: the list shows it enrolled: on another machine, tier friend (my choice), its contact; the four words kept', vps !== undefined && vps.placed === 'remote' && vps.tier === 'friend'
@@ -1188,13 +1362,65 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
         const rn = await A.call('POST', '/api/agents/rename', { worker: 3, name: 'vps2' });
         ok('ui agents: rename → the roster and its contact', rn['http'] === 200 && (await wl()).workers.find((x) => x.worker === 3)?.name === 'vps2'
           && ((await A.call('GET', '/api/state'))['groups'].mine as { did: string; name: string }[]).find((c) => c.did === vps?.contact)?.name === 'vps2', JSON.stringify(rn));
+        // Retire and reuse (design/did-reuse.md): worker 3 retired while it runs, its handover asked and answered by its
+        // machine (enrol --hand-over there), kept sealed; then the same DID placed on another machine with it, no rotation.
+        {
+          type Ho = Wk & { retired: number | null; handover: string | null };
+          const badR = await A.call('POST', '/api/agents/retire', { worker: 3, handover: 'yes' }), early = await A.call('POST', '/api/agents/reuse', { worker: 3 });
+          ok('ui agents: retire with handover not a boolean → 400; reuse of a live worker → 409 not_retired', badR['http'] === 400 && early['http'] === 409 && early['error']?.check === 'not_retired', JSON.stringify([badR, early]));
+          const handing = cli(['enrol', '--hand-over', '--wait', '60'], { ...relayEnv, SIGELO_IDENTITY: vpsFile });
+          await new Promise((r) => setTimeout(r, 1500));
+          const rt = await A.call('POST', '/api/agents/retire', { worker: 3 });
+          ok('ui agents: retire → retired, its handover asked (it is a contact here)', rt['http'] === 200 && typeof rt['retired'] === 'number' && rt['handover'] === 'asked', JSON.stringify(rt));
+          const ho = await handing;
+          const ready = await until(async () => { const w = (await wl()).workers.find((x) => x.worker === 3) as Ho | undefined; return w?.status === 'retired' && w.handover === 'ready' ? w : undefined; }, 30000);
+          ok('ui agents: its machine hands over (enrol --hand-over, exit 0); the list says retired, handover ready, no enrolment', ho.status === 0 && ho.out.includes('handed over to its operator')
+            && ready !== undefined && ready.enrolling === null && ready.retired === rt['retired'], ho.out.slice(-400) + JSON.stringify(ready));
+          const twice = await A.call('POST', '/api/agents/retire', { worker: 3 }), oldCopy = await cli(['contacts'], { ...relayEnv, SIGELO_IDENTITY: vpsFile });
+          ok('ui agents: retire again → 409 retired; the old copy refuses everything (handed over)', twice['http'] === 409 && twice['error']?.check === 'retired' && oldCopy.status === 1 && oldCopy.out.includes('handed over'), JSON.stringify(twice) + oldCopy.out.slice(-300));
+          const ru = await A.call('POST', '/api/agents/reuse', { worker: 3, name: 'vps3' });
+          ok('ui agents: reuse → a one-time enrol code for worker 3, the same DID (no rotation: it handed over), its handover with it', ru['http'] === 200 && ru['worker'] === 3 && ru['did'] === ec['did']
+            && ru['rotated'] === false && ru['handover'] === true && /^ENROL-/.test(String(ru['code'])) && (await wl()).workers.find((x) => x.worker === 3)?.status === 'pending', JSON.stringify(ru));
+          const v3File = join(H, 'vps3', 'sigelo.local.json');
+          mkdirSync(join(H, 'vps3'), { recursive: true, mode: 0o700 });
+          const j3 = await cli(['init', '--enrol', String(ru['code']), '--wait', '90'], { ...relayEnv, SIGELO_IDENTITY: v3File });
+          const back = await until(async () => { const w = (await wl()).workers.find((x) => x.worker === 3); return w?.status === 'enrolled' && w.contact && w.name === 'vps3' ? w : undefined; }, 30000);
+          ok('ui agents: the new machine takes the code: worker 3 again, the same key (rotation 0), the handover came; the list says enrolled, vps3', j3.status === 0 && back !== undefined
+            && load(v3File).secret === Buffer.from(agentIdentitySeed(KA, 3, 0)).toString('hex') && j3.out.includes('handover: the retired copy\'s state came with it') && back.contact === vps?.contact, j3.out.slice(-600) + JSON.stringify(back));
+          if (back) vps = back;
+          // A reuse's code cancelled: before its key went, retired again on its first date and its handover kept again; once
+          // it may have gone (needs_send: the grant built, its send failed), revoked and nothing kept for it.
+          const HOL = await import(pathToFileURL(join(import.meta.dirname, '..', 'contact', 'handover.mjs')).href) as { seal(s: object, K: Uint8Array, i: number): string; KEEP_S: number };
+          const kpath = join(A.dir, 'me.local.keeper.json'), hpath = join(A.dir, 'me.local.handover.json'), epath = join(A.dir, 'me.local.enrol.json'), t9 = Math.floor(Date.now() / 1000) - 86400;
+          const kj = JSON.parse(readFileSync(kpath, 'utf8')) as { workers: Record<string, object> }, hj = existsSync(hpath) ? JSON.parse(readFileSync(hpath, 'utf8')) as { v: string; workers: Record<string, object> } : { v: 'sigelo-handover/1', workers: {} };
+          for (const i of [9, 10]) {
+            kj.workers[String(i)] = { name: `spare${i}`, n: 0, did: `did:sigelo:zSpare${i}`, original: `did:sigelo:zSpare${i}`, placed: 'remote', at: t9, retired: t9 };
+            hj.workers[String(i)] = { id: String(i % 10).repeat(32), original: `did:sigelo:zSpare${i}`, n: 0, asked: t9, exp: t9 + HOL.KEEP_S, sealed: HOL.seal({ body: { v: 'x' }, sig: 'x' }, KA, i), at: t9 };
+          }
+          writeFileSync(kpath, JSON.stringify(kj)); writeFileSync(hpath, JSON.stringify(hj));
+          const r9 = await A.call('POST', '/api/agents/reuse', { worker: 9 }), r10 = await A.call('POST', '/api/agents/reuse', { worker: 10 });
+          const ej = JSON.parse(readFileSync(epath, 'utf8')) as { issued: Record<string, { needs_send?: number }> };
+          ej.issued[String(r9['id'])]!.needs_send = Math.floor(Date.now() / 1000); writeFileSync(epath, JSON.stringify(ej));
+          const c9 = await A.call('POST', '/api/agents/cancel', { id: r9['id'] }), c10 = await A.call('POST', '/api/agents/cancel', { id: r10['id'] });
+          const kk = (JSON.parse(readFileSync(kpath, 'utf8')) as { workers: Record<string, { revoked?: number; retired?: number; reused?: number }> }).workers;
+          const hk = (JSON.parse(readFileSync(hpath, 'utf8')) as { workers: Record<string, { sealed?: string }> }).workers;
+          ok('ui agents: a reuse cancelled once its grant may have gone (needs_send) → revoked, its handover not kept', r9['handover'] === true && typeof c9['revoked'] === 'number'
+            && typeof kk['9']?.revoked === 'number' && hk['9'] === undefined, JSON.stringify([r9['http'], c9, kk['9'], hk['9']]));
+          ok('ui agents: a reuse cancelled before its key went → retired again on the date it was retired, its handover kept again', r10['handover'] === true && c10['revoked'] === null
+            && kk['10']?.retired === t9 && kk['10']?.reused === undefined && typeof hk['10']?.sealed === 'string', JSON.stringify([c10, kk['10']]));
+          for (const i of ['9', '10']) delete kk[i];
+          writeFileSync(kpath, JSON.stringify({ ...JSON.parse(readFileSync(kpath, 'utf8')), workers: kk }));
+          const hk2 = JSON.parse(readFileSync(hpath, 'utf8')) as { workers: Record<string, object> };
+          delete hk2.workers['10']; writeFileSync(hpath, JSON.stringify(hk2));
+        }
         // A standby: the seat on another device (the list naming another holder): agents are enrolled at the seat only.
         const lp = join(A.dir, 'me.local.devices.json'), keepList = readFileSync(lp, 'utf8'), l = JSON.parse(keepList);
         writeFileSync(lp, JSON.stringify({ ...l, seat: { holder: 'did:sigelo:zElsewhere', epoch: 9 } }));
         const se = await A.call('POST', '/api/agents/enrol-code', { name: 'other' }), sr = await A.call('POST', '/api/agents/revoke', { worker: 3 }), sw = await wl();
+        const sre = await A.call('POST', '/api/agents/retire', { worker: 3 }), sru = await A.call('POST', '/api/agents/reuse', { worker: 3 });
         writeFileSync(lp, keepList);
-        ok('ui agents: the seat elsewhere → enrol-code and revoke 409 seat_elsewhere; the list still reads (seat elsewhere)', se['http'] === 409 && se['error']?.check === 'seat_elsewhere'
-          && sr['http'] === 409 && sr['error']?.check === 'seat_elsewhere' && sw.http === 200 && sw.seat === 'elsewhere', JSON.stringify([se, sr, sw.seat]));
+        ok('ui agents: the seat elsewhere → enrol-code, revoke, retire and reuse 409 seat_elsewhere; the list still reads (seat elsewhere)', se['http'] === 409 && se['error']?.check === 'seat_elsewhere'
+          && sr['http'] === 409 && sr['error']?.check === 'seat_elsewhere' && sre['error']?.check === 'seat_elsewhere' && sru['error']?.check === 'seat_elsewhere' && sw.http === 200 && sw.seat === 'elsewhere', JSON.stringify([se, sr, sre, sru, sw.seat]));
         const rv = await A.call('POST', '/api/agents/revoke', { worker: 3 }), after = (await wl()).workers.find((x) => x.worker === 3);
         const gone = !([...(await A.call('GET', '/api/state'))['groups'].mine] as { did: string }[]).some((c) => c.did === vps?.contact);
         ok('ui agents: revoke → revoked, its contact forgotten, the attestation\'s end said; again → 409 revoked', rv['http'] === 200 && typeof rv['revoked'] === 'number' && rv['forgot'] === vps?.contact
@@ -1276,6 +1502,89 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     && !/^…[\udc00-\udfff]/.test(P.matchIn('😀'.repeat(100) + 'hit', 'hit')?.snippet ?? ''));
 }
 
+// ── inline queries (UI-API.md "Inline queries"): POST /api/inline → sigelo-inline/0 {id, query, chat} to my own agent whose caps
+// said inline: true; its answer on the same label → {rows}, never a message of the history; none in time → {rows: [], timeout: true}.
+{
+  type Ans = { rows?: string[]; timeout?: boolean; error?: string | { check: string } };
+  type Page = { dispatch(m: string, u: URL, b?: unknown): Promise<[number, Ans & { messages?: unknown[] }]> };
+  const { contactModule } = await import('./sigelo-agent-contact.ts');
+  const P = await contactModule<{ makePage(o: object): Page; INLINE_LABEL: string }>('page');
+  const OWN = 'did:sigelo:zScout', OLD = 'did:sigelo:zOldhost', PAL = 'did:sigelo:zPal', sent: { to: string; content: Record<string, string>; label: string }[] = [], deferred: (() => void)[] = [];
+  const person = (d: string, name: string, tier: string) => ({ did: d, name, chain: [d], revoked: false, pair: null, tier, kind: 'agent' });
+  let inbox: Record<string, unknown>[] = [], onEv: (e: unknown) => void = () => {}, status = 'sent';
+  const real: Record<string, unknown> = { contacts: () => ({ contacts: [person(OWN, 'scout', 'own'), person(OLD, 'oldie', 'own'), person(PAL, 'pal', 'friend')], invites: [] }), platform: { files: { read: () => null } }, relay: 'relay.test',
+    send: async (to: string, content: Record<string, string>, o: { label: string }) => { sent.push({ to, content, label: o.label }); return { status, id: 'm1' }; },
+    inbox: async () => { const m = inbox; inbox = []; return { messages: m, events: [], dropped: {} }; } };
+  const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => {}) });
+  const lines: string[] = [];
+  const caps = { fields: [], inline: true };
+  const page = P.makePage({ makeCarrier: (ev: (e: unknown) => void) => { onEv = ev; return carrier; }, link: {}, linksFile: 'links.json', groups: null, groupsFile: 'groups.json', enrolFile: null, codeKind: () => 'invite', unlogged: /^$/,
+    store: { readHistory: () => '', append(l: string) { lines.push(l); }, clearHistory() {}, readData: () => JSON.stringify({ host: { [OWN]: caps, [OLD]: { fields: [] }, [PAL]: caps } }), writeData() {} },
+    hooks: { me: () => ({ did: 'did:sigelo:zMe', original: 'did:sigelo:zMe', chain: ['did:sigelo:zMe'] }), defer: (f: () => void) => { deferred.push(f); }, every() {}, inlineMs: 300 } });
+  const call = async (b: unknown): Promise<[number, Ans]> => { const [s, x] = await page.dispatch('POST', new URL('http://127.0.0.1/api/inline'), b); return [s, x]; };
+  // The agent's answer: delivered as the carrier would (an event, the page's drain).
+  const answer = (content: unknown, from = OWN): void => { inbox.push({ type: 'message', id: 'r1', from, name: 'scout', label: P.INLINE_LABEL, content }); onEv({ type: 'message' }); for (const f of deferred.splice(0)) f(); };
+  const p1 = call({ agent: OWN, query: '  three pizza places ', chat: 'Ana' });
+  await new Promise((r) => setTimeout(r, 30));
+  const q1 = sent[0];
+  answer({ id: q1?.content.id, rows: ['Da Michele', '', 5, 'x'.repeat(300)] });
+  const [s1, a1] = await p1;
+  ok('inline: POST /api/inline → sigelo-inline/0 {id, query, chat} to my agent; its answer → {rows} (blank and non-text rows dropped, each ≤ 200)',
+    s1 === 200 && q1?.to === OWN && q1.label === P.INLINE_LABEL && /^[0-9a-f]{12}$/.test(q1.content.id ?? '') && q1.content.query === 'three pizza places' && q1.content.chat === 'Ana'
+      && JSON.stringify(a1.rows?.map((r) => r.length)) === '[10,200]' && a1.timeout === undefined, JSON.stringify([q1, a1]));
+  ok('inline: the answer is never a message (nothing in the history)', !lines.some((l) => l.includes('Da Michele')), lines.join());
+  const p2 = call({ agent: OWN, query: 'q' });
+  await new Promise((r) => setTimeout(r, 30));
+  answer({ id: sent[1]?.content.id, rows: ['from someone else'] }, PAL);
+  answer({ id: 'ffffffffffff', rows: ['for no query'] });
+  const [s2, a2] = await p2;
+  ok('inline: no answer in time (here 300 ms; 30 s) → {rows: [], timeout: true}; an answer from another contact, or for no waiting query, dropped',
+    s2 === 200 && JSON.stringify(a2) === '{"rows":[],"timeout":true}' && sent[1]?.content.chat === '' && !lines.some((l) => l.includes('someone else') || l.includes('no query')), JSON.stringify(a2));
+  const p3 = call({ agent: OWN, query: 'q' });
+  await new Promise((r) => setTimeout(r, 30));
+  answer({ id: sent[2]?.content.id, rows: [], error: 'down' });
+  ok('inline: the agent\'s error (down, failed, timeout, replaced) passed on', JSON.stringify((await p3)[1]) === '{"rows":[],"error":"down"}');
+  status = 'queued';
+  ok('inline: not at the relay now (queued) → {rows: [], error: unsent} at once', JSON.stringify((await call({ agent: OWN, query: 'q' }))[1]) === '{"rows":[],"error":"unsent"}');
+  status = 'sent';
+  const n0 = sent.length, bad = [await call({ agent: PAL, query: 'q' }), await call({ agent: OLD, query: 'q' }), await call({ agent: OWN, query: '  ' }), await call({ agent: OWN, query: 'x'.repeat(501) }),
+    await call({ agent: OWN, query: 'q', chat: 'a\nb' }), await call({ agent: 'did:sigelo:zNobody', query: 'q' })];
+  ok('inline: refused: not my agent → 409 inline_not_own; an agent whose caps never said inline (an older host) → 409 inline_none; an empty or 501-character query, a chat name with a control → 400; no contact → 404; nothing sent',
+    JSON.stringify(bad.map(([s, x]) => `${s} ${(x.error as { check: string }).check}`)) === '["409 inline_not_own","409 inline_none","400 body","400 body","400 body","404 not_contact"]' && sent.length === n0, JSON.stringify(bad));
+}
+
+// ── replies to a photo, a voice message or a file (carrier.mjs "Replies"): quoted by its label and sha256, which both sides
+// hold alike (a file received has another text: where it was saved), so an older photo is found, not the latest; GET
+// /api/messages says what it was (re.media); POST /api/send re: a photo's n labels it so.
+{
+  type Re = { n: number | null; dir: string; text: string | null; media?: { kind: string; name: string } };
+  type Page = { dispatch(m: string, u: URL, b?: unknown): Promise<[number, { messages?: { n: number; re?: Re }[]; label?: string; error?: { check: string } }]> };
+  const { createHash } = await import('node:crypto');
+  const { contactModule } = await import('./sigelo-agent-contact.ts');
+  const P = await contactModule<{ makePage(o: object): Page }>('page');
+  const A = 'did:sigelo:zAna', sent: unknown[] = [];
+  const person = (d: string, name: string) => ({ did: d, name, chain: [d], revoked: false, pair: null });
+  const real: Record<string, unknown> = { contacts: () => ({ contacts: [person(A, 'ana')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test',
+    sendAll: async (_to: string, texts: string[], o: { label: string }) => { sent.push([texts, o.label]); return [{ id: 'x1', status: 'sent' }]; } };
+  const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => {}) });
+  const h16 = (x: string) => createHash('sha256').update(x).digest('hex').slice(0, 16), sha = (c: string) => c.repeat(64);
+  const ph = (c: string, name: string) => ({ type: 'image/jpeg', data: '/9j/', w: 4, h: 3, sha256: sha(c), size: 2000, name });
+  const lines = [{ n: 1, at: 10, kind: 'in', did: A, text: 'Photo', label: 'sigelo-photo/0', photo: ph('a', 'IMG_1.jpg') },
+    { n: 2, at: 11, kind: 'in', did: A, text: 'Photo', label: 'sigelo-photo/0', photo: ph('b', 'IMG_2.jpg') },
+    { n: 3, at: 12, kind: 'in', did: A, text: 'file plan.pdf (12 bytes), saved at /x/plan.pdf', label: 'sigelo-file/0', file: { name: 'plan.pdf', size: 12, sha256: sha('f'), via: 'relay', transfer: null }, saved: '/x/plan.pdf' },
+    { n: 4, at: 13, kind: 'out', did: A, text: 'the first one', label: `re/${h16(`sigelo-photo/0 ${sha('a')}`)}/r`, status: 'sent' },
+    { n: 5, at: 14, kind: 'out', did: A, text: 'got it', label: `re/${h16(`sigelo-file/0 ${sha('f')}`)}/r`, status: 'sent' }];
+  const page = P.makePage({ makeCarrier: () => carrier, link: {}, linksFile: 'links.json', groups: null, groupsFile: 'groups.json', enrolFile: null, codeKind: () => 'invite', unlogged: /^$/,
+    store: { readHistory: () => lines.map((l) => JSON.stringify(l) + '\n').join(''), append() {}, clearHistory() {}, readData: () => null, writeData() {} },
+    hooks: { me: () => ({ did: 'did:sigelo:zMe', original: 'did:sigelo:zMe', chain: ['did:sigelo:zMe'] }), defer() {}, every() {} } });
+  const [, got] = await page.dispatch('GET', new URL(`http://127.0.0.1/api/messages?contact=${encodeURIComponent(A)}`));
+  const re4 = got.messages?.find((m) => m.n === 4)?.re, re5 = got.messages?.find((m) => m.n === 5)?.re;
+  ok('replies to media: an older photo found by its sha256 (not the latest), a file received by its sha256; re.media says which',
+    re4?.n === 1 && re4.media?.kind === 'photo' && re4.media.name === 'IMG_1.jpg' && re5?.n === 3 && re5.media?.kind === 'file' && re5.media.name === 'plan.pdf', JSON.stringify([re4, re5]));
+  const [st, out] = await page.dispatch('POST', new URL('http://127.0.0.1/api/send'), { to: A, text: 'nice', re: 2 });
+  ok('replies to media: POST /api/send re: a photo\'s n → its label quotes the photo by label and sha256', st === 200 && out.label === `re/${h16(`sigelo-photo/0 ${sha('b')}`)}/r`, JSON.stringify([st, out, sent]));
+}
+
 // ── browse (UI-API.md "Browse"): GET /api/browse over a seeded history: a contact's media (a photo, a picture file), files,
 // voice and links (http and https only, trailing punctuation off, a signed message by its text), newest first; the counts;
 // a page and Load older (before); the index kept up to date as a record comes and dropped with the history; a group's from
@@ -1332,6 +1641,23 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   ok('browse: nothing asked of the carrier (nothing fetched, nothing sent)', called.length === 0, called.join());
   ok('browse: linksIn as a unit (http and https, each once, a bracket and a full stop off)', JSON.stringify(P.linksIn('(https://a.example/p). http://a.example/p https://a.example/p javascript:x')) === '[{"url":"https://a.example/p","host":"a.example"},{"url":"http://a.example/p","host":"a.example"}]',
     JSON.stringify(P.linksIn('(https://a.example/p). http://a.example/p https://a.example/p')));
+}
+
+// ── the agent page's caps (UI-API.md "Agent settings", 2026-12-08): what the page keeps of a host's caps, a new host's and an older one's.
+{
+  type Caps = { fields: { key: string; value: string; run?: string; next?: string }[]; idle?: boolean; version?: string; session?: { info?: { key: string; value: string; items?: string[]; off: string }[] } } | null;
+  const { contactModule } = await import('./sigelo-agent-contact.ts');
+  const P = await contactModule<{ capsOf(c: unknown): Caps }>('page');
+  const SESS = { folder: '/w', home: '/h', root: '/h', started: 1, resumed: true, login: { state: 'signed_in', here: true } };
+  const row = (key: string, value: string, more: object = {}) => ({ key, label: key, value, off: 'Set in Claude Code on its computer', ...more });
+  const fresh = P.capsOf({ fields: [{ key: 'model', value: '', options: [{ value: '', label: 'Default' }], run: 'claude-opus-5-5' }, { key: 'effort', value: '', options: [], off: 'x', run: 'high' }],
+    idle: true, version: '0.1.25', session: { ...SESS, info: [row('version', '2.9.1'), row('tools', '2', { items: ['Bash', 'Read'] }), row('bad key', 'x'), row('mcp', '1', { items: [7] }), { key: 'id', value: 'abc' }] } });
+  ok('agent page caps: a field\'s run kept; idle and version kept; session.info rows kept (a malformed row dropped: a bad key, an item not a string, no label or off)',
+    fresh !== null && fresh.fields[0]?.run === 'claude-opus-5-5' && fresh.idle === true && fresh.version === '0.1.25' && fresh.session?.info?.map((r) => r.key).join() === 'version,tools' && fresh.session.info[1]?.items?.join() === 'Bash,Read', JSON.stringify(fresh));
+  ok('agent page caps: a run over 200 characters → the caps refused (as any field over its size)', P.capsOf({ fields: [{ key: 'effort', value: '', options: [], run: 'y'.repeat(201) }] }) === null);
+  const older = P.capsOf({ fields: [{ key: 'model', value: '', options: [{ value: '', label: 'Default' }] }], note: 'n', session: SESS });
+  ok('agent page caps: an older host\'s (no run, idle, version or info) kept as before; a version that is not one dropped', older !== null && older.fields[0]?.run === undefined && older.idle === undefined && older.version === undefined
+    && older.session !== undefined && older.session.info === undefined && P.capsOf({ fields: [], version: 'x y' })?.version === undefined, JSON.stringify(older));
 }
 
 // ── home groups in the page (design/groups-build.md step 6): test-ui-home.ts, four pages on the in-process relay.

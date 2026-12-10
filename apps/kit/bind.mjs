@@ -30,17 +30,24 @@ const KIT = dirname(fileURLToPath(import.meta.url));
 export const DOCS = ['CEREMONY.md', 'DRILL.md', 'RUNBOOK.md'];
 export const GUARD = 'The vendor never receives, holds, escrows or sees any seed, key, backup.age, share or token of yours — not even "for recovery".';
 
-/** The Monero wordlist from the sigelo package beside the kit or the clone's ts/dist; null if neither. */
+/** Folded for comparison: lower case, NFC, and the same without accents (a Latin list typed without them). */
+const bare = (w) => w.normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC');
+
+/** The Monero wordlists from the sigelo package beside the kit or the clone's ts/dist, one Set per language
+ *  (all twelve with sigelo 0.1.25 or later, English before); null if neither. */
 async function wordlist() {
   let dist;
   try { dist = dirname(createRequire(join(KIT, 'package.json')).resolve('sigelo/dist/offline.js')); } catch { dist = join(KIT, '..', '..', 'ts', 'dist'); }
-  const p = join(dist, 'monero-words.js');
-  return existsSync(p) ? new Set((await import(pathToFileURL(p).href)).MONERO_WORDS) : null;
+  const m = join(dist, 'mnemonic.js'), p = join(dist, 'monero-words.js');
+  const lists = existsSync(m) ? (await import(pathToFileURL(m).href)).MNEMONIC_LANGUAGES.map((l) => l.words)
+    : existsSync(p) ? [(await import(pathToFileURL(p).href)).MONERO_WORDS] : null;
+  return lists && lists.map((ws) => new Set(ws.flatMap((w) => { const x = w.toLowerCase().normalize('NFC'); return [x, bare(x)]; })));
 }
 
 const SECRET_NAME = /(^|[_.-])(seed|mnemonic|words|secret|spend_?key|view_?key|private|token|password|passphrase|keeper_root|root_hex|identity_file)($|[_.-])/i;
 
 /** Every problem with kit.json as key material, as messages. */
+/** `words`: a Set of one wordlist, an array of them (one per language), or null. */
 export function secretProblems(kit, words) {
   const out = [];
   (function walk(v, path) {
@@ -52,10 +59,12 @@ export function secretProblems(kit, words) {
     if (typeof v !== 'string') return;
     if (/\b[0-9a-fA-F]{64}\b/.test(v)) out.push(`${path}: holds 64 hex characters, the shape of a key`);
     if (/AGE-SECRET-KEY-/i.test(v)) out.push(`${path}: holds an age identity`);
-    const toks = v.toLowerCase().split(/[^a-z]+/).filter(Boolean);
-    let run = 0, max = 0;
-    for (const w of toks) { run = (words ? words.has(w) : /^[a-z]{3,12}$/.test(w)) ? run + 1 : 0; max = Math.max(max, run); }
-    if (max >= (words ? 6 : 12)) out.push(`${path}: holds ${max} seed words in a row`);
+    // A seed is in one language: the longest run of one list's words (any of the twelve), or without lists any run of short words.
+    const toks = v.toLowerCase().normalize('NFC').split(/[^\p{L}\p{M}]+/u).filter(Boolean);
+    const runOf = (has) => { let run = 0, max = 0; for (const w of toks) { run = has(w) ? run + 1 : 0; max = Math.max(max, run); } return max; };
+    const sets = words instanceof Set ? [words] : words;
+    const max = sets ? Math.max(...sets.map((l) => runOf((w) => l.has(w) || l.has(bare(w))))) : runOf((w) => /^[a-z]{3,12}$/.test(w));
+    if (max >= (sets ? 6 : 12)) out.push(`${path}: holds ${max} seed words in a row`);
   })(kit, '');
   return out;
 }

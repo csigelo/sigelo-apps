@@ -9,12 +9,14 @@
 //                          → { items: [Item], sent: [{ rid, status, id?, check? }], records: n, rest: [msg] }
 //   await sb.send({ to, label?, content })  a message through the seat → { rid, status: 'waiting' } (status 'queued':
 //                          this device is offline; either way the request waits, at the relay or here, for the seat)
-//   await sb.edit(k, val)  an edit of mine (sync.mjs deviceEdit: agent/* and group/* refused sync_seat_only), sent at once
+//   await sb.edit(k, val, { after? })  an edit of mine (sync.mjs deviceEdit: agent/* and group/* refused sync_seat_only), sent
+//                          at once; after: the changed record's t, so this edit's t is later even within its second
 //   await sb.fetch(id)     a mirrored file's bytes asked of the seat
 //   await sb.push()        my edits not acked yet; a state-ask when this device has no records yet
 //   sb.contacts()          the contacts as records give them, in the shape carrier.contacts() lists them
 //   sb.seat()              { name, order? } of the device holding the seat (seat(): the host's, from its list; order: the
-//                          list's device DIDs, for the merge's ties); sb.operator(): the operator's original DID
+//                          list's device DIDs, for the merge's ties); sb.operator(): the operator's original DID; sb.self():
+//                          this device's DID
 // History records (itemRecord): a mirrored Item as the page's history keeps a message ({ kind: in | out, did, text, …,
 // mid: the Item's id }); a file's metadata with `fetch` (its id), never its bytes; a group's message { kind: group, gid, dir }.
 import { DEVICE_LABEL, DEVICE_SEND } from './carrier.mjs';
@@ -57,6 +59,7 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
   const sb = {
     seat: () => seat(),
     operator: () => operator(),
+    self: () => self(),
     records: () => read(),
     contacts() {
       const st = read();
@@ -94,8 +97,9 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
         throw e;
       }
     },
-    async edit(k, val) {
-      const rec = withStore((st) => SY.deviceEdit(st, k, val, { by: self(), now: clock(), order: order() }));
+    async edit(k, val, { after = 0 } = {}) {
+      // after: the t of the record this edit changes (an acknowledgement in the same second still wins: t after + 1).
+      const rec = withStore((st) => SY.deviceEdit(st, k, val, { by: self(), now: Math.max(clock(), after + 1), order: order() }));
       await sb.push();
       return rec;
     },

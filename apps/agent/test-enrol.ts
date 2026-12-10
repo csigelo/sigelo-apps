@@ -18,7 +18,7 @@ import { createServer, connect, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { decodeKey, did, keygen, verify } from 'sigelo';
+import { decodeKey, did, keygen, sign, verify } from 'sigelo';
 import * as keys from 'sigelo/dist/keys.js';
 import { agentIdentitySeed, identitySeed, keeperRoot, newRoot, recoveryCommitment, rootFromMnemonic } from 'sigelo/dist/keys.js';
 // Monero's twelve word languages where the installed sigelo has them (0.1.25 or later); English only with 0.1.24.
@@ -89,6 +89,7 @@ async function enrolOn(home: string, args: string[], machineArgs: string[] = [])
 const OP = mkdtempSync(join(tmpdir(), 'sigelo-enrol-op-')), SRV = mkdtempSync(join(tmpdir(), 'sigelo-enrol-srv-')), THIRD = mkdtempSync(join(tmpdir(), 'sigelo-enrol-3-'));
 const FOURTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-4-')), FIFTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-5-')), OTHER = mkdtempSync(join(tmpdir(), 'sigelo-enrol-x-'));
 const SIXTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-6-')), SEVENTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-7-')), EIGHTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-8-'));
+const NINTH = mkdtempSync(join(tmpdir(), 'sigelo-enrol-9-')), FRIEND = mkdtempSync(join(tmpdir(), 'sigelo-enrol-f-'));
 const human = join(OP, '.config', 'sigelo', 'me.local.json'), agentFile = (h: string): string => join(h, '.config', 'moadim', 'sigelo.local.json');
 const contactsOf = (f: string) => (JSON.parse(readFileSync(f.replace(/\.json$/, '.contacts.json'), 'utf8')) as { contacts: Record<string, { did: string; current_did: string; revoked: boolean; tier: string; tier_by?: string; name: string; enrolled?: unknown }> }).contacts;
 // The operator's `contacts` verb: each contact's ours, tier and tier_by, and the lines for people.
@@ -340,11 +341,13 @@ try {
     verbose('cancel: machine joins', cm); verbose('cancel: operator sees the pairing', co);
     // Joined now, words pending (the run that joined cut off): enrol --finish says the joined line with the four words,
     // and says it again at every run at that step, as enrol status does.
-    const joined = /joined (did:sigelo:\w+) through the enrol code \(four words, only if your operator asks: ([a-z]+ [a-z]+ [a-z]+ [a-z]+)\)/;
+    // The words' numbers beside them (design/words-l10n.md W3): each word's place in BIP-39, read when the two sides' languages differ.
+    const joined = /joined (did:sigelo:\w+) through the enrol code \(four words, only if your operator asks: ([a-z]+ [a-z]+ [a-z]+ [a-z]+) \(numbers (\d{4} \d{4} \d{4} \d{4})\)\)/;
+    const { numbersOf } = await import(pathToFileURL(join(import.meta.dirname, '..', 'contact', 'short.mjs')).href) as { numbersOf(w: string): string | null };
     const f1 = await cli(EIGHTH, ['enrol', '--finish', '--wait', '2']), f2 = await cli(EIGHTH, ['enrol', '--finish', '--wait', '1']), ws = await cli(EIGHTH, ['enrol', 'status']);
     const w1 = joined.exec(f1.stderr), wj = JSON.parse(ws.stdout || '[]') as { step: string; words?: string }[];
-    ok(`joined, words pending: enrol --finish says "joined <operator> through the enrol code (four words, …: ${w1?.[2]})", again at the next run; enrol status the same line, step words`,
-      w1 !== null && w1[1] === opDid && joined.exec(f2.stderr)?.[2] === w1[2] && joined.exec(ws.stderr)?.[2] === w1[2] && ws.stderr.includes('enrol: step: joined, words pending:')
+    ok(`joined, words pending: enrol --finish says "joined <operator> through the enrol code (four words, …: ${w1?.[2]} (numbers ${w1?.[3]}))", again at the next run; enrol status the same line, step words`,
+      w1 !== null && w1[1] === opDid && w1[3] === numbersOf(w1[2]!) && joined.exec(f2.stderr)?.[2] === w1[2] && joined.exec(ws.stderr)?.[2] === w1[2] && ws.stderr.includes('enrol: step: joined, words pending:')
       && wj[0]?.step === 'words' && wj[0].words === w1[2], f1.stderr + f2.stderr + ws.stdout + ws.stderr);
     const cx = await cli(OP, ['enrol', '--cancel', 'gone']), cf = await cli(EIGHTH, ['enrol', '--finish', '--wait', '30']), cs = await cli(EIGHTH, ['enrol', 'status']);
     verbose('cancel', cx); verbose('cancel: machine finishes', cf);
@@ -421,13 +424,96 @@ try {
   const back1 = await cli(OP, ['keeper', '--from-words'], { input: words });
   ok('lost again: keeper --from-words restores rotation 1 (n from the keeper file)', back1.status === 0 && meDid() === rootId(1).did, back1.stderr);
 
+  // Retire, reuse (ENROL.md "Retire, reuse"; design/did-reuse.md). Worker 2 (lazy, on FIFTH) pairs with a friend, is
+  // retired live (it hands over by enrol --hand-over there) and placed again on NINTH with its handover: the same DID, no
+  // rotation, the friend among its contacts and its message there. Worker 3 (four, here) retired key-only, reused --here:
+  // rotation 1. Refusals: --reuse of a live worker, --restore of a retired one, --reuse of a revoked one.
+  {
+    await cli(FRIEND, ['init', '--no-recovery']);
+    const inv = await cli(FRIEND, ['invite', '--name', 'lazy']), code = inv.stdout.trim().split('\n')[0]!;
+    await cli(FIFTH, ['accept', code, '--name', 'friend', '--wait', '2']);
+    for (let k = 0; k < 4 && !Object.values(contactsOf(agentFile(FIFTH))).some((c) => c.name === 'friend' && !c.revoked && (c as { pair_key?: string }).pair_key); k++) {
+      await cli(FRIEND, ['inbox', '--wait', '3']); await cli(FIFTH, ['inbox', '--wait', '3']);
+    }
+    const friendDid = (JSON.parse((await cli(FRIEND, ['whoami'])).stdout || '{}') as { did?: string }).did ?? '';
+    ok('worker 2 paired with a friend before it retires', Boolean(contactsOf(agentFile(FIFTH))[friendDid]?.name), JSON.stringify(contactsOf(agentFile(FIFTH))));
+    const notRetired = await cli(OP, ['enrol', '--reuse', '2']);
+    ok('enrol --reuse of a worker not retired: refused (exit 1), names --retire', notRetired.status === 1 && notRetired.stderr.includes('enrol --retire 2'), notRetired.stderr);
+    const ret = cli(OP, ['enrol', '--retire', 'lazy', '--wait', '60']);
+    await new Promise((r) => setTimeout(r, 3000));
+    const ho = await cli(FIFTH, ['enrol', '--hand-over', '--wait', '60']), rt = await ret;
+    verbose('retire', rt); verbose('hand-over', ho);
+    ok('enrol --retire lazy, live: asked; enrol --hand-over there answers, exit 0; the operator keeps it (handover ready)', rt.status === 0 && ho.status === 0
+      && (JSON.parse(rt.stdout || '{}') as { handover?: string }).handover === 'ready' && rt.stderr.includes('retired and handed over') && ho.stderr.includes('handed over to its operator'), rt.stdout + rt.stderr + ho.stderr);
+    const k2 = JSON.parse(readFileSync(kfile, 'utf8')) as { workers: Record<string, { retired?: number }> }, kept = human.replace(/\.json$/, '.handover.json');
+    ok('the roster marks it retired; the snapshot is kept sealed beside the operator identity, 0600', typeof k2.workers['2']?.retired === 'number' && existsSync(kept) && (statSync(kept).mode & 0o777) === 0o600
+      && !readFileSync(kept, 'utf8').includes(friendDid), readFileSync(kept, 'utf8').slice(0, 300));
+    const again2 = await cli(OP, ['enrol', '--retire', '2', '--wait', '2']);
+    ok('enrol --retire again, the handover kept: said, nothing asked again, still ready', again2.status === 0 && (JSON.parse(again2.stdout || '{}') as { handover?: string }).handover === 'ready'
+      && again2.stderr.includes('its handover is kept here') && !again2.stderr.includes('asked'), again2.stderr);
+    const oldCopy = await cli(FIFTH, ['contacts']), oldWatch = await cli(FIFTH, ['watch']);
+    ok('the old copy refuses after the handover (handed_over), and its watch does not start (exit 20: a service parks)', oldCopy.status === 1 && oldCopy.stderr.includes('handed over') && oldWatch.status === 20 && oldWatch.stderr.includes('was handed over') && oldWatch.stderr.includes('parked'), oldCopy.stderr + oldWatch.stderr);
+    const rs = await cli(OP, ['enrol', '--restore', '2', '--here']);
+    ok('enrol --restore of a retired worker: refused (exit 1), names --reuse', rs.status === 1 && rs.stderr.includes('enrol --reuse 2'), rs.stderr);
+    await cli(FRIEND, ['send', 'lazy', 'still there?']);
+    const e9 = await enrolOn(NINTH, ['--reuse', '2', '--name', 'lazy2']);
+    const r9 = JSON.parse(e9.m.stdout || '{}') as { did?: string }, c9 = existsSync(agentFile(NINTH)) ? contactsOf(agentFile(NINTH)) : {};
+    ok('enrol --reuse 2 onto another machine: the same DID, no rotation, the handover came (the friend is its contact)', e9.op.status === 0 && e9.m.status === 0 && r9.did === w2.did
+      && Boolean(c9[friendDid]) && e9.m.stderr.includes('handover: the retired copy\'s state came with it') && e9.op.stderr.includes('its handover comes with it'), e9.op.stderr + e9.m.stderr + JSON.stringify(Object.keys(c9)));
+    const in9 = await cli(NINTH, ['inbox', '--wait', '5']);
+    ok('the friend\'s message from while no copy ran reaches the new copy', in9.stdout.includes('still there?'), in9.stdout + in9.stderr);
+    const k3 = JSON.parse(readFileSync(kfile, 'utf8')) as { workers: Record<string, { retired?: number; name: string; n: number; reused?: number }> };
+    ok('the roster: worker 2 live again as lazy2, rotation 0, no retired mark; the kept snapshot used up', k3.workers['2']?.retired === undefined && k3.workers['2']?.name === 'lazy2' && k3.workers['2']?.n === 0
+      && typeof k3.workers['2']?.reused === 'number' && !readFileSync(kept, 'utf8').includes('"2"'), JSON.stringify(k3.workers['2']));
+    // Key only: worker 3 (four, here, no contact) retired without a handover; reused --here at rotation 1.
+    const r3 = await cli(OP, ['enrol', '--retire', '3']);
+    ok('enrol --retire of a worker with no contact here: retired, no handover, said plainly', r3.status === 0 && (JSON.parse(r3.stdout || '{}') as { handover?: string }).handover === 'none'
+      && r3.stderr.includes('its contacts must pair again'), r3.stderr);
+    rmSync(join(OP, '.config', 'moadim', 'sigelo.four.local.json'));
+    const u3 = await cli(OP, ['enrol', '--reuse', 'four', '--here', '--name', 'four2']);
+    ok('enrol --reuse four --here without a handover: rotation 1 (its next key), the same original DID, said first', u3.status === 0 && (JSON.parse(u3.stdout || '{}') as { did?: string; original?: string }).did === derived(3, 1).did
+      && (JSON.parse(u3.stdout || '{}') as { original?: string }).original === derived(3, 0).did && u3.stderr.includes('no handover kept for four'), u3.stderr);
+    const rv = await cli(OP, ['enrol', '--revoke', 'four2']), ru = await cli(OP, ['enrol', '--reuse', '3']);
+    ok('enrol --revoke four2: revoked; --reuse of it refused (revoked, never placed again)', rv.status === 0 && (JSON.parse(rv.stdout || '{}') as { revoked?: number }).revoked !== undefined
+      && ru.status === 1 && ru.stderr.includes('never placed again'), rv.stderr + ru.stderr);
+  }
+  // A cluster worker (CLUSTER.md "One DID on several nodes"): --cluster marked in the roster and carried into the machine's file; a
+  // worker enrolled without it refuses the device verbs (cluster_off), with the hint to enrol it again.
+  {
+    const CL = mkdtempSync(join(tmpdir(), 'sigelo-enrol-cl-')), ecl = await enrolOn(CL, ['--name', 'cw', '--cluster']);
+    const ros = (JSON.parse(readFileSync(human.replace(/\.json$/, '.keeper.json'), 'utf8')) as { workers: Record<string, { name: string; cluster?: boolean }> }).workers;
+    ok('enrol --cluster: the roster entry and the machine\'s worker file carry cluster: true; others do not', ecl.m.status === 0 && Object.values(ros).some((w) => w.name === 'cw' && w.cluster === true)
+      && (JSON.parse(readFileSync(agentFile(CL), 'utf8')) as { cluster?: boolean }).cluster === true && Object.values(ros).some((w) => w.name === 'vps' && w.cluster === undefined), ecl.op.stderr + ecl.m.stderr);
+    const off = await cli(SRV, ['device', 'add', '--name', 'x', '--identity', agentFile(SRV), '--yes-words-checked']);
+    ok('device add on a worker enrolled without --cluster: cluster_off, exit 1, "enrols it again with --cluster"', off.status === 1 && off.stderr.includes('cluster_off') && off.stderr.includes('again with --cluster'), off.stderr);
+    // Retired and reused, a cluster worker stays one: the roster entry and the reused file keep cluster: true.
+    const rc = await cli(OP, ['enrol', '--retire', 'cw', '--no-handover']);
+    // Its handover kept: its FULL nodes still hold its key, so it comes back with its next key; --no-rotate only once its
+    // node list shows every FULL node revoked (none known here: refused).
+    const ci = Number(Object.entries((JSON.parse(readFileSync(human.replace(/\.json$/, '.keeper.json'), 'utf8')) as { workers: Record<string, { name: string }> }).workers).find(([, w]) => w.name === 'cw')![0]);
+    const HO = await import(pathToFileURL(join(import.meta.dirname, '..', 'contact', 'handover.mjs')).href) as unknown as { seal(s: unknown, K: Uint8Array, i: number): string; makeSnapshot(o: object): unknown; kept(f: string, now: number, fn: (x: { workers: Record<string, object> }) => void): void; KEEP_S: number };
+    const cw0 = derived(ci, 0), tnow = Math.floor(Date.now() / 1000), hoId = 'c'.repeat(32);
+    const snap = HO.makeSnapshot({ id: hoId, worker: ci, original: cw0.did, signer: cw0.did, now: tnow, files: { store: null, state: null, log: null }, identity: { attestations: [], issuers: [], bindings: [] }, sign: (b: object) => sign(cw0.secret, b) });
+    HO.kept(human.replace(/\.json$/, '.handover.json'), tnow, (x) => { x.workers[String(ci)] = { id: hoId, original: cw0.did, n: 0, asked: tnow, exp: tnow + HO.KEEP_S, sealed: HO.seal(snap, K, ci), at: tnow }; });
+    const nr = await cli(OP, ['enrol', '--reuse', 'cw', '--here', '--name', 'cw2', '--no-rotate']);
+    ok('enrol --reuse --no-rotate of a cluster worker whose node list is unknown: refused cluster_full (exit 1)', nr.status === 1 && nr.stderr.includes('cluster worker whose node list is not known here'), nr.stderr);
+    const uc = await cli(OP, ['enrol', '--reuse', 'cw', '--here', '--name', 'cw2']);
+    ok('enrol --reuse of a cluster worker with its handover kept: its next key (rotation 1), said why', uc.status === 0 && (JSON.parse(uc.stdout || '{}') as { did?: string }).did === derived(ci, 1).did
+      && uc.stderr.includes('is a cluster worker: its FULL nodes keep its key'), uc.stdout + uc.stderr);
+    const ros2 = (JSON.parse(readFileSync(human.replace(/\.json$/, '.keeper.json'), 'utf8')) as { workers: Record<string, { name: string; cluster?: boolean }> }).workers;
+    const cw2 = join(OP, '.config', 'moadim', 'sigelo.cw2.local.json');
+    ok('enrol --retire then --reuse of a cluster worker: the roster entry and its new file keep cluster: true', rc.status === 0 && uc.status === 0 && Object.values(ros2).some((w) => w.name === 'cw2' && w.cluster === true)
+      && existsSync(cw2) && (JSON.parse(readFileSync(cw2, 'utf8')) as { cluster?: boolean }).cluster === true, rc.stderr + uc.stderr);
+    rmSync(CL, { recursive: true, force: true });
+  }
+
   // The relay saw no key in clear: not the workers' seeds, not K (hex, base64, base64url, raw).
   const all = Buffer.concat(seen), forms = (b: Uint8Array): Buffer[] => [Buffer.from(Buffer.from(b).toString('hex')), Buffer.from(Buffer.from(b).toString('base64')), Buffer.from(Buffer.from(b).toString('base64url')), Buffer.from(b)];
-  const leaked = [w0.seed, w01.seed, w2.seed, rootId(0).seed, rootId(1).seed, K, S].flatMap(forms).filter((f) => all.includes(f));
+  const leaked = [w0.seed, w01.seed, w2.seed, derived(3, 1).seed, rootId(0).seed, rootId(1).seed, K, S].flatMap(forms).filter((f) => all.includes(f));
   ok(`the relay received ${all.length} bytes from clients, none of them a worker key, the operator key, K or S in clear`, all.length > 10000 && leaked.length === 0);
 } finally {
   await relay.close();
   pm.s.close(); ph.s.close();
-  for (const d of [D, OP, SRV, THIRD, FOURTH, FIFTH, SIXTH, SEVENTH, EIGHTH, OTHER]) rmSync(d, { recursive: true, force: true });
+  for (const d of [D, OP, SRV, THIRD, FOURTH, FIFTH, SIXTH, SEVENTH, EIGHTH, NINTH, FRIEND, OTHER]) rmSync(d, { recursive: true, force: true });
 }
 done(import.meta.filename);

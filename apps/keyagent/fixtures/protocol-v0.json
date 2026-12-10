@@ -205,6 +205,11 @@
           "reply": "{\"ok\":true,\"sig\":\"zBMC7sEKSagTUbbeo3qDnCZ59ebHKF9d3PbQgL5nsY8WzB4KXAUHhmXQRssJf51xVPjjf5euLLmN3M34GtaNKeXA\"}"
         },
         {
+          "name": "sign sigelo-group/2 contact",
+          "request": "{\"op\":\"sign\",\"did\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"body\":{\"v\":\"sigelo-group/2\",\"typ\":\"contact\",\"gid\":\"abababababababababababababababab\",\"mid\":\"cdcdcdcdcdcdcdcd\",\"iat\":1790000000,\"from\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"epoch\":1,\"at\":7}}",
+          "reply": "{\"ok\":true,\"sig\":\"z5WhCgvTS1hCoM2bbcG4BV3Rd9n9eA3Wm6dQ74cn79ahqqXcvM9eyRfKw4gGg3hts9VnwmikmJv9hwKhZH57fEoFy\"}"
+        },
+        {
           "name": "sign sigelo-group/2 answer",
           "request": "{\"op\":\"sign\",\"did\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"body\":{\"v\":\"sigelo-group/2\",\"typ\":\"answer\",\"gid\":\"abababababababababababababababab\",\"mid\":\"cdcdcdcdcdcdcdcd\",\"iat\":1790000000,\"from\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"epoch\":1,\"at\":7}}",
           "reply": "{\"ok\":true,\"sig\":\"z3e6i4LSNUWfsgFitdvmV5KdESG5M16WSSmEsUkL92nMHqcugeYVKNTsR4Thv322BFoiYW5FKT2oZtto3FQybhsNP\"}"

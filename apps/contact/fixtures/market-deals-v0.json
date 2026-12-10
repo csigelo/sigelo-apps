@@ -1,0 +1,660 @@
+{
+  "_note": "A seller's <base>.deals.json as settle.mjs writes it (gen-market-deals.mjs); did: the seller's original DID.",
+  "did": "did:sigelo:zAKMqYBZPNrfJUJSwevpWU3enqzqBBEiiGwzdNbshKF1a",
+  "file": {
+    "v": "sigelo-deals/0",
+    "seq": 25,
+    "inv_seq": 3,
+    "settings": {},
+    "deals": {
+      "00e5d3ee61d347c1": {
+        "id": "00e5d3ee61d347c1",
+        "role": "seller",
+        "peer": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+        "listing": "k/11111111111111111111111111111111",
+        "lines": [
+          {
+            "entry": "e7k2",
+            "title": "Code review",
+            "cat": "unspsc:81111500",
+            "unit": "task",
+            "qty": 1,
+            "gross": "1890",
+            "vat_rate": 7,
+            "total": "1890"
+          }
+        ],
+        "settle": "prepay",
+        "currency": "EUR",
+        "total_gross": "1890",
+        "buyer": {
+          "name": "buyer"
+        },
+        "state": "done",
+        "history": [
+          {
+            "state": "draft",
+            "at": 1764000000
+          },
+          {
+            "state": "signed",
+            "at": 1764000000
+          },
+          {
+            "state": "invoiced",
+            "at": 1764000000
+          },
+          {
+            "state": "paid",
+            "at": 1764000000
+          },
+          {
+            "state": "released",
+            "at": 1764000000
+          },
+          {
+            "state": "delivered",
+            "at": 1764000000
+          },
+          {
+            "state": "done",
+            "at": 1764000000
+          }
+        ],
+        "at": 1764000000,
+        "agreement": "c73e28135830d4cf8913d519962a81da85ab3f813cd1e8ebb2ba96d9d6ef3298",
+        "ag": {
+          "body": {
+            "v": "sigelo-agreement/0",
+            "listing": "k/11111111111111111111111111111111",
+            "entry": "e7k2",
+            "seller": "did:sigelo:zAKMqYBZPNrfJUJSwevpWU3enqzqBBEiiGwzdNbshKF1a",
+            "buyer": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+            "gross": "1890",
+            "vat_rate": 7,
+            "currency": "EUR",
+            "deliverable": {
+              "kind": "result"
+            },
+            "deadline": 1765209600,
+            "settle": {
+              "kind": "prepay"
+            },
+            "iat": 1764000000
+          },
+          "sigs": {
+            "seller": "z2m7GZjTLd9cGqXPPGhjqxqfTAZysREvFHeccVmjdxWVbxV9YZV8qssuwLo5KvZP9f9c7zcnbmTZn5Qb8KG2XQTVs",
+            "buyer": "zVzJszX6BhL68qvGJKiM6VYW1V9AWdVXNxhfGEfNgtFVNqVKknm8CTMBbycoUmn8VcDKxLRHExQKYfnhGWEsEYRy"
+          },
+          "bundles": {
+            "seller": {
+              "v": "sigelo/0",
+              "typ": "bundle",
+              "genesis": {
+                "v": "sigelo/0",
+                "typ": "genesis",
+                "key": "z6MknZaS1e5jfoZqwogjLbqRPsGA9mYwVpUnXRJoTV8LMr83",
+                "recovery": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "created": "2026-10-01T00:00:00Z",
+                "nonce": "zCtLKDdSPyhqZZpKkGVmU5X"
+              },
+              "rotations": [],
+              "bindings": [],
+              "attestations": [],
+              "issuers": []
+            },
+            "buyer": {
+              "v": "sigelo/0",
+              "typ": "bundle",
+              "genesis": {
+                "v": "sigelo/0",
+                "typ": "genesis",
+                "key": "z6MkjNyysdqXSWXQibtFjqPJ2Pn4RnWxHv642eWmeHPypCcm",
+                "recovery": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "created": "2026-10-01T00:00:00Z",
+                "nonce": "zXg9K7kDz7hScyoY3RhNihs"
+              },
+              "rotations": [],
+              "bindings": [],
+              "attestations": [],
+              "issuers": []
+            }
+          }
+        },
+        "invoice": "d38246e105cab3e48674c3e21864a122",
+        "deadline": 1765209600,
+        "paid": {
+          "method": "transfer",
+          "ref": "SEPA 00e5d3ee61d347c1",
+          "at": 1764000000,
+          "receipt": {
+            "body": {
+              "v": "sigelo-receipt/0",
+              "did": "did:sigelo:zAKMqYBZPNrfJUJSwevpWU3enqzqBBEiiGwzdNbshKF1a",
+              "order": "00e5d3ee61d347c1",
+              "invoice": "INV-000001",
+              "agreement": "c73e28135830d4cf8913d519962a81da85ab3f813cd1e8ebb2ba96d9d6ef3298",
+              "method": "transfer",
+              "ref": "SEPA 00e5d3ee61d347c1",
+              "total_gross": "1890",
+              "currency": "EUR",
+              "iat": 1764000000
+            },
+            "sig": "z5NkwKJuw1MG51sxh2R1MYD8XiFGxkxNjykHTQrFzdnH88CtCZifSXTrXccEUBvBJKQdE97oJGhr7QifpXbmAg6jn",
+            "bundle": {
+              "v": "sigelo/0",
+              "typ": "bundle",
+              "genesis": {
+                "v": "sigelo/0",
+                "typ": "genesis",
+                "key": "z6MknZaS1e5jfoZqwogjLbqRPsGA9mYwVpUnXRJoTV8LMr83",
+                "recovery": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "created": "2026-10-01T00:00:00Z",
+                "nonce": "zCtLKDdSPyhqZZpKkGVmU5X"
+              },
+              "rotations": [],
+              "bindings": [],
+              "attestations": [],
+              "issuers": []
+            }
+          }
+        },
+        "claim": null,
+        "shipped": null,
+        "release": {
+          "mode": "file",
+          "sha256": "4b81d3ffe7f5d9f2182f873835af866a917003590dd81cde3fa54ee94159debf",
+          "at": 1764000000
+        },
+        "delivered": {
+          "at": 1764000000,
+          "sha256": "4b81d3ffe7f5d9f2182f873835af866a917003590dd81cde3fa54ee94159debf",
+          "match": true
+        },
+        "fact": null,
+        "escrow": null,
+        "seq": 9,
+        "accepted": {
+          "body": {
+            "v": "sigelo-accepted/0",
+            "did": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+            "agreement": "c73e28135830d4cf8913d519962a81da85ab3f813cd1e8ebb2ba96d9d6ef3298",
+            "sha256": "4b81d3ffe7f5d9f2182f873835af866a917003590dd81cde3fa54ee94159debf",
+            "iat": 1764000000
+          },
+          "sig": "z2b75nUH7i6Ah6SXZKTWdVt1jE9JYPBgbBYosMft78Tfue8ERBxwSP7kva2ybDQy1eJQVhuY7z6JAjH7PXTyS1T2",
+          "bundle": {
+            "v": "sigelo/0",
+            "typ": "bundle",
+            "genesis": {
+              "v": "sigelo/0",
+              "typ": "genesis",
+              "key": "z6MkjNyysdqXSWXQibtFjqPJ2Pn4RnWxHv642eWmeHPypCcm",
+              "recovery": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+              "created": "2026-10-01T00:00:00Z",
+              "nonce": "zXg9K7kDz7hScyoY3RhNihs"
+            },
+            "rotations": [],
+            "bindings": [],
+            "attestations": [],
+            "issuers": []
+          }
+        }
+      },
+      "30e1ecb1c40d2633": {
+        "id": "30e1ecb1c40d2633",
+        "role": "seller",
+        "peer": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+        "listing": "k/11111111111111111111111111111111",
+        "lines": [
+          {
+            "entry": "beans",
+            "title": "Coffee, 1 kg",
+            "cat": "unspsc:50201706",
+            "unit": "piece",
+            "qty": 2,
+            "gross": "1890",
+            "vat_rate": 7,
+            "total": "3780"
+          }
+        ],
+        "settle": "prepay",
+        "currency": "EUR",
+        "total_gross": "3780",
+        "buyer": {
+          "name": "buyer"
+        },
+        "state": "done",
+        "history": [
+          {
+            "state": "ordered",
+            "at": 1764086400
+          },
+          {
+            "state": "invoiced",
+            "at": 1764086400
+          },
+          {
+            "state": "paid",
+            "at": 1764086400
+          },
+          {
+            "state": "shipped",
+            "at": 1764086400
+          },
+          {
+            "state": "delivered",
+            "at": 1764086400
+          },
+          {
+            "state": "done",
+            "at": 1764086400
+          }
+        ],
+        "at": 1764086400,
+        "agreement": null,
+        "ag": null,
+        "invoice": "8b04c98803db009d3cd3507b0a43d5a0",
+        "deadline": 1765296000,
+        "paid": {
+          "method": "transfer",
+          "ref": "SEPA 2",
+          "at": 1764086400,
+          "receipt": {
+            "body": {
+              "v": "sigelo-receipt/0",
+              "did": "did:sigelo:zAKMqYBZPNrfJUJSwevpWU3enqzqBBEiiGwzdNbshKF1a",
+              "order": "30e1ecb1c40d2633",
+              "invoice": "INV-000002",
+              "agreement": null,
+              "method": "transfer",
+              "ref": "SEPA 2",
+              "total_gross": "3780",
+              "currency": "EUR",
+              "iat": 1764086400
+            },
+            "sig": "z29ND5wevyHNgnRAes9B2FM3TUZTBYy8oqthqzjuhm6QdVkdzXUvgKwmYjrQEc2Vq81HJ8gRgd4uumVjcmKd3NaTP",
+            "bundle": {
+              "v": "sigelo/0",
+              "typ": "bundle",
+              "genesis": {
+                "v": "sigelo/0",
+                "typ": "genesis",
+                "key": "z6MknZaS1e5jfoZqwogjLbqRPsGA9mYwVpUnXRJoTV8LMr83",
+                "recovery": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "created": "2026-10-01T00:00:00Z",
+                "nonce": "zCtLKDdSPyhqZZpKkGVmU5X"
+              },
+              "rotations": [],
+              "bindings": [],
+              "attestations": [],
+              "issuers": []
+            }
+          }
+        },
+        "claim": null,
+        "shipped": {
+          "carrier": "DHL",
+          "tracking": null,
+          "at": 1764086400
+        },
+        "release": null,
+        "delivered": {
+          "at": 1764086400,
+          "match": true
+        },
+        "fact": null,
+        "escrow": null,
+        "seq": 16
+      },
+      "ef9ba9de7a7b3da2": {
+        "id": "ef9ba9de7a7b3da2",
+        "role": "seller",
+        "peer": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+        "listing": "k/11111111111111111111111111111111",
+        "lines": [
+          {
+            "entry": "e7k2",
+            "title": "Code review",
+            "cat": "unspsc:81111500",
+            "unit": "task",
+            "qty": 1,
+            "gross": "1890",
+            "vat_rate": 7,
+            "total": "1890"
+          }
+        ],
+        "settle": "escrow",
+        "currency": "EUR",
+        "total_gross": "1890",
+        "buyer": {
+          "name": "buyer"
+        },
+        "state": "missed",
+        "history": [
+          {
+            "state": "draft",
+            "at": 1764086400
+          },
+          {
+            "state": "signed",
+            "at": 1764086400
+          },
+          {
+            "state": "funded",
+            "at": 1764086461
+          },
+          {
+            "state": "missed",
+            "at": 1764259261
+          }
+        ],
+        "at": 1764086400,
+        "agreement": "5242fd1c35732c4b4caa9b7002736fae30cb3269579897030153d48438eaaea8",
+        "ag": {
+          "body": {
+            "v": "sigelo-agreement/0",
+            "listing": "k/11111111111111111111111111111111",
+            "entry": "e7k2",
+            "seller": "did:sigelo:zAKMqYBZPNrfJUJSwevpWU3enqzqBBEiiGwzdNbshKF1a",
+            "buyer": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+            "gross": "1890",
+            "vat_rate": 7,
+            "currency": "EUR",
+            "deliverable": {
+              "kind": "result"
+            },
+            "deadline": 1764172800,
+            "settle": {
+              "kind": "escrow",
+              "provider": "escrow.com"
+            },
+            "iat": 1764086400
+          },
+          "sigs": {
+            "seller": "z5hQUrMbJY5MyALWbYuWaVmwLPuQJiawSyDy2FskTgE7k2yvMowqSdr1ffggXbYw3kVoxVAoKx4oTepvPCh2hxzWu",
+            "buyer": "z5N4xpqEng8GBCpnqdiHQWTMh9Bw63Zpt23ZQ7xjHXCU3qVeNco1PLNtpwuaWxMggF9GLD4ddUbZNKeu7NyQHoVTk"
+          },
+          "bundles": {
+            "seller": {
+              "v": "sigelo/0",
+              "typ": "bundle",
+              "genesis": {
+                "v": "sigelo/0",
+                "typ": "genesis",
+                "key": "z6MknZaS1e5jfoZqwogjLbqRPsGA9mYwVpUnXRJoTV8LMr83",
+                "recovery": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "created": "2026-10-01T00:00:00Z",
+                "nonce": "zCtLKDdSPyhqZZpKkGVmU5X"
+              },
+              "rotations": [],
+              "bindings": [],
+              "attestations": [],
+              "issuers": []
+            },
+            "buyer": {
+              "v": "sigelo/0",
+              "typ": "bundle",
+              "genesis": {
+                "v": "sigelo/0",
+                "typ": "genesis",
+                "key": "z6MkjNyysdqXSWXQibtFjqPJ2Pn4RnWxHv642eWmeHPypCcm",
+                "recovery": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "created": "2026-10-01T00:00:00Z",
+                "nonce": "zXg9K7kDz7hScyoY3RhNihs"
+              },
+              "rotations": [],
+              "bindings": [],
+              "attestations": [],
+              "issuers": []
+            }
+          }
+        },
+        "invoice": "55beb13eb6a5cf1ad94a132b7d67ec73",
+        "deadline": 1764172800,
+        "paid": {
+          "method": "escrow",
+          "ref": "esc-1",
+          "at": 1764086461
+        },
+        "claim": {
+          "method": "escrow",
+          "ref": "esc-1",
+          "at": 1764086400
+        },
+        "shipped": null,
+        "release": null,
+        "delivered": null,
+        "fact": {
+          "body": {
+            "v": "sigelo-fact/0",
+            "kind": "missed",
+            "did": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+            "agreement": "5242fd1c35732c4b4caa9b7002736fae30cb3269579897030153d48438eaaea8",
+            "proof": {
+              "method": "escrow",
+              "ref": "esc-1"
+            },
+            "iat": 1764259261
+          },
+          "sig": "z2burcR1WFikBfkhk5AX2ftNi2fbNehPwGKH2A2NqtvJ2CdqYP3PGRc1ikGFF5gzXgjysZeWryf41YauD8CAUQNqC",
+          "bundle": {
+            "v": "sigelo/0",
+            "typ": "bundle",
+            "genesis": {
+              "v": "sigelo/0",
+              "typ": "genesis",
+              "key": "z6MkjNyysdqXSWXQibtFjqPJ2Pn4RnWxHv642eWmeHPypCcm",
+              "recovery": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+              "created": "2026-10-01T00:00:00Z",
+              "nonce": "zXg9K7kDz7hScyoY3RhNihs"
+            },
+            "rotations": [],
+            "bindings": [],
+            "attestations": [],
+            "issuers": []
+          }
+        },
+        "escrow": {
+          "provider": "escrow.com",
+          "tx": "esc-1",
+          "url": "https://www.escrow.com/transaction/esc-1",
+          "status": "funded",
+          "polled": 1764086461
+        },
+        "seq": 25
+      }
+    },
+    "invoices": {
+      "d38246e105cab3e48674c3e21864a122": {
+        "key": "d38246e105cab3e48674c3e21864a122",
+        "role": "seller",
+        "peer": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+        "order": "00e5d3ee61d347c1",
+        "invoice": {
+          "v": "sigelo-invoice/0",
+          "id": "INV-000001",
+          "order": "00e5d3ee61d347c1",
+          "nonce": "d38246e105cab3e48674c3e21864a122",
+          "iat": 1764000000,
+          "currency": "EUR",
+          "invoice": null,
+          "agreement": "c73e28135830d4cf8913d519962a81da85ab3f813cd1e8ebb2ba96d9d6ef3298",
+          "lines": [
+            {
+              "entry": "e7k2",
+              "title": "Code review",
+              "cat": "unspsc:81111500",
+              "unit": "task",
+              "qty": 1,
+              "gross": "1890",
+              "vat_rate": 7,
+              "total": "1890"
+            }
+          ],
+          "total_gross": "1890",
+          "vat": [
+            {
+              "rate": 7,
+              "base": "1766",
+              "amount": "124"
+            }
+          ],
+          "seller": {
+            "name": "Shop",
+            "country": "DE",
+            "currency": "EUR"
+          },
+          "buyer": {
+            "name": "buyer"
+          },
+          "pay": [
+            {
+              "method": "transfer",
+              "iban": "DE89370400440532013000"
+            }
+          ],
+          "due": 1764604800,
+          "terms": "Payable before delivery"
+        },
+        "status": "paid",
+        "paid": {
+          "method": "transfer",
+          "ref": "SEPA 00e5d3ee61d347c1",
+          "at": 1764000000,
+          "by": "hand"
+        },
+        "at": 1764000000,
+        "seq": 5
+      },
+      "8b04c98803db009d3cd3507b0a43d5a0": {
+        "key": "8b04c98803db009d3cd3507b0a43d5a0",
+        "role": "seller",
+        "peer": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+        "order": "30e1ecb1c40d2633",
+        "invoice": {
+          "v": "sigelo-invoice/0",
+          "id": "INV-000002",
+          "order": "30e1ecb1c40d2633",
+          "nonce": "8b04c98803db009d3cd3507b0a43d5a0",
+          "iat": 1764086400,
+          "currency": "EUR",
+          "invoice": null,
+          "agreement": null,
+          "lines": [
+            {
+              "entry": "beans",
+              "title": "Coffee, 1 kg",
+              "cat": "unspsc:50201706",
+              "unit": "piece",
+              "qty": 2,
+              "gross": "1890",
+              "vat_rate": 7,
+              "total": "3780"
+            }
+          ],
+          "total_gross": "3780",
+          "vat": [
+            {
+              "rate": 7,
+              "base": "3533",
+              "amount": "247"
+            }
+          ],
+          "seller": {
+            "name": "Shop",
+            "country": "DE",
+            "currency": "EUR"
+          },
+          "buyer": {
+            "name": "buyer"
+          },
+          "pay": [
+            {
+              "method": "transfer",
+              "iban": "DE89370400440532013000"
+            }
+          ],
+          "due": 1764691200,
+          "terms": "Payable before delivery"
+        },
+        "status": "paid",
+        "paid": {
+          "method": "transfer",
+          "ref": "SEPA 2",
+          "at": 1764086400,
+          "by": "hand"
+        },
+        "at": 1764086400,
+        "seq": 13
+      },
+      "55beb13eb6a5cf1ad94a132b7d67ec73": {
+        "key": "55beb13eb6a5cf1ad94a132b7d67ec73",
+        "role": "seller",
+        "peer": "did:sigelo:z5ss2Yn2amsKEVJe9p7cCk5BgVQ5u41hsbZ22jLrBrsxZ",
+        "order": "ef9ba9de7a7b3da2",
+        "invoice": {
+          "v": "sigelo-invoice/0",
+          "id": "INV-000003",
+          "order": "ef9ba9de7a7b3da2",
+          "nonce": "55beb13eb6a5cf1ad94a132b7d67ec73",
+          "iat": 1764086400,
+          "currency": "EUR",
+          "invoice": null,
+          "agreement": "5242fd1c35732c4b4caa9b7002736fae30cb3269579897030153d48438eaaea8",
+          "lines": [
+            {
+              "entry": "e7k2",
+              "title": "Code review",
+              "cat": "unspsc:81111500",
+              "unit": "task",
+              "qty": 1,
+              "gross": "1890",
+              "vat_rate": 7,
+              "total": "1890"
+            }
+          ],
+          "total_gross": "1890",
+          "vat": [
+            {
+              "rate": 7,
+              "base": "1766",
+              "amount": "124"
+            }
+          ],
+          "seller": {
+            "name": "Shop",
+            "country": "DE",
+            "currency": "EUR"
+          },
+          "buyer": {
+            "name": "buyer"
+          },
+          "pay": [
+            {
+              "method": "escrow",
+              "provider": "escrow.com",
+              "tx": "esc-1",
+              "url": "https://www.escrow.com/transaction/esc-1"
+            }
+          ],
+          "due": 1764172800,
+          "terms": "Paid into escrow before delivery"
+        },
+        "status": "paid",
+        "paid": {
+          "method": "escrow",
+          "ref": "esc-1",
+          "at": 1764086461,
+          "by": "escrow"
+        },
+        "at": 1764086400,
+        "seq": 23
+      }
+    },
+    "hooks": [],
+    "owed": [],
+    "overdue": {},
+    "polled": {}
+  }
+}

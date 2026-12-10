@@ -20,7 +20,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { bundleOf, load } from './sigelo-agent.ts';
 import { signer } from './sigelo-agent-keys.ts';
-import { actingFile, askWatcher, contactLib, contactModule, debug, holderFor, kick, lockHolder, noIdentity, safeJson, safeText, unreadable, type Batch } from './sigelo-agent-contact.ts';
+import { actingFile, askWatcher, contactLib, contactModule, debug, holderFor, kick, lockHolder, noIdentity, safeJson, safeText, unreadable, type Batch, type Domains } from './sigelo-agent-contact.ts';
 
 interface Member { did: string; name: string; role: string; me: boolean; contact: boolean }
 export interface GroupSummary { gid: string; name: string; status: string; ver: number; brake: number | 'off'; creator: string; creator_name: string | null; mine: boolean; foreign: boolean; run: number; members: Member[] }
@@ -259,7 +259,7 @@ export async function main(rest: string[]): Promise<number> {
         const r = (w ? await askWatcher(path, 'home', ['move', x], HOME_ASK_MS) : await (G as GroupLib & { move(o: object): Promise<unknown> }).move({ ...o, file2: homeFile, ...x })) as Sent & { group: GroupSummary; home: { gid: string; name: string; home: string }; code: string | null; invited: Copy[]; line: Copy[]; unreached: { name: string }[] };
         out(r);
         note(`group ${r.group.name}: moved to a home group at ${r.home.home} (${r.home.gid.slice(0, 8)}…): ${r.invited.length} invited over your pairings, the update line sent; your app lets them in at its next sync (group sync)`);
-        if (r.unreached.length) note(`group move: not invited (no pairing any more): ${r.unreached.map((x) => x.name).join(', ')}; give them the link: ${r.code ? `https://sigelo.io/join#${r.code}` : 'group link'}`);
+        if (r.unreached.length) note(`group move: not invited (no pairing any more): ${r.unreached.map((x) => x.name).join(', ')}; give them the link: ${r.code ? (await contactModule<Domains>('domains')).linkFor('join', r.code) : 'group link'}`);
         return w ? 0 : sent({ copies: [...r.invited, ...r.line], ...(r.offline !== undefined && { offline: r.offline }) });
       }
       case 'add': case 'remove': case 'rename': case 'brake': {

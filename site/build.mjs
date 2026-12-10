@@ -119,12 +119,6 @@ export const PAGES = [
   { slug: 'keeper', src: 'site/src/keeper.md', type: 'WebPage' },
   { slug: 'security', repo: 'SECURITY.md', type: 'WebPage', title: 'Security policy',
     description: 'How to report a vulnerability in sigelo: channels, scope, response times, safe harbour, and the areas not yet reviewed.' },
-  { slug: 'pair', src: 'site/src/pair.md', type: 'WebPage' },
-  { slug: 'enrol', src: 'site/src/enrol.md', type: 'WebPage' },
-  // The page a public code's link opens (apps/contact/public.mjs LINK_BASE): not in the nav, reached by
-  // the link. Its one script, site/src/join.mjs (same origin, so CSP default-src 'self' admits it),
-  // shows the code and words of the fragment, which never leaves the browser; no other page has one.
-  { slug: 'join', src: 'site/src/join.md', type: 'WebPage', script: 'join.mjs' },
   { slug: 'contact', src: 'site/src/contact.md', type: 'ContactPage' },
   { slug: 'privacy', src: 'site/src/privacy.md', type: 'WebPage' },
   { slug: 'faq', src: 'site/src/faq.md', type: 'WebPage' },
@@ -134,6 +128,13 @@ export const PAGES = [
   // index.json's pages. nginx serves it for a miss once its helper allows error_page (nginx.conf).
   { slug: '404', src: 'site/src/404.md', type: 'NotFound', noindex: true },
 ];
+// The people pages (pair, enrol, join, pro, p) are sigelo.ai's (design/domains.md): sigelo.io answers their
+// addresses 301 to sigelo.ai (deploy/nginx.conf), as relay/deploy/moved-from-io.json lists them, the one list
+// both sites' deploys read. None of them is a page here. A page may still name a script (`script`: served
+// beside it, CSP default-src 'self'); none does since /join moved.
+export const MOVED_FILE = join(ROOT, 'relay', 'deploy', 'moved-from-io.json');
+export const MOVED = JSON.parse(readFileSync(MOVED_FILE, 'utf8'));
+for (const p of PAGES) if (MOVED.slugs.includes(p.slug)) throw new Error(`site/build.mjs: ${p.slug} moved to ${MOVED.to} (relay/deploy/moved-from-io.json): not a page of sigelo.io`);
 // Dark pages: pages written ahead of the maintainer's go, in site/src/dark/<slug>.md with the
 // same front matter as site/src. While DISCLOSED is false they are built OUTSIDE the site, into
 // <out>-dark/ (site/dist-dark/), as noindex pages to read locally: never into dist/ (so no deploy carries

@@ -265,7 +265,15 @@ export function linkNotes(r: LinkOut, o: { received?: boolean } = {}): string[] 
   ];
 }
 interface Kdf { pairId(K: Uint8Array): string; unhex(s: unknown, len: number, check: string): Uint8Array }
-interface Short { codeKind(text: string): 'short' | 'long'; normaliseShort(text: string): string }
+interface Short { codeKind(text: string): 'short' | 'long'; normaliseShort(text: string): string; numbersOf?(words: string): string | null }
+// The four words' numbers (short.mjs numbersOf, design/words-l10n.md W3), once sigelo-contact is loaded: each word's place 1 to
+// 2048, the same in every language, so a person whose app shows the words in Spanish compares them with this terminal.
+let numbersOf: ((words: string) => string | null) | null = null;
+/** Four words as the terminal says them: "abandon ability able zoo (numbers 0001 0002 0003 2048)"; as they are without numbers. */
+export const withNumbers = (words: string | null | undefined): string => {
+  const n = typeof words === 'string' && numbersOf ? numbersOf(words) : null;
+  return n ? `${words} (numbers ${n})` : String(words ?? '');
+};
 
 // sigelo-contact, a dependency of this package, from this package's own install only: the identity
 // secret goes to what it loads. It is looked for as Node walks for a dependency, nearest first:
@@ -312,6 +320,7 @@ export async function contactLib(): Promise<{ lib: CarrierLib; kdf: Kdf; short: 
   // By path, from the directory checked: by name, Node could find another first (dist/node_modules).
   try {
     const [lib, kdf, short, enrol, link] = await Promise.all(['carrier', 'kdf', 'short', 'enrol', 'link'].map((f) => import(pathToFileURL(join(dir, `${f}.mjs`)).href))) as [CarrierLib, Kdf, Short, unknown, LinkLib];
+    numbersOf = typeof short.numbersOf === 'function' ? short.numbersOf : null;
     return { lib, kdf, short, enrol, link };
   } catch (e) {
     if (absent(e)) throw notFound(`sigelo-contact is incomplete: ${(e as Error).message.split('\n')[0]}`);
@@ -325,8 +334,10 @@ export async function contactDependency(spec: string): Promise<unknown> {
   return import(pathToFileURL(createRequire(join(contactDir(), 'package.json')).resolve(spec)).href);
 }
 
-/** Another module of the same sigelo-contact (device, sync, mirror, standby, qr, qr-decode, page), from the directory contactLib checks. */
-export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'sync' | 'mirror' | 'standby' | 'vault' | 'restore' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin' | 'market' | 'catalog' | 'unspsc' | 'vat'): Promise<T> {
+/** apps/contact/domains.mjs: the link a purpose is written with, and a link read back on any accepted host. */
+export type Domains = { linkFor(purpose: string, tail?: string): string; parseLink(url: string): { purpose: string; host: string; page: string; fragment: string } | null };
+/** Another module of the same sigelo-contact (device, sync, mirror, standby, qr, qr-decode, page, domains, trust, rental, market-facts, settle), from the directory contactLib checks. */
+export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'sync' | 'mirror' | 'standby' | 'vault' | 'restore' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin' | 'market' | 'catalog' | 'unspsc' | 'vat' | 'domains' | 'trust' | 'rental' | 'market-facts' | 'settle' | 'handover'): Promise<T> {
   await contactLib();
   try { return await import(pathToFileURL(join(contactDir(), `${name}.mjs`)).href) as T; } catch (e) {
     if (absent(e)) throw notFound(`sigelo-contact is incomplete: ${(e as Error).message.split('\n')[0]}`);
@@ -771,7 +782,8 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
       note(`${fsCode(e) ? 'erase-request: ' : ''}${(e as Error).message}`);
       return 1;
     }
-    note(`signed with the recovery key: send this JSON over SimpleX (https://sigelo.io/contact.html)${flags.has('--access') ? ', and only there: whoever holds it gets the data' : ''}`);
+    const support = await contactModule<Domains>('domains').then((d) => d.linkFor('support'), () => 'the contact page');
+    note(`signed with the recovery key: send this JSON over SimpleX (${support})${flags.has('--access') ? ', and only there: whoever holds it gets the data' : ''}`);
     return 0;
   }
   if (cmd === 'recover') {
@@ -805,6 +817,20 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
   if (!existsSync(path)) { note(noIdentity(path, flags.has('--operator'))); return 2; }
   // A page or a watcher holds this file's relay session: no second login (lockPath).
   let w: { pid: number; kind: 'ui' | 'watch'; spool?: string } | null = null;
+  // A standby node of a cluster worker (CLUSTER.md "One DID on several nodes"): send and reply go through the seat, never a login
+  // as the worker beside it (two sessions for one DID lose each other's messages).
+  if ((cmd === 'send' || cmd === 'reply') && !flags.has('--status') && !flags.has('--file') && !flags.has('--lines')) {
+    const DV = await import('./sigelo-agent-device.ts');
+    if (DV.clusterOf(path) || DV.listOf(path)?.cluster) {
+      try {
+        const text = cmd === 'send' ? (args[1] === '-' && args.length === 2 ? readFileSync(0, 'utf8').replace(/\r?\n$/, '') : args.slice(1).join(' ')) : (args[0] === '-' && args.length === 1 ? readFileSync(0, 'utf8').replace(/\r?\n$/, '') : args.join(' '));
+        if (flags.has('--re')) throw misuse(`${cmd} --re on a standby node: not through the seat (send it plain, or at the seat)`);
+        if (text === '') throw misuse(`${cmd}: the text is empty`);
+        const r = await DV.standbyOut(path, cmd === 'send' ? { to: args[0]!, text, ...(flags.has('--label') && { label: flags.get('--label')! }) } : { re: flags.get('--to')!, text, ...(flags.has('--label') && { label: flags.get('--label')! }) });
+        if (r !== null) return r;
+      } catch (e) { if ((e as { usage?: boolean }).usage) throw e; note((e as Error).message); debug(e, { identity: path }); return 1; }
+    }
+  }
   // reply --status reads the state only: no session, beside anything.
   if (SESSION_VERBS.includes(cmd) && !(cmd === 'reply' && flags.has('--status'))) {
     try { w = holderFor(path, `a CLI ${cmd}`, THROUGH.includes(cmd)); } catch (e) { note((e as Error).message); return 1; }
@@ -910,7 +936,9 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         // refusal then says how the code was read.
         // A public code (PUB-…, its link, or sgl2…): the carrier fetches it (not spent) and checks --words.
         const words = flags.get('--words');
-        if (/^PUB/i.test(typed) || typed.startsWith('https://sigelo.io/join#') || typed.startsWith('sgl2')) {
+        // A join link on either host (sigelo.ai or sigelo.io: apps/contact/domains.mjs), the page bare or as .html or .md.
+        const joinLink = (await contactModule<Domains>('domains')).parseLink(typed)?.purpose === 'join';
+        if (/^PUB/i.test(typed) || joinLink || typed.startsWith('sgl2')) {
           const r = await c.accept(typed, { name, wait, ...(tier !== undefined && { tier }), ...(relay !== undefined && { relay }), ...(words !== undefined && { words }) });
           note(r.contact ? `paired with ${r.contact.did} as "${r.contact.name}"${words !== undefined ? ': its four words match the page' : ''}`
             : r.status === 'waiting_approval' ? 'sent: they accept each new chat; inbox says when you are paired (or that the request ended after 7 days)' : String(r.detail ?? r.status));
@@ -936,7 +964,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
           throw how === 'parked' ? lib.keepLong(e, code) : e;
         }
         const pair = r.contact ? pairOf(r.contact.did) : null;
-        note(r.contact ? `paired with ${r.contact.did} as "${r.contact.name}". Check with them: ${r.contact.fingerprint}`
+        note(r.contact ? `paired with ${r.contact.did} as "${r.contact.name}". Check with them: ${withNumbers(r.contact.fingerprint)}`
           : 'the answer is at the relay; once paired (inbox, contacts), check the four words with the inviter\'s operator');
         const tierNow = r.contact ? c.contacts().contacts.find((x) => x.did === r.contact!.did)?.tier : tier ?? 'friend';
         note(`tier: ${tierNow}${r.contact ? '' : ' once paired'} (change with \`tier ${r.contact?.name ?? name ?? '<name>'} ${otherTier(tierNow)}\`)`);
@@ -946,7 +974,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
       case 'contacts': {
         const r = c.contacts();
         out({ ...r, contacts: r.contacts.map((x) => ({ ...x, pair: pairOf(x.did) })) });
-        for (const x of r.contacts.filter((y) => y.fingerprint)) note(`${x.name}: Check with them: ${x.fingerprint}`);
+        for (const x of r.contacts.filter((y) => y.fingerprint)) note(`${x.name}: Check with them: ${withNumbers(x.fingerprint)}`);
         const roster = workersBeside(path);
         for (const x of r.contacts.filter((y) => y.fingerprint)) note(trustOf(x.name, x.ours, x.tier, roster.get(x.did)) + (x.link ? `; linked (${x.link.id}): ${x.link.purpose}` : '')
           + (x.online === true ? '; online' : x.last_seen ? `; last seen ${new Date(x.last_seen * 1000).toISOString().replace('.000', '')}` : ''));
@@ -1096,7 +1124,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
           ...(evs.some((e) => e.type === 'paired') ? c.contacts().contacts.filter((x) => (x as { kin?: unknown }).kin).map((x) => x.did) : [])]);
         for (const e of evs) {
           // Another agent of my operator, proven (kin): its words need no comparing (ENROL.md).
-          if (e.type === 'paired' && e.fingerprint && !kinNow.has(e.did)) note(`paired with ${e.name ?? e.did}. Check with them: ${e.fingerprint}`);
+          if (e.type === 'paired' && e.fingerprint && !kinNow.has(e.did)) note(`paired with ${e.name ?? e.did}. Check with them: ${withNumbers(e.fingerprint)}`);
           if (e.type === 'kin') note(kinNote(path, e));
           // A request to a public code of yours (invite --public): approve or refuse it.
           if (e.type === 'public_request') note(`a new chat by your public code ${e.name}: ${e.did} (${e.words}): public approve ${e.id} | public refuse ${e.id}`);

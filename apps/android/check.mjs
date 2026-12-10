@@ -2,15 +2,16 @@
 // The Android project checked without the SDK: what can be known of it on a
 // machine with Node alone. The build itself runs on CI (.github/workflows/android.yml).
 //   node apps/android/check.mjs     → ALL PASS (n)
-// The manifest and resources (well-formed, fifteen permissions (storage on Android 9 only; the microphone for voice messages and calls; a call's
-// foreground service, audio, proximity lock and ring vibration, Bluetooth up to Android 11 only; boot for Built in push), one provider not exported, four services (Stay
-// connected, Built in push, the push connector's raise, a call), two receivers (the push app's, Built in push's boot), no backup, references resolve, the
+// The manifest and resources (well-formed, sixteen permissions (storage on Android 9 only; the microphone for voice messages and calls; a call's
+// foreground service, audio, proximity lock and ring vibration, Bluetooth up to Android 11 only; boot for Built in push; music's foreground service), one provider not exported, five services (Stay
+// connected, Built in push, the push connector's raise, a call, music and voice messages), two receivers (the push app's, Built in push's boot), no backup, references resolve, the
 // icon from assets/brand/app-icon.svg), the Gradle files (AGP pinned, minSdk 28, targetSdk 36, no
 // dependency, braces balanced), the wrapper (its jar by SHA-256, the distribution pinned), the Java
 // (the bridge's operations as platform-android.mjs sends them, the WebView's settings, every asset
 // type served; the app lock, notifications (their channel at high importance, a channel turned off or silenced told) and their open event,
 // picture in picture for the page's player (the manifest's flag, Home and auto-enter, never with a call's audio, its action and events),
-// the wake lock relay data holds under Doze; a doc let go deletes its file), the version (one source), the F-Droid
+// the wake lock relay data holds under Doze, the lifecycle told to the page, a push wake's lock and probe, read notifications
+// removed; a doc let go deletes its file), the version (one source), the F-Droid
 // listing, icon and draft recipe (FDROID.md; its steps walked over this tree), the workflow (actions
 // pinned by SHA, no secret, the outputs), and assets/web/ as assets.mjs writes it when it is there.
 import { createHash } from 'node:crypto';
@@ -122,8 +123,8 @@ ok(Object.values(xml).every(Boolean), `XML: ${xmlFiles.length} files well-formed
 const man = xml['apps/android/app/src/main/AndroidManifest.xml'];
 {
   const perms = all(man, 'uses-permission').map((p) => p.attrs['android:name']).sort();
-  ok(perms.join() === 'android.permission.ACCESS_NETWORK_STATE,android.permission.BLUETOOTH,android.permission.CAMERA,android.permission.FOREGROUND_SERVICE,android.permission.FOREGROUND_SERVICE_MICROPHONE,android.permission.FOREGROUND_SERVICE_SPECIAL_USE,android.permission.INTERNET,android.permission.MODIFY_AUDIO_SETTINGS,android.permission.POST_NOTIFICATIONS,android.permission.RECEIVE_BOOT_COMPLETED,android.permission.RECORD_AUDIO,android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.permission.VIBRATE,android.permission.WAKE_LOCK,android.permission.WRITE_EXTERNAL_STORAGE',
-    `manifest: INTERNET, CAMERA, POST_NOTIFICATIONS, RECORD_AUDIO (voice messages, calls), WRITE_EXTERNAL_STORAGE; for Stay connected FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; for calls FOREGROUND_SERVICE_MICROPHONE, MODIFY_AUDIO_SETTINGS, WAKE_LOCK, VIBRATE, ACCESS_NETWORK_STATE, BLUETOOTH (a headset before Android 12); for Built in push RECEIVE_BOOT_COMPLETED only (no USE_FULL_SCREEN_INTENT, no READ_PHONE_STATE, no MANAGE_OWN_CALLS, no BLUETOOTH_CONNECT) (${perms})`);
+  ok(perms.join() === 'android.permission.ACCESS_NETWORK_STATE,android.permission.BLUETOOTH,android.permission.CAMERA,android.permission.FOREGROUND_SERVICE,android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK,android.permission.FOREGROUND_SERVICE_MICROPHONE,android.permission.FOREGROUND_SERVICE_SPECIAL_USE,android.permission.INTERNET,android.permission.MODIFY_AUDIO_SETTINGS,android.permission.POST_NOTIFICATIONS,android.permission.RECEIVE_BOOT_COMPLETED,android.permission.RECORD_AUDIO,android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.permission.VIBRATE,android.permission.WAKE_LOCK,android.permission.WRITE_EXTERNAL_STORAGE',
+    `manifest: INTERNET, CAMERA, POST_NOTIFICATIONS, RECORD_AUDIO (voice messages, calls), WRITE_EXTERNAL_STORAGE; for Stay connected FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; for calls FOREGROUND_SERVICE_MICROPHONE, MODIFY_AUDIO_SETTINGS, WAKE_LOCK, VIBRATE, ACCESS_NETWORK_STATE, BLUETOOTH (a headset before Android 12); for Built in push RECEIVE_BOOT_COMPLETED; for music FOREGROUND_SERVICE_MEDIA_PLAYBACK only (no USE_FULL_SCREEN_INTENT, no READ_PHONE_STATE, no MANAGE_OWN_CALLS, no BLUETOOTH_CONNECT) (${perms})`);
   ok(all(man, 'uses-feature').some((f) => f.attrs['android:name'] === 'android.hardware.microphone' && f.attrs['android:required'] === 'false'), 'manifest: a microphone not required (a phone without one still installs it)');
   const wes = all(man, 'uses-permission').find((p) => p.attrs['android:name'] === 'android.permission.WRITE_EXTERNAL_STORAGE');
   const blu = all(man, 'uses-permission').find((p) => p.attrs['android:name'] === 'android.permission.BLUETOOTH');
@@ -158,9 +159,9 @@ const man = xml['apps/android/app/src/main/AndroidManifest.xml'];
   // the push connector's RAISE_TO_FOREGROUND, exported, no type (it does nothing but be bound); and a call's (below).
   const svAll = all(man, 'service'), sv = svAll.filter((x) => x.attrs['android:name'] === '.StayConnected'), prop = sv.length === 1 ? all(sv[0], 'property') : [];
   const raise = svAll.filter((x) => x.attrs['android:name'] === '.UnifiedPush$Raise');
-  ok(svAll.length === 4 && raise.length === 1 && raise[0].attrs['android:exported'] === 'true' && raise[0].attrs['android:foregroundServiceType'] === undefined
+  ok(svAll.length === 5 && raise.length === 1 && raise[0].attrs['android:exported'] === 'true' && raise[0].attrs['android:foregroundServiceType'] === undefined
     && all(raise[0], 'action').map((a) => a.attrs['android:name']).join() === up + 'RAISE_TO_FOREGROUND',
-  'manifest: four services: StayConnected, PushClient, CallService and UnifiedPush$Raise (RAISE_TO_FOREGROUND, exported, no foreground type)');
+  'manifest: five services: StayConnected, PushClient, CallService, MediaPlayback and UnifiedPush$Raise (RAISE_TO_FOREGROUND, exported, no foreground type)');
   const pc = svAll.find((x) => x.attrs['android:name'] === '.PushClient'), pcProp = pc ? all(pc, 'property') : [];
   ok(pc && pc.attrs['android:exported'] === 'false' && pc.attrs['android:foregroundServiceType'] === 'specialUse' && pc.attrs['android:stopWithTask'] === 'false'
     && pcProp.length === 1 && pcProp[0].attrs['android:name'] === 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE' && /own push server/.test(pcProp[0].attrs['android:value'] ?? '') && all(pc, 'intent-filter').length === 0,
@@ -258,7 +259,7 @@ ok(/storeType 'pkcs12'/.test(app) && /sigelo\.debugKeystore/.test(app) && /tasks
 
 // ================================================================ Java
 const java = Object.fromEntries(walk(JAVA).filter((f) => f.endsWith('.java')).map((f) => [f.slice(JAVA.length + 1), read(f)]));
-ok(Object.keys(java).sort().join() === 'BigFiles.java,CallService.java,HeldShare.java,MainActivity.java,Ntfy.java,PhotoProvider.java,PushClient.java,SigeloBridge.java,StayConnected.java,UnifiedPush.java,WebPush.java', `java: MainActivity, SigeloBridge, BigFiles, HeldShare, PhotoProvider, StayConnected, CallService, UnifiedPush, WebPush, PushClient and Ntfy (${Object.keys(java)})`);
+ok(Object.keys(java).sort().join() === 'BigFiles.java,CallService.java,HeldShare.java,MainActivity.java,MediaPlayback.java,Ntfy.java,PhotoProvider.java,PushClient.java,SigeloBridge.java,StayConnected.java,UnifiedPush.java,WebPush.java', `java: MainActivity, SigeloBridge, BigFiles, HeldShare, PhotoProvider, StayConnected, CallService, MediaPlayback, UnifiedPush, WebPush, PushClient and Ntfy (${Object.keys(java)})`);
 ok(Object.values(java).every((t) => balanced(code(t)) && /^package io\.sigelo\.app;$/m.test(t) && [...t.matchAll(/^import ([\w.]+);$/gm)].every((m) => /^(android|java|javax|org\.json)\./.test(m[1]))),
   'java: braces balanced, package io.sigelo.app, no import but the platform\'s (no AndroidX)');
 const A = await import(pathToFileURL(join(REPO, 'apps', 'web', 'platform-android.mjs')).href).catch(() => null);
@@ -350,6 +351,10 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   const act = all(man, 'activity')[0]?.attrs ?? {}, cc = String(act['android:configChanges'] ?? '').split('|');
   ok(act['android:supportsPictureInPicture'] === 'true' && ['orientation', 'screenSize', 'screenLayout', 'smallestScreenSize'].every((k) => cc.includes(k)),
     `pip: MainActivity supportsPictureInPicture, configChanges covers the resize (orientation, screenSize, screenLayout, smallestScreenSize) (${act['android:supportsPictureInPicture']} ${cc})`);
+  // The chat's place (the operator 2026-12-09: a rotation, the keyboard, the screen off and on moved it): the activity is never
+  // recreated for these, so the page and its scroll live on; the page puts its place back itself (ui.js anchorSoon).
+  ok(['orientation', 'screenSize', 'keyboard', 'keyboardHidden', 'navigation', 'uiMode'].every((k) => cc.includes(k)) && act['android:windowSoftInputMode'] === 'adjustResize',
+    `rotation, keyboard, bars: MainActivity handles orientation, screenSize, keyboard, keyboardHidden, navigation, uiMode itself (no WebView recreated); the keyboard resizes the page (${cc} ${act['android:windowSoftInputMode']})`);
   const mc = code(ma), ui = read(REPO, 'apps', 'agent', 'ui.js'), boot = read(REPO, 'apps', 'web', 'boot.mjs'), pa = read(REPO, 'apps', 'web', 'platform-android.mjs');
   ok(/protected void onUserLeaveHint\(\) \{\s*super\.onUserLeaveHint\(\);\s*if \(Build\.VERSION\.SDK_INT < 31 && pipPlaying\) pipEnter\(\);/.test(ma)
     && /if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.S\) b\.setAutoEnterEnabled\(auto\)\.setSeamlessResizeEnabled\(false\);/.test(ma)
@@ -374,6 +379,59 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     && /pip: shell \? Object\.freeze\(\{/.test(boot) && existsSync(join(MAIN, 'res', 'drawable', 'ic_pip_play.xml')) && existsSync(join(MAIN, 'res', 'drawable', 'ic_pip_pause.xml'))
     && !/pip|Picture/i.test(code(java['CallService.java'])),
     'pip: the page allows it only with a video ready and no call live or ringing (ui.js callBusy), through boot.mjs local.pip; the call\'s code untouched');
+}
+// Music and voice messages (ui.js "MUSIC"; MediaPlayback.java): the page tells the shell what plays (media), the shell holds a
+// MediaSession, a media-style notification, the audio focus and a mediaPlayback foreground service only while it plays; the
+// buttons, a headset's, the lock screen's and the focus come back as {ev:"media-action"}, run by the page's own Media Session
+// handlers. A call keeps precedence: CallService's focus untouched, no focus asked here while the audio mode is not normal.
+{
+  const mp = java['MediaPlayback.java'] ?? '', mpc = code(mp), cs = java['CallService.java'], ui = read(REPO, 'apps', 'agent', 'ui.js'), boot = read(REPO, 'apps', 'web', 'boot.mjs');
+  const svc = all(man, 'service').find((x) => x.attrs['android:name'] === '.MediaPlayback');
+  ok(svc && svc.attrs['android:exported'] === 'false' && svc.attrs['android:foregroundServiceType'] === 'mediaPlayback' && svc.attrs['android:stopWithTask'] === 'true' && all(svc, 'intent-filter').length === 0 && all(svc, 'property').length === 0
+    && all(man, 'uses-permission').some((x) => x.attrs['android:name'] === 'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK')
+    && all(man, 'uses-permission').some((x) => x.attrs['android:name'] === 'android.permission.POST_NOTIFICATIONS'),
+    'media: MediaPlayback in the manifest: not exported, foregroundServiceType mediaPlayback (FOREGROUND_SERVICE_MEDIA_PLAYBACK, Android 14+), stopWithTask, no intent filter; POST_NOTIFICATIONS already there');
+  ok(/if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.Q\) startForeground\(NOTE, n, ServiceInfo\.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK\);\s*else startForeground\(NOTE, n\);/.test(mp)
+    && /if \(!PLAYING\.equals\(state\)\) stopForeground\(STOP_FOREGROUND_DETACH\);/.test(mp) && /if \(STOPPED\.equals\(state\)\) \{\s*stopForeground\(STOP_FOREGROUND_REMOVE\);\s*stopSelf\(\);/.test(mp)
+    && /app\.startForegroundService\(new Intent\(app, MediaPlayback\.class\)\);/.test(mp) && /public void onTaskRemoved\(Intent root\) \{\s*\/\/[^\n]*\n\s*stop\(getApplicationContext\(\)\);/.test(mp) && /return START_NOT_STICKY;/.test(mp) && !/START_STICKY;/.test(mp.replace(/START_NOT_STICKY/g, '')),
+    'media: the foreground (type mediaPlayback from Android 10) only while playing; paused: detached (the notification kept); stopped or the task gone: removed, the service ended; never restarted by Android');
+  ok(/new NotificationChannel\(CHANNEL, c\.getString\(R\.string\.media_channel\), NotificationManager\.IMPORTANCE_LOW\);\s*ch\.setSound\(null, null\);\s*ch\.enableVibration\(false\);/.test(mp) && /static final String CHANNEL = "media"/.test(mp)
+    && /new Notification\.MediaStyle\(\);\s*if \(session != null\) style\.setMediaSession\(session\.getSessionToken\(\)\);/.test(mp)
+    && /act\(c, "previous", R\.drawable\.ic_media_previous, R\.string\.media_previous\)\)\.addAction\(play\)\s*\.addAction\(act\(c, "next", R\.drawable\.ic_media_next, R\.string\.media_next\)\)\.addAction\(stop\);\s*style\.setShowActionsInCompactView\(0, 1, 2\);/.test(mp)
+    && /b\.addAction\(play\)\.addAction\(stop\);\s*style\.setShowActionsInCompactView\(0, 1\);/.test(mp)
+    && /\.setContentTitle\(title\.isEmpty\(\) \? what : title\)\s*\.setContentText\(artist\)/.test(mp) && /b\.setVisibility\(Notification\.VISIBILITY_PRIVATE\)\.setPublicVersion\(pub\.build\(\)\);/.test(mp)
+    && /\.setDeleteIntent\(pending\(c, "stop"\)\)/.test(mp) && /PendingIntent\.getService\(c, NOTE \* 16 \+ ACTIONS\.indexOf\(a\), i, PendingIntent\.FLAG_IMMUTABLE \| PendingIntent\.FLAG_UPDATE_CURRENT\)/.test(mp)
+    && /new Intent\(c, MediaPlayback\.class\)\.setAction\(ACTION\)/.test(mp) && !/EXTRA_NAME|getStringExtra\("name"\)|chat/.test(mpc)
+    && ['ic_media_previous', 'ic_media_next', 'ic_media_stop', 'ic_pip_play', 'ic_pip_pause'].every((d) => existsSync(join(MAIN, 'res', 'drawable', d + '.xml'))),
+    'media: the notification: channel "media" at low importance (no sound, no vibration), MediaStyle on the session; music: Previous, Play or Pause, Next (compact) and Stop; a voice message: Play or Pause and Stop; the title and artist only (no chat), off the lock screen (its public version "Sigelo" and Music or Voice message); swiped away: stop; its buttons explicit immutable service intents');
+  ok(/new AudioFocusRequest\.Builder\(AudioManager\.AUDIOFOCUS_GAIN\)\s*\.setAudioAttributes\(new AudioAttributes\.Builder\(\)\.setUsage\(AudioAttributes\.USAGE_MEDIA\)/.test(mp) && /\.setWillPauseWhenDucked\(voice\)/.test(mp)
+    && /if \(am\.getMode\(\) != AudioManager\.MODE_NORMAL\) return;/.test(mp)
+    && /case AudioManager\.AUDIOFOCUS_LOSS:[\s\S]*?focusOff\(app\);\s*if \(on\) action\("pause", -1\);\s*break;/.test(mp)
+    && /case AudioManager\.AUDIOFOCUS_LOSS_TRANSIENT:\s*case AudioManager\.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:[^\n]*\n\s*if \(on\) \{\s*resumeOnGain = true;\s*action\("pause", -1\);/.test(mp)
+    && /case AudioManager\.AUDIOFOCUS_GAIN:\s*hasFocus = true;\s*if \(resumeOnGain\) \{\s*resumeOnGain = false;\s*if \(PAUSED\.equals\(state\)\) action\("play", -1\);/.test(mp)
+    && /else if \(!resumeOnGain\) focusOff\(app\);/.test(mp) && /SETTLE_MS = 1_500L;/.test(mp) && /webFocus = true;\s*focusOff\(app\);\s*action\("play", -1\);/.test(mp),
+    'media: audio focus (USAGE_MEDIA): lost → pause; lost for a while → pause, played again when it returns; a duck: Android ducks music, a voice message pauses; given back at a pause; none asked while a call holds the audio mode; the WebView\'s own focus detected once and left to it');
+  ok(/new AudioFocusRequest\.Builder\(AudioManager\.AUDIOFOCUS_GAIN_TRANSIENT\)\s*\.setAudioAttributes\(new AudioAttributes\.Builder\(\)\.setUsage\(AudioAttributes\.USAGE_VOICE_COMMUNICATION\)/.test(cs) && !/MediaPlayback|media-action/.test(code(cs)),
+    'media: a call takes precedence: CallService still asks AUDIOFOCUS_GAIN_TRANSIENT for its voice (which pauses the music), its code untouched by the player');
+  ok(/ACTION_AUDIO_BECOMING_NOISY\.equals\(i\.getAction\(\)\) && PLAYING\.equals\(state\)\) action\("pause", -1\);/.test(mp) && /registerReceiver\(noisy, f, Context\.RECEIVER_NOT_EXPORTED\)/.test(mp) && /app\.unregisterReceiver\(noisy\);/.test(mp)
+    && ['onPlay\\(\\) \\{ action\\("play"', 'onPause\\(\\) \\{ action\\("pause"', 'onSkipToNext\\(\\) \\{ action\\("next"', 'onSkipToPrevious\\(\\) \\{ action\\("previous"', 'onStop\\(\\) \\{ action\\("stop"', 'onSeekTo\\(long ms\\) \\{ action\\("seek", Math\\.max\\(0, ms\\) / 1000\\.0\\)'].every((x) => new RegExp(x).test(mp))
+    && /session\.setActive\(true\);/.test(mp) && /session\.setActive\(false\);\s*session\.release\(\);/.test(mp) && /if \(MUSIC\.equals\(kind\)\) acts \|= PlaybackState\.ACTION_SKIP_TO_NEXT \| PlaybackState\.ACTION_SKIP_TO_PREVIOUS;/.test(mp),
+    'media: the session\'s buttons (a headset, Bluetooth, the lock screen) to play, pause, next, previous, stop, seek (ms → s); next and previous for music only; a headset unplugged pauses; the session released at stop');
+  ok(/case "media":\s*media\(to, id, m\);/.test(jbl) && /MediaPlayback\.update\(activity, \(String\) st, \(String\) k, \(String\) t, a == null \? "" : \(String\) a, d, p\);/.test(jbl)
+    && /new JSONObject\(\)\.put\("ev", "media-action"\)\.put\("action", action\);\s*if \(position >= 0\) o\.put\("position", position\);/.test(jbl)
+    && /CallService\.call\(activity, false, null\);\s*\} catch \(Refused e\) \{\s*\/\/ nothing on\s*\}\s*MediaPlayback\.stop\(activity\);[^\n]*\n\s*\}\s*closePort\(\);/.test(jbl)
+    && /\} catch \(Refused e\) \{\s*\/\/ nothing on\s*\}\s*MediaPlayback\.stop\(activity\);\s*if \(StayConnected\.page == this\)/.test(jbl)
+    && ops.includes('media') && /static final int TEXT_MAX = 200;/.test(mp) && /export const MEDIA_TEXT_MAX = 200;/.test(pa) && /static final double SECONDS_MAX = 604_800;/.test(mp) && /export const MEDIA_SECONDS_MAX = 604_800;/.test(pa)
+    && /ACTIONS = Arrays\.asList\("play", "pause", "previous", "next", "stop", "seek"\)/.test(mp) && /MEDIA_ACTIONS = Object\.freeze\(\['play', 'pause', 'previous', 'next', 'stop', 'seek'\]\)/.test(pa)
+    && /m\.ev === 'media-action'\) return;/.test(pa),
+    'media: the bridge\'s media (checked on both sides: states, kinds, 200 characters, a week of seconds) and its event media-action (never kept for later); a reloaded or closed page stops it');
+  ok(/media: shell \? Object\.freeze\(\{/.test(boot) && /r\?\.onEvent\(pass, 'media-action'\)/.test(boot) && /const x = LOCAL\?\.media;/.test(ui) && /x\.onAction\?\.\(\(m\) => shellAct\(m\?\.action, m\?\.position\)\)/.test(ui)
+    && /for \(const k of ACTS\) \{ try \{ ms\.setActionHandler\(k, MU_ACTS\[k\]\); \} catch \{\} \}/.test(ui) && /MU_ACTS\[SHELL_ACTS\[action\]\]\(/.test(ui) && /barPaint\(\); queuePaint\(\); musicSession\(\); shellMedia\(\);/.test(ui)
+    && ['media_channel', 'media_music', 'media_voice', 'media_play', 'media_pause', 'media_previous', 'media_next', 'media_stop'].every((k) => read(MAIN, 'res', 'values', 'strings.xml').includes(`<string name="${k}">`)),
+    'media: ui.js tells the shell at each change (boot.mjs local.media) and runs its media-action through the handlers navigator.mediaSession has (MU_ACTS): one code path; the shell\'s strings');
+  const ids = [[java['StayConnected.java'], /private static final int NOTE = (\d+);/], [java['PushClient.java'], /private static final int NOTE = (\d+);/], [cs, /NOTE_CALL = (\d+), NOTE_RING = (\d+);/], [mp, /private static final int NOTE = (\d+);/]]
+    .flatMap(([t, re]) => (t.match(re) ?? []).slice(1).map(Number));
+  ok(ids.length === 5 && new Set(ids).size === 5, `media: its notification on an id of its own (${ids})`);
 }
 {
   // Notifications: only what the page gives, its name kept off the lock screen, the tap's intent immutable and ours, the tag checked.
@@ -462,7 +520,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   // Item 14: a code block's Copy goes the app's one copy path (copy() → toClipboard(): the page's clipboard, refused the shell's
   // copy op, else execCommand; none: the Select text screen), its text as is.
   { const ui = read(REPO, 'apps', 'agent', 'ui.js'), css = read(REPO, 'apps', 'agent', 'ui.css');
-    ok(/class: 'copycode'[^\n]*return copy\(safeText\(body\)\);/.test(ui) && /async function toClipboard\(text\) \{\s*const tx = String\(text\);\s*try \{ await navigator\.clipboard\.writeText\(tx\); return true; \} catch \{\}\s*if \(typeof LOCAL\?\.copy === 'function'\)/.test(ui)
+    ok(/class: 'copycode'[^\n]*return copy\(safeText\(body\)\);/.test(ui) && /async function toClipboard\(text\) \{\s*const tx = String\(text\);\s*try \{ await navigator\.clipboard\.writeText\(tx\); return true; \} catch \{\}\s*if \(typeof SYS\?\.copy === 'function'\)/.test(ui) && /const SYS = LOCAL \?\? DESK;/.test(ui)
       && /async function copy\(text, btn\) \{\s*if \(await toClipboard\(text\)\) toast\(t\('Copied'\)\);/.test(ui)
       && /\.msg \.codeblock \{[^}]*border: 1px solid var\(--border\)/.test(css) && !/\(\?<[!=]/.test(ui),
       'item 14: a code block bordered, its Copy through copy() (the clipboard, else the shell\'s copy op) with its text exactly; no lookbehind for older WebViews'); }
@@ -528,8 +586,8 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     'stay: startForeground with type specialUse (Android 14+), not sticky; no wake lock, no exact alarm, no boot start, no socket of its own');
   ok(/am\.setAndAllowWhileIdle\(AlarmManager\.ELAPSED_REALTIME_WAKEUP, SystemClock\.elapsedRealtime\(\) \+ NUDGE_MS, alarm\(\)\)/.test(sc) && /NUDGE_MS = 15 \* 60_000L;/.test(sc) && /am\.cancel\(alarm\(\)\);/.test(sc)
     && /PendingIntent\.getService\(this, 0, new Intent\(this, StayConnected\.class\)\.setAction\(NUDGE\), PendingIntent\.FLAG_IMMUTABLE/.test(sc)
-    && /ACTION_DEVICE_IDLE_MODE_CHANGED/.test(sc) && /!pm\.isDeviceIdleMode\(\)\) nudge\(\);/.test(sc) && /unregisterReceiver\(idle\);/.test(sc),
-    'stay: an inexact alarm every 15 minutes (setAndAllowWhileIdle, immutable, explicit), cancelled at the end; the end of Doze nudges too');
+    && /ACTION_DEVICE_IDLE_MODE_CHANGED/.test(sc) && /!pm\.isDeviceIdleMode\(\)\) nudge\(true\);/.test(sc) && /NUDGE\.equals\(i\.getAction\(\)\)\) nudge\(false\);/.test(sc) && /unregisterReceiver\(idle\);/.test(sc),
+    'stay: an inexact alarm every 15 minutes (setAndAllowWhileIdle, immutable, explicit), cancelled at the end; the end of Doze nudges too, with a probe of a session believed up');
   ok(/NotificationManager\.IMPORTANCE_LOW\)/.test(sc) && /\.setContentTitle\(getString\(R\.string\.stay_title\)\)/.test(sc) && !/setContentText|addAction|setStyle/.test(scc)
     && strings.includes('<string name="stay_title">Sigelo · connected</string>') && /PendingIntent\.getActivity\(this, 0, open, PendingIntent\.FLAG_IMMUTABLE/.test(sc) && /\.setOngoing\(true\)/.test(sc),
     'stay: the notification "sigelo · connected", low importance, no text, no action; a tap opens the app (immutable)');
@@ -561,6 +619,36 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     && /private synchronized void holdForData\(\)/.test(jbl) && /newWakeLock\(PowerManager\.PARTIAL_WAKE_LOCK, "sigelo:relay"\)/.test(jbl) && /w\.setReferenceCounted\(false\);/.test(jbl) && /w\.acquire\(RELAY_WAKE_MS\);/.test(jbl)
     && !/\.acquire\(\)/.test(jc) && (jbl.match(/newWakeLock\(/g) ?? []).length === 1 && /void close\(\) \{\s*synchronized \(this\) \{\s*if \(relayLock != null && relayLock\.isHeld\(\)\) relayLock\.release\(\);\s*relayLock = null;/.test(jbl) && !/setExact|setAlarmClock|FULL_WAKE_LOCK|SCREEN_BRIGHT/.test(jc),
     'bridge: relay data of more than a ping (32 bytes) holds a 10 s partial wake lock, timed and not counted, so a message is opened and told under Doze; one lock, released with the bridge; no bare acquire, no exact alarm');
+  // The lifecycle contract (README "The page's lifecycle"): onResume resumes the WebView, then tells the page {ev:"foreground",
+  // on:true}; onPause tells it on:false first, then pauses the WebView (not in the small window); each new port hears it at once.
+  ok(/if \(web != null\) web\.onResume\(\);\s*if \(bridge != null\) bridge\.foreground\(true\);/.test(ma)
+    && /if \(bridge != null\) bridge\.foreground\(false\);\s*if \(web != null && !isInPictureInPictureMode\(\)\) web\.onPause\(\);/.test(ma)
+    && /void foreground\(boolean on\) \{\s*front = on;\s*if \(port != null\) postFront\(port\);\s*\}/.test(jbl) && /put\("ev", "foreground"\)\.put\("on", front\)/.test(jbl)
+    && /web\.postWebMessage\(new WebMessage\(PORT_MESSAGE[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*postFront\(mine\);/.test(jbl)
+    && /m\.ev === 'foreground'/.test(pa) && /foreground: \(\) => front,/.test(read(REPO, 'apps', 'web', 'boot.mjs'))
+    && /const pageSeen = \(\) => !globalThis\.document\?\.hidden && LOCAL\?\.foreground\?\.\(\) !== false && !L\.locked;/.test(read(REPO, 'apps', 'agent', 'ui.js')),
+    'lifecycle: onResume → web.onResume() then {ev:"foreground", on:true}; onPause → on:false then web.onPause() (not in picture in picture); a new page hears the state at once; the page counts as seen only when visible, in front and unlocked');
+  // A session the page believes up may be dead without a word: the end of Doze and a new default network nudge with a probe,
+  // a push wake probes and dials at once; every wake (Built in's stream, the push app's broadcast) holds the CPU 30 s first.
+  {
+    const u = java['UnifiedPush.java'], pcj = java['PushClient.java'], boot = read(REPO, 'apps', 'web', 'boot.mjs');
+    ok(/void nudge\(boolean probe\) \{[\s\S]*?post\(port, probe \? o\.put\("probe", true\) : o\);/.test(jbl)
+      && /kick\(\);\s*\/\/[^\n]*\n\s*main\.post\(\(\) -> \{\s*SigeloBridge b = StayConnected\.page;\s*if \(b != null\) b\.nudge\(true\);/.test(pcj)
+      && /gate\.notifyAll\(\);\s*\}\s*SigeloBridge b = StayConnected\.page;\s*if \(b != null\) b\.nudge\(true\);/.test(pcj)
+      && /static void wake\(Context c\) \{\s*hold\(c\);/.test(u) && /static synchronized void hold\(Context c\) \{[\s\S]*?newWakeLock\(PowerManager\.PARTIAL_WAKE_LOCK, "sigelo:push"\);\s*wakeLock\.setReferenceCounted\(false\);\s*\}\s*wakeLock\.acquire\(WAKE_LOCK_MS\);/.test(u)
+      && !/\.acquire\(\)/.test(code(u)) && (u.match(/newWakeLock\(/g) ?? []).length === 1
+      && /wake\?\.\(\{ now: true, probe: true \}\)/.test(boot) && /wake\?\.\(\{ now: true, \.\.\.\(m\?\.probe === true && \{ probe: true \}\) \}\)/.test(boot)
+      && /public void onAvailable\(Network n\) \{\s*if \(first\) \{[^}]*\}\s*later\.post\(\(\) -> nudge\(true\)\);/.test(sc) && /cm\.registerDefaultNetworkCallback\(net\);/.test(sc) && /cm\.unregisterNetworkCallback\(net\);/.test(sc),
+      'wake: a nudge dials at once past the backoff; the end of Doze and a new default network (Built in push\'s stream and Stay connected alike) nudge the page with a probe; a push wake holds a 30 s partial wake lock (not counted, both push paths) and its carrier probes a session believed up, then dials at once');
+  }
+  // Read notifications removed (notify {keep}): only chat: and group: tags of ours posted before the page's state, never pay:;
+  // "New activity" only when nothing is unread and the page allows it; the tag list capped alike on both sides.
+  ok(/if \(m\.has\("keep"\)\) \{\s*keep\(to, id, nm, m\);\s*return;\s*\}/.test(jbl) && /nm\.getActiveNotifications\(\)/.test(jbl)
+    && /if \(tag == null \|\| s\.getPostTime\(\) >= before\) continue;/.test(jbl)
+    && /boolean message = \(tag\.startsWith\("chat:"\) \|\| tag\.startsWith\("group:"\)\) && TAG\.matcher\(tag\)\.matches\(\) && !kept\.contains\(tag\);/.test(jbl)
+    && /if \(message \|\| \(activity && kept\.isEmpty\(\) && UnifiedPush\.WAKE_TAG\.equals\(tag\)\)\) \{\s*nm\.cancel\(tag, s\.getId\(\)\);/.test(jbl)
+    && /KEEP_MAX = 2000;/.test(jbl) && /export const KEEP_MAX = 2000;/.test(pa) && /request\('notify', \{ keep: \[\.\.\.new Set\(keep\.map\(tagOf\)\)\], before, activity: activity === true \}\)/.test(pa),
+    'notify {keep, before, activity}: the chat: and group: notifications not kept and posted before the page\'s state cancelled, pay: never; "New activity" only with nothing unread and activity; 2000 tags at most on both sides');
   // The messages channel turned off or silenced in Android (2026-12-05: "notifications active" and nothing heard): off counts as not allowed
   // (notify refused, the wake's "New activity" withheld, stay's notify false); silent is said (stay notifyQuiet); a tap opens that channel's own page.
   ok(/static int channelImportance\(Context c\) \{[\s\S]*?return ch == null \? -1 : ch\.getImportance\(\);/.test(jbl) && /static boolean channelOff\(Context c\) \{\s*return channelImportance\(c\) == NotificationManager\.IMPORTANCE_NONE;/.test(jbl)
@@ -610,8 +698,8 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   ok(/startForeground\(NOTE, n, ServiceInfo\.FOREGROUND_SERVICE_TYPE_SPECIAL_USE\); else startForeground\(NOTE, n\);/.test(pcj) && /return START_STICKY;/.test(pcj)
     && /PendingIntent\.getForegroundService\(this, 0, new Intent\(this, PushClient\.class\)\.setAction\(RESTART\), PendingIntent\.FLAG_IMMUTABLE/.test(pcj) && /am\.set\(AlarmManager\.ELAPSED_REALTIME, SystemClock\.elapsedRealtime\(\) \+ 1000, again\)/.test(pcj)
     && /cm\.registerDefaultNetworkCallback\(net\)/.test(pcj) && /cm\.unregisterNetworkCallback\(net\)/.test(pcj) && !/setExact|setAlarmClock|SCHEDULE_EXACT_ALARM|WifiLock/.test(pcc)
-    && /\.acquire\(WAKE_LOCK_MS\)/.test(pcj) && !/\.acquire\(\)/.test(pcc) && /WAKE_LOCK_MS = 30_000L;/.test(pcj),
-    'push (built in): specialUse foreground (Android 14+), sticky, a 1 s restart alarm at a swipe-away (immutable, inexact), the default network watched; a wake lock only for 30 s at a wake; no exact alarm');
+    && /private void woken\(\) \{\s*UnifiedPush\.hold\(this\);[^\n]*\n\s*main\.post\(\(\) -> UnifiedPush\.wake\(this\)\);\s*\}/.test(pcj) && !/\.acquire\(|newWakeLock/.test(pcc) && /WAKE_LOCK_MS = 30_000L;/.test(java['UnifiedPush.java']),
+    'push (built in): specialUse foreground (Android 14+), sticky, a 1 s restart alarm at a swipe-away (immutable, inexact), the default network watched; a wake lock only for 30 s at a wake (UnifiedPush.hold); no exact alarm');
   ok(/new URL\(Ntfy\.stream\(topic, prefs\(this\)\.getString\(SINCE, null\)\)\)\.openConnection\(\)/.test(pcj) && /\(HttpsURLConnection\)/.test(pcj) && /c\.setInstanceFollowRedirects\(false\);/.test(pcj)
     && /c\.setReadTimeout\(Ntfy\.READ_MS\);/.test(pcj) && /if \(body != null && UnifiedPush\.isWake\(this, body\)\) woken\(\);/.test(pcj) && /if \("open"\.equals\(e\.event\)\) \{\s*opened = true;\s*ready\(\);/.test(pcj)
     && /main\.post\(\(\) -> UnifiedPush\.wake\(this\)\);/.test(pcj),

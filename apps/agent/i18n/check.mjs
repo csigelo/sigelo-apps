@@ -8,16 +8,26 @@
 // apps/web/welcome.mjs. Refused: a t() whose English is built at run time (a template with ${…}), a language
 // file missing a key, changing a {name}, missing a plural category of its language, over the cap, or not
 // reviewed while it is in ui.js LANGS. A file whose `source` is older is stale: its missing keys show in English.
+//   node apps/agent/i18n/check.mjs --lengths [n]   the n (20) strings of each language longest against their English
+// A language file is held to glossary.json too (its words that stay English, its quotation marks, "IA"), whose
+// renderings marked `site` the relay site's translations use (relay/site/i18n/), and its quotes the site's GLOSSARY.
+// A draft (not in LANGS) may lack keys and be stale: notes, never a refusal. A shipped one is complete, current, has
+// no review flags left (review/<tag>.json) and is reviewed.
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), AGENT = join(HERE, '..'), REPO = join(AGENT, '..', '..');
 export const SOURCES = [join(AGENT, 'ui.js'), join(REPO, 'apps', 'web', 'welcome.mjs')];
-export const CAP = 160 * 1024, CAP_GZ = 48 * 1024;
+// The cap per language file, raw and gzipped: the English keys are half of it (3,098 keys, 82 KB, against the 1,350 the
+// design counted), so a translation is about 2.4 times the keys' size.
+export const CAP = 320 * 1024, CAP_GZ = 80 * 1024;
 const FIXTURE = 'test', CATALOGUE = 'en';
+const SITE = join(REPO, 'relay', 'site');
+/** A translation longer than this many times its English is a length risk: for the reviewer. */
+export const RISK = 2.5;
 
 /** A JS string literal's value ('…', "…", or `…` with no ${}); undefined for anything else. */
 export function literal(s) {
@@ -89,9 +99,59 @@ export const shippedOf = (ui) => { const m = /const LANGS = (\[.*\]);/.exec(ui);
 const pluralCats = (tag) => { try { return new Intl.PluralRules(Intl.getCanonicalLocales(tag)[0]).resolvedOptions().pluralCategories; } catch { return ['one', 'other']; } };
 /** The fixture's value of a key: the English in «», right to left; a plural's two forms likewise. */
 const bracket = (s) => `«${s}»`;
+const formsOf = (v) => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v) : []);
+/** A translation's length against its English key: its longest form over the key. */
+export const ratioOf = (k, v) => Math.max(0, ...formsOf(v).map((x) => String(x).length)) / Math.max(1, k.length);
+// (and at least 6 characters more: "OK" → "Aceptar" fits where "OK" does)
+export const risky = (k, v) => formsOf(v).some((x) => String(x).length > RISK * k.length && String(x).length - k.length >= 6);
+/** The n strings of a language longest against their English: [[key, value, ratio]]. */
+export const longest = (strings, keys, n = 20) => Object.entries(strings).filter(([k]) => keys.has(k)).map(([k, v]) => [k, v, ratioOf(k, v)]).sort((a, b) => b[2] - a[2] || b[0].length - a[0].length).slice(0, n);
+const edge = (x) => [/^\s/.test(x), /\s$/.test(x)].join();
+const words = (s) => String(s).toLowerCase();
+
+/** glossary.json against the relay site: its quotes and "IA" as relay/site/build.mjs GLOSSARY has them, each term marked
+ *  `site` found in the site's translation of that language. Without the site (a checkout without relay/): nothing to compare. → [why] */
+export function glossaryRefusals(g, site = SITE) {
+  const why = [], build = existsSync(join(site, 'build.mjs')) ? readFileSync(join(site, 'build.mjs'), 'utf8') : null;
+  for (const [tag, L] of Object.entries(g.langs ?? {})) {
+    if (!Array.isArray(L.quotes) || L.quotes.length !== 2 || typeof L.address !== 'string') why.push(`glossary.json: ${tag}: quotes [open, close] and address`);
+    if (build) {
+      const m = new RegExp(`(?<![\\w-])'?${tag}'?: (\\[\\.\\.\\.IA, \\.\\.\\.)?quotes\\('([^']*)', '([^']*)'\\)`).exec(build);
+      if (!m) why.push(`glossary.json: ${tag}: relay/site/build.mjs GLOSSARY has no quotes for it`);
+      else {
+        if (JSON.stringify([m[2], m[3]]) !== JSON.stringify(L.quotes)) why.push(`glossary.json: ${tag}: quotes ${L.quotes.join('…')}, the site's ${m[2]}…${m[3]}`);
+        if (Boolean(m[1]) !== (L.ai === 'IA')) why.push(`glossary.json: ${tag}: ai ${L.ai}, the site's ${m[1] ? 'IA' : 'not IA'}`);
+      }
+    }
+    const dir = join(site, 'i18n', tag);
+    if (!existsSync(dir)) continue;
+    const text = words(readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n'));
+    for (const term of g.terms ?? []) {
+      if (!term.site) continue;
+      // its forms ("signieren, signiert, Signatur"), any of them, without a note in brackets or an article
+      const forms = String(term[tag] ?? '').replace(/\(.*?\)/g, '').split(',').map((x) => x.trim().replace(/^(der|die|das|el|la|los|las) /i, '')).filter(Boolean);
+      if (!forms.length) why.push(`glossary.json: ${JSON.stringify(term.en)} has no ${tag}`);
+      else if (!forms.some((x) => text.includes(words(x)))) why.push(`glossary.json: ${JSON.stringify(term.en)}: ${tag} ${JSON.stringify(term[tag])} is marked site, and relay/site/i18n/${tag}/ uses none of it`);
+    }
+  }
+  return why;
+}
+/** A translation against the glossary: each word that stays English kept, the language's quotation marks, its word
+ *  for AI. → [why] */
+export function termRefusals(g, tag, k, v) {
+  const L = g.langs?.[tag];
+  if (!L) return [];
+  const why = [];
+  for (const x of formsOf(v)) {
+    for (const w of g.keep ?? []) if (new RegExp(`(?<![\\w-])${w}(?![\\w-])`).test(k) && !words(x).includes(words(w))) why.push(`${JSON.stringify(k)}: ${w} stays as it is (glossary.json keep)`);
+    if (/"[^"\n]+"/.test(x)) why.push(`${JSON.stringify(k)}: straight quotes; ${tag} writes ${L.quotes.join('…')}`);
+    if (L.ai && L.ai !== 'AI' && /\bAI\b/.test(x)) why.push(`${JSON.stringify(k)}: AI; ${tag} writes ${L.ai}`);
+  }
+  return [...new Set(why)];
+}
 
 /** Every check over the sources and the files in dir. → { fails, notes, keys, files } */
-export function check({ dir = HERE, sources = SOURCES } = {}) {
+export function check({ dir = HERE, sources = SOURCES, site = SITE } = {}) {
   const fails = [], notes = [], keys = new Map();
   let dynamic = 0;
   for (const f of sources) {
@@ -100,7 +160,10 @@ export function check({ dir = HERE, sources = SOURCES } = {}) {
     fails.push(...r.refused); dynamic += r.dynamic;
   }
   const source = sourceOf(keys), shipped = shippedOf(readFileSync(sources[0], 'utf8'));
-  const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  const files = readdirSync(dir).filter((f) => f.endsWith('.json') && f !== 'glossary.json').sort();
+  let glossary = { langs: {}, terms: [], keep: [] };
+  if (existsSync(join(dir, 'glossary.json'))) { try { glossary = JSON.parse(readFileSync(join(dir, 'glossary.json'), 'utf8')); fails.push(...glossaryRefusals(glossary, site)); } catch (e) { fails.push(`glossary.json: not JSON (${e.message})`); } }
+  const lengthsOf = {}, missingOf = {};
   for (const tag of shipped.map(([x]) => x).filter((x) => x !== CATALOGUE)) if (!files.includes(`${tag}.json`)) fails.push(`ui.js LANGS names ${tag}, and i18n/${tag}.json is not there`);
   for (const f of files) {
     const tag = f.slice(0, -5), raw = readFileSync(join(dir, f)), at = `i18n/${f}`;
@@ -113,12 +176,25 @@ export function check({ dir = HERE, sources = SOURCES } = {}) {
     if (tag !== CATALOGUE && tag !== FIXTURE && (raw.length > CAP || gzipSync(raw).length > CAP_GZ)) fails.push(`${at}: ${raw.length} bytes, ${gzipSync(raw).length} gzipped: over the cap (${CAP / 1024} KB, ${CAP_GZ / 1024} KB gzipped)`);
     const s = j.strings ?? {};
     const missing = [...keys.keys()].filter((k) => !Object.hasOwn(s, k)), orphan = Object.keys(s).filter((k) => !keys.has(k));
+    missingOf[tag] = missing;
     const live = tag !== CATALOGUE && shipped.some(([x]) => x === tag);
     if (tag === CATALOGUE || tag === FIXTURE || live) { if (missing.length) fails.push(`${at}: ${missing.length} keys missing (${missing.slice(0, 3).map((k) => JSON.stringify(k)).join(', ')}${missing.length > 3 ? ', …' : ''})${tag === CATALOGUE || tag === FIXTURE ? ': node apps/agent/i18n/check.mjs --write' : ''}`); }
     else if (missing.length) notes.push(`${at}: ${missing.length} keys not translated yet (shown in English)`);
     if (orphan.length) (tag === CATALOGUE || tag === FIXTURE ? fails : notes).push(`${at}: ${orphan.length} keys the app no longer uses (${orphan.slice(0, 3).map((k) => JSON.stringify(k)).join(', ')}${orphan.length > 3 ? ', …' : ''})`);
-    if (j.source !== source) (tag === CATALOGUE || tag === FIXTURE ? fails : notes).push(`${at}: stale: its source is not the key list's hash now (${source.slice(0, 12)}…)`);
+    if (j.source !== source) (tag === CATALOGUE || tag === FIXTURE || live ? fails : notes).push(`${at}: stale: its source is not the key list's hash now (${source.slice(0, 12)}…)${missing.length ? `; ${missing.length} keys to translate (check.mjs --stale)` : ': check.mjs --write'}`);
     if (live && j.reviewed !== true) fails.push(`${at}: in ui.js LANGS but not reviewed (README.md: a person who reads it checks every string on the device)`);
+    if (typeof j.source !== 'string' || !/^[0-9a-f]{64}$/.test(j.source)) fails.push(`${at}: no source (the sha256 of the key list it translates, en.json's)`);
+    const rf = join(dir, 'review', `${tag}.json`);
+    if (existsSync(rf)) {
+      let r = null;
+      try { r = JSON.parse(readFileSync(rf, 'utf8')); } catch (e) { fails.push(`i18n/review/${tag}.json: not JSON (${e.message})`); }
+      const flags = Array.isArray(r?.flags) ? r.flags : [];
+      if (r && !Array.isArray(r.flags)) fails.push(`i18n/review/${tag}.json: flags is a list`);
+      if (live && flags.length) fails.push(`${at}: in ui.js LANGS with ${flags.length} review flags left (i18n/review/${tag}.json)`);
+      const gone = flags.filter((x) => !keys.has(x?.key));
+      if (gone.length) notes.push(`i18n/review/${tag}.json: ${gone.length} flags on keys the app no longer uses`);
+      if (!live && flags.length) notes.push(`${at}: a draft: ${flags.length} strings for the reviewer (i18n/review/${tag}.json)`);
+    }
     const cats = pluralCats(tag === FIXTURE ? 'en' : tag);
     for (const [k, v] of Object.entries(s)) {
       if (!keys.has(k)) continue;
@@ -128,10 +204,18 @@ export function check({ dir = HERE, sources = SOURCES } = {}) {
       if (kind === 'text' && typeof v !== 'string') fails.push(`${at}: ${JSON.stringify(k)}: not a plural; one string`);
       const want = placeholders(k);
       for (const x of forms) { const got = placeholders(x); if (!same([...new Set(got)], [...new Set(want)]) && !(kind === 'plural' && same([...new Set(got)], [...new Set(want)].filter((p) => p !== 'n')))) fails.push(`${at}: ${JSON.stringify(k)}: its {names} are not the English's (${got.join(', ') || 'none'} for ${want.join(', ') || 'none'})`); }
-      if (live) for (const x of forms) if (x.length > 2.5 * k.length + 12) notes.push(`${at}: ${JSON.stringify(k)}: over 2.5 times its English: for the reviewer`);
+      if (tag === CATALOGUE || tag === FIXTURE) continue;
+      // a piece joined to others keeps its spaces at the ends (" (yours)")
+      for (const x of forms) if (edge(x) !== edge(k)) { fails.push(`${at}: ${JSON.stringify(k)}: a space at its start or end where the English has none, or none where it has one`); break; }
+      fails.push(...termRefusals(glossary, tag, k, v).map((w) => `${at}: ${w}`));
+    }
+    if (tag !== CATALOGUE && tag !== FIXTURE) {
+      const over = Object.entries(s).filter(([k, v]) => keys.has(k) && risky(k, v));
+      lengthsOf[tag] = longest(s, keys);
+      if (over.length) notes.push(`${at}: ${over.length} strings over ${RISK} times their English: a length risk for the reviewer (check.mjs --lengths)`);
     }
   }
-  return { fails, notes, keys, source, files, dynamic, shipped };
+  return { fails, notes, keys, source, files, dynamic, shipped, lengths: lengthsOf, missing: missingOf };
 }
 /** en.json and test.json from the keys: the English list, and the fixture (every value in «», right to left). */
 export function write({ dir = HERE, sources = SOURCES } = {}) {
@@ -141,13 +225,36 @@ export function write({ dir = HERE, sources = SOURCES } = {}) {
   const test = { lang: FIXTURE, name: '«Test»', dir: 'rtl', source, reviewed: false, note: 'The tests\' fixture: every string in «», right to left. In no Settings list and no app. Written by check.mjs --write.', strings: Object.fromEntries(sorted.map(([k, v]) => [k, v === 'plural' ? { one: bracket(k), other: bracket(k) } : bracket(k)])) };
   writeFileSync(join(dir, `${CATALOGUE}.json`), JSON.stringify(en, null, 1) + '\n');
   writeFileSync(join(dir, `${FIXTURE}.json`), JSON.stringify(test, null, 1) + '\n');
+  // A language with every key translated: the keys the app no longer uses dropped, its source the key list's now
+  // (nothing in it to translate again). One with keys missing stays stale: --stale lists them.
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.json') && ![`${CATALOGUE}.json`, `${FIXTURE}.json`, 'glossary.json'].includes(x))) {
+    let j;
+    try { j = JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { continue; }
+    if (!j?.strings || [...keys.keys()].some((k) => !Object.hasOwn(j.strings, k)) || (j.source === source && Object.keys(j.strings).every((k) => keys.has(k)))) continue;
+    j.strings = Object.fromEntries(Object.entries(j.strings).filter(([k]) => keys.has(k)));
+    j.source = source;
+    writeFileSync(join(dir, f), JSON.stringify(j, null, 1) + '\n');
+  }
   return keys.size;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--write')) console.log(`wrote i18n/en.json and i18n/test.json: ${write()} keys`);
   const r = check();
-  if (process.argv.includes('--stale')) { for (const n of r.notes.filter((x) => x.includes('stale'))) console.log(n); }
+  if (process.argv.includes('--stale')) {
+    for (const n of r.notes.filter((x) => x.includes('stale'))) console.log(n);
+    // each draft's keys to translate, by the English (README.md: then source the hash above)
+    for (const [tag, ks] of Object.entries(r.missing)) if (ks.length && tag !== CATALOGUE && tag !== FIXTURE) { console.log(`i18n/${tag}.json: ${ks.length} keys to translate, source then ${r.source}`); for (const k of ks) console.log(`  ${JSON.stringify(k)}`); }
+    process.exit(0);
+  }
+  if (process.argv.includes('--lengths')) {
+    const n = Number(process.argv[process.argv.indexOf('--lengths') + 1]) || 20;
+    for (const tag of Object.keys(r.lengths)) {
+      console.log(`i18n/${tag}.json: the ${n} longest against their English`);
+      for (const [k, v, x] of longest(JSON.parse(readFileSync(join(HERE, `${tag}.json`), 'utf8')).strings, r.keys, n)) console.log(`  ${x.toFixed(2)}x  ${JSON.stringify(k)} → ${JSON.stringify(v)}`);
+    }
+    process.exit(0);
+  }
   for (const n of r.notes) console.log(`note ${n}`);
   for (const f of r.fails) console.log(`FAIL ${f}`);
   if (r.fails.length) process.exit(1);

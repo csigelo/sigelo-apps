@@ -1,0 +1,6 @@
+{
+  "about": "The people pages sigelo.io moved to sigelo.ai (design/domains.md): sigelo.io answers each path, bare and with each variant, 301 to the same path on `to`, forever. site/deploy/nginx.conf, site/test/run.mjs, site/deploy/check.mjs, relay/site/build.mjs and relay/deploy/check.mjs read this file.",
+  "to": "https://sigelo.ai",
+  "slugs": ["join", "pair", "enrol", "pro", "p"],
+  "variants": ["", ".html", ".md"]
+}

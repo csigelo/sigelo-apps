@@ -14,6 +14,7 @@ import android.content.pm.ResolveInfo;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -86,7 +87,11 @@ public final class UnifiedPush extends BroadcastReceiver {
             TEMP = CONN + "TEMP_UNAVAILABLE", MESSAGE = CONN + "MESSAGE";
     static final String ON = "push_on", DISTRIBUTOR = "push_dist", TOKEN = "push_token", ENDPOINT = "push_endpoint", STATE = "push_state",
             REASON = "push_reason", PUB = "push_pub", KEYS = "push_keys";
-    private static final String KEYSTORE = "AndroidKeyStore", ALIAS = "sigelo-push", WAKE_TAG = "wake", NEWEST = "chat:newest";
+    private static final String KEYSTORE = "AndroidKeyStore", ALIAS = "sigelo-push", NEWEST = "chat:newest";
+    static final String WAKE_TAG = "wake";
+    /** A wake holds the CPU this long: the page checks its session (a probe, carrier.mjs wake), logs in again, fetches, notifies. */
+    static final long WAKE_LOCK_MS = 30_000L;
+    private static PowerManager.WakeLock wakeLock;   // made at the first wake (hold), any thread
     static final String MODE = "push_mode", BUILTIN = "builtin", APP = "app", OFF = "off";
     private static final int ENDPOINT_MAX = 1024, REASON_MAX = 200;
 
@@ -410,12 +415,28 @@ public final class UnifiedPush extends BroadcastReceiver {
      * notification too (notify {wake:true}) when it may be another profile's, which runs only when it is the active one.
      */
     static void wake(Context c) {
+        hold(c);
         SigeloBridge b = StayConnected.page;
         if (b != null) {
             if (!BUILTIN.equals(mode(c))) StayConnected.wake(c);
             if (b.wake()) return;
         }
         newActivity(c);
+    }
+
+    /**
+     * The CPU held WAKE_LOCK_MS from a wake (Built in's stream or the push app's broadcast), whatever the page does: under Doze
+     * nothing else keeps it awake while the page's carrier checks its session, logs in and fetches, and the message's own
+     * notification is posted. Not counted: a second wake moves the end.
+     */
+    static synchronized void hold(Context c) {
+        if (wakeLock == null) {
+            PowerManager pm = c.getApplicationContext().getSystemService(PowerManager.class);
+            if (pm == null) return;
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sigelo:push");
+            wakeLock.setReferenceCounted(false);
+        }
+        wakeLock.acquire(WAKE_LOCK_MS);
     }
 
     /**

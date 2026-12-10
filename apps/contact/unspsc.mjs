@@ -13,6 +13,7 @@
 //   chainOf(code)      → the code and every level above it, most specific first
 //   search(q)          → [{ code, label, level }], at most 8: codes typed in q, then the codes its words name, ranked
 //   lookupCodes(codes) → the codes a search asks the relay for: a segment stands for itself and its labelled families
+//   narrower(code)     → [{ code, label, level }]: the labelled codes one level below (a segment's families, a family's classes)
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { MsgError } from './kdf.mjs';
@@ -799,6 +800,12 @@ export const rowCodes = (code) => (levelOf(code) === 'segment' ? [checkCode(code
 export const labelOf = (code) => chainOf(code).map((c) => BY_CODE.get(c)).find(Boolean).label;
 /** The labelled families under a segment. */
 export const familiesOf = (segment) => { const s = digitsOf(segment).slice(0, 2); return CODES.filter((x) => x.level === 'family' && x.code.startsWith(`unspsc:${s}`)).map((x) => x.code); };
+/** The labelled codes one level below a segment (its families) or a family (its classes); none below a class. */
+export function narrower(code) {
+  const c = checkCode(code), lv = levelOf(c), d = digitsOf(c), want = lv === 'segment' ? 'family' : lv === 'family' ? 'class' : null;
+  const pre = lv === 'segment' ? d.slice(0, 2) : d.slice(0, 4);
+  return want ? CODES.filter((x) => x.level === want && x.code.slice(7).startsWith(pre)).map((x) => ({ code: x.code, label: x.label, level: x.level })) : [];
+}
 /** The codes a search asks the relay for (no one posts a segment row for a narrower entry): a segment, then its families; ≤ max. */
 export const lookupCodes = (codes, max = 24) => [...new Set(codes.flatMap((c) => (levelOf(c) === 'segment' ? [c, ...familiesOf(c)] : [c])))].slice(0, max);
 

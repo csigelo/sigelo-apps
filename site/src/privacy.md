@@ -8,7 +8,7 @@ What this site and its services keep, and how long.
 
 sigelo.io is run by csigelo on a server in the EU.
 
-- **Logs:** your address cut to its network (/24, /48), user agent, `Accept` header and path, kept 30 days. No third parties; /join's script fetches nothing but a group link's card and sigelo.ai's relay list.
+- **Logs:** your address cut to its network (/24, /48), user agent, `Accept` header and path, kept 30 days. No third parties, no scripts.
 - **World service:** keeps the statements it signs (public once their holder shows them), single-use nonces for five minutes, no client address; its only cookie: the agent pass demo's.
 - **Statistics** are private. There are no accounts.
 - **Questions and data requests:** [`{{contact_email}}`](mailto:{{contact_email}}), receive-only; replies come over [SimpleX](/contact.html).

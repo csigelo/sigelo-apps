@@ -321,6 +321,48 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       `words: Set a password: another identity's words refused (words_other), not words (words_check), a short password; this identity's kept, shown again; set twice refused (${[otherWords, notWords, shortPw, again]})`);
     await WD.dropWords(p2);
   }
+  // The words in the app's language (design/words-l10n.md W2): kept in English whatever they were typed in; shown in the Monero
+  // list asked (German), named beside them; a language Monero has none of (pl) shows them as kept (English).
+  // Only where the installed sigelo has Monero's twelve lists (mnemonic-langs.mjs TWELVE, sigelo 0.1.25 or later); with
+  // English only, the fallback: German refused saying why, reveal shows the words as kept (English) for de and pl.
+  const ML = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'mnemonic-langs.mjs')).href);
+  if (!ML.TWELVE) {
+    const RS = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'restore.mjs')).href);
+    const refused = (() => { try { RS.wordsInLanguage(words, 'de'); return null; } catch (e) { return String(e?.message); } })();
+    const wa = WD.wordsApi(p2, { gate: fastGate, iterations: 1000, original: () => didOf(me2.genesis) });
+    await wa.set(words.toUpperCase(), 'correct horse', 'correct horse');
+    const kept = (await WD.openKept(p2, 'correct horse', fastGate)).words.join(' '), inDe = await wa.reveal('correct horse', 'de'), inPl = await wa.reveal('correct horse', 'pl');
+    ok(refused?.includes(ML.ENGLISH_ONLY) && kept === words && inDe.words.join(' ') === words && inDe.lang === 'en' && inDe.name === 'English' && inPl.words.join(' ') === words && inPl.lang === 'en',
+      `words, English-only sigelo: German refused saying so; set from English (upper case), kept in English; shown in English for de and pl (${refused})`);
+    await WD.dropWords(p2);
+    console.log('SKIP words in German and the English/French tie: the installed sigelo has English only (sigelo 0.1.25 or later has the twelve lists)');
+  } else {
+    const RS = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'restore.mjs')).href), de = RS.wordsInLanguage(words, 'de');
+    const wa = WD.wordsApi(p2, { gate: fastGate, iterations: 1000, original: () => didOf(me2.genesis) });
+    await wa.set(de.toLowerCase(), 'correct horse', 'correct horse');
+    const kept = (await WD.openKept(p2, 'correct horse', fastGate)).words.join(' '), inDe = await wa.reveal('correct horse', 'de'), inEn = await wa.reveal('correct horse', 'en'), inPl = await wa.reveal('correct horse', 'pl');
+    ok(kept === words && inDe.words.join(' ') === de && inDe.lang === 'de' && inDe.name === 'Deutsch' && inEn.words.join(' ') === words && inEn.name === 'English' && inPl.words.join(' ') === words && inPl.lang === 'en',
+      'words: set from German words (lower case), kept in English; shown in German (Deutsch) when asked, English for en and for a language Monero has no list of (pl)');
+    await WD.dropWords(p2);
+    await WD.keepWords(p2, de.split(' '), 'correct horse', { iterations: 1000, lang: 'de' });
+    ok((await WD.openKept(p2, 'correct horse', fastGate)).words.join(' ') === words, 'words: keepWords of German words (lang de, the create\'s password path) keeps them in English');
+    await WD.dropWords(p2);
+    // Words English and French both decode: restored in the language the person chose (seed.mjs lang); set picks the one that
+    // makes this identity, and keeps it in English.
+    const amb = 'cause cause olive mobile science vague buffet atlas second foyer cuisine igloo divers igloo buffet palace atlas taxi niche vampire lion divers mobile nuance igloo';
+    const pt0 = await W.webPlatform({ name: 'tie0', indexedDB: new FakeIDB(), mqtt: mqttEsm, pow: W.workerPow(() => new FakeWorker()) });
+    const tieRefused = await checkOf(() => SD.restoreInto(pt0, { words: amb, name: 'tab', relay: 'relay.sigelo.ai', now: 1761400000 }));
+    const kept2 = [];
+    for (const lang of ['en', 'fr']) {
+      const pt = await W.webPlatform({ name: `tie-${lang}`, indexedDB: new FakeIDB(), mqtt: mqttEsm, pow: W.workerPow(() => new FakeWorker()) });
+      await SD.restoreInto(pt, { words: amb, name: 'tab', relay: 'relay.sigelo.ai', now: 1761400000, lang });
+      const mt = JSON.parse(new TextDecoder().decode(await W.loadIdentity(pt))), wt = WD.wordsApi(pt, { gate: fastGate, iterations: 1000, original: () => didOf(mt.genesis) });
+      await wt.set(amb, 'correct horse', 'correct horse');
+      kept2.push([didOf(mt.genesis), (await WD.openKept(pt, 'correct horse', fastGate)).words.join(' ')]);
+    }
+    ok(tieRefused === 'restore_words' && kept2[0][0] !== kept2[1][0] && kept2[0][1] === amb && kept2[1][1] === RS.wordsInLanguage(amb, 'en', 'fr') && kept2[1][1] !== amb,
+      'words that fit English and French: no restore until the language is said; restored as English or as French, two identities; set keeps each one\'s words, in English');
+  }
   // Review 2026-10-28, MEDIUM 7: the operator file imported as FULL (no signed list naming a seat) never runs a session.
   const p3 = await W.webPlatform({ name: 'imported-full', indexedDB: new FakeIDB(), mqtt: mqttEsm, pow: W.workerPow(() => new FakeWorker()) });
   const { keygen: kg3 } = await import('sigelo'), k3 = kg3({ recovery: 'sha256:' + '1'.repeat(64) });
@@ -532,7 +574,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const bump = () => { GR.chats.rev = String(Number(GR.chats.rev) + 1); };
   const gOf = (gid) => GR.groups.find((g) => g.gid === gid);
   const WAL = { v: null };
-  const RELAY = { relay: 'relay.sigelo.ai' }, SET = { seen_receipts: true, notify: true, new_tier: 'friend', new_presence: false }, MSGS = {}, UNSEEN = {};
+  const RELAY = { relay: 'relay.sigelo.ai' }, SET = { seen_receipts: true, notify: true, new_tier: 'friend', new_presence: false }, MSGS = {}, UNSEEN = {}, READS = [];
+  // IntersectionObserver as Read as seen takes it: nothing is on the screen until the test says so (io.see(pred), io.hide(pred):
+  // the observed elements pred picks reported on or off the screen, half of them at least).
+  const io = { all: new Set() };
+  io.drive = (pred, on) => { for (const o of io.all) { const es = [...o.els].filter(pred); if (es.length) o.cb(es.map((target) => ({ target, isIntersecting: on, intersectionRatio: on ? 1 : 0 })), o); } };
+  io.see = (pred) => io.drive(pred, true); io.hide = (pred) => io.drive(pred, false);
+  class IObs { constructor(cb, o) { Object.assign(this, { cb, o, els: new Set() }); io.all.add(this); } observe(el) { this.els.add(el); } unobserve(el) { this.els.delete(el); } disconnect() { this.els.clear(); } }
   const settingsNow = () => ({ relay: RELAY.relay, default: 'relay.sigelo.ai', fixed: null, in_use: 'relay.sigelo.ai', added: RELAY.added ?? [], ...SET });
   const routes = {
     'GET /api/state': () => snap(),
@@ -561,11 +609,27 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     },
     'POST /api/words': () => ({ checked: true }),
     'POST /api/files/fetch': () => ({ asked: true, from: 'laptop' }),
-    // unread_from (Unread position): UNSEEN[did], said at one look only, as the read mark moves.
-    'GET /api/messages': (b, path) => { const d = decodeURIComponent(/contact=([^&]+)/.exec(path)?.[1] ?? ''), u = UNSEEN[d] ?? null; delete UNSEEN[d]; return { seq: 1, unread_from: u, messages: MSGS[d] ?? [] }; },
+    // unread_from (Unread position): UNSEEN[did]; a look without peek=1 moves the read mark (said once), the app's (Read as
+    // seen) leaves it to POST /api/read (READS), which moves it to upto (or all) and sets the contact's or group's unread.
+    'GET /api/messages': (b, path) => { const d = decodeURIComponent(/contact=([^&]+)/.exec(path)?.[1] ?? ''), u = UNSEEN[d] ?? null; if (!/[?&]peek=1/.test(path)) delete UNSEEN[d]; return { seq: 1, unread_from: u, messages: MSGS[d] ?? [] }; },
+    'POST /api/read': (b) => {
+      READS.push(b);
+      if (sandbox.readFail) return { __error: { check: 'not_connected', message: 'not connected' }, __status: 503 };
+      if (b.group !== undefined) {
+        const g = gOf(b.group), hs = GR.history[b.group] ?? [], i = b.upto === undefined ? hs.length - 1 : hs.findIndex((m) => m.mid === b.upto), rest = hs.slice(i + 1).filter((m) => !m.mine);
+        if (rest.length) UNSEEN[b.group] = rest[0].mid; else delete UNSEEN[b.group];
+        if (g) g.unread = rest.length;
+        bump();
+        return { chat: b.group, moved: true };
+      }
+      const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.contact), rest = (MSGS[b.contact] ?? []).filter((m) => m.dir === 'in' && (b.upto === undefined || m.n > b.upto));
+      if (rest.length) UNSEEN[b.contact] = rest[0].n; else delete UNSEEN[b.contact];
+      if (c) c.unread = rest.length;
+      return { chat: b.contact, moved: true };
+    },
     'POST /api/presence': (b) => ({ did: b.contact, name: 'bo', presence: b.allow ? 'allow' : 'deny' }),
     'GET /api/groups': () => ({ tier: GR.tier, groups: GR.groups, notices: GR.notices }),
-    'GET /api/groups/history': (b, path) => { const gid = /group=([0-9a-z]+)/.exec(path)?.[1], u = UNSEEN[gid] ?? null; delete UNSEEN[gid]; return { group: gOf(gid), unread_from: u, messages: GR.history[gid] ?? [] }; },
+    'GET /api/groups/history': (b, path) => { const gid = /group=([0-9a-z]+)/.exec(path)?.[1], u = UNSEEN[gid] ?? null; if (!/[?&]peek=1/.test(path)) delete UNSEEN[gid]; return { group: gOf(gid), unread_from: u, messages: GR.history[gid] ?? [] }; },
     'POST /api/groups/create': (b) => {
       const c = [...G_.mine, ...G_.contacts], g = { gid: 'a'.repeat(32), name: b.name, status: 'member', ver: 1, brake: 20, creator: ME, creator_name: null, mine: true, foreign: false, run: 0, unread: 0, quiet: false, last: null,
         members: [{ did: ME, name: 'creator', role: 'human', me: true, contact: false }, ...b.members.map((d) => ({ did: d, name: c.find((x) => x.did === d).name, role: b.humans.includes(d) ? 'human' : 'agent', me: false, contact: true }))] };
@@ -602,6 +666,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     window: { innerHeight: 800, innerWidth: 400, scrollY: 0, scrollTo(_x, y) { this.scrollY = y; (sandbox.scrolls ??= []).push(y); }, on: {}, addEventListener(t, f) { (this.on[t] ??= []).push(f); } }, navigator: { clipboard: { writeText: async (t) => { sandbox.copied = t; } } },
     setInterval: (f, ms) => { intervals.push([f, ms]); return intervals.length; }, clearInterval() {}, setTimeout: (f, ms) => setTimeout(f, Math.min(ms ?? 0, 10)), clearTimeout,
     console, Date, Promise, Object, Array, String, Number, JSON, Math, Map, Set, Error, encodeURIComponent, URL, Blob, File, atob, btoa,
+    IntersectionObserver: IObs, io,
     sigeloUiTest: (t) => { sandbox.ui = t; },
     addEventListener(t, f) { ((sandbox.lis ??= {})[t] ??= []).push(f); },   // the page's popstate (the reply's Back test drives it)
     localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } },
@@ -622,10 +687,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sandbox);
   {
     // UX review 8: each renamed label gone in its old form, from the app (ui.js), the page's API (page.mjs) and UI-API.md.
-    const OLD = ['Enrol agent', 'Proof of age', 'Public invite', 'What it may do', 'Their agents', 'Other agents', 'Agents of your contacts'];
+    // "Other agents" is back (the operator 2026-12-08, V2: the Contacts tab's third section, other operators' agents), "Their agents" gone; a person's page keeps Friends' agents.
+    const OLD = ['Enrol agent', 'Proof of age', 'Public invite', 'What it may do', 'Their agents', 'Agents of your contacts'];
     const srcs = [join(HERE, 'vendor', 'ui.js'), join(REPO, 'apps', 'contact', 'page.mjs'), join(REPO, 'apps', 'agent', 'UI-API.md')].map((f) => readFileSync(f, 'utf8'));
     const left = OLD.filter((t) => srcs.some((s) => s.includes(t)));
-    ok(left.length === 0, `renames: no "Enrol agent", "Proof of age", "Public invite", "What it may do", "Their agents", "Other agents", "Agents of your contacts" left (${left})`);
+    ok(left.length === 0, `renames: no "Enrol agent", "Proof of age", "Public invite", "What it may do", "Their agents", "Agents of your contacts" left (${left})`);
   }
   const settle = () => sleep(30);
   const poll = async () => { await intervals.find(([, ms]) => ms === 2000)[0](); await settle(); };
@@ -642,8 +708,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const tabBtn = (t) => root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-tab'] === t);
   await settle(); await poll();
   ok(h1() === 'Chats' && has('No chats yetShare your code with a person, or add your agent.') && btn('Share my code')?.className === 'btn pri' && btn('Add an agent') && !btn('Start a chat') && !btn('Enrol an agent') && btn('New')?.className === 'fab'
-    && root.all().filter((e) => e.attrs['data-tab']).map((e) => e.textContent).join() === 'Chats,Agents,Me' && tabBtn('chats').attrs['aria-current'] === 'page',
-    'ui.js: the first screen is Chats (empty, UX review 13: "No chats yet. Share your code with a person, or add your agent.", Share my code, Add an agent), the New button; tabs Chats, Agents, Me (Wallet off: no tab)');
+    && root.all().filter((e) => e.attrs['data-tab']).map((e) => e.textContent).join() === 'Chats,Contacts,Me' && tabBtn('chats').attrs['aria-current'] === 'page',
+    'ui.js: the first screen is Chats (empty, UX review 13: "No chats yet. Share your code with a person, or add your agent.", Share my code, Add an agent), the New button; tabs Chats, Contacts, Me (Wallet off: no tab)');
   await btn('Add an agent').click(); await settle();
   ok(sh1() === 'Add an agent' && sheet().all().some((e) => e.attrs['data-add'] === 'enrol') && sheet().all().some((e) => e.attrs['data-add'] === 'code'), 'empty Chats: Add an agent opens the chooser (Enrol one of mine, Add someone\'s agent)');
   await aria('Close', 'BUTTON').click(); await settle();
@@ -655,19 +721,22 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       `top bar (UX review 12): the profile chip says the name only, no four words, no state word (${pch?.textContent} | ${pch?.attrs['aria-label']})`); }
   await tabBtn('agents').click(); await settle(); await poll();
   const rows = () => root.all().filter((e) => e.attrs['data-worker'] !== undefined);
-  ok(h1() === 'Agents' && rows().length === 1 && rows()[0].textContent.includes('phone') && rows()[0].textContent.includes('a device that holds your identity') && !rows()[0].textContent.includes('FULL')
-    && calls.some(([m, p]) => m === 'GET' && p === '/api/agents/workers') && btn('Add an agent')?.className === 'fab' && !btn('Add an agent').disabled && tabBtn('agents').attrs['aria-current'] === 'page',
-    'ui.js: Agents, a row per worker from GET /api/agents/workers (its name, where it is, in words: no FULL or SAFE); Add an agent ready (a keeper, the seat here)');
-  // UX review 6 (mockup 06): Yours, Friends' agents (Waiting for you once something waits); one action, Add an agent.
-  ok(root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).join() === 'Yours,Friends\' agents' && has('None yet. Once a friend introduces their agent to you, it shows here.')
-    && has('Tap one: settings, session, allowance, history.') && root.all().filter((e) => e.className === 'fab').length === 1 && !has('25 words') && !has('keeper') && !has('Your agents') && !has('Agents of your contacts'),
-    'Agents: two sections, Yours and Friends\' agents (empty: how one comes); one Add an agent; no 25 words or keeper talk while it has agents');
+  const secKeys = () => root.all().filter((e) => e.className === 'sec fold').map((e) => e.attrs['data-sec']).join();
+  const secCount = (k) => root.all().find((e) => e.attrs['data-sec'] === k)?.all().find((e) => e.className === 'sec-n')?.textContent;
+  const addOn = (k) => root.all().find((e) => e.attrs['data-add'] === k);
+  ok(h1() === 'Contacts' && rows().length === 1 && rows()[0].textContent.includes('phone') && rows()[0].textContent.includes('a device that holds your identity') && !rows()[0].textContent.includes('FULL')
+    && calls.some(([m, p]) => m === 'GET' && p === '/api/agents/workers') && addOn('enrol')?.tagName === 'BUTTON' && tabBtn('agents').attrs['aria-current'] === 'page' && tabBtn('agents').textContent === 'Contacts',
+    'ui.js: Contacts (the agents route), a row per worker from GET /api/agents/workers (its name, where it is, in words: no FULL or SAFE); Enrol one of mine ready (a keeper, the seat here)');
+  // The operator 2026-12-08 (V2): exactly three sections, My agents, Contacts, Other agents, each with its header, count and empty state; an add row closing each; no FAB.
+  ok(secKeys() === 'mine,people,theirs' && root.all().filter((e) => e.className === 'sec fold').map((e) => e.all().find((x) => x.className === 'sec-t')?.textContent).join() === 'My agents,Contacts,Other agents' && secCount('mine') === '1' && secCount('theirs') === '0' && secCount('people') === '0'
+    && has('Agents of other people. One shows here once its owner introduces it to you, or you add it with its code.') && has('People you chat with, and the teams where they bring their agents.')
+    && addOn('code')?.tagName === 'BUTTON' && addOn('person')?.tagName === 'BUTTON' && addOn('group')?.tagName === 'BUTTON' && !root.all().some((e) => e.className === 'fab') && !has('25 words') && !has('keeper'),
+    `Contacts: My agents (1), Contacts (0), Other agents (0), each empty one says what lands there; Enrol one of mine, Add someone's agent, Add a person, New group; no FAB, no 25 words while it has agents (${secKeys()})`);
   {
     const was = W_.workers.splice(0); await poll();
     const em = root.all().find((e) => e.attrs['data-agents-empty'] === '');
-    ok(em?.textContent.includes('No agents of yours yet') && em.textContent.includes('Its key comes from your 25 words') && !rows().length && root.all().filter((e) => e.className === 'fab').map((e) => e.textContent).join() === 'Add an agent'
-      && root.all().filter((e) => e.tagName === 'BUTTON' && /enrol/i.test(e.textContent)).length === 0,
-      `Agents, none of mine: the empty state says, in plain words, where its key comes from (the 25 words); the one action stays Add an agent (${em?.textContent})`);
+    ok(em?.textContent.includes('No agents of yours yet') && em.textContent.includes('Its key comes from your 25 words') && !rows().length && secCount('mine') === '0' && addOn('enrol')?.tagName === 'BUTTON',
+      `Contacts, none of mine: the empty state says, in plain words, where its key comes from (the 25 words); Enrol one of mine under it (${em?.textContent})`);
     W_.workers.push(...was); await poll();
   }
   await tabBtn('chats').click(); await settle(); await poll();
@@ -710,6 +779,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   ok(h1() === 'Same words on vps?' && !root.all().some((e) => e.className === 'code') && root.all().find((e) => e.className === 'words4 big')?.textContent === 'mobileabsentbonelion' && btn('They match') && btn('They differ')
     && wordsBody.textContent === 'mobileabsentbonelion',
     `enrol: once the agent pairs, one screen: "Same words on vps?", the four words large, They match / They differ, nothing else (${wordsBody.textContent})`);
+  // With its numbers (UI-API.md words_n; design/words-l10n.md W3): under the words, and one line for two languages.
+  Object.assign(W_.workers[1].enrolling, { words_n: '1140 0006 0203 1042' });
+  await poll();
+  ok(root.all().find((e) => e.className === 'words4 big')?.textContent === 'mobileabsentbonelion' && root.all().find((e) => e.attrs['data-nums4'] !== undefined)?.textContent === '1140 0006 0203 1042'
+    && /nums4 big/.test(root.all().find((e) => e.attrs['data-nums4'] !== undefined)?.className) && has('Different languages? Compare the numbers.') && btn('They match'),
+    'enrol: the words screen with words_n: the numbers large under the words, "Different languages? Compare the numbers."');
+  delete W_.workers[1].enrolling.words_n;
+  await poll();
   // Back on Agents meanwhile: the row says Compare the four words and shows the pairing's words, the way to that screen.
   await sandbox.ui.go('agents'); await settle(); await poll();
   const cmpRow = rows().find((e) => e.attrs['data-worker'] === '1');
@@ -731,7 +808,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   await poll();
   ok(has('vps is ready') && !calls.some(([m, p]) => p === '/api/words') && btn('Done') && btn('Message vps'), 'enrol: ready with no further tap (no POST /api/words); Message vps and Done');
   await btn('Done').click(); await settle(); await poll();
-  ok(h1() === 'Agents' && rows().length === 2 && rows()[1].textContent.includes('vps') && !rows()[1].textContent.includes('on another machine'), 'Done: back on the Agents list, vps enrolled (no "on another machine" on the row: how it works there, once said)');
+  ok(h1() === 'Contacts' && rows().length === 2 && rows()[1].textContent.includes('vps') && !rows()[1].textContent.includes('on another machine'), 'Done: back on the Agents list, vps enrolled (no "on another machine" on the row: how it works there, once said)');
   // The automatic tries paused for the day: when the next is, and Try now (POST /api/pow/try).
   sandbox.capped = { relay: 'relay.sigelo.ai', next: now() + 3600 };
   await poll();
@@ -807,7 +884,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   void btn('Cancel enrolment').click(); await settle();
   ok(sheet() && sh1() === 'Cancel the enrolment of stuck?' && has('if its machine finishes later, it is refused') && btn('Keep waiting'), 'Cancel enrolment: a sheet naming it (its machine refused later), Keep waiting');
   await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Cancel enrolment').at(-1).click(); await settle(); await poll();
-  ok(calls.some(([m, p, b]) => p === '/api/agents/cancel' && b.id === 'old') && h1() === 'Agents' && !rows().some((e) => e.textContent.includes('stuck')), 'Cancel enrolment (confirmed) → POST /api/agents/cancel {id}; back on Agents, gone');
+  ok(calls.some(([m, p, b]) => p === '/api/agents/cancel' && b.id === 'old') && h1() === 'Contacts' && !rows().some((e) => e.textContent.includes('stuck')), 'Cancel enrolment (confirmed) → POST /api/agents/cancel {id}; back on Agents, gone');
   if (W_.workers.at(-1)?.name === 'stuck') W_.workers.pop();
   await poll();
   // The four words on screen and the agent's side dead: Cancel enrolment on that card too, and on its row's page.
@@ -820,7 +897,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     void btn('Cancel enrolment').click(); await settle();
     const asked = sheet() && sh1() === 'Cancel the enrolment of dead?';
     await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Cancel enrolment').at(-1).click(); await settle(); await poll();
-    ok(asked && calls.some(([, p, b]) => p === '/api/agents/cancel' && b.id === 'dw') && h1() === 'Agents' && !rows().some((e) => e.textContent.includes('dead')),
+    ok(asked && calls.some(([, p, b]) => p === '/api/agents/cancel' && b.id === 'dw') && h1() === 'Contacts' && !rows().some((e) => e.textContent.includes('dead')),
       'Cancel enrolment on the four words\' card: one confirm sheet, POST /api/agents/cancel {id}; back on Agents, the row gone');
     W_.workers.push(dead('dw2', 12, 'dead2')); sandbox.seq += 1;
     await sandbox.ui.go('agent', 12); await settle(); await poll();
@@ -830,7 +907,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     void btn('Cancel enrolment').click(); await settle();
     const asked2 = sheet() && sh1() === 'Cancel the enrolment of dead2?';
     await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Cancel enrolment').at(-1).click(); await settle(); await poll();
-    ok(asked2 && calls.some(([, p, b]) => p === '/api/agents/cancel' && b.id === 'dw2') && h1() === 'Agents' && !rows().some((e) => e.textContent.includes('dead2')),
+    ok(asked2 && calls.some(([, p, b]) => p === '/api/agents/cancel' && b.id === 'dw2') && h1() === 'Contacts' && !rows().some((e) => e.textContent.includes('dead2')),
       'Cancel enrolment on the row\'s page: the same sheet and call; back on Agents, the row gone');
   }
   await rows()[1].click(); await settle(); await poll();
@@ -859,6 +936,31 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const again2 = calls.filter(([, p]) => p === '/api/agents/enrol-code').at(-1)?.[2];
   ok(again2?.name === 'vps' && h1() === 'Code for vps' && W_.workers.at(-1).worker !== 1, `Enrol again → POST /api/agents/enrol-code {name: vps}: a new code, a new worker (${JSON.stringify(again2)})`);
   W_.workers.pop(); await sandbox.ui.go('agents'); await settle(); await poll();
+  {
+    // Enrol → Advanced → Cluster (CLUSTER.md "One DID on several nodes"): closed and off by default; on, the code carries cluster: true;
+    // the worker's row says its nodes and seat; its screen lists the nodes, read-only (the seat moves on the nodes, never from here).
+    await sandbox.ui.go('enrol'); await settle(); await poll();
+    const adv = root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-enrol-advanced'] !== undefined);
+    const sw = adv?.all().find((e) => e.tagName === 'INPUT' && e.attrs.role === 'switch');
+    ok(adv && !adv.attrs.open && adv.all().find((e) => e.tagName === 'SUMMARY')?.textContent === 'Advanced' && sw && !sw.checked && adv.textContent.includes('Cluster: one identity on several nodes')
+      && adv.textContent.includes('One node at a time, the seat'), `Enrol → Advanced: closed by default, one switch "Cluster: one identity on several nodes", off, the single-seat line (${adv?.textContent})`);
+    kit(root).field('Agent name').value = 'farm';
+    sw.checked = true; fire(sw, 'change');
+    await btn('Make a code').click(); await settle(); await poll();
+    const cl = calls.filter(([, p]) => p === '/api/agents/enrol-code').at(-1)?.[2];
+    ok(cl?.name === 'farm' && cl.cluster === true, `Enrol with Cluster on → POST /api/agents/enrol-code {name, cluster: true} (${JSON.stringify(cl)})`);
+    const fw = W_.workers.at(-1);
+    Object.assign(fw, { status: 'enrolled', enrolling: null, cluster: { nodes: 2, seat: 'node-a', hooks: 'node-a', names: [{ name: 'node-a', rank: 'full', seat: true, hooks: true, seen: now() }, { name: 'node-b', rank: 'full', seat: false, hooks: false, seen: null }] } });
+    await sandbox.ui.go('agents'); await settle(); await poll();
+    const fr = rows().find((e) => e.attrs['data-worker'] === String(fw.worker));
+    ok(fr?.all().some((e) => e.attrs['data-cluster'] !== undefined && e.textContent === 'Cluster: 2 nodes, seat: node-a') && !rows().some((e) => e !== fr && e.all().some((x) => x.attrs['data-cluster'] !== undefined)),
+      `Agents: a cluster worker's row says "Cluster: 2 nodes, seat: node-a"; no other row has a cluster line (${fr?.textContent})`);
+    await fr.click(); await settle(); await poll();
+    const nodes = root.all().filter((e) => e.attrs['data-node'] !== undefined);
+    ok(h1() === 'farm' && has('Nodes') && nodes.length === 2 && nodes[0].textContent.includes('The seat: signs in as this agent') && nodes[1].textContent.includes('Standby: reads and sends through the seat')
+      && !btn('Take the seat') && has('sigelo-agent device seat take'), `its screen: the nodes, read-only, which holds the seat; no Take the seat from the phone (${nodes.map((e) => e.textContent).join(' | ')})`);
+    W_.workers.pop(); await sandbox.ui.go('agents'); await settle(); await poll();
+  }
   await tabBtn('chats').click(); await settle(); await poll();
   const chatRow = (n) => root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-chat']?.startsWith(`did:sigelo:z${n}`));
   ok(chatRow('ana')?.textContent.includes('Agent') && chatRow('bo')?.textContent.includes('2 new messages') && !chatRow('bo').textContent.includes('secret') && chatRow('bo').all().some((e) => e.className === 'count' && e.textContent === '2') && chatRow('cy'),
@@ -971,12 +1073,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(sh1() === 'Model' && radio('Default')?.checked === true && radio('Small') && sheet().textContent.includes('Changes apply from its next turn.'), 'one page: Model → a sheet of its choices, the one in use chosen');
     const small = radio('Small'); small.checked = true; fire(small, 'change'); await settle(); await poll(); await settle();
     const sent = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
-    ok(sent?.contact === ana.did && sent.key === 'model' && sent.value === 'small' && !sheet() && fieldRow('model')?.textContent === 'ModelDefault · next turn: Small',
-      `one page: a choice → POST /api/host/set {contact, key, value}; "next turn: Small" on the row, no chat message (${JSON.stringify(sent)}, ${fieldRow('model')?.textContent})`);
+    ok(sent?.contact === ana.did && sent.key === 'model' && sent.value === 'small' && !sheet() && fieldRow('model')?.textContent === 'ModelDefaultChanges to Small at its next turn',
+      `one page: a choice → POST /api/host/set {contact, key, value}; "Changes to Small at its next turn" on its own line, no chat message (${JSON.stringify(sent)}, ${fieldRow('model')?.textContent})`);
     { await fieldRow('progress').click(); await settle();
       const offR = radio('Off'); const shown = sh1() === 'Progress lines' && radio('On')?.checked === true; offR.checked = true; fire(offR, 'change'); await settle(); await poll(); await settle();
       const ps = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
-      ok(shown && ps?.key === 'progress' && ps.value === 'off' && fieldRow('progress')?.textContent === 'Progress linesOn · next turn: Off',
+      ok(shown && ps?.key === 'progress' && ps.value === 'off' && fieldRow('progress')?.textContent === 'Progress linesOnChanges to Off at its next turn',
         `one page: the progress field renders as any other row (Progress lines), its sheet sets it (${JSON.stringify(ps)}, ${fieldRow('progress')?.textContent})`); }
     ok(root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent === '● Online · Default', `one page: the head says online and how it works (${root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent})`);
     ana.host.note = 'Model not changed: no answer within 15 s'; await poll();
@@ -1010,7 +1112,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ana.host.fields = [{ key: 'model', label: 'Model', value: 'big', options: [{ value: 'small', label: 'Small' }, { value: 'big', label: 'Big' }] }, { key: 'effort', label: 'Thinking', value: 'low', options: [{ value: 'low', label: 'Low' }], next: 'low' },
         { key: 'style', label: 'Style', value: 'terse', options: [{ value: 'terse', label: 'Terse' }, { value: 'chatty', label: 'Chatty' }], next: 'chatty' }];
       await poll();
-      ok(fieldRow('style')?.textContent === 'StyleTerse · changing to: Chatty' && fieldRow('effort')?.textContent.startsWith('ThinkingLow') && has('Changes apply at once.') && !has('Changes apply from its next turn.'),
+      ok(fieldRow('style')?.textContent === 'StyleTerseChanging to Chatty' && fieldRow('effort')?.textContent.startsWith('ThinkingLow') && has('Changes apply at once.') && !has('Changes apply from its next turn.'),
         `ACP caps: an extra field under its label, the agent's label for a known key, "Changes apply at once." (${fieldRow('style')?.textContent})`);
       // Whether the agent runs (caps agent): its page says it; failed in a warning card.
       const stOf = () => root.all().find((e) => e.attrs['data-agent-state'] !== undefined);
@@ -1122,6 +1224,59 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       && loginOf().all().find((e) => e.tagName === 'BUTTON')?.disabled === true && root.all().find((e) => e.attrs['data-session'] === '')?.className.includes('off') && rowOf('folder').textContent === 'Work folder~/projects/shop-site',
       'offline: "Its computer is offline · seen 14 min ago", "Last known values. Changes wait for it.", every control grayed with its last value');
     ana.online = wasOnline; delete ana.last_seen; delete ana.host;
+    await back();
+  }
+  {
+    // 2026-12-08 (agent-settings): a Claude host's page shows the session it really runs (caps version, idle, a field's run,
+    // session.info): the default model by its id, the effort its init said, a waiting change on its own line, the Session group's
+    // facts grayed (read-only, the reason most share said once), a count opening its names; an older host: one card to update it.
+    const ana = G_.mine.find((c) => c.name === 'ana'), wasOnline = ana.online, wasBusy = ana.busy;
+    const fieldRow = (k) => root.all().find((e) => e.attrs['data-field'] === k), infoOf = (k) => root.all().find((e) => e.attrs['data-info'] === k);
+    const nextOf = (k) => fieldRow(k)?.all().find((e) => e.attrs['data-next'] !== undefined), older = () => root.all().find((e) => e.attrs['data-older-host'] !== undefined);
+    const line = () => root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent;
+    const OFF = 'Set in Claude Code on its computer', LONG = 'Auto (a classifier decides when to ask you)';
+    const info = [{ key: 'version', label: 'Claude Code', value: '2.9.1', off: OFF }, { key: 'permissionMode', label: 'Permission mode', value: 'Ask first', off: 'Change it under Permissions above' },
+      { key: 'tools', label: 'Tools', value: '3', items: ['Bash', 'Read', 'mcp__sigelo__verify'], off: OFF }, { key: 'mcp', label: 'MCP servers', value: '1', items: ['sigelo · connected'], off: OFF },
+      { key: 'skills', label: 'Skills', value: '', off: OFF }, { key: 'agents', label: 'Subagents', value: '0', items: [], off: OFF }, { key: 'outputStyle', label: 'Output style', value: 'default', off: OFF },
+      { key: 'keySource', label: 'Paid through', value: 'subscription', off: 'Set by its login' }, { key: 'id', label: 'Session id', value: 'sess-abc', off: 'Given by Claude Code' }];
+    ana.online = true; ana.busy = false;
+    ana.host = { at: now(), version: '0.1.25', idle: true, fields: [{ key: 'model', value: '', run: 'claude-opus-5-5', options: [{ value: '', label: 'Default' }, { value: 'small', label: 'Small' }] },
+      { key: 'effort', value: '', run: 'high', options: [{ value: '', label: 'Default' }, { value: 'high', label: 'High' }] },
+      { key: 'permissionMode', value: 'default', options: [{ value: 'default', label: 'Ask first' }, { value: 'auto', label: LONG }] }],
+      session: { folder: '/home/op/p', home: '/home/op', root: '/home/op', started: now() - 600, resumed: true, login: { state: 'signed_in', here: true }, info } };
+    await sandbox.ui.go('agent', ana.did); await settle(); await poll();
+    ok(fieldRow('model')?.textContent === 'ModelDefault · claude-opus-5-5' && fieldRow('effort')?.textContent === 'EffortDefault · High' && line() === '● Online · Default · claude-opus-5-5, high effort'
+      && has('Changes apply at once while it is idle, else from its next turn.'), `real values: the model the session runs, its effort, the head never "Default" alone (${line()}, ${fieldRow('effort')?.textContent})`);
+    delete ana.host.fields[1].run; await poll();
+    ok(fieldRow('effort')?.textContent === 'EffortDefault (host decides)' && line() === '● Online · Default · claude-opus-5-5', `real values: an effort the SDK did not say: "Default (host decides)" (${fieldRow('effort')?.textContent})`);
+    ana.host.fields[2].next = 'auto'; ana.busy = true; await poll();
+    const n1 = nextOf('permissionMode')?.textContent;
+    ana.busy = false; await poll();
+    ok(n1 === 'Changes to Auto (a classifier decides when… at its next turn' && nextOf('permissionMode')?.textContent === 'Changing to Auto (a classifier decides when…' && nextOf('permissionMode').className.includes('wrapline')
+      && fieldRow('permissionMode').all().find((e) => e.attrs['data-value'] === '')?.textContent === 'Ask first', `pending: the value, and under it its own line: busy "Changes to … at its next turn", idle "Changing to …"; a long label cut at the label, never the sentence (${JSON.stringify([n1, nextOf('permissionMode')?.textContent])})`);
+    delete ana.host.fields[2].next; await poll();
+    const why = root.all().find((e) => e.attrs['data-info-why'] === '')?.textContent, tools = infoOf('tools');
+    ok(infoOf('version')?.textContent === 'Claude Code2.9.1' && infoOf('version').className.includes('dim') && infoOf('version').attrs['aria-disabled'] === 'true' && infoOf('version').tagName === 'DIV'
+      && infoOf('permissionMode')?.textContent === 'Permission modeAsk firstChange it under Permissions above' && infoOf('skills')?.textContent === 'SkillsKnown after its first turn' && infoOf('agents')?.textContent === 'SubagentsNone'
+      && infoOf('keySource')?.textContent === 'Paid throughsubscriptionSet by its login' && infoOf('id')?.textContent.startsWith('Session idsess-abc') && why === OFF,
+      `Session group: each fact a grayed row (no tap), not known yet said, the reason most share said once below, the others on their row (${why})`);
+    ok(tools?.tagName === 'DETAILS' && tools.all().find((e) => e.tagName === 'SUMMARY')?.textContent === 'Tools3' && tools.all().find((e) => e.className === 'infolist mono')?.textContent === 'Bash, Read, mcp__sigelo__verify'
+      && infoOf('mcp')?.all().find((e) => e.className === 'infolist mono')?.textContent === 'sigelo · connected', 'Session group: a count opens its names (tools, MCP servers with their status)');
+    ok(root.all().find((e) => e.attrs['data-row'] === 'new')?.textContent === 'New sessionThis one started 10 min ago · resumed' && !older(), 'Session group: started and resumed on the New session row; no older-host card');
+    ana.host.session.info = info.map((r) => (r.key === 'tools' ? { ...r, value: '150', items: ['Bash'] } : r)); await poll();
+    ok(infoOf('tools')?.all().find((e) => e.className === 'infolist mono')?.textContent === 'Bash and 149 more', 'Session group: a list cut by its host says how many more');
+    // An older host: no version, no run, no info.
+    ana.host = { at: now(), fields: [{ key: 'model', value: '', options: [{ value: '', label: 'Default' }] }], session: { folder: '/home/op/p', home: '/home/op', root: '/home/op', started: now() - 60, resumed: false, login: { state: 'unknown', here: true } } };
+    await poll();
+    ok(older()?.textContent.startsWith('Its host is older: update sigelo-agent on its computer to see the session.') && /Its host did not say its version · this app: \S*$/.test(older().textContent) && fieldRow('model')?.textContent === 'ModelDefault'
+      && root.all().some((e) => e.attrs['data-row'] === 'folder'), `older host: its Session card as before and one card to update sigelo-agent (${older()?.textContent})`);
+    ana.host.version = '0.1.24'; await poll();
+    ok(older()?.attrs['data-older-host'] === '0.1.24' && older().textContent.includes('Its host: 0.1.24 · this app: '), `older host: the version it said beside this app's (${older()?.textContent})`);
+    delete ana.host.session; await poll();
+    ok(older() && root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).includes('Session'), 'older host without a Session card at all: the Session group says to update it');
+    ana.host.agent = { state: 'ready', since: now() }; await poll();
+    ok(!older(), 'an ACP agent\'s host (caps agent): no older-host card (its session is the agent\'s own)');
+    ana.online = wasOnline; ana.busy = wasBusy; delete ana.host;
     await back();
   }
   {
@@ -1274,26 +1429,145 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       MSGS[bo.did].splice(-2); delete body.scrollHeight; W.scrollY = 0; sandbox.seq += 1; await poll(); await poll();
     }
     // Unread position (2026-11-27): a chat opened with messages unread opens at the first one, a "New messages" line above
-    // it, that line scrolled to the top (not the bottom), the jump button showing how many; the line stays at the poll's
-    // redraws and goes once the chat is left; opened again with nothing unread: the bottom, no line.
+    // it, that line scrolled to the top (not the bottom), the jump button showing how many; the line stays at the poll's redraws.
+    // Read as seen (2026-12-09, the operator: "I open the chat, read one and if I return to the chat list there is no unread
+    // mention, and if I open again the chat it doesn't resume from the unread"): the chat is read with peek=1; only a bubble
+    // on the screen (io.see) is read (POST /api/read upto it); back on Chats the rest still counts; opened again, the line
+    // sits above the next unseen one; all seen and the line off the screen: it goes; the count goes; then the bottom.
     {
-      const W = sandbox.window, jump = () => root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'jump');
+      const W = sandbox.window, io = sandbox.io, jump = () => root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'jump');
       const line = () => root.all().find((e) => e.attrs['data-unseen'] !== undefined);
       const after = () => { const l = line(); return l ? l.parent.kids[l.parent.kids.indexOf(l) + 1] : null; };
+      const badge = () => chatRow('bo')?.all().find((e) => /\bcount\b/.test(e.className ?? ''))?.textContent ?? null;
+      const nOf = (...ns) => (e) => ns.map(String).includes(e.attrs?.['data-n']);
+      const wait = async () => { await sleep(40); await settle(); };
       await back();
-      MSGS[bo.did].push(m(5, 'in', 'first new', null), m(6, 'in', 'second new', null)); UNSEEN[bo.did] = 5; sandbox.seq += 1; await poll();
-      body.scrollHeight = 5000; W.scrollY = 0; scroll.into = [];
+      MSGS[bo.did].push(m(5, 'in', 'first new', null), m(6, 'in', 'second new', null)); UNSEEN[bo.did] = 5; const un0 = bo.unread; bo.unread = 2; sandbox.seq += 1; await poll();
+      const badge0 = badge(), tab0 = tabBtn('chats').textContent;
+      body.scrollHeight = 5000; W.scrollY = 0; scroll.into = []; READS.length = 0;
       await chatRow('bo').click(); await settle(); await poll();
       const l0 = line(), at = scroll.into.find(([e]) => e.attrs?.['data-unseen'] !== undefined)?.[1];
       const parts = [l0?.textContent, l0?.attrs.role, after()?.attrs['data-n'], at?.block, W.scrollY, jump()?.hidden, jump()?.all().find((e) => e.className === 'n')?.textContent];
       const opened = JSON.stringify(parts) === JSON.stringify(['New messages', 'separator', '5', 'start', 0, false, '2']);
-      MSGS[bo.did].push(m(7, 'in', 'third', null)); sandbox.seq += 1; await poll(); await poll();
-      const stays = after()?.attrs['data-n'] === '5' && W.scrollY === 0;
+      const peeked = calls.filter(([mm, p]) => mm === 'GET' && p.startsWith(`/api/messages?contact=${encodeURIComponent(bo.did)}`)).every(([, p]) => p.endsWith('&peek=1')) && READS.length === 0;
+      MSGS[bo.did].push(m(7, 'in', 'third', null)); bo.unread = 3; sandbox.seq += 1; await poll(); await poll();
+      const stays = after()?.attrs['data-n'] === '5' && W.scrollY === 0 && READS.length === 0;
+      ok(badge0 === '2' && opened && peeked && stays,
+        `unread position: opened at the first new message, "New messages" above it, scrolled there (not the bottom), the jump button with 2; read with peek=1, nothing marked before it shows; kept at a redraw (${JSON.stringify([badge0, parts, peeked, stays])})`);
+      // One read: only the bubble on the screen.
+      io.see(nOf(5)); await wait();
+      const partial = JSON.stringify(READS) === JSON.stringify([{ contact: bo.did, upto: 5 }]) && jump()?.all().find((e) => e.className === 'n')?.textContent === '2';
       await back();
+      const kept = badge() === '2' && tabBtn('chats').textContent === tab0;
+      ok(partial && kept, `read as seen: one bubble on the screen → POST /api/read upto it, the jump count 2; back on Chats the row and the tab still count 2 (${JSON.stringify([READS, badge(), tabBtn('chats').textContent])})`);
+      // Opened again: at the next unseen one.
+      scroll.into = [];
       await chatRow('bo').click(); await settle(); await poll();
-      ok(opened && stays && !line() && W.scrollY === 5000,
-        `unread position: opened at the first new message, "New messages" above it, scrolled there (not the bottom), the jump button with 2; kept at a redraw; left and opened again: no line, the bottom (${JSON.stringify([parts, stays, !line(), W.scrollY])})`);
+      const again = after()?.attrs['data-n'] === '6' && scroll.into.some(([e, o]) => e === line() && o?.block === 'start') && W.scrollY === 0;
+      // Scrolled through: the last one seen marks all; the line goes once it is off the screen; Chats counts none.
+      io.see(nOf(6, 7)); await wait();
+      const allRead = READS.at(-1)?.upto === 7 && bo.unread === 0 && !!line();
+      io.hide((e) => e === line()); await wait();
+      const lineGone = !line();
+      await back();
+      const cleared = badge() === null;
+      await chatRow('bo').click(); await settle(); await poll();
+      ok(again && allRead && lineGone && cleared && !line() && W.scrollY === 5000,
+        `read as seen: opened again, "New messages" above the next unseen, scrolled to it; the rest seen → read up to the last, the line gone once off the screen, the row's count gone; opened again: no line, the bottom (${JSON.stringify([again, allRead, lineGone, cleared, !line(), W.scrollY])})`);
+      bo.unread = un0;
       MSGS[bo.did].splice(-3); delete body.scrollHeight; W.scrollY = 0; sandbox.seq += 1; await poll(); await poll();
+    }
+    // The chat's place across a change of the window (the operator 2026-12-09: "rotating the screen or the screen going off and on
+    // moves the chat position"): the thread laid out here as text reflows (each bubble's height from the width), the page scrolled
+    // by pixels and clamped as a browser does. A rotation (resize, orientationchange), the keyboard (a shorter window), the screen
+    // off and on (hidden, turned while hidden, visible), pageshow and resume, a draw after a change not told: the message at the top
+    // stays where it was, the bottom stays the bottom, the New messages line stays where it was. Each first shown moved without it.
+    {
+      const W = sandbox.window, D = sandbox.document, line = () => root.all().find((e) => e.attrs['data-unseen'] !== undefined);
+      const fireW = async (ty) => { for (const f of W.on[ty] ?? []) f({}); await sleep(40); await settle(); };
+      const fireD = async (ty) => { for (const f of docLis.get(ty) ?? []) f({}); await sleep(40); await settle(); };
+      const scrolled = (y) => { W.scrollY = y; for (const f of W.on.scroll ?? []) f({}); };
+      const TOP = 120, thread = () => root.all().find((e) => e.attrs['data-n'] === '201')?.parent;
+      const hOf = (el) => (el.attrs['data-n'] !== undefined ? Math.ceil(24000 / W.innerWidth) + (Number(el.attrs['data-n']) % 3) * 10 : 24);
+      const yOf = (el) => { let y = TOP; for (const k of thread()?.kids ?? []) { if (k === el) return y; if (k instanceof El) y += hOf(k); } return null; };
+      const total = () => TOP + (thread()?.kids ?? []).filter((k) => k instanceof El).reduce((a, k) => a + hOf(k), 0) + 80;
+      const maxY = () => Math.max(0, total() - W.innerHeight), clampY = (y) => Math.max(0, Math.min(y, maxY()));
+      const was = { rect: El.prototype.getBoundingClientRect, scrollTo: W.scrollTo, msgs: MSGS[bo.did] };
+      El.prototype.getBoundingClientRect = function () { const y = yOf(this); return y === null ? undefined : { top: y - W.scrollY, bottom: y + hOf(this) - W.scrollY, left: 0, right: W.innerWidth, width: W.innerWidth, height: hOf(this) }; };
+      Object.defineProperty(body, 'scrollHeight', { get: total, configurable: true });
+      W.scrollTo = function (_x, y) { this.scrollY = clampY(y); }; W.scrollBy = function (_x, y) { this.scrollY = clampY(this.scrollY + y); };
+      // The window changes; the browser keeps scrollY (clamped); told or not.
+      const resize = (w, ht) => { W.innerWidth = w; W.innerHeight = ht; W.scrollY = clampY(W.scrollY); };
+      const bottom = () => W.scrollY === maxY();
+      const elN = (n) => root.all().find((e) => e.attrs['data-n'] === String(n) && e.parent === thread());
+      const topOf = (n) => elN(n)?.getBoundingClientRect().top;
+      const firstSeen = () => thread().kids.find((k) => k instanceof El && k.attrs['data-n'] !== undefined && k.getBoundingClientRect().bottom > 0);
+      try {
+        MSGS[bo.did] = Array.from({ length: 40 }, (_, i) => m(201 + i, i % 3 ? 'in' : 'out', `message ${201 + i}`, i % 3 ? null : 'delivered'));
+        W.scrollY = 0; sandbox.seq += 1; await poll(); await poll();
+        const b0 = bottom() && W.scrollY > 0;
+        // A rotation at the bottom: landscape and back to portrait (taller text: the same scrollY is no longer the bottom).
+        resize(800, 400); await fireW('resize');
+        const b1 = bottom();
+        resize(400, 800); const raw1 = bottom(); await fireW('resize');
+        const b2 = bottom();
+        // The keyboard opens (a shorter window), then closes.
+        resize(400, 500); const raw2 = bottom(); await fireW('resize');
+        const b3 = bottom();
+        resize(400, 800); await fireW('resize');
+        const b4 = bottom();
+        ok(b0 && b1 && !raw1 && b2 && !raw2 && b3 && b4, `scroll: at the bottom, a rotation each way and the keyboard open and closed keep it at the bottom (unhandled it moved) (${JSON.stringify([b0, b1, raw1, b2, raw2, b3, b4, W.scrollY, maxY()])})`);
+        // Scrolled up: the message at the top stays there, to the pixel, across a rotation each way (resize, orientationchange).
+        scrolled(Math.round(maxY() / 2) + 7);
+        const A = firstSeen(), an = Number(A.attrs['data-n']), y0 = topOf(an);
+        resize(800, 400); const moved1 = topOf(an); await fireW('orientationchange');
+        const k1 = topOf(an);
+        resize(400, 800); const moved2 = topOf(an); await fireW('resize');
+        const k2 = topOf(an);
+        ok(moved1 !== y0 && k1 === y0 && moved2 !== y0 && k2 === y0 && !bottom(), `scroll: scrolled up, message ${an} stays ${y0} px from the top across a rotation each way (unhandled: ${moved1}, ${moved2}; kept: ${k1}, ${k2})`);
+        // The keyboard: the same message where it was.
+        resize(400, 500); await fireW('resize'); const k3 = topOf(an);
+        resize(400, 800); await fireW('resize'); const k4 = topOf(an);
+        ok(k3 === y0 && k4 === y0, `scroll: the keyboard open and closed: message ${an} where it was (${k3}, ${k4})`);
+        // The screen off and on: hidden, turned while hidden (no event: the WebView paused), a message comes; visible again.
+        D.hidden = true; await fireD('visibilitychange');
+        resize(800, 400); const moved3 = topOf(an);
+        MSGS[bo.did].push(m(241, 'in', 'while off', null)); sandbox.seq += 1; await poll();
+        D.hidden = false; await fireD('visibilitychange');
+        const k5 = topOf(an);
+        await poll(); await poll();
+        const k6 = topOf(an), drawn = Boolean(elN(241));
+        ok(moved3 !== y0 && k5 === y0 && k6 === y0 && drawn, `scroll: the screen off and on (turned while off, a message came): message ${an} where it was, and after the message is drawn (unhandled: ${moved3}; kept: ${k5}, ${k6}, ${drawn})`);
+        // pageshow and resume (a page brought back): the same.
+        resize(400, 800); const moved4 = topOf(an); await fireW('pageshow'); const k7 = topOf(an);
+        resize(800, 400); await fireD('resume'); const k8 = topOf(an);
+        ok(moved4 !== y0 && k7 === y0 && k8 === y0, `scroll: pageshow and resume put it back (${moved4} → ${k7}, ${k8})`);
+        // At the bottom, the window changed while hidden and a draw comes before any event: the bottom still.
+        resize(400, 800); await fireW('resize'); W.scrollTo(0, total()); scrolled(W.scrollY);
+        const b5 = bottom();
+        D.hidden = true; W.innerWidth = 320; W.scrollY = clampY(W.scrollY); D.hidden = false;
+        const raw5 = bottom();
+        MSGS[bo.did].push(m(242, 'in', 'after', null)); sandbox.seq += 1; await poll(); await poll();
+        ok(b5 && !raw5 && bottom() && Boolean(elN(242)), `scroll: at the bottom, the window narrowed unseen, the next draw lands at the bottom (${JSON.stringify([b5, raw5, W.scrollY, maxY()])})`);
+        W.innerWidth = 400; await fireW('resize');
+        // The New messages line: opened at it, scrolled so it shows 300 px down; a rotation each way leaves it there, still drawn.
+        await back();
+        UNSEEN[bo.did] = 230; sandbox.seq += 1; await poll();
+        await chatRow('bo').click(); await settle(); await poll();
+        const L0 = line(), ly = () => line()?.getBoundingClientRect().top;
+        scrolled(clampY(yOf(L0) - 300));
+        const l0 = ly();
+        resize(800, 400); const lmoved = ly(); await fireW('resize'); const l1 = ly();
+        resize(400, 800); await fireW('resize'); const l2 = ly();
+        D.hidden = true; await fireD('visibilitychange'); resize(800, 400); D.hidden = false; await fireD('visibilitychange'); const l3 = ly();
+        ok(L0 && l0 === 300 && lmoved !== 300 && l1 === 300 && l2 === 300 && l3 === 300 && line() === L0 && line().parent === thread(),
+          `scroll: the New messages line stays 300 px down across a rotation each way and the screen off and on, still drawn (${JSON.stringify([l0, lmoved, l1, l2, l3])})`);
+      } finally {
+        if (was.rect) El.prototype.getBoundingClientRect = was.rect; else delete El.prototype.getBoundingClientRect;
+        W.scrollTo = was.scrollTo; delete W.scrollBy; delete body.scrollHeight; delete D.hidden;
+        W.innerWidth = 400; W.innerHeight = 800; W.scrollY = 0;
+        MSGS[bo.did] = was.msgs; delete UNSEEN[bo.did]; sandbox.seq += 1; await poll(); await poll();
+      }
     }
     // Search (0.1.20): the chat's bar opens the search in this chat; typed, asked once after the pause (GET /api/search with
     // contact=), a hit's row with the hit marked; its tap goes back to the chat at the message (scrolled to, flashed 1.2 s);
@@ -1569,7 +1843,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       'task 11, 2 taps: the chat, then their message: Signed message (who, the words compared, not changed, the text)');
     await back();
     await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
-    ok(notifRow()?.attrs['data-notif'] === 'on' && has('On: sound and banner') && !aria('Mute', 'INPUT') && !aria('Notifications', 'INPUT') && btn('Clear this chat') && btn('Rename') === undefined,
+    ok(notifRow()?.attrs['data-notif'] === 'on' && has('On: sound and banner') && !aria('Mute', 'INPUT') && !aria('Notifications', 'INPUT') && root.all().some((e) => e.attrs['data-chat-clear'] === bo.did) && btn('Rename') === undefined,
       'Chat settings: one alert control, the Notifications row ("On: sound and banner"), no Mute switch; Clear this chat');
     // UX review 11: what people use on top (the four words, Message, Introduce, Notifications, Rename); "This is", how online shows,
     // Clear, Delete and Block under a folded More, kept open across a redraw once opened.
@@ -1598,11 +1872,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(calls.some(([, p, b]) => p === '/api/notify' && b.chat === bo.did && b.level === 'quiet') && !sheet() && has('Quiet: badge only, no sound or banner') && notifRow()?.attrs['data-notif'] === 'quiet', 'Notifications → Quiet: POST /api/notify {chat, level: quiet}; the row says "Quiet: badge only, no sound or banner"');
     // "Also delete its files" (the app's copies of its files): ticked, with their count and size; none kept → no box.
     const delBox = () => sheet()?.all().find((e) => e.tagName === 'INPUT' && e.attrs['data-del-files'] !== undefined);
-    void btn('Clear this chat').click(); await settle(); await settle();
+    // Clear this chat: its three scopes first (design/storage.md), then this device's confirm as before.
+    const clearHere = async () => { void root.all().find((e) => e.attrs['data-chat-clear'] === bo.did).click(); await settle(); await settle(); void root.all().find((e) => e.attrs['data-clear'] === 'here').click(); await settle(); await settle(); await settle(); };
+    await clearHere();
     ok(sheet() && sh1() === 'Clear this chat?' && !delBox(), 'Clear this chat: none of its files kept here → no "Also delete its files"');
     await btn('Keep the messages').click(); await settle();
     sandbox.kept = { count: 12, bytes: 48 * 1048576 };
-    void btn('Clear this chat').click(); await settle(); await settle();
+    await clearHere();
     ok(sheet() && sh1() === 'Clear this chat?' && has('Every message with bo kept on this phone is deleted. bo stays a contact.') && btn('Keep the messages')
       && delBox()?.checked === true && delBox().attrs['aria-label'] === 'Also delete its files' && sheet().textContent.includes('Also delete its files12 files, 48 MB')
       && sandbox.keptAsked === `/api/files/kept?contact=${encodeURIComponent(bo.did)}`,
@@ -1655,8 +1931,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(chatRow('cy')?.textContent.includes('1 new message'), 'a deleted chat: their next message brings it back to Chats');
     cy.last = null; cy.unread = 0; await poll();
     ok(!chatRow('cy'), 'a deleted chat: out of Chats while it has nothing new');
-    await tabBtn('me').click(); await settle(); await poll();
-    await root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('People and teams')).click(); await settle(); await poll();
+    await tabBtn('agents').click(); await settle(); await poll();
     await root.all().find((e) => e.attrs['data-person'] === cy.did).click(); await settle(); await poll();
     await btn('Message').click(); await settle(); await poll();
     const inChat = h1() === 'cy' && root.all().some((e) => e.className === 'who');
@@ -1699,6 +1974,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const pc = kit(root).field('Their code'); pc.value = 'PUB-7Q4K-M2XD'; fire(pc, 'input'); await settle();
     const wf = kit(root).field('Their four words');
     ok(wf !== undefined && wf !== null, 'a PUB code: the field for the four words printed beside it');
+    // Its link on either host (design/domains.md): sigelo.ai or sigelo.io, join or join.html; another host is no link.
+    const wordsFor = async (v) => { pc.value = v; fire(pc, 'input'); await settle(); return Boolean(kit(root).field('Their four words')); };
+    ok(await wordsFor('https://sigelo.ai/join#PUB-7Q4K-M2XD.amber-otter-violin-harbor') && await wordsFor(' https://sigelo.io/join.html#PUB-7Q4K-M2XD') && !(await wordsFor('https://sigelo.example/join#PUB-7Q4K-M2XD'))
+      && await wordsFor('PUB-7Q4K-M2XD'), 'a public code\'s link on sigelo.ai or sigelo.io: the four words asked too; on another host: not');
     wf.value = 'amber otter violin harbor';
     await btn('Pair').click(); await settle(); await poll(); await settle();
     ok(calls.some(([, p, b]) => p === '/api/accept' && b.code === 'PUB-7Q4K-M2XD' && b.words === 'amber otter violin harbor') && root.all().some((e) => e.attrs['data-approval'] !== undefined) && has('They accept each new chat'),
@@ -1762,8 +2041,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await sandbox.ui.go('group', g.gid); await settle(); await poll();
       const l = root.all().find((e) => e.attrs['data-unseen'] !== undefined), nx = l?.parent.kids[l.parent.kids.indexOf(l) + 1];
       const opened = l?.textContent === 'New messages' && nx?.attrs['data-mid'] === '3'.repeat(16) && scroll.into.some(([e, o]) => e === l && o?.block === 'start');
+      // Read as seen in a group: peek=1; the bubble on the screen read by its mid (POST /api/read {group, upto}).
+      const r0 = READS.length, gpeek = calls.filter(([mm, p]) => mm === 'GET' && p.startsWith(`/api/groups/history?group=${g.gid}`)).at(-1)?.[1].endsWith('&peek=1');
+      sandbox.io.see((e) => e.attrs?.['data-mid'] === '3'.repeat(16)); await sleep(40); await settle();
+      const gread = READS.length === r0 + 1 && READS.at(-1).group === g.gid && READS.at(-1).upto === '3'.repeat(16);
       await sandbox.ui.back(); await settle(); await poll();
-      ok(opened && !root.all().some((e) => e.attrs['data-unseen'] !== undefined), `unread position, a group: "New messages" above the first unread (by its mid), scrolled to; left: gone (${opened})`);
+      ok(opened && gpeek && gread && !root.all().some((e) => e.attrs['data-unseen'] !== undefined), `unread position, a group: "New messages" above the first unread (by its mid), scrolled to; read with peek=1, the bubble seen marked by its mid; left: gone (${JSON.stringify([opened, gpeek, gread])})`);
       await sandbox.ui.go('group', g.gid); await settle(); await poll();
     }
     await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
@@ -1963,7 +2246,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const mem = (d) => root.all().find((e) => e.attrs['data-member'] === d);
     const secs = root.all().filter((e) => e.className === 'sec').map((e) => e.textContent);
     ok(h1() === 'Porto' && has('A group at your relay') && root.all().some((e) => e.attrs['data-invite'] === HGID) && has('1 live · GRP-7Q4K-M2XD') && has('None waiting')
-      && secs.join() === 'Members · 4,Settings,History for new members' && mem(ME)?.textContent.includes('Owner') && mem('did:sigelo:zAg')?.textContent.includes('Mod · Agent') && mem(ZED)
+      && secs.join() === 'Members · 4,Settings,History for new members,Contact requests' && mem(ME)?.textContent.includes('Owner') && mem('did:sigelo:zAg')?.textContent.includes('Mod · Agent') && mem(ZED)
       && btn('Hand over') && btn('Delete group') && !btn('Leave group'),
       `group info (owner): Invite link (its code), Requests, Members with Owner and Mod and Agent marks, Settings, History for new members, Hand over, Delete group, no Leave (${secs})`);
     await mem(bo.did).click(); await settle();
@@ -2060,9 +2343,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(calls.some(([, p, b]) => p === '/api/groups/drop' && b.group === JGID) && h1() === 'Chats' && !gOf(JGID), 'Cancel request → POST /api/groups/drop; back on Chats');
 
     // A link tapped in a chat: the join screen with it; an auto link says Join group. Then the states a member sees.
-    MSGS[bo.did] = [{ n: 90, dir: 'in', text: 'come along: https://sigelo.io/join#GRP-8R5L-N3YE', at: now(), status: null }];
+    // On sigelo.ai, where the writers move (design/domains.md); sigelo.io's links are read too (Links tab below).
+    MSGS[bo.did] = [{ n: 90, dir: 'in', text: 'come along: https://sigelo.ai/join#GRP-8R5L-N3YE', at: now(), status: null }];
     await sandbox.ui.go('chat', bo.did); await settle(); await poll();
-    const a = root.all().find((e) => e.tagName === 'A' && e.attrs.href === 'https://sigelo.io/join#GRP-8R5L-N3YE');
+    const a = root.all().find((e) => e.tagName === 'A' && e.attrs.href === 'https://sigelo.ai/join#GRP-8R5L-N3YE');
     let prevented = false;
     for (const f of a?.on.click ?? []) await f({ stopPropagation() {}, preventDefault() { prevented = true; } });
     await settle(); await poll();
@@ -2381,7 +2665,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   // ---- Settings → Relay (Monerujo's node picker): the one in use marked, the public list on demand, Test before OK
   {
     await tabBtn('me').click(); await settle(); await poll();
-    ok(h1() === 'Me' && has('My code and my QR') && has('People and teams') && has('Devices and computers') && aria('Settings', 'BUTTON'), 'Me: who I am, My code and my QR, People and teams, Devices and computers, Settings');
+    ok(h1() === 'Me' && has('My code and my QR') && !has('People and teams') && has('Devices and computers') && aria('Settings', 'BUTTON'), 'Me: who I am, My code and my QR, Devices and computers, Settings (People and teams: the Contacts tab)');
     await aria('Settings', 'BUTTON').click(); await settle(); await poll();
     ok(h1() === 'Settings' && ['Wallet', 'Backup and recovery', 'Relay', 'Chats and history', 'Lock', 'Appearance', 'About'].every(has) && has(`Version ${PKG_VERSION}`), 'Settings: Wallet, Backup and recovery, Relay, Chats and history, Lock, Appearance, About');
     await root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Relay')).click(); await settle(); await poll();
@@ -2424,7 +2708,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const wsw = aria('Wallet for Sigelo', 'INPUT');
     wsw.checked = true; fire(wsw, 'change'); await settle();
     await back(); await back();
-    ok(h1() === 'Me' && root.all().filter((e) => e.attrs['data-tab']).map((e) => e.kids.at(-1).textContent).join() === 'Chats,Agents,Wallet,Me', 'Settings → Wallet on: the Wallet tab shows');
+    ok(h1() === 'Me' && root.all().filter((e) => e.attrs['data-tab']).map((e) => e.kids.at(-1).textContent).join() === 'Chats,Contacts,Wallet,Me', 'Settings → Wallet on: the Wallet tab shows');
     ok(calls.some(([m, p, b]) => m === 'POST' && p === '/api/settings' && b.wallet === true) && SET.wallet === true, 'Settings → Wallet on → POST /api/settings {wallet: true} (the profile\'s setting, not this device\'s)');
     await tabBtn('wallet').click(); await settle(); await poll();
     ok(h1() === 'Wallet' && has('This phone has no wallet yet') && !has('XMR'), 'Wallet on this phone (GET /api/wallet where: none): "This phone has no wallet yet", no balance');
@@ -2460,10 +2744,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const scoutRow = () => rows().find((e) => e.textContent.includes('scout') && e.attrs['data-worker'] === String(SW));
     const reqRow = () => root.all().find((e) => e.attrs['data-request'] === NONCE);
     const card = () => root.all().find((e) => e.attrs['data-allowances'] !== undefined);
-    const secs6 = () => root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).join();
-    ok(h1() === 'Agents' && !card() && secs6() === 'Yours,Friends\' agents,Waiting for you' && reqRow()?.textContent.includes('scout asks to pay 0.03 XMR') && reqRow().textContent.includes('seat-hold service')
+    const secs6 = () => root.all().filter((e) => e.className === 'sec fold').map((e) => e.attrs['data-sec']).join();
+    const body6 = (k) => root.all().find((e) => e.attrs['data-sec-body'] === k);
+    ok(h1() === 'Contacts' && !card() && secs6() === 'mine,people,theirs' && body6('mine')?.all().includes(reqRow()) && reqRow()?.textContent.includes('scout asks to pay 0.03 XMR') && reqRow().textContent.includes('seat-hold service')
       && scoutRow()?.textContent.includes('0.12 of 0.50 XMR this month') && scoutRow().textContent.includes('Online') && calls.some(([m, p]) => m === 'GET' && p === '/api/keeper'),
-      `Agents (Wallet on, mockup 06): Yours, Friends' agents, Waiting for you (scout asks to pay 0.03 XMR, its reason); the allowance on scout's row, no sum card (GET /api/keeper) (${secs6()})`);
+      `Contacts (Wallet on, mockup 06): exactly My agents (what waits for you first in it), Contacts, Other agents (scout asks to pay 0.03 XMR, its reason); the allowance on scout's row, no sum card (GET /api/keeper) (${secs6()})`);
     {
       const sc = G_.mine.find((c) => c.did === SCOUT);
       sc.host = { at: now(), fields: [{ key: 'model', value: 'opus', options: [{ value: 'opus', label: 'Opus' }] }, { key: 'effort', value: 'high', options: [{ value: 'high', label: 'High' }] }] }; await poll();
@@ -2471,7 +2756,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         `Agents, a row of mine: its name, online, its model and effort, its allowance (${scoutRow()?.textContent})`);
       delete sc.host;
       const ana = G_.mine.find((c) => c.name === 'ana'), anaRow = root.all().find((e) => e.attrs['data-own-agent'] === ana?.did);
-      ok(!ana || (anaRow?.textContent.includes('ana') && !root.all().some((e) => e.attrs['data-their-agent'] === ana.did)), 'Agents: an agent paired as mine (no worker) is under Yours too, never a friend\'s');
+      ok(!ana || (anaRow?.textContent.includes('ana') && !root.all().some((e) => e.attrs['data-their-agent'] === ana.did)), 'Contacts: an agent paired as mine (no worker) is under My agents too, never under Other agents');
       if (anaRow) { await anaRow.click(); await settle(); await poll(); ok(root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'agent' && h1() === 'ana', 'Agents: its row opens the one agent page'); await back(); }
     }
     walletOff(); await poll();
@@ -2486,7 +2771,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(taps === 2 && calls.some(([m, p, b]) => p === '/api/keeper/approve' && b.keeper === 'keeper' && b.nonce === NONCE) && has('Approved') && has('scout pays it the next time it asks'),
       'task 4, 2 taps: the Needs you row, Approve → POST /api/keeper/approve {keeper, nonce}; Approved');
     await btn('Done').click(); await settle(); await poll();
-    ok(h1() === 'Agents' && !reqRow(), 'Done: back on Agents, nothing waiting');
+    ok(h1() === 'Contacts' && !reqRow(), 'Done: back on Agents, nothing waiting');
     K_.requests.push({ keeper: 'keeper', nonce: 'cd'.repeat(16), agent: 'scout', worker: SW, amount: '40000000000', to: ADDR, purpose: 'a table', ref: 'r2', iat: now() - 30, exp: now() + 3500 });
     sandbox.ui.go('approve', { keeper: 'keeper', nonce: 'cd'.repeat(16) }); await settle(); await poll();
     void btn('Refuse').click(); await settle();
@@ -2618,26 +2903,102 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(sheet() && sh1() === 'Revoke scout?' && btn('Keep scout'), 'Revoke scout: the confirm sheet names it, Keep scout');
     await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Revoke scout').at(-1).click(); taps++; await settle(); await poll();
     ok(taps === 4 && calls.some(([, p, b]) => p === '/api/agents/revoke' && b.worker === SW), 'task 10, 4 taps: Agents, scout, Revoke scout, Revoke scout (confirmed) → POST /api/agents/revoke');
-    // Task 3: enrol from Chats in 5 taps (Agents, Add an agent, Enrol one of mine, Make a code, They match), the code with QR and Share, the words on both sides.
+    // Retire and reuse (design/did-reuse.md): an agent's page names both ends, red, one line each; Retire in 4 taps from Chats
+    // (Agents, the agent, Retire, Retire in the sheet); the retired one folds under "Retired", Reuse beside it; Reuse in 4 taps
+    // (Agents, Retired, Reuse, Make a code) with its handover, or the plain "No handover" line and a new key without one.
+    {
+      const TEMP = 'did:sigelo:ztemp' + '0'.repeat(40);
+      G_.mine.push(person('temp', { did: TEMP, tier: 'own', ours: true, presence: 'own', kind: 'agent', kind_set: false }));
+      W_.workers.push({ worker: W_.workers.length, name: 'temp', did: TEMP, original: TEMP, words: 'harvest ivory comet nine', rank: null, placed: 'remote', at: now() - 20 * 86400, status: 'enrolled', revoked: null, seen: null, tier: 'own', contact: TEMP, local: null, online: true, last_seen: null, attested_until: now() + 60 * 86400, enrolling: null });
+      const TW = W_.workers.at(-1).worker, gone = { worker: W_.workers.length, name: 'lost', did: 'did:sigelo:zlost' + '0'.repeat(40), original: 'did:sigelo:zlost' + '0'.repeat(40), words: 'harvest ivory comet nine', rank: null, placed: 'remote', at: now() - 40 * 86400, status: 'enrolled', revoked: null, seen: null, tier: null, contact: null, local: null, online: null, last_seen: null, attested_until: now() + 30 * 86400, enrolling: null };
+      W_.workers.push(gone);
+      Object.assign(routes, {
+        'POST /api/agents/retire': (b) => { const w = W_.workers.find((x) => x.worker === b.worker); Object.assign(w, { status: 'retired', retired: now(), handover: w.contact ? 'asked' : 'none', enrolling: null }); return { worker: b.worker, name: w.name, retired: w.retired, handover: w.handover }; },
+        'POST /api/agents/reuse': (b) => {
+          const w = W_.workers.find((x) => x.worker === b.worker), had = w.handover === 'ready';
+          const e = { id: `ru${b.worker}`, state: 'code', code: 'K7F3-Q9ZP', exp: now() + 600, relay: 'relay.sigelo.ai', words: null, confirm_words: b.confirm_words === true, words_ok: null, command: 'sigelo-agent init --enrol K7F3-Q9ZP' };
+          Object.assign(w, { status: 'pending', retired: null, handover: null, name: b.name, enrolling: e });
+          return { worker: w.worker, name: b.name, did: w.did, original: w.original, tier: 'own', rotated: b.rotate === true || !had, handover: had, ...e };
+        },
+      });
+      bump(); await sandbox.ui.go('chats'); await settle(); await poll();
+      taps = 0;
+      await tabBtn('agents').click(); taps++; await settle(); await poll();
+      await rows().find((e) => e.attrs['data-worker'] === String(TW)).click(); taps++; await settle(); await poll();
+      const ends = root.all().find((e) => e.attrs?.['data-agent-ends'] === '');
+      ok(h1() === 'temp' && ends && btn('Retire temp')?.className === 'btn danger' && btn('Revoke temp')?.className === 'btn danger' && ends.textContent.includes('No longer needed. Its identity stays yours to reuse.')
+        && ends.textContent.includes('Compromised. Its identity is never used again.'), `an agent's page: Retire and Revoke, both red, each with its one line (${ends?.textContent})`);
+      void btn('Retire temp').click(); taps++; await settle();
+      ok(sheet() && sh1() === 'Retire temp?' && has('It hands its contacts and history to you, then stops.') && btn('Keep temp'), 'Retire: the sheet names it, says the handover, Keep temp');
+      await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Retire temp').at(-1).click(); taps++; await settle(); await poll();
+      ok(taps === 4 && calls.some(([, p, b]) => p === '/api/agents/retire' && b.worker === TW) && has('Retired') && has('Waiting for temp to hand over its contacts.') && !btn('Retire temp') && btn('Revoke temp'),
+        'retire, 4 taps from Chats: Agents, temp, Retire temp, Retire temp (confirmed) → POST /api/agents/retire; its page says Retired, waiting for its handover; Revoke stays');
+      ok(btn('Reuse this identity')?.className === 'btn pri', 'a retired agent\'s page: Reuse this identity, the one primary action');
+      await sandbox.ui.go('agent', gone.worker); await settle(); await poll();
+      void btn('Retire lost').click(); await settle();
+      ok(sheet() && sh1() === 'Retire lost?' && has('No handover: its contacts must pair again when you reuse it.'), 'Retire with no contact here: said plainly before, no handover');
+      await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Retire lost').at(-1).click(); await settle(); await poll();
+      W_.workers.find((x) => x.worker === TW).handover = 'ready';
+      await sandbox.ui.go('chats'); await settle(); await poll();
+      taps = 0;
+      await tabBtn('agents').click(); taps++; await settle(); await poll();
+      const rfold = root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-retired'] === '');
+      const tempRow = rfold?.all().find((e) => e.attrs?.['data-worker'] === String(TW));
+      ok(rfold && !rfold.attrs.open && rfold.all().find((e) => e.tagName === 'SUMMARY')?.textContent === 'Retired (2)' && tempRow?.textContent.includes('contacts kept') && !rows().some((e) => e.attrs?.['data-worker'] === String(TW) && !rfold.contains(e)),
+        `Agents: retired folded under a closed "Retired (2)", out of My agents; its row says its contacts are kept (${rfold?.textContent})`);
+      await rfold.all().find((e) => e.tagName === 'SUMMARY').click?.(); taps++; await settle();
+      await rfold.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Reuse temp').click(); taps++; await settle(); await poll();
+      const hb = root.all().find((e) => e.attrs?.['data-reuse-handover'] === 'ready');
+      ok(h1() === 'Reuse temp' && kit(root).field('Agent name')?.value === 'temp' && hb?.textContent.includes('Its contacts and history go with it.') && hb.textContent.includes('Its old copy may still run') && btn('Make a code'),
+        `Reuse: the enrol screen titled Reuse temp, its name filled in, its handover said, "Its old copy may still run" off (${hb?.textContent})`);
+      await btn('Make a code').click(); taps++; await settle(); await poll();
+      const ru = calls.filter(([, p]) => p === '/api/agents/reuse').at(-1)?.[2];
+      ok(taps === 4 && ru?.worker === TW && ru.name === 'temp' && ru.rotate === undefined && ru.confirm_words === true && h1() === 'Code for temp',
+        `reuse, 4 taps from Chats: Agents, Retired, Reuse temp, Make a code → POST /api/agents/reuse {worker, name} (no rotate: it handed over); the code screen (${JSON.stringify(ru)})`);
+      await sandbox.ui.go('enrol', { reuse: gone.worker }); await settle(); await poll();
+      const nb = root.all().find((e) => e.attrs?.['data-reuse-handover'] === 'none');
+      ok(h1() === 'Reuse lost' && nb?.textContent.includes('No handover: its contacts must pair again.') && nb.textContent.includes('It gets a new key') && !has('Its old copy may still run'),
+        `Reuse without a handover: plainly, its contacts pair again and it gets a new key; no switch (${nb?.textContent})`);
+      // "Its old copy may still run" on: the reuse asks for the next key (rotate).
+      gone.handover = 'ready';
+      await sandbox.ui.go('enrol', { reuse: gone.worker }); await settle(); await poll();
+      const sw = root.all().find((e) => e.tagName === 'INPUT' && e.attrs?.['aria-label'] === 'Its old copy may still run');
+      sw.checked = true; fire(sw, 'change');
+      await settle(); await btn('Make a code').click(); await settle(); await poll();
+      const ru2 = calls.filter(([, p]) => p === '/api/agents/reuse').at(-1)?.[2];
+      ok(ru2?.worker === gone.worker && ru2.rotate === true, `"Its old copy may still run" on → POST /api/agents/reuse {rotate: true} (${JSON.stringify(ru2)})`);
+      // A cluster agent (agent seats): its nodes keep its key, so the switch starts on and says why; off → rotate: false.
+      Object.assign(gone, { status: 'retired', handover: 'ready', enrolling: null, cluster: { nodes: 2, seat: 'a', hooks: 'a', names: [] } });
+      await sandbox.ui.go('enrol', { reuse: gone.worker }); await settle(); await poll();
+      const csw = root.all().find((e) => e.tagName === 'INPUT' && e.attrs?.['aria-label'] === 'Its old copy may still run');
+      ok(csw?.checked === true && has('A cluster agent: its nodes keep its key, so it gets a new key unless you revoked them all.'), 'Reuse of a cluster agent: "Its old copy may still run" on, the hint says its nodes keep its key');
+      await btn('Make a code').click(); await settle(); await poll();
+      const ru3 = calls.filter(([, p]) => p === '/api/agents/reuse').at(-1)?.[2];
+      Object.assign(gone, { status: 'retired', handover: 'ready', enrolling: null });
+      await sandbox.ui.go('enrol', { reuse: gone.worker }); await settle(); await poll();
+      const csw2 = root.all().find((e) => e.tagName === 'INPUT' && e.attrs?.['aria-label'] === 'Its old copy may still run');
+      csw2.checked = false; fire(csw2, 'change');
+      await settle(); await btn('Make a code').click(); await settle(); await poll();
+      const ru4 = calls.filter(([, p]) => p === '/api/agents/reuse').at(-1)?.[2];
+      ok(ru3?.rotate === true && ru4?.rotate === false, `a cluster agent's reuse: rotate: true by default, false only when switched off (${JSON.stringify([ru3, ru4])})`);
+      W_.workers.splice(W_.workers.findIndex((x) => x.worker === gone.worker), 1); W_.workers.splice(W_.workers.findIndex((x) => x.worker === TW), 1); G_.mine.pop(); bump();
+    }
+    // Task 3: enrol from Chats in 4 taps (Contacts, Enrol one of mine, Make a code, They match), the code with QR and Share, the words on both sides.
     await sandbox.ui.go('chats'); await settle(); await poll();
     taps = 0;
-    await tabBtn('agents').click(); taps++; await settle(); await poll();
-    await btn('Add an agent').click(); taps++; await settle();
-    // UX review 8, the rule: Enrol for one of mine (its key derived from my words), Add for anyone else's (a code or a link).
-    const addRow = (k) => sheet()?.all().find((e) => e.attrs['data-add'] === k);
-    ok(sh1() === 'Add an agent' && addRow('enrol')?.textContent === 'Enrol one of mineIts key comes from my words' && addRow('enrol').tagName === 'BUTTON'
+    await tabBtn('agents').click(); taps++; await settle();
+    // UX review 8, the rule: Enrol for one of mine (its key derived from my words), Add for anyone else's (a code or a link): on Contacts, each closing its section.
+    const addRow = (k) => root.all().find((e) => e.attrs['data-add'] === k);
+    ok(!sheet() && addRow('enrol')?.textContent === 'Enrol one of mineIts key comes from my words' && addRow('enrol').tagName === 'BUTTON'
       && addRow('code')?.textContent === 'Add someone\'s agentWith a code or a link' && addRow('code').tagName === 'BUTTON',
-      `Add an agent: a chooser, "Enrol one of mine" (its key comes from my words) and "Add someone's agent" (a code or a link) (${addRow('enrol')?.textContent}, ${addRow('code')?.textContent})`);
+      `Contacts: "Enrol one of mine" (its key comes from my words) and "Add someone's agent" (a code or a link) (${addRow('enrol')?.textContent}, ${addRow('code')?.textContent})`);
     await addRow('code').click(); await settle(); await poll();
     ok(h1() === 'Enter their code' && !sheet(), 'Add someone\'s agent → Enter their code (a code or its link)');
     await back();
     { const wr = routes['GET /api/agents/workers']; routes['GET /api/agents/workers'] = () => ({ ...wr(), seat: 'elsewhere' }); await poll();
-      await btn('Add an agent').click(); await settle();
-      ok(addRow('enrol')?.tagName === 'DIV' && addRow('enrol').className.includes('dim') && addRow('enrol').textContent.includes('enrol it on the device that signs in as you') && addRow('code')?.tagName === 'BUTTON' && !btn('Add an agent').disabled,
-        `Add an agent, the seat elsewhere: still there (someone's agent); Enrol one of mine grayed with where (${addRow('enrol')?.textContent})`);
-      routes['GET /api/agents/workers'] = wr;
-      await aria('Close', 'BUTTON').click(); await settle(); await poll(); }
-    await btn('Add an agent').click(); await settle(); await poll();
+      ok(addRow('enrol')?.tagName === 'DIV' && addRow('enrol').className.includes('dim') && addRow('enrol').textContent.includes('enrol it on the device that signs in as you') && addRow('code')?.tagName === 'BUTTON',
+        `Contacts, the seat elsewhere: Add someone's agent still there; Enrol one of mine grayed with where (${addRow('enrol')?.textContent})`);
+      routes['GET /api/agents/workers'] = wr; await poll(); }
     await addRow('enrol').click(); taps++; await settle(); await poll();
     kit(root).field('Agent name').value = 'notes';
     await btn('Make a code').click(); taps++; await settle(); await poll();
@@ -2647,7 +3008,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(h1() === 'Same words on notes?' && has('harvest') && btn('They differ'), 'enrol: its four words, to compare with the ones the agent shows');
     await btn('They match').click(); taps++; await settle();
     Object.assign(nw.enrolling, { state: 'enrolled', words_ok: true }); Object.assign(nw, { status: 'enrolled', contact: null }); await poll();
-    ok(taps === 5 && has('notes is ready') && btn('Done')?.className === 'btn pri' && !calls.some(([, p, b]) => p === '/api/send' && b.to === nw.did), 'task 3, 5 taps: Agents, Add an agent, Enrol one of mine, Make a code, They match; ready, Done first, no first message sent');
+    ok(taps === 4 && has('notes is ready') && btn('Done')?.className === 'btn pri' && !calls.some(([, p, b]) => p === '/api/send' && b.to === nw.did), 'task 3, 4 taps: Contacts, Enrol one of mine, Make a code, They match; ready, Done first, no first message sent');
     await btn('Done').click(); await settle(); await poll();
     // A contact's kind: set by hand in Chat settings; the mark follows the API's kind.
     const cy = G_.contacts.find((c) => c.name === 'cy');
@@ -2896,9 +3257,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Task 12 from Me (3 taps): Me, My code and my QR, Make a code: the code with its QR, Share and Copy.
     let taps = 0;
     await tabBtn('me').click(); taps++; await settle(); await poll();
-    ok(has('People and teams') && has('Public code for your website or shopOff') && has('Sign or check a message') && has('How old this identity isIts first day, and who vouches for it') && has('Devices and computers')
+    ok(!has('People and teams') && has('Public code for your website or shopOff') && has('Sign or check a message') && has('How old this identity isIts first day, and who vouches for it') && has('Devices and computers')
       && !has('Public invite') && !has('Proof of age') && aria('Add your picture', 'BUTTON') && btn('My code and my QR') && btn('Scan'),
-      'Me: who I am (the picture button, name, four words), My code and my QR, Scan; People and teams, Public code for your website or shop (Off), Sign or check, How old this identity is; Devices, Settings (no Public invite, no Proof of age)');
+      'Me: who I am (the picture button, name, four words), My code and my QR, Scan; Public code for your website or shop (Off; People and teams moved to Contacts), Sign or check, How old this identity is; Devices, Settings (no Public invite, no Proof of age)');
     await btn('My code and my QR').click(); taps++; await settle(); await poll();
     await btn('Make a code').click(); taps++; await settle(); await poll();
     ok(taps === 3 && h1() === 'My code' && has('K7F3-Q9ZP') && btn('Share') && btn('Copy'), 'task 12 from Me, 3 taps: Me, My code and my QR, Make a code: the code (and its QR), Share, Copy');
@@ -2921,12 +3282,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       && !root.all().some((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Take a picture')) && root.all().some((e) => e.tagName === 'INPUT' && e.attrs.type === 'file' && e.attrs.accept === 'image/*'),
     'Me → the picture: a sheet (only people you chat with see it, end to end), Choose a picture (an image file: the gallery on a phone); no camera, no Take a picture');
     await aria('Close', 'BUTTON').click(); await settle();
-    // People and teams: bo with his agent (introduced by him), the team, Add a person, New group (step 8: New team retired).
-    await root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('People and teams')).click(); await settle(); await poll();
-    const boRow = root.all().find((e) => e.attrs['data-person'] === bo.did);
-    ok(h1() === 'People and teams' && boRow?.textContent.includes('1 agent · words ✓') && root.all().some((e) => e.attrs['data-team'] === TEAM && e.textContent.includes('2 people · 1 agent')) && btn('Add a person') && btn('New group') && !btn('New team')
+    // Contacts → People (it was Me → People and teams): bo with his agent (introduced by him), the team, Add a person, New group (step 8: New team retired).
+    await tabBtn('agents').click(); await settle(); await poll();
+    const boRow = root.all().find((e) => e.attrs['data-person'] === bo.did), addP = (k) => root.all().find((e) => e.attrs['data-add'] === k);
+    ok(h1() === 'Contacts' && boRow?.textContent.includes('1 agent · words ✓') && root.all().some((e) => e.attrs['data-team'] === TEAM && e.textContent.includes('Team · 2 people · 1 agent')) && addP('person')?.tagName === 'BUTTON' && addP('group')?.tagName === 'BUTTON' && !btn('New team')
       && !root.all().some((e) => e.attrs['data-person'] === G_.contacts.find((c) => c.name === 'booker').did),
-    'People and teams: people with their agents (bo: 1 agent, words ✓; his agent not a person), the team (a group with agents), Add a person, New group');
+    'Contacts → People: people with their agents (bo: 1 agent, words ✓; his agent not a person), the team (a group with agents), Add a person, New group');
     await boRow.click(); await settle(); await poll();
     ok(h1() === 'bo' && btn('Message') && has('Friends\' agents') && !has('Their agents') && has('booker') && has('paired with you · bookings') && has('research') && has('they offer it: research') && btn('Add') && has('Together in') && has('Studio')
       && aria('Picture for bo', 'BUTTON') && btn('Chat settings'), 'a person: the picture button (a local one), four words, their agents (paired: booker; offered: research, Add), Together in Studio, Chat settings');
@@ -2938,12 +3299,106 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await aria('Picture for bo', 'BUTTON').click(); await settle();
     ok(sh1() === 'Picture for bo' && has('On this device only.'), 'a contact\'s picture: a local one, on this device only');
     await aria('Close', 'BUTTON').click(); await settle();
-    // Agents: yours and your contacts' apart, each section with its heading; bo's booker (paired) and research (offered) in the second.
+    // Contacts: mine, people and theirs apart, each section with its heading and count; bo's booker (paired) and research (offered) under Other agents.
     await sandbox.ui.go('agents'); await settle(); await poll();
-    const secs = root.all().filter((e) => e.className === 'sec').map((e) => e.textContent), their = root.all().find((e) => e.attrs['data-their-agent'] === G_.contacts.find((c) => c.name === 'booker').did);
-    ok(h1() === 'Agents' && secs.indexOf('Yours') >= 0 && secs.indexOf('Yours') < secs.indexOf('Friends\' agents') && their?.textContent.includes('bo\'s agent · bookings')
-      && has('bo offers it: research') && !has('Once a friend introduces their agent to you'),
-      `Agents: Yours, then Friends' agents (booker: bo's agent; research: bo offers it), apart (${secs})`);
+    const secs = root.all().filter((e) => e.className === 'sec fold').map((e) => e.attrs['data-sec']), their = root.all().find((e) => e.attrs['data-their-agent'] === G_.contacts.find((c) => c.name === 'booker').did);
+    ok(h1() === 'Contacts' && secs.join() === 'mine,people,theirs' && their?.textContent.includes('bo\'s agent · bookings')
+      && has('bo offers it: research') && !has('Agents of other people. One shows here'),
+      `Contacts: My agents, Contacts, Other agents (booker: bo's agent; research: bo offers it), apart (${secs})`);
+    // Who lands where (the operator 2026-12-08), by the contact's fields: kin (an agent of my operator) under My agents; a desk, an
+    // agent linked by me and one on quiet under Other agents, each line saying whose, linked by you, the kind, the tier; a host's state on mine.
+    {
+      const nC = G_.contacts.length, ana = G_.mine.find((c) => c.name === 'ana'), hostWas = ana.host;
+      G_.contacts.push(person('sib', { kind: 'agent', kin: { operator: ME, exp: now() + 86400 } }), person('helpdesk', { kind: 'desk', tier: 'quiet' }),
+        person('ext', { kind: 'agent', link: { id: 'l2', purpose: 'invoices', linked_by: ME, expires: null } }));
+      ana.host = { at: now(), fields: [], agent: { state: 'starting', since: now() } };
+      bump(); await poll();
+      const secC = (k) => root.all().find((e) => e.attrs['data-sec'] === k)?.all().find((e) => e.className === 'sec-n')?.textContent;
+      const theirR = (n) => root.all().find((e) => e.attrs['data-their-agent'] === G_.contacts.find((c) => c.name === n)?.did);
+      const ownR = (n) => root.all().find((e) => e.attrs['data-own-agent'] === [...G_.mine, ...G_.contacts].find((c) => c.name === n)?.did);
+      ok(ownR('sib') && !theirR('sib') && ownR('ana')?.textContent.includes('starting') && theirR('helpdesk')?.textContent.includes('Support desk · reads the web')
+        && theirR('ext')?.textContent.includes('Agent · linked by you · invoices') && !theirR('booker').textContent.includes('just a count')
+        && secC('theirs') === String(root.all().filter((e) => e.attrs['data-their-agent'] !== undefined || e.attrs['data-offered'] !== undefined).length) && secC('people') === String(root.all().filter((e) => e.attrs['data-person'] !== undefined || e.attrs['data-team'] !== undefined || e.attrs['data-group-row'] !== undefined).length),
+        `Contacts: kin (sib) under My agents; ana's host starting; helpdesk a desk on quiet, ext linked by you, booker's default tier unsaid; each count the rows under it (${secC('theirs')} ${secC('people')})`);
+      // Search filters all three at once; nothing matching: the one way out, Clear search.
+      const q = root.all().find((e) => e.attrs['data-contacts-find'] === '');
+      q.value = 'bo'; fire(q, 'input'); await settle();
+      ok(secC('mine') === '0' && secC('theirs') === '2' && secC('people') === '1' && root.all().some((e) => e.attrs['data-person'] === bo.did) && theirR('booker') && has('bo offers it: research') && !theirR('helpdesk')
+        && has('None match.') && !root.all().some((e) => e.attrs['data-add'] !== undefined),
+        `Contacts, search "bo": bo under Contacts, booker and research (bo offers it) under Other agents, none of mine ("None match."), the add rows away (${secC('mine')} ${secC('theirs')} ${secC('people')})`);
+      await poll();
+      ok(q.value === 'bo' && secC('theirs') === '2', 'Contacts, search: the poll draws again and keeps the search');
+      q.value = 'zzz'; fire(q, 'input'); await settle();
+      const none = root.all().find((e) => e.attrs['data-contacts-none'] === '');
+      ok(none?.textContent.includes('Nothing matches “zzz”') && btn('Clear search')?.className === 'btn pri', 'Contacts, search with no match in any section: Nothing matches, Clear search');
+      await btn('Clear search').click(); await settle();
+      ok(q.value === '' && theirR('helpdesk') && ownR('sib') && root.all().some((e) => e.attrs['data-add'] === 'enrol'), 'Clear search: the three sections whole again, the add rows back');
+      // Folding (the operator 2026-12-08, V2): a header's tap folds its section and unfolds it; kept on this device (a reload
+      // too); folded, the header still says the section's unread; a search shows every section open.
+      {
+        const hd = (k) => root.all().find((e) => e.className === 'sec fold' && e.attrs['data-sec'] === k);
+        const bd = (k) => root.all().find((e) => e.attrs['data-sec-body'] === k);
+        const unr = (k) => hd(k)?.all().find((e) => e.className === 'count')?.textContent ?? null;
+        const boC = G_.contacts.find((c) => c.name === 'bo'), boUnr = boC.unread, boN = boC.notifications;
+        boC.unread = 3; delete boC.notifications; bump(); await poll();
+        ok(hd('people')?.tagName === 'BUTTON' && hd('people').attrs['aria-expanded'] === 'true' && bd('people')?.all().some((e) => e.attrs['data-person'] === bo.did) && unr('people') === '3'
+          && hd('people').attrs['aria-label'] === 'Contacts, 3 unread' && hd('people').attrs['aria-controls'] === bd('people').attrs.id,
+          `Contacts, open: its header a button (aria-expanded true, aria-controls its rows), bo's 3 unread on it (${unr('people')}, ${hd('people')?.attrs['aria-label']})`);
+        await hd('people').click(); await settle();
+        ok(hd('people').attrs['aria-expanded'] === 'false' && !bd('people') && !root.all().some((e) => e.attrs['data-person'] === bo.did || e.attrs['data-add'] === 'person') && unr('people') === '3'
+          && secC('people') !== undefined && sandbox.localStorage.getItem('sigelo-ui:contacts-fold:people') === '1' && bd('mine') && bd('theirs'),
+          `Contacts folded by a tap: its rows and add rows gone, the header with its count and bo's 3 unread stays, kept on this device; the other two open (${unr('people')})`);
+        await poll();
+        ok(hd('people').attrs['aria-expanded'] === 'false' && !bd('people'), 'Contacts folded: the poll draws again and keeps it folded');
+        boC.unread = 5; bump(); await poll();
+        ok(unr('people') === '5', `a folded header's unread follows the poll (${unr('people')})`);
+        q.value = 'bo'; fire(q, 'input'); await settle();
+        ok(bd('people')?.all().some((e) => e.attrs['data-person'] === bo.did) && hd('people').disabled === true && hd('people').attrs['aria-expanded'] === 'true', 'a search shows a folded section open (its header does not fold then)');
+        q.value = ''; fire(q, 'input'); await settle();
+        ok(!bd('people') && hd('people').attrs['aria-expanded'] === 'false', 'the search cleared: Contacts folded again');
+        await hd('mine').click(); await settle();
+        ok(!bd('mine') && !root.all().some((e) => e.attrs['data-own-agent'] !== undefined) && sandbox.localStorage.getItem('sigelo-ui:contacts-fold:mine') === '1', 'My agents folds too, kept apart');
+        // A reload: a new page on the same device (localStorage) opens Contacts with the same folds.
+        {
+          const r2 = new El('main'), iv2 = [], sb2 = { ...sandbox, document: docOf(r2), setInterval: (f, ms) => { iv2.push([f, ms]); return iv2.length; }, history: { replaceState() {} }, sigeloUiTest: (x) => { sb2.ui = x; } };
+          sb2.globalThis = sb2;
+          vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sb2);
+          const poll2 = async () => { await iv2.find(([, ms]) => ms === 2000)[0](); await settle(); };
+          await settle(); await poll2(); await sb2.ui.go('agents'); await settle(); await poll2();
+          const hd2 = (k) => r2.all().find((e) => e.className === 'sec fold' && e.attrs['data-sec'] === k);
+          ok(hd2('people')?.attrs['aria-expanded'] === 'false' && hd2('mine')?.attrs['aria-expanded'] === 'false' && hd2('theirs')?.attrs['aria-expanded'] === 'true'
+            && !r2.all().some((e) => e.attrs['data-sec-body'] === 'people') && hd2('people').all().find((e) => e.className === 'count')?.textContent === '5',
+            `after a reload: My agents and Contacts still folded, Other agents open, bo's 5 unread on the folded header (${hd2('people')?.attrs['aria-expanded']} ${hd2('mine')?.attrs['aria-expanded']})`);
+        }
+        await hd('people').click(); await settle(); await hd('mine').click(); await settle();
+        ok(bd('people')?.all().some((e) => e.attrs['data-person'] === bo.did) && bd('mine') && sandbox.localStorage.getItem('sigelo-ui:contacts-fold:people') === null && sandbox.localStorage.getItem('sigelo-ui:contacts-fold:mine') === null,
+          'a second tap unfolds: the rows back, nothing kept');
+        boC.unread = boUnr; if (boN !== undefined) boC.notifications = boN; bump(); await poll();
+      }
+      // The walk: every action from the Contacts tab (printed with SIGELO_REACH; the report carries it).
+      const WALK = [];
+      const hdW = (k) => root.all().find((e) => e.className === 'sec fold' && e.attrs['data-sec'] === k);
+      const from = async () => { await sandbox.ui.go('chats'); await settle(); await poll(); await tabBtn('agents').click(); await settle(); await poll(); };
+      const step = async (el) => { await el.click(); await settle(); await poll(); };
+      await from(); await step(ownR('ana')); WALK.push(['the agent page (mine)', 'Contacts, ana', h1() === 'ana' && root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'agent']);
+      await from(); await step(theirR('ext')); WALK.push(['their agent\'s page, Block', 'Contacts, ext', h1() === 'Chat settings' && Boolean(btn('Block ext…'))]);
+      WALK.push(['link/introduce', 'Contacts, ext, Introduce to someone', Boolean(root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Introduce to someone')))]);
+      await from(); await step(root.all().find((e) => e.attrs['data-person'] === bo.did)); WALK.push(['the person page', 'Contacts, bo', h1() === 'bo' && Boolean(btn('Chat settings'))]);
+      await from(); await step(root.all().find((e) => e.attrs['data-team'] === TEAM)); WALK.push(['a team', 'Contacts, Studio', h1() === 'Studio']);
+      await from(); await step(root.all().find((e) => e.attrs['data-add'] === 'enrol')); WALK.push(['enrol one of mine', 'Contacts, Enrol one of mine', h1() === 'Enrol an agent']);
+      await from(); await step(root.all().find((e) => e.attrs['data-add'] === 'code')); WALK.push(['add someone\'s agent', 'Contacts, Add someone\'s agent', h1() === 'Enter their code']);
+      await from(); await step(root.all().find((e) => e.attrs['data-add'] === 'person')); WALK.push(['add a person', 'Contacts, Add a person', sh1() === 'New']);
+      await from(); await step(root.all().find((e) => e.attrs['data-add'] === 'group')); WALK.push(['new group', 'Contacts, New group', h1() !== 'Contacts']);
+      for (const k of ['mine', 'people', 'theirs']) {
+        await from(); await step(hdW(k)); const shut = hdW(k)?.attrs['aria-expanded'] === 'false'; await step(hdW(k));
+        WALK.push([`fold and unfold ${k}`, `Contacts, the ${k} header (twice)`, shut && hdW(k)?.attrs['aria-expanded'] === 'true']);
+      }
+      await from(); await sandbox.ui.go('people'); await settle(); await poll(); WALK.push(['the old People and teams route', "go('people')", h1() === 'Contacts' && tabBtn('agents').attrs['aria-current'] === 'page']);
+      await sandbox.ui.go('contacts'); await settle(); await poll(); WALK.push(['the contacts alias', "go('contacts')", h1() === 'Contacts']);
+      if (process.env.SIGELO_REACH) console.log(WALK.map(([f, p, v]) => `| ${f} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(WALK.every(([, , v]) => v), `Contacts walk: every action reachable from the tab (${WALK.filter(([, , v]) => !v).map(([f]) => f).join(', ') || 'all'})`);
+      G_.contacts.splice(nC); ana.host = hostWas; bump(); await poll();
+    }
     await sandbox.ui.go('team', TEAM); await settle(); await poll();
     const at = root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === '@');
     ok(h1() === 'Studio' && has('A team is a group where each person brings their agents.') && has('You') && has('bo\'s agent') && at.length === 2 && btn('Open chat'), 'a team: You, then each person with the agents they brought (booker: bo\'s agent), @ to ask, Open chat');
@@ -3215,6 +3670,138 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       if (sendTWas) routes['POST /api/send'] = sendTWas; else delete routes['POST /api/send'];
       routes['POST /api/transfers/send'] = sendWas; routes['POST /api/transfers/pick'] = pickWas;
     }
+    // Reply with a photo or a file (the operator, from the phone: the reply bar was dropped by the attach flow, the file went
+    // without it): Photo, File and Camera keep the reply; the compose screen shows it; Send carries it (the file, then a
+    // reply-labelled line naming it), the bar gone after; Cancel gives the reply back. Every media bubble's hold sheet has
+    // Reply, its quote Photo, Video, Voice message or the file's name; a reply sent with a photo shows its quote on the photo.
+    {
+      const sendWas = routes['POST /api/transfers/send'], pickWas = routes['POST /api/transfers/pick'], sendTWas = routes['POST /api/send'], msgsWas = MSGS[bo.did];
+      const qbar = () => root.all().find((e) => e.className === 'quotebar'), order = [];
+      const pdoc = { doc: 'c7'.repeat(16), name: 'IMG_8.jpg', size: 4000, mtime: 1, url: 'https://app.invalid/.big/8' }, fdoc = { doc: 'c8'.repeat(16), name: 'plan.pdf', size: 12, mtime: 1, url: 'https://app.invalid/.big/9' };
+      routes['POST /api/transfers/send'] = (b) => { order.push(['file', b]); return { id: 'd1'.repeat(16), state: 'offered', sha256: 'd2'.repeat(32), name: b.doc === fdoc.doc ? 'plan.pdf' : b.doc === pdoc.doc ? 'IMG_8.jpg' : 'IMG_1.jpg' }; };
+      routes['POST /api/send'] = (b) => { order.push(['text', b]); return { n: 98, at: now(), kind: 'out', did: b.to, id: 'z', text: b.text, status: 'sent' }; };
+      routes['POST /api/transfers/discard'] = (b) => ({ discarded: b.docs.length });
+      const RP = 'b7'.repeat(32), RV = 'b8'.repeat(32), RF = 'b9'.repeat(32), RM = 'ba'.repeat(32), base = { at: now(), iat: now(), status: null, code: null, detail: null, link: null };
+      const fileIn = (n, name, sha) => ({ ...base, n, dir: 'in', text: `file ${name} (12 bytes), saved at /files/bo/${name}`, label: 'sigelo-file/0', file: { name, size: 12, sha256: sha, via: 'relay', transfer: null } });
+      MSGS[bo.did] = [{ ...base, n: 40, dir: 'in', text: 'Which one?', label: '' },
+        { ...base, n: 41, dir: 'in', text: 'Photo', label: 'sigelo-photo/0', photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: RP, size: 3000, name: 'IMG_4.jpg' } },
+        { ...base, n: 42, dir: 'in', text: 'Voice message', label: 'sigelo-voice/0', voice: { name: 'voice-1.webm', size: 5, type: 'audio/webm', sha256: RV, duration_s: 3 } },
+        fileIn(43, 'notes.pdf', RF), fileIn(44, 'clip.mp4', RM)];
+      sandbox.seq += 1; await poll(); await poll();
+      const pickRe = async () => { for (const f of root.all().find((e) => e.attrs['data-n'] === '40')?.on?.dblclick ?? []) f({}); await settle(); return qbar()?.hidden === false && qbar().textContent.includes('Which one?'); };
+      const atQuote = () => root.all().find((e) => e.attrs['data-screen'] === 'attach')?.all().find((e) => e.className === 'quote')?.textContent ?? '';
+      // Photo (the picker), with a reply pending.
+      let r0 = await pickRe();
+      routes['POST /api/transfers/pick'] = () => ({ docs: [pdoc] });
+      await choose('Photo');
+      const atP = atScr() === 'attach' && atNames().join() === 'IMG_8.jpg' && atQuote().includes('bo') && atQuote().includes('Which one?');
+      order.length = 0; await sendAt(); await settle();
+      ok(r0 && atP && order.length === 2 && order[0][0] === 'file' && order[0][1].re === undefined && order[1][0] === 'text' && order[1][1].re === 40 && order[1][1].text === 'IMG_8.jpg' && order[1][1].to === bo.did
+        && atScr() === 'chat' && qbar()?.hidden !== false, `reply with a photo: the compose screen shows the reply; Send: the photo, then the reply line naming it (re: its n), the bar gone (${JSON.stringify([r0, atP, atQuote(), order.map(([k, b]) => [k, b.re, b.text]), qbar()?.hidden])})`);
+      // File (the picker), with a reply pending.
+      r0 = await pickRe();
+      routes['POST /api/transfers/pick'] = () => ({ docs: [fdoc] });
+      await choose('File');
+      order.length = 0; await sendAt(); await settle();
+      ok(r0 && order.length === 2 && order[0][1].doc === fdoc.doc && order[1][1].re === 40 && order[1][1].text === 'plan.pdf' && qbar()?.hidden !== false,
+        `reply with a file: the file, then the reply line naming it, the bar gone (${JSON.stringify(order.map(([k, b]) => [k, b.re, b.text]))})`);
+      // The camera, with a reply pending; then one cancelled: the reply comes back.
+      r0 = await pickRe();
+      await choose('Camera');
+      order.length = 0; await sendAt(); await settle();
+      ok(r0 && order.length === 2 && order[0][1].doc === 'cd'.repeat(16) && order[1][1].re === 40 && order[1][1].text === 'IMG_1.jpg' && qbar()?.hidden !== false,
+        `reply with the camera's photo: the photo, then the reply line (${JSON.stringify(order.map(([k, b]) => [k, b.re, b.text]))})`);
+      r0 = await pickRe();
+      routes['POST /api/transfers/pick'] = () => ({ docs: [fdoc] });
+      await choose('File');
+      order.length = 0; await btn('Cancel').click(); await settle(); await poll();
+      ok(r0 && atScr() === 'chat' && order.length === 0 && qbar()?.hidden === false && qbar().textContent.includes('Which one?'), `reply, a file picked, Cancel: nothing sent, the reply still pending (${JSON.stringify([atScr(), qbar()?.hidden])})`);
+      await aria('Drop the reply', 'BUTTON')?.click(); await settle();
+      // Hold a photo, a voice message, a file, a video: Reply; the quote says what it is, from whom.
+      const held = async (sel, v) => {
+        const b = root.all().find((e) => e.attrs[sel] === v);
+        if (b) fire(b, 'contextmenu'); await settle();
+        const row = sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Reply'));
+        const first = sheet()?.all().filter((e) => e.tagName === 'BUTTON' && e.className !== 'ib' && e.textContent !== '').map((e) => e.textContent)[0];
+        await row?.click(); await settle(); await settle();
+        const q = qbar()?.hidden === false ? qbar().all().find((e) => e.className === 'quote')?.textContent : null;
+        await aria('Drop the reply', 'BUTTON')?.click(); await settle();
+        return [!!row, first, q];
+      };
+      const hp = await held('data-photo', RP), hv = await held('data-voice', RV), hf = await held('data-file', RF), hm = await held('data-file', RM);
+      ok(hp[0] && hp[2] === 'boPhoto' && hv[0] && hv[2] === 'boVoice message' && hf[0] && hf[2] === 'bonotes.pdf' && hm[0] && hm[2] === 'boVideo' && [hp, hv, hf, hm].every((x) => x[1]?.startsWith('Reply')),
+        `hold a photo, a voice message, a file, a video: Reply first in the sheet; the quote: bo, Photo / Voice message / the file's name / Video (${JSON.stringify([hp, hv, hf, hm])})`);
+      // A text reply to the photo carries its n.
+      fire(root.all().find((e) => e.attrs['data-photo'] === RP), 'contextmenu'); await settle();
+      await sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Reply'))?.click(); await settle(); await settle();
+      const ta = aria('Message', 'TEXTAREA'); ta.value = 'Nice'; fire(ta, 'input');
+      order.length = 0; await aria('Send', 'BUTTON').click(); await settle();
+      ok(order.length === 1 && order[0][1].re === 41 && order[0][1].text === 'Nice' && qbar()?.hidden === true, `a reply to a photo: Send carries its n (${JSON.stringify(order.map(([k, b]) => [k, b.re, b.text]))})`);
+      // Shown: a reply to a photo quotes "Photo", a tap goes to it; a photo sent as a reply (the line naming it beside it)
+      // has the quote on its own bubble, the line not drawn; theirs too, a file whose line came before it.
+      const PO = 'bb'.repeat(32), FI = 'bc'.repeat(32);
+      MSGS[bo.did] = [...MSGS[bo.did],
+        { ...base, n: 45, dir: 'out', text: 'Nice', label: 're/0123456789abcdef/r', status: 'sent', re: { n: 41, dir: 'in', text: 'Photo', media: { kind: 'photo', name: 'IMG_4.jpg' } } },
+        { ...base, n: 46, dir: 'out', text: 'Photo', label: 'sigelo-photo/0', status: 'sent', photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: PO, size: 4000, name: 'IMG_8.jpg' } },
+        { ...base, n: 47, dir: 'out', text: 'IMG_8.jpg', label: 're/0123456789abcdee/r', status: 'sent', re: { n: 40, dir: 'in', text: 'Which one?' } },
+        { ...base, n: 48, dir: 'in', text: 'plan2.pdf', label: 're/0123456789abcded/r', re: { n: 46, dir: 'out', text: 'Photo', media: { kind: 'photo', name: 'IMG_8.jpg' } } },
+        fileIn(49, 'plan2.pdf', FI)];
+      sandbox.seq += 1; await poll(); await poll();
+      const quoteOf = (el) => el?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'quote');
+      const q45 = quoteOf(root.all().find((e) => e.attrs['data-n'] === '45'));
+      const q46 = quoteOf(root.all().find((e) => e.attrs['data-photo'] === PO)), q49 = quoteOf(root.all().find((e) => e.attrs['data-file'] === FI));
+      const lines = ['47', '48'].filter((n) => root.all().some((e) => e.attrs['data-n'] === n && /^msg/.test(e.className) && !e.attrs['data-photo'] && !e.attrs['data-file']));
+      root.querySelectorAll = (s) => (s === '.msg' ? root.all().filter((e) => /^msg\b/.test(e.className)) : []);
+      scroll.into = [];
+      await q45?.click(); await settle();
+      const went = scroll.into.some(([e]) => e.attrs['data-photo'] === RP);
+      delete root.querySelectorAll;
+      ok(q45?.textContent === 'boPhoto' && went && q46?.textContent === 'boWhich one?' && q49?.textContent === 'YouPhoto' && lines.length === 0,
+        `shown: a reply to a photo quotes Photo, a tap goes to the photo; a photo or a file sent as a reply carries the quote on its own bubble, the line naming it not drawn (${JSON.stringify([q45?.textContent, went, q46?.textContent, q49?.textContent, lines])})`);
+      MSGS[bo.did] = msgsWas; sandbox.seq += 1; await poll(); await poll();
+      delete routes['POST /api/transfers/discard'];
+      if (sendTWas) routes['POST /api/send'] = sendTWas; else delete routes['POST /api/send'];
+      routes['POST /api/transfers/send'] = sendWas; routes['POST /api/transfers/pick'] = pickWas;
+    }
+    // A hosted agent's approval past its time (the operator's screenshot: "Expired", yet Allow in the primary colour and Deny,
+    // both tappable): no button, the card without its accent, the state line; one answered: Allowed or Denied, no button. A tap
+    // on a button drawn before it ran out sends nothing.
+    {
+      const ana = G_.mine.find((x) => x.name === 'ana'), sendTWas = routes['POST /api/send'], msgsWas = MSGS[ana.did], posted = [];
+      routes['POST /api/send'] = (b) => { posted.push(b); return { n: 99, at: now(), kind: 'out', did: b.to, id: 'w', text: b.text, status: 'sent' }; };
+      const ap = (n, code, exp) => ({ n, dir: 'in', at: now(), iat: now(), text: 'Bash: npm test', label: 'sigelo-approval/0', status: null, code: null, detail: null, link: null, approval: { code, tool: 'Bash', summary: 'npm test', exp } });
+      MSGS[ana.did] = [ap(1, 'K7Q2', now() - 10), ap(2, 'M3X9', now() + 600), { n: 3, dir: 'out', at: now(), iat: now(), text: 'yes M3X9', label: '', status: 'sent', code: null, detail: null, link: null }, ap(4, 'P4R8', now() + 2)];
+      await sandbox.ui.go('chat', ana.did); await settle(); await poll(); await poll();
+      const card = (n) => root.all().find((e) => e.attrs['data-prompt'] === String(n));
+      const live = (n) => (card(n)?.all() ?? []).filter((e) => e.tagName === 'BUTTON' && ['Allow', 'Deny'].includes(e.textContent) && !e.disabled);
+      const ex = card(1), an = card(2), stale = live(4).find((e) => e.textContent === 'Allow');
+      ok(ex && live(1).length === 0 && !ex.all().some((e) => /\bpri\b/.test(e.className)) && /\bdone\b/.test(ex.className) && ex.textContent.includes('Expired')
+        && live(2).length === 0 && an.textContent.includes('Allowed') && /\bdone\b/.test(an.className) && live(4).length === 2 && !/\bdone\b/.test(card(4).className),
+        `an approval expired: no Allow or Deny to tap, no primary accent, "Expired"; one answered: "Allowed", no button; one live: both (${JSON.stringify([ex?.className, ex?.textContent, an?.textContent, live(4).length])})`);
+      await sleep(2300);
+      await stale?.click(); await settle(); await poll();
+      ok(stale && posted.length === 0 && live(4).length === 0 && card(4)?.textContent.includes('Expired'), `a tap on Allow drawn before the approval ran out: nothing sent, the card now says Expired (${JSON.stringify([posted, card(4)?.textContent])})`);
+      MSGS[ana.did] = msgsWas;
+      if (sendTWas) routes['POST /api/send'] = sendTWas; else delete routes['POST /api/send'];
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+    }
+    // A hosted agent's answer is a reply to the operator's message (its label re/<h>/r): the quote above the answer, no "reply"
+    // tag; one answering a photo quotes Photo; the later parts of a long answer (label reply) carry none.
+    {
+      const ana = G_.mine.find((x) => x.name === 'ana'), msgsWas = MSGS[ana.did], b0 = { iat: now(), status: null, code: null, detail: null, link: null };
+      MSGS[ana.did] = [{ ...b0, n: 1, dir: 'out', at: now(), text: 'deploy it?', label: '', status: 'sent' },
+        { ...b0, n: 2, dir: 'in', at: now(), text: 'Deployed. All green.', label: 're/0123456789abcdef/r', re: { n: 1, dir: 'out', text: 'deploy it?' } },
+        { ...b0, n: 3, dir: 'out', at: now(), text: 'Photo', label: 'sigelo-photo/0', status: 'sent', photo: { type: 'image/jpeg', data: jpeg, w: 4, h: 3, sha256: 'e1'.repeat(32), size: 9, name: 'IMG_3.jpg' } },
+        { ...b0, n: 4, dir: 'in', at: now(), text: '(1/2) A cat.', label: 're/0123456789abcdee/r', re: { n: 3, dir: 'out', text: 'Photo', media: { kind: 'photo', name: 'IMG_3.jpg' } } },
+        { ...b0, n: 5, dir: 'in', at: now(), text: '(2/2) On a sofa.', label: 'reply' }];
+      await sandbox.ui.go('chat', ana.did); await settle(); await poll(); await poll();
+      const el = (n) => root.all().find((e) => e.attrs['data-n'] === String(n) && /^msg/.test(e.className));
+      const qt = (n) => el(n)?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'quote');
+      ok(qt(2)?.textContent === 'Youdeploy it?' && el(2).kids[0] === qt(2) && !el(2).all().some((e) => e.className === 'who') && qt(4)?.textContent === 'YouPhoto' && !qt(5),
+        `a hosted agent's answer: the operator's message quoted above it (You, the text), no label tag; to a photo: Photo; a later part: no quote (${JSON.stringify([qt(2)?.textContent, qt(4)?.textContent, !!qt(5)])})`);
+      MSGS[ana.did] = msgsWas;
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+    }
     MSGS[bo.did] = [...(MSGS[bo.did] ?? []), { n: 9, dir: 'in', at: now(), iat: now(), text: 'Photo', label: 'sigelo-photo/0', status: null, code: null, detail: null, link: null, photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: SHA, size: 3200000, name: 'IMG_2.jpg' } }];
     TL.in.push({ id: '12'.repeat(16), from: bo.did, contact: 'bo', name: 'IMG_2.jpg', size: 3200000, sha256: SHA, state: 'done', saved: 'content://media/external/downloads/1', got: 3200000 });
     sandbox.seq = (sandbox.seq ?? 1) + 1; await poll(); await poll();
@@ -3387,7 +3974,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         routes['GET /api/files/data'] = (_, path) => { sandbox.dataPath = path; return { name: 'notes.pdf', size: 5, data: Buffer.from('hello').toString('base64') }; };
         const crewG = GR.groups.find((g) => !g.v && g.status === 'member'), fwdRow = (id) => root.all().find((e) => e.attrs['data-fwd'] === id);
         fire(fb_(F4), 'contextmenu'); await settle();
-        ok(sh1() === 'bo' && sbtn('Forward') && sbtn('Share…') && !sbtn('Copy') && !sbtn('Select text') && !sbtn('Reply'), `a received file held: Forward, Share… (no Copy, no Select text, no Reply) (${sheet()?.textContent})`);
+        ok(sh1() === 'bo' && sbtn('Forward') && sbtn('Share…') && !sbtn('Copy') && !sbtn('Select text') && sbtn('Reply'), `a received file held: Reply, Forward, Share… (no Copy, no Select text) (${sheet()?.textContent})`);
         void sbtn('Forward').click(); await settle(); await settle(); await poll();
         ok(h1() === 'Forward to…' && root.all().some((e) => e.attrs['data-fwd-preview'] === 'file' && e.textContent.includes('notes.pdf')) && fwdRow(bo.did) && crewG && fwdRow(crewG.gid) && btn('Send')?.disabled,
           'Forward: "Forward to…", the file named, the chats as Share to… lists them (contacts, groups); Send dark until one is picked');
@@ -3841,8 +4428,19 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       sandbox.seq = (sandbox.seq ?? 1) + 1; await poll(); await poll();
       const pb = playOf(vb());
       ok(pb?.attrs['aria-label'] === 'Play voice message' && vb().textContent.includes('0:42 · voice message'), `landed: Play (${vb()?.textContent})`);
+      // The Android app's media notification (ui.js MUSIC shellMedia, boot.mjs local.media; the shell's MediaPlayback): the
+      // shell stub logs what the page tells it and hands its buttons back (media-action); kept for the rest of the run.
+      const MED = sandbox.mediaShell = { log: [], fn: null };
+      sandbox.sigeloLocal.media = { set: async (o) => { MED.log.push(o); }, onAction(fn) { MED.fn = fn; } };
       await pb.click(); await settle();
       const a1 = REC.audios.at(-1);
+      ok(JSON.stringify(MED.log.at(-1)) === JSON.stringify({ state: 'playing', kind: 'voice', title: 'Voice message', artist: '', duration: 42, position: 0 }) && typeof MED.fn === 'function',
+        `media: a voice message playing told to the shell as "Voice message", no artist (never who sent it), its length (${JSON.stringify(MED.log.at(-1))})`);
+      MED.fn({ action: 'pause' }); await settle();
+      const vPaused = `${a1.paused} ${MED.log.at(-1)?.state}`;
+      MED.fn({ action: 'play' }); await settle(); await settle();
+      ok(vPaused === 'true paused' && a1.paused === false && MED.log.at(-1)?.state === 'playing' && MED.log.at(-1)?.kind === 'voice',
+        `media-action: the notification's Pause and Play act on the voice message, the shell told each (${vPaused})`);
       ok(calls.some(([m, p]) => m === 'GET' && p === `/api/transfers/audio?id=${'34'.repeat(16)}`) && a1?.src.startsWith('blob:') && a1.paused === false && playOf(vb()).attrs['aria-label'] === 'Pause',
         'Play → GET /api/transfers/audio?id=…, an <audio> from a blob: URL, playing; the button says Pause');
       a1.currentTime = 21; a1.fire('timeupdate');
@@ -3854,6 +4452,122 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await playOf(root.all().find((e) => e.attrs['data-voice'] === VSHA)).click(); await settle();
       ok(REC.audios.at(-1).paused === false && REC.audios.at(-1) !== a1 && a1.paused && calls.filter(([m, p]) => m === 'GET' && p.startsWith('/api/transfers/audio')).length === gets,
         'mine: plays from the bytes recorded here (no fetch), the other one stopped');
+      // Voice playback of its own (the operator 2026-12-09: "voice messages get their own light playback, not the music player"):
+      // the voice bar on top while one plays (who sent it and when, Pause/Play, the speed, Close; no queue, shuffle or repeat); its
+      // end plays the chat's next one (newer, the oldest first), the last one's end closes the bar; the speed 1× → 1.5× → 2× → 1×,
+      // kept on this device, for every voice message; another screen keeps it playing, another chat stops it.
+      {
+        const vbar = () => body.all().find((e) => e.className === 'voicebar'), vOn = () => vbar()?.hidden === false && body.attrs['data-vbar'] === '';
+        const vText = () => vbar()?.all().find((e) => e.className === 'mbar-t')?.textContent ?? '', rateB = () => vbar()?.all().find((e) => e.className === 'vbar-rate');
+        const vCtl = (label) => vbar()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === label);
+        const LS = sandbox.localStorage.m, aM = REC.audios.at(-1);
+        const bar0 = vOn() && /^You · \d/.test(vText()) && vCtl('Pause') && vCtl('Close voice message') && rateB()?.textContent === '1×' && rateB().attrs['aria-label'] === 'Speed 1×'
+          && !vbar().all().some((e) => /Shuffle|Repeat|queue/.test(e.attrs['aria-label'] ?? '')) && !body.all().some((e) => e.className === 'musicbar' && e.hidden === false);
+        ok(bar0, `voice bar: on top while mine plays: "You · <time>", Pause, the speed 1×, Close; no queue, shuffle or repeat, no music bar (${vText()} ${rateB()?.textContent})`);
+        aM.fire('ended'); await settle(); await settle();
+        const a2 = REC.audios.at(-1);
+        ok(a2 !== aM && a2.paused === false && a2.src === a1.src && /^bo · \d/.test(vText()) && playOf(vb()).attrs['aria-label'] === 'Pause',
+          `voice: the end of one plays the next voice message of the chat (theirs, newer), the bar says who (${vText()})`);
+        const rates = [];
+        for (let i = 0; i < 3; i++) { await rateB()?.click(); await settle(); rates.push(`${rateB()?.textContent}/${a2.playbackRate}/${LS.get('sigelo-ui:voice-rate') ?? '-'}`); }
+        await rateB()?.click(); await settle();
+        ok(rates.join() === '1.5×/1.5/1.5,2×/2/2,1×/1/-' && rateB().textContent === '1.5×' && rateB().attrs['aria-label'] === 'Speed 1.5×' && a2.playbackRate === 1.5,
+          `voice speed: 1× → 1.5× → 2× → 1×, the one playing at once, kept on this device (prefs voice-rate) (${rates})`);
+        await vCtl('Pause')?.click(); await settle();
+        const paused = a2.paused === true && Boolean(vCtl('Play')) && vOn() && playOf(vb()).attrs['aria-label'] === 'Play voice message';
+        await vCtl('Play')?.click(); await settle();
+        ok(paused && a2.paused === false && vCtl('Pause'), 'voice bar: Pause pauses it (the bar stays, Play; the bubble says Play), Play plays on');
+        a2.fire('ended'); await settle(); await settle();
+        ok(!vOn() && body.attrs['data-vbar'] === undefined && REC.audios.at(-1) === a2, 'voice: the last voice message of the chat ended: the bar closes, nothing more plays');
+        await playOf(root.all().find((e) => e.attrs['data-voice'] === VSHA)).click(); await settle();
+        const a3 = REC.audios.at(-1);
+        ok(a3 !== a2 && a3.playbackRate === 1.5 && a3.defaultPlaybackRate === 1.5 && vOn(), `voice speed: every voice message plays at the speed kept (${a3.playbackRate})`);
+        // Scrolling away (another screen) keeps it playing; opening another chat stops it; Close stops it.
+        await sandbox.ui.go('chats'); await settle(); await poll();
+        const away = a3.paused === false && vOn();
+        await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+        const same = a3.paused === false && vOn();
+        const other = G_.contacts.find((c) => c.did !== bo.did);
+        await sandbox.ui.go('chat', other.did); await settle(); await poll();
+        ok(away && same && a3.paused === true && !vOn(), `voice: another screen and the same chat keep it playing; another chat stops it, the bar gone (${JSON.stringify([away, same, a3.paused])})`);
+        await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+        await playOf(vb())?.click(); await settle();
+        await vCtl('Close voice message')?.click(); await settle();
+        ok(REC.audios.at(-1).paused === true && !vOn(), 'voice bar: Close stops it, the bar gone');
+        await rateB()?.click(); await rateB()?.click(); await settle();   // back to 1×
+        LS.delete('sigelo-ui:voice-rate');
+      }
+      { const mine = REC.audios.at(-1); MED.fn({ action: 'stop' }); await settle();
+        ok(mine.paused === true && MED.log.at(-1)?.state === 'stopped' && Object.keys(MED.log.at(-1)).join() === 'state' && playOf(root.all().find((e) => e.attrs['data-voice'] === VSHA))?.attrs['aria-label'] === 'Play voice message',
+          `media-action stop: the voice message stops, its bubble says Play, the shell told stopped (its notification gone) (${JSON.stringify(MED.log.at(-1))})`); }
+      // A reply in a group with a photo, a file, the camera's photo or a voice message (the reply bar was dropped by the attach
+      // flow, as a contact chat's was): the compose screen shows it; the group message of the first file is the reply itself
+      // (POST /api/transfers/send {group, re: the mid}), no line after it; Cancel gives the reply back; the quote on the media bubble.
+      {
+        const crew = GR.groups.find((g) => !g.v && g.status === 'member'), gid = crew.gid, MID = 'a1'.repeat(8), histWas = GR.history[gid], order = [];
+        const gm = (mid, extra) => ({ mid, from: bo.did, name: 'bo', role: 'human', tier: 'friend', mine: false, operator: false, note: null, text: 'Which one?', mentions: [], mentioned: false, via: null, at: now(), ...extra });
+        GR.history[gid] = [gm(MID)];
+        const sendWas = routes['POST /api/transfers/send'], pickWas = routes['POST /api/transfers/pick'], textWas = routes['POST /api/send'], gsendWas = routes['POST /api/groups/send'];
+        routes['POST /api/transfers/send'] = (b) => { order.push(['file', b]); return { group: b.group, mid: 'b2'.repeat(8), sha256: 'd3'.repeat(32), name: b.voice?.name ?? (b.doc === 'c8'.repeat(16) ? 'plan.pdf' : 'IMG_8.jpg'), size: 12, sent: [], unpaired: [], failed: [] }; };
+        routes['POST /api/send'] = (b) => { order.push(['text', b]); return { n: 1, at: now(), kind: 'out', did: b.to, id: 'z', text: b.text, status: 'sent' }; };
+        routes['POST /api/groups/send'] = (b) => { order.push(['gtext', b]); return { gid: b.group, mid: '1'.repeat(16), copies: [], via_creator: [], unreached: [] }; };
+        routes['POST /api/transfers/discard'] = (b) => ({ discarded: b.docs.length });
+        bump(); await sandbox.ui.go('group', gid); await settle(); await poll(); await poll();
+        const qbar = () => root.all().find((e) => e.className === 'quotebar');
+        const pickRe = async () => { for (const fn of root.all().find((e) => e.attrs['data-mid'] === MID && /^msg/.test(e.className))?.on?.dblclick ?? []) fn({}); await settle(); return qbar()?.hidden === false && qbar().textContent.includes('Which one?'); };
+        const atQuote = () => root.all().find((e) => e.attrs['data-screen'] === 'attach')?.all().find((e) => e.className === 'quote')?.textContent ?? '';
+        const gRow = row();
+        let r0 = await pickRe();
+        routes['POST /api/transfers/pick'] = () => ({ docs: [{ doc: 'c7'.repeat(16), name: 'IMG_8.jpg', size: 4000, mtime: 1, url: 'https://app.invalid/.big/8' }] });
+        await choose('Photo');
+        const atP = atScr() === 'attach' && atQuote() === 'boWhich one?';
+        order.length = 0; await sendAt(); await settle();
+        ok(gRow === 'Photo,Camera,File,Voice' && r0 && atP && order.length === 1 && order[0][1].group === gid && order[0][1].re === MID && order[0][1].doc === 'c7'.repeat(16) && atScr() === 'group' && qbar()?.hidden !== false,
+          `a group, a reply pending, Photo: the compose screen shows the reply; Send: the photo's group message carries re (the mid), no line after it; the bar gone (${JSON.stringify([gRow, r0, atP, atQuote(), order.map(([k, b]) => [k, b.group === gid, b.re]), atScr()])})`);
+        r0 = await pickRe();
+        routes['POST /api/transfers/pick'] = () => ({ docs: [{ doc: 'c8'.repeat(16), name: 'plan.pdf', size: 12, mtime: 1, url: 'https://app.invalid/.big/9' }, { doc: 'c9'.repeat(16), name: 'more.pdf', size: 12, mtime: 1, url: 'https://app.invalid/.big/10' }] });
+        await choose('File');
+        order.length = 0; await sendAt(); await settle();
+        ok(r0 && order.length === 2 && order[0][1].doc === 'c8'.repeat(16) && order[0][1].re === MID && order[1][1].re === undefined && qbar()?.hidden !== false,
+          `…File, two picked: the first carries re, the second not (${JSON.stringify(order.map(([k, b]) => [k, b.doc?.slice(0, 2), b.re]))})`);
+        r0 = await pickRe();
+        await choose('Camera');
+        order.length = 0; await sendAt(); await settle();
+        ok(r0 && order.length === 1 && order[0][1].doc === 'cd'.repeat(16) && order[0][1].re === MID && qbar()?.hidden !== false, `…the camera's photo: re on its group message (${JSON.stringify(order.map(([k, b]) => [k, b.re]))})`);
+        r0 = await pickRe();
+        order.length = 0;
+        await choose('Voice'); await sleep(450);
+        await btn('Send').click(); await settle(); await settle(); await poll();
+        ok(r0 && order.length === 1 && order[0][1].group === gid && order[0][1].re === MID && order[0][1].voice && qbar()?.hidden !== false,
+          `…a voice message: re on its group message, nothing after it, the bar gone (${JSON.stringify(order.map(([k, b]) => [k, b.re, !!b.voice]))})`);
+        r0 = await pickRe();
+        routes['POST /api/transfers/pick'] = () => ({ docs: [{ doc: 'c8'.repeat(16), name: 'plan.pdf', size: 12, mtime: 1, url: 'https://app.invalid/.big/9' }] });
+        await choose('File');
+        order.length = 0; await btn('Cancel').click(); await settle(); await poll();
+        ok(r0 && atScr() === 'group' && order.length === 0 && qbar()?.hidden === false && qbar().textContent.includes('Which one?'), `…a file picked, Cancel: nothing sent, the reply bar back (${JSON.stringify([atScr(), order.length, qbar()?.hidden])})`);
+        await aria('Drop the reply', 'BUTTON')?.click(); await settle();
+        // Drawn: a photo sent as a reply carries the quote on its bubble; theirs answering it quotes "Photo"; a voice message too;
+        // an agent's answer quotes my text above it.
+        const P1 = 'b3'.repeat(32), P2 = 'b4'.repeat(32), V1 = 'b5'.repeat(32), jp = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString('base64');
+        GR.history[gid] = [gm(MID),
+          gm('c1'.repeat(8), { from: ME, name: 'creator', mine: true, text: 'Photo', re: MID, photo: { type: 'image/jpeg', data: jp, w: 4, h: 3, sha256: P1, size: 9, name: 'IMG_8.jpg' } }),
+          gm('c2'.repeat(8), { text: 'Photo', re: 'c1'.repeat(8), photo: { type: 'image/jpeg', data: jp, w: 4, h: 3, sha256: P2, size: 9, name: 'IMG_9.jpg' } }),
+          gm('c3'.repeat(8), { text: 'Voice message', re: 'c2'.repeat(8), voice: { name: 'v.webm', type: 'audio/webm', size: 5, sha256: V1, duration_s: 2 } }),
+          gm('c4'.repeat(8), { from: ME, name: 'creator', mine: true, text: 'deploy it?' }),
+          gm('c5'.repeat(8), { name: 'scout', role: 'agent', text: 'Deployed.', re: 'c4'.repeat(8) })];
+        bump(); sandbox.seq += 1; await poll(); await poll();
+        const qOf = (mid) => root.all().find((e) => e.attrs['data-mid'] === mid && /^msg/.test(e.className))?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'quote');
+        const kids = (mid) => root.all().find((e) => e.attrs['data-mid'] === mid && /^msg/.test(e.className))?.kids ?? [];
+        const q1 = qOf('c1'.repeat(8)), q2 = qOf('c2'.repeat(8)), q3 = qOf('c3'.repeat(8)), q5 = qOf('c5'.repeat(8));
+        ok(q1?.textContent === 'boWhich one?' && q2?.textContent === 'YouPhoto' && q3?.textContent === 'boPhoto' && q5?.textContent === 'Youdeploy it?' && kids('c5'.repeat(8))[0] === q5
+          && (root.all().find((e) => e.attrs['data-mid'] === 'c1'.repeat(8) && /^msg/.test(e.className))?.all().some((e) => e.tagName === 'IMG') ?? false) && root.all().some((e) => e.attrs['data-voice'] === V1),
+          `a group: a photo sent as a reply carries its quote, theirs answering a photo quotes Photo, a voice message too; an agent's answer: the quote first, above it (${JSON.stringify([q1?.textContent, q2?.textContent, q3?.textContent, q5?.textContent, kids('c5'.repeat(8)).map((k) => k?.tagName ?? typeof k), root.all().some((e) => e.attrs['data-voice'] === V1)])})`);
+        GR.history[gid] = histWas; bump();
+        routes['POST /api/transfers/send'] = sendWas; routes['POST /api/transfers/pick'] = pickWas; delete routes['POST /api/transfers/discard'];
+        if (textWas) routes['POST /api/send'] = textWas; else delete routes['POST /api/send'];
+        routes['POST /api/groups/send'] = gsendWas;
+        await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+      }
       for (const k of ['MediaRecorder', 'Audio', 'sigeloVoice']) delete sandbox[k];
       delete sandbox.navigator.mediaDevices;
     }
@@ -4213,6 +4927,516 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     }
   }
 
+  // ---- Music (the operator: "a basic music player like Telegram's"; ui.js "MUSIC", UI-API.md "Music"): an audio file in a
+  // chat whose bytes are here is a track bubble (play, title and artist from its own tags, else its name, the length); its
+  // play makes the queue (that chat's audio, oldest first: GET /api/browse tab=files, every page) and the playing bar on top
+  // of every screen; the bar's tap opens the queue sheet (rows, the player: seek, previous, play, next, shuffle). The end of
+  // a track plays the next, of the queue closes the bar; a call pauses it; the OS hears it (Media Session). The fixtures are
+  // real files ffmpeg made (apps/agent/fixtures/audio), plus an ID3v2.4 tag (UTF-8, UTF-16) built here.
+  {
+    const bo = G_.contacts[0], cy = G_.contacts[1], t0 = now() - 900;
+    const AUD = join(REPO, 'apps', 'agent', 'fixtures', 'audio'), fx = (f) => readFileSync(join(AUD, f));
+    const ss = (n) => [(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127], frame = (id, b) => [...Buffer.from(id), ...ss(b.length), 0, 0, ...b];
+    const id3 = [...frame('TIT2', [3, ...Buffer.from('Ünder Ström', 'utf8')]), ...frame('TPE1', [1, 0xff, 0xfe, ...Buffer.from('Zoë', 'utf16le')])];
+    const BYTES = { 'harbor.mp3': fx('harbor.mp3'), 'ferry.m4a': fx('ferry.m4a'), 'doc.pdf': Buffer.from('%PDF-1.4\n'), 'rain.ogg': fx('rain.ogg'), 'acao.flac': fx('acao.flac'), 'hum.wav': fx('hum.wav'),
+      'bell.opus': fx('bell.opus'), 'untagged.mp3': fx('untagged.mp3'), 'v24.mp3': Buffer.from([...Buffer.from('ID3'), 4, 0, 0, ...ss(id3.length), ...id3, ...fx('untagged.mp3')]), 'old.mp3': fx('untagged.mp3'), 'cy.mp3': fx('harbor.mp3') };
+    const shaOf = (b) => createHash('sha256').update(b).digest('hex');
+    const tk = (n, dir, name, where = `/files/bo/${name}`) => ({ n, dir, at: t0 + n, iat: t0 + n, text: dir === 'out' ? `File: ${name}` : `file ${name} (${BYTES[name].length} bytes), saved at ${where}`, label: 'sigelo-file/0', status: dir === 'out' ? 'sent' : null,
+      code: null, detail: null, link: null, ...(dir === 'out' && { kept: true }), file: { name, size: BYTES[name].length, sha256: shaOf(BYTES[name]), via: 'relay', transfer: null } });
+    const BO = [tk(71, 'in', 'harbor.mp3'), tk(72, 'out', 'ferry.m4a'), tk(73, 'in', 'doc.pdf'), tk(74, 'in', 'rain.ogg'), tk(75, 'in', 'acao.flac'), tk(76, 'out', 'hum.wav'), tk(77, 'in', 'bell.opus'),
+      tk(78, 'in', 'untagged.mp3'), tk(79, 'in', 'v24.mp3'), tk(80, 'in', 'old.mp3', 'content://media/external/downloads/9')];
+    const byN = new Map([...BO, tk(91, 'in', 'cy.mp3')].map((m) => [m.n, m])), reads = [], browsed = [];
+    const msgsWas = { bo: MSGS[bo.did], cy: MSGS[cy.did] }, was = { files: routes['GET /api/files/data'], browse: routes['GET /api/browse'] };
+    MSGS[bo.did] = [...(msgsWas.bo ?? []), ...BO]; MSGS[cy.did] = [...(msgsWas.cy ?? []), byN.get(91)];
+    Object.assign(routes, {
+      'GET /api/files/data': (_, path) => { const n = Number(/n=(\d+)/.exec(path)?.[1]), m = byN.get(n); reads.push(n); return m ? { name: m.file.name, size: m.file.size, data: BYTES[m.file.name].toString('base64') } : { __error: { check: 'file_gone', message: 'not here' } }; },
+      // Browse, five a page, newest first (the queue walks every page).
+      'GET /api/browse': (_b, path) => {
+        const u = new URLSearchParams(path.split('?')[1]), before = Number(u.get('before') ?? Infinity), did = u.get('contact');
+        browsed.push(`${u.get('tab')}${u.get('before') ? ` before ${u.get('before')}` : ''}`);
+        const all = (did === bo.did ? BO : did === cy.did ? [byN.get(91)] : []).filter((m) => m.n < before).sort((x, y) => y.n - x.n), items = all.slice(0, 5);
+        return { chat: did, kind: 'contact', tab: u.get('tab'), counts: { media: 0, files: all.length, voice: 0, links: 0 }, items, older: all.length > 5 ? items.at(-1).n : null };
+      },
+    });
+    const AU = [];
+    class FakeAudio {
+      constructor(src = '') { Object.assign(this, { src, paused: true, ended: false, currentTime: 0, duration: NaN, preload: '', on: {}, error: null }); AU.push(this); }
+      addEventListener(ty, f) { (this.on[ty] ??= []).push(f); }
+      emit(ty) { for (const f of this.on[ty] ?? []) f({ target: this }); }
+      async play() { if (!this.src) throw Object.assign(new Error('no source'), { name: 'NotSupportedError' }); this.paused = false; this.ended = false; this.emit('play'); }
+      pause() { if (!this.paused) { this.paused = true; this.emit('pause'); } }
+      removeAttribute(k) { if (k === 'src') this.src = ''; }
+      load() {}
+    }
+    const MS = { metadata: null, playbackState: 'none', H: {}, pos: null, setActionHandler(k, f) { if (f) this.H[k] = f; else delete this.H[k]; }, setPositionState(p) { this.pos = p; } };
+    Object.assign(sandbox, { Audio: FakeAudio, MediaMetadata: class { constructor(o) { Object.assign(this, o); } } });
+    sandbox.navigator.mediaSession = MS;
+    const revoke0 = URL.revokeObjectURL, revoked = [];
+    URL.revokeObjectURL = (u) => { revoked.push(u); return revoke0(u); };
+    const a = () => AU[0], bar = () => body.all().find((e) => e.className === 'musicbar'), barOn = () => bar() && bar().hidden === false && body.attrs['data-music'] === '';
+    const barText = () => bar()?.all().find((e) => e.className === 'mbar-t')?.textContent;
+    const track = (n) => root.all().find((e) => e.attrs['data-track'] !== undefined && e.attrs['data-n'] === String(n));
+    const tInfo = (n) => { const el = track(n); return el && [el.all().find((e) => e.className === 'ttitle')?.textContent, el.all().find((e) => e.className === 'tsub')?.textContent].join(' | '); };
+    const playOf = (n) => track(n)?.all().find((e) => e.tagName === 'BUTTON' && e.className.includes('tplay'));
+    const qs = () => sheet()?.all().find((e) => e.className === 'mq-player') ? sheet() : null;
+    const qRows = () => qs()?.all().filter((e) => e.attrs['data-mq'] !== undefined) ?? [];
+    const qCtl = (label) => qs()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === label);
+    const nowN = () => qRows().find((e) => e.attrs['aria-current'] === 'true')?.attrs['data-mq'];
+    const meta = async (d) => { a().duration = d; a().emit('loadedmetadata'); await settle(); };
+    const tick = async (s) => { a().currentTime = s; a().emit('timeupdate'); await settle(); };
+    const REACH = [];
+    let taps = 0;
+    const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; await el.click(); await settle(); await poll(); await settle(); };
+    const reached = (feature, path, okv) => { REACH.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps (${path}) (${h1()})`); };
+    try {
+      sandbox.seq += 1; await poll(); await poll();
+      taps = 0; sandbox.ui.home('chats'); await settle(); await poll();
+      await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat');
+      await sleep(60); await settle(); await poll(); await settle();
+      const infos = [71, 72, 74, 75, 76, 77, 78, 79].map(tInfo);
+      ok(infos.join('\n') === ['Harbor Lights | Ana Ribeiro · 0:03 · 3 KB', 'Night Ferry | Bo Lindqvist · 0:02 · 4 KB', 'Cobalt Rain | Cleo Martins · 0:04 · 5 KB', 'Ação Rápida | Dário Sá · 0:01 · 12 KB',
+        'Low Hum | Eve Okafor · 0:01 · 4 KB', 'Opus Bell | Fay Ng · 0:02 · 2 KB', 'untagged | 0:02 · 2 KB', 'Ünder Ström | Zoë · 0:02 · 2 KB'].join('\n'),
+        `track bubbles: title and artist from each file's tags (ID3v2.3, MP4 atoms, Ogg Vorbis, FLAC, RIFF INFO, Opus, ID3v2.4 UTF-8 and UTF-16), else the name; the length; the size (${infos.join(' / ')})`);
+      ok(!track(73) && root.all().some((e) => e.attrs['data-file'] === shaOf(BYTES['doc.pdf'])) && !track(80) && root.all().some((e) => e.attrs['data-file'] === shaOf(BYTES['old.mp3']))
+        && playOf(71)?.attrs['aria-label'] === 'Play Harbor Lights' && playOf(71).className.split(' ').includes('ib') && [...new Set(reads.filter((n) => n > 70))].sort().join() === '71,72,74,75,76,77,78,79' && !reads.includes(73) && !reads.includes(80),
+        `track bubbles: a PDF stays a file, an audio file in Downloads (no bytes here) too; Play <title> a 44 px .ib; the tags read once each (${reads})`);
+      reads.length = 0;
+      await tap(playOf(71), 'Play on Harbor Lights');
+      reached('Music: a track in a chat', 'the chat, Play', a()?.paused === false && /^blob:/.test(a().src) && barOn());
+      await meta(3); await sleep(30); await settle();
+      ok(barText() === 'Harbor Lights · Ana Ribeiro' && bar().all().some((e) => e.attrs['aria-label'] === 'Pause') && bar().all().some((e) => e.attrs['aria-label'] === 'Close player')
+        && bar().all().find((e) => e.className === 'mbar-go')?.attrs['aria-label'] === 'Harbor Lights · Ana Ribeiro. Open the queue' && playOf(71).attrs['aria-label'] === 'Pause Harbor Lights' && track(71).attrs['data-playing'] === 'on',
+        `playing bar: title · artist, Pause, Close player, its tap says it opens the queue; the bubble shows Pause (${barText()})`);
+      ok(browsed.join() === 'files,files before 76' && reads.join() === '71', `queue: Browse's files, every page (${browsed}); the track's bytes read once (${reads})`);
+      ok(MS.metadata?.title === 'Harbor Lights' && MS.metadata.artist === 'Ana Ribeiro' && MS.metadata.album === undefined && MS.playbackState === 'playing'
+        && ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto', 'stop'].every((k) => typeof MS.H[k] === 'function'),
+        `media session: title and artist (never the chat), playing, play/pause/previous/next/seek/stop handled (${JSON.stringify(MS.metadata)})`);
+      const MED = sandbox.mediaShell;
+      ok(JSON.stringify(MED.log.at(-1)) === JSON.stringify({ state: 'playing', kind: 'music', title: 'Harbor Lights', artist: 'Ana Ribeiro', duration: 3, position: 0 }) && MED.log.some((o) => o.title === 'Harbor Lights' && o.duration === 3.168),
+        `media: the Android shell told the track playing: title, artist, length (its tags' first, the player's once known) (${JSON.stringify(MED.log.at(-1))})`);
+      // Away from the chat: the bar stays on every screen, the music plays on.
+      taps = 0; sandbox.ui.home('chats'); await settle(); await poll();
+      const onChats = barOn() && a().paused === false;
+      await tap(tabBtn('me'), 'Me'); await tap(aria('Settings', 'BUTTON'), 'Settings');
+      reached('Music: the playing bar on any screen', 'Chats, Me, Settings', onChats && barOn() && a().paused === false && h1() === 'Settings');
+      taps = 0;
+      await tap(bar().all().find((e) => e.className === 'mbar-go'), 'the bar');
+      reached('Music: the queue from the bar', 'the bar', Boolean(qs()));
+      const rowT = qRows().map((e) => `${e.attrs['data-mq']}:${e.all().find((x) => x.tagName === 'B')?.textContent}`);
+      ok(rowT.join() === '71:Harbor Lights,72:Night Ferry,74:Cobalt Rain,75:Ação Rápida,76:Low Hum,77:Opus Bell,78:untagged,79:Ünder Ström' && nowN() === '71' && sh1() === 'Music from bo',
+        `queue: bo's audio tracks only, oldest first (no PDF, none in Downloads, none of cy's), the playing one marked (aria-current) (${rowT})`);
+      ok(['Shuffle', 'Previous', 'Pause', 'Next'].every((l) => qCtl(l)?.className.split(' ').includes('ib')) && qs().all().some((e) => e.tagName === 'INPUT' && e.attrs.type === 'range' && e.attrs['aria-label'] === 'Position')
+        && qs().all().filter((e) => e.className === 'mq-time').map((e) => e.textContent).join() === '0:00,0:03' && qs().all().find((e) => e.className === 'mq-now')?.textContent === 'Harbor LightsAna Ribeiro',
+        'queue: the player under the rows: title, artist, the seek bar (Position) with times, Shuffle, Previous, Pause, Next, each a 44 px .ib');
+      // Seek.
+      const seek = qs().all().find((e) => e.attrs.type === 'range');
+      seek.value = '500'; fire(seek, 'input'); fire(seek, 'change'); await settle();
+      ok(a().currentTime === 1.5 && qs().all().filter((e) => e.className === 'mq-time').map((e) => e.textContent).join() === '0:01,0:03' && seek.attrs['aria-valuetext'] === '0:01 of 0:03' && MS.pos?.position === 1.5,
+        `queue: the seek bar moves the track, the time follows, the OS told the position (${a().currentTime})`);
+      // Next, previous (past 3 s: the start again; before: the one before), a row.
+      await qCtl('Next').click(); await settle(); await settle();
+      const n1 = `${nowN()} ${a().src !== '' && a().paused === false} ${reads.at(-1)}`;
+      await meta(2); await tick(3.5);
+      await qCtl('Previous').click(); await settle();
+      const restart = `${nowN()} ${a().currentTime}`;
+      await tick(1);
+      await qCtl('Previous').click(); await settle(); await settle();
+      ok(n1 === '72 true 72' && restart === '72 0' && nowN() === '71' && reads.at(-1) === 71 && MS.metadata.title === 'Harbor Lights',
+        `queue: Next plays the next; Previous past 3 s starts it again, else the one before (${n1} | ${restart} | ${nowN()})`);
+      await qRows().find((e) => e.attrs['data-mq'] === '77').click(); await settle(); await settle();
+      ok(nowN() === '77' && reads.at(-1) === 77 && a().paused === false && barText() === 'Opus Bell · Fay Ng', `queue: a row plays that track (${nowN()}, ${barText()})`);
+      // The end of a track: the next one.
+      a().ended = true; a().paused = true; a().emit('ended'); await settle(); await settle();
+      ok(nowN() === '78' && a().paused === false && barText() === 'untagged', `the end of a track plays the next (${nowN()})`);
+      // Pause from the bar; the bubble and the OS follow.
+      await bar().all().find((e) => e.attrs['aria-label'] === 'Pause').click(); await settle();
+      ok(a().paused === true && MS.playbackState === 'paused' && bar().all().some((e) => e.attrs['aria-label'] === 'Play'), 'playing bar: Pause pauses it; the OS told paused');
+      await MS.H.play(); await settle();
+      await MS.H.nexttrack(); await settle(); await settle();
+      ok(a().paused === false && nowN() === '79' && MS.metadata.title === 'Ünder Ström', `media session: its Play and Next act on the player (${nowN()})`);
+      // The Android shell's buttons (media-action) run the same handlers: pause, play, seek, previous, next; each change told.
+      {
+        const MED = sandbox.mediaShell, n0 = MED.log.length;
+        await meta(2);
+        MED.fn({ action: 'pause' }); await settle();
+        const sp = `${a().paused} ${MED.log.at(-1)?.state} ${MS.playbackState}`;
+        MED.fn({ action: 'play' }); await settle(); await settle();
+        const pl = `${a().paused} ${MED.log.at(-1)?.state}`;
+        MED.fn({ action: 'seek', position: 1 }); await settle();
+        const sk = `${a().currentTime} ${MED.log.at(-1)?.position}`;
+        MED.fn({ action: 'previous' }); await settle(); await settle();
+        const pv = `${nowN()} ${MED.log.at(-1)?.title}`;
+        MED.fn({ action: 'next' }); await settle(); await settle();
+        const fresh = MED.log.slice(n0), told = fresh.map((o) => `${o.state}:${o.title}`).join(', ');
+        ok(sp === 'true paused paused' && pl === 'false playing' && sk === '1 1' && pv === '78 untagged' && nowN() === '79' && a().paused === false && MED.log.at(-1).title === 'Ünder Ström' && MED.log.at(-1).state === 'playing',
+          `media-action: the shell's Pause, Play, a seek (to 1 s), Previous and Next act through the Media Session handlers; the shell told each change (${sp} | ${pl} | ${sk} | ${pv} | ${told})`);
+        ok(MED.log.every((o) => Object.keys(o).every((k) => ['state', 'kind', 'title', 'artist', 'duration', 'position'].includes(k))) && !JSON.stringify(MED.log).includes(bo.did) && MED.log.every((o) => o.title !== 'bo' && o.artist !== 'bo')
+          && fresh.length <= 8, `media: never the chat (its name or address), only state, kind, title, artist, length and position; told at changes only, not at each tick (${fresh.length})`);
+        MED.fn({ action: 'rm -rf' }); await settle();
+        ok(a().paused === false && MED.log.length === n0 + fresh.length, 'media-action: an unknown action does nothing');
+      }
+      // The end of the queue: Next disabled on the last; its end closes the bar.
+      const lastOff = qCtl('Next')?.disabled === true;
+      a().ended = true; a().paused = true; a().emit('ended'); await settle(); await settle();
+      ok(lastOff && !barOn() && body.attrs['data-music'] === undefined && !qs() && a().src === '' && revoked.length >= 5 && MS.metadata === null && MS.playbackState === 'none' && !MS.H.play,
+        'the end of the queue: Next disabled on the last track; its end closes the bar and the queue, the URL let go, the OS told nothing plays');
+      ok(JSON.stringify(sandbox.mediaShell.log.at(-1)) === '{"state":"stopped"}', `media: the end of the queue tells the Android shell stopped (its notification and service gone) (${JSON.stringify(sandbox.mediaShell.log.at(-1))})`);
+      // Shuffle: every other track once, the playing one first; then the end.
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll(); await sleep(30); await settle();
+      await playOf(74).click(); await settle(); await settle();
+      await bar().all().find((e) => e.className === 'mbar-go').click(); await settle();
+      await qCtl('Shuffle').click(); await settle();
+      const shufOn = qCtl('Shuffle').attrs['aria-pressed'] === 'true', seen = [nowN()];
+      while (qCtl('Next') && !qCtl('Next').disabled && seen.length < 20) { await qCtl('Next').click(); await settle(); await settle(); seen.push(nowN()); }
+      ok(shufOn && seen[0] === '74' && seen.length === 8 && new Set(seen).size === 8, `shuffle: pressed; from Cobalt Rain, Next walks every other track once, then stops (${seen})`);
+      await qCtl('Shuffle').click(); await settle();
+      ok(qCtl('Shuffle').attrs['aria-pressed'] === 'false', 'shuffle: off again');
+      // Repeat (the operator 2026-12-09): off → repeat the playlist → repeat this track → off, on the control (its label, pressed,
+      // the one-track icon), kept on this device; the end of the queue (and Next on the last) follows it.
+      {
+        const LS = sandbox.localStorage.m, rep = () => qs()?.all().find((e) => e.tagName === 'BUTTON' && e.className.includes('mq-rep'));
+        const said = () => [rep()?.attrs['aria-label'], rep()?.attrs['aria-pressed'], rep()?.attrs['data-repeat'], LS.get('sigelo-ui:music-repeat') ?? '-'].join('|');
+        const ended = async () => { a().ended = true; a().paused = true; a().emit('ended'); await settle(); await settle(); };
+        const pick = async (n) => { await qRows().find((e) => e.attrs['data-mq'] === String(n))?.click(); await settle(); await settle(); };
+        const r0 = said(), ib = rep()?.className.split(' ').includes('ib') && qs().all().find((e) => e.className === 'mq-ctl')?.kids.at(-1) === rep();
+        await pick(79);
+        const offLast = qCtl('Next')?.disabled === true;
+        await rep()?.click(); await settle();
+        const r1 = said(), nextOn = qCtl('Next')?.disabled === false;
+        await qCtl('Next')?.click(); await settle(); await settle();
+        const wrapNext = nowN();
+        await pick(79); await ended();
+        const wrapEnd = `${nowN()} ${a().paused} ${barOn()}`;
+        await rep()?.click(); await settle();
+        const r2 = said();
+        await tick(1.5); await ended();
+        const one = `${nowN()} ${a().currentTime} ${a().paused} ${barOn()}`;
+        await qCtl('Next')?.click(); await settle(); await settle();
+        const oneNext = nowN();
+        await rep()?.click(); await settle();
+        const r3 = said();
+        ok(ib && r0 === 'Repeat: off|false|off|-' && offLast && r1 === 'Repeat: playlist|true|all|all' && nextOn && wrapNext === '71' && wrapEnd === '71 false true',
+          `repeat: a 44 px control after Next, off at first (Next off on the last); a tap: Repeat: playlist (pressed, kept), Next and the end of the last play the first (${JSON.stringify([r0, offLast, r1, nextOn, wrapNext, wrapEnd])})`);
+        ok(r2 === 'Repeat: this track|true|one|one' && one === '71 0 false true' && oneNext === '72' && r3 === 'Repeat: off|false|off|-',
+          `repeat: again: Repeat: this track (the one-track icon, kept): its end plays it again from the start, Next still moves on; again: off, nothing kept (${JSON.stringify([r2, one, oneNext, r3])})`);
+      }
+      await aria('Close', 'BUTTON').click(); await settle();
+      // A call pauses it, once; played again during it, it plays on; the bar hides under the call's (CSS) and comes back.
+      if (a().paused) { await bar().all().find((e) => e.attrs['aria-label'] === 'Play').click(); await settle(); }
+      body.setAttribute('data-call', ''); await tick(2);
+      const hushed = a().paused === true;
+      await bar().all().find((e) => e.attrs['aria-label'] === 'Play').click(); await settle(); await tick(2.5);
+      ok(hushed && a().paused === false && barOn(), 'a call (live or ringing): the music pauses once; Play during it plays on');
+      ok(sandbox.mediaShell.log.slice(-3).some((o) => o.state === 'paused') && sandbox.mediaShell.log.at(-1).state === 'playing', `media: a call's pause told to the Android shell, the Play during it too (${sandbox.mediaShell.log.slice(-3).map((o) => o.state)})`);
+      body.removeAttribute('data-call');
+      // Music and voice messages stop each other (the operator 2026-12-09): a voice message played pauses the music, its bar shows
+      // where the music bar was (one bar at a time); the voice bar closed: the music bar back, paused; music played stops the voice
+      // message and closes its bar.
+      {
+        const VS = 'c7'.repeat(32), wasTL = routes['GET /api/transfers'], wasAudio = routes['GET /api/transfers/audio'];
+        Object.assign(routes, {
+          'GET /api/transfers': () => ({ out: [], in: [{ id: '5a'.repeat(16), from: bo.did, contact: 'bo', name: 'v.webm', size: 5, sha256: VS, state: 'done' }], direct: {}, auto: {}, settings: {} }),
+          'GET /api/transfers/audio': (_b, path) => ({ id: /id=([0-9a-f]+)/.exec(path)[1], type: 'audio/webm', data: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 9]).toString('base64') }),
+        });
+        try {
+          MSGS[bo.did].push({ n: 81, dir: 'in', at: t0 + 81, iat: t0 + 81, text: 'Voice message', label: 'sigelo-voice/0', status: null, code: null, detail: null, link: null, voice: { name: 'v.webm', size: 5, type: 'audio/webm', sha256: VS, duration_s: 4 } });
+          sandbox.seq += 1; await sandbox.ui.go('chat', bo.did); await settle(); await poll(); await poll();
+          const vplay = () => root.all().find((e) => e.attrs['data-voice'] === VS)?.all().find((e) => e.tagName === 'BUTTON' && e.className.includes('vplay'));
+          const vbar = () => body.all().find((e) => e.className === 'voicebar'), vOn = () => vbar()?.hidden === false && body.attrs['data-vbar'] === '';
+          const mOn = a().paused === false;
+          await vplay().click(); await settle(); await settle();
+          const v1 = AU.at(-1);
+          const swapped = v1 !== a() && v1.paused === false && a().paused === true && vOn() && !barOn() && bar().hidden === true;
+          await vbar().all().find((e) => e.attrs['aria-label'] === 'Close voice message').click(); await settle();
+          const back1 = v1.paused === true && !vOn() && barOn() && a().paused === true;
+          await bar().all().find((e) => e.attrs['aria-label'] === 'Play').click(); await settle();
+          await vplay().click(); await settle(); await settle();
+          const v2 = AU.at(-1), again = v2.paused === false && a().paused === true && vOn();
+          const playing = root.all().find((e) => e.attrs['data-track'] !== undefined && e.attrs['data-playing'] !== undefined);
+          await playing.all().find((e) => e.tagName === 'BUTTON' && e.className.includes('tplay')).click(); await settle(); await settle();
+          ok(mOn && swapped && back1 && again && v2.paused === true && !vOn() && a().paused === false && barOn(),
+            `music and voice: a voice message pauses the music, its bar in the music bar's place; closed, the music bar back (paused); music played stops the voice message, its bar gone (${JSON.stringify([mOn, swapped, back1, again, v2.paused, vOn(), a().paused, barOn()])})`);
+        } finally {
+          MSGS[bo.did] = MSGS[bo.did].filter((x) => x.n !== 81);
+          if (wasTL) routes['GET /api/transfers'] = wasTL; else delete routes['GET /api/transfers'];
+          if (wasAudio) routes['GET /api/transfers/audio'] = wasAudio; else delete routes['GET /api/transfers/audio'];
+        }
+      }
+      ok(/body\[data-call\] \.musicbar \{ display: none; \}|body\[data-call\] \.musicbar/.test(readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8')), 'ui.css: the call bar hides the playing bar');
+      // Close from the bar: playback ends.
+      await bar().all().find((e) => e.attrs['aria-label'] === 'Close player').click(); await settle();
+      ok(!barOn() && a().paused === true && a().src === '' && MS.metadata === null, 'playing bar: Close player ends it: no bar, nothing playing');
+      if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, okv]) => `| ${f} | ${n} | ${p} | ${okv ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(REACH.length === 3 && REACH.every(([, n, , okv]) => okv && n <= 3), `reachability: a track, the bar on any screen and the queue within 3 taps (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    } finally {
+      URL.revokeObjectURL = revoke0;
+      delete sandbox.Audio; delete sandbox.MediaMetadata; delete sandbox.navigator.mediaSession;
+      for (const [k, x] of Object.entries({ 'GET /api/files/data': was.files, 'GET /api/browse': was.browse })) { if (x) routes[k] = x; else delete routes[k]; }
+      MSGS[bo.did] = msgsWas.bo; MSGS[cy.did] = msgsWas.cy; body.removeAttribute('data-call'); body.removeAttribute('data-music');
+      sandbox.seq += 1;
+      await sandbox.ui.go('chats'); await settle(); await poll();
+    }
+  }
+
+  // ---- GIFs (design/gifs.md; UI-API.md "GIFs"): the composer's smiley opens Emoji and GIFs; the GIF tab without search
+  // (Settings → Privacy, off by default) shows Favourites and Recent and a row to turn search on; with it, a search box
+  // and its grid. "@gif cats" in the box: a row of results above it, a tap sends one. A GIF in the chat (a file named
+  // ….gif.mp4) loops silently with a GIF badge; mine kept in Recent; hold → Save to favourites, Remove. Reachability rows.
+  {
+    const bo = G_.contacts[0], t0 = now() - 300, GS = 'a1'.repeat(32), GIN = 'c3'.repeat(32);
+    const STILL = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64'), LOOP = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]).toString('base64');
+    const GL = { recent: [], favourites: [] }, sent = [], searched = [];
+    const R1 = { id: '101', title: 'cat 101', w: 220, h: 124, preview: true }, R2 = { id: '102', title: 'cat 102', w: 200, h: 200, preview: true };
+    const gx = (x) => ({ id: x.id, title: x.title, w: x.w, h: x.h, size: 8, type: 'video/mp4', sha256: x.id === '101' ? GS : 'd4'.repeat(32), fav: GL.favourites.some((f) => f.id === x.id) });
+    const relist = () => { GL.recent = GL.recent.map(gx); GL.favourites = GL.favourites.map(gx); return { search: SET.gif_search === true, recent: GL.recent, favourites: GL.favourites }; };
+    const KEYS = ['GET /api/gifs', 'GET /api/gifs/search', 'GET /api/gifs/still', 'GET /api/gifs/file', 'POST /api/gifs/send', 'POST /api/gifs/favourite', 'POST /api/gifs/remove', 'GET /api/files/data'];
+    const was = Object.fromEntries(KEYS.map((k) => [k, routes[k]])), msgsWas = MSGS[bo.did] ?? [], setWas = SET.gif_search;
+    const gifIn = { n: 88, dir: 'in', at: t0, iat: t0, text: 'file dance-77.gif.mp4 (8 bytes), saved at /files/bo/dance-77.gif.mp4', label: 'sigelo-file/0', status: null, code: null, detail: null, link: null,
+      file: { name: 'dance-77.gif.mp4', size: 8, sha256: GIN, via: 'relay', transfer: null } };
+    Object.assign(routes, {
+      'GET /api/gifs': () => relist(),
+      'GET /api/gifs/search': (_, path) => {
+        const q = new URLSearchParams(path.split('?')[1]).get('q');
+        searched.push(q);
+        if (SET.gif_search !== true) return { __error: { check: 'gifs_opt_in', message: 'GIF search is off: turn it on in Settings → Privacy' } };
+        if (q === 'off') return { __status: 503, __error: { check: 'gifs_off', message: 'GIF search is off on this relay' } };
+        return { results: [R1, R2], next: null };
+      },
+      'GET /api/gifs/still': () => ({ id: '101', type: 'image/png', data: STILL }),
+      'GET /api/gifs/file': () => ({ id: '101', name: 'cat-101-101.gif.mp4', type: 'video/mp4', data: LOOP }),
+      'POST /api/gifs/send': (b) => {
+        sent.push(b);
+        GL.recent = [gx(b), ...GL.recent.filter((y) => y.id !== b.id)];
+        MSGS[bo.did] = [...MSGS[bo.did], { n: 90 + sent.length, dir: 'out', at: now(), iat: now(), text: 'File: cat-101-101.gif.mp4', label: 'sigelo-file/0', status: 'sent', code: null, detail: null, link: null,
+          file: { name: `cat-${b.id}-${b.id}.gif.mp4`, size: 8, sha256: gx(b).sha256, via: 'relay', transfer: null } }];
+        sandbox.seq += 1;
+        return { name: `cat-${b.id}-${b.id}.gif.mp4`, sha256: gx(b).sha256, size: 8, gif: gx(b) };
+      },
+      'POST /api/gifs/favourite': (b) => { const x = [...GL.recent, ...GL.favourites].find((y) => y.id === b.id) ?? gx(b); GL.favourites = b.on ? [gx(x), ...GL.favourites.filter((y) => y.id !== b.id)] : GL.favourites.filter((y) => y.id !== b.id); return relist(); },
+      'POST /api/gifs/remove': (b) => { GL.recent = GL.recent.filter((y) => y.id !== b.id); GL.favourites = GL.favourites.filter((y) => y.id !== b.id); return relist(); },
+      'GET /api/files/data': () => ({ name: 'dance-77.gif.mp4', size: 8, data: LOOP }),
+    });
+    SET.gif_search = false;
+    MSGS[bo.did] = [...msgsWas, gifIn];
+    const REACH = [];
+    let taps = 0;
+    const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; await el.click(); await settle(); await poll(); };
+    const fromStart = async () => { taps = 0; sandbox.ui.home('chats'); await settle(); await poll(); };
+    const reached = (feature, path, okv) => { REACH.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps from Chats (${path}) (${h1()})`); };
+    const smile = () => aria('Emoji and GIFs', 'BUTTON');
+    const panel = () => root.all().find((e) => e.className === 'emopanel');
+    const tabOf = (k) => panel()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-tab'] === k);
+    const tiles = (within = panel()) => within?.all().filter((e) => e.className === 'giftile') ?? [];
+    const gifRow = () => root.all().find((e) => e.className === 'gifrow');
+    const hold = (el) => { taps++; for (const f of el.on.contextmenu ?? []) f({ target: el, button: 0, preventDefault() {}, stopPropagation() {} }); };
+    const openGifs = async () => { if (panel()?.hidden !== false) await tap(smile(), 'the smiley'); await tap(tabOf('gif'), 'GIFs tab'); };
+    const openChat = async () => { await fromStart(); await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat'); await settle(); await poll(); };
+    try {
+      sandbox.seq += 1; await poll();
+      // The smiley: Emoji first; a tap on one puts it in the box.
+      await openChat();
+      ok(smile()?.className.split(' ').includes('ib') && smile().attrs['aria-expanded'] === 'false' && panel()?.hidden === true, 'composer: a smiley (Emoji and GIFs, a 44 px icon button), the panel closed');
+      await tap(smile(), 'the smiley');
+      const ta = aria('Message', 'TEXTAREA');
+      const emo = panel().all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Add 👍');
+      await emo.click(); await settle();
+      reached('Emoji', 'the chat, the smiley', panel().hidden === false && smile().attrs['aria-expanded'] === 'true' && tabOf('emoji').attrs['aria-selected'] === 'true' && ta.value === '👍' && tabOf('gif'));
+      ta.value = ''; fire(ta, 'input');
+      // The GIF tab, search off: no search box, the opt-in row with its sentence, nothing yet (empty state with what shows here).
+      await tap(tabOf('gif'), 'GIFs tab');
+      const optin = () => panel().all().find((e) => e.attrs['data-gif-optin'] !== undefined);
+      reached('GIF tab (search off)', 'the chat, the smiley, GIFs', tabOf('gif').attrs['aria-selected'] === 'true' && optin()?.textContent.includes('Tenor never sees this device') && optin().textContent.includes('not tied to your identity')
+        && !panel().all().some((e) => e.attrs['data-gif-search'] !== undefined) && panel().textContent.includes('No GIFs yet') && panel().textContent.includes('GIFs you send and save show here.'));
+      ok(!searched.length && !calls.some(([, p]) => p.startsWith('/api/gifs/search')), 'search off: nothing asked of the relay by opening the tab');
+      // "@gif cats" with search off: the row says so and opens the panel's GIF tab.
+      ta.value = '@gif cats'; fire(ta, 'input'); await sleep(450); await settle();
+      ok(gifRow()?.hidden === false && gifRow().textContent.includes('GIF search is off.') && !searched.length, '@gif with search off: the row says search is off, nothing searched');
+      // Turn on from the row: the opt-in POSTs gif_search: true; the search box shows.
+      await tap(optin().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Turn on'), 'Turn on');
+      const qIn = () => panel().all().find((e) => e.attrs['data-gif-search'] !== undefined);
+      reached('Turn on GIF search (the panel)', 'the chat, the smiley, GIFs, Turn on', SET.gif_search === true && calls.some(([m, p, b]) => m === 'POST' && p === '/api/settings' && b?.gif_search === true) && qIn() && !optin());
+      ok(root.all().some((e) => e.tagName === 'LABEL' && e.textContent === 'Search GIFs' && e.attrs.for === (qIn().attrs.id ?? qIn().id)), 'the search box has a visible label (Search GIFs)');
+      // Search in the panel: the grid; a tap sends; the panel closes; Recent then holds it.
+      qIn().value = 'cats'; fire(qIn(), 'input'); await sleep(450); await settle();
+      ok(searched.at(-1) === 'cats' && tiles().length === 2 && tiles()[0].attrs['aria-label'] === 'Send GIF: cat 101' && tiles()[0].attrs['data-gif'] === '101', `the panel's search: a grid of tiles, each "Send GIF: <title>" (${tiles().map((e) => e.attrs['aria-label'])})`);
+      await sleep(30); await settle();
+      ok(tiles()[0].all().some((e) => e.tagName === 'IMG' && String(e.attrs.src ?? '').startsWith('blob:') && e.hidden === false), 'a tile shows its still (GET /api/gifs/still → a blob: URL)');
+      await tap(tiles()[0], 'a result');
+      reached('Send a GIF (the panel)', 'the chat, the smiley, GIFs, a result', sent.length === 1 && sent[0].to === bo.did && sent[0].id === '101' && sent[0].title === 'cat 101' && sent[0].w === 220 && panel().hidden === true);
+      await poll(); await settle(); await poll();
+      // Mine in the chat: the loop (from Recent's bytes), the badge; theirs: from the file's bytes.
+      const bub = (sha) => root.all().find((e) => e.attrs['data-file'] === sha && e.attrs['data-gif'] !== undefined);
+      await sleep(30); await settle();
+      const vidOf = (b) => b?.all().find((e) => e.tagName === 'VIDEO');
+      ok(bub(GS) && vidOf(bub(GS))?.attrs.loop !== undefined && vidOf(bub(GS)).attrs.muted !== undefined && vidOf(bub(GS)).attrs.playsinline !== undefined && String(vidOf(bub(GS)).attrs.src ?? '').startsWith('blob:')
+        && bub(GS).all().some((e) => e.className === 'gifbadge' && e.textContent === 'GIF') && calls.some(([, p]) => p.startsWith(`/api/gifs/file?sha256=${GS}`)),
+        `the GIF sent: a looping, muted, inline video bubble with a GIF badge, its bytes from Recent (${bub(GS)?.className})`);
+      ok(bub(GIN) && String(vidOf(bub(GIN))?.attrs.src ?? '').startsWith('blob:') && bub(GIN).all().some((e) => e.className === 'gifbadge') && calls.some(([, p]) => p.startsWith('/api/files/data?n=88'))
+        && !root.all().some((e) => e.attrs['data-file'] === GIN && e.attrs['data-gif'] === undefined), 'a GIF received (….gif.mp4, its bytes here): the same loop bubble, not a file row');
+      // "@gif cats" with search on: the row of results above the box; a tap sends it and clears the box.
+      ta.value = '@gif cats'; fire(ta, 'input'); await sleep(450); await settle();
+      reached('Inline @gif search', 'the chat, typing @gif cats', gifRow()?.hidden === false && tiles(gifRow()).length === 2 && searched.at(-1) === 'cats');
+      await tap(tiles(gifRow())[1], 'an inline result');
+      ok(sent.length === 2 && sent[1].id === '102' && ta.value === '' && gifRow().hidden === true, '@gif: a tap sends that GIF, the box cleared, the row gone');
+      ta.value = '@gif off'; fire(ta, 'input'); await sleep(450); await settle();
+      ok(gifRow().textContent.includes('GIF search is off on this relay.'), `@gif on a relay without a key: said so (${gifRow().textContent})`);
+      ta.value = 'hello @gif'; fire(ta, 'input'); await sleep(450); await settle();
+      ok(gifRow().hidden === true, 'not at the start of the box: no GIF row');
+      ta.value = ''; fire(ta, 'input');
+      // Recent in the panel (no query): hold → Save to favourites; Favourites first, then Recent; hold → Remove.
+      await openChat(); await openGifs();
+      qIn().value = ''; fire(qIn(), 'input'); await sleep(450); await settle();
+      const secs = () => panel().all().filter((e) => e.className === 'sec').map((e) => e.textContent).join();
+      ok(secs() === 'Recent' && tiles().map((e) => e.attrs['data-gif']).join() === '102,101', `Recent: newest first (${secs()}: ${tiles().map((e) => e.attrs['data-gif'])})`);
+      hold(tiles().find((e) => e.attrs['data-gif'] === '101')); await settle();
+      const favRow = sheet()?.all().find((e) => e.attrs['data-gif-fav'] === '101');
+      reached('Save a GIF to favourites', 'the chat, the smiley, GIFs, hold a GIF', sheet() && favRow?.textContent.includes('Save to favourites') && sheet().all().some((e) => e.attrs['data-gif-remove'] === '101'));
+      await favRow.click(); await settle(); await settle(); await poll();
+      await openGifs(); await settle();
+      ok(calls.some(([m, p, b]) => m === 'POST' && p === '/api/gifs/favourite' && b?.id === '101' && b.on === true) && secs() === 'Favourites,Recent' && tiles()[0].attrs['data-gif'] === '101', `Saved: Favourites first, then Recent (${secs()})`);
+      hold(tiles()[0]); await settle();
+      ok(sheet()?.all().find((e) => e.attrs['data-gif-fav'] === '101')?.textContent.includes('Remove from favourites'), 'a favourite\'s sheet: Remove from favourites');
+      await sheet().all().find((e) => e.attrs['data-gif-remove'] === '101').click(); await settle(); await settle(); await poll();
+      ok(calls.some(([m, p, b]) => m === 'POST' && p === '/api/gifs/remove' && b?.id === '101') && GL.favourites.length === 0 && GL.recent.every((x) => x.id !== '101'), 'Remove: out of Recent and Favourites');
+      // Settings → Privacy: the switch, its sentence; off again: the GIF tab shows Recent and the opt-in row.
+      await fromStart();
+      await tap(tabBtn('me'), 'Me'); await tap(aria('Settings', 'BUTTON'), 'Settings');
+      await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.className.startsWith('row') && e.textContent.startsWith('Privacy')), 'Privacy');
+      await settle(); await poll();
+      const sw = aria('GIF search through the relay (Tenor)', 'INPUT');
+      reached('GIF search switch (Settings → Privacy)', 'Me, Settings, Privacy', h1() === 'Privacy' && sw?.checked === true && has('Tenor never sees this device'));
+      taps++; sw.checked = false; fire(sw, 'change'); await settle(); await poll();
+      ok(SET.gif_search === false && calls.some(([m, p, b]) => m === 'POST' && p === '/api/settings' && b?.gif_search === false), 'the switch off → POST /api/settings {gif_search: false}');
+      await openChat(); await openGifs();
+      ok(optin() && !qIn() && secs() === 'Recent' && tiles().length === 1, 'search off again: the opt-in row and Recent, no search box');
+      const n0 = sent.length;
+      await tap(tiles()[0], 'a Recent GIF');
+      ok(sent.length === n0 + 1 && sent.at(-1).id === '102', 'a Recent GIF sends with search off (its bytes kept here)');
+      if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, okv]) => `| ${f} | ${n} | ${p} | ${okv ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(REACH.length === 7 && REACH.every(([, n, , okv]) => okv && n <= 5), `reachability: every GIF feature within 5 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    } finally {
+      for (const [k, x] of Object.entries(was)) { if (x) routes[k] = x; else delete routes[k]; }
+      MSGS[bo.did] = msgsWas; if (setWas === undefined) delete SET.gif_search; else SET.gif_search = setWas;
+      if (sheet()) { await sandbox.ui.go('chats'); }
+      sandbox.seq += 1;
+      await sandbox.ui.go('chats'); await settle(); await poll();
+    }
+  }
+
+  // ---- Inline queries (UI-API.md "Inline queries"; design/telegram-bots.md §4): "@" at the start of the box lists my own hosted
+  // agents that are online and take them (caps inline); a prefix several share: a chooser row; "@name question": Ask (or Enter)
+  // → POST /api/inline {agent, query, chat}; the wheel while it answers; its rows above the box: a tap puts one in the box (the
+  // @name gone), its arrow sends it; no answer in time: said, Ask again. In a group the same, the group named; Send there still
+  // sends "@name …" as a mention. Reachability rows.
+  {
+    const bo = G_.contacts[0], IG = 'e5'.repeat(16);
+    const agent = (name, o) => person(name, { tier: 'own', ours: true, presence: 'own', kind: 'agent', online: true, online_since: now() - 60, host: { fields: [], inline: true }, ...o });
+    const SC = agent('scout'), SA = agent('sage'), OFF = agent('scribe', { online: false }), OLD = agent('scoop', { host: { fields: [] } }), FAILED = agent('sad', { host: { fields: [], inline: true, agent: { state: 'failed', why: 'x', since: 1 } } });
+    const asked = [], sends = [], gsends = [];
+    let answer = () => ({ rows: ['Da Michele, 0.4 km', 'Sorbillo, Via dei Tribunali'] }), gate = null;
+    const KEYS = ['POST /api/inline', 'POST /api/send', 'POST /api/groups/send'];
+    const was = Object.fromEntries(KEYS.map((k) => [k, routes[k]])), mineWas = G_.mine.length, groupsN = GR.groups.length;
+    Object.assign(routes, {
+      'POST /api/inline': (b) => { asked.push(b); return answer(b); },
+      'POST /api/send': (b) => { sends.push(b); return { n: 990 + sends.length, at: now(), kind: 'out', did: b.to, id: 'x', text: b.text, status: 'sent' }; },
+      'POST /api/groups/send': (b) => { gsends.push(b); return { gid: b.group, mid: '9'.repeat(16), copies: [], via_creator: [], unreached: [] }; },
+    });
+    // The wheel: an answer that waits for the test (the route's own call held until gate opens).
+    const local = sandbox.sigeloLocal, callWas = local.call;
+    local.call = async (m, p, b) => { if (p === '/api/inline' && gate) await gate.p; return callWas.call(local, m, p, b); };
+    // The app's own 32 s guard never fires here (the sandbox runs every timer within 10 ms): the route's timeout: true stands for it.
+    const T0 = sandbox.setTimeout;
+    sandbox.setTimeout = (f, ms) => (ms >= 30_000 ? 0 : T0(f, ms));
+    G_.mine.push(SC, SA, OFF, OLD, FAILED);
+    GR.groups.push({ gid: IG, name: 'Pizza club', status: 'member', ver: 1, brake: 20, creator: ME, creator_name: null, mine: true, foreign: false, run: 0, unread: 0, quiet: false, last: null, notifications: 'on', notify: true,
+      members: [{ did: ME, name: 'creator', role: 'human', me: true, contact: false }, { did: bo.did, name: 'bo', role: 'human', me: false, contact: true }, { did: SC.did, name: 'scout', role: 'agent', me: false, contact: true }] });
+    bump();
+    const REACH = [];
+    let taps = 0;
+    const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; await el.click(); await settle(); await poll(); };
+    const reached = (feature, path, okv) => { REACH.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps from Chats (${path}) (${h1()})`); };
+    const row = () => root.all().find((e) => e.attrs['data-inline'] !== undefined);
+    const chips = () => row()?.all().filter((e) => e.attrs['data-inline-agent'] !== undefined) ?? [];
+    const results = () => row()?.all().filter((e) => e.attrs['data-inline-row'] !== undefined) ?? [];
+    const sendsOf = () => row()?.all().filter((e) => e.tagName === 'BUTTON' && String(e.attrs['aria-label'] ?? '').startsWith('Send: ')) ?? [];
+    const type = async (ta, v) => { ta.value = v; fire(ta, 'input'); await settle(); };
+    const enter = async (ta) => { let stopped = false; for (const f of ta.on.keydown ?? []) f({ key: 'Enter', preventDefault() { stopped = true; } }); await settle(); await settle(); return stopped; };
+    try {
+      sandbox.seq += 1; taps = 0; sandbox.ui.home('chats'); await settle(); await poll();
+      await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat');
+      const ta = aria('Message', 'TEXTAREA');
+      await type(ta, '@');
+      reached('Inline: the agents (typing @)', 'a chat, typing @', row()?.hidden === false && chips().map((e) => e.textContent).join() === '@sage,@scout' && row().textContent.includes('Ask your agent')
+        && row().attrs.role === 'group' && row().attrs['aria-live'] === 'polite');
+      ok(!chips().some((e) => /scribe|scoop|sad/.test(e.textContent)), 'not offered: an agent offline, one whose host never said inline (an older host), one whose agent failed');
+      await type(ta, '@s');
+      ok(chips().length === 2, 'a prefix two share (@s): the chooser, both');
+      await type(ta, '@sc pizza');
+      ok(chips().length === 0 && row().all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask scout'), '@sc pizza: one agent starts so: matched by its prefix, Ask scout');
+      await type(ta, '@s pizza');
+      await tap(chips().find((e) => e.textContent === '@scout'), 'the @scout chip');
+      const askBtn = () => row()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask scout');
+      reached('Inline: pick an agent from the chooser', 'a chat, @s pizza, @scout', ta.value === '@scout pizza' && askBtn() && row().all().some((e) => e.attrs['data-inline-note'] !== undefined && e.textContent === 'Only you see this. scout gets your question and this chat\'s name.'));
+      // A host that skips approvals (--dangerously-skip-permissions: its Permissions field bypassPermissions): the turn may act, the note says so.
+      SC.host.fields = [{ key: 'permissionMode', value: 'bypassPermissions', options: [] }]; sandbox.seq += 1; await poll(); await type(ta, '@scout pizza');
+      ok(row().all().some((e) => e.attrs['data-inline-note'] !== undefined && e.textContent === 'Only you see this. scout gets your question and this chat\'s name. It skips approvals: it may act on its computer.'),
+        'inline: an agent whose host skips approvals: the note says its turn may act on its computer');
+      SC.host.fields = []; sandbox.seq += 1; await poll(); await type(ta, '@scout pizza');
+      ok(!asked.length && !calls.some(([, p]) => p === '/api/inline'), 'nothing asked while typing: the query goes on Ask or Enter');
+      // Ask: the wheel while it answers (held), then the rows.
+      let open; gate = { p: new Promise((r) => { open = r; }) };
+      const pending = askBtn().click(); await settle();
+      ok(row().all().some((e) => e.className === 'inwait' && e.attrs['aria-busy'] === 'true' && e.textContent === 'Asking scout…') && row().all().some((e) => e.className === 'spin'), 'Ask: "Asking scout…" with the turning wheel while it answers');
+      open(); gate = null; await pending; await settle(); await settle();
+      taps++;
+      reached('Inline: the answer\'s rows', 'a chat, @scout pizza, Ask', results().map((e) => e.textContent).join('|') === 'Da Michele, 0.4 km|Sorbillo, Via dei Tribunali' && sendsOf().length === 2
+        && JSON.stringify(asked[0]) === JSON.stringify({ agent: SC.did, query: 'pizza', chat: 'bo' }) && row().textContent.includes('scout: 2 answers. Tap one to put it in the box.'));
+      ok(sendsOf()[0].attrs['aria-label'] === 'Send: Da Michele, 0.4 km' && sendsOf()[0].className.split(' ').includes('ib') && !sends.length, 'each row: its text (a button) and a 44 px Send arrow, named with the text; nothing sent yet');
+      // A tap on a row: its text in the box, the @scout part gone, the row closed; Send then sends it as mine.
+      await tap(results()[1], 'a row');
+      reached('Inline: put a row in the box', 'a chat, @scout pizza, Ask, a row', ta.value === 'Sorbillo, Via dei Tribunali' && row().hidden === true && !sends.length);
+      await type(ta, '@scout pizza');
+      ok(row().hidden === false && askBtn(), 'the query typed again: Ask again offered (each ask is the operator\'s)');
+      ok(await enter(ta) && asked.length === 2, 'Enter in the box asks (the newline kept out)');
+      await settle(); await poll();
+      await tap(sendsOf()[0], 'a row\'s Send');
+      reached('Inline: send a row', 'a chat, @scout pizza, Ask, a row\'s Send', sends.length === 1 && sends[0].to === bo.did && sends[0].text === 'Da Michele, 0.4 km' && ta.value === '' && row().hidden === true);
+      // No answer in time: said, with Ask again.
+      answer = () => ({ rows: [], timeout: true });
+      await type(ta, '@scout what now'); await enter(ta); await settle();
+      ok(row().all().some((e) => e.attrs['data-inline-none'] !== undefined && e.textContent === 'No answer from scout.') && row().all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask again'),
+        `no answer within 30 s: "No answer from scout.", Ask again (${row().textContent})`);
+      answer = () => ({ rows: [], error: 'down' });
+      await row().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask again').click(); await settle(); await settle();
+      ok(asked.length === 4 && row().textContent.includes('scout is not running on its computer now.'), 'Ask again → asked again; the agent not running: said so');
+      for (const f of ta.on.keydown ?? []) f({ key: 'Escape', preventDefault() {} }); await settle();
+      ok(row().hidden === true, 'Escape puts the row away (the text stays)');
+      await type(ta, 'hello @scout'); ok(row().hidden === true, 'not at the start of the box: no row');
+      await type(ta, '');
+      answer = () => ({ rows: ['Margherita for four'] });
+      // A group: the same row, the group named; Send with "@scout …" in the box still sends it to the group (a mention).
+      await sandbox.ui.go('group', IG); await settle(); await poll(); await settle();
+      const gta = aria('Message', 'TEXTAREA');
+      await type(gta, '@scout what to order');
+      await askBtn().click(); await settle(); await settle();
+      ok(JSON.stringify(asked.at(-1)) === JSON.stringify({ agent: SC.did, query: 'what to order', chat: 'Pizza club' }) && results().map((e) => e.textContent).join() === 'Margherita for four',
+        `group: asked with the group's name; its rows (${JSON.stringify(asked.at(-1))})`);
+      await sendsOf()[0].click(); await settle(); await settle();
+      ok(gsends.at(-1)?.group === IG && gsends.at(-1).text === 'Margherita for four' && gta.value === '', 'group: a row\'s Send sends it in the group as mine');
+      await type(gta, '@scout are you there');
+      await aria('Send', 'BUTTON').click(); await settle(); await settle();
+      ok(gsends.at(-1)?.text === '@scout are you there' && asked.length === 5, 'group: Send sends "@scout …" as typed (a mention), nothing asked');
+      if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, okv]) => `| ${f} | ${n} | ${p} | ${okv ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(REACH.length === 5 && REACH.every(([, n, , okv]) => okv && n <= 5), `reachability: every inline feature within 5 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    } finally {
+      local.call = callWas; sandbox.setTimeout = T0;
+      for (const [k, x] of Object.entries(was)) { if (x) routes[k] = x; else delete routes[k]; }
+      G_.mine.length = mineWas; GR.groups.length = groupsN; bump();
+      sandbox.seq += 1;
+      await sandbox.ui.go('chats'); await settle(); await poll();
+    }
+  }
+
   const MARKET_DATA = [];   // the fake market's answers, learned as data by the fixture-language pass below
   // ---- Market (design/market.md §5, UI-API.md "Market"; slice M1c): Settings → Market (the switch, like Wallet), the tab, the
   // seller setup (one question a screen), the editor (blur validation, the route's 400, draft kept and restored, cover,
@@ -4225,7 +5449,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     G_.contacts.push(SELLER);
     const JPEG = (n) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(n).fill(7), 0xff, 0xd9]);
     const hex64 = (i) => i.toString(16).padStart(64, '0');
-    const MKT = { setup: null, cat: null, notice: false, published: false, n: 0, a: 0, assets: {}, reqs: [], sent: [], mode: 'results', refusePrice: false, answers: [] };
+    const MKT = { setup: null, cat: null, notice: false, published: false, n: 0, a: 0, assets: {}, reqs: [], sent: [], mode: 'results', refusePrice: false, answers: [], matches: [], dismissed: [], scan: null, hid: { entries: [], sellers: [] }, pay: {} };
     const view = () => ({ catalog: MKT.cat, setup: MKT.setup, vat_std: VAT.vatOf(MKT.setup?.country), ask: MYASK, published: MKT.published, held: MKT.published, rows: MKT.published ? (MKT.cat?.entries ?? []).map((e) => ({ code: e.cat, kind: e.kind, exp: now() + 86400, at: now() })) : [], refused: [], blocked: 0, notice: MKT.notice });
     const cents = (p) => { const m = /^\s*(\d{1,10})(?:[.,](\d{1,2}))?\s*$/.exec(String(p ?? '')); return m ? String(Number(m[1]) * 100 + Number((m[2] ?? '0').padEnd(2, '0'))) : null; };
     const entryIn = (b, id) => { const { price, price_max: pm, ...e } = b; if (price !== undefined) e.gross = cents(price); if (pm !== undefined) e.gross_max = cents(pm); return { id, ...Object.fromEntries(Object.entries(e).filter(([, v]) => v !== null)) }; };
@@ -4235,9 +5459,24 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         gallery: [{ sha256: hex64(11), size: 2000, type: 'image/jpeg' }], stickers: [{ sha256: hex64(12), size: 900, type: 'image/png' }], media: { sha256: hex64(13), size: 5000, type: 'video/mp4' },
         digital: { sha256: hex64(14), size: 3_355_443, type: 'application/pdf', name: 'roesten.pdf', preview_sha256: hex64(11) } }] };
     MARKET_DATA.push(SELL, MKT);
+    const TRUSTD = { did: SELLER.did, score: 37, known: true, parts: { A: 20, C: 3, P: 6, D: 6, F: 2, T: 5, M: 5 }, asked: { at: now(), answers: 1, pending: 0 }, sentence: 'Age and your contacts\' word are the hard parts; counted orders can be bought.',
+      inputs: [{ part: 'A', points: 20, days: 400, since: now() - 400 * 86400, by: null }, { part: 'P', points: 3, counterparty: 'did:sigelo:zB1', iat: now() - 200 * 86400, source: 'served' },
+        { part: 'F', points: 1, invoice: hex64(70), by: 'did:sigelo:zB1', text: 'Roasted the day before, as promised.', source: 'served' }, { part: 'T', points: 5, hop: 1, invoice: hex64(70), by: 'did:sigelo:zB1', by_name: 'Ana', text: 'Roasted the day before, as promised.' },
+        { part: 'M', points: -5, agreement: hex64(71), escrow: true, source: 'contact:x', via_name: 'Ana' }] };
+    const FEED = [{ invoice: hex64(77), agreement: null, seller: SELLER.did, buyer: ME, status: 'paid', paid_at: now() - 86400, title: null, feedback: null }];
     const result = () => ({ ask: ASK, did: SELLER.did, words: 'cobalt maple river nine', seller: SELL.seller, lang: 'de', langs: ['de'], rev: 3, since: now() - 60, online: true, match: 'text', entry: SELL.entries[0] });
+    // The daily match (M2): one card for the seller's coffee against the operator's want; its request's state from the sent ones.
+    const MATCH = () => ({ key: `${SELLER.did} cof1 abcdef012345`, did: SELLER.did, ask: ASK, words: 'cobalt maple river nine', seller: SELL.seller, lang: 'de', langs: ['de'], rev: 'abcdef012345', entry: SELL.entries[0],
+      mine: { id: 'e1', kind: 'want', title: 'Coffee' }, contact: false, at: now() - 30, seen: now() - 30 });
+    const hiddenHere = (did, entry) => MKT.hid.sellers.some((y) => y.did === did) || MKT.hid.entries.some((y) => y.did === did && y.entry === entry);
+    const matchesOut = () => ({ on: true, scan: MKT.scan, matches: MKT.matches.filter((m) => !MKT.dismissed.includes(m.key) && !hiddenHere(m.did, m.entry.id)).map((m) => {
+      const r = MKT.sent.find((x) => x.listing === m.ask && x.entry === m.entry.id);
+      return { ...m, request: r ? { id: r.id, state: r.state, at: r.at, exp: r.exp, gross: r.gross } : null };
+    }) });
     Object.assign(routes, {
       'GET /api/market/catalog': () => view(),
+      'GET /api/market/pay': () => ({ ...MKT.pay, stripe_whsec: false, escrow: null, hook_urls: null }),
+      'PUT /api/market/pay': (b) => { for (const [k, v] of Object.entries(b)) if (v === null) delete MKT.pay[k]; else MKT.pay[k] = v; return { ...MKT.pay, stripe_whsec: false, escrow: null, hook_urls: null }; },
       'PUT /api/market/catalog': (b) => { MKT.setup = { ...(MKT.setup ?? {}), ...b, stripe_key: b.stripe_key ? true : MKT.setup?.stripe_key ?? false }; if (MKT.cat) Object.assign(MKT.cat, { hours: MKT.setup.hours ?? null, lang: MKT.setup.lang ?? 'en' }); return view(); },
       'POST /api/market/entries': (b) => {
         if (!MKT.setup) return { __error: { check: 'market_setup', message: 'set up the market first' } };
@@ -4260,14 +5499,28 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       'POST /api/market/publish': () => { if (!MKT.notice) return { __error: { check: 'market_notice', message: 'read the notice first' } }; MKT.published = true; return { published: true, ask: MYASK, rows: view().rows, refused: [] }; },
       'POST /api/market/unpublish': () => { MKT.published = false; return { published: false, removed: 1 }; },
       'GET /api/market/search': (b, path) => MKT.mode === 'zero' ? { codes: ['unspsc:50201706'], asked: 0, results: [], failed: [] }
+        : MKT.mode === 'contact' ? { codes: ['unspsc:50201706'], asked: 1, results: [{ ...result(), contact: true, entry: { ...SELL.entries[0], vis: 'contacts' } }], failed: [] }
+        : MKT.mode === 'hidden' ? { codes: ['unspsc:50201706'], asked: 2, results: [{ ...result(), hidden: true }], failed: [], hidden: 2 }
         : MKT.mode === 'later' ? { codes: ['unspsc:50201706'], asked: 10, results: [], failed: [{ ask: ASK2, check: 'market_later', detail: 'more than 10 sellers' }] }
           : /q=xyzzy/.test(path) ? { __status: 400, __error: { check: 'market_cat', message: 'no category for "xyzzy"' } } : { codes: ['unspsc:50201706'], asked: 1, results: [result()], failed: [] },
       'POST /api/market/request': (b) => { const r = { id: `s${MKT.sent.length + 1}`, listing: b.listing, seller: SELLER.did, name: SELL.seller.name, words: 'cobalt maple river nine', entry: b.entry, title: SELL.entries[0].title, gross: b.gross ?? '1890', currency: 'EUR', ...(b.settle && { settle: b.settle }), at: now(), exp: now() + 7 * 86400, state: 'sent' }; MKT.sent.unshift(r); return r; },
       'GET /api/market/requests': (b, path) => (/sent=1/.test(path) ? { sent: MKT.sent } : { requests: MKT.reqs }),
       'POST /api/market/requests/answer': (b) => { MKT.answers.push(b); const r = MKT.reqs.find((x) => x.id === b.id); if (b.answer === 'accept') { r.state = 'accepted'; return { id: b.id, state: 'accepted', pairing: 'sent', did: r.did }; } MKT.reqs = MKT.reqs.filter((x) => (b.answer === 'block' ? x.did !== r.did : x.id !== b.id)); return b.answer === 'block' ? { id: b.id, state: 'blocked', did: r.did } : { id: b.id, state: 'declined', told: true }; },
+      'GET /api/market/matches': () => matchesOut(),
+      'POST /api/market/matches/dismiss': (b) => { MKT.dismissed.push(b.key); return { dismissed: b.key }; },
+      'GET /api/market/hidden': () => ({ entries: [...MKT.hid.entries].reverse(), sellers: [...MKT.hid.sellers].reverse() }),
+      'POST /api/market/hidden': (b) => { if (b.entry) MKT.hid.entries.push({ did: b.did, entry: b.entry, title: SELL.entries[0].title, name: SELL.seller.name, words: 'cobalt maple river nine', at: now() }); else MKT.hid.sellers.push({ did: b.did, name: SELL.seller.name, words: 'cobalt maple river nine', at: now() }); return { hidden: b.entry ? { did: b.did, entry: b.entry } : { did: b.did } }; },
+      'DELETE /api/market/hidden': (b) => { const n = MKT.hid.entries.length + MKT.hid.sellers.length; MKT.hid.entries = MKT.hid.entries.filter((y) => !(b.entry && y.did === b.did && y.entry === b.entry)); MKT.hid.sellers = MKT.hid.sellers.filter((y) => b.entry || y.did !== b.did); return { shown: n > MKT.hid.entries.length + MKT.hid.sellers.length, did: b.did, ...(b.entry && { entry: b.entry }) }; },
+      'POST /api/market/matches/scan': () => { MKT.matches = [MATCH()]; MKT.scan = { day: Math.floor(now() / 86400), started: now(), done: now(), total: 1, asked: 1, answered: 1, left: 0, next: null, skipped: 0, failed: 0 }; return matchesOut(); },
       'GET /api/market/notice': () => ({ text: 'You publish this listing yourself, from your own device. Nobody else stores it or checks it. You answer for it under the law where you are and where you sell. What is legal in one country may be a crime in another. Sigelo moderates nothing it does not host.', acked: MKT.notice, at: MKT.notice ? now() : null }),
       'POST /api/market/notice/ack': () => { MKT.notice = true; return { acked: true, at: now() }; },
-      'GET /api/market/taxonomy': (b, path) => ({ codes: /q=coffee/.test(path) ? [{ code: 'unspsc:50201706', label: 'Coffee', level: 'commodity' }, { code: 'unspsc:50201700', label: 'Coffee and tea', level: 'class' }] : [], note: 'Codes from UNSPSC; labels ours.' }),
+      // The trust number (trust.mjs; UI-API.md "Market trust"): the seller known (37, its inputs); anyone else new.
+      'POST /api/market/trust': (b) => ({ scores: Object.fromEntries(b.dids.map((d) => [d, d === SELLER.did ? { score: 37, known: true } : { score: 0, known: false }])) }),
+      'GET /api/market/trust': (b, path) => (decodeURIComponent(/did=([^&]+)/.exec(path)?.[1] ?? '') === SELLER.did ? TRUSTD : { did: BUYER, score: 0, known: false, parts: {}, inputs: [], asked: null, sentence: TRUSTD.sentence }),
+      'GET /api/market/feedback': () => ({ open: FEED }),
+      'POST /api/market/feedback': (b) => { FEED.find((x) => x.invoice === b.invoice).feedback = b.text; return { invoice: b.invoice, to: SELLER.did, text: b.text, iat: now() }; },
+      'GET /api/market/rental': () => ({ specialists: {}, runs: [] }),
+      'GET /api/market/taxonomy': (b, path) => /under=/.test(path) ? { code: { code: 'unspsc:50200000', label: 'Beverages', level: 'family' }, codes: [{ code: 'unspsc:50201700', label: 'Coffee and tea', level: 'class' }, { code: 'unspsc:50202300', label: 'Soft drinks', level: 'class' }], note: 'x' } : ({ codes: /q=coffee/.test(path) ? [{ code: 'unspsc:50201706', label: 'Coffee', level: 'commodity' }, { code: 'unspsc:50201700', label: 'Coffee and tea', level: 'class' }] : [], note: 'Codes from UNSPSC; labels ours.' }),
     });
     const said = [], tl = body.all().find((e) => e.className === 'toasts'), tlAppend = tl.append.bind(tl);
     tl.append = (x) => { said.push(x.textContent); return tlAppend(x); };
@@ -4298,7 +5551,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     taps++; msw.checked = true; fire(msw, 'change'); await settle(); await poll();
     reached('Turn on Market', 'Me, Settings, Market, the switch', SET.market === true && calls.some(([m, p, b]) => m === 'POST' && p === '/api/settings' && b?.market === true) && sandbox.localStorage.getItem('sigelo-ui:market:did:sigelo:zMe') === null && has('My listings') && has('Your shop'));
     await back(); await back();
-    ok(root.all().filter((e) => e.attrs['data-tab']).map((e) => e.kids.at(-1).textContent).join() === 'Chats,Agents,Market,Me', `Market on: the Market tab, before Me (${root.all().filter((e) => e.attrs['data-tab']).map((e) => e.kids.at(-1).textContent)})`);
+    ok(root.all().filter((e) => e.attrs['data-tab']).map((e) => e.kids.at(-1).textContent).join() === 'Chats,Contacts,Market,Me', `Market on: the Market tab, before Me (${root.all().filter((e) => e.attrs['data-tab']).map((e) => e.kids.at(-1).textContent)})`);
 
     // The tab: nothing yet; New listing → the setup first (no name yet).
     await fromStart();
@@ -4306,19 +5559,41 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     reached('Market tab', 'Market', h1() === 'Market' && has('Nothing here yet') && btn('Add a listing')?.className === 'btn pri' && btn('New listing')?.className === 'fab' && rowBtn('Requests') && rowBtn('Search'));
     ok(marketCalls('/api/market/catalog', 'GET').length >= 1 && marketCalls('/api/market/requests', 'GET').length >= 1, 'the tab reads the catalog and the requests');
     await tap(btn('New listing'), 'New listing');
-    reached('Seller setup (first New listing)', 'Market, New listing', h1() === 'What is your shop called?' && has('1 of 10') && btn('Next')?.disabled !== true && !btn('Back'));
+    reached('Seller setup (first New listing)', 'Market, New listing', h1() === 'What is your shop called?' && has('1 of 11') && btn('Next')?.disabled !== true && !btn('Back'));
     await btn('Next').click(); await settle();
     ok(h1() === 'What is your shop called?' && errText().includes('Enter a name, like Corner Roastery'), `setup: Next with no name stays, says what to enter (no disabled button) (${errText()})`);
     type(field('Name'), 'Corner Roastery'); ok(!errText().length, 'setup: typing clears the error');
     await btn('Next').click(); await settle();
-    ok(h1() === 'Where do you sell from?' && has('2 of 10') && field('Country')?.value === 'DE' && btn('Back'), `setup: 2 of 10, the country preselected (${field('Country')?.value})`);
+    ok(h1() === 'Where do you sell from?' && has('2 of 11') && field('Country')?.value === 'DE' && btn('Back'), `setup: 2 of 11, the country preselected (${field('Country')?.value})`);
     await btn('Back').click(); await settle();
     ok(h1() === 'What is your shop called?' && field('Name')?.value === 'Corner Roastery', 'setup: Back keeps what was typed');
     await btn('Next').click(); await settle(); await btn('Next').click(); await settle();
-    ok(h1() === 'Your VAT number' && has('3 of 10'), 'setup: 3 of 10, the VAT number');
+    ok(h1() === 'Your VAT number' && has('3 of 11'), 'setup: 3 of 11, the VAT number');
     type(field('VAT number (optional)'), 'X1'); await btn('Next').click(); await settle();
     ok(h1() === 'Your VAT number' && errText().includes('Enter it with its country first, like DE123456789'), 'setup: a VAT number without its country refused in words');
     type(field('VAT number (optional)'), 'de123456789'); await btn('Next').click(); await settle();
+    // The address and contact person on invoices (one screen, as the Order sheet): labels, autofill, the country's field order.
+    const tSet = taps; taps = tSet + 3;
+    const order4 = root.all().filter((e) => e.tagName === 'LABEL').map((e) => e.textContent);
+    reached('Seller address and contact on invoices', 'Market, New listing, Next three times', h1() === 'Your address on invoices' && has('4 of 11') && order4.join('|').includes('Street and number|Post code|City|Country|Contact person|Phone number|E-mail'));
+    taps = tSet;
+    ok(field('Street and number')?.attrs.autocomplete === 'address-line1' && field('Post code')?.attrs.autocomplete === 'postal-code' && field('City')?.attrs.autocomplete === 'address-level2' && field('Country')?.attrs.autocomplete === 'country'
+      && field('Contact person')?.attrs.autocomplete === 'name' && field('Phone number')?.attrs.type === 'tel' && field('Phone number')?.attrs.autocomplete === 'tel' && field('E-mail')?.attrs.type === 'email' && field('E-mail')?.attrs.autocomplete === 'email',
+      'seller address: visible labels; autofill street, post code, city, country, name, tel, email');
+    ok(field('Country')?.value === 'DE' && has('Needed for an e-invoice between two German businesses.') && has('From your VAT number; change it if your address is elsewhere.'), `seller address: the country from the VAT number (DE); a German shop told what two German businesses need (${field('Country')?.value})`);
+    field('Country').value = 'GB'; fire(field('Country'), 'change'); await settle();
+    const gbOrder = root.all().filter((e) => e.tagName === 'LABEL').map((e) => e.textContent).join('|');
+    ok(gbOrder.includes('City|Post code'), `seller address: a British address asks the city before the post code (${gbOrder})`);
+    field('Country').value = 'DE'; fire(field('Country'), 'change'); await settle();
+    type(field('Phone number'), 'call me'); ok(!errText().length, 'seller contact: no error while typing');
+    blur(field('Phone number'));
+    ok(errText().includes('Enter a phone number, like +49 30 1234567') && field('Phone number').attrs['aria-invalid'] === 'true', 'seller contact: a phone number that is none, said at blur');
+    type(field('Phone number'), '+49 30 1234567'); ok(!errText().length, 'seller contact: the error goes at the first corrective keystroke');
+    type(field('E-mail'), 'anna'); await btn('Next').click(); await settle();
+    ok(h1() === 'Your address on invoices' && errText().includes('Enter an e-mail address, like name@example.com'), 'seller contact: Next with an e-mail that is none stays and says so');
+    type(field('E-mail'), 'anna@roastery.example'); type(field('Contact person'), 'Anna Roth');
+    type(field('Street and number'), 'Hauptstraße 5'); type(field('Post code'), '10115'); type(field('City'), 'Berlin');
+    await btn('Next').click(); await settle();
     ok(h1() === 'Which currency do you sell in?' && field('Currency')?.value === 'EUR', 'setup: the currency, the region\'s preselected');
     await btn('Next').click(); await settle();
     const kpHere = routes['GET /api/keeper']?.()?.state === 'here';
@@ -4331,12 +5606,15 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     type(field('Stripe key (optional)'), 'nope'); await btn('Next').click(); await settle();
     ok(errText().includes('Enter a key that starts with rk_ or sk_'), 'setup: a key of another form refused in words');
     type(field('Stripe key (optional)'), ''); await btn('Next').click(); await settle(); await btn('Next').click(); await settle(); await btn('Next').click(); await settle();
-    ok(h1() === 'When can buyers find you?' && has('10 of 10') && btn('Finish') && field('From')?.value === '8' && field('To')?.value === '20', 'setup: 10 of 10, the hours (8 to 20 here), Finish');
+    ok(h1() === 'When can buyers find you?' && has('11 of 11') && btn('Finish') && field('From')?.value === '8' && field('To')?.value === '20', 'setup: 11 of 11, the hours (8 to 20 here), Finish');
     await btn('Finish').click(); await settle(); await poll();
     const put0 = marketCalls('/api/market/catalog', 'PUT').at(-1)?.[2];
     ok(put0?.name === 'Corner Roastery' && put0.country === 'DE' && put0.vat_id === 'DE123456789' && put0.currency === 'EUR' && put0.monero === (kpHere ? 'keeper' : null) && put0.stripe_link === null && put0.stripe_key === null && put0.coin === null && put0.bank === null
       && Array.isArray(put0.hours) && put0.hours.length === 1 && put0.lang === 'en' && h1() === 'New listing' && said.includes('Your shop is set up'),
       `setup: Finish → PUT /api/market/catalog with the route's fields, then the editor (${JSON.stringify(put0)})`);
+    const pay0 = marketCalls('/api/market/pay', 'PUT').at(-1)?.[2];
+    ok(JSON.stringify(pay0) === JSON.stringify({ address: { street: 'Hauptstraße 5', zip: '10115', city: 'Berlin', country: 'DE' }, contact: { name: 'Anna Roth', phone: '+49 30 1234567', email: 'anna@roastery.example' } }),
+      `setup: Finish → PUT /api/market/pay with the address (its country) and the contact person (${JSON.stringify(pay0)})`);
 
     // The editor: Publish with nothing → every missing field said, the first scrolled to; blur validation; draft; media.
     scroll.into = [];
@@ -4419,6 +5697,66 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await btn('Publish').click(); await settle(); await poll();
     ok(MKT.published && marketCalls('/api/market/publish').length === 3 && !sheet(), 'Publish again: no notice the second time (acked)');
 
+    // Who sees this (the editor): Everyone, My contacts, Only me, the profile's words; a new listing starts at Everyone.
+    await fromStart();
+    await tap(tabBtn('market'), 'Market');
+    await tap(root.all().find((e) => e.attrs['data-mk-entry'] === 'e1'), 'a listing');
+    const visSel = field('Who sees this');
+    reached('Who sees this (listing editor)', 'Market, a listing', h1() === 'Edit listing' && visSel?.tagName === 'SELECT' && visSel.value === 'public'
+      && visSel.all().filter((o) => o.tagName === 'OPTION').map((o) => o.textContent).join('|') === 'Everyone|My contacts|Only me' && has('Everyone also learns when this phone is online.')
+      && root.all().find((e) => e.attrs['data-mk-vis-foot'] !== undefined)?.textContent === 'Who sees this: Everyone');
+    visSel.value = 'contacts'; fire(visSel, 'change'); await settle();
+    ok(has('Your paired contacts, while this phone is online.') && btn('Publish'), 'My contacts: the profile\'s words for it ("Your paired contacts, while this phone is online.")');
+    visSel.value = 'private'; fire(visSel, 'change'); await settle();
+    ok(has('Nobody else. It stays on this phone.') && btn('Save') && !btn('Publish'), 'Only me: "Nobody else. It stays on this phone."; the button says Save');
+    const pubN = marketCalls('/api/market/publish').length;
+    await btn('Save').click(); await settle(); await poll();
+    const pv = marketCalls('/api/market/entries/e1', 'PUT').at(-1)?.[2];
+    ok(pv?.vis === 'private' && said.includes('Saved · only on this phone') && marketCalls('/api/market/publish').length === pubN + 1 && root.all().find((e) => e.attrs['data-mk-entry'] === 'e1')?.textContent.includes('Only me · on this device'),
+      `Save, Only me → PUT {vis: private}, the catalog published again (its rows go), "Only me · on this device" in My listings (${JSON.stringify(pv?.vis)})`);
+    ok(!root.all().some((e) => e.attrs['data-mk-matches'] !== undefined), 'every listing Only me: no Matches section (nothing to match)');
+    ok(root.all().find((e) => e.attrs['data-mk-entry'] === 'e1')?.all().find((e) => e.attrs['data-mk-vis-tag'] !== undefined)?.textContent === 'Only me', 'My listings: each entry\'s visibility as a small tag (Only me)');
+    await btn('New listing').click(); await settle(); await poll();
+    ok(h1() === 'New listing' && field('Who sees this')?.value === 'private' && root.all().find((e) => e.attrs['data-mk-vis-foot'] === 'private'), 'a new listing: Who sees this preselected at the last used (Only me), said beside the button');
+    await back(); await settle(); await poll();
+    await tap(root.all().find((e) => e.attrs['data-mk-entry'] === 'e1'), 'a listing');
+    field('Who sees this').value = 'public'; fire(field('Who sees this'), 'change'); await settle();
+    await btn('Publish').click(); await settle(); await poll();
+    ok(marketCalls('/api/market/entries/e1', 'PUT').at(-1)?.[2]?.vis === 'public' && said.includes('Published · found while you are online')
+      && root.all().find((e) => e.attrs['data-mk-entry'] === 'e1')?.all().find((e) => e.attrs['data-mk-vis-tag'] !== undefined)?.textContent === 'Everyone', 'Everyone again → PUT {vis: public}, published; its tag Everyone');
+
+    // Matches today (M2): none yet → Check now; a card (cover, title, price, nothing else); Talk → the request bound to the
+    // entry and its price, its state on the card; Declined, No answer; Dismiss for good.
+    await fromStart();
+    await tap(tabBtn('market'), 'Market');
+    const mSec = () => root.all().find((e) => e.attrs['data-mk-matches'] !== undefined);
+    reached('Matches today (the feed)', 'Market', mSec()?.textContent.includes('Matches today') && mSec().textContent.includes('No matches yet') && marketCalls('/api/market/matches', 'GET').length >= 1
+      && root.all().find((e) => e.attrs['data-mk-check'] !== undefined)?.className === 'btn pri');
+    await tap(root.all().find((e) => e.attrs['data-mk-check'] !== undefined), 'Check now');
+    const mCard = () => root.all().find((e) => e.attrs['data-mk-match'] === MATCH().key);
+    reached('Check now', 'Market, Check now', marketCalls('/api/market/matches/scan', 'POST').length === 1 && Boolean(mCard()) && has('The next check is tomorrow'));
+    const mc = mCard();
+    ok(mc.textContent.includes('Kaffee, geröstet, 1 kg') && mc.textContent.includes('€18.90 a kg') && !mc.textContent.includes('Rösterei Sella') && !mc.textContent.includes('Trust') && !mc.textContent.includes('cobalt')
+      && mc.all().some((e) => e.tagName === 'IMG') && mc.all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Talk') && mc.all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Dismiss'),
+      `a match card: cover, title, price, nothing else; Talk, Dismiss (${mc.textContent})`);
+    await tap(mc.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Talk'), 'Talk');
+    ok(sh1() === 'Request contact' && sheet().textContent.includes('Kaffee, geröstet, 1 kg'), 'Talk → the Request contact sheet for that entry');
+    await tap(btn('Send'), 'Send');
+    const mrq = marketCalls('/api/market/request').at(-1)?.[2];
+    reached('Talk on a match', 'Market, Check now, Talk, Send', JSON.stringify(mrq) === JSON.stringify({ listing: ASK, entry: 'cof1', settle: 'prepay' }) && mCard()?.all().find((e) => e.attrs['data-mk-match-state'] === 'sent')?.textContent === 'Request sent · 7 days'
+      && !mCard().all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Talk'));
+    MKT.sent[0].state = 'refused';
+    await fromStart(); await tap(tabBtn('market'), 'Market');
+    ok(mCard()?.all().find((e) => e.attrs['data-mk-match-state'] === 'refused')?.textContent === 'Declined', 'the request declined: "Declined" on the card');
+    MKT.sent[0].state = 'no_answer';
+    await fromStart(); await tap(tabBtn('market'), 'Market');
+    ok(mCard()?.all().find((e) => e.attrs['data-mk-match-state'] === 'no_answer')?.textContent === 'No answer in 7 days', 'no answer in 7 days: said on the card');
+    await tap(mCard().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Dismiss'), 'Dismiss');
+    ok(marketCalls('/api/market/matches/dismiss', 'POST').at(-1)?.[2]?.key === MATCH().key && !mCard() && said.includes('Dismissed: it will not show again'), 'Dismiss → POST /api/market/matches/dismiss {key}: the card gone');
+    await fromStart(); await tap(tabBtn('market'), 'Market');
+    ok(!mCard() && mSec()?.textContent.includes('No matches yet'), 'dismissed: not back on the next visit');
+    MKT.sent.shift(); MKT.matches = []; MKT.dismissed = []; MKT.scan = null;
+
     // Search: results, a card's words; zero; busy sellers; a word with no category.
     await fromStart();
     await tap(tabBtn('market'), 'Market'); await tap(rowBtn('Search'), 'Search');
@@ -4426,7 +5764,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     type(field('What are you looking for?'), 'coffee'); await btn('Search').click(); await settle(); await poll();
     const card = root.all().find((e) => e.attrs['data-mk-result'] === 'cof1');
     ok(card && card.textContent.includes('Kaffee, geröstet, 1 kg') && card.textContent.includes('€18.90 a kg') && card.textContent.includes('−24 %') && card.textContent.includes('Rösterei Sella') && card.textContent.includes('cobalt · maple · river · nine')
-      && card.textContent.includes('Trust: new') && card.textContent.includes('online now') && card.textContent.includes('in German') && card.all().some((e) => e.tagName === 'IMG') && card.all().some((e) => /mk-wait/.test(e.className ?? '') && e.attrs['data-asset'] === hex64(12))
+      && card.textContent.includes('Trust 37') && card.all().some((e) => e.attrs['data-mk-trust'] === '37') && card.textContent.includes('online now') && card.textContent.includes('in German') && card.all().some((e) => e.tagName === 'IMG') && card.all().some((e) => /mk-wait/.test(e.className ?? '') && e.attrs['data-asset'] === hex64(12))
       && marketCalls('/api/market/search').at(-1)[1] === '/api/market/search?q=coffee&kind=offer', `Search → GET /api/market/search?q=&kind=offer: a card (cover, title, gross and unit, −24 %, a sticker's frame, seller and four words, Trust: new, online now, in German) (${card?.textContent})`);
     MKT.mode = 'zero'; await btn('Search').click(); await settle(); await poll();
     ok(has('Nobody online sells this now.') && btn('Search again') && btn('Clear filters'), 'Search, no seller: "Nobody online sells this now.", Search again, Clear filters');
@@ -4434,6 +5772,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(field('What are you looking for?').value === '' && !has('Nobody online sells this now.'), 'Clear filters: the field emptied, the zero state gone');
     MKT.mode = 'later'; type(field('What are you looking for?'), 'coffee'); await btn('Search').click(); await settle(); await poll();
     ok(has('Some sellers are busy, try again in a few minutes'), '`failed` market_later: "Some sellers are busy, try again in a few minutes"');
+    ok(!card.all().some((e) => e.attrs['data-mk-contact'] !== undefined), 'a public result: no "from a contact"');
+    MKT.mode = 'contact'; await btn('Search').click(); await settle(); await poll();
+    ok(root.all().find((e) => e.attrs['data-mk-result'] === 'cof1')?.all().find((e) => e.attrs['data-mk-contact'] !== undefined)?.textContent === 'from a contact', 'a contacts-only entry from a contact\'s catalog: marked "from a contact"');
     MKT.mode = 'results'; type(field('What are you looking for?'), 'xyzzy'); await btn('Search').click(); await settle(); await poll();
     ok(errText().includes('No category for this word. Try another, like coffee or nails.'), 'a word naming no category (400 market_cat): said on the field');
     type(field('What are you looking for?'), 'coffee'); await btn('Search').click(); await settle(); await poll();
@@ -4504,17 +5845,336 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await tap(rowBtn('Your shop'), 'Your shop');
     reached('Seller details (edit)', 'Me, Settings, Market, Your shop', h1() === 'What is your shop called?' && field('Name')?.value === 'Corner Roastery');
     await fromStart();
-    await tap(tabBtn('me'), 'Me'); await tap(rowBtn('People and teams'), 'People and teams');
+    await tap(tabBtn('agents'), 'Contacts');
     await tap(root.all().find((e) => e.attrs['data-person'] === SELLER.did), 'sella');
     await tap(root.all().find((e) => e.attrs['data-their-listings'] !== undefined), 'Their listings');
-    reached('Their listings (a contact\'s page)', 'Me, People and teams, the person, Their listings', h1() === 'Rösterei Sella' && has('Kaffee, geröstet, 1 kg'));
+    reached('Their listings (a contact\'s page)', 'Contacts, the person, Their listings', h1() === 'Rösterei Sella' && has('Kaffee, geröstet, 1 kg'));
+    // The trust number (design/market.md §8): on the entry a row; its inputs screen; feedback after a paid invoice; "new" on a request.
+    await fromStart();
+    await tap(tabBtn('market'), 'Market'); await tap(rowBtn('Search'), 'Search');
+    type(field('What are you looking for?'), 'coffee'); await btn('Search').click(); await settle(); await poll();
+    await tap(root.all().find((e) => e.attrs['data-mk-result'] === 'cof1'), 'a result'); await sleep(30); await settle(); await poll();
+    const tr = root.all().find((e) => e.attrs['data-mk-trust-row'] === SELLER.did);
+    ok(tr?.tagName === 'BUTTON' && tr.textContent.includes('Trust') && tr.textContent.includes('37 of 100, counted on this phone') && !has('A trust number from their record comes once there is one.'), `the entry: a Trust row, 37 of 100 (${tr?.textContent})`);
+    await tap(tr, 'the trust row'); await sleep(30); await settle(); await poll();
+    const inputs = root.all().filter((e) => e.attrs['data-mk-input']).map((e) => e.attrs['data-mk-input']).join();
+    reached('Trust inputs (a result\'s entry)', 'Market, Search, a result, Trust', h1() === 'Trust · Rösterei Sella' && root.all().find((e) => e.attrs['data-mk-trust-score'])?.textContent === '37'
+      && has('Age and your contacts\' word are the hard parts; counted orders can be bought.') && inputs === 'A,P,F,T,M' && has('Known for 400 days') && has('From your contact Ana') && has('Under escrow: the provider refunded, so it counts half')
+      && root.all().some((e) => e.attrs['data-mk-points'] === '-5') && has('Age · +20') && has('Missed · -5') && marketCalls('/api/market/trust', 'GET').some(([, p]) => p.includes('ask=1')));
+    await tap(root.all().find((e) => e.attrs['data-mk-leave'] === hex64(77)), 'Leave feedback');
+    ok(sh1() === 'Leave feedback' && has('Up to 280 characters.'), 'Leave feedback: a sheet, the field and its limit');
+    await btn('Send').click(); await settle();
+    ok(errText().includes('Write 1 to 280 characters') && marketCalls('/api/market/feedback', 'POST').length === 0, 'Send with nothing written: said on the field, nothing sent');
+    taps++; const fbx = sheet().all().find((e) => e.tagName === 'TEXTAREA'); fbx.value = 'Fresh and on time.'; fire(fbx, 'input');
+    await btn('Send').click(); await settle(); await poll();
+    reached('Leave feedback (after a paid invoice)', 'Market, Search, a result, Trust, Leave feedback, Send', JSON.stringify(marketCalls('/api/market/feedback', 'POST').at(-1)?.[2]) === JSON.stringify({ invoice: hex64(77), text: 'Fresh and on time.' }) && said.includes('Feedback sent') && !root.all().some((e) => e.attrs['data-mk-leave']));
+    MKT.reqs = [{ id: 'r9', did: BUYER, words: 'amber otter violin harbor', entry: 'e1', title: 'Coffee, roasted, 1 kg', kind: 'offer', gross: '1890', currency: 'EUR', at: now() - 900, exp: now() + 7 * 86400, state: 'pending' }];
+    await fromStart();
+    await tap(tabBtn('market'), 'Market'); await tap(rowBtn('Requests'), 'Requests'); await tap(root.all().find((e) => e.attrs['data-mk-req'] === 'r9'), 'a request');
+    const rt = sheet()?.all().find((e) => e.attrs['data-mk-trust-row'] === BUYER);
+    ok(rt?.textContent.includes('Their trust inputs') && rt.textContent.includes('New: nothing known about them yet') && rt.all().some((e) => e.attrs['data-mk-trust'] === 'new'), `the received request: their trust inputs, new (${rt?.textContent})`);
+    await tap(rt, 'their trust inputs'); await sleep(30); await settle(); await poll();
+    reached('Trust inputs (a request received)', 'Market, Requests, a request, their trust inputs', h1() === 'Trust · amber otter violin harbor' && root.all().find((e) => e.attrs['data-mk-trust-score'])?.textContent === 'New' && root.all().some((e) => e.attrs['data-mk-trust-new'] !== undefined) && has('Nothing to count yet'));
+    MKT.reqs = [];
+    // Hidden and Not my criteria: a card's ⋯ or hold, an entry's ⋯; no confirm (reversible): the card folds into a line with
+    // Undo; Settings → Market → Hidden lists them with Show again; Search greys a hidden listing.
+    MKT.cat.entries.push({ id: 'w9', kind: 'want', cat: 'unspsc:50200000', title: 'Coffee for the office', gross_max: '2500', unit: 'kg' });
+    routes['PUT /api/market/entries/w9'] = (p) => { const i = MKT.cat.entries.findIndex((x) => x.id === 'w9'), x = { ...MKT.cat.entries[i], ...entryIn(p, 'w9') }; for (const [k, v] of Object.entries(p)) if (v === null) delete x[k]; MKT.cat.entries[i] = x; return { entry: x, rev: ++MKT.cat.rev }; };
+    const M9 = () => ({ ...MATCH(), mine: { id: 'w9', kind: 'want', title: 'Coffee for the office' } });
+    MKT.matches = [M9()];
+    await fromStart(); await tap(tabBtn('market'), 'Market');
+    const more = () => root.all().find((e) => e.attrs['data-mk-match-more'] === MATCH().key);
+    ok(Boolean(mCard()) && more()?.attrs['aria-label'] === 'More', 'a match card: a ⋯ (More) beside Dismiss');
+    await tap(more(), 'the card\'s ⋯');
+    const acts = () => (sheet()?.all() ?? []).filter((e) => e.attrs['data-mk-act'] !== undefined).map((e) => e.attrs['data-mk-act']).join();
+    ok(sh1() === 'Kaffee, geröstet, 1 kg' && acts() === 'criteria,hide-entry,hide-seller' && has('Their messages still come; Block stops those.'), `the ⋯ sheet: Not my criteria, Never show this listing again, Hide this seller (not Block, said) (${acts()})`);
+    await tap(rowBtn('Never show this listing again'), 'Never show this listing again');
+    const fold = () => root.all().find((e) => e.attrs['data-mk-hidden-now'] !== undefined);
+    reached('Never show this listing again', 'Market, a card\'s ⋯, Never show this listing again', JSON.stringify(marketCalls('/api/market/hidden', 'POST').at(-1)?.[2]) === JSON.stringify({ did: SELLER.did, entry: 'cof1' })
+      && !mCard() && fold()?.textContent.includes('Listing hidden') && said.includes('Hidden: this listing will not show again') && !sheet());
+    await tap(fold().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Undo'), 'Undo');
+    ok(JSON.stringify(marketCalls('/api/market/hidden', 'DELETE').at(-1)?.[2]) === JSON.stringify({ did: SELLER.did, entry: 'cof1' }) && Boolean(mCard()) && !fold() && said.includes('Shown again'), 'Undo on the folded line → DELETE /api/market/hidden: the card back');
+    // Not my criteria, by a hold on the card: the want's price cap, a narrower class (the card's own left out), words to skip
+    await fromStart(); await tap(tabBtn('market'), 'Market');
+    taps++; fire(mCard().all().find((e) => /mk-card/.test(e.className ?? '')), 'contextmenu'); await settle(); await poll();
+    ok(acts() === 'criteria,hide-entry,hide-seller', 'a hold on the card opens the same sheet');
+    await tap(rowBtn('Not my criteria'), 'Not my criteria'); await sleep(20); await settle();
+    const csel = aria('Category', 'SELECT');
+    reached('Not my criteria', 'Market, hold a card, Not my criteria', sh1() === 'Not my criteria' && sheet()?.all().some((e) => e.attrs['data-mk-criteria'] === 'w9') && aria('Most you pay, tax in', 'INPUT')?.value === '25.00'
+      && csel && csel.kids.map((o) => o.value ?? o.attrs.value).join() === 'unspsc:50200000,unspsc:50202300' && aria('Words to leave out', 'INPUT') && !sheet().all().some((e) => /far|distance/i.test(e.attrs['aria-label'] ?? '')));
+    await btn('Save').click(); await settle();
+    ok(sheet()?.textContent.includes('Change the price, the category or the words first') && marketCalls('/api/market/entries/w9', 'PUT').length === 0, 'Save with nothing changed: says what to change, sends nothing');
+    type(aria('Most you pay, tax in', 'INPUT'), '15,0x'); await btn('Save').click(); await settle();
+    ok(sheet()?.textContent.includes('Enter a price like 18.90') && marketCalls('/api/market/entries/w9', 'PUT').length === 0, 'a price not a price: said on the field');
+    type(aria('Most you pay, tax in', 'INPUT'), '15.00'); csel.value = 'unspsc:50202300'; type(aria('Words to leave out', 'INPUT'), 'decaf, Capsules, decaf');
+    await btn('Save').click(); await settle(); await poll();
+    const cput = marketCalls('/api/market/entries/w9', 'PUT').at(-1)?.[2];
+    ok(JSON.stringify(cput) === JSON.stringify({ gross_max: '1500', cat: 'unspsc:50202300', exclude: ['decaf', 'Capsules'] }) && marketCalls('/api/market/matches/dismiss', 'POST').at(-1)?.[2]?.key === MATCH().key && !sheet() && said.includes('Saved: later checks leave this kind out'),
+      `Save → PUT /api/market/entries/w9 {gross_max, cat, exclude} (each word once), then the card dismissed (${JSON.stringify(cput)})`);
+    MKT.dismissed = [];
+    await fromStart(); await tap(tabBtn('market'), 'Market');
+    await tap(root.all().find((e) => e.attrs['data-mk-entry'] === 'w9'), 'the want in My listings');
+    ok(field('Words to leave out')?.value === 'decaf, Capsules', `the editor shows a want's words to leave out (${field('Words to leave out')?.value})`);
+    await back(); await settle(); await poll();
+    // Hide this seller from the entry's ⋯: back to the tab, the line with Undo; Settings → Market → Hidden: both kinds, Show again
+    await fromStart(); await tap(tabBtn('market'), 'Market');
+    await tap(mCard().all().find((e) => /mk-card/.test(e.className ?? '')), 'the card'); await sleep(20); await settle(); await poll();
+    await tap(root.all().find((e) => e.attrs['data-mk-entry-more'] !== undefined), 'the entry\'s ⋯');
+    ok(acts() === 'criteria,hide-entry,hide-seller' && sheet().all().some((e) => e.attrs['data-mk-menu'] === 'entry'), 'the entry\'s ⋯ (from a match): the same three');
+    await tap(rowBtn('Hide this seller'), 'Hide this seller'); await sleep(20); await settle(); await poll();
+    reached('Hide this seller', 'Market, a card, ⋯, Hide this seller', JSON.stringify(marketCalls('/api/market/hidden', 'POST').at(-1)?.[2]) === JSON.stringify({ did: SELLER.did }) && h1() === 'Market' && !mCard()
+      && fold()?.textContent.includes('Nothing from Rösterei Sella shows in Matches or Search.') && marketCalls('/api/market/requests/answer').length === MKT.answers.length);
+    MKT.hid.entries.push({ did: SELLER.did, entry: 'cof1', title: SELL.entries[0].title, name: SELL.seller.name, words: 'cobalt maple river nine', at: now() });
+    await fromStart(); await tap(tabBtn('me'), 'Me'); await tap(aria('Settings', 'BUTTON'), 'Settings'); await tap(root.all().find((e) => e.attrs['data-set-market'] !== undefined), 'Settings → Market');
+    const hRow = root.all().find((e) => e.attrs['data-set-hidden'] !== undefined);
+    ok(hRow?.textContent.includes('Hidden') && hRow.textContent.includes('1 listing · 1 seller'), `Settings → Market: a Hidden row with its counts (${hRow?.textContent})`);
+    await tap(hRow, 'Hidden');
+    const hE = () => root.all().find((e) => e.attrs['data-mk-hidden-entry'] === `${SELLER.did} cof1`), hS = () => root.all().find((e) => e.attrs['data-mk-hidden-seller'] === SELLER.did);
+    reached('Hidden (undo)', 'Me, Settings, Market, Hidden', h1() === 'Hidden' && hE()?.textContent.includes('Kaffee, geröstet, 1 kg') && hS()?.textContent.includes('Rösterei Sella') && has('Hiding is not blocking: messages still come.'));
+    await tap(hS().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Show again'), 'Show again (seller)');
+    ok(JSON.stringify(marketCalls('/api/market/hidden', 'DELETE').at(-1)?.[2]) === JSON.stringify({ did: SELLER.did }) && !hS() && hE(), 'Show again on a seller → DELETE {did}: its row gone, the listing stays');
+    await tap(hE().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Show again'), 'Show again (listing)');
+    ok(root.all().some((e) => e.attrs['data-mk-hidden-empty'] !== undefined) && has('Nothing hidden') && btn('Back to Market'), 'all shown again: "Nothing hidden", what hides one, Back to Market');
+    // Search: a hidden listing a greyed row with Show again; a hidden seller's results counted, Hidden one tap away
+    MKT.mode = 'hidden'; MKT.hid.entries.push({ did: SELLER.did, entry: 'cof1', title: 'x', name: 'x', words: 'x', at: now() });
+    await fromStart(); await tap(tabBtn('market'), 'Market'); await tap(rowBtn('Search'), 'Search');
+    type(field('What are you looking for?'), 'coffee'); await btn('Search').click(); await settle(); await poll();
+    const hr = () => root.all().find((e) => e.attrs['data-mk-hidden-row'] === 'cof1');
+    ok(hr()?.textContent.includes('Kaffee, geröstet, 1 kg') && hr().textContent.includes('Hidden') && !root.all().some((e) => e.attrs['data-mk-result'] === 'cof1') && has('2 results from sellers you hid are not shown.') && has('0 found'),
+      `Search: a hidden listing a greyed row (title, Hidden, Show again), not a card; hidden sellers' results counted (${hr()?.textContent})`);
+    await tap(hr().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Show again'), 'Show again (search)');
+    ok(!hr() && root.all().some((e) => e.attrs['data-mk-result'] === 'cof1') && MKT.hid.entries.length === 0, 'Show again in Search: the row a card again');
+    MKT.mode = 'results'; MKT.matches = []; MKT.hid = { entries: [], sellers: [] }; MKT.cat.entries = MKT.cat.entries.filter((x) => x.id !== 'w9');
     // The table, printed with the run (the report carries it).
     if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, v]) => `| ${f} | ${n} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
-    ok(REACH.length === 14 && REACH.every(([, n, , v]) => v && n <= 5), `reachability: every Market feature within 5 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    ok(REACH.length === 26 && REACH.every(([, n, , v]) => v && n <= 6), `reachability: every Market feature within 6 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    // ---- Orders, invoices, agreements in a chat (design/market.md §5 "Chat cards"; UI-API.md "Market: orders and invoices"):
+    // a listing of a seller in Chats offers Order (quantity checked on blur and at the tap), Review order puts the draft in the
+    // chat, Confirm order sends it; the invoice card (gross, VAT included, Due, Pay from allowance first, Pay by card, the IBAN),
+    // the Pay sheet (the wallet's review and send, then the claim); the seller's Mark paid (the reference asked for); the
+    // agreement's Sign → Signed by both; the delivery lines; walked by taps from the first screen.
+    {
+      const OID = '0123456789abcdef', OID2 = 'fedcba9876543210', NONCE = 'a'.repeat(32), MON = '8AzDTrwu2ByNkoeGgo6qsZ74EGxYSEHWtHW1ESHASN5JM3ySgMoNrvDZo4E2j5QyWnRCv6T8aiKnMTAtWgxLFLaK1RGmbrw';
+      const D = { orders: [], posts: [] }, R2 = [], t0 = now() - 300;
+      const lineMsg = (n, dir, kind, id, text) => ({ n, dir, at: t0 + n, iat: dir === 'in' ? t0 + n : null, text, label: kind === 'invoice' ? 'sigelo-invoice/0' : 'sigelo-order/0', status: dir === 'out' ? 'sent' : null, code: null, detail: null, link: null, deal: { kind, id } });
+      const lines = [{ entry: 'cof1', title: 'Kaffee, geröstet, 1 kg', qty: 2, gross: '1890', vat_rate: 7, total: '3780', unit: 'kg' }];
+      const invoiceDoc = (role, x = {}) => ({ v: 'sigelo-invoice/0', id: 'INV-000007', order: OID, nonce: NONCE, iat: now(), currency: 'EUR', invoice: null, agreement: null, lines, total_gross: '3780', vat: [{ rate: 7, base: '3533', amount: '247' }],
+        seller: { name: 'Rösterei Sella', country: 'DE', currency: 'EUR' }, buyer: { name: 'Me' }, pay: [{ method: 'monero', addr: MON, amount: '252000000000' }, { method: 'stripe', url: `https://buy.stripe.com/test_abc?client_reference_id=${NONCE}` },
+          { method: 'transfer', iban: 'DE89370400440532013000', bic: 'COBADEFFXXX' }], due: Date.parse('2027-01-06T12:00:00Z') / 1000, terms: 'Payable before delivery', status: 'issued', paid: null, ...x });
+      const order = (x) => ({ id: OID, role: 'buyer', peer: SELLER.did, name: 'sella', settle: 'prepay', currency: 'EUR', total_gross: '3780', lines, state: 'draft_order', agreement: null, ag: null, invoice_doc: null, claim: null, chain: [], ...x });
+      const push = (m) => { MSGS[SELLER.did] = [...(MSGS[SELLER.did] ?? []), m]; sandbox.seq += 1; };
+      const saved = Object.fromEntries(['GET /api/market/orders', 'POST /api/market/orders', 'POST /api/wallet/review', 'POST /api/wallet/send'].map((k) => [k, routes[k]]));
+      Object.assign(routes, {
+        'GET /api/market/orders': () => ({ orders: D.orders, seq: D.orders.length }),
+        'POST /api/market/orders': (b) => { D.posts.push(['order', b]); D.orders = [order({})]; push(lineMsg(900, 'out', 'order', OID, 'Order: 2 × Kaffee, geröstet, 1 kg · 37.80 EUR')); return D.orders[0]; },
+        [`POST /api/market/orders/${OID}/confirm`]: () => { D.posts.push(['confirm']); D.orders[0].state = 'ordered'; return D.orders[0]; },
+        'POST /api/wallet/review': (b) => { D.posts.push(['review', b]); return { id: 'rv1', amount: b.amount, fee: '30000000', to: b.to }; },
+        'POST /api/wallet/send': (b) => { D.posts.push(['send', b]); return { sent: true, txids: ['9'.repeat(64)], amount: '252000000000', fee: '30000000' }; },
+        [`POST /api/market/invoices/${NONCE}/claim`]: (b) => { D.posts.push(['claim', b]); D.orders[0].claim = { method: b.method, ref: b.ref, at: now() }; return D.orders[0]; },
+        [`POST /api/market/invoices/${NONCE}/paid`]: (b) => { D.posts.push(['paid', b]); D.orders[0].invoice_doc = { ...D.orders[0].invoice_doc, status: 'paid', paid: { method: b.method, ref: b.ref } }; D.orders[0].state = 'paid'; return { ok: true }; },
+        [`POST /api/market/agreements/${OID2}/sign`]: () => { D.posts.push(['sign']); const a = D.orders.find((x) => x.id === OID2); a.ag.sigs.buyer = 'z2'; a.state = 'signed'; return a; },
+      });
+      const reached2 = (feature, path, okv) => { R2.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps from Chats (${path}) (${h1()})`); };
+      const card = (k) => root.all().filter((e) => e.attrs['data-deal'] === k).at(-1);
+      const JAN6 = new Date(Date.parse('2027-01-06T12:00:00Z')).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+      // Chats → the seller's chat → + → Their listings → the listing → Order.
+      await fromStart();
+      await tap(root.all().find((e) => e.attrs['data-chat'] === SELLER.did), 'the seller\'s chat');
+      await tap(aria('Attach', 'BUTTON'), 'Attach');
+      await tap(btn('Their listings'), 'Their listings');
+      await tap(rowBtn('Kaffee, geröstet, 1 kg'), 'the listing');
+      ok(btn('Order')?.className === 'btn pri' && btn('See your requests') && btn('See your requests').className !== 'btn pri', `a listing of a seller in Chats: Order first, the request (sent earlier here) still at hand, not primary (${h1()}: ${root.all().filter((e) => e.tagName === 'BUTTON' && /Order|Request/.test(e.textContent)).map((e) => `${e.textContent}=${e.className}`).join(', ')})`);
+      await tap(btn('Order'), 'Order');
+      reached2('Order (a listing of a seller in Chats)', 'the chat, Attach, Their listings, the listing, Order', sh1() === 'Order' && field('Quantity') && field('VAT number') && has('You confirm in the chat; the seller answers with the invoice.'));
+      const q = field('Quantity');
+      type(q, '0'); blur(q); await settle();
+      ok(errText().includes('Enter a quantity like 2'), 'Order: a quantity of 0, on blur: "Enter a quantity like 2"');
+      type(q, '2'); await settle();
+      ok(!errText().includes('Enter a quantity like 2'), 'the error goes at the first corrective keystroke');
+      const onD = sheet().all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.value === 'on_delivery');
+      onD.checked = true; fire(onD, 'change');
+      // The address: street, post code, city, country (autofill names; the post code before the city in Germany); the country
+      // follows the VAT number's prefix; a German business buying from a German seller gives post code and city.
+      const [stF, zipF, cityF, ctyF] = ['Street and number', 'Post code', 'City', 'Country'].map((l) => field(l));
+      const at = (el) => root.all().indexOf(el);
+      ok(stF?.attrs.autocomplete === 'address-line1' && zipF?.attrs.autocomplete === 'postal-code' && cityF?.attrs.autocomplete === 'address-level2' && ctyF?.tagName === 'SELECT' && ctyF.attrs.autocomplete === 'country' && field('Address') === undefined
+        && at(stF) < at(zipF) && at(zipF) < at(cityF) && at(cityF) < at(ctyF), 'Order: Street and number, Post code, City, Country (autofill attributes; no one-line Address)');
+      type(field('VAT number'), 'de 123456789');
+      ok(ctyF.value === 'DE' && !root.all().find((e) => e.attrs['data-mk-addr-need'] !== undefined)?.hidden && zipF.attrs.required !== undefined, 'the VAT number\'s prefix sets the country (DE); German seller and business: post code and city required, said why');
+      await btn('Review order').click(); await settle();
+      ok(!D.posts.some(([k]) => k === 'order') && errText().includes('Enter the post code, like 20095') && errText().includes('Enter the city, like Hamburg'), 'Review order without them: nothing sent, the post code and city asked for', JSON.stringify(errText()));
+      type(stF, 'Hafenstraße 7'); type(zipF, '20095'); type(cityF, 'Hamburg'); await settle();
+      ok(!errText().includes('Enter the post code, like 20095') && !errText().includes('Enter the city, like Hamburg'), 'the errors go at the first corrective keystroke');
+      await btn('Review order').click(); await settle(); await poll(); await poll();
+      const ob = D.posts.find(([k]) => k === 'order')?.[1];
+      ok(ob?.contact === SELLER.did && ob.settle === 'on_delivery' && ob.lines[0].qty === 2 && ob.lines[0].entry === 'cof1' && ob.lines[0].gross === '1890' && ob.buyer?.vat_id === 'DE123456789'
+        && JSON.stringify(ob.buyer.address) === '{"street":"Hafenstraße 7","zip":"20095","city":"Hamburg"}' && ob.buyer.country === 'DE' && !sheet(), 'Review order → POST /api/market/orders (qty 2, on delivery, the address in parts, the country, the VAT number), the sheet closes', JSON.stringify(ob));
+      ok(root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'chat' && card('order')?.textContent.includes('2 × Kaffee, geröstet, 1 kg · €37.80') && card('order').textContent.includes('Total €37.80') && btn('Confirm order')?.className === 'btn pri',
+        `the chat: the Order card, lines and total, Confirm order (${card('order')?.textContent})`);
+      await btn('Confirm order').click(); await settle(); await poll();
+      ok(D.posts.some(([k]) => k === 'confirm') && said.includes('Order sent'), 'Confirm order → POST …/confirm, "Order sent"');
+      // The invoice comes: the buyer's card.
+      D.orders[0] = order({ state: 'invoiced', invoice_doc: invoiceDoc('buyer') }); push(lineMsg(901, 'in', 'invoice', OID, 'Invoice INV-000007: 37.80 EUR')); await poll(); await settle(); await poll();
+      const ic = card('invoice');
+      const payB = btn('Pay €37.80 from allowance');
+      ok(ic && ic.textContent.includes('Invoice INV-000007') && ic.textContent.includes('€37.80') && ic.textContent.includes('VAT 7 % €2.47 incl.') && ic.textContent.includes(`Due ${JAN6}`) && ic.textContent.includes('Payable before delivery')
+        && payB?.className === 'btn pri' && btn('Pay by card') && btn('Pay by card').className !== 'btn pri' && ic.textContent.includes('DE89370400440532013000') && btn('I paid by transfer') && !btn('Mark paid'),
+        `the Invoice card: number, gross, VAT included, Due, terms; Pay from allowance primary, Pay by card, the IBAN (${ic?.textContent})`);
+      await payB.click(); await settle();
+      ok(sh1() === 'Pay €37.80?' && has('0.252 XMR from your wallet to sella, for invoice INV-000007.'), `the Pay sheet names the amount, in XMR, and to whom (${sheet()?.textContent})`);
+      await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Pay €37.80').click(); await settle(); await poll();
+      const rv = D.posts.find(([k]) => k === 'review')?.[1], cl = D.posts.find(([k]) => k === 'claim')?.[1];
+      ok(rv?.to === MON && rv.amount === '252000000000' && D.posts.some(([k, b]) => k === 'send' && b.id === 'rv1') && cl?.method === 'monero' && cl.ref === '9'.repeat(64) && !sheet() && said.includes('Paid · sella sees it arrive'),
+        'Pay → the wallet\'s review (to the invoice\'s subaddress, its amount), send, then the claim with the txid', JSON.stringify(D.posts));
+      await fromStart();
+      await tap(root.all().find((e) => e.attrs['data-chat'] === SELLER.did), 'the seller\'s chat');
+      reached2('Pay an invoice (its card in the chat)', 'the chat', Boolean(card('invoice')));
+      ok(card('invoice')?.textContent.includes('You told them: paid by Monero'), 'the card says what was claimed');
+      // The seller's side of an invoice: Mark paid, the reference asked for.
+      D.orders[0] = order({ role: 'seller', state: 'invoiced', invoice_doc: invoiceDoc('seller'), claim: { method: 'transfer', ref: 'SEPA E2E 7', at: now() } }); sandbox.seq += 1; await poll(); await settle(); await poll();
+      ok(btn('Mark paid')?.className === 'btn pri' && !btn('Pay €37.80 from allowance') && card('invoice').textContent.includes('They say they paid by bank transfer: SEPA E2E 7'), 'the seller\'s Invoice card: Mark paid, and what the buyer said');
+      await btn('Mark paid').click(); await settle();
+      ok(sh1() === 'Mark INV-000007 paid?' && field('Reference')?.value === 'SEPA E2E 7' && aria('Bank transfer', 'INPUT')?.checked === true, 'Mark paid: the sheet, the buyer\'s method and reference filled in');
+      type(field('Reference'), ''); await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Mark paid').click(); await settle();
+      ok(errText().includes('Enter the payment\'s reference') && !D.posts.some(([k]) => k === 'paid'), 'Mark paid with no reference: "Enter the payment\'s reference", nothing sent (the button never disabled)');
+      type(field('Reference'), 'SEPA E2E 7'); await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Mark paid').click(); await settle(); await poll(); await poll();
+      ok(D.posts.find(([k]) => k === 'paid')?.[1]?.ref === 'SEPA E2E 7' && said.includes('Marked paid') && card('invoice')?.textContent.includes('Paid · bank transfer'), 'Mark paid → POST …/paid; the card says Paid · bank transfer');
+      reached2('Mark paid (the seller)', 'the chat', D.posts.some(([k]) => k === 'paid'));
+      // An agreement: Sign → Signed by both; then the delivery lines.
+      const ag = { body: { v: 'sigelo-agreement/0', listing: ASK, entry: 'guide', seller: SELLER.did, buyer: 'did:sigelo:zMe', gross: '999', vat_rate: 19, currency: 'EUR', deliverable: { sha256: 'c'.repeat(64), size: 3355443 }, deadline: Date.parse('2027-01-06T12:00:00Z') / 1000, settle: { kind: 'prepay' }, iat: now() }, sigs: { seller: 'z1' }, bundles: {} };
+      D.orders.push(order({ id: OID2, state: 'draft', agreement: 'd'.repeat(64), ag, lines: [{ entry: 'guide', title: 'Röstfibel', qty: 1, gross: '999', vat_rate: 19, total: '999' }], total_gross: '999' }));
+      push(lineMsg(902, 'in', 'agreement', OID2, 'Agreement: Röstfibel · 9.99 EUR')); await poll(); await settle(); await poll();
+      const ac = card('agreement');
+      ok(ac?.textContent.includes('Agreement') && ac.textContent.includes('Röstfibel') && ac.textContent.includes('€9.99') && ac.textContent.includes('File · 3.2 MB') && ac.textContent.includes(`Deliver by ${JAN6}`) && ac.textContent.includes('Paid before delivery') && btn('Sign')?.className === 'btn pri',
+        `the Agreement card: terms, the file, the deadline, how it is paid; Sign (${ac?.textContent})`);
+      await btn('Sign').click(); await settle();
+      ok(sh1() === 'Sign this agreement?' && has(`You pay €9.99 for Röstfibel; they deliver by ${JAN6}.`), 'Sign: confirmed first, naming the price, the thing and the deadline');
+      await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Sign').click(); await settle(); await poll(); await poll();
+      ok(D.posts.some(([k]) => k === 'sign') && card('agreement')?.textContent.includes('Signed by both') && !btn('Sign'), 'Sign → POST …/sign; "Signed by both"');
+      const a2 = D.orders.find((x) => x.id === OID2);
+      push(lineMsg(903, 'in', 'delivery', OID2, 'Released: guide.pdf'));
+      Object.assign(a2, { state: 'done', delivered: { at: now(), sha256: 'c'.repeat(64), match: true } }); push(lineMsg(904, 'in', 'delivery', OID2, 'File received, matches the agreement')); await poll(); await settle(); await poll();
+      ok(card('delivery')?.textContent.includes('File received, matches the agreement') && card('delivery').textContent.includes('Done'), 'Delivery: "File received, matches the agreement" · Done');
+      Object.assign(a2, { state: 'missed', missed_why: 'deadline' }); sandbox.seq += 1; await poll(); await settle(); await poll();
+      ok(card('delivery')?.textContent.includes('Not delivered by the deadline · recorded'), 'Delivery: "Not delivered by the deadline · recorded"');
+      ok(root.all().filter((e) => e.attrs['data-deal-line']).length >= 1, 'earlier lines of one card stay one line each');
+      if (process.env.SIGELO_REACH) console.log(R2.map(([f, n, p, v]) => `| ${f} | ${n} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(R2.length === 3 && R2.every(([, n, , v]) => v && n <= 5), `reachability: Order, Pay, Mark paid within 5 taps of the first screen (${R2.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+      MSGS[SELLER.did] = [];
+      for (const [k, f] of Object.entries(saved)) if (f) routes[k] = f; else delete routes[k];
+    }
     await fromStart();
     G_.contacts.splice(G_.contacts.indexOf(SELLER), 1);
     G_.contacts.splice(G_.contacts.findIndex((c) => c.name === 'Newbuyer'), 1);
     SET.market = false; await poll();
+  }
+
+  // ---- Contact requests in a home group (apps/contact/GROUPS.md "Contact requests"): a member who is no contact → Request
+  // contact (its row tapped or held, or a message's sheet), what they will see, Send → POST /api/groups/<gid>/request {member};
+  // then "Request sent"; received: a row in Requests (Chats) and the Market's, its sheet (Accept, Decline, Block), Accept →
+  // Pairing… → the chat, its first line "From the group Trip"; the admin's setting (who may ask); walked by taps from Chats.
+  {
+    const TGID = 'e'.repeat(32), ALI = 'did:sigelo:zAli0000000000000000000000000000000000000000', KAI = 'did:sigelo:zKai0000000000000000000000000000000000000000';
+    const TOM = 'did:sigelo:zTom0000000000000000000000000000000000000000';
+    const trip = { gid: TGID, name: 'Trip', v: 2, home: 'relay.sigelo.ai', home_own: true, status: 'member', ended: null, banned: false, role: 'member', mine: false, owner: ALI, owner_words: 'one two three four', owner_name: 'ali',
+      settings: { name: 'Trip', about: '', avatar: null, channel: false, join: 'request', history: 'request', agents: true, brake: 20 }, brake: 20, pins: [], requests: 0, links: [],
+      members: [{ did: ME, name: 'me', kind: 'human', role: 'member', me: true, contact: false }, { did: ALI, name: 'ali', kind: 'human', role: 'owner', me: false, contact: false }, { did: KAI, name: 'kai', kind: 'human', role: 'member', me: false, contact: false }],
+      barred: [], joining: null, run: 0, quiet: false, ver: '1', unread: 0, notify: true, picture: null, last: { mine: false, name: 'kai', text: 'hi all', at: now() - 50 } };
+    GR.groups.push(trip); bump();
+    GR.history[TGID] = [{ mid: 'f'.repeat(16), seq: 3, from: KAI, name: 'kai', kind: 'human', role: 'member', tier: null, mine: false, operator: false, note: null, text: 'hi all', mentions: [], mentioned: false, via: null, reactions: [], at: now() - 50 }];
+    const GQ = { got: [], sent: [], answers: [] }, kept = { reqs: routes['GET /api/market/requests'], answer: routes['POST /api/market/requests/answer'], set: routes['POST /api/groups/set'] };
+    Object.assign(routes, {
+      'GET /api/market/requests': (b, path) => (/sent=1/.test(path) ? { sent: GQ.sent } : { requests: GQ.got }),
+      'POST /api/groups/set': (b) => { if (b.group !== TGID) return kept.set(b); trip.settings[b.key] = b.value; trip.ver = String(Number(trip.ver) + 1); bump(); return { group: trip }; },
+      [`POST /api/groups/${TGID}/request`]: (b) => { const m = trip.members.find((x) => x.did === b.member); const r = { id: `g${GQ.sent.length + 1}`, kind: 'group', group: TGID, group_name: 'Trip', seller: m.did, name: m.name, words: 'cobalt maple river nine', at: now(), exp: now() + 7 * 86400, state: 'sent' }; GQ.sent.unshift(r); return r; },
+      'POST /api/market/requests/answer': (b) => { GQ.answers.push(b); const r = GQ.got.find((x) => x.id === b.id); if (b.answer === 'accept') { r.state = 'accepted'; return { id: b.id, state: 'accepted', pairing: 'sent', did: r.did }; } GQ.got = GQ.got.filter((x) => (b.answer === 'block' ? x.did !== r.did : x.id !== b.id)); return b.answer === 'block' ? { id: b.id, state: 'blocked', did: r.did } : { id: b.id, state: 'declined', told: false }; },
+    });
+    const said = [], tl = body.all().find((e) => e.className === 'toasts'), tlAppend = tl.append.bind(tl);
+    tl.append = (x) => { said.push(x.textContent); return tlAppend(x); };
+    const at = (k, v) => root.all().find((e) => e.attrs[k] === v);
+    const REACH = [];
+    let taps = 0;
+    const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; await el.click(); await settle(); await poll(); };
+    const fromStart = async () => { taps = 0; sandbox.ui.home('chats'); await settle(); await poll(); };
+    const reached = (feature, path, okv) => { REACH.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps from Chats (${path}) (${h1()})`); };
+
+    // Asking: Chats → Trip → its header → kai → Request contact → Send request.
+    await fromStart();
+    await tap(at('data-chat', TGID), 'Trip');
+    await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'who'), 'the group\'s header');
+    ok(h1() === 'Trip' && root.all().some((e) => e.className === 'sec' && e.textContent === 'Contact requests') && at('data-requests-rule', 'all')?.textContent === 'Any member can ask another to be a contact.' && !root.all().some((e) => e.tagName === 'INPUT' && e.attrs.name === 'Contact requests'),
+      'group info (a member): Contact requests says who may ask; only an admin sets it');
+    ok(at('data-member', KAI)?.tagName === 'BUTTON' && at('data-member', ME)?.tagName !== 'BUTTON', 'a member who is no contact: its row is a button (mine is not)');
+    await tap(at('data-member', KAI), 'kai');
+    reached('Member sheet: Request contact', 'Trip, its header, kai', sh1() === 'kai' && sheet()?.all().find((e) => e.attrs['data-ask'] === KAI)?.textContent.includes('Request contact'));
+    await tap(at('data-ask', KAI), 'Request contact');
+    ok(sh1() === 'Ask kai to be a contact?' && has('They see your name, your four words and that you are both in Trip. They have 7 days to answer.') && btn('Send request')?.className === 'btn pri',
+      'Request contact: the sheet says what kai will see and for how long; Send request');
+    await tap(btn('Send request'), 'Send request');
+    const sentCall = calls.filter(([m, p]) => m === 'POST' && p === `/api/groups/${TGID}/request`).at(-1)?.[2];
+    reached('Request contact sent', 'Trip, its header, kai, Request contact, Send request', JSON.stringify(sentCall) === JSON.stringify({ member: KAI }) && said.includes('Request sent · 7 days') && !sheet());
+    // Held, the row opens the same sheet; it now says the request waits.
+    fire(at('data-member', KAI), 'contextmenu'); await settle();
+    ok(sh1() === 'kai' && sheet()?.all().find((e) => e.attrs['data-ask-sent'] === KAI)?.textContent.includes('Request sent') && !sheet().all().some((e) => e.attrs['data-ask'] === KAI),
+      'a long press on kai\'s row: its sheet, Request sent (waiting), no second request');
+    await aria('Close', 'BUTTON').click(); await settle();
+    // A message's sheet: ali (no contact, nothing asked yet) from the chat.
+    GR.history[TGID].push({ mid: 'a'.repeat(16), seq: 4, from: ALI, name: 'ali', kind: 'human', role: 'owner', tier: null, mine: false, operator: false, note: null, text: 'see you at 8', mentions: [], mentioned: false, via: null, reactions: [], at: now() - 20 });
+    trip.ver = '2'; bump();
+    await fromStart();
+    await tap(at('data-chat', TGID), 'Trip');
+    taps++; fire(root.all().find((e) => e.attrs['data-mid'] === 'a'.repeat(16) && /msg/.test(e.className)), 'contextmenu'); await settle();
+    reached('A message\'s sheet: Request contact', 'Trip, hold a message', sh1() === 'ali' && sheet()?.all().some((e) => e.attrs['data-ask'] === ALI));
+    await aria('Close', 'BUTTON').click(); await settle();
+
+    // The admin's setting: who may ask (an admin's radios); admins only: a member's sheet has no Request contact.
+    trip.role = 'admin'; trip.members[0].role = 'admin'; trip.ver = '3'; bump();
+    await fromStart();
+    await tap(at('data-chat', TGID), 'Trip');
+    await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'who'), 'the group\'s header');
+    const rq = (v) => root.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs.name === 'Contact requests' && e.value === v);
+    ok(rq('all')?.checked === true && rq('admins') && rq('off'), 'group info (an admin): Contact requests: Any member, Admins only, Nobody');
+    taps++; rq('off').checked = true; fire(rq('off'), 'change'); await settle(); await poll();
+    reached('Group setting: contact requests', 'Trip, its header, Nobody', calls.some(([, p, b]) => p === '/api/groups/set' && b.group === TGID && b.key === 'requests' && b.value === 'off') && trip.settings.requests === 'off');
+    await at('data-member', ALI)?.click(); await settle();
+    ok(!sheet()?.all().some((e) => e.attrs['data-ask'] === ALI), 'requests off: no Request contact in ali\'s sheet');
+    if (sheet()) { await aria('Close', 'BUTTON').click(); await settle(); }
+    trip.settings.requests = 'all'; trip.role = 'member'; trip.members[0].role = 'member'; trip.ver = '4'; bump();
+
+    // Received: Requests in Chats counts it; its row; its sheet; Decline (quiet), Block (confirmed), Accept → the chat.
+    GQ.got = [{ id: 'q1', kind: 'group', did: TOM, words: 'amber otter violin harbor', group: TGID, group_name: 'Trip', name: 'tom', at: now() - 30, exp: now() + 7 * 86400, state: 'pending' },
+      { id: 'q2', kind: 'group', did: ALI, words: 'iron bell quiet moss', group: TGID, group_name: 'Trip', name: 'ali', at: now() - 900, exp: now() + 6 * 86400, state: 'pending' },
+      { id: 'q3', kind: 'group', did: KAI, words: 'solar pine echo ruby', group: TGID, group_name: 'Trip', name: 'kai', agent: true, at: now() - 1200, exp: now() + 6 * 86400, state: 'pending' }];
+    await sandbox.ui.go('requests'); await settle(); await poll(); await fromStart();   // Requests reads them afresh (Chats: every 30 s)
+    const reqRow = root.all().find((e) => /requests/.test(e.className));
+    ok(reqRow?.textContent.includes('Requests') && reqRow.textContent.includes('3'), 'Chats: Requests counts the three waiting', reqRow?.textContent);
+    await tap(reqRow, 'Requests');
+    const q1 = at('data-group-ask', 'q1');
+    reached('Requests: a contact request from a group', 'Requests', h1() === 'Requests' && q1?.textContent.includes('tom, from the group Trip, wants to be a contact') && q1.textContent.includes('amber · otter · violin · harbor') && at('data-group-ask', 'q3'));
+    await tap(q1, 'tom\'s request');
+    reached('Request received sheet (group)', 'Requests, a request', sh1() === 'tom, from the group Trip, wants to be a contact' && btn('Accept')?.className === 'btn pri' && btn('Decline') && btn('Block')?.className === 'btn danger' && has('A decline stays quiet: they see no answer.'));
+    await btn('Decline').click(); await settle(); await poll();
+    ok(GQ.answers.at(-1)?.answer === 'decline' && GQ.answers.at(-1).id === 'q1' && said.includes('Declined') && !at('data-group-ask', 'q1'), 'Decline → POST /api/market/requests/answer {id, answer: decline}: "Declined", gone');
+    await at('data-group-ask', 'q2').click(); await settle();
+    const blk = btn('Block').click(); await settle();
+    ok(sh1() === 'Block ali?' && has('Their requests never reach you again.'), 'Block: confirmed first, naming them');
+    await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Block').click(); await blk; await settle(); await poll();
+    ok(GQ.answers.at(-1)?.answer === 'block' && GQ.answers.at(-1).id === 'q2' && !at('data-group-ask', 'q2'), 'Block → POST answer block; gone');
+    await at('data-group-ask', 'q3').click(); await settle();
+    await btn('Accept').click(); await settle(); await poll();
+    ok(GQ.answers.at(-1)?.answer === 'accept' && h1() === 'Pairing…' && has('Pairing with kai…'), 'Accept → POST answer accept, then "Pairing with kai…"');
+    const kaiC = person('kai', { did: KAI }); G_.contacts.push(kaiC);
+    MSGS[KAI] = [{ n: 1, dir: 'out', text: 'From the group Trip', at: now(), status: 'sent' }];
+    await poll(); await settle(); await poll();
+    ok(root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'chat' && root.all().some((e) => /(^| )msg( |$)/.test(String(e.className)) && e.textContent.includes('From the group Trip')),
+      'paired: the chat opens, its first line "From the group Trip"');
+    if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, v]) => `| ${f} | ${n} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
+    ok(REACH.length === 6 && REACH.every(([, n, , v]) => v && n <= 6), `reachability: every group contact request path within 6 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+    await fromStart();
+    G_.contacts.splice(G_.contacts.indexOf(kaiC), 1); delete MSGS[KAI];
+    GR.groups.splice(GR.groups.indexOf(trip), 1); bump();
+    routes['GET /api/market/requests'] = kept.reqs; routes['POST /api/market/requests/answer'] = kept.answer; routes['POST /api/groups/set'] = kept.set;
+    tl.append = tlAppend;
   }
 
   // ---- Profile (design/profile.md §5, UI-API.md "Profile"; slice P1): My profile (the form: picture, cover, name, about, links,
@@ -4684,6 +6344,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await root.all().find((e) => e.attrs['data-pf-badge'] === 'age').click(); await settle();
     ok(/^On sigelo since/.test(sh1() ?? '') && has('Checked here from its signed chain, offline.'), 'the age badge: tap → the facts, checked offline, never asserted');
     await aria('Close', 'BUTTON').click(); await settle();
+    // The trust number in the header (design/market.md §8): a button; its inputs on tap.
+    const pft = root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-mk-trust'] !== undefined);
+    ok(pft?.textContent === 'Trust: new' && pft.attrs['aria-label'] === 'Trust: new: see its inputs', `the profile header: the trust number, a button (${pft?.textContent})`);
+    await pft.click(); await sleep(30); await settle(); await poll();
+    ok(h1() === 'Trust · Kay Roastwell' && has('Nothing to count yet'), `the header's number → the inputs screen (${h1()})`);
+    await back(); await sleep(20); await settle(); await poll();
     await tap(btn('Play clip'), 'Play clip'); await sleep(30); await settle();
     // The clip full screen in the app's player (a video; a sound would play in place), from the URL the profile keeps.
     const pfv = root.all().find((e) => e.attrs['data-player'] !== undefined)?.all().find((e) => e.tagName === 'VIDEO');
@@ -4704,10 +6370,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
 
     // The entry points: a contact's page → Profile; chat settings (the chat's header) → Profile.
     await fromStart();
-    await tap(tabBtn('me'), 'Me'); await tap(rowBtn('People and teams'), 'People and teams');
+    await tap(tabBtn('agents'), 'Contacts');
     await tap(root.all().find((e) => e.attrs['data-person'] === OLGA.did), 'olga');
     await tap(root.all().find((e) => e.attrs['data-profile-of'] === OLGA.did), 'Profile');
-    reached('Profile viewer (a contact\'s page)', 'Me, People and teams, the person, Profile', h1() === 'Olga Nightingale' && has(`Olga Nightingale's phone is offline. Showing the copy from `) && root.all().some((e) => e.attrs['data-pf-offline'] !== undefined));
+    reached('Profile viewer (a contact\'s page)', 'Contacts, the person, Profile', h1() === 'Olga Nightingale' && has(`Olga Nightingale's phone is offline. Showing the copy from `) && root.all().some((e) => e.attrs['data-pf-offline'] !== undefined));
     await fromStart();
     await tap(root.all().find((e) => e.attrs['data-chat'] === KAY.did), 'kay\'s chat');
     await tap(root.all().find((e) => e.className === 'who'), 'the chat\'s header');
@@ -4871,6 +6537,90 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(I.tag === 'en' && I.choice === '' && sandbox.localStorage.getItem('sigelo-ui:lang') === null, 'back to the device\'s language, nothing kept');
     }
 
+    // ---- German, the first draft (L2: apps/agent/i18n/de.json, not shipped: loaded through the test hook as a language not
+    // in LANGS). Every screen and sheet drawn in it, the Market's too: each draws, <html lang="de">; no word in a button, a
+    // heading, a tab or a field's label longer than LONG letters (nothing can break it on a narrow screen). Reported: the
+    // 20 strings drawn longest against their English, for the reviewer (i18n/review/de.json).
+    {
+      const DE = JSON.parse(readFileSync(join(REPO, 'apps', 'agent', 'i18n', 'de.json'), 'utf8')), fetchWas = sandbox.fetch, LONG = 22;
+      sandbox.fetch = async (url) => (String(url) === 'https://app.invalid/i18n/de.json' ? { ok: true, json: async () => JSON.parse(JSON.stringify(DE)) } : fetchWas(url));
+      SET.market = true;
+      sandbox.ui.i18n.add('de', 'Deutsch', 'ltr');
+      await sandbox.sigeloI18n.choose('de'); await settle();
+      ok(sandbox.sigeloI18n.tag === 'de' && sandbox.document.documentElement.attrs.lang === 'de' && sandbox.document.documentElement.attrs.dir === 'ltr' && DE.reviewed === false,
+        `de: the draft loads through the test hook, <html lang="de" dir="ltr">, not reviewed (${JSON.stringify(sandbox.document.documentElement.attrs)})`);
+      // a drawn text → its English key, where the text is one of the file's strings as written (no {name} filled in)
+      const keyOf = new Map();
+      for (const [k, v] of Object.entries(DE.strings)) for (const x of typeof v === 'string' ? [v] : Object.values(v)) if (!/\{\w+\}/.test(x) && x !== k) keyOf.set(x.trim(), k);
+      const NARROW = new Set(['BUTTON', 'H1', 'H2', 'LABEL']), drawnDe = new Map(), tooLong = new Map(), failed = [];
+      const look = (where, el = root) => {
+        const walk = (n, narrow, skip) => {
+          if (n instanceof Text_) {
+            const x = n.data.trim();
+            if (skip || !x) return;
+            if (keyOf.has(x)) drawnDe.set(x, [keyOf.get(x), where]);
+            if (narrow) for (const w of x.match(/[A-Za-zÀ-ɏ-]+/g) ?? []) if (w.replace(/^-|-$/g, '').length > LONG) tooLong.set(w, `${where}: ${JSON.stringify(x.slice(0, 80))}`);
+            return;
+          }
+          const sk = skip || ['CODE', 'PRE', 'BDI'].includes(n.tagName) || /\b(mono|code|did|seltext)\b/.test(n.className ?? '') || n.attrs?.translate === 'no';
+          for (const k of n.kids ?? []) walk(k, narrow || NARROW.has(n.tagName) || /\btabs\b/.test(n.className ?? ''), sk);
+        };
+        walk(el, false, false);
+      };
+      for (const s of sandbox.ui.screens) {
+        try { await sandbox.ui.go(s, args[s]); await settle(); await poll(); } catch (e) { failed.push(`${s}: ${e.message}`); continue; }
+        look(s);
+      }
+      for (const [name, open] of Object.entries(sandbox.ui.sheets)) {
+        try { await sandbox.ui.go('chats'); await settle(); void open(name === 'confirm' ? { title: 'x', text: 'y', yes: 'z' } : undefined); await settle(); look(`sheet ${name}`); await aria(DE.strings.Close ?? 'Close', 'BUTTON')?.click(); await settle(); } catch {}
+      }
+      const worst = [...drawnDe].map(([x, [k, where]]) => [x.length / Math.max(1, k.length), k, x, where]).sort((a, b) => b[0] - a[0] || b[2].length - a[2].length).slice(0, 20);
+      console.log(`  de: ${drawnDe.size} of its strings drawn on ${sandbox.ui.screens.length} screens and ${Object.keys(sandbox.ui.sheets).length} sheets; the 20 longest against their English:`);
+      for (const [r, k, x, where] of worst) console.log(`    ${r.toFixed(2)}x  ${where}: ${JSON.stringify(k)} → ${JSON.stringify(x)}`);
+      ok(failed.length === 0 && drawnDe.size >= 300, `de: every screen draws in German (${drawnDe.size} strings drawn; ${failed.join('; ')})`);
+      ok(tooLong.size === 0, `de: no word over ${LONG} letters in a button, heading, label or tab (${[...tooLong].map(([w, at]) => `${w} (${at})`).join('; ')})`);
+      await sandbox.sigeloI18n.choose(''); await settle();
+      SET.market = false; sandbox.fetch = fetchWas;
+      ok(sandbox.sigeloI18n.tag === 'en' && sandbox.document.documentElement.attrs.lang === 'en', 'de: English again after, nothing kept');
+      await sandbox.ui.go('chats'); await settle(); await poll();
+    }
+
+    // ---- The four words in the viewer's language and their numbers (design/words-l10n.md W3; UI-API.md words_n): the compare
+    // sheet and the contact's pages show each word's number (0001 to 2048) under the words, and the compare sheet says "Different
+    // languages? Compare the numbers."; in Spanish the words come from BIP-39's Spanish list (four-words.mjs, handed in here as
+    // the page would import it), in German (no BIP-39 list) English; the numbers the same in all three.
+    {
+      const I = sandbox.sigeloI18n, fetchWas = sandbox.fetch, SH = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'short.mjs')).href);
+      const files = { es: { lang: 'es', name: 'Español', dir: 'ltr', strings: {} }, de: { lang: 'de', name: 'Deutsch', dir: 'ltr', strings: {} } };
+      sandbox.fetch = async (url) => { const m = /\/i18n\/([a-z-]+)\.json$/.exec(String(url)); return m && files[m[1]] ? { ok: true, json: async () => JSON.parse(JSON.stringify(files[m[1]])) } : fetchWas(url); };
+      sandbox.sigeloFourWords = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'four-words.mjs')).href);
+      sandbox.ui.i18n.add('es', 'Español', 'ltr');
+      const fay = person('fay', { words: 'stove error mail decide', words_n: SH.numbersOf('stove error mail decide'), words_checked: false, pair: 'p' });
+      G_.contacts.push(fay); await poll();
+      const nums = () => root.all().filter((e) => e.attrs['data-nums4'] !== undefined).map((e) => e.textContent);
+      const w4 = () => root.all().find((e) => /^words4/.test(e.className ?? ''))?.kids.map((k) => k.textContent).join(' ');
+      const seen = {};
+      for (const [tag, want] of [['', 'stove error mail decide'], ['es', 'sesión enero magia cordón'], ['de', 'stove error mail decide']]) {
+        await I.choose(tag); await settle();
+        await sandbox.ui.go('compare', fay.did); await settle(); await poll();
+        seen[tag || 'en'] = [h1(), w4(), nums().join(), has('Different languages? Compare the numbers.')];
+        ok(h1() === 'Compare four words' && w4() === want && nums().join() === '1718 0615 1074 0455' && has('Different languages? Compare the numbers.') && btn('They match'),
+          `compare sheet in ${tag || 'English'}: ${want}, the numbers 1718 0615 1074 0455 under them, "Different languages? Compare the numbers." (${w4()}; ${nums()})`);
+        await sandbox.ui.go('chat-info', fay.did); await settle(); await poll();
+        ok(w4() === want && nums().join() === '1718 0615 1074 0455', `the contact's page (chat info) in ${tag || 'English'}: the four words and their numbers (${w4()}; ${nums()})`);
+        await sandbox.ui.go('person', fay.did); await settle(); await poll();
+        ok(has(want.split(' ').join(' · ')) && nums().join() === '1718 0615 1074 0455', `the person's page in ${tag || 'English'}: the words' line and the numbers (${nums()})`);
+      }
+      // Without words_n (an older computer's answer): the words as before, no numbers, no line about them.
+      delete fay.words_n; await poll();
+      await sandbox.ui.go('compare', fay.did); await settle(); await poll();
+      ok(w4() === 'stove error mail decide' && nums().length === 0 && !has('Compare the numbers'), 'compare sheet without words_n (an older backend): English words, no numbers, no line about them');
+      await I.choose(''); await settle();
+      G_.contacts.splice(G_.contacts.indexOf(fay), 1);
+      delete sandbox.sigeloFourWords; sandbox.fetch = fetchWas;
+      await sandbox.ui.go('chats'); await settle(); await poll();
+    }
+
     // ---- The first run's Language row (welcome.mjs over this page's sigeloI18n): shown with more than one language, the
     // same list as Settings → Language (the device's first), one tap applies (the screen drawn again in it, right to left),
     // Continue back to the welcome in the language chosen; the device's again after.
@@ -4962,6 +6712,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         const at = view(), depth = H.i;
         // Chats from a screen on it: the screen just below, so Back to it (one entry each), not a second Chats on top.
         if (s === 'chats') { if (at !== 'chats' || depth !== 0) bad.push(`chats: opened as ${at} at ${depth}, not Back to the first entry`); visited++; continue; }
+        // The Contacts tab's other names (contacts, people) open the tab itself: its route stays agents.
+        if (s === 'contacts' || s === 'people') { if (at !== 'agents' || depth !== 1) bad.push(`${s}: opened as ${at} at ${depth}, not the Contacts tab`); visited++; continue; }
         if (at !== s && !(s === 'compare' && at === 'paired')) { bad.push(`${s}: opened as ${at}`); continue; }
         if (how === 'button' && roots.has(s)) { visited++; continue; }   // a tab root has the tabs, not a Back
         if (how === 'system') await sysBack();
@@ -5091,6 +6843,18 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sb);
       return { r, sb, K: kit(r), poll: async () => { await iv.find(([, ms]) => ms === 2000)[0](); await settle(); } };
     };
+    // ?lang=<tag> (i18n/README.md): a draft not in LANGS shown for this page load; never kept, not in Settings → Language.
+    {
+      const FIX = readFileSync(join(REPO, 'apps', 'agent', 'i18n', 'test.json'), 'utf8');
+      const fx = async (url) => (String(url) === 'https://app.invalid/i18n/test.json' ? { ok: true, json: async () => JSON.parse(FIX) } : sandbox.fetch(url));
+      const D = mk({}, { extra: { location: { ...sandbox.location, search: '?lang=test' }, fetch: fx } });
+      await settle(); await D.sb.sigeloI18n.ready?.(); await settle(); await D.poll();
+      const tag = D.sb.sigeloI18n.tag, kept = D.sb.localStorage.getItem('sigelo-ui:lang');
+      const X = mk({}, { extra: { location: { ...sandbox.location, search: '?lang=../x' }, fetch: fx } });
+      await settle(); await X.poll();
+      ok(tag === 'test' && kept === null && D.K.h1().startsWith('«') && X.sb.sigeloI18n.tag === 'en',
+        `?lang=test: the draft shown, nothing kept; a tag that is not one ignored (${tag}, ${kept}, ${D.K.h1()}, ${X.sb.sigeloI18n.tag})`);
+    }
     const SENDS = [];
     routes['POST /api/wallet/send'] = (b) => { SENDS.push(b); return { txid: 'f'.repeat(64), amount: '200000000000', fee: '1' }; };
     const review = (amount) => ({ id: `r${amount}`, exp: now() + 600, to: '5' + 'C'.repeat(94), amount, fee: '30000000', note: '' });
@@ -5349,12 +7113,36 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(quietPerson && nrow?.textContent.includes('Everyone') && shown && noneOk && agentNone && personOne && allOk,
       `Alert me about: a Settings row naming it; Everyone, People only, Nobody above the push mode; Nobody: none; People only: none for an agent, one for a person; Everyone: an agent's too; a person on quiet: muted (${JSON.stringify([quietPerson, nrow?.textContent, shown, noneOk, agentNone, personOne, allOk])})`);
     const offOk = true, baseN = said().length;
-    // On the screen and seen: that chat raises none; opening it removes its notification.
+    // On the screen and seen: that chat raises none. Read as seen: opening it leaves its notification; it goes once the
+    // messages it says were seen (their bubbles on the screen: POST /api/read, the unread 0 at the next look).
+    const unB = bo.unread, lastIn = (MSGS[bo.did] ?? []).filter((x) => x.dir === 'in').at(-1);
+    bo.unread = 1; if (lastIn) UNSEEN[bo.did] = lastIn.n; await N6.poll();
+    const c0 = NOTES.filter((x) => x.tag === `chat:${bo.did}` && x.cancel === true).length;
     await N6.sb.ui.go('chat', bo.did); await settle(); await N6.poll();
-    const cancelled = NOTES.some((x) => x.tag === `chat:${bo.did}` && x.cancel === true);
+    const cancelled = () => NOTES.filter((x) => x.tag === `chat:${bo.did}` && x.cancel === true).length - c0;
+    const atOpen = cancelled();
     bo.last = { dir: 'in', text: 'seen now', at: now() + 8 };
     await N6.poll();
-    ok(offOk && cancelled && NOTES.filter((x) => !x.ask && !x.cancel).length === baseN, 'none for the chat on the screen; opening a chat removes its notification');
+    sandbox.io.see((e) => N6.r.contains(e) && e.attrs?.['data-n'] === String(lastIn?.n)); await sleep(40); await settle(); await N6.poll();
+    const afterSeen = cancelled();
+    ok(offOk && lastIn && atOpen === 0 && afterSeen === 1 && bo.unread === 0 && NOTES.filter((x) => !x.ask && !x.cancel).length === baseN,
+      `none for the chat on the screen; opening a chat leaves its notification, seeing its message removes it (${JSON.stringify([atOpen, afterSeen, bo.unread])})`);
+    bo.unread = unB;
+    // Read as seen across a restart: a mark the page did not take (no connection) is kept on this device and sent again by the
+    // next start, at its first look; taken, it is dropped.
+    {
+      const PK = 'sigelo-ui:seen:did:sigelo:zMe';
+      sandbox.readFail = true; bo.unread = 1; UNSEEN[bo.did] = lastIn.n;
+      const P = mk({}); await settle(); await P.poll(); await P.sb.ui.go('chat', bo.did); await settle(); await P.poll();
+      sandbox.io.see((e) => P.r.contains(e) && e.attrs?.['data-n'] === String(lastIn.n)); await sleep(40); await settle();
+      const kept = JSON.parse(P.sb.localStorage.getItem(PK) ?? '{}')[bo.did];
+      sandbox.readFail = false;
+      const r0 = READS.length, P2 = mk({}, { prefs: [...P.sb.localStorage.m] }); await settle(); await P2.poll(); await sleep(40); await settle();
+      const sent = READS.slice(r0).some((b) => b.contact === bo.did && b.upto === lastIn.n);
+      ok(kept?.k === lastIn.n && kept.g === false && sent && P2.sb.localStorage.getItem(PK) === null && bo.unread === 0,
+        `read as seen: a mark not taken kept on this device (${JSON.stringify(kept)}), sent again at the next start's first look, then dropped`);
+      bo.unread = unB;
+    }
     // A tap: its chat opens; a tag that is not ours is ignored.
     N6.sb.ui.home('chats'); await settle();
     OPEN.forEach((f) => f(`chat:${cy.did}`)); await settle(); await sleep(30); await N6.poll();
@@ -5442,6 +7230,55 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(said().slice(s0).join() === 'New message,2 new messages,New message,5 new messages', `one notification per chat (its tag), the count in it; reset when the chat opens; the page's unread when it has one (${said().slice(s0)})`);
       cy.unread = 0;
     }
+    // When a message notifies, and when its notification goes (the Android lifecycle: MainActivity tells the page
+    // {ev:"foreground", on}, sigeloLocal.foreground()). Seen = visible, in front, unlocked: only then is the open chat read and
+    // quiet. Not seen (Home, the small window): its message notifies and the chat is not read (no history fetch: no read mark,
+    // no seen receipt) until the app is back. A chat unread at the last look and not now: its notification cancelled; the
+    // whole unread list to the shell (notifyKeep) at the first look and at each return to the front.
+    {
+      const ND = [], KP = [], FG = { on: null, fns: [] };
+      const D = mk({ notify: async (o) => { ND.push(o); return {}; }, onOpen: () => {}, foreground: () => FG.on, onForeground: (f) => FG.fns.push(f), notifyKeep: async (o) => { KP.push(o); return { cancelled: 0 }; } });
+      const was = [bo.last, bo.unread, cy.last, cy.unread], seq0 = sandbox.seq;
+      bo.unread = 0; cy.unread = 0;
+      await settle(); await D.poll(); await D.poll();
+      const firstKeep = KP.length === 1 && Array.isArray(KP[0].keep) && Number.isSafeInteger(KP[0].before) && KP[0].before <= Date.now() && !KP[0].keep.includes(`chat:${bo.did}`);
+      const B = `chat:${bo.did}`, C = `chat:${cy.did}`;
+      const posts = (tag) => ND.filter((x) => !x.ask && !x.cancel && x.tag === tag).length, cancels = (tag) => ND.filter((x) => x.cancel === true && x.tag === tag).length;
+      const fetched = () => calls.filter(([m, p]) => m === 'GET' && p === `/api/messages?contact=${encodeURIComponent(bo.did)}&peek=1`).length;
+      let at = now() + 200;
+      const msg = async (c) => { c.last = { dir: 'in', text: 'never in a notification', at: at++ }; c.unread += 1; sandbox.seq = (sandbox.seq ?? 1) + 1; await D.poll(); await D.poll(); };
+      await D.sb.ui.go('chat', bo.did); await settle(); await D.poll();
+      // seen, that chat open: none; another chat's message: one.
+      FG.on = true;
+      const b0 = posts(B), c0 = posts(C), f0 = fetched();
+      await msg(bo);
+      const seenOpen = posts(B) === b0 && fetched() > f0;
+      bo.unread = 0; await D.poll();
+      await msg(cy);
+      const other = posts(C) === c0 + 1;
+      // Home (hidden, not in front), that chat open: its message notifies, the chat is not read meanwhile.
+      D.sb.document.hidden = true; FG.on = false;
+      const f1 = fetched(), cb0 = cancels(B);   // already: the chat's opening, and bo read on the screen above
+      await msg(bo);
+      const hiddenOpen = posts(B) === b0 + 1 && fetched() === f1;
+      // The small window (the page still visible, the activity not in front): the same.
+      D.sb.document.hidden = false;
+      await msg(bo);
+      const pip = posts(B) === b0 + 2 && fetched() === f1 && ND.filter((x) => x.tag === B && !x.cancel).at(-1).text === '2 new messages';
+      // Back in front: the chat read now (its history fetched), the unread list to the shell again.
+      FG.on = true; const k0 = KP.length;
+      for (const f of FG.fns) f(true);
+      await settle(); await D.poll();
+      const back = fetched() > f1 && KP.length === k0 + 1 && KP.at(-1).keep.includes(B) && KP.at(-1).keep.includes(C) && cancels(B) === cb0;
+      // Read (the page's read mark): its notification goes at the next look; cy read on another device: its own goes too.
+      bo.unread = 0; await D.poll();
+      const readHere = cancels(B) === cb0 + 1;
+      cy.unread = 0; await D.poll(); await D.poll();
+      const readElsewhere = cancels(C) === 1 && cancels(B) === cb0 + 1 && !ND.some((x) => JSON.stringify(x).includes('never in a notification'));
+      ok(firstKeep && seenOpen && other && hiddenOpen && pip && back && readHere && readElsewhere,
+        `notify decision: seen and open → none; another chat → one; hidden or in the small window with the chat open → one, the chat not read meanwhile; back → read, the unread list to the shell; read here or elsewhere → its notification cancelled once (${JSON.stringify([firstKeep, seenOpen, other, hiddenOpen, pip, back, readHere, readElsewhere])})`);
+      [bo.last, bo.unread, cy.last, cy.unread] = was; sandbox.seq = seq0;
+    }
     GR.groups.pop(); bump();
 
     // The GTK app's path: its bridge's notify op, a tap through globalThis.sigeloOpen.
@@ -5454,6 +7291,26 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     G6.sb.sigeloOpen?.(`chat:${bo.did}`); await settle(); await sleep(30); await G6.poll();
     ok(gp.length === 1 && gp[0].tag === `chat:${cy.did}` && gp[0].title === cy.name && gp[0].text === 'New message' && !JSON.stringify(gp).includes('secret') && typeof G6.sb.sigeloOpen === 'function'
       && G6.r.all().some((e) => e.className === 'who' && e.textContent.includes(bo.name)), `the GTK app: the bridge's notify op (name only), a tap through sigeloOpen opens the chat (${JSON.stringify(gp)})`);
+
+    // The desktop app's path (apps/desktop, platform-tauri.mjs over a fake Tauri invoke): sigeloDesktop's notify through the
+    // bridge (name only), the tray's line (status: online, unread), a tap through its onOpen; no browser Notification as well.
+    {
+      const TD = await import(pathToFileURL(join(HERE, 'platform-tauri.mjs')).href), TB = [];
+      const desk = TD.tauriDesktop(async (cmd, a) => { TB.push(a.msg); return { ok: true }; }, { origin: 'http://127.0.0.1:5001' });
+      const made = [];
+      class Note6 { static permission = 'granted'; constructor(t) { made.push(t); } close() {} }
+      const D6 = mk({ notify: undefined, onOpen: undefined }, { extra: { sigeloDesktop: desk, Notification: Note6 } });
+      D6.sb.document.hidden = true;
+      await settle(); await D6.poll(); await D6.poll();
+      cy.last = { dir: 'in', text: 'desk secret', at: now() + 25 }; cy.unread = 2;
+      await D6.poll();
+      const dn = TB.filter((m) => m.op === 'notify'), ds = TB.filter((m) => m.op === 'status').at(-1);
+      desk.open(`chat:${bo.did}`); await settle(); await sleep(30); await D6.poll();
+      ok(dn.length === 1 && dn[0].tag === `chat:${cy.did}` && dn[0].title === cy.name && /new message/i.test(dn[0].text) && !JSON.stringify(TB).includes('secret') && made.length === 0
+        && ds?.online === true && ds.unread >= 2 && D6.r.all().some((e) => e.className === 'who' && e.textContent.includes(bo.name)),
+        `the desktop app: sigeloDesktop's notify (name only, no browser Notification), the tray's line (${JSON.stringify(ds)}), a tap through its onOpen opens the chat (${JSON.stringify(dn)})`);
+      cy.unread = 0;
+    }
 
     // The in-app banner (any page: the Android one here, a locked then open tab below): a message for a chat that is not on
     // the screen → its name and count, a tap opens it; none for the open chat, a Quiet contact, the chat list at its top, a locked page.
@@ -5788,7 +7645,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const wrong = () => { PW.fails++; throw Object.assign(new Error('Wrong password.'), { check: 'words_password' }); };
     const words = {
       status: async (id) => { wc.push(['status', id]); return id === undefined ? { here: true, kept: PW.kept, iterations: 1000000 } : { here: false, kept: id === 'p1' && PW.kept }; },
-      reveal: async (p) => { wc.push(['reveal', p]); await sb3.sigeloLocal.unlock(); if (p !== PW.pw) wrong(); return { words: twenty5 }; },
+      reveal: async (p, l) => { wc.push(['reveal', p, l]); await sb3.sigeloLocal.unlock(); if (p !== PW.pw) wrong(); return { words: twenty5, lang: l === 'de' ? 'de' : 'en', name: l === 'de' ? 'Deutsch' : 'English' }; },
       change: async (o, n, r) => { wc.push(['change', o, n, r]); if (o !== PW.pw) wrong(); if (n !== r) throw Object.assign(new Error('The two passwords are not the same.'), { check: 'words_password_rule' }); PW.pw = n; return { kept: true }; },
       remove: async (p) => { wc.push(['remove', p]); if (p !== PW.pw) wrong(); PW.kept = false; return { kept: false }; },
       auth: async (id, p) => ({ password: p }),
@@ -5800,7 +7657,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const added = [];
     const profiles = { add: async (path) => { added.push(path); return { reload: true }; }, list: async () => JSON.parse(JSON.stringify(P3)), remove: async (id, o) => { removed.push([id, o]); if (o.password !== PW.pw) throw Object.assign(new Error('Wrong password.'), { check: 'words_password' }); return { reload: true }; } };
     const seatSnap = () => ({ ...snap(), me: { ...snap().me, seat: { holder: 'laptop', epoch: 1, here: false } } });
-    const sb3 = { ...sandbox, document: docOf(root3), setInterval: (f, ms) => { iv3.push([f, ms]); return iv3.length; }, history: { replaceState() {}, pushState() {}, back() {} }, sigeloUiTest: undefined,
+    const sb3 = { ...sandbox, document: docOf(root3), setInterval: (f, ms) => { iv3.push([f, ms]); return iv3.length; }, history: { replaceState() {}, pushState() {}, back() {} }, sigeloUiTest: (x) => { sb3.ui = x; },
       sigeloLocal: { ...sandbox.sigeloLocal, profiles, words, backup, async secure(on) { secure.push(on); },
         async call(method, path, b) { posted.push([method, path, b]); const f = { 'GET /api/state': PW.standby ? seatSnap : snap, 'GET /api/agents/workers': () => ({ keeper: true, seat: 'here', workers: [] }), 'GET /api/me': () => ({ did: 'did:sigelo:zA', original: 'did:sigelo:zA', recovery: 'set', key: 'browser', relay: 'relay.sigelo.ai', retention_days: 7, erase: '', restored: { on: '2026-11-03', keeper: 1, seat: 'here' } }),
           'GET /api/groups': () => ({ tier: GR.tier, groups: [], notices: [] }), 'POST /api/seat/take': () => { if (b?.password !== PW.pw) throw Object.assign(new Error('Wrong password.'), { check: 'words_password' }); return { seat: 'here', holder: 'phone', epoch: 2 }; } }[`${method} ${path.split('?')[0]}`];
@@ -5838,8 +7695,27 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const shown = root3.all().some((e) => e.tagName === 'OL') && secure.at(-1) === true && K.aria('Close', 'BUTTON') && !K.aria('Back', 'BUTTON');
     await K.aria('Close', 'BUTTON').click(); await settle(); await poll3();
     ok(shown && secure.at(-1) === false && !twenty5.some((w) => root3.textContent.includes(w)), 'Show: shown, the top bar\'s Back becomes Close (the mock\'s); leaving by it hides them too (FLAG_SECURE off)');
+    // The words' language (design/words-l10n.md W2): reveal asked for the page's Monero list, its name said beside the words;
+    // Polish (no Monero list): English, and the note why.
+    {
+      const files = { de: { lang: 'de', name: 'Deutsch', dir: 'ltr', strings: {} }, pl: { lang: 'pl', name: 'Polski', dir: 'ltr', strings: {} } }, fw = sb3.fetch;
+      sb3.fetch = async (url) => { const m = /\/i18n\/([a-z-]+)\.json$/.exec(String(url)); return m && files[m[1]] ? { ok: true, json: async () => JSON.parse(JSON.stringify(files[m[1]])) } : fw(url); };
+      sb3.ui.i18n.add('de', 'Deutsch', 'ltr'); sb3.ui.i18n.add('pl', 'Polski', 'ltr');
+      const said = (k) => root3.all().find((e) => e.attrs[k] !== undefined)?.textContent ?? null;
+      for (const [tag, asked, line, note] of [['', 'en', 'Your words are in English', null], ['de', 'de', 'Your words are in Deutsch', null], ['pl', 'en', 'Your words are in English', 'Shown in English: Monero has no polski list.']]) {
+        await sb3.sigeloI18n.choose(tag); await settle();
+        await b3('Show my 25 words').click(); await settle();
+        K.field('Words password').value = PW.pw; await b3('Unlock and show').click(); await settle(); await poll3();
+        ok(K.h1() === 'Your 25 words' && wc.at(-1)?.[0] === 'reveal' && wc.at(-1)[2] === asked && said('data-words-lang') === line && said('data-words-note') === note,
+          `Show in ${tag || 'English'}: reveal asked for ${asked}; "${line}"${note ? `, "${note}"` : ', no note'} (${said('data-words-lang')}; ${said('data-words-note')})`);
+        await b3('Done').click(); await settle(); await poll3();
+      }
+      await sb3.sigeloI18n.choose(''); await settle(); sb3.fetch = fw;
+    }
     await root3.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Change the password')).click(); await settle(); await poll3();
     K.field('Current password').value = 'nope'; K.field('New password').value = 'battery staple'; K.field('Repeat it').value = 'battery staple';
+    ok([K.field('Current password'), K.field('New password'), K.field('Repeat it')].map((e) => e?.attrs.autocomplete).join() === 'current-password,new-password,new-password',
+      'Change: autofill by the field, not its words (the old one current-password; New password and Repeat it new-password)');
     await b3('Save').click(); await settle();
     ok(has3('Wrong password.') && PW.pw === 'correct horse', 'Change: the old password asked, a wrong one refused');
     K.field('Current password').value = 'correct horse';
@@ -6602,6 +8478,235 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     }
     for (const P of [A, B]) P.line.close();
   }
+  // ---- Storage (design/storage.md, UI-API.md "Storage"): Settings → Storage (totals by kind, Free space…, the rules, the chats
+  // by size, Delete for both), a chat's storage (Free on all my devices, its own rule, Also delete the messages → Clear on all
+  // my devices), the chat's stub (Get again), a contact's Get again request (Send it), their Delete for both proposal (Allow),
+  // a held message's Delete with its three scopes (Everywhere greyed with its hint while consent is off), Chat settings'
+  // Storage row, the Delete for both switch (propose, off) and Clear this chat's scopes; walked by taps from the first screen.
+  {
+    const bo = G_.contacts.find((c) => c.name === 'bo') ?? G_.contacts[0], t0 = now() - 300;
+    const ST_ = { rules: { days: 0, cap: 0 }, keep: 'rules' };
+    const mediaOf = () => ({ photos: 8e8, camera: 1e8, videos: 2e8, voice: 5e7, music: 0, gifs: 0, files: 4.8e7, other: 0 });
+    const chatOut = () => ({ did: bo.did, name: bo.name, total: 9e8, messages: 1e6, media: mediaOf(), files: 12, freed: 1, keep: ST_.keep, both: bo.both ?? 'off' });
+    const was = Object.fromEntries(Object.keys(routes).filter((k) => k.includes('/api/storage')).map((k) => [k, routes[k]]));
+    Object.assign(routes, {
+      'GET /api/storage': () => ({ can_free: true, standby: false, here: { total: 1.2e9, messages: 2e6, media: mediaOf(), groups: 0 }, chats: [chatOut()], rules: { ...ST_.rules }, last: null,
+        both: (bo.both ?? 'off') === 'off' ? [] : [{ did: bo.did, name: bo.name, state: bo.both }] }),
+      'GET /api/storage/chat': () => chatOut(),
+      'POST /api/storage/free': (b) => ({ where: b.where, chat: b.contact ?? null, files: 3, freed: 1.2e9 }),
+      'POST /api/storage/delete': (b) => (b.where === 'everywhere' && bo.both !== 'on' ? { __error: { check: 'both_off', message: 'Delete for both is not on' } } : { where: b.where, chat: b.contact, deleted: b.n?.length ?? 5, freed: 0 }),
+      'POST /api/storage/rules': (b) => { Object.assign(ST_.rules, b); return { rules: { ...ST_.rules } }; },
+      'POST /api/storage/keep': (b) => { ST_.keep = b.keep; return { chat: b.contact, keep: b.keep }; },
+      'POST /api/storage/both': (b) => { bo.both = { propose: 'mine', accept: 'on', decline: 'off', off: 'off' }[b.do]; return { contact: b.contact, both: bo.both }; },
+      // Get again (design/storage.md §6): my devices first (devices_asked), the contact only by where: contact.
+      'POST /api/storage/again': (b) => {
+        const m = MSGS[bo.did].find((x) => x.n === b.n);
+        if (b.where === 'contact') { m.get_again = 'asked'; delete m.get_again_silent; return { state: 'asked', from: bo.name }; }
+        m.get_again = 'devices_asked'; sandbox.seq += 1; return { state: 'devices_asked' };
+      },
+      'POST /api/storage/again/answer': (b) => ({ contact: b.contact, n: b.n, state: b.send ? 'sent' : 'declined' }),
+    });
+    const msgsWas = MSGS[bo.did] ?? [], base = { status: null, code: null, detail: null, link: null };
+    // bo's proposal and his Get again request as a real seat's page (apps/contact/page.mjs) writes them, and as a real standby's
+    // page shows them from that seat's mirror (design/storage.md §3): GET /api/messages of each, never written by hand here.
+    const real = await (async () => {
+      const { makePage } = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'page.mjs')).href), { makeStandby } = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'standby.mjs')).href);
+      const SYx = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'sync.mjs')).href);
+      const OP = 'did:sigelo:zSeatLaptop11', SBD = 'did:sigelo:zStandbyPh11', BO = 'did:sigelo:zBo2222222', box = { [OP]: [], [SBD]: [] }, devBox = { [SBD]: [] }, evs = {};
+      const node = (me, seat) => {
+        const hist = { t: '' }, dat = { t: null };
+        const X = { list: () => ({ in: [], out: [] }), forget: () => ({}), accept: () => null, prepare: async () => ({}), sendTo: async () => ({}), settings: () => ({}), torCaps: async () => ({}), torConfig: () => ({}), loadRtc: async () => null };
+        const rc = { relay: 'relay.test', filesDir: `${me}/files`, platform: { files: { read: () => null, remove() {}, write() {} } },
+          contacts: () => ({ contacts: seat ? [{ did: BO, name: 'bo', chain: [BO], revoked: false, pair: 'p' }] : [], invites: [], answers: [], failed: [], renewing: [], publics: [] }),
+          inbox: async () => ({ messages: box[me].splice(0), events: [], dropped: {} }), takeDevices: () => (devBox[me] ?? []).splice(0), takeCalls: () => [],
+          send: async () => ({ status: 'sent' }), mirrorTo: () => (seat ? [SBD] : []),
+          ...(seat && { mirrorItems: (items) => { devBox[SBD].push({ from: OP, label: 'sigelo-device/1', content: { v: 'sigelo-device/1', typ: 'mirror', seq: 1, items } }); evs[SBD]?.({ type: 'device' }); return items.length; } }) };
+        const carrier = new Proxy(rc, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => undefined) });
+        let text = null;
+        if (!seat) { const st = SYx.emptyStore(OP); SYx.merge(st, [{ k: `contact/${BO}`, t: now(), by: OP, val: { name: 'bo', tier: 'friend', did: BO } }], { now: now() }); text = JSON.stringify(st); }
+        const page = makePage({ makeCarrier: (onEvent) => { evs[me] = onEvent; return carrier; }, link: {}, linksFile: `${me}.links.json`, codeKind: () => 'invite', unlogged: /^$/,
+          store: { readHistory: () => hist.t, append: (l) => { hist.t += l; }, clearHistory: () => { hist.t = ''; }, readData: () => dat.t, writeData: (t) => { dat.t = t; } },
+          hooks: { me: () => ({ did: me, original: me, chain: [me] }), defer: (f) => setTimeout(f, 0), every: () => null, dropFiles: true,
+            transfers: { lib: X, identity: `${me}.json`, make: () => ({ st: (f) => f({ out: {} }), kick: async () => {}, superseded() {} }), discard: async () => true, pick: async () => null },
+            ...(!seat && { standby: (raw) => makeStandby({ carrier: raw, self: () => me, operator: () => OP, records: { read: () => text, write: (t) => { text = t; } }, seat: () => ({ name: 'laptop' }) }) }) } });
+        return { page, get: async () => (await page.dispatch('GET', new URL(`http://127.0.0.1/api/messages?contact=${encodeURIComponent(BO)}`)))[1].messages };
+      };
+      const Se = node(OP, true), Sb = node(SBD, false);
+      // The seat holds plan.pdf (its kept doc): the card offers Send it there.
+      Se.page.record({ kind: 'out', did: BO, label: 'sigelo-file/0', text: 'File: plan.pdf', file: { name: 'plan.pdf', size: 1000, sha256: 'b'.repeat(64), via: null, transfer: null }, status: 'sent', at: now() - 60, doc: 'doc-plan' });
+      box[OP].push({ id: 'p0000001', from: BO, name: 'bo', label: 'sigelo-both/0', content: { do: 'propose' }, iat: t0 + 2 }, { id: 'a0000001', from: BO, name: 'bo', label: 'sigelo-again/0', content: { do: 'ask', sha256: 'b'.repeat(64), name: 'plan.pdf' }, iat: t0 + 3 });
+      for (const w of [Se, Sb]) { await w.page.drain(); await new Promise((r) => setTimeout(r, 5)); await w.page.serial(async () => {}); }
+      const pickL = (l) => l.filter((m) => m.both || m.again).map(({ dir, text, label, both, again, iat }) => ({ dir, text, label, iat, ...(both && { both }), ...(again && { again }) }));
+      return { seat: pickL(await Se.get()), standby: pickL(await Sb.get()) };
+    })();
+    ok(real.seat.length === 2 && real.standby.length === 2 && real.standby.map((m) => m.text).join() === real.seat.map((m) => m.text).join() && real.seat[1].again?.have === true && real.standby[1].again?.have === false,
+      `Storage walk data: bo's proposal and Get again request from a real seat page, and mirrored to a real standby page, the same lines (${JSON.stringify(real)})`);
+    const realAt = (x, n) => ({ n, at: t0 + n - 90, ...x, ...base });
+    MSGS[bo.did] = [...msgsWas,
+      { n: 91, dir: 'in', at: t0 + 1, iat: t0 + 1, text: 'Photo', label: 'sigelo-photo/0', ...base, photo: { type: 'image/jpeg', data: '/9j/', w: 4, h: 3, sha256: 'a'.repeat(64), size: 4_000_000, name: 'IMG_1.jpg' }, freed: t0 + 5, get_again: null },
+      realAt(real.seat[0], 92), realAt(real.seat[1], 93),
+      { n: 94, dir: 'in', at: t0 + 4, iat: t0 + 4, text: 'see you at noon', label: '', ...base },
+      // Freed on all my devices and every one acknowledged it: the contact step at once.
+      { n: 95, dir: 'in', at: t0 + 5, iat: t0 + 5, text: 'file old.pdf', label: 'sigelo-file/0', ...base, file: { name: 'old.pdf', size: 2000, sha256: 'c'.repeat(64), via: 'relay', transfer: null }, freed: t0 + 6, get_again: null, get_again_where: 'contact' }];
+    bo.both = 'theirs';
+    const REACH = [];
+    let taps = 0;
+    const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; await el.click(); await settle(); await poll(); await settle(); };
+    // A tap that opens a confirm (its handler waits for the answer): not awaited.
+    const tapAsk = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; void el.click(); await settle(); await settle(); };
+    const fromStart = async () => { taps = 0; sandbox.ui.home('chats'); await settle(); await poll(); };
+    const reached = (feature, path, okv) => { REACH.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps from Chats (${path}) (${h1()})`); };
+    const posted = (p, f = () => true) => calls.some(([m, x, b]) => m === 'POST' && x === p && f(b ?? {}));
+    const by = (attr, v) => root.all().find((e) => e.attrs[attr] === v);
+    const sbtnT = (re) => sheet()?.all().find((e) => e.tagName === 'BUTTON' && re.test(e.textContent));
+    const sel = (label) => root.all().find((e) => e.tagName === 'SELECT' && e.attrs['aria-label'] === label);
+    const toSettings = async () => { await fromStart(); await tap(tabBtn('me'), 'Me'); await tap(aria('Settings', 'BUTTON'), 'Settings'); };
+    const openChat = async () => { await fromStart(); await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat'); };
+    const holdMsg = async (n) => { taps++; fire(by('data-n', String(n)), 'contextmenu'); await settle(); };
+    try {
+      sandbox.seq += 1; await poll(); await poll();
+      // Settings → Storage: the device's total, its kinds, the chats by size, the rules, Delete for both.
+      await toSettings();
+      const sRow = by('data-set-storage', '');
+      ok(/1\.2 GB on this (phone|computer)/.test(sRow?.textContent ?? ''), `Settings: a Storage row with this device's total (${sRow?.textContent})`);
+      await tap(sRow, 'Storage');
+      reached('Storage: totals on this device', 'Me, Settings, Storage', h1() === 'Storage' && by('data-sto-total', String(1.2e9)) !== undefined && ['photos', 'camera', 'videos', 'voice', 'files'].every((k) => by('data-sto-kind', k))
+        && !by('data-sto-kind', 'music') && has('Messages') && has('Camera shots') && by('data-sto-chat', bo.did)?.textContent.includes('900 MB'));
+      await tap(btn('Free space…'), 'Free space…');
+      const freeB = sbtnT(/^Free 1\.2 GB on this (phone|computer)$/);
+      ok(sh1() === 'Free space' && freeB && freeB.className.includes('danger') && sbtnT(/^Free on all my devices$/) && sheet().textContent.includes('This cannot be undone.') && !sbtnT(/Also delete the messages/),
+        'Free space: a sheet naming the size and the device, red, "This cannot be undone"; on all my devices too; no "Also delete the messages" for every chat');
+      await tap(freeB, 'Free 1.2 GB');
+      reached('Free on this device (every chat)', 'Me, Settings, Storage, Free space…, Free 1.2 GB on this phone', posted('/api/storage/free', (b) => b.where === 'here' && b.contact === undefined) && sheet()?.textContent.includes('Freed 1.2 GB'));
+      await tap(sbtnT(/^Done$/), 'Done');
+      const keepS = sel('Keep media');
+      taps++; keepS.value = '30'; fire(keepS, 'change'); await settle(); await poll();
+      const capS = sel('Size limit');
+      taps++; capS.value = '5'; fire(capS, 'change'); await settle(); await poll();
+      reached('Auto-free rules: keep media 30 days, size limit 5 GB', 'Me, Settings, Storage, Keep media, Size limit', posted('/api/storage/rules', (b) => b.days === 30) && posted('/api/storage/rules', (b) => b.cap === 5) && has('Oldest media goes first.'));
+      ok(by('data-sto-both', bo.did)?.textContent.includes('bo asks') && has('Off for every chat until you and the other person both turn it on'), 'Storage: Delete for both explained; bo\'s proposal listed');
+      await tap(by('data-sto-chat', bo.did), 'bo\'s storage');
+      reached('A chat\'s storage', 'Me, Settings, Storage, bo', h1() === 'Storage' && by('data-sto-chat-total', String(9e8)) !== undefined && has('1 file removed from this'));
+      await tap(btn('Free space…'), 'Free space… (chat)');
+      await tap(sbtnT(/^Free on all my devices$/), 'Free on all my devices');
+      reached('Free on all my devices (one chat)', 'Me, Settings, Storage, bo, Free space…, Free on all my devices', posted('/api/storage/free', (b) => b.where === 'all' && b.contact === bo.did) && sheet()?.textContent.includes('Your other devices free theirs'));
+      await tap(sbtnT(/^Done$/), 'Done');
+      const kS = sel('Keep this chat\'s media');
+      taps++; kS.value = 'forever'; fire(kS, 'change'); await settle(); await poll();
+      reached('A chat\'s own rule (keep forever)', 'Me, Settings, Storage, bo, Keep this chat\'s media', posted('/api/storage/keep', (b) => b.contact === bo.did && b.keep === 'forever'));
+      await tap(btn('Free space…'), 'Free space… (chat)');
+      await tap(sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Also delete the messages…'), 'Also delete the messages…');
+      ok(sh1() === 'Clear this chat?' && by('data-clear', 'everywhere')?.attrs['aria-disabled'] === 'true' && by('data-clear', 'everywhere').textContent.includes('Needs Delete for both in Chat settings'),
+        'Also delete the messages: the chat\'s three scopes; everywhere greyed with its hint (consent not on)');
+      await tap(by('data-clear', 'all'), 'Clear on all my devices');
+      reached('Also delete the messages: on all my devices', 'Me, Settings, Storage, bo, Free space…, Also delete the messages…, Clear on all my devices', posted('/api/storage/delete', (b) => b.where === 'all' && b.contact === bo.did && b.n === undefined));
+      // The chat: the stub and Get again; the request card; the proposal line.
+      await openChat();
+      const stub = by('data-freed', '91');
+      ok(stub?.textContent.includes('IMG_1.jpg') === false && stub?.textContent.includes('Photo') && /Removed from this (phone|computer)/.test(stub.textContent) && stub.textContent.includes('4.0 MB'), `the stub: Photo, "Removed from this phone · 4.0 MB" (${stub?.textContent})`);
+      // Get again: my devices first, no confirm (nothing leaves them); the stub says it is asking.
+      const nConf = calls.length;
+      await tap(stub.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Get again'), 'Get again');
+      reached('Get again: asking my other devices', 'Chats, bo, Get again', posted('/api/storage/again', (b) => b.contact === bo.did && b.n === 91 && b.where === undefined) && !sheet());
+      await openChat();
+      const st1 = by('data-freed', '91');
+      ok(st1?.all().find((e) => e.attrs['data-again-st'] === 'devices_asked')?.textContent === 'Asking your other devices…' && !st1.all().some((e) => e.tagName === 'BUTTON')
+        && !calls.slice(nConf).some(([m, x, b]) => m === 'POST' && x === '/api/storage/again' && b?.where === 'contact'),
+      `the stub: "Asking your other devices…", no button; the contact not asked (${st1?.textContent})`);
+      // None of my devices holds it (two did not answer): said plainly, the contact as the next step.
+      Object.assign(MSGS[bo.did].find((x) => x.n === 91), { get_again: 'devices_none', get_again_silent: 2 }); sandbox.seq += 1;
+      await openChat();
+      const st2 = by('data-freed', '91'), askB = st2?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask bo');
+      ok(st2?.all().find((e) => e.attrs['data-again-st'] === 'devices_none')?.textContent === 'No copy on your devices' && st2.all().find((e) => e.attrs['data-again-silent'] === '2')?.textContent === '2 of your devices did not answer' && askB,
+        `the stub: "No copy on your devices", "2 of your devices did not answer", Ask bo (${st2?.textContent})`);
+      ok(st2.all().filter((e) => e.tagName === 'SMALL').every((e) => e.textContent.length <= 40), 'the stub\'s lines fit 40 columns');
+      await tapAsk(askB, 'Ask bo');
+      ok(sh1() === 'Ask bo for it again?' && sheet().textContent.includes('bo sees your request for IMG_1.jpg'), 'Ask bo: a confirm says bo sees the request');
+      await tap(sbtnT(/^Ask bo$/), 'Ask bo (confirm)');
+      reached('Get again: the contact step after my devices', 'Chats, bo, Get again, Ask bo, Ask bo', posted('/api/storage/again', (b) => b.contact === bo.did && b.n === 91 && b.where === 'contact'));
+      await openChat();
+      ok(by('data-freed', '91')?.all().find((e) => e.attrs['data-again-st'] === 'asked')?.textContent === 'Asked bo for it', 'the stub: "Asked bo for it"');
+      // Freed on all my devices, all acknowledged: no Get again, the contact step directly.
+      const st5 = by('data-freed', '95');
+      ok(st5 && !st5.all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Get again') && st5.all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask bo'), `freed on all my devices: Ask bo at once (${st5?.textContent})`);
+      await tapAsk(st5.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask bo'), 'Ask bo');
+      await tap(sbtnT(/^Ask bo$/), 'Ask bo (confirm)');
+      reached('Get again: the contact step at once (freed on all my devices)', 'Chats, bo, Ask bo, Ask bo', posted('/api/storage/again', (b) => b.n === 95 && b.where === 'contact'));
+      await openChat();
+      const card = by('data-again', '93');
+      ok(card?.textContent.includes('bo asks for plan.pdf again'), 'a Get again request: "bo asks for plan.pdf again"');
+      await tap(card.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Send it'), 'Send it');
+      reached('Answer a Get again request (Send it)', 'Chats, bo, Send it', posted('/api/storage/again/answer', (b) => b.n === 93 && b.send === true));
+      await openChat();
+      const line = root.all().find((e) => e.attrs['data-both'] === 'propose');
+      ok(line?.textContent.includes('bo asks to turn on Delete for both'), `the proposal's line, with Allow and Decline (${line?.textContent})`);
+      await tapAsk(line.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Allow'), 'Allow');
+      ok(sh1() === 'Allow Delete for both?' && sheet().textContent.includes('either of you can delete any message of this chat on both sides'), 'Allow: a confirm says what it allows');
+      await tap(sbtnT(/^Allow$/), 'Allow (confirm)');
+      reached('Delete for both: accept their proposal', 'Chats, bo, Allow, Allow', posted('/api/storage/both', (b) => b.do === 'accept') && bo.both === 'on');
+      // Hold a message → Delete → three scopes; consent on: Everywhere red and live.
+      await openChat(); await holdMsg(94);
+      await tap(by('data-msg-delete', '94'), 'Delete');
+      const rowsDel = ['here', 'all', 'everywhere'].map((w) => by('data-del', w));
+      ok(sh1() === 'Delete this message?' && rowsDel.every(Boolean) && rowsDel.map((e) => e.all().find((x) => x.tagName === 'B').textContent).join('|').match(/^Delete on this (phone|computer)\|Delete on all my devices\|Delete everywhere$/)
+        && rowsDel[2].attrs['aria-disabled'] === 'false' && rowsDel.every((e) => e.all().some((x) => x.className === 'danger')),
+        `Delete: one entry, then exactly three scopes in order, all red; Everywhere live with consent on (${rowsDel.map((e) => e?.textContent).join(' | ')})`);
+      await tap(rowsDel[2], 'Delete everywhere');
+      reached('Delete a message everywhere (consent on)', 'Chats, bo, hold, Delete, Delete everywhere', posted('/api/storage/delete', (b) => b.where === 'everywhere' && b.n?.[0] === 94));
+      // Chat settings: the Storage row; the Delete for both switch off; then the message's Everywhere greyed.
+      await openChat();
+      await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'who'), 'the chat\'s name');
+      ok(h1() === 'Chat settings' && by('data-chat-storage', bo.did)?.textContent.includes('900 MB on this'), 'Chat settings: a Storage row with this chat\'s size');
+      const sw = aria('Delete for both', 'INPUT');
+      ok(sw?.checked === true && has('On: either of you can delete any message on both sides'), 'Chat settings: Delete for both, on');
+      taps++; sw.checked = false; fire(sw, 'change'); await settle();
+      await tap(sbtnT(/^Switch off$/), 'Switch off');
+      reached('Delete for both: switch off', 'Chats, bo, its name, Delete for both, Switch off', posted('/api/storage/both', (b) => b.do === 'off') && bo.both === 'off');
+      await tap(by('data-chat-storage', bo.did), 'Storage (Chat settings)');
+      reached('A chat\'s storage from Chat settings', 'Chats, bo, its name, Storage', h1() === 'Storage' && by('data-sto-chat-total', String(9e8)) !== undefined);
+      await openChat(); await holdMsg(94);
+      await tap(by('data-msg-delete', '94'), 'Delete');
+      const ev = by('data-del', 'everywhere');
+      ok(ev?.attrs['aria-disabled'] === 'true' && ev.textContent.includes('Needs Delete for both in Chat settings') && !ev.on.click?.length, 'consent off: Delete everywhere greyed, its one-line hint, no action');
+      await tap(by('data-del', 'here'), 'Delete on this phone');
+      reached('Delete a message on this device', 'Chats, bo, hold, Delete, Delete on this phone', posted('/api/storage/delete', (b) => b.where === 'here' && b.n?.[0] === 94));
+      await openChat(); await holdMsg(94);
+      await tap(by('data-msg-delete', '94'), 'Delete');
+      await tap(by('data-del', 'all'), 'Delete on all my devices');
+      reached('Delete a message on all my devices', 'Chats, bo, hold, Delete, Delete on all my devices', posted('/api/storage/delete', (b) => b.where === 'all' && b.n?.[0] === 94));
+      // Propose from Chat settings; Clear this chat's scopes under More.
+      await openChat();
+      await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'who'), 'the chat\'s name');
+      const sw2 = aria('Delete for both', 'INPUT');
+      taps++; sw2.checked = true; fire(sw2, 'change'); await settle();
+      ok(sh1() === 'Ask bo to turn on Delete for both?', 'the switch on: a confirm that says what both agree to');
+      await tap(sbtnT(/^Ask bo$/), 'Ask bo');
+      reached('Delete for both: propose', 'Chats, bo, its name, Delete for both, Ask bo', posted('/api/storage/both', (b) => b.do === 'propose') && root.all().find((e) => e.attrs['data-both-row'] === 'mine')?.textContent.includes('Asked bo. Waiting for an answer.'));
+      const more = root.all().find((e) => e.attrs['data-chat-more'] === bo.did);
+      more.open = true;
+      await tap(by('data-chat-clear', bo.did), 'Clear this chat');
+      ok(sh1() === 'Clear this chat?' && by('data-clear', 'here') && by('data-clear', 'everywhere')?.attrs['aria-disabled'] === 'true', 'Clear this chat: three scopes; everywhere greyed while consent waits');
+      await tap(by('data-clear', 'all'), 'Clear on all my devices');
+      reached('Clear this chat on all my devices', 'Chats, bo, its name, More, Clear this chat, Clear on all my devices', posted('/api/storage/delete', (b) => b.where === 'all' && b.n === undefined));
+      // The same chat on a standby (the mirrored lines): the proposal and the request shown, answered on the seat.
+      const seatMsgs = MSGS[bo.did];
+      MSGS[bo.did] = [...msgsWas, realAt(real.standby[0], 92), realAt(real.standby[1], 93)];
+      bo.both = 'theirs'; sandbox.standby = { seat: 'laptop', waiting: 0, seen: now() }; sandbox.seq += 1;
+      try {
+        await openChat();
+        const sLine = root.all().find((e) => e.attrs['data-both'] === 'propose'), sCard = by('data-again', '93');
+        ok(sLine?.textContent.includes('bo asks to turn on Delete for both') && sLine.textContent.includes('Answer on laptop') && !sLine.all().some((e) => e.tagName === 'BUTTON')
+          && sCard?.textContent.includes('bo asks for plan.pdf again') && sCard.textContent.includes('Answer on laptop') && !sCard.all().some((e) => e.tagName === 'BUTTON'),
+          `a standby: the mirrored proposal and Get again request shown, "Answer on laptop", no buttons (${sLine?.textContent} | ${sCard?.textContent})`);
+      } finally { delete sandbox.standby; MSGS[bo.did] = seatMsgs; sandbox.seq += 1; }
+      ok(REACH.every(([, , , v]) => v), `Storage walk: every action reachable (${REACH.filter(([, , , v]) => !v).map(([f]) => f).join(', ') || 'all'})`);
+      if (process.env.SIGELO_REACH) for (const [f, n, p] of REACH) console.log(`REACH | ${f} | ${n} | ${p}`);
+    } finally {
+      MSGS[bo.did] = msgsWas; delete bo.both;
+      for (const k of Object.keys(routes)) if (k.includes('/api/storage')) delete routes[k];
+      Object.assign(routes, was);
+    }
+  }
 }
 
 // ================================================================ 3. router.mjs against the relay
@@ -6799,8 +8904,8 @@ try {
   await node.inbox({ wait: 1 });
   const paired = await until(async () => (await call(A, 'GET', '/api/state')).body.groups.contacts.some((c) => c.did === CY.did));
   const cyRow = (await call(A, 'GET', '/api/state')).body.groups.contacts.find((c) => c.did === CY.did);
-  ok(paired && cyRow.name === 'cy' && cyRow.words === node.contacts().contacts[0].fingerprint, `pair: the Node agent accepted the app's short code; both hold the same four words (${acc.status})`);
-  ok(Object.keys(cyRow).sort().join() === 'busy,busy_n,can_call,can_call_set,current_did,did,host,kin,kind,kind_set,last,last_seen,link,local,mine,name,name_from,not_collected,notifications,notify,online,online_since,ours,pair,picture,picture_local,presence,queued,re_pair,relay,seen_upto,status,story_new,tags,tier,unread,via,waiting,words,words_checked',
+  ok(paired && cyRow.name === 'cy' && cyRow.words === node.contacts().contacts[0].fingerprint && /^\d{4} \d{4} \d{4} \d{4}$/.test(cyRow.words_n), `pair: the Node agent accepted the app's short code; both hold the same four words, the page their numbers too (${acc.status}, ${cyRow.words_n})`);
+  ok(Object.keys(cyRow).sort().join() === 'both,busy,busy_n,can_call,can_call_set,current_did,did,host,kin,kind,kind_set,last,last_seen,link,local,mine,name,name_from,not_collected,notifications,notify,online,online_since,ours,pair,picture,picture_local,presence,queued,re_pair,relay,seen_upto,status,story_new,tags,tier,unread,via,waiting,words,words_checked,words_n',
     `a contact in groups: UI-API.md's keys (${Object.keys(cyRow).sort()})`);
   ok(await until(async () => (await call(A, 'GET', '/api/state')).body.me.online), 'GET /api/state: online once paired, the session up (MQTT.js over WebSocket, proof of work in the worker)');
   ok((await call(A, 'GET', '/api/state')).body.pending.paired.some((x) => x.id === inv.body.id && x.paired === CY.did), 'GET /api/state: pending.paired names the invite that paired');
@@ -6983,6 +9088,11 @@ try {
   await node.send('ada', { ...CAPS, session: SESS }, { label: 'sigelo-host-caps/0' });
   ok(await until(async () => (await cyAt())?.host?.session?.folder === '/home/op/p') && (await cyAt()).host.dirs?.id === hd.body.id && (await cyAt()).host.login_ev?.state === 'done',
     'session card: caps again: the answers kept beside the new caps');
+  await node.send('ada', { ...CAPS, idle: true, version: '0.1.25', fields: [{ ...CAPS.fields[0], run: 'claude-opus-5-5' }, CAPS.fields[1]],
+    session: { ...SESS, info: [{ key: 'tools', label: 'Tools', value: '1', items: ['Bash'], off: 'Set in Claude Code on its computer' }, { key: 'x', value: 'no label' }] } }, { label: 'sigelo-host-caps/0' });
+  ok(await until(async () => (await cyAt())?.host?.version === '0.1.25') && (await cyAt()).host.idle === true && (await cyAt()).host.fields[0].run === 'claude-opus-5-5'
+    && JSON.stringify((await cyAt()).host.session.info) === '[{"key":"tools","label":"Tools","value":"1","items":["Bash"],"off":"Set in Claude Code on its computer"}]' && await nIn() === m0,
+    `agent settings (2026-12-08): the caps' version, idle, a field's run and session.info kept (a malformed fact dropped), no message (${JSON.stringify((await cyAt())?.host?.session?.info)})`);
   ok((await call(A, 'GET', '/api/state')).body.groups.contacts.find((c) => c.did === CY.did).unread === 0, 'read once shown: unread 0');
   // Read marks (0.1.19, carrier.mjs read): the agent's reader took the page's message, so its carrier sends the mark by
   // code, once; the page shows ✓✓ on it.
@@ -7018,6 +9128,22 @@ try {
     ok(back?.re?.n === outN?.n && back.re.dir === 'out' && back.re.text === 'answering that', `GET /api/messages: a reply's re {n, dir, text}: the page's own message it answers (${JSON.stringify(back?.re)})`);
     // The seen receipt these reads owe goes now, not inside the held commit below.
     await sleep(2000);
+  }
+  {
+    // A sign-in code pasted in the chat (2026-12-09; sigelo-agent-host.ts codeMark): the agent's code_sent carries its mark; the
+    // page's own message of it reads "(login code, used)" and the history file no longer holds the code; other messages stay.
+    const CODE = 'Zq7xLm2Pq9Rt4Vw8Yb3Nc6Hd1Fg5Jk0#St4teAbCdEfGhIjKlMnOpQrStUv', PG = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'page.mjs')).href);
+    await call(A, 'POST', '/api/send', { to: CY.did, text: 'keep this one' });
+    await call(A, 'POST', '/api/send', { to: CY.did, text: ` ${CODE}\n` });
+    await node.send('ada', { state: 'code_sent', redact: PG.loginCodeMark(CODE) }, { label: 'sigelo-host-login/0' });
+    const msgs = async () => (await call(A, 'GET', `/api/messages?contact=${encodeURIComponent(CY.did)}`)).body.messages;
+    const hist = () => new TextDecoder().decode(A.platform.files.read('app/me.local.history.jsonl') ?? new Uint8Array(0));
+    ok(await until(async () => (await msgs()).some((m) => m.redacted === 'login_code')) && (await msgs()).filter((m) => m.redacted).length === 1 && (await msgs()).find((m) => m.redacted).text === '(login code, used)'
+      && (await msgs()).some((m) => m.text === 'keep this one') && !JSON.stringify(await msgs()).includes(CODE.slice(0, 16)) && !hist().includes(CODE.slice(0, 16)) && hist().includes('keep this one')
+      && (await cyAt())?.host?.login_ev?.state === 'code_sent' && PG.loginEvOf({ state: 'code_sent', redact: 'xyz' }) === null && PG.loginEvOf({ state: 'done', redact: 'a'.repeat(16) })?.redact === undefined,
+      `a pasted login code: the agent's code_sent {redact} → the page's message of it reads "(login code, used)", the code gone from the history file too; a malformed mark refused (${JSON.stringify((await msgs()).slice(-3))})`);
+    // The page's receipts say fold: true (it folds a hosted agent's progress lines): the agent's carrier keeps fold_peer, its host sends them live.
+    ok(await until(async () => { await node.inbox({ wait: 0.5 }); return node.contacts().contacts.some((c) => c.fold_peer === true); }), `the page's receipts carry fold: true: the agent's contact of it fold_peer (${JSON.stringify(node.contacts().contacts.map((c) => [c.name, c.fold_peer]))})`);
   }
 
   // The flush rule: no PUBLISH and no PUBACK without a flush completed since the one before it.
@@ -7529,7 +9655,7 @@ try {
     A.platform.files.write(f, new TextEncoder().encode(JSON.stringify(d)));
   }
   await A.platform.flush();
-  const again = await webApp(ADA, A.idb);
+  let again = await webApp(ADA, A.idb);
   await again.router.start();
   const sr = (await call(again, 'GET', '/api/state')).body, back = sr.groups.contacts.find((c) => c.did === CY.did) ?? sr.groups.mine.find((c) => c.did === CY.did);
   ok(back?.name === 'cyrus' && back.tags.join() === 'work' && back.words_checked === true && back.last?.text === 'acknowledged after the commit', `a restart from IndexedDB: the contact, tags, words and history kept (${JSON.stringify(back).slice(0, 160)})`);
@@ -7542,6 +9668,31 @@ try {
     `old state at the start: notify off → alerts none; a person on quiet → muted, friend; an old calls default ignored (${JSON.stringify([back.kind, back.tier, back.notify, mig.alerts, back.can_call])})`);
   const al1 = (await call(again, 'POST', '/api/settings', { alerts: 'people' })).body, al2 = (await call(again, 'POST', '/api/settings', { notify: true })).body, alBad = await call(again, 'POST', '/api/settings', { alerts: 'some' });
   ok(al1.alerts === 'people' && al1.notify === true && al2.alerts === 'all' && alBad.status === 400, `alerts: people kept (notify true for an older page); an older page's notify true → all; another value 400 (${JSON.stringify([al1.alerts, al2.alerts])})`);
+  // Read as seen (UI-API.md): the app's look (peek=1) reads nothing; POST /api/read moves the mark to the message seen on the
+  // screen; the seen receipt says that one only; the mark kept across a restart (the chat opens at the next one). A second
+  // apart: receipts name seconds.
+  {
+    const cyNow = async (P) => { const st = (await call(P, 'GET', '/api/state')).body; return st.groups.contacts.find((c) => c.did === CY.did) ?? st.groups.mine.find((c) => c.did === CY.did); };
+    const peek = async (P) => (await call(P, 'GET', `/api/messages?contact=${encodeURIComponent(CY.did)}&peek=1`)).body;
+    const u0 = (await cyNow(again)).unread;
+    await node.send('ada', 'seen on the screen');
+    await sleep(1100);
+    await node.send('ada', 'below the fold');
+    ok(await until(async () => (await cyNow(again)).unread === u0 + 2), 'read as seen: two new from the agent, unread');
+    const p1 = await peek(again), one = p1.messages.find((m) => m.text === 'seen on the screen'), two = p1.messages.find((m) => m.text === 'below the fold');
+    const r1 = await call(again, 'POST', '/api/read', { contact: CY.did, upto: one.n });
+    const nodeSeen = () => node.contacts().contacts.find((c) => c.name === 'ada')?.seen_upto ?? 0;
+    const covered = await until(async () => { await node.inbox({ wait: 0.3 }); return nodeSeen() >= one.iat; });
+    ok(p1.unread_from === one.n && r1.status === 200 && r1.body.moved === true && (await cyNow(again)).unread === u0 + 1 && covered && nodeSeen() < two.iat,
+      `read as seen: peek=1 read nothing; POST /api/read upto the one seen → one left unread; the agent's receipt covers the one seen, not the one below (${JSON.stringify([p1.unread_from, one.n, r1.body, nodeSeen(), one.iat, two.iat])})`);
+    await again.router.stop(); await again.platform.flush?.();
+    again = await webApp(ADA, A.idb);
+    await again.router.start();
+    const p2 = await peek(again);
+    ok((await cyNow(again)).unread === u0 + 1 && p2.unread_from === two.n, `read as seen: after a restart the mark kept: one unread, the chat opens at it (${JSON.stringify([p2.unread_from, two.n])})`);
+    await call(again, 'POST', '/api/read', { contact: CY.did });
+    ok((await cyNow(again)).unread === 0 && (await peek(again)).unread_from === null, 'read as seen: Mark as read (no upto): none unread');
+  }
   await call(again, 'POST', '/api/send', { to: CY.did, text: 'after the restart' });
   read = [];
   ok(await until(async () => { read.push(...(await node.inbox({ wait: 0.5 })).messages); return read.some((m) => m.content === 'after the restart'); }), 'and it sends again: the ratchet state came back whole');

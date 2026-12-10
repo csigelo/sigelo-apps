@@ -27,6 +27,7 @@ import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { fail } from './kdf.mjs';
 import { didWords, formatShort, normaliseShort } from './short.mjs';
 import { PUBLIC_TTL_MAX, REQUEST_TTL } from './invite.mjs';
+import { linkFor, parseLink } from './domains.mjs';
 
 export { PUBLIC_TTL_MAX, REQUEST_TTL };
 export const PUBLIC_V = 'sigelo-public/0', PUB_PREFIX = 'PUB';
@@ -34,8 +35,9 @@ export const PUBLIC_V = 'sigelo-public/0', PUB_PREFIX = 'PUB';
 export const PUBLIC_CAP = 50, PUBLIC_CAP_MAX = 500, PUBLIC_PER_ACCOUNT = 3;
 // Answer ids seen, kept this long: past REQUEST_TTL an answer is refused by its iat anyway.
 export const SEEN_KEEP = 8 * 86400;
-// The link a business prints: the fragment never leaves the browser.
-export const LINK_BASE = 'https://sigelo.io/join#';
+// The link a business prints (domains.mjs: the join page, on the host links are written with); the
+// fragment never leaves the browser. Read back on every host of domains.mjs JOIN_HOSTS.
+export const LINK_BASE = linkFor('join');
 export const LABELS = {
   answer_topic: 'sigelo-public/0 answer topic',  // 16 bytes → "m/" + hex: joiners write, the inviter reads
   key: 'sigelo-public/0 key',                    // 32 bytes: the answers' key
@@ -80,10 +82,12 @@ export function normaliseWords(text) {
 }
 /** The link: https://sigelo.io/join#PUB-7Q4K-M2XD.word-word-word-word. */
 export const publicLink = (pub, words) => `${LINK_BASE}${pub}.${words.split(' ').join('-')}`;
-/** A link back → { code, words } (words null when the link carries none), or null when text is no such link. */
+/** A link back (https://sigelo.ai/join#… or sigelo.io's, the page as join, join.html or join.md) → { code, words }
+ *  (words null when the link carries none), or null when text is no such link. */
 export function readLink(text) {
-  if (typeof text !== 'string' || !text.startsWith(LINK_BASE)) return null;
-  const [code, w] = text.slice(LINK_BASE.length).split('.');
+  const l = typeof text === 'string' ? parseLink(text) : null;
+  if (l?.purpose !== 'join' || l.fragment === '') return null;
+  const [code, w] = l.fragment.split('.');
   return { code: decodeURIComponent(code), words: w ? normaliseWords(decodeURIComponent(w).replace(/-/g, ' ')) : null };
 }
 /** A cap as given: 1 to PUBLIC_CAP_MAX, or throws cap. */

@@ -372,8 +372,11 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
     JSON.stringify(back.exec) === JSON.stringify([process.execPath, CLI, 'watch', '--identity', id, '--spool', join(H, 'my agent %1.local.spool'), '--quiet']), JSON.stringify(back.exec));
   ok('service: SIGELO_IDENTITY set, the relay kept, nothing else of the environment', back.env['SIGELO_IDENTITY'] === id && back.env['SIGELO_RELAY'] === 'relay.example' && back.env['SIGELO_NAME'] === 'Ana "the" agent' && !('SIGELO_SECRET_THING' in back.env), JSON.stringify(back.env));
   ok('service: Restart=always, RestartSec=15, after network-online.target, WantedBy=default.target', back.restart === 'always' && u.includes('RestartSec=15') && u.includes('After=network-online.target') && back.wanted === 'default.target');
-  const pl = S.plistOf(p);
-  ok('service: the macOS LaunchAgent: RunAtLoad, KeepAlive, the same arguments, XML-escaped', pl.includes('<key>KeepAlive</key><true/>') && pl.includes('<key>RunAtLoad</key><true/>') && pl.includes('&quot;') === false && pl.includes('Ana "the" agent') && pl.includes(`<string>${CLI}</string>`));
+  // Parked (ENROL.md "Retire, reuse"): a handed-over worker's watch or host exits 20; the unit treats it as done, never restarts it.
+  ok('service: exit 20 (handed over) stops the unit for good: RestartPreventExitStatus=20, SuccessExitStatus=20', back.prevent === '20' && u.includes('\nSuccessExitStatus=20\n'), u);
+  const pl = S.plistOf(p), parked = join(H, 'my agent %1.local.handed-over');
+  ok('service: the macOS LaunchAgent: RunAtLoad, KeepAlive while <identity>.handed-over is absent (PathState), the same arguments, XML-escaped',
+    pl.includes(`<key>KeepAlive</key><dict><key>PathState</key><dict><key>${parked}</key><false/></dict></dict>`) && !pl.includes('<key>KeepAlive</key><true/>') && pl.includes('<key>RunAtLoad</key><true/>') && pl.includes('&quot;') === false && pl.includes('Ana "the" agent') && pl.includes(`<string>${CLI}</string>`), pl);
   ok('service: Windows: the schtasks command, ONLOGON', /^schtasks \/Create \/SC ONLOGON .*\/TN sigelo-watch-[0-9a-f]{8} \/TR ".*watch --identity .*--quiet"$/.test(S.schtasksOf(p)), S.schtasksOf(p));
   const ph = S.planFor(id, undefined, { PATH: '/usr/bin:/x', SIGELO_RELAY: 'relay.example', SIGELO_SECRET_THING: 'x' } as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H }), bh = S.parseUnit(S.unitOf(ph));
   ok('service --host claude: the unit runs host claude --identity --spool --cwd --install-sdk --quiet (the host installs the SDK itself when it does not load; 2026-12-05), PATH kept (the SDK finds claude), no secret',
@@ -435,7 +438,9 @@ if (a.includes('is-active') || a.includes('print')) {
     try { symlinkSync(A, A2); } catch { A2 = A; } // no symlink right (Windows): the same spelling
     const legacy = (who: string): void => { writeFileSync(join(U, 'sigelo-watch.service'), S.unitOf(S.planFor(who, undefined, {} as NodeJS.ProcessEnv, CLI))); writeFileSync(join(U, 'sigelo-watch.timer'), '[Timer]\nOnBootSec=60\n'); };
     legacy(A2);
-    const ia = await runA('service', 'install'), c1 = calls();
+    const ia = await runA('service', 'install'), c1 = calls(), unitA = existsSync(join(U, na)) ? readFileSync(join(U, na), 'utf8') : '';
+    ok('service install: the unit it writes parks on exit 20 (RestartPreventExitStatus=20, SuccessExitStatus=20), restarts on anything else',
+      S.parseUnit(unitA).prevent === '20' && unitA.includes('\nSuccessExitStatus=20\n') && S.parseUnit(unitA).restart === 'always', unitA);
     ok('service install: A\'s legacy sigelo-watch.service and .timer (same file, another path) retired before A\'s own unit is enabled; one line says so',
       ia.status === 0 && ia.stdout.includes('retired the earlier sigelo-watch.timer and sigelo-watch.service') && !existsSync(join(U, 'sigelo-watch.service')) && !existsSync(join(U, 'sigelo-watch.timer'))
         && c1.indexOf('systemctl --user disable --now sigelo-watch.timer') >= 0 && c1.indexOf('systemctl --user disable --now sigelo-watch.service') >= 0
@@ -475,7 +480,9 @@ if (a.includes('is-active') || a.includes('print')) {
     // macOS, on this machine (SIGELO_SERVICE_OS=darwin): the LaunchAgent per identity, launchctl faked.
     const runM = cliIn({ ...env0, PATH: `${fb}${delimiter}${env0.PATH}`, SIGELO_IDENTITY: A, SIGELO_SERVICE_OS: 'darwin' }, H), la = S.namesOf(A).label;
     writeFileSync(join(U, 'io.sigelo.watch.plist'), S.plistOf(S.planFor(A, undefined, {} as NodeJS.ProcessEnv, CLI), 'io.sigelo.watch'));
-    const im = await runM('service', 'install');
+    const im = await runM('service', 'install'), ipl = existsSync(join(U, `${la}.plist`)) ? readFileSync(join(U, `${la}.plist`), 'utf8') : '';
+    ok('service install on macOS: the LaunchAgent it writes is kept alive only while a.local.handed-over is absent (PathState)',
+      ipl.includes(`<key>PathState</key><dict><key>${join(H, 'a.local.handed-over')}</key><false/></dict>`) && !ipl.includes('<key>KeepAlive</key><true/>'), ipl);
     ok('service on macOS: A\'s legacy LaunchAgent io.sigelo.watch retired (bootout, removed) before A\'s own is bootstrapped, said',
       im.stdout.includes('retired the earlier io.sigelo.watch') && !existsSync(join(U, 'io.sigelo.watch.plist')) && calls().indexOf(`launchctl bootout gui/${process.getuid?.() ?? 0}/io.sigelo.watch\n`) >= 0
         && calls().indexOf(`launchctl bootout gui/${process.getuid?.() ?? 0}/io.sigelo.watch\n`) < calls().indexOf(`launchctl bootstrap gui/${process.getuid?.() ?? 0} ${join(U, `${la}.plist`)}`), im.stdout + im.stderr);
@@ -499,6 +506,22 @@ if (a.includes('is-active') || a.includes('print')) {
       wa.status === 0 && wa.stdout.indexOf('First retire the earlier task sigelo-watch, it runs this identity: schtasks /End /TN sigelo-watch, then schtasks /Delete /TN sigelo-watch /F') === 0
         && wr.stdout.includes('the earlier task runs this identity too: schtasks /End /TN sigelo-watch') && ws.units.length === 1 && ws.units[0]!.legacy && ws.units[0]!.identity === A && ws.units[0]!.mine
         && wb.stdout.includes(`The earlier task sigelo-watch is left: it runs another identity (${B})`) && wb.stdout.includes(`/TN ${S.namesOf(A).task} /TR`), wa.stdout + wr.stdout + wb.stdout + JSON.stringify(ws));
+
+    // Handed over (ENROL.md "Retire, reuse"; its carrier state says handed_over): watch and host exit 20, one line saying the
+    // service is parked and how to remove it or reuse the DID; the parked mark written (launchd's PathState); install refuses.
+    {
+      const Cf = join(H, 'c.local.json'), runC = cliIn({ ...env0, PATH: `${fb}${delimiter}${env0.PATH}`, SIGELO_IDENTITY: Cf }, H);
+      await runC('init', '--no-recovery');
+      writeFileSync(join(H, 'c.local.carrier.json'), JSON.stringify({ v: 'sigelo-carrier/0', handed_over: { at: 1765000000, to: 'did:sigelo:zOperator', id: 'a'.repeat(32) } }));
+      const HO = (await import('./sigelo-agent-handover.ts')).HANDED_OVER_EXIT;
+      const wc = await runC('watch', '--spool', join(H, 'c.spool'), '--quiet'), hc = await runC('host', 'acp', '--quiet', '--', 'no-such-agent-here');
+      const n0 = readdirSync(U).length, ic = await runC('service', 'install');
+      ok('handed over: watch and host exit 20 (a service unit parks on it), one line: handed over on its day, parked, service remove, enrol --reuse',
+        HO === 20 && wc.status === 20 && hc.status === 20 && wc.stderr.trim().split('\n').length === 1 && wc.stderr.includes(`watch: ${Cf} was handed over to its operator on 2025-12-06`)
+          && wc.stderr.includes('parked, never restarted') && wc.stderr.includes('sigelo-agent service remove') && wc.stderr.includes('enrol --reuse') && hc.stderr.includes(`host acp: ${Cf} was handed over`), wc.stderr + hc.stderr);
+      ok('handed over: the parked mark c.local.handed-over written (a LaunchAgent stays stopped); service install refuses it, nothing written',
+        existsSync(join(H, 'c.local.handed-over')) && ic.status === 1 && ic.stderr.includes('nothing is installed') && readdirSync(U).length === n0, ic.stderr);
+    }
 
     // --ui (design/platforms.md D0): the operator's page (ui --no-open) as a login service; the operator file, never an agent's.
     // Linux and macOS against the fake systemctl and launchctl; Windows: the Startup folder's .cmd (dry: not started here).
@@ -665,6 +688,24 @@ if (a.includes('is-active') || a.includes('print')) {
       await relay.close?.();
       rmSync(H, { recursive: true, force: true });
     }
+  }
+}
+
+// examples/reply-hook.sh's loop guard (2026-12-09): a message from an agent that runs a host (SIGELO_HOSTED=1, whatever its label:
+// a host's answers are quotes, re/<hash>/r) is never answered, nor one labelled reply; any other is. The CLI a fake that records.
+{
+  if (process.platform === 'win32' || spawnSync('sh', ['-c', 'true']).status !== 0) console.log('SKIP reply-hook.sh: no sh here');
+  else {
+    const H = tmpHome('reply-hook'), rec = join(H, 'replied'), fakeCli = join(H, 'fake-cli.mjs');
+    writeFileSync(fakeCli, `import { appendFileSync, readFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(rec)}, process.argv.slice(2).join(' ') + ' ' + readFileSync(0, 'utf8') + '\\n');\n`);
+    const hook = CLI.replace(/cli\.ts$/, 'examples/reply-hook.sh');
+    const run = (msg: Record<string, unknown>, env: Record<string, string> = {}): number | null => spawnSync('sh', [hook], { input: JSON.stringify(msg), env: { PATH: process.env['PATH'] ?? '', SIGELO_CLI: fakeCli, SIGELO_TYPE: 'message', ...env } }).status;
+    const said = (): string => (existsSync(rec) ? readFileSync(rec, 'utf8') : '');
+    const s1 = run({ id: 'a'.repeat(32), content: 'from a hosted agent', label: `re/${'b'.repeat(16)}/r`, hosted: true }, { SIGELO_HOSTED: '1' });
+    const s2 = run({ id: 'c'.repeat(32), content: 'a reply itself', label: 'reply' });
+    const s3 = run({ id: 'd'.repeat(32), content: 'a quoted line from a person', label: `re/${'e'.repeat(16)}/r` });
+    ok('reply-hook.sh: a hosted agent\'s answer (SIGELO_HOSTED=1, labelled re/<hash>/r) and a reply: never answered; a person\'s quoted message: answered',
+      s1 === 0 && s2 === 0 && s3 === 0 && !said().includes('from a hosted agent') && !said().includes('a reply itself') && said().includes(`reply --to ${'d'.repeat(32)} - a quoted line from a person`), said());
   }
 }
 

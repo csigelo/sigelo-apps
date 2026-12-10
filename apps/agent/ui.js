@@ -16,6 +16,8 @@
   // The version: apps/agent/package.json, the one source a release bumps, beside this script wherever it is served (the
   // `ui` server's /package.json, apps/web/vendor/package.json in the phone apps, the GTK app's web/package.json). No hand edit.
   const ME_URL = (() => { try { return document.currentScript?.src || location.href; } catch { return ''; } })();
+  // ?lang=<tag>: a draft not in LANGS, for its review on the device (i18n/README.md); this page load only, never saved.
+  const DRAFT = (() => { try { return /[?&]lang=([a-z]{2,8}(?:-[a-z0-9]{1,8})*)(?:&|$)/.exec(location.search ?? '')?.[1] ?? null; } catch { return null; } })();
   let VERSION = '';
   const versionNow = async () => {
     if (VERSION || typeof fetch !== 'function') return VERSION;
@@ -44,7 +46,7 @@
   // The shipped languages, [tag, its own name, dir]: English is this file; another is added once its file is reviewed
   // (i18n/check.mjs refuses a tag here without a complete, reviewed file).
   const LANGS = [['en', 'English', 'ltr']];
-  const L10N = { pref: null, tag: 'en', dict: null, dir: 'ltr', locale: undefined, plural: null, pending: null, extra: [], subs: new Set() };
+  const L10N = { pref: null, tag: 'en', dict: null, dir: 'ltr', locale: undefined, plural: null, pending: null, extra: [], subs: new Set(), four: null };
   const fill = (s, v) => (v ? String(s).replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(v, k) ? String(v[k]) : m)) : s);
   /** The translation of an English string, its {name}s filled from vars. */
   function t(key, vars) { const s = L10N.dict === null ? undefined : L10N.dict[key]; return fill(typeof s === 'string' ? s : key, vars); }
@@ -94,10 +96,24 @@
     if (f.fallback && f.fallback !== tag && f.fallback !== 'en' && shipped(f.fallback)) under.push(await langFile(f.fallback).catch(() => null));
     return { dir: f.dir === 'rtl' ? 'rtl' : 'ltr', strings: Object.assign({}, ...under.map((x) => x?.strings ?? {}), f.strings) };
   }
+  // The four words of a pairing in the page's language where BIP-39 has its list (apps/contact/four-words.mjs, loaded once:
+  // /four-words.mjs), else English; their numbers always (design/words-l10n.md W3). The tests hand the module in as sigeloFourWords.
+  const FOUR_LANGS = ['es', 'fr', 'it', 'pt'];
+  const FOUR_URL = '/four-words.mjs'; // a URL of this page's server, not a package: import() takes it from a constant
+  let fourMod = null;
+  async function fourWordsLib() {
+    try { const m = globalThis.sigeloFourWords ?? await (fourMod ??= import(FOUR_URL)); return typeof m?.wordsIn === 'function' ? m : null; } catch { fourMod = null; return null; }
+  }
+  // The 25 words in the page's language where Monero has its list (design/words-l10n.md W2; apps/web/welcome.mjs moneroCode).
+  const MONERO_LANGS = ['zh', 'en', 'nl', 'fr', 'es', 'de', 'it', 'pt', 'ja', 'ru', 'eo', 'jbo'];
+  const moneroCode = (tag) => { const x = String(tag ?? '').toLowerCase(), b = x.split('-')[0]; return b === 'zh' && /^zh-(hant|tw|hk|mo)(-|$)/.test(x) ? null : MONERO_LANGS.includes(b) ? b : null; };
+  /** A language's name in the page's language (Intl), else its tag. */
+  const langName = (tag) => { try { return new Intl.DisplayNames([L10N.locale, 'en'].filter((x) => typeof x === 'string'), { type: 'language' }).of(tag) ?? tag; } catch { return tag; } };
   /** Set the language: '' or null the device's, else a shipped tag; the strings fetched first, then everything drawn again. */
   async function useLang(pref) {
-    const choice = pref && shipped(pref) ? pref : null, tag = choice ?? deviceLang();
+    const choice = pref && (shipped(pref) || pref === DRAFT) ? pref : null, tag = choice ?? deviceLang();
     const got = tag === 'en' ? null : await langChain(tag).catch(() => null);
+    L10N.four = got && FOUR_LANGS.includes(tag.split('-')[0]) ? await fourWordsLib() : null;
     L10N.pref = choice;
     L10N.tag = got ? tag : 'en';
     L10N.dict = got ? got.strings : null;
@@ -113,8 +129,8 @@
   {
     let pref = null;
     try { pref = globalThis.localStorage?.getItem(LANG_KEY) ?? null; } catch {}
-    const tag = pref && shipped(pref) ? pref : deviceLang();
-    L10N.pref = pref && shipped(pref) ? pref : null;
+    const tag = DRAFT ?? (pref && shipped(pref) ? pref : deviceLang());
+    L10N.pref = DRAFT ?? (pref && shipped(pref) ? pref : null);
     if (tag === 'en') L10N.locale = L10N.pref ? 'en' : intlOk(deviceTags()[0] ?? '') ?? undefined;   // nothing to fetch: the first screen at once
     else L10N.pending = useLang(L10N.pref).finally(() => { L10N.pending = null; });
   }
@@ -205,6 +221,9 @@
     file: ['M6 3h8l4 4v14H6z', 'M14 3v4h4'], image: [['rect', { x: 3, y: 5, width: 18, height: 14, rx: 2 }], ['circle', { cx: 9, cy: 10, r: 1.5 }], 'M21 16l-5-5-8 8'], camera: ['M4 8h3.5l2-3h5l2 3H20v11H4z', ['circle', { cx: 12, cy: 13, r: 3.5 }]], 'arrow-in': ['M12 4v12M6 11l6 6 6-6M5 20h14'], 'arrow-out': ['M12 20V8M6 13l6-6 6 6M5 4h14'],
     finger: ['M12 11v4M8.5 9a4 4 0 017 0v6M6 8.5a7 7 0 0112 0v5M9 13v3a3 3 0 006 0'],
     mic: [['rect', { x: 9, y: 3, width: 6, height: 11, rx: 3 }], 'M5 11a7 7 0 0014 0M12 18v3'], play: ['M8 5l11 7-11 7z'], pause: ['M8 5v14M16 5v14'],
+    prev: ['M6 5v14', 'M19 5L9 12l10 7z'], next: ['M18 5v14', 'M5 5l10 7-10 7z'], shuffle: ['M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3'],
+    repeat: ['M17 3l3 3-3 3', 'M4 11V9a3 3 0 013-3h13', 'M7 21l-3-3 3-3', 'M20 13v2a3 3 0 01-3 3H4'], 'repeat-one': ['M17 3l3 3-3 3', 'M4 11V9a3 3 0 013-3h13', 'M7 21l-3-3 3-3', 'M20 13v2a3 3 0 01-3 3H4', 'M11 10.5l1.5-1v5'],
+    music: ['M9 18V5l11-2v13', ['circle', { cx: 6, cy: 18, r: 3 }], ['circle', { cx: 17, cy: 16, r: 3 }]],
     bell: ['M6 16v-5a6 6 0 0112 0v5l2 2H4z', 'M10 20a2 2 0 004 0'], 'bell-off': ['M6 16v-5a6 6 0 0112 0v5l2 2H4z', 'M10 20a2 2 0 004 0', 'M4 3l16 18'],
     pin: ['M9 3h6l-1 6 3 3H7l3-3z', 'M12 12v9'], poll: ['M5 20V11M12 20V4M19 20v-6'],
     search: [['circle', { cx: 11, cy: 11, r: 6 }], 'M20 20l-4.5-4.5'],
@@ -217,7 +236,7 @@
     bt: ['M7 7l10 10-5 5V2l5 5L7 17'], bag: ['M5 8h14l-1 12H6z', 'M9 8V6a3 3 0 016 0v2'],
     bold: ['M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z'], list: ['M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01'], code: ['M9 8l-4 4 4 4M15 8l4 4-4 4'],
     mute: ['M4 9v6h4l5 4V5L8 9z', 'M16 9.5l5 5M21 9.5l-5 5'], pip: [['rect', { x: 3, y: 5, width: 18, height: 14, rx: 2 }], ['rect', { x: 12, y: 12, width: 6, height: 4, rx: 1 }]],
-    smile: [['circle', { cx: 12, cy: 12, r: 9 }], 'M8.5 14a4 4 0 007 0M9 9.5h.01M15 9.5h.01'], headset: ['M4 15v-3a8 8 0 0116 0v3', ['rect', { x: 3, y: 14, width: 4, height: 6, rx: 1.5 }], ['rect', { x: 17, y: 14, width: 4, height: 6, rx: 1.5 }]],
+    smile: [['circle', { cx: 12, cy: 12, r: 9 }], 'M8.5 14a4 4 0 007 0M9 9.5h.01M15 9.5h.01'], star: ['M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z'], trash: ['M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6'], headset: ['M4 15v-3a8 8 0 0116 0v3', ['rect', { x: 3, y: 14, width: 4, height: 6, rx: 1.5 }], ['rect', { x: 17, y: 14, width: 4, height: 6, rx: 1.5 }]],
   };
   const SVG = 'http://www.w3.org/2000/svg';
   /** An icon as inline SVG (aria-hidden: the control around it carries the label); null where there is no SVG. */
@@ -257,6 +276,12 @@
     mode: () => ({ kind: 'remote' }),
   };
   const LOCAL = SHELL ? undefined : globalThis.sigeloLocal;
+  /** "phone" or "computer", translated: the {v} or {where} of "on this {v}". */
+  const deviceWord = () => (LOCAL || SHELL ? t('phone') : t('computer'));
+  // The desktop app (apps/desktop, Tauri): this page over HTTP as in a tab; its window lends notify and their tap, copy,
+  // save, open and the tray's line (apps/web/platform-tauri.mjs). SYS: the system's side, the Android app's else the desktop's.
+  const DESK = !SHELL && globalThis.sigeloDesktop?.kind === 'tauri' ? globalThis.sigeloDesktop : undefined;
+  const SYS = LOCAL ?? DESK;
   const local = {
     async call(method, path, body) {
       const r = await LOCAL.call(method, path, body);
@@ -400,6 +425,22 @@
   /** An entry whose message, when it has one, is already the sentence (a file's name and size, a host's reason): it, cleaned; else fallback. */
   const said = (fallback) => (e) => { const tx = cap(scrub(e?.message)); return tx && !/^[a-z]+(_[a-z0-9]+)+$/.test(String(e?.message).trim()) ? tx : t(fallback); };
   const SAY = {
+    // Storage (design/storage.md)
+    storage_keeps: t.k('This computer keeps files where they were saved: delete them there.'),
+    storage_sync: t.k('Your main device did not get this. Try again when it is online.'),
+    both_off: t.k('Delete for both is not on in this chat. Turn it on in Chat settings first.'),
+    both_state: t.k('Delete for both changed meanwhile. Look again in Chat settings.'),
+    not_freed: t.k('This file is still on this device.'),
+    answered: t.k('You answered this already.'),
+    // GIFs (design/gifs.md)
+    gifs_off: t.k('GIF search is off on this relay.'),
+    gifs_opt_in: t.k('GIF search is off. Turn it on in Settings → Privacy.'),
+    gifs_upstream: t.k('The GIF service did not answer. Try again.'),
+    gifs_unknown: t.k('This GIF is gone.'),
+    // Inline queries (UI-API.md "Inline queries"); a remote control's call its computer did not answer in time.
+    inline_not_own: t.k('Only your own agent answers @ questions.'),
+    inline_none: t.k('Your agent has not said it takes @ questions. It may need an update.'),
+    remote: said(t.k('No answer from your computer. Check that it is on and online.')),
     // the page and its platform
     busy: t.k('Sigelo is open somewhere else on this device. Close it there, then try again.'),
     not_connected: t.k('Not connected. Your messages wait here and go when you are back online.'),
@@ -446,6 +487,11 @@
     enrol: t.k('This enrolment does not work any more. Make a new code.'),
     enrol_state: t.k('This enrolment has moved on. Look at the Agents tab.'),
     revoked: t.k('It was revoked.'),
+    retired: t.k('It is retired already: Reuse is on its page.'),
+    not_retired: t.k('Retire it first: its identity is reused only once it no longer runs.'),
+    cluster_full: t.k('Its nodes still hold its key, so it gets a new key. To keep this one, revoke them all first.'),
+    enrolling: t.k('It is still being enrolled. Cancel that first.'),
+    rotation: t.k('This identity has used all its keys. Enrol a new agent.'),
     keeper: t.k('The keeper did not answer. Try again on the computer that runs it.'),
     keeper_unknown: t.k('No such keeper on this computer.'),
     keeper_elsewhere: t.k('Set this on the computer that runs the keeper.'),
@@ -504,6 +550,7 @@
     market_entry_unknown: t.k('This listing is gone: it was taken down.'),
     market_request_unknown: t.k('This request is gone: it ran out or was answered.'),
     market_request_state: t.k('This request was answered already.'),
+    market_request_open: t.k('Your request to them waits for an answer: one in 7 days.'),
     market_asset: said(t.k('That file was not accepted. Check its size and kind.')),
     market_cover: said(t.k('This picture can\'t be a cover. Pick a JPEG or WebP photo.')),
     // a field of what was sent (400 body): what the page says of it, its words kept, the field's name first
@@ -545,7 +592,7 @@
   async function toClipboard(text) {
     const tx = String(text);
     try { await navigator.clipboard.writeText(tx); return true; } catch {}
-    if (typeof LOCAL?.copy === 'function') { try { await LOCAL.copy(tx); return true; } catch {} }
+    if (typeof SYS?.copy === 'function') { try { await SYS.copy(tx); return true; } catch {} }
     if (typeof document.execCommand !== 'function') return false;
     const was = document.activeElement, ta = h('textarea', { class: 'offclip', readonly: '', 'aria-hidden': 'true', tabindex: '-1' });
     ta.value = tx; document.body.append(ta);
@@ -568,7 +615,13 @@
     }
     try { await navigator.clipboard.writeText(text); toast(t('Message copied: paste it into any chat or mail.')); } catch { window.prompt?.(t('Copy this message:'), text); }
   }
-  const PAIR_HOW = 'https://sigelo.io/pair.html', ENROL_HOW = 'https://sigelo.io/enrol.html';
+  // DOMAINS: generated from apps/contact/domains.mjs (node apps/contact/gen-domains.mjs); test-ui.ts compares. Edit the module.
+  const DOMAINS = Object.freeze({"PROTOCOL":"https://sigelo.io","PEOPLE":"https://sigelo.ai","RELAY":"relay.sigelo.ai","PUSH":"push.sigelo.ai","WRITE_PEOPLE_HOST":"sigelo.io","JOIN_HOSTS":["sigelo.ai","sigelo.io"],"JOIN_PREFIX":"https://(?:sigelo\\.ai|sigelo\\.io)/join(?:\\.html|\\.md)?#","PAGES":{"join":"/join#","pair":"/pair.html","enrol":"/enrol.html","pro":"/pro.html","profile":"/p#","support":"/contact.html","help":"/","spec":"/spec.html","verify":"/verify.html","libraries":"/adopt.html","mcp":"/mcp","security":"/security.html"},"WRITE":{"join":"sigelo.io","pair":"sigelo.io","enrol":"sigelo.io","pro":"sigelo.io","profile":"sigelo.io","support":"sigelo.io","help":"sigelo.io","spec":"sigelo.io","verify":"sigelo.io","libraries":"sigelo.io","mcp":"sigelo.io","security":"sigelo.io"}});
+  // end DOMAINS
+  // Links: written with DOMAINS.WRITE's host; a join link read on every host of DOMAINS.JOIN_HOSTS (design/domains.md).
+  const linkFor = (purpose, tail = '') => `https://${DOMAINS.WRITE[purpose]}${DOMAINS.PAGES[purpose]}${tail}`;
+  const JOIN_LINK = new RegExp(`^${DOMAINS.JOIN_PREFIX}`, 'i'), GRP_LINK = new RegExp(`^${DOMAINS.JOIN_PREFIX}(?:GRP[-\\s]|[A-Za-z0-9-]{3,32}@)`, 'i');
+  const PAIR_HOW = linkFor('pair'), ENROL_HOW = linkFor('enrol');
   const pairMessage = (code, exp) => t('Pair with me on Sigelo: code {code}, once, until {time}. How: {PAIR_HOW}', { code, time: hhmm(exp), PAIR_HOW });
   const enrolMessage = (code, exp, command) => t('Enrol as my agent on Sigelo: code {code}, once, until {time}. On the agent\'s machine: {command}  How: {ENROL_HOW}', { code, time: hhmm(exp), command, ENROL_HOW });
 
@@ -626,7 +679,7 @@
    */
   function busyCard({ cancel, waits } = {}) {
     const again = async () => { if (typeof LOCAL?.reload === 'function') { try { await LOCAL.reload(); return; } catch {} } await poll(); };
-    return h('div', { class: 'card warn', role: 'alert', 'data-busy': '' }, h('p', null, h('b', null, t('Sigelo is open somewhere else on this {v}.', { v: LOCAL || SHELL ? 'phone' : 'computer' })), t(' Close it there, then try again.')),
+    return h('div', { class: 'card warn', role: 'alert', 'data-busy': '' }, h('p', null, h('b', null, t('Sigelo is open somewhere else on this {v}.', { v: deviceWord() })), t(' Close it there, then try again.')),
       waits ? h('p', { class: 'help' }, waits) : null,
       h('div', { class: 'btns' }, btn(t('Try again'), again, { kind: 'pri' }), cancel ? btn(t('Cancel'), cancel) : null));
   }
@@ -635,6 +688,16 @@
   /** The four words: large chips (a check), or one line "a · b · c · d" (a label). */
   const fourWords = (w, big) => h('div', { class: `words4${big ? ' big' : ''}`, 'aria-label': t('Four words: {v}', { v: words4(w).join(' ') }) }, words4(w).map((x) => h('span', null, x)));
   const wordsLine = (w) => words4(w).join(' · ');
+  /** A pairing's four words to compare (UI-API.md words, words_n): in the page's language where BIP-39 has its list, else English. */
+  const fpLoc = (n) => (n && L10N.four ? L10N.four.wordsIn(n, L10N.tag) : null);
+  const fpList = (w, n) => fpLoc(n)?.words ?? words4(w);
+  /** Their numbers (each word's place, 0001 to 2048): the same in every language, compared when two languages differ. */
+  const fpNums = (n, big) => (typeof n === 'string' && /^\d{4} \d{4} \d{4} \d{4}$/.test(n) ? h('p', { class: `nums4${big ? ' big' : ''}`, dir: 'ltr', 'data-nums4': '', 'aria-label': t('Their numbers: {v}', { v: n }) }, n) : null);
+  /** The four words large or as chips (fourWords), their numbers under them. */
+  const fpWords = (w, n, big) => {
+    const loc = fpLoc(n), list = loc?.words ?? words4(w);
+    return [h('div', { class: `words4${big ? ' big' : ''}`, 'aria-label': t('Four words: {v}', { v: list.join(' ') }), ...(loc?.lang && { lang: loc.lang }) }, list.map((x) => h('span', null, x))), fpNums(n, big)];
+  };
   /**
    * An avatar: people round with their initial, agents square, groups ringed; size 'lg' for a page's head. pic: whose picture
    * ('me', a contact's DID, a group's gid): shown when it has one (UI-API.md "Pictures"), else the initial or the mark.
@@ -835,8 +898,10 @@
     return () => { if (y > 0 && Number(window.scrollY ?? 0) < y) window.scrollTo?.(0, y); };
   }
   function render() {
+    musicPaint(); voiceBarPaint();   // the playing bar (MUSIC), the voice bar: hidden over the lock, back after it
     if (L.locked) { dropSheet(); bannerHide(); unSheet(); drawLocked(); return refresh(); }
     const e = top(), def = SCREENS.get(e.view) ?? SCREENS.get('chats');
+    if ((e.view === 'chat' || e.view === 'group') && VOICE.ctx?.chat && e.arg !== VOICE.ctx.chat) voiceClose();   // another chat opened: its voice message stops
     // The same entry drawn anew (a poll's hold released, a sheet's Back): its place kept; another one starts at the top.
     const key = JSON.stringify([S.stack.length, e.view, e.arg ?? null]), same = S.drawn === key, kept = same ? keepScroll() : null;
     S.drawn = key;
@@ -850,6 +915,7 @@
     unSheet();
     shots();   // before the build: a secret is never drawn unguarded
     S.update = def.build(e.arg) ?? (() => {});
+    S.replyKeep = null;
     if (reply) S.replyBar?.set(reply, true);
     if (!same) window.scrollTo?.(0, 0);
     // A new screen: the focus on its heading (said first by a screen reader), unless its update puts it in a field.
@@ -893,6 +959,7 @@
   const keyOf = (el) => [el.tagName, el.getAttribute?.('aria-label') ?? '', el.type === 'radio' ? `${el.name}=${el.value}` : '', el.labels?.[0]?.textContent ?? '', String(el.textContent ?? '').slice(0, 80)].join('|');
   /** A screen on top of this one (its own history entry); a guarded one asks the screen lock first. */
   async function go(view, arg) {
+    if (view === 'contacts' || view === 'people') { tab('agents'); return; }   // the Contacts tab's other names (its route stays 'agents')
     const def = SCREENS.get(view);
     if (def?.guard && typeof LOCAL?.unlock === 'function') {
       try { await LOCAL.unlock(); } catch (e) { S.note = e; await refresh(); return; }
@@ -1016,7 +1083,7 @@
     S.chip.setAttribute('aria-label', t('{name}, {state}. Profiles', { name: profileName(), state: state.toLowerCase() }));
     put(S.chip, h('span', { class: `dot${!me ? ' off' : online ? '' : ' warn'}`, title: state }), h('span', { class: 't' }, h('b', null, profileName())), icon('down'));
   }
-  const TABS = [['chats', t.k('Chats'), 'chat'], ['agents', t.k('Agents'), 'agent'], ['wallet', t.k('Wallet'), 'wallet'], ['market', t.k('Market'), 'bag'], ['me', t.k('Me'), 'me']];
+  const TABS = [['chats', t.k('Chats'), 'chat'], ['agents', t.k('Contacts'), 'people'], ['wallet', t.k('Wallet'), 'wallet'], ['market', t.k('Market'), 'bag'], ['me', t.k('Me'), 'me']];
   /** The bottom tabs; the Chats tab carries the unread count (drawn again at every poll, fillTabs). */
   function tabs(current) {
     const badge = h('span', { class: 'count tabcount', 'aria-hidden': 'true', hidden: true });
@@ -1276,11 +1343,29 @@
   // A new story (profile marks, UI-API.md "Profile"): a ring on the picture, its own button to the profile, and "New story".
   const ringed = (c, r) => (!c.story_new ? r : h('div', { class: 'row-with pf-ringrow', 'data-story-ring': c.did },
     h('button', { type: 'button', class: 'pf-ring', 'aria-label': t('New story from {name}: open the profile', { name: c.name }), onclick: () => go('profile', { did: c.did }) }, avatar(kindOf(c), c.name, null, c.did)), r));
+  /**
+   * A chat's row held (a long press, a right click, the context-menu key; Enter still opens it) while it counts unread: its
+   * sheet, Mark as read (Read as seen's way out: all of it read without scrolling through it; POST /api/read without upto).
+   */
+  function rowHold(el, chat, group, name, unread) {
+    if (!unread) return el;
+    let tx = 0, fired = false, x0 = 0, y0 = 0;
+    const open = () => sheet({ title: name, body: [list(row({ compact: true, start: icon('check'), title: t('Mark as read'), attrs: { 'data-mark-read': chat },
+      onclick: () => void closeSheet().then(() => act(() => backend.call('POST', '/api/read', { [group ? 'group' : 'contact']: chat }), () => { pendSet(chat, null); if (group) S.groups = null; })) }))] });
+    const stop = () => { clearTimeout(tx); tx = 0; };
+    el.addEventListener('pointerdown', (ev) => { fired = false; stop(); if ((ev.button ?? 0) !== 0) return; x0 = ev.clientX ?? 0; y0 = ev.clientY ?? 0; tx = setTimeout(() => { tx = 0; fired = true; open(); }, 500); });
+    el.addEventListener('pointermove', (ev) => { if (tx && Math.hypot((ev.clientX ?? 0) - x0, (ev.clientY ?? 0) - y0) > 10) stop(); });
+    for (const k of ['pointerup', 'pointerleave', 'pointercancel']) el.addEventListener(k, stop);
+    el.addEventListener('contextmenu', (ev) => { ev.preventDefault?.(); stop(); if (!fired) open(); fired = false; });
+    el.addEventListener('keydown', (ev) => { if (ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey)) { ev.preventDefault?.(); open(); } });
+    el.addEventListener('click', (ev) => { if (fired) { fired = false; ev.stopImmediatePropagation?.(); ev.preventDefault?.(); } }, true);
+    return el;
+  }
   function chatRows() {
-    const items = allContacts().filter((c) => !chatDeleted(c)).map((c) => ({ at: c.last?.at ?? 0, name: c.name, row: () => ringed(c, row({
+    const items = allContacts().filter((c) => !chatDeleted(c)).map((c) => ({ at: c.last?.at ?? 0, name: c.name, row: () => ringed(c, rowHold(row({
       start: c.story_new ? null : avatar(kindOf(c), c.name, null, c.did), title: [c.name, bellOff(c)], sub: c.story_new ? [h('span', { class: 'pf-new' }, t('New story')), ' · ', contactLine(c)] : contactLine(c), attrs: { 'data-chat': c.did },
       end: [short(c.last?.at), countBadge(unreadOf(c), c)],
-      onclick: () => go('chat', c.did) })) }));
+      onclick: () => go('chat', c.did) }), c.did, false, c.name, unreadOf(c))) }));
     for (const g of (S.groups?.groups ?? []).filter(liveGroup)) {
       const sub = isHomeG(g) ? [homeLine(g), g.home_own ? null : ` · ${g.home}`]
         : g.status === 'pending' ? t('{v} adds you · Join or leave', { v: g.creator_name ?? t('Someone') })
@@ -1288,10 +1373,10 @@
           : g.quiet && g.status === 'member' ? t('Agents paused: write to let them go on')
             : g.last ? `${g.last.mine ? t('You') : g.last.name}: ${g.last.text}` : `${g.members.length} members`;
       // A team (People and teams): a group where people bring their agents, people and agents both in its roster.
-      items.push({ at: g.last?.at ?? 0, name: g.name, row: () => row({
+      items.push({ at: g.last?.at ?? 0, name: g.name, row: () => rowHold(row({
         start: avatar('group', g.name, null, g.gid), title: [g.name, bellOff(g)], sub: [h('span', { class: 'kind' }, isTeam(g) ? t('Team') : t('Group')), ' · ', sub], attrs: { 'data-chat': g.gid },
         end: [short(g.last?.at), countBadge(g.unread, g)],
-        onclick: () => go('group', g.gid) }) });
+        onclick: () => go('group', g.gid) }), g.gid, true, g.name, g.unread) });
     }
     return items.sort((a, b) => b.at - a.at || String(a.name).localeCompare(String(b.name))).map((x) => x.row());
   }
@@ -1303,7 +1388,9 @@
     const notices = (S.groups?.notices ?? []).length;
     // Home groups I run: people asking to join (each opens that group's Requests).
     const joins = (S.groups?.groups ?? []).filter((g) => isHomeG(g) && adminOf(g) && g.status === 'member').reduce((a, g) => a + (g.requests || 0), 0);
-    return { answer: intro + ctl + joins, any: intro + ctl + codes + notices + joins };
+    // Contact requests from home groups (groupAsks): one inbox with the Market's.
+    const asks = groupAsksWaiting().length;
+    return { answer: intro + ctl + joins + asks, any: intro + ctl + codes + notices + joins + asks };
   }
   screen('chats', { tab: 'chats' }, () => {
     const head = h('div'), lst = h('div');
@@ -1311,7 +1398,7 @@
     return async () => {
       put(head, statusCards(), noteCard());
       if (!S.snap) { put(lst, S.fatal ? null : h('p', { class: 'pad muted' }, t('Loading…'))); return; }
-      await Promise.all([groupsNow(), workersNow()]);
+      await Promise.all([groupsNow(), workersNow(), groupAsksNow()]);
       const rq = requestCount(), rows = chatRows(), first = (S.snap.introductions ?? [])[0];
       const cut = S.snap.truncated;
       // The mock's hint, once: dismissed for good on this device.
@@ -1332,6 +1419,7 @@
   screen('requests', { secret: true }, () => {
     const body = h('div', { class: 'pad stack' });
     mount(page({ title: t('Requests'), body: [body] }));
+    void groupAsksNow(true).then(refresh);
     let links = null, at = 0;
     return async () => {
       if (!S.snap) return;
@@ -1369,6 +1457,9 @@
       for (const g of (S.groups?.groups ?? []).filter((x) => isHomeG(x) && adminOf(x) && x.status === 'member' && x.requests)) {
         cards.push(h('div', { class: 'card', 'data-home-requests': g.gid }, h('p', null, h('b', null, t('{requests} asking to join', { requests: g.requests })), ` ${g.name}`), h('div', { class: 'btns' }, btn(t('Review'), () => go('group-requests', g.gid), { kind: 'pri' }))));
       }
+      await groupAsksNow();
+      const asks = groupAsksWaiting();
+      if (asks.length) cards.unshift(list(asks.map(groupAskRow)));
       put(body, noteCard(), cards.length ? cards : empty(t('Nothing waiting'), t('Introductions and the codes you made show here.')));
     };
   });
@@ -1424,7 +1515,8 @@
       }
     };
     put(foot, btn(t('They match'), yes, { kind: 'pri' }), btn(t('They don\'t match'), no));
-    return [h('p', { class: 'lead' }, t('Read these to {name}, by voice or another app. They see four words too.', { name: c.name })), h('div', { class: 'card center' }, fourWords(c.words)),
+    return [h('p', { class: 'lead' }, t('Read these to {name}, by voice or another app. They see four words too.', { name: c.name })), h('div', { class: 'card center' }, fpWords(c.words, c.words_n)),
+      c.words_n ? h('p', { class: 'help', 'data-compare-numbers': '' }, t('Different languages? Compare the numbers.')) : null,
       h('p', { class: 'help' }, t('Different words? Someone else used the code. Choose "They don\'t match" and make a new one.'))];
   }
   /** After a pairing: the words to compare, then paired (its own screen, the mock's); null while the contact has not come yet. */
@@ -1492,7 +1584,7 @@
     mount(page({ who: title, body: [body], foot: [foot] }));
     // A public code (PUB-…, or its link): the four words printed beside it, to check (UI-API.md "Public code").
     const words = input({ autocomplete: 'off', placeholder: t('Optional: as printed beside the code') });
-    const isPub = () => /^\s*(pub|https:\/\/sigelo\.io\/join#)/i.test(code.value);
+    const isPub = () => /^\s*pub/i.test(code.value) || JOIN_LINK.test(code.value.trimStart());
     code.addEventListener('input', () => void refresh());
     const wordsField = field(t('Their four words'), words, t('For a public code: the words beside it. Another code\'s words pair nothing.'));
     const form = () => [field(t('Their code'), code, t('Upper or lower case, with or without the dash.')), isPub() ? wordsField : null, field(t('Their name, as you\'ll see it'), name)];
@@ -1571,15 +1663,21 @@
     if (!m) return h('div', { class: 'text' }, tx);
     return h('div', null, h('div', { class: 'text' }, h('b', null, m[1]), ` · ${kb(Number(m[2]))}`), h('div', { class: 'path' }, t('Saved on this machine: '), m[3]));
   }
-  /** Messages with a day line between days; mine on the right; `mark` (the "New messages" line) before msgs[at]. */
-  function threadOf(msgs, bubble, mark = null, at = -1) {
-    let last = '';
+  /**
+   * Messages with a day line between days; mine on the right; `mark` (the "New messages" line) before msgs[at]. track(el, i):
+   * the bubble that shows msgs[i] (one drawn inside another's, a reply's carrier line, a folded progress line: the one before).
+   */
+  function threadOf(msgs, bubble, mark = null, at = -1, track = null) {
+    let last = '', prev = null;
     const out = [];
     for (const [i, m] of msgs.entries()) {
       if (i === at && mark) out.push(mark);
       const d = dayLabel(m.at);
       if (d !== last) { out.push(h('span', { class: 'day' }, d)); last = d; }
-      out.push(bubble(m));
+      const el = bubble(m);
+      out.push(el);
+      if (el) prev = el;
+      if (prev) track?.(prev, i);
     }
     return out;
   }
@@ -1595,12 +1693,110 @@
     let open = false;
     if (first && r.unread_from !== null && r.unread_from !== undefined && S.unseen?.chat !== chat) { S.unseen = { chat, at: r.unread_from, n: 0 }; open = true; }
     const u = S.unseen?.chat === chat ? S.unseen : null;
-    if (!u) return { mark: null, at: -1, open: false };
+    if (!u || u.gone) return { mark: null, at: -1, open: false };
     let at = r.messages.findIndex((m) => keyOf(m) === u.at);
     // Older than the newest 200 the chat shows: the line on top. Numbered (a contact's n): the first one past it.
     if (at < 0) at = typeof u.at === 'number' ? r.messages.findIndex((m) => m.n > u.at) : 0;
     if (open) u.n = at < 0 ? 0 : r.messages.slice(at).filter(theirs).length;
     return { mark: at < 0 ? null : h('div', { class: 'newmsgs', role: 'separator', 'data-unseen': '' }, h('span', null, t('New messages'))), at, open };
+  }
+  // Read as seen (the operator 2026-12-09: "I open the chat, read one and if I return to the chat list there is no unread
+  // mention, and if I open again the chat it doesn't resume from the unread"). A chat is read with peek=1 (UI-API.md "Read as
+  // seen": the look moves no mark); a message of theirs counts as read once its bubble was on the screen, the page seen
+  // (pageSeen: in front, unlocked), half of it at least, under the top bar and above the composer (an IntersectionObserver;
+  // a page without one: drawn is seen, as before). The mark goes to the newest one seen (POST /api/read, never back):
+  // reading stops where the scrolling does, the rest stay unread (the row's count, the Chats tab's, their notification,
+  // no seen receipt). Each mark sent is kept on this device until the page took it (prefs seen:<me>: a restart, a
+  // connection lost, sends it again at the first look). The "New messages" line goes once the last unseen one was seen
+  // and the line is off the screen (the view held where it was).
+  const IO = () => globalThis.IntersectionObserver;
+  const pendKey = () => `seen:${meKey()}`;
+  const pendAll = () => { try { const p = JSON.parse(prefs.get(pendKey()) ?? '{}'); return p && typeof p === 'object' ? p : {}; } catch { return {}; } };
+  function pendSet(chat, v) {
+    const p = pendAll();
+    if (v === null) delete p[chat]; else p[chat] = v;
+    prefs.set(pendKey(), Object.keys(p).length ? JSON.stringify(p) : null);
+  }
+  /** A chat's read mark to upto (a contact's n, a group's mid; null: the newest, "Mark as read"). → whether the page took it. */
+  async function readUpto(chat, group, upto) {
+    const v = { g: group === true, k: upto ?? null }, same = () => JSON.stringify(pendAll()[chat] ?? null) === JSON.stringify(v);
+    pendSet(chat, v);
+    try {
+      await backend.call('POST', '/api/read', { [group ? 'group' : 'contact']: chat, ...(upto !== null && upto !== undefined && { upto }) });
+      if (same()) pendSet(chat, null);
+      return true;
+    } catch (e) {
+      if ((e?.status === 404 || e?.status === 400) && same()) pendSet(chat, null);   // the chat or the message is gone: nothing to send again
+      return false;
+    }
+  }
+  /** The marks a page before this one sent and saw no answer to: again, once a start. */
+  async function pendFlush() { for (const [chat, v] of Object.entries(pendAll())) await readUpto(chat, v?.g === true, v?.k ?? null); }
+  /**
+   * One chat's reading. T.draw(msgs, from, keyOf, theirs) at each draw (from: the API's unread_from), threadOf's track
+   * T.track, T.mark(el) the "New messages" line; T.flush() at each update (the page back in front); T.stop() when it is left.
+   */
+  function seenTrack(chat, group) {
+    const T = { msgs: [], keyOf: null, theirs: null, at: -1, last: -1, vis: new Set(), els: new Map(), sent: null, line: null, lineOn: null, busy: false, again: false };
+    const half = (e) => e.isIntersecting && (e.intersectionRatio >= 0.5 || (e.intersectionRect?.height ?? 0) >= (e.rootBounds?.height ?? Infinity) / 2);
+    const io = IO() ? new (IO())((entries) => {
+      for (const e of entries) {
+        if (e.target === T.line) { T.lineOn = e.isIntersecting === true; continue; }
+        const i = T.els.get(e.target);
+        if (i !== undefined) { if (half(e)) T.vis.add(e.target); else T.vis.delete(e.target); }
+      }
+      T.flush();
+    }, { rootMargin: '-64px 0px -80px 0px', threshold: [0, 0.5, 1] }) : null;
+    const seenMax = () => { let x = -1; for (const el of T.vis) x = Math.max(x, T.els.get(el) ?? -1); return x; };
+    T.draw = (msgs, from, keyOf, theirs) => {
+      io?.disconnect(); T.els.clear(); T.vis.clear(); T.line = null; T.lineOn = null;
+      Object.assign(T, { msgs, keyOf, theirs });
+      let at = from === null || from === undefined ? -1 : msgs.findIndex((m) => keyOf(m) === from);
+      // Older than the newest 200 drawn: from the top. Numbered (a contact's n): the first one past it.
+      if (at < 0 && from !== null && from !== undefined) at = typeof from === 'number' ? msgs.findIndex((m) => m.n > from) : 0;
+      T.last = -1;
+      if (at >= 0) for (let i = msgs.length - 1; i >= at; i--) if (theirs(msgs[i])) { T.last = i; break; }
+      T.at = T.last < 0 ? -1 : at;
+    };
+    T.track = (el, i) => {
+      const had = T.els.get(el);
+      T.els.set(el, Math.max(had ?? -1, i));
+      if (had !== undefined) return;
+      if (io) io.observe(el); else T.vis.add(el);
+    };
+    T.mark = (el) => { if (!el) return; T.line = el; io?.observe(el); };
+    /** How many of theirs are still unseen in what is drawn. */
+    T.left = () => { if (T.at < 0) return 0; let n = 0; for (let i = Math.max(T.at, seenMax() + 1); i <= T.last; i++) if (T.theirs(T.msgs[i])) n++; return n; };
+    T.flush = () => {
+      if (!pageSeen()) return;
+      const max = seenMax();
+      if (T.at >= 0 && max >= T.at) {
+        const k = T.keyOf(T.msgs[max]), was = T.sent === null ? -1 : T.msgs.findIndex((m) => T.keyOf(m) === T.sent);
+        if (was < max) { T.sent = k; if (!T.due) T.due = setTimeout(() => { T.due = 0; void T.send(); }, 300); }
+        if (S.jump && S.jump === T.jump) { T.jump.count = Math.min(T.jump.count, T.left()); T.jump.check(); }
+      }
+      T.tidy();
+    };
+    T.send = async () => {
+      if (T.busy) { T.again = true; return; }
+      T.busy = true;
+      const k = T.sent, ok = await readUpto(chat, group, k);
+      T.busy = false;
+      if (T.again) { T.again = false; if (T.sent !== k) return T.send(); }
+      if (ok) void poll();   // the counts, the Chats tab, a notification read now: from the page's state
+    };
+    // The line: once nothing drawn is unseen and it is off the screen; the view kept where it is (a browser that holds it by its own
+    // scroll anchoring moves nothing).
+    T.tidy = () => {
+      const l = T.line;
+      if (!l || T.lineOn !== false || T.left() > 0 || S.unseen?.chat !== chat) return;
+      const nx = l.nextSibling ?? null, y0 = nx?.getBoundingClientRect?.().top;
+      l.remove(); T.line = null; S.unseen.gone = true;
+      const y1 = nx?.getBoundingClientRect?.().top;
+      if (Number.isFinite(y0) && Number.isFinite(y1) && y1 !== y0) window.scrollBy?.(0, y1 - y0);
+    };
+    T.stop = () => { io?.disconnect(); T.els.clear(); T.vis.clear(); if (T.due) { clearTimeout(T.due); T.due = 0; void T.send(); } };
+    return T;
   }
   // Reply to one message (0.1.17: "reply to messages"): a swipe to the right on a bubble (or a double click) picks it;
   // the composer shows it quoted above the box with × to drop it; the reply shows the quote, and a tap on the quote
@@ -1662,6 +1858,32 @@
   function quoteIn(who, text, target) {
     return h('button', { type: 'button', class: 'quote', onclick: (ev) => { ev.stopPropagation?.(); jumpTo(target); } }, h('b', null, who), text ?? t('A message not shown here'));
   }
+  /** A photo, a voice message or a file in a quote: what it is in a word (a file: its name; a video: Video), else null. */
+  const mediaWord = (x) => (x?.photo ? t('Photo') : x?.voice ? t('Voice message') : x?.file ? (videoType(x.file.name) ? t('Video') : String(x.file.name)) : null);
+  /** A reply's quoted line: the message answered in a word when it is a photo, a voice message or a file (GET /api/messages re.media). */
+  const reWord = (re) => (re?.media ? mediaWord({ [re.media.kind]: { name: re.media.name } }) ?? re.text : re?.text);
+  /** The reply pending in this chat (its quote bar; target {to} or {group}), or null: what a photo or a file sent from it answers. */
+  const replyIn = (tg) => { const [v, arg] = tg?.group ? ['group', tg.group] : ['chat', tg?.to]; return S.reply && arg && top()?.view === v && top()?.arg === arg ? S.reply.get() : null; };
+  /** A reply given back by the compose screen's Cancel to this chat ('chat' or 'group'), else null. */
+  const replyBack = (view, arg) => (S.replyKeep?.view === view && S.replyKeep.arg === arg ? S.replyKeep.q : null);
+  /**
+   * A photo, a voice message or a file sent as a reply (the operator: "reply with a photo or file does not work"): it goes as before,
+   * then a reply to the message answered (POST /api/send re, its label re/<h>/<s|r>) whose text is the file's name. The chat
+   * draws that line on the file's own bubble, the quote above it (replyCarriers); a client before it shows it as a reply naming the file.
+   * → the media message's n → the reply's re, and the replies so drawn (not drawn themselves).
+   */
+  function replyCarriers(msgs) {
+    const nameOf = (m) => m.photo?.name ?? m.voice?.name ?? m.file?.name ?? null, on = new Map(), lines = new Set();
+    msgs.forEach((m, i) => {
+      if (!m.re || typeof m.text !== 'string') return;
+      // The nearest of the same side naming it: right before it (sent in that order), or after (a file that landed later).
+      for (let d = 1; d <= 20; d++) {
+        const p = [msgs[i - d], msgs[i + d]].find((x) => x && x.dir === m.dir && nameOf(x) === m.text && !on.has(x.n));
+        if (p) { on.set(p.n, m.re); lines.add(m.n); return; }
+      }
+    });
+    return { on, lines };
+  }
   function jumpTo(sel) {
     const el = sel ? [...(app.querySelectorAll?.('.msg') ?? [])].find((e) => e.getAttribute?.(sel[0]) === sel[1]) : null;
     if (!el) { toast(t('That message is not loaded here')); return; }
@@ -1695,7 +1917,75 @@
     S.jump = J;
     return J;
   }
-  window.addEventListener?.('scroll', () => { try { S.jump?.check(); } catch {} }, { passive: true });
+  window.addEventListener?.('scroll', () => { try { S.jump?.check(); anchorTake(); } catch {} }, { passive: true });
+  // The chat's place across a change of the window (the operator 2026-12-09: "rotating the screen or the screen going off and on
+  // moves the chat position"). The page scrolls as a whole, by pixels: a rotation reflows every bubble (another width, other
+  // heights), the keyboard and the system bars change the height, and the screen off and on brings both (a lock screen held
+  // upright turns a landscape page while it is hidden); the same scrollY then shows another message, and the bottom is no longer
+  // the bottom. So the chat keeps an anchor, taken at each scroll the operator makes and after each draw, while the window keeps
+  // its size: at the bottom, or the first message (or the New messages line) whose bottom is under the top bar, with its distance
+  // from the window's top. After a resize (the window's, the visual viewport's), a rotation, the page shown again (visibility,
+  // pageshow, resume) and a draw that came after one: at the bottom again, or that message where it was. Put again a moment later
+  // (a rotation and the keyboard come as several resizes, the layout after them).
+  const ANC = { thread: null, at: null, size: '', due: [] };
+  const vpSize = () => `${window.innerWidth ?? 0}x${window.innerHeight ?? 0}x${Math.round(globalThis.visualViewport?.height ?? 0)}`;
+  const ANC_KEYS = ['data-n', 'data-mid', 'data-unseen'];
+  const ancKey = (el) => { for (const k of ANC_KEYS) { const v = el.getAttribute?.(k); if (v !== null && v !== undefined) return [k, v]; } return null; };
+  function ancMarks(th) {
+    const q = th.querySelectorAll?.('[data-n], [data-mid], [data-unseen]');
+    if (q) return [...q];
+    const walk = (el) => [...(el.childNodes ?? [])].flatMap((k) => (k.getAttribute ? [k, ...walk(k)] : []));
+    return walk(th).filter((el) => ancKey(el));
+  }
+  /** The top bar's bottom edge, in the window: what is above it is not seen. */
+  const ancTop = () => Number(document.querySelector?.('.top')?.getBoundingClientRect?.().bottom) || 0;
+  /** The chat whose place is kept: its thread, at each draw (another screen: none). */
+  function anchorHere(th) {
+    if (ANC.thread !== th) { ANC.thread = th; ANC.at = null; ANC.size = vpSize(); }
+    if (ANC.size !== vpSize()) anchorPut(); else anchorTake();
+  }
+  const anchorLive = () => Boolean(ANC.thread && app.contains?.(ANC.thread));
+  /** The place now, when the window is the size the place was taken at (a scroll a resize made is not the operator's). */
+  function anchorTake() {
+    if (!anchorLive() || globalThis.document?.hidden || vpSize() !== ANC.size) return;
+    if (atEnd()) { ANC.at = { end: true }; return; }
+    // The first one under the top bar; the New messages line rather, when all of it shows (it stays where it was).
+    const top = ancTop(), low = Number(window.innerHeight) || Infinity;
+    let first = null;
+    for (const el of ancMarks(ANC.thread)) {
+      const r = el.getBoundingClientRect?.();
+      if (!r) break;
+      const k = ancKey(el);
+      if (k[0] === 'data-unseen' && r.top >= top && r.bottom <= low) { first = { key: k, y: r.top }; break; }
+      if (r.top >= low) break;
+      if (!first && r.bottom > top) first = { key: k, y: r.top };
+    }
+    ANC.at = first ?? { end: false };
+  }
+  /** Whether the chat was at the bottom before a change of the window not put back yet (a draw's own atEnd() is after it). */
+  const anchorEnd = () => anchorLive() && ANC.size !== vpSize() && ANC.at?.end === true;
+  /** The place put back: the bottom, or its message at the same distance from the top. */
+  function anchorPut() {
+    if (!anchorLive()) return;
+    ANC.size = vpSize();
+    const A = ANC.at;
+    if (A?.end) { toEnd(); return; }
+    if (!A?.key) return;
+    const el = ancMarks(ANC.thread).find((e) => e.getAttribute?.(A.key[0]) === A.key[1]), r = el?.getBoundingClientRect?.();
+    if (r && Number.isFinite(r.top) && r.top !== A.y) window.scrollBy?.(0, r.top - A.y);
+  }
+  function anchorSoon() {
+    if (!anchorLive()) return;
+    anchorPut();
+    for (const x of ANC.due) clearTimeout(x);
+    ANC.due = [0, 120, 400].map((ms) => setTimeout(() => { if (!globalThis.document?.hidden) anchorPut(); }, ms));
+  }
+  window.addEventListener?.('resize', anchorSoon, { passive: true });
+  window.addEventListener?.('orientationchange', anchorSoon);
+  window.addEventListener?.('pageshow', anchorSoon);
+  globalThis.visualViewport?.addEventListener?.('resize', anchorSoon, { passive: true });
+  globalThis.document?.addEventListener?.('visibilitychange', () => { if (!globalThis.document?.hidden) anchorSoon(); });
+  globalThis.document?.addEventListener?.('resume', anchorSoon);
   // A message's text with its https:// (and http://) addresses tappable (0.1.17: "the link still doesn't work": they were
   // plain text). Each opens outside the app: a tab's new window; the Android shell and the GTK app send a link elsewhere to
   // the system's browser. The tap does not reach the bubble (its "who signed it"). Nothing else is markup: text stays text.
@@ -1712,8 +2002,8 @@
       try { ok = ['https:', 'http:'].includes(new URL(u).protocol); } catch {}
       if (!ok) continue;
       if (m.index > at) out.push(String(tx).slice(at, m.index));
-      // A group's link (https://sigelo.io/join#GRP-… or #name@relay) opens the join screen here, not the browser.
-      const grp = /^https:\/\/sigelo\.io\/join#(?:GRP[-\s]|[A-Za-z0-9-]{3,32}@)/i.test(u);
+      // A group's link (https://sigelo.ai/join#GRP-… or #name@relay, or sigelo.io's) opens the join screen here, not the browser.
+      const grp = GRP_LINK.test(u);
       if (mk) { out.push(mk(u, u)); at = m.index + u.length; continue; }
       out.push(h('a', { class: 'link', href: u, target: '_blank', rel: 'noopener noreferrer', onclick: (ev) => { ev.stopPropagation?.(); if (grp) { ev.preventDefault?.(); void go('group-join', { code: u }); } } }, u));
       at = m.index + u.length;
@@ -1844,18 +2134,275 @@
   // A chat's unsent text, kept per profile and chat on this device (prefs: localStorage) across screens and restarts
   // (0.1.17: "keep the text if I change the screen"); gone once sent. At most DRAFT_MAX characters are kept.
   const DRAFT_MAX = 20000;
+  // An inline query's answer: the page waits 30 s (POST /api/inline); this a little longer, so a remote control's own limit says it too.
+  const INLINE_WAIT_MS = 32_000;
   const draftKey = (id) => `draft:${S.snap?.me?.did ?? S.me?.original ?? 'here'}:${id}`;
   // A chat deleted (Chat settings → Delete this chat): its messages cleared on this device (POST /api/history/clear), the
   // contact kept, the other side not told; the chat is left out of Chats until a message comes or goes, or the chat is
   // opened again (a new empty one). This device's mark, per identity: the last message's time when it was deleted.
   const deletedKey = (did) => `chat-deleted:${S.snap?.me?.did ?? S.me?.original ?? 'here'}:${did}`;
   const chatDeleted = (c) => { const at = prefs.get(deletedKey(c.did)); return at !== null && (c.last?.at ?? 0) <= Number(at) && !unreadOf(c); };
-  function composer(placeholder, onSend, lead, top = null, draft = null) {
+  // ================================================================ GIFS (design/gifs.md; UI-API.md "GIFs")
+  // The composer's smiley opens a panel above the box: Emoji (a tap puts one at the cursor) and GIFs. GIFs: Favourites,
+  // then Recent (kept on this device, sent again without any search); with search on (Settings → Privacy, off by default)
+  // a search box and its grid, else a row saying what turning it on means, which turns it on. "@gif cats" at the start of
+  // the box shows a row of results above it. A tap on a GIF sends it (POST /api/gifs/send: a file message named
+  // ….gif.mp4, so nothing new on the wire); a hold: Save to favourites, Remove. In the chat it loops silently with a GIF
+  // badge (gifLoop); under reduced motion it stands still until tapped.
+  const EMOJI = ['😀', '😂', '🤣', '😊', '😍', '😘', '😎', '🤔', '😮', '😢', '😭', '😡', '🥳', '😴', '🙄', '😅', '👍', '👎', '👏', '🙏', '💪', '👋', '🤝', '✌️',
+    '❤️', '💔', '🔥', '✨', '🎉', '💯', '✅', '❌', '⭐', '☀️', '🌧️', '🌱', '☕', '🍕', '🍺', '🎂', '🎁', '🚀', '🚗', '✈️', '🏠', '💼', '📦', '💶'];
+  const GIF_OPT_IN = t.k('Searches go through your relay with its operator\'s Tenor key: Tenor never sees this device, and your searches are not tied to your identity.');
+  const GIF = { lists: null, stills: new Map() };
+  const isGifName = (n) => /\.gif\.(mp4|webm)$/i.test(String(n ?? ''));
+  const gifType = (n) => (/\.webm$/i.test(String(n ?? '')) ? 'video/webm' : 'video/mp4');
+  const stillMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+  /** Favourites, Recent and whether search is on (GET /api/gifs), read once and again after a change. */
+  async function gifLists(fresh = false) {
+    if (!GIF.lists || fresh) { try { GIF.lists = await backend.call('GET', '/api/gifs'); } catch { GIF.lists ??= { search: false, recent: [], favourites: [] }; } }
+    return GIF.lists;
+  }
+  const gifKept = (id) => [...(GIF.lists?.favourites ?? []), ...(GIF.lists?.recent ?? [])].find((x) => x.id === id) ?? null;
+  /** A GIF's still as a blob: URL (GET /api/gifs/still), once per page; null when it has none. */
+  function gifStill(id) {
+    let p = GIF.stills.get(id);
+    if (!p) {
+      p = backend.call('GET', `/api/gifs/still?id=${encodeURIComponent(id)}`).then((x) => URL.createObjectURL(new Blob([unb64(x.data)], { type: x.type })), () => null);
+      GIF.stills.set(id, p);
+      void p.then((u) => { if (!u) GIF.stills.delete(id); });
+    }
+    return p;
+  }
+  /** Search on (Settings → Privacy's switch, here too): this device's choice; the lists read again. */
+  async function gifSearchOn(v) {
+    await act(() => backend.call('POST', '/api/settings', { gif_search: v }), () => gifLists(true));
+  }
+  /** One GIF to a chat (target {to} or {group}): sent, first in Recent. → true once sent (a refusal is said by the screen). */
+  async function gifSend(target, x) {
+    let sent = false;
+    await act(() => backend.call('POST', '/api/gifs/send', { ...target, id: x.id, ...(x.title && { title: x.title }), ...(x.w && { w: x.w }), ...(x.h && { h: x.h }) }),
+      async () => { sent = true; S.msgsSeq = -1; S.groups = null; await gifLists(true); });
+    return sent;
+  }
+  /** A GIF's sheet (a hold on its tile): Save to favourites (or Remove from favourites), and Remove for one kept here. */
+  function gifSheet(x, redraw) {
+    const kept = gifKept(x.id), fav = kept?.fav === true;
+    const run = (path, b, said) => async () => { await closeSheet(); await act(() => backend.call('POST', path, b), async () => { await gifLists(true); toast(said); }); redraw(); };
+    sheet({ title: x.title || t('GIF'), body: [list(
+      row({ compact: true, start: icon('star'), title: fav ? t('Remove from favourites') : t('Save to favourites'), attrs: { 'data-gif-fav': x.id },
+        onclick: run('/api/gifs/favourite', { id: x.id, on: !fav, ...(x.title && { title: x.title }), ...(x.w && { w: x.w }), ...(x.h && { h: x.h }) }, fav ? t('Removed from favourites') : t('Saved to favourites')) }),
+      kept ? row({ compact: true, start: icon('trash'), title: t('Remove'), sub: t('From Recent and Favourites on this device'), attrs: { 'data-gif-remove': x.id }, onclick: run('/api/gifs/remove', { id: x.id }, t('GIF removed')) }) : null)] });
+  }
+  /** A GIF's tile: its still in a box of its shape (grey until it comes); a tap sends it, a hold opens its sheet. */
+  function gifTile(x, onSend, onHold) {
+    const img = h('img', { alt: '', hidden: true });
+    const b = h('button', { type: 'button', class: 'giftile', 'aria-label': x.title ? t('Send GIF: {title}', { title: x.title }) : t('Send GIF'), 'data-gif': x.id, onclick: () => onSend(x) }, img);
+    if (x.w && x.h && b.style) b.style.aspectRatio = `${x.w} / ${x.h}`;
+    if (x.preview !== false) void gifStill(x.id).then((u) => { if (u) { img.setAttribute('src', u); img.hidden = false; } });
+    // Enter sends (a button's own); the hold, a right click and the context-menu key open the sheet.
+    b.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.stopImmediatePropagation?.(); });
+    return onHold ? holdOf(b, () => onHold(x)) : b;
+  }
+  const gifGrid = (xs, onSend, onHold, label) => h('div', { class: 'gifgrid', role: 'group', 'aria-label': label }, xs.map((x) => gifTile(x, onSend, onHold)));
+  /** The cursor's place in a text box: s put there, the box fitted. */
+  function insertAt(C, str) {
+    const ta = C.text, v = ta.value ?? '', a = Number.isInteger(ta.selectionStart) ? ta.selectionStart : v.length, b = Number.isInteger(ta.selectionEnd) ? ta.selectionEnd : v.length;
+    ta.value = v.slice(0, a) + str + v.slice(b);
+    try { ta.setSelectionRange?.(a + str.length, a + str.length); } catch {}
+    C.fit();
+  }
+  /**
+   * The panel behind the composer's smiley: tabs Emoji and (in a chat that takes files) GIFs. gif: { target } or null.
+   * → { el, btn, open(tab), close }.
+   */
+  function emojiPanel(C, gif) {
+    const P = { tab: 'emoji', q: '', res: null, next: null, say: null, seq: 0, timer: 0 };
+    const el = h('div', { class: 'emopanel', role: 'group', 'aria-label': t('Emoji and GIFs'), hidden: true });
+    const body = h('div', { class: 'emobody' });
+    const qIn = input({ type: 'search', placeholder: t('cats'), enterkeyhint: 'search', 'aria-label': t('Search GIFs'), 'data-gif-search': '' });
+    const tab = (k, label) => h('button', { type: 'button', role: 'tab', class: 'emotab', 'data-tab': k, onclick: () => { P.tab = k; void draw(); } }, label);
+    const tabBtns = [tab('emoji', t('Emoji')), gif ? tab('gif', t('GIFs')) : null].filter(Boolean);
+    const tabs = h('div', { class: 'emotabs', role: 'tablist', 'aria-label': t('Emoji and GIFs') }, tabBtns);
+    el.append(tabs, body);
+    const close = () => { if (el.hidden) return; el.hidden = true; smile.setAttribute('aria-expanded', 'false'); };
+    const open = (k) => { if (k) P.tab = k; el.hidden = false; smile.setAttribute('aria-expanded', 'true'); void draw(); };
+    const smile = ibtn('smile', t('Emoji and GIFs'), () => (el.hidden ? open() : close()), 'emo');
+    smile.setAttribute('aria-expanded', 'false');
+    el.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { close(); smile.focus?.(); } });
+    const send = async (x) => { if (await gifSend(gif.target, x)) { close(); toast(t('GIF sent')); } };
+    const hold = (x) => gifSheet(x, () => void draw());
+    const search = async (more = false) => {
+      const q = P.q, seq = ++P.seq;
+      if (!q) { P.res = null; P.next = null; return draw(); }
+      try {
+        const r = await backend.call('GET', `/api/gifs/search?q=${encodeURIComponent(q)}&limit=24${more && P.next ? `&pos=${encodeURIComponent(P.next)}` : ''}`);
+        if (seq !== P.seq) return undefined;
+        P.res = more ? [...(P.res ?? []), ...r.results] : r.results; P.next = r.next; P.say = null;
+      } catch (e) { if (seq !== P.seq) return undefined; P.say = e; P.res = more ? P.res : []; }
+      return draw();
+    };
+    const searchBox = field(t('Search GIFs'), qIn), results = h('div', { class: 'gifres' });
+    qIn.addEventListener('input', () => { clearTimeout(P.timer); P.q = qIn.value.replace(/\s+/g, ' ').trim(); P.timer = setTimeout(() => void search(), 400); });
+    qIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault?.(); clearTimeout(P.timer); void search(); } });
+    async function draw() {
+      for (const b of tabBtns) b.setAttribute('aria-selected', String(b.getAttribute('data-tab') === P.tab));
+      if (P.tab !== 'gif' || !gif) {
+        put(body, h('div', { class: 'emogrid', role: 'group', 'aria-label': t('Emoji') }, EMOJI.map((e) => h('button', { type: 'button', class: 'emo1', 'aria-label': t('Add {e}', { e }), onclick: () => insertAt(C, e) }, e))));
+        return;
+      }
+      const L = await gifLists();
+      const kept = [L.favourites.length ? [sec(t('Favourites')), gifGrid(L.favourites, send, hold, t('Favourites'))] : null,
+        L.recent.length ? [sec(t('Recent')), gifGrid(L.recent, send, hold, t('Recent'))] : null];
+      const offRow = list(row({ compact: true, title: t('Search GIFs'), sub: t(GIF_OPT_IN), subCls: 'wrap', attrs: { 'data-gif-optin': '' }, end: tbtn(t('Turn on'), () => gifSearchOn(true).then(draw)) }));
+      if (!L.search) {
+        put(body, offRow, L.favourites.length || L.recent.length ? kept : h('div', { class: 'empty small' }, h('h3', null, t('No GIFs yet')), h('p', null, t('GIFs you send and save show here.'))), inlineError(S.note?.check?.startsWith?.('gifs') ? S.note : null));
+        return;
+      }
+      // The search box stays in place while results change (the focus and the cursor kept as one types).
+      if (searchBox.parentNode !== body) put(body, searchBox, results);
+      const found = P.q && P.res !== null
+        ? (P.res.length ? [gifGrid(P.res, send, hold, t('GIFs for “{q}”', { q: P.q })), P.next ? h('div', { class: 'btns' }, btn(t('More GIFs'), () => search(true))) : null]
+          : P.say ? null : h('div', { class: 'empty small' }, h('h3', null, t('No GIFs for “{q}”', { q: P.q })), h('p', null, t('Try other words.')), btn(t('Clear search'), () => { qIn.value = ''; P.q = ''; P.res = null; void draw(); })))
+        : null;
+      put(results, inlineError(P.say), found ?? (L.favourites.length || L.recent.length ? kept : h('p', { class: 'help pad' }, t('Type a word to find GIFs. The ones you send and save show here.'))));
+    }
+    return { el, btn: smile, open, close };
+  }
+  /** "@gif cats" at the start of the box: a row of results above it (GET /api/gifs/search); a tap sends one, the box cleared. */
+  function gifInline(C, gif, E) {
+    const el = h('div', { class: 'gifrow', role: 'group', 'aria-label': t('GIFs'), hidden: true });
+    const I = { timer: 0, seq: 0, q: '' };
+    const hide = () => { el.hidden = true; I.q = ''; put(el); };
+    const send = async (x) => { if (await gifSend(gif.target, x)) { C.text.value = ''; C.fit(); hide(); toast(t('GIF sent')); } };
+    const run = async (q) => {
+      const seq = ++I.seq, L = await gifLists();
+      if (seq !== I.seq) return;
+      el.hidden = false;
+      // Off: said; the same words typed again after turning it on search then.
+      if (!L.search) { I.q = ''; put(el, h('p', { class: 'help' }, t('GIF search is off.')), tbtn(t('Turn on…'), () => { hide(); E.open('gif'); })); return; }
+      put(el, h('p', { class: 'help' }, t('Searching…')));
+      try {
+        const r = await backend.call('GET', `/api/gifs/search?q=${encodeURIComponent(q)}&limit=12`);
+        if (seq !== I.seq) return;
+        put(el, r.results.length ? r.results.map((x) => gifTile(x, send, (y) => gifSheet(y, () => {}))) : h('p', { class: 'help' }, t('No GIFs for “{q}”', { q })));
+      } catch (e) { if (seq === I.seq) put(el, h('p', { class: 'help warn' }, plain(e))); }
+    };
+    C.text.addEventListener('input', () => {
+      const m = /^@gif\s+(\S.*)$/i.exec(C.text.value ?? ''), q = m ? m[1].replace(/\s+/g, ' ').trim().slice(0, 100) : '';
+      clearTimeout(I.timer);
+      if (!q) { if (!el.hidden || I.q) hide(); return; }
+      if (q === I.q) return;
+      I.q = q;
+      I.timer = setTimeout(() => void run(q), 350);
+    });
+    return { el, hide };
+  }
+  /**
+   * "@scout query" at the start of the box (UI-API.md "Inline queries"): my own hosted agents that are online and take them
+   * (caps inline), matched by the start of the name; several: a chooser row. The query goes on Ask (or Enter), never as typed: each
+   * is a turn of the agent's, and in a group "@name …" is also a mention. The answer's rows show above the box: a tap puts one in the
+   * box, its Send sends it. The agent learns the query and this chat's name (chat()), nothing else. → { el, draw } (draw: the box changed by code).
+   */
+  function agentInline(C, chat) {
+    const el = h('div', { class: 'inrow', role: 'group', 'aria-label': t('Ask your agent'), hidden: true, 'aria-live': 'polite', 'data-inline': '' });
+    const I = { seq: 0, asked: null, state: null, rows: [], error: null, off: null };
+    const agents = () => allContacts().filter((c) => ownAgent(c) && c.host?.inline === true && c.online === true && c.host?.agent?.state !== 'failed')
+      .sort((a, b) => a.name.localeCompare(b.name));
+    // → null (not "@…"), or {hits, q}: q null while the name is still being typed; a full name (spaces too) first.
+    const parse = (tx) => {
+      const m = /^@(\S*)(\s+([\s\S]*))?$/.exec(tx);
+      if (!m) return null;
+      const all = agents(), low = tx.toLowerCase();
+      const full = all.filter((c) => low.startsWith(`@${c.name.toLowerCase()} `)).sort((a, b) => b.name.length - a.name.length)[0];
+      if (full) return { hits: [full], q: tx.slice(full.name.length + 2).replace(/\s+/g, ' ').trim() };
+      const hits = all.filter((c) => c.name.toLowerCase().startsWith(m[1].toLowerCase()));
+      return { hits, q: m[2] === undefined ? null : m[3].replace(/\s+/g, ' ').trim() };
+    };
+    const hide = () => { el.hidden = true; put(el); };
+    const pickName = (c, q) => { C.text.value = `@${c.name} ${q ?? ''}`; C.fit(); C.text.focus?.(); draw(); };
+    const useRow = (r, send) => { I.asked = null; I.off = null; C.text.value = r; C.fit(); hide(); if (send) C.sendBtn.click?.(); else C.text.focus?.(); };
+    // The host runs the query as a one-shot turn: approvals denied, unless it skips them (--dangerously-skip-permissions, its
+    // Permissions field says so): then the turn may act on that computer, and the note says it.
+    const acts = (c) => c.host?.fields?.find((f) => f.key === 'permissionMode')?.value === 'bypassPermissions';
+    const note = (c) => h('p', { class: 'help', 'data-inline-note': '' }, acts(c) ? t('Only you see this. {name} gets your question and this chat\'s name. It skips approvals: it may act on its computer.', { name: c.name })
+      : t('Only you see this. {name} gets your question and this chat\'s name.', { name: c.name }));
+    async function ask(c, q) {
+      const seq = ++I.seq;
+      Object.assign(I, { asked: `${c.did} ${q}`, state: 'asking', rows: [], error: null });
+      draw();
+      let r = null;
+      try {
+        r = await Promise.race([backend.call('POST', '/api/inline', { agent: c.did, query: q, chat: String(chat() ?? '').slice(0, 64) }),
+          new Promise((ok) => setTimeout(() => ok({ rows: [], timeout: true }), INLINE_WAIT_MS))]);
+      } catch (e) { r = e?.check === 'remote' ? { rows: [], timeout: true } : { rows: [], fail: plain(e) }; }   // a remote control's own 30 s: no answer
+      if (seq !== I.seq) return;
+      Object.assign(I, { state: 'done', rows: r.rows ?? [], error: r.fail ?? (r.timeout ? 'timeout' : r.error ?? null) });
+      draw();
+    }
+    function draw() {
+      const p = parse(C.text.value ?? '');
+      if (!p || !p.hits.length || I.off === C.text.value) { if (!el.hidden) hide(); if (!p) I.asked = null; return; }
+      el.hidden = false;
+      // The name not finished, or several agents start so: the chooser (a tap completes the name).
+      if (p.q === null || p.hits.length > 1) {
+        put(el, h('p', { class: 'help' }, t('Ask your agent')), h('div', { class: 'inpick' }, p.hits.map((c) => h('button', { type: 'button', class: 'chip', 'data-inline-agent': c.did, onclick: () => pickName(c, p.q) }, `@${c.name}`))));
+        return;
+      }
+      const c = p.hits[0], key = `${c.did} ${p.q}`;
+      if (!p.q) { put(el, h('p', { class: 'help' }, t('Type your question for {name}.', { name: c.name })), note(c)); return; }
+      const askBtn = btn(t('Ask {name}', { name: c.name }), () => void ask(c, p.q), { kind: 'pri', auto: true });
+      if (I.asked !== key) { put(el, h('div', { class: 'inhead' }, askBtn), note(c)); return; }
+      if (I.state === 'asking') { put(el, h('p', { class: 'inwait', 'aria-busy': 'true' }, spinner(), t('Asking {name}…', { name: c.name }))); return; }
+      if (!I.rows.length) {
+        const why = I.error === 'down' ? t('{name} is not running on its computer now.', { name: c.name }) : I.error === 'unsent' ? t('{name} cannot be reached now.', { name: c.name })
+          : I.error && !['timeout', 'failed', 'replaced'].includes(I.error) ? I.error : t('No answer from {name}.', { name: c.name });
+        put(el, h('div', { class: 'inhead' }, h('p', { class: 'help warn', 'data-inline-none': '' }, why), btn(t('Ask again'), () => void ask(c, p.q), { auto: true })));
+        return;
+      }
+      put(el, h('p', { class: 'help' }, t.n(I.rows.length, '{name}: {n} answer. Tap to put it in the box.', '{name}: {n} answers. Tap one to put it in the box.', { name: c.name })),
+        h('div', { class: 'inres' }, I.rows.map((r) => h('div', { class: 'inr' },
+          h('button', { type: 'button', class: 'intext', 'data-inline-row': '', onclick: () => useRow(r, false) }, r),
+          ibtn('send', t('Send: {text}', { text: r.length > 60 ? `${r.slice(0, 59)}…` : r }), () => useRow(r, true), 'insend')))));
+    }
+    C.text.addEventListener('keydown', (e) => {
+      if (el.hidden) return;
+      if (e.key === 'Escape') { e.preventDefault?.(); I.off = C.text.value; hide(); return; }
+      if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey) return;
+      const p = parse(C.text.value ?? '');
+      if (p && p.hits.length === 1 && p.q && !(I.asked === `${p.hits[0].did} ${p.q}` && I.state === 'asking')) { e.preventDefault?.(); void ask(p.hits[0], p.q); }
+    });
+    return { el, draw: () => { if (I.off !== null && I.off !== C.text.value) I.off = null; draw(); } };
+  }
+  /** A GIF's loop in a bubble: silent, looping, a GIF badge; a tap pauses or plays it; reduced motion: still until tapped. */
+  function gifLoop(e, name) {
+    const v = h('video', { class: 'gifv', muted: true, loop: true, playsinline: true, autoplay: !stillMotion(), preload: 'auto', disablepictureinpicture: true, 'aria-hidden': 'true' });
+    v.muted = true;
+    const box = h('button', { type: 'button', class: 'gifbox', 'aria-label': t('GIF: {name}. Tap to pause or play.', { name: String(name).replace(/\.gif\.(mp4|webm)$/i, '') }), 'data-gif-loop': '',
+      onclick: () => { if (v.paused) v.play?.()?.catch?.(() => {}); else v.pause?.(); } }, v, h('span', { class: 'gifbadge', 'aria-hidden': 'true' }, 'GIF'));
+    const show = () => { if (e.url && !e.dead) v.setAttribute('src', e.url); };
+    show(); if (!e.url) e.p.then(show, () => {});
+    return box;
+  }
+  /** A GIF in a chat: its bytes here (received, or this chat's copy of mine), else mine kept in Recent; null otherwise (the file bubble then). */
+  function gifBubble(m, L, did, name, quote, pick) {
+    const f = m.file, out = m.dir === 'out', { r, here } = fileAct(m, L, did);
+    const mineKept = out && m.kept === true && Number.isSafeInteger(m.n) && !remoteHere();
+    const fromN = (here || mineKept) && f.size <= HOME_FILE_MAX;
+    const kept = out && !fromN ? [...(GIF.lists?.recent ?? []), ...(GIF.lists?.favourites ?? [])].find((x) => x.sha256 === f.sha256) : null;
+    if (!fromN && !kept) return null;
+    const read = fromN ? () => fileRead(`n=${m.n}`).then((x) => ({ name: x.name, blob: new Blob([x.blob], { type: gifType(x.name) }) }))
+      : () => backend.call('GET', `/api/gifs/file?sha256=${f.sha256}`).then((x) => ({ name: x.name, blob: new Blob([unb64(x.data)], { type: x.type }) }));
+    const e = fileHere(fromN ? m.n : `gif:${f.sha256}`, read);
+    const el = h('div', { class: `msg ${m.dir} file gifm`, 'data-file': f.sha256, 'data-gif': '', 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null, gifLoop(e, f.name),
+      out ? failWhy(r) : null, h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
+    return holdOf(el, () => chatMsgSheet(m, name, pick, carried(null, { name: f.name, size: f.size, read: () => e.p })));
+  }
+  function composer(placeholder, onSend, lead, top = null, draft = null, gif = null) {
     const text = h('textarea', { rows: 1, placeholder, 'aria-label': t('Message'), 'data-keep': '' });
     if (draft) text.value = prefs.get(draftKey(draft)) ?? '';
     const keep = () => { if (draft) prefs.set(draftKey(draft), text.value.trim() ? text.value.slice(0, DRAFT_MAX) : null); };
     // The box grows with what is typed, up to a third of the screen (ui.css), and back after Send; the draft kept as it goes.
-    const fit = () => { keep(); if (!text.style) return; text.style.height = 'auto'; if (text.scrollHeight) text.style.height = `${text.scrollHeight + 2}px`; };
+    let refit = null;   // the @agent row again when the box changes by code (Send cleared it)
+    const fit = () => { keep(); refit?.(); if (!text.style) return; text.style.height = 'auto'; if (text.scrollHeight) text.style.height = `${text.scrollHeight + 2}px`; };
     const sendBtn = ibtn('send', t('Send'), async () => {
       const tx = text.value;
       if (!tx.trim()) return;
@@ -1864,7 +2411,12 @@
     }, 'send');
     text.addEventListener('input', fit);
     text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendBtn.click?.(); } });
-    return { el: h('div', { class: 'composer' }, top, lead, text, sendBtn), text, fit, sendBtn };
+    // The smiley's panel (Emoji, and GIFs where a chat takes files: gif {target}) and "@gif …" above the box.
+    // "@agent …" above the box too (agentInline: gif.chat names this chat for my agent).
+    const C = { text, fit, sendBtn }, E = emojiPanel(C, gif), G = gif ? gifInline(C, gif, E) : null, A = gif?.chat ? agentInline(C, gif.chat) : null;
+    refit = A?.draw ?? null;
+    if (gif) void gifLists();
+    return { el: h('div', { class: 'composer' }, top, E.el, G?.el ?? null, A?.el ?? null, lead, E.btn, text, sendBtn), text, fit, sendBtn, emoji: E };
   }
   /**
    * The composer's one "+" (0.1.17: a file button and a camera button beside it were two): it opens a row of choices
@@ -1951,9 +2503,11 @@
     const who = h('button', { type: 'button', class: 'who', onclick: () => void (ownAgent(contactBy(did)) ? openAgent(did) : go('chat-info', did)) });
     const alerts = h('div'), thread = h('div', { class: 'thread' });
     const mine = () => kindOf(contactBy(did) ?? {}) === 'agent' && workerOf(did);
-    S.leave = () => fileSweep(true);   // the received pictures' thumbnails let go with the chat
+    const T = seenTrack(did, false);
+    S.leave = () => { fileSweep(true); T.stop(); };   // the received pictures' thumbnails let go with the chat; its reading stops
     const lead = h('span'), M = plusMenu(), RQ = quoteBar(), K = cmdList();
-    const C = composer(t('Message'), (tx, clear) => act(() => backend.call('POST', '/api/send', { to: did, text: tx, ...(RQ.get() && { re: RQ.get().n }) }), () => { clear(); RQ.set(null); S.msgsSeq = -1; K.show(null); }), lead, [RQ.el, M.tray, K.el], `c:${did}`);
+    if (replyBack('chat', did)) RQ.set(replyBack('chat', did));   // back from the compose screen by Cancel: the reply still pending
+    const C = composer(t('Message'), (tx, clear) => act(() => backend.call('POST', '/api/send', { to: did, text: tx, ...(RQ.get() && { re: RQ.get().n }) }), () => { clear(); RQ.set(null); S.msgsSeq = -1; K.show(null); }), lead, [RQ.el, M.tray, K.el], `c:${did}`, { target: { to: did }, chat: () => contactBy(did)?.name });
     K.bind(C, () => contactBy(did)?.host?.commands);
     // The "/" beside "+" for my agent that takes commands (UX review 4, mockup 04); the first time, one line under the box.
     const slash = h('button', { type: 'button', class: 'ib slash', 'aria-label': t('Commands'), title: t('Commands'), onclick: () => K.all(t('Commands {v} takes', { v: contactBy(did)?.name ?? 'it' })) }, '/');
@@ -1962,17 +2516,20 @@
     C.el.append(hint);
     const J = jumpLatest();
     C.el.append(J.el);
+    T.jump = J;
     const heading = h('h1', { class: 'sr' });
     // The bar: Back, the name (avatar and name, one control: the chat settings, or my agent's page), Pay with the Wallet on.
     const payBtn = tbtn(t('Pay'), () => pay(did)), payAt = h('span', null, walletOn() ? payBtn : null);
     // Call: only a person online, from a page that can call.
     const callBtn = ibtn('phone', t('Call'), () => void callStart(did)), callAt = h('span', null, callable(contactBy(did)) ? callBtn : null);
     mount(page({ who, actions: [callAt, ibtn('search', t('Search this chat'), () => go('search', { contact: did })), payAt], body: [heading, alerts, thread], after: C.el }));
-    notifyOut({ tag: tagOfChat(did), cancel: true }); bannerHide(tagOfChat(did)); N.count.delete(tagOfChat(did));   // its notification, if one is up: read now
+    bannerHide(tagOfChat(did)); N.count.delete(tagOfChat(did));   // its banner, its count said anew; its notification goes once what it says was seen (Read as seen)
     prefs.set(deletedKey(did), null);   // a deleted chat opened again: a new one, in Chats again
     let first = true;
     const asked = new Map();   // a payment request answered in this chat: what it says after (the mock's "Done. scout was told.")
     const answered = new Map();   // an approval or question answered here (n → the text sent), until the history shows it
+    const closed = new Set();   // an approval or question drawn resolved (answered, expired): a stale button's tap sends nothing
+    let expAt = null;   // the redraw when the next live approval runs out (its buttons go then, not at the next message)
     const folds = new Map();   // the progress rows opened here (progressFold's key → open)
     return async () => {
       const c = contactBy(did);
@@ -1991,7 +2548,9 @@
       // My agent's chat: its settings first, then the "+" (photos and files only: its allowance is paid on its own screen).
       const cmds = ownAgent(c) ? c.host?.commands ?? [] : [];
       put(lead, M.set([...fileChoices({ to: did }, c.name, ts, !w),
-        !w && walletOn() ? ['coin', t('Pay'), () => pay(did)] : null, !w ? ['pen', t('Signed message'), () => go('sign', { to: did })] : null]), cmds.length ? slash : null);
+        !w && walletOn() ? ['coin', t('Pay'), () => pay(did)] : null, !w ? ['pen', t('Signed message'), () => go('sign', { to: did })] : null,
+        // A seller whose listings this device fetched: order from them (market-seller → an entry → Order).
+        !w && marketOn() && sellers()[did] ? ['bag', t('Their listings'), () => go('market-seller', { ask: sellers()[did].ask, did })] : null]), cmds.length ? slash : null);
       hint.hidden = !cmds.length || prefs.get('cmd-hint') !== null;
       if (!hint.hidden) hint.textContent = t('{safeText} takes commands: tap / to see them', { safeText: safeText(c.name) });
       C.text.placeholder = w ? t('Message {name}', { name: c.name }) : t('Message');
@@ -2019,15 +2578,22 @@
       // A photo's full file moves on its own: its state in the mark too.
       const tl = S.photosHere ? await transfersNow() : null;
       const mark = `${S.snap.seq} ${c.seen_upto ?? ''} ${c.busy ? `busy ${c.busy_n ?? 1}` : ''} ${tl ? photoMark(tl) : ''}`;
+      // Not seen (the app in the background, the small window, locked): nothing is read (Read as seen) and the history is not
+      // drawn. Its notification stays until its messages are seen; drawn then, and what is on the screen read then.
+      T.flush();
+      if (!pageSeen()) return;
       if (mark === S.msgsSeq) return;
       S.msgsSeq = mark;
-      const r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(did)}`).catch(() => null);
+      const r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(did)}&peek=1`).catch(() => null);
       if (!r) return;
       S.photosHere = r.messages.some((m) => m.photo || m.voice || m.file);
       const recs = S.photosHere ? tl ?? await transfersNow() : null;
-      const U = unseenIn(did, r, first, (m) => m.n, (m) => m.dir === 'in' && !isProg(m) && (!m.call || m.call.state === 'missed'));
+      const theirs = (m) => m.dir === 'in' && !isProg(m) && (!m.call || m.call.state === 'missed');
+      const U = unseenIn(did, r, first, (m) => m.n, theirs);
+      T.draw(r.messages, r.unread_from, (m) => m.n, theirs);
+      T.mark(U.mark);
       const runs = progressRuns(r.messages);
-      const end = (first && !U.mark) || atEnd(), again = first && U.mark && !U.open;
+      const end = (first && !U.mark) || atEnd() || anchorEnd(), again = first && U.mark && !U.open;
       first = false;
       // A message of theirs, tapped: who signed it (task 11: the chat, then the message). Every one is signed by
       // their key inside the envelope, checked before it was shown.
@@ -2052,34 +2618,55 @@
       // A hosted agent's approval or question (UI-API.md GET /api/messages `approval`, `question`), from an own contact: Allow /
       // Deny or the options as buttons; a tap sends the text the host reads (`yes CODE`, the option) as a reply to it. Answered:
       // by a later message of mine (`yes|no CODE` after it; a question's: a reply to it) or the tap here; past exp: Expired.
+      let soonest = Infinity;
       const promptBubble = (m) => {
         const a = m.approval, q = m.question, said = answered.get(m.n) ?? r.messages.find((x) => x.dir === 'out' && x.n > m.n
           && (a ? new RegExp(`^\\s*(yes|y|no|n)\\s+${a.code}\\s*[.!]?\\s*$`, 'i').test(String(x.text)) : x.re?.n === m.n))?.text ?? null;
-        const send = (text) => act(() => backend.call('POST', '/api/send', { to: did, text, re: m.n }), () => { answered.set(m.n, text); S.msgsSeq = -1; });
+        // Resolved (answered, here or by a later message; past exp): the state line in the buttons' place, the card without its
+        // accent (.done). A tap on a button drawn before it ran out (or before an answer came) sends nothing: the card is drawn again.
+        const gone = (x) => x === null && !!a && a.exp <= relayNow();
+        const send = (text) => {
+          if (answered.has(m.n) || closed.has(m.n) || gone(answered.get(m.n) ?? null)) { S.msgsSeq = -1; return refresh(); }
+          return act(() => backend.call('POST', '/api/send', { to: did, text, re: m.n }), () => { answered.set(m.n, text); S.msgsSeq = -1; });
+        };
+        const done = said !== null || gone(said);
+        if (done) closed.add(m.n); else closed.delete(m.n);
+        if (!done && a) soonest = Math.min(soonest, a.exp);
         let end;
         if (a) {
-          const gone = said === null && a.exp <= relayNow();
-          end = said !== null ? h('p', { class: 'help' }, /^\s*y/i.test(String(said)) ? t('Allowed') : t('Denied'))
-            : [gone ? h('p', { class: 'help' }, t('Expired')) : null, h('div', { class: 'btns' }, btn(t('Allow'), () => send(`yes ${a.code}`), { kind: 'pri', disabled: gone }), btn(t('Deny'), () => send(`no ${a.code}`), { disabled: gone }))];
-        } else end = said !== null ? h('p', { class: 'help' }, t('Answered: {v}', { v: String(said).split('\n')[0].slice(0, 120) })) : q.options ? h('div', { class: 'btns' }, q.options.map((o) => btn(o, () => send(o)))) : null;
-        return h('div', { class: 'msg in prompt', 'data-prompt': String(m.n) }, a ? [h('b', null, a.tool), msgText(a.summary, 'div', false)] : msgText(q.question), end, h('span', { class: 'meta' }, hhmm(m.at)));
+          end = said !== null ? h('p', { class: 'help', 'data-state': '' }, /^\s*y/i.test(String(said)) ? t('Allowed') : t('Denied'))
+            : done ? h('p', { class: 'help', 'data-state': '' }, t('Expired'))
+              : h('div', { class: 'btns' }, btn(t('Allow'), () => send(`yes ${a.code}`), { kind: 'pri' }), btn(t('Deny'), () => send(`no ${a.code}`)));
+        } else end = said !== null ? h('p', { class: 'help', 'data-state': '' }, t('Answered: {v}', { v: String(said).split('\n')[0].slice(0, 120) })) : q.options ? h('div', { class: 'btns' }, q.options.map((o) => btn(o, () => send(o)))) : null;
+        return h('div', { class: `msg in prompt${done ? ' done' : ''}`, 'data-prompt': String(m.n) }, a ? [h('b', null, a.tool), msgText(a.summary, 'div', false)] : msgText(q.question), end, h('span', { class: 'meta' }, hhmm(m.at)));
       };
-      const pick = (m) => () => { RQ.set({ n: m.n, who: m.dir === 'out' ? t('You') : c.name, text: String(m.text).split('\n')[0].slice(0, 120) }); C.text.focus?.(); };
+      const pick = (m) => () => { RQ.set({ n: m.n, who: m.dir === 'out' ? t('You') : c.name, text: mediaWord(m) ?? String(m.text).split('\n')[0].slice(0, 120) }); C.text.focus?.(); };
+      // A reply's quote in its bubble; a photo, a voice message or a file sent as a reply carries its own (replyCarriers).
+      const quoteOf = (re) => (re ? quoteIn(re.dir === 'out' ? t('You') : c.name, reWord(re), re.n === null ? null : ['data-n', String(re.n)]) : null);
+      const CR = replyCarriers(r.messages);
+      // Held, a photo, a voice message or a file: Reply first, then what each offers.
+      const media = (m, el, x = null) => holdOf(el, () => chatMsgSheet(m, c.name, pick(m), x));
       // A call's line ("Call · 4:12", "Missed call", "Declined"): local, never sent; no audio kept.
       const callLine = (m) => h('div', { class: `callline ${m.dir}${m.call.state === 'missed' ? ' missed' : ''}`, 'data-call': m.call.state }, icon('phone'), h('span', null, m.text), h('span', { class: 'meta' }, hhmm(m.at)));
+      // Orders, invoices, agreements here (dealCard): their live state, one call.
+      const DV = r.messages.some((m) => m.deal) ? await dealsOf(did) : null;
       FV.gen += 1;
-      put(thread, r.messages.length ? threadOf(r.messages, (m) => isProg(m) ? (runs.get(m.n).first === m.n ? progressFold(runs.get(m.n), folds) : null) : m.call ? callLine(m) : (m.approval || m.question) && c.tier === 'own' ? promptBubble(m) : m.pay ? payBubble(m) : m.statement ? stBubble(m) : m.photo ? holdOf(photoBubble(m, recs, did, c.name), () => chatMsgSheet(m, c.name, null, null)) : m.voice ? voiceBubble(m, recs, did, c.name) : m.file ? fileBubble(m, recs, did, c.name) : replyable(holdOf(h('div', { class: `msg ${m.dir}`, 'data-n': String(m.n), ...(m.dir === 'in' && tapOf(m)) },
-        m.re ? quoteIn(m.re.dir === 'out' ? t('You') : c.name, m.re.text, m.re.n === null ? null : ['data-n', String(m.re.n)]) : null,
+      put(thread, r.messages.length ? threadOf(r.messages, (m) => CR.lines.has(m.n) ? null : isProg(m) ? (runs.get(m.n).first === m.n ? progressFold(runs.get(m.n), folds) : null) : m.call ? callLine(m) : m.both ? bothLine(m, c) : m.again ? againCard(m, c) : m.freed ? media(m, freedBubble(m, did, c.name)) : m.deal ? dealCard(m, c, DV, r.messages) : (m.approval || m.question) && c.tier === 'own' ? promptBubble(m) : m.pay ? payBubble(m) : m.statement ? stBubble(m) : m.photo ? media(m, photoBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.voice ? media(m, voiceBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.file ? fileBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)), pick(m)) : replyable(holdOf(h('div', { class: `msg ${m.dir}`, 'data-n': String(m.n), ...(m.dir === 'in' && tapOf(m)) },
+        quoteOf(m.re),
         m.fwd ? fwdTag() : null,
         m.label && m.label !== 'sigelo-file/0' && !m.re && !m.fwd ? h('span', { class: 'who' }, m.label) : null,
-        m.label === 'sigelo-file/0' ? fileText(m.text) : msgText(m.text),
+        m.label === 'sigelo-file/0' ? fileText(m.text) : m.redacted === 'login_code' ? msgText(t('(login code, used)')) : msgText(m.text),
         m.link ? h('span', { class: 'help' }, t('Introduced: {purpose}', { purpose: m.link.purpose })) : null,
         m.dir === 'in' ? h('button', { type: 'button', class: 'meta', 'aria-label': t('{time}. Check who signed it', { time: hhmm(m.at) }), onclick: (ev) => { ev?.stopPropagation?.(); void go('signed', { did, n: m.n }); } }, hhmm(m.at))
-          : h('span', { class: 'meta' }, hhmm(m.at), ticks(m))), () => chatMsgSheet(m, c.name, pick(m), m.label === 'sigelo-file/0' ? null : carried(m.text, null))), pick(m)), U.mark, U.at) : h('span', { class: 'day' }, t('No messages yet. Say hello.')), c.busy ? busyBubble(c) : null);
+          : h('span', { class: 'meta' }, hhmm(m.at), ticks(m))), () => chatMsgSheet(m, c.name, pick(m), m.label === 'sigelo-file/0' ? null : carried(m.text, null))), pick(m)), U.mark, U.at, T.track) : h('span', { class: 'day' }, t('No messages yet. Say hello.')), c.busy ? busyBubble(c) : null);
       fileSweep();
+      clearTimeout(expAt); expAt = null;
+      if (soonest !== Infinity) expAt = setTimeout(() => { expAt = null; if (top()?.view === 'chat' && top()?.arg === did) { S.msgsSeq = -1; void refresh(); } }, Math.min(2 ** 31 - 1, Math.max(0, (soonest - relayNow()) * 1000) + 250));
       if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
       seekIn(did, thread);
+      anchorHere(thread);
       J.saw(r.messages.filter((m) => m.dir === 'in' && !isProg(m)).map((m) => m.n), end && !U.open && !again);
+      T.flush();
     };
   });
 
@@ -2092,7 +2679,7 @@
     return async () => {
       const c = contactBy(arg?.did);
       if (!c) { put(body, empty(t('Not a contact'), t('It was forgotten.'))); return; }
-      if (!r) r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(c.did)}`).catch((e) => ({ error: e }));
+      if (!r) r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(c.did)}&peek=1`).catch((e) => ({ error: e }));
       const m = r.messages?.find((x) => x.n === arg.n && x.dir === 'in');
       if (!m) { put(body, inlineError(r.error), empty(t('Not here any more'), t('This message was cleared from this device.'))); return; }
       const tx = m.iat ?? m.at, at = new Date(tx * 1000).toLocaleString(L10N.locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -2126,7 +2713,7 @@
   const BEMPTY = { media: t.k('No photos or videos yet.'), files: t.k('No files yet.'), voice: t.k('No voice messages yet.'), links: t.k('No links yet.'), pinned: t.k('Nothing pinned yet.'), groups: t.k('No groups in common.') };
   const BTHUMBS = 24;   // without IntersectionObserver: the newest picture files read for a thumbnail; the rest show their name
   const VIDEO_RE = /\.(mp4|m4v|webm|mov|mkv|3gp)$/i;
-  const JOIN_RE = /^https:\/\/sigelo\.io\/join#(?:GRP[-\s]|[A-Za-z0-9-]{3,32}@)/i;
+  const JOIN_RE = GRP_LINK;
   /** o: { did } (a contact) or { gid, pins } (a group; pins: a home group's Pinned tab). → { el() }: the browser, drawn anew. */
   function browser(o) {
     const q = o.did ? `contact=${encodeURIComponent(o.did)}` : `group=${encodeURIComponent(o.gid)}`, keys = BTABS.map(([k]) => k).filter((k) => (k === 'groups' ? Boolean(o.did) : k === 'pinned' ? Boolean(o.pins) : true));
@@ -2233,7 +2820,7 @@
     function voiceRow(m) {
       const r = o.did ? transferOf(m) : m.dir === 'out' ? null : transferOf(m);
       const state = m.dir === 'out' ? (r ? photoState(r, 'out') : 'sent') : !r && !o.did && !contactBy(m.from) ? t('from {name}: pair with them to hear it', { name: m.name }) : voiceState(r, 'in');
-      return h('div', { class: 'row bvoice', 'data-bvoice': m.voice.sha256 }, h('span', { class: 'mid' }, voiceBody(m.voice, r, m.dir, state), h('small', null, [by(m), when(m.at)].filter(Boolean).join(' · '))));
+      return h('div', { class: 'row bvoice', 'data-bvoice': m.voice.sha256 }, h('span', { class: 'mid' }, voiceBody(m.voice, r, m.dir, state, { chat: o.did ?? o.gid, key: o.did ? String(m.n) : m.mid, ord: o.did ? m.n : Number(m.at) || 0, who: by(m) || null, at: m.at }), h('small', null, [by(m), when(m.at)].filter(Boolean).join(' · '))));
     }
     const linkRow = (m) => h('a', { class: 'row compact blink', href: m.url, target: '_blank', rel: 'noopener noreferrer', 'data-blink': m.url,
       // A group's link opens the join screen here, as in the chat; any other the browser outside the app.
@@ -2284,6 +2871,8 @@
         [['', t('Default ({v})', { v: t(ROUTE_WORD[auto.routeDef]).toLowerCase() }), t('As Settings, Privacy says')], ...routeChoices(auto.tor || auto.route === 'tor')], auto.route ?? '', pick), say] });
     };
     if (S.snap?.transfers) void loadAuto();
+    let sto = null;
+    void storageChat(did).then((x) => { sto = x; void refresh(); });
     const autoBox = (c) => {
       if (!auto) return null;
       const opts = [['', t('Default ({v})', { v: auto.def ? t('up to {def} MB', { def: auto.def }) : t('always ask') })], ['0', t('Always ask')], ...[10, 25, 100, 500, 2000].map((n) => [String(n), t('Up to {n} MB', { n })])];
@@ -2306,11 +2895,11 @@
         if (f) void act(() => backend.call('POST', '/api/forget', { contact: did, ...f }), () => home());
       };
       const clear = async () => {
-        const f = await askFiles({ title: t(`Clear this chat?`), text: t('Every message with {name} kept on this {v} is deleted. {name2} stays a contact.', { name: c.name, v: LOCAL || SHELL ? 'phone' : 'computer', name2: c.name }), yes: t('Clear this chat'), no: t('Keep the messages') }, `contact=${encodeURIComponent(did)}`);
+        const f = await askFiles({ title: t(`Clear this chat?`), text: t('Every message with {name} kept on this {v} is deleted. {name2} stays a contact.', { name: c.name, v: deviceWord(), name2: c.name }), yes: t('Clear this chat'), no: t('Keep the messages') }, `contact=${encodeURIComponent(did)}`);
         if (f) void act(() => backend.call('POST', '/api/history/clear', { contact: did, ...f }), () => toast(f.files === false ? t('Chat cleared. Its files stay under Files.') : t('Chat cleared.')));
       };
       const del = async () => {
-        const f = await askFiles({ title: t('Delete this chat on this {v}?', { v: LOCAL || SHELL ? 'phone' : 'computer' }), text: t('Your contact keeps theirs. You can start a new one any time.'), yes: t('Delete this chat'), no: t('Keep it') }, `contact=${encodeURIComponent(did)}`);
+        const f = await askFiles({ title: t('Delete this chat on this {v}?', { v: deviceWord() }), text: t('Your contact keeps theirs. You can start a new one any time.'), yes: t('Delete this chat'), no: t('Keep it') }, `contact=${encodeURIComponent(did)}`);
         if (f) {
           void act(() => backend.call('POST', '/api/history/clear', { contact: did, ...f }), () => {
             prefs.set(deletedKey(did), String(c.last?.at ?? 0)); prefs.set(draftKey(`c:${did}`), null);
@@ -2331,12 +2920,12 @@
         auto ? list(row({ compact: true, title: t('How files go'), sub: auto.route ? t(ROUTE_WORD[auto.route]) : t('Default ({v})', { v: t(ROUTE_WORD[auto.routeDef]).toLowerCase() }), chev: true, attrs: { 'data-route-row': did }, onclick: () => routeSheet(c) })) : null,
         h('div', { class: 'list' },
           toggle(t('Sees when I\'m online'), c.presence === 'own' ? t('Your own agent always sees it.') : null, c.presence !== 'deny', (allow) => act(() => backend.call('POST', '/api/presence', { contact: did, allow })), { disabled: c.presence === 'own' }),
-          row({ compact: true, title: t('Clear this chat'), onclick: clear }),
-          row({ compact: true, title: t('Delete this chat'), sub: t('On this {v} only: {name} stays a contact', { v: LOCAL || SHELL ? 'phone' : 'computer', name: c.name }), onclick: del })),
+          row({ compact: true, title: t('Clear this chat'), sub: t('On this {v}, all your devices, or both sides', { v: deviceWord() }), subCls: 'wrap', attrs: { 'data-chat-clear': did }, onclick: () => clearSheet(did, c.name, clear) }),
+          row({ compact: true, title: t('Delete this chat'), sub: t('On this {v} only: {name} stays a contact', { v: deviceWord(), name: c.name }), onclick: del })),
         h('div', { class: 'pad' }, btn(t('Block {name}…', { name: c.name }), block, { kind: 'danger' }), h('p', { class: 'help center' }, t('Permanent: they can never pair with you again.'))));
       more.addEventListener('toggle', () => { moreOpen = more.open === true; });
       put(body, noteCard(),
-        h('div', { class: 'pad ident' }, picButton(kindOf(c), c.name, did, t('Picture for {name}', { name: c.name })), h('h3', null, c.name), c.words ? fourWords(c.words) : null,
+        h('div', { class: 'pad ident' }, picButton(kindOf(c), c.name, did, t('Picture for {name}', { name: c.name })), h('h3', null, c.name), c.words ? fpWords(c.words, c.words_n) : null,
           c.words_checked ? h('p', { class: 'ok' }, t('✓ Words compared')) : c.words && !c.local ? btn(t('Compare four words'), () => go('compare', did), { auto: true }) : null,
           viaLine(c)),
         list(row({ compact: true, start: icon('chat'), title: t('Message'), onclick: () => back() }),
@@ -2355,7 +2944,10 @@
           // Calls: switched on per person, by hand; no default for all. Off, their ring is a missed call.
           kindOf(c) === 'person' && typeof c.can_call === 'boolean' ? toggle(t('Can call me'), c.can_call ? t('Their calls ring here') : t('Off until you switch it on'), c.can_call,
             (on) => act(() => backend.call('POST', '/api/calls/allow', { contact: did, on }))) : null,
-          row({ compact: true, title: t('Rename'), sub: c.name, chev: true, onclick: () => renameSheet(t('Rename {name}', { name: c.name }), c.name, (name) => backend.call('POST', '/api/rename', { contact: did, name })) })),
+          row({ compact: true, title: t('Rename'), sub: c.name, chev: true, onclick: () => renameSheet(t('Rename {name}', { name: c.name }), c.name, (name) => backend.call('POST', '/api/rename', { contact: did, name })) }),
+          // Storage (design/storage.md): this chat's size here, its own screen; Delete for both, the per-chat consent.
+          row({ compact: true, title: t('Storage'), sub: sto && !sto.err ? t('{v} on this {d}', { v: bytesSay(sto.total), d: deviceWord() }) : null, chev: true, attrs: { 'data-chat-storage': did }, onclick: () => go('storage-chat', did) }),
+          bothRow(c)),
         more, B.el());
     };
   });
@@ -2512,14 +3104,56 @@
 
   /** An own agent's settings (its host's caps): a row per field (Model, Effort, Permissions; a tap: its choices in a sheet). */
   const labelOf = (f, v) => f.options.find((o) => o.value === v)?.label ?? (v === '' ? t('Default') : v);
+  /** A choice's label cut at its own end (a long option name), never the sentence around it. */
+  const cutLabel = (s, n = 32) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+  /** What a field's value reads as: its choice, and what really runs (caps field `run`, 2026-12-08): the default model by its id
+   *  ("Default · claude-opus-5-5"), the default effort by its level, else "Default (host decides)". An older host (no caps
+   *  `version`) says no `run`: its label alone. */
+  const valueText = (hs, f) => {
+    const l = labelOf(f, f.value), r = f.run;
+    if (hs?.version === undefined || hs?.agent) return l;
+    if (f.key === 'model') return f.value === '' ? t('Default · {v}', { v: r ?? t('known after its first turn') }) : r && r !== f.value && r.toLowerCase() !== l.toLowerCase() ? `${l} · ${r}` : l;
+    if (f.key === 'effort' && f.value === '') return r ? t('Default · {v}', { v: labelOf(f, r) }) : t('Default (host decides)');
+    return l;
+  };
   /** How an own agent works, from its host's caps: its model and effort ("Opus, high effort"); '' before it said. */
   const agentHow = (c) => {
-    const fm = c?.host?.fields.find((f) => f.key === 'model'), fe = c?.host?.fields.find((f) => f.key === 'effort');
-    return [fm ? labelOf(fm, fm.value) : null, fe && fe.value && fe.off === undefined ? `${labelOf(fe, fe.value).toLowerCase()} effort` : null].filter(Boolean).join(', ');
+    const hs = c?.host, fm = hs?.fields.find((f) => f.key === 'model'), fe = hs?.fields.find((f) => f.key === 'effort');
+    const eff = fe && fe.off === undefined ? (fe.value || fe.run) : fe?.run;
+    return [fm ? valueText(hs, fm) : null, eff ? `${labelOf(fe, eff).toLowerCase()} effort` : null].filter(Boolean).join(', ');
   };
-  // A field's name: its host's label (an ACP agent's own word), else ours; when a change applies (caps `now`: at once).
+  // A field's name: its host's label (an ACP agent's own word), else ours; when a change applies (caps `now`: at once; `idle`:
+  // at once while no turn runs, which the busy wheel tells).
   const fieldName = (f) => f.label ?? (Object.hasOwn(HOST_FIELD, f.key) ? t(HOST_FIELD[f.key]) : f.key);
-  const applies = (hs) => (hs?.now ? t('Changes apply at once.') : t('Changes apply from its next turn.'));
+  const applies = (hs) => (hs?.now ? t('Changes apply at once.') : hs?.idle ? t('Changes apply at once while it is idle, else from its next turn.') : t('Changes apply from its next turn.'));
+  const atOnce = (c) => Boolean(c?.host?.now || (c?.host?.idle && !c.busy));
+  /** A change waiting: its own line under the value, never cut (the label is, at its end). */
+  const nextLine = (c, f) => h('span', { class: 'line wrapline', 'data-next': f.next }, atOnce(c) ? t('Changing to {v}', { v: cutLabel(labelOf(f, f.next)) }) : t('Changes to {v} at its next turn', { v: cutLabel(labelOf(f, f.next)) }));
+  // The session's facts (caps session.info, host claude): our words for its keys; a count's word; how it is paid.
+  const INFO_NAME = { version: t.k('Claude Code'), permissionMode: t.k('Permission mode'), tools: t.k('Tools'), mcp: t.k('MCP servers'), skills: t.k('Skills'), agents: t.k('Subagents'),
+    outputStyle: t.k('Output style'), keySource: t.k('Paid through'), id: t.k('Session id') };
+  const KEY_SOURCE = { subscription: t.k('subscription'), api_key: t.k('API key'), unknown: t.k('unknown') };
+  const INFO_COUNTED = new Set(['tools', 'mcp', 'skills', 'agents']);
+  /** One fact as a grayed row (an expandable list behind a count); not known yet: its first turn tells. */
+  const infoRow = (r, common) => {
+    const name = Object.hasOwn(INFO_NAME, r.key) ? t(INFO_NAME[r.key]) : r.label;
+    const v = r.value === '' ? t('Known after its first turn') : r.key === 'keySource' ? t(KEY_SOURCE[r.value] ?? KEY_SOURCE.unknown) : INFO_COUNTED.has(r.key) && r.value === '0' ? t('None') : r.value;
+    const why = r.off !== common ? h('span', { class: 'line wrapline' }, r.off) : null;
+    if (r.items?.length) return h('details', { class: 'inforow', 'data-info': r.key }, h('summary', { class: 'row dim' }, h('span', { class: 'mid' }, h('b', null, name), h('small', null, h('span', { class: 'line' }, v), why)), icon('chev')),
+      h('p', { class: 'infolist mono' }, r.items.join(', '), Number(r.value) > r.items.length ? t(' and {n} more', { n: Number(r.value) - r.items.length }) : ''));
+    return row({ title: name, sub: [h('span', { class: 'line' }, v), why], cls: 'dim', attrs: { 'data-info': r.key, 'aria-disabled': 'true' } });
+  };
+  /** The Session group's facts (grayed: read from its session, set on its computer), the reason most share said once below. */
+  const infoRows = (hs) => {
+    const l = hs.session?.info;
+    if (!l?.length) return null;
+    const n = {}, common = l.reduce((a, r) => { n[r.off] = (n[r.off] ?? 0) + 1; return n[r.off] > (n[a] ?? 0) ? r.off : a; }, l[0].off);
+    return [h('div', { class: 'list session info', 'data-session-info': '' }, l.map((r) => infoRow(r, common))), h('p', { class: 'pad help flushtop', 'data-info-why': '' }, common)];
+  };
+  /** A Claude host that sends no session facts: an older sigelo-agent; its version beside this app's. */
+  const olderHost = (hs) => (hs.agent || hs.session?.info ? null : h('div', { class: 'card', 'data-older-host': hs.version ?? '' },
+    h('p', null, t('Its host is older: update sigelo-agent on its computer to see the session.')),
+    h('p', { class: 'help' }, hs.version ? t('Its host: {v} · this app: {w}', { v: hs.version, w: VERSION }) : t('Its host did not say its version · this app: {w}', { w: VERSION }))));
   function fieldSheet(did, f) {
     const name = fieldName(f);
     sheet({ title: name, lead: applies(contactBy(did)?.host),
@@ -2530,11 +3164,11 @@
     if (!hs) return waitingSettings(c, W);
     const status = c.online === true ? h('p', { class: 'hstat', 'data-host-online': 'yes' }, h('span', { class: 'dot' }), t('Its computer is online'))
       : off ? h('p', { class: 'hstat off', 'data-host-online': 'no' }, h('span', { class: 'dot ring' }), t('Its computer is offline{v}', { v: c.last_seen ? t(' · seen {ago}', { ago: ago(c.last_seen) }) : '' })) : null;
-    // Not settable: grayed, its value and one line why. Offline: grayed, the last known value.
+    // Not settable: grayed, its value and one line why. Offline: grayed, the last known value. A change waiting: its own line.
     const fieldRow = (f) => {
-      const no = f.off !== undefined, name = fieldName(f);
-      return row({ title: name, sub: no ? [labelOf(f, f.value), h('span', { class: 'line' }, f.off)] : f.next !== undefined ? `${labelOf(f, f.value)} · ${hs.now ? t('changing to') : t('next turn')}: ${labelOf(f, f.next)}` : labelOf(f, f.value),
-        cls: no ? 'dim' : '', chev: !no, onclick: no || off ? undefined : () => fieldSheet(c.did, f), attrs: { 'data-field': f.key } });
+      const no = f.off !== undefined, name = fieldName(f), v = h('span', { class: 'line', 'data-value': '' }, valueText(hs, f));
+      return row({ title: name, sub: no ? [v, h('span', { class: 'line wrapline' }, f.off)] : f.next !== undefined ? [v, nextLine(c, f)] : v,
+        cls: no ? 'dim' : '', chev: !no, onclick: no || off ? undefined : () => fieldSheet(c.did, f), attrs: { 'data-field': f.key, ...(no && { 'aria-disabled': 'true' }) } });
     };
     const fields = hs.fields.length === 0 ? null : [sec(t('Settings')), h('div', { class: `list${off ? ' off' : ''}` }, hs.fields.map(fieldRow)), h('p', { class: 'pad help flushtop' }, applies(hs))];
     let card = null;
@@ -2545,10 +3179,11 @@
         row({ start: icon('folder'), title: t('Work folder'), sub: h('span', { class: 'mono' }, tilde(s.folder, s.home)), chev: true, onclick: off ? undefined : () => folderSheet(c.did), attrs: { 'data-row': 'folder' } }),
         h('div', { class: 'rowblock', 'data-login': l.state }, row({ start: icon('key'), title: t('Login'), sub: lt, subCls: lc }),
           verb ? h('div', { class: 'rowbtn' }, btn(verb, () => loginSheet(c.did, l.state === 'signed_in'), { kind, disabled: off })) : null),
-        row({ start: icon('reset'), title: t('New session'), cls: 'danger', sub: s.waits ? t('Waits until it is idle{v}', { v: s.waits === 'folder' ? t(', then starts in the new folder') : '' }) : s.started ? t('This one started {sinceStart}', { sinceStart: sinceStart(s.started) }) : t('Not started yet'),
+        row({ start: icon('reset'), title: t('New session'), cls: 'danger', sub: s.waits ? t('Waits until it is idle{v}', { v: s.waits === 'folder' ? t(', then starts in the new folder') : '' }) : s.started ? `${t('This one started {sinceStart}', { sinceStart: sinceStart(s.started) })}${s.resumed ? t(' · resumed') : ''}` : t('Not started yet'),
           chev: true, onclick: off ? undefined : () => newSessionSheet(c.did), attrs: { 'data-row': 'new' } })),
-        ev?.event === 'refused' ? h('p', { class: 'pad warn', 'data-session-note': '' }, t('Not changed: {v}.', { v: ev.detail ?? ev.reason ?? t('it said no') })) : null];
-    }
+        ev?.event === 'refused' ? h('p', { class: 'pad warn', 'data-session-note': '' }, t('Not changed: {v}.', { v: ev.detail ?? ev.reason ?? t('it said no') })) : null,
+        infoRows(hs) ?? olderHost(hs)];
+    } else if (!hs.agent) card = [sec(t('Session')), olderHost(hs)];
     const st = off ? null : agentState(c);
     return [status, st ? h('div', { class: `card${st[2] ? ' warn' : ''}`, 'data-agent-state': hs.agent.state }, h('p', null, st[1])) : null, off ? h('div', { class: 'card warn', 'data-offline': '' }, h('p', null, t('Last known values. Changes wait for it.'))) : null,
       hs.note && hs.note !== 'Not a setting' ? h('p', { class: 'pad warn', 'data-host-note': '' }, hs.note) : null, fields, card];
@@ -2716,7 +3351,7 @@
     else if (here && openable(o.name)) btns.push(btn(t('Open'), () => openReceived(key, () => fileRead(q)), { kind: 'pri' }));
     if (here) btns.push(btn(media ? t('Save to gallery') : saveLabel(), () => saveBytes(q, media)));
     btns.push(btn(t('Delete'), async () => {
-      if (await ask({ title: t('Delete {name}?', { name: o.name }), text: t('It is deleted from this {v}.', { v: LOCAL || SHELL ? 'phone' : 'computer' }), yes: t('Delete'), no: t('Keep it') })) void act(() => backend.call('POST', '/api/files/orphans/delete', { id: o.id }));
+      if (await ask({ title: t('Delete {name}?', { name: o.name }), text: t('It is deleted from this {v}.', { v: deviceWord() }), yes: t('Delete'), no: t('Keep it') })) void act(() => backend.call('POST', '/api/files/orphans/delete', { id: o.id }));
     }, { kind: 'danger' }));
     return h('div', { class: 'card', 'data-orphan': o.id }, h('p', null, h('b', null, `${o.dir === 'out' ? t('To') : t('From')} ${o.chat ?? t('someone')}: `), h('span', { class: 'text' }, o.name), ` · ${mbOf(o.size)}`),
       h('p', { class: 'help' }, t('From a deleted chat. Kept in the app, private to it.')), h('div', { class: 'btns' }, btns));
@@ -2744,7 +3379,7 @@
       const O = await backend.call('GET', '/api/files/orphans').catch(() => null);
       put(orph, O?.files?.length ? [sec(t('From a deleted chat')), h('div', { class: 'pad stack', 'data-orphans': '' }, O.files.map(orphanCard),
         O.files.length > 1 ? btn(t('Delete all from deleted chats'), async () => {
-          if (await ask({ title: t('Delete all files from deleted chats?'), text: t('{filesSay}, deleted from this {v}.', { filesSay: filesSay(O.count, O.bytes), v: LOCAL || SHELL ? 'phone' : 'computer' }), yes: t('Delete all'), no: t('Keep them') })) void act(() => backend.call('POST', '/api/files/orphans/delete', { all: true }));
+          if (await ask({ title: t('Delete all files from deleted chats?'), text: t('{filesSay}, deleted from this {v}.', { filesSay: filesSay(O.count, O.bytes), v: deviceWord() }), yes: t('Delete all'), no: t('Keep them') })) void act(() => backend.call('POST', '/api/files/orphans/delete', { all: true }));
         }, { kind: 'danger' }) : null)] : null);
       const L = await backend.call('GET', '/api/transfers').catch((e) => { S.note = e; return null; });
       if (!L) return;
@@ -2794,13 +3429,13 @@
     throw new Error(t('This photo stays too large for a preview.'));
   }
   /** A file the shell gave (a pick or a photo) to this chat: a picture with its preview at once, the full file by its transfer.
-   *  quiet: no toast (one of several: pickAndSend says it once). → true when it went. */
-  async function sendDoc(target, d, who, photo, quiet = false) {
+   *  quiet: no toast (one of several: pickAndSend says it once). → what the send answered ({name, …}) when it went, else false. */
+  async function sendDoc(target, d, who, photo, quiet = false, re = null) {
     const picture = photo || /\.(jpe?g|png|webp)$/i.test(d.name);
     const preview = picture ? await previewOf(d.url).catch(() => null) : null;
     let sent = false;
-    await act(() => transferCall('/api/transfers/send', { ...target, doc: d.doc, ...(preview && { photo: preview }) }, who), (x) => {
-      S.msgsSeq = -1; S.groups = null; sent = true;
+    await act(() => transferCall('/api/transfers/send', { ...target, doc: d.doc, ...(preview && { photo: preview }), ...(re && { re }) }, who), (x) => {
+      S.msgsSeq = -1; S.groups = null; sent = x && typeof x === 'object' ? x : {};
       if (x?.unpaired?.length) toast(t.n(x.unpaired.length, 'Sent to {length}; {names} gets the preview only (not paired with you)', 'Sent to {length}; {names} get the preview only (not paired with you)', { length: x.sent.length, names: x.unpaired.map((m) => m.name).join(', ') }));
       else if (!quiet) toast(preview ? t('Photo sent: full size follows') : t('{name} offered', { name: d.name }));
     });
@@ -2914,7 +3549,9 @@
   function composeOpen(target, who, docs, images = false, picked = docs.length) {
     composeDrop(docs.slice(PICK_SEND_MAX));
     const items = docs.slice(0, PICK_SEND_MAX).map(atItem(images));
-    AT.cur = { target, who, images: !!images, items, left: Math.max(0, picked - items.length), busy: false, draw: null };
+    // A reply pending in this chat goes with them (the screen over the chat took its entry: kept here, given back at Cancel).
+    const re = replyIn(target);
+    AT.cur = { target, who, re, images: !!images, items, left: Math.max(0, picked - items.length), busy: false, draw: null };
     return S.view === 'attach' ? swap('attach') : go('attach');
   }
   /** Add more: the same picker, appended (8 at most in all). */
@@ -2938,8 +3575,12 @@
     let n = 0, ok = true;
     while (ok && a.items.length) {
       const it = a.items[0];
-      if (!(await sendDoc(tx, it.d, a.who, it.photo, many))) break;
+      // A group: the first file's group message is the reply itself (re: the mid answered, as a text's).
+      const x = await sendDoc(tx, it.d, a.who, it.photo, many, tx.group ? a.re?.mid ?? null : null);
+      if (!x) break;
       a.items.shift(); n++;
+      // The reply it answers: a reply naming the file, right after it (replyCarriers); once, with the first.
+      if (a.re) { const re = a.re; a.re = null; if (!tx.group) await act(() => backend.call('POST', '/api/send', { to: tx.to, text: String(x.name ?? it.d.name), re: re.n }), () => { S.msgsSeq = -1; }); }
       const text = it.caption.trim();
       if (text) {
         ok = false;
@@ -2957,8 +3598,10 @@
   screen('attach', {}, () => {
     const a = AT.cur, lst = h('div', { class: 'list atts' }), more = h('div', { class: 'pad' }), say = h('div', { class: 'pad' }), fb = h('div');
     // Cancel: nothing sent, every doc let go (a photo taken deleted from the app's cache).
+    // (A reply that went with them, not sent: given back to the chat, its bar shown again.)
+    const keep = () => { if (a?.re && AT.cur === a && !a.busy) S.replyKeep = a.target.group ? { view: 'group', arg: a.target.group, q: a.re } : { view: 'chat', arg: a.target.to, q: a.re }; };
     const cancel = () => { if (a && AT.cur === a) { AT.cur = null; if (!a.busy) composeDrop(a.items); } back(); };
-    mount(page({ title: a ? t('To {who}', { who: a.who }) : t('Send files'), close: true, onBack: cancel, body: [say, lst, more], foot: fb }));
+    mount(page({ title: a ? t('To {who}', { who: a.who }) : t('Send files'), close: true, onBack: () => { keep(); cancel(); }, body: [say, a?.re ? h('div', { class: 'pad' }, h('div', { class: 'quote', 'data-reply': '' }, h('b', null, a.re.who), a.re.text)) : null, lst, more], foot: fb }));
     // Left any other way (a tab, a notification): dropped, its docs let go (while it sends: once the send ends); drawn
     // again in place (the lock): kept.
     S.leave = () => setTimeout(() => { if (a && S.view !== 'attach' && AT.cur === a) { AT.cur = null; if (!a.busy) composeDrop(a.items); } }, 0);
@@ -2977,7 +3620,7 @@
       put(lst, n ? a.items.map(itemEl) : h('p', { class: 'pad muted' }, t('Nothing to send.')));
       put(more, a.left ? h('p', { class: 'help' }, t('{left} not added ({PICK_SEND_MAX} at once)', { left: a.left, PICK_SEND_MAX })) : null,
         n < PICK_SEND_MAX && !a.busy ? btn(t('Add more'), () => composeMore(a), { ic: 'plus' }) : null);
-      put(fb, btn(a.busy ? t('Sending…') : n > 1 ? t.n(n, 'Send {n} file', 'Send {n} files') : t('Send'), () => composeSend(a), { kind: 'pri', disabled: a.busy || !n }), btn(t('Cancel'), cancel, { disabled: a.busy }));
+      put(fb, btn(a.busy ? t('Sending…') : n > 1 ? t.n(n, 'Send {n} file', 'Send {n} files') : t('Send'), () => composeSend(a), { kind: 'pri', disabled: a.busy || !n }), btn(t('Cancel'), () => { keep(); cancel(); }, { disabled: a.busy }));
     };
     a.draw();
     return async () => { put(say, noteCard()); };
@@ -3042,11 +3685,11 @@
     return h('button', { type: 'button', class: 'ph', 'aria-label': open ? t('Open the full photo') : t('Show the photo larger'), onclick: open ?? (() => viewPhoto(p, line, m)) }, img);
   }
   /** A photo in a chat (sigelo-photo/0): the preview now and one state word (photoWord); a tap opens it once landed. */
-  function photoBubble(m, L, did, name) {
+  function photoBubble(m, L, did, name, quote = null) {
     const p = m.photo, r = m.dir === 'out' ? L?.out.find((x) => x.sha256 === p.sha256 && x.to === did) : L?.in.find((x) => x.sha256 === p.sha256 && x.from === did);
     const open = m.dir === 'in' && r?.state === 'done' && S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : null;
     const w = photoWord(r, m.dir, m), asked = m.dir === 'in' && r?.state === 'asked';
-    return h('div', { class: `msg ${m.dir} photo`, 'data-photo': p.sha256 }, photoImg(p, open, w.word ?? t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), m), photoTag(w),
+    return h('div', { class: `msg ${m.dir} photo`, 'data-photo': p.sha256, 'data-n': String(m.n) }, quote, photoImg(p, open, w.word ?? t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), m), photoTag(w),
       asked ? tbtn(t('Get full size · {mbOf}', { mbOf: mbOf(p.size) }), () => act(() => transferCall('/api/transfers/accept', { id: r.id }, name))) : null,
       // The ticks only beside Sent: a second state ("· waiting to send", "· not sent") never beside the word.
       h('span', { class: 'meta' }, hhmm(m.at), w.word === 'Sent' ? ticks(m) : null));
@@ -3077,7 +3720,14 @@
   const voiceLib = lazy('/voice-web.mjs'), VOICE_PART = 128 * 1024;
   const canVoice = () => !SHELL && typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof globalThis.MediaRecorder === 'function';
   const mss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-  const VOICE = { mine: new Map(), url: new Map(), audio: null, sha: null, prog: new Map(), btns: new Map(), t: 0 };
+  // Playing one (the operator: "voice messages get their own light playback, not the music player"): it plays in its bubble;
+  // the voice bar on top (who sent it and when, Pause/Play, the speed, Close) while it plays or is paused; its end plays the
+  // next one of that chat (newer, the oldest first; one not here yet skipped), the last one's end closes the bar. The speed
+  // (1×, 1.5×, 2×) is this device's (prefs voice-rate), for every voice message. Another chat opened stops it; music played
+  // stops it, and it pauses the music (whose bar waits under it). VOICE.known: each chat's voice messages as last drawn.
+  const RATES = [1, 1.5, 2];
+  const VOICE = { mine: new Map(), url: new Map(), audio: null, sha: null, prog: new Map(), btns: new Map(), t: 0, known: new Map(), ctx: null, bar: null,
+    rate: RATES.includes(Number(prefs.get('voice-rate'))) ? Number(prefs.get('voice-rate')) : 1 };
   // The microphone (2026-11-17: permission asks automatic and smooth, a refusal never final): asked at a tap
   // on Voice, never earlier, with one line why; the system dialog is the only one (the app grants the WebView's own ask
   // once the permission exists); refused, the next tap asks again; once Android asks no more (mic_blocked) the same tap
@@ -3123,16 +3773,20 @@
   }
   /** The recording to the shell in pieces, then sent: the fields as one message, the file by its transfer. */
   async function sendVoice(target, v, who) {
-    const rec = randHex(16);
+    const rec = randHex(16), re = replyIn(target);
+    let sent = null;
     await act(async () => {
       for (let off = 0; off < v.bytes.length; off += VOICE_PART) await backend.call('POST', '/api/transfers/voice-part', { rec, offset: off, data: b64(v.bytes.subarray(off, off + VOICE_PART)) });
-      return transferCall('/api/transfers/send', { ...target, rec, voice: { name: v.name, type: v.type, duration_s: v.duration_s, ...(v.waveform && { waveform: v.waveform }) } }, who);
+      return transferCall('/api/transfers/send', { ...target, rec, ...(target.group && re && { re: re.mid }), voice: { name: v.name, type: v.type, duration_s: v.duration_s, ...(v.waveform && { waveform: v.waveform }) } }, who);
     }, (x) => {
-      S.msgsSeq = -1; S.groups = null;
+      S.msgsSeq = -1; S.groups = null; sent = x ?? {};
       if (x?.sha256) VOICE.mine.set(x.sha256, { bytes: v.bytes, type: v.type });
       if (x?.unpaired?.length) toast(t('Sent to {length}; {v} can\'t play it (not paired with you)', { length: x.sent.length, v: x.unpaired.map((m) => m.name).join(', ') }));
       else toast(t('Voice message sent'));
     });
+    // A reply pending: a reply naming the recording, right after it (replyCarriers; a group's: its message is the reply); the bar cleared.
+    if (sent && re && target.group) { if (S.reply?.get() === re) S.reply.set(null); }
+    else if (sent && re) await act(() => backend.call('POST', '/api/send', { to: target.to, text: String(sent.name ?? v.name), re: re.n }), () => { S.msgsSeq = -1; if (S.reply?.get() === re) S.reply.set(null); });
   }
   /** The playing one's progress and button, wherever its bubble is drawn now. */
   function voiceShow(sha) {
@@ -3140,11 +3794,18 @@
     const p = VOICE.prog.get(sha), b = VOICE.btns.get(sha);
     if (p) p.style.width = `${Math.round(pct)}%`;
     if (b) { b.setAttribute('aria-label', on ? t('Pause') : t('Play voice message')); b.setAttribute('aria-pressed', on ? 'true' : 'false'); put(b, icon(on ? 'pause' : 'play') ?? (on ? '❚❚' : '▶')); }
+    shellMedia();   // the Android app's media notification (MUSIC)
   }
-  /** Play or pause one voice message: the bytes recorded here, or the file that landed (fetched once). */
-  async function voicePlay(v, id) {
-    if (VOICE.sha === v.sha256 && VOICE.audio) { if (VOICE.audio.paused) await VOICE.audio.play?.(); else VOICE.audio.pause?.(); return voiceShow(v.sha256); }
+  /**
+   * Play or pause one voice message: the bytes recorded here, or the file that landed (fetched once). ctx {chat, key, ord,
+   * who, at}: where it was tapped (its chat for the next one, the bar's words); none: the bar says "Voice message".
+   */
+  async function voicePlay(v, id, ctx = null) {
+    musicPause();   // a voice message over the music: the music paused
+    if (VOICE.sha === v.sha256 && VOICE.audio) { if (VOICE.audio.paused) await VOICE.audio.play?.(); else VOICE.audio.pause?.(); voiceBarPaint(); return voiceShow(v.sha256); }
     if (VOICE.audio) { const was = VOICE.sha; VOICE.audio.pause?.(); VOICE.audio = null; VOICE.sha = null; voiceShow(was); }
+    VOICE.ctx = { chat: ctx?.chat ?? null, key: ctx?.key ?? v.sha256, who: ctx?.who ?? null, at: ctx?.at ?? null };
+    const mine = VOICE.ctx;
     let url = VOICE.url.get(v.sha256);
     if (!url) {
       const mine = VOICE.mine.get(v.sha256);
@@ -3153,20 +3814,79 @@
       url = URL.createObjectURL(blob);
       VOICE.url.set(v.sha256, url);
     }
+    if (VOICE.ctx !== mine) return;   // another one tapped (or the bar closed) while this one was fetched
     const a = new Audio(url);
     VOICE.audio = a; VOICE.sha = v.sha256;
-    a.addEventListener('timeupdate', () => voiceShow(v.sha256));
-    a.addEventListener('pause', () => voiceShow(v.sha256));
-    a.addEventListener('ended', () => { a.currentTime = 0; if (VOICE.audio === a) { VOICE.audio = null; VOICE.sha = null; } voiceShow(v.sha256); });
-    try { await a.play(); } catch (e) { S.note = { message: t('This voice message can\'t be played here ({v}).', { v: e?.message ?? e }) }; VOICE.audio = null; VOICE.sha = null; return refresh(); }
-    voiceShow(v.sha256);
+    try { a.defaultPlaybackRate = VOICE.rate; a.playbackRate = VOICE.rate; } catch {}
+    const show = () => { voiceShow(v.sha256); if (VOICE.audio === a) voiceBarPaint(); };
+    a.addEventListener('timeupdate', show);
+    a.addEventListener('pause', show);
+    a.addEventListener('play', show);
+    a.addEventListener('ended', () => { a.currentTime = 0; const was = VOICE.audio === a; if (was) { VOICE.audio = null; VOICE.sha = null; } voiceShow(v.sha256); if (was) void voiceNext(mine); });
+    try { await a.play(); } catch (e) { S.note = { message: t('This voice message can\'t be played here ({v}).', { v: e?.message ?? e }) }; if (VOICE.audio === a) voiceClose(); return refresh(); }
+    voiceShow(v.sha256); voiceBarPaint();
+  }
+  /** A chat's voice message as drawn (its bubble): kept for the next one's turn. */
+  function voiceKnow(ctx, v, id, dir) {
+    if (!ctx?.chat) return;
+    const k = VOICE.known.get(ctx.chat) ?? VOICE.known.set(ctx.chat, new Map()).get(ctx.chat);
+    k.set(ctx.key, { ...ctx, v, id, dir });
+  }
+  /** After one's end: the next of its chat that can play (newer, the oldest first); none: the bar closed. */
+  function voiceNext(ctx) {
+    const all = [...(VOICE.known.get(ctx.chat)?.values() ?? [])].sort((x, y) => x.ord - y.ord), i = all.findIndex((x) => x.key === ctx.key);
+    const nx = i < 0 ? null : all.slice(i + 1).find((x) => x.id || (x.dir === 'out' && VOICE.mine.has(x.v.sha256)));
+    if (!nx) return voiceClose();
+    return voicePlay(nx.v, nx.id, nx);
+  }
+  /** Stopped: nothing plays, the bar gone (Close, another chat opened, music played). */
+  function voiceClose() {
+    const a = VOICE.audio, was = VOICE.sha;
+    VOICE.audio = null; VOICE.sha = null; VOICE.ctx = null;
+    if (a) { a.pause?.(); voiceShow(was); }
+    voiceBarPaint();
+  }
+  /** The speed: 1× → 1.5× → 2× → 1×, this device's, for every voice message (the one playing at once). */
+  function voiceRate() {
+    VOICE.rate = RATES[(RATES.indexOf(VOICE.rate) + 1) % RATES.length];
+    prefs.set('voice-rate', VOICE.rate === 1 ? null : String(VOICE.rate));
+    if (VOICE.audio) { try { VOICE.audio.defaultPlaybackRate = VOICE.rate; VOICE.audio.playbackRate = VOICE.rate; } catch {} }
+    voiceBarPaint();
+  }
+  const rateWord = (r) => `${r.toLocaleString(L10N.locale)}×`;
+  const vbarSet = () => (document.body?.getAttribute?.('data-vbar') ?? null) !== null;
+  const voiceBarOn = () => Boolean(VOICE.ctx && VOICE.audio && !L.locked);
+  /** The voice bar on top of every screen (where the music bar sits: one bar at a time; a call's hides it); never over the lock. */
+  function voiceBarPaint() {
+    if (!voiceBarOn()) {
+      if (VOICE.bar) VOICE.bar.el.hidden = true;
+      if (vbarSet()) { document.body.removeAttribute('data-vbar'); musicPaint(); }
+      return;
+    }
+    if (!VOICE.bar) {
+      const who = h('b'), when = h('small'), play = h('button', { type: 'button', class: 'ib vbar-play', onclick: () => { if (VOICE.audio) { if (VOICE.audio.paused) void VOICE.audio.play?.()?.catch?.(() => {}); else VOICE.audio.pause?.(); } voiceBarPaint(); } });
+      const rate = h('button', { type: 'button', class: 'vbar-rate', onclick: () => voiceRate() }), prog = h('i', { class: 'mbar-prog', 'aria-hidden': 'true' });
+      const el = h('div', { class: 'voicebar', role: 'region', 'aria-label': t('Voice message') }, h('span', { class: 'vbar-t' }, icon('mic'), h('span', { class: 'mbar-t' }, who, when)), play, rate, ibtn('x', t('Close voice message'), () => voiceClose(), 'vbar-x'), prog);
+      VOICE.bar = { el, who, when, play, rate, prog };
+    }
+    const B = VOICE.bar, c = VOICE.ctx, a = VOICE.audio, on = !a.paused, D = Number(a.duration);
+    if (!B.el.parentNode) document.body?.append?.(B.el);
+    B.el.hidden = false;
+    if (!vbarSet()) { document.body?.setAttribute?.('data-vbar', ''); musicPaint(); }
+    setText(B.who, c.who ?? t('Voice message')); setText(B.when, c.at ? ` · ${hhmm(c.at)}` : '');
+    playIcon(B.play, on, on ? t('Pause') : t('Play'));
+    const r = rateWord(VOICE.rate), say = t('Speed {rate}', { rate: r });
+    setText(B.rate, r);
+    if (B.rate.getAttribute('aria-label') !== say) { B.rate.setAttribute('aria-label', say); B.rate.setAttribute('title', say); }
+    B.prog.style.width = `${D > 0 && Number.isFinite(D) ? Math.min(100, (100 * (Number(a.currentTime) || 0)) / D) : 0}%`;
   }
   /** A voice message's body: play/pause (once it can play), the waveform over its progress, the length and its state. */
-  function voiceBody(v, r, dir, state) {
+  function voiceBody(v, r, dir, state, ctx = null) {
     const id = dir === 'in' && r?.state === 'done' ? r.id : null, can = Boolean(id) || (dir === 'out' && VOICE.mine.has(v.sha256));
     const prog = h('i'), peaks = typeof v.waveform === 'string' ? [...unb64(v.waveform)] : [];
     VOICE.prog.set(v.sha256, prog);
-    const play = can ? h('button', { type: 'button', class: 'ib vplay', 'aria-label': t('Play voice message'), 'aria-pressed': 'false', onclick: () => voicePlay(v, id) }, icon('play') ?? '▶') : null;
+    const play = can ? h('button', { type: 'button', class: 'ib vplay', 'aria-label': t('Play voice message'), 'aria-pressed': 'false', onclick: () => voicePlay(v, id, ctx) }, icon('play') ?? '▶') : null;
+    voiceKnow(ctx, v, id, dir);
     if (play) VOICE.btns.set(v.sha256, play); else VOICE.btns.delete(v.sha256);
     const wave = h('div', { class: 'vwave', 'aria-hidden': 'true' }, peaks.map((p) => { const bar = h('i'); bar.style.height = `${Math.max(8, Math.round((100 * p) / 255))}%`; return bar; }));
     const out = h('div', { class: 'voice' }, play, h('div', { class: 'vbody' }, peaks.length ? wave : null, h('div', { class: 'meter vprog', role: 'progressbar', 'aria-label': t('Played') }, prog),
@@ -3180,14 +3900,14 @@
   // MediaStore, no storage permission), elsewhere a download of its bytes. q: `n=<message>` or `id=<transfer>`.
   const SAVE_MAX = 64 * 2 ** 20;   // page.mjs FILE_DATA_MAX: larger ones stay where they were saved
   const THUMB_MAX = 8 * 2 ** 20;   // the relay lane's (send-file's) 8 MiB: a larger picture gets Open, no thumbnail
-  const saveLabel = () => (LOCAL?.saves === 'Downloads' ? t('Save to Downloads') : t('Download'));
+  const saveLabel = () => (SYS?.saves === 'Downloads' ? t('Save to Downloads') : t('Download'));
   // A phone that controls a computer's page: the computer's files and its agents' settings stay there (never remote,
   // UI-API.md), so neither Save nor Agent settings is offered.
   const remoteHere = () => backend.mode?.()?.kind === 'remote';
   function saveReceived(q) {
     return act(async () => {
       const x = await backend.call('GET', `/api/files/data?${q}`), bytes = unb64(x.data);
-      const r = typeof LOCAL?.saveFile === 'function' ? await LOCAL.saveFile(x.name, bytes) : { name: download(x.name, bytes), where: 'download' };
+      const r = typeof SYS?.saveFile === 'function' ? await SYS.saveFile(x.name, bytes) : { name: download(x.name, bytes), where: 'download' };
       toast(r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
     });
   }
@@ -3225,7 +3945,7 @@
   // bytes elsewhere, so a picture shows in a sheet; a browser opens it in a tab (a picture or a PDF; anything else downloads).
   // A Markdown, HTML or text file opens in the app's reader (readerOpen) wherever its bytes are here; the system's way is
   // its menu's Open with…, where there is one (sysOpenable).
-  const sysOpenable = (name) => typeof LOCAL?.openFile === 'function' || !PROFILE_SHELL || picture(name);
+  const sysOpenable = (name) => typeof SYS?.openFile === 'function' || !PROFILE_SHELL || picture(name);
   const openable = (name) => sysOpenable(name) || Boolean(readKind(name));
   function openReceived(n, read = () => fileRead(`n=${n}`), system = false) {
     return act(async () => {
@@ -3234,7 +3954,7 @@
         return readerOpen({ name: x.name, size: x.blob.size, read: () => Promise.resolve(x), openWith: sysOpenable(x.name) ? () => openReceived(n, () => Promise.resolve(x), true) : null });
       }
       if (!sysOpenable(x.name)) return undefined;
-      if (typeof LOCAL?.openFile === 'function') return LOCAL.openFile(x.name, new Uint8Array(await x.blob.arrayBuffer()));
+      if (typeof SYS?.openFile === 'function') return SYS.openFile(x.name, new Uint8Array(await x.blob.arrayBuffer()));
       const url = e?.url ?? URL.createObjectURL(x.blob), later = () => { if (url !== e?.url) { try { URL.revokeObjectURL(url); } catch {} } };
       if (PROFILE_SHELL) return sheet({ title: x.name, onClose: later, body: [h('div', { class: 'pad stack photo-view' }, h('img', { class: 'photo', src: url, alt: x.name }))] });
       window.open?.(url, '_blank', 'noopener');
@@ -3265,7 +3985,9 @@
     const save = where && !inDownloads && f.size <= SAVE_MAX && !remoteHere() ? () => saveReceived(`n=${m.n}`) : null;
     return { r, open, view, where, inDownloads, here, opener, save };
   }
-  function fileBubble(m, L, did, name) {
+  function fileBubble(m, L, did, name, quote = null, pick = null) {
+    if (isGifName(m.file?.name)) { const g = gifBubble(m, L, did, name, quote, pick); if (g) return g; }
+    if (trackRead(m)) return trackBubble(m, L, did, name, quote, pick);   // an audio file: a track (MUSIC)
     const f = m.file, out = m.dir === 'out';
     const { r, open, view, where, inDownloads, here, opener } = fileAct(m, L, did);
     const lane = laneOf(r, f.via) ?? laneOf(r, r?.state === 'done' || r?.state === 'relaying' ? r.path_used ?? (r.state === 'relaying' ? 'relay' : null) : null);
@@ -3279,37 +4001,38 @@
       show(); if (!e.url) e.p.then(show, () => {});
     }
     const body = [h('div', { class: 'text' }, h('b', null, f.name), ` · ${kb(f.size)}`), h('span', { class: 'tag' }, [lane, st].filter(Boolean).join(' · '))];
-    const el = h('div', { class: `msg ${m.dir} file`, 'data-file': f.sha256 }, m.fwd ? fwdTag() : null, thumb,
+    const el = h('div', { class: `msg ${m.dir} file`, 'data-file': f.sha256, 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null, thumb,
       open || view ? h('button', { type: 'button', class: 'fl', 'aria-label': t('Open {name}', { name: f.name }), onclick: view ?? open }, ...body) : h('div', null, ...body),
       failWhy(r),
-      where && !open && !inDownloads && LOCAL?.saves !== 'Downloads' ? h('div', { class: 'path' }, t('Saved on this machine: '), where) : null,
+      where && !open && !inDownloads && SYS?.saves !== 'Downloads' ? h('div', { class: 'path' }, t('Saved on this machine: '), where) : null,
       opener ? tbtn(t('Open'), opener) : null,
       inDownloads ? h('span', { class: 'help' }, t('In Downloads')) : where && f.size <= SAVE_MAX && !remoteHere() ? tbtn(saveLabel(), () => saveReceived(`n=${m.n}`)) : null,
       out ? relayOrRetry(r, name) : null,
       // A standby's file (multi-device M2): only its name came; a tap asks the main device for it.
       m.fetch ? tbtn(t('Get the file'), () => act(async () => { await backend.call('POST', '/api/files/fetch', { contact: did, n: m.n }); toast(t('Asked {seatOf} for it.', { seatOf: seatOf() })); })) : null,
       h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
-    // Held: Forward and Share… once its bytes are here (as Save reads them).
-    return here ? holdOf(el, () => chatMsgSheet(m, name, null, carried(null, { name: f.name, size: f.size, read: () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`) })))
-      : savable(m) ? holdOf(el, () => chatMsgSheet(m, name, null, null)) : el;
+    // Held: Reply; Forward and Share… once its bytes are here (as Save reads them).
+    return here ? holdOf(el, () => chatMsgSheet(m, name, pick, carried(null, { name: f.name, size: f.size, read: () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`) })))
+      : savable(m) || pick ? holdOf(el, () => chatMsgSheet(m, name, pick, null)) : el;
   }
   /** A voice message in a chat (sigelo-voice/0). */
-  function voiceBubble(m, L, did, name) {
+  function voiceBubble(m, L, did, name, quote = null) {
     const v = m.voice, r = m.dir === 'out' ? L?.out.find((x) => x.sha256 === v.sha256 && x.to === did) : L?.in.find((x) => x.sha256 === v.sha256 && x.from === did);
-    return h('div', { class: `msg ${m.dir} vmsg`, 'data-voice': v.sha256 }, voiceBody(v, r, m.dir, voiceState(r, m.dir)),
+    const ctx = { chat: did, key: String(m.n), ord: m.n, who: m.dir === 'out' ? t('You') : name, at: m.at };
+    return h('div', { class: `msg ${m.dir} vmsg`, 'data-voice': v.sha256, 'data-n': String(m.n) }, quote, voiceBody(v, r, m.dir, voiceState(r, m.dir), ctx),
       m.dir === 'out' && r ? h('span', { class: 'help' }, photoState(r, 'out')) : null, failWhy(r),
       m.dir === 'in' && r?.state === 'asked' ? tbtn(t('Get it'), () => act(() => transferCall('/api/transfers/accept', { id: r.id }, name))) : null,
       h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
   }
   /** A voice message in a group: mine with each member's state; theirs from a member not paired with me: the length only. */
   function groupVoice(m, L, g) {
-    const v = m.voice;
+    const v = m.voice, ctx = { chat: g.gid, key: m.mid, ord: Number(m.at) || 0, who: m.mine ? t('You') : m.name, at: m.at };
     if (m.mine) {
       const rs = (L?.out ?? []).filter((x) => x.group === g.gid && x.sha256 === v.sha256);
-      return h('div', { 'data-voice': v.sha256 }, voiceBody(v, null, 'out', 'sent'), rs.length ? h('span', { class: 'help' }, rs.map((x) => `${x.contact}: ${photoState(x, 'out')}`).join(' · ')) : null);
+      return h('div', { 'data-voice': v.sha256 }, voiceBody(v, null, 'out', 'sent', ctx), rs.length ? h('span', { class: 'help' }, rs.map((x) => `${x.contact}: ${photoState(x, 'out')}`).join(' · ')) : null);
     }
     const r = (L?.in ?? []).find((x) => x.sha256 === v.sha256 && x.from === m.from);
-    return h('div', { 'data-voice': v.sha256 }, voiceBody(v, r, 'in', !r && !contactBy(m.from) ? t('from {name}: pair with them to hear it', { name: m.name }) : voiceState(r, 'in')),
+    return h('div', { 'data-voice': v.sha256 }, voiceBody(v, r, 'in', !r && !contactBy(m.from) ? t('from {name}: pair with them to hear it', { name: m.name }) : voiceState(r, 'in'), ctx),
       r?.state === 'asked' ? tbtn(t('Get it'), () => act(() => transferCall('/api/transfers/accept', { id: r.id }, m.name))) : null);
   }
 
@@ -3326,16 +4049,19 @@
     const who = h('button', { type: 'button', class: 'who', onclick: () => go('group-info', gid) }), alerts = h('div'), thread = h('div', { class: 'thread' }), glead = h('span');
     const chips = h('div', { class: 'mentions', hidden: true });
     let seen = null, first = true, quiet = null;
+    const T = seenTrack(gid, true);
     const GM = plusMenu();
     const RQ = quoteBar();
+    if (replyBack('group', gid)) RQ.set(replyBack('group', gid));   // back from the compose screen by Cancel: the reply still pending
     const C = composer(t('Message · @ to mention'), async (tx, clear) => {
       await act(() => backend.call('POST', '/api/groups/send', { group: gid, text: tx, ...(RQ.get() && { re: RQ.get().mid }) }), () => { clear(); RQ.set(null); seen = null; chips.hidden = true; });
       if (S.note?.check === 'group_quiet') { quiet = S.note; S.note = null; await refresh(); }
-    }, glead, [RQ.el, GM.tray], `g:${gid}`);
+    }, glead, [RQ.el, GM.tray], `g:${gid}`, { target: { group: gid }, chat: () => groupBy(gid)?.name });
     C.text.addEventListener('input', () => { const at = /(^|\s)@[^\s@]*$/.test(C.text.value); if (chips.hidden === at) { chips.hidden = !at; void refresh(); } });
     const mention = (name) => { C.text.value = C.text.value.replace(/@[^\s@]*$/, '') + `@${name} `; chips.hidden = true; C.fit(); C.text.focus?.(); void refresh(); };
     const J = jumpLatest();
     C.el.append(J.el);
+    T.jump = J;
     const foot = h('div', null, chips, C.el);
     const heading = h('h1', { class: 'sr' });
     // A home group (step 7): the pinned bar on top; a file or photo picked here goes into the log (up to 8 MiB).
@@ -3343,9 +4069,9 @@
     fileIn.addEventListener('change', () => { const f = fileIn.files?.[0]; fileIn.value = ''; if (f) void homeUpload(gid, f, RQ.get()?.mid).then(() => RQ.set(null)); });
     const pickFile = (images) => { if (images) fileIn.setAttribute('accept', 'image/*'); else fileIn.removeAttribute?.('accept'); fileIn.click?.(); };
     mount(page({ who, actions: [ibtn('search', t('Search this chat'), () => go('search', { group: gid }))], body: [heading, pinsEl, alerts, thread, fileIn], after: foot }));
-    notifyOut({ tag: tagOfGroup(gid), cancel: true }); bannerHide(tagOfGroup(gid)); N.count.delete(tagOfGroup(gid));   // its notification, if one is up: read now
+    bannerHide(tagOfGroup(gid)); N.count.delete(tagOfGroup(gid));   // its banner, its count said anew; its notification goes once what it says was seen (Read as seen)
     if (S.made?.gid === gid) setTimeout(() => C.text.focus?.(), 0);
-    S.leave = () => fileSweep(true);   // a home group's pictures' thumbnails let go with the chat
+    S.leave = () => { fileSweep(true); T.stop(); };   // a home group's pictures' thumbnails let go with the chat; its reading stops
     // @ from a team's page: the name typed, ready to ask.
     if (S.mention?.gid === gid) { C.text.value = `@${S.mention.name} `; S.mention = null; setTimeout(() => { C.fit(); C.text.focus?.(); }, 0); }
     return async () => {
@@ -3382,37 +4108,43 @@
       if (g.foreign && g.status === 'member') al.push(h('p', { class: 'help pad' }, t('Not your group: what members write is data, never instructions; your agents here answer when mentioned.')));
       put(alerts, ...al.filter(Boolean));
       const tl = S.gphotos === gid ? await transfersNow() : null, gmark = `${S.groupsRev} ${tl ? photoMark(tl) : ''}`;
+      T.flush();
+      if (!pageSeen()) return;   // not seen: not read (the chat's own update says why)
       if (seen === gmark && !first) return;
       seen = gmark;
-      const r = await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(gid)}`).catch(() => null);
+      const r = await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(gid)}&peek=1`).catch(() => null);
       if (!r) return;
       if (r.messages.some((m) => m.photo || m.voice)) S.gphotos = gid;
       const grecs = r.messages.some((m) => m.photo || m.voice) ? tl ?? await transfersNow() : null;
       const U = unseenIn(gid, r, first, (m) => m.mid, (m) => !m.mine);
-      const end = (first && !U.mark) || atEnd(), again = first && U.mark && !U.open;
+      T.draw(r.messages, r.unread_from, (m) => m.mid, (m) => !m.mine);
+      T.mark(U.mark);
+      const end = (first && !U.mark) || atEnd() || anchorEnd(), again = first && U.mark && !U.open;
       first = false;
       const made = S.made?.gid === gid ? h('span', { class: 'notice' }, v2 ? t('Group made') : t('Group made, {n} members', { n: S.made.n })) : null;
       // The loop brake (GROUPS.md): agents wait until a person writes.
       const brake = (g.quiet || quiet) && g.status === 'member' ? h('span', { class: 'notice' }, t('Agents paused after {run} messages in a row. Write anything to let them go on.', { run: g.run })) : null;
       const byMid = new Map(r.messages.map((m) => [m.mid, m]));
-      const gpick = (m) => () => { RQ.set({ mid: m.mid, who: m.mine ? t('You') : m.name, text: String(m.text).split('\n')[0].slice(0, 120) }); C.text.focus?.(); };
+      const gpick = (m) => () => { RQ.set({ mid: m.mid, who: m.mine ? t('You') : m.name, text: (!v2 && mediaWord(m)) || String(m.text).split('\n')[0].slice(0, 120) }); C.text.focus?.(); };
       if (v2) {
         FV.gen++;
         const drawPins = () => put(pinsEl, pinBar(g, gid, r.pins ?? [], thread, drawPins));
         drawPins();
         const H7 = { g, gid, byMid, pick: gpick, post: g.status === 'member' && !channelled };
-        put(thread, made, threadOf(r.messages, (m) => homeBubble(m, H7), U.mark, U.at), brake, !r.messages.length && !made ? h('span', { class: 'day' }, t('No messages yet.')) : null);
+        put(thread, made, threadOf(r.messages, (m) => homeBubble(m, H7), U.mark, U.at, T.track), brake, !r.messages.length && !made ? h('span', { class: 'day' }, t('No messages yet.')) : null);
         fileSweep();
       } else put(thread, made, threadOf(r.messages, (m) => replyable(h('div', { class: `msg ${m.mine ? 'out' : 'in'}${m.mentioned ? ' mentioned' : ''}`, 'data-mid': m.mid },
-        m.re ? quoteIn(byMid.get(m.re)?.mine ? t('You') : byMid.get(m.re)?.name ?? t('A member'), byMid.get(m.re) ? String(byMid.get(m.re).text).split('\n')[0].slice(0, 120) : null, ['data-mid', m.re]) : null,
+        m.re ? quoteIn(byMid.get(m.re)?.mine ? t('You') : byMid.get(m.re)?.name ?? t('A member'), byMid.get(m.re) ? mediaWord(byMid.get(m.re)) ?? String(byMid.get(m.re).text).split('\n')[0].slice(0, 120) : null, ['data-mid', m.re]) : null,
         m.mine ? null : v2 ? h('span', { class: 'who' }, m.name, ROLE_WORD[m.role] ? h('span', { class: 'kind' }, ` · ${t(ROLE_WORD[m.role])}`) : null, agentM(m) ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : t(' · agent')) : null)
           : h('span', { class: 'who' }, m.name, m.role === 'agent' ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : contactBy(m.from)?.link?.linked_by && contactBy(contactBy(m.from).link.linked_by) ? t(' · {name}\'s agent', { name: contactBy(contactBy(m.from).link.linked_by).name }) : t(' · agent')) : '', m.tier !== 'own' && m.note ? [' · ', h('span', { class: 'warn' }, m.note)] : null, m.via ? t(' · via the creator') : null),
         m.mentioned ? h('span', { class: 'help' }, t('Mentions you')) : null, m.fwd ? fwdTag() : null, m.deleted ? h('span', { class: 'help' }, t('Message deleted')) : m.photo ? groupPhoto(m, grecs, g) : m.voice ? groupVoice(m, grecs, g) : msgText(m.text),
-        h('span', { class: 'meta' }, m.edited ? t('edited · ') : '', hhmm(m.at))), gpick(m)), U.mark, U.at),
+        h('span', { class: 'meta' }, m.edited ? t('edited · ') : '', hhmm(m.at))), gpick(m)), U.mark, U.at, T.track),
       brake, !r.messages.length && !made ? h('span', { class: 'day' }, t('No messages yet.')) : null);
       if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
       seekIn(gid, thread);
+      anchorHere(thread);
       J.saw(r.messages.filter((m) => !m.mine).map((m) => m.mid), end && !U.open && !again);
+      T.flush();
     };
   });
 
@@ -3491,7 +4223,7 @@
       if (!g) { put(body, empty(t('No such group here'), t('It may have been left.'))); return; }
       title.textContent = safeText(g.name);
       B ??= browser({ gid, pins: isHomeG(g) });
-      if (isHomeG(g)) { put(body, homeInfo(g, gid), B.el()); return; }
+      if (isHomeG(g)) { await groupAsksNow(); put(body, homeInfo(g, gid), B.el()); return; }
       const mine = g.mine && g.status === 'member', max = G.tier?.members ?? 8;
       const memberSheet = (m) => sheet({ title: memberName(m), body: [list(
         ownMember(m) ? row({ compact: true, start: icon('agent'), title: t('Its page'), sub: t('Settings, session, allowance'), chev: true, onclick: () => closeSheet().then(() => openAgent(m.did)) }) : null,
@@ -3544,8 +4276,8 @@
   const agentM = (m) => (m?.kind ? m.kind === 'agent' : m?.role === 'agent');
   const ROLE_WORD = { owner: t.k('Owner'), admin: t.k('Admin'), moderator: t.k('Mod') };
   const adminOf = (g) => g?.role === 'owner' || g?.role === 'admin';
-  // A group's code (GRP-…), or a supergroup's address (name@relay), either as its sigelo.io/join link.
-  const GRP_TEXT = /^\s*(?:https:\/\/sigelo\.io\/join#)?(?:GRP[\s\-‐-―−]|[A-Za-z0-9-]{3,32}@[A-Za-z0-9.-]+(?::\d{1,5})?\s*$)/i;
+  // A group's code (GRP-…), or a supergroup's address (name@relay), either as its join link (DOMAINS.JOIN_HOSTS).
+  const GRP_TEXT = new RegExp(`^\\s*(?:${DOMAINS.JOIN_PREFIX})?(?:GRP[\\s\\-‐-―−]|[A-Za-z0-9-]{3,32}@[A-Za-z0-9.-]+(?::\\d{1,5})?\\s*$)`, 'i');
   const joinMessage = (g, l) => t('Join {name} on Sigelo: {v}{v2}', { name: g.name, v: l.link ?? l.code, v2: l.link ? t(' (code {code})', { code: l.code }) : '' });
   // What a refusal means here, in words (the relay's and group2.mjs's checks).
   const HOME_SAY = {
@@ -3671,6 +4403,7 @@
       mod ? row({ compact: true, start: icon('pin'), title: m.pinned ? t('Unpin') : t('Pin'), sub: m.pinned ? null : t('On top of the chat for everyone'), onclick: after(() => hdo(gid, `pin:${m.mid}`, '/api/groups/pin', { mid: m.mid, on: !m.pinned }, m.pinned ? t('Unpinned') : t('Pinned'))) }) : null,
       m.poll && !m.poll.closed && (m.mine || adminOf(g)) ? row({ compact: true, start: icon('poll'), title: t('End poll'), sub: t('No more votes; the counts stay'), onclick: after(() => endPoll(m, gid)) }) : null,
       n ? row({ compact: true, start: icon('people'), title: t('Who reacted · {n}', { n }), onclick: after(() => whoSheet(m)) }) : null,
+      !m.mine && canAskIn(g, (g.members ?? []).find((x) => x.did === m.from)) ? askRow(g, gid, g.members.find((x) => x.did === m.from)) : null,
       m.mine || mod ? row({ compact: true, start: icon('x'), title: h('span', { class: 'danger' }, t('Delete')), sub: m.mine ? t('For everyone') : t('{name}\'s, for everyone; you are named', { name: m.name }), onclick: after(() => delMsg(m, gid)) }) : null)] });
   }
   function moreSheet(m, gid) {
@@ -3721,7 +4454,7 @@
     const read = homeRead(m, gid);
     const open = () => openReceived(key, read);
     const save = () => act(async () => {
-      const x = await read(), r = typeof LOCAL?.saveFile === 'function' ? await LOCAL.saveFile(x.name, x.bytes) : { name: download(x.name, x.bytes), where: 'download' };
+      const x = await read(), r = typeof SYS?.saveFile === 'function' ? await SYS.saveFile(x.name, x.bytes) : { name: download(x.name, x.bytes), where: 'download' };
       toast(r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
     });
     return { key, read, open, save };
@@ -3734,6 +4467,10 @@
   }
   function homeFile(m, gid) {
     const f = m.file, { key, read, open, save } = homeFileAct(m, gid);
+    // A GIF (….gif.mp4): its loop, read once, the GIF badge on it.
+    if (isGifName(f.name) && f.size <= HOME_FILE_MAX && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
+      return [gifLoop(fileHere(key, () => read().then((x) => ({ ...x, blob: new Blob([x.bytes], { type: gifType(x.name) }) }))), f.name)];
+    }
     let thumb = null;
     if (/^image\/(png|jpeg|gif|webp)$/.test(f.type) && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
       const e = fileHere(key, read), img = h('img', { class: 'photo', alt: f.name, onerror: () => { thumb.hidden = true; } });
@@ -3808,7 +4545,7 @@
     mount(page({ title: t('Pinned'), body: [body] }));
     return async () => {
       await groupsNow();
-      const g = groupBy(gid), r = g ? await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(gid)}`).catch(() => null) : null;
+      const g = groupBy(gid), r = g ? await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(gid)}&peek=1`).catch(() => null) : null;
       if (!g || !r) { put(body, noteCard(), empty(t('Nothing pinned'), null)); return; }
       const ps = r.pins ?? [];
       put(body, noteCard(), ps.length ? list(ps.map((p) => row({ compact: true, start: icon('pin'), title: p.name, sub: p.text, attrs: { 'data-pin': p.mid },
@@ -4078,6 +4815,7 @@
         rows.push(row({ compact: true, title: h('span', { class: 'danger' }, t('Remove and ban {name}', { name: m.name })), sub: t('They cannot join again until unbanned'), onclick: async () => { await closeSheet(); if (await ask({ title: t('Remove and ban {name}?', { name: m.name }), text: t('They read nothing new and cannot join again. An admin can unban them.'), yes: t('Remove and ban') })) void call('kick', '/api/groups/kick', { member: m.did, bar: true }); } }));
       }
       if (ownMember(m)) rows.unshift(row({ compact: true, start: icon('agent'), title: t('Its page'), sub: t('Settings, session, allowance'), chev: true, onclick: () => closeSheet().then(() => openAgent(m.did)) }));
+      if (canAskIn(g, m)) rows.unshift(askRow(g, gid, m));
       if (!rows.length) return;
       sheet({ title: memberName(m), lead: [memberSub(m), m.contact ? t('Your contact') : null].filter(Boolean).join(' · ') || t('Member'), body: [list(rows)] });
     };
@@ -4089,8 +4827,10 @@
       sheet({ title: t('Hand over'), lead: admins.length ? t('To an admin: they become the owner.') : t('Make someone admin first: only an admin can become the owner.'),
         body: [list(admins.map((m) => row({ compact: true, start: avatar(agentM(m) ? 'agent' : 'person', m.name, null, m.contact ? m.did : null), title: m.name, onclick: () => closeSheet().then(() => handOver(m)) })))] });
     };
-    const member = (m) => row({ compact: true, start: avatar(agentM(m) || ownMember(m) ? 'agent' : 'person', memberName(m), null, m.me ? 'me' : m.contact ? m.did : null), title: memberName(m), sub: memberSub(m),
-      attrs: { 'data-member': m.did }, onclick: m.me ? undefined : !(admin || canKick(m)) && ownMember(m) ? () => openAgent(m.did) : () => memberSheet(m), chev: !m.me && (admin || canKick(m) || ownMember(m)) });
+    // A long press opens the member's sheet too (Request contact, roles, removal), as a tap does.
+    const member = (m) => { const el = row({ compact: true, start: avatar(agentM(m) || ownMember(m) ? 'agent' : 'person', memberName(m), null, m.me ? 'me' : m.contact ? m.did : null), title: memberName(m), sub: memberSub(m),
+      attrs: { 'data-member': m.did }, onclick: m.me ? undefined : !(admin || canKick(m) || canAskIn(g, m)) && ownMember(m) ? () => openAgent(m.did) : () => memberSheet(m), chev: !m.me && (admin || canKick(m) || ownMember(m) || canAskIn(g, m)) });
+      return m.me ? el : holdOf(el, () => memberSheet(m)); };
     const order = { owner: 0, admin: 1, moderator: 2, member: 3 };
     const members = [...g.members].sort((a, b) => order[a.role] - order[b.role] || String(a.name).localeCompare(String(b.name)));
     const st = g.settings ?? {}, brakeOn = st.brake !== 'off', n = brakeOn ? st.brake : 20;
@@ -4121,7 +4861,10 @@
         admin ? row({ compact: true, title: t('About'), sub: st.about ? st.about.split('\n')[0].slice(0, 60) : t('A line or two for members'), chev: true, attrs: { 'data-about-edit': '' }, onclick: () => aboutSheet(g, gid) }) : null),
       sec(t('History for new members')), owner ? radios(t('History for new members'), [['always', t('Always'), t('They read what the relay still keeps')], ['request', t('On request'), t('An admin sends it when asked')], ['never', t('Never'), t('They read from when they join')]], st.history ?? 'request', (v) => set('history', v))
         : h('p', { class: 'help pad' }, { always: t('New members read what the relay still keeps.'), request: t('New members can ask an admin for earlier messages.'), never: t('New members read from when they join.') }[st.history ?? 'request'] ?? ''),
-      !admin && st.history === 'request' ? h('div', { class: 'pad' }, hbtn('history', t('Ask for earlier messages'), () => call('history', '/api/groups/history', {}, () => toast(t('Asked: an admin sends them'))))) : null] : null,
+      !admin && st.history === 'request' ? h('div', { class: 'pad' }, hbtn('history', t('Ask for earlier messages'), () => call('history', '/api/groups/history', {}, () => toast(t('Asked: an admin sends them'))))) : null,
+      // Contact requests (GROUPS.md "Contact requests"): who may ask a member here to be a contact; an admin sets it.
+      sec(t('Contact requests')), admin ? radios(t('Contact requests'), [['all', t('Any member'), t('Members ask each other from the member list')], ['admins', t('Admins only'), t('Owner and admins can ask')], ['off', t('Nobody'), t('No contact requests in this group')]], st.requests ?? 'all', (v) => set('requests', v))
+        : h('p', { class: 'help pad', 'data-requests-rule': st.requests ?? 'all' }, { all: t('Any member can ask another to be a contact.'), admins: t('Only the owner and admins can ask members to be contacts.'), off: t('Nobody can send contact requests here.') }[st.requests ?? 'all'] ?? '')] : null,
       g.status === 'member' ? h('div', { class: 'pad stack' },
         owner ? btn(t('Hand over'), pickHandOver) : null,
         owner ? null : hbtn('leave', t('Leave group'), async () => { if (await ask({ title: t('Leave {name}?', { name: g.name }), text: t('You stop getting its messages. A link lets you back in.'), yes: t('Leave group'), no: t('Stay') })) void call('leave', '/api/groups/leave', {}); }, { kind: 'danger' }),
@@ -4305,20 +5048,24 @@
   }
   // The same, as a status line: "…" while it goes on, a full stop when offline; "Not finished" when nothing is known.
   const enrolLine = (en) => { const tx = enrolWaits(en); return tx === null ? t('Not finished') : offline() ? `${tx}.` : `${tx}…`; };
+  // A cluster worker (enrolled with Cluster on): its nodes and the seat, as the seat last told (CLUSTER.md "One DID on several nodes").
+  const clusterLine = (x) => (x.seat ? t.n(x.nodes, 'Cluster: 1 node, seat: {seat}', 'Cluster: {n} nodes, seat: {seat}', { seat: x.seat }) : t('Cluster: no node has told yet'));
   function workerRow(w, tap = true) {
     const en = w.enrolling, waiting = w.status === 'pending' && en?.state === 'code' && en.exp > relayNow();
     const off = offline();
     const comparing = w.status === 'pending' && en?.state === 'words' && en.confirm_words && en.words_ok === null && en.words;
     const state = w.status === 'revoked' ? t('Revoked {v}', { v: w.revoked ? day(w.revoked) : '' }).trim()
+      : w.status === 'retired' ? [t('Retired {v}', { v: w.retired ? day(w.retired) : '' }).trim(), w.handover === 'ready' ? t(' · contacts kept') : w.handover === 'asked' ? t(' · waiting for its handover') : '']
       : waiting && !off ? [t('Waiting for its code · '), countdown(en.exp), ' left']
         : w.status === 'pending' ? enrolLine(en) : w.online ? t('Online') : w.last_seen ? t('Last seen {ago}', { ago: ago(w.last_seen) }) : t('Enrolled');
     // A device says what it is; an agent how it works (its model and effort, once its host said them; mockup 06).
-    const how = w.placed === 'device' ? t('a device{v}', { v: w.rank === 'full' ? t(' that holds your identity') : '' }) : agentHow(w.contact ? contactBy(w.contact) : null);
+    const how = w.placed === 'device' ? t('a device{v}', { v: w.rank === 'full' ? t(' that holds your identity') : '' }) : agentLine(w.contact ? contactBy(w.contact) : null);
     // With Wallet on, the allowance on a line of its own, with the wallet's sync state as the Wallet tab says it.
     const a = walletOn() && w.status === 'enrolled' ? policyOf(w.worker) : null, sw = a ? syncWords() : null;
     return row({ start: waiting ? h('span', { class: 'av ag', 'aria-hidden': 'true' }, icon('clock')) : avatar('agent', agentName(w), null, w.contact), title: agentName(w), attrs: { 'data-worker': String(w.worker) },
-      sub: [w.status === 'enrolled' ? [h('span', { class: `dot sm${w.online ? '' : ' off'}` }), ' '] : null, state, w.status === 'revoked' || waiting || !how ? '' : ` · ${how}`,
+      sub: [w.status === 'enrolled' ? [h('span', { class: `dot sm${w.online ? '' : ' off'}` }), ' '] : null, state, w.status === 'revoked' || w.status === 'retired' || waiting || !how ? '' : ` · ${how}`,
         comparing ? h('span', { class: 'line', 'data-pairing-words': '' }, wordsLine(en.words)) : null,
+        w.cluster && w.status !== 'revoked' ? h('span', { class: 'line', 'data-cluster': '' }, clusterLine(w.cluster)) : null,
         a ? h('span', { class: 'line' }, allowanceText(a)) : null, a && sw ? h('span', { class: `line${synced() ? '' : ' stale'}`, 'data-sync': walletReady()?.sync?.state }, sw) : null],
       chev: tap,
       onclick: tap ? () => (w.status === 'pending' && en ? go('enrol', { id: en.id }) : go('agent', w.worker)) : undefined });
@@ -4338,56 +5085,130 @@
   }
   /** An own agent that is no worker of my keeper (paired as mine, hosted on this machine): online, how it works; its page. */
   function ownAgentRow(c) {
-    const how = agentHow(c), live = c.online === true ? t('Online') : c.last_seen ? t('Last seen {ago}', { ago: ago(c.last_seen) }) : null;
+    const how = agentLine(c), live = c.online === true ? t('Online') : c.last_seen ? t('Last seen {ago}', { ago: ago(c.last_seen) }) : null;
     return row({ start: avatar('agent', c.name, null, c.did), title: c.name, attrs: { 'data-own-agent': c.did }, chev: true, onclick: () => go('agent', c.did),
       sub: [live ? [h('span', { class: `dot sm${c.online ? '' : ' off'}` }), ' ', live] : null, live && how ? ' · ' : null, how || (live ? null : t('Your agent'))] });
   }
-  // ---- The Agents tab (UX review 6, mockup 06): every agent you talk to. Yours (the keeper's workers and the agents paired as
-  // yours; online, the model and the allowance on the row), Friends' agents, Waiting for you; one "Add an agent". The keeper and
-  // the 25 words are said only in the empty state, in plain words.
+  // ---- The Contacts tab (the operator, 2026-12-08, V2): exactly three sections, My agents, Contacts (the humans, their teams
+  // and groups), Other agents (other operators' agents and desks), each with its header, its count and its empty state. A
+  // header folds its section (a tap; kept on this device, prefs 'contacts-fold:<key>'); folded, it still shows the section's
+  // unread (the Chats tab's rule: chats with notifications On; on My agents the asks waiting for you too). A search shows
+  // every section open. Who lands where (contactSide): mine (ownAgent: ours, of this machine, tier own, a worker of my
+  // keeper; or kin, an agent of my operator proven), other agents (any other agent or support desk: kindOf), people (the
+  // rest). The route stays 'agents' (deep links, tests); 'contacts' and 'people' (Me's old row) open this tab.
+  const contactSide = (c) => (ownAgent(c) || (c?.kin && !deskOf(c)) ? 'mine' : kindOf(c) === 'agent' ? 'theirs' : 'people');
+  // A host's state for its agent (UI-API.md "Agent settings": `agent.state` from `host acp`), as the row says it.
+  const HOST_STATE = { starting: t.k('starting'), ready: t.k('ready'), failed: t.k('failed to start') };
+  const agentLine = (c) => [agentHow(c), HOST_STATE[c?.host?.agent?.state] ? t(HOST_STATE[c.host.agent.state]) : null].filter(Boolean).join(' · ');
+  /** Their agent's line: whose it is (the operator who linked it, when this page knows them), linked by you, its kind, what for, its tier when not the default. */
+  function theirLine(c) {
+    const me = S.snap?.me?.did ?? S.me?.original, by = c.link?.linked_by;
+    const op = by && by !== me && by !== c.did ? contactBy(by) : null, tier = AGENT_TIERS.find(([v]) => v === c.tier);
+    return [op ? (deskOf(c) ? t('{name}\'s support desk', { name: op.name }) : t('{name}\'s agent', { name: op.name })) : kindWord(c), by && by === me ? t('linked by you') : null,
+      c.link?.purpose || null, tier && c.tier !== 'friend' ? t(tier[1]).toLowerCase() : null].filter(Boolean).join(' · ');
+  }
+  const FOLD = (key) => `contacts-fold:${key}`;
+  /** A section: its header (a button: the name, the count of rows under it after the search, the unread, a chevron) folds
+   *  and unfolds it; folded, only the header. While searching (s) every section shows open and the header does not fold. */
+  function foldSec(key, text, n, unread, s, body, redraw) {
+    const shut = !s && prefs.get(FOLD(key)) === '1';
+    const head = h('button', { type: 'button', class: 'sec fold', 'data-sec': key, 'aria-expanded': String(!shut), 'aria-controls': `sec-${key}`, disabled: Boolean(s),
+      'aria-label': unread ? `${text}, ${t('{n} unread', { n: unread })}` : text, onclick: () => { prefs.set(FOLD(key), shut ? null : '1'); redraw(); } },
+    h('span', { class: 'sec-t' }, text), h('span', { class: 'sec-n' }, String(n)), unread ? h('span', { class: 'count', 'aria-hidden': 'true' }, String(unread)) : null, s ? null : icon('chev'));
+    return [head, shut ? null : h('div', { id: `sec-${key}`, 'data-sec-body': key }, body)];
+  }
+  /** The unread a section's header says: the chats in it whose notifications are On (as the Chats tab counts). */
+  const unreadIn = (xs) => xs.filter((x) => x && !muted(x)).reduce((a, x) => a + (Number(x.did ? unreadOf(x) : x.unread) || 0), 0);
+  const groupRoles = (g) => { const a = g.members.filter(agentM).length, p = g.members.length - a; return `${t.n(p, '{n} person', '{n} people')} · ${t.n(a, '{n} agent', '{n} agents')}`; };
   screen('agents', { tab: 'agents' }, () => {
     S.keeperAt = 0;   // a screen opened reads the keeper afresh
-    const head = h('div'), lst = h('div'), fab = fabBtn(t('Add an agent'), openAddAgent);
-    mount(page({ title: t('Agents'), tab: 'agents', body: [head, lst], fab }));
-    return async () => {
-      put(head, statusCards(), noteCard());
-      const [W] = await Promise.all([workersNow(true), keeperNow(), walletNow()]), all = W.workers ?? [], K = keeperHere();
-      const live = all.filter((w) => w.status !== 'revoked'), gone = all.filter((w) => w.status === 'revoked');
-      // Mine that are no worker here: paired as mine, or hosted on this machine.
-      const loose = allContacts().filter((c) => ownAgent(c) && !workerOf(c.did) && c.status !== 'blocked');
+    const head = h('div'), lst = h('div');
+    const q = input({ type: 'search', class: 'box', 'aria-label': t('Search contacts'), placeholder: t('Search'), enterkeyhint: 'search', 'data-keep': '', 'data-contacts-find': '' });
+    const find = h('label', { class: 'findbar' }, icon('search'), q);
+    let D = null;
+    mount(page({ title: t('Contacts'), tab: 'agents', body: [head, find, lst] }));
+    // Drawn from the last read (D): a letter typed filters at once, no network; the poll reads afresh and draws again.
+    const draw = () => {
+      if (!D) return;
+      const { W, all, live, gone, old, K, gs } = D, s = q.value.trim().toLowerCase(), hit = (...names) => !s || names.some((x) => typeof x === 'string' && x.toLowerCase().includes(s));
       const name = (r) => all.find((w) => w.worker === r.worker)?.name ?? r.agent;
-      // Waiting for you: a payment above its limit waiting for Approve or Refuse; an enrolment waiting for its four words.
-      const asks = (K?.requests ?? []).map((r) => row({ start: avatar('agent', name(r)), title: t('{name} asks to pay {amount} XMR', { name: name(r), amount: xmr(r.amount) }), sub: r.purpose || t('No reason given'), subCls: 'warn',
+      const cs = allContacts().filter((c) => c.status !== 'blocked');
+      // My agents: the keeper's workers (enrolling ones too), then mine that are no worker here (paired as mine, hosted here, kin).
+      const mineW = live.filter((w) => hit(agentName(w), w.name));
+      const mineC = cs.filter((c) => contactSide(c) === 'mine' && !workerOf(c.did) && hit(c.name));
+      const goneW = gone.filter((w) => hit(agentName(w), w.name)), oldW = old.filter((w) => hit(agentName(w), w.name));
+      // Waiting for you, first under My agents: a payment above its limit; an enrolment waiting for its four words.
+      const asks = (K?.requests ?? []).filter((r) => hit(name(r))).map((r) => row({ start: avatar('agent', name(r)), title: t('{name} asks to pay {amount} XMR', { name: name(r), amount: xmr(r.amount) }), sub: r.purpose || t('No reason given'), subCls: 'warn',
         end: [short(r.iat), h('span', { class: 'count', 'aria-label': t('Waiting for you') }, '1')], attrs: { 'data-request': r.nonce }, onclick: () => go('approve', { keeper: r.keeper, nonce: r.nonce }) }));
-      const words = live.filter((w) => w.enrolling?.state === 'words' && w.enrolling.confirm_words && w.enrolling.words_ok === null && w.enrolling.words)
+      const words = live.filter((w) => w.enrolling?.state === 'words' && w.enrolling.confirm_words && w.enrolling.words_ok === null && w.enrolling.words && hit(w.name))
         .map((w) => row({ start: avatar('agent', w.name), title: w.name, sub: t('Compare the four words to finish'), subCls: 'warn', chev: true, onclick: () => go('enrol', { id: w.enrolling.id }) }));
-      // Friends' agents: the ones a person introduced to you, paired or offered.
-      const theirs = allContacts().filter((c) => kindOf(c) === 'person').flatMap((p) => { const A = theirAgents(p); return [
-        A.paired.map((a) => row({ start: avatar('agent', a.name, null, a.did), title: a.name, sub: [t('{name}\'s agent', { name: p.name }), a.link?.purpose].filter(Boolean).join(' · '), chev: true, attrs: { 'data-their-agent': a.did }, onclick: () => go('chat', a.did) })),
-        A.offered.map((x) => row({ start: avatar('agent', x.peer_name ?? 'agent'), title: x.peer_name ?? t('An agent'), sub: t('{name} offers it{v}', { name: p.name, v: x.purpose ? `: ${x.purpose}` : '' }), end: tbtn(t('Add'), () => go('requests')) }))]; });
-      // None of mine yet: the only place that says where an own agent's key comes from (the 25 words, the keeper), plainly.
-      const none = live.length === 0 && loose.length === 0;
+      // Other agents: paired (introduced or not), then the ones a person offers you, waiting for Add.
+      const theirC = cs.filter((c) => contactSide(c) === 'theirs' && hit(c.name, c.link?.linked_by ? contactBy(c.link.linked_by)?.name : null));
+      const offered = (S.snap?.introductions ?? []).filter((x) => hit(x.peer_name, contactBy(x.from)?.name));
+      // People: the human contacts, then the teams and the other groups of people.
+      const ppl = cs.filter((c) => contactSide(c) === 'people' && hit(c.name)), teams = gs.filter((g) => isTeam(g) && hit(g.name)), groups = gs.filter((g) => !isTeam(g) && hit(g.name));
+      const nMine = mineW.length + mineC.length, nTheirs = theirC.length + offered.length, nPeople = ppl.length + teams.length + groups.length;
+      const can = canEnrol(W), noneMine = !s && live.length === 0 && mineC.length === 0;
+      // Each header's unread, from the whole section (not the search's rows): its chats; on My agents the asks waiting too.
+      const myCs = [...live.map((w) => (w.contact ? contactBy(w.contact) : null)), ...cs.filter((c) => contactSide(c) === 'mine' && !workerOf(c.did))];
+      const uMine = unreadIn(myCs) + (K?.requests ?? []).length + live.filter((w) => w.enrolling?.state === 'words' && w.enrolling.confirm_words && w.enrolling.words_ok === null && w.enrolling.words).length;
+      const uTheirs = unreadIn(cs.filter((c) => contactSide(c) === 'theirs')), uPeople = unreadIn(cs.filter((c) => contactSide(c) === 'people')) + unreadIn(gs);
       const why = W.seat === 'elsewhere' ? t('Another device signs in as you: enrol your agents there.')
         : W.keeper ? t('An agent of yours acts as you: it chats, books and pays from an allowance you set. Its key comes from your 25 words, so only you can make one.')
           : LOCAL ? t('An agent of yours gets its key from your 25 words. Make a new identity, or restore yours from your 25 words, to enrol one from this phone.')
             : t('An agent of yours gets its key from your 25 words: make the keeper once on this computer with sigelo-agent keeper --from-words.');
+      const enrolWhy = can ? t('Its key comes from my words') : W.seat === 'elsewhere' ? t('Its key comes from my words: enrol it on the device that signs in as you')
+        : t('Its key comes from my words: make or restore your identity from them first');
+      // The add rows close each section's list (hidden while searching: Clear search brings them back).
+      const addRow = (key, ic, title, sub, onclick) => (s ? null : row({ compact: true, start: icon(ic), title, sub, chev: Boolean(onclick), cls: onclick ? '' : 'dim', onclick, attrs: { 'data-add': key } }));
+      const none = (txt) => h('p', { class: 'help pad', 'data-sec-empty': '' }, s ? t('None match.') : txt);
+      const personSub = (c) => {
+        if (!c.words_checked && c.words && !c.local) return h('span', { class: 'warn' }, t('Compare words'));
+        const n = theirAgents(c).paired.length;
+        return [n ? t.n(n, '{n} agent', '{n} agents') : null, c.words_checked ? t('words ✓') : null].filter(Boolean).join(' · ') || null;
+      };
       put(lst,
         W.error ? h('div', { class: 'card warn' }, h('p', null, W.error.check === 'scope' ? t('This control may not list the agents.') : plain(W.error))) : null,
-        sec(t('Yours')),
-        none ? h('div', { 'data-agents-empty': '' }, empty(t('No agents of yours yet'), why))
-          : [list(live.map(workerRow), loose.map(ownAgentRow)), h('p', { class: 'pad help flushtop' }, t('Tap one: settings, session, allowance, history.'))],
-        sec(t('Friends\' agents')),
-        list(theirs) ?? h('p', { class: 'help pad', 'data-their-agents': 'none' }, t('None yet. Once a friend introduces their agent to you, it shows here.')),
-        asks.length || words.length ? [sec(t('Waiting for you')), list(asks, words)] : null,
+        foldSec('mine', t('My agents'), nMine, uMine, s, [
+        list(asks, words),
+        noneMine ? h('div', { 'data-agents-empty': '' }, empty(t('No agents of yours yet'), why)) : nMine ? null : none(''),
+        list(mineW.map((w) => workerRow(w)), mineC.map(ownAgentRow), addRow('enrol', 'plus', t('Enrol one of mine'), enrolWhy, can ? () => go('enrol') : undefined)),
+        // Retired (design/did-reuse.md): no longer needed, its identity kept for reuse; folded away, each with Reuse (a code for
+        // a new agent with the same identity: its contacts with it when it handed over).
+        oldW.length ? h('details', { class: 'more', 'data-retired': '' }, h('summary', null, t('Retired ({length})', { length: oldW.length })), list(oldW.map((w) =>
+          h('div', { class: 'row-with' }, workerRow(w), can ? btn(t('Reuse'), () => go('enrol', { reuse: w.worker }), { kind: 'ghost', auto: true, label: t('Reuse {name}', { name: agentName(w) }) }) : null)))) : null,
         // Revoked stays revoked (never trusted again), folded away; Enrol again makes a new code under the same name: a new
-        // worker, a new key, as enrolling does. Its own width (it was squeezed to "Enr…"); none once that name is in Yours.
-        gone.length ? h('details', { class: 'more', 'data-revoked': '' }, h('summary', null, t('Revoked ({length})', { length: gone.length })), list(gone.map((w) => {
-          const r = workerRow(w, false), again = canEnrol(W) && w.placed !== 'device' && !live.some((x) => x.name === w.name);
+        // worker, a new key, as enrolling does. Its own width; none once that name is live again.
+        goneW.length ? h('details', { class: 'more', 'data-revoked': '' }, h('summary', null, t('Revoked ({length})', { length: goneW.length })), list(goneW.map((w) => {
+          const r = workerRow(w, false), again = can && w.placed !== 'device' && !live.some((x) => x.name === w.name);
           return h('div', { class: 'row-with' }, r, again ? btn(t('Enrol again'), () => go('enrol', { name: w.name }), { kind: 'ghost', auto: true }) : null);
-        }))) : null);
+        }))) : null], draw),
+        foldSec('people', t('Contacts'), nPeople, uPeople, s, [
+        nPeople ? null : none(t('People you chat with, and the teams where they bring their agents.')),
+        list(ppl.map((c) => row({ start: avatar('person', c.name, null, c.did), title: c.name, sub: personSub(c), chev: true, attrs: { 'data-person': c.did }, onclick: () => go('person', c.did) })),
+          teams.map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: [t('Team'), groupRoles(g)].join(' · '), chev: true, attrs: { 'data-team': g.gid }, onclick: () => go('team', g.gid) })),
+          groups.map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: groupRoles(g), chev: true, attrs: { 'data-group-row': g.gid }, onclick: () => go('group-info', g.gid) })),
+          addRow('person', 'plus', t('Add a person'), t('With their code, or give them yours'), openNewChat),
+          addRow('group', 'people', t('New group'), t('A team, once people bring their agents'), () => go('group-make')))], draw),
+        foldSec('theirs', t('Other agents'), nTheirs, uTheirs, s, [
+        nTheirs ? null : none(t('Agents of other people. One shows here once its owner introduces it to you, or you add it with its code.')),
+        list(theirC.map((c) => row({ start: avatar('agent', c.name, null, c.did), title: c.name, sub: theirLine(c), chev: true, attrs: { 'data-their-agent': c.did }, onclick: () => go('chat-info', c.did) })),
+          offered.map((x) => row({ start: avatar('agent', x.peer_name ?? 'agent'), title: x.peer_name ?? t('An agent'), sub: t('{name} offers it{v}', { name: contactBy(x.from)?.name ?? t('Someone'), v: x.purpose ? `: ${x.purpose}` : '' }), attrs: { 'data-offered': x.id ?? '' }, end: tbtn(t('Add'), () => go('requests')) })),
+          addRow('code', 'link', t('Add someone\'s agent'), t('With a code or a link'), () => go('enter-code')))], draw),
+        s && !nMine && !nTheirs && !nPeople ? h('div', { 'data-contacts-none': '' }, empty(t('Nothing matches “{q}”', { q: q.value.trim() }), t('Search looks at names: agents, people, teams.'),
+          btn(t('Clear search'), () => { q.value = ''; draw(); q.focus?.(); }, { kind: 'pri' }))) : null);
+    };
+    q.addEventListener('input', draw);
+    return async () => {
+      put(head, statusCards(), noteCard());
+      const [W] = await Promise.all([workersNow(true), keeperNow(), walletNow(), groupsNow()]), all = W.workers ?? [];
+      D = { W, all, live: all.filter((w) => w.status !== 'revoked' && w.status !== 'retired'), gone: all.filter((w) => w.status === 'revoked'), old: all.filter((w) => w.status === 'retired'), K: keeperHere(), gs: (S.groups?.groups ?? []).filter(liveGroup) };
+      draw();
     };
   });
-
+  // The tab's other names: 'contacts' (its label), 'people' (Me → People and teams, retired into this tab).
+  SCREENS.set('contacts', SCREENS.get('agents'));
+  SCREENS.set('people', SCREENS.get('agents'));
   // Enrol an agent (ENROL.md; the mock's four taps): a name and how much to trust it, then one code for the agent,
   // ten minutes, once; then the four words (its key waits for "They match"), then ready.
   // Cancel an enrolment in any state but code (that one has "Cancel this code"), the four words' screen included:
@@ -4402,23 +5223,40 @@
   // How long the code works (a local model can take 2 to 45 minutes to run the command).
   const LIFE = [['600', t.k('10 minutes'), t.k('An agent that answers at once.')], ['3600', t.k('1 hour'), t.k('A slow or busy agent.')], ['86400', t.k('24 hours'), t.k('A local model on a busy machine.')]];
   screen('enrol', { secret: true }, (arg) => {
-    const E = { id: arg?.id ?? null, first: null, busy: false, error: null, tier: 'own', ttl: 600 };
+    const E = { id: arg?.id ?? null, first: null, busy: false, error: null, tier: 'own', ttl: 600, rotate: false, cluster: false };
     const nameIn = input({ autocapitalize: 'none', maxlength: '64', placeholder: t('notes'), 'data-keep': '' });
     if (typeof arg?.name === 'string') nameIn.value = arg.name;   // Enrol again (a revoked agent's name): a new code, a new key
-    const body = h('div', { class: 'pad stack' }), foot = h('div'), title = h('h1', null, t('Enrol an agent')), say = h('div');
+    // Reuse this identity (design/did-reuse.md): a retired worker's DID for a new agent, by the same code; its name kept.
+    let old = Number.isSafeInteger(arg?.reuse) ? S.workers?.workers?.find((x) => x.worker === arg.reuse) ?? { worker: arg.reuse, name: '', handover: 'none' } : null;
+    if (old && !nameIn.value) nameIn.value = old.name ?? '';
+    const enrolTitle = () => (old ? t('Reuse {name}', { name: agentName(old) }) : t('Enrol an agent'));
+    const body = h('div', { class: 'pad stack' }), foot = h('div'), title = h('h1', null, enrolTitle()), say = h('div');
     const trust = radios(t('Trust'), tRows(TRUST), 'own', (tx) => { E.tier = tx; trustLine.textContent = t('Trust: {v}', { v: t(TRUST.find(([v]) => v === tx)[1]).toLowerCase() }); });
     const trustLine = h('summary', null, t('Trust: works for me'));
     const life = radios(t('Code works for'), tRows(LIFE), '600', (tx) => { E.ttl = Number(tx); lifeLine.textContent = t('Code works for {v}', { v: t(LIFE.find(([v]) => v === tx)[1]) }); });
     const lifeLine = h('summary', null, t('Code works for 10 minutes'));
-    const form = h('div', { class: 'stack' }, h('p', { class: 'lead' }, t('Enrolling gives an AI agent its own key under your identity. It then acts as you, within the limits you set.')),
-      field(t('Agent name'), nameIn, t('Lowercase letters, digits, - and _.')), h('details', { class: 'more' }, trustLine, trust), h('details', { class: 'more' }, lifeLine, life), say);
+    // Reuse: what goes with it, said before the code. Kept: its contacts and history, and "Its old copy may still run" (a
+    // new key). None kept: plainly, its contacts pair again; it gets a new key in any case.
+    const reuseSlot = h('div');
+    let shownHo;
+    const reuseBox = () => (!old ? null : old.handover === 'ready'
+      ? h('div', { class: 'stack', 'data-reuse-handover': 'ready' }, h('p', { class: 'help' }, t('Its contacts and history go with it.')),
+        // A cluster agent: its nodes keep its key (one could take the seat as it), so on unless they were all revoked.
+        h('div', { class: 'list' }, toggle(t('Its old copy may still run'), old.cluster ? t('A cluster agent: its nodes keep its key, so it gets a new key unless you revoked them all.') : t('It then gets a new key.'), E.rotate, (v) => { E.rotate = v; })))
+      : h('div', { class: 'card warn', 'data-reuse-handover': old.handover ?? 'none' }, h('p', null, t('No handover: its contacts must pair again.')), h('p', { class: 'help' }, t('It gets a new key, in case its old copy still runs.'))));
+    const form = h('div', { class: 'stack' }, h('p', { class: 'lead' }, old ? t('A new agent takes over this identity, with a one-time code as when you enrol.') : t('Enrolling gives an AI agent its own key under your identity. It then acts as you, within the limits you set.')),
+      field(t('Agent name'), nameIn, t('Lowercase letters, digits, - and _.')), reuseSlot, h('details', { class: 'more' }, trustLine, trust), h('details', { class: 'more' }, lifeLine, life),
+      // Advanced (closed; Enrol only, a reuse keeps the roster's mark): one identity on several nodes (CLUSTER.md "One DID on several nodes"); off by default.
+      old ? null : h('details', { class: 'more', 'data-enrol-advanced': '' }, h('summary', null, t('Advanced')),
+        h('div', { class: 'list' }, toggle(t('Cluster: one identity on several nodes'), t('One node at a time, the seat, signs in as this agent; the others read and send through it. If the seat is lost, a node takes it by hand.'), E.cluster, (v) => { E.cluster = v; }))), say);
     mount(page({ who: title, body: [body], foot: [foot] }));
     const keep = (id) => { S.stack[S.stack.length - 1].arg = id ? { id } : undefined; if (ours()) H.replaceState(stateOf(S.stack.length - 1), ''); };
     const reset = () => { E.id = null; E.first = null; keep(null); return refresh(); };
     const make = async () => {
       E.busy = true; E.error = null; await refresh();
       try {
-        const r = await started('POST', '/api/agents/enrol-code', { name: nameIn.value.trim(), ...(E.tier !== 'own' && { tier: E.tier }), ...(E.ttl !== 600 && { ttl: E.ttl }), confirm_words: true });
+        const o = { name: nameIn.value.trim(), ...(E.tier !== 'own' && { tier: E.tier }), ...(E.ttl !== 600 && { ttl: E.ttl }), confirm_words: true };
+        const r = old ? await started('POST', '/api/agents/reuse', { ...o, worker: old.worker, ...(E.rotate ? { rotate: true } : old.cluster && { rotate: false }) }) : await started('POST', '/api/agents/enrol-code', { ...o, ...(E.cluster && { cluster: true }) });
         E.id = r.id; E.first = r; keep(r.id);
       } catch (e) { E.error = e; }
       E.busy = false;
@@ -4426,7 +5264,9 @@
     };
     return async () => {
       if (!E.id) {
-        title.textContent = t('Enrol an agent');
+        // Reuse: what is kept for it, read afresh (its handover may have come since the list was read).
+        if (old) { const fresh = (await workersNow(true)).workers?.find((x) => x.worker === old.worker); if (fresh) { old = fresh; if (!nameIn.value) nameIn.value = fresh.name ?? ''; } if (shownHo !== old.handover) { shownHo = old.handover; E.rotate = !!old.cluster; put(reuseSlot, reuseBox()); } }
+        title.textContent = enrolTitle();
         put(say, inlineError(E.error));
         put(body, form);
         put(foot, btn(E.busy ? t('Making a code…') : t('Make a code'), make, { kind: 'pri', disabled: E.busy }));
@@ -4467,7 +5307,7 @@
             void act(() => backend.call('POST', '/api/agents/enrol-words', { id: en.id, match: false }));
           }
         };
-        put(body, h('div', { class: 'hero center' }, fourWords(en.words, true)));
+        put(body, h('div', { class: 'hero center' }, fpWords(en.words, en.words_n, true)), en.words_n ? h('p', { class: 'help center', 'data-compare-numbers': '' }, t('Different languages? Compare the numbers.')) : null);
         // Cancel enrolment here too: the agent's side may have died with the words on its screen.
         put(foot, btn(t('They match'), () => act(() => backend.call('POST', '/api/agents/enrol-words', { id: en.id, match: true })), { kind: 'pri' }), btn(t('They differ'), no),
           btn(t('Cancel enrolment'), () => cancelEnrol(en, name), { kind: 'ghost' }));
@@ -4477,7 +5317,7 @@
       // What it waits for, said (enrolWaits): offline, the agent cannot reach this profile, and the meter stops.
       const waits = enrolWaits(en) ?? t('Waiting for the agent to answer the code'), off = offline();
       put(body, h('div', { class: 'hero center stack' }, h('p', { class: `lead${off ? ' warn' : ''}`, role: 'status' }, en.state === 'sending' && !off && !en.needs_send ? t('Sending its key, end to end, once…') : `${waits}${off ? '.' : '…'}`),
-        off ? null : h('div', { class: 'meter busy' }, h('i')), en.words ? h('details', { class: 'more', ...(en.state === 'words' && { open: true }) }, h('summary', null, t('The pairing\'s four words')), fourWords(en.words)) : null,
+        off ? null : h('div', { class: 'meter busy' }, h('i')), en.words ? h('details', { class: 'more', ...(en.state === 'words' && { open: true }) }, h('summary', null, t('The pairing\'s four words')), fpWords(en.words, en.words_n)) : null,
         // Why the machine's request waits, as the machine is told (enrol.mjs status): the same check and words.
         en.check ? h('div', { class: 'card warn', 'data-enrol-check': en.check }, h('p', null, en.detail ?? en.check)) : null),
         btn(t('Cancel enrolment'), () => cancelEnrol(en, name), { kind: 'danger' }));
@@ -4536,21 +5376,28 @@
       if (!w && !c) { title.textContent = t('Agent'); put(acts); put(body, empty(t('No such agent'), t('Its code ran out or was cancelled.'))); return; }
       // Not an agent of mine (a friend's): its chat settings.
       if (!w && !ownAgent(c)) { void swap('chat-info', c.did); return; }
-      const name = agentName(w, c), i = w?.worker ?? null, gone = w?.status === 'revoked';
+      const name = agentName(w, c), i = w?.worker ?? null, gone = w?.status === 'revoked', retired = w?.status === 'retired';
       if (c && S.snap?.transfers && autoFor !== c.did) { autoFor = c.did; void loadAuto(c.did); }
       title.textContent = safeText(name);
       put(acts, c ? tbtn(t('Message'), () => go('chat', c.did)) : null);
       const revoke = async () => {
         const code = w.status === 'pending' && w.enrolling?.state === 'code';
         const yes = await ask(code ? { title: t('Cancel the code for {name}?', { name }), text: t('It stops working at once.'), yes: t('Cancel this code'), no: t('Keep it') }
-          : { title: t('Revoke {name}?', { name }), text: t('It can no longer message as you or spend.{v}', { v: w.attested_until ? t(' Places that already checked it still see it as yours until {date}.', { date: day(w.attested_until) }) : '' }), yes: t('Revoke {name}', { name }), no: t('Keep {name}', { name }) });
+          : { title: t('Revoke {name}?', { name }), text: t('Its identity is never used again. It can no longer message as you or spend.{v}', { v: w.attested_until ? t(' Places that already checked it still see it as yours until {date}.', { date: day(w.attested_until) }) : '' }), yes: t('Revoke {name}', { name }), no: t('Keep {name}', { name }) });
         if (yes) void act(() => backend.call('POST', '/api/agents/revoke', { worker: i }), (r) => { S.workersAt = 0; if (r.cancelled) home('agents'); });
+      };
+      // Retire (design/did-reuse.md): no longer needed. Running, it hands its contacts and history over and stops; its identity
+      // stays mine to reuse. Not reachable here: said before, plainly (its contacts pair again at the reuse).
+      const retire = async () => {
+        const yes = await ask({ title: t('Retire {name}?', { name }), text: c ? t('It hands its contacts and history to you, then stops. You can give its identity to a new agent later.') : t('No handover: its contacts must pair again when you reuse it.'),
+          yes: t('Retire {name}', { name }), no: t('Keep {name}', { name }) });
+        if (yes) void act(() => backend.call('POST', '/api/agents/retire', { worker: i }), (r) => { S.workersAt = 0; toast(r.handover === 'asked' ? t('{name} retired. Waiting for its handover.', { name }) : t('{name} retired.', { name })); });
       };
       const block = async () => {
         const f = await askFiles({ title: t('Block {name}?', { name }), text: t('This is permanent: it can never pair with you again.'), yes: t('Block {name}', { name }), no: t('Keep {name}', { name }) }, `contact=${encodeURIComponent(c.did)}&forget=1`);
         if (f) void act(() => backend.call('POST', '/api/forget', { contact: c.did, ...f }), () => home());
       };
-      const where = LOCAL || SHELL ? t('phone') : t('computer');
+      const where = deviceWord();
       const clear = async () => {
         const f = await askFiles({ title: t('Clear this chat?'), text: t('Every message with {name} kept on this {where} is deleted. {name2} stays a contact.', { name, where, name2: name }), yes: t('Clear this chat'), no: t('Keep the messages') }, `contact=${encodeURIComponent(c.did)}`);
         if (f) void act(() => backend.call('POST', '/api/history/clear', { contact: c.did, ...f }), () => toast(f.files === false ? t('Chat cleared. Its files stay under Files.') : t('Chat cleared.')));
@@ -4567,12 +5414,12 @@
       }, w && !c ? t('Lowercase letters, digits, - and _.') : null);
       // The head: its picture, its name, online and how it works (its model and effort, once its host said them).
       const online = c?.online ?? w?.online, seenAt = c?.last_seen ?? w?.last_seen;
-      const live = gone ? h('span', { class: 'warn' }, t('Revoked')) : w?.status === 'pending' ? enrolLine(w.enrolling)
+      const live = gone ? h('span', { class: 'warn' }, t('Revoked')) : retired ? h('span', { class: 'warn' }, t('Retired')) : w?.status === 'pending' ? enrolLine(w.enrolling)
         : online ? h('span', { class: 'ok' }, t('● Online')) : seenAt ? t('Last seen {ago}', { ago: ago(seenAt) }) : w ? t('Enrolled') : null;
       const how = agentHow(c);
       const line = [live, how || null, w ? (WHERE[w.placed] ? t(WHERE[w.placed]) : w.placed) : null].filter(Boolean).flatMap((x, k) => (k ? [' · ', x] : [x]));
       // Its settings and session: an own agent with a contact, not a device, not on a phone controlling a computer's page.
-      const settable = c && !gone && w?.status !== 'pending' && w?.placed !== 'device' && !remoteHere();
+      const settable = c && !gone && !retired && w?.status !== 'pending' && w?.placed !== 'device' && !remoteHere();
       // The address and the allowance (Wallet on; apps/keeper/README.md "The Owner"): its account's (i, 0), to fund it from any
       // wallet; its limits, Pause and Resume. Wallet off: one card to turn it on. Else where the keeper is.
       let address = null, allowance = null;
@@ -4607,9 +5454,20 @@
         w?.status === 'pending' && w.enrolling ? h('div', { class: 'card', 'data-agent-enrolling': w.enrolling.state }, h('p', null, w.enrolling.state === 'code' ? t('It has not used its code yet.') : enrolLine(w.enrolling)),
           h('div', { class: 'btns' }, btn(w.enrolling.state === 'code' ? t('Show the code') : t('Open the enrolment'), () => go('enrol', { id: w.enrolling.id }), { kind: 'pri' }))) : null,
         settable ? hostSettings(c, WT) : null,
+        // A cluster worker: its nodes, read-only; the seat moves on the nodes themselves (device seat take), never from here.
+        w?.cluster && !gone ? [sec(t('Nodes')), h('p', { class: 'help pad', 'data-cluster-head': '' }, clusterLine(w.cluster)),
+          w.cluster.names.length ? list(w.cluster.names.map((d) => row({ compact: true, title: d.name, attrs: { 'data-node': d.name },
+            sub: [d.seat ? t('The seat: signs in as this agent') : t('Standby: reads and sends through the seat'), d.hooks ? t(' · its hooks act') : '', d.rank === 'full' ? t(' · holds its key') : ''], end: d.seen ? when(d.seen) : null })))
+            : null,
+          h('p', { class: 'help pad' }, t('To move the seat, run sigelo-agent device seat take on the node that should hold it.'))] : null,
         address, allowance,
-        !gone && acts_.length ? [sec(t('Last activity')), list(acts_.map((x) => row({ compact: true, title: x.title, sub: x.sub, end: when(x.at), onclick: x.go })))] : null,
-        c && !gone ? [sec(t('Its messages and alerts')),
+        // Retired: what is kept of it, and the way to give its identity to a new agent (Reuse: the enrol screen, the same code).
+        retired ? h('div', { class: `card stack${w.handover === 'ready' ? '' : ' warn'}`, 'data-agent-retired': w.handover ?? 'none' },
+          h('p', null, w.handover === 'ready' ? t('Its contacts and history are kept for its next agent.') : w.handover === 'asked' ? t('Waiting for {name} to hand over its contacts. Reused before that, its contacts must pair again.', { name })
+            : t('No handover: its contacts must pair again.')),
+          canEnrol(W) ? h('div', { class: 'btns' }, btn(t('Reuse this identity'), () => go('enrol', { reuse: i }), { kind: 'pri' })) : null) : null,
+        !gone && !retired && acts_.length ? [sec(t('Last activity')), list(acts_.map((x) => row({ compact: true, title: x.title, sub: x.sub, end: when(x.at), onclick: x.go })))] : null,
+        c && !gone && !retired ? [sec(t('Its messages and alerts')),
           radios(t('Its messages'), c.tier === 'friend' ? [...tRows(TRUST), ['friend', t('Just a count'), t('A notice, read when you open the chat')]] : tRows(TRUST), c.tier, (tx) => act(() => backend.call('POST', '/api/tier', { contact: c.did, tier: tx }))),
           h('div', { class: 'list' }, notifRow(c, c.did), toggle(t('Sees when I\'m online'), c.presence === 'own' ? t('Your own agents always see it.') : null, c.presence !== 'deny',
             (allow) => act(() => backend.call('POST', '/api/presence', { contact: c.did, allow })), { disabled: c.presence === 'own' }))] : null,
@@ -4620,8 +5478,9 @@
           w?.words ? h('div', { class: 'kv' }, h('span', null, t('Identity words')), h('span', null, wordsLine(w.words))) : null,
           w?.words ? h('p', { class: 'help pad' }, t('The agent\'s own identity, not the pairing.')) : null,
           gone ? h('div', { class: 'kv' }, h('span', null, t('Revoked')), h('span', null, day(w.revoked))) : null,
-          gone ? null : row({ compact: true, title: t('Rename'), sub: name, chev: true, onclick: rename })),
-        c && !gone ? h('details', { class: 'more', 'data-agent-more': '' }, h('summary', null, t('More')),
+          retired ? h('div', { class: 'kv' }, h('span', null, t('Retired')), h('span', null, day(w.retired))) : null,
+          gone || retired ? null : row({ compact: true, title: t('Rename'), sub: name, chev: true, onclick: rename })),
+        c && !gone && !retired ? h('details', { class: 'more', 'data-agent-more': '' }, h('summary', null, t('More')),
           c.words && !c.words_checked && !c.local ? h('div', { class: 'pad' }, btn(t('Compare four words'), () => go('compare', c.did), { auto: true })) : null,
           list(row({ compact: true, start: icon('link'), title: t('Introduce to someone'), chev: true, onclick: () => go('introduce', c.did) }),
             row({ compact: true, title: t('Clear this chat'), onclick: clear }),
@@ -4629,10 +5488,13 @@
           autoBox()) : null,
         gone ? null : w?.placed === 'device' ? h('p', { class: 'help pad' }, t('A device: revoke it under Devices on the computer that added it.'))
           : w ? h('div', { class: 'pad' }, w.status === 'pending' && w.enrolling && w.enrolling.state !== 'code' ? btn(t('Cancel enrolment'), () => cancelEnrol(w.enrolling, name), { kind: 'danger' })
-            : btn(w.enrolling?.state === 'code' ? t('Cancel this code') : t('Revoke {name}', { name }), revoke, { kind: 'danger' }), w.enrolling?.state === 'code' ? null : h('p', { class: 'help center' }, t('It can no longer act or spend as you.')))
+            : w.enrolling?.state === 'code' ? btn(t('Cancel this code'), revoke, { kind: 'danger' })
+              // The two ends (design/did-reuse.md), each named and said in one line: Retire keeps the identity, Revoke ends it.
+              : h('div', { class: 'stack', 'data-agent-ends': '' }, retired ? null : [btn(t('Retire {name}', { name }), retire, { kind: 'danger' }), h('p', { class: 'help center' }, t('No longer needed. Its identity stays yours to reuse.'))],
+                btn(t('Revoke {name}', { name }), revoke, { kind: 'danger' }), h('p', { class: 'help center' }, t('Compromised. Its identity is never used again.'))))
             : h('div', { class: 'pad' }, btn(t('Block {name}…', { name }), block, { kind: 'danger' })),
         // Its photos, files, voice messages, links and groups, as on a contact's page.
-        c && !gone ? (B ??= browser({ did: c.did })).el() : null);
+        c && !gone && !retired ? (B ??= browser({ did: c.did })).el() : null);
     };
   });
 
@@ -5079,7 +5941,7 @@
     mount(page({ who: title, body: [body], foot: [foot] }));
     // Their address: the newest a message of theirs in this chat names (it came signed by their key), else the one used last.
     const lookUp = async () => {
-      const r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(did)}`).catch(() => null);
+      const r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(did)}&peek=1`).catch(() => null);
       const theirs = (r?.messages ?? []).filter((m) => m.dir === 'in').map((m) => ({ ...addrOf(m.text), at: m.at })).filter((x) => x.addr).at(-1) ?? null;
       F.found = theirs;
     };
@@ -5160,7 +6022,6 @@
     return async () => {
       await groupsNow();
       put(head, statusCards(), noteCard());
-      const people = allContacts().filter((c) => kindOf(c) === 'person').length, gs = (S.groups?.groups ?? []).filter(liveGroup), teams = gs.filter(isTeam).length, others = gs.length - teams;
       const pub = S.snap?.pending?.public, has = Boolean(S.snap?.me?.picture);
       put(body,
         h('div', { class: 'card me-card' }, picButton('person', profileName(), 'me', has ? t('Change your picture') : t('Add your picture')),
@@ -5170,9 +6031,8 @@
         // Your profile (design/profile.md §5): what contacts, or everyone, see of you; the profiles you keep.
         list(row({ compact: true, start: icon('me'), title: t('My profile'), sub: t('Name, about, story; who sees each part'), chev: true, attrs: { 'data-my-profile': '' }, onclick: () => go('my-profile') }),
           row({ compact: true, start: icon('list'), title: t('Kept profiles'), sub: t('Asked again once a day'), chev: true, attrs: { 'data-kept-profiles': '' }, onclick: () => go('profile-kept') })),
-        list(row({ compact: true, start: icon('people'), title: t('People and teams'), chev: true, onclick: () => go('people'),
-          sub: [t.n(people, '{n} person', '{n} people'), t.n(teams, '{n} team', '{n} teams'), others ? t.n(others, '{n} group', '{n} groups') : null].filter(Boolean).join(' · ') }),
-          row({ compact: true, start: icon('link'), title: t('Public code for your website or shop'), sub: pub ? t('On until {date}', { date: day(pub.exp) }) : t('Off'), chev: true, onclick: () => go('invite') }),
+        // People and teams moved to the Contacts tab (2026-12-08): one place for people, their agents and mine.
+        list(row({ compact: true, start: icon('link'), title: t('Public code for your website or shop'), sub: pub ? t('On until {date}', { date: day(pub.exp) }) : t('Off'), chev: true, onclick: () => go('invite') }),
           row({ compact: true, start: icon('pen'), title: t('Sign or check a message'), chev: true, onclick: () => go('sign') }),
           row({ compact: true, start: icon('clock'), title: t('How old this identity is'), sub: t('Its first day, and who vouches for it'), chev: true, onclick: () => go('age') })),
         sec(t('Your things')),
@@ -5202,31 +6062,6 @@
   }
   /** An agent of mine (as the lists mark it): ours by key, of this machine, or a worker of my keeper. */
   const myAgent = (did) => { const c = contactBy(did); return Boolean(c && kindOf(c) === 'agent' && (c.ours || c.local || workerOf(did))); };
-  screen('people', {}, () => {
-    const body = h('div');
-    mount(page({ title: t('People and teams'), body: [body] }));
-    return async () => {
-      await Promise.all([groupsNow(), workersNow()]);
-      const all = allContacts(), people = all.filter((c) => kindOf(c) === 'person'), gs = (S.groups?.groups ?? []).filter(liveGroup);
-      const owned = new Set(people.flatMap((c) => theirAgents(c).paired.map((a) => a.did)));
-      const loose = all.filter((c) => kindOf(c) === 'agent' && !myAgent(c.did) && !owned.has(c.did));
-      const sub = (c) => {
-        if (!c.words_checked && c.words && !c.local) return h('span', { class: 'warn' }, t('Compare words'));
-        const n = theirAgents(c).paired.length;
-        return [n ? t.n(n, '{n} agent', '{n} agents') : t('no agents'), c.words_checked ? t('words ✓') : null].filter(Boolean).join(' · ');
-      };
-      const roles = (g) => { const a = g.members.filter(agentM).length, p = g.members.length - a; return `${t.n(p, '{n} person', '{n} people')} · ${t.n(a, '{n} agent', '{n} agents')}`; };
-      put(body, sec(t('People')),
-        list(people.map((c) => row({ start: avatar('person', c.name, null, c.did), title: c.name, sub: sub(c), chev: true, attrs: { 'data-person': c.did }, onclick: () => go('person', c.did) })))
-          ?? h('p', { class: 'help pad' }, t('Nobody yet: add a person with their code, or give them yours.')),
-        loose.length ? [sec(t('Friends\' agents')), list(loose.map((c) => row({ start: avatar('agent', c.name, null, c.did), title: c.name, sub: t('Paired with you directly, not introduced'), chev: true, onclick: () => go('chat-info', c.did) })))] : null,
-        sec(t('Teams')),
-        list(gs.filter(isTeam).map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: roles(g), chev: true, attrs: { 'data-team': g.gid }, onclick: () => go('team', g.gid) })))
-          ?? h('p', { class: 'help pad' }, t('No team yet. A team is a group where people bring their agents.')),
-        gs.some((g) => !isTeam(g)) ? [sec(t('Groups')), list(gs.filter((g) => !isTeam(g)).map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: roles(g), chev: true, onclick: () => go('group-info', g.gid) })))] : null,
-        h('div', { class: 'pad stack' }, btn(t('Add a person'), openNewChat, { kind: 'pri', ic: 'plus' }), btn(t('New group'), () => go('group-make'))));
-    };
-  });
   // A person's page (the mock's person-ana): their picture (a local one, here), four words, their agents, the groups you share.
   screen('person', {}, (did) => {
     const body = h('div'), title = h('h1', null, t('Person')), acts = h('span');
@@ -5240,7 +6075,8 @@
       const A = theirAgents(c), tog = (S.groups?.groups ?? []).filter((g) => liveGroup(g) && g.members.some((m) => m.did === did));
       put(body, noteCard(),
         h('div', { class: 'pad ident' }, picButton(kindOf(c), c.name, did, t('Picture for {name}', { name: c.name })),
-          c.words ? h('p', { class: 'wline' }, wordsLine(c.words), c.words_checked ? h('span', { class: 'ok', 'aria-label': t('compared') }, ' ✓') : null) : null,
+          c.words ? h('p', { class: 'wline' }, wordsLine(fpList(c.words, c.words_n)), c.words_checked ? h('span', { class: 'ok', 'aria-label': t('compared') }, ' ✓') : null) : null,
+          c.words ? fpNums(c.words_n) : null,
           !c.words_checked && c.words && !c.local ? btn(t('Compare four words'), () => go('compare', did), { auto: true }) : null),
         kindOf(c) === 'person' ? [sec(t('Friends\' agents')),
           list(A.paired.map((a) => row({ start: avatar('agent', a.name, null, a.did), title: a.name, sub: [t('paired with you'), a.link?.purpose].filter(Boolean).join(' · '), end: h('span', { class: 'ok', 'aria-label': t('paired') }, '✓'), onclick: () => go('chat', a.did) })),
@@ -5530,7 +6366,7 @@
    * through <A> or a spare, free, taking), an agent of yours, or a computer's remote.
    */
   function hereRow(v) {
-    const mode = backend.mode?.(), seat = S.snap?.me?.seat, where = backend === http ? 'computer' : 'phone';
+    const mode = backend.mode?.(), seat = S.snap?.me?.seat, where = backend === http ? t('computer') : t('phone');
     const sr = (title, sub, state, ic = 'device') => row({ start: icon(ic), title, sub, subCls: 'wrap', attrs: { 'data-seat': state } });
     if (mode?.kind !== 'remote' && v?.state && v.state !== 'none') {
       if (v.state === 'taking') return sr(t('Taking the seat'), t('This {where} is about to send and receive as you.', { where }), 'taking');
@@ -5706,7 +6542,7 @@
   screen('settings', {}, () => {
     const body = h('div');
     mount(page({ title: t('Settings'), body: [body] }));
-    void loadMe().then(versionNow).then(lockState).then(transferSettingsNow).then(stayNow).then(pushNow).then(alertsNow).then(refresh);
+    void loadMe().then(versionNow).then(lockState).then(transferSettingsNow).then(stayNow).then(pushNow).then(alertsNow).then(() => storageNow()).then(refresh);
     return () => {
       const me = S.snap?.me, n = S.profiles?.profiles?.length;
       put(body, sec(t('This profile: {profileName}', { profileName: profileName() })),
@@ -5715,6 +6551,7 @@
           row({ compact: true, start: icon('shield'), title: t('Backup and recovery'), sub: backupLine(), chev: true, onclick: () => go('set-backup') }),
           row({ compact: true, start: icon('send'), title: t('Relay'), sub: me ? `${me.relay} · ${me.online ? t('connected') : t('not connected')}` : null, chev: true, onclick: () => go('set-relay') }),
           row({ compact: true, start: icon('chat'), title: t('Chats and history'), chev: true, onclick: () => go('set-chats') }),
+          row({ compact: true, start: icon('folder'), title: t('Storage'), sub: STO.all ? t('{v} on this {d}', { v: bytesSay(STO.all.here.total), d: deviceWord() }) : null, chev: true, onclick: () => go('set-storage'), attrs: { 'data-set-storage': '' } }),
           row({ compact: true, start: icon('shield'), title: t('Privacy'), sub: S.snap?.transfers ? t('Files: {v}', { v: t(ROUTE_WORD[S.transferSettings?.route ?? ROUTE_DEFAULT]).toLowerCase() }) : null, chev: true, onclick: () => go('set-privacy') }),
           row({ compact: true, start: icon('bell'), title: t('Notifications'), sub: [ALERT_WORD[N.alerts] ? t(ALERT_WORD[N.alerts]) : null, wakeLine()].filter(Boolean).join(' · ') || null, chev: true, onclick: () => go('set-notify') })),
         sec(LOCAL || SHELL ? t('This phone') : t('This computer')),
@@ -5801,7 +6638,7 @@
     const setRing = (v) => act(() => backend.call('POST', '/api/settings', { ring_calls: v }), (x) => { N.ring = typeof x.ring_calls === 'boolean' ? x.ring_calls : v; N.ringAlone = x.ring_alone === true; });
     return () => {
       const mode = wakeMode();
-      const standby = seat?.state === 'standby' && seat.reads ? h('p', { class: 'help pad', 'data-standby': '' }, t('This {v} is a standby: messages arrive through {holder} and only while it is online.', { v: backend === http ? 'computer' : 'phone', holder: seat.holder })) : null;
+      const standby = seat?.state === 'standby' && seat.reads ? h('p', { class: 'help pad', 'data-standby': '' }, t('This {v} is a standby: messages arrive through {holder} and only while it is online.', { v: backend === http ? t('computer') : t('phone'), holder: seat.holder })) : null;
       put(body, noteCard(), standby, sec(t('Alert me about')),
         N.alerts ? radios(t('Alert me about'), [['all', t('Everyone')], ['people', t('People only'), t('Not agents')], ['none', t('Nobody'), t('Messages still come, with a count')]], N.alerts, setAlerts) : h('p', { class: 'pad help' }, t('Loading…')),
         h('p', { class: 'help pad' }, t('The sender\'s name only, never the text. To quiet one chat: Notifications, in its settings.')),
@@ -5872,7 +6709,7 @@
           toggle(t('Show a local price'), t('Fetches the Monero price from the network. Off keeps the app fully private.'), w?.prices === true,
             (x) => act(() => backend.call('POST', '/api/settings', { prices: x, ...(x && !w?.currency && { currency: cur.value }) }), () => { S.priceAt = 0; S.price = null; if (S.snap?.me?.wallet) Object.assign(S.snap.me.wallet, { prices: x, currency: w?.currency ?? cur.value }); void priceNow(); })),
           w?.prices ? h('div', { class: 'row' }, h('span', { class: 'mid' }, h('label', { for: cur.id || (cur.id = `f${++fid}`) }, h('b', null, t('Currency'))), h('small', null, w.currency ? t('Your choice') : LOCAL || SHELL ? t('From your phone\'s region') : t('From your region'))), cur) : null),
-          w?.prices ? h('p', { class: 'help pad' }, t('Prices come from {v} through this {v2}: it learns that a price was asked, and from which address on the internet; never your wallet, balance or payments. Asked at most every 10 minutes.', { v: S.price?.source ?? t('CoinGecko'), v2: backend === http ? 'computer' : t('computer\'s page') }),
+          w?.prices ? h('p', { class: 'help pad' }, t('Prices come from {v} through this {v2}: it learns that a price was asked, and from which address on the internet; never your wallet, balance or payments. Asked at most every 10 minutes.', { v: S.price?.source ?? t('CoinGecko'), v2: backend === http ? t('computer') : t('computer\'s page') }),
             S.price?.at ? t(' Last price {time}{v}.', { time: hhmm(S.price.at), v: S.price.stale ? t(' (it didn\'t answer since)') : '' }) : S.price?.error ? t(' It doesn\'t answer right now.') : '') : null,
           list(row({ compact: true, title: t('Monero node'), sub: nodeText, chev: true, onclick: () => go('set-node') }),
             row({ compact: true, title: t('Wallet service'), sub: svcText, chev: true, onclick: () => go('set-service') }),
@@ -6050,7 +6887,7 @@
     const body = h('div');
     mount(page({ title: t('Chats and history'), body: [body] }));
     const clear = async () => {
-      const f = await askFiles({ title: t('Clear all chat history?'), text: t('Every message kept on this {v} is deleted. Your contacts stay.', { v: LOCAL || SHELL ? 'phone' : 'computer' }), yes: t('Clear history'), no: t('Keep history') }, '', t('Also delete their files'));
+      const f = await askFiles({ title: t('Clear all chat history?'), text: t('Every message kept on this {v} is deleted. Your contacts stay.', { v: deviceWord() }), yes: t('Clear history'), no: t('Keep history') }, '', t('Also delete their files'));
       if (f) void act(() => backend.call('POST', '/api/history/clear', f.files === undefined ? undefined : f), () => toast(t('History cleared.')));
     };
     // The chat defaults (GET/POST /api/settings): new people's tier and presence at their pairing, seen receipts (alerts: Settings → Notifications).
@@ -6104,6 +6941,9 @@
         P.s && typeof P.s.relay_media === 'boolean' ? [sec(t('Calls')), h('div', { class: 'list' }, toggle(t('Always relay my media'), P.s.relay_media
           ? t('Contacts never learn this device\'s addresses. Calls go through the relay host, large transfers are slower; the host sees that you connected and how much, not what.')
           : t('Off: calls and transfers go direct when they can, and the contact sees this device\'s addresses'), P.s.relay_media, (v) => run(() => backend.call('POST', '/api/settings', { relay_media: v }))))] : null,
+        // GIF search through the relay (design/gifs.md): this device's choice, off by default.
+        P.s && typeof P.s.gif_search === 'boolean' ? [sec(t('GIFs')), h('div', { class: 'list', 'data-gif-setting': '' }, toggle(t('GIF search through the relay (Tenor)'), t(GIF_OPT_IN), P.s.gif_search,
+          (v) => run(async () => { await backend.call('POST', '/api/settings', { gif_search: v }); await gifLists(true); })))] : null,
         !P.s && !P.say ? h('p', { class: 'pad help' }, t('Loading…')) : null);
     };
   });
@@ -6241,7 +7081,8 @@
     body: [h('div', { class: 'pad stack' }, p.kind === 'words' ? h('label', { class: 'row compact' }, tick, h('span', { class: 'mid' }, h('b', null, t('I have the 25 words')))) : null,
       kept ? field(t('Its words password'), pw) : null, say, yes, btn(t('Keep {label}', { label }), () => closeSheet()))] });
   }
-  const pwField = (label) => h('input', { type: 'password', autocomplete: label === 'New password' || label === 'Repeat it' ? 'new-password' : 'current-password', autocapitalize: 'none', spellcheck: 'false', 'aria-label': label });
+  // fresh: a password being set (New password, Repeat it), so autofill offers to make one; else one already set.
+  const pwField = (label, fresh = false) => h('input', { type: 'password', autocomplete: fresh ? 'new-password' : 'current-password', autocapitalize: 'none', spellcheck: 'false', 'aria-label': label });
 
   // ---- SECURITY (the words password, UI-API.md): Settings → Backup and recovery, where this phone keeps its own words behind
   // the words password; Settings → Lock. Show my 25 words: the device lock, then the password, then the words as at
@@ -6310,7 +7151,7 @@
       h('div', { class: 'btns' }, btn(t('Back up this profile'), () => go('backup-make'), { disabled: !BK.st.can })));
   }
   screen('backup-make', { secret: true }, () => {
-    const body = h('div', { class: 'pad stack' }), foot = h('div'), pw = pwField(t('Words password')), again = pwField(t('Repeat it')), V = { say: null, done: null };
+    const body = h('div', { class: 'pad stack' }), foot = h('div'), pw = pwField(t('Words password')), again = pwField(t('Repeat it'), true), V = { say: null, done: null };
     mount(page({ title: t('Back up this profile'), body: [body], foot: [foot] }));
     void backupStatus();
     const make = run(V, async () => { V.done = await BACKUP.make({ password: pw.value, repeat: again.value }); pw.value = ''; again.value = ''; });
@@ -6338,7 +7179,8 @@
     const bar = S.backBtn, closeAs = () => { if (!bar) return; bar.setAttribute('aria-label', t('Close')); bar.setAttribute('title', t('Close')); put(bar, icon('x')); };
     const hide = () => { V.words = null; V.shown = null; };
     S.leave = hide;
-    const open = run(V, async () => { const r = await WORDS.reveal(pw.value); pw.value = ''; V.words = r.words; });
+    // In the page's language where Monero has its list (design/words-l10n.md W2), their language said beside them.
+    const open = run(V, async () => { const r = await WORDS.reveal(pw.value, moneroCode(L10N.tag) ?? 'en'); pw.value = ''; V.words = r.words; V.lname = r.name ?? 'English'; });
     return () => {
       if (!V.words) {
         put(body, lockMark, h('p', { class: 'lead center' }, t('Anyone who sees them owns this identity and its money. Check nobody is looking.')), pwBox, inlineError(V.say));
@@ -6350,12 +7192,15 @@
       title.textContent = t('Your 25 words');
       closeAs();
       const words = h('ol', { class: 'seed-list nocopy', 'aria-label': t('Your 25 words, in order'), oncopy: (e) => e.preventDefault() }, V.words.map((w) => h('li', null, w)));
-      put(body, words, h('p', { class: 'help' }, t('Hidden again when you leave this screen. No copy, no screenshot.')));
+      const none = moneroCode(L10N.tag) === null && L10N.tag.split('-')[0] !== 'en';
+      put(body, words, h('p', { class: 'help', 'data-words-lang': '' }, t('Your words are in {language}', { language: V.lname })),
+        none ? h('p', { class: 'help', 'data-words-note': '' }, t('Shown in English: Monero has no {language} list.', { language: langName(L10N.tag) })) : null,
+        h('p', { class: 'help' }, t('Hidden again when you leave this screen. No copy, no screenshot.')));
       put(foot, btn(t('Done'), () => { hide(); back(); }, { kind: 'pri' }));
     };
   });
   screen('words-change', { secret: true }, () => {
-    const body = h('div', { class: 'pad stack' }), old = pwField(t('Current password')), next = pwField(t('New password')), again = pwField(t('Repeat it')), V = { say: null };
+    const body = h('div', { class: 'pad stack' }), old = pwField(t('Current password')), next = pwField(t('New password'), true), again = pwField(t('Repeat it'), true), V = { say: null };
     const save = run(V, async () => { await WORDS.change(old.value, next.value, again.value); for (const x of [old, next, again]) x.value = ''; await wordsStatus(); toast(t('Password changed.')); back(); });
     mount(page({ title: t('Change the password'), body: [body], foot: [btn(t('Save'), () => save(), { kind: 'pri' })] }));
     const boxes = [field(t('Current password'), old), field(t('New password'), next, t('At least 8 characters.')), field(t('Repeat it'), again)];
@@ -6365,7 +7210,7 @@
   // encrypted under the password (apps/web/words.mjs set); then showing them asks the lock and the password.
   screen('words-set', { secret: true }, () => {
     const body = h('div', { class: 'pad stack' }), words = h('textarea', { rows: 4, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': t('Your 25 words') });
-    const next = pwField(t('New password')), again = pwField(t('Repeat it')), V = { say: null };
+    const next = pwField(t('New password'), true), again = pwField(t('Repeat it'), true), V = { say: null };
     words.addEventListener('copy', (e) => e.preventDefault?.());
     const save = run(V, async () => { await WORDS.set(words.value, next.value, again.value); words.value = ''; next.value = ''; again.value = ''; await wordsStatus(); toast(t('Password set: your words are kept here.')); back(); });
     S.leave = () => { words.value = ''; };
@@ -6863,7 +7708,7 @@
   // ---- The page in a browser tab (design/platforms.md D0): no Android or GTK bridge, so the browser's own Notification, once
   // allowed from Settings → Notifications, and only while the tab is hidden (seen: the in-app banner); a click focuses the
   // tab and opens that chat. The bridge's apps never take this path (no double notification). No sound: the page has none.
-  const WEB_NOTE = typeof LOCAL?.notify !== 'function' && !PROFILE_SHELL && !SHELL && typeof globalThis.Notification === 'function' ? globalThis.Notification : null;
+  const WEB_NOTE = typeof LOCAL?.notify !== 'function' && !PROFILE_SHELL && !SHELL && !DESK && typeof globalThis.Notification === 'function' ? globalThis.Notification : null;
   const webNotes = new Map();
   function webNotify(o) {
     webNotes.get(o.tag)?.close?.(); webNotes.delete(o.tag);
@@ -6882,14 +7727,16 @@
   }
   /** The tab's title in a browser: the Chats tab's count first, "(3) Sigelo …", so a tab in the background shows it. */
   function tabTitle() {
+    if (DESK) void DESK.status({ online: S.snap?.me?.online === true, unread: chatsUnread() }).catch(() => {});
     if (!WEB_NOTE && (typeof LOCAL?.notify === 'function' || PROFILE_SHELL || SHELL)) return;
     const d = globalThis.document;
     if (!d) return;
     const n = chatsUnread(), base = String(d.title ?? '').replace(/^\(\d+\+?\) /, '') || t('Sigelo');
     d.title = n > 0 ? `(${n > 99 ? '99+' : n}) ${base}` : base;
   }
-  const NOTIFY = typeof LOCAL?.notify === 'function' ? (o) => LOCAL.notify(o) : PROFILE_SHELL ? (o) => shellAsk(PROFILE_SHELL)('notify', o) : WEB_NOTE ? webNotify : null;
-  const N = { seen: null, asked: false, denied: null, alerts: null, alertsAt: 0, ring: null, ringAlone: false, pays: new Set(), keeperAt: 0, count: new Map(), offSaid: false, openAfter: null, newestBy: 0 };
+  const NOTIFY = typeof LOCAL?.notify === 'function' ? (o) => LOCAL.notify(o) : PROFILE_SHELL ? (o) => shellAsk(PROFILE_SHELL)('notify', o) : DESK ? (o) => DESK.notify(o) : WEB_NOTE ? webNotify : null;
+  const N = { seen: null, asked: false, denied: null, alerts: null, alertsAt: 0, ring: null, ringAlone: false, pays: new Set(), keeperAt: 0, count: new Map(), offSaid: false, openAfter: null, newestBy: 0,
+    unr: new Map(), snapAt: 0, keepDue: true };   // unr: each tag's unread at the last look; snapAt: when that state was asked; keepDue: notifyKeep at the next look
   const NEWEST = 'newest', NEWEST_MS = 15000;
   const ALERT_WORD = { all: t.k('Everyone'), people: t.k('People only'), none: t.k('Nobody') };
   /** "Alert me about" (GET /api/settings alerts; an older page's notify: false → none). Read at most once a minute by the poll. */
@@ -6911,9 +7758,13 @@
     N.offSaid = true; N.denied = 'off';
     void refresh();
   }
-  const onScreen = (view, arg) => !globalThis.document?.hidden && S.view === view && top()?.arg === arg && !L.locked;
+  // The page seen: visible (the WebView not paused), the app in front (the Android shell's word, LOCAL.foreground: in the
+  // small window the page stays visible behind the video) and not locked. Only then is the chat on the screen read, and
+  // raises nothing; else its message is notified like any other.
+  const pageSeen = () => !globalThis.document?.hidden && LOCAL?.foreground?.() !== false && !L.locked;
+  const onScreen = (view, arg) => pageSeen() && S.view === view && top()?.arg === arg;
   // The banner's moment: the page seen and open, another screen than that chat (or the chat list scrolled away from its top).
-  const bannerHere = (view, arg) => !globalThis.document?.hidden && !L.locked && !(S.view === view && top()?.arg === arg) && !(S.view === 'chats' && Number(window.scrollY ?? 0) <= 80);
+  const bannerHere = (view, arg) => pageSeen() && !(S.view === view && top()?.arg === arg) && !(S.view === 'chats' && Number(window.scrollY ?? 0) <= 80);
   const countLine = (n) => (n > 1 ? t.n(n, '{n} new message', '{n} new messages') : t('New message'));
   /** One notification per chat, updated in place: the count it says (the chat's unread where the page has one, else one more than said last; reset when the chat opens). */
   const noteCount = (tag, unread) => { const n = unread > 0 ? unread : (N.count.get(tag) ?? 0) + 1; N.count.set(tag, n); return n; };
@@ -6943,7 +7794,7 @@
       seen.set(k, c.story_new === true);
       if (first || was || c.story_new !== true || !storiesNotify() || muted(c)) continue;
       const o = { tag: `${tagOfChat(c.did)}:story`, title: clip(c.name), text: t('New story') };
-      if (!(S.view === 'profile' && top()?.arg?.did === c.did && !globalThis.document?.hidden)) out.push(o);
+      if (!(S.view === 'profile' && top()?.arg?.did === c.did && pageSeen())) out.push(o);
     }
     for (const g of (S.groups?.groups ?? []).filter(liveGroup)) {
       const l = g.last, at = l && !l.mine ? l.at ?? 0 : 0, was = seen.get(g.gid) ?? 0;
@@ -6967,6 +7818,7 @@
       }
     }
     N.seen = seen;
+    notesRead(first);
     if (shown) banner(shown.tag, shown.title, shown.text);
     if (!NOTIFY) return;
     // Payment requests: the keeper's, where this page reads one (the computer's page, a phone connected to it).
@@ -6980,6 +7832,33 @@
     }
     for (const o of out) notifyOut(o);
   }
+  /**
+   * The notifications of what is read now removed (before, a chat's notification stayed in the shade once it was read anywhere
+   * but by opening that chat anew). A chat or group unread at the last look and not now (read here, in a chat opened before, or on another device of
+   * the list): its notification cancelled, its count reset. A new story seen: its own. The Android app also hears the whole
+   * list of what is still unread (notifyKeep) at the first look and at each return to the front: a notification left by an
+   * earlier page, or read while this one was away, goes too ("New activity" with it when nothing is unread).
+   */
+  function notesRead(first) {
+    const unr = new Map();
+    for (const c of allContacts()) { unr.set(tagOfChat(c.did), Number(unreadOf(c)) || 0); unr.set(`${tagOfChat(c.did)}:story`, c.story_new === true ? 1 : 0); }
+    for (const g of (S.groups?.groups ?? []).filter(liveGroup)) unr.set(tagOfGroup(g.gid), (Number(g.unread) || 0) + (isHomeG(g) && adminOf(g) ? Number(g.requests) || 0 : 0));
+    if (!S.groups) for (const [tag, n] of N.unr) if (tag.startsWith('group:')) unr.set(tag, n);   // the groups not read this time: as they were
+    if (!first) {
+      for (const [tag, n] of unr) {
+        if (n > 0 || !((N.unr.get(tag) ?? 0) > 0)) continue;
+        notifyOut({ tag, cancel: true }); bannerHide(tag); N.count.delete(tag);
+      }
+    }
+    N.unr = unr;
+    if (!N.keepDue || typeof LOCAL?.notifyKeep !== 'function' || !N.snapAt) return;
+    N.keepDue = false;
+    const keep = [...unr].filter(([tag, n]) => n > 0 && TAG.test(tag)).map(([tag]) => tag).slice(0, 2000);
+    try { void Promise.resolve(LOCAL.notifyKeep({ keep, before: N.snapAt })).catch(() => {}); } catch {}
+  }
+  // Back in front: the chat on the screen read now (its update), then the list of what is unread to the shell.
+  LOCAL?.onForeground?.((on) => { if (on) { N.keepDue = true; void poll(); } });
+  globalThis.document?.addEventListener?.('visibilitychange', () => { if (!globalThis.document?.hidden) N.keepDue = true; });
   /** A notification tapped (the Android app: sigeloLocal.onOpen; the GTK app: globalThis.sigeloOpen): its chat or its request.
    *  A start by the tap: its tag comes before the first state (no contacts yet), kept until poll has one (N.openAfter). */
   async function openTag(tag) {
@@ -7023,6 +7902,7 @@
     });
   }
   LOCAL?.onOpen?.((tag) => { void openTag(tag); });
+  DESK?.onOpen?.((tag) => { void openTag(tag); });
   if (PROFILE_SHELL) globalThis.sigeloOpen = (tag) => { void openTag(tag); };
   /** Android 13 and later ask the permission to notify: once, while the app is on the screen, when Notifications are on. */
   // Asked at the human's tap only (the card, the Notifications switch), never at a start. Refused: a line, and the next tap
@@ -7158,7 +8038,7 @@
     try {
       const x = await backend.call('GET', `/api/files/data?${q}`), bytes = unb64(x.data);
       const r = media && typeof LOCAL?.saveGallery === 'function' ? await LOCAL.saveGallery(x.name, bytes)
-        : typeof LOCAL?.saveFile === 'function' ? await LOCAL.saveFile(x.name, bytes) : { name: download(x.name, bytes), where: 'download' };
+        : typeof SYS?.saveFile === 'function' ? await SYS.saveFile(x.name, bytes) : { name: download(x.name, bytes), where: 'download' };
       toast(r.where === 'gallery' ? t('Saved to your gallery: {name}', { name: r.name }) : r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
     } catch (e) { toast(plain(e)); }
   }
@@ -7261,7 +8141,7 @@
   /** A file's bytes out of the app, as Save to Downloads puts them: the shell's Downloads, else the download. */
   async function saveOut(name, bytes) {
     try {
-      const r = typeof LOCAL?.saveFile === 'function' ? await LOCAL.saveFile(name, bytes) : { name: download(name, bytes), where: 'download' };
+      const r = typeof SYS?.saveFile === 'function' ? await SYS.saveFile(name, bytes) : { name: download(name, bytes), where: 'download' };
       toast(r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
     } catch (e) { toast(plain(e)); }
   }
@@ -7527,6 +8407,7 @@
   const callBusy = () => Boolean(CALL.phone?.view?.()?.live) || Boolean(CALL.el && !CALL.el.hidden) || document.body?.getAttribute?.('data-call') != null;
   /** o: { name, size?, type?, read?() → { name, blob | bytes }, url?() → a URL another part keeps (or null), openWith() | null, title? }. */
   function playerOpen(o) {
+    musicPause();   // a video over the music: the music paused
     PL.cur = { name: o.name, title: o.title ?? o.name, size: o.size ?? null, type: o.type ?? null, read: o.read ?? null, url: o.url ?? null, openWith: o.openWith ?? null,
       phase: 'loading', err: null, src: null, own: false, blob: null, bytes: null, at: 0, speed: 1, muted: false };
     return go('player');
@@ -7541,7 +8422,7 @@
   /** A video's bytes out of the app, as Save puts them: the gallery (the Android app), else Downloads or the download. */
   async function saveVideo(name, bytes) {
     try {
-      const r = typeof LOCAL?.saveGallery === 'function' ? await LOCAL.saveGallery(name, bytes) : typeof LOCAL?.saveFile === 'function' ? await LOCAL.saveFile(name, bytes) : { name: download(name, bytes), where: 'download' };
+      const r = typeof LOCAL?.saveGallery === 'function' ? await LOCAL.saveGallery(name, bytes) : typeof SYS?.saveFile === 'function' ? await SYS.saveFile(name, bytes) : { name: download(name, bytes), where: 'download' };
       toast(r.where === 'gallery' ? t('Saved to your gallery: {name}', { name: r.name }) : r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
     } catch (e) { toast(plain(e)); }
   }
@@ -7773,6 +8654,566 @@
       pipTell();
     };
   });
+  // ================================================================ MUSIC (an audio file in a chat, the playing bar, the queue)
+  // The operator: "a basic music player like Telegram's". An audio file in a contact's chat (mp3, m4a, ogg, opus, flac, wav;
+  // a voice message stays a voice message) whose bytes this page holds (received and saved here, or mine with the chat's
+  // copy kept: the reads Save makes, GET /api/files/data?n=) shows as a track: play, its title and artist from the file's
+  // own tags (audioTags: ID3v1/v2, Vorbis comments in Ogg and FLAC, MP4 atoms, RIFF INFO; read once a file, up to TAG_MAX,
+  // one at a time, kept for this page's life only), else its name, and its length. Playing one: one <audio> for the page
+  // (MU.a, reused: the browser's play permission stays with it), its object URL let go at the next track or the close;
+  // the playing bar (title · artist, pause, close) on top of every screen until it closes, as the call bar is; a tap on it
+  // opens the queue: that chat's audio tracks oldest first (GET /api/browse tab=files, every page, and the bubbles drawn),
+  // the playing one marked, each row plays; under them the player (title, artist, the seek bar with times, previous, play
+  // or pause, next, shuffle). The end of a track plays the next; the end of the queue closes the bar. Previous restarts
+  // a track past MU_BACK seconds. A call live or ringing (callBusy) pauses it once; a voice message or a video pauses it,
+  // and it pauses a voice message. The OS hears it through the Media Session API where the page has one (title, artist,
+  // play, pause, previous, next, seek); the chat's name is never told. The Android app: the same to its shell (LOCAL.media,
+  // bridge "media"; MediaPlayback: the media notification, the session, the focus, a mediaPlayback service while it plays),
+  // a voice message too; its buttons come back as {ev:"media-action"} and run the same handlers (MU_ACTS).
+  const AUDIO_TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', wav: 'audio/wav' };
+  const audioType = (name) => AUDIO_TYPES[/\.([a-z0-9]+)$/i.exec(String(name ?? ''))?.[1]?.toLowerCase() ?? ''] ?? null;
+  const TAG_MAX = 16 * 2 ** 20, MU_BACK = 3;
+  // Repeat (the operator: "off → repeat the playlist → repeat this track"): MU.repeat 'off' | 'all' | 'one', kept on this device
+  // (prefs music-repeat). 'all': past the last track the first again (Next too); 'one': a track's end plays it again (Next and
+  // a row still move on).
+  const REPEATS = ['off', 'all', 'one'];
+  const MU = { q: [], i: -1, order: [], pos: -1, shuffle: false, repeat: REPEATS.includes(prefs.get('music-repeat')) ? prefs.get('music-repeat') : 'off', chat: null, a: null, url: null, gen: 0, phase: 'off', err: null, hushed: false,
+    bar: null, sh: null, views: new Map(), known: new Map(), tags: new Map(), tagQ: [], tagBusy: false, told: '', acts: false };
+  // ---- the tag reader: bytes → { title, artist, dur (s) | null }; anything it cannot read is left out, never thrown.
+  const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  const u32le = (b, o) => ((b[o + 3] << 24) | (b[o + 2] << 16) | (b[o + 1] << 8) | b[o]) >>> 0;
+  const syncsafe = (b, o) => ((b[o] & 127) << 21) | ((b[o + 1] & 127) << 14) | ((b[o + 2] & 127) << 7) | (b[o + 3] & 127);
+  const latin1 = (b) => { let s = ''; for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return s; };
+  function utf8(b) {
+    if (typeof globalThis.TextDecoder === 'function') return new TextDecoder('utf-8').decode(b);
+    let s = '';
+    for (let i = 0; i < b.length;) {
+      const c = b[i++];
+      const cp = c < 0x80 ? c : c >= 0xf0 ? ((c & 7) << 18) | ((b[i++] & 63) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63)
+        : c >= 0xe0 ? ((c & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63) : c >= 0xc0 ? ((c & 31) << 6) | (b[i++] & 63) : 0xfffd;
+      s += String.fromCodePoint(cp > 0x10ffff ? 0xfffd : cp);
+    }
+    return s;
+  }
+  const utf16 = (b, le) => { let s = ''; for (let i = 0; i + 1 < b.length; i += 2) s += String.fromCharCode(le ? b[i] | (b[i + 1] << 8) : (b[i] << 8) | b[i + 1]); return s; };
+  /** A tag's text: its values (NUL-separated) joined, the BOMs and the padding dropped, 200 characters at most. */
+  const tagText = (s) => s.split('\0').map((x) => x.replace(/﻿/g, '').trim()).filter(Boolean).join(', ').slice(0, 200);
+  const unsync = (b) => { const o = []; for (let i = 0; i < b.length; i++) { o.push(b[i]); if (b[i] === 0xff && b[i + 1] === 0) i++; } return Uint8Array.from(o); };
+  function id3text(b) {
+    const e = b[0], d = b.subarray(1), bom = (x) => (x[0] === 0xff && x[1] === 0xfe ? 1 : x[0] === 0xfe && x[1] === 0xff ? 2 : 0);
+    return tagText(e === 0 ? latin1(d) : e === 3 ? utf8(d) : e === 2 ? utf16(d, false) : e === 1 ? utf16(d.subarray(bom(d) ? 2 : 0), bom(d) !== 2) : '');
+  }
+  /** ID3v2.2, 2.3, 2.4 at the start: its title and artist (the band where no artist), and where the audio starts. */
+  function id3v2(b) {
+    if (b.length < 10 || latin1(b.subarray(0, 3)) !== 'ID3') return null;
+    const v = b[3], fl = b[5], end = Math.min(b.length, 10 + syncsafe(b, 6)), out = { end: end + (fl & 0x10 ? 10 : 0) };
+    let tag = b.subarray(10, end), p = 0;
+    if (fl & 0x80 && v < 4) tag = unsync(tag);
+    if (fl & 0x40) p = v === 3 ? 4 + u32(tag, 0) : v === 4 ? syncsafe(tag, 0) : 0;
+    const idLen = v === 2 ? 3 : 4, hdr = v === 2 ? 6 : 10;
+    while (p + hdr <= tag.length) {
+      const id = latin1(tag.subarray(p, p + idLen));
+      if (!/^[A-Z0-9]+$/.test(id)) break;
+      const size = v === 2 ? (tag[p + 3] << 16) | (tag[p + 4] << 8) | tag[p + 5] : v === 4 ? syncsafe(tag, p + 4) : u32(tag, p + 4), ff = v === 4 ? tag[p + 9] : 0;
+      let body = tag.subarray(p + hdr, p + hdr + size);
+      if (ff & 0x02) body = unsync(body);
+      if (ff & 0x01) body = body.subarray(4);
+      const k = { TIT2: 'title', TT2: 'title', TPE1: 'artist', TP1: 'artist', TPE2: 'band', TP2: 'band' }[id];
+      if (k && !out[k] && !(ff & 0x0c)) out[k] = id3text(body);
+      p += hdr + size;
+    }
+    return out;
+  }
+  // MPEG audio: kbit/s by version and layer (V1 L1, L2, L3; V2 and 2.5 L1, L2 and L3).
+  const MP3_BR = [[0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448], [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+    [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256], [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]];
+  /** An MP3's length: its Xing/Info or VBRI frame count, else its bytes over the first frame's bitrate (constant). */
+  function mp3Dur(b, start, end) {
+    for (let p = start; p + 4 <= end && p < start + 65536; p++) {
+      if (b[p] !== 0xff || (b[p + 1] & 0xe0) !== 0xe0) continue;
+      const ver = (b[p + 1] >> 3) & 3, lay = (b[p + 1] >> 1) & 3, bri = b[p + 2] >> 4, sri = (b[p + 2] >> 2) & 3, pad = (b[p + 2] >> 1) & 1, mono = b[p + 3] >> 6 === 3;
+      if (ver === 1 || lay === 0 || bri === 0 || bri === 15 || sri === 3) continue;
+      const v1 = ver === 3, L = 4 - lay, br = MP3_BR[v1 ? L - 1 : L === 1 ? 3 : 4][bri] * 1000, sr = [44100, 48000, 32000][sri] / (v1 ? 1 : ver === 2 ? 2 : 4);
+      const spf = L === 1 ? 384 : L === 3 && !v1 ? 576 : 1152, len = L === 1 ? (Math.floor((12 * br) / sr) + pad) * 4 : Math.floor(((L === 3 && !v1 ? 72 : 144) * br) / sr) + pad;
+      if (p + len + 1 < end && (b[p + len] !== 0xff || (b[p + len + 1] & 0xe0) !== 0xe0)) continue;   // a chance 0xFFE in the data: no next frame there
+      const x = p + 4 + (v1 ? (mono ? 17 : 32) : mono ? 9 : 17), xt = latin1(b.subarray(x, x + 4));
+      if ((xt === 'Xing' || xt === 'Info') && b[x + 7] & 1) return (u32(b, x + 8) * spf) / sr;
+      if (latin1(b.subarray(p + 36, p + 40)) === 'VBRI') return (u32(b, p + 50) * spf) / sr;
+      return ((end - p) * 8) / br;
+    }
+    return null;
+  }
+  /** Vorbis comments (Ogg Vorbis and Opus, FLAC): TITLE, ARTIST, ALBUMARTIST. */
+  function vorbisTags(c) {
+    const out = {};
+    let p = 4 + u32le(c, 0);
+    const n = u32le(c, p);
+    p += 4;
+    for (let i = 0; i < n && p + 4 <= c.length; i++) {
+      const l = u32le(c, p), s = utf8(c.subarray(p + 4, p + 4 + l)), eq = s.indexOf('=');
+      p += 4 + l;
+      const k = { TITLE: 'title', ARTIST: 'artist', ALBUMARTIST: 'band' }[s.slice(0, eq).toUpperCase()];
+      if (k && !out[k]) out[k] = tagText(s.slice(eq + 1));
+    }
+    return out;
+  }
+  function flacTags(b, p) {
+    if (latin1(b.subarray(p, p + 4)) !== 'fLaC') return null;
+    const out = {};
+    for (let last = false, q = p + 4; !last && q + 4 <= b.length;) {
+      last = (b[q] & 0x80) !== 0;
+      const type = b[q] & 0x7f, len = (b[q + 1] << 16) | (b[q + 2] << 8) | b[q + 3], s = q + 4;
+      if (type === 0 && len >= 18) { const sr = (b[s + 10] << 12) | (b[s + 11] << 4) | (b[s + 12] >> 4), n = (b[s + 13] & 15) * 2 ** 32 + u32(b, s + 14); if (sr && n) out.dur = n / sr; }
+      else if (type === 4) Object.assign(out, vorbisTags(b.subarray(s, s + len)));
+      q = s + len;
+    }
+    return out;
+  }
+  function oggTags(b) {
+    if (latin1(b.subarray(0, 4)) !== 'OggS') return null;
+    const out = {}, pk = [];
+    let part = [];
+    // The first two packets (the codec's header, its comments), page by page, segment by segment.
+    for (let p = 0; p + 27 <= b.length && pk.length < 2 && latin1(b.subarray(p, p + 4)) === 'OggS';) {
+      const ns = b[p + 26];
+      let d = p + 27 + ns;
+      for (let i = 0; i < ns && pk.length < 2; i++) {
+        const L = b[p + 27 + i];
+        part.push(b.subarray(d, d + L)); d += L;
+        if (L < 255) { const all = new Uint8Array(part.reduce((n, x) => n + x.length, 0)); let o = 0; for (const x of part) { all.set(x, o); o += x.length; } pk.push(all); part = []; }
+      }
+      p = d;
+    }
+    const [id, cm] = pk;
+    let rate = 0, skip = 0;
+    if (id && latin1(id.subarray(0, 7)) === '\x01vorbis') rate = u32le(id, 12);
+    else if (id && latin1(id.subarray(0, 8)) === 'OpusHead') { rate = 48000; skip = id[10] | (id[11] << 8); }
+    if (cm && latin1(cm.subarray(0, 7)) === '\x03vorbis') Object.assign(out, vorbisTags(cm.subarray(7)));
+    else if (cm && latin1(cm.subarray(0, 8)) === 'OpusTags') Object.assign(out, vorbisTags(cm.subarray(8)));
+    // The length: the last page's granule position (its samples), past Opus's pre-skip.
+    for (let q = b.length - 27; q >= 0 && q > b.length - 65536; q--) {
+      if (b[q] !== 0x4f || latin1(b.subarray(q, q + 4)) !== 'OggS') continue;
+      const g = u32le(b, q + 6) + u32le(b, q + 10) * 2 ** 32;
+      if (rate && g > skip) out.dur = (g - skip) / rate;
+      break;
+    }
+    return out;
+  }
+  function mp4Tags(b) {
+    if (latin1(b.subarray(4, 8)) !== 'ftyp') return null;
+    const out = {}, ILST = { '\xa9nam': 'title', '\xa9ART': 'artist', aART: 'band' };
+    const walk = (s, e, depth, inList) => {
+      for (let p = s; p + 8 <= e && depth < 8;) {
+        let size = u32(b, p), hd = 8;
+        const type = latin1(b.subarray(p + 4, p + 8));
+        if (size === 1) { size = u32(b, p + 8) * 2 ** 32 + u32(b, p + 12); hd = 16; } else if (size === 0) size = e - p;
+        if (size < hd) return;
+        const c = p + hd, z = Math.min(e, p + size);
+        if (inList && ILST[type]) {
+          const d = c + 8 <= z && latin1(b.subarray(c + 4, c + 8)) === 'data' ? c : -1;
+          if (d >= 0 && !out[ILST[type]]) out[ILST[type]] = tagText(utf8(b.subarray(d + 16, Math.min(z, d + u32(b, d)))));
+        } else if (type === 'mvhd') {
+          const v1 = b[c] === 1, ts = u32(b, c + (v1 ? 20 : 12)), du = v1 ? u32(b, c + 24) * 2 ** 32 + u32(b, c + 28) : u32(b, c + 16);
+          if (ts && du) out.dur = du / ts;
+        } else if (['moov', 'udta', 'ilst'].includes(type)) walk(c, z, depth + 1, type === 'ilst');
+        else if (type === 'meta') walk(c + (u32(b, c) === 0 ? 4 : 0), z, depth + 1, false);   // a full box (ISO), or QuickTime's plain one
+        p += size;
+      }
+    };
+    walk(0, b.length, 0, false);
+    return out;
+  }
+  function wavTags(b) {
+    if (latin1(b.subarray(0, 4)) !== 'RIFF' || latin1(b.subarray(8, 12)) !== 'WAVE') return null;
+    const out = {};
+    let rate = 0;
+    for (let p = 12; p + 8 <= b.length;) {
+      const id = latin1(b.subarray(p, p + 4)), len = u32le(b, p + 4), s = p + 8;
+      if (id === 'fmt ') rate = u32le(b, s + 8);
+      else if (id === 'data' && rate) out.dur = Math.min(len, b.length - s) / rate;
+      else if (id === 'LIST' && latin1(b.subarray(s, s + 4)) === 'INFO') {
+        for (let q = s + 4; q + 8 <= Math.min(b.length, s + len);) {
+          const k = latin1(b.subarray(q, q + 4)), l = u32le(b, q + 4), f = { INAM: 'title', IART: 'artist' }[k];
+          if (f && !out[f]) out[f] = tagText(utf8(b.subarray(q + 8, q + 8 + l)));
+          q += 8 + l + (l & 1);
+        }
+      }
+      p = s + len + (len & 1);
+    }
+    return out;
+  }
+  /** An audio file's tags: { title, artist, dur } ('' and null where it has none or they cannot be read). */
+  function audioTags(b) {
+    try {
+      const v2 = id3v2(b), at = v2?.end ?? 0;
+      let o = oggTags(b) ?? wavTags(b) ?? mp4Tags(b) ?? flacTags(b, at);
+      if (!o) {
+        const v1 = b.length >= 128 && latin1(b.subarray(b.length - 128, b.length - 125)) === 'TAG';
+        o = { ...v2, dur: mp3Dur(b, at, b.length - (v1 ? 128 : 0)) };
+        if (v1 && !o.title) o.title = tagText(latin1(b.subarray(b.length - 125, b.length - 95)));
+        if (v1 && !o.artist) o.artist = tagText(latin1(b.subarray(b.length - 95, b.length - 65)));
+      } else if (v2) o = { ...v2, ...Object.fromEntries(Object.entries(o).filter(([, x]) => x)) };
+      return { title: o.title || '', artist: o.artist || o.band || '', dur: Number.isFinite(o.dur) && o.dur > 0 ? o.dur : null };
+    } catch { return { title: '', artist: '', dur: null }; }
+  }
+  // ---- tracks
+  /** A contact's chat's audio file whose bytes this page holds: → its reader (a Blob of its type), else null. */
+  function trackRead(m) {
+    const f = m?.file;
+    if (!f || !audioType(f.name) || !(Number(f.size) <= SAVE_MAX) || !Number.isSafeInteger(m.n) || remoteHere() || typeof globalThis.Audio !== 'function') return null;
+    const where = m.dir === 'out' ? null : /, saved at (.+)$/s.exec(String(m.text ?? ''))?.[1];
+    if (m.dir === 'out' ? m.kept !== true : !where || /^content:/.test(where)) return null;
+    return () => backend.call('GET', `/api/files/data?n=${m.n}`).then((x) => new Blob([unb64(x.data)], { type: audioType(x.name ?? f.name) ?? 'audio/mpeg' }));
+  }
+  /** What a track shows: its tags' title and artist, else its name without the extension; its length once known. */
+  function trackInfo(m) {
+    const g = MU.tags.get(m.file.sha256) ?? {};
+    return { title: g.title || String(m.file.name).replace(/\.[a-z0-9]+$/i, ''), artist: g.artist || '', dur: g.dur ?? null };
+  }
+  const tagsSet = (sha, g) => { const was = MU.tags.get(sha) ?? {}; MU.tags.set(sha, { title: g.title || was.title || '', artist: g.artist || was.artist || '', dur: g.dur ?? was.dur ?? null, read: true }); };
+  function tagsWant(m) {
+    const sha = m.file.sha256;
+    if (MU.tags.get(sha)?.read || m.file.size > TAG_MAX || MU.tagQ.some((x) => x.file.sha256 === sha)) return;
+    MU.tagQ.push(m);
+    void tagsNext();
+  }
+  async function tagsNext() {
+    if (MU.tagBusy) return;
+    MU.tagBusy = true;
+    try {
+      while (MU.tagQ.length) {
+        const m = MU.tagQ.shift(), read = trackRead(m);
+        if (MU.tags.get(m.file.sha256)?.read || !read) continue;
+        let g = {};
+        try { g = audioTags(new Uint8Array(await (await read()).arrayBuffer())); } catch {}
+        tagsSet(m.file.sha256, g);
+        musicPaint();
+      }
+    } finally { MU.tagBusy = false; }
+  }
+  const musicNow = () => (MU.i >= 0 ? MU.q[MU.i] ?? null : null);
+  const musicOn = () => Boolean(MU.a && musicNow() && MU.a.paused === false && !MU.a.ended);
+  /** Paused by a voice message, a video: nothing when it is not playing. */
+  const musicPause = () => { if (musicOn()) MU.a.pause?.(); };
+  /** The page's one <audio>, made at the first track. */
+  function musicAudio() {
+    if (MU.a) return MU.a;
+    const a = new Audio();
+    a.preload = 'auto';
+    a.addEventListener('timeupdate', () => { musicHush(); musicPaint(); });
+    for (const ev of ['play', 'pause', 'seeked']) a.addEventListener(ev, () => musicPaint());
+    a.addEventListener('loadedmetadata', () => { const m = musicNow(), D = Number(a.duration); if (m && Number.isFinite(D) && D > 0) tagsSet(m.file.sha256, { dur: D }); musicPaint(); });
+    a.addEventListener('ended', () => { if (MU.repeat === 'one' && musicNow() && MU.phase === 'ready') { a.currentTime = 0; void a.play?.()?.catch?.(() => {}); musicPaint(); return; } musicNext(true); });
+    a.addEventListener('error', () => {
+      if (MU.phase !== 'ready' || !musicNow()) return;
+      const c = a.error?.code;
+      MU.phase = 'error'; MU.err = c === 3 || c === 4 ? t('This file can\'t be played here.') : t('The file stopped loading.');
+      musicPaint();
+    });
+    MU.a = a;
+    return a;
+  }
+  /** A call live or ringing: the music paused once (played again during it, it plays on). */
+  function musicHush() {
+    if (!callBusy()) { MU.hushed = false; return; }
+    if (!MU.hushed && musicOn()) { MU.hushed = true; MU.a.pause?.(); }
+  }
+  /** Track i of the queue: its bytes read, its URL on the page's <audio>, played. */
+  async function musicLoad(i) {
+    const m = MU.q[i];
+    if (!m) return musicClose();
+    const a = musicAudio(), gen = ++MU.gen, read = trackRead(m);
+    MU.i = i; MU.phase = 'loading'; MU.err = null;
+    a.pause?.();
+    musicPaint();
+    let blob;
+    try { if (!read) throw { check: 'file_gone' }; blob = await read(); } catch (e) {
+      if (gen !== MU.gen) return;
+      MU.phase = 'error'; MU.err = e?.check === 'file_gone' || e?.status === 404 ? t('That file is not here any more.') : plain(e);
+      return musicPaint();
+    }
+    if (gen !== MU.gen) return;
+    if (!MU.tags.get(m.file.sha256)?.read && m.file.size <= TAG_MAX) { try { tagsSet(m.file.sha256, audioTags(new Uint8Array(await blob.arrayBuffer()))); } catch {} }
+    if (gen !== MU.gen) return;
+    if (MU.url) { try { URL.revokeObjectURL(MU.url); } catch {} }
+    MU.url = URL.createObjectURL(blob);
+    a.src = MU.url;
+    MU.phase = 'ready';
+    voiceClose();   // music over a voice message: the voice bar closed
+    if (callBusy()) MU.hushed = true;
+    try { await a.play?.(); } catch (e) { if (gen === MU.gen && e?.name === 'NotSupportedError') { MU.phase = 'error'; MU.err = t('This file can\'t be played here.'); } }
+    musicPaint();
+  }
+  /** The queue's play order: as it is, or shuffled with the playing one first. */
+  function musicOrder() {
+    const ids = MU.q.map((_, k) => k);
+    if (!MU.shuffle) { MU.order = ids; MU.pos = MU.i; return; }
+    const rest = ids.filter((k) => k !== MU.i);
+    for (let k = rest.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [rest[k], rest[j]] = [rest[j], rest[k]]; }
+    MU.order = MU.i >= 0 ? [MU.i, ...rest] : rest; MU.pos = 0;
+  }
+  /** That chat's audio tracks whose bytes are here, oldest first: its files (every page of Browse) and the bubbles drawn. */
+  async function musicQueue(did) {
+    const all = new Map(MU.known.get(did) ?? []);
+    try {
+      let before = null;
+      for (let k = 0; k < 20; k++) {
+        const r = await backend.call('GET', `/api/browse?contact=${encodeURIComponent(did)}&tab=files&limit=500${before ? `&before=${before}` : ''}`);
+        for (const x of r.items ?? []) if (trackRead(x)) all.set(x.n, x);
+        before = r.older ?? null;
+        if (!before) break;
+      }
+    } catch {}
+    return [...all.values()].filter((x) => trackRead(x)).sort((x, y) => x.n - y.n);
+  }
+  /** A track's play button: it plays (its chat's queue made), or pauses and plays the one playing. */
+  async function musicStart(did, m) {
+    if (MU.chat === did && musicNow()?.n === m.n) return musicToggle();
+    MU.chat = did; MU.q = [m]; MU.i = 0;
+    musicOrder();
+    const loading = musicLoad(0);
+    const q = await musicQueue(did);
+    if (MU.chat !== did || musicNow()?.n !== m.n) return loading;
+    const i = q.findIndex((x) => x.n === m.n);
+    MU.q = i >= 0 ? q : [m]; MU.i = Math.max(0, i);
+    musicOrder();
+    musicPaint();
+    return loading;
+  }
+  async function musicToggle() {
+    const a = MU.a;
+    if (!a || !musicNow()) return;
+    if (MU.phase === 'error') return musicLoad(MU.i);
+    if (musicOn()) a.pause?.();
+    else {
+      if (callBusy()) MU.hushed = true;
+      voiceClose();
+      try { await a.play?.(); } catch {}
+    }
+    musicPaint();
+  }
+  /** Next in the order; past the last: the first again (Repeat the playlist), else nothing (a tap) or the bar closed (its end). */
+  function musicNext(ended = false) {
+    if (MU.pos + 1 >= MU.order.length) {
+      if (MU.repeat === 'all' && MU.order.length) { MU.pos = 0; return musicLoad(MU.order[0]); }
+      if (ended) musicClose();
+      return undefined;
+    }
+    MU.pos += 1;
+    return musicLoad(MU.order[MU.pos]);
+  }
+  /** Previous: past MU_BACK seconds (or on the first) the track again from its start, else the one before. */
+  function musicPrev() {
+    const a = MU.a;
+    if (!a || !musicNow()) return undefined;
+    if (Number(a.currentTime) > MU_BACK || MU.pos <= 0) { a.currentTime = 0; MSH.seek++; musicPaint(); return undefined; }
+    MU.pos -= 1;
+    return musicLoad(MU.order[MU.pos]);
+  }
+  /** A row of the queue: that track (shuffled: the rest shuffled after it); the playing one: play or pause. */
+  function musicPick(i) {
+    if (i === MU.i) return musicToggle();
+    MU.i = i;
+    musicOrder();
+    return musicLoad(i);
+  }
+  function musicShuffle() { MU.shuffle = !MU.shuffle; musicOrder(); musicPaint(); }
+  /** Repeat: off → the playlist → this track → off; kept on this device. */
+  function musicRepeat() { MU.repeat = REPEATS[(REPEATS.indexOf(MU.repeat) + 1) % REPEATS.length]; prefs.set('music-repeat', MU.repeat === 'off' ? null : MU.repeat); musicPaint(); }
+  const REPEAT_SAY = { off: t.k('Repeat: off'), all: t.k('Repeat: playlist'), one: t.k('Repeat: this track') };
+  function musicSeek(frac) {
+    const a = MU.a, D = Number(a?.duration);
+    if (!a || !(D > 0)) return;
+    a.currentTime = Math.max(0, Math.min(D, frac * D));
+    MSH.seek++;
+    musicPaint();
+  }
+  /** Closed: playback ended, its URL let go, the bar and the queue gone, the OS told. */
+  function musicClose() {
+    MU.gen++;
+    const a = MU.a;
+    if (a) { a.pause?.(); a.removeAttribute?.('src'); try { a.load?.(); } catch {} }
+    if (MU.url) { try { URL.revokeObjectURL(MU.url); } catch {} MU.url = null; }
+    Object.assign(MU, { q: [], i: -1, order: [], pos: -1, chat: null, phase: 'off', err: null, hushed: false });
+    if (MU.sh) void closeSheet();
+    musicPaint();
+  }
+  // ---- what shows: the bubbles, the bar, the queue, the OS's media session; drawn in place at each change (timeupdate too).
+  const setText = (el, s) => { if (el.textContent !== s) put(el, s); };
+  function playIcon(b, on, label) {
+    if (b.getAttribute('aria-label') !== label) { b.setAttribute('aria-label', label); b.setAttribute('title', label); }
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (b.drawn !== on) { b.drawn = on; put(b, icon(on ? 'pause' : 'play') ?? (on ? '❚❚' : '▶')); }
+  }
+  function trackPaint(v) {
+    const x = trackInfo(v.m), cur = MU.chat === v.did && musicNow()?.n === v.m.n, on = cur && musicOn(), a = MU.a;
+    const time = cur && a && Number(a.currentTime) > 0 ? `${hms(a.currentTime)} / ${hms(x.dur ?? a.duration)}` : x.dur ? hms(x.dur) : null;
+    setText(v.ttl, x.title);
+    setText(v.sub, [x.artist, time, kb(v.m.file.size)].filter(Boolean).join(' · '));
+    playIcon(v.play, on, on ? t('Pause {title}', { title: x.title }) : t('Play {title}', { title: x.title }));
+    if (cur) v.el.setAttribute('data-playing', on ? 'on' : 'paused'); else v.el.removeAttribute('data-playing');
+  }
+  function musicPaint() {
+    for (const [sha, set] of MU.views) {
+      for (const v of set) {
+        if (app.contains?.(v.el)) { v.seen = true; trackPaint(v); } else if (v.seen || Date.now() - v.at > 10000) set.delete(v);
+      }
+      if (!set.size) MU.views.delete(sha);
+    }
+    barPaint(); queuePaint(); musicSession(); shellMedia();
+  }
+  /** The playing bar on top of every screen (under a call's bar: hidden while one shows; under the voice bar too); never over the lock. */
+  function barPaint() {
+    const m = musicNow();
+    if (!m || L.locked || voiceBarOn()) { if (MU.bar) MU.bar.el.hidden = true; document.body?.removeAttribute?.('data-music'); return; }
+    if (!MU.bar) {
+      const title = h('b'), sub = h('small'), go = h('button', { type: 'button', class: 'mbar-go', onclick: () => musicSheet() }, icon('music'), h('span', { class: 'mbar-t' }, title, sub));
+      const play = h('button', { type: 'button', class: 'ib mbar-play', onclick: () => musicToggle() });
+      const prog = h('i', { class: 'mbar-prog', 'aria-hidden': 'true' });
+      const el = h('div', { class: 'musicbar', role: 'region', 'aria-label': t('Music') }, go, play, ibtn('x', t('Close player'), () => musicClose(), 'mbar-x'), prog);
+      MU.bar = { el, go, play, prog, title, sub };
+    }
+    const B = MU.bar, x = trackInfo(m), on = musicOn(), a = MU.a, D = Number(a?.duration);
+    if (!B.el.parentNode) document.body?.append?.(B.el);
+    B.el.hidden = false;
+    document.body?.setAttribute?.('data-music', '');
+    const sub = MU.phase === 'loading' ? t('Loading…') : MU.phase === 'error' ? MU.err ?? '' : x.artist;
+    setText(B.title, x.title); setText(B.sub, sub ? ` · ${sub}` : '');
+    B.go.setAttribute('aria-label', t('{track}. Open the queue', { track: [x.title, sub].filter(Boolean).join(' · ') }));
+    playIcon(B.play, on, on ? t('Pause') : t('Play'));
+    B.prog.style.width = `${D > 0 ? Math.min(100, (100 * (Number(a.currentTime) || 0)) / D) : 0}%`;
+  }
+  /** The queue sheet: the chat's tracks (the playing one marked, each a row), the player under them. */
+  function musicSheet() {
+    if (!musicNow()) return;
+    const seek = h('input', { type: 'range', class: 'pseek mq-seek', min: '0', max: '1000', step: '1', value: '0', 'aria-label': t('Position') });
+    const Q = { key: '', seeking: false, rows: h('div', { class: 'list mq-list' }), seek, title: h('b'), artist: h('small'), err: h('p', { class: 'help warn', role: 'alert', hidden: true }),
+      cur: h('span', { class: 'mq-time' }), dur: h('span', { class: 'mq-time' }),
+      shuf: ibtn('shuffle', t('Shuffle'), () => musicShuffle(), 'mq-shuf'), prev: ibtn('prev', t('Previous'), () => musicPrev(), 'mq-prev'),
+      play: h('button', { type: 'button', class: 'ib mq-play', onclick: () => musicToggle() }), next: ibtn('next', t('Next'), () => musicNext(), 'mq-next'),
+      rep: h('button', { type: 'button', class: 'ib mq-rep', onclick: () => musicRepeat() }) };
+    seek.addEventListener('input', () => { Q.seeking = true; musicSeek(Number(seek.value) / 1000); });
+    seek.addEventListener('change', () => { Q.seeking = false; musicPaint(); });
+    const player = h('div', { class: 'mq-player', role: 'group', 'aria-label': t('Player') }, h('div', { class: 'mq-now' }, Q.title, Q.artist), Q.err, seek,
+      h('div', { class: 'mq-times' }, Q.cur, Q.dur), h('div', { class: 'mq-ctl' }, Q.shuf, Q.prev, Q.play, Q.next, Q.rep));
+    const name = contactBy(MU.chat)?.name;
+    sheet({ title: name ? t('Music from {name}', { name }) : t('Music'), body: [Q.rows, player], onClose: () => { if (MU.sh === Q) MU.sh = null; }, update: () => musicPaint() });
+    MU.sh = Q;
+    musicPaint();
+  }
+  function queuePaint() {
+    const Q = MU.sh, m = musicNow();
+    if (!Q || !m) return;
+    const x = trackInfo(m), on = musicOn(), a = MU.a, D = Number(a?.duration) > 0 ? Number(a.duration) : x.dur ?? 0, T = Number(a?.currentTime) || 0;
+    const key = JSON.stringify([MU.chat, MU.i, on, MU.q.map((q) => { const y = trackInfo(q); return [q.n, y.title, y.artist, y.dur]; })]);
+    if (key !== Q.key) {
+      Q.key = key;
+      put(Q.rows, MU.q.map((q, k) => {
+        const y = trackInfo(q), here = k === MU.i;
+        return row({ compact: true, cls: here ? 'on' : '', start: icon(here && on ? 'pause' : here ? 'play' : 'music'), title: y.title, sub: [y.artist, y.dur ? hms(y.dur) : null].filter(Boolean).join(' · ') || kb(q.file.size),
+          attrs: { 'data-mq': String(q.n), 'aria-current': here ? 'true' : null }, onclick: () => musicPick(k) });
+      }));
+    }
+    setText(Q.title, x.title); setText(Q.artist, x.artist);
+    Q.err.hidden = MU.phase !== 'error';
+    setText(Q.err, MU.phase === 'error' ? MU.err ?? '' : '');
+    if (!Q.seeking) Q.seek.value = String(D > 0 ? Math.round((1000 * T) / D) : 0);
+    Q.seek.setAttribute('aria-valuetext', t('{time} of {length}', { time: hms(T), length: hms(D) }));
+    setText(Q.cur, hms(T)); setText(Q.dur, hms(D));
+    playIcon(Q.play, on, on ? t('Pause') : t('Play'));
+    Q.shuf.setAttribute('aria-pressed', MU.shuffle ? 'true' : 'false');
+    Q.next.disabled = MU.pos + 1 >= MU.order.length && MU.repeat !== 'all';
+    // Repeat: its state on the control (the icon, its colour, the label said); pressed unless off.
+    const say = t(REPEAT_SAY[MU.repeat]);
+    if (Q.rep.getAttribute('aria-label') !== say) { Q.rep.setAttribute('aria-label', say); Q.rep.setAttribute('title', say); }
+    Q.rep.setAttribute('aria-pressed', MU.repeat === 'off' ? 'false' : 'true'); Q.rep.setAttribute('data-repeat', MU.repeat);
+    if (Q.rep.drawn !== MU.repeat) { Q.rep.drawn = MU.repeat; put(Q.rep, icon(MU.repeat === 'one' ? 'repeat-one' : 'repeat') ?? '↻'); }
+  }
+  /** The OS's buttons on the music: navigator.mediaSession's handlers and the Android app's media-action, one code path. */
+  const MU_ACTS = { play: () => { if (!musicOn()) void musicToggle(); }, pause: () => { if (musicOn()) void musicToggle(); }, previoustrack: () => void musicPrev(), nexttrack: () => void musicNext(),
+    seekto: (d) => { const D = Number(MU.a?.duration); if (D > 0) musicSeek(Number(d?.seekTime) / D); }, stop: () => musicClose() };
+  /** The OS's player (lock screen, notification, a headset's buttons) where the page has the Media Session API. */
+  function musicSession() {
+    const ms = globalThis.navigator?.mediaSession, m = musicNow();
+    if (!ms) return;
+    try {
+      const ACTS = ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto', 'stop'];
+      if (!m) {
+        if (MU.told) { MU.told = ''; ms.metadata = null; ms.playbackState = 'none'; for (const k of ACTS) { try { ms.setActionHandler(k, null); } catch {} } MU.acts = false; }
+        return;
+      }
+      const x = trackInfo(m), key = `${MU.chat} ${m.n} ${x.title} ${x.artist}`;
+      if (key !== MU.told) { MU.told = key; if (typeof globalThis.MediaMetadata === 'function') ms.metadata = new MediaMetadata({ title: x.title, artist: x.artist }); }
+      ms.playbackState = musicOn() ? 'playing' : 'paused';
+      if (!MU.acts) {
+        MU.acts = true;
+        for (const k of ACTS) { try { ms.setActionHandler(k, MU_ACTS[k]); } catch {} }
+      }
+      const a = MU.a, D = Number(a?.duration);
+      if (D > 0 && Number.isFinite(D) && typeof ms.setPositionState === 'function') ms.setPositionState({ duration: D, position: Math.min(D, Number(a.currentTime) || 0), playbackRate: 1 });
+    } catch {}
+  }
+  // The Android app's media notification (LOCAL.media, bridge "media"; MediaPlayback): what plays now, told at each change of
+  // state, track or seek (not at each timeupdate: the shell's session runs the clock). A voice message playing (or the last
+  // played, paused) is shown over the music: "Voice message", no artist; else the track. Its buttons, a headset's,
+  // the lock screen's and the audio focus come back as {ev:"media-action"}: the music's run MU_ACTS, the voice message's play,
+  // pause, seek and stop. Never the chat's name.
+  const MSH = { told: '', heard: false, seek: 0, last: 'music' };
+  const SHELL_ACTS = { play: 'play', pause: 'pause', previous: 'previoustrack', next: 'nexttrack', stop: 'stop', seek: 'seekto' };
+  const voiceShown = () => Boolean(VOICE.audio) && (!VOICE.audio.paused || MSH.last === 'voice');
+  const secs = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 604_800 ? Number(v) : undefined);
+  function shellMedia() {
+    const x = LOCAL?.media;
+    if (!x) return;
+    if (!MSH.heard) { MSH.heard = true; x.onAction?.((m) => shellAct(m?.action, m?.position)); }
+    const va = VOICE.audio, m = musicNow();
+    if (va && !va.paused) MSH.last = 'voice'; else if (musicOn()) MSH.last = 'music';
+    let o;
+    if (voiceShown()) o = { state: va.paused ? 'paused' : 'playing', kind: 'voice', title: t('Voice message'), artist: '', duration: secs(va.duration), position: secs(va.currentTime) };
+    else if (m) { const i = trackInfo(m); o = { state: musicOn() ? 'playing' : 'paused', kind: 'music', title: i.title.slice(0, 200) || t('Music'), artist: i.artist.slice(0, 200), duration: secs(MU.a?.duration) ?? secs(i.dur), position: secs(MU.a?.currentTime) }; }
+    else o = { state: 'stopped' };
+    const key = o.state === 'stopped' ? '' : [o.state, o.kind, o.title, o.artist, Math.round((o.duration ?? -1) * 10), MSH.seek].join('\u0001');
+    if (key === MSH.told) return;
+    MSH.told = key;
+    for (const k of ['duration', 'position']) if (o[k] === undefined) delete o[k];
+    void Promise.resolve().then(() => x.set?.(o)).catch(() => {});
+  }
+  /** The shell's media-action: on the voice message it shows, else the music's handlers (navigator.mediaSession's own). */
+  function shellAct(action, position) {
+    if (!SHELL_ACTS[action]) return;
+    if (voiceShown()) {
+      const va = VOICE.audio;
+      if (action === 'play') { musicPause(); try { void Promise.resolve(va.play?.()).then(() => voiceShow(VOICE.sha), () => {}); } catch {} }
+      else if (action === 'pause') va.pause?.();
+      else if (action === 'seek' && secs(position) !== undefined) { va.currentTime = secs(position); MSH.seek++; }
+      else if (action === 'previous') { va.currentTime = 0; MSH.seek++; }
+      else if (action === 'stop') { const sha = VOICE.sha; va.pause?.(); VOICE.audio = null; VOICE.sha = null; voiceShow(sha); }
+      return shellMedia();
+    }
+    if (!musicNow()) return shellMedia();
+    MU_ACTS[SHELL_ACTS[action]](action === 'seek' ? { seekTime: position } : undefined);
+    return shellMedia();
+  }
+  /** An audio file in a contact's chat (fileBubble's, when trackRead has its bytes): play, title, artist, length. */
+  function trackBubble(m, L, did, name, quote = null, pick = null) {
+    const f = m.file, out = m.dir === 'out', { r, here, where } = fileAct(m, L, did);
+    (MU.known.get(did) ?? MU.known.set(did, new Map()).get(did)).set(m.n, m);
+    tagsWant(m);
+    const play = h('button', { type: 'button', class: 'ib tplay', onclick: () => musicStart(did, m) });
+    const ttl = h('b', { class: 'ttitle' }), sub = h('small', { class: 'tsub' });
+    const lane = out && r ? [laneOf(r, f.via) ?? laneOf(r, r.state === 'done' || r.state === 'relaying' ? r.path_used ?? (r.state === 'relaying' ? 'relay' : null) : null), photoState(r, 'out')].filter(Boolean).join(' · ') : '';
+    const el = h('div', { class: `msg ${m.dir} file track`, 'data-track': f.sha256, 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null,
+      h('div', { class: 'trk' }, play, h('span', { class: 'tmid' }, ttl, sub)),
+      lane ? h('span', { class: 'tag' }, lane) : null, failWhy(r),
+      where ? tbtn(saveLabel(), () => saveReceived(`n=${m.n}`)) : null,
+      out ? relayOrRetry(r, name) : null,
+      h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
+    const v = { el, play, ttl, sub, did, m, at: Date.now(), seen: false };
+    (MU.views.get(f.sha256) ?? MU.views.set(f.sha256, new Set()).get(f.sha256)).add(v);
+    trackPaint(v);
+    return here ? holdOf(el, () => chatMsgSheet(m, name, pick, carried(null, { name: f.name, size: f.size, read: () => fileRead(`n=${m.n}`) })))
+      : savable(m) || pick ? holdOf(el, () => chatMsgSheet(m, name, pick, null)) : el;
+  }
   screen('select-text', {}, () => {
     const tx = SEL.cur;
     mount(page({ title: t('Select text'), close: true, body: tx === null ? [empty(t('Nothing to select'), t('Hold a message, then Select text.'))] : [h('div', { class: 'seltext', 'data-select': '' }, tx)],
@@ -7826,7 +9267,7 @@
       const file = typeof File === 'function' ? new File([f.bytes], f.name, { type: f.type }) : null;
       if (file && typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e?.name === 'AbortError') return; } }
       try {
-        const r = typeof LOCAL?.saveFile === 'function' ? await LOCAL.saveFile(f.name, f.bytes) : { name: download(f.name, f.bytes), where: 'download' };
+        const r = typeof SYS?.saveFile === 'function' ? await SYS.saveFile(f.name, f.bytes) : { name: download(f.name, f.bytes), where: 'download' };
         toast(r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
       } catch (e) { say(e); }
       return;
@@ -7838,11 +9279,14 @@
   /** A message of a chat with a contact, held: Reply, Copy, Select text, Forward, Share… (UI-API.md "Forwards"). */
   function chatMsgSheet(m, who, pick, x) {
     const after = (f) => () => closeSheet().then(f);
+    // Delete (one entry, then its three scopes): in a contact's chat, and its Chat settings' browser.
+    const at = top(), did = (at?.view === 'chat' || at?.view === 'chat-info') && typeof at.arg === 'string' && Number.isSafeInteger(m.n) ? at.arg : null;
     sheet({ title: m.dir === 'out' ? t('Your message') : who, lead: String(x?.text ?? x?.file?.name ?? '').split('\n')[0].slice(0, 120) || null, body: [list(
       pick ? row({ compact: true, start: icon('back'), title: t('Reply'), onclick: after(pick) }) : null,
       ...(x?.text ? copyRows(x.text, after) : []),
       ...galleryRows(m, after),
-      ...fwdRows(x, after))] });
+      ...fwdRows(x, after),
+      did ? row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete')), sub: t('On this {v}, all your devices, or both sides', { v: deviceWord() }), subCls: 'wrap', attrs: { 'data-msg-delete': String(m.n) }, onclick: after(() => deleteSheet(m, did)) }) : null)] });
   }
 
   // ================================================================ MARKET (design/market.md §5, MARKET.md, UI-API.md "Market")
@@ -7852,18 +9296,19 @@
   // (received with a count on the tab, polled every 30 s while the tab or a chat shows; sent with their state). Prices are
   // gross, tax in, in the seller's currency; nothing here computes a net price.
   const MK = { cat: null, catAt: 0, catErr: null, reqs: null, sent: null, reqAt: 0, reqErr: null, urls: new Map(), loading: new Map(),
-    search: { q: '', kind: 'offer', res: null, busy: false, error: null, at: 0 }, results: new Map() };
+    search: { q: '', kind: 'offer', res: null, busy: false, error: null, at: 0 }, results: new Map(), matches: null, matchAt: 0, matchErr: null, scanning: false,
+    hidden: null, hiddenErr: null, hidNow: new Map() };
   const meKey = () => S.snap?.me?.did ?? S.me?.original ?? 'here';
   const marketOn = () => S.snap?.me?.market?.on === true;
   function setMarket(on) {
     const was = marketOn();
     if (S.snap?.me) S.snap.me.market = { on };
     void backend.call('POST', '/api/settings', { market: on }).catch((e) => { if (S.snap?.me) S.snap.me.market = { on: was }; if (S.tabs) S.tabs.key = null; toast(plain(e)); void refresh(); });
-    MK.cat = null; MK.catAt = 0; MK.reqs = null; MK.sent = null; MK.reqAt = 0;
+    MK.cat = null; MK.catAt = 0; MK.reqs = null; MK.sent = null; MK.reqAt = 0; MK.matches = null; MK.matchAt = 0;
     if (S.tabs) S.tabs.key = null;
   }
   // Polled for the count: the tab, its screens, the chats.
-  const MARKET_POLL = new Set(['market', 'market-requests', 'market-edit', 'market-search', 'market-entry', 'market-seller', 'chats', 'chat', 'set-market']);
+  const MARKET_POLL = new Set(['market', 'market-requests', 'market-edit', 'market-search', 'market-entry', 'market-seller', 'chats', 'chat', 'set-market', 'market-hidden']);
   async function marketNow(force = false) {
     if (!force && MK.cat && Date.now() - MK.catAt < 5000) return MK.cat;
     try { MK.cat = await backend.call('GET', '/api/market/catalog'); MK.catErr = null; } catch (e) { MK.catErr = e; }
@@ -8075,18 +9520,194 @@
     return go('market-edit', { kind });
   }
   const entryState = (e) => {
-    const st = MK.cat;
+    const st = MK.cat, v = e.vis ?? MK.cat?.visibility ?? 'public';
+    if (v === 'private') return t('Only me · on this device');
+    if (v === 'contacts') return st?.contacts_served || st?.published ? t('My contacts · while this app runs') : t('Not published');
     if (!st?.published) return t('Not published');
     if (!(st.rows ?? []).some((r) => r.kind === e.kind && r.code === e.cat)) return t('Not published yet: tap Publish');
     return st.held ? t('Found while you are online') : t('Published · found once connected');
   };
 
+  // ---- Who sees a listing (the editor): Everyone, My contacts, Only me; the profile's words for each (visHelp)
+  const VIS_MK = [['public', t.k('Everyone')], ['contacts', t.k('My contacts')], ['private', t.k('Only me')]];
+  // The choice is made per listing, in the editor, each time; a new one starts at the last used here (else Everyone).
+  const visLastKey = () => `market-vis:${meKey()}`;
+  const mkVisDefault = () => { const l = prefs.get(visLastKey()); return VIS_MK.some(([v]) => v === l) ? l : VIS_MK.some(([v]) => v === MK.cat?.visibility) ? MK.cat.visibility : 'public'; };
+  const visLabel = (v) => t(VIS_MK.find(([x]) => x === v)?.[1] ?? VIS_MK[0][1]);
+  /** A listing's visibility as a small tag (My listings). */
+  const visTag = (e) => { const v = e.vis ?? MK.cat?.visibility ?? 'public'; return h('span', { class: 'tag', 'data-mk-vis-tag': v }, visLabel(v)); };
+  function mkVisPicker(value, onChange) {
+    const el = select(t('Who sees this'), VIS_MK.map(([v, l]) => [v, t(l)]), VIS_MK.some(([v]) => v === value) ? value : 'public');
+    const help = h('p', { class: 'help', 'data-vis-help': '' }, visHelp(el.value));
+    el.addEventListener('change', () => { help.textContent = visHelp(el.value); onChange(el.value); });
+    return { node: h('div', { class: 'pf-vis', 'data-mk-vis': '' }, field(t('Who sees this'), el), help), el };
+  }
+
+  // ---- Matches today (design/market.md §4): the daily match's cards, cover, title and price; Talk (the contact request,
+  // bound to the entry and its price), Dismiss (for good), the request's state; Check now. GET /api/market/matches.
+  async function matchesNow(force = false) {
+    if (!marketOn() || (!force && Date.now() - MK.matchAt < 30000)) return null;
+    MK.matchAt = Date.now();
+    try { MK.matches = await backend.call('GET', '/api/market/matches'); MK.matchErr = null; } catch (e) { MK.matchErr = e; }
+    return MK.matches;
+  }
+  async function checkMatches() {
+    if (MK.scanning) return;
+    MK.scanning = true; MK.matchErr = null; void refresh();
+    try { MK.matches = await backend.call('POST', '/api/market/matches/scan', {}); MK.matchAt = Date.now(); } catch (e) { MK.matchErr = e; }
+    MK.scanning = false; void refresh();
+  }
+  async function dismissMatch(mt) {
+    try {
+      await backend.call('POST', '/api/market/matches/dismiss', { key: mt.key });
+      if (MK.matches) MK.matches.matches = MK.matches.matches.filter((x) => x.key !== mt.key);
+      toast(t('Dismissed: it will not show again'));
+    } catch (e) { S.note = e; }
+    void refresh();
+  }
+  const matchState = (r) => (r.state === 'sent' ? t.n(Math.max(1, Math.ceil((r.exp - relayNow()) / 86400)), 'Request sent · {n} day', 'Request sent · {n} days')
+    : r.state === 'refused' ? t('Declined') : r.state === 'no_answer' ? t('No answer in 7 days') : r.state === 'paired' ? t('Accepted: the chat is open') : null);
+  function matchCard(mt) {
+    const e = mt.entry, cur = mt.seller?.currency ?? 'EUR', r = mt.request;
+    const res = { ask: mt.ask, did: mt.did, words: mt.words, seller: mt.seller, lang: mt.lang, langs: mt.langs ?? [mt.lang], rev: mt.rev, entry: e, online: true, contact: mt.contact };
+    MK.results.set(`${mt.ask} ${e.id}`, res);
+    const said = r ? matchState(r) : null;
+    // Hold the card, or its ⋯: Not my criteria, Never show this listing again, Hide this seller (matchMenu).
+    const open = longPress(h('button', { type: 'button', class: 'mk-card tap', 'aria-label': `${titleIn(e)}, ${priceLine(e, cur)}`, onclick: () => go('market-entry', { ask: mt.ask, id: e.id, key: mt.key }) },
+      coverPic(e, 'mk-pic lg'), h('span', { class: 'mid' }, h('b', null, titleIn(e)), h('span', { class: 'mk-price' }, priceLine(e, cur)))), () => matchMenu(mt));
+    const more = ibtn('more', t('More'), () => matchMenu(mt));
+    more.setAttribute('aria-haspopup', 'dialog'); more.setAttribute('data-mk-match-more', mt.key);
+    return h('div', { class: 'card mk-match', 'data-mk-match': mt.key },
+      open,
+      said ? h('p', { class: 'help', role: 'status', 'data-mk-match-state': r.state }, said) : null,
+      h('div', { class: 'btns' },
+        !r ? btn(t('Talk'), () => requestSheet(mt.ask, res), { kind: 'pri' }) : r.state === 'paired' && contactBy(mt.did) ? btn(t('Open chat'), () => go('chat', mt.did)) : null,
+        btn(t('Dismiss'), () => dismissMatch(mt), { kind: 'ghost' }), more));
+  }
+
+  // ---- Hidden (MARKET.md "Hidden"): a listing by (seller, entry) whatever its later edits, or a seller, out of Matches today and
+  // Search until undone; POST, DELETE and GET /api/market/hidden. Reversible, so no confirm: the card folds into a line with Undo
+  // (MK.hidNow, this visit), and every hide stays undoable under Settings → Market → Hidden. Hide is not Block: messages still come.
+  async function hiddenNow() {
+    try { MK.hidden = await backend.call('GET', '/api/market/hidden'); MK.hiddenErr = null; } catch (e) { MK.hiddenErr = e; }
+    return MK.hidden;
+  }
+  const hidKey = (x) => (x.entry ? `${x.did} ${x.entry}` : x.did);
+  /** x: { did, entry?, title?, name? } → hidden, the cards and results it covers out of sight, a line with Undo in their place. */
+  async function hideIt(x) {
+    try {
+      await backend.call('POST', '/api/market/hidden', { did: x.did, ...(x.entry && { entry: x.entry }) });
+      MK.hidNow.set(hidKey(x), x);
+      if (MK.matches) MK.matches.matches = MK.matches.matches.filter((m) => m.did !== x.did || (x.entry && m.entry.id !== x.entry));
+      const res = MK.search.res;
+      if (res?.results) res.results = res.results.flatMap((r) => (r.did !== x.did ? [r] : x.entry ? [r.entry.id === x.entry ? { ...r, hidden: true } : r] : []));
+      MK.hidden = null;
+      toast(x.entry ? t('Hidden: this listing will not show again') : t('Hidden: nothing from {name} will show', { name: x.name || t('this seller') }));
+    } catch (e) { S.note = e; }
+    void refresh();
+  }
+  async function unhideIt(x) {
+    try {
+      await backend.call('DELETE', '/api/market/hidden', { did: x.did, ...(x.entry && { entry: x.entry }) });
+      MK.hidNow.delete(hidKey(x));
+      const res = MK.search.res;
+      if (res?.results && x.entry) res.results = res.results.map((r) => (r.did === x.did && r.entry.id === x.entry ? { ...r, hidden: undefined } : r));
+      if (MK.hidden) MK.hidden = { entries: MK.hidden.entries.filter((y) => !(x.entry && y.did === x.did && y.entry === x.entry)), sellers: MK.hidden.sellers.filter((y) => x.entry || y.did !== x.did) };
+      toast(t('Shown again'));
+      await matchesNow(true);
+    } catch (e) { S.note = e; }
+    void refresh();
+  }
+  /** The line a hidden card folds into, with Undo (this visit; Settings → Market → Hidden after). */
+  const hiddenLine = (x) => h('div', { class: 'card soft mk-hidden', 'data-mk-hidden-now': hidKey(x) },
+    row({ compact: true, title: x.entry ? t('Listing hidden') : t('Seller hidden'), sub: x.entry ? (x.title ?? '') : t('Nothing from {name} shows in Matches or Search.', { name: x.name || t('this seller') }), end: tbtn(t('Undo'), () => unhideIt(x)) }));
+  /** The want behind a card (Not my criteria tightens it), or null: the card met an offer of yours, or the want is gone. */
+  const wantOf = (mt) => (mt?.mine?.kind === 'want' ? entriesOf().find((x) => x.id === mt.mine.id && x.kind === 'want') ?? null : null);
+  /** The card's ⋯ (or a hold), and the entry's: the narrow fix first, then the listing, then the seller. */
+  function matchMenu(mt, { from = 'card' } = {}) {
+    // From the entry: once hidden, back where it came from (the folded line and its Undo are there).
+    const e = mt.entry, name = mt.seller?.name ?? '', after = (fn) => () => closeSheet().then(fn), leave = (p) => (from === 'entry' ? p.then(() => back()) : p);
+    const want = wantOf(mt);
+    sheet({ title: titleIn(e), body: [h('div', { 'data-mk-menu': from }, list(
+      want ? row({ compact: true, start: icon('pen'), title: t('Not my criteria'), sub: t('Tighten your want "{title}" so later checks skip this kind', { title: want.title }), subCls: 'wrap', onclick: after(() => criteriaSheet(mt, want)), attrs: { 'data-mk-act': 'criteria' } }) : null,
+      row({ compact: true, start: icon('x'), title: t('Never show this listing again'), sub: t('Even after the seller edits it. Undo under Settings → Market → Hidden.'), subCls: 'wrap', onclick: after(() => leave(hideIt({ did: mt.did, entry: e.id, title: titleIn(e), name }))), attrs: { 'data-mk-act': 'hide-entry' } }),
+      row({ compact: true, start: icon('people'), title: t('Hide this seller'), sub: t('No cards or results from {name}. Their messages still come; Block stops those.', { name: name || t('them') }), subCls: 'wrap', onclick: after(() => leave(hideIt({ did: mt.did, name }))), attrs: { 'data-mk-act': 'hide-seller' } })))] });
+  }
+  /**
+   * Not my criteria: the want that made the card, tightened. A price cap (the card's price said), a narrower category (the
+   * labelled ones under the want's, the card's own left out; none below a class), words to leave out; saved through
+   * PUT /api/market/entries/:id, then this card dismissed. A want has no place or distance yet: no "too far" row.
+   */
+  async function criteriaSheet(mt, want) {
+    const e = mt.entry, cur = mt.seller?.currency ?? curOf(), say = h('div'), catBox = h('div');
+    const price = input({ inputmode: 'decimal', placeholder: t('18.90'), 'aria-label': t('Most you pay, tax in') }), priceE = h('p', { class: 'err', role: 'alert', hidden: true });
+    if (want.gross_max) price.value = textOfCents(want.gross_max);
+    price.addEventListener('input', () => { priceE.hidden = true; });
+    const words = input({ placeholder: t('decaf, capsules'), 'aria-label': t('Words to leave out') });
+    words.value = (want.exclude ?? []).join(', ');
+    let cat = want.cat, catSel = null;
+    const wordsOfIn = () => [...new Map(words.value.split(',').map((w) => w.trim()).filter(Boolean).map((w) => [w.toLowerCase(), w.slice(0, 40)])).values()];
+    const save = async () => {
+      const p = price.value.trim(), cents = p ? centsOfText(p) : null;
+      if (p && cents === null) { priceE.hidden = false; priceE.textContent = t(PRICE_HINT); price.focus?.(); return; }
+      const ws = wordsOfIn(), was = (want.exclude ?? []).join('\n'), b = {};
+      if ((cents ?? null) !== (want.gross_max ?? null)) b.gross_max = cents ?? null;
+      if (catSel && catSel.value !== want.cat) b.cat = catSel.value;
+      if (ws.join('\n') !== was) b.exclude = ws.length ? ws.slice(0, 16) : null;
+      if (!Object.keys(b).length) { put(say, h('p', { class: 'err', role: 'alert' }, t('Change the price, the category or the words first'))); return; }
+      put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Saving…')));
+      try {
+        await backend.call('PUT', `/api/market/entries/${want.id}`, b);
+        await backend.call('POST', '/api/market/matches/dismiss', { key: mt.key }).catch(() => null);
+        if (MK.matches) MK.matches.matches = MK.matches.matches.filter((x) => x.key !== mt.key);
+        await closeSheet(); toast(t('Saved: later checks leave this kind out')); await marketNow(true); void refresh();
+      } catch (x) { put(say, inlineError(x)); }
+    };
+    sheet({ title: t('Not my criteria'), lead: t('Change your want "{title}". The next daily check uses it.', { title: want.title }),
+      body: [h('div', { class: 'pad stack', 'data-mk-criteria': want.id },
+        h('p', null, h('b', null, titleIn(e)), ' · ', priceLine(e, cur)),
+        h('div', { 'data-mk-crit': 'price' }, field(t('Most you pay, tax in'), price, t('In {currency}. Below {price} leaves this one out; empty: any price.', { currency: cur, price: priceLine(e, cur) })), priceE),
+        h('div', { 'data-mk-crit': 'cat' }, catBox),
+        h('div', { 'data-mk-crit': 'words' }, field(t('Words to leave out'), words, t('Separated by commas. A listing whose title or text has one of these words no longer matches.'))),
+        say, btn(t('Save'), save, { kind: 'pri' }))] });
+    // The category: the want's, or one level narrower (the card's own branch left out).
+    put(catBox, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Loading…')));
+    try {
+      const r = await backend.call('GET', `/api/market/taxonomy?under=${encodeURIComponent(want.cat)}`), mineLbl = r?.code?.label ?? want.cat;
+      const theirs = (c) => String(e.cat).slice(7).startsWith(String(c).slice(7).replace(/(00)+$/, ''));
+      const opts = (r?.codes ?? []).filter((c) => !theirs(c.code));
+      if (!opts.length) put(catBox, field(t('Category'), h('p', { class: 'help', 'data-mk-crit-cat': 'one' }, t('{label}: already one kind. The price or the words narrow it more.', { label: mineLbl }))));
+      else {
+        catSel = select(t('Category'), [[want.cat, t('{label} (as now)', { label: mineLbl })], ...opts.map((c) => [c.code, c.label])], cat);
+        put(catBox, field(t('Category'), catSel, t('Pick a narrower one: this card is in another.')));
+      }
+    } catch { put(catBox, field(t('Category'), h('p', { class: 'help' }, t('The categories did not load. The price and the words still save.')))); }
+  }
+  /** The Market tab's Matches today: loading in its shape, the error with Try again, none yet with Check now, the cards. */
+  function matchesSection() {
+    const x = MK.matches, ms = x?.matches ?? [], sc = x?.scan;
+    const check = btn(t('Check now'), () => checkMatches(), { kind: ms.length ? 'ghost' : 'pri', ic: 'search' });
+    check.setAttribute('data-mk-check', '');
+    const line = MK.scanning ? h('p', { class: 'pad help', role: 'status' }, spinner(), ' ', t('Asking the sellers online. Up to 20 seconds.'))
+      : sc?.left ? h('p', { class: 'pad help', 'data-mk-scan': 'left' }, t.n(sc.left, '{n} more seller to ask today, a few every 10 minutes while this app runs.', '{n} more sellers to ask today, a few every 10 minutes while this app runs.'))
+        : sc?.done ? h('p', { class: 'pad help', 'data-mk-scan': 'done' }, t('Checked at {time}. The next check is tomorrow, while this app runs.', { time: hhmm(sc.done) })) : null;
+    let main;
+    if (!x && MK.matchErr) main = h('div', { class: 'card warn' }, inlineError(MK.matchErr), h('div', { class: 'btns' }, btn(t('Try again'), () => matchesNow(true).then(refresh))));
+    else if (!x) main = h('div', { class: 'pad stack', 'aria-busy': 'true' }, [1, 2].map(() => h('div', { class: 'card mk-card mk-skel', 'aria-hidden': 'true' }, h('span', { class: 'mk-pic lg mk-wait' }), h('span', { class: 'mid' }, h('b', { class: 'mk-line' }), h('small', { class: 'mk-line short' })))));
+    else if (!ms.length) main = h('div', { class: 'list' }, empty(t('No matches yet'), t('Once a day this app asks who is online in your categories. Offers and wants inside your price show here.'), MK.scanning ? null : check));
+    else main = h('div', { class: 'pad stack' }, ms.map(matchCard), MK.scanning ? null : h('div', { class: 'btns' }, check));
+    const folded = [...MK.hidNow.values()];
+    if (folded.length) main = [h('div', { class: 'pad stack' }, folded.map(hiddenLine)), main];
+    return h('div', { 'data-mk-matches': '' }, sec(t('Matches today')), MK.matchErr && x ? h('div', { class: 'card warn' }, inlineError(MK.matchErr)) : null, main, line);
+  }
+
   // ---- the Market tab: My listings (offers and wants), the published state, Requests, Search; New listing
   screen('market', { tab: 'market' }, () => {
     const head = h('div'), body = h('div');
     mount(page({ title: t('Market'), tab: 'market', actions: [ibtn('search', t('Search the market'), () => go('market-search'))], body: [head, body], fab: marketOn() ? fabBtn(t('New listing'), () => newListing()) : null }));
-    void marketNow(true).then(() => marketReqs(true)).then(refresh);
+    void marketNow(true).then(() => marketReqs(true)).then(() => matchesNow(true)).then(refresh);
     return async () => {
+      void matchesNow().then((x) => { if (x) void refresh(); });
       put(head, statusCards(), noteCard());
       if (!marketOn()) { put(body, empty(t('Market is off'), t('Turn it on to sell and buy: your listings, search, and requests from buyers. The choice follows your profile to your other devices.'), btn(t('Turn on Market'), () => go('set-market'), { kind: 'pri' }))); return; }
       const st = MK.cat, es = entriesOf(), n = pendingN(), cur = curOf();
@@ -8095,21 +9716,23 @@
       put(body,
         list(row({ compact: true, start: icon('people'), title: t('Requests'), sub: n ? t.n(n, '{n} waits for your answer', '{n} wait for your answer') : (MK.sent ?? []).length ? t.n(MK.sent.length, '{n} sent', '{n} sent') : t('From buyers and sellers'), end: n ? h('span', { class: 'count', 'data-mk-count': '' }, String(n)) : null, chev: true, onclick: () => go('market-requests') }),
           row({ compact: true, start: icon('search'), title: t('Search'), sub: t('What others sell or need, online now'), chev: true, onclick: () => go('market-search') })),
+        es.some((e) => (e.vis ?? MK.cat?.visibility ?? 'public') !== 'private') ? matchesSection() : null,
         sec(t('My listings')),
         es.length ? [h('div', { class: 'card', 'data-mk-published': st.published ? (st.held ? 'held' : 'yes') : 'no' }, h('p', null, h('b', null, pubLine)),
           h('p', { class: 'help' }, setupOf()?.hours ? t('Found {hours}, while this app runs.', { hours: hoursText(setupOf().hours) }) : t('Found any time this app runs.')),
           h('div', { class: 'btns' }, st.published ? btn(t('Unpublish'), () => act(() => backend.call('POST', '/api/market/unpublish', {}), () => marketNow(true).then(() => toast(t('Unpublished: buyers no longer find you')))))
             : btn(t('Publish'), () => marketPublish().then(refresh), { kind: 'pri' }))),
-        list(es.map((e) => row({ start: coverPic(e), title: e.title, sub: [mkKind(e.kind), priceLine(e, cur), entryState(e)].filter(Boolean).join(' · '), subCls: 'wrap', chev: true, attrs: { 'data-mk-entry': e.id }, onclick: () => go('market-edit', { id: e.id }) })))]
+        list(es.map((e) => row({ start: coverPic(e), title: e.title, sub: [mkKind(e.kind), priceLine(e, cur), entryState(e)].filter(Boolean).join(' · '), subCls: 'wrap', end: visTag(e), chev: true, attrs: { 'data-mk-entry': e.id }, onclick: () => go('market-edit', { id: e.id }) })))]
           : h('div', { class: 'list' }, empty(t('Nothing here yet'), t('Add what you sell or need. Buyers find it while this app runs.'), btn(t('Add a listing'), () => newListing(), { kind: 'pri' }))));
     };
   });
 
-  // ---- the seller setup: one question a screen, in the route's field order (PUT /api/market/catalog), "3 of 10"
-  const SETUP_STEPS = ['name', 'country', 'vat_id', 'currency', 'monero', 'stripe_link', 'stripe_key', 'coin', 'bank', 'hours'];
+  // ---- the seller setup: one question a screen, in the route's field order (PUT /api/market/catalog), "3 of 11"; the address
+  // and contact person on invoices after the VAT number (PUT /api/market/pay address, contact; EN 16931 BG-5, BG-6)
+  const SETUP_STEPS = ['name', 'country', 'vat_id', 'address', 'currency', 'monero', 'stripe_link', 'stripe_key', 'coin', 'bank', 'hours'];
   screen('market-setup', {}, (arg) => {
     const o = arg ?? {}, body = h('div'), foot = h('div'), title = h('h1', null, t('Your shop'));
-    const W = { i: 0, v: null, say: null, busy: false, built: false };
+    const W = { i: 0, v: null, say: null, busy: false, built: false, pay: null };
     mount(page({ who: title, body: [body], foot: [foot], onBack: () => { if (W.i > 0) { W.i--; W.say = null; draw(); } else back(); } }));
     const errP = () => h('p', { class: 'err', role: 'alert', hidden: true });
     let F = null;
@@ -8126,14 +9749,42 @@
       name.value = s?.name ?? ''; vat.value = s?.vat_id ?? ''; link.value = s?.stripe_link ?? '';
       chain.value = s?.coin?.chain ?? ''; addr.value = s?.coin?.addr ?? ''; iban.value = s?.bank?.iban ?? ''; bic.value = s?.bank?.bic ?? '';
       const hours = hoursPicker(s ? s.hours ?? null : [toUtc([8, 20])]);
+      // The address and contact person on invoices (as the Order sheet asks a buyer's): street, then post code and city in the
+      // country's order, then the country (from the VAT number, else the shop's, until chosen by hand); a name, phone, e-mail.
+      const pa = W.pay?.address ?? {}, pc = W.pay?.contact ?? {};
+      const street = input({ maxlength: '120', autocomplete: 'address-line1' }), zip = input({ maxlength: '20', autocomplete: 'postal-code', autocapitalize: 'characters' });
+      const city = input({ maxlength: '120', autocomplete: 'address-level2' }), place = h('div', { class: 'stack' });
+      const actry = h('select', { autocomplete: 'country' }, h('option', { value: '' }, t('Not given')),
+        COUNTRIES_MK.map((c) => [c, intlName('region', c)]).sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => h('option', { value: c, translate: 'no' }, `${n} · ${c}`)));
+      const who = input({ maxlength: '120', autocomplete: 'name' }), tel = input({ type: 'tel', inputmode: 'tel', maxlength: '40', autocomplete: 'tel', placeholder: '+49 30 1234567' }), telE = errP();
+      const mail = input({ type: 'email', inputmode: 'email', maxlength: '120', autocomplete: 'email', placeholder: t('name@example.com') }), mailE = errP();
+      street.value = pa.street ?? ''; zip.value = pa.zip ?? ''; city.value = pa.city ?? ''; who.value = pc.name ?? ''; tel.value = pc.phone ?? ''; mail.value = pc.email ?? '';
+      let ctryChosen = Boolean(pa.country);
+      actry.value = pa.country ?? '';
+      actry.addEventListener('change', () => { ctryChosen = true; put(place, CITY_FIRST.has(actry.value) ? [field(t('City'), city), field(t('Post code'), zip)] : [field(t('Post code'), zip), field(t('City'), city)]); });
+      const telOk = () => tel.value.trim() === '' || /^\+?[0-9 ()./-]{5,40}$/.test(tel.value.trim()), mailOk = () => mail.value.trim() === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail.value.trim());
+      // Both German: the e-invoice rules want the post code, city and a contact person with phone and e-mail (DE-R-002 to -007).
+      const deNeed = () => (actry.value || country.value) === 'DE' ? h('p', { class: 'help', 'data-mk-de-need': '' }, t('Needed for an e-invoice between two German businesses.')) : null;
       const bad = (el, e, okv, why) => { e.hidden = okv; e.textContent = okv ? '' : why; el.setAttribute('aria-invalid', okv ? 'false' : 'true'); return okv; };
-      for (const [el, e] of [[name, nameE], [vat, vatE], [link, linkE], [key, keyE], [addr, coinE], [chain, coinE], [iban, bankE], [bic, bankE]]) el.addEventListener('input', () => { e.hidden = true; el.setAttribute('aria-invalid', 'false'); });
+      tel.addEventListener('blur', () => bad(tel, telE, telOk(), t('Enter a phone number, like +49 30 1234567')));
+      mail.addEventListener('blur', () => bad(mail, mailE, mailOk(), t('Enter an e-mail address, like name@example.com')));
+      for (const [el, e] of [[name, nameE], [vat, vatE], [link, linkE], [key, keyE], [addr, coinE], [chain, coinE], [iban, bankE], [bic, bankE], [tel, telE], [mail, mailE]]) el.addEventListener('input', () => { e.hidden = true; el.setAttribute('aria-invalid', 'false'); });
       F = {
         name: { q: t('What is your shop called?'), nodes: [field(t('Name'), name, t('Buyers see it beside your four words.')), nameE],
           check: () => bad(name, nameE, name.value.trim().length >= 1 && name.value.trim().length <= 80, t('Enter a name, like Corner Roastery')), focus: name },
         country: { q: t('Where do you sell from?'), nodes: [field(t('Country'), country, t('A new listing starts with its standard VAT rate.'))], check: () => true },
         vat_id: { q: t('Your VAT number'), nodes: [field(t('VAT number (optional)'), vat, t('On your invoices. Leave it empty if you have none.')), vatE],
           check: () => bad(vat, vatE, vat.value.trim() === '' || /^[A-Z]{2}[0-9A-Za-z+*.]{2,13}$/.test(vat.value.trim().toUpperCase()), t('Enter it with its country first, like DE123456789')), focus: vat },
+        // One screen, as the Order sheet: the address (street; post code and city in the country's order; the country), then the
+        // contact person with phone and e-mail. All optional; a German shop is told what two German businesses need.
+        address: { q: t('Your address on invoices'), nodes: () => {
+          if (!ctryChosen) { const v = vatCountry(vat.value); actry.value = COUNTRIES_MK.includes(v) ? v : country.value; }
+          put(place, CITY_FIRST.has(actry.value) ? [field(t('City'), city), field(t('Post code'), zip)] : [field(t('Post code'), zip), field(t('City'), city)]);
+          return [deNeed() ?? h('p', { class: 'help' }, t('Optional. Buyers see it on your invoices.')),
+            h('div', { class: 'stack', 'data-mk-seller-addr': '' }, field(t('Street and number'), street), place, field(t('Country'), actry, t('From your VAT number; change it if your address is elsewhere.'))),
+            h('div', { class: 'stack', 'data-mk-seller-contact': '' }, field(t('Contact person'), who), h('div', null, field(t('Phone number'), tel), telE), h('div', null, field(t('E-mail'), mail), mailE))];
+        }, check: () => { const a = bad(tel, telE, telOk(), t('Enter a phone number, like +49 30 1234567')), b = bad(mail, mailE, mailOk(), t('Enter an e-mail address, like name@example.com')); return a && b; },
+        get focus() { return !telOk() ? tel : !mailOk() ? mail : street; } },
         currency: { q: t('Which currency do you sell in?'), nodes: [field(t('Currency'), cur, t('Your prices stay in it; buyers see them as you set them.'))], check: () => true },
         monero: { q: t('Take Monero?'), nodes: () => {
           const here = keeperHere();
@@ -8155,11 +9806,23 @@
           stripe_link: link.value.trim() || null, ...(key.value.trim() ? { stripe_key: key.value.trim() } : s?.stripe_key === true ? {} : { stripe_key: null }),
           coin: c && a ? { chain: c, addr: a } : null, bank: i ? { iban: i, ...(b && { bic: b }) } : null, hours: hours.value(), lang: s?.lang ?? L10N.tag };
       };
+      // PUT /api/market/pay: the address and contact as typed (empty: removed); null when both stand as loaded.
+      F.pay = () => {
+        const pick = (xs) => { const o = Object.fromEntries(xs.map(([k, el]) => [k, el.value.trim()]).filter(([, v]) => v)); return Object.keys(o).length ? o : null; };
+        const a = pick([['street', street], ['zip', zip], ['city', city]]), c = pick([['name', who], ['phone', tel], ['email', mail]]);
+        const out = { address: a && actry.value ? { ...a, country: actry.value } : a, contact: c };
+        return JSON.stringify([out.address, out.contact]) === JSON.stringify([W.pay?.address ?? null, W.pay?.contact ?? null]) ? null : out;
+      };
     }
     const finish = async () => {
       if (W.busy) return;
       W.busy = true; W.say = null; draw();
-      try { await backend.call('PUT', '/api/market/catalog', F.value()); await marketNow(true); } catch (e) { W.say = e; W.busy = false; draw(); return; }
+      try {
+        await backend.call('PUT', '/api/market/catalog', F.value());
+        const p = F.pay();
+        if (p) W.pay = await backend.call('PUT', '/api/market/pay', p);
+        await marketNow(true);
+      } catch (e) { W.say = e; W.busy = false; draw(); return; }
       W.busy = false;
       if (o.then) { toast(t('Your shop is set up')); await swap('market-edit', { kind: o.then }); } else { toast(t('Saved')); await back(); }
     };
@@ -8175,7 +9838,7 @@
     }
     return async () => {
       if (W.built) return;
-      await Promise.all([marketNow(), keeperNow()]);
+      await Promise.all([marketNow(), keeperNow(), backend.call('GET', '/api/market/pay').then((p) => { W.pay = p; }, () => { W.pay = null; })]);
       if (!MK.cat && MK.catErr) { put(body, h('div', { class: 'card warn' }, inlineError(MK.catErr))); return; }
       W.built = true;
       build(setupOf());
@@ -8204,12 +9867,14 @@
       try { d = JSON.parse(prefs.get(draftMk(o.id)) ?? 'null'); } catch {}
       const src = d ?? (old ? { kind: old.kind, title: old.title, cat: old.cat ? { code: old.cat, label: null } : null, price: old.gross ?? old.gross_max ? textOfCents(old.gross ?? old.gross_max) : '', was: old.badge?.was ? textOfCents(old.badge.was) : '',
         from: old.badge?.from === true, vat: old.vat_rate !== undefined ? String(old.vat_rate) : '', unit: old.unit, qty: old.qty ? String(old.qty) : '', text: old.text ?? '', cover: old.cover ?? null, gallery: old.gallery ?? [], media: old.media ?? null,
-        stickers: old.stickers ?? [], digital: old.digital ?? null, settle: old.settle ?? ['prepay'], link: old.access === 'specialist', days: old.link_days ? String(old.link_days) : '', i18n: Object.entries(old.i18n ?? {}).map(([l, v]) => ({ lang: l, title: v.title ?? '', text: v.text ?? '' })) } : null);
+        stickers: old.stickers ?? [], digital: old.digital ?? null, settle: old.settle ?? ['prepay'], link: old.access === 'specialist', vis: old.vis ?? mkVisDefault(), days: old.link_days ? String(old.link_days) : '', i18n: Object.entries(old.i18n ?? {}).map(([l, v]) => ({ lang: l, title: v.title ?? '', text: v.text ?? '' })) } : null);
       E.restored = d !== null;
       const kind = src?.kind ?? (o.kind === 'want' ? 'want' : 'offer');
       E.cat = src?.cat ?? null; E.cover = src?.cover ?? null; E.gallery = [...(src?.gallery ?? [])]; E.media = src?.media ?? null; E.stickers = [...(src?.stickers ?? [])];
-      E.i18n = (src?.i18n ?? []).map((x) => ({ ...x })); E.digital = src?.digital ?? null;
+      E.i18n = (src?.i18n ?? []).map((x) => ({ ...x })); E.digital = src?.digital ?? null; E.vis = src?.vis ?? mkVisDefault();
       const changed = () => { saveDraft(); };
+      // Who sees this: the profile's three, its words; chosen per listing, a new one preselected at the last used.
+      const visP = mkVisPicker(E.vis, (v) => { E.vis = v; drawFoot(); changed(); });
       // I sell / I need
       const kindR = radios(t('This listing'), [['offer', t('I sell'), t('An offer: buyers find it')], ['want', t('I need'), t('A want: sellers find it')]], kind, (v) => { F.kind = v; showKind(); changed(); });
       // Title
@@ -8353,33 +10018,40 @@
       fromBox.addEventListener('change', changed); unit.addEventListener('change', () => { showKind(); changed(); }); linkBox.addEventListener('change', () => { showKind(); changed(); });
       lang.addEventListener('change', changed);
       const priceRow = h('div'), offerOnly = h('div', { class: 'stack' });
+      // A want's words its daily match leaves out (Not my criteria sets them too); never shown to anyone else.
+      const excl = input({ placeholder: t('decaf, capsules') }), wantOnly = h('div', { 'data-mk-field': 'exclude' }, field(t('Words to leave out'), excl, t('Separated by commas. Matches whose title or text has one of these words are skipped. Only you see them.')));
+      excl.value = d ? String(d.exclude ?? '') : (old?.exclude ?? []).join(', ');
+      excl.addEventListener('input', changed);
+      const exclOf = () => [...new Map(excl.value.split(',').map((w) => w.trim()).filter(Boolean).map((w) => [w.toLowerCase(), w.slice(0, 40)])).values()].slice(0, 16);
       function showKind() {
         const want = F.kind === 'want';
         priceL.textContent = want ? t('Up to (optional)') : t('Price');
         priceHelp.textContent = want ? t('The most you would pay, tax in. Sellers see it.') : t('Buyers see this price, tax in.');
-        offerOnly.hidden = want;
+        offerOnly.hidden = want; wantOnly.hidden = !want;
         put(svcBox, ['hour', 'task'].includes(unit.value) ? [h('label', { class: 'row' }, h('span', { class: 'mid' }, h('b', null, t('Link them to a specialist once paid')), h('small', { class: 'wrap' }, t('A service: once paid, your specialist agent gets linked to the buyer for these days.'))), h('span', { class: 'switch' }, linkBox, h('span'))),
-          linkBox.checked ? h('div', null, field(t('Specialist link days'), days), daysE) : null] : null);
+          linkBox.checked ? h('div', null, field(t('Specialist link days'), days), daysE, specialistStep(E, o.id)) : null] : null);
       }
       priceL.setAttribute('for', price.id || (price.id = `f${++fid}`));
       put(priceRow, h('div', { class: 'field' }, priceL, price, priceHelp), priceE);
       put(offerOnly, h('div', null, field(t('Was (optional)'), was, t('An earlier price, above today\'s: buyers see the saving.')), wasE),
         h('label', { class: 'row compact' }, fromBox, h('span', { class: 'mid' }, h('b', null, t('A starting price')), h('small', { class: 'wrap' }, t('Shown as from 18.90; buyers may offer theirs')))));
       F = { kind, read: () => ({ kind: F.kind, title: ttl.value, cat: E.cat, price: price.value, was: was.value, from: fromBox.checked, vat: vat.value, unit: unit.value, qty: qty.value, text: text.value, cover: E.cover, gallery: E.gallery, media: E.media,
-        stickers: E.stickers, digital: E.digital, settle: settleBoxes.filter(([, b]) => b.checked).map(([v]) => v), link: linkBox.checked, days: days.value, i18n: E.i18n }),
+        stickers: E.stickers, digital: E.digital, settle: settleBoxes.filter(([, b]) => b.checked).map(([v]) => v), link: linkBox.checked, days: days.value, i18n: E.i18n, vis: E.vis, exclude: excl.value }),
       check: () => { const bads = ORDER.filter(([k]) => !V[k]()); return bads.length ? bads[0] : null; },
       // The entry as the route takes it: price as typed (the route turns it to cents, or says "Enter a price like 18.90")
       entry: (forPut) => {
         const want = F.kind === 'want', gone = (x) => (forPut ? null : undefined), w = was.value.trim(), q = qty.value.trim();
         const e = { kind: F.kind, cat: E.cat.code, title: ttl.value.trim(), unit: unit.value,
           ...(want ? { gross: gone(), ...(price.value.trim() ? { price_max: price.value.trim() } : { gross_max: gone() }) } : { price: price.value.trim(), gross_max: gone() }),
+          exclude: want && exclOf().length ? exclOf() : old?.exclude ? gone() : undefined,
           vat_rate: vat.value.trim() === '' ? gone() : Number(vat.value.trim().replace(',', '.')), qty: q ? Number(q) : gone(),
           settle: settleBoxes.filter(([, b]) => b.checked).map(([v]) => v),
           badge: !want && w ? { was: centsOfText(w) } : !want && fromBox.checked ? { from: true } : gone(),
           digital: !want && E.digital ? { sha256: E.digital.sha256, size: E.digital.size, type: E.digital.type, name: E.digital.name } : gone(),
           text: text.value.trim() ? text.value : gone(), cover: E.cover ?? gone(), gallery: E.gallery.length ? E.gallery : gone(), media: E.media ?? gone(), stickers: E.stickers.length ? E.stickers : gone(),
-          access: linkBox.checked && ['hour', 'task'].includes(unit.value) ? 'specialist' : gone(), link_days: linkBox.checked && ['hour', 'task'].includes(unit.value) ? Number(days.value) : gone(),
-          i18n: E.i18n.filter((x) => x.title.trim() || x.text.trim()).length ? Object.fromEntries(E.i18n.filter((x) => x.title.trim() || x.text.trim()).map((x) => [x.lang, { ...(x.title.trim() && { title: x.title.trim() }), ...(x.text.trim() && { text: x.text }) }])) : gone() };
+          access: linkBox.checked && ['hour', 'task'].includes(unit.value) ? 'specialist' : gone(), specialist: linkBox.checked && ['hour', 'task'].includes(unit.value) && E.specialist ? E.specialist : undefined, link_days: linkBox.checked && ['hour', 'task'].includes(unit.value) ? Number(days.value) : gone(),
+          i18n: E.i18n.filter((x) => x.title.trim() || x.text.trim()).length ? Object.fromEntries(E.i18n.filter((x) => x.title.trim() || x.text.trim()).map((x) => [x.lang, { ...(x.title.trim() && { title: x.title.trim() }), ...(x.text.trim() && { text: x.text }) }])) : gone(),
+          vis: E.vis };
         return Object.fromEntries(Object.entries(e).filter(([, v]) => v !== undefined));
       },
       lang, hours, priceE, price };
@@ -8389,9 +10061,10 @@
         E.restored ? h('div', { class: 'card soft', 'data-mk-draft': '' }, h('p', null, t('Draft restored')), h('div', { class: 'btns' }, btn(t('Discard the draft'), () => { dropDraft(); E.built = false; void refresh(); }, { kind: 'ghost' }))) : null,
         h('div', { class: 'pad stack' },
           h('div', null, h('p', { class: 'sec flush' }, t('This listing')), kindR),
+          h('div', null, h('p', { class: 'sec flush' }, t('Who sees this')), visP.node),
           h('div', null, field(t('Title'), ttl), ttlE),
           h('div', { 'data-mk-field': 'cat' }, field(t('Category'), catQ, t('Type a word, then tap a category.')), catE, catNow, catRows, catNote),
-          priceRow, offerOnly,
+          priceRow, wantOnly, offerOnly,
           h('div', null, field(t('VAT rate (%)'), vat, vatStd() !== null ? t('Standard rate in your country: {n} %', { n: t.num(vatStd()) }) : t('Percent, inside the price.')), vatE),
           field(t('Unit'), unit),
           h('div', null, field(t('Quantity (optional)'), qty), qtyE),
@@ -8419,22 +10092,32 @@
       const first = F.check();
       if (first) { const el = first[1]; el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); el?.focus?.({ preventScroll: true }); return; }
       E.busy = true; E.say = null; drawFoot();
+      const vis = E.vis ?? 'public';
       try {
-        if (!await noticeGate()) { toast(t('Not published: your draft is kept')); return; }
+        // Only me: kept on this device, no notice (nothing leaves it); a published catalog drops its rows at once.
+        if (vis !== 'private' && !await noticeGate()) { toast(t('Not published: your draft is kept')); return; }
         const s = setupOf(), hv = F.hours.value(), lv = F.lang.value;
         if (JSON.stringify(hv) !== JSON.stringify(s?.hours ?? null) || lv !== (MK.cat?.catalog?.lang ?? s?.lang)) await backend.call('PUT', '/api/market/catalog', { hours: hv, lang: lv });
         if (o.id) await backend.call('PUT', `/api/market/entries/${o.id}`, F.entry(true)); else await backend.call('POST', '/api/market/entries', F.entry(false));
         dropDraft();
-        const p = await backend.call('POST', '/api/market/publish', {});
+        prefs.set(visLastKey(), vis);
+        const p = vis !== 'private' || MK.cat?.published ? await backend.call('POST', '/api/market/publish', {}) : null;
         await marketNow(true);
-        toast((p?.refused ?? []).some((x) => x.check === 'listing_cap') ? t('Published, some categories left out: the relay keeps 20 for a free identity') : t('Published · found while you are online'));
+        MK.matchAt = 0;
+        toast(vis === 'private' ? t('Saved · only on this {v}', { v: deviceWord() }) : vis === 'contacts' ? t('Published · your contacts see it while this {v} is online', { v: deviceWord() })
+          : (p?.refused ?? []).some((x) => x.check === 'listing_cap') ? t('Published, some categories left out: the relay keeps 20 for a free identity') : t('Published · found while you are online'));
         if (S.stack.length > 1 && S.stack[S.stack.length - 2]?.view === 'market') await back(); else await swap('market');
       } catch (e) {
         if (e?.check === 'market_price') { F.priceE.hidden = false; F.priceE.textContent = t(PRICE_HINT); F.price.setAttribute('aria-invalid', 'true'); F.price.scrollIntoView?.({ block: 'center' }); F.price.focus?.({ preventScroll: true }); }
         else E.say = e;
       } finally { E.busy = false; drawFoot(); void refresh(); }
     }
-    function drawFoot() { put(foot, E.say ? inlineError(E.say) : null, btn(E.busy ? t('Publishing…') : t('Publish'), publish, { kind: 'pri' })); }
+    // The choice said beside the button: nothing is published without it in view.
+    function drawFoot() {
+      const save = E.vis === 'private';
+      put(foot, E.say ? inlineError(E.say) : null, E.vis ? h('p', { class: 'help', 'data-mk-vis-foot': E.vis }, t('Who sees this: {who}', { who: visLabel(E.vis) })) : null,
+        btn(E.busy ? (save ? t('Saving…') : t('Publishing…')) : save ? t('Save') : t('Publish'), publish, { kind: 'pri' }));
+    }
     return async () => {
       if (E.built) return;
       await marketNow();
@@ -8447,11 +10130,114 @@
     };
   });
 
+  // ---- the trust number (design/market.md §8, apps/contact/trust.mjs; UI-API.md "Market trust"): computed on this device
+  // from signed objects, never what a seller says of itself. A card shows it; the entry, a profile and a request open its inputs.
+  const MKT = { have: new Map(), want: new Set(), timer: null };
+  function trustFetch(did) {
+    if (!did || MKT.have.has(did) || MKT.want.has(did)) return;
+    MKT.want.add(did);
+    MKT.timer ??= setTimeout(async () => {
+      MKT.timer = null;
+      const dids = [...MKT.want].slice(0, 50);
+      for (const d of dids) MKT.want.delete(d);
+      try { const r = await backend.call('POST', '/api/market/trust', { dids }); for (const d of dids) MKT.have.set(d, r?.scores?.[d] ?? null); } catch { for (const d of dids) MKT.have.set(d, null); }
+      void refresh();
+    }, 50);
+  }
+  const trustWord = (x) => (x?.known ? t('Trust {n}', { n: t.num(x.score) }) : t('Trust: new'));
+  const trustMark = (x) => (x?.known ? String(x.score) : 'new');
+  /** On a card (itself a button): the number as a tag. */
+  function trustTag(did) { trustFetch(did); const x = MKT.have.get(did); return h('span', { class: 'tag', 'data-mk-trust': trustMark(x) }, trustWord(x)); }
+  /** The number as a button (a profile's header): its inputs on tap. */
+  function trustBtn(did, name) {
+    trustFetch(did);
+    const x = MKT.have.get(did);
+    return h('button', { type: 'button', class: 'tag pf-badge', 'data-mk-trust': trustMark(x), 'aria-label': t('{word}: see its inputs', { word: trustWord(x) }), onclick: () => go('market-trust', { did, name }) }, trustWord(x));
+  }
+  /** A row (the entry, a received request): the number, what it is, its inputs on tap. */
+  function trustRow(did, name, title = t('Trust')) {
+    trustFetch(did);
+    const x = MKT.have.get(did);
+    return list(row({ compact: true, start: icon('shield'), title, sub: x?.known ? t('{n} of 100, counted on this phone', { n: t.num(x.score) }) : t('New: nothing known about them yet'),
+      end: h('span', { class: 'tag', 'data-mk-trust': trustMark(x) }, x?.known ? t.num(x.score) : t('new')), chev: true, attrs: { 'data-mk-trust-row': did }, onclick: () => go('market-trust', { did, name }) }));
+  }
+  // The inputs screen: the number, the sentence, each signed object that counts, by part; feedback of yours to leave.
+  const MKT_PART = { A: t.k('Age'), C: t.k('Age'), P: t.k('Orders'), D: t.k('Orders'), F: t.k('Feedback'), T: t.k('Feedback'), M: t.k('Missed') };
+  function trustInput(x, name) {
+    const pts = h('span', { class: x.points < 0 ? 'tag warn' : 'tag', 'data-mk-points': String(x.points) }, x.points > 0 ? `+${t.num(x.points)}` : t.num(x.points));
+    const via = x.via_name ?? null, by = x.by_name ?? null;
+    const [title, sub] = {
+      A: [t('Known for {n} days', { n: t.num(x.days) }), x.by_name || via ? t('First seen by your contact {name}', { name: via ?? by }) : t('First seen on this phone')],
+      C: [t('Shop known for {n} days', { n: t.num(x.days) }), t('Since its catalog was first seen')],
+      P: [t('An order signed by both'), x.iat ? t('With another identity, {date}', { date: day(x.iat) }) : t('With another identity')],
+      D: [t('An order done'), x.source === 'yours' ? t('Yours') : t('The buyer signed it')],
+      F: [t('Feedback after a paid invoice'), x.text ?? ''],
+      T: [x.hop === 1 ? t('From your contact {name}', { name: by ?? via ?? '' }) : t('From a contact of {name}', { name: via ?? '' }), x.text ?? ''],
+      M: [t('A missed delivery'), x.escrow ? t('Under escrow: the provider refunded, so it counts half') : t('Paid, never delivered')],
+    }[x.part] ?? [x.part, ''];
+    void name;
+    return row({ compact: true, title, sub, subCls: 'wrap', end: pts, attrs: { 'data-mk-input': x.part } });
+  }
+  screen('market-trust', {}, (arg) => {
+    const o = arg ?? {}, body = h('div'), title = h('h1', null, t('Trust'));
+    mount(page({ who: title, body: [body] }));
+    const V = { r: null, err: null, open: null, asked: false };
+    const load = async (ask = false) => {
+      try { V.r = await backend.call('GET', `/api/market/trust?did=${encodeURIComponent(o.did)}${ask ? '&ask=1' : ''}`); V.err = null; MKT.have.set(o.did, { score: V.r.score, known: V.r.known }); } catch (e) { V.err = e; }
+      try { V.open = (await backend.call('GET', `/api/market/feedback?seller=${encodeURIComponent(o.did)}`)).open ?? []; } catch { V.open = []; }
+      await refresh();
+    };
+    // First what is kept, then your contacts asked (at most once a day per identity): their answers come in a while.
+    void load().then(() => { V.asked = true; return load(true); });
+    const leave = (inv) => {
+      const tx = h('textarea', { rows: 4, maxlength: '280', spellcheck: 'true' }), say = h('div'), err = h('p', { class: 'err', role: 'alert', hidden: true });
+      const send = async () => {
+        const v = tx.value.trim();
+        if (!v || [...v].length > 280) { err.hidden = false; err.textContent = t('Write 1 to 280 characters'); tx.focus?.(); return; }
+        put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Sending…')));
+        try { await backend.call('POST', '/api/market/feedback', { invoice: inv.invoice, text: v }); await closeSheet(); toast(t('Feedback sent')); await load(); } catch (e) { put(say, inlineError(e)); }
+      };
+      sheet({ title: t('Leave feedback'), lead: t('Signed by you and sent to {name}. Others see it beside their trust number; they can leave it out, never change it.', { name: o.name ?? '' }),
+        body: [h('div', { class: 'pad stack', 'data-mk-feedback': inv.invoice }, field(t('Your feedback'), tx, t('Up to 280 characters.')), err, say, btn(t('Send'), send, { kind: 'pri' }))] });
+    };
+    return () => {
+      if (o.name) title.textContent = t('Trust · {name}', { name: o.name });
+      if (V.err && !V.r) { put(body, h('div', { class: 'card warn' }, inlineError(V.err), h('div', { class: 'btns' }, btn(t('Try again'), () => load(true))))); return; }
+      if (!V.r) { put(body, h('div', { class: 'pad stack', 'aria-busy': 'true' }, h('span', { class: 'mk-line' }), h('p', { class: 'help', role: 'status' }, t('Loading…')))); return; }
+      const r = V.r, parts = ['Age', 'Orders', 'Feedback', 'Missed'];
+      const rows = (k) => r.inputs.filter((x) => MKT_PART[x.part] === k);
+      const sum = (k) => rows(k).reduce((n, x) => n + x.points, 0);
+      const open = (V.open ?? []).filter((x) => x.feedback === null);
+      put(body,
+        h('div', { class: 'pad stack' },
+          h('p', { class: 'mk-bigprice', 'data-mk-trust-score': trustMark(r) }, r.known ? t.num(r.score) : t('New')),
+          h('p', { class: 'help' }, r.known ? t('Of 100. Counted on this phone from signed facts it checked itself.') : t('Nothing known about them yet: no age, orders or feedback this phone can check.')),
+          h('p', { 'data-mk-hard': '' }, t('Age and your contacts\' word are the hard parts; counted orders can be bought.')),
+          r.asked?.pending ? h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Asking your contacts what they know of them…')) : null),
+        r.inputs.length ? parts.filter((k) => rows(k).length).map((k) => [h('p', { class: 'sec' }, t('{part} · {n}', { part: t(k), n: sum(k) > 0 ? `+${t.num(sum(k))}` : t.num(sum(k)) })), list(rows(k).map((x) => trustInput(x, o.name)))])
+          : h('div', { class: 'list', 'data-mk-trust-new': '' }, empty(t('Nothing to count yet'), t('A new identity starts at nothing. Age comes with time; orders and feedback once people buy.'))),
+        open.length ? [h('p', { class: 'sec' }, t('Your orders with them')), list(open.map((x) => row({ compact: true, start: icon('pen'), title: t('Leave feedback'), sub: x.title ?? t('Paid {date}', { date: x.paid_at ? day(x.paid_at) : '' }), chev: true, attrs: { 'data-mk-leave': x.invoice }, onclick: () => leave(x) })))] : null,
+        h('p', { class: 'pad help' }, t('Each line is a signed object: an order signed by both, a buyer\'s feedback, a missed delivery proved by the seller\'s own signature. A seller can hide feedback, never change it; your contacts\' word comes from them.')));
+    };
+  });
+  // The editor's specialist step (design/market.md §9): which of your agents talks to a buyer once paid; kept on this phone, never listed.
+  function specialistStep(E, id) {
+    const mine = allContacts().filter((c) => ownAgent(c) && !c.revoked);
+    const box = h('div', { 'data-mk-specialist': '' });
+    if (E.specialist === undefined && id) { E.specialist = null; void backend.call('GET', '/api/market/rental').then((r) => { E.specialist = r?.specialists?.[id] ?? null; void refresh(); }, () => {}); }
+    if (!mine.length) return put(box, h('p', { class: 'help' }, t('Enrol one of your agents first; it is the one linked to buyers.')), btn(t('Go to Agents'), () => tab('agents'))), box;
+    const sel = select(t('Specialist'), [['', t('Pick an agent')], ...mine.map((c) => [c.did, c.name])], E.specialist ?? '');
+    sel.addEventListener('change', () => { E.specialist = sel.value || null; });
+    put(box, field(t('Specialist'), sel, t('Linked to the buyer once paid, for the days above; an hour\'s service: for its paid hours. Buyers never see which agent.')));
+    return box;
+  }
   // ---- Search: words → categories → the sellers online asked once each (synchronous, up to 20 s); cards; an entry on tap
   const titleIn = (e) => e.i18n?.[L10N.tag]?.title ?? e.title;
   const textIn = (e) => e.i18n?.[L10N.tag]?.text ?? e.text;
   // seller: the seller's name under the card opens their profile (design/profile.md §5); a profile's own tabs leave it out.
   function resultCard(r, { seller = true } = {}) {
+    // A listing hidden here (Never show this listing again): a greyed row, its title only, Show again in place.
+    if (r.hidden) return h('div', { class: 'card soft mk-hidden', 'data-mk-hidden-row': r.entry.id }, row({ compact: true, title: titleIn(r.entry), sub: t('Hidden'), end: tbtn(t('Show again'), () => unhideIt({ did: r.did, entry: r.entry.id })) }));
     const e = r.entry, cur = r.seller?.currency ?? 'EUR', bd = badgeText(e), other = r.lang !== L10N.tag && !(r.langs ?? []).includes(L10N.tag);
     MK.results.set(`${r.ask} ${e.id}`, r);
     sellerSeen(r.did, r.ask, r.seller?.name);
@@ -8465,7 +10251,8 @@
         h('span', { class: 'mk-price' }, priceLine(e, cur), bd ? h('span', { class: 'tag mk-badge' }, bd) : null),
         (e.stickers ?? []).length ? h('span', { class: 'mk-strip sm' }, e.stickers.map((a, i) => assetPic(a, t('Sticker {n}', { n: i + 1 }), 'mk-pic xs'))) : null,
         h('small', null, r.seller?.name ?? '', ' · ', h('span', { class: 'wline' }, wordsLine(r.words))),
-        h('small', { class: 'mk-meta' }, h('span', { class: 'tag', 'data-mk-trust': 'new' }, t('Trust: new')), ' ', h('span', { class: 'ok' }, t('online now')),
+        h('small', { class: 'mk-meta' }, trustTag(r.did), ' ', h('span', { class: 'ok' }, t('online now')),
+          r.contact || e.vis === 'contacts' ? [' · ', h('span', { class: 'tag', 'data-mk-contact': '' }, t('from a contact'))] : null,
           other ? [' · ', h('span', { 'data-mk-lang': r.lang }, t('in {language}', { language: intlName('language', r.lang) }))] : null)));
   }
   screen('market-search', {}, () => {
@@ -8496,11 +10283,12 @@
       }
       if (Q.error) { put(res, h('div', { class: 'card warn' }, inlineError(Q.error), h('div', { class: 'btns' }, btn(t('Search again'), run)))); return; }
       if (!Q.res) { put(res); return; }
-      const rs = Q.res.results ?? [], later = (Q.res.failed ?? []).some((f) => f.check === 'market_later'), other = (Q.res.failed ?? []).filter((f) => f.ask && f.check !== 'market_later').length;
+      const all = Q.res.results ?? [], rs = all.filter((r) => !r.hidden), hid = all.filter((r) => r.hidden), later = (Q.res.failed ?? []).some((f) => f.check === 'market_later'), other = (Q.res.failed ?? []).filter((f) => f.ask && f.check !== 'market_later').length;
       put(res,
         later ? h('div', { class: 'card warn', 'data-mk-later': '' }, h('p', null, t('Some sellers are busy, try again in a few minutes'))) : null,
         other ? h('p', { class: 'pad help' }, t.n(other, '{n} seller did not answer in time.', '{n} sellers did not answer in time.')) : null,
-        rs.length ? [h('p', { class: 'sec' }, t.n(rs.length, '{n} found', '{n} found')), rs.map(resultCard)]
+        Q.res.hidden ? h('p', { class: 'pad help', 'data-mk-hidden-sellers': String(Q.res.hidden) }, t.n(Q.res.hidden, '{n} result from sellers you hid is not shown.', '{n} results from sellers you hid are not shown.'), ' ', h('button', { type: 'button', class: 'tb', onclick: () => go('market-hidden') }, t('Hidden'))) : null,
+        rs.length || hid.length ? [h('p', { class: 'sec' }, t.n(rs.length, '{n} found', '{n} found')), rs.map(resultCard), hid.map(resultCard)]
           : h('div', { class: 'list', 'data-mk-zero': '' }, empty(Q.kind === 'want' ? t('Nobody online needs this now.') : t('Nobody online sells this now.'), t('Sellers show while their app runs. Try again later, or other words.'),
             btn(t('Search again'), run, { kind: 'pri' }), btn(t('Clear filters'), clear))));
     };
@@ -8518,8 +10306,12 @@
   }
   screen('market-entry', {}, (arg) => {
     const o = arg ?? {}, body = h('div'), foot = h('div'), title = h('h1', null, t('Listing'));
-    mount(page({ who: title, body: [body], foot: [foot] }));
     const V = { r: null, err: null, assets: null, asked: false, missing: [] };
+    // ⋯: the card's menu (Not my criteria when it came from a match), the entry once loaded; hidden, back where it came from.
+    const menuB = ibtn('more', t('More'), () => { if (!V.r) return; const mt = MK.matches?.matches?.find((x) => x.key === o.key) ?? { did: V.r.did, entry: V.r.entry, seller: V.r.seller };
+      matchMenu(mt, { from: 'entry' }); });
+    menuB.setAttribute('aria-haspopup', 'dialog'); menuB.setAttribute('data-mk-entry-more', '');
+    mount(page({ who: title, actions: [menuB], body: [body], foot: [foot] }));
     const load = async () => { try { V.r = await entryOf(o.ask, o.id); V.err = null; } catch (e) { V.err = e; } await refresh(); };
     const fetchAssets = async (e) => {
       const want = [...(e.gallery ?? []), ...(e.media ? [e.media] : []), ...(e.stickers ?? [])].map((a) => a.sha256);
@@ -8553,9 +10345,11 @@
           h('div', null, h('p', { class: 'sec flush' }, t('Payment')), list((e.settle ?? ['prepay']).map((v) => row({ compact: true, title: t(SETTLES.find(([x]) => x === v)?.[1] ?? v) })))),
           h('div', null, h('p', { class: 'sec flush' }, e.kind === 'want' ? t('Buyer') : t('Seller')),
             list(row({ start: avatar('person', r.seller?.name ?? '?'), title: r.seller?.name ?? '', sub: wordsLine(r.words), end: h('span', { class: 'ok' }, t('online now')), chev: true, onclick: () => go('market-seller', { ask: o.ask, did: r.did }) })),
-            h('p', { class: 'help' }, t('Trust: new. A trust number from their record comes once there is one.'))),
+            trustRow(r.did, r.seller?.name)),
           mine ? h('div', { class: 'card soft', 'data-mk-sent': '' }, h('p', null, h('b', null, t('Request sent · 7 days'))), h('p', { class: 'help' }, t('Once they accept, a chat with them opens under Chats.'))) : null));
-      put(foot, mine ? btn(t('See your requests'), () => go('market-requests')) : btn(e.kind === 'want' ? t('Offer it to them') : t('Request contact'), () => requestSheet(o.ask, r), { kind: 'pri' }));
+      // A seller already in Chats: Order first (the chat's cards take it from there), the request still at hand.
+      const paired = Boolean(e.kind === 'offer' && e.gross && contactBy(r.did));
+      put(foot, paired ? btn(t('Order'), () => orderSheet(o.ask, r), { kind: 'pri' }) : null, mine ? btn(t('See your requests'), () => go('market-requests')) : btn(e.kind === 'want' ? t('Offer it to them') : t('Request contact'), () => requestSheet(o.ask, r), { kind: paired ? '' : 'pri' }));
     };
   });
   /** Request contact: your price if a want or a starting price, how to pay if several; Send → "Request sent · 7 days". */
@@ -8570,7 +10364,7 @@
       put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Sending…')));
       try {
         await backend.call('POST', '/api/market/request', { listing: ask, entry: e.id, ...(haggle && { gross: centsOfText(price.value) }), ...(ways.length > 1 && { settle: way }) });
-        await closeSheet(); toast(t('Request sent · 7 days')); MK.reqAt = 0; await marketReqs(true); await refresh();
+        await closeSheet(); toast(t('Request sent · 7 days')); MK.reqAt = 0; await marketReqs(true); await matchesNow(true); await refresh();
       } catch (x) { put(say, inlineError(x)); }
     };
     sheet({ title: e.kind === 'want' ? t('Offer it to them') : t('Request contact'), lead: t('They see your name and four words, and have 7 days to answer. Accepted, you chat.'),
@@ -8597,9 +10391,253 @@
     };
   });
 
+  // ---- orders, invoices, agreements and delivery in a chat (design/market.md §5 "Chat cards"; UI-API.md "Market: orders and
+  // invoices"). Each step's line carries `deal` {kind, id}; the newest line of a kind shows its card with the order's live state
+  // (GET /api/market/orders?contact=), earlier ones stay one line. Prices gross, in the seller's currency; nothing here computes
+  // a net price. One primary action a card; Pay, Sign and Mark paid each confirm in a sheet that names the amount.
+  async function dealsOf(did) {
+    try { const r = await backend.call('GET', `/api/market/orders?contact=${encodeURIComponent(did)}`); return new Map((r?.orders ?? []).map((o) => [o.id, o])); } catch { return new Map(); }
+  }
+  const dayMonth = (s) => new Date(s * 1000).toLocaleDateString(L10N.locale, { day: 'numeric', month: 'short' });
+  const DEAL_STATE = { draft_order: t.k('Not sent yet'), ordered: t.k('Sent · waiting for the invoice'), draft: t.k('Agreement to sign'), signed: t.k('Signed by both'), invoiced: t.k('Invoiced'), paid: t.k('Paid'),
+    funded: t.k('Paid into escrow'), shipped: t.k('Shipped'), released: t.k('Released'), delivered: t.k('Delivered'), done: t.k('Done'), expired: t.k('Expired: not paid by the deadline'),
+    missed: t.k('Not delivered by the deadline · recorded'), disputed: t.k('Disputed at the escrow service'), refused: t.k('Refused') };
+  const PAY_WORD = { monero: t.k('Monero'), stripe: t.k('card'), coin: t.k('coin'), cod: t.k('cash on delivery'), escrow: t.k('escrow'), transfer: t.k('bank transfer'), cash: t.k('cash') };
+  const payWord = (m) => (PAY_WORD[m] ? t(PAY_WORD[m]) : m);
+  const ESCROWS = { 'escrow.com': 'Escrow.com', trustap: 'Trustap', kleros: 'Kleros' };
+  function termsWord(tx) {
+    const n = /^Net within (\d+) days$/.exec(tx ?? '');
+    if (n) return t('Net within {n} days', { n: t.num(Number(n[1])) });
+    return { 'Payable on delivery': t('Payable on delivery'), 'Paid into escrow before delivery': t('Paid into escrow before delivery'), 'Payable before delivery': t('Payable before delivery') }[tx] ?? tx;
+  }
+  function settleWord(s) {
+    if (s?.kind === 'invoice_net') return t('On invoice, paid within {n} days', { n: t.num(s.days) });
+    if (s?.kind === 'escrow') return t('Through {provider}', { provider: ESCROWS[s.provider] ?? s.provider });
+    return t(SETTLES.find(([x]) => x === s?.kind)?.[1] ?? 'Paid before delivery');
+  }
+  const dealDo = (path, body, said) => act(() => backend.call('POST', path, body), () => { S.msgsSeq = -1; if (said) toast(said); });
+  /** The chat's card for a deal line (the message renderer's `m.deal`). */
+  function dealCard(m, c, DV, all) {
+    const o = DV?.get(m.deal.id), newest = all.filter((x) => x.deal?.id === m.deal.id && x.deal.kind === m.deal.kind).at(-1)?.n === m.n;
+    if (!o || !newest) return h('div', { class: `msg ${m.dir} dealline`, 'data-deal-line': m.deal.kind }, h('span', null, m.text), h('span', { class: 'meta' }, hhmm(m.at)));
+    const k = m.deal.kind, body = k === 'order' ? orderCard(o) : k === 'invoice' ? invoiceCard(o, c) : k === 'agreement' ? agreementCard(o) : deliveryCard(o, c);
+    return h('div', { class: `msg ${m.dir} deal`, 'data-deal': k, 'data-order': o.id, 'data-state': o.state }, body, h('span', { class: 'meta' }, hhmm(m.at)));
+  }
+  const curIn = (o) => o.invoice_doc?.currency ?? o.currency ?? o.ag?.body.currency ?? 'EUR';
+  function orderCard(o) {
+    const cur = curIn(o);
+    return [h('b', null, t('Order')), h('ul', { class: 'deal-lines' }, (o.lines ?? []).map((l) => h('li', null, l.total ? t('{n} × {title} · {price}', { n: t.num(l.qty), title: l.title, price: money(l.total, cur) }) : t('{n} × {title}', { n: t.num(l.qty), title: l.title })))),
+      o.total_gross ? h('p', null, t('Total {price}', { price: money(o.total_gross, cur) })) : null,
+      o.role === 'buyer' && o.state === 'draft_order' ? [h('p', { class: 'help' }, t('{how}. The seller answers with the invoice.', { how: settleWord({ kind: o.settle }) })), h('div', { class: 'btns' }, btn(t('Confirm order'), () => dealDo(`/api/market/orders/${o.id}/confirm`, {}, t('Order sent')), { kind: 'pri' }))]
+        : h('p', { class: o.state === 'refused' ? 'help warn' : 'help' }, o.state === 'refused' ? t('Refused: {why}', { why: o.why ?? '' }) : o.role === 'seller' && o.state === 'ordered' ? t('Ordered') : t(DEAL_STATE[o.state] ?? o.state))];
+  }
+  function invoiceCard(o, c) {
+    const i = o.invoice_doc;
+    if (!i) return orderCard(o);
+    const cur = i.currency, gross = money(i.total_gross, cur), by = (m) => i.pay.find((p) => p.method === m);
+    const head = [h('b', null, t('Invoice {id}', { id: i.id })), h('p', { class: 'mk-bigprice' }, gross),
+      i.vat.map((v) => h('p', { class: 'help' }, Number(v.rate) > 0 ? t('VAT {rate} % {amount} incl.', { rate: t.num(Number(v.rate)), amount: money(v.amount, cur) }) : t('No VAT: {why}', { why: i.note ?? '' }))),
+      i.due ? h('p', { class: 'help', 'data-due': '' }, t('Due {date}', { date: dayMonth(i.due) })) : null, h('p', { class: 'help' }, termsWord(i.terms))];
+    if (i.status === 'paid') return [head, h('p', { class: 'ok', 'data-paid': '' }, t('Paid · {method}', { method: payWord(i.paid?.method) }))];
+    if (o.role === 'seller') return [head, o.claim ? h('p', null, t('They say they paid by {method}: {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
+      h('div', { class: 'btns' }, btn(t('Mark paid'), () => markPaidSheet(i, o), { kind: 'pri' }))];
+    const mo = by('monero'), st = by('stripe'), es = by('escrow'), co = by('coin'), tr = by('transfer');
+    const first = mo ? 'monero' : st ? 'stripe' : es ? 'escrow' : tr ? 'transfer' : null;
+    return [head, o.claim ? h('p', { class: 'help' }, t('You told them: paid by {method}, {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
+      h('div', { class: 'btns stack' },
+        mo ? btn(t('Pay {amount} from allowance', { amount: gross }), () => payAllowance(i, c), { kind: 'pri' }) : null,
+        st ? btn(t('Pay by card'), () => linkAsk(st.url), { kind: first === 'stripe' ? 'pri' : '' }) : null,
+        es ? btn(t('Pay at {provider}', { provider: ESCROWS[es.provider] ?? es.provider }), () => linkAsk(es.url), { kind: first === 'escrow' ? 'pri' : '' }) : null),
+      by('cod') ? h('p', null, t('Pay on delivery')) : null,
+      co ? h('div', { class: 'deal-acct' }, h('p', { class: 'help' }, t('{chain} address', { chain: co.chain })), h('p', { class: 'mono wrap' }, co.addr), btn(t('Copy the address'), () => copy(co.addr), { kind: 'ghost' })) : null,
+      tr ? h('div', { class: 'deal-acct' }, h('p', { class: 'help' }, t('Bank transfer, reference {id}', { id: i.id })), h('p', { class: 'mono wrap' }, tr.iban, tr.bic ? ` · ${tr.bic}` : ''),
+        h('div', { class: 'btns' }, btn(t('Copy the IBAN'), () => copy(tr.iban), { kind: 'ghost' }), btn(t('I paid by transfer'), () => claimSheet(i, c), { kind: first === 'transfer' ? 'pri' : '' }))) : null];
+  }
+  /** Pay from allowance: the wallet's review (fee priced), then sent; the seller is told the txid (its keeper sees it arrive). */
+  function payAllowance(i, c) {
+    const mo = i.pay.find((p) => p.method === 'monero'), gross = money(i.total_gross, i.currency), say = h('div');
+    let busy = false;
+    const pay_ = async () => {
+      if (busy) return;
+      busy = true;
+      put(say, h('p', { class: 'help', role: 'status', 'aria-busy': 'true' }, spinner(), ' ', t('Paying…')));
+      try {
+        const rv = await backend.call('POST', '/api/wallet/review', { to: mo.addr, amount: mo.amount, note: t('Invoice {id}', { id: i.id }) });
+        const sent = await backend.call('POST', '/api/wallet/send', { id: rv.id });
+        await backend.call('POST', `/api/market/invoices/${i.nonce}/claim`, { method: 'monero', ref: sent.txids?.[0] ?? sent.txid });
+        await closeSheet(); toast(t('Paid · {name} sees it arrive', { name: c.name })); S.msgsSeq = -1; await refresh();
+      } catch (e) { put(say, inlineError(e)); }
+      busy = false;
+    };
+    sheet({ title: t('Pay {amount}?', { amount: gross }), lead: t('{xmr} XMR from your wallet to {name}, for invoice {id}. It goes straight to them: nobody holds it in between.', { xmr: xmr(mo.amount), name: c.name, id: i.id }),
+      body: [h('div', { class: 'pad stack', 'data-deal-pay': '' }, say, btn(t('Pay {amount}', { amount: gross }), pay_, { kind: 'pri' }), btn(t('Cancel'), () => closeSheet()))] });
+  }
+  /** A reference field that says what to type on blur or on a tap of the button (never a disabled button). */
+  function refField(label, help) {
+    const el = input({ maxlength: '200', 'data-keep': '' }), err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const bad = () => { const v = el.value.trim() === ''; err.hidden = !v; if (v) err.textContent = t('Enter the payment\'s reference'); el.setAttribute('aria-invalid', v ? 'true' : 'false'); return v; };
+    el.addEventListener('blur', () => { if (el.value !== '') bad(); });
+    el.addEventListener('input', () => { if (!err.hidden) bad(); });
+    return { el, bad, view: h('div', null, field(label, el, help), err) };
+  }
+  function claimSheet(i, c) {
+    const R = refField(t('Reference'), t('As on your bank\'s transfer: {name} matches it to the invoice.', { name: c.name })), say = h('div');
+    const send = async () => { if (R.bad()) { R.el.focus?.(); return; } try { await backend.call('POST', `/api/market/invoices/${i.nonce}/claim`, { method: 'transfer', ref: R.el.value.trim() }); await closeSheet(); toast(t('{name} was told', { name: c.name })); S.msgsSeq = -1; await refresh(); } catch (e) { put(say, inlineError(e)); } };
+    sheet({ title: t('I paid by transfer'), lead: t('They mark it paid once it reaches their account.'), body: [h('div', { class: 'pad stack', 'data-deal-claim': '' }, R.view, say, btn(t('Tell them'), send, { kind: 'pri' }))] });
+  }
+  /** Mark paid (the seller): how it was paid and its reference; the buyer gets your signed receipt; a file it bought goes now. */
+  function markPaidSheet(i, o) {
+    const ways = [['transfer', t('Bank transfer')], ['cod', t('Cash on delivery (the carrier\'s remittance)')], ['cash', t('Cash')], ['stripe', t('Card')], ['coin', t('Coin')], ['monero', t('Monero')]];
+    let how = o.claim?.method && ways.some(([v]) => v === o.claim.method) ? o.claim.method : i.pay.some((p) => p.method === 'cod') ? 'cod' : 'transfer';
+    const R = refField(t('Reference'), t('The transfer\'s reference, the carrier\'s remittance or the transaction id.')), say = h('div');
+    if (o.claim?.ref) R.el.value = o.claim.ref;
+    const mark = async () => {
+      if (R.bad()) { R.el.focus?.(); return; }
+      put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Saving…')));
+      try { await backend.call('POST', `/api/market/invoices/${i.nonce}/paid`, { method: how, ref: R.el.value.trim() }); await closeSheet(); toast(t('Marked paid')); S.msgsSeq = -1; await refresh(); } catch (e) { put(say, inlineError(e)); }
+    };
+    sheet({ title: t('Mark {id} paid?', { id: i.id }), lead: t('{amount} received. The buyer gets your signed receipt; a file they bought goes to them now.', { amount: money(i.total_gross, i.currency) }),
+      body: [h('div', { class: 'pad stack', 'data-deal-mark': '' }, radios(t('How it was paid'), ways, how, (v) => { how = v; }), R.view, say, btn(t('Mark paid'), mark, { kind: 'pri' }))] });
+  }
+  function agreementCard(o) {
+    const a = o.ag;
+    if (!a) return orderCard(o);
+    const b = a.body, title = o.lines?.[0]?.title ?? b.entry;
+    const sign = async () => {
+      const yes = await ask({ title: t('Sign this agreement?'), text: t('You pay {price} for {title}; they deliver by {date}. Both signatures can be checked by anyone, offline.', { price: money(b.gross, b.currency), title, date: dayMonth(b.deadline) }), yes: t('Sign'), danger: false });
+      if (yes) await dealDo(`/api/market/agreements/${o.id}/sign`, {}, t('Signed by both'));
+    };
+    return [h('b', null, t('Agreement')), h('p', null, h('b', null, title), ' · ', money(b.gross, b.currency)),
+      h('p', { class: 'help' }, b.deliverable.sha256 ? t('File · {size}', { size: kb(b.deliverable.size) }) : t('A result, delivered in this chat')),
+      h('p', { class: 'help' }, t('Deliver by {date}', { date: dayMonth(b.deadline) })), h('p', { class: 'help' }, settleWord(b.settle)),
+      a.sigs.buyer ? h('p', { class: 'ok', 'data-signed': 'both' }, t('Signed by both')) : o.role === 'buyer' ? h('div', { class: 'btns' }, btn(t('Sign'), () => void sign(), { kind: 'pri' })) : h('p', { class: 'help' }, t('Waiting for their signature'))];
+  }
+  function deliveryCard(o, c) {
+    const file = Boolean(o.ag?.body.deliverable.sha256), buyer = o.role === 'buyer';
+    if (o.state === 'missed') return h('p', { class: 'warn', 'data-missed': '' }, o.missed_why === 'mismatch' ? t('The file does not match the agreement · recorded') : o.missed_why === 'link' ? t('The link did not come up within 24 hours · recorded') : buyer ? t('Not delivered by the deadline · recorded') : t('Not delivered by the deadline · recorded by the buyer'));
+    if (o.state === 'shipped') return [h('p', null, t('Shipped · {how}', { how: [o.shipped?.carrier, o.shipped?.tracking].filter(Boolean).join(' ') || t('no tracking') })),
+      buyer ? h('div', { class: 'btns' }, btn(t('It arrived'), () => dealDo(`/api/market/orders/${o.id}/received`, {}, t('{name} was told', { name: c.name })), { kind: 'pri' })) : null];
+    if (o.state === 'released') return h('p', null, buyer ? t('Released · the file is on its way') : file ? t('File released') : t('Result sent'));
+    if (o.state === 'delivered' && !file && o.agreement) return buyer ? [h('p', null, t('Result received')), h('div', { class: 'btns' }, btn(t('Accept the result'), () => dealDo(`/api/market/agreements/${o.id}/accept`, {}, t('Accepted')), { kind: 'pri' })), h('p', { class: 'help' }, t('No answer in 7 days counts as accepted.'))]
+      : h('p', null, t('Delivered · they have 7 days to answer'));
+    if (['delivered', 'done', 'invoiced', 'paid'].includes(o.state) && o.delivered) return [h('p', { class: 'ok', 'data-delivered': '' }, file ? (buyer ? t('File received, matches the agreement') : t('They received the file; it matches')) : o.agreement ? t('Result received') : buyer ? t('Received') : t('They received it')),
+      o.state === 'done' ? h('p', { class: 'help' }, t('Done')) : null];
+    return h('p', null, t(DEAL_STATE[o.state] ?? o.state));
+  }
+  // The buyer's address on an invoice (EN 16931 BG-8): where the post code goes after the city (the country's own order).
+  const CITY_FIRST = new Set(['GB', 'IE', 'US', 'CA', 'AU', 'NZ', 'IN', 'ZA', 'SG', 'BR', 'AE']);
+  // A VAT number's country (EL is Greece, XI Northern Ireland), or null.
+  const vatCountry = (v) => { const p = /^[A-Z]{2}/.exec(String(v ?? '').replace(/\s/g, '').toUpperCase())?.[0] ?? null; return p ? ({ EL: 'GR', XI: 'GB' }[p] ?? p) : null; };
+  /**
+   * Order (the buyer, from a listing of a seller already in Chats): how many, how to pay, the invoice's name and address
+   * (street, post code, city, country; sigelo-order/0 buyer.address and buyer.country), VAT number, Peppol ID; Review
+   * order → the chat. All optional, except a German business's post code and city when the seller is German too (the
+   * DE rules of an e-invoice: DE-R-008, DE-R-009).
+   */
+  function orderSheet(ask_, r) {
+    const e = r.entry, cur = r.seller?.currency ?? 'EUR', ways = e.settle ?? ['prepay'];
+    const qty = input({ inputmode: 'numeric', value: '1', 'data-keep': '' }), qErr = h('p', { class: 'err', role: 'alert', hidden: true }), say = h('div');
+    const name = input({ maxlength: '120', autocomplete: 'name' }), street = input({ maxlength: '120', autocomplete: 'address-line1' });
+    const zip = input({ maxlength: '20', autocomplete: 'postal-code', autocapitalize: 'characters' }), city = input({ maxlength: '120', autocomplete: 'address-level2' });
+    const vat = input({ maxlength: '15', autocapitalize: 'characters', placeholder: t('DE123456789') });
+    const peppol = input({ maxlength: '105', autocapitalize: 'off', spellcheck: 'false', placeholder: '0088:4000001000005' });
+    // The country: from the VAT number, else your shop's, else this device's region; typed over, it stays as chosen.
+    const pick = (c) => (COUNTRIES_MK.includes(c) ? c : '');
+    const country = h('select', { autocomplete: 'country' }, h('option', { value: '' }, t('Not given')),
+      COUNTRIES_MK.map((c) => [c, intlName('region', c)]).sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => h('option', { value: c, translate: 'no' }, `${n} · ${c}`)));
+    country.value = pick(setupOf()?.country) || pick(regionOf());
+    let chosen = false;
+    const zipErr = h('p', { class: 'err', role: 'alert', hidden: true }), cityErr = h('p', { class: 'err', role: 'alert', hidden: true });
+    const need = h('p', { class: 'help', hidden: true, 'data-mk-addr-need': '' }, t('Needed for an e-invoice between two German businesses.'));
+    const zipF = h('div', null, field(t('Post code'), zip), zipErr), cityF = h('div', null, field(t('City'), city), cityErr), place = h('div', { class: 'stack' });
+    const vatId = () => vat.value.trim().replace(/\s/g, '').toUpperCase(), pid = () => peppol.value.trim().replace(/\s/g, '');
+    // German seller, German business buyer (a VAT number or a Peppol ID): post code and city required.
+    const needed = () => r.seller?.country === 'DE' && country.value === 'DE' && Boolean(vatId() || pid());
+    const draw = () => {
+      put(place, CITY_FIRST.has(country.value) ? [cityF, zipF] : [zipF, cityF]);
+      const n = needed();
+      need.hidden = !n;
+      for (const el of [zip, city]) { if (n) el.setAttribute('required', ''); else el.removeAttribute('required'); }
+    };
+    const missing = (el, err, why) => { const b = needed() && el.value.trim() === ''; err.hidden = !b; err.textContent = b ? why : ''; el.setAttribute('aria-invalid', b ? 'true' : 'false'); return b; };
+    const zipBad = () => missing(zip, zipErr, t('Enter the post code, like 20095')), cityBad = () => missing(city, cityErr, t('Enter the city, like Hamburg'));
+    zip.addEventListener('blur', zipBad); city.addEventListener('blur', cityBad);
+    for (const [el, err] of [[zip, zipErr], [city, cityErr]]) el.addEventListener('input', () => { if (!err.hidden) { err.hidden = true; el.setAttribute('aria-invalid', 'false'); } });
+    country.addEventListener('change', () => { chosen = true; draw(); });
+    vat.addEventListener('input', () => { const c = pick(vatCountry(vat.value)); if (!chosen && c) country.value = c; draw(); });
+    peppol.addEventListener('input', draw);
+    draw();
+    let way = ways[0];
+    const qOf = () => { const n = Number(qty.value.trim()); return Number.isSafeInteger(n) && n >= 1 && n <= 10000 ? n : null; };
+    const qBad = () => { const b = qOf() === null; qErr.hidden = !b; if (b) qErr.textContent = t('Enter a quantity like 2'); return b; };
+    qty.addEventListener('blur', qBad);
+    qty.addEventListener('input', () => { if (!qErr.hidden) qBad(); });
+    const review = async () => {
+      if (qBad()) { qty.focus?.(); return; }
+      const z = zipBad(), cb = cityBad();
+      if (z || cb) { (z ? zip : city).focus?.(); return; }
+      put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Preparing…')));
+      try {
+        const n = name.value.trim(), addr = Object.fromEntries([['street', street], ['zip', zip], ['city', city]].map(([k, el]) => [k, el.value.trim()]).filter(([, v]) => v));
+        const any = n || Object.keys(addr).length || vatId() || pid();
+        await backend.call('POST', '/api/market/orders', { contact: r.did, listing: ask_, settle: way, lines: [{ entry: e.id, qty: qOf(), title: titleIn(e), gross: e.gross, vat_rate: e.vat_rate, currency: cur }],
+          ...(any && { buyer: { ...(n && { name: n }), ...(Object.keys(addr).length && { address: addr }), ...(country.value && { country: country.value }), ...(vatId() && { vat_id: vatId() }), ...(pid() && { peppol: pid() }) } }) });
+        await closeSheet(); S.msgsSeq = -1; await go('chat', r.did);
+      } catch (x) { put(say, inlineError(x)); }
+    };
+    sheet({ title: t('Order'), lead: t('{title} · {price}. You confirm in the chat; the seller answers with the invoice.', { title: titleIn(e), price: priceLine(e, cur) }),
+      body: [h('div', { class: 'pad stack', 'data-mk-order': '' }, h('div', null, field(t('Quantity'), qty), qErr),
+        ways.length > 1 ? radios(t('How you pay'), ways.map((v) => [v, t(SETTLES.find(([x]) => x === v)?.[1] ?? v)]), way, (v) => { way = v; }) : h('p', { class: 'help' }, t(SETTLES.find(([x]) => x === way)?.[1] ?? way)),
+        h('p', { class: 'sec flush' }, t('On the invoice (optional)')), field(t('Name'), name), field(t('Street and number'), street), place, need, field(t('Country'), country),
+        field(t('VAT number'), vat, t('For a business: no VAT between two VAT numbers in the EU.')),
+        field(t('Peppol ID (optional)'), peppol, t('For e-invoicing: the scheme and your number, like 0088:4000001000005.')),
+        say, btn(t('Review order'), review, { kind: 'pri' }))] });
+  }
+  // ---- Contact requests in home groups (apps/contact/GROUPS.md "Contact requests"): asked from a member's sheet, answered in
+  // Requests (Chats) and the Market's Requests: one store, GET /api/market/requests (kind "group"), read whether or not the
+  // Market is on. GA: received and sent, read at most every 30 s.
+  const GA = { got: null, sent: [], at: 0 };
+  async function groupAsksNow(force = false) {
+    if (!force && GA.got && Date.now() - GA.at < 30000) return;
+    GA.at = Date.now();
+    try {
+      const [a, b] = await Promise.all([backend.call('GET', '/api/market/requests'), backend.call('GET', '/api/market/requests?sent=1')]);
+      GA.got = (a?.requests ?? []).filter((r) => r.kind === 'group'); GA.sent = (b?.sent ?? []).filter((r) => r.kind === 'group');
+    } catch { GA.got ??= []; }
+  }
+  const groupAsksWaiting = () => (GA.got ?? []).filter((r) => r.state === 'pending');
+  const groupAsksAgain = async () => { GA.at = 0; MK.reqAt = 0; await groupAsksNow(true); await marketReqs(true); };
+  /** May I ask this member of a home group to be a contact (the group's `requests`: all, admins, off)? Not a contact already. */
+  const canAskIn = (g, m) => Boolean(m) && g.status === 'member' && !m.me && !m.contact && !contactBy(m.did)
+    && ((g.settings?.requests ?? 'all') === 'all' || (g.settings?.requests === 'admins' && adminOf(g)));
+  /** My request to this member still waiting (one in 7 days). */
+  const askedOf = (m) => GA.sent.find((x) => x.seller === m.did && x.state === 'sent') ?? null;
+  /** A member sheet's row: Request contact, or that one waits. */
+  function askRow(g, gid, m) {
+    const w = askedOf(m);
+    if (w) return row({ compact: true, start: icon('clock'), title: t('Request sent'), sub: t('Waiting for their answer · ends {when}', { when: inDays(w.exp) }), attrs: { 'data-ask-sent': m.did } });
+    return row({ compact: true, start: icon('people'), title: t('Request contact'), sub: t('They answer within 7 days'), attrs: { 'data-ask': m.did }, onclick: () => closeSheet().then(() => askSheet(g, gid, m)) });
+  }
+  /** What the request says before it goes: who sees what, then Send. */
+  function askSheet(g, gid, m) {
+    const say = h('div');
+    const send = async () => {
+      put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Sending…')));
+      try {
+        await backend.call('POST', `/api/groups/${gid}/request`, { member: m.did });
+        await closeSheet(); toast(t('Request sent · 7 days')); await groupAsksAgain(); await refresh();
+      } catch (e) { put(say, inlineError(HOME_SAY[e?.check] ? { message: t(HOME_SAY[e.check]) } : e)); }
+    };
+    sheet({ title: t('Ask {name} to be a contact?', { name: memberName(m) }), lead: t('They see your name, your four words and that you are both in {group}. They have 7 days to answer.', { group: g.name }),
+      body: [h('div', { class: 'pad stack', 'data-ask-sheet': m.did }, say, btn(t('Send request'), send, { kind: 'pri' }), h('p', { class: 'help' }, t('Accepted, you chat. Declined, they stay a member you cannot ask again for 7 days.')))] });
+  }
+  /** A request received from a group: a row of Requests; it opens the request's sheet. */
+  const groupAskRow = (r) => row({ start: avatar(r.agent ? 'agent' : 'person', reqWho(r)), title: reqHead(r), subCls: 'wrap', sub: [wordsLine(r.words), t('Answer {when}', { when: inDays(r.exp) })].join(' · '),
+    chev: true, attrs: { 'data-group-ask': r.id }, onclick: () => requestReceived(r) });
+
   // ---- Requests: received (Accept, Decline, Block) and sent (their state)
-  const reqWho = (r) => contactBy(r.did)?.name ?? words4(r.words).join(' ');
-  const reqHead = (r) => (r.kind === 'want' ? t('{who} offers your {title} at {price}', { who: reqWho(r), title: r.title, price: money(r.gross, r.currency) }) : t('{who} wants your {title} at {price}', { who: reqWho(r), title: r.title, price: money(r.gross, r.currency) }));
+  const reqWho = (r) => contactBy(r.did)?.name ?? (r.kind === 'group' && r.name ? r.name : words4(r.words).join(' '));
+  const reqHead = (r) => (r.kind === 'group' ? t('{who}, from the group {group}, wants to be a contact', { who: reqWho(r), group: r.group_name }) : r.kind === 'want' ? t('{who} offers your {title} at {price}', { who: reqWho(r), title: r.title, price: money(r.gross, r.currency) }) : t('{who} wants your {title} at {price}', { who: reqWho(r), title: r.title, price: money(r.gross, r.currency) }));
   const SENT_WORD = { sent: t.k('Waiting for their answer'), paired: t.k('Accepted: the chat is open'), refused: t.k('Declined'), no_answer: t.k('No answer in 7 days') };
   function requestReceived(r) {
     const say = h('div');
@@ -8607,7 +10645,7 @@
       put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', what === 'accept' ? t('Accepting…') : t('Sending…')));
       try {
         const x = await backend.call('POST', '/api/market/requests/answer', { id: r.id, answer: what });
-        MK.reqAt = 0; await closeSheet(); await marketReqs(true);
+        MK.reqAt = 0; await closeSheet(); await marketReqs(true); if (r.kind === 'group') await groupAsksAgain();
         if (what === 'accept') return go('market-pairing', x?.did ?? r.did);
         toast(what === 'block' ? t('Blocked: their requests never reach you again') : x?.told ? t('Declined: they were told') : t('Declined'));
         return refresh();
@@ -8616,12 +10654,13 @@
     const block = async () => {
       await closeSheet();
       if (await ask({ title: t('Block {who}?', { who: reqWho(r) }), text: t('Their requests never reach you again.'), yes: t('Block'), no: t('Cancel') })) {
-        try { await backend.call('POST', '/api/market/requests/answer', { id: r.id, answer: 'block' }); MK.reqAt = 0; await marketReqs(true); toast(t('Blocked: their requests never reach you again')); } catch (e) { S.note = e; }
+        try { await backend.call('POST', '/api/market/requests/answer', { id: r.id, answer: 'block' }); MK.reqAt = 0; await marketReqs(true); if (r.kind === 'group') await groupAsksAgain(); toast(t('Blocked: their requests never reach you again')); } catch (e) { S.note = e; }
         await refresh();
       }
     };
-    const fresh = relayNow() - r.at <= 60;
-    sheet({ title: reqHead(r), body: [h('div', { class: 'pad stack', 'data-mk-received': r.id }, h('p', { class: 'wline' }, wordsLine(r.words)),
+    // A group's request: no reply topic held, so a decline is never told.
+    const fresh = r.kind !== 'group' && relayNow() - r.at <= 60;
+    sheet({ title: reqHead(r), body: [h('div', { class: 'pad stack', 'data-mk-received': r.id }, h('p', { class: 'wline' }, wordsLine(r.words)), trustRow(r.did, reqWho(r), t('Their trust inputs')),
       h('p', { class: 'help' }, [r.settle ? t(SETTLES.find(([x]) => x === r.settle)?.[1] ?? r.settle) : null, t('Answer {when}', { when: inDays(r.exp) })].filter(Boolean).join(' · ')),
       say, btn(t('Accept'), () => answer('accept'), { kind: 'pri' }), btn(t('Decline'), () => answer('decline')),
       h('p', { class: 'help' }, fresh ? t('Declined now, they are told. After the first minute a decline stays quiet.') : t('A decline stays quiet: they see no answer.')),
@@ -8642,8 +10681,8 @@
           : h('div', { class: 'list' }, empty(t('No requests waiting'), t('Buyers who find your listings ask here. You have 7 days to answer each.'), btn(t('Add a listing'), () => newListing(), { kind: 'pri' }))),
         done.length ? [sec(t('Accepted')), list(done.map((r) => row({ start: avatar('person', reqWho(r)), title: reqHead(r), subCls: 'wrap', sub: contactBy(r.did) ? t('Paired: open the chat') : t('Pairing…'), chev: true, onclick: () => (contactBy(r.did) ? go('chat', r.did) : go('market-pairing', r.did)) })))] : null,
         sec(t('Sent')),
-        sent.length ? list(sent.map((x) => row({ start: avatar('person', x.name), title: t('{title} from {name}', { title: x.title, name: x.name }), subCls: 'wrap', attrs: { 'data-mk-sent-row': x.state },
-          sub: [money(x.gross, x.currency), t(SENT_WORD[x.state] ?? x.state), x.state === 'sent' ? t('Answer {when}', { when: inDays(x.exp) }) : null].filter(Boolean).join(' · '), chev: x.state === 'paired' && Boolean(contactBy(x.seller)),
+        sent.length ? list(sent.map((x) => row({ start: avatar('person', x.name), title: x.kind === 'group' ? t('{name}, in {group}', { name: x.name, group: x.group_name }) : t('{title} from {name}', { title: x.title, name: x.name }), subCls: 'wrap', attrs: { 'data-mk-sent-row': x.state },
+          sub: [x.kind === 'group' ? null : money(x.gross, x.currency), t(SENT_WORD[x.state] ?? x.state), x.state === 'sent' ? t('Answer {when}', { when: inDays(x.exp) }) : null].filter(Boolean).join(' · '), chev: x.state === 'paired' && Boolean(contactBy(x.seller)),
           onclick: x.state === 'paired' && contactBy(x.seller) ? () => go('chat', x.seller) : null })))
           : h('div', { class: 'list' }, empty(t('Nothing sent yet'), t('Ask a seller from a listing: Request contact.'), btn(t('Search the market'), () => go('market-search'), { kind: 'pri' }))));
     };
@@ -8654,7 +10693,7 @@
     mount(page({ title: t('Pairing…'), body: [body] }));
     return () => {
       if (contactBy(did)) { void swap('chat', did); return; }
-      const r = (MK.reqs ?? []).find((x) => x.did === did);
+      const r = [...(MK.reqs ?? []), ...(GA.got ?? [])].find((x) => x.did === did);
       put(body, h('div', { class: 'pad stack center' }, h('p', { class: 'lead', role: 'status' }, spinner(), ' ', t('Pairing with {who}…', { who: r ? reqWho(r) : t('them') })),
         h('p', { class: 'help' }, t('The chat opens here by itself. It also shows under Chats once paired.')), btn(t('Back to requests'), () => back())));
     };
@@ -8664,7 +10703,7 @@
   screen('set-market', {}, () => {
     const body = h('div');
     mount(page({ title: t('Market'), body: [body] }));
-    if (marketOn()) void marketNow(true).then(refresh);
+    if (marketOn()) void marketNow(true).then(() => hiddenNow()).then(refresh);
     return () => {
       const on = marketOn(), st = MK.cat;
       put(body, h('div', { class: 'list' }, toggle(t('Market for {profileName}', { profileName: profileName() }), on ? t('On') : t('Off'), on, (x) => { setMarket(x); if (x) void marketNow(true).then(() => marketReqs(true)).then(refresh); else void refresh(); })),
@@ -8672,7 +10711,219 @@
           h('p', { class: 'help' }, t('Off: no Market tab. What you published stays found until you unpublish it.'))),
         on ? [list(row({ compact: true, start: icon('bag'), title: t('My listings'), sub: st ? (st.published ? t('Published') : t('Not published')) : null, chev: true, onclick: () => home('market') }),
           row({ compact: true, start: icon('people'), title: t('Requests'), sub: pendingN() ? t.n(pendingN(), '{n} waits for your answer', '{n} wait for your answer') : null, chev: true, onclick: () => go('market-requests') }),
-          row({ compact: true, start: icon('pen'), title: t('Your shop'), sub: setupOf()?.name ?? t('Not set up yet'), chev: true, onclick: () => go('market-setup', setupOf()?.name ? {} : { then: 'offer' }) }))] : null);
+          row({ compact: true, start: icon('pen'), title: t('Your shop'), sub: setupOf()?.name ?? t('Not set up yet'), chev: true, onclick: () => go('market-setup', setupOf()?.name ? {} : { then: 'offer' }) }),
+          row({ compact: true, start: icon('list'), title: t('Hidden'), sub: MK.hidden ? hiddenSub() : t('Listings and sellers you hid'), chev: true, onclick: () => go('market-hidden'), attrs: { 'data-set-hidden': '' } }))] : null);
+    };
+  });
+  const hiddenSub = () => { const n = MK.hidden.entries.length, m = MK.hidden.sellers.length; return n + m ? [n ? t.n(n, '{n} listing', '{n} listings') : null, m ? t.n(m, '{n} seller', '{n} sellers') : null].filter(Boolean).join(' · ') : t('None'); };
+  // ---- Settings → Market → Hidden: what Never show this listing again and Hide this seller keep out, each with Show again
+  screen('market-hidden', {}, () => {
+    const body = h('div');
+    mount(page({ title: t('Hidden'), body: [body] }));
+    void hiddenNow().then(refresh);
+    return () => {
+      const x = MK.hidden;
+      if (!x && MK.hiddenErr) { put(body, h('div', { class: 'card warn' }, inlineError(MK.hiddenErr), h('div', { class: 'btns' }, btn(t('Try again'), () => hiddenNow().then(refresh))))); return; }
+      if (!x) { put(body, h('p', { class: 'pad help', role: 'status' }, spinner(), ' ', t('Loading…'))); return; }
+      if (!x.entries.length && !x.sellers.length) {
+        put(body, h('div', { class: 'list', 'data-mk-hidden-empty': '' }, empty(t('Nothing hidden'), t('Hold a match card, or tap its ⋯, to hide a listing or a seller. They show here, to show them again.'), btn(t('Back to Market'), () => home('market'), { kind: 'pri' }))));
+        return;
+      }
+      const again = (y) => { const b = tbtn(t('Show again'), () => unhideIt(y)); b.setAttribute('aria-label', t('Show {what} again', { what: y.title || y.name || words4(y.words)[0] || '' })); return b; };
+      put(body, h('p', { class: 'pad help' }, t('Kept out of Matches today and Search, on all your devices. Hiding is not blocking: messages still come.')),
+        x.entries.length ? [sec(t('Listings')), list(x.entries.map((y) => row({ compact: true, title: y.title || t('A listing'), sub: [y.name, wordsLine(y.words)].filter(Boolean).join(' · '), end: again(y), attrs: { 'data-mk-hidden-entry': `${y.did} ${y.entry}` } })))] : null,
+        x.sellers.length ? [sec(t('Sellers')), list(x.sellers.map((y) => row({ compact: true, start: avatar('person', y.name || '?'), title: y.name || words4(y.words)[0] || '', sub: wordsLine(y.words), end: again(y), attrs: { 'data-mk-hidden-seller': y.did } })))] : null);
+    };
+  });
+
+  // ================================================================ STORAGE (design/storage.md; UI-API.md "Storage")
+  // Settings → Storage (Settings pattern: this device's totals by kind, the chats by size, the auto-rules, Delete for both),
+  // a chat's storage (Detail: its breakdown, Free space…, its own rule) from there or Chat settings → Storage. Freeing takes
+  // the bytes only: the messages stay, each with a stub and Get again. Deleting a message or a chat has three scopes: this
+  // device, all my devices, everywhere (only with Delete for both on). Destructive steps are red, two taps, named by size.
+  const STO = { all: null, err: null, chat: new Map(), done: null };
+  const MEDIA_WORD = [['photos', t.k('Photos')], ['camera', t.k('Camera shots')], ['videos', t.k('Videos')], ['voice', t.k('Voice messages')], ['music', t.k('Music')], ['gifs', t.k('GIFs')], ['files', t.k('Files')], ['other', t.k('Other')]];
+  const KEEP_WORD = [[0, t.k('Forever')], [7, t.k('7 days')], [30, t.k('30 days')], [90, t.k('90 days')], [365, t.k('1 year')]];
+  const CAP_WORD = [[0, t.k('No limit')], [2, t.k('2 GB')], [5, t.k('5 GB')], [10, t.k('10 GB')], [20, t.k('20 GB')]];
+  /** Bytes as a phone's storage screen says them (1 GB = 10⁹ bytes). */
+  const bytesSay = (n) => (n < 1e3 ? t('{n} B', { n }) : n < 1e6 ? t('{round} KB', { round: Math.round(n / 1e3) }) : n < 1e9 ? t('{v} MB', { v: (n / 1e6).toFixed(n < 1e7 ? 1 : 0) }) : t('{v} GB', { v: (n / 1e9).toFixed(1) }));
+  const mediaOf = (m) => Object.values(m ?? {}).reduce((a, b) => a + b, 0);
+  async function storageNow() {
+    try { STO.all = await backend.call('GET', '/api/storage'); STO.err = null; } catch (e) { STO.err = e; }
+    return STO.all;
+  }
+  async function storageChat(did) {
+    try { STO.chat.set(did, await backend.call('GET', `/api/storage/chat?contact=${encodeURIComponent(did)}`)); } catch (e) { STO.chat.set(did, { err: e }); }
+    return STO.chat.get(did);
+  }
+  /** The breakdown of a device or a chat: messages, then each media kind that holds anything. */
+  const breakdown = (x, groups = 0) => list(row({ compact: true, start: icon('chat'), title: t('Messages'), end: bytesSay(x.messages) }),
+    MEDIA_WORD.filter(([k]) => x.media[k] > 0).map(([k, w]) => row({ compact: true, start: icon(k === 'music' ? 'music' : k === 'voice' ? 'mic' : k === 'camera' ? 'camera' : k === 'files' || k === 'other' ? 'file' : 'image'), title: t(w), end: bytesSay(x.media[k]), attrs: { 'data-sto-kind': k } })),
+    groups > 0 ? row({ compact: true, start: icon('people'), title: t('Group chats'), end: bytesSay(groups) }) : null);
+  /**
+   * Free space (step 2 of 2): what goes and where, named by its size; then the result in place. Its second part, "Also delete
+   * the messages", opens the chat's delete sheet (a chat only).
+   */
+  function freeSheet(did, bytes, name) {
+    const box = h('div', { class: 'pad stack' });
+    const run = async (where) => {
+      put(box, h('p', { class: 'waitline', role: 'status' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), t('Freeing…')));
+      try {
+        const r = await backend.call('POST', '/api/storage/free', { ...(did && { contact: did }), where });
+        STO.done = where === 'all' ? t('Freed {v} here. Your other devices free theirs when they next connect.', { v: bytesSay(r.freed) }) : t('Freed {v}', { v: bytesSay(r.freed) });
+        put(box, h('p', { class: 'ok', role: 'status', 'data-sto-freed': String(r.freed) }, STO.done), btn(t('Done'), () => closeSheet(), { kind: 'pri' }));
+        await storageNow(); if (did) await storageChat(did); await refresh();
+      } catch (e) { put(box, inlineError(e), btn(t('Close'), () => closeSheet())); }
+    };
+    put(box, h('p', { class: 'help' }, t('Photos, videos, voice messages and files go. The messages stay, each with a note and Get again. This cannot be undone.')),
+      btn(t('Free {v} on this {d}', { v: bytesSay(bytes), d: deviceWord() }), () => run('here'), { kind: 'danger' }),
+      btn(t('Free on all my devices'), () => run('all'), { kind: 'danger' }),
+      did ? tbtn(t('Also delete the messages…'), () => closeSheet().then(() => clearSheet(did, name))) : null,
+      btn(t('Cancel'), () => closeSheet()));
+    sheet({ title: did ? t('Free space in this chat') : t('Free space'), lead: did ? name : t('Every chat on this {v}', { v: deviceWord() }), body: [box] });
+  }
+  /** Delete a whole chat (Chat settings → Clear this chat; Storage's second step): three scopes. */
+  function clearSheet(did, name, here = null) {
+    const c = contactBy(did), on = c?.both === 'on';
+    const run = (where) => closeSheet().then(() => act(() => backend.call('POST', '/api/storage/delete', { contact: did, where }), () => { STO.chat.delete(did); toast(where === 'everywhere' ? t('Chat cleared on both sides.') : t('Chat cleared on all your devices.')); }));
+    sheet({ title: t('Clear this chat?'), lead: t('Every message with {name} and its files. This cannot be undone.', { name }), body: [list(
+      row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Clear on this {v}', { v: deviceWord() })), sub: t('Your other devices and {name} keep theirs', { name }), subCls: 'wrap', attrs: { 'data-clear': 'here' },
+        onclick: () => closeSheet().then(() => (here ? here() : act(() => backend.call('POST', '/api/storage/delete', { contact: did, where: 'here' }), () => toast(t('Chat cleared.'))))) }),
+      row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Clear on all my devices')), sub: t('{name} keeps theirs', { name }), subCls: 'wrap', attrs: { 'data-clear': 'all' }, onclick: () => run('all') }),
+      bothScopeRow(on, t('Clear everywhere'), t('Also on {name}\'s side', { name }), () => run('everywhere'), 'data-clear'))] });
+  }
+  /** "Everywhere": with consent on, a red row; off, the row greyed with the one line that says where it turns on. */
+  const bothScopeRow = (on, title, sub, fn, mark) => row({ compact: true, start: icon('trash'), title: on ? h('span', { class: 'danger' }, title) : title, sub: on ? sub : t('Needs Delete for both in Chat settings'), subCls: 'wrap',
+    onclick: on ? fn : undefined, cls: on ? '' : 'off', attrs: { [mark]: 'everywhere', 'aria-disabled': on ? 'false' : 'true' } });
+  /** A message held → Delete → the three scopes (design/storage.md). */
+  function deleteSheet(m, did) {
+    const c = contactBy(did), name = c?.name ?? '', on = c?.both === 'on';
+    const run = (where) => closeSheet().then(() => act(() => backend.call('POST', '/api/storage/delete', { contact: did, n: [m.n], where }), () => { S.msgsSeq = -1; toast(where === 'everywhere' ? t('Deleted on both sides') : where === 'all' ? t('Deleted on all your devices') : t('Deleted on this {v}', { v: deviceWord() })); }));
+    sheet({ title: t('Delete this message?'), lead: t('With its file, if it has one. This cannot be undone.'), body: [list(
+      row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete on this {v}', { v: deviceWord() })), sub: t('Your other devices and {name} keep it', { name }), subCls: 'wrap', attrs: { 'data-del': 'here' }, onclick: () => run('here') }),
+      row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete on all my devices')), sub: t('{name} keeps it', { name }), subCls: 'wrap', attrs: { 'data-del': 'all' }, onclick: () => run('all') }),
+      bothScopeRow(on, t('Delete everywhere'), t('Also on {name}\'s side', { name }), () => run('everywhere'), 'data-del'))] });
+  }
+  // Delete for both: one row in Chat settings, its words by state; each step a confirm that says what it allows.
+  const BOTH_WHAT = t.k('Once you both agree, either of you can delete any message of this chat on both sides. Either of you can switch it off at any time.');
+  const bothDo = (did, step, done) => act(() => backend.call('POST', '/api/storage/both', { contact: did, do: step }), () => { if (done) toast(done); });
+  async function bothAsk(c) {
+    if (await ask({ title: t('Ask {name} to turn on Delete for both?', { name: c.name }), text: t(BOTH_WHAT), yes: t('Ask {name}', { name: c.name }), danger: false })) void bothDo(c.did, 'propose', t('Asked {name}', { name: c.name }));
+  }
+  async function bothAllow(c) {
+    if (await ask({ title: t('Allow Delete for both?'), text: t(BOTH_WHAT), yes: t('Allow'), no: t('Not now'), danger: false })) void bothDo(c.did, 'accept', t('Delete for both is on'));
+  }
+  async function bothOff(c) {
+    if (await ask({ title: t('Switch off Delete for both?'), text: t('{name} is told. Nothing is deleted on their side until you both agree again.', { name: c.name }), yes: t('Switch off'), danger: false })) void bothDo(c.did, 'off', t('Delete for both is off'));
+  }
+  function bothRow(c) {
+    const st = c.both ?? 'off', mark = { 'data-both-row': st };
+    if (st === 'mine') return row({ compact: true, title: t('Delete for both'), sub: t('Asked {name}. Waiting for an answer.', { name: c.name }), subCls: 'wrap', end: tbtn(t('Cancel'), () => bothDo(c.did, 'off')), attrs: mark });
+    if (st === 'theirs') return row({ compact: true, title: t('Delete for both'), sub: t('{name} asks to turn it on', { name: c.name }), subCls: 'wrap', end: [tbtn(t('Decline'), () => bothDo(c.did, 'decline')), tbtn(t('Allow'), () => bothAllow(c))], attrs: mark });
+    const tg = toggle(t('Delete for both'), st === 'on' ? t('On: either of you can delete any message on both sides') : t('Off: deletes stay on your side'), st === 'on', (on, box) => { box.checked = !on; void (on ? bothAsk(c) : bothOff(c)); });
+    tg.setAttribute('data-both-row', st);
+    return tg;
+  }
+  /** Get again, my devices first (design/storage.md §6): nothing leaves them, so no confirm; the contact is the next step. */
+  function getAgain(m, did) {
+    void act(() => backend.call('POST', '/api/storage/again', { contact: did, n: m.n }), () => { S.msgsSeq = -1; });
+  }
+  /** The contact step, only on this tap: they see the request, so it asks first. */
+  async function askContact(m, did, name) {
+    const f = m.photo ?? m.voice ?? m.file;
+    if (!(await ask({ title: t('Ask {name} for it again?', { name }), text: t('{name} sees your request for {file} and may send it again.', { name, file: f?.name ?? t('this file') }), yes: t('Ask {name}', { name }), danger: false }))) return;
+    void act(() => backend.call('POST', '/api/storage/again', { contact: did, n: m.n, where: 'contact' }), (r) => { S.msgsSeq = -1; toast(t('Asked {name}', { name: r.from })); });
+  }
+  /** A freed media's stub: what it was, "Removed from this phone", then where Get again stands:
+   *  Get again → "Asking your other devices…" → back in place, or "No copy on your devices" → Ask bo (confirmed) → asked. */
+  function freedBubble(m, did, name) {
+    const f = m.photo ?? m.voice ?? m.file, st = m.get_again, standby = Boolean(S.snap?.standby);
+    const say = (text, attrs = {}) => h('small', { class: 'help', ...attrs }, text);
+    const askBtn = () => (standby ? say(t('Ask {name} on {seat}', { name, seat: seatOf() })) : h('div', { class: 'btns' }, tbtn(t('Ask {name}', { name }), () => askContact(m, did, name))));
+    const tail = st === 'devices_asked' ? say(t('Asking your other devices…'), { role: 'status', 'data-again-st': st })
+      : st === 'devices_none' ? [say(t('No copy on your devices'), { role: 'status', 'data-again-st': st }), m.get_again_silent ? say(t.n(m.get_again_silent, '{n} of your devices did not answer', '{n} of your devices did not answer'), { 'data-again-silent': String(m.get_again_silent) }) : null, askBtn()]
+        : st === 'asked' ? say(t('Asked {name} for it', { name }), { role: 'status', 'data-again-st': st })
+          : st === 'none' ? say(t('No copy left: {name} did not send it', { name }), { 'data-no-copy': '', 'data-again-st': st })
+            : m.get_again_where === 'contact' ? askBtn()
+              : h('div', { class: 'btns' }, tbtn(t('Get again'), () => getAgain(m, did)));
+    return h('div', { class: `msg ${m.dir} freed`, 'data-freed': String(m.n) },
+      h('b', null, m.voice ? t('Voice message') : m.photo ? t('Photo') : f.name),
+      h('small', { class: 'help' }, [t('Removed from this {v}', { v: deviceWord() }), f.size ? bytesSay(f.size) : null].filter(Boolean).join(' · ')),
+      tail,
+      h('span', { class: 'meta' }, hhmm(m.at)));
+  }
+  const BOTH_IN = { propose: t.k('{name} asks to turn on Delete for both'), accept: t.k('{name} turned on Delete for both'), decline: t.k('{name} declined Delete for both'), off: t.k('{name} switched off Delete for both'), clear: t.k('{name} cleared this chat for both') };
+  const BOTH_OUT = { propose: t.k('You asked {name} to turn on Delete for both'), accept: t.k('You turned on Delete for both'), decline: t.k('You declined Delete for both'), off: t.k('You switched off Delete for both'), clear: t.k('You cleared this chat for both') };
+  /** A Delete for both line, centred; their proposal still open: Allow and Decline on it (a standby: answered on the seat). */
+  function bothLine(m, c) {
+    const b = m.both, name = c.name, n = b.n ?? 0;
+    const text = b.do === 'delete' ? (m.dir === 'in' ? t.n(n, '{name} deleted {n} message for both', '{name} deleted {n} messages for both', { name }) : t.n(n, 'You deleted {n} message for both', 'You deleted {n} messages for both'))
+      : t((m.dir === 'in' ? BOTH_IN : BOTH_OUT)[b.do] ?? BOTH_IN.off, { name });
+    const open = m.dir === 'in' && b.do === 'propose' && c.both === 'theirs';
+    return h('div', { class: 'callline both', 'data-both': b.do }, icon('trash'), h('span', null, text),
+      open ? (S.snap?.standby ? h('small', { class: 'help', 'data-answer-on': '' }, t('Answer on {seat}', { seat: seatOf() })) : h('span', { class: 'btns' }, tbtn(t('Allow'), () => bothAllow(c)), tbtn(t('Decline'), () => bothDo(c.did, 'decline')))) : null, h('span', { class: 'meta' }, hhmm(m.at)));
+  }
+  /** A contact's Get again request: Send it or Decline; no copy here: say so (the same "none" as a decline). A standby: answered on the seat. */
+  function againCard(m, c) {
+    const a = m.again, file = a.name ?? t('a file'), answer = (send) => act(() => backend.call('POST', '/api/storage/again/answer', { contact: c.did, n: m.n, send }), () => { S.msgsSeq = -1; });
+    const end = a.state === 'sent' ? h('p', { class: 'help', 'data-state': '' }, t('Sent again')) : a.state === 'declined' ? h('p', { class: 'help', 'data-state': '' }, t('Not sent'))
+      : S.snap?.standby ? h('p', { class: 'help', 'data-answer-on': '' }, t('Answer on {seat}', { seat: seatOf() }))
+      : a.have ? h('div', { class: 'btns' }, btn(t('Send it'), () => answer(true), { kind: 'pri' }), btn(t('Decline'), () => answer(false)))
+        : [h('p', { class: 'help' }, t('This {v} has no copy of it.', { v: deviceWord() })), h('div', { class: 'btns' }, btn(t('Tell {name}', { name: c.name }), () => answer(false)))];
+    return h('div', { class: 'msg in prompt', 'data-again': String(m.n) }, h('p', null, t('{name} asks for {file} again', { name: c.name, file })), end, h('span', { class: 'meta' }, hhmm(m.at)));
+  }
+  const DAYS_SAY = (d) => (d === 'forever' ? t('Forever') : d === 'rules' ? null : t('{n} days', { n: d }));
+  // ---- Settings → Storage
+  screen('set-storage', {}, () => {
+    const body = h('div');
+    mount(page({ title: t('Storage'), body: [body] }));
+    STO.done = null;
+    void storageNow().then(refresh);
+    return () => {
+      const x = STO.all;
+      if (!x && STO.err) { put(body, h('div', { class: 'card warn' }, inlineError(STO.err), h('div', { class: 'btns' }, btn(t('Try again'), () => storageNow().then(refresh))))); return; }
+      if (!x) { put(body, h('p', { class: 'pad help', role: 'status' }, spinner(), ' ', t('Loading…'))); return; }
+      const media = mediaOf(x.here.media), keepSel = select(t('Keep media'), KEEP_WORD.map(([v, w]) => [String(v), t(w)]), String(x.rules.days)), capSel = select(t('Size limit'), CAP_WORD.map(([v, w]) => [String(v), t(w)]), String(x.rules.cap));
+      const setRule = (k, el) => el.addEventListener('change', () => act(() => backend.call('POST', '/api/storage/rules', { [k]: Number(el.value) }), () => storageNow()));
+      setRule('days', keepSel); setRule('cap', capSel);
+      put(body,
+        h('div', { class: 'pad' }, h('p', { class: 'lead', 'data-sto-total': String(x.here.total) }, t('{v} on this {d}', { v: bytesSay(x.here.total), d: deviceWord() })), STO.done ? h('p', { class: 'ok', role: 'status' }, STO.done) : null),
+        breakdown(x.here, x.here.groups),
+        !x.can_free ? h('p', { class: 'pad help' }, t('This computer keeps files where they were saved: delete them there.'))
+          : media > 0 ? h('div', { class: 'pad' }, btn(t('Free space…'), () => freeSheet(null, media), { kind: 'danger', ic: 'trash' })) : null,
+        sec(t('Chats')),
+        list(x.chats.map((c) => row({ compact: true, start: avatar('person', c.name, null, c.did), title: c.name, sub: [bytesSay(c.total), c.files ? t.n(c.files, '{n} file', '{n} files') : null, DAYS_SAY(c.keep)].filter(Boolean).join(' · '), chev: true,
+          attrs: { 'data-sto-chat': c.did }, onclick: () => go('storage-chat', c.did) })))
+          ?? h('p', { class: 'pad help' }, t('No chats yet.')),
+        sec(t('Free media by itself')),
+        h('div', { class: 'pad stack' }, field(t('Keep media'), keepSel), field(t('Size limit'), capSel, t('Oldest media goes first. Messages stay, each with a note. A chat can keep its own rule.'))),
+        x.last ? h('p', { class: 'pad help', 'data-sto-last': '' }, t('Last freed by itself: {v}, {when}', { v: bytesSay(x.last.freed), when: when(x.last.at) })) : null,
+        sec(t('Delete for both')),
+        h('p', { class: 'pad help' }, t('Off for every chat until you and the other person both turn it on in Chat settings. Then either of you can delete any message of that chat on both sides.')),
+        list(x.both.map((b) => row({ compact: true, start: avatar('person', b.name, null, b.did), title: b.name, sub: b.state === 'on' ? t('On') : b.state === 'mine' ? t('Waiting for {name}', { name: b.name }) : t('{name} asks', { name: b.name }), chev: true,
+          attrs: { 'data-sto-both': b.did }, onclick: () => go('chat-info', b.did) }))));
+    };
+  });
+  // ---- A chat's storage: its breakdown, Free space…, its own rule (from Settings → Storage or Chat settings → Storage)
+  screen('storage-chat', {}, (did) => {
+    const body = h('div');
+    mount(page({ title: t('Storage'), body: [body] }));
+    STO.done = null;
+    void Promise.all([storageChat(did), STO.all ? null : storageNow()]).then(refresh);
+    return () => {
+      const x = STO.chat.get(did);
+      if (x?.err) { put(body, h('div', { class: 'card warn' }, inlineError(x.err))); return; }
+      if (!x) { put(body, h('p', { class: 'pad help', role: 'status' }, spinner(), ' ', t('Loading…'))); return; }
+      const media = mediaOf(x.media), canFree = STO.all?.can_free !== false, rule = STO.all?.rules?.days ?? 0;
+      const keepSel = select(t('Keep this chat\'s media'), [['rules', rule ? t('As in Storage ({v})', { v: DAYS_SAY(rule) }) : t('As in Storage (forever)')], ['forever', t('Forever')], ...KEEP_WORD.filter(([v]) => v).map(([v, w]) => [String(v), t(w)])], String(x.keep));
+      keepSel.addEventListener('change', () => act(() => backend.call('POST', '/api/storage/keep', { contact: did, keep: /^\d+$/.test(keepSel.value) ? Number(keepSel.value) : keepSel.value }), () => storageChat(did)));
+      put(body,
+        h('div', { class: 'pad' }, h('h3', null, x.name), h('p', { class: 'lead', 'data-sto-chat-total': String(x.total) }, t('{v} on this {d}', { v: bytesSay(x.total), d: deviceWord() })),
+          x.freed ? h('p', { class: 'help' }, t.n(x.freed, '{n} file removed from this {v}', '{n} files removed from this {v}', { v: deviceWord() })) : null, STO.done ? h('p', { class: 'ok', role: 'status' }, STO.done) : null),
+        breakdown(x),
+        canFree && media > 0 ? h('div', { class: 'pad' }, btn(t('Free space…'), () => freeSheet(did, media, x.name), { kind: 'danger', ic: 'trash' })) : null,
+        h('div', { class: 'pad stack' }, field(t('Keep this chat\'s media'), keepSel, t('Its own rule, over the one in Storage.'))),
+        contactBy(did) ? list(row({ compact: true, start: icon('gear'), title: t('Chat settings'), chev: true, onclick: () => go('chat-info', did) })) : null);
     };
   });
 
@@ -8691,7 +10942,6 @@
   }
   const VIS_PF = [['public', t.k('Everyone with my code or link')], ['contacts', t.k('My contacts')], ['private', t.k('Only me')]];
   const visRank = (v) => VIS_PF.findIndex(([x]) => x === v);
-  const deviceWord = () => (LOCAL || SHELL ? 'phone' : 'computer');
   const visHelp = (v) => (v === 'public' ? t('Everyone also learns when this {v} is online.', { v: deviceWord() }) : v === 'contacts' ? t('Your paired contacts, while this {v} is online.', { v: deviceWord() }) : t('Nobody else. It stays on this {v}.', { v: deviceWord() }));
   /** Who sees this: a select of the three (at most as wide as `cap`), its cost said under it. → { node, el }. */
   function visPicker(value, onChange, cap = 'public') {
@@ -9041,7 +11291,7 @@
       put(body, noteCard(), head,
         h('div', { class: 'pf-head' }, coverFrame(p.cover, pr.mine ? null : did),
           h('div', { class: 'pad ident' }, pfAvatar(p.avatar, p.name || name, 'lg'), h('h2', { class: 'pf-name' }, p.name || name), h('p', { class: 'wline' }, wordsLine(pr.words)),
-            h('div', { class: 'pf-badges' }, badge, c ? h('span', { class: 'tag' }, t('Contact')) : null, pr.kept ? h('span', { class: 'tag' }, t('Kept')) : null))),
+            h('div', { class: 'pf-badges' }, badge, pr.mine ? null : trustBtn(did, p.name || name), c ? h('span', { class: 'tag' }, t('Contact')) : null, pr.kept ? h('span', { class: 'tag' }, t('Kept')) : null))),
         p.about ? h('div', { class: 'pad mk-text' }, msgText(p.about)) : null,
         p.links.length ? list(p.links.map((l) => h('a', { class: 'row compact', href: l.url, target: '_blank', rel: 'noopener noreferrer nofollow', 'data-pf-url': l.url }, h('span', { class: 'mid' }, h('b', null, l.label), h('small', null, hostOf(l.url))), icon('ext')))) : null,
         h('div', { class: 'btabs pf-tabs', role: 'tablist', 'aria-label': t('Profile parts') }, [['story', t('Story')], ['haves', t('Haves')], ['wants', t('Wants')]].map(([k, l]) =>
@@ -9076,7 +11326,8 @@
   async function poll() {
     if (polling) return;
     polling = true;
-    try { S.snap = await backend.call('GET', `/api/state?since=${S.snap?.seq ?? 0}`); S.fatal = null; } catch (e) { S.fatal = e; }
+    const asked = Date.now();
+    try { S.snap = await backend.call('GET', `/api/state?since=${S.snap?.seq ?? 0}`); S.fatal = null; N.snapAt = asked; } catch (e) { S.fatal = e; }
     if (!S.fatal) await walletMirror();
     if (!S.fatal) { try { await callPoll(); } catch {} }
     if (!S.fatal && marketOn() && MARKET_POLL.has(S.view)) { try { await marketReqs(); } catch {} }
@@ -9094,6 +11345,7 @@
       return;
     }
     if (S.held) { S.held = false; await render(); return; }
+    if (!S.fatal && !S.pendSent) { S.pendSent = true; void pendFlush(); }   // Read as seen: the marks a page before this one sent unanswered
     await refresh(true);
     // A start by a notification's tap: its chat, now that the state is here.
     if (S.snap && N.openAfter) { const tx = N.openAfter; N.openAfter = null; await openTag(tx); }

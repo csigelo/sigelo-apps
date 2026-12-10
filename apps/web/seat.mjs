@@ -521,6 +521,7 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
           fail(409, KEEP_ONLY, `${x.typ}${x.typ === 'call' && x.page !== undefined ? ' {page}' : ''} from ${d.name}, a backup-only device: refused`);
         }
         if (x.typ === 'call') continue;   // the page's Line took those (a standby's ring answer, its page beacon)
+        if (x.typ === 'file-ask' || x.typ === 'file-have') continue;   // Get again among my devices: the page's (design/storage.md §6)
         if (x.typ === 'sync' || x.typ === 'state-ask') {
           if (d.revoked !== undefined) fail(409, 'device_revoked', `${x.typ} from ${d.name}, revoked: ignored`);
           recs.push(m);

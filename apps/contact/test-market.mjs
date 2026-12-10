@@ -5,10 +5,13 @@
 // carrier holds the ask topic, not after it stops nor outside its hours; renews; hits the row cap; a buyer searches by
 // words (any language) and by code, gets the catalog sealed to its key and verified, fetches a picture by hash; a blocked
 // DID gets no answer; a contact request carries the buyer's own long code: accepted, the two pair at tier friend and the
-// entry line arrives; another declined within 60 s (seen as refused); another lapses after 7 days.
+// entry line arrives; another declined within 60 s (seen as refused); another lapses after 7 days. Visibility: a public
+// entry pointed and served to anyone, a contacts one never pointed and served to a contact only (Unpublish keeps it), a
+// private one never; the profile's Haves the same. The daily match: a want meets an offer inside its bound and not outside,
+// an offer a want; contacts-only entries through a known topic; Dismiss kept for good; the asks spread under the brake.
 //   node apps/contact/test-market.mjs   → ALL PASS (n)
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,6 +20,7 @@ import { ml_kem768_x25519 as xwing } from '@noble/post-quantum/hybrid.js';
 import * as U from './unspsc.mjs';
 import * as C from './catalog.mjs';
 import * as M from './market.mjs';
+import * as PR from './profile.mjs';
 import { signStatement } from './statement.mjs';
 import { VAT_STD, vatOf } from './vat.mjs';
 
@@ -33,7 +37,7 @@ const report = () => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(50); } return Boolean(await cond()); };
 
-const CREATED = '2026-10-01T00:00:00Z', DAY = 86400;
+const CREATED = '2026-10-01T00:00:00Z', DAY = 86400, BRAKE_GAP = 700;
 let now = Date.parse('2026-11-13T10:00:00Z') / 1000;
 const seed = (l) => new Uint8Array(createHash('sha256').update(`sigelo-market-test/0 ${l}`).digest());
 function agent(label) {
@@ -147,6 +151,96 @@ const jpeg = (n, fill = 7) => { const b = new Uint8Array(n).fill(fill); b.set([0
   ok(checkOf(() => M.checkAnswer({ v: M.ANSWER_V, catalog: cat, statement: stB }, cat.ask, now)) === 'market_catalog', 'signed by another identity than the catalog names: refused');
   ok(checkOf(() => M.checkAnswer({ v: M.ANSWER_V, catalog: cat, statement: st }, 'k/' + 'b'.repeat(32), now)) === 'market_catalog', 'served on another ask topic: refused');
   ok(checkOf(() => M.checkAnswer({ v: M.ANSWER_V, catalog: cat, statement: st.replace(/.$/, (x) => (x === 'A' ? 'B' : 'A')) }, cat.ask, now)) === 'market_catalog', 'the signature line changed: refused');
+
+  // Visibility, offline: the catalog's default, each entry's own, the views served.
+  const pub = C.checkEntry({ ...e, id: 'pub1', vis: 'public' }), con = C.checkEntry({ ...e, id: 'con1', vis: 'contacts' }), prv = C.checkEntry({ ...e, id: 'prv1', vis: 'private' }), def = C.checkEntry({ ...e, id: 'def1' });
+  ok(checkOf(() => C.checkEntry({ ...e, vis: 'friends' })) === 'market_catalog' && C.visOf(def, {}) === 'public' && C.visOf(def, { visibility: 'contacts' }) === 'contacts' && C.visOf(prv, { visibility: 'public' }) === 'private',
+    'vis: public, contacts or private; absent → the catalog\'s visibility, else public');
+  const vc = { ...cat, entries: [pub, con, prv, def] };
+  ok(checkOf(() => C.checkCatalog({ ...vc, visibility: 'contacts' })) === 'accepted' && checkOf(() => C.checkCatalog({ ...vc, visibility: 'all' })) === 'market_catalog', 'a catalog\'s visibility: one of the three');
+  const ids = (v) => (v?.entries ?? []).map((x) => x.id).join();
+  ok(ids(C.viewFor(vc, 'public')) === 'pub1,def1' && ids(C.viewFor(vc, 'contacts')) === 'pub1,con1,def1', 'viewFor: anyone sees the public entries, a contact the contacts ones too, nobody the private one');
+  ok(C.viewFor(vc, 'contacts').entries.find((x) => x.id === 'con1').vis === 'contacts' && !('vis' in C.viewFor(vc, 'contacts').entries[0]) && checkOf(() => C.checkCatalog(C.viewFor({ ...vc, visibility: 'contacts' }, 'contacts'))) === 'accepted'
+    && !('visibility' in C.viewFor({ ...vc, visibility: 'contacts' }, 'contacts')), 'a served view: vis only as "contacts", no visibility, still a valid catalog');
+  ok(ids(C.viewFor({ ...vc, visibility: 'contacts' }, 'public')) === 'pub1' && ids(C.viewFor(vc, 'contacts', { published: false })) === 'con1' && C.viewFor(vc, 'public', { published: false }) === null,
+    'the catalog default contacts: an entry without vis is a contacts one; unpublished, a contact still gets the contacts entries, anyone else nothing');
+  // The match's rules: the bound, the related classes, the entry's version.
+  const offer = { kind: 'offer', gross: '1890' }, want = (max) => ({ kind: 'want', ...(max && { gross_max: max }) });
+  ok(M.inBound(want('2000'), 'EUR', offer, 'EUR') && M.inBound(want('1890'), 'EUR', offer, 'EUR') && !M.inBound(want('1889'), 'EUR', offer, 'EUR') && !M.inBound(want('2000'), 'EUR', offer, 'USD') && M.inBound(want(), 'EUR', offer, 'USD'),
+    'inBound: gross_max ≥ gross in one currency; no gross_max: any price');
+  ok(M.related('unspsc:50201706', 'unspsc:50201799') && M.related('unspsc:50201706', 'unspsc:50200000') && M.related('unspsc:50200000', 'unspsc:50201706') && !M.related('unspsc:50201706', 'unspsc:50211500'),
+    'related: one class, or a family over it; another class: no');
+  ok(/^[0-9a-f]{12}$/.test(M.entryRev(pub)) && M.entryRev(pub) === M.entryRev({ ...pub }) && M.entryRev(pub) !== M.entryRev({ ...pub, gross: '1990' }), 'entryRev: 12 hex of the entry, another when it changes');
+}
+// ================================================================ exclude words; the market between the operator's devices (no relay)
+{
+  const x = (title, text, i18n) => ({ title, ...(text && { text }), ...(i18n && { i18n }) }), ex = (ws, e) => M.excluded({ exclude: ws }, e);
+  ok(!ex(['tea'], x('Steam cleaner')) && !ex(['tea'], x('Instead of coffee')) && ex(['tea'], x('Green TEAS, loose')) && ex(['teas'], x('Black tea')), 'exclude: whole words, a trailing s optional either way: "tea" leaves out teas, never steam or instead');
+  ok(ex(['cafe'], x('Bohnen', 'Für den Café')) && ex(['CAFÉ'], x('cafe beans')) && ex(['glass'], x('Reading glasses')) && ex(['boxes'], x('One box')) && !ex(['box'], x('Boxer shorts')), 'exclude: accents and case aside; es optional (glasses, boxes); boxer is another word');
+  ok(ex(['green tea'], x('Fresh Green Tea')) && !ex(['green tea'], x('green and black tea')) && ex(['té'], x('Coffee', null, { es: { title: 'Te verde' } })) && !ex([], x('tea')), 'exclude: several words match in a row; any language\'s title or text; none: nothing left out');
+
+  const SY = await import('./sync.mjs'), S_ = await import('./settle.mjs'), { Carrier, pathsFor } = await import('./carrier.mjs');
+  const OP = agent('operator'), PHONE = agent('device-phone').did, LAPTOP = agent('device-laptop').did, order = [PHONE, LAPTOP], other = agent('a-seller'), third = agent('b-seller');
+  const ddir = mkdtempSync(join(tmpdir(), 'sigelo-market-devices-'));
+  const device = (name) => {
+    const id = join(ddir, name, 'me.local.json'), paths = pathsFor(id);
+    mkdirSync(join(ddir, name));
+    const c = new Carrier({ identity: () => ({ secret: OP.secret, bundle: OP.bundle }), ...paths, relay: 'relay.test', endpoints: { 'relay.test': { mqtt: 'mqtt://127.0.0.1:1', http: 'http://127.0.0.1:1' } }, clock: () => now, keep: true, selfName: name });
+    const base = id.replace(/\.json$/, ''), m = M.makeMarket({ carrier: c, base }), D = S_.makeDeals({ carrier: c, market: m, base });
+    // One seat round of the market's section (sigelo-agent-device.ts foldMarket): its files folded in, the records taken into them.
+    const round = (st, by) => { const pay = D.settings(), o = m.syncOut({ pay }), r = SY.foldSection(st, o.proj, o.mark, { prefix: 'market/', by, now, order }); m.syncIn(r.apply, r.mark, { pay, setPay: (p) => D.setSettings(p) }); return r; };
+    return { c, base, m, D, round };
+  };
+  try {
+    const A = device('phone'), B = device('laptop');
+    A.m.setup({ name: 'Roastery', country: 'DE', vat_id: 'DE123456789', currency: 'EUR', lang: 'en', hours: null, stripe_key: 'sk_test_abcdefgh12', monero: 'keeper', bank: { iban: 'DE89370400440532013000', bic: 'COBADEFFXXX' } });
+    const pic = A.m.putAsset(jpeg(30 * 1024), 'image/jpeg');
+    A.m.addEntry({ id: 'beans', kind: 'offer', cat: '50201706', title: 'Coffee beans', gross: '1890', vat_rate: 7, unit: 'piece', gallery: [pic] });
+    A.m.addEntry({ id: 'wtea', kind: 'want', cat: '50201700', title: 'Tea', unit: 'piece', exclude: ['steam', 'bag'] });
+    A.D.setSettings({ address: { street: 'Main St 1', zip: '10115', city: 'Berlin', country: 'DE' }, contact: { name: 'Sales', phone: '+49 30 1234567', email: 'sales@shop.example' }, stripe_whsec: 'whsec_test12345678', peppol: '0088:4000001000005' });
+    A.m.hide({ did: other.did, entry: 'guide' }); A.m.hide({ did: third.did });
+    const dkey = `${other.did} cups ${'a'.repeat(12)}`;
+    A.m.dismiss(dkey);
+    const stA = SY.emptyStore(OP.did), stB = SY.emptyStore(OP.did);
+    const r1 = A.round(stA, PHONE);
+    ok(r1.apply.length === 0 && r1.won.map((r) => r.k).sort().join() === ['market/seller', 'market/entry/beans', 'market/entry/wtea', `market/hide/${other.did}/guide`, `market/hide/${third.did}`, `market/dismiss/${other.did}/cups/${'a'.repeat(12)}`].sort().join(),
+      'devices: the seat\'s market as records: the seller, each entry, each hide, each dismiss; nothing to take back', JSON.stringify(r1.won.map((r) => r.k)));
+    ok(A.round(stA, PHONE).won.length === 0, 'devices: a second round with nothing changed: no record');
+    const fwd = SY.forward(stA, r1.won);
+    for (const p of fwd.messages) SY.takeSync(stB, SY.forwardFor(stA, p, LAPTOP), { order, now });
+    const deals = readFileSync(`${A.base}.deals.json`, 'utf8'), mk = JSON.parse(readFileSync(A.m.paths.market, 'utf8')), wire = JSON.stringify(stB);
+    ok(Object.keys(stB.records).length === 6 && !wire.includes('sk_test') && !wire.includes('whsec_') && !wire.includes(mk.kem_seed) && !wire.includes(mk.ask) && !wire.includes('stripe_key') && !wire.includes('0088:4000001000005') && deals.includes('whsec_test12345678'),
+      'devices: the other device\'s records: no Stripe key, no webhook secret, no X-Wing seed, no ask topic, nothing else of the deals file', wire.slice(0, 300));
+    const sel = stB.records['market/seller'].val;
+    ok(sel.address?.city === 'Berlin' && sel.address.country === 'DE' && sel.contact?.email === 'sales@shop.example' && sel.bank?.iban === 'DE89370400440532013000' && sel.monero === 'keeper' && stB.records['market/entry/beans'].val.gallery[0].sha256 === `sha256:${pic.sha256}`,
+      'devices: the seller record carries the setup\'s payment ways, the address and the contact; an asset hash as sha256:<hex>', JSON.stringify(sel));
+    ok(!existsSync(B.m.paths.market) && B.m.syncOut().proj.size === 0 && !existsSync(B.m.paths.market), 'devices: a device that never used the market gives nothing and makes no file');
+    // The laptop takes the seat: its empty market takes every record; the deals file never came, its address and contact did.
+    const r2 = B.round(stB, LAPTOP);
+    ok(r2.won.length === 0 && r2.apply.length === 6, 'devices: the new seat\'s empty market: no deletion of what it lacks, every record taken', JSON.stringify(r2.won.map((r) => r.k)));
+    const bc = B.m.catalog().catalog, ac = A.m.catalog().catalog;
+    ok(canonicalize(bc.entries) === canonicalize(ac.entries) && bc.entries.find((e) => e.id === 'wtea').exclude.join() === 'steam,bag' && bc.seller.vat_id === 'DE123456789', 'devices: the catalog\'s entries the same on the new seat, the want\'s exclude words with them');
+    ok(B.m.hidden().entries[0]?.entry === 'guide' && B.m.hidden().sellers[0]?.did === third.did && B.m.market().dismissed.includes(dkey), 'devices: a hide and a dismiss on one device are there on the other');
+    const bm = JSON.parse(readFileSync(B.m.paths.market, 'utf8')), bs = B.D.settings();
+    ok(B.m.settings().stripe_key === false && bm.kem_seed !== mk.kem_seed && bm.ask !== mk.ask && bs.address?.zip === '10115' && bs.contact?.phone === '+49 30 1234567' && bs.stripe_whsec === false && bs.peppol === undefined,
+      'devices: the new seat: no Stripe key, its own X-Wing seed and ask topic; the address and contact in its payment settings, no webhook secret', JSON.stringify(bs));
+    ok(B.round(stB, LAPTOP).apply.length === 0, 'devices: taken once: the next round takes nothing');
+    // Undone on the laptop; the phone, back as the seat with its old files, follows (its stale hide does not come back).
+    now += 60;
+    B.m.unhide({ did: other.did, entry: 'guide' });
+    B.m.updateEntry('wtea', { exclude: ['steam'] });
+    const r3 = B.round(stB, LAPTOP);
+    ok(r3.won.length === 2 && r3.won.some((r) => r.del === true && r.k === `market/hide/${other.did}/guide`), 'devices: an undo is a deletion record, an edited want a new value', JSON.stringify(r3.won));
+    for (const p of SY.forward(stB, r3.won).messages) SY.takeSync(stA, SY.forwardFor(stB, p, PHONE), { order, now });
+    const r4 = A.round(stA, PHONE);
+    ok(r4.won.length === 0 && A.m.hidden().entries.length === 0 && A.m.hidden().sellers.length === 1 && A.m.catalog().catalog.entries.find((e) => e.id === 'wtea').exclude.join() === 'steam' && A.m.settings().stripe_key === true,
+      'devices: the old seat takes the undo and the edit; its own Stripe key stays', JSON.stringify({ won: r4.won, h: A.m.hidden() }));
+    // An edit here after the last round wins over the older one there (last writer by the clock).
+    now += 60;
+    A.m.hide({ did: other.did, entry: 'guide' });
+    const r5 = A.round(stA, PHONE);
+    ok(r5.won.length === 1 && stA.records[`market/hide/${other.did}/guide`].t === now && A.m.hidden().entries.length === 1, 'devices: a newer hide here wins: its record by this device at its time');
+  } finally { rmSync(ddir, { recursive: true, force: true }); }
 }
 
 const RELAY_DIR = process.env.SIGELO_RELAY_DIR ?? join(HERE, '..', '..', 'relay');
@@ -172,7 +266,8 @@ const make = (a) => {
   a.paths = pathsFor(id);
   a.events = [];
   a.c = new Carrier({ identity: () => ({ secret: a.secret, bundle: a.bundle }), ...a.paths, relay: HOST, endpoints, clock: () => now, keep: true, backoff: [100, 400], retentionDays: 7, selfName: a.label });
-  a.m = M.makeMarket({ carrier: a.c, base: id.replace(/\.json$/, ''), onEvent: (e) => a.events.push(e) });
+  a.base = id.replace(/\.json$/, '');
+  a.m = M.makeMarket({ carrier: a.c, base: a.base, onEvent: (e) => a.events.push(e), matcher: () => a.matcher === true });
   return a;
 };
 const listed = async (who, code) => (await who.c.relayHttp('GET', `/listings/${U.catOf(code)}`)).body?.listings ?? [];
@@ -318,6 +413,142 @@ try {
   await S.m.round(); await G.m.round();
   ok(!S.m.requests().some((r) => r.did === G.did), 'after 7 days: gone at the seller');
   ok(G.m.sent()[0].state === 'no_answer', 'and "no answer" at the requester', JSON.stringify(G.m.sent()));
+
+  // ---- visibility: public pointed and served, contacts not pointed and served to a contact only, private never
+  S.m.addEntry({ id: 'beans', kind: 'offer', cat: '50201706', title: 'Green beans, 5 kg', gross: '4500', vat_rate: 7, unit: 'piece', vis: 'contacts' });
+  S.m.addEntry({ id: 'pets', kind: 'offer', cat: '10101501', title: 'Cat, young', gross: '5000', vat_rate: 7, unit: 'piece', vis: 'contacts' });
+  S.m.addEntry({ id: 'draft', kind: 'offer', cat: '50201706', title: 'Coffee, a draft', gross: '100', vat_rate: 7, unit: 'piece', vis: 'private' });
+  p = await S.m.publish();
+  ok(!p.rows.some((x) => x.code.startsWith('unspsc:1010')) && (await listed(B, 'unspsc:10101501')).length === 0 && p.rows.length === 5, 'publish: no row for a contacts-only or private entry (pets has none)', JSON.stringify(p.rows));
+  ok(S.c.contacts().contacts.some((c) => c.did === B.did) && !S.c.contacts().contacts.some((c) => c.did === F.did), 'B is a paired contact of the seller, F not');
+  const eid = (r) => r.catalog.entries.map((x) => x.id).sort().join();
+  const fb = await B.m.fetch(hit.ask), ff = await F.m.fetch(hit.ask);
+  ok(eid(fb) === 'beans,coffee,guide,nails,pets' && fb.catalog.entries.find((x) => x.id === 'beans').vis === 'contacts' && !('vis' in fb.catalog.entries.find((x) => x.id === 'coffee')), 'a contact asks: public and contacts entries, contacts ones marked; never the private one', eid(fb));
+  ok(eid(ff) === 'coffee,guide,nails' && !('visibility' in ff.catalog), 'a stranger asks: the public entries only', eid(ff));
+  s = await B.m.search({ q: 'coffee' });
+  ok(s.results.some((x) => x.entry.id === 'beans' && x.contact === true) && s.results.some((x) => x.entry.id === 'coffee' && x.contact === false) && !s.results.some((x) => x.entry.id === 'draft'), 'search by a contact: the contacts-only entry marked contact (from a contact)');
+  s = await F.m.search({ q: 'coffee' });
+  ok(!s.results.some((x) => ['beans', 'draft'].includes(x.entry.id)), 'search by a stranger: neither the contacts nor the private entry');
+  ok(await failure(() => F.m.request({ listing: hit.ask, entry: 'beans' })) === 'market_entry_unknown', 'a stranger cannot request a contacts-only entry: not in what it was served');
+  // The profile's Haves: the catalog as the same relation sees it (the part public, so the entries decide).
+  for (const x of [S, B, F]) { x.p = PR.makeProfile({ carrier: x.c, market: x.m, base: x.base }); x.m.extend(x.p.lane); }
+  S.p.save({ name: 'Roastery', visibility: { profile: 'public', story: 'contacts', haves: 'public', wants: 'public' } });
+  await S.p.publish();
+  const hb = await B.p.view(S.did, { part: 'haves', fresh: true }), hf = await F.p.view(S.did, { part: 'haves', fresh: true });
+  const pid = (v) => (v.body?.entries ?? []).map((x) => x.id).sort().join();
+  ok(pid(hb) === 'beans,coffee,guide,pets' && pid(hf) === 'coffee,guide', 'profile Haves: a contact sees the contacts entries too, a stranger the public ones; the private one nobody', `${pid(hb)} | ${pid(hf)}`);
+  ok(pid(hb) === eid(fb).split(',').filter((x) => x !== 'nails').join() && pid(hf) === eid(ff).split(',').filter((x) => x !== 'nails').join(), 'profile Haves and the catalog ask agree, for both relations');
+  // Unpublish: the rows go, the contacts entries stay served to contacts.
+  await S.m.unpublish();
+  ok(S.m.status().published === false && S.m.status().contacts_served === true && (await until(() => S.m.status().held)), 'unpublished with contacts entries: the ask topic still held');
+  ok(eid(await B.m.fetch(hit.ask)) === 'beans,pets', 'unpublished: a contact still gets the contacts entries, not the public ones');
+  ok(await failure(() => F.m.fetch(hit.ask, { ms: 2500 })) === 'market_no_answer', 'unpublished: a stranger gets no answer');
+  p = await S.m.publish();
+
+  // ---- the daily match: W wants coffee up to 20.00 and offers nails at 24.00 (S wants nails up to 25.00)
+  const W = make(agent('wanda'));
+  await W.c.sync(); await W.c.start();
+  W.m.setup({ name: 'Wanda', country: 'DE', currency: 'EUR', lang: 'en', hours: null });
+  W.m.addEntry({ id: 'wcof', kind: 'want', cat: '50201700', title: 'Coffee for the office', gross_max: '2000', unit: 'piece' });
+  W.m.addEntry({ id: 'wnail', kind: 'offer', cat: '31162000', title: 'Nails, 50 mm, 20 kg', gross: '2400', vat_rate: 19, unit: 'kg' });
+  W.m.addEntry({ id: 'wdraft', kind: 'want', cat: '43211500', title: 'Laptop', unit: 'piece', vis: 'private' });
+  await W.m.matchTick();
+  ok(W.m.market().match === null, 'matcher off: no scan');
+  W.matcher = true;
+  await W.m.matchTick();
+  let mt = W.m.matches(), keys = () => W.m.matches().matches.map((x) => x.entry.id).sort().join();
+  ok(mt.on && mt.scan.day === Math.floor(now / DAY) && mt.scan.total === 1 && mt.scan.asked === 1 && mt.scan.left === 0, 'matcher on: the day\'s scan at the first round, the one live seller asked', JSON.stringify(mt.scan));
+  ok(keys() === 'coffee,guide,nails', 'matches inside the bound: coffee 18.90 and guide 9.00 ≤ 20.00; S\'s nails want (≤ 25.00) for the 24.00 offer', keys());
+  const card = mt.matches.find((x) => x.entry.id === 'coffee');
+  ok(card.key === `${S.did} coffee ${M.entryRev(card.entry)}` && card.did === S.did && card.ask === hit.ask && card.mine.id === 'wcof' && card.seller.name === 'Roastery' && card.contact === false && card.request === null, 'a card: (did, entry, rev), the seller, the own entry it meets', JSON.stringify(card).slice(0, 300));
+  ok(!mt.matches.some((x) => ['beans', 'pets', 'draft'].includes(x.entry.id)), 'no match on what W may not see');
+  const started = W.m.market().match.started;
+  now += 60; await W.m.matchTick();
+  ok(W.m.market().match.started === started, 'the same day: no second scan');
+  W.m.updateEntry('wcof', { gross_max: '1000' });
+  W.m.updateEntry('wnail', { gross: '3000' });
+  mt = await W.m.scanNow();
+  ok(keys() === 'guide', 'outside the bound: coffee 18.90 > 10.00 gone, the 30.00 nails over S\'s 25.00 gone; guide 9.00 stays', keys());
+  // Dismiss: that (did, entry, rev) for good, across a scan and a new market object
+  const gk = W.m.matches().matches[0].key;
+  ok(await failure(() => W.m.dismiss('nonsense')) === 'market_match', 'dismiss: a key not a card\'s → market_match');
+  ok(W.m.dismiss(gk).dismissed === gk && W.m.matches().matches.length === 0, 'Dismiss: the card gone');
+  await W.m.scanNow();
+  const W2 = M.makeMarket({ carrier: W.c, base: W.base, matcher: () => true });
+  ok(W.m.matches().matches.length === 0 && W2.matches().matches.length === 0 && W2.market().dismissed.includes(gk), 'dismissed: not back after a new scan, kept in market.json');
+  S.m.updateEntry('guide', { gross: '950' });
+  now += 3601;   // a catalog is kept an hour: asked again after it
+  await W.m.scanNow();
+  ok(keys() === 'guide' && W.m.matches().matches[0].key !== gk, 'the entry changed (a new rev): a new card');
+  // A request from a card: its state on the card
+  const gcard = W.m.matches().matches[0];
+  await W.m.request({ listing: gcard.ask, entry: gcard.entry.id });
+  ok(W.m.matches().matches[0].request?.state === 'sent' && W.m.matches().matches[0].request.exp > now, 'Talk → the request; the card says sent, with its end', JSON.stringify(W.m.matches().matches[0].request));
+  // Hidden: a listing by (did, entry) whatever its rev; a seller by its DID, out of the cards and Search; undone by hand
+  ok(await failure(() => W.m.hide({ did: 'nonsense' })) === 'market_hidden' && await failure(() => W.m.hide({ did: S.did, entry: 'NO!' })) === 'market_hidden', 'hide: a DID and an entry id, else market_hidden');
+  ok(W.m.hide({ did: S.did, entry: 'guide' }).hidden.entry === 'guide' && W.m.matches().matches.length === 0, 'Never show this listing again: the card gone');
+  const hl = W.m.hidden();
+  ok(hl.entries.length === 1 && hl.entries[0].title === 'Roasting guide (PDF)' && hl.entries[0].name === 'Roastery' && typeof hl.entries[0].words === 'string' && hl.sellers.length === 0, 'the Hidden list names it: title, seller, four words', JSON.stringify(hl));
+  S.m.updateEntry('guide', { gross: '980' });
+  now += 3601;
+  await W.m.scanNow();
+  ok(W.m.matches().matches.length === 0 && Object.values(W.m.market().matches).some((x) => x.entry.id === 'guide' && x.entry.gross === '980'), 'hidden survives a rev change: the new card kept, never shown');
+  ok(M.makeMarket({ carrier: W.c, base: W.base }).hidden().entries[0]?.entry === 'guide', 'hidden: kept in market.json (a new market object reads it)');
+  let ws = await W.m.search({ q: 'coffee' });
+  const gr = ws.results.find((x) => x.entry.id === 'guide');
+  ok(gr?.hidden === true && ws.results.at(-1) === gr && ws.results.find((x) => x.entry.id === 'coffee')?.hidden === undefined && ws.hidden === 0, 'Search: a hidden listing a row marked hidden, last; the seller\'s others as before', JSON.stringify(ws.results.map((x) => [x.entry.id, x.hidden ?? false])));
+  ok(W.m.unhide({ did: S.did, entry: 'guide' }).shown === true && W.m.matches().matches.map((x) => x.entry.id).join() === 'guide' && W.m.hidden().entries.length === 0, 'undo: the card back at once');
+  ok(W.m.unhide({ did: S.did, entry: 'guide' }).shown === false, 'undo twice: nothing to show');
+  // A seller hidden: no card, no result; Block is another thing (W still reaches S, S's requests from W still go)
+  W.m.hide({ did: S.did });
+  ws = await W.m.search({ q: 'coffee' });
+  ok(W.m.matches().matches.length === 0 && ws.results.length === 0 && ws.hidden >= 2 && W.m.hidden().sellers[0]?.name === 'Roastery', 'Hide this seller: no cards, no search results (counted in hidden)', JSON.stringify({ n: ws.results.length, hidden: ws.hidden }));
+  ok(!W.m.market().blocked.includes(S.did), 'hiding a seller is not Block: the blocked list untouched');
+  W.m.unhide({ did: S.did });
+  ws = await W.m.search({ q: 'coffee' });
+  ok(W.m.matches().matches.length === 1 && ws.results.some((x) => x.did === S.did) && ws.hidden === 0, 'the seller shown again: cards and results back');
+  // Not my criteria: the want tightened through updateEntry (PUT /api/market/entries/:id), the next scan follows
+  ok(await failure(() => W.m.updateEntry('wnail', { exclude: ['steel'] })) === 'market_catalog', 'exclude: a want\'s only');
+  ok(await failure(() => W.m.updateEntry('wcof', { exclude: ['a', 'A'] })) === 'market_catalog' && await failure(() => W.m.updateEntry('wcof', { exclude: [' pdf'] })) === 'market_catalog', 'exclude: each word once, trimmed');
+  W.m.updateEntry('wcof', { exclude: ['GUIDE'] });
+  now += 3601;
+  await W.m.scanNow();
+  ok(W.m.matches().matches.length === 0, 'an exclude word in the title (any case): no card at the next scan', keys());
+  ok(W.m.catalog().catalog.entries.find((x) => x.id === 'wcof').exclude?.[0] === 'GUIDE' && !JSON.stringify(W.m.view('public', { published: true })).includes('exclude') && !JSON.stringify(W.m.view('contacts', { published: true })).includes('exclude'), 'exclude kept in the own file, never in a served view (public, contacts)');
+  W.m.updateEntry('wcof', { exclude: null, cat: '50202300' });
+  now += 3601;
+  await W.m.scanNow();
+  ok(W.m.matches().matches.length === 0 && W.m.catalog().catalog.entries.find((x) => x.id === 'wcof').cat === 'unspsc:50202300', 'the want narrowed to another class: the coffee class no longer matches');
+  W.m.updateEntry('wcof', { cat: '50201700', gross_max: '900' });
+  now += 3601;
+  await W.m.scanNow();
+  ok(W.m.matches().matches.length === 0, 'a price cap under the offer: no card');
+  W.m.updateEntry('wcof', { gross_max: '1000' });
+  // A contact's contacts-only entry, with no pointer: asked through its known topic (B fetched S before)
+  B.m.setup({ name: 'Buyer', country: 'DE', currency: 'EUR', lang: 'en', hours: null });
+  B.m.addEntry({ id: 'bcat', kind: 'want', cat: '10101500', title: 'A cat', unit: 'piece' });
+  ok(B.m.market().known[S.did] === hit.ask, 'the seller\'s topic known to its contact');
+  await B.m.scanNow();
+  const bc = B.m.matches().matches.find((x) => x.entry.id === 'pets');
+  ok(bc?.contact === true && bc.did === S.did, 'a contact\'s contacts-only entry (no pointer) matched through the known topic, marked from a contact', JSON.stringify(B.m.matches().matches.map((x) => x.entry.id)));
+  // The brake: 5 asks a batch, a batch per 10 minutes, fewer when the window is spent already
+  const fake = Array.from({ length: 12 }, (_, i) => `k/${String(i).padStart(2, '0')}${'e'.repeat(30)}`);
+  const setMatch = (fn) => { const j = JSON.parse(readFileSync(W.m.paths.market, 'utf8')); fn(j); writeFileSync(W.m.paths.market, JSON.stringify(j)); };
+  now += BRAKE_GAP;
+  setMatch((j) => { j.asks = []; j.cache = {}; j.match = { day: Math.floor(now / DAY), started: now, queue: [...fake], total: 12, asked: 0, answered: 0, next: now, done: null, failed: 0, skipped: 0 }; });
+  await W.m.scanStep({ ms: 1500 });
+  let sc = W.m.matches().scan;
+  ok(sc.asked === M.MATCH_ASKS && sc.left === 12 - M.MATCH_ASKS && sc.next === now + 600, `a batch: ${M.MATCH_ASKS} asks, the next in 10 minutes`, JSON.stringify(sc));
+  ok((await W.m.scanStep({ ms: 1500 })) === 0 && W.m.matches().scan.asked === M.MATCH_ASKS, 'not due yet: nothing asked');
+  now += 600;
+  setMatch((j) => { j.asks = Array(8).fill(now - 10); });
+  await W.m.scanStep({ ms: 1500 });
+  sc = W.m.matches().scan;
+  ok(sc.asked === M.MATCH_ASKS + 2 && sc.left === 12 - M.MATCH_ASKS - 2, '8 asks spent in the window already: 2 asked, never past 10 in 10 minutes', JSON.stringify(sc));
+  now += 600;
+  setMatch((j) => { j.asks = Array(10).fill(now - 10); });
+  ok((await W.m.scanStep({ ms: 1500 })) === 0 && W.m.matches().scan.next === now - 10 + 600, 'the window full: nothing asked, the next batch when it frees');
+  await W.c.stop();
 
   // ---- the session ends: not listed
   await S.c.stop();

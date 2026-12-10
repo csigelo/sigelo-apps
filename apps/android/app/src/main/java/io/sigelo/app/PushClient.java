@@ -42,11 +42,12 @@ import javax.net.ssl.HttpsURLConnection;
  * The stream: GET https://push.sigelo.ai/<topic>/json?since=<the last message id>. Its first "open" makes the push
  * ready: the endpoint (Ntfy.endpoint) goes to the page, then to the relay (sigelo-push/0); before a subscriber, ntfy
  * refuses the relay's publish (507). A "message" is base64 (a binary UnifiedPush body); one that opens to WebPush.WAKE
- * under our keys is a wake, handled as a distributor's MESSAGE (UnifiedPush.wake), with a 30 s partial wake lock for the
- * page to log in and fetch. Anything else is dropped. No wake lock while waiting.
+ * under our keys is a wake, handled as a distributor's MESSAGE (UnifiedPush.wake), with its 30 s partial wake lock
+ * (UnifiedPush.hold) for the page to check its session, log in again and fetch. Anything else is dropped. No wake lock while waiting.
  *
  * Reconnects: the ntfy app's table (Ntfy.retryMs: 5 s … 120 s), reset by a stream that opened; a new default network
- * drops the stream and reconnects at once with the table reset; the end of Doze ends a wait and nudges the page. The read
+ * drops the stream and reconnects at once with the table reset, and nudges the page with a probe ({ev:"nudge", probe:true}:
+ * its relay session rode the old network); the end of Doze ends a wait and nudges the page the same way. The read
  * times out after 90 s with no line (the server sends a keepalive every 45 s).
  *
  * One silent notification ("Sigelo · ready for messages") on the Connection channel at low importance, no text, no action;
@@ -59,7 +60,6 @@ public final class PushClient extends Service {
     static final String TOPIC = "push_topic", SINCE = "push_since", READY = "push_ready";
     private static final String RESTART = "io.sigelo.app.PUSH_RESTART";
     private static final int NOTE = 3;
-    private static final long WAKE_LOCK_MS = 30_000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Object gate = new Object();
@@ -120,7 +120,7 @@ public final class PushClient extends Service {
                 gate.notifyAll();
             }
             SigeloBridge b = StayConnected.page;
-            if (b != null) b.nudge();
+            if (b != null) b.nudge(true);
         }
     };
 
@@ -141,6 +141,11 @@ public final class PushClient extends Service {
                         return;
                     }
                     kick();
+                    // The page's relay session rode the old network: checked now, not at its next keepalive (minutes away).
+                    main.post(() -> {
+                        SigeloBridge b = StayConnected.page;
+                        if (b != null) b.nudge(true);
+                    });
                 }
             };
             try {
@@ -317,8 +322,7 @@ public final class PushClient extends Service {
     }
 
     private void woken() {
-        PowerManager pm = getSystemService(PowerManager.class);
-        if (pm != null) pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sigelo:push").acquire(WAKE_LOCK_MS);
+        UnifiedPush.hold(this);   // the CPU kept from here, before the main thread is even reached
         main.post(() -> UnifiedPush.wake(this));
     }
 

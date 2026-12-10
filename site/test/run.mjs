@@ -294,7 +294,7 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
 // The reader pays per token. Words = whitespace-separated tokens holding a letter or digit;
 // inside fenced code and on link-list lines they count half. llms.txt counts every word in full.
 {
-  const PAGES = ['404', 'accept', 'adopt', 'changelog', 'contact', 'enrol', 'faq', 'frameworks', 'index', 'join', 'keeper', 'pair', 'privacy', 'sandboxes', 'security', 'spec', 'verify'];
+  const PAGES = ['404', 'accept', 'adopt', 'changelog', 'contact', 'faq', 'frameworks', 'index', 'keeper', 'privacy', 'sandboxes', 'security', 'spec', 'verify'];
   const got = htmlFiles.filter((f) => /^\/[\w-]+\.html$/.test(f)).map((f) => f.slice(1, -5)).sort();
   ok(got.join() === PAGES.join(), `pages: exactly ${PAGES.join(', ')} (${got.join(', ')})`);
   const words = (md, half = true) => {
@@ -310,7 +310,7 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
   // words and the backup file bring back and how to change phones, +34 (420 → 454).
   // 2026-11-14: /adopt and /llms.txt open with the package sentence (agents took `sigelo` for the CLI), +22 each.
   // 2026-11-28: /privacy says what /join fetches for a group's address (its card, the relay list), +5 (90 → 95).
-  const BUDGET = { '/index.md': 195, '/adopt.md': 272, '/accept.md': 200, '/verify.md': 150, '/keeper.md': 200, '/contact.md': 80, '/privacy.md': 150, '/sandboxes.md': 200, '/404.md': 40, '/pair.md': 150, '/enrol.md': 150, '/join.md': 250, '/faq.md': 454 };
+  const BUDGET = { '/index.md': 195, '/adopt.md': 272, '/accept.md': 200, '/verify.md': 150, '/keeper.md': 200, '/contact.md': 80, '/privacy.md': 150, '/sandboxes.md': 200, '/404.md': 40, '/faq.md': 454 };
   for (const [f, max] of Object.entries(BUDGET)) {
     const w = words(readFileSync(join(DIST, f), 'utf8'));
     ok(w <= max, `budget: ${f} ${w} words ≤ ${max}`);
@@ -326,84 +326,31 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
   ok(tm !== undefined && words(pv.replace(/^# .*$/m, '')) <= 95 && words(tm) <= 60, `budget: /privacy.md privacy ${words(pv.replace(/^# .*$/m, ''))} ≤ 95, terms ${words(tm ?? '')} ≤ 60`);
 }
 
-// ---- /join: the page a public code's or a group's link opens (apps/contact/public.mjs LINK_BASE, home-wire.mjs groupLink) --
-// Its script reads the fragment: parseJoin is pure and tested here (no DOM in these tests). A public code or a group
-// code goes nowhere; a group's address is the one case that fetches: its card from that relay, sigelo.ai's relay list.
+// ---- the people pages moved to sigelo.ai (design/domains.md; relay/deploy/moved-from-io.json) ----------
+// One list both deploys read: none of its slugs is a page here (site/build.mjs refuses one), and nginx.conf
+// answers each, bare, .html and .md, 301 to the same path on sigelo.ai, before any page location; apache.conf
+// the same; deploy/check.mjs probes each live.
 {
-  const js = readFileSync(join(SITE, 'src', 'join.mjs'), 'utf8');
-  const r = await get('/join.mjs');
-  ok(r.status === 200 && r.type === TYPES['.mjs'] && r.body.toString() === js, '/join.mjs: 200, text/javascript, site/src/join.mjs as is');
-  const NET = /XMLHttpRequest|sendBeacon|WebSocket|EventSource|localStorage|sessionStorage|indexedDB|document\.cookie|\bimport\s*\(|\bnew\s+(Image|Worker)\b|\.src\s*=|\bhref\s*=|location\.(assign|replace)|location\s*=|\bimport\s+[\w{*]/;
-  ok(!NET.test(js), `site/src/join.mjs: no storage, cookie, beacon, socket or import API${NET.test(js) ? ` (hit: ${js.match(NET)[0]})` : ''}`);
-  const fetches = js.match(/\bfetch\s*\(/g) ?? [], getJson = js.match(/async function getJson\(url\) \{[\s\S]*?\n\}/)?.[0] ?? '', calls = [...js.matchAll(/getJson\((cardUrl\(j\)|[^()]*)\)/g)].map((m) => m[1]).filter((a) => a !== 'url');
-  ok(fetches.length === 1 && /fetch\(url, \{ credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error', signal: AbortSignal\.timeout\(10000\) \}\)/.test(getJson)
-    && calls.sort().join() === 'REGISTRY,cardUrl(j)' && js.includes("const cardUrl = (j) => `https://${j.relay}/group/${j.name}`;") && js.includes("export const REGISTRY = 'https://sigelo.ai/relays.json';")
-    && /if \(j\.code\) \{[\s\S]*?return;\n {4}\}\n {4}if \(j\.group\) \{[^\n]*return; \}\n {4}const address/.test(js),
-    'site/src/join.mjs: one fetch, without cookie, referrer, cache or redirect: a group address\'s card at https://<relay>/group/<name> and sigelo.ai/relays.json; a public or group code returns before it');
-  const pub = readFileSync(atj('apps', 'contact', 'public.mjs'), 'utf8'), short = readFileSync(atj('apps', 'contact', 'short.mjs'), 'utf8');
-  const { parseJoin, fillExample, ALPHABET, EXAMPLE_CODE, EXAMPLE_WORDS, EXAMPLE_GROUP, WORDS, didWords, didOf, cardView } = await import(join(SITE, 'src', 'join.mjs'));
-  ok(pub.includes(`export const LINK_BASE = '${ORIGIN}/join#';`) && short.includes(`export const ALPHABET = '${ALPHABET}';`) && short.includes("const FOLD = { I: '1', L: '1', O: '0' };")
-    && short.includes('TAG_LENGTH = 4, TAGGED_LENGTH = SHORT_LENGTH + TAG_LENGTH') && short.includes('SHORT_LENGTH = 8;'),
-    'site/src/join.mjs: the link base (public.mjs LINK_BASE), the alphabet, folding and lengths (8, 12 with a relay tag) of apps/contact/short.mjs');
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const cases = [
-    ['#PUB-7Q4K-M2XD.amber-otter-violin-harbor', { code: 'PUB-7Q4K-M2XD', words: ['amber', 'otter', 'violin', 'harbor'] }],
-    ['#pub7q4km2xd.Amber-Otter-Violin-Harbor', { code: 'PUB-7Q4K-M2XD', words: ['amber', 'otter', 'violin', 'harbor'] }],
-    ['#PUB-7Q4K-M2XD-4WXN.amber-otter-violin-harbor', { code: 'PUB-7Q4K-M2XD-4WXN', words: ['amber', 'otter', 'violin', 'harbor'] }],
-    ['#PUB-7Q4K-M2XO.amber%20otter%20violin%20harbor', { code: 'PUB-7Q4K-M2X0', words: ['amber', 'otter', 'violin', 'harbor'] }],
-    ['#PUB-7Q4K-M2XD', { code: 'PUB-7Q4K-M2XD', words: null }],
-    ['#PUB-7Q4K-M2XD.amber-otter', { code: 'PUB-7Q4K-M2XD', words: null }],
-    ['', null], ['#', null],
-    ['#PUB-7Q4K-M2X', { error: 'not a PUB code' }], ['#PUB-7Q4K-M2XU', { error: 'not a PUB code' }], ['#K7F3-Q9ZP.amber-otter-violin-harbor', { error: 'not a PUB code' }],
-    ['#PUB-%E0%A4%A', { error: 'not readable' }],
-    ['#community@relay.sigelo.ai', { name: 'community', relay: 'relay.sigelo.ai' }], ['#Community@Relay.Sigelo.AI', { name: 'community', relay: 'relay.sigelo.ai' }],
-    ['#team-1@relay.example.org:8443', { name: 'team-1', relay: 'relay.example.org:8443' }], ['#ab@relay.sigelo.ai', { error: 'not a group address' }],
-    ['#community@relay_x.org', { error: 'not a group address' }], ['#community@relay.sigelo.ai:99999', { error: 'not a group address' }],
-    ['#GRP-7Q4K-M2XD', { group: 'GRP-7Q4K-M2XD' }], ['#grp7q4km2xo4wxn', { group: 'GRP-7Q4K-M2X0-4WXN' }], ['#GRP-7Q4K', { error: 'not a group code' }],
-  ];
-  const bad = cases.filter(([h, want]) => !same(parseJoin(h), want)).map(([h]) => h || '(empty)');
-  ok(bad.length === 0, `site/src/join.mjs parseJoin: ${cases.length} fragments (the link's form, case and dashes, a relay tag, O folded, no words, two words, none, short, U, a person's code, bad escapes; a group's address, its case, a port, a short name, a bad host or port; a group code, folded with a tag, short)${bad.length ? ` (wrong: ${bad.join(' ')})` : ''}`);
-  // The owner's four words and the operator's DID, as apps/contact and the reference implementation make them.
-  const bip = await import(atj('apps', 'contact', 'bip39-english.mjs')), rel = JSON.parse(readFileSync(atj('release', 'release-identity.json'), 'utf8'));
-  const relDid = 'did:sigelo:zE1ikihiqKQ7KoFL492kfFrJdUSzPeHNunGnMXLqgVfci';
-  ok(WORDS.length === 2048 && WORDS.join(' ') === bip.WORDS.join(' ') && await didOf(rel) === relDid && (await didWords(relDid)).join(' ') === 'dinner bring icon nest'
-    && await didWords('not a did') === null && await didOf({ key: 1 }) === null,
-    'site/src/join.mjs: the BIP-39 list of apps/contact/bip39-english.mjs; didWords as short.mjs didWords (the release DID: dinner bring icon nest); didOf as SPEC §4 did() (release/release-identity.json)');
-  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const ans = { card: { body: { v: 'sigelo-group/2', typ: 'card', name: 'community', home: 'relay.sigelo.ai', gid: '0'.repeat(32), owner: relDid, public: true, about: 'Hello', avatar: null, invite: b64({ body: { approve: 'auto' } }), iat: 1 }, sig: 'z' }, slot: {}, chain: {}, issuer: rel };
-  const regOf = (did) => ({ attestations: [{ body: { claims: { relays: { '48ZY': { host: 'relay.sigelo.ai', ...(did && { did }) } } } } }] });
-  const at = { name: 'community', relay: 'relay.sigelo.ai' };
-  const [pinned, loose, none, other, wrong] = await Promise.all([cardView(ans, { ...at, registry: regOf(relDid) }), cardView(ans, { ...at, registry: regOf(null) }), cardView(ans, at),
-    cardView(ans, { ...at, registry: regOf('did:sigelo:zOther') }), cardView(ans, { name: 'other', relay: 'relay.sigelo.ai' })]);
-  ok(pinned.pinned && pinned.address === 'community@relay.sigelo.ai' && pinned.about === 'Hello' && pinned.public && pinned.approve === 'auto' && pinned.words.join(' ') === 'dinner bring icon nest'
-    && !loose.pinned && !none.pinned && !other.pinned && loose.operator_words.join(' ') === 'dinner bring icon nest' && wrong.error,
-    'site/src/join.mjs cardView: pinned only when the relay list names this relay with the slot issuer\'s DID (not without a did, without a list, or with another); the owner\'s four words, about, auto; a card for another name refused');
-  const jmd = readFileSync(join(DIST, 'join.md'), 'utf8'), jhtml = readFileSync(join(DIST, 'join.html'), 'utf8');
-  const cmd = jmd.match(/^npx sigelo-agent accept .*$/m)?.[0] ?? '';
-  ok(cmd.includes(`accept ${EXAMPLE_CODE} --words "${EXAMPLE_WORDS}"`) && fillExample(cmd, parseJoin('#PUB-7Q4K-M2XD-4WXN.amber-otter-violin-harbor')).includes('accept PUB-7Q4K-M2XD-4WXN --words "amber otter violin harbor"')
-    && fillExample(cmd, parseJoin('#PUB-7Q4K-M2XD')) === cmd,
-    '/join: its accept line carries the example code and words, which a link\'s replace (words kept without any)');
-  const gcmd = jmd.match(/^npx sigelo-agent group join .*$/m)?.[0] ?? '';
-  ok(gcmd.includes(`group join ${EXAMPLE_GROUP} `) && fillExample(gcmd, parseJoin('#GRP-7Q4K-M2XD')).includes('group join GRP-7Q4K-M2XD ') && fillExample(gcmd, parseJoin('#team@relay.example.org')).includes('group join team@relay.example.org ')
-    && fillExample(cmd, parseJoin('#team@relay.example.org')) === cmd && /sigelo_group/.test(jmd) && /Join a group/.test(jmd) && jmd.includes('`community@relay.sigelo.ai`'),
-    '/join: its group line carries the community\'s address, which a group code or address replaces (the accept line kept); MCP sigelo_group, the app\'s Join a group, the community named');
-  ok(jmd.includes(`${ORIGIN}/join#${EXAMPLE_CODE}.word-word-word-word`) && /sigelo_accept/.test(jmd) && /New, I have their code/.test(jmd) && /Their four words/.test(jmd) && /approve each new chat/.test(jmd)
-    && /never leaves your browser/.test(jmd) && jmd.includes('(/pair.md)'),
-    '/join: the link\'s form, the agent line, MCP sigelo_accept, the app\'s screens (New, I have their code, Their four words), approve each, the fragment stays, Pair for a person\'s code');
-  const nav = jhtml.match(/<nav aria-label="Pages">[\s\S]*?<\/nav>/)?.[0] ?? '';
-  const ix = JSON.parse(readFileSync(join(DIST, 'index.json'), 'utf8'));
-  ok(!/href="\/join\.html"/.test(readFileSync(join(DIST, 'index.html'), 'utf8').match(/<nav[\s\S]*?<\/nav>/)?.[0] ?? '') && !/join/.test(nav)
-    && readFileSync(join(DIST, 'sitemap.xml'), 'utf8').includes(`<loc>${ORIGIN}/join.html</loc>`) && ix.pages.some((p) => p.slug === 'join' && p.html === `${ORIGIN}/join.html`),
-    '/join: in the sitemap and index.json, not in the nav (a landing page, reached by its link)');
-  // https://sigelo.io/join (no .html) must open it: nginx's extensionless location (try_files $uri.html).
+  const moved = JSON.parse(readFileSync(atj('relay', 'deploy', 'moved-from-io.json'), 'utf8'));
+  const paths = moved.slugs.flatMap((s) => moved.variants.map((v) => `/${s}${v}`));
+  ok(moved.to === 'https://sigelo.ai' && moved.slugs.join() === 'join,pair,enrol,pro,p' && moved.variants.join() === ',.html,.md' && paths.every((p) => !files.includes(p.endsWith('.md') || p.endsWith('.html') ? p : `${p}.html`)),
+    `moved to sigelo.ai: ${moved.slugs.join(', ')} (bare, .html, .md), none of them in dist`);
   const conf = readFileSync(join(SITE, 'deploy', 'nginx.conf'), 'utf8'), apache = readFileSync(join(SITE, 'deploy', 'apache.conf'), 'utf8');
-  ok(/location ~ \^\/\[\\w-\]\+\$ \{[^}]*\}[^}]*try_files \$uri \$uri\.html =404;/.test(conf) && apache.includes('RewriteRule ^/([\\w-]+)$ /$1.html [L]'),
-    '/join resolves without .html: nginx.conf try_files $uri $uri.html, apache.conf the same rewrite');
-  const JOIN_CSP = "default-src 'self'; connect-src 'self' https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  const re = `^/(${moved.slugs.join('|')})(\\.html|\\.md)?$`;
+  const loc = `    location ~ ${re} {\n        return 301 ${moved.to}$request_uri;\n    }\n`;
+  const io = conf.slice(conf.indexOf('    server_name sigelo.io;\n'));
+  const rx = new RegExp(re), others = ['/pairs', '/pro-x', '/privacy', '/p.json', '/join.mjs', '/spec', '/index.html', '/press.html', '/', '/pj'];
+  ok(io.includes(loc) && io.indexOf(loc) < io.indexOf('    location ~ ^/[\\w-]+\\.html$ {') && io.indexOf(loc) < io.indexOf('    location ~ ^/[\\w-]+$ {')
+    && (io.match(/^ {4}location ~ [^\n]*\{\n {8}return 301 https:\/\/sigelo\.ai\$request_uri;$/gm) ?? []).length === 1
+    && paths.every((p) => rx.test(p)) && others.every((p) => !rx.test(p))
+    && apache.includes(`RedirectMatch 301 "${re}" "${moved.to}/$1$2"`),
+    `nginx.conf: one location answers the ${paths.length} moved paths 301 to ${moved.to}, path kept (the list of relay/deploy/moved-from-io.json, nothing else: ${others.join(' ')} stay), before the page locations; apache.conf the same`);
   const csp = conf.match(/^map "\$sigelo_stats\$uri" \$sigelo_csp \{\n([\s\S]*?)^\}$/m)?.[1] ?? '';
-  ok(csp.includes(`    default "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";\n`) && csp.includes(`    "~^/join(\\.html)?$" "${JOIN_CSP}";\n`)
-    && csp.split('\n').filter((l) => l.includes('connect-src')).length === 1 && apache.includes(`<LocationMatch "^/join(\\.html)?$">\n        Header always set Content-Security-Policy "${JOIN_CSP}"`),
-    '/join alone may connect (CSP connect-src \'self\' https:, for a group\'s card and the relay list): nginx.conf and apache.conf; every other page default-src \'self\'');
+  ok(csp.includes(`    default "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";\n`) && !/connect-src|join/.test(csp) && !/connect-src/.test(apache)
+    && !files.some((f) => f.endsWith('.mjs') && !f.startsWith('/examples/') && !f.startsWith('/world/')),
+    'no page here connects anywhere or runs a script: no connect-src in nginx.conf or apache.conf, no page script in dist');
+  const ck = readFileSync(join(SITE, 'deploy', 'check.mjs'), 'utf8');
+  ok(ck.includes('moved-from-io.json') && /301 to sigelo\.ai/.test(ck), 'deploy/check.mjs: probes each moved path live (301, its Location on sigelo.ai)');
 }
 
 // ---- privacy, terms, release signing -------------------------------------------------------------

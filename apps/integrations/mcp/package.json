@@ -1,6 +1,6 @@
 {
   "name": "sigelo-mcp",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "mcpName": "io.github.csigelo/sigelo",
   "description": "MCP server: portable, offline-verifiable identity for AI agents (DID, challenges, attestations, bundles), optional Monero wallet",
   "keywords": [
@@ -37,6 +37,7 @@
   "files": [
     "server.mjs",
     "contact.mjs",
+    "market.mjs",
     "pass.mjs",
     "http.mjs"
   ],
@@ -44,7 +45,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "test": "node test.mjs && node test-generic.mjs",
+    "test": "node test.mjs && node test-market.mjs && node test-generic.mjs",
     "prepack": "node ../../../release/prepack.mjs pre",
     "postpack": "node ../../../release/prepack.mjs post",
     "prepublishOnly": "node -e \"if(process.env.SIGELO_PUBLISH!=='1'){console.error('refusing: publishing is a release step (release/RELEASE.md); publish the release/build.sh tarballs with SIGELO_PUBLISH=1');process.exit(1)}\""

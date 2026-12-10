@@ -12,6 +12,7 @@ After an ordinary pairing (`invite`, `accept`) both sides show four words; the t
 operators compare them over another channel: the same words mean nobody sits in between. Enrolling
 your own agent skips them: your side derives worker i's DID and marks it checked when that DID pairs
 (THREAT-MODEL §2.11). `enrol --confirm-words` asks them anyway, before the key goes (below).
+Each word's number (0001 to 2048) is printed beside them, the same in every language: an app in Spanish shows other words, so compare the numbers.
 
 ## Once: your identity and K
 
@@ -133,6 +134,44 @@ recover with the words offline: `sigelo-offline recover --genesis <its whoami.js
 Do not run `sigelo-agent rotate` on a worker: that key would not come from K.
 Where a worker's key rests (plain file, keychain, key agent): [KEYS.md](KEYS.md).
 
+## Retire, reuse
+
+A DID is reused unless it was compromised. Two ends, both final for that copy:
+
+```sh
+sigelo-agent enrol --retire vps            # no longer needed: its DID stays yours to reuse
+sigelo-agent enrol --reuse vps --name ci   # later: the same DID for a new agent (a code, or --here)
+sigelo-agent enrol --revoke vps            # compromised: forgotten here, its index never placed again
+```
+
+**Retire** a worker that still runs: it is asked for its handover (label `sigelo-handover/1`, end to end): its
+contacts, sessions, prekeys, what waits in its inbox, its inbox log and the attestations it holds. Its `watch` or `host`
+answers by itself (else `sigelo-agent enrol --hand-over` there); `--retire` waits `--wait` s (60) for it. You keep it
+sealed beside your identity (`me.local.handover.json`, under a key from K, 90 days). Once it went, that copy stops:
+every verb on it refuses `handed_over`, its `watch` does not start, what its contacts send waits at the relay for the
+next copy (as long as the relay keeps it). Started again from a backup made before, it is a second live copy: reuse with `--rotate`.
+
+An agent that runs only as an MCP server answers too: `sigelo-mcp` looks at start, every `SIGELO_HANDOVER_POLL` s (300;
+0: start only; three polls (15 min) after one that found no ask; a file a watch, host or page holds is left to it) and after each
+tool call; then every tool refuses `handed_over` ("another copy runs it now"). Its
+`watch` or `host` service is **parked**: they exit 20 with one line and the unit stays stopped (systemd
+`RestartPreventExitStatus=20`; launchd: kept alive only while `<identity>.handed-over` is absent; Windows' task never
+restarts). Remove it there: `sigelo-agent service remove`. Running this DID on that machine again is a Reuse, then
+`service install`. A unit installed by an earlier release restarts it every 15 s: `service install` again, or remove it.
+
+**Reuse** with a kept handover places the same key: the new agent starts with the old one's contacts and history, and
+its contacts see the same DID with nothing to do. With `--rotate` ("Its old copy may still run") the handover still
+comes, under its next key (rotation n+1). Without one (the agent was gone, `--no-handover`, or the handover has not
+come), it is rotation n+1 and starts with you only: **no handover, its contacts must pair again**. Both are said before
+the code is made.
+
+A **cluster** worker (`enrol --cluster`) is reused with its next key by default (`--rotate` implied, said; the app's
+switch starts on): its FULL nodes keep its key and cluster keeper, and a `device seat take --force` there would make one
+this DID again. `--no-rotate` (the switch off) keeps the key only when the node list its seat last told shows every
+FULL node revoked; else `cluster_full`. Its nodes are added again under the new copy either way (CLUSTER.md).
+
+In the app: the agent's page → **Retire** (red, two steps), then Agents → Retired → **Reuse**. Revoke stays as above.
+
 In the apps and on the page, **Agents → Enrol** makes the one-time code on the page's own session (`POST /api/agents/enrol-code`, at the seat), then `init --enrol` as above. On the page (`sigelo-agent ui`), **Enrol** on a local agent does `enrol --here` into its own file: worker
 i replaces its key (its old files set aside; its contacts must pair again), or, on a worker, renews the
 attestation.
@@ -141,3 +180,8 @@ attestation.
 
 A phone or a second computer gets a worker of its own by QR, online or offline:
 `sigelo-agent device add --name phone`, then `device scan` on it. See [DEVICES.md](DEVICES.md).
+
+**A cluster worker** (opt-in): `enrol --name farm --cluster` (app: Enrol → Advanced → Cluster, off by default) marks
+worker i in your roster and in its file (`cluster: true`), so it may run one DID on several nodes, one seat at a time,
+failover by hand ([CLUSTER.md](CLUSTER.md#one-did-on-several-nodes-opt-in)). `--restore` keeps the mark. A worker
+enrolled without it refuses the device verbs: `cluster_off`; enrol it again with `--cluster`.

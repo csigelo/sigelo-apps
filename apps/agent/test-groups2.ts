@@ -44,8 +44,9 @@ try {
   const l = json<{ code?: string; link?: string; words?: string }>(ln.stdout);
   ok(`A: group link crew → ${l.code}, ${l.link}`, ln.status === 0 && /^GRP-/.test(l.code ?? '') && l.link?.endsWith(l.code ?? '-') === true && ln.stderr.includes(l.words ?? '-'), ln.stdout + ln.stderr);
 
-  const jn = await B('group', 'join', l.link ?? '', '--name', 'bot');
-  ok('B (own relay R2): group join <link>: asked, the owner\'s four words shown', jn.status === 0 && jn.stderr.includes(l.words ?? '-'), jn.stdout + jn.stderr);
+  // The link in its sigelo.ai form: read on both hosts (design/domains.md).
+  const jn = await B('group', 'join', (l.link ?? '').replace('https://sigelo.io/join#', 'https://sigelo.ai/join.html#'), '--name', 'bot');
+  ok('B (own relay R2): group join <link> (sigelo.ai/join.html#…): asked, the owner\'s four words shown', jn.status === 0 && jn.stderr.includes(l.words ?? '-'), jn.stdout + jn.stderr);
   const sa = json<Sync>((await A('group', 'sync')).stdout);
   ok('A: group sync approves B (auto link)', sa.groups?.[0]?.members.length === 2, JSON.stringify(sa));
   const sb = json<Sync>((await B('group', 'sync', 'crew')).stdout);

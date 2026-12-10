@@ -28,6 +28,8 @@ const { forgetIssuer } = await lib('sigelo-agent/dist/sigelo-agent-adopt.js', '.
 const enrolLib = await lib('sigelo-agent/dist/sigelo-agent-enrol.js', '../../agent/sigelo-agent-enrol.ts').catch(() => null);
 const workerOf = (path, s) => enrolLib?.workerOf(path, s) ?? null;
 const alreadyHere = (path) => enrolLib?.alreadyHere(path) ?? `${path} already holds this machine's identity: a pairing code goes to sigelo_accept; another agent here takes its own profile (identity)`;
+// A worker handed over to its operator (apps/agent/ENROL.md "Retire, reuse"): its mark, and the line every tool refuses with.
+const handover = await lib('sigelo-agent/dist/sigelo-agent-handover.js', '../../agent/sigelo-agent-handover.ts');
 
 // stdout is the protocol. Anything a library prints (keygen's recovery warning uses
 // console.warn, but be sure) must not land there.
@@ -35,7 +37,7 @@ console.log = console.info = console.debug = console.error;
 
 const MODERN = ['2026-07-28'];                                            // per-request _meta era
 const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];  // initialize era
-const SERVER_INFO = { name: 'sigelo', version: '0.1.24' };
+const SERVER_INFO = { name: 'sigelo', version: '0.1.25' };
 const PV = 'io.modelcontextprotocol/protocolVersion';
 const env = process.env;
 const WALLET = Boolean(env.SIGELO_WALLET_URL && env.SIGELO_WALLET_TOKEN);
@@ -186,13 +188,34 @@ for (const t of TOOLS) if (t[0] === 'sigelo_whoami') t[1] = t[1].replace(NO_ID, 
 const passDoor = await (await import('./pass.mjs')).load({ installed: INSTALLED, loadStore });
 if (passDoor) { TOOLS.push(...passDoor.tools); Object.assign(HANDLERS, passDoor.handlers); }
 
+// The operator's handover ask (contact.mjs handover), for an enrolled worker run only through this server: answered at
+// start, every SIGELO_HANDOVER_POLL seconds (default 300; 0: only at start) with one round at the relay, and after each
+// tool call from what that call brought in. Each profile here is looked at; only an enrolled worker's file not held by a
+// watch, host or page logs in. A poll that found no ask: that file's next one waits IDLE_S (three polls: 15 min by
+// default) unless a tool call used it since, so an idle worker logs in four times an hour, not twelve.
+const POLL_S = /^\d{1,7}$/.test(env.SIGELO_HANDOVER_POLL ?? '') ? Number(env.SIGELO_HANDOVER_POLL) : 300, IDLE_S = 3 * POLL_S;
+const idleUntil = new Map();
+async function answerAsk(path, login = false) {
+  if (!contact || path === undefined) return;
+  if (!login) idleUntil.delete(path);
+  const r = await contact.handover(path, login).catch((e) => { debug(e, path); return null; });
+  if (login && r === null) idleUntil.set(path, Date.now() + IDLE_S * 1000);
+}
+if (contact) {
+  const poll = () => { for (const n of profiles()) { const p = n === '(default)' ? base : pathOf(n); if ((idleUntil.get(p) ?? 0) <= Date.now()) void answerAsk(p, true); } };
+  setTimeout(poll, 0);
+  if (POLL_S > 0) setInterval(poll, POLL_S * 1000).unref();
+}
+
 async function callTool(name, args) {
   if (!TOOLS.some(([n]) => n === name)) return null;
   let path;
   try {
     const a = args ?? {};
     path = name.startsWith('sigelo_wallet_') || name === 'sigelo_verify' ? undefined : pathOf(a.identity);
-    const r = await HANDLERS[name](a, path);
+    // Handed over (here, by a watch, or by enrol --hand-over): another copy runs this identity; nothing here acts as it.
+    if (path !== undefined && handover.handedOverOf(path)) throw refusal('handed_over', handover.HANDED_OVER_TOOL);
+    const r = await Promise.resolve().then(() => HANDLERS[name](a, path)).finally(() => answerAsk(path));
     if (r && typeof r.text === 'string' && 'isError' in r) return { content: [{ type: 'text', text: r.text }], structuredContent: r.structured, isError: r.isError };
     return { content: [{ type: 'text', text: JSON.stringify(r, null, 2) }], isError: false };
   } catch (e) {

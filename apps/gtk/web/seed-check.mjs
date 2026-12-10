@@ -28,14 +28,18 @@ const decodeWords = typeof M?.decodeWords === 'function' ? M.decodeWords : (text
 const mnemonicLanguage = typeof M?.mnemonicLanguage === 'function' ? M.mnemonicLanguage : (code) => ({ code, name: code });
 
 export const WORD_COUNT = 25;
-/** → { count, ok, error, candidates? }: ok only for 25 listed words whose checksum holds in exactly one language. */
-export function checkWords(text) {
-  const words = String(text ?? '').trim().split(/[\s\u0085]+/u).filter(Boolean), at = words.findIndex((w) => listsOf(w).length === 0);
-  if (at >= 0) return { count: words.length, ok: false, error: `word ${at + 1} is not in the Monero word list` };
+/**
+ * → { count, ok, error, candidates?, names? }: ok only for 25 listed words whose checksum holds in exactly one language;
+ * lang (the page's answer to a tie): that list alone, as keeper --from-words --lang reads them.
+ */
+export function checkWords(text, lang) {
+  const one = typeof lang === 'string', words = String(text ?? '').trim().split(/[\s\u0085]+/u).filter(Boolean);
+  const at = words.findIndex((w) => (one ? !listsOf(w).includes(lang) : listsOf(w).length === 0));
+  if (at >= 0) return { count: words.length, ok: false, error: one ? `word ${at + 1} is not in the Monero ${mnemonicLanguage(lang).english ?? lang} word list` : `word ${at + 1} is not in the Monero word list` };
   if (words.length < WORD_COUNT) return { count: words.length, ok: false, error: null };
   if (words.length > WORD_COUNT) return { count: words.length, ok: false, error: `${words.length} words: a Monero seed has ${WORD_COUNT}` };
-  try { decodeWords(words.join(' ')).seed.fill(0); } catch (e) {
-    if (e?.candidates) return { count: WORD_COUNT, ok: false, error: `these words are valid in more than one language (${e.candidates.map((c) => mnemonicLanguage(c).name).join(', ')}): say which`, candidates: [...e.candidates] };
+  try { decodeWords(words.join(' '), one ? lang : undefined).seed.fill(0); } catch (e) {
+    if (e?.candidates) return { count: WORD_COUNT, ok: false, error: `these words are valid in more than one language (${e.candidates.map((c) => mnemonicLanguage(c).name).join(', ')}): say which`, candidates: [...e.candidates], names: e.candidates.map((c) => mnemonicLanguage(c).name) };
     return { count: WORD_COUNT, ok: false, error: /mixes alphabets/.test(e?.message) ? 'a word mixes alphabets' : /checksum/.test(e?.message) ? 'the checksum (the 25th word) does not match: a word is mistyped or out of order' : 'these words are not a Monero seed' };
   }
   return { count: WORD_COUNT, ok: true, error: null };

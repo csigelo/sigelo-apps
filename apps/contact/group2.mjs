@@ -17,6 +17,8 @@
 //   requests / approve / refuse({ …, group, id })   door requests and history asks waiting for an admin
 //   send / react / edit / remove (delete) / pin / poll / vote / pollEnd / kick / unbar / role / set / leave / renew /
 //   historyAsk / end   → { group, mid, seq }
+//   contactable({ …, group, member }) → { gid, group, member }; askContact({ …, group, member, invite }); takeContacts({ carrier, file })
+//                                              → [{ gid, group, from, current, name, kind, invite, … }]   contact requests (GROUPS.md)
 //   list({ carrier, file }), show({ carrier, file, group }), unread({ file, pick }), homes({ carrier, file }) → [relay]
 //   events({ carrier, file, group, since, limit }) → { events }   the event history (owner, admins: all; moderators: kicks,
 //                                              deletes, pins; else group_role): eventsOf(G, me) over the file, no relay
@@ -39,7 +41,7 @@
 //   gkey, chain, since, L? } }, settings, barred, links, requests, asks, history, pins, seen, sent, run,
 //   roster_keys (the message keys of roster rows, for the next welcome), dropped: { check: n }, acts (kicks,
 //   deletes and pins, by whom), events (the event history: each roster body, renewal, edit, delete and pin applied, a
-//   refusal of this admin's, newest EVENTS_MAX; no text), moderate (the operator's: { on, rules }), mod_day (this member's count here a UTC day) }; mod (its count across groups)
+//   refusal of this admin's, newest EVENTS_MAX; no text), moderate (the operator's: { on, rules }), mod_day (this member's count here a UTC day), contact_in (contact requests opened, not taken yet) }; mod (its count across groups)
 // Keys are base64url. Message keys are deleted once used (§2.2), except roster rows' (a welcome hands them on).
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -50,12 +52,15 @@ import { MsgError, checkNow, fail, signAs, step } from './kdf.mjs';
 import { didWords, makeShort, relayTag } from './short.mjs';
 import { GROUP_SEND } from './carrier.mjs';
 import { platform as nodePlatform } from './platform-node.mjs';
+import { linkFor } from './domains.mjs';
 
 export const FILE_V = 'sigelo-groups/2', LABEL = W.GROUP2_V, NOT_OPERATOR = 'not your operator';
 export const groups2Path = (identityFile) => identityFile.replace(/\.json$/, '') + '.groups2.json';
 const HISTORY_MAX = 500, UNREAD_MAX = 1000, SEEN_MAX = 4096, ROSTER_KEYS_MAX = 2000, JUMP_MAX = 4096, ACTS_MAX = 100, EVENTS_MAX = 500;
 // Door requests kept for an admin: a flood through a link (its cap a day, 16 links) never grows the file past this; the oldest go.
 export const REQUESTS_MAX = 200;
+// Contact requests opened and not taken yet (takeContacts): the newest kept.
+const CONTACT_IN_MAX = 50;
 // Bodies that change the roster, settings or links: their message keys go to a joiner (welcome keys).
 const ROSTER_TYPS = new Set(['create', 'add', 'leave', 'kick', 'unbar', 'role', 'kind', 'profile', 'handover', 'settings', 'link', 'unlink', 'moved', 'end']);
 // Bodies sent under the admin credential when this member holds the vault.
@@ -229,7 +234,7 @@ function apply(G, ctx, seq, head, who, content, mk) {
   const named = b.member ?? b.to;
   const target = typeof named === 'string' && G.roster[named] ? { did: named, role: G.roster[named].role, kind: G.roster[named].kind } : null;
   const item = typeof b.re === 'string' ? G.history.find((x) => x.mid === b.re) : undefined;
-  W.authorize(b, { role, self: who.original, target, author: item?.from ?? null, channel: G.settings.channel, agents: G.settings.agents, slot: head.slot });
+  W.authorize(b, { role, self: who.original, target, author: item?.from ?? null, channel: G.settings.channel, agents: G.settings.agents, requests: G.settings.requests ?? 'all', slot: head.slot });
   const sender = G.roster[who.original];
   // The picture's blob (keep slot 9) too: a joiner reads it with the roster (step 7).
   if (ROSTER_TYPS.has(b.typ) || (b.typ === 'blob' && head.slot === W.KEEP_AVATAR)) { G.roster_keys.push({ seq, key: b64(mk) }); if (G.roster_keys.length > ROSTER_KEYS_MAX) G.roster_keys.splice(0, G.roster_keys.length - ROSTER_KEYS_MAX); }
@@ -308,6 +313,18 @@ function apply(G, ctx, seq, head, who, content, mk) {
     case 'moved': case 'end': G.status = 'closed'; G.closed = b.typ; break;
     case 'welcome': break;   // to another joiner; this member's own was opened first (sync)
     case 'history_ask': if (!mine && isAdmin(roleOf(G, me.original))) G.asks[String(seq)] = { seq, from: who.original, name: sender.name, at: now }; break;
+    case 'contact': {
+      // A contact request (GROUPS.md "Contact requests"): only the member it is sealed to opens it; the others see who asked,
+      // not whom. Kept in contact_in until the app or the watcher takes it into the requests (takeContacts, market.mjs).
+      if (mine || !G.gkey) break;
+      let p = null;
+      try { p = W.openBox(b, gkeyPair(G).secretKey); } catch (e) { if (!(e instanceof MsgError)) throw e; }
+      if (p?.to !== me.original) break;
+      const q = (G.contact_in ??= []);
+      q.push({ gid: G.gid, group: G.name, home: G.home, from: who.original, current: who.current, name: sender.name, kind: sender.kind, invite: p.invite, iat: b.iat, seq });
+      if (q.length > CONTACT_IN_MAX) q.splice(0, q.length - CONTACT_IN_MAX);
+      break;
+    }
     case 'history':
       if (b.to === me.original) {
         const box = W.openBox(b, gkeyPair(G).secretKey);
@@ -596,7 +613,7 @@ class Session {
     if (authorize && typ !== 'create') {
       const named = body.member ?? body.to, t = typeof named === 'string' && G.roster[named] ? { did: named, role: G.roster[named].role, kind: G.roster[named].kind } : null;
       const item = typeof body.re === 'string' ? G.history.find((x) => x.mid === body.re) : undefined;
-      W.authorize(body, { role: roleOf(G, me.original), self: me.original, target: t, author: item?.from ?? null, channel: G.settings.channel, agents: G.settings.agents, slot });
+      W.authorize(body, { role: roleOf(G, me.original), self: me.original, target: t, author: item?.from ?? null, channel: G.settings.channel, agents: G.settings.agents, requests: G.settings.requests ?? 'all', slot });
       if ((typ === 'msg' || typ === 'poll') && G.roster[me.original]?.kind === 'agent' && G.settings.brake !== 'off' && G.run >= G.settings.brake) fail('group_quiet', `${G.run} agent messages in a row, the group's brake (${G.settings.brake}): a human writes first`);
     }
     const rotated = typ === 'create' || (G.roster[me.original] && G.roster[me.original].current !== me.current);
@@ -965,7 +982,7 @@ async function inviteFrom(carrier, text, home, now) {
   return inv;
 }
 /**
- * Join by a GRP code, its link, a long invite, or a supergroup's name (name@relay, or its sigelo.io/join# link).
+ * Join by a GRP code, its link, a long invite, or a supergroup's name (name@relay, or its join link: sigelo.ai/join# or sigelo.io/join#).
  * By name: the card is fetched and checked offline (checkCard); a public one joins by its invite; a private one
  * needs `with`, a code or link an admin gave, for the same group. → waiting for an admin.
  */
@@ -1088,7 +1105,7 @@ export async function role({ carrier, file, group, member, role: r, model = fals
 const SETTERS = {
   name: (v) => v, about: (v) => v,
   channel: (v) => onOff(v), agents: (v) => onOff(v),
-  join: (v) => v, history: (v) => v,
+  join: (v) => v, history: (v) => v, requests: (v) => v,
   brake: (v) => (v === 'off' ? 'off' : Number(v)),
 };
 function onOff(v) { if (v === 'on' || v === true) return true; if (v === 'off' || v === false) return false; fail('group_settings', 'on or off'); }
@@ -1248,7 +1265,7 @@ export function movedHome({ carrier, file, gid, owner }) {
 export const SLOT_CTX = 'sigelo-relay/group-name', NAME_RE = /^[a-z0-9-]{3,32}$/;
 const CARD_KEYS = 'about,avatar,gid,home,iat,invite,name,owner,public,typ,v';
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-/** "community@relay.sigelo.ai", or https://sigelo.io/join#community@relay.sigelo.ai → { name, relay }; null when it is not one. */
+/** "community@relay.sigelo.ai", or its join link (https://sigelo.ai/join#community@relay.sigelo.ai, sigelo.io's too) → { name, relay }; null when it is not one. */
 export function parseAddress(text) {
   const t = String(text ?? '').trim(), frag = t.includes('#') ? t.slice(t.indexOf('#') + 1) : t;
   const m = /^([A-Za-z0-9-]{3,32})@([A-Za-z0-9.-]{1,253}(?::\d{1,5})?)$/.exec(frag);
@@ -1303,7 +1320,7 @@ async function cardOf(carrier, { name, relay }, now, operator) {
 export async function card({ carrier, address, operator }) {
   const addr = parseAddress(address) ?? fail('group_name', 'a supergroup\'s address: name@relay (3 to 32 of a-z, 0-9 and -)');
   const { invite, ...c } = await cardOf(carrier, addr, nowOf(carrier), operator);
-  return { ...c, address: `${c.name}@${c.relay}`, link: `https://sigelo.io/join#${c.name}@${c.relay}` };
+  return { ...c, address: `${c.name}@${c.relay}`, link: linkFor('join', `${c.name}@${c.relay}`) };
 }
 /** The listed public supergroups of a relay (GET /groups): [{ name, about, address }], a page of 100 by name after `after`. A page of the relay, never a verify path. */
 export async function listed({ carrier, relay, after = '' }) {
@@ -1329,7 +1346,7 @@ export async function name({ carrier, file, group, name: nm, public: pub = true,
     G.super = { name: nm, public: pub, listed: pub && list, exp: a.exp, members: a.members, ...(l && { link: l.id }) };
     S.save();
     if (was?.link && was.link !== l?.id && G.links[was.link]) await dropLink(S, was.link).catch(() => {});
-    return { name: nm, relay: G.home, address: `${nm}@${G.home}`, link: `https://sigelo.io/join#${nm}@${G.home}`, public: pub, listed: pub && list, exp: a.exp, members: a.members, words: didWords(me.original), ...(l && { approve: l.approve, link_exp: l.exp }) };
+    return { name: nm, relay: G.home, address: `${nm}@${G.home}`, link: linkFor('join', `${nm}@${G.home}`), public: pub, listed: pub && list, exp: a.exp, members: a.members, words: didWords(me.original), ...(l && { approve: l.approve, link_exp: l.exp }) };
   });
 }
 
@@ -1398,6 +1415,43 @@ export function unread({ carrier, file, pick: p = () => true }) {
   const took = s.unread.filter((x) => p(x));
   if (took.length) { s.unread = s.unread.filter((x) => !took.includes(x)); save(); }
   return took;
+}
+// ---------------------------------------------------------------- contact requests (GROUPS.md "Contact requests")
+/** The member asked (by original DID, current DID or name) if this member may ask it: → [did, its roster record]; group_member
+ *  (not a member, oneself, no box key yet), group_role (the group's requests setting), group_closed. */
+function askable(G, me, member) {
+  if (G.status !== 'member') fail('group_closed', `home group ${G.name}: ${G.status}`);
+  const hit = typeof member === 'string' && G.roster[member] ? member : Object.entries(G.roster).find(([, m]) => m.current === member || m.name === member)?.[0];
+  const d = hit ?? fail('group_member', `${JSON.stringify(member)} is not a member of ${G.name}`);
+  if (d === me) fail('group_member', 'a contact request to oneself');
+  const m = G.roster[d];
+  if (!m.gkey) fail('group_member', `${m.name} has no box key in this group yet: try again later`);
+  const rule = G.settings.requests ?? 'all';
+  if (rule === 'off' || (rule === 'admins' && !isAdmin(roleOf(G, me)))) fail('group_role', rule === 'off' ? `contact requests are off in ${G.name}` : `in ${G.name} only admins send contact requests`);
+  return [d, m];
+}
+/** Who in a group this member may ask to be a contact, from the file (no relay): → { gid, group, member: { did, current, name, kind } }. */
+export function contactable({ carrier, file, group, member }) {
+  const { s } = open({ carrier, file }), G = pick(s, group), [d, m] = askable(G, meOf(carrier, nowOf(carrier)).original, member);
+  return { gid: G.gid, group: G.name, member: { did: d, current: m.current, name: m.name, kind: m.kind } };
+}
+/** A contact request to one member: a contact body, its box sealed to the member's gkey: {v, to, invite} (invite: the asker's
+ *  one-time long code, market.mjs groupRequest makes it). → { gid, mid, seq, member }. */
+export async function askContact({ carrier, file, group, member, invite }) {
+  return one({ carrier, file }, group, async (S) => {
+    await S.ensure();
+    const G = S.G, [d, m] = askable(G, S.refresh().me.original, member);
+    const r = await S.post('contact', W.sealBox('contact', unb(m.gkey), G.gid, G.epoch, { v: W.CONTACT_V, to: d, invite }));
+    return { gid: G.gid, mid: r.mid, seq: r.seq, member: { did: d, current: m.current, name: m.name, kind: m.kind } };
+  });
+}
+/** The contact requests opened in every group and not taken yet, taken now: [{ gid, group, home, from, current, name, kind,
+ *  invite, iat, seq }]. */
+export function takeContacts({ carrier, file }) {
+  const { s, save } = open({ carrier, file }), out = [];
+  for (const G of Object.values(s.groups)) if (G.contact_in?.length) { out.push(...G.contact_in); delete G.contact_in; }
+  if (out.length) save();
+  return out;
 }
 /** The home relays of the live home groups (carrier.mjs setHomes: a started carrier stays there and registers push). */
 export function homes({ carrier, file }) {

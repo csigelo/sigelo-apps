@@ -1,0 +1,7 @@
+{
+  "note": "monero-wallet-rpc answers in the shape docs.getmonero.org documents (check_tx_proof: good, received, confirmations, in_pool; get_transfers: in, pool), not from a live wallet: a tx proof needs a daemon and a real transaction.",
+  "subaddress": "8AzDTrwu2ByNkoeGgo6qsZ74EGxYSEHWtHW1ESHASN5JM3ySgMoNrvDZo4E2j5QyWnRCv6T8aiKnMTAtWgxLFLaK1RGmbrw",
+  "txid": "9bb5e6982230086decce2158f7926a6a915d0d703ea00a25bf643827fb94ac62",
+  "tx_proof": "OutProofV2Lbt3fWb8iE7S5TdRrV1QZ1yS4wq1ns6Y2cH7Lx3fixture",
+  "check_tx_proof": { "9bb5e6982230086decce2158f7926a6a915d0d703ea00a25bf643827fb94ac62": { "good": true, "received": "66600000000", "confirmations": 12, "in_pool": false } }
+}

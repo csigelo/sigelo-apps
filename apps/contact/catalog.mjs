@@ -14,7 +14,13 @@
 //     gallery?: ≤ 8 { sha256, size, type } (≤ 512 KB each), media? { sha256, size, type } (≤ 2 MB), stickers?: ≤ 4
 //     (≤ 32 KB), access?: sales | specialist and link_days? (hour and task units), i18n?: { <lang>: { title?, text? } }
 //     (≤ 5 languages, ≤ 2,000 characters each), digital? (an offer's deliverable, design §7) { sha256, size, type
-//     (any media type), name, preview_sha256? (a gallery picture's or the clip's hash: what the listing shows of it) } }
+//     (any media type), name, preview_sha256? (a gallery picture's or the clip's hash: what the listing shows of it) },
+//     vis?: public | contacts | private (who sees it; absent: the catalog's `visibility`), exclude?: a want's words its
+//     daily match leaves out (≤ 16, ≤ 40 characters each: the seller's own file only, never served) }
+//   visibility?: the catalog's default for entries without `vis`, public when absent (the seller's own file only).
+// Visibility (viewFor): public entries are pointed at the relay and served to any asker; contacts entries are never pointed,
+// served only to a paired, unblocked contact; private ones never leave the device. A served view leaves `visibility` out,
+// and keeps `vis` only as "contacts" (a public entry has none: the M1 form); a want's `exclude` never leaves the device.
 // Assets other than the cover are fetched by hash (market.mjs), ≤ 16 MB per catalog. A digital file is never served
 // by the catalog ask, only named (hash, size, type, name); ≤ 64 MB of them per catalog, apart from the 16 MB. Amounts
 // are gross, never net.
@@ -29,6 +35,7 @@ import { checkCode } from './unspsc.mjs';
 export const CATALOG_V = 'sigelo-catalog/0', STATEMENT_PREFIX = 'sigelo-catalog/0 sha256:';
 export const CATALOG_MAX = 256 * 1024, ENTRIES_MAX = 200, TEXT_MAX = 2000, TITLE_MAX = 120, LANGS_MAX = 5, ASSETS_MAX = 16 * 1024 * 1024, DIGITAL_MAX = 64 * 1024 * 1024, NAME_MAX = 120;
 export const COVER_MAX = 24 * 1024, GALLERY_N = 8, GALLERY_MAX = 512 * 1024, MEDIA_MAX = 2 * 1024 * 1024, STICKERS_N = 4, STICKER_MAX = 32 * 1024;
+export const VIS = ['public', 'contacts', 'private'], DEFAULT_VIS = 'public', EXCLUDE_N = 16, EXCLUDE_MAX = 40;
 export const UNITS = ['piece', 'kg', 'hour', 'task', 'month'], SETTLE = ['prepay', 'on_delivery', 'escrow', 'invoice_net'], KINDS = ['offer', 'want'];
 export const ASSET_TYPES = new Set(['image/jpeg', 'image/webp', 'image/png', 'video/mp4', 'video/webm', 'audio/ogg', 'audio/mpeg']);
 const fail = (check, why) => { throw new MsgError(check, why); };
@@ -88,7 +95,7 @@ export function checkSeller(s) {
   if (s.vat_id !== undefined && (typeof s.vat_id !== 'string' || !/^[A-Z]{2}[0-9A-Za-z+*.]{2,13}$/.test(s.vat_id))) bad('seller.vat_id: a VAT number, its country prefix first (e.g. DE123456789)');
   return { name: s.name, country: s.country, ...(s.vat_id !== undefined && { vat_id: s.vat_id }), currency: s.currency };
 }
-const ENTRY_KEYS = ['id', 'kind', 'cat', 'title', 'gross', 'gross_max', 'vat_rate', 'unit', 'qty', 'settle', 'badge', 'text', 'cover', 'gallery', 'media', 'stickers', 'access', 'link_days', 'i18n', 'digital'];
+export const ENTRY_KEYS = ['id', 'kind', 'cat', 'title', 'gross', 'gross_max', 'vat_rate', 'unit', 'qty', 'settle', 'badge', 'text', 'cover', 'gallery', 'media', 'stickers', 'access', 'link_days', 'i18n', 'digital', 'vis', 'exclude'];
 /** One entry, checked → it with its keys in order (absent optional ones left out), or throws market_catalog. */
 export function checkEntry(e) {
   if (!isObj(e)) bad('an entry is an object');
@@ -152,7 +159,28 @@ export function checkEntry(e) {
     }
   }
   if (e.digital !== undefined) o.digital = digital(e.digital, o);
+  if (e.vis !== undefined) { if (!VIS.includes(e.vis)) bad(`entry.vis: ${VIS.join(', ')}`); o.vis = e.vis; }
+  if (e.exclude !== undefined) {
+    if (o.kind !== 'want') bad('entry.exclude: a want\'s, not an offer\'s');
+    if (!Array.isArray(e.exclude) || e.exclude.length < 1 || e.exclude.length > EXCLUDE_N) bad(`entry.exclude: 1 to ${EXCLUDE_N} words`);
+    o.exclude = e.exclude.map((w, i) => { str(w, EXCLUDE_MAX, `entry.exclude[${i}]`); if (w.trim() !== w) bad(`entry.exclude[${i}]: no spaces around it`); return w; });
+    if (new Set(o.exclude.map((w) => w.toLowerCase())).size !== o.exclude.length) bad('entry.exclude: each word once');
+  }
   return o;
+}
+/** Who sees an entry: its own vis, else the catalog's default, else public. */
+export const visOf = (e, c) => e.vis ?? c?.visibility ?? DEFAULT_VIS;
+/**
+ * The catalog an asker gets: aud 'public' (anyone) or 'contacts' (a paired, unblocked contact); published: whether the public
+ * entries are up (publish, not unpublish). Public entries go to both while published; contacts entries to contacts always;
+ * private ones never. `visibility` left out; `vis` kept only as "contacts". → a catalog (checkCatalog holds), or null when empty.
+ */
+export function viewFor(c, aud, { published = true } = {}) {
+  const entries = c.entries.filter((e) => { const v = visOf(e, c); return (v === 'public' && published) || (v === 'contacts' && aud === 'contacts'); })
+    .map((e) => { const { vis: _v, exclude: _x, ...x } = e; return visOf(e, c) === 'contacts' ? { ...x, vis: 'contacts' } : x; });
+  if (entries.length === 0) return null;
+  const { visibility: _d, ...rest } = c;
+  return { ...rest, entries };
 }
 // An offer's digital file: named, never served (assetsOf leaves it out); its preview one of the entry's served pictures or clip.
 function digital(d, o) {
@@ -176,7 +204,8 @@ export const keptOf = (e) => [...assetsOf(e), ...(e.digital ? [{ sha256: e.digit
 /** A whole catalog, checked (a seller's before signing, a buyer's after the statement) → it, or throws market_catalog. */
 export function checkCatalog(c) {
   const keys = ['v', 'did', 'rev', 'iat', 'lang', 'ask', 'kem', 'seller', 'hours', 'entries'];
-  if (!isObj(c) || Object.keys(c).sort().join() !== [...keys].sort().join()) bad(`a catalog is { ${keys.join(', ')} }`);
+  if (!isObj(c) || Object.keys(c).filter((k) => k !== 'visibility').sort().join() !== [...keys].sort().join()) bad(`a catalog is { ${keys.join(', ')}, visibility? }`);
+  if (c.visibility !== undefined && !VIS.includes(c.visibility)) bad(`visibility: ${VIS.join(', ')}`);
   if (c.v !== CATALOG_V) bad(`v: ${CATALOG_V}`);
   if (typeof c.did !== 'string' || !/^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{40,60}$/.test(c.did)) bad('did: the seller\'s original DID');
   if (!int(c.rev, 1, 2 ** 32) || !int(c.iat, 0, 2 ** 40)) bad('rev, iat: whole numbers');

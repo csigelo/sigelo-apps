@@ -20,6 +20,8 @@
 //   4. The remote form over the relay: a computer's `ui --remote --relay` in this process, the app's
 //      control identity paired by SIGELO:CTL: and four words, requests answered, state pushed (the
 //      poll sends nothing), scope, seat elsewhere, revoked; a second computer of another operator refused.
+//   5. The desktop app's platform (platform-tauri.mjs) over a fake Tauri invoke: notify, copy, save, open, status, locale,
+//      the tap; and the file as the window injects it.
 //   node apps/web/test-shell.mjs   → ALL PASS (n); without the relay checkout, part 2's relay half SKIPs
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -271,6 +273,7 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
     // once (NEW_ENDPOINT); Built in "registering" until the test opens its stream (pushOpen).
     pushApps: [], push: { mode: 'off', state: 'off', reason: null, distributor: null, endpoint: null }, registers: [] };
   const live = new Set();   // the open TLS sockets: cut() drops them all, as a lost network
+  const stalled = new Set();   // stall(): sockets dead without a word (a NAT that forgot them): writes vanish, nothing comes, no close
   let current = null;
   const ALIASES = { 'identity:false': 0, 'identity:true': 1, control: 2 };
   // Per profile, as SigeloBridge.java: p1 the aliases and blob version 1 of before; another its own aliases,
@@ -390,13 +393,13 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
             await new Promise((y, n) => { sock.once('secureConnect', y); sock.once('error', n); });
             const s = ++sid; streams.set(s, sock); log.streams.push(`${m.host}:${m.port}`); live.add(sock); sock.on('close', () => live.delete(sock));
             post({ id: m.id, stream: s });
-            sock.on('data', (d) => post({ s, data: d.toString('base64') }));
+            sock.on('data', (d) => { if (!stalled.has(sock)) post({ s, data: d.toString('base64') }); });
             sock.on('error', (e) => { sock.err = e.message; });
             sock.on('close', () => { if (streams.delete(s)) post({ s, end: true, ...(sock.err && { error: sock.err }) }); });
           } else if (m.op === 'write') {
             const sock = streams.get(m.s);
             if (!sock) throw Object.assign(new Error('no such stream'), { check: 'stream' });
-            await new Promise((y, n) => sock.write(Buffer.from(m.data, 'base64'), (e) => (e ? n(e) : y())));
+            if (!stalled.has(sock)) await new Promise((y, n) => sock.write(Buffer.from(m.data, 'base64'), (e) => (e ? n(e) : y())));
             post({ id: m.id });
           } else if (m.op === 'close') { const sock = streams.get(m.s); streams.delete(m.s); sock?.destroy(); }
           else if (m.op === 'seal' || m.op === 'open') {
@@ -453,6 +456,15 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
             if (['x', 'y', 'w', 'h'].some((k) => !Number.isInteger(m[k])) || m.w < 1 || m.h < 1) throw Object.assign(new Error('pip'), { check: 'pip' });
             state.pipRect = { x: m.x, y: m.y, w: m.w, h: m.h }; post({ id: m.id });
           }
+          // Music and voice messages (SigeloBridge media → MediaPlayback.update, stop): the state, and when not stopped kind,
+          // title 1 to 200 characters, artist up to 200, duration and position 0 to 604800 s.
+          else if (m.op === 'media') {
+            const sec = (v) => v === undefined || (typeof v === 'number' && v >= 0 && v <= 604_800);
+            if (!['playing', 'paused', 'stopped'].includes(m.state) || (m.state !== 'stopped' && (!['music', 'voice'].includes(m.kind) || typeof m.title !== 'string' || !m.title || m.title.length > 200
+              || (m.artist !== undefined && (typeof m.artist !== 'string' || m.artist.length > 200)) || !sec(m.duration) || !sec(m.position)))) throw Object.assign(new Error('media'), { check: 'media' });
+            const { op: _o, id: _i, ...x } = m;
+            (state.mediaLog ??= []).push(x); post({ id: m.id });
+          }
           else if (m.op === 'clip-clear') { state.clipCleared++; state.clip = null; post({ id: m.id }); }
           else if (m.op === 'clip-copy') { state.clip = { text: m.text, clear: m.clear }; post({ id: m.id }); }
           else if (m.op === 'share') { state.shared = m.text; post({ id: m.id }); }
@@ -475,11 +487,20 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
           } else if (m.op === 'notify') {
             if (m.ask === true) { state.asked++; post({ id: m.id, granted: state.granted }); return; }
             if (m.wake === true) { if (!state.granted) throw Object.assign(new Error('not allowed'), { check: 'notify_permission' }); state.wakeNotes = (state.wakeNotes ?? 0) + 1; post({ id: m.id }); return; }
+            // SigeloBridge.keep: ours tagged chat: or group: not in keep, posted before `before`, removed; pay: never; "New activity" with activity and keep empty.
+            if (m.keep !== undefined) {
+              if (!Array.isArray(m.keep) || m.keep.length > 2000 || typeof m.before !== 'number' || m.keep.some((t) => typeof t !== 'string' || !/^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/.test(t))) throw Object.assign(new Error('keep'), { check: 'notify' });
+              let n = 0;
+              for (const [t, x] of [...state.notes]) if (/^(chat|group):/.test(t) && !m.keep.includes(t) && x.at < m.before) { state.notes.delete(t); n++; }
+              if (m.activity === true && m.keep.length === 0 && state.wakeNotes) { state.wakeNotes = 0; n++; }
+              state.keeps = [...(state.keeps ?? []), { keep: m.keep, before: m.before, activity: m.activity }];
+              post({ id: m.id, cancelled: n }); return;
+            }
             if (typeof m.tag !== 'string' || !/^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/.test(m.tag)) throw Object.assign(new Error('tag'), { check: 'notify' });
             if (m.cancel === true) { state.notes.delete(m.tag); post({ id: m.id }); return; }
             if (![m.title, m.text].every((x) => typeof x === 'string' && x.length >= 1 && x.length <= 100)) throw Object.assign(new Error('title, text'), { check: 'notify' });
             if (!state.granted) throw Object.assign(new Error('not allowed'), { check: 'notify_permission' });
-            state.notes.set(m.tag, { title: m.title, text: m.text, keys: Object.keys(m).sort().join() });
+            state.notes.set(m.tag, { title: m.title, text: m.text, keys: Object.keys(m).sort().join(), at: Date.now() });
             post({ id: m.id });
           }
           else if (m.op === 'stay') {
@@ -540,7 +561,8 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
     if (current) { current.postMessage(JSON.stringify(ev)); if (ev.error) state.share = null; }
   };
   const cut = () => { for (const s of live) s.destroy(); };
-  return { shell, target, state, log, keys, open, nudge, event, share, cut, bigFetch, connect: () => A.connectBridge({ shell, target }) };
+  const stall = () => { for (const s of live) stalled.add(s); };
+  return { shell, target, state, log, keys, open, nudge, event, share, cut, stall, bigFetch, connect: () => A.connectBridge({ shell, target }) };
 }
 
 
@@ -655,8 +677,8 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
   // The lock rule's sentence (the mock's: "… pay above your limit or show your 25 words") names the words; it shows none.
   const code = pages.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n').replace(/Asked only when you open the app[^']*'/g, "'"), sec = uiSrc.slice(secAt, secEnd);
   ok(secAt > 0 && secEnd > secAt && !/show (the |your )?(seed|25 words)|show seed|mnemonicFromRoot|encodeMoneroWords|newRoot/i.test(code) && !/mnemonicFromRoot|encodeMoneroWords|newRoot|clipboard|copy\(/.test(sec)
-    && (sec.match(/WORDS\.reveal\(/g) ?? []).length === 1 && /const r = await WORDS\.reveal\(pw\.value\)/.test(sec),
-    'no "show seed" outside Settings → Backup and recovery; there, the words only from what the password opens (WORDS.reveal), nothing turns a root into words, nothing copied');
+    && (sec.match(/WORDS\.reveal\(/g) ?? []).length === 1 && /const r = await WORDS\.reveal\(pw\.value(, moneroCode\(L10N\.tag\) \?\? 'en')?\)/.test(sec),
+    'no "show seed" outside Settings → Backup and recovery; there, the words only from what the password opens (WORDS.reveal, in the page\'s Monero language), nothing turns a root into words, nothing copied');
   // Seat elsewhere: a standby; the seat taken later signs the list naming this phone.
   const F2 = fakeShell({ mode: 'self' }), b2 = await F2.connect(), p2 = await A.androidPlatform({ bridge: b2, mqtt: mqttEsm, indexedDB: new FakeIDB(), pow: A.androidPow(W.workerPow(() => new FakeWorker())) });
   await SD.restoreInto(p2, { words, name: 'tab', relay: '', restore: { restore_date: '2024-02-29' }, seat: 'elsewhere', now: 1761400000 });
@@ -897,6 +919,103 @@ class FakeEl {
     ok(reloads === 1 && F3.state.mode === 'self' && kp.restore_date === '2024-02-01' && F3.state.secure === false && W.network.held === 0 && !F3.log.seals.some((x) => x.kind === 'words'),
       `restore: sealed, the month as its first day (${kp.restore_date}), the form set to self at the commit, FLAG_SECURE off, the page restarts; no words kept`);
     fr3.stop();
+  }
+  // The 25 words in the app's language (design/words-l10n.md W2; the page's sigeloI18n tag): German words drawn, said beside
+  // them ("Your words are in Deutsch"), checked as the wallet reads them and kept in English; Polish: English, with the note
+  // why; a restore whose words two of Monero's lists decode asks which ("These words fit two languages"), then reads them so.
+  {
+    const RS = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'restore.mjs')).href), WL = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'words-lock.mjs')).href);
+    // Monero's twelve lists only where the installed sigelo has them (mnemonic-langs.mjs TWELVE, sigelo 0.1.25 or later).
+    const { TWELVE } = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'mnemonic-langs.mjs')).href);
+    const fillV = (k, v) => (v ? String(k).replace(/\{(\w+)\}/g, (m, x) => (Object.hasOwn(v, x) ? String(v[x]) : m)) : k);
+    const speak = (tag) => { globalThis.sigeloI18n = { t: fillV, tag, locale: tag, many: () => false, choices: () => [], choice: tag, onChange: () => () => {} }; };
+    const page = async (o = {}) => {
+      const F = fakeShell({ mode: null }), bb = await F.connect(), pp = await A.androidPlatform({ bridge: bb, mqtt: mqttEsm, indexedDB: new FakeIDB(), pow: A.androidPow(W.workerPow(() => new FakeWorker())) });
+      const bx = new FakeEl('div'), fr = WM.firstRun(bx, SU.setupApi(pp, { bridge: bb, mqtt: mqttEsm, storage: new Map(), reload: () => {}, vaultRead: async () => [], ...o }));
+      const b = (x) => bx.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith(x)), title = () => bx.all().find((e) => e.tagName === 'H1')?.textContent;
+      const attr = (k) => bx.all().find((e) => e.attrs?.[k] !== undefined)?.textContent ?? null;
+      return { F, pp, bx, fr, b, title, attr };
+    };
+    try {
+      // German: the paper way.
+      speak('de');
+      const g = await page();
+      g.b('Create my identity').onclick();
+      g.bx.all().find((e) => e.tagName === 'SELECT').value = 'stagenet';
+      await g.b('Next').onclick();
+      await g.b('Write down 25 words').onclick();
+      await sleep(50);
+      const de = g.bx.all().find((e) => e.tagName === 'OL')?.kids.map((li) => li.textContent) ?? [];
+      if (!TWELVE) {
+        // English only: the German list cannot be drawn; the app draws English and says so (setup.mjs newWords, create_lang).
+        ok(de.length === 25 && RS.checkWords(de.join(' '), 'en').ok && g.attr('data-words-lang') === 'Your words are in English' && g.attr('data-words-note') === null,
+          `words in German, English-only sigelo: English words, "Your words are in English" beside them (${de.slice(0, 3).join(' ')} …)`);
+        console.log('SKIP German words typed and the English/French tie: the installed sigelo has English only (sigelo 0.1.25 or later has the twelve lists)');
+        g.fr.stop();
+      } else {
+      ok(de.length === 25 && RS.checkWords(de.join(' '), 'de').ok && de.join(' ') !== RS.wordsInLanguage(de.join(' '), 'en') && g.attr('data-words-lang') === 'Your words are in Deutsch' && g.attr('data-words-note') === null,
+        `words in German (the app's language de): the 25 from Monero's German list, "Your words are in Deutsch" beside them, no note (${de.slice(0, 3).join(' ')} …)`);
+      g.b('I wrote them down').onclick();
+      await sleep(50);
+      const asked = g.bx.all().filter((e) => e.tagName === 'LABEL').map((e) => Number(/^Word (\d+)$/.exec(e.textContent)?.[1])).filter(Boolean);
+      const typed = (w, i) => (i === 0 ? w.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase() : i === 1 ? [...w].slice(0, 4).join('') : w);
+      g.bx.all().filter((e) => e.tagName === 'INPUT').forEach((x, i) => { x.value = typed(de[asked[i] - 1], i); });
+      await g.b('Check').onclick();
+      await until(() => g.title() === 'Lock', 10000);
+      const made = RS.restoreFromWords(de.join(' '), { name: 'phone', relay: 'relay.sigelo.ai', net: 'stagenet', now: Math.floor(Date.now() / 1000) });
+      const id = JSON.parse(new TextDecoder().decode(await W.loadSealed(g.pp, 'identity')));
+      ok(id.secret === made.identity.secret, 'German: the three typed as the wallet reads them (capitals, accents dropped, the 4-letter prefix) → made: the identity the German words restore');
+      g.fr.stop();
+      }
+      // German, a password instead: the words kept in English (the paper's language is this device's, not the identity's).
+      const k = await page();
+      k.b('Create my identity').onclick();
+      await k.b('Next').onclick();
+      k.b('Set a password').onclick();
+      const pws = k.bx.all().filter((e) => e.tagName === 'INPUT' && e.type === 'password');
+      pws[0].value = 'correct horse'; pws[1].value = 'correct horse';
+      await k.b('Set password').onclick();
+      await until(() => k.title() === 'Lock', 15000);
+      const kw = (await WL.openWords(await W.loadSealed(k.pp, 'words'), 'correct horse')).words, kid = JSON.parse(new TextDecoder().decode(await W.loadSealed(k.pp, 'identity')));
+      ok(kw.length === 25 && RS.checkWords(kw.join(' '), 'en').ok && RS.restoreFromWords(kw.join(' '), { name: 'phone', relay: 'relay.sigelo.ai', now: Math.floor(Date.now() / 1000) }).identity.secret === kid.secret,
+        'German, Set a password: the words drawn in German, kept in English (they restore this identity)');
+      k.fr.stop();
+      // Polish: Monero has no Polish list: English words, and the note why.
+      speak('pl');
+      const pl = await page();
+      pl.b('Create my identity').onclick();
+      await pl.b('Next').onclick();
+      await pl.b('Write down 25 words').onclick();
+      await sleep(50);
+      const en = pl.bx.all().find((e) => e.tagName === 'OL')?.kids.map((li) => li.textContent) ?? [];
+      ok(en.length === 25 && RS.checkWords(en.join(' '), 'en').ok && pl.attr('data-words-lang') === 'Your words are in English' && pl.attr('data-words-note') === 'Shown in English: Monero has no polski list.',
+        `words in Polish (no Monero list): English words, "Your words are in English", and the note (${pl.attr('data-words-note')})`);
+      pl.fr.stop();
+      // A tie: words English and French both decode. Asked, Restore off until answered; then restored as English.
+      if (TWELVE) {
+      speak('en');
+      const amb = 'cause cause olive mobile science vague buffet atlas second foyer cuisine igloo divers igloo buffet palace atlas taxi niche vampire lion divers mobile nuance igloo';
+      const r = await page();
+      r.b('Restore from 25 words').onclick();
+      const ta = r.bx.all().find((e) => e.tagName === 'TEXTAREA'), count = () => r.bx.all().find((e) => e.id === 'seed-count')?.textContent;
+      ta.value = amb; ta.on.input.forEach((f) => f());
+      const radios = r.bx.all().filter((e) => e.tagName === 'INPUT' && e.name === 'seed-lang'), q = r.bx.all().find((e) => e.attrs?.['data-words-tie'] !== undefined);
+      ok(q?.textContent.startsWith('These words fit two languages: which one?') && radios.map((x) => x.value).join() === 'en,fr' && q.textContent.includes('English') && q.textContent.includes('Français')
+        && count() === '25 words: choose their language below' && r.b('Restore').disabled,
+        `restore, words two lists decode: "These words fit two languages: which one?", English and Français, Restore off (${count()})`);
+      radios[0].checked = true; radios[0].on.change.forEach((f) => f());
+      ok(count() === '25 words, checked' && !r.b('Restore').disabled, 'restore, English chosen: the words checked in that list, Restore on');
+      await r.b('Restore').onclick();
+      await until(() => r.title() === 'No sealed copy found', 10000);
+      await r.b('Start here as the main one').onclick();
+      await until(() => r.title() === 'Lock', 10000);
+      const rid = JSON.parse(new TextDecoder().decode(await W.loadSealed(r.pp, 'identity')));
+      ok(rid.secret === RS.restoreFromWords(amb, { name: 'phone', relay: 'relay.sigelo.ai', now: Math.floor(Date.now() / 1000), lang: 'en' }).identity.secret
+        && rid.secret !== RS.restoreFromWords(amb, { name: 'phone', relay: 'relay.sigelo.ai', now: Math.floor(Date.now() / 1000), lang: 'fr' }).identity.secret,
+        'restore, the tie answered English: the identity of the English reading, not the French one');
+      r.fr.stop();
+      }
+    } finally { delete globalThis.sigeloI18n; }
   }
   // Multi-device M4: the sealed copy found, its seat seen minutes ago: "Add this phone from main" first, "Take the seat here"
   // second; take asks again (seen within the hour), then the seat is here: the copy's list at epoch + 1, its contacts back.
@@ -1392,6 +1511,25 @@ class FakeEl {
     F.state.granted = true;
     const a2 = await bridge.notify({ ask: true });
     ok(denied === 'notify_permission' && a1.granted === false && a2.granted === true && F.state.asked === 2 && !F.state.notes.has('pay:k1:n1'), 'notify: not allowed → notify_permission; ask → { granted } as the shell answers');
+    // ---- notify {keep, before, activity}: the read ones removed (chat: and group: only, posted before the page's state)
+    {
+      for (const tag of ['chat:did:sigelo:zA', 'chat:did:sigelo:zB', 'group:g7', 'pay:k1:n2']) await bridge.notify({ tag, title: 'X', text: 'New message' });
+      await bridge.notify({ wake: true });
+      const before = Date.now() + 1;
+      await sleep(5);
+      await bridge.notify({ tag: 'chat:did:sigelo:zLate', title: 'Y', text: 'Missed call' });   // after the state the page judged by
+      const o3 = ops();
+      const bad = await Promise.all([{ keep: 'chat:x', before }, { keep: ['mail:x'], before }, { keep: [], before: 'now' }, { keep: [], before: -1 }, { keep: Array(2001).fill('chat:x'), before }]
+        .map((o) => checkOf(() => bridge.notify(o))));
+      const r1 = await bridge.notify({ keep: ['chat:did:sigelo:zA', 'chat:did:sigelo:zA'], before });
+      const left1 = [...F.state.notes.keys()].sort().join(), wake1 = F.state.wakeNotes;
+      const r2 = await bridge.notify({ keep: [], before, activity: true });
+      const left2 = [...F.state.notes.keys()].sort().join();
+      ok(bad.every((c) => c === 'notify') && ops() === o3 + 2 && F.state.keeps.at(-2).keep.join() === 'chat:did:sigelo:zA' && F.state.keeps.at(-2).activity === false && r1.cancelled === 3
+        && left1 === 'chat:did:sigelo:zA,chat:did:sigelo:zLate,pay:k1:n2' && wake1 === 1
+        && r2.cancelled === 2 && F.state.wakeNotes === 0 && left2 === 'chat:did:sigelo:zLate,pay:k1:n2' && F.state.keeps.at(-1).activity === true,
+        `notify {keep}: bad lists refused before the shell; what is not kept and was posted before the page's state goes (chat:, group:), pay: and a later one stay; "New activity" only with activity and nothing kept (${[bad, r1.cancelled, left1, r2.cancelled, left2]})`);
+    }
     // ---- the open event: to its listeners, kept until there is one, never to a request waiting (same id or not)
     {
       const target = new EventTarget(), sent = [];
@@ -1452,6 +1590,28 @@ class FakeEl {
     L0.onOpen(() => {});
     await L0.unlock({ force: true });
     ok(L0.lock === undefined && L0.notify === undefined && Date.now() - t0 < 500, 'local without the shell: lock and notify undefined, onOpen nothing, unlock resolves at once');
+    // ---- the lifecycle (MainActivity onResume/onPause → {ev:"foreground", on}): local.foreground(), onForeground; notifyKeep
+    {
+      const FF = fakeShell({ mode: 'self' }), LF = boot(FF), seen = [];
+      const none = LF.foreground() === null && L0.foreground() === null && L0.notifyKeep === undefined;
+      LF.onForeground((on) => seen.push(on));
+      await sleep(200);
+      FF.event({ ev: 'foreground', on: false }); await until(() => seen.length === 1, 2000);
+      const away = LF.foreground() === false;
+      FF.event({ ev: 'foreground', on: true }); await until(() => seen.length === 2, 2000);
+      await LF.notify({ tag: 'chat:did:sigelo:zK', title: 'K', text: 'New message' });
+      FF.state.wakeNotes = 1;
+      await LF.notifyKeep({ keep: [], before: Date.now() + 1 });
+      ok(none && away && LF.foreground() === true && seen.join() === 'false,true' && !FF.state.notes.has('chat:did:sigelo:zK') && FF.state.wakeNotes === 0 && FF.state.keeps.at(-1).activity === true,
+        `local.foreground: null until the shell says, then its word (onForeground at each change); notifyKeep through the shell, "New activity" allowed with no other profile's push (${[none, away, seen]})`);
+      // A foreground said before any listener: only the latest kept for the first one (a state, not a queue).
+      const FE = fakeShell({ mode: 'self' }), be = await FE.connect();
+      FE.event({ ev: 'foreground', on: true }); FE.event({ ev: 'foreground', on: false }); FE.event({ ev: 'nudge', probe: true });
+      await sleep(50);
+      const got = [];
+      be.onEvent((m) => got.push(`${m.ev}:${m.on}`));
+      ok(got.join() === 'foreground:false', `bridge: a foreground before any listener kept as its latest only, a nudge never kept (${got})`);
+    }
     // ---- Stay connected (bridge "stay", local.stay): on by default, kept by the shell for the phone, each ask once then the system's page
     {
       const FS = fakeShell({ mode: 'self' }), bs = await FS.connect(), n0 = FS.log.ops.length;
@@ -1732,6 +1892,25 @@ try {
     X.router.carrier.wake({ now: true });
     const back9 = await until(async () => X.sh.log.streams.length > s0 + 1 && (await X.call('GET', '/api/state')).body.me.online);
     ok(back9 && Date.now() - t9 < 3000 && X.sh.log.streams.length === s0 + 2, `push wake: after a cut, one login at once (${Date.now() - t9} ms)`);
+    // The field case: the session dead without a word (the relay dropped it, the phone never heard: a NAT that forgot it), the
+    // carrier still "up". A plain wake did nothing then, and the mail waited for the next keepalive, minutes away. Now a push wake
+    // (probe) checks it: a live one answers (no new dial); a dead one gives no SUBACK within WAKE_PROBE_MS, is cut and dialled at
+    // once, and the message the relay held arrives.
+    const s1 = X.sh.log.streams.length;
+    X.router.carrier.wake({ now: true, probe: true });
+    await sleep(800);
+    const liveKept = X.sh.log.streams.length === s1 && (await X.call('GET', '/api/state')).body.me.online;
+    X.sh.stall();
+    X.router.carrier.wake();   // a plain nudge: the link looks up, nothing done (as before)
+    await sleep(300);
+    const plainNothing = X.sh.log.streams.length === s1;
+    await node.send('ada', 'held while the socket was dead');
+    const tp = Date.now();
+    X.router.carrier.wake({ now: true, probe: true });
+    const heard = await until(async () => (await X.call('GET', `/api/messages?contact=${encodeURIComponent(CY.did)}`)).body.messages.some((m) => m.dir === 'in' && m.text === 'held while the socket was dead'), 12000);
+    const tookMs = Date.now() - tp;
+    ok(liveKept && plainNothing && heard && X.sh.log.streams.length === s1 + 1 && tookMs >= nodeLib.WAKE_PROBE_MS - 200 && tookMs < nodeLib.WAKE_PROBE_MS + 4000,
+      `push wake (probe): a live session answers, no new dial; one dead without a word is cut after ${nodeLib.WAKE_PROBE_MS / 1000} s of silence, dialled at once, the held message read (${[liveKept, plainNothing, heard, X.sh.log.streams.length - s1, tookMs]})`);
     // The carrier registers the shell's endpoint at the relay over the shell's TLS stream (sigelo-push/0), and removes it.
     // A relay checkout from before sigelo-push/0 (CI's pinned csigelo/sigelo-apps commit, until the relay export with push)
     // has no push table: these two are skipped there, and said.
@@ -1820,6 +1999,17 @@ try {
   // ================================================================ 3. the remote form (shell.mjs)
   {
     const S = await import(pathToFileURL(join(HERE, 'shell.mjs')).href);
+    {
+      // A PUT or DELETE an older computer refused (it knows GET and POST): the plain line, not the raw error.
+      const asked = [], fake = (via, me) => ({ mode: () => ({ kind: 'remote', via }), call: async (m, p) => { asked.push(`${via} ${m} ${p}`); return { status: me, body: {} }; } });
+      const lan403 = { status: 403, body: { error: { check: 'remote', message: 'refused' } } }, relay504 = { status: 504, body: { error: { check: 'remote', message: 'no answer' } } };
+      const said = (r) => r.status === 501 && r.body.error.check === 'update_computer' && r.body.error.message === 'Update sigelo on that computer.';
+      const [a, b, c, d, e, f] = [await S.olderComputer(fake('lan', 200), 'PUT', lan403, false), await S.olderComputer(fake('lan', 403), 'DELETE', lan403, false),
+        await S.olderComputer(fake('lan', 200), 'POST', lan403, false), await S.olderComputer(fake('relay', 200), 'DELETE', relay504, true),
+        await S.olderComputer(fake('relay', 200), 'PUT', relay504, false), await S.olderComputer(fake('lan', 200), 'PUT', { status: 404, body: { error: { check: 'route' } } }, true)];
+      ok(said(a) && b === lan403 && c === lan403 && said(d) && e === relay504 && f.status === 404 && asked.join() === 'lan GET /api/me,lan GET /api/me',
+        `remote: a PUT or DELETE an older computer refuses → "Update sigelo on that computer." (LAN: a bare 403 while GET /api/me answers; relay: no answer within the lease); a revoked text, a POST, a computer gone or a route's own answer as they came (${JSON.stringify([a.status, b.status, c.status, d.status, e.status, f.status, asked])})`);
+    }
     const CLI = join(REPO, 'apps', 'agent', 'cli.ts'), H = join(dir, 'home');
     mkdirSync(H, { recursive: true, mode: 0o700 });
     const { newRoot } = await import('sigelo/dist/keys.js');
@@ -2164,6 +2354,54 @@ try {
     'back: no document, no MutationObserver or no bridge: nothing watched (Back stays the page\'s)');
 }
 
+// ================================================================ music and voice messages (SigeloBridge media; MediaPlayback; boot.mjs
+// local.media, ui.js MUSIC shellMedia): checked in the page before the shell sees them; the shell's media-action passed on, an
+// unknown action or a seek without a position dropped, none kept for a listener that comes later
+{
+  const F = fakeShell({ mode: 'self' });
+  const bridge = await F.connect();
+  await bridge.media({ state: 'playing', kind: 'music', title: 'Harbor Lights', artist: 'Ana Ribeiro', duration: 3.2, position: 0 });
+  await bridge.media({ state: 'paused', kind: 'voice', title: 'Voice message' });
+  await bridge.media({ state: 'stopped', kind: 'music', title: 'ignored' });
+  const n = F.state.mediaLog.length;
+  const bad = [await checkOf(() => bridge.media({})), await checkOf(() => bridge.media({ state: 'loud' })), await checkOf(() => bridge.media({ state: 'playing', title: 'x' })),
+    await checkOf(() => bridge.media({ state: 'playing', kind: 'video', title: 'x' })), await checkOf(() => bridge.media({ state: 'playing', kind: 'music', title: '' })),
+    await checkOf(() => bridge.media({ state: 'playing', kind: 'music', title: 'x'.repeat(201) })), await checkOf(() => bridge.media({ state: 'playing', kind: 'music', title: 'x', artist: 7 })),
+    await checkOf(() => bridge.media({ state: 'playing', kind: 'music', title: 'x', duration: -1 })), await checkOf(() => bridge.media({ state: 'playing', kind: 'music', title: 'x', position: NaN })),
+    await checkOf(() => bridge.media({ state: 'playing', kind: 'music', title: 'x', duration: 604_801 }))];
+  ok(A.OPS.includes('media') && A.MEDIA_TEXT_MAX === 200 && A.MEDIA_SECONDS_MAX === 604_800 && A.MEDIA_ACTIONS.join() === 'play,pause,previous,next,stop,seek'
+    && JSON.stringify(F.state.mediaLog) === JSON.stringify([{ state: 'playing', kind: 'music', title: 'Harbor Lights', artist: 'Ana Ribeiro', duration: 3.2, position: 0 }, { state: 'paused', kind: 'voice', title: 'Voice message', artist: '' }, { state: 'stopped' }])
+    && bad.every((c) => c === 'media') && F.state.mediaLog.length === n,
+    `media: playing (title, artist, length, position), a voice message, stopped alone; a missing or unknown state or kind, an empty or long title, a non-string artist, a length out of range refused "media" before the shell (${bad})`);
+  // boot.mjs local.media: the same through the page's local API; the shell's media-action as ui.js reads it.
+  const B = await import(pathToFileURL(join(HERE, 'boot.mjs')).href);
+  const saved = Object.fromEntries(['document', 'location', 'history', 'addEventListener', 'removeEventListener'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  Object.assign(globalThis, { document: { createElement: (t) => new FakeEl(t) }, location: { hash: '', reload() {} }, history: { pushState() {}, back() {} }, addEventListener() {}, removeEventListener() {} });
+  const memStore = () => { const m = new Map(); return { m, get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+  const F2 = fakeShell({ mode: 'self' }), got = [];
+  let app = null;
+  try {
+    app = B.boot({ shell: F2.shell, target: F2.target, box: new FakeEl('section'), main: new FakeEl('main'), mqtt: mqttEsm, indexedDB: new FakeIDB(), storage: memStore(), session: memStore(), reload() {}, pow: A.androidPow(W.workerPow(() => new FakeWorker())) });
+    const L = app.local;
+    await L.media.set({ state: 'playing', kind: 'voice', title: 'Voice message', artist: '', duration: 42, position: 0 });
+    // Before a listener: a button pressed then is not played later.
+    await sleep(20);
+    F2.event({ ev: 'media-action', action: 'play' }); await sleep(30);
+    L.media.onAction((m) => got.push(m));
+    for (const ev of [{ ev: 'media-action', action: 'pause' }, { ev: 'media-action', action: 'next' }, { ev: 'media-action', action: 'seek', position: 61.5 }, { ev: 'media-action', action: 'seek' },
+      { ev: 'media-action', action: 'rm -rf' }, { ev: 'media-action', action: 'stop' }]) F2.event(ev);
+    await until(() => got.length === 4, 2000); await sleep(30);
+    ok(JSON.stringify(F2.state.mediaLog?.[0]) === JSON.stringify({ state: 'playing', kind: 'voice', title: 'Voice message', artist: '', duration: 42, position: 0 })
+      && got.map((m) => JSON.stringify(m)).join() === '{"action":"pause"},{"action":"next"},{"action":"seek","position":61.5},{"action":"stop"}',
+      `media: boot.mjs local.media set and onAction (a seek with its position; one without, an unknown action and one from before the listener dropped) (${got.map((m) => JSON.stringify(m)).join(' ')})`);
+    ok(B.boot({ shell: null, box: new FakeEl('section'), main: new FakeEl('main'), mqtt: mqttEsm, indexedDB: new FakeIDB(), storage: memStore(), session: memStore(), reload() {}, pow: A.androidPow(W.workerPow(() => new FakeWorker())) }).local.media === undefined,
+      'media: a page without the shell (a browser tab) has no local.media (navigator.mediaSession alone)');
+  } finally {
+    try { await (await app?.ready)?.stop?.(); } catch {}
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
+}
+
 // ================================================================ picture in picture (SigeloBridge pip, pip-rect; MainActivity.pip; boot.mjs
 // local.pip, ui.js's player): checked in the page before the shell sees them; the shell's events pip and pip-action passed on, an
 // unknown action as none; a phone without picture in picture says so (supported false)
@@ -2296,6 +2534,99 @@ try {
       `share: a real second page of the identity is still refused busy; the first page goes on (${r5?.check})`);
     try { await r4.stop?.(); } catch {}
   }
+}
+
+
+// ================================================================ 5. The desktop app's platform (platform-tauri.mjs, apps/desktop)
+// Over a fake Tauri invoke (the shell's `bridge` command, recorded): each op as the page asks it, the GTK app's notify rule,
+// refusals before anything reaches the shell, the shell's own refusal passed on; then the file as the window injects it
+// (core/src/lib.rs init_script: `export ` dropped, install(globalThis)) run as a classic script on the page's origin and on another.
+{
+  const vm = await import('node:vm');
+  const T = await import(pathToFileURL(join(HERE, 'platform-tauri.mjs')).href);
+  const SRC = readFileSync(join(HERE, 'platform-tauri.mjs'), 'utf8');
+  const asked = [];
+  let answer = (m) => (m.op === 'save' ? { ok: true, name: 'a (1).txt', where: 'Downloads' } : m.op === 'locale' ? { ok: true, locale: 'pt-BR' } : { ok: true });
+  const invoke = async (cmd, args) => { asked.push([cmd, args]); return answer(args.msg); };
+  const D = T.tauriDesktop(invoke, { origin: 'http://127.0.0.1:5001' });
+  const last = () => asked.at(-1)?.[1]?.msg;
+  const check = async (f) => { try { await f(); return 'accepted'; } catch (e) { return e.check ?? e.message; } };
+
+  // notify: the tag, the name, a generic line; withdrawn by tag; everything else refused here, the shell never asked.
+  await D.notify({ tag: 'chat:did:sigelo:zAda', title: 'Ada', text: 'New message' });
+  ok(asked.length === 1 && asked[0][0] === 'bridge' && JSON.stringify(last()) === '{"op":"notify","tag":"chat:did:sigelo:zAda","title":"Ada","text":"New message"}', `tauri notify: the bridge's notify op, as given (${JSON.stringify(last())})`);
+  await D.notify({ tag: 'group:g1', cancel: true });
+  ok(JSON.stringify(last()) === '{"op":"notify","tag":"group:g1","cancel":true}', 'tauri notify: {tag, cancel: true} withdraws it');
+  const n0 = asked.length;
+  const bad = [{ tag: 'call:x', title: 'A', text: '' }, { tag: 'chat:a b', title: 'A' }, { tag: 'chat:x', title: '' }, { tag: 'chat:x', title: 'A'.repeat(101) }, { tag: 'chat:x', title: 'A', text: 'line\nbreak' },
+    { tag: 'chat:x', title: 'A\u202E' }, { tag: 'chat:x', title: 'A', body: 'the message' }, { tag: 'chat:x', cancel: true, title: 'A' }, { tag: 'chat:x', cancel: 1 }, null, 'chat:x'];
+  const refs = []; for (const b of bad) refs.push(await check(() => D.notify(b)));
+  ok(refs.every((r) => r === 'notify') && asked.length === n0, `tauri notify: a bad tag, an empty or long title, a control or format character, another key, a bad cancel → refused "notify", the shell not asked (${refs})`);
+
+  // The shell's refusal, and no shell at all, are thrown with their check.
+  answer = () => ({ ok: false, check: 'save', message: 'No free name in Downloads.' });
+  const r1 = await check(() => D.saveFile('a.txt', new Uint8Array([1])));
+  answer = () => { throw new Error('ipc gone'); };
+  const r2 = await check(() => D.copy('x'));
+  answer = (m) => (m.op === 'save' ? { ok: true, name: 'a (1).txt', where: 'Downloads' } : m.op === 'locale' ? { ok: true, locale: 'pt-BR' } : { ok: true });
+  ok(r1 === 'save' && r2 === 'shell', `tauri: the shell's refusal thrown with its check; no answer → "shell" (${r1}, ${r2})`);
+
+  // copy, save, open-file: bytes as base64 (chunked: 200 KB here), the name kept to the page's rule.
+  await D.copy('sigelo-agent init --enrol K7F3-Q9ZP');
+  const copied = last();
+  const big = Uint8Array.from({ length: 200000 }, (_, i) => (i * 7) & 255);
+  const saved = await D.saveFile('a.txt', big), sm = last();
+  await D.openFile('photo.jpg', new Uint8Array([255, 216, 255]));
+  const om = last();
+  const n1 = asked.length;
+  const fileRefs = [await check(() => D.saveFile('../a', big)), await check(() => D.saveFile('a\u0000b', big)), await check(() => D.saveFile('', big)), await check(() => D.saveFile('a', [1, 2])),
+    await check(() => D.openFile('a/b', big)), await check(() => D.copy('')), await check(() => D.copy('x'.repeat(T.COPY_MAX + 1)))];
+  ok(copied.op === 'copy' && copied.text === 'sigelo-agent init --enrol K7F3-Q9ZP' && sm.op === 'save' && sm.name === 'a.txt' && Buffer.from(sm.data, 'base64').equals(Buffer.from(big))
+    && JSON.stringify(saved) === '{"name":"a (1).txt","where":"Downloads"}' && D.saves === 'Downloads' && om.op === 'open-file' && om.data === '/9j/'
+    && fileRefs.join() === 'save,save,save,save,open,copy,copy' && asked.length === n1,
+    `tauri copy, save (base64, the name the shell chose, Downloads), open-file; a path, a control character, no name, not bytes, nothing or too much to copy → refused here (${fileRefs})`);
+
+  // Links out: http(s) and mailto, never the page itself, credentials or another scheme.
+  await D.openExternal('https://sigelo.io/pair');
+  const ext = last().url;
+  await D.openExternal('mailto:contact@sigelo.io');
+  const n2 = asked.length;
+  const linkRefs = []; for (const u of ['http://127.0.0.1:5001/#t=x', 'javascript:alert(1)', 'file:///etc/passwd', 'https://a:b@x.example/', 'blob:http://127.0.0.1:5001/1', 'not a url']) linkRefs.push(await check(() => D.openExternal(u)));
+  ok(ext === 'https://sigelo.io/pair' && linkRefs.every((r) => r === 'open') && asked.length === n2, `tauri open: a web or mail link out; the page's own origin, javascript:, file:, credentials, blob: → refused (${linkRefs})`);
+
+  // The tray's line: told when it changes (the page's poll calls it every 2 s), the count bounded; webrtc as this window has it.
+  await D.status({ online: true, unread: 3 });
+  await D.status({ online: true, unread: 3 });
+  const st1 = asked.filter(([, a]) => a.msg.op === 'status').length, sv = last();
+  await D.status({ online: false, unread: -4 });
+  const sv2 = last();
+  ok(st1 === 1 && JSON.stringify(sv) === '{"op":"status","online":true,"unread":3,"webrtc":false}' && sv2.online === false && sv2.unread === 0, `tauri status: once per change, the unread count bounded, webrtc false without RTCPeerConnection (${JSON.stringify(sv)})`);
+  ok(await D.locale() === 'pt-BR', 'tauri locale: the system\'s');
+
+  // A tap: the shell names the tag; the page's listener opens it; anything else is not a tag.
+  const opened = [];
+  D.onOpen((t) => opened.push(t));
+  const t1 = D.open('chat:did:sigelo:zAda'), t2 = D.open('chat:"x"); alert(1); //"'), t3 = D.open(42);
+  ok(t1 && !t2 && !t3 && JSON.stringify(opened) === '["chat:did:sigelo:zAda"]', `tauri open(tag): the page's onOpen gets the tag; a bad one never (${JSON.stringify(opened)})`);
+
+  // As injected: a classic script (no import left), sigeloDesktop on the page's origin only, fixed once set; its invoke
+  // looked up at the call (Tauri's own script may come after ours).
+  const injected = SRC.split('\n').map((l) => (l.startsWith('export ') ? l.slice(7) : l)).join('\n');
+  const script = `(function () {\n'use strict';\n${injected}\ninstall(globalThis);\n})();\n`;
+  const run = (loc) => { const g = { location: loc, btoa, URL, Object, JSON, Number, Math, String, Set, Error, Uint8Array, Promise }; g.globalThis = g; vm.runInNewContext(script, g); return g; };
+  const page = run({ protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:5001' });
+  const seen = [];
+  page.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { seen.push([cmd, args.msg.op]); return { ok: true }; } };
+  const pd = page.sigeloDesktop;
+  await pd?.notify({ tag: 'pay:k:1', title: 'Bot', text: 'Asks you to approve a payment' });
+  const kept = (() => { try { page.sigeloDesktop = null; } catch {} return page.sigeloDesktop === pd; })();
+  const splash = run({ protocol: 'tauri:', hostname: 'localhost', origin: 'tauri://localhost' }), win = run({ protocol: 'http:', hostname: 'tauri.localhost', origin: 'http://tauri.localhost' });
+  ok(!/^\s*import\b/m.test(SRC) && pd?.kind === 'tauri' && JSON.stringify(seen) === '[["bridge","notify"]]' && kept && splash.sigeloDesktop === undefined && win.sigeloDesktop === undefined,
+    'tauri, as injected: no import; on http://127.0.0.1:<port> sigeloDesktop (kind tauri, fixed), its calls to the bridge; on the splash (tauri://localhost, http://tauri.localhost) none');
+  // The script the Rust side builds is this one (core/src/lib.rs init_script's format, read from the source).
+  const core = readFileSync(join(REPO, 'apps', 'desktop', 'core', 'src', 'lib.rs'), 'utf8');
+  ok(core.includes(String.raw`format!("(function () {{\n'use strict';\n{}\ninstall(globalThis);\n}})();\n", body.join("\n"))`) && core.includes('l.strip_prefix("export ")'),
+    'tauri: core/src/lib.rs init_script builds the same script as this test runs');
 }
 
 report();

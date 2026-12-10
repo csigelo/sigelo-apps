@@ -210,6 +210,14 @@ const gjs = (vars) => new Promise((resolve) => { vars = { SIGELO_APP_DEBUG: '1',
   const w = newRoot(), l = w.split(' '), cases = [w, l.slice(0, 7).join(' '), [l[1], l[0], ...l.slice(2)].join(' '), [...l.slice(0, 3), 'zzzq', ...l.slice(4)].join(' '), `${w} ${l[0]}`, l.map((x) => x.slice(0, 3)).join('\n'), w.toUpperCase()];
   ok('seed-check.mjs (the page\'s live check) agrees with apps/contact/restore.mjs on 25 words, partial, swapped, a bad word, 26, prefixes, capitals',
     cases.every((c) => { const a = gtkCheck(c), b = libCheck(c); return a.ok === b.ok && a.count === b.count && (a.error === null) === (b.error === null); }) && gtkCheck(w).ok === true && gtkCheck(cases[2]).ok === false);
+  // Words two of Monero's lists decode (design/words-l10n.md W2): both named, as restore.mjs names them; with the language chosen, that list alone.
+  const amb = 'cause cause olive mobile science vague buffet atlas second foyer cuisine igloo divers igloo buffet palace atlas taxi niche vampire lion divers mobile nuance igloo';
+  const de = libCheck(w).ok ? (await import(pathToFileURL(join(ROOT, 'apps', 'contact', 'restore.mjs')).href)).wordsInLanguage(w, 'de') : '';
+  if (existsSync(join(S, 'web', 'mnemonic.js'))) {
+    const [ga, la] = [gtkCheck(amb), libCheck(amb)];
+    ok('seed-check.mjs: words English and French both decode: not ok, the same candidates and names as restore.mjs; with en or fr chosen, ok; German words read as French refused at word 1, as restore.mjs says',
+      ga.ok === false && ga.candidates.join() === 'en,fr' && ga.names.join() === la.names.join() && gtkCheck(amb, 'en').ok && gtkCheck(amb, 'fr').ok && gtkCheck(de).ok && gtkCheck(de, 'fr').error === libCheck(de, 'fr').error && /^word 1 /.test(gtkCheck(de, 'fr').error), JSON.stringify([ga, gtkCheck(de, 'fr')]));
+  }
   const KB = join(T, 'kbin'); mkdirSync(KB, { recursive: true });
   writeFileSync(join(KB, 'secret-tool'), '#!/bin/sh\nd="$HOME/.fake-keyring"; mkdir -p "$d"\ncase "$1" in\n  lookup) [ -f "$d/$5" ] && cat "$d/$5" && exit 0; exit 1;;\n  store) cat > "$d/$6"; exit 0;;\n  clear) rm -f "$d/$5"; exit 0;;\nesac\nexit 2\n', { mode: 0o755 });
   const restoreIn = async (home, vars) => { mkdirSync(home, { recursive: true, mode: 0o700 }); return gjs({ HOME: home, PATH: `${KB}:${process.env.PATH}`, SIGELO_KEY_PROVIDER: '', SIGELO_AGENT: JSON.stringify([process.execPath, CLI]), SIGELO_APP_TEST: 'restore', SIGELO_APP_WORDS: w, ...vars }); };
@@ -226,6 +234,16 @@ const gjs = (vars) => new Promise((resolve) => { vars = { SIGELO_APP_DEBUG: '1',
   const H2 = join(T, 'home-standby'), r2 = await restoreIn(H2, { SIGELO_APP_ELSEWHERE: '1', SIGELO_APP_TAKE: '1' });
   ok('gjs, restore with the seat on another device: a standby (this phone\'s page refused); Take the seat here runs seat init, refused offline, still a standby',
     r2.ok === true && r2.seat === 'elsewhere' && r2.standby === 'gphone' && r2.refused === true && r2.take?.ok === false && existsSync(join(H2, '.config', 'sigelo-app', 'standby')), JSON.stringify(r2).slice(0, 400));
+  // The page's answer to a tie goes to keeper --from-words as --lang: words English and French both decode, restored as French.
+  if (existsSync(join(S, 'web', 'mnemonic.js'))) {
+    const amb = 'cause cause olive mobile science vague buffet atlas second foyer cuisine igloo divers igloo buffet palace atlas taxi niche vampire lion divers mobile nuance igloo';
+    const HT = join(T, 'home-tie'), rt = await restoreIn(HT, { SIGELO_APP_WORDS: amb, SIGELO_APP_LANG: 'fr' }), HN = join(T, 'home-tie-none'), rn = await restoreIn(HN, { SIGELO_APP_WORDS: amb });
+    const REF2 = join(T, 'home-ref-fr'); mkdirSync(REF2, { recursive: true });
+    spawnSync(process.execPath, [CLI, 'keeper', '--from-words', '--lang', 'fr', '--identity', join(REF2, 'me.local.json')], { env: { PATH: process.env.PATH, HOME: REF2, SIGELO_KEY_PROVIDER: 'file' }, input: amb, encoding: 'utf8' });
+    const idT = existsSync(join(HT, '.config', 'sigelo', 'me.local.json')) ? JSON.parse(readFileSync(join(HT, '.config', 'sigelo', 'me.local.json'), 'utf8')) : {};
+    ok('gjs, restore of words two languages decode: refused without a language; with lang fr (the page\'s answer) keeper --from-words --lang fr, the French reading\'s identity',
+      rn.ok === false && rt.ok === true && JSON.stringify(idT.genesis) === JSON.stringify(JSON.parse(readFileSync(join(REF2, 'me.local.json'), 'utf8')).genesis), JSON.stringify([rn, rt]).slice(0, 400));
+  }
   const bad = await restoreIn(join(T, 'home-bad'), { SIGELO_APP_WORDS: l.slice(0, 24).join(' ') });
   ok('gjs, restore: 24 words refused by keeper (no word echoed), nothing written', bad.ok === false && !l.some((x) => (bad.message ?? '').split(/\W+/).includes(x) && x.length > 3) && !existsSync(join(T, 'home-bad', '.config', 'sigelo', 'me.local.json')), JSON.stringify(bad).slice(0, 300));
 

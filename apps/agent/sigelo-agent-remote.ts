@@ -37,23 +37,35 @@ export interface Control { id: string; key: string; scope: Scope; ctr: number; c
 // The wallet (sigelo-agent-wallet.ts): its state, history and the price are read (the balance is the computer's, shown to
 // whoever reads the chats); a sync, a receive address and its note are chat; Send (money leaves), the wallet service and
 // the node are all.
-const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'GET /api/search', 'GET /api/browse', 'GET /api/links', 'GET /api/agents/workers', 'GET /api/groups', 'GET /api/groups/history', 'GET /api/groups/requests', 'GET /api/groups/file', 'POST /api/groups/events', 'GET /api/transfers',
+const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'POST /api/read', 'GET /api/search', 'GET /api/browse', 'GET /api/links', 'GET /api/agents/workers', 'GET /api/groups', 'GET /api/groups/history', 'GET /api/groups/requests', 'GET /api/groups/file', 'POST /api/groups/events', 'GET /api/transfers',
   'GET /api/wallet', 'GET /api/wallet/history', 'GET /api/wallet/tx', 'GET /api/price', 'GET /api/picture', 'GET /api/attestations', 'POST /api/statement/check',
   // Files of a deleted chat: what a delete would take, and those kept (a computer keeps none: the sheets show no box).
   'GET /api/files/kept', 'GET /api/files/orphans',
   // The market (MARKET.md): the own catalog, the requests, the notice, the categories, a picture kept here.
-  'GET /api/market/catalog', 'GET /api/market/requests', 'GET /api/market/notice', 'GET /api/market/taxonomy', 'GET /api/market/assets',
+  'GET /api/market/catalog', 'GET /api/market/requests', 'GET /api/market/notice', 'GET /api/market/taxonomy', 'GET /api/market/assets', 'GET /api/market/matches', 'GET /api/market/hidden',
   // The profile (PROFILE.md): the own one, the kept list, a file kept here.
-  'GET /api/profile', 'GET /api/profile/kept', 'GET /api/profile/assets'];
+  'GET /api/profile', 'GET /api/profile/kept', 'GET /api/profile/assets',
+  // GIFs (design/gifs.md): the lists kept here, a tile's still, a kept loop.
+  'GET /api/gifs', 'GET /api/gifs/still', 'GET /api/gifs/file',
+  // Storage (design/storage.md): what the computer holds, by chat and kind.
+  'GET /api/storage', 'GET /api/storage/chat'];
 const CHAT = [...READ, 'POST /api/send', 'POST /api/accept', 'POST /api/invite', 'POST /api/invite/cancel', 'POST /api/public/approve', 'POST /api/public/refuse', 'POST /api/public/set', 'POST /api/words', 'POST /api/rename', 'POST /api/tag', 'POST /api/sync',
   'POST /api/links/answer', 'POST /api/pow/try', 'POST /api/wallet/sync', 'POST /api/wallet/receive', 'POST /api/wallet/label', 'POST /api/groups/send', 'POST /api/groups/create', 'POST /api/groups/add', 'POST /api/groups/rename', 'POST /api/groups/join', 'POST /api/groups/share', 'POST /api/groups/dismiss', 'POST /api/picture',
   'POST /api/groups/preview', 'POST /api/groups/sync', 'POST /api/groups/history',
   // Home groups in the chat (design/groups-build.md step 7): what a member writes; a delete and a pin (moderation) and the picture are all.
   'POST /api/groups/react', 'POST /api/groups/edit', 'POST /api/groups/poll', 'POST /api/groups/vote', 'POST /api/groups/poll_end', 'POST /api/groups/file',
   // The market: a search asks sellers in this identity's name (browsing is named), a request and its answer pair as accept does.
-  'GET /api/market/search', 'POST /api/market/fetch', 'POST /api/market/request', 'POST /api/market/requests/answer',
+  'GET /api/market/search', 'POST /api/market/fetch', 'POST /api/market/request', 'POST /api/market/requests/answer', 'POST /api/market/matches/scan', 'POST /api/market/matches/dismiss',
+  // Hidden listings and sellers (what this identity's cards and searches leave out) are chat, as Dismiss is.
+  'POST /api/market/hidden', 'DELETE /api/market/hidden',
+  // A contact request to a member of a home group (GROUPS.md "Contact requests"): pairs as a market request does.
+  'POST /api/groups/:gid/request',
   // The profile: another's asked in this identity's name (its publisher sees who asks), kept or forgotten.
-  'GET /api/profile/view', 'POST /api/profile/fetch', 'POST /api/profile/keep', 'POST /api/profile/forget'];
+  'GET /api/profile/view', 'POST /api/profile/fetch', 'POST /api/profile/keep', 'POST /api/profile/forget',
+  // GIFs: a search through the relay (when this device turned it on), a GIF sent, Favourites and Recent changed.
+  'GET /api/gifs/search', 'POST /api/gifs/send', 'POST /api/gifs/favourite', 'POST /api/gifs/remove',
+  // An inline query (`@agent query`) to an own agent of this computer: it answers rows, as a chat message would be answered.
+  'POST /api/inline'];
 const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/notify', 'POST /api/history/clear', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
   'POST /api/groups/remove', 'POST /api/groups/leave', 'POST /api/groups/role', 'POST /api/groups/brake',
   // Home groups (design/groups-build.md step 6): running one (links, requests, roles, removals, settings, its end) is all.
@@ -62,7 +74,7 @@ const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence'
   // Step 8: a group of contacts moved to a home group (its members invited over the pairings).
   'POST /api/groups/move',
   'POST /api/link', 'POST /api/unlink', 'POST /api/links/allow', 'GET /api/settings', 'POST /api/settings', 'GET /api/relays', 'POST /api/relays/test',
-  'POST /api/agents/enrol-code', 'POST /api/agents/enrol-words', 'POST /api/agents/cancel', 'POST /api/agents/revoke', 'POST /api/agents/rename',
+  'POST /api/agents/enrol-code', 'POST /api/agents/enrol-words', 'POST /api/agents/cancel', 'POST /api/agents/revoke', 'POST /api/agents/rename', 'POST /api/agents/retire', 'POST /api/agents/reuse',
   'POST /api/transfers/accept', 'POST /api/transfers/decline', 'POST /api/transfers/cancel', 'POST /api/transfers/resume', 'POST /api/transfers/relay', 'POST /api/transfers/retry', 'POST /api/transfers/forget', 'POST /api/transfers/direct', 'POST /api/transfers/auto',
   'GET /api/transfers/settings', 'POST /api/transfers/settings', 'POST /api/kind',
   'GET /api/keeper', 'POST /api/keeper/agent', 'POST /api/keeper/policy', 'POST /api/keeper/approvers', 'POST /api/keeper/approve', 'POST /api/keeper/refuse', 'POST /api/keeper/restart',
@@ -72,8 +84,16 @@ const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence'
   'POST /api/files/fetch', 'POST /api/files/orphans/delete',
   // The market: what is sold and in whose name (setup, entries, pictures, publishing, the notice) is the operator's.
   'PUT /api/market/catalog', 'POST /api/market/entries', 'PUT /api/market/entries/:id', 'DELETE /api/market/entries/:id', 'POST /api/market/assets', 'POST /api/market/publish', 'POST /api/market/unpublish', 'POST /api/market/notice/ack',
+  // Orders, invoices, agreements, payment settings and webhooks (MARKET.md): money and signatures in this identity's name.
+  'GET /api/market/orders', 'POST /api/market/orders', 'POST /api/market/orders/:id/confirm', 'POST /api/market/orders/:id/invoice', 'POST /api/market/orders/:id/shipped', 'POST /api/market/orders/:id/received',
+  'GET /api/market/invoices', 'GET /api/market/invoices/:id.xml', 'POST /api/market/invoices/:id/paid', 'POST /api/market/invoices/:id/claim',
+  'GET /api/market/agreements', 'POST /api/market/agreements/:id/sign', 'POST /api/market/agreements/:id/accept', 'POST /api/market/agreements/:id/deliver',
+  'GET /api/market/pay', 'PUT /api/market/pay', 'GET /api/market/webhooks', 'POST /api/market/webhooks', 'DELETE /api/market/webhooks/:id',
   // The profile: what is shown in this identity's name (the profile, a post, a file, publishing) is the operator's.
-  'PUT /api/profile', 'POST /api/profile/assets', 'POST /api/profile/story', 'DELETE /api/profile/story', 'POST /api/profile/publish'];
+  'PUT /api/profile', 'POST /api/profile/assets', 'POST /api/profile/story', 'DELETE /api/profile/story', 'POST /api/profile/publish',
+  // Storage: freeing, deleting (here, on all the operator's devices, for both), the rules, Delete for both and Get again
+  // delete or ask in this identity's name, as forget and history/clear do.
+  'POST /api/storage/free', 'POST /api/storage/delete', 'POST /api/storage/rules', 'POST /api/storage/keep', 'POST /api/storage/sweep', 'POST /api/storage/both', 'POST /api/storage/again', 'POST /api/storage/again/answer'];
 export const SCOPES: Record<Scope, ReadonlySet<string>> = { read: new Set(READ), chat: new Set(CHAT), all: new Set(ALL) };
 export const isScope = (s: unknown): s is Scope => s === 'read' || s === 'chat' || s === 'all';
 /** Moving keys needs a human at the computer: never remote, whatever the scope. */
@@ -121,7 +141,8 @@ export async function remoteCall(scope: Scope, msg: { method: string; path: stri
   if (url.pathname === '/api/transfers/send') return [403, { error: { check: 'remote', message: 'sending a file of the computer by its path is never remote: a human at the computer picks it' } }];
   if (url.pathname === '/api/files/data') return [403, { error: { check: 'remote', message: 'the files received on the computer are never read remotely: save them there' } }];
   // A route with an id in its path is checked by its pattern (page.mjs routeKey).
-  const key = /^\/api\/market\/entries\/[a-z0-9]{4,12}$/.test(url.pathname) ? `${msg.method} /api/market/entries/:id` : `${msg.method} ${url.pathname}`;
+  const deal = /^\/api\/market\/(orders|invoices|agreements|webhooks)\/[A-Za-z0-9-]{4,64}(\.xml|\/[a-z]{2,12})?$/.exec(url.pathname);
+  const key = /^\/api\/market\/entries\/[a-z0-9]{4,12}$/.test(url.pathname) ? `${msg.method} /api/market/entries/:id` : /^\/api\/groups\/[0-9a-f]{32}\/request$/.test(url.pathname) ? `${msg.method} /api/groups/:gid/request` : deal ? `${msg.method} /api/market/${deal[1]}/:id${deal[2] ?? ''}` : `${msg.method} ${url.pathname}`;
   if (!SCOPES[scope].has(key)) {
     return routes[key] ? [403, { error: { check: 'scope', message: `${msg.method} ${url.pathname} is outside this control's scope (${scope})` } }]
       : [404, { error: { check: 'route', message: `no ${msg.method} ${url.pathname}` } }];

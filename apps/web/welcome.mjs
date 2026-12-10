@@ -26,14 +26,16 @@
 // api (a call may throw an Error; its message is shown under the button):
 //   seal                               the icon's URL (the profile picker)
 //   advanced                           [{ label, run(ui) }] on the welcome's fold (ui: { screen, go, button, el })
-//   newWords(net)                      → { words: [25], vault }
+//   newWords(net, lang)                → { words: [25], vault, lang?, name? }: lang the Monero list asked (moneroCode of the
+//                                        app's language, design/words-l10n.md W2); lang and name the list the words are in
 //   quiz()                             → [three positions, 1 to 25]
 //   confirm(answers, { name, relay })  → { wrong: [positions] } | { ok, message?, words? }: right → the identity
 //                                        made (words: its four words, for You're set); a throw with e.gone:
 //                                        checked but not saved, the words dropped
 //   discard()                          the drawn words dropped (the app stopped before the check)
-//   checkWords(text)                   → { count, ok, error }
-//   restore({ words, name, height, net, elsewhere, relay })  → { ok, message?, words? }
+//   checkWords(text, lang?)            → { count, ok, error, candidates?, names? }: candidates, two lists or more decode the
+//                                        words: the restore asks which ("These words fit two languages"), then checks in it
+//   restore({ words, name, height, net, elsewhere, relay, lang? })  → { ok, message?, words? }   lang: the tie's answer
 //                                      with api.copy (multi-device M4: the sealed copy at the relay read first, the radios gone):
 //   restore({ words, name, height, net, relay, choice?, again? })  → { ok, words? } | { choose: { copy, holder, seen,
 //                                        hour, offline? } } | { confirm: { holder, seen } }: no choice yet, the copy read; the
@@ -42,7 +44,7 @@
 //                                        second confirm (seen within the hour)
 //   restoreBackup(bytes, password)     optional: → { ok, words? }: a backup file (sigelo-backup/0) restored here
 //   join(code)                         optional: the invite code kept until the new identity's page opens
-//   keepWords(words, password)         optional: Keep it safe → Set a password: the words kept encrypted under it
+//   keepWords(words, password, lang)   optional: Keep it safe → Set a password: the words kept encrypted under it (lang: theirs)
 //   lock()                             optional: the phone screen lock, asked once (Lock → Use my phone's lock)
 //   connect(text)                      → { words } (over the relay: compare, then open()) | { opened: true }
 //   open()                             the computer's page, once the words match
@@ -64,6 +66,28 @@ export const DEFAULT_RELAY = 'relay.sigelo.ai', CLIP_SECONDS = 60, NAME = /^[a-z
 export const NAME_RULE = t.k('Lowercase letters, digits, _ and -, at most 20.');
 export const WORDS_ATTRS = Object.freeze({ autocomplete: 'off', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', 'data-lpignore': 'true', 'data-1p-ignore': 'true' });
 const CODE = /^[0-9A-Z]{4}-?[0-9A-Z]{4}$/;
+/** Monero's twelve word lists (sigelo's mnemonic.ts codes): the 25 words are shown in the app's language where Monero has its list. */
+export const MONERO_LANGS = Object.freeze(['zh', 'en', 'nl', 'fr', 'es', 'de', 'it', 'pt', 'ja', 'ru', 'eo', 'jbo']);
+/** The Monero list of a language tag (its base language; Chinese: simplified only), or null: Monero has none (Polish), the words in English. */
+export function moneroCode(tag) {
+  const x = String(tag ?? '').toLowerCase(), b = x.split('-')[0];
+  if (b === 'zh' && /^zh-(hant|tw|hk|mo)(-|$)/.test(x)) return null;
+  return MONERO_LANGS.includes(b) ? b : null;
+}
+const appTag = () => I18N()?.tag ?? 'en';
+/** A language's name in the app's language (Intl), else its tag. */
+function langName(tag) {
+  try { return new Intl.DisplayNames([I18N()?.locale, 'en'].filter((x) => typeof x === 'string'), { type: 'language' }).of(tag) ?? tag; } catch { return tag; }
+}
+/**
+ * Beside the 25 words: their language ("Your words are in Deutsch", the list's own name), and where the app's language
+ * has no Monero list, why they are English ("Shown in English: Monero has no Polish list.").
+ */
+export function wordsLangLine(name, tag = appTag()) {
+  const none = moneroCode(tag) === null && String(tag).toLowerCase().split('-')[0] !== 'en';
+  return [el('p', { className: 'help', textContent: t('Your words are in {language}', { language: name || 'English' }), attrs: { 'data-words-lang': '' } }),
+    none ? el('p', { className: 'help', textContent: t('Shown in English: Monero has no {language} list.', { language: langName(tag) }), attrs: { 'data-words-note': '' } }) : null];
+}
 
 export function el(tag, props = {}, ...kids) {
   const { attrs, ...rest } = props, e = Object.assign(document.createElement(tag), rest);
@@ -294,7 +318,8 @@ export function firstRun(box, api, { show = true } = {}) {
     });
     name.focus?.();
   }
-  const draw = async () => { const w = await api.newWords(C.net); C.words = w.words; C.vault = w.vault; };
+  // The words in the app's language where Monero has its list (else English); the list they came in said beside them.
+  const draw = async () => { const w = await api.newWords(C.net, moneroCode(appTag()) ?? 'en'); C.words = w.words; C.vault = w.vault; C.lang = w.lang ?? 'en'; C.lname = w.name ?? 'English'; };
   /** Keep it safe (the mock's words gate): the words on paper, or a password; one before going on. */
   function gate() {
     const card = (title, sub, run) => el('button', { className: t('card tap'), onclick: run }, el('b', { textContent: title }), el('span', { className: 'help', textContent: sub }));
@@ -326,7 +351,7 @@ export function firstRun(box, api, { show = true } = {}) {
       try { r = await api.confirm(asked.map((n) => words[n - 1]), { name: C.name, relay: C.relay }); } catch (e) { return failed(e); }
       if (r?.wrong) return failed(new Error(t('The words did not check: start again.')));
       C.made = r;
-      try { await api.keepWords(words, password); } catch (e) {
+      try { await api.keepWords(words, password, C.lang); } catch (e) {
         // Made, but not kept: the words now, once, on paper (the only copy).
         C.words = words;
         go(() => createWords({ made: true, note: t('Not kept on this phone ({v}): write these words down now. They are the only copy.', { v: e?.message ?? e }) }), { replace: true });
@@ -344,7 +369,7 @@ export function firstRun(box, api, { show = true } = {}) {
     const copy = C.net === 'stagenet' ? button(t('Copy (test network only)'), null) : null;
     const s = screen({ title: t('Your 25 words'), steps: made ? null : step(2), back: false,
       lead: t('Write these words on paper, in order. They are the only way to get your identity and money back if you lose this phone.'),
-      body: [list, el('p', { className: 'help', textContent: C.net === 'mainnet' ? t('No copy, no screenshot: write them by hand. Never type them into a website.') : t('Test network: Copy works. On the main network: no copy, no screenshot.') }),
+      body: [list, wordsLangLine(C.lname), el('p', { className: 'help', textContent: C.net === 'mainnet' ? t('No copy, no screenshot: write them by hand. Never type them into a website.') : t('Test network: Copy works. On the main network: no copy, no screenshot.') }),
         C.vault ? fold(t('Their wallet\'s address'), el('p', { className: 'help', textContent: t('To check your paper later: a Monero wallet restored from these words shows this address.') }), el('p', { className: 'mono', textContent: C.vault })) : null],
       primary: button(t('I wrote them down'), () => (made ? afterMade({ shown: true }) : go(() => createCheck(), { replace: true })), true), secondary: copy });
     if (note) s.say(note);
@@ -409,7 +434,7 @@ export function firstRun(box, api, { show = true } = {}) {
   }
 
   // ---- restore: one screen (the words, when they were made, main or spare), then Restoring, the lock, done
-  const R = { words: '', month: '', height: '', net: 'mainnet', name: 'phone', elsewhere: false, relay: DEFAULT_RELAY };
+  const R = { words: '', month: '', height: '', net: 'mainnet', name: 'phone', elsewhere: false, relay: DEFAULT_RELAY, lang: null };
   function restoreWords() {
     secure(true);
     const words = el('textarea', { rows: 6, value: R.words, attrs: { ...WORDS_ATTRS, 'aria-describedby': 'seed-count' } });
@@ -420,9 +445,28 @@ export function firstRun(box, api, { show = true } = {}) {
     // With api.copy the seat's way comes after the read (restoreChoice); else asked here, main or spare.
     const seat = api.copy ? null : radios(t('seed-seat'), [['here', t('No, make this phone the main one')], ['elsewhere', t('Yes, keep this phone as a spare')]], R.elsewhere ? 'elsewhere' : 'here');
     const start = button(t('Restore'), null, true);
+    // Words two of Monero's lists decode (about 1 in 10,000 French or Italian seeds also read as English): asked, never guessed.
+    const tie = el('div', { attrs: { 'data-words-tie': '' } });
+    let tieKey = '';
+    const drawTie = (cands, names) => {
+      if (tieKey === cands.join(' ')) return;
+      tieKey = cands.join(' ');
+      const rows = cands.map((code, i) => {
+        const r = el('input', { type: 'radio', name: 'seed-lang', value: code, checked: code === R.lang });
+        r.addEventListener('change', () => { if (r.checked) { R.lang = code; live(); } });
+        return el('label', { className: 'opt' }, r, el('span', { textContent: names?.[i] ?? code }));
+      });
+      const q = cands.length === 2 ? t('These words fit two languages: which one?') : t('These words fit {n} languages: which one?', { n: cands.length });
+      tie.replaceChildren(el('p', { className: 'flabel', textContent: q }), el('div', { className: 'choice', attrs: { role: 'radiogroup', 'aria-label': q } }, rows));
+    };
     const live = () => {
-      const c = api.checkWords(words.value);
-      count.textContent = c.error ? t('{count} of 25: {error}', { count: c.count, error: c.error }) : c.ok ? t('25 words, checked') : t('{count} of 25 words', { count: c.count });
+      let c = api.checkWords(words.value);
+      if (Array.isArray(c.candidates) && c.candidates.length > 1) {
+        if (!c.candidates.includes(R.lang)) R.lang = null;
+        drawTie(c.candidates, c.names);
+        c = R.lang ? api.checkWords(words.value, R.lang) : { ...c, error: null, tie: true };
+      } else { R.lang = null; tieKey = ''; tie.replaceChildren(); }
+      count.textContent = c.tie ? t('25 words: choose their language below') : c.error ? t('{count} of 25: {error}', { count: c.count, error: c.error }) : c.ok ? t('25 words, checked') : t('{count} of 25 words', { count: c.count });
       count.className = `help ${c.error ? 'warn' : c.ok ? 'good' : ''}`.trim();
       start.disabled = !c.ok;
       return c.ok;
@@ -431,7 +475,7 @@ export function firstRun(box, api, { show = true } = {}) {
     words.addEventListener('paste', () => setTimeout(() => { quiet(api.clipClear); live(); }, 0));
     leave = () => { R.words = ''; words.value = ''; secure(false); };   // Back to the welcome: the words dropped
     const s = screen({ title: t('Restore'),
-      body: [el('div', { className: 'field' }, el('label', { textContent: t('Your 25 words, in order'), htmlFor: 'seed-words', attrs: { for: 'seed-words' } }), Object.assign(words, { id: 'seed-words' }), count),
+      body: [el('div', { className: 'field' }, el('label', { textContent: t('Your 25 words, in order'), htmlFor: 'seed-words', attrs: { for: 'seed-words' } }), Object.assign(words, { id: 'seed-words' }), count, tie),
         field(t('When were they made? (optional)'), month, t('Makes the wallet ready faster. Empty: it reads from the start.')),
         seat ? [el('p', { className: 'flabel', textContent: t('Is this identity already in use on another device?') }), seat.node,
           el('p', { className: 'help', textContent: t('Your identity acts from one device at a time. You can make the spare the main one later.') })] : null,
@@ -451,7 +495,7 @@ export function firstRun(box, api, { show = true } = {}) {
       if (api.copy) { settingUp(t('Looking for your devices'), t('Reading the sealed copy at the relay, if you keep one. Keep the app open.')); await restoreRun({}); return; }
       settingUp(t('Restoring your identity'));
       let r;
-      try { r = await api.restore({ words: R.words, name: R.name, height: R.when, net: R.net, elsewhere: R.elsewhere, relay: R.relay }); } catch (e) {
+      try { r = await api.restore({ words: R.words, name: R.name, height: R.when, net: R.net, elsewhere: R.elsewhere, relay: R.relay, ...(R.lang && { lang: R.lang }) }); } catch (e) {
         current = restoreWords; restoreWords().say(t('Not restored: {v}', { v: e?.message ?? e }));
         return;
       }
@@ -460,14 +504,14 @@ export function firstRun(box, api, { show = true } = {}) {
     return s;
   }
   function restored(r) {
-    R.words = ''; secure(false);
+    R.words = ''; R.lang = null; secure(false);
     C.made = r; C.restored = true;
     afterMade();
   }
   // Multi-device M4 (design §4): the copy read, then the seat's way: add from the other device (no loss), or take it here.
   async function restoreRun(o, back = restoreWords) {
     let r;
-    try { r = await api.restore({ words: R.words, name: R.name, height: R.when, net: R.net, relay: R.relay, ...o }); } catch (e) {
+    try { r = await api.restore({ words: R.words, name: R.name, height: R.when, net: R.net, relay: R.relay, ...(R.lang && { lang: R.lang }), ...o }); } catch (e) {
       current = back; back().say(t('Not restored: {v}', { v: e?.message ?? e }));
       return;
     }

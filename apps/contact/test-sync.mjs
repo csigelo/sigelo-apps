@@ -370,6 +370,87 @@ const name = (n) => ({ k: `contact/${P}`, val: { name: n } });
     'keepRefuses: a keep device\'s send, fetch, call, sync, state-ask (device_backup_only); its wiped answer, and a standby\'s asks, are not');
 }
 
+// The market's section (market/…): the seat's alone, its key forms and fields, no key in it, its own fold (foldSection) over
+// files that do not move with the seat: a new seat's empty market takes everything, an old seat's stale one what changed.
+{
+  const C = await import('./catalog.mjs');
+  const now = T, H = (k, val, t = T, by = SEAT) => ({ k, t, by, val }), rec = (r) => checkOf(() => SY.checkRecord(r, { now }));
+  ok(SY.MARKET_ENTRY.join() === C.ENTRY_KEYS.join(), 'market: an entry record\'s fields are catalog.mjs\'s');
+  ok([H('market/seller', { name: 'Shop', country: 'DE', currency: 'EUR', address: { street: 'Main St 1', zip: '10115', city: 'Berlin', country: 'DE' }, contact: { name: 'Sales', phone: '+49 30 1', email: 'a@b.example' } }),
+    H(`market/hide/${P}`, { name: 'Pat', words: 'a b c d', at: T }), H(`market/hide/${P}/guide`, { title: 'Guide', name: 'Pat', words: 'a b c d', at: T }), H(`market/dismiss/${P}/guide/${'0'.repeat(12)}`, {}),
+    H('market/entry/beans', { id: 'beans', kind: 'offer', title: 'Beans', text: 'x'.repeat(2000), gallery: [{ sha256: `sha256:${'a'.repeat(64)}`, size: 9, type: 'image/jpeg' }] })].every((r) => rec(r) === 'accepted'),
+  'market: the seller (address, contact), a hidden seller and listing, a dismissed card, an entry (a 2,000-character text, a hash as sha256:<hex>)');
+  ok(['market/deals', 'market/cache', 'market/hide/x', 'market/entry/BAD', `market/dismiss/${P}/guide`, 'market/kem'].every((k) => rec(H(k, {})) === 'sync_record'), 'market: the deals file, the cache, the kem and malformed keys are no record');
+  ok(rec(H('market/seller', { name: 'Shop', stripe_key: 'sk_live_abcdefgh12' })) === 'sync_key' && rec(H('market/seller', { name: 'Shop', kem_seed: 'ab' })) === 'sync_key' && rec(H('market/seller', { name: 'Shop', stripe_whsec: 'whsec_x' })) === 'sync_record'
+    && rec(H('market/entry/beans', { id: 'beans', gallery: [{ sha256: 'a'.repeat(64) }] })) === 'sync_key' && rec(H('market/entry/beans', { id: 'other' })) === 'sync_record',
+  'market: the Stripe key and the X-Wing seed refused as keys, a webhook secret as no field; a bare 64-hex hash reads as a key; an entry under another id refused');
+  ok(rec(H('market/entry/beans', { id: 'beans', cover: { data: 'Q'.repeat(32 * 1024) } })) === 'accepted' && rec(H('market/entry/beans', { id: 'beans', cover: { data: 'Q'.repeat(SY.MARKET_ENTRY_MAX - 20) } })) === 'sync_record_size'
+    && rec(H('market/hide/' + P, { name: 'x'.repeat(2000) })) === 'sync_record', `market: an entry with its cover inline up to ${SY.MARKET_ENTRY_MAX} bytes; other market records the usual caps`);
+  const dev = SY.emptyStore(OP);
+  ok(checkOf(() => SY.deviceEdit(dev, `market/hide/${P}`, { name: 'x', words: 'w', at: T }, { by: PHONE, now, order })) === 'sync_seat_only'
+    && SY.seatTake(SY.emptyStore(OP), { v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [H(`market/hide/${P}`, { name: 'x', words: 'w', at: T }, T, PHONE)] }, { from: PHONE, order, now }).refused[0]?.check === 'sync_seat_only' && MI.seatOnly('market/seller'),
+  'market: the seat\'s alone: a standby\'s edit refused (sync_seat_only), at the device and at the seat');
+  // foldSection
+  const o = { prefix: 'market/', by: SEAT, now, order }, k1 = `market/hide/${P}`, k2 = `market/dismiss/${P}/guide/${'0'.repeat(12)}`, v1 = { name: 'Pat', words: 'w', at: T };
+  const seat = SY.emptyStore(OP);
+  const f1 = SY.foldSection(seat, new Map([[k1, v1], [k2, {}], ['setting/alerts', { value: 'all' }]]), {}, o);
+  ok(f1.won.length === 2 && f1.apply.length === 0 && Object.keys(f1.mark).join() === [k2, k1].sort().join() && !seat.records['setting/alerts'], 'foldSection: the files\' values are edits by the seat; only keys under the prefix; nothing to take');
+  ok(SY.foldSection(seat, new Map([[k1, v1], [k2, {}]]), f1.mark, o).won.length === 0, 'foldSection: unchanged files, the same mark: no edit');
+  const fresh = SY.foldSection(seat, new Map(), {}, { ...o, by: PHONE, now: T + 5 });
+  ok(fresh.won.length === 0 && fresh.apply.length === 2 && !Object.values(seat.records).some((r) => r.del), 'foldSection: a new seat\'s empty files (no mark): no deletion, every record to take');
+  const gone = SY.foldSection(seat, new Map([[k2, {}]]), f1.mark, { ...o, now: T + 6 });
+  ok(gone.won.length === 1 && seat.records[k1].del === true && gone.apply.length === 0 && gone.mark[k1] === 'del', 'foldSection: a key gone from the files (an undo here): a deletion');
+  const stale = SY.foldSection(seat, new Map([[k1, v1], [k2, {}]]), f1.mark, { ...o, by: PHONE, now: T + 7 });
+  ok(stale.won.length === 0 && stale.apply.length === 1 && stale.apply[0].k === k1 && stale.apply[0].del === true, 'foldSection: an old seat\'s stale files (its mark from before): the deletion taken, its stale value not sent again');
+  const later = SY.foldSection(seat, new Map([[k1, { ...v1, at: T + 8 }], [k2, {}]]), f1.mark, { ...o, by: PHONE, now: T + 8 });
+  ok(later.won.length === 1 && seat.records[k1].by === PHONE && !seat.records[k1].del && later.apply.length === 0, 'foldSection: a value changed in the files since their mark: an edit, the later one wins');
+  const odd = SY.foldSection(SY.emptyStore(OP), new Map([['market/seller', { name: 'Shop', coin: { chain: 'zcash', addr: 'z' + 'k'.repeat(60) } }]]), {}, o);
+  ok(odd.won.length === 0 && odd.apply.length === 0, 'foldSection: a value the records refuse (looks like a key) stays off them, and stays as it is in the files');
+}
+
+// Storage (storage/…, design/storage.md): any device edits it (no seat-only), its forms and fields checked, the seat's data
+// projected (rules, a chat's exception and consent, the frees), a standby's free written back, its copy of the consent never.
+{
+  const now = T, H = (k, val, t = T, by = PHONE) => ({ k, t, by, val }), rec = (r) => checkOf(() => SY.checkRecord(r, { now }));
+  const d1 = { h: '0123456789abcdef', by: 's', at: T - 5 };
+  ok(SY.KINDS.includes('storage') && [H('storage/rules', { days: 30, cap: 5 }), H('storage/rules', { days: 0, cap: 0 }), H(`storage/chat/${P}`, { keep: 'forever' }), H(`storage/chat/${P}`, { days: 7, both: 'on' }),
+    H('storage/free/0123456789ab', { chat: 'all', upto: T, msgs: false, at: T }), H('storage/free/0123456789ab', { chat: P, upto: T, msgs: true, only: [d1], at: T })].every((r) => rec(r) === 'accepted'),
+  'storage: the rules, a chat kept forever or its own days with its consent, a free of every chat, a free of chosen messages');
+  ok([H('storage/rules', { days: 3 }), H('storage/rules', { cap: 1.5 }), H(`storage/chat/${P}`, { keep: 'always' }), H(`storage/chat/${P}`, { keep: 'forever', days: 7 }), H(`storage/chat/${P}`, { both: 'yes' }),
+    H('storage/free/0123456789ab', { chat: 'some', upto: T, msgs: false, at: T }), H('storage/free/0123456789ab', { chat: P, upto: T, msgs: false, only: [d1], at: T }),
+    H('storage/free/0123456789ab', { chat: 'all', upto: T, msgs: true, only: [d1], at: T }), H('storage/free/0123456789ab', { chat: P, upto: T, msgs: true, only: [{ ...d1, by: 'x' }], at: T }),
+    H('storage/free/0123456789ab', { chat: P, upto: T, msgs: true, only: Array.from({ length: SY.STORAGE_ONLY_MAX + 1 }, () => d1), at: T }), H('storage/rules', { days: 7, extra: 1 })].every((r) => rec(r) === 'sync_record')
+    && ['storage/x', 'storage/free/XYZ', `storage/chat/${P}x!`, 'storage/rules/1'].every((k) => rec(H(k, {})) === 'sync_record') && rec(H('storage/rules', { days: 7, seed: 'a' })) === 'sync_key',
+  'storage: a wrong day count or cap, keep not forever or with days, an unknown consent, a free of no chat, only without msgs or of all chats or malformed or too many, an unknown field or key form refused; a key-named field sync_key');
+  const dev = SY.emptyStore(OP);
+  ok(!MI.seatOnly('storage/rules') && SY.deviceEdit(dev, 'storage/rules', { days: 30, cap: 0 }, { by: PHONE, now, order })?.k === 'storage/rules', 'storage: a standby edits it (not the seat\'s alone)');
+  const st = SY.emptyStore(OP), won = SY.seatTake(st, { v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [H('storage/rules', { days: 90, cap: 2 }), H(`storage/chat/${P}`, { keep: 'forever', both: 'on' }), H('storage/free/0123456789ab', { chat: P, upto: T, msgs: false, at: T })] }, { from: PHONE, order, now });
+  const wb = SY.writeBack(won, { self: SEAT });
+  ok(won.length === 3 && won.refused.length === 0 && wb.storage['storage/rules'].days === 90 && wb.storage[`storage/chat/${P}`].keep === 'forever' && wb.storage[`storage/chat/${P}`].both === undefined && wb.storage['storage/free/0123456789ab'].chat === P,
+    `storage: a standby's records taken at the seat and written back, its copy of the consent dropped (the seat says it) (${JSON.stringify(wb.storage)})`);
+  const pr = SY.project({ contacts: [{ did: P, name: 'Pat' }, { did: Q, name: 'Quin' }], data: { storage: { rules: { days: 30, cap: 0 }, chats: { [P]: { keep: 'forever' }, [R]: { days: 7 } }, frees: { '0123456789ab': { chat: 'all', upto: T, msgs: false, at: T } } }, both: { [Q]: { state: 'mine' }, [P]: { state: 'off' } } } });
+  ok(JSON.stringify(pr.get('storage/rules')) === '{"days":30,"cap":0}' && JSON.stringify(pr.get(`storage/chat/${P}`)) === '{"keep":"forever"}' && JSON.stringify(pr.get(`storage/chat/${Q}`)) === '{"both":"mine"}' && !pr.has(`storage/chat/${R}`) && pr.get('storage/free/0123456789ab')?.chat === 'all',
+    `storage: the seat's data projected: the rules, a chat's exception, a consent proposed, the frees; no record for a chat not a contact (${JSON.stringify([...pr].filter(([k]) => k.startsWith('storage/')))})`);
+  ok(!SY.project({ data: { storage: { rules: { days: 0, cap: 0 } } } }).has('storage/rules'), 'storage: rules all off project no record');
+  // Get again among my devices (design/storage.md §6): a free's done (the standbys that applied it), and the two messages.
+  const fr = (done) => rec(H('storage/free/0123456789ab', { chat: 'all', upto: T, msgs: false, at: T, done }));
+  const tags = (n) => Array.from({ length: n }, (_, i) => SY.doneTag(`did:sigelo:z${'1'.repeat(8)}${i}`));
+  ok(SY.STORAGE_DONE_MAX === 64 && /^[0-9a-f]{8}$/.test(SY.doneTag(PHONE)) && fr([SY.doneTag(PHONE)]) === 'accepted' && fr([]) === 'accepted' && fr(['x']) === 'sync_record' && fr([PHONE]) === 'sync_record'
+    && fr([SY.doneTag(PHONE), SY.doneTag(PHONE)]) === 'sync_record' && fr(tags(64)) === 'accepted' && fr(tags(SY.STORAGE_DONE_MAX + 1)) === 'sync_record',
+    'storage: a free\'s done, one 8-hex tag per device (doneTag), each once, as many as a device list holds (64); a DID, not a tag, twice or too many refused');
+  // The largest free record: the longest chat DID, 40 messages, 64 done tags, written by the longest device DID: under RECORD_MAX.
+  const longD = `did:sigelo:z${'2'.repeat(128)}`, big = { k: 'storage/free/0123456789ab', t: T, by: longD,
+    val: { chat: longD, upto: T, msgs: true, only: Array.from({ length: SY.STORAGE_ONLY_MAX }, (_, i) => ({ h: 'f'.repeat(15) + (i % 10), by: 'r', at: T + 1e9 })), at: T, done: tags(SY.STORAGE_DONE_MAX) } };
+  const bigN = Buffer.byteLength(canonicalize(big));
+  ok(rec(big) === 'accepted' && bigN < SY.RECORD_MAX, `storage: the largest free record (64 devices acknowledged) is ${bigN} bytes, under RECORD_MAX (${SY.RECORD_MAX})`);
+  const sha = 'a'.repeat(64), ask = MI.fileAsk(sha, 'a\u0000b.pdf'), have = MI.fileHave(sha, false, { asked: 2, silent: 1 });
+  ok(JSON.stringify(ask) === `{"v":"sigelo-device/1","typ":"file-ask","sha256":"${sha}","name":"ab.pdf"}` && have.asked === 2 && have.silent === 1 && MI.fileHave(sha, true).asked === undefined
+    && D.readMessage(ask) === ask && D.readMessage(have) === have && MI.FILE_TYPS.join() === 'file-ask,file-have'
+    && [() => MI.readFileAsk({ ...ask, sha256: 'zz' }), () => MI.readFileAsk({ ...ask, chat: P }), () => MI.readFileHave({ ...have, have: 'yes' }), () => MI.readFileHave({ ...have, silent: 65 }), () => D.readMessage({ v: D.DEVICE_V, typ: 'file-have', sha256: sha })].every((f) => checkOf(f) !== 'accepted')
+    && ['file-ask', 'file-have'].every((t) => D.KEEP_REFUSED.includes(t)),
+  'file-ask {sha256, name?} (a control character dropped) and file-have {sha256, have, asked?, silent?}: checked whole; a bad sha256, an extra field, a non-boolean have, a count over 64 refused; a keep device\'s refused');
+}
+
 for (const f of fails) console.log('FAIL ' + f);
 if (fails.length) { console.log(`${fails.length} FAILED, ${count - fails.length} passed`); process.exit(1); }
 console.log(`ALL PASS (${count})`);

@@ -20,6 +20,11 @@
  *   macOS    a LaunchAgent, ~/Library/LaunchAgents/io.sigelo.watch.<tag>.plist (RunAtLoad, KeepAlive), loaded
  *            with `launchctl bootstrap gui/<uid>`
  *   Windows  not automated: the schtasks command to run once (ONLOGON), printed
+ * Parked (ENROL.md "Retire, reuse"): a worker handed over to its operator makes watch and host exit HANDED_OVER_EXIT (20)
+ * with one line; the unit stays stopped. systemd: RestartPreventExitStatus and SuccessExitStatus 20 (inactive, not failed);
+ * launchd cannot except an exit code, so KeepAlive is PathState: alive while <identity>.handed-over is absent (watch writes
+ * it with that exit, removes it when it runs again); Windows' task runs once a logon, never restarted. A unit installed by
+ * an earlier release restarts it every RestartSec: service install again, or service remove.
  *
  * `service install --host claude [--cwd DIR]`: the unit runs `sigelo-agent host claude` instead (sigelo-agent-host.ts: the
  * operator's messages go into a Claude session it holds), in DIR (default: where install ran), PATH kept so
@@ -51,6 +56,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { duration, lockHolder } from './sigelo-agent-contact.ts';
 import { notFound, spawnArgs, which } from './sigelo-agent-exec.ts';
 import { identityPath } from './sigelo-agent.ts';
+import { HANDED_OVER_EXIT, handedOverOf, parkedPath } from './sigelo-agent-handover.ts';
 
 /** The legacy fixed names (one identity per machine, in earlier releases; TIMER: an early install restarted the
  *  service with it); RESTART_S. */
@@ -95,17 +101,17 @@ const sdWord = (w: string): string => { const t = w.replace(/%/g, '%%'); return 
 export function unitOf(p: Plan): string {
   return ['[Unit]', `Description=sigelo: receive your owner's messages (${what(p)})`, 'Wants=network-online.target', 'After=network-online.target', '',
     '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${argsOf(p).map(sdWord).join(' ')}`,
-    'Restart=always', `RestartSec=${RESTART_S}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
+    'Restart=always', `RestartSec=${RESTART_S}`, `RestartPreventExitStatus=${HANDED_OVER_EXIT}`, `SuccessExitStatus=${HANDED_OVER_EXIT}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
 }
 /** A unit read back: its ExecStart words and its Environment, as systemd splits them (the subset unitOf writes). */
-export function parseUnit(text: string): { exec: string[]; env: Record<string, string>; restart: string | null; wanted: string | null } {
+export function parseUnit(text: string): { exec: string[]; env: Record<string, string>; restart: string | null; wanted: string | null; prevent: string | null } {
   const words = (s: string): string[] => {
     const out: string[] = [];
     for (const m of s.matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/g)) out.push((m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : m[2]!).replace(/%%/g, '%'));
     return out;
   };
   const env: Record<string, string> = {};
-  let exec: string[] = [], restart: string | null = null, wanted: string | null = null;
+  let exec: string[] = [], restart: string | null = null, wanted: string | null = null, prevent: string | null = null;
   for (const l of text.split('\n')) {
     const m = /^(\w+)=(.*)$/.exec(l);
     if (!m) continue;
@@ -113,8 +119,9 @@ export function parseUnit(text: string): { exec: string[]; env: Record<string, s
     if (m[1] === 'ExecStart') exec = words(m[2]!);
     if (m[1] === 'Restart') restart = m[2]!;
     if (m[1] === 'WantedBy') wanted = m[2]!;
+    if (m[1] === 'RestartPreventExitStatus') prevent = m[2]!;
   }
-  return { exec, env, restart, wanted };
+  return { exec, env, restart, wanted, prevent };
 }
 const xml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 /** The macOS LaunchAgent. */
@@ -127,7 +134,7 @@ export function plistOf(p: Plan, label = namesOf(p.identity).label): string {
   <key>ProgramArguments</key><array>${argsOf(p).map(str).join('')}</array>
   <key>EnvironmentVariables</key><dict>${Object.entries(p.env).map(([k, v]) => `<key>${xml(k)}</key>${str(v)}`).join('')}</dict>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key><dict><key>PathState</key><dict><key>${xml(parkedPath(p.identity))}</key><false/></dict></dict>
   <key>ThrottleInterval</key><integer>${RESTART_S}</integer>
   <key>StandardErrorPath</key>${str(`${p.spool}.log`)}
 </dict></plist>
@@ -382,6 +389,8 @@ export async function main(path: string, rest: string[]): Promise<number> {
   };
   if (sub === 'install') {
     if (!existsSync(p.identity)) { note(`service: no identity at ${p.identity}: enrol or init first`); return 2; }
+    // Handed over (ENROL.md "Retire, reuse"): its unit would only park; not written.
+    if (handedOverOf(p.identity)) { note(`service: ${p.identity} was handed over to its operator: another copy runs it now, so nothing is installed (its unit would only stay stopped). To run this DID here again, the operator reuses it (sigelo-agent enrol --reuse, ENROL.md "Retire, reuse")`); return 1; }
     // --host claude: without the SDK the unit still runs (host keeps the listener, the operator told why); said here.
     if (p.host === 'claude') try { await (await import('./sigelo-agent-host.ts')).loadSdk(); } catch (e) { note(`service: ${(e as Error).message}; the unit runs all the same: until the SDK is there, host claude keeps the listener and tells the operator why`); }
     // The login, as the host reads it (claudeAuthStatus): not signed in is said, never refused.

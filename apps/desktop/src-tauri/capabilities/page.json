@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "page",
+  "description": "The page of sigelo-agent ui --app, on loopback: the bridge alone (apps/web/platform-tauri.mjs). No plugin command.",
+  "windows": ["main"],
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": ["allow-bridge"]
+}

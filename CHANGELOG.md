@@ -3,8 +3,76 @@
 Short commit hashes cited in this repository refer to the pre-publication development
 history, which is not public. This public history starts at the import of 2026-10-13.
 
-## unreleased
+## v0.1.25 — 2026-12-10
 
+- **This release:** the apps alone, from csigelo/sigelo-apps: a worker on several nodes, retiring and reusing an identity, storage and Delete for both, music and voice players, GIFs, market orders, a Telegram bridge.
+- **Wire:** `sigelo/0` unchanged since 0.1.21. New: `sigelo-both/0`, `sigelo-handover/1`, `sigelo-channel/0`, `sigelo-profile/0`, `sigelo-story/0`, `sigelo-catalog/0`, `sigelo-invoice/0`, `sigelo-listing/0`.
+- **npm:** `sigelo` stays at 0.1.24 (ts/src's changes wait for the next protocol release); the seven app packages move to 0.1.25 and pin `sigelo@^0.1.24`.
+- **agent:** `enrol --cluster` (app: Enrol → Advanced → Cluster, off by default) marks a worker that may run one DID on several nodes; a worker enrolled without it refuses the device verbs (`cluster_off`).
+- **agent:** `device add|scan|list|sync|revoke|seat … --identity <worker>`: a cluster worker's nodes, one seat at a time, failover by hand; a FULL node gets only the worker's key and its cluster keeper.
+- **agent:** on a standby node `watch`, `host`, `send` and `reply` read the seat's mirror and send through the seat; seat offline: held at the relay, said; `device cluster hooks` names the one node whose hooks act.
+- **app:** a cluster worker's row says "Cluster: 3 nodes, seat: node-a"; its screen lists the nodes, read-only (`GET /api/agents/workers` `cluster`).
+- **app:** Settings → Storage: size by kind and by chat; Free space keeps a stub with Get again; auto-free after N days or past a limit; a held message's Delete: this device, all my devices, everywhere.
+- **app:** Delete for both, per 1:1 chat: one side asks in Chat settings, the other allows; then either deletes any message of it on both sides; either switches it off, the other told (`sigelo-both/0`).
+- **sync:** a `storage` record kind: the rules, each chat's own rule and consent, and "free on all my devices" orders each device applies to its own files once.
+- **app:** Get again asks my other devices first (`file-ask`, `file-have`, 10 s); none holds it: "No copy on your devices", then Ask bo on a tap. The contact learns nothing before.
+- **app:** storage audit: a standby shows the seat's Delete for both and Get again lines (answered on the seat); a clear for both takes only what the sender had; Clear on all my devices takes what Clear here does.
+- **app:** storage audit, more: a delete matching nothing writes no line; old free records go at the hourly sweep; a free's done holds up to 64 devices; Delete everywhere is done here first, then sent.
+- **agent:** `enrol --retire <i|name>`: no longer needed, its DID kept for reuse; a live worker hands over its contacts, sessions, log and attestations end to end (`sigelo-handover/1`), then refuses `handed_over`.
+- **agent:** `enrol --reuse <i|name>` places a retired DID again: with its handover the same key; without, or `--rotate`, rotation n+1, its contacts pair again. `enrol --revoke`: compromised, never placed again.
+- **agent:** `watch` and `host` answer their operator's handover ask and stop; `enrol --hand-over` answers when neither runs; a handed-over identity's `watch` does not start.
+- **app:** an agent's page has Retire (no longer needed, its identity kept) and Revoke (compromised), both red, each confirmed; retired agents fold under Retired with Reuse: the enrol code for the same identity.
+- **app:** `POST /api/agents/retire`, `/api/agents/reuse`; workers carry `retired`, `handover: ready|asked|none`; the snapshot kept sealed under K for 90 days; a reuse's unused code goes back to retired.
+- **app:** music Repeat: off, playlist, this track; a voice message gets its own bar (sender, time, speed 1×/1.5×/2×) and plays the next one; a chat keeps its place across rotation, keyboard and screen off.
+- **android:** music and voice messages get a media notification (title, artist, previous, play/pause, next, stop), headset and lock-screen buttons, audio focus, and play on minimised with push off.
+- **market:** Hidden, Dismiss, listings and Your shop less its keys follow the seat to your other devices, never the deals file; skip words match whole words; Your shop takes the invoice address and contact.
+- **host:** "is back" only after an answered turn; a refused login re-checked and retried once; a pasted login code shows "(login code, used)"; older apps get one progress line and a count; agent loops stop at 10.
+- **app:** `@scout question` in any chat asks your own hosted agent on Ask; its answer's lines show above the box as rows to insert or send, never as messages; it learns only the query and the chat's name.
+- **app:** a match card's ⋯ or hold: Never show this listing again, Hide this seller, Not my criteria (price cap, narrower category, words to skip); Settings → Market → Hidden undoes them.
+- **app:** a group reply keeps its quote with a photo, file, voice or camera shot, and Cancel gives it back; a hosted agent's answer quotes the message it answers (several: the last).
+- **market:** hour rentals delivered by their link: each block done at its end, missed if never linked within 24 h; the Order sheet takes street, post code, city, country; Stripe card details on paid UBL.
+- **app:** a message counts as read once its bubble was on the screen: the rest stay unread and notified, the chat reopens at "New messages"; `POST /api/read`, `peek=1`; hold a chat row: Mark as read.
+- **app:** an audio file in a chat is a track (title and artist from its tags); playing shows a bar on every screen and a queue of that chat's tracks: seek, previous, next, shuffle. A call pauses it.
+- **app:** GIFs: a GIF tab behind the smiley and `@gif cats` in the box, sent as a looping file with a GIF badge; Recent and Favourites; opt-in search through the relay (`/gifs`, `RELAY_TENOR_KEY`), never Tenor direct.
+- **i18n:** German and Spanish drafts of every app string, terms shared with the relay site; hidden until reviewed (review/<tag>.json lists the doubtful ones); the check reports stale keys and long strings.
+- **market:** trust and rental read the deals engine's orders: accepted or delivered and paid counts as done, goods by their invoices; hour blocks invoiced on their order; the Order sheet takes a Peppol ID.
+- **app:** `?lang=<tag>` opens a draft language for that page load only; "this phone" and "this computer" take the translated word; password autofill keyed by field, not label; language file cap 320 KB, 80 KB gzipped.
+- **app:** reply with a photo, file, voice or camera shot keeps its quote; Reply on held media; expired or answered approvals lose their buttons; a hosted agent's turn says what a reply answers.
+- **app:** a relay that stops answering SUBSCRIBE no longer leaves "Not connected" until a restart: the session is cut and dialled again with the backoff; Retry, the alarm and a new network dial at once.
+- **app:** a Claude agent's page shows the model and effort its session runs, its Session facts (Claude Code version, tools, MCP, skills, paid through), each grayed; a change made while it is idle applies at once.
+- **market:** orders between contacts: the seller's app or watcher answers `sigelo-invoice/0` from its catalog, gross lines and the VAT inside; Monero, Stripe link with the invoice's nonce, coin, IBAN.
+- **market:** agreements both sign for a file or a service; settlement `prepay`, `on_delivery`, `escrow`, `invoice_net` with §7's states; paid releases the file (or the key of one sent ahead).
+- **market:** paid by a Monero tx proof, a Stripe webhook (`/hooks/market/<secret>/stripe`) or the 30 s session poll, an escrow event, or Mark paid; the buyer holds a signed receipt; missed facts after the deadline.
+- **market:** `GET /api/market/invoices?since=`, `/orders`, `/agreements`, Peppol BIS 3.0 UBL per invoice, signed accounting webhooks; verbs `market pay|order|orders|invoice|paid|ship|agreement sign|deliver`.
+- **app:** chat cards: Order (Confirm order), Invoice (Pay from allowance, Pay by card, Mark paid), Agreement (Sign → Signed by both), Delivery; a listing of a seller in Chats offers Order.
+- **app:** the Agents tab is Contacts in three sections, My agents, Contacts, Other agents; a tap on a header folds it, kept on this device; a folded header still shows its unread.
+- **relay:** `deploy/cert-lineage.sh` (root, on the host): `--check` reports the broker's own `relay.sigelo.ai` certificate; without it, issues it, drops hooks that copy another lineage's key to the broker, reloads.
+- **app:** a PUT or DELETE (the market's, the profile's) that an older computer refuses says "Update sigelo on that computer." instead of a raw refusal or "no answer".
+- **kit:** `--verify-paper` checks a paper in any of Monero's twelve languages; words two lists both read get "PAPER NOT CHECKED" and a `--lang` ask, not a mismatch. `bind` spots seed words in all twelve.
+- **offline:** `ceremony` and `restore --backup` read backup.age's words as English, so a root whose English words are also valid French no longer stops either.
+- **desktop:** `apps/desktop`, Tauri 2: the page of `sigelo-agent ui --app` in a window; close keeps it in the tray (Open, Open in browser, online and unread, Start at login, Quit); one instance.
+- **desktop:** notifications as in the GTK app (the name and a generic line, never the text), a click opens the chat; Save into Downloads, Open in the system's viewer, links in the browser.
+- **desktop:** calls in the window on Windows and macOS; on Linux where WebKitGTK lacks WebRTC, the tray's Open in browser (calls). Unsigned builds with SHA256SUMS; the updater off until a key exists.
+- **ci:** `desktop.yml` builds the AppImage and .deb, the .exe and .msi, and the .dmg (Apple silicon) on their runners, with Node pinned by SHA-256; artifacts only, no release step.
+- **app:** `apps/web/platform-tauri.mjs`: the desktop's bridge (notify, copy, save, open-file, open, status, locale); ui.js finds it as `sigeloDesktop` and uses it where the Android app's would be.
+- **android:** a push wake checks the relay session the page believes up: no answer in 5 s, it is cut and dialled at once. Before, a socket dead without a word ignored the wake; the message waited for the app to open.
+- **android:** the end of Doze and a new network check that session too (`{ev:"nudge", probe:true}`); every push wake, Built in or the push app's, holds the CPU 30 s while the page logs in, fetches and notifies.
+- **android:** the shell tells the page `{ev:"foreground", on}` at each resume and pause: a message for the open chat notifies while the app is away or in the small window, and that chat is read only once it is seen.
+- **app:** a chat's notification goes once it is read anywhere (here, in a chat open before, on another device), not only when opened anew; at a start and each return the shell drops any left (`notify {keep}`).
+- **market:** Who sees this per listing: Everyone (rows at the relay, any asker), My contacts (no row, paired contacts only, kept after Unpublish), Only me (never leaves the device); the profile's Haves and Wants follow.
+- **market:** Matches today: once a day the app asks your classes' live sellers and buyers, 5 asks every 10 minutes; offers within a want's maximum show as cards, Talk sends the request, Dismiss is for good; Check now.
+- **market:** routes `GET /api/market/matches`, `POST …/matches/dismiss`, `POST …/matches/scan`; an entry's `vis`; search results carry `contact` ("from a contact"); `market offer add --vis`.
+- **sites:** sigelo.ai serves the people pages pair, enrol, join and p (profile links, a placeholder); sigelo.io answers /join, /pair, /enrol, /pro and /p (and .html, .md) with a 301 to sigelo.ai, path kept.
+- **links:** one module, `apps/contact/domains.mjs`, names every web host the apps link to (sigelo.io: protocol; sigelo.ai: people pages, relay, push); `ui.js` carries a generated copy, a test compares them.
+- **links:** join links are read on both sigelo.ai and sigelo.io (`join`, `join.html`, `join.md`) by the app, `sigelo-agent` and the page; links still carry sigelo.io until the next release; both hosts stay accepted.
+- **market:** a trust number on cards, listings, profiles and requests, computed here from signed objects (age as seen, orders, buyers' ratings, your contacts' word, missed); tap it for its inputs.
+- **market:** a rating after a paid invoice, signed, once per invoice; the seller serves it with its catalog and can omit it, not alter it; your contacts are asked by a hash of the DID.
+- **market:** hour and task services: once paid, your chosen agent is linked to the buyer for its days or paid hours; its host holds later messages ("the link ended"). MCP: `sigelo_market_*`.
+- **app:** the 25 words in the app's language where Monero has its list (de es pt fr it nl ru ja zh eo jbo), named beside them; Polish shows English and says why. Kept words stay English.
+- **app:** a restore whose words fit two Monero languages asks which ("These words fit two languages: which one?"), then reads them in it; the GTK app passes the answer as `--lang`.
+- **app:** the four words carry numbers, each word's place 0001–2048, the same in every language; in Spanish, French, Italian or Portuguese the words come from that BIP-39 list. The wire is unchanged.
+- **agent:** `enrol` and `contacts` print the numbers beside the four words: "Check with them: stove error mail decide (numbers 1718 0615 1074 0455)".
+- **groups:** Request contact on a home group's member: a code sealed to them in the group; Accept pairs at friend, "From the group <name>" first. One per 7 days; admins set who may (`requests`).
 - **calls:** video, opt-in: Camera beside Mute, the camera asked at the tap; the far end full screen, yours in a tile you drag; Switch camera; Back to the bar stops your camera. Both off: the call as before.
 - **calls:** video rides a second connection beside the call's, whose SDP, ICE and restarts never change; `sigelo-call/0` adds `voffer`, `vanswer`, `vcands`, `vstate`, which older apps ignore.
 - **calls:** audio first: video at 320×240, 15 fps, 300 kbit/s (150 through TURN) pauses itself on a weak link ("Video paused: weak connection") and resumes once clean; relay only covers it.
@@ -12,9 +80,14 @@ history, which is not public. This public history starts at the import of 2026-1
 - **android:** picture in picture: Home while a video plays shrinks it to a small window with Pause or Play; never during a call; a tap brings the player back. Bridge ops `pip`, `pip-rect`; events `pip`, `pip-action`.
 - **apps:** build and run against sigelo 0.1.24 too: the words' twelve Monero languages when the protocol package has them, English otherwise (`--lang` says so).
 - **relay:** a delivery to a connected session with no PUBACK in 20 s (`RELAY_PUSH_UNACKED_MS`) wakes its phone; pings do not count; one wake per 15 min as before; counted in `/stats`.
-- **app:** page bodies capped per route: 256 KiB, `POST /api/market/assets` a 2 MiB file as base64, 64 MiB with `digital: true`, read once, `413 body` above; remote uploads stay ≤ 1 MiB sealed (UI-API.md).
+- **app:** page bodies capped per route: 256 KiB, `POST /api/market/assets` a 2 MiB file as base64, 64 MiB with `digital: true`, read once, `413 body` above; remote uploads ≤ 1 MiB on the LAN, 512 KiB by relay.
 - **bridge:** `sigelo-bridge telegram`: a Telegram bot as a hosted agent’s channel, self-hosted, no dependency; setup asks five questions, enrols the bridge as a worker; long polling, or a webhook with its secret token.
 - **bridge:** `sigelo-channel/0` `{channel, handle, id, display, text, files}` to the desk end to end, files first on the file lane; replies come back with `re`; allowlist, brake, daily quota, 8 MiB files.
+- **bridge:** `sigelo-bridge whatsapp`: Meta’s Cloud API as a desk channel; a signed webhook (`X-Hub-Signature-256`, else 401) behind a proxy; text, images, documents, audio in as `wa:+<E.164>`; replies with `context`.
+- **bridge:** WhatsApp’s 24-hour window per customer: a reply outside it is not sent, the desk told “outside the 24 h window: a template is needed”; `sigelo-bridge whatsapp template` sends an approved one.
+- **bridge:** `sigelo-bridge email`: a mailbox as a channel; IMAP IDLE in, SMTP out (TLS or STARTTLS, never plaintext), app password; replies thread by `In-Reply-To`/`References`, a signature line; no dependency.
+- **bridge:** email loops stopped: `Auto-Submitted`, bulk, list, bounce, robot and own mail not relayed; mail out says `Auto-Submitted: auto-replied`; `reply_max` 20 an hour each; HTML read as text, nothing fetched.
+- **bridge:** `sigelo-bridge matrix`: a bot user’s token, `/sync` long polling; DMs, rooms when the bot is mentioned; replies by `m.relates_to`; files by `/upload` and `mxc://`. Encrypted rooms declined in this slice.
 - **host:** a bridge’s message is a channel contact’s turn: marked data from `tg:<id>`, no key, no rights; its answer goes back to the customer; `attach:` files and `reply_approval` drafts wait for the operator’s Allow.
 - **agent:** hosted mode red team (`apps/agent/test-redteam.ts`, THREAT-MODEL §2.25): 44 attacks on data framing, commands, approvals, ACP permission requests and floods; what the host prevents, what the model must.
 - **agent:** `host --others data`: control and bidi characters escaped in a contact's text and headers; the text cut at 16 384, a header field at 120; a labelled object too deep to serialise is said, not thrown.
@@ -36,7 +109,7 @@ history, which is not public. This public history starts at the import of 2026-1
 - **agent:** `sigelo-agent market setup|offer add|want add|list|remove|publish|unpublish|search|request|requests|taxonomy` (MARKET.md); a watcher answers asks and runs the session verbs.
 - **app:** page routes `/api/market/*` (UI-API.md "Market"): catalog, entries, assets, publish, search (synchronous, 20 s), requests, the notice, taxonomy.
 - **app:** a Market tab, opt-in in Settings → Market like Wallet: My listings with their published state, Requests with a count on the tab, Search; New listing; "Sell or buy" in New.
-- **app:** the listing editor: I sell / I need, category by word, gross price, VAT from the country, unit, text with bold, list, code, emoji, cover, gallery, stickers, clip; draft kept until Publish.
+- **app:** the listing editor: `I sell` / `I need`, category by word, gross price, VAT from the country, unit, text with bold, list, code, emoji, cover, gallery, stickers, clip; draft kept until Publish.
 - **app:** the seller setup, one question a screen in the route's order ("3 of 10"); the legality notice before the first Publish, its text as the route gives it; Not now publishes nothing.
 - **app:** Search: cards with cover, gross and unit, badge, seller and four words, "online now", the entry's language; an entry fetches its pictures by hash; Request contact; Accept, Decline, Block.
 - **app:** a contact whose catalog was fetched shows Their listings on their page; PUT and DELETE calls send their body from the computer's page too.

@@ -207,3 +207,7 @@ Computers: test-shell (section 3b) runs three LAN pages (two of one operator, on
 Notifications and the lock: test-shell (section 1f) sends notify as given (a bad tag, title or text refused before the shell), cancel,
 ask; the `{ev:"open"}` event to `onOpen` only (never a request's waiter), a start by a tap delivered once connected; `lock` get and
 set (after 1, 5, 15, 60; others refused); `unlock({ force })` passed through; `words.check` (the gate, no screen lock).
+The lifecycle: test-shell sends `notify {keep, before, activity}` (read ones removed, pay: and later ones kept), the `{ev:"foreground"}`
+state to `local.foreground()`, and in section 2 a push wake's probe against a socket dead without a word (cut after 5 s, dialled at
+once, the held message read); test-web drives the notify decision (seen and open, another chat, hidden, the small window, back,
+read here or elsewhere).

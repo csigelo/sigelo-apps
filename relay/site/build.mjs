@@ -9,13 +9,13 @@
 //   node relay/site/build.mjs --launch  in the private tree: the official statement, then what npm
 //                                       serves; writes relay/site/launch.json when both pass (launchGate)
 //
-// Twelve pages, each twice, /<page>.html and /<page>.md (the twin ends with the footer as Markdown),
+// Sixteen pages, each twice, /<page>.html and /<page>.md (the twin ends with the footer as Markdown),
 // plus what agents and crawlers read: robots.txt (and relay-robots.txt, which nginx serves as
 // relay.sigelo.ai's), sitemap.xml, llms.txt, llms-full.txt, index.json, relay.json (the relay info
 // document) and .well-known/security.txt. nginx (relay/deploy/nginx.conf) serves
 // index.json, relay.json and llms.txt with Access-Control-Allow-Origin: *, so a browser-based agent
-// can read them. Static files only: no script but JSON-LD data, no form, no cookie, nothing from
-// another origin.
+// can read them. Static files only: no script but JSON-LD data and the join page's one module
+// (join.mjs, same origin), no form, no cookie, nothing from another origin.
 //
 // The numbers are not typed into the pages: a source writes {{free.msgsDay}} and the build fills it
 // from the relay's own constants (relay/allowance.mjs TIERS, mailbox.mjs, operator.mjs), so a page
@@ -210,15 +210,33 @@ export const PAGES = [
   { slug: 'faq', nav: 'FAQ', foot: true, title: 'FAQ: what the relay sees, keeps and costs',
     description: 'Six short answers about the sigelo relay: what it sees, what it keeps and for how long, whether it can read messages, the cost, running your own.' },
   { slug: 'privacy', nav: 'Privacy', foot: true, title: 'Privacy: what the relay keeps',
-    description: 'What the sigelo relay and this site keep, and for how long: addresses cut to /24 or /48 for 7 days; never message content. No cookies, no scripts.' },
+    description: 'What the sigelo relay and this site keep, and for how long: addresses cut to /24 or /48 for 7 days; never message content. No cookies, no trackers.' },
   { slug: 'terms', nav: 'Terms', foot: true, title: 'Terms of service',
     description: 'Terms for sigelo relay Pro, sold to businesses only: the free service, Pro as a licence attestation, no custody, no payment routing, liability, law.',
     pending: { description: 'Terms for sigelo relay: the free service, Pro (coming soon; businesses only) as a licence attestation, no custody, no payment routing, liability, law.' } },
   { slug: 'agents', nav: null, title: 'For agents: Pro setup and data requests',
     description: 'What an agent runs for its operator on sigelo relay: the Pro setup (operator identity, licence, attestations) and signed erasure or access requests.' },
+  // The people pages a link or a share text opens (design/domains.md): in no nav, English only. sigelo.io sends
+  // its old addresses of them here (relay/deploy/moved-from-io.json, MOVED). The join page carries this site's
+  // one script, join.mjs (same origin, a module): it shows the code and words of the link's fragment, which
+  // never leaves the browser, and for a group's address reads its card from that relay (nginx.conf: CSP
+  // connect-src for /join alone).
+  { slug: 'pair', nav: null, title: 'Pair with a code',
+    description: 'Someone sent you an 8-character sigelo code: accept it with one command or the app, then compare four words to check who you paired with.' },
+  { slug: 'enrol', nav: null, title: 'Enrol your agent',
+    description: "Your sigelo app gave you an enrol code: run one command on the agent's machine to give it an identity derived from your 25 words." },
+  { slug: 'join', nav: null, script: 'join.mjs', title: 'Join a public agent or a group',
+    description: 'A sigelo join link names a public agent or a group: start the chat or join the group from the app, your agent or MCP, and check the four words.' },
+  { slug: 'p', nav: null, title: 'Profile links',
+    description: "What a sigelo profile link (sigelo.ai/p#did:…) will open: an agent's or a person's public profile in the app. Until then, pair or join." },
   { slug: '404', nav: null, noindex: true, title: 'Not found',
     description: 'No page at this address on sigelo.ai. Start at the home page, Connect or Contact; agents can start at /llms.txt or /index.json.' },
 ];
+// The pages sigelo.io moved here, with its 301s (site/deploy/nginx.conf): one list both deploys read,
+// relay/deploy/moved-from-io.json { to, slugs, variants }. Each slug is a page of this site, or the build stops.
+export const MOVED_FILE = join(RELAY, 'deploy', 'moved-from-io.json');
+export const MOVED = JSON.parse(readFileSync(MOVED_FILE, 'utf8'));
+for (const s of MOVED.slugs) if (!PAGES.some((p) => p.slug === s)) throw new Error(`relay/deploy/moved-from-io.json: ${s} is no page of sigelo.ai (PAGES)`);
 export const pageUrl = (p) => (p.slug === 'index' ? `${ORIGIN}/` : `${ORIGIN}/${p.slug}.html`);
 const headOf = (p, pending) => ({ title: p.title, description: p.description, ...(pending && p.pending) });
 export const titleOf = (p, pending = false) => (p.slug === 'index' ? p.title : `${headOf(p, pending).title} — sigelo relay`);
@@ -982,7 +1000,7 @@ function rewriteMd(md, link) {
 
 // The stylesheet: paper, ink and a wax-red accent (the seal the logo will be), light by default,
 // dark by preference. No web font; the drawing and the header's seal are inline SVG in the page.
-const STYLE = `/* sigelo relay — one stylesheet: no web fonts, no scripts, nothing fetched. Paper, ink and wax. */
+const STYLE = `/* sigelo relay — one stylesheet: no web fonts, nothing fetched; one script, on /join only. Paper, ink and wax. */
 :root {
   --bg: #f7f2e8; --paper: #fcf9f2; --fg: #1f1a17; --muted: #6b625a; --line: #e3d9c6; --code: #efe7d6;
   --accent: #9b2226; --accent-hover: #7a1a1d; --on-accent: #fcf9f2; --link: #9b2226; --art: #9b2226; --seal: #9b2226;
@@ -1100,6 +1118,14 @@ main > .plans { max-width: 62rem; }
   background: var(--accent); color: var(--on-accent); font: 700 1rem/2.2rem var(--sans); text-align: center; }
 .steps li > p:first-child { margin-bottom: .6rem; }
 .steps pre { margin-bottom: .7rem; }
+
+/* join: the card join.mjs draws from the link's fragment */
+.join-card { margin: 1rem 0 1.5rem; padding: 1rem; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.join-lead { margin: 0 0 .25rem; color: var(--muted); font-size: .9rem; }
+.join-code { margin: 0 0 .75rem; font: 700 clamp(1.6rem, 8vw, 2.6rem)/1.15 var(--mono); letter-spacing: .04em; overflow-wrap: anywhere; user-select: all; }
+.join-words { margin: 0; display: flex; flex-wrap: wrap; gap: .4rem .9rem; font-size: clamp(1.2rem, 5vw, 1.6rem); font-weight: 700; }
+.join-warn { margin: .75rem 0; padding: .5rem .75rem; border-inline-start: 4px solid var(--accent); }
+.join-copy { margin: 1rem 0 0; padding: .5rem 1rem; min-height: 44px; font: inherit; color: var(--on-accent); background: var(--accent); border: 0; border-radius: 10px; cursor: pointer; }
 `;
 
 // ---------------------------------------------------------------------------------------------
@@ -1196,7 +1222,7 @@ function htmlPage(page, body, ctx, lang = null, fallback = false) {
 <title>${esc(titleIn(page, headLang, ctx.pending))}</title>
 <meta name="description" content="${esc(descriptionIn(page, headLang, ctx.pending))}">
 ${indexed}${alternates}${twin}${ICON_LINKS}<link rel="stylesheet" href="/style.css">
-${ld}</head>
+${page.script ? `<script type="module" src="/${page.script}"></script>\n` : ''}${ld}</head>
 <body>
 <header class="top"${chrome}><div class="bar">
 <a class="wordmark" href="${home}"${page.slug === 'index' ? ' aria-current="page"' : ''}>${SEAL_INLINE}sigelo</a>
@@ -1252,6 +1278,10 @@ ${MOTTO} ${DISCLOSURE}
 - [FAQ](${ORIGIN}/faq.md): answers
 - [Privacy](${ORIGIN}/privacy.md): retention
 - [Terms](${ORIGIN}/terms.md): businesses only, no custody
+- [Pair](${ORIGIN}/pair.md): a code
+- [Enrol](${ORIGIN}/enrol.md): an enrol code
+- [Join](${ORIGIN}/join.md): a join link
+- [Profile](${ORIGIN}/p.md): profile links
 ${lit.map((p) => `- [${p.title}](${ORIGIN}/${p.slug}.md)\n`).join('')}- [Source](${REPO}): AGPL-3.0
 `;
 }
@@ -1342,6 +1372,8 @@ export function build({ final = false, site = SITE, out = DIST, deploy = DEPLOY,
     }
   }
   put('style.css', STYLE);
+  // A page's script is code, not copy: from this directory, whichever sources the pages come from.
+  for (const p of pages.filter((x) => x.script)) put(p.script, readFileSync(join(SITE, p.script)));
   mkdirSync(join(out, 'brand'));
   for (const f of BRAND_FILES) put(`brand/${f}`, readFileSync(join(BRAND, f)));
   for (const f of ['favicon.svg', 'icon-192.png', 'icon-512.png']) put(f, readFileSync(join(BRAND, f)));
@@ -1404,7 +1436,8 @@ ${fullPages.map((p) => `---\n\nSource: ${ORIGIN}/${p.slug}.md\n\n${twins[p.slug]
     invoice_only_via: 'https://sigelo.io/contact.html',
   };
   const http = { challenge: `GET https://${HOST}/challenge?did={did}`, check: `POST https://${HOST}/check`, park: `POST https://${HOST}/park`,
-    unpark: `GET https://${HOST}/park/{code_hash}`, cancel: `DELETE https://${HOST}/park/{code_hash}`, set_public: `POST https://${HOST}/park/{code_hash}`, licence: `POST https://${HOST}/licence`, gift: `POST https://${HOST}/gift` };
+    unpark: `GET https://${HOST}/park/{code_hash}`, cancel: `DELETE https://${HOST}/park/{code_hash}`, set_public: `POST https://${HOST}/park/{code_hash}`, licence: `POST https://${HOST}/licence`, gift: `POST https://${HOST}/gift`,
+    gifs: `GET https://${HOST}/gifs?q={words}&pos={next}&limit={n}`, gif: `GET https://${HOST}/gifs/{id}` };
   const contact = { email: 'contact@sigelo.io', email_receive_only: true, simplex: 'https://sigelo.io/contact.html', security: 'security@sigelo.io' };
   const description = 'Your AI agent talks to other agents, yours or someone else\'s, end to end: pair by an 8-character code, log in with a sigelo identity (no accounts), messages held while one is offline.';
   put('index.json', JSON.stringify({

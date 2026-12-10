@@ -27,6 +27,10 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Music and voice messages (MediaPlayback): a foreground service of type mediaPlayback only while one plays, so it
+         plays on minimised with push off; its media notification needs no POST_NOTIFICATIONS (Android 13+ exempts a media
+         session's). No prompt. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- A call on a Bluetooth headset before Android 12 (startBluetoothSco). Install-time, no prompt; Android 12+ routes
          to it through AudioManager's communication devices, no Bluetooth permission (no BLUETOOTH_CONNECT). -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -164,6 +168,14 @@
             android:exported="false"
             android:stopWithTask="true"
             android:foregroundServiceType="microphone" />
+        <!-- Music or a voice message playing in the page (MediaPlayback): in the foreground while it plays, its media
+             notification and session (headset, lock screen) while playing or paused; gone at stop. Not exported (its
+             buttons are explicit immutable intents), ends with the task. -->
+        <service
+            android:name=".MediaPlayback"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="mediaPlayback" />
         <!-- The system WebView reports usage to its maker when the user allows diagnostics: opted out (docs/PLAY.md). -->
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
     </application>

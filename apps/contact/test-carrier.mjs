@@ -741,6 +741,16 @@ try {
     const fi = dev.takeDevices().filter((m) => m.content?.typ === 'mirror').flatMap((m) => m.content.items);
     ok(fi.length === 1 && fi[0].file?.name === 'note.txt' && fi[0].file.size === 12 && /^[0-9a-f]{64}$/.test(fi[0].file.sha256) && fi[0].content === undefined && fi[0].label === 'sigelo-file/0',
       'a file is mirrored as its metadata only (name, size, sha256), never its bytes');
+    // Delete for both and Get again (design/storage.md §3): never mirrored as they come or go; the page files the lines it wrote.
+    await cora.send('seat', { do: 'delete', msgs: [{ h: '0'.repeat(16), by: 's', at: now }] }, { label: 'sigelo-both/0' });
+    await seatC.send('cora', { do: 'propose' }, { label: 'sigelo-both/0' });
+    await cora.send('seat', { do: 'ask', sha256: 'a'.repeat(64) }, { label: 'sigelo-again/0' });
+    await seatC.inbox();
+    const filed = seatC.mirrorItems([{ id: 'b'.repeat(16), dir: 'in', contact: Co.original, label: 'sigelo-both/0', iat: now, at: now, content: { do: 'propose' } }]);
+    await seatC.inbox(); await dev.inbox();
+    const fl = dev.takeDevices().filter((m) => m.content?.typ === 'mirror').flatMap((m) => m.content.items);
+    ok(filed === 1 && fl.length === 1 && fl[0].id === 'b'.repeat(16) && fl[0].content.do === 'propose',
+      `sigelo-both/0 and sigelo-again/0 in or out: not mirrored by the carrier; the page's own line (mirrorItems) is (${JSON.stringify(fl.map((x) => [x.label, x.content]))})`);
     // Handover (§1): what an old seat took and did not pass on travels whole; here the Items seen at the first event.
     ok(readHandover(handoverMessage(atEvent)).items[0].content === 'm0', 'handover: the Items an old seat never passed on, checked');
     ok(readHandover(handoverMessage(atEvent, 'U0dTMQ==')).snapshot === 'U0dTMQ==' && (() => { try { readHandover({ ...handoverMessage([]), snapshot: 'not base64!' }); return false; } catch (e) { return e.check === 'mirror_message'; } })(),
@@ -1326,7 +1336,7 @@ try {
     const id = await import(pathToFileURL(join(HERE, '..', 'agent', 'sigelo-agent.ts')).href);
     const env = { SIGELO_RELAY: HOST, SIGELO_RELAY_ENDPOINTS: JSON.stringify(endpoints) };
     const tools = await mcp.load({ installed: false, id, env, clock: () => now });
-    ok(tools && tools.tools.map(([n]) => n).join() === 'sigelo_invite,sigelo_accept,sigelo_contacts,sigelo_kin,sigelo_set_tier,sigelo_presence,sigelo_send,sigelo_send_file,sigelo_inbox,sigelo_forget_contact,sigelo_links,sigelo_group,sigelo_transfer,sigelo_wait_for_message,sigelo_reply,sigelo_enrol,sigelo_enrol_finish,sigelo_public,sigelo_history', 'the MCP module lists the nineteen tools');
+    ok(tools && tools.tools.map(([n]) => n).join() === 'sigelo_invite,sigelo_accept,sigelo_contacts,sigelo_kin,sigelo_set_tier,sigelo_presence,sigelo_send,sigelo_send_file,sigelo_inbox,sigelo_forget_contact,sigelo_links,sigelo_group,sigelo_transfer,sigelo_wait_for_message,sigelo_reply,sigelo_enrol,sigelo_enrol_finish,sigelo_public,sigelo_history,sigelo_market_search,sigelo_market_offer,sigelo_market_request,sigelo_market_orders', 'the MCP module lists the twenty-three tools (the market\'s four last)');
     ok(tools.tools.every(([, d, s]) => typeof d === 'string' && s.type === 'object' && s.additionalProperties === false && s.properties.identity), 'each with a closed schema and the profile argument');
     const daveFile = join(dir, 'dave.local.json');
     id.init(daveFile, keygen({ seed: seed('dave recovery'), recovery: 'sha256:' + '0'.repeat(64) }).key);
@@ -2130,6 +2140,96 @@ try {
       ok(back?.seq === 2 && there() === '', 'a restore after the lapse reads copy 2 whole');
       await seat.stop();
     } finally { await relay5.close(); }
+  }
+
+  // ================================================================ no SUBACK: cut, dialled again with the backoff, up again on its own
+  {
+    // The operator's report: "Not connected — Timeout: no SUBACK from the relay." stayed on the Chats screen while the relay
+    // was up; only closing the app helped. A proxy before the relay drops every SUBSCRIBE while mute (the relay takes the
+    // CONNECT, never answers the subscribe), counts the CONNECTs, and cuts every socket on kill(). The SUBSCRIBE of a dial
+    // (the notice topic), of a wake probe and of a round each go unanswered; the session is cut and dialled again at the
+    // backoff's pace, and is up again by itself once the relay answers. wake({ now }) dials at once past a backoff's wait,
+    // and never a second time while a dial is in flight. ackMs: the wait for an acknowledgement (ACK_MS, 15 s), short here.
+    const { makePage } = await import('./page.mjs');
+    const gate = { mute: false, connects: 0, subs: 0 };
+    const socks = new Set();
+    const gp = createNetServer((down) => {
+      const up = netConnect(relay.ports.tcp, '127.0.0.1');
+      for (const x of [down, up]) { socks.add(x); x.on('error', () => {}); x.on('close', () => socks.delete(x)); }
+      up.on('data', (d) => { if (!down.destroyed) down.write(d); });
+      down.on('data', packets((pkt) => {
+        const type = pkt[0] >> 4;
+        if (type === 1) gate.connects++;
+        if (type === 8) { gate.subs++; if (gate.mute) return; }
+        up.write(pkt);
+      }));
+      up.on('close', () => down.destroy()); down.on('close', () => up.destroy());
+    });
+    await new Promise((r) => gp.listen(0, '127.0.0.1', r));
+    const kill = () => { for (const x of socks) x.destroy(); };
+    const via = { [HOST]: { mqtt: `mqtt://127.0.0.1:${gp.address().port}`, http: endpoints[HOST].http } };
+    const R = agent('rita'), rita = make(R, { endpoints: via, transport: 'mqtts', backoff: [200, 1000], ackMs: 600 });
+    const ups = () => seen('rita', (e) => e.type === 'connected').length;
+    const noSuback = () => seen('rita', (e) => e.type === 'error' && e.check === 'timeout' && /no SUBACK from the relay/.test(e.detail)).length;
+    try {
+      await rita.invite({ name: 'someone' });   // a code of hers: her own relay in use, so a started carrier stays there
+      await rita.start();
+      ok(await until(() => ups() === 1), 'rita, started behind the proxy: connected');
+      // A dial whose SUBSCRIBE (the notice topic) goes unanswered: cut, dialled again at the backoff's pace, not left half up.
+      gate.mute = true;
+      const c0 = gate.connects;
+      kill();
+      ok(await until(() => noSuback() >= 1, 8000), `a dial with no SUBACK: the error says so (${noSuback()})`);
+      ok(await until(() => gate.connects >= c0 + 3, 8000), `and the carrier dials again at the backoff's pace (${gate.connects - c0} CONNECTs while the relay is mute)`);
+      gate.mute = false;
+      ok(await until(() => ups() === 2, 8000), `the relay answers again: up again on its own, no restart (${ups()} connected)`);
+      // A wake probe unanswered (WAKE_PROBE_MS): cut, dialled at once; that dial's SUBSCRIBE unanswered too; up once answered.
+      gate.mute = true;
+      const e0 = noSuback();
+      rita.wake({ now: true, probe: true });
+      ok(await until(() => seen('rita', (e) => e.type === 'disconnected').length >= 2 && noSuback() > e0, 12000), 'a wake probe with no SUBACK: the session cut, the dial after it unanswered too');
+      gate.mute = false;
+      ok(await until(() => ups() === 3, 8000), `then up again on its own (${ups()} connected)`);
+      // A round's SUBSCRIBE unanswered on a session that is up (a code made now claims its topic): cut and dialled again.
+      gate.mute = true;
+      const d0 = seen('rita', (e) => e.type === 'disconnected').length;
+      await rita.invite({ name: 'someone else' }).catch(() => {});
+      ok(await until(() => seen('rita', (e) => e.type === 'disconnected').length > d0, 8000), 'a round whose SUBSCRIBE goes unanswered cuts the session');
+      gate.mute = false;
+      ok(await until(() => ups() === 4, 8000), `and the next dial brings it up again (${ups()} connected)`);
+    } finally { await rita.stop(); }
+
+    // The page: the card's error stays until the link is up, then clears; POST /api/sync (Retry) dials at once past a long
+    // backoff's wait; a wake during that dial adds no second dial.
+    const P = agent('pia');
+    let hist = '', pdata = null;
+    const page = makePage({ makeCarrier: (onEvent) => make(P, { endpoints: via, transport: 'mqtts', backoff: [30000, 60000], ackMs: 600, onEvent: (e) => { events.pia.push(e); onEvent(e); } }),
+      link: {}, linksFile: join(dir, 'pia.links.json'), codeKind: () => 'invite', unlogged: /^$/,
+      store: { readHistory: () => hist, append: (l) => { hist += l; }, clearHistory: () => { hist = ''; }, readData: () => pdata, writeData: (t) => { pdata = t; } },
+      hooks: { me: () => ({ did: P.did, original: P.did, chain: [P.did] }), defer: (f) => { setImmediate(f); }, every: () => null } });
+    const pia = page.carrier, logins = () => seen('pia', (e) => e.type === 'connected').length;
+    try {
+      await pia.invite({ name: 'someone' });
+      const p0 = logins(), pups = () => logins() - p0;   // the invite's own session counted apart
+      await pia.start();
+      ok(await until(() => pups() === 1 && page.live.online.has(HOST)), 'pia\'s page, started behind the proxy: online');
+      gate.mute = true;
+      const q0 = seen('pia', (e) => e.type === 'disconnected').length;
+      kill();
+      await until(() => seen('pia', (e) => e.type === 'disconnected').length > q0);
+      pia.wake({ now: true });   // the alarm: a dial at once, its SUBSCRIBE unanswered
+      ok(await until(() => seen('pia', (e) => e.type === 'error' && e.check === 'timeout').length >= 1, 8000) && !page.live.online.has(HOST) && /no SUBACK from the relay/.test(page.live.error ?? ''),
+        `the card: not online, the error says no SUBACK (${page.live.error})`);
+      gate.mute = false;
+      await sleep(1500);
+      ok(pups() === 1 && /no SUBACK/.test(page.live.error ?? ''), `the next try waits for the backoff (30 to 60 s); the error stays on the card meanwhile (${page.live.error})`);
+      const c1 = gate.connects;
+      const [st] = await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), {});
+      pia.wake({ now: true });   // the Android alarm or a network change during that dial: no second dial
+      ok(st === 200 && await until(() => pups() === 2 && page.live.online.has(HOST), 8000) && page.live.error === null,
+        `POST /api/sync (Retry): dialled at once past the backoff, up again, the error cleared (${st}, ${page.live.error})`);
+      ok(gate.connects === c1 + 1, `one dial for Retry and the wake during it (${gate.connects - c1} CONNECTs)`);
+    } finally { await pia.stop(); kill(); gp.close(); }
   }
 
   // ================================================================ the keepalive the platform asks (the Android page: 240 s, its hidden timers run once a minute)

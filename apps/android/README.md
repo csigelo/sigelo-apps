@@ -87,6 +87,25 @@ minutes, so the relay session's keepalive is 240 s on the phone (carrier.mjs kee
 dropped the session every few minutes). Relay data of more than a ping holds a 10 s partial wake lock (SigeloBridge
 holdForData), so under Doze the page opens the message and posts its notification before the phone sleeps again.
 
+### The page's lifecycle
+
+What the shell tells the page, and what the page does with it:
+
+| Moment | Shell (MainActivity, SigeloBridge) | Page |
+|---|---|---|
+| onResume | `web.onResume()` (visible again), then `{ev:"foreground", on:true}` | the chat on the screen is read now (read mark, seen receipt) and its notification removed; the list of what is unread goes to the shell (`notify {keep}`) |
+| onPause (Home, Back, another app, the small window) | `{ev:"foreground", on:false}` first, then `web.onPause()` (not in picture in picture: the video plays) | nothing on its screen counts as seen: a message for the open chat raises its notification and is not read until the app is back |
+| a new page (start, reload) | `{ev:"foreground", on}` at once on its port | the same rule from the first look |
+| the end of Doze, a new default network | `{ev:"nudge", probe:true}` | the carrier checks a session it believes up (a SUBSCRIBE answered within 5 s, carrier.mjs `WAKE_PROBE_MS`), else cuts it and dials again |
+| a push wake | a 30 s partial wake lock (UnifiedPush.hold), then `{ev:"wake"}` | the same check, and the login at once; the message's notification follows its arrival |
+| the 15 min alarm (Stay connected) | `{ev:"nudge"}` | a relay that is down is tried, with the backoff |
+
+The page counts as seen only when it is visible (`document.hidden` false), in front (the last `foreground` said true, or
+none said) and unlocked. A notification is removed when its chat is opened, and when what it told is read anywhere: a chat
+unread at the last look and not now (read here, in a chat opened before, or on another device), and, at the first look and
+each return to the front, every one of ours not in the unread list (`notify {keep, before}`: chat: and group: tags only,
+posted before the state the page judged by; pay: never), with "New activity" when nothing is unread.
+
 The sealed files are in the app's private storage, with the contacts, ratchets and history. The seed
 is opened at start and lives in the app's memory while it runs. Nothing is in a backup or moved to a
 new phone. THREAT-MODEL §3.12 says what this does not defend.
@@ -102,8 +121,8 @@ priority. It starts as the app leaves the screen (onPause) and shows one silent 
 "sigelo · connected" (channel "Connection", low importance); a tap opens the app. Back on the first
 screen minimises the app instead of closing it. Removed from the recent apps, the page ends and the
 service with it (`stopWithTask`); it is not started at boot, since without the page there is nothing
-to keep. No wake lock. An inexact alarm every 15 minutes (`setAndAllowWhileIdle`) and the end of Doze
-send the page `{ev:"nudge"}`: the carrier reconnects, with its backoff, when it is down.
+to keep. No wake lock. An inexact alarm every 15 minutes (`setAndAllowWhileIdle`), the end of Doze and a new default network
+send the page `{ev:"nudge"}`: the carrier dials at once, past its backoff, when it is down.
 
 Asks: turning the switch on asks what is missing, one at a time, each after one line why: notifications,
 then the battery exemption (`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`); never at a start. A refusal
@@ -196,6 +215,18 @@ origin only. Over it, `sigelo-bridge/0` (listed in `apps/web/platform-android.mj
   plays, seamless resize off); never with a call's audio on or the lock up. One action, Pause or Play: an immutable broadcast to
   this package, received unexported, told to the page as `{ev:"pip-action"}`; `{ev:"pip", on}` in and out; dismissed: `close`.
   The WebView is not paused in the small window; back to full screen after the lock's minutes asks the screen lock.
+- Music and voice messages (`MediaPlayback.java`; the page's player, apps/agent/UI-API.md "Music"): `media {state, kind, title,
+  artist?, duration?, position?}` at each change (playing, paused, stopped; music or voice; never the chat's name). The shell
+  holds a `MediaSession` (headset and Bluetooth buttons, the lock screen), a media-style notification (channel "Music and
+  voice messages", low importance: Previous, Play or Pause, Next, Stop; a voice message: Play or Pause, Stop; off the lock
+  screen's text: "Sigelo" and Music or Voice message), the audio focus, and a foreground service of type `mediaPlayback` only
+  while it plays, so it plays on minimised with push off; paused, the notification stays (swiped away: stop); stopped, a
+  reload or the app closed: all gone. Its buttons, the session's, a headset unplugged and the focus come back as
+  `{ev:"media-action", action, position?}` (play, pause, previous, next, stop, seek); the page runs its Media Session handlers.
+  Focus: lost → pause; lost for a while (a call) → pause, then play again; a duck: Android ducks music, a voice message pauses.
+  A call takes precedence: its own focus (CallService, unchanged) pauses the player, and none is asked here while the audio
+  mode is not normal. If the WebView holds a focus of its own for the same sound, the shell gives its own back once and
+  leaves focus to it. Platform classes only (`android.media.session`, `Notification.MediaStyle`), no AndroidX.
 - Share into sigelo (0.1.20): a share target (`ACTION_SEND`: text, pictures, any file; no new permission). The shell holds one share,
   the latest winning, and tells the page `{ev:"share"}` (behind the lock); `share-take` makes a file a doc of the profile, sent as a
   picked one is; `share-drop`. A `file://` or this app's own URI is refused.
@@ -208,7 +239,8 @@ and WRITE_EXTERNAL_STORAGE on Android 9 only (Downloads; later versions need non
 FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE and REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, and a call's
 FOREGROUND_SERVICE_MICROPHONE (the microphone kept with the screen locked), MODIFY_AUDIO_SETTINGS (earpiece, speaker, a headset),
 WAKE_LOCK (the proximity screen-off at the ear), VIBRATE (the ring), ACCESS_NETWORK_STATE (Wi-Fi to mobile data
-restarts the call's path) and, on Android 9 to 11 only, BLUETOOTH (a call on a Bluetooth headset; 12+ needs no
+restarts the call's path), music's FOREGROUND_SERVICE_MEDIA_PLAYBACK (Android 14+; its media notification needs no
+POST_NOTIFICATIONS on 13+) and, on Android 9 to 11 only, BLUETOOTH (a call on a Bluetooth headset; 12+ needs no
 Bluetooth permission). One provider, not exported: the photo a camera app writes.
 
 ## Build (on CI)
