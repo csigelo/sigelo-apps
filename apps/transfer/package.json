@@ -38,6 +38,6 @@
     "test": "node test-dtls.mjs && node -e \"import('./rtc.mjs').then((m) => m.selfTest()).then((r) => { console.log('ALL PASS (1): ' + r); }, (e) => { console.error(e); process.exit(1); })\""
   },
   "dependencies": {
-    "werift": "0.26.0"
+    "werift": "0.29.0"
   }
 }
