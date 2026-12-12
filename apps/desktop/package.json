@@ -1,6 +1,6 @@
 {
   "name": "sigelo-desktop",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "private": true,
   "description": "Sigelo on a computer: the page of sigelo-agent ui --app in a Tauri window, a tray, notifications",
   "license": "AGPL-3.0-only",

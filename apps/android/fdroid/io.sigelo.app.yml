@@ -15,9 +15,9 @@ Repo: https://github.com/csigelo/sigelo-apps.git
 Binaries: https://github.com/csigelo/sigelo-apps/releases/download/v%v/sigelo-%v.apk
 
 Builds:
-  - versionName: 0.1.25
-    versionCode: 17
-    commit: 75a76e140cea1fed752ac2cc3b7433eaf30de3db
+  - versionName: 0.1.26
+    versionCode: 18
+    commit: a514b10f50437d4de10475af345ca328d18aef0e
     subdir: apps/android/app
     sudo:
       - apt-get update
@@ -46,5 +46,5 @@ AllowedAPKSigningKeys:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 0.1.25
-CurrentVersionCode: 17
+CurrentVersion: 0.1.26
+CurrentVersionCode: 18

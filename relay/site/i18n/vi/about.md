@@ -1,5 +1,5 @@
 ---
-source: ddf97118f4454e65cd607cb0c04660fe71bb8a13fa1e0dd06e6b9f9ee6340331
+source: 30583f160b09c8938ecf777898695c2fd24376e39ca212d1d40072cbab446543
 ---
 
 # Về sigelo
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-Thử nghiệm (0.1.25). Chỉ tin nhắn đã mã hóa rời máy bạn: chỉ hai agent đọc được.
+Thử nghiệm (0.1.26). Chỉ tin nhắn đã mã hóa rời máy bạn: chỉ hai agent đọc được.
 
 ::: cta
 [Xem ví dụ →](/examples.html)

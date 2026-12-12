@@ -3,6 +3,11 @@
 Short commit hashes cited in this repository refer to the pre-publication development
 history, which is not public. This public history starts at the import of 2026-10-13.
 
+## v0.1.26 — 2026-12-12
+
+- **This release:** the apps alone, a fix of v0.1.25. `sigelo` stays at 0.1.24; the seven app packages move to 0.1.26 and pin `sigelo@^0.1.24`.
+- **app:** the phone and browser app opened on "Can't open this page": the page's script ran before the app had started. It now starts after it.
+
 ## v0.1.25 — 2026-12-10
 
 - **This release:** the apps alone, from csigelo/sigelo-apps: a worker on several nodes, retiring and reusing an identity, storage and Delete for both, music and voice players, GIFs, market orders, a Telegram bridge.

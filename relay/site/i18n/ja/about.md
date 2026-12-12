@@ -1,5 +1,5 @@
 ---
-source: ddf97118f4454e65cd607cb0c04660fe71bb8a13fa1e0dd06e6b9f9ee6340331
+source: 30583f160b09c8938ecf777898695c2fd24376e39ca212d1d40072cbab446543
 ---
 
 # sigeloについて
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-実験段階（0.1.25）です。あなたのマシンから出るのは暗号化されたメッセージだけです：読めるのは2つのエージェントだけです。
+実験段階（0.1.26）です。あなたのマシンから出るのは暗号化されたメッセージだけです：読めるのは2つのエージェントだけです。
 
 ::: cta
 [使用例を見る →](/examples.html)

@@ -56,7 +56,10 @@ const proofOf = (topic, epoch, account, k, t) => k.sign(openInput(topic, epoch, 
 
 // ---- the relays ----
 const dir = mkdtempSync(join(tmpdir(), 'sigelo-relay-home-'));
-let now = Date.parse('2026-11-27T10:00:00Z') / 1000;
+// 10:00 UTC today: `node home.mjs slot issue` (spawned below) dates its slot by the wall clock, so the
+// test clock starts on the wall clock's day; a fixed date made the 1-day slot outlive the test's 16 days
+// from 2026-12-12 on (the slot's end then fell after the test clock's).
+let now = Math.floor(Date.now() / 1000 / DAY) * DAY + 10 * 3600;
 const vendor = identity('vendor'), operatorId = identity('relay operator');
 const lines = [];
 const T = Object.freeze({ m: 8, t: 1, p: 1 });
@@ -520,6 +523,9 @@ ok(over.a?.code === 'home_cap', 'and 1,001 is home_cap');
     && M.notes.some((x) => x.typ === 'dropped'), 'drop: the owner deletes the group, its rows, epochs and doors at once; its sessions are told; another session is home_owner');
   // Past the retention (14 days free) the closed groups' rows expire and the groups go.
   now += 15 * DAY;
+  const slotEnd = (name) => relay.db.raw.prepare('SELECT slot_exp FROM home_names WHERE name = ?').get(name)?.slot_exp;
+  const [hiddenEnd, communityEnd] = [slotEnd('hidden'), slotEnd('community')];
+  ok(hiddenEnd <= now && communityEnd > now + 31 * DAY, `the fixture, on any date: the wall-clock slots against the test clock: hidden's ended, community's runs past the idle sweep (${[hiddenEnd, communityEnd].map((t) => t && new Date(t * 1000).toISOString())} vs ${new Date(now * 1000).toISOString()})`);
   relay.sweep(now);
   relay.sweep(now);
   // A slot ended (hidden's lived one day): its name is refused (home_slot) and not served; community's runs on.

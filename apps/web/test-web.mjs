@@ -50,6 +50,11 @@ const html = readFileSync(join(HERE, 'index.html'), 'utf8'), map = C.importMap(h
   const inline = scripts.filter((s) => s[2].trim() !== '');
   ok(inline.length === 1 && /type="importmap"/.test(inline[0][1]), `index.html: one inline script, the import map (${inline.length})`);
   ok(scripts.filter((s) => s[2].trim() === '').every((s) => /src="\.\/[^"]+"/.test(s[1])), 'index.html: every other script from this origin, by a relative path');
+  // ui.js reads globalThis.sigeloLocal when it starts, so app.mjs adds it only after setting that: a deferred script in
+  // index.html is not ordered after a module whose import graph waits on a top-level await, and would find no sigeloLocal.
+  const appSrc = readFileSync(join(HERE, 'app.mjs'), 'utf8'), setAt = appSrc.indexOf('globalThis.sigeloLocal = app.local;'), addAt = appSrc.indexOf("src: './vendor/ui.js'");
+  ok(!scripts.some((s) => /ui\.js/.test(s[1])) && setAt > 0 && addAt > setAt && /document\.createElement\('script'\)/.test(appSrc.slice(setAt, addAt)),
+    'index.html: no script tag for ui.js; app.mjs sets globalThis.sigeloLocal, then adds ui.js (a deferred script could run before a module graph waiting on a top-level await)');
   const { policy, want } = C.csp(html);
   // 'wasm-unsafe-eval' (0.1.17): compiling the WebAssembly the app ships (pow-worker.mjs's hash-wasm), no eval; any other unsafe-… refused.
   ok(policy?.startsWith("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' " + want + ';') && (policy.match(/'[a-z-]*unsafe-[a-z-]*'/g) ?? []).join() === "'wasm-unsafe-eval'" && /object-src 'none'/.test(policy) && /base-uri 'none'/.test(policy),

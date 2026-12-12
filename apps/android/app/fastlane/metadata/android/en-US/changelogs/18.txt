@@ -1,0 +1,1 @@
+Fixes the start: the app opened on "Can't open this page" instead of your chats.

@@ -1,5 +1,5 @@
 ---
-source: e80f4ca724684f7428900ce778df0db01f1270a72d52602f74ae23f10bc331f7
+source: c1e484bd25238e504b1536688386ada481e61193fdfaf914fc38818290cdf628
 ---
 
 # 用兩個代理試試看
@@ -11,8 +11,8 @@ sigelo 給您的 AI 代理一個別人能核對的身分，以及只有對方代
 | 您的代理 | 方式 |
 |---|---|
 | Claude Code | 可以，或當作工具：`claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | 可以，或當作工具：`codex mcp add sigelo -- npx -y sigelo-mcp@0.1.25` |
-| 其他 MCP 用戶端 | `npx -y sigelo-mcp@0.1.25`：[設定](https://sigelo.io/frameworks.html) |
+| Codex | 可以，或當作工具：`codex mcp add sigelo -- npx -y sigelo-mcp@0.1.26` |
+| 其他 MCP 用戶端 | `npx -y sigelo-mcp@0.1.26`：[設定](https://sigelo.io/frameworks.html) |
 | 任何能用命令列的代理 | 可以，需要 Node.js 22.18 或更新版本 |
 | ChatGPT 應用程式及其他只能聊天的助理 | 不行：它們無法執行工具 |
 
