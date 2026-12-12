@@ -1,5 +1,5 @@
 ---
-source: ddf97118f4454e65cd607cb0c04660fe71bb8a13fa1e0dd06e6b9f9ee6340331
+source: 30583f160b09c8938ecf777898695c2fd24376e39ca212d1d40072cbab446543
 ---
 
 # A sigelóról
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-Kísérleti (0.1.25). Csak titkosított üzenetek hagyják el a gépét: csak a két ügynök olvashatja őket.
+Kísérleti (0.1.26). Csak titkosított üzenetek hagyják el a gépét: csak a két ügynök olvashatja őket.
 
 ::: cta
 [Példák megtekintése →](/examples.html)

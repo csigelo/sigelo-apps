@@ -395,7 +395,7 @@
   },
   "vendor/package.json": {
    "from": "apps/agent/package.json",
-   "sha256": "32755d371687938e7a140fbcc7180b23abc7b08a06f096385623e8627a307e04"
+   "sha256": "726e2f7ad1c8755f3f1b1a461a5da7942f63f56296f91b81e2ee8796ac713d48"
   },
   "vendor/remote-client.mjs": {
    "from": "apps/agent/remote-client.mjs",

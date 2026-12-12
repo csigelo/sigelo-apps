@@ -3,7 +3,7 @@
 
 Not submitted. This file says what F-Droid needs, what is ready, and what waits for a release
 that ships the app. The recipe is [`fdroid/io.sigelo.app.yml`](fdroid/io.sigelo.app.yml) (route B,
-below); the merge request, ready to open after v0.1.25, is [`fdroid/MR.md`](fdroid/MR.md);
+below); the merge request, ready to open after v0.1.26, is [`fdroid/MR.md`](fdroid/MR.md);
 the store listing is [`app/fastlane/metadata/android/en-US/`](app/fastlane/metadata/android/en-US/).
 `node apps/android/check.mjs` checks both.
 
@@ -130,8 +130,9 @@ it could not send a file over 1 MiB), nor v0.1.20's (0.1.20 / 12, `commit:` 2538
 the v0.1.21 tag in csigelo/sigelo), nor v0.1.22's (0.1.22 / 14, `commit:` b8f67df, the v0.1.22 tag in
 csigelo/sigelo-apps, the first release from there, APK 03f5d7a8…), nor v0.1.23's (0.1.23 / 15, `commit:` 23b0f5b4ff55,
 an apps release alone, run 47106617660 REPRODUCIBLE), nor v0.1.24's (0.1.24 / 16, `commit:` 75a76e140cea,
-both repositories, compare run 47553723031). v0.1.25, an apps release alone (2026-12-10), is the version to submit:
-the recipe names 0.1.25 / 17; its `commit:` stays v0.1.24's (75a76e140cea) until the v0.1.25 tag exists in
+both repositories, compare run 47553723031), nor v0.1.25's (0.1.25 / 17, `commit:` a514b10f5043, an apps release alone,
+compare run 49002956014; it opened on "Can't open this page"). v0.1.26, an apps release alone, is the version to submit:
+the recipe names 0.1.26 / 18; its `commit:` stays v0.1.25's (a514b10f5043) until the v0.1.26 tag exists in
 csigelo/sigelo-apps, and the merge request opens after its compare run (fdroid/MR.md).
 
 ## Steps and who acts

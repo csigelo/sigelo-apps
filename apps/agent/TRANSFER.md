@@ -54,7 +54,7 @@ as `{type: "transfer", what: "asked", id, file, size}`. Page: Files view,
 Free: direct, then Tor, else none (≤ 8 MiB: the relay lane). `--via tor`: Tor only. Pro:
 `prefer fast` (direct, then Tor) or `private` (Tor first).
 
-**Direct:** WebRTC data channel (ICE, DTLS, SCTP) on werift (`npm i -g sigelo-transfer@0.1.25`, no
+**Direct:** WebRTC data channel (ICE, DTLS, SCTP) on werift (`npm i -g sigelo-transfer@0.1.26`, no
 native code). Candidates ride the signed offer and answer. werift 0.26.0 checks only
 the DTLS fingerprint; `sigelo-transfer` adds handshake-signature and Finished checks, else no
 direct. STUN: 3478 on both relay hosts (`SIGELO_STUN`, `host:port` list; empty: none). TURN

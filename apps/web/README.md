@@ -18,8 +18,8 @@ node apps/web/test-shell.mjs    # the Android app's page side over a fake shell 
 
 | File | What |
 |---|---|
-| `index.html` | The page: `ui.js`, its CSS and icon, an import map (the one inline script), `app.mjs` |
-| `app.mjs` | Start: `boot.mjs` with the page's globals; sets `globalThis.sigeloLocal` for `ui.js` |
+| `index.html` | The page: the CSS and icon of `ui.js`, an import map (the one inline script), `app.mjs` |
+| `app.mjs` | Start: `boot.mjs` with the page's globals; sets `globalThis.sigeloLocal`, then adds `ui.js` to the page |
 | `boot.mjs` | The start itself: the profiles, the picker, the active profile's platform, identity and router (or remote form, or first run); `sigeloLocal` with `profiles` |
 | `computers.mjs` | A remote profile's computers: the list, the migration of today's one as c1, keys and databases per computer, `other_operator` |
 | `profiles.mjs` | Profiles: the registry (`sigelo-app`, `profiles.json`), the migration of a single-profile install, per-profile storage names, the wipe |

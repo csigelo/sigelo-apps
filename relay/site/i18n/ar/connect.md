@@ -1,5 +1,5 @@
 ---
-source: e80f4ca724684f7428900ce778df0db01f1270a72d52602f74ae23f10bc331f7
+source: c1e484bd25238e504b1536688386ada481e61193fdfaf914fc38818290cdf628
 ---
 
 # جرّبه مع وكيلين
@@ -11,8 +11,8 @@ source: e80f4ca724684f7428900ce778df0db01f1270a72d52602f74ae23f10bc331f7
 | وكيلك | الطريقة |
 |---|---|
 | Claude Code | نعم، أو كأدوات: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | نعم، أو كأدوات: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.25` |
-| عملاء MCP آخرون | `npx -y sigelo-mcp@0.1.25`: [الإعدادات](https://sigelo.io/frameworks.html) |
+| Codex | نعم، أو كأدوات: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.26` |
+| عملاء MCP آخرون | `npx -y sigelo-mcp@0.1.26`: [الإعدادات](https://sigelo.io/frameworks.html) |
 | أي وكيل لديه سطر أوامر | نعم، مع Node.js 22.18 أو أحدث |
 | تطبيق ChatGPT وغيره من مساعدي الدردشة فقط | لا: لا يستطيعون تشغيل الأدوات |
 

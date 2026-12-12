@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # The fdroiddata merge request (not opened)
 
-Opened once, after v0.1.25 ships the signed app. One post; then wait for the reviewers (humans). One
+Opened once, after v0.1.26 ships the signed app. One post; then wait for the reviewers (humans). One
 concise reply per question, no pings, no follow-up commits unless asked.
 
 - Repository: a public fork of https://gitlab.com/fdroid/fdroiddata (a GitLab account; no company name)
@@ -30,7 +30,7 @@ library, no tracker), AGPL-3.0-only.
 
 Reproducible build: `Binaries:` is our release APK, `AllowedAPKSigningKeys:` its certificate. A run
 that rebuilds the tag the way the build server does (Debian's OpenJDK 21) and copies our signature
-onto it: <REPRODUCE-RUN-URL>. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.25
+onto it: <REPRODUCE-RUN-URL>. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.26
 
 Notes for review:
 - `npm ci --ignore-scripts` in prebuild fetches the page's JavaScript packages (all MIT, sigelo among them), pinned by
@@ -62,20 +62,22 @@ Notes for review:
 ### Pipeline
 * [ ] All pipelines pass. (checked after opening)
 
+Prepared with AI assistance.
+
 /label ~"New App"
 ```
 
-## After v0.1.25: the steps
+## After v0.1.26: the steps
 
-1. Release v0.1.25, the apps alone (release/RELEASE.md). The APK ceremony signs with `--alignment-preserved` and
+1. Release v0.1.26, the apps alone (release/RELEASE.md). The APK ceremony signs with `--alignment-preserved` and
    its last line (the signed APK begins with the unsigned one) is silent.
-2. Here: `versionName: 0.1.25`, `versionCode: 17`, `CurrentVersion`, `CurrentVersionCode` and
-   `changelogs/17.txt` are set; `commit:` is still v0.1.24's (75a76e140cea…): set it to
-   `git -C <sigelo-apps clone> rev-parse 'v0.1.25^{commit}'`; `node apps/android/check.mjs`.
+2. Here: `versionName: 0.1.26`, `versionCode: 18`, `CurrentVersion`, `CurrentVersionCode` and
+   `changelogs/18.txt` are set; `commit:` is still v0.1.25's (a514b10f5043…): set it to
+   `git -C <sigelo-apps clone> rev-parse 'v0.1.26^{commit}'`; `node apps/android/check.mjs`.
 3. The compare run on the tag; its verdict must say REPRODUCIBLE and
-   `ref: the published sigelo-0.1.25.apk vs debian-21: MATCH`:
+   `ref: the published sigelo-0.1.26.apk vs debian-21: MATCH`:
    ```sh
-   gh workflow run android-reproduce.yml -R csigelo/sigelo-apps --ref main -f ref=v0.1.25 -f expect=<CI unsigned SHA-256 of v0.1.25>
+   gh workflow run android-reproduce.yml -R csigelo/sigelo-apps --ref main -f ref=v0.1.26 -f expect=<CI unsigned SHA-256 of v0.1.26>
    ```
 4. F-Droid's own build, on the VPS or the laptop (Docker, about 30 minutes; the container is
    thrown away, so `--on-server` may run the recipe's `sudo` in it):

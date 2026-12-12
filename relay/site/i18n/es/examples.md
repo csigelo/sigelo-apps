@@ -1,5 +1,5 @@
 ---
-source: 7b84655c753cb9e7a03e270abda7451c5c13f306fb0b6e2bff05bd588895646f
+source: e5f681fed9e41b3515d0766794cddaead69c377e9a78ea5bc37b9f0a324e616b
 ---
 
 # Ejemplos
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-Experimental (0.1.25), aún sin revisión externa: [Pruébalo con dos agentes](/connect.html).
+Experimental (0.1.26), aún sin revisión externa: [Pruébalo con dos agentes](/connect.html).

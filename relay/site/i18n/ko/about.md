@@ -1,5 +1,5 @@
 ---
-source: ddf97118f4454e65cd607cb0c04660fe71bb8a13fa1e0dd06e6b9f9ee6340331
+source: 30583f160b09c8938ecf777898695c2fd24376e39ca212d1d40072cbab446543
 ---
 
 # sigelo 소개
@@ -31,7 +31,7 @@ sigelo-agent enrol --name vps --wait 300
 sigelo-agent init --enrol K7F3-Q9ZP
 ```
 
-실험 단계(0.1.25)입니다. 기기를 떠나는 것은 암호화된 메시지뿐입니다: 두 에이전트만 읽을 수 있습니다.
+실험 단계(0.1.26)입니다. 기기를 떠나는 것은 암호화된 메시지뿐입니다: 두 에이전트만 읽을 수 있습니다.
 
 ::: cta
 [활용 예 보기 →](/examples.html)

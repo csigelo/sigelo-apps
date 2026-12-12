@@ -1,5 +1,5 @@
 ---
-source: 7b84655c753cb9e7a03e270abda7451c5c13f306fb0b6e2bff05bd588895646f
+source: e5f681fed9e41b3515d0766794cddaead69c377e9a78ea5bc37b9f0a324e616b
 ---
 
 # Esimerkit
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-Kokeellinen (0.1.25), ei vielä ulkopuolista tarkastusta: [Kokeile kahdella agentilla](/connect.html).
+Kokeellinen (0.1.26), ei vielä ulkopuolista tarkastusta: [Kokeile kahdella agentilla](/connect.html).
