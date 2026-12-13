@@ -453,7 +453,13 @@ ok(over.a?.code === 'home_cap', 'and 1,001 is home_cap');
   const opFile = join(dir, 'operator.local.json');
   writeFileSync(opFile, JSON.stringify({ secret: Buffer.from(operatorId.secret).toString('hex'), genesis: operatorId.origin, rotations: [] }));
   const issue = (...a) => spawnSync(process.execPath, [join(HERE, '..', 'home.mjs'), 'slot', 'issue', opFile, ...a], { env: { ...process.env, RELAY_HOST: HOST }, encoding: 'utf8' });
-  const hidden = issue(owner.original, 'hidden', '--members', '30', '--storage-mb', '5', '--retention-days', '30', '--days', '1');
+  // hidden's slot is dated by the wall clock (+3 days), the relay's checks by the test clock (10:00 UTC on
+  // the wall clock's day, so 10 h behind to 14 h ahead of it): the slot must run while it is named here and
+  // end before the 15-day sweep below, at any time of day. 1 day left no margin before 10:00 UTC.
+  const hidden = issue(owner.original, 'hidden', '--members', '30', '--storage-mb', '5', '--retention-days', '30', '--days', '3');
+  const hb = JSON.parse(hidden.stdout || '{}').attestation?.body, hiddenEnd = hb?.exp, iso = (t) => t && new Date(t * 1000).toISOString();
+  ok(hiddenEnd > now + DAY && hiddenEnd <= now + 15 * DAY,
+    `the fixture, at any time of day: hidden's slot (issued ${iso(hb?.iat)} by the wall clock, ${(hiddenEnd - hb?.iat) / DAY} days, ends ${iso(hiddenEnd)}) runs a day past the test clock that names it (${iso(now)}) and ends before the 15-day sweep (${iso(now + 15 * DAY)})`);
   const hiddenFile = join(dir, 'slot-hidden.json');
   writeFileSync(hiddenFile, hidden.stdout);
   const hiddenLoaded = run({ RELAY_OPERATOR_DID: operatorId.original }, hiddenFile);
@@ -528,7 +534,7 @@ ok(over.a?.code === 'home_cap', 'and 1,001 is home_cap');
   ok(hiddenEnd <= now && communityEnd > now + 31 * DAY, `the fixture, on any date: the wall-clock slots against the test clock: hidden's ended, community's runs past the idle sweep (${[hiddenEnd, communityEnd].map((t) => t && new Date(t * 1000).toISOString())} vs ${new Date(now * 1000).toISOString()})`);
   relay.sweep(now);
   relay.sweep(now);
-  // A slot ended (hidden's lived one day): its name is refused (home_slot) and not served; community's runs on.
+  // A slot ended (hidden's lived three days): its name is refused (home_slot) and not served; community's runs on.
   const expired = await ctl(O, { typ: 'name', topic: g3.topic, card: (() => { const body = { v: 'sigelo-group/2', typ: 'card', name: 'hidden', home: HOST, gid: g3.gid, owner: owner.original, public: false, about: '', avatar: null, invite: null, iat: now }; return { body, sig: sign(owner.secret, body) }; })(), chain: { genesis: owner.origin, rotations: [] }, listed: false });
   const goneCard = await fetch(`${http(relay)}/group/hidden`), still = await fetch(`${http(relay)}/group/community`);
   ok(expired?.code === 'home_slot' && goneCard.status === 404 && still.status === 200, `a slot expired: its name is home_slot, GET /group/hidden 404; a running slot's card is still served (${expired?.code}, ${goneCard.status}, ${still.status})`);
