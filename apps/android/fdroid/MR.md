@@ -30,7 +30,7 @@ library, no tracker), AGPL-3.0-only.
 
 Reproducible build: `Binaries:` is our release APK, `AllowedAPKSigningKeys:` its certificate. A run
 that rebuilds the tag the way the build server does (Debian's OpenJDK 21) and copies our signature
-onto it: <REPRODUCE-RUN-URL>. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.26
+onto it: https://github.com/csigelo/sigelo-apps/actions/runs/49088606469. Release: https://github.com/csigelo/sigelo-apps/releases/tag/v0.1.26
 
 Notes for review:
 - `npm ci --ignore-scripts` in prebuild fetches the page's JavaScript packages (all MIT, sigelo among them), pinned by
