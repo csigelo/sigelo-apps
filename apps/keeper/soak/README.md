@@ -654,7 +654,7 @@ offline box, networking down; the drill's stand-in is a 0700 scratch directory, 
   keyed by today's `gen-keys.mjs`.
 - **The keeper's own DID** (`/health`, `receipts signed by …`): since `164b8c4` a keeper set up with
   `sigelo-spend init` (`--keeper-package` or `--recovery-commitment`) commits to the Owner's root
-  recovery key, so `sigelo-offline recover --genesis identity.json <root> --new-keeper …` followed by
+  recovery key, so `sigelo-offline recover --genesis identity.json - --new-keeper …` (the root on stdin) followed by
   `sigelo-spend init --adopt recovered.json` on the new host serves the same `chain[0]` DID
   (INCIDENT §5). Keepers keyed before that — this soak's current keeper (c2c9cdc, no
   `identity.json`) — stay unrecoverable and are retired as before; the next rekey gets a

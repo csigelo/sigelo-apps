@@ -106,9 +106,40 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The debug APK started on an Android 14 emulator (x86_64, headless; apps/web/smoke/emulator.sh): the page must
+  # log "sigelo: ready <version>" (MainActivity forwards it to logcat) within 90 s, never "sigelo: fatal" or an
+  # uncaught error. The start in a real WebView, which test-shell.mjs's fake shell cannot run (0.1.25: "Can't open
+  # this page"). apk needs it: a red start blocks the merge (the required check) and the release (release-apps.yml).
+  emulator:
+    needs: build
+    permissions: { contents: read }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (tag v8)
+        with: { name: apk-build-1, path: builds }
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: sh apps/web/smoke/emulator.sh builds/sigelo-*-debug.apk 90
+
   # The two unsigned APKs byte for byte; the debug APKs differ (each has its own ephemeral key).
   apk:
-    needs: build
+    needs: [build, emulator]
     permissions: { contents: read }
     runs-on: ubuntu-24.04
     timeout-minutes: 10

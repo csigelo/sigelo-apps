@@ -10,6 +10,17 @@
 //   await D.order({ to, lines: [{ entry, qty, title?, gross?, vat_rate? }], settle, listing?, buyer? }) → the buyer's draft;
 //   await D.confirm(id)          … sent (the seller's sidecar answers its invoice, or its agreement first)
 //   await D.invoice(order, { dryRun })   the seller issues (again) by hand; D.paid(invoice, { method, ref }) Mark paid;
+//   await D.requote(order)       the buyer: a Monero quote past its 15 minutes, a new price asked (the seller's engine answers it)
+//   await D.offer(to, entry)     the seller: a listing's card into a chat (a pairing by its public code, Send to a chat)
+//   D.listings({ peer })         the buyer: the cards sellers sent here, newest first
+//   await D.refund(order, { amount?, used_s?, pay })   the buyer: a refund invoice to the seller (design/video-sale.md §3): a
+//                                new invoice from the buyer, paid by the seller; a session's default the unused minutes, pro rata
+//   await D.refunded(order, { method, ref })   the seller: Mark refunded (the network fee is the seller's)
+//   await D.extend(order, minutes?)   the seller: "Add 15 min" on a paid session, a new order of the same listing priced pro rata
+//                                (addPrice), its agreement to the buyer (who keeps it beside the session's, to sign and pay)
+//   D.held(order), await D.sessionMissed(order)   session.mjs: a session or stream held (closed); the buyer's missed fact at
+//                                its window's end unused
+//   await D.again(order)         the buyer: Download again, a paid file within AGAIN_S of payment (the seller's engine re-seals it)
 //   await D.claim(invoice, { method, ref, proof? })   the buyer says how it paid (a Monero txid and tx proof are checked)
 //   await D.sign(order)          the buyer signs the seller's agreement (Signed by both)
 //   await D.deliver(order, file) the seller sends a service's result, or a file by hand; D.ship(order, { carrier, tracking });
@@ -22,12 +33,21 @@
 //                                D.factsSource.block(o) an hour block's link: ran (the seller), up now (the buyer) (rentalBlock)
 //
 // Wire (labels; the content, a JSON object, inside the end-to-end envelope like any message):
-//   sigelo-order/0      { typ: "order", id (16 hex), lines: [{ entry, qty }], settle, listing, buyer: { name, address?, country?, vat_id?, peppol? } }
+//   sigelo-order/0      { typ: "order", id (16 hex), lines: [{ entry, qty }], settle, listing, buyer: { name, address?, country?, vat_id?, peppol? }, ahead? }
+//                       ahead: a video file's locked copy now (true, the default) or after payment (false): the buyer's pick
 //                       address: { street?, zip?, city? } (EN 16931 BT-50, BT-53, BT-52), or one line (older orders); country: ISO 3166 alpha-2
 //                       { typ: "paid", id, invoice (nonce), method, ref, proof? }          the buyer's claim
 //                       { typ: "received", id, sha256? } · { typ: "accepted", id, signed }  the buyer: it came; accepted (signed)
+//                       { typ: "requote", id }            the buyer: the quote's 15 minutes ran out; a new invoice, priced now
+//                       { typ: "again", id }              the buyer: Download again (a paid file, within 30 days of payment)
+//                       { typ: "refund", id, invoice }    the buyer: a refund invoice (sigelo-invoice/0, the buyer the payee)
+//                       { typ: "listing", entry, seller: { name, country, currency }, ask }   the seller: one listing's card
+//                                                         (an entry as its catalog serves it, catalog.mjs checkEntry), Book or Buy
 //                       { typ: "status", id, state, … }   the seller: refused {why}, paid {receipt}, shipped {carrier, tracking},
-//                                                         released {mode, sha256, key?, sealed?}, funded, done, disputed
+//                                                         released {mode, sha256, key?, sealed?}, funded, done, disputed,
+//                                                         ahead {sealed, size} (a locked copy on its way; no state),
+//                                                         again {key, sealed, sha256} | again {refused: why} (Download again),
+//                                                         refunded {method, ref} (Mark refunded)
 //   sigelo-invoice/0    the invoice (invoice.mjs)
 //   sigelo-agreement/0  { id, body, sigs, bundles }  the seller's draft, then the buyer's countersigned copy (agreement.mjs)
 //   sigelo-fact/0       { id, fact }  the buyer's missed fact (agreement.mjs)
@@ -43,14 +63,53 @@ import { chainOnly } from './statement.mjs';
 import * as A from './agreement.mjs';
 import * as I from './invoice.mjs';
 import * as V from './delivery.mjs';
+import * as C from './catalog.mjs';
+import { reverseCharge, vatIdOf, EU } from './vatid.mjs';
 
 export const ORDER_LABEL = 'sigelo-order/0', INVOICE_LABEL = 'sigelo-invoice/0', AGREEMENT_LABEL = 'sigelo-agreement/0', FACT_LABEL = 'sigelo-fact/0';
 export const DEAL_LABELS = new Set([ORDER_LABEL, INVOICE_LABEL, AGREEMENT_LABEL, FACT_LABEL]);
 export const DEALS_V = 'sigelo-deals/0';
+// A Monero quote holds QUOTE_S (the §6.3 invoice's exp; design/video-sale.md §3); the optional rate fetch runs hourly.
+export const QUOTE_S = 15 * 60, RATE_POLL_S = 3600;
+/**
+ * The price of 1 XMR from one public exchange, Kraken (its public Ticker, no account, no key): GET
+ * https://api.kraken.com/0/public/Ticker?pair=XMR<EUR|USD>, the last trade's price (result.<pair>.c[0]). The request carries
+ * nothing of the seller's: no header, no body, no cookie; Kraken sees the network address it comes from. Off unless the
+ * seller turns it on (xmr_rate_fetch); the rate typed by hand stays the fallback.
+ */
+export const RATE_EXCHANGE = { name: 'Kraken', currencies: ['EUR', 'USD'], url: (cur) => `https://api.kraken.com/0/public/Ticker?pair=XMR${cur}` };
+/** The exchange's answer → cents per XMR (a string), or throws rate. */
+export async function fetchRate(fetchFn, currency) {
+  if (!RATE_EXCHANGE.currencies.includes(currency)) throw new MsgError('rate', `${RATE_EXCHANGE.name} lists Monero against ${RATE_EXCHANGE.currencies.join(' and ')} only, not ${currency}`);
+  const r = await fetchFn(RATE_EXCHANGE.url(currency), { method: 'GET', redirect: 'error', signal: AbortSignal.timeout?.(15000) });
+  if (!r.ok) throw new MsgError('rate', `${RATE_EXCHANGE.name}: HTTP ${r.status}`);
+  const j = await r.json(), x = isObj(j?.result) ? Object.values(j.result)[0] : null, p = Array.isArray(x?.c) ? String(x.c[0]) : '';
+  const m = /^([0-9]{1,10})(?:\.([0-9]+))?$/.exec(p);
+  if (!m || (Array.isArray(j.error) && j.error.length)) throw new MsgError('rate', `${RATE_EXCHANGE.name}: no price in its answer`);
+  const cents = BigInt(m[1]) * 100n + BigInt((m[2] ?? '').padEnd(2, '0').slice(0, 2));
+  if (cents < 1n) throw new MsgError('rate', `${RATE_EXCHANGE.name}: a price of zero`);
+  return String(cents);
+}
+// Download again (design/video-sale.md §2): a paid file, re-sealed by the seller's device, for 30 days after payment.
+export const AGAIN_S = 30 * 86400;
+/**
+ * A session's unused minutes as money (design/video-sale.md §2 refund rule): gross × unused seconds / all its seconds, in
+ * cents, rounded half up; used_s the connected seconds (0: nothing held, all of it back). → cents as a string.
+ */
+export function unusedRefund(gross, minutes, usedS = 0) {
+  const all = BigInt(minutes) * 60n, used = BigInt(Math.max(0, Math.min(Number(usedS) | 0, minutes * 60)));
+  return String((2n * BigInt(gross) * (all - used) + all) / (2n * all));
+}
+/** Minutes added to a paid session (its seller's "Add 15 min"): the listing's gross × added ÷ its minutes, in cents, rounded half up. */
+export const ADD_MINUTES = 15;
+export function addPrice(gross, minutes, added = ADD_MINUTES) {
+  const all = BigInt(minutes);
+  return String((2n * BigInt(gross) * BigInt(added) + all) / (2n * all));
+}
 export const DAY = 86400, STRIPE_POLL_S = 30, ESCROW_POLL_S = 60, MONERO_POLL_S = 60, OVERDUE_S = 14 * DAY, STRIPE_TOLERANCE_S = 300, HOOK_TRIES = 5;
 export const EVENTS = ['invoice.issued', 'invoice.paid', 'agreement.signed', 'delivery.done', 'delivery.missed'];
 export const ESCROW_CURRENCIES = { 'escrow.com': ['USD', 'EUR', 'GBP', 'AUD', 'CAD'], trustap: ['USD', 'EUR', 'GBP'], kleros: [] };
-const SETTINGS = ['xmr_rate', 'stripe_whsec', 'public_url', 'escrow', 'deadline_days', 'net_days', 'ahead', 'peppol', 'auto', 'dry_run', 'address', 'contact'];
+const SETTINGS = ['xmr_rate', 'xmr_rate_fetch', 'stripe_whsec', 'public_url', 'escrow', 'deadline_days', 'net_days', 'ahead', 'peppol', 'auto', 'dry_run', 'address', 'contact'];
 const PARTS = (o, keys) => isObj(o) && Object.keys(o).length > 0 && Object.keys(o).every((k) => keys.includes(k) && typeof o[k] === 'string' && o[k] !== '' && o[k].length <= 120 && !/[\u0000-\u001f]/.test(o[k]));
 const fail = (check, why) => { throw new MsgError(check, why); };
 const isObj = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -59,6 +118,16 @@ const oneLine = (t, n = 120) => String(t ?? '').replace(/[\u0000-\u001f\u007f‪
 const money = (c, cur) => `${I.amountOf(c)} ${cur}`;
 const SERVICE_UNITS = new Set(['hour', 'task']);
 const COUNTRY = /^[A-Z]{2}$/;
+/**
+ * A buyer's VAT number (design/video-sale.md §3): optional; an EU one (its prefix an EU state's, EL for Greece) must pass its
+ * format and check digit (vatid.mjs), kept as normalised; another prefix only its shape. → the number, or null (refused).
+ */
+const vatOk = (v) => {
+  if (typeof v !== 'string') return null;
+  const x = vatIdOf(v), p = x.id.slice(0, 2);
+  if (EU.includes(p === 'EL' ? 'GR' : p) || p === 'GR') return x.valid ? x.id : null;
+  return /^[A-Z]{2}[A-Z0-9]{2,13}$/.test(x.id) ? x.id : null;
+};
 /**
  * The card Stripe reports for a Checkout Session (its payment_intent expanded, with latest_charge; or an older API's
  * charges): → { brand, last4, network?, network_ref? } for the invoice's BG-18, or null when it does not say.
@@ -120,13 +189,17 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     ok('deadline_days', (x) => Number.isSafeInteger(x) && x >= 1 && x <= 365, '1 to 365');
     ok('net_days', (x) => Number.isSafeInteger(x) && x >= A.DAYS_MIN && x <= A.DAYS_MAX, `${A.DAYS_MIN} to ${A.DAYS_MAX}`);
     ok('peppol', (x) => typeof x === 'string' && I.PEPPOL.test(x), '"<EAS scheme>:<id>", e.g. 0088:4000001000005');
-    for (const k of ['ahead', 'auto', 'dry_run']) ok(k, (x) => typeof x === 'boolean', 'true or false');
+    for (const k of ['ahead', 'auto', 'dry_run', 'xmr_rate_fetch']) ok(k, (x) => typeof x === 'boolean', 'true or false');
+    if (p.xmr_rate_fetch === true && !RATE_EXCHANGE.currencies.includes(setup()?.currency)) fail('body', `xmr_rate_fetch: ${RATE_EXCHANGE.name} lists Monero against ${RATE_EXCHANGE.currencies.join(' and ')} only; type the rate for ${setup()?.currency ?? 'your currency'}`);
     // On the invoice (EN 16931 BT-35 to BT-38, BT-40, BG-6): the seller's postal address (its country, 2 letters, over the
     // setup's on the invoice) and contact.
     ok('address', (x) => PARTS(x, ['street', 'city', 'zip', 'country']) && (x.country === undefined || COUNTRY.test(x.country)), '{ street?, city?, zip?, country? (2 capital letters) }');
     ok('contact', (x) => PARTS(x, ['name', 'phone', 'email']), '{ name?, phone?, email? }');
     locked((s) => {
       for (const [k, v] of Object.entries(p)) if (v === null) delete s.settings[k]; else s.settings[k] = v;
+      // A rate typed by hand: the seller's, read now (the quote names it); removed, its marks go too.
+      if (p.xmr_rate !== undefined) { if (p.xmr_rate === null) { delete s.settings.xmr_rate_at; delete s.settings.xmr_rate_source; } else { s.settings.xmr_rate_at = now(); s.settings.xmr_rate_source = 'seller'; } }
+      if (p.xmr_rate_fetch === true) s.polled.rate = 0;
       s.settings.hook_secret ??= hex(randomBytes(16));
     });
     return settings();
@@ -176,7 +249,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   const changed = (d) => emit({ type: 'deal', id: d.id, state: d.state });
 
   // ---- the buyer: a draft, then the order sent
-  async function order({ to, lines, settle = 'prepay', listing = null, buyer = null, draft = true }) {
+  async function order({ to, lines, settle = 'prepay', listing = null, buyer = null, draft = true, ahead = true }) {
     if (typeof to !== 'string' || !nameOf(to)) fail('market_order', 'to: a contact (the seller), paired first by a contact request');
     if (!A.KINDS.includes(settle)) fail('market_settle', `settle: one of ${A.KINDS.join(', ')}`);
     if (!Array.isArray(lines) || lines.length === 0 || lines.length > I.LINES_MAX) fail('market_order', `lines: 1 to ${I.LINES_MAX}`);
@@ -186,11 +259,11 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
       return { entry: l.entry, qty: l.qty, title: oneLine(l.title ?? l.entry, 200), ...(typeof l.gross === 'string' && /^[0-9]{1,14}$/.test(l.gross) && { gross: l.gross, total: String(BigInt(l.gross) * BigInt(l.qty)) }), ...(l.vat_rate !== undefined && { vat_rate: l.vat_rate }) };
     });
     const b = buyer ?? {};
-    if (!isObj(b) || (b.name !== undefined && (typeof b.name !== 'string' || b.name.length > 120)) || (b.address !== undefined && !(typeof b.address === 'string' && b.address.length <= 300) && !PARTS(b.address, ['street', 'city', 'zip'])) || (b.country !== undefined && !COUNTRY.test(b.country)) || (b.vat_id !== undefined && !/^[A-Z]{2}[A-Z0-9]{2,13}$/.test(b.vat_id)) || (b.peppol !== undefined && (typeof b.peppol !== 'string' || !I.PEPPOL.test(b.peppol)))) fail('market_order', 'buyer: { name?, address?: { street?, zip?, city? } or a line, country? (2 letters), vat_id?, peppol? } (peppol: "<EAS scheme>:<id>", e.g. 0088:4000001000005)');
+    if (!isObj(b) || (b.name !== undefined && (typeof b.name !== 'string' || b.name.length > 120)) || (b.address !== undefined && !(typeof b.address === 'string' && b.address.length <= 300) && !PARTS(b.address, ['street', 'city', 'zip'])) || (b.country !== undefined && !COUNTRY.test(b.country)) || (b.vat_id !== undefined && !vatOk(b.vat_id)) || (b.peppol !== undefined && (typeof b.peppol !== 'string' || !I.PEPPOL.test(b.peppol)))) fail('market_order', 'buyer: { name?, address?: { street?, zip?, city? } or a line, country? (2 letters), vat_id? (an EU number passes its check digit), peppol? } (peppol: "<EAS scheme>:<id>", e.g. 0088:4000001000005)');
     const id = hex(randomBytes(8)), t = now();
     const total = ls.every((l) => l.total !== undefined) ? String(ls.reduce((a, l) => a + BigInt(l.total), 0n)) : null;
-    const d = { id, role: 'buyer', peer: to, listing: typeof listing === 'string' ? listing.slice(0, 64) : null, lines: ls, settle, currency: typeof lines[0].currency === 'string' ? lines[0].currency : null, total_gross: total,
-      buyer: { ...(b.name && { name: oneLine(b.name, 120) }), ...(b.address && { address: typeof b.address === 'string' ? oneLine(b.address, 300) : b.address }), ...(b.country && { country: b.country }), ...(b.vat_id && { vat_id: b.vat_id }), ...(b.peppol && { peppol: b.peppol }) },
+    const d = { id, role: 'buyer', peer: to, listing: typeof listing === 'string' ? listing.slice(0, 64) : null, lines: ls, settle, ahead: ahead !== false, currency: typeof lines[0].currency === 'string' ? lines[0].currency : null, total_gross: total,
+      buyer: { ...(b.name && { name: oneLine(b.name, 120) }), ...(b.address && { address: typeof b.address === 'string' ? oneLine(b.address, 300) : b.address }), ...(b.country && { country: b.country }), ...(b.vat_id && { vat_id: vatOk(b.vat_id) }), ...(b.peppol && { peppol: b.peppol }) },
       state: 'draft_order', history: [{ state: 'draft_order', at: t }], at: t, agreement: null, ag: null, invoice: null, deadline: null, paid: null, claim: null, shipped: null, release: null, delivered: null, fact: null, escrow: null };
     locked((s) => { bump(s, d); s.deals[id] = d; });
     line(to, 'out', 'order', id, `Order: ${ls.map((l) => `${l.qty} × ${l.title}`).join(', ')}${total ? ` · ${money(total, d.currency ?? '')}` : ''}`);
@@ -204,13 +277,15 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
       x.state = 'ordered'; x.history.push({ state: 'ordered', at: now() });
       return bump(s, x);
     });
-    await send(d.peer, { typ: 'order', id: d.id, lines: d.lines.map((l) => ({ entry: l.entry, qty: l.qty })), settle: d.settle, listing: d.listing, buyer: d.buyer }, ORDER_LABEL);
+    await send(d.peer, { typ: 'order', id: d.id, lines: d.lines.map((l) => ({ entry: l.entry, qty: l.qty })), settle: d.settle, listing: d.listing, buyer: d.buyer, ...(d.ahead === false && { ahead: false }) }, ORDER_LABEL);
     changed(d);
     return view(id);
   }
 
   // ---- the seller: an order in, priced from the catalog; an agreement where the app delivers, else the invoice
-  async function onOrder(m, o) {
+  // add: { of, minutes } the seller's own "Add 15 min" on a paid session (extend below): the same listing, its minutes and price
+  // pro rata, the agreement sent to the buyer to sign as any other.
+  async function onOrder(m, o, add = null) {
     const s0 = read();
     if (s0.deals[o.id]) return;   // the same order again (a resend): once
     const c = market.catalog()?.catalog, refuse = (why) => send(m.from, { typ: 'status', id: o.id, state: 'refused', why }, ORDER_LABEL);
@@ -222,30 +297,43 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const entries = lines.map((l) => c.entries.find((e) => e.id === l.entry));
     if (!entries.every((e) => (e.settle ?? ['prepay']).includes(o.settle))) return refuse('This listing is not sold that way: pick another way to pay.');
     if (o.settle === 'invoice_net' && s0.overdue[m.from]) return refuse('Pay first here: an earlier invoice is overdue.');
-    const digital = entries.find((e) => e.digital), service = entries.find((e) => SERVICE_UNITS.has(e.unit));
-    const withAg = Boolean(digital || service || o.settle === 'escrow');
+    if (isObj(o.buyer) && o.buyer.vat_id !== undefined && !vatOk(o.buyer.vat_id)) return refuse('The VAT number does not check: correct it, or leave it out.');
+    // A video session (catalog.mjs format session) or a live stream (format stream): an agreement whose deliverable names its
+    // minutes, window and refund rule (a stream's, its most viewers too).
+    const digital = entries.find((e) => e.digital), session = entries.find((e) => e.format === 'session' || e.format === 'stream'), service = entries.find((e) => SERVICE_UNITS.has(e.unit));
+    const withAg = Boolean(digital || session || service || o.settle === 'escrow');
     if (withAg && lines.length > 1) return refuse('Order a file or a service on its own: one line.');
+    if ((session || entries[0].format === 'video') && lines[0].qty !== 1) return refuse('One video session or video file an order.');
+    // A live stream: its most viewers (2 to 6) paid or on their way; the next one is refused, "Full".
+    if (session?.format === 'stream' && !add && Object.values(s0.deals).filter((x) => x.role === 'seller' && x.lines?.[0]?.entry === session.id && !x.held && !['refused', 'expired', 'missed', 'done', 'disputed'].includes(x.state)).length >= session.stream.viewers) return refuse('Full');
+    if (add) {
+      if (session?.format !== 'session' || !Number.isSafeInteger(add.minutes) || add.minutes < 1) return;
+      const g = addPrice(lines[0].gross, session.session.minutes, add.minutes);
+      lines = [{ ...lines[0], title: `${lines[0].title} · +${add.minutes} min`, gross: g, total: g }];
+    }
     if (o.settle === 'escrow') {
       const p = s0.settings.escrow?.provider;
       if (!p || !providers.escrow) return refuse('This seller has no escrow service set up.');
       if (!ESCROW_CURRENCIES[p]?.includes(c.seller.currency)) return refuse(`The escrow service does not take ${c.seller.currency}.`);
     }
-    const b = isObj(o.buyer) ? { name: oneLine(o.buyer.name ?? m.name, 120) || 'Buyer', ...(typeof o.buyer.address === 'string' && { address: oneLine(o.buyer.address, 300) }), ...(PARTS(o.buyer.address, ['street', 'city', 'zip']) && { address: o.buyer.address }), ...(typeof o.buyer.country === 'string' && COUNTRY.test(o.buyer.country) && { country: o.buyer.country }), ...(typeof o.buyer.vat_id === 'string' && /^[A-Z]{2}[A-Z0-9]{2,13}$/.test(o.buyer.vat_id) && { vat_id: o.buyer.vat_id }), ...(typeof o.buyer.peppol === 'string' && I.PEPPOL.test(o.buyer.peppol) && { peppol: o.buyer.peppol }) } : { name: oneLine(m.name, 120) };
+    const b = isObj(o.buyer) ? { name: oneLine(o.buyer.name ?? m.name, 120) || 'Buyer', ...(typeof o.buyer.address === 'string' && { address: oneLine(o.buyer.address, 300) }), ...(PARTS(o.buyer.address, ['street', 'city', 'zip']) && { address: o.buyer.address }), ...(typeof o.buyer.country === 'string' && COUNTRY.test(o.buyer.country) && { country: o.buyer.country }), ...(vatOk(o.buyer.vat_id) && { vat_id: vatOk(o.buyer.vat_id) }), ...(typeof o.buyer.peppol === 'string' && I.PEPPOL.test(o.buyer.peppol) && { peppol: o.buyer.peppol }) } : { name: oneLine(m.name, 120) };
     const t = now(), days = s0.settings.deadline_days ?? 14;
-    const d = { id: o.id, role: 'seller', peer: m.from, listing: typeof o.listing === 'string' ? o.listing.slice(0, 64) : c.ask ?? null, lines, settle: o.settle, currency: c.seller.currency,
+    // A video file: each buyer its own sealed copy (a fresh key per order), now or after payment as the buyer picked.
+    const video = entries[0].format === 'video' && Boolean(digital);
+    const d = { id: o.id, role: 'seller', peer: m.from, listing: typeof o.listing === 'string' ? o.listing.slice(0, 64) : c.ask ?? null, lines, settle: o.settle, currency: c.seller.currency, ...(video && { video: true, ahead: o.ahead !== false }), ...(add && { add_of: add.of }),
       total_gross: String(lines.reduce((a, l) => a + BigInt(l.total), 0n)), buyer: b, state: withAg ? 'draft' : 'ordered', history: [{ state: withAg ? 'draft' : 'ordered', at: t }], at: t,
       agreement: null, ag: null, invoice: null, deadline: A.deadlineOf(t, days), paid: null, claim: null, shipped: null, release: null, delivered: null, fact: null, escrow: null };
     if (withAg) {
-      const e = digital ?? service, who = me();
+      const e = digital ?? session ?? service, who = me();
       const body = A.checkBody({ v: A.AGREEMENT_V, listing: d.listing ?? '', entry: e.id, seller: who.original, buyer: m.from, gross: d.total_gross, vat_rate: e.vat_rate ?? 0, currency: d.currency,
-        deliverable: digital ? { sha256: e.digital.sha256, size: e.digital.size, ...(e.digital.preview_sha256 && { preview_sha256: e.digital.preview_sha256 }) } : { kind: 'result' },
+        deliverable: digital ? { sha256: e.digital.sha256, size: e.digital.size, ...(e.digital.preview_sha256 && { preview_sha256: e.digital.preview_sha256 }) } : session?.format === 'stream' ? { kind: 'stream', ...session.stream } : session ? { kind: 'session', ...session.session, ...(add && { minutes: add.minutes }) } : { kind: 'result' },
         deadline: d.deadline, settle: { kind: o.settle, ...(o.settle === 'escrow' && { provider: s0.settings.escrow.provider }), ...(o.settle === 'invoice_net' && { days: s0.settings.net_days ?? 14 }) }, iat: t });
       const sg = A.signed(who.id, body);
       d.ag = { body, sigs: { seller: sg.sig }, bundles: { seller: sg.bundle } };
       d.agreement = A.hashOf(body);
     }
     locked((s) => { bump(s, d); s.deals[d.id] = d; });
-    line(m.from, 'in', 'order', d.id, `Order: ${lines.map((l) => `${l.qty} × ${l.title}`).join(', ')} · ${money(d.total_gross, d.currency)}`);
+    line(m.from, add ? 'out' : 'in', 'order', d.id, `${add ? 'Added' : 'Order'}: ${lines.map((l) => `${l.qty} × ${l.title}`).join(', ')} · ${money(d.total_gross, d.currency)}`);
     changed(d);
     if (withAg) {
       await send(d.peer, { id: d.id, ...d.ag }, AGREEMENT_LABEL);
@@ -260,24 +348,26 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   // dry: no Monero subaddress minted (a dry run sends nothing and spends no index).
   async function payMethods(d, inv, dry = false) {
     const su = setup() ?? {}, st = read().settings, pay = [];
-    let monero = null;
+    let monero = null, rate;
     if (d.settle === 'escrow') pay.push({ method: 'escrow', provider: d.escrow.provider, tx: d.escrow.tx, url: d.escrow.url });
     else if (d.settle === 'on_delivery') pay.push({ method: 'cod' });
     else {
       if (su.monero === 'keeper' && providers.monero && st.xmr_rate && !dry) {
         // Ceiling: the seller is never paid less than the gross at its own rate.
         const amount = String((BigInt(d.total_gross) * 10n ** 12n + BigInt(st.xmr_rate) - 1n) / BigInt(st.xmr_rate));
-        monero = await providers.monero.invoice({ amount, memo: `${inv.id} ${inv.nonce}`, ttl: Math.max(DAY, (inv.due ?? now() + 7 * DAY) - now()) });
+        // The quote: the §6.3 invoice holds QUOTE_S, the rate beside it (cents, typed or read, when); then a new price.
+        monero = await providers.monero.invoice({ amount, memo: `${inv.id} ${inv.nonce}`, ttl: QUOTE_S });
         pay.push({ method: 'monero', addr: monero.addr, amount });
+        rate = { cents: st.xmr_rate, source: st.xmr_rate_source ?? 'seller', at: st.xmr_rate_at ?? now(), exp: now() + QUOTE_S };
       }
       if (su.stripe_link) pay.push({ method: 'stripe', url: `${su.stripe_link}${su.stripe_link.includes('?') ? '&' : '?'}client_reference_id=${inv.nonce}` });
       if (su.coin) pay.push({ method: 'coin', chain: su.coin.chain, addr: su.coin.addr });
       if (su.bank) pay.push({ method: 'transfer', iban: su.bank.iban.replace(/\s/g, ''), ...(su.bank.bic && { bic: su.bank.bic }) });
     }
     if (!pay.length) fail('market_pay', 'no way to be paid is set up: market setup --stripe-link, --coin, --iban, or Monero through the keeper with a rate (PUT /api/market/pay xmr_rate)');
-    return { pay, invoice: monero?.invoice ?? null };
+    return { pay, invoice: monero?.invoice ?? null, rate };
   }
-  async function issue(id, { dryRun = false, block = null, qty = null } = {}) {
+  async function issue(id, { dryRun = false, block = null, qty = null, again = false } = {}) {
     const s0 = read(), d0 = dealOf(s0, id);
     // A block (issueBlock): the same order, its one line for qty hours at the agreement's unit price.
     const d = block === null ? d0 : { ...d0, lines: [{ ...d0.lines[0], qty, total: String(BigInt(d0.lines[0].gross) * BigInt(qty)) }] };
@@ -287,23 +377,31 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (!c || !su) fail('market_setup', 'set up the market first');
     const k = d.settle, withAg = d.agreement !== null;
     const allowed = withAg ? { prepay: 'signed', on_delivery: 'signed', escrow: 'signed', invoice_net: 'delivered' }[k] : { prepay: 'ordered', on_delivery: 'ordered', invoice_net: 'delivered' }[k];
-    if (d.invoice && !dryRun && block === null) fail('market_state', `invoiced already (${s0.invoices[d.invoice]?.invoice.id})`);
-    if (d.state !== allowed && !dryRun && block === null) fail('market_state', `${d.state}: an invoice goes at ${allowed}`);
+    // again: a new price for an unpaid invoice whose quote ran out (requote); the order stays invoiced.
+    if (d.invoice && !dryRun && block === null && !again) fail('market_state', `invoiced already (${s0.invoices[d.invoice]?.invoice.id})`);
+    if (d.state !== allowed && !dryRun && block === null && !again) fail('market_state', `${d.state}: an invoice goes at ${allowed}`);
     const t = now(), nonce = I.newNonce(), number = `INV-${String(s0.inv_seq + 1).padStart(6, '0')}`;
     const due = k === 'invoice_net' ? t + (d.ag?.body.settle.days ?? s0.settings.net_days ?? 14) * DAY : k === 'on_delivery' ? null : Math.min(d.deadline, t + 7 * DAY);
-    const zero = d.lines.every((l) => I.tenths(l.vat_rate) === 0);
+    // Reverse charge (vatid.mjs): the seller in the EU with a VAT number, the buyer's valid and of another EU country: each
+    // line at its price less the VAT inside it, rate 0, the invoice marked so. Otherwise the gross price (one everywhere).
+    const rc = reverseCharge({ seller: su.country, sellerVat: su.vat_id, buyerVat: d.buyer?.vat_id });
+    const rcLines = rc ? d.lines.map((l) => { const r = BigInt(I.tenths(l.vat_rate)), unit = (2n * BigInt(l.gross) * 1000n + 1000n + r) / (2n * (1000n + r)); return { ...l, gross: String(unit), vat_rate: 0, total: String(unit * BigInt(l.qty)) }; }) : d.lines;
+    const dp = rc ? { ...d, lines: rcLines, total_gross: String(rcLines.reduce((a, l) => a + BigInt(l.total), 0n)) } : d;
+    const zero = dp.lines.every((l) => I.tenths(l.vat_rate) === 0);
     const draft = { id: number, nonce, due };
-    const { pay, invoice } = await payMethods(d, draft, dryRun);
-    const inv = I.buildInvoice({ id: number, order: d.id, nonce, iat: t, currency: d.currency, lines: d.lines.map(({ entry, title, cat, unit, qty, gross, vat_rate, total }) => ({ entry, title, cat, unit, qty, gross, vat_rate, total })),
+    const { pay, invoice, rate } = await payMethods(dp, draft, dryRun);
+    const inv = I.buildInvoice({ id: number, order: d.id, nonce, iat: t, currency: d.currency, lines: dp.lines.map(({ entry, title, cat, unit, qty, gross, vat_rate, total }) => ({ entry, title, cat, unit, qty, gross, vat_rate, total })),
       seller: { name: su.name, country: su.country, currency: su.currency, ...(su.vat_id && { vat_id: su.vat_id }), ...(s0.settings.address && { address: s0.settings.address }), ...(s0.settings.contact && { contact: s0.settings.contact }) }, buyer: d.buyer, pay, due,
-      terms: I.termsOf(k, d.ag?.body.settle.days ?? s0.settings.net_days ?? 14), agreement: d.agreement, invoice,
-      ...(zero && { note: d.buyer.vat_id && su.vat_id ? 'Reverse charge: VAT to be accounted for by the buyer' : 'No VAT charged' }) });
+      terms: I.termsOf(k, d.ag?.body.settle.days ?? s0.settings.net_days ?? 14), agreement: d.agreement, invoice, rate,
+      ...(zero && { note: rc || (d.buyer.vat_id && su.vat_id) ? 'Reverse charge: VAT to be accounted for by the buyer' : 'No VAT charged' }) });
     if (dryRun) return { dry_run: true, invoice: inv };
     const rec = locked((s) => {
       const x = dealOf(s, id);
       s.inv_seq += 1;
       const r = bump(s, { key: nonce, role: 'seller', peer: x.peer, order: x.id, invoice: inv, status: 'issued', paid: null, at: t, ...(block !== null && { block }) });
       s.invoices[nonce] = r;
+      // The earlier quote: replaced (a payment to it still counts: the poll keeps it).
+      if (again && x.invoice && s.invoices[x.invoice]) { s.invoices[x.invoice].status = 'replaced'; s.invoices[x.invoice].replaced_by = nonce; bump(s, s.invoices[x.invoice]); }
       x.invoice = nonce;
       if (A.canStep(x.settle, x.agreement !== null, x.state, 'invoiced')) A.step(x, 'invoiced', t);
       bump(s, x);
@@ -315,6 +413,101 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     changed(d);
     void deliverHooks();
     return rec;
+  }
+
+  // ---- a refund (design/video-sale.md §3): sigelo holds no money, so a refund is a new payment: the buyer's app sends a
+  // signed-for invoice (sigelo-invoice/0 with the buyer as the payee, one line "Refund: <title>"), the seller pays it and
+  // marks it (Mark refunded). Up to what was paid; a session's default its unused minutes, pro rata. A Monero leg asks the
+  // same share of the XMR paid; the network fee of a refund is the seller's. Nothing changes the order's state.
+  const paidNow = (d) => { const c = A.chainOf(d.settle, d.agreement !== null), i = c.indexOf(d.state), k = c.indexOf(d.settle === 'escrow' ? 'funded' : 'paid'); return Boolean(d.paid) || (i >= 0 && k >= 0 && i >= k); };
+  async function refund(id, { amount, used_s: usedS, pay } = {}) {
+    const s0 = read(), d = dealOf(s0, id), r = d.invoice ? s0.invoices[d.invoice] : null;
+    if (d.role !== 'buyer' || !r || !paidNow(d)) fail('market_state', 'a refund is asked by the buyer of a paid order');
+    if (d.refund && d.refund.status !== 'refunded') fail('market_state', 'a refund is open already');
+    const inv0 = r.invoice, total = BigInt(inv0.total_gross), dv = d.ag?.body.deliverable;
+    const cents = amount !== undefined ? String(amount) : dv?.kind === 'session' || dv?.kind === 'stream' ? unusedRefund(inv0.total_gross, dv.minutes, usedS ?? 0) : inv0.total_gross;
+    if (!/^[1-9][0-9]{0,13}$/.test(cents) || BigInt(cents) > total) fail('body', `amount: cents, 1 to ${inv0.total_gross} (what was paid)`);
+    if (!Array.isArray(pay) || pay.length === 0 || pay.length > 2) fail('body', 'pay: where the seller pays it: [{ method: "monero", addr }] and/or [{ method: "transfer", iban, bic? }]');
+    const mo0 = inv0.pay.find((p) => p.method === 'monero');
+    const legs = pay.map((p) => {
+      if (isObj(p) && p.method === 'monero' && typeof p.addr === 'string') {
+        if (!mo0) fail('body', 'pay: Monero only when the order was invoiced in Monero');
+        return { method: 'monero', addr: p.addr, amount: String((BigInt(mo0.amount) * BigInt(cents) + total - 1n) / total) };
+      }
+      if (isObj(p) && p.method === 'transfer' && typeof p.iban === 'string') return { method: 'transfer', iban: p.iban.replace(/\s/g, '').toUpperCase(), ...(typeof p.bic === 'string' && p.bic && { bic: p.bic.toUpperCase() }) };
+      return fail('body', 'pay: { method: "monero", addr } or { method: "transfer", iban, bic? }');
+    });
+    const l0 = inv0.lines[0], t = now();
+    const inv = I.buildInvoice({ id: `INV-${String(s0.inv_seq + 1).padStart(6, '0')}`, order: d.id, iat: t, currency: inv0.currency,
+      lines: [{ entry: l0.entry, title: oneLine(`Refund: ${l0.title}`, 200), cat: l0.cat, unit: l0.unit, qty: 1, gross: cents, vat_rate: l0.vat_rate, total: cents }],
+      seller: { name: oneLine(d.buyer?.name || inv0.buyer?.name || 'Buyer', 120), country: d.buyer?.country ?? inv0.buyer?.country ?? inv0.seller.country, ...(d.buyer?.vat_id && { vat_id: d.buyer.vat_id }) },
+      buyer: { name: inv0.seller.name, ...(inv0.seller.vat_id && { vat_id: inv0.seller.vat_id }), country: inv0.seller.country }, pay: legs, due: t + 14 * DAY,
+      terms: 'Refund, payable on receipt', note: `Refund of ${inv0.id}${(dv?.kind === 'session' || dv?.kind === 'stream') && amount === undefined ? `: ${Math.max(0, dv.minutes * 60 - (usedS ?? 0))} s unused of ${dv.minutes * 60} s` : ''}` });
+    const x = locked((s) => { s.inv_seq += 1; const y = s.deals[id]; y.refund = { invoice: inv, status: 'asked', at: t }; return bump(s, y); });
+    await send(x.peer, { typ: 'refund', id, invoice: inv }, ORDER_LABEL);
+    line(x.peer, 'out', 'refund', id, `Refund asked: ${money(cents, inv.currency)}`);
+    changed(x);
+    return view(id);
+  }
+  async function onRefund(m, o) {
+    const s0 = read(), d = s0.deals[o.id], r = d?.invoice ? s0.invoices[d.invoice] : null;
+    if (!d || d.role !== 'seller' || d.peer !== m.from || !r || !paidNow(d) || (d.refund && d.refund.status !== 'refunded')) return;
+    try { I.checkInvoice(o.invoice); } catch (e) { emit({ type: 'market_dropped', check: 'market_invoice', detail: e.message }); return; }
+    if (o.invoice.order !== d.id || o.invoice.currency !== r.invoice.currency || BigInt(o.invoice.total_gross) > BigInt(r.invoice.total_gross)) return;
+    const x = locked((s) => { const y = s.deals[o.id]; y.refund = { invoice: o.invoice, status: 'asked', at: now() }; return bump(s, y); });
+    line(m.from, 'in', 'refund', o.id, `Refund asked: ${money(o.invoice.total_gross, o.invoice.currency)}`);
+    changed(x);
+  }
+  async function refunded(id, { method, ref } = {}) {
+    const d0 = dealOf(read(), id);
+    if (d0.role !== 'seller' || d0.refund?.status !== 'asked') fail('market_state', 'only an asked refund of yours is marked refunded');
+    if (typeof method !== 'string' || !/^[a-z_]{2,20}$/.test(method) || typeof ref !== 'string' || ref.trim() === '' || ref.length > 200) fail('body', '{ method, ref }: how it was paid and its reference');
+    const x = locked((s) => { const y = s.deals[id]; y.refund = { ...y.refund, status: 'refunded', method, ref: ref.trim(), refunded_at: now() }; return bump(s, y); });
+    await send(x.peer, { typ: 'status', id, state: 'refunded', method, ref: ref.trim() }, ORDER_LABEL);
+    line(x.peer, 'out', 'refund', id, `Refunded · ${method} ${oneLine(ref, 60)}`);
+    changed(x);
+    return view(id);
+  }
+
+  // ---- a listing's card in a chat (design/video-sale.md slice 4): the seller sends one entry as its catalog serves it (never
+  // an Only me one), the buyer keeps the newest per (seller, entry) and its chat shows Book, Buy or Order on it.
+  async function offer(to, entryId) {
+    if (typeof to !== 'string' || !nameOf(to)) fail('market_order', 'to: a contact');
+    const cat = market.catalog()?.catalog, e = cat?.entries?.find((x) => x.id === entryId);
+    if (!e) fail('market_entry_unknown', `no entry ${entryId}`);
+    if (e.kind !== 'offer' || C.visOf(e, cat) === 'private') fail('market_entry', 'a card is for an offer others may see (not Only me)');
+    const { vis: _v, exclude: _x, ...shown } = e, su = setup() ?? {};
+    await send(to, { typ: 'listing', entry: shown, seller: { name: oneLine(su.name ?? cat.seller?.name ?? '', 80), country: su.country ?? cat.seller?.country ?? 'ZZ', currency: cat.seller?.currency ?? su.currency ?? 'EUR' }, ask: cat.ask ?? null }, ORDER_LABEL);
+    line(to, 'out', 'listing', e.id, `Listing: ${oneLine(e.title, 120)} · ${money(e.gross, cat.seller?.currency ?? su.currency ?? '')}`);
+    return { sent: e.id, to };
+  }
+  async function onListing(m, o) {
+    let e;
+    try { e = C.checkEntry(o.entry); } catch (x) { emit({ type: 'market_dropped', check: 'market_listing', detail: x.message }); return; }
+    if (e.kind !== 'offer' || !isObj(o.seller) || !/^[A-Z]{3}$/.test(String(o.seller.currency)) || (o.ask !== null && !/^k\/[0-9a-f]{32}$/.test(String(o.ask)))) return;
+    const seller = { name: oneLine(o.seller.name, 80), country: /^[A-Z]{2}$/.test(String(o.seller.country)) ? o.seller.country : 'ZZ', currency: o.seller.currency };
+    locked((s) => { s.listings ??= {}; s.listings[`${m.from} ${e.id}`] = { did: m.from, entry: e, seller, ask: o.ask ?? null, at: now() }; s.seq += 1; s.listings[`${m.from} ${e.id}`].seq = s.seq; });
+    line(m.from, 'in', 'listing', e.id, `Listing: ${oneLine(e.title, 120)} · ${money(e.gross, seller.currency)}`);
+    emit({ type: 'deal', id: null, state: 'listing' });
+  }
+  const listings = ({ peer } = {}) => Object.values(read().listings ?? {}).filter((x) => peer === undefined || x.did === peer).sort((a, b) => b.at - a.at);
+
+  // ---- a new price (design/video-sale.md §3): the buyer asks once the quote's 15 minutes ran out; the seller's engine
+  // issues the order's invoice again at its rate now (a new nonce, subaddress and number), the earlier one replaced.
+  const quoteOver = (inv) => Boolean(inv?.rate) && now() >= inv.rate.exp;
+  async function requote(id) {
+    const s0 = read(), d = dealOf(s0, id), r = d.invoice ? s0.invoices[d.invoice] : null;
+    if (d.role !== 'buyer' || !r || r.status !== 'issued') fail('market_state', 'only an unpaid invoice of yours gets a new price');
+    if (!quoteOver(r.invoice)) fail('market_state', `the price holds until ${new Date(r.invoice.rate?.exp * 1000 || 0).toISOString()}: pay it, or wait`);
+    await send(d.peer, { typ: 'requote', id }, ORDER_LABEL);
+    line(d.peer, 'out', 'invoice', id, 'New price asked');
+    return view(id);
+  }
+  async function onRequote(m, o) {
+    const s0 = read(), d = s0.deals[o.id], r = d?.invoice ? s0.invoices[d.invoice] : null;
+    if (!d || d.role !== 'seller' || d.peer !== m.from || !r || r.status !== 'issued' || !quoteOver(r.invoice)) return;
+    if (A.ENDED.has(d.state) || d.state === 'refused') return;
+    await issue(d.id, { again: true });
   }
 
   // ---- paid: the seller marks it (Mark paid, a proof checked, a webhook, a poll); a signed receipt goes to the buyer
@@ -396,10 +589,20 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     try { ck = A.checkAgreement(o, now()); } catch (e) { emit({ type: 'market_dropped', check: e.check ?? 'market_agreement', detail: e.message }); return; }
     const s0 = read(), d = s0.deals[o.id];
     if (o.body.seller === m.from && !ck.both) {
-      // The buyer's side: the seller's draft for an order of mine.
-      if (!d || d.role !== 'buyer' || d.peer !== m.from || d.ag) return;
       const who = me();
       if (o.body.buyer !== who.original) return;
+      // Minutes added by the seller to a paid session of mine (its "Add 15 min"): a new order of the same listing, kept here as
+      // mine to sign and pay, or not; only beside a paid session of that seller and listing.
+      const of = !d && o.body.deliverable.kind === 'session' ? Object.values(s0.deals).filter((x) => x.role === 'buyer' && x.peer === m.from && x.ag?.body.entry === o.body.entry && !x.held && A.gateOf(x)?.open).sort((x, y) => (y.seq ?? 0) - (x.seq ?? 0))[0] ?? null : null;
+      if (of && /^[0-9a-f]{16}$/.test(o.id)) {
+        const t = now(), l0 = of.lines[0] ?? { title: o.body.entry };
+        locked((s) => { const y = { id: o.id, role: 'buyer', peer: m.from, listing: o.body.listing || null, lines: [{ entry: o.body.entry, qty: 1, title: oneLine(`${l0.title} · +${o.body.deliverable.minutes} min`, 200), gross: o.body.gross, total: o.body.gross, vat_rate: o.body.vat_rate }], settle: o.body.settle.kind, ahead: true, currency: o.body.currency, total_gross: o.body.gross,
+          buyer: of.buyer, state: 'ordered', history: [{ state: 'ordered', at: t }], at: t, agreement: null, ag: null, invoice: null, deadline: null, paid: null, claim: null, shipped: null, release: null, delivered: null, fact: null, escrow: null, add_of: of.id };
+        bump(s, y); s.deals[o.id] = y; });
+        return onAgreement(m, o);
+      }
+      // The buyer's side: the seller's draft for an order of mine.
+      if (!d || d.role !== 'buyer' || d.peer !== m.from || d.ag) return;
       locked((s) => { const y = s.deals[o.id]; y.ag = { body: o.body, sigs: { seller: o.sigs.seller }, bundles: { seller: o.bundles.seller } }; y.agreement = ck.hash; y.deadline = o.body.deadline; y.currency = o.body.currency; y.total_gross = o.body.gross; y.state = 'draft'; y.history.push({ state: 'draft', at: now() }); bump(s, y); });
       line(m.from, 'in', 'agreement', o.id, `Agreement: ${d.lines[0]?.title ?? o.body.entry} · ${money(o.body.gross, o.body.currency)}`);
       changed(d);
@@ -417,7 +620,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   }
   async function afterSigned(id) {
     const s0 = read(), d = s0.deals[id], k = d.settle;
-    if (s0.settings.ahead === true && d.ag.body.deliverable.sha256) await sendAhead(id);
+    if ((s0.settings.ahead === true || (d.video && d.ahead)) && d.ag.body.deliverable.sha256) await sendAhead(id);
     if (k === 'prepay' || k === 'on_delivery') { if (s0.settings.auto !== false) await issue(id); return; }
     if (k === 'invoice_net') { await release(id); return; }
     if (k === 'escrow') {
@@ -435,9 +638,11 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (!bytes) return;
     const name = digitalName(d);
     const sl = V.seal(bytes);
-    if (sl.sealed.length > V.FILE_LANE_MAX) return;
-    await carrier.sendFile(d.peer, { bytes: sl.sealed, name: `${name}${V.SEALED_EXT}` });
+    // Past the file lane: a transfer where there is one (a video), else nothing ahead (the file goes at payment).
+    if (sl.sealed.length > V.FILE_LANE_MAX && !(d.video && sendBig)) return;
+    if (sl.sealed.length > V.FILE_LANE_MAX) await sendBig(d.peer, { bytes: sl.sealed, name: `${name}${V.SEALED_EXT}` }); else await carrier.sendFile(d.peer, { bytes: sl.sealed, name: `${name}${V.SEALED_EXT}` });
     locked((s) => { const y = s.deals[id]; y.release = { mode: 'key', key: sl.key, sealed_sha256: sl.sealed_sha256, ahead_at: now(), at: null }; bump(s, y); });
+    if (d.video) await send(d.peer, { typ: 'status', id, state: 'ahead', sealed: sl.sealed_sha256, size: sl.sealed.length }, ORDER_LABEL);
     line(d.peer, 'out', 'delivery', id, `Sent ahead, sealed: ${name}`);
   }
   const digitalName = (d) => {
@@ -451,6 +656,8 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (!dv.sha256) return null;   // a service: its result goes by hand (deliver)
     if (!A.canStep(d.settle, true, d.state, 'released')) return null;
     let rel;
+    // A video file picked "after payment": its own sealed copy goes now, the key with the release.
+    if (d.video && d.release?.mode !== 'key') { await sendAhead(id); if (read().deals[id].release?.mode !== 'key') return null; return release(id); }
     if (d.release?.mode === 'key') {
       rel = { mode: 'key', key: d.release.key, sealed_sha256: d.release.sealed_sha256 };
     } else {
@@ -472,6 +679,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   async function deliver(id, file) {
     const d = dealOf(read(), id);
     if (d.role !== 'seller' || !d.agreement) fail('market_state', 'only the seller delivers on an agreement');
+    if (d.ag.body.deliverable.kind === 'session' || d.ag.body.deliverable.kind === 'stream') fail('market_state', 'a video session is held in a call, not delivered as a file');
     const bytes = file?.bytes ?? (typeof file === 'string' && carrier.platform.openPath ? carrier.platform.openPath(file, { base, files: carrier.filesDir, log: carrier.logPath }).bytes : null);
     const name = file?.name ?? (typeof file === 'string' ? file.split(/[\\/]/).pop() : null);
     if (!(bytes instanceof Uint8Array) || !name) fail('body', 'a file: { bytes, name }, or a path');
@@ -569,6 +777,29 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
         else await matchFiles(o.id);
         break;
       }
+      case 'ahead':
+        // A video file's own locked copy on its way (or here): said on the card; it opens at the release's key.
+        if (!d.ag || typeof o.sealed !== 'string' || !/^[0-9a-f]{64}$/.test(o.sealed)) return;
+        locked((s) => { const y = s.deals[o.id]; y.copy = { sealed_sha256: o.sealed, size: Number.isSafeInteger(o.size) ? o.size : null, at }; bump(s, y); });
+        line(m.from, 'in', 'delivery', o.id, 'Locked copy on its way · unlocks on payment');
+        break;
+      case 'again': {
+        if (!d.ag) return;
+        if (typeof o.refused === 'string') {
+          locked((s) => { const y = s.deals[o.id]; y.again = { refused: oneLine(o.refused, 200), at }; bump(s, y); });
+          line(m.from, 'in', 'delivery', o.id, `Download again refused: ${oneLine(o.refused, 200)}`);
+          break;
+        }
+        if (!V.KEY_HEX.test(String(o.key)) || !/^[0-9a-f]{64}$/.test(String(o.sealed)) || o.sha256 !== d.ag.body.deliverable.sha256) return;
+        locked((s) => { const y = s.deals[o.id]; y.again = { ...(y.again ?? {}), key: o.key, sealed_sha256: o.sealed, at, done: null }; bump(s, y); });
+        await openAgain(o.id);
+        break;
+      }
+      case 'refunded':
+        if (d.refund?.status !== 'asked') return;
+        locked((s) => { const y = s.deals[o.id]; y.refund = { ...y.refund, status: 'refunded', method: oneLine(o.method, 20), ref: oneLine(o.ref, 200), refunded_at: at }; bump(s, y); });
+        line(m.from, 'in', 'refund', o.id, `Refunded · ${oneLine(o.method, 20)} ${oneLine(o.ref, 60)}`);
+        break;
       case 'funded': case 'disputed': case 'done': {
         const x = locked((s) => { const y = s.deals[o.id]; if (A.canStep(y.settle, y.agreement !== null, y.state, o.state)) A.step(y, o.state, at); if (y.escrow) y.escrow.status = o.state; return bump(s, y); });
         line(m.from, 'in', 'order', o.id, o.state === 'funded' ? 'Paid into escrow' : o.state === 'disputed' ? 'Disputed at the escrow service' : 'Done');
@@ -582,11 +813,13 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   // Files from a seller, kept by hash until a release names them (either may come first).
   async function onFile(m) {
     if (typeof m.sha256 !== 'string' || typeof m.path !== 'string') return false;
-    const s0 = read(), mine = Object.values(s0.deals).filter((d) => d.role === 'buyer' && d.peer === m.from && d.ag && !A.ENDED.has(d.state));
+    // A Download again's copy may come to an order that is done.
+    const s0 = read(), mine = Object.values(s0.deals).filter((d) => d.role === 'buyer' && d.peer === m.from && d.ag && (!A.ENDED.has(d.state) || (d.again && !d.again.done && !d.again.refused)));
     if (!mine.length) return false;
     locked((s) => { s.files ??= {}; s.files[m.sha256] = { path: m.path, from: m.from, at: now() }; });
     for (const d of mine) {
-      if (d.release?.mode === 'key' && d.release.key) await openAhead(d.id);
+      if (d.again?.key && !d.again.done) await openAgain(d.id);
+      else if (d.release?.mode === 'key' && d.release.key) await openAhead(d.id);
       else await matchFiles(d.id);
     }
     return true;
@@ -605,6 +838,52 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     F.write(out, plain);
     await delivered(id, { sha256: V.shaOf(plain), path: out });
   }
+  /** Download again: the new sealed copy opened with its key, checked against the agreement, kept beside the first. */
+  async function openAgain(id) {
+    const s0 = read(), d = s0.deals[id], g = d?.again;
+    if (!g?.key || g.done) return;
+    const f = s0.files?.[g.sealed_sha256], sealed = f ? F.read(f.path) : null;
+    if (!sealed) return;
+    let plain;
+    try { plain = V.open(sealed, g.key); } catch { plain = null; }
+    if (!plain || !V.matches(d.ag.body.deliverable, plain)) { locked((s) => { s.deals[id].again = { refused: 'the copy does not match the agreement', at: now() }; bump(s, s.deals[id]); }); return; }
+    const out = f.path.endsWith(V.SEALED_EXT) ? f.path.slice(0, -V.SEALED_EXT.length) : `${f.path}.open`;
+    F.write(out, plain);
+    const x = locked((s) => { const y = s.deals[id]; y.again = { ...y.again, done: now(), path: out }; y.delivered = { ...(y.delivered ?? {}), path: out }; return bump(s, y); });
+    line(x.peer, 'in', 'delivery', id, 'Downloaded again, matches the agreement');
+    changed(x);
+  }
+  // ---- Download again (design/video-sale.md §2): the buyer asks; the seller's device re-seals a paid file under a fresh key
+  // and sends it with the key, within AGAIN_S of payment, both online. Unpaid, or later: refused.
+  const paidAtOf = (d) => d.paid?.at ?? d.history?.find((h) => h.state === 'paid' || h.state === 'funded')?.at ?? null;
+  const againWhy = (d) => {
+    if (!d?.ag?.body.deliverable.sha256) return 'not a file';
+    const p = paidAtOf(d);
+    const c = A.chainOf(d.settle, true), i = c.indexOf(d.state), k = c.indexOf(d.settle === 'escrow' ? 'funded' : 'paid');
+    if (p === null || !(d.paid || (i >= 0 && k >= 0 && i >= k))) return 'not paid';
+    if (now() - p > AGAIN_S) return 'more than 30 days after payment';
+    if (d.state === 'missed' || d.state === 'disputed') return d.state;
+    return null;
+  };
+  async function again(id) {
+    const d = dealOf(read(), id), why = d.role === 'buyer' ? againWhy(d) : 'only the buyer asks';
+    if (why) fail('market_state', `Download again: ${why}`);
+    locked((s) => { const y = s.deals[id]; y.again = { asked: now() }; bump(s, y); });
+    await send(d.peer, { typ: 'again', id }, ORDER_LABEL);
+    line(d.peer, 'out', 'delivery', id, 'Download again asked');
+    return view(id);
+  }
+  async function onAgain(m, o) {
+    const d = read().deals[o.id];
+    if (!d || d.role !== 'seller' || d.peer !== m.from) return;
+    const why = againWhy(d), bytes = why ? null : market.asset(d.ag.body.deliverable.sha256);
+    if (why || !bytes) { await send(d.peer, { typ: 'status', id: d.id, state: 'again', refused: why ?? 'the file is no longer on the seller\'s device' }, ORDER_LABEL); return; }
+    const sl = V.seal(bytes), name = `${digitalName(d)}${V.SEALED_EXT}`;
+    if (sl.sealed.length > V.FILE_LANE_MAX) { if (!sendBig) { await send(d.peer, { typ: 'status', id: d.id, state: 'again', refused: 'over 8 MiB and no transfer here' }, ORDER_LABEL); return; } await sendBig(d.peer, { bytes: sl.sealed, name }); } else await carrier.sendFile(d.peer, { bytes: sl.sealed, name });
+    locked((s) => { const y = s.deals[d.id]; (y.agains ??= []).push({ at: now(), sealed_sha256: sl.sealed_sha256 }); bump(s, y); });
+    await send(d.peer, { typ: 'status', id: d.id, state: 'again', key: sl.key, sealed: sl.sealed_sha256, sha256: d.ag.body.deliverable.sha256 }, ORDER_LABEL);
+    line(d.peer, 'out', 'delivery', d.id, `Sent again, sealed: ${digitalName(d)}`);
+  }
   async function matchFiles(id) {
     const s0 = read(), d = s0.deals[id];
     if (!d.ag || d.delivered || d.state !== 'released') return;
@@ -621,6 +900,23 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (x.state === 'done') await notifyDone(x);
   }
   /** Missed (§7): the buyer's app signs the fact over the agreement and its proof of payment; sent; kept. */
+  // ---- a paid session's added minutes (the seller's "Add 15 min", design/video-sale.md §2): a new order of the same listing for
+  // this buyer, priced pro rata (addPrice), its agreement sent to the buyer to sign and pay as any other (onOrder's add).
+  async function extend(id, minutes = ADD_MINUTES) {
+    const s0 = read(), d = dealOf(s0, id);
+    if (d.role !== 'seller' || d.ag?.body.deliverable.kind !== 'session' || !A.gateOf(d)?.open) fail('market_state', 'minutes are added by the seller of a paid video session');
+    if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 120) fail('body', 'minutes: 1 to 120');
+    const nid = hex(randomBytes(8)), of = d.add_of ?? d.id;
+    await onOrder({ from: d.peer, name: d.buyer?.name ?? nameOf(d.peer) }, { id: nid, lines: [{ entry: d.ag.body.entry, qty: 1 }], settle: d.settle, listing: d.listing, buyer: d.buyer }, { of, minutes });
+    if (!read().deals[nid]) fail('market_entry_unknown', 'the listing is gone from the catalog: list it again to add time');
+    return view(nid);
+  }
+  /** A paid session or stream held (its close, sent by the seller's session engine; session.mjs): no longer counted as open. */
+  function held(id) {
+    const x = locked((s) => { const y = dealOf(s, id); if (!A.gateOf(y)) fail('market_state', 'only a session or a stream is held'); y.held = now(); return bump(s, y); });
+    changed(x);
+    return view(id);
+  }
   async function missed(id, why) {
     const s0 = read(), d = s0.deals[id];
     if (!d || d.role !== 'buyer' || !d.agreement || !A.canStep(d.settle, true, d.state, 'missed')) return;
@@ -628,7 +924,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const fact = proof ? A.signed(who.id, A.missedBody({ did: who.original, agreement: d.agreement, proof, iat: now() })) : null;
     const x = locked((s) => { const y = s.deals[id]; A.step(y, 'missed', now()); y.fact = fact; y.missed_why = why; notify(s, 'delivery.missed', { ...summary(y), why }); return bump(s, y); });
     if (fact) await send(x.peer, { id, fact }, FACT_LABEL);
-    line(x.peer, 'in', 'delivery', id, why === 'mismatch' ? 'The file does not match the agreement · recorded' : why === 'link' ? 'The link did not come up within 24 hours · recorded' : 'Not delivered by the deadline · recorded');
+    line(x.peer, 'in', 'delivery', id, why === 'session' ? 'Not held within its window · recorded' : why === 'mismatch' ? 'The file does not match the agreement · recorded' : why === 'link' ? 'The link did not come up within 24 hours · recorded' : 'Not delivered by the deadline · recorded');
     changed(x);
     void deliverHooks();
   }
@@ -680,6 +976,8 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const x = locked((s) => {
       const y = s.deals[inv.order];
       s.invoices[inv.nonce] = bump(s, { key: inv.nonce, role: 'buyer', peer: m.from, order: y.id, invoice: inv, status: 'issued', paid: null, at: now() });
+      // A new price for the same order: the earlier quote replaced.
+      if (y.invoice && s.invoices[y.invoice]?.status === 'issued') { s.invoices[y.invoice].status = 'replaced'; s.invoices[y.invoice].replaced_by = inv.nonce; bump(s, s.invoices[y.invoice]); }
       y.invoice = inv.nonce; y.currency = inv.currency; y.total_gross = inv.total_gross; y.lines = inv.lines;
       y.deadline ??= inv.due;
       if (A.canStep(y.settle, y.agreement !== null, y.state, 'invoiced')) A.step(y, 'invoiced', now());
@@ -706,6 +1004,10 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
       else if (o.typ === 'status') await onStatus(m, o);
       else if (o.typ === 'received') await onReceived(m, o);
       else if (o.typ === 'accepted') await onAccepted(m, o);
+      else if (o.typ === 'requote') await onRequote(m, o);
+      else if (o.typ === 'again') await onAgain(m, o);
+      else if (o.typ === 'listing') await onListing(m, o);
+      else if (o.typ === 'refund') await onRefund(m, o);
     } catch (e) { emit({ type: 'market_dropped', check: e.check ?? 'deal', detail: e.message }); }
     return true;
   }
@@ -779,11 +1081,21 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
       locked((s) => { s.polled.stripe = t; });
       try { for (const x of await providers.stripe.sessions({ key, since: (s0.polled.stripe ?? t - 7 * DAY) - 3600 })) await stripeSession(x.payment_status === 'paid' ? 'checkout.session.completed' : 'none', x); } catch (e) { emit({ type: 'deal_poll_failed', provider: 'stripe', detail: e.message }); }
     }
-    // Monero: an unpaid invoice's subaddress, as the keeper sees it (the --tx-notify path), every minute.
+    // The rate (xmr_rate_fetch, off by default): Kraken's public price, hourly; a failed read keeps the rate there was.
+    if (st.xmr_rate_fetch === true && fetchFn && t - (s0.polled.rate ?? 0) >= RATE_POLL_S) {
+      locked((s) => { s.polled.rate = t; });
+      try {
+        const cents = await fetchRate(fetchFn, setup()?.currency);
+        locked((s) => { s.settings.xmr_rate = cents; s.settings.xmr_rate_at = t; s.settings.xmr_rate_source = 'kraken'; });
+        emit({ type: 'deal_rate', cents });
+      } catch (e) { emit({ type: 'deal_poll_failed', provider: 'rate', detail: e.message }); }
+    }
+    // Monero: an unpaid invoice's subaddress, as the keeper sees it (the --tx-notify path), every minute; a replaced quote
+    // too (a payment sent to it before the new price still pays the order).
     if (providers.monero?.seen && t - (s0.polled.monero ?? 0) >= MONERO_POLL_S) {
       locked((s) => { s.polled.monero = t; });
       for (const r of Object.values(s0.invoices)) {
-        const mo = r.role === 'seller' && r.status === 'issued' && r.invoice.pay.find((p) => p.method === 'monero');
+        const mo = r.role === 'seller' && (r.status === 'issued' || (r.status === 'replaced' && s0.deals[r.order]?.invoice && s0.invoices[s0.deals[r.order].invoice]?.status !== 'paid')) && r.invoice.pay.find((p) => p.method === 'monero');
         if (!mo) continue;
         try { const v = await providers.monero.seen({ addr: mo.addr, amount: mo.amount }); if (v?.good && BigInt(v.received ?? '0') >= BigInt(mo.amount)) await markPaid(r.key, { method: 'monero', ref: String(v.txid ?? 'monero'), by: 'keeper' }); } catch {}
       }
@@ -815,7 +1127,8 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
         continue;
       }
       // Missed: the buyer paid (or funded) and nothing came by the deadline.
-      if (d.role === 'buyer' && d.deadline !== null && t > d.deadline && (d.state === 'paid' || d.state === 'funded') && !rentalOf(d)) { await missed(d.id, 'deadline'); continue; }
+      // A paid video session: held by call within its window (design/video-sale.md slice 5); no deadline's missed meanwhile.
+      if (d.role === 'buyer' && d.deadline !== null && t > d.deadline && (d.state === 'paid' || d.state === 'funded') && !rentalOf(d) && !A.gateOf(d)) { await missed(d.id, 'deadline'); continue; }
       // A service's result: done after 7 days of silence.
       if (d.state === 'delivered' && d.ag?.body.deliverable.kind === 'result' && t - (d.delivered?.at ?? t) >= A.SILENCE_S) {
         const x = locked((s) => { const y = s.deals[d.id]; A.step(y, 'done', t); y.silent = true; return bump(s, y); });
@@ -836,13 +1149,15 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   function view(id) {
     const s = read(), d = dealOf(s, id), r = d.invoice ? s.invoices[d.invoice] : null;
     const { release: rel, ...rest } = d;
-    return { ...rest, release: rel ? { ...rel, key: d.role === 'seller' ? rel.key : undefined } : null, name: nameOf(d.peer), chain: A.chainOf(d.settle, d.agreement !== null),
-      invoice_doc: r ? { ...r.invoice, status: r.status, paid: r.paid } : null, overdue: Boolean(s.overdue[d.peer]) };
+    return { ...rest, again: d.again ? { ...d.again, key: undefined } : null, release: rel ? { ...rel, key: d.role === 'seller' ? rel.key : undefined } : null, name: nameOf(d.peer), chain: A.chainOf(d.settle, d.agreement !== null), gate: A.gateOf(d),
+      invoice_doc: r ? { ...r.invoice, status: r.status, paid: r.paid } : null, overdue: Boolean(s.overdue[d.peer]),
+      // A video file's locked copy (the buyer): here once its bytes came; Download again open while againWhy says nothing.
+      ...(d.copy && { copy: { ...d.copy, here: Boolean(s.files?.[d.copy.sealed_sha256]) } }), ...(d.role === 'buyer' && d.ag?.body.deliverable.sha256 && { again_until: againWhy(d) === null ? paidAtOf(d) + AGAIN_S : null }) };
   }
   const since = (n) => (x) => (x.seq ?? 0) > (Number.isSafeInteger(n) ? n : 0);
   function orders({ since: n = 0, peer } = {}) {
     const s = read(), list = Object.values(s.deals).filter(since(n)).filter((d) => peer === undefined || d.peer === peer).sort((a, b) => a.seq - b.seq);
-    return { orders: list.map((d) => view(d.id)), seq: s.seq };
+    return { orders: list.map((d) => view(d.id)), seq: s.seq, ...(peer !== undefined && { listings: listings({ peer }) }) };
   }
   function invoices({ since: n = 0 } = {}) {
     const s = read();
@@ -923,7 +1238,8 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     return issue(d.id, { block, qty });
   }
   return {
-    factsSource, path, settings, setSettings, webhooks, addWebhook, removeWebhook, order, confirm, take, invoice: issue, paid, claim, sign, deliver, ship, received, accept, release, tick,
+    factsSource, path, settings, setSettings, webhooks, addWebhook, removeWebhook, order, confirm, take, invoice: issue, requote, again, offer, listings, refund, refunded, paid, claim, sign, deliver, ship, received, accept, release, tick,
+    extend, held, sessionMissed: (id) => missed(id, 'session'),
     stripeHook, escrowHook, hook, orders, invoices, agreements, view, ubl, read, hookSecret: () => read().settings.hook_secret ?? null,
   };
 }
@@ -955,14 +1271,33 @@ export function factsOf(s, original) {
   return { agreements, invoices, facts };
 }
 
-/** A deal verb by name (a CLI beside a watcher asks it: market.mjs runOp "deal.<verb>"). */
+/**
+ * What an agent may not do alone (design/video-sale.md §5): pay or mark a refund, ask one, change the payment settings (the
+ * Monero rate is a price). Its operator does these in the app or the CLI. Calls are refused to agents elsewhere (page.mjs
+ * callable); prices are the operator's in the catalog. An agent's verbs come as "agent:<verb>" (the MCP tools'
+ * runOp "deal.agent:<verb>"): these are refused with market_agent, the rest run as the operator's.
+ */
+export const AGENT_MAY_NOT = new Map([
+  ['refund', 'a refund is your operator\'s to ask'], ['refunded', 'a refund is your operator\'s to pay and mark'], ['set', 'payment settings and the Monero rate are your operator\'s'],
+]);
+/** A deal verb by name (a CLI beside a watcher asks it: market.mjs runOp "deal.<verb>"; an agent's "deal.agent:<verb>"). */
 export function runDeal(D, op, o = {}) {
+  if (typeof op === 'string' && op.startsWith('agent:')) {
+    op = op.slice(6);
+    if (AGENT_MAY_NOT.has(op)) throw new MsgError('market_agent', `not for an agent: ${AGENT_MAY_NOT.get(op)}`);
+  }
   switch (op) {
+    case 'sessions': return { sessions: D.orders().orders.filter((x) => x.gate).map((x) => ({ id: x.id, role: x.role, peer: x.peer, name: x.name, state: x.state, gate: x.gate, refund: x.refund ? { status: x.refund.status, total_gross: x.refund.invoice.total_gross } : null })) };
     case 'orders': return D.orders(o);
     case 'order': return D.order({ ...o, draft: o.draft !== false });
     case 'invoices': return D.invoices(o);
     case 'agreements': return D.agreements(o);
     case 'invoice': return D.invoice(o.order, { dryRun: o.dry_run === true });
+    case 'requote': return D.requote(o.order);
+    case 'again': return D.again(o.order);
+    case 'offer': return D.offer(o.to, o.entry);
+    case 'refund': return D.refund(o.order, o);
+    case 'refunded': return D.refunded(o.order, o);
     case 'paid': return D.paid(o.invoice, o);
     case 'sign': return D.sign(o.order);
     case 'deliver': return D.deliver(o.order, o.file);

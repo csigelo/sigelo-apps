@@ -64,7 +64,7 @@ import java.util.regex.Pattern;
  * at offsets, then has the partial kept as a file of the app's own (big-keep). Only the operator's Save to Downloads or
  * Save to gallery (big-land) puts a file into Downloads, Pictures or Movies.
  *
- *   big-pick   the system's document picker (ACTION_OPEN_DOCUMENT; images: pictures only); the read grant kept (a resume after a
+ *   big-pick   the system's document picker (ACTION_OPEN_DOCUMENT; images: pictures only; gif: GIFs only); the read grant kept (a resume after a
  *              restart still reads it) → {doc, name, size, mtime} | {cancelled}; multiple: several may be chosen (EXTRA_ALLOW_MULTIPLE,
  *              at most PICK_MAX) → {docs: [{doc, name, size, mtime}, …], picked: how many were chosen} | {cancelled}
  *   big-photo  a camera app (ACTION_IMAGE_CAPTURE, explicit per app; several: the system's chooser) into this app's private files
@@ -274,7 +274,7 @@ final class BigFiles {
         pendingPickProfile = profile;
         pendingPickMultiple = m.optBoolean("multiple", false);
         // images: pictures only (the composer's Photo, and the way on when there is no camera app).
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(m.optBoolean("images", false) ? "image/*" : "*/*")
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(m.optBoolean("gif", false) ? "image/gif" : m.optBoolean("images", false) ? "image/*" : "*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try {

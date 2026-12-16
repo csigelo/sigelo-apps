@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { createSecureContext, createServer as tlsServer, TLSSocket } from 'node:tls';
 import { BRAKE_TEXT, Bridge, capText, privacyNote, Store } from './channel.mjs';
 import { load, setup } from './adapter.mjs';
-import { buildMail, decodeWords, Email, EMAIL, htmlToText, loopReason, newText, parseHeaders, parseMail, qp, toMessage } from './email.mjs';
+import { EventEmitter } from 'node:events';
+import { buildMail, decodeWords, Email, EMAIL, htmlToText, Imap, loopReason, newText, parseAddress, parseHeaders, parseMail, qp, toMessage } from './email.mjs';
 import { AGENT, counter, e2e, localhostTls, until } from './test-shared.mjs';
 
 const { ok, end } = counter();
@@ -151,6 +152,36 @@ const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(
   const t = htmlToText(html);
   ok(t === 'Hello there & welcome\nOur logo\n\n- one\n- two\nyour order (https://shop.test/order/42) click', 'HTML → text by the reader\'s rules: head, scripts, styles, frames, svg, controls dropped; a picture → its alt; a link → its http(s) address only', JSON.stringify(t));
   ok(!/track\.test|evil\.test|alert|svgtext|x\.test/.test(t), 'HTML → text: no remote address of a picture, a style or a frame survives (nothing to fetch)');
+  {
+    // Linear: 160 KB of unclosed tags took 22 s before 0.1.27 (before the sender was checked); now a pass by indexOf.
+    const t0 = performance.now();
+    for (const unit of ['<a>x', '<script>x', '<button>x', '<a href=x>', '<']) htmlToText(unit.repeat(Math.ceil(400000 / unit.length)));
+    const ms = performance.now() - t0;
+    ok(ms < 3000, `HTML → text: 2 MB of unclosed tags in ${ms.toFixed(0)} ms (linear)`);
+  }
+  {
+    // The IMAP reader keeps a literal's chunks apart until it is whole: one copy, not one per chunk (quadratic before).
+    const ev = new EventEmitter(); ev.destroy = () => {}; ev.write = () => {};
+    const im = new Imap(ev), got = [], n = 16 << 20, chunk = Buffer.alloc(16384, 0x61);
+    im.listeners.add((r) => { if (r) got.push(r); });
+    const t0 = performance.now();
+    ev.emit('data', Buffer.from(`* 1 FETCH (UID 1 BODY[] {${n}}\r\n`));
+    for (let i = 0; i < n / 16384; i++) ev.emit('data', chunk);
+    ev.emit('data', Buffer.from(')\r\n* 2 EXISTS\r'));
+    ev.emit('data', Buffer.from('\n'));
+    const ms = performance.now() - t0;
+    ok(ms < 2000 && got.length === 2 && got[0].lits[0]?.length === n && got[1].text === '* 2 EXISTS', `IMAP: a 16 MB literal in 16 KB chunks read in ${ms.toFixed(0)} ms, then a line whose CRLF spans two chunks`);
+  }
+  {
+    // From: one mailbox, by RFC 5322 (the address outside quoted strings, comments and encoded words).
+    const spoofs = ['"<vip@customer.example>" <attacker@evil.example>', '=?utf-8?B?PHZpcEBjdXN0b21lci5leGFtcGxlPg==?= <attacker@evil.example>', '<vip@customer.example> attacker@evil.example', 'a@x.test, b@y.test'];
+    const spoofed = spoofs.map((f) => toMessage(Buffer.from(`From: ${f}\r\nMessage-ID: <s@evil.example>\r\n\r\nhi\r\n`), 'v:1', USER));
+    ok(spoofed.every((m) => m.refused === 'no From address'), `From: a second address in the name (quoted or encoded), text after the address, or two mailboxes: not one mailbox, not answered (${spoofed.map((m) => m.refused ?? m.handle)})`);
+    const good = [['Ann Example <ann@customer.test>', 'ann@customer.test', 'Ann Example'], ['"Doe, Ana" <J@x.test>', 'j@x.test', 'Doe, Ana'], ['j@x.test (Ana Doe)', 'j@x.test', 'Ana Doe'],
+      ['=?utf-8?B?w5xiZXI=?= <u@x.test>', 'u@x.test', 'Über'], ['"ann@x.test" <ann@x.test>', 'ann@x.test', 'ann@x.test'], ['"vip@c.example" <att@evil.example>', 'att@evil.example', '']];
+    const bad = good.filter(([f, a, n]) => { const r = parseAddress(f); return r?.address !== a || r.name !== n; });
+    ok(bad.length === 0, `From: a name, a quoted name with a comma, a comment, an encoded word, the address as its own name; another address as the name shown as nothing (${JSON.stringify(bad)})`);
+  }
   ok(newText('Yes, please.\n\nOn Tue, 8 Dec 2026 at 10:00, Shop <shop@example.test> wrote:\n> Do you want it?\n> \n') === 'Yes, please.' && newText('Thanks\n-- \nAnn\nCEO') === 'Thanks'
     && newText('Sure\n\nOn Tue, 8 Dec 2026 at 10:00, Shop\n<shop@example.test> wrote:\n> q\n') === 'Sure' && newText('> only a quote') === '> only a quote' && newText('Ok\n\n-----Original Message-----\nFrom: x') === 'Ok',
     'the customer\'s new words: the quoted mail under "On … wrote:" and the signature after "-- " cut off (a mail of quotes only kept)');

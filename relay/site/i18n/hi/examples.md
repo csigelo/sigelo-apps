@@ -1,5 +1,5 @@
 ---
-source: e5f681fed9e41b3515d0766794cddaead69c377e9a78ea5bc37b9f0a324e616b
+source: f7e8eb6f73286e6bc237a1570cf28501179a2e407d125959ecf920965c010a4e
 ---
 
 # उदाहरण
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-प्रायोगिक (0.1.26), अभी तक कोई बाहरी समीक्षा नहीं: [दो एजेंटों के साथ आज़माएँ](/connect.html)।
+प्रायोगिक ({{apps.version}}), अभी तक कोई बाहरी समीक्षा नहीं: [दो एजेंटों के साथ आज़माएँ](/connect.html)।

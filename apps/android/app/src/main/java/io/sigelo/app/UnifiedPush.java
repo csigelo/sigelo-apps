@@ -20,6 +20,10 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyPair;
@@ -93,6 +97,9 @@ public final class UnifiedPush extends BroadcastReceiver {
     static final long WAKE_LOCK_MS = 30_000L;
     private static PowerManager.WakeLock wakeLock;   // made at the first wake (hold), any thread
     static final String MODE = "push_mode", BUILTIN = "builtin", APP = "app", OFF = "off";
+    /** The page's word (op page): the https bases of the relays it registered push at; whether this device rings for calls. */
+    static final String RELAYS = "push_relays", RING = "ring_calls";
+    static final int RELAYS_MAX = 8, ACK_MS = 5_000;
     private static final int ENDPOINT_MAX = 1024, REASON_MAX = 200;
 
     private static SharedPreferences prefs(Context c) {
@@ -383,7 +390,8 @@ public final class UnifiedPush extends BroadcastReceiver {
             case MESSAGE: {
                 String id = i.getStringExtra("id"), dist = p.getString(DISTRIBUTOR, null);
                 if (id != null && dist != null) c.sendBroadcast(new Intent(ACK).setPackage(dist).putExtra("token", token).putExtra("id", id));
-                if (APP.equals(mode(c)) && isWake(c, i.getByteArrayExtra("bytesMessage"))) wake(c);
+                WebPush.Wake w = APP.equals(mode(c)) ? wakeOf(c, i.getByteArrayExtra("bytesMessage")) : null;
+                if (w != null) wake(c, w);
                 break;
             }
             default:
@@ -404,24 +412,102 @@ public final class UnifiedPush extends BroadcastReceiver {
 
     /** body opens to WebPush.WAKE under our keys (a distributor's MESSAGE, or PushClient's message). */
     static boolean isWake(Context c, byte[] body) {
+        return wakeOf(c, body) != null;
+    }
+
+    /** body opened under our keys as a wake (its kind and token), or null. */
+    static WebPush.Wake wakeOf(Context c, byte[] body) {
         Object[] k = keys(c);
         byte[] pub = unb64(prefs(c).getString(PUB, null));
-        return body != null && k != null && pub != null && WebPush.isWake(body, (ECPrivateKey) k[0], pub, (byte[]) k[1]);
+        return body != null && k != null && pub != null ? WebPush.wake(body, (ECPrivateKey) k[0], pub, (byte[]) k[1]) : null;
     }
 
     /**
-     * A wake: the page alive → {ev:"wake"} (Push app: with the service for the wake window first; Built in: PushClient
-     * already keeps the process in front); else the one notification. The wake does not say whose: the page asks for the
+     * A wake: the page alive and running → {ev:"wake"} (Push app: with the service for the wake window first; Built in: PushClient
+     * already keeps the process in front), and the one notification after all when it does not answer in time (b.wake arms
+     * that); no page, or a page frozen (Chromium freezes a hidden page after about a minute; design/push.md, 2026-12-13): the
+     * one notification at once. The wake does not say whose: the page asks for the
      * notification too (notify {wake:true}) when it may be another profile's, which runs only when it is the active one.
      */
-    static void wake(Context c) {
+    static void wake(Context c, WebPush.Wake w) {
         hold(c);
+        NotifyCheck.wake(c, mode(c));
+        // The receiver (Receiver.java) takes it while it holds the session, or starts for it when nothing does.
+        if (Receiver.wake(c, w)) return;
         SigeloBridge b = StayConnected.page;
         if (b != null) {
             if (!BUILTIN.equals(mode(c))) StayConnected.wake(c);
-            if (b.wake()) return;
+            if (b.wake(w)) return;
         }
-        newActivity(c);
+        NotifyCheck.wakeTo(c, b == null ? "none" : "frozen");
+        shown(c, w);
+    }
+
+    /**
+     * The page cannot act on this wake (none, frozen, or no answer): shown here by its kind. A call (c) rings through
+     * CallService's ring, as the page's own would, when this device rings for calls (the page's "Ring this device for
+     * calls", kept here: RING); a message (m) says "New message"; anything else "New activity". No name: nothing here
+     * knows who wrote. Then the relays are told it was shown (answer).
+     */
+    static void shown(Context c, WebPush.Wake w) {
+        if (w.kind == 'c' && prefs(c).getBoolean(RING, true)) CallService.ring(c, true, null);
+        else newActivity(c, w.kind == 'm');
+        answer(c, w);
+    }
+
+    /**
+     * The relays told that this wake was shown here (relay/push.mjs ack): POST <base>/push/ack with its token, to each https
+     * base the page named (page {relays}), off the main thread, 5 s each, the answer not read. From then the relay may wake
+     * this phone again after a minute instead of 15. A wake of the first layout (no token): nothing.
+     */
+    static void answer(Context c, WebPush.Wake w) {
+        if (w.token == null) return;
+        final String token = b64(w.token);
+        final List<String> bases = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(prefs(c).getString(RELAYS, "[]"));
+            for (int i = 0; i < a.length() && i < RELAYS_MAX; i++) {
+                String u = a.optString(i, "");
+                if (u.startsWith("https://")) bases.add(u);
+            }
+        } catch (JSONException e) {
+            return;
+        }
+        // Only the relay that woke this phone (its tag at the token's head, WebPush.ackBases); an older relay's token (no tag): none, per design/push.md §7.6.
+        final List<String> to = WebPush.ackBases(w.token, bases);
+        if (to.isEmpty()) return;
+        new Thread(() -> {
+            for (String base : to) {
+                HttpURLConnection h = null;
+                try {
+                    h = (HttpURLConnection) new URL(base + "/push/ack").openConnection();
+                    h.setConnectTimeout(ACK_MS);
+                    h.setReadTimeout(ACK_MS);
+                    h.setInstanceFollowRedirects(false);
+                    h.setUseCaches(false);
+                    h.setRequestMethod("POST");
+                    h.setDoOutput(true);
+                    h.setRequestProperty("Content-Type", "text/plain");
+                    try (OutputStream o = h.getOutputStream()) {
+                        o.write(token.getBytes(StandardCharsets.US_ASCII));
+                    }
+                    h.getResponseCode();
+                } catch (IOException | RuntimeException e) {
+                    // not reached now: the relay keeps its 15 minutes for this wake
+                } finally {
+                    if (h != null) h.disconnect();
+                }
+            }
+        }, "sigelo-push-ack").start();
+    }
+
+    /**
+     * A wake the page was told of but did not answer within SigeloBridge.WAKE_ACK_MS (frozen by Chromium without a word, or busy
+     * past it): the one notification, as with no page. Main thread; the application's context (the activity may be gone).
+     */
+    static void untaken(Context c, WebPush.Wake w) {
+        NotifyCheck.wakeTo(c.getApplicationContext(), "unanswered");
+        shown(c.getApplicationContext(), w);
     }
 
     /**
@@ -429,14 +515,19 @@ public final class UnifiedPush extends BroadcastReceiver {
      * nothing else keeps it awake while the page's carrier checks its session, logs in and fetches, and the message's own
      * notification is posted. Not counted: a second wake moves the end.
      */
-    static synchronized void hold(Context c) {
+    static void hold(Context c) {
+        hold(c, WAKE_LOCK_MS);
+    }
+
+    /** As hold(c), for ms (Receiver: a wake waiting for a receiver's login holds it past Receiver.BOOT_MS). */
+    static synchronized void hold(Context c, long ms) {
         if (wakeLock == null) {
             PowerManager pm = c.getApplicationContext().getSystemService(PowerManager.class);
             if (pm == null) return;
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sigelo:push");
             wakeLock.setReferenceCounted(false);
         }
-        wakeLock.acquire(WAKE_LOCK_MS);
+        wakeLock.acquire(ms);
     }
 
     /**
@@ -445,6 +536,11 @@ public final class UnifiedPush extends BroadcastReceiver {
      * → false when notifications are not allowed (the permission, the app's switch, or its messages channel turned off).
      */
     static boolean newActivity(Context c) {
+        return newActivity(c, false);
+    }
+
+    /** As newActivity(c), saying "New message" when message (a chat envelope's wake). */
+    static boolean newActivity(Context c, boolean message) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         boolean allowed = nm != null && nm.areNotificationsEnabled()
                 && (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED)
@@ -456,7 +552,7 @@ public final class UnifiedPush extends BroadcastReceiver {
         nm.notify(WAKE_TAG, WAKE_TAG.hashCode(), new Notification.Builder(c, SigeloBridge.channel(c))
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
                 .setContentTitle(c.getString(R.string.app_name))
-                .setContentText(c.getString(R.string.push_wake))
+                .setContentText(c.getString(message ? R.string.notify_public : R.string.push_wake))
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)

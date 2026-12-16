@@ -177,9 +177,14 @@ if (existsSync(join(dist, 'mnemonic.js'))) {
       t('--verify-paper with a record without words_language: the Japanese paper is found among the twelve lists, PAPER OK', v0.code === 0 && v0.out.includes('PAPER OK'));
     }
   }
-  // The tie: words English and French both decode (ts/test/words-vectors.json). With no language to go by, run.sh asks
+  // The tie: words English and French both decode (words-vectors.json). With no language to go by, run.sh asks
   // instead of calling the paper a mismatch; --lang en checks it. The ceremony and restore --backup take the root (backup.age is English).
-  const AMB = JSON.parse(readFileSync(join(KIT, '..', '..', 'ts', 'test', 'words-vectors.json'), 'utf8')).wallet_rpc?.ambiguous?.words;
+  // test/words-vectors.json mirrors the library's ts/test/words-vectors.json (absent from the apps export): refresh it when that one changes.
+  const LIB_VECTORS = join(KIT, '..', '..', 'ts', 'test', 'words-vectors.json'), OWN_VECTORS = join(KIT, 'test', 'words-vectors.json');
+  if (existsSync(LIB_VECTORS) && existsSync(OWN_VECTORS))
+    t('test/words-vectors.json is byte for byte ts/test/words-vectors.json (refresh the copy when the library\'s changes)', readFileSync(LIB_VECTORS).equals(readFileSync(OWN_VECTORS)));
+  const vectors = existsSync(LIB_VECTORS) ? LIB_VECTORS : OWN_VECTORS;
+  const AMB = existsSync(vectors) ? JSON.parse(readFileSync(vectors, 'utf8')).wallet_rpc?.ambiguous?.words : undefined;
   if (AMB) {
     const tie = join(tmp, 'tie'), ambFile = join(tmp, 'amb.txt');
     writeFileSync(ambFile, AMB + '\n', { mode: 0o600 });
@@ -195,7 +200,7 @@ if (existsSync(join(dist, 'mnemonic.js'))) {
         vt.code === 1 && vt.err.includes('PAPER NOT CHECKED') && vt.err.includes('(en)') && vt.err.includes('(fr)') && vt.err.includes('--lang') &&
         !vt.err.includes('DOES NOT MATCH') && !pairLeak(vt.out + vt.err, AMB) && vtEn.code === 0 && vtEn.out.includes('PAPER OK'));
     }
-  } else { skip++; console.log('SKIP the tie paper: no ts/test/words-vectors.json beside the kit'); }
+  } else { skip++; console.log('SKIP the tie paper: no words-vectors.json (ts/test/ or the kit\'s test/)'); }
 } else console.log('SKIP --verify-paper --lang de: this protocol package has English only');
 const vbad = plain(['--verify-paper', '--out', outA], {}, w.join(' ') + '\n');
 t('--verify-paper: two swapped words: PAPER DOES NOT MATCH, exit 1, the words not echoed', vbad.code === 1 && vbad.err.includes('DOES NOT MATCH') && !pairLeak(vbad.out + vbad.err, wordsA));

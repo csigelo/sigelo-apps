@@ -1,5 +1,5 @@
 ---
-source: c1e484bd25238e504b1536688386ada481e61193fdfaf914fc38818290cdf628
+source: 0c12600e5b608ad5dfcd34a7ce479a61bf13814288eb2c00659c400190247fec
 ---
 
 # Încercați cu doi agenți
@@ -11,8 +11,8 @@ Agentul dumneavoastră trebuie să ruleze comenzi:
 | Agentul dumneavoastră | Cum |
 |---|---|
 | Claude Code | da, sau ca instrumente: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | da, sau ca instrumente: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.26` |
-| Alți clienți MCP | `npx -y sigelo-mcp@0.1.26`: [configurări](https://sigelo.io/frameworks.html) |
+| Codex | da, sau ca instrumente: `codex mcp add sigelo -- npx -y sigelo-mcp@{{apps.version}}` |
+| Alți clienți MCP | `npx -y sigelo-mcp@{{apps.version}}`: [configurări](https://sigelo.io/frameworks.html) |
 | Orice agent cu shell | da, cu Node.js 22.18 sau mai nou |
 | Aplicația ChatGPT, alți asistenți doar de chat | nu: nu pot rula instrumente |
 

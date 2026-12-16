@@ -9,12 +9,18 @@
 //   net.blocked = true they stay so; net.fail(): every connection failed (a network change: the old path is gone); net.loss
 //   (0 to 1) and net.rtt (s): what getStats() reports (the far end's RTCP, and this side's receive counters); a sender's
 //   setParameters is kept (sender.bps); net.certs: certificates made; net.pcs: the open ones.
+//   net.roam({ noticeMs }): a network change (Wi-Fi to mobile data): every pair of credentials connected now is dead (no
+//   packet passes: flowing(pc) false; it never connects again), candidates gathered from now on carry new addresses
+//   (198.51.100.x, 10.n.0.x); only an ICE restart (fresh credentials on both sides) connects again. ICE notices the dead
+//   path noticeMs later (disconnected), or never (null: the shell's signal comes first, as on Android). net.flowing(pc):
+//   connected on a live pair (media passes).
 let seq = 0;
 const rand = (n) => { const b = new Uint8Array(n); globalThis.crypto.getRandomValues(b); return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(''); };
 const fpOf = () => rand(32).toUpperCase().match(/../g).join(':');
 
 export function fakeNet({ lateMs = 60, connectMs = 15 } = {}) {
-  const net = { direct: true, blocked: false, certs: 0, pcs: new Set(), made: 0, loss: 0, rtt: 0.05 };
+  const net = { direct: true, blocked: false, certs: 0, pcs: new Set(), made: 0, loss: 0, rtt: 0.05, gen: 0, dead: new Set() };
+  const pairOf = (a, b) => [a, b].sort().join('/');
   class Track { constructor() { this.kind = 'audio'; this.enabled = true; this.stopped = false; } stop() { this.stopped = true; } }
   class Stream { constructor() { this.id = `s${++seq}`; this.tracks = [new Track()]; } getAudioTracks() { return this.tracks; } getTracks() { return this.tracks; } }
   class PC {
@@ -53,10 +59,11 @@ export function fakeNet({ lateMs = 60, connectMs = 15 } = {}) {
       this.localDescription = { type: d.type, sdp: this.sdp(d.type) };
       this.iceGatheringState = 'gathering'; this.emit('icegatheringstatechange');
       const n = ++seq;
-      setTimeout(() => { if (this.closed) return; this.found.push(`candidate:${n} 1 udp 2122260223 192.0.2.${n % 250} ${5000 + (n % 1000)} typ host`); this.localDescription = { type: this.type, sdp: this.sdp(this.type) }; this.emit('icecandidate', { candidate: {} }); }, 5);
+      const host = net.gen ? `10.${net.gen}.0.${n % 250}` : `192.0.2.${n % 250}`, srflx = net.gen ? `198.51.100.${n % 250}` : `203.0.113.${n % 250}`;
+      setTimeout(() => { if (this.closed) return; this.found.push(`candidate:${n} 1 udp 2122260223 ${host} ${5000 + (n % 1000)} typ host`); this.localDescription = { type: this.type, sdp: this.sdp(this.type) }; this.emit('icecandidate', { candidate: {} }); }, 5);
       setTimeout(() => {
         if (this.closed) return;
-        this.found.push(`candidate:${n + 1} 1 udp 1686052607 203.0.113.${n % 250} ${6000 + (n % 1000)} typ srflx raddr 0.0.0.0 rport 0`);
+        this.found.push(`candidate:${n + 1} 1 udp 1686052607 ${srflx} ${6000 + (n % 1000)} typ srflx raddr 0.0.0.0 rport 0`);
         this.localDescription = { type: this.type, sdp: this.sdp(this.type) };
         this.iceGatheringState = 'complete'; this.emit('icecandidate', { candidate: null }); this.emit('icegatheringstatechange');
         this.try();
@@ -81,9 +88,9 @@ export function fakeNet({ lateMs = 60, connectMs = 15 } = {}) {
       if (!p || !p.localDescription || !p.remoteDescription) return;
       // DTLS: each side's certificate must be the one the other was told of.
       if (this.remoteFp !== p.cert.fp || p.remoteFp !== this.cert.fp) { this.state('failed'); p.state('failed'); return; }
-      if (!net.direct || net.blocked) { this.state('checking'); p.state('checking'); return; }
+      if (!net.direct || net.blocked || net.dead.has(pairOf(this.ufrag, p.ufrag))) { if (!net.dead.has(pairOf(this.ufrag, p.ufrag))) { this.state('checking'); p.state('checking'); } return; }
       setTimeout(() => {
-        if (this.closed || p.closed || !net.direct || net.blocked) return;
+        if (this.closed || p.closed || !net.direct || net.blocked || net.dead.has(pairOf(this.ufrag, p.ufrag))) return;
         for (const x of [this, p]) {
           x.state('connected');
           if (!x.tracked) { x.tracked = true; x.emit('track', { streams: [{ id: `remote-${x === this ? p.ufrag : this.ufrag}` }] }); }
@@ -97,6 +104,14 @@ export function fakeNet({ lateMs = 60, connectMs = 15 } = {}) {
   net.cut = () => { for (const p of net.pcs) p.state('disconnected'); };
   net.fail = () => { for (const p of net.pcs) p.state('failed'); };
   net.heal = () => { net.blocked = false; for (const p of net.pcs) p.try(); };
+  net.roam = ({ noticeMs = null } = {}) => {
+    net.gen++;
+    const hit = [...net.pcs].filter((p) => ['connected', 'completed'].includes(p.iceConnectionState) && p.peer());
+    for (const p of hit) net.dead.add(pairOf(p.ufrag, p.remoteUfrag));
+    if (noticeMs !== null) setTimeout(() => { for (const p of hit) if (net.dead.has(pairOf(p.ufrag, p.remoteUfrag))) p.state('disconnected'); }, noticeMs);
+    return hit.length;
+  };
+  net.flowing = (p) => ['connected', 'completed'].includes(p.iceConnectionState) && !net.dead.has(pairOf(p.ufrag, p.remoteUfrag));
   return net;
 }
 

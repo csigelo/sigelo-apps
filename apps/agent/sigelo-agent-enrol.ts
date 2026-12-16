@@ -26,7 +26,7 @@ import { bundleOf, head, identityPath, load, save, type Store } from './sigelo-a
 import { main as keysMain, signer } from './sigelo-agent-keys.ts';
 import * as keychain from './sigelo-agent-keychain.ts';
 import { withLock } from './sigelo-agent-monero.ts';
-import { answerHandover } from './sigelo-agent-handover.ts';
+import { answerHandover, transcriptDir } from './sigelo-agent-handover.ts';
 import { absent, contactModule, withNumbers, agentFileFor, agentsDirFor, contactLib, debug, duration, heldPath, lifeText, holderFor, humanPath, lockHolder, MISSING, operatorFile, putBack, safeJson, safeText, trustOf, unreadable, type Batch } from './sigelo-agent-contact.ts';
 
 export const USAGE = `Own agents, derived from your seed (ENROL.md): worker i of your keeper root, restorable from the 25 words
@@ -183,7 +183,7 @@ type MeStore = Store & { derived?: { path: string; n: number } };
 // root_hex: K plain (0600); or root: K sealed in the OS keychain (a FULL device's, DEVICES.md), provider "keychain".
 // created: the UTC day the file was first made (YYYY-MM-DD), kept after; not signed, read by nothing here.
 export interface Keeper { v: string; keeper: number; root_hex?: string; root?: keychain.WrappedSecret; provider?: string; recovery: string; me?: Me; created?: string;
-  workers: Record<string, { name: string; n: number; did: string; original: string; placed: string; at: number; rank?: string; cluster?: boolean; via?: string; revoked?: number; retired?: number; reused?: number; retired_was?: number; attestation?: { body: { exp: number; iat: number }; sig: string }; until?: number }> }
+  workers: Record<string, { name: string; n: number; did: string; original: string; placed: string; at: number; rank?: string; cluster?: boolean; via?: string; revoked?: number; retired?: number; reused?: number; retired_was?: number; published?: number; publish?: { check: string; detail: string }; rotated?: number; attestation?: { body: { exp: number; iat: number }; sig: string }; until?: number }> }
 export const keeperPath = (op: string): string => op.replace(/\.json$/, '') + '.keeper.json';
 export function readKeeper(op: string): Keeper {
   const f = keeperPath(op);
@@ -541,9 +541,9 @@ async function place(opPath: string, f: Map<string, string>, reuse: { sealed: st
     const attestation = enrol.operatorAttestation({ sign: signer(opPath, s).sign, iss: did(head(s)), sub: w.original, relay, now: t });
     let id = enrol.workerIdentity({ K, i, n, recovery, attestation, issuer: head(s) });
     mkdirSync(agentsDir(opPath), { recursive: true, mode: 0o700 });
-    let took: { contacts: number; attestations: number } | null = null;
+    let took: Took | null = null;
     // Reuse --here with a handover: the snapshot opened and checked here (as a machine checks it in its grant), its files written.
-    const files = reuse?.sealed ? await openHandover(reuse.sealed, K, i, n, recovery, w.original, enrol) : null;
+    const files = reuse?.sealed ? await openHandover(opPath, reuse.sealed, K, i, n, recovery, w.original, enrol) : null;
     withLock(file, () => {
       if (existsSync(file)) throw Object.assign(new Error(`enrol: ${file} exists (${did(load(file).genesis)}): move it away first; nothing written`), { check: 'enrol_exists' });
       if (files) { took = withHandover(file, { handover: { id: '', iat: 0, files } } as Granted, did(head(s))); id = { ...id, ...handoverAttestations(id, files) }; }
@@ -632,7 +632,7 @@ export function keepBak(file: string): string[] {
 // The machine's place(): the worker's file written under its lock, then pairing as the worker.
 // The operator is filed as "operator", or as its own label when the enrolment carries one (operator_name).
 const placer = (l: Libs, path: string, wait: () => number) => async (x: Granted, ctx?: { operator?: { did: string } }) => {
-  let took: { contacts: number; attestations: number } | null = null;
+  let took: Took | null = null;
   if (x.handover) await H();
   const made = withLock(path, () => {
     // enrolled: worker i of which operator (its original DID), for whoami and init's refusal; not signed, read by nothing else.
@@ -667,12 +667,18 @@ const placer = (l: Libs, path: string, wait: () => number) => async (x: Granted,
 /** What a grant carries to the machine (apps/contact/enrol.mjs checkIdentity). */
 interface Granted { identity: Store; original: string; did: string; invite: string; operator_name?: string; worker?: number | null; cluster?: boolean;
   handover?: { id: string; iat: number; files: HandoverFiles } | null; handover_refused?: { check: string; detail: string } | null }
-interface HandoverFiles { contacts: string; carrier: string; log: string | null; attestations: unknown[]; issuers: unknown[]; bindings: unknown[] }
+interface HandoverFiles { contacts: string; carrier: string; log: string | null; attestations: unknown[]; issuers: unknown[]; bindings: unknown[]; spool?: Record<string, string>; host?: Record<string, string> }
+interface Took { contacts: number; attestations: number; spool?: number; host?: string[]; transcript?: boolean }
 let handoverLib: HandoverLib | null = null;
-/** The snapshot's files written beside identity file `path` (handover.mjs importFiles). → what came. */
-function withHandover(path: string, x: Granted, operator: string | undefined): { contacts: number; attestations: number } {
+/**
+ * The snapshot's files written beside identity file `path` (handover.mjs importFiles): the contacts, sessions and log;
+ * the spooled messages into <identity>.spool (the host's spool, and the one a watch --spool there reads when given it),
+ * the host's files beside it; the conversation's transcript where the SDK looks for it from its work folder
+ * (transcriptDir). → what came.
+ */
+function withHandover(path: string, x: Granted, operator: string | undefined): Took {
   const base = path.replace(/\.json$/, '');
-  return handoverLib!.importFiles({ files: x.handover!.files, paths: { store: `${base}.contacts.json`, state: `${base}.carrier.json`, log: `${base}.inbox.log` }, ...(operator && { operator }) });
+  return handoverLib!.importFiles({ files: x.handover!.files, paths: { store: `${base}.contacts.json`, state: `${base}.carrier.json`, log: `${base}.inbox.log`, spool: `${base}.spool`, transcript: transcriptDir }, ...(operator && { operator }) });
 }
 /** The identity's attestations with those the retired copy held (about the same DID), the issuers and bindings beside. */
 function handoverAttestations(id: Store, f: HandoverFiles): Pick<Store, 'attestations' | 'issuers' | 'bindings'> {
@@ -684,7 +690,7 @@ function handoverAttestations(id: Store, f: HandoverFiles): Pick<Store, 'attesta
   const bindings = uniq([...(id.bindings ?? []), ...f.bindings] as NonNullable<Store['bindings']>);
   return { attestations, issuers, ...(bindings.length && { bindings }) };
 }
-const tookLine = (t: { contacts: number; attestations: number }): string => `the retired copy's state came with it: ${t.contacts} contact(s), ${t.attestations} attestation(s), its sessions started afresh; its contacts see the same DID`;
+const tookLine = (t: Took): string => `the retired copy's state came with it: ${t.contacts} contact(s), ${t.attestations} attestation(s)${t.spool ? `, ${t.spool} spooled message(s)` : ''}${t.host?.length ? `, its host's ${t.host.join(', ')}` : ''}${t.transcript ? ', its conversation (resumed when its host runs in the same work folder)' : ''}, its sessions started afresh; its contacts see the same DID`;
 
 /** The machine, after the code: the temporary identity runs the enrolment until placed or `wait`. */
 // init --enrol --service: the listener installed as a service once placed (sigelo-agent-service.ts).
@@ -858,30 +864,32 @@ async function finish(opFlag: string | undefined, wait: number): Promise<number>
 // ---------------------------------------------------------------- Retire, revoke, reuse (design/did-reuse.md)
 
 interface HandoverLib {
-  importFiles(o: { files: HandoverFiles; paths: { store: string; state: string; log?: string }; operator?: string }): { contacts: number; attestations: number };
+  importFiles(o: { files: HandoverFiles; paths: { store: string; state: string; log?: string; spool?: string; transcript?: (cwd: string) => string | null }; operator?: string }): Took;
+  keptPart(file: string): (sha: string) => Uint8Array | null; receivedPath(carrier: unknown, sha: string): string | null;
   keptPath(f: string): string; kept<T>(file: string, now: number, fn: (s: { workers: Record<string, KeptEntry> }) => T): T;
   stateOf(file: string, i: number, now: number): { state: 'ready' | 'asked' | 'none'; entry: KeptEntry | null };
-  ask(o: object): Promise<{ id: string; status: string }>; take(o: object): { ready: number[]; refused: { worker: number; check: string; detail: string }[]; dropped: { from: string; check: string; detail: string }[] };
-  drop(file: string, i: number, now: number): void; open(sealed: string, K: Uint8Array, i: number): unknown;
+  ask(o: object): Promise<{ id: string; status: string }>; take(o: object): { ready: number[]; refused: { worker: number; check: string; detail: string }[]; dropped: { from: string; check: string; detail: string }[]; waiting?: number[] };
+  drop(file: string, i: number, now: number, platform?: unknown, hold?: boolean): void; open(sealed: string, K: Uint8Array, i: number): unknown;
   checkSnapshot(s: unknown, o: object): { id: string; iat: number }; filesOf(b: unknown, o: object): HandoverFiles;
   answer(o: object): Promise<{ handed: { to: string; id: string } | null; refused: { check: string; detail: string }[] }>;
 }
-interface KeptEntry { id: string; original: string; n: number; asked: number; exp: number; sealed?: string; at?: number; refused?: { check: string; detail: string } }
+interface KeptEntry { id: string; original: string; n: number; asked: number; exp: number; sealed?: string; at?: number; refused?: { check: string; detail: string }; parts?: string[] }
 const H = async (): Promise<HandoverLib> => { handoverLib ??= await contactModule('handover') as unknown as HandoverLib; return handoverLib; };
 const keptOf = (op: string): string => op.replace(/\.json$/, '') + '.handover.json';
 async function dropKept(op: string, i: number): Promise<void> {
-  // Used up by this reuse: a failure to let it go is said (a later Reuse could offer it again), never fatal.
-  try { (await H()).drop(keptOf(op), i, nowS()); } catch (e) { note(`handover: the kept snapshot of worker ${i} not let go (${(e as Error).message}): a later Reuse may offer it again; deleting ${keptOf(op)} lets every kept one go`); }
+  // Used up by this reuse: a failure to let it go is said (a later Reuse could offer it again), never fatal. A large
+  // snapshot's parts are held a day more: the pending enrolment sends them (enrol.mjs sendIdentity).
+  try { (await H()).drop(keptOf(op), i, nowS(), undefined, true); } catch (e) { note(`handover: the kept snapshot of worker ${i} not let go (${(e as Error).message}): a later Reuse may offer it again; deleting ${keptOf(op)} lets every kept one go`); }
 }
 async function keepBack(op: string, i: number, sealed: string, meta: object | null): Promise<void> {
   const h = await H(), t = nowS();
   h.kept(keptOf(op), t, (x) => { x.workers[String(i)] = { ...(meta as KeptEntry | null ?? { id: '', original: '', n: 0, asked: t }), sealed, at: (meta as KeptEntry | null)?.at ?? t, exp: (meta as KeptEntry | null)?.exp ?? t + 90 * 86400 }; });
 }
 /** A kept snapshot opened and checked for worker i placed at rotation n: → its files (enrol --reuse --here). */
-async function openHandover(sealed: string, K: Uint8Array, i: number, n: number, recovery: string, original: string, enrol: Enrol): Promise<HandoverFiles> {
+async function openHandover(op: string, sealed: string, K: Uint8Array, i: number, n: number, recovery: string, original: string, enrol: Enrol): Promise<HandoverFiles> {
   const h = await H(), w = enrol.workerChain(K, i, n, recovery) as unknown as { genesis: Store['genesis']; rotations: Store['rotations'] };
   const snap = h.open(sealed, K, i), b = h.checkSnapshot(snap, { worker: i, original, geneses: [w.genesis, ...w.rotations.map((r) => (r as { next_genesis: Store['genesis'] }).next_genesis)], now: nowS() });
-  return h.filesOf(b, { original });
+  return h.filesOf(b, { original, part: h.keptPart(keptOf(op)) });
 }
 /** Worker i by its index or its name (a live one first, then the last of that name). */
 function workerBy(k: Keeper, v: string, flag: string): number {
@@ -932,10 +940,14 @@ async function retireMain(opPath: string, f: Map<string, string>): Promise<numbe
       got.messages.push(...b.messages); got.events.push(...b.events);
       const r = h.take({ carrier: c, file: kf, K, geneses: genesesOf(l.enrol, K, recovery) });
       for (const x of r.refused) note(`${w.name} did not hand over (${x.check}): ${x.detail}`);
-      for (const x of r.dropped) note(`handover: not taken from ${x.from} (${x.check})`);
+      for (const x of r.dropped) note(`handover: not taken from ${x.from} (${x.check}: ${x.detail})`);
+      if (r.waiting?.includes(i)) note(`${w.name}'s handover came; waiting for its parts`);
       st = h.stateOf(kf, i, nowS());
       if (st.state !== 'asked' || left === 0 || b.offline !== undefined) break;
     }
+    // A large handover's parts came as files: kept beside the handover now, never an inbox message here.
+    const parts = new Set(st.entry?.parts ?? []);
+    if (parts.size) got.messages = got.messages.filter((m) => !((m as { type?: string }).type === 'file' && parts.has(String((m as { sha256?: string }).sha256))));
     if (st.state === 'ready') note(`${w.name} (worker ${i}) retired and handed over: its state is kept sealed here for 90 days, and that copy stopped acting as ${w.original}. Reuse it: sigelo-agent enrol --reuse ${i} --name <new name>`);
     else if (st.state === 'asked') note(`${w.name} (worker ${i}) retired; its handover has not come within ${wait} s (it answers while its watch or host runs, or with sigelo-agent enrol --hand-over there). Later: sigelo-agent enrol --retire ${i} again. Reused before it comes: key only, rotation ${w.n + 1}`);
     else note(`${w.name} (worker ${i}) retired without a handover: when it is reused, its contacts must pair again`);
@@ -944,34 +956,61 @@ async function retireMain(opPath: string, f: Map<string, string>): Promise<numbe
   } finally { putBack(heldPath(opPath), got); await c.stop(); }
 }
 /** enrol --revoke <i|name>: compromised. Its pending enrolment dropped, its contact forgotten for good, its handover let go,
- *  the index never placed again (as the app's Revoke). */
+ *  the index never placed again (as the app's Revoke); and its next key published (enrol.mjs revokeRotation: rotation n+1
+ *  at its relay, so key n is superseded there). Revoked already, its rotation not published (the relay was not reached,
+ *  or an earlier release revoked it): published now. */
 async function revokeMain(opPath: string, v: string): Promise<number> {
   checkOperator(opPath);
   holderFor(opPath, 'enrol --revoke');
   await (await import('./sigelo-agent-device.ts')).seatGate(opPath, 'enrol --revoke');
   const k = readKeeper(opPath), i = workerBy(k, v, '--revoke'), w = k.workers[i]!;
-  if (w.revoked !== undefined) throw Object.assign(new Error(`enrol --revoke: ${w.name} (worker ${i}) is revoked already`), { check: 'revoked', brief: true });
+  if (w.revoked !== undefined && w.published !== undefined) throw Object.assign(new Error(`enrol --revoke: ${w.name} (worker ${i}) is revoked already, and its rotation ${w.n} was published`), { check: 'revoked', brief: true });
   if (w.placed === 'device') throw Object.assign(new Error(`enrol --revoke: ${w.name} is a device: sigelo-agent device revoke ${w.name} (it is told to delete its keys)`), { check: 'device', brief: true });
+  const again = w.revoked !== undefined;
   const l = await libs(), file = l.enrol.enrolPath(opPath), c = carrierFor(l.lib, opPath);
-  let forgot: string | null = null;
+  let forgot: string | null = null, rot: RevokeRotation;
   try {
-    const open_ = l.enrol.pending(file, nowS(), (x) => Object.entries(x.issued).filter(([, e]) => e.i === i && !e.done));
-    for (const [id, e] of open_) {
-      if (e.short_hash) { try { await (c as unknown as { cancelInvite(h: string, o: object): Promise<unknown> }).cancelInvite(e.short_hash, { relay: e.relay }); } catch {} }
-      const temp = e.temp ?? (c as unknown as { answeredBy(n: string): string | null }).answeredBy(id);
-      if (temp) { try { await l.enrol.tellCancelled?.(c, temp); } catch {} try { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(temp); } catch {} }
-      l.enrol.pending(file, nowS(), (x) => { delete x.issued[id]; });
+    if (!again) {
+      const open_ = l.enrol.pending(file, nowS(), (x) => Object.entries(x.issued).filter(([, e]) => e.i === i && !e.done));
+      for (const [id, e] of open_) {
+        if (e.short_hash) { try { await (c as unknown as { cancelInvite(h: string, o: object): Promise<unknown> }).cancelInvite(e.short_hash, { relay: e.relay }); } catch {} }
+        const temp = e.temp ?? (c as unknown as { answeredBy(n: string): string | null }).answeredBy(id);
+        if (temp) { try { await l.enrol.tellCancelled?.(c, temp); } catch {} try { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(temp); } catch {} }
+        l.enrol.pending(file, nowS(), (x) => { delete x.issued[id]; });
+      }
+      const contact = (c.contacts().contacts as { did: string; revoked: boolean; chain?: string[] }[]).find((x) => !x.revoked && (x.chain ?? [x.did]).includes(w.original));
+      if (contact) { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(contact.did); forgot = contact.did; }
+      // Revoked before its rotation goes: a failure below leaves it revoked (never placed again), its rotation for later.
+      const t0 = nowS();
+      writeKeeper(opPath, (x) => { if (x.workers[i]) { x.workers[i]!.revoked = t0; delete x.workers[i]!.retired; } });
+      (await H()).drop(keptOf(opPath), i, t0);
     }
-    const contact = (c.contacts().contacts as { did: string; revoked: boolean; chain?: string[] }[]).find((x) => !x.revoked && (x.chain ?? [x.did]).includes(w.original));
-    if (contact) { await (c as unknown as { forget(d: string): Promise<unknown> }).forget(contact.did); forgot = contact.did; }
+    // Its next key, published at its relay: n+1 once (a second try publishes the same rotation).
+    const { K, recovery } = rootOf(k), att = w.attestation as unknown as { body?: { iss?: string; claims?: { relay?: string } } } | undefined;
+    const relay = att?.body?.claims?.relay ?? (c as unknown as { relay: string }).relay, s = load(opPath);
+    const n = w.rotated !== undefined ? w.n - 1 : w.n;
+    try {
+      rot = await (l.enrol as unknown as { revokeRotation(o: object): Promise<RevokeRotation> }).revokeRotation({ carrier: c, keeper: { K, recovery }, i, n, relay, base: `${opPath.replace(/\.json$/, '')}.revoke-${i}`,
+        ...(att?.body?.iss === did(s.genesis) || att?.body?.iss === did(head(s)) ? { attestation: w.attestation, issuer: head(s) } : {}) });
+    } catch (e) { rot = { n: n + 1, did: '', published: false, check: (e as { check?: string }).check ?? 'rotation', detail: (e as Error).message }; }
   } finally { await c.stop(); }
   const t = nowS();
-  writeKeeper(opPath, (x) => { if (x.workers[i]) { x.workers[i]!.revoked = t; delete x.workers[i]!.retired; } });
-  (await H()).drop(keptOf(opPath), i, t);
-  note(`${w.name} (worker ${i}) revoked: forgotten here for good, and its index is never placed again. Places that checked it see it as yours until ${until(w.until ?? w.attestation?.body.exp ?? t)}${w.retired !== undefined ? '; it was retired, its kept handover let go' : ''}. A thief that rotated its key first: recover it offline (ENROL.md "Restore, rotate")`);
-  out({ worker: i, name: w.name, revoked: t, forgot, attested_until: w.until ?? w.attestation?.body.exp ?? null });
+  writeKeeper(opPath, (x) => {
+    const y = x.workers[i];
+    if (!y) return;
+    // The roster's key is the next one now (n+1, its DID), published or not: a retry publishes the same.
+    if (rot.did !== '') { y.n = rot.n; y.did = rot.did; y.rotated = t; }
+    if (rot.published) { y.published = t; delete y.publish; } else y.publish = { check: rot.check!, detail: rot.detail! };
+  });
+  const said = rot.published
+    ? `its next key (rotation ${rot.n}) is published at ${rot.relay}: a login there with the old key is refused, and a contact or verifier shown it sees the old key superseded`
+    : `its next key (rotation ${rot.n}) is not published yet (${rot.check}: ${rot.detail}); sigelo-agent enrol --revoke ${i} again publishes it`;
+  if (again) note(`${w.name} (worker ${i}) is revoked: ${said}`);
+  else note(`${w.name} (worker ${i}) revoked: forgotten here for good, and its index is never placed again; ${said}. Places that checked it see it as yours until ${until(w.until ?? w.attestation?.body.exp ?? t)}${w.retired !== undefined ? '; it was retired, its kept handover let go' : ''}. A thief that rotated its key first: recover it offline (ENROL.md "Restore, rotate")`);
+  out({ worker: i, name: w.name, revoked: w.revoked ?? t, forgot, attested_until: w.until ?? w.attestation?.body.exp ?? null, rotation: { n: rot.n, did: rot.did || null, published: rot.published, ...(rot.published ? {} : { check: rot.check }), ...(rot.bundle && { bundle: rot.bundle }) } });
   return 0;
 }
+interface RevokeRotation { n: number; did: string; relay?: string; published: boolean; check?: string; detail?: string; bundle?: object }
 /** enrol --reuse <i|name>: a retired worker placed again, the same DID; with its handover when kept (no rotation unless
  *  --rotate), else key only at rotation n+1 (the old copy may still run). */
 async function reuseMain(opPath: string, f: Map<string, string>): Promise<number> {

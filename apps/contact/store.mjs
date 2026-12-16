@@ -4,7 +4,7 @@
 // a rotation keeps the contact and a recovery still beats a thief (SPEC §7.1).
 //   { v, self, invites: { nonce: { secret, exp, name, peer, relay, short?, short_exp?, renew? } },
 //              accepts: { answer id: { secret, code_did, exp, name, relay, kem_sk, as, named?, tier? } },
-//              contacts: { original DID: { name, did, current_did, current_key, revoked, chain, rotations, relay, pair_key, re_pair?,
+//              contacts: { original DID: { name, did, current_did, current_key, genesis?, revoked, chain, rotations, relay, pair_key, re_pair?,
 //                                          tier, tier_by, operator_exp?, link?, presence?, kin? } },
 //              preset?: { original DID: tier },
 //              renew?: { series id: { name, ttl, relay, n, used: [{ short, did, name, at }], due?, claim?, retry?, error? } } }
@@ -35,6 +35,9 @@
 // presence: true when the owner lets this contact see whether this agent is online (setPresence; off
 // by default, THREAT-MODEL §2.17). An own agent (ours, or tier own) always sees it: presenceOf.
 // Kept by a re-pair, a merge and a rename, as the tier is.
+// blocked: unix seconds, since when this contact is blocked (setBlocked; absent: not blocked). The contact stays,
+// its history stays; every carrier of this identity drops what it sends (carrier.mjs "Blocked contacts") and a pairing
+// with it is refused (admit, check blocked). Kept by a re-pair, a merge and a rename, as the tier is.
 // short, short_exp: the short code parked for an invite of mine (carrier.mjs invite) and the relay's
 // exp of it, so a cancel by the short code finds the invite and the state shows it. renew (an invite's
 // series id, and the series in `renew`): a one-person code that renews itself:
@@ -65,7 +68,7 @@ export const NAME_MAX = 64;
 // Renewing codes: seconds a process's claim on a due series holds; the codes used kept per series.
 export const RENEW_CLAIM = 120, RENEW_USED = 10;
 // What a record keeps of its tier through admit (a re-pair, a merged notice).
-const TIER_KEYS = ['tier', 'tier_by', 'operator_exp', 'link', 'presence', 'kin'];
+const TIER_KEYS = ['tier', 'tier_by', 'operator_exp', 'link', 'presence', 'kin', 'blocked'];
 // A recovery key used and replaced still governs every node up to its retirement (SPEC §7.2), and
 // no offline verifier tells its thief from its owner (THREAT-MODEL §2.5a). A known contact's record
 // remembers: its chain holds the recovery rotation that retired the key. → commitment → JCS of that
@@ -172,6 +175,21 @@ export class Contacts {
     if (allow) c.presence = true; else delete c.presence;
     this.save();
     return { did: c.did, name: c.name, presence: this.presenceOf(c, now) };
+  }
+
+  /** Whether record c is blocked (its blocked mark, unix seconds). */
+  blockedOf(c) { return Number.isSafeInteger(c?.blocked) && c.blocked > 0; }
+
+  /**
+   * Block a contact (a name or any DID of its chain), or not (on false). Blocked: what it sends is
+   * dropped by every carrier of this identity, a pairing with it refused; it stays a contact. → { did, name, blocked }.
+   */
+  setBlocked(who, on, now) {
+    if (typeof on !== 'boolean') fail('blocked', 'on: true or false');
+    const c = this.#find(who);
+    if (on && !this.blockedOf(c)) c.blocked = Math.max(1, Math.floor(now)); else if (!on) delete c.blocked;
+    this.save();
+    return { did: c.did, name: c.name, blocked: this.blockedOf(c) };
   }
 
   /**
@@ -525,6 +543,8 @@ export class Contacts {
     if (held.length > 1) fail('original_did', `the chain runs through ${held.length} contacts: ${held.map((c) => c.did).join(', ')}`);
     const prior = held[0], old = relinking ? undefined : prior;
     if (!old && name === null) fail('not_contact', `${r.chain[0]} is not a contact; this code was for a known contact only`);
+    // A pairing (named) with a blocked contact: refused; the carrier drops it unanswered (carrier.mjs "Blocked contacts").
+    if (old && name !== null && this.blockedOf(old)) fail('blocked', `${old.name} is blocked here: unblock first`);
     let rotations = bundle.rotations;
     if (prior) {
       // A thief with an old copy of a retired recovery key signs a recovery from a node before its
@@ -550,7 +570,7 @@ export class Contacts {
     const kept = old ? Object.fromEntries(TIER_KEYS.filter((k) => Object.hasOwn(old, k)).map((k) => [k, old[k]])) : {};
     const pre = !old && TIERS.includes(this.s.preset?.[r.chain[0]]) ? { tier: this.s.preset[r.chain[0]], tier_by: 'owner' } : {};
     if (this.s.preset) delete this.s.preset[r.chain[0]];
-    const c = { name: old?.name ?? this.freeName(name, r.chain[0]), did: r.chain[0], current_did: r.did, current_key: keyOf(bundle, rotations, r.did), revoked: false, chain: r.chain, rotations, ...kept, ...pre, ...fields };
+    const c = { name: old?.name ?? this.freeName(name, r.chain[0]), did: r.chain[0], current_did: r.did, current_key: keyOf(bundle, rotations, r.did), genesis: bundle.genesis, revoked: false, chain: r.chain, rotations, ...kept, ...pre, ...fields };
     if (fields.tier !== undefined && !TIERS.includes(fields.tier)) fail('tier', `a tier is ${TIERS.join(', ')}`);
     this.s.contacts[c.did] = c;
     // Attestations the bundle carried (none at a pairing today: chains only), then the tier.

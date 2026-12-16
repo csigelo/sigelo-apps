@@ -20,6 +20,12 @@
  *   macOS    a LaunchAgent, ~/Library/LaunchAgents/io.sigelo.watch.<tag>.plist (RunAtLoad, KeepAlive), loaded
  *            with `launchctl bootstrap gui/<uid>`
  *   Windows  not automated: the schtasks command to run once (ONLOGON), printed
+ * At boot (HOSTING.md "Survives a reboot"; the default with --host, --boot for watch, --no-boot: at login only): the key must be
+ * readable with nobody at the keyboard (keyAtBoot: a plain file, a sealed one with SIGELO_IDENTITY_PASSPHRASE_FILE, the key agent;
+ * the OS keychain refused at install, the way out said); Linux: lingering on (loginctl enable-linger, else the root command
+ * said; an app qube: the /rw/config/rc.local line), the unit's restart backoff RESTART_S growing to RESTART_MAX_S, never given up;
+ * macOS: the LaunchAgent runs at login, --print-daemon prints a LaunchDaemon (at boot, sudo, no login keychain); Windows: the task
+ * ONSTART as the user with its password (/RU, /RP). `service doctor` checks it all, one line each with its fix.
  * Parked (ENROL.md "Retire, reuse"): a worker handed over to its operator makes watch and host exit HANDED_OVER_EXIT (20)
  * with one line; the unit stays stopped. systemd: RestartPreventExitStatus and SuccessExitStatus 20 (inactive, not failed);
  * launchd cannot except an exit code, so KeepAlive is PathState: alive while <identity>.handed-over is absent (watch writes
@@ -51,9 +57,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
-import { duration, lockHolder } from './sigelo-agent-contact.ts';
+import { contactLib, duration, lockHolder } from './sigelo-agent-contact.ts';
 import { notFound, spawnArgs, which } from './sigelo-agent-exec.ts';
 import { identityPath } from './sigelo-agent.ts';
 import { HANDED_OVER_EXIT, handedOverOf, parkedPath } from './sigelo-agent-handover.ts';
@@ -72,9 +78,13 @@ const note = (s: string): void => { process.stderr.write(`sigelo-agent: ${s}\n`)
 const say = (s: string): void => { process.stdout.write(`${s}\n`); };
 
 /** What the service runs: node, this CLI, watch for `identity` spooling to `spool`; the environment it keeps. */
-export interface Plan { node: string; cli: string; identity: string; spool: string; env: Record<string, string>; host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string }
+/** boot: started at boot, before anyone logs in (the default for --host; --boot for watch, --no-boot for a host): see bootOf.
+ *  keyAgent: the key rests with the key agent (KEYS.md): a systemd unit wants and follows sigelo-key-agent.service. */
+export interface Plan { node: string; cli: string; identity: string; spool: string; env: Record<string, string>; host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string; boot?: boolean; keyAgent?: boolean }
 // The variables a watcher needs as this shell has them (the relay, the key's provider); never a secret.
-const KEPT = ['SIGELO_RELAY', 'SIGELO_RELAY_ENDPOINTS', 'SIGELO_RELAY_TRANSPORT', 'SIGELO_SHORT_RELAY', 'SIGELO_KEY_PROVIDER', 'SIGELO_KEY_AGENT', 'SIGELO_NAME', 'HTTPS_PROXY', 'NO_PROXY'];
+// SIGELO_IDENTITY_PASSPHRASE_FILE and SIGELO_SDK_DIR are paths (a sealed key's passphrase file, the SDK's directory), never the
+// secret itself: SIGELO_IDENTITY_PASSPHRASE is never written into a unit.
+const KEPT = ['SIGELO_RELAY', 'SIGELO_RELAY_ENDPOINTS', 'SIGELO_RELAY_TRANSPORT', 'SIGELO_SHORT_RELAY', 'SIGELO_KEY_PROVIDER', 'SIGELO_KEY_AGENT', 'SIGELO_IDENTITY_PASSPHRASE_FILE', 'SIGELO_SDK_DIR', 'SIGELO_NAME', 'HTTPS_PROXY', 'NO_PROXY'];
 export function planFor(identity: string, spool?: string, env: NodeJS.ProcessEnv = process.env, cli = process.argv[1] ?? '', o: { host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string } = {}): Plan {
   const id = resolve(identity);
   const kept = Object.fromEntries([...KEPT, ...(o.host ? ['PATH'] : [])].filter((k) => typeof env[k] === 'string' && env[k] !== '').map((k) => [k, env[k]!]));
@@ -97,11 +107,17 @@ const what = (p: Plan): string => (p.host ? `sigelo-agent host ${p.host}` : 'sig
 
 // systemd: a word with a space, a quote or a backslash in double quotes, escaped; % doubled (a specifier otherwise).
 const sdWord = (w: string): string => { const t = w.replace(/%/g, '%%'); return /[\s"\\]/.test(t) ? `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : t; };
-/** The systemd user unit. */
+/** The restart backoff of a unit: RESTART_S, growing in RESTART_STEPS to RESTART_MAX_S (systemd 254 and later; an older one
+ *  ignores the two keys with a warning and keeps RESTART_S). */
+export const RESTART_STEPS = 5, RESTART_MAX_S = 300;
+/** The systemd user unit. network-online.target is the system's: a user manager may not order against it, so the program waits
+ *  for the network itself (the carrier retries with its backoff); the lines stay for a manager that does. StartLimitIntervalSec=0:
+ *  never given up on. With the key agent: it wants and follows sigelo-key-agent.service (KEYS.md). */
 export function unitOf(p: Plan): string {
-  return ['[Unit]', `Description=sigelo: receive your owner's messages (${what(p)})`, 'Wants=network-online.target', 'After=network-online.target', '',
+  const ka = p.keyAgent ? ['Wants=sigelo-key-agent.service', 'After=sigelo-key-agent.service'] : [];
+  return ['[Unit]', `Description=sigelo: receive your owner's messages (${what(p)})`, 'Wants=network-online.target', 'After=network-online.target', ...ka, 'StartLimitIntervalSec=0', '',
     '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${argsOf(p).map(sdWord).join(' ')}`,
-    'Restart=always', `RestartSec=${RESTART_S}`, `RestartPreventExitStatus=${HANDED_OVER_EXIT}`, `SuccessExitStatus=${HANDED_OVER_EXIT}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
+    'Restart=always', `RestartSec=${RESTART_S}`, `RestartSteps=${RESTART_STEPS}`, `RestartMaxDelaySec=${RESTART_MAX_S}`, `RestartPreventExitStatus=${HANDED_OVER_EXIT}`, `SuccessExitStatus=${HANDED_OVER_EXIT}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
 }
 /** A unit read back: its ExecStart words and its Environment, as systemd splits them (the subset unitOf writes). */
 export function parseUnit(text: string): { exec: string[]; env: Record<string, string>; restart: string | null; wanted: string | null; prevent: string | null } {
@@ -124,15 +140,17 @@ export function parseUnit(text: string): { exec: string[]; env: Record<string, s
   return { exec, env, restart, wanted, prevent };
 }
 const xml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-/** The macOS LaunchAgent. */
-export function plistOf(p: Plan, label = namesOf(p.identity).label): string {
+/** The macOS LaunchAgent (at login); daemon: the LaunchDaemon variant (at boot, no login: /Library/LaunchDaemons, run as that
+ *  user, HOME set; installed by a human with sudo, daemonSteps). */
+export function plistOf(p: Plan, label = namesOf(p.identity).label, daemon?: { user: string; home: string }): string {
   const str = (s: string): string => `<string>${xml(s)}</string>`;
+  const env = daemon ? { HOME: daemon.home, ...p.env } : p.env;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key>${str(label)}
-  <key>ProgramArguments</key><array>${argsOf(p).map(str).join('')}</array>
-  <key>EnvironmentVariables</key><dict>${Object.entries(p.env).map(([k, v]) => `<key>${xml(k)}</key>${str(v)}`).join('')}</dict>
+${daemon ? `  <key>UserName</key>${str(daemon.user)}\n` : ''}  <key>ProgramArguments</key><array>${argsOf(p).map(str).join('')}</array>
+  <key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k, v]) => `<key>${xml(k)}</key>${str(v)}`).join('')}</dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>PathState</key><dict><key>${xml(parkedPath(p.identity))}</key><false/></dict></dict>
   <key>ThrottleInterval</key><integer>${RESTART_S}</integer>
@@ -140,8 +158,14 @@ export function plistOf(p: Plan, label = namesOf(p.identity).label): string {
 </dict></plist>
 `;
 }
-/** Windows: the command to run once (not run here: a scheduled task's quoting and rights are the human's to check). */
-export const schtasksOf = (p: Plan, task = namesOf(p.identity).task): string => `schtasks /Create /SC ONLOGON /RL LIMITED /TN ${task} /TR "${argsOf(p).map((a) => (/\s/.test(a) ? `\\"${a}\\"` : a)).join(' ')}"`;
+/** The LaunchDaemon's file and the commands that put it in place (sudo: the human's), after the LaunchAgent is gone. */
+export const daemonSteps = (label: string, uid: number): string[] => [`launchctl bootout gui/${uid}/${label}; rm -f ~/Library/LaunchAgents/${label}.plist`,
+  `sudo cp ${label}.plist /Library/LaunchDaemons/ && sudo chown root:wheel /Library/LaunchDaemons/${label}.plist && sudo chmod 644 /Library/LaunchDaemons/${label}.plist`,
+  `sudo launchctl bootstrap system /Library/LaunchDaemons/${label}.plist`];
+/** Windows: the command to run once (not run here: a scheduled task's quoting and rights are the human's to check). boot: at
+ *  startup as this user, whether logged on or not (/RU, /RP: schtasks asks the password once, so the task may run without a
+ *  logon); else at logon. */
+export const schtasksOf = (p: Plan, task = namesOf(p.identity).task, user?: string): string => `schtasks /Create ${p.boot ? `/SC ONSTART /RU ${/\s/.test(user ?? '') ? `"${user}"` : user ?? '%USERNAME%'} /RP` : '/SC ONLOGON'} /RL LIMITED /TN ${task} /TR "${argsOf(p).map((a) => (/\s/.test(a) ? `\\"${a}\\"` : a)).join(' ')}"`;
 
 const platformOf = (): 'linux' | 'darwin' | 'win32' | 'other' => { const p = process.env['SIGELO_SERVICE_OS'] || process.platform; return ['linux', 'darwin', 'win32'].includes(p) ? p as 'linux' | 'darwin' | 'win32' : 'other'; };
 const unxml = (s: string): string => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
@@ -203,6 +227,46 @@ function run(cmd: string, args: string[]): { ok: boolean; out: string } {
 }
 /** A read-only question to systemctl, launchctl or schtasks: its output, '' when it fails or in a dry run (nothing run). */
 const ask = (cmd: string, args: string[]): string => { if (dry()) return ''; const r = run(cmd, args); return r.ok ? r.out : ''; };
+/** The same, its output whatever its exit (systemctl is-enabled says "disabled" with exit 1). */
+const askAny = (cmd: string, args: string[]): string => (dry() ? '' : run(cmd, args).out);
+
+// ---- at boot (HOSTING.md "Survives a reboot"): the key readable with nobody at the keyboard, linger, the checks of `service doctor`.
+/**
+ * Whether the identity's key can be read with nobody at the keyboard, by the unit's environment (env): a plain key file, yes;
+ * a sealed file, only with SIGELO_IDENTITY_PASSPHRASE_FILE (a path the unit keeps; the passphrase itself is never written);
+ * the OS keychain, no (it stays locked, or asks, until someone logs in); the key agent, when its socket answers is for the
+ * doctor to see (agent: true). fix: the exact way out.
+ */
+export function keyAtBoot(identity: string, env: Record<string, string | undefined>): { ok: boolean; line: string; fix?: string; agent?: boolean } {
+  let st: { secret?: unknown; provider?: unknown };
+  try { st = JSON.parse(readFileSync(identity, 'utf8')) as typeof st; } catch (e) { return { ok: false, line: `${identity} cannot be read (${(e as Error).message})`, fix: 'check the path and its owner' }; }
+  const sec = st.secret, prov = typeof sec === 'string' ? 'file' : (sec as { provider?: unknown } | null)?.provider;
+  if (prov === 'file' && typeof sec === 'string') return { ok: true, line: 'a plain key file: read at boot' };
+  if (prov === 'file' && (sec as { v?: unknown }).v === 'sigelo-seal/1') {
+    const f = env['SIGELO_IDENTITY_PASSPHRASE_FILE'];
+    if (f && existsSync(f)) return { ok: true, line: `sealed, its passphrase read from ${f} at boot` };
+    return { ok: false, line: f ? `sealed, and its passphrase file ${f} is not there` : 'sealed under a passphrase the unit cannot give (SIGELO_IDENTITY_PASSPHRASE is never written into a unit)',
+      fix: 'put the passphrase in a file only you can read (chmod 600), then install again with SIGELO_IDENTITY_PASSPHRASE_FILE=<that file> set' };
+  }
+  // Windows' DPAPI opens for a task that keeps the user's password (schtasks /RP): the profile loads with it, nobody typing.
+  if (prov === 'keychain' && (sec as { store?: unknown }).store === 'dpapi') return { ok: true, line: 'sealed by Windows (DPAPI): read at boot by a task that keeps your password (/RP)' };
+  if (prov === 'keychain') return { ok: false, line: 'in the OS keychain, which stays locked (or asks) until someone logs in',
+    fix: 'move it to the key agent (sigelo-key-agent install-unit --store-plain, then sigelo-agent keys to-agent) or to a plain 0600 file (sigelo-agent keys unwrap --plain), then install again; or --no-boot: at login only' };
+  if (prov === 'agent') return { ok: true, agent: true, line: 'held by the key agent: it must start at boot too' };
+  return { ok: false, line: `an unknown key provider (${JSON.stringify(prov)})`, fix: 'sigelo-agent keys status' };
+}
+const userOf = (): string => { try { return process.env['USER'] || process.env['USERNAME'] || userInfo().username; } catch { return process.env['USER'] ?? 'me'; } };
+/** Linux: the user's lingering (its user manager runs from boot, before and without a login): 'yes', 'no', or '' unknown. */
+export function lingerOf(user = userOf()): string {
+  const v = ask('loginctl', ['show-user', user, '-p', 'Linger', '--value']).split('\n')[0]!.trim();
+  if (v === 'yes' || v === 'no') return v;
+  return existsSync(join('/var/lib/systemd/linger', user)) ? 'yes' : '';
+}
+/** Qubes OS: an app qube (its root, /var/lib/systemd/linger with it, comes back from the template at each start). */
+export const appQube = (): boolean => process.env['SIGELO_SERVICE_QUBE'] === '1' || (process.env['SIGELO_SERVICE_QUBE'] !== '0' && existsSync('/run/qubes/this-is-appvm'));
+/** The line for /rw/config/rc.local (run as root at each start of an app qube) that turns lingering on again. */
+export const rcLocalLine = (user = userOf()): string => `loginctl enable-linger ${user}`;
+const RC_LOCAL = (): string => process.env['SIGELO_SERVICE_RC_LOCAL'] || '/rw/config/rc.local';
 
 /** The legacy install (fixed names, before one unit per identity) and whether it runs `identity`. mine: its unit, plist or
  *  task names this identity file (by --identity, SIGELO_IDENTITY or the default path), or, its file not found, systemd
@@ -336,13 +400,94 @@ function uiMain(sub: string, path: string, os: 'linux' | 'darwin' | 'win32' | 'o
   return 0;
 }
 
-export const USAGE = `service install [--spool <dir>] [--host claude|acp [--cwd <dir>] [--folders <dir>] [--dangerously-skip-permissions] [--quiet-progress] [--others data] [--start-timeout <s|5m>]] [-- <agent command…>] | service status | service remove
+/**
+ * `service doctor`: what a reboot needs, one line a check, "ok", "FIX" (with the fix) or "--" (said, not wrong): this identity's
+ * unit installed and enabled; lingering (Linux; an app qube: the rc.local line too); the key readable at boot (by the unit's own
+ * environment); host claude: the SDK loads, Claude's login; the relay reached. → 0 when nothing needs a fix, else 1.
+ */
+async function doctor(p0: Plan, os: string, u: { name: string; file: string }, n: { unit: string; label: string; task: string }, uid: number): Promise<number> {
+  const out: string[] = [];
+  let bad = 0;
+  const line = (state: 'ok' | 'FIX' | '--', what: string, s: string): void => { if (state === 'FIX') bad++; out.push(`${state === 'ok' ? 'ok  ' : state === 'FIX' ? 'FIX ' : '--  '} ${what}: ${s}`); };
+  // The unit as written: what it runs and its environment (the key is read with that, not this shell's).
+  let runs = '', env: Record<string, string | undefined> = { ...process.env };
+  if (os === 'linux' || os === 'darwin') {
+    const r = readOf(u.file);
+    if (r === null) line('FIX', 'unit', `none for ${p0.identity} (${u.file}): sigelo-agent service install --host claude --cwd <dir>`);
+    else {
+      runs = runsOf(r.exec); env = { ...process.env, ...r.env };
+      if (os === 'linux') {
+        const en = askAny('systemctl', ['--user', 'is-enabled', u.name]).split('\n')[0]!.trim();
+        if (en === 'enabled') line('ok', 'unit', `${u.name} enabled (${runs})`);
+        else line('FIX', 'unit', `${u.name} is ${en || 'not enabled'}: systemctl --user enable --now ${u.name}`);
+      } else {
+        const ld = run('launchctl', ['print', `gui/${uid}/${u.name}`]).ok;
+        line(ld ? 'ok' : 'FIX', 'unit', ld ? `${u.name} loaded (${runs}); a LaunchAgent starts at login (at boot: --print-daemon)` : `${u.name} not loaded: launchctl bootstrap gui/${uid} ${u.file}`);
+      }
+    }
+  } else if (os === 'win32') {
+    const x = ask('schtasks', ['/Query', '/TN', n.task, '/XML']);
+    if (!x.includes('<Exec>')) line('FIX', 'unit', `no task ${n.task}: sigelo-agent service install --host claude prints the command`);
+    else {
+      const boot = x.includes('<BootTrigger>');
+      const a = unxml(/<Arguments>([\s\S]*?)<\/Arguments>/.exec(x)?.[1] ?? '');
+      runs = /\bhost (claude|acp)\b/.exec(a)?.[0] ?? 'watch';
+      line(boot ? 'ok' : 'FIX', 'unit', boot ? `task ${n.task} at startup (${runs})` : `task ${n.task} starts at logon only: install again (it prints the startup task)`);
+    }
+  } else line('--', 'unit', 'no service manager known here: start sigelo-agent yourself');
+  if (os === 'linux') {
+    const me = userOf(), lg = lingerOf(me);
+    if (lg === 'yes') line('ok', 'linger', `on for ${me}: the unit starts at boot, before anyone logs in`);
+    else line('FIX', 'linger', `${lg === 'no' ? 'off' : 'not known'} for ${me}: sudo loginctl enable-linger ${me}`);
+    if (appQube()) {
+      let rc = '';
+      try { rc = readFileSync(RC_LOCAL(), 'utf8'); } catch {}
+      const has = rc.split('\n').some((l) => l.trim() === rcLocalLine(me) || l.trim().startsWith(`${rcLocalLine(me)} `));
+      line(has ? 'ok' : 'FIX', 'qubes', has ? `${RC_LOCAL()} turns lingering on at each start` : `an app qube resets lingering at each start: add "${rcLocalLine(me)}" to ${RC_LOCAL()} (as root)`);
+    }
+  }
+  const k = keyAtBoot(p0.identity, env);
+  if (!k.ok) line('FIX', 'key', `${k.line}: ${k.fix}`);
+  else if (k.agent) {
+    const sock = env['SIGELO_KEY_AGENT'];
+    const en = os === 'linux' ? askAny('systemctl', ['--user', 'is-enabled', 'sigelo-key-agent.service']).split('\n')[0]!.trim() : '';
+    if (!sock) line('FIX', 'key', `${k.line}, and the unit has no SIGELO_KEY_AGENT: install again with it set`);
+    else if (os === 'linux' && en !== 'enabled') line('FIX', 'key', `${k.line}: sigelo-key-agent install-unit --store-plain && systemctl --user enable --now sigelo-key-agent`);
+    else line('ok', 'key', `${k.line} (${sock})`);
+  } else line('ok', 'key', k.line);
+  if (runs === 'host claude') {
+    const H = await import('./sigelo-agent-host.ts');
+    const at = await H.sdkWhere(H.SDK_MODULE, H.sdkDir({ ...process.env, ...env } as NodeJS.ProcessEnv));
+    line(at !== null ? 'ok' : 'FIX', 'sdk', at !== null ? `the Claude Agent SDK loads (${at})` : 'the Claude Agent SDK does not load: sigelo-agent sdk install (the unit\'s --install-sdk tries it at each start too)');
+    const st = await H.claudeAuthStatus();
+    line('--', 'login', st.state === 'signed_in' ? `Claude is signed in${st.account ? ` (${st.account})` : ''}` : st.state === 'signed_out'
+      ? 'Claude is not signed in here: after the start your app gets one message and its Sign in' : 'claude auth status did not answer (claude not on this PATH?)');
+  }
+  // The relay: its HTTPS address answers (any status: the network and the relay are there).
+  const { lib } = await contactLib();
+  let relay = env['SIGELO_RELAY'] || lib.DEFAULT_RELAY, url = '';
+  try { url = lib.endpointOf(relay, env['SIGELO_RELAY_ENDPOINTS'] ? JSON.parse(env['SIGELO_RELAY_ENDPOINTS']) as object : {}).http; } catch (e) { relay = `${relay} (${(e as Error).message})`; }
+  let why = '';
+  if (url !== '') try { await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(DOCTOR_NET_MS) }); } catch (e) { why = String((e as { cause?: { code?: string } }).cause?.code ?? (e as Error).message); }
+  else why = 'no address';
+  line(why === '' ? 'ok' : 'FIX', 'network', why === '' ? `the relay ${relay} answers (${url})` : `the relay ${relay} does not answer (${why}): check the network here; the host waits for it and retries by itself`);
+  for (const l of out) say(l);
+  if (bad > 0) note(`service doctor: ${bad} to fix before a reboot`);
+  return bad === 0 ? 0 : 1;
+}
+/** How long `service doctor` waits for the relay's answer (ms). */
+export const DOCTOR_NET_MS = 5000;
+
+export const USAGE = `service install [--spool <dir>] [--boot | --no-boot] [--host claude|acp [--cwd <dir>] [--folders <dir>] [--dangerously-skip-permissions] [--quiet-progress] [--others data] [--start-timeout <s|5m>] [--print-daemon]] [-- <agent command…>] | service status | service doctor | service remove
       the listener as a service of this machine, one per identity (systemd user unit sigelo-watch-<tag>; macOS LaunchAgent;
       Windows: the step printed): sigelo-agent watch --spool <dir> --quiet for this identity, restarted always; inbox and
       the MCP read its spool; --host claude: it runs host claude instead (a Claude session in <dir>, default here, fed the
       operator's messages; --folders: the folders the operator's app may pick from, default the home folder); --host acp
       -- <agent command…>: host acp with that agent, its command found on PATH now and written as its full path (--start-timeout passed on); an earlier sigelo-watch (and its timer) running this identity is retired; status lists every
-      sigelo unit here and any two that claim one identity
+      sigelo unit here and any two that claim one identity. --boot (the default with --host; --no-boot: at login only): it starts
+      at boot with nobody logged in (Linux: loginctl enable-linger; Windows: a task at startup; macOS: a LaunchAgent at login,
+      --print-daemon prints the LaunchDaemon for boot); a key only a login can open (the OS keychain) is refused, the way out said.
+      doctor: one line per check (unit enabled, linger, key readable at boot, SDK, Claude's login, the relay reached), each with its fix
 service install --ui | service status --ui | service remove --ui
       your page (sigelo-agent ui) at login, kept served on this machine: systemd user unit, macOS LaunchAgent, Windows
       Startup folder; then sigelo-agent ui opens it in the browser`;
@@ -358,20 +503,27 @@ export async function main(path: string, rest: string[]): Promise<number> {
   // --host acp: the agent's command is everything after the first --.
   const dd = args.indexOf('--'), more = dd >= 0 ? args.slice(0, dd) : args, agent = dd >= 0 ? args.slice(dd + 1) : undefined;
   const f: Record<string, string> = {};
-  let skip = false, quietProgress = false;
+  let skip = false, quietProgress = false, bootFlag: boolean | null = null, printDaemon = false;
   for (let i = 0; i < more.length; i += 2) {
     const k = more[i]!, v = more[i + 1];
     if (k === '--dangerously-skip-permissions' && sub === 'install' && !skip) { skip = true; i--; continue; }
     if (k === '--quiet-progress' && sub === 'install' && !quietProgress) { quietProgress = true; i--; continue; }
+    if ((k === '--boot' || k === '--no-boot') && sub === 'install' && bootFlag === null) { bootFlag = k === '--boot'; i--; continue; }
+    if (k === '--print-daemon' && sub === 'install' && !printDaemon) { printDaemon = true; i--; continue; }
     if (!['--spool', '--host', '--cwd', '--folders', '--others', '--start-timeout'].includes(k) || v === undefined || f[k] !== undefined || sub !== 'install') { note(`usage: ${USAGE}`); return 2; }
     f[k] = v;
   }
   if (f['--host'] === 'acp' && sub === 'install' && (agent === undefined || agent.length === 0 || agent[0] === '')) { note(`service install --host acp: the agent's command after --: service install --host acp -- <command> [args…]\n${USAGE}`); return 2; }
-  if (!['install', 'status', 'remove'].includes(sub ?? '') || (f['--host'] !== undefined && f['--host'] !== 'claude' && f['--host'] !== 'acp') || (agent !== undefined && f['--host'] !== 'acp') || (f['--others'] !== undefined && !['spool', 'data'].includes(f['--others']))
+  if (!['install', 'status', 'remove', 'doctor'].includes(sub ?? '') || (sub === 'doctor' && more.length > 0) || (printDaemon && bootFlag === false) || (f['--host'] !== undefined && f['--host'] !== 'claude' && f['--host'] !== 'acp') || (agent !== undefined && f['--host'] !== 'acp') || (f['--others'] !== undefined && !['spool', 'data'].includes(f['--others']))
     || ((f['--cwd'] !== undefined || f['--folders'] !== undefined || f['--others'] !== undefined || skip || quietProgress) && f['--host'] === undefined)
     || (f['--start-timeout'] !== undefined && f['--host'] !== 'acp')) { note(`usage: ${USAGE}`); return 2; }
   if (f['--start-timeout'] !== undefined) try { duration(f['--start-timeout'], '--start-timeout'); } catch (e) { note(`service: ${(e as Error).message}`); return 2; }
   const p = planFor(path, f['--spool'], process.env, process.argv[1] ?? '', f['--host'] ? { host: f['--host'] as 'claude' | 'acp', ...(agent && { acp: agent }), cwd: f['--cwd'], folders: f['--folders'], skipPermissions: skip, quietProgress, ...(f['--others'] === 'data' && { others: 'data' as const }), ...(f['--start-timeout'] !== undefined && { startTimeout: f['--start-timeout'] }) } : {}), dir = dirFor(os);
+  // At boot: the default for a host (the operator logs in from the app after a restart), --boot for a watcher; --print-daemon is one.
+  p.boot = bootFlag ?? (p.host !== undefined || printDaemon);
+  if (printDaemon) p.boot = true;
+  const key = existsSync(p.identity) ? keyAtBoot(p.identity, p.env) : null;
+  if (key?.agent) p.keyAgent = true;
   const u = unitFor(dir, os, p.identity), n = namesOf(p.identity), uid = process.getuid?.() ?? 0;
   const short = u.name.replace(/\.service$/, '');
   // Never two units on one identity: the legacy install when it runs this identity, and any other per-identity unit
@@ -387,10 +539,34 @@ export async function main(path: string, rest: string[]): Promise<number> {
     if (os === 'linux' || os === 'darwin') for (const x of unitsIn(dir, os)) if (!x.legacy && x.file !== u.file && same(x.identity, p.identity)) { stop(x.name); drop(x.file); say(`retired ${x.name}: it ran this identity under another spelling of its path (${x.identity})`); out.push(x.name); }
     return out;
   };
+  // Linux at boot: lingering on (asked of loginctl: polkit lets a user set its own on most systems), else the root command said;
+  // the key agent's unit when the key is there; an app qube: the rc.local line (its root comes back from the template).
+  const bootLinux = (): void => {
+    const me = userOf();
+    if (lingerOf(me) === 'yes') say(`linger on for ${me}: it starts at boot, before anyone logs in.`);
+    else {
+      const r = run('loginctl', ['enable-linger', me]);
+      if (r.ok && lingerOf(me) !== 'no') say(`linger turned on (loginctl enable-linger ${me}): it starts at boot, before anyone logs in.`);
+      else say(`To start it at boot, before anyone logs in, run once as root: sudo loginctl enable-linger ${me}`);
+    }
+    if (p.keyAgent && ask('systemctl', ['--user', 'is-enabled', 'sigelo-key-agent.service']).split('\n')[0]!.trim() !== 'enabled')
+      say('The key agent must start at boot too: sigelo-key-agent install-unit --store-plain && systemctl --user enable --now sigelo-key-agent');
+    if (appQube()) say(`Qubes app qube: its root is reset at each start, lingering with it. Add this line to ${RC_LOCAL()} (as root): ${rcLocalLine(me)}`);
+  };
+  if (sub === 'doctor') return doctor(p, os, u, n, uid);
   if (sub === 'install') {
     if (!existsSync(p.identity)) { note(`service: no identity at ${p.identity}: enrol or init first`); return 2; }
     // Handed over (ENROL.md "Retire, reuse"): its unit would only park; not written.
     if (handedOverOf(p.identity)) { note(`service: ${p.identity} was handed over to its operator: another copy runs it now, so nothing is installed (its unit would only stay stopped). To run this DID here again, the operator reuses it (sigelo-agent enrol --reuse, ENROL.md "Retire, reuse")`); return 1; }
+    // At boot nobody is at the keyboard: a key that needs a login or a typed passphrase is refused here, not found out at the next boot.
+    if (p.boot && key !== null && !key.ok) { note(`service: at boot nobody can unlock this identity's key: it is ${key.line}. Fix: ${key.fix}`); return 2; }
+    // The LaunchDaemon (macOS, at boot with nobody logged in): printed, never written here (its place needs sudo).
+    if (printDaemon) {
+      const home = homedir();
+      process.stdout.write(plistOf(p, n.label, { user: userOf(), home }));
+      note(`service: the LaunchDaemon on stdout: save it as ${n.label}.plist, then, the LaunchAgent removed first:\n  ${daemonSteps(n.label, uid).join('\n  ')}\nIt runs at boot as ${userOf()} with nobody logged in: no login keychain (the key: a plain file, a sealed one with SIGELO_IDENTITY_PASSPHRASE_FILE, or the key agent), no GUI session.`);
+      return 0;
+    }
     // --host claude: without the SDK the unit still runs (host keeps the listener, the operator told why); said here.
     if (p.host === 'claude') try { await (await import('./sigelo-agent-host.ts')).loadSdk(); } catch (e) { note(`service: ${(e as Error).message}; the unit runs all the same: until the SDK is there, host claude keeps the listener and tells the operator why`); }
     // The login, as the host reads it (claudeAuthStatus): not signed in is said, never refused.
@@ -408,7 +584,8 @@ export async function main(path: string, rest: string[]): Promise<number> {
       const L = legacyFor(dir, os, p.identity);
       if (L?.mine) say(`First retire the earlier task ${TASK}, it runs this identity: schtasks /End /TN ${TASK}, then schtasks /Delete /TN ${TASK} /F`);
       else if (L) say(`The earlier task ${TASK} is left: ${L.identity ? `it runs another identity (${L.identity})` : 'which identity it runs is not known here'}`);
-      say(`Run this once in a terminal (it starts the listener at each logon), then sign out and in:\n  ${schtasksOf(p, n.task)}`);
+      if (p.boot) say(`Run this once in an administrator Command Prompt (it starts at boot as ${userOf()}, whether you are logged on or not; it asks your Windows password once):\n  ${schtasksOf(p, n.task, process.env['USERDOMAIN'] ? `${process.env['USERDOMAIN']}\\${userOf()}` : userOf())}\nNo restart after a crash until the next boot (schtasks cannot set one): check with sigelo-agent service doctor.`);
+      else say(`Run this once in a terminal (it starts the listener at each logon), then sign out and in:\n  ${schtasksOf(p, n.task)}`);
       say(`Set SIGELO_IDENTITY=${p.identity} for that task if your setup needs it. Check: schtasks /Query /TN ${n.task}`);
       return done();
     }
@@ -425,7 +602,8 @@ export async function main(path: string, rest: string[]): Promise<number> {
       if (again) run('systemctl', ['--user', 'restart', u.name]);
       say(`enabled and started (systemctl --user enable --now ${u.name}).`);
       say(`Check: systemctl --user status ${short}; its log: journalctl --user -u ${short}`);
-      say(`To keep it running after you log out (a server): loginctl enable-linger ${process.env['USER'] ?? '$USER'}`);
+      if (!p.boot) { say(`To keep it running after you log out (a server): loginctl enable-linger ${process.env['USER'] ?? '$USER'}`); return done(); }
+      bootLinux();
       return done();
     }
     writeFileSync(u.file, plistOf(p, u.name), { mode: 0o644 });
@@ -434,6 +612,7 @@ export async function main(path: string, rest: string[]): Promise<number> {
     const r = run('launchctl', ['bootstrap', `gui/${uid}`, u.file]);
     if (!r.ok) { note(`service: launchctl did not load it (${r.out}): load it with launchctl bootstrap gui/${uid} ${u.file}`); return 1; }
     say(`loaded (launchctl bootstrap gui/${uid}). Check: launchctl print gui/${uid}/${u.name}`);
+    if (p.boot) say(`It starts when ${userOf()} logs in (a LaunchAgent). At boot with nobody logged in: the same install with --print-daemon (a LaunchDaemon, sudo; HOSTING.md "Survives a reboot").`);
     return done();
   }
   if (sub === 'status') {

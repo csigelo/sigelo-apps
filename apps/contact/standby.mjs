@@ -5,10 +5,16 @@
 //
 //   const sb = makeStandby({ carrier, self, operator, records: { read() → text | null, write(text) }, seat })
 //   sb.take(msgs)          device messages from the operator (carrier.takeDevices()): mirror → items, sent → answers, sync and
-//                          an inline state → the records; the rest (list, snapshot, …) for the host's device round.
-//                          → { items: [Item], sent: [{ rid, status, id?, check? }], records: n, rest: [msg] }
-//   await sb.send({ to, label?, content })  a message through the seat → { rid, status: 'waiting' } (status 'queued':
-//                          this device is offline; either way the request waits, at the relay or here, for the seat)
+//                          an inline state → the records, topic-done → topics; the rest (list, snapshot, …) for the host's
+//                          device round. → { items: [Item], sent: [{ rid, status, id?, check?, topic? }], topics: [{ rid,
+//                          status, topic?, check?, say? }], records: n, rest: [msg] }
+//   await sb.send({ to, label?, content, topic? })  a message through the seat (topic: in that topic) → { rid, status:
+//                          'waiting' } (status 'queued': this device is offline; either way the request waits, at the relay
+//                          or here, for the seat)
+//   await sb.askTopic({ do, contact, topic?, name?, icon?, on? })  a topic step through the seat (mirror.mjs topic-ask) → { rid }
+// This device knows topics (design/topics.md §2): its syncs and state-asks say topics: 1, and it asks every record once
+// (a state since 0) when it has not said so before, so the seat's topics' records reach a device that upgraded. It knows
+// blocks the same way (blocks: 1, blocks_said): the seat's block/<DID> records say which contacts show "Blocked" here.
 //   await sb.edit(k, val, { after? })  an edit of mine (sync.mjs deviceEdit: agent/* and group/* refused sync_seat_only), sent
 //                          at once; after: the changed record's t, so this edit's t is later even within its second
 //   await sb.fetch(id)     a mirrored file's bytes asked of the seat
@@ -23,7 +29,7 @@ import { DEVICE_LABEL, DEVICE_SEND } from './carrier.mjs';
 import { PHOTO_LABEL, checkPhoto } from './photo.mjs';
 import { VOICE_LABEL, checkVoice } from './voice.mjs';
 import * as SY from './sync.mjs';
-import { fetchMessage, readMirror, readSent, rid as newRid, sendMessage } from './mirror.mjs';
+import { fetchMessage, readMirror, readSent, readTopicDone, rid as newRid, sendMessage, topicAsk } from './mirror.mjs';
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
@@ -34,7 +40,7 @@ export function itemRecord(it, name = null) {
     const c = it.content;
     return { kind: 'group', dir: it.dir, gid: it.group, did: it.contact, name, mid: it.id, label: it.label, iat: it.iat, at: it.at, text: it.cut ? 'A long message: open it on the main device.' : typeof c === 'string' ? c : typeof c?.text === 'string' ? c.text : JSON.stringify(c ?? null) };
   }
-  const base = { did: it.contact, name, mid: it.id, label: it.label, iat: it.iat, at: it.at };
+  const base = { did: it.contact, name, mid: it.id, label: it.label, iat: it.iat, at: it.at, ...(typeof it.topic === 'string' && { topic: it.topic }) };
   const kind = it.dir === 'out' ? 'out' : 'in', out = kind === 'out' ? { id: it.id, status: 'sent' } : {};
   if (it.file) return { kind, ...base, ...out, text: `file ${it.file.name} (${it.file.size} bytes)`, file: { name: it.file.name, size: it.file.size, sha256: it.file.sha256, via: 'mirror', transfer: null }, fetch: it.file.id };
   if (it.cut) return { kind, ...base, ...out, text: 'A long message: open it on the main device.' };
@@ -63,20 +69,22 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
     records: () => read(),
     contacts() {
       const st = read();
-      return Object.entries(st.records).filter(([k, r]) => k.startsWith('contact/') && r.del !== true && r.val).map(([k, r]) => contactOfRecord(k.slice(8), r.val));
+      const blocked = (d) => { const b = st.records[`block/${d}`]; return Boolean(b && b.del !== true && b.val); };
+      return Object.entries(st.records).filter(([k, r]) => k.startsWith('contact/') && r.del !== true && r.val).map(([k, r]) => ({ ...contactOfRecord(k.slice(8), r.val), blocked: blocked(k.slice(8)) }));
     },
     take(msgs) {
-      const out = { items: [], sent: [], records: 0, rest: [] }, op = operator();
+      const out = { items: [], sent: [], topics: [], records: 0, rest: [] }, op = operator();
       for (const m of msgs ?? []) {
         const x = m?.content, typ = x?.typ;
-        if (m?.from !== op || !['mirror', 'sent', 'sync', 'state'].includes(typ) || (typ === 'state' && typeof x.data !== 'string')) { out.rest.push(m); continue; }
+        if (m?.from !== op || !['mirror', 'sent', 'sync', 'state', 'topic-done'].includes(typ) || (typ === 'state' && typeof x.data !== 'string')) { out.rest.push(m); continue; }
         try {
           if (typ === 'mirror') out.items.push(...readMirror(x).items);
           else if (typ === 'sent') out.sent.push(readSent(x));
+          else if (typ === 'topic-done') out.topics.push(readTopicDone(x));
           else if (typ === 'sync') {
             const r = withStore((st) => SY.takeSync(st, x, { order: order(), now: clock() }));
             out.records += r.won.length;
-            if (r.gap !== null) void toSeat(SY.stateAsk(r.gap)).catch(() => {});
+            if (r.gap !== null) void toSeat(SY.stateAsk(r.gap, { topics: true, blocks: true })).catch(() => {});
           } else {
             // A state inline (a state as a file needs the CLI's device sync: the host's round).
             out.stateTaken = x;
@@ -90,8 +98,8 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
       const body = await SY.openState(x, SY.inlineBytes(x));
       return withStore((st) => SY.takeState(st, body, { order: order(), now: clock(), by: self() }));
     },
-    async send({ to, label = '', content }) {
-      const r = newRid(), msg = sendMessage({ rid: r, to, label, content });
+    async send({ to, label = '', content, topic = null }) {
+      const r = newRid(), msg = sendMessage({ rid: r, to, label, content, topic });
       try { const s = await toSeat(msg); return { rid: r, status: s?.status === 'queued' ? 'queued' : 'waiting' }; } catch (e) {
         if (/queued/.test(e.message)) return { rid: r, status: 'queued' };
         throw e;
@@ -104,10 +112,13 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
       return rec;
     },
     async fetch(id) { await toSeat(fetchMessage(id)); return { asked: true }; },
+    async askTopic(x) { const r = newRid(); await toSeat(topicAsk({ rid: r, ...x })); return { rid: r }; },
     async push() {
-      const { msgs, ask } = withStore((st) => ({ msgs: SY.outgoing(st, { by: self() }), ask: st.peer === 0 && Object.keys(st.records).length === 0 }));
+      // Every record asked for when none is here, or once when this device has not said it knows topics (topics_said) or
+      // blocks (blocks_said) yet.
+      const { msgs, ask } = withStore((st) => ({ msgs: SY.outgoing(st, { by: self(), topics: true, blocks: true }), ask: (st.peer === 0 && Object.keys(st.records).length === 0) || st.topics_said !== 1 || st.blocks_said !== 1 }));
       for (const m of msgs) await toSeat(m);
-      if (ask) await toSeat(SY.stateAsk(0));
+      if (ask) { await toSeat(SY.stateAsk(0, { topics: true, blocks: true })); withStore((st) => { st.topics_said = 1; st.blocks_said = 1; }); }
       return { sent: msgs.reduce((n, m) => n + m.records.length, 0), asked: ask };
     },
   };

@@ -5,7 +5,8 @@
  * header, a Link or <link rel="sigelo-pass">, else its /.well-known/sigelo-pass); without one this
  * does nothing. Never a captcha solver. One round trip: the challenge for our DID, signed by the key
  * provider exactly as `sign-challenge` signs (typ and the five fields checked there), and the bundle.
- * The challenge's ctx must be the page's host, so a challenge another site relays is never signed.
+ * The challenge's ctx must be the page's host, so a challenge another site relays is never signed; the page is https
+ * (plain http only on loopback), since the ctx names the host and not the scheme.
  * The cookie is kept beside the identity (`<identity>.passes.json`, 0600), per origin, until it expires.
  */
 import { randomBytes } from 'node:crypto';
@@ -42,6 +43,9 @@ async function json(r: Response, what: string): Promise<Record<string, unknown>>
   try { const j = parse(t); if (j !== null && typeof j === 'object' && !Array.isArray(j)) return j as Record<string, unknown>; } catch { /* below */ }
   return fail('pass_protocol', `${what} is not a JSON object (${r.status})`);
 }
+/** https, or plain http to this machine only (a site under test). The ctx is the host, so a pass must not cross schemes. */
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const secure = (u: URL): boolean => u.protocol === 'https:' || (u.protocol === 'http:' && LOOPBACK.has(u.hostname));
 const sameOrigin = (u: string, base: URL, what: string): URL => {
   let x: URL;
   try { x = new URL(u, base); } catch { return fail('pass_protocol', `${what} ${JSON.stringify(u)} is not a URL`); }
@@ -80,11 +84,12 @@ export async function pass(path: string, s: Store, url: string, o: { fresh?: boo
   const now = o.now ?? Math.floor(Date.now() / 1000), me = did(head(s));
   let page: URL;
   try { page = new URL(url); } catch { return fail('usage', `pass: ${JSON.stringify(url)} is not a URL`); }
-  if (page.protocol !== 'https:' && page.protocol !== 'http:') fail('usage', `pass: ${page.protocol} is not http(s)`);
+  if (!secure(page)) fail('usage', `pass: ${page.href} is not https (plain http only on loopback): on http a network in between reads the cookie and can answer as the site`);
   const kept = o.fresh ? undefined : readPasses(path)[page.origin];
   const usable = kept && kept.did === me && kept.exp > now + 30 ? kept : undefined;
   const res = await get(page, { headers: { accept: 'text/html,application/json;q=0.9,*/*;q=0.5', ...(usable && { cookie: `${usable.name}=${usable.value}` }) } });
   const final = new URL(res.url || page.href);
+  if (!secure(final)) { await res.body?.cancel(); fail('pass_off_site', `${page.href} redirected to ${final.href}, not https: refusing`); }
   const out = (c: Cookie, reused: boolean): Clearance => ({ url: final.href, origin: final.origin, ctx: final.host, did: me, cookie: c, header: `${c.name}=${c.value}`, reused });
   if (usable && res.ok) { await res.body?.cancel(); const { did: _, ...c } = usable; return out(c, true); }
   const html = /html/i.test(res.headers.get('content-type') ?? '') ? (await res.text()).slice(0, MAX_PAGE) : (await res.body?.cancel(), '');

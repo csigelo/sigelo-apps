@@ -23,6 +23,7 @@ jobs:
       # blocklists, not an address of ours.
       - name: no home paths or private addresses
         run: |
+          set -o pipefail
           if git grep -nIE '(/home/[a-z][a-z0-9_-]*/|/Users/[A-Za-z][A-Za-z0-9_-]*/|C:\\Users\\|/root/\.|192\.168\.[0-9]+\.[0-9]+|10\.[0-9]+\.[0-9]+\.[0-9]+|fd[0-9a-f]{2}:)' -- . ':!*.md' ':!*test*' ':!*/testdata/*' | grep -vE 'example|placeholder|\$HOME|~/|denied-peer-ip=|reserved ranges' ; then
             echo '::error title=home path or private address in tracked file::reword it; the full identity gate runs before every export'; exit 1
           fi
@@ -80,8 +81,22 @@ jobs:
           grep -q '^ALL PASS keyagent' "$RUNNER_TEMP/keyagent-out"
         working-directory: apps/keyagent
 
+  # The built page started in a real Chromium (apps/web/smoke/smoke.mjs): a fresh start and a restored identity
+  # reach their first screen with no fatal and no uncaught error. test-web.mjs's fake DOM cannot see a start
+  # that fails in a browser (0.1.25: "Can't open this page"). The runner's Google Chrome.
+  web-smoke:
+    permissions: { contents: read }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (tag v7)
+        with: { node-version: '24' }
+      - run: sh apps/web/smoke/ci.sh "$(command -v google-chrome)"
+
   apps-required:
-    needs: [identity-strings, suites, keyagent-windows]
+    needs: [identity-strings, suites, keyagent-windows, web-smoke]
     if: always()
     permissions: {}
     runs-on: ubuntu-latest

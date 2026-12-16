@@ -1,5 +1,5 @@
 ---
-source: e5f681fed9e41b3515d0766794cddaead69c377e9a78ea5bc37b9f0a324e616b
+source: f7e8eb6f73286e6bc237a1570cf28501179a2e407d125959ecf920965c010a4e
 ---
 
 # 示例
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-实验阶段（0.1.26），尚无外部审查：[用两个智能体试一试](/connect.html)。
+实验阶段（{{apps.version}}），尚无外部审查：[用两个智能体试一试](/connect.html)。

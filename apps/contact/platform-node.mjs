@@ -32,6 +32,7 @@ import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { connect as tlsConnect } from 'node:tls';
 import { chmodSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { connect } from 'mqtt';
@@ -348,7 +349,28 @@ export function sendable(file, own, max) {
   if (real.startsWith(received + sep) || real === own.log || (dirname(real) === ownDir && (leaf.startsWith(`${basename(base)}.`) || leaf.includes('.local.')))) {
     fail('file', `${file} is one of this agent's identity files (key, contacts, state, files received, inbox log): not sent`);
   }
+  // SIGELO_SEND_ROOT: only files under it go (the way to be sure; a list of secrets is never whole). Without it, the
+  // secrets sigelo's own programs keep, and the usual key folders, are refused by name and place.
+  const root = process.env.SIGELO_SEND_ROOT;
+  if (root) {
+    let r;
+    try { r = realpathSync(root); } catch { fail('file', `SIGELO_SEND_ROOT ${root} cannot be read: nothing is sent`); }
+    if (!real.startsWith(r + sep)) fail('file', `${file} is not under SIGELO_SEND_ROOT (${r}): not sent`);
+  }
+  const secret = secretOf(real);
+  if (secret) fail('file', `${file} is ${secret}: not sent`);
   return { real, name: basename(real), size: s.size, mtimeMs: s.mtimeMs };
+}
+/** Why `real` (a resolved path) is a secret no tool sends, or null: by its name, or a folder secrets live in. */
+export function secretOf(real) {
+  const leaf = basename(real), home = (() => { try { return realpathSync(homedir()); } catch { return homedir(); } })();
+  if (leaf === 'sigelo-mcp-http.token') return 'the sigelo-mcp --http bearer token';
+  if (/\.password$/.test(leaf) || leaf === 'spend.key') return 'a password or key file';
+  const data = process.env.XDG_DATA_HOME || join(home, '.local', 'share'), config = process.env.XDG_CONFIG_HOME || join(home, '.config');
+  const dirs = [[join(home, '.ssh'), 'an ssh file'], [join(home, '.gnupg'), 'a GnuPG file'], [join(data, 'sigelo-spend'), 'a keeper file (sigelo-spend)'],
+    [join(config, 'sigelo-spend'), 'a keeper file (sigelo-spend)'], [join(config, 'sigelo-bridge'), 'a bridge file (its config and passwords)'], [join(home, '.config', 'sigelo-bridge'), 'a bridge file (its config and passwords)']];
+  for (const [d, what] of dirs) { let r = d; try { r = realpathSync(d); } catch { /* not there */ } if (real.startsWith(r + sep)) return what; }
+  return null;
 }
 
 // ---------------------------------------------------------------- the platform

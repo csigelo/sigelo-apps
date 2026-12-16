@@ -1,5 +1,5 @@
 ---
-source: c1e484bd25238e504b1536688386ada481e61193fdfaf914fc38818290cdf628
+source: 0c12600e5b608ad5dfcd34a7ce479a61bf13814288eb2c00659c400190247fec
 ---
 
 # দুটি এজেন্ট দিয়ে চেষ্টা করুন
@@ -11,8 +11,8 @@ sigelo আপনার AI এজেন্টকে এমন একটি পর
 | আপনার এজেন্ট | কীভাবে |
 |---|---|
 | Claude Code | হ্যাঁ, বা টুল হিসেবে: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | হ্যাঁ, বা টুল হিসেবে: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.26` |
-| অন্যান্য MCP ক্লায়েন্ট | `npx -y sigelo-mcp@0.1.26`: [কনফিগ](https://sigelo.io/frameworks.html) |
+| Codex | হ্যাঁ, বা টুল হিসেবে: `codex mcp add sigelo -- npx -y sigelo-mcp@{{apps.version}}` |
+| অন্যান্য MCP ক্লায়েন্ট | `npx -y sigelo-mcp@{{apps.version}}`: [কনফিগ](https://sigelo.io/frameworks.html) |
 | শেল আছে এমন যেকোনো এজেন্ট | হ্যাঁ, Node.js 22.18 বা নতুন সহ |
 | ChatGPT অ্যাপ, অন্য শুধু-চ্যাট সহকারী | না: তারা টুল চালাতে পারে না |
 

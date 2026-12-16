@@ -14,7 +14,7 @@
 // The relay is its own AGPL package: SIGELO_RELAY_DIR, else ../../relay; without it, SKIP part 3.
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -67,7 +67,7 @@ const html = readFileSync(join(HERE, 'index.html'), 'utf8'), map = C.importMap(h
   // remote-client.mjs imports node:module and node:url only in Node (its own dependencies), never in the page: C.NODE_ONLY.
   const nodeImports = vendored.filter(([rel]) => /\.m?js$/.test(rel)).flatMap(([rel, src]) => C.importsOf(readFileSync(src, 'utf8')).filter((s) => s.startsWith('node:') && !C.NODE_ONLY[rel]?.includes(s)).map((s) => `${rel}: ${s}`));
   ok(nodeImports.every((x) => x.endsWith('node:zlib') && /qr(-decode)?\.mjs/.test(x)), `no node: import in the page but the QR codec's node:zlib, mapped to the shim (${nodeImports})`);
-  const own = ['app.mjs', 'boot.mjs', 'profiles.mjs', 'router.mjs', 'platform-web.mjs', 'platform-stub.mjs', 'pow-worker.mjs', 'platform-android.mjs', 'ws-over-stream.mjs', 'shell.mjs', 'seed.mjs', 'create.mjs', 'backup.mjs'].map((f) => readFileSync(join(HERE, f), 'utf8'));
+  const own = ['app.mjs', 'boot.mjs', 'receiver.mjs', 'profiles.mjs', 'router.mjs', 'platform-web.mjs', 'platform-stub.mjs', 'pow-worker.mjs', 'platform-android.mjs', 'ws-over-stream.mjs', 'shell.mjs', 'seed.mjs', 'create.mjs', 'backup.mjs'].map((f) => readFileSync(join(HERE, f), 'utf8'));
   ok(own.every((t) => !/from 'node:|innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function/.test(t)), 'the app\'s modules: no node: import, no HTML strings, no eval');
   const manifest = JSON.parse(readFileSync(join(HERE, 'vendor.json'), 'utf8'));
   ok(Object.keys(manifest.files).length === vendored.length && Object.entries(manifest.files).every(([rel, f]) => f.sha256 === createHash('sha256').update(readFileSync(join(HERE, ...rel.split('/')))).digest('hex')),
@@ -215,6 +215,209 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     'presetRelay: the default keeps none; not a host refused');
   const setupSrc = readFileSync(join(HERE, 'setup.mjs'), 'utf8');
   ok(/presetRelay\(platform\.files, relay\.value\)/.test(setupSrc) && /value: DEFAULT_RELAY/.test(setupSrc) && setupSrc.includes("label: 'Import a device file'"), 'setup.mjs: the import (Advanced on the welcome) shows the relay, relay.sigelo.ai pre-filled');
+}
+
+// ================================================================ 2b2. the receiver (receiver.mjs; design/push.md §8), no relay, no DOM: what it notifies
+// (noteOf, bodyOf, levelOf, alertsOf), what rings (ringOf), the ring it keeps for the page (keptRing, takeRing), the names it
+// shares with router.mjs, page.mjs, backup.mjs and profiles.mjs, and what it loads (the carrier alone, never ui.js).
+{
+  const RM = await import(pathToFileURL(join(HERE, 'receiver.mjs')).href), RO = await import(pathToFileURL(join(HERE, 'router.mjs')).href);
+  const BK = await import(pathToFileURL(join(HERE, 'backup.mjs')).href), PRF = await import(pathToFileURL(join(HERE, 'profiles.mjs')).href);
+  const PH = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'photo.mjs')).href), VO = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'voice.mjs')).href);
+  const PG = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'page.mjs')).href);
+  ok(RM.IDENTITY === RO.IDENTITY && RM.DATA_FILE === `${RO.IDENTITY.replace(/\.json$/, '')}.ui.json` && RM.FRESH === BK.FRESH && ['p1', 'p2', 'p17'].every((x) => RM.dbName(x) === PRF.dbName(x)),
+    'receiver: the identity file, the page\'s data, the restore mark and the database names are router.mjs\'s, page.mjs\'s, backup.mjs\'s and profiles.mjs\'s');
+  const A = 'did:sigelo:zAna', Bo = 'did:sigelo:zBo', ana = { did: A, name: 'Ana', tier: 'friend', revoked: false, presence: 'deny' }, bot = { did: Bo, name: 'Helper', tier: 'friend', kind_peer: 'agent' };
+  const m = (x) => ({ from: A, name: 'Ana', label: '', content: 'hi there', ...x });
+  ok(RM.bodyOf(m()) === 'hi there' && RM.bodyOf(m({ content: '  two\n lines ' })) === 'two lines' && RM.bodyOf(m({ content: 'x'.repeat(300) })).length === 100
+    && RM.bodyOf(m({ label: PH.PHOTO_LABEL, content: {} })) === 'Photo' && RM.bodyOf(m({ label: VO.VOICE_LABEL, content: {} })) === 'Voice message' && RM.bodyOf({ type: 'file', from: A, name: 'x.pdf' }) === 'File'
+    && RM.bodyOf(m({ label: 're/0123456789abcdef/s', content: 'a reply' })) === 'a reply' && RM.bodyOf(m({ label: 'forwarded', content: 'fwd' })) === 'fwd' && RM.bodyOf(m({ label: 'reply', content: '' })) === 'New message'
+    && RM.bodyOf(m({ label: PG.APPROVAL_LABEL, content: {} })) === 'New message' && RM.bodyOf(m({ label: 'sigelo-order/0', content: {} })) === null && RM.bodyOf(m({ label: 'sigelo-topic/0', content: {} })) === null
+    && RM.bodyOf(m({ label: PG.PICTURE_LABEL, content: {} })) === null && RM.bodyOf(m({ label: PG.PROGRESS_LABEL, content: 'step' })) === null && RM.bodyOf(m({ label: PG.HOST_CAPS_LABEL, content: {} })) === null,
+    'receiver: a message\'s line: its text (one line, at most 100), "Photo", "Voice message", "File", a reply or a forward\'s text; a card, a mark, a deal\'s step or a progress line: none');
+  const data = { notify: { [Bo]: false, [`${A}#k7f3q2`]: 'off', [`${A}#abcdef`]: false }, topics: { [A]: { k7f3q2: { name: 'Plans', state: 'open' }, abcdef: { name: 'Q', state: 'open' }, zzzzzz: { name: 'Trips', state: 'open' } } }, settings: { notify_text: true } };
+  const n1 = RM.noteOf(m(), { contact: ana, data }), n2 = RM.noteOf(m({ topic: 'zzzzzz' }), { contact: ana, data }), n3 = RM.noteOf(m({ topic: 'k7f3q2' }), { contact: ana, data });
+  const n4 = RM.noteOf(m({ topic: 'abcdef' }), { contact: ana, data }), n5 = RM.noteOf(m({ topic: 'q2q2q2' }), { contact: ana, data });
+  ok(n1?.tag === `chat:${A}` && n1.title === 'Ana' && n1.text === 'hi there' && n2?.tag === `chat:${A}#zzzzzz` && n2.title === 'Ana · Trips' && n3 === null && n4 === null
+    && n5?.tag === `chat:${A}#q2q2q2` && n5.title === 'Ana · New topic' && RM.levelOf(data, A, 'k7f3q2') === 'off' && RM.levelOf(data, A, 'abcdef') === 'quiet' && RM.levelOf(data, A, 'zzzzzz') === 'on' && RM.levelOf(data, Bo) === 'quiet',
+    'receiver: one notification per chat, tag chat:<did> or chat:<did>#<topic> (ui.js tags), title the contact\'s name (· the topic\'s), a topic\'s own level over its contact\'s (off, quiet: none)');
+  // A topic set On (page.mjs stores true) over its contact on Quiet (false): on, notified (page.mjs topicLevel; final audit #4).
+  const onTopic = { ...data, notify: { [A]: false, [`${A}#zzzzzz`]: true } }, nOn = RM.noteOf(m({ topic: 'zzzzzz' }), { contact: ana, data: onTopic });
+  ok(RM.levelOf(onTopic, A, 'zzzzzz') === 'on' && nOn?.title === 'Ana · Trips' && RM.levelOf(onTopic, A) === 'quiet' && RM.noteOf(m(), { contact: ana, data: onTopic }) === null,
+    'receiver: a topic set On (true) over its contact on Quiet: notified; the contact\'s own chat stays quiet');
+  // "Show message text in notifications" (page data settings.notify_text, default off): off, the name and what it is only.
+  const off = { ...data, settings: {} }, o1 = RM.noteOf(m(), { contact: ana, data: off }), o2 = RM.noteOf(m({ label: PH.PHOTO_LABEL, content: {} }), { contact: ana, data: off });
+  const o3 = RM.noteOf(m({ topic: 'zzzzzz' }), { contact: ana, data: off }), o4 = RM.noteOf({ type: 'file', from: A, name: 'x.pdf' }, { contact: ana, data: off });
+  ok(o1?.text === 'New message' && o1.title === 'Ana' && o2?.text === 'Photo' && o3?.text === 'New message' && o3.title === 'Ana · Trips' && o4?.text === 'File' && RM.bodyOf(m(), { text: false }) === 'New message',
+    `receiver: "Show message text" off (the default): the sender (· the topic) and New message, Photo or File, never the text (${[o1?.text, o2?.text, o3?.text, o4?.text]})`);
+  const none = (d) => RM.noteOf(m(), { contact: ana, data: d }) === null;
+  ok(none({ notify: { [A]: 'off' } }) && none({ notify: { [A]: false } }) && RM.noteOf(m(), { contact: { ...ana, tier: 'quiet' }, data: {} }) === null && none({ settings: { alerts: 'none' } }) && none({ settings: { notify: false } })
+    && RM.noteOf(m(), { contact: ana, data: { settings: { alerts: 'people' } } }) !== null && RM.noteOf(m({ from: Bo }), { contact: { ...bot, tier: 'friend' }, data: { settings: { alerts: 'people' } } }) === null
+    && RM.noteOf(m({ from: Bo }), { contact: { ...bot, tier: 'friend' }, data: { kind: { [Bo]: 'person' }, settings: { alerts: 'people' } } }) !== null
+    && RM.noteOf(m(), { contact: null, data: {} }) === null && RM.noteOf(m(), { contact: { ...ana, revoked: true }, data: {} }) === null && RM.noteOf(m(), { contact: { ...ana, did: Bo }, data: {} }) === null
+    && RM.alertsOf({}) === 'all' && RM.alertsOf({ settings: { alerts: 'people' } }) === 'people',
+    'receiver: none for a muted chat (off, quiet), a contact on quiet, "Alert me about" nobody (or the older notify off), an agent under "people only" (unless the human said person), no or a revoked contact');
+  const nowS = 1_800_000_000, id = 'ab'.repeat(16), ring = { from: A, content: { typ: 'ring', id, attempt: 1, sdp: 'v=0', exp: nowS + 50, text: '' } };
+  const may = { calls: { [A]: true }, settings: {} };
+  ok(RM.ringOf(ring, { contact: ana, data: may, kept: [], nowS })?.ring === 'Ana' && RM.ringOf(ring, { contact: ana, data: { calls: {} }, kept: [], nowS }) === null
+    && RM.ringOf(ring, { contact: ana, data: { ...may, settings: { ring_calls: false } }, kept: [], nowS }) === null && RM.ringOf(ring, { contact: ana, data: may, kept: [], nowS: nowS + 60 }) === null
+    && RM.ringOf({ ...ring, from: Bo }, { contact: { ...bot }, data: { calls: { [Bo]: true } }, kept: [], nowS }) === null && RM.ringOf({ ...ring, content: { ...ring.content, attempt: 2 } }, { contact: ana, data: may, kept: [], nowS }) === null
+    && RM.ringOf({ from: A, content: { typ: 'end', id, reason: 'cancelled' } }, { contact: ana, data: may, kept: [ring], nowS })?.stop === true
+    && RM.ringOf({ from: A, content: { typ: 'end', id: 'cd'.repeat(16), reason: 'cancelled' } }, { contact: ana, data: may, kept: [ring], nowS }) === null
+    && RM.ringOf({ from: A, content: { typ: 'cands', id, attempt: 1, cands: [] } }, { contact: ana, data: may, kept: [ring], nowS }) === null,
+    'receiver: a ring rings for a contact that may call ("Can call me"), "Ring this device" on, before its exp, a person; its end stops it; another end, a candidate or a restart does nothing');
+  const files = (() => { const f = new Map(); return { read: (n) => f.get(n) ?? null, write: (n, b) => f.set(n, b), remove: (n) => f.delete(n), f }; })();
+  files.write(RM.RING_FILE, new TextEncoder().encode(JSON.stringify({ v: 1, calls: [ring, { from: A, content: { typ: 'end', id, reason: 'cancelled' } }, { from: A, content: { typ: 'answer', id } }, { content: { typ: 'ring', id } }] })));
+  const kept = RM.keptRing(files), taken = RM.takeRing(files);
+  ok(kept.map((x) => x.content.typ).join() === 'end,ring' && taken.length === 2 && files.read(RM.RING_FILE) === null && RM.takeRing(files).length === 0,
+    'receiver: the kept ring for the page\'s Line: the end first (a missed call), then the ring; anything else dropped; taken once, the file gone');
+  // What the receiver's page loads: the carrier alone (and MQTT.js), a third or so of the page's JavaScript, never ui.js.
+  const graph = (entries) => { const seen = new Map(), todo = entries.map((e) => C.resolve(e, C.PAGE + 'index.html', map));
+    while (todo.length) { const url = todo.pop(), rel = url.slice(C.PAGE.length); if (seen.has(rel)) continue; const src = rel.startsWith('vendor/') ? C.sourceOf(rel) : join(HERE, ...rel.split('/'));
+      const t = readFileSync(src, 'utf8'); seen.set(rel, Buffer.byteLength(t)); if (/\.m?js$/.test(rel)) for (const x of C.importsOf(t).filter((y) => !C.NODE_ONLY[rel]?.includes(y))) todo.push(C.resolve(x, url, map)); }
+    return seen; };
+  const rg = graph(['./receiver.mjs', './vendor/mqtt.esm.js']), mg = graph(['./app.mjs', './boot.mjs']);
+  const sum = (g) => [...g.values()].reduce((a, b) => a + b, 0), share = sum(rg) / (sum(mg) + statSync(C.sourceOf('vendor/ui.js')).size);
+  ok(!['vendor/ui.js', 'boot.mjs', 'router.mjs', 'vendor/contact/page.mjs', 'vendor/contact/call.mjs', 'welcome.mjs', 'setup.mjs', 'shell.mjs'].some((x) => rg.has(x)) && rg.has('vendor/contact/carrier.mjs') && share < 0.4,
+    `receiver: its page loads the carrier and MQTT.js, never ui.js, boot.mjs, the router, page.mjs or call.mjs: ${(sum(rg) / 1024).toFixed(0)} KiB, ${(share * 100).toFixed(0)} % of the page's JavaScript`);
+  // runReceiver itself over a fake carrier (makeCarrier) and a fake bridge: what it says to the shell, notifies, sends, keeps.
+  const RV = {};
+  {
+    const { keygen: kg } = await import('sigelo');
+    const k = kg({ seed: new Uint8Array(32).fill(5), recovery: 'sha256:' + '0'.repeat(64), created: '2026-10-01T00:00:00Z', nonce: new Uint8Array(16).fill(5) });
+    const idB64 = Buffer.from(JSON.stringify({ v: 'sigelo/0', secret: Buffer.from(k.secret).toString('hex'), genesis: k.genesis, rotations: [], attestations: [], issuers: [] })).toString('base64');
+    const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+    class FakeCarrier {
+      constructor(o) { Object.assign(this, { o, inbox: [], calls: [], sent: [], wakes: [], started: 0 }); }
+      contacts() { return { contacts: RV.contacts }; }
+      peek() { return this.inbox; }
+      takeCalls() { const c = this.calls; this.calls = []; return c; }
+      async start() { this.started++; }
+      async stop() {}
+      wake(o) { this.wakes.push(o); }
+      async send(did, content) { this.sent.push({ did, content }); }
+      emit(e) { this.o.onEvent(e); }
+    }
+    // run(data, { inbox, files, notify, ring }) → the receiver's run with its fake bridge's log: ops (op receiver), pages (op
+    // page), notes (notify), rings (call-ring), ev (the shell's events to it), c (the carrier), files (the profile's).
+    RV.run = async (data, o = {}) => {
+      const L = { ops: [], pages: [], notes: [], rings: [], ev: {} };
+      const files = o.files ?? (() => { const f = new Map(); return { read: (n) => f.get(n) ?? null, write: (n, b) => f.set(n, b), remove: (n) => f.delete(n), f }; })();
+      files.write(RM.DATA_FILE, enc(data));
+      const raw = {
+        receiver: async (x) => { L.ops.push(x); return {}; },
+        request: async (opName, x) => { if (opName === 'call-ring') { L.rings.push(x); return o.ring?.(x) ?? {}; } L.ops.push({ op: opName, ...x }); return {}; },
+        notify: async (n) => { if (o.notify) return o.notify(n); L.notes.push(n); return {}; },
+        page: async (x) => { L.pages.push(x); return {}; },
+        onEvent: (fn, e) => { L.ev[e] = fn; },
+      };
+      const platform = { files, flush: async () => {}, owner: async () => ({ release() {} }), env: {} };
+      let c = null;
+      const r = await RM.runReceiver({ raw, hello: { profile: 'p1', identity: idB64 }, platform, makeCarrier: (x) => { c = new FakeCarrier(x); c.inbox.push(...(o.inbox ?? [])); return c; } });
+      return { ...L, r, c, files, raw };
+    };
+    RV.tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+  }
+  // Audit 2 R1: a wake answered only by a notification: a muted chat, "Alert me about: nobody", a home group's row left it
+  // unanswered, so the shell said its generic "New message" 5 s later, and the relay woke the phone again a minute later.
+  // Answered now once the fetch for it is done (connected, nothing more for SETTLE_MS, the look done), whatever it notified.
+  {
+    RV.contacts = [ana];
+    const muted = await RV.run({ notify: { [A]: false }, settings: {} });
+    muted.c.emit({ type: 'connected', relay: 'r' });
+    muted.ev.wake(); muted.c.inbox.push(m({ id: 'w1' })); muted.c.emit({ type: 'message' });
+    await RV.tick(RM.SETTLE_MS / 2);
+    const early = muted.pages.length;
+    await RV.tick(RM.SETTLE_MS + 200);
+    const nobody = await RV.run({ settings: { alerts: 'none' } });
+    nobody.c.emit({ type: 'connected', relay: 'r' });
+    nobody.ev.wake(); nobody.c.emit({ type: 'group' });
+    // Still down: the wake waits for the connection, then its settling.
+    const down = await RV.run({ settings: {} });
+    down.ev.wake(); await RV.tick(RM.SETTLE_MS + 200);
+    const downEarly = down.pages.length;
+    down.c.emit({ type: 'connected', relay: 'r' }); await RV.tick(RM.SETTLE_MS + 200);
+    // A wake that brings a message to show: answered with its notification, at once.
+    const shown = await RV.run({ settings: {} });
+    shown.c.emit({ type: 'connected', relay: 'r' });
+    shown.ev.wake(); shown.c.inbox.push(m({ id: 'w2' })); shown.c.emit({ type: 'message' }); await RV.tick();
+    const atOnce = shown.pages.length;
+    await RV.tick(RM.SETTLE_MS + 200);
+    for (const x of [muted, nobody, down, shown]) await x.r.stop();
+    ok(early === 0 && muted.notes.length === 0 && muted.pages.length === 1 && muted.pages[0].woke === true && nobody.pages.length === 1 && nobody.notes.length === 0
+      && downEarly === 0 && down.pages.length === 1 && atOnce === 1 && shown.pages.length === 1 && shown.notes.length === 1 && !shown.notes[0].wake,
+      `receiver: a wake is answered (page {woke}) once its fetch is done, whatever it notified: a muted chat, "Alert me about: nobody" with a group's row; a session still down waits for its login; one with a notification at once, once (${JSON.stringify([early, muted.pages, nobody.pages, downEarly, down.pages, atOnce, shown.pages.length])})`);
+    // Nothing came at all (a home group's row at its home relay, where the receiver keeps no session): "New activity", then answered.
+    ok(down.notes.length === 1 && down.notes[0].wake === true && JSON.stringify(down.notes) === '[{"wake":true}]',
+      `receiver: a wake that brings nothing at all posts "New activity" (notify {wake}) before its answer, as for a group (${JSON.stringify(down.notes)})`);
+  }
+  // Roaming: the shell's {ev:"network"} (MainActivity: the default network changed or went) → the receiver's carrier pings its
+  // session at once whatever it heard last (resume network); no notification, no page answer owed for it.
+  {
+    RV.contacts = [ana];
+    const x = await RV.run({ settings: {} });
+    const got = []; x.c.resume = (o) => got.push(o);
+    x.c.emit({ type: 'connected', relay: 'r' });
+    x.ev.network?.(); await RV.tick();
+    await x.r.stop();
+    ok(typeof x.ev.network === 'function' && got.length === 1 && got[0]?.network === true && x.notes.length === 0 && x.pages.length === 0,
+      `receiver: {ev:"network"} → carrier.resume({network: true}), nothing notified (${JSON.stringify([got, x.notes, x.pages])})`);
+  }
+  // Audit 2 C1: up said once, never down: the shell's receiverUp (Check: "Connected since") stayed true through every loss.
+  {
+    RV.contacts = [ana];
+    const c1 = await RV.run({ settings: {} });
+    c1.c.emit({ type: 'connected', relay: 'r' }); c1.c.emit({ type: 'connected', relay: 'home' }); c1.c.emit({ type: 'disconnected', relay: 'home' });
+    const one = c1.ops.map((x) => Object.keys(x).join('+')).join();
+    c1.c.emit({ type: 'disconnected', relay: 'r' }); c1.c.emit({ type: 'connected', relay: 'r' });
+    await c1.r.stop();
+    ok(one === 'up' && JSON.stringify(c1.ops) === '[{"up":true},{"down":true},{"up":true}]',
+      `receiver: {up} at its first connection, {down} once no relay is connected, {up} again at the next (${JSON.stringify(c1.ops)})`);
+  }
+  // Audit 2 R4: a ring answered busy here (another app's call) kept its `end busy` but never told the caller, whose call rang
+  // out: `end busy` goes to a contact shown presence, as call.mjs Line's busyElsewhere sends it.
+  {
+    const Bo2 = 'did:sigelo:zBob', anaP = { ...ana, presence: 'allow' }, bob = { did: Bo2, name: 'Bob', tier: 'friend', revoked: false, presence: 'allow' };
+    const nowS = Math.floor(Date.now() / 1000), ringM = (from, id) => ({ from, content: { typ: 'ring', id, attempt: 1, sdp: 'x', exp: nowS + 60 } });
+    const callData = { settings: {}, calls: { [A]: true, [Bo2]: true } };
+    RV.contacts = [anaP];
+    const b1 = await RV.run(callData, { ring: () => ({ busy: true }) });
+    b1.c.calls.push(ringM(A, 'a1'.repeat(16))); b1.c.emit({ type: 'call' }); await RV.tick();
+    RV.contacts = [ana];
+    const b2 = await RV.run(callData, { ring: () => ({ busy: true }) });
+    b2.c.calls.push(ringM(A, 'a2'.repeat(16))); b2.c.emit({ type: 'call' }); await RV.tick();
+    const k1 = RM.keptRing(b1.files);
+    ok(JSON.stringify(b1.c.sent) === JSON.stringify([{ did: A, content: { typ: 'end', id: 'a1'.repeat(16), reason: 'busy' } }]) && b2.c.sent.length === 0 && k1.map((x) => x.content.typ).join() === 'end,ring' && k1[0].content.reason === 'busy',
+      `receiver: a ring busy here (another app's call): "end busy" to a caller shown presence, nothing to one not; kept as a missed call (${JSON.stringify([b1.c.sent, b2.c.sent])})`);
+    await b1.r.stop(); await b2.r.stop();
+    // Fable #23: one ring kept: a second caller's ring replaced the first silently. One entry per call; the second gets busy.
+    RV.contacts = [anaP, bob];
+    const two = await RV.run(callData);
+    two.c.calls.push(ringM(A, 'b1'.repeat(16))); two.c.emit({ type: 'call' }); await RV.tick();
+    two.c.calls.push(ringM(Bo2, 'b2'.repeat(16))); two.c.emit({ type: 'call' }); await RV.tick();
+    two.c.calls.push({ from: Bo2, content: { typ: 'end', id: 'b2'.repeat(16), reason: 'cancelled' } }); two.c.emit({ type: 'call' }); await RV.tick();
+    const k2 = RM.keptRing(two.files), sounding = RM.soundingRing(k2, nowS);
+    ok(JSON.stringify(two.rings.map((x) => [x.on, x.call ?? null])) === JSON.stringify([[true, 'b1'.repeat(16)]]) && sounding?.content.id === 'b1'.repeat(16)
+      && k2.filter((x) => x.content.typ === 'ring').map((x) => x.content.id).join() === ['b1'.repeat(16), 'b2'.repeat(16)].join() && k2.some((x) => x.content.typ === 'end' && x.content.id === 'b2'.repeat(16) && x.content.reason === 'busy')
+      && JSON.stringify(two.c.sent.filter((x) => x.content.typ === 'end')) === JSON.stringify([{ did: Bo2, content: { typ: 'end', id: 'b2'.repeat(16), reason: 'busy' } }]),
+      `receiver: a second caller while the first rings: the first rings on (its end only stops it), the second kept as its own call with "end busy", told busy (${JSON.stringify([two.rings, k2.map((x) => x.content.typ + ':' + x.content.id.slice(0, 2)), two.c.sent])})`);
+    await two.r.stop();
+  }
+  // Audit 2 R3: each start notified again everything still kept (its "already shown" was the instance's): the ids it
+  // notified are kept in SHOWN_FILE, pruned to the inbox.
+  {
+    RV.contacts = [ana];
+    const fs1 = (() => { const f = new Map(); return { read: (n) => f.get(n) ?? null, write: (n, b) => f.set(n, b), remove: (n) => f.delete(n), f }; })();
+    const kept = [m({ content: 'kept one' }), m({ content: 'kept two' })];
+    const r1 = await RV.run({ settings: {} }, { files: fs1, inbox: kept }); await RV.tick(); await r1.r.stop();
+    const r2 = await RV.run({ settings: { notify_text: true } }, { files: fs1, inbox: kept }); await RV.tick();
+    r2.c.inbox.push(m({ content: 'new one' })); r2.c.emit({ type: 'message' }); await RV.tick(); await r2.r.stop();
+    // The activity's page took the inbox: what it held is dropped from the file.
+    const r3 = await RV.run({ settings: {} }, { files: fs1, inbox: [m({ content: 'later' })] }); await RV.tick(); await r3.r.stop();
+    const ids = JSON.parse(new TextDecoder().decode(fs1.read(RM.SHOWN_FILE))).ids;
+    ok(r1.notes.length === 2 && r2.notes.length === 1 && r2.notes[0].text === 'new one' && r3.notes.length === 1 && ids.length === 1,
+      `receiver: a second start notifies only what is new, not what an earlier one notified (SHOWN_FILE, pruned to the inbox) (${JSON.stringify([r1.notes.length, r2.notes.map((x) => x.text), r3.notes.length, ids.length])})`);
+  }
 }
 
 
@@ -571,7 +774,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const W_ = { workers: [{ worker: 0, name: 'phone', did: 'did:sigelo:zPhone000000000000000000000000000000000000000000', original: 'did:sigelo:zPhone000000000000000000000000000000000000000000', rank: 'full', placed: 'device', at: 1761400000, status: 'enrolled', revoked: null, seen: null, tier: null, contact: null, local: 'phone', attested_until: null, enrolling: null }] };
   const calls = [], now = () => Math.floor(Date.now() / 1000);
   const G_ = { mine: [], contacts: [] };
-  const snap = () => ({ seq: sandbox.seq ?? 1, now: now(), enrol_words: sandbox.enrolWords ?? [], me: { did: 'did:sigelo:zMe', relay: 'relay.sigelo.ai', online: sandbox.offline !== true, clock_offset: 0, clock_checked: now(), retention_days: 7, error: sandbox.meError ?? null, pow: null, pow_done_ms: null, seat: { holder: 'phone', epoch: 1, here: true }, pow_capped: sandbox.capped ?? null, pow_confirm: null,
+  const snap = () => ({ seq: sandbox.seq ?? 1, now: now(), enrol_words: sandbox.enrolWords ?? [], me: { did: 'did:sigelo:zMe', relay: 'relay.sigelo.ai', online: sandbox.offline !== true, reconnecting: sandbox.reconnecting === true, clock_offset: 0, clock_checked: now(), retention_days: 7, error: sandbox.meError ?? null, pow: null, pow_done_ms: null, seat: { holder: 'phone', epoch: 1, here: true }, pow_capped: sandbox.capped ?? null, pow_confirm: null,
       wallet: { on: SET.wallet === true, prices: SET.prices === true, currency: SET.currency ?? null }, market: { on: SET.market === true } },
     groups: { mine: G_.mine, contacts: G_.contacts }, chats: { ...GR.chats }, ...(sandbox.transfers && { transfers: sandbox.transfers }), pending: { invites: [], paired: [], answers: [], failed: [], public: null, ...sandbox.pending }, introductions: sandbox.intro ?? [], events: [], standby: sandbox.standby ?? null });
   // Groups (GROUPS.md) as GET /api/groups and /api/groups/history answer; rev bumped at each change.
@@ -633,6 +836,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       return { chat: b.contact, moved: true };
     },
     'POST /api/presence': (b) => ({ did: b.contact, name: 'bo', presence: b.allow ? 'allow' : 'deny' }),
+    'POST /api/block': (b) => { const c = G_.contacts.find((x) => x.did === b.contact); if (c) c.blocked = b.on === true; sandbox.seq = (sandbox.seq ?? 1) + 1; return { did: b.contact, name: c?.name, blocked: b.on === true }; },
     'GET /api/groups': () => ({ tier: GR.tier, groups: GR.groups, notices: GR.notices }),
     'GET /api/groups/history': (b, path) => { const gid = /group=([0-9a-z]+)/.exec(path)?.[1], u = UNSEEN[gid] ?? null; if (!/[?&]peek=1/.test(path)) delete UNSEEN[gid]; return { group: gOf(gid), unread_from: u, messages: GR.history[gid] ?? [] }; },
     'POST /api/groups/create': (b) => {
@@ -654,7 +858,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     'POST /api/agents/enrol-words': (b) => { sandbox.wordsAnswer = b; return { id: b.id, state: 'sending' }; },
     'POST /api/pow/try': (b) => { sandbox.tried = b; return { tried: ['relay.sigelo.ai'] }; },
     'POST /api/agents/cancel': (b) => { const i = W_.workers.findIndex((x) => x.enrolling?.id === b.id); const w = W_.workers[i]; if (i >= 0) W_.workers.splice(i, 1); return { id: b.id, worker: w?.worker ?? null, cancelled: true, revoked: null, forgot: null }; },
-    'POST /api/host/set': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.contact), f = c.host.fields.find((x) => x.key === b.key); f.next = b.value; return { did: c.did, host: c.host, status: 'sent' }; },
+    'POST /api/host/set': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.contact); if (b.key === 'reads') { c.host.reads = { ...c.host.reads, [b.group]: b.value }; return { did: c.did, host: c.host, status: 'sent' }; } const f = c.host.fields.find((x) => x.key === b.key); f.next = b.value; return { did: c.did, host: c.host, status: 'sent' }; },
     'POST /api/host/dirs': (b) => { sandbox.dirsN = (sandbox.dirsN ?? 0) + 1; return { did: b.contact, id: `q${sandbox.dirsN}`, status: 'sent' }; },
     'POST /api/host/session': (b) => ({ did: b.contact, host: null, status: 'sent' }),
     'POST /api/host/login': (b) => ({ did: b.contact, host: null, status: 'sent' }),
@@ -732,11 +936,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   ok(h1() === 'Contacts' && rows().length === 1 && rows()[0].textContent.includes('phone') && rows()[0].textContent.includes('a device that holds your identity') && !rows()[0].textContent.includes('FULL')
     && calls.some(([m, p]) => m === 'GET' && p === '/api/agents/workers') && addOn('enrol')?.tagName === 'BUTTON' && tabBtn('agents').attrs['aria-current'] === 'page' && tabBtn('agents').textContent === 'Contacts',
     'ui.js: Contacts (the agents route), a row per worker from GET /api/agents/workers (its name, where it is, in words: no FULL or SAFE); Enrol one of mine ready (a keeper, the seat here)');
-  // The operator 2026-12-08 (V2): exactly three sections, My agents, Contacts, Other agents, each with its header, count and empty state; an add row closing each; no FAB.
-  ok(secKeys() === 'mine,people,theirs' && root.all().filter((e) => e.className === 'sec fold').map((e) => e.all().find((x) => x.className === 'sec-t')?.textContent).join() === 'My agents,Contacts,Other agents' && secCount('mine') === '1' && secCount('theirs') === '0' && secCount('people') === '0'
-    && has('Agents of other people. One shows here once its owner introduces it to you, or you add it with its code.') && has('People you chat with, and the teams where they bring their agents.')
+  // V2: four sections, My agents, Contacts, Other agents, Groups (last), each with its header, count and empty state; an add row closing each; no FAB.
+  ok(secKeys() === 'mine,people,theirs,groups' && root.all().filter((e) => e.className === 'sec fold').map((e) => e.all().find((x) => x.className === 'sec-t')?.textContent).join() === 'My agents,Contacts,Other agents,Groups' && secCount('mine') === '1' && secCount('theirs') === '0' && secCount('people') === '0' && secCount('groups') === '0'
+    && has('Agents of other people. One shows here once its owner introduces it to you, or you add it with its code.') && has('People you chat with, and the teams where they bring their agents.') && has('Groups you are in show here.')
+    && root.all().find((e) => e.attrs['data-sec-body'] === 'groups')?.all().includes(addOn('group'))
     && addOn('code')?.tagName === 'BUTTON' && addOn('person')?.tagName === 'BUTTON' && addOn('group')?.tagName === 'BUTTON' && !root.all().some((e) => e.className === 'fab') && !has('25 words') && !has('keeper'),
-    `Contacts: My agents (1), Contacts (0), Other agents (0), each empty one says what lands there; Enrol one of mine, Add someone's agent, Add a person, New group; no FAB, no 25 words while it has agents (${secKeys()})`);
+    `Contacts: My agents (1), Contacts (0), Other agents (0), Groups (0), each empty one says what lands there; Enrol one of mine, Add someone's agent, Add a person, New group (under Groups); no FAB, no 25 words while it has agents (${secKeys()})`);
   {
     const was = W_.workers.splice(0); await poll();
     const em = root.all().find((e) => e.attrs['data-agents-empty'] === '');
@@ -839,6 +1044,23 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const hidden2 = !has('Not connected');
   sandbox.ui.graceOver(); await poll();
   ok(inGrace && refusal && hidden2 && has('Not connected') && has('Unable to resolve host'), `resume: a DNS failure inside the grace window unsaid (a quiet sync at once), a refusal said at once, past the window said with its reason (${[inGrace, refusal, hidden2]})`);
+  // Back in front, the session is checked at once: POST /api/sync {resume: true}, online or not (0.1.26: only when offline, so a
+  // socket that died while away waited for the first publish's 15 s timeout). A dead socket cut and dialled again
+  // (me.reconnecting): "Reconnecting…" past the grace window, never "Not connected", Retry kept; "Not connected" once that dial
+  // itself failed.
+  sandbox.offline = false; sandbox.meError = null; await poll();
+  const rs0 = calls.filter(([, p, b]) => p === '/api/sync' && b?.resume === true).length;
+  for (const f of docLis.get('visibilitychange') ?? []) f({});
+  await settle(); await poll();
+  const probed = calls.filter(([, p, b]) => p === '/api/sync' && b?.resume === true).length === rs0 + 1;
+  sandbox.offline = true; sandbox.reconnecting = true; sandbox.meError = 'timeout: no PUBACK from the relay'; await poll();
+  const quiet = !has('Reconnecting…') && !has('Not connected');
+  sandbox.ui.graceOver(); await poll();
+  const card = root.all().find((e) => e.attrs?.['data-reconnecting'] === '');
+  const recon = card?.textContent.includes('Reconnecting…') && !has('Not connected') && !has('No PUBACK') && !String(card.className).includes('warn') && btn('Retry');
+  sandbox.reconnecting = false; sandbox.meError = 'connect: cannot reach the relay relay.sigelo.ai: Unable to resolve host "relay.sigelo.ai"'; await poll();
+  const failed = has('Not connected') && !has('Reconnecting…') && btn('Retry');
+  ok(probed && quiet && recon && failed, `resume: POST /api/sync {resume} at once while online; reconnecting: unsaid in the grace window, then "Reconnecting…" (no warning, Retry); the dial failed: "Not connected" (${[probed, quiet, recon, failed]})`);
   sandbox.meError = null;
   // An agent's four words waiting: a card on every tab's root, its Compare opens the words screen (0.1.17).
   sandbox.enrolWords = [{ id: 'n1', name: 'vps' }]; sandbox.seq = (sandbox.seq ?? 1) + 1;
@@ -943,7 +1165,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   W_.workers.pop(); await sandbox.ui.go('agents'); await settle(); await poll();
   {
     // Enrol → Advanced → Cluster (CLUSTER.md "One DID on several nodes"): closed and off by default; on, the code carries cluster: true;
-    // the worker's row says its nodes and seat; its screen lists the nodes, read-only (the seat moves on the nodes, never from here).
+    // the worker's row says its nodes and seat; its screen lists the nodes, Take the seat on a FULL standby (POST /api/agents/seat),
+    // and the Automatic failover switch, off by default, its single-seat warning before it goes on (POST /api/agents/failover).
     await sandbox.ui.go('enrol'); await settle(); await poll();
     const adv = root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-enrol-advanced'] !== undefined);
     const sw = adv?.all().find((e) => e.tagName === 'INPUT' && e.attrs.role === 'switch');
@@ -960,10 +1183,27 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const fr = rows().find((e) => e.attrs['data-worker'] === String(fw.worker));
     ok(fr?.all().some((e) => e.attrs['data-cluster'] !== undefined && e.textContent === 'Cluster: 2 nodes, seat: node-a') && !rows().some((e) => e !== fr && e.all().some((x) => x.attrs['data-cluster'] !== undefined)),
       `Agents: a cluster worker's row says "Cluster: 2 nodes, seat: node-a"; no other row has a cluster line (${fr?.textContent})`);
-    await fr.click(); await settle(); await poll();
-    const nodes = root.all().filter((e) => e.attrs['data-node'] !== undefined);
+    Object.assign(routes, {
+      'GET /api/agents/cluster': () => ({ worker: fw.worker, name: 'farm', seat: 'node-a', epoch: 1, failover: null, hooks: 'node-a', online: true, last_seen: null, nodes: [] }),
+      'POST /api/agents/seat': (b) => ({ worker: b.worker, node: b.node, force: b.force === true, to: ['seat'], online: true, epoch: 1 }),
+      'POST /api/agents/failover': (b) => ({ worker: b.worker, minutes: b.minutes, online: true }),
+    });
+    await fr.click(); await settle(); await poll(); await settle(); await poll();
+    const nodes = root.all().filter((e) => e.attrs['data-node'] !== undefined), takes = root.all().filter((e) => e.attrs['data-take-seat'] !== undefined);
+    const fo = root.all().find((e) => e.attrs['data-failover'] !== undefined), fsw = fo?.all().find((e) => e.tagName === 'INPUT' && e.attrs.role === 'switch');
     ok(h1() === 'farm' && has('Nodes') && nodes.length === 2 && nodes[0].textContent.includes('The seat: signs in as this agent') && nodes[1].textContent.includes('Standby: reads and sends through the seat')
-      && !btn('Take the seat') && has('sigelo-agent device seat take'), `its screen: the nodes, read-only, which holds the seat; no Take the seat from the phone (${nodes.map((e) => e.textContent).join(' | ')})`);
+      && takes.length === 1 && takes[0].attrs['data-take-seat'] === 'node-b' && fo?.attrs['data-failover'] === 'off' && fsw && !fsw.checked && fo.textContent.includes('Off: if the seat is lost, take it here by hand.'),
+      `its screen: the nodes, which holds the seat; Take the seat on node-b only (FULL, a standby); Automatic failover off (${nodes.map((e) => e.textContent).join(' | ')})`);
+    await takes[0].click(); await settle();
+    ok(sheet() && sh1() === 'Move the seat to node-b?' && has('node-a hands over to node-b at its next round: nothing is lost.'), 'Take the seat: a sheet, the seat online: it hands over, nothing lost');
+    await btn('Move the seat').click(); await settle(); await poll();
+    const tk = calls.filter(([, p]) => p === '/api/agents/seat').at(-1)?.[2];
+    ok(tk?.worker === fw.worker && tk.node === 'node-b' && tk.force === undefined, `→ POST /api/agents/seat {worker, node: node-b}, not forced (${JSON.stringify(tk)})`);
+    fsw.checked = true; fire(fsw, 'change'); await settle();
+    ok(sheet() && sh1() === 'Turn on automatic failover?' && has('Two seats never run at once'), 'Automatic failover on: the single-seat warning first');
+    await btn('Turn it on').click(); await settle(); await poll();
+    const fv = calls.filter(([, p]) => p === '/api/agents/failover').at(-1)?.[2];
+    ok(fv?.worker === fw.worker && fv.minutes === 15, `→ POST /api/agents/failover {worker, minutes: 15} (${JSON.stringify(fv)})`);
     W_.workers.pop(); await sandbox.ui.go('agents'); await settle(); await poll();
   }
   await tabBtn('chats').click(); await settle(); await poll();
@@ -1081,9 +1321,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(sent?.contact === ana.did && sent.key === 'model' && sent.value === 'small' && !sheet() && fieldRow('model')?.textContent === 'ModelDefaultChanges to Small at its next turn',
       `one page: a choice → POST /api/host/set {contact, key, value}; "Changes to Small at its next turn" on its own line, no chat message (${JSON.stringify(sent)}, ${fieldRow('model')?.textContent})`);
     { await fieldRow('progress').click(); await settle();
-      const offR = radio('Off'); const shown = sh1() === 'Progress lines' && radio('On')?.checked === true; offR.checked = true; fire(offR, 'change'); await settle(); await poll(); await settle();
+      const offR = radio('Off'); const shown = sh1() === 'Progress lines' && radio('Brief')?.checked === true; offR.checked = true; fire(offR, 'change'); await settle(); await poll(); await settle();
       const ps = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
-      ok(shown && ps?.key === 'progress' && ps.value === 'off' && fieldRow('progress')?.textContent === 'Progress linesOnChanges to Off at its next turn',
+      ok(shown && ps?.key === 'progress' && ps.value === 'off' && fieldRow('progress')?.textContent === 'Progress linesBriefChanges to Off at its next turn',
         `one page: the progress field renders as any other row (Progress lines), its sheet sets it (${JSON.stringify(ps)}, ${fieldRow('progress')?.textContent})`); }
     ok(root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent === '● Online · Default', `one page: the head says online and how it works (${root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent})`);
     ana.host.note = 'Model not changed: no answer within 15 s'; await poll();
@@ -1104,9 +1344,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await sandbox.ui.go('host-settings', ana.did); await settle(); await poll();
     const fieldRow = (k) => root.all().find((e) => e.attrs['data-field'] === k);
     ok(h1() === 'ana' && root.all().find((e) => e.attrs['data-host-online'] === 'yes')?.textContent === 'Its computer is online'
-      && root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).slice(0, 2).join() === 'Settings,Session' && has('Changes apply from its next turn.') && fieldRow('model')?.textContent === 'ModelOpus'
+      && root.all().filter((e) => e.className === 'sec').map((e) => e.textContent).slice(0, 2).join() === 'Live,Session' && has('Changes apply from its next turn.') && fieldRow('model')?.textContent === 'ModelOpus'
       && root.all().find((e) => e.attrs['data-agent-line'] === '')?.textContent === '● Online · Opus, high effort',
-      'session card: the agent page (Agent settings of before): "Its computer is online", Settings (the rows), then Session; the head "Online · Opus, high effort"');
+      'session card: the agent page (Agent settings of before): "Its computer is online", Live (the rows), then Session; the head "Online · Opus, high effort"');
     ok(rowOf('folder')?.textContent === 'Work folder~/projects/shop-site' && rowOf('folder').tagName === 'BUTTON' && loginOf()?.textContent === 'LoginSigned in as you@example.orgSign in again'
       && rowOf('new')?.textContent === 'New sessionThis one started 2 h 14 min ago' && rowOf('new').className.includes('danger') && !has('cwd'),
       `session card: Work folder (~ for its home), Login (signed in as the account, Sign in again), New session (red, its age); no "cwd" (${rowOf('new')?.textContent})`);
@@ -1142,6 +1382,30 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(JSON.stringify(ls) === JSON.stringify([['LoginNot signed in: it cannot answerSign in', 'btn pri'], ['LoginNot known: its computer has not saidSign in', 'btn'], ['LoginSigning in: waiting for your codeEnter the code', 'btn pri'], ['LoginSigns in on its own computer', null]]),
       `session card, login: not signed in (red, Sign in), not known (Sign in), signing in (Enter the code), an agent that signs in on its own computer (no button) (${JSON.stringify(ls)})`);
     await loginAs({ state: 'signed_in', account: 'you@example.org', here: true });
+    // Its chat (the notification of its "needs a login" message opens it): not signed in → a card with Sign in, one tap to the
+    // login sheet; signing in → Enter the code; signed in, or an agent that signs in on its own computer, or offline: none.
+    {
+      ana.host.session.login = { state: 'signed_out', here: true };
+      await sandbox.ui.go('chat', ana.did); await settle(); await poll();
+      const lc = () => root.all().find((e) => e.attrs['data-login-card'] !== undefined);
+      const c1 = lc(), b1 = c1?.all().find((e) => e.tagName === 'BUTTON');
+      ana.host.session.login = { state: 'signing_in', here: true }; await poll();
+      const c2 = lc()?.textContent;
+      ana.host.session.login = { state: 'signed_out', here: false }; await poll();
+      const c3 = lc();
+      ana.online = false; ana.host.session.login = { state: 'signed_out', here: true }; await poll();
+      const c4 = lc();
+      ana.online = true; await poll();
+      ok(c1?.attrs['data-login-card'] === 'signed_out' && c1.className.includes('warn') && c1.textContent === 'Not signed in: it cannot answerSign in' && b1?.className === 'btn pri'
+        && c2 === 'Signing in: waiting for your codeEnter the code' && !c3 && !c4,
+        `agent chat, login: not signed in → a card with Sign in (pri); signing in → Enter the code; its own computer's login, or offline: no card (${JSON.stringify([c1?.textContent, c2, !!c3, !!c4])})`);
+      await lc().all().find((e) => e.tagName === 'BUTTON').click(); await settle();
+      ok(sh1() === 'Sign in' && JSON.stringify(lastCall('/api/host/login')) === JSON.stringify({ contact: ana.did, do: 'start' }), 'agent chat, Sign in → the login sheet, POST /api/host/login {do: start} (one tap from the chat)');
+      await sbtn('Cancel sign-in').click(); await settle(); await poll();
+      ana.host.session.login = { state: 'signed_in', account: 'you@example.org', here: true }; await poll();
+      ok(!lc(), 'agent chat: signed in → no card');
+      await back(); await settle(); await poll();
+    }
 
     // The work folder sheet.
     await rowOf('folder').click(); await settle();
@@ -1262,14 +1526,52 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     delete ana.host.fields[2].next; await poll();
     const why = root.all().find((e) => e.attrs['data-info-why'] === '')?.textContent, tools = infoOf('tools');
     ok(infoOf('version')?.textContent === 'Claude Code2.9.1' && infoOf('version').className.includes('dim') && infoOf('version').attrs['aria-disabled'] === 'true' && infoOf('version').tagName === 'DIV'
-      && infoOf('permissionMode')?.textContent === 'Permission modeAsk firstChange it under Permissions above' && infoOf('skills')?.textContent === 'SkillsKnown after its first turn' && infoOf('agents')?.textContent === 'SubagentsNone'
+      && !infoOf('permissionMode') && infoOf('skills')?.textContent === 'SkillsKnown after its first turn' && infoOf('agents')?.textContent === 'SubagentsNone'
       && infoOf('keySource')?.textContent === 'Paid throughsubscriptionSet by its login' && infoOf('id')?.textContent.startsWith('Session idsess-abc') && why === OFF,
-      `Session group: each fact a grayed row (no tap), not known yet said, the reason most share said once below, the others on their row (${why})`);
+      `At start: each fact a grayed row (no tap), not known yet said, the reason most share said once below, the others on their row; the permission mode not again (its Permissions row is live) (${why})`);
     ok(tools?.tagName === 'DETAILS' && tools.all().find((e) => e.tagName === 'SUMMARY')?.textContent === 'Tools3' && tools.all().find((e) => e.className === 'infolist mono')?.textContent === 'Bash, Read, mcp__sigelo__verify'
       && infoOf('mcp')?.all().find((e) => e.className === 'infolist mono')?.textContent === 'sigelo · connected', 'Session group: a count opens its names (tools, MCP servers with their status)');
     ok(root.all().find((e) => e.attrs['data-row'] === 'new')?.textContent === 'New sessionThis one started 10 min ago · resumed' && !older(), 'Session group: started and resumed on the New session row; no older-host card');
+    {
+      // 2026-12-13 (agent-settings-2): Live and At start. A field the SDK cannot change while the session runs (caps live: false,
+      // why) and the session's facts (live: false, why) under At start, grayed with their value; the live fields under Live with
+      // their sheet. Reached from Chats: the agent's chat, its name, its page.
+      const AT = 'Set at start in Claude Code on its computer: restart the host to change', was = ana.host;
+      ana.host = { ...was, fields: [{ ...was.fields[0], live: true }, { key: 'effort', value: 'high', options: [], off: 'This SDK cannot change it live', live: false, why: 'This SDK cannot change it live' },
+        { ...was.fields[2], live: true }, { key: 'progress', value: 'off', options: [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }], live: true }],
+        session: { ...was.session, info: info.map((r) => (r.key === 'permissionMode' ? { ...r, live: true } : { ...r, off: r.off === OFF ? AT : r.off, live: false, why: r.off === OFF ? AT : r.off })) } };
+      sandbox.ui.home('chats'); await settle(); await poll();
+      let taps = 0;
+      const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap`); taps++; await el.click(); await settle(); await poll(); await settle(); };
+      await tap(chatRow('ana'), 'ana\'s chat'); await tap(root.all().find((e) => e.className === 'who'), 'its name');
+      const secs = root.all().filter((e) => e.className === 'sec').map((e) => e.textContent), liveL = root.all().find((e) => e.attrs['data-live'] === ''), atL = root.all().find((e) => e.attrs['data-at-start'] === '');
+      const keysIn = (l) => l?.all().filter((e) => e.attrs['data-field'] !== undefined || e.attrs['data-info'] !== undefined).map((e) => e.attrs['data-field'] ?? e.attrs['data-info']).join();
+      ok(taps === 2 && h1() === 'ana' && secs.slice(0, 3).join() === 'Live,At start,Session' && keysIn(liveL) === 'model,permissionMode,progress' && keysIn(atL) === 'effort,version,tools,mcp,skills,agents,outputStyle,keySource,id',
+        `reachability: Live and At start in 2 taps from Chats (the agent's chat, its name): Live (model, permissions, progress lines), At start (effort the SDK cannot change live, then the session's facts) (${secs}; ${keysIn(liveL)}; ${keysIn(atL)})`);
+      const eff = fieldRow('effort');
+      ok(eff?.tagName === 'DIV' && eff.className.includes('dim') && eff.attrs['aria-disabled'] === 'true' && eff.textContent === 'EfforthighThis SDK cannot change it live' && root.all().find((e) => e.attrs['data-info-why'] === '')?.textContent === AT
+        && infoOf('outputStyle')?.textContent === 'Output styledefault' && infoOf('outputStyle').attrs['aria-disabled'] === 'true',
+        `At start: a field set at start grayed, no tap, its value and why on its row; the reason most share once below the group (${eff?.textContent})`);
+      ok(fieldRow('model')?.tagName === 'BUTTON' && fieldRow('permissionMode')?.tagName === 'BUTTON' && infoOf('tools')?.tagName === 'DETAILS', 'Live: the live rows still open their sheet; At start: a count still opens its names');
+      await back(); await back();
+      ana.host = was; await sandbox.ui.go('agent', ana.did); await settle(); await poll();
+    }
     ana.host.session.info = info.map((r) => (r.key === 'tools' ? { ...r, value: '150', items: ['Bash'] } : r)); await poll();
     ok(infoOf('tools')?.all().find((e) => e.className === 'infolist mono')?.textContent === 'Bash and 149 more', 'Session group: a list cut by its host says how many more');
+    // Each count opens on its own (a browser's childNodes is a NodeList, no find: every <details> of the screen shared one
+    // open state, Tools opened MCP servers, Skills, Subagents too). The fake's childNodes as a browser's for this check.
+    {
+      const cn = Object.getOwnPropertyDescriptor(El.prototype, 'childNodes');
+      Object.defineProperty(El.prototype, 'childNodes', { configurable: true, get() { const ks = this.kids; return { length: ks.length, item: (i) => ks[i] ?? null, [Symbol.iterator]: () => ks[Symbol.iterator]() }; } });
+      try {
+        ana.host.session.info = info.map((r) => (r.key === 'skills' ? { ...r, value: '2', items: ['review', 'deploy'] } : r)); bump(); await poll();
+        const openOf = () => ['tools', 'mcp', 'skills'].map((k) => infoOf(k)?.open === true);
+        const toggle = async (k) => { const d = infoOf(k); d.open = !d.open; fire(d, 'toggle'); bump(); await poll(); };
+        const at0 = openOf(); await toggle('tools'); const at1 = openOf(); await toggle('tools'); const at2 = openOf(); await toggle('mcp'); const at3 = openOf(); await toggle('mcp');
+        ok(at0.join() === 'false,false,false' && at1.join() === 'true,false,false' && at2.join() === 'false,false,false' && at3.join() === 'false,true,false' && openOf().join() === 'false,false,false',
+          `Session group: a tap on Tools opens only Tools (kept across redraws), again closes it; MCP servers on its own (${JSON.stringify([at0, at1, at2, at3, openOf()])})`);
+      } finally { Object.defineProperty(El.prototype, 'childNodes', cn); }
+    }
     // An older host: no version, no run, no info.
     ana.host = { at: now(), fields: [{ key: 'model', value: '', options: [{ value: '', label: 'Default' }] }], session: { folder: '/home/op/p', home: '/home/op', root: '/home/op', started: now() - 60, resumed: false, login: { state: 'unknown', here: true } } };
     await poll();
@@ -1292,20 +1594,37 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const text = aria('Message', 'TEXTAREA');
     text.value = '/'; fire(text, 'input'); await settle();
     ok(list()?.hidden === true && cmdBtns().length === 0, 'chat commands: "/" with no commands from the agent → no list');
-    ok(!root.all().some((e) => e.attrs['aria-label'] === 'Commands' && e.tagName === 'BUTTON'), '"/" button: none before the agent said its commands');
+    // The composer (the operator's screenshot: "+", "/" and the smiley took half the row): no "/" button; "+" → Commands.
+    const cmdPick = () => root.all().find((e) => e.className === 'pick' && e.textContent === 'Commands');
+    const viaPlus = async () => { await aria('Attach', 'BUTTON').click(); await settle(); const b = cmdPick(); await b?.click(); await settle(); return b; };
+    ok(!root.all().some((e) => e.tagName === 'BUTTON' && e.textContent === '/') && !cmdPick(), '"+" → Commands: none before the agent said its commands; no "/" button');
     ana.host = { at: now(), fields: [], commands: [{ name: 'compact', args: '[focus]', help: 'summarise the conversation so far' }, { name: 'clear', help: 'a new conversation' }, { name: 'status', help: 'model, effort, folder' }] };
     await poll();
-    // UX review 4 (mockup 04): a "/" beside "+" lists every command, one line each; the first time, one line under the box.
-    const slashBtn = () => root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Commands'), hintEl = () => root.all().find((e) => e.attrs['data-cmd-hint'] === '');
-    ok(slashBtn()?.textContent === '/' && slashBtn().className === 'ib slash' && hintEl()?.hidden === false && hintEl().textContent === 'ana takes commands: tap / to see them' && list().hidden,
-      `"/" button: beside "+" once my agent said its commands; the first time, "ana takes commands: tap / to see them" under the box (${hintEl()?.textContent})`);
-    await slashBtn().click(); await settle();
-    ok(!list().hidden && list().all().find((e) => e.className === 'cmdhead')?.textContent === 'Commands ana takes' && cmdBtns().length === 3 && cmdBtns()[2].textContent === '/statusmodel, effort, folder' && hintEl().hidden === true,
-      '"/" button: the full list under "Commands ana takes", each with its one line; the hint gone once it was used');
-    await slashBtn().click(); await settle();
-    ok(list().hidden, '"/" button: a second tap closes the list');
-    await poll();
-    ok(hintEl().hidden === true, '"/" hint: not shown again');
+    // No "/" button anywhere in the row: the empty field says it, one line ("Message · / for commands"; placeholder-shown:
+    // nowrap, ellipsis at worst); the hint is the placeholder, so it goes with the first character typed.
+    const row = () => root.all().find((e) => e.className === 'composer'), ph = () => text.attrs.placeholder;
+    text.value = ''; fire(text, 'input'); await poll();
+    ok(cmdPick() && !row().all().some((e) => e.tagName === 'BUTTON' && (e.textContent === '/' || /\bslash\b/.test(e.className))) && ph() === 'Message · / for commands' && !root.all().some((e) => e.attrs['data-cmd-hint'] !== undefined) && list().hidden,
+      `"+" → Commands once my agent said its commands; no "/" button; the empty field's one-line hint "${ph()}" (no line under the box)`);
+    text.value = 'hi'; fire(text, 'input'); await settle();
+    const hintWhenTyping = text.value !== '' && list().hidden;   // the placeholder shows only while the field is empty (the browser's rule)
+    text.value = ''; fire(text, 'input'); await settle();
+    ok(hintWhenTyping && ph() === 'Message · / for commands' && text.value === '', 'the "/" hint: the placeholder, shown while the field is empty, gone with what is typed');
+    ok(await viaPlus() && !list().hidden && list().all().find((e) => e.className === 'cmdhead')?.textContent === 'Commands ana takes' && cmdBtns().length === 3 && cmdBtns()[2].textContent === '/statusmodel, effort, folder',
+      '"+" → Commands: the full list under "Commands ana takes", each with its one line');
+    await viaPlus();
+    ok(list().hidden, '"+" → Commands again closes the list');
+    // "/" typed first: the suggestions above the field; deleted: gone; a "/" not first: none.
+    text.value = '/'; fire(text, 'input'); await settle();
+    const opened = !list().hidden && list().parent === row() && cmdBtns().length === 3;
+    text.value = '/s'; fire(text, 'input'); await settle();
+    const filtered = cmdBtns().map((e) => e.textContent.split(' ')[0]).join('|');
+    text.value = ''; fire(text, 'input'); await settle();
+    const closed = list().hidden;
+    text.value = 'x/'; fire(text, 'input'); await settle();
+    ok(opened && filtered === '/statusmodel,' && closed && list().hidden,
+      `typing "/" first opens the suggestions above the field, filtered as typed (${filtered}); deleting the "/" closes them; "x/" none`);
+    text.value = ''; fire(text, 'input'); await settle();
     text.value = '/'; fire(text, 'input'); await settle();
     ok(!list().hidden && cmdBtns().map((e) => e.textContent).join('|') === '/compact [focus]summarise the conversation so far|/cleara new conversation|/statusmodel, effort, folder',
       `chat commands: "/" lists the agent's commands, each with what it takes and one line (${cmdBtns().map((e) => e.textContent).join('|')})`);
@@ -1325,7 +1644,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(calls.some(([, p, b]) => p === '/api/send' && b.to === ana.did && b.text === '/status') && text.value === '', 'chat commands: Send → POST /api/send with the text as typed (the host reads it)');
     { const bo = G_.contacts.find((c) => c.name === 'bo'); bo.host = { at: now(), fields: [], commands: [{ name: 'status', help: 'x' }] };
       await sandbox.ui.go('chat', bo.did); await settle(); await poll();
-      ok(!root.all().some((e) => e.attrs['aria-label'] === 'Commands' && e.tagName === 'BUTTON'), '"/" button: none in a chat that is not my agent\'s'); delete bo.host; await back(); }
+      ok(!cmdPick(), '"+" → Commands: none in a chat that is not my agent\'s'); delete bo.host; await back(); }
     delete ana.host; await poll(); await back();
   }
   await chatRow('bo').click(); await settle(); await poll();
@@ -1336,14 +1655,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const bar0 = barTaps().map((e) => e.className);
   SET.wallet = true; await poll();
   const bar1 = barTaps().map((e) => e.attrs['aria-label'] ?? e.textContent.slice(0, 2));
-  ok(bar0.length === 3 && bar0[1] === 'who' && bar1.length === 4 && bar1[2] === 'Search this chat' && btn('Pay') && barTaps()[1].all().some((e) => /^av/.test(e.className)),
-    `a chat's bar: Back, the name (the avatar in it), Search this chat; Pay only with the Wallet on (${JSON.stringify([bar0, bar1])})`);
+  ok(bar0.length === 4 && bar0[1] === 'who' && bar1.length === 5 && bar1[2] === 'Search this chat' && bar1[4] === 'More' && btn('Pay') && barTaps()[1].all().some((e) => /^av/.test(e.className)),
+    `a chat's bar: Back, the name (the avatar in it), Search this chat, More (Block); Pay only with the Wallet on (${JSON.stringify([bar0, bar1])})`);
   SET.wallet = false; await poll();
   ok(!btn('Pay'), 'the Wallet off again: no Pay');
   await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
   const seesMe = aria('Sees when I\'m online', 'INPUT');
-  ok(h1() === 'Chat settings' && seesMe && seesMe.checked === false && !has('Their messages') && !has('Show them') && !has('Just a count') && !has('What it may do') && notifRow()?.textContent === 'NotificationsOn: sound and banner' && !aria('Mute', 'INPUT') && btn('Block bo…'),
-    'Chat settings, a person: no tier; Notifications, "On: sound and banner" (no Mute switch); Sees when I\'m online off (deny), Block');
+  ok(h1() === 'Chat settings' && seesMe && seesMe.checked === false && !has('Their messages') && !has('Show them') && !has('Just a count') && !has('What it may do') && notifRow()?.textContent === 'NotificationsOn: sound and banner' && !aria('Mute', 'INPUT') && btn('Forget bo…'),
+    'Chat settings, a person: no tier; Notifications, "On: sound and banner" (no Mute switch); Sees when I\'m online off (deny), Forget');
   seesMe.checked = true; fire(seesMe, 'change'); await settle();
   ok(calls.some(([m, p, b]) => p === '/api/presence' && b.contact === G_.contacts[0].did && b.allow === true), 'Sees when I\'m online on → POST /api/presence {contact, allow: true}');
   {
@@ -1652,7 +1971,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         const IN = 'A fence inside:\n```sh\necho "```"\n```\nend', LONG = Array.from({ length: 120 }, (_, i) => `line ${i} ${'x'.repeat(i % 50)}`).join('\n');
         MSGS[bo.did].push(m(8, 'in', `\`\`\`\`md\n${IN}\n\`\`\`\`\nafter`, null), m(9, 'in', `\`\`\`\n${LONG}\n\`\`\``, null), m(10, 'in', 'say ``` mid-line, then `x` and ``a`b`` stay apart', null));
         sandbox.seq += 1; await poll(); await poll();
-        const boxes = (n) => bub(n)?.all().filter((e) => e.className === 'codeblock') ?? [];
+        const boxes = (n) => bub(n)?.all().filter((e) => /^codeblock\b/.test(e.className ?? '')) ?? [];
         const b8 = boxes(8)[0], cb8 = b8?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'copycode');
         ok(boxes(5).length === 1 && boxes(8).length === 1 && tags(b8, 'PRE').length === 1 && tags(b8, 'PRE')[0].textContent === IN && b8.kids[0] === cb8 && textOf(8).textContent.endsWith('after'),
           `a block holding \`\`\` (a four-backtick fence, a line with \`\`\` in it): one box, its text whole, Copy its first child (${boxes(8).length} ${JSON.stringify(tags(b8 ?? b5, 'PRE')[0]?.textContent)})`);
@@ -1666,6 +1985,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8');
         ok(/\.msg \.codeblock \{[^}]*border: 1px solid var\(--border\)/.test(css) && /\.msg \.codeblock pre \{[^}]*overflow-x: auto;[^}]*white-space: pre;/.test(css) && /\.msg code\.icode \{[^}]*border/.test(css) && /\.msg\.out code\.icode, \.msg\.out \.codeblock \{ background: var\(--surface\); \}/.test(css),
           'ui.css: the box bordered in the palette, sideways scroll, no wrapping; inline code bordered; on my bubble --surface');
+        // A wide block says it scrolls sideways (the operator 2026-12-13 took one for cut off): a 60-column line marks it
+        // (scrolls: a fade on the right; scrolled: on the left too; at-end: the right one gone); a short block has none.
+        MSGS[bo.did].push(m(11, 'in', `\`\`\`\n${'y'.repeat(60)}\n\`\`\``, null)); sandbox.seq += 1; await poll(); await poll();
+        ok(boxes(11)[0]?.className === 'codeblock scrolls' && boxes(5)[0]?.className === 'codeblock' && boxes(8)[0]?.className === 'codeblock',
+          `a block with a 60-column line: the scroll hint (class scrolls); a short block none (${boxes(11)[0]?.className} ${boxes(5)[0]?.className})`);
+        ok(/\.codeblock\.scrolls:not\(\.at-end\)::after \{[^}]*linear-gradient\(to right, transparent, var\(--cb-bg\)\)/.test(css) && /\.codeblock\.scrolls\.scrolled::before \{[^}]*linear-gradient\(to left/.test(css) && /pointer-events: none/.test(css),
+          'ui.css: the right fade while more is to the right, the left fade once scrolled; neither takes a tap');
+        MSGS[bo.did].splice(-1, 1);
         MSGS[bo.did].splice(-3, 3);
       }
       ok(textOf(7).kids.every((k) => !k.tagName || k.tagName === 'A') && textOf(7).textContent === CMD && tags(bub(7), 'A').length === 1,
@@ -1771,11 +2098,112 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const shut = !folds()[0]?.all().some((e) => e.tagName === 'LI') && head(folds()[0])?.attrs['aria-expanded'] === 'false';
       MSGS[bo.did].push(m(10, 'in', 'All tests pass.', null), pg(11, 'working: Bash: git status')); sandbox.seq += 1; await poll(); await poll();
       const f2 = folds(), t2 = f2.map((f) => head(f)?.textContent);
-      ok(f0.length === 1 && bubbles === 0 && t0 === 'working · Read: a.ts · 5 steps' && opened === 'true' && items?.length === 3 && items[0].endsWith('working: Bash: npm test') && items[0] !== 'working: Bash: npm test'
-        && t1 === 'working · Edit: b.ts · 6 steps' && stillOpen === 4 && shut
-        && f2.length === 2 && t2[0] === 'worked · 6 steps' && head(f2[0]).attrs['aria-expanded'] === 'false' && t2[1] === 'working · Bash: git status · 1 step' && has('All tests pass.'),
+      ok(f0.length === 1 && bubbles === 0 && t0 === 'Read: a.ts · 5 steps' && opened === 'true' && items?.length === 3 && items[0].endsWith('working: Bash: npm test') && items[0] !== 'working: Bash: npm test'
+        && t1 === 'Edit: b.ts · 6 steps' && stillOpen === 4 && shut
+        && f2.length === 2 && t2[0] === 'worked · 6 steps' && head(f2[0]).attrs['aria-expanded'] === 'false' && t2[1] === 'Bash: git status · 1 step' && has('All tests pass.'),
         `progress lines: one row per run, "working · <latest> · N steps" (+N more counted), no bubble; a tap opens the lines with times, the row updates in place, a tap closes; after the answer "worked · N steps", a new run a new row (${JSON.stringify([t0, items, t1, stillOpen, shut, t2])})`);
       MSGS[bo.did].splice(-6); sandbox.seq += 1; await poll(); await poll();
+    }
+    // Step records (UI-API.md "Progress lines", an app with steps: 1): each step's mark derived when drawing from the outcomes later
+    // messages carry; durations; an agent a sub-fold of its own (its steps nested: detailed; none sent: brief, its count only); the
+    // plan; the head's counts; the closing record settles the run ("worked", failed counted, the reason under its step).
+    {
+      const pg = (n, text, prog) => ({ ...m(n, 'in', text, null), label: 'progress', prog }), folds = () => root.all().filter((e) => e.attrs['data-progress'] !== undefined);
+      const head = (f) => f?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'pfold-head');
+      const step = (s) => folds()[0]?.all().find((e) => e.tagName === 'LI' && e.attrs['data-step'] === String(s));
+      MSGS[bo.did].push(pg(6, 'working: Bash: npm test', { s: 1, k: 'execute' }), pg(7, 'working: Think', { s: 2, k: 'think', o: [{ s: 1, ok: 1, d: 12 }] }),
+        pg(8, 'working: Explore: find the cap', { s: 3, k: 'agent', o: [{ s: 2, ok: 1, d: 30 }] }), pg(9, 'working: Read: inner.ts', { s: 4, k: 'read', p: 3 }),
+        pg(10, 'working: Bash: make', { s: 5, k: 'execute', o: [{ s: 4, ok: 1, d: 3 }, { s: 3, ok: 1, d: 52, n: 3 }] }), pg(11, 'plan: 1 of 2 · fix it', { plan: [1, 2, 'fix it'] }),
+        pg(12, 'working: General: second agent', { s: 6, k: 'agent', o: [{ s: 6, ok: 1, d: 20, n: 7 }] }));
+      sandbox.seq += 1; await poll(); await poll();
+      const h0 = head(folds()[0]), w0 = [h0?.textContent, h0?.attrs['aria-label'], h0?.attrs['data-steps'], h0?.attrs['data-agents'], h0?.attrs['data-failed']];
+      await h0.click(); await settle();
+      const st = (s) => [step(s)?.attrs['data-state'], step(s)?.all().find((e) => e.className === 'pd')?.textContent];
+      const open1 = [st(1), st(2), st(3), st(5), step(2)?.className, folds()[0]?.all().find((e) => e.className === 'pplan')?.textContent, step(4)];
+      const agentHead = step(3)?.all().find((e) => e.className === 'pagent-head'), brief = step(6)?.all().find((e) => e.className === 'pagent-head');
+      await agentHead.click(); await settle();
+      const nested = step(4)?.attrs['data-state'], aOpen = step(3)?.all().find((e) => e.className === 'pagent-head')?.attrs['aria-expanded'];
+      await head(folds()[0]).click(); await settle(); await head(folds()[0]).click(); await settle();
+      const kept = step(4) !== undefined && head(folds()[0])?.attrs['aria-expanded'] === 'true';
+      await step(3).all().find((e) => e.className === 'pagent-head').click(); await settle();
+      const aShut = step(4) === undefined && step(1) !== undefined;
+      ok(w0[0] === 'second agent · 4 steps2' && w0[1] === 'Working, 4 steps, 2 agents, second agent' && w0[2] === '4' && w0[3] === '2' && w0[4] === '0'
+        && JSON.stringify(open1.slice(0, 4)) === '[["ok","1.2s"],["ok","3.0s"],["ok","3 steps · 5.2s"],["run",""]]' && open1[4] === 'pstep think' && open1[5] === '1 of 2fix it' && open1[6] === undefined
+        && brief?.attrs['disabled'] !== undefined && nested === 'ok' && aOpen === 'true' && kept && aShut,
+        `progress step records: the head "<latest> · N steps" with the agents' count (a thought not a step; aria: a sentence); open: marks and durations from later outcomes, the thought dim, the agent "3 steps · 5.2s", the plan; the agent's sub-fold opens and closes on its own, kept while the run closes and opens; an agent without its steps (brief): no sub-fold (${JSON.stringify([w0, open1, nested, aOpen, kept, aShut])})`);
+      MSGS[bo.did].push(pg(13, 'worked: 3 steps', { end: 1, n: 4, a: 2, f: 1, o: [{ s: 5, ok: 0, d: 41, why: 'make: Error 2' }] }));
+      sandbox.seq += 1; await poll(); await poll();
+      const h1 = head(folds()[0]), fail = [step(5)?.attrs['data-state'], step(5)?.all().find((e) => e.className === 'pd')?.textContent, step(5)?.all().find((e) => e.className === 'pwhy')?.textContent];
+      const total = folds()[0]?.all().find((e) => e.className === 'ptotal')?.textContent;
+      ok(h1?.textContent === 'worked · 4 steps21' && h1.attrs['aria-label'] === 'Worked, 4 steps, 2 agents, 1 failed' && h1.attrs['data-failed'] === '1' && JSON.stringify(fail) === '["fail","4.1s","make: Error 2"]' && total === '4 steps · 2 agents · 1 failed',
+        `progress step records: the closing record settles the run: "worked · N steps" with agents and failed (its counts win), the failed step's cross, time and reason, the counts in words under the list (${JSON.stringify([h1?.textContent, h1?.attrs['aria-label'], fail, total])})`);
+      MSGS[bo.did].splice(-8); sandbox.seq += 1; await poll(); await poll();
+      // The pixel budget (design/progress.md §7): 44 px rows; only the summary shrinks (ellipsis); mark, counts, duration never cut.
+      const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8');
+      const rule = (sel) => [...css.matchAll(new RegExp(`(^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`, 'g'))].map((x) => x[2]).join(';');
+      const miss = [['.pfold-head', 'min-height: 44px'], ['.pfold-head .pl', 'min-width: 0', 'text-overflow: ellipsis'], ['.pfold-head .pn, .pfold-head .pc', 'flex: none'], ['.pm', 'flex: none', 'width: 16px'],
+        ['.plines .pstep, .plines .pplan, .plines .pagent-head', 'min-height: 44px'], ['.plines .psm', 'min-width: 0', 'text-overflow: ellipsis'], ['.plines .pd', 'flex: none', 'min-width: 40px'],
+        ['.plines .pnm', 'flex: none', 'max-width: 56px', 'text-overflow: ellipsis']].filter(([sel, ...d]) => !d.every((x) => rule(sel).includes(x))).map(([sel]) => sel);
+      ok(miss.length === 0, `ui.css: the progress row's budget (44 px rows; the summary the only part cut; mark, counts, duration whole)${miss.length ? ` (missing: ${miss.join(', ')})` : ''}`);
+    }
+    // Final audit #13: a closing record ends its run: two turns back to back (nothing between them) fold apart, turn 2's step 1 its own.
+    {
+      const pg = (n, text, prog) => ({ ...m(n, 'in', text, null), label: 'progress', prog }), folds = () => root.all().filter((e) => e.attrs['data-progress'] !== undefined);
+      const head = (f) => f?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'pfold-head');
+      MSGS[bo.did].push(pg(6, 'working: Bash: deploy', { s: 1, k: 'execute' }), pg(7, 'worked: 1 step', { end: 1, n: 1, f: 1, o: [{ s: 1, ok: 0, d: 5, why: 'exit 1' }] }),
+        pg(8, 'working: Bash: run tests', { s: 1, k: 'execute' }), pg(9, 'working: Read: b.ts', { s: 2, k: 'read' }));
+      sandbox.seq += 1; await poll(); await poll();
+      const hs = folds().map((f) => [head(f)?.textContent, head(f)?.attrs['data-steps'], head(f)?.attrs['data-failed']]);
+      ok(hs.length === 2 && JSON.stringify(hs[0]) === '["worked · 1 step1","1","1"]' && JSON.stringify(hs[1]) === '["b.ts · 2 steps","2","0"]',
+        `progress: a closing record ends its run: two back-to-back turns are two rows, the second's step 1 its own, the first's failure not the second's (${JSON.stringify(hs)})`);
+      MSGS[bo.did].splice(-4); sandbox.seq += 1; await poll(); await poll();
+    }
+    // Final audit #25: a step whose p is itself, a later step or a step that is no agent: a step of the run (drawn and counted), never lost.
+    {
+      const pg = (n, text, prog) => ({ ...m(n, 'in', text, null), label: 'progress', prog }), folds = () => root.all().filter((e) => e.attrs['data-progress'] !== undefined);
+      const head = (f) => f?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'pfold-head');
+      MSGS[bo.did].push(pg(6, 'working: Explore: x', { s: 1, k: 'agent', p: 1 }), pg(7, 'working: Read: y', { s: 2, k: 'read', p: 1 }), pg(8, 'working: Bash: z', { s: 3, k: 'execute', p: 3 }),
+        pg(9, 'working: Grep: "w"', { s: 4, k: 'search', p: 3 }), pg(10, 'working: Read: v', { s: 5, k: 'read', p: 9 }));
+      sandbox.seq += 1; await poll(); await poll();
+      if (head(folds()[0])?.attrs['aria-expanded'] !== 'true') { await head(folds()[0]).click(); await settle(); }
+      const drawn = folds()[0]?.all().filter((e) => e.tagName === 'LI' && e.attrs['data-step'] !== undefined).map((e) => e.attrs['data-step']);
+      ok(head(folds()[0])?.attrs['data-steps'] === '4' && JSON.stringify(drawn) === '["1","3","4","5"]',
+        `progress: a step under itself or under a step that is no agent is a step of the run (drawn, counted); one under the agent before it nested (${JSON.stringify([head(folds()[0])?.attrs['data-steps'], drawn])})`);
+      MSGS[bo.did].splice(-5); sandbox.seq += 1; await poll(); await poll();
+    }
+    // Final audit #23: a turn that ended without its result (a usage limit, a lost login, the stream gone): "no result", a hollow dot, never "worked".
+    {
+      const pg = (n, text, prog) => ({ ...m(n, 'in', text, null), label: 'progress', prog }), folds = () => root.all().filter((e) => e.attrs['data-progress'] !== undefined);
+      const head = (f) => f?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'pfold-head');
+      MSGS[bo.did].push(pg(6, 'working: Bash: ls', { s: 1, k: 'execute' }), pg(7, 'ended without a result: 1 step', { end: 1, n: 1 }));
+      sandbox.seq += 1; await poll(); await poll();
+      const h = head(folds()[0]), mark = h?.all().find((e) => String(e.className).startsWith('pm '))?.className;
+      ok(h?.textContent === 'no result · 1 step' && h.attrs['data-lost'] === '1' && h.attrs['aria-label'] === 'Ended without a result, 1 step' && mark === 'pm none',
+        `progress: a turn ended without its result: "no result · 1 step", a hollow dot, said so (the page keeps no x: the record's text) (${JSON.stringify([h?.textContent, h?.attrs['aria-label'], mark])})`);
+      MSGS[bo.did].splice(-2); sandbox.seq += 1; await poll(); await poll();
+    }
+    // Second audit, progress #1/#2/#7: a message during a turn (an approval card, the operator's line, a notice) never splits its row:
+    // one row, every step settled by the outcomes after it, the count over all; a turn without a closing record ends where the next
+    // turn's step 1 comes; a row opened stays open when its closing record and the reply come.
+    {
+      const pg = (n, text, prog) => ({ ...m(n, 'in', text, null), label: 'progress', prog }), folds = () => root.all().filter((e) => e.attrs['data-progress'] !== undefined);
+      const head = (f) => f?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'pfold-head');
+      const states = (f) => f?.all().filter((e) => e.tagName === 'LI' && e.attrs['data-step'] !== undefined).map((e) => `${e.attrs['data-step']}:${e.attrs['data-state']}`).join();
+      MSGS[bo.did].push(pg(6, 'working: Bash: ls', { s: 1, k: 'execute' }), m(7, 'in', 'context is getting full', null), m(8, 'out', 'and the docs too', 'seen'),
+        pg(9, 'working: Read: a.ts', { s: 2, k: 'read', o: [{ s: 1, ok: 1, d: 30 }] }));
+      sandbox.seq += 1; await poll(); await poll();
+      if (head(folds()[0])?.attrs['aria-expanded'] !== 'true') { await head(folds()[0]).click(); await settle(); }
+      const mid = [folds().length, head(folds()[0])?.attrs['aria-label'], states(folds()[0])];
+      MSGS[bo.did].push(pg(10, 'worked: 2 steps', { end: 1, n: 2, o: [{ s: 2, ok: 1, d: 4 }] }), m(11, 'in', 'Done.', null));
+      sandbox.seq += 1; await poll(); await poll();
+      const end = [folds().length, head(folds()[0])?.attrs['aria-label'], head(folds()[0])?.attrs['aria-expanded'], states(folds()[0]), has('and the docs too'), has('context is getting full')];
+      MSGS[bo.did].push(pg(12, 'working: Bash: x', { s: 1, k: 'execute' }), pg(13, 'working: Read: y', { s: 2, k: 'read' }), pg(14, 'working: Bash: z', { s: 1, k: 'execute' }));
+      sandbox.seq += 1; await poll(); await poll();
+      const two = folds().slice(1).map((f) => head(f)?.attrs['aria-label']);
+      ok(mid[0] === 1 && mid[1] === 'Working, 2 steps, a.ts' && mid[2] === '1:ok,2:run' && end[0] === 1 && end[1] === 'Worked, 2 steps' && end[2] === 'true' && end[3] === '1:ok,2:ok' && end[4] && end[5]
+        && JSON.stringify(two) === '["Worked, 2 steps","Working, 1 step, z"]',
+        `progress: messages during a turn never split its row (one row, the steps settled, the count over all; the messages shown); opened, it stays open at its end; no closing record: the next turn's step 1 starts a row (${JSON.stringify([mid, end, two])})`);
+      MSGS[bo.did].splice(-9); sandbox.seq += 1; await poll(); await poll();
     }
     // 0.1.21 fix: a long quote above the box pushed the chat sideways (the bar's one line was its min-width; × off the
     // screen). The bar's parts carry the classes ui.css guards, and the rules are there: a full line no wider than the
@@ -1789,9 +2217,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await settle();
       const q = qbar(), parts = q?.kids.filter((k) => typeof k === 'object') ?? [];
       const x = aria('Drop the reply', 'BUTTON');
-      ok(q?.hidden === false && parts.length === 2 && parts[0].className === 'quote' && parts[0].kids[0]?.tagName === 'B' && parts[0].textContent.includes('are done: sigelo.io')
-        && parts[1] === x && /\bib\b/.test(x.className) && q.parent?.className === 'composer',
-        `reply pending: the bar in the composer, .quote (who in <b>, the line) and × (.ib) beside it (${JSON.stringify([q?.hidden, parts.map((p) => p.className), x?.className])})`);
+      // As a messenger's reply bar (the operator's reference): the reply arrow, "Reply to <name>" over the quoted line, × at the end.
+      ok(q?.hidden === false && parts.length === 3 && parts[0].tagName === 'SVG' && parts[1].className === 'quote' && parts[1].kids[0]?.tagName === 'B' && /^Reply to /.test(parts[1].kids[0].textContent)
+        && parts[1].textContent.includes('are done: sigelo.io') && parts[2] === x && /\bib\b/.test(x.className) && q.parent?.className === 'composer',
+        `reply pending: the bar in the composer: the arrow, .quote ("Reply to <name>" in <b>, the line) and × (.ib) at its end (${JSON.stringify([q?.hidden, parts.map((p) => p.className || p.tagName), parts[1]?.kids[0]?.textContent, x?.className])})`);
       const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8');
       const rule = (sel) => { const r = new RegExp(`(^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`, 'g'); return [...css.matchAll(r)].map((x) => x[2]).join(';'); };
       const has_ = (sel, ...decls) => { const r = rule(sel); return decls.every((d) => r.includes(d)); };
@@ -1844,8 +2273,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     tray().on.keydown?.forEach((f) => f({ key: 'Escape', preventDefault() {} })); await settle();
     ok(tray().hidden === true && plus.attrs['aria-expanded'] === 'false', 'the "+": Escape closes the row');
     await root.all().find((e) => e.className === 'msg in').click(); taps++; await settle(); await poll();
-    ok(taps === 2 && h1() === 'Signed message' && has('✓ Signed by bo') && has('Their four words match the ones you compared. Not changed since they signed it.') && has('Dinner on Friday?') && btn('Check another message'),
-      'task 11, 2 taps: the chat, then their message: Signed message (who, the words compared, not changed, the text)');
+    ok(taps === 2 && h1() === 'Signed message' && has('✓ Signed by bo') && has('Their four words match the ones you compared. Not changed since they signed it.') && has('Dinner on Friday?') && btn('Check another message')
+      && root.all().find((e) => e.attrs['data-signed-form'] !== undefined)?.tagName === 'DETAILS' && calls.some(([, p]) => p.startsWith(`/api/signed?contact=${encodeURIComponent(bo.did)}&n=`)),
+      'task 11, 2 taps: the chat, then their message: Signed message (who, the words compared, not changed, the text, its Signed form folded: GET /api/signed {contact, n})');
     await back();
     await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
     ok(notifRow()?.attrs['data-notif'] === 'on' && has('On: sound and banner') && !aria('Mute', 'INPUT') && !aria('Notifications', 'INPUT') && root.all().some((e) => e.attrs['data-chat-clear'] === bo.did) && btn('Rename') === undefined,
@@ -1858,7 +2288,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const rowT = (t) => root.all().find((e) => e.tagName !== 'DETAILS' && /\brow\b/.test(e.className ?? '') && e.textContent.startsWith(t));
       const top = [rowT('Message'), rowT('Introduce to someone'), notifRow(), rowT('Rename')];
       const under = [aria('This is', 'DIV') ?? root.all().find((e) => e.attrs.role === 'radiogroup' && e.attrs['aria-label'] === 'This is'), aria('Sees when I\'m online', 'INPUT'),
-        btn('Clear this chat') ?? rowT('Clear this chat'), rowT('Delete this chat'), btn('Block bo…')];
+        btn('Clear this chat') ?? rowT('Clear this chat'), rowT('Delete this chat'), btn('Forget bo…')];
       ok(more() && more().open !== true && more().all().find((e) => e.tagName === 'SUMMARY')?.textContent === 'More' && top.every((e) => e && !inMore(e)) && under.every((e) => e && inMore(e))
         && !root.all().some((e) => /^words4/.test(e.className ?? '') && inMore(e)) && !more().all().some((e) => e.textContent === 'Compare four words'),
         `Chat settings (trimmed): the four words, Message, Introduce, Notifications, Rename on top; This is, Sees when I'm online, Clear, Delete, Block under a folded More (${top.map((e) => Boolean(e) && !inMore(e))} | ${under.map(inMore)})`);
@@ -1867,6 +2297,55 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       more().open = true; fire(more(), 'toggle'); await poll(); await settle();
       ok(more()?.open === true, 'More stays open across a redraw once opened');
       more().open = false; fire(more(), 'toggle'); await poll(); await settle();
+    }
+    // Block (UI-API.md, POST /api/block): on top in Chat settings (not under More), a confirm that names the person; blocked, the
+    // chat's composer gives way to "You blocked bo. Unblock to write." and Unblock; the Contacts list says Blocked in bo's row.
+    {
+      const blockR = () => root.all().find((e) => e.attrs['data-block'] === bo.did), unblockR = () => root.all().find((e) => e.attrs['data-unblock'] === bo.did);
+      const more = root.all().find((e) => e.tagName === 'DETAILS' && e.attrs['data-chat-more'] === bo.did);
+      const sBtn = (t) => sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === t);
+      ok(blockR() && !more.all().includes(blockR()) && blockR().textContent.startsWith('Block bo') && !unblockR(), 'Chat settings: Block bo on top, out of More');
+      const n0 = calls.length;
+      void blockR().click(); await settle();
+      ok(sh1() === 'Block bo?' && has('Their messages and calls will not reach you. They are not told.') && sBtn('Block bo') && sBtn('Cancel') && calls.length === n0,
+        'Block: a confirm naming the person ("Block bo?", what happens, "They are not told"), Block bo and Cancel; nothing sent yet');
+      await sBtn('Cancel').click(); await settle();
+      ok(!calls.slice(n0).some(([, p]) => p === '/api/block') && !bo.blocked, 'Cancel: nothing blocked');
+      void blockR().click(); await settle();
+      await sBtn('Block bo').click(); await settle(); await poll();
+      ok(calls.some(([m, p, b]) => m === 'POST' && p === '/api/block' && b.contact === bo.did && b.on === true) && bo.blocked === true && unblockR() && !blockR() && has('Blocked: their messages and calls do not reach you'),
+        'Block bo → POST /api/block {contact, on: true}; Chat settings then says Unblock bo, blocked');
+      await back();
+      const comp = () => root.all().find((e) => /\bcomposer\b/.test(e.className ?? '')), bar = () => root.all().find((e) => e.attrs['data-blocked-bar'] === bo.did);
+      ok(comp()?.hidden === true && bar() && bar().hidden !== true && bar().textContent.startsWith('You blocked bo. Unblock to write.') && bar().all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Unblock') && !aria('Call', 'BUTTON'),
+        'the chat, blocked: the composer gives way to "You blocked bo. Unblock to write." and Unblock; no Call; the history stays');
+      // The chat's More (the header's last): Chat settings and Unblock bo.
+      await aria('More', 'BUTTON').click(); await settle();
+      ok(sh1() === 'bo' && sheet().all().some((e) => e.attrs['data-unblock'] === bo.did) && sheet().textContent.includes('Chat settings'), 'the chat\'s More: Chat settings, Unblock bo');
+      await aria('Close', 'BUTTON').click(); await settle();
+      await bar().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Unblock').click(); await settle(); await poll();
+      ok(calls.some(([m, p, b]) => m === 'POST' && p === '/api/block' && b.contact === bo.did && b.on === false) && bo.blocked === false && comp()?.hidden !== true && bar()?.hidden === true,
+        'Unblock (no confirm) → POST /api/block {on: false}; the composer is back');
+      // From the chat's More: Block bo, the same confirm.
+      await aria('More', 'BUTTON').click(); await settle();
+      void sheet().all().find((e) => e.attrs['data-block'] === bo.did).click(); await settle(); await settle();
+      ok(sh1() === 'Block bo?', 'the chat\'s More → Block bo: the same confirm');
+      await sBtn('Block bo').click(); await settle(); await poll();
+      ok(bo.blocked === true && bar()?.hidden !== true, '…blocked from the chat, the bar at once');
+      await back(); await tabBtn('agents').click(); await settle(); await poll();
+      const pr = root.all().find((e) => e.attrs['data-person'] === bo.did);
+      ok(pr && pr.all().some((e) => e.attrs['data-blocked'] !== undefined && e.textContent === 'Blocked'), 'Contacts: bo stays in its place, marked Blocked');
+      await pr.click(); await settle(); await poll();
+      const lab = root.all().find((e) => e.attrs['data-blocked'] === bo.did);
+      ok(lab && lab.textContent.startsWith('Blocked') && lab.all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Unblock') && !btn('Block bo…'), 'Contacts → bo: Blocked under the name, Unblock beside it');
+      await lab.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Unblock').click(); await settle(); await poll();
+      ok(bo.blocked === false && btn('Block bo…'), 'Contacts → bo → Unblock: unblocked; Block bo… offered again');
+      void btn('Block bo…').click(); await settle();
+      ok(sh1() === 'Block bo?', 'Contacts → bo → Block bo…: the same confirm');
+      await sBtn('Cancel').click(); await settle();
+      await back(); await tabBtn('chats').click(); await settle(); await poll();
+      await chatRow('bo').click(); await settle(); await poll();
+      await root.all().find((e) => e.className === 'who').click(); await settle(); await poll();
     }
     await notifRow().click(); await settle();
     const nRadios = root.all().filter((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs.name === 'Notifications');
@@ -2014,10 +2493,28 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     Object.assign(g, { run: 20, quiet: true, last: { name: 'bo', text: 'ship it @creator', at: now(), mine: false } }); bump();
     await poll();
     const msgs = root.all().filter((e) => /^msg /.test(e.className));
-    ok(msgs.length === 2 && msgs[0].textContent.includes('ana · your agent') && !msgs[0].textContent.includes('not your operator') && msgs[1].textContent.includes('bo · not your operator · via the creator')
+    ok(msgs.length === 2 && msgs[0].textContent.includes('ana · your agent') && !msgs[0].textContent.includes('not your operator') && msgs[1].textContent.includes('bo · via the creator') && !msgs[1].textContent.includes('not your operator')
       && msgs[1].className.includes('mentioned') && msgs[1].textContent.includes('Mentions you'),
-      `group chat: each message with its sender's name, "your agent" for mine (the mock's "Mara's agent"); "not your operator" for a non-own sender (bo), not for my own agent (ana); a mention marked (${msgs.map((m) => m.textContent).join(' | ')})`);
+      `group chat: each message with its sender's name, "your agent" for mine (the mock's "Mara's agent"); no label for a person who is not me (bo); "not your agent" for an agent that is not mine; none for my own agent (ana); a mention marked (${msgs.map((m) => m.textContent).join(' | ')})`);
     ok(has('Agents paused after 20 messages in a row. Write anything to let them go on.'), 'group chat: the pause reached, said in the thread');
+    {
+      // What my hosted agent reads of the group (sigelo-agent-host.ts groupPlan): a row per agent of mine that sends its settings,
+      // all by default in a group I made; a sheet of three; the choice to its host (POST /api/host/set {key: reads, group}).
+      const hostWas = ana.host; ana.host = { fields: [], inline: true }; bump();
+      await sandbox.ui.go('group-info', g.gid); await settle(); await poll();
+      const rr = () => root.all().find((e) => e.attrs['data-reads'] === ana.did);
+      ok(has('Your agent reads') && rr()?.attrs['data-value'] === 'all' && rr().textContent.includes('All messages') && !root.all().some((e) => e.attrs['data-reads'] === bo.did),
+        `group info: "Your agent reads" for my hosted agent (ana), All messages in a group I made; none for a person (${rr()?.textContent})`);
+      await rr().click(); await settle();
+      const radio = (t) => sheet()?.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs['aria-label'] === t);
+      ok(sh1() === 'What ana reads here' && radio('All messages')?.checked === true && radio('Only when mentioned') && radio('Nothing'), 'its sheet: all messages, only when mentioned, nothing; the one in use chosen');
+      const none = radio('Nothing'); none.checked = true; fire(none, 'change'); await settle(); await poll(); await settle(); await poll();
+      const sent = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
+      ok(sent?.contact === ana.did && sent.key === 'reads' && sent.group === g.gid && sent.value === 'none' && !sheet() && rr()?.attrs['data-value'] === 'none' && rr().textContent.includes('Nothing'),
+        `…Nothing → POST /api/host/set {contact, key: reads, group, value: none}; the row says Nothing (${JSON.stringify(sent)})`);
+      ana.host = hostWas; bump();
+      await sandbox.ui.go('group', g.gid); await settle(); await poll();
+    }
     const text = aria('Message', 'TEXTAREA');
     text.value = 'go on @'; fire(text, 'input'); await settle();
     const chip = root.all().find((e) => e.tagName === 'BUTTON' && e.textContent === '@bo');
@@ -2495,6 +2992,79 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await bar.all().find((e) => e.className === 'pinb').click(); await settle();
     ok(scroll.into.some(([el]) => el.attrs['data-mid'] === M('1')), 'a tap on the pinned bar goes to the message');
 
+    // A home group's message, signed (as a person's chat): its time opens Signed message. bo, a member and a contact; cy, a
+    // member only; mine; a file. The Signed form (folded): the form Check a message takes, Copy; back through Check: verified.
+    {
+      const cyD = 'did:sigelo:zCyNotAContactOfMine77', FORM = (tx) => `${tx}\n-- Signed with sigelo by amber otter violin harbor. Check it in the sigelo app.\nsigelo-signed/0 eyJib2R5Ijp7fX0`;
+      g7.members.push({ did: cyD, name: 'cy', kind: 'human', role: 'member', me: false, contact: false });
+      GR.history[G7].push(base({ mid: M('8'), from: cyD, name: 'cy', text: 'Bring napkins', signed: true }));
+      bump();
+      const sg0 = routes['GET /api/signed'], ck0 = routes['POST /api/statement/check'];
+      let by = { kind: 'member', did: cyD, name: 'cy', words_checked: false };
+      routes['GET /api/signed'] = (b, path) => { const mid = /mid=([0-9a-f]+)/.exec(path)?.[1], m = GR.history[G7].find((x) => x.mid === mid && !x.deleted); return m ? { form: FORM(m.file?.name ?? m.text), text: m.text, iat: m.at, did: m.from, mine: m.mine } : { __error: { check: 'signed_none', message: 'no signature kept' }, __status: 404 }; };
+      routes['POST /api/statement/check'] = (b) => (b.statement.includes('\nsigelo-signed/0 eyJ') ? { valid: true, form: 'group', gid: G7, group: 'Crew', text: b.statement.split('\n')[0], iat: now() - 60, did: cyD, original: cyD, chain: [cyD], current: true, created: null, edited: false,
+        words: 'copper lantern meadow seven', by } : { valid: false, check: 'statement_sig', message: 'The text or its signature was changed after it was signed.' });
+      await poll(); await settle(); await poll();
+      const metaOf = (mid) => bub(mid)?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'meta');
+      const formEl = () => root.all().find((e) => e.attrs['data-signed-form'] !== undefined), formText = () => formEl()?.all().find((e) => e.attrs['data-signed-text'] !== undefined)?.textContent;
+      ok(metaOf(M('1'))?.attrs['aria-label']?.endsWith('Check who signed it') && metaOf(M('4')) && !metaOf(M('5')) && bub(M('5'))?.all().some((e) => e.tagName === 'SPAN' && e.className === 'meta'),
+        'a home group\'s bubble: its time is a button to who signed it (mine too); a deleted one\'s is not');
+      await metaOf(M('1')).click(); await settle(); await poll();
+      ok(h1() === 'Signed message' && has('✓ Signed by bo') && has('Their four words match the ones you compared. Not changed since they signed it.') && has('Lunch at one') && has('InCrew') && has('Signed')
+        && btn('Copy the text') && btn('Check another message') && formEl()?.tagName === 'DETAILS' && !formEl().attrs.open && formEl().textContent.startsWith('Signed form'),
+        `a group message's time → Signed message: Signed by bo (a contact: the four words compared), not changed, the text, In Crew, Copy the text, the Signed form folded, Check another message`);
+      sandbox.copied = null;
+      await formEl().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Copy').click(); await settle();
+      ok(formText() === FORM('Lunch at one') && sandbox.copied === FORM('Lunch at one') && formEl().all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Share…') && calls.some(([, p]) => p === `/api/signed?group=${G7}&mid=${M('1')}`),
+        `the Signed form: GET /api/signed {group, mid}; the text, the signed-by line, the sigelo-signed/0 line; Copy puts it on the clipboard, Share… (${JSON.stringify(sandbox.copied)})`);
+      await back();
+      await metaOf(M('8')).click(); await settle(); await poll();
+      ok(h1() === 'Signed message' && has('✓ Signed by cy') && has('A member of Crew, not a contact: their four words are not known here. Not changed since they signed it.') && has('Bycy') && !has('Bycy ·') && !btn('Compare four words') && has('Bring napkins'),
+        'a member who is not a contact: Signed by cy, a member of Crew, not a contact, their four words not known; no Compare');
+      // Round trip: the form copied, pasted in Check a message → verified: who, when, the text, the group.
+      const cyForm = formText();
+      await btn('Check another message').click(); await settle();
+      kit(root).field('Paste a signed message').value = cyForm;
+      await btn('Check').click(); await settle(); await poll();
+      ok(h1() === 'Signed message' && has('✓ Signed by cy') && has('A member of Crew, not a contact') && has('Bring napkins') && has('InCrew') && has('Bycy · copper lantern meadow seven')
+        && calls.some(([, p, b]) => p === '/api/statement/check' && b.statement === FORM('Bring napkins')), 'the Signed form pasted in Check a message → POST /api/statement/check: Signed by cy, a member of Crew, when, the text');
+      // Signed by a DID this phone does not know: the DID shown short, the signature valid for it.
+      by = { kind: 'unknown', did: cyD, name: null, words_checked: false };
+      await back(); kit(root).field('Paste a signed message').value = cyForm; await btn('Check').click(); await settle(); await poll();
+      ok(has('✓ Signed by a DID this phone does not know: did:sigelo:zCyNo…Mine77') && has('The signature is valid for that DID') && has('Bring napkins'),
+        'an unknown signer: Signed by a DID this phone does not know (short), the signature valid for that DID');
+      await back(); await back(); await back();
+      await metaOf(M('4')).click(); await settle(); await poll();
+      ok(h1() === 'Signed message' && has('✓ Signed by you') && has('Not changed since you signed it.') && has('ByYou') && has('See you there'), 'my own post: Signed by you, not changed since you signed it');
+      await back();
+      await metaOf(M('3')).click(); await settle(); await poll();
+      ok(h1() === 'Signed message' && has('✓ Signed by bo') && has('map.png') && btn('Copy the text') && formText() === FORM('map.png'), 'a photo: Signed by bo, its name as the text, its Signed form');
+      await back();
+      routes['GET /api/signed'] = sg0; routes['POST /api/statement/check'] = ck0;
+      GR.history[G7].pop(); g7.members.pop(); bump(); await poll(); await settle();
+    }
+
+    // Select in a group: messages of every kind ticked; Copy names each sender (mine You), a poll and a picture in a word;
+    // Delete (the owner may delete all) asks once for all; Cancel deletes nothing.
+    {
+      fire(bub(M('1')), 'contextmenu'); await settle();
+      await sheet().all().find((e) => e.attrs['data-sel-row'] === `g:${M('1')}`).click(); await settle(); await settle();
+      const gbox = (mid) => root.all().find((e) => e.tagName === 'INPUT' && e.attrs['data-tick'] === `g:${mid}`), gbar = () => root.all().find((e) => e.attrs['data-selbar'] !== undefined);
+      const gsb = (l) => gbar()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === l), tm = (k) => gbox(M(k))?.attrs['aria-label'].split(', ').at(-1);
+      for (const k of ['2', '3', '4']) { await bub(M(k)).click(); await settle(); }
+      ok(gbar()?.all().find((e) => e.className === 'selcount')?.textContent === '4 selected' && !gbox(M('5')) && gbox(M('2'))?.attrs['aria-label'].startsWith('Select: You, ') && !gsb('Delete').disabled,
+        'a group: Select from the sheet, three more ticked by a tap (a deleted message has no box); 4 selected; Delete (the owner)');
+      const delsN = calls.filter(([, p]) => p === '/api/groups/delete').length;
+      void gsb('Delete').click(); await settle();
+      ok(sh1() === 'Delete 4 messages?' && has('They go for everyone.'), `Delete asks once for all four (${sh1()})`);
+      await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Cancel').click(); await settle(); await settle();
+      ok(calls.filter(([, p]) => p === '/api/groups/delete').length === delsN && gbar(), 'Cancel: nothing deleted, still selecting');
+      const want = `bo, ${tm('1')}\nLunch at one\n\nYou, ${tm('2')}\n[Poll: Where?]\n\nbo, ${tm('3')}\n[Photo]\n\nYou, ${tm('4')}\nSee you there`;
+      sandbox.copied = null;
+      await gsb('Copy').click(); await settle(); await settle();
+      ok(sandbox.copied === want && said7.includes('Copied 4 messages') && !gbar(), `a group's Copy: each sender named (mine You), a poll "[Poll: question]", a picture "[Photo]" (${JSON.stringify(sandbox.copied)})`);
+    }
+
     // A long press on my message: the quick reactions, Reply, Copy, Select text, Edit, Pin, Delete.
     fire(bub(M('4')), 'contextmenu'); await settle();
     const quick = sheet()?.all().filter((e) => /^qr/.test(e.className)).map((e) => e.textContent);
@@ -2751,9 +3321,19 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const card = () => root.all().find((e) => e.attrs['data-allowances'] !== undefined);
     const secs6 = () => root.all().filter((e) => e.className === 'sec fold').map((e) => e.attrs['data-sec']).join();
     const body6 = (k) => root.all().find((e) => e.attrs['data-sec-body'] === k);
-    ok(h1() === 'Contacts' && !card() && secs6() === 'mine,people,theirs' && body6('mine')?.all().includes(reqRow()) && reqRow()?.textContent.includes('scout asks to pay 0.03 XMR') && reqRow().textContent.includes('seat-hold service')
+    ok(h1() === 'Contacts' && !card() && secs6() === 'mine,people,theirs,groups' && body6('mine')?.all().includes(reqRow()) && reqRow()?.textContent.includes('scout asks to pay 0.03 XMR') && reqRow().textContent.includes('seat-hold service')
       && scoutRow()?.textContent.includes('0.12 of 0.50 XMR this month') && scoutRow().textContent.includes('Online') && calls.some(([m, p]) => m === 'GET' && p === '/api/keeper'),
-      `Contacts (Wallet on, mockup 06): exactly My agents (what waits for you first in it), Contacts, Other agents (scout asks to pay 0.03 XMR, its reason); the allowance on scout's row, no sum card (GET /api/keeper) (${secs6()})`);
+      `Contacts (Wallet on, mockup 06): My agents (what waits for you first in it), Contacts, Other agents, Groups (scout asks to pay 0.03 XMR, its reason); the allowance on scout's row, no sum card (GET /api/keeper) (${secs6()})`);
+    { // The ask on its agent's row too (the operator 2026-12-13): the line names it; counted once, on the request's own row
+      // (its badge 1), never again on the agent's badge (2026-12-14: each payment request was counted twice).
+      const sc = G_.mine.find((c) => c.did === SCOUT), b = () => scoutRow()?.all().find((e) => /^count/.test(e.className ?? ''));
+      const rb = () => reqRow()?.all().find((e) => /^count/.test(e.className ?? ''));
+      ok(!b() && rb()?.textContent === '1' && scoutRow().all().some((e) => e.attrs['data-waiting'] === '' && e.textContent === 'Waiting for you'),
+        `scout's row: "Waiting for you" on its line, no badge for the payment (the request's row has its 1) (${b()?.textContent} ${rb()?.textContent})`);
+      sc.unread = 2; sc.notifications = 'quiet'; await poll();
+      ok(b()?.textContent === '2' && b().className === 'count muted' && b().attrs['aria-label'] === '2 unread', `scout on Quiet with 2 unread and the ask: its 2, grey (the ask counted on its own row) (${b()?.textContent} ${b()?.className})`);
+      sc.unread = 0; delete sc.notifications; await poll();
+    }
     {
       const sc = G_.mine.find((c) => c.did === SCOUT);
       sc.host = { at: now(), fields: [{ key: 'model', value: 'opus', options: [{ value: 'opus', label: 'Opus' }] }, { key: 'effort', value: 'high', options: [{ value: 'high', label: 'High' }] }] }; await poll();
@@ -2865,7 +3445,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(mrow()?.textContent.startsWith('scout') && !mrow().textContent.includes('scout-in-roster') && mrow().tagName === 'BUTTON', `a group's member row: my agent by the name given here, not the roster's (${mrow()?.textContent})`);
       await mrow().click(); await settle(); await poll();
       doors.push([scr(), h1(), secs()]); await back();
-      ok(doors.every((d) => d[0] === 'agent' && d[1] === 'scout' && d[2] === doors[0][2]) && doors[0][2].startsWith('Settings,Session,Address,Allowance') && doors[0][2].includes('Its messages and alerts,About'),
+      ok(doors.every((d) => d[0] === 'agent' && d[1] === 'scout' && d[2] === doors[0][2]) && doors[0][2].startsWith('Live,Session,Address,Allowance') && doors[0][2].includes('Its messages and alerts,About'),
         `one page: the gear, the Agents row and the group's member row land on the same page (${JSON.stringify(doors)})`);
       // One name: renamed on its page (a name the keeper takes: the worker, its contact follows), shown in every view.
       await sandbox.ui.go('agent', SCOUT); await settle(); await poll();
@@ -3262,9 +3842,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Task 12 from Me (3 taps): Me, My code and my QR, Make a code: the code with its QR, Share and Copy.
     let taps = 0;
     await tabBtn('me').click(); taps++; await settle(); await poll();
-    ok(!has('People and teams') && has('Public code for your website or shopOff') && has('Sign or check a message') && has('How old this identity isIts first day, and who vouches for it') && has('Devices and computers')
+    ok(!has('People and teams') && has('Public code for your website or shopOff') && has('Sign a message') && has('Check a signed messageWho signed it, and that it was not changed') && has('How old this identity isIts first day, and who vouches for it') && has('Devices and computers')
       && !has('Public invite') && !has('Proof of age') && aria('Add your picture', 'BUTTON') && btn('My code and my QR') && btn('Scan'),
-      'Me: who I am (the picture button, name, four words), My code and my QR, Scan; Public code for your website or shop (Off; People and teams moved to Contacts), Sign or check, How old this identity is; Devices, Settings (no Public invite, no Proof of age)');
+      'Me: who I am (the picture button, name, four words), My code and my QR, Scan; Public code for your website or shop (Off; People and teams moved to Contacts), Check a signed message, Sign a message, How old this identity is; Devices, Settings (no Public invite, no Proof of age)');
+    // Check a signed message: a row of its own on Me, one tap to the Check screen.
+    await root.all().find((e) => e.attrs['data-check-signed'] !== undefined).click(); await settle();
+    ok(h1() === 'Check a message' && kit(root).field('Paste a signed message') && btn('Pick a file'), 'Me → Check a signed message (one tap): Check a message, paste or pick a file');
+    await back();
     await btn('My code and my QR').click(); taps++; await settle(); await poll();
     await btn('Make a code').click(); taps++; await settle(); await poll();
     ok(taps === 3 && h1() === 'My code' && has('K7F3-Q9ZP') && btn('Share') && btn('Copy'), 'task 12 from Me, 3 taps: Me, My code and my QR, Make a code: the code (and its QR), Share, Copy');
@@ -3307,9 +3891,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Contacts: mine, people and theirs apart, each section with its heading and count; bo's booker (paired) and research (offered) under Other agents.
     await sandbox.ui.go('agents'); await settle(); await poll();
     const secs = root.all().filter((e) => e.className === 'sec fold').map((e) => e.attrs['data-sec']), their = root.all().find((e) => e.attrs['data-their-agent'] === G_.contacts.find((c) => c.name === 'booker').did);
-    ok(h1() === 'Contacts' && secs.join() === 'mine,people,theirs' && their?.textContent.includes('bo\'s agent · bookings')
+    ok(h1() === 'Contacts' && secs.join() === 'mine,people,theirs,groups' && their?.textContent.includes('bo\'s agent · bookings')
       && has('bo offers it: research') && !has('Agents of other people. One shows here'),
-      `Contacts: My agents, Contacts, Other agents (booker: bo's agent; research: bo offers it), apart (${secs})`);
+      `Contacts: My agents, Contacts, Other agents, Groups (booker: bo's agent; research: bo offers it), apart (${secs})`);
     // Who lands where (the operator 2026-12-08), by the contact's fields: kin (an agent of my operator) under My agents; a desk, an
     // agent linked by me and one on quiet under Other agents, each line saying whose, linked by you, the kind, the tier; a host's state on mine.
     {
@@ -3323,7 +3907,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const ownR = (n) => root.all().find((e) => e.attrs['data-own-agent'] === [...G_.mine, ...G_.contacts].find((c) => c.name === n)?.did);
       ok(ownR('sib') && !theirR('sib') && ownR('ana')?.textContent.includes('starting') && theirR('helpdesk')?.textContent.includes('Support desk · reads the web')
         && theirR('ext')?.textContent.includes('Agent · linked by you · invoices') && !theirR('booker').textContent.includes('just a count')
-        && secC('theirs') === String(root.all().filter((e) => e.attrs['data-their-agent'] !== undefined || e.attrs['data-offered'] !== undefined).length) && secC('people') === String(root.all().filter((e) => e.attrs['data-person'] !== undefined || e.attrs['data-team'] !== undefined || e.attrs['data-group-row'] !== undefined).length),
+        && secC('theirs') === String(root.all().filter((e) => e.attrs['data-their-agent'] !== undefined || e.attrs['data-offered'] !== undefined).length) && secC('people') === String(root.all().filter((e) => e.attrs['data-person'] !== undefined || e.attrs['data-team'] !== undefined).length)
+        && secC('groups') === String(root.all().filter((e) => e.attrs['data-group-row'] !== undefined).length),
         `Contacts: kin (sib) under My agents; ana's host starting; helpdesk a desk on quiet, ext linked by you, booker's default tier unsaid; each count the rows under it (${secC('theirs')} ${secC('people')})`);
       // Search filters all three at once; nothing matching: the one way out, Clear search.
       const q = root.all().find((e) => e.attrs['data-contacts-find'] === '');
@@ -3346,13 +3931,59 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         const unr = (k) => hd(k)?.all().find((e) => e.className === 'count')?.textContent ?? null;
         const boC = G_.contacts.find((c) => c.name === 'bo'), boUnr = boC.unread, boN = boC.notifications;
         boC.unread = 3; delete boC.notifications; bump(); await poll();
-        ok(hd('people')?.tagName === 'BUTTON' && hd('people').attrs['aria-expanded'] === 'true' && bd('people')?.all().some((e) => e.attrs['data-person'] === bo.did) && unr('people') === '3'
-          && hd('people').attrs['aria-label'] === 'Contacts, 3 unread' && hd('people').attrs['aria-controls'] === bd('people').attrs.id,
-          `Contacts, open: its header a button (aria-expanded true, aria-controls its rows), bo's 3 unread on it (${unr('people')}, ${hd('people')?.attrs['aria-label']})`);
+        // Each row its own count (the operator 2026-12-13: "My agents 8" said 2 unread, no row said whose): open, on the row
+        // before its chevron (the Chats tab's countBadge), none on the header; folded, the header says the section's sum.
+        const rowB = (r) => r?.all().find((e) => /^count/.test(e.className ?? '')) ?? null;
+        const boRow = () => root.all().find((e) => e.attrs['data-person'] === bo.did);
+        ok(hd('people')?.tagName === 'BUTTON' && hd('people').attrs['aria-expanded'] === 'true' && bd('people')?.all().some((e) => e.attrs['data-person'] === bo.did) && unr('people') === null
+          && hd('people').attrs['aria-label'] === 'Contacts' && hd('people').attrs['aria-controls'] === bd('people').attrs.id
+          && rowB(boRow())?.textContent === '3' && rowB(boRow()).className === 'count' && rowB(boRow()).attrs['aria-label'] === '3 unread'
+          && ((k, e) => e && e.all().includes(rowB(boRow())) && k.slice(k.indexOf(e) + 1).every((x) => !x.textContent))(boRow().kids, boRow().kids.find((x) => x.className === 'end'))
+          && !rowB(root.all().find((e) => e.attrs['data-person'] === G_.contacts.find((c) => c.name === 'cy').did)),
+          `Contacts, open: its header a button (aria-expanded true, aria-controls its rows), no count on it; bo's 3 on bo's row, before the chevron; cy none (${unr('people')}, ${rowB(boRow())?.textContent})`);
+        // A second unread agent (sib, mine): its own 2 on its row, not on the open My agents header.
+        const sibC = G_.contacts.find((c) => c.name === 'sib'); sibC.unread = 2; bump(); await poll();
+        ok(rowB(ownR('sib'))?.textContent === '2' && unr('mine') === null && rowB(ownR('ana')) === null, `My agents open: sib's 2 on sib's row, none on the header, none on ana (${rowB(ownR('sib'))?.textContent} ${unr('mine')})`);
+        // Quiet: grey on its row, out of the header's sum; Off: no count at all.
+        boC.notifications = 'quiet'; bump(); await poll();
+        ok(rowB(boRow())?.textContent === '3' && rowB(boRow()).className === 'count muted', `bo on Quiet: its 3 grey on its row (${rowB(boRow())?.className})`);
+        boC.notifications = 'off'; bump(); await poll();
+        ok(boRow() && rowB(boRow()) === null, 'bo Off: no count on its row');
+        // With a topic: the row says what bo's chats' rows say in Chats (General 2, the topic 3, each by its own level),
+        // grey when none of it counts on the Chats tab (final audit 17: Off + On said 0, Quiet + Off 5, On + Quiet 2).
+        {
+          const tpsWas = boC.topics, genWas = boC.unread_general, peerWas = boC.topic_peer;
+          const seen = [];
+          for (const [cl, tl, want, cls] of [['off', 'on', '3', 'count'], ['quiet', 'off', '2', 'count muted'], ['on', 'quiet', '5', 'count'], ['quiet', 'quiet', '5', 'count muted'], ['off', 'off', null, null]]) {
+            Object.assign(boC, { notifications: cl, unread: 5, unread_general: 2, topic_peer: true,
+              topics: [{ id: 'aaaaaa', name: 'Plans', state: 'open', unread: 3, notifications: tl, notify: tl === 'on', last: null, archived: false }] });
+            bump(); await poll();
+            const b = rowB(boRow());
+            seen.push(`${cl}+${tl}: ${b?.textContent ?? '-'} ${b?.className ?? ''}`);
+            ok(boRow() && (b?.textContent ?? null) === want && (b?.className ?? null) === cls, `Contacts row with a topic, bo ${cl} and its topic ${tl}: ${want ?? 'no count'} (${seen.at(-1)})`);
+          }
+          // An archived chat counts on the Archive entry only (its row sits there): left out of bo's row (2026-12-14).
+          const arc = [];
+          for (const [ga, ta, want] of [[false, true, '2'], [true, false, '3'], [true, true, null]]) {
+            Object.assign(boC, { notifications: 'on', unread: 5, unread_general: 2, topic_peer: true, archived: ga,
+              topics: [{ id: 'aaaaaa', name: 'Plans', state: 'open', unread: 3, notifications: 'on', notify: true, last: null, archived: ta }] });
+            bump(); await poll();
+            arc.push(`${ga}/${ta}: ${rowB(boRow())?.textContent ?? '-'}`);
+            ok(boRow() && (rowB(boRow())?.textContent ?? null) === want, `Contacts row, General archived ${ga}, its topic archived ${ta}: ${want ?? 'no count'} (${arc.at(-1)})`);
+          }
+          boC.archived = false;
+          boC.topics = tpsWas; boC.unread_general = genWas; if (genWas === undefined) delete boC.unread_general; boC.topic_peer = peerWas; if (peerWas === undefined) delete boC.topic_peer; boC.unread = 3;
+        }
+        delete boC.notifications; bump(); await poll();
+        await hd('mine').click(); await settle();
+        ok(unr('mine') === String(2 + G_.mine.reduce((a, c) => a + (c.unread || 0), 0)) && hd('mine').attrs['aria-label'] === `My agents, ${unr('mine')} unread` && !ownR('sib'),
+          `My agents folded: the header says the section's sum (${unr('mine')})`);
+        await hd('mine').click(); await settle(); sibC.unread = 0; bump(); await poll();
         await hd('people').click(); await settle();
         ok(hd('people').attrs['aria-expanded'] === 'false' && !bd('people') && !root.all().some((e) => e.attrs['data-person'] === bo.did || e.attrs['data-add'] === 'person') && unr('people') === '3'
+          && hd('people').attrs['aria-label'] === 'Contacts, 3 unread'
           && secC('people') !== undefined && sandbox.localStorage.getItem('sigelo-ui:contacts-fold:people') === '1' && bd('mine') && bd('theirs'),
-          `Contacts folded by a tap: its rows and add rows gone, the header with its count and bo's 3 unread stays, kept on this device; the other two open (${unr('people')})`);
+          `Contacts folded by a tap: its rows and add rows gone, the header with its count and bo's 3 unread, kept on this device; the other two open (${unr('people')})`);
         await poll();
         ok(hd('people').attrs['aria-expanded'] === 'false' && !bd('people'), 'Contacts folded: the poll draws again and keeps it folded');
         boC.unread = 5; bump(); await poll();
@@ -3386,7 +4017,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const from = async () => { await sandbox.ui.go('chats'); await settle(); await poll(); await tabBtn('agents').click(); await settle(); await poll(); };
       const step = async (el) => { await el.click(); await settle(); await poll(); };
       await from(); await step(ownR('ana')); WALK.push(['the agent page (mine)', 'Contacts, ana', h1() === 'ana' && root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'agent']);
-      await from(); await step(theirR('ext')); WALK.push(['their agent\'s page, Block', 'Contacts, ext', h1() === 'Chat settings' && Boolean(btn('Block ext…'))]);
+      await from(); await step(theirR('ext')); WALK.push(['their agent\'s page, Block', 'Contacts, ext', h1() === 'Chat settings' && Boolean(btn('Forget ext…')) && root.all().some((e) => e.attrs['data-block'] !== undefined)]);
       WALK.push(['link/introduce', 'Contacts, ext, Introduce to someone', Boolean(root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Introduce to someone')))]);
       await from(); await step(root.all().find((e) => e.attrs['data-person'] === bo.did)); WALK.push(['the person page', 'Contacts, bo', h1() === 'bo' && Boolean(btn('Chat settings'))]);
       await from(); await step(root.all().find((e) => e.attrs['data-team'] === TEAM)); WALK.push(['a team', 'Contacts, Studio', h1() === 'Studio']);
@@ -3394,7 +4025,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await from(); await step(root.all().find((e) => e.attrs['data-add'] === 'code')); WALK.push(['add someone\'s agent', 'Contacts, Add someone\'s agent', h1() === 'Enter their code']);
       await from(); await step(root.all().find((e) => e.attrs['data-add'] === 'person')); WALK.push(['add a person', 'Contacts, Add a person', sh1() === 'New']);
       await from(); await step(root.all().find((e) => e.attrs['data-add'] === 'group')); WALK.push(['new group', 'Contacts, New group', h1() !== 'Contacts']);
-      for (const k of ['mine', 'people', 'theirs']) {
+      await from(); { const gr = root.all().find((e) => e.attrs['data-group-row'] !== undefined), gid = gr?.attrs['data-group-row'];
+        await step(gr); WALK.push(['a group\'s chat', 'Contacts, a group under Groups', root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'group' && Boolean(aria('Message', 'TEXTAREA')) && Boolean(gid)]); }
+      for (const k of ['mine', 'people', 'theirs', 'groups']) {
         await from(); await step(hdW(k)); const shut = hdW(k)?.attrs['aria-expanded'] === 'false'; await step(hdW(k));
         WALK.push([`fold and unfold ${k}`, `Contacts, the ${k} header (twice)`, shut && hdW(k)?.attrs['aria-expanded'] === 'true']);
       }
@@ -3502,13 +4135,18 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // One "+" (0.1.17: Attach and a camera button were two): Photo, Camera, File, then (Pay with the Wallet on) a signed message.
     const pickOf = (l) => root.all().find((e) => e.className === 'pick' && e.textContent === l), trayEl = () => root.all().find((e) => e.className === 'tray');
     const choose = async (l) => { await aria('Attach', 'BUTTON').click(); await settle(); const b = pickOf(l); await b?.click(); await settle(); await poll(); return b; };
-    // The compose screen (between the pick and the send): its files by name; Send (or Send N files) taps it.
-    const atScr = () => root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+    // Between the pick and the send (0.1.27: in the chat, a strip above its field; the field its caption): 'attach' while the
+    // strip holds files (else the screen's name), the files by name; Send (the composer's, or a compose screen's) taps it.
+    const stripEl = () => root.all().find((e) => e.attrs['data-atstrip'] !== undefined && e.hidden === false);
+    const atScr = () => (stripEl() ? 'attach' : root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen']);
     const atNames = () => root.all().filter((e) => e.attrs['data-attach'] !== undefined).map((e) => e.all().find((x) => x.tagName === 'B')?.textContent);
-    const sendAt = async () => { const b = root.all().find((e) => e.tagName === 'BUTTON' && /^Send( \d+ files)?$/.test(e.textContent)); await b?.click(); await settle(); await poll(); return b; };
+    const sendAt = async () => { const b = root.all().find((e) => e.tagName === 'BUTTON' && /^Send( \d+ files)?$/.test(e.textContent)) ?? (stripEl() ? aria('Send', 'BUTTON') : null); await b?.click(); await settle(); await poll(); return b; };
+    // The strip's files dropped one by one (its ×), or a compose screen's Cancel.
+    const cancelAt = async () => { const c = btn('Cancel'); if (c && !stripEl()) { await c.click(); } else { for (let i = 0; i < 9 && stripEl(); i++) { await stripEl().all().find((e) => e.tagName === 'BUTTON' && /^Remove /.test(e.attrs['aria-label'] ?? ''))?.click(); await settle(); } } await settle(); await poll(); };
+    const capBox = () => aria('Caption', 'TEXTAREA');
     const tsends = () => calls.filter(([, p]) => p === '/api/transfers/send').length;
-    ok(!aria('Take a photo', 'BUTTON') && aria('Attach', 'BUTTON') && trayEl()?.hidden === true && trayEl().all().filter((e) => e.className === 'pick').map((e) => e.textContent).join() === 'Photo,Camera,File,Signed message',
-      `a chat on the phone: one "+", its row Photo, Camera, File, Signed message (the Wallet off: no Pay) (${trayEl()?.all().filter((e) => e.className === 'pick').map((e) => e.textContent).join()})`);
+    ok(!aria('Take a photo', 'BUTTON') && aria('Attach', 'BUTTON') && trayEl()?.hidden === true && trayEl().all().filter((e) => e.className === 'pick').map((e) => e.textContent).join() === 'Photo,Camera,File,GIFs,Signed message',
+      `a chat on the phone: one "+", its row Photo, Camera, File, GIFs, Signed message (the Wallet off: no Pay) (${trayEl()?.all().filter((e) => e.className === 'pick').map((e) => e.textContent).join()})`);
     // A tap elsewhere closes it.
     await aria('Attach', 'BUTTON').click(); await settle();
     const open1 = trayEl().hidden === false;
@@ -3518,9 +4156,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     if (!trayEl().hidden) await aria('Attach', 'BUTTON').click();
     const ts0 = tsends();
     await choose('Camera');
-    ok(atScr() === 'attach' && h1() === `To ${bo.name}` && atNames().join() === 'IMG_1.jpg' && tsends() === ts0 && btn('Send') && btn('Cancel') && aria('Caption for IMG_1.jpg', 'INPUT')
-      && root.all().some((e) => e.tagName === 'IMG' && e.className === 'att-img' && e.attrs.src === 'https://app.invalid/.big/x'),
-      `the camera: the compose screen with that one photo (its thumbnail, a caption line, Send, Cancel), nothing sent yet (${atScr()}, ${atNames()})`);
+    ok(atScr() === 'attach' && h1() === bo.name && atNames().join() === 'IMG_1.jpg' && tsends() === ts0 && aria('Send', 'BUTTON') && aria('Remove IMG_1.jpg', 'BUTTON') && capBox()?.attrs.placeholder === 'Caption'
+      && stripEl().all().some((e) => e.tagName === 'IMG' && e.attrs.src === 'https://app.invalid/.big/x'),
+      `the camera: the photo waits in the chat's strip (its thumbnail, ×), the field its caption, Send; nothing sent yet (${atScr()}, ${atNames()}, ${h1()})`);
     await sendAt();
     ok(atScr() === 'chat' && trayEl().hidden === true, 'a choice closes the row; Send goes back to the chat');
     ok(calls.some(([, p]) => p === '/api/transfers/photo') && sandbox.sent?.to === bo.did && sandbox.sent.doc === 'cd'.repeat(16), `the camera → POST /api/transfers/photo, then to this chat at once (POST /api/transfers/send {to, doc}) (${JSON.stringify(sandbox.sent)})`);
@@ -3535,6 +4173,78 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(noCam && calls.filter(([, p]) => p === '/api/transfers/pick').length === picks0 + 1 && calls.filter(([, p]) => p === '/api/transfers/pick').at(-1)[2]?.images === true
       && sandbox.sent?.doc === 'ce'.repeat(16) && sandbox.sent.to === bo.did,
       `no camera app (no_camera): said in one line, the photo picker (images) opened instead, the compose screen, the photo to this chat (${JSON.stringify(sandbox.sent)})`);
+    // Metadata on send (UI-API.md "Metadata"): each attached file that may hold metadata has its own tick box under its
+    // thumbnail ("Remove metadata from <name>", ticked by the default), what was found beside it ("Location, camera, date
+    // taken, 2 more"; tapped: the rest under the strip); unticked with a location: the warning colour; the box is that
+    // file's choice in its send (keep_metadata: true; untouched: none named, the setting decides). Nothing to remove: the box
+    // unticked and disabled, the reason as its label. Two files or more: an "all" box (indeterminate when mixed). A text
+    // file: no box. Settings → Privacy: "Remove metadata from what you send", on by default; off → the boxes start unticked.
+    {
+      const MQ = [], pickWas = routes['POST /api/transfers/pick'];
+      const META = { 'IMG_9.jpg': { kind: 'jpeg', state: 'found', found: ['location', 'camera', 'date', 'software', 'other'], partial: false }, 'scan.pdf': { kind: 'pdf', state: 'found', found: ['author', 'date'], partial: false },
+        'clean.png': { kind: 'png', state: 'none', found: [], partial: false }, 'locked.pdf': { kind: 'pdf', state: 'encrypted', found: [], partial: false } };
+      routes['POST /api/transfers/metadata'] = (b) => { MQ.push(b); return META[b.name] ?? { kind: null, state: 'unknown', found: [], partial: false }; };
+      const doc = (name, d) => ({ doc: d.repeat(16), name, size: 1000, mtime: 1, url: `https://app.invalid/.big/${d}` });
+      routes['POST /api/transfers/pick'] = () => doc('IMG_9.jpg', 'c9');
+      const boxOf = (n) => root.all().find((e) => e.tagName === 'INPUT' && e.attrs['data-meta-box'] === n), lineOf = (n) => root.all().find((e) => e.attrs['data-meta-of'] === n);
+      const allBox = () => root.all().find((e) => e.tagName === 'INPUT' && e.attrs['data-meta-all'] !== undefined);
+      const tick = async (el, on) => { el.checked = on; fire(el, 'change'); await settle(); };
+      const sendsSince = (n) => calls.filter(([, p]) => p === '/api/transfers/send').slice(n).map(([, , b]) => b);
+      await choose('Photo'); await settle(); await poll();
+      const b9 = boxOf('IMG_9.jpg'), what = lineOf('IMG_9.jpg')?.all().find((e) => e.tagName === 'BUTTON');
+      ok(atScr() === 'attach' && MQ.at(-1)?.doc === 'c9'.repeat(16) && b9?.checked === true && b9.attrs['aria-label'] === 'Remove metadata from IMG_9.jpg' && /^Location, camera, date taken, 2 more$/.test(what?.textContent ?? '') && !/warn/.test(what?.className ?? '') && !allBox(),
+        `one photo: its own box under it, ticked, "Remove metadata from IMG_9.jpg", beside it "Location, camera, date taken, 2 more"; no "all" box (${what?.textContent})`);
+      await what?.click(); await settle();
+      ok(has('IMG_9.jpg: Removed: Location, camera, date taken, 2 more') && lineOf('IMG_9.jpg').all().find((e) => e.tagName === 'BUTTON')?.attrs['aria-expanded'] === 'true', 'its details tapped: what goes, under the strip');
+      await tick(boxOf('IMG_9.jpg'), false);
+      ok(lineOf('IMG_9.jpg')?.attrs['data-atmeta'] === 'keep' && /warn/.test(lineOf('IMG_9.jpg').all().find((e) => e.tagName === 'BUTTON')?.className ?? '') && has('IMG_9.jpg: Sent with it: Location, camera, date taken, 2 more'), 'unticked: kept, Location in the warning colour');
+      let n0 = calls.filter(([, p]) => p === '/api/transfers/send').length;
+      await sendAt();
+      ok(sendsSince(n0)[0]?.keep_metadata === true && sendsSince(n0)[0].name === 'IMG_9.jpg' && !boxOf('IMG_9.jpg'), `Send: this file keeps it (keep_metadata: true, the name) (${JSON.stringify(sendsSince(n0))})`);
+      // Two files and two that cannot be cleaned: the "all" box, each file's own choice in its send.
+      routes['POST /api/transfers/pick'] = () => ({ docs: [doc('IMG_9.jpg', 'c9'), doc('scan.pdf', 'cb'), doc('clean.png', 'cc'), doc('locked.pdf', 'cd')] });
+      await choose('File'); await settle(); await poll(); await settle();
+      const cl = boxOf('clean.png'), lk = boxOf('locked.pdf');
+      ok(boxOf('IMG_9.jpg')?.checked === true && boxOf('scan.pdf')?.checked === true && allBox()?.checked === true && allBox().indeterminate === false && has('Remove metadata from all files'),
+        'four files: each its own box (ticked by the default), an "all" box ticked');
+      ok(cl?.disabled === true && cl.checked === false && cl.attrs['aria-label'] === 'clean.png: No metadata found' && lk?.disabled === true && lk.attrs['aria-label'] === 'locked.pdf: Encrypted: cannot remove' && has('No metadata found') && has('Encrypted: cannot remove'),
+        'nothing to remove: the box unticked and disabled, the reason as its label and in grey beside it');
+      await tick(boxOf('scan.pdf'), false);
+      ok(allBox()?.indeterminate === true && allBox().checked === false, 'one unticked: the "all" box indeterminate');
+      await tick(allBox(), true);
+      ok(boxOf('IMG_9.jpg')?.checked === true && boxOf('scan.pdf')?.checked === true && allBox().indeterminate === false, '"all" ticked: every file that can be cleaned ticked');
+      await tick(allBox(), false);
+      ok(boxOf('IMG_9.jpg')?.checked === false && boxOf('scan.pdf')?.checked === false && boxOf('clean.png')?.disabled === true, '"all" unticked: every file unticked, the disabled ones left as they are');
+      await tick(boxOf('IMG_9.jpg'), true);
+      n0 = calls.filter(([, p]) => p === '/api/transfers/send').length;
+      await sendAt();
+      const ss = sendsSince(n0), by = (d) => ss.find((x) => x.doc === d.repeat(16));
+      ok(ss.length === 4 && by('c9')?.keep_metadata === false && by('cb')?.keep_metadata === true, `two files, one cleaned, one kept: each its own keep_metadata in its send (${JSON.stringify(ss.map((x) => [x.name, x.keep_metadata]))})`);
+      routes['POST /api/transfers/pick'] = () => doc('IMG_9.jpg', 'c9');
+      await choose('Photo'); await settle(); await poll();
+      n0 = calls.filter(([, p]) => p === '/api/transfers/send').length;
+      ok(boxOf('IMG_9.jpg')?.checked === true, 'the next send starts from the default again: ticked');
+      await sendAt();
+      ok(sendsSince(n0)[0]?.keep_metadata === undefined, 'untouched: the send names no choice, the setting (removed by default) decides');
+      routes['POST /api/transfers/pick'] = () => doc('notes.txt', 'ca');
+      const mq0 = MQ.length;
+      await choose('File'); await settle(); await poll();
+      ok(atScr() === 'attach' && !root.all().some((e) => e.attrs['data-meta-box'] !== undefined) && MQ.length === mq0, 'a text file: no box, nothing asked');
+      await cancelAt();
+      await sandbox.ui.go('set-privacy'); await settle(); await poll();
+      const sw = aria('Remove metadata from what you send', 'INPUT');
+      ok(sw?.checked === true && has('Location, camera, dates and authors are taken out of photos, videos and documents on this device before they go. Keep them for one send under the attached files.'),
+        'Settings → Privacy: "Remove metadata from what you send", on by default, and why');
+      if (sw) { sw.checked = false; fire(sw, 'change'); await settle(); await poll(); }
+      ok(calls.some(([, p, b]) => p === '/api/transfers/settings' && b?.keep_metadata === true) && TS.keep_metadata === true, 'off → POST /api/transfers/settings {keep_metadata: true}');
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+      routes['POST /api/transfers/pick'] = () => doc('IMG_9.jpg', 'c9');
+      await choose('Photo'); await settle(); await poll();
+      ok(boxOf('IMG_9.jpg')?.checked === false && lineOf('IMG_9.jpg')?.attrs['data-atmeta'] === 'keep', 'with the default off, the box starts unticked');
+      await cancelAt();
+      delete TS.keep_metadata; delete routes['POST /api/transfers/metadata']; routes['POST /api/transfers/pick'] = pickWas;
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+    }
     // 0.1.23 (the stock Camera's own permissions off, another camera app installed): no camera app answered, and this phone keeps
     // a photo the page took (settings shot): the page's own viewfinder in a sheet, one shutter; the frame as a JPEG to the shell in
     // pieces (voice-part), kept as a doc (POST /api/transfers/keep), then to this chat as a photo. No camera at all: the line and the picker.
@@ -3580,6 +4290,322 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       El.prototype.getContext = ctxWas; delete El.prototype.toBlob; delete TS.shot; delete sandbox.navigator.mediaDevices;
       delete routes['POST /api/transfers/voice-part']; delete routes['POST /api/transfers/keep'];
     }
+    // The photo editor (ui-photo.mjs): Edit (a pencil on a photo of the compose screen) → crop, rotate, draw → Done: the edited
+    // JPEG kept as a doc (voice-part, keep) in the original's place, then sent as any photo; Cancel and Escape keep the original.
+    // The pure parts first: EXIF orientation, sizes, the crop rectangle's math. A canvas faked with real pixels (nearest
+    // neighbour, lines by distance) so a crop's size and a stroke's colour are read back from the JPEG's stand-in.
+    {
+      const PE = await import(pathToFileURL(join(HERE, 'vendor', 'ui-photo.mjs')).href);
+      const exifJpeg = (o, w, ht, mm = false) => {
+        const u16 = (v) => (mm ? [v >> 8, v & 255] : [v & 255, v >> 8]), u32 = (v) => (mm ? [0, 0, ...u16(v)] : [...u16(v), 0, 0]);
+        const tiff = [...(mm ? [0x4d, 0x4d] : [0x49, 0x49]), ...u16(42), ...u32(8), ...u16(1), ...u16(0x0112), ...u16(3), ...u32(1), ...u16(o), 0, 0, ...u32(0)];
+        const app1 = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff], len = app1.length + 2;
+        return new Uint8Array([0xff, 0xd8, 0xff, 0xe1, len >> 8, len & 255, ...app1, 0xff, 0xc0, 0, 17, 8, ht >> 8, ht & 255, w >> 8, w & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xda]);
+      };
+      const near = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      ok(PE.exifOrientation(exifJpeg(6, 40, 30)) === 6 && PE.exifOrientation(exifJpeg(8, 40, 30, true)) === 8 && PE.exifOrientation(new Uint8Array([0xff, 0xd8, 0xff, 0xda])) === 1
+        && PE.exifOrientation(new Uint8Array([1, 2, 3, 4])) === 1 && near(PE.jpegSize(exifJpeg(1, 40, 30)), { w: 40, h: 30 }),
+        'photo editor: EXIF orientation read (Intel and Motorola order), 1 without EXIF or for a non-JPEG; the stored size from the frame header');
+      const mx = (o, w, ht, [x, y]) => { const [a, b, c, d, e, f] = PE.orientMatrix(o, w, ht); return [a * x + c * y + e, b * x + d * y + f]; };
+      ok(near(PE.orientSize(6, 40, 30), { w: 30, h: 40 }) && near(PE.orientSize(3, 40, 30), { w: 40, h: 30 }) && near(mx(6, 40, 30, [0, 0]), [30, 0]) && near(mx(6, 40, 30, [40, 30]), [0, 40])
+        && near(mx(8, 40, 30, [0, 0]), [0, 40]) && near(mx(3, 40, 30, [0, 0]), [40, 30]) && near(mx(1, 40, 30, [5, 7]), [5, 7])
+        && [1, 2, 3, 4, 5, 6, 7, 8].every((o) => { const s = PE.orientSize(o, 40, 30), c = [[0, 0], [40, 0], [0, 30], [40, 30]].map((p) => mx(o, 40, 30, p)); return c.every(([x, y]) => x >= 0 && y >= 0 && x <= s.w && y <= s.h); }),
+        'photo editor: the EXIF mapping: 5 to 8 swap the sides, each of the eight puts the picture\'s corners on the upright one\'s');
+      // Audit 2 P2: the probe's word decides (an engine may report the upright size and draw unturned); without it, the sizes.
+      ok(PE.needsOrient(6, { w: 40, h: 30 }, { w: 30, h: 40 }, false) && PE.needsOrient(6, { w: 40, h: 30 }, { w: 40, h: 30 }, false) && !PE.needsOrient(6, { w: 40, h: 30 }, { w: 40, h: 30 }, true)
+        && !PE.needsOrient(3, null, { w: 4, h: 3 }, true) && PE.needsOrient(3, null, { w: 4, h: 3 }, false) && !PE.needsOrient(1, null, { w: 4, h: 3 }, false)
+        && PE.needsOrient(6, { w: 40, h: 30 }, { w: 40, h: 30 }, null) && !PE.needsOrient(6, { w: 40, h: 30 }, { w: 30, h: 40 }, null) && !PE.needsOrient(3, null, { w: 4, h: 3 }, null),
+        'photo editor: turned here exactly where the probe says drawImage does not (whatever size the engine reports); no probe: a swap in the sizes, else not');
+      const r0 = { x: 10, y: 5, w: 20, h: 10 };
+      let r4 = r0, WH = [40, 30];
+      for (let i = 0; i < 4; i++) { r4 = PE.rotateRect(r4, WH[0], WH[1]); WH = [WH[1], WH[0]]; }
+      ok(near(PE.rotateRect(r0, 40, 30), { x: 15, y: 10, w: 10, h: 20 }) && near(r4, r0) && near(PE.rotatePoint([0, 0], 40, 30), [30, 0]) && near(PE.fitWithin(8000, 6000), { w: 4096, h: 3072, k: 0.512 }) && PE.fitWithin(800, 600).k === 1,
+        'photo editor: a quarter turn moves the crop with the picture (four come back), a 48 MP picture brought to 4096 on its longer side, a small one left');
+      const full = { x: 0, y: 0, w: 400, h: 300 }, se = PE.dragHandle(full, 'se', -100, -50, 400, 300), nw = PE.dragHandle(full, 'nw', -50, 500, 400, 300), mv = PE.dragHandle({ x: 0, y: 0, w: 100, h: 100 }, 'move', 1000, -5, 400, 300);
+      const sq = PE.dragHandle({ x: 0, y: 0, w: 300, h: 300 }, 'se', -100, -20, 400, 300, 1), pin = PE.pinchRect(full, 0.5, 400, 300), sqA = PE.aspectRect(400, 300, 1);
+      ok(near(se, { x: 0, y: 0, w: 300, h: 250 }) && near(nw, { x: 0, y: 268, w: 400, h: 32 }) && near(mv, { x: 300, y: 0, w: 100, h: 100 }) && Math.abs(sq.w - sq.h) < 1e-9 && sq.w === 200
+        && near(pin, { x: 100, y: 75, w: 200, h: 150 }) && near(sqA, { x: 50, y: 0, w: 300, h: 300 }),
+        `photo editor: the crop's handles: a corner drags, never past the picture nor under 32 px; inside it moves; a ratio held; a pinch about its centre; Square the largest centred (${JSON.stringify([se, nw, mv, sq, pin])})`);
+
+      // Audit 2 P4: Square or Original, a corner dragged along one side only shrank nothing (sized from the larger side, which
+      // did not change): sized now from the larger of the two changes. P5: at a wide ratio a pinch (or a drag) kept 32 px on the
+      // width only; now on the short side.
+      {
+        const sqR = { x: 0, y: 0, w: 300, h: 300 }, a1 = PE.dragHandle(sqR, 'se', -100, 0, 400, 300, 1), a2 = PE.dragHandle(sqR, 'se', 0, -100, 400, 300, 1), a3 = PE.dragHandle(sqR, 'nw', 60, 0, 400, 300, 1);
+        const wide = { x: 0, y: 0, w: 1000, h: 100 }, p1 = PE.pinchRect(wide, 0.001, 1000, 100, 10), d1 = PE.dragHandle(wide, 'se', -2000, -2000, 1000, 100, 10), p2 = PE.pinchRect({ x: 0, y: 0, w: 100, h: 1000 }, 0.001, 100, 1000, 0.1);
+        ok(near(a1, { x: 0, y: 0, w: 200, h: 200 }) && near(a2, { x: 0, y: 0, w: 200, h: 200 }) && near(a3, { x: 60, y: 60, w: 240, h: 240 })
+          && Math.min(p1.w, p1.h) === 32 && Math.abs(p1.w / p1.h - 10) < 1e-9 && Math.min(d1.w, d1.h) === 32 && Math.abs(d1.w / d1.h - 10) < 1e-9 && Math.min(p2.w, p2.h) === 32,
+          `photo editor: at a ratio a one-side drag shrinks the crop too; a wide ratio's short side kept at 32 px by a pinch and a drag (${JSON.stringify([a1, a2, a3, p1, d1, p2])})`);
+      }
+      // The fake canvas: RGBA pixels; drawImage by the inverse of the transform, lines and dots by distance, text as a box.
+      const hex = (c) => (/^#[0-9a-f]{6}$/i.test(c) ? [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) : null);
+      class FC {
+        constructor(w, ht) { this.width = w; this.height = ht; this.px = new Uint8ClampedArray(w * ht * 4); }
+        at(x, y) { const i = (y * this.width + x) * 4; return [...this.px.subarray(i, i + 3)]; }
+        set(x, y, c, a = 255) { if (x < 0 || y < 0 || x >= this.width || y >= this.height || !c) return; const i = (y * this.width + x) * 4; this.px.set([...c, a], i); }
+        alpha(x, y) { return this.px[(y * this.width + x) * 4 + 3]; }
+        toBlob(cb, type) { const b = Buffer.alloc(8 + this.px.length); b.write('FAKE'); b.writeUInt16BE(this.width, 4); b.writeUInt16BE(this.height, 6); Buffer.from(this.px).copy(b, 8); cb(new Blob([b], { type })); }
+        getContext() {
+          const cv = this; let m = [1, 0, 0, 1, 0, 0], path = [];
+          const stack = [];
+          const dev = ([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+          const g = {
+            setTransform(...a) { m = a; }, beginPath() { path = []; }, moveTo(x, y) { path.push([[x, y]]); }, lineTo(x, y) { path.at(-1).push([x, y]); },
+            arc(x, y, r) { path.push({ c: [x, y], r }); }, rect() {}, clip() {}, save() { stack.push(m); }, restore() { if (stack.length) m = stack.pop(); },
+            transform(a, b, c, d, e, f) { m = [m[0] * a + m[2] * b, m[1] * a + m[3] * b, m[0] * c + m[2] * d, m[1] * c + m[3] * d, m[0] * e + m[2] * f + m[4], m[1] * e + m[3] * f + m[5]]; },
+            fillRect(x, y, w, ht) { const [a, b] = dev([x, y]), [c, d] = dev([x + w, y + ht]); for (let py = Math.max(0, Math.floor(Math.min(b, d))); py < Math.min(cv.height, Math.max(b, d)); py++) for (let px = Math.max(0, Math.floor(Math.min(a, c))); px < Math.min(cv.width, Math.max(a, c)); px++) cv.set(px, py, hex(g.fillStyle)); },
+            drawImage(src, x = 0, y = 0, w = src.width, ht = src.height) {
+              const det = m[0] * m[3] - m[1] * m[2];
+              for (let py = 0; py < cv.height; py++) for (let px = 0; px < cv.width; px++) {
+                const dx = px + 0.5 - m[4], dy = py + 0.5 - m[5], ux = (m[3] * dx - m[2] * dy) / det, uy = (-m[1] * dx + m[0] * dy) / det;
+                if (ux < x || uy < y || ux >= x + w || uy >= y + ht) continue;
+                const sx = Math.floor(((ux - x) * src.width) / w), sy = Math.floor(((uy - y) * src.height) / ht);
+                if (src.alpha?.(sx, sy) !== 0) cv.set(px, py, src.at(sx, sy));
+              }
+            },
+            stroke() {
+              const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), r = (g.lineWidth * k) / 2, c = hex(g.strokeStyle);
+              for (const sub of path.filter(Array.isArray)) for (let i = 1; i < sub.length; i++) {
+                const [a, b] = [dev(sub[i - 1]), dev(sub[i])];
+                for (let py = 0; py < cv.height; py++) for (let px = 0; px < cv.width; px++) {
+                  const vx = b[0] - a[0], vy = b[1] - a[1], l = vx * vx + vy * vy, t = l ? Math.max(0, Math.min(1, ((px + 0.5 - a[0]) * vx + (py + 0.5 - a[1]) * vy) / l)) : 0;
+                  if (Math.hypot(px + 0.5 - a[0] - t * vx, py + 0.5 - a[1] - t * vy) <= r) cv.set(px, py, c);
+                }
+              }
+            },
+            fill() { const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])); for (const d of path.filter((p) => p.c)) { const [cx, cy] = dev(d.c); for (let py = 0; py < cv.height; py++) for (let px = 0; px < cv.width; px++) if (Math.hypot(px + 0.5 - cx, py + 0.5 - cy) <= d.r * k) cv.set(px, py, hex(g.fillStyle)); } },
+            fillText(s, x, y) { const sz = parseFloat(/(\d+(\.\d+)?)px/.exec(g.font)?.[1] ?? '10'), [a, b] = dev([x, y - sz / 2]), [c, d] = dev([x + sz * 0.6 * s.length, y + sz / 2]); for (let py = Math.floor(Math.min(b, d)); py < Math.max(b, d); py++) for (let px = Math.floor(Math.min(a, c)); px < Math.max(a, c); px++) cv.set(px, py, hex(g.fillStyle)); },
+          };
+          return g;
+        }
+      }
+      // The picture as stored: 80 × 60, its EXIF saying "turn a quarter clockwise" (6): upright it is 60 × 80, grey with a blue corner.
+      const SRC = new FC(80, 60);
+      for (let y = 0; y < 60; y++) for (let x = 0; x < 80; x++) SRC.set(x, y, x < 10 && y < 10 ? [0, 0, 200] : [120, 120, 120]);
+      const prep = PE.prepare(SRC, exifJpeg(6, 80, 60), (w, ht) => new FC(w, ht), false);
+      ok(prep.width === 60 && prep.height === 80 && near(prep.at(55, 2), [0, 0, 200]) && near(prep.at(2, 2), [120, 120, 120]),
+        `photo editor: a phone's portrait (stored 80 × 60, EXIF 6) loaded upright, 60 × 80, its corner where the camera saw it (${prep.width} × ${prep.height})`);
+      // Audit 2 P2: an engine that reports the upright size (60 × 80) but draws unturned (the probe: false): turned, drawn at the
+      // stored size, never squashed into the swapped sides.
+      {
+        const odd = Object.assign(new FC(80, 60), { naturalWidth: 60, naturalHeight: 80 });
+        odd.px.set(SRC.px);
+        const pp = PE.prepare(odd, exifJpeg(6, 80, 60), (w, ht) => new FC(w, ht), false), blue = [];
+        for (let y = 0; y < pp.height; y++) for (let x = 0; x < pp.width; x++) if (pp.at(x, y)[2] === 200) blue.push([x, y]);
+        const xs = blue.map((q) => q[0]), ys = blue.map((q) => q[1]);
+        ok(pp.width === 60 && pp.height === 80 && Math.min(...xs) === 50 && Math.max(...xs) === 59 && Math.min(...ys) === 0 && Math.max(...ys) === 9,
+          `photo editor: an engine reporting the upright size but drawing unturned: the picture turned, its blue corner square at the top right (${pp.width} × ${pp.height}; x ${Math.min(...xs)}..${Math.max(...xs)}, y ${Math.min(...ys)}..${Math.max(...ys)})`);
+      }
+      // Final audit 16: a transparent PNG baked to a JPEG lands on white, not black.
+      {
+        const glass = new FC(4, 4);
+        for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) glass.set(x, y, [0, 0, 0], 0);
+        glass.set(0, 0, [0, 0, 200]);
+        const out = PE.bake({ base: glass, crop: { x: 0, y: 0, w: 4, h: 4 }, ops: [] }, (w, ht) => new FC(w, ht));
+        ok(near(out.at(2, 2), [255, 255, 255]) && near(out.at(0, 0), [0, 0, 200]), `photo editor: a transparent picture baked on white (a JPEG has no transparency), its opaque pixels as they were (${JSON.stringify([out.at(2, 2), out.at(0, 0)])})`);
+      }
+      // Audit 2 P3: Rotate moved a text mark's anchor but not its letters (they ran off sideways): a text keeps its turns and is
+      // drawn turned about its anchor; touching it finds it where it is drawn.
+      {
+        const paper = new FC(60, 100);
+        for (let y = 0; y < 100; y++) for (let x = 0; x < 60; x++) paper.set(x, y, [255, 255, 255]);
+        const tx = { k: 'text', c: '#e53935', w: 3, pts: [PE.rotatePoint([10, 30], 100, 60)], text: 'ABCD', turns: 1 };
+        const out = PE.bake({ base: paper, crop: { x: 0, y: 0, w: 60, h: 100 }, ops: [tx] }, (w, ht) => new FC(w, ht)), red = [];
+        for (let y = 0; y < out.height; y++) for (let x = 0; x < out.width; x++) if (near(out.at(x, y), [0xe5, 0x39, 0x35])) red.push([x, y]);
+        const xs = red.map((q) => q[0]), ys = red.map((q) => q[1]);
+        const hitOn = PE.hitMarks([tx], [30, 40], 1).join(), hitOff = PE.hitMarks([tx], [50, 12], 1).join();
+        ok(near(tx.pts[0], [30, 10]) && Math.min(...xs) === 21 && Math.max(...xs) === 38 && Math.min(...ys) === 10 && Math.max(...ys) === 53 && hitOn === '0' && hitOff === '',
+          `photo editor: a text mark after Rotate drawn turned with the picture (x 21..38, y 10..53 for "ABCD" at 18 px), touched where it is drawn (${JSON.stringify([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys), hitOn, hitOff])})`);
+      }
+      // Final audit 15 and 32: a picture over 64 MP refused before it is decoded (the header's size; the decoded size too),
+      // in the person's words; every failure of the reading translated (t), never a raw "unreadable".
+      {
+        const tt = (x) => `«${x}»`, made = [];
+        const png = (w, ht) => { const b = new Uint8Array(33); b.set([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]); new DataView(b.buffer).setUint32(16, w); new DataView(b.buffer).setUint32(20, ht); return b; };
+        const webpX = new Uint8Array(30); webpX.set([...Buffer.from('RIFF'), 0, 0, 0, 0, ...Buffer.from('WEBPVP8X')]); webpX.set([0x1f, 0x4e, 0, 0x1f, 0x4e, 0], 24);
+        const sizes = [PE.imageSize(png(20000, 20000)), PE.imageSize(exifJpeg(1, 40, 30)), PE.imageSize(webpX), PE.imageSize(new Uint8Array(40))];
+        const fail = async (o) => { try { await PE.editPhoto({ h: () => ({}), t: tt, mount: {}, canvas: (w, ht) => { made.push([w, ht]); return new FC(1, 1); }, css: true, ...o }); return 'opened'; } catch (e) { return e.message; } };
+        const big = await fail({ decode: async () => ({ img: { naturalWidth: 20000, naturalHeight: 20000 }, bytes: null }) });
+        const zero = await fail({ decode: async () => ({ img: { naturalWidth: 0, naturalHeight: 0 }, bytes: null }) });
+        const noCtx = await fail({ decode: async () => ({ img: { width: 10, height: 10 }, bytes: null }), canvas: () => ({ getContext: () => null }) });
+        const fetchWas = globalThis.fetch;
+        globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => png(9000, 9000).buffer });
+        let head;
+        try { head = await fail({ src: 'https://app.invalid/.big/huge.png' }); } finally { globalThis.fetch = fetchWas; }
+        ok(near(sizes, [{ w: 20000, h: 20000 }, { w: 40, h: 30 }, { w: 20000, h: 20000 }, null]) && PE.MAX_PIXELS === 64e6
+          && big === '«This photo is too large to edit here.»' && head === big && made.length === 0
+          && zero === '«This photo can\'t be read here.»' && noCtx === zero,
+          `photo editor: 20000 × 20000 refused before any canvas (its header read first: PNG, JPEG, WebP), "This photo is too large to edit here."; unreadable and no canvas translated (${JSON.stringify([sizes, big, head, zero, noCtx, made])})`);
+      }
+      // Final audit 32: whether drawImage turns by EXIF is asked of the engine (a probe, EXIF 6, black on top when turned),
+      // not taken from CSS.supports (WebKitGTK).
+      {
+        const fakeImg = () => ({ src: null, decode: async function () { if (!this.src) throw new Error('no src'); } });
+        const fakeCv = (px) => () => ({ getContext: () => ({ drawImage() {}, getImageData: () => ({ data: [px, px, px, 255] }) }) });
+        const pb = Buffer.from(PE.PROBE.split(',')[1], 'base64');
+        const turns = await PE.probeOrients(fakeImg, fakeCv(0)), flat = await PE.probeOrients(fakeImg, fakeCv(255)), none = await PE.probeOrients(() => { throw new Error('no Image'); });
+        ok(turns === true && flat === false && none === null && PE.exifOrientation(pb) === 6 && near(PE.jpegSize(pb), { w: 16, h: 8 }),
+          `photo editor: the EXIF probe (a 16 × 8 JPEG, EXIF 6): its top right black → drawImage turns, white → it does not; no engine → no word (null: the sizes) (${JSON.stringify([turns, flat, none])})`);
+      }
+
+      const ED = { cur: null, opened: 0, gate: null, made: [] }, KEEP = { parts: [], kept: null, discards: [], during: [] };
+      sandbox.sigeloPhotoEdit = { editPhoto: (o) => { ED.opened++; return PE.editPhoto({ ...o, canvas: (w, ht) => { const c = new FC(w, ht); ED.made.push(c); return c; },
+        decode: async () => { if (ED.gate) await ED.gate.p; return { img: SRC, bytes: exifJpeg(6, 80, 60) }; }, css: false, onOpen: (x) => { ED.cur = x; o.onOpen?.(x); } }); } };
+      Object.assign(TS, { shot: true });
+      Object.assign(sandbox, { Blob });
+      const pickWas = routes['POST /api/transfers/pick'], sendWas = routes['POST /api/transfers/send'];
+      Object.assign(routes, {
+        'POST /api/transfers/pick': () => ({ docs: [{ doc: 'a9'.repeat(16), name: 'IMG_9.jpg', size: 5000, mtime: 1, url: 'https://app.invalid/.big/p9' }] }),
+        'POST /api/transfers/voice-part': (b) => {
+          KEEP.parts.push(b);
+          // Audit 2 P1: while the edit uploads, Send is not there to tap (it sent the original, uncropped, with its EXIF).
+          const sb = root.all().find((e) => e.tagName === 'BUTTON' && [e.textContent, e.attrs['aria-label']].some((l) => l === 'Send' || l === 'Saving…') && e.className.includes('send'));
+          if (sb) { KEEP.during.push([sb.attrs['aria-label'] || sb.textContent, sb.disabled, sandbox.sent]); void sb.click(); }
+          return { rec: b.rec, size: b.offset + Buffer.from(b.data, 'base64').length };
+        },
+        'POST /api/transfers/keep': (b) => { KEEP.kept = b; return { doc: 'b9'.repeat(16), name: b.name, size: 9000, mtime: 1, url: 'https://app.invalid/.big/e9' }; },
+        'POST /api/transfers/discard': (b) => { KEEP.discards.push(b.docs); return { discarded: b.docs.length }; },
+      });
+      await sandbox.ui.go('settings'); await settle(); await poll();
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+      await choose('Photo');
+      const edBtn = () => aria('Edit IMG_9.jpg', 'BUTTON') ?? aria('Edit IMG_9-edited.jpg', 'BUTTON');
+      const edEl = () => body.all().find((e) => e.attrs['data-photo-edit'] !== undefined);
+      const inEd = (l) => edEl()?.all().find((e) => e.tagName === 'BUTTON' && (e.textContent === l || e.attrs['aria-label'] === l));
+      const sizeSaid = () => edEl()?.all().find((e) => e.attrs['data-pe-size'] !== undefined)?.textContent;
+      const cvEl = () => edEl()?.all().find((e) => e.attrs['data-pe-canvas'] !== undefined);
+      const ptr = (t, id, x, y) => { for (const f of cvEl()?.on[t] ?? []) f({ pointerId: id, offsetX: x, offsetY: y, preventDefault() {} }); };
+      const tap = async (l) => { await inEd(l)?.click(); await settle(); };
+      // The editor's picture on the screen: CSS pixels of a picture pixel (the view the touches are read against).
+      const scr = (x, y) => { const v = ED.cur.st, c = v.mode === 'crop' ? { x: 0, y: 0, w: v.base.width, h: v.base.height } : v.crop, s = Math.min((360 - 32) / c.w, (420 - 32) / c.h); return [(360 - c.w * s) / 2 + (x - c.x) * s, (420 - c.h * s) / 2 + (y - c.y) * s]; };
+      ok(atScr() === 'attach' && edBtn() && aria('Remove IMG_9.jpg', 'BUTTON'), 'Photo → the compose screen: the photo has Edit (a pencil, "Edit IMG_9.jpg") beside Remove');
+      // Edit, then Cancel: nothing kept, the original still there.
+      let waiting = edBtn().click(); await settle();
+      const opened = !!edEl() && edEl().attrs.role === 'dialog' && edEl().attrs['aria-modal'] === 'true' && sizeSaid() === 'Crop: 60 × 80' && ['Cancel', 'Done', 'Rotate a quarter turn', 'Free', 'Square', 'Original', 'Crop', 'Draw', 'Undo', 'Redo'].every((l) => inEd(l));
+      await tap('Cancel'); await waiting; await settle();
+      ok(opened && !edEl() && KEEP.parts.length === 0 && !KEEP.kept && atNames().join() === 'IMG_9.jpg',
+        `Edit: the editor full screen over it (a dialog; Cancel, Done, Rotate, Free, Square, Original, Crop, Draw, Undo, Redo; the size said upright: Crop: 60 × 80); Cancel: nothing kept, the original stays`);
+      // Escape (a keyboard) cancels as well; Done with nothing changed keeps the original too.
+      waiting = edBtn().click(); await settle();
+      for (const f of edEl()?.on.keydown ?? []) f({ key: 'Escape', target: edEl(), preventDefault() {} });
+      await waiting; await settle();
+      const esc = !edEl();
+      waiting = edBtn().click(); await settle(); await tap('Done'); await waiting; await settle();
+      ok(esc && !edEl() && !KEEP.kept && atNames().join() === 'IMG_9.jpg', 'the editor: Escape cancels; Done with nothing changed keeps the original as it is');
+      // Final audit 14: the system's Back while the editor is up closes the editor only (as Cancel), never the compose
+      // screen under it, whose Back lets every picked photo go. Android's (sigeloBack), then the browser's (a history entry).
+      {
+        const disc0 = KEEP.discards.length;
+        waiting = edBtn().click(); await settle();
+        const up = !!edEl(), said = backOf(sandbox); await waiting; await settle();
+        const android = up && said === 'page' && !edEl() && atScr() === 'attach' && atNames().join() === 'IMG_9.jpg' && KEEP.discards.length === disc0;
+        const Hs = sandbox.history, top0 = sandbox.ui.stack().at(-1), base = { sigelo: 1, d: sandbox.ui.stack().length - 1, view: top0?.view ?? 'attach', ...(top0?.arg !== undefined && { arg: top0.arg }) }, ents = [base];
+        let at = 0;
+        const pop = () => { for (const f of sandbox.lis?.popstate ?? []) f({ state: Hs.state }); };
+        Object.assign(Hs, { state: base, pushState(st) { ents.splice(at + 1); ents.push(st); at += 1; this.state = st; }, replaceState(st) { ents[at] = st; this.state = st; },
+          back() { if (at > 0) { at -= 1; this.state = ents[at]; setTimeout(pop, 0); } }, go(n) { at = Math.max(0, at + n); this.state = ents[at]; setTimeout(pop, 0); } });
+        let browser, sysBack, cancelled;
+        try {
+          waiting = edBtn().click(); await settle();
+          const pushed = !!edEl() && at === 1 && Hs.state.sheet === true;
+          Hs.back(); await waiting; await settle();
+          browser = pushed && at === 0 && !edEl() && atScr() === 'attach' && atNames().join() === 'IMG_9.jpg' && KEEP.discards.length === disc0;
+          waiting = edBtn().click(); await settle();
+          const r = backOf(sandbox); await waiting; await settle();
+          sysBack = r === 'page' && at === 0 && !edEl() && atScr() === 'attach' && atNames().join() === 'IMG_9.jpg' && KEEP.discards.length === disc0;
+          waiting = edBtn().click(); await settle(); await tap('Cancel'); await waiting; await settle();
+          cancelled = at === 0 && !Hs.state.sheet && !edEl() && atScr() === 'attach' && atNames().join() === 'IMG_9.jpg';
+        } finally {
+          for (const k of ['state', 'pushState', 'back', 'go']) delete Hs[k];
+          Hs.replaceState = () => {};
+        }
+        ok(android && browser && sysBack && cancelled, `the editor up, Back closes it as Cancel does: the photo stays picked, nothing let go, still the compose screen (Android's Back, the browser's: its own history entry, taken back at Cancel) (${JSON.stringify([android, browser, sysBack, cancelled])})`);
+      }
+      // Final audit 32: Escape while typing a text mark leaves the editor open with its marks.
+      {
+        waiting = edBtn().click(); await settle();
+        await tap('Draw'); await tap('Text');
+        const tin = edEl()?.all().find((e) => e.tagName === 'INPUT' && e.attrs['aria-label'] === 'Text to add');
+        for (const f of edEl()?.on.keydown ?? []) f({ key: 'Escape', target: tin, preventDefault() {} });
+        await settle();
+        const stays = !!tin && !!edEl();
+        await tap('Cancel'); await waiting; await settle();
+        ok(stays && !edEl(), 'the editor: Escape in the text field (a keyboard\'s, while typing) does not close the editor nor drop its marks');
+      }
+      // Audit 2 P3: a text mark placed, then Rotate: its turns kept with it (drawn turned); P8: Cancel lets the working picture go.
+      {
+        waiting = edBtn().click(); await settle();
+        await tap('Draw'); await tap('Text');
+        const tin = edEl()?.all().find((e) => e.tagName === 'INPUT' && e.attrs['aria-label'] === 'Text to add');
+        tin.value = 'Hi';
+        const [px, py] = scr(10, 10); ptr('pointerdown', 1, px, py); ptr('pointerup', 1, px, py); await settle();
+        const placed = ED.cur.st.ops.length === 1 && ED.cur.st.ops[0].k === 'text' && !ED.cur.st.ops[0].turns;
+        await tap('Crop'); await tap('Rotate a quarter turn');
+        const turned = ED.cur.st.ops[0].turns === 1, st = ED.cur.st;
+        await tap('Cancel'); await waiting; await settle();
+        ok(placed && turned && st.base.width === 0 && st.base.height === 0 && !edEl(),
+          `the editor: a text mark turns with Rotate (its turns kept, drawn turned); Cancel lets the working picture go (${JSON.stringify([placed, turned, st.base.width])})`);
+      }
+      // Rotate swaps width and height; Square crops; a handle dragged makes it smaller; then Draw, a red stroke, Done.
+      ED.made.length = 0;
+      waiting = edBtn().click(); await settle();
+      const base0 = ED.cur.st.base;
+      await tap('Rotate a quarter turn');
+      const turnedSaid = sizeSaid(), freed = base0.width === 0 && base0.height === 0 && ED.cur.st.base !== base0;
+      await tap('Square');
+      const sqSaid = sizeSaid();
+      const [hx, hy] = scr(ED.cur.st.crop.x + ED.cur.st.crop.w, ED.cur.st.crop.y + ED.cur.st.crop.h), [tx, ty] = scr(ED.cur.st.crop.x + ED.cur.st.crop.w - 20, ED.cur.st.crop.y + ED.cur.st.crop.h - 20);
+      ptr('pointerdown', 1, hx, hy); ptr('pointermove', 1, tx, ty); ptr('pointerup', 1, tx, ty); await settle();
+      const dragSaid = sizeSaid();
+      ok(freed && turnedSaid === 'Crop: 80 × 60' && sqSaid === 'Crop: 60 × 60' && dragSaid === 'Crop: 40 × 40' && inEd('Square').attrs['aria-pressed'] === 'true',
+        `crop: Rotate swaps width and height (${turnedSaid}; the picture before it let go at once: ${freed}), Square the largest square (${sqSaid}), the corner handle dragged 20 px in at the ratio (${dragSaid})`);
+      await tap('Draw'); await tap('Pen'); await tap('Red'); await tap('Thick');
+      const c0 = ED.cur.st.crop, [ax, ay] = scr(c0.x + 2, c0.y + 10), [bx, by] = scr(c0.x + 38, c0.y + 10);
+      ptr('pointerdown', 1, ax, ay); ptr('pointermove', 1, (ax + bx) / 2, ay); ptr('pointermove', 1, bx, by); ptr('pointerup', 1, bx, by); await settle();
+      const drawn = ED.cur.st.ops.length === 1 && inEd('Undo').disabled === false && inEd('Redo').disabled === true && inEd('Red').attrs['aria-pressed'] === 'true';
+      await tap('Undo'); const undone = ED.cur.st.ops.length === 0 && inEd('Redo').disabled === false;
+      await tap('Redo'); const redone = ED.cur.st.ops.length === 1;
+      ok(drawn && undone && redone, 'draw: a red stroke with the pen (the colour pressed), Undo takes it away, Redo brings it back');
+      await tap('Done'); await waiting; await settle(); await poll();
+      const bytes = Buffer.concat(KEEP.parts.map((x) => Buffer.from(x.data, 'base64'))), w = bytes.readUInt16BE(4), ht = bytes.readUInt16BE(6);
+      const pix = (x, y) => [...bytes.subarray(8 + (y * w + x) * 4, 8 + (y * w + x) * 4 + 3)];
+      ok(!edEl() && bytes.subarray(0, 4).toString() === 'FAKE' && w === 40 && ht === 40 && near(pix(20, 10), [0xe5, 0x39, 0x35]) && near(pix(20, 30), [120, 120, 120])
+        && KEEP.kept?.name === 'IMG_9-edited.jpg' && KEEP.parts.every((x) => x.rec === KEEP.kept.rec) && atNames().join() === 'IMG_9-edited.jpg' && KEEP.discards.some((d) => d.join() === 'a9'.repeat(16)),
+        `Done: the edit burnt in (${w} × ${ht}: the crop's size; the stroke's pixels red, the rest the photo's), kept as a doc (voice-part, keep IMG_9-edited.jpg) in the original's place, the original let go, never written to (${JSON.stringify([KEEP.kept, pix(20, 10)])})`);
+      const sent0 = sandbox.sent;
+      ok(KEEP.during.length > 0 && KEEP.during.every(([l, off, was]) => l === 'Saving…' && off === true && was === sent0),
+        `Done: while the edited photo uploads, Send says Saving… and is off; tapped then, nothing goes (the original never) (${JSON.stringify(KEEP.during.map(([l, off]) => [l, off]))})`);
+      await sendAt();
+      ok(sandbox.sent !== sent0 && sandbox.sent?.doc === 'b9'.repeat(16) && sandbox.sent.to === bo.did && atScr() === 'chat', `Send: the edited photo goes the normal photo route (POST /api/transfers/send {to, doc} of the kept one) (${JSON.stringify(sandbox.sent)})`);
+      // Audit 2 P8: after Done every canvas the editor made (the working picture, the one before Rotate, the baked one) let go.
+      ok(ED.made.length >= 3 && ED.made.every((c) => c.width === 0 && c.height === 0), `Done: the working picture and the baked canvas let go (${ED.made.map((c) => `${c.width}x${c.height}`)})`);
+      // Audit 2 P6, P7: while the editor reads the picture the compose screen is out of reach (inert) and its Edit says busy; left
+      // meanwhile (Back), the editor never opens over the chat once the picture is read, and the lock it set is taken back.
+      {
+        await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+        await choose('Photo');
+        let release; ED.gate = { p: new Promise((r) => { release = r; }) };
+        const scrEl = root.all().find((e) => e.attrs['data-screen'] === 'chat'), eb = edBtn();
+        waiting = eb.click(); await settle();
+        const locked = scrEl?.attrs.inert === '' && eb.attrs['aria-busy'] === 'true' && !edEl();
+        const said = backOf(sandbox); await settle();
+        release(); await waiting; await settle(); await poll();
+        ED.gate = null;
+        ok(locked && said === 'page' && atScr() !== 'attach' && !edEl() && scrEl.attrs.inert === undefined && !body.all().some((e) => e.attrs['data-photo-edit'] !== undefined),
+          `Edit while the picture is read: the chat inert, Edit busy; Back then: the chat left (its strip let go), and the editor never opens (${JSON.stringify([locked, said, atScr(), !!edEl()])})`);
+      }
+      // No photo kept here (a computer's page; no keep): no Edit.
+      TS.shot = false;
+      await sandbox.ui.go('settings'); await settle(); await poll();
+      const klE = aria('Keep location in photos', 'INPUT'); if (klE) { klE.checked = false; fire(klE, 'change'); await settle(); }
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+      await choose('Photo');
+      ok(atScr() === 'attach' && !aria('Edit IMG_9.jpg', 'BUTTON') && ED.opened === 11, 'where this device keeps no photo of the page\'s (settings shot off): no Edit');
+      await cancelAt();
+      delete sandbox.sigeloPhotoEdit; delete TS.shot;
+      Object.assign(routes, { 'POST /api/transfers/pick': pickWas, 'POST /api/transfers/send': sendWas });
+      delete routes['POST /api/transfers/voice-part']; delete routes['POST /api/transfers/keep']; delete routes['POST /api/transfers/discard'];
+    }
     // The camera refused once: the next tap asks again (a line says so); refused for good: the tap opens the settings page.
     routes['POST /api/transfers/photo'] = () => ({ __error: { check: 'camera_permission', message: 'the camera is not allowed for Sigelo: tap Camera again to allow it' } });
     await choose('Camera');
@@ -3591,10 +4617,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Photo: the picker for pictures, sent as a photo; File: any file.
     await choose('Photo');
     const pk = calls.filter(([, p]) => p === '/api/transfers/pick');
-    await btn('Cancel').click(); await settle(); await poll();
+    await cancelAt();
     await choose('File');
     const pk2 = calls.filter(([, p]) => p === '/api/transfers/pick');
-    await btn('Cancel').click(); await settle(); await poll();
+    await cancelAt();
     ok(pk.at(-1)[2]?.images === true && pk2.length === pk.length + 1 && pk2.at(-1)[2]?.images === undefined, 'Photo → POST /api/transfers/pick {images: true}; File → the picker for any file');
     // Several files at once: the picker asked for several; each its own send to this chat, in order; one line.
     // The toasts said (each goes after 3 s, 10 ms here): kept as they come.
@@ -3609,17 +4635,17 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       routes['POST /api/transfers/discard'] = (b) => { discards.push(b.docs); return { discarded: b.docs.length }; };
       routes['POST /api/transfers/pick'] = () => ({ docs: [doc(1), doc(2), doc(3)] });
       await choose('File');
-      const three = atScr() === 'attach' && atNames().join() === 'f1.bin,f2.bin,f3.bin' && sents.length === 0 && btn('Send 3 files')
-        && root.all().filter((e) => e.className === 'att-ic').length === 3 && !root.all().some((e) => e.className === 'att-img');
+      const three = atScr() === 'attach' && atNames().join() === 'f1.bin,f2.bin,f3.bin' && sents.length === 0 && aria('Send', 'BUTTON') && capBox()
+        && root.all().filter((e) => e.className === 'atfile').length === 3 && !stripEl().all().some((e) => e.tagName === 'IMG');
       await sendAt();
       ok(three && calls.filter(([, p]) => p === '/api/transfers/pick').at(-1)[2]?.multiple === true && sents.map((b) => b.doc).join() === [1, 2, 3].map((i) => doc(i).doc).join() && sents.every((b) => b.to === bo.did)
         && said.includes('3 files sent') && discards.length === 0, `File, three chosen: {multiple: true}, three sends to this chat in the order chosen, one line; nothing let go after the send (${sents.map((b) => b.doc)})`);
       sents.length = 0;
       routes['POST /api/transfers/pick'] = () => ({ docs: Array.from({ length: 10 }, (_, i) => doc(i % 9 + 1)) });
       await choose('File');
-      const eight = atNames().length === 8 && has('2 not added (8 at once)') && !btn('Add more');
+      const eight = atNames().length === 8 && has('2 not added (8 at once)') && !aria('Add more', 'BUTTON');
       await sendAt();
-      ok(eight && sents.length === 8 && said.includes('8 files sent; 2 not sent (8 at once)') && JSON.stringify(discards) === JSON.stringify([[doc(9).doc, doc(1).doc]]),
+      ok(eight && sents.length === 8 && said.includes('8 files sent') && JSON.stringify(discards) === JSON.stringify([[doc(9).doc, doc(1).doc]]),
         `ten chosen: eight sent, the rest said, the two not added let go (discard) (${sents.length}, ${JSON.stringify(discards)})`);
       discards.length = 0;
       // The shell lists at most 16 (BigFiles PICK_MAX) and says how many were picked: 20 picked → 12 not sent.
@@ -3627,50 +4653,52 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       routes['POST /api/transfers/pick'] = () => ({ docs: Array.from({ length: 16 }, (_, i) => doc(i % 9 + 1)), picked: 20 });
       await choose('File');
       await sendAt();
-      ok(sents.length === 8 && said.includes('8 files sent; 12 not sent (8 at once)') && discards.length === 1 && discards[0].length === 8, `twenty picked, sixteen listed by the shell: eight sent, 12 not sent said, the eight listed and not added let go (${sents.length})`);
+      ok(sents.length === 8 && said.includes('8 files sent') && discards.length === 1 && discards[0].length === 8, `twenty picked, sixteen listed by the shell: eight sent, 12 not sent said, the eight listed and not added let go (${sents.length})`);
       discards.length = 0;
-      // The compose screen: two picked, one removed, one added (the same picker again, appended), a caption on one; Send: two
-      // files in pick order, the caption as a text message right after its file. Cancel sends nothing.
+      // The strip: two picked, one removed, one added (the same picker again, appended), the field their caption; Send: two
+      // files in pick order, the caption with the last one (one message: send {caption}), no text after it. × on each sends nothing.
       sents.length = 0;
       const texts = [], order = [], sendTWas = routes['POST /api/send'];
       routes['POST /api/transfers/send'] = (b) => { sents.push(b); order.push(['file', b.doc]); return { id: String(sents.length).repeat(32).slice(0, 32), state: 'offered' }; };
       routes['POST /api/send'] = (b) => { texts.push(b); order.push(['text', b.text]); return { n: 98, at: now(), kind: 'out', did: b.to, id: 'y', text: b.text, status: 'sent' }; };
       routes['POST /api/transfers/pick'] = () => ({ docs: [doc(4), doc(5)] });
       await choose('File');
-      const two = atScr() === 'attach' && atNames().join() === 'f4.bin,f5.bin' && sents.length === 0 && btn('Send 2 files') && btn('Cancel') && btn('Add more')
-        && aria('Remove f4.bin', 'BUTTON') && aria('Caption for f5.bin', 'INPUT') && has('0.0 MB');
+      const two = atScr() === 'attach' && atNames().join() === 'f4.bin,f5.bin' && sents.length === 0 && aria('Add more', 'BUTTON')
+        && aria('Remove f4.bin', 'BUTTON') && capBox()?.attrs.placeholder === 'Caption';
       await aria('Remove f4.bin', 'BUTTON').click(); await settle();
-      const one = atNames().join() === 'f5.bin' && btn('Send') && !btn('Send 2 files') && JSON.stringify(discards) === JSON.stringify([[doc(4).doc]]);
+      const one = atNames().join() === 'f5.bin' && JSON.stringify(discards) === JSON.stringify([[doc(4).doc]]);
       routes['POST /api/transfers/pick'] = () => ({ docs: [doc(6)] });
-      await btn('Add more').click(); await settle();
+      await aria('Add more', 'BUTTON').click(); await settle();
       const addAsk = calls.filter(([, p]) => p === '/api/transfers/pick').at(-1)[2];
-      const cap = aria('Caption for f6.bin', 'INPUT');
+      const cap = capBox();
       if (cap) { cap.value = 'the slides'; fire(cap, 'input'); }
       await poll();
-      ok(two && one && atNames().join() === 'f5.bin,f6.bin' && btn('Send 2 files') && addAsk?.multiple === true && addAsk.images === undefined && sents.length === 0 && aria('Caption for f6.bin', 'INPUT')?.value === 'the slides',
-        `compose: two listed, one removed (× lets its doc go: discard), Add more appends from the same picker, a caption typed survives a poll; nothing sent yet (${atNames()}, ${JSON.stringify(discards)})`);
-      await btn('Send 2 files').click(); await settle(); await poll();
-      ok(JSON.stringify(order) === JSON.stringify([['file', doc(5).doc], ['file', doc(6).doc], ['text', 'the slides']]) && sents.every((b) => b.to === bo.did && b.text === undefined) && texts[0]?.to === bo.did
-        && atScr() === 'chat' && said.includes('2 files sent') && discards.length === 1, `compose: Send sends both in pick order, the caption as a text message right after its own file, then the chat; a sent doc never let go (${JSON.stringify(order)})`);
+      ok(two && one && atNames().join() === 'f5.bin,f6.bin' && addAsk?.multiple === true && addAsk.images === undefined && sents.length === 0 && capBox()?.value === 'the slides',
+        `strip: two listed, one removed (× lets its doc go: discard), Add more appends from the same picker, the field (placeholder Caption) typed survives a poll; nothing sent yet (${atNames()}, ${JSON.stringify(discards)})`);
+      await sendAt();
+      ok(JSON.stringify(order) === JSON.stringify([['file', doc(5).doc], ['file', doc(6).doc]]) && sents.every((b) => b.to === bo.did && b.text === undefined) && sents[0].caption === undefined && sents[1].caption === 'the slides' && texts.length === 0
+        && atScr() === 'chat' && aria('Message', 'TEXTAREA')?.value === '' && said.includes('2 files sent') && discards.length === 1, `strip: Send sends both in pick order, the caption with the last one (one message), no text after; the field empty and "Message" again; a sent doc never let go (${JSON.stringify(order)} ${JSON.stringify(sents.map((b) => b.caption))})`);
       sents.length = 0; texts.length = 0;
       routes['POST /api/transfers/pick'] = () => ({ docs: [doc(7), doc(8)] });
       await choose('File');
       const c1 = atScr() === 'attach' && atNames().length === 2;
-      await btn('Cancel').click(); await settle(); await poll();
-      ok(c1 && atScr() === 'chat' && sents.length === 0 && texts.length === 0 && JSON.stringify(discards.at(-1)) === JSON.stringify([doc(7).doc, doc(8).doc]),
-        `compose: Cancel sends nothing, lets both docs go (discard: the shell deletes a photo taken, releases a picked file), back to the chat (${JSON.stringify(discards)})`);
+      const d0 = discards.length;
+      await cancelAt();
+      ok(c1 && atScr() === 'chat' && sents.length === 0 && texts.length === 0 && JSON.stringify(discards.slice(d0).flat()) === JSON.stringify([doc(7).doc, doc(8).doc]),
+        `strip: × on each sends nothing, lets both docs go (discard: the shell deletes a photo taken, releases a picked file) (${JSON.stringify(discards)})`);
       // The camera's photo cancelled: its doc let go (BigFiles deletes it from the app's cache).
       discards.length = 0;
       await choose('Camera');
       const camAt = atScr() === 'attach' && atNames().join() === 'IMG_1.jpg';
-      await btn('Cancel').click(); await settle(); await poll();
+      await cancelAt();
       ok(camAt && sents.length === 0 && JSON.stringify(discards) === JSON.stringify([['cd'.repeat(16)]]), `compose: a camera photo cancelled → discard {docs: [its doc]}, nothing sent (${JSON.stringify(discards)})`);
       // Left another way (a tab) while not sending: the same.
       discards.length = 0;
       routes['POST /api/transfers/pick'] = () => ({ docs: [doc(3)] });
       await choose('File');
-      await sandbox.ui.go('chat', bo.did); await settle(); await poll(); await settle();
-      ok(atScr() === 'chat' && JSON.stringify(discards) === JSON.stringify([[doc(3).doc]]), `compose: left for another screen → its docs let go (${JSON.stringify(discards)})`);
+      await sandbox.ui.go('settings'); await settle(); await poll(); await settle();
+      ok(atScr() === 'settings' && JSON.stringify(discards) === JSON.stringify([[doc(3).doc]]), `strip: the chat left for another screen → its docs let go (${JSON.stringify(discards)})`);
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
       delete routes['POST /api/transfers/discard'];
       if (sendTWas) routes['POST /api/send'] = sendTWas; else delete routes['POST /api/send'];
       routes['POST /api/transfers/send'] = sendWas; routes['POST /api/transfers/pick'] = pickWas;
@@ -3694,7 +4722,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         fileIn(43, 'notes.pdf', RF), fileIn(44, 'clip.mp4', RM)];
       sandbox.seq += 1; await poll(); await poll();
       const pickRe = async () => { for (const f of root.all().find((e) => e.attrs['data-n'] === '40')?.on?.dblclick ?? []) f({}); await settle(); return qbar()?.hidden === false && qbar().textContent.includes('Which one?'); };
-      const atQuote = () => root.all().find((e) => e.attrs['data-screen'] === 'attach')?.all().find((e) => e.className === 'quote')?.textContent ?? '';
+      const atQuote = () => (stripEl() && qbar()?.hidden === false ? qbar().all().find((e) => e.className === 'quote')?.textContent ?? '' : '');
       // Photo (the picker), with a reply pending.
       let r0 = await pickRe();
       routes['POST /api/transfers/pick'] = () => ({ docs: [pdoc] });
@@ -3702,7 +4730,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const atP = atScr() === 'attach' && atNames().join() === 'IMG_8.jpg' && atQuote().includes('bo') && atQuote().includes('Which one?');
       order.length = 0; await sendAt(); await settle();
       ok(r0 && atP && order.length === 2 && order[0][0] === 'file' && order[0][1].re === undefined && order[1][0] === 'text' && order[1][1].re === 40 && order[1][1].text === 'IMG_8.jpg' && order[1][1].to === bo.did
-        && atScr() === 'chat' && qbar()?.hidden !== false, `reply with a photo: the compose screen shows the reply; Send: the photo, then the reply line naming it (re: its n), the bar gone (${JSON.stringify([r0, atP, atQuote(), order.map(([k, b]) => [k, b.re, b.text]), qbar()?.hidden])})`);
+        && atScr() === 'chat' && qbar()?.hidden !== false, `reply with a photo: the reply bar stays over the strip; Send: the photo, then the reply line naming it (re: its n), the bar gone (${JSON.stringify([r0, atP, atQuote(), order.map(([k, b]) => [k, b.re, b.text]), qbar()?.hidden])})`);
       // File (the picker), with a reply pending.
       r0 = await pickRe();
       routes['POST /api/transfers/pick'] = () => ({ docs: [fdoc] });
@@ -3719,7 +4747,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       r0 = await pickRe();
       routes['POST /api/transfers/pick'] = () => ({ docs: [fdoc] });
       await choose('File');
-      order.length = 0; await btn('Cancel').click(); await settle(); await poll();
+      order.length = 0; await cancelAt();
       ok(r0 && atScr() === 'chat' && order.length === 0 && qbar()?.hidden === false && qbar().textContent.includes('Which one?'), `reply, a file picked, Cancel: nothing sent, the reply still pending (${JSON.stringify([atScr(), qbar()?.hidden])})`);
       await aria('Drop the reply', 'BUTTON')?.click(); await settle();
       // Hold a photo, a voice message, a file, a video: Reply; the quote says what it is, from whom.
@@ -3730,12 +4758,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         const first = sheet()?.all().filter((e) => e.tagName === 'BUTTON' && e.className !== 'ib' && e.textContent !== '').map((e) => e.textContent)[0];
         await row?.click(); await settle(); await settle();
         const q = qbar()?.hidden === false ? qbar().all().find((e) => e.className === 'quote')?.textContent : null;
+        const th = qbar()?.kids.find((k) => k.className === 'qthumb'), thumb = !!(th?.tagName === 'IMG' && th.attrs.src) && qbar().kids.indexOf(th) < qbar().kids.findIndex((k) => k.className === 'quote');
         await aria('Drop the reply', 'BUTTON')?.click(); await settle();
-        return [!!row, first, q];
+        return [!!row, first, q, thumb];
       };
       const hp = await held('data-photo', RP), hv = await held('data-voice', RV), hf = await held('data-file', RF), hm = await held('data-file', RM);
-      ok(hp[0] && hp[2] === 'boPhoto' && hv[0] && hv[2] === 'boVoice message' && hf[0] && hf[2] === 'bonotes.pdf' && hm[0] && hm[2] === 'boVideo' && [hp, hv, hf, hm].every((x) => x[1]?.startsWith('Reply')),
-        `hold a photo, a voice message, a file, a video: Reply first in the sheet; the quote: bo, Photo / Voice message / the file's name / Video (${JSON.stringify([hp, hv, hf, hm])})`);
+      ok(hp[0] && hp[2] === 'Reply to boPhoto' && hv[0] && hv[2] === 'Reply to boVoice message' && hf[0] && hf[2] === 'Reply to bonotes.pdf' && hm[0] && hm[2] === 'Reply to boVideo' && [hp, hv, hf, hm].every((x) => x[1]?.startsWith('Reply')) && hp[3] === true && !hv[3] && !hf[3] && !hm[3],
+        `hold a photo, a voice message, a file, a video: Reply first in the sheet; the bar: Reply to bo, Photo (its thumbnail before it) / Voice message / the file's name / Video (${JSON.stringify([hp, hv, hf, hm])})`);
       // A text reply to the photo carries its n.
       fire(root.all().find((e) => e.attrs['data-photo'] === RP), 'contextmenu'); await settle();
       await sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Reply'))?.click(); await settle(); await settle();
@@ -3763,6 +4792,24 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       delete root.querySelectorAll;
       ok(q45?.textContent === 'boPhoto' && went && q46?.textContent === 'boWhich one?' && q49?.textContent === 'YouPhoto' && lines.length === 0,
         `shown: a reply to a photo quotes Photo, a tap goes to the photo; a photo or a file sent as a reply carries the quote on its own bubble, the line naming it not drawn (${JSON.stringify([q45?.textContent, went, q46?.textContent, q49?.textContent, lines])})`);
+      // The operator's screenshot (2026-12-13): a hosted agent's answer to my photo (its label re/<h>/r; the page found the photo):
+      // "You" and Photo, a tap goes to it. One the page could not find (re.n null): "An earlier message, not on this device", no
+      // button, a tap says nothing (before: "A message not shown here", and a tap toasted "That message is not loaded here").
+      const MP = 'bd'.repeat(32);
+      MSGS[bo.did] = [...MSGS[bo.did], { ...base, n: 50, dir: 'out', text: 'Photo', label: 'sigelo-photo/0', status: 'sent', photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: MP, size: 430840, name: 'Screenshot_1.jpg' } },
+        { ...base, n: 51, dir: 'in', text: 'That is the contacts screen.', label: 're/0123456789abcdec/r', re: { n: 50, dir: 'out', text: 'Photo', media: { kind: 'photo', name: 'Screenshot_1.jpg' } } },
+        { ...base, n: 52, dir: 'in', text: 'And this one?', label: 're/0123456789abcdeb/r', re: { n: null, dir: 'out', text: null } }];
+      sandbox.seq += 1; await poll(); await poll();
+      const q51 = root.all().find((e) => e.attrs['data-n'] === '51')?.all().find((e) => e.className === 'quote'), q52 = root.all().find((e) => e.attrs['data-n'] === '52')?.all().find((e) => e.className === 'quote');
+      root.querySelectorAll = (s) => (s === '.msg' ? root.all().filter((e) => /^msg\b/.test(e.className)) : []);
+      scroll.into = []; const said0 = said.length;
+      await q51?.click(); await settle();
+      const went51 = scroll.into.some(([e]) => e.attrs['data-photo'] === MP);
+      if (q52) { fire(q52, 'click'); await q52.click?.(); } await settle();
+      delete root.querySelectorAll;
+      ok(q51?.tagName === 'BUTTON' && q51.textContent === 'YouPhoto' && went51 && q52?.tagName === 'DIV' && q52.textContent === 'YouAn earlier message, not on this device' && q52.attrs['data-unresolved'] === ''
+        && said.slice(said0).every((x) => !/not loaded here/.test(x)),
+        `a hosted agent's answer to my photo: the quote You · Photo, a tap goes to it; one not found here: "An earlier message, not on this device", no button, no toast (${JSON.stringify([q51?.tagName, q51?.textContent, went51, q52?.tagName, q52?.textContent, said.slice(said0)])})`);
       MSGS[bo.did] = msgsWas; sandbox.seq += 1; await poll(); await poll();
       delete routes['POST /api/transfers/discard'];
       if (sendTWas) routes['POST /api/send'] = sendTWas; else delete routes['POST /api/send'];
@@ -4074,6 +5121,85 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
           ok(/\.seltext \{[^}]*white-space: pre-wrap;[^}]*user-select: text;/.test(css) && /\.msg \.codeblock pre \{[^}]*overflow-x: auto;[^}]*white-space: pre;/.test(css),
             'ui.css: Select text selectable, its line breaks kept; a code block scrolls sideways, never wraps');
         }
+        // Select (a message's sheet, Telegram's): selection mode, a checkbox on every message (labelled who and when), a tap or a
+        // hold ticks, the bar's count a live region; Copy of several: "Name, 12:50", the text, a blank line between (mine "You",
+        // a file "[File: name]" and its caption); one: its text alone. Select all; Forward each in order; Delete asks once; Back,
+        // Escape, the system's Back and × leave it.
+        {
+          MSGS[bo.did] = [...MSGS[bo.did], { ...fm(24, 'in', 'e8'.repeat(32), 'plan.pdf', 10), file: { name: 'plan.pdf', size: 10, sha256: 'e8'.repeat(32), via: null, transfer: null, caption: 'Q3 plan' } }];
+          sandbox.seq += 1; await poll(); await poll();
+          const selbar = () => root.all().find((e) => e.attrs['data-selbar'] !== undefined), sb = (l) => selbar()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === l);
+          const boxOf = (n) => root.all().find((e) => e.tagName === 'INPUT' && e.attrs['data-tick'] === `n:${n}`), boxes = () => root.all().filter((e) => e.tagName === 'INPUT' && e.attrs['data-tick']);
+          const count = () => selbar()?.all().find((e) => e.className === 'selcount'), timeOf = (n) => boxOf(n)?.attrs['aria-label'].split(', ').at(-1);
+          const scr = () => root.all().find((e) => e.attrs['data-screen'] === 'chat'), view = () => sandbox.ui.stack().at(-1)?.view, F24 = () => fb_('e8'.repeat(32));
+          const selectOn = async (el, n) => { fire(el, 'contextmenu'); await settle(); await sheet()?.all().find((e) => e.attrs['data-sel-row'] === `n:${n}`)?.click(); await settle(); await settle(); };
+          fire(tb_(20), 'contextmenu'); await settle();
+          ok(sheet()?.all().find((e) => e.attrs['data-sel-row'] === 'n:20')?.textContent === 'Select', `a text held: Select in its sheet (${sheet()?.textContent})`);
+          await aria('Close', 'BUTTON').click(); await settle();
+          await selectOn(tb_(20), 20);
+          ok(!sheet() && selbar() && scr()?.attrs['data-selecting'] !== undefined && count()?.textContent === '1 selected' && count().attrs.role === 'status' && count().attrs['aria-live'] === 'polite'
+            && boxOf(20)?.checked === true && boxOf(21)?.checked === false && boxes().length >= 5 && boxes().every((b) => b.attrs.type === 'checkbox' && /^Select: (bo|You), .*\d/.test(b.attrs['aria-label']))
+            && boxOf(21).attrs['aria-label'].startsWith('Select: You, ') && boxOf(20).attrs['aria-label'].startsWith('Select: bo, ') && ['Leave selection', 'Copy', 'Forward', 'Delete', 'More'].every((l) => sb(l)),
+            `Select: selection mode with it ticked; a checkbox on every message, labelled who and when; the bar: ×, "1 selected" (a live region), Copy, Forward, Delete, More (${count()?.textContent}, ${boxes().length})`);
+          await tb_(21).click(); await settle();
+          fire(tb_(23), 'contextmenu'); await settle();
+          ok(!sheet() && count()?.textContent === '3 selected' && boxOf(21).checked && boxOf(23).checked && tb_(21).attrs['data-picked'] !== undefined && view() === 'chat',
+            `a tap on a message ticks it (not the signed screen); a hold on another ticks it, no sheet: 3 selected (${count()?.textContent})`);
+          fire(tb_(23), 'contextmenu'); await settle();
+          const b24 = boxOf(24); b24.checked = true; fire(b24, 'change'); await settle();
+          ok(count()?.textContent === '3 selected' && !boxOf(23).checked && boxOf(24).checked && F24()?.attrs['data-picked'] !== undefined, 'held again: unticked; a checkbox of its own ticks a message too');
+          const want = `bo, ${timeOf(20)}\nMeet at noon\n\nYou, ${timeOf(21)}\nfrom elsewhere\n\nbo, ${timeOf(24)}\n[File: plan.pdf]\nQ3 plan`;
+          sandbox.copied = null; let n0 = said.length;
+          await sb('Copy').click(); await settle(); await settle();
+          ok(sandbox.copied === want && said.slice(n0).includes('Copied 3 messages') && !selbar() && !boxOf(20) && scr()?.attrs['data-selecting'] === undefined && tb_(21)?.attrs['data-picked'] === undefined,
+            `Copy of several: each "Name, time" (mine You), its text, a blank line between; a file "[File: name]" and its caption; "Copied 3 messages", selection mode left (${JSON.stringify(sandbox.copied)})`);
+          await selectOn(tb_(20), 20);
+          sandbox.copied = null; n0 = said.length;
+          await sb('Copy').click(); await settle(); await settle();
+          ok(sandbox.copied === 'Meet at noon' && said.slice(n0).includes('Copied'), `Copy of one: its text alone, as the sheet's Copy (${JSON.stringify(sandbox.copied)})`);
+          await selectOn(F24(), 24);
+          sandbox.copied = null;
+          await sb('Copy').click(); await settle(); await settle();
+          ok(sandbox.copied === '[File: plan.pdf]\nQ3 plan', `one file: "[File: name]" and its caption (${JSON.stringify(sandbox.copied)})`);
+          // Select all (the bar's More), then Back: the chat, out of selection mode.
+          await selectOn(tb_(20), 20);
+          void sb('More').click(); await settle();
+          ok(sh1() === 'Selection' && sheet().all().find((e) => e.attrs['data-sel-all'] !== undefined)?.textContent === 'Select all', 'the bar\'s More: Select all');
+          await sheet().all().find((e) => e.attrs['data-sel-all'] !== undefined).click(); await settle(); await settle();
+          ok(count()?.textContent === `${boxes().length} selected` && boxes().every((b) => b.checked), `Select all: every message ticked (${count()?.textContent})`);
+          await sandbox.ui.back(); await settle();
+          ok(!selbar() && !boxes().length && view() === 'chat', 'Back: selection mode left, still in the chat');
+          await selectOn(tb_(20), 20);
+          for (const f of docLis.get('keydown') ?? []) f({ key: 'Escape', preventDefault() {} });
+          await settle();
+          ok(!selbar() && view() === 'chat', 'Escape leaves it');
+          await selectOn(tb_(20), 20);
+          const r = backOf(sandbox); await settle();
+          ok(r === 'page' && !selbar() && view() === 'chat', `the system's Back leaves it, the chat stays (${r})`);
+          await selectOn(tb_(20), 20);
+          await sb('Leave selection').click(); await settle();
+          ok(!selbar() && view() === 'chat', '× leaves it');
+          // Delete: asked once for all, the three scopes as one message's (POST /api/storage/delete {n: [...]}).
+          const dels = [], delWas = routes['POST /api/storage/delete'];
+          routes['POST /api/storage/delete'] = (b) => { dels.push(b); return { where: b.where, chat: b.contact, deleted: b.n.length, freed: 0 }; };
+          await selectOn(tb_(20), 20);
+          await tb_(21).click(); await settle();
+          void sb('Delete').click(); await settle();
+          ok(sh1() === 'Delete 2 messages?' && has('With their files, if they have any.') && sheet().all().some((e) => e.attrs['data-del'] === 'here'), `Delete: one question for both (${sh1()})`);
+          await sheet().all().find((e) => e.attrs['data-del'] === 'here').click(); for (let i = 0; i < 4; i++) await settle(); await poll();
+          ok(dels.length === 1 && JSON.stringify(dels[0]) === JSON.stringify({ contact: bo.did, n: [20, 21], where: 'here' }) && !selbar(), `→ one POST /api/storage/delete {n: [20, 21]}; selection mode left (${JSON.stringify(dels)})`);
+          if (delWas) routes['POST /api/storage/delete'] = delWas; else delete routes['POST /api/storage/delete'];
+          // Forward: the ticked ones, in the thread's order, to the chats picked (each as one forward is: the file's bytes, then the text).
+          const c0 = calls.length;
+          await selectOn(fb_(F4), 14);
+          await tb_(20).click(); await settle();
+          void sb('Forward').click(); await settle(); await settle(); await poll();
+          ok(h1() === 'Forward to…' && root.all().find((e) => e.attrs['data-fwd-preview'] === 'many')?.textContent === '2 messages, in order', `Forward: "Forward to…", "2 messages, in order" (${root.all().find((e) => e.attrs['data-fwd-preview'])?.textContent})`);
+          await fwdRow(bo.did).click(); await settle();
+          await btn('Send').click(); for (let i = 0; i < 8; i++) await settle(); await poll();
+          const after = calls.slice(c0).map(([, p, b]) => [p, b]), iF = after.findIndex(([p, b]) => p === '/api/transfers/send' && b.to === bo.did && b.name === 'notes.pdf' && b.fwd === true), iT = after.findIndex(([p, b]) => p === '/api/send' && b.text === 'Meet at noon' && b.fwd === true && b.to === bo.did);
+          ok(iF >= 0 && iT > iF && said.includes('Forwarded to bo') && view() === 'chat' && !selbar(), `Send: the file, then the text, each marked forwarded; "Forwarded to bo", back in the chat (${iF} ${iT})`);
+        }
         delete routes['POST /api/transfers/voice-part']; routes['POST /api/send'] = textWas; routes['POST /api/transfers/send'] = sendWas;
         MSGS[bo.did] = MSGS[bo.did].filter((m) => m.n < 20); sandbox.seq += 1; await poll(); await poll();
       }
@@ -4161,7 +5287,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         sandbox.seq += 1; await poll(); await poll(); await settle();
         await open_(R1);
         const r1 = rd(), hs = [...tagsIn(r1, 'H2'), ...tagsIn(r1, 'H3')].map((e) => e.textContent), th = tagsIn(r1, 'TH').map((e) => e.textContent), td = tagsIn(r1, 'TD');
-        const cb = r1?.all().find((e) => e.className === 'codeblock'), a1 = tagsIn(r1, 'A')[0];
+        const cb = r1?.all().find((e) => /^codeblock\b/.test(e.className ?? '')), a1 = tagsIn(r1, 'A')[0];
         ok(view() === 'reader' && h1() === 'notes.md' && hs.join('|') === 'Title|Part' && cb?.all().some((e) => e.className === 'copycode') && tagsIn(cb, 'PRE')[0]?.textContent === 'echo hi'
           && th.join() === 'a,b' && td.map((e) => e.textContent).join() === '1,2' && td[1]?.style.textAlign === 'right' && tagsIn(r1, 'BLOCKQUOTE')[0]?.textContent === 'quoted'
           && tagsIn(r1, 'LI').map((e) => e.textContent).join() === 'one,two' && a1?.textContent === 'site' && a1.attrs.href === 'https://example.org/x'
@@ -4303,7 +5429,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await sandbox.ui.go('chat', bo.did); await settle(); await poll();
       await aria('Attach', 'BUTTON').click(); await settle();
       await root.all().find((e) => e.className === 'pick' && e.textContent === 'Camera').click(); await settle(); await settle(); await poll();
-      await btn('Send')?.click(); await settle(); await settle(); await poll();
+      await (btn('Send') ?? aria('Send', 'BUTTON'))?.click(); await settle(); await settle(); await poll();
       ok(!sheet() && !has('Direct with') && !has('Allow direct') && TS.route === 'relay' && sends.length === 2 && sends.every((b) => b.direct === undefined && b.to === bo.did),
         `a photo sent where no route was set: no question, the default (relay) kept, the send again with nothing added (${sends.length} sends, route ${TS.route}, sheet ${sheet() ? sh1() : 'none'})`);
       routes['POST /api/transfers/send'] = sendWas;
@@ -4360,7 +5486,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const kl2 = aria('Keep location in photos', 'INPUT'); kl2.checked = false; fire(kl2, 'change'); await settle();
       await sandbox.ui.go('chat', bo.did); await settle(); await poll();
       const row = () => trayEl()?.all().filter((e) => e.className === 'pick').map((e) => e.textContent).join();
-      ok(row() === 'Photo,Camera,File,Signed message', `no microphone API in this page: no Voice (${row()})`);
+      ok(row() === 'Photo,Camera,File,GIFs,Signed message', `no microphone API in this page: no Voice (${row()})`);
       sandbox.navigator.mediaDevices = { getUserMedia: async (c) => { REC.asked = c; if (REC.deny) throw Object.assign(new Error('denied'), { name: 'NotAllowedError' }); return { getTracks: () => [{ stop() { REC.tracks++; } }] }; } };
       Object.assign(sandbox, { MediaRecorder: Rec, Blob, atob, btoa, Audio: FakeAudio, crypto: globalThis.crypto, sigeloVoice: VW });
       const parts = [];
@@ -4372,7 +5498,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         'GET /api/transfers/audio': (_b, path) => ({ id: /id=([0-9a-f]+)/.exec(path)[1], type: 'audio/webm', data: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 9]).toString('base64') }),
       });
       sandbox.seq = (sandbox.seq ?? 1) + 1; await poll();
-      ok(row() === 'Photo,Camera,File,Voice,Signed message', `a page that records: the "+" row Photo, Camera, File, Voice, Signed message (${row()})`);
+      ok(row() === 'Photo,Camera,File,Voice,GIFs,Signed message', `a page that records: the "+" row Photo, Camera, File, Voice, GIFs, Signed message (${row()})`);
       const sends0 = calls.filter(([, p]) => p === '/api/transfers/send').length;
       await choose('Voice');
       const recSheet = sheet();
@@ -4520,14 +5646,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         bump(); await sandbox.ui.go('group', gid); await settle(); await poll(); await poll();
         const qbar = () => root.all().find((e) => e.className === 'quotebar');
         const pickRe = async () => { for (const fn of root.all().find((e) => e.attrs['data-mid'] === MID && /^msg/.test(e.className))?.on?.dblclick ?? []) fn({}); await settle(); return qbar()?.hidden === false && qbar().textContent.includes('Which one?'); };
-        const atQuote = () => root.all().find((e) => e.attrs['data-screen'] === 'attach')?.all().find((e) => e.className === 'quote')?.textContent ?? '';
+        const atQuote = () => (stripEl() && qbar()?.hidden === false ? qbar().all().find((e) => e.className === 'quote')?.textContent ?? '' : '');
         const gRow = row();
         let r0 = await pickRe();
         routes['POST /api/transfers/pick'] = () => ({ docs: [{ doc: 'c7'.repeat(16), name: 'IMG_8.jpg', size: 4000, mtime: 1, url: 'https://app.invalid/.big/8' }] });
         await choose('Photo');
-        const atP = atScr() === 'attach' && atQuote() === 'boWhich one?';
+        const atP = atScr() === 'attach' && atQuote().includes('Which one?');
         order.length = 0; await sendAt(); await settle();
-        ok(gRow === 'Photo,Camera,File,Voice' && r0 && atP && order.length === 1 && order[0][1].group === gid && order[0][1].re === MID && order[0][1].doc === 'c7'.repeat(16) && atScr() === 'group' && qbar()?.hidden !== false,
+        ok(gRow === 'Photo,Camera,File,Voice,GIFs' && r0 && atP && order.length === 1 && order[0][1].group === gid && order[0][1].re === MID && order[0][1].doc === 'c7'.repeat(16) && atScr() === 'group' && qbar()?.hidden !== false,
           `a group, a reply pending, Photo: the compose screen shows the reply; Send: the photo's group message carries re (the mid), no line after it; the bar gone (${JSON.stringify([gRow, r0, atP, atQuote(), order.map(([k, b]) => [k, b.group === gid, b.re]), atScr()])})`);
         r0 = await pickRe();
         routes['POST /api/transfers/pick'] = () => ({ docs: [{ doc: 'c8'.repeat(16), name: 'plan.pdf', size: 12, mtime: 1, url: 'https://app.invalid/.big/9' }, { doc: 'c9'.repeat(16), name: 'more.pdf', size: 12, mtime: 1, url: 'https://app.invalid/.big/10' }] });
@@ -4548,7 +5674,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         r0 = await pickRe();
         routes['POST /api/transfers/pick'] = () => ({ docs: [{ doc: 'c8'.repeat(16), name: 'plan.pdf', size: 12, mtime: 1, url: 'https://app.invalid/.big/9' }] });
         await choose('File');
-        order.length = 0; await btn('Cancel').click(); await settle(); await poll();
+        order.length = 0; await cancelAt();
         ok(r0 && atScr() === 'group' && order.length === 0 && qbar()?.hidden === false && qbar().textContent.includes('Which one?'), `…a file picked, Cancel: nothing sent, the reply bar back (${JSON.stringify([atScr(), order.length, qbar()?.hidden])})`);
         await aria('Drop the reply', 'BUTTON')?.click(); await settle();
         // Drawn: a photo sent as a reply carries the quote on its bubble; theirs answering it quotes "Photo"; a voice message too;
@@ -4583,7 +5709,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   // ---- a chat's browser (UI-API.md "Browse"): the tabs under a contact's page (Media, Files, Voice, Links, Groups) and a
   // group's (Pinned for a home group, no Groups), from a seeded history: the fake route classes it with page.mjs's own
   // linksIn and fileTab. The counts, the empty sentences, a tab loaded when it opens first, Load older, the viewer, the
-  // player, the file's open, a link as the chat's (the browser outside the app, nothing fetched), groups in common.
+  // player, the file's open, a link as the chat's (the browser outside the app, nothing fetched), the groups tab gone.
   {
     const PG = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'page.mjs')).href);
     const bo = G_.contacts[0], cy = G_.contacts[1], sha = (c) => c.repeat(64), jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString('base64'), t0 = now() - 3600;
@@ -4624,10 +5750,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const scrNow = () => root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
     await sandbox.ui.go('chat-info', bo.did); await settle(); await poll(); await settle();
     const tl = root.all().find((e) => e.attrs.role === 'tablist');
-    ok(tl && bt().map((e) => e.attrs['data-btab']).join() === 'media,files,voice,links,groups' && bt().every((e) => e.tagName === 'BUTTON') && tabOf('media').attrs['aria-selected'] === 'true'
+    ok(tl && bt().map((e) => e.attrs['data-btab']).join() === 'media,files,voice,links' && bt().every((e) => e.tagName === 'BUTTON') && tabOf('media').attrs['aria-selected'] === 'true'
       && bt().filter((e) => e.attrs['aria-selected'] === 'true').length === 1 && panelEl()?.attrs['aria-labelledby'] === tabOf('media').attrs.id,
-      `a contact's page: the tab bar (buttons, role tab, aria-selected) Media, Files, Voice, Links, Groups; Media open (${bt().map((e) => e.textContent)})`);
-    ok(bt().map((e) => e.textContent).join() === 'Media 1,Files 1,Voice 1,Links 4,Groups 2', `each tab's count in its label once known (${bt().map((e) => e.textContent)})`);
+      `a contact's page: the tab bar (buttons, role tab, aria-selected) Media, Files, Voice, Links (no Groups); Media open (${bt().map((e) => e.textContent)})`);
+    ok(bt().map((e) => e.textContent).join() === 'Media 1,Files 1,Voice 1,Links 4', `each tab's count in its label once known (${bt().map((e) => e.textContent)})`);
     ok(BRW.asked.join() === 'bo:media', `lazy: the open tab asked for only (${BRW.asked})`);
     await poll(); await poll();
     ok(BRW.asked.join() === 'bo:media', `lazy: not asked again while the chat has not moved (${BRW.asked})`);
@@ -4671,14 +5797,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await settle();
     ok(prevented && scrNow() === 'group-join', `Links: a group's link opens the join screen here, as in the chat (${scrNow()})`);
     await back();
-    // Groups in common: the groups whose roster has them; a tap opens the group.
+    // No Groups tab (groups in common went: the Contacts tab lists every group, its own section).
     await sandbox.ui.go('chat-info', bo.did); await settle(); await poll();
-    await tabOf('groups').click(); await settle();
-    const gr = root.all().filter((e) => e.attrs['data-bgroup']);
-    ok(gr.map((e) => e.attrs['data-bgroup']).join() === `${GA},${GH}` && gr[0].textContent.includes('Trip') && gr[0].textContent.includes('3 members') && !root.all().some((e) => e.attrs['data-bgroup'] === GB),
-      `Groups: the ones in common (Trip, Porto), not Work (${gr.map((e) => e.textContent)})`);
-    await gr[0].click(); await settle(); await poll();
-    ok(scrNow() === 'group', `Groups: a tap opens the group (${scrNow()})`);
+    ok(!tabOf('groups') && !root.all().some((e) => e.attrs['data-bgroup']) && !has('No groups in common.'), 'a contact\'s page: no Groups tab, no groups in common');
     // The history moved: the open tab asked again (its counts too).
     await sandbox.ui.go('chat-info', bo.did); await settle(); await poll();
     BRW.hist[bo.did].push({ n: 7, dir: 'in', at: now(), text: 'new https://new.example' }); BRW.asked.length = 0;
@@ -4690,12 +5811,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await sandbox.ui.go('chat-info', cy.did); await settle(); await poll(); await settle();
     const said = [];
     for (const k of ['media', 'files', 'voice', 'links']) { await tabOf(k).click(); await settle(); said.push(panelEl()?.all().find((e) => e.attrs['data-bempty'] === k)?.textContent); }
-    ok(said.join('|') === 'No photos or videos yet.|No files yet.|No voice messages yet.|No links yet.' && bt().map((e) => e.textContent).join() === 'Media 0,Files 0,Voice 0,Links 0,Groups 2',
+    ok(said.join('|') === 'No photos or videos yet.|No files yet.|No voice messages yet.|No links yet.' && bt().map((e) => e.textContent).join() === 'Media 0,Files 0,Voice 0,Links 0',
       `empty tabs: one sentence each; counts 0 (${said.join('|')} ${bt().map((e) => e.textContent)})`);
     // The keyboard: Right and Left move between the tabs (and open them).
     for (const f of root.all().find((e) => e.attrs.role === 'tablist').on.keydown ?? []) f({ key: 'ArrowRight', preventDefault() {} });
     await settle();
-    ok(tabOf('groups').attrs['aria-selected'] === 'true' && tabOf('groups').attrs.tabindex === '0' && tabOf('links').attrs.tabindex === '-1', 'the keyboard: Right moves to the next tab (roving tabindex)');
+    ok(tabOf('media').attrs['aria-selected'] === 'true' && tabOf('media').attrs.tabindex === '0' && tabOf('links').attrs.tabindex === '-1', 'the keyboard: Right from the last tab moves to the first (roving tabindex)');
     // A group's page: a group of contacts (no Pinned, no Groups); a home group (Pinned, a tap goes to the message).
     BRW.asked.length = 0;
     await sandbox.ui.go('group-info', GA); await settle(); await poll(); await settle();
@@ -4707,6 +5828,22 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(pr?.textContent.includes('zed') && pr.textContent.includes('docs https://docs.example/x'), `Pinned: who and the line (${pr?.textContent})`);
     await pr.click(); await settle(); await poll();
     ok(scrNow() === 'group', `Pinned: a tap goes to the message in the chat (${scrNow()})`);
+    // Roaming: a transfer whose path dropped (a network change) is paused, not failed: "Paused · waiting for the network",
+    // its bar and what came kept, no reason line; the sender's side the same while it waits for the new offer; then moving.
+    {
+      const rin = TL2.in[1], keep = { ...rin };
+      Object.assign(rin, { state: 'interrupted', reason: 'drop', detail: 'the network changed: resumed with a new offer', paused: Date.now(), attempt: 2 }); delete rin.live;
+      TL2.out.push({ id: '79'.repeat(16), to: bo.did, contact: 'bo', name: 'clip.mov', size: 4e8, sha256: sha('e'), state: 'offered', dropAt: Date.now(), sent: 0 });
+      bump(); await sandbox.ui.go('files'); await settle(); await poll(); await settle();
+      const card = (n) => root.all().find((e) => e.className === 'card' && e.textContent.includes(n));
+      const pin = card('film.mkv'), pout = card('clip.mov');
+      ok(pin?.textContent.includes('Paused · waiting for the network') && pin.textContent.includes('1000.0 MB of 3000.0 MB') && !pin.textContent.includes('network changed') && !pin.textContent.includes('stopped')
+        && pin.all().some((e) => e.className === 'meter') && pout?.textContent.includes('Paused · waiting for the network'),
+        `Files: a dropped transfer "Paused · waiting for the network", what came and its bar kept, no reason line; the sender's too (${pin?.textContent} | ${pout?.textContent})`);
+      Object.assign(rin, keep); delete rin.reason; delete rin.detail; delete rin.paused; TL2.out.pop();
+      bump(); await poll(); await settle();
+      ok(card('film.mkv')?.textContent.includes('moving') && !card('film.mkv').textContent.includes('Paused'), `Files: the network back, the same row moving again (${card('film.mkv')?.textContent})`);
+    }
     // Put back as it was.
     for (const [k, v] of Object.entries({ 'GET /api/browse': was.browse, 'GET /api/transfers': was.tl, 'GET /api/transfers/settings': was.ts, 'GET /api/transfers/audio': was.audio, 'GET /api/files/data': was.files })) { if (v) routes[k] = v; else delete routes[k]; }
     GR.groups = groupsWas; bump();
@@ -5183,23 +6320,36 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     }
   }
 
-  // ---- GIFs (design/gifs.md; UI-API.md "GIFs"): the composer's smiley opens Emoji and GIFs; the GIF tab without search
-  // (Settings → Privacy, off by default) shows Favourites and Recent and a row to turn search on; with it, a search box
-  // and its grid. "@gif cats" in the box: a row of results above it, a tap sends one. A GIF in the chat (a file named
-  // ….gif.mp4) loops silently with a GIF badge; mine kept in Recent; hold → Save to favourites, Remove. Reachability rows.
+  // ---- The panel key and captions (design/gifs.md; UI-API.md "GIFs", "Stickers", "Captions"): the key at the field's start
+  // opens a panel BELOW the field (the keyboard's place): a search field on top, a grid, the tabs at the bottom (Emoji, GIFs,
+  // Stickers). Emoji with a recently used row. GIFs from this phone (the picker, GIFs only: into the strip, a caption, Send),
+  // from this app's chats (GET /api/gifs/local, searched by name, never the relay), Favourites and Recent; the relay's search
+  // only when its switch is on, and the switch only where the relay says it has a key. Stickers: Save as sticker on a
+  // received picture, then a tap sends it. A tap on a GIF or a sticker sends it with the field's text as its caption. A photo
+  // with a caption: one bubble, the picture on top, the text under it; quoted by its caption. Reachability rows.
   {
-    const bo = G_.contacts[0], t0 = now() - 300, GS = 'a1'.repeat(32), GIN = 'c3'.repeat(32);
+    const bo = G_.contacts[0], t0 = now() - 300, GS = 'a1'.repeat(32), GIN = 'c3'.repeat(32), PC = 'e5'.repeat(32), PR = 'e6'.repeat(32);
     const STILL = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64'), LOOP = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]).toString('base64');
-    const GL = { recent: [], favourites: [] }, sent = [], searched = [];
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString('base64');
+    const GL = { recent: [], favourites: [] }, sent = [], searched = [], local = [], tsend = [], parts = [], STK = [], stkSent = [];
+    const GST = { configured: false };
     const R1 = { id: '101', title: 'cat 101', w: 220, h: 124, preview: true }, R2 = { id: '102', title: 'cat 102', w: 200, h: 200, preview: true };
     const gx = (x) => ({ id: x.id, title: x.title, w: x.w, h: x.h, size: 8, type: 'video/mp4', sha256: x.id === '101' ? GS : 'd4'.repeat(32), fav: GL.favourites.some((f) => f.id === x.id) });
     const relist = () => { GL.recent = GL.recent.map(gx); GL.favourites = GL.favourites.map(gx); return { search: SET.gif_search === true, recent: GL.recent, favourites: GL.favourites }; };
-    const KEYS = ['GET /api/gifs', 'GET /api/gifs/search', 'GET /api/gifs/still', 'GET /api/gifs/file', 'POST /api/gifs/send', 'POST /api/gifs/favourite', 'POST /api/gifs/remove', 'GET /api/files/data'];
+    const KEYS = ['GET /api/gifs', 'GET /api/gifs/search', 'GET /api/gifs/still', 'GET /api/gifs/file', 'POST /api/gifs/send', 'POST /api/gifs/favourite', 'POST /api/gifs/remove', 'GET /api/files/data',
+      'GET /api/gifs/local', 'GET /api/gifs/status', 'GET /api/stickers', 'GET /api/stickers/file', 'POST /api/stickers/save', 'POST /api/stickers/send', 'POST /api/stickers/remove',
+      'POST /api/transfers/pick', 'POST /api/transfers/send', 'POST /api/transfers/voice-part', 'POST /api/transfers/discard'];
     const was = Object.fromEntries(KEYS.map((k) => [k, routes[k]])), msgsWas = MSGS[bo.did] ?? [], setWas = SET.gif_search;
-    const gifIn = { n: 88, dir: 'in', at: t0, iat: t0, text: 'file dance-77.gif.mp4 (8 bytes), saved at /files/bo/dance-77.gif.mp4', label: 'sigelo-file/0', status: null, code: null, detail: null, link: null,
+    const base = { status: null, code: null, detail: null, link: null };
+    const gifIn = { ...base, n: 88, dir: 'in', at: t0, iat: t0, text: 'file dance-77.gif.mp4 (8 bytes), saved at /files/bo/dance-77.gif.mp4', label: 'sigelo-file/0',
       file: { name: 'dance-77.gif.mp4', size: 8, sha256: GIN, via: 'relay', transfer: null } };
+    // A photo of theirs with a caption (one message), and a reply of theirs to it (its quote: the caption, re.media.caption).
+    const capIn = { ...base, n: 89, dir: 'in', at: t0 + 1, iat: t0 + 1, text: 'Photo', label: 'sigelo-photo/0', photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: PC, size: 3000, name: 'IMG_5.jpg', caption: 'The view from the top' } };
+    const capRe = { ...base, n: 90, dir: 'in', at: t0 + 2, iat: t0 + 2, text: 'Nice, right?', label: 're/0123456789abcdef/s', re: { n: 89, dir: 'in', text: 'Photo', media: { kind: 'photo', name: 'IMG_5.jpg', caption: 'The view from the top' } } };
+    const plainPhoto = { ...base, n: 91, dir: 'in', at: t0 + 3, iat: t0 + 3, text: 'Photo', label: 'sigelo-photo/0', photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: PR, size: 3000, name: 'IMG_6.jpg' } };
     Object.assign(routes, {
       'GET /api/gifs': () => relist(),
+      'GET /api/gifs/status': () => ({ configured: GST.configured }),
       'GET /api/gifs/search': (_, path) => {
         const q = new URLSearchParams(path.split('?')[1]).get('q');
         searched.push(q);
@@ -5207,118 +6357,201 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         if (q === 'off') return { __status: 503, __error: { check: 'gifs_off', message: 'GIF search is off on this relay' } };
         return { results: [R1, R2], next: null };
       },
+      'GET /api/gifs/local': (_, path) => { const q = new URLSearchParams(path.split('?')[1] ?? '').get('q') ?? ''; local.push(q); return { gifs: 'dance-77.gif.mp4'.includes(q) ? [{ n: 88, name: 'dance-77.gif.mp4', size: 8, sha256: GIN, at: t0, dir: 'in' }] : [] }; },
       'GET /api/gifs/still': () => ({ id: '101', type: 'image/png', data: STILL }),
       'GET /api/gifs/file': () => ({ id: '101', name: 'cat-101-101.gif.mp4', type: 'video/mp4', data: LOOP }),
       'POST /api/gifs/send': (b) => {
         sent.push(b);
         GL.recent = [gx(b), ...GL.recent.filter((y) => y.id !== b.id)];
-        MSGS[bo.did] = [...MSGS[bo.did], { n: 90 + sent.length, dir: 'out', at: now(), iat: now(), text: 'File: cat-101-101.gif.mp4', label: 'sigelo-file/0', status: 'sent', code: null, detail: null, link: null,
-          file: { name: `cat-${b.id}-${b.id}.gif.mp4`, size: 8, sha256: gx(b).sha256, via: 'relay', transfer: null } }];
+        MSGS[bo.did] = [...MSGS[bo.did], { ...base, n: 100 + sent.length, dir: 'out', at: now(), iat: now(), text: 'File: cat-101-101.gif.mp4', label: 'sigelo-file/0', status: 'sent',
+          file: { name: `cat-${b.id}-${b.id}.gif.mp4`, size: 8, sha256: gx(b).sha256, via: 'relay', transfer: null, ...(b.caption && { caption: b.caption }) } }];
         sandbox.seq += 1;
         return { name: `cat-${b.id}-${b.id}.gif.mp4`, sha256: gx(b).sha256, size: 8, gif: gx(b) };
       },
       'POST /api/gifs/favourite': (b) => { const x = [...GL.recent, ...GL.favourites].find((y) => y.id === b.id) ?? gx(b); GL.favourites = b.on ? [gx(x), ...GL.favourites.filter((y) => y.id !== b.id)] : GL.favourites.filter((y) => y.id !== b.id); return relist(); },
       'POST /api/gifs/remove': (b) => { GL.recent = GL.recent.filter((y) => y.id !== b.id); GL.favourites = GL.favourites.filter((y) => y.id !== b.id); return relist(); },
-      'GET /api/files/data': () => ({ name: 'dance-77.gif.mp4', size: 8, data: LOOP }),
+      'GET /api/files/data': (_, path) => (/n=8[89]|n=91/.test(path) && !/n=88/.test(path) ? { name: 'IMG_6.jpg', size: 6, data: jpeg } : { name: 'dance-77.gif.mp4', size: 8, data: LOOP }),
+      'GET /api/stickers': () => ({ stickers: STK }),
+      'GET /api/stickers/file': () => ({ id: STK[0]?.id, name: STK[0]?.name, type: 'image/jpeg', data: jpeg }),
+      'POST /api/stickers/save': (b) => { const x = { id: '5a'.repeat(8), name: b.name, type: 'image/jpeg', size: 6, sha256: 'f0'.repeat(32), at: now() }; STK.unshift(x); return { sticker: x, stickers: STK }; },
+      'POST /api/stickers/send': (b) => { stkSent.push(b); return { name: STK[0].name, sha256: STK[0].sha256, size: 6 }; },
+      'POST /api/stickers/remove': (b) => { STK.splice(0, STK.length, ...STK.filter((y) => y.id !== b.id)); return { stickers: STK }; },
+      'POST /api/transfers/pick': (b) => (b.gif ? { docs: [{ doc: 'g1'.repeat(16).replace(/g/g, 'a'), name: 'party.gif', size: 900, mtime: 1, url: 'https://app.invalid/.big/g1', type: 'image/gif' }] } : { cancelled: true }),
+      'POST /api/transfers/send': (b) => { tsend.push(b); return { id: 'ef'.repeat(16), state: 'offered', name: b.name ?? 'party.gif', sha256: 'ab'.repeat(32), size: 8 }; },
+      'POST /api/transfers/voice-part': (b) => { parts.push(b); return { rec: b.rec, size: b.offset + Buffer.from(b.data, 'base64').length }; },
+      'POST /api/transfers/discard': (b) => ({ discarded: b.docs.length }),
     });
     SET.gif_search = false;
-    MSGS[bo.did] = [...msgsWas, gifIn];
+    MSGS[bo.did] = [...msgsWas, gifIn, capIn, capRe, plainPhoto];
     const REACH = [];
     let taps = 0;
     const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; await el.click(); await settle(); await poll(); };
     const fromStart = async () => { taps = 0; sandbox.ui.home('chats'); await settle(); await poll(); };
     const reached = (feature, path, okv) => { REACH.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps from Chats (${path}) (${h1()})`); };
-    const smile = () => aria('Emoji and GIFs', 'BUTTON');
+    const key = () => aria('Emoji, GIFs and stickers', 'BUTTON');
     const panel = () => root.all().find((e) => e.className === 'emopanel');
     const tabOf = (k) => panel()?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-tab'] === k);
-    const tiles = (within = panel()) => within?.all().filter((e) => e.className === 'giftile') ?? [];
+    const tiles = (within = panel()) => within?.all().filter((e) => (e.className ?? '').split(' ').includes('giftile') && e.attrs['data-gif-phone'] === undefined) ?? [];
     const gifRow = () => root.all().find((e) => e.className === 'gifrow');
+    const stripEl = () => root.all().find((e) => e.attrs['data-atstrip'] !== undefined && e.hidden === false);
     const hold = (el) => { taps++; for (const f of el.on.contextmenu ?? []) f({ target: el, button: 0, preventDefault() {}, stopPropagation() {} }); };
-    const openGifs = async () => { if (panel()?.hidden !== false) await tap(smile(), 'the smiley'); await tap(tabOf('gif'), 'GIFs tab'); };
     const openChat = async () => { await fromStart(); await tap(root.all().find((e) => e.attrs['data-chat'] === bo.did), 'bo\'s chat'); await settle(); await poll(); };
+    const openGifs = async () => { if (panel()?.hidden !== false) await tap(key(), 'the panel key'); await tap(tabOf('gif'), 'GIFs tab'); await sleep(20); await settle(); };
+    const typeIn = async (el, v, wait = 350) => { el.value = v; fire(el, 'input'); await sleep(wait); await settle(); };
+    const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8'), rule = (sel) => (css.match(new RegExp(`(^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`)) ?? [])[2] ?? '';
     try {
       sandbox.seq += 1; await poll();
-      // The smiley: Emoji first; a tap on one puts it in the box.
       await openChat();
-      ok(smile()?.className.split(' ').includes('ib') && smile().attrs['aria-expanded'] === 'false' && panel()?.hidden === true, 'composer: a smiley (Emoji and GIFs, a 44 px icon button), the panel closed');
-      await tap(smile(), 'the smiley');
+      // The composer's row (unchanged by the panel): the key at the field's start, the box, the clip at its end; Send beside it.
+      {
+        const comp = root.all().find((e) => e.className === 'composer'), box = comp?.kids.find((k) => k.className === 'cbox'), ta0 = aria('Message', 'TEXTAREA');
+        const inBox = box?.all() ?? [], plusB = aria('Attach', 'BUTTON'), sendB = aria('Send', 'BUTTON');
+        const order = [key(), ta0, plusB].map((e) => inBox.indexOf(e)), rowBtns = comp.kids.filter((k) => k.tagName === 'BUTTON' && k.className !== 'jump');
+        ok(box && order.every((i) => i >= 0) && order[0] < order[1] && order[1] < order[2] && box.kids[0]?.className === 'ckey' && comp.kids.indexOf(sendB) === comp.kids.indexOf(box) + 1 && !inBox.includes(sendB)
+          && rowBtns.length === 1 && rowBtns[0] === sendB && inBox.filter((e) => e.tagName === 'BUTTON').length === 2 && ta0.attrs.placeholder === 'Message',
+          `composer: one field (the panel key, the box, the attach clip at its end), Send beside it; placeholder "Message" (${order} ${ta0?.attrs.placeholder})`);
+        const pad = 8, gap = 8, ib = Number(/min-width: (\d+)px/.exec(rule('.ib'))?.[1]), field = 360 - 2 * pad - gap - ib;
+        ok(field / 360 >= 0.6 && /flex: 1 1 0/.test(rule('.composer .cbox')), `composer at 360 px: the field ${field} px, at least 60 % of the row`);
+        // The panel: closed, under the row (after Send in the composer), its tabs at the bottom.
+        const pEl = panel();
+        ok(key()?.className.split(' ').includes('ib') && key().attrs['aria-expanded'] === 'false' && pEl?.hidden === true && comp.kids.indexOf(pEl) > comp.kids.indexOf(sendB)
+          && pEl.kids.at(-1)?.className === 'emotabs' && pEl.kids[0]?.className === 'kpsearch' && pEl.kids.at(-1).kids.map((e) => e.textContent).join() === 'Emoji,GIFs,Stickers',
+          `the panel key (44 px, aria-expanded false); the panel closed, BELOW the field's row; a search on top, the tabs at the bottom: ${pEl?.kids.at(-1)?.kids.map((e) => e.textContent)}`);
+        // Its height fixed (a tab or a search never moves the field); 44 px tabs and cells; a 360 px row holds the grid.
+        ok(/height: \d+px/.test(rule('.composer .emopanel')) && /min-height: 44px/.test(rule('.composer .emotab')) && /minmax\(44px/.test(rule('.composer .emogrid')) && /min-height: 44px/.test(rule('.composer .emo1')) && /minmax\(9\dpx/.test(rule('.gifgrid')),
+          'the panel: a fixed height (no jump of the field), tabs and emoji at least 44 px, GIF tiles from 96 px (three in a 360 px row)');
+        // "+" → GIFs: the panel on its GIF tab; the key closes it.
+        await tap(plusB, 'Attach');
+        await tap(root.all().find((e) => e.className === 'pick' && e.textContent === 'GIFs'), '+ → GIFs');
+        reached('GIFs (the "+")', 'the chat, "+", GIFs', panel()?.hidden === false && tabOf('gif')?.attrs['aria-selected'] === 'true');
+        await tap(key(), 'the panel key (closes)');
+        ok(panel().hidden === true && key().attrs['aria-expanded'] === 'false', 'the key closes the panel (the keyboard back: the field focused)');
+        await openChat();
+      }
+      // Emoji: a tap puts one in the box; the recently used row then starts with it.
+      await tap(key(), 'the panel key');
       const ta = aria('Message', 'TEXTAREA');
-      const emo = panel().all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Add 👍');
-      await emo.click(); await settle();
-      reached('Emoji', 'the chat, the smiley', panel().hidden === false && smile().attrs['aria-expanded'] === 'true' && tabOf('emoji').attrs['aria-selected'] === 'true' && ta.value === '👍' && tabOf('gif'));
+      ok(panel().hidden === false && key().attrs['aria-expanded'] === 'true' && tabOf('emoji').attrs['aria-selected'] === 'true' && panel().kids[0].hidden === true, 'the key opens the panel on Emoji (no search row there), aria-expanded true');
+      await panel().all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Add 👍').click(); await settle();
+      const recentRow = panel().all().find((e) => e.attrs['data-emoji-recent'] !== undefined);
+      reached('Emoji', 'the chat, the key, an emoji', ta.value === '👍' && recentRow?.kids[0]?.textContent === '👍');
       ta.value = ''; fire(ta, 'input');
-      // The GIF tab, search off: no search box, the opt-in row with its sentence, nothing yet (empty state with what shows here).
+      // GIFs, the relay's search off: this app's GIFs and From this phone; the search matches names here, the relay never asked.
       await tap(tabOf('gif'), 'GIFs tab');
-      const optin = () => panel().all().find((e) => e.attrs['data-gif-optin'] !== undefined);
-      reached('GIF tab (search off)', 'the chat, the smiley, GIFs', tabOf('gif').attrs['aria-selected'] === 'true' && optin()?.textContent.includes('Tenor never sees this device') && optin().textContent.includes('not tied to your identity')
-        && !panel().all().some((e) => e.attrs['data-gif-search'] !== undefined) && panel().textContent.includes('No GIFs yet') && panel().textContent.includes('GIFs you send and save show here.'));
-      ok(!searched.length && !calls.some(([, p]) => p.startsWith('/api/gifs/search')), 'search off: nothing asked of the relay by opening the tab');
-      // "@gif cats" with search off: the row says so and opens the panel's GIF tab.
-      ta.value = '@gif cats'; fire(ta, 'input'); await sleep(450); await settle();
-      ok(gifRow()?.hidden === false && gifRow().textContent.includes('GIF search is off.') && !searched.length, '@gif with search off: the row says search is off, nothing searched');
-      // Turn on from the row: the opt-in POSTs gif_search: true; the search box shows.
-      await tap(optin().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Turn on'), 'Turn on');
+      await sleep(20); await settle();
       const qIn = () => panel().all().find((e) => e.attrs['data-gif-search'] !== undefined);
-      reached('Turn on GIF search (the panel)', 'the chat, the smiley, GIFs, Turn on', SET.gif_search === true && calls.some(([m, p, b]) => m === 'POST' && p === '/api/settings' && b?.gif_search === true) && qIn() && !optin());
-      ok(root.all().some((e) => e.tagName === 'LABEL' && e.textContent === 'Search GIFs' && e.attrs.for === (qIn().attrs.id ?? qIn().id)), 'the search box has a visible label (Search GIFs)');
-      // Search in the panel: the grid; a tap sends; the panel closes; Recent then holds it.
-      qIn().value = 'cats'; fire(qIn(), 'input'); await sleep(450); await settle();
-      ok(searched.at(-1) === 'cats' && tiles().length === 2 && tiles()[0].attrs['aria-label'] === 'Send GIF: cat 101' && tiles()[0].attrs['data-gif'] === '101', `the panel's search: a grid of tiles, each "Send GIF: <title>" (${tiles().map((e) => e.attrs['aria-label'])})`);
-      await sleep(30); await settle();
-      ok(tiles()[0].all().some((e) => e.tagName === 'IMG' && String(e.attrs.src ?? '').startsWith('blob:') && e.hidden === false), 'a tile shows its still (GET /api/gifs/still → a blob: URL)');
-      await tap(tiles()[0], 'a result');
-      reached('Send a GIF (the panel)', 'the chat, the smiley, GIFs, a result', sent.length === 1 && sent[0].to === bo.did && sent[0].id === '101' && sent[0].title === 'cat 101' && sent[0].w === 220 && panel().hidden === true);
-      await poll(); await settle(); await poll();
-      // Mine in the chat: the loop (from Recent's bytes), the badge; theirs: from the file's bytes.
-      const bub = (sha) => root.all().find((e) => e.attrs['data-file'] === sha && e.attrs['data-gif'] !== undefined);
-      await sleep(30); await settle();
-      const vidOf = (b) => b?.all().find((e) => e.tagName === 'VIDEO');
-      ok(bub(GS) && vidOf(bub(GS))?.attrs.loop !== undefined && vidOf(bub(GS)).attrs.muted !== undefined && vidOf(bub(GS)).attrs.playsinline !== undefined && String(vidOf(bub(GS)).attrs.src ?? '').startsWith('blob:')
-        && bub(GS).all().some((e) => e.className === 'gifbadge' && e.textContent === 'GIF') && calls.some(([, p]) => p.startsWith(`/api/gifs/file?sha256=${GS}`)),
-        `the GIF sent: a looping, muted, inline video bubble with a GIF badge, its bytes from Recent (${bub(GS)?.className})`);
-      ok(bub(GIN) && String(vidOf(bub(GIN))?.attrs.src ?? '').startsWith('blob:') && bub(GIN).all().some((e) => e.className === 'gifbadge') && calls.some(([, p]) => p.startsWith('/api/files/data?n=88'))
-        && !root.all().some((e) => e.attrs['data-file'] === GIN && e.attrs['data-gif'] === undefined), 'a GIF received (….gif.mp4, its bytes here): the same loop bubble, not a file row');
-      // "@gif cats" with search on: the row of results above the box; a tap sends it and clears the box.
-      ta.value = '@gif cats'; fire(ta, 'input'); await sleep(450); await settle();
-      reached('Inline @gif search', 'the chat, typing @gif cats', gifRow()?.hidden === false && tiles(gifRow()).length === 2 && searched.at(-1) === 'cats');
-      await tap(tiles(gifRow())[1], 'an inline result');
-      ok(sent.length === 2 && sent[1].id === '102' && ta.value === '' && gifRow().hidden === true, '@gif: a tap sends that GIF, the box cleared, the row gone');
-      ta.value = '@gif off'; fire(ta, 'input'); await sleep(450); await settle();
-      ok(gifRow().textContent.includes('GIF search is off on this relay.'), `@gif on a relay without a key: said so (${gifRow().textContent})`);
-      ta.value = 'hello @gif'; fire(ta, 'input'); await sleep(450); await settle();
-      ok(gifRow().hidden === true, 'not at the start of the box: no GIF row');
-      ta.value = ''; fire(ta, 'input');
-      // Recent in the panel (no query): hold → Save to favourites; Favourites first, then Recent; hold → Remove.
+      reached('GIFs tab (local)', 'the chat, the key, GIFs', tabOf('gif').attrs['aria-selected'] === 'true' && panel().kids[0].hidden === false && tiles()[0]?.attrs['data-gif-n'] === '88' && panel().all().some((e) => e.attrs['data-gif-phone'] !== undefined));
+      await typeIn(qIn(), 'dance');
+      const hit = tiles().length === 1 && local.at(-1) === 'dance';
+      await typeIn(qIn(), 'zebra');
+      ok(hit && tiles().length === 0 && local.at(-1) === 'zebra' && has('No GIFs match “zebra”.') && !searched.length && !calls.some(([, p]) => p.startsWith('/api/gifs/search')),
+        'the GIF search, relay off: this app\'s GIFs by name (GET /api/gifs/local?q=), none matching said; the relay never asked');
+      await typeIn(qIn(), '');
+      // A local GIF tapped with text in the field: its bytes read here, sent as a file with the text as its caption; the field empty, the panel closed.
+      ta.value = 'look at this'; fire(ta, 'input');
+      await tap(tiles()[0], 'a GIF of this app');
+      const sentL = tsend.at(-1);
+      reached('Send a GIF of this app, with a caption', 'the chat, the key, GIFs, a GIF', sentL?.to === bo.did && sentL.name === 'dance-77.gif.mp4' && sentL.caption === 'look at this' && /^[0-9a-f]{32}$/.test(sentL.rec ?? '')
+        && parts.length > 0 && calls.some(([, p]) => p.startsWith('/api/files/data?n=88')) && ta.value === '' && panel().hidden === true);
+      // From this phone: the picker for GIFs only; it waits in the strip, the field its caption; Send: one message with both.
       await openChat(); await openGifs();
-      qIn().value = ''; fire(qIn(), 'input'); await sleep(450); await settle();
-      const secs = () => panel().all().filter((e) => e.className === 'sec').map((e) => e.textContent).join();
-      ok(secs() === 'Recent' && tiles().map((e) => e.attrs['data-gif']).join() === '102,101', `Recent: newest first (${secs()}: ${tiles().map((e) => e.attrs['data-gif'])})`);
-      hold(tiles().find((e) => e.attrs['data-gif'] === '101')); await settle();
-      const favRow = sheet()?.all().find((e) => e.attrs['data-gif-fav'] === '101');
-      reached('Save a GIF to favourites', 'the chat, the smiley, GIFs, hold a GIF', sheet() && favRow?.textContent.includes('Save to favourites') && sheet().all().some((e) => e.attrs['data-gif-remove'] === '101'));
-      await favRow.click(); await settle(); await settle(); await poll();
-      await openGifs(); await settle();
-      ok(calls.some(([m, p, b]) => m === 'POST' && p === '/api/gifs/favourite' && b?.id === '101' && b.on === true) && secs() === 'Favourites,Recent' && tiles()[0].attrs['data-gif'] === '101', `Saved: Favourites first, then Recent (${secs()})`);
-      hold(tiles()[0]); await settle();
-      ok(sheet()?.all().find((e) => e.attrs['data-gif-fav'] === '101')?.textContent.includes('Remove from favourites'), 'a favourite\'s sheet: Remove from favourites');
-      await sheet().all().find((e) => e.attrs['data-gif-remove'] === '101').click(); await settle(); await settle(); await poll();
-      ok(calls.some(([m, p, b]) => m === 'POST' && p === '/api/gifs/remove' && b?.id === '101') && GL.favourites.length === 0 && GL.recent.every((x) => x.id !== '101'), 'Remove: out of Recent and Favourites');
-      // Settings → Privacy: the switch, its sentence; off again: the GIF tab shows Recent and the opt-in row.
+      await tap(panel().all().find((e) => e.attrs['data-gif-phone'] !== undefined), 'From this phone');
+      const picked = calls.filter(([, p]) => p === '/api/transfers/pick').at(-1)?.[2];
+      const capT = aria('Caption', 'TEXTAREA'), inStrip = stripEl()?.all().find((e) => e.tagName === 'B')?.textContent;
+      ok(picked?.gif === true && panel().hidden === true && inStrip === 'party.gif' && capT?.attrs.placeholder === 'Caption' && stripEl().all().some((e) => e.tagName === 'IMG' && e.attrs.src === 'https://app.invalid/.big/g1'),
+        `From this phone: the picker asked for GIFs only ({gif: true}), the GIF waits in the strip above the field, which says Caption (${JSON.stringify(picked)} ${inStrip})`);
+      capT.value = 'party time'; fire(capT, 'input');
+      await tap(aria('Send', 'BUTTON'), 'Send');
+      const sentP = tsend.at(-1);
+      reached('Send a GIF from this phone, with a caption', 'the chat, the key, GIFs, From this phone, Send', sentP?.doc && sentP.caption === 'party time' && sentP.photo === undefined && !stripEl() && aria('Message', 'TEXTAREA')?.value === '');
+      // A captioned photo: one bubble, the picture on top, the text under it, the time last; its reply quotes the caption.
+      {
+        const bub = root.all().find((e) => e.attrs['data-photo'] === PC), kids = bub?.kids ?? [];
+        const iImg = kids.findIndex((k) => k.className === 'ph'), iCap = kids.findIndex((k) => k.attrs?.['data-caption'] !== undefined), iMeta = kids.findIndex((k) => k.className === 'meta');
+        ok(bub && iImg >= 0 && iCap > iImg && iMeta > iCap && kids[iCap].textContent === 'The view from the top' && bub.className.includes('capd'),
+          `a photo with a caption: one bubble, the picture, then the caption, then the time (${[iImg, iCap, iMeta]})`);
+        const reB = root.all().find((e) => e.attrs['data-n'] === '90'), qt = reB?.all().find((e) => e.className === 'quote');
+        ok(qt?.textContent.includes('The view from the top') && !qt.textContent.includes('Photo'), `a reply to a captioned photo: its quote says the caption, not "Photo" (${qt?.textContent})`);
+        hold(bub); await settle();
+        await sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Reply'))?.click(); await settle(); await settle();
+        const qbar = root.all().find((e) => e.className === 'quotebar');
+        ok(qbar?.hidden === false && qbar.textContent.includes('The view from the top') && qbar.all().some((e) => e.className === 'qthumb'), 'replying to a captioned photo: the bar shows its thumbnail and its caption');
+        await aria('Drop the reply', 'BUTTON')?.click(); await settle();
+      }
+      // Stickers: none yet (what to do said); hold a received photo → Save as sticker; the tab shows it; a tap sends it.
+      await tap(key(), 'the panel key'); await tap(tabOf('sticker'), 'Stickers tab'); await settle();
+      ok(tabOf('sticker').attrs['aria-selected'] === 'true' && has('No stickers yet') && has('Hold a picture in a chat and choose Save as sticker.'), 'Stickers: empty, it says how to save one');
+      await openChat();
+      const photoB = root.all().find((e) => e.attrs['data-photo'] === PR);
+      hold(photoB); await settle();
+      const saveRow = sheet()?.all().find((e) => e.attrs['data-sticker-save'] === '91');
+      reached('Save as sticker', 'the chat, hold a picture', !!saveRow && saveRow.textContent.includes('Save as sticker'));
+      await saveRow.click(); await settle(); await settle(); await poll();
+      const saved = calls.filter(([, p]) => p === '/api/stickers/save').at(-1)?.[2];
+      ok(saved?.name === 'IMG_6.jpg' && saved.data === jpeg && STK.length === 1, `Save as sticker: the picture's bytes kept (POST /api/stickers/save {name, data}) (${JSON.stringify(saved)?.slice(0, 80)})`);
+      await openChat(); await tap(key(), 'the panel key'); await tap(tabOf('sticker'), 'Stickers tab'); await sleep(20); await settle();
+      const stile = panel().all().find((e) => e.attrs['data-sticker'] === STK[0].id);
+      await tap(stile, 'a sticker');
+      reached('Send a sticker', 'the chat, the key, Stickers, a sticker', stkSent.at(-1)?.to === bo.did && stkSent.at(-1).id === STK[0].id && stkSent.at(-1).caption === undefined && panel().hidden === true);
+      // The relay without a key: no switch in Settings → Privacy, one grey line; GET /api/gifs/status asked.
       await fromStart();
       await tap(tabBtn('me'), 'Me'); await tap(aria('Settings', 'BUTTON'), 'Settings');
-      await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.className.startsWith('row') && e.textContent.startsWith('Privacy')), 'Privacy');
-      await settle(); await poll();
-      const sw = aria('GIF search through the relay (Tenor)', 'INPUT');
-      reached('GIF search switch (Settings → Privacy)', 'Me, Settings, Privacy', h1() === 'Privacy' && sw?.checked === true && has('Tenor never sees this device'));
-      taps++; sw.checked = false; fire(sw, 'change'); await settle(); await poll();
-      ok(SET.gif_search === false && calls.some(([m, p, b]) => m === 'POST' && p === '/api/settings' && b?.gif_search === false), 'the switch off → POST /api/settings {gif_search: false}');
+      const privacy = () => root.all().find((e) => e.tagName === 'BUTTON' && e.className.startsWith('row') && e.textContent.startsWith('Privacy'));
+      await tap(privacy(), 'Privacy'); await settle(); await poll();
+      ok(h1() === 'Privacy' && !aria('GIF search through the relay', 'INPUT') && has('Your relay has no GIF search.') && calls.some(([, p]) => p === '/api/gifs/status'),
+        'a relay without GIF search (GET /api/gifs/status {configured: false}): no switch in Privacy, the line "Your relay has no GIF search."');
+      // A relay with one: the switch, off by default, its sentence; on → the GIFs tab searches the relay too.
+      GST.configured = true;
+      await fromStart();
+      await tap(tabBtn('me'), 'Me'); await tap(aria('Settings', 'BUTTON'), 'Settings'); await tap(privacy(), 'Privacy'); await settle(); await poll();
+      const sw = aria('GIF search through the relay', 'INPUT');
+      reached('GIF search switch (Settings → Privacy)', 'Me, Settings, Privacy', h1() === 'Privacy' && sw?.checked === false && has('Tenor never sees this phone') && has('Off: only GIFs from this phone and from this app.') && !has('Your relay has no GIF search.'));
+      taps++; sw.checked = true; fire(sw, 'change'); await settle(); await poll();
+      ok(SET.gif_search === true && calls.some(([m, p, b]) => m === 'POST' && p === '/api/settings' && b?.gif_search === true), 'the switch on → POST /api/settings {gif_search: true}');
       await openChat(); await openGifs();
-      ok(optin() && !qIn() && secs() === 'Recent' && tiles().length === 1, 'search off again: the opt-in row and Recent, no search box');
-      const n0 = sent.length;
-      await tap(tiles()[0], 'a Recent GIF');
-      ok(sent.length === n0 + 1 && sent.at(-1).id === '102', 'a Recent GIF sends with search off (its bytes kept here)');
+      await typeIn(qIn(), 'cats', 450);
+      ok(searched.at(-1) === 'cats' && local.at(-1) === 'cats' && tiles().filter((e) => e.attrs['data-gif']).map((e) => e.attrs['data-gif']).join() === '101,102' && has('From the relay'),
+        `the switch on: a search goes to the relay too (gifSearchSource), its results under From the relay (${searched})`);
+      await tap(tiles().find((e) => e.attrs['data-gif'] === '101'), 'a relay result');
+      reached('Send a GIF from the relay\'s search', 'the chat, the key, GIFs, a result', sent.at(-1)?.id === '101' && sent.at(-1).to === bo.did && panel().hidden === true);
+      // The relay answering 503 gifs_off: one line in the tab, this app's GIFs still shown.
+      await openGifs(); await typeIn(qIn(), 'off', 450);
+      await typeIn(qIn(), 'dance', 450);
+      const keep = tiles().some((e) => e.attrs['data-gif-n'] === '88');
+      ROUTE_503: {
+        const r = routes['GET /api/gifs/search'];
+        routes['GET /api/gifs/search'] = () => ({ __status: 503, __error: { check: 'gifs_off', message: 'GIF search is off on this relay' } });
+        await typeIn(qIn(), 'dance', 450);
+        ok(keep && has('The relay has no GIF search.') && tiles().some((e) => e.attrs['data-gif-n'] === '88'), 'the relay answering 503 gifs_off: "The relay has no GIF search." in the tab; this app\'s GIFs still there');
+        routes['GET /api/gifs/search'] = r;
+        break ROUTE_503;
+      }
+      // "@gif cats" with search on: the row above the box; a tap sends it, the box cleared.
+      await openChat();
+      const ta2 = aria('Message', 'TEXTAREA');
+      await typeIn(ta2, '@gif cats', 450);
+      reached('Inline @gif search', 'the chat, typing @gif cats', gifRow()?.hidden === false && tiles(gifRow()).length === 2);
+      await tap(tiles(gifRow())[1], 'an inline result');
+      ok(sent.at(-1)?.id === '102' && ta2.value === '' && gifRow().hidden === true, '@gif: a tap sends that GIF, the box cleared, the row gone');
+      // Recent: hold → Save to favourites (the relay's GIFs kept on this device).
+      await openGifs(); await typeIn(qIn(), '', 450);
+      hold(tiles().find((e) => e.attrs['data-gif'] === '101')); await settle();
+      ok(sheet()?.all().some((e) => e.attrs['data-gif-fav'] === '101'), 'a kept GIF\'s hold: Save to favourites');
+      await sandbox.ui.go('chats'); await settle();
+      // The switch off again (Privacy): "@gif" is text, the relay never asked by the tab.
+      await fromStart(); await tap(tabBtn('me'), 'Me'); await tap(aria('Settings', 'BUTTON'), 'Settings'); await tap(privacy(), 'Privacy'); await settle(); await poll();
+      const sw2 = aria('GIF search through the relay', 'INPUT'); sw2.checked = false; fire(sw2, 'change'); await settle(); await poll();
+      await openChat();
+      const n0 = searched.length;
+      await typeIn(aria('Message', 'TEXTAREA'), '@gif cats', 450);
+      await openGifs(); await typeIn(qIn(), 'cats', 450);
+      ok(gifRow()?.hidden !== false && searched.length === n0, 'the switch off: no @gif row and no relay search from the tab');
+      aria('Message', 'TEXTAREA').value = ''; fire(aria('Message', 'TEXTAREA'), 'input');
+      // GIF bubbles: theirs from its bytes, a loop with a badge.
+      const bubG = root.all().find((e) => e.attrs['data-file'] === GIN && e.attrs['data-gif'] !== undefined);
+      ok(bubG && bubG.all().some((e) => e.className === 'gifbadge' && e.textContent === 'GIF') && bubG.all().some((e) => e.tagName === 'VIDEO'), 'a GIF received (….gif.mp4, its bytes here): a looping bubble with a GIF badge');
       if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, okv]) => `| ${f} | ${n} | ${p} | ${okv ? 'ok' : 'FAIL'} |`).join('\n'));
-      ok(REACH.length === 7 && REACH.every(([, n, , okv]) => okv && n <= 5), `reachability: every GIF feature within 5 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+      ok(REACH.length === 10 && REACH.every(([, n, , okv]) => okv && n <= 6), `reachability: every panel feature within 6 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
     } finally {
       for (const [k, x] of Object.entries(was)) { if (x) routes[k] = x; else delete routes[k]; }
       MSGS[bo.did] = msgsWas; if (setWas === undefined) delete SET.gif_search; else SET.gif_search = setWas;
@@ -5990,7 +7223,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await tap(rowBtn('Kaffee, geröstet, 1 kg'), 'the listing');
       ok(btn('Order')?.className === 'btn pri' && btn('See your requests') && btn('See your requests').className !== 'btn pri', `a listing of a seller in Chats: Order first, the request (sent earlier here) still at hand, not primary (${h1()}: ${root.all().filter((e) => e.tagName === 'BUTTON' && /Order|Request/.test(e.textContent)).map((e) => `${e.textContent}=${e.className}`).join(', ')})`);
       await tap(btn('Order'), 'Order');
-      reached2('Order (a listing of a seller in Chats)', 'the chat, Attach, Their listings, the listing, Order', sh1() === 'Order' && field('Quantity') && field('VAT number') && has('You confirm in the chat; the seller answers with the invoice.'));
+      reached2('Order (a listing of a seller in Chats)', 'the chat, Attach, Their listings, the listing, Order', sh1() === 'Order' && field('Quantity') && field('Business? EU VAT number') && has('You confirm in the chat; the seller answers with the invoice.'));
       const q = field('Quantity');
       type(q, '0'); blur(q); await settle();
       ok(errText().includes('Enter a quantity like 2'), 'Order: a quantity of 0, on blur: "Enter a quantity like 2"');
@@ -6004,7 +7237,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const at = (el) => root.all().indexOf(el);
       ok(stF?.attrs.autocomplete === 'address-line1' && zipF?.attrs.autocomplete === 'postal-code' && cityF?.attrs.autocomplete === 'address-level2' && ctyF?.tagName === 'SELECT' && ctyF.attrs.autocomplete === 'country' && field('Address') === undefined
         && at(stF) < at(zipF) && at(zipF) < at(cityF) && at(cityF) < at(ctyF), 'Order: Street and number, Post code, City, Country (autofill attributes; no one-line Address)');
-      type(field('VAT number'), 'de 123456789');
+      type(field('Business? EU VAT number'), 'de 136695976');
       ok(ctyF.value === 'DE' && !root.all().find((e) => e.attrs['data-mk-addr-need'] !== undefined)?.hidden && zipF.attrs.required !== undefined, 'the VAT number\'s prefix sets the country (DE); German seller and business: post code and city required, said why');
       await btn('Review order').click(); await settle();
       ok(!D.posts.some(([k]) => k === 'order') && errText().includes('Enter the post code, like 20095') && errText().includes('Enter the city, like Hamburg'), 'Review order without them: nothing sent, the post code and city asked for', JSON.stringify(errText()));
@@ -6012,7 +7245,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(!errText().includes('Enter the post code, like 20095') && !errText().includes('Enter the city, like Hamburg'), 'the errors go at the first corrective keystroke');
       await btn('Review order').click(); await settle(); await poll(); await poll();
       const ob = D.posts.find(([k]) => k === 'order')?.[1];
-      ok(ob?.contact === SELLER.did && ob.settle === 'on_delivery' && ob.lines[0].qty === 2 && ob.lines[0].entry === 'cof1' && ob.lines[0].gross === '1890' && ob.buyer?.vat_id === 'DE123456789'
+      ok(ob?.contact === SELLER.did && ob.settle === 'on_delivery' && ob.lines[0].qty === 2 && ob.lines[0].entry === 'cof1' && ob.lines[0].gross === '1890' && ob.buyer?.vat_id === 'DE136695976'
         && JSON.stringify(ob.buyer.address) === '{"street":"Hafenstraße 7","zip":"20095","city":"Hamburg"}' && ob.buyer.country === 'DE' && !sheet(), 'Review order → POST /api/market/orders (qty 2, on delivery, the address in parts, the country, the VAT number), the sheet closes', JSON.stringify(ob));
       ok(root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'chat' && card('order')?.textContent.includes('2 × Kaffee, geröstet, 1 kg · €37.80') && card('order').textContent.includes('Total €37.80') && btn('Confirm order')?.className === 'btn pri',
         `the chat: the Order card, lines and total, Confirm order (${card('order')?.textContent})`);
@@ -7015,6 +8248,101 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(PS.calls.at(-1) === '{"mode":"off"}' && notifyRow()?.textContent.includes('Off'), `Off from Push app: push turned off; Settings names the mode Off (${PS.calls.at(-1)})`);
     }
 
+    // Settings → Notifications → Check (sigeloLocal.notifyCheck, NotifyCheck.java; design/push.md 2026-12-13): reached in four taps
+    // from Chats (Me, Settings, Notifications, Check); one line a fact, a fix where one is ours; the two tests asked, their
+    // results drawn when they come back (the screen reads again while one waits).
+    {
+      const T0 = Date.now(), CK = { calls: [], st: { now: T0, sdk: 35, maker: 'samsung', permission: true, enabled: true, channel: 2, sound: true, vibrate: false, exempt: false, restricted: true,
+        mode: 'builtin', state: 'ok', distributor: '', service: true, streamAt: T0 - 30_000, wakeAt: T0 - 120_000, wakePath: 'builtin', wakeTo: 'frozen', frozenAt: T0 - 300_000, frozenN: 3,
+        testDue: 0, testFired: 0, testShown: false, relayDue: 0, relayFired: 0, fullScreen: true } };
+      const notifyCheck = { fullScreen: async () => { CK.calls.push('full-screen'); return { ...CK.st }; }, get: async () => { CK.calls.push('get'); return { ...CK.st }; }, test: async () => { CK.calls.push('test'); CK.st.testDue = T0 + 30_000; return { ...CK.st }; },
+        relayTest: async () => { CK.calls.push('relay'); CK.st.relayDue = T0 + 30_000; return { ...CK.st }; } };
+      const SC = { calls: [] }, stay7 = { get: async () => ({ on: false, exempt: false, asked: true, notify: true, notifyAsked: true, notifyBlocked: false, notifyQuiet: true, maker: 'samsung', makerOwn: true, makerDone: true }),
+        battery: async (y) => { SC.calls.push(`battery:${y}`); return stay7.get(); }, notifications: async (y) => { SC.calls.push(`notifications:${y}`); return stay7.get(); }, makerPage: async () => { SC.calls.push('maker'); return stay7.get(); } };
+      const push7 = { get: async () => ({ mode: 'builtin', on: true, state: 'ok', reason: null, distributors: [], distributor: null, endpoint: null, p256dh: null, auth: null, relay: { state: 'registered' } }), onChange: () => {} };
+      const receiver7 = { get: async () => ({ ...CK.st }), test: async () => { CK.calls.push('receiver'); CK.st.receiverTestDue = T0 + 600_000; return { ...CK.st }; } };
+      const S7 = mk({ stay: stay7, push: push7, notifyCheck, receiver: receiver7 }), K7 = S7.K;
+      await settle(); await S7.poll(); await settle(); await sleep(30);
+      const REACH = []; let taps = 0;
+      const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${K7.h1()})`); taps++; await el.click(); await settle(); await S7.poll(); await settle(); };
+      S7.sb.ui.home('chats'); await settle(); await S7.poll();
+      await tap(S7.r.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-tab'] === 'me'), 'Me'); await tap(K7.aria('Settings', 'BUTTON'), 'Settings');
+      await tap(S7.r.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Notifications')), 'Notifications');
+      const checkRow = S7.r.all().find((e) => e.attrs['data-notify-check'] !== undefined);
+      const rowSays = checkRow?.textContent.includes('Check') && checkRow.textContent.includes('Why a notification may not come');
+      await tap(checkRow, 'Check'); await sleep(30); await settle();
+      REACH.push(['Notifications → Check', taps, 'Chats, Me, Settings, Notifications, Check', K7.h1() === 'Check notifications']);
+      if (process.env.SIGELO_REACH) console.log(REACH.map(([f, n, p, v]) => `| ${f} | ${n} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(rowSays && REACH.every(([, n, , v]) => v && n <= 4), `reachability: Check notifications in ${taps} taps from Chats (Me, Settings, Notifications, Check) (${K7.h1()})`);
+      const line = (k) => S7.r.all().find((e) => e.attrs['data-check'] === k);
+      const says = (k, x) => line(k)?.textContent.includes(x);
+      ok(says('allowed', 'Allowed') && line('allowed').attrs['data-ok'] === '1' && says('channel', 'Android shows them without sound or banner.') && line('channel').attrs['data-ok'] === '0'
+        && says('battery', 'Android may cut the connection while the phone sleeps.') && says('restricted', 'Restricted: Android stops Sigelo in the background.')
+        && says('push', 'Push: Built in') && says('push', 'Ready: sigelo wakes when a message waits.') && says('push', 'last seen') && says('relay', 'Relay')
+        && says('wake', 'Sigelo paused by Android: “New activity” shown.') && says('frozen', '3 times, last at') && says('maker', 'Samsung may stop sigelo in the background')
+        && K7.has('Test in 30 seconds') && K7.has('Test via relay in 30 seconds') && CK.calls.includes('get') && says('full-screen', 'Full screen: a call shows its call screen.'),
+        'Check: allowed; the messages channel silent (said, a fix); battery optimised; background restricted; Built in running, ready, last seen; the relay; the last push (Android had paused Sigelo); 3 pauses; the maker; two tests');
+      await line('channel').click(); await settle(); await line('battery').click(); await settle();
+      ok(SC.calls.join() === 'notifications:true,battery:true', `Check: the channel's line opens its fix (notifications), the battery's asks the exemption (${SC.calls})`);
+      const start = (attr) => S7.r.all().find((e) => e.attrs[attr] !== undefined)?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Start');
+      await start('data-check-test').click(); await settle(); await sleep(30);
+      await start('data-check-relay').click(); await settle(); await sleep(30);
+      const due = S7.r.all().find((e) => e.attrs['data-check-test'] === 'due') && S7.r.all().find((e) => e.attrs['data-check-relay'] === 'due') && K7.has('Leave Sigelo now. Due at');
+      // Back from Home: both came; the screen reads again (its 5 s tick while one waits) and says when.
+      CK.st = { ...CK.st, testDue: 0, testFired: T0 + 31_000, testShown: true, relayDue: 0, relayFired: T0 + 33_000, relayShown: true, now: T0 + 40_000 };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      ok(due && CK.calls.includes('test') && CK.calls.includes('relay') && S7.r.all().find((e) => e.attrs['data-check-test'] === 'done') && S7.r.all().find((e) => e.attrs['data-check-relay'] === 'done')
+        && (K7.has('Shown at') ? S7.r.all().filter((e) => e.tagName === 'SMALL' && e.textContent.startsWith('Shown at')).length === 2 : false),
+        `Check: Start asks each test (the shell's in 30 s, the relay's), "Leave Sigelo now. Due at …"; back, each says when it was shown (${CK.calls})`);
+      CK.st = { ...CK.st, testFired: 0, testDue: T0 - 120_000, relayFired: 0, relayDue: T0 - 120_000, now: T0, mode: 'off' };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      ok(K7.has('Not come yet (due') && !S7.r.all().find((e) => e.attrs['data-check-relay'] !== undefined) && says('push', 'Messages arrive when you open the app.'),
+        'Check: a test past its time by a minute says it has not come; push Off: no relay test, the push line says messages wait for the app');
+      // The receiver (design/push.md §8): its line, its last handoff, the last message it took, the last push it took; its test.
+      CK.st = { ...CK.st, mode: 'builtin', testDue: 0, relayDue: 0, wakeTo: 'receiver', receiver: 'running', receiverUp: true, receiverAt: T0 - 60_000, handoffAt: T0 - 61_000, handoffHow: 'released',
+        receiverTook: T0 - 30_000, receiverWhy: null, receiverTestDue: 0, receiverTestFired: 0 };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      const rLines = says('receiver', 'Connected since') && line('receiver').attrs['data-ok'] === '1' && says('handoff', 'handed over') && !says('receiver-took', 'Never') && says('wake', 'Taken by the receiver.')
+        && S7.r.all().find((e) => e.attrs['data-check-receiver'] === 'idle') && K7.has('Shows a notification once it connected while Sigelo is away.');
+      await start('data-check-receiver').click(); await settle(); await sleep(30); await settle();
+      const rDue = CK.calls.includes('receiver') && S7.r.all().find((e) => e.attrs['data-check-receiver'] === 'due') && K7.has('Leave Sigelo now: it connects about 20 s later and shows a notification.');
+      CK.st = { ...CK.st, receiver: 'main', receiverUp: false, handoffHow: 'failed', receiverWhy: 'locked', receiverTestDue: 0, receiverTestFired: T0 + 25_000, receiverTestShown: true };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      const rFail = says('receiver', 'Could not start: your identity opens only after the screen lock.') && line('receiver').attrs['data-ok'] === '0' && says('handoff', 'the receiver could not start')
+        && S7.r.all().find((e) => e.attrs['data-check-receiver'] === 'done');
+      // Audit 2 C2: a test fired with notifications off recorded show()'s false: "Notifications are off", never "Shown at".
+      CK.st = { ...CK.st, relayFired: T0 + 33_000, relayShown: false, relayDue: 0, receiverTestShown: false };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      const sub = (attr) => S7.r.all().find((e) => e.attrs[attr] !== undefined)?.all().find((e) => e.tagName === 'SMALL')?.textContent;
+      ok(sub('data-check-relay') === 'Notifications are off' && sub('data-check-receiver') === 'Notifications are off',
+        `Check: the relay's test and the receiver's, fired while notifications were off, say so, not "Shown at" (${[sub('data-check-relay'), sub('data-check-receiver')]})`);
+      // Audit 2 C3: Built in running but no profile here may run a receiver (a computer's page, a standby): said as such.
+      CK.st = { ...CK.st, receiver: 'off', receiverProfile: false, handoffHow: 'released', service: true };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      const noProf = says('receiver', 'Not running: the profile in use here goes through a computer or is a standby.');
+      CK.st = { ...CK.st, receiverProfile: true, service: false };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      ok(noProf && says('receiver', 'Not running: Built in push\'s service is off.'), 'Check: no profile here may run the receiver (a computer\'s page, a standby): said so, not "the service is off"; the service off: as before');
+      // Audit 2 C4: the receiver not letting go at the return is its own cause, not "Sigelo did not answer in time".
+      CK.st = { ...CK.st, receiver: 'main', service: true, handoffHow: 'unreleased' };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      const unrel = says('handoff', 'the receiver did not let go in time') && line('handoff').attrs['data-ok'] === '0';
+      CK.st = { ...CK.st, handoffHow: 'timeout' };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      ok(unrel && says('handoff', 'Sigelo did not answer in time') && line('handoff').attrs['data-ok'] === '0',
+        'Check: a return the receiver did not release in time says so ("the receiver did not let go in time"); Sigelo late to hand over says its own');
+      CK.st = { ...CK.st, mode: 'app' };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      const rApp = !line('receiver') && !S7.r.all().find((e) => e.attrs['data-check-receiver'] !== undefined);
+      // Android 14+ refused full-screen calls: said, its tap opens the page that allows it.
+      CK.st = { ...CK.st, fullScreen: false };
+      await S7.sb.ui.go('set-notify'); await settle(); await S7.sb.ui.go('set-notify-check'); await settle(); await sleep(30); await settle();
+      const fsSaid = says('full-screen', 'Not allowed: a call shows as a banner with Answer and Decline.') && line('full-screen').attrs['data-ok'] === '0';
+      await line('full-screen')?.click(); await settle(); await sleep(30);
+      ok(fsSaid && CK.calls.includes('full-screen'), `Check: full-screen calls refused: said (a banner with Answer and Decline), the tap opens Android's page (${CK.calls})`);
+      ok(rLines && rDue && rFail && rApp, `Check: the receiver connected (since when), its last handoff, the last message it took, a push it took; its test asked ("Leave Sigelo now…"), shown at a time; one that could not start (the screen lock) said; Push app: no receiver lines (${[rLines, rDue, rFail, rApp].map(Boolean)})`);
+    }
+
     // A browser tab or the GTK app: no screen lock; the words password stands in where one is kept (the page locks itself).
     const WPW = { pw: 'correct horse', checks: [] };
     const words = { status: async () => ({ here: true, kept: true, iterations: 1 }), check: async (p) => { WPW.checks.push(p); if (p !== WPW.pw) throw Object.assign(new Error('Wrong password.'), { check: 'words_password' }); return true; },
@@ -7058,6 +8386,28 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const n1 = NOTES.filter((x) => !x.ask && !x.cancel);
     ok(base === 0 && n1.length === 1 && n1[0].tag === `chat:${bo.did}` && n1[0].title === bo.name && n1[0].text === '3 new messages' && !JSON.stringify(NOTES).includes('secret') && !NOTES.some((x) => x.ask === true),
       `a new message: one notification, the sender's name and the chat's count ("3 new messages"), never the text; what was there at the start raises none; no permission asked by itself (${JSON.stringify(n1)})`);
+    // Audit 2 U1: a line cut to 100 characters, not 100 UTF-16 units (the shell's NOTE_MAX: platform-android.mjs line,
+    // SigeloBridge.line), was refused whole, and the refusal swallowed: a name of 20 family emoji (220 units), a text with an
+    // early emoji showed nothing. Cut by UTF-16 length now, whole characters; any other refusal logged.
+    {
+      const LN = [], WARN = [], line = (v) => typeof v === 'string' && v.length > 0 && v.length <= 100;
+      const shellNotify = async (o) => { if (o.ask || o.cancel) return {}; if (!line(o.title) || !line(o.text)) throw Object.assign(new Error('notify: title: 1 to 100 characters'), { check: 'notify' }); LN.push(o); return {}; };
+      const NL = mk({ notify: shellNotify, onOpen: () => {} }, { extra: { console: { ...console, warn: (...a) => WARN.push(a.join(' ')) } } });
+      const fam = '\u{1F469}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}', nameWas = bo.name, lastWas = bo.last, textWas = SET.notify_text;
+      SET.notify_text = true;
+      await settle(); await NL.poll(); await NL.poll();
+      bo.name = fam.repeat(20); bo.last = { dir: 'in', text: `Happy birthday! \u{1F389}\u{1F382} ${'see you tonight at the usual place, bring the cake '.repeat(3)}`, at: now() + 60 };
+      await NL.poll(); await settle();
+      const n = LN.find((x) => x.tag === `chat:${bo.did}`);
+      const whole = n && n.title.length <= 100 && fam.repeat(20).startsWith(n.title) && n.title.length % fam.length === 0 && n.text.length <= 100 && n.text.startsWith('Happy birthday! \u{1F389}');
+      // Another refusal (not the permission): said in the log, not dropped silently.
+      const NW = mk({ notify: async (o) => { if (o.ask || o.cancel) return {}; throw Object.assign(new Error('the shell said no'), { check: 'notify' }); }, onOpen: () => {} }, { extra: { console: { ...console, warn: (...a) => WARN.push(a.join(' ')) } } });
+      await settle(); await NW.poll(); await NW.poll();
+      bo.last = { dir: 'in', text: 'refused', at: now() + 61 }; await NW.poll(); await settle();
+      SET.notify_text = textWas; bo.name = nameWas; bo.last = lastWas;
+      ok(whole && WARN.some((w) => w.includes('notification not shown') && w.includes('the shell said no')),
+        `notification lines cut to 100 UTF-16 units, whole characters: a name of 20 family emoji and a text with an early emoji shown, not refused; another refusal logged (${JSON.stringify([n?.title.length, n?.text.length, WARN])})`);
+    }
     bo.unread = 0;
     // The permission at the moment of need, with why (0.1.17): a card once a chat has a message; Allow asks Android.
     N6.sb.ui.home('chats'); await settle(); await N6.poll();
@@ -7133,6 +8483,20 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(offOk && lastIn && atOpen === 0 && afterSeen === 1 && bo.unread === 0 && NOTES.filter((x) => !x.ask && !x.cancel).length === baseN,
       `none for the chat on the screen; opening a chat leaves its notification, seeing its message removes it (${JSON.stringify([atOpen, afterSeen, bo.unread])})`);
     bo.unread = unB;
+    // A topic deleted (on this device or by the contact) while its notification is up: its tag drops out of the list, its
+    // notification cancelled at the next look (the GTK and Tauri shells keep no list of their own; final audit #30).
+    {
+      const TD = 'zzqqzz', topsWas = bo.topics, k = `chat:${bo.did}#${TD}`;
+      bo.topics = [{ id: TD, name: 'Gone soon', icon: '', by: 'them', created: now() - 900, state: 'open', unread: 2, last: { dir: 'in', text: 'x', at: now() + 9 }, notify: true, notifications: 'on', notifications_set: null, archived: false, busy: false, seen_upto: null }];
+      await N6.poll();
+      const up = NOTES.some((x) => x.tag === k && !x.cancel && !x.ask), c1 = NOTES.filter((x) => x.tag === k && x.cancel === true).length;
+      bo.topics = []; await N6.poll();
+      const gone = NOTES.filter((x) => x.tag === k && x.cancel === true).length - c1;
+      await N6.poll();
+      const once = NOTES.filter((x) => x.tag === k && x.cancel === true).length - c1;
+      ok(up && gone === 1 && once === 1, `a deleted topic's notification cancelled at the next look, once (${JSON.stringify([up, gone, once])})`);
+      bo.topics = topsWas;
+    }
     // Read as seen across a restart: a mark the page did not take (no connection) is kept on this device and sent again by the
     // next start, at its first look; taken, it is dropped.
     {
@@ -7234,6 +8598,33 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       cy.last = { dir: 'in', text: 'four', at: now() + 23 }; cy.unread = 5; await N6.poll();
       ok(said().slice(s0).join() === 'New message,2 new messages,New message,5 new messages', `one notification per chat (its tag), the count in it; reset when the chat opens; the page's unread when it has one (${said().slice(s0)})`);
       cy.unread = 0;
+    }
+    // "Show message text in notifications" (Settings → Notifications, default off; receiver.mjs reads the same setting): on, the
+    // newest message's text (a photo still "Photo"), a group's "<sender>: <text>"; off again, the name and what it is only.
+    {
+      const said = () => NOTES.filter((x) => !x.ask && !x.cancel && x.tag === `chat:${cy.did}`).map((x) => x.text), cyWas = [cy.last, cy.unread];
+      await N6.sb.ui.go('set-notify'); await settle(); await N6.poll(); await settle();
+      const sw = () => N6.r.all().find((e) => e.attrs?.['data-notify-text'] !== undefined)?.all().find((e) => e.tagName === 'INPUT');
+      const was = sw()?.checked === false && N6.r.all().some((e) => e.attrs?.['data-notify-text'] === 'off');
+      sw().checked = true; fire(sw(), 'change'); await settle(); await N6.poll(); await settle();
+      const on = SET.notify_text === true && N6.r.all().some((e) => e.attrs?.['data-notify-text'] === 'on') && N6.K.has('The sender\'s name and the message\'s text; the lock screen shows neither.');
+      N6.sb.ui.home('chats'); await settle();
+      const s0 = said().length;
+      cy.last = { dir: 'in', text: 'see you\n at  eight', at: now() + 26 }; await N6.poll();
+      cy.last = { dir: 'in', text: 'Photo', media: 'photo', at: now() + 27 }; await N6.poll();
+      GR.groups.push({ gid: 'f'.repeat(32), name: 'Faro', status: 'member', ver: 1, brake: 20, creator: ME, creator_name: null, mine: true, foreign: false, run: 0, unread: 1, quiet: false,
+        last: { mine: false, name: 'Ines', text: 'beach?', at: now() + 32 }, members: [{ did: ME, name: 'me', role: 'human', me: true, contact: false }] });
+      bump(); await N6.poll();
+      const gt = NOTES.filter((x) => !x.ask && !x.cancel && x.tag === `group:${'f'.repeat(32)}`).at(-1)?.text;
+      GR.groups.pop(); bump();
+      await N6.sb.ui.go('set-notify'); await settle(); await N6.poll(); await settle();
+      sw().checked = false; fire(sw(), 'change'); await settle(); await N6.poll();
+      N6.sb.ui.home('chats'); await settle();
+      cy.unread = 1; cy.last = { dir: 'in', text: 'not shown', at: now() + 28 }; await N6.poll();
+      cy.last = { dir: 'in', text: 'a.pdf', media: 'file', at: now() + 29 }; await N6.poll();
+      ok(was && on && said().slice(s0).join() === 'see you at eight,Photo,New message,File' && gt === 'Ines: beach?' && SET.notify_text === false,
+        `"Show message text in notifications": off by default; on, the text (one line) and a group's "sender: text", a photo still "Photo"; off, "New message" or what it is (${said().slice(s0)}; ${gt})`);
+      [cy.last, cy.unread] = cyWas;
     }
     // When a message notifies, and when its notification goes (the Android lifecycle: MainActivity tells the page
     // {ev:"foreground", on}, sigeloLocal.foreground()). Seen = visible, in front, unlocked: only then is the open chat read and
@@ -7417,24 +8808,23 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(scr() === 'share-to' && S6.r.all().some((e) => e.attrs['data-share-preview'] === 'file' && e.textContent.includes('report.pdf') && e.textContent.includes('2.4 MB')) && !S6.K.has('replaced')
         && rowsOf().includes('c'.repeat(32)) && SHR.drops === 0, 'share: a second share replaces the first on the screen (not dropped: the shell holds the new one); a file: its name and size above');
       await S6.r.all().find((e) => e.attrs['data-share'] === 'c'.repeat(32)).click(); await settle(); await sleep(20); await S6.poll();
-      const shAt = scr() === 'attach' && S6.K.h1() === 'To Lisbon' && S6.r.all().some((e) => e.attrs['data-attach'] === 'ab'.repeat(16)) && S6.K.has('report.pdf') && SENT.at(-1)?.[0] !== 'transfer';
-      const shCap = S6.K.aria('Caption for report.pdf', 'INPUT');
+      const strip6 = () => S6.r.all().find((e) => e.attrs['data-atstrip'] !== undefined && e.hidden === false);
+      const shAt = scr() === 'group' && strip6()?.all().some((e) => e.attrs['data-attach'] === 'ab'.repeat(16)) && S6.K.has('report.pdf') && SENT.at(-1)?.[0] !== 'transfer';
+      const shCap = S6.K.aria('Caption', 'TEXTAREA');
       if (shCap) { shCap.value = 'Q3'; fire(shCap, 'input'); }
-      await S6.K.btn('Send')?.click(); await settle(); await sleep(20); await S6.poll();
+      await S6.K.aria('Send', 'BUTTON')?.click(); await settle(); await sleep(20); await S6.poll();
       const shText = SENT.at(-1);
-      ok(shAt && shText?.[0] === 'gsend' && shText[1].group === 'c'.repeat(32) && shText[1].text === 'Q3', `share: a file to a chat → that chat, then the compose screen over it (a caption: the group's text message after it) (${JSON.stringify(shText)})`);
-      SENT.pop();
-      ok(SENT.at(-1)?.[0] === 'transfer' && SENT.at(-1)[1].group === 'c'.repeat(32) && SENT.at(-1)[1].doc === 'ab'.repeat(16) && SENT.at(-1)[1].to === undefined && scr() === 'group',
-        `share: a file to a group → POST /api/transfers/send {group, doc}, then that group (${JSON.stringify(SENT.at(-1))}, ${scr()})`);
+      ok(shAt && shText?.[0] === 'transfer' && shText[1].group === 'c'.repeat(32) && shText[1].doc === 'ab'.repeat(16) && shText[1].caption === 'Q3' && shText[1].to === undefined && scr() === 'group' && !SENT.some(([k]) => k === 'gsend'),
+        `share: a file to a group → that group, the file waiting in its strip; Send: POST /api/transfers/send {group, doc, caption}, one message, no text after it (${JSON.stringify(shText)}, ${scr()})`);
       // A refused send stays on the screen with why; Cancel (and Back) drops the share in the shell; nothing pending: nothing to share.
       routes['POST /api/transfers/send'] = () => ({ __error: { check: 'too_large', message: 'report.mkv is larger than the relay lane takes' } });
       SHR.next = { doc: 'cd'.repeat(16), name: 'report.mkv', size: 9_000_000_000, mtime: 1, url: 'https://app.invalid/.big/m', type: 'video/x-matroska' };
       SHR.on({ name: 'report.mkv', type: 'video/x-matroska', size: 9_000_000_000 }); await settle(); await sleep(20); await S6.poll();
       await S6.r.all().find((e) => e.attrs['data-share'] === bo.did).click(); await settle(); await sleep(20); await S6.poll();
-      await S6.K.btn('Send')?.click(); await settle(); await sleep(20); await S6.poll();
-      const refused = scr() === 'attach' && S6.K.has('report.mkv is larger than the relay lane takes.') && S6.K.has('report.mkv');
-      await S6.K.btn('Cancel').click(); await settle(); await S6.poll();
-      ok(refused && SHR.drops === 0 && scr() === 'chat', `share: a refused file says why and stays on the compose screen; Cancel leaves (a file already taken: nothing held in the shell to drop) (${scr()})`);
+      await S6.K.aria('Send', 'BUTTON')?.click(); await settle(); await sleep(20); await S6.poll();
+      const refused = scr() === 'chat' && !!strip6() && S6.K.has('report.mkv is larger than the relay lane takes.') && S6.K.has('report.mkv');
+      await S6.K.aria('Remove report.mkv', 'BUTTON')?.click(); await settle(); await S6.poll();
+      ok(refused && SHR.drops === 0 && scr() === 'chat' && !strip6(), `share: a refused file says why and stays in the strip; × drops it (a file already taken: nothing held in the shell to drop) (${scr()})`);
       SHR.on({ text: 'never mind' }); await settle(); await sleep(20); await S6.poll();
       await S6.sb.ui.back(); await settle(); await S6.poll();
       await S6.sb.ui.go('share-to'); await settle(); await S6.poll();
@@ -7477,8 +8867,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       open(); gate = null; await settle(); await sleep(20);
       ok(rowsOf().includes('d'.repeat(32)), `share: the groups join the list once read (${rowsOf().length} rows)`);
       await S7.r.all().find((e) => e.attrs['data-share'] === cy.did).click(); await settle(); await sleep(20);
-      const at7 = scr() === 'attach' && SENT.length === 0;
-      await S7.K.btn('Send')?.click(); await settle(); await sleep(20);
+      const at7 = scr() === 'chat' && S7.r.all().some((e) => e.attrs['data-atstrip'] !== undefined && e.hidden === false) && SENT.length === 0;
+      await S7.K.aria('Send', 'BUTTON')?.click(); await settle(); await sleep(20);
       ok(at7 && SHR.taken === 1 && SENT.length === 1 && SENT[0].to === cy.did && SENT[0].doc === 'ef'.repeat(16) && SENT[0].group === undefined && scr() === 'chat',
         `share: a tap on a contact → taken, POST /api/transfers/send {to, doc} (the file path), then that chat (${JSON.stringify(SENT)}, ${scr()})`);
       GR.groups.pop(); bump();
@@ -7776,7 +9166,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(has3('The words kept on this phone are deleted. Your paper is then the only copy.'), 'Stop keeping the words here: the warning');
     K.field('Your words password').value = 'battery staple';
     await b3('Stop keeping them here').click(); await settle(); await poll3();
-    ok(!PW.kept && K.h1() === 'Backup and recovery' && has3('they are on your paper only') && !b3('Show my 25 words'), 'Stop keeping them: local.words.remove, then Backup says the words are on paper only, nothing to show');
+    ok(!PW.kept && K.h1() === 'Backup and recovery' && has3('Write the 25 words down on a piece of paper') && !b3('Show my 25 words'), 'Stop keeping them: local.words.remove, then Backup says the words are not stored here, write them on paper, nothing to show');
   }
 
   // ---- The secret screens (UI-API.md "Secret screens"): local.secure(true) on entering each, false on leaving by Back, a
@@ -8024,11 +9414,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   // chat lines; Decline; glare (both press Call at once); no direct path ("Could not connect…"); the contact's
   // "Can call me" switch and the Settings default.
   {
-    const CM = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'call.mjs')).href);
+    const CM = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'call.mjs')).href), SESSMOD = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'session.mjs')).href), STREAMMOD = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'stream.mjs')).href);
     const { fakeNet, withVideo } = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'test-fake-rtc.mjs')).href);
     const PO = { gatherMs: 30, lateMs: 150, iceMs: 1500, disconnectedMs: 300, retryMs: 600, lostMs: 3000, statsMs: 80, pollMs: 40 };
     const net = withVideo(fakeNet()), world = {};
-    const CALLMOD = { ...CM, Phone: class extends CM.Phone { constructor(x) { super({ ...x, o: PO }); } } };
+    const CALLMOD = { ...CM, made: [], Phone: class extends CM.Phone { constructor(x) { CALLMOD.made.push(x.o); super({ ...x, o: PO }); } } };
     const pageOf = (name, peerName, { route = false, hist = false, ringback = false, standby = false, did = null } = {}) => {
       const P = { name, routeAsked: [], backs: [], rbSound: true, acs: [], R: { current: 'bluetooth', available: ['earpiece', 'speaker', 'bluetooth'], held: false }, did: did ?? `did:sigelo:z${name}00000000000000000000000000000000000000000`, lines: [], seq: 1, settings: { calls: true }, allow: {}, sent: [] };
       const peerDid = `did:sigelo:z${peerName}00000000000000000000000000000000000000000`;
@@ -8065,7 +9455,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         'GET /api/groups': () => ({ tier: { tier: 'free', groups: 3, members: 8, told: true }, groups: [], notices: [] }),
         ...cr,
       };
-      P.calls = [];
+      P.calls = []; P.routeSet = R;
       const r = new El('main'), b = new El('body'), iv = [], d = docOf(r);
       d.body = b;
       // A WebView's history (alice: pushState, back, popstate; the system Back as MainActivity does it), else none.
@@ -8089,9 +9479,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         // The phone app (alice) has a front and a back camera; bob's tab one.
         enumerateDevices: async () => (route ? [{ kind: 'videoinput' }, { kind: 'videoinput' }, { kind: 'audioinput' }] : [{ kind: 'videoinput' }]) } },
         // A standby's page asks its Phone for ICE_MS + PROXY_MS (kept here, the fast timers otherwise).
+        sigeloSession: SESSMOD,
+        sigeloStream: STREAMMOD,
         sigeloCall: standby ? { ...CM, Phone: class extends CM.Phone { constructor(x) { P.phoneO = x.o; super({ ...x, o: { ...PO, ...(x.o && { iceMs: PO.iceMs + x.o.iceMs - CM.ICE_MS }) } }); } } } : CALLMOD,
         localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } },
-        sigeloLocal: { ...sandbox.sigeloLocal, onChange() {}, mode: () => ({ kind: 'full' }), onRoute(fn) { P.onRoute = fn; },
+        sigeloLocal: { ...sandbox.sigeloLocal, onChange() {}, mode: () => ({ kind: 'full' }), onRoute(fn) { P.onRoute = fn; }, onCallAction(fn) { P.onCallAction = fn; }, onNetwork(fn) { P.onNetwork = fn; },
           async call(method, path, body) {
             P.calls.push([method, path]);
             const f = R[`${method} ${path.split('?')[0]}`];
@@ -8100,7 +9492,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
           } } };
       sb.globalThis = sb;
       vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sb);
-      P.sb = sb; P.root = r; P.body = b; P.K = kit(r); P.KB = kit(b);
+      P.sb = sb; P.root = r; P.body = b; P.K = kit(r); P.KB = kit(b); P.lis = lis;
       P.poll = async () => { await iv.find(([, ms]) => ms === 2000)[0](); await settle(); };
       P.screen = () => b.all().find((e) => e.className === 'callscreen');
       P.shows = (t) => { const s = P.screen(); return Boolean(s && !s.hidden && s.textContent.includes(t)); };
@@ -8195,6 +9587,36 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     net.fail();
     ok(await waitFor(() => { sawR.a ||= A.shows('Reconnecting…'); sawR.b ||= B.shows('Reconnecting…'); return sawR.a && sawR.b; }, 3000) || (sawR.a || sawR.b), 'calls: roaming: "Reconnecting…" on the call screen', `${A.screen()?.textContent} / ${B.screen()?.textContent}`);
     ok(await waitFor(() => A.shows('· Direct') && B.shows('· Direct')), 'calls: roaming: the restart connects, the call goes on');
+    // The page's network signal: the browser's offline, online and connection change and the shell's {ev:"network"} in one
+    // burst (a Wi-Fi join) → one signal after the quiet (debounced): the call screen "Reconnecting…" at once, the caller's
+    // ICE restart, the session checked (POST /api/sync {network}); then Direct again, the call never left the screen.
+    {
+      await sleep(400);
+      const fire = (P, ev) => { for (const f of P.lis.get(ev) ?? []) f({}); };
+      const rs = () => A.calls.filter(([, p]) => p === '/api/calls/restart').length, syncs = () => A.calls.filter(([, p]) => p === '/api/sync').length;
+      const f0 = A.sb.ui.netFired(), r0 = rs(), s0 = syncs();
+      // The debounce's timer is flushed by the test hook (netFlush) rather than waited for: what fires is the state's to say.
+      A.sb.navigator.onLine = false; fire(A, 'offline');
+      const offPending = A.sb.ui.netPending();
+      A.sb.ui.netFlush();
+      const offQuiet = A.sb.ui.netFired() === f0 && syncs() === s0 && !A.sb.ui.netPending();
+      A.sb.navigator.onLine = true;
+      net.roam();
+      let sawRec = false;
+      const wr = setInterval(() => { sawRec ||= A.shows('Reconnecting…'); }, 2);
+      fire(A, 'online'); A.onNetwork?.(); fire(A, 'online'); B.onNetwork?.();
+      const held = A.sb.ui.netPending() && A.sb.ui.netFired() === f0;
+      A.sb.ui.netFlush(); await settle();
+      sawRec ||= A.shows('Reconnecting…');
+      ok(offPending && offQuiet && held && typeof A.onNetwork === 'function' && A.sb.ui.netFired() === f0 + 1,
+        `network signal: offline alone does nothing; a burst of events (online, the shell's, online) held by the debounce, then one signal (${A.sb.ui.netFired() - f0})`);
+      const restarted = await waitFor(() => rs() >= r0 + 1, 5000), synced = await waitFor(() => syncs() >= s0 + 1, 5000);
+      await waitFor(() => sawRec, 2000);
+      clearInterval(wr);
+      ok(restarted && synced && sawRec && syncs() === s0 + 1, `network signal: the call screen "Reconnecting…", the caller's ICE restart (POST /api/calls/restart), the session checked once (POST /api/sync) (${[restarted, synced, sawRec, syncs() - s0]})`, `${A.screen()?.textContent}`);
+      ok(await waitFor(() => A.shows('· Direct') && B.shows('· Direct') && [...net.pcs].every(net.flowing), 4000) && A.line.view()?.state === 'active', 'network signal: the new path connects, the call screen as it was');
+      ok(CALLMOD.made.length >= 2 && CALLMOD.made.every((o) => o?.disconnectedMs === 0), 'the page\'s Phone restarts at a disconnected path at once (ui.js gives it disconnectedMs 0)', JSON.stringify(CALLMOD.made));
+    }
     await sleep(1100); await pollBoth();
     // Away from the call screen (0.1.23: no way to reach the rest of the app during a call): its Back goes to the chat,
     // the call runs on, the call bar on every screen (the time, Mute, Hang up), its tap back to the call; the system Back too.
@@ -8373,6 +9795,23 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(await waitFor(() => B.shows('alice declined')), 'calls: declined');
     B.sb.AudioContext = acWas;
     await sleep(1300); await pollBoth();
+    // One-tap ringing (the Android app, design/push.md §8): the ring's Answer in its notification ({ev:"call-action"}) opened the
+    // app; the page accepts that call as soon as it rings there, no second tap; Decline in the notification declines it.
+    {
+      await B.callBtn().click(); await settle();
+      const rung = await waitFor(() => A.line.current()?.state === 'incoming');
+      A.onCallAction?.({ action: 'answer', id: A.line.current()?.id });
+      const answered = await waitFor(() => A.shows('· Direct') && B.shows('· Direct'));
+      await B.cbtn('Hang up')?.click(); await settle();
+      await waitFor(() => A.screen()?.hidden === true && B.screen()?.hidden === true);
+      await sleep(1300); await pollBoth();
+      await B.callBtn().click(); await settle();
+      const rung2 = await waitFor(() => A.line.current()?.state === 'incoming');
+      A.onCallAction?.({ action: 'decline', id: A.line.current()?.id });
+      const declined = await waitFor(() => B.shows('alice declined'));
+      ok(typeof A.onCallAction === 'function' && rung && answered && rung2 && declined, `calls: the ring's Answer (the shell's call-action) accepts the call once it rings, no tap; its Decline declines it (${[rung, answered, rung2, declined]})`);
+      await sleep(1300); await pollBoth();
+    }
     // 2. Decline.
     await A.sb.ui.go('chat', B.did); await settle(); await A.poll();
     await A.callBtn().click(); await settle();
@@ -8481,6 +9920,175 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(await sbWait(() => SB.shows('alice declined') && SB.lines.at(-1)?.text === 'Declined'), 'declined: said on the standby\'s screen and in its chat');
       world[B.did] = B; SB.line.close();
     }
+    // ---- Paid sessions (design/video-sale.md §2, apps/contact/session.mjs; slice 5a): alice sells bob a 30-minute session,
+    // paid. Her session card in bob's chat: Start session → POST /api/sessions/start, then the chat's own Call (the ring goes
+    // as any ring); the timer strip above the call screen (the minutes left at the call's start less the connected seconds
+    // GET /api/calls gives), the notice at 5 minutes left, "Time is up" at zero with Add 15 min, the call never ended by it;
+    // the count posted at the end; after a drop "<m:ss> left · Call again"; End session; bob's card "Let alice call you".
+    {
+      const OID = '5e55'.repeat(4), SID = 'a1'.repeat(8), UNTIL = now() + 7 * 86400, R5 = [];
+      const lineOf_ = { entry: 'call30', title: 'Video session, 30 min', qty: 1, gross: '6000', total: '6000' };
+      const ord = (role, peer, name) => ({ id: OID, role, peer, name, settle: 'prepay', currency: 'EUR', total_gross: '6000', lines: [lineOf_], state: 'paid', chain: [], gate: { kind: 'session', open: true, minutes: 30, window_days: 7, refund: 'pro_rata', paid_at: now(), until: UNTIL }, invoice_doc: null, claim: null, agreement: 'd'.repeat(64), ag: null });
+      const SV = (x = {}) => ({ session: SID, role: 'seller', peer: B.did, name: 'bob', kind: 'session', order: OID, orders: [OID], minutes: 30, until: UNTIL, state: 'ready', used_s: 0, their_s: 0, left_s: 1800, live: null, closed: null, rang: 0, tie: false, last: null, add: { minutes: 15, gross: '3000', currency: 'EUR' }, ...x });
+      const SX = { a: { posts: [], sv: SV(), base: null }, b: { posts: [], sv: SV({ role: 'buyer', peer: A.did, name: 'alice', add: undefined, can_call: false, let: null }), base: null } };
+      for (const [P, k, o, peer] of [[A, 'a', ord('seller', B.did, 'bob'), B], [B, 'b', ord('buyer', A.did, 'alice'), A]]) {
+        Object.assign(P.routeSet, {
+          'GET /api/market/orders': () => ({ orders: [o], seq: 1, listings: [] }),
+          'GET /api/sessions': () => ({ sessions: [SX[k].sv], seq: 1 }),
+          'GET /api/sessions/live': () => ({ session: SX[k].base === null || !P.line.view() ? null : { ...SX[k].sv, live: { call: P.line.view().id, base_s: SX[k].base } } }),
+          ...Object.fromEntries(['start', 'used', 'add', 'close', 'let'].map((v) => [`POST /api/sessions/${v}`, (b) => { SX[k].posts.push([v, b]); P.seq++; if (v === 'let') { P.allow[peer.did] = true; SX[k].sv = { ...SX[k].sv, can_call: true, let: { until: UNTIL } }; } return v === 'start' ? { did: peer.did, session: SID, left_s: SX[k].sv.left_s } : { session: SX[k].sv }; }])),
+        });
+        P.lines.push({ n: ++P.seq, dir: k === 'a' ? 'out' : 'in', at: now(), iat: null, text: 'Session ready · 30 min', label: 'sigelo-session/0', status: k === 'a' ? 'sent' : null, code: null, detail: null, link: null, deal: { kind: 'session', id: OID } });
+      }
+      const card = (P) => P.root.all().filter((e) => e.attrs['data-deal'] === 'session').at(-1);
+      const cardBtn = (P, tx) => card(P)?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === tx);
+      const strip = (P) => P.body.all().find((e) => e.className === 'sessionstrip');
+      const stripOn = (P) => Boolean(strip(P) && !strip(P).hidden);
+      const stripTx = (P) => strip(P)?.textContent ?? '';
+      await sleep(1300); await pollBoth();
+      // The buyer's card first: who calls, "Let alice call you" while her calls are off here (bob switched them off above).
+      ok(B.allow[A.did] === false, 'bob\'s calls from alice: off (Chat info, above)');
+      await B.sb.ui.go('chats'); await settle(); await B.poll();
+      let tb = 0;
+      tb++; await B.root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-chat'] === A.did)?.click(); await settle(); await B.poll(); await B.poll();
+      ok(card(B)?.textContent.includes('alice calls you within the window') && cardBtn(B, 'Let alice call you')?.className === 'btn pri' && !cardBtn(B, 'Start session'), `the buyer's card: alice calls you; Let alice call you (her calls off here) (${card(B)?.textContent})`);
+      tb++; await cardBtn(B, 'Let alice call you').click(); await settle();
+      R5.push(['Let the seller call you', tb, 'Chats, the seller\'s chat, the session card, Let … call you', SX.b.posts.some(([v, b]) => v === 'let' && b.session === SID)]);
+      ok(SX.b.posts.some(([v, b]) => v === 'let' && b.session === SID) && await waitFor(() => card(B)?.textContent.includes('alice\'s calls ring here until') && !cardBtn(B, 'Let alice call you')), 'Let alice call you → POST /api/sessions/let {session}; the card then says until when her calls ring here');
+      // Chats → bob's chat → the session card.
+      await A.sb.ui.go('chats'); await settle(); await A.poll();
+      let taps5 = 0;
+      const rowB = A.root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-chat'] === B.did);
+      taps5++; await rowB?.click(); await settle(); await A.poll(); await A.poll();
+      ok(card(A)?.textContent.includes('Video session') && card(A).textContent.includes('30 min') && cardBtn(A, 'Start session')?.className === 'btn pri' && !cardBtn(A, 'End session'),
+        `the seller's session card: Video session, 30 min, until; Start session (primary), no End before anything was held (${card(A)?.textContent})`);
+      // Start session: start, then the ordinary ring.
+      SX.a.base = 302; SX.b.base = 302;
+      const ringsBefore = A.sent.filter((x) => x.typ === 'ring').length;
+      taps5++; await cardBtn(A, 'Start session').click(); await settle();
+      R5.push(['Start session', taps5, 'Chats, the buyer\'s chat, the session card, Start session', SX.a.posts.some(([v, b]) => v === 'start' && b.order === OID)]);
+      ok(SX.a.posts.at(-1)?.[0] === 'start' && SX.a.posts.at(-1)[1].order === OID && await waitFor(() => A.sent.filter((x) => x.typ === 'ring').length === ringsBefore + 1 && B.cbtn('Accept')),
+        'Start session: POST /api/sessions/start {order}, then the chat\'s own Call: the ring goes, bob\'s phone rings', JSON.stringify(SX.a.posts));
+      const ringNew = A.sent.filter((x) => x.typ === 'ring').at(-1);
+      ok(Object.keys(ringNew).sort().join() === 'attempt,exp,id,pad,sdp,text,typ' && JSON.stringify(ringNew).length === 8192, 'the session\'s ring: an ordinary ring, member for member, padded as any');
+      await B.cbtn('Accept').click(); await settle();
+      ok(await waitFor(() => A.shows('· Direct') && stripOn(A) && /^5:0[0-2] left/.test(stripTx(A))), `the strip above the call screen: the minutes left at the call's start, counting (${stripTx(A)})`, stripTx(A));
+      ok(strip(A)?.attrs.role === 'region' && strip(A).all().some((e) => e.attrs.role === 'timer' && e.attrs['aria-live'] === 'off') && strip(A).all().some((e) => e.attrs['aria-live'] === 'polite'), 'the strip: a region, its time a timer not read out each second, its notices said once (polite)');
+      ok(await waitFor(() => strip(A)?.attrs['data-phase'] === 'notice' && stripTx(A).includes('5 minutes left')), `at 5 minutes left: the notice (${stripTx(A)})`);
+      ok(stripOn(B) && /left/.test(stripTx(B)) && !B.body.all().find((e) => e.className === 'sessionstrip')?.all().some((e) => e.tagName === 'BUTTON'), 'the buyer\'s strip too, without Add 15 min');
+      await A.cbtn('Hang up').click(); await settle();
+      ok(await waitFor(() => SX.a.posts.some(([v, b]) => v === 'used' && b.session === SID && /^[0-9a-f]{32}$/.test(b.call) && b.connected_s >= 2) && !stripOn(A)), 'the call ended: its count posted (POST /api/sessions/used {session, call, connected_s}), the strip gone', JSON.stringify(SX.a.posts));
+      await sleep(1300); await pollBoth();
+      // The soft end: at zero "Time is up", Add 15 min (the seller), the call goes on.
+      SX.a.base = 1; SX.b.base = 1;
+      await cardBtn(A, 'Start session').click(); await settle();
+      ok(await waitFor(() => B.cbtn('Accept')), 'Start session again: bob rings');
+      await B.cbtn('Accept').click(); await settle();
+      ok(await waitFor(() => strip(A)?.attrs['data-phase'] === 'up' && stripTx(A).includes('Time is up') && stripTx(A).startsWith('0:00 left')), `at zero: "Time is up" (${stripTx(A)})`);
+      const addB = () => strip(A)?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Add 15 min for €30.00');
+      ok(addB()?.className.includes('pri'), 'the seller\'s strip at zero: Add 15 min for €30.00');
+      await sleep(1600); await pollBoth();
+      ok(A.line.view()?.state === 'active' && B.line.view()?.state === 'active' && !A.sent.some((x, i) => x.typ === 'end' && i > A.sent.indexOf(A.sent.filter((y) => y.typ === 'ring').at(-1))), 'soft end: past zero the call goes on, nothing ended by the app');
+      await addB().click(); await settle();
+      ok(SX.a.posts.some(([v, b]) => v === 'add' && b.session === SID), 'Add 15 min → POST /api/sessions/add {session} (a new order of the same listing, for bob to pay)');
+      await B.cbtn('Hang up').click(); await settle();
+      ok(await waitFor(() => A.line.view()?.state === 'ended' && !stripOn(A) && !stripOn(B)), 'bob hangs up: the strips go');
+      // After a drop: "<m:ss> left · Call again"; End session.
+      SX.a.sv = SV({ used_s: 100, left_s: 1700, last: { call: 'c'.repeat(32), state: 'lost', secs: 100 } }); A.seq++; await A.poll(); await A.poll();
+      ok(card(A)?.textContent.includes('28:20 left · Call again') && cardBtn(A, 'Call again')?.className === 'btn pri' && cardBtn(A, 'End session'), `after a drop: "28:20 left · Call again", Call again, End session (${card(A)?.textContent})`);
+      await cardBtn(A, 'End session').click(); await settle();
+      const sh = () => A.body.all().find((e) => /\bsheet\b/.test(e.className ?? ''));
+      ok(A.root.textContent.includes('End the session?') || A.body.textContent.includes('End the session?'), 'End session: asked first');
+      const endBtn = [...A.root.all(), ...A.body.all()].find((e) => e.tagName === 'BUTTON' && e.textContent === 'End session' && e.parentNode?.attrs?.['data-session-end'] !== undefined);
+      await endBtn?.click(); await settle();
+      ok(SX.a.posts.some(([v, b]) => v === 'close' && b.session === SID && b.reason === 'done'), 'End session → POST /api/sessions/close {reason: done}', JSON.stringify(SX.a.posts.at(-1)));
+      void sh;
+      if (process.env.SIGELO_REACH) console.log(R5.map(([f, n, p, v]) => `| ${f} | ${n} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(R5.length === 2 && R5.every(([, n, , v]) => v && n <= 3), `reachability: Start session and Let … call you within 3 taps of Chats (${R5.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+      for (const P of [A, B]) { P.lines.splice(0, P.lines.length, ...P.lines.filter((m) => !m.deal)); for (const k of ['GET /api/market/orders', 'GET /api/sessions', 'GET /api/sessions/live']) delete P.routeSet[k]; P.seq++; }
+      await sleep(1300); await pollBoth();
+    }
+    // ---- A live stream to a handful of viewers (design/video-sale.md §2b, apps/contact/stream.mjs; slice 5b): alice sells
+    // bob a seat. Her seat card: Go live (the camera busy while a call is on: said, nothing captured), the stream screen (the
+    // count, the viewers, Mute, End; the timer strip); bob's card: Watch, the viewer's screen (the video, a chat line sent as an
+    // ordinary message to alice, Leave); End: "The stream ended" at bob's.
+    {
+      const STM = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'stream.mjs')).href);
+      const OID2 = '57ea'.repeat(4), SEAT = 'be'.repeat(8), UNTIL2 = now() + 7 * 86400, R6 = [];
+      const seatOf = (role, peer, name) => ({ session: SEAT, role, peer, name, kind: 'stream', order: OID2, orders: [OID2], minutes: 30, until: UNTIL2, state: 'ready', used_s: 0, their_s: 0, left_s: 1800, live: null, closed: null, rang: 0, tie: false, last: null });
+      const ordS = (role, peer, name) => ({ id: OID2, role, peer, name, settle: 'prepay', currency: 'EUR', total_gross: '1500', lines: [{ entry: 'live1', title: 'Live class, 30 min', qty: 1, gross: '1500', total: '1500' }], state: 'paid', chain: [],
+        gate: { kind: 'stream', open: true, minutes: 30, window_days: 7, viewers: 6, refund: 'pro_rata', paid_at: now(), until: UNTIL2 }, invoice_doc: null, claim: null, agreement: 'e'.repeat(64), ag: { body: { entry: 'live1' } } });
+      const hosts = {}, noop = { streamUsed: async () => {}, close: async () => {} }, said6 = { a: [], b: [] };
+      const TS = STM.makeStreams({ send: (to, c) => { const x = JSON.parse(JSON.stringify(c)); setTimeout(() => void hosts[to]?.take({ from: A.did, label: STM.STREAM_LABEL, content: x }), 2); }, sessions: { ...noop, list: () => ({ sessions: [seatOf('seller', B.did, 'bob')] }) },
+        deals: { view: () => ({ ag: { body: { entry: 'live1' } } }) }, busy: () => A.line.current() !== null, nameOf: () => 'bob' });
+      const TV = STM.makeStreams({ send: (to, c) => { const x = JSON.parse(JSON.stringify(c)); setTimeout(() => void hosts[to]?.take({ from: B.did, label: STM.STREAM_LABEL, content: x }), 2); }, sessions: { ...noop, list: () => ({ sessions: [seatOf('buyer', A.did, 'alice')] }) }, nameOf: () => 'alice' });
+      hosts[B.did] = TV; hosts[A.did] = TS;
+      for (const [P, T, o, k] of [[A, TS, ordS('seller', B.did, 'bob'), 'a'], [B, TV, ordS('buyer', A.did, 'alice'), 'b']]) {
+        Object.assign(P.routeSet, STM.streamRoutes({ T, changed: () => { P.seq++; } }), {
+          'GET /api/market/orders': () => ({ orders: [o], seq: 1, listings: [] }),
+          'GET /api/sessions': () => ({ sessions: [seatOf(o.role, o.peer, o.name)], seq: 1 }),
+          'POST /api/send': (b) => { said6[k].push(b); return { n: 99, at: now(), kind: 'out', did: b.to, text: b.text, status: 'sent' }; },
+        });
+        P.lines.push({ n: ++P.seq, dir: k === 'a' ? 'out' : 'in', at: now(), iat: null, text: 'Seat ready · 30 min', label: 'sigelo-session/0', status: k === 'a' ? 'sent' : null, code: null, detail: null, link: null, deal: { kind: 'session', id: OID2 } });
+      }
+      const card = (P) => P.root.all().filter((e) => e.attrs['data-deal'] === 'session').at(-1);
+      const cardBtn = (P, tx) => card(P)?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === tx);
+      const btnOf = (P, tx) => P.root.all().find((e) => e.tagName === 'BUTTON' && e.textContent === tx);
+      const strip = (P) => P.body.all().find((e) => e.className === 'sessionstrip');
+      // Toasts as said (this harness's timers are short: a toast is gone at once): the toasts region's appends kept.
+      for (const P of [A, B]) { const tl = P.body.all().find((e) => e.className === 'toasts'); if (tl && !P.toasted) { P.toasted = []; const ap = tl.append.bind(tl); tl.append = (...x) => { for (const y of x) P.toasted.push(y.textContent); return ap(...x); }; } }
+      const toastOf = (P, tx) => (P.toasted ?? []).includes(tx);
+      await sleep(1300); await pollBoth();
+      await A.sb.ui.go('chats'); await settle(); await A.poll();
+      let t6 = 0;
+      t6++; await A.root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-chat'] === B.did)?.click(); await settle(); await A.poll(); await A.poll();
+      ok(card(A)?.textContent.includes('Live stream') && card(A).textContent.includes('bob has a seat; go live within the window') && cardBtn(A, 'Go live')?.className === 'btn pri', `the seller's seat card: Live stream, Go live (${card(A)?.textContent})`);
+      // The camera busy: a call going on (Go live tapped while it rings).
+      const pcs0 = net.made, toasts6 = (P) => P.toasted ?? [];
+      const goBtn = cardBtn(A, 'Go live');
+      await A.callBtn().click(); await settle();
+      ok(await until(() => ['ringing', 'calling'].includes(A.line.view()?.state), 3000), 'a call going on at alice\'s');
+      const made1 = net.made;
+      await goBtn?.click(); await settle();
+      ok(toastOf(A, 'The camera is busy with a call: go live once it ends.') && A.view() === 'chat' && net.made === made1, `Go live during a call: "The camera is busy with a call: go live once it ends.", no stream screen, nothing captured (${JSON.stringify([toasts6(A), A.view(), net.made - made1, pcs0])})`);
+      await A.cbtn('Cancel')?.click(); await settle();
+      ok(await waitFor(() => A.line.view()?.state === 'ended' || !A.line.view()), 'the call cancelled');
+      await sleep(1300); await pollBoth();
+      if (A.view() !== 'chat') { await A.sb.ui.go('chat', B.did); await settle(); await A.poll(); }
+      t6 = 2; await cardBtn(A, 'Go live')?.click(); await settle(); await sleep(200); await settle();
+      const count = () => A.root.all().find((e) => e.attrs['data-stream-count'] !== undefined)?.textContent ?? '';
+      R6.push(['Go live (the stream screen)', t6, 'Chats, the viewer\'s chat, the seat card, Go live', A.view() === 'stream-live']);
+      ok(await waitFor(() => A.view() === 'stream-live' && count() === '0 watching · 1 seat' && btnOf(A, 'Mute') && btnOf(A, 'End')), `Go live: the stream screen, its count, Mute, End (${count()})`, A.root.textContent.slice(0, 300));
+      ok(A.root.all().some((e) => e.tagName === 'LI' && e.attrs['data-viewer'] && e.textContent.includes('bob')) && TS.view().mine?.seats === 1, 'the viewers listed (bob, not here yet); one send-only connection made');
+      // bob: Watch.
+      await B.sb.ui.go('chats'); await settle(); await B.poll();
+      let tw = 0;
+      tw++; await B.root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-chat'] === A.did)?.click(); await settle(); await B.poll(); await B.poll();
+      ok(await waitFor(() => cardBtn(B, 'Watch')?.className === 'btn pri' && card(B).textContent.includes('alice is live now')), `the viewer's card: alice is live now, Watch (${card(B)?.textContent})`);
+      tw++; await cardBtn(B, 'Watch').click(); await settle();
+      R6.push(['Watch (the viewer\'s screen)', tw, 'Chats, the seller\'s chat, the seat card, Watch', B.view() === 'stream-watch']);
+      const who = () => B.root.all().find((e) => e.className === 'streamcount')?.textContent ?? '';
+      ok(await waitFor(() => B.view() === 'stream-watch' && who() === 'alice · live' && count() === '1 watching · 1 seat'), `watching: bob's screen "alice · live", alice's count 1 (${who()} / ${count()})`);
+      ok(B.root.all().some((e) => e.tagName === 'VIDEO' && e.attrs['aria-label'] === 'The live stream') && btnOf(B, 'Leave')?.className.includes('danger'), 'the viewer\'s screen: the video, Leave');
+      ok(await waitFor(() => strip(A) && !strip(A).hidden && /^\d+:\d\d left/.test(strip(A).textContent)), `the same timer strip on the stream screen (${strip(A)?.textContent})`);
+      // The chat line: an ordinary message to alice.
+      const lineIn = B.root.all().find((e) => e.tagName === 'INPUT' && e.attrs['aria-label'] === 'Message' && e.parentNode?.attrs?.['data-stream-chat'] !== undefined);
+      lineIn.value = 'Show the left hand again?'; fire(lineIn, 'input'); await btnOf(B, 'Send').click(); await settle();
+      ok(await waitFor(() => JSON.stringify(said6.b.at(-1)) === JSON.stringify({ to: A.did, text: 'Show the left hand again?' }) && toastOf(B, 'Sent to alice')), `the chat line: POST /api/send to alice (an ordinary message), "Sent to alice" (${JSON.stringify([said6.b, toasts6(B), Boolean(lineIn)])})`);
+      await btnOf(A, 'Mute').click(); await settle();
+      ok(btnOf(A, 'Unmute')?.attrs['aria-pressed'] === 'true', 'Mute: pressed, the button says Unmute');
+      await btnOf(A, 'End').click(); await settle();
+      const endSheet = [...A.root.all(), ...A.body.all()].filter((e) => e.tagName === 'BUTTON' && e.textContent === 'End').at(-1);
+      ok(A.body.textContent.includes('End the stream?') || A.root.textContent.includes('End the stream?'), 'End: asked first');
+      await endSheet.click(); await settle();
+      ok(await waitFor(() => B.root.textContent.includes('The stream ended') && btnOf(B, 'Back to the chat')) && !TS.active(), 'End: bob\'s screen says "The stream ended", Back to the chat; nothing live at alice\'s');
+      ok(!strip(A) || strip(A).hidden, 'the strip gone with the stream');
+      await btnOf(B, 'Back to the chat').click(); await settle();
+      if (process.env.SIGELO_REACH) console.log(R6.map(([f, n, p, v]) => `| ${f} | ${n} | ${p} | ${v ? 'ok' : 'FAIL'} |`).join('\n'));
+      ok(R6.length === 2 && R6.every(([, n, , v]) => v && n <= 3), `reachability: Go live and Watch within 3 taps of Chats (${R6.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+      for (const P of [A, B]) { P.lines.splice(0, P.lines.length, ...P.lines.filter((m) => !m.deal)); for (const k of ['GET /api/market/orders', 'GET /api/sessions', 'POST /api/send']) delete P.routeSet[k]; P.seq++; }
+      await sleep(1300); await pollBoth();
+    }
     for (const P of [A, B]) P.line.close();
   }
   // ---- Storage (design/storage.md, UI-API.md "Storage"): Settings → Storage (totals by kind, Free space…, the rules, the chats
@@ -8493,18 +10101,28 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const ST_ = { rules: { days: 0, cap: 0 }, keep: 'rules' };
     const mediaOf = () => ({ photos: 8e8, camera: 1e8, videos: 2e8, voice: 5e7, music: 0, gifs: 0, files: 4.8e7, other: 0 });
     const chatOut = () => ({ did: bo.did, name: bo.name, total: 9e8, messages: 1e6, media: mediaOf(), files: 12, freed: 1, keep: ST_.keep, both: bo.both ?? 'off' });
+    // A group of contacts (design/storage.md §2): its row and screen, a stub of bo's photo in its chat (Get again, then Ask bo).
+    const TRIP = 'f'.repeat(32), TMID = '7'.repeat(16), groupOut = () => ({ gid: TRIP, name: 'Trip', home: false, total: 3e8, messages: 5e5, media: { ...mediaOf(), photos: 2e8, camera: 0, videos: 0, voice: 0, files: 9.95e7 }, files: 4, freed: 1, keep: ST_.gkeep ?? 'rules' });
+    const tripMsg = { mid: TMID, re: null, from: bo.did, name: 'bo', role: 'human', tier: null, mine: false, operator: false, note: null, text: 'Photo', mentions: [], mentioned: false, via: null, at: now() - 100,
+      photo: { type: 'image/jpeg', data: '/9j/', w: 4, h: 3, sha256: 'e'.repeat(64), size: 3_000_000, name: 'beach.jpg' }, freed: now() - 50, freed_file: { name: 'beach.jpg', size: 3_000_000, sha256: 'e'.repeat(64), kind: 'photos' }, again_from: { did: bo.did, name: 'bo' }, get_again: null };
+    const groupsWas = GR.groups.slice();
+    GR.groups.push({ gid: TRIP, name: 'Trip', status: 'member', ver: 1, brake: 20, creator: ME, mine: true, run: 0, unread: 0, quiet: false, last: null, notify: false, notifications: 'on', picture: null,
+      members: [{ did: ME, name: 'me', role: 'human', me: true, contact: false }, { did: bo.did, name: 'bo', role: 'human', me: false, contact: true }] });
+    GR.history[TRIP] = [tripMsg]; bump();
     const was = Object.fromEntries(Object.keys(routes).filter((k) => k.includes('/api/storage')).map((k) => [k, routes[k]]));
     Object.assign(routes, {
-      'GET /api/storage': () => ({ can_free: true, standby: false, here: { total: 1.2e9, messages: 2e6, media: mediaOf(), groups: 0 }, chats: [chatOut()], rules: { ...ST_.rules }, last: null,
+      'GET /api/storage': () => ({ can_free: true, standby: false, here: { total: 1.2e9, messages: 2e6, media: mediaOf(), groups: 0 }, chats: [chatOut()], groups: [groupOut()], rules: { ...ST_.rules }, last: null,
         both: (bo.both ?? 'off') === 'off' ? [] : [{ did: bo.did, name: bo.name, state: bo.both }] }),
       'GET /api/storage/chat': () => chatOut(),
-      'POST /api/storage/free': (b) => ({ where: b.where, chat: b.contact ?? null, files: 3, freed: 1.2e9 }),
+      'GET /api/storage/group': () => groupOut(),
+      'POST /api/storage/free': (b) => ({ where: b.where, chat: b.contact ?? null, ...(b.group && { group: b.group }), files: 3, freed: 1.2e9 }),
       'POST /api/storage/delete': (b) => (b.where === 'everywhere' && bo.both !== 'on' ? { __error: { check: 'both_off', message: 'Delete for both is not on' } } : { where: b.where, chat: b.contact, deleted: b.n?.length ?? 5, freed: 0 }),
       'POST /api/storage/rules': (b) => { Object.assign(ST_.rules, b); return { rules: { ...ST_.rules } }; },
-      'POST /api/storage/keep': (b) => { ST_.keep = b.keep; return { chat: b.contact, keep: b.keep }; },
+      'POST /api/storage/keep': (b) => { if (b.group) { ST_.gkeep = b.keep; return { group: b.group, keep: b.keep }; } ST_.keep = b.keep; return { chat: b.contact, keep: b.keep }; },
       'POST /api/storage/both': (b) => { bo.both = { propose: 'mine', accept: 'on', decline: 'off', off: 'off' }[b.do]; return { contact: b.contact, both: bo.both }; },
       // Get again (design/storage.md §6): my devices first (devices_asked), the contact only by where: contact.
       'POST /api/storage/again': (b) => {
+        if (b.group) { tripMsg.get_again = b.where === 'contact' ? 'asked' : 'devices_asked'; bump(); return b.where === 'contact' ? { state: 'asked', from: 'bo' } : { state: 'devices_asked' }; }
         const m = MSGS[bo.did].find((x) => x.n === b.n);
         if (b.where === 'contact') { m.get_again = 'asked'; delete m.get_again_silent; return { state: 'asked', from: bo.name }; }
         m.get_again = 'devices_asked'; sandbox.seq += 1; return { state: 'devices_asked' };
@@ -8605,6 +10223,37 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         'Also delete the messages: the chat\'s three scopes; everywhere greyed with its hint (consent not on)');
       await tap(by('data-clear', 'all'), 'Clear on all my devices');
       reached('Also delete the messages: on all my devices', 'Me, Settings, Storage, bo, Free space…, Also delete the messages…, Clear on all my devices', posted('/api/storage/delete', (b) => b.where === 'all' && b.contact === bo.did && b.n === undefined));
+      // A group: Settings → Storage → its row (its breakdown), Free space… (bytes only: here or all my devices, never the
+      // messages), its own rule; then its chat's stub: Get again from my devices, then Ask bo (its sender), confirmed.
+      await toSettings(); await tap(by('data-set-storage', ''), 'Storage');
+      const gRow = by('data-sto-group', TRIP);
+      ok(has('Group chats') && gRow?.textContent.includes('Trip') && gRow.textContent.includes('300 MB') && gRow.textContent.includes('4 files'), `Storage: a Group chats section, Trip with its size and files (${gRow?.textContent})`);
+      await tap(gRow, 'Trip\'s storage');
+      reached('A group\'s storage', 'Me, Settings, Storage, Trip', h1() === 'Storage' && by('data-sto-group-total', String(3e8)) !== undefined && by('data-sto-kind', 'photos') && has('The group\'s messages stay, for you and for everyone in it.'));
+      await tap(btn('Free space…'), 'Free space… (group)');
+      ok(sh1() === 'Free space in this group' && sbtnT(/^Free 300 MB on this (phone|computer)$/) && sbtnT(/^Free on all my devices$/) && !sbtnT(/Also delete the messages/) && !sheet().textContent.includes('everywhere')
+        && sheet().textContent.includes('The messages stay for everyone'), `a group's Free space: here and on all my devices, bytes only, the messages stay for everyone (${sheet()?.textContent})`);
+      await tap(sbtnT(/^Free on all my devices$/), 'Free on all my devices (group)');
+      reached('Free a group on all my devices', 'Me, Settings, Storage, Trip, Free space…, Free on all my devices', posted('/api/storage/free', (b) => b.where === 'all' && b.group === TRIP && b.contact === undefined));
+      await tap(sbtnT(/^Done$/), 'Done');
+      const gk = sel('Keep this group\'s media');
+      taps++; gk.value = '7'; fire(gk, 'change'); await settle(); await poll();
+      reached('A group\'s own rule (7 days)', 'Me, Settings, Storage, Trip, Keep this group\'s media', posted('/api/storage/keep', (b) => b.group === TRIP && b.keep === 7));
+      await tap(root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.includes('Open the group')), 'Open the group');
+      const gst = by('data-freed-mid', TMID);
+      ok(h1() !== 'Storage' && gst?.textContent.includes('Photo') && /Removed from this (phone|computer)/.test(gst.textContent) && gst.textContent.includes('3.0 MB'), `the group's stub: Photo, removed, its size (${gst?.textContent})`);
+      await tap(gst.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Get again'), 'Get again (group)');
+      reached('Get again in a group: my devices', 'Me, Settings, Storage, Trip, Open the group, Get again', posted('/api/storage/again', (b) => b.group === TRIP && b.mid === TMID && b.where === undefined));
+      await poll(); await settle();
+      ok(by('data-freed-mid', TMID)?.all().find((e) => e.attrs['data-again-st'] === 'devices_asked')?.textContent === 'Asking your other devices…', 'the group\'s stub: asking my devices, drawn again at once');
+      Object.assign(tripMsg, { get_again: 'devices_none' }); bump();
+      await fromStart(); await tap(root.all().find((e) => e.attrs['data-chat'] === TRIP), 'Trip');
+      const gAsk = by('data-freed-mid', TMID)?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask bo');
+      ok(by('data-freed-mid', TMID)?.textContent.includes('No copy on your devices') && gAsk, 'none on my devices: Ask bo (the message\'s sender)');
+      await tapAsk(gAsk, 'Ask bo (group)');
+      ok(sh1() === 'Ask bo for it again?' && sheet().textContent.includes('bo sees your request for beach.jpg'), 'Ask bo in a group: the same confirm');
+      await tap(sbtnT(/^Ask bo$/), 'Ask bo (confirm, group)');
+      reached('Get again in a group: ask its sender', 'Chats, Trip, Ask bo, Ask bo', posted('/api/storage/again', (b) => b.group === TRIP && b.mid === TMID && b.where === 'contact'));
       // The chat: the stub and Get again; the request card; the proposal line.
       await openChat();
       const stub = by('data-freed', '91');
@@ -8703,15 +10352,389 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         ok(sLine?.textContent.includes('bo asks to turn on Delete for both') && sLine.textContent.includes('Answer on laptop') && !sLine.all().some((e) => e.tagName === 'BUTTON')
           && sCard?.textContent.includes('bo asks for plan.pdf again') && sCard.textContent.includes('Answer on laptop') && !sCard.all().some((e) => e.tagName === 'BUTTON'),
           `a standby: the mirrored proposal and Get again request shown, "Answer on laptop", no buttons (${sLine?.textContent} | ${sCard?.textContent})`);
+        // A standby's stub: Ask bo works here too (the seat sends the request); the confirm stays here and says so.
+        MSGS[bo.did].push({ n: 96, dir: 'in', at: t0 + 6, iat: t0 + 6, text: 'file deck.pdf', label: 'sigelo-file/0', ...base, file: { name: 'deck.pdf', size: 2000, sha256: 'd'.repeat(64), via: 'relay', transfer: null }, freed: t0 + 7, get_again: 'devices_none' });
+        sandbox.seq += 1;
+        await openChat();
+        const sAsk = by('data-freed', '96')?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Ask bo');
+        ok(sAsk && !by('data-freed', '96').textContent.includes('on laptop'), `a standby's stub: Ask bo here (${by('data-freed', '96')?.textContent})`);
+        await tapAsk(sAsk, 'Ask bo (standby)');
+        ok(sh1() === 'Ask bo for it again?' && sheet().textContent.includes('laptop sends it for you.'), `the standby's confirm: here, and says the seat sends it (${sheet()?.textContent})`);
+        const sNow = calls.length;
+        await tap(sbtnT(/^Ask bo$/), 'Ask bo (confirm, standby)');
+        reached('Get again on a standby: ask the contact through the seat', 'Chats, bo, Ask bo, Ask bo (a standby)', calls.slice(sNow).some(([m, x, b]) => m === 'POST' && x === '/api/storage/again' && b?.n === 96 && b.where === 'contact'));
       } finally { delete sandbox.standby; MSGS[bo.did] = seatMsgs; sandbox.seq += 1; }
       ok(REACH.every(([, , , v]) => v), `Storage walk: every action reachable (${REACH.filter(([, , , v]) => !v).map(([f]) => f).join(', ') || 'all'})`);
       if (process.env.SIGELO_REACH) for (const [f, n, p] of REACH) console.log(`REACH | ${f} | ${n} | ${p}`);
     } finally {
       MSGS[bo.did] = msgsWas; delete bo.both;
+      GR.groups.splice(0, GR.groups.length, ...groupsWas); delete GR.history[TRIP]; bump();
       for (const k of Object.keys(routes)) if (k.includes('/api/storage')) delete routes[k];
       Object.assign(routes, was);
     }
   }
+  // ---- Topics (design/topics.md §4, UI-API.md "Topics"): the Chats list with a row per topic, the topic list from a picture
+  // (Contacts, a chat's header), New topic (a person's; my agent's with its folder and model), their older app, a proposal's
+  // Create and No, the Archive (a closed topic reopened back to Chats, hold → Archive on a chat), topic settings (rename, close,
+  // delete), a topic's notification at its own level; walked by taps from the first screen: the reachability table.
+  {
+    const TID = 'plans2', TRIP = 'trip22', P1 = 'propa2', P2 = 'propb2', HOME = '/home/op';
+    const topic = (id, name, icon, o = {}) => ({ id, name, icon, by: 'me', created: now() - 900, state: 'open', unread: 0, last: null, notify: true, notifications: 'on', notifications_set: null, archived: false, busy: false, seen_upto: null, ...o });
+    const tia = person('tia', { topic_peer: true, unread: 3, unread_general: 1, last: { dir: 'in', text: 'see you', at: now() - 400, status: null }, archived: false,
+      topics: [topic(TID, 'Plans', '🍕', { by: 'them', unread: 2, last: { dir: 'in', text: 'the hut is booked', at: now() - 200, status: null } }),
+        topic(TRIP, 'Trip', '', { state: 'closed', archived: true, last: { dir: 'out', text: 'done', at: now() - 5000, status: 'seen' } })] });
+    const olf = person('olf', { topic_peer: false, unread_general: 0, topics: [], archived: false, last: { dir: 'in', text: 'hi', at: now() - 7000, status: null } });
+    const kit = person('kit', { did: 'did:sigelo:zKit000000000000000000000000000000000000000000', tier: 'own', ours: true, presence: 'own', kind: 'agent', kind_set: false, online: true, topic_peer: true, unread_general: 0, topics: [], archived: false,
+      last: { dir: 'in', text: 'proposal', at: now() - 100, status: null },
+      host: { at: now(), fields: [{ key: 'model', value: 'opus', options: [{ value: '', label: 'Default' }, { value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }] }, { key: 'effort', value: 'high', options: [{ value: 'high', label: 'High' }, { value: 'low', label: 'Low' }] }],
+        session: { folder: `${HOME}/site`, home: HOME, root: HOME, started: now() - 600, resumed: false, login: { state: 'signed_in', here: true } } } });
+    const cyT = G_.contacts.find((c) => c.name === 'cy');
+    G_.contacts.push(tia, olf); G_.mine.push(kit);
+    const base = { status: null, code: null, detail: null, link: null, iat: null };
+    const line = (n, dir, card, text = '') => ({ n, dir, at: now() - 300 + n, text, label: 'sigelo-topic/0', ...base, topic_card: card });
+    MSGS[`${tia.did}#${TID}`] = [line(1, 'in', { do: 'new' }), { n: 2, dir: 'in', at: now() - 200, text: 'the hut is booked', label: '', ...base }];
+    MSGS[`${tia.did}#${TRIP}`] = [{ n: 3, dir: 'out', at: now() - 5000, text: 'done', label: '', ...base, status: 'seen' }, line(4, 'out', { do: 'close' })];
+    MSGS[kit.did] = [line(5, 'in', { do: 'propose', id: P1, name: 'Invoices', icon: '💰', folder: `${HOME}/books`, state: 'asked' }), line(6, 'in', { do: 'propose', id: P2, name: 'Spam', icon: '', state: 'asked' })];
+    const ofDid = (d) => [...G_.mine, ...G_.contacts].find((x) => x.did === d);
+    const T_ = { n: 0, sends: [] }, routesWas = {};
+    const own = (k, f) => { routesWas[k] = routes[k]; routes[k] = f; };
+    const tOf = (b) => ofDid(b.contact)?.topics.find((x) => x.id === b.topic);
+    const live = () => { sandbox.seq += 1; };
+    const msgsWas = routes['GET /api/messages'], notifyWas = routes['POST /api/notify'], readWas = routes['POST /api/read'];
+    own('GET /api/messages', (b, path) => { const tid = /[?&]topic=([a-z2-7]{6})/.exec(path)?.[1]; if (!tid) return msgsWas(b, path); const d = decodeURIComponent(/contact=([^&]+)/.exec(path)[1]), ms = MSGS[`${d}#${tid}`] ?? [], u = ofDid(d)?.topics.find((y) => y.id === tid)?.unread ?? 0;
+      return { seq: 1, unread_from: u ? ms.filter((m) => m.dir === 'in').at(-u)?.n ?? null : null, messages: ms }; });
+    own('POST /api/notify', (b) => { if (!String(b.chat).includes('#')) return notifyWas(b); const [d, id] = String(b.chat).split('#'), x = ofDid(d).topics.find((y) => y.id === id); x.notifications = b.level === 'default' ? ofDid(d).notifications ?? 'on' : b.level; x.notifications_set = b.level === 'default' ? null : b.level; x.notify = x.notifications === 'on'; live(); return { chat: b.chat, notify: x.notify, notifications: x.notifications, notifications_set: x.notifications_set }; });
+    own('POST /api/read', (b) => { if (b.topic === undefined) return readWas(b); READS.push(b); tOf(b).unread = 0; live(); return { chat: `${b.contact}#${b.topic}`, moved: true }; });
+    own('POST /api/send', (b) => { T_.sends.push(b); return { n: 90 + T_.sends.length, at: now(), kind: 'out', did: b.to, id: 'x', text: b.text, status: 'sent' }; });
+    own('POST /api/topics', (b) => { if (T_.wait) return { waiting: true, rid: 'abcdefgh12', via: 'phone A' }; const c = ofDid(b.contact), id = `nw${'abcdefgh'[T_.n++]}xy2`; c.topics.unshift(topic(id, b.name, b.icon ?? '')); live(); return { topic: c.topics[0], peer: c.topic_peer === true }; });
+    own('POST /api/topics/rename', (b) => { const x = tOf(b); if (b.name !== undefined) x.name = b.name; if (b.icon !== undefined) x.icon = b.icon; live(); return { topic: x }; });
+    own('POST /api/topics/close', (b) => { const x = tOf(b); x.state = 'closed'; x.archived = true; live(); return { topic: x }; });
+    own('POST /api/topics/reopen', (b) => { const x = tOf(b); x.state = 'open'; x.archived = false; live(); return { topic: x }; });
+    own('POST /api/topics/delete', (b) => { const c = ofDid(b.contact); c.topics = c.topics.filter((y) => y.id !== b.topic); live(); return { deleted: true, contact: b.contact, topic: b.topic, messages: 2 }; });
+    own('POST /api/topics/answer', (b) => { const m = MSGS[b.contact].find((x) => x.topic_card?.id === b.topic); m.topic_card.state = b.accept ? 'made' : 'declined'; if (b.accept) ofDid(b.contact).topics.unshift(topic(b.topic, m.topic_card.name, m.topic_card.icon)); live(); return b.accept ? { topic: ofDid(b.contact).topics[0] } : { declined: true, contact: b.contact, topic: b.topic }; });
+    own('POST /api/archive', (b) => { const c = ofDid(b.contact); if (b.topic) c.topics.find((y) => y.id === b.topic).archived = b.on; else c.archived = b.on; live(); return { chat: b.topic ? `${b.contact}#${b.topic}` : b.contact, contact: b.contact, topic: b.topic ?? null, archived: b.on }; });
+    own('GET /api/search', (b, path) => { T_.searched = path; return { hits: [] }; });
+    const REACH = [];
+    let taps = 0;
+    const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; await el.click(); await settle(); await poll(); await settle(); };
+    const tapAsk = async (el, what) => { if (!el) throw new Error(`no ${what} to tap (at ${h1()})`); taps++; void el.click(); await settle(); await settle(); };
+    const fromStart = async () => { taps = 0; sandbox.ui.home('chats'); await settle(); await poll(); await settle(); };
+    const reached = (feature, path, okv) => { REACH.push([feature, taps, path, okv]); ok(okv, `reachability: ${feature} in ${taps} taps from Chats (${path}) (${h1()})`); };
+    const by = (attr, v) => root.all().find((e) => e.attrs[attr] === v);
+    const titleOf = (el) => el?.all().find((e) => e.tagName === 'B')?.textContent;
+    const scr = () => root.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'];
+    const posted = (p, f = () => true) => calls.some(([m, x, b]) => m === 'POST' && x === p && f(b ?? {}));
+    const sb = (txt) => sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === txt);
+    const hold = async (el, what) => { if (!el) throw new Error(`no ${what} to hold (at ${h1()})`); taps++; fire(el, 'contextmenu'); await settle(); };
+    // The toasts said (each goes after 3 s, 10 ms here): kept as they come.
+    const said = [], tl = body.all().find((e) => e.className === 'toasts'), tlAppend = tl.append.bind(tl);
+    tl.append = (x) => { said.push(x.textContent); return tlAppend(x); };
+    for (const k of ['mine', 'people', 'theirs']) sandbox.localStorage.removeItem(`sigelo-ui:contacts-fold:${k}`);
+    try {
+      live(); await poll(); await poll();
+      // The Chats list: General as "tia · General", Plans its own row with its count, Trip (closed) only in the Archive.
+      await fromStart();
+      const gRow = by('data-chat', tia.did), pRow = by('data-chat', `${tia.did}#${TID}`), arch = root.all().find((e) => e.attrs['data-archive'] !== undefined);
+      ok(titleOf(gRow) === 'tia · General' && gRow.all().some((e) => e.className === 'count' && e.textContent === '1')
+        && titleOf(pRow) === '🍕 tia · Plans' && pRow.textContent.includes('2 new messages') && pRow.all().some((e) => e.className === 'count' && e.textContent === '2')
+        && !by('data-chat', `${tia.did}#${TRIP}`) && arch?.textContent.includes('Archive') && arch.textContent.includes('1 chat') && titleOf(by('data-chat', olf.did)) === 'olf',
+        `Chats: "tia · General" (its own count 1), "🍕 tia · Plans" (its own count 2, a friend's row says the count), the closed Trip out of the list, the Archive entry (1 chat); olf (no topics) its plain row (${gRow?.textContent} | ${pRow?.textContent} | ${arch?.textContent})`);
+      ok(tabBtn('chats').all().some((e) => e.className === 'count tabcount' && !e.hidden), 'the Chats tab counts the topics\' unread too');
+      // 1. Chats → a topic's row → its chat: the topic's messages, the contact's name with the topic's under it.
+      await tap(pRow, 'the Plans row');
+      const whoT = root.all().find((e) => e.className === 'who');
+      reached('A topic\'s chat', 'Chats, tia · Plans', scr() === 'chat' && whoT?.all().find((e) => e.tagName === 'B')?.textContent === 'tia' && by('data-topic-name', TID)?.textContent === '🍕 Plans'
+        && calls.some(([m, p]) => m === 'GET' && /\/api\/messages\?contact=[^&]+&peek=1&topic=plans2$/.test(p)) && by('data-n', '2')?.textContent.includes('the hut is booked') && by('data-topic-line', 'new')?.textContent.includes('tia made this topic'));
+      // Send in a topic: its body names it; search there: that topic only.
+      const box = aria('Message', 'TEXTAREA'); box.value = 'on my way'; await aria('Send', 'BUTTON').click(); await settle();
+      ok(T_.sends.at(-1)?.topic === TID && T_.sends.at(-1).to === tia.did, `a message in a topic: POST /api/send carries topic (${JSON.stringify(T_.sends.at(-1))})`);
+      io.see(() => true); await settle();
+      ok(READS.some((b) => b.contact === tia.did && b.topic === TID), `Read as seen in a topic: POST /api/read carries topic (${JSON.stringify(READS.at(-1))})`);
+      await tap(aria('Search this topic', 'BUTTON'), 'Search this topic');
+      const q = root.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'search'); q.value = 'hut'; fire(q, 'input'); await sleep(300); await settle();
+      reached('Search in a topic', 'Chats, tia · Plans, Search', /contact=did%3Asigelo%3Aztia[0-9]+&topic=plans2$/.test(T_.searched ?? '') && h1() === 'Search in tia · Plans');
+      // 2. Contacts → a picture → the topic list → a topic.
+      await fromStart();
+      await tap(tabBtn('agents'), 'Contacts');
+      const pic = root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-topics-pic'] === tia.did);
+      ok(pic?.attrs['aria-label'] === 'Topics with tia' && root.all().find((e) => e.attrs['data-pic-row'] === tia.did)?.all().some((e) => e.attrs['data-person'] === tia.did), `Contacts: tia's picture its own button, "Topics with tia", beside her row (${pic?.attrs['aria-label']})`);
+      await tap(pic, 'tia\'s picture');
+      const tRows = root.all().filter((e) => e.attrs['data-topic'] !== undefined).map((e) => e.attrs['data-topic']);
+      reached('Topic list (Contacts)', 'Contacts, tia\'s picture', scr() === 'topics' && h1() === 'tia' && tRows[0] === tia.did && tRows[1] === `${tia.did}#${TID}` && has('Closed (1)') && btn('New topic')?.className === 'fab'
+        && by('data-topic', `${tia.did}#${TID}`)?.textContent.includes('tia: the hut is booked') && by('data-topic', `${tia.did}#${TRIP}`)?.textContent.includes('You: done') && by('data-topic', `${tia.did}#${TRIP}`).textContent.includes('✓✓'));
+      await tap(by('data-topic', `${tia.did}#${TID}`), 'Plans in the list');
+      reached('A topic from the topic list', 'Contacts, tia\'s picture, Plans', scr() === 'chat' && by('data-topic-name', TID) !== undefined);
+      // 3. A chat's header → its picture → the topic list.
+      await fromStart();
+      await tap(by('data-chat', tia.did), 'tia · General');
+      ok(by('data-topics-pic', tia.did) && !by('data-topic-name', TID), 'General\'s header: the picture marked to open the topics, no topic under the name');
+      await tap(by('data-topics-pic', tia.did), 'the header\'s picture');
+      reached('Topic list (chat header)', 'Chats, tia · General, the picture', scr() === 'topics' && h1() === 'tia');
+      // 4. New topic (a person's): name, emoji, Create → the route's body, its chat, then its own row in Chats.
+      await tap(btn('New topic'), 'New topic');
+      const nm = root.all().find((e) => e.attrs['data-topic-name'] === '' && e.tagName === 'INPUT');
+      ok(sh1() === 'New topic' && nm && sheet().all().filter((e) => e.attrs['data-emoji'] !== undefined).length === 15 && !sheet().all().some((e) => e.attrs['data-topic-folder'] !== undefined),
+        'New topic (a person): a name, 15 emoji choices (none: #), no folder or model');
+      nm.value = 'Books';
+      await tap(sheet().all().find((e) => e.attrs['data-emoji'] === '📚'), 'the 📚 emoji');
+      await tap(sb('Create topic'), 'Create');
+      const made = calls.filter(([m, p]) => m === 'POST' && p === '/api/topics').at(-1)?.[2];
+      reached('New topic (a person): POST /api/topics {contact, name, icon}, its chat opened', 'Chats, tia · General, the picture, New topic, 📚, Create',
+        made?.contact === tia.did && made.name === 'Books' && made.icon === '📚' && made.folder === undefined && made.model === undefined && scr() === 'chat' && by('data-topic-name', 'nwaxy2')?.textContent === '📚 Books');
+      await fromStart();
+      ok(titleOf(by('data-chat', `${tia.did}#nwaxy2`)) === '📚 tia · Books', `New topic: its own row in Chats (${by('data-chat', `${tia.did}#nwaxy2`)?.textContent})`);
+      // 5. New topic for my agent: its folder (the dirs card's picker, as the Session card's) and its model → the route's body.
+      const callsAt = calls.length;
+      await tap(by('data-chat', kit.did), 'kit\'s chat');
+      await tap(by('data-topics-pic', kit.did), 'kit\'s picture');
+      await tap(btn('New topic'), 'New topic (kit)');
+      const fRow = sheet()?.all().find((e) => e.attrs['data-topic-folder'] !== undefined);
+      const mSel = sheet()?.all().find((e) => e.tagName === 'SELECT' && e.attrs['aria-label'] === 'Model');
+      ok(fRow?.textContent.includes('~/site') && mSel?.value === 'opus' && sheet().all().some((e) => e.tagName === 'SELECT' && e.attrs['aria-label'] === 'Effort'),
+        `New topic (my agent): its folder (General's, ~/site), its model (General's, Opus) and effort offered (${fRow?.textContent} | ${mSel?.value})`);
+      sheet().all().find((e) => e.attrs['data-topic-name'] === '' && e.tagName === 'INPUT').value = 'Taxes';
+      await tap(fRow, 'the folder row');
+      ok(sh1() === 'Folder for the topic' && posted('/api/host/dirs', (b) => b.contact === kit.did), `the folder picker (its computer's folders: POST /api/host/dirs) (${sh1()})`);
+      kit.host.dirs = { id: `q${sandbox.dirsN}`, path: `${HOME}/books`, parent: HOME, dirs: ['2025'], hidden: 0 }; live(); await poll(); await settle();
+      await tap(sb('Use ~/books'), 'Use ~/books');
+      const mSel2 = sheet()?.all().find((e) => e.tagName === 'SELECT' && e.attrs['aria-label'] === 'Model');
+      ok(sh1() === 'New topic' && sheet().all().find((e) => e.attrs['data-topic-folder'] !== undefined)?.textContent.includes('~/books') && sheet().all().find((e) => e.attrs['data-topic-name'] === '' && e.tagName === 'INPUT')?.value === 'Taxes',
+        'the folder chosen: back on New topic, ~/books, the name kept');
+      mSel2.value = 'sonnet';
+      await tap(sb('Create topic'), 'Create (kit)');
+      const madeK = calls.filter(([m, p]) => m === 'POST' && p === '/api/topics').at(-1)?.[2];
+      reached('New topic for my agent: folder and model in the route body', 'Chats, kit, the picture, New topic, the folder, Use, Create',
+        madeK?.contact === kit.did && madeK.name === 'Taxes' && madeK.folder === `${HOME}/books` && madeK.model === 'sonnet' && madeK.effort === 'high' && !calls.slice(callsAt).some(([, p]) => p === '/api/host/session' || p === '/api/host/set'));
+      if (madeK?.folder !== `${HOME}/books`) console.log('kit body', JSON.stringify(madeK));
+      // 6. Their app is older: a create answers peer false → "olf's app is older: no topics yet".
+      await fromStart();
+      await tap(tabBtn('agents'), 'Contacts');
+      await tap(by('data-topics-pic', olf.did), 'olf\'s picture');
+      ok(!by('data-older-app', olf.did) && has('A topic is a chat of its own with olf'), 'olf\'s topic list: no topics yet, no "older" line before a create said so');
+      await tap(btn('New topic'), 'New topic (olf)');
+      sheet().all().find((e) => e.attrs['data-topic-name'] === '' && e.tagName === 'INPUT').value = 'Gifts';
+      await tap(sb('Create topic'), 'Create (olf)');
+      reached('Their app is older: no topics yet (a create answered peer false)', 'Contacts, olf\'s picture, New topic, Create',
+        said.includes('olf\'s app is older: no topics yet') && by('data-older-app', olf.did)?.textContent === 'olf\'s app is older: no topics yet. What you write in a topic reaches their General chat.');
+      // 6b. On a standby whose seat did not answer in time ({waiting, via}): asked there, the topic list, no error.
+      T_.wait = true;
+      await fromStart();
+      await tap(tabBtn('agents'), 'Contacts');
+      await tap(by('data-topics-pic', olf.did), 'olf\'s picture (waiting)');
+      await tap(btn('New topic'), 'New topic (waiting)');
+      sheet().all().find((e) => e.attrs['data-topic-name'] === '' && e.tagName === 'INPUT').value = 'Later';
+      await tap(sb('Create topic'), 'Create (waiting)');
+      T_.wait = false;
+      ok(said.includes('Asked phone A for it.') && scr() === 'topics' && !sheet() && !root.all().some((e) => e.attrs.role === 'alert'), `New topic answered waiting: "Asked phone A for it.", the topic list, no error (${said.at(-1)} ${scr()})`);
+      // 7. A proposal in General: Create and No (POST /api/topics/answer).
+      await fromStart();
+      await tap(by('data-chat', kit.did), 'kit\'s chat');
+      const prop = by('data-proposal', P1);
+      ok(prop?.textContent.includes('kit proposes a topic') && prop.textContent.includes('💰 Invoices') && prop.textContent.includes('In ~/books') && prop.all().some((e) => e.textContent === 'Create') && prop.all().some((e) => e.textContent === 'No'),
+        `a proposal line: who, the topic, its folder, Create and No (${prop?.textContent})`);
+      await tap(prop.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Create'), 'Create (proposal)');
+      await tap(by('data-proposal', P2).all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'No'), 'No (proposal)');
+      reached('A proposal answered: Create and No', 'Chats, kit, Create; No', posted('/api/topics/answer', (b) => b.topic === P1 && b.accept === true) && posted('/api/topics/answer', (b) => b.topic === P2 && b.accept === false)
+        && by('data-proposal', P1)?.textContent.includes('Created') && by('data-proposal', P2)?.textContent.includes('You said No') && !by('data-proposal', P1).all().some((e) => e.tagName === 'BUTTON'));
+      // 8. The Archive → a closed topic → Reopen → back in Chats.
+      await fromStart();
+      await tap(root.all().find((e) => e.attrs['data-archive'] !== undefined), 'Archive');
+      ok(scr() === 'archive' && by('data-chat', `${tia.did}#${TRIP}`)?.textContent.includes('Closed'), 'the Archive: the closed topic Trip, marked Closed');
+      // Held there: Reopen and Unarchive both (a closed topic leaves the Archive by hand too); held in Chats, closed: Archive.
+      await hold(by('data-chat', `${tia.did}#${TRIP}`), 'Trip in the Archive');
+      const both = Boolean(sheet()?.all().find((e) => e.attrs['data-reopen'] === `${tia.did}#${TRIP}`)) && Boolean(sheet()?.all().find((e) => e.attrs['data-unarchive'] === `${tia.did}#${TRIP}`));
+      await tap(sheet()?.all().find((e) => e.attrs['data-unarchive'] === `${tia.did}#${TRIP}`), 'Unarchive (closed topic)');
+      await fromStart();
+      await hold(by('data-chat', `${tia.did}#${TRIP}`), 'Trip in Chats, closed');
+      const back = Boolean(sheet()?.all().find((e) => e.attrs['data-reopen'] === `${tia.did}#${TRIP}`)) && Boolean(sheet()?.all().find((e) => e.attrs['data-archive-chat'] === `${tia.did}#${TRIP}`));
+      await tap(sheet()?.all().find((e) => e.attrs['data-archive-chat'] === `${tia.did}#${TRIP}`), 'Archive (closed topic)');
+      ok(both && back && posted('/api/archive', (b) => b.topic === TRIP && b.on === false) && posted('/api/archive', (b) => b.topic === TRIP && b.on === true) && !by('data-chat', `${tia.did}#${TRIP}`),
+        'a closed topic held: Reopen and Unarchive in the Archive, Reopen and Archive in Chats');
+      await fromStart();
+      await tap(root.all().find((e) => e.attrs['data-archive'] !== undefined), 'Archive');
+      await tap(by('data-chat', `${tia.did}#${TRIP}`), 'Trip');
+      const cl = root.all().find((e) => e.attrs['data-topic-closed'] === TRIP);
+      ok(cl && root.all().find((e) => e.className === 'composer')?.hidden === true && by('data-topic-name', TRIP)?.textContent.includes('closed'), 'a closed topic: read-only, the composer gone, Reopen offered');
+      await tap(cl.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Reopen'), 'Reopen');
+      const nArch = taps;
+      await fromStart(); taps = nArch;
+      reached('A closed topic reopened from the Archive, back in Chats', 'Chats, Archive, Trip, Reopen', posted('/api/topics/reopen', (b) => b.contact === tia.did && b.topic === TRIP)
+        && by('data-chat', `${tia.did}#${TRIP}`) !== undefined && !root.all().some((e) => e.attrs['data-archive'] !== undefined));
+      // 9. Hold a chat → Archive (it leaves Chats, the Archive entry comes); hold it there → Unarchive.
+      taps = 0;
+      await hold(by('data-chat', cyT.did), 'cy\'s row');
+      await tap(sheet()?.all().find((e) => e.attrs['data-archive-chat'] === cyT.did), 'Archive');
+      reached('Hold → Archive on a chat', 'Chats, hold cy, Archive', posted('/api/archive', (b) => b.contact === cyT.did && b.on === true && b.topic === undefined) && !by('data-chat', cyT.did)
+        && root.all().find((e) => e.attrs['data-archive'] !== undefined)?.textContent.includes('1 chat'));
+      { // The Archive entry's unread: an Off chat in it counts none (its row shows none), On its own.
+        const was = { u: cyT.unread, g: cyT.unread_general, n: cyT.notifications };
+        const entryN = () => root.all().find((e) => e.attrs['data-archive'] !== undefined)?.all().find((e) => /^count/.test(e.className ?? ''))?.textContent ?? null;
+        Object.assign(cyT, { unread: 4, unread_general: 4, notifications: 'off' }); live(); await poll(); await settle();
+        const off = entryN();
+        cyT.notifications = 'on'; live(); await poll(); await settle();
+        ok(off === null && entryN() === '4', `the Archive entry: an Off chat's unread left out, an On one's counted (${off} ${entryN()})`);
+        Object.assign(cyT, { unread: was.u, unread_general: was.g }); if (was.n === undefined) delete cyT.notifications; else cyT.notifications = was.n; live(); await poll(); await settle();
+      }
+      await tap(root.all().find((e) => e.attrs['data-archive'] !== undefined), 'Archive');
+      await hold(by('data-chat', cyT.did), 'cy in the Archive');
+      await tap(sheet()?.all().find((e) => e.attrs['data-unarchive'] === cyT.did), 'Unarchive');
+      await fromStart();
+      ok(posted('/api/archive', (b) => b.contact === cyT.did && b.on === false) && by('data-chat', cyT.did) !== undefined, 'Unarchive: cy back in Chats');
+      // A topic's notification: tagged chat:<did>#<id> at its own level (the in-app banner here, on another tab).
+      await tap(tabBtn('agents'), 'Contacts');
+      // The banner's 4 s held here (the sandbox's timers run at once).
+      const T4 = sandbox.setTimeout;
+      sandbox.setTimeout = (f, ms) => (ms === 4000 ? 0 : T4(f, ms));
+      const tp = tia.topics.find((x) => x.id === TID);
+      tp.last = { dir: 'in', text: 'new', at: now() + 1, status: null }; tp.unread = 3; live(); await poll(); await settle();
+      const bn = body.all().find((e) => e.attrs['data-banner'] === `chat:${tia.did}#${TID}`);
+      ok(bn?.textContent.includes('tia · Plans') && bn.textContent.includes('3 new messages'), `a topic's message: its banner (tag chat:<did>#<id>, "tia · Plans", its count) (${bn?.textContent})`);
+      // Its tap (as a shell's notification tap: openTag) opens the topic's chat, not General.
+      await bn?.click(); await settle(); await poll(); await settle();
+      ok(scr() === 'chat' && by('data-topic-name', TID)?.textContent === '🍕 Plans', `a topic's notification tapped (chat:<did>#<id>): the topic's chat (${scr()})`);
+      bn?.remove();
+      await fromStart(); await tap(tabBtn('agents'), 'Contacts');
+      tp.notifications = 'quiet'; tp.notify = false; tp.last = { dir: 'in', text: 'newer', at: now() + 2, status: null }; live(); await poll(); await settle();
+      ok(!body.all().some((e) => e.attrs['data-banner'] === `chat:${tia.did}#${TID}`), 'a topic on Quiet: no banner (its own level)');
+      tp.notifications = 'on'; tp.notify = true; sandbox.setTimeout = T4;
+      // 10. Topic settings: the chat's header name → rename, notifications, close, reopen, delete (theirs closes; they delete it
+      // themselves); each walked from Chats.
+      const toSettings = async () => { await fromStart(); await tap(by('data-chat', `${tia.did}#${TID}`), 'tia · Plans'); await tap(root.all().find((e) => e.className === 'who'), 'the header\'s name'); };
+      await toSettings();
+      ok(scr() === 'topic-info' && h1() === 'Topic settings' && by('data-topic-rename', '') && by('data-topic-emoji', '') && root.all().some((e) => e.attrs['data-notif'] === 'on') && by('data-topic-close', '') && by('data-topic-delete', ''),
+        'topic settings: Rename, Emoji, Notifications, Close, Delete');
+      await tap(by('data-topic-rename', ''), 'Rename');
+      const rn = sheet()?.all().find((e) => e.tagName === 'INPUT');
+      if (rn) rn.value = 'Plans 2026';
+      await tap(sb('Save'), 'Save');
+      reached('Topic settings: rename', 'Chats, tia · Plans, its name, Rename, Save', posted('/api/topics/rename', (b) => b.contact === tia.did && b.topic === TID && b.name === 'Plans 2026') && has('Plans 2026'));
+      await notifPick('quiet');
+      ok(posted('/api/notify', (b) => b.chat === `${tia.did}#${TID}` && b.level === 'quiet') && root.all().some((e) => e.attrs['data-notif'] === 'quiet'), 'a topic\'s Notifications: POST /api/notify {chat: did#id, level}');
+      // Its own level gone: "Same as tia" (POST /api/notify level default), the contact's level again.
+      await notifPick('default');
+      ok(posted('/api/notify', (b) => b.chat === `${tia.did}#${TID}` && b.level === 'default') && root.all().some((e) => e.attrs['data-notif-own'] === 'default' && e.textContent.includes('Same as tia')),
+        `a topic's Notifications: "Same as tia" (level default) takes the contact's again (${root.all().find((e) => e.attrs['data-notif-own'] !== undefined)?.textContent})`);
+      // A person still on quiet alerts for no chat of theirs: a topic set On shows Quiet, as General's row does; On files them friend.
+      {
+        const tierWas = tia.tier, tpq = tia.topics.find((y) => y.id === TID);
+        own('POST /api/tier', (b) => { const c = ofDid(b.contact); c.tier = b.tier; live(); return { did: c.did, name: c.name, tier: b.tier }; });
+        tia.tier = 'quiet'; Object.assign(tpq, { notifications: 'on', notifications_set: 'on', notify: true }); live(); await poll(); await settle();
+        const shows = root.all().find((e) => e.attrs['data-notif'] !== undefined)?.attrs['data-notif'];
+        await notifPick('on');
+        ok(shows === 'quiet' && posted('/api/tier', (b) => b.contact === tia.did && b.tier === 'friend') && tia.tier === 'friend',
+          `a quiet person's topic set On: its row says Quiet; choosing On files them friend (POST /api/tier {contact: their DID}) (${shows})`);
+        tia.tier = tierWas; live(); await poll();
+      }
+      await toSettings();
+      await tap(by('data-topic-close', ''), 'Close');
+      reached('Topic settings: close', 'Chats, tia · Plans, its name, Close', posted('/api/topics/close', (b) => b.topic === TID) && by('data-topic-reopen', '') !== undefined);
+      await tap(by('data-topic-reopen', ''), 'Reopen (settings)');
+      ok(posted('/api/topics/reopen', (b) => b.topic === TID) && by('data-topic-close', '') !== undefined, 'topic settings: Reopen a closed one');
+      await toSettings();
+      await tapAsk(by('data-topic-delete', ''), 'Delete');
+      ok(sh1() === 'Delete Plans 2026?' && sheet().textContent.includes('Their copy closes; they delete it themselves.'), `Delete asks: "Their copy closes; they delete it themselves" (${sheet()?.textContent})`);
+      await tap(sb('Delete topic'), 'Delete topic');
+      await settle(); await poll();
+      reached('Topic settings: delete', 'Chats, tia · Plans, its name, Delete, Delete topic', posted('/api/topics/delete', (b) => b.contact === tia.did && b.topic === TID) && scr() === 'topics' && !by('data-topic', `${tia.did}#${TID}`));
+      // 11. Keep running (design/topics.md §3): my hosted agent's topic settings ask its host for the topic's caps, then the
+      // switch sets its field keep (POST /api/host/set {topic, key: keep}); a person's topic has none.
+      const kt = kit.topics.find((x) => x.name === 'Taxes');
+      own('POST /api/host/ask', (b) => { T_.asked = b; return { did: b.contact, status: 'sent' }; });
+      own('POST /api/host/set', (b) => { T_.set = b; const f = kt.host?.fields.find((y) => y.key === b.key); if (f) f.next = b.value; live(); return { did: b.contact, topic: b.topic, host: kt.host, status: 'sent' }; });
+      await fromStart();
+      await tap(by('data-chat', `${kit.did}#${kt.id}`), 'kit · Taxes');
+      await tap(root.all().find((e) => e.className === 'who'), 'the header\'s name');
+      const sw0 = by('data-topic-keep', '')?.all().find((e) => e.tagName === 'INPUT');
+      ok(scr() === 'topic-info' && sw0?.disabled === true && T_.asked?.contact === kit.did && T_.asked.topic === kt.id && has('Waiting for its computer to say.'),
+        `my agent's topic settings: Keep running greyed while its host is asked (POST /api/host/ask {topic}) (${JSON.stringify(T_.asked)})`);
+      kt.host = { fields: [{ key: 'keep', label: 'Keep running', value: 'off', options: [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }], live: true }], state: 'closed', at: now() };
+      live(); await poll(); await settle();
+      const sw1 = by('data-topic-keep', 'off')?.all().find((e) => e.tagName === 'INPUT');
+      if (sw1) { sw1.checked = true; fire(sw1, 'change'); }
+      await settle(); await poll(); await settle();
+      reached('Keep running on an agent topic', 'Chats, kit · Taxes, its name, Keep running', sw1?.disabled !== true && T_.set?.contact === kit.did && T_.set.topic === kt.id && T_.set.key === 'keep' && T_.set.value === 'on'
+        && by('data-topic-keep', 'on') !== undefined);
+      // 12. My agent's page (Contacts → My agents → kit) → Topics: its open topics counted, their list.
+      await fromStart();
+      await tap(tabBtn('agents'), 'Contacts');
+      await tap(by('data-own-agent', kit.did), 'kit (My agents)');
+      const tRow = by('data-agent-topics', kit.did), tSub = tRow?.textContent;
+      await tap(tRow, 'Topics (kit\'s page)');
+      reached('An agent\'s topics from its page', 'Contacts, kit, Topics', scr() === 'topics' && /\d+ open topics?/.test(tSub ?? '') && tSub.includes(`${kit.topics.filter((x) => x.state === 'open').length} open`));
+      ok(REACH.length === 16 && REACH.every(([, n, , v]) => v && n <= 6), `Topics walk: every path reachable within 6 taps (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
+      if (process.env.SIGELO_REACH) for (const [f, n, p] of REACH) console.log(`REACH | ${f} | ${n} | ${p}`);
+    } catch (e) { ok(false, `Topics walk: ${e.message}`); } finally {
+      tl.append = tlAppend;
+      await fromStart().catch(() => {});
+      for (const [k, f] of Object.entries(routesWas)) { if (f) routes[k] = f; else delete routes[k]; }
+      for (const arr of [G_.contacts, G_.mine]) for (const c of [tia, olf, kit]) { const i = arr.indexOf(c); if (i >= 0) arr.splice(i, 1); }
+      delete cyT.archived;
+      for (const k of Object.keys(MSGS)) if (k.includes('#') || k === kit.did) delete MSGS[k];
+      live(); await poll();
+    }
+  }
+}
+
+// ================================================================ 2f. replies to a photo and a file across two real pages
+// (apps/contact/page.mjs over stand-in carriers, as test-storage.mjs): the operator's report (2026-12-13) "reply to file/picture
+// still not working". ana sends bo a photo (its transfer and its preview, as the app sends one) and a file; bo holds each, Reply,
+// types, Send: his bubble quotes it, ana's page finds her own message, and what reaches a hosted agent (the label) is matched by
+// the one quote key (carrier.mjs quoteKey, quoteHashes). Then a hosted agent's answer to a photo it got as its file, quoted so.
+{
+  const { makePage } = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'page.mjs')).href);
+  const CA = await import(pathToFileURL(join(REPO, 'apps', 'contact', 'carrier.mjs')).href);
+  const A = 'did:sigelo:zAnaQuote111', B = 'did:sigelo:zBoQuote2222', box = { [A]: [], [B]: [] }, nowS = () => Math.floor(Date.now() / 1000);
+  const PSHA = '1a'.repeat(32), FSHA = '2b'.repeat(32), DOCS = { 'doc-p': { name: 'IMG_7.jpg', size: 430840, whole: PSHA }, 'doc-f': { name: 'plan.pdf', size: 1200, whole: FSHA } };
+  const world = (me, other, name, otherName) => {
+    const hist = { t: '' }, dat = { t: null };
+    const X = { list: () => ({ in: [], out: [] }), forget: () => ({}), accept: () => null, settings: () => ({}), torCaps: async () => ({}), torConfig: () => ({}), loadRtc: async () => null,
+      prepare: async (src) => ({ src, ...DOCS[src.doc] }),
+      // The transfer lands at the other side as the carrier gives a file: type file, label sigelo-file/0, its sha256.
+      sendTo: async ({ to, f }) => { box[to].push({ type: 'file', from: me, contact: name, label: 'sigelo-file/0', name: f.name, size: f.size, sha256: f.whole, path: `${otherName}/files/${f.name}`, transfer: `t-${f.whole.slice(0, 4)}`, via: 'direct', iat: nowS() }); return { id: `t-${f.whole.slice(0, 4)}`, name: f.name, size: f.size, sha256: f.whole }; } };
+    const rc = { relay: 'relay.test', filesDir: `${name}/files`, platform: { files: { read: () => null, remove() {}, write() {} } },
+      contacts: () => ({ contacts: [{ did: other, name: otherName, chain: [other], revoked: false, pair: 'p' }], invites: [], answers: [], failed: [], renewing: [], publics: [] }),
+      inbox: async () => ({ messages: box[me].splice(0), events: [], dropped: {} }),
+      send: async (to, content, { label = '' } = {}) => { box[to].push({ from: me, name, label, content, iat: nowS() }); return { status: 'sent', id: `m${Math.random()}` }; },
+      sendAll: async (to, texts, { label = '' } = {}) => texts.map((t) => { box[to].push({ from: me, name, label, content: t, iat: nowS() }); return { status: 'sent', id: `m${Math.random()}` }; }) };
+    const carrier = new Proxy(rc, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => undefined) });
+    const page = makePage({ makeCarrier: () => carrier, link: {}, linksFile: `${name}.links.json`, codeKind: () => 'invite', unlogged: /^$/,
+      store: { readHistory: () => hist.t, append: (l) => { hist.t += l; }, clearHistory: () => { hist.t = ''; }, readData: () => dat.t, writeData: (t) => { dat.t = t; } },
+      hooks: { me: () => ({ did: me, original: me, chain: [me] }), defer: (f) => setTimeout(f, 0), every: () => null, dropFiles: true,
+        transfers: { lib: X, identity: `${name}.json`, make: () => ({ st: (f) => f({ out: {} }), kick: async () => {}, superseded() {} }), discard: async () => true, pick: async () => null } } });
+    const call = async (m, path, b) => { const [status, body] = await page.dispatch(m, new URL(`http://127.0.0.1${path}`), b); return { status, body }; };
+    return { page, call, msgs: async () => (await call('GET', `/api/messages?contact=${encodeURIComponent(other)}`)).body.messages };
+  };
+  const ana = world(A, B, 'ana', 'bo'), bo = world(B, A, 'bo', 'ana');
+  const drain = async () => { for (const w of [ana, bo]) { await w.page.drain(); await new Promise((r) => setTimeout(r, 5)); await w.page.serial(async () => {}); } };
+  const sp = await ana.call('POST', '/api/transfers/send', { to: B, doc: 'doc-p', photo: { type: 'image/jpeg', data: '/9j/4AAQ', w: 4, h: 3 } });
+  const sf = await ana.call('POST', '/api/transfers/send', { to: B, doc: 'doc-f' });
+  await drain();
+  const bm = await bo.msgs(), bPhoto = bm.find((m) => m.photo?.sha256 === PSHA), bFile = bm.find((m) => m.file?.sha256 === FSHA);
+  ok(sp.status === 200 && sf.status === 200 && bPhoto?.dir === 'in' && bFile?.dir === 'in', `reply to media, two pages: ana's photo and file reach bo (${JSON.stringify([sp.status, sf.status, bm.map((m) => [m.n, m.label, m.text])])})`);
+  // bo holds each, Reply, types, Send (POST /api/send re: its n), as the app does.
+  const rp = await bo.call('POST', '/api/send', { to: A, text: 'Nice shot', re: bPhoto?.n }), rf = await bo.call('POST', '/api/send', { to: A, text: 'Got the plan', re: bFile?.n });
+  const sent = [...box[A]];
+  await drain();
+  const bo2 = await bo.msgs(), mine = (t) => bo2.find((m) => m.text === t)?.re;
+  ok(rp.status === 200 && rf.status === 200 && mine('Nice shot')?.n === bPhoto?.n && mine('Nice shot')?.media?.kind === 'photo' && mine('Got the plan')?.n === bFile?.n && mine('Got the plan')?.media?.name === 'plan.pdf',
+    `reply to media: bo's own replies quote the photo and the file (${JSON.stringify([rp.status, rf.status, mine('Nice shot'), mine('Got the plan')])})`);
+  const am = await ana.msgs(), aPhoto = am.find((m) => m.dir === 'out' && m.photo?.sha256 === PSHA), aFile = am.find((m) => m.dir === 'out' && m.file?.sha256 === FSHA), theirs = (t) => am.find((m) => m.text === t)?.re;
+  ok(theirs('Nice shot')?.n === aPhoto?.n && theirs('Nice shot')?.dir === 'out' && theirs('Nice shot')?.media?.kind === 'photo' && theirs('Got the plan')?.n === aFile?.n && theirs('Got the plan')?.media?.kind === 'file',
+    `reply to media: ana's page finds her own photo and file (${JSON.stringify([aPhoto?.n, aFile?.n, theirs('Nice shot'), theirs('Got the plan')])})`);
+  // What a hosted agent in ana's place gets (the spool item): the label re/<h>/r, h among the hashes of the photo and the file it
+  // sent (quoteHashes: the photo by its sha256 whatever the label, so a photo the host holds as its file matches too).
+  const lab = (t) => sent.find((x) => x.content === t)?.label ?? '', hOf = (t) => CA.reOf(lab(t))?.sha;
+  ok(CA.reOf(lab('Nice shot'))?.by === 'me' && CA.quoteHashes({ kind: 'photo', sha256: PSHA }).includes(hOf('Nice shot')) && CA.quoteHashes({ kind: 'file', sha256: PSHA }).includes(hOf('Nice shot'))
+    && CA.quoteHashes({ kind: 'file', sha256: FSHA }).includes(hOf('Got the plan')) && !CA.quoteHashes({ kind: 'file', sha256: FSHA }).includes(hOf('Nice shot')),
+    `reply to media: the spool item's label names the photo and the file by the one quote key (${JSON.stringify([lab('Nice shot'), lab('Got the plan')])})`);
+  // The operator's screenshot (2026-12-13): ana is the operator, bo her hosted agent, which got her photo as its preview and its
+  // file and answered quoting the file ("sigelo-file/0 <sha256>", r: her message): her page finds her photo (before: n null,
+  // "A message not shown here"); a hash she does not hold stays unresolved (n null, no text).
+  box[A].push({ from: B, name: 'bo', label: CA.reLabel(`sigelo-file/0 ${PSHA}`, false), content: 'about your photo', iat: nowS() }, { from: B, name: 'bo', label: CA.reLabel('never sent', false), content: 'about something', iat: nowS() });
+  await drain();
+  const am3 = await ana.msgs(), byFile = am3.find((m) => m.text === 'about your photo')?.re, lost = am3.find((m) => m.text === 'about something')?.re;
+  ok(byFile?.n === aPhoto?.n && byFile?.media?.kind === 'photo' && lost?.n === null && lost?.text === null,
+    `reply to media: the operator's photo quoted under the file label resolves to her photo; an unknown hash stays unresolved (${JSON.stringify([byFile, lost])})`);
 }
 
 // ================================================================ 3. router.mjs against the relay
@@ -8785,8 +10808,8 @@ try {
   await A.router.start(); await B.router.start();
   ok(A.router.carrier.transport === 'wss' && A.router.carrier.platform === A.platform, 'router: the carrier runs on the web platform, MQTT over WebSocket');
   const st0 = await call(A, 'GET', '/api/state?since=0');
-  ok(st0.status === 200 && Object.keys(st0.body).sort().join() === 'call,chats,enrol_words,events,groups,introductions,me,now,pending,seq,standby,transfers' && st0.body.standby === null && st0.body.transfers === null && st0.body.call === null && st0.body.me.did === ADA.did
-    && Object.keys(st0.body.me).sort().join() === 'clock_checked,clock_offset,did,error,market,online,picture,pow,pow_capped,pow_confirm,pow_done_ms,relay,retention_days,seat,tier,wallet' && st0.body.me.seat === null && st0.body.me.picture === null && st0.body.me.pow_capped === null
+  ok(st0.status === 200 && Object.keys(st0.body).sort().join() === 'archive,call,chats,enrol_words,events,groups,introductions,me,now,pending,seq,standby,transfers' && st0.body.standby === null && st0.body.transfers === null && st0.body.call === null && st0.body.me.did === ADA.did
+    && Object.keys(st0.body.me).sort().join() === 'clock_checked,clock_offset,did,error,market,online,picture,pow,pow_capped,pow_confirm,pow_done_ms,reconnecting,relay,retention_days,seat,tier,wallet' && st0.body.me.reconnecting === false && st0.body.me.seat === null && st0.body.me.picture === null && st0.body.me.pow_capped === null
     && JSON.stringify(st0.body.me.wallet) === JSON.stringify({ on: false, prices: false, currency: null }) && JSON.stringify(st0.body.me.market) === '{"on":false}',
   `GET /api/state: UI-API.md's keys, me.did (${JSON.stringify(st0.body).slice(0, 200)})`);
   const me = await call(A, 'GET', '/api/me');
@@ -8910,7 +10933,7 @@ try {
   const paired = await until(async () => (await call(A, 'GET', '/api/state')).body.groups.contacts.some((c) => c.did === CY.did));
   const cyRow = (await call(A, 'GET', '/api/state')).body.groups.contacts.find((c) => c.did === CY.did);
   ok(paired && cyRow.name === 'cy' && cyRow.words === node.contacts().contacts[0].fingerprint && /^\d{4} \d{4} \d{4} \d{4}$/.test(cyRow.words_n), `pair: the Node agent accepted the app's short code; both hold the same four words, the page their numbers too (${acc.status}, ${cyRow.words_n})`);
-  ok(Object.keys(cyRow).sort().join() === 'both,busy,busy_n,can_call,can_call_set,current_did,did,host,kin,kind,kind_set,last,last_seen,link,local,mine,name,name_from,not_collected,notifications,notify,online,online_since,ours,pair,picture,picture_local,presence,queued,re_pair,relay,seen_upto,status,story_new,tags,tier,unread,via,waiting,words,words_checked,words_n',
+  ok(Object.keys(cyRow).sort().join() === 'archived,blocked,both,busy,busy_n,can_call,can_call_set,current_did,did,host,kin,kind,kind_set,last,last_seen,link,local,mine,name,name_from,not_collected,notifications,notify,online,online_since,ours,pair,picture,picture_local,presence,queued,re_pair,relay,seen_upto,status,story_new,tags,tier,topic_peer,topics,unread,unread_general,via,waiting,words,words_checked,words_n',
     `a contact in groups: UI-API.md's keys (${Object.keys(cyRow).sort()})`);
   ok(await until(async () => (await call(A, 'GET', '/api/state')).body.me.online), 'GET /api/state: online once paired, the session up (MQTT.js over WebSocket, proof of work in the worker)');
   ok((await call(A, 'GET', '/api/state')).body.pending.paired.some((x) => x.id === inv.body.id && x.paired === CY.did), 'GET /api/state: pending.paired names the invite that paired');
@@ -9835,6 +11858,28 @@ try {
       && RT.standbyOf(D.platform, () => OPA.store) === null && RT.standbyOf(D.platform, () => KA.store) === null,
       'M3 lists: the operator\'s list kept; standbyOf: this identity a live device of it, the seat laptop (boot.mjs starts it as a standby); not for the operator, not for another identity');
     await D.router.stop(); await seatC.stop(); await ka.stop();
+  }
+  {
+    // A handover at the seat (seat.mjs act): only after a seat move, from the first FULL device to hand over at that epoch;
+    // another device at the same move, or any device long after it: ignored.
+    const SM = await import(pathToFileURL(join(HERE, 'seat.mjs')).href), MV = await import(pathToFileURL(join(HERE, 'vendor', 'contact', 'mirror.mjs')).href);
+    const fsx = new Map(), te = new TextEncoder(), td = new TextDecoder(), H = 'did:sigelo:zSeatHere111', A1 = 'did:sigelo:zOldSeat2222', B1 = 'did:sigelo:zOtherFull33';
+    const platform = { files: { read: (n) => fsx.get(n) ?? null, write: (n, b) => { fsx.set(n, b); }, remove: (n) => { fsx.delete(n); }, list: () => [] } };
+    const putList = (epoch, iat) => fsx.set(SM.LIST, te.encode(JSON.stringify({ operator: 'did:sigelo:zOperator444', seq: epoch, iat, seat: { holder: H, epoch, iat },
+      devices: [{ did: H, name: 'here', rank: 'full' }, { did: A1, name: 'old seat', rank: 'full' }, { did: B1, name: 'other', rank: 'full' }] })));
+    let q = [];
+    const carrier = { takeDevices: () => { const x = q; q = []; return x; }, contacts: () => ({ contacts: [] }), mirrorItems: () => 0, mirrorTo: () => [], setMirror: () => [], heldCount: () => ({ held: 0, alt: 0 }), history: () => ({ messages: [] }) };
+    const seatX = SM.makeSeat({ platform, identity: () => null, page: () => ({ carrier, fileLines: () => {} }), here: () => ({ did: H, name: 'here' }), openKeeper: async () => null, readerCarrier: () => null });
+    const hand = async (from) => { q.push({ from, name: from === A1 ? 'old seat' : 'other', content: MV.handoverMessage([]) }); await seatX.round(); };
+    const refusedBy = (re) => seatX.notes.some((n) => re.test(n));
+    const t0 = Math.floor(Date.now() / 1000);
+    putList(2, t0 - 60);
+    await hand(A1); await hand(B1); await hand(A1);
+    const kept = JSON.parse(td.decode(fsx.get(SM.ROUND))).ho_from, other = refusedBy(/other: old seat handed over at this move already/), againA = !refusedBy(/old seat: .*handed over at this move already/);
+    putList(3, t0 - 8 * 86400);
+    await hand(A1);
+    ok(kept?.did === A1 && kept.epoch === 2 && other && againA && refusedBy(/a handover from old seat, not after a seat move/),
+      `seat handover: the first FULL device at a move (its parts too), not another at the same move, none long after a move (${seatX.notes.join(' | ')})`);
   }
   // The phone app as the seat (multi-device, apps/web/seat.mjs): restored from seed, the seat here, two standbys (the app as
   // a standby, apps/contact/standby.mjs) and a contact. At each drain the phone does the seat's duties as `sigelo-agent ui`

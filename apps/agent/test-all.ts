@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 
-const FILES = ['test-identity.ts', 'test-operator.ts', 'test-keys.ts', 'test-keychain.ts', 'test-contact.ts', 'test-ui.ts', 'test-remote.ts', 'test-watch.ts', 'test-enrol.ts', 'test-kin.ts', 'test-links.ts', 'test-market.ts', 'test-groups.ts', 'test-groups2.ts', 'test-devices.ts', 'test-seats.ts', 'test-transfer.ts', 'test-pass.ts', 'test-host.ts', 'test-acp.ts', 'test-redteam.ts'];
+const FILES = ['test-identity.ts', 'test-operator.ts', 'test-keys.ts', 'test-keychain.ts', 'test-contact.ts', 'test-ui.ts', 'test-remote.ts', 'test-watch.ts', 'test-enrol.ts', 'test-kin.ts', 'test-links.ts', 'test-market.ts', 'test-groups.ts', 'test-groups2.ts', 'test-devices.ts', 'test-seats.ts', 'test-transfer.ts', 'test-pass.ts', 'test-host.ts', 'test-topics-wait.ts', 'test-audit2-host-1.ts', 'test-audit2-host-2.ts', 'test-audit2-host-3.ts', 'test-audit2-host-4.ts', 'test-audit2.ts', 'test-acp.ts', 'test-redteam.ts', 'test-redteam2.ts'];
 const lines: string[] = [];
 let total = 0, failed = 0;
 for (const f of FILES) {

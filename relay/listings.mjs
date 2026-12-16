@@ -13,7 +13,9 @@
 //   GET    /listings/<cat>  → {ok: true, listings: [{ask, kind, since}]} | 400 listing_bad | 429 rate
 //
 //   cat    64 lowercase hex: SHA-256("sigelo-listing/0" ‖ the category code, e.g. "unspsc:50201706"), or for a
-//          profile SHA-256("sigelo-profile/0" ‖ the original DID) (design/profile.md §3); the relay cannot tell them apart
+//          profile SHA-256("sigelo-profile/0" ‖ the original DID) (design/profile.md §3): a "profile" row only
+//          under the poster's own (its login's original DID), else listing_bad; the hash of a DID is public, and
+//          a row under another's would take its profile lookups
 //   kind   "offer", "want" or "profile"; one row per (account, cat, kind): a second POST replaces the first
 //   ask    "k/" + 32 lowercase hex: the publisher's ask topic (below); one account's only
 //   hours  [[h1, h2], …], at most HOURS_MAX ranges of UTC hours, h1 0..23, h2 1..24, h1 ≠ h2 (h1 > h2
@@ -25,7 +27,8 @@
 // pool). Only an identity that has proven its work posts (allowance.mjs keep). GET answers the rows
 // of a category whose ask topic is held now by its own account's session (a live session,
 // subscribed to it: the lane below) and whose hours hold the current UTC hour, at most LISTED_MAX,
-// in the order of their ask topics. It names no account, DID or client id: `since` is the start of
+// drawn at random from those at each GET (in the order of their ask topics, as before 0.1.27, a few
+// dozen identities with ask topics sorting first kept every other row of a category out for good). It names no account, DID or client id: `since` is the start of
 // the UTC day the row was first posted. Table listings, WITHOUT ROWID, times by the UTC day (db.mjs
 // header), rebuilt in key order by the sweep; an erasure drops an account's rows (db.mjs ERASED).
 //
@@ -46,6 +49,7 @@
 //     most FRAME_BYTES, ASK_REPLY_BYTES per ask in all (ask_budget).
 //   A delivery goes only to the session holding the topic now. Unsubscribing, or the session's end,
 //   frees it. Refusals reach the client on $sigelo/notice (mailbox.mjs).
+import { createHash, randomInt } from 'node:crypto';
 import { DAY, dayOf } from './db.mjs';
 import { fairCeiling } from './park.mjs';
 
@@ -58,6 +62,8 @@ export const ASKS = { n: 10, window: 600 }, REPLY_PER_ACCOUNT = 16, LANE_MAX = 1
 export const LOGIN_FIELDS = ['username', 'client_id', 'password'];
 export const LISTING_FIELDS = [...LOGIN_FIELDS, 'v', 'cat', 'kind', 'ask', 'hours', 'exp'];
 const KINDS = ['offer', 'want', 'profile'];
+/** A profile's category: hex SHA-256("sigelo-profile/0" ‖ the original DID). */
+export const profileCat = (original) => createHash('sha256').update(`sigelo-profile/0${original}`).digest('hex');
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS listings (
   cat_hash  TEXT NOT NULL,      -- hex SHA-256("sigelo-listing/0" ‖ the category code)
@@ -105,7 +111,7 @@ function readListing(body, now) {
  * policy: allowance.mjs's (sender: proof of work); stats: stats.mjs's (count 'asks').
  * Limits are overridable for tests. → { http, lane, sweep, count }.
  */
-export function market({ db, clock, pro = () => false, policy = {}, stats = null, freeRows = FREE_ROWS, proRows = PRO_ROWS,
+export function market({ db, clock, pro = () => false, policy = {}, stats = null, freeRows = FREE_ROWS, proRows = PRO_ROWS, listedMax = LISTED_MAX,
   writes = WRITES, fetches = FETCHES, fetchesAll = FETCHES_ALL, asks = ASKS, askTtl = ASK_TTL, replyBytes = ASK_REPLY_BYTES }) {
   db.rebuild(SCHEMA, ['listings']);
   db.keepSorted(SCHEMA, ['listings']);
@@ -248,10 +254,14 @@ export function market({ db, clock, pro = () => false, policy = {}, stats = null
       if (!CAT_RE.test(cat)) return send(400, { ok: false, check: 'listing_bad', detail: 'want GET /listings/<64 lowercase hex>' });
       const hour = new Date(now * 1000).getUTCHours(), out = [];
       for (const r of q.byCat.all(cat, now)) {
-        if (out.length >= LISTED_MAX) break;
         if (lane.answering(r.ask_topic, r.account) && inHours(r.hours === null ? null : JSON.parse(r.hours), hour)) out.push({ ask: r.ask_topic, kind: r.kind, since: r.since });
       }
-      return send(200, { ok: true, listings: out });
+      // A random listedMax of them (Fisher-Yates, the first listedMax places only).
+      for (let i = 0; i < Math.min(listedMax, out.length - 1); i++) {
+        const j = i + randomInt(out.length - i);
+        [out[i], out[j]] = [out[j], out[i]];
+      }
+      return send(200, { ok: true, listings: out.slice(0, listedMax) });
     }
     if (url.pathname !== '/listings' || (req.method !== 'POST' && req.method !== 'DELETE')) return send(405, { error: `no ${req.method} ${url.pathname}: POST /listings, DELETE /listings, GET /listings/<cat>` });
     try { charge('write', prefix, now); } catch (e) { return refuse(e); }
@@ -267,6 +277,7 @@ export function market({ db, clock, pro = () => false, policy = {}, stats = null
       if (!o.session.durable) return send(200, { ok: false, check: 'pow', detail: 'a new identity lists after its first login with proof of work: run inbox, then publish again' });
       const account = o.session.account, t = clock();
       try {
+        if (l.kind === 'profile' && l.cat !== profileCat(o.session.original)) fail('listing_bad', 'cat: a profile row goes under SHA-256("sigelo-profile/0" ‖ your own original DID) only');
         const h = liveHolder(l.ask, t);
         if (q.askOther.get(l.ask, account, t) || (h && h.account !== account)) fail('listing_bad', 'ask: another identity uses this topic; make a new one');
         const cap = pro(account, t) ? proRows : freeRows, have = q.mine.get(account, t, l.cat, l.kind).n;

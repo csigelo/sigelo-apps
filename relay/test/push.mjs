@@ -9,7 +9,7 @@
 // forgetting, a 500 retried, unregister, refusals by name, the endpoint sealed at rest, a wake when a reader's connection
 // closes with mail still queued for it (written to a dead socket), the 90 days, a delivery to a connected session that
 // no PUBACK follows in UNACKED_MS (pings or not; the rewake, the drop's wake deduped, none acknowledged in time or
-// without an endpoint). Prints "ALL PASS (n)".
+// without an endpoint), and a test wake (Settings → Notifications → Check: one a minute, past the dedupe). Prints "ALL PASS (n)".
 //   node relay/test/push.mjs
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify as cryptoVerify } from 'node:crypto';
 import { mkdtempSync, readFileSync, existsSync, statSync } from 'node:fs';
@@ -18,7 +18,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'mqtt';
 import { startRelay } from '../server.mjs';
-import { GAP_MS, KEEP_DAYS, POST_MS, PUSH_TOPIC, PUSH_V, REPLY_MAX, REWAKE_MS, RS, TTL, WAKE, encrypt, parseRegistration, post, publicAddress, pushKeys, vapid } from '../push.mjs';
+import { ACK_GAP_MS, FAIL_DROP, GAP_MS, HOST_IN_FLIGHT, IN_FLIGHT, KEEP_DAYS, KIND_CODE, POST_MS, PUSH_TOPIC, PUSH_V, REPLY_MAX, REWAKE_MS, RS, TEST_EVERY_MS, TTL, WAKE, encrypt, isTest, kindOf, wakeV1, parseRegistration, post, publicAddress, pushKeys, vapid, pushWakes, relayTag } from '../push.mjs';
+import { accountOf, openDb } from '../db.mjs';
 import { clientId, identity, password, selfSigned } from './fixtures.mjs';
 
 let n = 0, failed = 0;
@@ -339,8 +340,187 @@ try {
   const before = hits.length;
   await publish(A3, uc, randomBytes(64));
   await sleep(U + 300);
-  ok(hits.length === before && pushStats().unacked_today === 2 && queuedFor(carol) > 0, 'a session without a registered endpoint, unacknowledged: no POST, nothing counted');
+  ok(hits.length === before && pushStats().unacked_today === 2 && queuedFor(carol) > 0 && relay.push.pending().unacked === 0, 'a session without a registered endpoint, unacknowledged: no POST, nothing counted, nothing kept for it');
   await Promise.all([end(A3), end(B), end(C)]);
+
+  // A test (the app's Settings → Notifications → Check): {v, test: true} → one wake testMs later, past the dedupe, the same
+  // WAKE; one a minute; no registration: refused by name. The shape alone is a test (a field more is a bad registration).
+  await relay.close();
+  relay = await startRelay({ ...cfg, db: join(dir, 'test.db'), push: { ...T, now: () => ms, testMs: 300 } });
+  const testBytes = Buffer.from(JSON.stringify({ v: PUSH_V, test: true }));
+  ok(isTest(testBytes) && !isTest(Buffer.from(JSON.stringify({ v: PUSH_V, test: 1 }))) && !isTest(Buffer.from(JSON.stringify({ v: PUSH_V, test: true, x: 1 }))) && !isTest(regBytes()) && !isTest(Buffer.from('{')),
+    'a test: exactly {v: "sigelo-push/0", test: true}');
+  hits.length = 0; ms += REWAKE_MS;
+  B = await login(bob);
+  await publish(B, PUSH_TOPIC, regBytes());
+  await publish(B, PUSH_TOPIC, testBytes);
+  await sleep(100);
+  ok(wakes().length === 0 && notices(B).filter((x) => x.code === 'push').length === 0, 'a test asked: taken (no notice), no wake yet');
+  ok(await until(() => wakes().length === 1, 2000) && decrypt(wakes()[0].body, b(RFC.uaPrivate), b(RFC.auth)).plaintext.equals(WAKE), 'testMs later: one wake to his endpoint, the same WAKE as any other (bob connected: past the dedupe)');
+  await publish(B, PUSH_TOPIC, testBytes);
+  await sleep(500);
+  const tn = notices(B).filter((x) => x.code === 'push');
+  ok(wakes().length === 1 && tn.length === 1 && /a minute/.test(tn[0].detail), `a second test within ${TEST_EVERY_MS / 1000} s: refused by name (${tn.map((x) => x.detail)})`);
+  ms += TEST_EVERY_MS;
+  await publish(B, PUSH_TOPIC, testBytes);
+  ok(await until(() => wakes().length === 2, 2000), 'a minute later: a test again');
+  ok(await until(() => relay.db.raw.prepare('SELECT count(*) AS n FROM push').get().n === 1) && relay.push.pending().woken === 0, 'a test registers nothing and wakes no dedupe');
+  const C2 = await login(carol);
+  await publish(C2, PUSH_TOPIC, testBytes);
+  await sleep(300);
+  const cn = notices(C2).filter((x) => x.code === 'push');
+  ok(cn.length === 1 && /no push registration/.test(cn[0].detail) && C2.connected, `a test without a registration: refused by name, the session kept (${cn.map((x) => x.detail)})`);
+  await Promise.all([end(B), end(C2)]);
+
+  // Kinds and the device's answer (design/push.md §7): a registration with "wake": 1 gets the second layout (the label,
+  // 0x01, the kind, a 12-byte token); a chat envelope is a message, anything else other; the device's POST /push/ack
+  // lets the next wake go a minute after the last instead of 15; without it the 15 minutes stay.
+  await relay.close();
+  relay = await startRelay({ ...cfg, db: join(dir, 'kinds.db'), push: { ...T, now: () => ms } });
+  const chK = await (await fetch(`${base()}/challenge?did=${encodeURIComponent(bob.did)}`)).json();
+  ok(chK.push === PUSH_V && chK.push_wake === 1, 'GET /challenge says push_wake: 1 beside push');
+  const env = (kindByte) => Buffer.concat([Buffer.from([0x01, kindByte]), randomBytes(62)]);
+  ok(kindOf('m/' + 'a'.repeat(32), env(0)) === 'message' && kindOf('m/' + 'a'.repeat(32), env(0x80)) === 'message' && kindOf('m/' + 'a'.repeat(32), env(1)) === 'other'
+    && kindOf('i/' + 'a'.repeat(32), env(0)) === 'other' && kindOf('m/' + 'a'.repeat(32), Buffer.from([2, 0, 0])) === 'other' && kindOf('m/x', null) === 'other',
+    'kindOf: a chat envelope on a mailbox (version 1, kind 0, carrying or not) is a message; an invite answer, another version, an invite topic: other');
+  const v1 = wakeV1('message', Buffer.alloc(12, 7));
+  // Pinned, opened by apps/android/test/WebPushTest.java: the second layout under the RFC's keys and salt.
+  ok(encrypt(v1, b(RFC.uaPublic), b(RFC.auth), { salt: b(RFC.salt), ecdh: asKey() }).toString('base64url') === 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_WltxQDr23ZlTPu6FJ-lJe9mCFuNwyba7ilB975t2XLJaA0EYQQFcsuR6uHilm0ef4', 'the second layout under the RFC\'s keys and salt: the pinned vector');
+  ok(v1.length === 32 && v1.subarray(0, 18).equals(WAKE.subarray(0, 18)) && v1[18] === 1 && v1[19] === KIND_CODE.message && v1.subarray(20).equals(Buffer.alloc(12, 7)) && KIND_CODE.call === 0x63 && KIND_CODE.other === 0x6f,
+    'wakeV1: 32 bytes, the label, 0x01, the kind (m, c, o), the token');
+  const regW = Buffer.from(JSON.stringify({ v: PUSH_V, endpoint: ENDPOINT, p256dh: RFC.uaPublic, auth: RFC.auth, wake: 1 }));
+  const AA = { anyAddress: true };
+  ok(parseRegistration(regW, AA).wake === true && parseRegistration(regBytes(), AA).wake === false && parseRegistration(Buffer.from(JSON.stringify({ v: PUSH_V, endpoint: ENDPOINT, p256dh: RFC.uaPublic, auth: RFC.auth, wake: 2 })), AA).why,
+    'a registration: "wake": 1 or nothing; any other value refused');
+  const boxK = `m/${randomBytes(16).toString('hex')}`;
+  hits.length = 0; ms += REWAKE_MS;
+  B = await login(bob);
+  await subscribe(B, boxK);
+  await publish(B, PUSH_TOPIC, regW);
+  ok(notices(B).filter((x) => x.code === 'push').length === 0, 'bob registers with "wake": 1: taken');
+  await end(B); await until(() => relay.broker.clients[clientId(bob)] === undefined);
+  const AK = await login(alice);
+  const opened = (i) => decrypt(wakes()[i].body, b(RFC.uaPrivate), b(RFC.auth)).plaintext;
+  await publish(AK, boxK, env(0));
+  ok(await until(() => wakes().length === 1) && opened(0).length === 32 && opened(0).subarray(0, 18).equals(WAKE.subarray(0, 18)) && opened(0)[18] === 1 && opened(0)[19] === KIND_CODE.message && wakes()[0].body.length === 135,
+    'bob away, a chat envelope: one wake of the second layout, kind m, the same 135 bytes on the wire');
+  const token1 = opened(0).subarray(20).toString('base64url');
+  ms += ACK_GAP_MS + GAP_MS;
+  await publish(AK, boxK, env(0));
+  await sleep(300);
+  ok(wakes().length === 1, 'a second message a minute later, no answer from the phone: no wake (the 15 minutes stay)');
+  const ackPost = (body) => fetch(`${base()}/push/ack`, { method: 'POST', body });
+  const r0 = await ackPost('A'.repeat(16)), r1 = await ackPost(token1);
+  ok(r0.status === 200 && (await r0.json()).ok === true && r1.status === 200 && (await r1.json()).ok === true, 'POST /push/ack: the same answer for any token (no oracle)');
+  await publish(AK, boxK, env(1));
+  ok(await until(() => wakes().length === 2) && opened(1)[19] === KIND_CODE.message, 'answered, a minute on: the next store wakes again; its kind the highest waiting since the last (a message before the other: m)');
+  const token2 = opened(1).subarray(20).toString('base64url');
+  ok(token2 !== token1 && token2.length === 16, 'each wake its own token');
+  await ackPost(token1);   // used: nothing
+  await ackPost(token2);
+  ms += GAP_MS;
+  await publish(AK, boxK, env(1));
+  await sleep(300);
+  ok(wakes().length === 2, `answered, but within ${ACK_GAP_MS / 1000} s of the last wake: none (one a minute)`);
+  ms += ACK_GAP_MS;
+  await publish(AK, boxK, env(1));
+  ok(await until(() => wakes().length === 3) && opened(2)[19] === KIND_CODE.other, 'then the next: an invite-kind envelope alone waits: kind o');
+  await ackPost(token2);   // an old token after a newer wake: nothing
+  ms += ACK_GAP_MS + GAP_MS;
+  await publish(AK, boxK, env(0));
+  await sleep(300);
+  ok(wakes().length === 3, 'a token of an earlier wake answers nothing: the latest wake unanswered, no wake');
+  B = await login(bob);
+  await until(() => queuedFor(bob) === 0);
+  await end(B); await until(() => relay.broker.clients[clientId(bob)] === undefined);
+  ms += GAP_MS;
+  await publish(AK, boxK, env(0));
+  ok(await until(() => wakes().length === 4) && opened(3)[19] === KIND_CODE.message, 'bob logs in and leaves: the next message wakes him at once, kind m');
+  // A message delivered to bob while connected and acknowledged at once leaves no kind behind: the next wake names only
+  // what waits (before, it said m for an invite answer).
+  B = await login(bob);
+  await until(() => queuedFor(bob) === 0);
+  await publish(AK, boxK, env(0));
+  await until(() => queuedFor(bob) === 0);
+  await sleep(100);
+  const noEntry = relay.push.pending().unacked;
+  await end(B); await until(() => relay.broker.clients[clientId(bob)] === undefined);
+  ms += GAP_MS;
+  await publish(AK, boxK, env(1));
+  ok(await until(() => wakes().length === 5) && opened(4)[19] === KIND_CODE.other && noEntry === 0, `a message acknowledged at once, then bob away and an invite answer: the wake says o, not m (${String.fromCharCode(opened(4)?.[19])})`);
+  await end(AK);
+
+  // A test wake's token is kept beside the real wake's (answering the test spent the real one), and every token
+  // starts with the relay's tag, so the phone answers only the relay that woke it.
+  {
+    const tdb = openDb(join(dir, 'tokens.db'));
+    let t = 0;
+    const bodies = [];
+    const p = pushWakes({ db: tdb, host: 'relay.test', clock: () => now, keyFile: join(dir, 'tokens.key'), anyAddress: true, send: async (u, body) => { bodies.push(body); return 201; }, now: () => t, unackedMs: 0, testMs: 10, log: () => {} });
+    const acct = 'c'.repeat(64), tokenAt = (i) => decrypt(bodies[i], b(RFC.uaPrivate), b(RFC.auth)).plaintext.subarray(20);
+    p.register(acct, Buffer.from(JSON.stringify({ v: PUSH_V, endpoint: ENDPOINT, p256dh: RFC.uaPublic, auth: RFC.auth, wake: 1 })));
+    p.wake(acct, 'message');
+    await until(() => bodies.length === 1);
+    p.register(acct, Buffer.from(JSON.stringify({ v: PUSH_V, test: true })));
+    await until(() => bodies.length === 2);
+    const real = tokenAt(0), test = tokenAt(1), tagOk = real.subarray(0, 4).equals(relayTag('relay.test')) && test.subarray(0, 4).equals(relayTag('relay.test')) && !relayTag('other.test').equals(relayTag('relay.test'));
+    const ackTest = p.ack(test.toString('base64url')), ackReal = p.ack(real.toString('base64url'));
+    t += ACK_GAP_MS + GAP_MS;
+    ok(tagOk && ackTest && ackReal && p.wake(acct, 'message'), `a test after a wake: both tokens answer, the real wake's still good (the next wake a minute on); each token starts with the relay's tag ${relayTag('relay.test').toString('hex')}`);
+    p.close(); tdb.close();
+  }
+
+  // A failing endpoint (a 503, a timeout) backs off on its own, GAP_MS doubling with each failure in a row, and
+  // FAIL_DROP failures in a row drop the registration; one endpoint host holds at most HOST_IN_FLIGHT of the
+  // IN_FLIGHT POST slots: an endpoint answering 503 was posted every GAP_MS, and 32 such accounts held every slot.
+  {
+    const fdb = openDb(join(dir, 'fail.db'));
+    let t = 0, posts = 0;
+    const regOf = (host) => { const e = createECDH('prime256v1'); e.generateKeys(); return Buffer.from(JSON.stringify({ v: PUSH_V, endpoint: `https://${host}/x`, p256dh: e.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') })); };
+    const p = pushWakes({ db: fdb, host: 'relay.test', clock: () => now, keyFile: join(dir, 'fail.key'), anyAddress: true, send: async () => { posts++; return 503; }, now: () => t, unackedMs: 0, log: () => {} });
+    const acct = 'f'.repeat(64);
+    p.register(acct, regOf('failing.example'));
+    for (; t < REWAKE_MS; t += GAP_MS) { p.wake(acct, 'message'); await new Promise((r) => setImmediate(r)); }
+    await sleep(50);
+    ok(posts <= 9, `an endpoint answering 503, a message every ${GAP_MS / 1000} s for ${REWAKE_MS / 60000} min: ${posts} POSTs, backing off (was ${REWAKE_MS / GAP_MS})`);
+    for (t += 0; posts < FAIL_DROP && t < 4 * 3600_000; t += GAP_MS) { p.wake(acct, 'message'); await new Promise((r) => setImmediate(r)); }
+    await sleep(50);
+    ok(posts === FAIL_DROP && !p.has(acct), `${FAIL_DROP} failures in a row: the registration is dropped (the app registers again at its next login)`);
+    p.close();
+    let release = [];
+    const q = pushWakes({ db: fdb, host: 'relay.test', clock: () => now, keyFile: join(dir, 'fail.key'), anyAddress: true, send: () => new Promise((r) => release.push(r)), now: () => t, unackedMs: 0, log: () => {} });
+    const slow = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(64, 'a'));
+    for (const a of slow) q.register(a, regOf('tarpit.example'));
+    const other = 'b'.repeat(64);
+    q.register(other, regOf('elsewhere.example'));
+    for (const a of slow) q.wake(a, 'message');
+    q.wake(other, 'message');
+    await sleep(20);
+    ok(release.length === HOST_IN_FLIGHT + 1 && q.pending().held === 40 - HOST_IN_FLIGHT && IN_FLIGHT > HOST_IN_FLIGHT, `40 wakes to one slow host take ${HOST_IN_FLIGHT} POST slots of ${IN_FLIGHT}; another host's wake still goes (${release.length} in flight, ${q.pending().held} waiting for the host)`);
+    for (const r of release.splice(0)) r(201);
+    await sleep(20);
+    ok(release.length === HOST_IN_FLIGHT && q.pending().held === 40 - 2 * HOST_IN_FLIGHT, 'as the host\'s POSTs end, the next of its wakes go');
+    while (release.length) { for (const r of release.splice(0)) r(201); await sleep(10); }
+    q.close(); fdb.close();
+  }
+
+  // An identity that has proven no work registers no endpoint and asks no test (the relay would POST to any https URL it
+  // names); it may unregister. POST /push/ack reads at most 64 bytes.
+  await relay.close();
+  relay = await startRelay({ ...cfg, db: join(dir, 'pow.db'), policy: { sender: ({ sender }) => (sender === accountOf(carol.original) ? { code: 'pow', detail: 'prove work first' } : null) }, push: { ...T, now: () => ms, testMs: 10 } });
+  {
+    const C = await login(carol);
+    hits.length = 0;
+    await publish(C, PUSH_TOPIC, regBytes());
+    await publish(C, PUSH_TOPIC, Buffer.from(JSON.stringify({ v: PUSH_V, test: true })));
+    await publish(C, PUSH_TOPIC, Buffer.alloc(0));
+    await sleep(200);
+    const codes = notices(C).map((x) => x.code);
+    ok(codes.join() === 'pow,pow' && relay.db.raw.prepare('SELECT count(*) AS n FROM push').get().n === 0 && hits.length === 0, `an unproven identity: its registration and test refused pow, nothing stored or posted; its unregister taken (${codes})`);
+    const big = await fetch(`${base()}/push/ack`, { method: 'POST', body: 'A'.repeat(65) });
+    ok(big.status === 200 && (await big.json()).ok === true, 'POST /push/ack of 65 bytes: the same answer, nothing past 64 bytes read');
+    await end(C);
+  }
 
   // RELAY_PUSH off: GET /challenge says nothing; no table is written.
   await relay.close();

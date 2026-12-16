@@ -20,6 +20,7 @@
 //   contactable({ …, group, member }) → { gid, group, member }; askContact({ …, group, member, invite }); takeContacts({ carrier, file })
 //                                              → [{ gid, group, from, current, name, kind, invite, … }]   contact requests (GROUPS.md)
 //   list({ carrier, file }), show({ carrier, file, group }), unread({ file, pick }), homes({ carrier, file }) → [relay]
+//   signedRow({ carrier, file, group, mid }) → { body, sig, chain, mine } | null   a message's signature as kept (signed.mjs)
 //   events({ carrier, file, group, since, limit }) → { events }   the event history (owner, admins: all; moderators: kicks,
 //                                              deletes, pins; else group_role): eventsOf(G, me) over the file, no relay
 //   moderate({ carrier, file, group, on, rules, kicks, deletes })   the operator's rules for its model (local), the owner's caps (settings.mod)
@@ -223,6 +224,9 @@ function readEntry(G, ctx, { seq, bytes }) {
   }
   return apply(G, ctx, seq, head, who, content, mk);
 }
+// A message row's signature as it came (signedRow, the portable signed form: signed.mjs): its body without the text, which
+// the row holds already, and the sig. Checked on receipt (verifyContent) or this agent's own.
+const keptSig = (content) => { const { text: _t, ...body } = content.body; return { body, sig: content.sig, ...(content.body.text !== undefined && { text: true }) }; };
 // A row's checks and effect. who: {original, current}, its signature checked (or this agent's own).
 function apply(G, ctx, seq, head, who, content, mk) {
   const b = content.body, me = ctx.me, now = ctx.now;
@@ -338,7 +342,7 @@ function apply(G, ctx, seq, head, who, content, mk) {
       G.run = agent ? G.run + 1 : 0;
       const it = { mid: b.mid, seq, typ: b.typ, from: who.original, current: who.current, name: sender.name, kind: sender.kind, role: sender.role, iat: b.iat,
         ...(b.text !== undefined && { text: b.text }), ...(b.re !== undefined && { re: b.re }), ...(b.mentions && { mentions: b.mentions }), ...(b.file && { file: b.file }),
-        ...(b.typ === 'poll' && { poll: { question: b.question, options: b.options, multi: b.multi, votes: {}, closed: false } }), reactions: {} };
+        ...(b.typ === 'poll' && { poll: { question: b.question, options: b.options, multi: b.multi, votes: {}, closed: false } }), reactions: {}, signed: keptSig(content) };
       G.history.push(it);
       if (G.history.length > HISTORY_MAX) G.history.splice(0, G.history.length - HISTORY_MAX);
       if (!mine) ctx.items.push(itemOf(G, it, me));
@@ -349,13 +353,15 @@ function apply(G, ctx, seq, head, who, content, mk) {
     case 'edit':
       if (item) {
         item.text = b.text; item.edited = true;
+        // Its signed form is the edit's now (the text shown is the edit's): signed by its author too.
+        if (item.from === who.original) item.signed = keptSig(content); else delete item.signed;
         if (!mine && item.typ === 'msg') { const p = pending(G, ctx, item.mid, 'msg'); if (p) p.l[p.i] = { ...p.l[p.i], content: b.text, edited: true }; else ctx.items.push(itemOf(G, item, me)); }
       }
       break;
     case 'delete':
       if (item) {
         if (item.file) ctx.blobs?.drop(G, item.file.parts ?? []);
-        delete item.text; delete item.poll; delete item.file; item.deleted = true;
+        delete item.text; delete item.poll; delete item.file; delete item.signed; item.deleted = true;
         if (item.from !== who.original) { item.deleted_by = sender.name; act(G, seq, who, b, { re: b.re, author: item.from }); }
         const p = pending(G, ctx, item.mid, item.typ);
         if (p) p.l.splice(p.i, 1);
@@ -1366,7 +1372,21 @@ export function list({ carrier, file }) {
 /** The chat as this member holds it: messages and polls, edits, deletions, reactions, votes, pins; acts: kicks, deletes, pins, by whom. */
 export function show({ carrier, file, group }) {
   const { s } = open({ carrier, file }), G = pick(s, group, false), now = nowOf(carrier), me = { ...meOf(carrier, now), now };
-  return { group: summary(G, me, s), messages: G.history.map((x) => ({ ...x, mine: x.from === me.original, pinned: G.pins.includes(x.mid) })), acts: G.acts ?? [] };
+  return { group: summary(G, me, s), messages: G.history.map(({ signed, ...x }) => ({ ...x, mine: x.from === me.original, pinned: G.pins.includes(x.mid), ...(signed && { signed: true }) })), acts: G.acts ?? [] };
+}
+/**
+ * A message's signature as this member keeps it ({ carrier, file, group, mid }) → { body, sig, chain, mine } (the body
+ * whole again, chain: its author's {genesis, rotations}) or null: deleted, kept before signatures were, or its author's
+ * chain no longer held (they left). An edited message's is its last edit's.
+ */
+export function signedRow({ carrier, file, group, mid }) {
+  const { s } = open({ carrier, file }), G = pick(s, group, false), now = nowOf(carrier), me = meOf(carrier, now);
+  const x = G.history.find((y) => y.mid === mid);
+  if (!x?.signed || x.deleted) return null;
+  const mine = x.from === me.original, chain = mine ? me.own : G.roster[x.from]?.chain;
+  if (!chain) return null;
+  const { text, ...k } = x.signed, body = text ? { ...k.body, text: x.text } : k.body;
+  return { body, sig: k.sig, chain: { genesis: chain.genesis, rotations: chain.rotations ?? [] }, mine };
 }
 // What a moderator sees of the event history (agents moderate, people administer: design/groups-build.md §4.13): what it may
 // act on. The owner and admins see every kind.
@@ -1561,6 +1581,41 @@ export function fileOf({ carrier, file, group, mid }) {
   }
   if (off !== f.size || W.hex(sha256(out)) !== f.sha256) fail('group_file_gone', `${f.name}: the parts kept here do not make the file`);
   return { name: f.name, type: f.type, size: f.size, sha256: f.sha256, bytes: out };
+}
+// Storage (design/storage.md): a member's own copy of a message's file, freed (its parts let go here; the message stays and
+// the others keep theirs) and put back by Get again (the bytes checked against the manifest, its parts written again).
+const partsOf = (G, it) => {
+  const f = it.file, xs = Array.isArray(f?.parts) && !it.deleted ? f.parts.map((m) => G.blobs?.[m]) : [];
+  return xs.length && xs.every((x, i) => x && x.from === it.from && x.sha256 === f.sha256 && x.part === i + 1 && x.parts === xs.length) ? xs : null;
+};
+/** The files of a group whose parts are all here → [{ mid, name, type, size, sha256, from, iat, n }] (n: the bytes kept). */
+export function filesHeld({ carrier, file, group }) {
+  const { s } = open({ carrier, file }), G = pick(s, group, false), out = [];
+  for (const it of G.history) { const xs = partsOf(G, it); if (xs) out.push({ mid: it.mid, name: it.file.name, type: it.file.type, size: it.file.size, sha256: it.file.sha256, from: it.from, iat: it.iat, n: xs.reduce((a, x) => a + x.n, 0) }); }
+  return out;
+}
+/** A message's file let go here (its parts) → the bytes freed (0: none held). */
+export function freeFile({ carrier, file, group, mid }) {
+  const { s, save } = open({ carrier, file }), G = pick(s, group, false), it = G.history.find((x) => x.mid === mid);
+  const xs = it ? partsOf(G, it) : null;
+  if (!xs) return 0;
+  blobStore({ carrier, file }).drop(G, it.file.parts);
+  save();
+  return xs.reduce((a, x) => a + x.n, 0);
+}
+/** A message's file back (Get again): bytes that make its manifest's sha256 and size, written as its parts again. → whether it went. */
+export function keepFile({ carrier, file, group, mid, bytes }) {
+  const { s, save } = open({ carrier, file }), G = pick(s, group, false), it = G.history.find((x) => x.mid === mid), f = it?.file;
+  if (!f || !Array.isArray(f.parts) || it.deleted || !(bytes instanceof Uint8Array) || bytes.length !== f.size || W.hex(sha256(bytes)) !== f.sha256) return false;
+  const platform = platformOf(carrier), dir = blobDir(file), n = f.parts.length;
+  platform.files.folder?.(dir);
+  f.parts.forEach((m, i) => {
+    const b = bytes.subarray(i * W.BLOB_PART, (i + 1) * W.BLOB_PART);
+    platform.files.write(`${dir}/${G.gid}.${m}`, b);
+    (G.blobs ??= {})[m] = { sha256: f.sha256, type: f.type, part: i + 1, parts: n, from: it.from, seq: it.seq ?? 0, n: b.length };
+  });
+  save();
+  return true;
 }
 /** The group's picture for everyone (an admin): one blob in keep slot 9, then settings {avatar: {sha256, type, w, h}}; bytes null removes it. */
 export async function avatar({ carrier, file, group, type, bytes, w, h, model = false }) {

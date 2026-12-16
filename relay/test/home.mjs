@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connect } from 'mqtt';
 import { attest, canonicalize, sign, verify } from 'sigelo';
-import { startRelay } from '../server.mjs';
+import { MAX_BACKLOG, startRelay } from '../server.mjs';
 import { accountOf } from '../db.mjs';
 import { relayPolicy } from '../allowance.mjs';
 import { CHANNEL_ENTRY, DOOR_HEAD, FLAG, HOME_TOPIC, HOME_V, MIN_DOOR, MIN_ENTRY, NAME_GRACE, SLOT_CTX, controlInput, doorRefusal, entryInput, openInput, readEntry, topicOf } from '../home.mjs';
@@ -192,6 +192,66 @@ await until(() => rowsOf(M, g.topic).length === 9);
 ok(seqs(M, g.topic).endsWith('11,12') && rowsOf(O, g.topic).length === 12, 'a live row goes to every session that opened the group');
 const mBytes = rowsOf(M, g.topic).at(-1).bytes, stored = relay.db.raw.prepare('SELECT payload FROM home_rows WHERE topic = ? AND seq = 12').get(g.topic).payload;
 ok(Buffer.from(stored).equals(mBytes), 'delivered bytes are the stored entry unchanged');
+// A reader catching up: its rows go at once while the connection's unsent bytes and the rows handed to
+// Aedes stay under server.mjs's MAX_BACKLOG, so they come before the open's PUBACK; past it one per
+// write (the next once Aedes has written the last), so a socket that never drains makes the relay hold
+// MAX_BACKLOG and one row, never a page (a page sent in one tick passed MAX_BACKLOG before a byte was
+// queued: 98 MB on one unread socket).
+{
+  const slowId = identity('home slow reader'), SL = await login(slowId);
+  for (let i = 0; i < 6; i++) await send(O, g2.topic, entry(g2.topic, 1, g2.W));
+  const sc = relay.broker.clients[clientId(slowId)], real = sc.publish.bind(sc), held = [];
+  sc.publish = (packet, done) => (packet.topic === g2.topic ? held.push({ done, n: packet.payload.length }) : real(packet, done));   // a write that never drains
+  const openSL = () => ctl(SL, { typ: 'open', topic: g2.topic, epoch: 1, since: 0, as: 'member', proof: proofOf(g2.topic, 1, SL.account, g2.W, now) });
+  const release = async (k = held.length) => { for (const x of held.splice(0, k)) x.done(); await sleep(100); };
+  let o = await openSL();
+  await sleep(300);
+  const page = held.length;
+  await release(1);
+  const afterOne = held.length;
+  await release();
+  ok(o?.typ === 'opened' && page === 4 && afterOne === 3 && held.length === 2, `under MAX_BACKLOG a catch-up's page goes at once, the next page once it is written (${page}, ${afterOne}, then ${held.length}; a page is 4)`);
+  await release();
+  // The connection at MAX_BACKLOG (its unsent bytes as server.mjs counts them; one byte more and
+  // server.mjs cuts it): one row, the next once that one is written.
+  let backlog = MAX_BACKLOG;
+  Object.defineProperty(sc.conn, 'backlog', { configurable: true, get: () => backlog });
+  o = await openSL();
+  await sleep(300);
+  const counts = [held.length];
+  for (let k = 0; k < 3; k++) { await release(1); counts.push(held.length); }
+  ok(o?.typ === 'opened' && counts.every((n) => n === 1), `at MAX_BACKLOG a reader whose socket does not drain is handed one row, the next only once that one is written (${counts})`);
+  while (held.length) await release();   // that open reads to its end: nothing of it is held below
+  // Near it: rows go until the unsent bytes and those handed reach MAX_BACKLOG, then one per write.
+  const rowBytes = 9 + relay.db.raw.prepare('SELECT length(payload) AS n FROM home_rows WHERE topic = ? AND seq = 1').get(g2.topic).n;
+  backlog = MAX_BACKLOG - Math.floor(1.5 * rowBytes);
+  o = await openSL();
+  await sleep(300);
+  const near = held.length, bytes = held.reduce((t, x) => t + x.n, 0);
+  ok(o?.typ === 'opened' && near === 2 && backlog + bytes <= MAX_BACKLOG + rowBytes, `1.5 rows under MAX_BACKLOG: two rows go, the relay holds at most MAX_BACKLOG and one row (${near} rows, ${backlog + bytes - MAX_BACKLOG} bytes past it)`);
+  delete sc.conn.backlog;
+  sc.publish = real; await release();
+  await end(SL);
+}
+// An app that drops nothing at the open's answer (apps/contact/carrier.mjs before its drop): a row of an
+// earlier open, broadcast to it live, is in its buffer when it opens again; its catch-up ends at the first
+// row at or past the open's last seq. The open's rows come before the PUBACK, so none is missing.
+{
+  const oldId = identity('home old app'), OA = await login(oldId);
+  const before = relay.db.raw.prepare('SELECT max(seq) AS n FROM home_rows WHERE topic = ?').get(g2.topic).n;
+  let o = await ctl(OA, { typ: 'open', topic: g2.topic, epoch: 1, since: before, as: 'member', proof: proofOf(g2.topic, 1, OA.account, g2.W, now) });
+  for (let i = 0; i < 3; i++) await send(O, g2.topic, entry(g2.topic, 1, g2.W, { size: 600 }));
+  await until(() => rowsOf(OA, g2.topic).length === 3);
+  // The first two came while no sync ran (the old carrier lets them go); the last one is in its buffer.
+  OA.rows.set(g2.topic, rowsOf(OA, g2.topic).slice(-1));
+  o = await ctl(OA, { typ: 'open', topic: g2.topic, epoch: 1, since: before, as: 'member', proof: proofOf(g2.topic, 1, OA.account, g2.W, now) });
+  // The old catch-up (group2.mjs catchUp): a row at or past last is there → it handles the buffer now.
+  const top = Math.max(before, ...rowsOf(OA, g2.topic).map((r) => r.seq)), got = new Set(rowsOf(OA, g2.topic).map((r) => r.seq));
+  const want = [before + 1, before + 2, before + 3];
+  ok(o?.typ === 'opened' && o.last === before + 3 && top >= o.last && want.every((q) => got.has(q)),
+    `an app with a stale later row in its buffer opens again: every row of the open came with it (${[...got].sort((x, y) => x - y)} of ${want})`);
+  await end(OA);
+}
 const sub = await new Promise((resolve) => M.subscribe(g.topic, { qos: 0 }, (e, gr) => resolve(gr?.[0]?.qos))), subS = await new Promise((resolve) => S.subscribe(g.topic, { qos: 0 }, (e, gr) => resolve(e ? 128 : gr?.[0]?.qos)));
 ok(sub === 0 && subS === 128, `SUBSCRIBE g/: granted at QoS 0 to a session that opened it, refused (128) to one that did not (${sub}, ${subS})`);
 const k1 = await send(O, g.topic, entry(g.topic, 1, g.AW, { flags: FLAG.admin | FLAG.keep, slot: 1 })), k2 = await send(O, g.topic, entry(g.topic, 1, g.AW, { flags: FLAG.admin | FLAG.keep, slot: 1 }));
@@ -317,6 +377,29 @@ ok(capR?.code === 'home_cap', 'a renewal for 9 members on the free tier: home_ca
   const after = await open(cs[nine2], g2e);
   ok(fg?.typ === 'forgot' && after?.typ === 'opened', 'an admin forgets a kicked account (sig by AW): its place opens');
   for (const c of cs) await end(c);
+}
+
+// An open takes proof of work, and the cap counts the current epoch: places taken under keys a renewal
+// replaced go to the accounts that open the new epoch, the stalest first.
+{
+  const wo = await login(identity('wake cap owner')), wg = await makeGroup(wo, { members: 8 });
+  const ids = Array.from({ length: 8 }, (_, i) => identity(`epoch wake ${i}`)), cs = [];
+  for (const id of ids) cs.push(await login(id));
+  const unproven = cs[0].account, sender0 = pol.sender;
+  pol.sender = (x) => (x.sender === unproven ? { code: 'pow', detail: 'prove work first' } : sender0.call(pol, x));
+  const pw = await open(cs[0], wg);
+  pol.sender = sender0;
+  ok(pw?.code === 'pow' && !relay.home.wakeList(wg.topic).includes(unproven), `an identity that proved no work opens nothing and takes no place on the wake list (${pw?.code})`);
+  const first = [await open(wo, wg, { as: 'admin' })];
+  for (const c of cs) first.push(await open(c, wg));
+  ok(first.slice(0, 8).every((x) => x?.typ === 'opened') && first[8]?.code === 'home_cap' && relay.home.wakeList(wg.topic).length === 8, `epoch 1: wo and 7 more fill the 8 places, the 8th more is home_cap (${first.map((x) => x?.code === 'home' ? 'o' : x?.code).join(' ')})`);
+  const W2 = writeKey(), AW2 = writeKey();
+  const rn = await ctl(wo, { typ: 'epoch', topic: wg.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 1, members: 8, channel: false });
+  await send(wo, wg.topic, entry(wg.topic, 1, wg.AW, { flags: FLAG.admin | FLAG.letters }));
+  const wg2 = { ...wg, W: W2, AW: AW2, epoch: 2 };
+  const late = await open(cs[7], wg2), list = relay.home.wakeList(wg.topic);
+  ok(rn?.typ === 'pending' && late?.typ === 'opened' && list.length === 8 && list.includes(cs[7].account), `after a renewal the one held out opens epoch 2: a place of epoch 1 goes to it, still 8 on the list (${late?.code === 'home' ? late.typ : late?.code})`);
+  for (const c of [wo, ...cs]) await end(c);
 }
 
 // ================================================================ channel mode
@@ -509,8 +592,9 @@ ok(over.a?.code === 'home_cap', 'and 1,001 is home_cap');
     `moved: the owner marks its moved entry as the log's last; then entries are home_closed and its doors go; refused: another session, a seq not the last (${[notOwner, notLast, mv, after].map((x) => x?.code === 'home' ? x.typ : x?.code)})`);
   const c = await login(identity('late reader'));
   void c;
+  const closedNotes = () => M.notes.filter((x) => x.typ === 'closed' && x.topic === mg.topic).length, closedBefore = closedNotes();
   const reread = await open(M, mg, { since: seq - 2 });
-  await until(() => M.notes.some((x) => x.typ === 'closed' && x.topic === mg.topic));
+  await until(() => closedNotes() > closedBefore);
   ok(reread?.typ === 'opened' && rowsOf(M, mg.topic).at(-1).seq === seq && M.notes.some((x) => x.typ === 'closed' && x.why === 'moved'),
     'a member still reads the closed log to its moved entry, then {typ: "closed", why: "moved"}');
   await end(c);

@@ -3,6 +3,8 @@
 //   node test-watch.ts   (SKIPs without relay/ and its node_modules)
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, startTestRelay, tmpHome } from './test-helpers.ts';
@@ -406,6 +408,34 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
     ok('service --host acp --start-timeout: passed on to host acp (before --quiet); host claude: never written', pt.slice(pt.indexOf('--start-timeout'), pt.indexOf('--start-timeout') + 3).join(' ') === '--start-timeout 10m --quiet'
       && !S.argsOf(S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H, startTimeout: '10m' })).includes('--start-timeout'), JSON.stringify(pt));
   }
+  // At boot (HOSTING.md "Survives a reboot"): the backoff, never given up; the key agent's unit; Windows ONSTART as the user; the LaunchDaemon.
+  ok('service at boot: the unit restarts always, 15 s growing to 300 s (RestartSteps, RestartMaxDelaySec), never given up (StartLimitIntervalSec=0), after network-online.target; no key agent: no Wants of it',
+    u.includes('\nStartLimitIntervalSec=0\n') && u.includes('\nRestartSteps=5\nRestartMaxDelaySec=300\n') && u.includes('Wants=network-online.target\nAfter=network-online.target\n') && !u.includes('sigelo-key-agent'), u);
+  const pk = S.planFor(id, undefined, { SIGELO_KEY_AGENT: '/run/user/1/sigelo/agent.sock', SIGELO_IDENTITY_PASSPHRASE: 'never', SIGELO_IDENTITY_PASSPHRASE_FILE: '/home/x/.pass' } as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H });
+  pk.keyAgent = true;
+  const uk = S.unitOf(pk), bk = S.parseUnit(uk);
+  ok('service at boot, the key agent: Wants= and After=sigelo-key-agent.service, SIGELO_KEY_AGENT kept; a passphrase file\'s path kept, the passphrase never',
+    uk.includes('Wants=sigelo-key-agent.service\nAfter=sigelo-key-agent.service\n') && bk.env['SIGELO_KEY_AGENT'] === '/run/user/1/sigelo/agent.sock' && bk.env['SIGELO_IDENTITY_PASSPHRASE_FILE'] === '/home/x/.pass'
+      && !('SIGELO_IDENTITY_PASSPHRASE' in bk.env) && !uk.includes('never'), uk);
+  const pw = { ...ph, boot: true };
+  ok('service at boot, Windows: the task at startup as the user, the password asked once (/SC ONSTART /RU <user> /RP), the same command',
+    /^schtasks \/Create \/SC ONSTART \/RU "CORP\\ana b" \/RP \/RL LIMITED \/TN sigelo-watch-[0-9a-f]{8} \/TR ".*host claude --identity .*--quiet"$/.test(S.schtasksOf(pw, undefined, 'CORP\\ana b')), S.schtasksOf(pw, undefined, 'CORP\\ana b'));
+  const dp = S.plistOf(ph, 'io.sigelo.watch.x', { user: 'ana', home: '/Users/ana' });
+  ok('service at boot, macOS: the LaunchDaemon variant runs as the user (UserName), HOME set, the LaunchAgent\'s arguments; its steps bootout the agent first, then sudo bootstrap system',
+    dp.includes('<key>UserName</key><string>ana</string>') && dp.includes('<key>HOME</key><string>/Users/ana</string>') && dp.includes('<string>host</string><string>claude</string>') && !S.plistOf(ph).includes('UserName')
+      && S.daemonSteps('io.sigelo.watch.x', 501)[0]!.startsWith('launchctl bootout gui/501/io.sigelo.watch.x') && S.daemonSteps('io.sigelo.watch.x', 501).at(-1) === 'sudo launchctl bootstrap system /Library/LaunchDaemons/io.sigelo.watch.x.plist', dp);
+  {
+    // The key at boot, by the identity file and the unit's environment.
+    const kf = (secret: unknown): string => { const f = join(H, `k-${Math.random().toString(36).slice(2)}.json`); writeFileSync(f, JSON.stringify({ secret })); return f; };
+    const pass = join(H, 'pass.txt');
+    writeFileSync(pass, 'correct horse\n', { mode: 0o600 });
+    const plain = S.keyAtBoot(kf('ab'.repeat(32)), {}), sealed = { provider: 'file', v: 'sigelo-seal/1' };
+    const sNo = S.keyAtBoot(kf(sealed), {}), sYes = S.keyAtBoot(kf(sealed), { SIGELO_IDENTITY_PASSPHRASE_FILE: pass }), sEnv = S.keyAtBoot(kf(sealed), { SIGELO_IDENTITY_PASSPHRASE: 'x' });
+    const kc = S.keyAtBoot(kf({ provider: 'keychain', v: 'sigelo-wrap/1', store: 'secret-service' }), {}), ag = S.keyAtBoot(kf({ provider: 'agent' }), {}), dp = S.keyAtBoot(kf({ provider: 'keychain', v: 'sigelo-wrap/1', store: 'dpapi' }), {});
+    ok('service keyAtBoot: a plain file yes; sealed only with SIGELO_IDENTITY_PASSPHRASE_FILE (the variable itself never: not written into a unit); the keychain no, its fix the key agent or a plain file; the key agent yes (agent); Windows DPAPI yes (a task keeping the password)',
+      plain.ok && !sNo.ok && sNo.fix!.includes('SIGELO_IDENTITY_PASSPHRASE_FILE') && sYes.ok && !sEnv.ok && !kc.ok && kc.fix!.includes('keys to-agent') && kc.fix!.includes('keys unwrap --plain') && kc.fix!.includes('--no-boot') && ag.ok && ag.agent === true && dp.ok,
+      JSON.stringify([plain, sNo, sYes, sEnv, kc, ag, dp]));
+  }
   ok('service: one name per identity: 8 hex of its path\'s sha256 (unit, LaunchAgent label, task); another file, another name',
     /^sigelo-watch-[0-9a-f]{8}\.service$/.test(S.namesOf(id).unit) && S.namesOf(id).label === `io.sigelo.watch.${S.tagOf(id)}` && S.namesOf(id).task === `sigelo-watch-${S.tagOf(id)}` && S.tagOf(id) !== S.tagOf(`${id}2`) && S.plistOf(p).includes(`<string>io.sigelo.watch.${S.tagOf(id)}</string>`));
   {
@@ -415,8 +445,13 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
     const env0 = { PATH: process.env['PATH'] ?? '', HOME: H, SIGELO_KEY_PROVIDER: 'file', SIGELO_SERVICE_DIR: join(H, 'units'), SIGELO_SERVICE_OS: 'linux' };
     const fb = join(H, 'fakebin');
     mkdirSync(fb, { recursive: true });
-    for (const t of ['systemctl', 'launchctl', 'schtasks']) fakeExe(fb, t, `const fs = require('fs'), path = require('path'), d = __dirname, a = process.argv.slice(2);
+    // loginctl: show-user answers $D/linger (yes, no); enable-linger works when $D/linger-ok is there, else "Access denied";
+    // systemctl is-enabled: enabled for the units named in $D/enabled.
+    for (const t of ['systemctl', 'launchctl', 'schtasks', 'loginctl']) fakeExe(fb, t, `const fs = require('fs'), path = require('path'), d = __dirname, a = process.argv.slice(2);
 fs.appendFileSync(path.join(d, 'calls'), ${JSON.stringify(t)} + ' ' + a.join(' ') + '\\n');
+if (a[0] === 'show-user') { let v = 'no'; try { v = fs.readFileSync(path.join(d, 'linger'), 'utf8').trim(); } catch {} console.log(v); process.exit(0); }
+if (a[0] === 'enable-linger') { if (fs.existsSync(path.join(d, 'linger-ok'))) { fs.writeFileSync(path.join(d, 'linger'), 'yes'); process.exit(0); } console.error('Could not enable linger: Access denied'); process.exit(1); }
+if (a.includes('is-enabled')) { let on = []; try { on = fs.readFileSync(path.join(d, 'enabled'), 'utf8').split('\\n'); } catch {} const n = a[a.length - 1]; console.log(on.includes(n) ? 'enabled' : 'disabled'); process.exit(on.includes(n) ? 0 : 1); }
 if (a[0] === '/Query') { try { console.log(fs.readFileSync(path.join(d, 'task-' + a[2] + '.xml'), 'utf8')); } catch { console.error('ERROR: The system cannot find the file specified.'); process.exit(1); } process.exit(0); }
 if (a.includes('is-active') || a.includes('print')) {
   let on = [];
@@ -506,6 +541,54 @@ if (a.includes('is-active') || a.includes('print')) {
       wa.status === 0 && wa.stdout.indexOf('First retire the earlier task sigelo-watch, it runs this identity: schtasks /End /TN sigelo-watch, then schtasks /Delete /TN sigelo-watch /F') === 0
         && wr.stdout.includes('the earlier task runs this identity too: schtasks /End /TN sigelo-watch') && ws.units.length === 1 && ws.units[0]!.legacy && ws.units[0]!.identity === A && ws.units[0]!.mine
         && wb.stdout.includes(`The earlier task sigelo-watch is left: it runs another identity (${B})`) && wb.stdout.includes(`/TN ${S.namesOf(A).task} /TR`), wa.stdout + wr.stdout + wb.stdout + JSON.stringify(ws));
+
+    // At boot (HOSTING.md "Survives a reboot"), Linux against the fakes: lingering asked of loginctl, turned on when it may, else the
+    // root command said; a key only a login opens refused before anything is written; an app qube told its rc.local line; doctor.
+    {
+      const me = userInfo().username, lg = (v: string): void => writeFileSync(join(fb, 'linger'), v);
+      const srv = createServer((_q, r) => { r.writeHead(404); r.end(); });
+      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+      const port = (srv.address() as { port: number }).port;
+      const relayEnv = { SIGELO_RELAY: 'relay.example', SIGELO_RELAY_ENDPOINTS: JSON.stringify({ 'relay.example': { mqtt: 'mqtt://127.0.0.1:1', http: `http://127.0.0.1:${port}` } }) };
+      const runBt = cliIn({ ...env0, ...relayEnv, PATH: `${fb}${delimiter}${env0.PATH}`, SIGELO_IDENTITY: B, SIGELO_SERVICE_QUBE: '0' }, H);
+      lg('no'); rmSync(join(fb, 'linger-ok'), { force: true });
+      const b1 = await runBt('service', 'install', '--boot');
+      ok('service install --boot (Linux), lingering off and loginctl refusing it: the unit written and enabled, then the root command in one line',
+        b1.status === 0 && calls().includes(`loginctl enable-linger ${me}`) && b1.stdout.includes(`To start it at boot, before anyone logs in, run once as root: sudo loginctl enable-linger ${me}`) && existsSync(join(U, nb)), b1.stdout + b1.stderr);
+      writeFileSync(join(fb, 'linger-ok'), '');
+      const b2 = await runBt('service', 'install', '--boot');
+      ok('…loginctl allowing it (polkit lets a user set its own): turned on, said', b2.status === 0 && b2.stdout.includes(`linger turned on (loginctl enable-linger ${me}): it starts at boot, before anyone logs in.`), b2.stdout + b2.stderr);
+      writeFileSync(join(fb, 'enabled'), `${nb}\n`);
+      const d1 = await runBt('service', 'doctor'), d1l = d1.stdout.trim().split('\n');
+      ok('service doctor: one line a check, each ok: the unit enabled (what it runs), lingering, the key at boot, the relay answering; exit 0',
+        d1.status === 0 && d1l.length === 4 && d1l[0] === `ok   unit: ${nb} enabled (watch)` && d1l[1] === `ok   linger: on for ${me}: the unit starts at boot, before anyone logs in`
+          && d1l[2] === 'ok   key: a plain key file: read at boot' && d1l[3]!.startsWith('ok   network: the relay relay.example answers'), d1.stdout + d1.stderr);
+      await new Promise<void>((r) => srv.close(() => r()));
+      writeFileSync(join(fb, 'enabled'), '');
+      lg('no');
+      const d2 = await runBt('service', 'doctor');
+      ok('service doctor: not enabled, no lingering, the relay silent: each a FIX line with its fix (systemctl --user enable --now, sudo loginctl enable-linger, the network); exit 1, the count said',
+        d2.status === 1 && d2.stdout.includes(`FIX  unit: ${nb} is disabled: systemctl --user enable --now ${nb}`) && d2.stdout.includes(`FIX  linger: off for ${me}: sudo loginctl enable-linger ${me}`)
+          && /FIX {2}network: the relay relay\.example does not answer \(ECONNREFUSED\)/.test(d2.stdout) && d2.stderr.includes('service doctor: 3 to fix before a reboot'), d2.stdout + d2.stderr);
+      // An app qube (Qubes OS): its root, lingering with it, comes back from the template at each start: the rc.local line.
+      lg('yes');
+      const rc = join(H, 'rc.local'), runQ = cliIn({ ...env0, ...relayEnv, PATH: `${fb}${delimiter}${env0.PATH}`, SIGELO_IDENTITY: B, SIGELO_SERVICE_QUBE: '1', SIGELO_SERVICE_RC_LOCAL: rc }, H);
+      const q1 = await runQ('service', 'install', '--boot'), q2 = await runQ('service', 'doctor');
+      writeFileSync(rc, `#!/bin/sh\nloginctl enable-linger ${me}\n`);
+      const q3 = await runQ('service', 'doctor');
+      ok('service in an app qube: install says the /rw/config/rc.local line (loginctl enable-linger <user>, as root); doctor: FIX until rc.local has it, then ok',
+        q1.status === 0 && q1.stdout.includes(`Qubes app qube: its root is reset at each start, lingering with it. Add this line to ${rc} (as root): loginctl enable-linger ${me}`)
+          && q2.stdout.includes(`FIX  qubes: an app qube resets lingering at each start: add "loginctl enable-linger ${me}" to ${rc} (as root)`) && q3.stdout.includes(`ok   qubes: ${rc} turns lingering on at each start`), q1.stdout + q2.stdout + q3.stdout);
+      // A key in the OS keychain: a host at boot refused before anything is written, the fix said; --no-boot installs it (at login).
+      const K = join(H, 'kc.local.json'), runK = cliIn({ ...env0, ...relayEnv, PATH: `${fb}${delimiter}${env0.PATH}`, SIGELO_IDENTITY: K, SIGELO_SERVICE_QUBE: '0' }, H), nk = S.namesOf(K).unit;
+      writeFileSync(K, JSON.stringify({ ...JSON.parse(readFileSync(B, 'utf8')), secret: { provider: 'keychain', v: 'sigelo-wrap/1' } }));
+      const k1 = await runK('service', 'install', '--host', 'acp', '--', 'no-such-agent-here'), k1f = existsSync(join(U, nk));
+      const k2 = await runK('service', 'install', '--host', 'acp', '--no-boot', '--', 'no-such-agent-here'), k2f = existsSync(join(U, nk)), kd = await runK('service', 'doctor');
+      ok('service install --host (at boot by default), the key in the OS keychain: exit 2, nothing written, the way out said (key agent, plain file, --no-boot); --no-boot: installed; doctor: FIX key',
+        k1.status === 2 && !k1f && k1.stderr.includes('at boot nobody can unlock this identity\'s key: it is in the OS keychain') && k1.stderr.includes('sigelo-agent keys to-agent') && k1.stderr.includes('--no-boot')
+          && k2.status === 0 && k2f && !k2.stdout.includes('run once as root') && kd.status === 1 && kd.stdout.includes('FIX  key: in the OS keychain'), k1.stderr + k2.stdout + kd.stdout);
+      await runK('service', 'remove'); await runBt('service', 'remove');
+    }
 
     // Handed over (ENROL.md "Retire, reuse"; its carrier state says handed_over): watch and host exit 20, one line saying the
     // service is parked and how to remove it or reuse the DID; the parked mark written (launchd's PathState); install refuses.

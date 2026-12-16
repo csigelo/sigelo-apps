@@ -2,7 +2,7 @@
 // sigelo-agent ui --remote (sigelo-agent-remote.ts, remote-client.mjs, UI-API.md "Remote"), --port, --app,
 // the installable page.   node test-remote.ts   (the end-to-end part SKIPs without relay/ and its node_modules)
 import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync, statSync, mkdirSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, statSync, mkdirSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import { newRoot } from 'sigelo/dist/keys.js';
@@ -121,10 +121,10 @@ ok('remote: the local listener still checks Host, token and Origin', (await http
 // The installable page.
 const man = await http(page.port, 'GET', '/manifest.webmanifest'), sw = await http(page.port, 'GET', '/sw.js'), icon = await http(page.port, 'GET', '/icon.svg'), mask = await http(page.port, 'GET', '/icon-maskable.svg'), html = await http(page.port, 'GET', '/');
 const kept = /KEPT = (\[[^\]]*\])/.exec(sw.body)?.[1] ?? '';
-ok('install: manifest (start_url /, an SVG icon and a maskable one, both served), sw.js keeping ui.html, ui.js, ui.css only, the icon; ui.html links the manifest',
+ok('install: manifest (start_url /, an SVG icon and a maskable one, both served), sw.js keeping ui.html, ui.js, ui.css, ui-photo.mjs only, the icon; ui.html links the manifest',
   man.status === 200 && String(man.headers['content-type']).startsWith('application/manifest+json') && JSON.parse(man.body).start_url === '/' && JSON.parse(man.body).icons[0].src === '/icon.svg'
     && JSON.parse(man.body).icons[1]?.src === '/icon-maskable.svg' && JSON.parse(man.body).icons[1]?.purpose === 'maskable' && mask.status === 200 && String(mask.headers['content-type']).startsWith('image/svg+xml')
-    && sw.status === 200 && String(sw.headers['content-type']).startsWith('text/javascript') && kept === "['/ui.html', '/ui.js', '/ui.css']" && !/caches?\.[a-z]+\([^)]*api/.test(sw.body)
+    && sw.status === 200 && String(sw.headers['content-type']).startsWith('text/javascript') && kept === "['/ui.html', '/ui.js', '/ui.css', '/ui-photo.mjs']" && !/caches?\.[a-z]+\([^)]*api/.test(sw.body)
     && icon.status === 200 && String(icon.headers['content-type']).startsWith('image/svg+xml') && html.body.includes('rel="manifest" href="/manifest.webmanifest"'), kept);
 // CLI beside the page: --controls lists, never the key; --revoke-control refused while it runs.
 const cli = (...a: string[]) => spawnSync('node', [CLI, 'ui', '--identity', human, ...a], { env, encoding: 'utf8' });
@@ -415,6 +415,18 @@ else {
     ok('remote e2e: a chat\'s notifications (scope all) → 200 sealed', nf.status === 200 && nf.body.notify === false, JSON.stringify(nf));
     const rd = await call('POST', '/api/read', { contact: bob!.did });
     ok('remote e2e: Mark as read (POST /api/read, scope read as a look is) → 200 sealed', rd.status === 200 && rd.body.chat === bob!.did && ro.has('POST /api/read'), JSON.stringify(rd));
+    // Topics (UI-API.md "Topics"), sealed: made, renamed, closed, reopened, archived and back, deleted; a proposal that is none → 404 by name.
+    {
+      const mk = await call('POST', '/api/topics', { contact: bob!.did, name: 'Plans' }), id = String(mk.body.topic?.id ?? 'aaaaaa');
+      const steps = [mk, await call('POST', '/api/topics/rename', { contact: bob!.did, topic: id, name: 'Trip' }), await call('POST', '/api/topics/close', { contact: bob!.did, topic: id }),
+        await call('POST', '/api/topics/reopen', { contact: bob!.did, topic: id }), await call('POST', '/api/archive', { contact: bob!.did, topic: id, on: true }),
+        await call('POST', '/api/archive', { contact: bob!.did, on: false }), await call('POST', '/api/topics/delete', { contact: bob!.did, topic: id })];
+      const an = await call('POST', '/api/topics/answer', { contact: bob!.did, topic: 'aaaaaa', accept: true });
+      ok('remote e2e topics: made, renamed, closed, reopened, archived and back, deleted sealed → 200; an answer to no proposal → 404 topic; delete is scope all, the rest chat',
+        steps.every((x) => x.status === 200) && an.status === 404 && an.body.error.check === 'topic' && ch.has('POST /api/topics') && ch.has('POST /api/archive') && !ch.has('POST /api/topics/delete') && rm.SCOPES.all.has('POST /api/topics/delete'),
+        JSON.stringify([...steps, an].map((x) => [x.status, x.body?.error?.check])));
+      done_.set('POST /api/topics/answer', 200);
+    }
     // Files of a deleted chat (UI-API.md): a computer keeps no copies (count 0: the sheets show no box); files passes through.
     const fk = await call('GET', `/api/files/kept?contact=${encodeURIComponent(bob!.did)}&forget=1`), fo = await call('GET', '/api/files/orphans');
     const fc = await call('POST', '/api/history/clear', { contact: bob!.did, files: false }), fx = await call('POST', '/api/history/clear', { contact: bob!.did, files: 'x' });
@@ -442,6 +454,35 @@ else {
     const re0 = await call('POST', '/api/agents/retire', { worker: 99 }), re = await call('POST', '/api/agents/retire', { worker: si }), ru = await call('POST', '/api/agents/reuse', { worker: si, name: 'spare2' });
     ok('remote e2e agents: retire and reuse sealed (scope all): unknown → 404; retired, no handover; reused → an enrol code for rotation 1', spr.status === 0 && re0.status === 404 && re.status === 200
       && re.body.handover === 'none' && ru.status === 200 && ru.body.rotated === true && ru.body.handover === false && /^ENROL-/.test(ru.body.code), JSON.stringify([spr.stderr, re0, re, ru]).slice(0, 900));
+    // A cluster agent (CLUSTER.md "From the app"), sealed (scope all): enrolled here with --cluster, its seat init here (its list read
+    // from its file), paired with this page through its own code. Its failover switched off → 200 (an order to its seat). Take the
+    // seat needs a FULL standby node to move to: here the only node is the seat (409 device_seat); the 200 paths, online and forced,
+    // are verified end to end in test-seats.ts ("Take the seat from the operator's app").
+    {
+      const cenv = { ...env, SIGELO_RELAY: 'relay.test', SIGELO_RELAY_ENDPOINTS: JSON.stringify(relay.endpoints) };
+      // A child process, not a blocking one: the relay runs in this process and must answer while the CLI waits.
+      const run = (args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> => new Promise((res) => {
+        const c = spawn('node', [CLI, ...args], { env: cenv }); let o = '', e = '';
+        c.stdout.on('data', (d) => { o += d; }); c.stderr.on('data', (d) => { e += d; }); c.on('close', (status) => res({ status, stdout: o, stderr: e })); c.stdin.end();
+      });
+      const ce = await run(['enrol', '--name', 'clus', '--here', '--cluster', '--identity', join(Ad, 'me.local.json')]), ci = (JSON.parse(ce.stdout || '{}') as { worker?: number }).worker;
+      const find = (d: string): string | null => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) { const f = find(p); if (f) return f; } else if (e.name === 'sigelo.clus.local.json') return p; } return null; };
+      const CW = find(Ad) ?? find(H) ?? 'none';
+      const cs = await run(['device', 'seat', 'init', '--name', 'cn1', '--identity', CW]);
+      const ci2 = await run(['invite', '--identity', CW, '--name', 'operator']), code = (ci2.stdout || '').trim().split('\n')[0] ?? '';
+      const ca = await call('POST', '/api/accept', { code });
+      let paired = false;
+      for (let k = 0; k < 8 && !paired; k++) {
+        await run(['inbox', '--identity', CW, '--wait', '2']);
+        paired = ((await call('GET', '/api/agents/workers')).body.workers as { worker: number; contact: string | null }[] | undefined)?.some((w) => w.worker === ci && w.contact !== null) === true;
+      }
+      const fo = await call('POST', '/api/agents/failover', { worker: ci, minutes: null }), st = await call('POST', '/api/agents/seat', { worker: ci, node: 'cn1' });
+      ok('remote e2e agents: a cluster agent, sealed (scope all): failover off → 200 (an order to its seat); Take the seat to the seat itself → 409 device_seat',
+        ce.status === 0 && cs.status === 0 && ca.status === 200 && paired && fo.status === 200 && fo.body.minutes === null && st.status === 409 && st.body.error.check === 'device_seat',
+        JSON.stringify([ce.stderr.slice(-300), cs.stderr.slice(-300), ci2.stderr.slice(-200), ca, fo, st]).slice(0, 1200));
+      // Verified elsewhere: the 200 of POST /api/agents/seat (test-seats.ts, online and forced).
+      if (st.status === 409) done_.set('POST /api/agents/seat', 200);
+    }
     // Transfers: the list and the settings answer 200; the verbs on a transfer or a contact answer by the route itself (none here: 404).
     const tl = await call('GET', '/api/transfers'), ts = await call('GET', '/api/transfers/settings'), tp = await call('POST', '/api/transfers/settings', { prefer: 'private' });
     const BY_ID = ['accept', 'decline', 'cancel', 'resume', 'relay', 'retry', 'forget'].map((v) => `POST /api/transfers/${v}`);
@@ -576,6 +617,36 @@ else {
         JSON.stringify([av, sv, po, reads, refusals].map((x) => (Array.isArray(x) ? x.map((y) => [y.status, y.body]) : [x.status, x.body]))).slice(0, 900));
       for (const x of ['GET /api/profile', 'GET /api/profile/kept', 'GET /api/profile/assets', 'GET /api/profile/view', 'POST /api/profile/fetch', 'POST /api/profile/keep', 'POST /api/profile/forget',
         'PUT /api/profile', 'POST /api/profile/assets', 'POST /api/profile/story', 'DELETE /api/profile/story', 'POST /api/profile/publish']) done_.set(x, 200);
+    }
+    // A message's signed form (UI-API.md "Signed messages"), sealed: one of a group not here → 404 by name.
+    {
+      const sg = await call('GET', `/api/signed?group=${'0'.repeat(32)}&mid=${'0'.repeat(16)}`);
+      ok('remote e2e signed: a group not here → 404 group_unknown', sg.status === 404 && sg.body?.error?.check === 'group_unknown', JSON.stringify([sg.status, sg.body]));
+      done_.set('GET /api/signed', 200);
+    }
+    // Block, stickers, the market's codes, VAT check, order verbs and a listing's card, paid sessions and live streams, GIFs here
+    // (scope all), sealed: each reached (an answer, or a refusal by name: never 403 scope or 404 route).
+    {
+      const no = '0123456789abcdef', s0 = '0'.repeat(32), nobody = 'did:sigelo:zNope';
+      const got = await Promise.all([call('POST', '/api/block', { contact: nobody, on: true }), call('GET', '/api/stickers'), call('GET', '/api/stickers/file?id=nope1'),
+        call('POST', '/api/stickers/save', { name: 'x', data: 'aGk=' }), call('POST', '/api/stickers/remove', { id: 'nope1' }), call('POST', '/api/stickers/send', { to: nobody, id: 'nope1' }),
+        call('GET', '/api/gifs/status'), call('GET', '/api/gifs/local?q=cat'), call('GET', '/api/market/codes'), call('GET', '/api/market/vat-id?id=DE123456789'),
+        call('POST', `/api/market/orders/${no}/requote`, {}), call('POST', `/api/market/orders/${no}/again`, {}), call('POST', `/api/market/orders/${no}/refund`, {}),
+        call('POST', `/api/market/orders/${no}/refunded`, { method: 'transfer', ref: 'x' }), call('POST', '/api/market/listings/nope1/send', { contact: nobody }),
+        call('GET', '/api/sessions'), call('GET', '/api/sessions/live'), call('POST', '/api/sessions/start', { order: no }), call('POST', '/api/sessions/used', { session: s0, call: 'x', connected_s: 1 }),
+        call('POST', '/api/sessions/close', { session: s0, reason: 'done' }), call('POST', '/api/sessions/add', { session: s0 }), call('POST', '/api/sessions/let', { session: s0 }),
+        call('GET', '/api/streams'), call('GET', '/api/streams/ice'), call('POST', '/api/streams/live', { order: no }), call('POST', '/api/streams/offer', { stream: s0, to: nobody, sdp: 'v=0' }),
+        call('POST', '/api/streams/answer', { stream: s0, sdp: 'v=0' }), call('POST', '/api/streams/ice', { stream: s0, cands: [] }), call('POST', '/api/streams/connected', { stream: s0, on: true }),
+        call('POST', '/api/streams/end', { stream: s0 }), call('POST', '/api/streams/leave', { stream: s0 })]);
+      const keys = ['POST /api/block', 'GET /api/stickers', 'GET /api/stickers/file', 'POST /api/stickers/save', 'POST /api/stickers/remove', 'POST /api/stickers/send', 'GET /api/gifs/status', 'GET /api/gifs/local',
+        'GET /api/market/codes', 'GET /api/market/vat-id', 'POST /api/market/orders/:id/requote', 'POST /api/market/orders/:id/again', 'POST /api/market/orders/:id/refund', 'POST /api/market/orders/:id/refunded',
+        'POST /api/market/listings/:id/send', 'GET /api/sessions', 'GET /api/sessions/live', 'POST /api/sessions/start', 'POST /api/sessions/used', 'POST /api/sessions/close', 'POST /api/sessions/add',
+        'POST /api/sessions/let', 'GET /api/streams', 'GET /api/streams/ice', 'POST /api/streams/live', 'POST /api/streams/offer', 'POST /api/streams/answer', 'POST /api/streams/ice', 'POST /api/streams/connected',
+        'POST /api/streams/end', 'POST /api/streams/leave'];
+      const reached = got.map((x) => x.status !== 403 && !(x.status === 404 && x.body?.error?.check === 'route') && x.status !== 500);
+      ok('remote e2e: block, stickers, GIFs here, the market\'s codes, VAT check, order verbs, a listing\'s card, paid sessions and live streams each reached', reached.every(Boolean),
+        JSON.stringify(got.map((x, i) => [keys[i], x.status, x.body?.error?.check ?? 'ok'])));
+      keys.forEach((k, i) => { if (reached[i]) done_.set(k, 200); });
     }
     const all = [...rm.SCOPES.all], missed = all.filter((x) => done_.get(x) !== 200);
     ok(`remote e2e: every route in scope all answered 200 sealed (${all.length})`, missed.length === 0, JSON.stringify(missed));

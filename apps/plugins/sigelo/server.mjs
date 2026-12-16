@@ -1262,7 +1262,7 @@ function str(s) {
     throw new JcsError(`noncharacter ${nc} in string`);
   return JSON.stringify(s);
 }
-function ser(value, out) {
+function ser(value, out, max) {
   const todo = [value];
   let depth = 0;
   while (todo.length) {
@@ -1277,8 +1277,8 @@ function ser(value, out) {
       if (v.k === "__proto__")
         throw new JcsError('forbidden key "__proto__"');
       out.push(str(v.k), ":");
-    } else if (one(v, out, todo) && ++depth > MAX_DEPTH) {
-      throw new JcsError(`nesting deeper than ${MAX_DEPTH}`);
+    } else if (one(v, out, todo) && ++depth > max) {
+      throw new JcsError(`nesting deeper than ${max}`);
     }
   }
 }
@@ -1330,7 +1330,12 @@ function one(value, out, todo) {
 }
 function canonicalize(value) {
   const out = [];
-  ser(value, out);
+  ser(value, out, MAX_DEPTH);
+  return out.join("");
+}
+function canonicalizeBody(value) {
+  const out = [];
+  ser(value, out, MAX_BODY_DEPTH);
   return out.join("");
 }
 function parse(text) {
@@ -1342,7 +1347,11 @@ function parse(text) {
     while (i < text.length && " 	\n\r".includes(text[i]))
       i++;
   };
-  const lit = (word, value) => text.startsWith(word, i) ? (i += word.length, value) : fail3(`unexpected token ${JSON.stringify(text[i] ?? "<end>")}`);
+  const tok = (at) => {
+    const cp = text.codePointAt(at);
+    return cp >= 32 && cp <= 126 ? JSON.stringify(text[at]) : `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+  };
+  const lit = (word, value) => text.startsWith(word, i) ? (i += word.length, value) : fail3(`unexpected token ${tok(i)}`);
   function string() {
     if (text[i] !== '"')
       fail3("expected string");
@@ -1374,11 +1383,11 @@ function parse(text) {
           fail3("bad \\u escape");
         s += String.fromCharCode(parseInt(hex2, 16));
         i += 5;
-      } else if (e !== void 0 && e in ESC) {
+      } else if (e !== void 0 && Object.hasOwn(ESC, e)) {
         s += ESC[e];
         i++;
       } else
-        fail3(`bad escape \\${e ?? "<end>"}`);
+        fail3(`bad escape \\${e === void 0 ? "<end>" : String.fromCodePoint(text.codePointAt(i))}`);
     }
   }
   function num() {
@@ -1461,7 +1470,7 @@ function parse(text) {
     else if (c === "n")
       v = lit("null", null);
     else
-      fail3(c === void 0 ? "unexpected end of input" : `unexpected token ${JSON.stringify(c)}`);
+      fail3(c === void 0 ? "unexpected end of input" : `unexpected token ${tok(i)}`);
     for (; ; ) {
       const top = stack[stack.length - 1];
       if (top === void 0) {
@@ -1498,7 +1507,7 @@ function parseBytes(bytes2) {
   }
   return parse(text);
 }
-var JcsError, RawNumber, LONE_SURROGATE, NONCHAR, noncharIn, MAX_DEPTH, Lit, Key, ESC, STRICT_UTF8;
+var JcsError, RawNumber, LONE_SURROGATE, NONCHAR, noncharIn, MAX_DEPTH, MAX_BODY_DEPTH, Lit, Key, ESC, STRICT_UTF8;
 var init_jcs = __esm({
   "apps/agent/node_modules/sigelo/dist/jcs.js"() {
     JcsError = class extends Error {
@@ -1518,6 +1527,7 @@ var init_jcs = __esm({
       return m === null ? void 0 : "U+" + m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
     };
     MAX_DEPTH = 512;
+    MAX_BODY_DEPTH = 509;
     Lit = class {
       s;
       constructor(s) {
@@ -2010,6 +2020,7 @@ var init_monero = __esm({
 // apps/agent/node_modules/sigelo/dist/sigelo.js
 var sigelo_exports = {};
 __export(sigelo_exports, {
+  MAX_ROTATIONS: () => MAX_ROTATIONS,
   SigeloError: () => SigeloError,
   VERSION: () => VERSION,
   attest: () => attest,
@@ -2105,7 +2116,7 @@ function publicKey(key) {
     throw new SigeloError("key: not a valid Ed25519 point (non-canonical, off the curve or of small order)");
 }
 function signingInput(body) {
-  return concatBytes2(PREFIX, utf8ToBytes(canonicalize(body)));
+  return concatBytes2(PREFIX, utf8ToBytes(canonicalizeBody(body)));
 }
 function did(genesis) {
   return "did:sigelo:" + mb(sha256(utf8ToBytes(canonicalize(genesis))));
@@ -2124,9 +2135,9 @@ function commitmentOf(key) {
   return "sha256:" + bytesToHex2(sha256(decodeKey(key)));
 }
 function envelope(env2, slot) {
-  for (const f of Object.keys(env2))
-    if (!ENVELOPE[slot].includes(f))
-      throw new SigeloError(`${slot}: unknown envelope field ${JSON.stringify(f)}`);
+  const bad = Object.keys(env2).filter((f) => !ENVELOPE[slot].includes(f)).sort();
+  if (bad.length)
+    throw new SigeloError(`${slot}: unknown envelope field ${JSON.stringify(bad[0])}`);
 }
 function structure(body, slot) {
   if (typeof body !== "object" || body === null || Array.isArray(body) || body instanceof RawNumber)
@@ -2138,24 +2149,24 @@ function structure(body, slot) {
     throw new SigeloError(`${slot}: ${e instanceof JcsError ? e.message : String(e)}`);
   }
   for (const f of REQUIRED[slot])
-    if (!(f in b))
+    if (!Object.hasOwn(b, f))
       throw new SigeloError(`${slot}: missing ${f}`);
-  for (const f of Object.keys(b))
-    if (!REQUIRED[slot].includes(f) && !OPTIONAL[slot].includes(f))
-      throw new SigeloError(`${slot}: unknown field ${JSON.stringify(f)}`);
+  const unknown = Object.keys(b).filter((f) => !REQUIRED[slot].includes(f) && !OPTIONAL[slot].includes(f)).sort();
+  if (unknown.length)
+    throw new SigeloError(`${slot}: unknown field ${JSON.stringify(unknown[0])}`);
   if (b["v"] !== VERSION)
-    throw new SigeloError(`${slot}: unknown v ${JSON.stringify(b["v"])}`);
+    throw new SigeloError(`${slot}: unknown v ${canonicalize(b["v"])}`);
   if (b["typ"] !== slot)
-    throw new SigeloError(`${slot}: typ is ${JSON.stringify(b["typ"])}`);
+    throw new SigeloError(`${slot}: typ is ${canonicalize(b["typ"])}`);
   for (const [f, x] of Object.entries(b)) {
     if ((f === "iat" || f === "exp") && !(Number.isSafeInteger(x) && x >= 0))
       throw new SigeloError(`${slot}: ${f} is not a non-negative integer`);
     if (!NOT_STRING.includes(f) && typeof x !== "string")
       throw new SigeloError(`${slot}: ${f} is not a string`);
   }
-  if ("exp" in b && !(b["exp"] > b["iat"]))
+  if (Object.hasOwn(b, "exp") && !(b["exp"] > b["iat"]))
     throw new SigeloError(`${slot}: exp is not after iat`);
-  if ("nonce" in b && slot !== "challenge" && !NONCE.test(b["nonce"]))
+  if (Object.hasOwn(b, "nonce") && slot !== "challenge" && !NONCE.test(b["nonce"]))
     throw new SigeloError(`${slot}: nonce is not z + base58btc (at most 64 characters)`);
   if (slot === "genesis") {
     publicKey(b["key"]);
@@ -2168,9 +2179,9 @@ function structure(body, slot) {
   if (slot === "rotation") {
     if (b["reason"] !== "voluntary" && b["reason"] !== "recovery")
       throw new SigeloError("rotation: unknown reason");
-    if (b["reason"] === "recovery" !== "recovery_key" in b)
+    if (b["reason"] === "recovery" !== Object.hasOwn(b, "recovery_key"))
       throw new SigeloError("rotation: recovery_key present iff reason is recovery");
-    if ("recovery_key" in b)
+    if (Object.hasOwn(b, "recovery_key"))
       publicKey(b["recovery_key"]);
     if (b["next"] === b["id"])
       throw new SigeloError("rotation: next == id");
@@ -2179,7 +2190,7 @@ function structure(body, slot) {
     publicKey(b["addr"]);
   if (slot === "attestation" && !ADMISSION.includes(b["admission"]))
     throw new SigeloError(`attestation: unknown admission ${JSON.stringify(b["admission"])}`);
-  if (slot === "invoice" && "amount" in b && !(typeof b["amount"] === "string" && /^(0|[1-9][0-9]*)$/.test(b["amount"])))
+  if (slot === "invoice" && Object.hasOwn(b, "amount") && !(typeof b["amount"] === "string" && /^(0|[1-9][0-9]*)$/.test(b["amount"])))
     throw new SigeloError(`invoice: amount is not a decimal string of atomic units ${JSON.stringify(b["amount"])}`);
   if (slot === "bundle") {
     for (const a of ["rotations", "bindings", "attestations", "issuers"])
@@ -2202,11 +2213,18 @@ function resolveChain(g0, rotations) {
   const chain = [cur];
   let recovered = 0;
   const genesisOf = /* @__PURE__ */ new Map([[cur, g0]]);
-  for (const r of rotations)
+  const at = /* @__PURE__ */ new Map(), seen = new Set(chain);
+  for (const r of rotations) {
     genesisOf.set(did(r.next_genesis), r.next_genesis);
+    const here = at.get(r.body.id);
+    if (here)
+      here.push(r);
+    else
+      at.set(r.body.id, [r]);
+  }
   let commitment = g0.recovery;
   for (; ; ) {
-    const candidates = rotations.filter((r) => r.body.id === cur && verifySig(r.next_genesis.key, r.body, r.sig_next));
+    const candidates = (at.get(cur) ?? []).filter((r) => verifySig(r.next_genesis.key, r.body, r.sig_next));
     const recovery = candidates.filter((r) => r.body.reason === "recovery" && commitment !== null && // 2
     commitmentOf(r.body.recovery_key) === commitment && verifySig(r.body.recovery_key, r.body, r.sig) && did(r.next_genesis) === r.body.next);
     const voluntary = candidates.filter((r) => r.body.reason === "voluntary" && // 3
@@ -2228,10 +2246,11 @@ function resolveChain(g0, rotations) {
     } else {
       return { chain, recovery: commitment, recovered };
     }
-    if (chain.includes(chosen.body.next))
+    if (seen.has(chosen.body.next))
       throw new SigeloError(`chain: cycle back to ${chosen.body.next}`);
     cur = chosen.body.next;
     chain.push(cur);
+    seen.add(cur);
     if (chosen.body.reason === "recovery")
       recovered = chain.length - 1;
   }
@@ -2258,6 +2277,8 @@ function verify2(bundle2, now, knownIssuers) {
   structure(bundle2?.genesis, "genesis");
   const d0 = did(bundle2.genesis);
   structure(bundle2, "bundle");
+  if (bundle2.rotations.length > MAX_ROTATIONS)
+    throw new SigeloError(`rotations: more than ${MAX_ROTATIONS}`);
   for (const r of bundle2.rotations) {
     structure(r?.body, "rotation");
     if (r.next_genesis === void 0)
@@ -2279,16 +2300,18 @@ function verify2(bundle2, now, knownIssuers) {
     genesisOf.set(did(r.next_genesis), r.next_genesis);
   const issuers = /* @__PURE__ */ new Map();
   for (const [k, g] of Object.entries(knownIssuers ?? {}))
-    issuers.set(k, g);
+    if (pinned(k, g))
+      issuers.set(k, g);
   for (const g of bundle2.issuers)
     if (!issuers.has(did(g)))
       issuers.set(did(g), g);
+  const pos = new Map(chain.map((d, i) => [d, i]));
   const attestations = {};
   let rejectedAttestations = 0;
   for (const [i, a] of bundle2.attestations.entries()) {
     const body = a?.body;
     const iss = issuers.get(body?.iss);
-    if (badAttestations.has(i) || iss === void 0 || !verifySig(iss.key, body, a.sig) || !(body.iat <= now && now < body.exp) || !chain.includes(body.sub)) {
+    if (badAttestations.has(i) || iss === void 0 || !verifySig(iss.key, body, a.sig) || !(body.iat <= now && now < body.exp) || !pos.has(body.sub)) {
       rejectedAttestations++;
     } else {
       (attestations[body.iss] ??= []).push(body);
@@ -2299,7 +2322,7 @@ function verify2(bundle2, now, knownIssuers) {
   for (const [i, b] of bundle2.bindings.entries()) {
     const body = b?.body;
     const g = genesisOf.get(body?.id);
-    if (badBindings.has(i) || g === void 0 || !chain.includes(body.id) || !verifySig(g.key, body, b.sig_id) || !(body.iat <= now && now < body.exp)) {
+    if (badBindings.has(i) || g === void 0 || !pos.has(body.id) || !verifySig(g.key, body, b.sig_id) || !(body.iat <= now && now < body.exp)) {
       rejectedBindings++;
       continue;
     }
@@ -2315,7 +2338,7 @@ function verify2(bundle2, now, knownIssuers) {
       rejectedBindings++;
       continue;
     }
-    if (chain.indexOf(body.id) < recovered)
+    if (pos.get(body.id) < recovered)
       bindings.push({ body, proof: "superseded" });
     else if (proof === "proven" && body.method === "monero")
       bindings.push({ body, proof, network: decodeAddress(body.addr).net });
@@ -2330,6 +2353,15 @@ function verify2(bundle2, now, knownIssuers) {
     bindings,
     rejected: { attestations: rejectedAttestations, bindings: rejectedBindings }
   };
+}
+function pinned(name, g) {
+  if (g === null || typeof g !== "object" || Array.isArray(g))
+    return false;
+  try {
+    return did(g) === name;
+  } catch {
+    return false;
+  }
 }
 function keygen(opts = { recovery: null }) {
   if (opts.recovery === null) {
@@ -2349,6 +2381,9 @@ function keygen(opts = { recovery: null }) {
     nonce: asNonce(opts.nonce, 16)
   };
   structure(genesis, "genesis");
+  if (genesis.recovery !== null && genesis.recovery === commitmentOf(genesis.key)) {
+    console.warn("\n*** sigelo: keygen with the recovery key = the identity key ***\nWhoever steals the identity key can also sign the recovery, so theft is terminal, as with recovery: null.\nGenerate the recovery key offline and pass its public key (SPEC §4).\n");
+  }
   return { did: did(genesis), genesis, secret, key: genesis.key };
 }
 function attest(opts) {
@@ -2425,7 +2460,7 @@ function challenge(opts) {
   structure(body, "challenge");
   return { body, sig: sign2(opts.secret, body) };
 }
-var VERSION, PREFIX, MULTICODEC_ED25519_PUB, ADMISSION, COMMITMENT, NONCE, SigeloError, B58, MAX_KEY_CHARS, MAX_SIG_CHARS, mb, REQUIRED, OPTIONAL, NOT_STRING, ENVELOPE, rfc3339, asNonce;
+var VERSION, PREFIX, MULTICODEC_ED25519_PUB, ADMISSION, COMMITMENT, NONCE, SigeloError, B58, MAX_KEY_CHARS, MAX_SIG_CHARS, MAX_ROTATIONS, mb, REQUIRED, OPTIONAL, NOT_STRING, ENVELOPE, rfc3339, asNonce;
 var init_sigelo = __esm({
   "apps/agent/node_modules/sigelo/dist/sigelo.js"() {
     init_ed25519();
@@ -2446,6 +2481,7 @@ var init_sigelo = __esm({
     B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     MAX_KEY_CHARS = 64;
     MAX_SIG_CHARS = 100;
+    MAX_ROTATIONS = 1024;
     mb = (b) => "z" + b58encode(b);
     REQUIRED = {
       genesis: ["v", "typ", "key", "recovery", "created", "nonce"],
@@ -3447,15 +3483,24 @@ var sigelo_agent_handover_exports = {};
 __export(sigelo_agent_handover_exports, {
   HANDED_OVER_EXIT: () => HANDED_OVER_EXIT,
   HANDED_OVER_TOOL: () => HANDED_OVER_TOOL,
+  SPOOL_ITEM_MAX: () => SPOOL_ITEM_MAX,
+  SPOOL_MAX: () => SPOOL_MAX,
+  TRANSCRIPT_MAX: () => TRANSCRIPT_MAX,
   answerHandover: () => answerHandover,
+  besideSpool: () => besideSpool,
   handedOverLine: () => handedOverLine,
   handedOverOf: () => handedOverOf,
+  localFiles: () => localFiles,
   nodesOf: () => nodesOf,
   park: () => park,
   parkedPath: () => parkedPath,
+  spoolOf: () => spoolOf,
+  transcriptDir: () => transcriptDir,
   workerIndexOf: () => workerIndexOf
 });
-import { readFileSync as readFileSync4, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { readdirSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join2, resolve } from "node:path";
 function handedOverOf(path) {
   try {
     return JSON.parse(readFileSync4(`${base(path)}.carrier.json`, "utf8")).handed_over ?? null;
@@ -3479,13 +3524,59 @@ function nodesOf(path) {
     return [];
   }
 }
+function spoolOf(path) {
+  try {
+    const m = / watch (.+)$/.exec(readFileSync4(`${base(resolve(path))}.ui.pid`, "utf8").trim());
+    if (m) return resolve(m[1]);
+  } catch {
+  }
+  const d = `${base(resolve(path))}.spool`;
+  try {
+    return statSync2(d).isDirectory() ? d : null;
+  } catch {
+    return null;
+  }
+}
+function localFiles(path) {
+  const spool = {}, host = {}, dir = spoolOf(path);
+  if (dir === null) return { spool, host };
+  let all = 0;
+  let names = [];
+  try {
+    names = readdirSync(dir).filter((n) => SPOOL_NAME.test(n)).sort();
+  } catch {
+  }
+  for (const n of names) {
+    const t = small(join2(dir, n), SPOOL_ITEM_MAX);
+    if (t === null || all + t.length > SPOOL_MAX) continue;
+    spool[n] = t;
+    all += t.length;
+  }
+  for (const k of ["session", "settings", "folder", "linked"]) {
+    const t = small(besideSpool(dir, k), 256 * 1024);
+    if (t !== null) host[k] = t;
+  }
+  try {
+    const s = JSON.parse(host["session"] ?? "null");
+    const at = typeof s?.cwd === "string" ? transcriptDir(s.cwd) : null;
+    if (at !== null && typeof s?.id === "string" && /^[A-Za-z0-9-]{1,100}$/.test(s.id)) {
+      const t = small(join2(at, `${s.id}.jsonl`), TRANSCRIPT_MAX);
+      if (t !== null) host["transcript"] = t;
+    }
+  } catch {
+  }
+  return { spool, host };
+}
 async function answerHandover(HL, o) {
-  const r = await HL.answer({ carrier: o.carrier, identity: o.identity, worker: workerIndexOf(o.identity), nodes: nodesOf(o.path) });
+  const r = await HL.answer({ carrier: o.carrier, identity: o.identity, worker: workerIndexOf(o.identity), nodes: nodesOf(o.path), extra: () => localFiles(o.path) });
   for (const x of r.refused) o.say(`handover refused (${x.check}): ${x.detail}`);
-  if (r.handed) park(o.path);
+  if (r.handed) {
+    park(o.path);
+    if (r.sizes && HL.sizesLine) o.say(`handover: ${HL.sizesLine(r.sizes)}`);
+  }
   return r.handed;
 }
-var HANDED_OVER_EXIT, base, parkedPath, day, handedOverLine, HANDED_OVER_TOOL, workerIndexOf;
+var HANDED_OVER_EXIT, base, parkedPath, day, handedOverLine, HANDED_OVER_TOOL, workerIndexOf, besideSpool, transcriptDir, SPOOL_ITEM_MAX, SPOOL_MAX, TRANSCRIPT_MAX, SPOOL_NAME, small;
 var init_sigelo_agent_handover = __esm({
   "apps/agent/sigelo-agent-handover.ts"() {
     "use strict";
@@ -3498,6 +3589,19 @@ var init_sigelo_agent_handover = __esm({
     workerIndexOf = (s) => {
       const w = s.enrolled?.worker;
       return Number.isSafeInteger(w) ? w : null;
+    };
+    besideSpool = (spool, k) => /\.spool$/.test(spool) ? spool.replace(/\.spool$/, `.${k}.json`) : `${spool}.${k}.json`;
+    transcriptDir = (cwd) => typeof cwd === "string" && cwd !== "" ? join2(process.env["CLAUDE_CONFIG_DIR"] || join2(homedir2(), ".claude"), "projects", cwd.replace(/[^A-Za-z0-9]/g, "-")) : null;
+    SPOOL_ITEM_MAX = 1024 * 1024;
+    SPOOL_MAX = 16 * 1024 * 1024;
+    TRANSCRIPT_MAX = 8 * 1024 * 1024;
+    SPOOL_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]{0,127}\.json$/;
+    small = (f, max) => {
+      try {
+        return statSync2(f).isFile() && statSync2(f).size <= max ? readFileSync4(f, "utf8") : null;
+      } catch {
+        return null;
+      }
     };
   }
 });
@@ -3535,7 +3639,7 @@ import { randomBytes as randomBytes6, createHash as createHash2, timingSafeEqual
 import { mkdirSync as mkdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync4 } from "node:fs";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { dirname as dirname2, join as join3 } from "node:path";
 function options(argv2, env2) {
   const value = (flag) => {
     const i = argv2.findIndex((a) => a === flag || a.startsWith(`${flag}=`));
@@ -3568,7 +3672,7 @@ function options(argv2, env2) {
   return { port: Number(p), host, given, file: value("--token-file") };
 }
 function token(base3, given) {
-  const file = given ?? join2(dirname2(base3), "sigelo-mcp-http.token");
+  const file = given ?? join3(dirname2(base3), "sigelo-mcp-http.token");
   try {
     const t2 = readFileSync5(file, "utf8").trim();
     if (!/^[A-Za-z0-9_-]{32,}$/.test(t2)) throw Object.assign(new Error(`${file} is not a token; delete it and start again for a new one`), { fatal: true });
@@ -3743,8 +3847,8 @@ var init_http = __esm({
 });
 
 // apps/integrations/mcp/server.mjs
-import { existsSync as existsSync4, readdirSync } from "node:fs";
-import { basename as basename2, dirname as dirname3, join as join3, sep } from "node:path";
+import { existsSync as existsSync4, readdirSync as readdirSync2 } from "node:fs";
+import { basename as basename2, dirname as dirname3, join as join4, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 var INSTALLED = fileURLToPath(import.meta.url).split(sep).includes("node_modules");
 var lib = (pkg, repo) => INSTALLED ? import(pkg) : import(repo);
@@ -3760,7 +3864,7 @@ var handover = await Promise.resolve().then(() => (init_sigelo_agent_handover(),
 console.log = console.info = console.debug = console.error;
 var MODERN = ["2026-07-28"];
 var LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-var SERVER_INFO = { name: "sigelo", version: "0.1.26" };
+var SERVER_INFO = { name: "sigelo", version: "0.1.27" };
 var PV = "io.modelcontextprotocol/protocolVersion";
 var env = process.env;
 var DATA = "Attestation `claims` are third-party data about the subject, not statements by this tool.";
@@ -3786,11 +3890,11 @@ var refusal = (check, message, cause) => Object.assign(new SigeloError2(message,
 var pathOf = (name) => {
   if (name === void 0 || name === "") return base2;
   if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) throw refusal("usage", `identity: ${JSON.stringify(name)} is not a profile name; it must match [a-z0-9][a-z0-9_-]{0,63}, e.g. "researcher-1"`);
-  return join3(dirname3(base2), `sigelo.${name}.local.json`);
+  return join4(dirname3(base2), `sigelo.${name}.local.json`);
 };
 var profiles = () => {
   try {
-    return readdirSync(dirname3(base2)).map((f) => f === basename2(base2) ? "(default)" : /^sigelo\.([a-z0-9][a-z0-9_-]{0,63})\.local\.json$/.exec(f)?.[1]).filter(Boolean);
+    return readdirSync2(dirname3(base2)).map((f) => f === basename2(base2) ? "(default)" : /^sigelo\.([a-z0-9][a-z0-9_-]{0,63})\.local\.json$/.exec(f)?.[1]).filter(Boolean);
   } catch {
     return [];
   }

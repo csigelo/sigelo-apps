@@ -17,7 +17,16 @@ import hashlib, hmac, logging, os, secrets, threading, time, urllib.parse
 from . import sigelo_accept
 
 class _Pending(dict):  # sigelo_accept prunes PENDING by iterating it; request threads insert and pop concurrently
-    def items(self): return list(dict.items(self))  # a snapshot (one C call under the GIL)
+    # Every challenge lives one TTL, so insertion order is expiry order: the expired ones are a prefix. items() (what
+    # sigelo_accept prunes by) hands it that prefix only: pruning all 10,000 at every challenge was quadratic.
+    def items(self):
+        now, out = time.time(), []
+        try:
+            for k, v in dict.items(self):
+                if v[1] > now: break
+                out.append((k, v))
+        except RuntimeError: return [(k, v) for k, v in list(dict.items(self)) if v[1] <= now]  # changed meanwhile: a snapshot
+        return out
     def __delitem__(self, key): self.pop(key, None)  # another thread may have pruned or answered it first
 sigelo_accept.PENDING = _Pending(sigelo_accept.PENDING)
 
@@ -49,9 +58,13 @@ class SigeloPeers:
 
     def challenge(self, did, agent):
         if not self.ctx_host: raise PeerAuthError('this agent has no public name for the challenge ctx (SIGELO_PEER_CTX)')
-        now, pending = time.time(), sigelo_accept.PENDING
-        for n in [n for n, (_, exp) in list(pending.items()) if exp <= now]: pending.pop(n, None)
-        if len(pending) >= MAX_PENDING: raise PeerAuthError('too many outstanding challenges, retry later')
+        pending = sigelo_accept.PENDING
+        for n, _ in pending.items(): pending.pop(n, None)  # the expired prefix
+        # Full: the oldest goes (one a caller asked for longest ago), never the route: 10,000 anonymous challenges
+        # refused every login for a TTL before 0.1.27.
+        while len(pending) >= MAX_PENDING:
+            try: pending.pop(next(iter(dict.keys(pending))), None)
+            except (StopIteration, RuntimeError): break
         return sigelo_accept.challenge(did, self.ctx(agent))  # ValueError on a malformed DID
 
     def accept(self, body, agent):
@@ -59,6 +72,10 @@ class SigeloPeers:
             raise ValueError('want {challenge, did, sig, bundle}')
         chal = body['challenge']
         if not isinstance(nonce := chal if isinstance(chal, str) else chal.get('nonce'), str): raise ValueError('challenge.nonce: want a string')
+        # A bundle only: a bare genesis carries no rotations, so a key its owner rotated away from (or recovered from,
+        # stolen) would still log in as that DID with no SPEC §9 check at all.
+        if body['bundle'].get('typ') != 'bundle':
+            sigelo_accept.PENDING.pop(nonce, None); raise PeerAuthError('want the agent bundle (typ bundle), not a bare genesis: a key rotated away from would log in')
         issued = sigelo_accept.PENDING.get(nonce, ({},))[0]
         if issued.get('ctx', self.ctx(agent)) != self.ctx(agent):  # a challenge from another agent's route
             sigelo_accept.PENDING.pop(nonce, None); raise PeerAuthError('challenge was issued for another agent')

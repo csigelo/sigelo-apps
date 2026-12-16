@@ -10,7 +10,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { Agent as HttpAgent, createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
-import { canonicalize, decodeKey, did, keygen, sign, parse, structure, verify, verifySig, type Bundle, type Genesis } from 'sigelo';
+import { canonicalize, decodeKey, did, keygen, sign, parse, structure, verify, verifySig, type Bundle, type Genesis, type Rotation } from 'sigelo';
+import type { SignerChains } from './signers.js';
 import { deriveIdentity, identitySeed as identitySeedOf, recoveryCommitment } from 'sigelo/dist/keys.js';
 import { decodeAddress, verifySigeloMoneroSigAddr, type Net } from 'sigelo/dist/monero.js';
 import { affordable, agentOf, evaluate, invoiceKey, parseAllow, parsePolicy, plain, tokenHash, type Decision, type PayRequest, type Plan, type Policy, type Prior, type Spent, type Status } from './policy.js';
@@ -69,6 +70,8 @@ export interface ServeOptions {
   daemonCa?: string[];
   /** How many requests may wait in the one-at-a-time lane (default `LANE_MAX`); past it, 503 busy. */
   laneMax?: number;
+  /** How many of them one agent may hold (default `LANE_PER_AGENT`). */
+  lanePerAgent?: number;
 }
 /**
  * The one-at-a-time lane's bound. Only a request with a live token (or, for /approve, a licensed
@@ -79,8 +82,24 @@ export interface ServeOptions {
  * retries (32 refused the nightly swarm's honest load, 2026-10-20). A waiting request holds its
  * body (≤ BODY_MAX, a token holder's), so the lane's memory stays bounded.
  */
+/** The most of a wallet-rpc reply the keeper reads (a busy wallet's get_transfers is a few MB). */
+export const WALLET_REPLY_MAX = 64 * 1024 * 1024;
 export const LANE_MAX = 64;
 export const APPROVE_MAX = 4;
+/**
+ * One agent holds at most LANE_PER_AGENT of the lane (its 64 slow pays left every other agent 503).
+ * A token-less post (/approve, /refuse, /policy) takes its slot only once its body is read, so a
+ * half-sent body holds none; a /policy whose signature is an owner's has OWNER_RESERVE slots of its
+ * own, past LANE_MAX and APPROVE_MAX, so an owner can always pause.
+ */
+export const LANE_PER_AGENT = 16, OWNER_RESERVE = 2;
+/**
+ * Delegation churn. max_delegates bounds the LIVE delegates; each one made is also a Monero account
+ * the wallet keeps and scans for good and a signed tree line, and a revoke frees its place. So an agent
+ * makes at most DELEGATES_PER_HOUR delegates an hour and DELEGATES_PER_DAY in 24 hours (from the tree's
+ * lines, every delegate it ever made counted, revoked or not), and posts at most REVOKES_PER_MINUTE revokes.
+ */
+export const DELEGATES_PER_HOUR = 6, DELEGATES_PER_DAY = 24, REVOKES_PER_MINUTE = 10;
 /** The Host names a loopback client sends; anything else is a page whose name was pointed at 127.0.0.1 (DNS rebinding). */
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 export interface Service {
@@ -584,7 +603,7 @@ function digestHeader(challenge: string, login: string, uri: string): string {
 }
 
 /** One JSON-RPC call. A wallet-side error is thrown with the wallet's own words. */
-export async function walletRpc(policy: Policy, method: string, params: unknown, timeoutMs = WALLET_TIMEOUT_MS): Promise<Record<string, unknown>> {
+export async function walletRpc(policy: Policy, method: string, params: unknown, timeoutMs = WALLET_TIMEOUT_MS, replyMax = WALLET_REPLY_MAX): Promise<Record<string, unknown>> {
   const url = policy.wallet.rpc;
   const uri = new URL(url).pathname;
   const body = JSON.stringify({ jsonrpc: '2.0', id: '0', method, params });
@@ -596,7 +615,12 @@ export async function walletRpc(policy: Policy, method: string, params: unknown,
     const req = httpRequest(url, { method: 'POST', headers, agent }, (r) => {
       let text = '';
       r.setEncoding('utf8');
-      r.on('data', (c) => { text += String(c); });
+      // At most replyMax (WALLET_REPLY_MAX): a wallet-rpc (or whatever answers on its port) that streams without end
+      // would otherwise grow this string until the keeper runs out of memory.
+      r.on('data', (c) => {
+        text += String(c);
+        if (text.length > replyMax) { clearTimeout(timer); req.destroy(); fail(new Error(`reply over ${replyMax} bytes`)); }
+      });
       r.on('end', () => { clearTimeout(timer); done({ status: r.statusCode ?? 0, challenge: [r.headers['www-authenticate'] ?? ''].flat().join(', '), text }); });
       r.on('error', fail);
     });
@@ -909,10 +933,13 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     if (now < newest - CLOCK_SKEW) return `clock_behind: the keeper's clock reads ${iso(now)}, ${newest - now} s behind the newest line it signed in spend.log (${iso(newest)}; ${CLOCK_SKEW} s allowed)${then}`;
     return undefined;
   };
-  // A dry run debits nothing, but it does make the wallet build and price a transaction, so it
-  // is rate-limited like a spend: one tick of amount 0 per call, held in memory only.
-  const dryTicks: Spent[] = [];
-  const state = (log = readLog(opts.policyPath)): Spent[] => spentOf(log).concat(dryTicks);
+  // Every request that reaches the wallet's build ticks the rate like a spend: one tick of amount 0
+  // per call, held in memory only, until a line that counts (the intent) is written for it. A dry
+  // run, a build refused for its fee (amount + fee over a cap) or by the wallet (not enough money)
+  // leaves no line, and before 0.1.27 left no tick either: rate_per_minute never bounded builds.
+  // A daemon out of reach (wallet_offline) is not counted: the outage is the keeper's.
+  const buildTicks: Spent[] = [];
+  const state = (log = readLog(opts.policyPath)): Spent[] => spentOf(log).concat(buildTicks);
 
   // One spend at a time. `evaluate` reads the log, and the intent line is written only after
   // the wallet has priced the transaction, so two concurrent /pay calls would otherwise see
@@ -1096,8 +1123,13 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     return undefined;
   };
   // Requests in the lane, waiting or running (`LANE_MAX`), and how many of them are /approve.
-  const laneMax = opts.laneMax ?? LANE_MAX;
-  let laneUsed = 0, approvesUsed = 0;
+  const laneMax = opts.laneMax ?? LANE_MAX, lanePerAgent = opts.lanePerAgent ?? LANE_PER_AGENT;
+  let laneUsed = 0, approvesUsed = 0, ownersUsed = 0;
+  const agentUsed = new Map<string, number>();
+  /** Before the lane: is this /policy body signed by an owner? (The lane checks it again, with the nonces used.) */
+  const ownerSigned = (raw: string): boolean => {
+    try { return checkChange(parse(raw), ownerContext(clock(), () => false)).ok; } catch { return false; }
+  };
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const no = unwelcome(req);
@@ -1115,20 +1147,33 @@ export async function serve(opts: ServeOptions): Promise<Service> {
       // 10 s). agentOf is constant-time. The token is checked again in the lane (policy.ts):
       // a token revoked while its request waited is dead there too. /approve holds no token
       // (its signature is the authorisation); it is refused here only when unlicensed.
-      if (!isApprove && authorized(req) === undefined) {
+      const who = isApprove ? undefined : authorized(req);
+      if (!isApprove && who === undefined) {
         res.setHeader('Connection', 'close');
         const t = bearer(req.headers['authorization']);
         return fail(res, 401, t === undefined || t === '' ? 'token: no bearer token presented' : 'token: this wallet is not set up for you (unknown or revoked token). Tell your operator.');
       }
       if (route === 'POST /approve') { const lic = unlicensed('approvals (POST /approve)'); if (lic !== undefined) { res.setHeader('Connection', 'close'); return fail(res, 403, lic); } }
-      if (laneUsed >= laneMax || (isApprove && approvesUsed >= APPROVE_MAX)) {
+      // A token-less post: its body first (bounded in size and time), then a slot; an owner's /policy has slots of its own.
+      let early: string | undefined;
+      if (isApprove) { early = await bodyOrFail(req, res); if (early === undefined) return; }
+      const owner = route === 'POST /policy' && early !== undefined && ownersUsed < OWNER_RESERVE && ownerSigned(early);
+      const mine = who === undefined ? 0 : agentUsed.get(who) ?? 0;
+      const full = !owner && (laneUsed >= laneMax || (isApprove && approvesUsed >= APPROVE_MAX) || mine >= lanePerAgent);
+      if (full) {
         res.setHeader('Connection', 'close');
         res.setHeader('Retry-After', '1');
-        return fail(res, 503, `busy: ${laneUsed} requests are already waiting for the keeper's one-at-a-time lane — nothing was done; run the same command again in a few seconds`);
+        return fail(res, 503, mine >= lanePerAgent
+          ? `busy: ${mine} of your requests are already waiting for the keeper's one-at-a-time lane, your most — nothing was done; run the same command again once they are answered`
+          : `busy: ${laneUsed} requests are already waiting for the keeper's one-at-a-time lane — nothing was done; run the same command again in a few seconds`);
       }
-      laneUsed++; if (isApprove) approvesUsed++;
-      const leave = (): void => { laneUsed--; if (isApprove) approvesUsed--; };
-      const raw = await bodyOrFail(req, res);
+      if (owner) ownersUsed++; else { laneUsed++; if (isApprove) approvesUsed++; }
+      if (who !== undefined) agentUsed.set(who, mine + 1);
+      const leave = (): void => {
+        if (owner) ownersUsed--; else { laneUsed--; if (isApprove) approvesUsed--; }
+        if (who !== undefined) { const n = (agentUsed.get(who) ?? 1) - 1; if (n > 0) agentUsed.set(who, n); else agentUsed.delete(who); }
+      };
+      const raw = early ?? await bodyOrFail(req, res);
       if (raw === undefined) { leave(); return; }
       let gone = false;
       res.on('close', () => { if (!res.writableFinished) gone = true; });
@@ -1212,11 +1257,11 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     // except the token check, which is 401 here as on every other route: no agent, not a refusal of one.
     if (!decision.ok) return err(codeOf(decision.reason) === 'token' ? 401 : 403, decision.reason, decision.facts === undefined ? {} : { facts: decision.facts });
     const { plan, agent, ref } = decision;
-    if (dryRun) {
-      // Only the last minute matters to the rate limit, and a tick debits nothing.
-      while (dryTicks.length > 0 && dryTicks[0]!.ts <= now - 60) dryTicks.shift();
-      dryTicks.push({ ts: now, agent, amount: '0' });
-    }
+    // Only the last minute matters to the rate limit, and a tick debits nothing.
+    while (buildTicks.length > 0 && buildTicks[0]!.ts <= now - 60) buildTicks.shift();
+    const tick: Spent = { ts: now, agent, amount: '0' };
+    buildTicks.push(tick);
+    const untick = (): void => { const at = buildTicks.indexOf(tick); if (at >= 0) buildTicks.splice(at, 1); };
 
     // (a) Build and price the transaction WITHOUT relaying it. Nothing below this line and
     // above `relay_tx` can move money, so every failure until then is a clean refusal.
@@ -1237,7 +1282,8 @@ export async function serve(opts: ServeOptions): Promise<Service> {
       const slow = codeOf(why(e)) === 'wallet_slow'
         ? ' (the wallet is still building it on a slow daemon link; built with do_not_relay, so what it finishes is never sent — run the same command in a few minutes)' : '';
       const reason = `${why(e)}${slow} — nothing was relayed`;
-      if (codeOf(reason) === 'wallet_offline') daemonSaw(true);
+      // The daemon out of reach is the keeper's outage, not the agent's spending: that try is not counted.
+      if (codeOf(reason) === 'wallet_offline') { daemonSaw(true); untick(); }
       return err(502, reason, ['wallet_locked', 'wallet_funds'].includes(codeOf(reason)) ? await held(plan.account_index) : {});
     }
     if (typeof built === 'string') return err(502, built);
@@ -1281,6 +1327,8 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     // (d) The intent line, fsynced. From here on the spend counts against the budget whatever
     // happens next; if it cannot be written, nothing is relayed.
     try { write(lines.intent); } catch (e) { return err(500, `log: intent line not written (${why(e)}) — nothing was relayed`); }
+    // The intent line counts this spend from now on: its tick goes, or it would count twice.
+    untick();
 
     // (e) Relay. A timeout, a non-JSON reply or a wallet error here does NOT mean the
     // transaction stayed home, so (f) records it as relay_failed and it keeps its debit.
@@ -1395,7 +1443,7 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     }
     const context = {
       keeper: identity.did, keeperKey: identity.key, net: policy.net, now, maxTtl: policy.max_approval_ttl,
-      approvers: (policy.approvers ?? []).map((a) => a.did), used: (n: string) => used.get(n),
+      approvers: (policy.approvers ?? []).map((a) => a.did), used: (n: string) => used.get(n), chains: signerChains,
       pending: (n: string) => {
         const line = pendings.get(n);
         // A pending line of an agent revoked (or removed) since is no request any more.
@@ -1587,8 +1635,33 @@ export async function serve(opts: ServeOptions): Promise<Service> {
 
   // ---------------------------------------------------------------- the Owner (POST /policy, POST /agents)
 
+  /**
+   * The newest chain seen per owner and approver (signers.ts), in signer-chains.json beside policy.json:
+   * `{chains: {<original DID>: [rotations on its path]}}`, written whole (a temporary file renamed).
+   * One entry per listed signer at most: a chain is kept only once it runs through a listed DID.
+   */
+  const chainsPath = join(dirname(opts.policyPath), 'signer-chains.json');
+  const readChains = (): Record<string, Rotation[]> => {
+    try {
+      const r = JSON.parse(utf8(readFileSync(chainsPath))) as unknown;
+      return plain(r) && plain(r['chains']) ? r['chains'] as Record<string, Rotation[]> : {};
+    } catch { return {}; }
+  };
+  const signerChains: SignerChains = {
+    seen: (original) => { const x = readChains()[original]; return Array.isArray(x) ? x : undefined; },
+    remember: (original, rotations) => {
+      const all = { ...readChains(), [original]: rotations };
+      const tmp = `${chainsPath}.${randomBytes(6).toString('hex')}.tmp`;
+      try {
+        const fd = openSync(tmp, 'wx', MODE);
+        try { writeSync(fd, JSON.stringify({ chains: all }, null, 2) + '\n'); fsyncSync(fd); } finally { closeSync(fd); }
+        renameSync(tmp, chainsPath);
+      } catch { try { unlinkSync(tmp); } catch { /* not there */ } }
+    },
+  };
   /** Who the Owner's signature is checked against: the owners, and every agent (by DID and key), none of whom may sign. */
   const ownerContext = (now: number, used?: (n: string) => boolean): OwnerContext => ({
+    chains: signerChains,
     keeper: identity.did, keeperKey: identity.key, net: policy.net, now, owners: (policy.owners ?? []).map((o) => o.did),
     agents: [
       ...Object.values(policy.agents).map((a) => ({ ...(a.did !== undefined && { did: a.did }), keys: a.genesis === undefined ? [] : [a.genesis.key] })),
@@ -1736,6 +1809,11 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     const plan = planDelegate(tree, policy.agents, who, ask, { logged, approvers: (policy.approvers ?? []).length });
     if (!plan.ok) return fail(res, 403, plan.reason);
     const now = clock(), fundN = BigInt(fundAmt);
+    const made = [...tree.delegates.values()].filter((d) => d.parent === who);
+    const lastHour = made.filter((d) => d.ts > now - 3600).length, lastDay = made.filter((d) => d.ts > now - 86400).length;
+    if (lastHour >= DELEGATES_PER_HOUR || lastDay >= DELEGATES_PER_DAY) {
+      return fail(res, 403, `rate_per_minute: ${lastHour >= DELEGATES_PER_HOUR ? `${lastHour} delegates made by ${JSON.stringify(who)} in the last hour, limit ${DELEGATES_PER_HOUR}` : `${lastDay} delegates made by ${JSON.stringify(who)} in the last 24 hours, limit ${DELEGATES_PER_DAY}`} (each is a wallet account kept for good; revoking one frees its max_delegates place, not this) — nothing was created`);
+    }
     if (fundN > 0n) {
       const me = eff.agents[who]!, st = state();
       const fits = affordable(who, me, fundN, 'amount', st, now);
@@ -1807,6 +1885,7 @@ export async function serve(opts: ServeOptions): Promise<Service> {
    * second line and sweeps whatever has unlocked or arrived since; the keeper never sweeps on
    * its own. The account indices stay retired.
    */
+  const revokeTicks = new Map<string, number[]>();   // agent → its revokes in the last minute (memory only)
   const revoke = async (req: IncomingMessage, res: ServerResponse, text: string): Promise<void> => {
     const who = authorized(req);
     if (who === undefined) return fail(res, 401, 'token: this wallet is not set up for you (unknown or revoked token). Tell your operator.');
@@ -1817,6 +1896,9 @@ export async function serve(opts: ServeOptions): Promise<Service> {
     const name = raw['name'];
     // Revoked while this body was read (an ancestor revoked the caller): the token is dead now.
     if (eff.agents[who] === undefined) return fail(res, 401, 'token: this wallet is not set up for you (unknown or revoked token). Tell your operator.');
+    const now = clock(), mine = (revokeTicks.get(who) ?? []).filter((t) => t > now - 60);
+    if (mine.length >= REVOKES_PER_MINUTE) return fail(res, 403, `rate_per_minute: ${mine.length} revokes by ${JSON.stringify(who)} in the last 60s, limit ${REVOKES_PER_MINUTE} — nothing was revoked`);
+    mine.push(now); revokeTicks.set(who, mine);
     const plan = planRevoke(tree, who, name);
     if (!plan.ok) return fail(res, 403, plan.reason);
     if (!plan.already) {

@@ -150,8 +150,9 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
     const age = SY.restoreAgeOf(page().data.settings?.restore_age), t = nowS(), items = [];
     for (const l of page().recs) {
       if ((l.kind !== 'in' && l.kind !== 'out') || typeof l.did !== 'string' || typeof l.text !== 'string' || l.photo || l.voice || l.file) continue;
-      const it = itemOf(l.kind === 'out' ? { out: true, id: String(l.id ?? `o${l.n}`), to: l.did, label: l.label ?? '', content: l.text, at: l.at }
-        : { id: String(l.mid ?? `i${l.n}`), from: l.did, label: l.label ?? '', content: l.text, iat: l.iat ?? l.at, received: l.at });
+      const tp = typeof l.topic === 'string' ? { topic: l.topic } : {};   // a topic's line: its Item says so (mirror.mjs)
+      const it = itemOf(l.kind === 'out' ? { out: true, id: String(l.id ?? `o${l.n}`), to: l.did, label: l.label ?? '', content: l.text, at: l.at, ...tp }
+        : { id: String(l.mid ?? `i${l.n}`), from: l.did, label: l.label ?? '', content: l.text, iat: l.iat ?? l.at, received: l.at, ...tp });
       if (it) items.push(it);
     }
     const have = new Set(items.map((x) => `${x.dir}:${x.id}`));
@@ -182,7 +183,7 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
             const w = SY.seatTake(st, m.content, { from: m.from, order, now: t });
             changed.push(...w); fromDevices.push(...w); took += w.length; acks.add(m.from);
             for (const r of w.refused) said(`records from ${m.name ?? m.from}: ${r.k} refused (${r.check})`);
-          } else asks.set(m.from, Math.min(asks.get(m.from) ?? Infinity, SY.readStateAsk(m.content)));
+          } else asks.set(m.from, Math.min(asks.get(m.from) ?? Infinity, SY.seatAsk(st, m.content, { from: m.from })));
         } catch (e) { said(`records from ${m.name ?? m.from}: ${e.message}`); }
       }
       changed.push(...SY.fold(st, proj, { by, now: t, order }));
@@ -190,7 +191,8 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
       return targets.map((d) => ({
         d,
         msgs: fwd ? fwd.messages.map((x) => SY.forwardFor(st, x, d.did)) : acks.has(d.did) ? [SY.ackFor(st, d.did)] : [],
-        state: full ? SY.stateBody(st, 0) : asks.has(d.did) ? SY.stateBody(st, asks.get(d.did)) : null,
+        // The topics' records only to a device that said it knows topics (sync.mjs topicsOnly).
+        state: full ? SY.stateBody(st, 0, d.did) : asks.has(d.did) ? SY.stateBody(st, asks.get(d.did), d.did) : null,
       }));
     });
     let sent = 0, states = 0;
@@ -218,13 +220,22 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
       }
       const devices = new Set(l.devices.map((e) => e.did)), ct = car().contacts().contacts.find((y) => !y.revoked && y.did === m.to && !devices.has(y.did));
       if (!ct) { await answer(d, m.rid, 'refused', { check: 'not_contact' }); fail(409, 'not_contact', `${d.name} sends to ${m.to}, not a contact of yours`); }
+      // In a topic (design/topics.md §2): open here, its card first where due, the suffix to an app that knows topics (page.mjs topicSend).
+      const tp = m.topic === undefined ? null : { topic: m.topic };
+      let label = m.label ?? '';
+      if (tp) {
+        try { label = (await page().serial(() => page().topicSend(ct.did, m.topic))).label(label); } catch (e) {
+          await answer(d, m.rid, 'refused', { check: e.check ?? 'topic', ...tp });
+          fail(409, e.check ?? 'topic', `${d.name} sends in topic ${m.topic}: ${e.message}`);
+        }
+      }
       let r;
-      try { r = await car().send(ct.did, m.content, { label: m.label ?? '', rid: m.rid }); } catch (e) {
+      try { r = await car().send(ct.did, m.content, { label, rid: m.rid }); } catch (e) {
         r = /queued/.test(e.message) ? { status: 'queued' } : { status: 'refused', code: e.check ?? 'send' };
       }
       const status = r.status === 'sent' || r.status === 'queued' ? r.status : 'refused';
-      await answer(d, m.rid, status, { ...(r.id !== undefined && { id: r.id }), ...(r.code !== undefined && { check: r.code }) });
-      page().fileLines([{ kind: 'out', did: ct.did, name: ct.name, id: r.id ?? null, text: m.content, label: m.label ?? '', status, ...(r.code !== undefined && { code: r.code }), via: d.name }]);
+      await answer(d, m.rid, status, { ...(r.id !== undefined && { id: r.id }), ...(r.code !== undefined && { check: r.code }), ...tp });
+      page().fileLines([{ kind: 'out', did: ct.did, name: ct.name, id: r.id ?? null, text: m.content, label: m.label ?? '', status, ...(r.code !== undefined && { code: r.code }), via: d.name, ...tp }]);
       said(`a message to ${ct.name} sent as you for ${d.name} (${status})`);
       return;
     }
@@ -237,6 +248,12 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
       return;
     }
     if (d.rank !== 'full') fail(409, 'device_seat', `a handover from ${d.name}, not a FULL device: ignored`);
+    // Only after a seat move, from the one device that held it before: the first FULL device to hand over at this epoch,
+    // within HELD_FILE_S of the move (its messages and sessions may come in two or three parts); any other, or later, ignored.
+    const ep = l?.seat?.epoch ?? 0, hoAt = local().ho_from;
+    if (d.did === here()?.did || !(nowS() - (l?.seat?.iat ?? 0) <= HELD_FILE_S)) fail(409, 'device_handover', `a handover from ${d.name}, not after a seat move: ignored`);
+    if (hoAt?.epoch === ep && hoAt.did !== d.did) fail(409, 'device_handover', `a handover from ${d.name}: ${hoAt.name ?? 'another device'} handed over at this move already: ignored`);
+    if (hoAt?.epoch !== ep) setLocal((y) => { y.ho_from = { epoch: ep, did: d.did, name: d.name }; });
     const m = readHandover(x), names = new Map(car().contacts().contacts.map((y) => [y.did, y.name]));
     if (m.items.length) {
       page().fileLines(m.items.map((it) => itemRecord(it, names.get(it.contact) ?? null)));
@@ -522,6 +539,7 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
         }
         if (x.typ === 'call') continue;   // the page's Line took those (a standby's ring answer, its page beacon)
         if (x.typ === 'file-ask' || x.typ === 'file-have') continue;   // Get again among my devices: the page's (design/storage.md §6)
+        if (x.typ === 'topic-ask') continue;   // a standby's topic step: the page's (design/topics.md §2)
         if (x.typ === 'sync' || x.typ === 'state-ask') {
           if (d.revoked !== undefined) fail(409, 'device_revoked', `${x.typ} from ${d.name}, revoked: ignored`);
           recs.push(m);

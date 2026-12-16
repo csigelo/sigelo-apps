@@ -33,6 +33,8 @@ const edit = (p, f) => { const x = parse(p.client_assertion); f(x); return { ...
 const p = pres(a, bundleOf()), v = verifyPresentation(p, at);
 ok(v.client_id === a.did && v.did === a.did && p.client_assertion_type === URI && p.user_id === USER, 'round trip: client_id = the DID, user_id carried');
 ok(v.operators.length === 1 && v.operators[0].did === op.did, 'the operator attestation names who stands behind the agent');
+ok(verifyPresentation(p, { ...at, trusted: [op.did] }).operators.length === 1, 'trusted: an operator the Company lists passes');
+throws(() => verifyPresentation(p, { ...at, trusted: [a.did.replace(/.$/, 'x')] }), /operator this Company trusts/, 'trusted: an attestation from an operator the Company does not list is refused (anyone mints an operator)');
 
 // 2. tampering and wrong context
 throws(() => verifyPresentation(edit(p, (x) => { x.proof.body.nonce = 'other'; }), { ...at, nonce: 'other' }), /bad proof signature/, 'a tampered proof (nonce changed after signing) refused');

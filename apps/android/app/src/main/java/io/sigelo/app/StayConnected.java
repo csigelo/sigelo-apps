@@ -355,6 +355,7 @@ public final class StayConnected extends Service {
     private void nudge(boolean probe) {
         SigeloBridge b = page;
         if (b != null) b.nudge(probe);
+        Receiver.nudge(probe);   // the receiver's page too, when it runs (design/push.md §8)
     }
 
     /** The alarm: this service again with NUDGE (explicit, not exported); one at a time, each start moves it on. */

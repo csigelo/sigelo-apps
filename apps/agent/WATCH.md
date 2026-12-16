@@ -105,6 +105,8 @@ and removed first, one running another identity left and said: never two units o
 any two that claim one (a conflict); `service remove` undoes it, the earlier unit of that identity too. Beside it, `inbox` and the MCP `sigelo_inbox` take what it spooled (the files deleted) instead
 of logging in. `init --enrol <code> --service` installs it once placed. `--host claude`, or `--host acp -- <command…>`
 (the command found on PATH, written with its full path), runs the host instead ([HOST.md](HOST.md)).
+At boot with nobody logged in: `--boot` (a host's default; `service doctor` checks it,
+[HOSTING.md](HOSTING.md#survives-a-reboot)).
 A worker handed over to its operator ([ENROL.md](ENROL.md#retire-reuse)) parks its service: watch and host exit 20 with
 one line, and the unit stays stopped (systemd `RestartPreventExitStatus=20`, `SuccessExitStatus=20`; a LaunchAgent's
 `KeepAlive` holds only while `<identity>.handed-over` is absent); `service install` refuses such a file.

@@ -63,12 +63,15 @@ import org.json.JSONObject;
  *          held: the voice focus lost to another call (a GSM call, another VoIP app): the page pauses its microphone and
  *          the far end's sound until the focus comes back (then the mode and the route are set again), or until a
  *          call-route asks it again (refused by Android while that other call lasts).
- *   call-ring {on, name}  a call coming while the app runs (on the screen, or kept by Stay connected): the default ringtone
+ *   call-ring {on, name, call?}  a call coming while the app runs, or to the receiver (Receiver.java): the default ringtone
  *          and a repeating vibration as the ringer mode allows (silent: neither; vibrate: the vibration only), and a heads-up
  *          notification (channel "calls", the caller's name; the lock screen's version says only "Incoming call"), whose
- *          tap opens the app on the call screen. off: both stop (by themselves after 75 s, a page that never said off). The app closed: nothing rings: the push build
- *          adds a full-screen ring here (USE_FULL_SCREEN_INTENT), Accept opening the activity before this
- *          service starts, as Android 14 requires. → {busy}: another app holds a call (the audio mode IN_CALL,
+ *          tap opens the app on the call screen. off: both stop (by themselves after 75 s, a page that never said off). With the
+ *          call's id (call, 32 hex): a full-screen intent (USE_FULL_SCREEN_INTENT: the locked phone shows the app's call screen;
+ *          in use, or the permission refused on Android 14+, Android shows the heads-up instead) and two actions: Answer opens
+ *          the activity, whose page takes the call and accepts it on arrival ({ev:"call-action", action:"answer", id}), Decline
+ *          comes back here (ACTION_DECLINE) and goes to the page that rang ({ev:"call-action", action:"decline", id}: the
+ *          receiver's sends `end declined`). → {busy}: another app holds a call (the audio mode IN_CALL,
  *          IN_COMMUNICATION, call screening or a redirect, and no call of ours): nothing rings, and the page answers the
  *          caller busy and keeps a "Missed call" (call.mjs Line).
  *   call-ringback {on}  the caller's ringback while the far end rings (call.mjs Line, from "Ringing…" to the answer or the
@@ -86,6 +89,14 @@ import org.json.JSONObject;
  */
 public final class CallService extends Service {
     static final String CHANNEL_CALL = "call", CHANNEL_RING = "calls", ACTION_HANGUP = "io.sigelo.app.HANGUP", EXTRA_NAME = "name";
+    /** The ring's actions (a call's id in EXTRA_CALL): Answer opens MainActivity, Decline comes back to this service. */
+    static final String ACTION_ANSWER = "io.sigelo.app.ANSWER", ACTION_DECLINE = "io.sigelo.app.DECLINE", EXTRA_CALL = "call";
+    /** The ring's full-screen intent: MainActivity over the lock screen, the screen on (MainActivity.overLock), until the ring and its call are over. */
+    static final String ACTION_RING = "io.sigelo.app.RING";
+    private static final java.util.regex.Pattern CALL_ID = java.util.regex.Pattern.compile("^[0-9a-f]{32}$");
+    /** The ring sounding now: its call's id (null: none, or a page that gave none) and whether the receiver's page rang it. */
+    private static String ringId;
+    private static boolean ringByReceiver;
     /** Ids apart from StayConnected's 1 and PushClient's 3: a ring on PushClient's id took its foreground notification, which no cancel removes. */
     private static final int NOTE_CALL = 2, NOTE_RING = 4;
     private static final long[] BUZZ = {0, 800, 1200};
@@ -94,6 +105,14 @@ public final class CallService extends Service {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static Context appContext;
     private static final Runnable RING_OVER = () -> ring(appContext, false, null);
+    /**
+     * No ring and no call left SETTLE_MS after a ring or call ended (a ring stops before its answered call's audio is on: an
+     * Answer's handoff takes 1 to 5 s): MainActivity back under the lock screen.
+     */
+    private static final long SETTLE_MS = 10_000L;
+    private static final Runnable SETTLED = () -> {
+        if (!CallService.on && CallService.ringId == null) MainActivity.ringOver();   // qualified: on is declared below
+    };
 
     private static AudioFocusRequest focus;
     private static PowerManager.WakeLock proximity;
@@ -161,18 +180,72 @@ public final class CallService extends Service {
     }
 
     /** The ring here (a call coming while the app runs), or its end. → true: another app holds a call; nothing rang. */
-    @SuppressWarnings("deprecation")   // vibrate(effect, attributes): the one form API 28 to 35 share
     static boolean ring(Context c, boolean want, String name) {
+        return ring(c, want, name, null, false);
+    }
+
+    /** Whether the ring sounding now is the receiver's page's (a page's close or reload stops only its own ring; main thread). */
+    static boolean ringingForReceiver() {
+        return ringByReceiver;
+    }
+
+    /** A ring with its call's id sounding, or a call on (MainActivity: a ring's launch shows over the lock screen only then). */
+    static boolean active() {
+        return on || ringId != null;
+    }
+
+    /**
+     * The receiver's page gone while the activity is on the screen (Receiver.gone, a ring's launch): its ring sounds on as the
+     * activity's, until that page's Line rings it again from the kept ring (router.mjs takeRing) or RING_GRACE_MS ends it.
+     */
+    static void ringHandedOver() {
+        if (!ringByReceiver) return;
+        ringByReceiver = false;
+        final int n = ringN;
+        MAIN.postDelayed(() -> {
+            if (ringN == n && appContext != null) ring(appContext, false, null);   // not rung again, not stopped since: over
+        }, RING_GRACE_MS);
+    }
+
+    /** Each ring(): one more (ringHandedOver's grace ends only the ring it handed over). */
+    private static int ringN;
+    private static final long RING_GRACE_MS = 15_000L;
+
+    /** The call whose ring sounds now (its id), or null: MainActivity acts on an Answer or a full-screen launch naming it only. */
+    static String ringing() {
+        return ringId;
+    }
+
+    /** True when a call's id is one this ring may carry (32 hex). */
+    static boolean callId(String id) {
+        return id != null && CALL_ID.matcher(id).matches();
+    }
+
+    /** The ring, with its call's id when the page gave one (the full-screen intent, Answer and Decline); byReceiver: the receiver's page rang it. */
+    @SuppressWarnings("deprecation")   // vibrate(effect, attributes): the one form API 28 to 35 share
+    static boolean ring(Context c, boolean want, String name, String call, boolean byReceiver) {
         Context app = c.getApplicationContext();
+        ringN++;
+        ringId = want && callId(call) ? call : null;
+        ringByReceiver = want && byReceiver;
         NotificationManager nm = app.getSystemService(NotificationManager.class);
         MAIN.removeCallbacks(RING_OVER);
         if (tone != null) { tone.stop(); tone = null; }
         if (buzz != null) { buzz.cancel(); buzz = null; }
         if (nm != null) nm.cancel(NOTE_RING);
-        if (!want) return false;
+        if (!want) {
+            MAIN.removeCallbacks(SETTLED);
+            MAIN.postDelayed(SETTLED, SETTLE_MS);
+            return false;
+        }
         appContext = app;
         AudioManager am = app.getSystemService(AudioManager.class);
-        if (!on && busyElsewhere(am)) return true;
+        if (!on && busyElsewhere(am)) {
+            // Nothing rings: no ring's id kept (an Answer or a full-screen launch naming it is not one of ours now), not the receiver's.
+            ringId = null;
+            ringByReceiver = false;
+            return true;
+        }
         MAIN.postDelayed(RING_OVER, RING_MAX_MS);
         int mode = am == null ? AudioManager.RINGER_MODE_NORMAL : am.getRingerMode();
         AudioAttributes ringing = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
@@ -204,7 +277,7 @@ public final class CallService extends Service {
                 .setContentText(app.getString(R.string.call_incoming))
                 .setCategory(Notification.CATEGORY_CALL)
                 .build();
-        Notification n = new Notification.Builder(app, CHANNEL_RING)
+        Notification.Builder nb = new Notification.Builder(app, CHANNEL_RING)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
                 .setContentTitle(name == null || name.isEmpty() ? app.getString(R.string.app_name) : name)
                 .setContentText(app.getString(R.string.call_incoming))
@@ -213,9 +286,22 @@ public final class CallService extends Service {
                 .setPublicVersion(shown)
                 .setOngoing(true)
                 .setTimeoutAfter(RING_MAX_MS)   // gone even if this process dies or sleeps through RING_OVER
-                .setContentIntent(openApp(app))
-                .build();
-        nm.notify(NOTE_RING, n);
+                .setContentIntent(openApp(app));
+        if (ringId != null) {
+            // Locked: the app's call screen at once, over the lock screen (ACTION_RING: MainActivity.overLock; USE_FULL_SCREEN_INTENT;
+            // refused on Android 14+: this heads-up, its actions).
+            Intent full = new Intent(app, MainActivity.class).setAction(ACTION_RING).putExtra(EXTRA_CALL, ringId)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            nb.setFullScreenIntent(PendingIntent.getActivity(app, NOTE_RING * 16 + 3, full, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT), true);
+            Intent answer = new Intent(app, MainActivity.class).setAction(ACTION_ANSWER).putExtra(EXTRA_CALL, ringId)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            PendingIntent a = PendingIntent.getActivity(app, NOTE_RING * 16 + 1, answer, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            PendingIntent d = PendingIntent.getService(app, NOTE_RING * 16 + 2, new Intent(app, CallService.class).setAction(ACTION_DECLINE).putExtra(EXTRA_CALL, ringId),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            nb.addAction(new Notification.Action.Builder(null, app.getString(R.string.call_decline), d).build());
+            nb.addAction(new Notification.Action.Builder(null, app.getString(R.string.call_answer), a).build());
+        }
+        nm.notify(NOTE_RING, nb.build());
         return false;
     }
 
@@ -519,6 +605,8 @@ public final class CallService extends Service {
         focus = null;
         on = false;
         held = false;
+        MAIN.removeCallbacks(SETTLED);
+        MAIN.postDelayed(SETTLED, SETTLE_MS);
         routeNow = null;
         seen = new ArrayList<>();
         hold(app, false);
@@ -548,6 +636,21 @@ public final class CallService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_DECLINE.equals(intent.getAction())) {
+            // The ring's Decline: the ring stopped, the page that rang it ends the call (the receiver's sends `end declined`).
+            String id = intent.getStringExtra(EXTRA_CALL);
+            boolean byReceiver = ringByReceiver;
+            ring(getApplicationContext(), false, null);
+            if (callId(id)) {
+                if (byReceiver) Receiver.callAction("decline", id);
+                else {
+                    SigeloBridge b = StayConnected.page;
+                    if (b != null) b.callAction("decline", id);
+                }
+            }
+            if (!on) stopSelf();
+            return START_NOT_STICKY;
+        }
         if (intent != null && ACTION_HANGUP.equals(intent.getAction())) {
             // The notification's Hang up: the page's Line ends the call (and turns this off through "call").
             SigeloBridge b = StayConnected.page;
@@ -577,8 +680,18 @@ public final class CallService extends Service {
         if (Build.VERSION.SDK_INT >= 31) b.setStyle(Notification.CallStyle.forOngoingCall(new Person.Builder().setName(who).build(), hangUp));
         else b.addAction(new Notification.Action.Builder(null, getString(R.string.call_hangup), hangUp).build());
         Notification n = b.build();
-        if (Build.VERSION.SDK_INT >= 30) startForeground(NOTE_CALL, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-        else startForeground(NOTE_CALL, n);
+        try {
+            if (Build.VERSION.SDK_INT >= 30) startForeground(NOTE_CALL, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            else startForeground(NOTE_CALL, n);
+        } catch (RuntimeException e) {
+            // Android 14+ refuses a microphone service started while the app is not in use (SecurityException,
+            // ForegroundServiceStartNotAllowedException): no call audio here. The audio let go, this service stopped, the page
+            // told as by the notification's Hang up (its Line ends the call); never the app's crash.
+            audioOff(getApplicationContext());
+            stopSelf();
+            SigeloBridge page = StayConnected.page;
+            if (page != null) page.hangup();
+        }
         return START_NOT_STICKY;
     }
 

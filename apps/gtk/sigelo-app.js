@@ -633,7 +633,7 @@ function bridgeAllows(uri, op, selfOrigin) {
 }
 
 // ---- notifications: the name only (Decided: a new message or a payment request; never the text)
-const NOTE_TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/, NOTE_KEYS = new Set(['op', 'tag', 'title', 'text', 'cancel']);
+const NOTE_TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}(#[a-z2-7]{6})?$/, NOTE_KEYS = new Set(['op', 'tag', 'title', 'text', 'cancel']);
 const noteLine = (s, min) => typeof s === 'string' && s.length >= min && s.length <= 100 && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(s);
 const noted = new Set();   // sent, not withdrawn: withdrawn when the app stops (a tap after that would find no app)
 /** {tag, title, text} → a Gio.Notification to sink.send(tag, n, what); {tag, cancel: true} → sink.withdraw(tag). */

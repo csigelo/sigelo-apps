@@ -14,7 +14,7 @@
 //     flushEach: chunks between flushes (Node 8; the phone 1: the bitmap saved after every chunk) }
 //
 // The records file: { v, out: { id: sender's record }, in: { id: receiver's record }, direct: { DID: true|false|"relay" },
-// auto: { DID: MB (0: always ask) }, settings: { tor, prefer, auto_mb, keep_location, route }, keys: { id: the manifest's
+// auto: { DID: MB (0: always ask) }, settings: { tor, prefer, auto_mb, keep_location, keep_metadata, route }, keys: { id: the manifest's
 // key (sigelo-transfer/1, 64 hex) }, xfer: { DID: true }, xfer_to: { DID: true } }. keys stay out of every record listed
 // or returned; a record says sealed: true instead. xfer: the pin, the contacts whose /1 manifest came here; xfer_to: those
 // whose transfer_downgrade end came. Both never cleared.
@@ -46,6 +46,15 @@
 // up to 8 MiB, Send over the relay. A channel that moves no byte for stallMs (30 s) counts as dropped; a receiver's
 // record active with nothing for STALE_S (10 minutes) is listed as interrupted, and resume takes it again.
 //
+// Roaming (a Wi-Fi joined or left, mobile data, the network lost and back): a receiver's transfer whose channel drops is
+// paused (interrupted, reason drop, `paused` its start), never failed for it: a fresh connection is offered through the
+// relay once the relay session is up (carrier.connected), at once on the page's network signal (network()) or the relay
+// coming back, else after retryMs doubling up to RETRY_MAX_MS; only the chunks missing are asked (the bitmap: a chunk
+// counts once it is checked and flushed). A re-offer whose path fails while paused stays paused. After pauseMs (10 minutes)
+// with no channel open it stops (reason no_network): the partial kept, resume goes on from it. network() also drops at
+// once a channel that heard no frame for NET_STALL_MS after the signal (the old path is dead), and gives a sender's drop
+// a fresh fallbackMs before the relay lane (the receiver's new offer comes first).
+//
 // "Always relay my media" (UI-API.md "Settings"): policy() "relay" (the page's setting) or env
 // SIGELO_ICE_POLICY=relay: the direct lane only through the relay's TURN (iceTransportPolicy relay, relayed candidates
 // only in the SDP: rtc-web.mjs, apps/transfer/rtc.mjs); with no TURN to be had the direct lane is left out at once
@@ -65,11 +74,17 @@ import {
 export const FILE_V = 'sigelo-transfers/1';
 export { TRANSFER_LABEL };
 export { RELAY_ONLY };
-const KEPT = 30 * DAY, RETRIES_AUTO = 3, RETRY_MS = 5000, STUN_PORT = 3478;
+const KEPT = 30 * DAY, RETRY_MS = 5000, STUN_PORT = 3478;
 export const FREE_MARGIN = 64 * CHUNK;
 export const RELAY_MAX = MAX_FILE, FALLBACK_MS = 20_000, STALL_MS = 30_000, STALE_S = 600;
+/** Roaming: a drop paused at most PAUSE_MS without a channel; a channel silent NET_STALL_MS after a network change is dead; retries spaced up to RETRY_MAX_MS. */
+export const PAUSE_MS = 600_000, NET_STALL_MS = 5000, RETRY_MAX_MS = 60_000;
+/** A transfer paused PAUSE_MS without any path: what its record says. */
+export const NO_NETWORK = 'no connection for 10 minutes: resume it to go on from what came';
 export const STATES_LIVE_IN = ['accepted', 'offering', 'active'], STATES_LIVE_OUT = ['active', 'relaying'];
 const ENDED = ['done', 'declined', 'cancelled', 'failed', 'expired', 'relayed'];
+/** Over for good: nothing reads the file again but a retry (which starts from the operator's file: a record's orig). */
+export const OVER = (r) => ['done', 'declined', 'cancelled', 'expired', 'relayed'].includes(r.state) || (r.state === 'failed' && !['no_path', 'cancelled', 'ice_timeout', 'tor', 'land'].includes(r.reason));
 const nowS = (carrier) => (carrier?.clock ? carrier.clock() : Math.floor(Date.now() / 1000));
 const later = (f) => setTimeout(f, 0);
 /** A pinned contact's manifest without key: what the receiver's record says. */
@@ -96,6 +111,8 @@ export function state(io, now, fn = () => undefined) {
     for (const side of ['out', 'in']) for (const [k, r] of Object.entries(s[side])) if (ENDED.includes(r.state) && r.at + KEPT < now) delete s[side][k];
     if (s.keys) for (const k of Object.keys(s.keys)) if (!s.out[k] && !s.in[k]) delete s.keys[k];
     const out = fn(s);
+    // A cleaned copy (metadata removed, io.clean: transfer-node.mjs) let go once every record sending it is over for good.
+    io.settle?.(s);
     if (JSON.stringify(s) !== before) io.write(JSON.stringify(s, null, 2));
     return out;
   });
@@ -131,26 +148,35 @@ export function trustOf(c, compared = () => false) {
   return compared(c.did) ? 'compared' : 'other';
 }
 export const autoDefault = (s) => (Number.isFinite(s.settings.auto_mb) && s.settings.auto_mb >= 0 ? s.settings.auto_mb : AUTO_MB);
-const settingsOf = (s) => ({ tor: s.settings.tor !== false, prefer: s.settings.prefer === 'private' ? 'private' : 'fast', auto_mb: autoDefault(s), keep_location: s.settings.keep_location === true, route: routeDefault(s) });
+const settingsOf = (s) => ({ tor: s.settings.tor !== false, prefer: s.settings.prefer === 'private' ? 'private' : 'fast', auto_mb: autoDefault(s), keep_location: s.settings.keep_location === true, keep_metadata: s.settings.keep_metadata === true, route: routeDefault(s) });
 const sendMsg = (carrier, to, content, local) => carrier.send(to, content, { label: TRANSFER_LABEL, internal: TRANSFER_SEND, local });
 
 // ---------------------------------------------------------------- the verbs
 
 /** The sender: the file hashed (io.prepare), its manifest sent. group: the gid of a group's fan-out (kept here only). */
-export async function send({ carrier, io, to, path, doc, via = 'auto', direct, local = false, group = null }) {
+export async function send({ carrier, io, to, path, doc, via = 'auto', direct, local = false, group = null, keepMetadata }) {
   if (via !== 'auto' && via !== 'tor') fail('usage', 'via: auto or tor');
   const c = contactOf(carrier, to);
   state(io, nowS(carrier), (s) => decideDirect(s, c, direct));
-  return sendTo({ carrier, io, to: c.did, f: await io.prepare({ path, doc }), via, direct, local, group });
+  return sendTo({ carrier, io, to: c.did, f: await prepare({ io, path, doc, keepMetadata }), via, direct, local, group });
 }
-/** The file sent, hashed once: → { file, name, size, mtimeMs, hashes, whole } (sendTo, fanOut take it). */
-export const prepare = ({ io, path, doc }) => io.prepare({ path, doc });
+/**
+ * The file sent, hashed once: → { file, name, size, mtimeMs, hashes, whole, meta? } (sendTo, fanOut take it).
+ * keepMetadata (true, false; absent: the setting keep_metadata, off by default): false has the io clean a copy first
+ * (metadata.mjs: location, camera, dates, authors out, on this device, before anything is encrypted) and send that one; meta
+ * then says what was found ({ kind, state, found, partial }). An io without clean sends the file as it is.
+ */
+export function prepare({ io, path, doc, name, keepMetadata }) {
+  if (keepMetadata !== undefined && typeof keepMetadata !== 'boolean') fail('usage', 'keep_metadata: true or false');
+  const keep = keepMetadata ?? state(io, Math.floor(Date.now() / 1000), (s) => s.settings.keep_metadata === true);
+  return io.prepare({ path, doc, ...(name !== undefined && { name }), clean: !keep });
+}
 /** A file prepared, offered to one contact (the direct switch settled first). */
-export async function sendTo({ carrier, io, to, f, via = 'auto', direct, local = false, group = null }) {
+export async function sendTo({ carrier, io, to, f, via = 'auto', direct, local = false, group = null, topic = null, caption = null }) {
   if (via !== 'auto' && via !== 'tor') fail('usage', 'via: auto or tor');
   const c = contactOf(carrier, to), now = nowS(carrier);
   state(io, now, (s) => decideDirect(s, c, direct));
-  return sendPrepared({ carrier, io, c, f, via, local, group, now });
+  return sendPrepared({ carrier, io, c, f, via, local, group, now, topic, caption });
 }
 /**
  * A group's file: one transfer per member this side is paired with, the file hashed once
@@ -176,13 +202,16 @@ export async function fanOut({ carrier, io, members, f, direct, via = 'auto', lo
   }
   return { sent, unpaired: unpaired.map(({ did, name }) => ({ did, name })), failed };
 }
-/** A file hashed once, offered to contact c (a group's members share one f). */
-export async function sendPrepared({ carrier, io, c, f, via = 'auto', local = false, group = null, now = nowS(carrier) }) {
+/** A file hashed once, offered to contact c (a group's members share one f). topic: the chat topic it goes in (its manifest
+ *  names it only to a contact whose app knows topics, topic_peer; the receiver files its bubble there). caption: the text sent
+ *  with it (transfer.mjs manifest), named only to a contact whose receipts said caption: 1 (caption_peer); → captioned: it went. */
+export async function sendPrepared({ carrier, io, c, f, via = 'auto', local = false, group = null, now = nowS(carrier), topic = null, caption = null }) {
   if (f.size > MAX_SIZE) fail('transfer_too_large', `${f.size} bytes: at most ${MAX_SIZE} (16 GiB) a file`);
-  const key = state(io, now, (s) => (xferOf(s, c) ? newKey() : null));
-  const m = manifest({ name: safeName(f.name), size: f.size, sha256: f.whole, hashes: f.hashes, now, key });
+  const key = state(io, now, (s) => (xferOf(s, c) ? newKey() : null)), tp = typeof topic === 'string' && /^[a-z2-7]{6}$/.test(topic) && c.topic_peer === true && !group ? topic : null;
+  const cap = typeof caption === 'string' && caption !== '' && c.caption_peer === true && !group ? caption : null;
+  const m = manifest({ name: safeName(f.name), size: f.size, sha256: f.whole, hashes: f.hashes, now, key, topic: tp, caption: cap });
   io.list.write(m.id, 'out', f.hashes);
-  const rec = { id: m.id, to: c.did, contact: c.name, file: f.file, name: m.name, size: m.size, mtimeMs: f.mtimeMs, sha256: m.sha256, chunks: m.chunks, list: m.list, exp: m.exp, via, state: 'offered', attempt: 0, at: now, sent: 0, ...(group && { group }), ...(key && { sealed: true }) };
+  const rec = { id: m.id, to: c.did, contact: c.name, file: f.file, name: m.name, size: m.size, mtimeMs: f.mtimeMs, sha256: m.sha256, chunks: m.chunks, list: m.list, exp: m.exp, via, state: 'offered', attempt: 0, at: now, sent: 0, ...(group && { group }), ...(key && { sealed: true }), ...(tp && { topic: tp }), ...(cap && { caption: cap }), ...(f.orig && { orig: f.orig }) };
   state(io, now, (s) => { s.out[m.id] = rec; if (key) { s.keys ??= {}; s.keys[m.id] = key; } });
   try { await sendMsg(carrier, c.did, m, local); } catch (e) {
     state(io, now, (s) => { s.out[m.id].state = 'failed'; s.out[m.id].reason = e.check ?? 'send'; s.out[m.id].detail = e.message; });
@@ -249,7 +278,8 @@ export async function retry({ carrier, io, id, local = false, engine = null }) {
     if (['done', 'relaying', 'cancelled', 'declined'].includes(x.state)) fail('transfer_state', `transfer ${id} is ${x.state}`);
     return { ...x };
   });
-  const f = await io.prepare({ path: r.file, doc: r.file });
+  // A cleaned copy: cleaned again from the operator's file (orig), the copy itself may be gone.
+  const f = r.orig ? await io.prepare({ path: r.orig, clean: true }) : await io.prepare({ path: r.file, doc: r.file });
   engine?.drop(id, 'cancelled');
   state(io, now, (s) => { if (s.out[id]) Object.assign(s.out[id], { state: 'cancelled', at: now, retried: true }); });
   await sendMsg(carrier, r.to, { typ: 'end', id, reason: 'cancelled' }, local).catch(() => {});
@@ -340,15 +370,17 @@ export function setAuto({ carrier, io, contact, mb }) {
   });
 }
 /** The settings, patched: { tor: true|false, prefer: 'fast'|'private', auto_mb: MB (0: always ask), keep_location: camera photos keep their location tags (default false: removed),
+ *  keep_metadata: files sent keep their metadata (default false: removed, metadata.mjs),
  *  route: 'direct'|'relay'|'tor' (how files go for everyone without a choice of their own), null: none (asked) }. */
 export function settings({ io, patch = {}, now = Math.floor(Date.now() / 1000) }) {
   if (patch.tor !== undefined && typeof patch.tor !== 'boolean') fail('usage', 'tor: on or off');
   if (patch.prefer !== undefined && patch.prefer !== 'fast' && patch.prefer !== 'private') fail('usage', 'prefer: fast or private');
   if (patch.auto_mb !== undefined && !mbOk(patch.auto_mb)) fail('usage', 'auto_mb: 0 (always ask) to 17179');
   if (patch.keep_location !== undefined && typeof patch.keep_location !== 'boolean') fail('usage', 'keep_location: true or false');
+  if (patch.keep_metadata !== undefined && typeof patch.keep_metadata !== 'boolean') fail('usage', 'keep_metadata: true or false');
   if (patch.route !== undefined && patch.route !== null && !ROUTES.includes(patch.route)) fail('usage', 'route: direct, relay, tor or null');
   return state(io, now, (s) => {
-    for (const k of ['tor', 'prefer', 'auto_mb', 'keep_location']) if (patch[k] !== undefined) s.settings[k] = patch[k];
+    for (const k of ['tor', 'prefer', 'auto_mb', 'keep_location', 'keep_metadata']) if (patch[k] !== undefined) s.settings[k] = patch[k];
     if (patch.route === null) delete s.settings.route; else if (patch.route !== undefined) s.settings.route = patch.route;
     return settingsOf(s);
   });
@@ -371,11 +403,13 @@ export class Engine {
    * words of that contact were compared (the accept rule); maxServe: transfers served at once (the rest wait,
    * their offers kept); onEvent(e): {type: 'transfer', what, id, …}; fallbackMs: a drop not picked up again within it goes
    * over the relay lane (up to 8 MiB, own and compared); stallMs: a channel with no byte for so long counts as dropped;
-   * policy: () → "relay" | "all" (the page's "Always relay my media"; env SIGELO_ICE_POLICY=relay says relay too).
+   * policy: () → "relay" | "all" (the page's "Always relay my media"; env SIGELO_ICE_POLICY=relay says relay too);
+   * pauseMs: a drop paused this long with no channel stops (no_network); netStallMs: after network(), a channel silent so long is dropped;
+   * clock: () → milliseconds, what the pause, its retries and the silent-channel drop are timed by (a test's own; Date.now).
    */
   constructor({ carrier, io, rtc = async () => null, stun = null, turn = null, env = {}, pro = () => false, compared = () => false, maxServe = Infinity, onEvent = () => {}, retryMs = RETRY_MS, torConnectMs = 120_000, timer = true,
-    fallbackMs = FALLBACK_MS, stallMs = STALL_MS, policy = () => 'all' }) {
-    Object.assign(this, { carrier, io, rtcLoad: rtc, stun, turn, env, pro, compared, maxServe, onEvent, retryMs, torConnectMs, fallbackMs, stallMs, policy });
+    fallbackMs = FALLBACK_MS, stallMs = STALL_MS, policy = () => 'all', pauseMs = PAUSE_MS, netStallMs = NET_STALL_MS, clock = Date.now }) {
+    Object.assign(this, { carrier, io, rtcLoad: rtc, stun, turn, env, pro, compared, maxServe, onEvent, retryMs, torConnectMs, fallbackMs, stallMs, policy, pauseMs, netStallMs, ms: clock });
     this.relaying = new Set();   // ids going over the relay lane from this process (relay)
     this.attempts = new Map();   // id → { role, attempt, peer, channel, proto, onion, server, got, sent, path }
     this.held = [];              // offers waiting for a free slot (maxServe)
@@ -413,7 +447,8 @@ export class Engine {
     let v = null;
     try { v = (await a.peer?.relayed?.()) ?? null; } catch {}
     a.relayed = v;
-    this.st((s) => { const y = s[side][id]; if (y) { if (v === null) delete y.relayed; else y.relayed = v; } });
+    // A channel again: a pause for the network is over (the next drop starts its own).
+    this.st((s) => { const y = s[side][id]; if (y) { if (v === null) delete y.relayed; else y.relayed = v; if (side === 'in') { delete y.paused; y.auto = 0; } } });
   }
   async turnOf(rtc) {
     if (rtc?.TURN_OK !== true || this.turn === false || this.env.SIGELO_TURN === 'off') return null;
@@ -428,6 +463,28 @@ export class Engine {
     this.chain = this.chain.then(async () => { do { this.again = false; await this.round(); } while (this.again && !this.closed); }).catch((e) => this.emit('error', { detail: e.message })).finally(() => { this.running = false; });
     return this.chain;
   }
+  /**
+   * The network changed (the page's signal) or, stall false, the relay session came back: each receiver's transfer paused
+   * by a drop offers again now (its backoff reset); with stall, a channel that hears no frame within netStallMs is dropped
+   * (its path went with the old network) and a sender's drop waits a fresh fallbackMs before the relay lane.
+   */
+  network({ stall = true } = {}) {
+    if (this.closed) return this.chain;
+    const t = this.ms();
+    if (stall) {
+      for (const a of this.attempts.values()) if (a.role === 'in' && a.channel) a.netAt = t;
+      setTimeout(() => void this.kick(), this.netStallMs + 50).unref?.();
+    }
+    this.st((s) => {
+      for (const r of Object.values(s.in)) if (r.state === 'interrupted' && r.reason === 'drop') { r.retryAt = 0; r.auto = 0; }
+      if (stall) for (const r of Object.values(s.out)) if (r.state === 'offered' && r.dropAt) r.dropAt = t;
+    });
+    return this.kick();
+  }
+  /** Is the relay session up (carrier.connected; a carrier without it: taken as up). */
+  up() { try { return typeof this.carrier.connected === 'function' ? this.carrier.connected() !== false : true; } catch { return true; } }
+  /** Is the receiver's transfer id paused for the network (round stops it past pauseMs: no_network, never failed). */
+  pausedIn(id) { return this.st((s) => Boolean(s.in[id]?.paused)); }
   live() { return this.attempts.size > 0 || this.st((s) => Object.values(s.in).some((r) => STATES_LIVE_IN.includes(r.state)) || Object.values(s.out).some((r) => STATES_LIVE_OUT.includes(r.state))); }
   /** Resolves true when nothing is live (busy: another test), false once ms passed. */
   async idle(ms = Infinity, busy = () => this.live()) {
@@ -472,7 +529,7 @@ export class Engine {
         this.emit('refused', { from: m.from, check: e.check, detail: e.message });
       }
     }
-    const now = this.now(), relay = [];
+    const now = this.now(), relay = [], stopped = [], up = pick ? true : this.up();
     const todo = this.st((s) => {
       const out = [];
       for (const r of Object.values(s.in)) {
@@ -482,7 +539,13 @@ export class Engine {
         if (stale(r, now) && !this.attempts.get(r.id)?.channel) { this.drop(r.id, 'stalled'); Object.assign(r, { state: 'interrupted', reason: 'stalled', detail: staleDetail(r), last: now }); }
         if ((r.state === 'offering' || r.state === 'active') && !this.attempts.has(r.id)) { r.state = 'interrupted'; r.reason = 'drop'; r.retryAt = 0; }
         if (r.state === 'offering' && r.offerAt + ANSWER_WAIT < now) { r.state = 'interrupted'; r.reason = 'lapsed'; r.detail = 'no answer within 10 minutes: is the sender online? transfer resume'; this.drop(r.id, 'lapsed'); }
-        if (r.state === 'interrupted' && r.reason === 'drop' && (r.auto ?? 0) < RETRIES_AUTO && !this.attempts.has(r.id) && (r.retryAt ?? 0) <= Date.now()) { r.auto = (r.auto ?? 0) + 1; r.state = 'accepted'; out.push(r.id); }
+        // Paused by a drop: offered again once the relay is up and its time came; past pauseMs without a channel, stopped
+        // (no_network), the partial kept for resume.
+        if (r.state === 'interrupted' && r.reason === 'drop') {
+          r.paused ??= this.ms();
+          if (this.ms() - r.paused >= this.pauseMs) { Object.assign(r, { reason: 'no_network', detail: NO_NETWORK, last: now }); delete r.paused; delete r.retryAt; stopped.push(r.id); }
+          else if (up && !this.attempts.has(r.id) && (r.retryAt ?? 0) <= this.ms()) { r.auto = (r.auto ?? 0) + 1; r.state = 'accepted'; out.push(r.id); }
+        }
         if (['interrupted', 'failed', 'cancelled'].includes(r.state) && (r.last ?? r.at) + MANIFEST_TTL < now && (this.io.part.exists?.(r.id) ?? true)) { dropPartial(this.io, r.id); r.state = 'expired'; }
       }
       for (const r of Object.values(s.out)) {
@@ -494,18 +557,29 @@ export class Engine {
       }
       return out;
     });
+    for (const id of stopped) this.emit('interrupted', { id, side: 'in', reason: 'no_network' });
     if (pick) return;   // intake: no session here
     for (const id of relay) this.fallback(id);
     // A channel that moves nothing for stallMs: dropped here (not stopped: the other side is not told cancelled).
     for (const [id, a] of [...this.attempts]) {
-      if (!a.channel || Date.now() - (a.moved ?? Date.now()) < this.stallMs) continue;
+      // After a network change: a channel that heard no frame within netStallMs rode the old path.
+      if (a.netAt && (a.heard ?? 0) > a.netAt) delete a.netAt;
+      const gone = a.netAt !== undefined && this.ms() - a.netAt >= this.netStallMs;
+      if (!a.channel || (!gone && Date.now() - (a.moved ?? Date.now()) < this.stallMs)) continue;
       this.attempts.delete(id); a.stopped = 'stalled'; this.closeAttempt(a);
-      if (a.role === 'in') this.interrupt(id, 'drop', `nothing came for ${Math.round(this.stallMs / 1000)} s: resumed with a new offer`);
+      if (a.role === 'in') this.interrupt(id, 'drop', gone ? 'the network changed: resumed with a new offer' : `nothing came for ${Math.round(this.stallMs / 1000)} s: resumed with a new offer`, gone);
       else { this.st((s) => { const r = s.out[id]; if (r?.state === 'active') Object.assign(r, { state: 'offered', dropAt: Date.now() }); }); this.emit('interrupted', { id, side: 'out' }); }
     }
     // Offers held for a free slot (maxServe), oldest first.
     while (this.held.length && this.serving() < this.maxServe) { const h = this.held.shift(); void this.#onOffer(h.r, h.x, h.m).catch((e) => this.emit('error', { id: h.r.id, detail: e.message })); }
-    for (const id of todo) await this.#offer(id).catch((e) => this.fail('in', id, e.check ?? 'offer', e.message));
+    for (const id of todo) {
+      await this.#offer(id).catch((e) => {
+        // The attempt it may have left goes with it: a paused record waiting on an attempt that never runs would never retry.
+        if (!this.pausedIn(id)) return this.fail('in', id, e.check ?? 'offer', e.message);
+        this.drop(id, 'offer');
+        this.interrupt(id, 'drop', `paused: ${e.message}`);
+      });
+    }
   }
   serving() { let n = 0; for (const a of this.attempts.values()) if (a.role === 'out') n++; return n; }
 
@@ -531,7 +605,7 @@ export class Engine {
         }
         const waiting = Object.values(s.in).filter((y) => y.state === 'asked');
         if (waiting.length >= WAIT_ALL || waiting.filter((y) => y.from === m.from).length >= WAIT_CONTACT) return 'busy';
-        const rec = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'asked', attempt: 0, at: now, got: 0, ...(x.key !== undefined && { sealed: true }) };
+        const rec = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'asked', attempt: 0, at: now, got: 0, ...(x.key !== undefined && { sealed: true }), ...(x.topic !== undefined && { topic: x.topic }), ...(x.caption !== undefined && { caption: x.caption }) };
         s.in[x.id] = rec;
         // The accept rule: a yes given by the rule, when the disk has room. Whatever the direct switch: off (or not
         // asked yet), #offer leaves direct out and the file comes over Tor, else the sender's relay lane (no_path).
@@ -758,7 +832,9 @@ export class Engine {
     }
     this.attempts.delete(r.id); this.closeAttempt(a);
     const c = contactOf(this.carrier, r.from);
-    this.fail('in', r.id, 'no_path', noPath(c.name, a.turn === true));
+    // Paused for the network: no path on this one yet, tried again (the sender told, as ever: its relay lane or a later offer).
+    if (this.pausedIn(r.id)) this.interrupt(r.id, 'drop', `no path on this network yet: ${noPath(c.name, a.turn === true)}`);
+    else this.fail('in', r.id, 'no_path', noPath(c.name, a.turn === true));
     await sendMsg(this.carrier, r.from, { typ: 'end', id: r.id, reason: 'no_path', attempt: a.attempt }, false).catch(() => {});
   }
 
@@ -848,6 +924,7 @@ export class Engine {
   }
   pull(r, a, ch) {
     a.channel = ch; a.moved = Date.now();
+    ch.on?.('frame', () => { a.heard = this.ms(); });   // any frame: the path lives (network: a chunk may take long)
     ch = this.wire(r, a, ch);
     const io = this.io, id = r.id;
     const have = haveOf(io, r);
@@ -921,13 +998,19 @@ export class Engine {
     a?.proto.finish('done');
     this.st((s) => { if (s.in[id]) Object.assign(s.in[id], { state: 'done', got: r.size, at: this.now(), saved: path, path_used: a?.path ?? s.in[id].path_used ?? null }); delete s.in[id]?.reason; delete s.in[id]?.detail; });
     if (a) { this.attempts.delete(id); setTimeout(() => this.closeAttempt(a), 2000).unref?.(); }
-    carrier.deliver({ type: 'file', from: c.did, contact: c.name, current_did: c.current_did, label: FILE_LABEL, name: r.name, size: r.size, sha256: r.sha256, path, transfer: id, via: a?.path ?? null });
+    carrier.deliver({ type: 'file', from: c.did, contact: c.name, current_did: c.current_did, label: FILE_LABEL, name: r.name, size: r.size, sha256: r.sha256, path, transfer: id, via: a?.path ?? null, ...(typeof r.topic === 'string' && { topic: r.topic }), ...(typeof r.caption === 'string' && { caption: r.caption }) });
     await sendMsg(carrier, r.from, { typ: 'end', id, reason: 'done', ...(a && { attempt: a.attempt }) }, false).catch(() => {});
     this.emit('done', { id, side: 'in', name: r.name, path, via: a?.path ?? null, rate: a?.rate ?? null });
   }
-  interrupt(id, reason, detail) {
-    this.st((s) => { const r = s.in[id]; if (r && STATES_LIVE_IN.includes(r.state)) Object.assign(r, { state: 'interrupted', reason, detail, retryAt: Date.now() + this.retryMs, last: this.now() }); });
-    this.emit('interrupted', { id, side: 'in', reason });
+  /** The receiver's attempt went: paused (drop: offered again after the backoff, or now), its partial kept. */
+  interrupt(id, reason, detail, now = false) {
+    this.st((s) => {
+      const r = s.in[id];
+      if (!r || !STATES_LIVE_IN.includes(r.state)) return;
+      const wait = now ? 0 : Math.min(this.retryMs * 2 ** Math.max(0, (r.auto ?? 0) - 1), RETRY_MAX_MS);
+      Object.assign(r, { state: 'interrupted', reason, detail, retryAt: this.ms() + wait, last: this.now(), ...(reason === 'drop' && { paused: r.paused ?? this.ms() }) });
+    });
+    this.emit('interrupted', { id, side: 'in', reason, detail });
   }
 }
 

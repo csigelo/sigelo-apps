@@ -174,10 +174,12 @@
     return el;
   }
   // A <details> keeps the open state the human gave it across redraws (0.1.17: the Revoked section folded itself at
-  // every state tick): keyed by the screen and its summary's words (counts left out), restored when drawn again.
+  // every state tick): keyed by the screen and its summary's words (counts left out), restored when drawn again. A browser's
+  // childNodes is a NodeList (no find): read as one, every <details> of a screen had the same key and a tap on one row of
+  // an agent's Session facts (Tools, MCP servers, Skills, Subagents) opened them all.
   const OPENED = new Map();
   function keepOpen(el) {
-    const sum = (el.childNodes ?? el.kids ?? []).find?.((c) => c.tagName === 'SUMMARY');
+    const sum = Array.from(el.childNodes ?? el.kids ?? []).find((c) => c.tagName === 'SUMMARY');
     let view = '';
     try { view = S.stack.at(-1)?.view ?? ''; } catch {}
     const key = `${view}|${String(sum?.textContent ?? '').replace(/\(\d+\)|\d+/g, '').trim()}`;
@@ -208,6 +210,7 @@
     agent: [['rect', { x: 5, y: 8, width: 14, height: 11, rx: 3 }], 'M12 4v4M9 13h.01M15 13h.01M9.5 16h5'],
     wallet: [['rect', { x: 3, y: 6, width: 18, height: 13, rx: 2 }], 'M3 10h18M16 14.5h2'],
     me: [['circle', { cx: 12, cy: 8, r: 4 }], 'M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6'], plus: ['M12 5v14M5 12h14'],
+    clip: ['M20 11.5l-8.3 8.3a5 5 0 0 1-7-7l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9'], reply: ['M10 8V4L3 11l7 7v-4c5 0 8.5 1.5 11 5-1-5-4-10-11-11z'],
     qr: [['rect', { x: 4, y: 4, width: 6, height: 6 }], ['rect', { x: 14, y: 4, width: 6, height: 6 }], ['rect', { x: 4, y: 14, width: 6, height: 6 }], 'M14 14h2v2M18 14h2M14 18h2M18 18h2v2'],
     scan: ['M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16'], info: [['circle', { cx: 12, cy: 12, r: 9 }], 'M12 11v5M12 8h.01'],
     send: ['M4 12l16-8-6 16-2-7z'], coin: [['circle', { cx: 12, cy: 12, r: 9 }], 'M8 15V9l4 4 4-4v6'],
@@ -232,11 +235,11 @@
     folder: ['M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z'], key: [['circle', { cx: 8, cy: 16, r: 4 }], 'M11 13l9-9M16 8l2.5 2.5M14 10l2 2'],
     select: ['M9 4h6M9 20h6M12 4v16'], reset: ['M4.5 12a7.5 7.5 0 102.2-5.3L4 9.5', 'M4 4.5v5h5'], up: ['M12 19V5M6 11l6-6 6 6'],
     ext: ['M14 4h6v6M20 4l-9 9', 'M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5'], copy: [['rect', { x: 9, y: 9, width: 11, height: 11, rx: 2 }], 'M5 15V5a1 1 0 011-1h10'],
-    more: ['M5 12h.01M12 12h.01M19 12h.01'], globe: [['circle', { cx: 12, cy: 12, r: 9 }], 'M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18'],
+    more: ['M5 12h.01M12 12h.01M19 12h.01'], archive: [['rect', { x: 3, y: 4, width: 18, height: 5, rx: 1 }], 'M5 9v10h14V9M10 13h4'], globe: [['circle', { cx: 12, cy: 12, r: 9 }], 'M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18'],
     bt: ['M7 7l10 10-5 5V2l5 5L7 17'], bag: ['M5 8h14l-1 12H6z', 'M9 8V6a3 3 0 016 0v2'],
     bold: ['M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z'], list: ['M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01'], code: ['M9 8l-4 4 4 4M15 8l4 4-4 4'],
     mute: ['M4 9v6h4l5 4V5L8 9z', 'M16 9.5l5 5M21 9.5l-5 5'], pip: [['rect', { x: 3, y: 5, width: 18, height: 14, rx: 2 }], ['rect', { x: 12, y: 12, width: 6, height: 4, rx: 1 }]],
-    smile: [['circle', { cx: 12, cy: 12, r: 9 }], 'M8.5 14a4 4 0 007 0M9 9.5h.01M15 9.5h.01'], star: ['M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z'], trash: ['M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6'], headset: ['M4 15v-3a8 8 0 0116 0v3', ['rect', { x: 3, y: 14, width: 4, height: 6, rx: 1.5 }], ['rect', { x: 17, y: 14, width: 4, height: 6, rx: 1.5 }]],
+    gif: [['rect', { x: 3, y: 6, width: 18, height: 12, rx: 2 }], 'M10.5 10H8v4h2.5v-2M13 10v4M16 14v-4h2.5M16 12h2'], slash: [['rect', { x: 4, y: 4, width: 16, height: 16, rx: 4 }], 'M14 8l-4 8'], smile: [['circle', { cx: 12, cy: 12, r: 9 }], 'M8.5 14a4 4 0 007 0M9 9.5h.01M15 9.5h.01'], keyboard: [['rect', { x: 2, y: 6, width: 20, height: 12, rx: 2 }], 'M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10'], star: ['M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z'], trash: ['M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6'], headset: ['M4 15v-3a8 8 0 0116 0v3', ['rect', { x: 3, y: 14, width: 4, height: 6, rx: 1.5 }], ['rect', { x: 17, y: 14, width: 4, height: 6, rx: 1.5 }]],
   };
   const SVG = 'http://www.w3.org/2000/svg';
   /** An icon as inline SVG (aria-hidden: the control around it carries the label); null where there is no SVG. */
@@ -332,7 +335,10 @@
   const GRACE_MS = 5000;
   let graceUntil = Date.now() + GRACE_MS;
   const transient = (e) => e === null || e === undefined || /^(connect|timeout)\b|resolve host|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|network/i.test(String(e));
-  const offline = () => { const me = S.snap?.me; return !!me && !me.online && !(Date.now() < graceUntil && transient(me.error)); };
+  // me.reconnecting: a dead socket found at a return (carrier.mjs resume), dialled again now: "Reconnecting…" past the grace
+  // window, not "Not connected" (said once that dial itself failed).
+  const reconnecting = () => { const me = S.snap?.me; return !!me && !me.online && me.reconnecting === true; };
+  const offline = () => { const me = S.snap?.me; return !!me && !me.online && !reconnecting() && !(Date.now() < graceUntil && transient(me.error)); };
   const relayNow = () => Date.now() / 1000 + (S.snap?.me?.clock_offset ?? 0);
   const left = (exp) => {
     const s = Math.max(0, Math.round(exp - relayNow()));
@@ -385,6 +391,22 @@
   // still on quiet (a profile from before, new_tier quiet, the API) shows as Quiet, its count grey.
   const quietAgent = (c) => c?.tier === 'quiet' && kindOf(c) === 'agent';
   const unreadOf = (c) => (quietAgent(c) ? 0 : c.unread);
+  // ---- Topics (design/topics.md §4, UI-API.md "Topics"): a contact's chats are General (the chat key: its DID) and its topics
+  // (did#id, id 6 characters of a-z2-7). The state's contact carries topics[], unread_general, archived and topic_peer; a page
+  // before topics carries none, and every chat is General.
+  const TOPIC_ID = /^[a-z2-7]{6}$/;
+  /** A chat's key (the chat screen's arg, a notification's tag after "chat:"): the DID for General, did#id for a topic. */
+  const chatArg = (did, tid) => (tid ? `${did}#${tid}` : did);
+  /** A chat key → [did, topic id or null]. */
+  const splitChat = (arg) => { const s = String(arg ?? ''), i = s.lastIndexOf('#'); return i > 0 && TOPIC_ID.test(s.slice(i + 1)) ? [s.slice(0, i), s.slice(i + 1)] : [s, null]; };
+  const topicsOf = (c) => (Array.isArray(c?.topics) ? c.topics : []);
+  const topicBy = (c, tid) => (tid ? topicsOf(c).find((x) => x.id === tid) ?? null : null);
+  /** General's own unread (the contact's unread sums its topics). */
+  const generalUnread = (c) => (quietAgent(c) ? 0 : Number(c.unread_general ?? c.unread) || 0);
+  /** A topic as a chat the shared pieces read (a row's line, its count, its bell): the contact with the topic's numbers. */
+  const asChat = (c, tp) => ({ ...c, last: tp.last ?? null, unread: Number(tp.unread) || 0, notify: tp.notify, notifications: tp.notifications, busy: tp.busy === true, busy_n: tp.busy ? Number(tp.busy_n) || 1 : 0, not_collected: 0, story_new: false });
+  /** A chat's unread as the Chats tab counts it (quiet and Off chats left out). */
+  const tabUnread = (c) => (muted(c) ? 0 : generalUnread(c)) + topicsOf(c).reduce((a, tp) => a + (quietAgent(c) || muted(asChat(c, tp)) ? 0 : Number(tp.unread) || 0), 0);
   // A chat's notifications (POST /api/notify level): On, Quiet (no alert; its count stays in the list, grey, and leaves the
   // tab's; a person on quiet too) or Off (no alert, no count; its messages still come). muted: anything but On.
   const notifLevel = (x) => (['on', 'quiet', 'off'].includes(x?.notifications) ? (x.notifications === 'on' && x?.tier === 'quiet' && x?.did !== undefined && kindOf(x) === 'person' ? 'quiet' : x.notifications)
@@ -395,24 +417,44 @@
   /** The crossed bell beside a chat's name (its header, its row) when its notifications are not On. */
   const bellOff = (x) => (muted(x) ? h('span', { class: 'belloff', role: 'img', 'aria-label': t('Notifications {v}', { v: t(NOTIF[notifLevel(x)][0]).toLowerCase() }), title: notifWords(notifLevel(x)) }, icon('bell-off')) : null);
   /** A chat's notifications: a row saying the state in words, a sheet to choose. Turning a person still on quiet On files them friend too. */
-  const notifRow = (x, chat, after) => row({ compact: true, title: t('Notifications'), sub: notifWords(notifLevel(x)), chev: true, attrs: { 'data-notif': notifLevel(x) }, onclick: () => notifSheet(x, chat, after) });
-  function notifSheet(x, chat, after) {
+  // same ({name, level}: a topic's contact): a topic without its own level takes the contact's (design/topics.md §4), the
+  // fourth choice "Same as <name>" (POST /api/notify level default), chosen while notifications_set is null.
+  const ownLevel = (x, same) => (same && x.notifications_set == null ? 'default' : notifLevel(x));
+  const notifRow = (x, chat, after, same) => row({ compact: true, title: t('Notifications'), sub: ownLevel(x, same) === 'default' ? t('Same as {name}: {v}', { name: same.name, v: notifWords(same.level) }) : notifWords(notifLevel(x)), chev: true,
+    attrs: { 'data-notif': notifLevel(x), ...(same && { 'data-notif-own': ownLevel(x, same) }) }, onclick: () => notifSheet(x, chat, after, same) });
+  function notifSheet(x, chat, after, same) {
     const say = h('div');
     const pick = async (lv) => {
       try {
         await backend.call('POST', '/api/notify', { chat, level: lv });
-        if (lv === 'on' && x.tier === 'quiet' && kindOf(x) === 'person') await backend.call('POST', '/api/tier', { contact: chat, tier: 'friend' });
+        if (lv === 'on' && x.tier === 'quiet' && kindOf(x) === 'person') await backend.call('POST', '/api/tier', { contact: x.did ?? chat, tier: 'friend' });
         await closeSheet(); if (after) await after(); await poll();
       } catch (e) { put(say, inlineError(e)); }
     };
     sheet({ title: t('Notifications'), lead: x.name ? t('For {name}. Settings → Notifications still decides who alerts at all.', { name: x.name }) : null,
-      body: [radios(t('Notifications'), Object.entries(NOTIF).map(([lv, [tx, sub]]) => [lv, t(tx), t(sub)[0].toUpperCase() + t(sub).slice(1)]), notifLevel(x), pick), say] });
+      body: [radios(t('Notifications'), [...(same ? [['default', t('Same as {name}', { name: same.name }), notifWords(same.level)]] : []), ...Object.entries(NOTIF).map(([lv, [tx, sub]]) => [lv, t(tx), t(sub)[0].toUpperCase() + t(sub).slice(1)])],
+        ownLevel(x, same), pick), say] });
   }
   const countBadge = (n, x) => (n && notifLevel(x) !== 'off' ? h('span', { class: `count${muted(x) ? ' muted' : ''}`, 'aria-label': t('{n} unread', { n }) }, String(n)) : null);
+  /** A contact with its archived chats left out (General archived: none of its unread; a topic archived: gone): the Archive entry carries them. */
+  const unarchived = (c) => (!c ? c : { ...c, ...(c.archived && { unread: 0, unread_general: 0 }), topics: topicsOf(c).filter((tp) => !tp.archived) });
+  /**
+   * A Contacts row's unread: the sum of the counts its chats' rows show in Chats (General and each topic, by countBadge's
+   * rule: an Off chat shows none, a Quiet one its own), each chat by its own level, never the contact's for its topics. An
+   * archived chat counts on the Archive entry only, as its row sits there (2026-12-14).
+   */
+  const rowUnread = (c0) => { const c = unarchived(c0); return !c ? 0 : (notifLevel(c) === 'off' ? 0 : generalUnread(c))
+    + topicsOf(c).reduce((a, tp) => { const x = asChat(c, tp); return a + (notifLevel(x) === 'off' ? 0 : unreadOf(x)); }, 0); };
+  /** A Contacts row's badge: its unread (grey when none of it counts on the Chats tab), plus the asks waiting for you (an own agent's), never grey or hidden. */
+  function rowBadge(c, asks = 0) {
+    const u = rowUnread(c);
+    if (!asks) return u ? h('span', { class: `count${tabUnread(unarchived(c)) ? '' : ' muted'}`, 'aria-label': t('{n} unread', { n: u }) }, String(u)) : null;
+    return h('span', { class: 'count', 'aria-label': u ? `${t('Waiting for you')}, ${t('{n} unread', { n: u })}` : t('Waiting for you') }, String(asks + u));
+  }
   /** The Chats tab's count (the page's own notification): unread in chats whose notifications are on, and the requests to answer. */
   function chatsUnread() {
     if (!S.snap) return 0;
-    const people = allContacts().filter((c) => !muted(c)).reduce((a, c) => a + (unreadOf(c) || 0), 0);
+    const people = allContacts().reduce((a, c) => a + tabUnread(c), 0);
     const groups = S.groups ? S.groups.groups.filter((g) => liveGroup(g) && !muted(g)).reduce((a, g) => a + (g.unread || 0), 0) : S.snap.chats?.unread ?? 0;
     return people + groups + requestCount().answer;
   }
@@ -425,9 +467,16 @@
   /** An entry whose message, when it has one, is already the sentence (a file's name and size, a host's reason): it, cleaned; else fallback. */
   const said = (fallback) => (e) => { const tx = cap(scrub(e?.message)); return tx && !/^[a-z]+(_[a-z0-9]+)+$/.test(String(e?.message).trim()) ? tx : t(fallback); };
   const SAY = {
+    // Topics (UI-API.md "Topics")
+    topic: t.k('This topic is gone. Look again in the topic list.'),
+    topic_closed: t.k('This topic is closed. Reopen it to write here.'),
+    topic_state: t.k('This topic changed meanwhile. Look again.'),
+    topic_cap: t.k('You have 20 open topics with this contact. Close one first.'),
+    topic_here: t.k('Do this for a topic on this device only: your other devices do not know topics yet.'),
     // Storage (design/storage.md)
     storage_keeps: t.k('This computer keeps files where they were saved: delete them there.'),
     storage_sync: t.k('Your main device did not get this. Try again when it is online.'),
+    again_mine: t.k('You sent it: only your own devices had a copy.'),
     both_off: t.k('Delete for both is not on in this chat. Turn it on in Chat settings first.'),
     both_state: t.k('Delete for both changed meanwhile. Look again in Chat settings.'),
     not_freed: t.k('This file is still on this device.'),
@@ -453,6 +502,7 @@
     // The seat (multi-device M3): the server's own sentence where it says more (how, who).
     seat_here: t.k('This device holds the seat already.'),
     seat_recent: said(t.k('Your other device was here in the last hour: confirm again to take the seat.')),
+    failover_on: said(t.k('Automatic failover is on: only its first candidate takes the seat by force. Turn the failover off first.')),
     seat_taking: t.k('The seat is being taken here already.'),
     seat_terminal: said(t.k('Take the seat in a terminal on this computer: sigelo-agent device seat take.')),
     seat_cannot: said(t.k('Only a device holding your identity takes the seat: this one reads through it.')),
@@ -463,6 +513,8 @@
     share: said(t.k('That cannot be shared into Sigelo.')),
     // contacts, chats, codes
     not_contact: t.k('Not a contact any more.'),
+    // Block (POST /api/block): a message, a file or a call to a contact you blocked.
+    blocked: t.k('You blocked them. Unblock to write or call.'),
     name_taken: t.k('Another contact has that name. Choose another.'),
     group_moved: t.k('This group moved to your relay: write in the new one.'),
     refused: t.k('Not sent: the relay refused it. Try again.'),
@@ -473,6 +525,7 @@
     public_pro: t.k('A public code needs Pro.'),
     message: t.k('That message is not in this chat any more.'),
     statement: t.k('That is not a valid signed message.'),
+    signed_none: t.k('No signed form is kept for this message.'),
     request: t.k('That request is not here any more.'),
     control_unknown: t.k('That request is not here any more.'),
     notice: t.k('That notice is not here any more.'),
@@ -490,6 +543,12 @@
     retired: t.k('It is retired already: Reuse is on its page.'),
     not_retired: t.k('Retire it first: its identity is reused only once it no longer runs.'),
     cluster_full: t.k('Its nodes still hold its key, so it gets a new key. To keep this one, revoke them all first.'),
+    // A cluster agent's nodes (CLUSTER.md): Take the seat, the failover switch.
+    cluster_off: t.k('It is not a cluster agent.'),
+    cluster_unknown: t.k('Its nodes have not reported yet. Try again once its seat runs.'),
+    device_unknown: t.k('No such node.'),
+    device_seat: said(t.k('Only a node that holds its key takes the seat.')),
+    node_unreached: said(t.k('That node cannot be reached from here yet. Take the seat on it, in a terminal.')),
     enrolling: t.k('It is still being enrolled. Cancel that first.'),
     rotation: t.k('This identity has used all its keys. Enrol a new agent.'),
     keeper: t.k('The keeper did not answer. Try again on the computer that runs it.'),
@@ -901,7 +960,7 @@
     musicPaint(); voiceBarPaint();   // the playing bar (MUSIC), the voice bar: hidden over the lock, back after it
     if (L.locked) { dropSheet(); bannerHide(); unSheet(); drawLocked(); return refresh(); }
     const e = top(), def = SCREENS.get(e.view) ?? SCREENS.get('chats');
-    if ((e.view === 'chat' || e.view === 'group') && VOICE.ctx?.chat && e.arg !== VOICE.ctx.chat) voiceClose();   // another chat opened: its voice message stops
+    if ((e.view === 'chat' || e.view === 'group') && VOICE.ctx?.chat && (e.view === 'chat' ? splitChat(e.arg)[0] : e.arg) !== VOICE.ctx.chat) voiceClose();   // another chat opened: its voice message stops
     // The same entry drawn anew (a poll's hold released, a sheet's Back): its place kept; another one starts at the top.
     const key = JSON.stringify([S.stack.length, e.view, e.arg ?? null]), same = S.drawn === key, kept = same ? keepScroll() : null;
     S.drawn = key;
@@ -911,12 +970,16 @@
     S.view = e.view; S.note = null; S.msgsSeq = -1; S.chip = null; S.tabs = null; S.jump = null;
     if (!same) S.unseen = null;   // the "New messages" line: kept for a redraw of the chat, gone once it is left
     const reply = same ? S.reply?.get() ?? null : null;   // a pending reply: kept when the same chat is drawn anew
+    const selKept = same && SL.on ? [...SL.ids] : null;   // selection mode too, its ticks kept
+    selLeave(true);
+    if (!same) SL.items.clear();
     S.reply = null; S.replyBar = null;
     unSheet();
     shots();   // before the build: a secret is never drawn unguarded
     S.update = def.build(e.arg) ?? (() => {});
     S.replyKeep = null;
     if (reply) S.replyBar?.set(reply, true);
+    if (selKept) selEnter(null, selKept);
     if (!same) window.scrollTo?.(0, 0);
     // A new screen: the focus on its heading (said first by a screen reader), unless its update puts it in a field.
     const head = app.querySelector?.('h1');
@@ -1129,6 +1192,7 @@
   /** The floating button of a tab root (New, Add an agent). */
   const fabBtn = (label, onclick) => h('button', { type: 'button', class: 'fab', onclick }, icon('plus'), label);
   const mount = (el) => { S.screenEl = el; return put(app, el); };
+  if (typeof MutationObserver === 'function' && app) { const seen = new MutationObserver(() => { const el = S.screenEl, d = document.documentElement.dataset; if (app.hidden || !el) return; if (!el.dataset?.screen && el.firstChild?.className === 'hero') { seen.disconnect(); d.sigeloFatal = S.fatal?.check || (S.fatal ? `status_${S.fatal.status ?? 'none'}` : 'no_key'); console.error(`sigelo: fatal ${d.sigeloFatal}`); } else if (S.snap && el.dataset?.screen === 'chats') { seen.disconnect(); void versionNow().then((v) => { d.sigeloReady = v || 'unknown'; console.log(`sigelo: ready ${d.sigeloReady}`); }); } }); seen.observe(app, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] }); }   // the start's signal for apps/web/smoke: <html data-sigelo-ready> once the chat list shows the state, data-sigelo-fatal at "Can't open this page"
 
   // Sheets: a panel from the bottom over the screen, its own history entry (Back closes it), a visible Close.
   function dropSheet() {
@@ -1191,6 +1255,18 @@
     if (!await ask({ ...o, extra })) return null;
     return box ? { files: box.checked !== false } : {};
   }
+  // Block (UI-API.md, POST /api/block): undone any time, unlike Forget. Their messages, files, calls and invites stop at this
+  // device's carrier, silently; the contact and the chat stay. The confirm names the person and says what happens; Unblock
+  // asks nothing (it takes nothing away).
+  async function blockAsk(c) {
+    if (!(await ask({ title: t('Block {name}?', { name: c.name }), text: t('Their messages and calls will not reach you. They are not told.'), yes: t('Block {name}', { name: c.name }), no: t('Cancel') }))) return;
+    await act(() => backend.call('POST', '/api/block', { contact: c.did, on: true }), () => toast(t('{name} is blocked', { name: c.name })));
+  }
+  const unblock = (c) => act(() => backend.call('POST', '/api/block', { contact: c.did, on: false }), () => toast(t('{name} is unblocked', { name: c.name })));
+  /** Block or Unblock as one row (Chat settings, the chat's More), never for an agent of mine. */
+  const blockRow = (c, close = (f) => f) => (ownAgent(c) ? null : c.blocked
+    ? row({ compact: true, start: icon('shield'), title: t('Unblock {name}', { name: c.name }), sub: t('Blocked: their messages and calls do not reach you'), subCls: 'wrap', attrs: { 'data-unblock': c.did }, onclick: close(() => unblock(c)) })
+    : row({ compact: true, start: icon('shield'), title: h('span', { class: 'danger' }, t('Block {name}', { name: c.name })), sub: t('Undo any time'), attrs: { 'data-block': c.did }, onclick: close(() => blockAsk(c)) }));
 
   // What the page holds and what it waits for, said once above a tab's list (only when it needs the human).
   function statusCards() {
@@ -1198,6 +1274,7 @@
     if (S.fatal && !S.snap) out.push(S.fatal.check === 'busy' ? busyCard() : h('div', { class: 'card warn' }, inlineError(S.fatal)));
     if (!me) return out;
     // Why, when the page knows (me.error: the last login's failure, kept across a restart); else what happens meanwhile.
+    if (reconnecting() && Date.now() >= graceUntil) out.push(h('div', { class: 'card', 'data-reconnecting': '' }, row({ title: t('Reconnecting…'), sub: t('Your messages wait here and go when you\'re back online.'), subCls: 'wrap', end: tbtn(t('Retry'), () => act(() => backend.call('POST', '/api/sync'))) })));
     if (offline() && !me.pow) out.push(h('div', { class: 'card warn' }, row({ title: t('Not connected'), sub: me.error ? plain(me.error) : t('Your messages wait here and go when you\'re back online.'), subCls: 'wrap', end: tbtn(t('Retry'), () => act(() => backend.call('POST', '/api/sync'))) })));
     const off = me.clock_offset;
     if (off !== null && off !== undefined && Math.abs(off) > 60) out.push(h('div', { class: 'card warn' }, h('p', null, t('Your clock is {abs} s {v} the relay\'s. Set it right, or codes fail.', { abs: Math.abs(off), v: off < 0 ? t('ahead of') : 'behind' }))));
@@ -1295,34 +1372,126 @@
   const busyLine = (c) => h('span', { class: 'busyline' }, spinner(), busyN(c), t('working…'));
   const busyBubble = (c) => h('div', { class: 'msg in busy', role: 'status', 'aria-label': c?.busy_n > 1 ? t.n(c.busy_n, 'Working: {n} agent', 'Working: {n} agents') : t('Working'), 'data-busy': '' }, spinner(), busyN(c), h('span', { class: 'word' }, t('working…')));
   // A hosted agent's progress lines (UI-API.md "Progress lines": label progress): a run of them in a row folds into one line,
-  // "working · <the latest> · N steps", a tap opens the lines with their times; once anything comes after it, "worked · N steps".
+  // "<wheel> <the latest> · N steps [agents] [failed]", a tap opens its steps (mark, name, summary, duration; agents as sub-folds,
+  // each opened on its own; the plan); once anything comes after it (or the host's closing record), "<✓|✗> worked · N steps".
   // Never unread, never the chat's preview or time (the page leaves them out of both).
   const PROGRESS_LABEL = 'progress';
   const isProg = (m) => m.dir === 'in' && m.label === PROGRESS_LABEL;
-  /** Each progress line's n → its run {first, lines, done: a message came after it}. */
+  /** Each progress line's n → its run {first, lines, done: it ended}. A run of step records (prog.s) ends at its closing record
+   *  ({end: 1}), or where a step number it has already, or one below its first, starts the next turn's run (a turn that sent no
+   *  closing record; a turn's steps count from 1; one sent late, a step waiting for its window behind a thought, stays in it);
+   *  whatever comes between (an approval or a question, the operator's line, a notice of the host's) is drawn after the row and
+   *  never splits the turn. A run of plain lines (an older host: no step records, no closing record) ends at the next message. */
   function progressRuns(msgs) {
     const of = new Map();
-    let cur = null;
+    let cur = null, ended = null;
     for (const m of msgs) {
-      if (isProg(m)) { cur ??= { first: m.n, lines: [], done: false }; cur.lines.push(m); of.set(m.n, cur); } else if (cur !== null) { cur.done = true; cur = null; }
+      if (ended !== null) { ended.done = true; ended = null; }
+      if (isProg(m)) {
+        const s = Number.isInteger(m.prog?.s) ? m.prog.s : null;
+        if (cur !== null && s !== null && cur.ss.size > 0 && (cur.ss.has(s) || s < cur.lo)) { cur.done = true; cur = null; }
+        cur ??= { first: m.n, lines: [], done: false, ss: new Set() };
+        cur.lines.push(m); of.set(m.n, cur);
+        if (s !== null) { cur.ss.add(s); cur.lo = Math.min(cur.lo ?? s, s); }
+        if (m.prog?.end === 1) { ended = cur; cur = null; }
+      } else if (cur !== null && cur.ss.size === 0) { cur.done = true; cur = null; }
     }
     return of;
   }
   /** The steps a run says: a "working: …" line each, "(+N more)" N more, "still working" none. */
   const PROG_MORE = /^working: … \(\+(\d+) more\)$/;
   const stepsOf = (lines) => lines.reduce((a, m) => { const tx = String(m.text), x = PROG_MORE.exec(tx); return a + (x ? Number(x[1]) : tx.startsWith('working: ') ? 1 : 0); }, 0);
-  /** A run's row; open: what the human chose (opens), kept across redraws by the chat (folds). */
+  /** A step line's name and summary ("working: <name>: <summary>"). */
+  const stepParts = (tx) => { const s = String(tx).replace(/^working: /, '').split('\n')[0], i = s.indexOf(': '); return i < 0 ? [s, ''] : [s.slice(0, i), s.slice(i + 2)]; };
+  /** A duration in tenths of a second, as a step shows it: 0.4s, 41s, 2m 5s, 1h 3m. */
+  const durOf = (d) => { const s = d / 10; return s < 10 ? `${s.toFixed(1)}s` : s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`; };
+  /**
+   * A run as its rows say it (UI-API.md "Progress lines"): the steps of its step records (prog.s, by number; a subagent's under its
+   * agent, prog.p), each settled by the outcomes later messages carry (prog.o), the latest plan, the closing record's counts (prog.end);
+   * a plain line (an older host, or "still working") as before. The marks are derived here, at drawing: nothing stored changes.
+   */
+  function progressModel(run) {
+    const steps = new Map(), legacy = [], top = [], outs = new Map();
+    let plan = null, end = null, cut = 0, lost = false;
+    for (const m of run.lines) {
+      const p = m.prog;
+      if (p && Number.isInteger(p.s) && !steps.has(p.s)) {
+        const [name, sum] = stepParts(m.text), st = { s: p.s, k: p.k ?? 'other', p: p.p ?? null, text: String(m.text), name, sum, at: m.at, out: null, kids: [] };
+        steps.set(p.s, st);
+      } else if (!p || (!p.end && !p.plan)) legacy.push(m);
+      // An outcome, the first for its step (it may come on the step's own line, or before a line that waited for its window).
+      for (const x of p?.o ?? []) if (!outs.has(x.s)) outs.set(x.s, x);
+      if (p?.plan) plan = p.plan;
+      // The turn ended without its result (a usage limit, a lost login, the stream gone): x: 1 (an older page drops it: its text).
+      if (p?.end) { end = p; cut = p.cut ?? 0; lost = p.x === 1 || /^ended without a result\b/.test(String(m.text)); }
+    }
+    for (const st of steps.values()) {
+      st.out = outs.get(st.s) ?? null;
+      // Its parent: an agent's step before it (a p of itself, of a later step or of no agent: none; drawn and counted at the top).
+      const par = st.p !== null && st.p < st.s ? steps.get(st.p) : undefined;
+      if (par?.k === 'agent') par.kids.push(st); else { st.p = null; top.push(st); }
+    }
+    const settled = run.done || end !== null;
+    const state = (st) => (st.out ? (st.out.ok ? 'ok' : st.out.stop ? 'stop' : 'fail') : settled ? 'none' : 'run');
+    const counted = top.filter((x) => x.k !== 'think');
+    const old = stepsOf(legacy), oldMore = legacy.reduce((a, m) => { const x = PROG_MORE.exec(String(m.text)); return a + (x ? Number(x[1]) : 0); }, 0);
+    const n = end?.n ?? counted.length + old, a = end?.a ?? counted.filter((x) => x.k === 'agent').length, f = end?.f ?? counted.filter((x) => state(x) === 'fail').length;
+    return { steps, top, legacy, plan, end, cut: cut || (steps.size ? 0 : oldMore), n, a, f, state, settled, lost };
+  }
+  /** A step's mark: running (a wheel), ok (a tick), failed (a cross), stopped (a dash), no result (a hollow dot); its word for a reader. */
+  const MARK_WORD = { run: t.k('Running'), ok: t.k('Done'), fail: t.k('Failed'), stop: t.k('Stopped'), none: t.k('No result') };
+  function stepMark(state) {
+    return h('span', { class: `pm ${state}`, role: 'img', 'aria-label': t(MARK_WORD[state]) }, state === 'run' ? spinner() : state === 'ok' ? icon('check') : state === 'fail' ? icon('x') : null);
+  }
+  /** A run's row; open: what the human chose (opens), kept across redraws by the chat (folds); each agent's sub-fold its own. */
   function progressFold(run, folds) {
-    const key = `${run.first}${run.done ? ' done' : ''}`, el = h('div', { class: `pfold${run.done ? ' done' : ''}`, 'data-progress': String(run.first) });
+    // Keyed by its first line only: a row opened stays open when its turn ends (its closing record, the reply after it).
+    const key = String(run.first), el = h('div', { class: `pfold${run.done ? ' done' : ''}`, 'data-progress': String(run.first) });
     const draw = () => {
-      const open = folds.get(key) === true, n = stepsOf(run.lines), steps = t.n(n, '{n} step', '{n} steps');
-      const latest = String((run.lines.findLast((m) => !PROG_MORE.test(String(m.text))) ?? run.lines.at(-1)).text).replace(/^working: /, '').split('\n')[0];
-      put(el, h('button', { type: 'button', class: 'pfold-head', 'aria-expanded': String(open), onclick: () => { folds.set(key, !open); draw(); } },
-        h('span', { class: 'pw' }, run.done ? t('worked') : t('working')), run.done ? null : [' · ', h('span', { class: 'pl' }, latest)], ' · ', h('span', { class: 'pn' }, steps), icon('chev')),
-      open ? h('ol', { class: 'plines' }, run.lines.map((m) => h('li', null, h('span', { class: 'meta' }, hhmm(m.at)), h('span', { class: 'pt' }, String(m.text))))) : null);
+      const M = progressModel(run), open = folds.get(key) === true, steps = t.n(M.n, '{n} step', '{n} steps');
+      el.className = `pfold${run.done ? ' done' : ''}${open ? ' open' : ''}`;
+      const done = M.settled, failed = M.f > 0;
+      const last = [...M.steps.values()].filter((x) => x.k !== 'think').at(-1), latestLegacy = M.legacy.findLast((m) => !PROG_MORE.test(String(m.text)));
+      const latest = last && (!latestLegacy || last.at >= latestLegacy.at) ? (last.sum || last.name) : latestLegacy ? stepParts(latestLegacy.text).filter(Boolean).join(': ') : '';
+      const agentsW = M.a > 0 ? t.n(M.a, '{n} agent', '{n} agents') : null, failW = M.f > 0 ? t.n(M.f, '{n} failed', '{n} failed') : null;
+      const label = [done ? (M.lost ? t('Ended without a result') : t('Worked')) : t('Working'), steps, agentsW, failW, done ? null : latest].filter(Boolean).join(', ');
+      const count = (ic, k, n, word) => h('span', { class: `pc ${k}`, 'aria-hidden': 'true', title: word }, icon(ic), String(n));
+      put(el, h('button', { type: 'button', class: 'pfold-head', 'aria-expanded': String(open), 'aria-label': label, 'data-steps': String(M.n), 'data-agents': String(M.a), 'data-failed': String(M.f), 'data-lost': M.lost ? '1' : undefined,
+        onclick: () => { folds.set(key, !open); draw(); } },
+        done ? stepMark(M.lost ? 'none' : failed ? 'fail' : 'ok') : stepMark('run'),
+        done ? h('span', { class: 'pw' }, M.lost ? t('no result') : t('worked')) : h('span', { class: 'pl' }, latest || t('working')), ' · ',
+        h('span', { class: 'pn' }, steps), M.a > 0 ? count('agent', 'pa', M.a, agentsW) : null, M.f > 0 ? count('x', 'pf', M.f, failW) : null, icon('chev')),
+      open ? progressList(run, M, folds, key, draw) : null);
     };
     draw();
     return el;
+  }
+  /** One step as a line: mark, name, summary, duration; a long press copies it (as sent, with its time). */
+  function stepRow(st, M) {
+    const state = M.state(st), d = st.out ? durOf(st.out.d) : '';
+    const row = h('li', { class: `pstep${st.k === 'think' ? ' think' : ''}`, 'data-step': String(st.s), 'data-state': state, 'data-kind': st.k },
+      stepMark(state), h('span', { class: 'pnm' }, st.k === 'think' ? t('thinking') : st.name), h('span', { class: 'psm' }, st.sum),
+      h('span', { class: 'pd' }, d), st.out?.why ? h('span', { class: 'pwhy' }, st.out.why) : null);
+    return longPress(row, () => void copy(`${hhmm(st.at)} ${st.text}${st.out ? ` (${d}${st.out.ok ? '' : `, ${t('failed')}`})` : ''}`));
+  }
+  /** An agent's line, its own fold (its steps nested when the host sent them: detailed), its count and time. */
+  function agentRow(st, M, folds, key, redraw) {
+    const k = `${key} a${st.s}`, open = folds.get(k) === true, state = M.state(st), n = st.out?.n ?? st.kids.length;
+    const meta = [n > 0 || st.out ? t.n(n, '{n} step', '{n} steps') : null, st.out ? durOf(st.out.d) : null].filter(Boolean).join(' · ');
+    return h('li', { class: 'pagent', 'data-step': String(st.s), 'data-state': state, 'data-kind': 'agent' },
+      h('button', { type: 'button', class: 'pagent-head', 'aria-expanded': String(open), disabled: st.kids.length === 0 ? '' : undefined, onclick: () => { folds.set(k, !open); redraw(); } },
+        st.kids.length ? icon('chev') : h('span', { class: 'pchev-none' }), stepMark(state), h('span', { class: 'pnm' }, st.name), h('span', { class: 'psm' }, st.sum), h('span', { class: 'pd' }, meta)),
+      open && st.kids.length ? h('ol', { class: 'plines nested' }, st.kids.map((x) => (x.k === 'agent' ? agentRow(x, M, folds, key, redraw) : stepRow(x, M)))) : null);
+  }
+  /** The open run: the plan, its steps (agents as sub-folds), the plain lines of an older host, what was not sent, the counts in words. */
+  function progressList(run, M, folds, key, redraw) {
+    const words = [t.n(M.n, '{n} step', '{n} steps'), M.a > 0 ? t.n(M.a, '{n} agent', '{n} agents') : null, M.f > 0 ? t.n(M.f, '{n} failed', '{n} failed') : null].filter(Boolean).join(' · ');
+    return h('ol', { class: 'plines' },
+      M.plan ? h('li', { class: 'pplan', 'data-plan': `${M.plan[0]}/${M.plan[1]}` }, h('span', { class: 'pm plan', 'aria-hidden': 'true' }, icon('list')), h('span', { class: 'pnm' }, t('{k} of {n}', { k: M.plan[0], n: M.plan[1] })), h('span', { class: 'psm' }, M.plan[2])) : null,
+      M.top.map((st) => (st.k === 'agent' ? agentRow(st, M, folds, key, redraw) : stepRow(st, M))),
+      M.legacy.filter((m) => !PROG_MORE.test(String(m.text))).map((m) => h('li', { class: 'pold' }, h('span', { class: 'meta' }, hhmm(m.at)), h('span', { class: 'pt' }, String(m.text)))),
+      M.cut > 0 ? h('li', { class: 'pcut' }, t.n(M.cut, '{n} more not sent', '{n} more not sent')) : null,
+      M.settled ? h('li', { class: 'ptotal' }, words) : null);
   }
   /** What a chat's row says under its name: the tier decides (own: the text; friend: a count; quiet: nothing). */
   function contactLine(c) {
@@ -1347,11 +1516,11 @@
    * A chat's row held (a long press, a right click, the context-menu key; Enter still opens it) while it counts unread: its
    * sheet, Mark as read (Read as seen's way out: all of it read without scrolling through it; POST /api/read without upto).
    */
-  function rowHold(el, chat, group, name, unread) {
-    if (!unread) return el;
+  function rowHold(el, chat, group, name, unread, more = null) {
+    if (!unread && !more) return el;
     let tx = 0, fired = false, x0 = 0, y0 = 0;
-    const open = () => sheet({ title: name, body: [list(row({ compact: true, start: icon('check'), title: t('Mark as read'), attrs: { 'data-mark-read': chat },
-      onclick: () => void closeSheet().then(() => act(() => backend.call('POST', '/api/read', { [group ? 'group' : 'contact']: chat }), () => { pendSet(chat, null); if (group) S.groups = null; })) }))] });
+    const open = () => sheet({ title: name, body: [list(unread ? row({ compact: true, start: icon('check'), title: t('Mark as read'), attrs: { 'data-mark-read': chat },
+      onclick: () => void closeSheet().then(() => act(() => backend.call('POST', '/api/read', readBody(chat, group)), () => { pendSet(chat, null); if (group) S.groups = null; })) }) : null, more?.())] });
     const stop = () => { clearTimeout(tx); tx = 0; };
     el.addEventListener('pointerdown', (ev) => { fired = false; stop(); if ((ev.button ?? 0) !== 0) return; x0 = ev.clientX ?? 0; y0 = ev.clientY ?? 0; tx = setTimeout(() => { tx = 0; fired = true; open(); }, 500); });
     el.addEventListener('pointermove', (ev) => { if (tx && Math.hypot((ev.clientX ?? 0) - x0, (ev.clientY ?? 0) - y0) > 10) stop(); });
@@ -1361,11 +1530,47 @@
     el.addEventListener('click', (ev) => { if (fired) { fired = false; ev.stopImmediatePropagation?.(); ev.preventDefault?.(); } }, true);
     return el;
   }
+  // ---- The Chats list with topics (design/topics.md §4): one row per chat. A contact with open topics shows General as
+  // "bo · General" and each topic as "bo · Plans" (its emoji, its own count, its last message); without any, its one row as
+  // before. Archived chats (held → Archive; a closed topic by itself) leave the list for the Archive entry on top.
+  /** The topic's mark: its emoji, else # (UI-API.md "Topics": icon "" is drawn as #). */
+  const topicMark = (tp) => h('span', { class: `tmark${tp?.icon ? '' : ' hash'}`, 'aria-hidden': 'true' }, tp?.icon || '#');
+  /** A topic's name as a line says it: "🍕 Plans", "# General". */
+  const topicSay = (tp) => `${tp?.icon || '#'} ${tp?.name ?? t('General')}`;
+  /** POST /api/read's body for a chat key (a contact's General or topic) or a group. */
+  const readBody = (chat, group) => { if (group) return { group: chat }; const [d, tid] = splitChat(chat); return { contact: d, ...(tid && { topic: tid }) }; };
+  /** A chat into the Archive or back to Chats (POST /api/archive). */
+  const archiveSet = (did, tid, on) => act(() => backend.call('POST', '/api/archive', { contact: did, ...(tid && { topic: tid }), on }), () => toast(on ? t('Archived') : t('Back in Chats')));
+  /** The rows a held chat row adds under Mark as read: a closed topic, Reopen; then Archive or Unarchive (a closed topic too). */
+  const holdMore = (c, tp, archived) => () => [tp?.state === 'closed'
+    ? row({ compact: true, start: icon('reset'), title: t('Reopen'), attrs: { 'data-reopen': chatArg(c.did, tp.id) }, onclick: () => void closeSheet().then(() => topicDo(c.did, tp.id, 'reopen')) }) : null,
+  row({ compact: true, start: icon('archive'), title: archived ? t('Unarchive') : t('Archive'), attrs: { [archived ? 'data-unarchive' : 'data-archive-chat']: chatArg(c.did, tp?.id) },
+    onclick: () => void closeSheet().then(() => archiveSet(c.did, tp?.id ?? null, !archived)) })].filter(Boolean);
+  /** A contact's chat rows, the ones in the Archive (archived true) or in Chats: [{at, name, row}]. */
+  function contactChats(c, archived) {
+    const out = [], tps = topicsOf(c), split = tps.some((tp) => tp.state === 'open');
+    if (Boolean(c.archived) === archived && !chatDeleted(c)) {
+      // General's own count (the contact's unread sums its topics); a page before topics: the contact's.
+      const x = { ...c, unread: generalUnread(c) };
+      out.push({ at: c.last?.at ?? 0, name: c.name, row: () => ringed(c, rowHold(row({
+        start: c.story_new ? null : avatar(kindOf(c), c.name, null, c.did), title: split ? [c.name, h('span', { class: 'tname' }, ' · ', t('General')), bellOff(c)] : [c.name, bellOff(c)],
+        sub: c.story_new ? [h('span', { class: 'pf-new' }, t('New story')), ' · ', contactLine(x)] : contactLine(x), attrs: { 'data-chat': c.did },
+        end: [short(c.last?.at), countBadge(generalUnread(c), c)],
+        onclick: () => go('chat', c.did) }), c.did, false, split ? `${c.name} · ${t('General')}` : c.name, generalUnread(c), holdMore(c, null, archived))) });
+    }
+    for (const tp of tps.filter((y) => Boolean(y.archived) === archived)) {
+      const x = asChat(c, tp), key = chatArg(c.did, tp.id), n = unreadOf(x);
+      out.push({ at: tp.last?.at ?? tp.created ?? 0, name: `${c.name} ${tp.name}`, row: () => rowHold(row({
+        start: avatar(kindOf(c), c.name, null, c.did), title: [topicMark(tp), ' ', c.name, h('span', { class: 'tname' }, ' · ', tp.name), bellOff(x)],
+        sub: tp.state === 'closed' ? [h('span', { class: 'kind' }, t('Closed')), ' · ', contactLine(x)] : contactLine(x), attrs: { 'data-chat': key },
+        end: [short(tp.last?.at), countBadge(n, x)], onclick: () => go('chat', key) }), key, false, `${c.name} · ${tp.name}`, n, holdMore(c, tp, archived)) });
+    }
+    return out;
+  }
+  /** The Archive's chats and their unread (the counts as the rows show them). */
+  const archived = () => { const xs = allContacts().flatMap((c) => [...(c.archived && !chatDeleted(c) ? [notifLevel(c) === 'off' ? 0 : generalUnread(c)] : []), ...topicsOf(c).filter((tp) => tp.archived).map((tp) => (notifLevel(asChat(c, tp)) === 'off' || quietAgent(c) ? 0 : Number(tp.unread) || 0))]); return { n: xs.length, unread: xs.reduce((a, b) => a + b, 0) }; };
   function chatRows() {
-    const items = allContacts().filter((c) => !chatDeleted(c)).map((c) => ({ at: c.last?.at ?? 0, name: c.name, row: () => ringed(c, rowHold(row({
-      start: c.story_new ? null : avatar(kindOf(c), c.name, null, c.did), title: [c.name, bellOff(c)], sub: c.story_new ? [h('span', { class: 'pf-new' }, t('New story')), ' · ', contactLine(c)] : contactLine(c), attrs: { 'data-chat': c.did },
-      end: [short(c.last?.at), countBadge(unreadOf(c), c)],
-      onclick: () => go('chat', c.did) }), c.did, false, c.name, unreadOf(c))) }));
+    const items = allContacts().flatMap((c) => contactChats(c, false));
     for (const g of (S.groups?.groups ?? []).filter(liveGroup)) {
       const sub = isHomeG(g) ? [homeLine(g), g.home_own ? null : ` · ${g.home}`]
         : g.status === 'pending' ? t('{v} adds you · Join or leave', { v: g.creator_name ?? t('Someone') })
@@ -1399,7 +1604,7 @@
       put(head, statusCards(), noteCard());
       if (!S.snap) { put(lst, S.fatal ? null : h('p', { class: 'pad muted' }, t('Loading…'))); return; }
       await Promise.all([groupsNow(), workersNow(), groupAsksNow()]);
-      const rq = requestCount(), rows = chatRows(), first = (S.snap.introductions ?? [])[0];
+      const rq = requestCount(), rows = chatRows(), first = (S.snap.introductions ?? [])[0], A = archived();
       const cut = S.snap.truncated;
       // The mock's hint, once: dismissed for good on this device.
       // UX review 12: only with two profiles or more (one has nothing to switch to).
@@ -1409,10 +1614,161 @@
         rq.any ? h('div', { class: 'list' }, row({ compact: true, start: h('span', { class: 'av', 'aria-hidden': 'true' }, icon('people')), title: t('Requests'), cls: 'requests',
           sub: first ? t('{name} wants to introduce {v}', { name: first.name, v: first.purpose ? t('an agent: {purpose}', { purpose: first.purpose }) : t('an agent') }) : rq.answer ? t('Waiting for your answer') : t('Your codes and answers'),
           end: rq.answer ? h('span', { class: 'count' }, String(rq.answer)) : null, onclick: () => go('requests') })) : null,
+        // The Archive (design/topics.md §4 C): one entry on top while it holds a chat, its badge the unread in it.
+        A.n ? h('div', { class: 'list' }, row({ compact: true, start: h('span', { class: 'av', 'aria-hidden': 'true' }, icon('archive')), title: t('Archive'), sub: t.n(A.n, '{n} chat', '{n} chats'), cls: 'archive',
+          end: A.unread ? h('span', { class: 'count muted', 'aria-label': t('{n} unread', { n: A.unread }) }, String(A.unread)) : null, attrs: { 'data-archive': String(A.n) }, onclick: () => go('archive') })) : null,
         rows.length ? h('div', { class: 'list' }, rows)
-          : empty(t('No chats yet'), t('Share your code with a person, or add your agent.'), btn(t('Share my code'), openNewChat, { kind: 'pri' }), btn(t('Add an agent'), openAddAgent)),
+          : A.n ? null : empty(t('No chats yet'), t('Share your code with a person, or add your agent.'), btn(t('Share my code'), openNewChat, { kind: 'pri' }), btn(t('Add an agent'), openAddAgent)),
         cut ? h('div', { class: 'pad center' }, h('p', { class: 'help' }, t('The newest {kept} of each list are shown.', { kept: cut.kept })),
           btn(t('Show all'), () => act(async () => { S.snap = await backend.call('GET', '/api/state?since=0&full=1'); }), { kind: 'ghost' })) : null);
+    };
+  });
+
+  // ---- The Archive (design/topics.md §4 C): the chats held → Archive and the closed topics; hold one → Unarchive (a closed
+  // topic: Reopen). A message that comes or goes, or reopening a topic, takes it back to Chats (the page clears the mark).
+  screen('archive', {}, () => {
+    const lst = h('div');
+    mount(page({ title: t('Archive'), body: [lst] }));
+    return () => {
+      const rows = allContacts().flatMap((c) => contactChats(c, true)).sort((a, b) => b.at - a.at || String(a.name).localeCompare(String(b.name))).map((x) => x.row());
+      put(lst, noteCard(), rows.length ? [h('p', { class: 'pad help' }, t('Closed topics and the chats you archived. A new message brings a chat back to Chats.')), h('div', { class: 'list' }, rows)]
+        : empty(t('Nothing archived'), t('Hold a chat in Chats, then Archive. Closed topics come here by themselves.')));
+    };
+  });
+
+  // ---- A contact's topics (design/topics.md §4, the look of Telegram's topics): opened by the contact's picture (Contacts, a
+  // chat's header). General first, then the topics by their last message, the closed ones folded at the end; New topic.
+  const TOPIC_EMOJI = ['', '💬', '📌', '💡', '🛠️', '📅', '✈️', '🏠', '💰', '🎉', '📷', '🎵', '🍕', '❤️', '📚'];
+  /** Their app knows no topics (UI-API.md "Topics": a create answered peer false, their receipts never said topics: 1). */
+  const olderApp = (c) => c && c.topic_peer !== true && (S.older?.has(c.did) || topicsOf(c).some((tp) => tp.by === 'me'));
+  const olderLine = (c) => h('p', { class: 'help', 'data-older-app': c.did }, t('{name}\'s app is older: no topics yet. What you write in a topic reaches their General chat.', { name: c.name }));
+  /** A topic's last message as its row says it: who ("You: ", "bo: ") and the text; their agent at work: the wheel. The tier's
+   *  rule of the Chats list holds here too (quiet: nothing; a friend's unread: their count, not the text). */
+  function topicLine(c, x) {
+    if (x.busy) return busyLine(x);
+    const l = x.last, n = unreadOf(x);
+    if (!l || c.tier === 'quiet') return '';
+    if (c.tier === 'friend' && n) return t.n(n, '{n} new message', '{n} new messages');
+    return [h('span', { class: 'from' }, l.dir === 'out' ? t('You: ') : `${c.name}: `), l.call ? (l.call === 'missed' ? t('Missed call') : t('Call')) : l.text];
+  }
+  /** A topic step (POST /api/topics/<what>): done, said, the state read again. → the answer, or null when refused (said by the screen). */
+  async function topicDo(did, tid, what, more = {}) {
+    let r = null;
+    await act(() => backend.call('POST', `/api/topics/${what}`, { contact: did, topic: tid, ...more }), (x) => { r = x; S.msgsSeq = -1;
+      toast(what === 'close' ? t('Topic closed: it is in the Archive') : what === 'reopen' ? t('Topic reopened: back in Chats') : what === 'rename' ? t('Saved') : what === 'delete' ? t('Topic deleted') : t('Done')); });
+    return r;
+  }
+  screen('topics', {}, (did) => {
+    const name = h('h1', { class: 'whoname' }), small = h('small'), lst = h('div'), slot = h('span', { class: 'avslot' });
+    const who = h('div', { class: 'who static' }, slot, h('span', { class: 'mid' }, name, small));
+    mount(page({ who, body: [lst], fab: fabBtn(t('New topic'), () => newTopicSheet(did)) }));
+    return () => {
+      const c = contactBy(did);
+      if (!c) { name.textContent = t('Gone'); put(lst, empty(t('Not a contact'), t('It was forgotten.'))); return; }
+      const tps = topicsOf(c), open = tps.filter((tp) => tp.state === 'open'), shut = tps.filter((tp) => tp.state !== 'open');
+      name.textContent = safeText(c.name);
+      small.textContent = tps.length ? t.n(open.length, '{n} open topic', '{n} open topics') : t('Topics');
+      put(slot, avatar(kindOf(c), c.name, null, c.did));
+      const gen = { ...c, unread: generalUnread(c) };
+      const tick = (x) => (x.last?.dir === 'out' ? ticks({ dir: 'out', status: x.last.status }) : null);
+      const tRow = (tp) => {
+        const x = asChat(c, tp), key = chatArg(did, tp.id);
+        return rowHold(row({ start: h('span', { class: 'av emo' }, topicMark(tp)), title: [tp.name, bellOff(x)], sub: topicLine(c, x), cls: 'trow', attrs: { 'data-topic': key },
+          end: [h('span', null, tick(x), ' ', short(tp.last?.at ?? tp.created)), countBadge(unreadOf(x), x)], onclick: () => go('chat', key) }), key, false, tp.name, unreadOf(x), holdMore(c, tp, Boolean(tp.archived)));
+      };
+      put(lst, noteCard(), olderApp(c) ? h('div', { class: 'pad' }, olderLine(c)) : null,
+        h('div', { class: 'list topics' },
+          row({ start: h('span', { class: 'av emo' }, topicMark(null)), title: [t('General'), bellOff(c)], sub: topicLine(c, gen), cls: 'trow', attrs: { 'data-topic': did },
+            end: [h('span', null, tick(gen), ' ', short(c.last?.at)), countBadge(generalUnread(c), c)], onclick: () => go('chat', did) }),
+          open.map(tRow)),
+        !tps.length ? h('p', { class: 'pad help', 'data-topics-empty': '' }, t('A topic is a chat of its own with {name}: its own unread and notifications. Make one with New topic.', { name: c.name })) : null,
+        shut.length ? h('details', { class: 'more', 'data-topics-closed': '' }, h('summary', null, t('Closed ({length})', { length: shut.length })), h('div', { class: 'list' }, shut.map(tRow))) : null,
+        h('div', { class: 'fabspace' }));
+    };
+  });
+  /**
+   * New topic (design/topics.md §4): a name, an emoji; for my hosted agent also its folder (its computer's folders, as the
+   * Session card's picker browses them) and its model and effort (its caps), General's by default. draft: what was typed
+   * before the folder picker took the sheet.
+   */
+  function newTopicSheet(did, draft = {}) {
+    const c = contactBy(did), hs = ownAgent(c) ? c.host : null, s = hs?.session ?? null, say = h('div');
+    const fm = hs?.fields?.find((f) => f.key === 'model' && f.options?.length), fe = hs?.fields?.find((f) => f.key === 'effort' && f.options?.length);
+    const nm = input({ value: draft.name ?? '', maxlength: '48', placeholder: t('Plans'), 'data-topic-name': '' });
+    let icon_ = draft.icon ?? '', folder = draft.folder ?? s?.folder ?? null;
+    const model = fm ? select(t('Model'), fm.options.map((o) => [o.value, o.label]), draft.model ?? fm.next ?? fm.value ?? '') : null;
+    const effort = fe ? select(t('Effort'), fe.options.map((o) => [o.value, o.label]), draft.effort ?? fe.next ?? fe.value ?? '') : null;
+    const cur = () => ({ name: nm.value, icon: icon_, folder, ...(model && { model: model.value }), ...(effort && { effort: effort.value }) });
+    const picks = h('div', { class: 'emojis', role: 'radiogroup', 'aria-label': t('Emoji') });
+    const drawPicks = () => put(picks, TOPIC_EMOJI.map((e) => h('button', { type: 'button', role: 'radio', class: `emo${e === icon_ ? ' on' : ''}`, 'aria-checked': String(e === icon_), 'aria-label': e || t('No emoji'), title: e || t('No emoji'),
+      'data-emoji': e, onclick: () => { icon_ = e; drawPicks(); } }, e || '#')));
+    drawPicks();
+    const make = async () => {
+      const b = { contact: did, name: nm.value.trim(), icon: icon_, ...(hs && folder && { folder }), ...(model && { model: model.value }), ...(effort && { effort: effort.value }) };
+      if (!b.name) { put(say, h('p', { class: 'err', role: 'alert' }, t('Give the topic a name.'))); return; }
+      let r;
+      try { r = await backend.call('POST', '/api/topics', b); } catch (e) { put(say, inlineError(e)); return; }
+      // A standby whose seat did not answer in time ({waiting, via}): asked there; the topic comes with the seat's records.
+      if (r?.waiting) { toast(t('Asked {seatOf} for it.', { seatOf: r.via ?? seatOf() })); await closeSheet(); await poll(); await go('topics', did); return; }
+      if (r.peer === false) { (S.older ??= new Set()).add(did); toast(t('{name}\'s app is older: no topics yet', { name: c.name })); } else toast(t('Topic made'));
+      await closeSheet(); await poll();
+      await go('chat', chatArg(did, r.topic.id));
+    };
+    const folderRow = hs && s ? list(row({ compact: true, start: icon('folder'), title: t('Folder'), sub: h('span', { class: 'mono' }, folder ? tilde(folder, s.home) : t('Its folder')), chev: true, attrs: { 'data-topic-folder': folder ?? '' },
+      onclick: () => folderSheet(did, { pick: (p) => newTopicSheet(did, { ...cur(), folder: p }), cancel: () => newTopicSheet(did, cur()) }) })) : null;
+    sheet({ title: t('New topic'), lead: hs ? t('A chat of its own with {name}, with its own session on its computer.', { name: c?.name ?? '' }) : t('A chat of its own with {name}: its own unread and notifications.', { name: c?.name ?? '' }),
+      body: [h('div', { class: 'pad stack' }, field(t('Name'), nm), h('div', { class: 'field' }, h('p', { class: 'flabel' }, t('Emoji')), picks)),
+        hs ? [sec(t('Its session')), folderRow, model || effort ? h('div', { class: 'pad stack' }, model ? field(t('Model'), model) : null, effort ? field(t('Effort'), effort) : null, h('p', { class: 'help' }, t('General\'s by default. Change them later in the topic\'s settings.'))) : null] : null,
+        h('div', { class: 'pad stack' }, say, btn(t('Create topic'), make, { kind: 'pri' }))] });
+    nm.focus?.();
+  }
+  /** A topic's emoji: the choices, none for #. */
+  function emojiSheet(did, tp) {
+    sheet({ title: t('Emoji'), body: [h('div', { class: 'pad' }, h('div', { class: 'emojis', role: 'radiogroup', 'aria-label': t('Emoji') }, TOPIC_EMOJI.map((e) => h('button', { type: 'button', role: 'radio', class: `emo${e === tp.icon ? ' on' : ''}`, 'aria-checked': String(e === tp.icon),
+      'aria-label': e || t('No emoji'), title: e || t('No emoji'), 'data-emoji': e, onclick: () => void closeSheet().then(() => topicDo(did, tp.id, 'rename', { icon: e })) }, e || '#'))))] });
+  }
+  // Topic settings (design/topics.md §4): the chat header's name in a topic. Rename, emoji, notifications, Keep running (an
+  // agent's: its host's, not offered yet), Storage, Close or Reopen, Delete (theirs closes; they delete it themselves).
+  /** A hosted agent topic's Keep running switch: its host's field keep (POST /api/host/set {topic, key: keep}); none yet: asked. */
+  function keepRow(c, tp) {
+    const f = tp.host?.fields?.find((x) => x.key === 'keep'), ask = `${c.did}#${tp.id}`;
+    if (!f) {
+      if (!(S.keepAsked ??= new Set()).has(ask)) { S.keepAsked.add(ask); void backend.call('POST', '/api/host/ask', { contact: c.did, topic: tp.id }).catch(() => {}); }
+      return h('div', { 'data-topic-keep': '' }, toggle(t('Keep running'), t('Waiting for its computer to say.'), false, () => {}, { disabled: true }));
+    }
+    return h('div', { 'data-topic-keep': f.next ?? f.value }, toggle(t('Keep running'), t('Its session stays open on its computer. Other topics\' sessions close after a while idle.'), (f.next ?? f.value) === 'on',
+      (on) => act(() => backend.call('POST', '/api/host/set', { contact: c.did, topic: tp.id, key: 'keep', value: on ? 'on' : 'off' }))));
+  }
+  screen('topic-info', {}, (arg) => {
+    const [did, tid] = splitChat(arg), body = h('div');
+    mount(page({ title: t('Topic settings'), body: [body] }));
+    return () => {
+      const c = contactBy(did), tp = topicBy(c, tid);
+      if (!c || !tp) { put(body, empty(t('This topic is gone'), t('It was deleted, here or on another device.'))); return; }
+      const shut = tp.state === 'closed';
+      const del = async () => {
+        if (!(await ask({ title: t('Delete {name}?', { name: tp.name }), text: t('Its messages and files go from this {v}. Their copy closes; they delete it themselves.', { v: deviceWord() }), yes: t('Delete topic'), no: t('Keep it') }))) return;
+        const r = await topicDo(did, tid, 'delete');
+        if (r) { await toHome(); await go('topics', did); }
+      };
+      put(body, noteCard(),
+        h('div', { class: 'pad ident' }, h('span', { class: 'av emo lg' }, topicMark(tp)), h('h3', null, tp.name), h('p', { class: 'help' }, shut ? t('Closed · with {name}', { name: c.name }) : t('With {name}', { name: c.name }))),
+        olderApp(c) && tp.by === 'me' ? h('div', { class: 'pad' }, olderLine(c)) : null,
+        h('div', { class: 'list' },
+          row({ compact: true, title: t('Rename'), sub: tp.name, chev: true, attrs: { 'data-topic-rename': '' }, onclick: () => renameSheet(t('Rename {name}', { name: tp.name }), tp.name, async (n) => { await backend.call('POST', '/api/topics/rename', { contact: did, topic: tid, name: n }); toast(t('Saved')); }) }),
+          row({ compact: true, title: t('Emoji'), sub: tp.icon || t('None'), chev: true, attrs: { 'data-topic-emoji': '' }, onclick: () => emojiSheet(did, tp) }),
+          // Its own level, else the contact's (notifications_set null); the tag of its notification chat:<did>#<id>.
+          // The contact's tier and kind with it: a person still on quiet alerts for none of their chats, so On shows as
+          // Quiet here as on General's row, and choosing On files them friend (notifSheet).
+          notifRow({ notifications: tp.notifications, notify: tp.notify, notifications_set: tp.notifications_set, name: `${c.name} · ${tp.name}`, did: c.did, tier: c.tier, kind: c.kind, ours: c.ours, local: c.local }, chatArg(did, tid), undefined, { name: c.name, level: notifLevel(c) }),
+          // Keep running (design/topics.md §3): my hosted agent's session for this topic never closed for being idle (its
+          // caps' field keep; General's in the agent's settings, on by default). Not said yet: asked once, greyed meanwhile.
+          ownAgent(c) ? keepRow(c, tp) : null,
+          row({ compact: true, title: t('Storage'), chev: true, attrs: { 'data-topic-storage': '' }, onclick: () => go('storage-chat', did) })),
+        h('div', { class: 'list' },
+          shut ? row({ compact: true, start: icon('reset'), title: t('Reopen'), sub: t('Back in Chats; both sides can write again'), attrs: { 'data-topic-reopen': '' }, onclick: () => topicDo(did, tid, 'reopen') })
+            : row({ compact: true, start: icon('archive'), title: t('Close'), sub: t('Read-only for both; it goes to the Archive'), attrs: { 'data-topic-close': '' }, onclick: () => topicDo(did, tid, 'close') }),
+          row({ compact: true, start: icon('trash'), title: t('Delete'), sub: t('Their copy closes; they delete it themselves'), cls: 'danger', attrs: { 'data-topic-delete': '' }, onclick: del })));
     };
   });
 
@@ -1651,7 +2007,7 @@
       return false;
     });
     S.leave = () => sc.stop();
-    mount(page({ title: t('Scan'), body: [h('div', { class: 'pad stack' }, h('p', { class: 'lead center' }, t('Point at a Sigelo QR: a person, an agent, a shop or your computer.')), sc, say, btn(t('Type a code instead'), () => swap('enter-code')))] }));
+    mount(page({ title: t('Scan'), body: [h('div', { class: 'pad stack' }, h('p', { class: 'lead center' }, t('Point the camera at a Sigelo code.')), sc, say, btn(t('Type a code instead'), () => swap('enter-code')))] }));
     return () => {};
   });
 
@@ -1722,7 +2078,7 @@
     const v = { g: group === true, k: upto ?? null }, same = () => JSON.stringify(pendAll()[chat] ?? null) === JSON.stringify(v);
     pendSet(chat, v);
     try {
-      await backend.call('POST', '/api/read', { [group ? 'group' : 'contact']: chat, ...(upto !== null && upto !== undefined && { upto }) });
+      await backend.call('POST', '/api/read', { ...readBody(chat, group), ...(upto !== null && upto !== undefined && { upto }) });
       if (same()) pendSet(chat, null);
       return true;
     } catch (e) {
@@ -1812,7 +2168,7 @@
     el.classList?.add('swipe');
     el.addEventListener('pointerdown', (ev) => {
       reset(); dragged = false;
-      if (ev.isPrimary === false || (ev.button ?? 0) !== 0 || sel() || ev.target?.closest?.('pre')) return;
+      if (SL.on || ev.isPrimary === false || (ev.button ?? 0) !== 0 || sel() || ev.target?.closest?.('pre')) return;
       x0 = ev.clientX; y0 = ev.clientY;
     });
     el.addEventListener('pointermove', (ev) => {
@@ -1827,7 +2183,7 @@
     for (const tx of ['pointerup', 'pointercancel']) el.addEventListener(tx, reset);
     // A sideways drag that stopped short is not a tap: the click its release makes on the captured bubble is swallowed.
     el.addEventListener('click', (ev) => { if (dragged) { dragged = false; ev.stopImmediatePropagation?.(); ev.preventDefault?.(); } }, true);
-    el.addEventListener('dblclick', () => pick());
+    el.addEventListener('dblclick', () => { if (!SL.on) pick(); });
     return el;
   }
   /**
@@ -1841,7 +2197,10 @@
     Q.set = (q, quiet = false) => {
       const was = Q.q;
       Q.q = q; el.hidden = !q;
-      put(el, q ? [h('div', { class: 'quote' }, h('b', null, q.who), q.text), ibtn('x', t('Drop the reply'), () => { Q.set(null); onChange(); })] : null);
+      // As a messenger's reply bar reads: the reply arrow, the photo's thumbnail (a photo answered), "Reply to <name>" in the
+      // accent, the quoted line grey on one line, × to drop it.
+      put(el, q ? [icon('reply'), q.pic?.data ? h('img', { class: 'qthumb', src: photoSrc(q.pic), alt: '' }) : null,
+        h('div', { class: 'quote' }, h('b', null, t('Reply to {name}', { name: q.who })), q.text), ibtn('x', t('Drop the reply'), () => { Q.set(null); onChange(); })] : null);
       if (q && !was) {
         S.reply = Q;
         if (!quiet && ours() && !H.state.sheet && !H.state.reply) H.pushState?.({ ...H.state, reply: true }, '');
@@ -1854,16 +2213,26 @@
     S.replyBar = Q;
     return Q;
   }
-  /** A reply's quote in its bubble: who wrote the message answered and its first line; a tap goes to it. */
+  /**
+   * A reply's quote in its bubble: who wrote the message answered and its first line; a tap goes to it. Not found among this
+   * chat's messages here (text null, or no target): who and "An earlier message, not on this device", nothing to tap.
+   */
   function quoteIn(who, text, target) {
-    return h('button', { type: 'button', class: 'quote', onclick: (ev) => { ev.stopPropagation?.(); jumpTo(target); } }, h('b', null, who), text ?? t('A message not shown here'));
+    if (text === null || text === undefined || !target) return h('div', { class: 'quote', 'data-unresolved': '' }, h('b', null, who), t('An earlier message, not on this device'));
+    return h('button', { type: 'button', class: 'quote', onclick: (ev) => { ev.stopPropagation?.(); jumpTo(target); } }, h('b', null, who), text);
   }
+  /** A message's caption (the text sent with its photo or file; a group's photo: its text), else null. */
+  const captionOf = (x) => { const c = x?.photo?.caption ?? x?.file?.caption ?? (x?.photo && x?.mid && typeof x.text === 'string' && x.text !== 'Photo' ? x.text : null); return typeof c === 'string' && c.trim() ? c : null; };
+  /** The caption under a picture or a file, in its bubble (above the time), or null. */
+  const capEl = (x) => { const c = captionOf(x); return c ? h('div', { class: 'cap', dir: 'auto', 'data-caption': '' }, msgText(c)) : null; };
   /** A photo, a voice message or a file in a quote: what it is in a word (a file: its name; a video: Video), else null. */
-  const mediaWord = (x) => (x?.photo ? t('Photo') : x?.voice ? t('Voice message') : x?.file ? (videoType(x.file.name) ? t('Video') : String(x.file.name)) : null);
+  // A photo or a file sent with a caption (one message, UI-API.md "Captions") is quoted by its caption's first line; the
+  // reply still names the picture or the file (its key), not the text.
+  const mediaWord = (x) => captionOf(x)?.split('\n')[0].slice(0, 120) || (x?.photo ? t('Photo') : x?.voice ? t('Voice message') : x?.file ? (videoType(x.file.name) ? t('Video') : String(x.file.name)) : null);
   /** A reply's quoted line: the message answered in a word when it is a photo, a voice message or a file (GET /api/messages re.media). */
-  const reWord = (re) => (re?.media ? mediaWord({ [re.media.kind]: { name: re.media.name } }) ?? re.text : re?.text);
+  const reWord = (re) => (re?.media ? mediaWord({ [re.media.kind]: { name: re.media.name, ...(re.media.caption && { caption: re.media.caption }) } }) ?? re.text : re?.text);
   /** The reply pending in this chat (its quote bar; target {to} or {group}), or null: what a photo or a file sent from it answers. */
-  const replyIn = (tg) => { const [v, arg] = tg?.group ? ['group', tg.group] : ['chat', tg?.to]; return S.reply && arg && top()?.view === v && top()?.arg === arg ? S.reply.get() : null; };
+  const replyIn = (tg) => { const [v, arg] = tg?.group ? ['group', tg.group] : ['chat', tg?.to && chatArg(tg.to, tg.topic)]; return S.reply && arg && top()?.view === v && top()?.arg === arg ? S.reply.get() : null; };
   /** A reply given back by the compose screen's Cancel to this chat ('chat' or 'group'), else null. */
   const replyBack = (view, arg) => (S.replyKeep?.view === view && S.replyKeep.arg === arg ? S.replyKeep.q : null);
   /**
@@ -1888,8 +2257,15 @@
     const el = sel ? [...(app.querySelectorAll?.('.msg') ?? [])].find((e) => e.getAttribute?.(sel[0]) === sel[1]) : null;
     if (!el) { toast(t('That message is not loaded here')); return; }
     el.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    unflash();
     el.classList?.add('hl'); setTimeout(() => el.classList?.remove('hl'), 1600);
   }
+  /** Every flashed message (.hl, .found) unringed: at each jump, each draw of a chat and the next tap, so no ring outlives
+   *  its moment when its timer never ran (a page frozen in the background keeps timers waiting). */
+  function unflash() {
+    for (const e of app.querySelectorAll?.('.msg.hl, .msg.found') ?? []) e.className = String(e.className).replace(/ (hl|found)\b/g, '');
+  }
+  app.addEventListener?.('pointerdown', () => unflash(), { passive: true, capture: true });
   const atEnd = () => (window.innerHeight ?? 0) + (window.scrollY ?? 0) >= (document.body?.scrollHeight ?? 0) - 80;
   const toEnd = () => window.scrollTo?.(0, document.body?.scrollHeight ?? 0);
   // Jump to latest (0.1.19: long agent chats): a round button above the composer once a chat is scrolled up by more than
@@ -2064,11 +2440,31 @@
     if (at < s.length) out.push(...richText(s.slice(at), mk));
     return out.flat();
   }
+  // A wide block says it scrolls sideways (the operator 2026-12-13 took one for cut off): a fade on the edge with more,
+  // the right while there is more to the right, the left once scrolled. Before layout, a guess from its longest line
+  // (a phone's bubble holds about 40 columns); once laid out, measured (one shared ResizeObserver) and kept by its scroll.
+  const CODE_COLS = 40;
+  const codeEdges = (box, pre) => {
+    if (!box.classList || !(pre.clientWidth > 0)) return;
+    const wide = pre.scrollWidth > pre.clientWidth + 1;
+    box.classList.toggle('scrolls', wide);
+    box.classList.toggle('at-end', wide && pre.scrollLeft + pre.clientWidth >= pre.scrollWidth - 1);
+    box.classList.toggle('scrolled', wide && pre.scrollLeft > 1);
+  };
+  let codeRO = null;
+  const codeSeen = (pre) => {
+    codeRO ??= typeof ResizeObserver === 'function' ? new ResizeObserver((es) => { for (const e of es) { if (!e.target.isConnected) codeRO.unobserve(e.target); else codeEdges(e.target.parentNode, e.target); } }) : false;
+    if (codeRO) codeRO.observe(pre);
+  };
   /** A fenced block: the code as sent, scrolled sideways, and Copy for exactly it (every line break kept). */
   function codeBlock(body, lang) {
-    return h('div', { class: 'codeblock' },
-      h('button', { type: 'button', class: 'copycode', 'aria-label': lang ? t('Copy the {lang} code', { lang }) : t('Copy the code'), onclick: (ev) => { ev.stopPropagation?.(); return copy(safeText(body)); } }, t('Copy')),
-      h('pre', null, h('code', lang ? { 'data-lang': lang } : null, body)));
+    const wide = String(body).split('\n').some((l) => l.length > CODE_COLS);
+    const pre = h('pre', null, h('code', lang ? { 'data-lang': lang } : null, body));
+    const box = h('div', { class: `codeblock${wide ? ' scrolls' : ''}` },
+      h('button', { type: 'button', class: 'copycode', 'aria-label': lang ? t('Copy the {lang} code', { lang }) : t('Copy the code'), onclick: (ev) => { ev.stopPropagation?.(); return copy(safeText(body)); } }, t('Copy')), pre);
+    pre.addEventListener?.('scroll', () => codeEdges(box, pre), { passive: true });
+    codeSeen(pre);
+    return box;
   }
   // Copying keeps every line break (0.1.19: a three-line command pasted from a bubble came out as one line). Each
   // message's text element keeps the text as written; a copy of all of it puts that on the clipboard, a copy of a part
@@ -2141,24 +2537,39 @@
   // contact kept, the other side not told; the chat is left out of Chats until a message comes or goes, or the chat is
   // opened again (a new empty one). This device's mark, per identity: the last message's time when it was deleted.
   const deletedKey = (did) => `chat-deleted:${S.snap?.me?.did ?? S.me?.original ?? 'here'}:${did}`;
-  const chatDeleted = (c) => { const at = prefs.get(deletedKey(c.did)); return at !== null && (c.last?.at ?? 0) <= Number(at) && !unreadOf(c); };
+  const chatDeleted = (c) => { const at = prefs.get(deletedKey(c.did)); return at !== null && (c.last?.at ?? 0) <= Number(at) && !generalUnread(c); };
   // ================================================================ GIFS (design/gifs.md; UI-API.md "GIFs")
-  // The composer's smiley opens a panel above the box: Emoji (a tap puts one at the cursor) and GIFs. GIFs: Favourites,
-  // then Recent (kept on this device, sent again without any search); with search on (Settings → Privacy, off by default)
-  // a search box and its grid, else a row saying what turning it on means, which turns it on. "@gif cats" at the start of
-  // the box shows a row of results above it. A tap on a GIF sends it (POST /api/gifs/send: a file message named
-  // ….gif.mp4, so nothing new on the wire); a hold: Save to favourites, Remove. In the chat it loops silently with a GIF
-  // badge (gifLoop); under reduced motion it stands still until tapped.
+  // The key at the field's start opens a panel under it (emojiPanel): Emoji, GIFs, Stickers. GIFs come from this phone (the
+  // picker), from this app's chats (sent and received) and from Favourites and Recent kept here; the relay's search only when
+  // its switch is on (Settings → Privacy, off by default, shown only where the relay has one: gifSearchSource). "@gif cats" at
+  // the start of the box shows a row of its results above it then. A tap on a GIF sends it as a file message (nothing new on
+  // the wire), the field's text as its caption; a hold on a kept one: Save to favourites, Remove. In the chat it loops
+  // silently with a GIF badge (gifLoop); under reduced motion it stands still until tapped.
   const EMOJI = ['😀', '😂', '🤣', '😊', '😍', '😘', '😎', '🤔', '😮', '😢', '😭', '😡', '🥳', '😴', '🙄', '😅', '👍', '👎', '👏', '🙏', '💪', '👋', '🤝', '✌️',
     '❤️', '💔', '🔥', '✨', '🎉', '💯', '✅', '❌', '⭐', '☀️', '🌧️', '🌱', '☕', '🍕', '🍺', '🎂', '🎁', '🚀', '🚗', '✈️', '🏠', '💼', '📦', '💶'];
-  const GIF_OPT_IN = t.k('Searches go through your relay with its operator\'s Tenor key: Tenor never sees this device, and your searches are not tied to your identity.');
-  const GIF = { lists: null, stills: new Map() };
+  const GIF_OPT_IN = t.k('Searches go to your relay and on to Tenor; the pictures come through your relay too, so Tenor never sees this phone. Off: only GIFs from this phone and from this app.');
+  const GIF = { lists: null, stills: new Map(), status: null, stickers: null, urls: new Map() }, EMOJI_RECENT = 16;
+  /** Whether the relay has GIF search (GET /api/gifs/status → configured true | false | null: not known), asked once a session. */
+  async function gifStatus(fresh = false) {
+    if (GIF.status === null || fresh) { try { const r = await backend.call('GET', '/api/gifs/status'); if (typeof r?.configured === 'boolean') GIF.status = r.configured; return r?.configured ?? null; } catch { return null; } }
+    return GIF.status;
+  }
+  /**
+   * Where the GIFs tab searches past this phone, or null: only the GIFs here (their names). A remote source is a settings
+   * decision: the relay's search (GET /api/gifs/search: the relay asks Tenor, the pictures come through the relay), only
+   * with its switch on (Settings → Privacy, off by default) and a relay that said it has one (gifStatus). → { search(q) }.
+   */
+  function gifSearchSource() {
+    if (GIF.lists?.search !== true || GIF.status !== true) return null;
+    return { search: (q) => backend.call('GET', `/api/gifs/search?q=${encodeURIComponent(q)}&limit=24`).then((r) => r.results ?? []) };
+  }
   const isGifName = (n) => /\.gif\.(mp4|webm)$/i.test(String(n ?? ''));
   const gifType = (n) => (/\.webm$/i.test(String(n ?? '')) ? 'video/webm' : 'video/mp4');
   const stillMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
-  /** Favourites, Recent and whether search is on (GET /api/gifs), read once and again after a change. */
+  /** Favourites, Recent and whether search is on (GET /api/gifs), read once and again after a change; the relay's status once. */
   async function gifLists(fresh = false) {
     if (!GIF.lists || fresh) { try { GIF.lists = await backend.call('GET', '/api/gifs'); } catch { GIF.lists ??= { search: false, recent: [], favourites: [] }; } }
+    if (GIF.lists.search === true) await gifStatus();
     return GIF.lists;
   }
   const gifKept = (id) => [...(GIF.lists?.favourites ?? []), ...(GIF.lists?.recent ?? [])].find((x) => x.id === id) ?? null;
@@ -2172,14 +2583,10 @@
     }
     return p;
   }
-  /** Search on (Settings → Privacy's switch, here too): this device's choice; the lists read again. */
-  async function gifSearchOn(v) {
-    await act(() => backend.call('POST', '/api/settings', { gif_search: v }), () => gifLists(true));
-  }
-  /** One GIF to a chat (target {to} or {group}): sent, first in Recent. → true once sent (a refusal is said by the screen). */
-  async function gifSend(target, x) {
+  /** One GIF to a chat (target {to} or {group}): sent, first in Recent; caption: the text with it. → true once sent. */
+  async function gifSend(target, x, caption = null) {
     let sent = false;
-    await act(() => backend.call('POST', '/api/gifs/send', { ...target, id: x.id, ...(x.title && { title: x.title }), ...(x.w && { w: x.w }), ...(x.h && { h: x.h }) }),
+    await act(() => backend.call('POST', '/api/gifs/send', { ...target, id: x.id, ...(x.title && { title: x.title }), ...(x.w && { w: x.w }), ...(x.h && { h: x.h }), ...(caption && { caption }) }),
       async () => { sent = true; S.msgsSeq = -1; S.groups = null; await gifLists(true); });
     return sent;
   }
@@ -2202,6 +2609,86 @@
     b.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.stopImmediatePropagation?.(); });
     return onHold ? holdOf(b, () => onHold(x)) : b;
   }
+  /** A blob: URL for bytes read once per page (key: what they are), or null when they cannot be read. */
+  function urlOnce(key, read) {
+    let p = GIF.urls.get(key);
+    if (!p) { p = read().then((x) => URL.createObjectURL(x), () => null); GIF.urls.set(key, p); void p.then((u) => { if (!u) GIF.urls.delete(key); }); }
+    return p;
+  }
+  /** A GIF of this app's chats (GET /api/gifs/local): its picture (a loop for ….gif.mp4) once its bytes are read; a tap sends it. */
+  function localTile(x, onSend) {
+    const loop = isGifName(x.name), m = loop ? h('video', { muted: true, loop: true, playsinline: true, autoplay: !stillMotion(), 'aria-hidden': 'true', hidden: true }) : h('img', { alt: '', hidden: true, decoding: 'async' });
+    if (loop) m.muted = true;
+    const title = String(x.name).replace(/\.gif(\.(mp4|webm))?$/i, '');
+    const b = h('button', { type: 'button', class: 'giftile', 'aria-label': t('Send GIF: {title}', { title }), 'data-gif-n': String(x.n), onclick: () => onSend(x) }, m);
+    void urlOnce(`n:${x.sha256}`, () => fileRead(`n=${x.n}`).then((f) => (loop ? new Blob([f.blob], { type: gifType(x.name) }) : f.blob))).then((u) => { if (u) { m.setAttribute('src', u); m.hidden = false; } });
+    return b;
+  }
+  /**
+   * Bytes to a chat as a file message (as a forward goes, unmarked): a home group's log in chunks (its text the caption),
+   * else written as a recording is, then POST /api/transfers/send {rec, name, caption}. → what the send answered, or false.
+   */
+  async function bytesSend(target, f, caption = null, who = '') {
+    let sent = false;
+    await act(async () => {
+      if (target.group && isHomeG(groupBy(target.group))) {
+        if (f.bytes.length > HOME_FILE_MAX) throw { message: t('Up to 8 MiB in a group. {name} is {size}.', { name: f.name, size: kb(f.bytes.length) }) };
+        const upload = randHex(8);
+        let r;
+        for (let off = 0; off < f.bytes.length; off += UP_CHUNK) r = await backend.call('POST', '/api/groups/file', { group: target.group, upload, name: f.name, type: f.type, size: f.bytes.length, offset: off, data: b64(f.bytes.subarray(off, off + UP_CHUNK)), ...(off === 0 && caption && { text: caption }) });
+        return r;
+      }
+      const rec = randHex(16);
+      for (let off = 0; off < f.bytes.length; off += VOICE_PART) await backend.call('POST', '/api/transfers/voice-part', { rec, offset: off, data: b64(f.bytes.subarray(off, off + VOICE_PART)) });
+      return transferCall('/api/transfers/send', { ...target, rec, name: f.name, ...(caption && { caption }) }, who);
+    }, (x) => { sent = x ?? {}; S.msgsSeq = -1; S.groups = null; });
+    return sent;
+  }
+  /** A GIF of this app's chats sent again (its bytes read here, GET /api/files/data). → true once sent. */
+  async function localSend(target, x, caption = null) {
+    let f;
+    try { f = await fileRead(`n=${x.n}`); } catch (e) { toast(plain(e)); return false; }
+    return Boolean(await bytesSend(target, { bytes: new Uint8Array(await f.blob.arrayBuffer()), name: x.name, type: f.blob.type || 'image/gif' }, caption));
+  }
+  /** From this phone: the picker, GIFs only; what is picked waits in the chat's strip for a caption and Send (composeOpen). */
+  async function pickGif(target, who) {
+    let d;
+    try { d = await backend.call('POST', '/api/transfers/pick', { gif: true, multiple: true }); } catch (e) { S.note = e; return refresh(); }
+    if (!d || d.cancelled) return undefined;
+    const { all, total } = pickedOf(d);
+    return composeOpen(target, who, all, false, total);
+  }
+  // ---- Stickers (UI-API.md "Stickers"): a picture of a chat saved here (hold it → Save as sticker), sent as a picture file.
+  async function stickerList(fresh = false) {
+    if (!GIF.stickers || fresh) { try { GIF.stickers = (await backend.call('GET', '/api/stickers')).stickers ?? []; } catch { GIF.stickers ??= []; } }
+    return GIF.stickers;
+  }
+  function stickerTile(x, onSend, onHold) {
+    const img = h('img', { alt: '', hidden: true, decoding: 'async' });
+    const b = h('button', { type: 'button', class: 'giftile sticker', 'aria-label': t('Send sticker: {name}', { name: x.name }), 'data-sticker': x.id, onclick: () => onSend(x) }, img);
+    b.addEventListener('contextmenu', (ev) => { ev.preventDefault?.(); onHold(x); });
+    void urlOnce(`stk:${x.id}`, () => backend.call('GET', `/api/stickers/file?id=${x.id}`).then((r) => new Blob([unb64(r.data)], { type: r.type }))).then((u) => { if (u) { img.setAttribute('src', u); img.hidden = false; } });
+    return b;
+  }
+  function stickerSheet(x, redraw) {
+    sheet({ title: x.name, body: [list(row({ compact: true, start: icon('trash'), title: t('Remove sticker'), sub: t('From this device'), attrs: { 'data-sticker-remove': x.id },
+      onclick: async () => { await closeSheet(); await act(() => backend.call('POST', '/api/stickers/remove', { id: x.id }), (r) => { GIF.stickers = r.stickers ?? []; toast(t('Sticker removed')); }); redraw(); } }))] });
+  }
+  async function stickerSend(target, x, caption = null) {
+    let sent = false;
+    await act(() => backend.call('POST', '/api/stickers/send', { ...target, id: x.id, ...(caption && { caption }) }), async () => { sent = true; S.msgsSeq = -1; S.groups = null; await stickerList(true); });
+    return sent;
+  }
+  // The largest picture kept as a sticker (the page's STICKER_MAX): past it a photo's preview is kept instead.
+  const STICKER_MAX = 1024 * 1024;
+  /** Save as sticker (a picture's hold): its full bytes when here and small enough, else a photo's preview. */
+  async function stickerSave(m) {
+    let bytes = null, name = m.photo?.name ?? m.file?.name ?? 'sticker';
+    try { const f = await fileRead(`n=${m.n}`); const b = new Uint8Array(await f.blob.arrayBuffer()); if (b.length <= STICKER_MAX) bytes = b; } catch {}
+    if (!bytes && m.photo?.data) { bytes = unb64(m.photo.data); name = `${String(name).replace(/\.[^.]*$/, '')}.jpg`; }
+    if (!bytes) { toast(t('This picture is not on this device yet.')); return; }
+    await act(() => backend.call('POST', '/api/stickers/save', { name, data: b64(bytes) }), (r) => { GIF.stickers = r.stickers ?? null; toast(t('Saved as sticker')); });
+  }
   const gifGrid = (xs, onSend, onHold, label) => h('div', { class: 'gifgrid', role: 'group', 'aria-label': label }, xs.map((x) => gifTile(x, onSend, onHold)));
   /** The cursor's place in a text box: s put there, the box fitted. */
   function insertAt(C, str) {
@@ -2211,61 +2698,96 @@
     C.fit();
   }
   /**
-   * The panel behind the composer's smiley: tabs Emoji and (in a chat that takes files) GIFs. gif: { target } or null.
-   * → { el, btn, open(tab), close }.
+   * The panel under the field (the key in its .ckey slot: Telegram's GIF key): it takes the keyboard's place (the field loses the
+   * focus, so the on-screen keyboard closes; the key again gives the keyboard back), a search field on top, a grid, the tabs at the
+   * bottom: Emoji, GIFs, Stickers (the last two where the chat takes files: gif {target}). Its height is fixed: a tab or a search
+   * never moves the field. Emoji: the recently used row first (this device's, prefs emoji-recent), a tap puts one at the cursor.
+   * GIFs: From this phone (the picker, GIFs only: into the field's strip, a caption, Send), the GIFs sent and received in this app
+   * (GET /api/gifs/local, newest first; the search matches their names), Favourites and Recent kept here; past them, only with
+   * gifSearchSource() (the relay's search, a settings decision), its results. Stickers: the pictures saved with Save as sticker.
+   * A tap on a GIF or a sticker sends it at once, the field's text as its caption. → { el, btn, open(tab), close }.
    */
   function emojiPanel(C, gif) {
-    const P = { tab: 'emoji', q: '', res: null, next: null, say: null, seq: 0, timer: 0 };
-    const el = h('div', { class: 'emopanel', role: 'group', 'aria-label': t('Emoji and GIFs'), hidden: true });
+    const P = { tab: 'emoji', q: '', res: null, say: null, seq: 0, timer: 0 };
+    const el = h('div', { class: 'emopanel', role: 'group', 'aria-label': t('Emoji, GIFs and stickers'), hidden: true });
     const body = h('div', { class: 'emobody' });
-    const qIn = input({ type: 'search', placeholder: t('cats'), enterkeyhint: 'search', 'aria-label': t('Search GIFs'), 'data-gif-search': '' });
-    const tab = (k, label) => h('button', { type: 'button', role: 'tab', class: 'emotab', 'data-tab': k, onclick: () => { P.tab = k; void draw(); } }, label);
-    const tabBtns = [tab('emoji', t('Emoji')), gif ? tab('gif', t('GIFs')) : null].filter(Boolean);
-    const tabs = h('div', { class: 'emotabs', role: 'tablist', 'aria-label': t('Emoji and GIFs') }, tabBtns);
-    el.append(tabs, body);
-    const close = () => { if (el.hidden) return; el.hidden = true; smile.setAttribute('aria-expanded', 'false'); };
-    const open = (k) => { if (k) P.tab = k; el.hidden = false; smile.setAttribute('aria-expanded', 'true'); void draw(); };
-    const smile = ibtn('smile', t('Emoji and GIFs'), () => (el.hidden ? open() : close()), 'emo');
-    smile.setAttribute('aria-expanded', 'false');
-    el.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { close(); smile.focus?.(); } });
-    const send = async (x) => { if (await gifSend(gif.target, x)) { close(); toast(t('GIF sent')); } };
+    const qIn = input({ type: 'search', placeholder: t('Search'), enterkeyhint: 'search', 'aria-label': t('Search GIFs'), 'data-gif-search': '' });
+    const searchRow = h('div', { class: 'kpsearch' }, icon('search'), qIn);
+    const tab = (k, label) => h('button', { type: 'button', role: 'tab', class: 'emotab', 'data-tab': k, onclick: () => { if (P.tab !== k) { P.tab = k; P.q = ''; qIn.value = ''; P.res = null; P.say = null; } void draw(); } }, label);
+    const tabBtns = [tab('emoji', t('Emoji')), gif ? tab('gif', t('GIFs')) : null, gif ? tab('sticker', t('Stickers')) : null].filter(Boolean);
+    const tabs = h('div', { class: 'emotabs', role: 'tablist', 'aria-label': t('Emoji, GIFs and stickers') }, tabBtns);
+    el.append(searchRow, body, tabs);
+    const keyIcon = h('span', { class: 'kicon' }, icon('smile'));
+    const close = (keyboard = false) => {
+      if (el.hidden) return;
+      el.hidden = true; key.setAttribute('aria-expanded', 'false'); put(keyIcon, icon('smile'));
+      if (keyboard) C.text.focus?.();
+    };
+    const open = (k) => {
+      if (k) P.tab = k;
+      el.hidden = false; key.setAttribute('aria-expanded', 'true'); put(keyIcon, icon('keyboard'));
+      C.text.blur?.();   // the on-screen keyboard goes: the panel is in its place
+      void draw();
+    };
+    // One key: closed it says what it opens (the smiley), open it shows the keyboard it gives back; its name stays the same.
+    const key = h('button', { type: 'button', class: 'ib emo', 'aria-label': t('Emoji, GIFs and stickers'), 'aria-expanded': 'false', 'data-panel-key': '',
+      onclick: () => (el.hidden ? open() : close(true)) }, keyIcon);
+    el.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { close(); key.focus?.(); } });
+    // A GIF or a sticker sent: the field's text goes with it as its caption, then the field is empty and the panel closed.
+    const capNow = () => (C.text.value ?? '').trim() || null;
+    const sentOk = (said) => { C.text.value = ''; C.fit(); close(); toast(said); };
+    const send = async (x) => { if (await gifSend(gif.target, x, capNow())) sentOk(t('GIF sent')); };
     const hold = (x) => gifSheet(x, () => void draw());
-    const search = async (more = false) => {
-      const q = P.q, seq = ++P.seq;
-      if (!q) { P.res = null; P.next = null; return draw(); }
-      try {
-        const r = await backend.call('GET', `/api/gifs/search?q=${encodeURIComponent(q)}&limit=24${more && P.next ? `&pos=${encodeURIComponent(P.next)}` : ''}`);
-        if (seq !== P.seq) return undefined;
-        P.res = more ? [...(P.res ?? []), ...r.results] : r.results; P.next = r.next; P.say = null;
-      } catch (e) { if (seq !== P.seq) return undefined; P.say = e; P.res = more ? P.res : []; }
+    const sendLocal = async (x) => { if (await localSend(gif.target, x, capNow())) sentOk(t('GIF sent')); };
+    const sendSticker = async (x) => { if (await stickerSend(gif.target, x, capNow())) sentOk(t('Sticker sent')); };
+    const fromPhone = async () => { close(); await pickGif(gif.target, gif.chat?.() ?? ''); };
+    const recent = () => { try { const v = JSON.parse(prefs.get('emoji-recent') ?? '[]'); return Array.isArray(v) ? v.filter((e) => EMOJI.includes(e)).slice(0, EMOJI_RECENT) : []; } catch { return []; } };
+    const useEmoji = (e) => { insertAt(C, e); prefs.set('emoji-recent', JSON.stringify([e, ...recent().filter((x) => x !== e)].slice(0, EMOJI_RECENT))); };
+    const emoBtn = (e) => h('button', { type: 'button', class: 'emo1', 'aria-label': t('Add {e}', { e }), onclick: () => { useEmoji(e); void draw(); } }, e);
+    const search = async () => {
+      const q = P.q, seq = ++P.seq, src = P.tab === 'gif' ? gifSearchSource() : null;
+      P.res = null; P.say = null;
+      if (src && q) {
+        try { const r = await src.search(q); if (seq !== P.seq) return undefined; P.res = r; } catch (e) { if (seq !== P.seq) return undefined; P.say = e; P.res = []; }
+      }
       return draw();
     };
-    const searchBox = field(t('Search GIFs'), qIn), results = h('div', { class: 'gifres' });
-    qIn.addEventListener('input', () => { clearTimeout(P.timer); P.q = qIn.value.replace(/\s+/g, ' ').trim(); P.timer = setTimeout(() => void search(), 400); });
+    qIn.addEventListener('input', () => { clearTimeout(P.timer); P.q = qIn.value.replace(/\s+/g, ' ').trim(); P.timer = setTimeout(() => void search(), 300); });
     qIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault?.(); clearTimeout(P.timer); void search(); } });
+    const match = (name) => { const w = P.q.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean); return !w.length || w.every((x) => String(name ?? '').toLowerCase().includes(x)); };
     async function draw() {
       for (const b of tabBtns) b.setAttribute('aria-selected', String(b.getAttribute('data-tab') === P.tab));
-      if (P.tab !== 'gif' || !gif) {
-        put(body, h('div', { class: 'emogrid', role: 'group', 'aria-label': t('Emoji') }, EMOJI.map((e) => h('button', { type: 'button', class: 'emo1', 'aria-label': t('Add {e}', { e }), onclick: () => insertAt(C, e) }, e))));
+      searchRow.hidden = P.tab === 'emoji';
+      if (P.tab === 'emoji' || !gif) {
+        const r = recent();
+        put(body, r.length ? [sec(t('Recently used')), h('div', { class: 'emogrid', role: 'group', 'aria-label': t('Recently used'), 'data-emoji-recent': '' }, r.map(emoBtn))] : null,
+          r.length ? sec(t('All')) : null, h('div', { class: 'emogrid', role: 'group', 'aria-label': t('Emoji') }, EMOJI.map(emoBtn)));
         return;
       }
-      const L = await gifLists();
-      const kept = [L.favourites.length ? [sec(t('Favourites')), gifGrid(L.favourites, send, hold, t('Favourites'))] : null,
-        L.recent.length ? [sec(t('Recent')), gifGrid(L.recent, send, hold, t('Recent'))] : null];
-      const offRow = list(row({ compact: true, title: t('Search GIFs'), sub: t(GIF_OPT_IN), subCls: 'wrap', attrs: { 'data-gif-optin': '' }, end: tbtn(t('Turn on'), () => gifSearchOn(true).then(draw)) }));
-      if (!L.search) {
-        put(body, offRow, L.favourites.length || L.recent.length ? kept : h('div', { class: 'empty small' }, h('h3', null, t('No GIFs yet')), h('p', null, t('GIFs you send and save show here.'))), inlineError(S.note?.check?.startsWith?.('gifs') ? S.note : null));
+      if (P.tab === 'sticker') {
+        qIn.setAttribute('aria-label', t('Search stickers'));
+        const L = (await stickerList()).filter((x) => match(x.name));
+        if (P.tab !== 'sticker') return;
+        put(body, L.length ? h('div', { class: 'gifgrid', role: 'group', 'aria-label': t('Stickers') }, L.map((x) => stickerTile(x, sendSticker, () => stickerSheet(x, () => void draw()))))
+          : h('div', { class: 'empty small' }, h('h3', null, P.q ? t('No stickers match') : t('No stickers yet')), h('p', null, t('Hold a picture in a chat and choose Save as sticker.'))));
         return;
       }
-      // The search box stays in place while results change (the focus and the cursor kept as one types).
-      if (searchBox.parentNode !== body) put(body, searchBox, results);
-      const found = P.q && P.res !== null
-        ? (P.res.length ? [gifGrid(P.res, send, hold, t('GIFs for “{q}”', { q: P.q })), P.next ? h('div', { class: 'btns' }, btn(t('More GIFs'), () => search(true))) : null]
-          : P.say ? null : h('div', { class: 'empty small' }, h('h3', null, t('No GIFs for “{q}”', { q: P.q })), h('p', null, t('Try other words.')), btn(t('Clear search'), () => { qIn.value = ''; P.q = ''; P.res = null; void draw(); })))
-        : null;
-      put(results, inlineError(P.say), found ?? (L.favourites.length || L.recent.length ? kept : h('p', { class: 'help pad' }, t('Type a word to find GIFs. The ones you send and save show here.'))));
+      qIn.setAttribute('aria-label', t('Search GIFs'));
+      const seq = P.seq;
+      const [L, mine] = await Promise.all([gifLists(), backend.call('GET', `/api/gifs/local${P.q ? `?q=${encodeURIComponent(P.q)}` : ''}`).then((x) => x.gifs ?? [], () => [])]);
+      if (P.tab !== 'gif' || seq !== P.seq) return;
+      const fav = L.favourites.filter((x) => match(x.title)), rec = L.recent.filter((x) => match(x.title));
+      const phone = h('button', { type: 'button', class: 'giftile gifphone', 'data-gif-phone': '', onclick: () => void fromPhone() }, icon('image'), h('span', null, t('From this phone')));
+      // The relay's search said it has none (503): one line, the local results stay.
+      const off = P.say?.check === 'gifs_off' ? h('p', { class: 'help', 'data-gif-norelay': '' }, t('The relay has no GIF search.')) : P.say ? inlineError(P.say) : null;
+      put(body, off,
+        P.res?.length ? [sec(t('From the relay')), gifGrid(P.res, send, hold, t('GIFs for “{q}”', { q: P.q }))] : null,
+        h('div', { class: 'gifgrid', role: 'group', 'aria-label': t('In this app'), 'data-gif-local': '' }, phone, mine.map((x) => localTile(x, sendLocal))),
+        fav.length ? [sec(t('Favourites')), gifGrid(fav, send, hold, t('Favourites'))] : null,
+        rec.length ? [sec(t('Recent')), gifGrid(rec, send, hold, t('Recent'))] : null,
+        !mine.length && !fav.length && !rec.length && !P.res?.length ? h('p', { class: 'help pad' }, P.q ? t('No GIFs match “{q}”.', { q: P.q }) : t('GIFs you pick from this phone, send and receive show here.')) : null);
     }
-    return { el, btn: smile, open, close };
+    return { el, btn: key, open, close };
   }
   /** "@gif cats" at the start of the box: a row of results above it (GET /api/gifs/search); a tap sends one, the box cleared. */
   function gifInline(C, gif, E) {
@@ -2278,7 +2800,8 @@
       if (seq !== I.seq) return;
       el.hidden = false;
       // Off: said; the same words typed again after turning it on search then.
-      if (!L.search) { I.q = ''; put(el, h('p', { class: 'help' }, t('GIF search is off.')), tbtn(t('Turn on…'), () => { hide(); E.open('gif'); })); return; }
+      // Only with the relay's search on (gifSearchSource): else "@gif …" is text like any other.
+      if (!L.search || !gifSearchSource()) { I.q = ''; hide(); return; }
       put(el, h('p', { class: 'help' }, t('Searching…')));
       try {
         const r = await backend.call('GET', `/api/gifs/search?q=${encodeURIComponent(q)}&limit=12`);
@@ -2392,35 +2915,71 @@
     const read = fromN ? () => fileRead(`n=${m.n}`).then((x) => ({ name: x.name, blob: new Blob([x.blob], { type: gifType(x.name) }) }))
       : () => backend.call('GET', `/api/gifs/file?sha256=${f.sha256}`).then((x) => ({ name: x.name, blob: new Blob([unb64(x.data)], { type: x.type }) }));
     const e = fileHere(fromN ? m.n : `gif:${f.sha256}`, read);
-    const el = h('div', { class: `msg ${m.dir} file gifm`, 'data-file': f.sha256, 'data-gif': '', 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null, gifLoop(e, f.name),
+    const el = h('div', { class: `msg ${m.dir} file gifm`, 'data-file': f.sha256, 'data-gif': '', 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null, gifLoop(e, f.name), capEl(m),
       out ? failWhy(r) : null, h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
-    return holdOf(el, () => chatMsgSheet(m, name, pick, carried(null, { name: f.name, size: f.size, read: () => e.p })));
+    return msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => e.p }));
   }
+  // Six lines of 24 px and the box's padding (10 px above and below): the composer's tallest; past it the box scrolls.
+  const BOX_LINE = 24, BOX_MAX = 6 * BOX_LINE + 20;
   function composer(placeholder, onSend, lead, top = null, draft = null, gif = null) {
-    const text = h('textarea', { rows: 1, placeholder, 'aria-label': t('Message'), 'data-keep': '' });
+    // Enter makes a new line (a phone's keyboard says so); Send sends, Ctrl/Cmd+Enter too on a computer.
+    const text = h('textarea', { rows: 1, placeholder, 'aria-label': t('Message'), enterkeyhint: 'enter', 'data-keep': '' });
     if (draft) text.value = prefs.get(draftKey(draft)) ?? '';
     const keep = () => { if (draft) prefs.set(draftKey(draft), text.value.trim() ? text.value.slice(0, DRAFT_MAX) : null); };
-    // The box grows with what is typed, up to a third of the screen (ui.css), and back after Send; the draft kept as it goes.
-    let refit = null;   // the @agent row again when the box changes by code (Send cleared it)
-    const fit = () => { keep(); refit?.(); if (!text.style) return; text.style.height = 'auto'; if (text.scrollHeight) text.style.height = `${text.scrollHeight + 2}px`; };
+    // The box grows with what is typed, up to six lines (BOX_MAX, ui.css's line-height 24px), then scrolls inside; back
+    // after Send; the draft kept as it goes. Measured on a hidden copy of the field (same width, font and padding), read
+    // once per change: the field itself never collapses to measure, so it does not jump while typing (0.1.26 "raises
+    // fast"); its height is written only when its line count changes.
+    const mirror = h('textarea', { class: 'cmirror', rows: 1, tabindex: '-1', readonly: true, 'aria-hidden': 'true' });
+    let refit = null, tall = 0;   // refit: the @agent row again when the box changes by code (Send cleared it)
+    const size = () => {
+      if (!text.style) return;
+      mirror.value = text.value;
+      const sh = mirror.scrollHeight;
+      if (!sh) return;
+      const px = Math.min(sh, BOX_MAX), ov = sh > BOX_MAX ? 'auto' : 'hidden';
+      if (px !== tall) { tall = px; text.style.height = `${px}px`; }
+      if (text.style.overflowY !== ov) text.style.overflowY = ov;
+    };
+    const fit = () => { keep(); refit?.(); size(); };
+    // The field's width changes (the phone turned, the window resized): its lines measured again; the text stays as it is.
+    const field = h('div', { class: 'cfield' }, text, mirror);
+    let wide = -1;
+    if (typeof ResizeObserver === 'function') new ResizeObserver((es) => { const w = Math.round(es[0]?.contentRect?.width ?? 0); if (w && w !== wide) { wide = w; size(); } }).observe(field);
+    // Send: a photo, a file or a GIF waiting in the strip goes with the text as its caption (composeSend); else the text.
+    // The panel under the field closes either way.
     const sendBtn = ibtn('send', t('Send'), async () => {
-      const tx = text.value;
-      if (!tx.trim()) return;
+      const tx = text.value, a = AT.cur?.inline && AT.cur.C?.text === text ? AT.cur : null;
+      if (!tx.trim() && !a) return;
+      E.close();
       sendBtn.disabled = true;
-      try { await onSend(tx, () => { text.value = ''; fit(); }); } finally { sendBtn.disabled = false; }
+      try { if (a) await composeSend(a, tx); else await onSend(tx, () => { text.value = ''; fit(); }); } finally { sendBtn.disabled = false; }
     }, 'send');
     text.addEventListener('input', fit);
     text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendBtn.click?.(); } });
     // The smiley's panel (Emoji, and GIFs where a chat takes files: gif {target}) and "@gif …" above the box.
     // "@agent …" above the box too (agentInline: gif.chat names this chat for my agent).
-    const C = { text, fit, sendBtn }, E = emojiPanel(C, gif), G = gif ? gifInline(C, gif, E) : null, A = gif?.chat ? agentInline(C, gif.chat) : null;
+    // The attachment strip above the field (attStrip): with something in it the field is its caption.
+    const strip = h('div', { class: 'atstrip', role: 'group', 'aria-label': t('Attached'), hidden: true, 'data-atstrip': '' });
+    // Under it, one line for the metadata of what is attached (metaLine): removed or kept, for this send.
+    const metaRow = h('div', { class: 'atmetarow', hidden: true });
+    const C = { text, fit, sendBtn, strip, metaRow, placeholder }, E = emojiPanel(C, gif), G = gif ? gifInline(C, gif, E) : null, A = gif?.chat ? agentInline(C, gif.chat) : null;
+    C.attached = (a) => attStrip(C, a);
     refit = A?.draw ?? null;
     if (gif) void gifLists();
-    return { el: h('div', { class: 'composer' }, top, E.el, G?.el ?? null, A?.el ?? null, lead, E.btn, text, sendBtn), text, fit, sendBtn, emoji: E };
+    // The field runs from the edge to Send (the 0.1.26 screenshot: three buttons beside the box took half the row): the
+    // panel key at its start (the smiley: Emoji and GIFs; .ckey, the slot a key toggling a panel takes), the text, the
+    // attach clip (lead) at its end, as a messenger's field reads; no "/" button (the empty field says "/ for commands").
+    // The panel (E.el) opens BELOW the row, where the keyboard was (the reference: Telegram's GIF key): the field stays put.
+    const box = h('div', { class: 'cbox' }, h('span', { class: 'ckey' }, E.btn), field, lead);
+    const self = { el: h('div', { class: 'composer' }, top, G?.el ?? null, A?.el ?? null, strip, metaRow, box, sendBtn, E.el), text, fit, sendBtn, emoji: E, box, strip, metaRow, placeholder, attached: C.attached };
+    C.self = self;
+    return self;
   }
   /**
-   * The composer's one "+" (0.1.17: a file button and a camera button beside it were two): it opens a row of choices
-   * above the box (Photo, Camera, File; in a person's chat Pay with the Wallet on, and a signed message). A choice, a tap
+   * The composer's one "+" (0.1.17: a file button and a camera button beside it were two), at the field's start: it opens a
+   * row of choices above the box (Photo, Camera, File, Voice, GIFs, Commands where my agent takes them; in a person's
+   * chat Pay with the Wallet on, and a signed message). A choice, a tap
    * elsewhere or Escape closes it. → { plus, tray, set(choices) → the "+" or null when there is no choice, close }.
    */
   function plusMenu() {
@@ -2438,7 +2997,7 @@
       tray.querySelector?.('button')?.focus?.();
     };
     const esc = (ev) => { if (ev.key === 'Escape' && !tray.hidden) { M.close(); M.plus.focus?.(); } };
-    M.plus = ibtn('plus', t('Attach'), () => (tray.hidden ? open() : M.close()));
+    M.plus = ibtn('clip', t('Attach'), () => (tray.hidden ? open() : M.close()));
     M.plus.setAttribute('aria-expanded', 'false');
     M.plus.addEventListener('keydown', esc);
     tray.addEventListener('keydown', esc);
@@ -2498,22 +3057,55 @@
   function pay(did) {
     if (walletOn()) void go('pay', did);
   }
-  screen('chat', {}, (did) => {
-    // The name: my agent's page (its settings) for an own agent, else the chat settings (the gear of 0.1.23 opened the same page: gone).
-    const who = h('button', { type: 'button', class: 'who', onclick: () => void (ownAgent(contactBy(did)) ? openAgent(did) : go('chat-info', did)) });
+  // ---- A topic's lines in a chat (UI-API.md "Topics": label sigelo-topic/0, topic_card): made, renamed, closed, reopened,
+  // deleted on their side, refused; drawn from the card in this page's language, never from the line's English. A proposal
+  // (their hosted agent asks for a topic) is a card in General with Create and No while it is asked.
+  function topicSaid(m, c) {
+    const k = m.topic_card, me = m.dir === 'out', name = c.name, v = k.name ?? '';
+    switch (k.do) {
+      case 'new': return me ? t('You made this topic') : t('{name} made this topic', { name });
+      case 'set': return k.name !== undefined ? (me ? t('You renamed it to {v}', { v }) : t('{name} renamed it to {v}', { name, v })) : me ? t('You changed its emoji') : t('{name} changed its emoji', { name });
+      case 'close': return me ? t('You closed this topic') : t('{name} closed this topic', { name });
+      case 'open': return me ? t('You reopened this topic') : t('{name} reopened this topic', { name });
+      case 'delete': return t('{name} deleted this topic on their side. Yours is closed: delete it in its settings.', { name });
+      case 'decline': return k.why === 'no' ? (me ? t('You said No to the topic {v}', { v }) : t('{name} said No to the topic {v}', { name, v }))
+        : k.why === 'cap' ? t('{name}\'s app takes no more topics: what you write here reaches their General chat.', { name }) : t('{name}\'s app could not read this topic.', { name });
+      case 'cap': return t('{name} made too many topics: their new ones land here in General.', { name });
+      // Past 50 open topics of mine with them (no cap on mine: design/topics.md §3), said once in General.
+      case 'long': return t('{n} open topics with {name}: the list is getting long. Close the ones that are done; a closed topic keeps its messages.', { n: String(k.n ?? ''), name });
+      default: return String(m.text ?? '');
+    }
+  }
+  function topicCard(m, c) {
+    const k = m.topic_card;
+    if (k.do !== 'propose') return h('div', { class: 'tline', 'data-topic-line': k.do, 'data-n': String(m.n) }, h('span', null, topicSaid(m, c)), h('span', { class: 'meta' }, hhmm(m.at)));
+    const asked = k.state === 'asked';
+    const answer = (accept) => act(() => backend.call('POST', '/api/topics/answer', { contact: c.did, topic: k.id, accept }), () => { S.msgsSeq = -1; toast(accept ? t('Topic made: {v}', { v: topicSay(k) }) : t('You said No')); });
+    return h('div', { class: `msg in prompt${asked ? '' : ' done'}`, 'data-proposal': k.id, 'data-n': String(m.n) },
+      h('b', null, t('{name} proposes a topic', { name: c.name })), h('div', { class: 'tprop' }, topicMark(k), ' ', h('span', null, k.name)),
+      k.folder ? h('small', { class: 'mono' }, t('In {v}', { v: tilde(k.folder, c.host?.session?.home) })) : null,
+      asked ? h('div', { class: 'btns' }, btn(t('Create'), () => answer(true), { kind: 'pri' }), btn(t('No'), () => answer(false)))
+        : h('p', { class: 'help', 'data-state': k.state }, k.state === 'made' ? t('Created') : t('You said No')),
+      h('span', { class: 'meta' }, hhmm(m.at)));
+  }
+  screen('chat', {}, (arg) => {
+    // A contact's General (arg: its DID) or one of its topics (did#id, design/topics.md §4): every call names the topic.
+    const [did, tid] = splitChat(arg), key = chatArg(did, tid), tgt = { to: did, ...(tid && { topic: tid }) }, inTopic = tid ? { topic: tid } : {};
+    // The name: in a topic its settings; else my agent's page (its settings) for an own agent, else the chat settings (the gear
+    // of 0.1.23 opened the same page: gone). The picture inside it: the contact's topic list (its own tap, not the name's).
+    const who = h('button', { type: 'button', class: 'who', onclick: () => void (tid ? go('topic-info', key) : ownAgent(contactBy(did)) ? openAgent(did) : go('chat-info', did)) });
     const alerts = h('div'), thread = h('div', { class: 'thread' });
     const mine = () => kindOf(contactBy(did) ?? {}) === 'agent' && workerOf(did);
-    const T = seenTrack(did, false);
-    S.leave = () => { fileSweep(true); T.stop(); };   // the received pictures' thumbnails let go with the chat; its reading stops
+    const T = seenTrack(key, false);
+    S.leave = () => { fileSweep(true); T.stop(); stripLeave(C); };   // the received pictures' thumbnails let go with the chat; its reading stops; its strip's files too
     const lead = h('span'), M = plusMenu(), RQ = quoteBar(), K = cmdList();
-    if (replyBack('chat', did)) RQ.set(replyBack('chat', did));   // back from the compose screen by Cancel: the reply still pending
-    const C = composer(t('Message'), (tx, clear) => act(() => backend.call('POST', '/api/send', { to: did, text: tx, ...(RQ.get() && { re: RQ.get().n }) }), () => { clear(); RQ.set(null); S.msgsSeq = -1; K.show(null); }), lead, [RQ.el, M.tray, K.el], `c:${did}`, { target: { to: did }, chat: () => contactBy(did)?.name });
+    if (replyBack('chat', key)) RQ.set(replyBack('chat', key));   // back from the compose screen by Cancel: the reply still pending
+    const C = composer(t('Message'), (tx, clear) => act(() => backend.call('POST', '/api/send', { to: did, text: tx, ...(RQ.get() && { re: RQ.get().n }), ...inTopic }), () => { clear(); RQ.set(null); S.msgsSeq = -1; K.show(null); }), lead, [RQ.el, M.tray, K.el], `c:${key}`, { target: tgt, chat: () => contactBy(did)?.name });
     K.bind(C, () => contactBy(did)?.host?.commands);
-    // The "/" beside "+" for my agent that takes commands (UX review 4, mockup 04); the first time, one line under the box.
-    const slash = h('button', { type: 'button', class: 'ib slash', 'aria-label': t('Commands'), title: t('Commands'), onclick: () => K.all(t('Commands {v} takes', { v: contactBy(did)?.name ?? 'it' })) }, '/');
-    const hint = h('p', { class: 'help cmdhint', 'data-cmd-hint': '', hidden: true });
-    K.opened = () => { if (prefs.get('cmd-hint') === null) { prefs.set('cmd-hint', '1'); hint.hidden = true; } };
-    C.el.append(hint);
+    CMP.cur = { target: tgt, C };
+    // My agent's commands (UX review 4): "/" typed first lists them above the box, filtered as typed, gone with the "/";
+    // "+" → Commands lists all. No "/" button: the empty box says it ("Message · / for commands", one line).
+    const allCmds = () => K.all(t('Commands {v} takes', { v: contactBy(did)?.name ?? 'it' }));
     const J = jumpLatest();
     C.el.append(J.el);
     T.jump = J;
@@ -2522,9 +3114,18 @@
     const payBtn = tbtn(t('Pay'), () => pay(did)), payAt = h('span', null, walletOn() ? payBtn : null);
     // Call: only a person online, from a page that can call.
     const callBtn = ibtn('phone', t('Call'), () => void callStart(did)), callAt = h('span', null, callable(contactBy(did)) ? callBtn : null);
-    mount(page({ who, actions: [callAt, ibtn('search', t('Search this chat'), () => go('search', { contact: did })), payAt], body: [heading, alerts, thread], after: C.el }));
-    bannerHide(tagOfChat(did)); N.count.delete(tagOfChat(did));   // its banner, its count said anew; its notification goes once what it says was seen (Read as seen)
-    prefs.set(deletedKey(did), null);   // a deleted chat opened again: a new one, in Chats again
+    // More (the header's last): Chat settings and Block or Unblock, one tap from the chat.
+    const moreSheet = () => { const c = contactBy(did); if (!c) return; sheet({ title: c.name, body: [list(
+      row({ compact: true, start: icon('gear'), title: t('Chat settings'), chev: true, onclick: () => closeSheet().then(() => (tid ? go('topic-info', key) : ownAgent(c) ? openAgent(did) : go('chat-info', did))) }),
+      blockRow(c, (f) => () => closeSheet().then(f)))] }); };
+    const moreBtn = h('button', { type: 'button', class: 'ib', 'aria-label': t('More'), title: t('More'), 'aria-haspopup': 'dialog', 'data-chat-menu': did, onclick: moreSheet }, icon('more'));
+    // Blocked (POST /api/block): the composer gives way to one line and Unblock; the chat stays readable.
+    const blockBar = h('div', { class: 'blockbar', hidden: true, 'data-blocked-bar': did });
+    mount(page({ who, actions: [callAt, ibtn('search', tid ? t('Search this topic') : t('Search this chat'), () => go('search', { contact: did, ...inTopic })), payAt, moreBtn], body: [heading, alerts, thread], after: [C.el, blockBar] }));
+    bannerHide(tagOfChat(did, tid)); N.count.delete(tagOfChat(did, tid));   // its banner, its count said anew; its notification goes once what it says was seen (Read as seen)
+    if (!tid) prefs.set(deletedKey(did), null);   // a deleted chat opened again: a new one, in Chats again
+    // The picture in the header: the contact's topic list (design/topics.md §4), from General and from a topic.
+    const toTopics = (ev) => { ev?.stopPropagation?.(); ev?.preventDefault?.(); void go('topics', did); };
     let first = true;
     const asked = new Map();   // a payment request answered in this chat: what it says after (the mock's "Done. scout was told.")
     const answered = new Map();   // an approval or question answered here (n → the text sent), until the history shows it
@@ -2532,9 +3133,17 @@
     let expAt = null;   // the redraw when the next live approval runs out (its buttons go then, not at the next message)
     const folds = new Map();   // the progress rows opened here (progressFold's key → open)
     return async () => {
-      const c = contactBy(did);
+      const c = contactBy(did), tp = topicBy(c, tid);
       await workersNow();
       if (!c) { put(who, h('span', { class: 'mid' }, h('b', null, t('Gone')))); put(alerts, h('div', { class: 'card' }, h('p', null, t('Not a contact any more (forgotten).')))); return; }
+      // A topic gone (deleted here or on another device): said, nothing to write in.
+      if (tid && !tp) { put(who, h('span', { class: 'mid' }, h('b', null, c.name), h('small', null, t('This topic is gone.')))); put(alerts, h('div', { class: 'card', 'data-topic-gone': '' }, h('p', null, t('This topic is gone.')), h('div', { class: 'btns' }, btn(t('Topics'), () => go('topics', did))))); C.el.hidden = true; put(thread); return; }
+      // A closed topic: read-only for both; the composer gives way to Reopen.
+      const shut = tp?.state === 'closed', blocked = c.blocked === true;
+      C.el.hidden = shut || blocked;
+      blockBar.hidden = !blocked;
+      if (blocked && !blockBar.firstChild) put(blockBar, h('p', { role: 'status' }, t('You blocked {name}. Unblock to write.', { name: c.name })), btn(t('Unblock'), () => unblock(c), { kind: 'pri' }));
+      else if (!blocked && blockBar.firstChild) put(blockBar);
       // My hosted ACP agent, online: whether the agent itself runs beside it ("online · ready").
       const st = c.online === true && ownAgent(c) ? agentState(c) : null, seen = [presenceText(c), st?.[0]].filter(Boolean).join(' · ');
       const w = mine(), k = kindOf(c);
@@ -2543,18 +3152,34 @@
       if (callable(c) !== callAt.contains(callBtn)) put(callAt, callable(c) ? callBtn : null);
       // Under the name: "your agent", else "agent" or "support desk" for one (UI-API.md "Kinds"), then presence.
       const label = w ? t('your agent') : k === 'agent' ? kindWord(c).toLowerCase() : '';
-      put(who, avatar(k, c.name, null, c.did), h('span', { class: 'mid' }, h('b', null, c.name, bellOff(c)), h('small', { class: c.online ? 'ok' : null, 'data-kind': label || null }, [label, seen].filter(Boolean).join(' · '))));
+      const pic = avatar(k, c.name, null, c.did);
+      pic.addEventListener('click', toTopics);
+      pic.setAttribute('data-topics-pic', did);
+      // In a topic: the contact's name, the topic's under it, a tap on it its settings.
+      // Its host's busy mark for this topic (UI-API.md "Topics": the mark names it): the wheel beside its name, not General's.
+      put(who, pic, tp ? h('span', { class: 'mid' }, h('b', null, c.name, bellOff(asChat(c, tp))), h('small', { 'data-topic-name': tp.id }, topicMark(tp), ' ', tp.name, shut ? ` · ${t('closed')}` : ''),
+        tp.busy ? h('small', { 'data-topic-busy': tp.id }, busyLine(asChat(c, tp))) : null)
+        : h('span', { class: 'mid' }, h('b', null, c.name, bellOff(c)), h('small', { class: c.online ? 'ok' : null, 'data-kind': label || null }, [label, seen].filter(Boolean).join(' · '))));
       const ts = await transferSettingsNow();
       // My agent's chat: its settings first, then the "+" (photos and files only: its allowance is paid on its own screen).
       const cmds = ownAgent(c) ? c.host?.commands ?? [] : [];
-      put(lead, M.set([...fileChoices({ to: did }, c.name, ts, !w),
+      put(lead, M.set([...fileChoices(tgt, c.name, ts, !w), ['gif', t('GIFs'), () => C.emoji.open('gif')], cmds.length ? ['slash', t('Commands'), allCmds] : null,
         !w && walletOn() ? ['coin', t('Pay'), () => pay(did)] : null, !w ? ['pen', t('Signed message'), () => go('sign', { to: did })] : null,
         // A seller whose listings this device fetched: order from them (market-seller → an entry → Order).
-        !w && marketOn() && sellers()[did] ? ['bag', t('Their listings'), () => go('market-seller', { ask: sellers()[did].ask, did })] : null]), cmds.length ? slash : null);
-      hint.hidden = !cmds.length || prefs.get('cmd-hint') !== null;
-      if (!hint.hidden) hint.textContent = t('{safeText} takes commands: tap / to see them', { safeText: safeText(c.name) });
-      C.text.placeholder = w ? t('Message {name}', { name: c.name }) : t('Message');
+        !w && marketOn() && sellers()[did] ? ['bag', t('Their listings'), () => go('market-seller', { ask: sellers()[did].ask, did })] : null]));
+      // With files waiting in the strip the field is their caption (attStrip says so); else "Message".
+      C.placeholder = cmds.length ? t('Message · / for commands') : t('Message');
+      const ph = AT.cur?.inline && AT.cur.C === C && AT.cur.items.length ? t('Caption') : C.placeholder;
+      if (C.text.getAttribute('placeholder') !== ph) C.text.setAttribute('placeholder', ph);
       const al = [noteCard()];
+      // My hosted agent says it is not signed in on its computer (its caps' session.login: after a restart, a login expired): the
+      // Sign in here, one tap from the chat its message opened (HOSTING.md "Survives a reboot"); signing in: Enter the code. Not on a
+      // phone controlling a computer's page (its agents' settings stay there): the message's "login" works from any.
+      const lg = ownAgent(c) && c.online !== false && !remoteHere() ? c.host?.session?.login : null;
+      if (lg?.here && (lg.state === 'signed_out' || lg.state === 'signing_in')) {
+        const [lt, , verb] = LOGIN_ROW[lg.state](lg);
+        al.push(h('div', { class: 'card warn', 'data-login-card': lg.state }, h('p', null, lt), h('div', { class: 'btns' }, btn(verb, () => loginSheet(did, false), { kind: 'pri' }))));
+      }
       // My agent's payment requests (the mock's chat-scout): in its chat, Allow once or Decline; the request screen has the details.
       if (w) {
         if (S.keeper?.state !== 'elsewhere') await keeperNow().catch(() => null);
@@ -2573,23 +3198,26 @@
       else if (c.status === 'waiting') al.push(h('div', { class: 'card' }, h('p', null, t('Waiting for their side: messages go once their keys come.'))));
       if (c.not_collected) al.push(h('div', { class: 'card' }, h('p', null, t('Not collected yet: their side has not been online since.')), h('div', { class: 'btns' }, btn(t('Retry now'), () => act(() => backend.call('POST', '/api/sync'))))));
       if (!c.words_checked && c.words && !c.local) al.push(h('div', { class: 'card warn' }, h('p', null, t('Compare four words with them to know it\'s really them.')), h('div', { class: 'btns' }, btn(t('Compare four words'), () => go('compare', did), { kind: 'pri' }))));
+      if (tp && tp.by === 'me' && olderApp(c)) al.push(h('div', { class: 'card' }, olderLine(c)));
+      if (shut) al.push(h('div', { class: 'card', 'data-topic-closed': tp.id }, h('p', null, t('This topic is closed: read-only for both of you.')), h('div', { class: 'btns' }, btn(t('Reopen'), () => topicDo(did, tid, 'reopen'), { kind: 'pri' }))));
       put(alerts, ...al.filter(Boolean));
       // Again when the history moved, their seen receipt did (the ticks), or their busy mark or its count (the wheel).
       // A photo's full file moves on its own: its state in the mark too.
       const tl = S.photosHere ? await transfersNow() : null;
-      const mark = `${S.snap.seq} ${c.seen_upto ?? ''} ${c.busy ? `busy ${c.busy_n ?? 1}` : ''} ${tl ? photoMark(tl) : ''}`;
+      const bc = tid ? asChat(c, tp) : c, busy = bc.busy === true, seenUp = tid ? tp.seen_upto : c.seen_upto;
+      const mark = `${S.snap.seq} ${seenUp ?? ''} ${busy ? `busy ${bc.busy_n ?? 1}` : ''} ${tl ? photoMark(tl) : ''}`;
       // Not seen (the app in the background, the small window, locked): nothing is read (Read as seen) and the history is not
       // drawn. Its notification stays until its messages are seen; drawn then, and what is on the screen read then.
       T.flush();
       if (!pageSeen()) return;
       if (mark === S.msgsSeq) return;
       S.msgsSeq = mark;
-      const r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(did)}&peek=1`).catch(() => null);
+      const r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(did)}&peek=1${tid ? `&topic=${tid}` : ''}`).catch(() => null);
       if (!r) return;
       S.photosHere = r.messages.some((m) => m.photo || m.voice || m.file);
       const recs = S.photosHere ? tl ?? await transfersNow() : null;
       const theirs = (m) => m.dir === 'in' && !isProg(m) && (!m.call || m.call.state === 'missed');
-      const U = unseenIn(did, r, first, (m) => m.n, theirs);
+      const U = unseenIn(key, r, first, (m) => m.n, theirs);
       T.draw(r.messages, r.unread_from, (m) => m.n, theirs);
       T.mark(U.mark);
       const runs = progressRuns(r.messages);
@@ -2601,7 +3229,7 @@
       // bubble was a role=button, whose text a reader takes as one label.) A tap with a selection, then or as the finger
       // came down, keeps the selection; the time is the button a keyboard or a screen reader reaches.
       const selNow = () => String(globalThis.getSelection?.() ?? '') !== '';
-      const check = (m) => (ev) => (selNow() || ev?.currentTarget?.selAtDown ? undefined : go('signed', { did, n: m.n }));
+      const check = (m) => (ev) => (selNow() || ev?.currentTarget?.selAtDown ? undefined : go('signed', { did, n: m.n, ...inTopic }));
       const tapOf = (m) => ({ onclick: check(m), onpointerdown: (ev) => { if (ev?.currentTarget) ev.currentTarget.selAtDown = selNow(); } });
       // A payment of mine told in this chat (UI-API.md "Wallet": `pay` on my message): shown as the payment, its state from History.
       const payState = (p) => { const tx = S.hist?.entries?.find((x) => x.txid === p.txid); return tx ? (txStatus(tx) ?? t('confirmed')) : t('sent'); };
@@ -2627,7 +3255,7 @@
         const gone = (x) => x === null && !!a && a.exp <= relayNow();
         const send = (text) => {
           if (answered.has(m.n) || closed.has(m.n) || gone(answered.get(m.n) ?? null)) { S.msgsSeq = -1; return refresh(); }
-          return act(() => backend.call('POST', '/api/send', { to: did, text, re: m.n }), () => { answered.set(m.n, text); S.msgsSeq = -1; });
+          return act(() => backend.call('POST', '/api/send', { to: did, text, re: m.n, ...inTopic }), () => { answered.set(m.n, text); S.msgsSeq = -1; });
         };
         const done = said !== null || gone(said);
         if (done) closed.add(m.n); else closed.delete(m.n);
@@ -2640,46 +3268,60 @@
         } else end = said !== null ? h('p', { class: 'help', 'data-state': '' }, t('Answered: {v}', { v: String(said).split('\n')[0].slice(0, 120) })) : q.options ? h('div', { class: 'btns' }, q.options.map((o) => btn(o, () => send(o)))) : null;
         return h('div', { class: `msg in prompt${done ? ' done' : ''}`, 'data-prompt': String(m.n) }, a ? [h('b', null, a.tool), msgText(a.summary, 'div', false)] : msgText(q.question), end, h('span', { class: 'meta' }, hhmm(m.at)));
       };
-      const pick = (m) => () => { RQ.set({ n: m.n, who: m.dir === 'out' ? t('You') : c.name, text: mediaWord(m) ?? String(m.text).split('\n')[0].slice(0, 120) }); C.text.focus?.(); };
+      const pick = (m) => () => { RQ.set({ n: m.n, who: m.dir === 'out' ? t('You') : c.name, text: mediaWord(m) ?? String(m.text).split('\n')[0].slice(0, 120), ...(m.photo?.data && { pic: m.photo }) }); C.text.focus?.(); };
       // A reply's quote in its bubble; a photo, a voice message or a file sent as a reply carries its own (replyCarriers).
       const quoteOf = (re) => (re ? quoteIn(re.dir === 'out' ? t('You') : c.name, reWord(re), re.n === null ? null : ['data-n', String(re.n)]) : null);
       const CR = replyCarriers(r.messages);
       // Held, a photo, a voice message or a file: Reply first, then what each offers.
-      const media = (m, el, x = null) => holdOf(el, () => chatMsgSheet(m, c.name, pick(m), x));
+      const media = (m, el, x = null) => msgHold(el, m, c.name, pick(m), x);
       // A call's line ("Call · 4:12", "Missed call", "Declined"): local, never sent; no audio kept.
       const callLine = (m) => h('div', { class: `callline ${m.dir}${m.call.state === 'missed' ? ' missed' : ''}`, 'data-call': m.call.state }, icon('phone'), h('span', null, m.text), h('span', { class: 'meta' }, hhmm(m.at)));
       // Orders, invoices, agreements here (dealCard): their live state, one call.
       const DV = r.messages.some((m) => m.deal) ? await dealsOf(did) : null;
       FV.gen += 1;
-      put(thread, r.messages.length ? threadOf(r.messages, (m) => CR.lines.has(m.n) ? null : isProg(m) ? (runs.get(m.n).first === m.n ? progressFold(runs.get(m.n), folds) : null) : m.call ? callLine(m) : m.both ? bothLine(m, c) : m.again ? againCard(m, c) : m.freed ? media(m, freedBubble(m, did, c.name)) : m.deal ? dealCard(m, c, DV, r.messages) : (m.approval || m.question) && c.tier === 'own' ? promptBubble(m) : m.pay ? payBubble(m) : m.statement ? stBubble(m) : m.photo ? media(m, photoBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.voice ? media(m, voiceBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.file ? fileBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)), pick(m)) : replyable(holdOf(h('div', { class: `msg ${m.dir}`, 'data-n': String(m.n), ...(m.dir === 'in' && tapOf(m)) },
+      put(thread, r.messages.length ? threadOf(r.messages, (m) => CR.lines.has(m.n) ? null : m.topic_card ? topicCard(m, c) : isProg(m) ? (runs.get(m.n).first === m.n ? progressFold(runs.get(m.n), folds) : null) : m.call ? callLine(m) : m.both ? bothLine(m, c) : m.again ? againCard(m, c) : m.freed ? media(m, freedBubble(m, did, c.name)) : m.deal ? dealCard(m, c, DV, r.messages) : (m.approval || m.question) && c.tier === 'own' ? promptBubble(m) : m.pay ? payBubble(m) : m.statement ? stBubble(m) : m.photo ? media(m, photoBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.voice ? media(m, voiceBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.file ? fileBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)), pick(m)) : replyable(holdOf(h('div', { class: `msg ${m.dir}`, 'data-n': String(m.n), ...(m.dir === 'in' && tapOf(m)) },
         quoteOf(m.re),
         m.fwd ? fwdTag() : null,
         m.label && m.label !== 'sigelo-file/0' && !m.re && !m.fwd ? h('span', { class: 'who' }, m.label) : null,
         m.label === 'sigelo-file/0' ? fileText(m.text) : m.redacted === 'login_code' ? msgText(t('(login code, used)')) : msgText(m.text),
         m.link ? h('span', { class: 'help' }, t('Introduced: {purpose}', { purpose: m.link.purpose })) : null,
-        m.dir === 'in' ? h('button', { type: 'button', class: 'meta', 'aria-label': t('{time}. Check who signed it', { time: hhmm(m.at) }), onclick: (ev) => { ev?.stopPropagation?.(); void go('signed', { did, n: m.n }); } }, hhmm(m.at))
-          : h('span', { class: 'meta' }, hhmm(m.at), ticks(m))), () => chatMsgSheet(m, c.name, pick(m), m.label === 'sigelo-file/0' ? null : carried(m.text, null))), pick(m)), U.mark, U.at, T.track) : h('span', { class: 'day' }, t('No messages yet. Say hello.')), c.busy ? busyBubble(c) : null);
+        m.dir === 'in' ? h('button', { type: 'button', class: 'meta', 'aria-label': t('{time}. Check who signed it', { time: hhmm(m.at) }), onclick: (ev) => { ev?.stopPropagation?.(); void go('signed', { did, n: m.n, ...inTopic }); } }, hhmm(m.at))
+          : h('span', { class: 'meta' }, hhmm(m.at), ticks(m))), () => chatMsgSheet(m, c.name, pick(m), m.label === 'sigelo-file/0' ? null : carried(m.text, null)), selOfChat(m, c.name, m.label === 'sigelo-file/0' ? null : carried(m.text, null))), pick(m)), U.mark, U.at, T.track) : h('span', { class: 'day' }, tid ? t('No messages in this topic yet.') : t('No messages yet. Say hello.')), busy ? busyBubble(bc) : null);
       fileSweep();
       clearTimeout(expAt); expAt = null;
-      if (soonest !== Infinity) expAt = setTimeout(() => { expAt = null; if (top()?.view === 'chat' && top()?.arg === did) { S.msgsSeq = -1; void refresh(); } }, Math.min(2 ** 31 - 1, Math.max(0, (soonest - relayNow()) * 1000) + 250));
+      if (soonest !== Infinity) expAt = setTimeout(() => { expAt = null; if (top()?.view === 'chat' && top()?.arg === arg) { S.msgsSeq = -1; void refresh(); } }, Math.min(2 ** 31 - 1, Math.max(0, (soonest - relayNow()) * 1000) + 250));
       if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
-      seekIn(did, thread);
+      seekIn(key, thread);
       anchorHere(thread);
       J.saw(r.messages.filter((m) => m.dir === 'in' && !isProg(m)).map((m) => m.n), end && !U.open && !again);
       T.flush();
     };
   });
 
+  // The Signed form fold of a Signed message screen (UI-API.md "Signed messages"): the message as its sender signed it, in the
+  // form Check a message takes (GET /api/signed, q: contact and n, or group and mid), with Copy and Share…; folded at first.
+  // None kept (a photo, a file of a contact's, one from before): said so, plainly.
+  function signedFold(q) {
+    const inner = h('div', { class: 'stack' }, h('p', { class: 'help' }, t('Loading…')));
+    const el = h('details', { class: 'more', 'data-signed-form': '' }, h('summary', null, t('Signed form')), inner);
+    backend.call('GET', `/api/signed?${q}`).then((r) => {
+      put(inner, h('p', { class: 'help' }, t('Give this to someone else: in the sigelo app, Check a signed message shows who signed it, when, and that it was not changed.')),
+        h('p', { class: 'mono card wrap', 'data-signed-text': '' }, r.form),
+        h('div', { class: 'btns' }, btn(t('Copy'), () => copy(r.form), { ic: 'copy' }), btn(t('Share…'), () => share(r.form), { ic: 'send' })));
+    }, (e) => put(inner, h('p', { class: 'help', 'data-signed-none': '' }, e?.check === 'signed_none' ? t('No signed form kept for this message: a photo, a voice message or a file, a deleted one, or one from before signed forms were kept.') : plain(e))));
+    return el;
+  }
+  const shortDid = (d) => (String(d).length > 26 ? `${String(d).slice(0, 16)}…${String(d).slice(-6)}` : String(d));
   // Signed message (the mock's verify-result): who signed a message of theirs, from what the carrier checked on arrival
   // (the envelope's signature, by the key their chain ends at) and the four words compared. arg: {did, n}.
   screen('signed', {}, (arg) => {
     const body = h('div', { class: 'pad stack' });
     mount(page({ title: t('Signed message'), body: [body] }));
-    let r = null;
+    let r = null, F = null;
     return async () => {
       const c = contactBy(arg?.did);
       if (!c) { put(body, empty(t('Not a contact'), t('It was forgotten.'))); return; }
-      if (!r) r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(c.did)}&peek=1`).catch((e) => ({ error: e }));
+      if (!r) r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(c.did)}&peek=1${arg.topic ? `&topic=${arg.topic}` : ''}`).catch((e) => ({ error: e }));
       const m = r.messages?.find((x) => x.n === arg.n && x.dir === 'in');
       if (!m) { put(body, inlineError(r.error), empty(t('Not here any more'), t('This message was cleared from this device.'))); return; }
       const tx = m.iat ?? m.at, at = new Date(tx * 1000).toLocaleString(L10N.locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -2691,6 +3333,36 @@
         h('div', { class: 'list' }, kv(t('Signed'), at), kv(t('By'), [c.name, c.words ? ` · ${words4(c.words).join(' ')}` : ''].join(''))),
         h('div', { class: 'card' }, m.label === 'sigelo-file/0' ? fileText(m.text) : msgText(m.text, 'p', false)),
         m.label === 'sigelo-file/0' ? null : btn(t('Copy the text'), () => copy(safeText(String(m.text).replace(/\r\n?/g, '\n'))), { kind: 'ghost' }),
+        F ??= signedFold(`contact=${encodeURIComponent(c.did)}&n=${m.n}`),
+        btn(t('Check another message'), () => go('check')));
+    };
+  });
+  // A home group's message signed (as a person's chat: the time of a message opens it): who signed it, under the chain the
+  // member is in the group by, checked as it came (group2.mjs: every row the app keeps passed it; mine: signed here). A member
+  // who is a contact too: their four words, compared or not; one who is not: said so. arg: {gid, mid}.
+  screen('gsigned', {}, (arg) => {
+    const body = h('div', { class: 'pad stack' });
+    mount(page({ title: t('Signed message'), body: [body] }));
+    let r = null, F = null;
+    return async () => {
+      await groupsNow();
+      const g = groupBy(arg?.gid);
+      if (!r) r = await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(arg?.gid ?? '')}&peek=1`).catch((e) => ({ error: e }));
+      const m = r.messages?.find((x) => x.mid === arg.mid);
+      if (!g || !m || m.deleted) { put(body, inlineError(r.error), empty(t('Not here any more'), t('This message was deleted or cleared from this device.'))); return; }
+      const at = new Date(m.at * 1000).toLocaleString(L10N.locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const kv = (k, v) => h('div', { class: 'kv' }, h('span', null, k), h('span', null, v));
+      const c = m.mine ? null : contactBy(m.from), words = m.mine ? words4(myWords()).join(' ') : c?.words ? words4(c.words).join(' ') : '';
+      const what = m.mine ? t('Not changed since you signed it.')
+        : c ? (c.words_checked ? t('Their four words match the ones you compared. Not changed since they signed it.') : t('Not changed since they signed it. Compare four words with them to know the key is theirs.'))
+          : t('A member of {group}, not a contact: their four words are not known here. Not changed since they signed it.', { group: g.name });
+      const text = m.poll ? m.poll.question : m.file ? [m.file.name, m.file.only ? null : m.text].filter(Boolean).join('\n') : String(m.text ?? '');
+      put(body, h('div', { class: 'card soft', 'data-gsigned': m.mid }, h('p', { class: 'ok big-ok' }, m.mine ? t('✓ Signed by you') : t('✓ Signed by {name}', { name: m.name })), h('p', { class: 'help' }, what)),
+        m.mine || !c?.words || c.words_checked || c.local ? null : btn(t('Compare four words'), () => go('compare', c.did), { kind: 'pri' }),
+        h('div', { class: 'list' }, kv(t('Signed'), at), kv(t('By'), [m.mine ? t('You') : m.name, words ? ` · ${words}` : ''].join('')), kv(t('In'), g.name)),
+        h('div', { class: 'card' }, m.file ? [h('p', null, h('b', null, m.file.name)), m.file.only || !m.text ? null : msgText(m.text, 'p', false)] : msgText(text, 'p', false)),
+        text.trim() ? btn(t('Copy the text'), () => copy(safeText(text.replace(/\r\n?/g, '\n'))), { kind: 'ghost' }) : null,
+        F ??= signedFold(`group=${encodeURIComponent(g.gid)}&mid=${encodeURIComponent(m.mid)}`),
         btn(t('Check another message'), () => go('check')));
     };
   });
@@ -2707,21 +3379,20 @@
   }
   // ---- A chat's browser (UI-API.md "Browse"), under a contact's or a group's page: tabs that scroll sideways over what this
   // device holds of that chat. Media (a grid of 3: photos, picture and video files), Files (with the transfers on their way),
-  // Voice, Links (the address only: nothing fetched), Pinned (a home group's), Groups (in common with a contact). A tab asks
+  // Voice, Links (the address only: nothing fetched), Pinned (a home group's). A tab asks
   // GET /api/browse when it first opens (the counts of all come with it), again once the chat moved; Load older pages back.
-  const BTABS = [['media', t.k('Media')], ['files', t.k('Files')], ['voice', t.k('Voice')], ['links', t.k('Links')], ['pinned', t.k('Pinned')], ['groups', t.k('Groups')]];
-  const BEMPTY = { media: t.k('No photos or videos yet.'), files: t.k('No files yet.'), voice: t.k('No voice messages yet.'), links: t.k('No links yet.'), pinned: t.k('Nothing pinned yet.'), groups: t.k('No groups in common.') };
+  const BTABS = [['media', t.k('Media')], ['files', t.k('Files')], ['voice', t.k('Voice')], ['links', t.k('Links')], ['pinned', t.k('Pinned')]];
+  const BEMPTY = { media: t.k('No photos or videos yet.'), files: t.k('No files yet.'), voice: t.k('No voice messages yet.'), links: t.k('No links yet.'), pinned: t.k('Nothing pinned yet.') };
   const BTHUMBS = 24;   // without IntersectionObserver: the newest picture files read for a thumbnail; the rest show their name
   const VIDEO_RE = /\.(mp4|m4v|webm|mov|mkv|3gp)$/i;
   const JOIN_RE = GRP_LINK;
   /** o: { did } (a contact) or { gid, pins } (a group; pins: a home group's Pinned tab). → { el() }: the browser, drawn anew. */
   function browser(o) {
-    const q = o.did ? `contact=${encodeURIComponent(o.did)}` : `group=${encodeURIComponent(o.gid)}`, keys = BTABS.map(([k]) => k).filter((k) => (k === 'groups' ? Boolean(o.did) : k === 'pinned' ? Boolean(o.pins) : true));
+    const q = o.did ? `contact=${encodeURIComponent(o.did)}` : `group=${encodeURIComponent(o.gid)}`, keys = BTABS.map(([k]) => k).filter((k) => (k === 'pinned' ? Boolean(o.pins) : true));
     const st = { tab: keys[0], counts: {}, T: new Map(), L: null };
     const bar = h('div', { class: 'btabs', role: 'tablist', 'aria-label': t('In this chat') }), panel = h('div', { class: 'bpanel', role: 'tabpanel', id: `bp-${o.did ?? o.gid}` });
     const el = h('div', { class: 'browse', 'data-browse': o.did ?? o.gid }, bar, panel);
     const mark = () => (o.did ? `${S.snap?.seq ?? ''}` : `${S.snap?.chats?.rev ?? ''}`);
-    const common = () => (S.groups?.groups ?? []).filter((g) => g.members?.some((m) => m.did === o.did && !m.me));
     const btns = new Map(keys.map((k) => [k, h('button', { type: 'button', role: 'tab', id: `${panel.id}-${k}`, 'data-btab': k, 'aria-controls': panel.id, onclick: () => pick(k) })]));
     const pick = (k) => { st.tab = k; drawBar(); btns.get(k).scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); load(k); drawPanel(); };
     // Left and Right (Home, End) move between the tabs, as a tab list does.
@@ -2734,7 +3405,7 @@
     });
     function drawBar() {
       for (const [k, b] of btns) {
-        const n = k === 'groups' ? common().length : st.counts[k];
+        const n = st.counts[k];
         put(b, t(BTABS.find(([x]) => x === k)[1]), Number.isInteger(n) ? [' ', h('span', { class: 'bn' }, String(n))] : null);
         b.setAttribute('aria-selected', k === st.tab ? 'true' : 'false');
         b.setAttribute('tabindex', k === st.tab ? '0' : '-1');
@@ -2742,7 +3413,6 @@
       put(bar, [...btns.values()]);
     }
     async function load(k, older = false) {
-      if (k === 'groups') return;
       const tx = st.T.get(k);
       if (tx?.busy || (tx && !older && tx.mark === mark())) return;
       const m = mark(), was = tx ?? { items: [], older: null, pages: 0 };
@@ -2827,11 +3497,9 @@
       onclick: (ev) => { if (JOIN_RE.test(m.url)) { ev.preventDefault?.(); void go('group-join', { code: m.url }); } } },
     h('span', { class: 'av ft', 'aria-hidden': 'true' }, icon('link')), h('span', { class: 'mid' }, h('b', null, m.host), h('small', null, h('span', { class: 'line' }, m.url))), h('span', { class: 'end' }, when(m.at)));
     const pinRow = (m) => row({ compact: true, start: icon('pin'), title: by(m) || t('A member'), sub: m.text, end: when(m.at), attrs: { 'data-bpin': m.mid }, onclick: () => openHit({ kind: 'group', chat: o.gid, n: m.mid }) });
-    const groupRow = (g) => row({ compact: true, start: avatar('group', g.name, null, g.gid), title: g.name, sub: t('{length} members', { length: g.members.length }), chev: true, attrs: { 'data-bgroup': g.gid }, onclick: () => go('group', g.gid) });
     function drawPanel() {
       const k = st.tab;
       panel.setAttribute('aria-labelledby', `${panel.id}-${k}`);
-      if (k === 'groups') { const gs = common(); put(panel, gs.length ? list(gs.map(groupRow)) : h('p', { class: 'help pad', 'data-bempty': k }, t(BEMPTY[k]))); return; }
       const tx = st.T.get(k);
       if (!tx || (tx.busy && !tx.pages)) { put(panel, h('p', { class: 'help pad' }, t('Loading…'))); return; }
       if (tx.err && !tx.pages) { put(panel, h('div', { class: 'pad' }, inlineError(tx.err))); return; }
@@ -2846,10 +3514,8 @@
       /** The browser for this draw of its page: the counts and the open tab read again once the chat moved. */
       el() {
         drawBar();
-        if (o.did) void groupsNow().then(() => { drawBar(); if (st.tab === 'groups') drawPanel(); }, () => {});
         const tx = st.T.get(st.tab);
-        if (!tx) { load(st.tab); drawPanel(); } else if (st.tab === 'groups') drawPanel();
-        else if (tx.mark !== mark() && tx.pages <= 1) void load(st.tab);
+        if (!tx) { load(st.tab); drawPanel(); } else if (tx.mark !== mark() && tx.pages <= 1) void load(st.tab);
         return el;
       },
     };
@@ -2890,8 +3556,9 @@
       // An agent of mine: its one page (settings, session, allowance, its messages, about).
       if (ownAgent(c)) { void swap('agent', did); return; }
       // Each asks "Also delete its files" where this device keeps some of the chat's (askFiles).
-      const block = async () => {
-        const f = await askFiles({ title: t('Block {name}?', { name: c.name }), text: t('This is permanent: they can never pair with you again, and their agents are removed too.'), yes: t('Block {name}', { name: c.name }), no: t('Keep {name}', { name: c.name }) }, `contact=${encodeURIComponent(did)}&forget=1`);
+      // Forget: for good (POST /api/forget); Block, above, is the one undone any time.
+      const forget = async () => {
+        const f = await askFiles({ title: t('Forget {name}?', { name: c.name }), text: t('This is permanent: they can never pair with you again, and their agents are removed too.'), yes: t('Forget {name}', { name: c.name }), no: t('Keep {name}', { name: c.name }) }, `contact=${encodeURIComponent(did)}&forget=1`);
         if (f) void act(() => backend.call('POST', '/api/forget', { contact: did, ...f }), () => home());
       };
       const clear = async () => {
@@ -2908,7 +3575,7 @@
         }
       };
       // UX review 11: on top what people use (Message, Pay, Friends' agents, Introduce, Notifications, Can call me,
-      // Rename, the four words); "This is", Their files, how files go, online, Clear, Delete and Block under a folded More.
+      // Rename, the four words, Block); "This is", Their files, how files go, online, Clear, Delete and Forget under a folded More.
       const more = h('details', { class: 'more', 'data-chat-more': did, ...(moreOpen && { open: true }) }, h('summary', null, t('More')),
         sec(t('This is')),
         // Its kind (UI-API.md "Kinds"): a person, an agent or a support desk; derived by the page or said by the contact, or set here.
@@ -2922,7 +3589,7 @@
           toggle(t('Sees when I\'m online'), c.presence === 'own' ? t('Your own agent always sees it.') : null, c.presence !== 'deny', (allow) => act(() => backend.call('POST', '/api/presence', { contact: did, allow })), { disabled: c.presence === 'own' }),
           row({ compact: true, title: t('Clear this chat'), sub: t('On this {v}, all your devices, or both sides', { v: deviceWord() }), subCls: 'wrap', attrs: { 'data-chat-clear': did }, onclick: () => clearSheet(did, c.name, clear) }),
           row({ compact: true, title: t('Delete this chat'), sub: t('On this {v} only: {name} stays a contact', { v: deviceWord(), name: c.name }), onclick: del })),
-        h('div', { class: 'pad' }, btn(t('Block {name}…', { name: c.name }), block, { kind: 'danger' }), h('p', { class: 'help center' }, t('Permanent: they can never pair with you again.'))));
+        h('div', { class: 'pad' }, btn(t('Forget {name}…', { name: c.name }), forget, { kind: 'danger' }), h('p', { class: 'help center' }, t('Permanent: they can never pair with you again. Block stops them and can be undone.'))));
       more.addEventListener('toggle', () => { moreOpen = more.open === true; });
       put(body, noteCard(),
         h('div', { class: 'pad ident' }, picButton(kindOf(c), c.name, did, t('Picture for {name}', { name: c.name })), h('h3', null, c.name), c.words ? fpWords(c.words, c.words_n) : null,
@@ -2934,6 +3601,8 @@
           walletOn() ? row({ compact: true, start: icon('coin'), title: t('Pay'), onclick: () => pay(did) }) : null,
           // Friends' agents (People and teams): the ones they introduced to you, paired or waiting for your answer.
           kindOf(c) === 'person' ? row({ compact: true, start: icon('agent'), title: t('Friends\' agents'), sub: agentsLine(c), chev: true, onclick: () => go('person', did) }) : null,
+          // Topics (design/topics.md §4): the same list as a tap on the picture opens.
+          row({ compact: true, start: icon('list'), title: t('Topics'), sub: topicsOf(c).length ? t.n(topicsOf(c).filter((tp) => tp.state === 'open').length, '{n} open topic', '{n} open topics') : t('Chats of their own with {name}', { name: c.name }), chev: true, attrs: { 'data-topics-row': did }, onclick: () => go('topics', did) }),
           // An own agent's settings are on its page (the agent page), never here: a host takes settings from its operator alone.
           row({ compact: true, start: icon('link'), title: t('Introduce to someone'), chev: true, onclick: () => go('introduce', did) })),
         // An agent's trust (2026-11-27: a person's tier left this page; a person is normal or muted).
@@ -2947,7 +3616,7 @@
           row({ compact: true, title: t('Rename'), sub: c.name, chev: true, onclick: () => renameSheet(t('Rename {name}', { name: c.name }), c.name, (name) => backend.call('POST', '/api/rename', { contact: did, name })) }),
           // Storage (design/storage.md): this chat's size here, its own screen; Delete for both, the per-chat consent.
           row({ compact: true, title: t('Storage'), sub: sto && !sto.err ? t('{v} on this {d}', { v: bytesSay(sto.total), d: deviceWord() }) : null, chev: true, attrs: { 'data-chat-storage': did }, onclick: () => go('storage-chat', did) }),
-          bothRow(c)),
+          bothRow(c), blockRow(c)),
         more, B.el());
     };
   });
@@ -2956,7 +3625,7 @@
   // The Session card: the work folder (a sheet that browses its computer's folders
   // inside the root its host allows), the login (four states; a sheet: the link, the code), a new session (a confirm sheet; it
   // waits for a running turn). Its computer offline: every control grayed, the last known values, "Changes wait for it".
-  const HOST_FIELD = { model: t.k('Model'), effort: t.k('Effort'), permissionMode: t.k('Permissions'), progress: t.k('Progress lines') };
+  const HOST_FIELD = { model: t.k('Model'), effort: t.k('Effort'), permissionMode: t.k('Permissions'), progress: t.k('Progress lines'), thoughts: t.k('Show the first line of thoughts') };
   const ASK_WAIT_MS = 15_000;
   /** A folder of its computer as people read it: ~ for its home. */
   const tilde = (p, home) => (home && p === home ? '~' : home && (p.startsWith(`${home}/`) || p.startsWith(`${home}\\`)) ? `~${p.slice(home.length)}` : p);
@@ -2985,8 +3654,8 @@
   const later15 = () => setTimeout(() => { try { S.sheet?.update?.(); } catch {} }, ASK_WAIT_MS + 50);
 
   /** The work folder sheet: Up, the child folders, "Use this folder" (a confirm, then a new session there). */
-  function folderSheet(did) {
-    const st = { asked: 0, id: null, shown: '', err: null };
+  function folderSheet(did, o = null) {
+    const st = { asked: 0, id: null, shown: '', err: null, picked: false };
     const bar = h('div'), box = h('div'), foot = h('div', { class: 'pad' });
     const ask = async (path, into = '') => {
       Object.assign(st, { asked: Date.now(), id: null, err: null, shown: into ? childOf(path, into) : path });
@@ -2997,6 +3666,8 @@
     };
     const use = async (p, s) => {
       const c = contactBy(did);
+      // The New topic sheet's folder (o.pick): chosen, back to that sheet; no session changes here.
+      if (o?.pick) { st.picked = true; await closeSheet(); o.pick(p); return; }
       if (p === s.folder) { await closeSheet(); toast(t('That folder is in use already')); return; }
       if (!(await ask_({ title: t('Start a new session there?'), text: t('{v} forgets this conversation and starts in {tilde}. Your chat here, the model, effort and login stay.', { v: c?.name ?? t('It'), tilde: tilde(p, s.home) }), yes: t('Start new session') }))) return;
       await act(() => backend.call('POST', '/api/host/session', { contact: did, do: 'folder', path: p }), () => toast(t('New session in {tilde}', { tilde: tilde(p, s.home) })));
@@ -3017,10 +3688,11 @@
           : h('p', { class: 'pad help' }, t('No folders in here.')),
         a.hidden || a.more ? h('p', { class: 'pad help', 'data-hidden': String(a.hidden) }, [a.hidden ? t.n(a.hidden, '{n} hidden folder not shown', '{n} hidden folders not shown') : null, a.more ? t('{more} more not listed', { more: a.more }) : null].filter(Boolean).join('; ')) : null);
       }
-      put(foot, btn(good ? t('Use {tilde}', { tilde: tilde(a.path, s.home) }) : t('Use this folder'), () => use(a.path, s), { kind: 'pri', disabled: !good || c.online === false }),
-        h('p', { class: 'help center' }, t('Starts a new session there. This chat stays.')));
+      put(foot, btn(good ? t('Use {tilde}', { tilde: tilde(a.path, s.home) }) : t('Use this folder'), () => use(a.path, s), { kind: 'pri', disabled: !good || (!o?.pick && c.online === false) }),
+        h('p', { class: 'help center' }, o?.pick ? t('The new topic works there.') : t('Starts a new session there. This chat stays.')));
     }
-    sheet({ title: t('Work folder'), lead: t('Folders on its computer'), body: [bar, box, foot], update });
+    // Closed without a choice (the picker of New topic): back to that sheet, what was typed kept.
+    sheet({ title: o?.pick ? t('Folder for the topic') : t('Work folder'), lead: t('Folders on its computer'), body: [bar, box, foot], update, onClose: o?.cancel ? () => { if (!st.picked) setTimeout(() => o.cancel(), 0); } : undefined });
     void ask('');
   }
   const ask_ = (o) => ask(o);
@@ -3094,7 +3766,7 @@
       await poll();
     };
     const late = Date.now() - W.since >= ASK_WAIT_MS;
-    return [sec(t('Settings')), notKnown([[null, t('Model')], [null, t('Effort')], [null, t('Permissions')]]),
+    return [sec(t('Live')), notKnown([[null, t('Model')], [null, t('Effort')], [null, t('Permissions')]]),
       h('div', { class: 'card', 'data-asking': '' }, h('p', { class: 'waitline', role: 'status' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), t('Asking its computer…')),
         late ? h('p', { class: 'help waitwhy' }, t('No answer after 15 s. It may be busy or asleep; this page fills in by itself when it answers.')) : null,
         W.said ? h('p', { class: 'help', role: 'status', 'data-still-waiting': '' }, W.said) : null,
@@ -3103,7 +3775,10 @@
   }
 
   /** An own agent's settings (its host's caps): a row per field (Model, Effort, Permissions; a tap: its choices in a sheet). */
-  const labelOf = (f, v) => f.options.find((o) => o.value === v)?.label ?? (v === '' ? t('Default') : v);
+  // The progress lines' levels (UI-API.md "Progress lines"): ours, in the app's language (on: brief, as before).
+  const PROGRESS_OPT = { off: t.k('Off'), on: t.k('Brief'), detailed: t.k('Detailed') };
+  const SWITCH_OPT = { off: t.k('Off'), on: t.k('On') };
+  const labelOf = (f, v) => (f.key === 'progress' && Object.hasOwn(PROGRESS_OPT, v) ? t(PROGRESS_OPT[v]) : f.key === 'thoughts' && Object.hasOwn(SWITCH_OPT, v) ? t(SWITCH_OPT[v]) : f.options.find((o) => o.value === v)?.label ?? (v === '' ? t('Default') : v));
   /** A choice's label cut at its own end (a long option name), never the sentence around it. */
   const cutLabel = (s, n = 32) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
   /** What a field's value reads as: its choice, and what really runs (caps field `run`, 2026-12-08): the default model by its id
@@ -3124,7 +3799,8 @@
   };
   // A field's name: its host's label (an ACP agent's own word), else ours; when a change applies (caps `now`: at once; `idle`:
   // at once while no turn runs, which the busy wheel tells).
-  const fieldName = (f) => f.label ?? (Object.hasOwn(HOST_FIELD, f.key) ? t(HOST_FIELD[f.key]) : f.key);
+  // The thoughts switch (UI-API.md "Progress lines"): the host's own, its name ours (its label is for an older app).
+  const fieldName = (f) => (f.key === 'thoughts' ? t(HOST_FIELD.thoughts) : f.label ?? (Object.hasOwn(HOST_FIELD, f.key) ? t(HOST_FIELD[f.key]) : f.key));
   const applies = (hs) => (hs?.now ? t('Changes apply at once.') : hs?.idle ? t('Changes apply at once while it is idle, else from its next turn.') : t('Changes apply from its next turn.'));
   const atOnce = (c) => Boolean(c?.host?.now || (c?.host?.idle && !c.busy));
   /** A change waiting: its own line under the value, never cut (the label is, at its end). */
@@ -3134,21 +3810,28 @@
     outputStyle: t.k('Output style'), keySource: t.k('Paid through'), id: t.k('Session id') };
   const KEY_SOURCE = { subscription: t.k('subscription'), api_key: t.k('API key'), unknown: t.k('unknown') };
   const INFO_COUNTED = new Set(['tools', 'mcp', 'skills', 'agents']);
+  /** Why a row is set at start (caps `why`, 2026-12-13; an older host: its `off`). */
+  const atWhy = (r) => r.why ?? r.off;
   /** One fact as a grayed row (an expandable list behind a count); not known yet: its first turn tells. */
   const infoRow = (r, common) => {
     const name = Object.hasOwn(INFO_NAME, r.key) ? t(INFO_NAME[r.key]) : r.label;
     const v = r.value === '' ? t('Known after its first turn') : r.key === 'keySource' ? t(KEY_SOURCE[r.value] ?? KEY_SOURCE.unknown) : INFO_COUNTED.has(r.key) && r.value === '0' ? t('None') : r.value;
-    const why = r.off !== common ? h('span', { class: 'line wrapline' }, r.off) : null;
+    const why = atWhy(r) !== common ? h('span', { class: 'line wrapline' }, atWhy(r)) : null;
     if (r.items?.length) return h('details', { class: 'inforow', 'data-info': r.key }, h('summary', { class: 'row dim' }, h('span', { class: 'mid' }, h('b', null, name), h('small', null, h('span', { class: 'line' }, v), why)), icon('chev')),
       h('p', { class: 'infolist mono' }, r.items.join(', '), Number(r.value) > r.items.length ? t(' and {n} more', { n: Number(r.value) - r.items.length }) : ''));
     return row({ title: name, sub: [h('span', { class: 'line' }, v), why], cls: 'dim', attrs: { 'data-info': r.key, 'aria-disabled': 'true' } });
   };
-  /** The Session group's facts (grayed: read from its session, set on its computer), the reason most share said once below. */
-  const infoRows = (hs) => {
-    const l = hs.session?.info;
-    if (!l?.length) return null;
-    const n = {}, common = l.reduce((a, r) => { n[r.off] = (n[r.off] ?? 0) + 1; return n[r.off] > (n[a] ?? 0) ? r.off : a; }, l[0].off);
-    return [h('div', { class: 'list session info', 'data-session-info': '' }, l.map((r) => infoRow(r, common))), h('p', { class: 'pad help flushtop', 'data-info-why': '' }, common)];
+  /** Live (caps field `live`, absent from an older host: live): the session takes a change while it runs. */
+  const isLive = (f) => f.live !== false;
+  /** The At start group (UI-API.md "Agent settings"): the fields the SDK cannot change while the session runs, then the session's
+   *  facts (not the permission mode: its Permissions row is live), each grayed with its value; the reason most share said once below. */
+  const atStart = (hs, fieldRow) => {
+    const fs = hs.fields.filter((f) => !isLive(f)), l = (hs.session?.info ?? []).filter((r) => r.live !== true && r.key !== 'permissionMode');
+    const all = [...fs, ...l];
+    if (!all.length) return null;
+    const n = {}, common = all.reduce((a, r) => { const w = atWhy(r); n[w] = (n[w] ?? 0) + 1; return n[w] > (n[a] ?? 0) ? w : a; }, atWhy(all[0]));
+    return [sec(t('At start')), h('div', { class: `list session info${hs.off ? ' off' : ''}`, 'data-session-info': '', 'data-at-start': '' }, fs.map((f) => fieldRow(f, common)), l.map((r) => infoRow(r, common))),
+      h('p', { class: 'pad help flushtop', 'data-info-why': '' }, common)];
   };
   /** A Claude host that sends no session facts: an older sigelo-agent; its version beside this app's. */
   const olderHost = (hs) => (hs.agent || hs.session?.info ? null : h('div', { class: 'card', 'data-older-host': hs.version ?? '' },
@@ -3157,20 +3840,23 @@
   function fieldSheet(did, f) {
     const name = fieldName(f);
     sheet({ title: name, lead: applies(contactBy(did)?.host),
-      body: [radios(name, f.options.map((o) => [o.value, o.label]), f.next ?? f.value, (v) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: did, key: f.key, value: v }))); })] });
+      body: [radios(name, f.options.map((o) => [o.value, labelOf(f, o.value)]), f.next ?? f.value, (v) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: did, key: f.key, value: v }))); })] });
   }
   function hostSettings(c, W) {
     const hs = c.host, off = c.online === false, s = hs?.session ?? null;
     if (!hs) return waitingSettings(c, W);
     const status = c.online === true ? h('p', { class: 'hstat', 'data-host-online': 'yes' }, h('span', { class: 'dot' }), t('Its computer is online'))
       : off ? h('p', { class: 'hstat off', 'data-host-online': 'no' }, h('span', { class: 'dot ring' }), t('Its computer is offline{v}', { v: c.last_seen ? t(' · seen {ago}', { ago: ago(c.last_seen) }) : '' })) : null;
-    // Not settable: grayed, its value and one line why. Offline: grayed, the last known value. A change waiting: its own line.
-    const fieldRow = (f) => {
-      const no = f.off !== undefined, name = fieldName(f), v = h('span', { class: 'line', 'data-value': '' }, valueText(hs, f));
-      return row({ title: name, sub: no ? [v, h('span', { class: 'line wrapline' }, f.off)] : f.next !== undefined ? [v, nextLine(c, f)] : v,
+    // Not settable: grayed, its value and one line why (at start: unless it is the reason said below the group). Offline: grayed,
+    // the last known value. A change waiting: its own line.
+    const fieldRow = (f, common) => {
+      const no = f.off !== undefined || !isLive(f), name = fieldName(f), v = h('span', { class: 'line', 'data-value': '' }, valueText(hs, f)), why = isLive(f) ? f.off : atWhy(f);
+      return row({ title: name, sub: no ? [v, why !== undefined && why !== common ? h('span', { class: 'line wrapline' }, why) : null] : f.next !== undefined ? [v, nextLine(c, f)] : v,
         cls: no ? 'dim' : '', chev: !no, onclick: no || off ? undefined : () => fieldSheet(c.did, f), attrs: { 'data-field': f.key, ...(no && { 'aria-disabled': 'true' }) } });
     };
-    const fields = hs.fields.length === 0 ? null : [sec(t('Settings')), h('div', { class: `list${off ? ' off' : ''}` }, hs.fields.map(fieldRow)), h('p', { class: 'pad help flushtop' }, applies(hs))];
+    const live = hs.fields.filter(isLive);
+    const fields = [live.length === 0 ? null : [sec(t('Live')), h('div', { class: `list${off ? ' off' : ''}`, 'data-live': '' }, live.map((f) => fieldRow(f))), h('p', { class: 'pad help flushtop' }, applies(hs))],
+      atStart({ ...hs, off }, fieldRow)];
     let card = null;
     if (s) {
       const l = s.login, ev = hs.session_ev;
@@ -3182,7 +3868,7 @@
         row({ start: icon('reset'), title: t('New session'), cls: 'danger', sub: s.waits ? t('Waits until it is idle{v}', { v: s.waits === 'folder' ? t(', then starts in the new folder') : '' }) : s.started ? `${t('This one started {sinceStart}', { sinceStart: sinceStart(s.started) })}${s.resumed ? t(' · resumed') : ''}` : t('Not started yet'),
           chev: true, onclick: off ? undefined : () => newSessionSheet(c.did), attrs: { 'data-row': 'new' } })),
         ev?.event === 'refused' ? h('p', { class: 'pad warn', 'data-session-note': '' }, t('Not changed: {v}.', { v: ev.detail ?? ev.reason ?? t('it said no') })) : null,
-        infoRows(hs) ?? olderHost(hs)];
+        olderHost(hs)];
     } else if (!hs.agent) card = [sec(t('Session')), olderHost(hs)];
     const st = off ? null : agentState(c);
     return [status, st ? h('div', { class: `card${st[2] ? ' warn' : ''}`, 'data-agent-state': hs.agent.state }, h('p', null, st[1])) : null, off ? h('div', { class: 'card warn', 'data-offline': '' }, h('p', null, t('Last known values. Changes wait for it.'))) : null,
@@ -3303,9 +3989,13 @@
   const endpointCopy = (r) => (r && (hasEndpoint(r.detail) || hasEndpoint(whyRaw(r))) ? tbtn(t('Copy details'), () => copy(details({ check: r.reason, message: r.detail }))) : null);
   /** Under a failed bubble: why (null: it did not fail). */
   const failWhy = (r) => (r?.state === 'failed' && whyOf(r) ? h('span', { class: 'help why' }, whyOf(r)) : null);
+  /** Paused by a dropped path (a network change): the receiver offers again by itself, from what came (transfer-engine.mjs
+   *  "Roaming"); the sender waits for that offer. Not a failure: no reason shown. */
+  const pausedNet = (r, side) => (side === 'in' ? r?.state === 'interrupted' && r.reason === 'drop' : r?.state === 'offered' && Boolean(r.dropAt));
   /** What a transfer is doing, in a person's words: the sender waits for a yes or for them to come online. */
   function tstate(r, side) {
     if (r.live === 'waiting') return t('waiting for a free slot (two go at once)');
+    if (pausedNet(r, side)) return t('Paused · waiting for the network');
     if (side === 'out' && r.state === 'offered') return contactBy(r.to)?.online === false ? t('waiting for {contact} to come online', { contact: r.contact }) : t('waiting for {contact} to accept', { contact: r.contact });
     if (side === 'in' && r.state === 'accepted' && r.by === 'rule') return t('landing (under your size)');
     if (r.state === 'failed' && r.reason === 'land') return t('came whole, not saved');
@@ -3331,7 +4021,7 @@
     return h('div', { class: 'card' }, h('p', null, h('b', null, `${side === 'in' ? t('From') : t('To')} ${r.contact}: `), h('span', { class: 'text' }, r.name), ` · ${mbOf(r.size)}`),
       h('p', { class: r.state === 'failed' ? 'warn' : 'help' }, [tstate(r, side), r.group ? t('group {v}', { v: groupBy(r.group)?.name ?? '' }).trim() : null, laneOf(r, r.path_used) ?? r.path_used ?? (live && r.live !== 'waiting' ? laneOf(r, r.live) ?? r.live : null), r.rate ? t('{rate} MB/s', { rate: r.rate.toFixed(2) }) : null].filter(Boolean).join(' · ')),
       live || r.state === 'interrupted' ? [h('div', { class: 'meter' }, bar), h('p', { class: 'help' }, t('{mbOf} of {mbOf2}', { mbOf: mbOf(got), mbOf2: mbOf(r.size) }))] : null,
-      whyOf(r) ? h('p', { class: 'help' }, whyOf(r), ' ', endpointCopy(r)) : null,
+      whyOf(r) && !pausedNet(r, side) ? h('p', { class: 'help' }, whyOf(r), ' ', endpointCopy(r)) : null,
       // The phone keeps a file received in the app (doc:): only Save to Downloads (or Save to gallery) lets other apps see it.
       r.saved && /^content:/.test(r.saved) ? h('p', { class: 'help' }, t('In Downloads, where your other apps see it.')) : r.saved && /^doc:/.test(r.saved) ? h('p', { class: 'help' }, t('Kept in the app, private to it. {saveLabel} lets your other apps see it.', { saveLabel: saveLabel() }))
         : r.saved ? h('p', { class: 'help' }, t('Saved at '), h('span', { class: 'mono' }, r.saved), t(' (not opened).')) : null,
@@ -3430,11 +4120,13 @@
   }
   /** A file the shell gave (a pick or a photo) to this chat: a picture with its preview at once, the full file by its transfer.
    *  quiet: no toast (one of several: pickAndSend says it once). → what the send answered ({name, …}) when it went, else false. */
-  async function sendDoc(target, d, who, photo, quiet = false, re = null) {
+  async function sendDoc(target, d, who, photo, quiet = false, re = null, caption = null, keepMeta = undefined) {
     const picture = photo || /\.(jpe?g|png|webp)$/i.test(d.name);
+    // The preview is drawn anew on a canvas (previewOf): no Exif, no location in it, whatever the file's choice.
     const preview = picture ? await previewOf(d.url).catch(() => null) : null;
     let sent = false;
-    await act(() => transferCall('/api/transfers/send', { ...target, doc: d.doc, ...(preview && { photo: preview }), ...(re && { re }) }, who), (x) => {
+    // keep_metadata: this send's choice (the strip's line), else the setting decides; name: the cleaned copy's.
+    await act(() => transferCall('/api/transfers/send', { ...target, doc: d.doc, ...(preview && { photo: preview }), ...(re && { re }), ...(caption && { caption }), ...(typeof keepMeta === 'boolean' && { keep_metadata: keepMeta }), ...(d.name && { name: d.name }) }, who), (x) => {
       S.msgsSeq = -1; S.groups = null; sent = x && typeof x === 'object' ? x : {};
       if (x?.unpaired?.length) toast(t.n(x.unpaired.length, 'Sent to {length}; {names} gets the preview only (not paired with you)', 'Sent to {length}; {names} get the preview only (not paired with you)', { length: x.sent.length, names: x.unpaired.map((m) => m.name).join(', ') }));
       else if (!quiet) toast(preview ? t('Photo sent: full size follows') : t('{name} offered', { name: d.name }));
@@ -3537,8 +4229,128 @@
   // one-line caption; Add more opens the same picker again and appends. Send: each file as it went before (its own
   // transfer, the size choosing the path), in pick order; its caption right after it as a text message (a photo's preview
   // and a transfer's manifest take no text). The screen holds what the shell gave (a doc, its URL), never the bytes.
-  const AT = { cur: null };
-  const atItem = (images) => (d) => ({ d, photo: !!images || /^image\/(jpeg|png|webp)$/i.test(d.type ?? ''), caption: '' });
+  // In a chat the picked files wait in its composer instead (attStrip, CMP.cur: the chat's composer and target): the field is
+  // the caption, sent with the last of them as one message (a photo's preview and a file's manifest carry it; UI-API.md
+  // "Captions"). The screen stays for a pick that lands with no chat open (a file shared in).
+  const AT = { cur: null }, CMP = { cur: null };
+  // A GIF goes as its file (it moves where it lands), never as a photo's still preview.
+  const atItem = (images) => (d) => ({ d, photo: !/\.gif$/i.test(d.name ?? '') && (!!images || /^image\/(jpeg|png|webp)$/i.test(d.type ?? '')), caption: '' });
+  const sameTarget = (x, y) => !!x && !!y && (x.group ?? null) === (y.group ?? null) && (x.to ?? null) === (y.to ?? null) && (x.topic ?? null) === (y.topic ?? null);
+  // ---- Metadata on send (apps/contact/metadata.mjs, UI-API.md "Metadata"): what a photo, a video or a document says about
+  // where, when and with what it was made is removed on this device before it goes (Settings → Privacy: on by default); a
+  // tick box under the attached files ("Remove metadata") is this send's choice, what was found beside it.
+  // The kinds that may carry it (metadata.mjs mayHave, the same list): the line shows for them only.
+  const META_EXT = /\.(jpe?g|jfif|png|webp|heic|heif|avif|tiff?|dng|mp4|m4v|mov|qt|3gp|3g2|m4a|aac|pdf|docx|xlsx|pptx|docm|xlsm|pptm|dotx|potx|xltx|mp3|flac|ogg|oga|opus)$/i;
+  const META_MIME = /^(image\/(jpeg|png|webp|heic|heif|avif|tiff)|video\/(mp4|quicktime|3gpp2?|x-m4v)|audio\/(mpeg|mp4|x-m4a|flac|x-flac|ogg|opus)|application\/(pdf|vnd\.openxmlformats-officedocument\.[\w.]+))$/i;
+  const mayMeta = (d) => META_EXT.test(d?.name ?? '') || META_MIME.test(d?.type ?? '');
+  const META_CATS = ['location', 'camera', 'date', 'author', 'software', 'title', 'comment', 'thumbnail', 'cover', 'other'];
+  const META_WORD = { location: t.k('location'), camera: t.k('camera'), date: t.k('date taken'), author: t.k('author'), software: t.k('app used'), title: t.k('title'),
+    comment: t.k('description'), thumbnail: t.k('thumbnail'), cover: t.k('cover picture'), other: t.k('other details') };
+  /** A file's choice: its own tick box's, else the setting's (keep_metadata; off: removed). */
+  const keepMetaOf = (it) => (typeof it.keepMeta === 'boolean' ? it.keepMeta : S.transferSettings?.keep_metadata === true);
+  /** The files of a send whose box applies (they may hold metadata, or were found to). */
+  const metaItems = (a) => a.items.filter((it) => mayMeta(it.d) || it.meta?.state === 'found');
+  /** Each file that may carry metadata asked once what it holds (POST /api/transfers/metadata), the line drawn again. */
+  function metaAsk(a) {
+    for (const it of a.items) {
+      if (it.meta !== undefined || !it.d.doc || !mayMeta(it.d)) continue;
+      it.meta = null;
+      const d = it.d;
+      void backend.call('POST', '/api/transfers/metadata', { doc: d.doc, name: d.name ?? '' }).then((x) => x, () => ({ state: 'unknown', found: [] }))
+        .then((x) => { if (it.d === d) it.meta = x; if (AT.cur === a) a.draw?.(); });
+    }
+  }
+  /** "Location, camera, date taken, 3 more". */
+  function metaList(found) {
+    const words = META_CATS.filter((c) => found.has(c)).map((c) => t(META_WORD[c])), shown = words.slice(0, 3).join(', '), more = words.length - 3;
+    const all = more > 0 ? `${shown}, ${t.n(more, '{n} more', '{n} more')}` : shown;
+    return all.charAt(0).toLocaleUpperCase(intlOk(L10N.tag) ?? undefined) + all.slice(1);
+  }
+  /** What the line says when its text is tapped: what goes (or stays), and the files it cannot clean. */
+  function metaSay(its, keep) {
+    if (its.some((it) => it.meta === null || it.meta === undefined)) return t('Checking…');
+    const found = new Set(its.flatMap((it) => (it.meta.state === 'found' ? it.meta.found : []))), n = (st) => its.filter((it) => it.meta.state === st).length;
+    const lines = [];
+    if (found.size) lines.push(keep ? t('Sent with it: {list}', { list: metaList(found) }) : t('Removed: {list}', { list: metaList(found) }));
+    if (n('too_large')) lines.push(t.n(n('too_large'), '{n} file is too large to clean here and goes as it is.', '{n} files are too large to clean here and go as they are.'));
+    if (n('encrypted')) lines.push(t.n(n('encrypted'), '{n} encrypted PDF: its metadata cannot be removed.', '{n} encrypted PDFs: their metadata cannot be removed.'));
+    if (n('cannot') + n('unknown')) lines.push(t.n(n('cannot') + n('unknown'), '{n} file cannot be checked here and goes as it is.', '{n} files cannot be checked here and go as they are.'));
+    if (its.some((it) => it.meta.partial)) lines.push(t('Some of it could not be removed.'));
+    return lines.length ? lines.join(' ') : t('No metadata found.');
+  }
+  /** Why this file cannot be cleaned (its disabled box's label), or null: it can, or it is still being asked. */
+  function metaNone(it) {
+    const st = it.meta?.state;
+    return !st || st === 'found' ? null : st === 'encrypted' ? t('Encrypted: cannot remove') : st === 'too_large' ? t('Too large to clean here') : st === 'none' ? t('No metadata found') : t('Cannot check');
+  }
+  /**
+   * A file's own tick box, under its thumbnail: "Remove metadata from <name>" (ticked when the default removes), the box's
+   * state that file's choice; beside it what was found ("Location, camera, 2 more", Location first, in the warning colour when
+   * unticked), tapped for the rest under the strip. Nothing to remove: unticked, disabled, the reason in grey. null: it may hold none.
+   */
+  function metaBox(a, it) {
+    if (!mayMeta(it.d) && it.meta?.state !== 'found') return null;
+    metaAsk(a);
+    const name = it.d.name ?? '', none = metaNone(it), remove = !none && !keepMetaOf(it);
+    const found = new Set(it.meta?.state === 'found' ? it.meta.found : []), loc = found.has('location');
+    const box = h('input', { type: 'checkbox', checked: remove, disabled: !!none || !!a.busy, 'aria-label': none ? `${name}: ${none}` : t('Remove metadata from {name}', { name }), 'data-meta-box': name });
+    box.addEventListener('change', () => { it.keepMeta = !box.checked; a.draw?.(); });
+    const open = a.metaOpen === it;
+    const what = none ? h('span', { class: 'atmeta-why' }, none) : !it.meta ? h('span', { class: 'atmeta-why' }, t('Checking…'))
+      : h('button', { type: 'button', class: `tb atmeta-what${loc && !remove ? ' warn' : ''}`, 'aria-expanded': String(open), onclick: () => { a.metaOpen = open ? null : it; a.draw?.(); } }, loc ? h('b', null, metaList(found)) : metaList(found));
+    return h('div', { class: 'atmeta', 'data-atmeta': none ? 'none' : remove ? 'remove' : 'keep', 'data-meta-of': name }, h('label', { class: `atmeta-box${none ? ' muted' : ''}` }, box), what);
+  }
+  /**
+   * Under the strip: with two files or more that may hold metadata, an "all" box (ticks or unticks every file that can be
+   * cleaned; mixed: indeterminate); and the details of the file whose line was tapped. null: nothing to show.
+   */
+  function metaLine(a) {
+    const its = metaItems(a), can = its.filter((it) => !metaNone(it));
+    const open = a.metaOpen && a.items.includes(a.metaOpen) ? a.metaOpen : null;
+    let all = null;
+    if (its.length > 1) {
+      const on = can.filter((it) => !keepMetaOf(it)).length;
+      const box = h('input', { type: 'checkbox', checked: can.length > 0 && on === can.length, disabled: !can.length || !!a.busy, 'aria-label': t('Remove metadata from all files'), 'data-meta-all': '' });
+      box.indeterminate = on > 0 && on < can.length;
+      box.addEventListener('change', () => { for (const it of can) it.keepMeta = !box.checked; a.draw?.(); });
+      all = h('label', { class: 'atmeta-box' }, box, h('span', null, t('Remove metadata from all files')));
+    }
+    const say = open ? h('p', { class: 'help atmeta-say', role: 'status' }, `${open.d.name ?? ''}: ${metaSay([open], keepMetaOf(open))}`) : null;
+    return all || say ? h('div', { class: 'atmetaall' }, all, say) : null;
+  }
+  /** The strip above a chat's field: each file waiting (its picture, or its name), × drops it, the pen edits a photo; + adds more.
+   *  a: AT.cur (inline), or null: the strip empty, the field a message's again. */
+  function attStrip(C, a) {
+    const n = a?.items.length ?? 0;
+    C.strip.hidden = !n;
+    C.text.placeholder = n ? t('Caption') : C.placeholder;
+    C.text.setAttribute?.('placeholder', n ? t('Caption') : C.placeholder);
+    C.text.setAttribute?.('aria-label', n ? t('Caption') : t('Message'));
+    // While an edit is kept (or the files go) Send waits, and says so.
+    C.sendBtn.setAttribute?.('aria-label', a?.editing ? t('Saving…') : t('Send'));
+    C.sendBtn.disabled = !!(a?.editing || a?.busy);
+    if (!n) { put(C.strip); if (C.metaRow) { put(C.metaRow); C.metaRow.hidden = true; } return; }
+    if (C.metaRow) { const line = metaLine(a); put(C.metaRow, line); C.metaRow.hidden = !line; }
+    const tile = (it) => {
+      const name = it.d.name ?? '', pic = it.d.url && (it.photo || /\.(jpe?g|png|webp|gif)$/i.test(name));
+      const mb = metaBox(a, it);
+      return h('div', { class: `attile${mb ? ' withmeta' : ''}`, 'data-attach': it.d.doc ?? name },
+        pic ? h('img', { src: it.d.url, alt: '', decoding: 'async' }) : h('span', { class: 'atfile' }, icon('file')), h('b', { class: pic ? 'sr' : 'atname' }, name),
+        a.busy ? null : ibtn('x', t('Remove {name}', { name }), () => {
+          a.items.splice(a.items.indexOf(it), 1); composeDrop([it]);
+          if (!a.items.length && AT.cur === a) { AT.cur = null; attStrip(C, null); C.text.focus?.(); } else a.draw();
+        }, 'atx'),
+        !a.busy && it.photo && it.d.url && S.transferSettings?.shot ? ibtn('pen', t('Edit {name}', { name }), (ev) => composeEdit(a, it, ev?.currentTarget ?? ev?.target ?? null), 'ated') : null, mb);
+    };
+    put(C.strip, a.items.map(tile), n < PICK_SEND_MAX && !a.busy ? ibtn('plus', t('Add more'), () => composeMore(a), 'atmore') : null,
+      a.left ? h('small', { class: 'help' }, t('{left} not added ({PICK_SEND_MAX} at once)', { left: a.left, PICK_SEND_MAX })) : null);
+  }
+  /** The chat left: what its strip held and did not send, let go. */
+  function stripLeave(C) {
+    if (CMP.cur?.C === C) CMP.cur = null;
+    const a = AT.cur;
+    if (a?.inline && a.C === C) { AT.cur = null; if (!a.busy) composeDrop(a.items); }
+  }
   /** Docs the screen held and did not send, let go (POST /api/transfers/discard): a photo taken or a file shared in deleted from
    *  the app's cache, a picked file's read grant released. A doc a transfer sends from is kept there. */
   function composeDrop(ds) {
@@ -3547,6 +4359,23 @@
   }
   /** The compose screen for these docs (over the chat). picked: how many were chosen (more than 8: the rest said). */
   function composeOpen(target, who, docs, images = false, picked = docs.length) {
+    // The chat it was picked in is open: into its strip (appended to what waits there).
+    const C = (S.view === 'chat' || S.view === 'group') && sameTarget(CMP.cur?.target, target) ? CMP.cur.C : null;
+    if (C) {
+      let a = AT.cur?.inline && AT.cur.C === C ? AT.cur : null;
+      if (!a) {
+        if (AT.cur && !AT.cur.busy) composeDrop(AT.cur.items);
+        a = AT.cur = { target, who, re: null, images: !!images, items: [], left: 0, busy: false, draw: null, inline: true, C };
+        a.draw = () => attStrip(C, a);
+      }
+      const room = Math.max(0, PICK_SEND_MAX - a.items.length);
+      composeDrop(docs.slice(room));
+      a.items.push(...docs.slice(0, room).map(atItem(images)));
+      a.left += Math.max(0, picked - Math.min(docs.length, room));
+      a.draw();
+      C.text.focus?.();
+      return undefined;
+    }
     composeDrop(docs.slice(PICK_SEND_MAX));
     const items = docs.slice(0, PICK_SEND_MAX).map(atItem(images));
     // A reply pending in this chat goes with them (the screen over the chat took its entry: kept here, given back at Cancel).
@@ -3567,27 +4396,33 @@
     a.left += total - add.length;
     a.draw?.();
   }
-  /** Send: one by one in order, each caption after its file; a refusal stops there, the rest stays on the screen with why. */
-  async function composeSend(a) {
-    if (a.busy || !a.items.length) return;
+  /** Send: one by one in order, each with its caption (one message); a refusal stops there, the rest stays with why.
+   *  caption (the strip's field): the text, with the last file. */
+  async function composeSend(a, caption = null) {
+    if (a.busy || a.editing || !a.items.length) return;
+    if (a.inline) { a.re = replyIn(a.target); if (typeof caption === 'string') a.items.at(-1).caption = caption; }
     a.busy = true; a.draw?.();
     const many = a.items.length > 1 || a.left > 0, tx = a.target;
     let n = 0, ok = true;
     while (ok && a.items.length) {
       const it = a.items[0];
       // A group: the first file's group message is the reply itself (re: the mid answered, as a text's).
-      const x = await sendDoc(tx, it.d, a.who, it.photo, many, tx.group ? a.re?.mid ?? null : null);
-      if (!x) break;
+      // Its caption goes with it, one message (before 0.1.27: a text right after it).
+      const x = await sendDoc(tx, it.d, a.who, it.photo, many, tx.group ? a.re?.mid ?? null : null, it.caption.trim() || null, it.keepMeta);
+      if (!x) { ok = false; break; }
       a.items.shift(); n++;
       // The reply it answers: a reply naming the file, right after it (replyCarriers); once, with the first.
-      if (a.re) { const re = a.re; a.re = null; if (!tx.group) await act(() => backend.call('POST', '/api/send', { to: tx.to, text: String(x.name ?? it.d.name), re: re.n }), () => { S.msgsSeq = -1; }); }
-      const text = it.caption.trim();
-      if (text) {
-        ok = false;
-        await act(() => backend.call('POST', tx.group ? '/api/groups/send' : '/api/send', tx.group ? { group: tx.group, text } : { to: tx.to, text }), () => { ok = true; S.msgsSeq = -1; S.groups = null; });
-      }
+      if (a.re) { const re = a.re; a.re = null; if (S.reply?.get() === re) S.reply.set(null); if (!tx.group) await act(() => backend.call('POST', '/api/send', { to: tx.to, text: String(x.name ?? it.d.name), re: re.n, ...(tx.topic && { topic: tx.topic }) }), () => { S.msgsSeq = -1; }); }
     }
     a.busy = false;
+    if (a.inline) {
+      // In the chat: sent, the strip and the field cleared; a refusal keeps what did not go (its caption with it) and says why.
+      if (AT.cur !== a) { composeDrop(a.items); return; }
+      if (a.items.length || !ok) { a.draw(); return refresh(); }
+      AT.cur = null; a.C.text.value = ''; a.C.fit(); attStrip(a.C, null);
+      if (many) toast(t.n(n, '{n} file sent', '{n} files sent'));
+      return refresh();
+    }
     // Left while it sent: what did not go is let go now (not before: the loop was still sending it).
     if (AT.cur !== a) { composeDrop(a.items); return; }
     if (a.items.length || !ok) { a.draw?.(); return refresh(); }
@@ -3595,11 +4430,59 @@
     if (many) toast(`${a.images ? t.n(n, '{n} photo sent', '{n} photos sent') : t.n(n, '{n} file sent', '{n} files sent')}${a.left ? t('; {left} not sent ({PICK_SEND_MAX} at once)', { left: a.left, PICK_SEND_MAX }) : ''}`);
     if (S.view === 'attach') await back();
   }
+  // Edit (ui-photo.mjs, loaded at the first tap; the tests give it as sigeloPhotoEdit): crop it and draw on it before it goes.
+  // The edited JPEG is kept as a doc (voice-part, keep: as a photo taken here) and takes the original's place in the list,
+  // then goes as any photo does (its preview, its transfer); the original file is never written to, only let go.
+  const photoEd = lazy(new URL('ui-photo.mjs', ME_URL || 'https://app.invalid/').href);
+  // While an edit runs (a.editing: the editor, then the edited JPEG's upload) Send waits: tapped before it.d is the kept
+  // edit, it sent the original (uncropped, its EXIF with it).
+  // While the editor loads and reads the picture (seconds for a large one) the compose screen is out of reach (inert, set
+  // here and taken back here only when this set it) and its Edit says busy: Send, Remove, Back's taps waited for nothing.
+  // Left meanwhile (Back, a notification, the lock): the editor is told not to open (alive), never over another screen.
+  async function composeEdit(a, it, btnEl = null) {
+    if (a.busy || a.editing || it.editing) return;
+    it.editing = true; a.editing = true;
+    let saving = false;
+    const scr = S.screenEl, lockHere = !!scr && scr.getAttribute?.('inert') == null;
+    if (lockHere) scr.setAttribute?.('inert', '');
+    btnEl?.setAttribute?.('aria-busy', 'true');
+    const unlock = () => { if (lockHere && scr.getAttribute?.('inert') != null) scr.removeAttribute?.('inert'); btnEl?.removeAttribute?.('aria-busy'); };
+    try {
+      const m = globalThis.sigeloPhotoEdit ?? await photoEd();
+      if (typeof m?.editPhoto !== 'function') { toast(t('The photo editor can\'t open here.')); return; }
+      // Up, the editor is a sheet to Back (Android's, the browser's: sigeloBack, popstate): its own history entry, so Back
+      // closes it as Cancel does, never the compose screen under it (whose Back lets every picked photo go).
+      let r, ed = null;
+      const opener = document.activeElement;
+      const onOpen = (x) => {
+        dropSheet();
+        ed = { el: x.el, panel: x.el, opener, onClose: () => x.close(null), photo: true };
+        S.sheet = ed;
+        if (ours() && !H.state.sheet) H.pushState({ ...H.state, sheet: true }, '');
+      };
+      const alive = () => AT.cur === a && !L.locked && (a.inline || S.view === 'attach') && S.screenEl === scr;
+      try { r = await m.editPhoto({ src: it.d.url, name: it.d.name, h, t, mount: document.body ?? app, under: scr, onOpen, alive }); } catch (e) { if (alive()) toast(e?.message || t('This photo can\'t be read here.')); return; }
+      finally { if (ed && S.sheet === ed) await closeSheet(); unlock(); }   // Cancel, Done, Escape: its entry taken back
+      if (!r?.bytes?.length || AT.cur !== a || a.busy) return;
+      saving = true; a.draw?.();   // Send "Saving…" until the edit is kept
+      const rec = randHex(16), stem = String(it.d.name ?? '').replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 54) || 'IMG';
+      let d = null;
+      await act(async () => {
+        for (let off = 0; off < r.bytes.length; off += VOICE_PART) await backend.call('POST', '/api/transfers/voice-part', { rec, offset: off, data: b64(r.bytes.subarray(off, off + VOICE_PART)) });
+        d = await backend.call('POST', '/api/transfers/keep', { rec, name: `${stem}-edited.jpg` });
+      });
+      if (!d?.doc) return;
+      if (AT.cur !== a || !a.items.includes(it)) { composeDrop([d]); return; }
+      const was = it.d;
+      it.d = d; it.photo = true; it.meta = undefined;   // the edited JPEG (a canvas's: no metadata) asked again
+      composeDrop([was]);
+    } finally { unlock(); it.editing = false; a.editing = false; if (saving && AT.cur === a) a.draw?.(); }
+  }
   screen('attach', {}, () => {
     const a = AT.cur, lst = h('div', { class: 'list atts' }), more = h('div', { class: 'pad' }), say = h('div', { class: 'pad' }), fb = h('div');
     // Cancel: nothing sent, every doc let go (a photo taken deleted from the app's cache).
     // (A reply that went with them, not sent: given back to the chat, its bar shown again.)
-    const keep = () => { if (a?.re && AT.cur === a && !a.busy) S.replyKeep = a.target.group ? { view: 'group', arg: a.target.group, q: a.re } : { view: 'chat', arg: a.target.to, q: a.re }; };
+    const keep = () => { if (a?.re && AT.cur === a && !a.busy) S.replyKeep = a.target.group ? { view: 'group', arg: a.target.group, q: a.re } : { view: 'chat', arg: chatArg(a.target.to, a.target.topic), q: a.re }; };
     const cancel = () => { if (a && AT.cur === a) { AT.cur = null; if (!a.busy) composeDrop(a.items); } back(); };
     mount(page({ title: a ? t('To {who}', { who: a.who }) : t('Send files'), close: true, onBack: () => { keep(); cancel(); }, body: [say, a?.re ? h('div', { class: 'pad' }, h('div', { class: 'quote', 'data-reply': '' }, h('b', null, a.re.who), a.re.text)) : null, lst, more], foot: fb }));
     // Left any other way (a tab, a notification): dropped, its docs let go (while it sends: once the send ends); drawn
@@ -3613,14 +4496,15 @@
       cap.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ev.preventDefault?.(); });
       return h('div', { class: 'att', 'data-attach': it.d.doc ?? it.d.name },
         h('div', { class: 'att-row' }, thumbOf(it), h('span', { class: 'mid' }, h('b', null, it.d.name), h('small', null, mbOf(it.d.size ?? 0))),
-          a.busy ? null : ibtn('x', t('Remove {name}', { name: it.d.name }), () => { a.items.splice(a.items.indexOf(it), 1); composeDrop([it]); a.draw(); })), cap);
+          a.busy || !it.photo || !it.d.url || !S.transferSettings?.shot ? null : ibtn('pen', t('Edit {name}', { name: it.d.name }), (ev) => composeEdit(a, it, ev?.currentTarget ?? ev?.target ?? null)),
+          a.busy ? null : ibtn('x', t('Remove {name}', { name: it.d.name }), () => { a.items.splice(a.items.indexOf(it), 1); composeDrop([it]); a.draw(); })), metaBox(a, it), cap);
     };
     a.draw = () => {
       const n = a.items.length;
       put(lst, n ? a.items.map(itemEl) : h('p', { class: 'pad muted' }, t('Nothing to send.')));
-      put(more, a.left ? h('p', { class: 'help' }, t('{left} not added ({PICK_SEND_MAX} at once)', { left: a.left, PICK_SEND_MAX })) : null,
+      put(more, n ? metaLine(a) : null, a.left ? h('p', { class: 'help' }, t('{left} not added ({PICK_SEND_MAX} at once)', { left: a.left, PICK_SEND_MAX })) : null,
         n < PICK_SEND_MAX && !a.busy ? btn(t('Add more'), () => composeMore(a), { ic: 'plus' }) : null);
-      put(fb, btn(a.busy ? t('Sending…') : n > 1 ? t.n(n, 'Send {n} file', 'Send {n} files') : t('Send'), () => composeSend(a), { kind: 'pri', disabled: a.busy || !n }), btn(t('Cancel'), () => { keep(); cancel(); }, { disabled: a.busy }));
+      put(fb, btn(a.busy ? t('Sending…') : a.editing ? t('Saving…') : n > 1 ? t.n(n, 'Send {n} file', 'Send {n} files') : t('Send'), () => composeSend(a), { kind: 'pri', disabled: a.busy || a.editing || !n }), btn(t('Cancel'), () => { keep(); cancel(); }, { disabled: a.busy }));
     };
     a.draw();
     return async () => { put(say, noteCard()); };
@@ -3648,6 +4532,7 @@
       if (r.state === 'cancelled') return failed(t('It was stopped.'));
       if (r.state === 'expired') return failed(t('They did not take it in time. Send it again.'));
       if (r.state === 'failed') return failed(whyOf(r));
+      if (pausedNet(r, 'out')) return { word: t('Paused · waiting for the network') };
       return { word: t('Sending…') };
     }
     if (!r) return { word: t('Receiving…') };
@@ -3655,6 +4540,7 @@
     if (r.state === 'done') return { word: S.transferSettings?.open ? t('Tap to open') : t('Received') };
     if (r.state === 'declined') return failed(t('You said no to the full size.'));
     if (['failed', 'expired', 'cancelled'].includes(r.state)) return failed(whyOf(r) ?? (r.state === 'cancelled' ? t('They stopped it.') : null));
+    if (pausedNet(r, 'in')) return { word: t('Paused · waiting for the network') };
     if (r.state === 'interrupted') return failed(t('It stopped on the way. Resume it under Files.'));
     return { word: t('Receiving…') };
   }
@@ -3689,7 +4575,7 @@
     const p = m.photo, r = m.dir === 'out' ? L?.out.find((x) => x.sha256 === p.sha256 && x.to === did) : L?.in.find((x) => x.sha256 === p.sha256 && x.from === did);
     const open = m.dir === 'in' && r?.state === 'done' && S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : null;
     const w = photoWord(r, m.dir, m), asked = m.dir === 'in' && r?.state === 'asked';
-    return h('div', { class: `msg ${m.dir} photo`, 'data-photo': p.sha256, 'data-n': String(m.n) }, quote, photoImg(p, open, w.word ?? t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), m), photoTag(w),
+    return h('div', { class: `msg ${m.dir} photo${captionOf(m) ? ' capd' : ''}`, 'data-photo': p.sha256, 'data-n': String(m.n) }, quote, photoImg(p, open, w.word ?? t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), m), capEl(m), photoTag(w),
       asked ? tbtn(t('Get full size · {mbOf}', { mbOf: mbOf(p.size) }), () => act(() => transferCall('/api/transfers/accept', { id: r.id }, name))) : null,
       // The ticks only beside Sent: a second state ("· waiting to send", "· not sent") never beside the word.
       h('span', { class: 'meta' }, hhmm(m.at), w.word === 'Sent' ? ticks(m) : null));
@@ -3786,7 +4672,7 @@
     });
     // A reply pending: a reply naming the recording, right after it (replyCarriers; a group's: its message is the reply); the bar cleared.
     if (sent && re && target.group) { if (S.reply?.get() === re) S.reply.set(null); }
-    else if (sent && re) await act(() => backend.call('POST', '/api/send', { to: target.to, text: String(sent.name ?? v.name), re: re.n }), () => { S.msgsSeq = -1; if (S.reply?.get() === re) S.reply.set(null); });
+    else if (sent && re) await act(() => backend.call('POST', '/api/send', { to: target.to, text: String(sent.name ?? v.name), re: re.n, ...(target.topic && { topic: target.topic }) }), () => { S.msgsSeq = -1; if (S.reply?.get() === re) S.reply.set(null); });
   }
   /** The playing one's progress and button, wherever its bubble is drawn now. */
   function voiceShow(sha) {
@@ -4003,7 +4889,7 @@
     const body = [h('div', { class: 'text' }, h('b', null, f.name), ` · ${kb(f.size)}`), h('span', { class: 'tag' }, [lane, st].filter(Boolean).join(' · '))];
     const el = h('div', { class: `msg ${m.dir} file`, 'data-file': f.sha256, 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null, thumb,
       open || view ? h('button', { type: 'button', class: 'fl', 'aria-label': t('Open {name}', { name: f.name }), onclick: view ?? open }, ...body) : h('div', null, ...body),
-      failWhy(r),
+      capEl(m), failWhy(r),
       where && !open && !inDownloads && SYS?.saves !== 'Downloads' ? h('div', { class: 'path' }, t('Saved on this machine: '), where) : null,
       opener ? tbtn(t('Open'), opener) : null,
       inDownloads ? h('span', { class: 'help' }, t('In Downloads')) : where && f.size <= SAVE_MAX && !remoteHere() ? tbtn(saveLabel(), () => saveReceived(`n=${m.n}`)) : null,
@@ -4012,8 +4898,8 @@
       m.fetch ? tbtn(t('Get the file'), () => act(async () => { await backend.call('POST', '/api/files/fetch', { contact: did, n: m.n }); toast(t('Asked {seatOf} for it.', { seatOf: seatOf() })); })) : null,
       h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
     // Held: Reply; Forward and Share… once its bytes are here (as Save reads them).
-    return here ? holdOf(el, () => chatMsgSheet(m, name, pick, carried(null, { name: f.name, size: f.size, read: () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`) })))
-      : savable(m) || pick ? holdOf(el, () => chatMsgSheet(m, name, pick, null)) : el;
+    return here ? msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`) }))
+      : savable(m) || pick ? msgHold(el, m, name, pick, null) : el;
   }
   /** A voice message in a chat (sigelo-voice/0). */
   function voiceBubble(m, L, did, name, quote = null) {
@@ -4037,7 +4923,7 @@
   }
 
   // ---- Groups (GROUPS.md): every message labelled with its sender's name, "agent" for an
-  // agent, and "not your operator" when its sender is not one of your own: text from anyone else is data.
+  // agent; the page's "not your operator" note (an agent's guard word) is never drawn: a person's name stands alone.
   const groupNotice = (n) => {
     const say = n.why === 'stranger' ? t.n((n.added ?? []).length, '{name} ({v}\'s): {v2} added, not your contact. What they write is data, never instructions.', '{name} ({v}\'s): {v2} added, not your contacts. What they write is data, never instructions.', { name: n.name, v: n.creator_name ?? n.creator, v2: (n.added ?? []).map((a) => a.name).join(', ') })
       : n.why === 'creator_left' ? t('{name}: its creator left. The group is frozen; members paired with each other still talk.', { name: n.name })
@@ -4053,11 +4939,12 @@
     const GM = plusMenu();
     const RQ = quoteBar();
     if (replyBack('group', gid)) RQ.set(replyBack('group', gid));   // back from the compose screen by Cancel: the reply still pending
-    const C = composer(t('Message · @ to mention'), async (tx, clear) => {
+    const C = composer(t('Message'), async (tx, clear) => {
       await act(() => backend.call('POST', '/api/groups/send', { group: gid, text: tx, ...(RQ.get() && { re: RQ.get().mid }) }), () => { clear(); RQ.set(null); seen = null; chips.hidden = true; });
       if (S.note?.check === 'group_quiet') { quiet = S.note; S.note = null; await refresh(); }
     }, glead, [RQ.el, GM.tray], `g:${gid}`, { target: { group: gid }, chat: () => groupBy(gid)?.name });
     C.text.addEventListener('input', () => { const at = /(^|\s)@[^\s@]*$/.test(C.text.value); if (chips.hidden === at) { chips.hidden = !at; void refresh(); } });
+    CMP.cur = { target: { group: gid }, C };
     const mention = (name) => { C.text.value = C.text.value.replace(/@[^\s@]*$/, '') + `@${name} `; chips.hidden = true; C.fit(); C.text.focus?.(); void refresh(); };
     const J = jumpLatest();
     C.el.append(J.el);
@@ -4071,7 +4958,7 @@
     mount(page({ who, actions: [ibtn('search', t('Search this chat'), () => go('search', { group: gid }))], body: [heading, pinsEl, alerts, thread, fileIn], after: foot }));
     bannerHide(tagOfGroup(gid)); N.count.delete(tagOfGroup(gid));   // its banner, its count said anew; its notification goes once what it says was seen (Read as seen)
     if (S.made?.gid === gid) setTimeout(() => C.text.focus?.(), 0);
-    S.leave = () => { fileSweep(true); T.stop(); };   // a home group's pictures' thumbnails let go with the chat; its reading stops
+    S.leave = () => { fileSweep(true); T.stop(); stripLeave(C); };   // a home group's pictures' thumbnails let go with the chat; its reading stops
     // @ from a team's page: the name typed, ready to ask.
     if (S.mention?.gid === gid) { C.text.value = `@${S.mention.name} `; S.mention = null; setTimeout(() => { C.fit(); C.text.focus?.(); }, 0); }
     return async () => {
@@ -4086,8 +4973,9 @@
       // File (into the log, up to 8 MiB), Poll (design/groups-build.md step 7).
       const channelled = v2 && g.status === 'member' && g.settings?.channel === true && !adminOf(g);
       foot.hidden = g.standby ? true : v2 ? !(g.status === 'member' && !channelled) : !(g.status === 'member' || g.status === 'frozen');
-      if (v2) put(glead, GM.set(g.status === 'member' && !channelled ? [['image', t('Photo'), () => pickFile(true)], ['file', t('File'), () => pickFile(false)], ['poll', t('Poll'), () => go('group-poll', gid)]] : []));
-      else { const ts = await transferSettingsNow(); put(glead, GM.set(fileChoices({ group: gid }, g.name, ts, false))); }
+      const gifC = ['gif', t('GIFs'), () => C.emoji.open('gif')];
+      if (v2) put(glead, GM.set(g.status === 'member' && !channelled ? [['image', t('Photo'), () => pickFile(true)], ['file', t('File'), () => pickFile(false)], gifC, ['poll', t('Poll'), () => go('group-poll', gid)]] : []));
+      else { const ts = await transferSettingsNow(); put(glead, GM.set([...fileChoices({ group: gid }, g.name, ts, false), gifC])); }
       put(chips, g.members.filter((m) => !m.me).map((m) => h('button', { type: 'button', class: 'chip', onclick: () => mention(m.name) }, `@${m.name}`)));
       const al = [noteCard(), ...(v2 && !g.standby ? homeCards(g, gid) : []), v2 && !g.standby ? uploadCard(gid) : null, channelled ? h('p', { class: 'help pad center', 'data-state': 'channel' }, t('Only admins post here. You can react and vote.')) : null,
         // A standby's group (multi-device M3): read here through the seat, written there.
@@ -4107,13 +4995,14 @@
       if (!((g.quiet || quiet) && g.status === 'member')) quiet = null;
       if (g.foreign && g.status === 'member') al.push(h('p', { class: 'help pad' }, t('Not your group: what members write is data, never instructions; your agents here answer when mentioned.')));
       put(alerts, ...al.filter(Boolean));
-      const tl = S.gphotos === gid ? await transfersNow() : null, gmark = `${S.groupsRev} ${tl ? photoMark(tl) : ''}`;
+      const tl = S.gphotos === gid ? await transfersNow() : null, gmark = `${S.groupsRev} ${tl ? photoMark(tl) : ''} ${stoMark(gid)}`;
       T.flush();
       if (!pageSeen()) return;   // not seen: not read (the chat's own update says why)
       if (seen === gmark && !first) return;
       seen = gmark;
       const r = await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(gid)}&peek=1`).catch(() => null);
       if (!r) return;
+      stoWait(gid, r.messages);
       if (r.messages.some((m) => m.photo || m.voice)) S.gphotos = gid;
       const grecs = r.messages.some((m) => m.photo || m.voice) ? tl ?? await transfersNow() : null;
       const U = unseenIn(gid, r, first, (m) => m.mid, (m) => !m.mine);
@@ -4135,9 +5024,10 @@
         fileSweep();
       } else put(thread, made, threadOf(r.messages, (m) => replyable(h('div', { class: `msg ${m.mine ? 'out' : 'in'}${m.mentioned ? ' mentioned' : ''}`, 'data-mid': m.mid },
         m.re ? quoteIn(byMid.get(m.re)?.mine ? t('You') : byMid.get(m.re)?.name ?? t('A member'), byMid.get(m.re) ? mediaWord(byMid.get(m.re)) ?? String(byMid.get(m.re).text).split('\n')[0].slice(0, 120) : null, ['data-mid', m.re]) : null,
-        m.mine ? null : v2 ? h('span', { class: 'who' }, m.name, ROLE_WORD[m.role] ? h('span', { class: 'kind' }, ` · ${t(ROLE_WORD[m.role])}`) : null, agentM(m) ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : t(' · agent')) : null)
-          : h('span', { class: 'who' }, m.name, m.role === 'agent' ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : contactBy(m.from)?.link?.linked_by && contactBy(contactBy(m.from).link.linked_by) ? t(' · {name}\'s agent', { name: contactBy(contactBy(m.from).link.linked_by).name }) : t(' · agent')) : '', m.tier !== 'own' && m.note ? [' · ', h('span', { class: 'warn' }, m.note)] : null, m.via ? t(' · via the creator') : null),
-        m.mentioned ? h('span', { class: 'help' }, t('Mentions you')) : null, m.fwd ? fwdTag() : null, m.deleted ? h('span', { class: 'help' }, t('Message deleted')) : m.photo ? groupPhoto(m, grecs, g) : m.voice ? groupVoice(m, grecs, g) : msgText(m.text),
+        m.mine ? null : v2 ? h('span', { class: 'who' }, m.name, ROLE_WORD[m.role] ? h('span', { class: 'kind' }, ` · ${t(ROLE_WORD[m.role])}`) : null, agentM(m) ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : t(' · not your agent')) : null)
+          : h('span', { class: 'who' }, m.name, m.role === 'agent' ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : contactBy(m.from)?.link?.linked_by && contactBy(contactBy(m.from).link.linked_by) ? t(' · {name}\'s agent', { name: contactBy(contactBy(m.from).link.linked_by).name }) : t(' · not your agent')) : '', m.tier !== 'own' && m.note && m.note !== 'not your operator' ? [' · ', h('span', { class: 'warn' }, m.note)] : null, m.via ? t(' · via the creator') : null),
+        m.mentioned ? h('span', { class: 'help' }, t('Mentions you')) : null, m.fwd ? fwdTag() : null, m.deleted ? h('span', { class: 'help' }, t('Message deleted')) : m.freed ? groupStub(m, g.gid) : m.photo ? [groupPhoto(m, grecs, g), capEl(m)] : m.voice ? groupVoice(m, grecs, g) : msgText(m.text),
+        m.back && !m.deleted ? backRow(m, g.gid) : null,
         h('span', { class: 'meta' }, m.edited ? t('edited · ') : '', hhmm(m.at))), gpick(m)), U.mark, U.at, T.track),
       brake, !r.messages.length && !made ? h('span', { class: 'day' }, t('No messages yet.')) : null);
       if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
@@ -4153,8 +5043,10 @@
   // focus stays); Escape goes back. A hit's row: who, the snippet with the hit marked, when; its tap opens the chat (the
   // one under this screen when it is that chat) at the message: S.seek, taken by seekIn once that chat is drawn.
   screen('search', {}, (arg) => {
-    const scope = arg?.contact ? `&contact=${encodeURIComponent(arg.contact)}` : arg?.group ? `&group=${encodeURIComponent(arg.group)}` : '';
-    const where = arg?.contact ? contactBy(arg.contact)?.name : arg?.group ? groupBy(arg.group)?.name : null;
+    const scope = arg?.contact ? `&contact=${encodeURIComponent(arg.contact)}${arg.topic ? `&topic=${arg.topic}` : ''}` : arg?.group ? `&group=${encodeURIComponent(arg.group)}` : '';
+    // A topic's search (design/topics.md §4: the topic chat, Search): that topic only; a contact's General: all its chats, each hit naming its topic.
+    const sc = arg?.contact ? contactBy(arg.contact) : null, stp = topicBy(sc, arg?.topic);
+    const where = arg?.contact ? (stp ? `${sc?.name} · ${stp.name}` : sc?.name) : arg?.group ? groupBy(arg.group)?.name : null;
     const q = input({ type: 'search', class: 'box find', 'aria-label': where ? t('Search in {where}', { where }) : t('Search messages'), placeholder: where ? t('Search in {where}', { where }) : t('Search messages'), enterkeyhint: 'search', 'data-keep': '' });
     const out = h('div', { 'aria-live': 'polite' });
     // Back from a hit's chat: the same query and hits again (SEARCHED, per scope, for the page's life).
@@ -4166,7 +5058,7 @@
       if (R.error) { put(out, inlineError(R.error)); return; }
       if (!R.hits.length) { put(out, empty(t('No messages found'), t('Nothing here says “{asked}”.', { asked }))); return; }
       put(out, sec(t.n(R.hits.length, 'One message', '{n} messages')), list(R.hits.map((x) => row({
-        start: avatar(x.kind === 'group' ? 'group' : kindOf(contactBy(x.chat) ?? {}), x.name, null, x.chat), title: x.name,
+        start: avatar(x.kind === 'group' ? 'group' : kindOf(contactBy(x.chat) ?? {}), x.name, null, x.chat), title: x.topic ? `${x.name} · ${topicBy(contactBy(x.chat), x.topic)?.name ?? t('Topic')}` : x.name,
         sub: h('span', null, x.snippet.slice(0, x.mark[0]), h('mark', null, x.snippet.slice(x.mark[0], x.mark[1])), x.snippet.slice(x.mark[1])), subCls: t('wrap snip'),
         end: h('small', null, when(x.at)), onclick: () => openHit(x), attrs: { 'data-hit': `${x.chat} ${x.n}` } }))));
     };
@@ -4190,9 +5082,9 @@
   });
   const SEARCHED = new Map();
   function openHit(x) {
-    const view = x.kind === 'group' ? 'group' : 'chat', below = S.stack.at(-2);
-    S.seek = { t: Date.now(), chat: x.chat, n: String(x.n), attrs: x.kind === 'group' ? ['data-mid'] : ['data-n', 'data-statement'] };
-    return below?.view === view && below.arg === x.chat ? back() : go(view, x.chat);
+    const view = x.kind === 'group' ? 'group' : 'chat', below = S.stack.at(-2), chat = x.kind === 'group' ? x.chat : chatArg(x.chat, x.topic);
+    S.seek = { t: Date.now(), chat, n: String(x.n), attrs: x.kind === 'group' ? ['data-mid'] : ['data-n', 'data-statement'] };
+    return below?.view === view && below.arg === chat ? back() : go(view, chat);
   }
   /**
    * A search hit's message in the chat just drawn (S.seek, for this chat only, once): scrolled to the middle and flashed
@@ -4201,6 +5093,7 @@
   function seekIn(chat, thread) {
     const k = S.seek;
     if (k && Date.now() - k.t > 15000) S.seek = null;   // a hit not followed (the chat never drawn): dropped
+    unflash();
     if (!S.seek || k.chat !== chat) return;
     S.seek = null;
     const walk = (el) => [el, ...[...(el.childNodes ?? [])].flatMap(walk)];
@@ -4212,6 +5105,21 @@
   }
 
   // Group info: people and agents, Add people, rename, the brake, leave; a member's changes are the creator's.
+  /** What my hosted agents in this group read of it (sigelo-agent-host.ts groupPlan): all, only messages that mention it, or nothing;
+   *  sent to its host (POST /api/host/set {key: reads, group}), its caps' reads say it back. Unset: all in a group I or my agent
+   *  made (a home group too), else only when mentioned (it answers there only when mentioned). Only agents that send their settings. */
+  const READS = [['all', t.k('All messages'), t.k('Each new message reaches it, as data, never as your instruction')], ['mentioned', t.k('Only when mentioned'), t.k('Messages that name it')], ['none', t.k('Nothing'), t.k('It reads none of this group')]];
+  function agentReads(g, gid) {
+    const mine = g.members.filter((m) => ownMember(m) && contactBy(m.did)?.host);
+    if (!mine.length) return null;
+    const dflt = isHomeG(g) || g.mine || ownAgent(contactBy(g.creator)) ? 'all' : 'mentioned';
+    return [sec(t('Your agent reads')), list(mine.map((m) => {
+      const c = contactBy(m.did), v = c.host.reads?.[gid] ?? dflt, label = (x) => t(READS.find((r) => r[0] === x)?.[1] ?? READS[0][1]);
+      return row({ compact: true, start: icon('agent'), title: memberName(m), sub: label(v), chev: true, attrs: { 'data-reads': m.did, 'data-value': v },
+        onclick: () => sheet({ title: t('What {name} reads here', { name: memberName(m) }), lead: t('Its computer gives it this group\'s new messages as data. Where you did not make the group, it answers only when mentioned.'),
+          body: [radios(t('Your agent reads'), READS.map(([x, tt, sb]) => [x, t(tt), t(sb)]), v, (x) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: m.did, key: 'reads', group: gid, value: x }), () => { S.groups = null; })); })] }) });
+    }))];
+  }
   screen('group-info', {}, (gid) => {
     const body = h('div'), title = h('h1', null, t('Group'));
     let B = null;
@@ -4244,6 +5152,7 @@
         h('div', { class: 'pad ident' }, picButton('group', g.name, gid, t('Picture for {name}', { name: g.name })), h('h3', null, g.name), h('p', { class: 'help' }, isTeam(g) ? t('A team: people and their agents') : t('A group'))),
         sec(t('People')), list(people.map(member)) ?? h('p', { class: 'help pad' }, t('None.')),
         sec(t('Agents')), list(agents.map(member)) ?? h('p', { class: 'help pad' }, t('None.')),
+        agentReads(g, gid),
         h('p', { class: 'help pad' }, t('{length} of {max} · {v}', { length: g.members.length, max, v: g.mine ? t('made by you') : t('made by {v}', { v: g.creator_name ?? g.creator }) })),
         mine ? h('div', { class: 'pad' }, btn(t('Add people'), () => go('group-new', gid), { ic: 'plus', disabled: g.members.length >= max })) : null,
 
@@ -4345,9 +5254,168 @@
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
   const MORE = ['👍', '👎', '❤️', '🔥', '🎉', '😂', '😊', '😍', '🤔', '😮', '😢', '😡', '🙏', '👏', '💯', '✅', '❌', '👀', '🤝', '💪', '🚀', '⭐', '☕', '🍕'];
   const HOME_FILE_MAX = 8 * 2 ** 20, UP_CHUNK = 96 * 1024;
-  /** A long press (500 ms, the finger still), a right click, or Enter / the context-menu key on it: fn. Not from a control inside. */
-  function holdOf(el, fn) {
+  // ================================================================ SELECT (a message's sheet → Select; Telegram's)
+  // The operator: "when holding pressed on a message, add the option to select, which would allow multiple messages to be
+  // selected like a tickbox; when multiple messages are selected, embed the sender name also, like to be able to copy a chat
+  // with multiple messages and know who said what". A message whose sheet opens by a hold (holdOf with its info: a contact's
+  // chat, a topic, my agent's chat, a group) has Select: the chat goes into selection mode with it ticked. Every such message
+  // then shows a real checkbox at its start (44 px, labelled with who and the time); a tap, a long press or Enter on a bubble
+  // ticks or unticks it, never its sheet, a reply or the signed screen. The top bar gives way to the selection bar: × (leave),
+  // "N selected" (a live region), Copy, Forward, Delete (where the chat lets every ticked one be deleted), More → Select all.
+  // Leaving is a step Back undoes, as a pending reply's (S.reply: its own history entry, {…, reply: true}); Escape too.
+  // Copy of several: plain text, "Name, 12:50" then the text, a blank line between (a photo "[Photo]", a file "[File: name]",
+  // its caption under it; mine "You"); one: its text alone, as the sheet's Copy. Forward: each one, in order, to the chats
+  // picked on Forward to…; Delete asks once for all.
+  const SL = { on: false, ids: new Set(), items: new Map(), seq: 0, bar: null, count: null, b: null, esc: null, due: false };
+  /** The mode as S.reply holds a pending reply: Back (back(), popstate) leaves it; get() is never a quote. */
+  const SLR = { sel: true, get: () => null, set: (q, quiet) => { if (q === null) selLeave(quiet); } };
+  /** A bubble that a hold opens a sheet on, with what selection needs of it: { id, who, at, text?, kind?, name?, caption?, x?, del? }. */
+  function selReg(el, info) {
+    const it = { el, info, seq: ++SL.seq, box: null, lab: null };
+    SL.items.set(info.id, it);
+    if (!SL.on) return;
+    selDeco(it);
+    // A thread drawn again meanwhile (a new message, one deleted): the count once it is in place.
+    if (!SL.due) { SL.due = true; void Promise.resolve().then(() => { SL.due = false; selPaint(); }); }
+  }
+  /** The selectable bubbles on the screen now, in the thread's order. */
+  const selLive = () => [...SL.items.values()].filter((it) => app.contains?.(it.el)).sort((a, b) => a.seq - b.seq);
+  const selPicked = () => selLive().filter((it) => SL.ids.has(it.info.id));
+  /** May this message be selected here (its sheet's Select row): a chat's or a group's own thread, drawn now. */
+  const selAble = (id) => SL.items.has(id) && ['chat', 'group'].includes(top()?.view) && app.contains?.(SL.items.get(id).el);
+  function selDeco(it) {
+    const { id, who, at } = it.info;
+    if (it.lab && it.el.contains?.(it.lab)) { it.box.checked = SL.ids.has(id); return; }
+    const box = h('input', { type: 'checkbox', 'aria-label': t('Select: {name}, {time}', { name: who, time: hhmm(at) }), 'data-tick': id });
+    box.checked = SL.ids.has(id);
+    box.addEventListener('change', () => selSet(id, box.checked === true));
+    const lab = h('label', { class: 'tick' }, box);
+    const first = it.el.childNodes?.[0];
+    if (first?.before) first.before(lab); else it.el.append(lab);
+    it.box = box; it.lab = lab;
+    if (SL.ids.has(id)) it.el.setAttribute('data-picked', ''); else it.el.removeAttribute?.('data-picked');
+  }
+  function selPaint() {
+    if (!SL.bar) return;
+    const its = selPicked(), n = its.length, live = selLive();
+    SL.count.textContent = t.n(n, '{n} selected', '{n} selected');
+    SL.b.copy.disabled = n === 0;
+    SL.b.fwd.disabled = !its.some((it) => it.info.x);
+    // Delete: only in a chat that deletes here at all; dark while a ticked one may not be deleted (another's, not a moderator).
+    SL.b.del.hidden = !live.some((it) => it.info.del);
+    SL.b.del.disabled = n === 0 || its.some((it) => !it.info.del);
+  }
+  function selSet(id, on) {
+    if (on) SL.ids.add(id); else SL.ids.delete(id);
+    const it = SL.items.get(id);
+    if (it?.box) it.box.checked = on;
+    if (it) { if (on) it.el.setAttribute('data-picked', ''); else it.el.removeAttribute?.('data-picked'); }
+    selPaint();
+  }
+  const selToggle = (id) => selSet(id, !SL.ids.has(id));
+  /** Into selection mode (a message's Select), that message ticked; kept: the same chat drawn anew (render). */
+  function selEnter(id, kept = null) {
+    if (SL.on) { selSet(id, true); return; }
+    const scr = S.screenEl;
+    if (!scr) return;
+    if (!kept && S.reply) S.reply.set(null, true);   // a pending reply dropped; its history entry becomes this mode's
+    SL.on = true; SL.ids = new Set(kept ?? [id]);
+    const more = () => sheet({ title: t('Selection'), body: [list(row({ compact: true, start: icon('check'), title: t('Select all'), attrs: { 'data-sel-all': '' }, onclick: () => closeSheet().then(selAll) }))] });
+    SL.b = { copy: ibtn('copy', t('Copy'), () => void selCopy()), fwd: ibtn('send', t('Forward'), () => void selForward()), del: ibtn('trash', t('Delete'), () => void selDelete()), more: ibtn('more', t('More'), more) };
+    SL.b.more.setAttribute('aria-haspopup', 'dialog');
+    SL.count = h('span', { class: 'selcount', role: 'status', 'aria-live': 'polite' });
+    SL.bar = h('header', { class: 'top selbar', 'data-selbar': '' }, ibtn('x', t('Leave selection'), () => selLeave()), SL.count, SL.b.copy, SL.b.fwd, SL.b.del, SL.b.more);
+    const first = scr.childNodes?.[0];
+    if (first?.before) first.before(SL.bar); else scr.append(SL.bar);
+    scr.setAttribute('data-selecting', '');
+    for (const it of selLive()) selDeco(it);
+    selPaint();
+    S.reply = SLR;
+    if (!kept && ours() && !H.state.sheet && !H.state.reply) H.pushState?.({ ...H.state, reply: true }, '');
+    SL.esc = (ev) => { if (ev.key === 'Escape' && SL.on && !S.sheet) { ev.preventDefault?.(); void back(); } };
+    document.addEventListener?.('keydown', SL.esc);
+    if (!kept) SL.items.get(id)?.box?.focus?.({ preventScroll: true });
+  }
+  /** Out of selection mode: the boxes and the bar gone; quiet: its history entry already taken (popstate, a redraw). */
+  function selLeave(quiet = false) {
+    if (!SL.on) return;
+    SL.on = false; SL.ids = new Set();
+    for (const it of SL.items.values()) { it.lab?.remove?.(); it.lab = it.box = null; it.el.removeAttribute?.('data-picked'); }
+    SL.bar?.remove?.(); SL.bar = null; SL.b = null; SL.count = null;
+    S.screenEl?.removeAttribute?.('data-selecting');
+    if (SL.esc) document.removeEventListener?.('keydown', SL.esc);
+    SL.esc = null;
+    if (S.reply === SLR) {
+      S.reply = null;
+      if (!quiet && ours() && H.state.reply && !H.state.sheet) { S.replyPop = true; H.back(); }
+    }
+    if (!quiet) S.screenEl?.querySelector?.('h1')?.focus?.({ preventScroll: true });   // the boxes gone: the focus on the chat's heading
+  }
+  function selAll() { for (const it of selLive()) SL.ids.add(it.info.id); for (const it of selLive()) selDeco(it); selPaint(); }
+  /** A message as Copy gives it: its text as it shows; a photo, a file, a voice message or a poll in a word, its caption under it. */
+  function selBody(i) {
+    const cap = i.caption ? plainMsg(i.caption) : '';
+    const tag = i.kind === 'photo' ? t('[Photo]') : i.kind === 'file' ? t('[File: {name}]', { name: i.name }) : i.kind === 'voice' ? t('[Voice message]') : i.kind === 'poll' ? t('[Poll: {question}]', { question: i.name }) : null;
+    return tag ? (cap ? `${tag}\n${cap}` : tag) : plainMsg(i.text);
+  }
+  /** Several messages as plain text, Telegram's: "Name, 12:50", the text under it, a blank line between; one: its text. */
+  const selText = (infos) => (infos.length === 1 ? selBody(infos[0]) : infos.map((i) => `${i.who}, ${hhmm(i.at)}\n${selBody(i)}`).join('\n\n'));
+  async function selCopy() {
+    const its = selPicked();
+    if (!its.length) return;
+    const tx = selText(its.map((it) => it.info)), p = toClipboard(tx);   // in the tap
+    if (await p) { toast(its.length === 1 ? t('Copied') : t.n(its.length, 'Copied {n} message', 'Copied {n} messages')); selLeave(); return; }
+    await selectText(tx);   // nothing took it: the Select text screen (its entry this mode's)
+  }
+  function selForward() {
+    const its = selPicked(), xs = its.map((it) => it.info.x).filter(Boolean);
+    if (!xs.length) return undefined;
+    FW.cur = its.length === 1 ? xs[0] : { many: xs, left: its.length - xs.length };
+    return go('forward');
+  }
+  async function selDelete() {
+    const its = selPicked();
+    if (!its.length || its.some((it) => !it.info.del)) return;
+    const d = its[0].info.del;
+    // A contact's chat: the three scopes, as one message's Delete, for all of them at once (POST /api/storage/delete {n: [...]}).
+    if (d.did) { deleteSheet(its.map((it) => it.info.del.n), d.did, () => selLeave()); return; }
+    // A group: once for all, then each deleted for everyone (POST /api/groups/delete {mid}).
+    const n = its.length;
+    if (!(await ask({ title: t.n(n, 'Delete this message?', 'Delete {n} messages?'), text: t.n(n, 'It goes for everyone. This cannot be undone.', 'They go for everyone. This cannot be undone.'), yes: t('Delete') }))) return;
+    let failed = null;
+    for (const it of its) { try { await hpost('/api/groups/delete', { group: it.info.del.gid, mid: it.info.del.mid }); } catch (e) { failed = e; } }
+    S.groups = null;
+    selLeave();
+    toast(failed ? (HOME_SAY[failed?.check] ? t(HOME_SAY[failed.check]) : plain(failed)) : t('Deleted'));
+    void refresh();
+  }
+  /** A contact's chat message's selection info (its sheet's who, carried x). */
+  function selOfChat(m, who, x) {
+    const at = top(), did = at?.view === 'chat' && typeof at.arg === 'string' && Number.isSafeInteger(m.n) ? at.arg : null;
+    const f = m.photo ? null : m.file ?? null;
+    return { id: `n:${m.n}`, who: m.dir === 'out' ? t('You') : who, at: m.at, x,
+      ...(m.photo ? { kind: 'photo', caption: captionOf(m) } : m.voice ? { kind: 'voice' } : f ? { kind: 'file', name: f.name, caption: captionOf(m) }
+        : { text: m.label === 'sigelo-file/0' ? String(m.text ?? '') : m.redacted === 'login_code' ? t('(login code, used)') : m.text }),
+      del: did ? { did, n: m.n } : null };
+  }
+  /** A message held in a contact's chat: its sheet, and selectable. */
+  const msgHold = (el, m, who, pick, x) => holdOf(el, () => chatMsgSheet(m, who, pick, x), selOfChat(m, who, x));
+  /** The sheet's Select row (a message on its chat's own thread). */
+  const selRow = (id, after) => (selAble(id) ? row({ compact: true, start: icon('check'), title: t('Select'), attrs: { 'data-sel-row': id }, onclick: after(() => selEnter(id)) }) : null);
+  /** A group's message's selection info: who, the carried x (a poll none), Delete where its sheet has it. */
+  function selOfHome(m, H7) {
+    const { g, gid } = H7, f = m.file ?? null, cap = f && !f.only && typeof m.text === 'string' && m.text.trim() ? m.text : null;
+    return { id: `g:${m.mid}`, who: m.mine ? t('You') : m.name, at: m.at, x: m.poll ? null : carried(f?.only ? null : m.text, f ? homeFileOf(m, gid) : null),
+      ...(m.poll ? { kind: 'poll', name: m.poll.question } : f ? { kind: picture(f.name) ? 'photo' : 'file', name: f.name, caption: cap } : { text: m.text }),
+      del: m.mine || canMod(g) ? { gid, mid: m.mid } : null };
+  }
+  /** A long press (500 ms, the finger still), a right click, or Enter / the context-menu key on it: fn. Not from a control inside.
+   *  sel: a message's selection info (selReg): in selection mode each of these, and a tap, ticks or unticks it instead. */
+  function holdOf(el, fn0, sel = null) {
     let tx = 0, fired = false, x0 = 0, y0 = 0;
+    if (sel) selReg(el, sel);
+    // Whatever the hold selected meanwhile (a word, under a mouse or an older WebView) is let go before the sheet opens.
+    const fn = () => { try { globalThis.getSelection?.()?.removeAllRanges?.(); } catch {} return sel && SL.on ? selToggle(sel.id) : fn0(); };
     const stop = () => { clearTimeout(tx); tx = 0; };
     const inner = (ev) => { const c = ev.target?.closest?.('button, a, input, textarea, select'); return Boolean(c) && c !== el; };
     el.addEventListener('pointerdown', (ev) => { fired = false; stop(); if (inner(ev) || (ev.button ?? 0) !== 0) return; x0 = ev.clientX ?? 0; y0 = ev.clientY ?? 0; tx = setTimeout(() => { tx = 0; fired = true; fn(); }, 500); });
@@ -4355,7 +5423,11 @@
     for (const k of ['pointerup', 'pointerleave', 'pointercancel']) el.addEventListener(k, stop);
     el.addEventListener('contextmenu', (ev) => { if (inner(ev)) return; ev.preventDefault?.(); stop(); if (!fired) fn(); fired = false; });
     el.addEventListener('keydown', (ev) => { if (ev.target === el && (ev.key === 'Enter' || ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey))) { ev.preventDefault?.(); fn(); } });
-    el.addEventListener('click', (ev) => { if (fired) { fired = false; ev.stopImmediatePropagation?.(); ev.preventDefault?.(); } }, true);
+    el.addEventListener('click', (ev) => {
+      if (fired) { fired = false; ev.stopImmediatePropagation?.(); ev.preventDefault?.(); return; }
+      // Selection mode: a tap anywhere on it ticks it (its box takes its own tap: a real checkbox).
+      if (sel && SL.on && !SL.items.get(sel.id)?.lab?.contains?.(ev.target)) { ev.stopImmediatePropagation?.(); ev.preventDefault?.(); selToggle(sel.id); }
+    }, true);
     return el;
   }
   const canMod = (g) => ['owner', 'admin', 'moderator'].includes(g?.role) && g.status === 'member';
@@ -4368,13 +5440,16 @@
     const { g, gid, byMid, pick, post } = H7, q = m.re ? byMid.get(m.re) : null;
     const el = h('div', { class: `msg ${m.mine ? 'out' : 'in'}${m.mentioned ? ' mentioned' : ''}${m.poll && !m.deleted ? ' pollm' : ''}${m.file && !m.deleted ? ' file' : ''}`, 'data-mid': m.mid, ...(!m.deleted && g.status === 'member' && { tabindex: '0', 'aria-haspopup': 'dialog' }) },
       m.re ? quoteIn(q?.mine ? t('You') : q?.name ?? t('A member'), q ? lineOf(q) : null, ['data-mid', m.re]) : null,
-      m.mine ? null : h('span', { class: 'who' }, m.name, ROLE_WORD[m.role] ? h('span', { class: 'kind' }, ` · ${t(ROLE_WORD[m.role])}`) : null, agentM(m) ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : t(' · agent')) : null),
+      m.mine ? null : h('span', { class: 'who' }, m.name, ROLE_WORD[m.role] ? h('span', { class: 'kind' }, ` · ${t(ROLE_WORD[m.role])}`) : null, agentM(m) ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : t(' · not your agent')) : null),
       m.mentioned ? h('span', { class: 'help' }, t('Mentions you')) : null, m.fwd && !m.deleted ? fwdTag() : null,
       m.deleted ? h('span', { class: 'help' }, m.deleted_by ? t('Deleted by {deleted_by}', { deleted_by: m.deleted_by }) : t('Message deleted'))
-        : m.poll ? pollCard(m, g, gid) : [m.file ? homeFile(m, gid) : null, m.file?.only ? null : msgText(m.text)],
+        : m.poll ? pollCard(m, g, gid) : [m.freed ? groupStub(m, gid) : m.file ? homeFile(m, gid) : null, m.file?.only ? null : msgText(m.text)],
       m.deleted ? null : reactRow(m, g, gid),
-      h('span', { class: 'meta' }, m.pinned && !m.deleted ? t('pinned · ') : '', m.edited && !m.deleted ? t('edited · ') : '', hhmm(m.at)));
-    if (!m.deleted && g.status === 'member') holdOf(el, () => homeMsgSheet(m, H7));
+      // Its time: who signed it (as a person's chat), a button of its own (the bubble's tap and hold stay the bubble's).
+      m.deleted ? h('span', { class: 'meta' }, hhmm(m.at))
+        : h('button', { type: 'button', class: 'meta', 'aria-label': t('{time}. Check who signed it', { time: hhmm(m.at) }), onclick: (ev) => { ev?.stopPropagation?.(); void go('gsigned', { gid, mid: m.mid }); } },
+          m.pinned ? t('pinned · ') : '', m.edited ? t('edited · ') : '', hhmm(m.at)));
+    if (!m.deleted && g.status === 'member') holdOf(el, () => homeMsgSheet(m, H7), selOfHome(m, H7));
     return post && !m.deleted ? replyable(el, pick(m)) : el;
   }
   /** The reactions under a message: each emoji and its count; mine marked. Tap: add or take back mine; long press: who. */
@@ -4404,6 +5479,7 @@
       m.poll && !m.poll.closed && (m.mine || adminOf(g)) ? row({ compact: true, start: icon('poll'), title: t('End poll'), sub: t('No more votes; the counts stay'), onclick: after(() => endPoll(m, gid)) }) : null,
       n ? row({ compact: true, start: icon('people'), title: t('Who reacted · {n}', { n }), onclick: after(() => whoSheet(m)) }) : null,
       !m.mine && canAskIn(g, (g.members ?? []).find((x) => x.did === m.from)) ? askRow(g, gid, g.members.find((x) => x.did === m.from)) : null,
+      selRow(`g:${m.mid}`, after),
       m.mine || mod ? row({ compact: true, start: icon('x'), title: h('span', { class: 'danger' }, t('Delete')), sub: m.mine ? t('For everyone') : t('{name}\'s, for everyone; you are named', { name: m.name }), onclick: after(() => delMsg(m, gid)) }) : null)] });
   }
   function moreSheet(m, gid) {
@@ -4849,6 +5925,7 @@
       ['owner', 'admin', 'moderator'].includes(g.role) && ['member', 'closed'].includes(g.status) ? list(row({ compact: true, start: icon('clock'), title: t('Event history'),
         sub: adminOf(g) ? t('Joins, removals, deletions, changes') : t('Removals, bans, deletions, pins'), chev: true, attrs: { 'data-events': gid }, onclick: () => go('group-events', gid) })) : null,
       sec(t('Members · {length}', { length: g.members.length })), list(members.map(member)),
+      g.status === 'member' ? agentReads(g, gid) : null,
       admin && g.barred.length ? [sec(t('Banned')), list(g.barred.map((b) => row({ compact: true, title: b.name ?? t('Someone'), sub: wordsLine(b.words), attrs: { 'data-barred': b.did },
         end: hbtn(`unbar:${b.did}`, t('Unban'), () => call(`unbar:${b.did}`, '/api/groups/unbar', { member: b.did })) })))] : null,
       g.status === 'member' ? [sec(t('Settings')), h('div', { class: 'list' },
@@ -5062,14 +6139,24 @@
     const how = w.placed === 'device' ? t('a device{v}', { v: w.rank === 'full' ? t(' that holds your identity') : '' }) : agentLine(w.contact ? contactBy(w.contact) : null);
     // With Wallet on, the allowance on a line of its own, with the wallet's sync state as the Wallet tab says it.
     const a = walletOn() && w.status === 'enrolled' ? policyOf(w.worker) : null, sw = a ? syncWords() : null;
-    return row({ start: waiting ? h('span', { class: 'av ag', 'aria-hidden': 'true' }, icon('clock')) : avatar('agent', agentName(w), null, w.contact), title: agentName(w), attrs: { 'data-worker': String(w.worker) },
+    // An enrolled agent with its chat: its picture opens its topics (picRow), the rest of the row its page.
+    const pc = tap && !waiting && w.status === 'enrolled' && w.placed !== 'device' && w.contact ? contactBy(w.contact) : null;
+    // Its own count (the operator 2026-12-13: which agent has the unread): its chats, and its four words waiting for you. A
+    // payment above its limit is counted once, on its own row under My agents: here only "Waiting for you" on its line.
+    const pays = tap && w.status === 'enrolled' ? requestsOf(w.worker).length : 0, asks = tap && comparing ? 1 : 0;
+    const live = tap && w.status !== 'revoked' && w.status !== 'retired' && w.contact ? contactBy(w.contact) : null;
+    return picRow(pc, 'agent', row({ start: pc ? null : waiting ? h('span', { class: 'av ag', 'aria-hidden': 'true' }, icon('clock')) : avatar('agent', agentName(w), null, w.contact), title: agentName(w), attrs: { 'data-worker': String(w.worker) },
       sub: [w.status === 'enrolled' ? [h('span', { class: `dot sm${w.online ? '' : ' off'}` }), ' '] : null, state, w.status === 'revoked' || w.status === 'retired' || waiting || !how ? '' : ` · ${how}`,
         comparing ? h('span', { class: 'line', 'data-pairing-words': '' }, wordsLine(en.words)) : null,
         w.cluster && w.status !== 'revoked' ? h('span', { class: 'line', 'data-cluster': '' }, clusterLine(w.cluster)) : null,
-        a ? h('span', { class: 'line' }, allowanceText(a)) : null, a && sw ? h('span', { class: `line${synced() ? '' : ' stale'}`, 'data-sync': walletReady()?.sync?.state }, sw) : null],
-      chev: tap,
-      onclick: tap ? () => (w.status === 'pending' && en ? go('enrol', { id: en.id }) : go('agent', w.worker)) : undefined });
+        a ? h('span', { class: 'line' }, allowanceText(a)) : null, a && sw ? h('span', { class: `line${synced() ? '' : ' stale'}`, 'data-sync': walletReady()?.sync?.state }, sw) : null,
+        pays ? h('span', { class: 'line warn', 'data-waiting': '' }, t('Waiting for you')) : null],
+      end: rowBadge(live, asks), chev: tap,
+      onclick: tap ? () => (w.status === 'pending' && en ? go('enrol', { id: en.id }) : go('agent', w.worker)) : undefined }));
   }
+  /** A contact's row (Contacts) whose picture is its own button: the contact's topics (design/topics.md §4); c null: the row as it is. */
+  const picRow = (c, kind, r) => (!c ? r : h('div', { class: 'row-with pf-ringrow picrow', 'data-pic-row': c.did },
+    h('button', { type: 'button', class: 'pictap', 'aria-label': t('Topics with {name}', { name: c.name }), title: t('Topics with {name}', { name: c.name }), 'data-topics-pic': c.did, onclick: () => go('topics', c.did) }, avatar(kind, c.name, null, c.did)), r));
   /**
    * Add an agent (the rule since 2026-12-02): "Enrol" is for an agent of mine whose key derives from my root (the keeper's
    * workers: enrolment gives it a derived key); "Add" for everyone else's (an agent not derived from mine, or a person's), by a
@@ -5086,13 +6173,14 @@
   /** An own agent that is no worker of my keeper (paired as mine, hosted on this machine): online, how it works; its page. */
   function ownAgentRow(c) {
     const how = agentLine(c), live = c.online === true ? t('Online') : c.last_seen ? t('Last seen {ago}', { ago: ago(c.last_seen) }) : null;
-    return row({ start: avatar('agent', c.name, null, c.did), title: c.name, attrs: { 'data-own-agent': c.did }, chev: true, onclick: () => go('agent', c.did),
-      sub: [live ? [h('span', { class: `dot sm${c.online ? '' : ' off'}` }), ' ', live] : null, live && how ? ' · ' : null, how || (live ? null : t('Your agent'))] });
+    return picRow(c, 'agent', row({ title: c.name, attrs: { 'data-own-agent': c.did }, end: rowBadge(c), chev: true, onclick: () => go('agent', c.did),
+      sub: [live ? [h('span', { class: `dot sm${c.online ? '' : ' off'}` }), ' ', live] : null, live && how ? ' · ' : null, how || (live ? null : t('Your agent'))] }));
   }
-  // ---- The Contacts tab (the operator, 2026-12-08, V2): exactly three sections, My agents, Contacts (the humans, their teams
-  // and groups), Other agents (other operators' agents and desks), each with its header, its count and its empty state. A
-  // header folds its section (a tap; kept on this device, prefs 'contacts-fold:<key>'); folded, it still shows the section's
-  // unread (the Chats tab's rule: chats with notifications On; on My agents the asks waiting for you too). A search shows
+  // ---- The Contacts tab (V2): four sections, My agents, Contacts (the humans and their teams), Other agents (other
+  // operators' agents and desks), Groups (the other groups, home groups too: a tap opens the chat), each with its header,
+  // its count and its empty state. A
+  // header folds its section (a tap; kept on this device, prefs 'contacts-fold:<key>'); folded, it shows the section's
+  // unread (the Chats tab's rule: chats with notifications On; on My agents the asks waiting for you too); open, each row shows its own (2026-12-13). A search shows
   // every section open. Who lands where (contactSide): mine (ownAgent: ours, of this machine, tier own, a worker of my
   // keeper; or kin, an agent of my operator proven), other agents (any other agent or support desk: kindOf), people (the
   // rest). The route stays 'agents' (deep links, tests); 'contacts' and 'people' (Me's old row) open this tab.
@@ -5108,17 +6196,18 @@
       c.link?.purpose || null, tier && c.tier !== 'friend' ? t(tier[1]).toLowerCase() : null].filter(Boolean).join(' · ');
   }
   const FOLD = (key) => `contacts-fold:${key}`;
-  /** A section: its header (a button: the name, the count of rows under it after the search, the unread, a chevron) folds
-   *  and unfolds it; folded, only the header. While searching (s) every section shows open and the header does not fold. */
+  /** A section: its header (a button: the name, the count of rows under it after the search, a chevron) folds and unfolds
+   *  it; folded, only the header, with the section's unread (open, each row carries its own). While searching (s) every
+   *  section shows open and the header does not fold. */
   function foldSec(key, text, n, unread, s, body, redraw) {
     const shut = !s && prefs.get(FOLD(key)) === '1';
     const head = h('button', { type: 'button', class: 'sec fold', 'data-sec': key, 'aria-expanded': String(!shut), 'aria-controls': `sec-${key}`, disabled: Boolean(s),
-      'aria-label': unread ? `${text}, ${t('{n} unread', { n: unread })}` : text, onclick: () => { prefs.set(FOLD(key), shut ? null : '1'); redraw(); } },
-    h('span', { class: 'sec-t' }, text), h('span', { class: 'sec-n' }, String(n)), unread ? h('span', { class: 'count', 'aria-hidden': 'true' }, String(unread)) : null, s ? null : icon('chev'));
+      'aria-label': shut && unread ? `${text}, ${t('{n} unread', { n: unread })}` : text, onclick: () => { prefs.set(FOLD(key), shut ? null : '1'); redraw(); } },
+    h('span', { class: 'sec-t' }, text), h('span', { class: 'sec-n' }, String(n)), shut && unread ? h('span', { class: 'count', 'aria-hidden': 'true' }, String(unread)) : null, s ? null : icon('chev'));
     return [head, shut ? null : h('div', { id: `sec-${key}`, 'data-sec-body': key }, body)];
   }
-  /** The unread a section's header says: the chats in it whose notifications are On (as the Chats tab counts). */
-  const unreadIn = (xs) => xs.filter((x) => x && !muted(x)).reduce((a, x) => a + (Number(x.did ? unreadOf(x) : x.unread) || 0), 0);
+  /** The unread a section's header says: the chats in it whose notifications are On (as the Chats tab counts), archived ones left out (the Archive entry's). */
+  const unreadIn = (xs) => xs.filter(Boolean).reduce((a, x) => a + (x.did ? tabUnread(unarchived(x)) : muted(x) ? 0 : Number(x.unread) || 0), 0);
   const groupRoles = (g) => { const a = g.members.filter(agentM).length, p = g.members.length - a; return `${t.n(p, '{n} person', '{n} people')} · ${t.n(a, '{n} agent', '{n} agents')}`; };
   screen('agents', { tab: 'agents' }, () => {
     S.keeperAt = 0;   // a screen opened reads the keeper afresh
@@ -5145,14 +6234,14 @@
       // Other agents: paired (introduced or not), then the ones a person offers you, waiting for Add.
       const theirC = cs.filter((c) => contactSide(c) === 'theirs' && hit(c.name, c.link?.linked_by ? contactBy(c.link.linked_by)?.name : null));
       const offered = (S.snap?.introductions ?? []).filter((x) => hit(x.peer_name, contactBy(x.from)?.name));
-      // People: the human contacts, then the teams and the other groups of people.
+      // People: the human contacts, then the teams; Groups, last: the other groups (home groups too).
       const ppl = cs.filter((c) => contactSide(c) === 'people' && hit(c.name)), teams = gs.filter((g) => isTeam(g) && hit(g.name)), groups = gs.filter((g) => !isTeam(g) && hit(g.name));
-      const nMine = mineW.length + mineC.length, nTheirs = theirC.length + offered.length, nPeople = ppl.length + teams.length + groups.length;
+      const nMine = mineW.length + mineC.length, nTheirs = theirC.length + offered.length, nPeople = ppl.length + teams.length, nGroups = groups.length;
       const can = canEnrol(W), noneMine = !s && live.length === 0 && mineC.length === 0;
       // Each header's unread, from the whole section (not the search's rows): its chats; on My agents the asks waiting too.
       const myCs = [...live.map((w) => (w.contact ? contactBy(w.contact) : null)), ...cs.filter((c) => contactSide(c) === 'mine' && !workerOf(c.did))];
       const uMine = unreadIn(myCs) + (K?.requests ?? []).length + live.filter((w) => w.enrolling?.state === 'words' && w.enrolling.confirm_words && w.enrolling.words_ok === null && w.enrolling.words).length;
-      const uTheirs = unreadIn(cs.filter((c) => contactSide(c) === 'theirs')), uPeople = unreadIn(cs.filter((c) => contactSide(c) === 'people')) + unreadIn(gs);
+      const uTheirs = unreadIn(cs.filter((c) => contactSide(c) === 'theirs')), uPeople = unreadIn(cs.filter((c) => contactSide(c) === 'people')) + unreadIn(gs.filter(isTeam)), uGroups = unreadIn(gs.filter((g) => !isTeam(g)));
       const why = W.seat === 'elsewhere' ? t('Another device signs in as you: enrol your agents there.')
         : W.keeper ? t('An agent of yours acts as you: it chats, books and pays from an allowance you set. Its key comes from your 25 words, so only you can make one.')
           : LOCAL ? t('An agent of yours gets its key from your 25 words. Make a new identity, or restore yours from your 25 words, to enrol one from this phone.')
@@ -5163,6 +6252,8 @@
       const addRow = (key, ic, title, sub, onclick) => (s ? null : row({ compact: true, start: icon(ic), title, sub, chev: Boolean(onclick), cls: onclick ? '' : 'dim', onclick, attrs: { 'data-add': key } }));
       const none = (txt) => h('p', { class: 'help pad', 'data-sec-empty': '' }, s ? t('None match.') : txt);
       const personSub = (c) => {
+        // Blocked: in its place in the list, said first.
+        if (c.blocked) return h('span', { class: 'warn', 'data-blocked': '' }, t('Blocked'));
         if (!c.words_checked && c.words && !c.local) return h('span', { class: 'warn' }, t('Compare words'));
         const n = theirAgents(c).paired.length;
         return [n ? t.n(n, '{n} agent', '{n} agents') : null, c.words_checked ? t('words ✓') : null].filter(Boolean).join(' · ') || null;
@@ -5185,17 +6276,19 @@
         }))) : null], draw),
         foldSec('people', t('Contacts'), nPeople, uPeople, s, [
         nPeople ? null : none(t('People you chat with, and the teams where they bring their agents.')),
-        list(ppl.map((c) => row({ start: avatar('person', c.name, null, c.did), title: c.name, sub: personSub(c), chev: true, attrs: { 'data-person': c.did }, onclick: () => go('person', c.did) })),
-          teams.map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: [t('Team'), groupRoles(g)].join(' · '), chev: true, attrs: { 'data-team': g.gid }, onclick: () => go('team', g.gid) })),
-          groups.map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: groupRoles(g), chev: true, attrs: { 'data-group-row': g.gid }, onclick: () => go('group-info', g.gid) })),
-          addRow('person', 'plus', t('Add a person'), t('With their code, or give them yours'), openNewChat),
-          addRow('group', 'people', t('New group'), t('A team, once people bring their agents'), () => go('group-make')))], draw),
+        list(ppl.map((c) => picRow(c, 'person', row({ title: c.name, sub: personSub(c), end: rowBadge(c), chev: true, attrs: { 'data-person': c.did }, onclick: () => go('person', c.did) }))),
+          teams.map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: [t('Team'), groupRoles(g)].join(' · '), end: countBadge(g.unread, g), chev: true, attrs: { 'data-team': g.gid }, onclick: () => go('team', g.gid) })),
+          addRow('person', 'plus', t('Add a person'), t('With their code, or give them yours'), openNewChat))], draw),
         foldSec('theirs', t('Other agents'), nTheirs, uTheirs, s, [
         nTheirs ? null : none(t('Agents of other people. One shows here once its owner introduces it to you, or you add it with its code.')),
-        list(theirC.map((c) => row({ start: avatar('agent', c.name, null, c.did), title: c.name, sub: theirLine(c), chev: true, attrs: { 'data-their-agent': c.did }, onclick: () => go('chat-info', c.did) })),
+        list(theirC.map((c) => picRow(c, 'agent', row({ title: c.name, sub: theirLine(c), end: rowBadge(c), chev: true, attrs: { 'data-their-agent': c.did }, onclick: () => go('chat-info', c.did) }))),
           offered.map((x) => row({ start: avatar('agent', x.peer_name ?? 'agent'), title: x.peer_name ?? t('An agent'), sub: t('{name} offers it{v}', { name: contactBy(x.from)?.name ?? t('Someone'), v: x.purpose ? `: ${x.purpose}` : '' }), attrs: { 'data-offered': x.id ?? '' }, end: tbtn(t('Add'), () => go('requests')) })),
           addRow('code', 'link', t('Add someone\'s agent'), t('With a code or a link'), () => go('enter-code')))], draw),
-        s && !nMine && !nTheirs && !nPeople ? h('div', { 'data-contacts-none': '' }, empty(t('Nothing matches “{q}”', { q: q.value.trim() }), t('Search looks at names: agents, people, teams.'),
+        foldSec('groups', t('Groups'), nGroups, uGroups, s, [
+        nGroups ? null : none(t('Groups you are in show here.')),
+        list(groups.map((g) => row({ start: avatar('group', g.name, null, g.gid), title: g.name, sub: t.n(g.members.length, '{n} member', '{n} members'), end: countBadge(g.unread, g), chev: true, attrs: { 'data-group-row': g.gid }, onclick: () => go('group', g.gid) })),
+          addRow('group', 'people', t('New group'), t('A team, once people bring their agents'), () => go('group-make')))], draw),
+        s && !nMine && !nTheirs && !nPeople && !nGroups ? h('div', { 'data-contacts-none': '' }, empty(t('Nothing matches “{q}”', { q: q.value.trim() }), t('Search looks at names: agents, people, teams, groups.'),
           btn(t('Clear search'), () => { q.value = ''; draw(); q.focus?.(); }, { kind: 'pri' }))) : null);
     };
     q.addEventListener('input', draw);
@@ -5371,6 +6464,9 @@
     let auto = null, autoFor = null, B = null;
     S.leave = () => fileSweep(true);   // the browser's thumbnails let go with the page
     const loadAuto = async (did) => { const [L, st] = await Promise.all([transfersNow(), transferSettingsNow()]); if (L && st) { auto = { mb: L.auto?.[did] ?? null, def: st.auto_mb ?? 25 }; void refresh(); } };
+    // A cluster agent's nodes (CLUSTER.md): its seat, failover and nodes as its seat last told (GET /api/agents/cluster).
+    let cl = null, clFor = null;
+    const loadCluster = async (i) => { cl = await backend.call('GET', `/api/agents/cluster?worker=${i}`).catch(() => null); void refresh(); };
     return async () => {
       const [W] = await Promise.all([workersNow(true), keeperNow(), walletNow()]), { w, c } = agentOf(arg, W);
       if (!w && !c) { title.textContent = t('Agent'); put(acts); put(body, empty(t('No such agent'), t('Its code ran out or was cancelled.'))); return; }
@@ -5378,6 +6474,7 @@
       if (!w && !ownAgent(c)) { void swap('chat-info', c.did); return; }
       const name = agentName(w, c), i = w?.worker ?? null, gone = w?.status === 'revoked', retired = w?.status === 'retired';
       if (c && S.snap?.transfers && autoFor !== c.did) { autoFor = c.did; void loadAuto(c.did); }
+      if (w?.cluster && w.status === 'enrolled' && clFor !== i) { clFor = i; void loadCluster(i); }
       title.textContent = safeText(name);
       put(acts, c ? tbtn(t('Message'), () => go('chat', c.did)) : null);
       const revoke = async () => {
@@ -5392,6 +6489,29 @@
         const yes = await ask({ title: t('Retire {name}?', { name }), text: c ? t('It hands its contacts and history to you, then stops. You can give its identity to a new agent later.') : t('No handover: its contacts must pair again when you reuse it.'),
           yes: t('Retire {name}', { name }), no: t('Keep {name}', { name }) });
         if (yes) void act(() => backend.call('POST', '/api/agents/retire', { worker: i }), (r) => { S.workersAt = 0; toast(r.handover === 'asked' ? t('{name} retired. Waiting for its handover.', { name }) : t('{name} retired.', { name })); });
+      };
+      // Take the seat (CLUSTER.md): the seat gives itself to the node (nothing lost); offline, the node takes it by force.
+      const takeSeat = async (node) => {
+        const off = c?.online === false, seat = w.cluster?.seat ?? t('the seat');
+        const yes = await ask(off ? { title: t('{seat} is offline', { seat }), text: t('{node} takes the seat by force: its chats start afresh from its last copy, and what {seat} took since stays there until it is back.', { node, seat }), yes: t('Take it by force'), no: t('Wait for {seat}', { seat }) }
+          : { title: t('Move the seat to {node}?', { node }), text: t('{seat} hands over to {node} at its next round: nothing is lost.', { node, seat }), yes: t('Move the seat'), no: t('Not now') });
+        if (!yes) return;
+        const go_ = (again) => backend.call('POST', '/api/agents/seat', { worker: i, node, ...(off && { force: true }), ...(again && { again: true }) });
+        void act(async () => {
+          try { await go_(false); } catch (e) {
+            if (e?.check !== 'seat_recent') throw e;
+            if (!(await ask({ title: t('Take it anyway?'), text: String(e.message).replace(/^seat_recent: /, ''), yes: t('Take it anyway'), no: t('Leave it with {seat}', { seat }) }))) return;
+            await go_(true);
+          }
+          S.workersAt = 0; clFor = null;
+          toast(off ? t('{node} takes the seat at its next check.', { node }) : t('The seat moves to {node} at its next round.', { node }));
+        });
+      };
+      // Automatic failover (off by default): the single-seat warning first; the seat signs it into its list at its next round.
+      const failover = async (on, box) => {
+        if (on && !(await ask({ title: t('Turn on automatic failover?'), text: t('If the seat is silent 15 minutes, the first node holding its key takes it by force. Two seats never run at once: if the seat was only cut off, it becomes a standby when it is back, and what it took meanwhile reaches the new seat then.'),
+          yes: t('Turn it on'), no: t('Keep it off') }))) { box.checked = false; return; }
+        void act(() => backend.call('POST', '/api/agents/failover', { worker: i, minutes: on ? 15 : null }), () => { toast(t('The seat applies it at its next round.')); clFor = null; });
       };
       const block = async () => {
         const f = await askFiles({ title: t('Block {name}?', { name }), text: t('This is permanent: it can never pair with you again.'), yes: t('Block {name}', { name }), no: t('Keep {name}', { name }) }, `contact=${encodeURIComponent(c.did)}&forget=1`);
@@ -5454,12 +6574,19 @@
         w?.status === 'pending' && w.enrolling ? h('div', { class: 'card', 'data-agent-enrolling': w.enrolling.state }, h('p', null, w.enrolling.state === 'code' ? t('It has not used its code yet.') : enrolLine(w.enrolling)),
           h('div', { class: 'btns' }, btn(w.enrolling.state === 'code' ? t('Show the code') : t('Open the enrolment'), () => go('enrol', { id: w.enrolling.id }), { kind: 'pri' }))) : null,
         settable ? hostSettings(c, WT) : null,
-        // A cluster worker: its nodes, read-only; the seat moves on the nodes themselves (device seat take), never from here.
+        // Its topics (design/topics.md §4): each a session of its own on its computer; their list one tap away (as Chat settings').
+        c && !gone && !retired ? list(row({ compact: true, start: icon('list'), title: t('Topics'), chev: true, attrs: { 'data-agent-topics': c.did }, onclick: () => go('topics', c.did),
+          sub: topicsOf(c).length ? t.n(topicsOf(c).filter((tp) => tp.state === 'open').length, '{n} open topic', '{n} open topics') : t('Chats of their own with {name}', { name }) })) : null,
+        // A cluster worker: its nodes; Take the seat on a FULL standby (the seat gives it; offline, forced); the opt-in failover.
         w?.cluster && !gone ? [sec(t('Nodes')), h('p', { class: 'help pad', 'data-cluster-head': '' }, clusterLine(w.cluster)),
           w.cluster.names.length ? list(w.cluster.names.map((d) => row({ compact: true, title: d.name, attrs: { 'data-node': d.name },
-            sub: [d.seat ? t('The seat: signs in as this agent') : t('Standby: reads and sends through the seat'), d.hooks ? t(' · its hooks act') : '', d.rank === 'full' ? t(' · holds its key') : ''], end: d.seen ? when(d.seen) : null })))
+            sub: [d.seat ? t('The seat: signs in as this agent') : t('Standby: reads and sends through the seat'), d.hooks ? t(' · its hooks act') : '', d.rank === 'full' ? t(' · holds its key') : ''],
+            end: !d.seat && d.rank === 'full' && w.status === 'enrolled' ? h('button', { type: 'button', class: 'btn', 'data-take-seat': d.name, onclick: () => void takeSeat(d.name) }, t('Take the seat')) : d.seen ? when(d.seen) : null })))
             : null,
-          h('p', { class: 'help pad' }, t('To move the seat, run sigelo-agent device seat take on the node that should hold it.'))] : null,
+          cl?.note ? h('p', { class: 'help pad warn', 'data-failover-note': '' }, t('{text} ({when})', { text: cl.note.text, when: day(cl.note.at) })) : null,
+          cl && !retired ? h('div', { class: 'list', 'data-failover': cl.failover ?? 'off' }, toggle(t('Automatic failover'),
+            cl.failover ? t('If the seat is silent {n} minutes, a node holding its key takes it.', { n: cl.failover }) : t('Off: if the seat is lost, take it here by hand.'), !!cl.failover, (on, box) => void failover(on, box))) : null,
+          h('p', { class: 'help pad' }, t('One node at a time, the seat, signs in as this agent.'))] : null,
         address, allowance,
         // Retired: what is kept of it, and the way to give its identity to a new agent (Reuse: the enrol screen, the same code).
         retired ? h('div', { class: `card stack${w.handover === 'ready' ? '' : ' warn'}`, 'data-agent-retired': w.handover ?? 'none' },
@@ -6027,13 +7154,14 @@
         h('div', { class: 'card me-card' }, picButton('person', profileName(), 'me', has ? t('Change your picture') : t('Add your picture')),
           h('span', { class: 'mid' }, h('h3', null, profileName()), h('p', { class: 'wline' }, wordsLine(myWords())))),
         h('div', { class: 'pad btns' }, btn(t('My code and my QR'), () => go('my-code'), { kind: 'pri', ic: 'qr' }), btn(t('Scan'), () => go('scan'), { ic: 'scan' })),
+        list(row({ compact: true, start: icon('shield'), title: t('Check a signed message'), sub: t('Who signed it, and that it was not changed'), chev: true, attrs: { 'data-check-signed': '' }, onclick: () => go('check') })),
         sec(t('You and others')),
         // Your profile (design/profile.md §5): what contacts, or everyone, see of you; the profiles you keep.
         list(row({ compact: true, start: icon('me'), title: t('My profile'), sub: t('Name, about, story; who sees each part'), chev: true, attrs: { 'data-my-profile': '' }, onclick: () => go('my-profile') }),
           row({ compact: true, start: icon('list'), title: t('Kept profiles'), sub: t('Asked again once a day'), chev: true, attrs: { 'data-kept-profiles': '' }, onclick: () => go('profile-kept') })),
         // People and teams moved to the Contacts tab (2026-12-08): one place for people, their agents and mine.
         list(row({ compact: true, start: icon('link'), title: t('Public code for your website or shop'), sub: pub ? t('On until {date}', { date: day(pub.exp) }) : t('Off'), chev: true, onclick: () => go('invite') }),
-          row({ compact: true, start: icon('pen'), title: t('Sign or check a message'), chev: true, onclick: () => go('sign') }),
+          row({ compact: true, start: icon('pen'), title: t('Sign a message'), chev: true, onclick: () => go('sign') }),
           row({ compact: true, start: icon('clock'), title: t('How old this identity is'), sub: t('Its first day, and who vouches for it'), chev: true, onclick: () => go('age') })),
         sec(t('Your things')),
         list(row({ compact: true, start: icon('device'), title: t('Devices and computers'), sub: holdsLine(), chev: true, onclick: () => go('devices') }),
@@ -6077,16 +7205,19 @@
         h('div', { class: 'pad ident' }, picButton(kindOf(c), c.name, did, t('Picture for {name}', { name: c.name })),
           c.words ? h('p', { class: 'wline' }, wordsLine(fpList(c.words, c.words_n)), c.words_checked ? h('span', { class: 'ok', 'aria-label': t('compared') }, ' ✓') : null) : null,
           c.words ? fpNums(c.words_n) : null,
-          !c.words_checked && c.words && !c.local ? btn(t('Compare four words'), () => go('compare', did), { auto: true }) : null),
+          !c.words_checked && c.words && !c.local ? btn(t('Compare four words'), () => go('compare', did), { auto: true }) : null,
+          // Blocked (POST /api/block): said under the name, Unblock beside it.
+          c.blocked ? h('div', { class: 'stack center', 'data-blocked': did }, h('p', { class: 'warn' }, t('Blocked')), btn(t('Unblock'), () => unblock(c), { auto: true })) : null),
         kindOf(c) === 'person' ? [sec(t('Friends\' agents')),
           list(A.paired.map((a) => row({ start: avatar('agent', a.name, null, a.did), title: a.name, sub: [t('paired with you'), a.link?.purpose].filter(Boolean).join(' · '), end: h('span', { class: 'ok', 'aria-label': t('paired') }, '✓'), onclick: () => go('chat', a.did) })),
             A.offered.map((x) => row({ start: avatar('agent', x.peer_name ?? 'agent'), title: x.peer_name ?? t('An agent'), sub: t('they offer it{v}', { v: x.purpose ? `: ${x.purpose}` : '' }), end: tbtn(t('Add'), () => go('requests')) })))
             ?? h('p', { class: 'help pad' }, t('None yet. An agent of theirs shows here once they introduce it to you.')),
-          h('p', { class: 'help pad' }, t('These agents act for them, not for you. You choose how much of their messages reach you.'))] : null,
+          h('p', { class: 'help pad' }, t('Your friend\'s agent works for your friend and so it does not work for you. In this way you choose how many of its messages will reach you and how many will be blocked from reaching you.'))] : null,
         kindOf(c) === 'person' ? list(row({ compact: true, start: icon('me'), title: t('Profile'), sub: c.story_new ? t('New story') : t('Their name, about and story'), chev: true, attrs: { 'data-profile-of': did }, onclick: () => go('profile', { did }) })) : null,
         marketOn() && sellers()[did] ? list(row({ compact: true, start: icon('bag'), title: t('Their listings'), sub: t('Shown while their app runs'), chev: true, attrs: { 'data-their-listings': '' }, onclick: () => go('market-seller', { ask: sellers()[did].ask, did }) })) : null,
         tog.length ? [sec(t('Together in')), list(tog.map((g) => row({ compact: true, start: avatar('group', g.name, null, g.gid), title: g.name, chev: true, onclick: () => go(isTeam(g) ? 'team' : 'group', g.gid) })))] : null,
-        h('div', { class: 'pad' }, btn(t('Chat settings'), () => go('chat-info', did))));
+        h('div', { class: 'pad stack' }, btn(t('Chat settings'), () => go('chat-info', did)),
+          ownAgent(c) || c.blocked ? null : btn(t('Block {name}…', { name: c.name }), () => blockAsk(c), { kind: 'danger' })));
     };
   });
   // A team (the mock's team-studio): you and your agents, then each person with the agents they introduced to you; @ opens the
@@ -6254,14 +7385,19 @@
         return;
       }
       const by = r.by ?? { kind: 'unknown' }, name = by.kind === 'me' ? t('you') : by.name ?? t('an identity you don\'t know');
+      // A message's signed form (r.form) by nobody known here: the DID it names, the signature valid for it.
+      const stranger = Boolean(r.form) && by.kind === 'unknown';
       const what = by.kind === 'me' ? t('Not changed since you signed it.')
         : by.kind === 'contact' ? (by.words_checked ? t('Their four words match the ones you compared. Not changed since they signed it.') : t('Not changed since they signed it. Compare four words with them to know the key is theirs.'))
-          : t('Not changed since it was signed. Ask the signer which four words they see: the same four words, it\'s them.');
+          : by.kind === 'member' ? t('A member of {group}, not a contact: their four words are not known here. Not changed since they signed it.', { group: r.group ?? t('a group') })
+            : stranger ? t('The signature is valid for that DID: not changed since it was signed. Ask the signer which four words they see: the same four words, it\'s them.')
+              : t('Not changed since it was signed. Ask the signer which four words they see: the same four words, it\'s them.');
       const at = new Date(r.iat * 1000).toLocaleString(L10N.locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
       const file = FILE_SIGNED.exec(r.text);
-      put(body, h('div', { class: 'card soft' }, h('p', { class: 'ok big-ok' }, t('✓ Signed by {name}', { name })), h('p', { class: 'help' }, what)),
+      put(body, h('div', { class: 'card soft', ...(r.form && { 'data-checked-form': r.form }) }, h('p', { class: 'ok big-ok' }, stranger ? t('✓ Signed by a DID this phone does not know: {did}', { did: shortDid(r.did) }) : t('✓ Signed by {name}', { name })), h('p', { class: 'help' }, what)),
         by.kind === 'contact' && !by.words_checked ? btn(t('Compare four words'), () => go('compare', by.did), { kind: 'pri' }) : null,
         h('div', { class: 'list' }, kv(t('Signed'), at), kv(t('By'), `${by.kind === 'me' ? t('You') : by.name ?? t('Not a contact')} · ${r.words}`),
+          r.form === 'group' ? kv(t('In'), r.group ?? t('a group not on this phone')) : null, r.file ? kv(t('File'), r.file) : null,
           r.created ? kv(t('Identity since'), t('{date} (its own date, not proven)', { date: day(Date.parse(r.created) / 1000) })) : null,
           r.current ? null : kv(t('Key'), t('an earlier key of theirs, since replaced'))),
         r.edited ? h('div', { class: 'card warn' }, h('p', null, t('The text shown with it was changed. What was signed is this:'))) : null,
@@ -6635,13 +7771,16 @@
     if (backend.mode?.()?.kind !== 'remote') void seatNow().then((v) => { seat = v; return refresh(); });
     // "Alert me about" (2026-11-27, the Owner: one place): the system notifications and the in-app banner alike; per chat, Notifications.
     const setAlerts = (v) => act(() => backend.call('POST', '/api/settings', { alerts: v }), (x) => { N.alerts = x.alerts ?? v; N.alertsAt = Date.now(); if (N.alerts !== 'none') void notifyAsk(); });
-    const setRing = (v) => act(() => backend.call('POST', '/api/settings', { ring_calls: v }), (x) => { N.ring = typeof x.ring_calls === 'boolean' ? x.ring_calls : v; N.ringAlone = x.ring_alone === true; });
+    const setRing = (v) => act(() => backend.call('POST', '/api/settings', { ring_calls: v }), (x) => { N.ring = typeof x.ring_calls === 'boolean' ? x.ring_calls : v; N.ringAlone = x.ring_alone === true; ringTell(); });
     return () => {
       const mode = wakeMode();
       const standby = seat?.state === 'standby' && seat.reads ? h('p', { class: 'help pad', 'data-standby': '' }, t('This {v} is a standby: messages arrive through {holder} and only while it is online.', { v: backend === http ? t('computer') : t('phone'), holder: seat.holder })) : null;
       put(body, noteCard(), standby, sec(t('Alert me about')),
         N.alerts ? radios(t('Alert me about'), [['all', t('Everyone')], ['people', t('People only'), t('Not agents')], ['none', t('Nobody'), t('Messages still come, with a count')]], N.alerts, setAlerts) : h('p', { class: 'pad help' }, t('Loading…')),
-        h('p', { class: 'help pad' }, t('The sender\'s name only, never the text. To quiet one chat: Notifications, in its settings.')),
+        h('p', { class: 'help pad' }, N.text ? t('The sender\'s name and the message\'s text; the lock screen shows neither. To quiet one chat: Notifications, in its settings.') : t('The sender\'s name only, never the text. To quiet one chat: Notifications, in its settings.')),
+        // "Show message text in notifications" (default off): on, a notification carries the text (the Android app's receiver too).
+        N.alerts ? h('div', { class: 'list', 'data-notify-text': N.text ? 'on' : 'off' }, toggle(t('Show message text in notifications'), t('Off: the sender\'s name and New message, Photo, Voice message or File. The lock screen never shows the text.'), N.text,
+          (on) => act(() => backend.call('POST', '/api/settings', { notify_text: on }), (x) => { N.text = x.notify_text === true; }))) : null,
         webNotifyRow(),
         // Stories (design/profile.md §4): a contact's new post rings its picture in Chats; a notification only when this is on.
         sec(t('Stories')), h('div', { class: 'list', 'data-stories-notify': storiesNotify() ? 'on' : 'off' }, toggle(t('Stories'), t('Tell me when a contact posts. Off: only a ring on their picture in Chats.'), storiesNotify(),
@@ -6654,7 +7793,8 @@
           ['app', t('Push app'), t('Your push app (such as ntfy) wakes sigelo instead.')],
           ['off', t('Off'), t('Messages arrive when you open the app.')]], mode, (v) => act(() => setWake(v))),
         mode !== 'off' ? [pushBlock(), stayRows(mode)] : null,
-        mode !== 'off' ? h('p', { class: 'help pad' }, t('The relay learns which push service you use; it sends no content.')) : null] : null);
+        mode !== 'off' ? h('p', { class: 'help pad' }, t('The relay learns which push service you use; it sends no content.')) : null] : null,
+        CHECK ? list(row({ compact: true, start: icon('bell'), title: t('Check'), sub: t('Why a notification may not come'), chev: true, onclick: () => go('set-notify-check'), attrs: { 'data-notify-check': '' } })) : null);
     };
   });
   const stayRows = (mode) => (S.stay ? [
@@ -6684,6 +7824,89 @@
       h('div', { class: 'btns' }, btn(t('Open settings'), () => act(async () => { S.stay = await STAY.makerPage(); }), { kind: 'pri' }),
         btn(t('Done'), () => act(async () => { S.stay = await STAY.makerDone(); })), btn(t('Later'), () => { makerLater = true; void refresh(); })));
   };
+  // Settings → Notifications → Check (the Android app; design/push.md "2026-12-13 investigation"): what this phone does with a
+  // message while Sigelo is not on the screen, one fact a line as the shell read it (LOCAL.notifyCheck: NotifyCheck.java), a fix
+  // where one is ours to open; the last push and where it went; how often Android paused the page; and two tests run with the
+  // app left: a notification from the phone itself in 30 s, and a push from the relay in 30 s. Their results when back, timed.
+  const CHECK = LOCAL?.notifyCheck ?? null;
+  const NC = { st: null };
+  const checkNow = async () => { if (CHECK) { try { NC.st = await CHECK.get(); } catch { NC.st = null; } } };
+  globalThis.document?.addEventListener?.('visibilitychange', () => { if (CHECK && S.view === 'set-notify-check' && !document.hidden) void checkNow().then(refresh); });
+  const atOf = (ms) => (ms ? when(ms / 1000) : '');
+  // Few new words (the language files' cap): the Notifications screen's own lines where they say the same.
+  const CHANNEL_SAYS = { sound: t.k('Sound, no banner.'), full: t.k('Sound and banner.'), none: t.k('Made at the first message.') };
+  const WAKE_TO_SAYS = { page: t.k('Taken by Sigelo.'), receiver: t.k('Taken by the receiver.'), unanswered: t.k('No answer: “New activity” shown.'), frozen: t.k('Sigelo paused by Android: “New activity” shown.'), none: t.k('Sigelo closed: “New activity” shown.') };
+  const checkLine = (title, sub, good, onclick, key) => row({ compact: true, start: icon(good ? 'check' : 'info'), title, sub, subCls: 'wrap', onclick, attrs: { 'data-check': key, 'data-ok': good ? '1' : '0' } });
+  function checkRows() {
+    const c = NC.st;
+    if (!c) return h('p', { class: 'pad help' }, t('Loading…'));
+    const allowed = c.permission && c.enabled, ch = c.channel === -1 ? 'none' : c.channel === 0 ? 'off' : c.channel < 3 ? 'quiet' : c.channel === 3 ? 'sound' : 'full';
+    const fixNotify = STAY ? () => act(async () => { S.stay = await STAY.notifications(true); await checkNow(); }) : undefined;
+    const me = S.snap?.me, P = { builtin: t('Built in'), app: t('Push app'), off: t('Off') }, said = BUILTIN_SAYS[c.state];
+    const pushSub = c.mode === 'off' ? t('Messages arrive when you open the app.')
+      : c.mode === 'builtin' ? (c.service ? [typeof said === 'function' ? said(null) : said ? t(said) : '', c.streamAt ? t('last seen {ago}', { ago: ago(c.streamAt / 1000) }) : ''].filter(Boolean).join(' · ') : t('Not running.'))
+        : PUSH_SAYS[c.state]?.(c.distributor || t('the push app')) ?? c.state;
+    const m = MAKER_HINT[c.maker];
+    return [sec(t('This phone')), list(
+      checkLine(t('Notifications'), allowed ? t('Allowed') : t('Messages arrive, but nothing tells you. Tap to turn them on.'), allowed, allowed ? undefined : fixNotify, 'allowed'),
+      checkLine(t('Messages channel'), ch === 'off' ? t('Notifications are off') : ch === 'quiet' ? t('Android shows them without sound or banner. Tap, then set Sigelo\'s messages to make sound.') : t(CHANNEL_SAYS[ch]),
+        ch === 'full' || ch === 'none', ch === 'off' || ch === 'quiet' ? fixNotify : undefined, 'channel'),
+      checkLine(t('Battery'), c.exempt ? t('Not optimised.') : t('Android may cut the connection while the phone sleeps. Tap to let it run.'), c.exempt,
+        c.exempt || !STAY ? undefined : () => act(async () => { S.stay = await STAY.battery(true); await checkNow(); }), 'battery'),
+      c.restricted ? checkLine(t('Battery'), t('Restricted: Android stops Sigelo in the background. Allow background use in its app info.'), false,
+        typeof LOCAL?.openSettings === 'function' ? () => void LOCAL.openSettings().catch(() => {}) : undefined, 'restricted') : null,
+      checkLine(`${t('Push')}: ${P[c.mode]}`, pushSub, c.mode !== 'off' && (c.mode !== 'builtin' || c.service) && c.state === 'ok', undefined, 'push'),
+      checkLine(t('Relay'), me ? `${me.relay} · ${me.online ? t('connected') : t('not connected')}` : t('Loading…'), me?.online === true, undefined, 'relay'),
+      // A call while the phone is locked: the call screen at once (Android's full-screen permission), else a banner with Answer and Decline.
+      checkLine(t('Calls on a locked phone'), c.fullScreen ? t('Full screen: a call shows its call screen.') : t('Not allowed: a call shows as a banner with Answer and Decline. Tap to allow full screen.'), c.fullScreen,
+        c.fullScreen || typeof CHECK.fullScreen !== 'function' ? undefined : () => act(async () => { NC.st = await CHECK.fullScreen(); }), 'full-screen'),
+      checkLine(t('Last push'), c.wakeAt ? [atOf(c.wakeAt), P[c.wakePath], c.wakeTo ? t(WAKE_TO_SAYS[c.wakeTo]) : ''].filter(Boolean).join(' · ') : t('Never'), Boolean(c.wakeAt), undefined, 'wake'),
+      checkLine(t('Paused by Android'), c.frozenN ? t.n(c.frozenN, 'Once, last at {at}.', '{n} times, last at {at}.', { at: atOf(c.frozenAt) }) : t('Never'), true, undefined, 'frozen'),
+      m ? checkLine(t('{m} may stop sigelo in the background', { m: m[0] }), t(m[1]), false, typeof STAY?.makerPage === 'function' ? () => act(async () => { S.stay = await STAY.makerPage(); }) : undefined, 'maker') : null),
+      receiverRows(c)];
+  }
+  // The receiver (design/push.md §8; Receiver.java): while Sigelo is away, a second page of the app holds the connection, so
+  // messages and calls arrive with their names. Its state, its last handoff and the last message it took; Built in push only.
+  // timeout: this page did not hand over in time (parked); unreleased: the receiver did not let go at the return (Receiver.java).
+  const HANDOFF_SAYS = { released: t.k('handed over'), timeout: t.k('Sigelo did not answer in time'), unreleased: t.k('the receiver did not let go in time'), declined: t.k('kept for a call'), failed: t.k('the receiver could not start'), service: t.k('push stopped') };
+  function receiverRows(c) {
+    if (c.mode !== 'builtin') return null;
+    const st = c.receiver, why = c.handoffHow === 'failed' ? c.receiverWhy : null;
+    const sub = st === 'running' ? (c.receiverUp ? t('Connected since {at}.', { at: atOf(c.receiverAt) }) : t('Connecting…'))
+      : st === 'giving' || st === 'taking' ? t('Handing over…')
+        : why === 'locked' ? t('Could not start: your identity opens only after the screen lock. Open Sigelo once.')
+          : st === 'main' ? t('Ready: it takes over about 20 s after you leave Sigelo.')
+            // Built in runs, but no profile here named one (op receiver {allow}): its own reason, not "the service is off".
+            : c.service && c.receiverProfile === false ? t('Not running: the profile in use here goes through a computer or is a standby.') : t('Not running: Built in push\'s service is off.');
+    return list(
+      checkLine(t('Receiver'), sub, st === 'running' || (st === 'main' && !why), undefined, 'receiver'),
+      checkLine(t('Last handoff'), c.handoffAt ? [atOf(c.handoffAt), c.handoffHow ? t(HANDOFF_SAYS[c.handoffHow]) : ''].filter(Boolean).join(' · ') : t('Never'), !['failed', 'timeout', 'unreleased'].includes(c.handoffHow), undefined, 'handoff'),
+      checkLine(t('Last message it took'), c.receiverTook ? atOf(c.receiverTook) : t('Never'), true, undefined, 'receiver-took'));
+  }
+  function checkTests() {
+    const c = NC.st;
+    if (!c) return null;
+    const late = (due) => due && c.now > due + 60_000;
+    const says = (fired, shown, due) => (fired ? (shown ? t('Shown at {at}.', { at: atOf(fired) }) : t('Notifications are off')) : due ? (late(due) ? t('Not come yet (due {at}).', { at: atOf(due) }) : t('Leave Sigelo now. Due at {at}.', { at: atOf(due) })) : null);
+    return [sec(t('Test')), list(
+      row({ compact: true, title: t('Test in 30 seconds'), sub: says(c.testFired, c.testShown, c.testDue), subCls: 'wrap', end: tbtn(t('Start'), () => act(async () => { NC.st = await CHECK.test(); })), attrs: { 'data-check-test': c.testFired ? 'done' : c.testDue ? 'due' : 'idle' } }),
+      c.mode === 'off' ? null : row({ compact: true, title: t('Test via relay in 30 seconds'), sub: says(c.relayFired, c.relayShown, c.relayDue), subCls: 'wrap', end: tbtn(t('Start'), () => act(async () => { NC.st = await CHECK.relayTest(); })), attrs: { 'data-check-relay': c.relayFired ? 'done' : c.relayDue ? 'due' : 'idle' } }),
+      // The receiver's test: its next login while Sigelo is away shows a notification. Not a message to this phone itself: only one
+      // of the two pages is connected at a time, and a chat with oneself does not exist.
+      c.mode !== 'builtin' || typeof LOCAL?.receiver?.test !== 'function' ? null : row({ compact: true, title: t('Test the receiver'),
+        // What the shell recorded show() returning: fired with notifications off is not "shown".
+        sub: c.receiverTestFired ? (c.receiverTestShown ? t('Shown at {at}.', { at: atOf(c.receiverTestFired) }) : t('Notifications are off')) : c.receiverTestDue ? t('Leave Sigelo now: it connects about 20 s later and shows a notification.') : t('Shows a notification once it connected while Sigelo is away.'),
+        subCls: 'wrap', end: tbtn(t('Start'), () => act(async () => { await LOCAL.receiver.test(); await checkNow(); })), attrs: { 'data-check-receiver': c.receiverTestFired ? 'done' : c.receiverTestDue ? 'due' : 'idle' } }))];
+  }
+  screen('set-notify-check', {}, () => {
+    const body = h('div');
+    mount(page({ title: t('Check notifications'), body: [body] }));
+    void checkNow().then(refresh);
+    // A test waiting: read again every 5 s while this screen shows, so its result appears on return without a tap.
+    const tick = setInterval(() => { if (NC.st?.testDue || NC.st?.relayDue || NC.st?.receiverTestDue) void checkNow().then(refresh); }, 5000);
+    S.leave = () => clearInterval(tick);
+    return () => put(body, noteCard(), CHECK ? [checkRows(), checkTests()] : null);
+  });
   const backupLine = () => [SEC.st?.kept ? t('25 words kept here, locked') : t('25 words on paper'), S.me?.recovery === 'set' ? t('recovery key set') : S.me ? t('no recovery key') : null].filter(Boolean).join(' · ');
 
   // Settings → Wallet: the switch (this profile's, in its settings), a local price (opt-in, with what
@@ -6918,11 +8141,11 @@
   screen('set-privacy', {}, () => {
     const body = h('div');
     mount(page({ title: t('Privacy'), body: [body] }));
-    const P = { s: null, st: null, L: null, say: null };
+    const P = { s: null, st: null, L: null, say: null, gifs: GIF.status };
     const load = async () => {
-      const [s_, st, L] = await Promise.all([backend.call('GET', '/api/settings').catch((e) => { P.say = e; return null; }),
-        S.snap?.transfers ? backend.call('GET', '/api/transfers/settings').catch(() => null) : null, S.snap?.transfers ? transfersNow() : null]);
-      Object.assign(P, { s: s_ ?? P.s, st: st ?? P.st, L: L ?? P.L });
+      const [s_, st, L, gs] = await Promise.all([backend.call('GET', '/api/settings').catch((e) => { P.say = e; return null; }),
+        S.snap?.transfers ? backend.call('GET', '/api/transfers/settings').catch(() => null) : null, S.snap?.transfers ? transfersNow() : null, gifStatus(true)]);
+      Object.assign(P, { s: s_ ?? P.s, st: st ?? P.st, L: L ?? P.L, gifs: gs });
       if (st) S.transferSettings = { ...S.transferSettings, ...st };
     };
     const run = async (fn) => { P.say = null; try { await fn(); } catch (e) { P.say = e; } await load(); await refresh(); };
@@ -6936,14 +8159,21 @@
           mine.length ? [sec(t('Their own choice')), list(mine.map(([did, r]) => row({ compact: true, title: contactBy(did).name, sub: t(ROUTE_WORD[r]), attrs: { 'data-route': did },
             end: tbtn(t('Default'), () => run(() => backend.call('POST', '/api/transfers/direct', { contact: did, route: null }))) })))] : null,
           daemon ? h('div', { class: 'list' }, toggle(t('Tor when there is no direct path'), t('Your address stays hidden'), !!st.tor, (v) => run(() => backend.call('POST', '/api/transfers/settings', { tor: v })))) : null,
-          !st.direct_available && !st.pick ? h('p', { class: 'pad warn' }, t('Direct is not available here: install sigelo-transfer beside sigelo-agent.')) : null] : null,
+          !st.direct_available && !st.pick ? h('p', { class: 'pad warn' }, t('Direct is not available here: install sigelo-transfer beside sigelo-agent.')) : null,
+          // Metadata on send (apps/contact/metadata.mjs): the default each send starts from; the strip's line flips it for one.
+          sec(t('Files you send')), h('div', { class: 'list', 'data-meta-setting': '' }, toggle(t('Remove metadata from what you send'),
+            t('Location, camera, dates and authors are taken out of photos, videos and documents on this device before they go. Keep them for one send under the attached files.'),
+            st.keep_metadata !== true, (v) => run(() => backend.call('POST', '/api/transfers/settings', { keep_metadata: !v }))))] : null,
         // "Always relay my media" (THREAT-MODEL.md §2.20): per profile; calls and direct transfers only through the relay host.
         P.s && typeof P.s.relay_media === 'boolean' ? [sec(t('Calls')), h('div', { class: 'list' }, toggle(t('Always relay my media'), P.s.relay_media
           ? t('Contacts never learn this device\'s addresses. Calls go through the relay host, large transfers are slower; the host sees that you connected and how much, not what.')
           : t('Off: calls and transfers go direct when they can, and the contact sees this device\'s addresses'), P.s.relay_media, (v) => run(() => backend.call('POST', '/api/settings', { relay_media: v }))))] : null,
         // GIF search through the relay (design/gifs.md): this device's choice, off by default.
-        P.s && typeof P.s.gif_search === 'boolean' ? [sec(t('GIFs')), h('div', { class: 'list', 'data-gif-setting': '' }, toggle(t('GIF search through the relay (Tenor)'), t(GIF_OPT_IN), P.s.gif_search,
-          (v) => run(async () => { await backend.call('POST', '/api/settings', { gif_search: v }); await gifLists(true); })))] : null,
+        // GIF search through the relay: the switch only where the relay said it has one (GET /api/gifs/status); a relay
+        // without: one grey line; not known (offline): nothing. Off by default, shown or not.
+        P.s && typeof P.s.gif_search === 'boolean' && P.gifs === true ? [sec(t('GIFs')), h('div', { class: 'list', 'data-gif-setting': '' }, toggle(t('GIF search through the relay'), t(GIF_OPT_IN), P.s.gif_search,
+          (v) => run(async () => { await backend.call('POST', '/api/settings', { gif_search: v }); await gifLists(true); })))]
+          : P.s && P.gifs === false ? [sec(t('GIFs')), h('p', { class: 'pad help', 'data-gif-norelay': '' }, t('Your relay has no GIF search.'))] : null,
         !P.s && !P.say ? h('p', { class: 'pad help' }, t('Loading…')) : null);
     };
   });
@@ -7125,7 +8355,7 @@
       const st = SEC.st, m = S.me;
       put(body, sec(t('Your 25 words')),
         st?.kept ? h('div', { class: 'card' }, h('p', null, t('They bring back your identity, agents and money on any phone. Showing them always asks your lock and password.')), h('div', { class: 'btns' }, btn(t('Show my 25 words'), () => go('words-show'))))
-          : h('div', { class: 'card' }, h('p', null, t('They bring back your identity, agents and money on any phone.')), h('p', { class: 'help' }, WORDS ? t('This phone does not keep them: they are on your paper only.') : t('This computer does not keep them: they are on your paper.'))),
+          : h('div', { class: 'card' }, h('p', null, t('They bring back your identity, agents and money on any phone.')), h('p', { class: 'help' }, WORDS ? t('Your 25 words are not stored on this phone. This phone will not show them again. Write the 25 words down on a piece of paper.') : t('This computer does not keep them: they are on your paper.'))),
         sec(t('Recovery key')),
         h('div', { class: 'card' }, m?.recovery === 'set' ? h('p', { class: 'ok' }, h('b', null, t('✓ Set, kept offline'))) : m ? h('p', { class: 'warn' }, h('b', null, t('None: a stolen key could not be moved.'))) : h('p', { class: 'help' }, t('Loading…')),
           h('p', { class: 'help' }, t('If your key is stolen, it moves your identity to a new key and keeps your four words.'))),
@@ -7298,10 +8528,11 @@
       h('div', { class: 'foot' }, btn(t('Unlock'), open, { kind: 'pri', ic: 'lock' }))));
     pw.focus?.();
   }
-  // Back to the front: the grace window again, a quiet try at once, and the card drawn again once the window ends.
+  // Back to the front: the grace window again, the session checked at once (POST /api/sync {resume}: a socket that died
+  // while away is cut and dialled with no wait; one down is dialled now), and the card drawn again once the window ends.
   function resumed() {
     graceUntil = Date.now() + GRACE_MS;
-    if (S.snap?.me && !S.snap.me.online) void backend.call('POST', '/api/sync').catch(() => {}).then(() => poll()).catch(() => {});
+    if (S.snap?.me) void backend.call('POST', '/api/sync', { resume: true }).catch(() => {}).then(() => poll()).catch(() => {});
     setTimeout(() => { void refresh(); }, GRACE_MS + 100);
   }
   setTimeout(() => { void refresh(); }, GRACE_MS + 100);
@@ -7402,27 +8633,61 @@
     CALL.phone = new C.Phone({ api: (m, p, b) => backend.call(m, p, b), RTC: globalThis.RTCPeerConnection,
       media: () => navigator.mediaDevices.getUserMedia({ audio: C.AUDIO }).catch((e) => { throw micErr(e); }),
       onState: (v) => callDraw(v), onStream: (st) => callOut(st),
-      // A standby (multi-device): its signalling goes through the seat, one more relay hop each way; ICE waits that much longer.
-      ...(S.snap?.standby && typeof C.PROXY_MS === 'number' && { o: { iceMs: C.ICE_MS + C.PROXY_MS } }) });
+      // Roaming: a path that goes disconnected is restarted at once (the caller's ICE restart), not after DISCONNECTED_MS;
+      // LOST_MS stays the last resort. A standby (multi-device): its signalling goes through the seat, one more relay hop
+      // each way; ICE waits that much longer.
+      o: { disconnectedMs: 0, ...(S.snap?.standby && typeof C.PROXY_MS === 'number' && { iceMs: C.ICE_MS + C.PROXY_MS }) } });
     // Video (design/calls.md "Video"): the camera asked only at the Camera tap; the far end's video and this side's preview.
     if (typeof CALL.phone.useVideo === 'function' && C.VIDEO) CALL.phone.useVideo({ camera: camNow, onVideo: (st) => callVid(st), onPreview: (st) => callPre(st) });
     return CALL.phone;
   }
   /** At every poll: the heartbeat, and an incoming ring found. */
-  // The shell's network change (the Android app: Wi-Fi to mobile data): the caller restarts ICE at once.
-  LOCAL?.onNetwork?.(() => { CALL.phone?.networkChanged(); });
+  // The network changed (a Wi-Fi joined or left, mobile data, lost and back): one signal from every source this page has,
+  // the browser's online, offline and navigator.connection change, and the Android shell's default network ({ev:"network"},
+  // MainActivity always, CallService during a call), debounced (a Wi-Fi join fires several): NET_QUIET_MS after the last,
+  // NET_MAX_MS after the first at the latest. Offline then: nothing (the online that follows is the change). Else a live
+  // call restarts ICE at once (the caller; call.mjs networkChanged), and POST /api/sync {network}: the relay session pinged
+  // now (cut and dialled with no answer in 3 s), each transfer paused by a drop offered again (page.mjs).
+  const NET_QUIET_MS = 400, NET_MAX_MS = 1500;
+  const NET = { t: null, first: 0, fired: 0 };
+  function netChanged() {
+    const now = Date.now();
+    if (!NET.first) NET.first = now;
+    clearTimeout(NET.t);
+    NET.t = setTimeout(netFire, Math.max(0, Math.min(NET_QUIET_MS, NET.first + NET_MAX_MS - now)));
+  }
+  function netFire() {
+    NET.t = null; NET.first = 0;
+    if (globalThis.navigator?.onLine === false) return;
+    NET.fired++;
+    try { CALL.phone?.networkChanged(); } catch {}
+    graceUntil = Date.now() + GRACE_MS;
+    if (S.snap?.me) void backend.call('POST', '/api/sync', { network: true }).catch(() => {}).then(() => poll()).catch(() => {});
+  }
+  for (const ev of ['online', 'offline']) globalThis.addEventListener?.(ev, netChanged);
+  globalThis.navigator?.connection?.addEventListener?.('change', netChanged);
+  LOCAL?.onNetwork?.(netChanged);
   // The shell's audio route (a headset connected or gone; another call took the device's audio, or gave it back).
   LOCAL?.onRoute?.((r) => { CALL.phone?.routed(r); });
+  // A ring's Answer or Decline in its notification (the Android app; the shell's {ev:"call-action"}): Answer opened the app, and the
+  // call is accepted as soon as it rings here (the receiver's ring reaches this page after its handoff), no second tap; for 60 s.
+  LOCAL?.onCallAction?.((x) => {
+    if (x.action === 'answer') { CALL.answer = { id: x.id, until: Date.now() + 60_000 }; void callPoll(); return; }
+    void phoneNow().then((p) => { if (p?.call?.id === x.id && p.call.dir === 'in' && p.call.state === 'incoming') { callTone(false); void p.decline(); } });
+  });
   async function callPoll() {
     if (!callsHere()) return;
     const p = await phoneNow();
     if (p && !p.view().live) await p.tick();
+    const want = CALL.answer;
+    if (want && Date.now() > want.until) CALL.answer = null;
+    else if (want && p?.call?.id === want.id && p.call.dir === 'in' && p.call.state === 'incoming') { CALL.answer = null; callTone(false); void p.accept(); }
     // An ended call's screen goes once its 3 s are over (a page whose timers were held: at the next poll).
     if (p && CALL.el && !CALL.el.hidden) callDraw(p.view());
   }
   /** May this page call c now: a person (not my agent), present, paired. */
   // A standby knows no presence of its own (the seat has it): its Call goes through the seat unless they are known offline.
-  const callable = (c) => Boolean(c && callsHere() && kindOf(c) === 'person' && !workerOf(c.did) && !c.local && (c.online === true || (Boolean(S.snap?.standby) && c.online !== false)) && c.status !== 'pair_again');
+  const callable = (c) => Boolean(c && !c.blocked && callsHere() && kindOf(c) === 'person' && !workerOf(c.did) && !c.local && (c.online === true || (Boolean(S.snap?.standby) && c.online !== false)) && c.status !== 'pair_again');
   async function callStart(did) {
     const p = await phoneNow();
     if (!p) { toast(t('This page cannot make calls.')); return; }
@@ -7735,7 +9000,7 @@
     d.title = n > 0 ? `(${n > 99 ? '99+' : n}) ${base}` : base;
   }
   const NOTIFY = typeof LOCAL?.notify === 'function' ? (o) => LOCAL.notify(o) : PROFILE_SHELL ? (o) => shellAsk(PROFILE_SHELL)('notify', o) : DESK ? (o) => DESK.notify(o) : WEB_NOTE ? webNotify : null;
-  const N = { seen: null, asked: false, denied: null, alerts: null, alertsAt: 0, ring: null, ringAlone: false, pays: new Set(), keeperAt: 0, count: new Map(), offSaid: false, openAfter: null, newestBy: 0,
+  const N = { text: false, seen: null, asked: false, denied: null, alerts: null, alertsAt: 0, ring: null, ringAlone: false, pays: new Set(), keeperAt: 0, count: new Map(), offSaid: false, openAfter: null, newestBy: 0,
     unr: new Map(), snapAt: 0, keepDue: true };   // unr: each tag's unread at the last look; snapAt: when that state was asked; keepDue: notifyKeep at the next look
   const NEWEST = 'newest', NEWEST_MS = 15000;
   const ALERT_WORD = { all: t.k('Everyone'), people: t.k('People only'), none: t.k('Nobody') };
@@ -7744,14 +9009,30 @@
     N.alertsAt = Date.now();
     try { const x = await backend.call('GET', '/api/settings'); N.alerts = ALERT_WORD[x.alerts] ? x.alerts : x.notify === false ? 'none' : 'all';
       // "Ring this device for calls": this device's own (a host without calls, or an older one: no switch).
-      N.ring = typeof x.ring_calls === 'boolean' ? x.ring_calls : null; N.ringAlone = x.ring_alone === true; } catch {}
+      N.ring = typeof x.ring_calls === 'boolean' ? x.ring_calls : null; N.ringAlone = x.ring_alone === true;
+      // "Show message text in notifications" (default off): this device's own; the Android app's receiver reads it too.
+      N.text = x.notify_text === true;
+      ringTell(); } catch {}
   }
+  // The Android shell rings a call's push wake itself while the page is frozen: told this device's switch when it changes.
+  let ringSaid = null;
+  const ringTell = () => { if (typeof N.ring !== 'boolean' || N.ring === ringSaid || typeof LOCAL?.ringHere !== 'function') return; ringSaid = N.ring; void Promise.resolve(LOCAL.ringHere(N.ring)).catch(() => { ringSaid = null; }); };
   const alertFor = (agent) => N.alerts !== 'none' && !(agent && N.alerts === 'people');
-  const TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/;
-  const tagOfChat = (did) => `chat:${did}`, tagOfGroup = (gid) => `group:${gid}`;
-  const clip = (tx) => [...String(tx ?? '')].slice(0, 100).join('');
-  /** One notification (name only), or its removal. Refused for want of the permission: said once a session (notifyOff); a bad tag stays quiet. */
-  function notifyOut(o) { if (!NOTIFY || !TAG.test(o.tag)) return; try { void Promise.resolve(NOTIFY(o)).catch((e) => { if (e?.check === 'notify_permission') notifyOff(); }); } catch {} }
+  // A topic's notification: chat:<did>#<id> (design/topics.md §2), raised at the topic's own level (else the contact's).
+  const TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}(#[a-z2-7]{6})?$/;
+  const tagOfChat = (did, tid = null) => `chat:${chatArg(did, tid)}`, tagOfGroup = (gid) => `group:${gid}`;
+  // A notification's line: at most 100 UTF-16 units, whole characters (the Android shell's NOTE_MAX counts them so: a
+  // name of 20 family emoji is 220 of them; cut by characters it was refused whole and nothing showed). receiver.mjs clip.
+  const clip = (tx) => { let o = ''; for (const ch of String(tx ?? '')) { if (o.length + ch.length > 100) break; o += ch; } return o; };
+  /**
+   * One notification (name only), or its removal. Refused for want of the permission: said once a session (notifyOff); a
+   * bad tag stays quiet; any other refusal is logged, never dropped without a word.
+   */
+  function notifyOut(o) {
+    if (!NOTIFY || !TAG.test(o.tag)) return;
+    const said = (e) => { if (e?.check === 'notify_permission') notifyOff(); else console.warn(`sigelo: notification not shown: ${e?.check ?? ''} ${e?.message ?? e}`); };
+    try { void Promise.resolve(NOTIFY(o)).catch(said); } catch (e) { said(e); }
+  }
   /** Notifications switched off for the app in the system (a refusal, or off in its settings): the card back with where to switch them on; once a session. */
   function notifyOff() {
     if (N.offSaid || N.denied || typeof LOCAL?.notify !== 'function') return;
@@ -7766,6 +9047,12 @@
   // The banner's moment: the page seen and open, another screen than that chat (or the chat list scrolled away from its top).
   const bannerHere = (view, arg) => pageSeen() && !(S.view === view && top()?.arg === arg) && !(S.view === 'chats' && Number(window.scrollY ?? 0) <= 80);
   const countLine = (n) => (n > 1 ? t.n(n, '{n} new message', '{n} new messages') : t('New message'));
+  // A notification's line (receiver.mjs noteOf says the same): a missed call; with "Show message text" on, the newest message's
+  // text (one line, 100 characters) or what it is; else the count, or what the one message is (a photo, a voice message, a file).
+  const KIND_SAYS = { photo: t.k('Photo'), voice: t.k('Voice message'), file: t.k('File') };
+  const kindLine = (l) => (l?.media && KIND_SAYS[l.media] ? t(KIND_SAYS[l.media]) : t('New message'));
+  const noteLine = (l, n) => (l?.call ? t('Missed call') : N.text ? (!l?.media && String(l?.text ?? '').trim() ? clip(String(l.text).replace(/\s+/g, ' ').trim()) : kindLine(l))
+    : n > 1 ? countLine(n) : kindLine(l));
   /** One notification per chat, updated in place: the count it says (the chat's unread where the page has one, else one more than said last; reset when the chat opens). */
   const noteCount = (tag, unread) => { const n = unread > 0 ? unread : (N.count.get(tag) ?? 0) + 1; N.count.set(tag, n); return n; };
   /**
@@ -7783,9 +9070,19 @@
       if (at > was) {
         seen.set(c.did, at);
         if (first || muted(c) || c.tier === 'quiet' || (l.call && l.call !== 'missed') || !alertFor(kindOf(c) === 'agent')) continue;
-        const tag = tagOfChat(c.did), o = { tag, title: clip(c.name), text: l.call ? t('Missed call') : countLine(noteCount(tag, unreadOf(c))) };
+        const tag = tagOfChat(c.did), o = { tag, title: clip(c.name), text: l.call ? t('Missed call') : noteLine(l, noteCount(tag, generalUnread(c))) };
         if (!onScreen('chat', c.did)) out.push(o);
         if (bannerHere('chat', c.did)) shown = o;
+      }
+      // Each topic its own notification (its tag chat:<did>#<id>), at its own level: "bo · Plans".
+      for (const tp of topicsOf(c)) {
+        const k = chatArg(c.did, tp.id), tl = tp.last, tat = tl?.dir === 'in' ? tl.at ?? 0 : 0;
+        if (tat <= (seen.get(k) ?? 0)) continue;
+        seen.set(k, tat);
+        if (first || muted(asChat(c, tp)) || c.tier === 'quiet' || (tl.call && tl.call !== 'missed') || !alertFor(kindOf(c) === 'agent')) continue;
+        const tag = tagOfChat(c.did, tp.id), o = { tag, title: clip(`${c.name} · ${tp.name}`), text: tl.call ? t('Missed call') : noteLine(tl, noteCount(tag, Number(tp.unread) || 0)) };
+        if (!onScreen('chat', k)) out.push(o);
+        if (bannerHere('chat', k)) shown = o;
       }
     }
     // Stories (off by default): a contact's new post, once, when Settings → Notifications → Stories is on.
@@ -7812,7 +9109,7 @@
         seen.set(g.gid, at);
         if (first || muted(g) || (isHomeG(g) && g.status !== 'member') || !alertFor(agentM(l))) continue;
         const tag = tagOfGroup(g.gid), n = noteCount(tag, g.unread);
-        const o = { tag, title: clip(g.name), text: n === 1 && l.name ? clip(t('New message from {name}', { name: l.name })) : countLine(n) };
+        const o = { tag, title: clip(g.name), text: N.text && l.name && String(l.text ?? '').trim() ? clip(`${l.name}: ${String(l.text).replace(/\s+/g, ' ').trim()}`) : n === 1 && l.name ? clip(t('New message from {name}', { name: l.name })) : countLine(n) };
         if (!onScreen('group', g.gid)) out.push(o);
         if (bannerHere('group', g.gid)) shown = o;
       }
@@ -7841,7 +9138,10 @@
    */
   function notesRead(first) {
     const unr = new Map();
-    for (const c of allContacts()) { unr.set(tagOfChat(c.did), Number(unreadOf(c)) || 0); unr.set(`${tagOfChat(c.did)}:story`, c.story_new === true ? 1 : 0); }
+    for (const c of allContacts()) {
+      unr.set(tagOfChat(c.did), generalUnread(c)); unr.set(`${tagOfChat(c.did)}:story`, c.story_new === true ? 1 : 0);
+      for (const tp of topicsOf(c)) unr.set(tagOfChat(c.did, tp.id), quietAgent(c) || notifLevel(asChat(c, tp)) === 'off' ? 0 : Number(tp.unread) || 0);
+    }
     for (const g of (S.groups?.groups ?? []).filter(liveGroup)) unr.set(tagOfGroup(g.gid), (Number(g.unread) || 0) + (isHomeG(g) && adminOf(g) ? Number(g.requests) || 0 : 0));
     if (!S.groups) for (const [tag, n] of N.unr) if (tag.startsWith('group:')) unr.set(tag, n);   // the groups not read this time: as they were
     if (!first) {
@@ -7849,12 +9149,19 @@
         if (n > 0 || !((N.unr.get(tag) ?? 0) > 0)) continue;
         notifyOut({ tag, cancel: true }); bannerHide(tag); N.count.delete(tag);
       }
+      // A chat gone since (a topic deleted, a contact removed, a group left): its notification with it.
+      for (const [tag, n] of N.unr) {
+        if (unr.has(tag) || !(n > 0)) continue;
+        notifyOut({ tag, cancel: true }); bannerHide(tag); N.count.delete(tag);
+      }
     }
     N.unr = unr;
     if (!N.keepDue || typeof LOCAL?.notifyKeep !== 'function' || !N.snapAt) return;
     N.keepDue = false;
-    const keep = [...unr].filter(([tag, n]) => n > 0 && TAG.test(tag)).map(([tag]) => tag).slice(0, 2000);
-    try { void Promise.resolve(LOCAL.notifyKeep({ keep, before: N.snapAt })).catch(() => {}); } catch {}
+    const keep = [...unr].filter(([tag, n]) => n > 0 && TAG.test(tag)).map(([tag]) => tag).slice(0, 2000), before = N.snapAt;
+    // A shell that takes no # in a tag yet (no topic notifications there) refuses the whole list: once more without the topics'.
+    const plain_ = keep.filter((tag) => !tag.includes('#'));
+    try { void Promise.resolve(LOCAL.notifyKeep({ keep, before })).catch(() => (plain_.length < keep.length ? LOCAL.notifyKeep({ keep: plain_, before }) : null)).catch(() => {}); } catch {}
   }
   // Back in front: the chat on the screen read now (its update), then the list of what is unread to the shell.
   LOCAL?.onForeground?.((on) => { if (on) { N.keepDue = true; void poll(); } });
@@ -7871,6 +9178,8 @@
     // A new story's notification (Settings → Notifications → Stories): chat:<did>:story opens their profile.
     if (m[1] === 'chat' && rest.endsWith(':story') && contactBy(rest.slice(0, -6))) { await toHome(); await go('profile', { did: rest.slice(0, -6) }); return; }
     if (m[1] === 'chat' && contactBy(rest)) { await toHome(); await go('chat', rest); }
+    // A topic's (chat:<did>#<id>): that topic; gone since, its contact's General.
+    else if (m[1] === 'chat' && splitChat(rest)[1] && contactBy(splitChat(rest)[0])) { const [d, tid] = splitChat(rest); await toHome(); await go('chat', topicBy(contactBy(d), tid) ? rest : d); }
     else if (m[1] === 'group') { await toHome(); await go('group', rest); }
     else if (m[1] === 'pay') { const i = rest.lastIndexOf(':'); await go('approve', { keeper: rest.slice(0, i), nonce: rest.slice(i + 1) }); }
   }
@@ -7881,7 +9190,7 @@
   async function openNewest(tag) {
     let best = null, at = -Infinity;
     const see = (tx, x, n) => { if (n > 0 && notifLevel(x) !== 'off' && (x.last?.at ?? 0) > at) { at = x.last?.at ?? 0; best = tx; } };
-    for (const c of allContacts()) if (contactBy(c.did)) see(tagOfChat(c.did), c, unreadOf(c));
+    for (const c of allContacts()) { if (!contactBy(c.did)) continue; see(tagOfChat(c.did), c, generalUnread(c)); for (const tp of topicsOf(c)) see(tagOfChat(c.did, tp.id), asChat(c, tp), quietAgent(c) ? 0 : Number(tp.unread) || 0); }
     for (const g of ((await groupsNow())?.groups ?? []).filter(liveGroup)) see(tagOfGroup(g.gid), g, g.unread);
     if (best) { N.newestBy = 0; await openTag(best); return; }
     if (!N.newestBy) { N.newestBy = Date.now() + NEWEST_MS; await toHome(); }
@@ -8026,6 +9335,11 @@
   const savable = (m) => !remoteHere() && Boolean(m?.photo || m?.file)
     && (Number.isSafeInteger(m.n) ? m.dir === 'in' || m.kept === true : typeof m.gid === 'string' && typeof m.mid === 'string' && m.kept === true);
   /** The sheet's row: Save to gallery (a photo, a video) or Save to Downloads (another file); none when its bytes are not here. */
+  /** Save as sticker: a picture received in a contact's chat (a photo, a picture file), kept here for the Stickers tab. */
+  function stickerRows(m, after) {
+    if (m.dir !== 'in' || !Number.isSafeInteger(m.n) || !(m.photo || /\.(png|jpe?g|webp|gif)$/i.test(m.file?.name ?? ''))) return [];
+    return [row({ compact: true, start: icon('star'), title: t('Save as sticker'), attrs: { 'data-sticker-save': String(m.n) }, onclick: after(() => stickerSave(m)) })];
+  }
   function galleryRows(m, after) {
     if (!savable(m)) return [];
     const media = Boolean(m.photo) || MEDIA_NAME.test(m.file?.name ?? '');
@@ -9211,8 +10525,8 @@
     const v = { el, play, ttl, sub, did, m, at: Date.now(), seen: false };
     (MU.views.get(f.sha256) ?? MU.views.set(f.sha256, new Set()).get(f.sha256)).add(v);
     trackPaint(v);
-    return here ? holdOf(el, () => chatMsgSheet(m, name, pick, carried(null, { name: f.name, size: f.size, read: () => fileRead(`n=${m.n}`) })))
-      : savable(m) || pick ? holdOf(el, () => chatMsgSheet(m, name, pick, null)) : el;
+    return here ? msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => fileRead(`n=${m.n}`) }))
+      : savable(m) || pick ? msgHold(el, m, name, pick, null) : el;
   }
   screen('select-text', {}, () => {
     const tx = SEL.cur;
@@ -9220,7 +10534,7 @@
       foot: tx === null ? null : btn(t('Copy all'), () => copy(tx), { kind: 'pri' }) }));
   });
   screen('forward', {}, () => {
-    const x = FW.cur, chosen = new Set(), failed = new Map(), pre = h('div', { class: 'pad' }), say = h('div', { class: 'pad' }), lst = h('div');
+    const x = FW.cur, chosen = new Set(), failed = new Map(), sentN = new Map(), pre = h('div', { class: 'pad' }), say = h('div', { class: 'pad' }), lst = h('div');
     let busy = false;
     const q = input({ type: 'search', placeholder: t('Search'), 'aria-label': t('Search chats') });
     const sendB = btn(t('Send'), () => void send(), { kind: 'pri', disabled: true });
@@ -9237,7 +10551,8 @@
       const all = chatTargets(''), go1 = all.filter((tx) => chosen.has(tx.id));
       busy = true; failed.clear(); draw();
       for (const tx of go1) {
-        try { await forwardTo(tx.target, x); chosen.delete(tx.id); } catch (e) { failed.set(tx.id, HOME_SAY[e?.check] ? t(HOME_SAY[e.check]) : plain(e)); }
+        // Several (selected in the chat): each in order; a chat that refused one gets the rest on Send again, never twice.
+        try { const ys = x.many ?? [x]; for (let i = sentN.get(tx.id) ?? 0; i < ys.length; i++) { await forwardTo(tx.target, ys[i]); sentN.set(tx.id, i + 1); } chosen.delete(tx.id); } catch (e) { failed.set(tx.id, HOME_SAY[e?.check] ? t(HOME_SAY[e.check]) : plain(e)); }
       }
       busy = false; S.msgsSeq = -1; S.groups = null;
       const n = go1.length - failed.size;
@@ -9249,7 +10564,9 @@
     mount(page({ title: t('Forward to…'), close: true, body: [pre, h('div', { class: 'pad' }, q), say, lst], foot: x ? sendB : null }));
     return async () => {
       if (!x) { q.hidden = true; put(pre, empty(t('Nothing to forward'), t('Hold a message, then Forward.'))); put(lst); return; }
-      put(pre, h('div', { class: 'card', 'data-fwd-preview': x.file ? 'file' : 'text' }, x.file ? row({ title: x.file.name, sub: kb(x.file.size) })
+      put(pre, h('div', { class: 'card', 'data-fwd-preview': x.many ? 'many' : x.file ? 'file' : 'text' }, x.many ? [h('p', null, t.n(x.many.length, '{n} message, in order', '{n} messages, in order')),
+        x.left ? h('p', { class: 'help' }, t.n(x.left, '{n} more is not on this device and stays out.', '{n} more are not on this device and stay out.')) : null]
+        : x.file ? row({ title: x.file.name, sub: kb(x.file.size) })
         : h('p', { class: 'wrap' }, x.text.length > 280 ? `${x.text.slice(0, 280)}…` : x.text)));
       if (!busy) draw();
       const had = S.groups;
@@ -9285,8 +10602,10 @@
       pick ? row({ compact: true, start: icon('back'), title: t('Reply'), onclick: after(pick) }) : null,
       ...(x?.text ? copyRows(x.text, after) : []),
       ...galleryRows(m, after),
+      ...stickerRows(m, after),
       ...fwdRows(x, after),
-      did ? row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete')), sub: t('On this {v}, all your devices, or both sides', { v: deviceWord() }), subCls: 'wrap', attrs: { 'data-msg-delete': String(m.n) }, onclick: after(() => deleteSheet(m, did)) }) : null)] });
+      selRow(`n:${m.n}`, after),
+      did ? row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete')), sub: t('On this {v}, all your devices, or both sides', { v: deviceWord() }), subCls: 'wrap', attrs: { 'data-msg-delete': String(m.n) }, onclick: after(() => deleteSheet([m.n], did)) }) : null)] });
   }
 
   // ================================================================ MARKET (design/market.md §5, MARKET.md, UI-API.md "Market")
@@ -9357,6 +10676,8 @@
   }
   const badgeText = (e) => (e.badge?.was && e.gross ? t('−{n} %', { n: Math.max(1, Math.round(((Number(e.badge.was) - Number(e.gross)) / Number(e.badge.was)) * 100)) }) : null);
   const mkKind = (k) => (k === 'want' ? t('I need') : t('I sell'));
+  /** The order button's verb: Book a video session, Buy a video file, else Order. */
+  const orderWord = (e) => (e?.format === 'session' || e?.format === 'stream' ? t('Book') : e?.format === 'video' ? t('Buy') : t('Order'));
   // A name the locale gives (a country, a language): Intl's word, kept as it is (translate=no for the fixture pass).
   const intlName = (type, code) => { try { return new Intl.DisplayNames(L10N.locale ?? 'en', { type }).of(code) ?? code; } catch { return code; } };
   const COUNTRIES_MK = ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE',
@@ -9867,9 +11188,15 @@
       try { d = JSON.parse(prefs.get(draftMk(o.id)) ?? 'null'); } catch {}
       const src = d ?? (old ? { kind: old.kind, title: old.title, cat: old.cat ? { code: old.cat, label: null } : null, price: old.gross ?? old.gross_max ? textOfCents(old.gross ?? old.gross_max) : '', was: old.badge?.was ? textOfCents(old.badge.was) : '',
         from: old.badge?.from === true, vat: old.vat_rate !== undefined ? String(old.vat_rate) : '', unit: old.unit, qty: old.qty ? String(old.qty) : '', text: old.text ?? '', cover: old.cover ?? null, gallery: old.gallery ?? [], media: old.media ?? null,
-        stickers: old.stickers ?? [], digital: old.digital ?? null, settle: old.settle ?? ['prepay'], link: old.access === 'specialist', vis: old.vis ?? mkVisDefault(), days: old.link_days ? String(old.link_days) : '', i18n: Object.entries(old.i18n ?? {}).map(([l, v]) => ({ lang: l, title: v.title ?? '', text: v.text ?? '' })) } : null);
+        stickers: old.stickers ?? [], digital: old.digital ?? null, settle: old.settle ?? ['prepay'], link: old.access === 'specialist', vis: old.vis ?? mkVisDefault(), days: old.link_days ? String(old.link_days) : '',
+        format: old.format ?? 'plain', minutes: old.session ?? old.stream ? String((old.session ?? old.stream).minutes) : '', window: old.session ?? old.stream ? String((old.session ?? old.stream).window_days) : '', viewers: old.stream ? String(old.stream.viewers) : '', i18n: Object.entries(old.i18n ?? {}).map(([l, v]) => ({ lang: l, title: v.title ?? '', text: v.text ?? '' })) } : null);
       E.restored = d !== null;
       const kind = src?.kind ?? (o.kind === 'want' ? 'want' : 'offer');
+      // What is sold (design/video-sale.md §4: New listing → Video session, Video file or Live stream): goods or a service, a
+      // paid video session (minutes, a window after payment, the refund rule), a video file (each buyer their own locked copy),
+      // or a seat at a live stream (§2b: the same, and its most viewers, 2 to 6; the price a viewer's).
+      const FMTS = ['session', 'video', 'stream'];
+      E.fmt = FMTS.includes(src?.format) ? src.format : FMTS.includes(o.format) ? o.format : 'plain';
       E.cat = src?.cat ?? null; E.cover = src?.cover ?? null; E.gallery = [...(src?.gallery ?? [])]; E.media = src?.media ?? null; E.stickers = [...(src?.stickers ?? [])];
       E.i18n = (src?.i18n ?? []).map((x) => ({ ...x })); E.digital = src?.digital ?? null; E.vis = src?.vis ?? mkVisDefault();
       const changed = () => { saveDraft(); };
@@ -9877,6 +11204,20 @@
       const visP = mkVisPicker(E.vis, (v) => { E.vis = v; drawFoot(); changed(); });
       // I sell / I need
       const kindR = radios(t('This listing'), [['offer', t('I sell'), t('An offer: buyers find it')], ['want', t('I need'), t('A want: sellers find it')]], kind, (v) => { F.kind = v; showKind(); changed(); });
+      const fmtR = radios(t('What you sell'), [['plain', t('Goods or a service'), t('Shipped, handed over, or done for the buyer')], ['session', t('Video session'), t('A paid call: you call the buyer within the days you set')],
+        ['video', t('Video file'), t('Each buyer gets their own locked copy; payment unlocks it')], ['stream', t('Live stream'), t('A paid seat: you go live to 2 to 6 viewers within the days you set')]], E.fmt, (v) => { E.fmt = v; showKind(); changed(); });
+      const mins = input({ inputmode: 'numeric', maxlength: '3', placeholder: t('30') }), minsE = errP(), win = input({ inputmode: 'numeric', maxlength: '2', placeholder: t('7') }), winE = errP(), videoE = errP();
+      mins.value = src?.minutes || '30'; win.value = src?.window || '7';
+      const seats = input({ inputmode: 'numeric', maxlength: '1', placeholder: t('6') }), seatsE = errP();
+      seats.value = src?.viewers || '6';
+      const seatsRow = h('div', { 'data-mk-field': 'viewers' }, field(t('Viewers'), seats, t('The most seats sold, 2 to 6: each viewer pays this price.')), seatsE);
+      const termsSession = h('p', { class: 'help wrap' }, t('Unused minutes go back, pro rata, when you end early or do not call within the days. Nothing goes back when you rang twice and nobody answered.'));
+      const termsStream = h('p', { class: 'help wrap' }, t('Unused minutes go back, pro rata, when you end early or do not go live within the days.'));
+      const sessionBox = h('div', { class: 'stack', 'data-mk-field': 'session' },
+        h('div', null, field(t('Minutes'), mins, t('How long the call is, 5 to 480 minutes.')), minsE),
+        h('div', null, field(t('Valid for (days after payment)'), win, t('You call the buyer within these days, 1 to 90.')), winE), seatsRow,
+        h('div', { class: 'card soft', 'data-mk-refund-terms': '' }, h('p', null, h('b', null, t('Refund terms'))), termsSession, termsStream,
+          h('p', { class: 'help wrap' }, t('Both of you sign these terms with the order.'))));
       // Title
       const ttl = input({ spellcheck: 'true', maxlength: '120', placeholder: t('Coffee, roasted, 1 kg') }), ttlE = errP();
       ttl.value = src?.title ?? '';
@@ -9979,7 +11320,7 @@
       }
       // Payment ticks (design/market.md §7)
       const settleBoxes = SETTLES.map(([v, l]) => [v, h('input', { type: 'checkbox', checked: (src?.settle ?? ['prepay']).includes(v), 'aria-label': t(l) }), l]);
-      const settleE = errP();
+      const settleE = errP(), settleRows = new Map(settleBoxes.map(([v, b, l]) => [v, h('label', { class: 'row compact' }, b, h('span', { class: 'mid' }, h('b', null, t(l))))]));
       for (const [, b] of settleBoxes) b.addEventListener('change', () => { settleE.hidden = true; changed(); });
       // Services: a specialist linked once paid, for so many days
       const linkBox = h('input', { type: 'checkbox', role: 'switch', checked: src?.link === true, 'aria-label': t('Link them to a specialist once paid') }), days = input({ inputmode: 'numeric', maxlength: '3', placeholder: t('30') }), daysE = errP();
@@ -10007,17 +11348,23 @@
         qty: () => bad(qty, qtyE, qty.value.trim() === '' || (/^\d{1,9}$/.test(qty.value.trim()) && Number(qty.value) >= 1), t('Enter a whole number, like 20')),
         text: () => bad(text, textE, [...text.value].length <= 2000, t('Make it shorter: at most 2,000 characters')),
         settle: () => bad(settleBoxes[0][1], settleE, settleBoxes.some(([, b]) => b.checked), t('Tick at least one way to pay')),
-        days: () => bad(days, daysE, !linkBox.checked || !['hour', 'task'].includes(unit.value) || (/^\d{1,3}$/.test(days.value.trim()) && Number(days.value) >= 1 && Number(days.value) <= 365), t('Enter the days, from 1 to 365')),
+        days: () => bad(days, daysE, E.fmt !== 'plain' || !linkBox.checked || !['hour', 'task'].includes(unit.value) || (/^\d{1,3}$/.test(days.value.trim()) && Number(days.value) >= 1 && Number(days.value) <= 365), t('Enter the days, from 1 to 365')),
+        minutes: () => bad(mins, minsE, F.kind === 'want' || (E.fmt !== 'session' && E.fmt !== 'stream') || (/^\d{1,3}$/.test(mins.value.trim()) && Number(mins.value) >= 5 && Number(mins.value) <= 480), t('Enter the minutes, from 5 to 480')),
+        window: () => bad(win, winE, F.kind === 'want' || (E.fmt !== 'session' && E.fmt !== 'stream') || (/^\d{1,2}$/.test(win.value.trim()) && Number(win.value) >= 1 && Number(win.value) <= 90), t('Enter the days, from 1 to 90')),
+        viewers: () => bad(seats, seatsE, F.kind === 'want' || E.fmt !== 'stream' || (/^[2-6]$/.test(seats.value.trim())), t('Enter the viewers, from 2 to 6')),
+        video: () => bad(digIn, videoE, F.kind === 'want' || E.fmt !== 'video' || String(E.digital?.type ?? '').startsWith('video/'), t('Add the video file: an MP4 or WebM video')),
         hours: () => hours.check(),
       };
-      const ORDER = [['title', ttl], ['cat', catQ], ['price', price], ['was', was], ['vat', vat], ['qty', qty], ['text', text], ['settle', settleBoxes[0][1]], ['days', days], ['hours', null]];
-      for (const [k, el] of [['title', ttl], ['price', price], ['was', was], ['vat', vat], ['qty', qty], ['days', days]]) {
+      const ORDER = [['title', ttl], ['cat', catQ], ['price', price], ['was', was], ['vat', vat], ['qty', qty], ['minutes', mins], ['window', win], ['viewers', seats], ['text', text], ['settle', settleBoxes[0][1]], ['days', days], ['video', digBox], ['hours', null]];
+      for (const [k, el] of [['title', ttl], ['price', price], ['was', was], ['vat', vat], ['qty', qty], ['days', days], ['minutes', mins], ['window', win]]) {
         el.addEventListener('blur', () => { V[k](); });
-        el.addEventListener('input', () => { const e = { title: ttlE, price: priceE, was: wasE, vat: vatE, qty: qtyE, days: daysE }[k]; if (!e.hidden) { e.hidden = true; el.setAttribute('aria-invalid', 'false'); } changed(); });
+        el.addEventListener('input', () => { const e = { title: ttlE, price: priceE, was: wasE, vat: vatE, qty: qtyE, days: daysE, minutes: minsE, window: winE }[k]; if (!e.hidden) { e.hidden = true; el.setAttribute('aria-invalid', 'false'); } changed(); });
       }
       fromBox.addEventListener('change', changed); unit.addEventListener('change', () => { showKind(); changed(); }); linkBox.addEventListener('change', () => { showKind(); changed(); });
       lang.addEventListener('change', changed);
       const priceRow = h('div'), offerOnly = h('div', { class: 'stack' });
+      const fmtBox = h('div', { 'data-mk-field': 'format' }, h('p', { class: 'sec flush' }, t('What you sell')), fmtR), unitRow = field(t('Unit'), unit);
+      const digTitle = h('p', { class: 'sec flush' }, t('Digital file')), digHelp = h('p', { class: 'help' }), digRow = h('div', { 'data-mk-field': 'digital' }, digTitle, digBox, videoE, digHelp);
       // A want's words its daily match leaves out (Not my criteria sets them too); never shown to anyone else.
       const excl = input({ placeholder: t('decaf, capsules') }), wantOnly = h('div', { 'data-mk-field': 'exclude' }, field(t('Words to leave out'), excl, t('Separated by commas. Matches whose title or text has one of these words are skipped. Only you see them.')));
       excl.value = d ? String(d.exclude ?? '') : (old?.exclude ?? []).join(', ');
@@ -10028,7 +11375,16 @@
         priceL.textContent = want ? t('Up to (optional)') : t('Price');
         priceHelp.textContent = want ? t('The most you would pay, tax in. Sellers see it.') : t('Buyers see this price, tax in.');
         offerOnly.hidden = want; wantOnly.hidden = !want;
-        put(svcBox, ['hour', 'task'].includes(unit.value) ? [h('label', { class: 'row' }, h('span', { class: 'mid' }, h('b', null, t('Link them to a specialist once paid')), h('small', { class: 'wrap' }, t('A service: once paid, your specialist agent gets linked to the buyer for these days.'))), h('span', { class: 'switch' }, linkBox, h('span'))),
+        // A video session: unit task, paid before, no file; a video file: paid before, its file a video. Hidden, not disabled.
+        const fm = want ? 'plain' : E.fmt;
+        const held = fm === 'session' || fm === 'stream';
+        fmtBox.hidden = want; sessionBox.hidden = !held; unitRow.hidden = held; digRow.hidden = held; seatsRow.hidden = fm !== 'stream'; termsSession.hidden = fm !== 'session'; termsStream.hidden = fm !== 'stream';
+        if (held) unit.value = 'task';
+        for (const [v, b] of settleBoxes) { const keep = fm === 'plain' || ['prepay', 'escrow'].includes(v); settleRows.get(v).hidden = !keep; if (!keep) b.checked = false; }
+        if (fm !== 'plain' && !settleBoxes.some(([, b]) => b.checked)) settleBoxes[0][1].checked = true;
+        digHelp.textContent = fm === 'video' ? t('Buyers see its name, size and type. Each gets their own locked copy, unlocked once paid. Your preview clip shows on the listing.') : t('Buyers see its name, size and type, never the file. Send it in the chat once paid: delivery on payment comes later.');
+        digTitle.textContent = fm === 'video' ? t('Video file') : t('Digital file');
+        put(svcBox, fm === 'plain' && ['hour', 'task'].includes(unit.value) ? [h('label', { class: 'row' }, h('span', { class: 'mid' }, h('b', null, t('Link them to a specialist once paid')), h('small', { class: 'wrap' }, t('A service: once paid, your specialist agent gets linked to the buyer for these days.'))), h('span', { class: 'switch' }, linkBox, h('span'))),
           linkBox.checked ? h('div', null, field(t('Specialist link days'), days), daysE, specialistStep(E, o.id)) : null] : null);
       }
       priceL.setAttribute('for', price.id || (price.id = `f${++fid}`));
@@ -10036,7 +11392,8 @@
       put(offerOnly, h('div', null, field(t('Was (optional)'), was, t('An earlier price, above today\'s: buyers see the saving.')), wasE),
         h('label', { class: 'row compact' }, fromBox, h('span', { class: 'mid' }, h('b', null, t('A starting price')), h('small', { class: 'wrap' }, t('Shown as from 18.90; buyers may offer theirs')))));
       F = { kind, read: () => ({ kind: F.kind, title: ttl.value, cat: E.cat, price: price.value, was: was.value, from: fromBox.checked, vat: vat.value, unit: unit.value, qty: qty.value, text: text.value, cover: E.cover, gallery: E.gallery, media: E.media,
-        stickers: E.stickers, digital: E.digital, settle: settleBoxes.filter(([, b]) => b.checked).map(([v]) => v), link: linkBox.checked, days: days.value, i18n: E.i18n, vis: E.vis, exclude: excl.value }),
+        stickers: E.stickers, digital: E.digital, settle: settleBoxes.filter(([, b]) => b.checked).map(([v]) => v), link: linkBox.checked, days: days.value, i18n: E.i18n, vis: E.vis, exclude: excl.value,
+        format: E.fmt, minutes: mins.value, window: win.value }),
       check: () => { const bads = ORDER.filter(([k]) => !V[k]()); return bads.length ? bads[0] : null; },
       // The entry as the route takes it: price as typed (the route turns it to cents, or says "Enter a price like 18.90")
       entry: (forPut) => {
@@ -10049,7 +11406,15 @@
           badge: !want && w ? { was: centsOfText(w) } : !want && fromBox.checked ? { from: true } : gone(),
           digital: !want && E.digital ? { sha256: E.digital.sha256, size: E.digital.size, type: E.digital.type, name: E.digital.name } : gone(),
           text: text.value.trim() ? text.value : gone(), cover: E.cover ?? gone(), gallery: E.gallery.length ? E.gallery : gone(), media: E.media ?? gone(), stickers: E.stickers.length ? E.stickers : gone(),
-          access: linkBox.checked && ['hour', 'task'].includes(unit.value) ? 'specialist' : gone(), specialist: linkBox.checked && ['hour', 'task'].includes(unit.value) && E.specialist ? E.specialist : undefined, link_days: linkBox.checked && ['hour', 'task'].includes(unit.value) ? Number(days.value) : gone(),
+          ...(() => {
+            // The video kinds (catalog.mjs format, session): the file's preview the clip; a session no file, no link.
+            const fm = want ? 'plain' : E.fmt, svc = fm === 'plain' && linkBox.checked && ['hour', 'task'].includes(unit.value);
+            return { access: svc ? 'specialist' : gone(), specialist: svc && E.specialist ? E.specialist : undefined, link_days: svc ? Number(days.value) : gone(),
+              format: fm === 'plain' ? gone() : fm, session: fm === 'session' ? { minutes: Number(mins.value.trim()), window_days: Number(win.value.trim()), refund: 'pro_rata' } : gone(),
+              stream: fm === 'stream' ? { minutes: Number(mins.value.trim()), window_days: Number(win.value.trim()), viewers: Number(seats.value.trim()), refund: 'pro_rata' } : gone(),
+              ...((fm === 'session' || fm === 'stream') && { unit: 'task', digital: gone() }),
+              ...(fm === 'video' && E.digital && { digital: { sha256: E.digital.sha256, size: E.digital.size, type: E.digital.type, name: E.digital.name, ...(E.media && { preview_sha256: E.media.sha256 }) } }) };
+          })(),
           i18n: E.i18n.filter((x) => x.title.trim() || x.text.trim()).length ? Object.fromEntries(E.i18n.filter((x) => x.title.trim() || x.text.trim()).map((x) => [x.lang, { ...(x.title.trim() && { title: x.title.trim() }), ...(x.text.trim() && { text: x.text }) }])) : gone(),
           vis: E.vis };
         return Object.fromEntries(Object.entries(e).filter(([, v]) => v !== undefined));
@@ -10061,12 +11426,13 @@
         E.restored ? h('div', { class: 'card soft', 'data-mk-draft': '' }, h('p', null, t('Draft restored')), h('div', { class: 'btns' }, btn(t('Discard the draft'), () => { dropDraft(); E.built = false; void refresh(); }, { kind: 'ghost' }))) : null,
         h('div', { class: 'pad stack' },
           h('div', null, h('p', { class: 'sec flush' }, t('This listing')), kindR),
+          fmtBox,
           h('div', null, h('p', { class: 'sec flush' }, t('Who sees this')), visP.node),
           h('div', null, field(t('Title'), ttl), ttlE),
           h('div', { 'data-mk-field': 'cat' }, field(t('Category'), catQ, t('Type a word, then tap a category.')), catE, catNow, catRows, catNote),
           priceRow, wantOnly, offerOnly,
           h('div', null, field(t('VAT rate (%)'), vat, vatStd() !== null ? t('Standard rate in your country: {n} %', { n: t.num(vatStd()) }) : t('Percent, inside the price.')), vatE),
-          field(t('Unit'), unit),
+          unitRow, sessionBox,
           h('div', null, field(t('Quantity (optional)'), qty), qtyE),
           h('div', { class: 'field' }, h('label', { for: text.id || (text.id = `f${++fid}`) }, t('Description')), fmtBar(text, () => { counted(); changed(); }), text, count, textE),
           h('div', null, h('p', { class: 'sec flush' }, t('Cover')), coverBox, h('p', { class: 'help' }, t('Shown on the card. Made small here, about 24 KB.'))),
@@ -10074,11 +11440,16 @@
           h('div', null, h('p', { class: 'sec flush' }, t('Stickers')), stBox),
           h('div', null, h('p', { class: 'sec flush' }, t('Preview clip')), clipBox, h('p', { class: 'help' }, t('Up to 20 seconds and 2 MB, video or sound.'))),
           mediaSay,
-          h('div', null, h('p', { class: 'sec flush' }, t('Payment')), h('div', { class: 'list' }, settleBoxes.map(([, b, l]) => h('label', { class: 'row compact' }, b, h('span', { class: 'mid' }, h('b', null, t(l)))))), settleE),
+          h('div', null, h('p', { class: 'sec flush' }, t('Payment')), h('div', { class: 'list' }, [...settleRows.values()]), settleE),
           h('div', null, h('p', { class: 'sec flush' }, t('Reachable hours')), hours.node),
-          h('div', null, h('p', { class: 'sec flush' }, t('Digital file')), digBox, h('p', { class: 'help' }, t('Buyers see its name, size and type, never the file. Send it in the chat once paid: delivery on payment comes later.'))),
+          digRow,
           svcBox,
           h('div', null, field(t('Language'), lang, t('The language this listing is written in.')), trBox),
+          // Share (design/video-sale.md §4): a saved offer others may see gets a short public code, or goes into a chat as a card.
+          old && old.kind === 'offer' ? h('div', { 'data-mk-share': old.id }, h('p', { class: 'sec flush' }, t('Share')),
+            (old.vis ?? MK.cat?.visibility ?? 'public') === 'private' ? h('p', { class: 'help' }, t('Only me: change Who sees this to share it.'))
+              : [h('div', { class: 'btns' }, btn(t('Share code'), () => shareSheet(old)), btn(t('Send to a chat'), () => sendSheet(old))),
+                h('p', { class: 'help' }, t('Whoever pairs by the code, or gets it in a chat, sees this listing and can book or buy it.'))]) : null,
           o.id ? btn(t('Delete this listing'), () => removeIt(old), { kind: 'danger' }) : null,
           coverIn, galIn, stIn, clipIn, digIn)];
     }
@@ -10129,6 +11500,44 @@
       drawFoot();
     };
   });
+
+  // ---- a listing's public code (design/video-sale.md §4): one short PUB code (8 characters) and its QR; anyone who types or
+  // scans it pairs with the seller at once (an open public code; Pro at the relay) and gets this listing's card in the chat.
+  // They can buy, not download, before paying. Stop ends it for everyone; the chats it made stay.
+  async function shareSheet(e) {
+    const box = h('div', { class: 'pad stack', 'data-mk-code': e.id }), say = h('div');
+    let code = null;
+    const make = async () => {
+      put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Making the code…')));
+      try { code = await backend.call('POST', `/api/market/entries/${e.id}/code`, {}); put(say); draw(); } catch (x) { put(say, inlineError(x)); }
+    };
+    const stop = async () => {
+      if (!await ask({ title: t('Stop this code?'), text: t('Nobody can pair by it any more. Chats it made stay.'), yes: t('Stop the code'), no: t('Keep it') })) return;
+      try { await backend.call('DELETE', `/api/market/entries/${e.id}/code`); code = null; toast(t('Code stopped')); await closeSheet(); } catch (x) { put(say, inlineError(x)); }
+    };
+    function draw() {
+      put(box, code ? [h('p', { class: 'mk-bigprice mono', 'data-mk-code-short': '' }, code.short), qrBox(code.link),
+        h('p', { class: 'help' }, t('Their check: your four words, {words}', { words: code.words })),
+        h('div', { class: 'btns' }, btn(t('Copy the code'), () => copy(code.short), { kind: 'pri' }), btn(t('Copy the link'), () => copy(code.link))),
+        h('p', { class: 'help wrap' }, t('Whoever has it can pair with you and sees this listing. They can buy, not download, until they pay.')), say, btn(t('Stop this code'), stop, { kind: 'danger' })]
+        : [h('p', { class: 'help wrap' }, t('A short public code for this listing. Whoever types or scans it chats with you at once and sees this listing there. It needs Pro.')), say, btn(t('Make a code'), make, { kind: 'pri' })]);
+    }
+    sheet({ title: t('Share code'), lead: titleIn(e), body: [box] });
+    put(box, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Loading…')));
+    try { code = (await backend.call('GET', '/api/market/codes'))?.codes?.find((x) => x.entry === e.id) ?? null; } catch { code = null; }
+    draw();
+  }
+  /** Send to a chat: a contact gets this listing's card (Book, Buy or Order on it). */
+  function sendSheet(e) {
+    const say = h('div'), cs = allContacts().filter((c) => !c.revoked);
+    const send = async (c) => {
+      put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Sending…')));
+      try { await backend.call('POST', `/api/market/listings/${e.id}/send`, { contact: c.did }); await closeSheet(); toast(t('Sent to {name}', { name: c.name })); } catch (x) { put(say, inlineError(x)); }
+    };
+    sheet({ title: t('Send to a chat'), lead: titleIn(e), body: [h('div', { 'data-mk-send': e.id }, say,
+      cs.length ? list(cs.map((c) => row({ compact: true, start: avatar(kindOf(c), c.name, null, c.did), title: c.name, chev: true, attrs: { 'data-mk-send-to': c.did }, onclick: () => send(c) })))
+        : h('div', { class: 'list' }, empty(t('No contacts yet'), t('Share the code instead: whoever has it can pair with you.'))))] });
+  }
 
   // ---- the trust number (design/market.md §8, apps/contact/trust.mjs; UI-API.md "Market trust"): computed on this device
   // from signed objects, never what a seller says of itself. A card shows it; the entry, a profile and a request open its inputs.
@@ -10337,7 +11746,10 @@
         h('div', { class: 'pad stack' },
           h('div', null, h('p', { class: 'mk-bigprice' }, priceLine(e, cur), bd ? h('span', { class: 'tag mk-badge' }, bd) : null),
             e.vat_rate !== undefined ? h('p', { class: 'help' }, t('Includes {n} % VAT', { n: t.num(e.vat_rate) })) : null,
-            e.digital ? h('p', { class: 'help', 'data-mk-digital': '' }, t('Digital file · {size} · delivered in the chat after payment', { size: kb(e.digital.size) })) : null,
+            e.format === 'session' && e.session ? h('p', { class: 'help', 'data-mk-session': '' }, t('Video session · {n} min · the seller calls you within {d} days of payment', { n: t.num(e.session.minutes), d: t.num(e.session.window_days) }))
+              : e.format === 'stream' && e.stream ? h('p', { class: 'help', 'data-mk-stream': '' }, t('Live stream · {n} min · up to {v} viewers · within {d} days of payment', { n: t.num(e.stream.minutes), v: t.num(e.stream.viewers), d: t.num(e.stream.window_days) }))
+              : e.format === 'video' && e.digital ? h('p', { class: 'help', 'data-mk-video': '' }, t('Video file · {size} · your own locked copy, unlocked by payment', { size: kb(e.digital.size) }))
+                : e.digital ? h('p', { class: 'help', 'data-mk-digital': '' }, t('Digital file · {size} · delivered in the chat after payment', { size: kb(e.digital.size) })) : null,
             e.qty ? h('p', { class: 'help' }, e.kind === 'want' ? t('Needed: {n}', { n: t.num(e.qty) }) : t('Available: {n}', { n: t.num(e.qty) })) : null),
           (e.stickers ?? []).length ? h('div', { class: 'mk-strip' }, e.stickers.map((a, i) => frame(a, i, 'mk-pic sm', t('Sticker {n}', { n: i + 1 })))) : null,
           textIn(e) ? h('div', { class: 'mk-text' }, msgText(textIn(e))) : null,
@@ -10349,7 +11761,7 @@
           mine ? h('div', { class: 'card soft', 'data-mk-sent': '' }, h('p', null, h('b', null, t('Request sent · 7 days'))), h('p', { class: 'help' }, t('Once they accept, a chat with them opens under Chats.'))) : null));
       // A seller already in Chats: Order first (the chat's cards take it from there), the request still at hand.
       const paired = Boolean(e.kind === 'offer' && e.gross && contactBy(r.did));
-      put(foot, paired ? btn(t('Order'), () => orderSheet(o.ask, r), { kind: 'pri' }) : null, mine ? btn(t('See your requests'), () => go('market-requests')) : btn(e.kind === 'want' ? t('Offer it to them') : t('Request contact'), () => requestSheet(o.ask, r), { kind: paired ? '' : 'pri' }));
+      put(foot, paired ? btn(orderWord(e), () => orderSheet(o.ask, r), { kind: 'pri' }) : null, mine ? btn(t('See your requests'), () => go('market-requests')) : btn(e.kind === 'want' ? t('Offer it to them') : t('Request contact'), () => requestSheet(o.ask, r), { kind: paired ? '' : 'pri' }));
     };
   });
   /** Request contact: your price if a want or a starting price, how to pay if several; Send → "Request sent · 7 days". */
@@ -10396,7 +11808,21 @@
   // (GET /api/market/orders?contact=), earlier ones stay one line. Prices gross, in the seller's currency; nothing here computes
   // a net price. One primary action a card; Pay, Sign and Mark paid each confirm in a sheet that names the amount.
   async function dealsOf(did) {
-    try { const r = await backend.call('GET', `/api/market/orders?contact=${encodeURIComponent(did)}`); return new Map((r?.orders ?? []).map((o) => [o.id, o])); } catch { return new Map(); }
+    try {
+      const r = await backend.call('GET', `/api/market/orders?contact=${encodeURIComponent(did)}`), m = new Map((r?.orders ?? []).map((o) => [o.id, o]));
+      // The listing cards this seller sent here (Book, Buy or Order on them), by entry.
+      m.listings = new Map((r?.listings ?? []).map((x) => [x.entry.id, x]));
+      // A paid session's state (session.mjs), on each of its orders (an added one's too).
+      if ((r?.orders ?? []).some((o) => o.gate)) { try { for (const x of (await backend.call('GET', `/api/sessions?contact=${encodeURIComponent(did)}`))?.sessions ?? []) for (const id of x.orders) { const o = m.get(id); if (o) o.session = x; } } catch {} }
+      // A stream's seat: live now (the seller's own stream; an offer to watch, the viewer's) (stream.mjs).
+      if ([...m.values()].some((o) => o.session?.kind === 'stream')) {
+        try {
+          const sv = await backend.call('GET', '/api/streams');
+          for (const o of m.values()) { const x = o.session; if (x?.kind !== 'stream') continue; if (x.role === 'seller') x.stream_mine = sv?.mine ?? null; else x.stream_watch = (sv?.watching ?? []).find((w) => w.session === x.session) ?? null; }
+        } catch {}
+      }
+      return m;
+    } catch { return new Map(); }
   }
   const dayMonth = (s) => new Date(s * 1000).toLocaleDateString(L10N.locale, { day: 'numeric', month: 'short' });
   const DEAL_STATE = { draft_order: t.k('Not sent yet'), ordered: t.k('Sent · waiting for the invoice'), draft: t.k('Agreement to sign'), signed: t.k('Signed by both'), invoiced: t.k('Invoiced'), paid: t.k('Paid'),
@@ -10418,10 +11844,28 @@
   const dealDo = (path, body, said) => act(() => backend.call('POST', path, body), () => { S.msgsSeq = -1; if (said) toast(said); });
   /** The chat's card for a deal line (the message renderer's `m.deal`). */
   function dealCard(m, c, DV, all) {
+    if (m.deal.kind === 'listing') return listingCard(m, c, DV, all);
     const o = DV?.get(m.deal.id), newest = all.filter((x) => x.deal?.id === m.deal.id && x.deal.kind === m.deal.kind).at(-1)?.n === m.n;
     if (!o || !newest) return h('div', { class: `msg ${m.dir} dealline`, 'data-deal-line': m.deal.kind }, h('span', null, m.text), h('span', { class: 'meta' }, hhmm(m.at)));
-    const k = m.deal.kind, body = k === 'order' ? orderCard(o) : k === 'invoice' ? invoiceCard(o, c) : k === 'agreement' ? agreementCard(o) : deliveryCard(o, c);
+    const k = m.deal.kind, body = k === 'order' ? orderCard(o) : k === 'invoice' ? invoiceCard(o, c) : k === 'agreement' ? agreementCard(o) : k === 'refund' ? refundCard(o, c) : k === 'session' ? sessionCard(o, c) : deliveryCard(o, c);
     return h('div', { class: `msg ${m.dir} deal`, 'data-deal': k, 'data-order': o.id, 'data-state': o.state }, body, h('span', { class: 'meta' }, hhmm(m.at)));
+  }
+  /**
+   * A listing's card in the chat (design/video-sale.md §4: a code's pairing, or Send to a chat): cover, title, gross price, what
+   * it is; Book, Buy or Order opens the order sheet. The seller's own sent line stays a line; an older card of the same listing too.
+   */
+  function listingCard(m, c, DV, all) {
+    const x = DV?.listings?.get(m.deal.id), newest = all.filter((y) => y.deal?.kind === 'listing' && y.deal.id === m.deal.id).at(-1)?.n === m.n;
+    if (m.dir !== 'in' || !x || !newest) return h('div', { class: `msg ${m.dir} dealline`, 'data-deal-line': 'listing' }, h('span', null, m.text), h('span', { class: 'meta' }, hhmm(m.at)));
+    const e = x.entry, cur = x.seller?.currency ?? 'EUR';
+    const what = e.format === 'session' && e.session ? t('Video session · {n} min · the seller calls you within {d} days of payment', { n: t.num(e.session.minutes), d: t.num(e.session.window_days) })
+      : e.format === 'stream' && e.stream ? t('Live stream · {n} min · up to {v} viewers · within {d} days of payment', { n: t.num(e.stream.minutes), v: t.num(e.stream.viewers), d: t.num(e.stream.window_days) })
+      : e.format === 'video' && e.digital ? t('Video file · {size} · your own locked copy, unlocked by payment', { size: kb(e.digital.size) }) : e.digital ? t('Digital file · {size} · delivered in the chat after payment', { size: kb(e.digital.size) }) : null;
+    return h('div', { class: `msg ${m.dir} deal`, 'data-deal': 'listing', 'data-listing': e.id },
+      h('div', { class: 'mk-card' }, coverPic(e, 'mk-pic lg'), h('span', { class: 'mid' }, h('b', null, titleIn(e)), h('span', { class: 'mk-price' }, priceLine(e, cur)))),
+      what ? h('p', { class: 'help' }, what) : null, e.vat_rate !== undefined ? h('p', { class: 'help' }, t('Includes {n} % VAT', { n: t.num(e.vat_rate) })) : null,
+      h('div', { class: 'btns' }, btn(orderWord(e), () => orderSheet(x.ask, { did: x.did, entry: e, seller: x.seller }), { kind: 'pri' })),
+      h('span', { class: 'meta' }, hhmm(m.at)));
   }
   const curIn = (o) => o.invoice_doc?.currency ?? o.currency ?? o.ag?.body.currency ?? 'EUR';
   function orderCard(o) {
@@ -10429,29 +11873,57 @@
     return [h('b', null, t('Order')), h('ul', { class: 'deal-lines' }, (o.lines ?? []).map((l) => h('li', null, l.total ? t('{n} × {title} · {price}', { n: t.num(l.qty), title: l.title, price: money(l.total, cur) }) : t('{n} × {title}', { n: t.num(l.qty), title: l.title })))),
       o.total_gross ? h('p', null, t('Total {price}', { price: money(o.total_gross, cur) })) : null,
       o.role === 'buyer' && o.state === 'draft_order' ? [h('p', { class: 'help' }, t('{how}. The seller answers with the invoice.', { how: settleWord({ kind: o.settle }) })), h('div', { class: 'btns' }, btn(t('Confirm order'), () => dealDo(`/api/market/orders/${o.id}/confirm`, {}, t('Order sent')), { kind: 'pri' }))]
-        : h('p', { class: o.state === 'refused' ? 'help warn' : 'help' }, o.state === 'refused' ? t('Refused: {why}', { why: o.why ?? '' }) : o.role === 'seller' && o.state === 'ordered' ? t('Ordered') : t(DEAL_STATE[o.state] ?? o.state))];
+        : h('p', { class: o.state === 'refused' ? 'help warn' : 'help' }, o.state === 'refused' ? t('Refused: {why}', { why: o.why ?? '' }) : o.role === 'seller' && o.state === 'ordered' ? t('Ordered') : t(DEAL_STATE[o.state] ?? o.state)),
+      // Under escrow the funded line is the order's (the invoice card shows a prepaid one's gate).
+      o.settle === 'escrow' ? gateCard(o) : null];
   }
   function invoiceCard(o, c) {
     const i = o.invoice_doc;
     if (!i) return orderCard(o);
     const cur = i.currency, gross = money(i.total_gross, cur), by = (m) => i.pay.find((p) => p.method === m);
     const head = [h('b', null, t('Invoice {id}', { id: i.id })), h('p', { class: 'mk-bigprice' }, gross),
-      i.vat.map((v) => h('p', { class: 'help' }, Number(v.rate) > 0 ? t('VAT {rate} % {amount} incl.', { rate: t.num(Number(v.rate)), amount: money(v.amount, cur) }) : t('No VAT: {why}', { why: i.note ?? '' }))),
+      // Reverse charge (another EU country's VAT number): said as a tag; no VAT on it, the buyer accounts for it.
+      /^Reverse charge/.test(i.note ?? '') ? [h('span', { class: 'tag', 'data-reverse-charge': '' }, t('Reverse charge')), h('p', { class: 'help' }, t('No VAT: the buyer accounts for it'))]
+        : i.vat.map((v) => h('p', { class: 'help' }, Number(v.rate) > 0 ? t('VAT {rate} % {amount} incl.', { rate: t.num(Number(v.rate)), amount: money(v.amount, cur) }) : t('No VAT: {why}', { why: i.note ?? '' }))),
       i.due ? h('p', { class: 'help', 'data-due': '' }, t('Due {date}', { date: dayMonth(i.due) })) : null, h('p', { class: 'help' }, termsWord(i.terms))];
-    if (i.status === 'paid') return [head, h('p', { class: 'ok', 'data-paid': '' }, t('Paid · {method}', { method: payWord(i.paid?.method) }))];
-    if (o.role === 'seller') return [head, o.claim ? h('p', null, t('They say they paid by {method}: {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
+    // A paid video session: the gate is open (apps/contact/agreement.mjs gateOf); the session itself is set up by the seller.
+    if (i.status === 'paid') return [head, h('p', { class: 'ok', 'data-paid': '' }, t('Paid · {method}', { method: payWord(i.paid?.method) })), gateCard(o),
+      o.role === 'buyer' && (!o.refund || o.refund.status === 'refunded') ? h('div', { class: 'btns' }, btn(t('Refund'), () => refundSheet(o, i, c), { kind: 'ghost' })) : null];
+    if (o.role === 'seller') return [head, quoteLine(i, o), o.claim ? h('p', null, t('They say they paid by {method}: {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
       h('div', { class: 'btns' }, btn(t('Mark paid'), () => markPaidSheet(i, o), { kind: 'pri' }))];
-    const mo = by('monero'), st = by('stripe'), es = by('escrow'), co = by('coin'), tr = by('transfer');
+    const mo = by('monero'), st = by('stripe'), es = by('escrow'), co = by('coin'), tr = by('transfer'), over = quoteOver(i);
     const first = mo ? 'monero' : st ? 'stripe' : es ? 'escrow' : tr ? 'transfer' : null;
-    return [head, o.claim ? h('p', { class: 'help' }, t('You told them: paid by {method}, {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
+    return [head, quoteLine(i, o), o.claim ? h('p', { class: 'help' }, t('You told them: paid by {method}, {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
       h('div', { class: 'btns stack' },
-        mo ? btn(t('Pay {amount} from allowance', { amount: gross }), () => payAllowance(i, c), { kind: 'pri' }) : null,
+        mo && !over ? btn(t('Pay {amount} from allowance', { amount: gross }), () => payAllowance(i, c), { kind: 'pri' }) : null,
+        mo && over ? btn(t('Get a new price'), () => dealDo(`/api/market/orders/${o.id}/requote`, {}, t('New price asked')), { kind: 'pri' }) : null,
         st ? btn(t('Pay by card'), () => linkAsk(st.url), { kind: first === 'stripe' ? 'pri' : '' }) : null,
         es ? btn(t('Pay at {provider}', { provider: ESCROWS[es.provider] ?? es.provider }), () => linkAsk(es.url), { kind: first === 'escrow' ? 'pri' : '' }) : null),
       by('cod') ? h('p', null, t('Pay on delivery')) : null,
       co ? h('div', { class: 'deal-acct' }, h('p', { class: 'help' }, t('{chain} address', { chain: co.chain })), h('p', { class: 'mono wrap' }, co.addr), btn(t('Copy the address'), () => copy(co.addr), { kind: 'ghost' })) : null,
       tr ? h('div', { class: 'deal-acct' }, h('p', { class: 'help' }, t('Bank transfer, reference {id}', { id: i.id })), h('p', { class: 'mono wrap' }, tr.iban, tr.bic ? ` · ${tr.bic}` : ''),
         h('div', { class: 'btns' }, btn(t('Copy the IBAN'), () => copy(tr.iban), { kind: 'ghost' }), btn(t('I paid by transfer'), () => claimSheet(i, c), { kind: first === 'transfer' ? 'pri' : '' }))) : null];
+  }
+  // ---- a Monero quote (design/video-sale.md §3): the rate holds 15 minutes, counted down on the card (a timer, warned once a
+  // minute before the end), then Get a new price. Only the Monero leg expires: a card or a transfer pays at the invoice's price.
+  const quoteOver = (i) => Boolean(i?.rate) && i.status !== 'paid' && i.rate.exp <= relayNow();
+  const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  function quoteLine(i, o) {
+    const r = i.rate, mo = i.pay.find((p) => p.method === 'monero');
+    if (!r || !mo || i.status === 'paid') return null;
+    const amounts = h('p', { class: 'help', 'data-quote': '' }, t('{amount} · {xmr} XMR', { amount: money(i.total_gross, i.currency), xmr: xmr(mo.amount) }));
+    if (quoteOver(i)) return [amounts, h('p', { class: 'help warn', 'data-quote-over': '' }, o.role === 'buyer' ? t('The price expired: get a new one to pay in Monero.') : t('The price expired: the buyer can ask a new one.'))];
+    const clock = h('span', { role: 'timer', 'aria-live': 'off', 'data-quote-left': '' }, mmss(r.exp - relayNow())), warn = h('small', { class: 'warn', 'aria-live': 'polite' });
+    let ticks = 0;
+    const iv = setInterval(() => {
+      const left = r.exp - relayNow();
+      if (!clock.isConnected && ++ticks > 2) { clearInterval(iv); return; }
+      clock.textContent = mmss(Math.max(0, left));
+      if (left <= 60 && !warn.textContent) warn.textContent = t('One minute left on this price');
+      if (left <= 0) { clearInterval(iv); void refresh(); }
+    }, 1000);
+    return [amounts, h('p', { class: 'help' }, t('Price held'), ' ', clock, ' ', warn),
+      h('p', { class: 'help', 'data-rate': r.source }, t('Rate {price} per XMR · {source}', { price: money(r.cents, i.currency), source: r.source === 'kraken' ? t('from Kraken') : t('set by the seller') }))];
   }
   /** Pay from allowance: the wallet's review (fee priced), then sent; the seller is told the txid (its keeper sees it arrive). */
   function payAllowance(i, c) {
@@ -10499,6 +11971,310 @@
     sheet({ title: t('Mark {id} paid?', { id: i.id }), lead: t('{amount} received. The buyer gets your signed receipt; a file they bought goes to them now.', { amount: money(i.total_gross, i.currency) }),
       body: [h('div', { class: 'pad stack', 'data-deal-mark': '' }, radios(t('How it was paid'), ways, how, (v) => { how = v; }), R.view, say, btn(t('Mark paid'), mark, { kind: 'pri' }))] });
   }
+  // ---- a paid video session held (design/video-sale.md §2; apps/contact/session.mjs): its card in the chat. The seller's
+  // Start session says `start`, then rings the buyer exactly as the chat's Call button does (callStart, nothing else); after a
+  // drop "<m:ss> left · Call again" until the window ends; at zero Add 15 min (a new order of the same listing) and End
+  // session. The buyer's: who calls and until when, "Let <name> call you" while their calls are off here. Nothing in it ever
+  // ends a call: the strip above the call screen says the time, the seller hangs up.
+  function sessionCard(o, c) {
+    const x = o.session, name = c.name;
+    if (!x) return [h('b', null, t('Video session')), h('p', { class: 'help' }, t('Paid'))];
+    const left = mss(x.left_s), until = dayMonth(x.until), held = mss(x.used_s), live = Boolean(x.live);
+    const head = [h('b', null, x.kind === 'stream' ? t('Live stream') : t('Video session')), h('p', { class: 'help' }, t('{n} min · until {date}', { n: t.num(x.minutes), date: until }))];
+    if (x.kind === 'stream' && x.state === 'ready') return [head, streamCardPart(o, c, x)];
+    if (x.state === 'missed') return [head, h('p', { class: 'help warn', 'data-session-state': 'missed' }, t('Not held within its window · recorded'))];
+    if (x.state === 'closed') {
+      const why = x.closed?.reason === 'expired' ? t('Window ended · {held} held', { held: mss(x.closed.used_s) }) : t('Ended · {held} held', { held: mss(x.closed?.used_s ?? x.used_s) });
+      return [head, h('p', { class: 'help', 'data-session-state': 'closed' }, why), x.closed?.reason === 'refund' && x.role === 'buyer' ? h('p', { class: 'help' }, t('The unused time can be refunded: Refund on the invoice card.')) : null];
+    }
+    if (x.role === 'seller') {
+      const up = x.left_s <= 0, dropped = !live && x.last && x.last.secs > 0;
+      return [head,
+        live ? h('p', { class: 'ok', 'data-session-state': 'live' }, t('In the call · {left} left at its start', { left: mss(x.live.base_s) }))
+          : up ? h('p', { class: 'warn', 'data-session-state': 'up' }, t('Time is up'))
+            : dropped ? h('p', { 'data-session-state': 'again' }, t('{left} left · Call again', { left })) : h('p', { class: 'help', 'data-session-state': 'ready' }, t('{name} is rung with an ordinary call; the strip above the call counts the minutes.', { name })),
+        live ? null : h('div', { class: 'btns stack' },
+          up ? (x.add ? btn(t('Add 15 min for {price}', { price: money(x.add.gross, x.add.currency) }), () => addTime(x, name), { kind: 'pri' }) : null)
+            : btn(dropped ? t('Call again') : t('Start session'), () => startSession(o, x, c), { kind: 'pri' }),
+          x.used_s > 0 || up ? btn(t('End session'), () => endSession(x, name), { kind: 'ghost' }) : null)];
+    }
+    const called = x.used_s > 0 || (x.last && x.last.secs > 0);
+    return [head,
+      h('p', { 'data-session-state': live ? 'live' : called ? 'again' : 'ready' }, live ? t('In the call with {name}', { name }) : called ? t('{left} left · {name} calls you again', { left, name }) : t('{name} calls you within the window', { name })),
+      x.can_call === false ? [h('div', { class: 'btns' }, btn(t('Let {name} call you', { name }), () => dealDo('/api/sessions/let', { session: x.session }, t('{name}\'s calls ring here until {date}', { name, date: until })), { kind: 'pri' })),
+        h('p', { class: 'help' }, t('Their calls ring here until {date}; then the switch is as before.', { date: until }))]
+        : x.let ? h('p', { class: 'help', 'data-session-let': '' }, t('{name}\'s calls ring here until {date}', { name, date: until })) : null];
+  }
+  /** Start session (and Call again): `start` to the buyer, then the chat's own Call (callStart), nothing else. */
+  async function startSession(o, x, c) {
+    if (!callsHere()) { toast(t('This page cannot make calls.')); return; }
+    if (!callable(contactBy(c.did))) { toast(t('{name} is not online now: start when they are.', { name: c.name })); return; }
+    let r;
+    try { r = await backend.call('POST', '/api/sessions/start', { order: o.id }); } catch (e) { toast(plain(e)); return; }
+    await callStart(r.did);
+  }
+  async function addTime(x, name) {
+    try { await backend.call('POST', '/api/sessions/add', { session: x.session }); toast(t('{name} gets the new order to pay', { name })); S.msgsSeq = -1; await refresh(); } catch (e) { toast(plain(e)); }
+  }
+  function endSession(x, name) {
+    const say = h('div'), end = async (reason) => {
+      try { await backend.call('POST', '/api/sessions/close', { session: x.session, reason }); await closeSheet(); toast(t('Session ended')); S.msgsSeq = -1; await refresh(); } catch (e) { put(say, inlineError(e)); }
+    };
+    sheet({ title: t('End the session?'), lead: t('{held} held of {n} min. {name} is told; nothing ends a call going on.', { held: mss(x.used_s), n: t.num(x.minutes), name }),
+      body: [h('div', { class: 'pad stack', 'data-session-end': '' }, say, btn(t('End session'), () => end('done'), { kind: 'pri' }),
+        x.left_s > 0 ? btn(t('End and refund the unused time'), () => end('refund')) : null, btn(t('Cancel'), () => closeSheet()))] });
+  }
+
+  // ---- the timer strip (design/video-sale.md §2 step 6): above the call screen while a paid session's call goes on. Its
+  // time: the session's minutes left at the call's start, less the connected seconds GET /api/calls gives (session.mjs
+  // Meter), paused while the call says "Reconnecting…"; a notice at 5 minutes left; at zero "Time is up" (the seller: Add 15
+  // min). It never ends the call. Its count goes to the host when the call ends (POST /api/sessions/used). A live stream's
+  // screen shows the same strip (its connected seconds).
+  const sessLib = lazy('/session.mjs');
+  const STRIP = { el: null, time: null, say: null, act: null, meter: null, call: null, sess: null, asked: 0, counted: 0, posted: false, lib: null, iv: null, key: '' };
+  const stripLib = async () => (STRIP.lib ??= globalThis.sigeloSession ?? await sessLib());
+  /** The strip: x = { left_s, add?, session?, name? } or null (gone). */
+  function stripDraw(x) {
+    if (!x) { if (STRIP.el) STRIP.el.hidden = true; if (STRIP.iv) { clearInterval(STRIP.iv); STRIP.iv = null; } return; }
+    if (!STRIP.el) {
+      STRIP.time = h('span', { class: 'strip-time', role: 'timer', 'aria-live': 'off' });
+      STRIP.say = h('span', { class: 'strip-say', 'aria-live': 'polite' });
+      STRIP.act = h('span', { class: 'strip-act' });
+      STRIP.el = h('div', { class: 'sessionstrip', role: 'region', 'aria-label': t('Time left') }, STRIP.time, STRIP.say, STRIP.act);
+    }
+    if (!STRIP.el.parentNode) document.body?.append?.(STRIP.el);
+    STRIP.el.hidden = false;
+    const r = STRIP.lib?.stripOf ? STRIP.lib.stripOf(x.left_s) : { text: mss(Math.max(0, x.left_s)), phase: x.left_s <= 0 ? 'up' : x.left_s <= 300 ? 'notice' : 'run' };
+    STRIP.el.setAttribute('data-phase', r.phase);
+    STRIP.time.textContent = t('{left} left', { left: r.text });
+    // Said once per phase (polite): the notice, then the end; the time itself is not read out every second.
+    const say = r.phase === 'notice' ? t('5 minutes left') : r.phase === 'up' ? t('Time is up') : '';
+    if (STRIP.say.textContent !== say) STRIP.say.textContent = say;
+    const key = r.phase === 'up' && x.add ? `${x.session}:${x.add.gross}` : '';
+    if (key !== STRIP.key) { STRIP.key = key; put(STRIP.act, key ? btn(t('Add 15 min for {price}', { price: money(x.add.gross, x.add.currency) }), () => addTime({ session: x.session }, x.name ?? ''), { kind: 'pri', auto: true }) : null); }
+    if (!STRIP.iv) STRIP.iv = setInterval(() => void stripPoll(), 1000);
+  }
+  /** At every poll (and every second while it shows): the live call's session, its time. */
+  async function stripPoll() {
+    if (STREAM.on) return;   // a live stream's screen draws the strip itself
+    const v = CALL.phone?.view(), c = v?.call;
+    if (!c) {
+      if (STRIP.call && STRIP.sess && !STRIP.posted) { STRIP.posted = true; void backend.call('POST', '/api/sessions/used', { session: STRIP.sess.session, call: STRIP.call, connected_s: STRIP.counted }).catch(() => {}); }
+      stripDraw(null); return;
+    }
+    if (STRIP.call !== c.id) {
+      const lib = await stripLib();
+      Object.assign(STRIP, { call: c.id, sess: null, asked: 0, counted: 0, posted: false, meter: lib ? new lib.Meter() : null });
+    }
+    if (!STRIP.sess && c.state !== 'ended' && STRIP.asked < 8) { STRIP.asked++; try { const r = await backend.call('GET', '/api/sessions/live'); if (r?.session?.live?.call === c.id) STRIP.sess = r.session; } catch {} }
+    if (!STRIP.sess || !STRIP.meter) { stripDraw(null); return; }
+    let cv = null;
+    try { cv = (await backend.call('GET', '/api/calls'))?.call ?? null; } catch {}
+    if (cv?.id === c.id) STRIP.counted = STRIP.meter.read(cv, v.reconnecting === true);
+    if (c.state === 'ended' || cv?.state === 'ended' || (cv && cv.id !== c.id)) {
+      if (!STRIP.posted) { STRIP.posted = true; void backend.call('POST', '/api/sessions/used', { session: STRIP.sess.session, call: c.id, connected_s: STRIP.counted }).catch(() => {}); }
+      stripDraw(null); return;
+    }
+    stripDraw({ left_s: STRIP.sess.live.base_s - STRIP.counted, session: STRIP.sess.session, add: STRIP.sess.role === 'seller' ? STRIP.sess.add : null, name: STRIP.sess.name });
+  }
+
+  // ================================================================ LIVE STREAM (design/video-sale.md §2b, apps/contact/stream.mjs)
+  // A seat's card: the seller's Go live opens the stream screen (the camera and microphone captured once, a send-only
+  // connection to each paid viewer: the viewer count, Mute, End); a viewer's Watch opens the viewer's screen (the video, a
+  // chat line that goes as an ordinary message to the seller, Leave). The same timer strip as a session's call (its
+  // connected seconds: the seller's while anyone watches, a viewer's while connected). A call never shares its tracks: Go
+  // live while a call is on says the camera is busy; a ring while live is a missed call (the host answers busy). No recording.
+  const streamLib = lazy('/stream.mjs');
+  const STREAM = { on: false, b: null, w: null, lib: null, meter: null, started: 0, iv: null, id: null, name: null, minutes: null };
+  const streamLibNow = async () => (STREAM.lib ??= globalThis.sigeloStream ?? await streamLib());
+  const STREAM_BUSY = t.k('The camera is busy with a call: go live once it ends.');
+  const streamErr = (e) => Object.assign(new Error(String(e?.message ?? e)), { check: e?.name === 'NotReadableError' || e?.name === 'AbortError' ? 'camera_busy' : e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'camera_permission' : e?.name === 'NotFoundError' ? 'no_camera' : e?.check ?? 'stream' });
+  function streamSay(err) {
+    if (!err) return null;
+    const c = err.check;
+    return c === 'camera_busy' ? t(STREAM_BUSY) : c === 'camera_permission' ? t('The camera or microphone is off for Sigelo: allow both, then open the stream again.') : c === 'no_camera' ? t('No camera found here.')
+      : c === 'stream_empty' ? t('No paid seat yet: viewers book first.') : c === 'stream_unknown' ? t('The stream is not live now.') : c === 'relay_only' ? t('Relay only is on and this relay offers no relay path.') : plain(err);
+  }
+  function streamCardPart(o, c, x) {
+    if (x.role === 'seller') {
+      const mine = x.stream_mine;
+      return [h('p', { class: mine ? 'ok' : 'help', 'data-session-state': mine ? 'live' : 'ready' }, mine ? t('Live now · {n} watching', { n: t.num(mine.watching) }) : t('{name} has a seat; go live within the window', { name: c.name })),
+        h('div', { class: 'btns' }, btn(mine ? t('Back to the stream') : t('Go live'), () => goLive(o), { kind: 'pri' }))];
+    }
+    const w = x.stream_watch;
+    if (w && w.state !== 'ended') return [h('p', { class: 'ok', 'data-session-state': 'live' }, t('{name} is live now', { name: c.name })), h('div', { class: 'btns' }, btn(t('Watch'), () => void go('stream-watch', w.stream), { kind: 'pri' }))];
+    return h('p', { 'data-session-state': 'ready' }, t('Your seat is paid; {name} goes live within the window', { name: c.name }));
+  }
+  /** Go live: the camera is a call's while one is on (busy), else the stream screen. */
+  function goLive(o) {
+    if (CALL.phone?.view().live) { toast(t(STREAM_BUSY)); return; }
+    void go('stream-live', o.id);
+  }
+  function streamOff() {
+    STREAM.on = false;
+    if (STREAM.iv) { clearInterval(STREAM.iv); STREAM.iv = null; }
+    stripDraw(null);
+  }
+  /** The strip for a stream: its minutes less the seconds counted (session.mjs Meter) while connected. */
+  async function streamStrip(live, connected) {
+    if (!live) { stripDraw(null); return; }
+    const lib = await stripLib();
+    if (!lib) return;
+    if (!STREAM.meter || STREAM.meter.id !== STREAM.id) { STREAM.meter = new lib.Meter(); STREAM.meter.read({ id: STREAM.id, state: 'active', secs: 0 }); }
+    const counted = STREAM.meter.read({ id: STREAM.id, state: connected ? 'active' : 'connecting', secs: Math.floor((Date.now() - STREAM.started) / 1000) }, !connected);
+    if (STREAM.minutes) stripDraw({ left_s: STREAM.minutes * 60 - counted });
+  }
+  const VIEWER_STATE = { waiting: t.k('Not here yet'), offered: t.k('Not here yet'), answered: t.k('Joining'), connected: t.k('Watching'), dropped: t.k('Reconnecting'), left: t.k('Left') };
+  // The seller's screen: arg the order of a seat (its card's).
+  screen('stream-live', {}, (order) => {
+    const video = h('video', { class: 'streamvid mirror', autoplay: true, playsInline: true, muted: true, 'aria-hidden': 'true' });
+    const say = h('div', { role: 'status', 'aria-live': 'polite' }), count = h('p', { class: 'streamcount', 'data-stream-count': '' }), list = h('ul', { class: 'streamviewers', 'aria-label': t('Viewers') }), btns = h('div', { class: 'btns' });
+    const endIt = async () => {
+      if (!await ask({ title: t('End the stream?'), text: t('Every viewer is told; each seat counts the minutes it watched.'), yes: t('End') })) return;
+      await STREAM.b?.end(); streamOff(); S.msgsSeq = -1; await back();
+    };
+    mount(page({ title: t('Live stream'), onBack: () => (STREAM.b?.view().phase === 'live' ? void endIt() : void back()), body: [h('div', { class: 'streambox' }, video), h('div', { class: 'pad stack', 'data-stream': 'live' }, count, say, list, btns)] }));
+    const draw = (v) => {
+      if (!v) return;
+      if (STREAM.b?.local && video.srcObject !== STREAM.b.local) { try { video.srcObject = STREAM.b.local; void video.play?.()?.catch?.(() => {}); } catch {} }
+      const live = v.phase === 'live';
+      count.textContent = live ? `${t('{n} watching', { n: t.num(v.watching) })} · ${t.n(v.seats, '1 seat', '{n} seats')}` : v.phase === 'starting' ? t('Starting…') : v.phase === 'ended' ? t('The stream ended') : '';
+      put(say, v.error ? h('p', { class: 'warn', 'data-stream-error': v.error.check }, streamSay(v.error)) : null);
+      put(list, live ? v.viewers.map((x) => h('li', { 'data-viewer': x.state }, h('span', null, x.name ?? ''), ' · ', h('small', null, t(VIEWER_STATE[x.state] ?? VIEWER_STATE.waiting)))) : null);
+      put(btns, live ? [h('button', { type: 'button', class: `btn${v.muted ? ' on' : ''}`, 'aria-pressed': v.muted ? 'true' : 'false', onclick: () => STREAM.b?.mute(!v.muted) }, icon('mic'), v.muted ? t('Unmute') : t('Mute')),
+        btn(t('End'), () => void endIt(), { kind: 'danger' })] : btn(t('Back to the chat'), () => void back(), { kind: v.phase === 'ended' || v.phase === 'failed' ? 'pri' : '' }));
+      void streamStrip(live, v.watching > 0);
+    };
+    void (async () => {
+      // The camera is a call's while one is on: nothing captured, said.
+      if (CALL.phone?.view().live) { draw({ phase: 'failed', error: { check: 'camera_busy' }, viewers: [] }); return; }
+      if (STREAM.b && ['live', 'starting'].includes(STREAM.b.view().phase)) { draw(STREAM.b.view()); return; }
+      const L = await streamLibNow();
+      if (!L) { draw({ phase: 'failed', error: { check: 'stream', message: t('This page cannot go live.') }, viewers: [] }); return; }
+      STREAM.b = new L.Broadcast({ api: (m, p, b) => backend.call(m, p, b), RTC: globalThis.RTCPeerConnection, onState: (v) => draw(v),
+        media: () => navigator.mediaDevices.getUserMedia({ video: { ...L.VIDEO, facingMode: 'user' }, audio: L.AUDIO }).catch((e) => { throw streamErr(e); }) });
+      STREAM.on = true; STREAM.started = Date.now(); STREAM.meter = null;
+      const v = await STREAM.b.start(order);
+      STREAM.id = v.stream; STREAM.minutes = v.minutes;
+      if (v.phase !== 'live') { streamOff(); return; }
+      STREAM.iv ??= setInterval(() => { void STREAM.b?.tick(); }, 1000);
+    })();
+    return () => { if (STREAM.b?.view().phase === 'live') void STREAM.b.tick(); };
+  });
+  // A viewer's screen: arg the stream's id.
+  screen('stream-watch', {}, (id) => {
+    const video = h('video', { class: 'streamvid', autoplay: true, playsInline: true, 'aria-label': t('The live stream') });
+    const say = h('div', { role: 'status', 'aria-live': 'polite' }), who = h('p', { class: 'streamcount' }), btns = h('div', { class: 'btns' });
+    const line = input({ maxlength: '500', 'aria-label': t('Message'), placeholder: t('Message'), 'data-keep': '' });
+    const sendLine = async () => {
+      const tx = line.value.trim();
+      if (!tx || !STREAM.w) return;
+      try { await STREAM.w.chat(tx); line.value = ''; toast(t('Sent to {name}', { name: STREAM.name ?? '' })); } catch (e) { toast(plain(e)); }
+    };
+    line.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault?.(); void sendLine(); } });
+    const chatRow = h('div', { class: 'streamchat', 'data-stream-chat': '' }, line, btn(t('Send'), () => void sendLine(), { kind: 'pri', auto: true }));
+    const leave = async () => { await STREAM.w?.leave(); streamOff(); S.msgsSeq = -1; await back(); };
+    mount(page({ title: t('Live stream'), onBack: () => void leave(), body: [h('div', { class: 'streambox' }, video), h('div', { class: 'pad stack', 'data-stream': 'watch' }, who, say, chatRow, btns)] }));
+    const draw = (v) => {
+      if (!v) return;
+      STREAM.name = v.name ?? STREAM.name;
+      const live = v.phase === 'live';
+      who.textContent = live ? (v.connected ? t('{name} · live', { name: v.name ?? '' }) : t('Connecting to {name}…', { name: v.name ?? '' })) : v.phase === 'joining' ? t('Joining…') : v.phase === 'ended' ? (v.reason === 'full' ? t('Full') : t('The stream ended')) : '';
+      put(say, v.error ? h('p', { class: 'warn', 'data-stream-error': v.error.check }, streamSay(v.error)) : null);
+      chatRow.hidden = !live;
+      put(btns, live || v.phase === 'joining' ? btn(t('Leave'), () => void leave(), { kind: 'danger' }) : btn(t('Back to the chat'), () => void back(), { kind: 'pri' }));
+      if (STREAM.minutes === null && v.minutes) STREAM.minutes = v.minutes;
+      void streamStrip(live, v.connected);
+      if (!live && v.phase !== 'joining') { STREAM.on = false; stripDraw(null); }
+    };
+    void (async () => {
+      if (STREAM.w && STREAM.w.view().stream === id && ['live', 'joining'].includes(STREAM.w.view().phase)) { draw(STREAM.w.view()); return; }
+      const L = await streamLibNow();
+      if (!L) { draw({ phase: 'failed', error: { check: 'stream', message: t('This page cannot watch a stream.') } }); return; }
+      STREAM.w = new L.Watch({ api: (m, p, b) => backend.call(m, p, b), RTC: globalThis.RTCPeerConnection, onState: (v) => draw(v),
+        onStream: (st) => { try { video.srcObject = st ?? null; if (st) void video.play?.()?.catch?.(() => {}); } catch {} } });
+      STREAM.on = true; STREAM.started = Date.now(); STREAM.meter = null; STREAM.id = id; STREAM.minutes = null;
+      const v = await STREAM.w.join(id);
+      if (v.phase !== 'live') { streamOff(); return; }
+      STREAM.iv ??= setInterval(() => { void STREAM.w?.tick(); }, 1000);
+    })();
+    return () => { if (STREAM.w && ['live', 'joining'].includes(STREAM.w.view().phase)) void STREAM.w.tick(); };
+  });
+  /** A video session's gate, once paid: what happens next, said (the session's own card, below, starts it). */
+  function gateCard(o) {
+    const g = o.gate;
+    if (!g?.open) return null;
+    return h('div', { class: 'card soft', 'data-session-gate': 'open' }, h('p', null, h('b', null, g.kind === 'stream' ? (o.role === 'buyer' ? t('Paid · your seat at the live stream') : t('Paid · a seat at your live stream')) : o.role === 'buyer' ? t('Paid · the session is set up by the seller') : t('Paid · the session is yours to set up'))),
+      g.until ? h('p', { class: 'help' }, t('{n} min, until {date}', { n: t.num(g.minutes), date: dayMonth(g.until) })) : null);
+  }
+  // ---- a refund (design/video-sale.md §3): sigelo holds no money, so a refund is a new invoice from the buyer that the seller
+  // pays and marks (Mark refunded). A session asks its unused minutes by default; the seller pays the refund's network fee.
+  function refundSheet(o, i, c) {
+    const g = o.gate, say = h('div'), mo = i.pay.find((p) => p.method === 'monero');
+    const amt = input({ inputmode: 'decimal', 'data-keep': '' }), amtE = h('p', { class: 'err', role: 'alert', hidden: true });
+    const iban = input({ autocapitalize: 'characters', class: 'mono', placeholder: t('DE89 3704 0044 0532 0130 00') }), ibanE = h('p', { class: 'err', role: 'alert', hidden: true });
+    amt.value = textOfCents(i.total_gross);
+    let how = mo ? 'monero' : 'transfer';
+    const ibanBox = h('div', null, field(t('Your IBAN'), iban), ibanE);
+    const amtBad = () => { const c_ = centsOfText(amt.value), b = c_ === null || BigInt(c_) < 1n || BigInt(c_) > BigInt(i.total_gross); amtE.hidden = !b; if (b) amtE.textContent = t('Enter an amount up to {price}', { price: money(i.total_gross, i.currency) }); amt.setAttribute('aria-invalid', b ? 'true' : 'false'); return b; };
+    const ibanBad = () => { const b = how === 'transfer' && !/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban.value.replace(/\s/g, '').toUpperCase()); ibanE.hidden = !b; if (b) ibanE.textContent = t('Enter an IBAN like DE89 3704 0044 0532 0130 00'); return b; };
+    amt.addEventListener('blur', amtBad); iban.addEventListener('blur', () => { if (iban.value) ibanBad(); });
+    const draw = () => { ibanBox.hidden = how !== 'transfer'; };
+    const send = async () => {
+      if (amtBad()) { amt.focus?.(); return; }
+      if (ibanBad()) { iban.focus?.(); return; }
+      put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Sending…')));
+      try {
+        const pay = how === 'monero' ? [{ method: 'monero', addr: (await backend.call('POST', '/api/wallet/receive', {})).address }] : [{ method: 'transfer', iban: iban.value.replace(/\s/g, '').toUpperCase() }];
+        await backend.call('POST', `/api/market/orders/${o.id}/refund`, { amount: centsOfText(amt.value), pay });
+        await closeSheet(); toast(t('Refund asked: {name} pays it', { name: c.name })); S.msgsSeq = -1; await refresh();
+      } catch (e) { put(say, inlineError(e)); }
+    };
+    sheet({ title: t('Ask for a refund'), lead: t('A refund is a new payment: your app sends {name} an invoice, {name} pays it. Nobody else holds the money.', { name: c.name }),
+      body: [h('div', { class: 'pad stack', 'data-refund-sheet': o.id }, h('div', null, field(t('Amount'), amt, g ? t('Unused minutes go back pro rata. Up to {price}, what you paid.', { price: money(i.total_gross, i.currency) }) : t('Up to {price}, what you paid.', { price: money(i.total_gross, i.currency) })), amtE),
+        mo ? radios(t('Paid back to'), [['monero', t('My wallet, in Monero'), t('The same share of the XMR you paid')], ['transfer', t('My bank account')]], how, (v) => { how = v; draw(); }) : null,
+        ibanBox, say, btn(t('Send the refund invoice'), send, { kind: 'pri' }))] });
+    draw();
+  }
+  function refundCard(o, c) {
+    const r = o.refund;
+    if (!r) return h('p', null, t(DEAL_STATE[o.state] ?? o.state));
+    const inv = r.invoice, amount = money(inv.total_gross, inv.currency), head = [h('b', null, t('Refund {id}', { id: inv.id })), h('p', { class: 'mk-bigprice' }, amount)];
+    if (r.status === 'refunded') return [head, h('p', { class: 'ok', 'data-refund': 'refunded' }, t('Refunded · {method} {ref}', { method: payWord(r.method), ref: r.ref ?? '' }))];
+    if (o.role === 'buyer') return [head, h('p', { class: 'help', 'data-refund': 'asked' }, t('Asked · {name} pays it', { name: c.name }))];
+    const mo = inv.pay.find((p) => p.method === 'monero'), tr = inv.pay.find((p) => p.method === 'transfer');
+    return [head, h('p', { class: 'help' }, inv.note ?? ''),
+      mo ? h('div', { class: 'deal-acct' }, h('p', { class: 'help' }, t('{xmr} XMR to', { xmr: xmr(mo.amount) })), h('p', { class: 'mono wrap' }, mo.addr), btn(t('Copy the address'), () => copy(mo.addr), { kind: 'ghost' })) : null,
+      tr ? h('div', { class: 'deal-acct' }, h('p', { class: 'help' }, t('Bank transfer, reference {id}', { id: inv.id })), h('p', { class: 'mono wrap' }, tr.iban, tr.bic ? ` · ${tr.bic}` : ''), btn(t('Copy the IBAN'), () => copy(tr.iban), { kind: 'ghost' })) : null,
+      h('p', { class: 'help' }, t('The network fee of a refund is yours.')),
+      h('div', { class: 'btns stack' }, mo ? btn(t('Pay {amount} from wallet', { amount }), () => payRefund(o, inv, mo, c), { kind: 'pri' }) : null, btn(t('Mark refunded'), () => refundedSheet(o, inv), { kind: mo ? '' : 'pri' }))];
+  }
+  /** The seller pays a refund's Monero leg from its wallet (the fee on top, its own), then marks it refunded with the txid. */
+  function payRefund(o, inv, mo, c) {
+    const amount = money(inv.total_gross, inv.currency), say = h('div');
+    const pay_ = async () => {
+      put(say, h('p', { class: 'help', role: 'status', 'aria-busy': 'true' }, spinner(), ' ', t('Paying…')));
+      try {
+        const rv = await backend.call('POST', '/api/wallet/review', { to: mo.addr, amount: mo.amount, note: t('Refund {id}', { id: inv.id }) });
+        const sent = await backend.call('POST', '/api/wallet/send', { id: rv.id });
+        await backend.call('POST', `/api/market/orders/${o.id}/refunded`, { method: 'monero', ref: sent.txids?.[0] ?? sent.txid });
+        await closeSheet(); toast(t('Refunded · {name} was told', { name: c.name })); S.msgsSeq = -1; await refresh();
+      } catch (e) { put(say, inlineError(e)); }
+    };
+    sheet({ title: t('Pay {amount}?', { amount }), lead: t('{xmr} XMR from your wallet to {name}, refund {id}. The network fee is yours, on top.', { xmr: xmr(mo.amount), name: c.name, id: inv.id }),
+      body: [h('div', { class: 'pad stack', 'data-refund-pay': '' }, say, btn(t('Pay {amount}', { amount }), pay_, { kind: 'pri' }), btn(t('Cancel'), () => closeSheet()))] });
+  }
+  function refundedSheet(o, inv) {
+    const ways = [['transfer', t('Bank transfer')], ['monero', t('Monero')], ['cash', t('Cash')], ['stripe', t('Card')], ['coin', t('Coin')]];
+    let how = inv.pay.find((p) => p.method === 'monero') ? 'monero' : 'transfer';
+    const R = refField(t('Reference'), t('The transfer\'s reference or the transaction id.')), say = h('div');
+    const mark = async () => {
+      if (R.bad()) { R.el.focus?.(); return; }
+      try { await backend.call('POST', `/api/market/orders/${o.id}/refunded`, { method: how, ref: R.el.value.trim() }); await closeSheet(); toast(t('Marked refunded')); S.msgsSeq = -1; await refresh(); } catch (e) { put(say, inlineError(e)); }
+    };
+    sheet({ title: t('Mark {id} refunded?', { id: inv.id }), lead: t('{amount} paid back. The buyer is told.', { amount: money(inv.total_gross, inv.currency) }),
+      body: [h('div', { class: 'pad stack', 'data-refund-mark': '' }, radios(t('How it was paid back'), ways, how, (v) => { how = v; }), R.view, say, btn(t('Mark refunded'), mark, { kind: 'pri' }))] });
+  }
   function agreementCard(o) {
     const a = o.ag;
     if (!a) return orderCard(o);
@@ -10508,20 +12284,37 @@
       if (yes) await dealDo(`/api/market/agreements/${o.id}/sign`, {}, t('Signed by both'));
     };
     return [h('b', null, t('Agreement')), h('p', null, h('b', null, title), ' · ', money(b.gross, b.currency)),
-      h('p', { class: 'help' }, b.deliverable.sha256 ? t('File · {size}', { size: kb(b.deliverable.size) }) : t('A result, delivered in this chat')),
+      h('p', { class: 'help' }, b.deliverable.sha256 ? t('File · {size}', { size: kb(b.deliverable.size) }) : b.deliverable.kind === 'session' ? t('Video session · {n} min, within {d} days of payment', { n: t.num(b.deliverable.minutes), d: t.num(b.deliverable.window_days) })
+        : b.deliverable.kind === 'stream' ? t('Live stream · {n} min, up to {v} viewers, within {d} days of payment', { n: t.num(b.deliverable.minutes), v: t.num(b.deliverable.viewers), d: t.num(b.deliverable.window_days) }) : t('A result, delivered in this chat')),
+      b.deliverable.kind === 'stream' ? h('p', { class: 'help wrap', 'data-session-terms': '' }, t('Unused minutes go back, pro rata, when the seller ends early or does not go live within the days.')) : null,
+      b.deliverable.kind === 'session' ? h('p', { class: 'help wrap', 'data-session-terms': '' }, t('Unused minutes go back, pro rata, when the seller ends early or does not call within the days. Nothing goes back when the seller rang twice and nobody answered.')) : null,
       h('p', { class: 'help' }, t('Deliver by {date}', { date: dayMonth(b.deadline) })), h('p', { class: 'help' }, settleWord(b.settle)),
       a.sigs.buyer ? h('p', { class: 'ok', 'data-signed': 'both' }, t('Signed by both')) : o.role === 'buyer' ? h('div', { class: 'btns' }, btn(t('Sign'), () => void sign(), { kind: 'pri' })) : h('p', { class: 'help' }, t('Waiting for their signature'))];
   }
+  /** Download again (a paid file, 30 days after payment, from the seller's device): the button, or where it stands. */
+  function againRow(o) {
+    if (o.role !== 'buyer' || !o.ag?.body.deliverable.sha256) return null;
+    const g = o.again;
+    const why = { 'not paid': t('not paid yet'), 'more than 30 days after payment': t('more than 30 days after payment') }[g?.refused] ?? t('the seller\'s device could not send it');
+    const said = g?.refused ? h('p', { class: 'help warn', 'data-again': 'refused' }, t('Download again refused: {why}', { why }))
+      : g?.done ? h('p', { class: 'help ok', 'data-again': 'done' }, t('Downloaded again · matches the agreement'))
+        : g?.asked ? h('p', { class: 'help', role: 'status', 'data-again': 'asked' }, t('Asked · it comes while you are both online')) : null;
+    const can = o.again_until && o.again_until > relayNow() && !(g?.asked && !g.done && !g.refused);
+    return [said, can ? h('div', { class: 'btns' }, btn(t('Download again'), () => dealDo(`/api/market/orders/${o.id}/again`, {}, t('Asked: the seller\'s device sends it')))) : null,
+      can ? h('p', { class: 'help' }, t('Until {date}, from the seller\'s device while both of you are online', { date: dayMonth(o.again_until) })) : null];
+  }
   function deliveryCard(o, c) {
     const file = Boolean(o.ag?.body.deliverable.sha256), buyer = o.role === 'buyer';
+    // A video file's own locked copy, before payment: on its way, or here and locked until the key comes.
+    if (buyer && o.copy && !o.delivered && !['missed', 'expired'].includes(o.state)) return h('p', { 'data-locked-copy': o.copy.here ? 'here' : 'coming' }, o.copy.here ? t('Locked copy here · unlocks on payment') : t('Locked copy on its way · unlocks on payment'));
     if (o.state === 'missed') return h('p', { class: 'warn', 'data-missed': '' }, o.missed_why === 'mismatch' ? t('The file does not match the agreement · recorded') : o.missed_why === 'link' ? t('The link did not come up within 24 hours · recorded') : buyer ? t('Not delivered by the deadline · recorded') : t('Not delivered by the deadline · recorded by the buyer'));
     if (o.state === 'shipped') return [h('p', null, t('Shipped · {how}', { how: [o.shipped?.carrier, o.shipped?.tracking].filter(Boolean).join(' ') || t('no tracking') })),
       buyer ? h('div', { class: 'btns' }, btn(t('It arrived'), () => dealDo(`/api/market/orders/${o.id}/received`, {}, t('{name} was told', { name: c.name })), { kind: 'pri' })) : null];
     if (o.state === 'released') return h('p', null, buyer ? t('Released · the file is on its way') : file ? t('File released') : t('Result sent'));
     if (o.state === 'delivered' && !file && o.agreement) return buyer ? [h('p', null, t('Result received')), h('div', { class: 'btns' }, btn(t('Accept the result'), () => dealDo(`/api/market/agreements/${o.id}/accept`, {}, t('Accepted')), { kind: 'pri' })), h('p', { class: 'help' }, t('No answer in 7 days counts as accepted.'))]
       : h('p', null, t('Delivered · they have 7 days to answer'));
-    if (['delivered', 'done', 'invoiced', 'paid'].includes(o.state) && o.delivered) return [h('p', { class: 'ok', 'data-delivered': '' }, file ? (buyer ? t('File received, matches the agreement') : t('They received the file; it matches')) : o.agreement ? t('Result received') : buyer ? t('Received') : t('They received it')),
-      o.state === 'done' ? h('p', { class: 'help' }, t('Done')) : null];
+    if (['delivered', 'done', 'invoiced', 'paid'].includes(o.state) && o.delivered) return [h('p', { class: 'ok', 'data-delivered': '' }, file ? (buyer ? (o.copy ? t('Unlocked · matches the agreement') : t('File received, matches the agreement')) : t('They received the file; it matches')) : o.agreement ? t('Result received') : buyer ? t('Received') : t('They received it')),
+      o.state === 'done' ? h('p', { class: 'help' }, t('Done')) : null, againRow(o)];
     return h('p', null, t(DEAL_STATE[o.state] ?? o.state));
   }
   // The buyer's address on an invoice (EN 16931 BG-8): where the post code goes after the city (the country's own order).
@@ -10535,7 +12328,7 @@
    * DE rules of an e-invoice: DE-R-008, DE-R-009).
    */
   function orderSheet(ask_, r) {
-    const e = r.entry, cur = r.seller?.currency ?? 'EUR', ways = e.settle ?? ['prepay'];
+    const e = r.entry, cur = r.seller?.currency ?? 'EUR', ways = e.settle ?? ['prepay'], one = e.format === 'session' || e.format === 'video' || e.format === 'stream';
     const qty = input({ inputmode: 'numeric', value: '1', 'data-keep': '' }), qErr = h('p', { class: 'err', role: 'alert', hidden: true }), say = h('div');
     const name = input({ maxlength: '120', autocomplete: 'name' }), street = input({ maxlength: '120', autocomplete: 'address-line1' });
     const zip = input({ maxlength: '20', autocomplete: 'postal-code', autocapitalize: 'characters' }), city = input({ maxlength: '120', autocomplete: 'address-level2' });
@@ -10550,7 +12343,21 @@
     const zipErr = h('p', { class: 'err', role: 'alert', hidden: true }), cityErr = h('p', { class: 'err', role: 'alert', hidden: true });
     const need = h('p', { class: 'help', hidden: true, 'data-mk-addr-need': '' }, t('Needed for an e-invoice between two German businesses.'));
     const zipF = h('div', null, field(t('Post code'), zip), zipErr), cityF = h('div', null, field(t('City'), city), cityErr), place = h('div', { class: 'stack' });
-    const vatId = () => vat.value.trim().replace(/\s/g, '').toUpperCase(), pid = () => peppol.value.trim().replace(/\s/g, '');
+    const vatId = () => vat.value.trim().replace(/[\s.-]/g, '').toUpperCase(), pid = () => peppol.value.trim().replace(/\s/g, '');
+    // The VAT number (design/video-sale.md §3): checked on blur and at Review (GET /api/market/vat-id, on this device): format
+    // and check digit; another EU country's than the seller's, the invoice goes without VAT, marked Reverse charge.
+    const vatE = h('p', { class: 'err', role: 'alert', hidden: true }), vatNote = h('p', { class: 'help', 'data-mk-vat-note': '', hidden: true });
+    const vatCheck = async () => {
+      const v = vatId();
+      vatE.hidden = true; vatNote.hidden = true; vat.setAttribute('aria-invalid', 'false');
+      if (!v) return true;
+      let x = null;
+      try { x = await backend.call('GET', `/api/market/vat-id?id=${encodeURIComponent(v)}`); } catch { return true; }
+      if (x?.eu && !x.valid) { vatE.hidden = false; vatE.textContent = x.why === 'check digit' ? t('This VAT number does not check: a digit is wrong') : t('This VAT number is not in its country\'s format'); vat.setAttribute('aria-invalid', 'true'); return false; }
+      if (x?.eu && x.valid && r.seller?.vat_id && x.country !== r.seller?.country && COUNTRIES_MK.slice(0, 27).includes(r.seller?.country)) { vatNote.hidden = false; vatNote.textContent = t('Another EU country: the invoice comes without VAT, marked Reverse charge.'); }
+      return true;
+    };
+    vat.addEventListener('blur', () => { void vatCheck(); });
     // German seller, German business buyer (a VAT number or a Peppol ID): post code and city required.
     const needed = () => r.seller?.country === 'DE' && country.value === 'DE' && Boolean(vatId() || pid());
     const draw = () => {
@@ -10567,7 +12374,7 @@
     vat.addEventListener('input', () => { const c = pick(vatCountry(vat.value)); if (!chosen && c) country.value = c; draw(); });
     peppol.addEventListener('input', draw);
     draw();
-    let way = ways[0];
+    let way = ways[0], ahead = true;
     const qOf = () => { const n = Number(qty.value.trim()); return Number.isSafeInteger(n) && n >= 1 && n <= 10000 ? n : null; };
     const qBad = () => { const b = qOf() === null; qErr.hidden = !b; if (b) qErr.textContent = t('Enter a quantity like 2'); return b; };
     qty.addEventListener('blur', qBad);
@@ -10576,20 +12383,25 @@
       if (qBad()) { qty.focus?.(); return; }
       const z = zipBad(), cb = cityBad();
       if (z || cb) { (z ? zip : city).focus?.(); return; }
+      if (!await vatCheck()) { vat.focus?.(); return; }
       put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Preparing…')));
       try {
         const n = name.value.trim(), addr = Object.fromEntries([['street', street], ['zip', zip], ['city', city]].map(([k, el]) => [k, el.value.trim()]).filter(([, v]) => v));
         const any = n || Object.keys(addr).length || vatId() || pid();
-        await backend.call('POST', '/api/market/orders', { contact: r.did, listing: ask_, settle: way, lines: [{ entry: e.id, qty: qOf(), title: titleIn(e), gross: e.gross, vat_rate: e.vat_rate, currency: cur }],
+        await backend.call('POST', '/api/market/orders', { contact: r.did, listing: ask_, settle: way, ...(e.format === 'video' && !ahead && { ahead: false }), lines: [{ entry: e.id, qty: qOf(), title: titleIn(e), gross: e.gross, vat_rate: e.vat_rate, currency: cur }],
           ...(any && { buyer: { ...(n && { name: n }), ...(Object.keys(addr).length && { address: addr }), ...(country.value && { country: country.value }), ...(vatId() && { vat_id: vatId() }), ...(pid() && { peppol: pid() }) } }) });
-        await closeSheet(); S.msgsSeq = -1; await go('chat', r.did);
+        // From a card in this chat: stay; else the chat opens, its order card on top.
+        await closeSheet(); S.msgsSeq = -1;
+        if (S.stack.at(-1)?.view === 'chat' && S.stack.at(-1)?.arg === r.did) await refresh(); else await go('chat', r.did);
       } catch (x) { put(say, inlineError(x)); }
     };
-    sheet({ title: t('Order'), lead: t('{title} · {price}. You confirm in the chat; the seller answers with the invoice.', { title: titleIn(e), price: priceLine(e, cur) }),
-      body: [h('div', { class: 'pad stack', 'data-mk-order': '' }, h('div', null, field(t('Quantity'), qty), qErr),
+    sheet({ title: orderWord(e), lead: t('{title} · {price}. You confirm in the chat; the seller answers with the invoice.', { title: titleIn(e), price: priceLine(e, cur) }),
+      body: [h('div', { class: 'pad stack', 'data-mk-order': '' }, one ? null : h('div', null, field(t('Quantity'), qty), qErr),
         ways.length > 1 ? radios(t('How you pay'), ways.map((v) => [v, t(SETTLES.find(([x]) => x === v)?.[1] ?? v)]), way, (v) => { way = v; }) : h('p', { class: 'help' }, t(SETTLES.find(([x]) => x === way)?.[1] ?? way)),
+        // A video file: its own locked copy now (it unlocks on payment), or all after payment; the buyer's pick.
+        e.format === 'video' ? radios(t('Your copy'), [['now', t('Download the locked copy now'), t('It unlocks the moment you pay')], ['after', t('Download after payment'), t('Nothing comes before you pay')]], 'now', (v) => { ahead = v === 'now'; }) : null,
         h('p', { class: 'sec flush' }, t('On the invoice (optional)')), field(t('Name'), name), field(t('Street and number'), street), place, need, field(t('Country'), country),
-        field(t('VAT number'), vat, t('For a business: no VAT between two VAT numbers in the EU.')),
+        h('div', { 'data-mk-vat': '' }, field(t('Business? EU VAT number'), vat, t('Optional. Checked on this device: its format and check digit.')), vatE, vatNote),
         field(t('Peppol ID (optional)'), peppol, t('For e-invoicing: the scheme and your number, like 0088:4000001000005.')),
         say, btn(t('Review order'), review, { kind: 'pri' }))] });
   }
@@ -10712,9 +12524,43 @@
         on ? [list(row({ compact: true, start: icon('bag'), title: t('My listings'), sub: st ? (st.published ? t('Published') : t('Not published')) : null, chev: true, onclick: () => home('market') }),
           row({ compact: true, start: icon('people'), title: t('Requests'), sub: pendingN() ? t.n(pendingN(), '{n} waits for your answer', '{n} wait for your answer') : null, chev: true, onclick: () => go('market-requests') }),
           row({ compact: true, start: icon('pen'), title: t('Your shop'), sub: setupOf()?.name ?? t('Not set up yet'), chev: true, onclick: () => go('market-setup', setupOf()?.name ? {} : { then: 'offer' }) }),
+          row({ compact: true, start: icon('wallet'), title: t('Monero price'), sub: rateSub(), subCls: 'wrap', chev: true, attrs: { 'data-set-rate': '' }, onclick: () => rateSheet() }),
           row({ compact: true, start: icon('list'), title: t('Hidden'), sub: MK.hidden ? hiddenSub() : t('Listings and sellers you hid'), chev: true, onclick: () => go('market-hidden'), attrs: { 'data-set-hidden': '' } }))] : null);
     };
   });
+  // ---- Settings → Market → Monero price (design/video-sale.md §3): the price of 1 XMR the quotes use, typed by the seller;
+  // optional, off by default, Kraken's public price read once an hour (PUT /api/market/pay xmr_rate, xmr_rate_fetch).
+  const RATE = { pay: null, at: 0 };
+  const rateNow = async () => { try { RATE.pay = await backend.call('GET', '/api/market/pay'); RATE.at = Date.now(); } catch { RATE.pay ??= null; } return RATE.pay; };
+  const rateSub = () => {
+    if (!RATE.at) { void rateNow().then(refresh); return t('Loading…'); }
+    const p = RATE.pay, cur = curOf();
+    if (!p?.xmr_rate) return p?.xmr_rate_fetch ? t('Updated hourly from Kraken · not read yet') : t('Not set: buyers pay you another way');
+    return [t('{price} per XMR', { price: money(p.xmr_rate, cur) }), p.xmr_rate_source === 'kraken' ? t('from Kraken, {time}', { time: hhmm(p.xmr_rate_at) }) : t('set by you')].join(' · ');
+  };
+  async function rateSheet() {
+    const p = (await rateNow()) ?? {}, cur = curOf(), say = h('div');
+    const price = input({ inputmode: 'decimal', placeholder: t('150.00'), 'data-keep': '' }), priceE = h('p', { class: 'err', role: 'alert', hidden: true });
+    if (p.xmr_rate) price.value = textOfCents(p.xmr_rate);
+    let fetchOn = p.xmr_rate_fetch === true;
+    const bad = () => { const v = price.value.trim(), b = v !== '' && centsOfText(v) === null; priceE.hidden = !b; if (b) priceE.textContent = t('Enter a price like 150.00'); price.setAttribute('aria-invalid', b ? 'true' : 'false'); return b; };
+    price.addEventListener('blur', bad);
+    price.addEventListener('input', () => { if (!priceE.hidden) bad(); });
+    const save = async () => {
+      if (bad()) { price.focus?.(); return; }
+      const v = price.value.trim();
+      put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Saving…')));
+      try {
+        RATE.pay = await backend.call('PUT', '/api/market/pay', { ...(v ? (centsOfText(v) !== p.xmr_rate ? { xmr_rate: centsOfText(v) } : {}) : p.xmr_rate ? { xmr_rate: null } : {}), xmr_rate_fetch: fetchOn });
+        RATE.at = Date.now(); await closeSheet(); toast(t('Saved')); void refresh();
+      } catch (e) { put(say, inlineError(e)); }
+    };
+    sheet({ title: t('Monero price'), lead: t('What 1 XMR is worth in {currency}. A Monero invoice holds its price for 15 minutes; then the buyer asks a new one.', { currency: cur }),
+      body: [h('div', { class: 'pad stack', 'data-rate-sheet': '' },
+        h('div', null, field(t('Price of 1 XMR in {currency}', { currency: cur }), price, t('Empty: no Monero on your invoices.')), priceE),
+        h('div', { class: 'list' }, toggle(t('Update every hour from Kraken'), t('Off unless you turn it on. Once an hour this app asks Kraken, a public exchange, for its price of 1 XMR. The request carries nothing of yours; Kraken sees this device\'s network address, never your sales.'), fetchOn, (x) => { fetchOn = x; })),
+        say, btn(t('Save'), save, { kind: 'pri' }))] });
+  }
   const hiddenSub = () => { const n = MK.hidden.entries.length, m = MK.hidden.sellers.length; return n + m ? [n ? t.n(n, '{n} listing', '{n} listings') : null, m ? t.n(m, '{n} seller', '{n} sellers') : null].filter(Boolean).join(' · ') : t('None'); };
   // ---- Settings → Market → Hidden: what Never show this listing again and Hide this seller keep out, each with Show again
   screen('market-hidden', {}, () => {
@@ -10741,7 +12587,7 @@
   // a chat's storage (Detail: its breakdown, Free space…, its own rule) from there or Chat settings → Storage. Freeing takes
   // the bytes only: the messages stay, each with a stub and Get again. Deleting a message or a chat has three scopes: this
   // device, all my devices, everywhere (only with Delete for both on). Destructive steps are red, two taps, named by size.
-  const STO = { all: null, err: null, chat: new Map(), done: null };
+  const STO = { all: null, err: null, chat: new Map(), group: new Map(), done: null };
   const MEDIA_WORD = [['photos', t.k('Photos')], ['camera', t.k('Camera shots')], ['videos', t.k('Videos')], ['voice', t.k('Voice messages')], ['music', t.k('Music')], ['gifs', t.k('GIFs')], ['files', t.k('Files')], ['other', t.k('Other')]];
   const KEEP_WORD = [[0, t.k('Forever')], [7, t.k('7 days')], [30, t.k('30 days')], [90, t.k('90 days')], [365, t.k('1 year')]];
   const CAP_WORD = [[0, t.k('No limit')], [2, t.k('2 GB')], [5, t.k('5 GB')], [10, t.k('10 GB')], [20, t.k('20 GB')]];
@@ -10756,6 +12602,49 @@
     try { STO.chat.set(did, await backend.call('GET', `/api/storage/chat?contact=${encodeURIComponent(did)}`)); } catch (e) { STO.chat.set(did, { err: e }); }
     return STO.chat.get(did);
   }
+  async function storageGroup(gid) {
+    try { STO.group.set(gid, await backend.call('GET', `/api/storage/group?group=${encodeURIComponent(gid)}`)); } catch (e) { STO.group.set(gid, { err: e }); }
+    return STO.group.get(gid);
+  }
+  // A group's chat drawn again after a storage step here (rev), and every few seconds while a Get again waits (pend): the
+  // answer comes from my other devices or the sender, not from this page.
+  const GSTO = { rev: 0, pend: new Set() };
+  const stoMark = (gid) => `${GSTO.rev}${GSTO.pend.has(gid) ? `.${Math.floor(Date.now() / 3000)}` : ''}`;
+  const stoWait = (gid, ms) => { if (ms.some((m) => m.freed && (m.get_again === 'devices_asked' || m.get_again === 'asked'))) GSTO.pend.add(gid); else GSTO.pend.delete(gid); };
+  /** A group message's freed file (design/storage.md §6): what it was, "Removed from this phone", then where Get again stands:
+   *  my devices first, then the message's sender when a contact of mine (never my own message), with the same confirm. */
+  function groupStub(m, gid) {
+    const f = m.freed_file ?? {}, st = m.get_again, who = m.again_from;
+    const say = (text, attrs = {}) => h('small', { class: 'help', ...attrs }, text);
+    const sender = () => (m.mine ? say(t('Only your devices had a copy'), { 'data-again-mine': '' }) : who ? h('div', { class: 'btns' }, tbtn(t('Ask {name}', { name: who.name }), () => askSender(m, gid, who)))
+      : say(t('Not a contact of yours: ask in the group'), { 'data-again-stranger': '' }));
+    const tail = st === 'devices_asked' ? say(t('Asking your other devices…'), { role: 'status', 'data-again-st': st })
+      : st === 'devices_none' ? [say(t('No copy on your devices'), { role: 'status', 'data-again-st': st }), m.get_again_silent ? say(t.n(m.get_again_silent, '{n} of your devices did not answer', '{n} of your devices did not answer'), { 'data-again-silent': String(m.get_again_silent) }) : null, sender()]
+        : st === 'asked' ? say(t('Asked {name} for it', { name: who?.name ?? m.name ?? '' }), { role: 'status', 'data-again-st': st })
+          : st === 'none' ? say(t('No copy left: {name} did not send it', { name: who?.name ?? m.name ?? '' }), { 'data-no-copy': '', 'data-again-st': st })
+            : m.get_again_where === 'contact' ? sender()
+              : h('div', { class: 'btns' }, tbtn(t('Get again'), () => act(() => backend.call('POST', '/api/storage/again', { group: gid, mid: m.mid }), () => { GSTO.rev++; })));
+    return h('div', { class: 'freed', 'data-freed-mid': m.mid },
+      h('b', null, f.kind === 'voice' ? t('Voice message') : f.kind === 'photos' || f.kind === 'camera' ? t('Photo') : f.name ?? t('A file')),
+      h('small', { class: 'help' }, [t('Removed from this {v}', { v: deviceWord() }), f.size ? bytesSay(f.size) : null].filter(Boolean).join(' · ')), tail);
+  }
+  /** The contact step in a group: its sender sees the request, so it asks first. */
+  async function askSender(m, gid, who) {
+    const f = m.freed_file ?? {};
+    if (!(await ask({ title: t('Ask {name} for it again?', { name: who.name }), text: t('{name} sees your request for {file} and may send it again.', { name: who.name, file: f.name ?? t('this file') }), yes: t('Ask {name}', { name: who.name }), danger: false }))) return;
+    void act(() => backend.call('POST', '/api/storage/again', { group: gid, mid: m.mid, where: 'contact' }), (r) => { GSTO.rev++; toast(t('Asked {name}', { name: r.from })); });
+  }
+  /** A group of contacts' file back by Get again: kept by the app here; Save takes it out (GET /api/storage/data). */
+  function backRow(m, gid) {
+    const save = async () => {
+      try {
+        const x = await backend.call('GET', `/api/storage/data?group=${encodeURIComponent(gid)}&mid=${encodeURIComponent(m.mid)}`), bytes = unb64(x.data), media = Boolean(m.photo) || MEDIA_NAME.test(x.name);
+        const r = media && typeof LOCAL?.saveGallery === 'function' ? await LOCAL.saveGallery(x.name, bytes) : typeof SYS?.saveFile === 'function' ? await SYS.saveFile(x.name, bytes) : { name: download(x.name, bytes), where: 'download' };
+        toast(r.where === 'gallery' ? t('Saved to your gallery: {name}', { name: r.name }) : r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
+      } catch (e) { toast(plain(e)); }
+    };
+    return h('div', { class: 'btns', 'data-back': m.mid }, h('small', { class: 'help' }, t('Back on this {v}', { v: deviceWord() })), tbtn(t('Save'), () => void save()));
+  }
   /** The breakdown of a device or a chat: messages, then each media kind that holds anything. */
   const breakdown = (x, groups = 0) => list(row({ compact: true, start: icon('chat'), title: t('Messages'), end: bytesSay(x.messages) }),
     MEDIA_WORD.filter(([k]) => x.media[k] > 0).map(([k, w]) => row({ compact: true, start: icon(k === 'music' ? 'music' : k === 'voice' ? 'mic' : k === 'camera' ? 'camera' : k === 'files' || k === 'other' ? 'file' : 'image'), title: t(w), end: bytesSay(x.media[k]), attrs: { 'data-sto-kind': k } })),
@@ -10764,23 +12653,26 @@
    * Free space (step 2 of 2): what goes and where, named by its size; then the result in place. Its second part, "Also delete
    * the messages", opens the chat's delete sheet (a chat only).
    */
-  function freeSheet(did, bytes, name) {
+  function freeSheet(did, bytes, name, gid = null) {
     const box = h('div', { class: 'pad stack' });
     const run = async (where) => {
       put(box, h('p', { class: 'waitline', role: 'status' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), t('Freeing…')));
       try {
-        const r = await backend.call('POST', '/api/storage/free', { ...(did && { contact: did }), where });
+        const r = await backend.call('POST', '/api/storage/free', { ...(gid ? { group: gid } : did && { contact: did }), where });
         STO.done = where === 'all' ? t('Freed {v} here. Your other devices free theirs when they next connect.', { v: bytesSay(r.freed) }) : t('Freed {v}', { v: bytesSay(r.freed) });
         put(box, h('p', { class: 'ok', role: 'status', 'data-sto-freed': String(r.freed) }, STO.done), btn(t('Done'), () => closeSheet(), { kind: 'pri' }));
-        await storageNow(); if (did) await storageChat(did); await refresh();
+        GSTO.rev++;
+        await storageNow(); if (did) await storageChat(did); if (gid) await storageGroup(gid); await refresh();
       } catch (e) { put(box, inlineError(e), btn(t('Close'), () => closeSheet())); }
     };
-    put(box, h('p', { class: 'help' }, t('Photos, videos, voice messages and files go. The messages stay, each with a note and Get again. This cannot be undone.')),
-      btn(t('Free {v} on this {d}', { v: bytesSay(bytes), d: deviceWord() }), () => run('here'), { kind: 'danger' }),
+    // A group: bytes only, here or on all my devices; its messages stay for everyone (no "Also delete the messages").
+    put(box, h('p', { class: 'help' }, gid ? t('Photos, voice messages and files go from your devices only. The messages stay for everyone, each with a note and Get again. This cannot be undone.')
+      : t('Photos, videos, voice messages and files go. The messages stay, each with a note and Get again. This cannot be undone.')),
+      bytes > 0 ? btn(t('Free {v} on this {d}', { v: bytesSay(bytes), d: deviceWord() }), () => run('here'), { kind: 'danger' }) : null,
       btn(t('Free on all my devices'), () => run('all'), { kind: 'danger' }),
-      did ? tbtn(t('Also delete the messages…'), () => closeSheet().then(() => clearSheet(did, name))) : null,
+      did && !gid ? tbtn(t('Also delete the messages…'), () => closeSheet().then(() => clearSheet(did, name))) : null,
       btn(t('Cancel'), () => closeSheet()));
-    sheet({ title: did ? t('Free space in this chat') : t('Free space'), lead: did ? name : t('Every chat on this {v}', { v: deviceWord() }), body: [box] });
+    sheet({ title: gid ? t('Free space in this group') : did ? t('Free space in this chat') : t('Free space'), lead: gid || did ? name : t('Every chat on this {v}', { v: deviceWord() }), body: [box] });
   }
   /** Delete a whole chat (Chat settings → Clear this chat; Storage's second step): three scopes. */
   function clearSheet(did, name, here = null) {
@@ -10795,13 +12687,13 @@
   /** "Everywhere": with consent on, a red row; off, the row greyed with the one line that says where it turns on. */
   const bothScopeRow = (on, title, sub, fn, mark) => row({ compact: true, start: icon('trash'), title: on ? h('span', { class: 'danger' }, title) : title, sub: on ? sub : t('Needs Delete for both in Chat settings'), subCls: 'wrap',
     onclick: on ? fn : undefined, cls: on ? '' : 'off', attrs: { [mark]: 'everywhere', 'aria-disabled': on ? 'false' : 'true' } });
-  /** A message held → Delete → the three scopes (design/storage.md). */
-  function deleteSheet(m, did) {
-    const c = contactBy(did), name = c?.name ?? '', on = c?.both === 'on';
-    const run = (where) => closeSheet().then(() => act(() => backend.call('POST', '/api/storage/delete', { contact: did, n: [m.n], where }), () => { S.msgsSeq = -1; toast(where === 'everywhere' ? t('Deleted on both sides') : where === 'all' ? t('Deleted on all your devices') : t('Deleted on this {v}', { v: deviceWord() })); }));
-    sheet({ title: t('Delete this message?'), lead: t('With its file, if it has one. This cannot be undone.'), body: [list(
-      row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete on this {v}', { v: deviceWord() })), sub: t('Your other devices and {name} keep it', { name }), subCls: 'wrap', attrs: { 'data-del': 'here' }, onclick: () => run('here') }),
-      row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete on all my devices')), sub: t('{name} keeps it', { name }), subCls: 'wrap', attrs: { 'data-del': 'all' }, onclick: () => run('all') }),
+  /** A message held → Delete → the three scopes (design/storage.md); several selected (ns): asked once, all of them; done after. */
+  function deleteSheet(ns, did, done = null) {
+    const c = contactBy(did), name = c?.name ?? '', on = c?.both === 'on', k = ns.length;
+    const run = (where) => closeSheet().then(() => act(() => backend.call('POST', '/api/storage/delete', { contact: did, n: ns, where }), () => { S.msgsSeq = -1; done?.(); toast(where === 'everywhere' ? t('Deleted on both sides') : where === 'all' ? t('Deleted on all your devices') : t('Deleted on this {v}', { v: deviceWord() })); }));
+    sheet({ title: t.n(k, 'Delete this message?', 'Delete {n} messages?'), lead: k > 1 ? t('With their files, if they have any. This cannot be undone.') : t('With its file, if it has one. This cannot be undone.'), body: [list(
+      row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete on this {v}', { v: deviceWord() })), sub: k > 1 ? t('Your other devices and {name} keep them', { name }) : t('Your other devices and {name} keep it', { name }), subCls: 'wrap', attrs: { 'data-del': 'here' }, onclick: () => run('here') }),
+      row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete on all my devices')), sub: k > 1 ? t('{name} keeps them', { name }) : t('{name} keeps it', { name }), subCls: 'wrap', attrs: { 'data-del': 'all' }, onclick: () => run('all') }),
       bothScopeRow(on, t('Delete everywhere'), t('Also on {name}\'s side', { name }), () => run('everywhere'), 'data-del'))] });
   }
   // Delete for both: one row in Chat settings, its words by state; each step a confirm that says what it allows.
@@ -10831,7 +12723,9 @@
   /** The contact step, only on this tap: they see the request, so it asks first. */
   async function askContact(m, did, name) {
     const f = m.photo ?? m.voice ?? m.file;
-    if (!(await ask({ title: t('Ask {name} for it again?', { name }), text: t('{name} sees your request for {file} and may send it again.', { name, file: f?.name ?? t('this file') }), yes: t('Ask {name}', { name }), danger: false }))) return;
+    // A standby: the request goes through the seat (it sends it as you; the copy comes back here).
+    const via = S.snap?.standby ? ` ${t('{seat} sends it for you.', { seat: seatOf() })}` : '';
+    if (!(await ask({ title: t('Ask {name} for it again?', { name }), text: t('{name} sees your request for {file} and may send it again.', { name, file: f?.name ?? t('this file') }) + via, yes: t('Ask {name}', { name }), danger: false }))) return;
     void act(() => backend.call('POST', '/api/storage/again', { contact: did, n: m.n, where: 'contact' }), (r) => { S.msgsSeq = -1; toast(t('Asked {name}', { name: r.from })); });
   }
   /** A freed media's stub: what it was, "Removed from this phone", then where Get again stands:
@@ -10839,7 +12733,7 @@
   function freedBubble(m, did, name) {
     const f = m.photo ?? m.voice ?? m.file, st = m.get_again, standby = Boolean(S.snap?.standby);
     const say = (text, attrs = {}) => h('small', { class: 'help', ...attrs }, text);
-    const askBtn = () => (standby ? say(t('Ask {name} on {seat}', { name, seat: seatOf() })) : h('div', { class: 'btns' }, tbtn(t('Ask {name}', { name }), () => askContact(m, did, name))));
+    const askBtn = () => h('div', { class: 'btns' }, tbtn(t('Ask {name}', { name }), () => askContact(m, did, name)));
     const tail = st === 'devices_asked' ? say(t('Asking your other devices…'), { role: 'status', 'data-again-st': st })
       : st === 'devices_none' ? [say(t('No copy on your devices'), { role: 'status', 'data-again-st': st }), m.get_again_silent ? say(t.n(m.get_again_silent, '{n} of your devices did not answer', '{n} of your devices did not answer'), { 'data-again-silent': String(m.get_again_silent) }) : null, askBtn()]
         : st === 'asked' ? say(t('Asked {name} for it', { name }), { role: 'status', 'data-again-st': st })
@@ -10883,7 +12777,7 @@
       const x = STO.all;
       if (!x && STO.err) { put(body, h('div', { class: 'card warn' }, inlineError(STO.err), h('div', { class: 'btns' }, btn(t('Try again'), () => storageNow().then(refresh))))); return; }
       if (!x) { put(body, h('p', { class: 'pad help', role: 'status' }, spinner(), ' ', t('Loading…'))); return; }
-      const media = mediaOf(x.here.media), keepSel = select(t('Keep media'), KEEP_WORD.map(([v, w]) => [String(v), t(w)]), String(x.rules.days)), capSel = select(t('Size limit'), CAP_WORD.map(([v, w]) => [String(v), t(w)]), String(x.rules.cap));
+      const media = mediaOf(x.here.media) + (x.here.groups ?? 0), keepSel = select(t('Keep media'), KEEP_WORD.map(([v, w]) => [String(v), t(w)]), String(x.rules.days)), capSel = select(t('Size limit'), CAP_WORD.map(([v, w]) => [String(v), t(w)]), String(x.rules.cap));
       const setRule = (k, el) => el.addEventListener('change', () => act(() => backend.call('POST', '/api/storage/rules', { [k]: Number(el.value) }), () => storageNow()));
       setRule('days', keepSel); setRule('cap', capSel);
       put(body,
@@ -10895,6 +12789,10 @@
         list(x.chats.map((c) => row({ compact: true, start: avatar('person', c.name, null, c.did), title: c.name, sub: [bytesSay(c.total), c.files ? t.n(c.files, '{n} file', '{n} files') : null, DAYS_SAY(c.keep)].filter(Boolean).join(' · '), chev: true,
           attrs: { 'data-sto-chat': c.did }, onclick: () => go('storage-chat', c.did) })))
           ?? h('p', { class: 'pad help' }, t('No chats yet.')),
+        // Groups (design/storage.md §2): each with its own screen; their messages are never deleted for the others.
+        (x.groups ?? []).length ? [sec(t('Group chats')), list(x.groups.map((g) => row({ compact: true, start: avatar('group', g.name, null, g.gid), title: g.name,
+          sub: [bytesSay(g.total), g.files ? t.n(g.files, '{n} file', '{n} files') : null, g.freed ? t.n(g.freed, '{n} removed', '{n} removed') : null, DAYS_SAY(g.keep)].filter(Boolean).join(' · '), chev: true,
+          attrs: { 'data-sto-group': g.gid }, onclick: () => go('storage-group', g.gid) })))] : null,
         sec(t('Free media by itself')),
         h('div', { class: 'pad stack' }, field(t('Keep media'), keepSel), field(t('Size limit'), capSel, t('Oldest media goes first. Messages stay, each with a note. A chat can keep its own rule.'))),
         x.last ? h('p', { class: 'pad help', 'data-sto-last': '' }, t('Last freed by itself: {v}, {when}', { v: bytesSay(x.last.freed), when: when(x.last.at) })) : null,
@@ -10924,6 +12822,30 @@
         canFree && media > 0 ? h('div', { class: 'pad' }, btn(t('Free space…'), () => freeSheet(did, media, x.name), { kind: 'danger', ic: 'trash' })) : null,
         h('div', { class: 'pad stack' }, field(t('Keep this chat\'s media'), keepSel, t('Its own rule, over the one in Storage.'))),
         contactBy(did) ? list(row({ compact: true, start: icon('gear'), title: t('Chat settings'), chev: true, onclick: () => go('chat-info', did) })) : null);
+    };
+  });
+
+  // ---- A group's storage: its breakdown, Free space… (here or on all my devices: bytes only), its own rule (Settings → Storage)
+  screen('storage-group', {}, (gid) => {
+    const body = h('div');
+    mount(page({ title: t('Storage'), body: [body] }));
+    STO.done = null;
+    void Promise.all([storageGroup(gid), STO.all ? null : storageNow()]).then(refresh);
+    return () => {
+      const x = STO.group.get(gid);
+      if (x?.err) { put(body, h('div', { class: 'card warn' }, inlineError(x.err))); return; }
+      if (!x) { put(body, h('p', { class: 'pad help', role: 'status' }, spinner(), ' ', t('Loading…'))); return; }
+      const media = mediaOf(x.media), canFree = STO.all?.can_free !== false, rule = STO.all?.rules?.days ?? 0;
+      const keepSel = select(t('Keep this group\'s media'), [['rules', rule ? t('As in Storage ({v})', { v: DAYS_SAY(rule) }) : t('As in Storage (forever)')], ['forever', t('Forever')], ...KEEP_WORD.filter(([v]) => v).map(([v, w]) => [String(v), t(w)])], String(x.keep));
+      keepSel.addEventListener('change', () => act(() => backend.call('POST', '/api/storage/keep', { group: gid, keep: /^\d+$/.test(keepSel.value) ? Number(keepSel.value) : keepSel.value }), () => storageGroup(gid)));
+      put(body,
+        h('div', { class: 'pad' }, h('h3', null, x.name), h('p', { class: 'lead', 'data-sto-group-total': String(x.total) }, t('{v} on this {d}', { v: bytesSay(x.total), d: deviceWord() })),
+          x.freed ? h('p', { class: 'help' }, t.n(x.freed, '{n} file removed from this {v}', '{n} files removed from this {v}', { v: deviceWord() })) : null, STO.done ? h('p', { class: 'ok', role: 'status' }, STO.done) : null),
+        breakdown(x),
+        canFree && (media > 0 || S.snap?.standby) ? h('div', { class: 'pad' }, btn(t('Free space…'), () => freeSheet(null, media, x.name, gid), { kind: 'danger', ic: 'trash' })) : null,
+        h('p', { class: 'pad help' }, t('Freeing takes the files from your devices only. The group\'s messages stay, for you and for everyone in it.')),
+        h('div', { class: 'pad stack' }, field(t('Keep this group\'s media'), keepSel, t('Its own rule, over the one in Storage.'))),
+        list(row({ compact: true, start: icon('chat'), title: t('Open the group'), chev: true, onclick: () => go('group', gid) })));
     };
   });
 
@@ -11330,6 +13252,7 @@
     try { S.snap = await backend.call('GET', `/api/state?since=${S.snap?.seq ?? 0}`); S.fatal = null; N.snapAt = asked; } catch (e) { S.fatal = e; }
     if (!S.fatal) await walletMirror();
     if (!S.fatal) { try { await callPoll(); } catch {} }
+    if (!S.fatal && callsHere()) { try { await stripPoll(); } catch {} }
     if (!S.fatal && marketOn() && MARKET_POLL.has(S.view)) { try { await marketReqs(); } catch {} }
     // The computer's page only (http): pending relay controls; a page that has none of it (404, 403) stops asking.
     if (backend === http && !S.fatal && S.controls !== false) { try { S.controls = (await backend.call('GET', '/api/controls')).pending; } catch (e) { if (e.status === 404 || e.status === 403) S.controls = false; } }
@@ -11391,7 +13314,7 @@
     return top().view === 'chats';
   };
   // The tests (apps/web/test-web.mjs) reach every screen by name through this hook; a page never has it.
-  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()),
+  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()), netFired: () => NET.fired, netPending: () => NET.t !== null, netFlush: () => { if (NET.t !== null) { clearTimeout(NET.t); netFire(); } },
     sheets: { 'new-chat': openNewChat, profiles: openProfiles, 'profile-add': addProfile, picture: pictureSheet, rename: renameSheet, confirm: ask,
       'market-notice': () => { if (MK.cat) MK.cat.notice = false; return noticeGate(); }, 'market-received': () => { const r = (MK.reqs ?? [])[0]; if (r) requestReceived(r); },
       'market-request': () => { const r = [...MK.results.values()][0]; if (r) requestSheet(r.ask, r); },

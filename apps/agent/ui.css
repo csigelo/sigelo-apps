@@ -260,9 +260,24 @@ video.scan { display: block; width: 100%; max-height: 50vh; border-radius: var(-
 .msg .path { font-size: 12px; color: var(--text-2); word-break: break-all; }
 .msg.in[data-n] { cursor: pointer; }
 .msg.swipe { touch-action: pan-y pinch-zoom; }
+/* Selection mode (a message's sheet → Select): the selection bar in the top bar's place; a 44 px tickbox at each message's
+   start, in the room the thread leaves on that side; a ticked message ringed; no text selection meanwhile (a tap ticks). */
+[data-selecting] > .top:not(.selbar) { display: none; }
+.top.selbar { gap: var(--s1); }
+.selbar .selcount { flex: 1; min-width: 0; margin: 0 var(--s1); font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.selbar .ib:disabled { opacity: .4; cursor: not-allowed; }
+[data-selecting] .thread { padding-inline-start: 56px; }
+[data-selecting] .msg[data-n], [data-selecting] .msg[data-mid] { position: relative; cursor: pointer; }
+[data-selecting] .msg .text, [data-selecting] .msg .cap { user-select: none; -webkit-user-select: none; }
+.msg > .tick { position: absolute; inset-inline-start: -52px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; cursor: pointer; }
+.msg > .tick input { width: 24px; height: 24px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.msg[data-picked] { box-shadow: 0 0 0 2px var(--accent); }
 button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: none; font: inherit; font-size: 12px; cursor: pointer; }
 /* 0.1.19: the text selects and copies like any text; the controls around it (the signature, a quote, the time, Copy) do not take the selection. */
 .msg .text { user-select: text; -webkit-user-select: text; }
+/* A finger's hold opens the message sheet; it must not also start the system's word selection (its blue handles stayed
+   over the sheet). On touch the text is not selectable in place: the sheet's Select text gives it. A mouse still drags. */
+@media (pointer: coarse) { .msg .text, .msg .cap { user-select: none; -webkit-user-select: none; } .msg { -webkit-touch-callout: none; } }
 .msg .sig, .msg .quote, .msg .meta, .msg .copycode, .reader .copycode, .reader .rnote { user-select: none; -webkit-user-select: none; }
 /* 0.1.19: fenced code (Copy at its top right, scrolled sideways), inline code, lists */
 .msg code { font-family: var(--mono); font-size: .9em; background: var(--surface-2); border-radius: 4px; padding: 0 3px; }
@@ -272,6 +287,14 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 .msg.out code.icode, .msg.out .codeblock { background: var(--surface); }
 .reader .codeblock pre, .msg .codeblock pre { margin: 0; padding: 30px var(--s3) var(--s2); overflow-x: auto; white-space: pre; overflow-wrap: normal; word-break: normal; font: 13px/1.45 var(--mono); unicode-bidi: isolate; direction: ltr; text-align: start; }
 .reader .codeblock pre code, .msg .codeblock pre code { background: none; padding: 0; font-size: inherit; }
+/* A wide block says it scrolls sideways: a fade on the edge with more (ui.js codeBlock: scrolls, at-end, scrolled); Copy above it.
+   Physical sides on purpose (inset): the code runs left to right in every language (pre: direction ltr), so more is on the right. */
+.reader .codeblock, .msg .codeblock { --cb-bg: var(--surface-2); }
+.msg.out .codeblock { --cb-bg: var(--surface); }
+.codeblock.scrolls::before, .codeblock.scrolls::after { content: ''; position: absolute; width: 28px; pointer-events: none; display: none; }
+.codeblock.scrolls:not(.at-end)::after { display: block; inset: 0 0 0 auto; border-radius: 0 8px 8px 0; background: linear-gradient(to right, transparent, var(--cb-bg)); }
+.codeblock.scrolls.scrolled::before { display: block; inset: 0 auto 0 0; border-radius: 8px 0 0 8px; background: linear-gradient(to left, transparent, var(--cb-bg)); }
+.codeblock .copycode { z-index: 1; }
 .reader .copycode, .msg .copycode { position: absolute; top: 2px; inset-inline-end: 2px; min-height: 28px; padding: 0 var(--s2); border: 0; border-radius: 6px; background: none; color: var(--link); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 /* Select text (a message's sheet): the message's text alone, selectable with the system's handles; the clipboard's off-screen field. */
 .seltext { margin: 0; padding: var(--s4) var(--s3); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; font-size: 17px; line-height: 1.5; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
@@ -290,17 +313,52 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 @media (prefers-reduced-motion: reduce) { .msg.busy .spin, .busyline .spin { display: none; } .msg.busy .word { display: inline; } }
 /* Progress lines (UI-API.md): a run folded into one row, "working · <the latest> · N steps"; a tap opens the lines with their times. */
 .pfold { align-self: flex-start; max-width: 85%; font-size: 13px; color: var(--text-2); }
-.pfold-head { display: flex; align-items: center; gap: 4px; max-width: 100%; min-height: 32px; padding: 2px var(--s2); border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); color: inherit; font: inherit; text-align: start; cursor: pointer; }
-.pfold-head .pl { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pfold-head .pw, .pfold-head .pn { flex: none; white-space: nowrap; }
-.pfold-head svg { flex: none; width: 16px; height: 16px; transition: transform .15s; }
-.pfold-head[aria-expanded="true"] svg { transform: rotate(90deg); }
+.pfold.open { width: 85%; }
+.pfold.open .pfold-head { width: 100%; }
+/* The head (design/progress.md §7: 267 px inside at 360 dp): mark 16, the latest step (the only part that shrinks), the counts and
+   the chevron never cut; 44 px tall. */
+.pfold-head { display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 44px; box-sizing: border-box; padding: 2px var(--s2); border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.pfold-head .pl { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pfold-head .pw { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pfold-head .pn, .pfold-head .pc { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pfold-head .pc { display: inline-flex; align-items: center; gap: 2px; }
+.pfold-head .pc svg { width: 14px; height: 14px; }
+.pfold-head > svg { flex: none; width: 16px; height: 16px; transition: transform .15s; }
+.pfold-head[aria-expanded="true"] > svg { transform: rotate(90deg); }
+/* A step's mark: a wheel while it runs, a tick, a cross (the shape says it, never the colour alone), a dash, a hollow dot. */
+.pm { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
+.pm svg { width: 16px; height: 16px; }
+.pm .spin { width: 12px; height: 12px; border-width: 2px; }
+.pm.stop::before { content: ""; width: 8px; height: 2px; background: currentColor; }
+.pm.none::before { content: ""; box-sizing: border-box; width: 8px; height: 8px; border: 1.5px solid currentColor; border-radius: 50%; }
 .plines { margin: 4px 0 0; padding-block: 0 0; padding-inline: var(--s2) 0; list-style: none; }
 .plines li { display: flex; gap: 6px; }
 .plines .pt { min-width: 0; overflow-wrap: anywhere; }
+/* A step line (277 px at 360 dp): mark 16, name ≤ 56 (cut), the summary (the only part that shrinks), the duration 40 (never cut). */
+.plines .pstep, .plines .pplan, .plines .pagent-head { align-items: center; flex-wrap: wrap; min-height: 44px; }
+.plines .pnm { flex: none; max-width: 56px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+.plines .psm { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plines .pd { flex: none; min-width: 40px; text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.plines .pwhy { flex: 1 0 100%; padding-inline-start: 22px; overflow-wrap: anywhere; }
+.plines .think { opacity: .6; }
+.plines .think .pnm { font-style: italic; }
+.plines .pagent { display: block; }
+.pagent-head { display: flex; gap: 6px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.pagent-head[disabled] { cursor: default; }
+.pagent-head > svg, .pagent-head .pchev-none { flex: none; width: 16px; height: 16px; transition: transform .15s; }
+.pagent-head[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.pagent-head .pd { min-width: 48px; }
+.plines.nested { margin: 0 0 0 7px; padding-inline: 8px 0; border-inline-start: 2px solid var(--border); }
+.plines .pcut, .plines .ptotal { min-height: 32px; align-items: center; }
+.plines .ptotal { color: var(--text-2); }
+@media (prefers-reduced-motion: reduce) { .pm .spin { animation: none; } }
 .big-ok { font-weight: 600; font-size: 20px; margin: 0; }
 .notice { align-self: center; text-align: center; font-size: 14px; color: var(--text-2); max-width: 90%; padding: var(--s2) var(--s3); background: var(--surface-2); border-radius: 12px; }
 .composer { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s2); padding: var(--s2); border-top: 1px solid var(--border); background: var(--bg); }
+/* Blocked (the chat's composer gives way): one line and Unblock, where the field was. */
+.blockbar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); padding: var(--s3) var(--s4); border-top: 1px solid var(--border); background: var(--bg); }
+.blockbar p { flex: 1 1 12em; margin: 0; color: var(--text-2); }
+.blockbar .btn { flex: none; min-height: 48px; }
 .row-with { display: flex; align-items: center; gap: var(--s2); padding-inline-end: var(--s2); }
 .row-with > .row { flex: 1; min-width: 0; }
 /* Jump to latest (0.1.19): round, at the bottom right above the composer; the count of new messages on it. */
@@ -310,7 +368,23 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 .composer .tray { order: -1; flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: var(--s2); }
 .composer .tray .pick { display: inline-flex; align-items: center; gap: var(--s2); min-height: 48px; padding: 0 var(--s4); border: 1px solid var(--border); border-radius: 24px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
 .composer .tray .pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.composer textarea { flex: 1; min-height: 44px; max-height: 33vh; padding: 10px var(--s4); border-radius: 22px; border: 1px solid var(--border); background: var(--surface); resize: none; }
+/* The field (the operator's screenshot: "+", "/" and the smiley beside the box took half the row): one rounded box from
+   the edge to Send, "+" at its start, the smiley at its end; the text between grows to six lines (ui.js BOX_MAX), then scrolls. */
+.composer .cbox { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; border: 1px solid var(--border); border-radius: 23px; background: var(--surface); }
+.composer .cbox:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.composer .cbox > span { display: flex; flex: none; }
+.composer .cbox > span:empty { display: none; }
+.composer .cbox:has(> span:last-child:empty) .cfield textarea { padding-inline-end: var(--s4); }
+.composer .cbox textarea { flex: 1 1 0; min-width: 0; min-height: 44px; max-height: 164px; padding: 10px var(--s1); border: 0; border-radius: 0; background: none; line-height: 24px; resize: none; overflow-y: hidden; }
+.composer .cbox textarea:focus-visible { outline: none; }
+/* The text and its hidden copy (ui.js composer: the lines are measured on the copy, so the field never collapses while
+   typing); the copy has the field's width, font and padding, no height, and is never seen, read aloud or reached. */
+.composer .cfield { position: relative; display: flex; flex: 1 1 0; min-width: 0; }
+.composer .cfield .cmirror { position: absolute; top: 0; inset-inline: 0; height: 0; min-height: 0; max-height: none; overflow: hidden; visibility: hidden; pointer-events: none; }
+/* The placeholder is one line, never wrapped under itself: "Message", cut with an ellipsis if a font is ever too wide. */
+.composer .cbox textarea:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer .cbox textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer .cbox > span:empty + .cfield textarea { padding-inline-start: var(--s4); }   /* the key slot empty */
 .composer .send { background: var(--accent); color: var(--on-accent); }
 .composer .send:disabled { opacity: .5; }
 .composer .cmds { order: -1; flex: 1 0 100%; display: flex; flex-direction: column; max-height: 40vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); }
@@ -322,13 +396,55 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 .composer .cmds .cmd small { display: block; font-size: 14px; color: var(--text-2); }
 .composer .cmds .cmdhead { margin: 0; padding: var(--s2) var(--s4); font-size: 14px; font-weight: 500; color: var(--text-2); }
 .composer .cmds .cmdhead + .cmd { border-top: 1px solid var(--border); }
-.composer .slash { font-family: var(--mono); font-size: 22px; font-weight: 600; }
-.composer .cmdhint { flex: 1 0 100%; margin: 0; text-align: center; }
-/* The smiley's panel (Emoji, GIFs) and "@gif …" results above the box (design/gifs.md): full width, scrolled inside. */
-.composer .emopanel { order: -1; flex: 1 0 100%; display: flex; flex-direction: column; max-height: 45vh; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); overflow: hidden; }
-.composer .emotabs { display: flex; flex: none; border-bottom: 1px solid var(--border); }
-.composer .emotab { flex: 1; min-height: 44px; border: 0; background: none; color: var(--text-2); font: inherit; cursor: pointer; }
-.composer .emotab[aria-selected="true"] { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+/* The panel under the field (the key at its start: Emoji, GIFs, Stickers; design/gifs.md), where the keyboard was: full
+   width, a fixed height (a tab or a search never moves the field), a search on top, the grid scrolled inside, the tabs at the
+   bottom. "@gif …" results stay above the box. */
+.composer .emopanel { flex: 1 0 100%; display: flex; flex-direction: column; height: 300px; max-height: 45vh; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); overflow: hidden; }
+.composer .kpsearch { display: flex; flex: none; align-items: center; gap: var(--s2); margin: var(--s2); padding: 0 var(--s3); min-height: 44px; border-radius: 22px; background: var(--bg); color: var(--text-2); }
+.composer .kpsearch[hidden] { display: none; }
+.composer .kpsearch input { flex: 1 1 0; min-width: 0; min-height: 44px; border: 0; background: none; }
+.composer .kpsearch input:focus-visible { outline: none; }
+.composer .kpsearch:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+.composer .emobody { flex: 1 1 0; min-height: 0; }
+.composer .emotabs { display: flex; flex: none; justify-content: center; gap: var(--s2); padding: var(--s1); border-top: 1px solid var(--border); }
+.composer .emotab { flex: 0 1 auto; min-width: 88px; min-height: 44px; padding: 0 var(--s3); border: 0; border-radius: 22px; background: none; color: var(--text-2); font: inherit; cursor: pointer; }
+.composer .emotab[aria-selected="true"] { color: var(--text); font-weight: 600; background: var(--bg); }
+.composer .ckey .ib .kicon { display: flex; }
+.giftile.gifphone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--text); font: inherit; font-size: 13px; }
+.giftile video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.giftile.sticker { background: none; }
+.giftile.sticker img { object-fit: contain; }
+/* The attachment strip above the field (UI-API.md "Captions"): each file waiting, × to drop it (44 px), the pen for a photo. */
+.composer .atstrip { flex: 1 0 100%; display: flex; gap: var(--s2); align-items: center; overflow-x: auto; padding-top: 6px; }
+.composer .atstrip[hidden] { display: none; }
+.composer .attile { position: relative; flex: none; width: 88px; height: 88px; border-radius: 10px; background: var(--border); overflow: visible; }
+.composer .attile img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 10px; }
+.composer .attile .atfile { display: flex; align-items: center; justify-content: center; height: 56px; }
+.composer .attile .atname { display: block; padding: 0 4px; font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer .attile .atx { position: absolute; top: -8px; inset-inline-end: -8px; min-width: 44px; min-height: 44px; border-radius: 50%; background: none; }
+.composer .attile .atx svg { padding: 3px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; }
+.composer .attile .ated { position: absolute; bottom: -4px; inset-inline-end: -4px; min-width: 44px; min-height: 44px; background: none; }
+.composer .attile .ated svg { padding: 3px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; }
+.composer .atmore { flex: none; }
+/* The metadata line under the attached files (UI-API.md "Metadata"): a "Remove metadata" tick box under each file and what was found, an "all" box for several, each a 44 px target. */
+.composer .atmetarow { flex: 1 0 100%; }
+.composer .atmetarow[hidden] { display: none; }
+.atmeta { font-size: 13px; color: var(--text-2); }
+.atmeta .atmeta-row { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; }
+.atmeta .tb, .atmetaall .tb { min-height: 44px; }
+.atmeta, .atmetaall .atmeta-box { display: flex; align-items: center; }
+.atmeta-box { display: inline-flex; align-items: center; gap: var(--s2); min-width: 44px; min-height: 44px; cursor: pointer; }
+.composer .attile.withmeta { height: auto; }
+.composer .attile.withmeta img { height: 88px; }
+.composer .attile.withmeta .ated { bottom: 40px; }
+.composer .attile .atmeta { font-size: 11px; line-height: 1.2; }
+.composer .attile .atmeta .atmeta-what, .composer .attile .atmeta .atmeta-why { min-height: 44px; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44px; display: inline-flex; align-items: center; }
+.atmeta .atmeta-why { color: var(--text-2); }
+.atmeta-box input { width: 22px; height: 22px; margin: 11px; }
+.atmeta-box.muted { color: var(--text-2); cursor: default; }
+.atmeta .atmeta-what { color: var(--text-2); }
+.atmeta .atmeta-what.warn, .atmeta .atmeta-what.warn b { color: var(--warn); }
+.atmeta .atmeta-say { margin: 0 0 4px; }
 .composer .emotab:focus-visible, .composer .emo1:focus-visible, .giftile:focus-visible, .gifbox:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .composer .emobody { overflow-y: auto; padding: var(--s2); }
 .composer .emobody .field { margin: 0 0 var(--s2); }
@@ -357,6 +473,9 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 @media (prefers-reduced-motion: reduce) { .composer .inrow .inwait .spin { animation: none; } }
 /* A GIF in the chat: its loop, silent, the badge on its corner. */
 .msg.gifm { padding: 4px; }
+/* A caption under its picture or file, in the same bubble, the time after it (UI-API.md "Captions"). */
+.msg .cap { margin: 6px 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.photo.capd .ph { display: block; }
 .gifbox { position: relative; display: block; padding: 0; border: 0; border-radius: 12px; background: var(--border); overflow: hidden; cursor: pointer; }
 .gifbox .gifv { display: block; max-width: min(280px, 70vw); max-height: 280px; min-width: 96px; min-height: 72px; }
 .gifbadge { position: absolute; top: 6px; inset-inline-start: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; font-weight: 700; letter-spacing: .04em; }
@@ -489,7 +608,8 @@ header.top.plain { border-bottom: 0; }
 .msg img.photo { display: block; max-width: 100%; height: auto; border-radius: 10px; }
 .msg .ph { display: block; padding: 0; border: 0; background: none; cursor: pointer; }
 .msg .fl { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
-.photo-view img.photo { display: block; width: 100%; height: auto; border-radius: 10px; }
+.photo-view { overflow: hidden; }
+.photo-view img.photo { display: block; width: auto; max-width: 100%; height: auto; max-height: 75vh; object-fit: contain; margin: 0 auto; border-radius: 10px; }
 /* A received picture's thumbnail in its file bubble: the bubble's width, a tall one capped. */
 .msg.file .ph { margin-bottom: 6px; }
 .msg.file img.photo { max-height: 320px; width: auto; }
@@ -498,21 +618,29 @@ header.top.plain { border-bottom: 0; }
 /* 0.1.21 fix: the bar is a flex item of the composer (a wrapping row); its min-width was its text's one line, so a long
    quote widened the page past the screen (the chat pushed sideways, × out of reach). Now a full line of its own that never
    grows past the composer; the text cut with an ellipsis, × a fixed-size item at its end. */
-.quotebar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-inline-start: 3px solid var(--link); margin: 0 0 6px; flex: 1 1 100%; min-width: 0; max-width: 100%; }
+.quotebar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; margin: 0 0 6px; flex: 1 1 100%; min-width: 0; max-width: 100%; }
 .quotebar .quote { flex: 1 1 auto; min-width: 0; margin: 0; }
 .quotebar .ib { flex: none; }
+/* A messenger's reply bar: the arrow and "Reply to <name>" in the accent, the quoted line grey, a photo's thumbnail. */
+.quotebar > svg { flex: none; width: 24px; height: 24px; color: var(--link); }
+.quotebar .qthumb { flex: none; width: 40px; height: 40px; border-radius: 6px; object-fit: cover; }
+.quotebar .quote { border-inline-start: 0; padding: 0; color: var(--text-2); opacity: 1; }
+.quotebar .quote b { color: var(--link); font-size: 1em; font-weight: 600; }
 .quote { display: block; text-align: start; font: inherit; color: inherit; background: none; border: 0; border-inline-start: 3px solid var(--link); padding: 2px 8px; margin: 0 0 4px; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .quote b { display: block; font-size: .85em; overflow: hidden; text-overflow: ellipsis; }
 /* A quote is a tap target (44 px); over a photo it keeps the bubble's inner margin, the picture below it full width. */
 button.quote { min-height: 44px; width: 100%; }
 .msg.photo > .quote { margin: 2px 4px 4px; width: calc(100% - 8px); }
-.msg.hl { outline: 2px solid var(--link); }
+.msg.hl { outline: 2px solid var(--link); animation: flashout 1.6s ease-out forwards; }
 /* Search (0.1.20): the hit marked in its row; the message a hit opened, flashed for 1.2 s (an outline only under reduced motion). */
 .mid > small.snip { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .row .snip mark { background: var(--accent-soft); color: inherit; border-radius: 2px; padding: 0 1px; }
-.msg.found { outline: 2px solid var(--link); animation: found 1.2s ease-out; }
-@keyframes found { from { box-shadow: 0 0 0 6px var(--link); } }
-@media (prefers-reduced-motion: reduce) { .msg.found { animation: none; } }
+.msg.found { outline: 2px solid var(--link); animation: found 1.2s ease-out forwards; }
+/* The ring ends with the animation itself (forwards: outline transparent at the end), so a timer that never ran (a page
+   frozen in the background, a redraw that kept the node) cannot leave a message ringed for good. */
+@keyframes found { from { box-shadow: 0 0 0 6px var(--link); } 70% { outline-color: var(--link); } to { outline-color: transparent; } }
+@keyframes flashout { 0%, 70% { outline-color: var(--link); } to { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .msg.found, .msg.hl { animation: none; } }
 
 /* A voice message: play/pause, the waveform over its progress, the length; the recorder's sheet. */
 .voice { display: flex; align-items: center; gap: var(--s2); min-width: 200px; }
@@ -556,6 +684,14 @@ button.quote { min-height: 44px; width: 100%; }
 /* Away from the call screen: its Back (top left); the call bar over every screen while the call runs on. */
 .callscreen .callaway { position: absolute; top: calc(env(safe-area-inset-top) + var(--s2)); left: var(--s2); }
 .callbar { position: fixed; top: 0; left: 0; right: 0; z-index: 24; display: flex; align-items: center; gap: var(--s1); max-width: 600px; margin: 0 auto; min-height: 48px; padding: env(safe-area-inset-top) var(--s2) 0; background: var(--accent); color: var(--on-accent); }
+/* A paid session's timer strip (design/video-sale.md §2): over the call screen's top, clear of its Back; under the call bar when away. */
+.sessionstrip { position: fixed; top: calc(env(safe-area-inset-top) + var(--s2)); inset-inline: 64px; z-index: 26; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s2); max-width: 420px; min-height: 44px; margin: 0 auto; padding: var(--s1) var(--s3); border-radius: var(--r); background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,.12); font-variant-numeric: tabular-nums; }
+.sessionstrip[hidden] { display: none; }
+.sessionstrip .strip-time { font-weight: 600; }
+.sessionstrip .strip-say:empty { display: none; }
+.sessionstrip[data-phase="notice"] { border-color: var(--warn); }
+.sessionstrip[data-phase="up"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+body[data-call] .sessionstrip { top: calc(env(safe-area-inset-top) + 56px); }
 .callbar[hidden] { display: none; }
 .callbar-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); min-height: 48px; padding: 0 var(--s1); border: 0; background: none; color: inherit; font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
 .callbar-go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -874,3 +1010,61 @@ details.inforow > summary { list-style: none; cursor: pointer; }
 details.inforow > summary::-webkit-details-marker { display: none; }
 details.inforow[open] > summary > .ic { transform: rotate(90deg); }
 .infolist { margin: 0; padding: 0 var(--s4) var(--s3) var(--s4); font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }
+
+/* ---- topics (design/topics.md §4): a topic's mark in a row and a header, the topic list, New topic's emoji, the lines */
+.tmark { display: inline-block; min-width: 1.2em; text-align: center; }
+.tmark.hash { color: var(--text-2); font-weight: 600; }
+.av.emo .tmark { font-size: 22px; }
+.av.emo.lg .tmark { font-size: 40px; }
+.top .who .av { cursor: pointer; }
+.top .who.static { cursor: default; }
+.top .who.static h1 { margin: 0; font-size: 17px; flex: none; }
+.top .who .mid small { display: block; font-size: 14px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top .who .mid small .tmark { min-width: 0; margin-inline-end: 2px; }
+.trow .from { color: var(--link); }
+.fabspace { height: 88px; }
+.pictap { flex: none; display: inline-flex; padding: 0; border: 0; background: none; border-radius: 50%; cursor: pointer; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+.pictap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.emojis { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.emojis .emo { width: 44px; height: 44px; border: 1px solid var(--border); border-radius: 22px; background: var(--surface); font-size: 22px; line-height: 1; cursor: pointer; color: var(--text-2); }
+.emojis .emo.on { border: 2px solid var(--accent); background: var(--accent-soft); }
+.tline { align-self: center; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s2); padding: var(--s1) var(--s3); border-radius: 999px; background: var(--surface-2); color: var(--text-2); font-size: 14px; text-align: center; }
+.tline .meta { font-size: 12px; }
+.tprop { font-size: 17px; margin: var(--s1) 0; }
+.row.archive .count { margin-inline-start: auto; }
+
+/* The photo editor (ui-photo.mjs): full screen over the compose screen, dark whatever the theme (a photo reads true on it). */
+.pe { position: fixed; inset: 0; z-index: 24; display: flex; flex-direction: column; background: #111; color: #f2f2ee; padding-bottom: env(safe-area-inset-bottom); }
+.pe-top { display: flex; align-items: center; gap: var(--s1); min-height: 56px; padding: var(--s1) var(--s2); padding-top: calc(var(--s1) + env(safe-area-inset-top)); }
+.pe-top .tb { color: #f2f2ee; }
+.pe-sp { flex: 1; }
+.pe-stage { position: relative; flex: 1; min-height: 0; }
+.pe-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+.pe-say { margin: 0; padding: var(--s1) var(--s4); min-height: 28px; font-size: 14px; text-align: center; color: #c9c9c2; }
+.pe-panel { padding: 0 var(--s2); }
+.pe-rows { display: flex; flex-direction: column; gap: var(--s1); }
+.pe-row { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: var(--s1); }
+.pe-b, .pe-mode { min-height: 44px; min-width: 44px; padding: 0 var(--s3); border: 1px solid rgba(255,255,255,.22); border-radius: 22px; background: none; color: #f2f2ee; font: inherit; font-weight: 500; cursor: pointer; }
+.pe-b[aria-pressed="true"], .pe-mode[aria-pressed="true"] { background: #f2f2ee; color: #111; border-color: #f2f2ee; }
+.pe-b:disabled { opacity: .4; cursor: not-allowed; }
+.pe-b:focus-visible, .pe-mode:focus-visible, .pe-sw:focus-visible, .pe-w:focus-visible, .pe .tb:focus-visible, .pe-done:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
+.pe-sw, .pe-w { width: 40px; height: 44px; padding: 0; border: 0; background: none; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.pe-sw::before { content: ""; width: 28px; height: 28px; border-radius: 50%; background: var(--pe-c); border: 2px solid rgba(255,255,255,.5); box-sizing: border-box; }
+.pe-sw[aria-pressed="true"]::before { border: 3px solid #fff; box-shadow: 0 0 0 2px #111, 0 0 0 4px #fff; }
+.pe-c0 { --pe-c: #ffffff; } .pe-c1 { --pe-c: #1d1d1b; } .pe-c2 { --pe-c: #e53935; } .pe-c3 { --pe-c: #fdd835; } .pe-c4 { --pe-c: #1e88e5; }
+.pe-dot { display: block; border-radius: 50%; background: #f2f2ee; }
+.pe-w0 .pe-dot { width: 6px; height: 6px; } .pe-w1 .pe-dot { width: 11px; height: 11px; } .pe-w2 .pe-dot { width: 18px; height: 18px; }
+.pe-w[aria-pressed="true"] { box-shadow: inset 0 -3px 0 #f2f2ee; }
+.pe-text { width: 100%; max-width: 360px; min-height: 44px; padding: 0 var(--s3); border: 1px solid rgba(255,255,255,.3); border-radius: 22px; background: #222; color: #f2f2ee; font: inherit; }
+.pe-modes { display: flex; gap: var(--s2); padding: var(--s2) var(--s4) var(--s3); }
+.pe-modes .pe-mode { flex: 1; }
+/* A live stream (design/video-sale.md §2b): the video on top, 4:3, the count, the viewers, Mute and End; a viewer's chat line. */
+.streambox { background: #000; }
+.streamvid { display: block; width: 100%; aspect-ratio: 4 / 3; max-height: 60vh; object-fit: contain; background: #000; }
+.streamvid.mirror { transform: scaleX(-1); }
+.streamcount { font-weight: 600; font-variant-numeric: tabular-nums; }
+.streamviewers { margin: 0; padding: 0; list-style: none; }
+.streamviewers li { min-height: 44px; display: flex; align-items: center; gap: var(--s1); border-bottom: 1px solid var(--border); }
+.streamchat { display: flex; gap: var(--s2); align-items: center; }
+.streamchat[hidden] { display: none; }
+.streamchat input { flex: 1; min-width: 0; min-height: 44px; }

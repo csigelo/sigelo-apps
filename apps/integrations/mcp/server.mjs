@@ -37,7 +37,7 @@ console.log = console.info = console.debug = console.error;
 
 const MODERN = ['2026-07-28'];                                            // per-request _meta era
 const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];  // initialize era
-const SERVER_INFO = { name: 'sigelo', version: '0.1.26' };
+const SERVER_INFO = { name: 'sigelo', version: '0.1.27' };
 const PV = 'io.modelcontextprotocol/protocolVersion';
 const env = process.env;
 const WALLET = Boolean(env.SIGELO_WALLET_URL && env.SIGELO_WALLET_TOKEN);
@@ -166,7 +166,17 @@ const HANDLERS = {
   sigelo_rotate: (_, path) => { loadStore(path); const s = update(path, (st) => { const r = keys.rotate(path, st, nowS()); return { store: r, result: r }; }); keys.commit(s); return { did: did(id.head(s)), chain: id.chainOf(s), next: 'ask each world to reissue its attestation to the new DID' }; },
   sigelo_wallet_balance: () => wallet(['balance']),
   sigelo_wallet_receive: ({ note }) => wallet(['receive', ...(note ? [String(note)] : [])]),
-  sigelo_wallet_pay: ({ to, amount, purpose, ref }) => wallet(['pay', String(to ?? ''), String(amount ?? ''), String(purpose ?? ''), ...(ref ? ['--ref', String(ref)] : [])]),
+  sigelo_wallet_pay: ({ to, amount, purpose, ref }) => {
+    // The wallet's command line reads --atomic, --ref and the delegation flags anywhere among its words: a value that starts
+    // with "-" (an invoice's text in purpose, say) would set one (--atomic: the amount in atomic units). None may; a ref is
+    // 1 to 128 printable characters. The wallet judges the rest, as before.
+    const [t, a, p, r] = [String(to ?? ''), String(amount ?? ''), String(purpose ?? ''), ref === undefined || ref === null || ref === '' ? undefined : String(ref)];
+    const no = (message) => ({ text: message, isError: true, structured: { status: 'refused', code: 'usage', message } });
+    if ([t, a, p].some((x) => x.startsWith('-'))) return no('REFUSED: to, amount and purpose may not start with "-".');
+    if (r !== undefined && (!/^[\x21-\x7e]{1,128}$/.test(r) || r.startsWith('-'))) return no('REFUSED: --ref must be 1 to 128 printable characters, not starting with "-".');
+    return wallet(['pay', t, a, p, ...(r !== undefined ? ['--ref', r] : [])]);
+  },
+
   sigelo_wallet_history: ({ n }) => wallet(['history', ...(n ? [String(n)] : [])]),
 };
 // The contact tools (apps/contact/README.md), when sigelo-contact is installed (a dependency of

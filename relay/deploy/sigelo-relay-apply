@@ -32,6 +32,9 @@
 #                                   it on deploy/nginx.conf before uploading)
 #   sigelo-relay-apply --self-test  the allowlist refuses each hostile line of its list (no root)
 #
+# An install and a rollback hold $DST/apply.lock (flock) from start to end: a second run while one
+# goes is refused, never interleaved.
+#
 # Why the allowlist: nginx's master process runs as root and opens what its config names (log
 # files, included files, certificates, modules, temp paths, unix sockets). The config comes from
 # the deploy user's upload, so without a filter the deploy key could point error_log at
@@ -270,6 +273,11 @@ esac
 [ -f /etc/sigelo-relay.env ] || die "/etc/sigelo-relay.env missing: run site/deploy/server-setup.sh --relay first"
 [ -L "$WEB" ] || die "$WEB is not a symlink to $DST/app/site/dist: run site/deploy/server-setup.sh --relay again"
 umask 022
+# One at a time: two runs at once (a deploy and its rollback, two deploys) moved app, app.old and
+# app.prev under each other, and --rollback then went back two releases, or to none.
+install -d -m 0755 -o root -g root "$DST"
+exec 9>"$DST/apply.lock"
+flock -n 9 || die "another sigelo-relay-apply is running: try again once it has ended"
 
 # sha256 of `sha256sum` over every file, sorted by path, from inside the tree; node_modules apart.
 # Paths are read one per line: a tree with a control character in a path is refused before this.
@@ -320,7 +328,6 @@ if [ "$action" = rollback ]; then
   exit 0
 fi
 
-install -d -m 0755 -o root -g root "$DST"
 rm -rf "$DST/app.new" "$DST/stage.tar"
 # Read as the deploy user, written by root's shell into a file under root-owned $DST: what the
 # deploy user can read of its own stage, and nothing else, whatever it changes meanwhile. A plain

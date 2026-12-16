@@ -87,12 +87,12 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     for (const f of ['en.json', 'test.json', 'de.json', 'es.json', 'glossary.json', 'review/de.json', 'review/es.json']) writeFileSync(join(T, f), readFileSync(join(I18N, f)));
     const ui0 = readFileSync(join(import.meta.dirname, 'ui.js'), 'utf8'), welcome = join(import.meta.dirname, '..', 'web', 'welcome.mjs');
     writeFileSync(src, `${ui0}\nt('A sentence added after the draft');\n`);
-    const r1 = C.check({ dir: T, sources: [src, welcome] });
+    const r1 = C.check({ dir: T, sources: [src, welcome, ...C.SOURCES.slice(2)] });
     ok('i18n: a key added after the drafts: they are stale, the key shows in English, a note and no refusal (en.json and test.json are refused until --write)',
       r1.missing.de.length === r.missing.de.length + 1 && r1.missing.de.includes('A sentence added after the draft') && r1.notes.some((n: string) => /i18n\/de\.json: stale/.test(n))
         && r1.fails.length > 0 && r1.fails.every((f: string) => /i18n\/(en|test)\.json/.test(f)), r1.fails.join('\n'));
     writeFileSync(src, ui0.replace("const LANGS = [['en', 'English', 'ltr']];", "const LANGS = [['en', 'English', 'ltr'], ['de', 'Deutsch', 'ltr']];"));
-    const r2 = C.check({ dir: T, sources: [src, welcome] });
+    const r2 = C.check({ dir: T, sources: [src, welcome, ...C.SOURCES.slice(2)] });
     ok('i18n: de in LANGS while a draft: refused, not reviewed and its review flags left',
       r2.fails.some((f: string) => /de\.json: in ui\.js LANGS but not reviewed/.test(f)) && r2.fails.some((f: string) => /review flags left/.test(f)), r2.fails.join('\n'));
     const longest = C.longest(de.strings, r.keys, 20);
@@ -181,8 +181,10 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     (js.body.match(/copyRows\((m|x)\.text, after\)/g) ?? []).length === 2 && js.body.includes("title: t('Copy'), onclick: () => { const p = toClipboard(tx);") && js.body.includes("title: t('Select text')")
     && js.body.includes("screen('select-text'") && js.body.includes("btn(t('Copy all')") && js.body.includes("typeof SYS?.copy === 'function'") && js.body.includes("class: 'copycode'")
     && (js.body.match(/title: t\('Copy text'\)/g) ?? []).length === 1 && js.body.indexOf("title: t('Copy text')") > js.body.indexOf("screen('reader', {}") && css.body.includes('.seltext {') && /\.msg \.codeblock pre \{[^}]*overflow-x: auto;/.test(css.body));
+  // With "Show message text" off (the default) the line is the count from 2 on, what the one message is (New message, Photo, …) at 1.
   ok('ui.js: one notification per chat with a count ("3 new messages", reset when the chat opens), not "New message" again at each',
-    js.body.includes("t.n(n, '{n} new message', '{n} new messages')") && js.body.includes('countLine(noteCount(tag, unreadOf(c)))') && js.body.includes('N.count.delete(tagOfChat(did))') && js.body.includes('N.count.delete(tagOfGroup(gid))'));
+    js.body.includes("const countLine = (n) => (n > 1 ? t.n(n, '{n} new message', '{n} new messages')") && js.body.includes(': n > 1 ? countLine(n) : kindLine(l));')
+      && js.body.includes('noteLine(l, noteCount(tag, generalUnread(c)))') && js.body.includes('noteLine(tl, noteCount(tag, Number(tp.unread) || 0))') && js.body.includes('N.count.delete(tagOfChat(did, tid))') && js.body.includes('N.count.delete(tagOfGroup(gid))'));
   ok('ui.js: a browser tab (no bridge) uses the browser\'s Notification while hidden, asked from Settings → Notifications; the title carries the Chats count',
     js.body.includes("typeof LOCAL?.notify !== 'function' && !PROFILE_SHELL && !SHELL && !DESK && typeof globalThis.Notification === 'function'") && js.body.includes('WEB_NOTE.requestPermission')
       && js.body.includes('Notifications in this browser') && js.body.includes('if (!S.fatal) tabTitle();'));
@@ -529,8 +531,8 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   ok('ui.js: photos and files from every chat: one "+" (Photo, Camera, File), the shell\'s picker, a preview of at most 64 KB, one state word, a group\'s per member and "pair with them", Keep location, the accept rule\'s size, the phone app\'s no-path words, an agent\'s Attach, a contact\'s size in Chat settings',
     js.body.includes("['camera', t('Camera'), () => shoot(target, who)]") && js.body.includes("['image', t('Photo'), () => pickAndSend(target, who, true)]") && js.body.includes("'/api/transfers/photo'") && js.body.includes("'/api/transfers/pick'") && js.body.includes('PHOTO_MAX = 64 * 1024') && js.body.includes("Full size from {name}: pair with them', { name: m.name })")
     && js.body.includes('Keep location in photos') && js.body.includes('Accept without asking up to') && js.body.includes("NO_DIRECT = t.k('Could not connect directly; try from your computer, or wait for the Pro relay path.')")
-    && js.body.includes("'/api/transfers/open'") && js.body.includes("GM.set(fileChoices({ group: gid }, g.name, ts, false))") && js.body.includes("fileChoices({ to: did }, c.name, ts, !w)")
-    && js.body.includes("M.plus = ibtn('plus', t('Attach'),") && js.body.includes("select(t('Their files without asking')") && js.body.includes("'/api/transfers/auto', { contact: did,"));
+    && js.body.includes("'/api/transfers/open'") && js.body.includes("GM.set([...fileChoices({ group: gid }, g.name, ts, false), gifC])") && js.body.includes("fileChoices(tgt, c.name, ts, !w)") && js.body.includes("tgt = { to: did, ...(tid && { topic: tid }) }")
+    && js.body.includes("M.plus = ibtn('clip', t('Attach'),") && js.body.includes("select(t('Their files without asking')") && js.body.includes("'/api/transfers/auto', { contact: did,"));
   ok('ui.js: Save to gallery (a photo or a video, sent or received) in the message sheet (its own rows, galleryRows) and the photo viewer; another file Save to Downloads; the bytes by GET /api/files/data?n=&any=1',
     js.body.includes('...galleryRows(m, after),') && js.body.includes("title: media ? t('Save to gallery') : saveLabel()") && js.body.includes("btn(t('Save to gallery'), () => closeSheet().then(() => saveCopy(m, true))")
     && js.body.includes("saveBytes(Number.isSafeInteger(m.n) ? `n=${m.n}&any=1` : `group=${encodeURIComponent(m.gid)}&mid=${m.mid}`, media)") && js.body.includes("backend.call('GET', `/api/files/data?${q}`)") && js.body.includes("typeof LOCAL?.saveGallery === 'function'"));
@@ -720,6 +722,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     const fake = createServer((req, res) => {
       seen.push({ url: req.url ?? '', headers: { ...req.headers } });
       const u = new URL(req.url ?? '/', 'http://relay');
+      if (u.pathname === '/gifs/status') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ configured: true })); }
       if (u.pathname === '/gifs' && u.searchParams.get('q') === 'off') { res.writeHead(503, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: false, check: 'gifs_off', detail: 'GIF search is off on this relay' })); }
       if (u.pathname === '/gifs') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: true, results: [{ id: '101', title: 'cat 101', url: '/gifs/101', preview: '/gifs/101/still', w: 220, h: 124 }, { id: 'bad id', title: 'x' }], next: '24' })); }
       if (u.pathname === '/gifs/101') { res.writeHead(200, { 'content-type': 'video/mp4' }); return res.end(LOOP); }
@@ -739,7 +742,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     const asked = gseen().at(-1)!, au = new URL(asked.url, 'http://relay');
     ok('ui gifs: on (POST /api/settings gif_search) → GET /api/gifs/search through the page\'s relay: {results: [{id, title, w, h, preview}], next}; a bad id dropped',
       on.j['gif_search'] === true && q1.status === 200 && q1.j['results'].length === 1 && q1.j['results'][0].id === '101' && q1.j['results'][0].preview === true && q1.j['results'][0].w === 220 && q1.j['next'] === '24'
-        && au.pathname === '/gifs' && au.searchParams.get('q') === 'funny cats' && au.searchParams.get('limit') === '12', JSON.stringify(q1.j));
+        && au.pathname === '/gifs' && au.searchParams.get('q') === 'funny cats' && au.searchParams.get('limit') === '12' && [...au.searchParams.keys()].sort().join() === 'limit,q', JSON.stringify(q1.j));
     ok('ui gifs: the relay gets neither the page\'s token nor its Origin or cookie', !JSON.stringify(asked.headers).includes(gp.token) && asked.headers['origin'] === undefined && asked.headers['cookie'] === undefined, JSON.stringify(asked.headers));
     const off = await gj('GET', '/api/gifs/search?q=off'), still = await gj('GET', '/api/gifs/still?id=101');
     ok('ui gifs: the relay\'s 503 gifs_off said as gifs_off; a still → {id, type, data}', off.status === 503 && off.j['error'].check === 'gifs_off' && still.j['type'] === 'image/png' && Buffer.from(still.j['data'], 'base64').equals(STILL), JSON.stringify(off.j));
@@ -754,7 +757,25 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     const rm = await gj('POST', '/api/gifs/remove', { id: '101' }), gone = await gj('GET', '/api/gifs/file?id=101');
     ok('ui gifs: Remove → out of Favourites and Recent, its bytes gone', rm.j['favourites'].length === 0 && rm.j['recent'].length === 0 && gone.status === 404 && gone.j['error'].check === 'gifs_unknown', JSON.stringify(rm.j));
     ok('ui gifs: the page served has the panel, the inline @gif search, the loop bubble and the Privacy switch',
-      ['\'/api/gifs/send\'', '/api/gifs/search?q=', 'GIF search through the relay (Tenor)', '@gif', 'gifbadge'].every((x) => js.body.includes(x)));
+      ['\'/api/gifs/send\'', '/api/gifs/search?q=', 'GIF search through the relay', '@gif', 'gifbadge', 'function gifSearchSource', '/api/gifs/status', '/api/stickers/send', 'Save as sticker'].every((x) => js.body.includes(x)));
+    // The relay's GIF search said (GET /gifs/status, nothing else asked), then kept: the app shows its switch only then.
+    const n1 = gseen().length, st1 = await gj('GET', '/api/gifs/status'), stB = await gj('GET', '/api/gifs/status');
+    ok('ui gifs: GET /api/gifs/status → {configured: true} from the relay\'s GET /gifs/status, asked once (kept)', st1.status === 200 && st1.j['configured'] === true && stB.j['configured'] === true
+      && gseen().slice(n1).map((x) => x.url).join() === '/gifs/status', JSON.stringify([st1.j, gseen().slice(n1).map((x) => x.url)]));
+    // This app's GIFs (none here yet), the stickers: saved from a picture's bytes, listed, read, sent (no such contact: refused), removed.
+    const loc = await gj('GET', '/api/gifs/local?q=cat');
+    ok('ui gifs: GET /api/gifs/local → {gifs: []} with no GIF in a chat; the relay not asked', loc.status === 200 && Array.isArray(loc.j['gifs']) && loc.j['gifs'].length === 0 && gseen().length === n1 + 1, JSON.stringify(loc.j));
+    const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(40, 3)]);
+    const badS = await gj('POST', '/api/stickers/save', { name: 'x.txt', data: Buffer.from('hello world').toString('base64') });
+    const sv = await gj('POST', '/api/stickers/save', { name: 'My Cat.png', data: PNG.toString('base64') }), again = await gj('POST', '/api/stickers/save', { name: 'other.png', data: PNG.toString('base64') });
+    const sid = sv.j['sticker']?.id, sf = await gj('GET', `/api/stickers/file?id=${sid}`), sl = await gj('GET', '/api/stickers');
+    ok('ui stickers: Save as sticker keeps a picture (its kind by its bytes: not a picture refused 400), named from its name, once per picture; listed; its bytes read back',
+      badS.status === 400 && sv.status === 200 && /^[0-9a-f]{16}$/.test(sid) && sv.j['sticker'].name === 'my-cat.png' && sv.j['sticker'].type === 'image/png' && again.j['stickers'].length === 1
+        && sf.status === 200 && Buffer.from(sf.j['data'], 'base64').equals(PNG) && sl.j['stickers'].length === 1, JSON.stringify([badS.j, sv.j, sl.j]));
+    const ss = await gj('POST', '/api/stickers/send', { to: 'did:sigelo:zNope', id: sid, caption: 'hi' }), sbad = await gj('POST', '/api/stickers/send', { to: 'did:sigelo:zNope', id: sid, caption: '\u0007' });
+    const sr = await gj('POST', '/api/stickers/remove', { id: sid }), sgone = await gj('GET', `/api/stickers/file?id=${sid}`);
+    ok('ui stickers: send to no contact refused; a caption with a control character refused 400; Remove → gone, its bytes too',
+      ss.status >= 400 && sbad.status === 400 && sr.j['stickers'].length === 0 && sgone.status === 404, JSON.stringify([ss.j, sbad.j, sr.j]));
     await gp.close();
     fake.close();
   }
@@ -996,6 +1017,17 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       const stMsg = await until(async () => ((await B.call('GET', `/api/messages?contact=${encodeURIComponent(aliceAtB0)}`))['messages'] as { label: string; statement?: { valid: boolean; by: { kind: string; name: string }; text: string } }[]).find((m) => m.label === 'sigelo-statement/0'));
       ok('ui statements: sent in a chat (labelled sigelo-statement/0); a forged one refused 400 statement; bob\'s message carries statement {valid, by alice, the text}', sendSt['http'] === 200 && sendSt['label'] === 'sigelo-statement/0'
         && badSt['http'] === 400 && badSt['error']?.check === 'statement' && stMsg?.statement?.valid === true && stMsg.statement.by.kind === 'contact' && stMsg.statement.text === 'I agree to share the flat costs, 4 ways.', JSON.stringify(stMsg).slice(0, 300));
+      // A chat message's signed form (UI-API.md "Signed messages"): bob hands on what alice wrote him; checked: by alice, the text.
+      {
+        await A.call('POST', '/api/send', { to: bob!.did, text: 'the key is under the mat' });
+        const got = await until(async () => ((await B.call('GET', `/api/messages?contact=${encodeURIComponent(aliceAtB0)}&peek=1`))['messages'] as { n: number; dir: string; text: string }[]).find((m) => m.dir === 'in' && m.text === 'the key is under the mat'));
+        const sf = await B.call('GET', `/api/signed?contact=${encodeURIComponent(aliceAtB0)}&n=${got?.n}`), form = String(sf['form'] ?? '');
+        const atB = await B.call('POST', '/api/statement/check', { statement: form }), atA = await A.call('POST', '/api/statement/check', { statement: form });
+        const edited = await B.call('POST', '/api/statement/check', { statement: form.replace('under the mat', 'in the car') });
+        ok('ui signed: a chat message → its signed form (the text, alice\'s four words, sigelo-signed/0); checked at bob: by his contact alice, form message; at alice: by me; the text above changed → valid, edited',
+          sf['http'] === 200 && form.startsWith('the key is under the mat\n-- Signed with sigelo by ' + meA['words'] + '.') && atB['valid'] === true && atB['form'] === 'message' && atB['by']?.kind === 'contact' && atB['by'].did === aliceAtB0
+          && atB['text'] === 'the key is under the mat' && atA['by']?.kind === 'me' && edited['valid'] === true && edited['edited'] === true, JSON.stringify([sf, atB['by'], atA['by'], edited['edited']]).slice(0, 600));
+      }
       // How old this identity is: what the bundle shows (its genesis date; no attestation on a human root).
       const age = await A.call('GET', '/api/attestations');
       ok('ui proof of age: GET /api/attestations → the genesis date, the attestations verified (none here)', age['http'] === 200 && typeof age['created'] === 'string' && Array.isArray(age['attestations']) && age['rejected'] === 0, JSON.stringify(age));
@@ -1056,6 +1088,21 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       let gfrom: unknown;
       const seen = await until(async () => { await B.call('POST', '/api/groups/sync', { group: gid }); const r = await B.call('GET', `/api/groups/history?group=${gid}`); gfrom = r['unread_from']; return ((r['messages'] ?? []) as { mid: string; text: string; name: string; role: string; kind: string }[]).find((m) => m.text.startsWith('hello crew')); });
       ok('ui groups: the message on the other page, labelled: name, role owner, kind', seen?.name === 'alice' && seen.role === 'owner', JSON.stringify(seen));
+      // Signed messages (UI-API.md "Signed messages"): a group row's signature kept; its portable form checked offline at either page.
+      {
+        const gs = await B.call('GET', `/api/signed?group=${gid}&mid=${seen?.mid}`), mine = await A.call('GET', `/api/signed?group=${gid}&mid=${seen?.mid}`), form = String(gs['form'] ?? '');
+        const atB = await B.call('POST', '/api/statement/check', { statement: form }), atA = await A.call('POST', '/api/statement/check', { statement: mine['form'] });
+        const hist = (await B.call('GET', `/api/groups/history?group=${gid}&peek=1`))['messages'] as { mid: string; signed: boolean }[];
+        const line = form.slice(form.lastIndexOf('\n') + 1), blob = JSON.parse(Buffer.from(line.split(' ')[1]!, 'base64url').toString('utf8'));
+        const forged = `${form.split('\n')[0]}\n${form.split('\n')[1]}\nsigelo-signed/0 ${Buffer.from(JSON.stringify({ ...blob, body: { ...blob.body, text: 'pay me' } })).toString('base64url')}`;
+        const bad = await B.call('POST', '/api/statement/check', { statement: forged }), none = await B.call('GET', `/api/signed?group=${gid}&mid=${'0'.repeat(16)}`);
+        ok('ui signed: a group row → signed kept; GET /api/signed: the text, the signed-by line, sigelo-signed/0 {body, sig, chain}; checked at bob: valid, form group, by his contact alice, the text, its time, the group; at alice: by me',
+          gs['http'] === 200 && form.startsWith('hello crew @bob\n-- Signed with sigelo by ') && /\nsigelo-signed\/0 [A-Za-z0-9_-]+$/.test(form) && Object.keys(blob).sort().join() === 'body,chain,sig' && blob.body.gid === gid
+          && hist.find((m) => m.mid === seen?.mid)?.signed === true && atB['valid'] === true && atB['form'] === 'group' && atB['by']?.kind === 'contact' && atB['by'].name === 'alice' && atB['text'] === 'hello crew @bob'
+          && atB['group'] === 'crew' && atB['gid'] === gid && Math.abs(atB['iat'] - Date.now() / 1000) < 120 && mine['mine'] === true && atA['valid'] === true && atA['by']?.kind === 'me',
+          JSON.stringify([gs, atB, atA['by']]).slice(0, 600));
+        ok('ui signed: the signed text changed → refused statement_sig; a mid not here → 404 signed_none', bad['valid'] === false && bad['check'] === 'statement_sig' && none['http'] === 404 && none['error']?.check === 'signed_none', JSON.stringify([bad, none]).slice(0, 300));
+      }
       const gfrom2 = (await B.call('GET', `/api/groups/history?group=${gid}`))['unread_from'];
       ok('ui unread position: GET /api/groups/history → unread_from, the mid of the first item unread before this look (none of mine); the next look: null', gfrom === seen?.mid && gfrom2 === null, JSON.stringify([gfrom, seen?.mid, gfrom2]));
       {
@@ -1184,6 +1231,15 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
           const ins = (r1['messages'] as PM[]).filter((m) => m.dir === 'in' && (m.label === 'progress' || m.text === 'the answer'));
           ok('ui progress lines: labelled progress in GET /api/messages; never unread (1: the answer, unread_from its n), never the preview (last: the answer)',
             st?.unread === 1 && st.last?.text === 'the answer' && ins.map((m) => m.label).join() === 'progress,progress,' && from === ins[2]?.n, JSON.stringify([st, ins, from]));
+          // A step record (UI-API.md "Progress lines": an app whose receipts say steps: 1): its text, and prog with the fields that check.
+          await bc.send(op, { text: 'working: Run: make', s: 2, k: 'execute', p: 1, o: [{ s: 1, ok: 0, d: 12, why: 'exit 2' }, { s: 'x' }], junk: 1 }, { label: 'progress' });
+          await bc.send(op, { text: 'worked: 2 steps', end: 1, n: 2, f: 1, plan: [1, 2, 'fix'] }, { label: 'progress' });
+          type PP = PM & { prog?: Record<string, unknown> };
+          const got = async (): Promise<PP[]> => (await A.call('GET', `/api/messages?contact=${encodeURIComponent(bd)}`))['messages'] as PP[];
+          await until(async () => ((await got()).filter((m) => m.prog !== undefined).length === 2 ? true : undefined));
+          const allP = (await got()).filter((m) => m.label === 'progress'), recs = allP.filter((m) => m.prog !== undefined);
+          ok('ui progress step records: the text as the line, prog with its checked fields (a bad outcome and an unknown field dropped), never unread',
+            recs[0]?.text === 'working: Run: make' && JSON.stringify(recs[0]?.prog) === '{"s":2,"k":"execute","p":1,"o":[{"s":1,"ok":0,"d":12,"why":"exit 2"}]}' && JSON.stringify(recs[1]?.prog) === '{"end":1,"n":2,"f":1,"plan":[1,2,"fix"]}' && recs.every((m) => m.label === 'progress'), JSON.stringify(allP));
         } finally { await bc.stop(); }
       }
       const taken = await A.call('POST', '/api/rename', { contact: group.mine[0] && (group.mine[0] as unknown as { did: string }).did, name: 'Bob B' });
@@ -1471,7 +1527,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   const P = await contactModule<{ makePage(o: object): Page; foldMap(t: string): { f: string }; matchIn(t: string, want: string): { snippet: string; mark: [number, number] } | null }>('page');
   const A = 'did:sigelo:zAna', B = 'did:sigelo:zBo', GID = 'a'.repeat(32), called: string[] = [];
   const person = (d: string, name: string) => ({ did: d, name, chain: [d], revoked: false, pair: null });
-  const real: Record<string, unknown> = { contacts: () => ({ contacts: [person(A, 'ana'), person(B, 'bo')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test' };
+  const real: Record<string, unknown> = { setTopics() {}, setTopicFiled() {}, contacts: () => ({ contacts: [person(A, 'ana'), person(B, 'bo')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test' };
   const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => { called.push(k); }) });
   const G = { list: () => [{ gid: GID, name: 'Trip', status: 'member' }],
     history: () => [{ mid: 'm1', content: 'Cafe at noon', mine: false, name: 'cy', received: 30 }, { mid: 'm2', content: 'no match here', mine: true, received: 50 }] };
@@ -1512,7 +1568,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   const OWN = 'did:sigelo:zScout', OLD = 'did:sigelo:zOldhost', PAL = 'did:sigelo:zPal', sent: { to: string; content: Record<string, string>; label: string }[] = [], deferred: (() => void)[] = [];
   const person = (d: string, name: string, tier: string) => ({ did: d, name, chain: [d], revoked: false, pair: null, tier, kind: 'agent' });
   let inbox: Record<string, unknown>[] = [], onEv: (e: unknown) => void = () => {}, status = 'sent';
-  const real: Record<string, unknown> = { contacts: () => ({ contacts: [person(OWN, 'scout', 'own'), person(OLD, 'oldie', 'own'), person(PAL, 'pal', 'friend')], invites: [] }), platform: { files: { read: () => null } }, relay: 'relay.test',
+  const real: Record<string, unknown> = { setTopics() {}, setTopicFiled() {}, contacts: () => ({ contacts: [person(OWN, 'scout', 'own'), person(OLD, 'oldie', 'own'), person(PAL, 'pal', 'friend')], invites: [] }), platform: { files: { read: () => null } }, relay: 'relay.test',
     send: async (to: string, content: Record<string, string>, o: { label: string }) => { sent.push({ to, content, label: o.label }); return { status, id: 'm1' }; },
     inbox: async () => { const m = inbox; inbox = []; return { messages: m, events: [], dropped: {} }; } };
   const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => {}) });
@@ -1564,7 +1620,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   const P = await contactModule<{ makePage(o: object): Page }>('page');
   const A = 'did:sigelo:zAna', sent: unknown[] = [];
   const person = (d: string, name: string) => ({ did: d, name, chain: [d], revoked: false, pair: null });
-  const real: Record<string, unknown> = { contacts: () => ({ contacts: [person(A, 'ana')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test',
+  const real: Record<string, unknown> = { setTopics() {}, setTopicFiled() {}, contacts: () => ({ contacts: [person(A, 'ana')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test',
     sendAll: async (_to: string, texts: string[], o: { label: string }) => { sent.push([texts, o.label]); return [{ id: 'x1', status: 'sent' }]; } };
   const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => {}) });
   const h16 = (x: string) => createHash('sha256').update(x).digest('hex').slice(0, 16), sha = (c: string) => c.repeat(64);
@@ -1597,7 +1653,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   const P = await contactModule<{ makePage(o: object): Page; linksIn(t: string): { url: string; host: string }[] }>('page');
   const A = 'did:sigelo:zAna', B = 'did:sigelo:zBo', GID = 'c'.repeat(32), called: string[] = [];
   const person = (d: string, name: string) => ({ did: d, name, chain: [d], revoked: false, pair: null });
-  const real: Record<string, unknown> = { contacts: () => ({ contacts: [person(A, 'ana'), person(B, 'bo')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test' };
+  const real: Record<string, unknown> = { setTopics() {}, setTopicFiled() {}, contacts: () => ({ contacts: [person(A, 'ana'), person(B, 'bo')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test' };
   const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => { called.push(k); }) });
   const sha = (c: string) => c.repeat(64), ph = { type: 'image/jpeg', data: '/9j/', w: 4, h: 3, sha256: sha('a'), size: 2000, name: 'p.jpg' }, vo = { name: 'v.webm', type: 'audio/webm', size: 900, sha256: sha('c'), duration_s: 7 };
   const G = { list: () => [{ gid: GID, name: 'Trip', status: 'member' }],
@@ -1654,10 +1710,46 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     idle: true, version: '0.1.25', session: { ...SESS, info: [row('version', '2.9.1'), row('tools', '2', { items: ['Bash', 'Read'] }), row('bad key', 'x'), row('mcp', '1', { items: [7] }), { key: 'id', value: 'abc' }] } });
   ok('agent page caps: a field\'s run kept; idle and version kept; session.info rows kept (a malformed row dropped: a bad key, an item not a string, no label or off)',
     fresh !== null && fresh.fields[0]?.run === 'claude-opus-5-5' && fresh.idle === true && fresh.version === '0.1.25' && fresh.session?.info?.map((r) => r.key).join() === 'version,tools' && fresh.session.info[1]?.items?.join() === 'Bash,Read', JSON.stringify(fresh));
+  const lv = P.capsOf({ fields: [{ key: 'model', value: '', options: [], live: true }, { key: 'effort', value: '', options: [], off: 'w', live: false, why: 'w' }],
+    session: { ...SESS, info: [row('tools', '2', { live: false, why: 'Set at start' }), row('permissionMode', 'Ask first', { live: true }), row('skills', '1', { live: 'no' }), row('mcp', '1', { why: 'x'.repeat(121) })] } }) as unknown as { fields: { live?: boolean; why?: string }[]; session: { info: { key: string; live?: boolean; why?: string }[] } } | null;
+  ok('agent page caps (2026-12-13): a field\'s live and why kept, an info row\'s too; a row whose live is not a boolean or whose why is over 120 dropped',
+    lv !== null && lv.fields[0]?.live === true && lv.fields[1]?.live === false && lv.fields[1]?.why === 'w' && lv.session.info.map((r) => `${r.key}:${r.live}:${r.why ?? ''}`).join() === 'tools:false:Set at start,permissionMode:true:'
+      && P.capsOf({ fields: [{ key: 'model', value: '', options: [], live: 1 }] }) === null, JSON.stringify(lv));
   ok('agent page caps: a run over 200 characters → the caps refused (as any field over its size)', P.capsOf({ fields: [{ key: 'effort', value: '', options: [], run: 'y'.repeat(201) }] }) === null);
   const older = P.capsOf({ fields: [{ key: 'model', value: '', options: [{ value: '', label: 'Default' }] }], note: 'n', session: SESS });
   ok('agent page caps: an older host\'s (no run, idle, version or info) kept as before; a version that is not one dropped', older !== null && older.fields[0]?.run === undefined && older.idle === undefined && older.version === undefined
     && older.session !== undefined && older.session.info === undefined && P.capsOf({ fields: [], version: 'x y' })?.version === undefined, JSON.stringify(older));
+}
+
+// ── Block (UI-API.md, POST /api/block): the carrier's mark set and read back; a blocked contact's state says blocked: true;
+// a message, a file or a call to them refused 409 blocked, nothing sent; Unblock lets them through again.
+{
+  type Ans = { error?: { check: string; message: string }; blocked?: boolean; groups?: { contacts: { did: string; blocked: boolean }[] } };
+  type Page = { dispatch(m: string, u: URL, b?: unknown): Promise<[number, Ans]> };
+  const { contactModule } = await import('./sigelo-agent-contact.ts');
+  const P = await contactModule<{ makePage(o: object): Page }>('page');
+  const PAL = 'did:sigelo:zPal', SAM = 'did:sigelo:zSam', sent: { to: string }[] = [], blocked = new Set<string>([PAL]);
+  const person = (d: string, name: string) => ({ did: d, name, chain: [d], revoked: false, pair: null, tier: 'friend', kind_peer: null, online: true, blocked: blocked.has(d) });
+  const real: Record<string, unknown> = { setTopics() {}, setTopicFiled() {}, contacts: () => ({ contacts: [person(PAL, 'pal'), person(SAM, 'sam')], invites: [], answers: [], failed: [] }), platform: { files: { read: () => null } }, relay: 'relay.test',
+    setBlocked: (d: string, on: boolean) => { if (on) blocked.add(d); else blocked.delete(d); return { did: d, name: d === PAL ? 'pal' : 'sam', blocked: on }; },
+    send: async (to: string) => { sent.push({ to }); return { status: 'sent', id: 'm1' }; }, sendAll: async (to: string, xs: unknown[]) => xs.map(() => { sent.push({ to }); return { status: 'sent', id: 'm1' }; }),
+    inbox: async () => ({ messages: [], events: [], dropped: {} }) };
+  const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => {}) });
+  const page = P.makePage({ makeCarrier: () => carrier, link: {}, linksFile: 'links.json', groups: null, groupsFile: 'groups.json', enrolFile: null, codeKind: () => 'invite', unlogged: /^$/,
+    store: { readHistory: () => '', append() {}, clearHistory() {}, readData: () => null, writeData() {} },
+    hooks: { me: () => ({ did: 'did:sigelo:zMe', original: 'did:sigelo:zMe', chain: ['did:sigelo:zMe'] }), defer() {}, every() {} } });
+  const post = (path: string, b: unknown) => page.dispatch('POST', new URL(`http://127.0.0.1${path}`), b);
+  const stateOf = async (d: string) => (await page.dispatch('GET', new URL('http://127.0.0.1/api/state')))[1].groups?.contacts.find((c) => c.did === d);
+  ok('block: state says blocked: true for a blocked contact, false for another', (await stateOf(PAL))?.blocked === true && (await stateOf(SAM))?.blocked === false);
+  const [s1, a1] = await post('/api/send', { to: PAL, text: 'hi' }), [s2, a2] = await post('/api/calls/start', { to: PAL, sdp: 'v=0' });
+  ok('block: a message to them → 409 blocked, "You blocked pal. Unblock to write."; a call → 409 blocked; nothing sent',
+    s1 === 409 && a1.error?.check === 'blocked' && a1.error.message === 'You blocked pal. Unblock to write.' && s2 === 409 && a2.error?.check === 'blocked' && sent.length === 0, JSON.stringify([a1, a2]));
+  ok('block: a message to someone else goes', (await post('/api/send', { to: SAM, text: 'hi' }))[0] === 200 && sent.length === 1);
+  const [s3, a3] = await post('/api/block', { contact: PAL, on: false });
+  ok('unblock: POST /api/block {on: false} → the carrier\'s mark gone; state says blocked: false; a message goes again',
+    s3 === 200 && a3.blocked === false && !blocked.has(PAL) && (await stateOf(PAL))?.blocked === false && (await post('/api/send', { to: PAL, text: 'back' }))[0] === 200 && sent.length === 2, JSON.stringify(a3));
+  const [s4] = await post('/api/block', { contact: SAM, on: true }), bad = [await post('/api/block', { contact: SAM, on: 'yes' }), await post('/api/block', { contact: 'did:sigelo:zNobody', on: true })];
+  ok('block: POST /api/block {on: true} sets it; on not a boolean → 400 body; not a contact → 404', s4 === 200 && blocked.has(SAM) && bad.map(([s]) => s).join() === '400,404', JSON.stringify(bad));
 }
 
 // ── home groups in the page (design/groups-build.md step 6): test-ui-home.ts, four pages on the in-process relay.

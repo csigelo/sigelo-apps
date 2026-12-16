@@ -12,13 +12,16 @@
 # its relay/. A clone of the former relay-only repository (the relay at its top) is still taken. It
 #   1. refuses a dirty tree, a missing node_modules (run `npm ci` once), or a package-lock.json
 #      entry without its registry URL and sha512 integrity (npm ci checks a package only against
-#      that hash, and step 3 installs what root then runs), runs `npm test` and
+#      that hash, and step 3 installs what root then runs), unpacks `git archive HEAD` of the relay's
+#      folder into a scratch directory (the clone's node_modules linked in) and there, on exactly the
+#      files that are uploaded (an untracked file of the clone was tested, never shipped), runs
+#      `npm test` and
 #      `node test/allowance.mjs` (allowances, proof of work, operators, licences), the helper's
 #      allowlist self-test and its check of deploy/nginx.conf (the host would refuse a config that
 #      fails it), the stats chart's self-test (deploy/stats-chart.mjs: R16 of server-setup.sh
 #      --relay installs it), builds the front page with `node site/build.mjs --final` (refused while a
 #      placeholder is open) and runs `node site/test.mjs`: any failure and nothing is uploaded;
-#   2. stages the tracked files of HEAD plus site/dist, installs the dependencies in the stage
+#   2. stages the tracked files of HEAD plus the site/dist built in step 1, installs the dependencies in the stage
 #      here (npm ci --omit=dev --ignore-scripts --no-bin-links: each package checked against
 #      package-lock.json's sha512, no install script run), refuses a path with a control character
 #      (the hash reads paths by line, as the helper's does, and the helper refuses them too), and
@@ -129,26 +132,35 @@ echo "HEAD $head (csigelo/$(basename "${url%.git}")${prefix:+, $prefix/})"
 [ -d "$root/node_modules" ] || [ "$dry" = 1 ] || die "no $root/node_modules: run npm ci in $root first (the tests need it)"
 echo "+ every package in package-lock.json pinned by its hash"
 lockfile_pinned "$root/package-lock.json" || die "package-lock.json pins a package without its hash (above): regenerate it from the registry; nothing is uploaded"
-run sh -c "cd '$root' && npm test"
-run sh -c "cd '$root' && node test/allowance.mjs"
-run sh "$root/deploy/sigelo-relay-apply" --self-test
-run sh "$root/deploy/sigelo-relay-apply" --check "$root/deploy/nginx.conf"
-run node "$root/deploy/stats-chart.mjs" --self-test
-run node "$root/site/build.mjs" --final
-run node "$root/site/test.mjs"
-
-step "2/5 stage the tracked files of HEAD, site/dist and the dependencies"
+# The suites run on HEAD's files as archived, the files the stage is made of, never the working tree.
 work=$(mktemp -d "${TMPDIR:-/tmp}/sigelo-relay-deploy.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+tested=$work/tested
+printf '+ git archive HEAD%s | tar -x -C %s; ln -s %s/node_modules %s/node_modules\n' "${prefix:+:$prefix}" "$tested" "$root" "$tested"
+if [ "$dry" = 0 ]; then
+  mkdir "$tested"
+  git -C "$top" archive --format=tar "HEAD${prefix:+:$prefix}" | tar -x -C "$tested"
+  [ -f "$tested/server.mjs" ] || die "git archive HEAD${prefix:+:$prefix} holds no server.mjs"
+  ln -s "$root/node_modules" "$tested/node_modules"
+fi
+run sh -c "cd '$tested' && npm test"
+run sh -c "cd '$tested' && node test/allowance.mjs"
+run sh "$tested/deploy/sigelo-relay-apply" --self-test
+run sh "$tested/deploy/sigelo-relay-apply" --check "$tested/deploy/nginx.conf"
+run node "$tested/deploy/stats-chart.mjs" --self-test
+run node "$tested/site/build.mjs" --final
+run node "$tested/site/test.mjs"
+
+step "2/5 stage the tracked files of HEAD, the site/dist built from them and the dependencies"
 stage=$work/stage
-printf '+ git archive HEAD%s | tar -x -C %s; cp -R site/dist %s/site/\n' "${prefix:+:$prefix}" "$stage" "$stage"
+printf '+ git archive HEAD%s | tar -x -C %s; cp -R %s/site/dist %s/site/\n' "${prefix:+:$prefix}" "$stage" "$tested" "$stage"
 printf '+ cd %s && npm ci --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund\n' "$stage"
 codehash=""; depshash=""
 if [ "$dry" = 0 ]; then
   mkdir "$stage"
   git -C "$top" archive --format=tar "HEAD${prefix:+:$prefix}" | tar -x -C "$stage"
-  [ -f "$root/site/dist/index.html" ] || die "no site/dist/index.html after the build"
-  rm -rf "$stage/site/dist"; cp -R "$root/site/dist" "$stage/site/dist"
+  [ -f "$tested/site/dist/index.html" ] || die "no site/dist/index.html after the build"
+  rm -rf "$stage/site/dist"; cp -R "$tested/site/dist" "$stage/site/dist"
   (cd "$stage" && npm ci --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund) || die "npm ci in the stage failed: nothing is uploaded"
   [ -d "$stage/node_modules" ] || die "npm ci left no node_modules in the stage: nothing is uploaded"
   ctl=$(cd "$stage" && LC_ALL=C find . -name "$(printf '*[\001-\037\177]*')" | head -n 3)

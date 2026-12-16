@@ -35,6 +35,7 @@
 //                                            could not be told (an older relay, offline: it runs out there by itself, and an
 //                                            answer to it is refused here); a renewing code's series ends
 //   c.rename(who, name)                    the owner's name for a contact (store.mjs rename) → { did, name }
+//   c.chainOf(did)                         → { genesis, rotations } | null: a contact's chain as held (signed.mjs)
 //   c.contacts()                           → { contacts, invites, answers, failed, renewing }   invites: { name, exp, relay, short?, short_exp?, renew? },
 //                                            renewing: { id, name, used: [{ short, did, name, at }], error } per series;
 //                                            each contact with its four words (fingerprint),
@@ -44,13 +45,18 @@
 //                                            (agents running by it, 0 when off), busy_peer (they take busy marks), host_peer (they
 //                                            take a hosted agent's settings), hosted_peer (they run a host: their receipts said
 //                                            hosted: true, or a busy mark came), fold_peer (their app folds a hosted agent's
-//                                            progress lines: their receipts said fold: true), xfer_peer (they take sigelo-transfer/1), tier
+//                                            progress lines: their receipts said fold: true), steps_peer (that app reads progress step records: steps: 1), caption_peer (they take captions: caption: 1), xfer_peer (they take sigelo-transfer/1), topic_peer (their app
+//                                            knows topics: their receipts said topics: 1), seen_topics ({id: n}: their newest
+//                                            receipt per topic, topics.mjs), busy_topics ({id: n}: their topics' busy marks on), tier
 //                                            (store.mjs: own, friend, quiet) and tier_by, prekeys: its
 //                                            bundle is here (false: messages wait for it), waiting: why they wait, or null;
 //                                            failed: pairing_failed events (code_expired: an answer that outlived its code) until inbox
 //   await c.send(to, content, { label, local }) → { status: 'sent' | 'queued', … }, or throws the relay's code
 //   await c.sendAll(to, contents, { label, local }) → one result each ('refused' with its code), one login
-//   await c.sendFile(to, file, { local })  → { status, to, name, file: {id, name, size, sha256, chunks} }: file, a path or {bytes, name}, of at most
+//   await c.sendFile(to, file, { local, keepMetadata })  → { status, to, name, file: {id, name, size, sha256, chunks} }: file, a path or {bytes, name}, of at most
+//                                            8 MiB; keepMetadata false: its metadata removed first (metadata.mjs; the CLI and MCP pass
+//                                            the setting keep_metadata; true, the default here, sends the bytes as they are: parts,
+//                                            sealed copies and files sent again must stay byte for byte)
 //                                            8 MiB as FILE_LABEL messages (file.mjs), one login; throws as send does. Chunks
 //                                            queued wait in files/.out (0600), the state names them; gone once sent or refused.
 //                                            local (all three): no session, queued in the state file for a started carrier
@@ -73,6 +79,8 @@
 //                                            (`log`: x.inbox.log, pathsFor), received at or after since (unix seconds);
 //                                            no session, nothing taken
 //   c.setTier(who, tier)                   the owner's tier for a contact (store.mjs setTier) → { did, name, tier, ours }
+//   c.setBlocked(who, on)                  block a contact or not (store.mjs setBlocked; the header's "Blocked contacts")
+//                                            → { did, name, blocked }; contacts() says blocked: true or false
 //   c.setPresence(who, allow)              may that contact see whether this agent is online (store.mjs setPresence;
 //                                            off by default, own agents always) → { did, name, presence }; a started
 //                                            carrier applies it at once, another at its next round
@@ -109,6 +117,8 @@
 //                                            round sends one `mirror` per device (sigelo-device/1); c.mirrorItems(items) adds the
 //                                            caller's (a group's message, a handover's); c.mirrorPending() → what is not passed on
 //                                            yet (mirrorPendingOf(state) without a carrier): what an old seat hands over
+//   c.setTopicFiled(fn)                    the page's rule fn(did, id, {topic_peer, hosted_peer}) → id | null: a message's
+//                                            Item mirrored under the topic it is filed in (General for one deleted or refused)
 //   c.retryHeld()                          envelopes held (epoch_unknown, prekey_unknown, prekey_reused: kept 7 days, not
 //                                            dropped) opened again once another copy's state is here → { opened, held }
 //   c.mergeHeld(state), c.heldCount()      another copy's carrier state (an old seat's, a handover's snapshot, multi-device
@@ -146,6 +156,20 @@
 //                                          SUBSCRIBE to the notice topic answered within WAKE_PROBE_MS, else cut and dialled
 //                                          again (at once with now): a socket dead without a word (a NAT that forgot it, the
 //                                          old network) looked up until its keepalive, minutes later, while the relay woke us
+//   c.resume({ network })                  back in front (visible again, the activity resumed, a page thawed, a push wake):
+//                                          a session believed up pinged, no byte back within RESUME_PROBE_MS (3 s): cut and
+//                                          dialled at once, the backoff reset; what goes in the next RESUME_WINDOW_MS waits
+//                                          RESUME_ACK_MS (5 s) for its acknowledgement, else the same; a relay down dialled at
+//                                          once. Event reconnecting {relay, on} around such a dial (the page's "Reconnecting…").
+//                                          network (the page's network-changed signal: a Wi-Fi joined or left, mobile data):
+//                                          the same, and a session pinged even if it heard a byte within RESUME_PROBE_MS (its
+//                                          socket may ride the network just left). Nothing else: a call's or a transfer's
+//                                          messages meanwhile wait in the outbox and go once the session is up again.
+//   c.connected()                          is the own relay's session up (a transfer's automatic retry waits for it)
+//                                          While visible() (a page's document not hidden; Node: always) a session silent for
+//                                          LIVENESS[0] ms is pinged and cut when nothing comes back: a dead socket found in 70 s
+//   c.pushRelays()                         the HTTP bases where a phone answers a wake (POST /push/ack)
+//   c.pushTest()                           one test wake from the own relay in about 30 s (Settings → Notifications → Check)
 //   c.setPush(reg | null), c.pushStatus()  a phone app's UnifiedPush endpoint and keys registered at this agent's own relay
 //                                          (sigelo-push/0 on $sigelo/push, relay/push.mjs) at every login; null removes it;
 //                                          and at every home relay in use (setHomes): pushStatus() says the own relay's
@@ -303,13 +327,33 @@
 //     hosted agent's settings (sigelo-host-caps/0, apps/contact/page.mjs "Agent settings"); kept as host_peer (contacts()),
 //     and xfer: 1: it takes sigelo-transfer/1 (sealed transfer frames, transfer.mjs); kept as xfer_peer (contacts()), never
 //     cleared, not even by a re-pairing (transfer-engine.mjs then sends them /1; it never refuses on a receipt alone).
+//     topics: 1 (seen(…, { topics: true }), setTopics(true) for the name's receipt): this side's app knows topics
+//     (topics.mjs), kept as topic_peer (contacts()). A receipt with topic (an id) covers that topic only: kept per topic
+//     in seen_topics (at most SEEN_TOPICS_MAX), never as seen_upto, which stays General's.
+//     Every receipt also says caption: 1: this side takes a caption on a photo's preview and a file's manifest (photo.mjs,
+//     transfer.mjs), kept as caption_peer (contacts()), never cleared; to a contact without it the page sends the caption
+//     as a text replying to the picture or the file instead.
+//   - Topics (topics.mjs): a chat message's label may end in #<id>, its topic. Split off at receipt (topicOf): the inbox
+//     item's label is the base, its `topic` the id; the signed body keeps the label as sent. Only a label that takes one
+//     (free text, the chat's media and prompts) is split, so a suffix never routes a control body past these checks.
 //   - Busy marks (label BUSY_LABEL, inside the envelope; 2026-11-19): {busy: true|false}, a hosted agent's "I am
 //     working on it" (sigelo-agent-host.ts): on at a turn's start and every 20 s while it runs, off before its reply;
 //     n (optional, an integer 2..99): that many agents run (the session and its subagents), kept as busy_n (absent: 1).
 //     Taken here, never an inbox message, never logged, never an event `message`: the contact's busy_until (now +
 //     BUSY_TTL_S, 0 for off; any message or file of theirs ends it too), contacts() busy, an event `busy`. Sent
 //     only through busy() (BUSY_SEND), with expires now + BUSY_TTL_S (a stale one goes unsent), and only to a
-//     contact whose receipt said busy: true (busy_peer): an earlier version would show it as a message.
+//     contact whose receipt said busy: true (busy_peer): an earlier version would show it as a message. A mark with
+//     topic (an id, a topic's session: sigelo-agent-topics.ts) is that topic's: kept in busy_topics, contacts()
+//     busy_topics {id: n}, the event naming it; General's busy stays as it was, and a message in the topic ends it.
+//   - Blocked contacts (store.mjs blocked, setBlocked): an envelope from a blocked contact is opened (its keys spent and
+//     the session saved, so an unblock finds the pairing sound) and then dropped before anything is kept: no inbox item,
+//     no log line, no event, no mirror Item, no file part, no call, group, link, transfer or receipt; only an earlier
+//     version's prekeys inside a message are still taken. Rotation notices and prekeys frames go on as before. A pairing
+//     with a blocked contact (an answer to a code of mine, a public code's request) is refused unanswered. All of it is
+//     silent: counted in the state's blocked_dropped only, never in dropped (which the apps show). What the others see:
+//     the relay delivers and is acknowledged as for any envelope (it cannot tell a drop from a read); the sender's app
+//     shows its message as sent, never seen, as with a contact who does not open the chat; its pairing answer gets no
+//     reply, as an expired code. Nothing is sent to it. Presence is left as it was set.
 //   - Presence (THREAT-MODEL §2.17): a started carrier sets the will $sigelo/presence on its
 //     CONNECT and publishes, to each contact that may see it (store.mjs presenceOf: own agents
 //     always, others when the owner allowed them), one marker on presenceTopic(K, own original DID,
@@ -362,11 +406,17 @@ import { REGISTRY_URL, RELEASE_DID, loadRegistry, readTable, remember, resolveTa
 import { RELAY, linkFor } from './domains.mjs';
 import { FILE_LABEL, MAX_FILE, assemble, checkChunk, checkManifest, chunkHead, isManifest, safeName, splitFile } from './file.mjs';
 import { itemOf, mirrorMessages } from './mirror.mjs';
+import { PHOTO_LABEL } from './photo.mjs';
+import { cleanBytes } from './metadata.mjs';
+import { VOICE_LABEL } from './voice.mjs';
+import { TOPIC_ID, topicOf } from './topics.mjs';
 // Every file, lock, network and CPU call goes through a platform (README.md "Platforms"): Node's by default.
 import { platform as nodePlatform } from './platform-node.mjs';
 export { proxyFor } from './platform-node.mjs';
 
 export const V = 'sigelo-carrier/0';
+/** A file's bytes as sendFile sends them: keep (true) → the same array; else its metadata removed (metadata.mjs cleanBytes). */
+export async function fileBytesFor(bytes, name, keep = true) { return keep ? bytes : (await cleanBytes(bytes, { name })).bytes; }
 export const DEFAULT_RELAY = RELAY, MQTT_PORT = 8883, NOTICE = '$sigelo/notice';
 export const LABEL_PREKEYS = 'sigelo-msg/0 prekeys', KIND_NOTICE = 4, KIND_PREKEYS = 5, TYP_NOTICE = 'contact-notice';
 export const OPERATOR_LABEL = 'sigelo-operator/0';
@@ -508,14 +558,27 @@ export const BUSY_LABEL = 'sigelo-busy/0', BUSY_SEND = Symbol('sigelo-busy send'
 export const THEIR_NAME_MAX = 40;
 // A re-pairing writes the contact's entry afresh; xfer_peer goes with it (the header's "Seen receipts").
 const pinOf = (e) => (e?.xfer_peer === true ? { xfer_peer: true } : {});
+// Topics a contact's receipts are kept for (seen_topics): its own bound, a topic past it is read as unseen.
+const SEEN_TOPICS_MAX = 64;
 export const KINDS = Object.freeze(['person', 'agent', 'desk']);
 // Replies (0.1.17: "reply to messages"): a message that answers one names it in its label, re/<h>/<s|r>, h the first 16
 // hex of SHA-256 over the quoted text, s when the sender quotes its own message, r the recipient's. The envelope's body is
 // exact (envelope.mjs BODY): no member can be added, and a label is free text an older client shows as a tag. Each side
 // finds the quoted message among its own by its text and its author; inbox() gives it as re: {sha, by: me | them}.
-// A photo, a voice message or a file is quoted by "<its label> <its sha256>" (page.mjs quotedText): its texts differ by side.
+// A photo, a voice message or a file is quoted by "<its label> <its sha256>" (quoteKey): its texts differ by side.
 export const RE_LABEL = /^re\/([0-9a-f]{16})\/([sr])$/;
 export const quoteHash = (text) => hex(sha256(utf8ToBytes(String(text)))).slice(0, 16);
+// The quote key, defined here once (page.mjs, storage.mjs and the agent's host use it). A message is { kind, sha256, text }:
+// kind photo, voice or file with its sha256 → "<its label> <sha256>"; anything else → its text. A photo and a voice message
+// go as a transfer too (a file of the same sha256), so one side may hold as a file what the other holds as a photo (a host
+// gets a photo's preview and then its file): a quote is matched on the sha256 whatever the label (quoteHashes). The key
+// sent keeps the label, which every earlier client matches.
+export const QUOTE_LABELS = Object.freeze({ photo: PHOTO_LABEL, voice: VOICE_LABEL, file: FILE_LABEL });
+const mediaSha = (q) => (q && Object.hasOwn(QUOTE_LABELS, q.kind) && typeof q.sha256 === 'string' && q.sha256 !== '' ? q.sha256 : null);
+/** The text whose hash a reply to message q carries (reLabel(quoteKey(q), own)). */
+export const quoteKey = (q) => { const s = mediaSha(q); return s !== null ? `${QUOTE_LABELS[q.kind]} ${s}` : String(q?.text ?? ''); };
+/** The hashes a reply may name message q by: a photo, a voice message or a file by its sha256 under any of the three labels. */
+export const quoteHashes = (q) => { const s = mediaSha(q); return s !== null ? Object.values(QUOTE_LABELS).map((l) => quoteHash(`${l} ${s}`)) : [quoteHash(String(q?.text ?? ''))]; };
 /** The label of a reply to `text`, own: the sender's own message, else the recipient's. */
 export const reLabel = (text, own) => `re/${quoteHash(text)}/${own ? 's' : 'r'}`;
 /** A received message's label read as a reply: { sha, by: "them" (its sender quoted its own) | "me" }, or null. */
@@ -550,6 +613,18 @@ const QUIET = 400, DRAIN = 4000, ACK_MS = 15000, CONNECT_MS = 15000, HTTP_MS = 1
 export const PROBE_MS = 5000;
 /** wake({ probe }): a session believed up answers its SUBACK within this long, else it is cut and dialled again. */
 export const WAKE_PROBE_MS = 5000;
+// resume() (the app back in front, a page thawed, a push wake): a session believed up is pinged (PINGREQ) and must hear a
+// byte within RESUME_PROBE_MS, else it is cut and dialled at once, the backoff reset. A PUBLISH, SUBSCRIBE or UNSUBSCRIBE
+// sent within RESUME_WINDOW_MS of a resume with no acknowledgement in RESUME_ACK_MS is a dead socket alike (cut, dialled at
+// once), not a wait of ACK_MS then the backoff: a page frozen in the background came back to a socket the relay or the
+// network had dropped without a word, the first read receipt waited 15 s for its PUBACK, then the dial (0.1.26).
+export const RESUME_PROBE_MS = 3000, RESUME_ACK_MS = 5000, RESUME_WINDOW_MS = 10000;
+// While visible (the constructor's visible()): a session that heard nothing for LIVENESS[0] ms is pinged, looked at every
+// LIVENESS[1] ms, and cut (dialled at once) when nothing comes back within LIVENESS[2] ms: a dead socket is found within
+// their sum (70 s), not at MQTT.js's 1.5 × keepalive (6 min at the Android page's 240 s), and a slow one is left be.
+export const LIVENESS = Object.freeze([50000, 10000, 10000]);
+// Visible: a page's document not hidden; no document (Node): always.
+const VISIBLE = () => globalThis.document?.visibilityState !== 'hidden';
 export const TRANSPORTS = ['mqtts', 'wss', 'auto'];
 // The WebSocket endpoint, as relay.json names it (relay/server.mjs WS_PATH) and as a relay with
 // none is reached: on its HTTPS host.
@@ -1180,6 +1255,8 @@ function mqttConnect(platform, url, creds, link, onPacket, timeout = CONNECT_MS)
       reconnectPeriod: 0, connectTimeout: timeout, keepalive: keepaliveOf(platform), resubscribe: false, wsOptions: { maxPayload: MAX_PACKET + 5, perMessageDeflate: false },
       ...(creds.will && { will: creds.will }) });
     link.client = client;
+    // Any byte in (not the packet handler, which a slow delivery holds up): the session is alive (resume, liveness).
+    client.stream.on('data', () => { link.heard = Date.now(); });
     // connect() has built the socket and nothing has arrived yet. The cut is permanent at a relay
     // other than this agent's own (#retry, accept): it would send the same packet again.
     limitPackets(client.stream, MAX_PACKET, (why) => {
@@ -1238,6 +1315,9 @@ class Link {
     // published on it (topic → its contact); when it connected (a marker's since); the will set.
     this.presenceIn = new Set(); this.presenceOut = new Map(); this.onlineAt = 0; this.will = false;
     this.laneIn = new Set();   // the market's ask topics (setLane) subscribed on this connection
+    this.heard = Date.now();   // the last byte read on this connection
+    this.resumed = 0;          // the last resume() while this link was up (RESUME_WINDOW_MS)
+    this.dead = null;          // the carrier's cut for a dead socket (#dead): set for every link it holds
   }
   // Nothing delivered for QUIET ms since connecting: the relay's queue for this agent is drained.
   get quiet() { return Date.now() - Math.max(this.lastIn, this.since) >= QUIET; }
@@ -1246,15 +1326,18 @@ class Link {
   // ackMs: the session is dead or stuck (the relay up, this connection not served), so it is cut;
   // its close dials again with the backoff (#closed), a dial's failure through #retry. Left open, it
   // looked up to every retry and wake while nothing was read on it, until the app was restarted.
+  // Sent soon after a resume (RESUME_WINDOW_MS): RESUME_ACK_MS, and none within it is a dead socket, cut and dialled at once.
   request(what, send) {
     return new Promise((resolve, reject) => {
       const done = (f, v) => { clearTimeout(timer); this.abort = null; f(v); };
+      const fresh = Date.now() - this.resumed < RESUME_WINDOW_MS && this.dead !== null;
       const timer = setTimeout(() => {
         const e = this.cut ?? new MsgError('timeout', `no ${what} from the relay`);
+        if (fresh) { done(reject, e); this.dead(this); return; }
         this.ended ??= { code: 'timeout', detail: e.message };
         try { this.client?.end(true); } catch {}
         done(reject, e);
-      }, this.ackMs);
+      }, fresh ? Math.min(this.ackMs, RESUME_ACK_MS) : this.ackMs);
       this.abort = (e) => done(reject, this.cut ?? e);
       send((err, v) => (err ? done(reject, this.cut ?? err) : done(resolve, v)));
     });
@@ -1270,13 +1353,19 @@ export class Carrier {
   #renewing = false;
   #started = false; #tick = null; #timers = new Map(); #attempts = new Map(); #connecting = new Set(); #powFails = new Map(); #powWaits = new Set(); #ask = false; #spare = new Map();
   #push = undefined; #pushState = { state: 'none' }; #turn = null;   // #turn: the last TURN credential (turnServer)   // setPush: undefined = never set (nothing sent), null = off
-  #mineMemo = null; #clocks = new Map(); #selfName = () => null; #selfKind = () => null; #homes = null;   // #homes: setHomes's fn
+  #mineMemo = null; #clocks = new Map(); #selfName = () => null; #selfKind = () => null; #selfTopics = false; #homes = null;   // #homes: setHomes's fn
   #calls = [];   // the sigelo-call/0 messages received, until takeCalls (memory only: the header's "Calls")
   #lane = null; #laneWait = new Map();   // the market's lane (setLane) and the reply topics an ask waits on (laneAsk)
+  #visible = VISIBLE; #liveness = LIVENESS; #live = null; #reconnecting = new Set();   // resume() and the liveness check
 
   constructor({ identity, store, state, relay = DEFAULT_RELAY, endpoints = {}, retentionDays, clock = () => Math.floor(Date.now() / 1000),
     onEvent, keep, backoff = BACKOFF, tick = TICK, ackMs = ACK_MS, files, log, transport = 'auto', shortRelay = DEFAULT_RELAY, registry = REGISTRY_URL, registryPin = RELEASE_DID, relays, registryFile,
-    platform = nodePlatform, selfName = null, selfKind = null, enrolHash = null }) {
+    platform = nodePlatform, selfName = null, selfKind = null, enrolHash = null, visible = VISIBLE, liveness = LIVENESS }) {
+    // visible() → whether the page shows (the liveness check runs only then: a hidden page keeps the platform's keepalive);
+    // liveness: [idle, every, wait] ms (LIVENESS).
+    if (typeof visible !== 'function') throw new TypeError('visible: a function → true or false');
+    if (!Array.isArray(liveness) || liveness.length !== 3 || !liveness.every((x) => Number.isSafeInteger(x) && x >= 1)) throw new TypeError('liveness: [idle, every, wait], positive integers (ms)');
+    this.#visible = visible; this.#liveness = liveness;
     // enrolHash: the enrolment code this (temporary) identity holds, as its park hash: its first login asks
     // GET /challenge?…&enrol=<hash>, and a relay states the base proof of work for it (relay/park.mjs enrolGrace).
     if (enrolHash !== null && !(typeof enrolHash === 'string' && /^[0-9a-f]{64}$/.test(enrolHash))) throw new TypeError('enrolHash: 64 hex (short.mjs codeHash), or null');
@@ -1502,7 +1591,7 @@ export class Carrier {
     try { k = this.#selfKind(); } catch {}
     if (k !== 'agent' && k !== 'desk') k = null;
     if (n === null && k === null) return;
-    this.#entry(st, did).outbox.push({ id: randomId(), label: SEEN_LABEL, content: { seen: 0, ...(n !== null && { name: n }), ...(k !== null && { kind: k }), busy: true, host: true, xfer: 1 } });
+    this.#entry(st, did).outbox.push({ id: randomId(), label: SEEN_LABEL, content: { seen: 0, ...(n !== null && { name: n }), ...(k !== null && { kind: k }), busy: true, host: true, xfer: 1, caption: 1, ...(this.#selfTopics && { topics: 1 }) } });
   }
 
   #note(st, now, ev) {
@@ -1715,6 +1804,8 @@ export class Carrier {
   // most every RESYNC after the last bundle), on which it sends its rotation notice again
   // (#onPrekeys): within the hour, not when this agent next writes or its bundle falls due.
   #drop(check, detail, route, t, bytes) {
+    // A blocked contact's pairing (the header's "Blocked contacts"): silent, counted apart.
+    if (check === 'blocked') { try { this.#locked(({ st }) => { st.blocked_dropped = (st.blocked_dropped ?? 0) + 1; }); } catch {} return; }
     try {
       this.#locked(({ now, st }) => {
         st.dropped[check] = (st.dropped[check] ?? 0) + 1;
@@ -1740,6 +1831,10 @@ export class Carrier {
     // A home relay's answer to a control request (its packet id) or its word on an open (epoch, closed, dropped): home().
     if (n.code === 'home') {
       const tap = this.#homeTaps.get(link.relay);
+      // An open's answer: the rows of that group queued before it are an earlier open's (a live one
+      // goes on until the next open replaces it); this open sends again from its since, one row per
+      // write after the answer, so a stale later row would end its catch-up with rows between missing.
+      if (tap && n.typ === 'opened' && typeof n.topic === 'string') for (let i = tap.rows.length - 1; i >= 0; i--) if (tap.rows[i].topic === n.topic) tap.rows.splice(i, 1);
       if (tap) { if (Number.isSafeInteger(n.id)) tap.answers.set(n.id, n); else tap.notes.push(n); } else if (typeof n.topic === 'string' && HOME_ROW.test(n.topic)) this.#emit({ type: 'home', relay: link.relay, topic: n.topic });
       return;
     }
@@ -1803,6 +1898,13 @@ export class Carrier {
     const c = s.peer, events = [];
     // The writer's epochs begin here again: a bundle owed for one that could not (RESYNC) is not.
     if (begins) this.#entry(st, did).resync_due = false;
+    // A blocked contact (the header's "Blocked contacts"): opened, its keys spent and saved, then dropped unkept and unsaid.
+    // The cheapest safe point: before it, the session would not advance (a later unblock would find epochs it cannot open).
+    if (store.blockedOf(store.lookup(c.did)) && r.body.label !== LABEL_PREKEYS) {
+      st.blocked_dropped = (st.blocked_dropped ?? 0) + 1;
+      this.#persist(st, s);
+      return [];
+    }
     if (r.body.label === LABEL_PREKEYS) {
       // An earlier version's bundle, inside a message. The message is opened and its keys spent
       // whatever the bundle is worth: the session is saved either way, and a bundle refused (older,
@@ -1864,10 +1966,19 @@ export class Carrier {
       if (r.body.content?.host === true) this.#entry(st, c.did).host_peer = true;
       // hosted: true: they run sigelo-agent host (its read marks say so): what they send is an agent's output (a reply hook skips it).
       if (r.body.content?.hosted === true) this.#entry(st, c.did).hosted_peer = true;
-      // fold: true: their app folds a hosted agent's progress lines into one row (page.mjs): the host sends them live.
-      if (r.body.content?.fold === true) this.#entry(st, c.did).fold_peer = true;
+      // fold: true: their app folds a hosted agent's progress lines into one row (page.mjs): the host sends them live. From the latest
+      // receipt, as steps: an app that stopped folding (a seat moved to an older app) gets the plain lines again.
+      { const e = this.#entry(st, c.did); if (r.body.content?.fold === true) e.fold_peer = true; else delete e.fold_peer; }
+      // steps: 1: their app also reads progress step records (outcomes, agents, plans; apps/agent/UI-API.md "Progress lines"). From
+      // the latest receipt, never sticky: a seat moved to an app without them would show the records as JSON.
+      { const e = this.#entry(st, c.did), on = r.body.content?.fold === true && r.body.content?.steps === 1; if (on) e.steps_peer = true; else delete e.steps_peer; }
       // xfer: 1: they take sigelo-transfer/1 (the header's "Seen receipts").
       if (r.body.content?.xfer === 1) this.#entry(st, c.did).xfer_peer = true;
+      // topics: 1: their app knows topics (topics.mjs): a suffix or a card may go to them.
+      if (r.body.content?.topics === 1) this.#entry(st, c.did).topic_peer = true;
+      // caption: 1: they take a caption on a photo's preview and a file's manifest (photo.mjs, transfer.mjs); never cleared.
+      if (r.body.content?.caption === 1) this.#entry(st, c.did).caption_peer = true;
+      const tp = r.body.content?.topic;
       // Its kind (the header's "Kinds"): agent or desk kept; person, or anything else, says nothing.
       const said = r.body.content?.kind;
       if (said === 'agent' || said === 'desk') this.#entry(st, c.did).kind_peer = said;
@@ -1882,7 +1993,15 @@ export class Carrier {
         } else if (rec && rec.name_from === 'auto') { rec.name_from = 'them'; store.save(); }
       }
       // A name's (or a kind's) receipt (seen 0) says nothing of what was shown.
-      if ((nm !== null || said === 'agent' || said === 'desk') && n === 0) { /* the name only */ } else if (!Number.isSafeInteger(n) || n < 0) { st.dropped.seen = (st.dropped.seen ?? 0) + 1; events.push({ type: 'dropped', check: 'seen', detail: 'a seen receipt without its time' }); } else {
+      if ((nm !== null || said === 'agent' || said === 'desk') && n === 0) { /* the name only */ } else if (!Number.isSafeInteger(n) || n < 0) { st.dropped.seen = (st.dropped.seen ?? 0) + 1; events.push({ type: 'dropped', check: 'seen', detail: 'a seen receipt without its time' }); } else if (typeof tp === 'string' && TOPIC_ID.test(tp)) {
+        // One topic's: kept apart (the newest per topic, at most SEEN_TOPICS_MAX topics: the lowest go), General's untouched.
+        const e = this.#entry(st, c.did), t = (e.seen_topics ??= {});
+        e.seen_peer = true;
+        t[tp] = Math.max(t[tp] ?? 0, n);
+        const ks = Object.keys(t);
+        if (ks.length > SEEN_TOPICS_MAX) for (const k of ks.sort((a, b) => t[a] - t[b]).slice(0, ks.length - SEEN_TOPICS_MAX)) delete t[k];
+        events.push({ type: 'seen', from: c.did, name: c.name, upto: t[tp] ?? n, topic: tp });
+      } else {
         const e = this.#entry(st, c.did);
         e.seen_peer = true;
         e.seen_upto = Math.max(e.seen_upto ?? 0, n);
@@ -1890,12 +2009,23 @@ export class Carrier {
       }
     } else if (r.body.label === BUSY_LABEL) {
       // A busy mark (the header's): good for BUSY_TTL_S, never an inbox message nor logged.
-      const e = this.#entry(st, c.did), on = r.body.content?.busy === true, n = r.body.content?.n;
+      const e = this.#entry(st, c.did), on = r.body.content?.busy === true, n = r.body.content?.n, tp = r.body.content?.topic;
       // Only a host sends them: they run one (hosted_peer, as a receipt's hosted: true says).
       e.hosted_peer = true;
-      e.busy_until = on ? now + BUSY_TTL_S : 0;
-      e.busy_n = on && Number.isSafeInteger(n) && n > 1 ? Math.min(n, 99) : 1;
-      events.push({ type: 'busy', from: c.did, name: c.name, on, n: e.busy_n });
+      const bn = on && Number.isSafeInteger(n) && n > 1 ? Math.min(n, 99) : 1;
+      if (typeof tp === 'string' && TOPIC_ID.test(tp)) {
+        // A topic's (its `topic` member): that topic's mark (busy_topics), General's left as it is; stale ones go, at most SEEN_TOPICS_MAX.
+        const t = (e.busy_topics ??= {});
+        for (const k of Object.keys(t)) if (t[k].until <= now) delete t[k];
+        if (on) t[tp] = { until: now + BUSY_TTL_S, n: bn }; else delete t[tp];
+        const ks = Object.keys(t);
+        if (ks.length > SEEN_TOPICS_MAX) for (const k of ks.sort((a, b) => t[a].until - t[b].until).slice(0, ks.length - SEEN_TOPICS_MAX)) delete t[k];
+        events.push({ type: 'busy', from: c.did, name: c.name, on, n: bn, topic: tp });
+      } else {
+        e.busy_until = on ? now + BUSY_TTL_S : 0;
+        e.busy_n = bn;
+        events.push({ type: 'busy', from: c.did, name: c.name, on, n: e.busy_n });
+      }
     } else if (r.body.label === HANDOVER_LABEL) {
       // A handover's ask, snapshot or refusal (handover.mjs): kept for it, never for inbox() nor onEvent's readers. Only
       // between an operator and its worker (#handoverPeer): anyone else's is counted and dropped, so a paired stranger
@@ -1926,12 +2056,15 @@ export class Carrier {
       // last_resort: the epoch began on the last-resort prekey, which may serve many epochs: weaker
       // forward secrecy (prekeys.mjs), and routine for a while after a rotation (#next).
       const id = idOf('sigelo-msg-id/0', c.did, r.epoch, r.n);
-      const m = { id, from: c.did, name: c.name, current_did: r.body.from, label: r.body.label, content: r.body.content, iat: r.body.iat, received: now, last_resort: r.last_resort, ...signedOf(r, c) };
+      // A topic's suffix split off (the header's "Topics"): the item's label is the base, its topic the id; the signed body as sent.
+      const tl = topicOf(r.body.label);
+      const m = { id, from: c.did, name: c.name, current_did: r.body.from, label: tl.label, ...(tl.topic !== null && { topic: tl.topic }), content: r.body.content, iat: r.body.iat, received: now, last_resort: r.last_resort, ...signedOf(r, c) };
       received(st, id, c.did, now);
-      // Mirrored in this lock, before the PUBACK (multi-device §1): a seat that acknowledged it has passed it on.
-      this.#mirrorKeep(st, m);
-      // A message ends the contact's busy mark (its reply is here).
-      this.#entry(st, c.did).busy_until = 0;
+      // Mirrored in this lock, before the PUBACK (multi-device §1): a seat that acknowledged it has passed it on. Under the
+      // topic the page files it in (setTopicFiled: General for a topic deleted or refused here), never the raw id.
+      this.#mirrorKeep(st, tl.topic === null ? m : this.#filed(m, c.did, this.#entry(st, c.did)));
+      // A message ends the contact's busy mark (its reply is here): a topic's message that topic's.
+      if (tl.topic !== null) delete this.#entry(st, c.did).busy_topics?.[tl.topic]; else this.#entry(st, c.did).busy_until = 0;
       // Plaintext at rest: kept only for inbox() (keep), and only so many (the header).
       if (this.keep) {
         st.inbox.push(atRest(m));
@@ -2337,6 +2470,8 @@ export class Carrier {
     if (!p || p.exp <= now) fail('challenge_unknown', 'no public code of this agent reads this topic');
     const answer = unseal(KIND.invite_answer, publicKeys(hexToBytes(p.secret)).key, t, bytes);
     const sc = screenAnswer(answer, { nonce, exp: p.exp }, store, now);
+    // A blocked contact's request (the header's "Blocked contacts"): dropped unanswered, nothing kept.
+    if (store.blockedOf(store.lookup(sc.did))) fail('blocked', 'a request from a blocked contact: dropped');
     if (Object.hasOwn(p.seen, sc.answer_id)) fail('replay', 'an answer to the public code seen before: dropped');
     const today = Math.floor(now / DAY);
     if (p.day === today && p.n >= p.cap) fail('public_cap', `the public code took its ${p.cap} new chats today: dropped`);
@@ -2798,7 +2933,9 @@ export class Carrier {
     if (this.#push === undefined) return;
     const home = !link.own && this.#started && this.#homesNow().includes(link.relay);
     if (!link.own && !home) return;
-    const bytes = this.#push === null ? '' : canonicalize({ v: PUSH_V, ...this.#push });
+    // "wake": 1 (kinds and the device's answer, relay/push.mjs) only where the relay says it takes it, and the app asked.
+    const { wake, ...reg } = this.#push ?? {};
+    const bytes = this.#push === null ? '' : canonicalize({ v: PUSH_V, ...reg, ...(wake && link.pushWake && { wake: 1 }) });
     if (link.pushSent === bytes) return;
     link.pushSent = bytes;
     const says = (x) => (home ? this.#emit({ type: 'push', ...x, home: true }) : this.#pushSays(x));
@@ -2817,10 +2954,10 @@ export class Carrier {
    */
   setPush(reg) {
     if (reg !== null) {
-      const fine = reg && typeof reg === 'object' && Object.keys(reg).sort().join() === 'auth,endpoint,p256dh'
+      const fine = reg && typeof reg === 'object' && ['auth,endpoint,p256dh', 'auth,endpoint,p256dh,wake'].includes(Object.keys(reg).sort().join()) && (reg.wake === undefined || reg.wake === true)
         && typeof reg.endpoint === 'string' && /^https:\/\//.test(reg.endpoint) && reg.endpoint.length <= 1024 && [reg.p256dh, reg.auth].every((x) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(x));
-      if (!fine) fail('push', 'a push registration is {endpoint: an https URL, p256dh, auth: base64url}, or null');
-      reg = { endpoint: reg.endpoint, p256dh: reg.p256dh, auth: reg.auth };
+      if (!fine) fail('push', 'a push registration is {endpoint: an https URL, p256dh, auth: base64url, wake?: true}, or null');
+      reg = { endpoint: reg.endpoint, p256dh: reg.p256dh, auth: reg.auth, ...(reg.wake === true && { wake: true }) };
     }
     const same = canonicalize(reg) === canonicalize(this.#push ?? null) && this.#push !== undefined;
     this.#push = reg;
@@ -2834,6 +2971,28 @@ export class Carrier {
 
   /** → { state: 'none' (never set) | 'pending' | 'registered' | 'off' | 'refused' | 'unsupported', relay?, at?, code?, detail? }. */
   pushStatus() { return { ...this.#pushState }; }
+
+  /**
+   * Settings → Notifications → Check: this agent's own relay asked for one test wake to the registered endpoint in about 30 s
+   * (relay/push.mjs TEST_MS; {v, test: true} on $sigelo/push), past its dedupe: the phone shows that a push came. → { asked:
+   * true }. Refused: not_connected (no session up now), push (the relay takes no push, has no registration, one a minute, or
+   * a relay before tests: its why).
+   */
+  /** The HTTP bases of the relays this carrier registers push at (its own, then its home relays): where a phone answers a wake (POST /push/ack). */
+  pushRelays() {
+    const rs = [this.relay, ...(this.#started ? this.#homesNow() : [])].filter((r, i, a) => a.indexOf(r) === i);
+    return rs.map((r) => { try { return endpointOf(r, this.endpoints).http; } catch { return null; } }).filter(Boolean);
+  }
+
+  async pushTest() {
+    const link = this.#links.get(this.relay);
+    if (!link?.up) fail('not_connected', 'not connected to the relay now: try again once connected');
+    if (!link.push) fail('push', 'this relay does not take push');
+    await this.#throttle(link);
+    const r = await this.#publish(link, PUSH_TOPIC, utf8ToBytes(canonicalize({ v: PUSH_V, test: true })));
+    if (r) fail('push', String(r.detail ?? r.code));
+    return { asked: true };
+  }
 
   /**
    * A TURN server for a call or a transfer starting now (relay/turn.mjs): { urls, username, credential, exp } from this agent's
@@ -3019,7 +3178,7 @@ export class Carrier {
     }
     const password = canonicalize({ v: LOGIN_V, nonce: ch.nonce, sig, bundle: loginBundle(me.bundle, relay), ...(pow !== undefined && { pow }) });
     // until: this login's nonce is good till about then (#dial keeps it for a retry after "rate").
-    return { username: me.current_did, clientId: clientIdOf(me.did), password, pow, until: issued + POW_MS, push: r.body?.push === PUSH_V, turn: r.body?.turn === TURN_V };
+    return { username: me.current_did, clientId: clientIdOf(me.did), password, pow, until: issued + POW_MS, push: r.body?.push === PUSH_V, pushWake: r.body?.push_wake === 1, turn: r.body?.turn === TURN_V };
   }
 
   // How long this agent's own relay keeps a message on the free tier (relay.json), when
@@ -3100,10 +3259,11 @@ export class Carrier {
     if (!link.client.connected) throw link.cut ?? new MsgError('connect', 'the relay closed the connection');
     // Deliveries are counted from here (quiet), not from before the login: a proof-of-work search
     // of seconds would read as a drained queue, and give up stale claims before what they hold came.
-    link.since = Date.now(); link.onlineAt = this.clock(); link.push = creds.push === true; link.turn = creds.turn === true;
+    link.since = Date.now(); link.onlineAt = this.clock(); link.push = creds.push === true; link.pushWake = creds.pushWake === true; link.turn = creds.turn === true;
     if (creds.pow !== undefined) this.#locked(({ st }) => { (st.relays[relay] ??= { proven: false, claims: {} }).proven = true; });
     link.client.on('error', () => {});   // a close follows
     link.client.on('close', () => this.#closed(link));
+    link.dead = (l) => this.#dead(l);
     this.#links.set(relay, link);
     try {
       await link.request('SUBACK', (cb) => link.client.subscribe(NOTICE, { qos: 0 }, (err) => cb(err && new MsgError('connect', err.message))));
@@ -3115,6 +3275,7 @@ export class Carrier {
       try { link.client.end(true); } catch {}
       throw e;
     }
+    if (this.#reconnecting.delete(relay)) this.#emit({ type: 'reconnecting', relay, on: false });
     this.#emit({ type: 'connected', relay });
     if (this.#started && this.#homesNow().includes(relay)) this.#emit({ type: 'home', relay });
     return link;
@@ -3192,6 +3353,7 @@ export class Carrier {
         this.#powFails.delete(relay);
         if (!this.#started) await this.#hangUp(link);   // stop() came while this connected
       } catch (e) {
+        if (this.#reconnecting.delete(relay)) this.#emit({ type: 'reconnecting', relay, on: false });
         this.#emit({ type: 'error', relay, check: e.check ?? 'connect', detail: e.message, ...(e.next !== undefined && { next: e.next }) });
         if (e.check === 'pow') this.#powFails.set(relay, (this.#powFails.get(relay) ?? 0) + 1);
         // A refusal no retry can fix, or proof of work failing twice (each try may cost POW_MS of
@@ -3797,6 +3959,21 @@ export class Carrier {
   /** This side's kind as it is told to new contacts (the header's "Kinds"): "agent", "desk", or null. */
   selfKind() { try { const k = this.#selfKind(); return k === 'agent' || k === 'desk' ? k : null; } catch { return null; } }
 
+  /**
+   * A contact's chain as the store holds it, for a message's portable signed form (signed.mjs): { genesis, rotations }
+   * from its first genesis (kept since pairings write it, store.mjs genesis), else the genesis its current DID names among
+   * the rotations seen, alone; null: neither held (paired before, never rotated since), or not a contact.
+   */
+  chainOf(did) {
+    return this.#read(({ store }) => {
+      const c = store.load().s.contacts[did];
+      if (!c) return null;
+      if (c.genesis) return { genesis: c.genesis, rotations: c.rotations ?? [] };
+      const g = (c.rotations ?? []).map((x) => x.next_genesis).find((x) => { try { return didOf(x) === c.current_did; } catch { return false; } });
+      return g ? { genesis: g, rotations: [] } : null;
+    });
+  }
+
   contacts() {
     return this.#read(({ now, store, st }) => {
       const s = store.load().s;
@@ -3807,10 +3984,11 @@ export class Carrier {
             re_pair: c.re_pair ?? null, fingerprint: c.revoked ? null : wordsOf(c.pair_key), pair, ours: store.oursOf(c, now), kin: store.kinOf(c, now), tier: store.tierOf(c, now), tier_by: c.tier_by ?? null,
             prekeys: pair !== null && theirPrekeys(c, e?.session, pair, now), waiting: e?.waiting ?? null, link: c.link ?? null,
             // Presence (the header's): what this contact sees of mine, and theirs as read now (null: not known).
-            presence: store.presenceOf(c, now), online: st.presence?.[c.did]?.online ?? null, online_since: st.presence?.[c.did]?.since ?? null, last_seen: st.presence?.[c.did]?.last_seen ?? null,
+            presence: store.presenceOf(c, now), blocked: store.blockedOf(c), blocked_at: store.blockedOf(c) ? c.blocked : null, online: st.presence?.[c.did]?.online ?? null, online_since: st.presence?.[c.did]?.since ?? null, last_seen: st.presence?.[c.did]?.last_seen ?? null,
             seen_upto: e?.seen_upto ?? null, seen_peer: e?.seen_peer === true,
-            busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, hosted_peer: e?.hosted_peer === true, fold_peer: e?.fold_peer === true, xfer_peer: e?.xfer_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
-            kind_peer: e?.kind_peer ?? null };
+            busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, hosted_peer: e?.hosted_peer === true, fold_peer: e?.fold_peer === true, steps_peer: e?.steps_peer === true, xfer_peer: e?.xfer_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
+            kind_peer: e?.kind_peer ?? null, topic_peer: e?.topic_peer === true, caption_peer: e?.caption_peer === true, seen_topics: { ...(e?.seen_topics ?? {}) },
+            busy_topics: Object.fromEntries(Object.entries(e?.busy_topics ?? {}).filter(([, b]) => b.until > now).map(([k, b]) => [k, b.n])) };
         }),
         invites: Object.values(s.invites).filter((p) => p.exp > now).map((p) => ({ name: p.name, exp: p.exp, relay: p.relay,
           ...(typeof p.short === 'string' && { short: p.short, short_exp: p.short_exp }), ...(p.renew && { renew: p.renew }) })),
@@ -3843,10 +4021,30 @@ export class Carrier {
 
   // A seen receipt (the header's "Seen receipts"): every message of to's sealed at or before upto was shown.
   // hosted: this side runs sigelo-agent host (apps/agent/sigelo-agent-watch.ts): the receipt says hosted: true. fold: this side's
-  // app folds a hosted agent's progress lines (page.mjs): fold: true.
-  async seen(to, upto, { local = false, hosted = false, fold = false } = {}) {
+  // app folds a hosted agent's progress lines (page.mjs): fold: true; steps: it reads their step records too: steps: 1.
+  // topics: this side's app knows topics (topics: 1); topic: the receipt covers that topic only (an id, topics.mjs).
+  async seen(to, upto, { local = false, hosted = false, fold = false, steps = false, topics = false, topic = null } = {}) {
     if (!Number.isSafeInteger(upto) || upto < 0) fail('body', 'upto: unix seconds, 0 for none yet');
-    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1, ...(hosted === true && { hosted: true }), ...(fold === true && { fold: true }) }, { label: SEEN_LABEL, local, internal: SEEN_SEND });
+    if (topic !== null && (typeof topic !== 'string' || !TOPIC_ID.test(topic))) fail('body', 'topic: 6 characters of a-z2-7, or null for General');
+    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1, caption: 1, ...(hosted === true && { hosted: true }), ...(fold === true && { fold: true }), ...(fold === true && steps === true && { steps: 1 }), ...(topics === true && { topics: 1 }), ...(topic !== null && { topic }) },
+      { label: SEEN_LABEL, local, internal: SEEN_SEND });
+  }
+  // This side's app knows topics (topics.mjs): the name's receipt at a pairing says topics: 1 too (the page sets it).
+  setTopics(on) { this.#selfTopics = on === true; }
+  /**
+   * The page's rule for a received message's topic (fn(did, id, { topic_peer, hosted_peer }) → the id it files the
+   * message in, or null: General), so a mirror carries the topic the message is filed in. None set: the id as it came.
+   */
+  setTopicFiled(fn) { this.#topicFiled = typeof fn === 'function' ? fn : null; }
+  #topicFiled = null;
+  // A message's mirror copy under the topic the page files it in (setTopicFiled).
+  #filed(m, did, e) {
+    if (!this.#topicFiled) return m;
+    let t = m.topic;
+    try { const v = this.#topicFiled(did, m.topic, { topic_peer: e.topic_peer === true, hosted_peer: e.hosted_peer === true }); t = typeof v === 'string' ? v : null; } catch {}
+    if (t === m.topic) return m;
+    const { topic, ...rest } = m;
+    return t === null ? rest : { ...rest, topic: t };
   }
 
   // A busy mark (the header's "Busy marks"): on, a turn runs for to; off, it ended. Only to a contact that
@@ -3958,8 +4156,8 @@ export class Carrier {
   // refused, so a confused or misled agent cannot send its key (platform openPath). file: a path, or
   // { bytes, name } (a page's file: no path to check). A refusal of any part throws as send does:
   // the contact gets no file, and what came of it there goes at its retention.
-  async sendFile(to, file, { local = false } = {}) { return this.#sendFile(to, file, local, null); }
-  async #sendFile(to, file, local, replyTo) {
+  async sendFile(to, file, { local = false, keepMetadata = true } = {}) { return this.#sendFile(to, file, local, null, keepMetadata); }
+  async #sendFile(to, file, local, replyTo, keepMetadata = true) {
     let bytes, leaf, what;
     if (typeof file === 'string') {
       if (file === '') fail('file', 'a file path is required');
@@ -3971,6 +4169,7 @@ export class Carrier {
       what = leaf;
     } else fail('file', 'a file path is required');
     if (bytes.length > MAX_FILE) fail('file_too_large', `${what} is ${bytes.length} bytes, at most ${MAX_FILE} (8 MiB) a file`);
+    bytes = await fileBytesFor(bytes, leaf, keepMetadata);
     const { manifest, chunks } = splitFile(bytes, leaf);
     const results = await this.#sendAll(to, [manifest, ...chunks], FILE_LABEL, true, local, null, undefined, replyTo);
     const refused = results.find((x) => x.status === 'refused'), queued = results.find((x) => x.status === 'queued');
@@ -4014,9 +4213,9 @@ export class Carrier {
   }
 
   /** A file, as sendFile, to the sender of message `id` → sendFile's result, with msg_id and delivery. */
-  async replyFile(id, file, { local = false } = {}) {
+  async replyFile(id, file, { local = false, keepMetadata = true } = {}) {
     const rec = this.#receivedFor(id);
-    const r = await this.#sendFile(rec.from, file, local, id);
+    const r = await this.#sendFile(rec.from, file, local, id, keepMetadata);
     return { ...r, msg_id: id, delivery: this.replyStatus(id).reply };
   }
 
@@ -4123,6 +4322,8 @@ export class Carrier {
   }
 
   setTier(who, tier) { return this.#locked(({ now, store }) => store.setTier(who, tier, now)); }
+  // Block a contact or not (the header's "Blocked contacts"): store.mjs setBlocked, under the lock.
+  setBlocked(who, on) { return this.#locked(({ now, store }) => store.setBlocked(who, on, now)); }
   setPresence(who, allow) {
     const r = this.#locked(({ now, store }) => { const x = store.setPresence(who, allow, now); return { ...x, relay: store.lookup(x.did)?.relay }; });
     if (r.relay && this.#links.get(r.relay)?.up) this.#refreshSoon(r.relay);
@@ -4149,23 +4350,32 @@ export class Carrier {
    * label HANDOVER_LABEL; only `sent` (the relay holds it) counts: else the mark is taken back, the message withdrawn
    * (its outbox entry or sealed frame, by label and id), the other outboxes put back as they were, and this copy goes on as
    * before (handover_unsent). From then on every operation here refuses handed_over, and a delivery is
-   * left at the relay for the next copy. → { status: 'sent', to, id }.
+   * left at the relay for the next copy. withParts: build returns { out, parts: [{ bytes, name }] }, a large snapshot's
+   * sealed parts (handover.mjs): each goes first as a file (sendFile), then the message; a part the relay does not hold
+   * is unsent as the message is. → { status: 'sent', to, id }.
    */
-  async handOver({ to, id, build }) {
+  async handOver({ to, id, build, withParts = false }) {
     if (typeof build !== 'function' || typeof id !== 'string' || id === '') throw new TypeError('handOver: { to, id, build }');
     const content = this.#locked(({ now, me, store, st }) => {
       const c = this.#resolve(store, to), { files } = this.platform, text = (p) => { const raw = p === null ? null : files.read(p); return raw === null ? null : textOf(raw); };
-      const out = build({ state: text(this.statePath), store: text(this.storePath), log: text(this.logPath) }, { now, me });
+      const built = build({ state: text(this.statePath), store: text(this.storePath), log: text(this.logPath) }, { now, me });
+      const out = withParts ? built.out : built, parts = withParts ? built.parts ?? [] : [];
       // Kept here until the relay holds the snapshot: put back if it does not (they must not be lost, nor go twice).
       const held = {};
       for (const [d, e] of Object.entries(st.peers ?? {})) if (d !== c.did && Array.isArray(e?.outbox) && e.outbox.length > 0) { held[d] = e.outbox; e.outbox = []; }
       st.handed_over = { at: now, to: c.did, id };
-      return { out, to: c.did, at: now, held };
+      return { out, parts, to: c.did, at: now, held };
     });
     this.#handedOver = { at: content.at, to: content.to, id };
     this.#handing = true;
     let r = null, why = null;
-    try { r = await this.send(content.to, content.out, { label: HANDOVER_LABEL, internal: HANDOVER_SEND }); } catch (e) { why = e; }
+    try {
+      for (const p of content.parts) {
+        const f = await this.#sendFile(content.to, p, false, null);
+        if (f.status !== 'sent') { r = { status: f.status, detail: `a part of the snapshot ${f.status}${f.detail ? ` (${f.detail})` : ''}` }; break; }
+      }
+      if (r === null) r = await this.send(content.to, content.out, { label: HANDOVER_LABEL, internal: HANDOVER_SEND });
+    } catch (e) { why = e; }
     try {
       if (r?.status === 'sent') return { status: 'sent', to: content.to, id };
       // Not held by the relay: the copy here goes on. The snapshot withdrawn (outbox and sealed frames alike, found by its
@@ -4659,7 +4869,18 @@ export class Carrier {
     for (const r of this.#relaysInUse()) this.#retry(r, 0, started);
     this.#tick = setInterval(() => this.#round(), this.tick);
     this.#tick.unref?.();
+    this.#live = setInterval(() => this.#liveCheck(), this.#liveness[1]);
+    this.#live.unref?.();
     this.#renewSoon();
+  }
+
+  // While visible: each session up that heard nothing for liveness[0] ms is pinged; nothing back in liveness[2] ms, cut.
+  #liveCheck() {
+    let vis = false;
+    try { vis = this.#visible() === true; } catch {}
+    if (!this.#started || !vis) return;
+    const [idle, , wait] = this.#liveness;
+    for (const l of this.#links.values()) if (l.up && Date.now() - l.heard >= idle) void this.#probe(l, true, wait, true);
   }
 
   // force (sync, the caller's): a relay waiting for its next automatic try (#powWait) is tried now too.
@@ -4698,7 +4919,7 @@ export class Carrier {
     if (!this.#started) return;
     for (const r of this.#relaysInUse()) {
       const l = this.#links.get(r);
-      if (l?.up) { if (probe) void this.#probe(l, now); continue; }
+      if (l?.up) { if (probe) void this.#probe(l, now, WAKE_PROBE_MS); continue; }
       if (this.#connecting.has(r)) continue;
       if (now && this.#timers.has(r) && !this.#powWaits.has(r)) { clearTimeout(this.#timers.get(r)); this.#timers.delete(r); }
       if (!this.#timers.has(r)) this.#retry(r, now ? 0 : undefined);
@@ -4706,26 +4927,67 @@ export class Carrier {
   }
 
   /**
-   * A session believed up, checked: a SUBSCRIBE to the notice topic (the one every login makes: nothing new held) whose SUBACK
-   * must come within WAKE_PROBE_MS. None: the socket is dead without a word (a NAT that forgot it, a network left; the relay
-   * dropped the session long ago and woke the phone for its mail); it is cut and dialled again, at once with now.
-   * One probe per link at a time; not through link.request (one request in flight: a publish waiting is left alone).
+   * Back in front (visible again, the activity resumed, a page thawed, a push wake): each session believed up is pinged and
+   * must answer within RESUME_PROBE_MS (else cut and dialled at once, the backoff reset), and what it sends in the next
+   * RESUME_WINDOW_MS waits RESUME_ACK_MS for its acknowledgement; each relay down is dialled at once, the backoff reset.
+   * network (the network changed): a session is pinged even if it heard something within RESUME_PROBE_MS.
    */
-  async #probe(link, now) {
+  resume({ network = false } = {}) {
+    if (!this.#started) return;
+    const t = Date.now();
+    for (const r of this.#relaysInUse()) {
+      const l = this.#links.get(r);
+      if (l?.up) { l.resumed = t; if (network || t - l.heard >= RESUME_PROBE_MS) void this.#probe(l, true, RESUME_PROBE_MS, true); continue; }
+      if (this.#connecting.has(r) || this.#powWaits.has(r)) continue;
+      clearTimeout(this.#timers.get(r)); this.#timers.delete(r); this.#attempts.delete(r);
+      this.#retry(r, 0);
+    }
+  }
+
+  /** Is the own relay's session up (a transfer's automatic retry waits for it rather than queue offers in the outbox). */
+  connected() { return this.#links.get(this.relay)?.up === true; }
+
+  /**
+   * A session believed up, checked. ping: a PINGREQ, and any byte read within ms answers (the relay's PINGRESP, or anything
+   * else it sends meanwhile); else a SUBSCRIBE to the notice topic (the one every login makes: nothing new held) whose
+   * SUBACK must come within ms. None: the socket is dead without a word (a NAT that forgot it, a network left, a page frozen
+   * past the relay's keepalive); it is cut (#dead) and dialled again, at once with now. One probe per link at a time; not
+   * through link.request (one request in flight: a publish waiting is left alone).
+   */
+  async #probe(link, now, ms, ping = false) {
     if (link.probing) return;
     link.probing = true;
+    const from = Date.now();
     const answered = await new Promise((done) => {
-      const t = setTimeout(() => done(false), WAKE_PROBE_MS);
-      try { link.client.subscribe(NOTICE, { qos: 0 }, (err) => { clearTimeout(t); done(!err); }); } catch { clearTimeout(t); done(false); }
+      let poll = null;
+      const t = setTimeout(() => { clearInterval(poll); done(link.heard >= from); }, ms);
+      const fin = (v) => { clearTimeout(t); clearInterval(poll); done(v); };
+      try {
+        if (ping && typeof link.client.sendPing === 'function') {
+          link.client.sendPing();
+          poll = setInterval(() => { if (link.heard >= from) fin(true); }, Math.min(100, ms));
+        } else link.client.subscribe(NOTICE, { qos: 0 }, (err) => fin(!err));
+      } catch { fin(false); }
     });
     link.probing = false;
     if (answered || this.#links.get(link.relay) !== link || !link.up) return;
+    this.#dead(link, now);
+  }
+
+  // A dead socket (a probe unanswered, an acknowledgement missing right after a resume): our own hang-up (closing: #closed
+  // keeps no "the relay ended it" for the backoff and dials nothing); the dial is here, once the socket is gone: at once with
+  // now (the backoff reset), else with the backoff. The page says "Reconnecting…" meanwhile (event reconnecting {on}).
+  #dead(link, now = true) {
     const r = link.relay;
-    // Our own hang-up (closing: #closed keeps no "the relay ended it" for the backoff and dials nothing); the dial is here,
-    // once the socket is gone: at once for a push wake, else with the backoff.
+    if (link.closing || this.#links.get(r) !== link) return;
     link.closing = true;
-    link.client.once('close', () => { if (this.#started && !this.#timers.has(r) && !this.#connecting.has(r) && !this.#links.get(r)?.up) this.#retry(r, now ? 0 : undefined); });
-    link.client.end(true);
+    if (this.#started && now && !this.#reconnecting.has(r)) { this.#reconnecting.add(r); this.#emit({ type: 'reconnecting', relay: r, on: true }); }
+    link.client.once('close', () => {
+      if (!this.#started || this.#timers.has(r) || this.#connecting.has(r) || this.#links.get(r)?.up) return;
+      if (now) this.#attempts.delete(r);
+      this.#retry(r, now ? 0 : undefined);
+    });
+    try { link.client.end(true); } catch {}
   }
 
   /**
@@ -4756,6 +5018,8 @@ export class Carrier {
   async stop() {
     this.#started = false;
     clearInterval(this.#tick);
+    clearInterval(this.#live);
+    if (this.#reconnecting.size) { for (const r of this.#reconnecting) this.#emit({ type: 'reconnecting', relay: r, on: false }); this.#reconnecting.clear(); }
     for (const t of this.#timers.values()) clearTimeout(t);
     this.#timers.clear();
     this.#powWaits.clear();

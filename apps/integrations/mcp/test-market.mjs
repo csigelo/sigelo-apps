@@ -129,6 +129,12 @@ try {
   ok(!r.isError && r.data.agreements.length === 1 && r.data.agreements[0].status === 'paid' && r.data.invoices.length === 1 && Array.isArray(r.data.rental), 'orders list: agreements, invoices, rental runs', r.text.slice(0, 300));
   r = await b.call('sigelo_market_orders', { action: 'feedback', invoice: 'c'.repeat(64), text: 'great' });
   ok(r.isError && r.structured?.code === 'feedback_invoice', 'feedback on an invoice not paid by you: feedback_invoice', r.text);
+  r = await s.call('sigelo_market_orders', { action: 'sessions' });
+  ok(!r.isError && Array.isArray(r.data.sessions) && r.data.sessions.length === 0, 'orders sessions: none here (the one kept is a service)', r.text.slice(0, 300));
+  for (const verb of ['refund', 'refunded', 'set']) {
+    r = await s.call('sigelo_market_orders', { action: 'deal', verb, order: oid, method: 'transfer', ref: 'x' });
+    ok(r.isError && r.structured?.code === 'market_agent', `agent cannot refund: deal ${verb} refused (the operator's)`, r.text);
+  }
   r = await s.call('sigelo_market_orders', { action: 'nope' });
   ok(r.isError && r.structured?.code === 'usage', 'an unknown action: usage', r.text);
 } finally {

@@ -227,7 +227,7 @@ if (process.env.SIGELO_PEPPOL_DIR) {
   ok(JSON.stringify(fa.blocks.map((x) => [x.block, Boolean(x.up), Boolean(x.done), Boolean(x.missed)])) === '[[0,true,true,false],[1,false,false,true]]', 'factsOf: the agreement\'s blocks (up, done, missed)', JSON.stringify(fa.blocks));
 
   // ---- a German buyer's order as the app's Order sheet sends it: structured address, country; DE → DE UBL
-  const appBuyer = { name: 'Bob GmbH', address: { street: 'Side St 2', zip: '20095', city: 'Hamburg' }, country: 'DE', vat_id: 'DE999999999', peppol: '9930:DE999999999' };
+  const appBuyer = { name: 'Bob GmbH', address: { street: 'Side St 2', zip: '20095', city: 'Hamburg' }, country: 'DE', vat_id: 'DE136695976', peppol: '9930:DE999999999' };
   const deOrder = async (buyer) => { const x = await BW.D.order({ to: ws.did, listing: `k/${'1'.repeat(32)}`, settle: 'prepay', lines: [{ entry: 'beans', qty: 2, title: 'Coffee, roasted, 1 kg', gross: '1890', vat_rate: 7, currency: 'EUR' }], buyer }); await BW.D.confirm(x.id); await W.pump(); return x.id; };
   const d1 = await deOrder(appBuyer), r1 = recOf(d1), x1 = SW.D.ubl(r1.invoice.id);
   ok(JSON.stringify(r1.invoice.buyer) === JSON.stringify(appBuyer) && /<cac:AccountingCustomerParty>.*<cac:PostalAddress><cbc:StreetName>Side St 2<\/cbc:StreetName><cbc:CityName>Hamburg<\/cbc:CityName><cbc:PostalZone>20095<\/cbc:PostalZone><cac:Country><cbc:IdentificationCode>DE</s.test(x1),
@@ -274,6 +274,76 @@ if (process.env.SIGELO_PEPPOL_DIR) {
   ok(SW.D.read().invoices[r2.key].status === 'paid' && !SW.D.read().invoices[r2.key].paid.card && />48<\/cbc:PaymentMeansCode>/.test(xn) && !xn.includes('CardAccount'), 'paid by Stripe, no card reported: means 48, BG-18 left out');
   const fn = await peppolFatal(xn);
   if (fn !== null) ok(fn.join() === 'DE-R-024-1', 'schematron, offline: that DE → DE card invoice fails only DE-R-024-1 (the card unknown)', fn.join(' '));
+  // ---- a Monero quote (design/video-sale.md slice 2): rate on invoice, quote expires, a new price; the hourly rate fetch, off by default
+  {
+    const MONq = fixture('monero'), qs = agent('quote-seller'), qb = agent('quote-buyer'), calls = [];
+    const qInvoice = async ({ amount, memo, ttl }) => { const body = { v: 'sigelo/0', typ: 'invoice', did: qs.did, method: 'monero', addr: MONq.subaddress, iat: wnow, exp: wnow + ttl, nonce: 'z' + 'Q'.repeat(21), amount, memo }; return { addr: MONq.subaddress, invoice: { body, sig: signAs(qs, body) } }; };
+    // The network, mocked: Kraken's Ticker answer as its documentation shows it (result.<pair>.c = [last price, lot volume]).
+    let price = '152.37';
+    const net = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200, json: async () => ({ error: [], result: { XXMRZEUR: { a: ['152.40', '1', '1.000'], c: [price, '0.5'] } } }) }; };
+    const QS = W.add(qs, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee, roasted, 1 kg', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }],
+      setup: { name: 'Quote shop', country: 'DE', currency: 'EUR', monero: 'keeper', bank: { iban: 'DE89370400440532013000' } }, providers: { monero: S_.stubMonero(MONq, qInvoice) }, fetch: net });
+    W.add(qb);
+    const QB = W.of(qb);
+    QS.D.setSettings({ xmr_rate: '15000' });
+    const typedAt = wnow;
+    const q = await QB.D.order({ to: qs.did, lines: [{ entry: 'beans', qty: 1 }], settle: 'prepay', draft: false }); await W.pump();
+    const { status: _s1, paid: _p1, ...i1 } = QB.D.view(q.id).invoice_doc, mo = i1.pay.find((p) => p.method === 'monero');
+    ok(JSON.stringify(i1.rate) === JSON.stringify({ cents: '15000', source: 'seller', at: typedAt, exp: i1.iat + 900 }) && mo.amount === '400000000000' && i1.invoice.body.exp === i1.iat + 900 && I.checkInvoice(i1),
+      'rate on invoice: the rate typed by the seller (cents, source, when), the 15-minute quote also the §6.3 invoice\'s exp; 60.00 € at 150.00 € = 0.4 XMR', JSON.stringify(i1.rate));
+    ok(checkOf(() => I.checkInvoice({ ...i1, rate: { ...i1.rate, exp: i1.iat } })) === 'market_invoice' && checkOf(() => I.checkInvoice({ ...i1, pay: [{ method: 'cod' }] })) === 'market_invoice',
+      'rate on invoice: an exp not after iat, or a rate without a Monero leg: market_invoice');
+    ok(await failure(() => QB.D.requote(q.id)) === 'market_state', 'quote expires: before its 15 minutes no new price (pay it, or wait)');
+    wnow += 899; ok(await failure(() => QB.D.requote(q.id)) === 'market_state', 'quote expires: at 14:59 still held');
+    // The fetch: off by default, nothing asked; on, once an hour, GET with nothing but the request.
+    await QS.D.tick();
+    ok(calls.length === 0, 'rate fetch: off by default, the network never asked');
+    ok(checkOf(() => QS.D.setSettings({ xmr_rate_fetch: 'yes' })) === 'body', 'rate fetch: true or false only');
+    QS.D.setSettings({ xmr_rate_fetch: true }); await QS.D.tick(); await QS.D.tick();
+    ok(calls.length === 1 && calls[0].url === 'https://api.kraken.com/0/public/Ticker?pair=XMREUR' && calls[0].init.method === 'GET' && calls[0].init.body === undefined && calls[0].init.headers === undefined
+      && QS.D.settings().xmr_rate === '15237' && QS.D.settings().xmr_rate_source === 'kraken' && QS.D.settings().xmr_rate_at === wnow, 'rate fetch: on, Kraken\'s public price once (GET, no header, no body), kept as the rate with its source and time', JSON.stringify(calls.map((c) => c.url)));
+    wnow += 2;
+    await QB.D.requote(q.id); await W.pump();
+    const v2 = QB.D.view(q.id), i2 = v2.invoice_doc;
+    ok(i2.nonce !== i1.nonce && i2.id !== i1.id && i2.rate.source === 'kraken' && i2.rate.cents === '15237' && i2.rate.exp === wnow + 900 && v2.state === 'invoiced'
+      && QB.D.read().invoices[i1.nonce].status === 'replaced' && QS.D.read().invoices[i1.nonce].status === 'replaced', 'quote expires: past 15 minutes Get a new price: a new invoice at the rate now, the old quote replaced on both sides', JSON.stringify(i2.rate));
+    price = 'oops'; wnow += 3601; await QS.D.tick();
+    ok(QS.D.settings().xmr_rate === '15237' && calls.length === 2, 'rate fetch: a bad answer keeps the rate there was');
+    const usd = await fetchRateOf('USD'), chf = await failure(() => S_.fetchRate(net, 'CHF'));
+    ok(usd === '15237' || usd === 'rate', 'rate fetch: USD asked as XMRUSD');
+    ok(chf === 'rate' && calls.every((c) => !String(c.url).includes('CHF')), 'rate fetch: a currency Kraken does not list: refused before any request');
+    async function fetchRateOf(cur) { price = '152.37'; try { return await S_.fetchRate(net, cur); } catch (e) { return e.check; } }
+    ok(calls.at(-1).url.endsWith('pair=XMRUSD'), 'rate fetch: the pair is XMR and the shop\'s currency');
+  }
+  // ---- VAT number and reverse charge (design/video-sale.md slice 7): format and check digit on the device
+  {
+    const { vatIdOf, reverseCharge, EU } = await import('./vatid.mjs');
+    // One valid number per member state, from the tax administrations' published examples (as python-stdnum lists them).
+    const GOOD = ['ATU13585627', 'BE0403019261', 'BG175074752', 'CY10259033P', 'CZ25123891', 'DE136695976', 'DK13585628', 'EE100931558', 'EL094259216', 'ESA13585625', 'ES12345678Z', 'FI20774740', 'FR40303265045',
+      'HR33392005961', 'HU12892312', 'IE6433435F', 'IE8D79739I', 'IT00743110157', 'LT119511515', 'LU15027442', 'LV40003521600', 'MT11679112', 'NL004495445B01', 'PL8567346215', 'PT501964843', 'RO18547290', 'SE123456789701', 'SI50223054', 'SK2022749619'];
+    const bad = GOOD.filter((v) => !vatIdOf(v).valid);
+    ok(bad.length === 0 && new Set(GOOD.map((v) => vatIdOf(v).country)).size === 27 && EU.length === 27, 'reverse charge: VAT numbers of all 27 EU states pass format and check digit', bad.join());
+    const flip = (v) => v.slice(0, -1) + (v.at(-1) === '9' ? '8' : /\d/.test(v.at(-1)) ? String(Number(v.at(-1)) + 1) : v.at(-1) === 'Z' ? 'A' : String.fromCharCode(v.charCodeAt(v.length - 1) + 1));
+    const slipped = GOOD.filter((v) => !['BG', 'CZ', 'LV', 'NL'].includes(v.slice(0, 2)) || v === 'CZ25123891').filter((v) => vatIdOf(flip(v)).valid);
+    ok(slipped.length === 0, 'reverse charge: a last character typed wrong fails its check digit (NL: its last two are the branch, not the check)', slipped.join());
+    ok(vatIdOf(' de 136.695.976 ').id === 'DE136695976' && vatIdOf('de136695976').valid && vatIdOf('GR094259216').valid === false && vatIdOf('DE13669597').why === 'format' && vatIdOf('XX123').valid === false && vatIdOf('GB123456789').why === 'not an EU VAT number',
+      'reverse charge: spaces, dots and case taken; Greece as EL; a short number: format; a non-EU prefix: not an EU number');
+    ok(reverseCharge({ seller: 'DE', sellerVat: 'DE136695976', buyerVat: 'FR40303265045' }) && !reverseCharge({ seller: 'DE', sellerVat: 'DE136695976', buyerVat: 'DE136695976' }) && !reverseCharge({ seller: 'DE', sellerVat: undefined, buyerVat: 'FR40303265045' })
+      && !reverseCharge({ seller: 'DE', sellerVat: 'DE136695976', buyerVat: 'FR40303265046' }) && !reverseCharge({ seller: 'CH', sellerVat: 'CHE123', buyerVat: 'FR40303265045' }), 'reverse charge: only another EU country\'s valid number, the seller in the EU with its own');
+    const rs = agent('rc-seller'), rb = agent('rc-buyer');
+    const RS = W.add(rs, { entries: [{ id: 'call30', kind: 'offer', cat: 'unspsc:86130000', title: 'Video session, 30 min', gross: '6000', vat_rate: 19, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Ana GmbH', country: 'DE', vat_id: 'DE136695976', currency: 'EUR', bank: { iban: 'DE89370400440532013000' } } });
+    const RB = W.add(rb), inv = (id) => RB.D.view(id).invoice_doc;
+    const buy = async (vat) => { const x = await RB.D.order({ to: rs.did, lines: [{ entry: 'call30', qty: 1 }], settle: 'prepay', draft: false, buyer: { name: 'Acme', ...(vat && { vat_id: vat }) } }); await W.pump(); return x.id; };
+    const fr = inv(await buy('FR 40 303265045'));
+    ok(fr.total_gross === '5042' && fr.lines[0].vat_rate === 0 && fr.vat[0].amount === '0' && fr.note === 'Reverse charge: VAT to be accounted for by the buyer' && fr.buyer.vat_id === 'FR40303265045' && /<cbc:ID>AE<\/cbc:ID>/.test(RS.D.ubl(fr.id)),
+      'reverse charge: a French business buying from a German one: 50.42 € without VAT, marked Reverse charge (UBL category AE)', JSON.stringify({ t: fr.total_gross, n: fr.note }));
+    const de = inv(await buy('DE136695976')), none = inv(await buy(null));
+    ok(de.total_gross === '6000' && Number(de.vat[0].rate) === 19 && !de.note && none.total_gross === '6000' && Number(none.vat[0].rate) === 19, 'reverse charge: the same country, or no number: the gross price, VAT inside');
+    ok(await failure(() => RB.D.order({ to: rs.did, lines: [{ entry: 'call30', qty: 1 }], buyer: { vat_id: 'FR40303265046' } })) === 'market_order', 'reverse charge: a number failing its check digit: refused on the buyer\'s device');
+    const forged = '0123456789abcdef';
+    await RS.D.take({ from: rb.did, name: 'rc-buyer', label: 'sigelo-order/0', content: { typ: 'order', id: forged, lines: [{ entry: 'call30', qty: 1 }], settle: 'prepay', listing: null, buyer: { name: 'X', vat_id: 'FR40303265046' } } }); await W.pump();
+    ok(!RS.D.read().deals[forged], 'reverse charge: and at the seller (an order sent around the check gets no invoice)');
+  }
   rmSync(wdir, { recursive: true, force: true });
 }
 
@@ -347,7 +417,7 @@ try {
   ok(mode === 0o600, `deals.json 0600 (${mode.toString(8)})`);
 
   // ---- 1. goods, prepay, paid by the Stripe webhook
-  const o1 = await B.D.order({ to: seller.did, lines: [{ entry: 'coffee', qty: 2, title: 'Coffee, roasted, 1 kg', gross: '1890', vat_rate: 7 }], settle: 'prepay', buyer: { name: 'Bob', address: { street: 'Main St 1', city: 'Berlin', zip: '10115' }, vat_id: 'DE999999999', peppol: '9930:DE999999999' } });
+  const o1 = await B.D.order({ to: seller.did, lines: [{ entry: 'coffee', qty: 2, title: 'Coffee, roasted, 1 kg', gross: '1890', vat_rate: 7 }], settle: 'prepay', buyer: { name: 'Bob', address: { street: 'Main St 1', city: 'Berlin', zip: '10115' }, vat_id: 'DE136695976', peppol: '9930:DE999999999' } });
   ok(o1.state === 'draft_order' && o1.total_gross === '3780' && lineOf(B, o1.id, /^Order: 2 × Coffee, roasted, 1 kg · 37\.80/), 'the buyer\'s draft: lines, total 37.80, not sent', JSON.stringify(B.lines));
   await B.D.confirm(o1.id);
   ok(await failure(() => B.D.confirm(o1.id)) === 'market_state', 'confirmed once');

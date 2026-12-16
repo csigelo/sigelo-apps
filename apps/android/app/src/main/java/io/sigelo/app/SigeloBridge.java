@@ -49,8 +49,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -137,13 +140,20 @@ import javax.net.ssl.SSLSocketFactory;
  *          name}], distributor, endpoint, p256dh, auth}; builtin is PushClient's stream to push.sigelo.ai, app the user's
  *          push app; anything else refused "push". Its events, no id: {ev:"push", …the same} when the push app or PushClient
  *          says something new, {ev:"wake"} at a push wake: the page's carrier logs in at once (carrier.wake({now: true})).
+ *   page          the page's own state: {frozen?: boolean} its document's freeze or resume (Chromium freezes a hidden page after
+ *          a minute, five before M143: a push wake then shows here at once), {woke?: true} it took a push wake (else shown
+ *          here after WAKE_ACK_MS), {ring?: boolean} this device rings for calls, {relays?: [https bases]} where a wake shown
+ *          here is answered (UnifiedPush.answer). Refused "page".
+ *   notify-check  Settings → Notifications → Check (NotifyCheck): {test?: true, relay?: true} → what Android and the push paths say,
+ *          the last wake and where it went, the page's freezes, the tests (a native notification in 30 s; the relay's test wake).
  *   big-keep, big-url, mic, app-settings   voice messages (BigFiles): a recording kept as a file to send, a landed one
  *          to play, RECORD_AUDIO asked at the first (refused mic_permission, remembered), the app's settings page.
  *   call, call-speaker, call-ring   a voice call's audio (CallService: the foreground service of type microphone and its
  *          ongoing-call notification, audio mode, focus, earpiece or speaker, the proximity lock; the ring of a call coming
  *          while the app runs); {on, name?}, booleans only, a name of 1 to NOTE_MAX characters. Its event, no id:
  *          {ev:"hangup"} (the notification's Hang up): the page ends the live call; {ev:"network"} (the default network changed
- *          during a call): the caller restarts ICE.
+ *          during a call): the caller restarts ICE. {ev:"network"} also from MainActivity at every change or loss of the
+ *          default network (and to the receiver's page): the page pings its relay session and goes on with paused transfers.
  *   The shell's own event, no id: {ev:"open", tag} when one of our notifications is tapped (MainActivity
  *          onNewIntent; at a start by the tap, kept until the page's port is open, then posted once).
  *   pip, pip-rect   picture in picture for the page's player (MainActivity.pip): {on, playing?, w?, h?, enter?} → {supported}: on
@@ -163,6 +173,12 @@ import javax.net.ssl.SSLSocketFactory;
  *          its copy (HeldShare, made as the intent arrived) is whole. share-take {profile} → {text} | as big-pick plus type
  *          (the copy a doc of that profile, BigFiles.held: sent as a photo taken is); the share is gone from here then.
  *          share-drop: gone, its copy deleted (the page's Cancel). Nothing shared: refused "share".
+ *   receiver    the receiver and its handoff (Receiver.java; design/push.md §8): the activity's page {allow}, {start, profile,
+ *          identity?, gen?}, {stop} (answered once no receiver runs), {test}, {} (the state); the receiver's page {hello}, {up, why?},
+ *          {down}, {took}, {released}. Its event, no id: {ev:"handoff", to: "receiver" | "main", gen?} (gen: to "receiver" only, the
+ *          handoff's generation; a start naming another is refused as stale). Refused "receiver".
+ *   The receiver's page (Receiver.java) has a bridge of its own, made with no activity: only RECEIVER_OPS reach it (the network,
+ *          the keystore without the screen lock, notifications, the ring, page, receiver); anything else is refused "receiver".
  *   share-out   the reverse (the page's Share… on a message): {text} (1 to SHARE_OUT_MAX characters) or {profile, doc, name}
  *          (a file big-keep kept) through the system's share sheet; a file as its PhotoProvider URI, read granted to the app
  *          chosen only. Refused "share" (a bad text, a doc not kept here), "file" (unknown doc), "open" (no app takes it).
@@ -181,10 +197,12 @@ public final class SigeloBridge {
     private static final int HTTP_MAX = 1 << 20, CHUNK = 16384, TIMEOUT_MS = 20000, MAX_STREAMS = 16, AUTH_SECONDS = 300;
     private static final Pattern IPV4 = Pattern.compile("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$");
     private static final Pattern HOSTNAME = Pattern.compile("^[A-Za-z0-9.-]{1,253}$");
+    /** A relay's HTTP base the page names for push answers (page {relays}): https, a host name, a port at most. */
+    static final Pattern RELAY_BASE = Pattern.compile("^https://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$");
     /** The page's background for the system bars: #rrggbb, opaque. */
     private static final Pattern COLOUR = Pattern.compile("^#[0-9a-fA-F]{6}$");
     /** A notification's tag: what it is about (a chat, a group, a payment request), given back when it is tapped. */
-    static final Pattern TAG = Pattern.compile("^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$");
+    static final Pattern TAG = Pattern.compile("^(chat|group|pay):[A-Za-z0-9:._-]{1,200}(#[a-z2-7]{6})?$");
     /**
      * The messages channel: high importance, so a message shows over another app and sounds as the phone allows. A new id
      * because Android never raises a channel's importance once made; the first one ("messages", default importance) is
@@ -199,7 +217,13 @@ public final class SigeloBridge {
     /** The app lock's choices: minutes away before the screen lock is asked again at a return. */
     static final int[] LOCK_AFTER = {1, 5, 15, 60};
 
+    /** The activity whose page this is; null: the receiver's page (Receiver.java), which has no window. */
     private final MainActivity activity;
+    private final Context ctx;
+    /** The receiver's page: only RECEIVER_OPS. */
+    final boolean receiver;
+    /** What the receiver's page may ask (Receiver.java): the relay's network, its key, its notifications and ring, its state. */
+    static final List<String> RECEIVER_OPS = Collections.unmodifiableList(Arrays.asList("https", "tls", "write", "close", "seal", "open", "notify", "call-ring", "page", "receiver"));
     private final WebView web;
     private final SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -218,8 +242,26 @@ public final class SigeloBridge {
     final BigFiles big;
     private WebMessagePort port;   // the main thread's: the page's current port
     private String pendingOpen;    // the main thread's: a tapped notification's tag waiting for the page's port
+    private JSONObject pendingCall; // the main thread's: a ring's Answer waiting for the page's port ({ev:"call-action"})
     /** The main thread's: the activity resumed (MainActivity onResume to onPause), told to the page as {ev:"foreground", on}. */
     private boolean front;
+    /**
+     * A push wake the page must answer (op "page" {woke: true}) within WAKE_ACK_MS, else the native "New activity" shows. Chromium
+     * freezes a hidden page that plays no sound about a minute after it was hidden (blink PageSchedulerImpl, kStopInBackground,
+     * on by default on Android): timers, storage and the port's messages all wait until it is shown again, so the page neither
+     * fetches nor notifies. design/push.md "2026-12-13 investigation".
+     */
+    static final long WAKE_ACK_MS = 5_000L;
+    private final Runnable wakeUntaken;
+    /**
+     * The main thread's: the wakes the page was told of and has not answered yet (wakeUntaken shows one, answers each), at most
+     * TOLD_MAX. Kept each: a second wake (the relay's test, Check) before the answer replaced the first, whose token was never
+     * answered (design/push.md §7.6).
+     */
+    private final List<WebPush.Wake> told = new ArrayList<>();
+    private static final int TOLD_MAX = 8;
+    /** The main thread's: the page said it is frozen (its document's freeze event; op "page" {frozen}), and not resumed since. */
+    private boolean frozen;
     /** The main thread's: a share waiting for the page (text, or a file copied when it arrived), its event, the latest share's number. */
     private String shareText;
     private HeldShare shareFile;
@@ -231,11 +273,32 @@ public final class SigeloBridge {
     static final int SHARE_OUT_MAX = 100_000;
 
     SigeloBridge(MainActivity activity, WebView web) {
+        this(activity, activity, web);
+    }
+
+    /** The receiver's page's (Receiver.java): no activity, no big files, never StayConnected.page. */
+    SigeloBridge(Context c, WebView web) {
+        this(null, c.getApplicationContext(), web);
+    }
+
+    private SigeloBridge(MainActivity activity, Context ctx, WebView web) {
         this.activity = activity;
+        this.ctx = ctx;
+        this.receiver = activity == null;
         this.web = web;
-        this.prefs = activity.getSharedPreferences("sigelo", Context.MODE_PRIVATE);
-        this.big = new BigFiles(activity, prefs);
-        StayConnected.page = this;
+        this.prefs = ctx.getSharedPreferences("sigelo", Context.MODE_PRIVATE);
+        this.big = activity == null ? null : new BigFiles(activity, prefs);
+        this.wakeUntaken = () -> {
+            if (told.isEmpty()) return;
+            List<WebPush.Wake> all = new ArrayList<>(told);
+            told.clear();
+            // One notification, by the most telling kind (a call, then a message, then the latest); every token answered.
+            WebPush.Wake show = all.get(all.size() - 1);
+            for (WebPush.Wake w : all) if (rank(w.kind) > rank(show.kind)) show = w;
+            UnifiedPush.untaken(ctx, show);
+            for (WebPush.Wake w : all) if (w != show) UnifiedPush.answer(ctx, w);
+        };
+        if (activity != null) StayConnected.page = this;
     }
 
     /** A refusal the page reads as {check, message}. */
@@ -277,7 +340,7 @@ public final class SigeloBridge {
 
     private String version() {
         try {
-            return activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+            return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
         } catch (PackageManager.NameNotFoundException e) {
             return "";
         }
@@ -287,10 +350,11 @@ public final class SigeloBridge {
     private void openPort() {
         String url = web.getUrl();
         if (url == null || !MainActivity.ours(Uri.parse(url))) return;
-        // A page before this one (a reload): its call ended with it, so its ring and the call's audio stop too.
-        if (port != null) {
+        // A page before this one (a reload): its call ended with it, so its ring and the call's audio stop too (the receiver's
+        // page has neither). A ring the receiver's page rang is not this page's: it sounds on.
+        if (port != null && activity != null) {
             try {
-                CallService.ring(activity, false, null);
+                if (!CallService.ringingForReceiver()) CallService.ring(activity, false, null);
                 CallService.call(activity, false, null);
             } catch (Refused e) {
                 // nothing on
@@ -301,6 +365,7 @@ public final class SigeloBridge {
         WebMessagePort[] ch = web.createWebMessageChannel();
         final WebMessagePort mine = ch[0];
         port = mine;
+        frozen = false;   // a page loaded now runs
         mine.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
             @Override
             public void onMessage(WebMessagePort p, WebMessage m) {
@@ -310,6 +375,11 @@ public final class SigeloBridge {
         web.postWebMessage(new WebMessage(PORT_MESSAGE, new WebMessagePort[] {ch[1]}), Uri.parse(MainActivity.ORIGIN));
         // Where the app stands now (in front or not): each page hears it first, then at each change (foreground).
         postFront(mine);
+        // A ring's Answer that opened the app: to the page once its port is open, once.
+        if (pendingCall != null) {
+            post(mine, pendingCall);
+            pendingCall = null;
+        }
         // A start by a tap on a notification: its tag once the page's port is open, once.
         if (pendingOpen != null) {
             String tag = pendingOpen;
@@ -414,6 +484,22 @@ public final class SigeloBridge {
         else answer(to, id, () -> big.held(profile, f).put("type", f.type()).put("id", id));
     }
 
+    /**
+     * A ring's Answer or Decline (MainActivity, CallService, Receiver; main thread): {ev:"call-action", action, id} to the page now,
+     * or (Answer: the activity opened by it) once its port is open. The page accepts or declines that call.
+     */
+    void callAction(String action, String id) {
+        if (!CallService.callId(id) || (!"answer".equals(action) && !"decline".equals(action))) return;
+        JSONObject ev;
+        try {
+            ev = new JSONObject().put("ev", "call-action").put("action", action).put("id", id);
+        } catch (JSONException e) {
+            return;
+        }
+        if (port != null) post(port, ev);
+        else if ("answer".equals(action)) pendingCall = ev;
+    }
+
     /** A notification of ours tapped (MainActivity, main thread): to the page now, or once its port is open. */
     void opened(String tag) {
         if (tag == null || !TAG.matcher(tag).matches()) return;
@@ -442,17 +528,50 @@ public final class SigeloBridge {
             if (relayLock != null && relayLock.isHeld()) relayLock.release();
             relayLock = null;
         }
-        try {
-            CallService.ring(activity, false, null);
-            CallService.call(activity, false, null);
-        } catch (Refused e) {
-            // nothing on
+        // The receiver's page: only a ring of its own (the activity's page's call, if one, is not its). The activity's page: its
+        // own ring and call; a ring the receiver rang sounds on (the app swiped away while it rings: the call still rings).
+        if (activity == null) {
+            if (CallService.ringingForReceiver()) CallService.ring(ctx, false, null);
+        } else {
+            try {
+                if (!CallService.ringingForReceiver()) CallService.ring(activity, false, null);
+                CallService.call(activity, false, null);
+            } catch (Refused e) {
+                // nothing on
+            }
+            MediaPlayback.stop(activity);
         }
-        MediaPlayback.stop(activity);
         if (StayConnected.page == this) StayConnected.page = null;
         closePort();
-        big.close();
+        if (big != null) big.close();
         io.shutdownNow();
+    }
+
+    /**
+     * The receiver's handoff (Receiver, main thread): {ev:"handoff", to} to this page, to "receiver" (the activity's page: log out,
+     * commit, op receiver {start}) or "main" (the receiver's: log out, commit, op receiver {released}; the activity's: log in
+     * again). → false: no page to tell.
+     */
+    boolean handoff(String to) {
+        return handoff(to, -1);
+    }
+
+    /** As handoff(to), with the handoff's generation (gen ≥ 0: Receiver.gen, named again by the op receiver {start} that answers it). */
+    boolean handoff(String to, int gen) {
+        if (port == null) return false;
+        try {
+            JSONObject o = new JSONObject().put("ev", "handoff").put("to", to);
+            if (gen >= 0) o.put("gen", gen);
+            post(port, o);
+        } catch (JSONException e) {
+            return false;
+        }
+        return true;
+    }
+
+    /** The page parked (Receiver: no handover within Receiver.GIVE_MS): its port and streams closed, its relay sessions with them. */
+    void park() {
+        closePort();
     }
 
     /** One message to the page, in order, on the main thread; dropped once that page is gone. */
@@ -516,6 +635,10 @@ public final class SigeloBridge {
         }
         final String op = m.optString("op");
         final int id = m.optInt("id", -1);
+        if (receiver && !RECEIVER_OPS.contains(op)) {
+            fail(to, id, "receiver", op + ": not in the receiver's page");
+            return;
+        }
         switch (op) {
             case "https":
                 answer(to, id, () -> https(m).put("id", id));
@@ -735,6 +858,35 @@ public final class SigeloBridge {
             case "call-ringback":
                 callOp(to, id, m, op);
                 break;
+            case "page":
+                page(to, id, m);
+                break;
+            case "receiver":
+                Receiver.op(ctx, this, m, new Receiver.Answer() {
+                    @Override
+                    public void ok(JSONObject o) {
+                        try {
+                            post(to, o.put("id", id));
+                        } catch (JSONException e) {
+                            fail(to, id, "receiver", "no answer");
+                        }
+                    }
+
+                    @Override
+                    public void no(String why) {
+                        fail(to, id, "receiver", why);
+                    }
+                });
+                break;
+            case "notify-check":
+                try {
+                    post(to, NotifyCheck.op(activity, m).put("id", id));
+                } catch (Refused e) {
+                    fail(to, id, e.check, e.getMessage());
+                } catch (JSONException e) {
+                    fail(to, id, "notify-check", "no answer");
+                }
+                break;
             case "back":
                 // Would Back leave the app from here (boot.mjs watchBack, ui.js sigeloBackRoot): only then the system's
                 // predictive Back (MainActivity.syncBack). A boolean only; anything else is read as false (the page keeps Back).
@@ -931,12 +1083,17 @@ public final class SigeloBridge {
             fail(to, id, "call", "name: 1 to " + NOTE_MAX + " characters");
             return;
         }
+        Object call = m.opt("call");
+        if (m.has("call") && !(call instanceof String && CallService.callId((String) call))) {
+            fail(to, id, "call", "call: the call's id, 32 hex");
+            return;
+        }
         try {
             JSONObject r = ok(id);
             if (op.equals("call")) CallService.call(activity, on, name);
             else if (op.equals("call-speaker")) CallService.speaker(activity, on);
             else if (op.equals("call-ringback")) r.put("sound", CallService.ringback(activity, on));
-            else r.put("busy", CallService.ring(activity, on, name));
+            else r.put("busy", CallService.ring(ctx, on, name, call instanceof String ? (String) call : null, receiver));
             post(to, r);
         } catch (Refused e) {
             fail(to, id, e.check, e.getMessage());
@@ -948,7 +1105,10 @@ public final class SigeloBridge {
         }
     }
 
-    /** The default network changed during a call (CallService, main thread): {ev:"network"}; the caller restarts ICE. */
+    /**
+     * The default network changed or went (MainActivity always, CallService during a call, Receiver for its page; main
+     * thread): {ev:"network"}; the page checks its relay session, a live call restarts ICE, a paused transfer goes on.
+     */
     void network() {
         if (port == null) return;
         try {
@@ -1084,15 +1244,59 @@ public final class SigeloBridge {
         }
     }
 
-    /** A push wake (UnifiedPush, main thread): {ev:"wake"} to the page, whose carrier logs in at once. → false: no page to tell. */
-    boolean wake() {
+    /**
+     * A push wake (UnifiedPush, main thread): {ev:"wake"} to the page, whose carrier logs in at once. → false: no page to tell, or
+     * the page is frozen (it gets the wake when it runs again): the caller shows "New activity" now. True: the page must answer
+     * within WAKE_ACK_MS (op "page" {woke: true}), else "New activity" all the same (a page frozen without saying so).
+     */
+    boolean wake(WebPush.Wake w) {
         if (port == null) return false;
         try {
             post(port, new JSONObject().put("ev", "wake"));
-            return true;
         } catch (JSONException e) {
             return false;
         }
+        if (frozen) return false;
+        if (told.size() >= TOLD_MAX) told.remove(0);
+        told.add(w);
+        main.removeCallbacks(wakeUntaken);
+        main.postDelayed(wakeUntaken, WAKE_ACK_MS);
+        return true;
+    }
+
+    /** A wake's kind by what its notification says: a call's ring, "New message", "New activity". */
+    private static int rank(char kind) {
+        return kind == 'c' ? 2 : kind == 'm' ? 1 : 0;
+    }
+
+    /**
+     * page {frozen?: boolean, woke?: true} (main thread): the page's own state. frozen: its document's freeze (true) or resume
+     * (false) event; woke: it took a push wake (the fallback "New activity" is not needed). Anything else refused "page".
+     */
+    private void page(WebMessagePort to, int id, JSONObject m) {
+        Object f = m.opt("frozen"), r = m.opt("ring");
+        JSONArray relays = m.has("relays") ? m.optJSONArray("relays") : null;
+        boolean relaysOk = !m.has("relays") || (relays != null && relays.length() <= UnifiedPush.RELAYS_MAX);
+        for (int i = 0; relaysOk && relays != null && i < relays.length(); i++) {
+            Object u = relays.opt(i);
+            relaysOk = u instanceof String && RELAY_BASE.matcher((String) u).matches();
+        }
+        if ((m.has("frozen") && !(f instanceof Boolean)) || (m.has("woke") && !Boolean.TRUE.equals(m.opt("woke"))) || (m.has("ring") && !(r instanceof Boolean)) || !relaysOk) {
+            fail(to, id, "page", "frozen, ring: true or false; woke: true; relays: up to " + UnifiedPush.RELAYS_MAX + " https:// bases");
+            return;
+        }
+        if (r instanceof Boolean) prefs.edit().putBoolean(UnifiedPush.RING, (Boolean) r).apply();
+        if (relays != null) prefs.edit().putString(UnifiedPush.RELAYS, relays.toString()).apply();
+        if (f instanceof Boolean) {
+            frozen = (Boolean) f;
+            NotifyCheck.frozen(ctx, frozen);
+        }
+        if (m.has("woke")) {
+            told.clear();
+            main.removeCallbacks(wakeUntaken);
+            NotifyCheck.wakeTo(ctx, receiver ? "receiver" : "page");
+        }
+        post(to, ok(id));
     }
 
     /** The push app's answer or PushClient's new state (UnifiedPush.tell, main thread): {ev:"push", …the state} to the page. */
@@ -1124,6 +1328,13 @@ public final class SigeloBridge {
         return channelImportance(c) == NotificationManager.IMPORTANCE_NONE;
     }
 
+    /** Notifications reach the user (MainActivity.notificationsAllowed, for any context): the permission, the app's switch, the messages channel not off. */
+    static boolean notificationsAllowed(Context c) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        boolean granted = Build.VERSION.SDK_INT < 33 || c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+        return granted && nm != null && nm.areNotificationsEnabled() && !channelOff(c);
+    }
+
     /** A string field of 1 to NOTE_MAX characters, else null. */
     private static String line(JSONObject m, String k) {
         Object v = m.opt(k);
@@ -1131,9 +1342,13 @@ public final class SigeloBridge {
     }
 
     private void notification(WebMessagePort to, int id, JSONObject m) {
-        NotificationManager nm = activity.getSystemService(NotificationManager.class);
+        NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) {
             fail(to, id, "notify", "no notifications on this phone");
+            return;
+        }
+        if (m.optBoolean("ask", false) && activity == null) {
+            fail(to, id, "receiver", "ask: only from the activity's page");
             return;
         }
         if (m.optBoolean("ask", false)) {
@@ -1147,7 +1362,7 @@ public final class SigeloBridge {
             return;
         }
         if (m.optBoolean("wake", false)) {
-            if (UnifiedPush.newActivity(activity)) post(to, ok(id));
+            if (UnifiedPush.newActivity(ctx)) post(to, ok(id));
             else fail(to, id, "notify_permission", "notifications are not allowed for this app");
             return;
         }
@@ -1171,22 +1386,24 @@ public final class SigeloBridge {
             fail(to, id, "notify", "title and text: 1 to " + NOTE_MAX + " characters");
             return;
         }
-        if (!activity.notificationsAllowed()) {
+        if (!notificationsAllowed(ctx)) {
             fail(to, id, "notify_permission", "notifications are not allowed for this app");
             return;
         }
-        channel(activity);
+        channel(ctx);
         // The lock screen's version: no name, no line of the page's.
-        Notification shown = new Notification.Builder(activity, CHANNEL)
+        Notification shown = new Notification.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentTitle(activity.getString(R.string.app_name))
-                .setContentText(activity.getString(R.string.notify_public))
+                .setContentTitle(ctx.getString(R.string.app_name))
+                .setContentText(ctx.getString(R.string.notify_public))
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .build();
-        Intent open = new Intent(activity, MainActivity.class).setAction(OPEN).putExtra(EXTRA_OPEN, tag)
+        // The tag as the Intent's data too: two tags whose hashCode is the same (the request code) would otherwise be one
+        // PendingIntent (extras do not tell Intents apart), the older notification opening the newer chat.
+        Intent open = new Intent(ctx, MainActivity.class).setAction(OPEN).setData(Uri.fromParts("sigelo", tag, null)).putExtra(EXTRA_OPEN, tag)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent tap = PendingIntent.getActivity(activity, tag.hashCode(), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification n = new Notification.Builder(activity, CHANNEL)
+        PendingIntent tap = PendingIntent.getActivity(ctx, tag.hashCode(), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification n = new Notification.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
                 .setContentTitle(title)
                 .setContentText(text)
@@ -1379,7 +1596,7 @@ public final class SigeloBridge {
     private synchronized void holdForData() {
         PowerManager.WakeLock w = relayLock;
         if (w == null) {
-            PowerManager pm = activity.getSystemService(PowerManager.class);
+            PowerManager pm = ctx.getSystemService(PowerManager.class);
             if (pm == null) return;
             w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sigelo:relay");
             w.setReferenceCounted(false);
@@ -1598,7 +1815,9 @@ public final class SigeloBridge {
                     fail(to, id, "cancelled", "the screen lock was not confirmed");
                     return;
                 }
-                main.post(() -> activity.confirmCredential(() -> keystore(to, id, m, sealing, true),
+                // The receiver's page has no window to ask it in: refused, and the push path's notification stays.
+                if (activity == null) fail(to, id, "locked", "the key needs the screen lock, which the receiver cannot ask");
+                else main.post(() -> activity.confirmCredential(() -> keystore(to, id, m, sealing, true),
                         () -> fail(to, id, "cancelled", "the screen lock was not confirmed")));
             } catch (KeyPermanentlyInvalidatedException e) {
                 fail(to, id, "sealed", "the key was invalidated (the screen lock was removed or changed): import the identity again, or restore it from your 25 words");

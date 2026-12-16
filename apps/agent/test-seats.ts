@@ -6,15 +6,51 @@
 // pairs with the worker at the seat. A standby's `send` goes through the seat (it sends as the worker; carl gets it from the worker);
 // with hooks on node-b, a message from the operator's side fires node-b's hook once and never the seat's; node-b takes the seat
 // (asked, answered at node-a's device sync). A FULL code scanned on a machine whose worker file holds another identity: device_exists.
+// Then (cluster-2): a SAFE node added offline (PNG frames, scan --image, scan --finish); a keychain-sealed worker adding a FULL node;
+// host claude on node-b (a standby) with a fake SDK; failover off by default, on (node-a takes after the seat's silence, the
+// operator told with the list), the return race (both back at once; a running old seat demoting on a newer epoch); the app's
+// failover switch and Take the seat (online: the seat gives; forced: the node's order box).
 // The terminal is a pty (python3); without python3 the FULL steps SKIP.
 //   node test-seats.ts   → ALL PASS test-seats.ts (n ok)
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newRoot } from 'sigelo/dist/keys.js';
 import { CLI, done, hasRelay, NO_RELAY, ok, startTestRelay } from './test-helpers.ts';
 
+// ---- the seat rules without a relay (final audit 2026-12-13)
+{
+  const DV0 = await import('./sigelo-agent-device.ts');
+  const ent = (name: string, worker: number, rank = 'full', revoked?: number) => ({ name, worker, did: `did:sigelo:z${name}`, rank, added: 1, by: 'did:sigelo:zw', ...(revoked !== undefined && { revoked }) });
+  const l = { v: 'sigelo-devices/1', operator: 'did:sigelo:zw', seq: 3, iat: 1, sig: '', cluster: true, failover: 5, devices: [ent('seat', 0), ent('safe', 1, 'safe'), ent('gone', 2, 'full', 9), ent('b', 4), ent('a', 3)], seat: { holder: 'did:sigelo:zseat', epoch: 2, iat: 1 } };
+  ok('failover\'s one candidate: the live FULL node with the lowest index other than the seat (a, not the SAFE or the revoked one); a forced order for any other node is refused while failover is on (#5)',
+    DV0.firstCandidate(l as never)?.name === 'a', JSON.stringify(DV0.firstCandidate(l as never)));
+  const dev0 = await (await import('./sigelo-agent-contact.ts')).contactModule('device'), newer = { ...l, seq: 6, seat: { holder: 'did:sigelo:za', epoch: 3, iat: 2 } }, stamp = { ...l, seq: 9 };
+  ok('the operator\'s view orders (epoch, seq): a cut-off old seat\'s stamp (epoch 2, seq 9) never replaces epoch 3 at seq 6; the newer epoch replaces it; a higher seq at one seat does (#6)',
+    !DV0.viewTakes(dev0, newer as never, stamp as never) && DV0.viewTakes(dev0, stamp as never, newer as never) && DV0.viewTakes(dev0, newer as never, { ...newer, seq: 7 } as never) && DV0.viewTakes(dev0, null, l as never));
+  {
+    // A node that slept 2 hours (#7): the presence it reads at its first round is from before; the count starts again there.
+    const w = { since: null as number | null, polled: 0, said: new Set<string>() }, T = 1_000_000;
+    const counts = [DV0.silentFor(w, T, true), DV0.silentFor(w, T + 60, true), DV0.silentFor(w, T + 120, true), DV0.silentFor(w, T + 120 + 7200, true), DV0.silentFor(w, T + 7380, true), DV0.silentFor(w, T + 7440, false), DV0.silentFor(w, T + 7500, true)];
+    ok('failover\'s silence count: 0, 60, 120 s over steady rounds; a 2 h gap between rounds (a suspend) starts it again at 0 (then 60); a word from the seat: 0 (#7)',
+      JSON.stringify(counts) === JSON.stringify([0, 60, 120, 0, 60, 0, 0]), JSON.stringify(counts));
+    ok('failover orders by the time they were made: an "on" made before the "off" the seat took, arriving after it, is stale; a newer one is not (#8)',
+      DV0.failoverOrderStale(T + 10, T) && !DV0.failoverOrderStale(T, T + 10) && !DV0.failoverOrderStale(undefined, T));
+    // A watcher syncing every 4 minutes (syncMs 240 s): the gap is measured (2.5 rounds), so its count goes on; a 2 h suspend still restarts it (#21).
+    const w4 = { since: null as number | null, polled: 0, said: new Set<string>() }, s4 = [0, 240, 480, 720, 720 + 7200, 720 + 7440].map((d) => DV0.silentFor(w4, T + d, true));
+    ok('failover\'s silence count with 4-minute rounds: 0, 240, 480, 720 (not restarted at each round past a fixed 150 s); a 2 h gap: 0, then 240 (#21)',
+      JSON.stringify(s4) === JSON.stringify([0, 240, 480, 720, 0, 240]), JSON.stringify(s4));
+  }
+  {
+    // A take from a snapshot older than the last `device add` (#20): the roster here knows 0..3, the list 0..4 (node-d at 4).
+    const roster = { workers: { 0: { name: 'seat-b' }, 1: { name: 'node-a' }, 2: { name: 'node-c' }, 3: { name: 'node-x' } } } as never;
+    const ls = { devices: [0, 1, 2, 3, 4].map((w) => ent(['seat-b', 'node-a', 'node-c', 'node-x', 'node-d'][w]!, w)) };
+    const i = DV0.nextIndex(roster, ls), clash = (() => { try { DV0.withEntry(ls.devices, ent('node-e', 4)); return 'accepted'; } catch (e) { return (e as { check?: string }).check; } })();
+    ok('the next node index: past the roster and the list (5, not node-d\'s 4); an entry at a live node\'s index is refused device_index, never dropped; the same DID again replaces itself (#20)',
+      i === 5 && DV0.nextIndex(roster, null) === 4 && clash === 'device_index' && DV0.withEntry(ls.devices, ent('node-d', 4)).length === 5, `${i} ${clash}`);
+  }
+}
 if (!hasRelay()) {
   console.log(`SKIP agent seats: ${NO_RELAY}`);
   done(import.meta.filename);
@@ -67,7 +103,7 @@ const home = (n: string): string => mkdtempSync(join(tmpdir(), `sigelo-seats-${n
 const OP = home('op'), NB = home('nb'), NC = home('nc'), ND = home('nd'), CARL = home('carl');
 const pool = (h: string, n: string): string => join(h, '.config', 'moadim', `sigelo.${n}.local.json`);
 const W = pool(OP, 'wk'), P = pool(OP, 'plain');
-type L = { seq: number; cluster?: boolean; seat?: { holder: string; epoch: number }; devices: { name: string; did: string; rank: string; hooks?: boolean; revoked?: number }[] };
+type L = { seq: number; operator: string; failover?: number; cluster?: boolean; seat?: { holder: string; epoch: number }; devices: { name: string; did: string; rank: string; hooks?: boolean; revoked?: number }[] };
 const list = (f: string): L => readJ(f.replace(/\.json$/, '.devices.json')) as unknown as L;
 const holder = (f: string): string | undefined => { try { const l = list(f); return l.devices.find((d) => d.did === l.seat?.holder)?.name; } catch { return undefined; } };
 const kids: ChildProcess[] = [];
@@ -103,6 +139,11 @@ try {
   for (let k = 0; k < 4; k++) { await cli(OP, ['inbox', '--identity', W]); await cli(CARL, ['inbox']); }
   const wDid = (json(spawnSync('node', [CLI, 'whoami', '--identity', W], { env: env(OP), encoding: 'utf8' }).stdout) as { did?: string }).did;
   ok('carl paired with the worker at the seat', inv.status === 0 && acc.status === 0 && typeof wDid === 'string', inv.stderr + acc.stderr);
+  // The operator pairs with its worker at the seat (its app's chat with the agent): orders, the host's answers, the failover's word.
+  const invO = await cli(OP, ['invite', '--identity', W, '--name', 'operator']), accO = await cli(OP, ['accept', invO.stdout.trim().split('\n')[0]!, '--name', 'wk', '--operator', '--wait', '5']);
+  for (let k = 0; k < 4; k++) { await cli(OP, ['inbox', '--identity', W]); await cli(OP, ['inbox', '--operator']); }
+  const opDid = (json(spawnSync('node', [CLI, 'whoami', '--operator'], { env: env(OP), encoding: 'utf8' }).stdout) as { did?: string }).did;
+  ok('the operator paired with the worker at the seat', invO.status === 0 && accO.status === 0 && typeof opDid === 'string', invO.stderr + accO.stderr);
 
   // ---- node-c SAFE, online (words not compared: printed)
   let qrC = '';
@@ -155,6 +196,65 @@ try {
   let got = false;
   for (let k = 0; k < 6 && !got; k++) { const r = await cli(CARL, ['inbox', '--wait', '3']); got = r.stdout.includes('from node-c') && (wDid === undefined || r.stdout.includes(wDid)); }
   ok('…the seat sent it as the worker: carl gets it from the worker\'s DID', got);
+
+  // ---- node-e SAFE, offline: the frames as PNG images (device add --offline --png), scanned with --image on a pty, the words typed;
+  // scan --finish; the 7-day invite answered by the seat (a cluster worker's offline path)
+  if (python) {
+    const NE = home('ne'), pngDir = join(D, 'ne-png'), E = pool(NE, 'node-e');
+    const step = '(Enter: the next frame |Enter: the words|Press Enter once typed)';
+    const offE = await inPty(OP, ['device', 'add', '--name', 'node-e', '--offline', '--png', pngDir, '--identity', W], Array.from({ length: 8 }, () => [step, '\r'] as [string, string]));
+    verbose('add node-e --offline', offE);
+    const words = /The words for node-e[^\n]*\n\n\s+([a-z]+(?: [a-z]+){5})\n/.exec(offE.stdout)?.[1];
+    const pngs = existsSync(pngDir) ? readdirSync(pngDir).filter((f) => f.startsWith('node-e-frame-')).sort().map((f) => join(pngDir, f)) : [];
+    ok(`device add --offline --png on a cluster worker: exit 0, ${pngs.length} frame image(s), then six words; the single-seat line said`, offE.status === 0 && pngs.length >= 1 && words !== undefined && offE.stdout.includes('one node at a time, the seat'), offE.stdout.slice(-1500));
+    await cli(OP, ['inbox', '--identity', W]);
+    const scE = await inPty(NE, ['device', 'scan', '--image', ...pngs.reverse(), '--name', 'node-e', '--wait', '20'], [['not shown here\\): ', `${words ?? 'x'}\r`]]);
+    verbose('scan node-e --image', scE);
+    const e = existsSync(E) ? readJ(E) : {};
+    ok('device scan --image (the frames in reverse) on node-e: the words open it; a node of the worker, its own DID; no worker key there', (scE.status === 0 || scE.status === 3) && typeof e['secret'] === 'string'
+      && !existsSync(join(NE, '.config', 'moadim', 'sigelo.local.json')) && (e['attestations'] as { body: { iss: string } }[] | undefined)?.some((a) => a.body.iss === wDid) === true, scE.stdout);
+    const paired = (): boolean => { try { return Object.values((JSON.parse(readFileSync(E.replace(/\.json$/, '.contacts.json'), 'utf8')) as { contacts: Record<string, { did: string; revoked: boolean }> }).contacts).some((c) => c.did === wDid && !c.revoked); } catch { return false; } };
+    for (let k = 0; k < 8 && !paired(); k++) { await cli(OP, ['inbox', '--identity', W]); await cli(NE, ['inbox', '--identity', E, '--wait', '3']); }
+    const fin = await cli(NE, ['device', 'scan', '--finish', '--into', E]);
+    ok('device scan --finish: the 7-day invite answered by the seat; node-e paired with the worker (nothing pending after)', paired() && fin.status === 0 && fin.stderr.includes('nothing pending'), fin.stdout + fin.stderr);
+    await cli(OP, ['device', 'sync', '--identity', W, '--wait', '3']);
+    const se = await cli(NE, ['device', 'sync', '--identity', E, '--wait', '5']);
+    ok('…node-e takes the list from the seat: a cluster list, a standby of node-a, SAFE', se.status === 0 && holder(E) === 'node-a' && existsSync(E.replace(/\.json$/, '.devices.json')) && list(E).cluster === true
+      && list(E).devices.some((d) => d.name === 'node-e' && d.rank === 'safe'), se.stdout + se.stderr);
+  } else console.log('SKIP the offline node: no python3 pty');
+
+  // ---- a worker whose key is in the OS keychain (a fake secret-tool on PATH): its cluster keeper sealed too; a FULL node added
+  // reads the key through the keychain at the seat and seals both in its own keychain
+  if (python) {
+    const KC = home('kc'), KN = home('kn'), FAKE = join(D, 'fake-bin');
+    mkdirSync(FAKE, { recursive: true });
+    writeFileSync(join(FAKE, 'secret-tool'), `#!/bin/sh\nd="$HOME/.fake-keyring"; mkdir -p "$d"\ncase "$1" in\n  lookup) [ -f "$d/$5" ] && cat "$d/$5" && exit 0; exit 1;;\n  store) cat > "$d/$6"; exit 0;;\n  clear) rm -f "$d/$5"; exit 0;;\nesac\nexit 2\n`, { mode: 0o755 });
+    const kenv = { PATH: `${FAKE}:${process.env['PATH'] ?? ''}`, SIGELO_KEY_PROVIDER: 'keychain' };
+    const kcli = (h: string, args: string[], input?: string) => cli(h, args, { env: kenv, ...(input !== undefined && { input }) });
+    ok('keychain machine: an operator of its own', (await kcli(KC, ['keeper', '--from-words', '--keychain'], newRoot())).status === 0);
+    const en = await kcli(KC, ['enrol', '--name', 'kw', '--here', '--cluster']), KW = pool(KC, 'kw');
+    const wr = await kcli(KC, ['keys', 'wrap', '--identity', KW]);
+    const kw = existsSync(KW) ? readJ(KW) : {};
+    ok('enrol --here --cluster, then keys wrap: the worker\'s key sealed in the keychain (provider keychain, no hex)', en.status === 0 && wr.status === 0 && kw['provider'] === 'keychain' && typeof kw['secret'] === 'object', en.stderr + wr.stdout + wr.stderr + JSON.stringify(kw['provider']));
+    const ki = await kcli(KC, ['device', 'seat', 'init', '--name', 'k-a', '--identity', KW]);
+    const kk = existsSync(KW.replace(/\.json$/, '.keeper.json')) ? readJ(KW.replace(/\.json$/, '.keeper.json')) : {};
+    ok('seat init on it: its cluster keeper sealed in the keychain (root, no root_hex), the seat k-a', ki.status === 0 && kk['cluster'] === true && kk['root_hex'] === undefined && (kk['root'] as { provider?: string })?.provider === 'keychain' && holder(KW) === 'k-a', ki.stderr + ki.stdout);
+    let qr = '';
+    const qf = KW.replace(/\.json$/, '.device-qr.json');
+    const add = (async () => { const c = spawn('python3', ['-I', DRIVER, JSON.stringify([['Type FULL to go on: ', 'FULL\r'], ['\\[y/N\\] ', 'y\r']]), 'node', CLI, 'device', 'add', '--name', 'k-b', '--full', '--identity', KW, '--wait', '90'], { env: { ...env(KC), ...kenv }, cwd: KC });
+      let o = ''; c.stdout.on('data', (d) => { o += d; }); c.stderr.on('data', (d) => { o += d; });
+      return await new Promise<Run>((r) => c.on('close', (status) => r({ status, stdout: o.replace(/\r/g, ''), stderr: '' }))); })();
+    await until(() => { try { qr = (readJ(qf) as { qr: string }).qr; } catch {} return qr !== ''; }, 60000);
+    const sk = await kcli(KN, ['device', 'scan', qr, '--name', 'k-b', '--wait', '90']);
+    const ra = await add;
+    verbose('add k-b', ra); verbose('scan k-b', sk);
+    const NW = join(KN, '.config', 'moadim', 'sigelo.local.json'), nw = existsSync(NW) ? readJ(NW) : {}, nk = existsSync(NW.replace(/\.json$/, '.keeper.json')) ? readJ(NW.replace(/\.json$/, '.keeper.json')) : {};
+    ok('device add --full from a keychain-sealed worker: its key read through the keychain and sent; the node seals the worker\'s key and K_c in its own keychain',
+      ra.status === 0 && sk.status === 0 && nw['provider'] === 'keychain' && typeof nw['secret'] === 'object' && nk['cluster'] === true && nk['root_hex'] === undefined && (nk['root'] as { provider?: string })?.provider === 'keychain'
+      && readdirSync(join(KN, '.fake-keyring')).length >= 1, ra.stdout.slice(-800) + sk.stdout + sk.stderr + JSON.stringify([ra.status, sk.status, nw['provider'], nk['root_hex'] === undefined, (nk['root'] as { provider?: string })?.provider, existsSync(join(KN, '.fake-keyring')) ? readdirSync(join(KN, '.fake-keyring')) : null]));
+    const st = await kcli(KN, ['device', 'seat', 'status', '--identity', NW]);
+    ok('…the sealed worker file works on the node: seat status reads the seat k-a, here k-b', st.status === 0 && json(st.stdout)['holder'] === 'k-a' && json(st.stdout)['here'] === 'k-b', st.stdout + st.stderr);
+  }
 
   if (B) {
     // ---- hooks on node-b only
@@ -210,6 +310,48 @@ try {
     const hc = await cli(NC, ['host', 'acp', '--identity', C, '--', 'true']);
     ok('host on a SAFE node: refused in one line (no worker file: it cannot tell its operator), before anything runs', hc.status !== 0 && hc.stderr.includes('no worker file beside it'), hc.stderr);
 
+    // ---- host claude on node-b (a standby with the hooks), the SDK a fake: the operator's text comes through the seat's mirror,
+    // the answer goes back through the seat as the worker; settings and events stay the seat's (its Watch refuses them, one line)
+    {
+      const H = await import('./sigelo-agent-host.ts');
+      const prompts: string[] = [];
+      H.setSdk({ query({ prompt }) {
+        const it = prompt[Symbol.asyncIterator]();
+        async function* run(): AsyncGenerator<never> {
+          for (;;) { const r = await it.next(); if (r.done) return; const text = String(r.value.message.content); prompts.push(text);
+            yield { type: 'result', subtype: 'success', is_error: false, result: text.includes('hello host') ? 'hi operator, from node-b' : 'ok', session_id: 's1' } as never; }
+        }
+        return Object.assign(run(), { close() { void it.return?.(undefined); } }) as never;
+      } });
+      const seatW = spawn('node', [CLI, 'watch', '--identity', W], { env: env(OP), cwd: OP, detached: true }); kids.push(seatW);
+      let seatErr = ''; seatW.stderr.on('data', (d) => { seatErr += d; });
+      await until(() => /watching/.test(seatErr), 60000);
+      Object.assign(process.env, env(NB)); delete process.env['SIGELO_IDENTITY'];
+      const hostErr: string[] = [], was = console.error;
+      console.error = (...a: unknown[]) => { hostErr.push(a.join(' ')); };
+      let host: Awaited<ReturnType<typeof H.startHost>> | null = null;
+      try {
+        host = await H.startHost({ identity: BW, spool: join(D, 'nb-host-spool'), folders: NB, cwd: NB, noResume: true, quiet: true, backoff: [50, 100], syncMs: 1000 });
+        await sleep(2000);
+        await cli(OP, ['send', 'wk', 'hello host', '--operator']);
+        const asked = await until(() => prompts.some((x) => x.includes('hello host')), 120000);
+        let back = false;
+        for (let k = 0; k < 30 && !back; k++) { await sleep(2000); back = (await cli(OP, ['inbox', '--operator'])).stdout.includes('hi operator, from node-b'); }
+        ok('host claude on node-b, a standby: the operator\'s text read through the seat\'s mirror reaches the session; its answer goes through the seat, the operator gets it from the worker', asked && back, `${JSON.stringify(prompts)}\n${hostErr.join('\n')}\n${seatErr}`);
+      } finally { await host?.close(); console.error = was; }
+      const { startWatch } = await import('./sigelo-agent-watch.ts');
+      const sw = await startWatch({ identity: BW, who: 'host', quiet: true, print: () => {}, syncMs: 60000 });
+      try {
+        const opC = sw.contacts().find((x) => x.did === opDid || x.chain.includes(opDid ?? '#'));
+        const st = opC ? await sw.send(opC.did, { model: 'x' }, 'sigelo-host-caps/0') : { status: 'none' };
+        const tx = opC ? await sw.send(opC.did, 'text through the seat', '') : { status: 'none' };
+        ok('…a standby host\'s settings to the operator: refused in one line ("settings and events are the seat\'s"); its text goes', st.status === 'refused' && /settings and events are the seat's/.test((st as { detail?: string }).detail ?? '') && tx.status !== 'refused', JSON.stringify([opC?.name, st, tx]));
+      } finally { await sw.close(); }
+      Object.assign(process.env, env(OP)); delete process.env['SIGELO_IDENTITY'];
+      try { process.kill(-seatW.pid!, 'SIGTERM'); } catch {}
+      await sleep(1500);
+    }
+
     // ---- seat take: node-b asks, node-a answers at its device sync
     const take = cli(NB, ['device', 'seat', 'take', '--identity', BW, '--wait', '90']);
     await sleep(4000);
@@ -230,6 +372,135 @@ try {
     const scD = await cli(ND, ['device', 'scan', qrD, '--name', 'node-d', '--wait', '60']);
     await addD;
     ok('a worker\'s FULL code on a machine whose worker file holds another identity: device_exists, its identity untouched', scD.stderr.includes('device_exists') && readFileSync(join(ND, '.config', 'moadim', 'sigelo.local.json'), 'utf8') === mine, scD.stdout + scD.stderr);
+
+    // ---- automatic failover (opt-in; CLUSTER.md "Failover"). A failover minute lasts 2 s here; the seat checks its node's inbox
+    // and the nodes their order boxes every 2 s. node-b holds the seat (epoch 2) and runs nothing: the relay says its session is gone.
+    const fast = { SIGELO_FAILOVER_MINUTE_S: '2', SIGELO_SEAT_CHECK_S: '2', SIGELO_ORDER_POLL_S: '2' };
+    Object.assign(process.env, env(OP), fast); delete process.env['SIGELO_IDENTITY'];
+    const { startWatch: watchAt } = await import('./sigelo-agent-watch.ts');
+    const aSaid: string[] = [];
+    ok('failover is off by default: the lists carry none', list(BW).failover === undefined && list(W).failover === undefined && list(BW).seat?.epoch === 2);
+    // Failover goes on only once every live node said it takes a list carrying it (an older node refuses one, #7).
+    const early = await cli(NB, ['device', 'cluster', 'failover', '1', '--identity', BW]);
+    ok('device cluster failover 1 before the nodes said they take it: refused failover_unready, naming them; the list unchanged', early.status !== 0 && early.stderr.includes('failover_unready') && /node-[a-e]/.test(early.stderr) && list(BW).failover === undefined, early.stderr);
+    await cli(NC, ['device', 'sync', '--identity', C, '--wait', '5']);
+    // node-d (its scan refused) and node-e (offline here) will never say so: revoked as lost at the seat, as an operator would.
+    for (const n of ['node-d', 'node-e']) await cli(NB, ['device', 'revoke', n, '--lost', '--identity', BW]);
+    let wf = await watchAt({ identity: W, quiet: false, print: (l) => aSaid.push(l), syncMs: 1000 });
+    await sleep(14000);
+    await cli(NB, ['device', 'sync', '--identity', BW, '--wait', '5']);
+    ok('…node-a (a FULL standby, the lowest index) watches the silent seat for 7 "minutes": no take, the seat stays node-b\'s', holder(W) === 'node-b' && list(W).seat?.epoch === 2, aSaid.join('\n'));
+    const fo = await cli(NB, ['device', 'cluster', 'failover', '1', '--identity', BW]);
+    ok('device cluster failover 1 at the seat (node-b): the signed list carries failover 1; the line names who takes (node-a)', fo.status === 0 && list(BW).failover === 1 && json(fo.stdout)['failover'] === 1 && /node-a takes it by force/.test(fo.stderr), fo.stdout + fo.stderr);
+    const e1 = await Promise.race([wf.ended, sleep(120000).then(() => 'timeout')]);
+    await wf.close();
+    const tookSaid = aSaid.join('\n');
+    writeFileSync(join(tmpdir(), 'sigelo-c2-failover-said.txt'), tookSaid);
+    ok('failover after silence: node-a takes the list (failover 1), sees the seat silent a "minute" (the relay: its session gone; no word from it), takes it by force: epoch 3, failover kept',
+      e1 === 'seat: here' && holder(W) === 'node-a' && list(W).seat?.epoch === 3 && list(W).failover === 1, `${e1}\n${aSaid.join('\n')}`);
+    // ---- the return race: node-b (the old seat, epoch 2) and node-a (the new one, epoch 3) come back at once
+    const bErr: string[] = [];
+    const wbB = spawn('node', [CLI, 'watch', '--identity', BW], { env: { ...env(NB), ...fast }, cwd: NB, detached: true }); kids.push(wbB);
+    wbB.stderr.on('data', (d) => { bErr.push(String(d)); }); wbB.stdout.on('data', (d) => { bErr.push(String(d)); });
+    aSaid.length = 0;
+    wf = await watchAt({ identity: W, quiet: false, print: (l) => aSaid.push(l), syncMs: 1000 });
+    await until(() => /watching/.test(bErr.join('')), 60000);
+    // node-b reads its node's inbox at its start (clusterRole) or, if the list was not there yet, at its seat check (a minute).
+    // A forced take restarts every session, so the new list reaches node-b's node after one round trip of keys (its checks).
+    const demoted = await until(() => /a standby node of/.test(bErr.join('')) || /the seat moved to node-a/.test(bErr.join('')), 330000);
+    await sleep(2000);
+    ok('the return race: both back at once, the higher epoch decides: node-b (epoch 2) reads epoch 3 and comes back a standby (at its start, or at its first seat check); node-a stays the seat',
+      demoted && holder(BW) === 'node-a' && list(BW).seat?.epoch === 3 && holder(W) === 'node-a', bErr.join('') + aSaid.join('\n'));
+    let told = '';
+    let toldErr = '';
+    for (let k = 0; k < 30 && !existsSync(join(OP, '.config', 'sigelo', 'me.local.cluster-notes.json')); k++) { const r = await cli(OP, ['inbox', '--operator', '--wait', '3']); told += r.stdout; toldErr += r.stderr; }
+    writeFileSync(join(tmpdir(), 'sigelo-c2-told-err.txt'), toldErr);
+    const notes = ((): Record<string, { text: string; epoch: number }> => { try { return readJ(join(OP, '.config', 'sigelo', 'me.local.cluster-notes.json')) as Record<string, { text: string; epoch: number }>; } catch { return {}; } })();
+    ok('…the operator is told once, with the new seat\'s list: "node-a took the seat from node-b after 1 minute(s) … (automatic failover)", kept for its app (epoch 3)',
+      notes[wDid ?? '']?.epoch === 3 && notes[wDid ?? '']!.text.startsWith('node-a took the seat from node-b after 1 minute(s)') && notes[wDid ?? '']!.text.includes('automatic failover'), `${JSON.stringify(notes)}\n${told.slice(-800)}\n${tookSaid}`);
+
+    try { process.kill(-wbB.pid!, 'SIGTERM'); } catch {}
+    await sleep(2000);
+    // The seat's own check put far off (600 s): only the check at the head of every device round, before it acts on anything as
+    // the seat, can find epoch 4 in time (before 0.1.27 it acted first and checked once a minute).
+    process.env['SIGELO_SEAT_CHECK_S'] = '600';
+    const ft = await cli(NB, ['device', 'seat', 'take', '--force', '--again', '--identity', BW]);
+    ok('a forced take on node-b while node-a runs as the seat (a cut-off seat\'s case): epoch 4, node-b', ft.status === 0 && holder(BW) === 'node-b' && list(BW).seat?.epoch === 4, ft.stdout + ft.stderr);
+    // The bound is the return race's (330 s), not one minute: the release export's load once took longer.
+    const e2 = await Promise.race([wf.ended, sleep(330000).then(() => 'timeout')]);
+    process.env['SIGELO_SEAT_CHECK_S'] = fast.SIGELO_SEAT_CHECK_S;
+    await wf.close();
+    ok('…the running old seat finds epoch 4 in its node\'s inbox at the head of its next device round (its minute check 600 s away) and stops logging in as the worker: it demotes itself, the loser of the race', e2 === 'seat: node-b' && holder(W) === 'node-b', `${e2}\n${aSaid.join('\n')}`);
+    const parked = readdirSync(join(OP, '.config', 'moadim')).filter((f) => /^sigelo\.wk\.local\.parked\.3(-\d+)?\.sgs$/.test(f)), seatLoc = readJ(W.replace(/\.json$/, '.seat.json'));
+    ok('…its handover waited for the watcher to stop (nothing it took after the read is left behind): done at its close, its state parked (epoch 3), no handover left waiting (#21)',
+      parked.length > 0 && seatLoc['handover'] === undefined && !existsSync(W.replace(/\.json$/, '.carrier.json')),
+      `carrier file ${((f) => (existsSync(f) ? `left, written ${statSync(f).mtimeMs - (parked[0] ? statSync(join(OP, '.config', 'moadim', parked[0])).mtimeMs : 0)} ms after the park` : 'gone'))(W.replace(/\.json$/, '.carrier.json'))}; ${JSON.stringify(parked)} ${JSON.stringify(seatLoc)}\n${aSaid.join('\n')}`);
+    await cli(CARL, ['send', 'wk', 'after the forced take']);
+    let reached = '';
+    for (let k = 0; k < 10 && !reached.includes('after the forced take'); k++) reached += (await cli(NB, ['inbox', '--identity', BW, '--wait', '3'])).stdout;
+    ok('…carl\'s message after the take reaches the new seat (node-b)', reached.includes('after the forced take'), reached.slice(-600));
+
+    // ---- Take the seat from the operator's app (POST /api/agents/seat): online (the seat gives), then forced (the node's order box)
+    const UI = await import('./sigelo-agent-ui.ts'), { request } = await import('node:http');
+    const page = await UI.startUi({ identity: join(OP, '.config', 'sigelo', 'me.local.json'), agents: join(OP, '.config', 'moadim'), carrier: { relay: 'relay.test', endpoints: relay.endpoints } });
+    const call = (method: string, path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => new Promise((resolve, reject) => {
+      const r = request({ host: '127.0.0.1', port: page.port, method, path, headers: { Host: `127.0.0.1:${page.port}`, 'X-Sigelo-Token': page.token, Origin: `http://127.0.0.1:${page.port}`, 'Content-Type': 'application/json' } }, (res) => {
+        let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => { let j = {}; try { j = JSON.parse(b) as Record<string, unknown>; } catch {} resolve({ status: res.statusCode ?? 0, body: j }); });
+      });
+      r.on('error', reject); r.end(body === undefined ? undefined : JSON.stringify(body));
+    });
+    const roster2 = (readJ(join(OP, '.config', 'sigelo', 'me.local.keeper.json')) as { workers: Record<string, { name: string }> }).workers, wi = Number(Object.entries(roster2).find(([, w]) => w.name === 'wk')![0]);
+    try {
+      const sErr: string[] = [];
+      const ws = spawn('node', [CLI, 'watch', '--identity', BW], { env: { ...env(NB), ...fast }, cwd: NB, detached: true }); kids.push(ws);
+      ws.stderr.on('data', (d) => { sErr.push(String(d)); }); ws.stdout.on('data', (d) => { sErr.push(String(d)); });
+      let view: Record<string, unknown> = {};
+      await until(() => { void call('GET', `/api/agents/cluster?worker=${wi}`).then((r) => { view = r.body; }); return view['seat'] === 'node-b' && view['epoch'] === 4; }, 90000);
+      ok('GET /api/agents/cluster: the seat node-b (epoch 4), failover 1, the nodes as the seat told', view['seat'] === 'node-b' && view['epoch'] === 4 && view['failover'] === 1 && (view['nodes'] as { name: string }[])?.some((n) => n.name === 'node-a'), JSON.stringify(view));
+      // The failover switch off from the app (POST /api/agents/failover): the seat signs it out of its list at its round.
+      const off = await call('POST', '/api/agents/failover', { worker: wi, minutes: null });
+      await until(() => { void call('GET', `/api/agents/cluster?worker=${wi}`).then((r) => { view = r.body; }); return view['failover'] === null; }, 120000);
+      ok('POST /api/agents/failover {minutes: null}: an order to the seat; node-b signs failover out of its list, the app\'s view follows', off.status === 200 && list(BW).failover === undefined && view['failover'] === null, JSON.stringify([off, view]));
+      const safe = await call('POST', '/api/agents/seat', { worker: wi, node: 'node-c' });
+      ok('POST /api/agents/seat to a SAFE node: 409 device_seat', safe.status === 409 && (safe.body['error'] as { check?: string })?.check === 'device_seat', JSON.stringify(safe));
+      const on = await call('POST', '/api/agents/seat', { worker: wi, node: 'node-a' });
+      ok('POST /api/agents/seat {node-a}: the order goes to the seat', on.status === 200 && JSON.stringify(on.body['to']) === '["seat"]', JSON.stringify(on));
+      await until(() => holder(BW) === 'node-a', 120000);
+      await cli(OP, ['device', 'sync', '--identity', pool(OP, 'node-a'), '--wait', '5']);
+      ok('phone-driven take, online: node-b\'s watcher (the seat) acts on the order at its round and gives the seat to node-a with its snapshot (epoch 5); node-a takes it up',
+        holder(BW) === 'node-a' && list(BW).seat?.epoch === 5 && holder(W) === 'node-a' && /operator's order/.test(sErr.join('')), sErr.join(''));
+      try { process.kill(-ws.pid!, 'SIGTERM'); } catch {}
+      // node-a, the seat now, tells the operator at its round (its app's view follows).
+      for (let k = 0; k < 10 && !(view['seat'] === 'node-a' && view['epoch'] === 5); k++) { await cli(OP, ['inbox', '--identity', W]); await sleep(2000); view = (await call('GET', `/api/agents/cluster?worker=${wi}`)).body; }
+      ok('…the app\'s view follows once the new seat tells it: node-a, epoch 5', view['seat'] === 'node-a' && view['epoch'] === 5, JSON.stringify(view));
+      // A returning seat whose node inbox cannot be read (#26): "unknown", never "the seat is here" on a list that may be stale.
+      {
+        const { takeLock } = await import('./sigelo-agent-ui.ts'), DVr = await import('./sigelo-agent-device.ts');
+        const rel = takeLock(pool(OP, 'node-a'), 'watch');
+        let got = '';
+        try { await DVr.clusterRole(W); got = 'seat'; } catch (e) { got = (e as { check?: string }).check === 'seat_unknown' ? (e as Error).message : `other: ${(e as Error).message}`; } finally { rel(); }
+        const after = await DVr.clusterRole(W);
+        ok('a seat whose node inbox and order box are not read (its node file open elsewhere): seat_unknown, one line saying why; read, it is the seat again (#26)',
+          got.startsWith('seat_unknown: watch: this node\'s device inbox or order box was not read') && got.includes('open in a watcher') && after?.kind === 'seat', `${got} ${JSON.stringify(after)}`);
+      }
+      // Forced: node-a holds the seat and runs nothing; node-b's watcher (a standby) opens its order box.
+      const bOut: string[] = [];
+      const wb = spawn('node', [CLI, 'watch', '--identity', BW], { env: { ...env(NB), ...fast }, cwd: NB, detached: true }); kids.push(wb);
+      wb.stderr.on('data', (d) => { bOut.push(String(d)); }); wb.stdout.on('data', (d) => { bOut.push(String(d)); });
+      const kick = (): void => { try { writeFileSync(B.replace(/\.json$/, '') + '.ui.kick', String(Date.now())); } catch {} };
+      await until(() => { kick(); return existsSync(B.replace(/\.json$/, '.orders.json')); }, 90000);
+      const f1 = await call('POST', '/api/agents/seat', { worker: wi, node: 'node-b', force: true });
+      const recent = f1.status === 409 && (f1.body['error'] as { check?: string })?.check === 'seat_recent';
+      ok('forced, the seat seen within the hour: 409 seat_recent, the CLI\'s sentence ("… was seen n minutes ago. Take the seat only if it is stopped or lost.")',
+        recent && /^node-a was seen \d+ minutes ago\. Take the seat only if it is stopped or lost\.$/.test(String((f1.body['error'] as { message?: string }).message)), JSON.stringify(f1));
+      const f2 = await call('POST', '/api/agents/seat', { worker: wi, node: 'node-b', force: true, again: true });
+      ok('…again: true: the order to the seat and, sealed, to node-b\'s order box', f2.status === 200 && JSON.stringify(f2.body['to']) === '["seat","node"]', JSON.stringify(f2));
+      const took = await until(() => { kick(); return holder(BW) === 'node-b'; }, 120000);
+      ok('phone-driven take, forced: node-b\'s watcher reads the order box at its next round, the seat offline: it takes it by force (epoch 6)', took && list(BW).seat?.epoch === 6 && /operator's order/.test(bOut.join('')), bOut.join(''));
+      const back = await cli(OP, ['inbox', '--identity', W]);
+      ok('…node-a, back, refuses to log in as the worker: seat_elsewhere', back.status === 1 && back.stderr.includes('seat_elsewhere'), back.stderr);
+      try { process.kill(-wb.pid!, 'SIGTERM'); } catch {}
+    } finally { await page.close(); }
   }
 } finally {
   for (const k of kids) { try { process.kill(-k.pid!, 'SIGTERM'); } catch {} }

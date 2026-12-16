@@ -60,7 +60,7 @@ turns standby and sends what it never passed on, its sessions sealed; the new se
 held.
 
 **No automatic failover.** Two forced takes at one epoch leave two records that nothing merges:
-force only once the old seat is gone.
+force only once the old seat is gone. A cluster worker may opt in (CLUSTER.md).
 
 **The phone as the seat** does a computer seat's work at each sync. It gives the seat when asked,
 and reads its own inbox every 10 minutes for a forced take. Both need its keys unlocked.

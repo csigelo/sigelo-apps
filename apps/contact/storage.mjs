@@ -15,10 +15,7 @@
 // its label and sha256 for a photo, a voice message or a file); by "s" (the sender of this body wrote it) or "r" (its
 // receiver did); at, its time as the author's side keeps it (unix seconds). Matched among that chat's messages of that author
 // by h, the nearest in time within MATCH_S.
-import { quoteHash } from './carrier.mjs';
-import { FILE_LABEL } from './file.mjs';
-import { PHOTO_LABEL } from './photo.mjs';
-import { VOICE_LABEL } from './voice.mjs';
+import { quoteHash, quoteHashes, quoteKey } from './carrier.mjs';
 
 export const BOTH_LABEL = 'sigelo-both/0', AGAIN_LABEL = 'sigelo-again/0';
 export const DEL_MAX = 40, MATCH_S = 30 * 86400;
@@ -47,8 +44,10 @@ export function mediaKind(r) {
 }
 export const emptyMedia = () => Object.fromEntries(MEDIA.map((k) => [k, 0]));
 
-/** What a reply would quote of a record (page.mjs quotedText): a photo, voice message or file by its label and sha256. */
-export const quoted = (r) => { const md = r.photo ?? r.voice ?? r.file; return md && typeof md.sha256 === 'string' && md.sha256 !== '' ? `${r.photo ? PHOTO_LABEL : r.voice ? VOICE_LABEL : FILE_LABEL} ${md.sha256}` : String(r.text ?? ''); };
+/** A record as a quote names it (carrier.mjs quoteKey): a photo, a voice message or a file by its sha256, else its text. */
+export const quoteOf = (r) => { const kind = r.photo ? 'photo' : r.voice ? 'voice' : r.file ? 'file' : null; return { kind, sha256: kind ? r[kind].sha256 : undefined, text: r.text }; };
+/** What a reply would quote of a record (carrier.mjs quoteKey). */
+export const quoted = (r) => quoteKey(quoteOf(r));
 /** A record's time as its author's side keeps it. */
 export const timeOf = (r) => (r.kind === 'in' && int(r.iat) ? r.iat : r.at ?? 0);
 /** A record as the other side (or another device of mine) finds it: { h, by: s (mine) | r (theirs), at }. */
@@ -66,7 +65,7 @@ export function findMsg(recs, did, d, { flip = false } = {}) {
   for (const r of recs) {
     if (r.kind !== kind || r.did !== did) continue;
     const g = Math.abs(timeOf(r) - d.at);
-    if (g > MATCH_S || g >= gap || quoteHash(quoted(r)) !== d.h) continue;
+    if (g > MATCH_S || g >= gap || !quoteHashes(quoteOf(r)).includes(d.h)) continue;
     best = r; gap = g;
   }
   return best;
@@ -87,6 +86,25 @@ export function lastIn(recs, did) {
 export function clearPick(recs, did, v) {
   const m = v.last ? findMsg(recs, did, v.last, { flip: true }) : null;
   return (r) => r.did === did && (r.kind === 'in' ? timeOf(r) <= v.upto : r.kind === 'out' && (m ? r.n <= m.n : v.last ? (r.at ?? 0) <= v.last.at : false));
+}
+
+/**
+ * The free records (sync.mjs storage/free values) that pass a clear for both on to my other devices: what it took (gone, of
+ * chat did) by this seat's times (at, kept on every device) up to just before the first message of that side the clear kept
+ * (one written earlier that came later is kept here: a device must keep it too), and each taken one past that named by
+ * descOf (only, at most max a record). → [val] (none when nothing went).
+ */
+export function clearFrees(recs, did, gone, now, max = DEL_MAX) {
+  if (!gone.length) return [];
+  const set = new Set(gone);
+  const cut = (k) => {
+    const kept = recs.reduce((a, r) => (r.did === did && r.kind === k && !set.has(r) ? Math.min(a, r.at ?? 0) : a), Infinity);
+    return gone.reduce((a, r) => (r.kind === k && (r.at ?? 0) < kept ? Math.max(a, r.at ?? 0) : a), 0);
+  };
+  const upto = cut('in'), own = cut('out'), rest = gone.filter((r) => (r.at ?? 0) > (r.kind === 'out' ? own : upto)), out = [];
+  if (upto > 0 || own > 0) out.push({ chat: did, upto: Math.max(1, upto), own, msgs: true, at: now });
+  for (let i = 0; i < rest.length; i += max) out.push({ chat: did, upto: now, msgs: true, only: rest.slice(i, i + max).map(descOf), at: now });
+  return out;
 }
 
 /** A BOTH_LABEL body from the contact, checked field by field (nothing else kept), or null. Never trusted beyond its shape. */

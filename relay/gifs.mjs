@@ -7,6 +7,8 @@
 //          addresses never leave it, so the app fetches nothing from the provider.
 //   GET /gifs/<id>        the loop (MP4), streamed, at most GIF_MAX bytes
 //   GET /gifs/<id>/still  its still (preview), at most STILL_MAX bytes
+//   GET /gifs/status      → {configured: true | false}: whether this relay has a key (the app shows its search switch only
+//                         then); nothing else said, no brake charged, never 503
 //   Refusals: 503 gifs_off (no RELAY_TENOR_KEY), 429 rate (Retry-After), 400 gifs_query, 404 gifs_unknown,
 //   502 gifs_upstream (the provider failed or sent too much).
 //
@@ -150,6 +152,7 @@ export function gifs({ key = null, clock, stats = null, log = () => {}, upstream
     const now = clock();
     try {
       if (req.method !== 'GET') fail(405, 'gifs_query', `no ${req.method} ${url.pathname}: GET /gifs?q=…, GET /gifs/<id>, GET /gifs/<id>/still`);
+      if (url.pathname === '/gifs/status') return send(200, { configured: Boolean(key) });
       if (!key) fail(503, 'gifs_off', 'GIF search is off on this relay');
       if (url.pathname === '/gifs') return send(200, await search(url, prefix, now));
       const m = /^\/gifs\/([A-Za-z0-9]{1,40})(\/still)?$/.exec(url.pathname);

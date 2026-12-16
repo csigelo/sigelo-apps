@@ -14,7 +14,7 @@
 // (apps/gtk/sigelo-app.js). Allowed only from the page's own origin, http://127.0.0.1:<port> (capabilities/page.json).
 //   → {op:"notify", tag, title, text}   a system notification: title (the name) and text (a generic line) as given,
 //                                       at most 100 characters each, never a message's text; tag chat:|group:|pay: +
-//                                       [A-Za-z0-9:._-]{1,200}; its tap shows the window and opens the tag (open)
+//                                       [A-Za-z0-9:._-]{1,200}, a topic's + #<6 of a-z2-7>; its tap shows the window and opens the tag (open)
 //   → {op:"notify", tag, cancel:true}   that tag's notification withdrawn (where the system lets an app: Linux)
 //   → {op:"copy", text}                 text on the clipboard, plain (1 to COPY_MAX characters)
 //   → {op:"save", name, data}           the bytes (base64) into Downloads, under a free name ← {name, where:"Downloads"}
@@ -24,7 +24,7 @@
 //   → {op:"locale"}                     ← {locale}: the system's, e.g. "pt-BR"
 // The shell runs `globalThis.sigeloDesktop.open("<tag>")` when a notification is tapped.
 
-export const NOTE_TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/;
+export const NOTE_TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}(#[a-z2-7]{6})?$/;
 export const COPY_MAX = 100000;
 export const FILE_MAX = 64 * 2 ** 20;   // ui.js SAVE_MAX: larger files stay where the agent saved them
 const NOTE_KEYS = new Set(['tag', 'title', 'text', 'cancel']);
@@ -49,6 +49,11 @@ export function externalOk(url, origin) {
 
 /** A file's name as the page gives it: 1 to 255 characters, no path, no control character. */
 export const nameOk = (name) => typeof name === 'string' && name.length >= 1 && name.length <= 255 && !/[\\/\p{Cc}]/u.test(name) && name !== '.' && name !== '..';
+
+/** A name the system's opener would run, not show (Windows, macOS, Linux; a trailing dot or space is dropped by Windows): such a
+ *  file is never opened from here, only saved (the shell writes it to its cache, where no download mark makes the system ask). */
+export const RUNS = /\.(exe|com|bat|cmd|scr|pif|cpl|msi|msp|msc|lnk|url|hta|jar|js|jse|vbs|vbe|wsf|wsh|ws|ps1|psm1|psd1|ps1xml|reg|inf|scf|chm|appx|appxbundle|msix|appref-ms|settingcontent-ms|library-ms|searchconnector-ms|application|gadget|diagcab|xll|website|command|tool|terminal|app|pkg|mpkg|workflow|scpt|scptd|applescript|fileloc|webloc|inetloc|desktop|sh|bash|zsh|csh|ksh|fish|run|bin|appimage|py|pyw|pl|rb|php|deb|rpm|flatpakref|snap)$/i;
+export const runs = (name) => RUNS.test(String(name).replace(/[.\s]+$/, ''));
 
 /** Bytes as base64, in chunks (a 64 MiB file through one String.fromCharCode would overflow the stack). */
 export function b64(bytes) {
@@ -97,6 +102,7 @@ export function tauriDesktop(invoke, { origin = globalThis.location?.origin ?? '
     },
     async openFile(name, bytes) {
       if (!nameOk(name) || !(bytes instanceof Uint8Array) || bytes.length > FILE_MAX) throw refused('open', 'This file cannot be opened here.');
+      if (runs(name)) throw refused('open', 'This file is a program or script: it is not opened from here. Save it, and run it yourself only if you trust who sent it.');
       await ask('open-file', { name, data: b64(bytes) });
     },
     async openExternal(url) {

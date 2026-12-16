@@ -18,6 +18,11 @@
 //   m.hidden(), m.hide({ did, entry? }), m.unhide({ did, entry? })   Hidden: a listing (did, entry) or a seller (did) out of
 //                                        the cards and Search until undone; neither blocks a message (block does)
 //   m.syncOut({ pay }), m.syncIn(records, mark, { pay, setPay })   the seat's market as records of sync.mjs (market/…) and back
+//   await m.listingCode(entry), m.listingCodes(), await m.stopListingCode(entry), m.codeEntry(nonce)   a public code for one
+//                                        listing (design/video-sale.md slice 4): a PUB code (carrier.mjs invitePublic, open:
+//                                        each joiner paired at once, Pro at the relay) kept beside its entry; a pairing by it
+//                                        names its nonce (the paired event's `public`), and the page sends that entry's card
+//                                        into the new chat (settle.mjs offer). Not for an Only me listing.
 //
 // The daily match: once a day (UTC), at the first round of a carrier whose `matcher()` says yes (the page: Market on), the
 // operator's offers and wants that are not private name their class codes (U.classOf: a commodity's class, else the code
@@ -287,7 +292,7 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
   const writeJson = (name, v) => F.write(name, utf8ToBytes(JSON.stringify(v)));
   // asked: original DID → when its last group contact request came (one in GROUP_S, whatever the answer).
   const fresh = () => ({ v: MARKET_V, ask: newTopic(), kem_seed: hex(randomBytes(32)), setup: null, published: false, rows: {}, requests: {}, sent: {}, blocked: [], cache: {}, assets: {}, notice_at: null, statement: null,
-    statements: {}, known: {}, asks: [], match: null, matches: {}, dismissed: [], asked: {}, hidden: { entries: [], sellers: [] } });
+    statements: {}, known: {}, asks: [], match: null, matches: {}, dismissed: [], asked: {}, hidden: { entries: [], sellers: [] }, codes: {} });
   const lockedMarket = (fn) => carrier.platform.transact(paths.market, () => {
     const m = { ...fresh(), ...(readJson(paths.market) ?? {}) };
     const r = fn(m);
@@ -421,6 +426,33 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
       return { removed: id, rev: c.rev + 1 };
     });
   }
+  // ---- a public code for one listing (slice 4): codes by the public code's nonce → { entry, short, link, words, exp, at }
+  const listed = (id) => {
+    const c = readJson(paths.catalog), e = c?.entries?.find((x) => x.id === id);
+    if (!e) fail('market_entry_unknown', `no entry ${id}`);
+    if (e.kind !== 'offer' || C.visOf(e, c) === 'private') fail('market_entry', 'a code is for an offer others may see (not Only me)');
+    return e;
+  };
+  const codeView = ([nonce, x]) => ({ id: nonce, entry: x.entry, short: x.short, link: x.link, words: x.words, exp: x.exp, at: x.at });
+  const listingCodes = () => Object.entries(market().codes ?? {}).filter(([, x]) => x.exp > now()).map(codeView);
+  async function listingCode(id, { cap } = {}) {
+    listed(id);
+    const have = listingCodes().find((x) => x.entry === id);
+    if (have) return have;
+    const p = await carrier.invitePublic({ name: `listing-${id}`, open: true, ...(cap !== undefined && { cap }) });
+    lockedMarket((m) => { (m.codes ??= {})[p.id] = { entry: id, short: p.short, link: p.link, words: p.words, exp: p.exp, at: now() }; });
+    return codeView([p.id, market().codes[p.id]]);
+  }
+  async function stopListingCode(id) {
+    const x = Object.entries(market().codes ?? {}).find(([, y]) => y.entry === id);
+    if (!x) fail('market_entry_unknown', `no code for entry ${id}`);
+    let r = null;
+    try { r = await carrier.cancelInvite(x[0]); } catch (e) { if (e.check !== 'challenge_unknown' && e.check !== 'invite_unknown') throw e; }
+    lockedMarket((m) => { delete m.codes[x[0]]; });
+    return { stopped: id, unparked: r?.unparked ?? null };
+  }
+  /** The entry a pairing by a listing's code came for (the paired event's `public`), or null. */
+  const codeEntry = (nonce) => { const x = market().codes?.[nonce]; return x && readJson(paths.catalog)?.entries?.some((e) => e.id === x.entry) ? x.entry : null; };
   function setCatalog({ hours, lang, seller, visibility } = {}) {
     return writeCatalog((c) => {
       if (visibility !== undefined) { if (!C.VIS.includes(visibility)) fail('market_catalog', `visibility: ${C.VIS.join(', ')}`); c.visibility = visibility; }
@@ -1125,5 +1157,6 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
 
   return { paths, setup, settings, catalog, served, setCatalog, addEntry, updateEntry, removeEntry, putAsset, asset, publish, unpublish, round, onAsk, attach,
     catalogs, fetch, search, request, requests, sent, answer, notice, ackNotice, status, block, market, extend: (x) => { extra = x; },
-    view, audienceOf, learn, matches, dismiss, hidden, hide, unhide, syncOut, syncIn, scanNow, matchTick, scanStart, scanStep, groupRequest, takeGroup, trustWith: (x) => { trust = x; } };
+    view, audienceOf, learn, matches, dismiss, hidden, hide, unhide, syncOut, syncIn, scanNow, matchTick, scanStart, scanStep, groupRequest, takeGroup, trustWith: (x) => { trust = x; },
+    listingCode, listingCodes, stopListingCode, codeEntry };
 }

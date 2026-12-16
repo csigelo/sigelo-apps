@@ -230,6 +230,25 @@ const BASE = {
   await C.phone.hangup(); stop(C, D);
 }
 
+// Fable #27: each higher-seq voffer made the callee's page build a video connection (and ask a TURN server), unthrottled:
+// a contact sending them in a burst built one each. One answered per VIDEO_WAIT_MS now; the latest of a burst after it.
+{
+  const net = withVideo(fakeNet()), world = { net }, A = host('alice', net, world), B = host('bob', net, world);
+  await sleep(60); await talk(A, B);
+  await A.phone.video(true);
+  ok(await until(() => videoUp(A, B)), 'the caller\'s camera on: the video connection up');
+  await sleep(PFAST.videoWaitMs + 100);
+  const id = B.line.view().id, made0 = net.made, ans = () => B.sent.filter((x) => x.typ === 'vanswer').map((x) => x.seq);
+  for (let seq = 2; seq <= 6; seq++) B.line.receive({ from: DIDS.alice, content: vpadded({ typ: 'voffer', id, seq, sdp: VSDP }) });
+  await sleep(PFAST.videoWaitMs / 2);
+  const burst = ans().join(), madeBurst = net.made - made0;
+  const later = await until(() => ans().includes(6), PFAST.videoWaitMs * 3);
+  ok(burst === '1,2' && madeBurst === 1 && later && ans().join() === '1,2,6' && net.made - made0 === 2,
+    `a burst of voffers: the first answered at once, the rest held for VIDEO_WAIT_MS, then only the latest (seq 6): two connections, not five`, JSON.stringify([burst, madeBurst, ans(), net.made - made0]));
+  ok(state(A) === 'active' && state(B) === 'active', 'the call itself untouched throughout');
+  await A.phone.hangup(); stop(A, B);
+}
+
 // 4. Audio first: a weak link pauses video at once and leaves audio; clean again, video resumes.
 {
   const net = withVideo(fakeNet()), world = { net }, A = host('alice', net, world), B = host('bob', net, world);
@@ -335,6 +354,27 @@ const BASE = {
   ok(await until(() => A.phone.v?.seq > seq0 && videoUp(A, B) && enc(A)?.active === true && enc(B)?.active === true, 6000), 'then the caller made a fresh video connection (seq 2), video flowing again both ways', `${A.phone.v?.seq} ${A.phone.v?.pc?.iceConnectionState} ${trace.join(' ')}`);
   clearInterval(tw);
   ok(!B.sent.some((x) => x.typ === 'voffer') && state(A) === 'active', 'still only the caller offers; the call active throughout');
+  await A.phone.hangup(); stop(A, B);
+}
+
+// 10. Roaming with the page's network signal (net.roam: every pair in use dead, new addresses; ICE notices 300 ms later):
+// the call restarts at the signal on its own connection, the camera kept (not asked again), then a fresh video connection.
+{
+  const net = withVideo(fakeNet()), world = { net }, A = host('alice', net, world), B = host('bob', net, world);
+  await sleep(60); await talk(A, B);
+  await A.phone.video(true); await B.phone.video(true);
+  await until(() => videoUp(A, B) && enc(A)?.active && enc(B)?.active);
+  await sleep(400);
+  const pcA = audioPc(A), cams = [A.cams, B.cams], seq0 = A.phone.v.seq, r0 = A.sent.filter((x) => x.typ === 'restart').length, ended = [];
+  const w = setInterval(() => { for (const H of [A, B]) if (state(H) !== 'active') ended.push(H.name); }, 5);
+  ok(net.roam({ noticeMs: 300 }) === 4 && !net.flowing(audioPc(A)) && !net.flowing(A.phone.v.pc), 'roaming with video: the call\'s pair and the video\'s dead');
+  const t0 = Date.now();
+  A.phone.networkChanged(); B.phone.networkChanged();
+  ok(await until(() => A.sent.filter((x) => x.typ === 'restart').length > r0, 1000) && Date.now() - t0 < 1000, `the signal: the call's ICE restart at once (${Date.now() - t0} ms)`);
+  ok(await until(() => !A.phone.view().reconnecting && net.flowing(audioPc(A)) && net.flowing(audioPc(B)), 4000) && audioPc(A) === pcA, 'the call connected again on its own connection, audio flowing');
+  ok(await until(() => A.phone.v?.seq > seq0 && videoUp(A, B) && net.flowing(A.phone.v.pc) && enc(A)?.active === true && enc(B)?.active === true, 6000), 'then a fresh video connection, video flowing again', `${A.phone.v?.seq} ${A.phone.v?.pc?.iceConnectionState}`);
+  clearInterval(w);
+  ok(ended.length === 0 && A.cams === cams[0] && B.cams === cams[1] && vv(A).mine === 'on' && vv(B).mine === 'on' && !net.cameras.slice(-2).some((t) => t.stopped), 'the call never ended; the cameras kept on, not asked again', JSON.stringify([ended, A.cams, B.cams, cams]));
   await A.phone.hangup(); stop(A, B);
 }
 

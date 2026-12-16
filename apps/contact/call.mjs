@@ -64,6 +64,9 @@ export const MAX_BPS = 16000, MIN_BPS = 8000, STEP_BPS = 4000, STATS_MS = 3000;
 /** A contact's busy or unavailable answers: at most one per REPLY_MS (a flood of rings costs this side one message a while). */
 export const REPLY_MS = 30000;
 export const PAD = 8192, SDP_MAX = 6144, CANDS_MAX = 16, CAND_MAX = 512, ATTEMPT_MAX = 100, TEXT_MAX = 200;
+/** A contact's candidate batches kept per attempt (cands) or video connection (vcands): past it they are dropped (counted).
+ *  One batch is what a call sends (its late candidates); a contact that floods them grew call.signals, and every view, unbounded. */
+export const BATCHES_MAX = 64;
 export const OLD_TEXT = 'Calling you on sigelo: update to answer';
 export const NO_PATH = 'Could not connect directly from these two networks.';
 export const NO_PATH_RELAYED = 'Could not connect, not even through the relay host.';
@@ -319,6 +322,12 @@ export class Line {
     // A repeat (the relay delivered it twice, a retry): dropped.
     const key = JSON.stringify(s);
     if ((call.keys ??= new Set()).has(key)) return;
+    // Candidate batches past BATCHES_MAX for one attempt (or video connection): dropped, not kept nor shown to the page.
+    if (s.typ === 'cands' || s.typ === 'vcands') {
+      const k = `${s.typ} ${s.typ === 'cands' ? s.attempt : s.seq}`, b = (call.batches ??= new Map());
+      if ((b.get(k) ?? 0) >= BATCHES_MAX) { this.dropped++; return; }
+      b.set(k, (b.get(k) ?? 0) + 1);
+    }
     call.keys.add(key);
     call.signals.push({ n: ++call.n, ...s }); this.changed();
   }
@@ -359,8 +368,12 @@ export class Line {
   /** The live call, or null. */
   current() { const c = this.live ? this.calls.get(this.live) : null; return c && c.state !== 'ended' ? c : null; }
 
-  /** GET /api/calls: the live call (or the last, KEEP_MS after its end) as the page draws it; rtc: a page that can take one polled. */
-  view({ rtc = false } = {}) {
+  /**
+   * GET /api/calls: the live call (or the last, KEEP_MS after its end) as the page draws it; rtc: a page that can take one polled.
+   * after { id, a, v }: what that page applied of call id already (Phone.applied over every signal, its video's over the video
+   * ones): only the signals newer are in the view; another call's id, or none: all of them.
+   */
+  view({ rtc = false, after = null } = {}) {
     const now = this.now();
     if (rtc) this.pageAt = now;
     let c = this.current();
@@ -372,7 +385,8 @@ export class Line {
     if (!c) return null;
     const secs = c.connected === null ? 0 : Math.max(0, Math.floor(((c.ended ?? now) - c.connected) / 1000));
     return { id: c.id, did: c.did, name: c.name, dir: c.dir, state: c.state, reason: c.reason, glare: c.glare, attempt: c.attempt, secs,
-      ...(c.back && { ringback: c.back }), ...(c.dir === 'in' && c.offer && { offer: c.offer }), signals: c.signals.map((s) => ({ ...s })) };
+      ...(c.back && { ringback: c.back }), ...(c.dir === 'in' && c.offer && { offer: c.offer }),
+      signals: c.signals.filter((s) => after?.id !== c.id || s.n > after.a || (VIDEO_TYPS.includes(s.typ) && s.n > after.v)).map((s) => ({ ...s })) };
   }
 
   /** The caller's Call: the ring goes, padded, with its offer (no address in it, whatever the page gave: ringSdp). → the view. */
@@ -703,7 +717,9 @@ export function callRoutes({ line, contactOf, callable, stun, turn = async () =>
   const attemptOf = (b, d) => (b['attempt'] === undefined ? d : isInt(b['attempt']) && b['attempt'] >= 1 && b['attempt'] <= ATTEMPT_MAX ? b['attempt'] : bad('body', 'attempt: a whole number'));
   return {
     'GET /api/calls': (_, q) => {
-      const to = q?.get?.('to'), c = to ? contactOf(to) : null, call = line.view({ rtc: q?.get?.('rtc') === '1' });
+      // after=<id>.<a>.<v>: the page's applied (Line.view); anything else: every signal.
+      const af = /^([0-9a-f]{32})\.([0-9]{1,9})\.([0-9]{1,9})$/.exec(String(q?.get?.('after') ?? ''));
+      const to = q?.get?.('to'), c = to ? contactOf(to) : null, call = line.view({ rtc: q?.get?.('rtc') === '1', after: af ? { id: af[1], a: Number(af[2]), v: Number(af[3]) } : null });
       const peer = c ?? (call ? contactOf(call.did) : null);
       return { call, stun: stun(peer), can: { speaker: can.speaker === true, mic: can.mic === true, ring: can.ring === true, ringback: can.ringback === true, route: can.route === true } };
     },
@@ -825,7 +841,9 @@ export class Phone {
 
   async tick(extra = '') {
     let r;
-    try { r = await this.api('GET', `/api/calls?rtc=1${extra}`); } catch (e) { return null; }
+    // What this page applied of its call already: the Line sends only the signals newer (Line.view after).
+    const af = this.id && this.call?.id === this.id ? `&after=${this.id}.${this.applied}.${this.v?.id === this.id ? this.v.applied : 0}` : '';
+    try { r = await this.api('GET', `/api/calls?rtc=1${af}${extra}`); } catch (e) { return null; }
     this.stun = Array.isArray(r.stun) ? r.stun : [];
     this.can = r.can ?? this.can;
     // One view acted on at a time, in order: a signal is applied once (a second setRemoteDescription would throw).
@@ -1329,6 +1347,28 @@ export class Phone {
     }
   }
   /** The callee: the caller's offer answered on a fresh connection (an older one closed), this side's camera on it if on. */
+  /**
+   * A caller's voffer: answered at most once per VIDEO_WAIT_MS (each builds a connection and asks a TURN server; a contact
+   * sending ever higher seqs built them unthrottled). One within the window waits for its end, the latest of them kept.
+   */
+  async #vOffered(v, s) {
+    const wait = v.offerAt ? v.offerAt + (this.o.videoWaitMs ?? VIDEO_WAIT_MS) - this.now() : 0;
+    if (wait > 0) {
+      if (!v.held || s.seq > v.held.seq) v.held = s;
+      if (this.#tm.voffer === undefined) {
+        this.#start('voffer', wait, () => this.#vRun(async () => {
+          const h = v.held;
+          v.held = null;
+          if (!h || this.v !== v || h.seq <= v.seq || this.call?.state === 'ended') return;
+          try { await this.#vOffered(v, h); } catch (e) { v.error = this.#vErr(e); }
+          this.#changed();
+        }));
+      }
+      return;
+    }
+    v.offerAt = this.now();
+    await this.#vAnswer(v, s);
+  }
   async #vAnswer(v, s) {
     this.#vDrop(v);
     const pc = v.pc = await this.#vPc(v);
@@ -1375,7 +1415,7 @@ export class Phone {
           v.theirs = s.cam;
           // Their camera on and no video connection yet: the caller makes one (this side's camera may stay off).
           if (s.cam !== 'off' && !v.pc && this.call?.dir === 'out' && !this.reconnecting) await this.#vOffer();
-        } else if (s.typ === 'voffer' && this.call?.dir === 'in' && s.seq > v.seq) await this.#vAnswer(v, s);
+        } else if (s.typ === 'voffer' && this.call?.dir === 'in' && s.seq > v.seq) await this.#vOffered(v, s);
         else if (s.typ === 'vanswer' && this.call?.dir === 'out' && s.seq === v.seq && v.pc && !v.answered) {
           await v.pc.setRemoteDescription({ type: 'answer', sdp: noMdns(s.sdp) });
           v.hasRemote = true; v.answered = true;
@@ -1436,7 +1476,7 @@ export class Phone {
   #vEnd() {
     const v = this.v;
     this.v = null;
-    this.#stop('vwatch'); this.#stop('vwait');
+    this.#stop('vwatch'); this.#stop('vwait'); this.#stop('voffer');
     if (!v) return;
     this.#vDrop(v);
     this.#vTracks(v);

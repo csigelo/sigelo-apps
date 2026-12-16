@@ -28,6 +28,33 @@
 //   → {op:"secure", id, on, door?}                 ← {id}         FLAG_SECURE on the window (no screenshot, no recents
 //                                                                 thumbnail) while a seed screen is up; door: the system
 //                                                                 Back swallowed too (a new identity's words, create.mjs)
+//   → {op:"page", id, frozen?, woke?, ring?, relays?} ← {id}     the page's own state (SigeloBridge.page): ring this device rings for
+//                                                 calls; relays the https bases where a wake the shell showed is answered; frozen its document's freeze
+//                                                 (true) or resume (false) event (Chromium freezes a hidden page after about a
+//                                                 minute: a push wake then shows the shell's "New activity" at once); woke:true it
+//                                                 took a push wake (else that notification after SigeloBridge.WAKE_ACK_MS). Else refused "page"
+//   → {op:"notify-check", id, test?, relay?}     ← {id, now, sdk, maker, permission, enabled, channel, sound, vibrate, exempt,
+//                                                 restricted, mode, state, distributor, service, streamAt, wakeAt, wakePath, wakeTo,
+//                                                 frozenAt, frozenN, testDue, testFired, testShown, relayDue, relayFired, relayShown, receiver,
+//                                                 receiverUp, receiverAt, handoffAt, handoffHow, receiverTook, receiverWhy,
+//                                                 receiverTestDue, receiverTestFired, receiverTestShown}
+//                                                 Settings → Notifications → Check (NotifyCheck.java); test:true a notification
+//                                                 from the shell in about 30 s (an alarm); relay:true the next push wake within
+//                                                 that window shows one too. Times in ms (0: never). Else refused "notify-check"
+//   → {op:"receiver", id, …}                     the receiver and its handoff (Receiver.java, receiver.mjs; design/push.md §8): the
+//                                                 activity's page: {allow: profile | null} the profile a receiver may run for (its page
+//                                                 logged in as that one; null: none, a computer's page or a standby), {start: true,
+//                                                 profile, identity?, gen?} it logged out and committed everything (after {ev:"handoff",
+//                                                 to:"receiver", gen}), the receiver may start (identity: the bytes of its identity file, for
+//                                                 a key sealed under the screen lock; gen: that handoff's, an older one refused), {start:
+//                                                 false, gen?} it keeps the session (a call),
+//                                                 {stop: true} ← once no receiver runs (released, or destroyed after Receiver.TAKE_MS),
+//                                                 {test: true} the next receiver's login shows a notification, {} ← the state (as
+//                                                 notify-check's receiver*); the receiver's page: {hello: true} ← {profile, identity?,
+//                                                 since}, {up, why?} logged in (or refused why: locked, identity, busy, restore, profile),
+//                                                 {down: true} its connection lost (up again: {up: true}),
+//                                                 {took: true} it showed a message or rang, {released: true} it logged out and committed
+//                                                 (after {ev:"handoff", to:"main"}). Else refused "receiver"
 //   → {op:"back", id, root}                       ← {id}         would Back leave the app from here (ui.js sigeloBackRoot; watchBack,
 //                                                                 at each change of the page): true lets the system's predictive Back
 //                                                                 (its animation to the home screen) take over; false, the page's
@@ -65,7 +92,7 @@
 //                                                                 unread) posted before `before` (ms since the epoch: when the page read the
 //                                                                 state it judged by); pay:… never. activity and keep empty: "New activity" too
 //   → {op:"open-settings", id}                     ← {id}         this app's page in the system settings
-//   → {op:"big-pick", id, profile, images?, multiple?} | {op:"big-photo", id, profile, keepLocation}  ← {id, doc, name, size, mtime, url} | {id, cancelled:true}
+//   → {op:"big-pick", id, profile, images?, gif?, multiple?} | {op:"big-photo", id, profile, keepLocation}  ← {id, doc, name, size, mtime, url} | {id, cancelled:true}
 //                                                 (multiple: ← {id, docs: [{doc, name, size, mtime, url}, …]}, several chosen at once)
 //                                                 the system's picker (the read grant kept) or camera (the location tags removed unless kept;
 //                                                 CAMERA asked at the first); doc: 32 hex, this profile's; refused no_camera (no app
@@ -125,7 +152,7 @@
 //                                                 voice-call stream on the call's route (a Bluetooth headset: once its SCO link is up, at
 //                                                 most 3 s later); off stops it. sound false: no call audio, another call holds the focus,
 //                                                 or the tone refused (the screen says no sound)
-//   → {op:"call-ring", id, on, name?}             ← {id, busy}   an incoming call while the app runs (in front, or kept by Stay connected): the
+//   → {op:"call-ring", id, on, name?, call?}      ← {id, busy}   an incoming call while the app runs (in front, or kept by Stay connected): the
 //                                                 ringtone and vibration as the ringer mode allows (silent: none), and a heads-up notification
 //                                                 ("Incoming call", the caller's name; its tap opens the app); off: both stop. Closed app: B1/push.
 //                                                 busy: another app holds a call (its audio mode): nothing rang
@@ -156,10 +183,17 @@
 // once; started by the tap: kept by the shell until the page's port is open, then posted once); ← {ev:"nudge"} Stay
 // connected's alarm (at most every 15 minutes) or the end of Doze: the carrier dials at once, past its backoff, when down;
 // ← {ev:"nudge", probe:true} the end of Doze or a new default network: a session believed up is checked as well (carrier.mjs
-// wake probe: no answer within WAKE_PROBE_MS, cut and dialled again); ← {ev:"foreground", on} the activity resumed (on) or
+// wake probe: no answer within WAKE_PROBE_MS, cut and dialled again); ← {ev:"network"} the default network changed or went
+// (MainActivity, CallService during a call): ui.js's network signal (the relay session pinged, a call's ICE restarted, a
+// paused transfer offered again); never kept for a later listener; ← {ev:"foreground", on} the activity resumed (on) or
 // paused (MainActivity onResume/onPause, and at once to each new port): on false nothing on the page's screen is seen (ui.js);
 // ← {ev:"wake"} a push wake (mail waits at the relay): the session checked, else a login at once; ← {ev:"push", …as the op answers} the
 // distributor's answer (a new endpoint, a failure, unregistered);
+// ← {ev:"call-action", action, id} a ring's Answer (the activity opened by it: the page accepts call id once it rings there) or
+// Decline (the page that rang it declines it; the receiver's sends `end declined`), from the ring's notification (CallService);
+// ← {ev:"handoff", to, gen?} the receiver's handoff (Receiver.java): to "receiver" (the activity's page, its activity away a while: log out,
+// commit, op receiver {start, gen}: gen the handoff's generation, a start for an older one refused) or "main" (the receiver's page: log out, commit, op receiver {released}; the activity's page: the
+// receiver is gone, log in again from storage);
 // ← {ev:"pip", on} the app went into the small window (on) or out of it (the page shows the video alone while on);
 // ← {ev:"pip-action", action} the small window's play, pause or close (close: the window dismissed; playback ends);
 // ← {ev:"media-action", action, position?} the media notification's, a headset's or the lock screen's button, or the audio
@@ -183,9 +217,49 @@ export const SHARE_OUT_MAX = 100_000;
 export const MAKERS = Object.freeze(['samsung', 'xiaomi', 'huawei', 'honor', 'oppo', 'oneplus', 'realme', 'vivo']);
 export const OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'mode', 'wiped', 'secure', 'bars', 'reload', 'open-settings', 'clip-clear', 'clip-copy', 'copy', 'share', 'unlock', 'forget-profile', 'lock', 'notify', 'stay', 'push',
   'big-pick', 'big-photo', 'big-hash', 'big-stat', 'big-write', 'big-flush', 'big-digest', 'big-drop', 'big-free', 'big-land', 'big-open', 'big-awake',
-  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect', 'media']);
+  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect', 'media', 'page', 'notify-check', 'receiver']);
 const PUSH_STATES = new Set(['off', 'none', 'pick', 'registering', 'ok', 'failed', 'unregistered', 'unavailable']);
 export const PUSH_MODES = Object.freeze(['builtin', 'app', 'off']);
+const WAKE_TO = new Set(['page', 'receiver', 'unanswered', 'frozen', 'none']);
+/** What the receiver's page may ask (SigeloBridge.RECEIVER_OPS): its network, its key, its notifications and ring, its state. */
+export const RECEIVER_OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'notify', 'call-ring', 'page', 'receiver']);
+/** The receiver's states (Receiver.java) and how its last handoff went. */
+export const RECEIVER_STATES = Object.freeze(['off', 'main', 'giving', 'running', 'taking']);
+// timeout: the activity's page did not hand over within GIVE_MS (parked); unreleased: the receiver did not let go within TAKE_MS.
+export const HANDOFF_HOW = Object.freeze(['released', 'timeout', 'unreleased', 'declined', 'failed', 'service']);
+/** Why a receiver did not log in (receiver.mjs): its key needs the screen lock, no identity, another page holds it, a restore's first start, no profile. */
+export const RECEIVER_WHY = Object.freeze(['locked', 'identity', 'busy', 'restore', 'profile']);
+const PROFILE = /^p[1-9][0-9]{0,2}$/;
+/** A relay's HTTP base for push answers (SigeloBridge.RELAY_BASE). */
+export const RELAY_BASE = /^https:\/\/[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/;
+/** The shell's notify-check answer → the Check screen's facts, each of its type (unknown parts dropped; a time 0: never). */
+export function checkState(r = {}) {
+  const ms = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0), yes = (v) => v === true;
+  return {
+    now: ms(r.now) || Date.now(), sdk: Number.isSafeInteger(r.sdk) ? r.sdk : 0, maker: MAKERS.includes(r.maker) ? r.maker : null,
+    permission: yes(r.permission), enabled: yes(r.enabled), channel: Number.isInteger(r.channel) && r.channel >= -1 && r.channel <= 5 ? r.channel : -1,
+    sound: yes(r.sound), vibrate: yes(r.vibrate), exempt: yes(r.exempt), restricted: yes(r.restricted),
+    mode: PUSH_MODES.includes(r.mode) ? r.mode : 'off', state: PUSH_STATES.has(r.state) ? r.state : 'off', distributor: typeof r.distributor === 'string' ? r.distributor.slice(0, 100) : '',
+    service: yes(r.service), streamAt: ms(r.streamAt), wakeAt: ms(r.wakeAt), wakePath: PUSH_MODES.includes(r.wakePath) ? r.wakePath : null, wakeTo: WAKE_TO.has(r.wakeTo) ? r.wakeTo : null,
+    frozenAt: ms(r.frozenAt), frozenN: Number.isSafeInteger(r.frozenN) && r.frozenN > 0 ? r.frozenN : 0,
+    testDue: ms(r.testDue), testFired: ms(r.testFired), testShown: yes(r.testShown), relayDue: ms(r.relayDue), relayFired: ms(r.relayFired), relayShown: yes(r.relayShown),
+    // A call's ring may fill a locked screen (USE_FULL_SCREEN_INTENT); a shell that does not say: taken as allowed.
+    fullScreen: r.fullScreen !== false,
+    ...receiverState(r),
+  };
+}
+/** The receiver's part of the shell's answers (op receiver {}, notify-check) → { receiver, receiverUp, receiverAt, handoffAt, handoffHow, receiverTook, receiverWhy, receiverTestDue, receiverTestFired, receiverTestShown, receiverProfile }. */
+export function receiverState(r = {}) {
+  const ms = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0);
+  return {
+    receiver: RECEIVER_STATES.includes(r.receiver) ? r.receiver : 'off', receiverUp: r.receiverUp === true, receiverAt: ms(r.receiverAt),
+    handoffAt: ms(r.handoffAt), handoffHow: HANDOFF_HOW.includes(r.handoffHow) ? r.handoffHow : null, receiverTook: ms(r.receiverTook),
+    receiverWhy: RECEIVER_WHY.includes(r.receiverWhy) ? r.receiverWhy : null, receiverTestDue: ms(r.receiverTestDue), receiverTestFired: ms(r.receiverTestFired),
+    receiverTestShown: r.receiverTestShown === true,
+    // A profile here may run one (op receiver {allow}); a shell that does not say: taken as yes.
+    receiverProfile: r.receiverProfile !== false,
+  };
+}
 /** The shell's push answer or event → { mode, on, state, reason, distributors, distributor, endpoint, p256dh, auth } (unknown parts dropped). */
 export function pushState(r = {}) {
   const str = (v, re) => (typeof v === 'string' && re.test(v) ? v : null);
@@ -220,7 +294,7 @@ export function watchBack(bridge, { doc = globalThis.document, Observer = global
   return { tell, stop: () => o.disconnect() };
 }
 /** A notification's tag (SigeloBridge.TAG): what it is about, given back when it is tapped. */
-export const TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/;
+export const TAG = /^(chat|group|pay):[A-Za-z0-9:._-]{1,200}(#[a-z2-7]{6})?$/;
 /** The app lock's choices of minutes away (SigeloBridge.LOCK_AFTER). */
 export const LOCK_AFTER = Object.freeze([1, 5, 15, 60]);
 export const NOTE_MAX = 100;
@@ -262,10 +336,12 @@ export function connectBridge({ shell = globalThis.SigeloShell, target = globalT
 function makeBridge(info, port) {
   let next = 1;
   const waiting = new Map(), streams = new Map(), listeners = new Set(), early = [];
-  // An event with no listener yet, kept for the first (16 at most): never a nudge, a wake or a media button (they say "now"); foreground is
-  // a state, only its latest kept.
+  // An event with no listener yet, kept for the first (16 at most): never a nudge, a wake, a network change or a media button (they
+  // say "now"); foreground is a state, only its latest kept.
   const keepEarly = (m) => {
-    if (m.ev === 'nudge' || m.ev === 'wake' || m.ev === 'media-action') return;
+    if (m.ev === 'nudge' || m.ev === 'wake' || m.ev === 'network' || m.ev === 'media-action') return;
+    // A handoff is a state: only its latest kept (a page that sets its listener late still hears where it stands).
+    if (m.ev === 'handoff') { const i = early.findIndex((x) => x.ev === 'handoff'); if (i >= 0) early.splice(i, 1); }
     if (m.ev === 'foreground') { const i = early.findIndex((x) => x.ev === 'foreground'); if (i >= 0) early.splice(i, 1); }
     if (early.length < 16) early.push(m);
   };
@@ -379,6 +455,60 @@ function makeBridge(info, port) {
       await request('notify', { tag: tagOf(tag), title: line(title, 'title'), text: line(text, 'text') });
       return {};
     },
+    /** Settings → Notifications → Check: the shell's view (checkState); { test: true } a notification from the shell in about 30 s, { relay: true } the relay's test wake shown. */
+    async notifyCheck({ test, relay, fullScreen } = {}) {
+      const x = {};
+      if (fullScreen !== undefined) { if (fullScreen !== true) throw new MsgError('notify-check', 'fullScreen: true'); x.fullScreen = true; }
+      if (test !== undefined) { if (test !== true) throw new MsgError('notify-check', 'test: true'); x.test = true; }
+      if (relay !== undefined) { if (relay !== true) throw new MsgError('notify-check', 'relay: true'); x.relay = true; }
+      return checkState(await request('notify-check', x));
+    },
+    /** The page's own state to the shell: { frozen } at its document's freeze or resume, { woke: true } once it took a push wake, { ring } this
+     *  device rings for calls, { relays } the https bases a wake shown by the shell is answered at (POST /push/ack). Else refused "page". */
+    async page({ frozen, woke, ring, relays } = {}) {
+      const x = {};
+      if (frozen !== undefined) { if (typeof frozen !== 'boolean') throw new MsgError('page', 'frozen: true or false'); x.frozen = frozen; }
+      if (woke !== undefined) { if (woke !== true) throw new MsgError('page', 'woke: true'); x.woke = true; }
+      if (ring !== undefined) { if (typeof ring !== 'boolean') throw new MsgError('page', 'ring: true or false'); x.ring = ring; }
+      if (relays !== undefined) {
+        if (!Array.isArray(relays) || relays.length > 8 || !relays.every((u) => typeof u === 'string' && RELAY_BASE.test(u))) throw new MsgError('page', 'relays: up to 8 https:// bases');
+        x.relays = [...relays];
+      }
+      await request('page', x);
+      return {};
+    },
+    /**
+     * The receiver and its handoff (op receiver; design/push.md §8). The activity's page: { allow: profile | null }, { start: true,
+     * profile, identity? (bytes), gen? }, { start: false, gen? } (gen: the generation of the handoff it answers), { stop: true } (resolves once no receiver runs), { test: true }, {} (the state);
+     * the receiver's: { hello: true } → { profile, identity (base64) | null, since }, { up, why? }, { down: true }, { took: true }, { released: true }.
+     * One kind of ask at a time; anything else refused "receiver". → receiverState, or hello's answer.
+     */
+    async receiver(o = {}) {
+      const keys = Object.keys(o).filter((k) => o[k] !== undefined), bad = (why) => { throw new MsgError('receiver', why); };
+      const x = {};
+      if (keys.length > 1 && !(keys.every((k) => ['start', 'profile', 'identity', 'gen'].includes(k)) || keys.every((k) => ['up', 'why'].includes(k)))) bad('one ask at a time');
+      if (o.allow !== undefined) { if (o.allow !== null && !(typeof o.allow === 'string' && PROFILE.test(o.allow))) bad('allow: a profile id or null'); x.allow = o.allow; }
+      if (o.start !== undefined) {
+        if (typeof o.start !== 'boolean') bad('start: true or false');
+        x.start = o.start;
+        if (o.start) {
+          if (typeof o.profile !== 'string' || !PROFILE.test(o.profile)) bad('profile: a profile id');
+          x.profile = o.profile;
+          if (o.identity !== undefined && o.identity !== null) { if (!(o.identity instanceof Uint8Array) || o.identity.length === 0 || o.identity.length > 65536) bad('identity: the identity file\'s bytes'); x.identity = b64(o.identity); }
+        } else if (o.profile !== undefined || o.identity !== undefined) bad('start false: nothing but its gen');
+        if (o.gen !== undefined) { if (!Number.isSafeInteger(o.gen) || o.gen < 0) bad('gen: the handoff\'s generation'); x.gen = o.gen; }
+      } else if (o.profile !== undefined || o.identity !== undefined || o.gen !== undefined) bad('profile, identity, gen: with start');
+      for (const k of ['stop', 'test', 'hello', 'took', 'released', 'down']) if (o[k] !== undefined) { if (o[k] !== true) bad(`${k}: true`); x[k] = true; }
+      if (o.up !== undefined) {
+        if (typeof o.up !== 'boolean') bad('up: true or false');
+        if (o.up === false && !RECEIVER_WHY.includes(o.why)) bad(`why: ${RECEIVER_WHY.join(', ')}`);
+        if (o.up === true && o.why !== undefined) bad('why: only when not up');
+        x.up = o.up; if (o.up === false) x.why = o.why;
+      } else if (o.why !== undefined) bad('why: with up false');
+      const r = await request('receiver', x);
+      if (x.hello) return { profile: typeof r.profile === 'string' && PROFILE.test(r.profile) ? r.profile : null, identity: typeof r.identity === 'string' && r.identity !== '' ? r.identity : null, since: Number.isSafeInteger(r.since) && r.since > 0 ? r.since : 0 };
+      return receiverState(r);
+    },
     /**
      * Stay connected → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet, maker (MAKERS or null), makerOwn, makerDone }:
      * { maker: true } opens the maker's page (else the app's info page), { makerDone: true } keeps Done; { on } the switch; { battery } / { notifications }:
@@ -474,8 +604,8 @@ export function bigFiles(bridge, { profile = bridge.profile ?? 'p1', fetch: get 
     profile,
     /** The system's document picker → { doc, name, size, mtime, url } | null (cancelled); images: pictures only. multiple:
      *  several may be chosen → [{ doc, … }, …] | null (an older shell answers one: a list of one). */
-    async pick({ images = false, multiple = false } = {}) {
-      const x = await req('big-pick', { ...(images === true && { images: true }), ...(multiple === true && { multiple: true }) });
+    async pick({ images = false, gif = false, multiple = false } = {}) {
+      const x = await req('big-pick', { ...(images === true && { images: true }), ...(gif === true && { gif: true }), ...(multiple === true && { multiple: true }) });
       if (multiple !== true) return desc(x);
       if (x.cancelled) return null;
       return Array.isArray(x.docs) ? x.docs.map(desc).filter(Boolean) : [desc(x)];
@@ -537,8 +667,12 @@ export function callAudio(bridge) {
   // At most NOTE_MAX UTF-16 units, as the shell counts them (a name of 64 emoji is 128): whole characters only.
   const name = (v) => { if (typeof v !== 'string' || v.length === 0) return 'Sigelo'; let s = ''; for (const ch of v) { if (s.length + ch.length > NOTE_MAX) break; s += ch; } return s; };
   return Object.freeze({
-    /** The ring here: ringtone, vibration, a heads-up notification; off stops them. → { busy }: another app's call, nothing rang. */
-    async ring({ on, name: n } = {}) { const r = await bridge.request('call-ring', { on: on === true, ...(on === true && { name: name(n) }) }); return { busy: r?.busy === true }; },
+    /** The ring here: ringtone, vibration, a heads-up notification; off stops them. id (the call's, 32 hex): its full-screen intent,
+     *  Answer and Decline ({ev:"call-action"}). → { busy }: another app's call, nothing rang. */
+    async ring({ on, name: n, id } = {}) {
+      const r = await bridge.request('call-ring', { on: on === true, ...(on === true && { name: name(n) }), ...(on === true && typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) && { call: id }) });
+      return { busy: r?.busy === true };
+    },
     /** The call's audio mode and its foreground service, on at Call or Accept, off at the end. */
     async audio({ on, name: n } = {}) { await bridge.request('call', { on: on === true, ...(on === true && { name: name(n) }) }); },
     async speaker(on) { await bridge.request('call-speaker', { on: on === true }); },
@@ -626,7 +760,7 @@ export const keystoreSealer = (bridge) => Object.freeze({
 });
 
 /** The platform: webPlatform's files, flush, owner and proof of work; the shell's network and key. */
-export async function androidPlatform({ bridge, mqtt, name = 'sigelo', indexedDB, locks, pow = androidPow(), env = {} } = {}) {
+export async function androidPlatform({ bridge, mqtt, name = 'sigelo', indexedDB, locks, pow = androidPow(), env = {}, bigFetch } = {}) {
   if (!bridge) throw new TypeError('androidPlatform: a bridge (connectBridge)');
   const p = await webPlatform({ name, ...(indexedDB && { indexedDB }), ...(locks && { locks }), mqtt, pow, env, fetch: () => Promise.reject(new Error('fetch: through the shell')) });
   return Object.freeze({
@@ -638,8 +772,9 @@ export async function androidPlatform({ bridge, mqtt, name = 'sigelo', indexedDB
     // the relay dropped the session every few minutes while the app was minimised.
     env: Object.freeze({ ...p.env, transport: 'auto', keepalive: 240 }),
     sealer: keystoreSealer(bridge),
-    // Big files: the bytes in the shell, this profile's.
-    big: bigFiles(bridge),
+    // Big files: the bytes in the shell, this profile's. bigFetch: how ORIGIN/.big/<doc> is read (default the page's fetch,
+    // which the WebView answers from the shell; a test's fake shell passes its own).
+    big: bigFiles(bridge, bigFetch ? { fetch: bigFetch } : {}),
     // Calls: the ring, the call's audio mode, the speaker.
     calls: callAudio(bridge),
     get commits() { return p.commits; },

@@ -100,7 +100,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { canonicalize, decodeKey, did as didOf, keygen, rotate, sign, structure, verify, verifySig } from 'sigelo';
 import { agentIdentitySeed, identitySeed, recoveryCommitment } from 'sigelo/dist/keys.js';
-import { keepLong, readCode } from './carrier.mjs';
+import { Carrier, V as CARRIER_V, keepLong, readCode } from './carrier.mjs';
 import { MsgError, checkNow, fail, pairId, signAs, unhex } from './kdf.mjs';
 import { codeHash, codeKind, fingerprint, formatEnrol, normaliseShort, stripEnrol } from './short.mjs';
 import { platform as nodePlatform } from './platform-node.mjs';
@@ -119,6 +119,8 @@ const KEY_INFO = 'sigelo-enrol/0 key', PROOF_PREFIX = 'sigelo-enrol/0 request\n'
 const SKEW = 300, WAIT_STEP = 300;
 /** The least time between two sends of the same request, or of the same identity after a failure (seconds). */
 export const RESEND_S = 60;
+// How long the machine waits for a large handover's parts its grant names (they go first, so seldom at all).
+const PARTS_WAIT_MS = 60_000;
 // Due: never sent (false, undefined), sent by an earlier version (true: long ago), or RESEND_S since.
 const due = (at, now) => at === undefined || at === null || at === false || at === true || !(now - at < RESEND_S);
 
@@ -172,6 +174,55 @@ export function operatorAttestation({ sign: signer, secret, iss, sub, relay, now
 export function workerIdentity({ K, i, n, recovery, attestation, issuer }) {
   const c = workerChain(K, i, n, recovery);
   return { v: 'sigelo/0', secret: bytesToHex(c.secret), genesis: c.genesis, rotations: c.rotations, attestations: attestation ? [attestation] : [], issuers: issuer ? [issuer] : [] };
+}
+
+// ---------------------------------------------------------------- Revoke rotates
+
+/**
+ * Revoke's rotation (design/did-reuse.md "Revoke rotates"; ENROL.md "Retire, reuse"): worker i's next key, rotation
+ * n + 1 derived from K as enrol --restore --rotate derives it (voluntary, pinned, iat 0: SPEC §7, the §9 verifier sees
+ * the chain it always would), logged in once at its relay with that chain, by POST /check (no session, no mailbox
+ * read): the relay keeps the rotation (relay/auth.mjs merges and stores the rotations a login shows), so from then on a
+ * login there with key n is refused (bundle), a later rotation from key n is a fork there (SPEC §7.3), and a contact or
+ * verifier that is shown the rotation sees key n superseded. Nothing signs a new attestation: the worker's own one
+ * (attestation, issuer: as its roster has them) goes along only for a closed relay's admission.
+ * carrier: the operator's (its platform, endpoints, clock); base: a path prefix for the login's short-lived files (gone
+ * after); relay: the worker's (its operator attestation's). → { n, did, original, relay, rotation, published: true } or
+ * { …, published: false, check, detail }: refused bundle with a fork, someone rotated key n first (the offline recovery).
+ */
+export async function revokeRotation({ carrier, keeper, i, n, relay, base, attestation = null, issuer = null }) {
+  checkKeeper(keeper);
+  const next = n + 1;
+  if (!Number.isSafeInteger(next) || next > MAX_N) fail('rotation', `worker ${i} has used its ${MAX_N} rotations`);
+  const c = workerChain(keeper.K, i, next, keeper.recovery), rotation = c.rotations.at(-1);
+  // bundle: the chain as anyone may check it (public: no attestation, no key), for the operator to hand to a verifier.
+  const out = { n: next, did: c.did, original: c.original, relay, rotation, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: c.genesis, rotations: c.rotations, bindings: [], attestations: [], issuers: [] } };
+  const platform = platformOf(carrier), { files } = platform, store = `${base}.contacts.json`, state = `${base}.carrier.json`, fdir = `${base}.files`;
+  const bundle = { ...out.bundle, attestations: attestation ? [attestation] : [], issuers: issuer ? [issuer] : [] };
+  // Known at the relay (it logged in there as key n before): no proof of work to search, and no session first. Not known
+  // there (refused pow: it never logged in there): once more with the proof of work a new identity gives, so a thief that
+  // comes later finds the rotation there first.
+  const login = async (proven) => {
+    files.write(state, utf8ToBytes(JSON.stringify({ v: CARRIER_V, self: c.original, relays: proven ? { [relay]: { proven: true, claims: {} } } : {}, peers: {}, pending: [], inbox: [], events: [], dropped: {}, failing: {}, answered: {} })));
+    const t = new Carrier({ identity: () => ({ secret: c.secret, bundle }), store, state, files: fdir, log: false, relay, endpoints: carrier.endpoints ?? {}, clock: carrier.clock, platform,
+      registry: false, shortRelay: carrier.shortRelay ?? relay, keep: false, backoff: [100, 400] });
+    try { return await t.relayHttp('POST', '/check', {}); } finally { try { await t.stop(); } catch {} }
+  };
+  try {
+    let r = await login(true);
+    if (r.body?.check === 'pow') r = await login(false);
+    if (r.status === 200 && r.body?.ok === true) return { ...out, published: true };
+    const check = typeof r.body?.check === 'string' ? r.body.check : 'connect';
+    const fork = check === 'bundle' && /fork/.test(String(r.body?.detail ?? ''));
+    return { ...out, published: false, check: fork ? 'rotated_first' : check, detail: fork
+      ? `the relay ${relay} holds another rotation from this worker's key: whoever holds it rotated first. Recover it offline (ENROL.md "Restore, rotate"): recovery beats key`
+      : `the relay ${relay} did not take the rotation (${String(r.body?.check ?? r.status)}: ${String(r.body?.detail ?? r.body?.error ?? '').slice(0, 200)})` };
+  } catch (e) {
+    if (!(e instanceof MsgError)) throw e;
+    return { ...out, published: false, check: e.check, detail: `the relay ${relay} was not reached (${e.message}): revoke it again later to publish its rotation` };
+  } finally {
+    for (const f of [state, store, `${state}.lock`, `${store}.lock`, fdir]) { try { files.remove(f); } catch {} }
+  }
 }
 
 // ---------------------------------------------------------------- the marker and the messages
@@ -236,7 +287,8 @@ export const operatorLabel = (v) => (typeof v === 'string' && v.trim() !== '' &&
  * with through the code), naming `relay`. → { identity, did, original, invite }, or a MsgError
  * naming the check.
  */
-export function checkIdentity(content, { operator, relay, now, id }) {
+// part: a large snapshot's part by its SHA-256 (handover.mjs receivedPart: the files this machine received).
+export function checkIdentity(content, { operator, relay, now, id, part }) {
   checkNow(now);
   if (!isObject(content) || content.v !== ENROL_V || content.typ !== TYP_IDENTITY || !isObject(content.identity) || typeof content.invite !== 'string') fail('enrol_message', `not a ${ENROL_V} ${TYP_IDENTITY}`);
   // A grant names its code (0.1.19 on): one for another code than this enrolment's is an old or a misrouted one.
@@ -268,7 +320,7 @@ export function checkIdentity(content, { operator, relay, now, id }) {
     try {
       if (worker === null) fail('handover_index', 'a snapshot in a grant that names no worker index');
       const hb = H.checkSnapshot(content.handover, { worker, original: r.chain[0], geneses: [x.genesis, ...x.rotations.map((y) => y.next_genesis)], now });
-      handover = { id: hb.id, iat: hb.iat, signer: hb.signer, files: H.filesOf(hb, { original: r.chain[0] }) };
+      handover = { id: hb.id, iat: hb.iat, signer: hb.signer, files: H.filesOf(hb, { original: r.chain[0], part }) };
     } catch (e) { if (!(e instanceof MsgError)) throw e; handover_refused = { check: e.check, detail: e.message }; }
   }
   return { identity: { v: 'sigelo/0', secret: x.secret, genesis: x.genesis, rotations: x.rotations, attestations: [{ body: b, sig: a.sig }], issuers: x.issuers }, did: r.did, original: r.chain[0], invite: content.invite, worker, exp: b.exp,
@@ -564,8 +616,17 @@ async function sendIdentity(carrier, file, keeper, id, e, c, out) {
     }
     const identity = workerIdentity({ K: keeper.K, i: e.i, n: e.n, recovery: keeper.recovery, attestation: e.attestation, issuer: e.issuer });
     if (didOf([identity.genesis, ...identity.rotations.map((x) => x.next_genesis)].at(-1)) !== e.did) fail('keeper', `worker ${e.i} derives to another DID than at enrol: the keeper root changed since (sigelo-agent keeper)`);
-    // Reuse with a handover: the snapshot kept sealed under K opened here, and sent inside the grant (end to end).
+    // Reuse with a handover: the snapshot kept sealed under K opened here, and sent inside the grant (end to end). A large
+    // one's parts go first, as files (sigelo-file/0), as they are kept (ciphertext: the key is in the snapshot only); one
+    // not kept here any more is not sent, and the machine places the worker key only (handover_parts).
     const snap = typeof e.handover === 'string' ? H.open(e.handover, keeper.K, e.i) : null;
+    if (snap && H.hasParts(snap.body)) {
+      const read = H.keptPart(H.keptOfPending(file), platformOf(carrier)), n = snap.body.parts.length;
+      for (const [k, p] of snap.body.parts.entries()) {
+        const bytes = read(p.sha256);
+        if (bytes !== null) await carrier.sendFile(c.did, { bytes, name: H.partName(k, n) });
+      }
+    }
     const sent = await carrier.send(c.did, identityMessage(identity, invite, e.i, e.operator_name ?? null, id, snap, e.cluster === true), { label: LABEL_IDENTITY });
     pendingOf(carrier)(file, nowOf(carrier), (s) => { if (s.issued[id]) { s.issued[id].sent_at = nowOf(carrier); delete s.issued[id].needs_send; } });
     out.delivered.push({ id, name: e.name, temp: c.did, did: e.did, status: sent.status });
@@ -633,7 +694,14 @@ async function onIdentity(carrier, file, temp, m, out, place) {
   }
   const [id, j] = hit;
   try {
-    const x = checkIdentity(m.content, { operator: c, relay: j.relay, now, id }), tempDid = self(carrier, now).original;
+    // A large snapshot's parts went first: waited for a little while one has not come (then placed key only).
+    const parts = isObject(m.content?.handover?.body) && H.hasParts(m.content.handover.body) ? m.content.handover.body.parts : [];
+    for (const end = Date.now() + PARTS_WAIT_MS; parts.some((p) => H.receivedPath(carrier, String(p?.sha256)) === null) && Date.now() < end;) {
+      const b = await carrier.inbox({ wait: 5, paired: true });
+      out.rest.messages.push(...b.messages);
+      if (b.offline !== undefined) break;
+    }
+    const x = checkIdentity(m.content, { operator: c, relay: j.relay, now, id, part: H.receivedPart(carrier) }), tempDid = self(carrier, now).original;
     const r = await place(x, { operator: c, id });
     // The temporary identity is done: the operator is forgotten on it, its mailboxes given up.
     let released = false, offline;

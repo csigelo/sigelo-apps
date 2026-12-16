@@ -23,15 +23,21 @@ import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import android.util.Rational;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.webkit.ConsoleMessage;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
@@ -164,6 +170,10 @@ public final class MainActivity extends Activity {
     private long awayAt = -1, unlockedAt = -1;
     /** The page hidden until the screen lock is confirmed. */
     private boolean locked = true;
+    /** The default network watched from onCreate to onDestroy (watchNetwork); the one in use, and whether its first call came. */
+    private ConnectivityManager.NetworkCallback netWatch;
+    private Network netLast;
+    private boolean netFirst = true;
 
     static boolean ours(Uri u) {
         return u != null && "https".equals(u.getScheme()) && HOST.equals(u.getHost()) && u.getPort() == -1;
@@ -211,6 +221,7 @@ public final class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);   // the camera preview of a scan
         bridge = new SigeloBridge(this, web);
         web.addJavascriptInterface(bridge.shell(), "SigeloShell");
+        watchNetwork(true);
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
         web.loadUrl(START);
@@ -220,6 +231,51 @@ public final class MainActivity extends Activity {
         if (saved == null) opened(getIntent());
         // Started by a share from another app (ACTION_SEND): held for the page (a restart does not bring it twice).
         if (saved == null) shared(getIntent(), held);
+    }
+
+    /**
+     * Roaming: the default network watched while this activity lives (registerDefaultNetworkCallback, ACCESS_NETWORK_STATE,
+     * no prompt). A new default network (Wi-Fi joined or left, mobile data) or the one in use lost → {ev:"network"} to the
+     * page (SigeloBridge.network) and to the receiver's page when it runs (Receiver.network): the page debounces it (ui.js),
+     * pings its relay session, restarts a live call's ICE and offers a paused transfer again. The first call is the network
+     * in use at registration: not a change. CallService watches as well while a call lasts (this activity may be gone).
+     */
+    private void watchNetwork(boolean on) {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) return;
+        if (!on) {
+            if (netWatch != null) { try { cm.unregisterNetworkCallback(netWatch); } catch (IllegalArgumentException e) { /* not registered */ } }
+            netWatch = null;
+            return;
+        }
+        if (netWatch != null) return;
+        Handler main = new Handler(Looper.getMainLooper());
+        netWatch = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network n) {
+                main.post(() -> {
+                    boolean changed = !netFirst && !n.equals(netLast);
+                    netFirst = false;
+                    netLast = n;
+                    if (changed) netChanged();
+                });
+            }
+
+            @Override
+            public void onLost(Network n) {
+                main.post(() -> {
+                    if (n.equals(netLast)) netLast = null;
+                    netChanged();
+                });
+            }
+        };
+        try { cm.registerDefaultNetworkCallback(netWatch); } catch (RuntimeException e) { netWatch = null; }
+    }
+
+    /** The default network changed or went (main thread): {ev:"network"} to this activity's page and the receiver's. */
+    private void netChanged() {
+        if (bridge != null) bridge.network();
+        Receiver.network();
     }
 
     @Override
@@ -259,8 +315,36 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** A ring's intent (ACTION_RING, ACTION_ANSWER) naming the call whose ring sounds now (CallService.ringing). */
+    private static boolean ringing(Intent i) {
+        String id = i.getStringExtra(CallService.EXTRA_CALL);
+        return CallService.callId(id) && id.equals(CallService.ringing());
+    }
+
     /** A notification's tap: its tag (checked: this activity is the launcher's, any app can start it) to the page, once. */
     private void opened(Intent i) {
+        if (i != null && CallService.ACTION_RING.equals(i.getAction())) {
+            // A ring's full-screen intent (a locked phone): this activity over the lock screen, the screen on, while the ring or
+            // its call lasts (CallService.active; ringOver ends it). The page takes the ring from the receiver (its handoff).
+            if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+            // This activity is exported (the launcher's): only the ring sounding now, by its call's id, shows over the lock screen.
+            if (!ringing(i)) return;
+            if (CallService.active()) overLock(true);
+            return;
+        }
+        if (i != null && CallService.ACTION_ANSWER.equals(i.getAction()) && bridge != null) {
+            // A ring's Answer: the ring stops; the page takes the call (the receiver's handoff first) and accepts it on arrival.
+            // Answered on a locked phone: the call screen over the lock screen, while the call lasts.
+            if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+            // Any app may start this activity: an Answer counts only for the ring sounding now (its call's id), never another.
+            if (!ringing(i)) return;
+            if (CallService.active()) overLock(true);
+            String id = i.getStringExtra(CallService.EXTRA_CALL);
+            i.removeExtra(CallService.EXTRA_CALL);
+            CallService.ring(this, false, null);
+            bridge.callAction("answer", id);
+            return;
+        }
         if (i == null || !SigeloBridge.OPEN.equals(i.getAction()) || bridge == null) return;
         // Opened again from the recent apps, a task a tap started brings that tap's intent back: that chat was opened then.
         if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
@@ -282,6 +366,27 @@ public final class MainActivity extends Activity {
         // Opened again from the recent apps, the task's first intent comes back with it: that share was handled then.
         if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         bridge.shared(i, held);
+    }
+
+    /** Shown over the lock screen for a ring (overLock): never otherwise. */
+    private boolean overLocked;
+
+    /**
+     * A ring's launch (ACTION_RING, ACTION_ANSWER): this activity over the lock screen and the screen turned on (API 27+; the
+     * full-screen intent alone leaves it behind the lock screen); off again once no ring or call is left (ringOver), so the
+     * lock screen covers the app as before.
+     */
+    private void overLock(boolean on) {
+        if (overLocked == on) return;
+        overLocked = on;
+        setShowWhenLocked(on);
+        setTurnScreenOn(on);
+    }
+
+    /** CallService: no ring and no call left; the activity running, if any, back under the lock screen. */
+    static void ringOver() {
+        MainActivity a = running.get();
+        if (a != null && !a.handedOver) a.overLock(false);
     }
 
     /** Set by the bridge (secure, door) while a new identity's words are on screen: Back does nothing then. Else Back is the page's. */
@@ -369,6 +474,13 @@ public final class MainActivity extends Activity {
         super.onStart();
         if (handedOver) return;   // a second instance waiting for its shared file's stream: no page, no lock of its own
         stoppedNow = false;
+        // The receiver (design/push.md §8) asked to go: this page logs in again once it is gone. A page parked meanwhile (it did
+        // not hand over in time: park) loads again from its start.
+        Receiver.visible(this);
+        if (parked && web != null) {
+            parked = false;
+            web.loadUrl(START);
+        }
         if (awayAt >= 0 && bridge != null && SystemClock.elapsedRealtime() - awayAt >= bridge.lockAfter() * 60_000L) locked = true;
         awayAt = -1;
         // Our own prompt in front (afterAuth set) hid this activity: its answer comes in onActivityResult.
@@ -379,8 +491,22 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         if (afterAuth == null) awayAt = SystemClock.elapsedRealtime();
         stoppedNow = true;
+        // Away: the receiver takes the session after Receiver.DELAY_MS (not for a rotation or a resize: the same page goes on;
+        // not for a second instance that handed its share over: the page on the screen is the first's, and stays).
+        if (!handedOver && !isChangingConfigurations()) Receiver.hidden(this);
         if (pipLeft) pipClosed();
         super.onStop();
+    }
+
+    /** The page unloaded (Receiver: it did not hand over within Receiver.GIVE_MS): its port and relay sessions closed now. */
+    private boolean parked;
+
+    static void park() {
+        MainActivity a = running.get();
+        if (a == null || a.web == null || a.bridge == null) return;
+        a.parked = true;
+        a.bridge.park();
+        a.web.loadUrl("about:blank");
     }
 
     /** The page hidden and the screen lock asked. Nothing to ask (the lock off, no form yet, no screen lock on this phone): open. */
@@ -453,6 +579,7 @@ public final class MainActivity extends Activity {
         if (isFinishing()) StayConnected.follow(this, false);
         if (pipReceiver != null) unregisterReceiver(pipReceiver);
         pipReceiver = null;
+        watchNetwork(false);
         if (bridge != null) bridge.close();
         if (web != null) web.destroy();
         web = null;
@@ -464,11 +591,19 @@ public final class MainActivity extends Activity {
     /** A request of the page: a file of assets/web/ when it is ours, else an empty refusal (nothing reaches the network). */
     WebResourceResponse serve(WebResourceRequest r) {
         Uri u = r.getUrl();
+        String path = u.getPath();
+        // A file the page sends, by range (BigFiles: the doc a pick or a photo gave; 409 once it changed).
+        if (ours(u) && "GET".equals(r.getMethod()) && path != null && path.startsWith("/.big/") && bridge != null) return bridge.big.range(u, HEADERS);
+        return asset(this, r);
+    }
+
+    /** A file of assets/web/ for any page of ours (this activity's, the receiver's: Receiver.java), else an empty refusal. */
+    static WebResourceResponse asset(Context c, WebResourceRequest r) {
+        Uri u = r.getUrl();
         if (!ours(u)) return refuse(404, "Not Found");
         if (!"GET".equals(r.getMethod())) return refuse(405, "Method Not Allowed");
         String path = u.getPath();
-        // A file the page sends, by range (BigFiles: the doc a pick or a photo gave; 409 once it changed).
-        if (path != null && path.startsWith("/.big/") && bridge != null) return bridge.big.range(u, HEADERS);
+        if (path != null && path.startsWith("/.big/")) return refuse(404, "Not Found");
         if (path == null || path.equals("/")) path = "/index.html";
         if (!SAFE_PATH.matcher(path).matches() || path.contains("..") || path.contains("//")) return refuse(404, "Not Found");
         int dot = path.lastIndexOf('.');
@@ -476,7 +611,7 @@ public final class MainActivity extends Activity {
         if (type == null) return refuse(404, "Not Found");
         InputStream in;
         try {
-            in = getAssets().open("web" + path);
+            in = c.getAssets().open("web" + path);
         } catch (IOException e) {
             return refuse(404, "Not Found");
         }
@@ -534,6 +669,13 @@ public final class MainActivity extends Activity {
     // ---------------------------------------------------------------- camera, files, the screen lock
 
     private final class Chrome extends WebChromeClient {
+        /** The page's start line ("sigelo: ready <version>", "sigelo: fatal <reason>": app.mjs, ui.js) in logcat, tag sigelo, for the emulator smoke (apps/web/smoke). */
+        @Override
+        public boolean onConsoleMessage(ConsoleMessage m) {
+            if (m.message() != null && m.message().startsWith("sigelo: ")) Log.i("sigelo", m.message());
+            return false;
+        }
+
         @Override
         public void onPermissionRequest(PermissionRequest req) {
             String[] res = req.getResources();

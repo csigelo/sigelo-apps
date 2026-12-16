@@ -447,6 +447,37 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
           else if (m.op === 'secure') { state.secure = m.on === true; state.door = state.secure && m.door === true; state.secureLog.push(`${state.secure}${state.door ? '+door' : ''}`); post({ id: m.id }); }
           // Predictive Back's word (SigeloBridge back → MainActivity.backRoot): a boolean only, anything else read as false.
           else if (m.op === 'back') { state.backLog.push(m.root === true); post({ id: m.id }); }
+          // The page's own state (SigeloBridge page): frozen a boolean (its document's freeze or resume), woke true (a push wake taken).
+          else if (m.op === 'page') {
+            if (('frozen' in m && typeof m.frozen !== 'boolean') || ('woke' in m && m.woke !== true) || ('ring' in m && typeof m.ring !== 'boolean')
+              || ('relays' in m && (!Array.isArray(m.relays) || m.relays.length > 8 || !m.relays.every((u) => typeof u === 'string' && /^https:\/\/[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(u))))) throw Object.assign(new Error('page'), { check: 'page' });
+            (state.pageLog ??= []).push('frozen' in m ? `frozen:${m.frozen}` : 'woke' in m ? 'woke' : 'ring' in m ? `ring:${m.ring}` : `relays:${m.relays.join(' ')}`); post({ id: m.id });
+          }
+          // Settings → Notifications → Check (SigeloBridge notify-check → NotifyCheck.op): test and relay true only; the shell's facts.
+          else if (m.op === 'notify-check') {
+            if (('test' in m && m.test !== true) || ('relay' in m && m.relay !== true)) throw Object.assign(new Error('notify-check'), { check: 'notify-check' });
+            const ck = (state.check ??= { now: 1_800_000_000_000, sdk: 35, maker: 'oneplus', permission: true, enabled: true, channel: 4, sound: true, vibrate: true, exempt: false, restricted: false,
+              mode: 'builtin', state: 'ok', distributor: '', service: true, streamAt: 1_799_999_990_000, wakeAt: 0, wakePath: '', wakeTo: '', frozenAt: 0, frozenN: 0, testDue: 0, testFired: 0, testShown: false, relayDue: 0, relayFired: 0, relayShown: false, extra: 'dropped' });
+            if (m.test) ck.testDue = ck.now + 30_000;
+            if (m.relay) ck.relayDue = ck.now + 30_000;
+            post({ id: m.id, ...ck });
+          }
+          // The receiver (SigeloBridge receiver → Receiver.op): its asks logged (state.receiver.log); hello answers what the
+          // activity's page last handed (start), else state.receiver.hello; stop answered at once (no receiver page runs here).
+          else if (m.op === 'receiver') {
+            const R = (state.receiver ??= { log: [], allow: undefined, started: null, up: null, why: null, state: 'main' });
+            const { op: _o, id: _i, ...x } = m;
+            R.log.push(x);
+            if ('allow' in x) R.allow = x.allow;
+            if (x.start === true) { R.started = { profile: x.profile, identity: x.identity ?? null }; R.state = 'running'; }
+            if (x.stop === true || x.released === true) R.state = 'main';
+            if ('up' in x) { R.up = x.up; R.why = x.why ?? null; }
+            if (x.down === true) R.up = false;
+            if (x.hello === true) { const h = R.hello ?? R.started ?? {}; post({ id: m.id, profile: h.profile ?? null, identity: h.identity ?? null, since: 1_800_000_000_000 }); return; }
+            post({ id: m.id, receiver: R.state, receiverUp: R.up === true, receiverAt: 0, handoffAt: 0, handoffHow: '', receiverTook: 0, receiverWhy: R.why ?? '', receiverTestDue: x.test ? 1_800_000_600_000 : 0, receiverTestFired: 0 });
+          }
+          // A call's ring (SigeloBridge call-ring → CallService.ring): logged; busy while state.ringBusy.
+          else if (m.op === 'call-ring') { if (typeof m.on !== 'boolean') throw Object.assign(new Error('on'), { check: 'call' }); if ('call' in m && !(typeof m.call === 'string' && /^[0-9a-f]{32}$/.test(m.call))) throw Object.assign(new Error('call'), { check: 'call' }); (state.rings ??= []).push(m.on ? `on:${m.name ?? ''}` : 'off'); if (m.call) (state.ringCalls ??= []).push(m.call); post({ id: m.id, busy: m.on && state.ringBusy === true }); }
           // Picture in picture (SigeloBridge pip, pip-rect → MainActivity.pip, pipRect): booleans, sizes 1 to 16384; the phone may have none.
           else if (m.op === 'pip') {
             if (typeof m.on !== 'boolean' || (m.on && [m.w, m.h].some((x) => !Number.isInteger(x) || x < 1 || x > 16384))) throw Object.assign(new Error('pip'), { check: 'pip' });
@@ -489,14 +520,14 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
             if (m.wake === true) { if (!state.granted) throw Object.assign(new Error('not allowed'), { check: 'notify_permission' }); state.wakeNotes = (state.wakeNotes ?? 0) + 1; post({ id: m.id }); return; }
             // SigeloBridge.keep: ours tagged chat: or group: not in keep, posted before `before`, removed; pay: never; "New activity" with activity and keep empty.
             if (m.keep !== undefined) {
-              if (!Array.isArray(m.keep) || m.keep.length > 2000 || typeof m.before !== 'number' || m.keep.some((t) => typeof t !== 'string' || !/^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/.test(t))) throw Object.assign(new Error('keep'), { check: 'notify' });
+              if (!Array.isArray(m.keep) || m.keep.length > 2000 || typeof m.before !== 'number' || m.keep.some((t) => typeof t !== 'string' || !/^(chat|group|pay):[A-Za-z0-9:._-]{1,200}(#[a-z2-7]{6})?$/.test(t))) throw Object.assign(new Error('keep'), { check: 'notify' });
               let n = 0;
               for (const [t, x] of [...state.notes]) if (/^(chat|group):/.test(t) && !m.keep.includes(t) && x.at < m.before) { state.notes.delete(t); n++; }
               if (m.activity === true && m.keep.length === 0 && state.wakeNotes) { state.wakeNotes = 0; n++; }
               state.keeps = [...(state.keeps ?? []), { keep: m.keep, before: m.before, activity: m.activity }];
               post({ id: m.id, cancelled: n }); return;
             }
-            if (typeof m.tag !== 'string' || !/^(chat|group|pay):[A-Za-z0-9:._-]{1,200}$/.test(m.tag)) throw Object.assign(new Error('tag'), { check: 'notify' });
+            if (typeof m.tag !== 'string' || !/^(chat|group|pay):[A-Za-z0-9:._-]{1,200}(#[a-z2-7]{6})?$/.test(m.tag)) throw Object.assign(new Error('tag'), { check: 'notify' });
             if (m.cancel === true) { state.notes.delete(m.tag); post({ id: m.id }); return; }
             if (![m.title, m.text].every((x) => typeof x === 'string' && x.length >= 1 && x.length <= 100)) throw Object.assign(new Error('title, text'), { check: 'notify' });
             if (!state.granted) throw Object.assign(new Error('not allowed'), { check: 'notify_permission' });
@@ -1145,7 +1176,8 @@ class FakeEl {
   const { did: didOf } = await import('sigelo');
   const wordsOf = (b) => { const S = new Uint8Array(32).fill(b); S[31] = 0x0f; return mnemonicFromRoot(S); };
   const saved = Object.fromEntries(['document', 'location', 'history', 'addEventListener', 'removeEventListener'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  Object.assign(globalThis, { document: { createElement: (t) => new FakeEl(t) }, location: { hash: '', reload() {} }, history: { pushState() {}, back() {} }, addEventListener() {}, removeEventListener() {} });
+  const docOn = {};   // the document's freeze and resume listeners (boot.mjs tells the shell: op page {frozen})
+  Object.assign(globalThis, { document: { createElement: (t) => new FakeEl(t), addEventListener: (t, f) => { (docOn[t] ??= []).push(f); } }, location: { hash: '', reload() {} }, history: { pushState() {}, back() {} }, addEventListener() {}, removeEventListener() {} });
   const memStore = () => { const m = new Map(); return { m, get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
   const F = fakeShell({ mode: 'self' }), idb = new FakeIDB(), storage = memStore(), pow = A.androidPow(W.workerPow(() => new FakeWorker()));
   const unlocks = () => F.log.ops.filter((o) => o === 'unlock').length;
@@ -1222,6 +1254,19 @@ class FakeEl {
       storage.removeItem('push-registered');
       ok(alone && F.state.wakeNotes === w0 + 1 && F.log.ops.filter((o) => o === 'notify').length >= 1,
         `push wake: only the active profile registered → its carrier, no notification; another profile registered too → the shell's "New activity" as well (${F.state.wakeNotes})`);
+      // Each wake taken is said to the shell (page {woke}), which else shows "New activity" itself after WAKE_ACK_MS (a frozen page).
+      const woke = (F.state.pageLog ?? []).filter((x) => x === 'woke').length;
+      ok(woke === 2 && F.log.ops.indexOf('page') >= 0, `push wake: each one answered to the shell at once (page {woke: true}), so its fallback notification stays away (${F.state.pageLog})`);
+    }
+    // ---- Chromium freezes a hidden page after about a minute (design/push.md 2026-12-13): the document's freeze and resume told
+    {
+      const p0 = (F.state.pageLog ?? []).length;
+      for (const f of docOn.freeze ?? []) f();
+      for (const f of docOn.resume ?? []) f();
+      await until(() => (F.state.pageLog ?? []).length >= p0 + 2, 3000);
+      const said = (F.state.pageLog ?? []).slice(p0);
+      ok(said.includes('frozen:true') && said.includes('frozen:false') && said.indexOf('frozen:true') < said.indexOf('frozen:false'),
+        `page frozen: the document's freeze and resume told to the shell (page {frozen}), so a wake meanwhile shows its notification at once (${said})`);
     }
     // ---- proof-of-work counts per profile: each profile's carrier state is its own database's
     const st = (db) => idb.dbs.get(db)?.stores.get('files');
@@ -1506,6 +1551,27 @@ class FakeEl {
     const badCancel = await checkOf(() => bridge.notify({ tag: 'mail:x', cancel: true }));
     ok(badTags.every((c) => c === 'notify') && badLines.every((c) => c === 'notify') && badCancel === 'notify' && ops() === o0, `notify: a bad tag, title or text refused "notify" before the shell sees it (${badTags} / ${badLines})`);
     ok(await checkOf(() => bridge.notify({ tag: 'chat:did:sigelo:zAbc', cancel: true })) === 'accepted' && !F.state.notes.has('chat:did:sigelo:zAbc') && F.state.notes.has('group:g_1.x'), 'notify: cancel removes that tag\'s notification only');
+    // A topic's tag (design/topics.md §2): chat:<did>#<6 of a-z2-7>; a longer id or capitals refused before the shell.
+    const oT = ops(), topicTag = await checkOf(() => bridge.notify({ tag: 'chat:did:sigelo:zAbc#k7f3q2', title: 'Ana', text: 'New message' }));
+    const topicBad = await Promise.all(['chat:x#toolong7', 'chat:x#ABC234'].map((tag) => checkOf(() => bridge.notify({ tag, title: 'A', text: 'B' }))));
+    ok(topicTag === 'accepted' && F.state.notes.has('chat:did:sigelo:zAbc#k7f3q2') && topicBad.every((c) => c === 'notify') && ops() === oT + 1,
+      `notify: a topic's tag chat:<did>#k7f3q2 sent; chat:x#toolong7 and chat:x#ABC234 refused "notify" (${topicTag} / ${topicBad})`);
+    await bridge.notify({ tag: 'chat:did:sigelo:zAbc#k7f3q2', cancel: true });
+    // page {frozen?, woke?}: a boolean and true only, refused "page" before the shell sees it.
+    const oP = ops(), pageBad = await Promise.all([{ frozen: 'yes' }, { woke: false }, { woke: 1 }, { ring: 'on' }, { relays: 'https://relay.sigelo.ai' }, { relays: ['http://relay.sigelo.ai'] },
+      { relays: ['https://relay.sigelo.ai/path'] }, { relays: Array(9).fill('https://r.example') }].map((x) => checkOf(() => bridge.page(x))));
+    ok(pageBad.every((c) => c === 'page') && ops() === oP && await checkOf(() => bridge.page({ frozen: true })) === 'accepted' && await checkOf(() => bridge.page({ woke: true })) === 'accepted'
+      && await checkOf(() => bridge.page({ ring: false })) === 'accepted' && await checkOf(() => bridge.page({ relays: ['https://relay.sigelo.ai', 'https://home.example:8443'] })) === 'accepted' && A.OPS.includes('page')
+      && F.state.pageLog.at(-1) === 'relays:https://relay.sigelo.ai https://home.example:8443' && F.state.pageLog.includes('ring:false'),
+      `page: frozen and ring booleans, woke true, relays up to 8 https bases (no path, no http); anything else refused "page" here (${pageBad})`);
+    // notify-check: the shell's facts shaped (unknown parts dropped, a maker of the list, times as numbers); test and relay true only.
+    const oC = ops(), ckBad = await Promise.all([{ test: false }, { relay: 'yes' }].map((x) => checkOf(() => bridge.notifyCheck(x))));
+    const ck0 = await bridge.notifyCheck(), ck1 = await bridge.notifyCheck({ test: true }), ck2 = await bridge.notifyCheck({ relay: true });
+    const shaped = A.checkState({ maker: 'acme', channel: 9, wakeTo: 'elsewhere', wakePath: 'x', frozenN: -2, streamAt: 'soon', mode: 'sideways', state: 'weird', distributor: 7 });
+    ok(ckBad.every((c) => c === 'notify-check') && ops() === oC + 3 && A.OPS.includes('notify-check') && !('extra' in ck0) && ck0.maker === 'oneplus' && ck0.channel === 4 && ck0.service === true && ck0.testDue === 0
+      && ck1.testDue === ck1.now + 30_000 && ck2.relayDue === ck2.now + 30_000
+      && shaped.maker === null && shaped.channel === -1 && shaped.wakeTo === null && shaped.wakePath === null && shaped.frozenN === 0 && shaped.streamAt === 0 && shaped.mode === 'off' && shaped.state === 'off' && shaped.distributor === '',
+      `notify-check: test and relay true only, refused "notify-check" here; the answer shaped (unknown parts dropped, out-of-range read as none) (${ckBad})`);
     F.state.granted = false;
     const denied = await checkOf(() => bridge.notify({ tag: 'pay:k1:n1', title: 'Bot', text: 'Payment request' })), a1 = await bridge.notify({ ask: true });
     F.state.granted = true;
@@ -1720,6 +1786,132 @@ class FakeEl {
   }
 }
 
+// ================================================================ 1g. the receiver's handoff (design/push.md §8): the bridge's op receiver (platform-android.mjs,
+// checked before the shell), and boot.mjs's side over the fake shell: the receiver asked to go before this page's login and its
+// profile allowed after; {ev:"handoff", to:"receiver"}: the router stopped, everything committed, the identity handed over, every
+// call waiting; storage written meanwhile (the receiver's carrier) read anew at {ev:"handoff", to:"main"}, the calls answered by
+// a new router, ui.js's change listeners with it.
+{
+  const B = await import(pathToFileURL(join(HERE, 'boot.mjs')).href), SD = await import(pathToFileURL(join(HERE, 'seed.mjs')).href);
+  const { mnemonicFromRoot } = await import('sigelo/dist/keys.js');
+  const memStore = () => { const m = new Map(); return { m, get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+  const pow = A.androidPow(W.workerPow(() => new FakeWorker()));
+  // ---- the op, checked here before the shell sees it
+  const F0 = fakeShell({ mode: 'self' }), b0 = await F0.connect(), n0 = () => F0.log.ops.length, before = n0();
+  const bad = await Promise.all([{ allow: 'x1' }, { allow: 7 }, { start: 'yes' }, { start: true }, { start: true, profile: 'p0' }, { start: true, profile: 'p1', identity: 'raw' }, { start: false, profile: 'p1' },
+    { stop: false }, { test: 1 }, { hello: 'yes' }, { down: false }, { down: true, took: true }, { up: false }, { up: false, why: 'tired' }, { up: true, why: 'locked' }, { why: 'locked' }, { profile: 'p1' }, { stop: true, test: true }, { hello: true, took: true }]
+    .map((o) => checkOf(() => b0.receiver(o))));
+  ok(bad.every((c) => c === 'receiver') && n0() === before, `receiver: a bad ask refused "receiver" before the shell (${bad})`);
+  const st0 = await b0.receiver({}), al = await b0.receiver({ allow: 'p2' }), nul = await b0.receiver({ allow: null });
+  const id = new TextEncoder().encode('{"secret":"00"}'), sent = await b0.receiver({ start: true, profile: 'p2', identity: id });
+  const h = await b0.receiver({ hello: true }), up = await b0.receiver({ up: false, why: 'locked' }), ok2 = await b0.receiver({ up: true });
+  const dn = await b0.receiver({ down: true }), ok3 = await b0.receiver({ up: true });
+  const R0 = F0.state.receiver;
+  ok(st0.receiver === 'main' && al.receiver === 'main' && nul && sent.receiver === 'running' && R0.allow === null && R0.started.profile === 'p2' && Buffer.from(R0.started.identity, 'base64').equals(Buffer.from(id))
+    && h.profile === 'p2' && Buffer.from(h.identity, 'base64').equals(Buffer.from(id)) && h.since === 1_800_000_000_000 && up.receiverWhy === 'locked' && ok2.receiverUp === true
+    && dn.receiverUp === false && ok3.receiverUp === true
+    && R0.log.map((x) => Object.keys(x).sort().join('+')).join() === ',allow,allow,identity+profile+start,hello,up+why,up,down,up',
+    `receiver: {}, allow (a profile or null), start with the identity's bytes (base64 to the shell), hello's answer, up (why), down and up again (${R0.log.map((x) => Object.keys(x).join('+'))})`);
+  const rs = A.receiverState({ receiver: 'flying', receiverUp: 1, receiverAt: -5, handoffAt: 12, handoffHow: 'magic', receiverTook: 3.5, receiverWhy: 'nope', receiverTestDue: 7, receiverTestFired: 0 });
+  const cs = A.checkState({ receiver: 'running', receiverUp: true, handoffHow: 'timeout', receiverWhy: 'locked', wakeTo: 'receiver' });
+  ok(rs.receiver === 'off' && rs.receiverUp === false && rs.receiverAt === 0 && rs.handoffAt === 12 && rs.handoffHow === null && rs.receiverTook === 0 && rs.receiverWhy === null && rs.receiverTestDue === 7
+    && cs.receiver === 'running' && cs.receiverUp === true && cs.handoffHow === 'timeout' && cs.receiverWhy === 'locked' && cs.wakeTo === 'receiver' && A.OPS.includes('receiver') && A.RECEIVER_OPS.every((o) => A.OPS.includes(o)),
+    'receiverState and checkState: each fact of its type, an unknown state off, an unknown how or why null; a wake the receiver took said so');
+  // An early handoff (the page's listener set later): only the latest kept; a wake never.
+  const FE = fakeShell({ mode: 'self' }), be = await FE.connect(), seen = [];
+  FE.event({ ev: 'handoff', to: 'receiver' }); FE.event({ ev: 'handoff', to: 'main' }); await sleep(30);
+  be.onEvent((m) => seen.push(m.to), 'handoff');
+  ok(seen.join() === 'main', `events: a handoff before any listener: only the latest kept (${seen})`);
+
+  // ---- boot.mjs's side, over a profile restored here (offline: relay.test is not reached in this part)
+  const saved = Object.fromEntries(['document', 'location', 'history', 'addEventListener', 'removeEventListener'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const onWin = {};
+  Object.assign(globalThis, { document: { createElement: (t) => new FakeEl(t), addEventListener() {} }, location: { hash: '', reload() {} }, history: { pushState() {}, back() {} }, addEventListener: (t, f) => { (onWin[t] ??= []).push(f); }, removeEventListener() {} });
+  const F = fakeShell({ mode: 'self' }), idb = new FakeIDB();
+  let app = null;
+  try {
+    const S = new Uint8Array(32).fill(11); S[31] = 0x0f;
+    const bp = await F.connect(), p0 = await A.androidPlatform({ bridge: bp, mqtt: mqttEsm, indexedDB: idb, pow });
+    await SD.restoreInto(p0, { words: mnemonicFromRoot(S), name: 'tab', relay: 'relay.test', restore: {}, seat: 'here', now: 1761400000 });
+    const idText = new TextDecoder().decode(await W.loadIdentity(p0));
+    app = B.boot({ shell: F.shell, target: F.target, box: new FakeEl('section'), main: new FakeEl('main'), mqtt: mqttEsm, indexedDB: idb, storage: memStore(), session: memStore(), reload() {}, pow });
+    const r1 = await app.ready, R = () => F.state.receiver;
+    const changes = [];
+    app.local.onChange(() => changes.push(Date.now()));
+    ok(await until(() => R()?.allow === 'p1', 3000) && R().log[0].stop === true && R().log.findIndex((x) => x.stop) < R().log.findIndex((x) => 'allow' in x),
+      `boot: the receiver asked to go (stop) before the first login, this profile allowed after it (${R()?.log.map((x) => Object.keys(x).join('+'))})`);
+    F.event({ ev: 'handoff', to: 'receiver' });
+    ok(await until(() => R().started !== null, 5000) && R().started.profile === 'p1' && Buffer.from(R().started.identity, 'base64').toString() === idText,
+      'boot: {ev:"handoff", to:"receiver"}: logged out, then op receiver {start, profile p1, identity: this profile\'s identity file}');
+    // Meanwhile the receiver writes (its carrier's own files, here the page's data as one): a second platform over the same storage.
+    const pR = await A.androidPlatform({ bridge: A.profileBridge(bp, 'p1'), mqtt: mqttEsm, indexedDB: idb, pow }), DATA = 'app/me.local.ui.json';
+    const d = JSON.parse(new TextDecoder().decode(pR.files.read(DATA) ?? new TextEncoder().encode('{}')));
+    pR.files.write(DATA, new TextEncoder().encode(JSON.stringify({ ...d, settings: { ...(d.settings ?? {}), alerts: 'none' } })));
+    await pR.flush();
+    let answered = null;
+    const waiting = app.local.call('GET', '/api/settings').then((x) => { answered = x; });
+    await sleep(300);
+    const stillWaits = answered === null && r1.page.live && app.local.mode() === null;
+    const ch0 = changes.length;
+    F.event({ ev: 'handoff', to: 'main' });
+    await Promise.race([waiting, sleep(8000)]);
+    ok(stillWaits && answered?.status === 200 && answered.body.alerts === 'none' && R().log.filter((x) => x.stop).length === 2 && changes.length > ch0 && app.local.mode()?.kind === 'full',
+      `boot: while away a call waits (no router); {ev:"handoff", to:"main"}: the receiver asked to go, storage read anew (what it wrote seen: alerts ${answered?.body?.alerts}), a new router answers, the change listeners told`);
+    const w2 = await app.local.call('POST', '/api/settings', { alerts: 'all' }), back = await app.local.call('GET', '/api/settings');
+    ok(w2.status === 200 && back.body.alerts === 'all', 'boot: after the handoff back, writes go to the new router');
+    // Interleavings (final audit #8). (a) The activity back while this page still logs out and commits: the return waits for that
+    // before it reads the storage anew (no lost update), and no start for the handoff that ended. (b) Back, then away again before
+    // that commit ended: no late start for the old handoff (the receiver would log in beside the new router); a new handoff
+    // (another gen) during the return is answered once the return logged in, with its gen.
+    {
+      // A slow disk (HOLD: each commit 400 ms late), so the second event comes while the first page still commits.
+      const HOLD = { on: false }, open0 = idb.open.bind(idb);
+      idb.open = (name) => {
+        const r = open0(name);
+        let then;
+        Object.defineProperty(r, 'onsuccess', { configurable: true, set(f) { then = f; }, get() {
+          return () => {
+            const api = r.result, tx0 = api.transaction;
+            api.transaction = (n, mode) => { const t = tx0(n, mode); if (mode === 'readwrite' && HOLD.on) { const fin = t.finish.bind(t); t.finish = () => { setTimeout(fin, 400); }; } return t; };
+            then?.();
+          };
+        } });
+        return r;
+      };
+      // The page made again from storage over the slow disk first (the hold applies to databases opened from now on).
+      F.event({ ev: 'handoff', to: 'receiver', gen: 4 }); await until(() => R().log.at(-1)?.gen === 4, 5000);
+      F.event({ ev: 'handoff', to: 'main' }); await Promise.race([app.local.call('GET', '/api/settings'), sleep(8000)]);
+      const starts = () => R().log.filter((x) => x.start === true), s0 = starts().length;
+      HOLD.on = true;
+      await app.local.call('POST', '/api/settings', { alerts: 'people' });
+      const stops = () => R().log.filter((x) => x.stop === true).length, st0 = stops();
+      F.event({ ev: 'handoff', to: 'receiver', gen: 5 }); F.event({ ev: 'handoff', to: 'main' });
+      await until(() => stops() > st0, 8000);   // the return under way (its stop sent once the logout committed)
+      const got = await Promise.race([app.local.call('GET', '/api/settings'), sleep(8000).then(() => null)]);
+      await sleep(200);
+      const aOk = got?.status === 200 && got.body.alerts === 'people' && starts().length === s0 && app.local.mode()?.kind === 'full';
+      ok(aOk, `boot: the activity back during the logout: the return waits for the commit (the write kept: ${got?.body?.alerts}), no start for the ended handoff (${starts().length - s0})`);
+      F.event({ ev: 'handoff', to: 'receiver', gen: 6 }); F.event({ ev: 'handoff', to: 'main' }); F.event({ ev: 'handoff', to: 'receiver', gen: 7 });
+      await until(() => starts().length > s0, 8000); await sleep(300);
+      const later = starts().slice(s0);
+      ok(later.length === 1 && later[0].gen === 7 && later[0].profile === 'p1' && app.local.mode() === null,
+        `boot: back then away again within the logout: no start for the old handoff, one for the new (gen 7) once the return logged in (${JSON.stringify(later.map((x) => x.gen))})`);
+      F.event({ ev: 'handoff', to: 'main' });
+      const w3 = await Promise.race([app.local.call('GET', '/api/settings'), sleep(8000).then(() => null)]);
+      HOLD.on = false;
+      ok(w3?.status === 200 && w3.body.alerts === 'people', 'boot: and back again: the page answers, its write kept');
+      // The bridge: gen a safe integer, with start only.
+      const bad = await Promise.all([{ start: true, profile: 'p1', gen: -1 }, { start: false, gen: 1.5 }, { gen: 3 }, { stop: true, gen: 1 }].map((o) => checkOf(() => bp.receiver(o))));
+      const good = await bp.receiver({ start: false, gen: 9 }).then(() => R().log.at(-1).gen === 9, () => false);
+      ok(bad.every((c) => c === 'receiver') && good, `bridge: op receiver gen: a non-negative integer, with start only (${bad})`);
+    }
+  } finally {
+    for (const f of onWin.pagehide ?? []) { try { f(); } catch {} }   // the router now stopped, as the page's own end stops it
+    await sleep(100);
+    for (const [k, v] of Object.entries(saved)) { if (v) Object.defineProperty(globalThis, k, v); else delete globalThis[k]; }
+  }
+}
+
 // ================================================================ 2. platform-android.mjs
 const HOST = 'relay.test';
 const dir = mkdtempSync(join(tmpdir(), 'sigelo-shell-'));
@@ -1837,10 +2029,10 @@ try {
   const appEnds = { [HOST]: { mqtt: `mqtts://${HOST}:8883`, http: `https://${HOST}` } };
   const relayOpts = { relay: HOST, shortRelay: HOST, registry: false, retentionDays: 7, backoff: [100, 400] };
   async function app(a, transport) {
-    const sh = fakeShell({ hosts: globalThis.HOSTS, ca: globalThis.CA }), b = await sh.connect();
-    const platform = await A.androidPlatform({ bridge: b, mqtt: mqttEsm, indexedDB: new FakeIDB(), pow: A.androidPow(W.workerPow(() => new FakeWorker())), env: { relay: HOST } });
+    const sh = fakeShell({ hosts: globalThis.HOSTS, ca: globalThis.CA }), b = await sh.connect(), idb = new FakeIDB();
+    const platform = await A.androidPlatform({ bridge: b, mqtt: mqttEsm, indexedDB: idb, pow: A.androidPow(W.workerPow(() => new FakeWorker())), env: { relay: HOST }, bigFetch: sh.bigFetch });
     const router = makeRouter({ platform, identity: () => a.store, options: { ...relayOpts, endpoints: appEnds, ...(transport && { transport }) } });
-    return { sh, b, router, call: (m, path, body) => router.call(m, path, body) };
+    return { sh, b, idb, platform, router, call: (m, path, body) => router.call(m, path, body) };
   }
   const ADA = agent('ada'), BO = agent('bo'), CY = agent('cy');
   const node = new nodeLib.Carrier({ identity: () => ({ secret: CY.secret, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: CY.store.genesis, rotations: [], bindings: [], attestations: [], issuers: [] } }),
@@ -1987,6 +2179,62 @@ try {
         `the route over the bridge: cy's own (relay) listed, null back to the default; the default tor read back (${JSON.stringify([r0.body, r1.body, st.route])})`);
       const back = await X.call('POST', '/api/transfers/settings', { route: null });
       ok(back.body.route === null, 'the default route cleared again (null)');
+    }
+    // ---- The receiver (receiver.mjs runReceiver; design/push.md §8) against the relay: the activity's page (X) logs out as at a
+    // handoff; the receiver, a second page over the same storage, logs in as ada; while it holds the session the page cannot (the
+    // identity's Web Lock); cy's message is notified with cy's name and its text; cy's ring rings through the shell (call-ring)
+    // and is kept; at the handoff back the receiver logs out; the page, made again from storage, finds the message (its drain)
+    // and the ring (takeRing → its Line: ringing here, within the caller's window).
+    {
+      const RM = await import(pathToFileURL(join(HERE, 'receiver.mjs')).href), pow = A.androidPow(W.workerPow(() => new FakeWorker()));
+      const allowCall = await X.call('POST', '/api/calls/allow', { contact: CY.did, on: true }), withText = await X.call('POST', '/api/settings', { notify_text: true });
+      await X.router.stop(); await X.platform.flush();
+      const env = { relay: HOST, endpoints: appEnds, registry: false, shortRelay: HOST, retentionDays: 7 };
+      const RS = fakeShell({ hosts: globalThis.HOSTS, ca: globalThis.CA }), rb = await RS.connect();
+      const rp = await A.androidPlatform({ bridge: A.profileBridge(rb, 'p1'), mqtt: mqttEsm, indexedDB: X.idb, pow, env });
+      const RR = () => RS.state.receiver ?? { log: [] };
+      const run = await RM.runReceiver({ raw: rb, hello: { profile: 'p1', identity: Buffer.from(JSON.stringify(ADA.store)).toString('base64'), since: Date.now() }, platform: rp });
+      const upNow = await until(() => RR().log.some((x) => x.up === true), 15000);
+      ok(allowCall.status === 200 && withText.body.notify_text === true && run && upNow && RS.log.streams.length >= 1 && RS.log.streams.every((x) => x.startsWith(HOST)),
+        `receiver: logged in as ada at the relay over its own bridge, then {up: true} (${RR().log.map((x) => Object.keys(x).join('+'))})`);
+      const pBusy = await A.androidPlatform({ bridge: X.b, mqtt: mqttEsm, indexedDB: X.idb, pow, env: { relay: HOST } });
+      const busy = await checkOf(() => makeRouter({ platform: pBusy, identity: () => ADA.store, options: { ...relayOpts, endpoints: appEnds } }).start());
+      ok(busy === 'busy', `receiver: while it holds the session the activity's page cannot log in (the identity's Web Lock: ${busy})`);
+      await node.send('ada', 'while the app is away');
+      const tagC = `chat:${CY.did}`;
+      ok(await until(() => RS.state.notes.get(tagC)?.text === 'while the app is away', 10000) && RS.state.notes.get(tagC).title === 'cy' && RR().log.some((x) => x.took === true),
+        `receiver: cy's message notified (${tagC}): "cy", its text; then {took} (${JSON.stringify(RS.state.notes.get(tagC))})`);
+      const SDP = `v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=rtpmap:111 opus/48000/2\r\na=fingerprint:sha-256 ${Array(32).fill('AB').join(':')}\r\n`;
+      // The ring's Decline in its notification ({ev:"call-action"}): `end declined` to the caller, kept with its ring.
+      const callNo = randomBytes(16).toString('hex');
+      await node.send('ada', { typ: 'ring', id: callNo, attempt: 1, sdp: SDP, exp: Math.floor(Date.now() / 1000) + 60, text: 'Calling you on sigelo' }, { label: nodeLib.CALL_LABEL, internal: nodeLib.CALL_SEND });
+      const rangNo = await until(() => (RS.state.ringCalls ?? []).includes(callNo), 10000);
+      RS.event({ ev: 'call-action', action: 'decline', id: callNo });
+      const heard = [];
+      const ended = await until(async () => { await node.inbox({ wait: 0.3 }); heard.push(...node.takeCalls()); return heard.some((x) => x.content?.typ === 'end' && x.content.id === callNo && x.content.reason === 'declined'); }, 10000);
+      const keptNo = RM.keptRing(rp.files);
+      ok(rangNo && ended && keptNo.map((x) => x.content.typ).join() === 'end,ring' && keptNo[0].content.reason === 'declined',
+        `receiver: the ring carries its call's id (the shell's full-screen ring, Answer, Decline); Decline sends cy "end declined" and keeps it with the ring (${[rangNo, ended, keptNo.map((x) => x.content.typ)]})`);
+      const callId = randomBytes(16).toString('hex');
+      await node.send('ada', { typ: 'ring', id: callId, attempt: 1, sdp: SDP, exp: Math.floor(Date.now() / 1000) + 60, text: 'Calling you on sigelo' }, { label: nodeLib.CALL_LABEL, internal: nodeLib.CALL_SEND });
+      const rang = await until(() => (RS.state.rings ?? []).includes('on:cy'), 10000);
+      const kept = RM.keptRing(rp.files).filter((x) => x.content.id === callId);
+      ok(rang && kept.length === 1 && kept[0].content.id === callId && kept[0].from === CY.did,
+        `receiver: cy's ring rings through the shell (call-ring, "cy") and is kept for the page (${RS.state.rings}; ${kept.length})`);
+      RS.event({ ev: 'handoff', to: 'main' });
+      ok(await until(() => RR().log.some((x) => x.released === true), 8000), 'receiver: {ev:"handoff", to:"main"}: logged out, committed, the lock let go, then {released}');
+      const pY = await A.androidPlatform({ bridge: X.b, mqtt: mqttEsm, indexedDB: X.idb, pow, env: { relay: HOST } });
+      const X3 = makeRouter({ platform: pY, identity: () => ADA.store, options: { ...relayOpts, endpoints: appEnds } });
+      try {
+        const r0 = (X.sh.state.rings ?? []).length;
+        await X3.start();
+        const msgs = (await X3.call('GET', `/api/messages?contact=${encodeURIComponent(CY.did)}`)).body.messages ?? [];
+        const ringing = await until(async () => (await X3.call('GET', '/api/calls?rtc=1')).body.call?.state === 'incoming', 5000);
+        const cv = (await X3.call('GET', '/api/calls?rtc=1')).body.call;
+        ok(msgs.some((m) => m.dir === 'in' && m.text === 'while the app is away') && ringing && cv?.id === callId && (X.sh.state.rings ?? []).slice(r0).includes('on:cy') && pY.files.read(RM.RING_FILE) === null,
+          `the page again: the message the receiver took is in the chat (its drain), the kept ring rings here and is on the call screen, the kept file gone (${cv?.state}, ${(X.sh.state.rings ?? []).slice(r0)})`);
+        await X3.call('POST', '/api/calls/decline', { id: callId });
+      } finally { try { await X3.stop(); } catch {} }
     }
     ok(browser.refused === 0 && browser.headers.length > 3 && browser.headers.every((h) => h.origin === undefined && h['sec-fetch-site'] === undefined),
       `the relay's browser rule (Origin, Sec-Fetch-Site → 403) never hit: ${browser.headers.length} requests, ${browser.refused} refused`);
@@ -2586,6 +2834,14 @@ try {
     && fileRefs.join() === 'save,save,save,save,open,copy,copy' && asked.length === n1,
     `tauri copy, save (base64, the name the shell chose, Downloads), open-file; a path, a control character, no name, not bytes, nothing or too much to copy → refused here (${fileRefs})`);
 
+  // A contact's file named as a program or script (Windows runs a .bat, macOS a .command, from the cache: no download mark, no
+  // prompt): never handed to the system's opener; Save still takes it (security audit 2026-12-13).
+  const nRun = asked.length, runs = [];
+  for (const nm of ['invoice.pdf.bat', 'x.EXE', 'run.command', 'a.lnk', 'b.hta', 'c.js', 'd.vbs', 'e.ps1', 'f.desktop', 'g.sh', 'h.jar', 'i.msi', 'j.scr', 'k.cmd. ', 'l.url', 'm.fileloc', 'n.appimage', 'o.reg']) runs.push(await check(() => D.openFile(nm, new Uint8Array([1]))));
+  await D.openFile('notes.txt', new Uint8Array([1]));
+  ok(runs.every((r) => r === 'open') && asked.length === nRun + 1 && last().name === 'notes.txt',
+    `tauri open-file: a program or script by its name (.bat, .exe, .command, .lnk, .js, .desktop, .sh…, a trailing dot or space too) refused here, the shell never asked; a text file opens (${runs})`);
+
   // Links out: http(s) and mailto, never the page itself, credentials or another scheme.
   await D.openExternal('https://sigelo.io/pair');
   const ext = last().url;
@@ -2608,6 +2864,13 @@ try {
   D.onOpen((t) => opened.push(t));
   const t1 = D.open('chat:did:sigelo:zAda'), t2 = D.open('chat:"x"); alert(1); //"'), t3 = D.open(42);
   ok(t1 && !t2 && !t3 && JSON.stringify(opened) === '["chat:did:sigelo:zAda"]', `tauri open(tag): the page's onOpen gets the tag; a bad one never (${JSON.stringify(opened)})`);
+  // A topic's tag (design/topics.md §2): chat:<did>#<6 of a-z2-7> notified and opened; a longer id or capitals never.
+  const nT = asked.length;
+  await D.notify({ tag: 'chat:did:sigelo:zAda#k7f3q2', title: 'Ada', text: 'New message' });
+  const tBad = []; for (const tag of ['chat:x#toolong7', 'chat:x#ABC234']) tBad.push(await check(() => D.notify({ tag, title: 'A', text: 'B' })));
+  const t4 = D.open('chat:did:sigelo:zAda#k7f3q2'), t5 = D.open('chat:x#toolong7');
+  ok(asked.length === nT + 1 && last().tag === 'chat:did:sigelo:zAda#k7f3q2' && tBad.every((r) => r === 'notify') && t4 && !t5 && opened.at(-1) === 'chat:did:sigelo:zAda#k7f3q2',
+    `tauri notify and open: a topic's tag chat:<did>#k7f3q2 taken; chat:x#toolong7 and chat:x#ABC234 refused (${tBad})`);
 
   // As injected: a classic script (no import left), sigeloDesktop on the page's origin only, fixed once set; its invoke
   // looked up at the call (Tauri's own script may come after ours).

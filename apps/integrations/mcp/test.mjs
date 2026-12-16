@@ -285,6 +285,11 @@ try {
   ok(!r.isError && /^PAID 0.05 XMR/.test(r.text), 'wallet_pay', r.text);
   r = await c3.call('sigelo_wallet_pay', { to: 'alice', amount: '0.1.2', purpose: 'bad' });
   ok(r.isError && /^REFUSED: amount/.test(r.text) && r.structured.status === 'refused', 'wallet_pay bad amount refused', r.text);
+  const flags = [];
+  for (const args of [{ to: 'alice', amount: '5', purpose: '--atomic' }, { to: '--atomic', amount: '5', purpose: 'x' }, { to: 'alice', amount: '--atomic', purpose: 'x' }, { to: 'alice', amount: '5', purpose: 'x', ref: '--atomic' }, { to: 'alice', amount: '5', purpose: 'x', ref: 'two words' }]) {
+    flags.push(await c3.call('sigelo_wallet_pay', args));
+  }
+  ok(flags.every((x) => x.isError && x.structured.status === 'refused' && /^REFUSED: /.test(x.text)), 'wallet_pay: a value that is a flag of the wallet (--atomic in purpose, to, amount or ref) or a ref with a space is refused, never passed on', flags.map((x) => x.text).join(' | '));
   r = await c3.call('sigelo_wallet_history', { n: 5 });
   ok(!r.isError && /paid 0.05 XMR to alice/.test(r.text), 'wallet_history', r.text);
   c3.close();
@@ -435,6 +440,15 @@ try {
     writeFileSync(join(dir, 'big.bin'), Buffer.alloc(8 * 1024 * 1024 + 1));
     r = await c5.call('sigelo_send_file', { to: 'nobody', path: join(dir, 'big.bin') });
     ok(r.isError && r.structured?.code === 'file_too_large' && r.text.includes('sigelo_transfer'), 'contact: sigelo_send_file past 8 MiB: file_too_large, naming sigelo_transfer', r.text);
+    // keep_metadata (apps/contact/metadata.mjs): in both tools' schemas; true or false only; send's alone in sigelo_transfer.
+    {
+      const tl = (await c5.rpc('tools/list')).result.tools, prop = (n) => tl.find((x) => x.name === n)?.inputSchema?.properties?.keep_metadata;
+      ok(prop('sigelo_send_file')?.type === 'boolean' && prop('sigelo_transfer')?.type === 'boolean', 'contact: keep_metadata in sigelo_send_file\'s and sigelo_transfer\'s schemas');
+      r = await c5.call('sigelo_send_file', { to: 'nobody', path: join(dir, 'big.bin'), keep_metadata: 'yes' });
+      ok(r.isError && r.structured?.code === 'usage' && /keep_metadata: true or false/.test(r.text), 'contact: sigelo_send_file keep_metadata not a boolean: usage', r.text);
+      r = await c5.call('sigelo_transfer', { action: 'cancel', id: 'ab'.repeat(16), keep_metadata: true });
+      ok(r.isError && r.structured?.code === 'usage' && /cancel takes no keep_metadata/.test(r.text), 'contact: sigelo_transfer keep_metadata beside another action: usage', r.text);
+    }
     // sigelo_transfer (apps/contact/transfer-node.mjs): refused by name; status on a fresh identity.
     r = await c5.call('sigelo_transfer', { action: 'fly' });
     ok(r.isError && r.structured?.code === 'usage', 'contact: sigelo_transfer with an unknown action: usage', r.text);

@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keygen } from 'sigelo';
-import { CHUNK, LOW, acceptRule, chunkLength, chunksOf, noPath } from './transfer.mjs';
+import { CHUNK, LOW, acceptRule, checkMessage, chunkLength, chunksOf, noPath } from './transfer.mjs';
 import * as E from './transfer-engine.mjs';
 import { webIo, webTransfers } from './transfer-web.mjs';
 import { channelOf, iceServers, noMdns, peer as webPeer } from './rtc-web.mjs';
@@ -132,13 +132,35 @@ export function fakeShell({ landFails = null, keepFails = null } = {}) {
   ok(!noMdns(sdp).includes('.local') && noMdns(sdp).includes('203.0.113.5'), 'a .local candidate is dropped, the public one kept');
 }
 
+// ================================================================ metadata on send (metadata.mjs) through the shell's bridge
+{
+  const sh = fakeShell(), io = webIo({ files: sh.files, big: sh.big }), X = webTransfers(io);
+  // A JPEG whose Exif holds a GPS IFD (latitude ref N), then a scan and its end.
+  const tiff = Uint8Array.of(0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 0, 2, 0x4e, 0, 0, 0, 0, 0, 0, 0);
+  const jpg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe1, 0, 52, ...Buffer.from('Exif\0\0', 'latin1'), ...tiff, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0, 0x12, 0x34, 0xff, 0xd9]);
+  const d = sh.big.add('IMG_1.jpg', jpg), i = await X.inspectMeta({ doc: d.doc, name: d.name });
+  ok(i.kind === 'jpeg' && i.state === 'found' && i.found.join() === 'location' && sh.big.ops.every((x) => x === 'read'), 'inspect: a picked JPEG\'s location found, nothing written', JSON.stringify(i));
+  const f = await X.prepare({ doc: d.doc, name: d.name });
+  const c = sh.big.docs.get(f.file);
+  ok(f.file !== d.doc && f.replaced === d.doc && f.name === 'IMG_1.jpg' && f.size === jpg.length - 52 - 2 && f.whole === sha(c.bytes) && f.meta?.found.join() === 'location', 'send: the default removes it into a new doc of the app\'s own, kept under the file\'s name; the original is named to let go', JSON.stringify(f.meta));
+  ok(sh.big.docs.get(d.doc).bytes === jpg, 'the picked file itself is never written to');
+  const k = await X.prepare({ doc: d.doc, keepMetadata: true });
+  ok(k.file === d.doc && k.replaced === undefined && k.whole === sha(jpg), 'keep_metadata: the doc itself, the same bytes');
+  X.settings({ patch: { keep_metadata: true } });
+  ok((await X.prepare({ doc: d.doc })).file === d.doc && X.settings({}).keep_metadata === true, 'the setting on: files go as they are');
+  X.settings({ patch: { keep_metadata: false } });
+  const plain = sh.big.add('notes.bin', seeded('x', 100)), pf = await X.prepare({ doc: plain.doc, name: 'notes.bin' });
+  ok(pf.file === plain.doc && pf.meta?.state === 'unknown', 'a kind not known here: the doc itself (unknown: "cannot check")');
+}
+
 // ================================================================ a group's fan-out over a fake carrier
 {
   const sh = fakeShell(), io = webIo({ files: sh.files, big: sh.big }), X = webTransfers(io);
   const contacts = [{ did: 'did:sigelo:zBob', name: 'bob', tier: 'own', xfer_peer: true }, { did: 'did:sigelo:zDan', name: 'dan', tier: 'friend' }, { did: 'did:sigelo:zEve', name: 'eve', tier: 'own' }];
   const out = [];
   const carrier = { clock: () => 1_800_000_000, contacts: () => ({ contacts }), async send(to, content, o) { out.push({ to, content, label: o.label }); return { status: to === 'did:sigelo:zEve' ? 'queued' : 'sent' }; } };
-  const f = await X.prepare({ doc: sh.big.add('IMG.jpg', seeded('photo', 3 * CHUNK + 7)).doc });
+  // keepMetadata: the bytes as they are (the reads counted below are the transfer's own; cleaning is checked further down).
+  const f = await X.prepare({ doc: sh.big.add('IMG.jpg', seeded('photo', 3 * CHUNK + 7)).doc, keepMetadata: true });
   const members = [{ did: 'did:sigelo:zBob', name: 'bob', contact: true }, { did: 'did:sigelo:zDan', name: 'dan', contact: true }, { did: 'did:sigelo:zCarol', name: 'carol', contact: false }, { did: 'did:sigelo:zEve', name: 'eve', contact: true }];
   ok(await failure(() => X.fanOut({ carrier, members, f, group: 'cd'.repeat(16) })) === 'direct_ask' && out.length === 0, 'dan\'s direct switch not set: direct_ask before anything is sent');
   const r = await X.fanOut({ carrier, members, f, direct: true, group: 'cd'.repeat(16) });
@@ -153,6 +175,14 @@ export function fakeShell({ landFails = null, keepFails = null } = {}) {
   ok(!sh.files.names().some((n) => n.endsWith('.part')) && sh.big.ops.length === 0, 'nothing read nor written yet: the bytes go when each member offers');
   ok(X.settings({ patch: { keep_location: true } }).keep_location === true && X.settings({}).auto_mb === 25, 'settings: keep_location kept, auto_mb 25 by default');
   ok(X.setAuto({ carrier, contact: 'bob', mb: 0 }).auto_mb === 0 && X.list({ carrier }).auto['did:sigelo:zBob'] === 0, 'setAuto: per contact, in the list');
+  // A file sent in a topic (design/topics.md): its manifest names the topic to an app that knows topics (topic_peer) alone;
+  // an older one gets none (it refuses an unknown member), nor does a group's fan-out.
+  contacts[0].topic_peer = true;
+  out.length = 0;
+  const t1 = await X.sendTo({ carrier, to: 'did:sigelo:zBob', f, direct: true, topic: 'k7f3q2' }), t2 = await X.sendTo({ carrier, to: 'did:sigelo:zDan', f, direct: true, topic: 'k7f3q2' });
+  const tm = (to) => out.find((x) => x.to === to && x.content.typ === 'manifest').content;
+  ok(tm('did:sigelo:zBob').topic === 'k7f3q2' && !('topic' in tm('did:sigelo:zDan')) && t1.topic === 'k7f3q2' && t2.topic === undefined && checkOf(() => checkMessage(tm('did:sigelo:zBob'))) === 'accepted'
+    && checkOf(() => checkMessage({ ...tm('did:sigelo:zBob'), topic: 'NOPE' })) === 'transfer_message', 'a file in a topic: topic in the manifest to an app that knows topics, none to an older one; a bad id refused');
 }
 
 // ================================================================ TURN: the relay's credential at each attempt
@@ -240,14 +270,30 @@ const phone = carrierOf('phone', (e) => { if (e.type === 'transfer') P?.e.kick()
 const node = carrierOf('node', (e) => { if (e.type === 'transfer') N?.e.kick(); });
 const sh = fakeShell(), pio = webIo({ files: sh.files, big: sh.big }), PX = webTransfers(pio, { rtc });
 // The page's peers recorded: this loopback relay gives no TURN, so every attempt goes with STUN alone, as before TURN.
-const peers = [], rtcSeen = { ...rtc, peer: (o) => { peers.push(o); return rtc.peer(o); } };
+// A network change (roaming), simulated on the app's side: NET.roam() makes every channel open now silent both ways (its
+// path went with the old network: nothing closes, nothing passes); NET.noPath: a new attempt finds no path (ice_timeout).
+const NET = { dead: new WeakSet(), live: new Set(), noPath: false, roam() { for (const c of this.live) this.dead.add(c); } };
+const silenced = (ch) => {
+  const w = { send(f) { if (!NET.dead.has(w)) ch.send(f); }, buffered: () => ch.buffered(), close() { NET.live.delete(w); ch.close(); },
+    on(e, fn) { if (e === 'frame') ch.on('frame', (u) => { if (!NET.dead.has(w)) fn(u); }); else ch.on(e, fn); }, get closed() { return ch.closed; } };
+  NET.live.add(w);
+  return w;
+};
+const peers = [], rtcSeen = { ...rtc, peer: async (o) => {
+  peers.push(o);
+  const p = await rtc.peer(o);
+  return { ...p, async open(ms) { if (NET.noPath) { p.close(); throw Object.assign(new Error('ice_timeout: no direct path (the test\'s network)'), { check: 'ice_timeout' }); } return silenced(await p.open(ms)); } };
+} };
 {
   ok(rtc.TURN_OK === true && JSON.stringify(rtc.iceServers([], TURN)) === JSON.stringify(iceServers([], TURN)), 'sigelo-transfer (werift, handshake checks in place): TURN_OK true, the same ICE servers as the page');
   const w = await rtc.peer({ stun: [], turn: { ...TURN, urls: ['turn:127.0.0.1:9?transport=udp'] }, gatherMs: 200 });
   ok(w.pc && typeof (await w.offer('sigelo-transfer/0 t 1')) === 'string', 'werift takes a TURN server (one that answers nothing: host candidates still offered)');
   w.close();
 }
-P = { ...phone, X: PX, e: new E.Engine({ carrier: phone.c, io: pio, rtc: async () => rtcSeen, stun: [], maxServe: 2, retryMs: 300, onEvent: (e) => pEvents.push(e) }) };
+// The phone engine's clock for the pause, its retries and the silent-channel drop: the wall's plus SKEW.ms, which the roaming
+// checks move forward (no check waits on the wall for those timers).
+const SKEW = { ms: 0 };
+P = { ...phone, X: PX, e: new E.Engine({ carrier: phone.c, io: pio, rtc: async () => rtcSeen, stun: [], maxServe: 2, retryMs: 300, onEvent: (e) => pEvents.push(e), clock: () => Date.now() + SKEW.ms }) };
 N = { ...node, e: new X.Engine({ carrier: node.c, identity: node.identity, stun: [], tor: null, retryMs: 300, onEvent: (e) => nEvents.push(e) }) };
 try {
   const inv = await P.c.invite({ name: 'node' });
@@ -260,7 +306,7 @@ try {
 
   // Phone → computer: a photo of 3 MB picked in the shell, read by range; under the computer's 25 MB: it lands unasked.
   const shot = seeded('shot', 3 * CHUNK + 123), d1 = sh.big.add('IMG_20261113.jpg', shot);
-  const r1 = await PX.send({ carrier: P.c, to: 'node', doc: d1.doc });
+  const r1 = await PX.send({ carrier: P.c, to: 'node', doc: d1.doc, keepMetadata: true });
   ok(r1.state === 'offered' && r1.file === d1.doc && r1.sha256 === sha(shot), 'the phone offers a picked file by its doc, hashed in the shell');
   ok(await until(() => nRec('in', r1.id)?.state === 'done', 120000), 'phone → computer, own contact, 3 MB: landed by the rule', JSON.stringify(nRec('in', r1.id)));
   ok(sha(readFileSync(nRec('in', r1.id).saved)) === sha(shot) && nRec('in', r1.id).path_used === 'direct', 'whole, over the direct path (the page\'s engine, werift in this test)');
@@ -297,6 +343,67 @@ try {
   P.e.attempts.get(r3.id)?.channel?.close();
   ok(await until(() => pRec('in', r3.id)?.state === 'done', 120000), 'cut midway: resumed and done', JSON.stringify(pRec('in', r3.id)));
   ok(pRec('in', r3.id).attempt >= 2 && sha(sh.big.kept.at(-1).bytes) === sha(mid) && pRec('in', r3.id).sealed === true && sh.big.landed.length === 0, 'a new attempt (sealed under its own key); the file whole, kept in the app');
+  // Roaming (a Wi-Fi joined, mobile data): the path dies mid-transfer without a word (NET.roam: nothing closes, nothing
+  // passes). The page's network signal (P.e.network): the channel silent NET_STALL_MS after it (the engine's clock moved on)
+  // is dropped at the next round and a fresh connection offered through the relay; only the chunks not yet checked and
+  // flushed are asked again. Never failed. Each new attempt follows exactly one interruption (a re-offer that itself fails
+  // under load is one more interruption, then one more attempt: never two attempts for one drop).
+  {
+    const writes = [], w0 = sh.big.write, states = [];
+    sh.big.write = async (part, off, b) => { writes.push([part, off]); return w0(part, off, b); };
+    const evs = (id, from) => pEvents.slice(from).filter((e) => e.id === id);
+    const big = seeded('roam', 12 * CHUNK + 7); writeFileSync(join(dir, 'roam.bin'), big);
+    const rr = await X.send({ carrier: N.c, identity: N.identity, to: 'phone', path: join(dir, 'roam.bin') });
+    const watch = setInterval(() => { const x = pRec('in', rr.id); if (x && states.at(-1) !== `${x.state}:${x.reason ?? ''}`) states.push(`${x.state}:${x.reason ?? ''}`); }, 20);
+    ok(await until(() => (P.e.progress(rr.id)?.got ?? 0) >= 3 * CHUNK, 120000), 'roaming: a 12 MB transfer into the phone under way');
+    const a1 = pRec('in', rr.id).attempt, e0 = pEvents.length;
+    NET.roam(); await P.e.network();
+    const kept = P.e.attempts.get(rr.id)?.attempt === a1;   // not dropped before its silence was timed
+    SKEW.ms += E.NET_STALL_MS; await P.e.kick();
+    const first = evs(rr.id, e0).find((e) => e.what === 'interrupted');
+    ok(kept && first?.reason === 'drop' && /^the network changed/.test(first.detail ?? ''), `roaming: kept until NET_STALL_MS after the signal, then dropped as silent (not the 30 s stall) (${JSON.stringify(first)})`);
+    ok(await until(() => pRec('in', rr.id)?.state === 'done', 120000), 'roaming: resumed on a fresh connection and done', JSON.stringify(pRec('in', rr.id)));
+    clearInterval(watch);
+    const mine = writes.filter(([part]) => part === rr.id).map(([, off]) => off / CHUNK);
+    const offers = evs(rr.id, e0).filter((e) => e.what === 'offered').length, drops = evs(rr.id, e0).filter((e) => e.what === 'interrupted').length;
+    ok(offers >= 1 && pRec('in', rr.id).attempt === a1 + offers && offers === drops && sha(sh.big.kept.at(-1).bytes) === sha(big),
+      `roaming: one new attempt per interruption (${a1} → ${pRec('in', rr.id).attempt}: ${offers} offers, ${drops} interruptions), the file whole`, JSON.stringify(evs(rr.id, e0).map((e) => [e.what, e.reason, e.detail, e.attempt])));
+    ok(mine.length === 13 && new Set(mine).size === 13, `roaming: from the last chunk checked and flushed: each of the 13 chunks written once, none again (${mine.join()})`);
+    ok(states.includes('interrupted:drop') && !states.some((x) => x.startsWith('failed')), `roaming: paused ("Paused · waiting for the network": interrupted, drop), never failed (${states.join(' → ')})`);
+    // No path for a while (NET.noPath: each fresh connection finds none): paused, offered again after each backoff step
+    // (the clock moved on RETRY_MAX_MS each time), never failed; past PAUSE_MS without a channel it stops (no_network), keeps
+    // its partial, offers nothing more; resume goes on from it.
+    writes.length = 0;
+    const r9 = await X.send({ carrier: N.c, identity: N.identity, to: 'phone', path: join(dir, 'roam.bin') });
+    ok(await until(() => (P.e.progress(r9.id)?.got ?? 0) >= 2 * CHUNK, 120000), 'no path: a second transfer under way');
+    const b0 = pRec('in', r9.id).attempt;
+    NET.noPath = true; NET.roam(); await P.e.network();
+    SKEW.ms += E.NET_STALL_MS; await P.e.kick();
+    let tried = 0;
+    for (let i = 1; i <= 3; i++) {
+      // Each re-offer: made, its path refused, paused again (the state, not the wall, says so).
+      if (await until(() => pRec('in', r9.id)?.attempt === b0 + i && pRec('in', r9.id)?.state === 'interrupted' && !P.e.attempts.has(r9.id), 60000)) tried = i;
+      SKEW.ms += E.RETRY_MAX_MS; await P.e.kick();
+    }
+    const failedNever = pRec('in', r9.id).state !== 'failed';
+    await until(() => pRec('in', r9.id)?.state === 'interrupted' && !P.e.attempts.has(r9.id), 60000);
+    SKEW.ms += E.PAUSE_MS; await P.e.kick();
+    ok(tried === 3 && failedNever && pRec('in', r9.id)?.reason === 'no_network', `no path: offered again after each backoff step (${tried} times), never failed, then stopped past PAUSE_MS: no_network`, JSON.stringify(pRec('in', r9.id)));
+    const st9 = pRec('in', r9.id), tries = st9.attempt;
+    const kept9 = sh.big.parts.get(r9.id)?.length ?? 0;
+    ok(st9.state === 'interrupted' && st9.detail === E.NO_NETWORK && st9.paused === undefined && kept9 >= 2 * CHUNK, `no path: interrupted (not failed), the partial kept (${kept9} bytes)`);
+    SKEW.ms += E.RETRY_MAX_MS; await P.e.kick(); await P.e.kick();
+    ok(pRec('in', r9.id).attempt === tries && pRec('in', r9.id).state === 'interrupted', 'no path: nothing offered once stopped');
+    NET.noPath = false;
+    const before = writes.filter(([part]) => part === r9.id).length;
+    PX.resume({ carrier: P.c, id: r9.id }); P.e.kick();
+    ok(await until(() => pRec('in', r9.id)?.state === 'done', 120000), 'resume after the stop: done', JSON.stringify(pRec('in', r9.id)));
+    const w9 = writes.filter(([part]) => part === r9.id).map(([, off]) => off / CHUNK);
+    ok(new Set(w9).size === 13 && w9.length === 13 && before >= 2 && sha(sh.big.kept.at(-1).bytes) === sha(big), `resume: from the kept partial, each chunk written once (${before} before the stop, ${w9.length - before} after)`);
+    sh.big.write = w0;
+  }
+  ok(E.PAUSE_MS === 600_000 && E.NET_STALL_MS === 5000 && E.RETRY_MAX_MS === 60_000, 'the roaming bounds: paused at most 10 minutes without a path, a silent channel dropped 5 s after a network change, retries up to a minute apart');
+
   // The phone pinned the computer (its /1 manifests came): a manifest without key from it (a rolled-back app) is refused, said in one sentence.
   const { TRANSFER_SEND } = await import('./carrier.mjs');
   const { manifest: mf } = await import('./transfer.mjs');
@@ -316,6 +423,17 @@ try {
   ok(await until(() => pRec('in', r4.id)?.state === 'done', 60000), 'resume: saved again without the network', JSON.stringify(pRec('in', r4.id)));
   ok(await until(() => nRec('out', r4.id)?.state === 'done', 60000), 'and the sender told done');
   ok(/^doc:d\d+$/.test(pRec('in', r4.id).saved ?? '') && sh.big.landed.length === 0, 'every file received kept privately by the app: nothing reached Downloads (only the operator\'s Save puts one there)');
+
+  // A file sent in a topic (design/topics.md): once the phone peer's receipt said topics: 1, the manifest names it; the phone peer's
+  // inbox item carries it, so its bubble lands in that topic (page.mjs files it by the item's topic).
+  await P.c.seen('node', 0, { topics: true });
+  ok(await until(async () => { await N.c.inbox(); return cOf(N.c, 'phone').topic_peer === true; }), 'the phone peer\'s receipt said topics: 1 (topic_peer on the computer)');
+  const tb = seeded('topic', 1500); writeFileSync(join(dir, 'topic.bin'), tb);
+  const ft = await X.prepare({ carrier: N.c, identity: N.identity, path: join(dir, 'topic.bin') });
+  const r7 = await X.sendTo({ carrier: N.c, identity: N.identity, to: 'phone', f: ft, topic: 'k7f3q2' });
+  ok(await until(() => pRec('in', r7.id)?.state === 'done', 60000) && pRec('in', r7.id).topic === 'k7f3q2', 'a file in a topic: the phone peer\'s record names it', JSON.stringify(pRec('in', r7.id)));
+  const it7 = (await P.c.inbox()).messages.find((m) => m.type === 'file' && m.transfer === r7.id);
+  ok(it7?.topic === 'k7f3q2', 'its inbox item carries the topic (the page files the bubble there)', JSON.stringify(it7));
 
   // The sender's file moved before the offer: file_changed.
   const d5 = sh.big.add('moved.jpg', seeded('m5', 2000));

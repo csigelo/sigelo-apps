@@ -126,6 +126,24 @@ const jpeg = (n, fill = 7) => { const b = new Uint8Array(n).fill(fill); b.set([0
   ];
   for (const [x, what] of badD) ok(checkOf(() => C.checkEntry(x)) === 'market_catalog', `checkEntry digital, ${what}: market_catalog`, checkOf(() => C.checkEntry(x)));
   ok(checkOf(() => C.checkEntry({ ...e, digital: { ...DG, type: 'application/x-anything+zip' } })) === 'accepted', 'digital: any media type');
+  // Video offers (design/video-sale.md slice 1): a session (minutes, window, refund terms) and a video file (hash, size, preview).
+  const SE = { ...e, id: 'call30', title: 'Video session, 30 min', gross: '6000', vat_rate: 19, unit: 'task', format: 'session', session: { minutes: 30, window_days: 7, refund: 'pro_rata' } };
+  const se = C.checkEntry(SE);
+  ok(se.format === 'session' && JSON.stringify(se.session) === '{"minutes":30,"window_days":7,"refund":"pro_rata"}' && C.checkEntry({ ...SE, settle: ['prepay', 'escrow'] }).settle.length === 2,
+    'session entry: format session with minutes, window and refund terms; paid before (prepay, escrow)', JSON.stringify(se));
+  const badS = [[{ ...SE, session: undefined }, 'no session terms'], [{ ...SE, session: { ...SE.session, minutes: 4 } }, '4 minutes'], [{ ...SE, session: { ...SE.session, minutes: 481 } }, '481 minutes'],
+    [{ ...SE, session: { ...SE.session, window_days: 0 } }, 'a window of 0 days'], [{ ...SE, session: { ...SE.session, refund: 'none' } }, 'another refund rule'], [{ ...SE, session: { ...SE.session, extra: 1 } }, 'a field more'],
+    [{ ...SE, unit: 'hour' }, 'unit hour'], [{ ...SE, settle: ['on_delivery'] }, 'paid on delivery'], [{ ...SE, settle: ['invoice_net'] }, 'on invoice'], [{ ...SE, digital: DG }, 'with a file'],
+    [{ ...SE, format: 'live' }, 'an unknown format'], [{ ...e, session: SE.session }, 'session terms without format'], [{ ...SE, kind: 'want', gross: undefined, gross_max: '6000' }, 'on a want']];
+  for (const [x, what] of badS) ok(checkOf(() => C.checkEntry(x)) === 'market_catalog', `session entry, ${what}: market_catalog`, checkOf(() => C.checkEntry(x)));
+  const CL = { sha256: 'c'.repeat(64), size: 1_500_000, type: 'video/mp4' }, VF = { ...e, id: 'film1', title: 'Course, 2 h', gross: '2900', media: CL, format: 'video', digital: { sha256: 'd'.repeat(64), size: 60_000_000, type: 'video/mp4', name: 'course.mp4', preview_sha256: CL.sha256 } };
+  const vf = C.checkEntry(VF);
+  ok(vf.format === 'video' && vf.digital.sha256 === 'd'.repeat(64) && vf.digital.size === 60_000_000 && vf.digital.preview_sha256 === CL.sha256 && C.assetsOf(vf).every((a) => a.sha256 !== vf.digital.sha256),
+    'file entry: format video, the file by hash and size, its 20 s clip the preview; the file never served', JSON.stringify(vf.digital));
+  const badV = [[{ ...VF, digital: { ...VF.digital, type: 'application/pdf' } }, 'not a video'], [{ ...VF, digital: undefined }, 'no file'], [{ ...VF, session: SE.session }, 'session terms on a file'],
+    [{ ...VF, settle: ['on_delivery'] }, 'paid on delivery']];
+  for (const [x, what] of badV) ok(checkOf(() => C.checkEntry(x)) === 'market_catalog', `file entry, ${what}: market_catalog`, checkOf(() => C.checkEntry(x)));
+  ok(checkOf(() => C.checkEntry({ ...e, digital: { ...DG, type: 'video/webm' } })) === 'accepted', 'file entry: a video without format video stays a plain digital file');
   ok(checkOf(() => C.checkEntry({ ...e, i18n: Object.fromEntries(['de', 'fr', 'it', 'es', 'nl'].map((l) => [l, { title: 't', text: 'ü'.repeat(2000) }])) })) === 'accepted', 'five languages, 2,000 characters each: accepted');
   ok(checkOf(() => M.coverOf(jpeg(24 * 1024 + 1))) === 'market_cover' && M.coverOf(jpeg(2000)).w === 64 && M.coverOf(jpeg(2000)).h === 32, 'cover: over 24 KB refused; its size read from the JPEG');
   ok(C.centsOf('18.9') === '1890' && C.centsOf('18,90') === '1890' && checkOf(() => C.centsOf('1.234')) === 'market_price' && C.money('1890', 'EUR') === '18.90 EUR', 'centsOf and money: no float');
@@ -250,6 +268,31 @@ if (!existsSync(join(RELAY_DIR, 'server.mjs')) || !existsSync(join(RELAY_DIR, 'n
   process.exit(0);
 }
 
+// ================================================================ the agent's limits on orders (design/video-sale.md §5, slice 8; no relay)
+{
+  const S_ = await import('./settle.mjs'), { makeWorld } = await import('./fixtures/deals-world.mjs');
+  const wdir = mkdtempSync(join(tmpdir(), 'sigelo-market-agent-')), W = makeWorld({ dir: wdir, clock: () => now });
+  const sa = agent('agent-seller'), ba = agent('agent-buyer');
+  const SW = W.add(sa, { entries: [{ id: 'call30', kind: 'offer', cat: 'unspsc:86130000', title: 'Video session, 30 min', gross: '6000', vat_rate: 19, unit: 'task', settle: ['prepay'], format: 'session', session: { minutes: 30, window_days: 7, refund: 'pro_rata' } }] }), BW = W.add(ba);
+  const o = await BW.D.order({ to: sa.did, lines: [{ entry: 'call30', qty: 1 }], settle: 'prepay', draft: false }); await W.pump(); await BW.D.sign(o.id); await W.pump();
+  // Confirming a payment is the agent's to do (the may list); a session then shows in its orders' sessions.
+  const inv = SW.D.view(o.id).invoice_doc;
+  await S_.runDeal(SW.D, 'agent:paid', { invoice: inv.id, method: 'transfer', ref: 'SEPA a1' }); await W.pump();
+  const ses = await S_.runDeal(SW.D, 'agent:sessions');
+  ok(ses.sessions.length === 1 && ses.sessions[0].gate.open === true && ses.sessions[0].gate.minutes === 30 && SW.D.view(o.id).state === 'paid', 'agent: confirms payment; its sessions list the paid session, gate open', JSON.stringify(ses));
+  const IBAN = { pay: [{ method: 'transfer', iban: 'DE02120300000000202051' }] };
+  ok(await failure(() => S_.runDeal(BW.D, 'agent:refund', { order: o.id, ...IBAN })) === 'market_agent' && !BW.D.view(o.id).refund, 'agent cannot refund: a buyer\'s agent asks no refund');
+  await S_.runDeal(BW.D, 'refund', { order: o.id, ...IBAN }); await W.pump();
+  ok(SW.D.view(o.id).refund?.status === 'asked', 'the operator asks it (the same verb, not as an agent)');
+  ok(await failure(() => S_.runDeal(SW.D, 'agent:refunded', { order: o.id, method: 'transfer', ref: 'x' })) === 'market_agent' && SW.D.view(o.id).refund.status === 'asked', 'agent cannot refund: a seller\'s agent cannot mark it refunded');
+  ok(await failure(() => S_.runDeal(SW.D, 'agent:set', { xmr_rate: '1' })) === 'market_agent' && !SW.D.settings().xmr_rate, 'agent cannot change the Monero rate (a price)');
+  const mk = { runDeal: (op, x) => S_.runDeal(SW.D, op, x) };
+  ok(await failure(() => M.runOp(mk, 'deal.agent:refunded', { order: o.id, method: 'transfer', ref: 'x' })) === 'market_agent', 'agent cannot refund: through the watcher\'s market verb (deal.agent:…) too');
+  await S_.runDeal(SW.D, 'refunded', { order: o.id, method: 'transfer', ref: 'SEPA back' }); await W.pump();
+  ok(BW.D.view(o.id).refund.status === 'refunded', 'the operator marks it refunded');
+  ok([...S_.AGENT_MAY_NOT.keys()].join() === 'refund,refunded,set', 'the may-not list: refund, refunded, set');
+  rmSync(wdir, { recursive: true, force: true });
+}
 // ================================================================ on a loopback relay
 const { startRelay } = await import(pathToFileURL(join(RELAY_DIR, 'server.mjs')).href);
 const { relayPolicy } = await import(pathToFileURL(join(RELAY_DIR, 'allowance.mjs')).href);

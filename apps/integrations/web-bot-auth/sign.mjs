@@ -32,10 +32,12 @@ export function signFields(signer, msg, { label, components, params, req }) {
  * Sign `req` = { method, url, headers } as `agent` (the https origin serving the directory).
  * `form`: "string" sends `Signature-Agent: "https://…"`, what Cloudflare verifies today (its docs,
  * 2026-10-08); "dictionary" sends `sig1="https://…"`, what the IETF draft says signers MUST send.
+ * `cover`: the components besides @authority and signature-agent; @method and @path by default (verify.mjs requires
+ * them; Cloudflare's own vectors cover neither: pass `cover: []` for those).
  * Returns the request with Signature-Agent, Signature-Input and Signature added.
  */
 export function signRequest(signer, req, { agent, now = Math.floor(Date.now() / 1000), ttl = 60, label = 'sig1', form = 'string',
-  nonce = randomBytes(64).toString('base64'), cover = [] } = {}) {
+  nonce = randomBytes(64).toString('base64'), cover = ['@method', '@path'] } = {}) {
   if (typeof agent !== 'string' || new URL(agent).protocol !== 'https:' || new URL(agent).origin !== agent.replace(/\/$/, '')) throw new Error('web-bot-auth: agent must be an https origin');
   const sa = form === 'dictionary' ? `${label}="${agent}"` : `"${agent}"`;
   const headers = { ...req.headers, 'signature-agent': sa };

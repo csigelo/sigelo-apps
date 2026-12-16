@@ -2874,20 +2874,6 @@
    "why": [
     "placeholder: {what} is a listing title or a seller name as typed (any language); a button label for screen readers."
    ]
-  },
-  {
-   "key": "Retired",
-   "draft": "Retirado",
-   "why": [
-    "drafter: «Retired» (no longer needed, its identity kept for reuse) as «Retirado»; it must read apart from «Revocado» (Revoked: compromised). Same for Retire {name}, Retired {v}, Retired ({length})."
-   ]
-  },
-  {
-   "key": " · contacts kept",
-   "draft": " · contactos guardados",
-   "why": [
-    "piece: ui.js joins it after «Retirado {v}» on one line"
-   ]
   }
  ]
 }

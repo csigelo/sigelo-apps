@@ -217,9 +217,18 @@ const name = (n) => ({ k: `contact/${P}`, val: { name: n } });
   ok(out.length === 1 && out[0].records.map((r) => r.k).join() === `tag/${P}` && dev.pending['agent/3'] === undefined, 'outgoing: an agent record never goes from a device');
   const forged = { v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [{ k: 'agent/3', t: T, by: PHONE, val: { name: 'sneaky' } }, { k: `contact/${P}`, t: T, by: PHONE, val: { name: 'Pat P', tier: 'quiet' } }, { k: `read/${P}`, t: T, by: PHONE, val: { upto: 1700 } },
     { k: `tag/${P}`, t: T, by: PHONE, val: { tags: ['work'] } }, { k: 'setting/alerts', t: T, by: PHONE, val: { value: 'none' } }, { k: 'group/g1', t: T, by: PHONE, val: { name: 'x' } }] };
+  SY.fold(seat, new Map([[`contact/${P}`, { name: 'Pat', tier: 'friend', did: P, words: 'apple brave cloud dune', kind: 'person', ours: false, presence: 'allow', relay: 'relay.sigelo.ai', paired: true }]]), { by: SEAT, now: T - 10, order });
   const won = SY.seatTake(seat, forged, { from: PHONE, order, now: T });
   ok(won.length === 4 && won.refused.map((r) => `${r.k}:${r.check}`).join() === 'agent/3:sync_seat_only,group/g1:sync_seat_only' && seat.records['agent/3'] === undefined && seat.peers[PHONE] === 1,
     'seatTake: agent/* and group/* refused one by one (sync_seat_only), the rest taken, the seq acked');
+  // A hostile contact record (any device of the list): only its name and tier are taken; did, words, kind, ours, presence
+  // and relay stay the seat's copy, in the seat's store and in what it forwards. One the seat has no copy of, or a deletion: refused.
+  const evil = { name: 'Pat E', tier: 'friend', kind: 'agent', did: 'did:sigelo:zATTACKER1111', words: 'zebra yak xray whale', ours: true, presence: 'own', relay: 'evil.example', paired: true };
+  const hw = SY.seatTake(seat, { v: D.DEVICE_V, typ: 'sync', seq: 2, ack: 0, records: [{ k: `contact/${P}`, t: T + 1, by: PHONE, val: evil }, { k: `contact/${Q}`, t: T + 1, by: PHONE, val: evil }, { k: `contact/${R}`, t: T + 1, by: PHONE, del: true, val: null }] }, { from: PHONE, order, now: T + 1 });
+  const sv = seat.records[`contact/${P}`].val, fw = SY.forward(seat, hw).messages[0]?.records[0]?.val;
+  ok(hw.length === 1 && sv.name === 'Pat E' && sv.tier === 'friend' && sv.did === P && sv.words === 'apple brave cloud dune' && sv.kind === 'person' && sv.ours === false && sv.presence === 'allow' && sv.relay === 'relay.sigelo.ai'
+    && fw?.words === 'apple brave cloud dune' && fw.kind === 'person' && seat.records[`contact/${Q}`] === undefined && hw.refused.map((r) => `${r.k}:${r.check}`).join() === `contact/${Q}:sync_seat_only,contact/${R}:sync_seat_only`,
+    `seatTake: a device's contact record gives its name and tier only, the rest is the seat's; an unknown contact or a deletion refused (${JSON.stringify(sv)})`);
   const wb = SY.writeBack([...won, { k: `tag/${Q}`, t: T, by: SEAT, val: { tags: ['seat'] } }, { k: `tag/${R}`, t: T, by: PHONE, del: true, val: null }], { self: SEAT });
   ok(JSON.stringify(wb.contacts) === JSON.stringify([{ did: P, name: 'Pat P', tier: 'quiet' }]) && wb.reads[P] === 1700 && wb.tags[P].join() === 'work' && wb.tags[R] === null && wb.tags[Q] === undefined && wb.settings.alerts === 'none',
     'writeBack: a device\'s contact name and tier, read mark, tags (a deletion: null) and settings; the seat\'s own edits left out');
@@ -449,6 +458,101 @@ const name = (n) => ({ k: `contact/${P}`, val: { name: n } });
     && [() => MI.readFileAsk({ ...ask, sha256: 'zz' }), () => MI.readFileAsk({ ...ask, chat: P }), () => MI.readFileHave({ ...have, have: 'yes' }), () => MI.readFileHave({ ...have, silent: 65 }), () => D.readMessage({ v: D.DEVICE_V, typ: 'file-have', sha256: sha })].every((f) => checkOf(f) !== 'accepted')
     && ['file-ask', 'file-have'].every((t) => D.KEEP_REFUSED.includes(t)),
   'file-ask {sha256, name?} (a control character dropped) and file-have {sha256, have, asked?, silent?}: checked whole; a bad sha256, an extra field, a non-boolean have, a count over 64 refused; a keep device\'s refused');
+}
+
+// ================================================================ topics (design/topics.md §2): their records, only to devices that know topics
+{
+  const id = 'k7f3q2', tv = { name: 'Plans', icon: '', by: 'me', at: T, state: 'open' };
+  const rk = (k, val, by = SEAT) => checkOf(() => SY.checkRecord({ k, t: T, by, val }, { now: T }));
+  ok(SY.KINDS.includes('topic') && SY.KINDS.includes('archive') && rk(`topic/${P}/${id}`, tv) === 'accepted' && rk(`topic/${P}/${id}`, { ...tv, keep: true }) === 'accepted' && rk(`read/${P}/${id}`, { upto: 5 }) === 'accepted'
+    && rk(`archive/${P}`, { at: T }) === 'accepted' && rk(`archive/${P}/${id}`, { at: T }) === 'accepted',
+    'records: topic/<DID>/<id> { name, icon, by, at, state, keep? }, read/<DID>/<id> { upto }, archive/<DID>[/<id>] { at }');
+  ok([rk(`topic/${P}`, tv), rk(`topic/${P}/K7F3Q2`, tv), rk(`topic/${P}/${id}`, { ...tv, state: 'proposed' }), rk(`topic/${P}/${id}`, { ...tv, name: '' }), rk(`topic/${P}/${id}`, { ...tv, by: 'bo' }),
+    rk(`topic/${P}/${id}`, { ...tv, folder: '/srv' }), rk(`topic/${P}/${id}`, { ...tv, keep: false }), rk(`read/${P}/${id}/x`, { upto: 1 }), rk(`archive/${P}`, {}), rk(`tag/${P}/${id}`, { tags: [] })].every((c) => c === 'sync_record'),
+    'refused: a topic key without its id or with a bad one, a state other than open, closed, deleted, an empty name, by other than me or them, an unknown field, keep false; a read key past its topic, an archive without at, a tag per topic');
+  ok(SY.topicsOnly(`topic/${P}/${id}`) && SY.topicsOnly(`archive/${P}`) && SY.topicsOnly(`read/${P}/${id}`) && !SY.topicsOnly(`read/${P}`) && !SY.topicsOnly(`contact/${P}`) && MI.seatOnly(`topic/${P}/${id}`) && MI.seatOnly(`archive/${P}`) && !MI.seatOnly(`read/${P}/${id}`),
+    'topicsOnly: the topic, archive and topic read keys (General\'s read is not); topic and archive the seat\'s alone, a topic read mark any device\'s');
+  // The seat's data projected: topics (live and deleted; a proposal not), a topic's read mark, the Archive's marks.
+  const data = { topics: { [P]: { [id]: { name: 'Plans', icon: '', by: 'them', at: T, state: 'closed', told: true }, abcdef: { name: 'Gone', icon: '', by: 'me', at: T, state: 'deleted' }, zzzzzz: { name: 'Ask', icon: '', by: 'them', at: T, state: 'proposed' } }, [R]: { [id]: { name: 'x', icon: '', by: 'me', at: T, state: 'open' } } },
+    read_at: { [P]: 10, [`${P}#${id}`]: 12 }, archived: { [`${P}#${id}`]: T, [P]: T + 1 } };
+  const pr = SY.project({ contacts: [{ did: P, name: 'Pat' }], data });
+  ok(JSON.stringify(pr.get(`topic/${P}/${id}`)) === JSON.stringify({ name: 'Plans', icon: '', by: 'them', at: T, state: 'closed' }) && pr.get(`topic/${P}/abcdef`)?.state === 'deleted' && !pr.has(`topic/${P}/zzzzzz`) && !pr.has(`topic/${R}/${id}`)
+    && pr.get(`read/${P}/${id}`)?.upto === 12 && pr.get(`read/${P}`)?.upto === 10 && pr.get(`archive/${P}/${id}`)?.at === T && pr.get(`archive/${P}`)?.at === T + 1,
+    `project: a contact's topics (closed, deleted; a proposal and a stranger's none), a topic's read mark, the Archive (${JSON.stringify([...pr].filter(([k]) => SY.topicsOnly(k)))})`);
+  // Only to a device that knows topics: its sync or state-ask says topics: 1; forwards and states leave them out for the others.
+  const seat = SY.emptyStore(OP);
+  SY.fold(seat, pr, { by: SEAT, now: T, order });
+  const ph = SY.emptyStore(OP); SY.edit(ph, `read/${P}/${id}`, { upto: 13 }, { by: PHONE, now: T + 1, order });
+  const out = SY.outgoing(ph, { by: PHONE, topics: true });
+  const won = SY.seatTake(seat, out[0], { from: PHONE, order, now: T + 1 }), sinceP = SY.seatAsk(seat, SY.stateAsk(0, { topics: true }), { from: PHONE }), sinceQ = SY.seatAsk(seat, SY.stateAsk(0), { from: PAD });
+  ok(out[0].topics === 1 && won.length === 1 && SY.knowsTopics(seat, PHONE) && !SY.knowsTopics(seat, PAD) && sinceP === 0 && sinceQ === 0 && SY.stateAsk(0).topics === undefined && SY.outgoing(ph, { by: PHONE }).every((m) => m.topics === undefined),
+    'a device that knows topics says topics: 1 in its sync and state-ask; the seat keeps it (knowsTopics); an older one says nothing');
+  const sp = SY.stateBody(seat, 0, PHONE), sq = SY.stateBody(seat, 0, PAD), all = SY.stateBody(seat, 0);
+  ok(sp.records.some((r) => r.k === `topic/${P}/${id}`) && sq.records.every((r) => !SY.topicsOnly(r.k)) && sq.records.some((r) => r.k === `read/${P}`) && all.records.length === sp.records.length,
+    'stateBody: the topics\' records to the device that knows topics, none to the older one (General\'s read mark still)');
+  const f = SY.forward(seat, won).messages[0], toP = SY.forwardFor(seat, f, PHONE), toQ = SY.forwardFor(seat, f, PAD);
+  ok(toP.records.length === 1 && toQ.records.length === 0 && toQ.seq === toP.seq && SY.takeSync(SY.emptyStore(OP), toQ, { order, now: T + 2 }).gap === null,
+    'forwardFor: a topic read mark to the phone; the older pad the same seq with no records (no gap)');
+  const wb = SY.writeBack(won, { self: SEAT });
+  ok(wb.reads[`${P}#${id}`] === 13 && Object.keys(wb.reads).length === 1, 'writeBack: a standby\'s topic read mark under its chat key (did#id)');
+  ok(checkOf(() => SY.seatTake(seat, { v: 'sigelo-device/1', typ: 'sync', seq: 9, ack: 0, records: [{ k: `topic/${P}/${id}`, t: T + 3, by: PHONE, val: tv }] }, { from: PHONE, order, now: T + 3 })) === 'accepted'
+    && seat.records[`topic/${P}/${id}`].val.state === 'closed', 'a standby\'s topic record: refused (sync_seat_only), the seat\'s stands');
+}
+
+// ================================================================ blocks (carrier.mjs "Blocked contacts"): the seat's word, only to devices that know blocks
+{
+  const rk = (k, val) => checkOf(() => SY.checkRecord({ k, t: T, by: SEAT, val }, { now: T }));
+  ok(SY.KINDS.includes('block') && rk(`block/${P}`, { at: T }) === 'accepted' && [rk(`block/${P}`, {}), rk(`block/${P}`, { at: T, why: 'x' }), rk(`block/${P}/abcdef`, { at: T }), rk('block/someone', { at: T })].every((c) => c === 'sync_record'),
+    'records: block/<DID> { at }; refused: no at, another field, a key past the DID or not a DID');
+  ok(SY.blocksOnly(`block/${P}`) && !SY.blocksOnly(`contact/${P}`) && MI.seatOnly(`block/${P}`), 'blocksOnly: block/…; the seat\'s alone (a standby is refused, as for "Can call me")');
+  // The seat's contacts as carrier.contacts() lists them: blocked and blocked_at.
+  const pr = SY.project({ contacts: [{ did: P, name: 'Pat', blocked: true, blocked_at: T - 9 }, { did: Q, name: 'Quinn', blocked: false, blocked_at: null }] });
+  ok(pr.get(`block/${P}`)?.at === T - 9 && !pr.has(`block/${Q}`), 'project: block/<DID> for a blocked contact (since when), none for the others');
+  const seat = SY.emptyStore(OP);
+  SY.fold(seat, pr, { by: SEAT, now: T, order });
+  const sinceP = SY.seatAsk(seat, SY.stateAsk(0, { topics: true, blocks: true }), { from: PHONE }), sinceQ = SY.seatAsk(seat, SY.stateAsk(0, { topics: true }), { from: PAD });
+  ok(sinceP === 0 && sinceQ === 0 && SY.knowsBlocks(seat, PHONE) && !SY.knowsBlocks(seat, PAD) && SY.stateAsk(0, { blocks: true }).blocks === 1 && SY.stateAsk(0).blocks === undefined
+    && SY.outgoing(SY.emptyStore(OP), { by: PHONE, blocks: true }).every((m) => m.blocks === 1),
+    'a device that knows blocks says blocks: 1 in its sync and state-ask; the seat keeps it (knowsBlocks); an older one says nothing');
+  ok(SY.stateBody(seat, 0, PHONE).records.some((r) => r.k === `block/${P}`) && !SY.stateBody(seat, 0, PAD).records.some((r) => SY.blocksOnly(r.k)) && SY.stateBody(seat, 0, PAD).records.some((r) => r.k === `contact/${P}`),
+    'stateBody: the block records to the device that knows blocks, none to the older one (its contacts still)');
+  // Unblocked at the seat: the record goes, forwarded only to the device that knows blocks; an older one gets the seq, no records.
+  const pr2 = SY.project({ contacts: [{ did: P, name: 'Pat', blocked: false, blocked_at: null }, { did: Q, name: 'Quinn' }] });
+  const won = SY.fold(seat, pr2, { by: SEAT, now: T + 1, order }), f = SY.forward(seat, won).messages[0];
+  const toP = SY.forwardFor(seat, f, PHONE), toQ = SY.forwardFor(seat, f, PAD);
+  ok(won.length === 1 && won[0].k === `block/${P}` && won[0].del === true && toP.records.length === 1 && toQ.records.length === 0 && toQ.seq === toP.seq, 'unblock: a deletion, to the phone only; the pad the same seq');
+  ok(checkOf(() => SY.deviceEdit(SY.emptyStore(OP), `block/${P}`, { at: T }, { by: PHONE, now: T, order })) === 'sync_seat_only', 'a standby\'s own block record: refused (sync_seat_only)');
+  const st = SY.emptyStore(OP);
+  ok(SY.seatTake(st, { v: 'sigelo-device/1', typ: 'sync', seq: 1, ack: 0, records: [{ k: `block/${P}`, t: T, by: PHONE, val: { at: T } }] }, { from: PHONE, order, now: T }).refused[0]?.check === 'sync_seat_only' && !st.records[`block/${P}`],
+    '…and at the seat: a device\'s block record refused, nothing taken');
+}
+
+// The standby's side: it says blocks: 1, asks every record once, and its contacts say blocked from the seat's records.
+{
+  const sent = [], devs = [];
+  let text = null;
+  const car = { send: async (to, content, o) => { sent.push({ to, content, o }); return { status: 'sent' }; }, takeDevices: () => devs.splice(0) };
+  const sb = SB.makeStandby({ carrier: car, self: () => PHONE, operator: () => OP, records: { read: () => text, write: (t) => { text = t; } }, seat: () => ({ name: 'laptop', order }), clock: () => T });
+  await sb.push();
+  ok(sent.at(-1).content.typ === 'state-ask' && sent.at(-1).content.blocks === 1 && sent.at(-1).content.topics === 1 && JSON.parse(text).blocks_said === 1, 'standby: its state-ask says blocks: 1 (and topics: 1), once noted');
+  // A standby that said topics before but not blocks (an upgrade): every record asked again once.
+  text = JSON.stringify({ ...JSON.parse(text), blocks_said: undefined, peer: 3 });
+  sent.length = 0;
+  await sb.push();
+  ok(sent.some((m) => m.content.typ === 'state-ask' && m.content.since === 0 && m.content.blocks === 1), 'an upgraded standby (topics said, blocks not): a state since 0 asked once');
+  const seat = SY.emptyStore(OP);
+  SY.fold(seat, SY.project({ contacts: [{ did: P, name: 'Pat', blocked: true, blocked_at: T }, { did: Q, name: 'Quinn' }] }), { by: SEAT, now: T, order });
+  SY.seatAsk(seat, SY.stateAsk(0, { blocks: true }), { from: PHONE });
+  const stt = await SY.packState(SY.stateBody(seat, 0, PHONE));
+  devs.push({ from: OP, content: stt.message });
+  const r = sb.take(car.takeDevices());
+  await sb.takeState(r.stateTaken);
+  const cs = sb.contacts();
+  ok(cs.find((c) => c.did === P)?.blocked === true && cs.find((c) => c.did === Q)?.blocked === false, 'standby contacts: blocked from the seat\'s block record, false without one');
+  const won = SY.fold(seat, SY.project({ contacts: [{ did: P, name: 'Pat' }, { did: Q, name: 'Quinn' }] }), { by: SEAT, now: T + 1, order });
+  devs.push({ from: OP, content: SY.forwardFor(seat, SY.forward(seat, won).messages[0], PHONE) });
+  sb.take(car.takeDevices());
+  ok(sb.contacts().find((c) => c.did === P)?.blocked === false, 'unblocked at the seat: the standby\'s contact is not blocked any more');
 }
 
 for (const f of fails) console.log('FAIL ' + f);

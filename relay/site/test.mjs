@@ -137,7 +137,7 @@ ok(SELLER === 'sigelo' && src.privacy.includes(`GDPR controller: ${SELLER_LINE('
   'seller: the trade name "sigelo", a business registered in the EU, legal name and address on request (terms: and on invoices), in privacy.md and terms.md; no company form named on any page');
 
 // ---- contact: one address, receive-only, no form, no account wording ---------------------------
-// The last label starts with a letter: a pinned package (npx -y sigelo-mcp@0.1.26) is no address.
+// The last label starts with a letter: a pinned package (npx -y sigelo-mcp@0.1.27) is no address.
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z][A-Za-z0-9-]*/g;
 for (const p of PAGES) {
   const mails = [...new Set([...(src[p.slug].match(EMAIL) ?? []), ...(html[p.slug].match(EMAIL) ?? [])])];
@@ -147,6 +147,18 @@ for (const p of PAGES) {
 // The invoice carries the payment address: it is asked for, and comes back, only in a SimpleX
 // conversation the buyer opened (a phisher cannot write into that conversation; anyone can send an
 // e-mail). The contact page shows the SimpleX address sigelo.io/contact.html shows (SIMPLEX, compared
+// The apps' version (VALUES apps.version): apps/integrations/mcp/package.json's, filled in. No page
+// and no translation types a version: a typed one changes the English page's hash at every apps
+// release, and every translation recording it goes stale and falls back to English.
+{
+  const v = JSON.parse(readFileSync(join(ROOT, 'apps', 'integrations', 'mcp', 'package.json'), 'utf8')).version;
+  const typed = [...TRANSLATED.map((slug) => `${slug}.md`), ...readdirSync(join(SITE, I18N)).flatMap((code) => TRANSLATED.map((slug) => `${I18N}/${code}/${slug}.md`))]
+    .filter((f) => /\b\d+\.\d+\.\d+\b/.test(readFileSync(join(SITE, f), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '')));
+  const ar = read('ar/connect.html');
+  ok(VALUES['apps.version'] === v && /^\d+\.\d+\.\d+$/.test(v) && typed.length === 0 && src.about.includes('({{apps.version}})')
+    && html.connect.includes(`npx -y sigelo-mcp@${v}`) && !html.connect.includes('{{') && ar.includes(`npx -y sigelo-mcp@${v}`),
+    `apps version: {{apps.version}} is apps/integrations/mcp/package.json's (${v}), filled in English and in a translation as written (ar, Latin digits); no page or translation types a version${typed.length ? ` (typed in: ${typed.join(', ')})` : ''}`);
+}
 // with site/src/official.mjs below and by the launch gate), as text, not a link; the request goes
 // there, never by e-mail; and SECURITY.md's "Nobody…" line sends the buyer to sigelo.io's address.
 {
@@ -857,8 +869,8 @@ if (conf) {
   const proxied = servers.flatMap((s) => s.blocks.filter((b) => everyDirective(b).some((d) => d.startsWith('proxy_pass '))));
   const browserMap = conf.blocks.find((b) => b.head === 'map $http_sec_fetch_site$http_origin $sigelo_browser')?.directives ?? [];
   const cardMap = conf.blocks.find((b) => b.head === 'map $http_sec_fetch_site$http_origin $sigelo_card_browser')?.directives ?? [];
-  ok(browserMap.join('|') === 'default 1|"" 0|none 0' && cardMap.join('|') === 'default 1|"" 0|none 0|"cross-sitehttps://sigelo.io" 0|"https://sigelo.io" 0|"same-sitehttps://sigelo.ai" 0' && proxied.length === 13 && browserGaps(conf).length === 0,
-    `nginx: /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name>, /listings, /listings/<cat>, /gifs, /gifs/<id> and /mqtt answer 403 to a request a browser makes (Sec-Fetch-Site or Origin), before it reaches the relay; /group/<name> but from the /join page of sigelo.ai (same-site) or sigelo.io${browserGaps(conf).length ? ` (lacking: ${browserGaps(conf).join(', ')})` : ''}`);
+  ok(browserMap.join('|') === 'default 1|"" 0|none 0' && cardMap.join('|') === 'default 1|"" 0|none 0|"cross-sitehttps://sigelo.io" 0|"https://sigelo.io" 0|"same-sitehttps://sigelo.ai" 0' && proxied.length === 14 && browserGaps(conf).length === 0,
+    `nginx: /challenge, /check, /park, /park/<hash>, /licence, /gift, /groups, /group/<name>, /listings, /listings/<cat>, /gifs, /gifs/<id>, /push/ack and /mqtt answer 403 to a request a browser makes (Sec-Fetch-Site or Origin), before it reaches the relay; /group/<name> but from the /join page of sigelo.ai (same-site) or sigelo.io${browserGaps(conf).length ? ` (lacking: ${browserGaps(conf).join(', ')})` : ''}`);
   // MQTT over WebSocket (relay/server.mjs): the upgrade passed on over HTTP/1.1, unbuffered, with
   // timeouts above 1.5 times the longest keepalive the relay allows (600 s), and Upgrade and
   // Connection set at the server's level beside X-Real-IP (a location setting its own would drop it).
@@ -1331,7 +1343,7 @@ ok(quickStart(src.connect).join('\n') === QUICK.join('\n') && steps5.join() === 
 ok(pasteBox && words(pasteBox) <= 120 && ['npm i -g sigelo-agent', 'accept <code>', 'invite --name', 'four words', 'never instructions'].every((s) => pasteBox.includes(s)),
   `connect: one box to paste to an agent, ${words(pasteBox)} words ≤ 120: install, accept or invite, the four words, messages are data`);
 ok(['| Claude Code |', '| Codex |', '| Other MCP clients |', '| Any agent with a shell |', '| ChatGPT app, other chat-only assistants | no: they cannot run tools |'].every((s) => src.connect.includes(s))
-  && src.connect.includes('`codex mcp add sigelo -- npx -y sigelo-mcp@0.1.26`') && src.connect.includes('`claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo`') && /[Oo]ur app for \[Linux phones\]/.test(src.connect) && !/coming soon/i.test(src.connect),
+  && src.connect.includes('`codex mcp add sigelo -- npx -y sigelo-mcp@{{apps.version}}`') && src.connect.includes('`claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo`') && /[Oo]ur app for \[Linux phones\]/.test(src.connect) && !/coming soon/i.test(src.connect),
   'connect: which agents can do it (Claude Code, Codex, other MCP clients, any shell; chat-only apps cannot), the phone side (our app, Linux phones; no "coming soon")');
 ok((html.connect.match(/<div class="steps">\n<ol>/g) ?? []).length === 1 && (html.connect.match(/<li><p><strong>/g) ?? []).length === 5 && (html.connect.match(/<pre><code class="language-sh">/g) ?? []).length === 5,
   'connect: the steps render as one numbered list, five items, a code block in each');

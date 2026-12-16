@@ -141,11 +141,18 @@ A DID is reused unless it was compromised. Two ends, both final for that copy:
 ```sh
 sigelo-agent enrol --retire vps            # no longer needed: its DID stays yours to reuse
 sigelo-agent enrol --reuse vps --name ci   # later: the same DID for a new agent (a code, or --here)
-sigelo-agent enrol --revoke vps            # compromised: forgotten here, its index never placed again
+sigelo-agent enrol --revoke vps            # compromised: never placed again; its next key published at its relay
 ```
 
 **Retire** a worker that still runs: it is asked for its handover (label `sigelo-handover/1`, end to end): its
-contacts, sessions, prekeys, what waits in its inbox, its inbox log and the attestations it holds. Its `watch` or `host`
+contacts, sessions, prekeys, what waits in its inbox, its inbox log and the attestations it holds; the messages its
+`watch --spool` or `host` spooled and nobody took; its host's own files (the conversation's id with its model, effort and
+permissions, the name and progress set in the app, the work folder chosen there) and that conversation's transcript
+when it is at most 8 MiB. The new copy gets them in `<identity>.spool` and beside it, and the transcript where the SDK
+looks for it: its host resumes the conversation when it runs in the same work folder. It says what went ("handover:
+5.2 MiB packed in 3 parts (…)"). Past 640 KiB packed, the snapshot goes in sealed parts of at most 8 MiB as files
+(`sigelo-file/0`, each checked by its hash, then the whole); at most 64 MiB: past it the transcript, then the log stay
+behind; still past it the worker retires key only and says so. Its `watch` or `host`
 answers by itself (else `sigelo-agent enrol --hand-over` there); `--retire` waits `--wait` s (60) for it. You keep it
 sealed beside your identity (`me.local.handover.json`, under a key from K, 90 days). Once it went, that copy stops:
 every verb on it refuses `handed_over`, its `watch` does not start, what its contacts send waits at the relay for the
@@ -171,6 +178,13 @@ this DID again. `--no-rotate` (the switch off) keeps the key only when the node 
 FULL node revoked; else `cluster_full`. Its nodes are added again under the new copy either way (CLUSTER.md).
 
 In the app: the agent's page → **Retire** (red, two steps), then Agents → Retired → **Reuse**. Revoke stays as above.
+
+**Revoke** also derives the worker's next key (rotation n+1, as `--restore --rotate`) and publishes the rotation at its
+relay by one login: a login there with the old key is refused from then on, a rotation from it is a fork there, and
+anyone shown the chain (`--json`: `rotation.bundle`) sees the old key superseded. The roster holds the new key; the index
+is still never placed again. Relay not reached: said; `enrol --revoke <i>` again publishes it. Limits: a thief that
+rotated first is refused there as `rotated_first` and cut off only by the offline recovery ("Restore, rotate");
+another relay, or a place shown only the thief's bundle, takes the thief as the worker until its attestation expires.
 
 In the apps and on the page, **Agents → Enrol** makes the one-time code on the page's own session (`POST /api/agents/enrol-code`, at the seat), then `init --enrol` as above. On the page (`sigelo-agent ui`), **Enrol** on a local agent does `enrol --here` into its own file: worker
 i replaces its key (its old files set aside; its contacts must pair again), or, on a worker, renews the

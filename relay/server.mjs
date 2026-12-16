@@ -304,14 +304,14 @@ export async function startRelay(cfg) {
   // Home-relay groups (home.mjs): cfg.home false = off; cfg.operator: the operator's original DID
   // (supergroup slots); cfg.homeLimits: tests' numbers. Its wake lists are sealed under the push key
   // file's key, which is made here when push is off. GET /challenge says home.
-  const home = cfg.home === false ? null : homes({ db, host: cfg.host, clock, policy, stats, log, diskFull, operator: cfg.operator ?? null, limits: cfg.homeLimits, push,
+  const home = cfg.home === false ? null : homes({ db, host: cfg.host, clock, policy, stats, log, diskFull, operator: cfg.operator ?? null, limits: { backlog: MAX_BACKLOG, ...cfg.homeLimits }, push,
     sealKey: pushKeys(cfg.pushKey ?? join(dirname(cfg.db), 'push.key')).seal });
   park.setGroups?.(home?.codes ?? null);
   // The market's pointers and ask lane (listings.mjs); cfg.market: its limits, for tests (pro too).
   market = marketOf({ db, clock, policy, stats, pro: (account, now) => (policy.pool?.(account, now) ?? null) !== null, ...cfg.market });
   // GIF search (gifs.mjs): cfg.gifs {key, upstream?, fetch?, …limits}; no key = 503 gifs_off.
   const gifs = gifsOf({ clock, stats, log, ...(cfg.gifs ?? {}) });
-  a = auth({ market, gifs, push: push !== null, turn: turn !== null, home, db, host: cfg.host, clock, diskFull, loginRate: cfg.loginRate, verifyBudget: cfg.verifyBudget, maxSessions: cfg.maxSessions, maxPerPrefix: cfg.maxPerPrefix,
+  a = auth({ market, gifs, push: push !== null, pushAck: push ? (t) => push.ack(t) : null, turn: turn !== null, home, db, host: cfg.host, clock, diskFull, loginRate: cfg.loginRate, verifyBudget: cfg.verifyBudget, maxSessions: cfg.maxSessions, maxPerPrefix: cfg.maxPerPrefix,
     unprovenSeconds: cfg.unprovenSeconds ?? UNPROVEN_SECONDS, policy, log, stats, park, closed });
   const held = partials(cfg.partialPerPrefix ?? PARTIAL_PER_PREFIX, cfg.partialMax ?? PARTIAL_MAX), frameMs = cfg.frameMs ?? FRAME_MS;
   const early = partials(cfg.earlyPerPrefix ?? EARLY_PER_PREFIX, cfg.earlyMax ?? EARLY_MAX);

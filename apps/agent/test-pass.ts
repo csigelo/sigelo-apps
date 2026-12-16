@@ -76,6 +76,8 @@ r = await cli('pass', `${L}/x`, '--json');
 ok('only an HTML <link rel="… sigelo-pass"> → through', r.status === 0, r.stderr);
 
 // ── refused before anything is signed ───────────────────────────────────────
+r = await cli('pass', 'http://shop.example/members/', '--json');
+ok('plain http off this machine: refused before any request (the ctx is the host, not the scheme)', r.status !== 0 && /not https/.test(r.stderr), r.stderr);
 const W = keygen({ recovery: null });
 const O = await doorSite({ wants: { operator: true } });
 let n = accepts;

@@ -254,6 +254,8 @@ fn op(app: &AppHandle, m: &Value) -> Value {
             Err(e) => no("save", &e),
         },
         "open-file" => match file(m) {
+            // A program or script (rules::runs): never handed to the system's opener from the cache, where no download mark makes it ask.
+            Ok((name, _)) if rules::runs(&name) => no("open", "This file is a program or script: it is not opened from here. Save it, and run it yourself only if you trust who sent it."),
             Ok((name, bytes)) => open_file(app, &name, &bytes).unwrap_or_else(|e| no("open", &e)),
             Err(e) => no("open", &e),
         },

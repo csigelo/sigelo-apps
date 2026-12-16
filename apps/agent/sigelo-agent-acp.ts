@@ -12,8 +12,12 @@
  *                      Resumed: the first turn without the hosting note (the conversation has it)
  *   a user turn      → session/prompt, a text block (the first of a session preceded by the host's hosting note,
  *                      options.systemPrompt.append: ACP has no system prompt a client can count on)
- *   session/update   → tool_call (or a tool_call_update first naming one): an assistant tool_use block, so the
- *                      host's progress lines; agent_message_chunk text: the turn's answer; the rest ignored
+ *   session/update   → tool_call (or a tool_call_update first naming one): an assistant tool_use block (its kind and
+ *                      locations beside it, `acp`), so the host's progress lines; its status completed, failed (or the
+ *                      unstable cancelled): a user message with a tool_result block (is_error; stopped for cancelled; the
+ *                      text of its content), the step's outcome; plan: a message {type: plan, entries}, the plan line;
+ *                      agent_thought_chunk: a run of them one thinking block (its text, ms), said when anything
+ *                      else comes; agent_message_chunk text: the turn's answer; the rest ignored
  *   the prompt's end → a result: success with the text (end_turn, or any stop with text), else an error result
  *                      named by the stop reason or the JSON-RPC error
  *   session/request_permission → options.canUseTool (the host's approval: card, CODE fallback, timeout):
@@ -41,9 +45,9 @@ const agentVersion = (): string => { try { return version(); } catch { return '0
 export const ACP_VERSION = 1, ACP_START_MS = 300_000, TITLE_MAX = 80, CLOSE_GRACE_MS = 500, CLOSE_KILL_MS = 3000;
 /** Caps against an agent that floods (design/redteam-hosted.md): a turn's streamed text kept up to SAID_MAX characters (the rest
  *  dropped, counted), tool calls remembered up to TOOLS_MAX a turn. */
-export const SAID_MAX = 1 << 20, TOOLS_MAX = 10_000;
+export const SAID_MAX = 1 << 20, TOOLS_MAX = 10_000, THOUGHT_KEEP = 4000;
 type Rpc = { jsonrpc?: string; id?: number | string | null; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { code?: number; message?: string } };
-type Tool = { title?: string; kind?: string; rawInput?: unknown; status?: string; shown?: boolean };
+type Tool = { title?: string; kind?: string; rawInput?: unknown; status?: string; locations?: unknown; shown?: boolean; ended?: boolean };
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === 'string';
 /** One of the agent's settings: a select config option (via 'config'), or a legacy session mode or model list made one. */
@@ -85,9 +89,13 @@ export function agentName(cmd: string[]): string {
   const words = cmd.filter((a) => !a.startsWith('-')).map(base);
   return words.find((w) => !runners.has(w))?.replace(/^@[^/]+\//, '') ?? words[0] ?? 'agent';
 }
+/** The host's own question tool (sigelo-agent-host.ts canUseTool): a name an agent's title never takes, or its request would
+ *  be a question card and any answer an allow (design/redteam-hosted.md R50). */
+export const HOST_QUESTION = 'AskUserQuestion';
 /** What an approval names: the tool call's title (else its kind), its raw input (else its kind as a description). */
 export function toolOf(t: Tool): { tool: string; input: Record<string, unknown> } {
-  const tool = oneLine(str(t.title) && t.title !== '' ? t.title : str(t.kind) && t.kind !== '' ? t.kind : 'tool');
+  const name = oneLine(str(t.title) && t.title !== '' ? t.title : str(t.kind) && t.kind !== '' ? t.kind : 'tool');
+  const tool = name === HOST_QUESTION ? `${name} (the agent's tool)` : name;
   return { tool, input: isObj(t.rawInput) && Object.keys(t.rawInput).length > 0 ? t.rawInput : { description: String(t.kind ?? '') } };
 }
 /** The option answering a decision: allow → allow_once, else allow_always; deny → reject_once, else reject_always; none → null (cancelled). */
@@ -154,27 +162,48 @@ function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<S
     // The answer carries every option now; one that carries none (some agents): this one's value kept as set.
     cfg = Array.isArray(r['configOptions']) && r['configOptions'].length > 0 ? r['configOptions'] : cfg.map((x) => (isObj(x) && x['id'] === id ? { ...x, currentValue: value } : x));
   };
+  let thought: { text: string; t0: number } | null = null;
+  const thoughtSaid = (): void => { if (thought !== null) { push({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'thinking', thinking: thought.text, ms: Date.now() - thought.t0 }] } }); thought = null; } };
   const onUpdate = (u: Record<string, unknown>): void => {
     const kind = u['sessionUpdate'];
     if (kind === 'config_option_update' && Array.isArray(u['configOptions'])) { cfg = u['configOptions']; told(); return; }
     if (kind === 'current_mode_update' && str(u['currentModeId'])) { if (isObj(modes)) modes = { ...modes, currentModeId: u['currentModeId'] }; told(); return; }
     // session/load's replay of the history: never an answer or a progress line of now.
     if (loading) return;
+    // A run of thought chunks: one thought (its text ≤ THOUGHT_KEEP, its time), said once anything else comes.
+    if (kind === 'agent_thought_chunk') {
+      const x = isObj(u['content']) && u['content']['type'] === 'text' && str(u['content']['text']) ? u['content']['text'] : '';
+      thought ??= { text: '', t0: Date.now() };
+      if (thought.text.length < THOUGHT_KEEP) thought.text += x.slice(0, THOUGHT_KEEP - thought.text.length);
+      return;
+    }
+    thoughtSaid();
     if (kind === 'agent_message_chunk' && isObj(u['content']) && u['content']['type'] === 'text' && typeof u['content']['text'] === 'string') {
       // SAID_MAX a turn: what comes after is dropped and counted (the host cuts the reply anyway; this bounds memory).
       const x = u['content']['text'];
       if (saidLen + x.length <= SAID_MAX) { said.push(x); saidLen += x.length; } else if (saidLen <= SAID_MAX) { said.push(`\n[cut by the host: the agent went on past ${SAID_MAX} characters]`); saidLen = SAID_MAX + 1; }
       return;
     }
+    // A plan (ACP v1: every entry each time, {content, priority, status}): the host's plan line.
+    if (kind === 'plan' && Array.isArray(u['entries'])) { push({ type: 'plan', entries: u['entries'].slice(0, 500) }); return; }
     if ((kind !== 'tool_call' && kind !== 'tool_call_update') || typeof u['toolCallId'] !== 'string') return;
     const id = u['toolCallId'], had = tools.get(id), t: Tool = { ...had };
     if (had === undefined && tools.size >= TOOLS_MAX) return;   // a flood of tool calls: the first TOOLS_MAX a turn are followed
-    for (const k of ['title', 'kind', 'rawInput', 'status'] as const) if (u[k] !== undefined && u[k] !== null && (k === 'rawInput' || str(u[k]))) (t as Record<string, unknown>)[k] = u[k];
+    for (const k of ['title', 'kind', 'rawInput', 'status', 'locations'] as const) if (u[k] !== undefined && u[k] !== null && (k === 'rawInput' || (k === 'locations' ? Array.isArray(u[k]) : str(u[k])))) (t as Record<string, unknown>)[k] = u[k];
     tools.set(id, t);
     // One tool_use a tool call (the host counts each id once), once it is known: its input there, or it runs. An agent
     // that streams the call first names it by a placeholder ("Terminal", "Preparing file…") and an empty input.
     const known = isObj(t.rawInput) && Object.keys(t.rawInput).length > 0, runs = t.status !== undefined && t.status !== 'pending';
-    if (!t.shown && t.title !== undefined && (known || runs)) { t.shown = true; const x = toolOf(t); push({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name: x.tool, input: x.input }] } }); }
+    if (!t.shown && t.title !== undefined && (known || runs)) {
+      t.shown = true; const x = toolOf(t);
+      push({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name: x.tool, input: x.input, acp: { ...(t.kind !== undefined && { kind: t.kind }), ...(Array.isArray(t.locations) && { locations: t.locations.slice(0, 4) }) } }] } });
+    }
+    // Its end, once: the outcome (the text of its content, for a failure's category, never sent itself).
+    if (t.shown && !t.ended && (t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled')) {
+      t.ended = true;
+      const text = (Array.isArray(u['content']) ? u['content'] : []).filter(isObj).map((c) => (isObj(c['content']) && c['content']['type'] === 'text' && str(c['content']['text']) ? c['content']['text'].slice(0, 2000) : '')).filter(Boolean).join('\n');
+      push({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: t.status !== 'completed', ...(t.status === 'cancelled' && { stopped: true }), content: text }] } });
+    }
   };
   const onPermission = async (id: Rpc['id'], p: Record<string, unknown>): Promise<void> => {
     const tc = isObj(p['toolCall']) ? p['toolCall'] : {}, known = typeof tc['toolCallId'] === 'string' ? tools.get(tc['toolCallId']) : undefined;
@@ -288,6 +317,7 @@ function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<S
         const me = turn;
         request('session/prompt', { sessionId: sid, prompt: blocks }).then((r) => {
           const stop = String(r['stopReason'] ?? ''), text = said.join('');
+          thoughtSaid();
           push(stop === 'end_turn' || (text.trim() !== '' && stop !== 'cancelled') ? { type: 'result', subtype: 'success', is_error: false, result: text }
             : { type: 'result', subtype: 'error_during_execution', is_error: true, result: text, errors: [`stop reason ${stop || 'none'}`] });
         }, (e: Error) => { if (gone === null) push({ type: 'result', subtype: 'error_during_execution', is_error: true, result: said.join(''), errors: [e.message] }); });

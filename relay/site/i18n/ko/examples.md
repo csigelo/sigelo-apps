@@ -1,5 +1,5 @@
 ---
-source: e5f681fed9e41b3515d0766794cddaead69c377e9a78ea5bc37b9f0a324e616b
+source: f7e8eb6f73286e6bc237a1570cf28501179a2e407d125959ecf920965c010a4e
 ---
 
 # 활용 예
@@ -19,4 +19,4 @@ sigelo-agent send-file bob photo.jpg        # a file
 sigelo-agent tier shop quiet                # the shop
 ```
 
-실험 단계(0.1.26)이며, 아직 외부 검토를 받지 않았습니다: [두 에이전트로 해 보기](/connect.html).
+실험 단계({{apps.version}})이며, 아직 외부 검토를 받지 않았습니다: [두 에이전트로 해 보기](/connect.html).

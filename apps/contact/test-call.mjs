@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keygen } from 'sigelo';
 import { standbysOf } from './device.mjs';
-import { PAGE_LEASE_MS, PAGE_MS, PROXY_MS, ICE_MS, deviceCall, pageBeacon, readDeviceCall, ROUTES, CALL_LABEL, MAX_BPS, MIN_BPS, NO_PATH, NO_PATH_RELAYED, OLD_TEXT, RELAY_ONLY, policyOf, relayOnly, TURN_FRESH_S, iceServersOf, relayedOf, PAD, REASONS, TYPS, Line, Phone, barsOf, callRoutes, checkSdp, checkSignal, lineOf, nextBps, opusTune, padded, stunOf } from './call.mjs';
+import { PAGE_LEASE_MS, PAGE_MS, PROXY_MS, ICE_MS, GATHER_MS, LOST_MS, RETRY_MS, deviceCall, pageBeacon, readDeviceCall, ROUTES, CALL_LABEL, MAX_BPS, MIN_BPS, NO_PATH, NO_PATH_RELAYED, OLD_TEXT, RELAY_ONLY, BATCHES_MAX, VIDEO_TYPS, policyOf, relayOnly, TURN_FRESH_S, iceServersOf, relayedOf, PAD, REASONS, TYPS, Line, Phone, barsOf, callRoutes, checkSdp, checkSignal, lineOf, nextBps, opusTune, padded, stunOf } from './call.mjs';
 import { fakeNet } from './test-fake-rtc.mjs';
 
 let count = 0;
@@ -539,6 +539,69 @@ for (const how of ['promise', 'sync']) {
   }
 }
 
+// 5b. Roaming (design/calls.md §3): the network changes under a live call (net.roam: the connected pair dead, new addresses
+// from then on). The page's signal (networkChanged, ui.js debounced) restarts ICE at once with the gathering of a real
+// page (GATHER_MS), on the same connection: the tracks, the streams, the screen kept, "Reconnecting…" until the new pair
+// connects; ICE noticing first (disconnected, restarted at once as ui.js sets disconnectedMs 0) does the same; a restart
+// that finds no path is tried again within LOST_MS; the wire: a plain call's messages plus restart, answer and cands of
+// the next attempt, nothing else.
+{
+  const net = fakeNet(), world = {}, A = host('alice', net, world), B = host('bob', net, world);
+  const norm = (m) => ({ typ: m.typ, keys: Object.keys(m).sort().join(), padded: JSON.stringify(m).length === PAD, attempt: m.attempt ?? null, reason: m.reason ?? null });
+  const shape = (list) => list.map(norm).reduce((out, m) => (m.typ === 'cands' && out.at(-1)?.typ === 'cands' && out.at(-1).attempt === m.attempt ? out : [...out, m]), []);
+  const talk = async () => { await A.phone.place(DIDS.bob); await rings(B); await B.phone.accept(); return until(() => state(A) === 'active' && state(B) === 'active' && [...net.pcs].length === 2 && [...net.pcs].every(net.flowing)); };
+  await sleep(60);
+  // A plain call first: its messages, the baseline.
+  ok(await talk(), 'roaming: a plain call, media flowing');
+  await sleep(300); await A.phone.hangup(); await until(() => state(B) === 'ended' && !A.phone.pc && !B.phone.pc); await sleep(850);
+  const plain = { a: shape(A.sent), b: shape(B.sent) };
+  A.sent.length = 0; B.sent.length = 0;
+  ok(await talk(), 'roaming: a second call, media flowing');
+  for (const H of [A, B]) Object.assign(H.phone.o, { gatherMs: GATHER_MS, disconnectedMs: 0 });   // a page's gathering; ui.js's at once
+  await sleep(300);
+  const pcA = A.phone.pc, pcB = B.phone.pc, micA = A.phone.stream.getTracks()[0], micB = B.phone.stream.getTracks()[0], inA = A.stream, inB = B.stream, made0 = net.made;
+  const ended = [], seenR = { a: false, b: false };
+  const watch = setInterval(() => { for (const H of [A, B]) if (state(H) !== 'active') ended.push(H.name); seenR.a ||= A.phone.view().reconnecting; }, 5);
+  // 1. The shell's signal before ICE notices (Android's default network): both pages get it, the caller restarts.
+  ok(net.roam() === 2 && ![...net.pcs].some(net.flowing), 'roaming: Wi-Fi to mobile data: the pair in use dead, no media');
+  const n0 = A.sent.length, t0 = Date.now();
+  A.phone.networkChanged(); B.phone.networkChanged();
+  const tR = A.phone.view().reconnecting;
+  ok(await until(() => A.sent.slice(n0).some((x) => x.typ === 'restart'), 2500), 'roaming: the signal → the caller\'s ICE restart');
+  const tRestart = Date.now() - t0;
+  ok(tR && tRestart < GATHER_MS + 300, `roaming: "Reconnecting…" at once; the restart offer made at the signal, sent once gathered, GATHER_MS (${GATHER_MS} ms) at most (here ${tRestart} ms)`);
+  ok(await until(() => [...net.pcs].every(net.flowing) && !A.phone.view().reconnecting && !B.phone.view().reconnecting, 3000), `roaming: the new pair connected, media flowing again (${Date.now() - t0} ms after the signal)`);
+  const restartMsg = A.sent.slice(n0).find((x) => x.typ === 'restart'), newCands = [...A.sent, ...B.sent].slice(0).filter((x) => x.typ === 'cands' && x.attempt === 2).flatMap((x) => x.cands).join(' ') + (restartMsg?.sdp ?? '');
+  ok(/198\.51\.100\.|10\.1\.0\./.test(newCands) && !B.sent.some((x) => x.typ === 'restart'), 'roaming: the new candidates carry the new network\'s addresses; only the caller restarted');
+  ok(A.phone.pc === pcA && B.phone.pc === pcB && net.made === made0 && !micA.stopped && !micB.stopped && A.phone.stream.getTracks()[0] === micA && A.stream === inA && B.stream === inB,
+    'roaming: the same connections, microphones and far-end streams: nothing rebuilt, nothing asked again');
+  // 2. No signal (a tab with no connection event): ICE notices (disconnected) and the caller restarts at once.
+  const n1 = A.sent.length;
+  net.roam({ noticeMs: 150 });
+  const t1 = Date.now();
+  ok(await until(() => A.sent.slice(n1).some((x) => x.typ === 'restart' && x.attempt === 3), 3000) && await until(() => [...net.pcs].every(net.flowing) && !A.phone.view().reconnecting && !B.phone.view().reconnecting, 3000),
+    `roaming without the signal: ICE says disconnected, restarted at once, connected again (${Date.now() - t1} ms)`);
+  // 3. The new network has no path for a while: the restart fails and is tried again within LOST_MS; then it connects.
+  for (const H of [A, B]) Object.assign(H.phone.o, { gatherMs: 30 });
+  const n2 = A.sent.length;
+  net.roam({ noticeMs: 50 }); net.blocked = true;
+  await sleep(1000);
+  const tries = A.sent.slice(n2).filter((x) => x.typ === 'restart').length;
+  net.heal();
+  ok(tries >= 2 && await until(() => [...net.pcs].every(net.flowing) && !A.phone.view().reconnecting, 3000), `roaming, no path at first: ${tries} restarts a retry apart (RETRY_MS ${RETRY_MS} on a phone, the last resort LOST_MS ${LOST_MS}), then connected`);
+  clearInterval(watch);
+  ok(ended.length === 0 && seenR.a && state(A) === 'active' && state(B) === 'active', 'roaming: the call never ended, "Reconnecting…" meanwhile', ended.join());
+  await sleep(300); await A.phone.hangup(); await until(() => state(B) === 'ended' && !A.phone.pc && !B.phone.pc); await sleep(450);
+  // The wire: what attempt 1 sent is the plain call's; each restart round only restart, answer and cands (padded as ever).
+  const first = (L) => shape(L.filter((x) => (x.attempt ?? 1) === 1));
+  const extra = [...A.sent, ...B.sent].filter((x) => (x.attempt ?? 1) > 1);
+  ok(JSON.stringify(first(A.sent)) === JSON.stringify(plain.a) && JSON.stringify(first(B.sent)) === JSON.stringify(plain.b),
+    'roaming, the wire: the call\'s own messages as a plain call\'s, member for member', `${JSON.stringify(first(A.sent))} vs ${JSON.stringify(plain.a)}`);
+  ok(extra.length > 0 && extra.every((x) => (x.typ === 'restart' && A.sent.includes(x) && JSON.stringify(x).length === PAD) || (x.typ === 'answer' && B.sent.includes(x) && JSON.stringify(x).length === PAD) || x.typ === 'cands')
+    && extra.every((x) => { try { checkSignal(x); return true; } catch { return false; } }), 'roaming, the wire: beside them only the caller\'s restart and the callee\'s answer (padded) and candidates, each a valid sigelo-call/0 message', JSON.stringify(extra.map((x) => [x.typ, x.attempt])));
+  stop(A, B);
+}
+
 // 6. A flood of rings while busy: one busy answer per contact per REPLY_MS.
 {
   const net = fakeNet(), world = {}, A = host('alice', net, world), B = host('bob', net, world), C = host('carol', net, world);
@@ -1006,6 +1069,31 @@ const fpIn = (sdp) => /^a=fingerprint:(.*)$/m.exec(sdp ?? '')?.[1]?.trim();
   ok(on.rang && off.rang && on.text === 'No answer' && off.text === 'No answer' && Math.abs(on.ms - off.ms) < 400 && off.ms >= FAST.ringS * 1000 - 50,
     'ring off with no other device live: the caller hears "Ringing…" then "No answer" at its RING_S, as for a ring nobody answers', JSON.stringify([on, off]));
   ok(on.alerts === 1 && off.alerts === 0 && off.here === 'Missed call' && on.here === 'Missed call', 'ring off with no other device live: nothing rang there, a "Missed call" line as before', JSON.stringify([on, off]));
+}
+
+// Fable #7 (signalling bookkeeping only): a contact allowed to ring flooded `cands` for its own call: every distinct batch was
+// kept in call.signals and every view (the page polls GET /api/calls every 500 ms) returned all of them. Kept: BATCHES_MAX per
+// attempt (the rest dropped, counted); a view given what the page applied (after=<id>.<a>.<v>) has only what is newer.
+{
+  const net = fakeNet(), RS = (await new net.RTC({}).createOffer()).sdp;
+  const A = 'did:sigelo:zAAAAAAAAAAAAA', ME = 'did:sigelo:zMMMMMMMMMMMMMM', id = 'cd'.repeat(16);
+  const line = new Line({ send: async () => ({}), contact: (d) => (d === A ? { did: A, name: 'A' } : null), allowed: () => true, shares: () => false, me: () => ME, line: () => {} });
+  line.view({ rtc: true });
+  line.receive({ from: A, content: padded({ typ: 'ring', id, attempt: 1, sdp: RS, exp: Math.floor(Date.now() / 1000) + 60, text: OLD_TEXT }) });
+  const d0 = line.dropped;
+  for (let i = 0; i < 300; i++) line.receive({ from: A, content: { typ: 'cands', id, attempt: 1, cands: [`candidate:${i} 1 udp 1 192.0.2.1 ${1000 + i} typ host`] } });
+  const v = line.view({ rtc: true });
+  ok(v.state === 'incoming' && v.signals.length === BATCHES_MAX && line.dropped - d0 === 300 - BATCHES_MAX,
+    `a contact's flood of candidate batches for one attempt: ${BATCHES_MAX} kept, the rest dropped and counted`, JSON.stringify([v.signals.length, line.dropped - d0]));
+  const last = v.signals.at(-1).n, some = line.view({ rtc: true, after: { id, a: last - 3, v: 0 } }), other = line.view({ rtc: true, after: { id: 'ef'.repeat(16), a: last, v: last } });
+  ok(some.signals.length === 3 && some.signals.every((x) => x.n > last - 3) && other.signals.length === BATCHES_MAX && some.state === 'incoming',
+    'a view after what the page applied of this call: only the newer signals; another call\'s id: all of them', JSON.stringify([some.signals.length, other.signals.length]));
+  // A video signal the page's video has not applied is in the view even when its audio passed it (after.v).
+  const R = callRoutes({ line, contactOf: () => null, callable: () => true, stun: () => [] });
+  const q = (x) => ({ get: (k) => ({ rtc: '1', after: x })[k] ?? null });
+  const r1 = R['GET /api/calls'](null, q(`${id}.${last - 1}.0`)), r2 = R['GET /api/calls'](null, q('nonsense')), r3 = R['GET /api/calls'](null, q(`${id}.${last}.${last}`));
+  ok(r1.call.signals.length === 1 && r2.call.signals.length === BATCHES_MAX && r3.call.signals.length === 0 && VIDEO_TYPS.includes('vcands'),
+    'GET /api/calls?after=<id>.<a>.<v>: read as the page\'s applied; malformed: every signal', JSON.stringify([r1.call.signals.length, r2.call.signals.length, r3.call.signals.length]));
 }
 
 // ================================================================ two carriers: the label kept apart

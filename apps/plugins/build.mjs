@@ -31,7 +31,7 @@ const EDITS = [
   [/\nif \(WALLET\) TOOLS\.push\(\n[\s\S]*?\n\);\n/, '\n'],
   [/\nasync function wallet\(argv\) \{\n[\s\S]*?\n\}\n/, '\n'],
   [/\$\{WALLET \? '[^']*' : ''\}/, ''],
-  [/\n {2}sigelo_wallet_balance:[^\n]*\n {2}sigelo_wallet_receive:[^\n]*\n {2}sigelo_wallet_pay:[^\n]*\n {2}sigelo_wallet_history:[^\n]*/, ''],
+  [/\n {2}sigelo_wallet_balance:[^\n]*\n {2}sigelo_wallet_receive:[^\n]*\n {2}sigelo_wallet_pay:[\s\S]*?\n {2}\},\n+ {2}sigelo_wallet_history:[^\n]*/, ''],
 ];
 // sigelo's module <name>: its TypeScript source where the protocol's tree is beside this one (ts/src),
 // else the built file of the package apps/agent installs (the apps repository).

@@ -30,6 +30,7 @@ sigelo-agent service install --host claude --cwd ~/work      # or: as a service,
 ```
 
 Expect `hosting a Claude session for …`; the app gets every setting. Details: [HOST.md](HOST.md).
+After a restart: [Survives a reboot](#survives-a-reboot).
 
 ## Hermes Agent
 
@@ -97,6 +98,53 @@ The host and the agent run in one container (the agent is its child), or the hos
 - Outside Docker: `service install --host acp -- <command…>` keeps it running (the command's
   full path).
 
+## Topics
+
+Each topic of the agent's chat is its own session: its own folder, model, effort and permissions, set in the
+topic's settings. A new topic starts in General's folder and says so. At most 5 sessions run at once and none
+starts under 2 GB of free memory without closing the longest-idle one; a session idle for 30 minutes is closed and
+resumed with its next message. All three are in the agent's settings. **Keep running** on a topic keeps its
+session open. After a restart, the topics that ran come back too. The agent may suggest a topic; you tap Create.
+
+## Survives a reboot
+
+`service install --host …` starts the host at boot, nobody logged in. It waits for the network, resumes the
+conversation, and your app gets one message: `Back on <machine> after a restart. Same conversation.`; Claude
+signed out: `… Claude needs a login on this machine: tap Sign in, or send "login"`, with **Sign in** in the agent's
+chat. Down under a minute: `Back. Same conversation.` as before.
+
+```sh
+sigelo-agent service install --host claude --cwd ~/work
+sigelo-agent service doctor      # one line a check, each with its fix
+```
+
+- **Linux:** a systemd user unit, restarted always (15 s, growing to 5 min, never given up), and lingering
+  (`loginctl enable-linger $USER`, tried at install; refused: the `sudo` line printed).
+- **macOS:** a LaunchAgent, at login. At boot with no login: `--print-daemon > <label>.plist` prints a LaunchDaemon
+  and its `sudo` steps; it runs outside any session: no login keychain, no GUI.
+- **Windows:** the printed `schtasks /SC ONSTART /RU <you> /RP`, in an administrator prompt; it keeps your password so
+  it runs logged on or not. No restart after a crash until the next boot. Untested on Windows.
+- **The key** must open with nobody at the keyboard: a plain 0600 file, a sealed one with
+  `SIGELO_IDENTITY_PASSPHRASE_FILE` set at install, or the key agent as a unit ([KEYS.md](KEYS.md)). The OS
+  keychain is refused (Windows' DPAPI aside), the way out said; `--no-boot`: at login only.
+- **Kept:** the session id beside the spool, Claude's sessions (`~/.claude`), the SDK
+  (`~/.local/share/sigelo-agent/sdk`): all under home.
+- **Still a human's:** a disk unlocked by a passphrase at boot (LUKS, FileVault, BitLocker with a PIN).
+
+### Qubes OS
+
+An app qube's root comes back from its template at each start; `/home` and `/rw` persist.
+
+```sh
+qvm-prefs <qube> autostart True                                # in dom0
+echo 'loginctl enable-linger user' | sudo tee -a /rw/config/rc.local   # in the qube, once
+```
+
+- Node, Claude Code and sigelo-agent: in the template, or under home (`~/.local`); never in the app qube's own root.
+  Or a standalone qube.
+- The unit in `~/.config/systemd/user` persists; lingering does not: the rc.local line (or lingering on in the template).
+- `service doctor` checks the line.
+
 ## When it does not work
 
 | Symptom (the host's log, `/status`, the unavailable line) | Meaning, fix |
@@ -110,3 +158,4 @@ The host and the agent run in one container (the agent is its child), or the hos
 | a long silence | slow local model: the wheel turns, no time limit; `/status` says `a turn`; new messages queue |
 | `session restarted: your last message was not answered` | the agent died mid-turn: send it again |
 | no wheel, no settings | a hook, not the host: see the top |
+| `needs a login on this machine` after a restart | tap Sign in in its chat; `service doctor` for the rest |

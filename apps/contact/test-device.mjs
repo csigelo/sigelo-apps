@@ -22,6 +22,8 @@ import { UNLOGGED } from './carrier.mjs';
 import * as C from './control.mjs';
 import * as D from './device.mjs';
 import * as SY from './sync.mjs';
+import * as MI from './mirror.mjs';
+import * as SB from './standby.mjs';
 import { operatorAttestation, operatorIdentity, workerIdentity } from './enrol.mjs';
 import { makeInvite } from './invite.mjs';
 import * as RS from './restore.mjs';
@@ -588,6 +590,89 @@ if (TWELVE) {
     'take: this device worker max + 1 (5, past the roster\'s 4), FULL, the list at epoch + 1 naming it, the roster and the snapshot\'s files back, the same identity');
   ok(checkOf(() => acc.open([], now)) === 'restore' && checkOf(() => RS.vaultAccess(words).take(old.body, { name: 'main', relay: 'relay.sigelo.ai', now })) === 'device_name',
     'vaultAccess: the words dropped after the take; a name the list holds: refused');
+}
+
+// ---- a cluster worker's failover and its operator's orders (agent seats, apps/agent/CLUSTER.md "Failover")
+{
+  const now = Math.floor(Date.now() / 1000), S = new Uint8Array(createHash('sha256').update('sigelo-device/1 order S').digest()), K = keeperRoot(S, 1), rec = recoveryCommitment(S);
+  const op = operatorIdentity(S, 0), opDid = did(op.genesis), opId = { bundle: { genesis: op.genesis, rotations: [] }, secret: op.secret };
+  const wk = workerIdentity({ K, i: 3, n: 0, recovery: rec }), wDid = did(wk.genesis), signW = (b) => sign(Buffer.from(wk.secret, 'hex'), b);
+  const e0 = { name: 'node-a', worker: 0, did: did(workerIdentity({ K, i: 7, n: 0, recovery: rec }).genesis), rank: 'full', added: now, by: wDid };
+  const e1 = { name: 'node-b', worker: 1, did: did(workerIdentity({ K, i: 8, n: 0, recovery: rec }).genesis), rank: 'full', added: now, by: wDid };
+  const base = { operator: wDid, seq: 1, iat: now, devices: [e0, e1], seat: { holder: e0.did, epoch: 1, iat: now }, cluster: true };
+  const l = D.signList({ ...base, failover: 5 }, signW);
+  ok(l.failover === 5 && D.checkList(l, { keys: [wk.genesis.key], operator: wDid }) && D.listBody(l).failover === 5, 'failover: 5 minutes in a cluster list, signed with the rest');
+  ok(checkOf(() => D.checkList({ ...l, failover: 6 }, { keys: [wk.genesis.key] })) === 'device_list_sig', 'failover changed after signing: device_list_sig');
+  ok(checkOf(() => D.signList({ ...base, cluster: undefined, failover: 5 }, signW)) === 'device_list' && checkOf(() => D.signList({ ...base, failover: 0 }, signW)) === 'device_list'
+    && checkOf(() => D.signList({ ...base, failover: 1441 }, signW)) === 'device_list' && D.signList({ ...base, failover: null }, signW).failover === undefined, 'failover: on a cluster list only, 1 to 1440 minutes; null: absent (off)');
+  const next = D.signList({ ...base, seq: 2, seat: D.nextSeat(base.seat, e1.did, now), failover: 5 }, signW), twin = D.signList({ ...base, seq: 3, seat: D.nextSeat(base.seat, e0.did, now), failover: 5 }, signW);
+  ok(D.acceptList(l, next, { keys: [wk.genesis.key] }).seat.holder === e1.did && checkOf(() => D.acceptList(next, l, { keys: [wk.genesis.key] })) === 'device_seat_stale'
+    && D.acceptList(next, twin, { keys: [wk.genesis.key] }) === twin && checkOf(() => D.acceptList(twin, next, { keys: [wk.genesis.key] })) === 'device_seat_stale',
+    'the return race: epoch 2 replaces epoch 1; the old seat\'s epoch 1 never replaces it; two holders at epoch 2: the lower node index stands, whichever came first');
+  // Two takers of one epoch (final audit #5, r1-tie): a failover and a forced order in one minute, or a FULL standby that missed
+  // epoch e signing e again. Every node ends on the same list (the lower index), so the other holder sees it is no seat and demotes.
+  const e2 = { name: 'node-c', worker: 2, did: did(workerIdentity({ K, i: 9, n: 0, recovery: rec }).genesis), rank: 'full', added: now, by: wDid };
+  const tri = { ...base, devices: [e0, e1, e2], failover: 5 }, at1 = D.signList({ ...tri, seq: 5, seat: { holder: e2.did, epoch: 1, iat: now } }, signW);
+  const byB = D.signList({ ...tri, seq: 6, seat: D.nextSeat(at1.seat, e1.did, now) }, signW), byA = D.signList({ ...tri, seq: 6, seat: D.nextSeat(at1.seat, e0.did, now) }, signW);
+  const keysW = { keys: [wk.genesis.key] }, endOn = (...ls) => ls.reduce((cur, n) => { try { return D.acceptList(cur, n, keysW); } catch { return cur; } });
+  ok(endOn(byB, byA) === byA && endOn(byA, byB) === byA && endOn(at1, byB, byA) === byA && endOn(at1, byA, byB) === byA,
+    'two takers at epoch 2 (node-b, node-a): every node ends on node-a\'s list (index 0), whichever it saw first');
+  const stamp = D.signList({ ...tri, seq: 9, seat: byB.seat }, signW);
+  ok(checkOf(() => D.acceptList(byA, stamp, keysW)) === 'device_seat_stale' && D.listStands(byB, stamp) === stamp && checkOf(() => D.listStands(byA, byB)) === 'device_seat_stale',
+    'the loser\'s later lists (a higher seq at the same epoch) never replace the winner\'s; listStands is the order without the signature');
+  const plainA = D.signList({ ...base, cluster: undefined, seq: 6, seat: D.nextSeat(base.seat, e0.did, now) }, signW), plainB = D.signList({ ...base, cluster: undefined, seq: 6, seat: D.nextSeat(base.seat, e1.did, now) }, signW);
+  ok(checkOf(() => D.acceptList(plainB, plainA, keysW)) === 'device_seat_stale', 'an operator\'s own list (no cluster): two holders at one epoch, the first stands, as before');
+  // The operator's view (final audit #6): a partitioned old seat's stamp (epoch 1, a higher seq) never replaces epoch 2.
+  ok(checkOf(() => D.listStands(byA, D.signList({ ...tri, seq: 40, seat: at1.seat }, signW))) === 'device_seat_stale' && D.listStands(at1, byA) === byA,
+    'the operator\'s view: (epoch, seq) in that order: an old seat\'s list of seq 40 at epoch 1 never replaces epoch 2 at seq 6');
+  // Orders: signed by the operator, checked against the worker's operator, sealed for a node's order box under K_c.
+  const o = D.signOrder(opId, { worker: wDid, act: 'seat', node: e1.did, name: 'node-b', force: true, epoch_seen: 1 }, now);
+  ok(D.checkOrder(o, { worker: wDid, operator: opDid, now }).node === e1.did && o.body.by === opDid && o.body.exp === now + D.ORDER_TTL, 'a seat order: signed by the operator\'s current key, an hour');
+  ok(checkOf(() => D.checkOrder(o, { worker: e0.did, operator: opDid, now })) === 'cluster_order' && checkOf(() => D.checkOrder(o, { worker: wDid, operator: wDid, now })) === 'cluster_order_sig'
+    && checkOf(() => D.checkOrder({ ...o, body: { ...o.body, node: e0.did } }, { worker: wDid, operator: opDid, now })) === 'cluster_order_sig'
+    && checkOf(() => D.checkOrder(o, { worker: wDid, operator: opDid, now: now + 3601 })) === 'cluster_order_time', 'an order for another worker, by another operator, changed, or run out: refused');
+  const f = D.signOrder(opId, { worker: wDid, act: 'failover', minutes: 0 }, now);
+  ok(D.checkOrder(f, { worker: wDid, operator: opDid, now }).minutes === 0 && checkOf(() => D.signOrder(opId, { worker: wDid, act: 'failover', minutes: 2000 }, now)) === 'cluster_order', 'a failover order: 0 (off) or 1 to 1440 minutes');
+  const seed = Buffer.from(wk.secret, 'hex'), Kc = D.clusterKeeper(seed);
+  ok(hex(Kc) === Buffer.from(hkdfSync('sha256', seed, 'sigelo-device/1', 'cluster keeper', 32)).toString('hex'), 'clusterKeeper: K_c as the CLI derives it beside the worker file');
+  const box = D.orderTopic(Kc, e1.did), sealed = D.sealOrder(o, Kc);
+  ok(/^m\/[0-9a-f]{32}$/.test(box) && box !== D.orderTopic(Kc, e0.did) && box !== D.orderTopic(K, e1.did) && canonicalize(D.openOrder(sealed, Kc)) === canonicalize(o), 'the order box: a mailbox per node under K_c; the sealed order opens with K_c');
+  const bent = Uint8Array.from(sealed); bent[40] ^= 1;
+  ok(checkOf(() => D.openOrder(sealed, K)) === 'cluster_order_key' && checkOf(() => D.openOrder(bent, Kc)) === 'cluster_order_key' && !hex(sealed).includes(Buffer.from(canonicalize(o)).toString('hex').slice(0, 40)), 'another key, or a byte changed: refused; the order is not readable on the wire');
+}
+
+// ================================================================ mirror Items with a topic (design/topics.md §2)
+{
+  const P = 'did:sigelo:z' + 'P'.repeat(20), id = 'k7f3q2', T0 = 1792000000;
+  // What the carrier took (the inbox item's topic, split off) and sent (the label's suffix): the Item carries topic, the label bare.
+  const inIt = MI.itemOf({ id: 'm1', from: P, label: '', topic: id, content: 'in a topic', iat: T0, received: T0 });
+  const outIt = MI.itemOf({ out: true, id: 'o1', to: P, label: `sigelo-photo/0#${id}`, content: { x: 1 }, at: T0, rid: 'abcdefgh12' });
+  const fileIt = MI.itemOf({ type: 'file', id: 'f1', from: P, label: 'sigelo-file/0', topic: id, name: 'a.pdf', size: 3, sha256: 'a'.repeat(64), iat: T0, received: T0 });
+  ok(inIt.topic === id && inIt.label === '' && outIt.topic === id && outIt.label === 'sigelo-photo/0' && fileIt.topic === id && MI.itemOf({ id: 'm2', from: P, label: '', content: 'x', iat: T0, received: T0 }).topic === undefined,
+    'itemOf: an Item carries its topic (the inbox item\'s, or the out label\'s suffix split off: a photo in a topic is a photo); General none');
+  // On the wire the topic rides on the label (an older standby's checkItem refuses unknown fields); a newer one splits it back.
+  const [msg] = MI.mirrorMessages([inIt, outIt, fileIt]);
+  ok(msg.items.every((x) => !('topic' in x)) && msg.items.map((x) => x.label).join() === `#${id},sigelo-photo/0#${id},sigelo-file/0#${id}` && D.readMessage(msg) === msg,
+    'mirror: each Item\'s topic as its label\'s suffix, no topic field (an older standby takes the Item, the label a tag)');
+  const back = MI.readMirror(msg).items;
+  ok(back.every((x) => x.topic === id) && back.map((x) => x.label).join() === ',sigelo-photo/0,sigelo-file/0', 'readMirror: the suffix split back into topic');
+  const g = MI.checkItem({ id: 'g1', dir: 'in', contact: P, group: 'g1', label: `x#${id}`, iat: T0, at: T0, content: 'x' });
+  ok(g.topic === undefined && g.label === `x#${id}` && checkOf(() => MI.checkItem({ ...inIt, topic: 'NOPE' })) === 'mirror_item', 'a group\'s message has no topic (its label kept); a bad topic refused');
+  const h = MI.readHandover(MI.handoverMessage([inIt]));
+  ok(h.items[0].topic === id && MI.handoverMessage([inIt]).items[0].label === `#${id}`, 'handover: the same wire form, split back');
+  // A standby files it in its topic (itemRecord); a send in a topic and its echo; the topic-ask and its answer.
+  ok(SB.itemRecord(back[0], 'Pat').topic === id && SB.itemRecord(back[2], 'Pat').topic === id && SB.itemRecord(MI.itemOf({ id: 'm3', from: P, label: '', content: 'g', iat: T0, received: T0 }), 'Pat').topic === undefined,
+    'itemRecord: the history record carries the topic');
+  const snd = MI.sendMessage({ rid: 'abcdefgh12', to: P, content: 'hi', topic: id }), sent = MI.sentMessage({ rid: 'abcdefgh12', status: 'sent', id: 'x1', topic: id });
+  ok(snd.topic === id && D.readMessage(snd) === snd && sent.topic === id && MI.sendMessage({ rid: 'abcdefgh12', to: P, content: 'hi' }).topic === undefined
+    && checkOf(() => MI.readSend({ ...snd, topic: 'K7' })) === 'send_message' && checkOf(() => MI.readSent({ ...sent, topic: 1 })) === 'send_message',
+    'send {topic} through the seat, sent echoes it; General: none; a bad id refused');
+  const ta = MI.topicAsk({ rid: 'abcdefgh12', do: 'new', contact: P, name: 'Trips', icon: '' }), td = MI.topicDone({ rid: 'abcdefgh12', status: 'done', topic: id });
+  ok(D.readMessage(ta) === ta && D.readMessage(td) === td && D.KEEP_REFUSED.includes('topic-ask') && MI.topicDone({ rid: 'abcdefgh12', status: 'refused', check: 'topic_state', say: 'x'.repeat(500) }).say.length === MI.TOPIC_SAY_MAX
+    && ['set', 'close', 'open'].every((d) => checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: d, contact: P })) === 'topic_ask') && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'new', contact: P, topic: id, name: 'x' })) === 'topic_ask'
+    && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'archive', contact: P })) === 'topic_ask' && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'archive', contact: P, on: true })) === 'accepted'
+    && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'delete', contact: P, topic: id })) === 'topic_ask' && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'close', contact: P, topic: id, extra: 1 })) === 'topic_ask',
+    'topic-ask {rid, do, contact, topic?, name?, icon?, on?} and topic-done {rid, status, topic?, check?, say?}: new without a topic, set/close/open with one, archive with on; delete is not asked (the seat\'s); refused from a keep device');
 }
 
 report();

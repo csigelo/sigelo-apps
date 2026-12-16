@@ -128,8 +128,8 @@ const gjs = (vars) => new Promise((resolve) => { vars = { SIGELO_APP_DEBUG: '1',
   ok('start page: the shared first run (welcome.mjs, installed beside it); an identity here opens this phone\'s page at once, a standby says so, a kept computer reconnects; else the welcome',
     start.includes('<script type="module" src="start.js"></script>') && !/<input|<textarea|<section/.test(start) && sj.includes("from './welcome.mjs'") && /else if \(saved\.identity\)/.test(sj)
     && sj.includes("ask('resume')") && sj.includes('standby()') && wel === readFileSync(join(ROOT, 'apps', 'web', 'welcome.mjs'), 'utf8'));
-  ok('welcome.mjs: the mock\'s choices (Create my identity, an invite code where the shell keeps one, Restore from 25 words, Use my computer instead); the relay only under More options, relay.sigelo.ai preset', wel.includes("button('Create my identity'") && wel.includes("button('Restore from 25 words'") && wel.includes("button('Use my computer instead'")
-    && wel.includes("DEFAULT_RELAY = 'relay.sigelo.ai'") && /fold\('More options'[^\n]*'Relay'/.test(wel));
+  ok('welcome.mjs: the mock\'s choices (Create my identity, an invite code where the shell keeps one, Restore from 25 words, Use my computer instead); the relay only under More options, relay.sigelo.ai preset', wel.includes("button(t('Create my identity')") && wel.includes("button(t('Restore from 25 words')") && wel.includes("button(t('Use my computer instead')")
+    && wel.includes("DEFAULT_RELAY = 'relay.sigelo.ai'") && /fold\(t\('More options'\)[^\n]*'Relay'/.test(wel));
   const r = await gjs({ SIGELO_APP_TEST: 'self', SIGELO_APP_IDENTITY: human, SIGELO_AGENT: JSON.stringify([process.execPath, CLI]), SIGELO_APP_RELAY: 'corp.example.com' });
   ok('gjs, this phone: the relay set through the page (POST /api/settings) → 200, kept as corp.example.com', r.relay === 200 && r.setting === 'corp.example.com', JSON.stringify(r).slice(0, 400));
   ok('gjs, this phone: ui --app spawned, GET /api/me with its token → 200; stopped → exit 0', r.ok === true && r.me === 200 && r.exited === true && r.code === 0, JSON.stringify(r).slice(0, 400));
@@ -168,13 +168,21 @@ const gjs = (vars) => new Promise((resolve) => { vars = { SIGELO_APP_DEBUG: '1',
   ok('gjs, app.open (parameter s): each tap presents the window; a good tag → globalThis.sigeloOpen?.("<tag>") run in the page, the tag as given; a bad tag runs nothing',
     r.param === 's' && r.presented === 3 && r.opened?.join() === 'chat:did:sigelo:zAna1,pay:req-7.a_b' && r.ran?.[0] === 'globalThis.sigeloOpen?.("chat:did:sigelo:zAna1")' && r.ran.length === 2, J);
 }
+// A topic's tag (design/topics.md §2): chat:<did>#<6 of a-z2-7>; a longer id or capitals refused; its tap opens it.
+{
+  const T = 'chat:did:sigelo:zAna1#k7f3q2';
+  const notes = [{ op: 'notify', tag: T, title: 'Ana', text: 'New message' }, ...['chat:x#toolong7', 'chat:x#ABC234'].map((tag) => ({ op: 'notify', tag, title: 'Ana', text: 'New message' }))];
+  const r = await gjs({ SIGELO_APP_TEST: 'notify', SIGELO_APP_NOTES: JSON.stringify(notes), SIGELO_APP_TAPS: JSON.stringify([T, 'chat:x#toolong7']) }), J = JSON.stringify(r).slice(0, 900), res = r.results ?? [];
+  ok('gjs, notify: a topic\'s tag (chat:<did>#k7f3q2) sent and its tap opened; chat:x#toolong7 and chat:x#ABC234 refused',
+    res[0]?.ok === true && res.slice(1).every((x) => x.ok === false && x.check === 'notify') && r.sent?.length === 1 && r.sent[0].id === T && r.opened?.join() === T, J);
+}
 
 // ── this phone's Agents: the page the app shows (ui --app, as it spawns it) enrols on the seat; the CLI's enrol
 // beside it refuses busy, so the page's route does it (UI-API.md /api/agents/*). No relay here: the code is refused connect.
 {
   const web = readFileSync(join(S, 'web', 'ui.js'), 'utf8');
-  ok('installed page (design/ux1): Chats first, the New button, the enrol code big, the relay picker\'s Test', web.includes("stack: [{ view: 'chats' }]") && web.includes("'/api/agents/enrol-code'")
-    && web.includes("fabBtn('New'") && web.includes("h('p', { class: 'code' }, en.code)") && web.includes("'/api/relays/test'"));
+  ok('installed page (design/ux1): Chats first, the New button, the enrol code big, the relay picker\'s Test', web.includes("stack: [{ view: 'chats' }]") && /'\/api\/agents\/enrol[a-z-]*'/.test(web)
+    && /fabBtn\(t\('New/.test(web) && web.includes("h('p', { class: 'code' }, en.code)") && web.includes("'/api/relays/test'"));
   const { request } = await import('node:http');
   const c = spawn(process.execPath, [CLI, 'ui', '--app', '--identity', human], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let so = '';

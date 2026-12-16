@@ -21,7 +21,7 @@ interface Engine { kick(): Promise<void>; idle(ms?: number, busy?: () => boolean
 export interface TransferLib {
   send(o: object): Promise<Rec>; accept(o: object): Rec; resume(o: object): Rec; decline(o: object): Promise<Rec>; cancel(o: object): Promise<Rec>; forget(o: object): Rec;
   list(o: object): { out: Rec[]; in: Rec[]; direct: Record<string, boolean>; settings: { tor: boolean; prefer: string } };
-  setDirect(o: object): { did: string; name: string; direct: boolean }; settings(o: object): { tor: boolean; prefer: string; auto_mb: number };
+  setDirect(o: object): { did: string; name: string; direct: boolean }; settings(o: object): { tor: boolean; prefer: string; auto_mb: number; keep_metadata?: boolean };
   setAuto(o: object): { did: string; name: string; auto_mb: number | null };
   intake(o: object): Promise<unknown[]>;
   torCaps(cfg: unknown): Promise<{ serve: boolean; connect: boolean }>; torConfig(): unknown; loadRtc(): Promise<unknown>;
@@ -33,7 +33,9 @@ export const USAGE = `sigelo-agent transfer — big files agent to agent (TRANSF
   transfer send <contact> <path>...        up to 16 GiB each, read in place, one transfer per file, in order:
        [--via tor] [--direct on|off]       the contact is asked first (or its size rule says yes); then direct
        [--wait <s>]                        (your addresses to them) or over Tor; --via tor: Tor only;
-                                           --direct: may this contact see your address (asked once; own: on)
+       [--keep-metadata]                   --direct: may this contact see your address (asked once; own: on);
+                                           metadata (location, camera, dates, authors) is removed from a copy
+                                           first unless --keep-metadata or settings --metadata keep
   transfer list                            both sides: asked, offering, active (MB, MB/s), done, failed
   transfer accept <id> [--direct on|off]   yes to a file offered to you (free disk checked); nothing is
        [--via tor] [--wait <s>]            written before it; saved as send-file saves, one inbox item
@@ -43,9 +45,10 @@ export const USAGE = `sigelo-agent transfer — big files agent to agent (TRANSF
   transfer direct <contact> on|off         the direct switch for that contact
   transfer auto <contact> <MB>|default     that contact's size for landing without a question (0: always ask)
   transfer settings [--tor on|off] [--prefer fast|private] [--auto <MB>]   Tor (off when no tor daemon
-                                           answers); Pro's order; files from own agents and contacts (and
+       [--metadata remove|keep]            answers); Pro's order; files from own agents and contacts (and
                                            friends whose words were compared) up to --auto MB (default 25)
-                                           land unasked, larger ones ask
+                                           land unasked, larger ones ask; --metadata: the default for files
+                                           sent (remove; also send-file, reply --file and the MCP tools)
 
 --wait: seconds to stay connected (default 3600; 0: return once sent). Each verb: --identity <file>, or
 --operator. A watcher (sigelo-agent watch) moves the bytes for it when one runs on the identity.`;
@@ -53,11 +56,11 @@ export const USAGE = `sigelo-agent transfer — big files agent to agent (TRANSF
 /** Files in one send (a receiver keeps at most 8 waiting from one contact: more are refused busy there). */
 export const SEND_MAX = 8;
 const SUBS: Record<string, { flags: string[]; args: [number, number] }> = {
-  send: { flags: ['--via', '--direct', '--wait'], args: [2, SEND_MAX + 1] }, list: { flags: [], args: [0, 0] }, accept: { flags: ['--direct', '--via', '--wait'], args: [1, 1] },
+  send: { flags: ['--via', '--direct', '--wait', '--keep-metadata'], args: [2, SEND_MAX + 1] }, list: { flags: [], args: [0, 0] }, accept: { flags: ['--direct', '--via', '--wait'], args: [1, 1] },
   decline: { flags: [], args: [1, 1] }, cancel: { flags: [], args: [1, 1] }, resume: { flags: ['--wait', '--direct'], args: [1, 1] }, forget: { flags: [], args: [1, 1] },
-  direct: { flags: [], args: [2, 2] }, auto: { flags: [], args: [2, 2] }, settings: { flags: ['--tor', '--prefer', '--auto'], args: [0, 0] },
+  direct: { flags: [], args: [2, 2] }, auto: { flags: [], args: [2, 2] }, settings: { flags: ['--tor', '--prefer', '--auto', '--metadata'], args: [0, 0] },
 };
-const VALUED = ['--via', '--direct', '--wait', '--tor', '--prefer', '--auto', '--identity'];
+const VALUED = ['--via', '--direct', '--wait', '--tor', '--prefer', '--auto', '--metadata', '--identity'];
 const SESSION = ['send', 'accept', 'resume', 'decline', 'cancel'];
 const out = (x: unknown): void => console.log(safeJson(JSON.stringify(x, null, 2)));
 const note = (s: string): void => console.error(`sigelo-agent: ${safeText(s)}`);
@@ -175,7 +178,7 @@ export async function main(rest: string[]): Promise<number> {
         let d0 = direct, failed = 0;
         for (const p of paths) {
           let r: Rec;
-          try { r = await ask((d) => { if (d !== undefined) d0 = d; return X.send({ ...o, to: args[0]!, path: p, ...(via && { via }), ...(d0 !== undefined && { direct: d0 }) }); }); } catch (e) {
+          try { r = await ask((d) => { if (d !== undefined) d0 = d; return X.send({ ...o, to: args[0]!, path: p, ...(via && { via }), ...(d0 !== undefined && { direct: d0 }), ...(flags.has('--keep-metadata') && { keepMetadata: true }) }); }); } catch (e) {
             // Not the file's fault (the contact, the direct switch): the same for every file, said once.
             if (paths.length === 1 || ['not_contact', 'name', 'direct_ask', 'usage'].includes((e as { check?: string }).check ?? '')) throw e;
             note(`transfer send ${p}: ${(e as Error).message}`); failed++; continue;
@@ -208,10 +211,12 @@ export async function main(rest: string[]): Promise<number> {
         return 0;
       }
       case 'settings': {
-        const s = X.settings({ identity: path, patch: { ...(tor !== undefined && { tor }), ...(prefer && { prefer }), ...(auto !== undefined && { auto_mb: auto }) } });
+        const md = flags.get('--metadata');
+        if (md !== undefined && md !== 'remove' && md !== 'keep') return usage('--metadata: remove or keep');
+        const s = X.settings({ identity: path, patch: { ...(tor !== undefined && { tor }), ...(prefer && { prefer }), ...(auto !== undefined && { auto_mb: auto }), ...(md && { keep_metadata: md === 'keep' }) } });
         const caps = await X.torCaps(X.torConfig());
         out({ ...s, tor_daemon: caps });
-        note(`transfer settings: Tor ${s.tor ? (caps.serve || caps.connect ? 'on' : 'on, but no tor daemon answers here: off') : 'off'}; Pro order ${s.prefer}; files land unasked up to ${s.auto_mb} MB from own and compared contacts; direct ${(await X.loadRtc()) ? 'available' : 'unavailable (install sigelo-transfer)'}`);
+        note(`transfer settings: Tor ${s.tor ? (caps.serve || caps.connect ? 'on' : 'on, but no tor daemon answers here: off') : 'off'}; Pro order ${s.prefer}; files land unasked up to ${s.auto_mb} MB from own and compared contacts; metadata of files sent ${s.keep_metadata ? 'kept' : 'removed'}; direct ${(await X.loadRtc()) ? 'available' : 'unavailable (install sigelo-transfer)'}`);
         return 0;
       }
     }

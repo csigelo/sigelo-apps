@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { connect } from 'mqtt';
 import { startRelay } from '../server.mjs';
-import { accountOf, clientIdOf } from '../db.mjs';
-import { ASKS, ASK_BYTES, ASK_REPLY_BYTES, ASK_TTL, FETCHES, FRAME_BYTES, FREE_ROWS, LISTING_TTL, PRO_ROWS, WRITES } from '../listings.mjs';
+import { accountOf, clientIdOf, openDb } from '../db.mjs';
+import { market as marketOf, ASKS, ASK_BYTES, ASK_REPLY_BYTES, ASK_TTL, FETCHES, FRAME_BYTES, FREE_ROWS, LISTING_TTL, PRO_ROWS, WRITES } from '../listings.mjs';
 import { clientId, identity, password } from './fixtures.mjs';
 
 let n = 0, failed = 0;
@@ -127,6 +127,9 @@ ok(r.json.ok && r.json.removed === 0, 'DELETE {cat, kind}: only that kind (none 
 const bobProfile = createHash('sha256').update(`sigelo-profile/0${bob.original}`).digest('hex');
 r = await post(bob, { ask: bobAsk, cat: bobProfile, kind: 'profile', hours: null });
 ok(r.json.ok && r.json.rows === FREE_ROWS && rowsOf(bob).some((x) => x.kind === 'profile' && x.cat_hash === bobProfile && x.ask_topic === bobAsk), 'POST kind "profile": a row beside the offers, the same ask topic');
+const notBobs = createHash('sha256').update(`sigelo-profile/0${alice.original}`).digest('hex');
+r = await post(bob, { ask: bobAsk, cat: notBobs, kind: 'profile', hours: null });
+ok(r.json.ok === false && r.json.check === 'listing_bad' && !rowsOf(bob).some((x) => x.cat_hash === notBobs), `a profile row under another identity's DID hash (public): listing_bad, nothing stored, its lookups stay its own (${r.json.detail})`);
 r = await post(bob, { ask: bobAsk, cat: catOf('unspsc:10000') });
 ok(r.json.ok === false && r.json.check === 'listing_cap', 'a profile row counts against the 20 like any row');
 r = await call('DELETE', '/listings', bob, { all: true });
@@ -268,6 +271,24 @@ now += 40 * DAY;
 relay.sweep(now);
 ok(relay.db.raw.prepare('SELECT count(*) AS n FROM listings').get().n === 0, 'the sweep drops expired rows');
 await relay.close();
+
+// GET draws its rows at random from those listed (here 2 of 3): in the order of their ask topics, identities with
+// topics sorting first kept the others out of a category for good.
+{
+  const mdb = openDb(join(dir, 'drawn.db')), t = now, m = marketOf({ db: mdb, clock: () => t, listedMax: 2 });
+  const cat = catOf('unspsc:777'), asks = ['k/' + '0'.repeat(32), 'k/' + '1'.repeat(32), 'k/' + 'f'.repeat(32)];
+  asks.forEach((ask, i) => { mdb.raw.prepare('INSERT INTO listings (cat_hash, kind, account, ask_topic, hours, since, exp) VALUES (?, ?, ?, ?, NULL, ?, ?)').run(cat, 'offer', `acct ${i}`, ask, t, t + DAY); m.lane.subscribe({ id: i }, { account: `acct ${i}` }, ask); });
+  const seen = new Set();
+  let most = 0;
+  for (let i = 0; i < 30; i++) {
+    let body;
+    await m.http({ method: 'GET' }, new URL(`http://relay/listings/${cat}`), { send: (status, v) => { body = v; }, prefix: `203.0.113.${i}` });
+    most = Math.max(most, body.listings.length);
+    for (const l of body.listings) seen.add(l.ask);
+  }
+  ok(most === 2 && seen.size === 3 && seen.has(asks[2]), `GET answers at most its cap (2 here), drawn at random: over 30 GETs every row of the three was answered, the last-sorting one too (${seen.size})`);
+  mdb.close();
+}
 
 console.log(failed ? `${failed} FAILED of ${n}` : `ALL PASS (${n})`);
 process.exit(failed ? 1 : 0);

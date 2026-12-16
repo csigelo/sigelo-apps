@@ -69,20 +69,28 @@
 //   sent      { v, typ: "sent", rid, status, id?, check? }
 //   fetch     { v, typ: "fetch", file }                 a standby asks for a mirrored file's bytes
 //   handover  { v, typ: "handover", items }             an old seat's items never passed on, to the new seat
-//   file-ask  { v, typ: "file-ask", sha256, name? }     Get again among my devices: the seat asks its standbys, a standby the seat
-//   file-have { v, typ: "file-have", sha256, have, asked?, silent? }  the answer (have: the bytes follow as sigelo-file/0)
+//   file-ask  { v, typ: "file-ask", sha256, name?, ask? }  Get again among my devices: the seat asks its standbys, a standby the
+//              seat (ask: a contact's DID, the standby's contact step, sent on by the seat)
+//   file-have { v, typ: "file-have", sha256, have, asked?, silent?, contact? }  the answer (have: the bytes follow as sigelo-file/0,
+//              pieces of 8 MiB past that, mirror.mjs pieceName; contact: the relayed contact step, asked or none)
+//   A cluster worker (agent seats, apps/agent/CLUSTER.md; below):
+//   cluster   { v, typ: "cluster", devices }            the seat's signed list to the worker's operator (its app's Nodes)
+//   order     { v, typ: "order", order }                the operator's signed order to the worker's seat: the seat, the failover
 //   The vault (multi-device M4; below):
 //   vault     { v, typ: "vault", j, seq, topic, part, parts, sha256, size, data? | file? }  one SGV1 part of the parked copy, to
 //              each keep device (role keep), inline (base64, at most INLINE_MAX) or as a sigelo-file/0 file of that sha256
 //
 // The device list, sigelo-devices/1 (devices.md §4.1): local inventory of the operator's own devices,
-//   { v, operator, seq, iat, devices: [{ name, worker, did, rank, added, by, revoked?, role?, mirror?, seen? }], seat?, sig }
+//   { v, operator, seq, iat, devices: [{ name, worker, did, rank, added, by, revoked?, role?, mirror?, seen?, hooks? }], seat?,
+//     cluster?, failover?, sig }   cluster: a cluster worker's; failover: its opt-in automatic failover, minutes (FAILOVER_MIN..MAX)
 // sig = the operator's signature over "sigelo\n" ‖ JCS({ v, typ: "device-list", operator, seq, iat,
 // devices, seat? }): a typ no bundle accepts. seat = { holder: a live FULL device's DID, epoch ≥ 1, iat }
 // (D3; a D2 list has none, and verifies as before): the one device that logs in as the operator.
 // A list replaces another when its seat epoch is higher, or, at the same epoch and holder, its seq is
 // higher (device_list_stale); a lower epoch, a seat dropped, or another holder at the same epoch is
-// device_seat_stale; always under a valid signature by the operator's key (device_list_sig).
+// device_seat_stale; always under a valid signature by the operator's key (device_list_sig). A cluster
+// list (agent seats) breaks a tie of two holders at one epoch: the lower worker index stands, on every
+// node alike, and the other holder demotes itself (two takers in one minute never stay two seats).
 //
 // Snapshots (devices.md §4.4): the operator's files as the seat holds them, for FULL standbys only:
 //   body   = { v, typ: "snapshot", operator, epoch, seq, iat, files: { carrier, contacts, ui?, enrol?,
@@ -393,6 +401,8 @@ export function rebuild(m, { now }) {
 // ---------------------------------------------------------------- FULL
 
 export const KEEPER_V = 'sigelo-keeper-hot/0', LIST_V = 'sigelo-devices/1', LIST_TYP = 'device-list';
+// Automatic failover of a cluster worker's seat (agent seats, CLUSTER.md "Failover"): off unless the list carries it, in minutes.
+export const FAILOVER_MIN = 1, FAILOVER_MAX = 1440;
 export const RANKS = Object.freeze(['safe', 'full']);
 // The material goes within 10 minutes of the words' "y" (devices.md §5.1), and lives as long.
 export const MATERIAL_TTL = 600;
@@ -425,7 +435,8 @@ const checkEntry = (d) => {
 };
 /** The body the operator signs: typ device-list, a slot no bundle accepts; the seat when the list has one. */
 // cluster: true (agent seats): the list of a cluster worker, whose devices are its nodes; signed with the rest when present.
-export const listBody = (l) => ({ v: LIST_V, typ: LIST_TYP, operator: l.operator, seq: l.seq, iat: l.iat, devices: l.devices, ...(l.seat !== undefined && { seat: l.seat }), ...(l.cluster === true && { cluster: true }) });
+export const listBody = (l) => ({ v: LIST_V, typ: LIST_TYP, operator: l.operator, seq: l.seq, iat: l.iat, devices: l.devices, ...(l.seat !== undefined && { seat: l.seat }), ...(l.cluster === true && { cluster: true }),
+  ...(l.failover !== undefined && { failover: l.failover }) });
 /** A seat record checked against its list's devices: the holder a live FULL device, epoch ≥ 1. */
 function checkSeat(seat, devices) {
   if (!isObject(seat) || Object.keys(seat).some((k) => !['holder', 'epoch', 'iat'].includes(k))) fail('device_seat', 'seat: {holder, epoch, iat}');
@@ -435,10 +446,12 @@ function checkSeat(seat, devices) {
 }
 function checkListShape(l) {
   if (!isObject(l) || l.v !== LIST_V) fail('device_list', `not a ${LIST_V} list`);
-  const extra = Object.keys(l).filter((k) => !['v', 'operator', 'seq', 'iat', 'devices', 'seat', 'sig', 'cluster'].includes(k));
+  const extra = Object.keys(l).filter((k) => !['v', 'operator', 'seq', 'iat', 'devices', 'seat', 'sig', 'cluster', 'failover'].includes(k));
   if (extra.length) fail('device_list', `unknown field ${extra[0]}`);
   if (l.cluster !== undefined && l.cluster !== true) fail('device_list', 'cluster: true or absent');
   if (l.cluster !== true && Array.isArray(l.devices) && l.devices.some((d) => isObject(d) && d.hooks !== undefined)) fail('device_list', 'hooks: on a cluster worker\'s list only');
+  // failover (agent seats, opt-in): minutes of the seat's silence after which the lowest FULL standby takes it (CLUSTER.md "Failover").
+  if (l.failover !== undefined && (l.cluster !== true || !Number.isSafeInteger(l.failover) || l.failover < FAILOVER_MIN || l.failover > FAILOVER_MAX)) fail('device_list', `failover: whole minutes, ${FAILOVER_MIN} to ${FAILOVER_MAX}, on a cluster worker's list only`);
   if (typeof l.operator !== 'string' || !l.operator.startsWith('did:sigelo:') || !Number.isSafeInteger(l.seq) || l.seq < 1 || !Number.isSafeInteger(l.iat)) fail('device_list', 'operator, seq ≥ 1, iat');
   if (!Array.isArray(l.devices) || l.devices.length > 64) fail('device_list', 'devices: at most 64');
   l.devices.forEach(checkEntry);
@@ -447,8 +460,8 @@ function checkListShape(l) {
   if (l.seat !== undefined) checkSeat(l.seat, l.devices);
 }
 /** The list signed: { operator (its original DID), seq, iat, devices, seat? } and sign(body) → the signature. */
-export function signList({ operator, seq, iat, devices, seat, cluster }, sign) {
-  const l = { v: LIST_V, operator, seq, iat, devices, ...(seat !== undefined && { seat }), ...(cluster === true && { cluster: true }) };
+export function signList({ operator, seq, iat, devices, seat, cluster, failover }, sign) {
+  const l = { v: LIST_V, operator, seq, iat, devices, ...(seat !== undefined && { seat }), ...(cluster === true && { cluster: true }), ...(failover !== undefined && failover !== null && { failover }) };
   checkListShape(l);
   return { ...l, sig: sign(listBody(l)) };
 }
@@ -459,20 +472,34 @@ export function checkList(l, { keys, operator }) {
   if (typeof l.sig !== 'string' || !keys.some((k) => verifySig(k, listBody(l), l.sig))) fail('device_list_sig', `list ${l.seq}: the operator's signature does not verify`);
   return l;
 }
+/** The worker index of a list's seat holder in its own entries (none: Infinity). */
+const holderIndex = (l) => l.devices.find((d) => d.did === l.seat?.holder)?.worker ?? Infinity;
 /**
- * The list that stands after `next` came: next when it verifies and is newer than cur: a higher seat
- * epoch, or the same seat and a higher seq. A lower epoch, a seat dropped, or another holder at the
- * same epoch: device_seat_stale; the same seat, seq not higher (a replay, an older list): device_list_stale.
+ * Whether `next` stands over `cur` (signatures not checked: acceptList does): a higher seat epoch, or the same seat and a
+ * higher seq; a cluster list at the same epoch with another holder: the holder with the lower worker index (a deterministic
+ * tie-break, so two takers of one epoch converge). → next, or fails device_seat_stale / device_list_stale. cur null: next.
  */
-export function acceptList(cur, next, { keys }) {
-  checkList(next, { keys, operator: cur?.operator });
+export function listStands(cur, next) {
   if (!cur) return next;
   const ce = cur.seat?.epoch ?? 0, ne = next.seat?.epoch ?? 0;
   if ((cur.seat && !next.seat) || ne < ce) fail('device_seat_stale', `a list with seat epoch ${ne}, but epoch ${ce} is here already: an older seat record`);
   if (ne > ce) return next;
-  if (cur.seat && next.seat.holder !== cur.seat.holder) fail('device_seat_stale', `two seat holders at epoch ${ne}: the one here stands`);
+  if (cur.seat && next.seat.holder !== cur.seat.holder) {
+    if (next.cluster === true && cur.cluster === true && holderIndex(next) < holderIndex(cur)) return next;
+    fail('device_seat_stale', `two seat holders at epoch ${ne}: the one here stands${next.cluster === true ? ' (the lower node index)' : ''}`);
+  }
   if (next.seq <= cur.seq) fail('device_list_stale', `list ${next.seq}, but ${cur.seq} is here already: an older list, or a replay`);
   return next;
+}
+/**
+ * The list that stands after `next` came: next when it verifies and is newer than cur (listStands): a higher seat
+ * epoch, or the same seat and a higher seq. A lower epoch, a seat dropped, or another holder at the same epoch
+ * (a cluster's: the lower node index stands): device_seat_stale; the same seat, seq not higher (a replay, an older
+ * list): device_list_stale.
+ */
+export function acceptList(cur, next, { keys }) {
+  checkList(next, { keys, operator: cur?.operator });
+  return listStands(cur, next);
 }
 /** The seat after `cur` moved to `holder` at `now`: epoch + 1 (the first seat: epoch 1). */
 export const nextSeat = (cur, holder, now) => ({ holder, epoch: (cur?.epoch ?? 0) + 1, iat: now });
@@ -490,7 +517,7 @@ export const entryOf = (l, did) => l?.devices.find((d) => d.did === did && d.rev
 
 // A backup-only device (role keep, design §5): the seat sends it the list, its renewals and the sealed copy's parts, never a
 // mirror or a record, and never rings it; what a standby asks of the seat (KEEP_REFUSED) is refused from it, KEEP_ONLY.
-export const KEEP_ONLY = 'device_backup_only', KEEP_REFUSED = Object.freeze(['send', 'fetch', 'call', 'sync', 'state-ask', 'file-ask', 'file-have']);
+export const KEEP_ONLY = 'device_backup_only', KEEP_REFUSED = Object.freeze(['send', 'fetch', 'call', 'sync', 'state-ask', 'file-ask', 'file-have', 'topic-ask']);
 export const isKeep = (d) => d?.role === 'keep';
 /** The seat's standbys in l (mirror, records, rings): live, paired (a Set of DIDs), not `here`, no keep device. */
 export const standbysOf = (l, { here, paired }) => (l?.devices ?? []).filter((d) => d.revoked === undefined && d.did !== here && paired.has(d.did) && !isKeep(d));
@@ -614,7 +641,7 @@ export function checkMaterial(c, { from, self, now }) {
 }
 
 /** A device message's shape (§7.2): material, list, wipe, wiped, seat-ask, seat, snapshot, renew; sync, state-ask, state (sync.mjs);
- *  mirror, send, sent, fetch, file-ask, file-have, handover (mirror.mjs checks them whole); vault (a part of the parked copy, to a keep device). → the message. */
+ *  mirror, send, sent, fetch, file-ask, file-have, topic-ask, topic-done, handover (mirror.mjs checks them whole); vault (a part of the parked copy, to a keep device). → the message. */
 export function readMessage(c) {
   if (!isObject(c) || c.v !== DEVICE_V || typeof c.typ !== 'string') fail('device_message', `not a ${DEVICE_V} message`);
   if (c.typ === 'list' || c.typ === 'wipe' || c.typ === 'seat') { if (!isObject(c.devices)) fail('device_message', `${c.typ}: devices`); }
@@ -633,14 +660,16 @@ export function readMessage(c) {
   else if (c.typ === 'send') { if (typeof c.rid !== 'string' || typeof c.to !== 'string' || typeof c.content !== 'string') fail('device_message', 'send: rid, to, content'); }
   else if (c.typ === 'sent') { if (typeof c.rid !== 'string' || typeof c.status !== 'string') fail('device_message', 'sent: rid, status'); }
   else if (c.typ === 'fetch') { if (typeof c.file !== 'string') fail('device_message', 'fetch: file'); }
+  else if (c.typ === 'topic-ask' || c.typ === 'topic-done') { if (typeof c.rid !== 'string' || (c.typ === 'topic-ask' ? typeof c.do !== 'string' : typeof c.status !== 'string')) fail('device_message', `${c.typ}: rid, ${c.typ === 'topic-ask' ? 'do' : 'status'}`); }
   else if (c.typ === 'file-ask' || c.typ === 'file-have') { if (typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || (c.typ === 'file-have' && typeof c.have !== 'boolean')) fail('device_message', `${c.typ}: sha256${c.typ === 'file-have' ? ', have' : ''}`); }
+  else if (c.typ === 'order') { if (!isObject(c.order)) fail('device_message', 'order: {body, sig, bundle}'); }
   else if (c.typ === 'cluster') { if (!isObject(c.devices) || c.devices.cluster !== true) fail('device_message', 'cluster: devices, a cluster worker\'s list'); }
   else if (c.typ === 'call') { if (typeof c.page !== 'boolean' && (typeof c.contact !== 'string' || c.msg === null || typeof c.msg !== 'object')) fail('device_message', 'call: contact and msg, or page'); }
   else if (c.typ === 'vault') {
     if (!Number.isSafeInteger(c.j) || !Number.isSafeInteger(c.seq) || c.seq < 1 || !Number.isSafeInteger(c.part) || !Number.isSafeInteger(c.parts) || c.part < 0 || c.part >= c.parts || c.parts > VAULT_PARTS
       || typeof c.topic !== 'string' || !VAULT_TOPIC.test(c.topic) || typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || !Number.isSafeInteger(c.size)) fail('device_message', 'vault: j, seq, part, parts, topic, sha256, size');
     if ((typeof c.data === 'string') === (c.file !== undefined)) fail('device_message', 'vault: data inline or a file, one of them');
-  } else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch, file-ask, file-have, call, handover, vault or cluster`);
+  } else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch, file-ask, file-have, topic-ask, topic-done, call, handover, vault or cluster`);
   return c;
 }
 
@@ -843,4 +872,88 @@ export function stampSeen(devices, { holder, seen = {}, now }) {
     const t = d.did === holder ? now : Math.max(d.seen ?? 0, seen[d.did] ?? 0);
     return t > 0 && t !== d.seen ? { ...d, seen: t } : d;
   });
+}
+
+// ---------------------------------------------------------------- a cluster worker's operator orders (agent seats, CLUSTER.md)
+//
+// The operator's app moves a cluster worker's seat ("Take the seat" on its Nodes) and switches its failover. An order is
+// signed by the operator's current key, its chain beside it (SPEC §9), and names the worker it is for:
+//   body  = { v: "sigelo-cluster-order/0", typ: "order", worker (its original DID), act: "seat" | "failover", node? (the
+//           node's DID), name? (its name), force?, epoch_seen? (the seat epoch the app saw), minutes? (0: off), by (the
+//           operator's current DID), iat, exp, nonce }
+//   order = { body, sig, bundle }       sig over "sigelo\n" ‖ JCS(body) by the key of `by`; bundle: the operator's chain only
+// It goes to the worker DID as a device message { v, typ: "order", order }: the seat acts on it at its next round (a seat
+// act: the seat gives itself to the node, as `device seat give`). A forced one (the seat offline) goes also, sealed, to the
+// node's order box: a relay mailbox only the node reads and only holders of the cluster keeper K_c can name (the node,
+// FULL, holds K_c; the operator derives it from the worker's seed):
+//   topic  = "m/" ‖ hex(HKDF-SHA256(K_c, salt "sigelo-device/1", info "seat order topic " ‖ node DID, 16))
+//   sealed = "SGO1" (4) ‖ nonce (24) ‖ XChaCha20-Poly1305(HKDF-SHA256(K_c, "sigelo-device/1", "seat order key", 32), nonce,
+//            aad = these 28 bytes, JCS(order))
+// The box also carries a new seat's signed list after a forced take, sealed the same way: { list } (a forced take restarts every
+// session, so the device channel may lag; the box does not): a returning seat demotes on it.
+export const ORDER_V = 'sigelo-cluster-order/0', ORDER_MAGIC = 'SGO1', ORDER_HEAD = 28, ORDER_TTL = 3600, ORDER_ACTS = Object.freeze(['seat', 'failover']);
+const ORDER_KEYS = ['v', 'typ', 'worker', 'act', 'node', 'name', 'force', 'epoch_seen', 'minutes', 'by', 'iat', 'exp', 'nonce'];
+/** The cluster keeper of a worker's seed (as apps/agent/sigelo-agent-device.ts derives it beside the worker file): K_c. */
+export const clusterKeeper = (seed) => hkdf(nobleSha256, seed, te('sigelo-device/1'), te('cluster keeper'), 32);
+/** A node's order box at the relay: only holders of K_c can name it. */
+export const orderTopic = (Kc, node) => `m/${bytesToHex(hkdf(nobleSha256, Kc, te('sigelo-device/1'), te(`seat order topic ${node}`), 16))}`;
+const orderKey = (Kc) => hkdf(nobleSha256, Kc, te('sigelo-device/1'), te('seat order key'), 32);
+/** An order's body checked for its shape (not its signature). → the body. */
+function checkOrderBody(b) {
+  if (!isObject(b) || b.v !== ORDER_V || b.typ !== 'order' || Object.keys(b).some((k) => !ORDER_KEYS.includes(k))) fail('cluster_order', `not a ${ORDER_V} order`);
+  if (typeof b.worker !== 'string' || !b.worker.startsWith('did:sigelo:') || !ORDER_ACTS.includes(b.act) || typeof b.by !== 'string' || !b.by.startsWith('did:sigelo:')) fail('cluster_order', 'order: worker, act seat or failover, by');
+  if (!Number.isSafeInteger(b.iat) || !Number.isSafeInteger(b.exp) || b.exp <= b.iat || b.exp - b.iat > ORDER_TTL || typeof b.nonce !== 'string' || !/^[0-9a-f]{32}$/.test(b.nonce)) fail('cluster_order', `order: iat, exp (at most ${ORDER_TTL} s after it), nonce`);
+  if (b.act === 'seat' && (typeof b.node !== 'string' || !b.node.startsWith('did:sigelo:') || typeof b.force !== 'boolean' || !Number.isSafeInteger(b.epoch_seen) || b.epoch_seen < 0 || (b.name !== undefined && typeof b.name !== 'string'))) fail('cluster_order', 'a seat order: node, force, epoch_seen');
+  if (b.act === 'failover' && (!Number.isSafeInteger(b.minutes) || (b.minutes !== 0 && (b.minutes < FAILOVER_MIN || b.minutes > FAILOVER_MAX)))) fail('cluster_order', `a failover order: minutes, 0 (off) or ${FAILOVER_MIN} to ${FAILOVER_MAX}`);
+  return b;
+}
+/**
+ * An order signed by `id` (an identity as kdf.mjs signAs takes it, with its bundle): { worker, act, node?, name?, force?,
+ * epoch_seen?, minutes? } at now, for ORDER_TTL. → { body, sig, bundle }.
+ */
+export function signOrder(id, o, now, { nonce = bytesToHex(randomBytes(16)) } = {}) {
+  const bundle = { v: 'sigelo/0', typ: 'bundle', genesis: id.bundle.genesis, rotations: id.bundle.rotations ?? [], bindings: [], attestations: [], issuers: [] };
+  const by = verifyBundle(bundle, now).did;
+  const body = checkOrderBody({ v: ORDER_V, typ: 'order', worker: o.worker, act: o.act, ...(o.act === 'seat' && { node: o.node, ...(o.name !== undefined && { name: o.name }), force: o.force === true, epoch_seen: o.epoch_seen }),
+    ...(o.act === 'failover' && { minutes: o.minutes }), by, iat: now, exp: now + ORDER_TTL, nonce });
+  return { body, sig: typeof id.sign === 'function' ? id.sign(body) : signWith(hexBytes(id.secret), body), bundle };
+}
+/**
+ * An order checked where it is acted on: its shape, for `worker`, not expired, its chain (SPEC §9) the operator's (`operator`:
+ * a DID of its chain, as the worker's operator attestation names it), signed by that chain's current key. → its body.
+ */
+export function checkOrder(o, { worker, operator, now }) {
+  if (!isObject(o) || Object.keys(o).sort().join() !== 'body,bundle,sig' || typeof o.sig !== 'string') fail('cluster_order', 'an order: {body, sig, bundle}');
+  const b = checkOrderBody(o.body);
+  if (b.worker !== worker) fail('cluster_order', `an order for ${b.worker}, not for this worker`);
+  if (b.iat > now + SKEW) fail('cluster_order_time', 'an order signed in the future: the operator\'s clock is wrong, or it was changed');
+  if (b.exp <= now) fail('cluster_order_time', 'an order run out (an hour): ignored');
+  let r;
+  try { r = verifyBundle(o.bundle, now); } catch (e) { fail('cluster_order_sig', `the operator's identity in the order does not verify (${e.message})`); }
+  if (!r.chain.includes(operator)) fail('cluster_order_sig', `an order by ${r.chain[0]}, not by this worker's operator`);
+  if (r.did !== b.by) fail('cluster_order_sig', 'an order signed by a key its operator has rotated away from');
+  const g = [o.bundle.genesis, ...(o.bundle.rotations ?? []).map((x) => x.next_genesis)].find((x) => { try { return didOf(x) === b.by; } catch { return false; } });
+  if (!g || !verifySig(g.key, b, o.sig)) fail('cluster_order_sig', 'the order\'s signature does not verify: changed on the way, or not the operator\'s');
+  return b;
+}
+/** An order sealed for a node's order box under K_c. → bytes. */
+export function sealOrder(order, Kc, { nonce = randomBytes(24) } = {}) {
+  const head = new Uint8Array(ORDER_HEAD);
+  head.set(te(ORDER_MAGIC), 0);
+  head.set(nonce, 4);
+  const key = orderKey(Kc);
+  try {
+    const ct = xchacha20poly1305(key, nonce, head).encrypt(te(canonicalize(order)));
+    const out = new Uint8Array(ORDER_HEAD + ct.length);
+    out.set(head, 0); out.set(ct, ORDER_HEAD);
+    return out;
+  } finally { key.fill(0); }
+}
+/** A node's order box item opened with K_c. → the order ({body, sig, bundle}), unchecked (checkOrder). */
+export function openOrder(bytes, Kc) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < ORDER_HEAD + 16 || new TextDecoder().decode(bytes.subarray(0, 4)) !== ORDER_MAGIC) fail('cluster_order', 'not a sealed order (SGO1)');
+  const key = orderKey(Kc);
+  let plain;
+  try { plain = xchacha20poly1305(key, bytes.slice(4, ORDER_HEAD), bytes.subarray(0, ORDER_HEAD)).decrypt(bytes.subarray(ORDER_HEAD)); } catch { fail('cluster_order_key', 'this cluster keeper does not open the order (another worker, or it was changed on the way)'); } finally { key.fill(0); }
+  try { return parse(new TextDecoder('utf-8', { fatal: true }).decode(plain)); } catch (e) { fail('cluster_order', `the order does not read (${e.message})`); }
 }

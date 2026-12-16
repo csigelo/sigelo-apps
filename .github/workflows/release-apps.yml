@@ -124,7 +124,21 @@ jobs:
           [ "$line" = "sha256sums: $SUMS" ] || { echo "::error title=tag digest::the tag's last line is '$line', the builds give 'sha256sums: $SUMS'"; exit 1; }
           echo "tag $TAG: signed, and names this SHA256SUMS"
 
-  # The unsigned APK, built twice and compared (android.yml's apk job); a workflow artefact only.
+  # The built page started in a real Chromium (apps/web/smoke/ci.sh, as apps.yml): red, nothing is attested or released.
+  web-smoke:
+    needs: check
+    permissions: { contents: read }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (tag v7)
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (tag v7)
+        with: { node-version: '24', package-manager-cache: false }
+      - run: sh apps/web/smoke/ci.sh "$(command -v google-chrome)"
+
+  # The unsigned APK, built twice and compared, after the debug APK started on an emulator (android.yml's
+  # emulator and apk jobs); a workflow artefact only.
   apk:
     needs: check
     permissions: { contents: read }
@@ -132,7 +146,7 @@ jobs:
 
   # Provenance for every file and the APK, and a Sigstore signature over SHA256SUMS (§5).
   attest-sign:
-    needs: [check, compare, apk]
+    needs: [check, compare, apk, web-smoke]
     if: ${{ !inputs.dry_run }}
     permissions: { id-token: write, attestations: write, contents: read }
     runs-on: ubuntu-24.04
@@ -216,7 +230,7 @@ jobs:
   # publish-npm (environment npm, trusted publishing) and mcp-registry go here: stage 5 (§2 step 7).
 
   dry-run:
-    needs: [check, build, compare, apk]
+    needs: [check, build, compare, apk, web-smoke]
     if: ${{ inputs.dry_run }}
     permissions: {}
     runs-on: ubuntu-24.04

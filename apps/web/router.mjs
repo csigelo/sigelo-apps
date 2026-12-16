@@ -46,6 +46,8 @@
 // once after a start or a take and at the copy's switch or Refresh; a round never opens it (the screen lock would ask).
 // A device that is not the operator (SAFE): the lists the seat pushes (from the operator that attested this identity) are
 // checked under the operator's key (its contact's current key) and kept (app/me.local.devices.json); onStandby() once one makes this app a standby (boot.mjs reloads).
+// The Android app's receiver (receiver.mjs): a ring it took while the page was away is kept in app/me.local.ring.json; start()
+// gives it to the Line after the first drain (takeRing).
 import { did as didOf } from 'sigelo';
 import { Carrier, DEFAULT_RELAY, UNLOGGED, pathsFor } from './vendor/contact/carrier.mjs';
 import { checkRelay } from './vendor/contact/invite.mjs';
@@ -63,6 +65,7 @@ import { freshAfterRestore } from './backup.mjs';
 import { acceptList } from './vendor/contact/device.mjs';
 import { VAULT_SAYS, VAULT_SWITCH } from './vendor/contact/vault.mjs';
 import { makeSeat } from './seat.mjs';
+import { takeRing } from './receiver.mjs';
 
 export const IDENTITY = 'app/me.local.json';
 const unhex = (s) => {
@@ -214,6 +217,8 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
       // No agents' directory; this device itself (worker i of a restore or a create) is the one agent here.
       agents: () => { const h = seat?.here?.(); return h ? [{ name: h.name, did: h.did }] : []; },
       seat: () => seat?.info() ?? null,
+      // A device's entry in the signed list as kept now (page.mjs: a standby's call, file and topic steps checked by it).
+      device: (d) => readList(files)?.devices?.find((x) => x.did === d) ?? null,
       // This device's own identity (paired with you while it holds the seat, seat.mjs): not a contact to show.
       hidden: (x) => typeof x?.did === 'string' && x.did === seat?.here?.()?.did,
       // Multi-device M3: this app takes the seat itself (a FULL spare restored from seed), else it cannot (SAFE).
@@ -336,6 +341,9 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
       // Standby: the owner lock held, nothing sent; reads answer, writes are refused seat_elsewhere.
       if (st && st.here === false) { page.live.seatGone = st.holder; return; }
       try { await page.start(); } catch (e) { owned.release(); owned = null; throw e; }
+      // A ring the Android app's receiver took while this page was away (receiver.mjs RING_FILE): to the Line now, after the first
+      // drain. Within its exp it rings here and is answered; past it, or ended (an end first), a "Missed call".
+      try { const rung = takeRing(files); if (rung.length) { for (const m of rung) page.line.receive(m); void platform.flush?.(); } } catch {}
       // After a take from the sealed copy (multi-device M4): the copy written again (the restore's read took it off the relay).
       if (seat?.copy) void seat.copy(page.carrier).catch(() => {});
       void primeSeat();

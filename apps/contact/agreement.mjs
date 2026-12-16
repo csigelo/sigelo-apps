@@ -2,7 +2,9 @@
 // Agreements, their states and the signed facts of the market (design/market.md §2 "Agreement", §7): pure code, no I/O.
 //
 //   agreement  { body: { v: "sigelo-agreement/0", listing, entry, seller, buyer, gross, vat_rate, currency,
-//                deliverable: { sha256, size, preview_sha256? } | { kind: "result" }, deadline, settle: { kind, provider?,
+//                deliverable: { sha256, size, preview_sha256? } | { kind: "result" } | { kind: "session", minutes,
+//                window_days, refund: "pro_rata" } (a paid video session, design/video-sale.md) | { kind: "stream", minutes, window_days, viewers,
+//                refund: "pro_rata" } (a seat at a live stream to 2 to 6 viewers, design/video-sale.md §2b), deadline, settle: { kind, provider?,
 //                tx?, days? }, iat }, sigs: { seller, buyer? } }   seller and buyer: original DIDs; each sig over
 //                "sigelo\n" ‖ JCS(body) (SPEC §3) by that party's current key; the invoice names sha256(JCS(body)).
 //   receipt    { body: { v: "sigelo-receipt/0", did, order, invoice, agreement, method, ref, total_gross, currency, iat },
@@ -72,6 +74,24 @@ export function step(deal, to, at) {
   return deal;
 }
 
+/**
+ * The session gate (design/video-sale.md §6): whether a paid video session may be held. Open once its order is paid, by any
+ * way the market settles: on the seller's side settle.mjs markPaid (Mark paid by hand, a Monero txid with its tx proof
+ * checked, the keeper's Monero poll, a Stripe webhook or its 30 s poll) and escrowEvent funded (an escrow provider's
+ * webhook or its 60 s poll); on the buyer's side the seller's signed receipt (status paid) or status funded. Each moves
+ * the deal to paid (funded under escrow); the gate reads the state, so every one of them opens it and nothing else does.
+ * Closed again by missed, disputed or expired. → null (not a session nor a stream), else { kind: "session" | "stream", open, minutes, viewers? (a stream),
+ * window_days, refund, paid_at, until } (until: the window's end, unix seconds; null before payment).
+ */
+export function gateOf(deal) {
+  const dv = deal?.ag?.body?.deliverable;
+  if (dv?.kind !== 'session' && dv?.kind !== 'stream') return null;
+  const c = CHAINS[deal.settle], i = c ? c.indexOf(deal.state) : -1, p = c ? c.indexOf(deal.settle === 'escrow' ? 'funded' : 'paid') : -1;
+  const open = i >= 0 && p >= 0 && i >= p;
+  const paidAt = deal.paid?.at ?? deal.history?.find((h) => h.state === 'paid' || h.state === 'funded')?.at ?? null;
+  return { kind: dv.kind, open, minutes: dv.minutes, ...(dv.kind === 'stream' && { viewers: dv.viewers }), window_days: dv.window_days, refund: dv.refund, paid_at: open ? paidAt : null, until: open && paidAt !== null ? paidAt + dv.window_days * DAY : null };
+}
+
 export const hashOf = (body) => bytesToHex(sha256(utf8ToBytes(canonicalize(body))));
 
 /** An agreement's body, checked (shape and values): → it, or throws market_agreement. */
@@ -84,7 +104,11 @@ export function checkBody(b) {
   const d = b.deliverable;
   const file = isObj(d) && Object.keys(d).every((k) => ['sha256', 'size', 'preview_sha256'].includes(k)) && HEX64.test(d.sha256) && Number.isSafeInteger(d.size) && d.size > 0 && (d.preview_sha256 === undefined || HEX64.test(d.preview_sha256));
   const result = isObj(d) && Object.keys(d).length === 1 && d.kind === 'result';
-  if (!file && !result) fail('market_agreement', 'deliverable: { sha256, size, preview_sha256? } or { kind: "result" }');
+  const session = isObj(d) && Object.keys(d).sort().join() === 'kind,minutes,refund,window_days' && d.kind === 'session' && Number.isSafeInteger(d.minutes) && d.minutes >= 1 && d.minutes <= 480
+    && Number.isSafeInteger(d.window_days) && d.window_days >= 1 && d.window_days <= 90 && d.refund === 'pro_rata';
+  const stream = isObj(d) && Object.keys(d).sort().join() === 'kind,minutes,refund,viewers,window_days' && d.kind === 'stream' && Number.isSafeInteger(d.minutes) && d.minutes >= 1 && d.minutes <= 480
+    && Number.isSafeInteger(d.window_days) && d.window_days >= 1 && d.window_days <= 90 && Number.isSafeInteger(d.viewers) && d.viewers >= 2 && d.viewers <= 6 && d.refund === 'pro_rata';
+  if (!file && !result && !session && !stream) fail('market_agreement', 'deliverable: { sha256, size, preview_sha256? }, { kind: "result" }, { kind: "session", minutes, window_days, refund } or { kind: "stream", minutes, window_days, viewers, refund }');
   if (!Number.isSafeInteger(b.deadline) || !Number.isSafeInteger(b.iat) || b.deadline <= b.iat) fail('market_agreement', 'deadline after iat');
   const s = b.settle;
   if (!isObj(s) || !KINDS.includes(s.kind) || !Object.keys(s).every((k) => ['kind', 'provider', 'tx', 'days'].includes(k))) fail('market_agreement', `settle: { kind: ${KINDS.join(' | ')}, provider?, tx?, days? }`);

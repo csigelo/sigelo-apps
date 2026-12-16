@@ -9,7 +9,8 @@
 // identity's relay session (watch, ui, the MCP server, or a CLI transfer verb with no holder): it takes
 // the TRANSFER_LABEL messages the carrier kept apart, makes and answers offers, and moves the bytes.
 //
-//   send({ carrier, identity, to, path, via, direct, local })  → the record: the file hashed in place, its manifest sent
+//   send({ carrier, identity, to, path, via, direct, local, keepMetadata })  → the record: the file hashed in place (metadata
+//                                                              removed into a copy first, unless kept: transfer-engine.mjs prepare), its manifest sent
 //   accept({ carrier, identity, id, direct, via, local })      the receiver's yes (free disk checked); the engine offers
 //   decline / cancel / resume / forget({ carrier, identity, id, local })
 //   intake({ carrier, identity, compared }) → the files asked: manifests and ends filed by a process with no engine (inbox)
@@ -32,11 +33,11 @@
 // HashedControlPassword). STUN: SIGELO_STUN, host:port, comma-separated ("" = host candidates only),
 // default port 3478 of this agent's relay host and the contact's (coturn there, relay/deploy/README.md).
 import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { closeSync, createReadStream, existsSync, fdatasyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, readdirSync, fdatasyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
 import net from 'node:net';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TRANSFER_SEND, contactDir } from './carrier.mjs';
 import { fail } from './kdf.mjs';
@@ -45,8 +46,9 @@ import * as E from './transfer-engine.mjs';
 import { CHUNK, MAX_SIZE, T, TRANSFER_LABEL, chunkLength, chunksOf, deframer, enframe, frames, readFrame } from './transfer.mjs';
 
 export const { FILE_V, contactOf, directFor, routeFor, trustOf } = E;
+const { OVER } = E;
 export { TRANSFER_LABEL };
-const TOR_CONNECT_MS = 120_000, TOR_PROBE_MS = 1500;
+const TOR_CONNECT_MS = 120_000, TOR_PROBE_MS = 1500, SENT_KEEP_MS = 24 * 3600 * 1000;
 
 export const transfersPath = (identity) => identity.replace(/\.json$/, '') + '.transfers.json';
 const writeAtomic = (file, bytes) => { const tmp = `${file}.tmp`; rmSync(tmp, { force: true }); writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' }); renameSync(tmp, file); };
@@ -61,7 +63,8 @@ const ios = new Map();
 export function nodeIo(identity, filesDir = identity.replace(/\.json$/, '') + '.files', torCfg = null, logPath = null) {
   const key = `${identity}\n${filesDir}\n${torCfg ? JSON.stringify(torCfg) : ''}\n${logPath ?? ''}`;
   if (ios.has(key)) return ios.get(key);
-  const file = transfersPath(identity), dir = join(filesDir, '.transfer');
+  const file = transfersPath(identity), dir = join(filesDir, '.transfer'), sentDir = join(filesDir, '.sent');
+  const isSent = (p) => typeof p === 'string' && dirname(p) === sentDir;
   const partOf = (id) => join(dir, `${id}.part`), haveOf = (id) => join(dir, `${id}.have`), listOf = (id, side) => join(dir, `${id}.${side}.list`);
   const io = {
     flushEach: 8,
@@ -108,13 +111,47 @@ export function nodeIo(identity, filesDir = identity.replace(/\.json$/, '') + '.
       }
       fail('file_exists', `64 files of that name and hash are in ${to} already`);
     },
-    async prepare({ path }) {
+    async prepare({ path, clean = false }) {
+      // A cleaned copy of ours (a resume reads it again): checked when it was made, not refused as one of this identity's files.
+      if (!clean && isSent(path)) {
+        const st = statSync(path), { hashes, whole } = await hashFile(path, st.size);
+        return { file: path, name: basename(path).replace(/^[0-9a-f]{16}-/, ''), size: st.size, mtimeMs: st.mtimeMs, hashes, whole };
+      }
       const f = sendable(path, { base: identity.replace(/\.json$/, ''), files: filesDir, log: logPath }, MAX_SIZE);
+      // Metadata removed (transfer-engine.mjs prepare): a cleaned copy, 0600, in <files>/.sent/, is what is hashed and read
+      // chunk by chunk; the file itself is never written to. Nothing to remove: the file itself, as before.
+      let meta;
+      if (clean) {
+        const x = await cleanCopy(f, sentDir);
+        meta = x.meta;
+        if (x.copy) {
+          const { hashes, whole } = await hashFile(x.copy.real, x.copy.size);
+          return { file: x.copy.real, name: f.name, size: x.copy.size, mtimeMs: x.copy.mtimeMs, hashes, whole, meta, orig: f.real };
+        }
+      }
       const { hashes, whole } = await hashFile(f.real, f.size);
       // The file must still be the one hashed.
       const s2 = statSync(f.real);
       if (s2.size !== f.size || s2.mtimeMs !== f.mtimeMs) fail('file_changed', `${path} changed while it was read: send it again`);
-      return { file: f.real, name: f.name, size: f.size, mtimeMs: f.mtimeMs, hashes, whole };
+      return { file: f.real, name: f.name, size: f.size, mtimeMs: f.mtimeMs, hashes, whole, ...(meta && { meta }) };
+    },
+    // The cleaned copies (.sent/): each deleted once every record sending it is over for good (OVER), never the operator's file.
+    settle(s) {
+      const live = new Set(), over = new Set();
+      for (const r of Object.values(s.out)) if (isSent(r.file)) (OVER(r) ? over : live).add(r.file);
+      for (const f of over) if (!live.has(f)) rmSync(f, { force: true });
+    },
+    // At the host's start: what lies in .sent/ for more than 24 h and no record still sends, deleted.
+    sweepSent(now = Date.now()) {
+      let names = [];
+      try { names = readdirSync(sentDir); } catch { return 0; }
+      const live = new Set(Object.values(E.state(io, Math.floor(now / 1000), (s) => s.out)).filter((r) => !OVER(r)).map((r) => r.file));
+      let n = 0;
+      for (const x of names) {
+        const p = join(sentDir, x);
+        try { if (!live.has(p) && statSync(p).mtimeMs < now - SENT_KEEP_MS) { rmSync(p, { force: true }); n++; } } catch {}
+      }
+      return n;
     },
     async changed(r) { let st; try { st = statSync(r.file); } catch { return true; } return st.size !== r.size || st.mtimeMs !== r.mtimeMs; },
     async source(r) {
@@ -136,6 +173,34 @@ export function nodeIo(identity, filesDir = identity.replace(/\.json$/, '') + '.
   ios.set(key, io);
   return io;
 }
+/**
+ * The file (sendable's { real, name, size, mtimeMs }) with its metadata removed (metadata.mjs) → { meta, copy: { real, size,
+ * mtimeMs } | null }: the copy written beside the others in dir (0600; one a send), null when nothing was found or the kind
+ * cannot be cleaned (the file goes as it is; meta says why).
+ */
+async function cleanCopy(f, dir) {
+  const M = await import('./metadata.mjs'), fh = await openFile(f.real, 'r');
+  const reader = { size: f.size, read: async (o, n) => { const b = Buffer.alloc(Math.max(0, Math.min(n, f.size - o))); const { bytesRead } = await fh.read(b, 0, b.length, o); return u8(b.subarray(0, bytesRead)); } };
+  let out = null, fd = null;
+  try {
+    const x = await M.clean(reader, (bytes) => {
+      if (fd === null) { folder(dir); out = join(dir, `${randomBytes(8).toString('hex')}-${f.name}`); fd = openSync(out, 'wx', 0o600); }
+      writeSync(fd, bytes);
+    }, { name: f.name });
+    const s = await fh.stat();
+    if (s.size !== f.size || s.mtimeMs !== f.mtimeMs) fail('file_changed', `${f.real} changed while it was read: send it again`);
+    const meta = { kind: x.kind, state: x.state, found: x.found, partial: x.partial };
+    if (fd === null) return { meta, copy: null };
+    datasync(fd); closeSync(fd); fd = null;
+    const st = statSync(out);
+    return { meta, copy: { real: out, size: st.size, mtimeMs: st.mtimeMs } };
+  } catch (e) {
+    if (fd !== null) { try { closeSync(fd); } catch {} }
+    if (out) rmSync(out, { force: true });
+    throw e;
+  } finally { await fh.close(); }
+}
+
 async function hashFile(file, size) {
   const n = chunksOf(size), hashes = new Uint8Array(n * 32), whole = createHash('sha256'), fh = await openFile(file, 'r'), buf = Buffer.alloc(CHUNK);
   try {
@@ -172,6 +237,8 @@ export const list = (o) => E.list({ ...o, io: ioOf(o) });
 export const setDirect = (o) => E.setDirect({ ...o, io: ioOf(o) });
 export const setRoute = (o) => E.setRoute({ ...o, io: ioOf(o) });
 export const setAuto = (o) => E.setAuto({ ...o, io: ioOf(o) });
+/** Cleaned copies in <files>/.sent/ older than 24 h that no record still sends, deleted → how many (the Engine does it at its start). */
+export const sweepSent = ({ identity, carrier, now }) => ioOf({ identity, carrier }).sweepSent(now);
 export const settings = ({ identity, patch, now }) => E.settings({ io: nodeIo(identity), patch, ...(now !== undefined && { now }) });
 /** The STUN servers for a transfer with contact c: SIGELO_STUN, else this agent's relay host and the contact's, port 3478. */
 export const stunFor = (carrier, c, env = process.env) => E.stunFor(carrier, c, env);
@@ -186,6 +253,8 @@ export class Engine extends E.Engine {
   constructor({ carrier, identity, rtc = loadRtc, tor = torConfig(), stun = null, pro, compared, maxServe, onEvent, retryMs, torConnectMs = TOR_CONNECT_MS, timer, fallbackMs, stallMs, policy, env = process.env }) {
     super({ carrier, io: nodeIo(identity, carrier.filesDir, tor, carrier.logPath ?? null), rtc, stun, env, pro, compared, maxServe, onEvent, retryMs, torConnectMs, timer, fallbackMs, stallMs, ...(policy && { policy }) });
     this.identity = identity; this.torCfg = tor;
+    // The host's start: cleaned copies left over 24 h (a crash, a record forgotten) swept.
+    try { this.io.sweepSent(); } catch {}
   }
 }
 

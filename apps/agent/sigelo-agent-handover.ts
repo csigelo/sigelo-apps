@@ -8,9 +8,14 @@
  *                  as done, never restarts it (sigelo-agent-service.ts: systemd RestartPreventExitStatus; launchd keeps the
  *                  job alive only while the parked mark is absent)
  *   parkedPath     <identity>.handed-over: that mark, a file (launchd's PathState reads a path, not a field)
+ *   localFiles     what goes in the snapshot beside the carrier's files: the spool's messages nobody took and the host's
+ *                  own files (design/did-reuse.md "What the snapshot carries")
+ *   transcriptDir  where the Claude Agent SDK keeps a work folder's conversations (the new copy restores one there)
  * Files only here: the carrier and the handover library are the caller's (the plugin's MCP build has neither).
  */
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import type { Store } from './sigelo-agent.ts';
 
 /** watch / host: the identity was handed over; a service stays stopped (not 0-4, nor Node's own 5-14, nor systemd's 200+). */
@@ -44,14 +49,70 @@ export function nodesOf(path: string): string[] {
   } catch { return []; }
 }
 /** The handover library's answer (apps/contact/handover.mjs). */
-export interface HandoverAnswer { answer(o: object): Promise<{ handed: { to: string; id: string } | null; refused: { check: string; detail: string }[] }> }
+export interface HandoverAnswer {
+  answer(o: object): Promise<{ handed: { to: string; id: string } | null; refused: { check: string; detail: string }[]; sizes?: object | null }>;
+  sizesLine?(z: object): string;
+}
+
+/** The spool a running watch or host of identity file `path` writes to (its lock: "<pid> watch <spool>"), else the host's
+ *  default <identity>.spool when it is there; null: none. */
+export function spoolOf(path: string): string | null {
+  try {
+    const m = / watch (.+)$/.exec(readFileSync(`${base(resolve(path))}.ui.pid`, 'utf8').trim());
+    if (m) return resolve(m[1]!);
+  } catch {}
+  const d = `${base(resolve(path))}.spool`;
+  try { return statSync(d).isDirectory() ? d : null; } catch { return null; }
+}
+/** A host's own file beside its spool, as sigelo-agent-host.ts names it: <name>.<k>.json for <name>.spool, else <spool>.<k>.json. */
+export const besideSpool = (spool: string, k: string): string => (/\.spool$/.test(spool) ? spool.replace(/\.spool$/, `.${k}.json`) : `${spool}.${k}.json`);
+/** Where the Claude Agent SDK keeps the conversations of work folder `cwd`: $CLAUDE_CONFIG_DIR (else ~/.claude)/projects/
+ *  and the folder with every character not a letter or digit as "-". */
+export const transcriptDir = (cwd: string): string | null =>
+  (typeof cwd === 'string' && cwd !== '' ? join(process.env['CLAUDE_CONFIG_DIR'] || join(homedir(), '.claude'), 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-')) : null);
+/** What a snapshot carries of the spool and the host, at most: a spooled message, all of them, the conversation's transcript. */
+export const SPOOL_ITEM_MAX = 1024 * 1024, SPOOL_MAX = 16 * 1024 * 1024, TRANSCRIPT_MAX = 8 * 1024 * 1024;
+const SPOOL_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]{0,127}\.json$/;
+const small = (f: string, max: number): string | null => { try { return statSync(f).isFile() && statSync(f).size <= max ? readFileSync(f, 'utf8') : null; } catch { return null; } };
+/**
+ * What goes in the snapshot beside the carrier's files (handover.mjs makeSnapshot extra), read at the handover:
+ * spool: the messages its watch or host spooled and nobody took yet (<id>.json, each at most SPOOL_ITEM_MAX, all at most
+ * SPOOL_MAX; a temporary file being written is left); host: its own files beside the spool (session: the conversation's
+ * id and the model, effort and permissions it ran with; settings: the name and progress set in the app; folder: the work
+ * folder chosen there; linked: the link notices told) and the conversation's transcript, when its session file names one
+ * of at most TRANSCRIPT_MAX in the SDK's folder for its work folder. Not the SDK's whole folder (other conversations,
+ * caches: machine-bound), nor the work folder's files. → { spool, host }.
+ */
+export function localFiles(path: string): { spool: Record<string, string>; host: Record<string, string> } {
+  const spool: Record<string, string> = {}, host: Record<string, string> = {}, dir = spoolOf(path);
+  if (dir === null) return { spool, host };
+  let all = 0;
+  let names: string[] = [];
+  try { names = readdirSync(dir).filter((n) => SPOOL_NAME.test(n)).sort(); } catch {}
+  for (const n of names) {
+    const t = small(join(dir, n), SPOOL_ITEM_MAX);
+    if (t === null || all + t.length > SPOOL_MAX) continue;
+    spool[n] = t; all += t.length;
+  }
+  for (const k of ['session', 'settings', 'folder', 'linked']) { const t = small(besideSpool(dir, k), 256 * 1024); if (t !== null) host[k] = t; }
+  try {
+    const s = JSON.parse(host['session'] ?? 'null') as { id?: unknown; cwd?: unknown } | null;
+    const at = typeof s?.cwd === 'string' ? transcriptDir(s.cwd) : null;
+    if (at !== null && typeof s?.id === 'string' && /^[A-Za-z0-9-]{1,100}$/.test(s.id)) { const t = small(join(at, `${s.id}.jsonl`), TRANSCRIPT_MAX); if (t !== null) host['transcript'] = t; }
+  } catch {}
+  return { spool, host };
+}
 /**
  * Each handover ask the carrier holds (carrier.takeHandovers) answered for identity file `path` (its store `identity`):
- * refusals said one line each; handed over: the parked mark written. → { to, id } when this copy handed over, else null.
+ * refusals said one line each; handed over: the parked mark written, and what went said. → { to, id } when this copy
+ * handed over, else null.
  */
 export async function answerHandover(HL: HandoverAnswer, o: { carrier: unknown; identity: Store; path: string; say: (line: string) => void }): Promise<{ to: string; id: string } | null> {
-  const r = await HL.answer({ carrier: o.carrier, identity: o.identity, worker: workerIndexOf(o.identity), nodes: nodesOf(o.path) });
+  const r = await HL.answer({ carrier: o.carrier, identity: o.identity, worker: workerIndexOf(o.identity), nodes: nodesOf(o.path), extra: () => localFiles(o.path) });
   for (const x of r.refused) o.say(`handover refused (${x.check}): ${x.detail}`);
-  if (r.handed) park(o.path);
+  if (r.handed) {
+    park(o.path);
+    if (r.sizes && HL.sizesLine) o.say(`handover: ${HL.sizesLine(r.sizes)}`);
+  }
   return r.handed;
 }

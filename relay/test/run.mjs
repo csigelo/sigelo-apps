@@ -27,7 +27,7 @@ import { ACCOUNT_ROW, CLAIM_ROW, DID_ROW, accountOf, clientIdOf, openDb } from '
 import { CHECKS, MAX_BODY, MAX_OPERATOR, OPERATOR_CTX } from '../auth.mjs';
 import { relayPolicy } from '../allowance.mjs';
 import { mailboxes } from '../mailbox.mjs';
-import { KEEP as PRESENCE_KEEP, MARKER_BYTES, MARKERS, PER_ACCOUNT, PRESENCE_WILL, presence as presenceMarkers } from '../presence.mjs';
+import { KEEP as PRESENCE_KEEP, MARKER_BYTES, MARKERS, PER_ACCOUNT, PER_NETWORK, PRESENCE_WILL, presence as presenceMarkers } from '../presence.mjs';
 import { solve } from '../pow.mjs';
 import { LOOKUPS_ALL, PARK_SKEW, PARK_TTL, parking } from '../park.mjs';
 import { CREATED, bundleOf, clientId, identity, password, recovered, rotated, seed, selfSigned } from './fixtures.mjs';
@@ -348,6 +348,16 @@ let a, b;
   await end(lf.client);
   await refused(frank, {}, 'bundle', 'frank\'s old key with a genesis-only bundle, after the relay saw his rotation');
   await refused(frank, { bundle: false }, 'bundle', 'frank\'s old DID without a bundle');
+  // A revoke (design/did-reuse.md): a login with the next key ends the live session under the key it
+  // rotated away from (a thief's), which kept reading the mailboxes until it disconnected.
+  const rita = identity('rita'), r1 = rotated(rita, 'rita 1');
+  everyone.push(rita, r1);
+  const stolen = await login(rita);
+  const { challenge: rc } = await getChallenge(r1.did);
+  const revoke = await postCheck({ username: r1.did, client_id: clientId(r1), password: password(r1, rc, { bundle: true }) });
+  await until(() => stolen.client?.connected === false);
+  ok(stolen.client && revoke.json.ok === true && stolen.client.connected === false && notices(stolen.client).some((x) => x.code === 'session_rotated'),
+    `a login with rita's next key (a revoke's POST /check) ends the live session under the key it rotated away from, with session_rotated (${JSON.stringify(notices(stolen.client ?? { box: [] }).map((x) => x.code))})`);
   // With a bundle too, no answer before the signature depends on the rotations kept. An outsider
   // sends a public genesis-only bundle and a junk signature for frank (his rotation kept here) and
   // for quinn (who rotated elsewhere: nothing kept), under the original DID and the current one.
@@ -894,14 +904,22 @@ const X = topic('i'), Y = topic('i');
   const claim = rows('SELECT * FROM claims WHERE topic = ?', X)[0];
   ok(claim.expires === Math.ceil((now + 7 * DAY) / DAY) * DAY, 'an invite claim lives 7 days, to the end of that UTC day');
   await end(a);
-  for (let i = 0; i < 4; i++) await publish(b, X, payload(1000));
+  // One message per writing identity: a holder of the code (or of a leaked one) fills it no more.
+  const ws = [];
+  for (const id of [carol, hana, ivan, identity('fifth writer')]) ws.push((await login(id)).client);
+  await publish(b, X, payload(1000));
   await publish(b, X, randomBytes(1000));
-  ok(await until(() => notices(b).some((x) => x.code === 'quota_storage' && /4 messages/.test(x.detail))), 'a fifth message on an invite topic: {code: "quota_storage"}');
+  await sleep(100);
+  ok(count('SELECT count(*) AS n FROM messages WHERE topic = ?', X) === 1 && !notices(b).some((x) => x.code === 'quota_storage'),
+    'a second message from one identity on an invite topic: taken, not stored (one each; a retransmit looks the same)');
+  for (const w of ws.slice(0, 3)) await publish(w, X, payload(1000));
+  await publish(ws[3], X, randomBytes(1000));
+  ok(await until(() => notices(ws[3]).some((x) => x.code === 'quota_storage' && /4 messages/.test(x.detail))), 'a fifth message on an invite topic: {code: "quota_storage"}');
   ok(count('SELECT count(*) AS n FROM messages WHERE topic = ?', X) === 4, 'four are queued');
   await publish(b, Y, payload(40 * 1024));
-  const k = notices(b).length;
-  await publish(b, Y, randomBytes(30 * 1024));
-  ok(await until(() => notices(b).length > k) && count('SELECT count(*) AS n FROM messages WHERE topic = ?', Y) === 1, '40 KB then 30 KB on an invite topic: the second exceeds 64 KB and is refused');
+  await publish(ws[0], Y, randomBytes(30 * 1024));
+  ok(await until(() => notices(ws[0]).some((x) => /64 KB/.test(x.detail ?? ''))) && count('SELECT count(*) AS n FROM messages WHERE topic = ?', Y) === 1, '40 KB then 30 KB on an invite topic: the second exceeds 64 KB and is refused');
+  for (const w of ws) await end(w);
   a = (await login(alice, { bundle: false })).client;
   ok(await until(() => rows('SELECT dead FROM claims WHERE topic = ?', X)[0]?.dead === 1), 'alice reads the invite topic: it dies at the first answer she acknowledges');
   ok(count('SELECT count(*) AS n FROM messages WHERE topic = ?', X) === 0, 'what else was queued on it is deleted');
@@ -1784,6 +1802,16 @@ function walStates(r, name, tag = name) {
   const cf = {}; pm.watch(cf, 'fresh');
   ok(pm.store(cf, { account: 'fresh' }, pk(T(5000)))?.code === 'pow', 'presence: a new topic needs the standing a claim needs (pow before any)');
   ok(pm.store(cl, s, pk(T(1), 0)) === null && pm.ownedBy('a') === PER_ACCOUNT - 1, 'presence: an empty publish frees a slot');
+  {
+    // One network: PER_NETWORK topics made from it, then presence_full, whatever identities it uses (another network's go on).
+    const pn = presenceMarkers({ clock: () => t0, publish: () => {}, perNetwork: 6 });
+    const tries = [];
+    for (let i = 0; i < 4; i++) { const c = {}, a = `net ${i}`; pn.watch(c, a); for (let j = 0; j < 2; j++) tries.push(pn.store(c, { account: a, prefix: '198.51.100.0/24' }, pk(T(100 + i * 2 + j)))?.code ?? 'ok'); }
+    const co = {}; pn.watch(co, 'other net');
+    const other = pn.store(co, { account: 'other net', prefix: '203.0.113.0/24' }, pk(T(200)));
+    ok(tries.filter((x) => x === 'ok').length === 6 && tries.slice(6).every((x) => x === 'presence_full') && other === null && PER_NETWORK * 13 > MARKERS,
+      `presence: a network makes at most its share of topics (${PER_NETWORK}; 6 here) whatever identities it uses, then presence_full; another network's still taken (${tries})`);
+  }
   ok(MARKERS * MARKER_BYTES <= 64 * 1024 * 1024, `presence: the relay holds at most ${MARKERS} markers of ${MARKER_BYTES} bytes (${MARKERS * MARKER_BYTES / 1048576} MB)`);
   pm.end({}, 'a');
   ok(sent0.length === 0, 'presence: the end of a session that is not the one with the will mark sends nothing');

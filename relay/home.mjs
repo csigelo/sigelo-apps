@@ -30,6 +30,8 @@
 // group's wake list that has no session with the group open here (a door row: admins only; never the
 // writer's), with push.mjs's one wake until it logs in again. Only an open of the current epoch puts an
 // account on the list: a kicked member, forgotten by an admin, does not come back by opening an old one.
+// An open takes the identity's proof of work (policy.sender); the list's cap counts the accounts that
+// opened the current epoch, and a new one takes the stalest place of an older epoch once it is full.
 import { createCipheriv, createDecipheriv, createHash, createPublicKey, hkdfSync, randomBytes, verify as edVerify } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -58,6 +60,8 @@ export const KEEP_SLOTS = 9;
 export const PAGE = 1024;
 // Groups one session holds open (one subscribe token each).
 export const OPEN_MAX = 64;
+// Unsent bytes past which a catch-up goes one row per write (server.mjs MAX_BACKLOG, passed in limits).
+export const BACKLOG = 1024 * 1024;
 // A renewal registered and not yet switched lapses after PENDING_SECONDS; at most one switch per
 // SWITCH_GAP seconds and SWITCHES_DAY a UTC day per group.
 export const PENDING_SECONDS = 600, SWITCH_GAP = 10, SWITCHES_DAY = 200;
@@ -341,7 +345,7 @@ function shapeRefusal(r) {
  * push.mjs's pushWakes (wake(account)), or null: no wakes.
  */
 export function homes({ db, host, clock, policy = {}, stats = null, sealKey, operator = null, diskFull = () => false, log = () => {}, limits = {}, push = null }) {
-  const L = { pendingSeconds: PENDING_SECONDS, switchGap: SWITCH_GAP, switchesDay: SWITCHES_DAY, entryRate: ENTRY_RATE, openMax: OPEN_MAX, page: PAGE, ...limits };
+  const L = { pendingSeconds: PENDING_SECONDS, switchGap: SWITCH_GAP, switchesDay: SWITCHES_DAY, entryRate: ENTRY_RATE, openMax: OPEN_MAX, page: PAGE, backlog: BACKLOG, ...limits };
   db.rebuild(SCHEMA, TABLES);
   // A relay's file from before the handed column: it is added, 0 (no handover taken yet).
   if (!db.raw.prepare("SELECT 1 FROM pragma_table_info('homes') WHERE name = 'handed'").get()) db.raw.exec('ALTER TABLE homes ADD COLUMN handed INTEGER NOT NULL DEFAULT 0');
@@ -410,7 +414,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
   const switches = new Map(); // topic → {at, day, n}: renewals switched
   const pendingAt = new Map();// topic → when its pending renewal was registered (memory: a restart lapses it)
   const once = new Map();     // door → {day, accounts}: one request per account per link per day
-  const wakes = new Map();    // topic → {list: Map(account → [admin, day]), dirty}
+  const wakes = new Map();    // topic → {list: Map(account → [admin, day, epoch]), dirty}
   const used = new Map();     // topic → the day of its last open or row, written by the sweep
   const now0 = () => clock();
   const today = (now) => Math.floor(now / DAY);
@@ -436,7 +440,9 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     if (!w) {
       let list = [];
       try { list = openWake(key, topic, blob === undefined ? s.home.get(topic)?.wake : blob); } catch { log('home wake list unreadable: started anew'); }
-      w = { list: new Map(list.map(([a, admin, day]) => [a, [admin, day]])), dirty: false };
+      // [admin, day, epoch]: the epoch it last opened; a list sealed before the epoch was kept counts as the current one.
+      const cur = s.home.get(topic)?.epoch ?? 1;
+      w = { list: new Map(list.map(([a, admin, day, epoch]) => [a, [admin, day, Number.isSafeInteger(epoch) ? epoch : cur]])), dirty: false };
       wakes.set(topic, w);
     }
     return w;
@@ -467,13 +473,29 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
       st.live = true;
       return;
     }
+    // At once while the connection's unsent bytes (server.mjs Capped backlog) and the rows handed to
+    // Aedes and not yet written stay under L.backlog (server.mjs MAX_BACKLOG): a reader catching up gets
+    // its rows right behind the open's answer, before its PUBACK, as older apps wait for (their
+    // catch-up ends at the first row past the open's last seq, a stale one from an earlier open
+    // included). Past it one row per write: the next once Aedes has written the last (its callback
+    // waits for the socket to drain), so a reader that stops reading makes the relay hold at most
+    // L.backlog and one row, never a page (1024 rows sent in one tick passed MAX_BACKLOG before a byte
+    // was queued: ~98 MB on one unread socket). The next page goes once this one is written.
     st.busy = true;
-    let left = rows.length;
-    const next = () => { if (--left === 0) { st.busy = false; try { pump(client, topic, st); } catch { endOpen(client, topic); } } };
-    for (const r of rows) {
-      st.sent = r.seq;
-      client.publish({ topic, payload: frame(r.lane, r.seq, Buffer.from(r.payload.buffer, r.payload.byteOffset, r.payload.byteLength)), qos: 0, retain: false }, next);
-    }
+    let i = 0, handed = 0, waiting = false;
+    const more = () => {
+      for (;;) {
+        if (opened.get(client)?.get(topic) !== st || client.closed) { st.busy = false; return; }
+        if (i === rows.length && handed === 0) { st.busy = false; try { pump(client, topic, st); } catch { endOpen(client, topic); } return; }
+        if (i === rows.length || (handed > 0 && (client.conn?.backlog ?? 0) + handed >= L.backlog)) { waiting = true; return; }
+        const r = rows[i++];
+        st.sent = r.seq;
+        const bytes = frame(r.lane, r.seq, Buffer.from(r.payload.buffer, r.payload.byteOffset, r.payload.byteLength));
+        handed += bytes.length;
+        client.publish({ topic, payload: bytes, qos: 0, retain: false }, () => { handed -= bytes.length; if (waiting) { waiting = false; more(); } });
+      }
+    };
+    more();
   }
   // A row just stored: to every live session of the group (a door row to admins only).
   function broadcast(topic, lane, seq, payload) {
@@ -494,7 +516,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     if (!push) return;
     const here = new Set([writer]);
     for (const client of readers.get(topic) ?? []) { const a = opened.get(client)?.get(topic)?.account; if (a) here.add(a); }
-    for (const [account, [admin]] of wakeOf(topic).list) if (!here.has(account) && (lane === 0 || admin)) push.wake(account);
+    for (const [account, [admin]] of wakeOf(topic).list) if (!here.has(account) && (lane === 0 || admin)) push.wake(account, lane === 0 ? 'message' : 'other');
   }
   // Every session of the group stops being live and reads on to what is left (pump): after a
   // switch (they reach the old epoch's end), a close of the log, a drop.
@@ -721,13 +743,26 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     const admin = r.as === 'admin', d = today(now), proof = b64(r.proof, 64);
     const good = [d, d - 1, d + 1].some((day) => edOk(edKey(admin ? e.admin : e.write), openInput(r.topic, r.epoch, session.account, day), proof));
     if (!good) return no('home_credential', `open: proof does not verify under epoch ${r.epoch}'s ${admin ? 'admin' : 'member'} write key over (topic, epoch, your account, the UTC day)`);
+    // Proof of work, as for a create or a row: an identity that proved none takes no place on the wake list.
+    const pw = policy.sender?.({ sender: session.account, now });
+    if (pw) return { refusal: pw };
     const mine = opened.get(client) ?? new Map();
     if (!mine.has(r.topic) && mine.size >= L.openMax) return no('rate', `${L.openMax} groups open on this session, its most: close one first`);
     const w = wakeOf(r.topic), had = w.list.get(session.account);
     const t = terms(h, now);
-    if (!had && w.list.size >= t.cap) return no('home_cap', `this group's wake list holds ${t.cap} accounts, its most: a new member opens once one leaves${t.paid ? '' : ' (the owner\'s tier: free 8)'}`);
+    // The cap counts the accounts that opened the current epoch: a renewal (a kick) leaves the older
+    // epochs' places to be taken, the stalest first, so no one fills the list for good from keys it held.
+    if (!had || had[2] !== h.epoch) {
+      let current = 0, stale = null;
+      for (const [a, v] of w.list) {
+        if (v[2] === h.epoch) current++;
+        else if (stale === null || v[2] < stale[1][2] || (v[2] === stale[1][2] && v[1] < stale[1][1])) stale = [a, v];
+      }
+      if (!had && current >= t.cap) return no('home_cap', `this group's wake list holds ${t.cap} accounts, its most: a new member opens once one leaves${t.paid ? '' : ' (the owner\'s tier: free 8)'}`);
+      if (!had && r.epoch === h.epoch && w.list.size >= t.cap && stale) { w.list.delete(stale[0]); w.dirty = true; }
+    }
     // The current epoch's open only: an old epoch's reader (a kicked member) reads to its end, and is never woken.
-    if (r.epoch === h.epoch && (!had || had[0] !== admin || had[1] !== dayOf(now))) { w.list.set(session.account, [admin, dayOf(now)]); w.dirty = true; }
+    if (r.epoch === h.epoch && (!had || had[0] !== admin || had[1] !== dayOf(now) || had[2] !== h.epoch)) { w.list.set(session.account, [admin, dayOf(now), h.epoch]); w.dirty = true; }
     touch(r.topic, now);
     opened.set(client, mine);
     // From `since`, earlier epochs' rows included (a joiner's welcome gives it keys for the newest
@@ -898,7 +933,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
       const before = w.list.size;
       for (const [a, [, day]] of w.list) if (day + WAKE_KEEP <= now) w.list.delete(a);
       if (w.list.size !== before) w.dirty = true;
-      if (w.dirty && s.home.get(topic)) s.homeWake.run(topic, sealWake(key, topic, [...w.list].map(([a, [admin, day]]) => [a, admin, day])));
+      if (w.dirty && s.home.get(topic)) s.homeWake.run(topic, sealWake(key, topic, [...w.list].map(([a, [admin, day, epoch]]) => [a, admin, day, epoch])));
       w.dirty = false;
       if (!readers.has(topic)) wakes.delete(topic);
     }

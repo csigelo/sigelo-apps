@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import type { Routed, WatchContact } from './sigelo-agent-watch.ts';
+import { isBridge } from './sigelo-agent-guard.ts';
 
 export const CHANNEL_LABEL = 'sigelo-channel/0';
 export const CHANNEL_FILE_MAX = 8 * 1024 * 1024, CHANNEL_TEXT_MAX = 16384;
@@ -77,7 +78,8 @@ export interface DeskOptions {
 /** The desk's side of channel contacts. route: null (not a bridge's), true (taken), false (left to the spool). */
 export function channelDesk(o: DeskOptions): { route(m: Routed, c: WatchContact | null): boolean | null } {
   const files = new Map<string, { path: string; at: number }>(), told = new Set<string>();
-  const bridge = (c: WatchContact | null): c is WatchContact => c !== null && !c.revoked && c.tier === 'own';
+  // A bridge: filed own AND named bridge:<channel> by this side (isBridge; any other own contact's envelope is ordinary data).
+  const bridge = (c: WatchContact | null): c is WatchContact => isBridge(c);
   return {
     route(m, c) {
       if (!bridge(c)) return null;

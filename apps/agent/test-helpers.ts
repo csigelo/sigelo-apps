@@ -72,11 +72,12 @@ export interface TestRelay { ports: { tcp: number; http: number }; close?: () =>
 /** The relay the contact tests use, in this process, its database in dir: host relay.test, light proof of work. */
 // host: the relay's name (a second relay beside relay.test: invite --relay).
 // vendor: the DID whose licences it takes (POST /licence; the sealed copy is Pro only).
-export async function startTestRelay(dir: string, host = 'relay.test', vendor?: string): Promise<TestRelay> {
+// ports: the same ports again (a relay restarted on its database: the network back after a test took it away).
+export async function startTestRelay(dir: string, host = 'relay.test', vendor?: string, ports?: { tcp: number; http: number }): Promise<TestRelay> {
   type Relay = { ports: { tcp: number; http: number }; close?: () => Promise<void> };
   const { startRelay } = await import(pathToFileURL(join(RELAY, 'server.mjs')).href) as { startRelay(c: object): Promise<Relay> };
   const { TIERS, relayPolicy } = await import(pathToFileURL(join(RELAY, 'allowance.mjs')).href) as { TIERS: object; relayPolicy(c: unknown, o: object): unknown };
-  const relay = await startRelay({ host, db: join(dir, host === 'relay.test' ? 'relay.db' : `${host}.db`), tcpPort: 0, httpPort: 0, loginRate: 100000, verifyBudget: 1e9, diskUsed: () => 0.1, log: () => {},
+  const relay = await startRelay({ host, db: join(dir, host === 'relay.test' ? 'relay.db' : `${host}.db`), tcpPort: ports?.tcp ?? 0, httpPort: ports?.http ?? 0, loginRate: 100000, verifyBudget: 1e9, diskUsed: () => 0.1, log: () => {},
     // Every test is one network (loopback): the short-code brakes are relay/test/run.mjs's, not these
     // (a cancel and a park each count as a lookup, and the tests' codes ran past 20 in 10 minutes).
     // Public codes are Pro's (relay/park.mjs): every test identity is, here.

@@ -8,9 +8,10 @@
 //               times by the day). Idle mailboxes go after retention + 7 days.
 //               No new claim while the disk is 70 % full; the claims held keep working.
 //   i/<32 hex>  an invite topic (apps/contact/invite.mjs: answer and reply): claimed the same way,
-//               holds 4 messages / 64 KB, dies at the first answer its reader acknowledges or 7
-//               days after the claim, to the end of that UTC day (the longest invite expiry: the
-//               relay cannot read the code's).
+//               holds 4 messages / 64 KB, one per writing identity (a second is taken, neither stored
+//               nor delivered: a retransmit looks the same; memory only, who wrote is never stored),
+//               dies at the first answer its reader acknowledges or 7 days after the claim, to the
+//               end of that UTC day (the longest invite expiry: the relay cannot read the code's).
 //   p/<32 hex>  a presence topic (presence.mjs): its writer's one marker, replaced, sent at once to a
 //               subscriber as a retained message; nothing of it is in the database.
 //   k/<32 hex>  the market's ask lane (listings.mjs): memory only, never stored; ask topics read by
@@ -48,7 +49,7 @@
 import { Readable } from 'node:stream';
 import { DAY } from './db.mjs';
 import { PRESENCE } from './presence.mjs';
-import { PUSH_TOPIC } from './push.mjs';
+import { PUSH_TOPIC, kindOf } from './push.mjs';
 import { TURN_TOPIC } from './turn.mjs';
 import { DOOR, GROUP, HOME_TOPIC } from './home.mjs';
 import { ASK } from './listings.mjs';
@@ -104,6 +105,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
   // packet objects on its way to the reader but always passes the payload Buffer along by
   // reference, and the payload is all the relay knows a message by; a weak key frees with it.
   const rowOf = new WeakMap();
+  const inviteWriters = new Map();   // invite topic → { writers: Set of accounts, expires }: one message each (the header)
   // The subscriptions subscriptionsByClient hands Aedes to restore a session: Aedes authorizes each
   // again, and those are granted on a read, not a write per claim.
   const restored = new WeakSet();
@@ -182,6 +184,8 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     let senderPool = null;
     const r = db.tx(() => {
       if (c.expires !== null) {
+        // A second from the same identity is taken and not stored: a retransmit after a cut looks the same.
+        if (inviteWriters.get(topic)?.writers.has(session.account)) return 'dropped';
         const load = db.topicLoad(topic);
         if (load.n >= INVITE_MESSAGES || load.bytes + size > INVITE_BYTES) return { code: 'quota_storage', detail: `invite topic full (${INVITE_MESSAGES} messages / ${INVITE_BYTES / 1024} KB)` };
       }
@@ -195,10 +199,16 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
       rowOf.set(packet.payload, id);
       return null;
     });
+    if (r === 'dropped') { packet.topic = SINK; packet.payload = Buffer.alloc(0); return null; }
     if (r === null) {
       db.countSent(session.account, now, senderPool); guard?.count(topic, session.account, now); stats?.count('stored');
+      if (c.expires !== null) {
+        let w = inviteWriters.get(topic);
+        if (!w) { w = { writers: new Set(), expires: c.expires }; inviteWriters.set(topic, w); }
+        w.writers.add(session.account);
+      }
       // Its reader not connected: a wake to its phone, if it registered one (push.mjs).
-      if (push !== null && !online(c.client_id)) push.wake(c.account);
+      if (push !== null && !online(c.client_id)) push.wake(c.account, kindOf(topic, packet.payload));
     }
     return r;
   }
@@ -244,7 +254,9 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
         return notify(client, h.code, h.detail, () => cb(null), packet.messageId, h.side);
       }
       // An ask or an answer (listings.mjs): routed by the broker to the topic's holder, never stored.
-      r = rated || (pushing ? push.register(session.account, packet.payload) : marker ? presence.store(client, session, packet) : asking ? lane.publish(client, session, packet) : store(session, packet));
+      // A push registration or test from an identity that has proven work only (an unregister: anyone): else the relay
+      // would POST, for free identities, to any https URL they name.
+      r = rated || (pushing ? (packet.payload.length > 0 && policy.sender?.({ sender: session.account, now: clock() })) || push.register(session.account, packet.payload) : marker ? presence.store(client, session, packet) : asking ? lane.publish(client, session, packet) : store(session, packet));
       // Every refused publish is a strike (allowance.mjs RATE): a no_reader or a quota costs the
       // writer nothing else, and drew on its network's bucket without end.
       if (r && !rated) policy.strike?.({ account: session.account, clientId: session.clientId, now: clock() });
@@ -361,7 +373,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     const topic = db.take(clientId, messageId);
     if (topic === undefined) return undefined;
     stats?.count('delivered');
-    if (INVITE.test(topic)) db.killInvite(topic);
+    if (INVITE.test(topic)) { db.killInvite(topic); inviteWriters.delete(topic); }
     return { cmd: 'publish', topic, qos: 1, messageId };
   }
 
@@ -473,7 +485,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
       if (id !== undefined && Number.isInteger(packet.messageId)) {
         db.setMessageId(id, client.id, packet.messageId);
         // A stored message on its way to a connected reader: no PUBACK in time wakes its phone (push.mjs).
-        push?.delivered(sessionOf(client)?.account, client, packet.messageId);
+        push?.delivered(sessionOf(client)?.account, client, packet.messageId, kindOf(packet.topic, packet.payload));
       }
     },
     // Aedes calls this for a PUBACK, and also for a delivery it did not write (authorizeForward
@@ -507,6 +519,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     });
     reapSoon();
     if (presence !== null) r.presence = presence.sweep(now);
+    for (const [t, w] of inviteWriters) if (w.expires <= now) inviteWriters.delete(t);
     return r;
   };
   // The reader's connection closed (server.mjs clientDisconnect: Aedes has forgotten the client, so

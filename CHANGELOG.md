@@ -3,16 +3,245 @@
 Short commit hashes cited in this repository refer to the pre-publication development
 history, which is not public. This public history starts at the import of 2026-10-13.
 
-## v0.1.26 — 2026-12-12
+Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go module, csigelo/sigelo) or `apps` (csigelo/sigelo-apps), each on its own version; a bare `vX.Y.Z` (up to 0.1.24) released both.
 
-- **This release:** the apps alone, a fix of v0.1.25. `sigelo` stays at 0.1.24; the seven app packages move to 0.1.26 and pin `sigelo@^0.1.24`.
+## apps v0.1.27 — 2026-12-16
+- **Calls:** when the phone changes network (Wi-Fi to mobile data, a new Wi-Fi), a call pauses on "Reconnecting…" and goes on within seconds; it ends only after 30 s with no network.
+- **Files:** a file on its way pauses on a network change ("Paused · waiting for the network") and goes on from where it was; after 10 minutes with no network, Resume continues it.
+- **Connection:** when the phone changes network, the app checks its connection at once and reconnects within seconds.
+- **Connection:** back from the background, the app checks its connection at once and reconnects within seconds; the banner says "Reconnecting..." and "Not connected" only when that failed.
+- **Groups:** tap a group message's time for Signed message, as in a person's chat: who signed it (you, a contact and their four words, or a member who is not a contact), when, the text as signed.
+- **Chat:** Signed message has a folded Signed form: the message as its sender signed it, to Copy or Share…; whoever gets it checks it in Check a signed message: who signed it, when, not changed.
+- **Chat:** Check a signed message is a row on Me; it takes a message's signed form too, and names a signer this phone does not know by their DID, the signature valid for it.
+- **Chat:** holding a message on a phone opens its sheet without starting the system's word selection, whose handles stayed over the sheet; Select text in the sheet still selects.
+- **Market:** new listing kinds Video session (minutes, days to hold it, refund terms both sign) and Video file; a paid session says "Paid · the session is set up by the seller".
+- **Market:** a Monero price holds 15 minutes, counted down on the invoice, then Get a new price; set the XMR price yourself or let the app read Kraken's hourly (off by default).
+- **Market:** a video file reaches each buyer as their own locked copy that payment unlocks; Download again works for 30 days from the seller's device.
+- **Market:** Share code gives one listing an 8-character public code; whoever pairs by it gets the listing in the chat, ready to book or buy. Send to a chat does the same for a contact.
+- **Market:** Refund sends the seller a refund invoice (a session's unused minutes by default); the seller pays it and taps Mark refunded.
+- **Market:** an EU VAT number on an order is checked on your device (format and check digit); another EU country's gets an invoice without VAT, marked Reverse charge.
+- **Market:** agents see paid video sessions in their orders but cannot ask, pay or mark refunds, nor change the Monero price.
+- **Market:** a paid video session's card has Start session: it rings the buyer with an ordinary call; a strip above the call counts the minutes left, warns at 5 and never hangs up.
+- **Market:** after a dropped session call the card says the time left and Call again; at zero the seller can add 15 min (a new order to pay) or end it; a window left unused is recorded as missed.
+- **Market:** a buyer whose calls from the seller are off gets "Let Ana call you" on the session's card, on until the session's window ends.
+- **Market:** new listing kind Live stream: minutes, days, 2 to 6 viewers, a price per viewer; each paid viewer gets a seat, the next order is refused Full.
+- **Market:** Go live on a seat's card sends your camera and microphone to every paid viewer, peer to peer, with a viewer count, Mute and End; viewers Watch, write to you, Leave.
+- **Calls:** a live stream never takes a call's camera or microphone: Go live during a call says the camera is busy, and a ring while live is a missed call.
+- **Contacts:** Block a contact from Chat settings, the chat's More or Contacts: their messages, files, calls and invites stop, silently; the chat stays and Unblock undoes it. The old permanent one is Forget.
+- **Chat:** a photo, a file or a GIF and its text go as one message: the picture on top, the text under it. Once something is attached the field is its caption, the file above it with × to drop it.
+- **Chat:** the key at the start of the field opens Emoji, GIFs and Stickers under it, in the keyboard's place; Emoji keeps a recently used row.
+- **Chat:** GIFs come from this phone and from the GIFs sent and received in the app, searched by name; hold a received picture → Save as sticker, then send it from Stickers.
+- **Chat:** an app before this one gets the picture, then its caption as a reply to it; a hosted agent gets the file and its caption as one item, and its reply quotes the caption.
+- **Chat:** GIF search through the relay shows in Settings → Privacy only when the relay has a Tenor key (the relay's new GET /gifs/status says so); it stays off by default.
+- **Chat:** hold a message → Select, then tap others to tick them: Copy, Forward or Delete them together. Copy of several names who wrote each and when ("Name, 12:50"), a blank line between.
+- **Chat:** the ring around a message you jumped to (a reply quote, a search hit) fades with its own animation and goes at the next tap or redraw; before, a frozen page could leave a message ringed for good.
+- **Privacy:** photos, videos, audio and documents you send lose their location, camera, dates and authors on your device first; one line under the attached files says what goes and keeps it for one send.
+- **Privacy:** Settings → Privacy → Remove metadata from what you send is on by default; agents remove it too, and send-file, transfer send and the MCP tools take keep_metadata to keep it.
+- **Groups:** a group catching up no longer skips a message or setting that came while it was closed, and a member rejoining by an auto link no longer stays at "joining".
+- **Host:** a group's new messages reach the hosted agent as one turn per group (20 at most), marked as data, from any member but a quiet contact; before, a member who was not the agent's contact never reached it.
+- **Host:** a group's info page sets what your agent reads there: all messages, only when mentioned, or nothing. Its answers stay out of your chat; posts sent while it was down arrive at its next start, once.
+- **Host:** with `--others data` a friend contact's message reaches the agent as data too, as an own contact's does; a quiet contact's still reaches nothing.
+- **Notifications:** a topic set to On notifies while Sigelo is away, also when its contact is on Quiet.
+- **Calls:** on a locked phone a call shows Sigelo's call screen over the lock screen; swiping Sigelo away no longer silences a ringing call.
+- **Notifications:** a deleted topic's notification goes away; tapping a topic's notification opens that topic, never another.
+- **Notifications:** a name or message with emoji near the start now shows its notification; the line was cut by characters, the phone counts UTF-16 units and refused it whole.
+- **Photos:** after editing a photo, Send waits until the edited copy is saved; tapped meanwhile it sent the original, uncropped and with its location data.
+- **Notifications:** a push for a muted chat or with "Alert me about: nobody" no longer shows a generic "New message" while the receiver runs, nor wakes the phone again a minute later.
+- **Notifications:** when the receiver starts again (after a restart of the app's process) it no longer notifies the same messages a second time.
+- **Notifications:** Settings → Notifications → Check says "Connecting…" while the receiver's connection is down, not "Connected" since its first login.
+- **Notifications:** if the receiver cannot start or stops while Sigelo is away, the app connects again in the background and the receiver is tried again later; before, nothing was connected until you opened Sigelo.
+- **Notifications:** Check's relay and receiver tests say "Notifications are off" when the test came but Android showed nothing; they said "Shown".
+- **Notifications:** Check no longer says "Built in push's service is off" when the service runs but the profile in use goes through a computer or is a standby.
+- **Notifications:** Check now tells a receiver that did not let go when you came back apart from Sigelo handing over late; both read "did not answer in time".
+- **Calls:** another app can no longer answer or raise a Sigelo call by opening Sigelo with a call action; only the ring sounding now counts.
+- **Calls:** on Android 14 and later, a call whose microphone service is refused in the background ends cleanly instead of closing the app.
+- **Notifications:** a test push from Check right after a real one no longer replaces it: the notification says "New message", not "New activity", and both are answered.
+- **Calls:** a contact flooding a call with connection candidates no longer makes the app keep and resend them all twice a second; 64 batches per attempt are kept.
+- **Calls:** a burst of video offers from a contact no longer makes the app build a new video connection for each; one is answered every 15 s, the latest one after.
+- **Calls:** a call that comes while the phone is in another app's call now tells the caller "busy" (to contacts who see you online), instead of ringing out.
+- **Calls:** a second call that comes while the first rings with Sigelo away no longer replaces the first; the second caller hears busy and it shows as a missed call.
+- **Photos:** a sideways phone photo opens upright in the editor on a WebView that reports it upright but draws it sideways; it was squashed.
+- **Photos:** in the editor, a Square or Original crop now shrinks when a corner is dragged along one side, and a very wide crop keeps at least 32 px on its short side.
+- **Photos:** closing the photo editor frees its working copy of the picture at once (up to 64 MB) instead of keeping it until the next clean-up.
+- **Photos:** text written on a photo now turns with it when you rotate; only its position moved and the letters ran off sideways.
+- **Photos:** while a large photo opens in the editor, the send screen waits; leaving it meanwhile no longer opens the editor later over the chat or the lock screen.
+- **Notifications:** the phone answers a push only at the relay that sent it (its tag in the push), no longer at every relay it uses; an older relay's push is answered everywhere as before.
+- **Chat:** a hosted agent's answer to a photo or voice message sent in a topic now comes in that topic and quotes it; it came in General, where the app showed "A message not shown here".
+
+- **Agent seats:** a forced Take the relay refuses (node_unreached) now leaves no order behind at the seat; giving or taking the seat signs the next list under the list's lock.
+- **Agent seats:** a returning seat that cannot read its node's inbox or order box no longer starts as the seat on its old list: it says why (seat_unknown) and tries again.
+- **Agent seats:** a seat that finds it was replaced hands over what it took once its watcher has stopped, so messages taken in its last seconds reach the new seat too.
+- **Devices:** after a forced take from an older snapshot, `device add` no longer reuses a live node's index (and so its identity); a clash is refused, never dropped from the list.
+- **Agent seats:** a node that wakes from sleep starts the failover count again instead of taking the seat at once on what it read before the sleep.
+- **Agent seats:** a seat that was cut off checks for a newer seat before anything else when it is back, and the app keeps the newest seat (epoch first), so Take no longer fails with seat_stale for hours.
+- **Agent seats:** two nodes taking one seat epoch at once (a failover and a forced Take) now converge: the lower node index stands, the other demotes; with failover on, a forced Take goes to its candidate only.
+- **host:** an operator's seat moved to an older app gets plain progress lines again; the step-record flag stayed on from an earlier receipt and the app showed JSON.
+- **host:** a turn with one step now ends with "worked: 1 step", not "1 steps".
+- **host:** a turn cut short by the usage limit, a lost login or a broken stream now ends its progress row with "no result" instead of leaving it on "worked".
+- **Chats:** a progress step that names itself or a non-agent step as its parent is shown and counted at the top; it was counted but never drawn.
+- **Chats:** two agent turns back to back no longer fold into one progress row; the second turn's first step was dropped and its marks taken from the first.
+- **host:** at the brief level a thought no longer uses one of the 8 progress lines or the 20 s window, so tool steps are no longer cut by thinking.
+- **host:** progress lines no longer leak secrets or private text: a command shows its program and one argument, titles and plans lose URL paths and folders, a failure shows a category, not output.
+- **host:** a message to a topic waiting for a session (all sessions busy, or the host stopping) is spooled and its id kept, so a restart puts it in again; it was lost.
+- **Notifications:** a message that comes while the app has been in the background over a minute shows a notification at once; the WebView had paused the app until it was opened.
+- **Notifications:** Settings → Notifications → Check shows why a notification may not come (permission, channel, battery, push service, last push) and tests one from the phone and one via the relay.
+- **Notifications:** with the app paused, a push says “New message” for a message, and a second message rings a minute after the first once the phone confirmed it, not 15 minutes later.
+- **Notifications:** with Built in push, a second page of the app that Android never pauses takes the connection 20 s after you leave Sigelo, so messages notify with the sender's name.
+- **Notifications:** "Show message text in notifications" (Settings → Notifications, off by default): the text instead of "New message"; the lock screen never shows it.
+- **Calls:** a call that comes while Sigelo is away rings full screen with the caller's name, or as a banner with Answer and Decline; Answer takes the call in one tap.
+- **Notifications:** Check shows the receiver (connected, last handoff, last message it took) and a third test, Test the receiver.
+- **relay:** pushes name their kind (message or other) and the phone confirms one it showed (`POST /push/ack`); `{v, test: true}` on `$sigelo/push` sends one test push in 30 s.
+- **Progress:** each step in an agent's progress row shows whether it worked or failed and how long it took; the result rides on the next line, so a turn costs at most one message more (older apps keep the plain lines).
+- **Progress:** subagents show as their own rows inside the progress row, with their step count, result and time; each opens on its own.
+- **Progress:** `/progress off|brief|detailed` and the same choice in the agent's settings; detailed sends up to 20 lines a turn, a subagent's own steps and the first line of why a step failed (`on` stays brief).
+- **Progress:** an agent's plan (ACP plans, Claude's to-do list) shows as one line that updates itself: "plan: 2 of 5 · current step".
+- **Progress:** agents over ACP get the same detail: a command, a file name, a search or a site's host per step, instead of the agent's title alone.
+- **Progress:** thinking shows as a dimmed step with its time; at the detailed level, "Show the first line of thoughts" (off by default; `/progress thoughts on|off`) adds its first line, redacted, up to 120 characters.
+
+- **app:** Edit on a photo before it goes (Photo, Camera, shared): crop with handles or a pinch, rotate, square or original; draw with a pen (5 colours, 3 widths), arrow, text, eraser, undo. The original stays untouched.
+- **Contacts:** each row shows its own unread count; the section's badge only while folded.
+- **Chat:** wide code blocks show that they scroll sideways.
+- **Chat:** the message box takes the width: emoji key at its start, attach clip at its end, then Send; "/" typed first lists commands; one-line placeholder; grows smoothly to six lines; reply bar shows a thumbnail.
+- **app:** Contacts ends in a Groups section (picture, name, member count; a tap opens the chat; New group); a contact's page loses its Groups tab.
+- **app:** an agent's Session facts (Tools, MCP servers, Skills, Subagents) open one at a time; a tap on one opened them all.
+- **host:** an answer to a photo or voice message quoted the file it arrived as, which the app did not find ("A message not shown here"); it now quotes the photo or voice message itself.
+- **app:** a reply to a photo, voice message or file is matched on its SHA-256 whatever the label; a quote not found on this device reads "An earlier message, not on this device" and a tap does nothing.
+- **agent:** `service install --host` starts the host at boot with nobody logged in: lingering on (Linux), a startup task (Windows), `--print-daemon` (macOS); a key only a login opens is refused, the fix said.
+- **agent:** `service doctor`: one line a check (unit enabled, lingering, key readable at boot, SDK, Claude's login, relay reached), each with its fix; in a Qubes app qube, its `/rw/config/rc.local` line too.
+- **agent:** after a restart the host's first line says `Back on <machine> after a restart` (down over a minute); Claude signed out at start: one message, `tap Sign in, or send "login"`, notified as any.
+- **app:** a hosted agent not signed in on its computer shows a Sign in card in its chat (signing in: Enter the code): the login sheet one tap from the message's notification.
+- **wire:** topics: a chat message in a topic ends its label in `#<id>` (6 of a-z2-7; a text: `#k7f3q2`); cards `sigelo-topic/0` make, rename, close, reopen, delete, propose and decline one.
+- **wire:** seen receipts say `topics: 1`; a topic's receipt names its `topic`. Cards and suffixes go only to an app that said so; an older app gets every message in General.
+- **app:** the page keeps chats per topic: messages, unread, read marks, receipts and notifications (a topic's own level, else the contact's); search, browse and storage take `topic`.
+- **app:** `POST /api/topics` (+ `/rename`, `/close`, `/reopen`, `/delete`, `/answer`); their topics capped at 20 open and 10 a day, past it their messages land in General.
+- **app:** the Archive: `POST /api/archive` puts a chat or a topic there; closed topics go by themselves; a new message or reopening brings it back (`state.archive`, `archived`).
+- **sync:** topics reach your other devices: records `topic/…`, `archive/…` and a topic's read mark, only to devices whose app knows topics (`topics: 1`); older ones keep all in General.
+- **sync:** a mirrored message names its topic (on the wire as the label's suffix: an older device still takes it); a second device's send in a topic goes through your main one, which adds it.
+- **app:** on a second device, New topic, rename, close, reopen and Archive are done by your main device (`topic-ask`), its answer shown; Delete topics stays on the main device.
+- **app:** a file sent in a topic lands in that topic on the other side: its transfer's offer names the topic (to an app that knows topics).
+- **app:** topics on the screen: Chats has a row per topic ("bo · Plans": emoji, count, last message; General as "bo · General"); a contact's picture opens its topics (General first, closed folded, New topic).
+- **app:** New topic: a name and an emoji; for your own agent also its folder (its computer's folders) and model and effort, General's by default. Their app older: "bo's app is older: no topics yet".
+- **app:** in a topic the header says the topic under the contact's name; a tap opens its settings: Rename, Emoji, Notifications, Close or Reopen, Delete (their copy closes; they delete it themselves).
+- **app:** an agent's topic proposal shows in General with Create and No; the Archive entry tops Chats (its unread count), hold a chat → Archive or Unarchive, a closed topic opens read-only with Reopen.
+- **app:** a topic's notification is its own (`chat:<did>#<id>`, its level); search in a topic searches it alone, each hit names its topic.
+- **Topics:** a topic's notification (tag `chat:<did>#<id>`) now shows in the Android, desktop and GTK apps, which refused the `#`, and its tap opens that topic.
+- **Topics:** a new topic for your hosted agent starts its session in the folder, model and effort chosen in New topic; they were dropped and it started with General's.
+- **Topics:** no limit on the topics you make (it was 20 open per contact); past 50 open ones the contact's General says once that the list is getting long. Topics a contact makes stay capped (20 open, 10 a day).
+- **Topics:** a GIF sent in a topic lands in that topic, not in General.
+- **Topics:** Keep running in a hosted agent topic's settings works (on: its session is never closed for being idle); a topic's settings from the host no longer replace General's.
+- **Topics:** the agent's working wheel shows on the topic it works in (its row and its chat header), not on General.
+- **Topics:** an agent's page has a Topics row: its open topics counted, a tap opens their list.
+- **Topics:** a handover's part files (`sigelo-handover-<k>-of-<n>.sgh`) no longer show in the chat; Storage still counts them.
+- **Topics:** a topic's Notifications offer "Same as <name>": it follows the contact's level again.
+- **app:** Storage lists your group chats: each with its size, Free space here or on all your devices (the messages stay for everyone), its own keep rule.
+- **app:** a freed file in a group keeps a note; Get again asks your devices first, then whoever sent it (you confirm).
+- **sync:** Get again brings back files up to 1 GB from your other devices (past 8 MiB in pieces); a second device asks the contact through your main one.
+- **agent:** a retiring worker's handover also carries its spooled messages, its host's own files and conversation; past 640 KiB it goes in sealed parts over `sigelo-file/0`, up to 64 MiB.
+- **agent:** `enrol --revoke` (and the app's Revoke) publishes the worker's next key at its relay: the old key logs in there no more. A thief that rotated first: said, the offline recovery.
+- **app:** an agent's page groups its settings: Live (model, effort, permissions, progress lines: a tap changes them) and At start (grayed with the value and how to change it).
+- **host:** caps say per field whether the session takes a change while it runs (`live`) and, if not, `why`; a change to a value set at start is refused with that line.
+- **agent:** hosted mode, second red team (THREAT-MODEL §2.25): a contact's turn asks before a tool runs even with permissions skipped, at most 3 cards a message; floods slowed (5 at a time, then 5 a minute).
+- **agent:** red team, the rest: invisible characters escaped, names like yours or a role marked, the host's cards and a contact's Delete for both / Get again never a turn, channel envelopes from `bridge:` contacts only.
+- **host:** one session per topic: its own folder, model, effort, permissions and conversation (`<name>.sessions.json`); a new topic starts in General's folder; answers, approvals, caps and the busy mark carry the topic.
+- **host:** at most 5 sessions at once (a topic waits), the longest-idle closed under 2 GB free memory, an idle one after 30 minutes, resumed on its next message; all in the agent's settings; **Keep running** per topic.
+- **host:** the agent proposes a topic by ending its answer with `[new topic: <name>]`: a Create/No card in your app instead of the line; after a restart the topics that ran resume (the back line counts them).
+- **agent:** a cluster worker may opt in to automatic failover (`device cluster failover <minutes>`): after that silence the first FULL standby takes the seat; the old seat, back, becomes a standby.
+- **app:** a cluster agent's Nodes: Take the seat on a node (the seat hands over; offline, the node takes it) and an Automatic failover switch, off by default.
+- **host:** a message that waited for its topic's session now leaves the spool once answered, and deleting a waiting topic removes its messages; both stayed in the spool for good.
+- **host:** a topic message that waited for a session now stays on disk until it is answered; a crash between handing it to the session and the answer lost it.
+- **host:** a topic message replayed after a restart keeps the message it replies to and the agent loop guard's count; it came back as a plain message.
+- **host:** past 200 messages waiting in one topic, the rest stay in the spool and the topic says so once; the oldest were dropped from the restart list but still given in.
+- **host:** a deleted topic no longer comes back: a late message in it goes to General and its still-open settings page changes nothing; both made the topic again.
+- **host:** General, closed while idle, now starts again in the folder, conversation and settings chosen while it was closed; it resumed the old conversation in the old folder.
+- **host:** a turn cut off by deleting its topic, closing its session or stopping the host now closes its progress row with "no result"; the row kept spinning.
+- **host:** the "first line of thoughts" switch is now per topic like the progress level; set in one topic it turned on for General and every new topic.
+- **host:** progress lines no longer show a flag's value (redis-cli -a, node -e), folders of a path with spaces, Windows or relative paths, URLs without https://, e-mail addresses or tokens.
+- **host:** a message to a topic that waits for a session no longer adds "a message from <you> waits in the spool" in General.
+- **Chats:** an approval, a question or your own message during an agent's turn no longer splits its progress row in two; a turn that sent no end no longer merges with the next.
+- **Chats:** a progress row you opened stays open when the agent's turn ends; it snapped shut when the reply came.
+- **host:** with --install-sdk, the host installs the SDK without freezing (its watcher and heartbeats go on), one install at a time, and restarts itself afterwards.
+- **host:** the free-memory floor now sees a memory limit set on a parent of the host's service group, and an empty limit file no longer reads as 0 MB free.
+- **host acp:** an agent's thinking reported as tool calls now shows as thoughts (at most 4 a turn, never two in a row), not as steps that used up the progress lines.
+- **host:** at the detailed level a subagent's steps cut by the line cap no longer count in "N more not sent", so the lines shown and that count add up to the turn's steps.
+- **host:** an operator's seat moved to an app that does not fold progress lines gets them one by one again; the fold flag stayed on from an earlier receipt.
+- **Topics:** deleting a topic also drops its read mark, so it no longer syncs to your other devices.
+- **Topics:** a closed topic stays in the Archive when it is renamed or a message crosses its close; holding it offers Archive or Unarchive besides Reopen.
+- **Topics:** a contact can no longer pass the 20 open topics by closing some, making more and reopening: the reopen is declined and the topic stays closed.
+- **Topics:** a message naming an unknown topic opens "New topic" only from an app that knows topics and is no hosted agent; past the cap it is declined, so the sender learns it.
+- **Topics:** a message in a topic deleted or refused on your main device now shows in General on your other devices too, instead of staying hidden there.
+- **Topics:** New topic on a second device opens the topic at once; when the main device answers late it says so instead of failing.
+- **Topics:** two contacts paired before topics, both with seen receipts off, now learn that each other's app knows topics (one receipt that says nothing was read).
+- **Devices:** your main device takes only a contact's name and tier from another device of yours; its fingerprint, kind and other fields stay as the main device has them.
+- **Storage:** after a contact clears a chat for both, your other devices keep exactly the messages your main device kept, also when messages arrived out of order.
+- **Topics:** a reply from an older app to a message you wrote in a topic now shows the quoted message, found in that topic.
+- **Topics:** a topic's Notifications row for a person on Quiet now says Quiet, as nothing alerts for them; choosing On moves them to friend.
+- **Chats:** the Archive entry no longer counts unread messages of an archived chat whose notifications are Off.
+- **Contacts:** a contact's count and a folded section's count leave out archived chats; the Archive entry in Chats carries them.
+- **Contacts:** under My agents a payment request is counted once, on its own row, not again on its agent's badge.
+- **Storage:** the same photo or voice message in General and in a topic: deleting or freeing the topic no longer takes General's copy.
+- **Storage:** deleting the message of a file still being sent keeps the file and lists it under the files of deleted chats, instead of losing track of it.
+- **Chats:** a file named like an agent handover part is hidden only when it comes from your own agent during its handover; from anyone else it shows as a file.
+- **Devices:** call, file and topic requests from a device revoked in your device list are no longer taken, even before the main device's next round.
+- **Storage:** Get again from your other devices no longer gives up on a large file while its pieces are still arriving.
+- **Devices:** the main device takes an old seat's handover only after a seat move, from the one device that handed over first, and only within 7 days.
+- **relay:** a group's rows go to a reader one per write, so a reader that stops reading holds one row, not a page; a few unread sockets could queue enough to stop the relay.
+- **relay:** a group catching up gets its rows at once again while the reader keeps up (under 1 MB unsent), one per write past it; older apps skipped rows when they came one per write.
+- **relay:** a profile pointer is taken only under the poster's own DID; another identity could post one under yours and take your profile lookups.
+- **relay:** opening a group takes proof of work, and its member cap counts those that opened the current key, so throwaway identities no longer fill a group's places for good.
+- **relay:** revoking a key (a login with the next one) ends a live session under the old key with session_rotated; a thief's session kept reading the mailboxes until it disconnected.
+- **relay:** a push endpoint that keeps failing backs off (5 s doubling) and is dropped after 10 failures in a row; one endpoint host takes at most 8 of the 32 push slots.
+- **relay:** a message acknowledged at once no longer makes the next wake say "message", and nothing is kept for accounts with no push registration.
+- **relay:** a push token starts with the relay's tag, so the phone can answer only the relay that woke it; a test push's token no longer replaces the real wake's.
+- **relay:** registering a push endpoint or asking a test push takes proof of work; /push/ack reads at most 64 bytes.
+- **relay:** one network makes at most 8,192 presence topics, so about a hundred identities on one network can no longer fill the relay's 100,000 for everyone.
+- **relay:** a category lookup answers its 100 listings drawn at random; a few dozen identities with ask topics sorting first kept every other listing out.
+- **relay:** an invite topic keeps one message per writing identity, so whoever holds a code can no longer fill its four places and keep the real answer out.
+- **relay:** deploying runs the tests on the archived commit that is uploaded, not on the working tree; the host's install helper takes a lock so two runs cannot interleave.
+- **Keeper:** once it has seen an owner's or approver's newer key, a key they rotated away from (with its bundle cut short) can no longer change limits or approve.
+- **Keeper:** rate_per_minute now counts every payment the wallet builds, also those refused for their fee or for want of funds; before, they were not counted and the limit did not apply to them.
+- **Keeper:** one agent holds at most 16 places in the payment queue; approvals and limit changes take a place only once their request has arrived whole; an owner's change has places of its own.
+- **Keeper:** an agent makes at most 6 delegates an hour and 24 a day (revoked ones counted) and 10 revokes a minute; each delegate is a wallet account kept for good.
+- **Keeper:** a wallet-rpc reply is read up to 64 MB, then refused; something answering on the wallet's port could grow it until the keeper ran out of memory.
+- **bridge:** an email's HTML is turned to text in one linear pass (1 MB at most), and the reader moves past a mail before parsing it: one anonymous mail could stall the email channel for good.
+- **bridge:** an email's sender is read by the mail standard: a second address hidden in the sender's name no longer passes the allowlist as that customer or gets the reply.
+- **bridge:** a large email is read from the mail server in one copy instead of one per network chunk, which slowed quadratically with the mail's size.
+- **hermes:** the peer login takes a full bundle only; a bare genesis let a key its owner had rotated away from still log in as that identity.
+- **hermes:** unanswered login challenges are bounded with the oldest dropped, so a flood of anonymous ones no longer refuses every peer login for five minutes.
+- **mcp:** sigelo_wallet_pay refuses a value that would read as a wallet flag ("--atomic" in purpose, say), which could change the amount's unit or the ref.
+- **contact:** sending a file never sends known secrets (the MCP --http token, password files, ~/.ssh, the keeper's and the bridge's folders); SIGELO_SEND_ROOT limits sending to one folder.
+- **web-bot-auth:** a request signature must cover the method and path and live at most 300 s; one captured signature replayed on every path and method until an expiry of its signer's choosing.
+- **agent:** `sigelo-agent pass` goes through a site's door over https only (plain http on this machine for testing); the pass is bound to the host, so http let a network in between take it.
+- **pap:** the Company names the operators it trusts (`trusted`, `--trust`); without it any operator attestation passes, and anyone mints an operator in seconds (said in the README).
+- **Agent seats:** giving the seat checks that the list did not change before the snapshot goes, not only after: a node could get a seat this machine then refused to record.
+- **Agent seats:** a node counts the seat's silence across its own sync interval (2.5 rounds), so a watcher syncing every few minutes no longer restarts the count at each round and never fails over.
+- **Agent seats:** a running seat checks for a newer seat at the start of every round, before it acts on anything; a seat cut off and back acted for up to a minute first, and what it took went the old seat's way.
+- **Agent seats:** automatic failover goes on only once every node said it takes a list carrying it (`failover_unready` names the others); an older node refused such a list and stayed on a stale seat.
+- **Agent seats:** an operator's order uses up its one-time number only when acted on, and failover orders apply in the order they were made; an "on" arriving after a later "off" switched failover back on.
+
+## sigelo library v0.1.25 — 2026-12-14
+- **keys:** `keeperLastHonest` steps over a recovery only if it is valid, so a fake "recovery" no longer walks recovery onto the thief's node; the ceremony zeroes its derived secrets.
+- **tests:** a differential fuzzer (fuzz/) runs mutated and built bundles through ts and Go on 64-bit and 32-bit ARM: 24 000 cases agree on every verdict; the reason texts they differed in are aligned.
+- **offline:** `derive` and `recover` refuse the root (25 words or hex) as arguments, like `vendor`: `-` (typed unseen on a terminal) or `--words <file|->`; `ps` and shell history kept it.
+- **wire:** `sigelo/0`: at most 1024 rotations per bundle, else REJECT `rotations: more than 1024`, before any signature (SPEC §9 step 2); 8 000 cost a phone ~100 s. Vectors `raw_*rotations_102[45]`; 43e1ea38.
+- **wire:** `sigelo/0`: a signed body deeper than 509 is refused at signing and a signature over one fails, per item (bundle text keeps its fatal 512 bound). Vector `attestation_body_depth_510_refused_at_sign`; 59455f51.
+- **wire:** a fatal reason names the first unknown key in JCS (UTF-16) order and prints `v` and `typ` canonicalized, alike in ts and Go. Vectors `raw_fatal_*_jcs_order`; 0acbe8a9.
+- **wire:** parse reasons alike in ts and Go: invalid UTF-8 is said before any syntax error; a bad escape names the whole character after the backslash, or `<end>`. Vectors `raw_fatal_bad_escape_*`; d7f2ed1f.
+- **wire:** SPEC §3: a number with a fraction or an exponent (`1.0`, `1e2`) is malformed where it sits: MUST, was MAY; ts and Go already did so. Vectors `raw_*_iat_fraction_zero`, `raw_*_iat_exponent`; 5bc518be.
+- **Spec:** §2 states the Ed25519 check exactly (cofactored, canonical A and R, S < l, small-order A refused); seven parity vectors pin it, which Go's crypto/ed25519 and libsodium fail.
+- **Spec:** §3.1 DID-valued fields are strings only (no DID: no genesis, never fatal); §6.2 an unproven monero binding may spell any addr (vector `binding_monero_integrated_addr_unproven`).
+- **verify:** the chain walk looks rotations up by id: 8 000 rotations took 28 s in go/ (quadratic), now 10 s; the outcome is unchanged. A pinned issuer counts only under its own DID (§8).
+- **ts:** `keygen` warns when the recovery key is the identity key: theft is then as terminal as with `recovery: null`.
+
+## apps v0.1.26 — 2026-12-12
+
+- **This release:** the apps alone, a fix of v0.1.25. The sigelo library (npm `sigelo`) stays at 0.1.24; the seven app packages move to 0.1.26 and pin `sigelo@^0.1.24`.
 - **app:** the phone and browser app opened on "Can't open this page": the page's script ran before the app had started. It now starts after it.
 
-## v0.1.25 — 2026-12-10
+## apps v0.1.25 — 2026-12-10
 
 - **This release:** the apps alone, from csigelo/sigelo-apps: a worker on several nodes, retiring and reusing an identity, storage and Delete for both, music and voice players, GIFs, market orders, a Telegram bridge.
 - **Wire:** `sigelo/0` unchanged since 0.1.21. New: `sigelo-both/0`, `sigelo-handover/1`, `sigelo-channel/0`, `sigelo-profile/0`, `sigelo-story/0`, `sigelo-catalog/0`, `sigelo-invoice/0`, `sigelo-listing/0`.
-- **npm:** `sigelo` stays at 0.1.24 (ts/src's changes wait for the next protocol release); the seven app packages move to 0.1.25 and pin `sigelo@^0.1.24`.
+- **npm:** the sigelo library (npm `sigelo`) stays at 0.1.24 (ts/src's changes wait for its next release); the seven app packages move to 0.1.25 and pin `sigelo@^0.1.24`.
 - **agent:** `enrol --cluster` (app: Enrol → Advanced → Cluster, off by default) marks a worker that may run one DID on several nodes; a worker enrolled without it refuses the device verbs (`cluster_off`).
 - **agent:** `device add|scan|list|sync|revoke|seat … --identity <worker>`: a cluster worker's nodes, one seat at a time, failover by hand; a FULL node gets only the worker's key and its cluster keeper.
 - **agent:** on a standby node `watch`, `host`, `send` and `reply` read the seat's mirror and send through the seat; seat offline: held at the relay, said; `device cluster hooks` names the one node whose hooks act.

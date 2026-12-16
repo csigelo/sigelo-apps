@@ -11,7 +11,10 @@
 //     buyer: { name, address?, vat_id?, country?, peppol? }   address: { street?, city?, zip?, country? } or one line (older orders),
 //     pay: [{ method: "monero", addr, amount (atomic) } | { method: "stripe", url } | { method: "coin", chain, addr }
 //           | { method: "cod" } | { method: "escrow", provider, tx, url } | { method: "transfer", iban, bic? }],
-//     due (unix seconds) | null, terms, note? }
+//     due (unix seconds) | null, terms, note?, rate? }
+//   rate (a Monero leg's quote, design/video-sale.md §3): { cents (the price of 1 XMR in the invoice's currency, cents), source
+//     ("seller": typed by the seller; "kraken": read from Kraken's public price), at (when it was read or typed), exp (the
+//     quote's end: iat + 15 minutes, the §6.3 invoice's exp) }; after exp the buyer asks a new price (settle.mjs requote).
 //
 // The VAT of one rate: base = round(gross / (1 + rate)), amount = round(base × rate), both in cents; where base + amount is a
 // cent off the gross, UBL carries it as PayableRoundingAmount (BT-114), the JSON leaves it to the reader (total_gross wins).
@@ -102,12 +105,14 @@ const methodOk = (p) => {
   return false;
 };
 const KEYS = ['v', 'id', 'order', 'nonce', 'iat', 'currency', 'invoice', 'agreement', 'lines', 'total_gross', 'vat', 'seller', 'buyer', 'pay', 'due', 'terms'];
+export const RATE_SOURCES = ['seller', 'kraken'];
+const rateOk = (r, iat) => isObj(r) && Object.keys(r).sort().join() === 'at,cents,exp,source' && /^[1-9][0-9]{0,12}$/.test(r.cents) && RATE_SOURCES.includes(r.source) && Number.isSafeInteger(r.at) && Number.isSafeInteger(r.exp) && r.exp > iat;
 
 /** A received invoice checked whole (shape, sums): → it, or throws market_invoice. */
 export function checkInvoice(x) {
   if (!isObj(x) || x.v !== INVOICE_V) fail('market_invoice', `not a ${INVOICE_V}`);
   const ks = Object.keys(x);
-  if (!KEYS.every((k) => ks.includes(k)) || !ks.every((k) => KEYS.includes(k) || k === 'note')) fail('market_invoice', `want {${KEYS.join(', ')}, note?}`);
+  if (!KEYS.every((k) => ks.includes(k)) || !ks.every((k) => KEYS.includes(k) || k === 'note' || k === 'rate')) fail('market_invoice', `want {${KEYS.join(', ')}, note?, rate?}`);
   if (!/^INV-[0-9]{6,9}$/.test(x.id) || !/^[0-9a-f]{16}$/.test(x.order) || !/^[0-9a-f]{32}$/.test(x.nonce) || !Number.isSafeInteger(x.iat) || !/^[A-Z]{3}$/.test(x.currency)) fail('market_invoice', 'id, order, nonce, iat or currency malformed');
   if (x.agreement !== null && !/^[0-9a-f]{64}$/.test(x.agreement)) fail('market_invoice', 'agreement: a SHA-256 or null');
   if (x.invoice !== null && !(isObj(x.invoice) && isObj(x.invoice.body) && typeof x.invoice.sig === 'string')) fail('market_invoice', 'invoice: a signed SPEC §6.3 invoice or null');
@@ -125,6 +130,7 @@ export function checkInvoice(x) {
   if (!Array.isArray(x.pay) || x.pay.length === 0 || x.pay.length > METHODS.length || !x.pay.every(methodOk) || new Set(x.pay.map((p) => p.method)).size !== x.pay.length) fail('market_invoice', 'pay: one entry per method, each well formed');
   if (x.due !== null && !Number.isSafeInteger(x.due)) fail('market_invoice', 'due: unix seconds or null');
   if (!str(x.terms, 200) || (x.note !== undefined && !str(x.note, 500))) fail('market_invoice', 'terms or note');
+  if (x.rate !== undefined && (!rateOk(x.rate, x.iat) || !x.pay.some((p) => p.method === 'monero'))) fail('market_invoice', 'rate: { cents, source, at, exp } beside a Monero leg');
   return x;
 }
 
@@ -135,9 +141,9 @@ export const newNonce = () => bytesToHex(randomBytes(16));
  * An invoice built by the seller's side: lines priced (priceLines), pay methods given. due: unix seconds or null; terms,
  * note: words for people (the note carries the reason when no VAT is charged).
  */
-export function buildInvoice({ id, order, nonce = newNonce(), iat, currency, lines, seller, buyer, pay, due = null, terms, note, agreement = null, invoice = null }) {
+export function buildInvoice({ id, order, nonce = newNonce(), iat, currency, lines, seller, buyer, pay, due = null, terms, note, agreement = null, invoice = null, rate }) {
   const s = vatSplit(lines);
-  const inv = { v: INVOICE_V, id, order, nonce, iat, currency, invoice, agreement, lines, total_gross: s.total, vat: s.vat, seller, buyer, pay, due, terms, ...(note !== undefined && { note }) };
+  const inv = { v: INVOICE_V, id, order, nonce, iat, currency, invoice, agreement, lines, total_gross: s.total, vat: s.vat, seller, buyer, pay, due, terms, ...(note !== undefined && { note }), ...(rate !== undefined && { rate }) };
   return checkInvoice(inv);
 }
 

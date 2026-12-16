@@ -12,7 +12,8 @@
  * `typ: "owner-view"` are slots no bundle accepts, so neither can be replayed as anything else.
  * A change is single use (its nonce, kept in the log) and short-lived (`exp − iat` ≤ CHANGE_TTL).
  */
-import { did as didOf, verify, verifySig, type Bundle, type Genesis } from 'sigelo';
+import { did as didOf, verifySig, type Genesis } from 'sigelo';
+import { signerChain, type SignerChains } from './signers.js';
 import type { Net } from 'sigelo/dist/monero.js';
 import { parsePolicy, plain } from './policy.js';
 
@@ -44,6 +45,8 @@ export interface OwnerContext {
   agents: { did?: string; keys: string[] }[];
   /** Has a `policy` line already used this nonce? */
   used?: (nonce: string) => boolean;
+  /** The newest chain seen per owner (SignerChains): a key an owner rotated away from signs nothing. */
+  chains?: SignerChains;
 }
 
 const CHANGE_FIELDS = ['v', 'typ', 'keeper', 'net', 'agent', 'set', 'nonce', 'iat', 'exp'];
@@ -74,13 +77,10 @@ function signedByOwner(env: unknown, c: OwnerContext, typ: string, fields: strin
 
   // The owner: its bundle verified OFFLINE; a DID of its chain in `owners`; signed by its CURRENT key.
   if (c.owners.length === 0) return no('this keeper\'s policy names no owners — add yours to "owners" in policy.json (or set limits there)');
-  let current: string, chain: string[];
-  try { ({ did: current, chain } = verify(env['bundle'] as Bundle, c.now)); } catch (e) { return no(`the bundle does not verify (${why(e)})`); }
-  if (!chain.some((d) => c.owners.includes(d)) && !c.owners.includes(current)) return no(`${current} is not one of this keeper's owners`);
-  const bundle = env['bundle'] as Bundle;
-  const nodes = [bundle.genesis, ...bundle.rotations.map((r) => r.next_genesis)];
-  const genesis = nodes.find((g: Genesis) => didOf(g) === current);
-  if (genesis === undefined) return no(`no genesis for ${current} in the bundle`);
+  const s = signerChain(env['bundle'], c.now, c.chains, (ch) => ch.some((d) => c.owners.includes(d)));
+  if (!s.ok) return no(s.reason);
+  const { current, chain, genesis, nodes } = s;
+  if (!chain.some((d) => c.owners.includes(d))) return no(`${current} is not one of this keeper's owners`);
   if (!verifySig(genesis.key, b, sig)) return no(`signature does not verify under the current key of ${current}`);
 
   // Never an agent, by DID or by key anywhere in the chain, and never the keeper: an agent cannot
@@ -93,6 +93,8 @@ function signedByOwner(env: unknown, c: OwnerContext, typ: string, fields: strin
   if (keys.includes(c.keeperKey)) return no('the keeper cannot change its own policy');
   return { ok: true, body: b, sig, owner: current, key: genesis.key };
 }
+
+export { signerChain, type SignerChains };
 
 /** `POST /policy {body, sig, bundle}`: a change of one agent's limits, by an owner. Every refusal begins `owner:`. */
 export function checkChange(env: unknown, c: OwnerContext): { ok: true; changed: Changed } | { ok: false; reason: string } {

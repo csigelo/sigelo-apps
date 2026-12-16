@@ -6,6 +6,7 @@ import { centsOf, checkHours, DIGITAL_MAX } from './catalog.mjs';
 import { coverOf } from './market.mjs';
 import * as U from './unspsc.mjs';
 import { vatOf } from './vat.mjs';
+import { EU, vatIdOf } from './vatid.mjs';
 
 const BAD = new Set(['body', 'market_catalog', 'market_cat', 'market_price', 'market_hours', 'market_asset', 'market_cover', 'market_search', 'market_answer', 'market_listing', 'market_settle', 'market_entry', 'market_match', 'market_hidden']);
 const UNKNOWN = new Set(['market_entry_unknown', 'market_request_unknown']);
@@ -60,6 +61,11 @@ export function marketRoutes({ M, serial, refuse, changed }) {
     'POST /api/market/entries': w((b) => M.addEntry(entryOf(b))),
     'PUT /api/market/entries/:id': w((b, q) => M.updateEntry(q.get('id'), entryOf(b))),
     'DELETE /api/market/entries/:id': w((_, q) => M.removeEntry(q.get('id'))),
+    // A public code for one listing (design/video-sale.md slice 4): made once (Pro at the relay), kept; Stop revokes it.
+    // A pairing by it gets that listing's card in the new chat (the page's paired event, settle.mjs offer).
+    'GET /api/market/codes': r(() => ({ codes: M.listingCodes() })),
+    'POST /api/market/entries/:id/code': w((b, q) => M.listingCode(q.get('id'), { ...(Number.isSafeInteger(b['cap']) && { cap: b['cap'] }) })),
+    'DELETE /api/market/entries/:id/code': w((_, q) => M.stopListingCode(q.get('id'))),
     // A picture or clip for an entry, kept by its hash (then named in the entry's gallery, media or stickers); cover: true
     // makes the inline cover instead (≤ 24 KB, kept in the entry itself), answered for the entry's `cover`; digital: true
     // keeps a digital file of any type (≤ 64 MB a catalog), named in the entry's `digital`, never served by the ask.
@@ -90,6 +96,8 @@ export function marketRoutes({ M, serial, refuse, changed }) {
     'GET /api/market/hidden': r(() => M.hidden()),
     'POST /api/market/hidden': w((b) => M.hide({ did: b['did'], ...(b['entry'] !== undefined && { entry: b['entry'] }) })),
     'DELETE /api/market/hidden': w((b, q) => M.unhide({ did: b['did'] ?? q.get('did'), ...((b['entry'] ?? q.get('entry')) && { entry: b['entry'] ?? q.get('entry') }) })),
+    // A VAT number checked on this device (vatid.mjs: format and check digit; nobody asked): { id, country, valid, eu, why? }.
+    'GET /api/market/vat-id': r((_, q) => { const x = vatIdOf(q.get('id') ?? ''); return { ...x, eu: EU.includes(x.country) }; }),
     'GET /api/market/notice': r(() => M.notice()),
     'POST /api/market/notice/ack': w(() => M.ackNotice()),
     'GET /api/market/taxonomy': r((_, q) => {
@@ -123,11 +131,20 @@ export function dealRoutes({ D, serial, refuse, changed }) {
     'GET /api/market/orders': r((_, q) => D.orders({ since: since(q), ...(q.get('contact') && { peer: q.get('contact') }) })),
     // The buyer's draft (Confirm order sends it): lines as the entry showed them; the seller's invoice is what counts.
     'POST /api/market/orders': w((b) => D.order({ to: typeof b['contact'] === 'string' ? b['contact'] : refuse(400, 'body', 'contact: the seller (a contact)'), lines: b['lines'], settle: b['settle'] ?? 'prepay',
-      ...(typeof b['listing'] === 'string' && { listing: b['listing'] }), ...(b['buyer'] !== undefined && { buyer: b['buyer'] }) })),
+      ...(typeof b['listing'] === 'string' && { listing: b['listing'] }), ...(b['buyer'] !== undefined && { buyer: b['buyer'] }), ...(b['ahead'] === false && { ahead: false }) })),
     'POST /api/market/orders/:id/confirm': w((_, q) => D.confirm(q.get('id'))),
     'POST /api/market/orders/:id/invoice': w((b, q) => D.invoice(q.get('id'), { dryRun: b['dry_run'] === true })),
     'POST /api/market/orders/:id/shipped': w((b, q) => D.ship(q.get('id'), { ...(b['carrier'] !== undefined && { carrier: b['carrier'] }), ...(b['tracking'] !== undefined && { tracking: b['tracking'] }) })),
     'POST /api/market/orders/:id/received': w((_, q) => D.received(q.get('id'))),
+    // The buyer: a Monero quote past its 15 minutes; the seller's app answers with a new invoice at its rate now.
+    'POST /api/market/orders/:id/requote': w((_, q) => D.requote(q.get('id'))),
+    // The buyer: Download again, a paid file within 30 days of payment (the seller's device re-seals it; both online).
+    'POST /api/market/orders/:id/again': w((_, q) => D.again(q.get('id'))),
+    // A refund (design/video-sale.md §3): the buyer's refund invoice ({ amount?, used_s?, pay }); the seller's Mark refunded.
+    'POST /api/market/orders/:id/refund': w((b, q) => D.refund(q.get('id'), { ...(b['amount'] !== undefined && { amount: String(b['amount']) }), ...(Number.isSafeInteger(b['used_s']) && { used_s: b['used_s'] }), pay: b['pay'] })),
+    'POST /api/market/orders/:id/refunded': w((b, q) => D.refunded(q.get('id'), { method: b['method'], ref: b['ref'] })),
+    // The seller: one listing's card into a contact's chat (Book, Buy or Order on it there).
+    'POST /api/market/listings/:id/send': w((b, q) => D.offer(typeof b['contact'] === 'string' ? b['contact'] : refuse(400, 'body', 'contact: a contact\'s DID'), q.get('id'))),
     'GET /api/market/invoices': r((_, q) => D.invoices({ since: since(q) })),
     // Peppol BIS Billing 3.0 UBL: the page's listener answers it as application/xml (raw).
     'GET /api/market/invoices/:id.xml': r((_, q) => ({ raw: true, type: 'application/xml', body: D.ubl(q.get('id')) })),

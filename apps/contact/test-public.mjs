@@ -3,7 +3,8 @@
 // (SIGELO_RELAY_DIR, else ../../relay): invitePublic (Pro only), a PUB code accepted by many, each a
 // request the owner approves or refuses, open (let anyone in), the four words checked by the joiner
 // (a link carries them; a mismatch pairs nothing), every joiner its own pairing key, a replayed or
-// stale answer dropped, the owner's cap, Pause, Revoke for all (pairings made stay), the PUB format.
+// stale answer dropped, the owner's cap, Pause, Revoke for all (pairings made stay), the PUB format. A listing code
+// (design/video-sale.md slice 4): a PUB code for one listing; a joiner paired by it gets that listing's card in the chat.
 //   node apps/contact/test-public.mjs   → ALL PASS (n)
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -181,6 +182,43 @@ try {
   ok(ca.contacts().contacts.some((x) => x.did === carol.did) && ca.contacts().contacts.some((x) => x.did === dave.did), 'pairings made by the code stay');
   await ca.cancelInvite(o.id);
   ok(ca.contacts().publics.length === 0, 'Revoke by id');
+
+  // A listing code: one listing's PUB code (open: paired at once); the pairing names it, and that listing's card goes.
+  {
+    const M = await import('./market.mjs'), S_ = await import('./settle.mjs');
+    const kim = agent('kim'), lea = agent('lea'), kev = [];
+    pro.add(accountOf(kim.did));
+    const ck = make(kim, { onEvent: (e) => kev.push(e) }), cl = make(lea), kbase = join(dir, 'kim.local');
+    const KM = M.makeMarket({ carrier: ck, base: kbase }), KD = S_.makeDeals({ carrier: ck, market: KM, base: kbase });
+    const LD = S_.makeDeals({ carrier: cl, market: { catalog: () => null, market: () => ({}), asset: () => null }, base: join(dir, 'lea.local') });
+    KM.setup({ name: 'Kim', country: 'DE', currency: 'EUR', hours: null, bank: { iban: 'DE89370400440532013000' } });
+    const en = KM.addEntry({ kind: 'offer', cat: 'unspsc:86130000', title: 'Video session, 30 min', gross: '6000', vat_rate: 19, unit: 'task', format: 'session', session: { minutes: 30, window_days: 7, refund: 'pro_rata' }, vis: 'contacts' }).entry;
+    const mine = KM.addEntry({ kind: 'offer', cat: 'unspsc:86130000', title: 'Private', gross: '100', vat_rate: 19, unit: 'piece', vis: 'private' }).entry;
+    ok((await failure(() => KM.listingCode(mine.id))).check === 'market_entry', 'listing code: not for an Only me listing');
+    const lc = await KM.listingCode(en.id), again = await KM.listingCode(en.id);
+    ok(/^PUB-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(lc.short) && lc.entry === en.id && again.id === lc.id && KM.listingCodes().length === 1 && ck.contacts().publics.some((x) => x.id === lc.id && x.open === true) && KM.codeEntry(lc.id) === en.id,
+      `listing code: one PUB code (8 characters) for the listing, open, kept beside it; asked again, the same (${lc.short})`);
+    await ck.start();
+    const lr = await cl.accept(lc.short, { wait: 15 });
+    await until(() => kev.some((e) => e.type === 'paired' && e.did === lea.did));
+    const pe = kev.find((e) => e.type === 'paired' && e.did === lea.did);
+    ok(lr.status === 'connected' && pe?.public === lc.id, `listing code: a joiner paired at once; the pairing names the listing's code (${lr.status})`);
+    // What the page does on that event (page.mjs onEvent): the entry the code was for, its card into the new chat.
+    const sent = await KD.offer(pe.did, KM.codeEntry(pe.public));
+    let card = null;
+    await until(() => { const ms = cl.take?.(() => true) ?? []; for (const m of ms) if (m.label === 'sigelo-order/0') { card = m; void LD.take(m); } return card !== null; });
+    if (!card) { const box = await cl.inbox({ wait: 3 }); for (const m of box.messages) if (m.label === 'sigelo-order/0') { card = m; await LD.take(m); } }
+    await until(() => LD.listings().length === 1, 3000);
+    const got = LD.listings({ peer: kim.did })[0];
+    ok(sent.sent === en.id && card?.content?.typ === 'listing' && got?.entry.id === en.id && got.entry.format === 'session' && got.entry.session.minutes === 30 && got.seller.name === 'Kim' && got.ask === KM.catalog().catalog.ask && got.entry.vis === undefined,
+      'listing code: its card in the joiner\'s chat (the entry as served, the seller, the ask topic): Book from there', JSON.stringify(got ?? card));
+    const ord = await LD.order({ to: kim.did, listing: got.ask, lines: [{ entry: got.entry.id, qty: 1 }], settle: 'prepay' });
+    ok(ord.state === 'draft_order' && ord.peer === kim.did, 'listing code: the card\'s Book makes an order to the seller');
+    ok((await failure(() => KD.offer(lea.did, mine.id))).check === 'market_entry', 'a card: never an Only me listing');
+    const st = await KM.stopListingCode(en.id);
+    ok(st.stopped === en.id && KM.listingCodes().length === 0 && !ck.contacts().publics.some((x) => x.id === lc.id), 'listing code: Stop revokes it, at the relay too');
+    await ck.stop();
+  }
 } finally {
   await relay.close();
   rmSync(dir, { recursive: true, force: true });

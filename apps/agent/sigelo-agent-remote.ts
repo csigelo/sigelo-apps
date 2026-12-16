@@ -38,7 +38,7 @@ export interface Control { id: string; key: string; scope: Scope; ctr: number; c
 // whoever reads the chats); a sync, a receive address and its note are chat; Send (money leaves), the wallet service and
 // the node are all.
 const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'POST /api/read', 'GET /api/search', 'GET /api/browse', 'GET /api/links', 'GET /api/agents/workers', 'GET /api/groups', 'GET /api/groups/history', 'GET /api/groups/requests', 'GET /api/groups/file', 'POST /api/groups/events', 'GET /api/transfers',
-  'GET /api/wallet', 'GET /api/wallet/history', 'GET /api/wallet/tx', 'GET /api/price', 'GET /api/picture', 'GET /api/attestations', 'POST /api/statement/check',
+  'GET /api/wallet', 'GET /api/wallet/history', 'GET /api/wallet/tx', 'GET /api/price', 'GET /api/picture', 'GET /api/attestations', 'POST /api/statement/check', 'GET /api/signed',
   // Files of a deleted chat: what a delete would take, and those kept (a computer keeps none: the sheets show no box).
   'GET /api/files/kept', 'GET /api/files/orphans',
   // The market (MARKET.md): the own catalog, the requests, the notice, the categories, a picture kept here.
@@ -46,9 +46,15 @@ const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'POST /api/r
   // The profile (PROFILE.md): the own one, the kept list, a file kept here.
   'GET /api/profile', 'GET /api/profile/kept', 'GET /api/profile/assets',
   // GIFs (design/gifs.md): the lists kept here, a tile's still, a kept loop.
-  'GET /api/gifs', 'GET /api/gifs/still', 'GET /api/gifs/file',
+  'GET /api/gifs', 'GET /api/gifs/still', 'GET /api/gifs/file', 'GET /api/gifs/status',
+  // The GIFs of this app's chats whose bytes are here (names only: the bytes are files/data, never remote); the stickers kept here.
+  'GET /api/gifs/local', 'GET /api/stickers', 'GET /api/stickers/file',
+  // A VAT number checked (the one asked about, parsed here: nothing of the operator's, nothing leaves the device).
+  'GET /api/market/vat-id',
+  // Paid video sessions and live streams (UI-API.md "Market"): the lists and the live one, no keys or addresses.
+  'GET /api/sessions', 'GET /api/sessions/live', 'GET /api/streams',
   // Storage (design/storage.md): what the computer holds, by chat and kind.
-  'GET /api/storage', 'GET /api/storage/chat'];
+  'GET /api/storage', 'GET /api/storage/chat', 'GET /api/storage/group', 'GET /api/storage/data'];
 const CHAT = [...READ, 'POST /api/send', 'POST /api/accept', 'POST /api/invite', 'POST /api/invite/cancel', 'POST /api/public/approve', 'POST /api/public/refuse', 'POST /api/public/set', 'POST /api/words', 'POST /api/rename', 'POST /api/tag', 'POST /api/sync',
   'POST /api/links/answer', 'POST /api/pow/try', 'POST /api/wallet/sync', 'POST /api/wallet/receive', 'POST /api/wallet/label', 'POST /api/groups/send', 'POST /api/groups/create', 'POST /api/groups/add', 'POST /api/groups/rename', 'POST /api/groups/join', 'POST /api/groups/share', 'POST /api/groups/dismiss', 'POST /api/picture',
   'POST /api/groups/preview', 'POST /api/groups/sync', 'POST /api/groups/history',
@@ -64,9 +70,18 @@ const CHAT = [...READ, 'POST /api/send', 'POST /api/accept', 'POST /api/invite',
   'GET /api/profile/view', 'POST /api/profile/fetch', 'POST /api/profile/keep', 'POST /api/profile/forget',
   // GIFs: a search through the relay (when this device turned it on), a GIF sent, Favourites and Recent changed.
   'GET /api/gifs/search', 'POST /api/gifs/send', 'POST /api/gifs/favourite', 'POST /api/gifs/remove',
+  // Stickers: one saved, removed or sent, as a GIF is. A listing's card sent into a chat, as a message is.
+  'POST /api/stickers/save', 'POST /api/stickers/remove', 'POST /api/stickers/send', 'POST /api/market/listings/:id/send',
+  // The buyer's and viewer's side of a paid session or stream, as a call is joined: its count, Let them call, the relay
+  // addresses (TURN credentials: not read), a viewer's answer, candidates, connection and Leave.
+  'POST /api/sessions/used', 'POST /api/sessions/let', 'GET /api/streams/ice', 'POST /api/streams/answer', 'POST /api/streams/ice', 'POST /api/streams/connected', 'POST /api/streams/leave',
   // An inline query (`@agent query`) to an own agent of this computer: it answers rows, as a chat message would be answered.
-  'POST /api/inline'];
-const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/notify', 'POST /api/history/clear', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
+  'POST /api/inline',
+  // Topics (UI-API.md "Topics"): making, renaming, closing and reopening one, a proposal answered and the Archive are chat, as
+  // a group's rename is; deleting one (its messages go) is all, as a chat cleared is.
+  'POST /api/topics', 'POST /api/topics/rename', 'POST /api/topics/close', 'POST /api/topics/reopen', 'POST /api/topics/answer', 'POST /api/archive'];
+// Block (who reaches this identity, as forget) is all.
+const ALL = [...CHAT, 'POST /api/block', 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/notify', 'POST /api/history/clear', 'POST /api/topics/delete', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
   'POST /api/groups/remove', 'POST /api/groups/leave', 'POST /api/groups/role', 'POST /api/groups/brake',
   // Home groups (design/groups-build.md step 6): running one (links, requests, roles, removals, settings, its end) is all.
   'POST /api/groups/link', 'POST /api/groups/unlink', 'POST /api/groups/approve', 'POST /api/groups/refuse', 'POST /api/groups/kick', 'POST /api/groups/unbar',
@@ -75,6 +90,8 @@ const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence'
   'POST /api/groups/move',
   'POST /api/link', 'POST /api/unlink', 'POST /api/links/allow', 'GET /api/settings', 'POST /api/settings', 'GET /api/relays', 'POST /api/relays/test',
   'POST /api/agents/enrol-code', 'POST /api/agents/enrol-words', 'POST /api/agents/cancel', 'POST /api/agents/revoke', 'POST /api/agents/rename', 'POST /api/agents/retire', 'POST /api/agents/reuse',
+  // A cluster agent's seat and failover (CLUSTER.md "From the app"): orders signed in this identity's name.
+  'POST /api/agents/seat', 'POST /api/agents/failover',
   'POST /api/transfers/accept', 'POST /api/transfers/decline', 'POST /api/transfers/cancel', 'POST /api/transfers/resume', 'POST /api/transfers/relay', 'POST /api/transfers/retry', 'POST /api/transfers/forget', 'POST /api/transfers/direct', 'POST /api/transfers/auto',
   'GET /api/transfers/settings', 'POST /api/transfers/settings', 'POST /api/kind',
   'GET /api/keeper', 'POST /api/keeper/agent', 'POST /api/keeper/policy', 'POST /api/keeper/approvers', 'POST /api/keeper/approve', 'POST /api/keeper/refuse', 'POST /api/keeper/restart',
@@ -86,6 +103,10 @@ const ALL = [...CHAT, 'POST /api/forget', 'POST /api/tier', 'POST /api/presence'
   'PUT /api/market/catalog', 'POST /api/market/entries', 'PUT /api/market/entries/:id', 'DELETE /api/market/entries/:id', 'POST /api/market/assets', 'POST /api/market/publish', 'POST /api/market/unpublish', 'POST /api/market/notice/ack',
   // Orders, invoices, agreements, payment settings and webhooks (MARKET.md): money and signatures in this identity's name.
   'GET /api/market/orders', 'POST /api/market/orders', 'POST /api/market/orders/:id/confirm', 'POST /api/market/orders/:id/invoice', 'POST /api/market/orders/:id/shipped', 'POST /api/market/orders/:id/received',
+  'POST /api/market/orders/:id/requote', 'POST /api/market/orders/:id/again', 'POST /api/market/orders/:id/refund', 'POST /api/market/orders/:id/refunded',
+  // The listings' public codes (anyone holding one pairs: the operator's, as making one is). The seller's side of a paid
+  // session or stream (start, 15 minutes more, close or refund; Go live, the offers, End): orders in this identity's name.
+  'GET /api/market/codes', 'POST /api/sessions/start', 'POST /api/sessions/add', 'POST /api/sessions/close', 'POST /api/streams/live', 'POST /api/streams/offer', 'POST /api/streams/end',
   'GET /api/market/invoices', 'GET /api/market/invoices/:id.xml', 'POST /api/market/invoices/:id/paid', 'POST /api/market/invoices/:id/claim',
   'GET /api/market/agreements', 'POST /api/market/agreements/:id/sign', 'POST /api/market/agreements/:id/accept', 'POST /api/market/agreements/:id/deliver',
   'GET /api/market/pay', 'PUT /api/market/pay', 'GET /api/market/webhooks', 'POST /api/market/webhooks', 'DELETE /api/market/webhooks/:id',
@@ -142,7 +163,7 @@ export async function remoteCall(scope: Scope, msg: { method: string; path: stri
   if (url.pathname === '/api/files/data') return [403, { error: { check: 'remote', message: 'the files received on the computer are never read remotely: save them there' } }];
   // A route with an id in its path is checked by its pattern (page.mjs routeKey).
   const deal = /^\/api\/market\/(orders|invoices|agreements|webhooks)\/[A-Za-z0-9-]{4,64}(\.xml|\/[a-z]{2,12})?$/.exec(url.pathname);
-  const key = /^\/api\/market\/entries\/[a-z0-9]{4,12}$/.test(url.pathname) ? `${msg.method} /api/market/entries/:id` : /^\/api\/groups\/[0-9a-f]{32}\/request$/.test(url.pathname) ? `${msg.method} /api/groups/:gid/request` : deal ? `${msg.method} /api/market/${deal[1]}/:id${deal[2] ?? ''}` : `${msg.method} ${url.pathname}`;
+  const key = /^\/api\/market\/entries\/[a-z0-9]{4,12}$/.test(url.pathname) ? `${msg.method} /api/market/entries/:id` : /^\/api\/market\/listings\/[a-z0-9]{4,12}\/send$/.test(url.pathname) ? `${msg.method} /api/market/listings/:id/send` : /^\/api\/groups\/[0-9a-f]{32}\/request$/.test(url.pathname) ? `${msg.method} /api/groups/:gid/request` : deal ? `${msg.method} /api/market/${deal[1]}/:id${deal[2] ?? ''}` : `${msg.method} ${url.pathname}`;
   if (!SCOPES[scope].has(key)) {
     return routes[key] ? [403, { error: { check: 'scope', message: `${msg.method} ${url.pathname} is outside this control's scope (${scope})` } }]
       : [404, { error: { check: 'route', message: `no ${msg.method} ${url.pathname}` } }];

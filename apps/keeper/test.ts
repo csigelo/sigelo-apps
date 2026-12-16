@@ -599,7 +599,7 @@ await wallet.close();
 // the mock wallet would actually have broadcast.
 
 type Api = { status: number; body: Record<string, unknown> };
-async function fresh(over: Raw, mode: WalletMode = {}, { pre, ...opts }: { dryRun?: boolean; walletTimeoutMs?: number; buildTimeoutMs?: number; bodyTimeoutMs?: number; clock?: () => number; daemons?: string[]; daemonClock?: () => number; laneMax?: number; daemonCa?: string[]; pre?: (dir: string) => void } = {}) {
+async function fresh(over: Raw, mode: WalletMode = {}, { pre, ...opts }: { dryRun?: boolean; walletTimeoutMs?: number; buildTimeoutMs?: number; bodyTimeoutMs?: number; clock?: () => number; daemons?: string[]; daemonClock?: () => number; laneMax?: number; lanePerAgent?: number; daemonCa?: string[]; pre?: (dir: string) => void } = {}) {
   const d = mkdtempSync(join(tmpdir(), 'sigelo-spend-2p-'));
   const w = await mockWallet(mode);
   const pp = join(d, 'policy.json');
@@ -780,6 +780,19 @@ const statuses = (ls: string[]): string => ls.map((l) => (JSON.parse(l) as Recei
   ok('finding 4: a dry run over the cap once the fee is known is refused like a spend', over.status === 403 && String(over.body['error']).startsWith('per_tx_max: amount + fee'), JSON.stringify(over.body));
   await u.done();
   await t.done();
+  // A build refused for its fee leaves no line, but ticks the rate like any build: rate_per_minute bounds wallet builds.
+  const f = await fresh(small({ rate_per_minute: 2 }));
+  const feeRuns: Api[] = [];
+  for (let i = 0; i < 4; i++) feeRuns.push(await f.pay({ to: { addr: LITERAL }, amount: '1', bucket: 'ops', purpose: `fee ${i}` }));
+  ok('rate: builds refused for their fee tick the rate (2 a minute, then rate_per_minute before any build)', feeRuns[1]!.status === 403 && String(feeRuns[1]!.body['error']).startsWith('per_tx_max: amount + fee') &&
+    String(feeRuns[2]!.body['error']).startsWith('rate_per_minute:') && called(f.w, 'transfer').length === 2 && f.lines().length === 0, JSON.stringify(feeRuns.map((x) => x.body['error'])));
+  await f.done();
+  // A spend that writes its intent line counts once, not twice (its tick goes with the line).
+  const g = await fresh(small({ per_tx_max: '100000000', per_period_max: '100000000', rate_per_minute: 2 }));
+  const two: Api[] = [];
+  for (let i = 0; i < 2; i++) two.push(await g.pay({ to: { addr: LITERAL }, amount: '1', bucket: 'ops', purpose: `spend ${i}` }));
+  ok('rate: two spends at 2 a minute both pay (a written spend is counted once)', two.every((x) => x.status === 200), JSON.stringify(two.map((x) => x.body['error'])));
+  await g.done();
 }
 {
   // Finding 6 at the service: an invoice is paid once. Fixtures at the real clock, since the
@@ -1771,6 +1784,34 @@ refuses('G1 allow: alice cannot pay an address only carol\'s allowlist holds', e
   ok('G5 http: a --dry-run keeper refuses delegation', r2.status === 403 && r2.body['code'] === 'dry_run' && called(dr.w, 'create_account').length === 0);
   await dr.done();
 }
+{
+  // Delegation churn: max_delegates bounds the live ones, a revoke frees the place; each made is a wallet account kept for
+  // good. DELEGATES_PER_HOUR (6) an hour per agent, and REVOKES_PER_MINUTE (10) revokes a minute.
+  const d = mkdtempSync(join(tmpdir(), 'sigelo-spend-churn-'));
+  const w = await mockWallet({});
+  const pp = join(d, 'policy.json'), BOSS = 'f'.repeat(64);
+  writeFileSync(pp, JSON.stringify({ net: NET, wallet: { rpc: `http://127.0.0.1:${w.port}/json_rpc` }, unlock_time: 0, priority: 1, recovery_commitment: recoveryCommitment(seed(0x44)),
+    agents: { boss: { account: 1, token_hash: tokenHash(BOSS), per_tx_max: '2000000000000', per_period_max: '3000000000000', period_seconds: 86400, rate_per_minute: 20, max_delegates: 1, allow: [{ label: 'bob', addr: LITERAL }] } } }, null, 2), { mode: 0o600 });
+  const s = await serve({ policyPath: pp, port: 0 });
+  const post = (path: string, body: unknown) => api(s.port, path, { method: 'POST', token: BOSS, body });
+  const made: number[] = [];
+  let refused: Api | undefined;
+  for (let i = 0; i < 8 && refused === undefined; i++) {
+    const r = await post('/delegate', { name: `churn${i}`, fund: '0' });
+    if (r.status !== 200) { refused = r; break; }
+    made.push(i);
+    await post('/revoke', { name: `churn${i}` });
+  }
+  const creates = called(w, 'create_account').length;
+  const again = await post('/delegate', { name: 'churn-more', fund: '0' });
+  ok('delegate churn: create and revoke in a loop stops at 6 an hour (rate_per_minute), no wallet account made past it', made.length === 6 && refused?.status === 403 &&
+    String(refused.body['error']).includes('in the last hour, limit 6') && again.status === 403 && called(w, 'create_account').length === creates, JSON.stringify([made.length, refused?.body['error']]));
+  const revokes: number[] = [];
+  for (let i = 0; i < 6; i++) revokes.push((await post('/revoke', { name: 'nobody' })).status);
+  const last = await post('/revoke', { name: 'nobody' });
+  ok('delegate churn: at most 10 revokes a minute (6 above, 4 here, then rate_per_minute)', last.status === 403 && String(last.body['error']).startsWith('rate_per_minute: 10 revokes'), JSON.stringify(last.body));
+  await s.close(); await w.close(); rmSync(d, { recursive: true, force: true });
+}
 
 // ---------------------------------------------------------------- 2h. approvals (MONERO.md §8 G6)
 
@@ -1829,6 +1870,15 @@ const approvalOf = (body: ApprovalBody, id: { secret: Uint8Array; genesis: Genes
   accepts('G6 approve: a rotated approver signs with its current key', checkApproval(approvalOf(body, owner2, rotated), cur));
   says('G6 approve: …not with its rotated-away key', checkApproval(approvalOf(body, ownerId, rotated), cur), 'signature does not verify');
   says('G6 approve: …and its rotated-away DID is not an approver', checkApproval(approvalOf(body, owner2, rotated), ctx({ approvers: [ownerId.did] })), 'is not in approvers');
+  {
+    // An approver listed by its old DID: once the keeper has seen its newer chain (signers.ts), the old key with its
+    // bundle cut to the genesis answers nothing.
+    const kept = new Map<string, Rotation[]>();
+    const chains = { seen: (o: string) => kept.get(o), remember: (o: string, r: Rotation[]) => { kept.set(o, r); } };
+    accepts('G6 approve: the old DID listed, its old key with a genesis-only bundle, no chain seen yet', checkApproval(approvalOf(body, ownerId), ctx({ approvers: [ownerId.did], chains })));
+    says('G6 approve: the new key, the old DID listed: refused, but its chain is remembered', checkApproval(approvalOf(body, owner2, rotated), ctx({ approvers: [ownerId.did], chains })), 'is not in approvers');
+    says('G6 approve: then the old key with a genesis-only bundle is refused', checkApproval(approvalOf(body, ownerId), ctx({ approvers: [ownerId.did], chains })), 'rotated away from');
+  }
 
   // pure: stillValid, at pay time
   const a = (good as { approved: Approved }).approved;
@@ -2191,16 +2241,51 @@ const rawSend = (port: number, text: string) => {
   await t.done();
 }
 {
-  // Token-less /approve posts hold at most APPROVE_MAX (4) of the lane: four half-sent bodies
-  // hold their slots, the fifth is busy, and an agent's /pay still gets in.
-  const t = await fresh({}, {}, { bodyTimeoutMs: 1500 });
-  const halves = Array.from({ length: 4 }, () => rawSend(t.port(), 'POST /approve HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"body":'));
+  // Token-less posts take a slot only once their body is read: four half-sent bodies hold none. Read ones hold
+  // at most APPROVE_MAX (4) of the lane: behind a slow pay four /refuse wait, the fifth is busy.
+  const t = await fresh({}, { transfer: 'slow' }, { bodyTimeoutMs: 1500 });
+  const halves = Array.from({ length: 4 }, () => rawSend(t.port(), 'POST /refuse HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"body":'));
   await sleep(100);
-  const fifth = await fetch(`http://127.0.0.1:${t.port()}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  const p = await within(t.pay({ to: { addr: LITERAL }, amount: '1000', purpose: 'beside four approvals' }), 3000);
-  ok('lane: a fifth waiting /approve is 503 busy; a /pay beside four is let in and answered', fifth.status === 503 && p !== 'timeout' && p.status === 200, `${fifth.status} ${p === 'timeout' ? 'BLOCKED' : p.status}`);
+  const refuse = () => fetch(`http://127.0.0.1:${t.port()}/refuse`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.status);
+  const slow = t.pay({ to: { addr: LITERAL }, amount: '1000', purpose: 'a slow build ahead' });
+  await sleep(50);
+  const four = [refuse(), refuse(), refuse(), refuse()];
+  await sleep(150);
+  const fifth = await refuse();
+  const [sp, ...fs] = await Promise.all([slow, ...four]);
+  ok('lane: half-sent token-less bodies hold no slot; four read ones wait, the fifth is 503 busy', fifth === 503 && sp.status === 200 && fs.every((x) => x === 403), `${fifth} ${sp.status} ${fs}`);
   for (const h of halves) h.destroy();
   await t.done();
+}
+{
+  // One agent holds at most lanePerAgent slots of the lane (LANE_PER_AGENT, 16): its slow pays no longer leave every other agent 503.
+  const t = await fresh({}, { transfer: 'slow' }, { lanePerAgent: 2 });
+  const go = (i: number) => t.pay({ to: { addr: LITERAL }, amount: String(2000 + i), purpose: `mine ${i}` });
+  const a = go(0); await sleep(50); const b = go(1); await sleep(50);
+  const c = await go(2);
+  ok('lane: past its share an agent\'s /pay is 503 busy, naming its own requests (the lane itself has room)', c.status === 503 && c.body['code'] === 'busy' && String(c.body['error']).includes('of your requests'), JSON.stringify(c.body));
+  await Promise.all([a, b]);
+  await t.done();
+}
+{
+  // An owner's signed /policy has slots of its own: with the lane full it still gets in (an owner can always pause).
+  const d = mkdtempSync(join(tmpdir(), 'sigelo-spend-reserve-'));
+  const w = await mockWallet({ transfer: 'slow' });
+  const pp = join(d, 'policy.json');
+  writeFileSync(pp, JSON.stringify(g6Raw(`http://127.0.0.1:${w.port}/json_rpc`, { approval_above: null }, { owners: [{ did: ownerId.did }] }), null, 2), { mode: 0o600 });
+  const s = await serve({ policyPath: pp, port: 0, laneMax: 1 });
+  const change = (id: { secret: Uint8Array; genesis: Genesis }) => {
+    const now = Math.floor(Date.now() / 1000), body = { v: 'sigelo/0', typ: 'policy-change', keeper: s.did, net: NET, agent: 'scout', set: { paused: true }, nonce: randomBytes(16).toString('hex'), iat: now, exp: now + 300 };
+    return { body, sig: sign(id.secret, body), bundle: idBundle(id.genesis) };
+  };
+  const slow = api(s.port, '/pay', { method: 'POST', token: ALICE, body: { to: { label: 'bob' }, amount: '1000000', purpose: 'holds the lane' } });
+  await sleep(50);
+  const stranger = await api(s.port, '/policy', { method: 'POST', body: change(strangerId) });
+  const owner = await api(s.port, '/policy', { method: 'POST', body: change(ownerId) });
+  await slow;
+  ok('lane: with the lane full a stranger\'s /policy is 503 busy, an owner\'s pause gets in and applies', stranger.status === 503 && owner.status === 200 && owner.body['status'] === 'changed', JSON.stringify([stranger.status, owner.status, owner.body['error']]));
+  await s.close(); await w.close();
+  rmSync(d, { recursive: true, force: true });
 }
 {
   // One keeper per policy directory: spend.lock.
@@ -2777,6 +2862,13 @@ catch (e) { ok('unlock_time must be 0', (e as Error).message.includes('unlock_ti
   try { await walletRpc(pol(`${user}:wrong`), 'get_version', {}, 5000); bad = 'accepted'; } catch (e) { bad = (e as Error).message; }
   ok('walletRpc: the digest login answers on the socket that got the nonce (per-connection nonce, as wallet-rpc 0.18.5.0); a wrong login is 401', good === '{"version":65566}' && bad === 'wallet: 401 — wallet.login is missing or wrong', `${good} · ${bad}`);
   srv.closeAllConnections(); srv.close();
+  // A reply past the cap (anything answering on the wallet's port; here 2 MB against 1 MB) is cut, never read into memory whole.
+  const endless = createServer((_q, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('x'.repeat(2 * 1024 * 1024)); });
+  await new Promise<void>((r) => { endless.listen(0, '127.0.0.1', () => r()); });
+  let cut = '';
+  try { await walletRpc({ wallet: { rpc: `http://127.0.0.1:${(endless.address() as { port: number }).port}/json_rpc` } } as unknown as Policy, 'get_transfers', {}, 10000, 1024 * 1024); cut = 'read'; } catch (e) { cut = (e as Error).message; }
+  ok('walletRpc: a reply past its cap is cut and refused, not read whole', cut.includes('reply over 1048576 bytes'), cut);
+  endless.closeAllConnections(); endless.close();
 }
 
 // ---------------------------------------------------------------- 2k'. an https:// daemon: verify, then pin (daemontls.ts)
@@ -4146,6 +4238,15 @@ if (liveAddress !== null) {
     const r1 = rotate({ genesis: ownerId.genesis, next_genesis: owner2.genesis, iat: T - 100, reason: 'voluntary', secret: ownerId.secret, next_secret: owner2.secret });
     accepts('policy-change: a rotated owner signs with its current key (its original DID is the owner)', checkChange(signed(body({ paused: true }), owner2, idBundle(ownerId.genesis, [r1])), ctx()));
     refuses('policy-change: …never with its rotated-away key', checkChange(signed(body({ paused: true }), ownerId, idBundle(ownerId.genesis, [r1])), ctx()), 'owner: signature does not verify');
+    // The rotated-away key with its bundle cut to the genesis verifies by itself: against the newest chain this
+    // keeper has seen for the owner (signers.ts), it is refused.
+    const kept = new Map<string, Rotation[]>();
+    const chains = { seen: (o: string) => kept.get(o), remember: (o: string, r: Rotation[]) => { kept.set(o, r); } };
+    accepts('policy-change: the current key with the whole chain, its chain remembered', checkChange(signed(body({ paused: true }), owner2, idBundle(ownerId.genesis, [r1])), ctx({ chains })));
+    ok('policy-change: …one rotation kept under the original DID', kept.get(ownerId.did)?.length === 1);
+    refuses('policy-change: the rotated-away key, its bundle cut to the genesis, is refused once the chain was seen', checkChange(signed(body({ paused: true }), ownerId), ctx({ chains })), `owner: ${ownerId.did} is a key its identity rotated away from`);
+    accepts('policy-change: …and still taken by a keeper that never saw the rotation (nothing to know it by)', checkChange(signed(body({ paused: true }), ownerId), ctx()));
+    accepts('policy-change: the current key with its genesis-only bundle cut out still signs (the chain seen fills it in)', checkChange(signed(body({ paused: true }), owner2, idBundle(ownerId.genesis, [r1])), ctx({ chains })));
   }
   const vb = { v: 'sigelo/0', typ: 'owner-view', keeper: keeperK.did, net: NET, nonce: nonce(), iat: T, exp: T + 60 };
   accepts('owner-view: an owner\'s read is accepted', checkView(signed(vb), ctx()));
@@ -4213,6 +4314,17 @@ if (liveAddress !== null) {
     scout['per_tx_max'] === '6000000000' && scout['spent'] === String(5500000000 + 30480000) && (scout['incoming'] as Raw[])[0]?.['amount'] === '200000000000' && (scout['incoming'] as Raw[])[0]?.['status'] === 'received', JSON.stringify(v.body));
   const vs = await post('/agents', view(scoutId));
   ok('POST /agents: an agent cannot read as owner', vs.status === 403 && vs.body['code'] === 'owner', JSON.stringify(vs.body));
+  {
+    // The owner rotates: its whole chain read once, signer-chains.json keeps it, and the old key with a genesis-only bundle changes nothing after.
+    const owner3 = keygen({ recovery: ownerId.genesis.recovery!, seed: seed(0x9b) });
+    const r3 = rotate({ genesis: ownerId.genesis, next_genesis: owner3.genesis, iat: Math.floor(Date.now() / 1000) - 100, reason: 'voluntary', secret: ownerId.secret, next_secret: owner3.secret });
+    const viaNew = { ...view(owner3), bundle: idBundle(ownerId.genesis, [r3]) };
+    const seenNew = await post('/agents', viaNew);
+    const kept = JSON.parse(readFileSync(join(d, 'signer-chains.json'), 'utf-8')) as { chains: Record<string, unknown[]> };
+    const old = await post('/policy', change({ per_tx_max: '9000000000000' }));
+    ok('POST /policy: once the owner\'s rotation was seen (signer-chains.json), its old key with a genesis-only bundle is refused', seenNew.status === 200 && kept.chains[ownerId.did]?.length === 1 &&
+      old.status === 403 && String(old.body['error']).includes('rotated away from') && (WIN || (statSync(join(d, 'signer-chains.json')).mode & 0o777) === 0o600), JSON.stringify(old.body));
+  }
   await s.close();
   // a dry-run keeper refuses changes
   const dry = await serve({ policyPath: pp, port: 0, dryRun: true });

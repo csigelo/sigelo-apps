@@ -6,7 +6,7 @@
 //                 nonce (policy.powBits, M4: pow.mjs, which counts it as waiting until a login
 //                 spends it, policy.powSpent; 0 without it), pow: {v: 1, alg: "argon2id", m, t,
 //                 p}, the function it is proved with (policy.powParams; absent without it),
-//                 push: "sigelo-push/0" (push.mjs), turn: "sigelo-turn/0" (turn.mjs), home: "sigelo-home/0"
+//                 push: "sigelo-push/0" and push_wake: 1 (push.mjs: kinds, POST /push/ack), turn: "sigelo-turn/0" (turn.mjs), home: "sigelo-home/0"
 //                 (home.mjs: groups may live here), each only where taken }
 //                 &enrol=<code hash>: a live enrolment code under it states the base (park.mjs
 //                 enrolGrace; charged as a lookup). A proof of the dropped SHA-256 kind: client_old.
@@ -68,7 +68,7 @@ export const V = 'sigelo-relay/0';
 // host: no replay at another relay.
 export const TYP_LOGIN = 'relay-login';
 export const loginBody = (did, relay, nonce) => ({ v: V, typ: TYP_LOGIN, did, relay, nonce });
-export const TTL = 300, MAX_ITEMS = 64, MAX_BODY = 256 * 1024, WINDOW = 60;
+export const TTL = 300, MAX_ITEMS = 64, MAX_BODY = 256 * 1024, WINDOW = 60, ACK_BODY = 64;
 export const DID_RE = /^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{40,50}$/;
 export const CHECKS = ['rate', 'password', 'challenge_unknown', 'challenge_expired', 'bundle', 'sig', 'retired_recovery', 'client_id', 'closed', 'pow', 'relay_full', 'client_old'];
 // Operator attestations: the only attestations the relay reads (M4), at most this many.
@@ -213,7 +213,7 @@ function checkPow(pow, ctx, policy) {
 // asked, all stored).
 // log(line): never a DID or topic. closed: closed.mjs's, on a closed relay (null: open): a login it
 // does not admit is refused `closed`, and no challenge asks proof of work.
-export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERIFY_BUDGET, maxSessions = MAX_SESSIONS, maxPerPrefix = MAX_PER_PREFIX, unprovenSeconds = UNPROVEN_SECONDS, policy = {}, log, stats = null, park = null, closed = null, push = false, turn = false, home = null, market = null, gifs = null }) {
+export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERIFY_BUDGET, maxSessions = MAX_SESSIONS, maxPerPrefix = MAX_PER_PREFIX, unprovenSeconds = UNPROVEN_SECONDS, policy = {}, log, stats = null, park = null, closed = null, push = false, pushAck = null, turn = false, home = null, market = null, gifs = null }) {
   const sessions = new WeakMap();   // Aedes client → { account, clientId, prefix }
   const prefixes = new WeakMap();   // Aedes client → address cut to /24 or /48
   const counted = new WeakMap();    // Aedes client with a session → its prefix, until its socket closes
@@ -478,7 +478,7 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
       db.tx(() => { db.touchAccount(account, now); if (chain) db.setChain(account, original, chain, result.chain); closed?.record(account, admitted); });
     }
     remember(account, { current: username, original, key, admitted });
-    return { account, clientId: want, durable, evict, admitted };
+    return { account, original, current: username, clientId: want, durable, evict, admitted };
   }
 
   // The oldest session of an identity with no proof of work, from `prefix` (null: anywhere), or undefined.
@@ -526,6 +526,7 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
         else outcome = { ok: false, check: e.check, detail: e.detail };
       }
       record(outcomeKey(fields.username, fields.clientId, fields.password), { ok: outcome.ok, check: outcome.check, detail: outcome.detail });
+      if (outcome.ok) endStale(outcome.session);
       return use(outcome);
     };
     let r;
@@ -562,6 +563,15 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
     t.unref?.();
     try { client.publish({ topic: NOTICE, payload: Buffer.from(JSON.stringify({ code, detail })), qos: 0, retain: false }, close); } catch { close(); }
   }
+  // A login under the identity's current DID (a revoke's POST /check with the next key, or any login
+  // after a rotation): its live session under another DID, a key it rotated away from (a thief's,
+  // say), ends now instead of reading its mailboxes and writing as it until it disconnects.
+  function endStale(session) {
+    const old = liveIds.get(session.clientId), was = old && sessions.get(old);
+    if (!was || was.did === undefined || was.did === session.current) return;
+    detach(old);
+    setImmediate(() => endWith(old, 'session_rotated', 'this identity logged in with a newer key: a session under a key its chain rotated away from ends'));
+  }
   function authenticate(client, username, password, cb) {
     const prefix = prefixOfClient(client);
     void attempt({ username, clientId: client.id, clean: client.clean, password, prefix }, (o) => admit(client, prefix, o, cb));
@@ -579,7 +589,7 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
     if (o.session.evict) { const victim = o.session.evict; detach(victim); setImmediate(() => endWith(victim, 'session_seat', 'this relay is full and an identity that has proven work took this session\'s seat: prove work (a new identity\'s first login does) or try again later')); }
     // A will is published after the session ends, outside any login: the relay keeps none.
     client._will = null;
-    sessions.set(client, { account: o.session.account, clientId: o.session.clientId, prefix });
+    sessions.set(client, { account: o.session.account, clientId: o.session.clientId, did: o.session.current, prefix });
     counted.set(client, prefix); live.set(prefix, (live.get(prefix) ?? 0) + 1); total++; liveIds.set(client.id, client);
     if (!o.session.durable) {
       const timer = setTimeout(() => endWith(client, 'session_unproven', `an identity that has proven no work stays ${unprovenSeconds} s: log in with a proof of work to stay`), unprovenSeconds * 1000);
@@ -624,7 +634,7 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
     if (!Number.isInteger(bits) || bits < 0 || bits > 64) throw new Error('policy.powBits: not a whole number of bits, 0 to 64');
     // pow: the function the proof is computed with and its cost (pow.mjs), so a client refuses one it
     // does not know rather than search in vain.
-    return { challenge: loginBody(d, host, newNonce(d, exp, bits, network)), pow_bits: bits, ...(!closed && policy.powParams && { pow: policy.powParams }), ...(push && { push: PUSH_V }), ...(turn && { turn: TURN_V }), ...(home && { home: HOME_V }) };
+    return { challenge: loginBody(d, host, newNonce(d, exp, bits, network)), pow_bits: bits, ...(!closed && policy.powParams && { pow: policy.powParams }), ...(push && { push: PUSH_V, push_wake: 1 }), ...(turn && { turn: TURN_V }), ...(home && { home: HOME_V }) };
   }
   // prefix: the login rate is already charged to it (before the body was read).
   async function check(body, prefix) {
@@ -639,10 +649,10 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
     return o.ok ? { ok: true } : { ok: false, check: o.check, detail: o.detail };
   }
 
-  const readBody = (req) => new Promise((resolve, reject) => {
-    if (Number(req.headers['content-length'] ?? 0) > MAX_BODY) return reject(httpFail(413, `body over ${MAX_BODY} bytes`));
+  const readBody = (req, max = MAX_BODY) => new Promise((resolve, reject) => {
+    if (Number(req.headers['content-length'] ?? 0) > max) return reject(httpFail(413, `body over ${max} bytes`));
     const parts = []; let size = 0;
-    req.on('data', (c) => { size += c.length; if (size > MAX_BODY) { reject(httpFail(413, `body over ${MAX_BODY} bytes`)); req.destroy(); } else parts.push(c); });
+    req.on('data', (c) => { size += c.length; if (size > max) { reject(httpFail(413, `body over ${max} bytes`)); req.destroy(); } else parts.push(c); });
     req.on('end', () => resolve(Buffer.concat(parts)));
     req.on('error', reject);
   });
@@ -659,6 +669,15 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
       if (route === 'GET /challenge') return send(200, challenge(url, httpPrefix(req)));
       // counts only (stats.mjs); the operator's view only without X-Real-IP, which nginx always sets.
       if (route === 'GET /stats' && stats) return send(200, stats.report({ operator: operatorView(req) }));
+      // A phone's answer to its latest push wake (push.mjs ack): the token, base64url, nothing else. The same answer whatever
+      // it was (no oracle); a token is the relay's 4-byte tag and 64 random bits, good once.
+      if (route === 'POST /push/ack' && pushAck) {
+        let b = Buffer.alloc(0);
+        try { b = await readBody(req, ACK_BODY); } catch { /* past ACK_BODY: no token, the same answer */ }
+        const t = b.toString('utf8').trim();
+        if (/^[A-Za-z0-9_-]{16}$/.test(t)) pushAck(t);
+        return send(200, { ok: true });
+      }
       if (route === 'POST /licence' && policy.licence) { const r = await policy.licence({ prefix: httpPrefix(req), read: async () => parseBytes(await readBody(req)) }); return send(r.status, r.body); }   // M4: operator.mjs
       if (route === 'POST /check') {
         // The login rate first: reading and strictly parsing up to 256 KB is work too (~10 ms).

@@ -19,7 +19,8 @@
 //
 // The numbers are not typed into the pages: a source writes {{free.msgsDay}} and the build fills it
 // from the relay's own constants (relay/allowance.mjs TIERS, mailbox.mjs, operator.mjs), so a page
-// cannot promise what the relay does not do. Open: a placeholder, the terms' DRAFT mark, SELLER
+// cannot promise what the relay does not do; the apps' version likewise ({{apps.version}}, never typed:
+// an apps release then leaves every translation fresh). Open: a placeholder, the terms' DRAFT mark, SELLER
 // unset, the vendor DID unset while pro.md does not say Pro is coming soon (VENDOR_PENDING), a
 // server fact the pages promise that relay/deploy/nginx.conf does not deliver, and in the private
 // tree an official statement (SECURITY.md, sigelo.io's index.json and nginx) or a sigelo-agent source
@@ -310,7 +311,7 @@ export const englishStrings = () => ({
   pages: Object.fromEntries(PAGES.filter((p) => TRANSLATED.includes(p.slug)).map((p) => [p.slug, { title: p.title, description: p.description, ...(p.pending && { pending: p.pending }) }])),
 });
 export const englishStringsHash = () => sha256(JSON.stringify(englishStrings()));
-// A translation's numbers in its locale: every {{value}}'s digits (not the SimpleX address), each
+// A translation's numbers in its locale: every {{value}}'s digits (not the SimpleX address or the apps' version), each
 // price (n.nn followed by €) and whole amount, with the € sign kept where English has it, and each
 // percentage with the sign where the locale puts it. English text is untouched.
 export function localize(text, lang) {
@@ -328,7 +329,7 @@ export function fillIn(text, where, lang) {
   const nf = new Intl.NumberFormat(lang.lang);
   return localize(text.replace(/\{\{([\w.]+)\}\}/g, (_, k) => {
     if (!(k in VALUES)) throw new Error(`${where}: unknown value {{${k}}} (VALUES in relay/site/build.mjs)`);
-    return k === 'contact.simplex' ? VALUES[k] : VALUES[k].replace(/\d{1,3}(?:,\d{3})+|\d+/g, (n) => nf.format(Number(n.replace(/,/g, ''))));
+    return k === 'contact.simplex' || k === 'apps.version' ? VALUES[k] : VALUES[k].replace(/\d{1,3}(?:,\d{3})+|\d+/g, (n) => nf.format(Number(n.replace(/,/g, ''))));
   }), lang);
 }
 // A number as the page wrote it in its locale (lang: a BCP 47 tag) → its value.
@@ -455,6 +456,11 @@ const contacts = (t) => thou(Math.floor(t.mailboxes / (windowWeeks(t.retentionDa
 // "email" is answered over SimpleX: contact@sigelo.io only receives (terms §7), so a page saying
 // "e-mail" would sell what no one sends.
 const support = (t) => ({ none: 'none', email: 'SimpleX', priority: 'priority' })[t.support];
+// The apps' version, as the pages pin it (`npx -y sigelo-mcp@{{apps.version}}`, "Experimental ({{apps.version}})"):
+// apps/integrations/mcp/package.json's, which an apps release bumps with the other packages. A page
+// writes the token, never the number, so a bump changes no page and leaves every translation fresh
+// (a translation records its English page's hash: a number typed in both would make all of them stale).
+export const APPS_VERSION = JSON.parse(readFileSync(join(ROOT, 'apps', 'integrations', 'mcp', 'package.json'), 'utf8')).version;
 export const VALUES = Object.freeze({
   'free.storage': size(TIERS.free.storage), 'free.msgsDay': thou(TIERS.free.msgsDay), 'free.retentionDays': String(TIERS.free.retentionDays),
   'free.maxMessage': size(TIERS.free.maxMessage), 'free.mailboxes': thou(TIERS.free.mailboxes), 'free.contacts': contacts(TIERS.free),
@@ -466,6 +472,7 @@ export const VALUES = Object.freeze({
   'keep.account.free': keep(TIERS.free), 'keep.account.pro': keep(TIERS.pro), 'keep.licence': days(LICENCE_KEEP),
   'operator.days': String(OPERATOR_DAYS),
   'contact.simplex': SIMPLEX,
+  'apps.version': APPS_VERSION,
 });
 // Retention is how long a queued message waits, not how long its reader may stay away: the relay
 // queues only to a mailbox its reader holds (no_reader otherwise), and the client claims about a

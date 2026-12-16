@@ -47,7 +47,7 @@ run cp "$REPO/apps/web/welcome.mjs" "$REPO/apps/contact/words-lock.mjs" "$SHARE/
 # with sigelo 0.1.25 or later (mnemonic.js, monero-wordlists.js), else English (seed-check.mjs falls back).
 run cp "$SIGELO/monero-words.js" "$SHARE/web/"
 for f in mnemonic.js monero-wordlists.js; do [ ! -f "$SIGELO/$f" ] || run cp "$SIGELO/$f" "$SHARE/web/"; done
-for f in ui.html ui.js ui.css icon.svg shim-zlib.mjs shim-kdf.mjs; do run cp "$REPO/apps/agent/$f" "$SHARE/web/"; done
+for f in ui.html ui.js ui.css ui-photo.mjs icon.svg shim-zlib.mjs shim-kdf.mjs; do run cp "$REPO/apps/agent/$f" "$SHARE/web/"; done
 # The version About shows (ui.js reads package.json beside itself): apps/agent's, the one a release bumps.
 run cp "$REPO/apps/agent/package.json" "$SHARE/web/package.json"
 # QR reading (apps/contact/qr-decode.mjs, design/devices.md §6.4) where this checkout has it; else paste only.

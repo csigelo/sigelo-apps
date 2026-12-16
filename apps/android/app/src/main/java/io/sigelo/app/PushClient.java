@@ -53,6 +53,9 @@ import javax.net.ssl.HttpsURLConnection;
  * One silent notification ("Sigelo · ready for messages") on the Connection channel at low importance, no text, no action;
  * a tap opens the app. Notifications denied: it runs all the same (Android 13+ shows it in the Task Manager only).
  *
+ * The receiver (Receiver.java, design/push.md §8) lives while this service does: its never-attached WebView holds the relay
+ * session while the activity is away, so the relay seldom needs to wake the phone at all.
+ *
  * SharedPreferences "sigelo": push_topic, push_since (the last message id), push_ready (the stream has opened once for
  * this topic), push_state (UnifiedPush's: registering, ok, unavailable).
  */
@@ -60,6 +63,10 @@ public final class PushClient extends Service {
     static final String TOPIC = "push_topic", SINCE = "push_since", READY = "push_ready";
     private static final String RESTART = "io.sigelo.app.PUSH_RESTART";
     private static final int NOTE = 3;
+
+    /** For Settings → Notifications → Check (NotifyCheck): this service runs in this process; its last line read (ms since the epoch, 0: none). */
+    static volatile boolean alive;
+    static volatile long lineAt;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Object gate = new Object();
@@ -121,6 +128,7 @@ public final class PushClient extends Service {
             }
             SigeloBridge b = StayConnected.page;
             if (b != null) b.nudge(true);
+            Receiver.nudge(true);   // the receiver's page too, when it runs
         }
     };
 
@@ -145,6 +153,7 @@ public final class PushClient extends Service {
                     main.post(() -> {
                         SigeloBridge b = StayConnected.page;
                         if (b != null) b.nudge(true);
+                        Receiver.nudge(true);   // the receiver's page too, when it runs
                     });
                 }
             };
@@ -155,8 +164,11 @@ public final class PushClient extends Service {
             }
         }
         running = true;
+        alive = true;
         loop = new Thread(this::run, "sigelo-push");
         loop.start();
+        // The receiver (Receiver.java): with no activity on the screen (a boot, an update, a restart), it takes the session.
+        Receiver.serviceUp(this);
     }
 
     @Override
@@ -188,6 +200,8 @@ public final class PushClient extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        alive = false;
+        Receiver.serviceGone();
         kick();
         if (loop != null) loop.interrupt();
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
@@ -268,6 +282,7 @@ public final class PushClient extends Service {
             try (InputStream in = c.getInputStream(); Reader r = new InputStreamReader(in, StandardCharsets.UTF_8)) {
                 String line;
                 while (running && (line = line(r)) != null) {
+                    lineAt = System.currentTimeMillis();
                     Ntfy.Event e = Ntfy.parse(line);
                     if (e == null) continue;
                     if ("open".equals(e.event)) {
@@ -276,7 +291,8 @@ public final class PushClient extends Service {
                     } else if ("message".equals(e.event)) {
                         if (e.id != null) prefs(this).edit().putString(SINCE, e.id).apply();
                         byte[] body = e.body();
-                        if (body != null && UnifiedPush.isWake(this, body)) woken();
+                        WebPush.Wake w = body == null ? null : UnifiedPush.wakeOf(this, body);
+                        if (w != null) woken(w);
                     }
                 }
             }
@@ -321,9 +337,9 @@ public final class PushClient extends Service {
         main.post(() -> UnifiedPush.tell(this));
     }
 
-    private void woken() {
+    private void woken(WebPush.Wake w) {
         UnifiedPush.hold(this);   // the CPU kept from here, before the main thread is even reached
-        main.post(() -> UnifiedPush.wake(this));
+        main.post(() -> UnifiedPush.wake(this, w));
     }
 
     /** "Sigelo · ready for messages": the Connection channel, low importance (no sound, no badge), no text, a tap opens the app. */

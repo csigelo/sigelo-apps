@@ -94,7 +94,18 @@ class PeerAuth(unittest.TestCase):
         for bad in (None, [], {}, {'challenge': 'n'}, {'challenge': {'nonce': ['x']}, 'bundle': {}}):
             with self.assertRaises(ValueError): p.accept(bad, X)
         self.assertEqual(self.login(p, 'B')['identity'], B['did'])  # B itself is fine
-        self.assertEqual(p.accept(fx.answer(A, p.challenge(A['did'], X), A['genesis']), X)['identity'], A['did'])  # bare genesis
+        c = p.challenge(A['did'], X)
+        with self.assertRaises(self.m.PeerAuthError): p.accept(fx.answer(A, c, A['genesis']), X)  # a bare genesis: no rotations, so a rotated-away key would pass
+        self.assertNotIn(c['nonce'], self.m.sigelo_accept.PENDING)  # and its challenge is spent
+
+    def test_challenge_flood(self):
+        p, A = self.peers(), self.ids['A']
+        pending = self.m.sigelo_accept.PENDING
+        pending.clear()
+        for n in range(self.m.MAX_PENDING + 500): p.challenge(f'did:sigelo:z{n}', X)  # anonymous, never answered
+        self.assertLessEqual(len(pending), self.m.MAX_PENDING)  # bounded: the oldest go
+        self.assertEqual(self.login(p)['identity'], A['did'])  # the route still logs a real peer in
+        pending.clear()
 
     def test_required_attestations(self):
         W = self.ids['world']['did']

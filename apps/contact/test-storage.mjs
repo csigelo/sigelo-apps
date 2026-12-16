@@ -12,6 +12,7 @@ import * as S from './storage.mjs';
 import { makePage } from './page.mjs';
 import { makeStandby } from './standby.mjs';
 import * as SY from './sync.mjs';
+import * as G2 from './group2.mjs';
 
 let count = 0;
 const fails = [];
@@ -44,6 +45,12 @@ const DAY = 86400, now = () => Math.floor(Date.now() / 1000);
   ok(ns({ do: 'clear', upto: 200, last: seen }) === '1,2' && ns({ do: 'clear', upto: 200 }) === '2' && ns({ do: 'clear', upto: 200, last: { ...seen, h: '0'.repeat(16), at: 110 } }) === '1,2,3'
     && S.lastIn([...cr, { n: 6, kind: 'in', did: 'A', text: 'Asks to allow Delete for both', both: { do: 'propose' }, at: 9002 }], 'A')?.at === 400,
     'clearPick: theirs by their time (a later one stays), mine up to the one they had (by n: a message of mine written after stays even when its clock says earlier), none without it, by time when it is gone; lastIn skips the Delete for both lines');
+  // The clear passed on to my devices (clearFrees): by the seat's times up to the first message kept, the later ones named.
+  const dr = [{ n: 1, kind: 'in', did: 'A', text: 'after tap', iat: 200, at: 1000 }, { n: 2, kind: 'in', did: 'A', text: 'before tap', iat: 100, at: 1010 }, { n: 3, kind: 'in', did: 'A', text: 'old', iat: 50, at: 900 }];
+  const dg = dr.filter(S.clearPick(dr, 'A', { do: 'clear', upto: 150 })), fv = S.clearFrees(dr, 'A', dg, 2000);
+  const took = dr.filter((r) => fv.some((f) => (f.only ? f.only.some((d) => S.findMsg(dr, 'A', d) === r) : (r.at ?? 0) <= f.upto)));
+  ok(dg.map((r) => r.n).join() === '2,3' && took.map((r) => r.n).sort().join() === '2,3' && fv[0].upto === 900 && fv[1].only.length === 1 && S.clearFrees(dr, 'A', [], 1).length === 0,
+    `clearFrees: a device takes what the clear took, not the one written after the tap that came first (${JSON.stringify(fv)})`);
   const sha = 'a'.repeat(64);
   ok(S.againOf({ do: 'ask', sha256: sha, name: 'x.jpg' })?.name === 'x.jpg' && S.againOf({ do: 'ask', sha256: sha, name: 'a\u0000b' })?.name === 'ab' && S.againOf({ do: 'none', sha256: sha })?.do === 'none'
     && S.againOf({ do: 'none', sha256: sha, name: 'x' }) === null && S.againOf({ do: 'ask', sha256: 'zz' }) === null && S.againOf({ do: 'ask', sha256: sha, name: 'x'.repeat(201) }) === null,
@@ -90,7 +97,7 @@ const DAY = 86400, now = () => Math.floor(Date.now() / 1000);
       hooks: { me: () => ({ did: me, original: me, chain: [me] }), defer: (f) => setTimeout(f, 0), every: () => null, dropFiles: true,
         transfers: { lib: X, identity: `${name}.json`, make: () => engine, discard: async (doc) => { discarded.push(doc); return true; }, pick: async () => null } } });
     const call = async (m, path, b) => { const [status, body] = await page.dispatch(m, new URL(`http://127.0.0.1${path}`), b); return { status, body }; };
-    return { page, call, tl, sent, hist, data };
+    return { page, call, tl, sent, hist, data, engine };
   }
   const ana = world(A, B, 'ana', 'bo'), bo = world(B, A, 'bo', 'ana');
   const msgs = async (w, did) => (await w.call('GET', `/api/messages?contact=${encodeURIComponent(did)}`)).body.messages;
@@ -263,6 +270,50 @@ const DAY = 86400, now = () => Math.floor(Date.now() / 1000);
   const kept1 = SY.project({ contacts: [{ did: B, name: 'bo' }], data: JSON.parse(ana.data.t) });
   ok(kept0.has('storage/free/0123456789ab') && !kept1.has('storage/free/0123456789ab') && kept1.has('storage/free/ba9876543210'),
     'the sweep drops free records past 30 days (no longer projected), a newer one stays');
+  // A topic's storage (UI-API.md "Topics"): its numbers apart, freed on this device without General's, deleted on this device.
+  const tp = (await ana.call('POST', '/api/topics', { contact: B, name: 'Pics' })).body.topic.id;
+  files.set('ana/files/t.pdf', new Uint8Array(700)); files.set('ana/files/g.pdf', new Uint8Array(300));
+  const fileIn = (name, size, sha, topic) => ana.page.record({ kind: 'in', did: B, name: 'bo', label: 'sigelo-file/0', text: `file ${name}`, file: { name, size, sha256: sha, via: 'relay', transfer: null }, saved: `ana/files/${name}`, iat: now(), ...(topic && { topic }) });
+  fileIn('t.pdf', 700, '1'.repeat(64), tp); fileIn('g.pdf', 300, '2'.repeat(64), null);
+  const tc = (await ana.call('GET', `/api/storage/chat?contact=${encodeURIComponent(B)}&topic=${tp}`)).body, cc = (await ana.call('GET', `/api/storage/chat?contact=${encodeURIComponent(B)}`)).body;
+  ok(tc.topic === tp && tc.media.files === 700 && cc.media.files >= 1000 && cc.topics?.find((t) => t.id === tp)?.media.files === 700, `a topic's numbers apart, listed under its chat (${JSON.stringify(cc.topics)})`);
+  const ft = await ana.call('POST', '/api/storage/free', { contact: B, topic: tp, where: 'here' }), fta = await ana.call('POST', '/api/storage/free', { contact: B, topic: tp, where: 'all' });
+  ok(ft.body.files === 1 && ft.body.freed === 700 && !files.has('ana/files/t.pdf') && files.has('ana/files/g.pdf') && fta.status === 409 && fta.body.error.check === 'topic_here',
+    'Free a topic on this device: its file goes, General\'s stays; on all my devices: 409 topic_here');
+  const dt = await ana.call('POST', '/api/storage/delete', { contact: B, topic: tp, where: 'here' });
+  ok(dt.body.deleted === 2 && dt.body.topic === tp && (await msgs(ana, B)).some((m) => m.text === 'file g.pdf'), 'Delete a topic\'s messages on this device (its line and file): General\'s stay');
+  // A file of mine a transfer still sends from, its message deleted here: kept, and listed with the files of deleted chats.
+  {
+    const st0 = ana.engine.st;
+    ana.engine.st = (f) => f({ out: { tx9: { file: 'doc-busy' } } });
+    ana.page.record({ kind: 'out', did: B, label: 'sigelo-file/0', text: 'File: big.iso', file: { name: 'big.iso', size: 9000, sha256: '7'.repeat(64), via: null, transfer: null }, status: 'sent', at: now(), doc: 'doc-busy' });
+    const n9 = (await msgs(ana, B)).find((m) => m.text === 'File: big.iso').n;
+    const d9 = await ana.call('POST', '/api/storage/delete', { contact: B, n: [n9], where: 'here' });
+    const orf = (await ana.call('GET', '/api/files/orphans')).body;
+    ana.engine.st = st0;
+    ok(d9.status === 200 && !(await msgs(ana, B)).some((m) => m.text === 'File: big.iso') && !discarded.includes('doc-busy') && orf.files.some((f) => f.name === 'big.iso' && f.size === 9000 && f.dir === 'out'),
+      `a sending file's message deleted: its bytes kept, listed under the files of deleted chats (${JSON.stringify(orf.files.map((f) => f.name))})`);
+  }
+  // The same photo in General and in a topic: one saved file (one transfer), or two (each transfer naming its topic). Deleting
+  // the topic leaves General's bytes and its transfer; freeing the topic's media spares a file General still holds.
+  {
+    const photo = (sha, topic) => ana.page.record({ kind: 'in', did: B, name: 'bo', label: 'sigelo-photo/0', text: 'Photo', photo: { type: 'image/jpeg', data: '/9j/', w: 4, h: 3, sha256: sha, size: 500, name: 'p.jpg' }, iat: now(), ...(topic && { topic }) });
+    const genPhoto = async (sha) => (await msgs(ana, B)).find((m) => m.photo?.sha256 === sha);
+    const s1 = '5'.repeat(64), s2 = '6'.repeat(64);
+    files.set('ana/files/one.jpg', new Uint8Array(500)); files.set('ana/files/gen.jpg', new Uint8Array(500)); files.set('ana/files/top.jpg', new Uint8Array(500));
+    ana.tl.in.push({ id: 'one', from: B, sha256: s1, state: 'done', saved: 'ana/files/one.jpg', size: 500, name: 'p.jpg' });
+    ana.tl.in.push({ id: 'g2', from: B, sha256: s2, state: 'done', saved: 'ana/files/gen.jpg', size: 500, name: 'p.jpg' });
+    const t2 = (await ana.call('POST', '/api/topics', { contact: B, name: 'Same' })).body.topic.id;
+    ana.tl.in.push({ id: 't2', from: B, sha256: s2, state: 'done', saved: 'ana/files/top.jpg', size: 500, name: 'p.jpg', topic: t2 });
+    photo(s1, null); photo(s1, t2); photo(s2, null); photo(s2, t2);
+    const fr2 = await ana.call('POST', '/api/storage/free', { contact: B, topic: t2, where: 'here' });
+    const spared = files.has('ana/files/one.jpg') && !files.has('ana/files/top.jpg') && files.has('ana/files/gen.jpg');
+    await ana.call('POST', '/api/topics/delete', { contact: B, topic: t2 });
+    const g1 = await genPhoto(s1), g2 = await genPhoto(s2), cG = (await ana.call('GET', `/api/storage/chat?contact=${encodeURIComponent(B)}`)).body;
+    ok(fr2.body.files === 1 && spared && files.has('ana/files/one.jpg') && files.has('ana/files/gen.jpg') && ana.tl.in.some((x) => x.id === 'one') && ana.tl.in.some((x) => x.id === 'g2') && !ana.tl.in.some((x) => x.id === 't2')
+      && g1 && !g1.freed && g2 && !g2.freed && cG.media.photos >= 1000,
+      `the same photo in General and a topic: the topic's free spares the file General holds, takes its own; deleting the topic leaves General's bytes and transfers (${JSON.stringify(fr2.body)} ${cG.media.photos})`);
+  }
 }
 
 // ================================================================ Get again among my devices (design/storage.md §6)
@@ -383,7 +434,8 @@ const DAY = 86400, now = () => Math.floor(Date.now() / 1000);
   const r4 = await stub(N1, pSha);
   ok(r4 && !r4.freed && (await N1.call('GET', `/api/files/data?n=${r4.n}`)).body.data === Buffer.from(pic).toString('base64') && ![...files.keys()].some((k) => k.startsWith('seat/files/') && k.endsWith('pic.png')) && (await stub(Se, pSha)).freed,
     `relayed: the other standby's bytes on to the asking one, restored there; the seat keeps no copy of it (${JSON.stringify(r4)})`);
-  ok((await N1.call('POST', '/api/storage/again', { contact: B, n: (await stub(N1, nSha)).n, where: 'contact' })).body.error?.check === 'standby', 'a standby\'s contact step: 409 standby (asked from the seat)');
+  const sbAsk = await N1.call('POST', '/api/storage/again', { contact: B, n: (await stub(N1, nSha)).n, where: 'contact' });
+  ok(sbAsk.status === 200 && sbAsk.body.state === 'asked' && sbAsk.body.via === 'phone A' && dev[OP].some((m) => m.from === D1 && m.content?.typ === 'file-ask' && m.content.ask === B), `a standby's contact step: asked, through the seat (file-ask with ask) (${JSON.stringify(sbAsk.body)})`);
   // A standby whose seat finds nothing: the seat's verdict, devices_none.
   const qSha = 'c3'.repeat(32);
   freed(N1, qSha, 'q.bin', T0 - 60);
@@ -477,6 +529,304 @@ const DAY = 86400, now = () => Math.floor(Date.now() / 1000);
   const fr6 = Object.values(JSON.parse(Se.data.t).storage.frees).find((v) => v.own !== undefined);
   ok(await texts(Se) === 'mine in flight' && await texts(N1) === 'mine in flight' && (await lines(N1)).endsWith('in:clear') && fr6?.own === X,
     `bo clears for both: on the seat and the standby only my message he never had stays; "bo cleared this chat for both" on both (${await texts(Se)} / ${await texts(N1)} / ${JSON.stringify(fr6)})`);
+  // Out of order: one he wrote after his tap came first, one written before it came later. The seat keeps the first (his clock);
+  // the standby keeps it too (the free stops before it, the later one named), never one the seat kept.
+  const Y = now() + 5;
+  for (const w of [Se, N1]) {
+    w.page.record({ kind: 'in', did: B, name: 'bo', text: 'written after his tap', iat: Y + 50, at: Y + 2 });
+    w.page.record({ kind: 'in', did: B, name: 'bo', text: 'written before his tap', iat: Y - 5, at: Y + 3 });
+  }
+  fromBo({ do: 'clear', upto: Y }); await sync(); await round(N1);
+  ok(await texts(Se) === 'mine in flight,written after his tap' && await texts(N1) === await texts(Se),
+    `a clear crossing out-of-order messages: the standby keeps what the seat kept (${await texts(Se)} / ${await texts(N1)})`);
+}
+
+// ================================================================ Group chats (design/storage.md §2, §5, §6), copies past 8 MiB, a
+// standby's contact step through the seat. ana's phone (the seat) and her laptop (a standby); bo and cy, her contacts. The group
+// "Trip" (a group of contacts, three members: ana, bo, cy) and the home group "Hikers" (its file in the log). Per group: its row
+// and breakdown, Free here and on all my devices (bytes only, stubs in the chat, nothing told), its own Keep rule (a record);
+// Get again in a group from my devices and from the message's sender (bo's page answers from his group copy); a 12 MiB copy in
+// pieces both ways; a standby asking bo through the seat (sent, none).
+{
+  const OP = 'did:sigelo:zSeatPhone33', D1 = 'did:sigelo:zDeviceCcc33', B = 'did:sigelo:zBo3333333', C = 'did:sigelo:zCy4444444';
+  const GID = 'ab'.repeat(16), HG = 'cd'.repeat(16), MIB = 2 ** 20;
+  const msg = { [OP]: [], [D1]: [], [B]: [], [C]: [] }, dev = { [OP]: [], [D1]: [], [B]: [] }, files = new Map(), evs = {};
+  const hex = (b) => createHash('sha256').update(b).digest('hex');
+  const platform = { transact: (_f, fn) => fn(), files: { read: (f) => files.get(f) ?? null, remove: (f) => { files.delete(f); }, write: (f, b) => files.set(f, b), folder() {} } };
+  const dir = (to) => (to === OP ? 'seat' : to === D1 ? 'd1' : to === B ? 'bo' : 'cy');
+  let fileN = 0;
+  const shipped = [], devlog = [];   // every sigelo-file/0 file and device message sent, as the relay saw them
+  const T0 = now(), mid = (i) => String(i).padStart(16, '0');
+  // The group of contacts (group.mjs's list and history, as the page reads them) and the home group (group2.mjs: its file's
+  // storage parts real, the list and the chat as the page reads them).
+  const G1 = (gs, self) => ({
+    list: () => gs.map((g) => ({ gid: g.gid, name: g.name, v: 1, status: 'member', mine: true, ver: 1, run: 0, brake: 20, members: g.members.map(([did, n]) => ({ did, name: n, role: 'human', me: did === self })) })),
+    history: ({ group }) => { const g = gs.find((x) => x.gid === group); if (!g) throw Object.assign(new Error('no such group'), { check: 'group_unknown' }); return g.items.map((i) => ({ ...i, mine: i.from === self })); },
+    handle: async () => ({ notices: [], refused: [], filed: 0, joined: [], removed: [] }), limitsFor: () => ({ lim: { groups: 3, members: 8 }, tier: 'free' }) });
+  const homeFile = 'seat.groups2.json', hread = () => JSON.parse(new TextDecoder().decode(files.get(homeFile)));
+  const G2s = { ...G2,
+    list: () => [{ gid: HG, name: 'Hikers', v: 2, home: 'relay.test', status: 'member', role: 'member', epoch: 1, seq: 9, settings: {}, links: [], requests: 0, pins: [],
+      members: [{ did: OP, name: 'ana', role: 'member', me: true }, { did: B, name: 'bo', role: 'owner' }, { did: C, name: 'cy', role: 'member' }] }],
+    local: () => ({ [HG]: { seq: 9 } }),
+    show: ({ group }) => ({ messages: hread().groups[group].history.map((x) => ({ ...x, mine: x.from === OP, pinned: false })) }) };
+  function node(me, name, { seat = true, devs = [], contacts = [], groups = null, home = false, tl = { in: [], out: [] }, data0 = null } = {}) {
+    const hist = { t: '' }, data = { t: data0 }, sent = [];
+    const X = { list: () => ({ in: tl.in.slice(), out: tl.out.slice() }), forget: ({ id }) => { const r = tl.in.find((x) => x.id === id); tl.in = tl.in.filter((x) => x.id !== id); return r ? { saved: r.saved } : {}; },
+      accept: ({ id }) => { const r = tl.in.find((x) => x.id === id); if (r) r.state = 'accepted'; return r; }, prepare: async (src) => ({ src }), sendTo: async ({ to, f }) => { sent.push({ to, src: f.src }); return {}; },
+      settings: () => ({}), torCaps: async () => ({}), torConfig: () => ({}), loadRtc: async () => null };
+    const engine = { st: (f) => f({ out: {} }), kick: async () => {}, superseded() {} };
+    const put = (to, x) => { if (x.label === 'sigelo-device/1') { devlog.push({ to, ...x }); dev[to].push(x); evs[to]?.({ type: 'device' }); } else msg[to].push(x); };
+    const people = contacts.map(([did, n]) => ({ did, name: n, chain: [did], revoked: false, pair: 'p' }));
+    const real = {
+      relay: 'relay.test', filesDir: `${name}/files`, platform,
+      contacts: () => ({ contacts: seat ? people : [], invites: [], answers: [], failed: [], renewing: [], publics: [] }),
+      inbox: async () => ({ messages: msg[me].splice(0), events: [], dropped: {} }),
+      takeDevices: (pick) => { const l = dev[me]; if (typeof pick !== 'function') return l.splice(0); const took = l.filter((m) => pick(m)); dev[me] = l.filter((m) => !took.includes(m)); return took; },
+      mirrorTo: () => devs.slice(), takeCalls: () => [],
+      ...(devs.length && { mirrorItems: (items) => items.length }),
+      send: async (to, content, { label = '' } = {}) => { put(to, { from: me, name, label, content, iat: now() }); return { status: 'sent', id: `m${Math.random()}` }; },
+      sendAll: async (to, texts, { label = '' } = {}) => texts.map((t) => { put(to, { from: me, name, label, content: t, iat: now() }); return { status: 'sent', id: `m${Math.random()}` }; }),
+      // The relay lane's cap, as carrier.mjs sendFile: a larger copy must come in pieces.
+      sendFile: async (to, { bytes, name: n }) => {
+        if (bytes.length > 8 * MIB) throw Object.assign(new Error(`${n} is ${bytes.length} bytes, at most 8 MiB a file`), { check: 'file_too_large' });
+        const path = `${dir(to)}/files/${++fileN}-${n}`;
+        files.set(path, bytes);
+        shipped.push({ from: me, to, name: n, size: bytes.length });
+        msg[to].push({ from: me, contact: name, type: 'file', label: 'sigelo-file/0', name: n, size: bytes.length, sha256: hex(bytes), path, iat: now() });
+        return { status: 'sent' };
+      },
+    };
+    const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => undefined) });
+    let text = null;
+    if (!seat) {
+      const st = SY.emptyStore(OP);
+      SY.merge(st, [{ k: `contact/${B}`, t: now(), by: OP, val: { name: 'bo', tier: 'friend', did: B } }, { k: `group/${GID}`, t: now(), by: OP, val: { name: 'Trip', kind: 1, members: [OP, B, C], admins: [OP] } }], { now: now() });
+      text = JSON.stringify(st);
+    }
+    const gfile = `${name}.groups.json`;
+    if (groups) files.set(gfile, new Uint8Array([123, 125]));
+    const page = makePage({ makeCarrier: (onEvent) => { evs[me] = onEvent; return carrier; }, link: {}, linksFile: `${name}.links.json`, codeKind: () => 'invite', unlogged: /^$/,
+      ...(groups && { groups: G1(groups, me), groupsFile: gfile }), ...(home && { groups2: G2s, groups2File: homeFile }),
+      store: { readHistory: () => hist.t, append: (l) => { hist.t += l; }, clearHistory: () => { hist.t = ''; }, readData: () => data.t, writeData: (t) => { data.t = t; } },
+      hooks: { me: () => ({ did: me, original: me, chain: [me] }), defer: (f) => setTimeout(f, 0), every: () => null, dropFiles: true, againAskMs: 300,
+        transfers: { lib: X, identity: `${name}.json`, make: () => engine, discard: async () => true, pick: async () => null, bytes: async () => null },
+        ...(!seat && { standby: (raw) => makeStandby({ carrier: raw, self: () => me, operator: () => OP, records: { read: () => text, write: (t) => { text = t; } }, seat: () => ({ name: 'phone A' }) }) }) } });
+    const call = async (m, path, b) => { const [status, body] = await page.dispatch(m, new URL(`http://127.0.0.1${path}`), b); return { status, body }; };
+    return { page, call, data, tl, sent, records: () => (text ? JSON.parse(text) : null) };
+  }
+  // The pure parts: a group's records (sync.mjs), a piece's name (mirror.mjs).
+  const rec = (r) => { try { SY.checkRecord(r, { now: now() }); return 'accepted'; } catch (e) { return e.check; } }, R = (k, val) => ({ k, t: now(), by: OP, val });
+  ok([R(`storage/group/${GID}`, { keep: 'forever' }), R(`storage/group/${GID}`, { days: 30 }), R('storage/free/0123456789ab', { group: GID, upto: T0, msgs: false, at: T0 }), R('storage/free/0123456789ab', { group: GID, upto: T0, msgs: false, at: T0, done: ['0a1b2c3d'] })].every((r) => rec(r) === 'accepted')
+    && [R(`storage/group/${GID}`, { days: 3 }), R(`storage/group/${GID}`, { keep: 'forever', days: 7 }), R(`storage/group/${GID}`, { both: 'on' }), R('storage/group/xyz', {}), R('storage/free/0123456789ab', { group: GID, upto: T0, msgs: true, at: T0 }),
+      R('storage/free/0123456789ab', { group: GID, chat: B, upto: T0, msgs: false, at: T0 }), R('storage/free/0123456789ab', { group: 'nope', upto: T0, msgs: false, at: T0 })].every((r) => rec(r) === 'sync_record'),
+  'records: a group\'s own rule (forever or days) and a group\'s free (bytes only, msgs false); a wrong rule, a consent, a bad gid, messages, or a chat beside it refused');
+  const MI = await import('./mirror.mjs');
+  ok(MI.pieceOf(MI.pieceName('a'.repeat(64), 2, 3))?.i === 2 && MI.pieceOf('again.' + 'a'.repeat(64) + '.4of3') === null && MI.pieceOf('again.' + 'a'.repeat(64) + '.1of1') === null && MI.pieceOf('plan.pdf') === null
+    && MI.piecesOf(new Uint8Array(12 * MIB)).map((p) => p.length).join() === `${8 * MIB},${4 * MIB}` && MI.piecesOf(new Uint8Array(5)).length === 1
+    && MI.readFileHave(MI.fileHave('a'.repeat(64), false, { contact: 'none' })).contact === 'none' && MI.readFileAsk(MI.fileAsk('a'.repeat(64), 'x', { ask: B })).ask === B,
+  'pieces: again.<sha256>.<i>of<n>, 2 to 128 of 8 MiB; a 12 MiB copy is two; file-ask carries ask (a contact), file-have contact (asked, none)');
+  let threw = null;
+  try { MI.readFileAsk({ v: 'sigelo-device/1', typ: 'file-ask', sha256: 'a'.repeat(64), ask: 'bo' }); } catch (e) { threw = e.check; }
+  ok(threw === 'file_ask', 'file-ask: an ask that is not a DID refused');
+
+  // The home group's file: map.pdf from bo, 300 KiB in two parts kept beside the groups file.
+  const map = new Uint8Array(300 * 1024).map((_, i) => i % 251), mapSha = hex(map), H1 = 'e1'.repeat(8), pm = ['f1'.repeat(8), 'f2'.repeat(8)];
+  files.set(homeFile, new TextEncoder().encode(JSON.stringify({ v: 'sigelo-groups/2', unread: [], groups: { [HG]: { gid: HG, name: 'Hikers', status: 'member', settings: {}, pins: [],
+    history: [{ mid: H1, seq: 9, from: B, iat: T0 - 5, text: 'the map', file: { name: 'map.pdf', size: map.length, sha256: mapSha, type: 'application/pdf', parts: pm } }],
+    blobs: Object.fromEntries(pm.map((m, i) => [m, { sha256: mapSha, type: 'application/pdf', part: i + 1, parts: 2, from: B, seq: 7 + i, n: i ? map.length - 256 * 1024 : 256 * 1024 }])) } } })));
+  files.set(`seat.groups2.blobs/${HG}.${pm[0]}`, map.subarray(0, 256 * 1024)); files.set(`seat.groups2.blobs/${HG}.${pm[1]}`, map.subarray(256 * 1024));
+  ok(G2.filesHeld({ carrier: { platform }, file: homeFile, group: HG }).map((f) => `${f.mid}:${f.n}`).join() === `${H1}:${map.length}`, 'group2 filesHeld: a message whose parts are all here, its bytes');
+
+  // The group of contacts: bo's photo (received, its transfer done), mine (the copy the app keeps), cy's voice message.
+  const beach = new Uint8Array(6000).fill(1), mineP = new Uint8Array(3000).fill(2), voice = new Uint8Array(2000).fill(3), dog = new Uint8Array(4000).fill(4);
+  const P1 = hex(beach), P2 = hex(mineP), V3 = hex(voice), P4 = hex(dog);
+  const ph = (sha, size, n) => ({ type: 'image/jpeg', data: '/9j/', w: 4, h: 3, sha256: sha, size, name: n });
+  const trip = { gid: GID, name: 'Trip', members: [[OP, 'ana'], [B, 'bo'], [C, 'cy']], items: [
+    { mid: mid(1), from: B, name: 'bo', role: 'human', content: { text: 'Photo' }, photo: ph(P1, 6000, 'beach.jpg'), received: T0 - 40, iat: T0 - 40 },
+    { mid: mid(2), from: OP, name: 'ana', role: 'human', content: { text: 'Photo' }, photo: ph(P2, 3000, 'me.jpg'), received: T0 - 30, iat: T0 - 30 },
+    { mid: mid(3), from: C, name: 'cy', role: 'human', content: { text: 'Voice message' }, voice: { sha256: V3, size: 2000, name: 'v.ogg', secs: 2, wave: 'AA' }, received: T0 - 20, iat: T0 - 20 },
+    { mid: mid(4), from: B, name: 'bo', role: 'human', content: { text: 'Photo' }, photo: ph(P4, 4000, 'dog.jpg'), received: T0 - 10, iat: T0 - 10 }] };
+  files.set('seat/files/beach.jpg', beach); files.set('seat/files/v.ogg', voice); files.set('seat/files/dog.jpg', dog);
+  const seatTl = { in: [{ id: 't1', from: B, group: GID, sha256: P1, state: 'done', saved: 'seat/files/beach.jpg', size: 6000, name: 'beach.jpg' },
+    { id: 't3', from: C, group: GID, sha256: V3, state: 'done', saved: 'seat/files/v.ogg', size: 2000, name: 'v.ogg' }, { id: 't4', from: B, group: GID, sha256: P4, state: 'done', saved: 'seat/files/dog.jpg', size: 4000, name: 'dog.jpg' }], out: [] };
+  const Se = node(OP, 'seat', { devs: [D1], contacts: [[B, 'bo'], [C, 'cy']], groups: [trip], home: true, tl: seatTl, data0: JSON.stringify({ gkept: { [GID]: { [mid(2)]: { doc: 'doc-me', name: 'me.jpg', size: 3000, sha256: P2, kind: 'photo' } } } }) });
+  const N1 = node(D1, 'd1', { seat: false });
+  // bo's own page: the group, his photo of the dog kept (the copy his app keeps of what he sent there).
+  const Bo = node(B, 'bo', { contacts: [[OP, 'ana'], [C, 'cy']], groups: [{ ...trip, items: trip.items.map((i) => ({ ...i })) }], data0: JSON.stringify({ gkept: { [GID]: { [mid(4)]: { doc: 'doc-dog', name: 'dog.jpg', size: 4000, sha256: P4, kind: 'photo' } } } }) });
+  const settle = async (w) => { await w.page.drain(); await new Promise((r) => setTimeout(r, 5)); await w.page.serial(async () => {}); await w.page.serial(async () => {}); };
+  const round = async (...ws) => { for (const w of ws) await settle(w); };
+  const hist = async (g) => (await Se.call('GET', `/api/groups/history?group=${g}&peek=1`)).body.messages;
+  const told = () => msg[B].length + msg[C].length;
+  await round(Se, N1, Bo);
+  for (const k of Object.keys(dev)) dev[k].length = 0;
+  msg[B].length = 0; msg[C].length = 0;
+
+  // Rows: each group with its breakdown, the home group's file in the log too; the device total counts them.
+  const s0 = (await Se.call('GET', '/api/storage')).body, tr = s0.groups.find((g) => g.gid === GID), hk = s0.groups.find((g) => g.gid === HG);
+  ok(tr && tr.name === 'Trip' && !tr.home && tr.files === 4 && tr.media.photos === 13000 && tr.media.voice === 2000 && tr.messages > 0 && tr.total === tr.messages + 15000 && tr.keep === 'rules' && tr.freed === 0
+    && hk && hk.home === true && hk.files === 1 && hk.media.files === map.length && s0.here.groups === 15000 + map.length && s0.here.total >= s0.here.groups,
+    `GET /api/storage: groups, each its lines and media by kind (Trip: two photos received, mine kept, a voice message; Hikers: its file in the log) (${JSON.stringify(s0.groups)})`);
+  const one = (await Se.call('GET', `/api/storage/group?group=${GID}`)).body;
+  ok(one.total === tr.total && one.files === 4 && (await Se.call('GET', '/api/storage/group?group=' + 'ee'.repeat(16))).status === 404, 'GET /api/storage/group: one group as in the list; an unknown one 404');
+  // Its own rule: a storage/group record, as a chat's.
+  const kp = await Se.call('POST', '/api/storage/keep', { group: GID, keep: 30 });
+  const pr = SY.project({ contacts: [], data: JSON.parse(Se.data.t) });
+  ok(kp.body.keep === 30 && (await Se.call('GET', `/api/storage/group?group=${GID}`)).body.keep === 30 && JSON.stringify(pr.get(`storage/group/${GID}`)) === '{"days":30}',
+    `Keep this group's media: 30 days, projected as storage/group/<gid> (${JSON.stringify(pr.get(`storage/group/${GID}`))})`);
+  await Se.call('POST', '/api/storage/keep', { group: GID, keep: 'rules' });
+  ok(!SY.project({ contacts: [], data: JSON.parse(Se.data.t) }).has(`storage/group/${GID}`), 'back to the rules: no record');
+
+  // Free here: the bytes go (received files deleted, their transfers removed, my kept copy let go), the messages stay as stubs.
+  const fr = await Se.call('POST', '/api/storage/free', { group: GID, where: 'here' });
+  const h1 = await hist(GID);
+  ok(fr.status === 200 && fr.body.group === GID && fr.body.files === 4 && fr.body.freed === 15000 && !files.has('seat/files/beach.jpg') && !files.has('seat/files/v.ogg') && seatTl.in.length === 0
+    && !JSON.parse(Se.data.t).gkept[GID]?.[mid(2)] && h1.length === 4 && h1.every((m) => m.freed && m.freed_file?.sha256) && h1[0].again_from?.name === 'bo' && h1[1].again_from === null && h1[1].kept !== true
+    && h1[0].get_again === null && h1[0].get_again_where === undefined && told() === 0,
+    `Free in a group here: 4 files, 15,000 bytes; the 4 messages stay as stubs (who sent each: bo asked, never me); nobody told (${JSON.stringify(h1[0])})`);
+  const s1 = (await Se.call('GET', `/api/storage/group?group=${GID}`)).body;
+  ok(s1.files === 0 && s1.freed === 4 && s1.messages === tr.messages, 'the group\'s row: no media left, 4 removed, its lines the same');
+  ok((await Se.call('POST', '/api/storage/free', { group: GID, contact: B, where: 'here' })).status === 400 && (await Se.call('POST', '/api/storage/free', { group: GID, where: 'everywhere' })).status === 400
+    && (await Se.call('POST', '/api/storage/delete', { group: GID, where: 'everywhere' })).status !== 200,
+    'a group: never "everywhere" (its messages are not deleted for the others); a group with a contact 400');
+
+  // Get again in a group, my devices first: the laptop holds beach.jpg (bo sent it to her directly too) → back, nobody told.
+  files.set('d1/files/beach.jpg', beach);
+  N1.page.record({ kind: 'in', did: B, name: 'bo', label: 'sigelo-file/0', text: 'file beach.jpg', file: { name: 'beach.jpg', size: 6000, sha256: P1, via: 'relay', transfer: null }, saved: 'd1/files/beach.jpg', iat: T0 - 40 });
+  const g1 = await Se.call('POST', '/api/storage/again', { group: GID, mid: mid(1) });
+  ok(g1.body.state === 'devices_asked' && (await hist(GID))[0].get_again === 'devices_asked' && dev[D1].some((m) => m.content?.typ === 'file-ask' && m.content.sha256 === P1), 'Get again in a group: devices_asked, the laptop asked (sha256 and name only)');
+  await round(N1, Se, Se);
+  const h2 = await hist(GID), back = await Se.call('GET', `/api/storage/data?group=${GID}&mid=${mid(1)}`);
+  ok(!h2[0].freed && h2[0].back === true && back.body.data === Buffer.from(beach).toString('base64') && told() === 0 && (await Se.call('GET', `/api/storage/group?group=${GID}`)).body.files === 1,
+    `from my devices: back in its group message (back, its bytes read by GET /api/storage/data), counted again; nobody told (${JSON.stringify(h2[0])})`);
+
+  // None of my devices holds cy's voice message: devices_none, then the contact step asks its sender (cy), who sends it.
+  await Se.call('POST', '/api/storage/again', { group: GID, mid: mid(3) });
+  await round(N1, Se);
+  ok((await hist(GID))[2].get_again === 'devices_none' && told() === 0, 'none of my devices: devices_none; still nobody asked');
+  const mineAsk = await Se.call('POST', '/api/storage/again', { group: GID, mid: mid(2), where: 'contact' });
+  ok(mineAsk.status === 409 && mineAsk.body.error.check === 'again_mine', 'my own message in a group: no contact step (409 again_mine)');
+  const c3 = await Se.call('POST', '/api/storage/again', { group: GID, mid: mid(3), where: 'contact' });
+  const ask3 = msg[C].find((m) => m.label === S.AGAIN_LABEL);
+  ok(c3.body.state === 'asked' && c3.body.from === 'cy' && ask3?.content.sha256 === V3 && ask3.content.name === 'v.ogg' && msg[B].length === 0 && (await hist(GID))[2].get_again === 'asked',
+    'the contact step asks the message\'s sender (cy), no other member; the stub says asked');
+  files.set('seat/files/v-again.ogg', voice);
+  msg[OP].push({ from: C, contact: 'cy', type: 'file', label: 'sigelo-file/0', name: 'v.ogg', size: 2000, sha256: V3, path: 'seat/files/v-again.ogg', iat: now() });
+  await round(Se);
+  ok((await hist(GID))[2].back === true && !(await hist(GID))[2].freed && !(await Se.call('GET', '/api/messages?contact=' + encodeURIComponent(C))).body.messages.some((m) => m.file?.sha256 === V3),
+    'cy sends it: back into the group\'s message, no new line in her chat with cy');
+
+  // bo's side: ana asks for the dog photo; his page holds his group copy and offers Send it; it goes by a transfer.
+  await Se.call('POST', '/api/storage/again', { group: GID, mid: mid(4) });
+  await round(N1, Se);
+  await Se.call('POST', '/api/storage/again', { group: GID, mid: mid(4), where: 'contact' });
+  await round(Bo);
+  const card = (await Bo.call('GET', `/api/messages?contact=${encodeURIComponent(OP)}`)).body.messages.find((m) => m.again);
+  ok(card?.again.sha256 === P4 && card.again.have === true, `bo's page: the request a card in his chat with ana, his group copy found (have) (${JSON.stringify(card?.again)})`);
+  const ans = await Bo.call('POST', '/api/storage/again/answer', { contact: OP, n: card.n, send: true });
+  ok(ans.body.state === 'sent' && Bo.sent.some((x) => x.to === OP && x.src.doc === 'doc-dog'), 'bo sends it: a transfer from his kept copy of the group message');
+  files.set('seat/files/dog-again.jpg', dog);
+  msg[OP].push({ from: B, contact: 'bo', type: 'file', label: 'sigelo-file/0', name: 'dog.jpg', size: 4000, sha256: P4, path: 'seat/files/dog-again.jpg', transfer: 'tx9', iat: now() });
+  await round(Se);
+  ok((await hist(GID))[3].back === true, 'it comes back into the group message');
+
+  // The home group: freed here (its parts let go), back from bo by the relay lane into the log's parts.
+  const fh = await Se.call('POST', '/api/storage/free', { group: HG, where: 'here' });
+  const hh = (await hist(HG))[0];
+  ok(fh.body.files === 1 && fh.body.freed === map.length && !files.has(`seat.groups2.blobs/${HG}.${pm[0]}`) && hh.freed && hh.file?.name === 'map.pdf' && hh.again_from?.name === 'bo'
+    && G2.filesHeld({ carrier: { platform }, file: homeFile, group: HG }).length === 0, `a home group: its file's parts let go, the message a stub (${JSON.stringify(hh)})`);
+  await Se.call('POST', '/api/storage/again', { group: HG, mid: H1 });
+  await round(N1, Se);
+  await Se.call('POST', '/api/storage/again', { group: HG, mid: H1, where: 'contact' });
+  files.set('seat/files/map-again.pdf', map);
+  msg[OP].push({ from: B, contact: 'bo', type: 'file', label: 'sigelo-file/0', name: 'map.pdf', size: map.length, sha256: mapSha, path: 'seat/files/map-again.pdf', iat: now() });
+  await round(Se);
+  const hb = (await hist(HG))[0], got = G2.fileOf({ carrier: { platform }, file: homeFile, group: HG, mid: H1 });
+  ok(!hb.freed && hex(got.bytes) === mapSha && !files.has('seat/files/map-again.pdf'), 'back: its parts written again (the chat opens it as before), the received copy let go');
+
+  // On all my devices, from the laptop: a storage/free {group} record to the seat, which frees its group's media.
+  dev[OP].length = 0;
+  const fa = await N1.call('POST', '/api/storage/free', { group: GID, where: 'all' });
+  const rr = Object.entries(N1.records().records).find(([k, r]) => k.startsWith('storage/free/') && r.val.group === GID);
+  ok(fa.status === 200 && fa.body.files === 0 && rr && rr[1].val.msgs === false && dev[OP].some((m) => m.content?.typ === 'sync' && m.content.records.some((r) => r.val?.group === GID)),
+    `the laptop (no group media here): Free on all my devices sends a storage/free {group} record (${JSON.stringify(rr?.[1].val)})`);
+  Se.page.applyBack({ contacts: [], tags: {}, reads: {}, settings: {}, storage: { [rr[0]]: rr[1].val } });
+  await Se.page.serial(async () => {}); await Se.page.serial(async () => {});
+  ok((await hist(GID)).every((m) => m.freed) && (await Se.call('GET', `/api/storage/group?group=${GID}`)).body.files === 0 && !(await Se.call('GET', `/api/storage/data?group=${GID}&mid=${mid(1)}`)).body.data,
+    'the seat applies it: every copy in the group freed again (the ones back too), stubs again');
+  ok(JSON.parse(Se.data.t).storage.frees[rr[0].slice(13)]?.group === GID, 'the seat projects that free to its other devices');
+  // The sweep covers groups: a group kept 7 days loses media older than that, by its own rule.
+  const old = new Uint8Array(100), oSha = hex(old);
+  files.set('seat/files/old.jpg', old);
+  trip.items.push({ mid: mid(5), from: B, name: 'bo', role: 'human', content: { text: 'Photo' }, photo: ph(oSha, 100, 'old.jpg'), received: T0 - 9 * DAY, iat: T0 - 9 * DAY });
+  seatTl.in.push({ id: 't5', from: B, group: GID, sha256: oSha, state: 'done', saved: 'seat/files/old.jpg', size: 100, name: 'old.jpg' });
+  await Se.call('POST', '/api/storage/keep', { group: GID, keep: 7 });
+  await Se.page.serial(async () => {}); await Se.page.serial(async () => {});
+  ok(!files.has('seat/files/old.jpg') && (await hist(GID))[4].freed, 'the sweep: a group\'s media past its own days freed (a stub stays)');
+
+  // A copy past 8 MiB, between my devices, in pieces: the laptop's to the seat, and the seat's to the laptop.
+  msg[B].length = 0; msg[C].length = 0;
+  const big = new Uint8Array(12 * MIB).map((_, i) => (i * 7) % 256), bSha = hex(big);
+  files.set('d1/files/big.mov', big);
+  N1.page.record({ kind: 'in', did: B, name: 'bo', label: 'sigelo-file/0', text: 'file big.mov', file: { name: 'big.mov', size: big.length, sha256: bSha, via: 'relay', transfer: null }, saved: 'd1/files/big.mov', iat: T0 - 3 });
+  Se.page.record({ kind: 'in', did: B, name: 'bo', label: 'sigelo-file/0', text: 'file big.mov', file: { name: 'big.mov', size: big.length, sha256: bSha, via: 'relay', transfer: null }, freed: T0, iat: T0 - 3 });
+  const bstub = (await Se.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.file?.sha256 === bSha);
+  await Se.call('POST', '/api/storage/again', { contact: B, n: bstub.n });
+  await round(N1);
+  const pieces = shipped.filter((m) => m.to === OP && MI.pieceOf(m.name)?.sha256 === bSha);
+  ok(pieces.length === 2 && pieces.every((m) => m.size <= 8 * MIB), `12 MiB: two sigelo-file/0 pieces of at most 8 MiB (${pieces.map((m) => `${m.name.slice(-4)}:${m.size}`).join(', ')})`);
+  await round(Se);
+  const bback = (await Se.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.file?.sha256 === bSha);
+  const bdata = await Se.call('GET', `/api/files/data?n=${bback.n}`);
+  ok(!bback.freed && hex(Buffer.from(bdata.body.data ?? '', 'base64')) === bSha && ![...files.keys()].some((k) => MI.pieceOf(k.split('-').slice(1).join('-')) !== null) && told() === 0,
+    'put together on the seat: the whole sha256 checked, back in its message, the pieces let go, nobody told');
+  N1.page.record({ kind: 'in', did: B, name: 'bo', label: 'sigelo-file/0', text: 'file big2.mov', file: { name: 'big2.mov', size: big.length, sha256: bSha, via: 'relay', transfer: null }, freed: T0, iat: T0 - 2 });
+  const nstub = (await N1.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.file?.name === 'big2.mov');
+  await N1.call('POST', '/api/storage/again', { contact: B, n: nstub.n });
+  await round(Se, N1);
+  const nback = (await N1.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.file?.name === 'big2.mov');
+  ok(nback && !nback.freed && hex(Buffer.from((await N1.call('GET', `/api/files/data?n=${nback.n}`)).body.data ?? '', 'base64')) === bSha, 'and the seat\'s copy to the laptop: in pieces, put together there');
+  // A piece from a device for nothing asked, or another's: dropped, never a chat line.
+  const lines0 = (await Se.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.length;
+  files.set('seat/files/stray', new Uint8Array(3));
+  msg[OP].push({ from: D1, contact: 'd1', type: 'file', label: 'sigelo-file/0', name: MI.pieceName('9'.repeat(64), 1, 2), size: 3, sha256: hex(new Uint8Array(3)), path: 'seat/files/stray', iat: now() });
+  await round(Se);
+  ok(!files.has('seat/files/stray') && (await Se.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.length === lines0, 'a piece nobody asked for: dropped, no line');
+
+  // A standby's contact step through the seat: it asks the seat, which sends bo the request; his copy comes back to it.
+  const q = new Uint8Array([5, 4, 3, 2, 1]), qSha = hex(q);
+  N1.page.record({ kind: 'in', did: B, name: 'bo', label: 'sigelo-file/0', text: 'file q.pdf', file: { name: 'q.pdf', size: 5, sha256: qSha, via: 'relay', transfer: null }, freed: T0, iat: T0 - 1 });
+  const qs = (await N1.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.file?.sha256 === qSha);
+  msg[B].length = 0; devlog.length = 0;
+  const qa = await N1.call('POST', '/api/storage/again', { contact: B, n: qs.n, where: 'contact' });
+  const fask = devlog.find((m) => m.to === OP && m.content?.typ === 'file-ask');
+  ok(qa.status === 200 && qa.body.state === 'asked' && qa.body.from === 'bo' && fask?.content.ask === B && fask.content.sha256 === qSha && msg[B].length === 0,
+    `the laptop's "Ask bo": to the seat (file-ask {sha256, name, ask}), nothing to bo from the laptop (${JSON.stringify(fask?.content)})`);
+  await round(Se);
+  const toBo = msg[B].filter((m) => m.label === S.AGAIN_LABEL), verdict = devlog.find((m) => m.to === D1 && m.content?.typ === 'file-have');
+  ok(toBo.length === 1 && toBo[0].from === OP && toBo[0].content.sha256 === qSha && verdict?.content.contact === 'asked', 'the seat sends bo the request as ana; the laptop told it went (contact: asked)');
+  await round(N1);
+  ok((await N1.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.n === qs.n).get_again === 'asked', 'the laptop\'s stub: asked');
+  files.set('seat/files/q-again.pdf', q);
+  msg[OP].push({ from: B, contact: 'bo', type: 'file', label: 'sigelo-file/0', name: 'q.pdf', size: 5, sha256: qSha, path: 'seat/files/q-again.pdf', transfer: 'tx7', iat: now() });
+  await round(Se, N1);
+  const qb = (await N1.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.n === qs.n);
+  ok(qb && !qb.freed && (await N1.call('GET', `/api/files/data?n=${qb.n}`)).body.data === Buffer.from(q).toString('base64') && !files.has('seat/files/q-again.pdf')
+    && !(await Se.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.some((m) => m.file?.sha256 === qSha),
+    'bo sends it: on to the laptop, back in its message there; the seat keeps no copy and files no line');
+  // bo has none: his answer goes back to the laptop as none.
+  const r0 = new Uint8Array([7]), rSha = hex(r0);
+  N1.page.record({ kind: 'in', did: B, name: 'bo', label: 'sigelo-file/0', text: 'file r.pdf', file: { name: 'r.pdf', size: 1, sha256: rSha, via: 'relay', transfer: null }, freed: T0, iat: T0 });
+  const rs = (await N1.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.file?.sha256 === rSha);
+  await N1.call('POST', '/api/storage/again', { contact: B, n: rs.n, where: 'contact' });
+  await round(Se);
+  msg[OP].push({ from: B, name: 'bo', label: S.AGAIN_LABEL, content: { do: 'none', sha256: rSha }, iat: now() });
+  await round(Se, N1);
+  ok((await N1.call('GET', `/api/messages?contact=${encodeURIComponent(B)}`)).body.messages.find((m) => m.n === rs.n).get_again === 'none', 'bo has no copy: "none" relayed to the laptop\'s stub');
+  // A standby naming someone who is no contact of the seat: none at once.
+  devlog.length = 0;
+  dev[OP].push({ from: D1, label: 'sigelo-device/1', content: MI.fileAsk('8'.repeat(64), 'x', { ask: 'did:sigelo:zNobodyXyz11' }) }); evs[OP]({ type: 'device' });
+  await round(Se);
+  ok(devlog.some((m) => m.to === D1 && m.content?.typ === 'file-have' && m.content.contact === 'none') && !msg[B].some((m) => m.content?.sha256 === '8'.repeat(64)), 'a relayed ask for someone not a contact: none, nothing sent');
 }
 
 for (const f of fails) console.log('FAIL ' + f);

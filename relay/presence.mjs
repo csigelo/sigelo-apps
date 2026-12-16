@@ -21,19 +21,22 @@
 //               say it after.
 //
 // Allowances: none of the message quotas. A marker is counted against a fixed size only: at most
-// MARKER_BYTES each, PER_ACCOUNT topics per identity (an agent's contacts), MARKERS on the relay;
-// past the last two a new topic is refused presence_full (the markers held keep working). Each
+// MARKER_BYTES each, PER_ACCOUNT topics per identity (an agent's contacts), PER_NETWORK topics made
+// from one /24 or /48 (auth.mjs prefixOf: a hundred identities on one network filled the relay's
+// MARKERS for everyone), MARKERS on the relay; past any of them a new topic is refused presence_full
+// (the markers held keep working). Each
 // publish and each topic subscribed draws on the rate brake as any other (allowance.mjs RATE), and
 // owning a topic needs the standing a claim needs (policy.sender: proof of work). Memory only: a
 // restart forgets every marker (readers see none until each writer connects again, which a started
 // carrier does at once). An offline marker is kept KEEP seconds, then swept.
 export const PRESENCE = /^p\/[0-9a-f]{32}$/, PRESENCE_WILL = '$sigelo/presence';
-export const MARKER_BYTES = 512, PER_ACCOUNT = 1024, MARKERS = 100000, KEEP = 30 * 86400;
+export const MARKER_BYTES = 512, PER_ACCOUNT = 1024, PER_NETWORK = 8192, MARKERS = 100000, KEEP = 30 * 86400;
 
 // clock() → unix seconds. publish(packet): to the subscribed readers now (the broker's). policy:
 // mailbox.mjs's (sender only).
-export function presence({ clock, publish, policy = {} }) {
-  const markers = new Map();   // topic → { account, payload, offline: unix seconds | null }
+export function presence({ clock, publish, policy = {}, perNetwork = PER_NETWORK }) {
+  const markers = new Map();   // topic → { account, prefix, payload, offline: unix seconds | null }
+  const byNetwork = new Map(); // prefix → topics made from it
   const owned = new Map();     // account → Set of its topics
   const watching = new Map();  // account → the client whose CONNECT set the presence will, the latest
 
@@ -41,6 +44,8 @@ export function presence({ clock, publish, policy = {} }) {
     const m = markers.get(topic);
     if (!m) return;
     markers.delete(topic);
+    const k = (byNetwork.get(m.prefix) ?? 1) - 1;
+    if (k > 0) byNetwork.set(m.prefix, k); else byNetwork.delete(m.prefix);
     const s = owned.get(m.account);
     s?.delete(topic);
     if (s?.size === 0) owned.delete(m.account);
@@ -60,10 +65,12 @@ export function presence({ clock, publish, policy = {} }) {
       if (p) return p;
       const mine = owned.get(session.account) ?? new Set();
       if (mine.size >= PER_ACCOUNT) return { code: 'presence_full', detail: `this identity holds ${PER_ACCOUNT} presence topics, the most there are: clear one (an empty publish)` };
+      if ((byNetwork.get(session.prefix) ?? 0) >= perNetwork) return { code: 'presence_full', detail: `this network holds ${perNetwork} presence topics on this relay, the most there are` };
       if (markers.size >= MARKERS) return { code: 'presence_full', detail: 'this relay holds no more presence topics now' };
       mine.add(topic); owned.set(session.account, mine);
+      byNetwork.set(session.prefix, (byNetwork.get(session.prefix) ?? 0) + 1);
     }
-    markers.set(topic, { account: session.account, payload: Buffer.from(packet.payload), offline: null });
+    markers.set(topic, { account: session.account, prefix: m ? m.prefix : session.prefix, payload: Buffer.from(packet.payload), offline: null });
     return null;
   }
 
@@ -79,7 +86,7 @@ export function presence({ clock, publish, policy = {} }) {
     watching.delete(account);
     const at = clock(), payload = Buffer.from(JSON.stringify({ presence: 'offline', at }));
     for (const topic of owned.get(account) ?? []) {
-      markers.set(topic, { account, payload, offline: at });
+      markers.set(topic, { ...markers.get(topic), payload, offline: at });
       publish({ cmd: 'publish', topic, payload, qos: 0, retain: false });
     }
   }

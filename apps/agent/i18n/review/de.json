@@ -3148,20 +3148,6 @@
    "why": [
     "placeholder: {what} is a listing title or a seller name as typed (any language); a button label for screen readers."
    ]
-  },
-  {
-   "key": "Retired",
-   "draft": "Stillgelegt",
-   "why": [
-    "drafter: „Retired“ (no longer needed, its identity kept for reuse) as „Stillgelegt“; it must read apart from „Widerrufen“ (Revoked: compromised). Same for Retire {name}, Retired {v}, Retired ({length})."
-   ]
-  },
-  {
-   "key": " · contacts kept",
-   "draft": " · Kontakte aufbewahrt",
-   "why": [
-    "piece: ui.js joins it after „Stillgelegt {v}“ on one line"
-   ]
   }
  ]
 }

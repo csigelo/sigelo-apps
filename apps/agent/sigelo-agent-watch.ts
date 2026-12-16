@@ -50,7 +50,8 @@
  * CLI `group` verbs, MCP sigelo_group and sigelo_send beside it, run on this session). New items are handed on by the
  * sender: the operator or an own contact → as own messages (spool or --on-message, SIGELO_TYPE group, SIGELO_GROUP);
  * anyone else (a friend, a member who is no contact) → --on-notice {type: "group", group, from, name, tier, count,
- * home} and left for inbox; quiet → nothing. Each new one also goes to o.home (host --others data: a data turn).
+ * home} and left for inbox; quiet → nothing. Under a host (o.inbound) group messages of both kinds go to it instead, every
+ * sender's but a quiet contact's: what it takes leaves the files' unread (sigelo-agent-host.ts groupIn).
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -96,9 +97,17 @@ export interface WatchContact { name: string; did: string; current_did?: string;
   hosted_peer?: boolean; kind_peer?: string | null;
   /** Its app folds a hosted agent's progress lines (its receipts said fold: true): progress goes live. */
   fold_peer?: boolean;
+  /** Its app reads progress step records (its receipts said steps: 1; carrier.mjs steps_peer): outcomes, agents, plans. */
+  steps_peer?: boolean;
+  /** Its app knows topics (its receipts said topics: 1; carrier.mjs topic_peer): a hosted agent's topics reach it. */
+  topic_peer?: boolean;
   kin?: { operator: string; exp: number } | null; link?: { id: string; purpose: string; linked_by: string; expires: number | null; kind?: string; note?: string } | null }
 /** An own message offered to a router (sigelo-agent-host.ts): its id, sender, sender's name, text or file. */
 export type Routed = Item & { id: string; sender: string };
+/** A group message for the host (WatchOptions.inbound): key `<gid>.<mid>` (a home group's: homeKey's), v 1 a group of contacts
+ *  (group.mjs), 2 a home group (group2.mjs); tier: the sender's (own, friend, member: a home member who is no contact); name: the
+ *  contact store's, else the one it gave itself; foreign: a group of contacts made by no one of the operator's (group.mjs). */
+export interface GroupInbound { key: string; v: 1 | 2; tier: string; name: string; contact: boolean; foreign: boolean; item: GroupItem | HomeItem }
 export interface WatchOptions {
   identity: string; onMessage?: string; onNotice?: string; onPairing?: string; quiet?: boolean;
   /** Seconds a hook may run before it is stopped (default HOOK_MS / 1000); 0: no limit. */
@@ -114,12 +123,15 @@ export interface WatchOptions {
   syncMs?: number;
   /** An own direct message, before --spool or --on-message: true takes it (handled there), false leaves it to them. */
   route?: (m: Routed) => boolean | Promise<boolean>;
-  /** An own contact's group message just spooled (--spool), before told (sigelo-agent-host.ts --others data). */
-  group?: (i: GroupItem) => void;
-  /** Each new home-group item (a message, a poll, its end), once per run, whoever sent it (sigelo-agent-host.ts --others data). */
-  home?: (i: HomeItem) => void;
+  /** The host's group inbox (sigelo-agent-host.ts groupIn): each poll, the group messages waiting in the groups files (a group of
+   *  contacts and home groups; every sender but a quiet contact; oldest first, the ones a host down left there too). It returns the
+   *  keys it took (given to the session, or not wanted by the group's setting): those leave the files' unread, never offered again;
+   *  the rest are offered at the next poll. Given: group messages are never spooled, hooked or told (the turn is the agent's). */
+  inbound?: (items: GroupInbound[]) => Set<string>;
+  /** A friend's direct message (tier friend), before its notice: true takes it (the host gave it to its session as data). */
+  friend?: (m: Routed) => boolean | Promise<boolean>;
   /** Told when a message waits for someone else to read: spooled (own, not routed), or a friend's in the inbox. */
-  told?: (t: { name: string; where: 'spool' | 'inbox'; count?: number }) => void;
+  told?: (t: { name: string; where: 'spool' | 'inbox'; count?: number; id?: string }) => void;
   /** After each link round (links filed, ended, or none): the host's link notices (sigelo-agent-host.ts linkNotices). */
   links?: () => void;
   /** A contact request from a home group, filed in the requests (market.mjs takeGroup): the host tells its operator; nothing accepts it. */
@@ -134,8 +146,9 @@ export interface Watch {
   contacts(): WatchContact[]; send(to: string, text: string | Record<string, unknown>, label?: string): Promise<{ status: string; detail?: string }>;
   /** Read marks on the watcher's session (carrier.mjs read): the senders of these items get a seen receipt, once per message. */
   read(items: unknown[]): Promise<void>;
-  /** A busy mark on the watcher's session (carrier.mjs busy; n: agents running): skipped for a contact that never said it reads them. */
-  busy(to: string, on: boolean, n?: number): Promise<{ status: string }>;
+  /** A busy mark on the watcher's session (carrier.mjs busy; n: agents running): skipped for a contact that never said it reads them.
+   *  topic: the topic whose session runs (sigelo-agent-topics.ts), a member of the mark's body (design/topics.md §3). */
+  busy(to: string, on: boolean, n?: number, topic?: string): Promise<{ status: string }>;
 }
 
 // The same stored message: by its id; an item kept by an earlier version has none, and its sender,
@@ -252,7 +265,10 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     const pushes = o.onMessage !== undefined || spool !== null;
     // Handled one at a time, in order of arrival.
     let queue: Promise<unknown> = Promise.resolve();
-    const later = (fn: () => Promise<unknown> | unknown): void => { queue = queue.then(fn).catch((e) => note(`${who}: ${(e as Error).message}`)); };
+    // Once close() began no round is queued (closed, below): one queued then ran after its `await queue`, on the stopped
+    // carrier, and wrote this identity's carrier file again after an old seat's park (#21, seen under load). What it would
+    // have read stays for the next start; the rounds queued before close() are awaited there.
+    const later = (fn: () => Promise<unknown> | unknown): void => { if (closed) return; queue = queue.then(fn).catch((e) => note(`${who}: ${(e as Error).message}`)); };
 
     let carrier: Car;
     // closed: close() began. From then on nothing here dials the relay: a send on the stopped carrier would log in a
@@ -270,6 +286,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       } catch (e) { note(`${who}: read marks: ${(e as Error).message}`); }
     };
     const tierOf = (m: Item): Item | undefined => carrier.peek().find((x) => same(x, m));
+    const friendSaid = new Set<string>();
     async function onMessage(m: Item): Promise<void> {
       const kept = tierOf(m);
       if (!kept) return;                          // taken already (an inbox beside us)
@@ -291,7 +308,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
           const f = spooled(msgId, item);
           if (f === null) return;
           say(`own ${name}: ${msgId} → ${f} (answer: sigelo-agent reply --to ${msgId} <text>)`);
-          o.told?.({ name: String(name), where: 'spool' });
+          o.told?.({ name: String(name), where: 'spool', id: msgId });
         } else {
           const env = { ...base, SIGELO_TYPE: m.type === 'file' ? 'file' : 'message', SIGELO_FROM: m.from, SIGELO_NAME: String(name), SIGELO_TIER: tier, SIGELO_MSG_ID: msgId, ...(m.path !== undefined && { SIGELO_PATH: m.path }), ...(hosted && { SIGELO_HOSTED: '1' }) };
           if (!(await run(o.onMessage!, item, env))) return;
@@ -300,6 +317,15 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         // A hook that took it read it (0.1.19): the read mark, by code. A spooled one: when a reader takes it (inbox, MCP, host).
         if (spool === null) await mark([item]);
         return;
+      }
+      // A friend's message a host gave its session as data (host --others data): taken, no notice; else it stays for inbox.
+      if (tier === 'friend' && o.friend !== undefined) {
+        const msgId = lib.messageId(kept);
+        if (await o.friend({ ...kept, id: msgId, sender: String(name) } as Routed)) { let one = true; carrier.take((x) => { if (!one || !same(x, kept)) return false; one = false; return true; }); return; }
+        // Offered again each round until taken: its notice once.
+        if (friendSaid.has(msgId)) return;
+        if (friendSaid.size > 1000) friendSaid.clear();
+        friendSaid.add(msgId);
       }
       if (tier === 'friend') notice(m.from, String(name));
     }
@@ -394,7 +420,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
             const f = spooled(item.id, item);
             if (f === null) return;
             say(`own ${item.name}: ${item.id} → ${f} (answer: sigelo-agent reply --to ${item.id} <text>; it goes through the seat)`);
-            o.told?.({ name: item.name, where: 'spool' });
+            o.told?.({ name: item.name, where: 'spool', id: item.id });
           } else {
             const env = { ...sbBase, SIGELO_TYPE: item.type, SIGELO_FROM: item.from, SIGELO_NAME: item.name, SIGELO_TIER: 'own', SIGELO_MSG_ID: item.id };
             if (!(await run(o.onMessage!, item, env))) return;
@@ -424,6 +450,14 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       const GR = await import('./sigelo-agent-group.ts');
       await GR.groupRound(carrier, path, { messages: [], events: [], dropped: {} }, { tiers: [], said: say });
       const G = await contactModule<GroupLib>('group'), file = G.groupsPath(path);
+      // A host (o.inbound): every sender's but a quiet one's, waiting in the file, its answer taken out; nothing spooled or told.
+      if (o.inbound !== undefined) {
+        const all = G.unread({ carrier, file }).filter((i) => i.tier !== 'quiet');
+        if (all.length === 0) return;
+        const took = o.inbound(all.map((i) => ({ key: `${i.group.gid}.${i.mid}`, v: 1, tier: i.tier, name: i.name, contact: i.contact, foreign: i.foreign, item: i })));
+        if (took.size > 0) G.unread({ carrier, file, pick: (x) => took.has(`${x.group.gid}.${x.mid}`) });
+        return;
+      }
       const fresh = G.unread({ carrier, file }).filter((i) => !pushed.has(`${i.group.gid}.${i.mid}`));
       const friends = new Map<string, { group: GroupItem['group']; from: string; name: string; count: number }>();
       for (const i of fresh) {
@@ -434,7 +468,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
           const env = { ...base, SIGELO_TYPE: 'group', SIGELO_FROM: i.from, SIGELO_NAME: i.name, SIGELO_TIER: i.tier, SIGELO_GROUP: i.group.gid, SIGELO_MSG_ID: gm };
           // Taken once handed on; a hook that failed or was stopped: offered again next round.
           const f = spool !== null ? spooled(gm, { ...i, id: gm }) : null;
-          if (spool !== null && f !== null) { say(`own ${i.name} in ${i.group.name}: ${gm} → ${f} (answer in the group: sigelo-agent group send)`); o.group?.(i); o.told?.({ name: `${i.name} in ${i.group.name}`, where: 'spool' }); }
+          if (spool !== null && f !== null) { say(`own ${i.name} in ${i.group.name}: ${gm} → ${f} (answer in the group: sigelo-agent group send)`); o.told?.({ name: `${i.name} in ${i.group.name}`, where: 'spool' }); }
           if (spool !== null ? f !== null : await run(o.onMessage!, { ...i, id: gm }, env)) G.unread({ carrier, file, pick: (x) => x.group.gid === i.group.gid && x.mid === i.mid });
           else pushed.delete(gm);
         } else if (i.tier === 'friend') {
@@ -450,7 +484,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     // Home groups: a sync on this session (the log, door requests with auto links approved, renewals: an admin's duties,
     // group2.mjs duties), the items left in the groups file (take: false), then each new one handed on by its sender:
     // the operator or an own contact → as an own message (spooled or --on-message; taken once handed on); a friend or a
-    // member who is no contact → --on-notice (no content), left for inbox; quiet → nothing. o.home sees each new one once.
+    // member who is no contact → --on-notice (no content), left for inbox; quiet → nothing. A host: o.inbound instead.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const HG = await contactModule<Record<string, (x: any) => unknown>>('group2'), homeFile = HG['groups2Path']!(path) as string;
     const homesOf = (): string[] => HG['homes']!({ carrier: null, file: homeFile }) as string[];
@@ -470,6 +504,19 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         const waiting: HomeItem[] = [];
         HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => { waiting.push(x); return false; } });
         const contacts = carrier.contacts().contacts;
+        // A host (o.inbound): each waiting one but a quiet contact's and reactions, its answer taken out; nothing spooled or told.
+        if (o.inbound !== undefined) {
+          const give: GroupInbound[] = [];
+          for (const i of waiting) {
+            if (i.typ === 'reactions') continue;
+            const c = contacts.find((x) => !x.revoked && (x.did === i.from || x.current_did === i.from || x.chain.includes(i.from)));
+            const tier = i.operator ? 'own' : c ? (c.tier ?? 'friend') : 'member';
+            if (tier !== 'quiet') give.push({ key: homeKey(i), v: 2, tier, name: c?.name ?? i.name, contact: c !== undefined, foreign: false, item: { ...i, name: c?.name ?? i.name } });
+          }
+          const took = give.length > 0 ? o.inbound(give) : new Set<string>();
+          if (took.size > 0) HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => took.has(homeKey(x)) });
+          return;
+        }
         const others = new Map<string, { group: HomeItem['group']; from: string; name: string; tier: string; count: number; home: string }>();
         for (const i of waiting) {
           const k = homeKey(i);
@@ -477,7 +524,6 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
           homePushed.add(k);
           const c = contacts.find((x) => !x.revoked && (x.did === i.from || x.current_did === i.from || x.chain.includes(i.from)));
           const tier = i.operator ? 'own' : c ? (c.tier ?? 'friend') : 'member', name = c?.name ?? i.name, gm = `${i.group.gid}.${i.mid}`;
-          if (tier !== 'quiet') o.home?.({ ...i, name });
           if (tier === 'own') {
             if (!pushes) { say(`own ${name} in ${i.group.name} (home group at ${i.home}): ${textOf(i as unknown as Item)}`); continue; }
             const item = { ...i, id: gm, tier };
@@ -617,8 +663,9 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     groupTurn();
     homeTurn();
     // Each round: an own message a hook left unread (it failed, or was stopped) is offered again.
-    const again = (): void => { if (pushes) for (const m of carrier.peek()) if (m.tier === 'own' && !dealLabels.has(String((m as { label?: string }).label))) offer(m); };
-    const timer = setInterval(() => { carrier.sync().then(() => { again(); askRound(); linkRound(); deviceTurn(); groupTurn(); homeTurn(); void engine?.kick(); }, () => {}); }, o.syncMs ?? SYNC_MS);
+    // A host's friend hook (o.friend): a friend's message it did not take (its session down, its queue full) is offered again too.
+    const again = (): void => { if (pushes) for (const m of carrier.peek()) if ((m.tier === 'own' || (m.tier === 'friend' && o.friend !== undefined)) && !dealLabels.has(String((m as { label?: string }).label))) offer(m); };
+    const timer = setInterval(() => { carrier.sync().then(() => { if (closed) return; again(); askRound(); linkRound(); deviceTurn(); groupTurn(); homeTurn(); void engine?.kick(); }, () => {}); }, o.syncMs ?? SYNC_MS);
     // Deals: the Stripe poll (30 s), escrow (60 s), deadlines (settle.mjs tick).
     const dealTimer = setInterval(() => later(() => deals.tick()), DEAL_TICK_MS);
     dealTimer.unref();
@@ -632,7 +679,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     }, HOME_JOIN_MS);
     joinTimer.unref();
     // A CLI or MCP send beside us queued something: send it now.
-    const kicks = kickPath(path), onKick = (): void => { void engine?.kick(); askRound(); carrier.sync().then(() => { linkRound(); groupTurn(); if (standby) deviceTurn(); }, () => {}); };
+    const kicks = kickPath(path), onKick = (): void => { void engine?.kick(); askRound(); carrier.sync().then(() => { if (closed) return; linkRound(); groupTurn(); if (standby) deviceTurn(); }, () => {}); };
     watchFile(kicks, { interval: KICK_MS, persistent: false }, onKick);
     watchFile(path, { interval: RELOAD_MS, persistent: false }, reload);
     // A standby node's contacts: the seat's, as records (no keys); its sends: through the seat.
@@ -643,8 +690,15 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         return Object.entries(st.records).filter(([k, r]) => k.startsWith('contact/') && r.del !== true && r.val).map(([k, r]) => SBM!.contactOfRecord(k.slice(8), r.val));
       } catch { return []; }
     };
+    // A topic's busy mark (carrier.mjs busy() names none): the same body with `topic`, sent as busy() sends it (BUSY_SEND, expires).
+    const busyIn = async (to: string, on: boolean, n: number, topic: string): Promise<{ status: string }> => {
+      const L = lib as unknown as { BUSY_LABEL: string; BUSY_SEND: symbol; BUSY_TTL_S: number }, c = carrier.contacts().contacts.find((x) => x.did === to || x.chain.includes(to)) as { busy_peer?: boolean } | undefined;
+      if (c?.busy_peer !== true || !/^[a-z2-7]{6}$/.test(topic)) return { status: 'skipped' };
+      const car = carrier as unknown as { send(to: string, c: unknown, o: object): Promise<{ status: string }>; clock(): number };
+      return car.send(to, { busy: on, ...(on && Number.isSafeInteger(n) && n > 1 && { n: Math.min(n, 99) }), topic }, { label: L.BUSY_LABEL, internal: L.BUSY_SEND, expires: car.clock() + L.BUSY_TTL_S });
+    };
     const standbySend = async (to: string, text: string | Record<string, unknown>, label: string): Promise<{ status: string; detail?: string }> => {
-      if (typeof text !== 'string' || !/^(|reply|re\/[0-9a-f]{16}\/[sr])$/.test(label)) return { status: 'refused', detail: 'a standby node sends text through the seat; settings and events are the seat\'s' };
+      if (typeof text !== 'string' || !/^(|reply|re\/[0-9a-f]{16}\/[sr])(#[a-z2-7]{6})?$/.test(label)) return { status: 'refused', detail: 'a standby node sends text through the seat; settings and events are the seat\'s' };
       const c = standbyContacts().find((x) => x.did === to || x.chain.includes(to));
       try {
         const r = await DV.seatSend(carrier, path, { to: c?.did ?? to, name: c?.name ?? to, content: text, label });
@@ -659,7 +713,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       send: (to, text, label = '') => (standby ? standbySend(to, text, label) : carrier.send(to, text, { label, local: closed })),
       read: standby ? async () => {} : mark,
       // A busy mark once closed: moot (no turn runs here any more), never sent.
-      busy: async (to, on, n) => (closed || standby ? { status: 'skipped' } : carrier.busy(to, on, { n })),
+      busy: async (to, on, n, topic) => (closed || standby ? { status: 'skipped' } : topic === undefined ? carrier.busy(to, on, { n }) : busyIn(to, on, n ?? 1, topic)),
       idle: async () => { await new Promise((r) => setTimeout(r, NOTICE_MS + 50)); await queue; },
       async close() {
         if (closed) return;
@@ -672,6 +726,8 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         rmSync(kicks, { force: true });
         if (noticeTimer) clearTimeout(noticeTimer);
         try { await engine?.close(); await carrier.stop(); await queue; } finally { release(); }
+        // An old seat (agent seats): what it took up to the carrier's stop goes to the new seat now, never read while it ran.
+        if (!standby) { try { await DV.handOverLeft(path, note); } catch (e) { note(`${who}: handover: ${(e as Error).message}; again at the next start`); } }
       },
     };
   } catch (e) { release(); throw e; }

@@ -9,6 +9,11 @@
 // The messages (content of a TRANSFER_LABEL message; id: 32 hex digits, one per file offered):
 //   manifest  sender → receiver   {typ, id, name, size, sha256 (the file), chunk, chunks, list (SHA-256 of the chunk hashes), exp, key?}
 //             key (sigelo-transfer/1): 32 random bytes, 64 hex; only to a contact known to take it (below)
+//             topic (design/topics.md): the chat topic the file was sent in (6 of a-z2-7), its bubble lands there; only to a
+//             contact whose app knows topics (topic_peer: an older receiver refuses the unknown member), absent: General
+//             caption (photo.mjs checkCaption): the text sent with the file, one message with it; only to a contact whose
+//             receipts said caption: 1 (caption_peer: an older receiver refuses the unknown member; page.mjs sends it the
+//             text as a reply to the file instead)
 //   offer     receiver → sender   {typ, id, attempt, sdp (null: no direct path from this side), tor: {serve, connect}, via?: "tor"}
 //   answer    sender → receiver   {typ, id, attempt, sdp, tor}
 //   onion     the side that serves {typ, id, attempt, onion (56 base32), port, auth (x25519 client key, base64, or null), token (64 hex)}
@@ -45,6 +50,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, hexToBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { fail } from './kdf.mjs';
+import { checkCaption } from './photo.mjs';
 
 export const TRANSFER_LABEL = 'sigelo-transfer/0';
 export const CHUNK = 1 << 20, MAX_SIZE = 16 * 2 ** 30, MAX_CHUNKS = MAX_SIZE / CHUNK;
@@ -81,11 +87,11 @@ export const sha256Hex = (b) => hex(sha256(b));
 // ---------------------------------------------------------------- the messages
 
 /** A manifest for a file whose chunk hashes are known (key: 64 hex, sigelo-transfer/1; null: /0). → the message content. */
-export function manifest({ id = newId(), name, size, sha256: whole, hashes, now, h = sha256, key = null }) {
+export function manifest({ id = newId(), name, size, sha256: whole, hashes, now, h = sha256, key = null, topic = null, caption = null }) {
   if (!int(size, 0, MAX_SIZE)) fail('transfer_too_large', `${size} bytes: at most ${MAX_SIZE} (16 GiB) a file`);
   if (hashes.length !== chunksOf(size) * 32) throw new TypeError('hashes: 32 bytes per chunk');
   if (key !== null && (typeof key !== 'string' || !HEX64.test(key))) throw new TypeError('key: 64 lowercase hex digits');
-  return { typ: 'manifest', id, name, size, sha256: whole, chunk: CHUNK, chunks: chunksOf(size), list: listOf(hashes, h), exp: now + MANIFEST_TTL, ...(key !== null && { key }) };
+  return { typ: 'manifest', id, name, size, sha256: whole, chunk: CHUNK, chunks: chunksOf(size), list: listOf(hashes, h), exp: now + MANIFEST_TTL, ...(key !== null && { key }), ...(topic !== null && { topic }), ...(caption !== null && { caption }) };
 }
 /** A transfer key (sigelo-transfer/1): 32 random bytes, hex. */
 export const newKey = (rng = randomBytes) => hex(rng(32));
@@ -97,7 +103,7 @@ const SHAPES = {
   onion: ['attempt', 'onion', 'port', 'auth', 'token'],
   end: ['reason'],
 };
-const MAY = { manifest: ['key'], offer: ['via'], end: ['attempt'] };
+const MAY = { manifest: ['key', 'topic', 'caption'], offer: ['via'], end: ['attempt'] };
 /** A TRANSFER_LABEL message's content, checked for shape (transfer_message, transfer_too_large). → it. */
 export function checkMessage(x) {
   const bad = (why) => fail('transfer_message', `not a ${TRANSFER_LABEL} message: ${why}`);
@@ -117,6 +123,8 @@ export function checkMessage(x) {
       if (x.chunks !== chunksOf(x.size)) bad(`chunks: ${x.size} bytes go in ${chunksOf(x.size)}`);
       if (!int(x.exp, 0, Number.MAX_SAFE_INTEGER)) bad('exp: unix seconds');
       if (Object.hasOwn(x, 'key') && (typeof x.key !== 'string' || !HEX64.test(x.key))) bad('key: 64 lowercase hex digits');
+      if (Object.hasOwn(x, 'topic') && (typeof x.topic !== 'string' || !/^[a-z2-7]{6}$/.test(x.topic))) bad('topic: 6 characters of a-z2-7');
+      if (Object.hasOwn(x, 'caption')) { let c = null; try { c = checkCaption(x.caption); } catch (e) { bad(e.message); } if (c !== x.caption) bad('caption: trimmed text'); }
       break;
     case 'offer': case 'answer':
       if (x.sdp !== null && (typeof x.sdp !== 'string' || x.sdp.length === 0 || x.sdp.length > SDP_MAX)) bad(`sdp: null or 1 to ${SDP_MAX} characters`);

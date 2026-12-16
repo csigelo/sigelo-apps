@@ -37,11 +37,17 @@ pub fn page_line(line: &str) -> Option<Page> {
     Some(Page { port, token: token.to_string() })
 }
 
-/// A notification's tag: `chat:` | `group:` | `pay:` and 1 to 200 of `[A-Za-z0-9:._-]`.
+/// A notification's tag: `chat:` | `group:` | `pay:` and 1 to 200 of `[A-Za-z0-9:._-]`, then a topic's `#` and 6 of `[a-z2-7]`
+/// or nothing (design/topics.md §2: `chat:<did>#<id>`).
 pub fn note_tag(tag: &str) -> bool {
     let rest = ["chat:", "group:", "pay:"].iter().find_map(|p| tag.strip_prefix(p));
-    matches!(rest, Some(r) if (1..=200).contains(&r.len())
-        && r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-')))
+    let Some(r) = rest else { return false };
+    let r = match r.split_once('#') {
+        Some((base, id)) if id.len() == 6 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7')) => base,
+        Some(_) => return false,
+        None => r,
+    };
+    (1..=200).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
 }
 
 /// Unicode's format characters (General Category Cf), refused in a notification's lines as the page refuses them.
@@ -141,6 +147,26 @@ pub fn safe_name(name: &str) -> String {
         format!("_{s}")
     } else {
         s
+    }
+}
+
+/// The extensions the system's opener would run, not show (Windows, macOS, Linux): apps/web/platform-tauri.mjs RUNS, the same list.
+pub const RUNS: &[&str] = &[
+    "exe", "com", "bat", "cmd", "scr", "pif", "cpl", "msi", "msp", "msc", "lnk", "url", "hta", "jar", "js", "jse",
+    "vbs", "vbe", "wsf", "wsh", "ws", "ps1", "psm1", "psd1", "ps1xml", "reg", "inf", "scf", "chm", "appx",
+    "appxbundle", "msix", "appref-ms", "settingcontent-ms", "library-ms", "searchconnector-ms", "application",
+    "gadget", "diagcab", "xll", "website", "command", "tool", "terminal", "app", "pkg", "mpkg", "workflow", "scpt",
+    "scptd", "applescript", "fileloc", "webloc", "inetloc", "desktop", "sh", "bash", "zsh", "csh", "ksh", "fish",
+    "run", "bin", "appimage", "py", "pyw", "pl", "rb", "php", "deb", "rpm", "flatpakref", "snap",
+];
+
+/// A name the system's opener would run (its last extension in RUNS, any case; trailing dots and spaces dropped first, as
+/// Windows drops them): such a file is never opened from the cache, only saved.
+pub fn runs(name: &str) -> bool {
+    let n = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace()).to_ascii_lowercase();
+    match n.rsplit_once('.') {
+        Some((_, ext)) => RUNS.iter().any(|e| *e == ext),
+        None => false,
     }
 }
 
@@ -290,6 +316,7 @@ mod tests {
         assert!(note_tag("chat:did:key:z6Mk.abc_-1") && note_tag("group:g1") && note_tag("pay:k:n"));
         assert!(!note_tag("chat:") && !note_tag("call:x") && !note_tag("chat:a b") && !note_tag("chat:\"x") && !note_tag(&format!("chat:{}", "a".repeat(201))));
         assert!(note_tag(&format!("chat:{}", "a".repeat(200))));
+        assert!(note_tag("chat:did:sigelo:zAbc#k7f3q2") && !note_tag("chat:x#toolong7") && !note_tag("chat:x#ABC234") && !note_tag("chat:#k7f3q2") && !note_tag("chat:a#b#k7f3q2"));
         assert!(note_line("Ada", 1) && note_line("", 0) && !note_line("", 1));
         assert!(note_line(&"é".repeat(100), 1) && !note_line(&"a".repeat(101), 1));
         assert!(!note_line("😀".repeat(51).as_str(), 1), "an emoji counts two, as in the page");
@@ -342,6 +369,17 @@ mod tests {
         assert_eq!(free_name("b.txt", |n| taken.contains(&n)).unwrap(), "b.txt");
         assert_eq!(free_name("noext", |n| taken.contains(&n)).unwrap(), "noext (1)");
         assert_eq!(free_name(".hidden", |_| false).unwrap(), ".hidden");
+    }
+
+    #[test]
+    fn programs_and_scripts() {
+        for n in ["invoice.pdf.bat", "x.EXE", "run.command", "a.lnk", "b.hta", "c.js", "d.vbs", "e.ps1", "f.desktop", "g.sh", "h.jar", "i.msi", "j.scr", "k.cmd. ", "l.url", "m.fileloc", "n.appimage", "o.reg"] {
+            assert!(runs(n), "{n}");
+        }
+        for n in ["notes.txt", "photo.jpg", "a.exe.txt", "exe", "report.pdf", "", "..."] {
+            assert!(!runs(n), "{n}");
+        }
+        assert_eq!(RUNS.len(), 73);
     }
 
     #[test]

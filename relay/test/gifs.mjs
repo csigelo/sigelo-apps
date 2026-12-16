@@ -74,10 +74,17 @@ const get = async (relay, path, headers = PHONE) => {
   const off = await start(null);
   const a = await get(off, '/gifs?q=cats'), b = await get(off, '/gifs/101'), c = await get(off, '/gifs/101/still');
   ok(a.status === 503 && a.json?.check === 'gifs_off' && b.status === 503 && b.json?.check === 'gifs_off' && c.status === 503 && seen.length === 0, 'no RELAY_TENOR_KEY: every /gifs route 503 gifs_off, the provider never asked');
+  const st = await get(off, '/gifs/status');
+  ok(st.status === 200 && JSON.stringify(st.json) === '{"configured":false}' && seen.length === 0, 'no RELAY_TENOR_KEY: GET /gifs/status → {configured: false}, nothing else, the provider never asked');
   await off.close();
 }
 
 const relay = await start({ key: KEY, upstream: `${furl()}/v2`, searches: { n: 5, window: 60 }, media: { n: 50, window: 60 } });
+// ---- the status: configured, nothing else, the provider not asked
+{
+  const st = await get(relay, '/gifs/status');
+  ok(st.status === 200 && JSON.stringify(st.json) === '{"configured":true}' && !st.buf.toString('utf8').includes(KEY) && seen.length === 0, 'with a key: GET /gifs/status → {configured: true}, the key never said, the provider not asked');
+}
 // ---- a search: the answer, what the provider saw, what came back
 {
   const r = await get(relay, '/gifs?q=funny%20cats&limit=3');

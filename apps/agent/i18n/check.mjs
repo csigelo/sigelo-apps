@@ -20,10 +20,10 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), AGENT = join(HERE, '..'), REPO = join(AGENT, '..', '..');
-export const SOURCES = [join(AGENT, 'ui.js'), join(REPO, 'apps', 'web', 'welcome.mjs')];
+export const SOURCES = [join(AGENT, 'ui.js'), join(REPO, 'apps', 'web', 'welcome.mjs'), join(AGENT, 'ui-photo.mjs'), join(REPO, 'apps', 'web', 'receiver.mjs')];
 // The cap per language file, raw and gzipped: the English keys are half of it (3,098 keys, 82 KB, against the 1,350 the
 // design counted), so a translation is about 2.4 times the keys' size.
-export const CAP = 320 * 1024, CAP_GZ = 80 * 1024;
+export const CAP = 320 * 1024, CAP_GZ = 96 * 1024;   // gzipped cap raised 80 → 96 KB on 2026-12-13: German crossed 80 KB with the topics, cluster and notification screens (3,522 keys)
 const FIXTURE = 'test', CATALOGUE = 'en';
 const SITE = join(REPO, 'relay', 'site');
 /** A translation longer than this many times its English is a length risk: for the reviewer. */

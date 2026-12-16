@@ -178,7 +178,24 @@ mail still queued for it (written to a dead socket) is woken at that close.
 One registration per phone, given to the relay of each profile that runs: an inactive profile's mail wakes the
 phone, which fetches for the active profile only (as without push). Departure from the design: Stay connected keeps
 the process, not the WebView, so a wake with no page alive cannot open the identity and fetch in the background; it
-shows "New activity" and the app fetches when opened.
+shows "New activity" and the app fetches when opened. With Built in, the receiver (below) now fetches in the background.
+
+### The receiver (Receiver.java, apps/web/receiver.mjs)
+
+With Built in, Chromium's freeze of a hidden page (a minute after Home, design/push.md §7) is answered by a second page:
+20 s after the activity leaves the screen, the push service's process makes a WebView that is never attached to a window
+(Chromium never freezes it) and loads `index.html?receiver=1`, the carrier alone. The activity's page logs out first (its
+router stopped, its writes committed, its identity's bytes handed over for a key under the screen lock); the receiver logs in
+as this device, notifies each message with its sender's name and its text (or Photo, Voice message, File; a chat's quiet or
+off level and "Alert me about" honoured; tag `chat:<did>` or `chat:<did>#<topic>`), and rings a call through CallService with
+the caller's name, keeping the ring in storage. Back in the app, the receiver logs out within 5 s (else it is destroyed), the
+activity's page reads its storage anew and logs in, its Line picks up a kept ring within the caller's 45 s. The ring is
+full screen on a locked phone (USE_FULL_SCREEN_INTENT; refused on Android 14+: a heads-up) with Answer (the page accepts the
+call as soon as it rings there, no second tap) and Decline (`end declined` to the caller). One login per device
+at a time: the identity's Web Lock, held by whichever page writes, and the handoff's state machine (`receiver` op,
+`{ev:"handoff"}` events; design/push.md §8 has the sequence). A call or a stuck page keeps the activity's page (it is parked
+after 15 s if stuck). Not with Push app or Off; a FULL identity after a reboot waits for the app to be opened once.
+Settings → Notifications → Check shows the receiver, its last handoff and message, and tests it.
 
 ## The bridge (SigeloBridge.java)
 

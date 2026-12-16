@@ -1170,6 +1170,7 @@ function str(s) {
   return JSON.stringify(s);
 }
 var MAX_DEPTH = 512;
+var MAX_BODY_DEPTH = 509;
 var Lit = class {
   s;
   constructor(s) {
@@ -1184,7 +1185,7 @@ var Key = class {
     this.first = first;
   }
 };
-function ser(value, out) {
+function ser(value, out, max) {
   const todo = [value];
   let depth = 0;
   while (todo.length) {
@@ -1199,8 +1200,8 @@ function ser(value, out) {
       if (v.k === "__proto__")
         throw new JcsError('forbidden key "__proto__"');
       out.push(str(v.k), ":");
-    } else if (one(v, out, todo) && ++depth > MAX_DEPTH) {
-      throw new JcsError(`nesting deeper than ${MAX_DEPTH}`);
+    } else if (one(v, out, todo) && ++depth > max) {
+      throw new JcsError(`nesting deeper than ${max}`);
     }
   }
 }
@@ -1252,7 +1253,12 @@ function one(value, out, todo) {
 }
 function canonicalize(value) {
   const out = [];
-  ser(value, out);
+  ser(value, out, MAX_DEPTH);
+  return out.join("");
+}
+function canonicalizeBody(value) {
+  const out = [];
+  ser(value, out, MAX_BODY_DEPTH);
   return out.join("");
 }
 var ESC = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "	" };
@@ -1265,7 +1271,11 @@ function parse(text) {
     while (i < text.length && " 	\n\r".includes(text[i]))
       i++;
   };
-  const lit = (word, value) => text.startsWith(word, i) ? (i += word.length, value) : fail(`unexpected token ${JSON.stringify(text[i] ?? "<end>")}`);
+  const tok = (at) => {
+    const cp = text.codePointAt(at);
+    return cp >= 32 && cp <= 126 ? JSON.stringify(text[at]) : `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+  };
+  const lit = (word, value) => text.startsWith(word, i) ? (i += word.length, value) : fail(`unexpected token ${tok(i)}`);
   function string() {
     if (text[i] !== '"')
       fail("expected string");
@@ -1297,11 +1307,11 @@ function parse(text) {
           fail("bad \\u escape");
         s += String.fromCharCode(parseInt(hex, 16));
         i += 5;
-      } else if (e !== void 0 && e in ESC) {
+      } else if (e !== void 0 && Object.hasOwn(ESC, e)) {
         s += ESC[e];
         i++;
       } else
-        fail(`bad escape \\${e ?? "<end>"}`);
+        fail(`bad escape \\${e === void 0 ? "<end>" : String.fromCodePoint(text.codePointAt(i))}`);
     }
   }
   function num() {
@@ -1384,7 +1394,7 @@ function parse(text) {
     else if (c === "n")
       v = lit("null", null);
     else
-      fail(c === void 0 ? "unexpected end of input" : `unexpected token ${JSON.stringify(c)}`);
+      fail(c === void 0 ? "unexpected end of input" : `unexpected token ${tok(i)}`);
     for (; ; ) {
       const top = stack[stack.length - 1];
       if (top === void 0) {
@@ -1509,7 +1519,7 @@ function publicKey(key) {
     throw new SigeloError("key: not a valid Ed25519 point (non-canonical, off the curve or of small order)");
 }
 function signingInput(body) {
-  return concatBytes2(PREFIX, utf8ToBytes(canonicalize(body)));
+  return concatBytes2(PREFIX, utf8ToBytes(canonicalizeBody(body)));
 }
 function did(genesis) {
   return "did:sigelo:" + mb(sha256(utf8ToBytes(canonicalize(genesis))));
@@ -1553,24 +1563,24 @@ function structure(body, slot) {
     throw new SigeloError(`${slot}: ${e instanceof JcsError ? e.message : String(e)}`);
   }
   for (const f of REQUIRED[slot])
-    if (!(f in b))
+    if (!Object.hasOwn(b, f))
       throw new SigeloError(`${slot}: missing ${f}`);
-  for (const f of Object.keys(b))
-    if (!REQUIRED[slot].includes(f) && !OPTIONAL[slot].includes(f))
-      throw new SigeloError(`${slot}: unknown field ${JSON.stringify(f)}`);
+  const unknown = Object.keys(b).filter((f) => !REQUIRED[slot].includes(f) && !OPTIONAL[slot].includes(f)).sort();
+  if (unknown.length)
+    throw new SigeloError(`${slot}: unknown field ${JSON.stringify(unknown[0])}`);
   if (b["v"] !== VERSION)
-    throw new SigeloError(`${slot}: unknown v ${JSON.stringify(b["v"])}`);
+    throw new SigeloError(`${slot}: unknown v ${canonicalize(b["v"])}`);
   if (b["typ"] !== slot)
-    throw new SigeloError(`${slot}: typ is ${JSON.stringify(b["typ"])}`);
+    throw new SigeloError(`${slot}: typ is ${canonicalize(b["typ"])}`);
   for (const [f, x] of Object.entries(b)) {
     if ((f === "iat" || f === "exp") && !(Number.isSafeInteger(x) && x >= 0))
       throw new SigeloError(`${slot}: ${f} is not a non-negative integer`);
     if (!NOT_STRING.includes(f) && typeof x !== "string")
       throw new SigeloError(`${slot}: ${f} is not a string`);
   }
-  if ("exp" in b && !(b["exp"] > b["iat"]))
+  if (Object.hasOwn(b, "exp") && !(b["exp"] > b["iat"]))
     throw new SigeloError(`${slot}: exp is not after iat`);
-  if ("nonce" in b && slot !== "challenge" && !NONCE.test(b["nonce"]))
+  if (Object.hasOwn(b, "nonce") && slot !== "challenge" && !NONCE.test(b["nonce"]))
     throw new SigeloError(`${slot}: nonce is not z + base58btc (at most 64 characters)`);
   if (slot === "genesis") {
     publicKey(b["key"]);
@@ -1583,9 +1593,9 @@ function structure(body, slot) {
   if (slot === "rotation") {
     if (b["reason"] !== "voluntary" && b["reason"] !== "recovery")
       throw new SigeloError("rotation: unknown reason");
-    if (b["reason"] === "recovery" !== "recovery_key" in b)
+    if (b["reason"] === "recovery" !== Object.hasOwn(b, "recovery_key"))
       throw new SigeloError("rotation: recovery_key present iff reason is recovery");
-    if ("recovery_key" in b)
+    if (Object.hasOwn(b, "recovery_key"))
       publicKey(b["recovery_key"]);
     if (b["next"] === b["id"])
       throw new SigeloError("rotation: next == id");
@@ -1594,7 +1604,7 @@ function structure(body, slot) {
     publicKey(b["addr"]);
   if (slot === "attestation" && !ADMISSION.includes(b["admission"]))
     throw new SigeloError(`attestation: unknown admission ${JSON.stringify(b["admission"])}`);
-  if (slot === "invoice" && "amount" in b && !(typeof b["amount"] === "string" && /^(0|[1-9][0-9]*)$/.test(b["amount"])))
+  if (slot === "invoice" && Object.hasOwn(b, "amount") && !(typeof b["amount"] === "string" && /^(0|[1-9][0-9]*)$/.test(b["amount"])))
     throw new SigeloError(`invoice: amount is not a decimal string of atomic units ${JSON.stringify(b["amount"])}`);
   if (slot === "bundle") {
     for (const a of ["rotations", "bindings", "attestations", "issuers"])

@@ -25,8 +25,9 @@ export const MARKET_TOOLS = [
   ['sigelo_market_request', `Contact requests. send {listing, entry, gross?, settle?}: ask a seller (listing: the ask topic from search) to talk; your one-time code goes sealed; if they accept within 7 days you pair. list: received (waiting for your answer) and sent. accept {id}: pair with that buyer (tier friend); decline {id}. Blocking is your operator's. ${DATA}`,
     obj({ action: { type: 'string', enum: ['send', 'list', 'accept', 'decline'], description: 'what to do' }, listing: str('send: k/… from search'), entry: str('send: the entry id'), gross: str('send: your price, gross, like "18.00" (a want or a starting price)'),
       settle: { type: 'string', enum: ['prepay', 'on_delivery', 'escrow', 'invoice_net'], description: 'send: how you pay, one the entry takes' }, id: str('accept, decline: the request id') }, ['action'])],
-  ['sigelo_market_orders', `Orders and trust. list: agreements and invoices as kept here, rental runs (specialist links: block, until, state). trust {did}: one identity's score and every input beside it (age as known, counterparties, done, feedback, your contacts' word, missed). feedback {invoice, text ≤ 280}: once per paid invoice of yours, signed, sent to the seller; only on your operator's word. ${TRUST} ${DATA}`,
-    obj({ action: { type: 'string', enum: ['list', 'trust', 'feedback'], description: 'what to do' }, did: str('trust: a did:sigelo:…'), invoice: str('feedback: the invoice hash'), text: str('feedback: at most 280 characters') }, ['action'])],
+  ['sigelo_market_orders', `list: agreements, invoices, rental runs. sessions: paid video sessions and their gate (open once paid). trust {did}: a score and its inputs. feedback {invoice, text ≤ 280}: once per paid invoice of yours, signed, to the seller; only on your operator's word. deal {verb, …}: an order step; verbs orders, invoice, paid, requote, offer, again. Your operator's alone, refused here: refunds, payment settings, the Monero rate, prices, calls, disputes. ${TRUST} ${DATA}`,
+    obj({ action: { type: 'string', enum: ['list', 'sessions', 'trust', 'feedback', 'deal'], description: 'what to do' }, did: str('trust: a did:sigelo:…'), invoice: str('feedback: the invoice hash; deal paid: its number'), text: str('feedback: at most 280 characters'),
+      verb: str('deal: orders, invoice, paid, requote, offer, again'), order: str('deal: the order id'), method: str('deal paid: how it was paid'), ref: str('deal paid: its reference'), to: str('deal offer: a contact\'s DID'), entry: str('deal offer: the entry id') }, ['action'])],
 ];
 
 /** The handlers, over contact.mjs's helpers: { carrier(path), serial, holder, seat, held, usage, text, contactModule }. */
@@ -102,6 +103,18 @@ export function marketTools({ carrier, serial, holder, seat, held, usage, text, 
           invoices: F.invoices().map(({ hash, agreement, status, paid_at }) => ({ hash, agreement, status, paid_at: paid_at ?? null })), open_feedback: x.t.open().filter((i) => i.feedback === null).map((i) => i.invoice),
           rental: R.makeRental({ carrier: x.c, file: L.linksPath(path), link: L, market: x.m, base: path.replace(/\.json$/, '') }).runs() };
       }
+      if (a.action === 'sessions') {
+        // Video sessions (apps/contact agreement.mjs gateOf): read from the deals file as kept here, no session needed.
+        const A = await contactModule('agreement'), F = (await contactModule('market-facts')).makeFacts({ carrier: x.c, base: path.replace(/\.json$/, '') });
+        return { sessions: F.agreements().filter((g) => g.body.deliverable?.kind === 'session').map((g) => ({ hash: g.hash, order: g.order, seller: g.body.seller, buyer: g.body.buyer, gross: g.body.gross, currency: g.body.currency, status: g.status,
+          gate: A.gateOf({ ag: { body: g.body }, settle: g.body.settle.kind, state: g.status, paid: g.paid_at ? { at: g.paid_at } : null }) })) };
+      }
+      if (a.action === 'deal') {
+        // On the watcher's session, as an agent (settle.mjs runDeal "agent:<verb>"): the may-not list refused there.
+        const { verb, action: _a, identity: _i, ...rest } = a, S = await contactModule('settle');
+        if (S.AGENT_MAY_NOT.has(verb)) throw Object.assign(new Error(`not for an agent: ${S.AGENT_MAY_NOT.get(verb)}`), { check: 'market_agent' });
+        return session(path, 'sigelo_market_orders', `deal.agent:${text(verb, 'verb')}`, rest);
+      }
       if (a.action === 'feedback') {
         // Beside a watcher: queued for its session (local), sent at once (kick).
         const w = holder(path, 'sigelo_market_orders', true);
@@ -109,7 +122,7 @@ export function marketTools({ carrier, serial, holder, seat, held, usage, text, 
         const t = T.makeTrust({ carrier: x.c, base: path.replace(/\.json$/, ''), send: { local: Boolean(w) } });
         try { const r = await t.give({ invoice: text(a.invoice, 'invoice'), text: a.text }); if (w) held.kick(path); return r; } finally { if (!w) await x.c.stop().catch(() => {}); }
       }
-      throw usage('action: list, trust or feedback');
+      throw usage('action: list, sessions, trust, feedback or deal');
     }),
   };
 }

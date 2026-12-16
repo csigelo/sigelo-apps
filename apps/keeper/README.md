@@ -602,7 +602,10 @@ issuer rule by one at least as broad). So an Owner who tightens a root in `polic
 tightens the whole subtree, from the keeper's next request. **Count:** `max_delegates` bounds the agent's whole
 subtree — each live child reserves 1 + its own `max_delegates`, and a child's is at most its
 parent's minus one — so a chain of delegates cannot multiply past its root's number.
-Revoking frees the reservation; it never frees the account index or the name. A name is taken
+Revoking frees the reservation; it never frees the account index or the name. **Churn:** each
+delegate made is a wallet account kept and scanned for good, so an agent makes at most 6 an hour
+and 24 in 24 hours, revoked ones counted, and posts at most 10 revokes a minute (`403
+rate_per_minute`). A name is taken
 for good once `spend.log` names it: a root the Owner removed keeps its name (and its lines), so
 no delegate can take it and read its `/log`, `/history`, `/budget` or answer its refs; and an
 agent in `policy.json` whose name the log shows spending from **another** account refuses the
@@ -793,6 +796,14 @@ it to the agent's DID (SPEC §6.2), and what lands there is the agent's, spent w
 Neither route takes a token: anything on the host can post, and only an owner's signature passes. A
 keeper with no `owners` refuses every change; editing the file still works. A keeper from before this
 cannot read a log with a `policy` line (an unknown line kind stops its start).
+
+A key an owner or approver rotated away from verifies by itself with its bundle cut to the genesis.
+So the keeper keeps, in `signer-chains.json` beside `policy.json` (0600), the newest chain it has
+verified for each owner and approver (once that chain runs through a DID the policy lists), and
+refuses a signature whose chain ends before it (`… is a key its identity rotated away from …`) or
+forks from it (only a recovery rotation supersedes it, SPEC §7.1). A keeper that has never seen the
+rotation cannot know: after rotating, sign one request (a read, `POST /agents`) with the new key and
+the whole chain, and list your current DID.
 
 ## Approvals (MONERO.md §4.1 step 8, §8 G6)
 

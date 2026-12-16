@@ -143,6 +143,8 @@ function longestString(b: Buffer): { key: string; s: number; e: number } | null 
 }
 const STATIC: Record<string, [string, string]> = {
   '/': ['ui.html', 'text/html'], '/ui.html': ['ui.html', 'text/html'], '/ui.js': ['ui.js', 'text/javascript'], '/ui.css': ['ui.css', 'text/css'],
+  // The photo editor of the compose screen (ui.js imports it beside itself at the first Edit).
+  '/ui-photo.mjs': ['ui-photo.mjs', 'text/javascript'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/sw.js': ['sw.js', 'text/javascript'], '/icon.svg': ['icon.svg', 'image/svg+xml'],
   '/icon-maskable.svg': ['icon-maskable.svg', 'image/svg+xml'],
   '/shim-zlib.mjs': ['shim-zlib.mjs', 'text/javascript'], '/shim-kdf.mjs': ['shim-kdf.mjs', 'text/javascript'],
@@ -154,6 +156,10 @@ const STATIC: Record<string, [string, string]> = {
   '/voice-web.mjs': ['contact:voice-web.mjs', 'text/javascript'], '/voice.mjs': ['contact:voice.mjs', 'text/javascript'],
   // Calls (apps/contact/call.mjs): the page's Phone (call.mjs, no import), loaded at the first call or ring.
   '/call.mjs': ['contact:call.mjs', 'text/javascript'],
+  // Paid sessions (apps/contact/session.mjs, no import): the timer strip's count, loaded at a session's call.
+  '/session.mjs': ['contact:session.mjs', 'text/javascript'],
+  // Live streams (apps/contact/stream.mjs, no static import): the seller's and the viewers' pages.
+  '/stream.mjs': ['contact:stream.mjs', 'text/javascript'],
   // The four words in the page's language (design/words-l10n.md W3): BIP-39's Spanish, French, Italian and Portuguese lists.
   '/four-words.mjs': ['contact:four-words.mjs', 'text/javascript'],
   ...Object.fromEntries(['spanish', 'french', 'italian', 'portuguese'].map((l) => [`/bip39-${l}.mjs`, [`contact:bip39-${l}.mjs`, 'text/javascript'] as [string, string]])),

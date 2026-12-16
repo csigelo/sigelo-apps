@@ -32,10 +32,13 @@ for (const [set, vs] of [['architecture_v1', V.architecture_v1], ['architecture_
   const f = signFields(tk, { method: 'GET', url: v.target_url, headers }, { label: v.label, components, params });
   ok(f['signature-input'] === v.signature_input && f.signature === v.signature, `${set} ${v.label}${v.signature_agent_key ? ' (dictionary)' : v.signature_agent ? ' (sf-string)' : ''}: Signature-Input and Signature identical`);
   const req = { method: 'GET', url: v.target_url, headers: { ...headers, 'signature-input': v.signature_input, signature: v.signature } };
-  if (v.signature_agent) ok(verify(req, testDir, { origin: AGENT, now: created + 100 }).keyid === params.keyid, `${set} ${v.label}: verify accepts it`);
-  else throws(() => verify(req, testDir, { origin: AGENT, now: created + 100 }), /signature-agent/, `${set} ${v.label}: no Signature-Agent, refused (protocol draft -02 requires it)`);
+  // Cloudflare's vectors cover @authority alone and live longer than MAX_AGE: checked here as vectors, the window and the
+  // components opened (below, a sigelo agent's request is held to both).
+  const asVector = { origin: AGENT, now: created + 100, maxAge: Infinity, require: [] };
+  if (v.signature_agent) ok(verify(req, testDir, asVector).keyid === params.keyid, `${set} ${v.label}: verify accepts it (as a vector: any lifetime, @authority alone)`);
+  else throws(() => verify(req, testDir, asVector), /signature-agent/, `${set} ${v.label}: no Signature-Agent, refused (protocol draft -02 requires it)`);
   if (v.signature_agent && !v.signature_agent_key) {
-    const r = signRequest(tk, { method: 'GET', url: v.target_url, headers: {} }, { agent: AGENT, now: created, ttl: expires - created, label: v.label, nonce: v.nonce });
+    const r = signRequest(tk, { method: 'GET', url: v.target_url, headers: {} }, { agent: AGENT, now: created, ttl: expires - created, label: v.label, nonce: v.nonce, cover: [] });
     ok(r.headers.signature === v.signature && r.headers['signature-agent'] === v.signature_agent, `${set} ${v.label}: signRequest (Cloudflare's string form) reproduces it`);
   }
 }
@@ -74,6 +77,11 @@ throws(() => verify(alter(signed, (c) => { c.url = 'https://evil.example/catalog
 throws(() => verify(alter(dict, (c) => { c.method = 'POST'; }), dir, o), /bad signature/, 'altered @method (covered): bad signature');
 throws(() => verify(signed, dir, { ...o, now: NOW + 60 }), /expired/, 'expired (60 s default lifetime): refused');
 throws(() => verify(signed, dir, { ...o, now: NOW - 3600 }), /future/, 'created in the future: refused');
+// The replay window (verify.mjs MAX_AGE, REQUIRE): a long-lived signature, an old one, and one without @method and @path are refused.
+const long = signRequest(A, get, { agent: ORIGIN, now: NOW, ttl: 10 * 365 * 86400 });
+throws(() => verify(long, dir, o), /lives 315360000 s, more than 300/, 'a signature living ten years: refused (at most 300 s)');
+throws(() => verify(signRequest(A, get, { agent: ORIGIN, now: NOW, cover: [] }), dir, o), /does not cover @method/, 'a signature without @method and @path: refused (it would replay on every method and path)');
+throws(() => verify(alter(signed, (c) => { c.method = 'POST'; c.url = 'https://shop.example/account/delete'; }), dir, o), /bad signature/, 'the default signature replayed on another method and path: bad signature');
 throws(() => verify(alter(signed, (c) => { c.headers['signature-input'] = c.headers['signature-input'].replace(/keyid="[^"]*"/, `keyid="${thumbprint(jwk(op.key))}"`); }), dir, o), /names no usable key/, 'wrong keyid: refused');
 throws(() => verify(signed, dir, { ...o, origin: 'https://other.example' }), /not the origin/, 'directory from another origin than Signature-Agent: refused');
 throws(() => verify(alter(signed, (c) => { c.headers['signature-agent'] = '"https://other.example"'; }), dir, { ...o, origin: 'https://other.example' }), /bad signature/, 'Signature-Agent swapped: bad signature');
@@ -114,7 +122,7 @@ ok(JSON.parse(res.body).keys.length === 2, 'directory response: the previous key
 const EX = { now: NOW, origin: ORIGIN };
 if (process.argv[2] === '--write') {
   const w = (f, x) => writeFileSync(new URL(`./example/${f}`, import.meta.url), JSON.stringify(x, null, 2) + '\n');
-  w('request.json', signRequest(A, { method: 'GET', url: 'https://shop.example/catalog', headers: { 'user-agent': 'example-agent/1.0' } }, { agent: ORIGIN, now: NOW, ttl: 86400 * 365 * 5, nonce: Buffer.alloc(64, 7).toString('base64') }));
+  w('request.json', signRequest(A, { method: 'GET', url: 'https://shop.example/catalog', headers: { 'user-agent': 'example-agent/1.0' } }, { agent: ORIGIN, now: NOW, ttl: 300, nonce: Buffer.alloc(64, 7).toString('base64') }));
   w('directory-response.json', response(bundle, [A], { authority: 'agent.example', now: NOW, ttl: 86400 * 365 * 5 }));
   console.log('wrote example/');
 }

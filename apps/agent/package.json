@@ -1,6 +1,6 @@
 {
   "name": "sigelo-agent",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "Agent-side sigelo CLI: create an identity (DID), sign world challenges, collect attestations, build verifiable bundles",
   "keywords": [
     "ai-agents",
@@ -57,15 +57,15 @@
   },
   "scripts": {
     "typecheck": "tsc",
-    "build": "tsc -p tsconfig.build.json && node -e \"for(const f of ['ui.html','ui.js','ui.css','manifest.webmanifest','sw.js','icon.svg','icon-maskable.svg','shim-zlib.mjs','shim-kdf.mjs'])require('fs').copyFileSync(f,'dist/'+f);require('fs').mkdirSync('dist/i18n',{recursive:true});for(const f of require('fs').readdirSync('i18n'))if(/^[a-z]{2,3}(-[a-z0-9]+)*[.]json$/.test(f)&&f!=='en.json')require('fs').copyFileSync('i18n/'+f,'dist/i18n/'+f)\"",
+    "build": "tsc -p tsconfig.build.json && node -e \"for(const f of ['ui.html','ui.js','ui.css','ui-photo.mjs','manifest.webmanifest','sw.js','icon.svg','icon-maskable.svg','shim-zlib.mjs','shim-kdf.mjs'])require('fs').copyFileSync(f,'dist/'+f);require('fs').mkdirSync('dist/i18n',{recursive:true});for(const f of require('fs').readdirSync('i18n'))if(/^[a-z]{2,3}(-[a-z0-9]+)*[.]json$/.test(f)&&f!=='en.json')require('fs').copyFileSync('i18n/'+f,'dist/i18n/'+f)\"",
     "pretest": "node -e \"const [a,b]=process.versions.node.split('.').map(Number);if(a<22||(a===22&&b<18)||(a===23&&b<6)){console.error('sigelo-agent: node '+process.version+' cannot run .ts files; it needs node >= 22.18 (or >= 23.6). On an older node: npm run build, then node dist/cli.js');process.exit(1)}\"",
     "test": "node test-all.ts",
-    "prepack": "tsc -p tsconfig.build.json && node -e \"for(const f of ['ui.html','ui.js','ui.css','manifest.webmanifest','sw.js','icon.svg','icon-maskable.svg','shim-zlib.mjs','shim-kdf.mjs'])require('fs').copyFileSync(f,'dist/'+f);require('fs').mkdirSync('dist/i18n',{recursive:true});for(const f of require('fs').readdirSync('i18n'))if(/^[a-z]{2,3}(-[a-z0-9]+)*[.]json$/.test(f)&&f!=='en.json')require('fs').copyFileSync('i18n/'+f,'dist/i18n/'+f)\" && node ../../release/prepack.mjs pre",
+    "prepack": "tsc -p tsconfig.build.json && node -e \"for(const f of ['ui.html','ui.js','ui.css','ui-photo.mjs','manifest.webmanifest','sw.js','icon.svg','icon-maskable.svg','shim-zlib.mjs','shim-kdf.mjs'])require('fs').copyFileSync(f,'dist/'+f);require('fs').mkdirSync('dist/i18n',{recursive:true});for(const f of require('fs').readdirSync('i18n'))if(/^[a-z]{2,3}(-[a-z0-9]+)*[.]json$/.test(f)&&f!=='en.json')require('fs').copyFileSync('i18n/'+f,'dist/i18n/'+f)\" && node ../../release/prepack.mjs pre",
     "postpack": "node ../../release/prepack.mjs post",
     "prepublishOnly": "node -e \"if(process.env.SIGELO_PUBLISH!=='1'){console.error('refusing: publishing is a release step (release/RELEASE.md); publish the release/build.sh tarballs with SIGELO_PUBLISH=1');process.exit(1)}\""
   },
   "dependencies": {
-    "sigelo": "^0.1.24",
+    "sigelo": "^0.1.25",
     "sigelo-contact": "file:../contact"
   },
   "peerDependencies": {

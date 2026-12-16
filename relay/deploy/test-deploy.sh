@@ -14,7 +14,9 @@
 #     stage after the upload): rolled back, then refused;
 #   - the rollback fails too: refused, saying the release is still live;
 #   - the host reports both staged sha256s: deployed, no rollback, and the host was asked to
-#     install nothing (the dependencies go up with the stage).
+#     install nothing (the dependencies go up with the stage);
+#   - npm test runs in the archived HEAD, where an untracked file of the clone is not;
+#   - sigelo-relay-apply takes its lock before a rollback or an install.
 #   sh deploy/test-deploy.sh   → ALL PASS (n)
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -47,8 +49,9 @@ git -C "$apps" remote add origin git@github.com:csigelo/sigelo-apps.git
 # say and logs each command it is sent.
 bin=$work/bin; mkdir "$bin"
 real=$(command -v node)
-printf '#!/bin/sh\ncase "$1" in -e) exec "%s" "$@" ;; *) exit 0 ;; esac\n' "$real" > "$bin/node"
-printf '#!/bin/sh\ncase "$1" in ci) mkdir -p node_modules/x && echo "stand-in" > node_modules/x/index.js ;; esac\nexit 0\n' > "$bin/npm"
+# site/build.mjs writes its stand-in page beside itself; npm test logs where it ran and whether an untracked file was there.
+printf '#!/bin/sh\ncase "$1" in -e) exec "%s" "$@" ;; */site/build.mjs) mkdir -p "${1%%/build.mjs}/dist" && echo stand-in > "${1%%/build.mjs}/dist/index.html" ;; esac\nexit 0\n' "$real" > "$bin/node"
+printf '#!/bin/sh\ncase "$1" in ci) mkdir -p node_modules/x && echo "stand-in" > node_modules/x/index.js ;; test) echo "npm test in $(pwd)$( [ -f untracked.mjs ] && echo " with untracked.mjs")" >> "$LOG.npm" ;; esac\nexit 0\n' > "$bin/npm"
 cat > "$bin/host" <<'HOST'
 #!/bin/sh
 shift
@@ -112,5 +115,16 @@ git -C "$apps" remote set-url origin git@example.invalid:someone/private.git
 deploy "$staged" 0 "$stagedDeps"
 has "$work/out" "deploy from a clone of the apps repository"; said=$?
 [ "$rc" != 0 ] && [ "$said" = 0 ] && [ ! -s "$work/log" ]; ok $? "a clone whose origin is not the apps repository (the private tree): refused, nothing sent to the host"
+
+# The suites run on HEAD as archived (what is uploaded), not on the working tree: an untracked file is never tested.
+git -C "$apps" remote set-url origin git@github.com:csigelo/sigelo-apps.git
+echo 'export const x = 1;' > "$repo/untracked.mjs"
+: > "$work/log.npm"
+deploy "$staged" 0 "$stagedDeps"
+grep -q '^npm test in .*/tested$' "$work/log.npm"; ran=$?
+[ "$rc" = 0 ] && [ "$ran" = 0 ] && ! grep -q 'untracked' "$work/log.npm" && ! grep -q 'untracked' "$work/log.staged"; ok $? "npm test runs in the archived HEAD, where an untracked file of the clone is not ($(cat "$work/log.npm"))"
+rm -f "$repo/untracked.mjs"
+# The helper takes its lock before an install or a rollback (two at once went back two releases, or to none).
+awk '/^flock -n 9 /{f=NR} /^if \[ "\$action" = rollback \]/{r=NR} /^rm -rf "\$DST\/app.new"/{a=NR} END{exit !(f && f < r && f < a)}' "$here/deploy/sigelo-relay-apply"; ok $? "sigelo-relay-apply holds apply.lock (flock -n) before a rollback or an install"
 
 if [ "$failed" = 0 ]; then echo "ALL PASS ($n)"; else echo "$failed FAILED of $n"; exit 1; fi

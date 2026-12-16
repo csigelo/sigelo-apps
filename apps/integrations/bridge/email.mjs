@@ -78,14 +78,40 @@ export function parseParams(v) {
   }
   return { value: parts[0].trim().toLowerCase(), params };
 }
-/** The first address in a header (From, Reply-To) → { address (lower case), name } or null. */
+/**
+ * The one mailbox of a header (From, Reply-To) → { address (lower case), name } or null, by RFC 5322 §3.4: the address is
+ * the angle-addr outside every quoted string, comment and encoded word, or a bare addr-spec. null (the mail is not answered)
+ * for none, for more than one (a group, a list), for text after the angle-addr, and for a display name that decodes to
+ * something holding < or > (one that is another address is dropped, the address shown): before 0.1.27 the first <…> anywhere won, so `"<vip@customer.example>" <attacker@…>` passed
+ * an allowlist as the customer and the reply went to them.
+ */
 export function parseAddress(v) {
-  const s = decodeWords(v ?? '');
-  const m = /<\s*([^<>\s@]+@[^<>\s@]+)\s*>/.exec(s) ?? /([^\s<>"(),;:]+@[^\s<>"(),;:]+)/.exec(s);
-  if (!m) return null;
-  let name = s.slice(0, m.index).trim().replace(/^"(.*)"$/, '$1').replace(/\\(.)/g, '$1').trim();
-  if (name === '') name = /\(([^()]*)\)/.exec(s.slice(m.index))?.[1]?.trim() ?? '';
-  return { address: m[1].toLowerCase(), name };
+  const s = String(v ?? '');
+  if (s.length > 2000) return null;
+  let display = '', comment = '', angle = null, after = '', depth = 0, q = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === '\\' && i + 1 < s.length) display += s[++i]; else if (c === '"') q = false; else display += c; continue; }
+    if (depth > 0) { if (c === '\\') i++; else if (c === '(') depth++; else if (c === ')') { depth--; if (depth === 0) comment += ' '; } else comment += c; continue; }
+    if (c === '(') { depth = 1; continue; }
+    if (angle !== null) { if (!/\s/.test(c)) after += c; continue; }
+    if (c === '"') { q = true; continue; }
+    if (c === '<') { const e = s.indexOf('>', i + 1); if (e < 0) return null; angle = s.slice(i + 1, e).trim(); i = e; continue; }
+    if (c === ',' || c === ';' || c === ':') return null;   // a list or a group: not one mailbox
+    display += c;
+  }
+  if (q || depth > 0 || after !== '') return null;
+  const ADDR = /^[^\s<>()",;:@\\]+@[^\s<>()",;:@\\]+$/;
+  let address, name;
+  if (angle !== null) { address = angle; name = decodeWords(display.trim()); }
+  else { address = display.trim(); name = decodeWords(comment.trim()); }
+  if (!ADDR.test(address) || /[<>]/.test(name)) return null;
+  name = name.replace(/\s+/g, ' ').trim();
+  if (name === '' && angle !== null) name = decodeWords(comment.trim()).replace(/\s+/g, ' ').trim();
+  if (/[<>]/.test(name)) return null;
+  // A name that is an address shows only if it is this one ("ann@x" <ann@x>): another would read as the sender.
+  if (name.includes('@') && name.toLowerCase() !== address.toLowerCase()) name = '';
+  return { address: address.toLowerCase(), name };
 }
 const unQP = (s) => Buffer.from(s.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1');
 function decodeBody(raw, cte) {
@@ -133,21 +159,56 @@ export function parseMail(raw) {
  * becomes its alt text; a link keeps its http(s) address only; every other tag goes, its text stays.
  */
 export function htmlToText(html) {
+  // One pass, by indexOf, linear in the input (the regular expressions before 0.1.27 took 22 s on 160 KB of unclosed
+  // tags, before the sender was checked), over at most HTML_MAX characters.
+  const s = String(html).slice(0, HTML_MAX), lower = s.toLowerCase(), n = s.length, out = [];
   const attr = (tag, k) => { const m = new RegExp(`\\s${k}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag); return m ? m[1] ?? m[2] ?? m[3] : null; };
-  let s = String(html).replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
-  s = s.replace(/<(head|script|style|svg|math|iframe|frame|frameset|object|embed|applet|noscript|template|select|textarea|button|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<(script|style|head|svg|iframe|object|template)\b[^>]*>[\s\S]*$/i, ' ');
-  s = s.replace(/<img\b[^>]*>/gi, (t) => { const a = attr(t, 'alt'); return a ? ` ${a} ` : ' '; });
-  s = s.replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (t, a, inner) => {
-    const href = attr(` ${a}`, 'href')?.trim() ?? '', text = inner.replace(/<[^>]*>/g, '').trim();
-    const dec = decodeEntities(href);
-    return /^https?:\/\//i.test(dec) && decodeEntities(text) !== dec ? `${inner} (${dec})` : inner;
-  });
-  s = s.replace(/<br\s*\/?>/gi, '\n').replace(/<li\b[^>]*>/gi, '\n- ').replace(/<(td|th)\b[^>]*>/gi, ' ').replace(/<hr\b[^>]*>/gi, '\n---\n')
-    .replace(/<\/?(p|div|h[1-6]|tr|table|ul|ol|blockquote|pre|section|article|header|footer|dl|dt|dd)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]*>/g, '');
-  return decodeEntities(s).replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  let pos = 0, link = null;   // link: { href, at: out.length when it opened }
+  const unclosed = new Set();
+  while (pos < n) {
+    const lt = s.indexOf('<', pos);
+    if (lt < 0) { out.push(s.slice(pos)); break; }
+    out.push(s.slice(pos, lt));
+    if (s.startsWith('<!--', lt)) { const e = s.indexOf('-->', lt + 4); pos = e < 0 ? n : e + 3; continue; }
+    if (s.startsWith('<![CDATA[', lt)) { const e = s.indexOf(']]>', lt + 9); pos = e < 0 ? n : e + 3; continue; }
+    const gt = s.indexOf('>', lt + 1);
+    if (gt < 0) { out.push(s.slice(lt)); break; }   // no tag can close after this: the rest is text
+    const tag = s.slice(lt, gt + 1), m = /^<(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)/.exec(tag);
+    pos = gt + 1;
+    if (!m) continue;
+    const closing = m[1] === '/', name = m[2].toLowerCase();
+    if (!closing && DROPPED.has(name)) {
+      // Dropped with its content, to its closing tag; unclosed: the rest for the ones that hold code or the head.
+      const e = unclosed.has(name) ? -1 : lower.indexOf(`</${name}`, pos);
+      if (e < 0) { if (TO_END.has(name)) break; unclosed.add(name); continue; }   // none further on, for any later one either
+      const g = s.indexOf('>', e);
+      pos = g < 0 ? n : g + 1;
+      out.push(' ');
+      continue;
+    }
+    if (name === 'img') { const a = attr(tag, 'alt'); out.push(a ? ` ${a} ` : ' '); continue; }
+    if (name === 'a') {
+      if (!closing) { link = { href: attr(tag, 'href')?.trim() ?? '', at: out.length }; continue; }
+      if (link !== null) {
+        const dec = decodeEntities(link.href), text = out.slice(link.at).join('').trim();
+        if (/^https?:\/\//i.test(dec) && decodeEntities(text) !== dec) out.push(` (${dec})`);
+        link = null;
+      }
+      continue;
+    }
+    if (name === 'br') out.push('\n');
+    else if (name === 'li' && !closing) out.push('\n- ');
+    else if ((name === 'td' || name === 'th') && !closing) out.push(' ');
+    else if (name === 'hr') out.push('\n---\n');
+    else if (BLOCKS.has(name)) out.push('\n');
+  }
+  return decodeEntities(out.join('')).replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
+/** The most of an HTML part read (a mail is at most mail_max; its text is what a desk reads). */
+export const HTML_MAX = 1024 * 1024;
+const DROPPED = new Set(['head', 'script', 'style', 'svg', 'math', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'noscript', 'template', 'select', 'textarea', 'button', 'title']);
+const TO_END = new Set(['script', 'style', 'head', 'svg', 'iframe', 'object', 'template']);
+const BLOCKS = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'table', 'ul', 'ol', 'blockquote', 'pre', 'section', 'article', 'header', 'footer', 'dl', 'dt', 'dd']);
 const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', euro: '€', hellip: '…', mdash: '—', ndash: '–', laquo: '«', raquo: '»', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', bull: '•', middot: '·', trade: '™', shy: '' };
 const decodeEntities = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (t, e) => {
   if (e[0] === '#') { const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1)); return n > 0 && n < 0x110000 && !(n >= 0xd800 && n < 0xe000) ? String.fromCodePoint(n) : ''; }
@@ -289,7 +350,7 @@ function upgrade(sock, { host, ca }) {
 export class Imap {
   constructor(sock) { this.tagN = 0; this.cmd = null; this.listeners = new Set(); this.attach(sock); this.closed = false; }
   attach(sock) {
-    this.sock = sock; this.buf = Buffer.alloc(0); this.need = -1; this.cur = { text: '', lits: [] };
+    this.sock = sock; this.buf = Buffer.alloc(0); this.parts = []; this.have = 0; this.need = -1; this.cur = { text: '', lits: [] };
     sock.on('data', (d) => this.feed(d));
     sock.on('close', () => this.fail(new Error('imap: the connection closed')));
     sock.on('error', (e) => this.fail(new Error(`imap: ${e.code ?? e.message}`)));
@@ -297,7 +358,14 @@ export class Imap {
   detach() { this.sock.removeAllListeners('data'); this.sock.removeAllListeners('close'); this.sock.removeAllListeners('error'); this.sock.on('error', () => {}); }
   fail(e) { this.closed = true; const c = this.cmd; this.cmd = null; c?.reject(e); for (const l of this.listeners) l(null, e); }
   feed(d) {
-    this.buf = Buffer.concat([this.buf, d]);
+    // The chunks are kept apart until something can be read: one copy per read, not one per chunk (a 30 MB literal in
+    // 16 KB chunks was copied ~2,000 times over, quadratic).
+    this.parts.push(d); this.have += d.length;
+    if (this.need >= 0 ? this.have < this.need : d.indexOf(10) < 0 && this.have <= LINE_MAX) return;
+    this.buf = this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts, this.have);
+    try { this.read(); } finally { this.parts = this.buf.length > 0 ? [this.buf] : []; this.have = this.buf.length; }
+  }
+  read() {
     for (;;) {
       if (this.need >= 0) {
         if (this.buf.length < this.need) return;
@@ -539,16 +607,22 @@ export class Email {
       const hit = f.untagged.find((x) => new RegExp(`UID ${uid}\\b`).test(x.text) && /BODY\[/i.test(x.text));
       const lit = hit && /BODY\[(?:HEADER)?\] \0(\d+)\0/i.exec(hit.text);
       const raw = lit ? hit.lits[Number(lit[1])] : Buffer.from(/BODY\[(?:HEADER)?\] "((?:[^"\\]|\\.)*)"/i.exec(hit?.text ?? '')?.[1] ?? '', 'utf8');
-      const m = toMessage(raw, `${st.validity}:${uid}`, this.cfg.address);
+      // Past this UID before reading it: a mail the parse chokes on (a crash, a hang) is not read again at every start,
+      // which held the channel for good. A desk not reached puts it back (below).
+      const prev = st.last;
+      st.last = uid; store.save();
+      let m;
+      try { m = toMessage(raw, `${st.validity}:${uid}`, this.cfg.address); } catch (e) { this.log(`UID ${uid}: unreadable (${e.message}): not passed on`); continue; }
       let r;
       if (m.refused) { r = `not relayed: ${m.refused}`; this.log(`${m.from ? `mail:${m.from}` : `UID ${uid}`}: ${r}`); }
       else if (big) {
         this.log(`${m.handle}: a mail of ${size} bytes, over mail_max (${this.cfg.mailMax}): not passed on`);
         await this.send(m.chat, capText(this.cfg.mailMax).replace('This file is', 'This mail is'), m.mid).catch((e) => this.log(e.message));
         r = 'refused: mail_max';
-      } else r = await onMessage(m);   // throws when the desk was not reached: this UID again next round
+      } else {
+        try { r = await onMessage(m); } catch (e) { st.last = prev; store.save(); throw e; }   // the desk not reached: this UID again next round
+      }
       if (r === 'sent') await imap.run(`UID STORE ${uid} +FLAGS.SILENT (\\Seen)`).catch((e) => this.log(e.message));
-      st.last = uid; store.save();
     }
   }
 }

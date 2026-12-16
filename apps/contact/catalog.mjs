@@ -16,7 +16,13 @@
 //     (≤ 5 languages, ≤ 2,000 characters each), digital? (an offer's deliverable, design §7) { sha256, size, type
 //     (any media type), name, preview_sha256? (a gallery picture's or the clip's hash: what the listing shows of it) },
 //     vis?: public | contacts | private (who sees it; absent: the catalog's `visibility`), exclude?: a want's words its
-//     daily match leaves out (≤ 16, ≤ 40 characters each: the seller's own file only, never served) }
+//     daily match leaves out (≤ 16, ≤ 40 characters each: the seller's own file only, never served),
+//     format?: session | video | stream (an offer's kind, design/video-sale.md §1, §2b): "session" a paid video session, unit task,
+//     with session { minutes (5 to 480), window_days (1 to 90: how long after payment it can be held), refund: "pro_rata"
+//     (unused minutes back when the seller ends early or does not call within the window; nothing when the seller rang
+//     twice unanswered) }, no digital file; "video" a video sold as a file: its digital file a video/* type, each buyer
+//     their own sealed copy (settle.mjs); "stream" a seat at a live stream, unit task, with stream { minutes, window_days,
+//     viewers (2 to 6: the most seats sold), refund: "pro_rata" }, the price a viewer's; all paid before (settle prepay or escrow) }
 //   visibility?: the catalog's default for entries without `vis`, public when absent (the seller's own file only).
 // Visibility (viewFor): public entries are pointed at the relay and served to any asker; contacts entries are never pointed,
 // served only to a paired, unblocked contact; private ones never leave the device. A served view leaves `visibility` out,
@@ -37,6 +43,8 @@ export const CATALOG_MAX = 256 * 1024, ENTRIES_MAX = 200, TEXT_MAX = 2000, TITLE
 export const COVER_MAX = 24 * 1024, GALLERY_N = 8, GALLERY_MAX = 512 * 1024, MEDIA_MAX = 2 * 1024 * 1024, STICKERS_N = 4, STICKER_MAX = 32 * 1024;
 export const VIS = ['public', 'contacts', 'private'], DEFAULT_VIS = 'public', EXCLUDE_N = 16, EXCLUDE_MAX = 40;
 export const UNITS = ['piece', 'kg', 'hour', 'task', 'month'], SETTLE = ['prepay', 'on_delivery', 'escrow', 'invoice_net'], KINDS = ['offer', 'want'];
+// Video offers (design/video-sale.md): a session's minutes and window, and the one refund rule; the ways both are paid (before).
+export const FORMATS = ['session', 'video', 'stream'], STREAM_VIEWERS = [2, 6], SESSION_MINUTES = [5, 480], SESSION_WINDOW = [1, 90], SESSION_WINDOW_DEFAULT = 7, REFUNDS = ['pro_rata'], PAID_BEFORE = ['prepay', 'escrow'];
 export const ASSET_TYPES = new Set(['image/jpeg', 'image/webp', 'image/png', 'video/mp4', 'video/webm', 'audio/ogg', 'audio/mpeg']);
 const fail = (check, why) => { throw new MsgError(check, why); };
 const bad = (why) => fail('market_catalog', why);
@@ -95,7 +103,7 @@ export function checkSeller(s) {
   if (s.vat_id !== undefined && (typeof s.vat_id !== 'string' || !/^[A-Z]{2}[0-9A-Za-z+*.]{2,13}$/.test(s.vat_id))) bad('seller.vat_id: a VAT number, its country prefix first (e.g. DE123456789)');
   return { name: s.name, country: s.country, ...(s.vat_id !== undefined && { vat_id: s.vat_id }), currency: s.currency };
 }
-export const ENTRY_KEYS = ['id', 'kind', 'cat', 'title', 'gross', 'gross_max', 'vat_rate', 'unit', 'qty', 'settle', 'badge', 'text', 'cover', 'gallery', 'media', 'stickers', 'access', 'link_days', 'i18n', 'digital', 'vis', 'exclude'];
+export const ENTRY_KEYS = ['id', 'kind', 'cat', 'title', 'gross', 'gross_max', 'vat_rate', 'unit', 'qty', 'settle', 'badge', 'text', 'cover', 'gallery', 'media', 'stickers', 'access', 'link_days', 'i18n', 'digital', 'vis', 'exclude', 'format', 'session', 'stream'];
 /** One entry, checked → it with its keys in order (absent optional ones left out), or throws market_catalog. */
 export function checkEntry(e) {
   if (!isObj(e)) bad('an entry is an object');
@@ -166,7 +174,41 @@ export function checkEntry(e) {
     o.exclude = e.exclude.map((w, i) => { str(w, EXCLUDE_MAX, `entry.exclude[${i}]`); if (w.trim() !== w) bad(`entry.exclude[${i}]: no spaces around it`); return w; });
     if (new Set(o.exclude.map((w) => w.toLowerCase())).size !== o.exclude.length) bad('entry.exclude: each word once');
   }
+  if (e.format !== undefined || e.session !== undefined || e.stream !== undefined) format(e, o);
   return o;
+}
+// A video offer's kind (design/video-sale.md §1, §2b): a session (minutes, window, refund rule), a video file (a video/* digital)
+// or a seat at a live stream (minutes, window, most viewers, refund rule).
+function format(e, o) {
+  if (!FORMATS.includes(e.format)) bad(`entry.format: ${FORMATS.join(' or ')}`);
+  if (o.kind !== 'offer') bad('entry.format: an offer\'s, not a want\'s');
+  if ((o.settle ?? ['prepay']).some((x) => !PAID_BEFORE.includes(x))) bad(`entry.settle: a video ${e.format} is paid before: ${PAID_BEFORE.join(' or ')}`);
+  o.format = e.format;
+  if (e.format !== 'stream' && e.stream !== undefined) bad('entry.stream: a live stream\'s only');
+  if (e.format === 'stream') {
+    const y = e.stream;
+    if (e.session !== undefined) bad('entry.session: a video session\'s, not a live stream\'s');
+    if (!isObj(y) || Object.keys(y).sort().join() !== 'minutes,refund,viewers,window_days') bad('entry.stream: { minutes, window_days, viewers, refund }');
+    if (!int(y.minutes, ...SESSION_MINUTES)) bad(`entry.stream.minutes: ${SESSION_MINUTES[0]} to ${SESSION_MINUTES[1]}`);
+    if (!int(y.window_days, ...SESSION_WINDOW)) bad(`entry.stream.window_days: ${SESSION_WINDOW[0]} to ${SESSION_WINDOW[1]}`);
+    if (!int(y.viewers, ...STREAM_VIEWERS)) bad(`entry.stream.viewers: ${STREAM_VIEWERS[0]} to ${STREAM_VIEWERS[1]}`);
+    if (!REFUNDS.includes(y.refund)) bad(`entry.stream.refund: ${REFUNDS.join(', ')}`);
+    if (o.unit !== 'task' || o.digital || o.access) bad('entry: a live stream is unit task, with no digital file and no specialist link');
+    o.stream = { minutes: y.minutes, window_days: y.window_days, viewers: y.viewers, refund: y.refund };
+    return;
+  }
+  if (e.format === 'video') {
+    if (e.session !== undefined) bad('entry.session: a video session\'s, not a video file\'s');
+    if (!o.digital || !o.digital.type.startsWith('video/')) bad('entry.digital: a video file (a video/* type) for format video');
+    return;
+  }
+  const x = e.session;
+  if (!isObj(x) || Object.keys(x).sort().join() !== 'minutes,refund,window_days') bad('entry.session: { minutes, window_days, refund }');
+  if (!int(x.minutes, ...SESSION_MINUTES)) bad(`entry.session.minutes: ${SESSION_MINUTES[0]} to ${SESSION_MINUTES[1]}`);
+  if (!int(x.window_days, ...SESSION_WINDOW)) bad(`entry.session.window_days: ${SESSION_WINDOW[0]} to ${SESSION_WINDOW[1]}`);
+  if (!REFUNDS.includes(x.refund)) bad(`entry.session.refund: ${REFUNDS.join(', ')}`);
+  if (o.unit !== 'task' || o.digital || o.access) bad('entry: a video session is unit task, with no digital file and no specialist link');
+  o.session = { minutes: x.minutes, window_days: x.window_days, refund: x.refund };
 }
 /** Who sees an entry: its own vis, else the catalog's default, else public. */
 export const visOf = (e, c) => e.vis ?? c?.visibility ?? DEFAULT_VIS;

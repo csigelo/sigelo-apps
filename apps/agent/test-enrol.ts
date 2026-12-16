@@ -165,7 +165,9 @@ try {
   // Remote: worker 0 on the server.
   const w0 = derived(0, 0);
   const e1 = await enrolOn(SRV, ['--name', 'vps'], ['--name', 'owner']);
-  ok(`enrol prints an enrol code on stdout (${e1.code}): ENROL-, then the short code`, /^ENROL-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(e1.code));
+  // Its reason first when it fails: the release export keeps the first 200 characters of a FAIL line (the plain-hex note left out).
+  ok(`enrol prints an enrol code on stdout (${e1.code}): ENROL-, then the short code`, /^ENROL-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(e1.code),
+    `enrol exit ${e1.op.status}: ${e1.op.stderr.split('\n').filter((l) => !l.includes('identity key in plain hex')).join(' | ')}`);
   const res = JSON.parse(e1.m.stdout || '{}') as { did: string; operator: string; worker: number };
   ok('init --enrol: exit 0; the server is worker 0, the DID derived directly from the same root', e1.m.status === 0 && res.did === w0.did && res.worker === 0 && res.operator === opDid, e1.m.stderr);
   ok('the server says it: enrolled, its identity replaced with the operator\'s', e1.m.stderr.includes(`enrolled: this machine's identity replaced with the operator's: worker 0 (${w0.did}), run by ${opDid}`), e1.m.stderr);
@@ -427,7 +429,8 @@ try {
   // Retire, reuse (ENROL.md "Retire, reuse"; design/did-reuse.md). Worker 2 (lazy, on FIFTH) pairs with a friend, is
   // retired live (it hands over by enrol --hand-over there) and placed again on NINTH with its handover: the same DID, no
   // rotation, the friend among its contacts and its message there. Worker 3 (four, here) retired key-only, reused --here:
-  // rotation 1. Refusals: --reuse of a live worker, --restore of a retired one, --reuse of a revoked one.
+  // rotation 1, then revoked: its next key published (rotation 2). Refusals: --reuse of a live worker, --restore of a retired
+  // one, --reuse and --restore of a revoked one.
   {
     await cli(FRIEND, ['init', '--no-recovery']);
     const inv = await cli(FRIEND, ['invite', '--name', 'lazy']), code = inv.stdout.trim().split('\n')[0]!;
@@ -473,9 +476,24 @@ try {
     const u3 = await cli(OP, ['enrol', '--reuse', 'four', '--here', '--name', 'four2']);
     ok('enrol --reuse four --here without a handover: rotation 1 (its next key), the same original DID, said first', u3.status === 0 && (JSON.parse(u3.stdout || '{}') as { did?: string; original?: string }).did === derived(3, 1).did
       && (JSON.parse(u3.stdout || '{}') as { original?: string }).original === derived(3, 0).did && u3.stderr.includes('no handover kept for four'), u3.stderr);
-    const rv = await cli(OP, ['enrol', '--revoke', 'four2']), ru = await cli(OP, ['enrol', '--reuse', '3']);
-    ok('enrol --revoke four2: revoked; --reuse of it refused (revoked, never placed again)', rv.status === 0 && (JSON.parse(rv.stdout || '{}') as { revoked?: number }).revoked !== undefined
-      && ru.status === 1 && ru.stderr.includes('never placed again'), rv.stderr + ru.stderr);
+    // Revoke rotates: its next key (rotation 2) derived from K and published at its relay; the old key's login is refused
+    // there from then on; the published chain verifies (SPEC §9) to rotation 2; the index is never placed again.
+    const four2 = join(OP, '.config', 'moadim', 'sigelo.four2.local.json');
+    const pre = await cli(OP, ['inbox', '--wait', '1'], { extra: { SIGELO_IDENTITY: four2 } });
+    const rv = await cli(OP, ['enrol', '--revoke', 'four2']), ru = await cli(OP, ['enrol', '--reuse', '3']), rr = await cli(OP, ['enrol', '--restore', '3', '--here']);
+    const rvo = JSON.parse(rv.stdout || '{}') as { revoked?: number; rotation?: { n: number; did: string; published: boolean; bundle?: { genesis: unknown; rotations: unknown[] } } };
+    ok('enrol --revoke four2: revoked; --reuse and --restore of it refused (revoked, never placed again)', rv.status === 0 && rvo.revoked !== undefined
+      && ru.status === 1 && ru.stderr.includes('never placed again') && rr.status === 1 && rr.stderr.includes('never placed again'), rv.stderr + ru.stderr + rr.stderr);
+    const k4 = (JSON.parse(readFileSync(kfile, 'utf8')) as { workers: Record<string, { n: number; did: string; revoked?: number; published?: number; rotated?: number }> }).workers['3']!;
+    ok('revoke rotates: the roster holds rotation 2 (n+1) and its DID, published', rvo.rotation?.n === 2 && rvo.rotation.did === derived(3, 2).did && rvo.rotation.published === true
+      && k4.n === 2 && k4.did === derived(3, 2).did && typeof k4.published === 'number' && typeof k4.rotated === 'number' && rv.stderr.includes('its next key (rotation 2) is published'), rv.stdout + rv.stderr);
+    let head = '';
+    try { head = verify({ v: 'sigelo/0', typ: 'bundle', genesis: rvo.rotation!.bundle!.genesis, rotations: rvo.rotation!.bundle!.rotations, bindings: [], attestations: [], issuers: [] } as Parameters<typeof verify>[0], Math.floor(Date.now() / 1000)).did; } catch (e) { head = (e as Error).message; }
+    ok('the published chain verifies (SPEC §9): original rotation 0, head rotation 2, voluntary', head === derived(3, 2).did, head);
+    const post = await cli(OP, ['inbox', '--wait', '1'], { extra: { SIGELO_IDENTITY: four2 } });
+    ok('the old key (rotation 1) logged in before; after the revoke the relay refuses it (bundle: superseded there)', pre.status === 0 && post.status !== 0 && /bundle|does not resolve to the username/.test(post.stderr), `${pre.status} ${post.status} ${post.stderr}`);
+    const rv2 = await cli(OP, ['enrol', '--revoke', '3']);
+    ok('enrol --revoke again, its rotation published: refused (revoked already)', rv2.status === 1 && rv2.stderr.includes('revoked already'), rv2.stderr);
   }
   // A cluster worker (CLUSTER.md "One DID on several nodes"): --cluster marked in the roster and carried into the machine's file; a
   // worker enrolled without it refuses the device verbs (cluster_off), with the hint to enrol it again.
@@ -511,6 +529,9 @@ try {
   const all = Buffer.concat(seen), forms = (b: Uint8Array): Buffer[] => [Buffer.from(Buffer.from(b).toString('hex')), Buffer.from(Buffer.from(b).toString('base64')), Buffer.from(Buffer.from(b).toString('base64url')), Buffer.from(b)];
   const leaked = [w0.seed, w01.seed, w2.seed, derived(3, 1).seed, rootId(0).seed, rootId(1).seed, K, S].flatMap(forms).filter((f) => all.includes(f));
   ok(`the relay received ${all.length} bytes from clients, none of them a worker key, the operator key, K or S in clear`, all.length > 10000 && leaked.length === 0);
+} catch (e) {
+  // A check that throws (a file an earlier failure never wrote) ends the file with its summary line, not a crash.
+  ok('test-enrol ran to its end', false, (e as Error).stack?.split('\n').slice(0, 2).join(' ') ?? String(e));
 } finally {
   await relay.close();
   pm.s.close(); ph.s.close();

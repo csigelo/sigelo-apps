@@ -11,6 +11,14 @@ export const TAG = 'web-bot-auth', DIR_TAG = 'http-message-signatures-directory'
 export const WELL_KNOWN = '/.well-known/http-message-signatures-directory';
 export const MEDIA = 'application/http-message-signatures-directory+json';
 export const GRACE = 7 * 86400;
+/**
+ * The replay window. A request signature verifies from `created` for at most MAX_AGE seconds, and only one whose
+ * `expires - created` is at most MAX_AGE; it must cover REQUIRE (@method and @path) besides @authority. Within the window a
+ * captured request replays on the same method and path of the same host: a verifier that must stop that tracks `nonce`.
+ * Before 0.1.27 any lifetime passed and neither was required, so one signature replayed on every path and method until
+ * an expiry its signer chose (years).
+ */
+export const MAX_AGE = 300, REQUIRE = Object.freeze(['@method', '@path']);
 const fail = (m) => { throw new Error(`web-bot-auth: ${m}`); };
 const b64u = (b) => Buffer.from(b).toString('base64url');
 
@@ -104,9 +112,12 @@ export function checkSignature(msg, req, keys, { tag, now, label, skew = 60 }) {
  * from `origin` (the Signature-Agent URL; lookup is keyed on that pair, protocol draft §5.4).
  * Throws with the failing check; returns what verified. Legacy sf-string and dictionary forms both.
  */
-export function verify(req, directory, { origin, now = Math.floor(Date.now() / 1000), label } = {}) {
+export function verify(req, directory, { origin, now = Math.floor(Date.now() / 1000), label, maxAge = MAX_AGE, require = REQUIRE } = {}) {
   const r = checkSignature(req, undefined, directory?.keys ?? fail('directory has no keys'), { tag: TAG, now, label });
   if (!r.components.includes('"@authority"') && !r.components.includes('"@target-uri"')) fail('signature covers neither @authority nor @target-uri');
+  if (r.expires - r.created > maxAge) fail(`signature lives ${r.expires - r.created} s, more than ${maxAge} s: a captured one would replay that long`);
+  if (r.created < now - maxAge) fail(`signature created at ${r.created}, more than ${maxAge} s before now (${now})`);
+  for (const c of require) if (!r.components.includes(`"${c}"`) && !r.components.includes('"@target-uri"')) fail(`signature does not cover ${c}: it would replay on another ${c === '@method' ? 'method' : 'path'}`);
   const agents = r.components.filter((c) => c.startsWith('"signature-agent"'));
   if (agents.length !== 1) fail('signature must cover exactly one signature-agent');
   const sa = lower(req.headers)['signature-agent'], m = /;key="([^"]*)"$/.exec(agents[0]);
@@ -131,8 +142,8 @@ export function verifyDirectory(res, { authority, now }) {
  * previous one for `grace` seconds after the rotation. Returns the §9.1 result too, and the
  * attestations from `operator` (a DID) if given. It reports; whom to trust is the caller's call.
  */
-export function verifyDeep(req, directory, { origin, now = Math.floor(Date.now() / 1000), label, grace = GRACE, operator } = {}) {
-  const plain = verify(req, directory, { origin, now, label });
+export function verifyDeep(req, directory, { origin, now = Math.floor(Date.now() / 1000), label, grace = GRACE, operator, maxAge, require } = {}) {
+  const plain = verify(req, directory, { origin, now, label, ...(maxAge !== undefined && { maxAge }), ...(require !== undefined && { require }) });
   const s = directory.sigelo ?? fail('directory carries no sigelo member');
   const r = verifyBundle(s.bundle, now);
   if (r.did !== s.did) fail("sigelo.did is not the bundle's current DID");

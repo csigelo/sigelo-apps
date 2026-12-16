@@ -12,7 +12,8 @@
  * `POST /approve`. It authorises ONE payment — that agent, ref, destination and amount — and
  * is spent by the intent line of the relay that uses it.
  */
-import { did as didOf, verify, verifySig, type Bundle, type Genesis } from 'sigelo';
+import { did as didOf, verifySig, type Genesis } from 'sigelo';
+import { signerChain, type SignerChains } from './signers.js';
 
 export interface ApprovalBody {
   v: 'sigelo/0'; typ: 'spend-approval';
@@ -56,7 +57,6 @@ const STRINGS = ['keeper', 'net', 'agent', 'ref', 'to', 'amount', 'purpose', 'no
 
 const plain = (x: unknown): x is Record<string, unknown> =>
   x !== null && typeof x === 'object' && !Array.isArray(x) && [Object.prototype, null].includes(Object.getPrototypeOf(x));
-const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 type Check = { ok: true } | { ok: false; reason: string };
 const no = (reason: string): { ok: false; reason: string } => ({ ok: false, reason: `approval: ${reason}` });
 
@@ -76,6 +76,8 @@ export interface ApproveContext {
   pending: (nonce: string) => { request: ApprovalBody; agent: Requester } | undefined;
   /** Has an `approved` or `refused` line for this nonce been written, or an intent line spent it? */
   used: (nonce: string) => 'approved' | 'spent' | 'refused' | undefined;
+  /** The newest chain seen per approver (policychange.ts SignerChains): a key it rotated away from answers nothing. */
+  chains?: SignerChains;
 }
 
 /**
@@ -122,14 +124,13 @@ function checkAnswer(env: unknown, c: ApproveContext, typ: 'spend-approval' | 's
   if (body.exp - body.iat > c.maxTtl) return no(`lives ${body.exp - body.iat}s, over max_approval_ttl ${c.maxTtl}s`);
 
   // the approver: its bundle verified OFFLINE, its CURRENT DID in `approvers`
-  let current: string, chain: string[];
-  try { ({ did: current, chain } = verify(env['bundle'] as Bundle, c.now)); } catch (e) { return no(`the approver's bundle does not verify (${why(e)})`); }
+  // (against the newest chain this keeper has seen for it: a bundle cut short to a rotated-away key is refused)
+  const s = signerChain(env['bundle'], c.now, c.chains, (ch) => ch.some((d) => c.approvers.includes(d)));
+  if (!s.ok) return no(s.reason.startsWith('the bundle') ? `the approver's ${s.reason.slice(4)}` : s.reason);
+  const { current, chain, genesis, nodes } = s;
   if (!c.approvers.includes(current)) return no(`${current} is not in approvers${chain.length > 1 ? ' (a rotated-away DID of an approver is not one: the policy names current DIDs)' : ''}`);
 
   // signed by that DID's CURRENT key — the genesis the chain resolved to, not any key in the bundle
-  const bundle = env['bundle'] as Bundle;
-  const genesis = [bundle.genesis, ...bundle.rotations.map((r) => r.next_genesis)].find((g: Genesis) => didOf(g) === current);
-  if (genesis === undefined) return no(`no genesis for ${current} in the bundle`);
   if (!verifySig(genesis.key, body, sig)) return no(`signature does not verify under the current key of ${current} (forged, or signed with a rotated-away key)`);
 
   // which request it answers: the pending line with this nonce, field for field
@@ -141,7 +142,7 @@ function checkAnswer(env: unknown, c: ApproveContext, typ: 'spend-approval' | 's
 
   // distinct: not the agent, not the agent's key under another DID (one key mints many DIDs) —
   // now or anywhere in the approver's verified chain — and not the keeper
-  const chainKeys = [bundle.genesis, ...bundle.rotations.map((r) => r.next_genesis)].filter((g: Genesis) => chain.includes(didOf(g))).map((g: Genesis) => g.key);
+  const chainKeys = nodes.filter((g: Genesis) => chain.includes(didOf(g))).map((g: Genesis) => g.key);
   const self = distinct(current, chain, genesis.key, chainKeys, p.agent, c.keeperKey);
   if (!self.ok) return self;
 

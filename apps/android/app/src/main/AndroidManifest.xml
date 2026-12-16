@@ -27,6 +27,10 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- A call to the receiver (Receiver.java) shows the app's call screen on a locked phone. Android 14+ grants it by default
+         to calling apps (Play revokes it from others; Settings → Special app access may too): refused, the ring is a heads-up
+         with Answer and Decline. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Music and voice messages (MediaPlayback): a foreground service of type mediaPlayback only while one plays, so it
          plays on minimised with push off; its media notification needs no POST_NOTIFICATIONS (Android 13+ exempts a media
          session's). No prompt. -->
@@ -139,6 +143,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Settings → Notifications → Check (NotifyCheck): the test notification's alarm, our own PendingIntent only. -->
+        <receiver
+            android:name=".NotifyCheck$Test"
+            android:exported="false" />
 
         <!-- Push (UnifiedPush.java): the distributor's broadcasts, each checked against our token, and
              the service it binds before a message so the wake may start StayConnected. Exported: the distributor is

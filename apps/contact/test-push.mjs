@@ -3,7 +3,7 @@
 // relay (relay/server.mjs, relay/push.mjs) and a fake UnifiedPush distributor over HTTPS: registered at
 // every login of a started carrier, a wake POSTed when a contact writes while it is stopped (opened here
 // as the phone opens it, RFC 8291), removed with null, refused by name, nothing sent to a relay that does
-// not say it takes it. Prints "ALL PASS (n)".
+// not say it takes it, a test wake asked (pushTest). Prints "ALL PASS (n)".
 //   node apps/contact/test-push.mjs
 // The relay is its own AGPL package: SIGELO_RELAY_DIR, else ../../relay; without it: SKIP.
 import { createDecipheriv, createECDH, createHash, hkdfSync } from 'node:crypto';
@@ -56,7 +56,7 @@ const ENDPOINT = `https://localhost:${dist.address().port}/upPhone?up=1`;
 const HOST = 'relay.test', dir = mkdtempSync(join(tmpdir(), 'sigelo-push-carrier-'));
 let now = Date.parse('2026-11-24T12:00:00Z') / 1000;
 const cfg = { host: HOST, db: join(dir, 'relay.db'), tcpPort: 0, httpPort: 0, loginRate: 100000, verifyBudget: 1e9, clock: () => now, diskUsed: () => 0.1, log: () => {},
-  push: { anyAddress: true, ca: cert.cert } };
+  push: { anyAddress: true, ca: cert.cert, testMs: 200 } };
 let relay = await startRelay(cfg);
 const endpointsOf = (r) => ({ [HOST]: { mqtt: `mqtt://127.0.0.1:${r.ports.tcp}`, http: `http://127.0.0.1:${r.ports.http}` } });
 const seed = (l) => new Uint8Array(createHash('sha256').update(`sigelo-push-test/0 ${l}`).digest());
@@ -86,6 +86,13 @@ try {
   await bob.start();
   ok(await until(() => bob.pushStatus().state === 'registered') && rows() === 1, `a started carrier registers at its login: state registered, one row at the relay (${JSON.stringify(bob.pushStatus())})`);
   ok(events.bob.some((e) => e.type === 'push' && e.state === 'registered' && e.relay === HOST), 'an event push {state: registered, relay}');
+  // Settings → Notifications → Check: a test wake asked of the relay, while connected (past its dedupe); one a minute.
+  const asked = await bob.pushTest();
+  ok(asked.asked === true && await until(() => posts.length === 1) && open(posts[0].body).equals(WAKE), 'pushTest: the relay sends one wake to the endpoint testMs later, the same WAKE, though bob is connected');
+  const again = await bob.pushTest().then(() => 'accepted', (e) => e.check);
+  ok(again === 'push' && posts.length === 1, `pushTest twice within a minute: refused "push" with the relay's why (${again})`);
+  ok(await alice.pushTest().then(() => 'accepted', (e) => e.check) === 'not_connected', 'pushTest without a session up: refused not_connected');
+  posts.length = 0;
   await alice.send('bob', 'while bob is connected');
   await sleep(300);
   ok(posts.length === 0, 'bob connected: no wake');
@@ -104,13 +111,28 @@ try {
   const box = await bob.inbox();
   ok(box.messages.map((m) => m.content).join('|') === 'while bob is connected|while bob is away|again' && bob.pushStatus().state === 'registered', 'woken, bob reads all three; registered again at that login (an inbox() session too)');
 
+  // Kinds (the relay says push_wake: 1): the app asks wake: true; the wake then names its kind (m: a chat envelope) and carries
+  // the token the phone answers with (POST /push/ack at pushRelays()).
+  ok(checkOf(() => bob.setPush({ endpoint: ENDPOINT, ...KEYS, wake: 1 })) === 'push', 'setPush: wake true or absent, nothing else');
+  bob.setPush({ endpoint: ENDPOINT, ...KEYS, wake: true });
+  await bob.inbox();
+  posts.length = 0;
+  await alice.send('bob', 'kinds');
+  ok(await until(() => posts.length === 1), 'registered with wake: 1, bob away: one wake');
+  const wk = open(posts[0].body);
+  ok(wk.length === 32 && wk.subarray(0, 18).equals(WAKE.subarray(0, 18)) && wk[18] === 1 && wk[19] === 0x6d, `the wake's second layout: the label, 0x01, kind m (a chat envelope) (${wk.subarray(18, 20).toString('hex')})`);
+  const ackR = await fetch(`${bob.pushRelays()[0]}/push/ack`, { method: 'POST', body: wk.subarray(20).toString('base64url') });
+  ok(bob.pushRelays().length === 1 && /^http:\/\/127\.0\.0\.1:\d+$/.test(bob.pushRelays()[0]) && ackR.status === 200, `pushRelays: the own relay's HTTP base, where the phone answers (${bob.pushRelays()})`);
+  await bob.inbox();
+  const before = posts.length;
+
   // Off: null removes it at the relay.
   bob.setPush(null);
   await bob.inbox();
   ok(bob.pushStatus().state === 'off' && rows() === 0, 'setPush(null): removed at the relay at the next login (state off, no row)');
   await alice.send('bob', 'no wake now');
   await sleep(300);
-  ok(posts.length === 1, 'removed: no wake');
+  ok(posts.length === before, 'removed: no wake');
 
   // A registration the relay refuses (a key off the curve): the notice by name, the session goes on.
   bob.setPush({ endpoint: ENDPOINT, p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString('base64url'), auth: KEYS.auth });

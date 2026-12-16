@@ -89,6 +89,9 @@ export const USAGE = `Devices (DEVICES.md): this account on a phone or a second 
                                            verbs for its nodes; one node, the seat, logs in as the worker; no --keep, no vault
   device cluster [status] --identity <worker file>  its nodes, the seat, which node's hooks act
   device cluster hooks here|seat|<node> --identity <worker file>  at the seat: the one node whose hooks act (default the seat)
+  device cluster failover <minutes>|off --identity <worker file>  at the seat: opt-in automatic failover (off by default): the seat
+                                           silent that long (the relay says its session is gone), the FULL standby with the lowest
+                                           index takes it by force; the old seat, back, becomes a standby (also seat init --failover)
   keeper --from-words --restore [--name <n>] [--take [--again]]  a new machine: the copy read with your words alone;
                                            the seat seen within a day: add it from there (or --take; within the hour --again)`;
 
@@ -190,10 +193,27 @@ export async function scanImage(path: string, dec: QrDecode, env: NodeJS.Process
 // ---------------------------------------------------------------- add
 
 const qrPath = (op: string): string => op.replace(/\.json$/, '') + '.device-qr.json';
-const nextIndex = (k: Keeper): number => { const used = Object.keys(k.workers).map(Number); return used.length ? Math.max(...used) + 1 : 0; };
-function checkFree(k: Keeper, name: string): void {
+/**
+ * The next node index: past every one the roster and the list hold. A forced take from a snapshot older than the last `device
+ * add` leaves that node out of the new seat's roster, never out of its list: from the roster alone its index (and so its DID,
+ * worker i of the keeper) went to the next node.
+ */
+export const nextIndex = (k: Keeper, l: { devices: { worker: number }[] } | null): number => {
+  const used = [...Object.keys(k.workers).map(Number), ...(l?.devices.map((d) => d.worker) ?? [])];
+  return used.length ? Math.max(...used) + 1 : 0;
+};
+/** The list's entries with `e` at its index: an entry of another DID there (live or revoked) is refused, never dropped. */
+export function withEntry<E extends { worker: number; did: string; name: string }>(ds: E[], e: E): E[] {
+  const x = ds.find((d) => d.worker === e.worker && d.did !== e.did);
+  if (x) refuse('device_index', `index ${e.worker} is ${x.name}'s in the list already: nothing written; add the device again (it gets the next free index)`);
+  return [...ds.filter((d) => d.worker !== e.worker), e];
+}
+function checkFree(k: Keeper, name: string, l: List | null): void {
   const taken = Object.entries(k.workers).find(([, w]) => w.name === name);
   if (taken) refuse('device_name_taken', `${name} is worker ${taken[0]} already (${taken[1].did}): another name`);
+  // A node the roster here misses (added after the snapshot this seat was taken from) still holds its name in the list.
+  const listed = l?.devices.find((d) => d.name === name);
+  if (listed) refuse('device_name_taken', `${name} is node ${listed.worker} of the list already (${listed.did}): another name`);
 }
 
 /** The operator: a device online (the words gate) or offline (frames, then words). */
@@ -209,7 +229,7 @@ async function add(f: Map<string, string>): Promise<number> {
   if (tier !== undefined && tier !== 'friend' && tier !== 'quiet') throw usageError(`device add --tier: friend or quiet, not ${JSON.stringify(tier)} (own is the default)`);
   const days = int('--days', f.get('--days'), 1, 90, dev.DEVICE_DAYS);
   const k = readKeeper(op);
-  checkFree(k, name);
+  checkFree(k, name, readList(op));
   await seatGate(op, 'device add');
   const full = f.has('--full');
   if (full && f.has('--keep')) throw usageError('device add --keep: a backup-only device is SAFE: never with --full');
@@ -231,7 +251,7 @@ async function addOnline(op: string, k: Keeper, name: string, days: number, tier
   const checked = f.has('--yes-words-checked'), wait = seconds(f.get('--wait'), WAIT_ADD);
   if (!checked && !hasTty()) refuse('device_words', 'the device\'s four words are confirmed on this terminal before its key goes, and there is none (/dev/tty): run it in a terminal, or pass --yes-words-checked to go on unasked (the words are printed: compare them after, revoke it if they differ)');
   holderFor(op, 'device add');
-  const { lib, enrol } = await libs(), { K, recovery } = rootOf(k), i = nextIndex(k), w = enrol.workerChain(K, i, 0, recovery);
+  const { lib, enrol } = await libs(), { K, recovery } = rootOf(k), i = nextIndex(k, readList(op)), w = enrol.workerChain(K, i, 0, recovery);
   const c = carrierFor(lib, op), file = enrol.enrolPath(op);
   try {
     const r = await enrol.issue({ carrier: c, file, i, n: 0, name, keeper: { K, recovery }, days });
@@ -265,7 +285,7 @@ async function addOnline(op: string, k: Keeper, name: string, days: number, tier
       note(`device add: not done within ${wait} s; kept 24 hours: sigelo-agent enrol --finish once the device has run${full ? '. Your identity and keeper root did not go: they go only within 10 minutes of the words; add it again for FULL' : ''}`);
       return 3;
     }
-    const list = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, rank, f.has('--keep'))]);
+    const list = bumpList(op, dev, (ds) => withEntry(ds, entryFor(op, name, i, w.original, rank, f.has('--keep'))));
     let sent = false;
     if (full) {
       if (!dev.gateOpen(confirmedAt, nowS())) note('device add: more than 10 minutes since the words were confirmed: your identity and keeper root were not sent. The device is SAFE now: revoke it and add it again with --full');
@@ -293,7 +313,7 @@ async function addOffline(op: string, k: Keeper, name: string, days: number, tie
   if (!hasTty()) refuse('device_tty', 'the words of an offline device are shown on this terminal only (/dev/tty), after its frames: run it in a terminal');
   for (const x of ['--wait', '--yes-words-checked']) if (f.has(x)) throw usageError(`device add --offline: no ${x}`);
   const words = dev.makeWords(int('--words', f.get('--words'), dev.WORDS_MIN, dev.WORDS_MAX, dev.WORDS_DEFAULT));
-  const { lib, enrol } = await libs(), { K, recovery } = rootOf(k), i = nextIndex(k), w = enrol.workerChain(K, i, 0, recovery);
+  const { lib, enrol } = await libs(), { K, recovery } = rootOf(k), i = nextIndex(k, readList(op)), w = enrol.workerChain(K, i, 0, recovery);
   const me = load(op), iss = did(head(me)), now = nowS(), c = carrierFor(lib, op);
   let frames: string[], seq = 0;
   try {
@@ -302,7 +322,7 @@ async function addOffline(op: string, k: Keeper, name: string, days: number, tie
     const invite = (await (c as unknown as { invite(o: object): Promise<{ code: string }> }).invite({ name, ttl: 7 * 86400, local: true })).code;
     c.presetTier(w.original, tier ?? 'own');
     writeKeeper(op, (x) => { x.workers[i] = { name, n: 0, did: w.did, original: w.original, placed: 'device', rank, via: 'offline', at: now, attestation }; });
-    const list = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, rank, f.has('--keep'))]);
+    const list = bumpList(op, dev, (ds) => withEntry(ds, entryFor(op, name, i, w.original, rank, f.has('--keep'))));
     seq = list.seq;
     const safe = { name, identity, i, n: 0, invite, exp: now + dev.OFFLINE_EXP };
     const material = full ? dev.compactFull({ ...safe, operator: operatorPayload(op), keeper: keeperPayload(op), devices: list }) : dev.compactSafe(safe);
@@ -447,7 +467,7 @@ async function finishInvite(into: string, wait: number): Promise<number> {
 
 interface Entry { name: string; worker: number; did: string; rank: string; added: number; by: string; revoked?: number; role?: string; mirror?: boolean; seen?: number; hooks?: boolean }
 interface Seat { holder: string; epoch: number; iat: number }
-interface List { v: string; operator: string; seq: number; iat: number; devices: Entry[]; seat?: Seat; sig: string; cluster?: boolean }
+interface List { v: string; operator: string; seq: number; iat: number; devices: Entry[]; seat?: Seat; sig: string; cluster?: boolean; failover?: number }
 export interface DevMsg { from: string; name: string; current_did: string; content: { typ: string; devices?: List; name?: string; worker?: number } & Record<string, unknown> }
 // The carrier as these verbs use it beyond enrol's: device messages, sent and taken apart.
 interface DevCarrier { send(to: string, content: unknown, o: { label?: string; internal?: symbol; rid?: string }): Promise<{ status: string; id?: string; code?: string }>; takeDevices(): DevMsg[];
@@ -457,7 +477,8 @@ interface DevCarrier { send(to: string, content: unknown, o: { label?: string; i
   history(o?: object): { messages: Record<string, unknown>[] }; setMirror(dids: string[]): string[]; mirrorTo(): string[]; mirrorItems(items: unknown[]): number; retryHeld(): { opened: number; held: number };
   mergeHeld(state: unknown): { opened: number; held: number }; heldCount(): { held: number; alt: number };
   invite(o: object): Promise<{ code: string }>; accept(code: string, o: object): Promise<{ status: string; contact?: { did: string } }>; start(): Promise<void>;
-  stop(): Promise<void>; storePath: string }
+  stop(): Promise<void>; storePath: string;
+  home(relay: string, fn: (h: { claim(topics: string[]): Promise<void>; publish(topic: string, bytes: Uint8Array): Promise<{ code: string; detail?: string } | null> }) => Promise<unknown>, o: { inbox?: string[]; onInbox?: (t: string, bytes: Uint8Array) => unknown }): Promise<unknown> }
 const dc = (c: unknown): DevCarrier => c as DevCarrier;
 
 /** The signed device list beside an identity file: x.json → x.devices.json (0600). */
@@ -472,13 +493,15 @@ const entryFor = (op: string, name: string, worker: number, original: string, ra
  * The operator's list changed by fn, signed with seq + 1 and saved, under the keeper's lock. The first
  * list is the roster's devices (those D1 placed), revoked ones marked.
  */
-function bumpList(op: string, dev: Dev, fn: (ds: Entry[]) => Entry[], seatFn?: (cur: Seat | undefined) => Seat): List {
+// failover: a cluster list's automatic failover, minutes (null: off); undefined: as the list had it.
+function bumpList(op: string, dev: Dev, fn: (ds: Entry[]) => Entry[], seatFn?: (cur: Seat | undefined) => Seat, failover?: number | null): List {
   return withLock(listPath(op), () => {
     const cur = readList(op), me = opDids(op), s = load(op);
     if (cur) dev.checkList(cur, { keys: [me.key], operator: me.original });
     const base = cur?.devices ?? Object.entries(readKeeper(op).workers).filter(([, w]) => w.placed === 'device')
       .map(([i, w]) => ({ name: w.name, worker: Number(i), did: w.original, rank: w.rank ?? 'safe', added: w.at, by: me.current, ...(w.revoked !== undefined && { revoked: w.revoked }) }));
-    const next = dev.signList({ operator: me.original, seq: (cur?.seq ?? 0) + 1, iat: nowS(), devices: fn(base), ...((seatFn || cur?.seat) && { seat: seatFn ? seatFn(cur?.seat) : cur!.seat }), ...(clusterOf(op) && { cluster: true }) }, signer(op, s).sign) as List;
+    const next = dev.signList({ operator: me.original, seq: (cur?.seq ?? 0) + 1, iat: nowS(), devices: fn(base), ...((seatFn || cur?.seat) && { seat: seatFn ? seatFn(cur?.seat) : cur!.seat }), ...(clusterOf(op) && { cluster: true }),
+      ...(clusterOf(op) && (failover === undefined ? cur?.failover : failover ?? undefined) !== undefined && { failover: failover === undefined ? cur!.failover : failover! }) }, signer(op, s).sign) as List;
     save(listPath(op), next as never);
     return next;
   });
@@ -661,38 +684,12 @@ async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], item
         const opFile = fullHere(op!.did, file);
         if (opFile) save(listPath(opFile), next as never);
         out.list = next.seq;
-        if (next.seat && next.seat.epoch !== cur?.seat?.epoch) {
+        // A new epoch, or a cluster's tie of two holders at one epoch decided for the other (the lower node index): the seat moved.
+        if (next.seat && (next.seat.epoch !== cur?.seat?.epoch || next.seat.holder !== cur?.seat?.holder)) {
           const mine = next.seat.holder === self, full = fullHere(op!.did, file);
           out.seat = { epoch: next.seat.epoch, holder: next.seat.holder, mine };
           if (full && mine) out.seat.imported = await takeUp(full, dev, next);
-          else if (full) {
-            // The seat moved away (§1): what this machine took as the seat and never passed on goes to the new seat, with its
-            // sessions sealed under K (multi-device M3: the new seat opens what it holds for want of them), before the park.
-            const items = await pendingOf(full), sessions = await sessionsSnapshot(full, dev, next).catch((e: Error) => { out.refused.push(`handover: its sessions not sealed (${e.message})`); return null; });
-            await park(full, dev, next);
-            if (items.length || sessions) {
-              const mi = await contactModule<Mod>('mirror');
-              try {
-                // Together when they fit one device message; else the Items, then the sessions as a file and a message naming it.
-                const inline = sessions && sessions.length <= HANDOVER_MAX ? sessions.toString('base64') : null;
-                if (inline !== null && JSON.stringify(items).length + inline.length <= HANDOVER_MAX) await sendDevice(c, op!.did, mi.handoverMessage(items, inline));
-                else {
-                  if (items.length) await sendDevice(c, op!.did, mi.handoverMessage(items));
-                  if (inline !== null) await sendDevice(c, op!.did, mi.handoverMessage([], inline));
-                  else if (sessions) {
-                    const dir = mkdtempSync(join(tmpdir(), 'sigelo-handover-')), f = join(dir, `sigelo-handover-${next.seat.epoch}.sgs`);
-                    try {
-                      writeFileSync(f, sessions, { mode: 0o600 });
-                      const r = await dc(c).sendFile(op!.did, f);
-                      if (r.status === 'refused') refuse('device_handover', `the sessions file was refused: ${JSON.stringify(r)}`);
-                    } finally { rmSync(dir, { recursive: true, force: true }); }
-                    await sendDevice(c, op!.did, mi.handoverMessage([], undefined, createHash('sha256').update(sessions).digest('hex')));
-                  }
-                }
-                out.handover = items.length;
-              } catch (e) { out.refused.push(`handover: not sent (${(e as Error).message})`); }
-            }
-          }
+          else if (full) await handOverWhenFree(c, op!.did, full, dev, next, out);
         }
         if (x.typ === 'wipe') {
           const meE = next.devices.find((d) => d.did === self)!;
@@ -709,6 +706,60 @@ async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], item
     }
   }
   return out;
+}
+
+/**
+ * The handover, once nothing here runs on the old seat's file: read while its watcher's carrier is still logged in, what it took
+ * after the read was never handed over (final audit #21). Locked: marked (seat-local `handover`), done by handOverLeft when that
+ * watcher stops, or at this node's next start (clusterRole, seatGate).
+ */
+async function handOverWhenFree(c: unknown, opDid: string, full: string, dev: Dev, next: List, out: Handled): Promise<void> {
+  if (lockHolder(full) === null) { await handOver(c, opDid, full, dev, next, out); writeSeatLocal(full, (x) => { delete x.handover; }); return; }
+  writeSeatLocal(full, (x) => { x.handover = next.seat!.epoch; });
+}
+/** An old seat's handover that waited for its watcher (handOverWhenFree), done now on its node's session. → how many items went, or null (nothing waited, or not yet). */
+export async function handOverLeft(op: string, said: (s: string) => void = note): Promise<number | null> {
+  const loc = readSeatLocal(op);
+  if (loc.handover === undefined) return null;
+  const l = readList(op), here = hereOf(op);
+  if (!l?.seat || !here || l.seat.holder === here.did) { writeSeatLocal(op, (x) => { delete x.handover; }); return null; }
+  if (lockHolder(op) !== null || lockHolder(here.file) !== null) return null;
+  const dev = await contactModule<Dev>('device'), { lib } = await libs(), c = carrierFor(lib, here.file), out: Handled = { refused: [] };
+  try { await handOver(c, l.operator, op, dev, l, out); } finally { await c.stop(); }
+  for (const r of out.refused) said(r);
+  if (out.refused.some((r) => r.startsWith('handover: not sent'))) return null;
+  writeSeatLocal(op, (x) => { delete x.handover; });
+  if (out.handover) said(`${out.handover} message(s) this node took as the seat handed over to ${nameOf(l, l.seat.holder)}`);
+  return out.handover ?? 0;
+}
+/** An old seat (a FULL machine whose seat moved away): what it took and never passed on, with its sessions, to the new seat; then parked. */
+async function handOver(c: unknown, opDid: string, full: string, dev: Dev, next: List, out: Handled): Promise<void> {
+  // The seat moved away (§1): what this machine took as the seat and never passed on goes to the new seat, with its
+  // sessions sealed under K (multi-device M3: the new seat opens what it holds for want of them), before the park.
+  const items = await pendingOf(full), sessions = await sessionsSnapshot(full, dev, next).catch((e: Error) => { out.refused.push(`handover: its sessions not sealed (${e.message})`); return null; });
+  await park(full, dev, next);
+  if (items.length || sessions) {
+    const mi = await contactModule<Mod>('mirror');
+    try {
+      // Together when they fit one device message; else the Items, then the sessions as a file and a message naming it.
+      const inline = sessions && sessions.length <= HANDOVER_MAX ? sessions.toString('base64') : null;
+      if (inline !== null && JSON.stringify(items).length + inline.length <= HANDOVER_MAX) await sendDevice(c, opDid, mi.handoverMessage(items, inline));
+      else {
+        if (items.length) await sendDevice(c, opDid, mi.handoverMessage(items));
+        if (inline !== null) await sendDevice(c, opDid, mi.handoverMessage([], inline));
+        else if (sessions) {
+          const dir = mkdtempSync(join(tmpdir(), 'sigelo-handover-')), f = join(dir, `sigelo-handover-${next.seat!.epoch}.sgs`);
+          try {
+            writeFileSync(f, sessions, { mode: 0o600 });
+            const r = await dc(c).sendFile(opDid, f);
+            if (r.status === 'refused') refuse('device_handover', `the sessions file was refused: ${JSON.stringify(r)}`);
+          } finally { rmSync(dir, { recursive: true, force: true }); }
+          await sendDevice(c, opDid, mi.handoverMessage([], undefined, createHash('sha256').update(sessions).digest('hex')));
+        }
+      }
+      out.handover = items.length;
+    } catch (e) { out.refused.push(`handover: not sent (${(e as Error).message})`); }
+  }
 }
 
 // After a wipe: this device's identity and its files, and the operator's here when it is the wiping one.
@@ -767,7 +818,13 @@ const say = (h: Handled): void => {
 
 const OPERATOR_CTX = 'sigelo-relay/operator', HOUR = 3600, RENEW_BEFORE = 7 * 86400;
 /** This machine's seat notes beside the operator file (0600): its device, the snapshot held, what was sent. Never in a snapshot. */
-interface SeatLocal { v: string; here?: { name: string; file: string; did: string }; imported?: number; held?: { epoch: number; seq: number; iat: number }; sent?: { sha256: string; at: number } }
+interface SeatLocal { v: string; here?: { name: string; file: string; did: string }; imported?: number; held?: { epoch: number; seq: number; iat: number }; sent?: { sha256: string; at: number };
+  /** A forced take restarted every session at `fresh`; `tell`: a line for the operator, sent at the seat's next round. */ fresh?: number; tell?: { text: string; epoch: number };
+  /** A cluster seat: the epoch whose list went to every node and order box (a forced take's own round may have been offline). */ posted?: number;
+  /** The seat moved away while a watcher or page here still ran on this file: its handover waits until it stops (handOverLeft). */ handover?: number;
+  /** A cluster seat: the nodes that said they take a list carrying failover (failover: 1 in their sync), by DID. */ failover_ok?: Record<string, number>;
+  /** A cluster node: the seat epoch it said so to (once per seat). */ caps?: number;
+  /** A cluster seat: the iat of the last failover order taken (an older one is ignored). */ failover_iat?: number }
 const seatLocalPath = (op: string): string => op.replace(/\.json$/, '') + '.seat.json';
 /** The newest sealed snapshot this machine holds (a standby's, or the last one it gave): never plaintext. */
 export const snapPath = (op: string): string => op.replace(/\.json$/, '') + '.snapshot.sgs';
@@ -790,8 +847,10 @@ export function operatorRole(file: string): boolean {
 }
 /** The operator file of this machine when it is `opDid`'s, with its keeper (a FULL holder), else null. */
 function fullHere(opDid: string, near?: string): string | null {
-  // A cluster worker's file sits beside its node's (clusterTarget); the operator's at its own path.
-  for (const op of [operatorPath(undefined), ...(near ? [clusterTarget(near), identityPath()] : [])]) {
+  // A cluster worker's file sits beside its node's (clusterTarget); the operator's at its own path. A worker placed by name
+  // beside its node (enrol --here --name <n>: sigelo.<n>.local.json, the node that ran seat init) is found there too.
+  const named = (): string[] => { try { return readdirSync(dirname(resolve(near!))).filter((f) => /^sigelo\.[a-z0-9][a-z0-9_-]{0,63}\.local\.json$/.test(f)).map((f) => join(dirname(resolve(near!)), f)).filter((f) => f !== resolve(near!) && existsSync(keeperPath(f))); } catch { return []; } };
+  for (const op of [operatorPath(undefined), ...(near ? [clusterTarget(near), identityPath(), ...named()] : [])]) {
     try { if (existsSync(op) && existsSync(keeperPath(op)) && did(load(op).genesis) === opDid) return op; } catch {}
   }
   return null;
@@ -991,12 +1050,18 @@ export async function seatGate(op: string, what: string): Promise<void> {
   if (!l0?.seat) return;
   try { if (l0.operator !== did(load(op).genesis)) return; } catch { return; }
   const here = hereOf(op);
-  if (here && lockHolder(here.file) === null) {
+  // A cluster's FULL node reads its order box too (a forced take's list waits there when the restarted sessions lag), and acts as
+  // the seat only when both were read: a failed read is "unknown", never "the seat is here" on a list that may be stale.
+  let unknown: string | null = null;
+  if (here && nodeOf(op, here, l0)) unknown = await nodeCheck(op, here, l0);
+  else if (here && lockHolder(here.file) === null) {
     const h = await receive(here.file, 0, false);
     if (h.seat || h.snapshot !== undefined || h.refused.length) say(h);
   }
   const l = readList(op)!, dev = await contactModule<Dev>('device');
+  if (unknown !== null && here && l.seat!.holder === here.did) refuse('seat_unknown', unknownLine(what, l, unknown));
   if (!here || l.seat!.holder !== here.did) {
+    try { await handOverLeft(op); } catch (e) { note(`handover: ${(e as Error).message}; again at the next start`); }
     try { const p = await park(op, dev, l); if (p) note(`your state here is sealed away (${p}): the seat is elsewhere`); } catch (e) { note(`your state here stays as it is (${(e as Error).message})`); }
     refuse('seat_elsewhere', `${what}: the seat is with ${nameOf(l, l.seat!.holder)} (epoch ${l.seat!.epoch}): only it logs in as you. Here: sigelo-agent device seat take (it asks the seat), or --force if it is lost`);
   }
@@ -1006,6 +1071,24 @@ export async function seatGate(op: string, what: string): Promise<void> {
   }
 }
 
+/** Whether `here` is a FULL node of cluster worker `op` (its own file, not the worker's): the one that reads an order box. */
+const nodeOf = (op: string, here: { file: string; did: string }, l: List): boolean => clusterOf(op) && here.file !== op && live(l).some((d) => d.did === here.did && d.rank === 'full');
+const unknownLine = (what: string, l: List, why: string): string => `${what}: this node's device inbox or order box was not read (${why}), and its list (epoch ${l.seat!.epoch}) names it the seat: a newer seat may wait there, so it does not act as the worker on it. Again once they are read (a service retries by itself)`;
+/**
+ * A cluster node before it acts as the seat (clusterRole, seatGate): its device inbox and, a FULL node, its order box read, where a
+ * newer seat's list waits. → null when both were read, else why not: offline, a box error or the node file open elsewhere is
+ * "unknown" (final audit #26), never "this node holds the seat"; the caller says it only where it matters (a list naming it the seat).
+ */
+async function nodeCheck(op: string, here: { file: string; did: string }, l0: List): Promise<string | null> {
+  if (lockHolder(here.file) !== null) return `${here.file} is open in a watcher or a page`;
+  const box = nodeOf(op, here, l0), dev = await contactModule<Dev>('device');
+  let boxErr: string | null = null, h: Handled & { offline?: string };
+  try {
+    h = await receive(here.file, 0, false, box ? async (c) => { try { await readBox(c, here.file, op, here.did, dev, note); } catch (e) { boxErr = `the order box: ${(e as Error).message}`; } } : undefined);
+  } catch (e) { return `the device inbox: ${(e as Error).message}`; }
+  if (h.seat || h.snapshot !== undefined || h.refused.length) say(h);
+  return h.offline !== undefined ? `offline: ${h.offline}` : boxErr;
+}
 /** The renewal of a device's attestation, taken: from its operator, for this device, newer. → its exp. */
 function renewHere(file: string, op: { current_did: string; current_key: string }, a: Attestation, issuer: Genesis, now: number): number {
   const self = did(load(file).genesis);
@@ -1069,11 +1152,23 @@ async function pushSnapshots(c: unknown, op: string, dev: Dev, force: boolean): 
  * here, sealed; this machine's plaintext state is sealed away at its next operator login (seatGate).
  */
 async function giveSeat(c: unknown, op: string, dev: Dev, to: Entry, history: boolean): Promise<{ epoch: number; route: string }> {
-  const cur = readList(op)!, me = load(op), t = nowS();
-  const next = dev.signList({ operator: cur.operator, seq: cur.seq + 1, iat: t, devices: cur.devices, seat: dev.nextSeat(cur.seat, to.did, t), cluster: cur.cluster }, signer(op, me).sign) as List;
+  const me = load(op), t = nowS();
+  // Signed from the list read under its lock, saved under it only if nobody bumped it meanwhile (final audit #27): a seq taken
+  // twice would make one of the two lists a replay on every node.
+  const { cur, next } = withLock(listPath(op), () => {
+    const cur = readList(op)!;
+    return { cur, next: dev.signList({ operator: cur.operator, seq: cur.seq + 1, iat: t, devices: cur.devices, seat: dev.nextSeat(cur.seat, to.did, t), cluster: cur.cluster, failover: cur.failover }, signer(op, me).sign) as List };
+  });
   const { bytes, body } = await buildSnapshot(op, dev, next, history);
+  // Checked before the snapshot goes too: a list bumped meanwhile (a forced take, a device added) and the snapshot sent anyway
+  // handed the node a seat at an epoch this machine then refused to save.
+  const busy = (): void => {
+    const now = readList(op);
+    if (now?.seq !== cur.seq || now?.seat?.epoch !== cur.seat?.epoch) refuse('device_list_busy', `the list changed while the seat was being given (list ${now?.seq ?? '?'}, not ${cur.seq}): nothing saved; give it again`);
+  };
+  withLock(listPath(op), busy);
   const route = await sendSnapshot(c, dev, to.did, bytes, body);
-  withLock(listPath(op), () => save(listPath(op), next as never));
+  withLock(listPath(op), () => { busy(); save(listPath(op), next as never); });
   const here = hereOf(op);
   if (here) save(listPath(here.file), next as never);
   await pushList(c, next, op, 'seat');
@@ -1091,6 +1186,28 @@ async function giveSeat(c: unknown, op: string, dev: Dev, to: Entry, history: bo
 // effects: where the seat's history lines and write-backs go (a running page's hooks); none: into the files (fileEffects).
 export async function deviceRound(c: unknown, file: string, batch?: Batch, said: (s: string) => void = note, taken?: DevMsg[], effects?: SeatEffects): Promise<{ batch?: Batch; gave?: string; wiped?: string[] }> {
   const dev = await contactModule<Dev>('device');
+  // A cluster's seat reads its node's device inbox and order box FIRST, before it takes or acts on anything as the seat (its
+  // standbys' sends and fetches, a snapshot, its operator): a newer epoch (a failover or a forced take while it was cut off)
+  // makes it a standby at once (CLUSTER.md "Failover"). Forced: every round, not once a minute (SIGELO_SEAT_FORCE_S apart at
+  // least); before 0.1.27 it acted first and checked a minute later, and what it took meanwhile went the old seat's way.
+  const pageTook = taken !== undefined;
+  if (!pageTook && operatorRole(file) && seatHere(file) && clusterOf(file)) {
+    const moved = await seatStillHere(file, said, true);
+    if (moved !== null) {
+      // What came for the seat is not acted on here, and not left in this state either (it would stay behind, parked): a
+      // standby's send is answered refused seat_elsewhere (it sends again through the new seat), records wait unacknowledged
+      // at their device for the new seat.
+      const left = dc(c).takeDevices(), mi = await contactModule<Mod>('mirror');
+      for (const m of left) {
+        try {
+          const x = dev.readMessage(m.content) as Mod, rid = x['rid'];
+          if (x['typ'] === 'send' && typeof rid === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(rid)) await sendDevice(c, m.from, mi.sentMessage({ rid, status: 'refused', check: 'seat_elsewhere' }) as object);
+        } catch { /* not ours to answer */ }
+      }
+      if (left.length) said(`${left.length} device message(s) for the seat not acted on here: the seat is ${moved}'s now`);
+      return { ...(batch && { batch }), gave: moved };
+    }
+  }
   // A cluster worker's list, from one of the operator's workers (agent seats): kept for the operator's app, never a device message.
   let all = taken ?? dc(c).takeDevices();
   if (existsSync(keeperPath(file)) && !clusterOf(file)) all = all.filter((m) => !takeCluster(c, file, m, dev));
@@ -1098,6 +1215,9 @@ export async function deviceRound(c: unknown, file: string, batch?: Batch, said:
   if (operatorRole(file)) {
     const fx = effects ?? fileEffects(file, c);
     const gone = await onOperator(c, file, dev, said, taken, fx);
+    // A page's round hands its device messages in already taken (they would be lost unread): there the check runs after them,
+    // once a minute, as before.
+    if (pageTook && gone.gave === undefined && seatHere(file) && clusterOf(file)) { const moved = await seatStillHere(file, said); if (moved !== null) return { ...(batch && { batch }), gave: moved }; }
     if (gone.gave === undefined && seatHere(file)) {
       // Envelopes held while an old seat's sessions are here (mergeHeld): tried again, as more may have come since.
       if (existsSync(handoverWaitPath(file))) { try { const w = await handoverFiles(c, file, dev); if (w.took) said(`sessions handed over taken: ${w.opened} held message(s) opened`); } catch (e) { said(`handover: ${(e as Error).message}`); } }
@@ -1111,6 +1231,7 @@ export async function deviceRound(c: unknown, file: string, batch?: Batch, said:
       try { await stampList(c, file, dev, SEEN_EVERY); } catch (e) { said(`device list: ${(e as Error).message}`); }
       // A cluster worker's seat: its list to its operator when it changed (the operator's app shows the nodes and the seat).
       await tellOperator(c, file, readList(file));
+      if (clusterOf(file)) { await postOnce(c, file, said); await tellLater(c, file, said); }
       // What this node held as a standby and never sent (its watcher stopped first): sent now, as the worker.
       if (clusterOf(file)) { const h = hereOf(file); if (h) { const n = await flushHeldAsSeat(c, h.file); if (n) said(`${n} message(s) held on this node as a standby sent as the worker`); } }
     }
@@ -1120,9 +1241,13 @@ export async function deviceRound(c: unknown, file: string, batch?: Batch, said:
     return { ...(batch && { batch }), ...(gone.gave !== undefined && { gave: gone.gave }) };
   }
   const msgs = taken ?? dc(c).takeDevices();
+  // A cluster node that has not yet said to this seat that it takes a list carrying failover: said now (devicePush), once.
+  try { const lc = readList(file), self = did(load(file).genesis); if (lc?.cluster && lc.seat && lc.seat.holder !== self && readSeatLocal(file).caps !== lc.seat.epoch) await devicePush(c, file, false); } catch (e) { said(`device: ${(e as Error).message}`); }
   // A keep device (multi-device M4): the seat silent a day, its copy goes back to the relay.
   try { if (await keepRepost(c, file)) said('the seat has been silent a day: the kept copy is written to the relay again'); } catch (e) { said(`the kept copy: ${(e as Error).message}`); }
-  if (msgs.length === 0) return { ...(batch && { batch }) };
+  // A cluster's FULL node (agent seats): the operator's forced orders from its order box, and the opt-in failover.
+  const turn = async (): Promise<void> => { try { await nodeTurn(c, file, msgs, said); } catch (e) { said(`cluster: ${(e as Error).message}`); } };
+  if (msgs.length === 0) { await turn(); return { ...(batch && { batch }) }; }
   const opDid = operatorOf(c, file)?.did ?? '', h = await onDevice(c, file, dev, msgs, batch?.messages ?? []);
   for (const r of h.refused) said(`device: ${r}`);
   if (h.list !== undefined) said(`device list ${h.list} taken`);
@@ -1133,7 +1258,7 @@ export async function deviceRound(c: unknown, file: string, batch?: Batch, said:
   if (h.mirrored) said(`${h.mirrored} message(s) from the seat`);
   if (h.handover) said(`${h.handover} message(s) handed over to the new seat`);
   const rest = batch && { ...batch, messages: batch.messages.filter((m) => !h.used?.includes(m)) };
-  if (!h.wipe) return { ...(rest && { batch: rest }) };
+  if (!h.wipe) { await turn(); return { ...(rest && { batch: rest }) }; }
   await dc(c).stop();
   const gone = wipeHere(file, opDid);
   said('the operator revoked this device: its keys and files here are deleted');
@@ -1226,8 +1351,8 @@ function joinItems(c: unknown, op: string, sy: Sync, mi: Mod): Mod[] {
   try { age = sy.restoreAgeOf((JSON.parse(readFileSync(op.replace(/\.json$/, '') + '.ui.json', 'utf8')) as Mod)['settings']?.['restore_age']) as number | null; } catch { age = sy.restoreAgeOf(undefined) as number | null; }
   try { lines = readFileSync(historyPath(op), 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) as Mod; } catch { return null; } }).filter((x): x is Mod => x !== null); } catch {}
   const items = lines.filter((l) => (l['kind'] === 'in' || l['kind'] === 'out') && typeof l['did'] === 'string' && typeof l['text'] === 'string' && !l['photo'] && !l['voice'] && !l['file'])
-    .map((l) => mi.itemOf(l['kind'] === 'out' ? { out: true, id: String(l['id'] ?? `o${l['n']}`), to: l['did'], label: l['label'] ?? '', content: l['text'], at: l['at'] }
-      : { id: String(l['mid'] ?? `i${l['n']}`), from: l['did'], label: l['label'] ?? '', content: l['text'], iat: l['iat'] ?? l['at'], received: l['at'] }) as Mod | null)
+    .map((l) => mi.itemOf(l['kind'] === 'out' ? { out: true, id: String(l['id'] ?? `o${l['n']}`), to: l['did'], label: l['label'] ?? '', content: l['text'], at: l['at'], topic: l['topic'] }
+      : { id: String(l['mid'] ?? `i${l['n']}`), from: l['did'], label: l['label'] ?? '', content: l['text'], iat: l['iat'] ?? l['at'], received: l['at'], topic: l['topic'] }) as Mod | null)
     .filter((x): x is Mod => x !== null);
   // What the carrier took (its inbox log), for a seat that runs no page: each once.
   const t = nowS(), have = new Set(items.map((x) => `${x['dir']}:${x['id']}`));
@@ -1267,7 +1392,7 @@ async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: b
           changed.push(...w); fromDevices.push(...w); took += w.length; acks.add(m.from);
           for (const r of w.refused) { refused++; said(`device: records from ${nameOf(l!, m.from)}: ${r.k} refused (${r.check}): agents and groups change at the seat only`); }
         }
-        else asks.set(m.from, Math.min(asks.get(m.from) ?? Infinity, sy.readStateAsk(m.content) as number));
+        else asks.set(m.from, Math.min(asks.get(m.from) ?? Infinity, sy.seatAsk(st, m.content, { from: m.from }) as number));
       } catch (e) { said(`device: records from ${nameOf(l!, m.from)}: ${(e as Error).message}`); }
     }
     changed.push(...(sy.fold(st, proj, { by, now: t, order }) as Mod[]));
@@ -1277,7 +1402,8 @@ async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: b
     return targets.map((d) => ({
       d,
       msgs: fwd ? fwd.messages.map((p) => sy.forwardFor(st, p, d.did) as object) : acks.has(d.did) ? [sy.ackFor(st, d.did) as object] : [],
-      state: o.full ? sy.stateBody(st, 0) as { seq: number; since: number } : asks.has(d.did) ? sy.stateBody(st, asks.get(d.did)) as { seq: number; since: number } : null,
+      // The topics' records only to a device that said it knows topics (sync.mjs topicsOnly).
+      state: o.full ? sy.stateBody(st, 0, d.did) as { seq: number; since: number } : asks.has(d.did) ? sy.stateBody(st, asks.get(d.did), d.did) as { seq: number; since: number } : null,
     }));
   });
   market.after();
@@ -1328,13 +1454,25 @@ async function takeRecords(c: unknown, file: string, opDid: string, x: Record<st
 }
 
 /** The device sends its record edits not yet acked (syncs) and, fresh or full, asks for every record. → { sent, asked }. */
-async function devicePush(c: unknown, file: string, full: boolean): Promise<{ sent: number; asked: boolean }> {
+// explicit: `device sync` on a node, which says it again whatever it said before (its list may be stale: a seat it never heard of).
+async function devicePush(c: unknown, file: string, full: boolean, explicit = false): Promise<{ sent: number; asked: boolean }> {
   const o = operatorOf(c, file);
   if (!o) return { sent: 0, asked: false };
   const sy = await contactModule<Sync>('sync'), self = did(load(file).genesis);
-  const { msgs, ask } = withRecords(sy, file, o.did, (st) => ({ msgs: sy.outgoing(st, { by: self }) as object[], ask: full || (st.peer === 0 && Object.keys(st.records).length === 0) }));
+  // A cluster node says once to each seat that it takes a list carrying failover (failover: 1 in a sync; an empty one if it has
+  // no edit): the seat turns failover on only once every live node said so (an older node refused such a list and stayed on a
+  // stale seat for good).
+  // Every sync of a cluster node says it (as topics: 1 does); an empty one goes once per seat epoch it knows, and at each `device sync`.
+  const l = readList(file), node = !!l?.cluster && !!l.seat && l.seat.holder !== self, tell = node && (explicit || readSeatLocal(file).caps !== l!.seat!.epoch);
+  const { msgs, ask } = withRecords(sy, file, o.did, (st) => {
+    let ms = sy.outgoing(st, { by: self }) as Mod[];
+    if (node) ms = ms.map((m) => ({ ...m, failover: 1 }));
+    if (tell && !ms.length) ms = [{ v: 'sigelo-device/1', typ: 'sync', seq: st.seq ?? 0, ack: st.peer ?? 0, records: [], failover: 1 }];
+    return { msgs: ms as object[], ask: full || (st.peer === 0 && Object.keys(st.records).length === 0) };
+  });
   let sent = 0;
   for (const m of msgs) { await sendDevice(c, o.did, m); sent += (m as { records: unknown[] }).records.length; }
+  if (tell && msgs.length) writeSeatLocal(file, (x) => { x.caps = l!.seat!.epoch; });
   if (ask) await sendDevice(c, o.did, sy.stateAsk(0));
   return { sent, asked: ask };
 }
@@ -1396,7 +1534,14 @@ function fileEffects(op: string, c: unknown): SeatEffects {
         for (const [x, upto] of Object.entries(wb.reads)) if (upto > (d['read_at'][x] ?? 0)) { d['read_at'][x] = upto; if (d['settings']['seen'] !== false) receipts.push([x, upto]); }
         writePrivate(uiFile, JSON.stringify(d));
       });
-      for (const [x, upto] of receipts) { try { await dc(c).seen(x, upto); } catch {} }
+      // A topic's read mark (did#id, design/topics.md §2): its receipt names the topic, only to an app that knows topics.
+      for (const [x, upto] of receipts) {
+        const [to, topic] = x.split('#');
+        try {
+          if (!topic) await dc(c).seen(to!, upto);
+          else if ((dc(c).contacts().contacts.find((y) => y.did === to) as { topic_peer?: boolean } | undefined)?.topic_peer === true) await (dc(c).seen as (d: string, n: number, o: object) => Promise<unknown>)(to!, upto, { fold: true, topics: true, topic });
+        } catch {}
+      }
     },
     lines: (ls) => { appendHistory(op, ls); },
   };
@@ -1419,7 +1564,7 @@ async function seatAct(c: unknown, op: string, d: Entry, x: Mod, fx: SeatEffects
   const mi = await contactModule<Mod>('mirror'), l = readList(op), here = hereOf(op);
   if (l?.seat && here?.did !== l.seat.holder) refuse('seat_elsewhere', `${x['typ']} from ${d.name}, but this machine does not hold the seat`);
   if (x['typ'] === 'send') {
-    const answer = (rid: string, status: string, o: { id?: string; check?: string } = {}): Promise<void> => sendDevice(c, d.did, mi.sentMessage({ rid, status, ...o }));
+    const answer = (rid: string, status: string, o: { id?: string; check?: string; topic?: string } = {}): Promise<void> => sendDevice(c, d.did, mi.sentMessage({ rid, status, ...o }));
     let m: Mod;
     try { m = mi.readSend(x); } catch (e) {
       if (typeof x['rid'] === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(x['rid'])) await answer(x['rid'], 'refused', { check: (e as { check?: string }).check ?? 'send_message' });
@@ -1427,13 +1572,22 @@ async function seatAct(c: unknown, op: string, d: Entry, x: Mod, fx: SeatEffects
     }
     const devices = new Set(l?.devices.map((e) => e.did) ?? []), ct = dc(c).contacts().contacts.find((y) => !y.revoked && y.did === m['to'] && !devices.has(y.did));
     if (!ct) { await answer(m['rid'], 'refused', { check: 'not_contact' }); refuse('not_contact', `${d.name} sends to ${m['to']}, not a contact of yours`); }
+    // In a topic (design/topics.md §2): one open in the page's data here, the label's suffix to an app that knows topics.
+    const tp = typeof m['topic'] === 'string' ? { topic: m['topic'] as string } : null;
+    let label = (m['label'] ?? '') as string;
+    if (tp) {
+      let t: Mod | undefined;
+      try { t = (JSON.parse(readFileSync(op.replace(/\.json$/, '') + '.ui.json', 'utf8')) as Mod)['topics']?.[ct!.did]?.[tp.topic]; } catch {}
+      if (t?.['state'] !== 'open') { const check = t?.['state'] === 'closed' ? 'topic_closed' : 'topic'; await answer(m['rid'], 'refused', { check, ...tp }); refuse(check, `${d.name} sends in topic ${tp.topic}, not open here`); }
+      if ((ct as { topic_peer?: boolean }).topic_peer === true) label = `${label}#${tp.topic}`;
+    }
     let r: { status: string; id?: string; code?: string };
-    try { r = await dc(c).send(ct!.did, m['content'], { label: m['label'] ?? '', rid: m['rid'] }); } catch (e) {
+    try { r = await dc(c).send(ct!.did, m['content'], { label, rid: m['rid'] }); } catch (e) {
       r = /queued/.test((e as Error).message) ? { status: 'queued' } : { status: 'refused', code: (e as { check?: string }).check ?? 'send' };
     }
     const status = r.status === 'sent' || r.status === 'queued' ? r.status : 'refused';
-    await answer(m['rid'], status, { ...(r.id !== undefined && { id: r.id }), ...(r.code !== undefined && { check: r.code }) });
-    await fx.lines([{ kind: 'out', did: ct!.did, id: r.id ?? null, text: m['content'], label: m['label'] ?? '', status, ...(r.code !== undefined && { code: r.code }), via: d.name }]);
+    await answer(m['rid'], status, { ...(r.id !== undefined && { id: r.id }), ...(r.code !== undefined && { check: r.code }), ...tp });
+    await fx.lines([{ kind: 'out', did: ct!.did, id: r.id ?? null, text: m['content'], label: m['label'] ?? '', status, ...(r.code !== undefined && { code: r.code }), via: d.name, ...tp }]);
     said(`a message to ${ct!.name} sent as you for ${d.name} (${status})`);
     return;
   }
@@ -1560,7 +1714,7 @@ async function seat(args: string[]): Promise<number> {
     else note(r.holds ? `this machine (${r.here}) holds the seat, epoch ${r.seat.epoch}` : `the seat is with ${r.seat.holder} (epoch ${r.seat.epoch}); this machine is ${r.here ?? 'no device of your list'}`);
     return 0;
   }
-  if (sub === 'init') return await seatInit(flags(rest, ['--name', '--identity'], ['--operator']), dev);
+  if (sub === 'init') return await seatInit(flags(rest, ['--name', '--identity', '--failover'], ['--operator']), dev);
   if (sub === 'give') {
     const name = rest[0] !== undefined && !rest[0].startsWith('--') ? rest[0] : undefined;
     if (name === undefined) throw usageError('device seat give <name>: which device (device list names them)');
@@ -1578,6 +1732,9 @@ async function seatInit(f: Map<string, string>, dev: Dev): Promise<number> {
   const op = principalOf(f.get('--identity'), 'device seat init'), name = f.get('--name');
   if (name === undefined) throw usageError('device seat init --name <name>: this machine\'s name among your devices');
   try { dev.checkName(name); } catch (e) { throw usageError(`device seat init --name: ${(e as Error).message.replace(/^device_name: /, '')}`); }
+  // --failover <minutes> (a cluster worker only): the opt-in automatic failover, in the first list (device cluster failover later).
+  const fo = f.get('--failover'), failover = fo === undefined ? undefined : Number(fo);
+  if (failover !== undefined && (!clusterOf(op) || !Number.isSafeInteger(failover) || failover < dev.FAILOVER_MIN || failover > dev.FAILOVER_MAX)) throw usageError(`device seat init --failover: whole minutes, ${dev.FAILOVER_MIN as number} to ${dev.FAILOVER_MAX as number}, on a cluster worker (--identity <worker file>) only`);
   holderFor(op, 'device seat init');
   const cur = readList(op);
   if (cur?.seat) refuse('seat_exists', `the seat exists already: ${nameOf(cur, cur.seat.holder)}, epoch ${cur.seat.epoch} (device seat status)`);
@@ -1586,8 +1743,8 @@ async function seatInit(f: Map<string, string>, dev: Dev): Promise<number> {
   // the same name, FULL, here, its file this worker's. It goes on from there instead of refusing the name.
   const prior = Object.entries(k.workers).find(([, w]) => w.name === name), again = prior !== undefined && prior[1].placed === 'device' && prior[1].via === 'here'
     && prior[1].rank === 'full' && existsSync(file) && ((): boolean => { try { return did(load(file).genesis) === prior[1].original; } catch { return false; } })();
-  if (!again) checkFree(k, name);
-  const { lib, enrol } = await libs(), { K, recovery } = rootOf(k), i = again ? Number(prior![0]) : nextIndex(k), w = enrol.workerChain(K, i, 0, recovery);
+  if (!again) checkFree(k, name, readList(op));
+  const { lib, enrol } = await libs(), { K, recovery } = rootOf(k), i = again ? Number(prior![0]) : nextIndex(k, readList(op)), w = enrol.workerChain(K, i, 0, recovery);
   if (!again && existsSync(file)) { K.fill(0); refuse('enrol_exists', `${file} exists: another --name, or move it away`); }
   const me = load(op), t = nowS(), c = carrierFor(lib, op);
   let paired = false;
@@ -1605,7 +1762,7 @@ async function seatInit(f: Map<string, string>, dev: Dev): Promise<number> {
     const inv = await dc(c).invite({ name, short: false }), d = carrierFor(lib, file);
     try { paired = (await dc(d).accept(inv.code, { name: 'operator', wait: 30 })).status === 'connected'; } finally { await d.stop(); }
   } finally { K.fill(0); await c.stop(); }
-  const list = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, 'full')], (s) => dev.nextSeat(s, w.original, nowS()));
+  const list = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, 'full')], (s) => dev.nextSeat(s, w.original, nowS()), failover);
   save(listPath(file), list as never);
   writeSeatLocal(op, (x) => { x.here = { name, file, did: w.original }; x.imported = list.seat!.epoch; });
   const c2 = carrierFor(lib, op);
@@ -1702,16 +1859,32 @@ async function seatSeen(l: List, deviceFile: string): Promise<number | null> {
 }
 /** take --force: the newest snapshot here imported, the seat written to this device at epoch + 1, every session afresh. */
 async function forceTake(op: string, dev: Dev, cur: List, here: { name: string; file: string; did: string }): Promise<number> {
-  const t = nowS(), me = load(op);
-  const next = dev.signList({ operator: cur.operator, seq: cur.seq + 1, iat: t, devices: cur.devices, seat: dev.nextSeat(cur.seat, here.did, t), cluster: cur.cluster }, signer(op, me).sign) as List;
+  const r = await forceSeat(op, dev, cur, here);
+  out({ holder: here.name, epoch: r.epoch, holds: true, seat: r.epoch, forced: true, imported: r.imported, restarted: r.restarted, synced: r.synced });
+  return 0;
+}
+/**
+ * The forced take itself (take --force, a phone's forced order, a failover): the list signed at epoch + 1 naming this device,
+ * the newest snapshot here imported, every session afresh, one round as the principal (the fresh keys go), the list to every
+ * device. tell: said to the principal's operator in that round (a cluster's failover or order). said: where notes go.
+ */
+async function forceSeat(op: string, dev: Dev, cur: List, here: { name: string; file: string; did: string }, o: { said?: (s: string) => void; tell?: string } = {}): Promise<{ epoch: number; imported: number | null; restarted: number; synced: number }> {
+  const said = o.said ?? note, t = nowS(), me = load(op);
   let imported: number | null = null, restarted = 0;
   if (existsSync(snapPath(op))) {
     const r = await importSnapshot(op, dev, new Uint8Array(readFileSync(snapPath(op))), { retire: true });
     imported = r.epoch; restarted = r.restarted;
-  } else note('no snapshot here: you start with what this machine holds (none: no contacts); your contacts pair again where needed');
-  withLock(listPath(op), () => save(listPath(op), next as never));
+  } else said('no snapshot here: you start with what this machine holds (none: no contacts); your contacts pair again where needed');
+  // Signed from the list read under its lock, and saved in the same hold (final audit #27): never seq + 1 of a list read before.
+  const next = withLock(listPath(op), () => {
+    const base = readList(op) ?? cur;
+    const l = dev.signList({ operator: base.operator, seq: base.seq + 1, iat: t, devices: base.devices, seat: dev.nextSeat(base.seat, here.did, t), cluster: base.cluster, failover: base.failover }, signer(op, me).sign) as List;
+    save(listPath(op), l as never);
+    return l;
+  });
   save(listPath(here.file), next as never);
-  writeSeatLocal(op, (x) => { x.imported = next.seat!.epoch; });
+  // Every session restarts: what the operator is told, and the cluster list for its app, go at the seat's next round (tellLater).
+  writeSeatLocal(op, (x) => { x.imported = next.seat!.epoch; x.fresh = t; delete (x as SeatLocal & { told?: string }).told; if (o.tell) x.tell = { text: o.tell, epoch: next.seat!.epoch }; else delete x.tell; });
   const { lib } = await libs(), c = carrierFor(lib, op);
   let synced = 0;
   try {
@@ -1719,12 +1892,15 @@ async function forceTake(op: string, dev: Dev, cur: List, here: { name: string; 
     // One round as you: the fresh prekeys go to every contact; then the seat to every device.
     const b = await dc(c).inbox({ wait: 0 });
     report(op, { delivered: [], placed: [], refused: [], sent: [], rest: { messages: b.messages, events: b.events, dropped: b.dropped } });
-    if (b.offline !== undefined) note(`offline (${b.offline}): the fresh keys and the seat go at your next login`);
-    else synced = await pushList(c, next, op, 'seat');
+    if (b.offline !== undefined) said(`offline (${b.offline}): the fresh keys and the seat go at your next login`);
+    else {
+      synced = await pushList(c, next, op, 'seat');
+      // A cluster: the list also into the other FULL nodes' order boxes, read with no session (an old seat demotes on it).
+      if (clusterOf(op)) { try { const n = await postList(c, op, next, here.did, dev); if (n) said(`the list into ${n} node(s)' order box`); writeSeatLocal(op, (x) => { x.posted = next.seat!.epoch; }); } catch (e) { said(`the order boxes: ${(e as Error).message}`); } }
+    }
   } finally { await c.stop(); }
-  note(`the seat is this machine's (${here.name}, epoch ${next.seat!.epoch}), taken by force${imported !== null ? ` from the snapshot of epoch ${imported}` : ''}; every session starts afresh. Messages the old seat took after that snapshot stay there`);
-  out({ holder: here.name, epoch: next.seat!.epoch, holds: true, seat: next.seat!.epoch, forced: true, imported, restarted, synced });
-  return 0;
+  said(`the seat is this machine's (${here.name}, epoch ${next.seat!.epoch}), taken by force${imported !== null ? ` from the snapshot of epoch ${imported}` : ''}; every session starts afresh; the list went to ${synced} node(s). Messages the old seat took after that snapshot stay there`);
+  return { epoch: next.seat!.epoch, imported, restarted, synced };
 }
 
 // ---------------------------------------------------------------- agent seats: one worker DID on several nodes (CLUSTER.md, design/agent-seats.md)
@@ -1733,10 +1909,11 @@ async function forceTake(op: string, dev: Dev, cur: List, here: { name: string; 
 // machinery is the operator's, applied to the worker: the worker is the principal (`op` below), its nodes its devices. A node's own DID
 // is worker i of the cluster keeper K_c = HKDF-SHA256(the worker's seed, salt "sigelo-device/1", info "cluster keeper"), beside the worker
 // file (<worker>.keeper.json, cluster: true): nothing of the operator's keeper root. The list carries cluster: true; one entry may carry
-// hooks: true (the node whose hooks act; none: the seat's). No keep device, no sealed copy. Failover is manual (device seat take).
+// hooks: true (the node whose hooks act; none: the seat's). No keep device, no sealed copy. Failover is manual (device seat take),
+// or, opt-in, automatic: failover: <minutes> in the signed list (device cluster failover; the app's switch), below.
 
 /** One line said wherever a node is added: the single-seat rule. */
-const SINGLE_SEAT = 'a cluster worker: one node at a time, the seat, logs in as the worker; the others read and send through it. No automatic failover: if the seat is lost, take it by hand (device seat take --force) once it is surely off';
+const SINGLE_SEAT = 'a cluster worker: one node at a time, the seat, logs in as the worker; the others read and send through it. No automatic failover unless you turn it on (device cluster failover <minutes>): if the seat is lost, take it by hand (device seat take --force) once it is surely off';
 /** The operator DID of a worker file: an operator attestation on its chain by someone outside it (expired or not), else null. */
 export function workerOperatorOf(file: string): string | null {
   try {
@@ -1800,11 +1977,13 @@ function principalOf(flag: string | undefined, what: string): string {
 }
 
 /** A cluster's summary, as `device cluster status` and the operator's page show it: nodes, the seat, the hooks' node. */
-export function clusterSummary(l: List | null): { nodes: number; seat: string | null; hooks: string; names: { name: string; rank: string; seat: boolean; hooks: boolean; seen: number | null }[] } | null {
+// epoch, failover (minutes, null: off) and each node's did and index: for the operator's Take the seat and failover switch.
+export function clusterSummary(l: List | null): { nodes: number; seat: string | null; hooks: string; epoch: number | null; failover: number | null;
+  names: { name: string; rank: string; seat: boolean; hooks: boolean; seen: number | null; did: string; worker: number }[] } | null {
   if (!l?.cluster) return null;
   const ds = live(l), h = ds.find((d) => d.hooks === true);
-  return { nodes: ds.length, seat: l.seat ? nameOf(l, l.seat.holder) : null, hooks: h?.name ?? (l.seat ? nameOf(l, l.seat.holder) : 'seat'),
-    names: ds.map((d) => ({ name: d.name, rank: d.rank, seat: l.seat?.holder === d.did, hooks: h ? h.did === d.did : l.seat?.holder === d.did, seen: d.seen ?? null })) };
+  return { nodes: ds.length, seat: l.seat ? nameOf(l, l.seat.holder) : null, hooks: h?.name ?? (l.seat ? nameOf(l, l.seat.holder) : 'seat'), epoch: l.seat?.epoch ?? null, failover: l.failover ?? null,
+    names: ds.map((d) => ({ name: d.name, rank: d.rank, seat: l.seat?.holder === d.did, hooks: h ? h.did === d.did : l.seat?.holder === d.did, seen: d.seen ?? null, did: d.did, worker: d.worker })) };
 }
 /** Whether the hooks of this node act on what comes in (CLUSTER.md "Hooks"): its entry is the hooks' one, or none is and it holds the seat. */
 export function hooksHere(l: List | null, self: string): boolean {
@@ -1820,11 +1999,12 @@ async function clusterVerb(args: string[]): Promise<number> {
     const f = flags(rest, ['--identity'], ['--json']), op = principalOf(f.get('--identity'), 'device cluster');
     if (!clusterOf(op)) refuse('cluster_off', 'device cluster: --identity <worker file> of a worker enrolled with --cluster');
     const l = readList(op), here = hereOf(op), sm = clusterSummary(l);
-    out({ cluster: true, worker: did(load(op).genesis), here: here?.name ?? null, holder: sm?.seat ?? null, epoch: l?.seat?.epoch ?? null, holds: !!l?.seat && here?.did === l.seat.holder, hooks: sm?.hooks ?? 'seat', nodes: sm?.names ?? [] });
+    out({ cluster: true, worker: did(load(op).genesis), here: here?.name ?? null, holder: sm?.seat ?? null, epoch: l?.seat?.epoch ?? null, holds: !!l?.seat && here?.did === l.seat.holder, hooks: sm?.hooks ?? 'seat', failover: l?.failover ?? null, nodes: sm?.names ?? [] });
     if (!l?.seat) note('no seat yet: on the node that runs this worker now, sigelo-agent device seat init --name <its name> --identity <worker file>');
     return 0;
   }
-  if (sub !== 'hooks') throw usageError(`device cluster: ${JSON.stringify(sub)} is not a verb (status, hooks)`);
+  if (sub === 'failover') return await failoverVerb(rest);
+  if (sub !== 'hooks') throw usageError(`device cluster: ${JSON.stringify(sub)} is not a verb (status, hooks, failover)`);
   const to = rest[0] !== undefined && !rest[0].startsWith('--') ? rest[0] : undefined;
   if (to === undefined) throw usageError('device cluster hooks here|seat|<node>: the one node whose hooks act on what comes in');
   const f = flags(rest.slice(1), ['--identity'], []), op = principalOf(f.get('--identity'), 'device cluster hooks');
@@ -1855,12 +2035,18 @@ async function tellOperator(c: unknown, op: string, l: List | null): Promise<voi
   const loc = readSeatLocal(op) as SeatLocal & { told?: string };
   const tag = `${l.seq} ${l.seat?.epoch ?? 0}`;
   if (loc.told === tag) return;
-  const opDid = workerOperatorOf(op), ct = dc(c).contacts().contacts.find((x) => !x.revoked && (x.did === opDid || x.chain.includes(opDid ?? '')));
+  const ct = operatorContactOf(c, op);
   if (!ct) return;
-  try { await sendDevice(c, ct.did, { v: 'sigelo-device/1', typ: 'cluster', devices: l }); writeSeatLocal(op, (x) => { (x as SeatLocal & { told?: string }).told = tag; }); } catch {}
+  // A failover's word rides with the list (note: {text, epoch}): the app shows it on the agent's Nodes (tellLater also sends it as text).
+  const said_ = loc.tell && loc.tell.epoch === l.seat?.epoch ? loc.tell : null;
+  try { await sendDevice(c, ct.did, { v: 'sigelo-device/1', typ: 'cluster', devices: l, ...(said_ && { note: said_ }) }); writeSeatLocal(op, (x) => { (x as SeatLocal & { told?: string }).told = tag; }); } catch {}
 }
+/** Where an operator keeps its cluster workers' last failover words (worker original DID → {text, epoch, at}). */
+const clusterNotesPath = (op: string): string => op.replace(/\.json$/, '') + '.cluster-notes.json';
 /** Where an operator keeps its cluster workers' lists (worker original DID → the list), beside its file. */
 export const clustersPath = (op: string): string => op.replace(/\.json$/, '') + '.clusters.json';
+/** The operator's view of a cluster: whether `next` replaces the list kept (`cur`): (epoch, seq) in that order (device.mjs listStands). */
+export const viewTakes = (dev: Dev, cur: List | null, next: List): boolean => { try { dev.listStands(cur, next); return true; } catch { return false; } };
 /** The operator: a cluster worker's list, from that worker (a live contact of the roster, enrolled --cluster), verified under its key. */
 function takeCluster(c: unknown, op: string, m: DevMsg, dev: Dev): boolean {
   const x = m.content as { typ?: string; devices?: List };
@@ -1874,14 +2060,340 @@ function takeCluster(c: unknown, op: string, m: DevMsg, dev: Dev): boolean {
     withLock(clustersPath(op), () => {
       let all: Record<string, List> = {};
       try { all = JSON.parse(readFileSync(clustersPath(op), 'utf8')) as Record<string, List>; } catch {}
-      if (!all[m.from] || (all[m.from]!.seat?.epoch ?? 0) < (l.seat?.epoch ?? 0) || all[m.from]!.seq < l.seq) { all[m.from] = l; writePrivate(clustersPath(op), JSON.stringify(all)); }
+      // (epoch, seq) in that order, as every node orders lists (listStands): a cut-off old seat's stamp (a higher seq at its
+      // older epoch) never overtakes the new seat's list here.
+      if (viewTakes(dev, all[m.from] ?? null, l)) { all[m.from] = l; writePrivate(clustersPath(op), JSON.stringify(all)); }
     });
+    const n = (m.content as { note?: { text?: unknown; epoch?: unknown } }).note;
+    if (n && typeof n.text === 'string' && n.text.length <= 400 && n.epoch === l.seat?.epoch) {
+      withLock(clusterNotesPath(op), () => {
+        let all: Record<string, { text: string; epoch: number; at: number }> = {};
+        try { all = JSON.parse(readFileSync(clusterNotesPath(op), 'utf8')) as typeof all; } catch {}
+        if ((all[m.from]?.epoch ?? 0) < (n.epoch as number)) { all[m.from] = { text: safeText(n.text as string), epoch: n.epoch as number, at: nowS() }; writePrivate(clusterNotesPath(op), JSON.stringify(all)); note(`${m.name}: ${safeText(n.text as string)}`); }
+      });
+    }
   } catch (e) { note(`device: ${(e as Error).message}`); }
   return true;
 }
 /** The operator's view of one worker's cluster (its last list), or null. */
-export function clusterOfWorker(op: string, original: string): ReturnType<typeof clusterSummary> {
-  try { return clusterSummary((JSON.parse(readFileSync(clustersPath(op), 'utf8')) as Record<string, List>)[original] ?? null); } catch { return null; }
+// note: the last failover's word from its seat, when it is of the list's epoch ({text, epoch, at}).
+export function clusterOfWorker(op: string, original: string): (NonNullable<ReturnType<typeof clusterSummary>> & { note?: { text: string; epoch: number; at: number } }) | null {
+  let x: ReturnType<typeof clusterSummary>;
+  try { x = clusterSummary((JSON.parse(readFileSync(clustersPath(op), 'utf8')) as Record<string, List>)[original] ?? null); } catch { return null; }
+  if (!x) return null;
+  try { const n = (JSON.parse(readFileSync(clusterNotesPath(op), 'utf8')) as Record<string, { text: string; epoch: number; at: number }>)[original]; if (n && n.epoch === x.epoch) return { ...x, note: n }; } catch {}
+  return x;
+}
+
+// ---------------------------------------------------------------- agent seats: failover and the operator's orders (CLUSTER.md "Failover")
+//
+// The failover rule, exactly (design/agent-seats.md §4):
+//  1. Off unless the signed list carries failover: <minutes> (device cluster failover, seat init --failover, the app's switch).
+//  2. Only a FULL standby's running watcher may take, and only the live FULL node with the lowest index (its worker number under
+//     K_c) other than the seat: one candidate, so no two nodes sign the same epoch.
+//  3. It takes only after it has itself seen the seat silent for the whole time, on its own clock: the relay says the worker's
+//     session is gone (the presence marker the seat writes to it reads offline) and no device message came from the seat. Any
+//     word from the seat or the marker online starts the count again; so does a restart; a marker not read (null) is no silence.
+//  4. It takes by force from the newest snapshot it holds (none: it does not take): epoch + 1, the list to every node, the
+//     operator told once, in one message from the worker.
+//  5. A seat reads its node's device inbox at every start and at least every SEAT_CHECK_S while it runs: a list naming another
+//     holder at a higher epoch makes it a standby at once (it hands over what it never passed on). A returning seat never signs
+//     a new epoch: the higher epoch decides, the old seat demotes.
+const SEAT_CHECK_S = 60, SEAT_FORCE_S = 5, ORDER_POLL_S = 60, CLAIM_EVERY = 86400;
+/** The one node that may take by force while failover is on (rule 2): the live FULL node with the lowest index other than the seat. */
+export const firstCandidate = (l: List): Entry | undefined => live(l).filter((d) => d.rank === 'full' && d.did !== l.seat?.holder).sort((a, b) => a.worker - b.worker)[0];
+const envS = (k: string, dflt: number): number => { const x = process.env[k], v = Number(x); return x !== undefined && x !== '' && Number.isSafeInteger(v) && v >= 0 ? v : dflt; };
+/** Seconds a failover minute lasts (tests shorten it: SIGELO_FAILOVER_MINUTE_S). */
+const minuteS = (): number => envS('SIGELO_FAILOVER_MINUTE_S', 60);
+// This process's watch on each node's seat and each seat's last check: in memory only, so a restart starts the count again.
+type SeatWatch = { since: number | null; polled: number; said: Set<string>; at?: number; gaps?: number[] };
+const watchOf = new Map<string, SeatWatch>();
+/** The least gap between two rounds past which the silence count starts again (tests: SIGELO_FAILOVER_GAP_S). */
+const FAILOVER_GAP_S = 150;
+/**
+ * Rule 3's count at `t` (w changed in place): seconds the seat has been silent on this node's own clock, `silent` this round. A gap
+ * since the last round over 2.5 rounds (2.5 × the median of the last five gaps, at least FAILOVER_GAP_S; before any, 4 × it: a suspend, a stalled
+ * carrier, the presence read now may be from before it) is no observation: the count starts again, so a laptop that slept two
+ * hours never takes at its first round. Measured, not fixed: a watcher syncing every 2 minutes (syncMs) saw every gap past a
+ * fixed 150 s and never counted to its failover.
+ */
+export function silentFor(w: SeatWatch, t: number, silent: boolean): number {
+  if (w.at !== undefined) {
+    // No gap seen yet: four times the least (a cadence up to 10 minutes counts from its first round; a 2 h suspend does not).
+    const gap = t - w.at, seen = [...(w.gaps ?? [])].sort((a, b) => a - b), least = envS('SIGELO_FAILOVER_GAP_S', FAILOVER_GAP_S);
+    if (gap > (seen.length ? Math.max(least, 2.5 * seen[Math.floor(seen.length / 2)]!) : 4 * least)) w.since = null;
+    w.gaps = [...(w.gaps ?? []), gap].slice(-5);
+  }
+  w.at = t;
+  if (!silent) { w.since = null; return 0; }
+  w.since ??= t;
+  return t - w.since;
+}
+const checkedAt = new Map<string, number>(), boxClaimed = new WeakSet<object>(), lockSaid = new Set<string>();
+/** An order's nonce used once beside `file` (<file>.orders.json, kept until it runs out). → false when seen before. */
+function firstUse(file: string, nonce: string, exp: number): boolean {
+  const f = file.replace(/\.json$/, '') + '.orders.json';
+  return withLock(f, () => {
+    let x: { used?: Record<string, number>; claimed?: number } = {};
+    try { x = JSON.parse(readFileSync(f, 'utf8')) as typeof x; } catch {}
+    const t = nowS(), used = Object.fromEntries(Object.entries(x.used ?? {}).filter(([, e]) => e > t));
+    if (used[nonce] !== undefined) return false;
+    used[nonce] = exp;
+    writePrivate(f, JSON.stringify({ ...x, used }));
+    return true;
+  });
+}
+/** A failover order made before the last one the seat took (iat order, not arrival order): ignored. */
+export const failoverOrderStale = (last: number | undefined, iat: number): boolean => iat < (last ?? 0);
+/** Whether an order's nonce was used beside `file` already (read only: firstUse consumes it, once the order is acted on). */
+function usedBefore(file: string, nonce: string): boolean {
+  try { const x = JSON.parse(readFileSync(file.replace(/\.json$/, '') + '.orders.json', 'utf8')) as { used?: Record<string, number> }; return (x.used?.[nonce] ?? 0) > nowS(); } catch { return false; }
+}
+const ordersClaimed = (file: string): number => { try { return Number((JSON.parse(readFileSync(file.replace(/\.json$/, '') + '.orders.json', 'utf8')) as { claimed?: number }).claimed) || 0; } catch { return 0; } };
+function claimedNow(file: string): void {
+  const f = file.replace(/\.json$/, '') + '.orders.json';
+  withLock(f, () => { let x: Record<string, unknown> = {}; try { x = JSON.parse(readFileSync(f, 'utf8')) as typeof x; } catch {} writePrivate(f, JSON.stringify({ ...x, claimed: nowS() })); });
+}
+type Presence = { did: string; online?: boolean | null; last_seen?: number | null };
+const presenceOf = (c: unknown, who: string): Presence | undefined => (dc(c).contacts().contacts as unknown as Presence[]).find((x) => x.did === who);
+/** The operator's contact on a cluster worker's carrier (its operator attestation's issuer), or undefined. */
+const operatorContactOf = (c: unknown, worker: string): { did: string } | undefined => { const opDid = workerOperatorOf(worker); return dc(c).contacts().contacts.find((x) => !x.revoked && (x.did === opDid || x.chain.includes(opDid ?? ''))); };
+/** A cluster seat: its list to every node and order box once per epoch (a forced take's own round may have been offline). */
+async function postOnce(c: unknown, op: string, said: (s: string) => void): Promise<void> {
+  const l = readList(op), here = hereOf(op);
+  if (!l?.seat || !here || readSeatLocal(op).posted === l.seat.epoch) return;
+  try {
+    const dev = await contactModule<Dev>('device'), n = await pushList(c, l, op, 'seat'), b = await postList(c, op, l, here.did, dev);
+    writeSeatLocal(op, (x) => { x.posted = l.seat!.epoch; });
+    if (n || b) said(`the seat's list (epoch ${l.seat.epoch}) to ${n} node(s), into ${b} order box(es)`);
+  } catch (e) { said(`the seat's list: ${(e as Error).message}; again at the next round`); }
+}
+/** The seat: the line a failover left for the operator, sent once at its first round as the seat (never in the forced take's own
+ *  round, whose fresh sessions had not reached the operator yet: such a message went unread). */
+async function tellLater(c: unknown, op: string, said: (s: string) => void): Promise<void> {
+  const loc = readSeatLocal(op), ct = loc.tell ? operatorContactOf(c, op) : undefined;
+  if (!loc.tell || !ct) return;
+  try { await dc(c).send(ct.did, loc.tell.text, { label: '' }); } catch (e) { if (!/queued/.test((e as Error).message)) { said(`the operator not told yet (${(e as Error).message}): at the next round`); return; } }
+  writeSeatLocal(op, (x) => { delete x.tell; });
+  said('the operator told of the failover');
+}
+
+/** The seat: a list in its node's inbox naming another holder at a higher epoch (a failover or a forced take). → that node's name, or null. */
+// force: at every device round (deviceRound, before anything else), SEAT_FORCE_S apart at least; else SEAT_CHECK_S apart.
+async function seatStillHere(op: string, said: (s: string) => void, force = false): Promise<string | null> {
+  const t = nowS();
+  if (t - (checkedAt.get(op) ?? 0) < (force ? envS('SIGELO_SEAT_FORCE_S', SEAT_FORCE_S) : envS('SIGELO_SEAT_CHECK_S', SEAT_CHECK_S))) return null;
+  const here = hereOf(op);
+  if (!here) return null;
+  if (lockHolder(here.file) !== null) {
+    if (!lockSaid.has(here.file)) { lockSaid.add(here.file); said(`${here.file} is open in a watcher or a page: this seat cannot read its node's inbox or order box until it closes (checked again every round)`); }
+    return null;
+  }
+  lockSaid.delete(here.file);
+  const dev = await contactModule<Dev>('device');
+  let boxOk = true;
+  const h = await receive(here.file, 0, false, async (c) => { try { await readBox(c, here.file, op, here.did, dev, said); } catch (e) { boxOk = false; said(`the order box: ${(e as Error).message}`); } });
+  for (const r of h.refused) said(`device: ${r}`);
+  // Counted as a check only when both were read: offline (a cut-off seat), the next round tries again, so the round after
+  // it reconnects checks before anything else.
+  if (h.offline === undefined && boxOk) checkedAt.set(op, t);
+  const l = readList(op);
+  if (!l?.seat || l.seat.holder === here.did) return null;
+  const to = nameOf(l, l.seat.holder);
+  said(`the seat moved to ${to} (epoch ${l.seat.epoch}) while this node held it: this node is a standby now and no longer logs in as the worker${h.handover ? ` (${h.handover} message(s) it took handed over)` : readSeatLocal(op).handover !== undefined ? ' (what it took goes to the new seat once this watcher stops)' : ''}`);
+  return to;
+}
+
+/** The seat: the list's failover set (minutes) or cleared (null), signed, to every node and the operator. */
+async function setFailover(c: unknown, op: string, dev: Dev, minutes: number | null, said: (s: string) => void): Promise<{ list: List; synced: number }> {
+  // On only once every live node said it takes a list carrying failover (devicePush): an older node refuses such a list and
+  // would stay on a stale seat for good. Off always goes.
+  if (minutes !== null) {
+    const cur = readList(op), ok = readSeatLocal(op).failover_ok ?? {};
+    const missing = cur ? live(cur).filter((d) => d.did !== cur.seat?.holder && ok[d.did] !== 1).map((d) => d.name) : [];
+    if (missing.length) refuse('failover_unready', `automatic failover stays off: ${missing.join(', ')} ${missing.length === 1 ? 'has' : 'have'} not said ${missing.length === 1 ? 'it takes' : 'they take'} a list carrying failover (an older version refuses one and stays on a stale seat). Update ${missing.length === 1 ? 'it' : 'them'}, run sigelo-agent device sync there, then here, and turn it on again`);
+  }
+  const list = bumpList(op, dev, (ds) => ds, undefined, minutes);
+  const here = hereOf(op);
+  if (here) save(listPath(here.file), list as never);
+  const synced = await pushList(c, list, op, list.seat ? 'seat' : 'list');
+  await tellOperator(c, op, list);
+  const first = firstCandidate(list);
+  said(minutes === null ? 'automatic failover off: if the seat is lost, a node takes it by hand (device seat take --force)'
+    : `automatic failover after ${minutes} minute(s) of the seat's silence: ${first ? first.name : 'the FULL standby with the lowest index'} takes it by force. One seat at a time still: a seat that was only cut off becomes a standby when it is back, and what it took meanwhile reaches the new seat then`);
+  return { list, synced };
+}
+
+/** The seat: an order from the worker's operator (the app). → the node to give the seat to, or null (done here, or nothing to do). */
+async function takeOrder(c: unknown, op: string, dev: Dev, m: DevMsg, x: Mod, said: (s: string) => void): Promise<Entry | null> {
+  if (!clusterOf(op)) refuse('device_from', `an order from ${m.name}: only a cluster worker takes one: ignored`);
+  const opDid = workerOperatorOf(op);
+  if (!opDid) refuse('cluster_order', 'this worker names no operator: an order is ignored');
+  const order = x['order'] as Mod, b = dev.checkOrder(order, { worker: did(load(op).genesis), operator: opDid, now: nowS() }) as Mod;
+  if (did(order['bundle']['genesis']) !== m.from) refuse('cluster_order_sig', `an order carried by ${m.name}, signed by another identity: ignored`);
+  // The nonce is consumed only when the order is acted on: a check that fails (a stale epoch, failover_unready) leaves it.
+  if (usedBefore(op, b['nonce'])) { said('an order seen before: ignored'); return null; }
+  const cur = readList(op), here = hereOf(op);
+  if (!cur?.seat || !here || cur.seat.holder !== here.did) refuse('seat_elsewhere', 'an order from the operator, but this node does not hold the seat');
+  if (b['act'] === 'failover') {
+    // Failover orders in the order they were made: an older one arriving late ("on" after the "off" that followed it) is ignored.
+    const last = readSeatLocal(op).failover_iat ?? 0;
+    if (failoverOrderStale(last, b['iat'])) refuse('cluster_order', `a failover order made at ${b['iat']}, older than the last one taken (${last}): ignored`);
+    await setFailover(c, op, dev, b['minutes'] === 0 ? null : b['minutes'], said);
+    firstUse(op, b['nonce'], b['exp']);
+    writeSeatLocal(op, (y) => { y.failover_iat = b['iat']; });
+    return null;
+  }
+  const d = cur!.devices.find((y) => y.did === b['node']);
+  if (!d || d.revoked !== undefined || d.rank !== 'full') refuse('device_seat', `the operator gives the seat to ${String(b['name'] ?? b['node'])}, not a live FULL node: ignored`);
+  if (d!.did === here!.did) { said(`the operator's order: ${d!.name} holds the seat already`); return null; }
+  if (b['epoch_seen'] !== cur!.seat!.epoch) refuse('seat_stale', `an order made at seat epoch ${b['epoch_seen']}, but it is ${cur!.seat!.epoch} now: ignored`);
+  if (!firstUse(op, b['nonce'], b['exp'])) { said('an order seen before: ignored'); return null; }
+  return d!;
+}
+
+/**
+ * A FULL node of a cluster, at each device round (its watcher's, or device sync): the operator's forced orders in its order box,
+ * then the failover rule above. A SAFE node, the seat, or a list without a seat: nothing.
+ */
+async function nodeTurn(c: unknown, file: string, msgs: DevMsg[], said: (s: string) => void): Promise<void> {
+  const l = readList(file);
+  if (!l?.cluster || !l.seat) return;
+  let self: string;
+  try { self = did(load(file).genesis); } catch { return; }
+  if (l.operator === self || l.seat.holder === self) return;
+  const worker = fullHere(l.operator, file), me = live(l).find((d) => d.did === self);
+  if (!worker || !me || me.rank !== 'full') return;
+  const w: SeatWatch = watchOf.get(file) ?? { since: null, polled: 0, said: new Set<string>() }, t = nowS();
+  watchOf.set(file, w);
+  const once = (k: string, text: string): void => { if (!w.said.has(k)) { w.said.add(k); said(text); } };
+  const dev = await contactModule<Dev>('device');
+  if (t - w.polled >= envS('SIGELO_ORDER_POLL_S', ORDER_POLL_S)) {
+    w.polled = t;
+    try { if (await orderRound(c, file, worker, l, me, dev, said)) { w.since = null; return; } } catch (e) { said(`the operator's orders: ${(e as Error).message}`); }
+  }
+  const p = presenceOf(c, l.operator);
+  const quiet = silentFor(w, t, l.failover !== undefined && p?.online === false && !msgs.some((m) => m.from === l.operator));
+  if (l.failover === undefined || quiet === 0) return;
+  const need = l.failover * minuteS(), gone = nameOf(l, l.seat.holder);
+  if (quiet < need) return;
+  const first = firstCandidate(l);
+  if (first?.did !== self) { once(`not-first ${l.seat.epoch}`, `the seat (${gone}) has been silent ${l.failover} minute(s): ${first?.name ?? 'another node'} takes it (the FULL standby with the lowest index), not this node`); return; }
+  if (!existsSync(snapPath(worker))) { once(`no-snap ${l.seat.epoch}`, `the seat (${gone}) has been silent ${l.failover} minute(s), but no snapshot is here yet: no failover (take it by hand: device seat take --force)`); return; }
+  if (lockHolder(worker) !== null) return;
+  const cur = readList(worker) ?? l;
+  said(`the seat (${gone}) has been silent ${l.failover} minute(s) (the relay says its session is gone): this node takes it (automatic failover)`);
+  await forceSeat(worker, dev, cur, { name: me.name, file, did: self }, { said,
+    tell: `${me.name} took the seat from ${gone} after ${l.failover} minute(s) without word from it (automatic failover). If ${gone} comes back, it becomes a standby.` });
+  w.since = null;
+}
+
+/** K_c of a FULL node's worker file and the order box of `node` under it. */
+function boxOf(worker: string, node: string, dev: Dev): { Kc: Uint8Array; topic: string } {
+  const { K } = rootOf(readKeeper(worker));
+  try { const Kc = Uint8Array.from(K); return { Kc, topic: dev.orderTopic(Kc, node) as string }; } finally { K.fill(0); }
+}
+/**
+ * A FULL node's order box: claimed (daily), read. A new seat's signed list in it is taken at once (a forced take restarts every
+ * session, so the device channel may lag: the box does not); the operator's orders are returned, opened, for orderRound.
+ */
+async function readBox(c: unknown, file: string, worker: string, self: string, dev: Dev, said: (s: string) => void, wantOrders = false): Promise<Mod[]> {
+  // Claimed once by each carrier (a session may not keep the subscription) and daily. Orders are taken only by orderRound
+  // (wantOrders): elsewhere they stay at the relay, unacknowledged, for the node's next round.
+  const { Kc, topic } = boxOf(worker, self, dev), claim = !boxClaimed.has(c as object) || nowS() - ordersClaimed(file) >= CLAIM_EVERY, relay = (c as { relay: string }).relay;
+  const orders: Mod[] = [], lists: List[] = [];
+  try {
+    await dc(c).home(relay, async (h) => { if (claim) await h.claim([topic]); await new Promise((r) => setTimeout(r, claim ? 1500 : 300)); }, { inbox: [topic], onInbox: (x, bytes) => {
+      if (x !== topic) return true;
+      let o: Mod;
+      try { o = dev.openOrder(Uint8Array.from(bytes), Kc) as Mod; } catch (e) { said(`the order box: ${(e as Error).message}`); return true; }
+      if (o['list'] && typeof o['list'] === 'object') { lists.push(o['list'] as List); return true; }
+      if (!wantOrders) return false;
+      orders.push(o);
+      return true;
+    } });
+    if (claim) { claimedNow(file); boxClaimed.add(c as object); }
+  } finally { Kc.fill(0); }
+  for (const l of lists) { try { await takeBoxList(c, file, worker, self, l, dev, said); } catch (e) { said(`the order box: ${(e as Error).message}`); } }
+  return orders;
+}
+/** A new seat's list from the order box: taken when it verifies under the worker's key and is newer; an old seat here hands over. */
+async function takeBoxList(c: unknown, file: string, worker: string, self: string, next: List, dev: Dev, said: (s: string) => void): Promise<void> {
+  const cur = readList(file);
+  try { dev.acceptList(cur, next, { keys: [head(load(worker)).key] }); } catch { return; }
+  withLock(listPath(file), () => save(listPath(file), next as never));
+  save(listPath(worker), next as never);
+  if (!next.seat || (next.seat.epoch === cur?.seat?.epoch && next.seat.holder === cur?.seat?.holder)) return;
+  said(`the seat is ${nameOf(next, next.seat.holder)}'s now (epoch ${next.seat.epoch}), as this node's order box says`);
+  if (cur?.seat?.holder === self || readSeatLocal(worker).imported !== undefined) {
+    const out: Handled = { refused: [] };
+    await handOverWhenFree(c, next.operator, worker, dev, next, out);
+    for (const r of out.refused) said(r);
+    if (out.handover) said(`${out.handover} message(s) this node took as the seat handed over to the new seat`);
+  }
+}
+/** The new seat after a forced take: its signed list into every other FULL node's order box (sessions restarted or not). → how many took it. */
+async function postList(c: unknown, op: string, list: List, self: string, dev: Dev): Promise<number> {
+  const to = live(list).filter((d) => d.rank === 'full' && d.did !== self), relay = (c as { relay: string }).relay;
+  let n = 0;
+  await dc(c).home(relay, async (h) => {
+    for (const d of to) {
+      const { Kc, topic } = boxOf(op, d.did, dev);
+      try { if (!(await h.publish(topic, dev.sealOrder({ list }, Kc)))) n++; } finally { Kc.fill(0); }
+    }
+  }, {});
+  return n;
+}
+
+/** A FULL node's order box read; a forced seat order for this node acted on. → whether it took the seat. */
+async function orderRound(c: unknown, file: string, worker: string, l: List, me: Entry, dev: Dev, said: (s: string) => void): Promise<boolean> {
+  for (const o of await readBox(c, file, worker, me.did, dev, said, true)) {
+    try {
+      const b = dev.checkOrder(o, { worker: l.operator, operator: workerOperatorOf(worker), now: nowS() }) as Mod;
+      if (b['act'] !== 'seat' || b['node'] !== me.did) refuse('cluster_order', 'an order in this node\'s box that is not for it: ignored');
+      if (usedBefore(file, b['nonce'])) continue;
+      const cur = readList(file)!;
+      if (cur.seat?.holder === me.did) { said('the operator\'s order: this node holds the seat already'); continue; }
+      if (b['epoch_seen'] !== cur.seat?.epoch) refuse('seat_stale', `an order made at seat epoch ${b['epoch_seen']}, but it is ${cur.seat?.epoch} now: ignored`);
+      // The seat online as this node sees it: asked, so it gives the seat with its snapshot (nothing lost); else forced, as confirmed.
+      if (presenceOf(c, cur.operator)?.online === true) {
+        await sendDevice(c, cur.operator, { v: 'sigelo-device/1', typ: 'seat-ask', epoch_seen: cur.seat!.epoch });
+        said(`the operator's order: ${nameOf(cur, cur.seat!.holder)} (the seat) is online, so it is asked for the seat`);
+        continue;
+      }
+      // Failover on: only its one candidate takes by force, or a forced order here and the failover there sign one epoch twice.
+      const first = cur.failover !== undefined ? firstCandidate(cur) : undefined;
+      if (first && first.did !== me.did) refuse('cluster_order', `a forced order for this node, but automatic failover is on and only ${first.name} (the FULL standby with the lowest index) takes by force: ignored. Turn failover off first, or move the seat while it is online`);
+      // Consumed only now, as it is acted on (a seat online was asked above, and the same order may force it later).
+      if (!firstUse(file, b['nonce'], b['exp'])) continue;
+      said(`the operator's order: the seat (${nameOf(cur, cur.seat!.holder)}) is offline: this node takes it by force`);
+      await forceSeat(worker, dev, readList(worker) ?? cur, { name: me.name, file, did: me.did }, { said });
+      return true;
+    } catch (e) { said(`the operator's order: ${(e as Error).message}`); }
+  }
+  return false;
+}
+
+/** device cluster failover <minutes>|off --identity <worker file>: at the seat, the opt-in automatic failover in the signed list. */
+async function failoverVerb(rest: string[]): Promise<number> {
+  const dev = await contactModule<Dev>('device'), v = rest[0] !== undefined && !rest[0].startsWith('--') ? rest[0] : undefined;
+  const range = `${dev.FAILOVER_MIN as number} to ${dev.FAILOVER_MAX as number}`;
+  if (v === undefined) throw usageError(`device cluster failover <minutes>|off: the seat's silence after which a FULL standby takes it (${range} minutes; off by default)`);
+  const minutes = v === 'off' ? null : Number(v);
+  if (minutes !== null && (!Number.isSafeInteger(minutes) || minutes < dev.FAILOVER_MIN || minutes > dev.FAILOVER_MAX)) throw usageError(`device cluster failover: ${JSON.stringify(v)}: whole minutes, ${range}, or off`);
+  const f = flags(rest.slice(1), ['--identity'], []), op = principalOf(f.get('--identity'), 'device cluster failover');
+  if (!clusterOf(op)) refuse('cluster_off', 'device cluster failover: --identity <worker file> of a worker enrolled with --cluster');
+  holderFor(op, 'device cluster failover');
+  if (!readList(op)?.seat) refuse('seat_none', 'no seat yet: sigelo-agent device seat init --name <this node> first');
+  try { await seatGate(op, 'device cluster failover'); } catch (e) {
+    if ((e as { check?: string }).check === 'seat_elsewhere') refuse('seat_elsewhere', `device cluster failover: the list changes at the seat only: run it there (device cluster failover ${v} --identity <worker file>)`);
+    throw e;
+  }
+  const { lib } = await libs(), c = carrierFor(lib, op);
+  let r: { list: List; synced: number };
+  try { r = await setFailover(c, op, dev, minutes, note); } finally { await c.stop(); }
+  out({ failover: minutes, list: r.list.seq, synced: r.synced });
+  return 0;
 }
 
 /**
@@ -1895,9 +2407,14 @@ export async function clusterRole(path: string): Promise<null | { kind: 'seat'; 
     if (!l0?.seat) return null;
     const here = hereOf(p);
     if (!here) return null;
-    if (lockHolder(here.file) === null) { const h = await receive(here.file, 0, false); if (h.seat || h.refused.length) say(h); }
+    const unknown = await nodeCheck(p, here, l0);
     const l = readList(p)!;
-    return l.seat!.holder === here.did ? { kind: 'seat', worker: p } : { kind: 'standby', device: here.file, worker: p, operator: l.operator };
+    if (l.seat!.holder === here.did) {
+      if (unknown !== null && nodeOf(p, here, l)) refuse('seat_unknown', unknownLine('watch', l, unknown));
+      return { kind: 'seat', worker: p };
+    }
+    try { await handOverLeft(p); } catch (e) { note(`handover: ${(e as Error).message}; again at the next start`); }
+    return { kind: 'standby', device: here.file, worker: p, operator: l.operator };
   }
   const l = readList(p);
   if (!l?.cluster || !l.seat) return null;
@@ -1906,6 +2423,7 @@ export async function clusterRole(path: string): Promise<null | { kind: 'seat'; 
   if (l.operator === self) return null;
   const worker = fullHere(l.operator, p);
   if (l.seat.holder === self) return worker ? { kind: 'seat', worker } : null;
+  if (worker) { try { await handOverLeft(worker); } catch (e) { note(`handover: ${(e as Error).message}; again at the next start`); } }
   return { kind: 'standby', device: p, worker, operator: l.operator };
 }
 
@@ -2109,6 +2627,17 @@ async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) =>
     const d = list?.devices.find((x) => x.did === m.from);
     try {
       const x = dev.readMessage(m.content) as DevMsg['content'];
+      // A cluster worker's operator orders (the app's Take the seat, its failover switch): acted on at the seat (CLUSTER.md).
+      if (x.typ === 'order') {
+        if (gone.gave !== undefined) refuse('seat_elsewhere', `an order from ${m.name}, but the seat went to ${gone.gave} already`);
+        const to = await takeOrder(c, op, dev, m, x as Mod, said);
+        if (to) {
+          const r = await giveSeat(c, op, dev, to, false);
+          gone.gave = to.name;
+          said(`the seat went to ${to.name} (the operator's order; epoch ${r.epoch}, the snapshot ${r.route}): this node no longer logs in as the worker`);
+        }
+        continue;
+      }
       if (!d) refuse('device_from', `a device message from ${m.name} (${m.from}), not a device of your list: ignored`);
       if (dev.keepRefuses(d, x.typ)) {
         const rid = (x as Mod)['rid'];
@@ -2128,6 +2657,7 @@ async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) =>
       if (x.typ === 'sync' || x.typ === 'state-ask') {
         // Records only from a live device of the list (multi-device §6).
         if (d!.revoked !== undefined) refuse('device_revoked', `${x.typ} from ${d!.name}, revoked: ignored`);
+        if ((x as Mod)['failover'] === 1 && readSeatLocal(op).failover_ok?.[m.from] !== 1) writeSeatLocal(op, (y) => { (y.failover_ok ??= {})[m.from] = 1; });
         recs.push(m);
         continue;
       }
@@ -2135,6 +2665,8 @@ async function onOperator(c: unknown, op: string, dev: Dev, said: (s: string) =>
       if (x.typ === 'call') continue;
       // Get again among my devices (design/storage.md §6): the seat's page's too; with no page here there is no ask to answer.
       if (x.typ === 'file-ask' || x.typ === 'file-have') continue;
+      // A standby's topic step (design/topics.md §2): the seat's page's; with no page here it waits for one.
+      if (x.typ === 'topic-ask') continue;
       // Multi-device M2: a standby's send, fetch, or an old seat's handover (live devices only, SAFE too: decision E).
       if (x.typ === 'send' || x.typ === 'fetch' || x.typ === 'handover') {
         if (d!.revoked !== undefined) refuse('device_revoked', `${x.typ} from ${d!.name}, revoked: ignored`);
@@ -2232,7 +2764,7 @@ async function sync(f: Map<string, string>): Promise<number> {
     holderFor(file, 'device sync');
     let pushed = { sent: 0, asked: false }, reposted = false;
     const h = await receive(file, wait, full ? (x) => x.state !== undefined : false, async (c) => {
-      pushed = await devicePush(c, file, full);
+      pushed = await devicePush(c, file, full, true);
       try { reposted = await keepRepost(c, file); } catch (e) { note(`the kept copy: ${(e as Error).message}`); }
     });
     if (reposted) note('the seat has been silent a day: the kept copy is written to the relay again');
@@ -2632,8 +3164,8 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
     if (!Number.isSafeInteger(n) || (n as number) < dev.WORDS_MIN || (n as number) > dev.WORDS_MAX) no(400, 'body', `words: ${dev.WORDS_MIN} to ${dev.WORDS_MAX}`);
     if (b['offline'] !== undefined && typeof b['offline'] !== 'boolean') no(400, 'body', 'offline: true or false');
     const k = readKeeper(op);
-    checkFree(k, name);
-    const { K, recovery } = rootOf(k), i = nextIndex(k), w = enrol.workerChain(K, i, 0, recovery), now = nowS();
+    checkFree(k, name, readList(op));
+    const { K, recovery } = rootOf(k), i = nextIndex(k, readList(op)), w = enrol.workerChain(K, i, 0, recovery), now = nowS();
     try {
       if (b['offline'] !== true) {
         const r = await enrol.issue({ carrier: c, file: enrolFile, i, n: 0, name, keeper: { K, recovery }, days });
@@ -2652,7 +3184,7 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
       const invite = (await c['invite']({ name, ttl: 7 * 86400, local: !o.online() }) as { code: string }).code;
       c['presetTier'](w.original, tier ?? 'own');
       writeKeeper(op, (x) => { x.workers[i] = { name, n: 0, did: w.did, original: w.original, placed: 'device', rank: 'safe', via: 'offline', at: now, attestation }; });
-      const l = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== i), entryFor(op, name, i, w.original, 'safe')]);
+      const l = bumpList(op, dev, (ds) => withEntry(ds, entryFor(op, name, i, w.original, 'safe')));
       const frames = dev.toFrames(dev.seal(dev.compactSafe({ name, identity, i, n: 0, invite, exp: now + dev.OFFLINE_EXP }), ws), { maxVersion: dev.FRAME_VERSION }) as string[];
       const id = randomBytes(6).toString('hex');
       words.set(id, { words: ws, exp: now + WORDS_TTL });
@@ -2724,7 +3256,7 @@ export async function devicePage(o: { op: string; agentsDir: string; carrier: un
   }
   async function placed(a: Adding, original: string): Promise<void> {
     a.state = 'done'; a.at = nowS();
-    const l = bumpList(op, dev, (ds) => [...ds.filter((d) => d.worker !== a.worker), entryFor(op, a.name, a.worker, original, 'safe')]);
+    const l = bumpList(op, dev, (ds) => withEntry(ds, entryFor(op, a.name, a.worker, original, 'safe')));
     rmSync(qrPath(op), { force: true });
     await pushList(c, l, op);
   }

@@ -83,8 +83,37 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   await has((t) => t === 'worked');
   const pr = sent.filter((x) => x.label === 'progress').map((x) => x.t);
   ok('host acp progress: each tool call once, when its input is known or it runs (a placeholder title and no input: not yet) → "working: <title>", before the reply',
-    pr.join('|') === 'working: Run npm test|working: Read src/app.ts|working: Search for x|working: Write a.txt' && sent.at(-1)?.t === 'worked', JSON.stringify(sent));
+    pr.join('|') === 'working: Run: npm test|working: Read: app.ts|working: Search for x|working: Edit: a.txt' && sent.at(-1)?.t === 'worked', JSON.stringify(sent));
   await c.close();
+}
+{
+  // Step records over ACP (an app that reads them: steps: 1): each kind summarised, each end an outcome on the next message, a
+  // failed and a cancelled call, the plan one line that replaces itself, a run of thought chunks one thought.
+  type Obj = Record<string, unknown> & { text: string; s?: number; k?: string; o?: { s: number; ok: number; d: number; stop?: number; why?: string }[]; plan?: unknown[]; end?: number };
+  const run = async (o2: Partial<H.CoreOptions>): Promise<Obj[]> => {
+    const objs: Obj[] = [];
+    const { c, has } = core({ progress: [0, 8, 60_000], folds: () => true, steps: () => true, tellObj: async (x, label) => { if (label === 'progress') objs.push(x as Obj); }, ...o2 });
+    await has((t) => t.startsWith('fake session started'));
+    c.input('steps');
+    await has((t) => t === 'stepped');
+    await c.close();
+    return objs;
+  };
+  const objs = await run({}), all = JSON.stringify(objs), lines = objs.filter((x) => x.s !== undefined), outs = objs.flatMap((x) => x.o ?? []);
+  const sOf = (t: string): number => lines.find((x) => x.text === t)?.s ?? -1, out = (t: string) => outs.find((x) => x.s === sOf(t));
+  ok('host acp steps: read the file name from locations (k read), execute the command, fetch the host only, search the query; the thought "working: Think" (k think, no text); file text, URL path and key never sent',
+    lines.some((x) => x.text === 'working: Read: app.ts' && x.k === 'read') && lines.some((x) => x.text === 'working: Run: make' && x.k === 'execute') && lines.some((x) => x.text === 'working: Fetch: docs.example.test' && x.k === 'fetch')
+      && lines.some((x) => x.text === 'working: Search: "TODO"' && x.k === 'search') && lines.some((x) => x.text === 'working: Think' && x.k === 'think')
+      && !/file text never sent|sekrit|\/a\/b|look at the code/.test(all), all);
+  ok('…outcomes: the read ok, make failed (no reason at brief), the fetch ok, the cancelled search stopped (not failed); the closing record counts 4 steps, 1 failed',
+    out('working: Read: app.ts')?.ok === 1 && out('working: Run: make')?.ok === 0 && out('working: Run: make')?.why === undefined && out('working: Fetch: docs.example.test')?.ok === 1
+      && out('working: Search: "TODO"')?.stop === 1 && objs.at(-1)?.end === 1 && objs.at(-1)?.['n'] === 4 && objs.at(-1)?.['f'] === 1, all);
+  const plans = objs.filter((x) => x.plan !== undefined).map((x) => JSON.stringify(x.plan));
+  ok('…the plan: "plan: 0 of 3 · read the code" first (one per window: later ones wait, the latest on the closing record), never a step',
+    plans[0] === '[0,3,"read the code"]' && objs.find((x) => x.plan !== undefined)?.text === 'plan: 0 of 3 · read the code' && plans.at(-1) === '[2,3,"run the tests"]' && !lines.some((x) => /plan|read the code/.test(x.text)), JSON.stringify(plans));
+  const det = await run({ progressOn: 'detailed', thoughtsOn: () => true }), dall = JSON.stringify(det), why = det.flatMap((x) => x.o ?? []).find((x) => x.ok === 0)?.why ?? '';
+  ok('host acp steps (detailed, thoughts on): the failure\'s reason a category (make\'s Error 2: exit 2), never its text; the thought\'s first line, never its second',
+    why === 'exit 2' && !dall.includes('hunter2hunter2') && !dall.includes('[all]') && det.some((x) => x.text === 'working: Think: Let me look at the code first.') && !dall.includes('Then fix it'), dall);
 }
 {
   const { c, sent, has } = core({ approveMs: 300 });

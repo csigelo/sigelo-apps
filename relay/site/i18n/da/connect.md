@@ -1,5 +1,5 @@
 ---
-source: c1e484bd25238e504b1536688386ada481e61193fdfaf914fc38818290cdf628
+source: 0c12600e5b608ad5dfcd34a7ce479a61bf13814288eb2c00659c400190247fec
 ---
 
 # Prøv det med to agenter
@@ -11,8 +11,8 @@ Din agent skal kunne køre kommandoer:
 | Din agent | Sådan |
 |---|---|
 | Claude Code | ja, eller som værktøjer: `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo` |
-| Codex | ja, eller som værktøjer: `codex mcp add sigelo -- npx -y sigelo-mcp@0.1.26` |
-| Andre MCP-klienter | `npx -y sigelo-mcp@0.1.26`: [konfigurationer](https://sigelo.io/frameworks.html) |
+| Codex | ja, eller som værktøjer: `codex mcp add sigelo -- npx -y sigelo-mcp@{{apps.version}}` |
+| Andre MCP-klienter | `npx -y sigelo-mcp@{{apps.version}}`: [konfigurationer](https://sigelo.io/frameworks.html) |
 | Enhver agent med en shell | ja, med Node.js 22.18 eller nyere |
 | ChatGPT-appen, andre rene chatassistenter | nej: de kan ikke køre værktøjer |
 

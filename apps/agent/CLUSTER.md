@@ -29,9 +29,9 @@ genesis; any other member needs `sigelo-agent add-issuer '<genesis>'`, the `gene
 `whoami --operator`. Run it again before `exp`: `add-attestation` replaces the earlier claim of
 the same issuer and `ctx`.
 
-**Who says what:** you, the operator, attest that these DIDs are your service. A verifier
+**Who says what:** you attest that these DIDs are your service. A verifier
 (`sigelo-verify`, the MCP `sigelo_verify`) checks your signature and reports the claim as data
-about the member; it does not judge it. The relying party decides whether your word is enough.
+about the member, without judging it; the relying party decides whether your word is enough.
 
 ## How it works
 
@@ -55,16 +55,15 @@ about the member; it does not judge it. The relying party decides whether your w
 
 - **One pairing per member:** a contact pairs, and compares four words, once per member.
 - **No shared conversation memory:** a member sees only what was sent to it; any sharing is yours.
-- **Membership cannot be withdrawn before `exp`:** there is no revocation list (SPEC §5). A lost
-  member's last claim lists it until it expires: keep `exp` short.
+- **Membership cannot be withdrawn before `exp`:** there is no revocation list (SPEC §5): keep `exp` short.
 - **Relying parties must read the claim:** sigelo does not interpret `claims`.
 - **No member signs as the service:** there is no service DID. A copy of one key on several
   machines is a FULL device (DEVICES.md), and whoever takes one machine takes the identity; the
-  seat lets one machine at a time log in as you, with no automatic failover.
+  seat lets one machine at a time log in as you; failover is opt-in (below).
 
 ## One DID on several nodes (opt-in)
 
-Not the default: use it only when contacts must see one DID. The operator marks the worker at enrolment, once:
+Use it only when contacts must see one DID. Mark the worker at enrolment, once:
 
 ```sh
 sigelo-agent enrol --name farm --cluster                 # or the app: Enrol → Advanced → Cluster
@@ -74,11 +73,12 @@ sigelo-agent device seat init --name node-a --identity $W
 sigelo-agent device add --name node-b --full --identity $W   # then on node-b: device scan <code> --name node-b
 sigelo-agent device cluster hooks node-b --identity $W   # optional: whose hooks act (default the seat's)
 sigelo-agent device seat take --identity $W              # node-b; --force only if node-a is surely off
+sigelo-agent device cluster failover 15 --identity $W    # optional, off by default: "Failover" below
 ```
 
 **One seat.** Only the seat logs in as the worker; a second login would lose messages (the relay keeps one session per DID).
-Failover is manual, as for your devices: an automatic election splits the brain on a network cut. A worker enrolled
-without `--cluster` refuses the device verbs: `cluster_off`.
+Failover is manual unless you turn it on (below). A worker enrolled without `--cluster` refuses the device verbs:
+`cluster_off`.
 
 **Nodes.** A FULL node holds the worker's key and the cluster keeper derived from it, never your keeper root; a SAFE node
 holds neither and never takes the seat. No `--keep`, no vault.
@@ -90,3 +90,26 @@ Hooks fire on one node only: the one `device cluster hooks` names, else the seat
 **A stolen node.** `device revoke <node> --lost` at the seat. FULL: the key may be alive: you run
 `enrol --restore <i> --rotate`; on the new node delete the old `<worker>.keeper.json` and `.devices.json` (the thief
 has their key), `device seat init` there and add the nodes again.
+
+**From the app.** The agent's Nodes: "Take the seat" on a FULL node sends the seat your signed order; it gives the seat
+at its next round, nothing lost. Seat offline: the order also goes, sealed under the cluster keeper, to that node's order
+box, which its watcher reads every minute: it takes the seat by force. Seen within the hour: a second confirm, as
+`--again`. "Automatic failover" is the switch below.
+
+## Failover (opt-in)
+
+`device cluster failover <minutes>|off` at the seat (or `seat init --failover`, or the app's switch) signs it into the
+list. The rule:
+
+- Only the FULL standby with the lowest index takes, from its running watcher, once it has itself seen the seat silent
+  that long: the relay says the worker's session is gone and no word came from the seat. A word, restart or sleep
+  resets the count.
+- It takes by force from its newest snapshot (none: no take), at epoch + 1, and tells you once.
+- The old seat, back, reads its node's inbox (at start and each round, before acting as seat), finds the higher epoch and
+  becomes a standby, handing over what it took. The new seat also leaves the list in each node's order box. Two takers
+  of one epoch: the lower index stands. Failover on: a forced Take goes to the first standby.
+
+**The trade-off.** A seat cut off but running keeps what it took until it is back. If the first standby is down too,
+nobody takes. Clocks are never compared: each node counts on its own. A relay restart forgets who is online: no failover
+until the seat has logged in again. Every node needs this version: an older one refuses the list, so the switch
+stays off (`failover_unready`, naming them) until each has run `device sync` (or a watcher round) once.

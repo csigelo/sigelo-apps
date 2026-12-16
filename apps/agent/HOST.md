@@ -5,11 +5,12 @@ Wiring an agent in: [HOSTING.md](HOSTING.md). Watching: [WATCH.md](WATCH.md).
 
 `sigelo-agent host claude [--cwd DIR] [--folders DIR] [--permission-mode MODE] [--model M] [--approve-timeout S]` holds one
 Claude Agent SDK session: operator messages land live, answers return redacted. A turn shows a busy
-wheel and `working: …` lines, folded in the app into one row (an older app: one, then a count) (`--quiet-progress`: none; `/progress off|on|status` switches them, kept in `<name>.settings.json`). Tool
-approvals arrive as Allow / Deny buttons (`sigelo-approval/0`; typed `yes K7F3`/`no K7F3` work; 300 s, then
-denied), a question's options as buttons; `--dangerously-skip-permissions`: none.
-Others' messages are spooled, never turns; `--others data` hands them (and own contacts' in your
-groups) to Claude as marked data. Links: a marked notice of each new one precedes the next turn, once (LINKS.md). The model's provider receives the session (messages, tool output, files read); the
+wheel and `working: …` lines, folded into one row (an older app: one, then a count) (`--quiet-progress`: none; `/progress off|brief|detailed|status` (and `/progress thoughts on|off` at detailed) switches them for the chat or topic it is sent in, General's kept in `<name>.settings.json`, a topic's in `<name>.sessions.json`). Tool
+approvals arrive as Allow / Deny buttons (`sigelo-approval/0`; or `yes K7F3`/`no K7F3`; 300 s, then
+denied), a question's options as buttons; `--dangerously-skip-permissions`: only contacts' turns ask.
+Others' messages are spooled, never turns; `--others data` hands them (a friend's too) to Claude as marked data.
+Groups: one turn per group a poll (≤ 20), as data, never a quiet contact's, kept while down; the answer not in your chat.
+Group info → **Your agent reads**: all, when mentioned, nothing. Links: a marked notice of each new one precedes the next turn, once (LINKS.md). The model's provider receives the session (messages, tool output, files read); the
 relay sees ciphertext; no telemetry. Claude unavailable (no SDK, failing, login expired): messages kept and
 replayed; `/login` runs `claude auth login` there, sends its link, takes your
 code; `/help` lists chat commands. A host restart keeps the conversation: its session id

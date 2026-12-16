@@ -53,9 +53,11 @@ const SPEC: Record<string, { flags: Record<string, boolean>; args: [number, numb
   contacts: { flags: {}, args: [0, 0] },
   tier: { flags: {}, args: [2, 2] },
   presence: { flags: {}, args: [2, 2] },
+  block: { flags: {}, args: [1, 1] },
+  unblock: { flags: {}, args: [1, 1] },
   send: { flags: { '--label': true, '--lines': false, '--re': true }, args: [2, Infinity] },
-  reply: { flags: { '--to': true, '--file': true, '--status': false, '--label': true, '--re': false }, args: [0, Infinity] },
-  'send-file': { flags: {}, args: [2, 2] },
+  reply: { flags: { '--to': true, '--file': true, '--status': false, '--label': true, '--re': false, '--keep-metadata': false }, args: [0, Infinity] },
+  'send-file': { flags: { '--keep-metadata': false }, args: [2, 2] },
   inbox: { flags: { '--wait': true, '--expect': false, '--tier': true, '--quiet-too': false }, args: [0, 0] },
   history: { flags: { '--since': true }, args: [0, 0] },
   forget: { flags: {}, args: [1, 1] },
@@ -102,14 +104,20 @@ export const USAGE = `Pairing with other agents, and talking to them through a r
                                            only; quiet: nothing, read when you ask
   presence allow|deny <did|name>           may that contact see when this agent is online (off by default;
                                            own agents always): a green dot, or "last seen"
+  block <did|name>                         drop what that contact sends (messages, files, calls, invites,
+                                           a new pairing), silently; it stays a contact (contacts: blocked)
+  unblock <did|name>                       undo block: what that contact sends reaches you again
   send <did|name> <text|-> [--label <l>]   an encrypted message; - reads it from stdin; --re <msg-id> quotes
        [--re <msg-id>]                     that message (inbox shows a reply's re: {sha, by})
        [--lines]                           with -: each line of stdin is a message, one login
   reply --to <msg-id> <text|->             answer message <msg-id> (SIGELO_MSG_ID, an inbox item's id) later:
        [--label <l>] | --file <path>       to its sender, label "reply" by default; --file: a file instead
+       [--keep-metadata]                   (its metadata removed as send-file's)
   reply --to <msg-id> --status             what is known: queued (here), published (the relay holds it in the
                                            contact's mailbox) or refused; fetched: never known (seen receipts: contacts)
-  send-file <did|name> <path>              a file, at most 8 MiB, end-to-end encrypted, one login;
+  send-file <did|name> <path>              a file, at most 8 MiB, end-to-end encrypted, one login; its
+       [--keep-metadata]                   metadata (location, camera, dates, authors) removed first unless
+                                           --keep-metadata or transfer settings --metadata keep;
                                            inbox saves one received to <identity>.files/<contact>-<id>/ (0600);
                                            larger (16 GiB), direct or over Tor: sigelo-agent transfer send
   inbox [--wait <s>] [--expect]            messages and events since the last call (shown once), waiting up
@@ -171,14 +179,15 @@ interface Carrier {
   contacts(): { contacts: Contact[]; failed?: Failed[]; invites?: { name: string; short?: string; renew?: string }[] };
   setTier(who: string, tier: string): { did: string; name: string; tier: string; ours?: boolean };
   setPresence(who: string, allow: boolean): { did: string; name: string; presence: string };
+  setBlocked(who: string, on: boolean): { did: string; name: string; blocked: boolean };
   sync(o?: { wait?: number }): Promise<void>;
   send(to: string, text: string, o: { label?: string; local?: boolean }): Promise<unknown>;
   reply(id: string, text: string, o: { label?: string; local?: boolean }): Promise<{ status: string; detail?: string; name: string; delivery: Delivery | null }>;
-  replyFile(id: string, path: string, o?: { local?: boolean }): Promise<{ status: string; detail?: string; name: string; file: FileSent; delivery: Delivery | null }>;
+  replyFile(id: string, path: string, o?: { local?: boolean; keepMetadata?: boolean }): Promise<{ status: string; detail?: string; name: string; file: FileSent; delivery: Delivery | null }>;
   replyStatus(id: string): ReplyStatus;
   quote(id: string): string;
   sendAll(to: string, texts: string[], o: { label?: string; local?: boolean }): Promise<{ status: string }[]>;
-  sendFile(to: string, path: string, o?: { local?: boolean }): Promise<{ status: string; name: string; detail?: string; file: FileSent }>;
+  sendFile(to: string, path: string, o?: { local?: boolean; keepMetadata?: boolean }): Promise<{ status: string; name: string; detail?: string; file: FileSent }>;
   inbox(o: { wait?: number; tiers?: string[]; local?: boolean }): Promise<Batch>;
   /** Read marks (carrier.mjs read): a seen receipt to each sender of these items, once per message, by code. */
   read(items: unknown[], o?: { local?: boolean }): Promise<{ to: string; upto: number; status?: string | null; error?: string }[]>;
@@ -337,6 +346,17 @@ export async function contactDependency(spec: string): Promise<unknown> {
 /** apps/contact/domains.mjs: the link a purpose is written with, and a link read back on any accepted host. */
 export type Domains = { linkFor(purpose: string, tail?: string): string; parseLink(url: string): { purpose: string; host: string; page: string; fragment: string } | null };
 /** Another module of the same sigelo-contact (device, sync, mirror, standby, qr, qr-decode, page, domains, trust, rental, market-facts, settle), from the directory contactLib checks. */
+/**
+ * Metadata on send (apps/contact/metadata.mjs): may a file sent from this identity keep its metadata? --keep-metadata says
+ * yes for this send; else the setting keep_metadata (transfer settings --metadata, the app's Settings → Privacy; off:
+ * removed).
+ */
+async function keepMetaFor(identity: string, flags: Map<string, string>): Promise<boolean> {
+  if (flags.has('--keep-metadata')) return true;
+  const X = await contactModule<{ settings(o: { identity: string }): { keep_metadata?: boolean } }>('transfer-node');
+  return X.settings({ identity }).keep_metadata === true;
+}
+
 export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'sync' | 'mirror' | 'standby' | 'vault' | 'restore' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin' | 'market' | 'catalog' | 'unspsc' | 'vat' | 'domains' | 'trust' | 'rental' | 'market-facts' | 'settle' | 'handover'): Promise<T> {
   await contactLib();
   try { return await import(pathToFileURL(join(contactDir(), `${name}.mjs`)).href) as T; } catch (e) {
@@ -1004,6 +1024,13 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
           : `${r.name} no longer sees when this agent is online`);
         break;
       }
+      case 'block': case 'unblock': {
+        // carrier.mjs "Blocked contacts": every carrier of this identity reads the mark (a watcher or a host beside this too).
+        const r = c.setBlocked(args[0]!, cmd === 'block');
+        out(r);
+        note(r.blocked ? `${r.name} is blocked: what it sends is dropped here, unread and unanswered; it is not told (unblock ${r.name} to undo)` : `${r.name} is not blocked: its messages come again`);
+        break;
+      }
       case 'send': {
         // --re <msg-id>: a reply quoting that message (carrier.mjs "Replies"): its label names it.
         if (flags.has('--re') && flags.has('--label')) throw misuse('send: --re or --label, not both (a reply\'s label names the message it quotes)');
@@ -1039,7 +1066,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         }
         if (file !== undefined) {
           if (args.length > 0 || flags.has('--label')) throw misuse('reply --to <msg-id> --file <path>: no text and no --label beside a file');
-          const r = await c.replyFile(to, file, { ...queuedFor });
+          const r = await c.replyFile(to, file, { ...queuedFor, keepMetadata: await keepMetaFor(path, flags) });
           out(r);
           note(`📎 ${r.file.name} ${sizeText(r.file.size)} → ${r.name}: ${r.status}${r.status === 'queued' && !w ? ` (exit 0; do not send it again): ${r.detail ?? ''}` : ''}`);
           kicked();
@@ -1056,7 +1083,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         break;
       }
       case 'send-file': {
-        const r = await c.sendFile(args[0]!, args[1]!, { ...queuedFor }).catch((e: Error & { check?: string }) => {
+        const r = await c.sendFile(args[0]!, args[1]!, { ...queuedFor, keepMetadata: await keepMetaFor(path, flags) }).catch((e: Error & { check?: string }) => {
           if (e.check === 'file_too_large') e.message += '; larger files (up to 16 GiB): sigelo-agent transfer send <contact> <path>';
           throw e;
         });

@@ -49,10 +49,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { connect } from 'mqtt';
 import { attest, canonicalize, did, keygen, rotate, sign, verify, verifySig } from 'sigelo';
-import { readHandover, handoverMessage } from './mirror.mjs';
+import { readHandover, handoverMessage, readMirror } from './mirror.mjs';
 import { KEEP_ONLY, keepRefuses, newestVault, readVaultHeader, sealVault, standbysOf, vaultBody } from './device.mjs';
 import { pausedUntil, readVault, refreshVault, vaultPro } from './vault.mjs';
-import { DEVICE_LABEL, DEVICE_SEND, mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_TTL_S, TYP_NOTICE, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal } from './carrier.mjs';
+import { CALL_LABEL, CALL_SEND, GROUP2_LABEL, GROUP_SEND, DEVICE_LABEL, DEVICE_SEND, mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_SEND, BUSY_TTL_S, TYP_NOTICE, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal } from './carrier.mjs';
 import { MAX_ENVELOPE, header, pad } from './envelope.mjs';
 import { V as STORE_V, answerId, buildAnswer, checkAnswer, checkReply, inviteKeys, makeInvite, parseInvite } from './invite.mjs';
 import { isoWeek, pairId, topic } from './kdf.mjs';
@@ -757,6 +757,17 @@ try {
       'handover: its snapshot (the old seat\'s sessions, sealed) travels as base64; anything else refused');
     ok(readHandover(handoverMessage([], undefined, 'a'.repeat(64))).snapshot_sha256 === 'a'.repeat(64) && (() => { try { readHandover({ ...handoverMessage([], 'AA=='), snapshot_sha256: 'a'.repeat(64) }); return false; } catch (e) { return e.check === 'mirror_message'; } })(),
       'handover: larger sessions go as a file, named by snapshot_sha256 (never both)');
+    // A topic's message: mirrored under the topic the page files it in (setTopicFiled), the seat's own item as it came.
+    const asked = [];
+    seatC.setTopicFiled((d, id, p) => { asked.push([d, id, typeof p.topic_peer, typeof p.hosted_peer]); return id === 'zzzzzz' ? null : id; });
+    await cora.send('seat', 'in a gone topic', { label: '#zzzzzz' }); await cora.send('seat', 'in a live topic', { label: '#yyyyyy' });
+    const tin = (await seatC.inbox()).messages;
+    await dev.inbox();
+    const tm = dev.takeDevices().filter((m) => m.content?.typ === 'mirror').flatMap((m) => readMirror(m.content).items);
+    const gone = tm.find((x) => x.content === 'in a gone topic'), kept = tm.find((x) => x.content === 'in a live topic');
+    ok(gone && gone.topic === undefined && kept?.topic === 'yyyyyy' && tin.find((m) => m.content === 'in a gone topic')?.topic === 'zzzzzz' && asked.length === 2 && asked[0].join() === `${Co.original},zzzzzz,boolean,boolean`,
+      `a topic's message mirrored under the topic the page files it in: General for one it does not keep (${JSON.stringify(tm.map((x) => [x.content, x.topic]))})`);
+    seatC.setTopicFiled(null);
     seatC.setMirror([]);
     await cora.send('seat', 'after');
     await seatC.inbox();
@@ -914,6 +925,54 @@ try {
     await alice.inbox();
     ok(bobAt().seen_upto === now && !alice.history({ since: 0 }).messages.some((m) => m.label === SEEN_LABEL), 'an older receipt keeps the highest; none in the log');
     await refuses(() => bob.seen(A.original, 1.5), 'body', 'a receipt\'s time not whole seconds');
+    // Final audit #24: steps_peer from the latest receipt, never sticky (a seat moved to an app without step records: plain lines again).
+    await bob.seen(A.original, now, { fold: true, steps: true });
+    await alice.inbox();
+    const on = bobAt().steps_peer === true && bobAt().fold_peer === true;
+    await bob.seen(A.original, now, { fold: true });
+    await alice.inbox();
+    ok(on && bobAt().steps_peer === false && bobAt().fold_peer === true, 'a receipt with fold: true, steps: 1 → steps_peer; the next without steps: 1 → steps_peer false again (an older app)');
+    // Second audit (Fable #20): fold_peer by the same rule (an app that no longer folds gets the plain lines, never folded ones it shows raw).
+    await bob.seen(A.original, now);
+    await alice.inbox();
+    const off = bobAt().fold_peer === false;
+    await bob.seen(A.original, now, { fold: true });
+    await alice.inbox();
+    ok(off && bobAt().fold_peer === true, 'fold_peer from the latest receipt too: one without fold: true → false, the next with it → true');
+  }
+
+  // ================================================================ topics (topics.mjs, the header's "Topics"): the suffix split at receipt, the flag, a topic's receipt
+  {
+    const bobAt = () => alice.contacts().contacts.find((x) => x.did === B.original);
+    ok(bobAt().topic_peer === false && JSON.stringify(bobAt().seen_topics) === '{}', 'no topics: 1 yet: topic_peer false, no topic receipts');
+    await bob.seen(A.original, now, { topics: true });
+    await alice.inbox();
+    ok(bobAt().topic_peer === true, 'a receipt saying topics: 1: alice has bob as topic_peer');
+    // Captions (photo.mjs, transfer.mjs): every receipt of this carrier says caption: 1, kept as caption_peer.
+    ok(bobAt().caption_peer === true && alice.contacts().contacts.every((x) => typeof x.caption_peer === 'boolean'), 'every receipt says caption: 1: alice has bob as caption_peer (a boolean on every contact)');
+    {
+      const { checkPhoto, checkCaption, CAPTION_MAX } = await import('./photo.mjs'), TR = await import('./transfer.mjs');
+      const P = { type: 'image/jpeg', data: '/9j/4A==', w: 4, h: 3, sha256: 'a'.repeat(64), size: 10, name: 'a.jpg' };
+      const bad = (f) => { try { f(); return false; } catch { return true; } };
+      ok(checkPhoto({ ...P, caption: ' hi\nthere ' }).caption === 'hi\nthere' && checkPhoto(P).caption === undefined && bad(() => checkPhoto({ ...P, caption: '' })) && bad(() => checkPhoto({ ...P, caption: 'a\u0007' }))
+        && bad(() => checkPhoto({ ...P, caption: 'x'.repeat(CAPTION_MAX + 1) })) && bad(() => checkPhoto({ ...P, other: 1 })) && checkCaption('x'.repeat(CAPTION_MAX)).length === CAPTION_MAX,
+        'a photo preview: caption optional (trimmed, 1 to 1024 characters, newlines kept, no control characters); any other member still refused');
+      const m = TR.manifest({ name: 'a.jpg', size: 10, sha256: 'b'.repeat(64), hashes: new Uint8Array(32), now: 1000, caption: 'with text' });
+      ok(m.caption === 'with text' && TR.checkMessage(m) === m && !('caption' in TR.manifest({ name: 'a.jpg', size: 10, sha256: 'b'.repeat(64), hashes: new Uint8Array(32), now: 1000 }))
+        && bad(() => TR.checkMessage({ ...m, caption: ' untrimmed ' })) && bad(() => TR.checkMessage({ ...m, caption: 5 })),
+        'a transfer manifest: caption optional, checked as a preview\'s (trimmed text)');
+    }
+    const was = bobAt().seen_upto;
+    await bob.seen(A.original, now + 50, { topics: true, topic: 'k7f3q2' });
+    await alice.inbox();
+    ok(bobAt().seen_topics.k7f3q2 === now + 50 && bobAt().seen_upto === was && events.alice.some((e) => e.type === 'seen' && e.topic === 'k7f3q2'),
+      'a topic\'s receipt: kept for that topic (seen_topics, event seen with topic); General\'s seen_upto untouched');
+    await refuses(() => bob.seen(A.original, now, { topic: 'BAD' }), 'body', 'a receipt\'s topic that is no id');
+    for (const [t, l] of [['in a topic', '#k7f3q2'], ['a reply in a topic', 're/0123456789abcdef/s#k7f3q2'], ['a control label', 'sigelo-host-caps/0#k7f3q2']]) await bob.send(A.original, say(t), { label: l });
+    const got = (await alice.inbox()).messages;
+    ok(got.length === 3 && got[0].label === '' && got[0].topic === 'k7f3q2' && got[0].signed.body.label === '#k7f3q2' && verifySig(got[0].signed.key, got[0].signed.body, got[0].signed.sig) === true
+      && got[1].label === 're/0123456789abcdef/s' && got[1].topic === 'k7f3q2' && got[2].label === 'sigelo-host-caps/0#k7f3q2' && got[2].topic === undefined,
+      `a chat label's suffix split off at receipt (the item's topic; the signed body as sent); a control label's never (${JSON.stringify(got.map((m) => [m.label, m.topic]))})`);
   }
 
   // ================================================================ busy marks (the header's): inside the envelope, never a message
@@ -949,6 +1008,23 @@ try {
     await alice.inbox();
     await bob.inbox();
     ok(q.status === 'queued' && stateOf(A).peers[B.original].outbox.length === 0 && busyEv().length === e1 && aliceAt().busy === false, 'a mark queued past its expires: dropped unsent');
+    // A topic's mark (its `topic` member, as sigelo-agent-watch.ts busyIn sends it): that topic's, General's untouched; a
+    // message in that topic ends it.
+    const tb = (on) => alice.send('bob', { busy: on, ...(on && { n: 3 }), topic: 'k7f3q2' }, { label: BUSY_LABEL, internal: BUSY_SEND, expires: now + BUSY_TTL_S });
+    await tb(true); await bob.inbox();
+    const t1 = aliceAt(), te = busyEv().at(-1);
+    await alice.send('bob', say('in general'));
+    await bob.inbox();
+    const t2 = aliceAt();
+    await alice.send('bob', say('in the topic'), { label: '#k7f3q2' });
+    await bob.inbox();
+    const t3 = aliceAt();
+    ok(t1.busy === false && t1.busy_topics.k7f3q2 === 3 && te.topic === 'k7f3q2' && te.n === 3 && t2.busy_topics.k7f3q2 === 3 && t3.busy_topics.k7f3q2 === undefined,
+      `a topic's busy mark: busy_topics {id: n}, its event names it, General's busy off; a General message leaves it, one in the topic ends it (${JSON.stringify([t1.busy_topics, t2.busy_topics, t3.busy_topics])})`);
+    await tb(true); await bob.inbox();
+    const t4 = aliceAt().busy_topics.k7f3q2;
+    now += BUSY_TTL_S + 1;
+    ok(t4 === 3 && aliceAt().busy_topics.k7f3q2 === undefined, 'a topic\'s mark lapses after BUSY_TTL_S as General\'s does');
   }
 
   // ================================================================ read marks (0.1.19): what an agent's reader took, marked by code
@@ -979,6 +1055,39 @@ try {
     const all = await alice.sendAll('bob', ['batch 1', 'batch 2', 'batch 3'].map(say));
     ok(all.length === 3 && all.every((r) => r.status === 'sent') && logins() === l0 + 1, `sendAll: three messages sent over one login (${all.map((r) => r.status).join()}, ${logins() - l0} logins)`);
     ok((await bob.inbox()).messages.map((m) => m.content).join() === 'batch 1,batch 2,batch 3', 'bob receives the three, in order');
+  }
+
+  // ================================================================ a blocked contact (the header's "Blocked contacts"): dropped silently, undone by Unblock
+  {
+    const aliceAt = () => bob.contacts().contacts.find((x) => x.did === A.original), drops = () => stateOf(B).blocked_dropped ?? 0;
+    const b0 = bob.setBlocked('alice', true);
+    ok(b0.blocked === true && aliceAt().blocked === true && Number.isSafeInteger(aliceAt().blocked_at) && storeOf(B).contacts[A.original].blocked === aliceAt().blocked_at,
+      'setBlocked: the store keeps since when; contacts() says blocked and blocked_at', JSON.stringify(b0));
+    ok(alice.contacts().contacts.find((x) => x.did === B.original)?.blocked === false, '…a contact not blocked: blocked false');
+    const ev0 = events.bob.length, log0 = bob.history({ since: 0 }).messages.length, d0 = drops(), dropped0 = JSON.stringify(stateOf(B).dropped);
+    ok((await alice.send('bob', say('while blocked'))).status === 'sent', 'alice writes to bob, who blocked her: the relay takes it, as for anyone');
+    ok((await alice.sendFile('bob', { bytes: utf8('a blocked file'), name: 'blocked.txt' })).status === 'sent', '…a file');
+    await alice.send('bob', { v: 'sigelo-call/0', typ: 'ring', id: 'c0ffee00c0ffee00' }, { label: CALL_LABEL, internal: CALL_SEND });
+    await alice.send('bob', { v: 'sigelo-group/2', typ: 'invite', gid: '0'.repeat(32) }, { label: GROUP2_LABEL, internal: GROUP_SEND });
+    const got = await bob.inbox();
+    ok(got.messages.length === 0 && bob.takeGroups().length === 0 && bob.takeCalls().length === 0, 'bob: no message, no file, no call, no group invite');
+    ok(!events.bob.slice(ev0).some((e) => ['message', 'file', 'call', 'group', 'dropped', 'refused'].includes(e.type)) && got.events.length === 0,
+      'no event either: not a message, not a refusal, not a "dropped"', JSON.stringify(events.bob.slice(ev0)));
+    ok(bob.history({ since: 0 }).messages.length === log0 && !readFileSync(bob.logPath, 'utf8').includes('while blocked') && !JSON.stringify(stateOf(B)).includes('while blocked'),
+      'nothing in the log or the state file: never kept');
+    ok(drops() >= 4 && JSON.stringify(stateOf(B).dropped) === dropped0, `counted apart (blocked_dropped ${drops() - d0}), never in dropped (the apps show those)`);
+    // A pairing answer from a blocked contact: refused unanswered; the code is spent, the pairing key unchanged.
+    const K0 = storeOf(B).contacts[A.original].pair_key, code = (await bob.invite({ name: 'alice again' })).code;
+    ok((await alice.accept(code, { name: 'bob', wait: 0.3 })).status === 'waiting', 'alice answers a new code of bob\'s: waiting');
+    const pb = await bob.inbox();
+    ok(!pb.events.some((e) => e.type === 'paired') && storeOf(B).contacts[A.original].pair_key === K0 && bob.contacts().invites.every((x) => x.name !== 'alice again') && drops() >= d0 + 5,
+      'bob: no pairing, K kept, the code spent, nothing said; dropped unanswered', JSON.stringify(pb.events));
+    await sleep(300);
+    ok(!(await alice.inbox()).events.some((e) => e.type === 'paired'), 'alice: no reply comes (as for a code that ran out)');
+    // Unblocked: the pairing is sound (the dropped envelopes' keys were spent and saved), her next message reads.
+    ok(bob.setBlocked(A.original, false).blocked === false && aliceAt().blocked === false && aliceAt().blocked_at === null && storeOf(B).contacts[A.original].blocked === undefined, 'setBlocked false: the mark gone');
+    ok((await alice.send('bob', say('after unblock'))).status === 'sent' && (await bob.inbox()).messages.map((m) => m.content).join() === 'after unblock', 'unblocked: her next message reaches bob');
+    ok(checkOf(() => bob.setBlocked('alice', 'yes')) === 'blocked' && checkOf(() => bob.setBlocked('nobody', true)) === 'not_contact', 'setBlocked: on a boolean, a contact by name or DID');
   }
 
   // ================================================================ poison frames: dropped by name, the queue behind them flows
@@ -1385,13 +1494,13 @@ try {
   }
   {
     // A code holder fills milo's reply topic (4 messages) before lena replies: the relay refuses
-    // her reply. Before, lena kept as a contact someone who never heard of her.
+    // her reply. Before, lena kept as a contact someone who never heard of her. The relay keeps one
+    // message per writing identity on an invite topic, so filling it takes four identities.
     const L = agent('lena'), Mi = agent('milo'), lena = make(L), milo = make(Mi);
     const code = (await lena.invite({ name: 'milo' })).code;
     ok((await milo.accept(code, { name: 'lena', wait: 0.3 })).status === 'waiting', 'milo answers lena\'s code');
-    const k = inviteKeys(parseInvite(code, now).secret), mal = await rawClient(agent('mallory'));
-    for (let i = 0; i < 4; i++) await publish(mal, k.reply_topic, randomBytes(400));
-    mal.end(true);
+    const k = inviteKeys(parseInvite(code, now).secret);
+    for (let i = 0; i < 4; i++) { const mal = await rawClient(agent(`mallory ${i}`)); await publish(mal, k.reply_topic, randomBytes(400)); mal.end(true); }
     const lb = await lena.inbox();
     ok(kinds(lb) === 'paired,pairing_failed:quota_storage', `lena's inbox: paired, then the refusal by name (${kinds(lb)})`);
     ok(lena.contacts().contacts.length === 0 && stateOf(L).pending.length === 0, 'and she keeps no contact: the half pairing is undone');
@@ -2230,6 +2339,142 @@ try {
         `POST /api/sync (Retry): dialled at once past the backoff, up again, the error cleared (${st}, ${page.live.error})`);
       ok(gate.connects === c1 + 1, `one dial for Retry and the wake during it (${gate.connects - c1} CONNECTs)`);
     } finally { await pia.stop(); kill(); gp.close(); }
+  }
+
+  // ================================================================ back in front on a dead socket: probed at once, dialled with no wait
+  {
+    // The operator's report (0.1.26): the app brought back from the background said "Not connected · Timeout: no PUBACK from
+    // the relay." and took 30 s or more to reconnect. The socket had died while the page was frozen; the client still held it
+    // up, the first publish (a read receipt) waited ACK_MS (15 s) for its PUBACK, then the dial. A proxy before the relay
+    // freezes a socket: neither way passes a byte, nothing closes (a NAT that forgot it, a page frozen past the relay's
+    // keepalive). New sockets pass. resume(): a PINGREQ, no byte back in RESUME_PROBE_MS (3 s): cut, dialled at once, the
+    // backoff (30 to 60 s here) not waited; a publish within RESUME_WINDOW_MS of a resume with no PUBACK: cut at RESUME_ACK_MS
+    // (5 s), not ACK_MS. While visible, a session silent for liveness[0] is pinged and cut when nothing comes back.
+    const { makePage } = await import('./page.mjs');
+    const { RESUME_PROBE_MS, RESUME_ACK_MS, LIVENESS } = await import('./carrier.mjs');
+    ok(RESUME_PROBE_MS === 3000 && RESUME_ACK_MS === 5000 && LIVENESS.reduce((a, b) => a + b, 0) <= 70000,
+      `the bounds: a resume probe 3 s, a publish after a resume 5 s, a dead socket found while visible within 70 s (${RESUME_PROBE_MS}, ${RESUME_ACK_MS}, ${LIVENESS})`);
+    const conns = new Set(), gate = { connects: 0, mutePub: false, pubs: 0 };
+    const fp = createNetServer((down) => {
+      const c = { frozen: false, down };
+      const up = netConnect(relay.ports.tcp, '127.0.0.1');
+      conns.add(c);
+      for (const x of [down, up]) { x.on('error', () => {}); x.on('close', () => conns.delete(c)); }
+      up.on('data', (d) => { if (!c.frozen && !down.destroyed) down.write(d); });
+      down.on('data', packets((pkt) => {
+        if (c.frozen) return;
+        const type = pkt[0] >> 4;
+        if (type === 1) gate.connects++;
+        if (type === 3 && gate.mutePub) { gate.pubs++; return; }
+        up.write(pkt);
+      }));
+      up.on('close', () => down.destroy()); down.on('close', () => up.destroy());
+    });
+    await new Promise((r) => fp.listen(0, '127.0.0.1', r));
+    const freeze = () => { for (const c of conns) c.frozen = true; };
+    const via = { [HOST]: { mqtt: `mqtt://127.0.0.1:${fp.address().port}`, http: endpoints[HOST].http } };
+
+    // A page (page.mjs) over a carrier with a long backoff: Back in front (POST /api/sync {resume}) on a frozen socket.
+    const P = agent('rhea');
+    let hist = '', pdata = null;
+    const page = makePage({ makeCarrier: (onEvent) => make(P, { endpoints: via, transport: 'mqtts', backoff: [30000, 60000], visible: () => false, onEvent: (e) => { events.rhea.push(e); onEvent(e); } }),
+      link: {}, linksFile: join(dir, 'rhea.links.json'), codeKind: () => 'invite', unlogged: /^$/,
+      store: { readHistory: () => hist, append: (l) => { hist += l; }, clearHistory: () => { hist = ''; }, readData: () => pdata, writeData: (t) => { pdata = t; } },
+      hooks: { me: () => ({ did: P.did, original: P.did, chain: [P.did] }), defer: (f) => { setImmediate(f); }, every: () => null } });
+    const rhea = page.carrier, ups = () => seen('rhea', (e) => e.type === 'connected').length;
+    const recon = (on) => seen('rhea', (e) => e.type === 'reconnecting' && e.on === on).length;
+    try {
+      await rhea.invite({ name: 'someone' });   // her own relay in use: a started carrier stays there
+      const u0 = ups();
+      await rhea.start();
+      ok(await until(() => ups() === u0 + 1 && page.live.online.has(HOST)), 'rhea\'s page, started behind the proxy: online');
+      // Away long enough for the socket to die (frozen here); back in front: probed, cut at 3 s, dialled at once.
+      await sleep(RESUME_PROBE_MS + 100);   // nothing heard for longer than the probe's wait: the resume probes
+      freeze();
+      const t0 = Date.now(), c0 = gate.connects;
+      const [st, body] = await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), { resume: true });
+      ok(st === 200 && body.resumed === true, `POST /api/sync {resume: true} → {resumed: true} (${st}, ${JSON.stringify(body)})`);
+      // The state is read in the same poll that first sees the reconnecting line: a moment later the new socket may be up.
+      let snapMid = false;
+      ok(await until(() => recon(true) === 1 && (snapMid = page.live.reconnecting.has(HOST) && !page.live.online.has(HOST), true), 5000), 'no PINGRESP: the page is told reconnecting');
+      const tCut = Date.now() - t0;
+      ok(await until(() => ups() === u0 + 2 && page.live.online.has(HOST), 6000), `and up again on a new socket (${ups() - u0} connected)`);
+      const tUp = Date.now() - t0;
+      ok(tCut >= RESUME_PROBE_MS - 200 && tCut < RESUME_PROBE_MS + 1500 && tUp < RESUME_PROBE_MS + 2500,
+        `a frozen socket at resume: cut after the 3 s probe (${tCut} ms), up again within ~3 s (${tUp} ms), the backoff (30 to 60 s) not waited`);
+      ok(gate.connects === c0 + 1, `one dial (${gate.connects - c0} CONNECTs)`);
+      ok(snapMid && recon(false) === 1 && !page.live.reconnecting.has(HOST) && page.live.error === null
+        && !seen('rhea', (e) => e.type === 'error' && e.check === 'timeout').length,
+        `the page meanwhile: reconnecting, not online; once up: neither reconnecting nor an error (no "Timeout: no PUBACK") (${snapMid}, ${page.live.error})`);
+      // A live socket at resume: the PINGRESP answers, nothing is cut.
+      await sleep(RESUME_PROBE_MS + 100);
+      const d1 = seen('rhea', (e) => e.type === 'disconnected').length;
+      rhea.resume();
+      await sleep(RESUME_PROBE_MS + 500);
+      ok(seen('rhea', (e) => e.type === 'disconnected').length === d1 && page.live.online.has(HOST), 'a live socket at resume: the ping answered, nothing cut');
+      // The network changed (ui.js's signal: POST /api/sync {network}): the session is pinged even when it heard a byte under
+      // 3 s ago (a plain resume leaves such a one be), cut at 3 s without an answer, dialled at once. A call's message (its ICE
+      // restart) sent meanwhile waits in the outbox for that dial only, and goes with the login.
+      const Rf = agent('rafe'), rafe = make(Rf);
+      const invR = await rhea.invite({ name: 'rafe' });
+      await rafe.accept(invR.code, { name: 'rhea', wait: 0.3 });
+      ok(await until(async () => { await rafe.inbox(); return rhea.contacts().contacts.some((c) => c.name === 'rafe'); }, 10000), 'network: rhea\'s page paired with rafe (a contact to call)');
+      await sleep(1500);   // the pairing's own messages gone
+      rhea.resume(); await sleep(400);   // a byte heard just now (the PINGRESP): a plain resume would not probe it again
+      freeze();
+      const t3 = Date.now(), u3 = ups(), c3 = gate.connects;
+      const [st3, b3] = await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), { network: true });
+      ok(st3 === 200 && b3.network === true, `POST /api/sync {network: true} → {network: true} (${st3}, ${JSON.stringify(b3)})`);
+      ok(await until(() => !page.live.online.has(HOST), 5000), 'network: the frozen socket probed and cut');
+      const tCut3 = Date.now() - t3;
+      const sent3 = await rhea.send('rafe', { v: 'sigelo-call/0', typ: 'restart', id: 'c0ffee00c0ffee01' }, { label: CALL_LABEL, internal: CALL_SEND }).catch((e) => ({ status: e.check ?? e.message }));
+      ok(await until(() => ups() === u3 + 1 && page.live.online.has(HOST), 6000), 'network: up again on a new socket');
+      const tUp3 = Date.now() - t3;
+      ok(tCut3 >= RESUME_PROBE_MS - 200 && tCut3 < RESUME_PROBE_MS + 1500 && tUp3 < RESUME_PROBE_MS + 2500 && gate.connects === c3 + 1,
+        `network: cut after the 3 s probe (${tCut3} ms), up again within ~3 s (${tUp3} ms), one dial, the backoff not waited`);
+      let call3 = null;
+      ok(await until(async () => { await rafe.inbox(); call3 = rafe.takeCalls().find((m) => m.content?.id === 'c0ffee00c0ffee01') ?? call3; return call3 !== null; }, 8000) && Date.now() - t3 < RESUME_PROBE_MS + 6000,
+        `network: a call's message sent while the relay was down (${sent3?.status}) reached the contact right after the dial (${Date.now() - t3} ms after the signal)`);
+      // A live socket at the network signal: the ping answered, nothing cut (a call's or a transfer's messages go on as they were).
+      await sleep(200);
+      const d3 = seen('rhea', (e) => e.type === 'disconnected').length;
+      await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), { network: true });
+      await sleep(RESUME_PROBE_MS + 500);
+      ok(seen('rhea', (e) => e.type === 'disconnected').length === d3 && page.live.online.has(HOST), 'network on a live socket: the ping answered, nothing cut');
+      // A publish right after a resume whose PUBACK never comes (the ping answered: the PUBLISH lost): cut at 5 s, not 15 s.
+      gate.mutePub = true;
+      rhea.resume();
+      const t1 = Date.now(), r0 = recon(true), u1 = ups();
+      const sent = rhea.laneSend(`k/${'ab'.repeat(16)}`, [new Uint8Array([1, 2, 3])]).then(() => 'answered', (e) => e.check ?? e.message);
+      ok(await until(() => recon(true) === r0 + 1, 8000), 'a publish after a resume with no PUBACK: reconnecting');
+      const tPub = Date.now() - t1;
+      gate.mutePub = false;
+      ok(tPub >= RESUME_ACK_MS - 300 && tPub < RESUME_ACK_MS + 1500 && gate.pubs >= 1, `cut after RESUME_ACK_MS (${tPub} ms), not ACK_MS (15 s)`);
+      ok(await sent === 'timeout' && await until(() => ups() === u1 + 1, 6000) && Date.now() - t1 < RESUME_ACK_MS + 3000,
+        `that publish failed, and the session is up again at once (${Date.now() - t1} ms)`);
+      // Past the window, a publish waits ACK_MS as before.
+    } finally { await rhea.stop(); }
+
+    // While visible: a frozen socket found by the liveness check (short bounds here), none when hidden.
+    for (const vis of [true, false]) {
+      const A2 = agent(vis ? 'rolf' : 'ruth'), who = A2.label;
+      const c = make(A2, { endpoints: via, transport: 'mqtts', backoff: [30000, 60000], visible: () => vis, liveness: [1500, 200, 1000] });
+      try {
+        await c.invite({ name: 'someone' });
+        const v0 = seen(who, (e) => e.type === 'connected').length;
+        await c.start();
+        ok(await until(() => seen(who, (e) => e.type === 'connected').length === v0 + 1), `${who}: started`);
+        freeze();
+        const t2 = Date.now(), d2 = seen(who, (e) => e.type === 'disconnected').length;
+        const cut = await until(() => seen(who, (e) => e.type === 'disconnected').length > d2, 4500);
+        if (vis) {
+          ok(cut && Date.now() - t2 <= 1500 + 200 + 1000 + 800 && await until(() => seen(who, (e) => e.type === 'connected').length === v0 + 2, 4000),
+            `visible: a frozen socket found within idle + every + wait (${Date.now() - t2} ms), dialled again at once`);
+        } else ok(!cut, 'hidden: no liveness ping, the keepalive alone (nothing cut within 4.5 s)');
+      } finally { await c.stop(); }
+    }
+    for (const c of conns) c.down.destroy();
+    fp.close();
   }
 
   // ================================================================ the keepalive the platform asks (the Android page: 240 s, its hidden timers run once a minute)

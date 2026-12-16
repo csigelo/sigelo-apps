@@ -5,15 +5,18 @@
 // the operator keeps the snapshot sealed; bob writes while no copy runs; the same DID placed again on another machine
 // with the snapshot: bob's message waits for it there, and its answer reaches bob. Refused: a snapshot nobody asked for,
 // one from another sender, the same again, one in a grant for another index (the identity taken, key only).
+// What it carries beside the carrier's files (spooled messages, the host's files and its conversation) round-trips; a
+// large snapshot goes in sealed parts over sigelo-file/0 (a 5 MiB one, end to end: kept as parts, placed again); a part
+// changed or missing is refused; past the cap the log goes first, then it is refused with its line.
 //   node apps/contact/test-handover.mjs   → ALL PASS (n)
-import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { did as didOf, keygen, sign } from 'sigelo';
+import { did as didOf, keygen, rotate, sign } from 'sigelo';
 import { keeperRoot, recoveryCommitment } from 'sigelo/dist/keys.js';
-import { checkIdentity, complete, enrolPath, identityMessage, issue, accept as joinEnrol, operatorAttestation, workerChain, workerIdentity } from './enrol.mjs';
+import { checkIdentity, complete, enrolPath, identityMessage, issue, accept as joinEnrol, operatorAttestation, revokeRotation, workerChain, workerIdentity } from './enrol.mjs';
 import * as H from './handover.mjs';
 import { makeInvite } from './invite.mjs';
 
@@ -60,8 +63,8 @@ const snapOf = (o = {}) => H.makeSnapshot({ id: 'a'.repeat(32), worker: 0, origi
     'filesOf: the attestations about the same DID, without the operator\'s; the inbox log');
   const smuggled = snapOf({ files: files(other.original) });
   ok(checkOf(() => H.filesOf(smuggled.body, { original: w0.original })) === 'handover_smuggle', 'a snapshot carrying another identity\'s contacts: handover_smuggle');
-  const big = snapOf({ files: { ...files(), log: hex(seed('x')).repeat(40000) + Array.from({ length: 20000 }, (_, i) => String(i * 7919 % 100003)).join('') } });
-  ok(big.body.data.length <= H.DATA_MAX, `too large with its log: the log left out (${big.body.data.length} bytes)`);
+  const log = hex(seed('x')).repeat(40000) + Array.from({ length: 20000 }, (_, i) => String(i * 7919 % 100003)).join(''), big = snapOf({ files: { ...files(), log } });
+  ok(H.filesOf(big.body, { original: w0.original, part: () => null }).log === log || (H.hasParts(big.body) && big.parts.length > 0), 'a larger log: kept (inline when it packs small, else in parts)');
   // Sealed at rest under K for worker i.
   const sealed = H.seal(s, K, 0), back = H.open(sealed, K, 0);
   ok(back.sig === s.sig && back.body.data === s.body.data && !sealed.includes(s.body.data.slice(0, 40)), 'seal / open: the same snapshot, nothing of it in clear');
@@ -99,6 +102,62 @@ const snapOf = (o = {}) => H.makeSnapshot({ id: 'a'.repeat(32), worker: 0, origi
   } finally { rmSync(d, { recursive: true, force: true }); }
 }
 
+// ================================================================ spool, host files, parts (unit)
+const SESSION = JSON.stringify({ v: 1, id: 'abc-123', cwd: '/work/here', model: 'opus', effort: 'high', permissionMode: 'default', since: 1 });
+const M1 = `${'1'.repeat(32)}.json`, M2 = `${'2'.repeat(16)}.${'3'.repeat(16)}.json`;
+const extraOf = (more = {}) => ({ spool: { [M1]: '{"id":"m1","content":"held"}', [M2]: '{"id":"g1"}', 'bad name.json': 'x', ...more }, host: { session: SESSION, settings: '{"v":1,"name":"vps"}', transcript: '{"turn":1}\n', other: 'x' } });
+const RANDOM = randomBytes(5 * 1024 * 1024).toString('base64');   // ~6.7 MiB of text that packs to ~5 MiB
+{
+  const now = NOW(), g = chainOf(0, 0);
+  const s = snapOf({ extra: extraOf() }), f = H.filesOf(H.checkSnapshot(s, { worker: 0, original: w0.original, geneses: g, now }), { original: w0.original });
+  ok(!H.hasParts(s.body) && Object.keys(f.spool).sort().join() === [M1, M2].sort().join() && f.host.session === SESSION && f.host.transcript === '{"turn":1}\n' && f.host.other === undefined,
+    `spool and host files go with it (a bad name, an unknown file left out): ${Object.keys(f.spool).join()}, ${Object.keys(f.host).join()}`);
+  ok(s.sizes.spool === 2 && s.sizes.host > 0 && s.sizes.transcript === 11 && s.sizes.parts === 0 && /2 spooled messages/.test(H.sizesLine(s.sizes)), `the size accounting: ${H.sizesLine(s.sizes)}`);
+  const d = mkdtempSync(join(tmpdir(), 'sigelo-handover-files-'));
+  try {
+    const nf = { ...f, contacts: f.contacts, carrier: f.carrier };
+    const paths = { store: join(d, 'n.contacts.json'), state: join(d, 'n.carrier.json'), log: join(d, 'n.inbox.log'), spool: join(d, 'n.spool'), transcript: (cwd) => join(d, 'claude', cwd.replace(/[^A-Za-z0-9]/g, '-')) };
+    writeFileSync(join(d, 'keep.json'), 'x');
+    const got = H.importFiles({ files: nf, paths });
+    const tr = join(d, 'claude', '-work-here', 'abc-123.jsonl');
+    ok(got.spool === 2 && readFileSync(join(d, 'n.spool', M1), 'utf8') === '{"id":"m1","content":"held"}' && readFileSync(join(d, 'n.session.json'), 'utf8') === SESSION
+      && readFileSync(join(d, 'n.settings.json'), 'utf8') === '{"v":1,"name":"vps"}' && readFileSync(tr, 'utf8') === '{"turn":1}\n' && got.transcript && got.host.join() === 'session,settings',
+      `importFiles: the spooled messages into its spool, the host's files beside it, the conversation where the SDK looks (${JSON.stringify(got)})`);
+    writeFileSync(tr, 'mine');
+    const again = H.importFiles({ files: nf, paths });
+    ok(again.spool === 0 && !again.transcript && readFileSync(tr, 'utf8') === 'mine', 'never written over: a spooled message or a conversation already there stays');
+  } finally { rmSync(d, { recursive: true, force: true }); }
+
+  // Large: sealed under a key of its own, cut in parts (2 MiB here), each part's hash in the signed body.
+  const L = snapOf({ extra: extraOf({ [`${'4'.repeat(32)}.json`]: RANDOM }), partMax: 2 * 1024 * 1024 }), parts = new Map(L.parts.map((p) => [createHash('sha256').update(p).digest('hex'), p]));
+  ok(H.hasParts(L.body) && L.parts.length === 3 && L.body.parts.length === 3 && L.body.size >= 5 * 1024 * 1024 && L.body.data === undefined && JSON.stringify(L).length < 4096 && L.sizes.parts === 3,
+    `a 5 MiB snapshot: in ${L.parts.length} parts, the message names them (${L.body.size} bytes; ${H.sizesLine(L.sizes)})`);
+  ok(!Buffer.from(L.parts[0]).toString('latin1').includes('"contacts"') && !Buffer.concat(L.parts).toString('latin1').includes(RANDOM.slice(0, 64)), 'its parts are ciphertext');
+  const Lb = H.checkSnapshot(L, { worker: 0, original: w0.original, geneses: g, now }), Lf = H.filesOf(Lb, { original: w0.original, part: (h) => parts.get(h) ?? null });
+  ok(Lf.spool[`${'4'.repeat(32)}.json`] === RANDOM && Lf.host.session === SESSION, 'its parts read back, checked, opened: the same files');
+  const bad = (h) => { const p = parts.get(h); if (!p || h !== Lb.parts[1].sha256) return p ?? null; const q = Uint8Array.from(p); q[1000] ^= 1; return q; };
+  ok(checkOf(() => H.filesOf(Lb, { original: w0.original, part: bad })) === 'handover_part', 'a part changed in one byte: refused (handover_part)');
+  ok(checkOf(() => H.filesOf(Lb, { original: w0.original, part: (h) => (h === Lb.parts[2].sha256 ? null : parts.get(h)) })) === 'handover_parts'
+    && checkOf(() => H.filesOf(Lb, { original: w0.original })) === 'handover_parts', 'a part missing, or no parts here: refused (handover_parts)');
+  // A body naming the right parts but another whole: its signature covers both, so only a key of the chain makes one;
+  // even so it does not read.
+  const W = { ...L.body, sha256: 'f'.repeat(64) }, Ws = { body: W, sig: sign(w0.secret, W) };
+  ok(checkOf(() => H.filesOf(H.checkSnapshot(Ws, { worker: 0, original: w0.original, geneses: g, now }), { original: w0.original, part: (h) => parts.get(h) ?? null })) === 'handover_part', 'parts that are not the whole signed: refused');
+  const tampered = { body: { ...L.body, parts: [L.body.parts[1], L.body.parts[0], L.body.parts[2]] }, sig: L.sig };
+  ok(checkOf(() => H.checkSnapshot(tampered, { worker: 0, original: w0.original, geneses: g, now })) === 'handover_sig', 'the parts reordered in the body: its signature fails');
+  const back = H.open(H.seal(L, K, 0), K, 0);
+  ok(back.body.key === L.body.key && !H.seal(L, K, 0).includes(L.body.key), 'a large snapshot sealed at rest: its key never in clear');
+  // Past the cap (4 MiB here, 64 MiB in use): the log goes first; still past it, refused with its line.
+  const T = snapOf({ files: { ...files(), log: randomBytes(3 * 1024 * 1024).toString('base64') }, extra: extraOf(), totalMax: 2 * 1024 * 1024, partMax: 1024 * 1024 });
+  ok(!H.filesOf(H.checkSnapshot(T, { worker: 0, original: w0.original, geneses: g, now }), { original: w0.original, part: () => null }).log && T.sizes.left.join() === 'transcript,log',
+    `past the cap with its log: the conversation, then the log left out (${H.sizesLine(T.sizes)})`);
+  let line = '';
+  try { snapOf({ extra: extraOf({ [`${'4'.repeat(32)}.json`]: RANDOM }), totalMax: 4 * 1024 * 1024 }); } catch (e) { line = `${e.check}: ${e.message}`; }
+  ok(/^handover_too_large: .*this agent's state is 5\.\d MiB packed, more than a handover carries \(4\.0 MiB\): it retires key only, its contacts must pair again$/.test(line), `past the cap without it: refused with its line (${line})`);
+  ok(checkOf(() => H.checkSnapshot({ body: { ...L.body, size: H.TOTAL_MAX + 1, parts: [{ sha256: 'a'.repeat(64), size: H.TOTAL_MAX + 1 }] }, sig: L.sig }, { worker: 0, original: w0.original, geneses: g, now })) === 'handover_snapshot',
+    'a body naming a part past PART_MAX: refused by its shape');
+}
+
 const RELAY_DIR = process.env.SIGELO_RELAY_DIR ?? join(HERE, '..', '..', 'relay');
 if (!existsSync(join(RELAY_DIR, 'server.mjs')) || !existsSync(join(RELAY_DIR, 'node_modules'))) {
   report();
@@ -128,13 +187,13 @@ function agent(label, store, eps = endpoints) {
 }
 const fileOf = (a) => enrolPath(join(dir, `${a.label}.local.json`));
 const storeOf = (a) => JSON.parse(readFileSync(pathsFor(join(dir, `${a.label}.local.json`)).store, 'utf8'));
-const failure = async (f) => { try { await f(); return { check: 'accepted', message: 'accepted' }; } catch (e) { return e; } };
+const failure = async (f) => { try { const r = await f(); return { check: 'accepted', message: 'accepted', offline: r?.offline }; } catch (e) { return e; } };
 const workers = {};
 // The machine's place(), as sigelo-agent's: the snapshot's files written first (the operator left out), the attestations
 // it held added, every session afresh, then the pairing with the operator by the grant's invite.
 const placer = (label) => async (x, { operator }) => {
   let took = null;
-  if (x.handover) took = H.importFiles({ files: x.handover.files, paths: pathsFor(join(dir, `${label}.local.json`)), operator: operator.did });
+  if (x.handover) took = H.importFiles({ files: x.handover.files, paths: { ...pathsFor(join(dir, `${label}.local.json`)), spool: join(dir, `${label}.local.spool`), transcript: (cwd) => join(dir, 'claude', label, cwd.replace(/[^A-Za-z0-9]/g, '-')) }, operator: operator.did });
   const w = workers[label] = agent(label, x.handover ? { ...x.identity, attestations: [...x.identity.attestations, ...x.handover.files.attestations] } : x.identity);
   w.refused = x.handover_refused;
   if (took) w.carrier.freshEpochs({ retire: true });
@@ -269,6 +328,52 @@ try {
   const forged = H.seal(snapOf({ worker: 1 }), K, 0);
   const third = await place(owner, 'third-temp', 0, 1, 'vps3', { handover: forged });
   ok(third.mc.placed[0]?.did === w1.did && workers.vps3.refused?.check === 'handover_index' && !storeOf(workers.vps3).contacts[bob.did], 'a grant with another index\'s snapshot: placed key-only, the snapshot refused');
+
+  // A large handover, end to end: worker 2 with a 5 MiB spool, its host's files and conversation; in parts (2 MiB) over
+  // sigelo-file/0 before the message; the operator keeps the parts as they came (ciphertext), the received files gone;
+  // the reuse sends them to the new machine before the grant; the new copy has its spool, host files and conversation.
+  const w2 = workerChain(K, 2, 0, RECOVERY);
+  await place(owner, 'big-temp', 2, 0, 'big');
+  const big = workers.big;
+  const a2 = await H.ask({ carrier: co, file: kf, i: 2, n: 0, original: w2.original, to: w2.original });
+  await big.carrier.inbox({ wait: 3 });
+  const ans2 = await H.answer({ carrier: big.carrier, identity: big.s, worker: 2, extra: () => extraOf({ [`${'4'.repeat(32)}.json`]: RANDOM }), partMax: 2 * 1024 * 1024 });
+  ok(ans2.handed?.id === a2.id && ans2.sizes?.parts === 3, `the worker handed over in 3 parts (${JSON.stringify(ans2.refused)}; ${ans2.sizes && H.sizesLine(ans2.sizes)})`);
+  await big.carrier.stop();
+  let t5 = { ready: [] };
+  for (let k = 0; k < 6 && !t5.ready.includes(2); k++) { await co.inbox({ wait: 5 }); t5 = H.take({ carrier: co, file: kf, K, geneses: chainOf }); }
+  const e2 = JSON.parse(readFileSync(kf, 'utf8')).workers['2'], pd = H.partsDir(kf);
+  ok(t5.ready.includes(2) && e2.parts?.length === 3 && readdirSync(pd).filter((n) => e2.parts.includes(n)).length === 3, `the operator keeps it: sealed, its 3 parts beside (${JSON.stringify(t5)})`);
+  ok(e2.parts.every((h) => H.receivedPath(co, h) === null), 'the parts as received are gone from its files folder (moved beside the kept handover)');
+  const s2 = await place(owner, 'big-new-temp', 2, 0, 'big2', { handover: e2.sealed });
+  const p2 = s2.mc.placed[0], sp2 = join(dir, 'big2.local.spool');
+  ok(p2?.did === w2.did && p2.handover && !workers.big2.refused, `placed again with the large handover (${JSON.stringify(p2?.handover ?? workers.big2.refused)})`);
+  ok(readFileSync(join(sp2, `${'4'.repeat(32)}.json`), 'utf8') === RANDOM && existsSync(join(sp2, M1)) && readFileSync(join(dir, 'big2.local.session.json'), 'utf8') === SESSION
+    && readFileSync(join(dir, 'claude', 'big2', '-work-here', 'abc-123.jsonl'), 'utf8') === '{"turn":1}\n', 'the new copy has the spooled messages, the host\'s files and the conversation');
+  // Let go: an ask, a revoke or a placement drops the entry; a part no entry names (or holds) goes with it.
+  H.drop(kf, 2, NOW(), undefined, true);
+  ok(readdirSync(pd).length === 3, 'dropped with hold (a reuse): its parts kept a day for the enrolment that sends them');
+  H.kept(kf, NOW() + H.HOLD_S + 1);
+  ok(readdirSync(pd).length === 0, 'the hold over: the parts deleted');
+
+  // Revoke rotates (enrol.mjs revokeRotation): worker 2's next key published at its relay; its live copy, still on key 0,
+  // is refused there from then on. A worker whose key a thief rotated first: not published (rotated_first), said why.
+  await workers.big2.carrier.inbox({ wait: 1 });
+  const rv = await revokeRotation({ carrier: co, keeper, i: 2, n: 0, relay: HOST, base: join(dir, 'owner.revoke-2') });
+  ok(rv.published === true && rv.n === 1 && rv.did === workerChain(K, 2, 1, RECOVERY).did && !existsSync(join(dir, 'owner.revoke-2.carrier.json')), `revokeRotation: rotation 1 published at the relay, its files gone (${JSON.stringify({ ...rv, rotation: undefined, bundle: undefined })})`);
+  await workers.big2.carrier.stop();
+  const old2 = agent('big2', workers.big2.s), lo = await failure(() => old2.carrier.inbox({ wait: 2 }));
+  ok(lo.check === 'bundle' || /bundle/.test(String(lo.offline ?? '')), `the old key logs in there no more (${lo.check ?? ''} ${String(lo.offline ?? lo.message).slice(0, 200)})`);
+  await old2.carrier.stop();
+  await place(owner, 'six-temp', 6, 0, 'six');
+  const w6 = workerChain(K, 6, 0, RECOVERY), T = keygen({ seed: seed('thief next'), recovery: RECOVERY, created: '2026-10-01T00:00:00Z', nonce: seed('thief nonce').slice(0, 16) });
+  const stolen = rotate({ genesis: w6.genesis, next_genesis: T.genesis, iat: NOW(), reason: 'voluntary', secret: w6.secret, next_secret: T.secret });
+  const thief = agent('thief', { v: 'sigelo/0', secret: hex(T.secret), genesis: w6.genesis, rotations: [stolen], attestations: [], issuers: [] });
+  await thief.carrier.inbox({ wait: 1 });
+  await thief.carrier.stop();
+  const rv6 = await revokeRotation({ carrier: co, keeper, i: 6, n: 0, relay: HOST, base: join(dir, 'owner.revoke-6') });
+  ok(rv6.published === false && rv6.check === 'rotated_first' && /recover it offline/i.test(rv6.detail), `a thief that rotated first: not published, the offline recovery named (${rv6.check}: ${rv6.detail})`);
+
   for (const x of [owner, bob, mallory, again, ...Object.values(workers)]) await x.carrier.stop();
 } finally {
   await relay.close();
