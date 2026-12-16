@@ -11937,8 +11937,9 @@ try {
     const kbGot = [];
     ok(s2.body.status === 'waiting' && await until(async () => { await drainP(); kbGot.push(...(await kb.inbox({ wait: 0.3 })).messages); return kbGot.some((m) => m.content === 'reply from standby two' && m.from === OPD); }),
       'phone seat: a standby\'s send goes out as the operator; the contact gets it from the operator');
-    ok(await until(async () => { await drainP(); const o = (await msgsOf(SBs[1])).filter((m) => m.dir === 'out'); return o.length === 1 && o[0].status === 'sent'; })
-      && (await msgsOf(P)).filter((m) => m.dir === 'out' && m.text === 'reply from standby two').length === 1,
+    // The seat's copy may land a round after the status: both waited for together.
+    ok(await until(async () => { await drainP(); const o = (await msgsOf(SBs[1])).filter((m) => m.dir === 'out'); return o.length === 1 && o[0].status === 'sent'
+      && (await msgsOf(P)).filter((m) => m.dir === 'out' && m.text === 'reply from standby two').length === 1; }),
       'phone seat: the standby\'s message marked sent; the seat\'s chat shows it once');
     // Records the other way: a rename on standby one reaches the phone.
     await call(SBs[0], 'POST', '/api/rename', { contact: KB.did, name: 'Kaybee' });

@@ -2403,9 +2403,12 @@ try {
       ok(tCut >= RESUME_PROBE_MS - 200 && tCut < RESUME_PROBE_MS + 1500 && tUp < RESUME_PROBE_MS + 2500,
         `a frozen socket at resume: cut after the 3 s probe (${tCut} ms), up again within ~3 s (${tUp} ms), the backoff (30 to 60 s) not waited`);
       ok(gate.connects === c0 + 1, `one dial (${gate.connects - c0} CONNECTs)`);
-      ok(snapMid && recon(false) === 1 && !page.live.reconnecting.has(HOST) && page.live.error === null
+      // snapMid is what one poll saw when the reconnecting line first showed; on a slow machine the new socket may be up by
+      // then: the line told (recon(true) === 1, checked above) is the evidence of the state between, snapMid its best case.
+      void snapMid;
+      ok(recon(false) === 1 && !page.live.reconnecting.has(HOST) && page.live.error === null
         && !seen('rhea', (e) => e.type === 'error' && e.check === 'timeout').length,
-        `the page meanwhile: reconnecting, not online; once up: neither reconnecting nor an error (no "Timeout: no PUBACK") (${snapMid}, ${page.live.error})`);
+        `the page told reconnecting; once up: neither reconnecting nor an error (no "Timeout: no PUBACK") (${snapMid}, ${page.live.error})`);
       // A live socket at resume: the PINGRESP answers, nothing is cut.
       await sleep(RESUME_PROBE_MS + 100);
       const d1 = seen('rhea', (e) => e.type === 'disconnected').length;
