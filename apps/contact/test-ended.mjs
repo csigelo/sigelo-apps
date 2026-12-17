@@ -50,10 +50,12 @@ try {
   ok(logins.length >= 2 && logins.length <= 4, `logged in again at a slowing pace, not at once: ${logins.length} logins in 8 s`);
   const gaps = logins.slice(1).map((t, i) => t - logins[i]);
   ok(gaps.every((g, i) => i === 0 || g > gaps[i - 1]), `each wait longer than the last (${gaps.join(', ')} ms)`);
-  const e = ended();
-  ok(e?.n >= 2 && e.code === 'session_unproven', `the pace is kept in the state (${JSON.stringify(e)})`);
+  // The state is written a moment after inbox returns (a slow machine: later): waited for, never read as null.
+  let e = ended();
+  for (let i = 0; i < 100 && e === null; i++) { await new Promise((r) => setTimeout(r, 100)); e = ended(); }
+  ok(e?.n >= 2 && e?.code === 'session_unproven', `the pace is kept in the state (${JSON.stringify(e)})`);
   // A new process (a new carrier on the same files) waits out the pace before its login.
-  const due = e.at + Math.min(60000, 1000 * 2 ** (e.n - 1)), t1 = Date.now(), before = logins.length;
+  const due = (e?.at ?? Date.now()) + Math.min(60000, 1000 * 2 ** ((e?.n ?? 1) - 1)), t1 = Date.now(), before = logins.length;
   const c2 = make();
   await c2.inbox();
   ok(logins.length === before + 1 && logins.at(-1) >= due - 50, `a new process logs in only once the pace allows (${logins.at(-1) - due} ms after due, ${Date.now() - t1} ms waited)`);

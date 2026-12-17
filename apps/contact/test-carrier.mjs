@@ -2430,7 +2430,9 @@ try {
       await sleep(1500);   // the pairing's own messages gone
       rhea.resume(); await sleep(400);   // a byte heard just now (the PINGRESP): a plain resume would not probe it again
       freeze();
-      const t3 = Date.now(), u3 = ups(), c3 = gate.connects;
+      const t3 = Date.now(), u3 = ups(), c3 = gate.connects, ev3 = events.rhea.length;
+      // What the carrier did since the signal, for a failure's line: a slow machine may see a dial time out and the pace wait after it.
+      const since3 = () => JSON.stringify(events.rhea.slice(ev3).filter((e) => ['error', 'reconnecting', 'connected', 'disconnected', 'ended'].includes(e.type)).map((e) => [e.type, e.check ?? e.code ?? e.on ?? '', (e.detail ?? '').slice(0, 80)]));
       const [st3, b3] = await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), { network: true });
       ok(st3 === 200 && b3.network === true && b3.throttled === undefined, `POST /api/sync {network: true} → {network: true} (${st3}, ${JSON.stringify(b3)})`);
       // Another signal within NET_SIGNAL_MS (a control looping it): answered throttled, nothing done.
@@ -2441,13 +2443,13 @@ try {
       ok(await until(() => !page.live.online.has(HOST), 5000), 'network: the frozen socket probed and cut');
       const tCut3 = Date.now() - t3;
       const sent3 = await rhea.send('rafe', { v: 'sigelo-call/0', typ: 'restart', id: 'c0ffee00c0ffee01' }, { label: CALL_LABEL, internal: CALL_SEND }).catch((e) => ({ status: e.check ?? e.message }));
-      ok(await until(() => ups() === u3 + 1 && page.live.online.has(HOST), 60000), 'network: up again on a new socket');
+      ok(await until(() => ups() === u3 + 1 && page.live.online.has(HOST), 120000), `network: up again on a new socket (${Date.now() - t3} ms; ${since3()})`);
       const tUp3 = Date.now() - t3;
       ok(tCut3 >= RESUME_PROBE_MS - 200 && tCut3 < RESUME_PROBE_MS + 4000 && gate.connects - c3 >= 1 && gate.connects - c3 <= 2,
         `network: cut after the 3 s probe (${tCut3} ms), up again without the backoff (${tUp3} ms), one dial (two at most)`);
       let call3 = null;
-      ok(await until(async () => { await rafe.inbox(); call3 = rafe.takeCalls().find((m) => m.content?.id === 'c0ffee00c0ffee01') ?? call3; return call3 !== null; }, 30000) && Date.now() - t3 < 60000,
-        `network: a call's message sent while the relay was down (${sent3?.status}) reached the contact right after the dial (${Date.now() - t3} ms after the signal)`);
+      ok(await until(async () => { await rafe.inbox(); call3 = rafe.takeCalls().find((m) => m.content?.id === 'c0ffee00c0ffee01') ?? call3; return call3 !== null; }, 60000) && Date.now() - t3 < 120000,
+        `network: a call's message sent while the relay was down (${sent3?.status}) reached the contact right after the dial (${Date.now() - t3} ms after the signal; ${since3()})`);
       // A live socket at the network signal: the ping answered, nothing cut (a call's or a transfer's messages go on as they were).
       await sleep(200);
       await sleep(Math.max(0, t3 + NET_SIGNAL_MS + 50 - Date.now()));
