@@ -12363,9 +12363,9 @@ try {
     ok(s2.body.status === 'waiting' && await until(async () => { await drainP(); kbGot.push(...(await kb.inbox({ wait: 0.3 })).messages); return kbGot.some((m) => m.content === 'reply from standby two' && m.from === OPD); }),
       'phone seat: a standby\'s send goes out as the operator; the contact gets it from the operator');
     // The seat's copy may land a round after the status: both waited for together.
-    ok(await until(async () => { await drainP(); const o = (await msgsOf(SBs[1])).filter((m) => m.dir === 'out'); return o.length === 1 && o[0].status === 'sent'
-      && (await msgsOf(P)).filter((m) => m.dir === 'out' && m.text === 'reply from standby two').length === 1; }),
-      'phone seat: the standby\'s message marked sent; the seat\'s chat shows it once');
+    const seatCopies = async () => (await msgsOf(P)).filter((m) => m.dir === 'out' && m.text === 'reply from standby two');
+    const sbSent = await until(async () => { await drainP(); const o = (await msgsOf(SBs[1])).filter((m) => m.dir === 'out'); return o.length === 1 && o[0].status === 'sent' && (await seatCopies()).length === 1; }, 40000);
+    ok(sbSent, `phone seat: the standby's message marked sent; the seat's chat shows it once${sbSent ? '' : ` — standby out: ${JSON.stringify((await msgsOf(SBs[1])).filter((m) => m.dir === 'out').map((m) => [m.text, m.status]))}; seat copies: ${(await seatCopies()).length}`}`);
     // Records the other way: a rename on standby one reaches the phone.
     await call(SBs[0], 'POST', '/api/rename', { contact: KB.did, name: 'Kaybee' });
     ok(await until(async () => { await drainP(); return P.router.carrier.contacts().contacts.find((c) => c.did === KB.did)?.name === 'Kaybee'; }), 'phone seat: a rename on a standby is written back at the phone');

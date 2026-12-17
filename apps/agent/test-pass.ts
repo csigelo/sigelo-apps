@@ -117,13 +117,8 @@ await cli('pass', `${Q}/members/`);
 r = await cli('pass', `${Q}/members/`, '--fresh');
 ok('over the per-DID limit → exit 1 rate_limited, with the wait', r.status === 1 && r.stderr.includes('rate_limited') && /retry after \d+ s/.test(r.stderr), r.stderr);
 
-// ── an operator attestation and a rotated key ───────────────────────────────
-const wDid = (await import('sigelo')).did(W.genesis);
-const a = attest({ secret: W.secret, iss: wDid, sub: me.did, iat: now - 10, exp: now + 86400, ctx: 'sigelo-relay/operator', admission: 'invite', admission_by: wDid, claims: {} });
-await cli('add-issuer', JSON.stringify(W.genesis));
-await cli('add-attestation', JSON.stringify(a));
-r = await cli('pass', `${O}/members/`, '--json');
-ok('with an operator attestation the same door lets it through', r.status === 0, r.stderr);
+// ── a rotated key, then an operator attestation ─────────────────────────────
+// Rotation first: an identity carrying an operator attestation is an enrolled agent, whose rotate is refused (rotate_worker).
 const rot = JSON.parse((await cli('rotate')).stdout) as { did: string };
 r = await cli('pass', `${S}/members/`, '--json');
 j = JSON.parse(r.stdout);
@@ -132,6 +127,16 @@ writeFileSync(passesPath(ID), JSON.stringify({ v: 'sigelo-pass/0', passes: { [S]
 r = await cli('pass', `${S}/members/`, '--json');
 ok('an expired kept cookie is not reused', r.status === 0 && !JSON.parse(r.stdout).reused);
 ok('pass without a URL → usage, exit 2', (await cli('pass')).status === 2);
+
+// ── an operator attestation: the door that wanted one lets the (rotated) identity through; rotate is refused from now on
+const wDid = (await import('sigelo')).did(W.genesis);
+const a = attest({ secret: W.secret, iss: wDid, sub: me.did, iat: now - 10, exp: now + 86400, ctx: 'sigelo-relay/operator', admission: 'invite', admission_by: wDid, claims: {} });
+await cli('add-issuer', JSON.stringify(W.genesis));
+await cli('add-attestation', JSON.stringify(a));
+r = await cli('pass', `${O}/members/`, '--json');
+ok('with an operator attestation the same door lets it through', r.status === 0, r.stderr);
+r = await cli('rotate');
+ok('rotate on an identity an operator vouches for → exit 1 rotate_worker (its next key comes from the operator)', r.status === 1 && r.stderr.includes('rotate_worker'), r.stderr);
 
 for (const s of servers) s.close();
 done(import.meta.filename);
