@@ -465,8 +465,10 @@ try {
       ok('POST /api/agents/seat to a SAFE node: 409 device_seat', safe.status === 409 && (safe.body['error'] as { check?: string })?.check === 'device_seat', JSON.stringify(safe));
       const on = await call('POST', '/api/agents/seat', { worker: wi, node: 'node-a' });
       ok('POST /api/agents/seat {node-a}: the order goes to the seat', on.status === 200 && JSON.stringify(on.body['to']) === '["seat"]', JSON.stringify(on));
-      await until(() => holder(BW) === 'node-a', 120000);
+      // The seat acts at its round (a slow runner: minutes); node-a takes the seat up at its own sync, asked again if the first came early.
+      await until(() => holder(BW) === 'node-a' && /operator's order/.test(sErr.join('')), 180000);
       await cli(OP, ['device', 'sync', '--identity', pool(OP, 'node-a'), '--wait', '5']);
+      if (holder(W) !== 'node-a') { await until(() => holder(BW) === 'node-a', 30000); await cli(OP, ['device', 'sync', '--identity', pool(OP, 'node-a'), '--wait', '5']); }
       ok('phone-driven take, online: node-b\'s watcher (the seat) acts on the order at its round and gives the seat to node-a with its snapshot (epoch 5); node-a takes it up',
         holder(BW) === 'node-a' && list(BW).seat?.epoch === 5 && holder(W) === 'node-a' && /operator's order/.test(sErr.join('')), sErr.join(''));
       try { process.kill(-ws.pid!, 'SIGTERM'); } catch {}
