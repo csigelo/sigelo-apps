@@ -1076,12 +1076,15 @@ try {
     ok(bob.history({ since: 0 }).messages.length === log0 && !readFileSync(bob.logPath, 'utf8').includes('while blocked') && !JSON.stringify(stateOf(B)).includes('while blocked'),
       'nothing in the log or the state file: never kept');
     ok(drops() >= 4 && JSON.stringify(stateOf(B).dropped) === dropped0, `counted apart (blocked_dropped ${drops() - d0}), never in dropped (the apps show those)`);
-    // A pairing answer from a blocked contact: refused unanswered; the code is spent, the pairing key unchanged.
+    // A pairing answer from a blocked contact: refused unanswered; the code is spent, the pairing key unchanged; bob made
+    // the code, so he is told who used it (pairing_failed blocked_used, her DID and name: the app offers Unblock).
     const K0 = storeOf(B).contacts[A.original].pair_key, code = (await bob.invite({ name: 'alice again' })).code;
     ok((await alice.accept(code, { name: 'bob', wait: 0.3 })).status === 'waiting', 'alice answers a new code of bob\'s: waiting');
-    const pb = await bob.inbox();
-    ok(!pb.events.some((e) => e.type === 'paired') && storeOf(B).contacts[A.original].pair_key === K0 && bob.contacts().invites.every((x) => x.name !== 'alice again') && drops() >= d0 + 5,
-      'bob: no pairing, K kept, the code spent, nothing said; dropped unanswered', JSON.stringify(pb.events));
+    const pb = await bob.inbox(), bu = pb.events.find((e) => e.type === 'pairing_failed');
+    ok(!pb.events.some((e) => e.type === 'paired') && storeOf(B).contacts[A.original].pair_key === K0 && bob.contacts().invites.every((x) => x.name !== 'alice again') && JSON.stringify(stateOf(B).dropped) === dropped0,
+      'bob: no pairing, K kept, the code spent; dropped unanswered', JSON.stringify(pb.events));
+    ok(bu?.code === 'blocked_used' && bu.did === A.original && bu.name === aliceAt().name && bu.invite_name === 'alice again',
+      `bob told: a contact he blocked used his code (pairing_failed blocked_used, her DID and name) (${JSON.stringify(bu)})`);
     await sleep(300);
     ok(!(await alice.inbox()).events.some((e) => e.type === 'paired'), 'alice: no reply comes (as for a code that ran out)');
     // Unblocked: the pairing is sound (the dropped envelopes' keys were spent and saved), her next message reads.
@@ -2429,7 +2432,12 @@ try {
       freeze();
       const t3 = Date.now(), u3 = ups(), c3 = gate.connects;
       const [st3, b3] = await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), { network: true });
-      ok(st3 === 200 && b3.network === true, `POST /api/sync {network: true} → {network: true} (${st3}, ${JSON.stringify(b3)})`);
+      ok(st3 === 200 && b3.network === true && b3.throttled === undefined, `POST /api/sync {network: true} → {network: true} (${st3}, ${JSON.stringify(b3)})`);
+      // Another signal within NET_SIGNAL_MS (a control looping it): answered throttled, nothing done.
+      const { NET_SIGNAL_MS } = await import('./page.mjs');
+      const [st4, b4] = await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), { network: true });
+      ok(NET_SIGNAL_MS === 5000 && Date.now() - t3 < NET_SIGNAL_MS && st4 === 200 && b4.network === true && b4.throttled === true,
+        `POST /api/sync {network} again within ${NET_SIGNAL_MS} ms → {network: true, throttled: true}, nothing done (${JSON.stringify(b4)}, ${Date.now() - t3} ms)`);
       ok(await until(() => !page.live.online.has(HOST), 5000), 'network: the frozen socket probed and cut');
       const tCut3 = Date.now() - t3;
       const sent3 = await rhea.send('rafe', { v: 'sigelo-call/0', typ: 'restart', id: 'c0ffee00c0ffee01' }, { label: CALL_LABEL, internal: CALL_SEND }).catch((e) => ({ status: e.check ?? e.message }));
@@ -2442,10 +2450,11 @@ try {
         `network: a call's message sent while the relay was down (${sent3?.status}) reached the contact right after the dial (${Date.now() - t3} ms after the signal)`);
       // A live socket at the network signal: the ping answered, nothing cut (a call's or a transfer's messages go on as they were).
       await sleep(200);
+      await sleep(Math.max(0, t3 + NET_SIGNAL_MS + 50 - Date.now()));
       const d3 = seen('rhea', (e) => e.type === 'disconnected').length;
-      await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), { network: true });
+      const [, b5] = await page.dispatch('POST', new URL('http://127.0.0.1/api/sync'), { network: true });
       await sleep(RESUME_PROBE_MS + 500);
-      ok(seen('rhea', (e) => e.type === 'disconnected').length === d3 && page.live.online.has(HOST), 'network on a live socket: the ping answered, nothing cut');
+      ok(b5.throttled === undefined && seen('rhea', (e) => e.type === 'disconnected').length === d3 && page.live.online.has(HOST), 'network on a live socket (past the window: acted on): the ping answered, nothing cut');
       // A publish right after a resume whose PUBACK never comes (the ping answered: the PUBLISH lost): cut at 5 s, not 15 s.
       gate.mutePub = true;
       rhea.resume();
@@ -2479,6 +2488,43 @@ try {
             `visible: a frozen socket found by the liveness ping (${Date.now() - t2} ms, 2.7 s by design), dialled again`);
         } else ok(!cut, 'hidden: no liveness ping, the keepalive alone (nothing cut within 4.5 s)');
       } finally { await c.stop(); }
+    }
+    // A relay down: a resume dials at once and resets the backoff at most once a minute (RESUME_RESET_MS); more resumes
+    // within it (a network signal looped by a control) keep the backoff's wait, no login each.
+    {
+      const { RESUME_RESET_MS } = await import('./carrier.mjs');
+      let accepts = 0, refuse = false;
+      const live = new Set();
+      const gp = createNetServer((down) => {
+        accepts++;
+        down.on('error', () => {});
+        if (refuse) { down.destroy(); return; }
+        const up = netConnect(relay.ports.tcp, '127.0.0.1');
+        up.on('error', () => {});
+        live.add(down);
+        down.pipe(up); up.pipe(down);
+        up.on('close', () => down.destroy()); down.on('close', () => { up.destroy(); live.delete(down); });
+      });
+      await new Promise((r) => gp.listen(0, '127.0.0.1', r));
+      const A3 = agent('rory'), who = A3.label;
+      const c = make(A3, { endpoints: { [HOST]: { mqtt: `mqtt://127.0.0.1:${gp.address().port}`, http: endpoints[HOST].http } }, transport: 'mqtts', backoff: [30000, 60000] });
+      try {
+        await c.invite({ name: 'someone' });   // its own relay in use
+        await c.start();
+        const up0 = await until(() => seen(who, (e) => e.type === 'connected').length >= 1, 15000);
+        refuse = true;
+        for (const s of live) s.destroy();
+        await until(() => seen(who, (e) => e.type === 'disconnected').length >= 1, 10000);
+        await sleep(500);
+        const a0 = accepts;
+        c.resume();
+        const first = await until(() => accepts > a0, 8000);
+        await sleep(500);
+        const a1 = accepts;
+        for (let i = 0; i < 5; i++) { c.resume({ network: true }); c.resume(); }
+        await sleep(2000);
+        ok(RESUME_RESET_MS === 60000 && up0 && first && accepts === a1, `a relay down: the first resume dials at once; ten more within the minute dial nothing (the backoff kept) (${[up0, a0, a1, accepts]})`);
+      } finally { await c.stop().catch(() => {}); gp.close(); }
     }
     for (const c of conns) c.down.destroy();
     fp.close();

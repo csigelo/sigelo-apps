@@ -234,6 +234,18 @@ try {
   const v = await c.call('sigelo_verify', { bundle: r.data.bundle });
   ok(v.data.did === r.data.did && v.data.chain.length === 2 && v.data.attestations[worldDid]?.length === 1, 'bundle after rotate verifies; old attestation carried');
 
+  // An enrolled agent (an operator attestation in its file): rotate refused (rotate_worker) naming enrol --revoke; nothing written.
+  {
+    r = await c.call('sigelo_init', { recovery: rec.key, identity: 'worker-r' });
+    const wDid = r.data.did, opk = keygen({ recovery: null });
+    const oa = attest({ secret: opk.secret, iss: did(opk.genesis), sub: wDid, iat: now, exp: now + 90 * 86400, ctx: 'sigelo-relay/operator', admission: 'invite', claims: { relay: 'relay.test' } });
+    r = await c.call('sigelo_add_attestation', { attestation: oa, issuer: opk.genesis, identity: 'worker-r' });
+    const wFile = join(dirname(idFile), 'sigelo.worker-r.local.json'), before = readFileSync(wFile, 'utf8');
+    r = await c.call('sigelo_rotate', { identity: 'worker-r' });
+    ok(r.isError && r.structured?.code === 'rotate_worker' && r.text.includes('enrol --revoke') && readFileSync(wFile, 'utf8') === before, 'rotate on an enrolled agent: refused (rotate_worker) naming enrol --revoke, the file unchanged', r.text);
+    const desc = (await c.rpc('tools/list')).result.tools.find((x) => x.name === 'sigelo_rotate')?.description ?? '';
+    ok(desc.includes('enrol --revoke') && desc.length < 700, 'sigelo_rotate\'s description says it is refused on an enrolled agent (under 700 characters)', String(desc.length));
+  }
   // named profiles: one server, one identity per subagent
   r = await c.call('sigelo_init', { recovery: rec.key, identity: 'researcher-1' });
   ok(!r.isError && r.data.identity_file.endsWith('sigelo.researcher-1.local.json'), 'init profile researcher-1', r.text);
@@ -276,6 +288,8 @@ try {
   await c3.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } });
   const tools = (await c3.rpc('tools/list')).result.tools;
   ok(tools.length === LISTED.length + 4 && tools.some((t) => t.name === 'sigelo_forget_issuer'), `tools/list with keeper = ${LISTED.length + 4}`);
+  const readme = readFileSync(join(import.meta.dirname, 'README.md'), 'utf8'), unlisted = tools.map((t) => t.name).filter((n) => !readme.includes(`\`${n}\``));
+  ok(unlisted.length === 0, 'README.md names every tool the server lists (with keeper)', unlisted.join());
   ok(tools.every((t) => t.inputSchema?.type === 'object' && t.description.length < 700), 'schemas are objects, descriptions short');
   r = await c3.call('sigelo_wallet_balance');
   ok(!r.isError && /^BALANCE 1.5 XMR/.test(r.text) && r.structured.status === 'done', 'wallet_balance', r.text);

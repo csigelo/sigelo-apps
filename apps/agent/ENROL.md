@@ -82,6 +82,8 @@ detail}`, no key): `enrol --finish` on the server prints `not done yet: <check>:
 Then keep it reachable: `sigelo-agent service install` there (or `init --enrol <code> --service`) runs the
 listener as a service, so its owner's messages always come ([WATCH.md](WATCH.md#always-on)).
 
+**Renewal.** You vouch for an agent on another computer 90 days at a time: the seat renews it over the pairing in its last 30 days, automatically unless its page's Renew automatically is off (Renew now there, `device sync --renew`), and its host tells you if that did not happen in time and, once ended, why it is silent.
+
 **Sandboxes and firewalls.** Messaging dials only the relay, `relay.sigelo.ai` by default: 8883, else
 443 (automatic; `SIGELO_RELAY_TRANSPORT=wss` skips the 5 s probe). `HTTPS_PROXY`, `NO_PROXY` apply.
 Allow that hostname on 443; install needs the npm registry. A company relay that is closed
@@ -131,7 +133,7 @@ derivation is the same rotation; your contact follows it at the re-pair. If a th
 recover with the words offline: `sigelo-offline recover --genesis <its whoami.json> - --agent i --keeper 1 --n <m>`
 (the words on stdin), then `sigelo-agent adopt --rotation <file>` on it.
 
-Do not run `sigelo-agent rotate` on a worker: that key would not come from K.
+`sigelo-agent rotate` (MCP `sigelo_rotate`) refuses a worker (`rotate_worker`): its keys come from K; a leaked one: `enrol --revoke`.
 Where a worker's key rests (plain file, keychain, key agent): [KEYS.md](KEYS.md).
 
 ## Retire, reuse

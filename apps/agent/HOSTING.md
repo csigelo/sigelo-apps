@@ -44,7 +44,8 @@ sigelo-agent host acp --cwd ~/work -- hermes acp
 ```
 
 Expect `hosting an ACP agent (hermes acp) …`. Risky terminal commands arrive as approval cards; Hermes
-also denies on its own `approvals.timeout` (default 300 s): keep `--approve-timeout` below it.
+also denies on its own `approvals.timeout` (default 300 s): keep `--approve-timeout` below it
+(`service install --host acp --approve-timeout 240 -- hermes acp`).
 
 ## pi coding agent
 

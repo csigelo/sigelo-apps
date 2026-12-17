@@ -464,9 +464,12 @@
   // technical text (the code, the message) for support. A function entry takes the error (its message when that is already
   // the sentence a person needs). Codes: ui.js's own checks and apps/contact/page.mjs's refusals (refuse(…, check, …)).
   const SOMETHING = t.k('Something went wrong. Try again.');
+  const KEY_WAIT = t.k('Waiting for an admin to renew the group key.');
   /** An entry whose message, when it has one, is already the sentence (a file's name and size, a host's reason): it, cleaned; else fallback. */
   const said = (fallback) => (e) => { const tx = cap(scrub(e?.message)); return tx && !/^[a-z]+(_[a-z0-9]+)+$/.test(String(e?.message).trim()) ? tx : t(fallback); };
   const SAY = {
+    // Metadata on send (apps/contact/metadata.mjs): a file of a kind cleaned here that could not be cleaned, not kept.
+    metadata: t.k('Its metadata could not be removed (the file is damaged, encrypted or too large). Untick Remove metadata to send it as it is.'),
     // Topics (UI-API.md "Topics")
     topic: t.k('This topic is gone. Look again in the topic list.'),
     topic_closed: t.k('This topic is closed. Reopen it to write here.'),
@@ -494,11 +497,17 @@
     busy: t.k('Sigelo is open somewhere else on this device. Close it there, then try again.'),
     not_connected: t.k('Not connected. Your messages wait here and go when you are back online.'),
     connect: t.k('Not connected. Your messages wait here and go when you are back online.'),
+    // A home group's send is not queued: its relay out of reach, it did not go (page.mjs POST /api/groups/send).
+    home_unreached: t.k('Could not reach this group\'s relay. Not sent.'),
     timeout: t.k('No answer in time. Try again.'),
     route: t.k('This app cannot do that yet. Update it, then try again.'),
     scope: t.k('This phone may not do that on the computer.'),
     not_remote: t.k('Do this on the computer itself.'),
     seat_elsewhere: t.k('Another device sends and receives as you now.'),
+    // An agent's vouching (Renew now): only the seat renews it; one not paired here renews once it is.
+    not_here: said(t.k('Do this on the device that holds the seat.')),
+    renew_unpaired: said(t.k('This agent is not paired here yet: it renews once it is.')),
+    renew_local: said(t.k('This agent is on this computer: Enrol on its page renews it.')),
     // The seat (multi-device M3): the server's own sentence where it says more (how, who).
     seat_here: t.k('This device holds the seat already.'),
     seat_recent: said(t.k('Your other device was here in the last hour: confirm again to take the seat.')),
@@ -523,6 +532,15 @@
     invite: t.k('That code does not work. Ask for a new one.'),
     public: t.k('That public code does not work any more.'),
     public_pro: t.k('A public code needs Pro.'),
+    // A public code's four words not its inviter's (carrier.mjs: refused before sending; or on the reply, then dropped/words).
+    words: t.k('These four words do not match this code. Check them against the ones printed beside it.'),
+    public_once: t.k('You already asked this code today. Try again tomorrow, or ask them for a direct code.'),
+    words_check: t.k('These words do not match what this code says. If they changed keys since the words were printed, theirs still match; send anyway and their answer is checked.'),
+    // A contact blocked here used a code of mine (carrier.mjs blocked_used): nothing paired, nothing sent to them.
+    blocked_used: t.k('A contact you blocked used this code. Nothing was paired.'),
+    // A 12-character code whose relay tag fits no relay this app knows (relays.mjs resolveTag), or two it knows.
+    relay_tag: (e) => (/ fits /.test(String(e?.message)) ? t('This code fits more than one relay this app knows. Ask them which one, then choose it under Settings → Relay, or ask them for the long code.')
+      : t('This code comes from a relay this app does not know. Add it under Settings → Relay, or ask them for the long code.')),
     message: t.k('That message is not in this chat any more.'),
     statement: t.k('That is not a valid signed message.'),
     signed_none: t.k('No signed form is kept for this message.'),
@@ -562,6 +580,7 @@
     group_unknown: t.k('This group is not here any more.'),
     group_creator: t.k('Only the one who made the group can do that.'),
     group_quiet: t.k('Not sent: this group is paused for agents. Wait a moment.'),
+    group_key_wait: KEY_WAIT,
     group_file_size: said(t.k('That file is too large for a group.')),
     // files, photos, voice, calls
     file_too_large: said(t.k('That file is too large.')),
@@ -856,6 +875,11 @@
   const toasts = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' });
   document.body?.append?.(toasts);
   const toast = (tx) => { const x = h('div', { class: 'toast' }, tx); toasts.append(x); setTimeout(() => x.remove?.(), 3000); };
+  // Said, not shown: a live region beside the toasts whose lines only a screen reader reads (a message that came while its
+  // chat is open: "New message from Ana"), each kept 3 s as a toast.
+  const saidEl = h('div', { class: 'sr', role: 'log', 'aria-live': 'polite', 'data-said': '' });
+  document.body?.append?.(saidEl);
+  const announce = (tx) => { const x = h('div', null, tx); saidEl.append(x); setTimeout(() => x.remove?.(), 3000); };
   // The in-app banner (notifyNew): a message for a chat that is not on the screen, its name and count; a tap opens that chat.
   // One at a time, gone after 4 s, at a tap, when that chat opens, and when the page locks.
   const BN = { el: null, tag: null };
@@ -1807,8 +1831,13 @@
             i.id ? btn(t('Cancel it'), () => act(() => backend.call('POST', '/api/invite/cancel', { id: i.id })), { kind: 'ghost' }) : null)));
       }
       for (const a of S.snap.pending.answers) cards.push(h('div', { class: 'card' }, h('p', null, t('Your answer to {name} waits for them to come online once, until ', { name: a.name }), when(a.exp), '.')));
-      for (const f of S.snap.pending.failed) cards.push(h('div', { class: 'card', 'data-failed': '' }, h('p', null, h('b', null, f.name ?? t('A pairing')), ': ', plain({ check: f.code, message: f.detail })),
-        f.code ? tbtn(t('Copy details'), () => copy(details({ check: f.code, message: f.detail }))) : null));
+      for (const f of S.snap.pending.failed) {
+        // A contact blocked here used my code: Unblock offered while they are still blocked.
+        const bc = f.code === 'blocked_used' && f.did ? contactBy(f.did) : null;
+        cards.push(h('div', { class: 'card', 'data-failed': '', 'data-failed-code': f.code ?? '' }, h('p', null, h('b', null, bc?.name ?? f.name ?? t('A pairing')), ': ', plain({ check: f.code, message: f.detail })),
+          bc?.blocked ? h('div', { class: 'btns' }, btn(t('Unblock {name}', { name: bc.name }), () => unblock(bc))) : null,
+          f.code ? tbtn(t('Copy details'), () => copy(details({ check: f.code, message: f.detail }))) : null));
+      }
       for (const n of S.groups?.notices ?? []) cards.push(groupNotice(n));
       for (const g of (S.groups?.groups ?? []).filter((x) => isHomeG(x) && adminOf(x) && x.status === 'member' && x.requests)) {
         cards.push(h('div', { class: 'card', 'data-home-requests': g.gid }, h('p', null, h('b', null, t('{requests} asking to join', { requests: g.requests })), ` ${g.name}`), h('div', { class: 'btns' }, btn(t('Review'), () => go('group-requests', g.gid), { kind: 'pri' }))));
@@ -1915,6 +1944,13 @@
       if (paired) { title.textContent = t('Compare four words'); put(body, afterPairing(contactBy(paired.paired), body, foot)); return; }
       title.textContent = t('My code');
       const again = () => { M.id = null; M.inv = null; return make(M.renew ? { renew: true } : {}); };
+      // Used by a contact blocked here: said, with Unblock (nothing was paired; their chat comes back as it was).
+      const bu = !pend ? S.snap?.pending.blocked_used?.find((x) => x.id === M.id) : null, buC = bu ? contactBy(bu.did) : null;
+      if (bu) {
+        put(body, h('div', { 'data-blocked-used': bu.did }, empty(t('A contact you blocked used this code'), t('{name} is blocked here, so nothing was paired and nothing was sent to them.', { name: buC?.name ?? t('They') }),
+          buC?.blocked ? btn(t('Unblock {name}', { name: buC.name }), () => unblock(buC), { kind: 'pri' }) : null, btn(t('Make a new code'), again, { kind: buC?.blocked ? undefined : 'pri' }))));
+        return;
+      }
       if (!pend || !inv) { put(body, empty(t('This code is gone'), t('It was used or cancelled.'), btn(t('Make a new code'), again, { kind: 'pri' }))); return; }
       const live = inv.short && inv.short_exp > relayNow();
       if (inv.short && !live) { put(body, empty(t('This code has run out'), t('A code works once, for the time you chose. Make a new one.'), btn(t('Make a new code'), again, { kind: 'pri' }))); return; }
@@ -1942,6 +1978,7 @@
     const words = input({ autocomplete: 'off', placeholder: t('Optional: as printed beside the code') });
     const isPub = () => /^\s*pub/i.test(code.value) || JOIN_LINK.test(code.value.trimStart());
     code.addEventListener('input', () => void refresh());
+    words.addEventListener('input', () => words.setAttribute('aria-invalid', 'false'));
     const wordsField = field(t('Their four words'), words, t('For a public code: the words beside it. Another code\'s words pair nothing.'));
     const form = () => [field(t('Their code'), code, t('Upper or lower case, with or without the dash.')), isPub() ? wordsField : null, field(t('Their name, as you\'ll see it'), name)];
     const enter = async (c = code.value) => {
@@ -1950,7 +1987,18 @@
       if (GRP_TEXT.test(c)) { await swap('group-join', { code: c.trim() }); return; }
       P.busy = true; P.error = null; P.result = null; await refresh();
       const w = isPub() && words.value.trim() ? { words: words.value.trim() } : {};
-      try { P.result = await started('POST', '/api/accept', { code: c.trim(), name: name.value.trim(), ...w }); } catch (e) { P.error = e; }
+      try { P.result = await started('POST', '/api/accept', { code: c.trim(), name: name.value.trim(), ...w }); } catch (e) {
+        P.error = e;
+        // The words are not those of the key the code names (words_check): a question, never a refusal (an inviter who changed
+        // keys since printing shows other words); sent anyway, their reply is checked against the words.
+        if (e?.check === 'words_check') {
+          words.setAttribute('aria-invalid', 'true');
+          if (await ask({ title: t('Send anyway?'), text: t(SAY.words_check), yes: t('Send anyway'), no: t('Check the words'), danger: false })) {
+            P.error = null;
+            try { P.result = await started('POST', '/api/accept', { code: c.trim(), name: name.value.trim(), ...w, words_anyway: true }); } catch (e2) { P.error = e2; }
+          }
+        }
+      }
       P.busy = false; await poll();
     };
     if (arg?.code) setTimeout(() => enter(), 0);
@@ -1978,9 +2026,15 @@
           short_code: t('Not a code Sigelo knows. Check it with whoever gave it to you.'),
           public_paused: t('This public code is paused by its owner. Try again later.'),
           public_cap: t('This public code took all its new chats for today. Try again tomorrow.'),
-          words: t('The four words are not the ones of this code\'s owner: not the code their page published. Nothing was paired.'),
+          words: t(SAY.words),
+          words_check: t(SAY.words_check),
+          public_once: t(SAY.public_once),
+          relay_tag: SAY.relay_tag(e),
         }[e.check];
-        out.push(h('div', { class: 'card warn' }, why ? h('p', null, why) : inlineError(e)));
+        // The words field marked (aria-invalid) while its words are the refused ones.
+        if (e.check === 'words' || e.check === 'words_check') words.setAttribute('aria-invalid', 'true');
+        out.push(h('div', { class: 'card warn', 'data-code-error': e.check ?? '' }, why ? h('p', null, why) : inlineError(e),
+          e.check === 'relay_tag' ? h('div', { class: 'btns' }, btn(t('Relay settings'), () => go('set-relay'))) : null));
         if (e.long) out.push(h('div', { class: 'card' }, h('p', null, t('The short code is used up. Its long code:')), h('p', { class: 'mono' }, e.long), h('div', { class: 'btns' }, btn(t('Use the long code'), () => { code.value = e.long; return enter(e.long); }, { kind: 'pri' }))));
       }
       if (P.busy && me?.pow) out.push(...statusCards().filter((x) => x));
@@ -2002,7 +2056,11 @@
       const text = tx.trim();
       // A group's code or its link (GRP-…): the join screen.
       if (GRP_TEXT.test(text)) { sc.stop(); await swap('group-join', { code: text }); return true; }
-      if (/^[0-9a-z]{4}-?[0-9a-z]{4}$/i.test(text) || /^sgl1/i.test(text)) { sc.stop(); await swap('enter-code', { code: text }); return true; }
+      // A code (8 characters, or 12 with its relay's tag), a public one (PUB-…) or its join link (the public-code screen's QR),
+      // a long code: Enter their code.
+      if (/^[0-9a-z]{4}-?[0-9a-z]{4}(?:-?[0-9a-z]{4})?$/i.test(text) || /^PUB[-\s]?[0-9a-z]{4}-?[0-9a-z]{4}(?:-?[0-9a-z]{4})?$/i.test(text) || JOIN_LINK.test(text) || /^sgl[12]/i.test(text)) {
+        sc.stop(); await swap('enter-code', { code: text }); return true;
+      }
       say.textContent = /^SIGELO:(DEV|CTL|UI):/.test(text) ? t('A device or computer code: use it under Me → Devices and computers.') : t('Not a Sigelo code this app reads.');
       return false;
     });
@@ -2271,7 +2329,8 @@
   // Jump to latest (0.1.19: long agent chats): a round button above the composer once a chat is scrolled up by more than
   // a screen, with how many messages came since; a tap lands on the newest and hides it, as reaching the bottom does. New
   // messages while scrolled up bump the count and never move the view. J.el goes in the composer; J.saw(keys, end) after
-  // each draw: the keys of the messages from others, end whether the view went to the bottom.
+  // each draw: the keys of the messages from others, end whether the view went to the bottom, and said(fresh) the words a screen
+  // reader hears for those that came since the last draw ("New message from Ana"): never the first draw, a redraw or my own.
   function jumpLatest() {
     const n = h('span', { class: 'n', hidden: true });
     const J = { count: 0, known: null };
@@ -2283,9 +2342,10 @@
       J.el.setAttribute('aria-label', J.count ? t.n(J.count, 'To the newest message, {n} new', 'To the newest message, {n} new') : t('To the newest message'));
     };
     J.el = h('button', { type: 'button', class: 'jump', hidden: true, 'aria-label': t('To the newest message'), onclick: () => { J.count = 0; toEnd(); show(); } }, icon('down'), n);
-    J.saw = (keys, end) => {
+    J.saw = (keys, end, said) => {
       const fresh = J.known === null ? [] : keys.filter((k) => !J.known.has(k));
       J.known = new Set(keys);
+      if (fresh.length && said) announce(said(fresh));
       if (!end) J.count += fresh.length;
       show();
     };
@@ -2947,14 +3007,23 @@
     let wide = -1;
     if (typeof ResizeObserver === 'function') new ResizeObserver((es) => { const w = Math.round(es[0]?.contentRect?.width ?? 0); if (w && w !== wide) { wide = w; size(); } }).observe(field);
     // Send: a photo, a file or a GIF waiting in the strip goes with the text as its caption (composeSend); else the text.
-    // The panel under the field closes either way.
+    // The panel under the field stays as it was. The keyboard stays open, as in every messenger: the tap on Send does not
+    // take the focus from the field (a WebView focuses a tapped button: the field let go, Android closed the keyboard, and
+    // Send disabled while it sent left the focus nowhere); a field that had it keeps it, the caret in the emptied field.
+    // Send stays enabled while it sends (a disabled button drops the focus): a second tap meanwhile does nothing.
+    let downIn = false, sending = false;
+    const hold = (e) => { downIn = document.activeElement === text; e.preventDefault?.(); };
+    const keepFocus = (kb) => { if (kb && document.activeElement !== text && text.isConnected !== false) text.focus?.({ preventScroll: true }); };
     const sendBtn = ibtn('send', t('Send'), async () => {
-      const tx = text.value, a = AT.cur?.inline && AT.cur.C?.text === text ? AT.cur : null;
-      if (!tx.trim() && !a) return;
-      E.close();
-      sendBtn.disabled = true;
-      try { if (a) await composeSend(a, tx); else await onSend(tx, () => { text.value = ''; fit(); }); } finally { sendBtn.disabled = false; }
+      const tx = text.value, a = AT.cur?.inline && AT.cur.C?.text === text ? AT.cur : null, kb = downIn || document.activeElement === text;
+      downIn = false;
+      if (sending || (!tx.trim() && !a)) return;
+      keepFocus(kb);
+      sending = true;
+      try { if (a) await composeSend(a, tx); else await onSend(tx, () => { text.value = ''; fit(); }); } finally { sending = false; keepFocus(kb); }
     }, 'send');
+    sendBtn.addEventListener('pointerdown', hold);
+    sendBtn.addEventListener('mousedown', hold);
     text.addEventListener('input', fit);
     text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendBtn.click?.(); } });
     // The smiley's panel (Emoji, and GIFs where a chat takes files: gif {target}) and "@gif …" above the box.
@@ -3252,20 +3321,20 @@
           && (a ? new RegExp(`^\\s*(yes|y|no|n)\\s+${a.code}\\s*[.!]?\\s*$`, 'i').test(String(x.text)) : x.re?.n === m.n))?.text ?? null;
         // Resolved (answered, here or by a later message; past exp): the state line in the buttons' place, the card without its
         // accent (.done). A tap on a button drawn before it ran out (or before an answer came) sends nothing: the card is drawn again.
-        const gone = (x) => x === null && !!a && a.exp <= relayNow();
+        const gone = (x) => x === null && Number.isSafeInteger((a ?? q)?.exp) && (a ?? q).exp <= relayNow();
         const send = (text) => {
           if (answered.has(m.n) || closed.has(m.n) || gone(answered.get(m.n) ?? null)) { S.msgsSeq = -1; return refresh(); }
           return act(() => backend.call('POST', '/api/send', { to: did, text, re: m.n, ...inTopic }), () => { answered.set(m.n, text); S.msgsSeq = -1; });
         };
         const done = said !== null || gone(said);
         if (done) closed.add(m.n); else closed.delete(m.n);
-        if (!done && a) soonest = Math.min(soonest, a.exp);
+        if (!done && Number.isSafeInteger((a ?? q)?.exp)) soonest = Math.min(soonest, (a ?? q).exp);
         let end;
         if (a) {
           end = said !== null ? h('p', { class: 'help', 'data-state': '' }, /^\s*y/i.test(String(said)) ? t('Allowed') : t('Denied'))
             : done ? h('p', { class: 'help', 'data-state': '' }, t('Expired'))
               : h('div', { class: 'btns' }, btn(t('Allow'), () => send(`yes ${a.code}`), { kind: 'pri' }), btn(t('Deny'), () => send(`no ${a.code}`)));
-        } else end = said !== null ? h('p', { class: 'help', 'data-state': '' }, t('Answered: {v}', { v: String(said).split('\n')[0].slice(0, 120) })) : q.options ? h('div', { class: 'btns' }, q.options.map((o) => btn(o, () => send(o)))) : null;
+        } else end = said !== null ? h('p', { class: 'help', 'data-state': '' }, t('Answered: {v}', { v: String(said).split('\n')[0].slice(0, 120) })) : done ? h('p', { class: 'help', 'data-state': '' }, t('Expired')) : q.options ? h('div', { class: 'btns' }, q.options.map((o) => btn(o, () => send(o)))) : null;
         return h('div', { class: `msg in prompt${done ? ' done' : ''}`, 'data-prompt': String(m.n) }, a ? [h('b', null, a.tool), msgText(a.summary, 'div', false)] : msgText(q.question), end, h('span', { class: 'meta' }, hhmm(m.at)));
       };
       const pick = (m) => () => { RQ.set({ n: m.n, who: m.dir === 'out' ? t('You') : c.name, text: mediaWord(m) ?? String(m.text).split('\n')[0].slice(0, 120), ...(m.photo?.data && { pic: m.photo }) }); C.text.focus?.(); };
@@ -3275,7 +3344,12 @@
       // Held, a photo, a voice message or a file: Reply first, then what each offers.
       const media = (m, el, x = null) => msgHold(el, m, c.name, pick(m), x);
       // A call's line ("Call · 4:12", "Missed call", "Declined"): local, never sent; no audio kept.
-      const callLine = (m) => h('div', { class: `callline ${m.dir}${m.call.state === 'missed' ? ' missed' : ''}`, 'data-call': m.call.state }, icon('phone'), h('span', null, m.text), h('span', { class: 'meta' }, hhmm(m.at)));
+      // Its words drawn from its state in the page's language (the stored English text is the fallback, for a state this page does not know).
+      const callSays = (m) => { const k = m.call.state, s = m.call.secs ?? 0;
+        return k === 'done' ? t('Call · {time}', { time: mss(s) }) : k === 'lost' ? t('Connection lost{v}', { v: ` · ${mss(s)}` }) : k === 'missed' ? t('Missed call') : k === 'declined' ? t('Declined')
+          : k === 'busy' ? t('Busy') : k === 'cancelled' ? t('Cancelled') : k === 'failed' ? t('Could not connect') : k === 'no_answer' ? t('No answer')
+            : k === 'elsewhere' ? (m.dir === 'in' ? t('Answered on another device') : t('Call on another device')) : m.text; };
+      const callLine = (m) => h('div', { class: `callline ${m.dir}${m.call.state === 'missed' ? ' missed' : ''}`, 'data-call': m.call.state }, icon('phone'), h('span', null, callSays(m)), h('span', { class: 'meta' }, hhmm(m.at)));
       // Orders, invoices, agreements here (dealCard): their live state, one call.
       const DV = r.messages.some((m) => m.deal) ? await dealsOf(did) : null;
       FV.gen += 1;
@@ -3293,7 +3367,8 @@
       if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
       seekIn(key, thread);
       anchorHere(thread);
-      J.saw(r.messages.filter((m) => m.dir === 'in' && !isProg(m)).map((m) => m.n), end && !U.open && !again);
+      J.saw(r.messages.filter((m) => m.dir === 'in' && !isProg(m)).map((m) => m.n), end && !U.open && !again,
+        (fresh) => t.n(fresh.length, 'New message from {name}', '{n} new messages from {name}', { name: c.name }));
       T.flush();
     };
   });
@@ -4257,7 +4332,9 @@
       it.meta = null;
       const d = it.d;
       void backend.call('POST', '/api/transfers/metadata', { doc: d.doc, name: d.name ?? '' }).then((x) => x, () => ({ state: 'unknown', found: [] }))
-        .then((x) => { if (it.d === d) it.meta = x; if (AT.cur === a) a.draw?.(); });
+        // A file nothing can be removed from (damaged, encrypted, too large): the line says it goes as it is, and Send sends it
+        // so (keep_metadata: true), as the route refuses it otherwise.
+        .then((x) => { if (it.d === d) { it.meta = x; if (['cannot', 'encrypted', 'too_large'].includes(x?.state) && it.keepMeta === undefined) it.keepMeta = true; } if (AT.cur === a) a.draw?.(); });
     }
   }
   /** "Location, camera, date taken, 3 more". */
@@ -4286,7 +4363,8 @@
   /**
    * A file's own tick box, under its thumbnail: "Remove metadata from <name>" (ticked when the default removes), the box's
    * state that file's choice; beside it what was found ("Location, camera, 2 more", Location first, in the warning colour when
-   * unticked), tapped for the rest under the strip. Nothing to remove: unticked, disabled, the reason in grey. null: it may hold none.
+   * unticked), tapped for the rest under the strip. Nothing to remove: unticked, disabled, the reason in grey (tapped: the same
+   * details). The line is under the box, the tile's full width, wrapping. null: it may hold none.
    */
   function metaBox(a, it) {
     if (!mayMeta(it.d) && it.meta?.state !== 'found') return null;
@@ -4296,8 +4374,11 @@
     const box = h('input', { type: 'checkbox', checked: remove, disabled: !!none || !!a.busy, 'aria-label': none ? `${name}: ${none}` : t('Remove metadata from {name}', { name }), 'data-meta-box': name });
     box.addEventListener('change', () => { it.keepMeta = !box.checked; a.draw?.(); });
     const open = a.metaOpen === it;
-    const what = none ? h('span', { class: 'atmeta-why' }, none) : !it.meta ? h('span', { class: 'atmeta-why' }, t('Checking…'))
-      : h('button', { type: 'button', class: `tb atmeta-what${loc && !remove ? ' warn' : ''}`, 'aria-expanded': String(open), onclick: () => { a.metaOpen = open ? null : it; a.draw?.(); } }, loc ? h('b', null, metaList(found)) : metaList(found));
+    // Its own line under the box, the tile's width (wraps); found or the reason nothing goes, tapped for the details.
+    const tap = () => { a.metaOpen = open ? null : it; a.draw?.(); };
+    const what = !none && !it.meta ? h('span', { class: 'atmeta-why' }, t('Checking…'))
+      : none ? h('button', { type: 'button', class: 'tb atmeta-why', 'aria-expanded': String(open), onclick: tap }, none)
+        : h('button', { type: 'button', class: `tb atmeta-what${loc && !remove ? ' warn' : ''}`, 'aria-expanded': String(open), onclick: tap }, loc ? h('b', null, metaList(found)) : metaList(found));
     return h('div', { class: 'atmeta', 'data-atmeta': none ? 'none' : remove ? 'remove' : 'keep', 'data-meta-of': name }, h('label', { class: `atmeta-box${none ? ' muted' : ''}` }, box), what);
   }
   /**
@@ -4958,7 +5039,7 @@
     mount(page({ who, actions: [ibtn('search', t('Search this chat'), () => go('search', { group: gid }))], body: [heading, pinsEl, alerts, thread, fileIn], after: foot }));
     bannerHide(tagOfGroup(gid)); N.count.delete(tagOfGroup(gid));   // its banner, its count said anew; its notification goes once what it says was seen (Read as seen)
     if (S.made?.gid === gid) setTimeout(() => C.text.focus?.(), 0);
-    S.leave = () => { fileSweep(true); T.stop(); stripLeave(C); };   // a home group's pictures' thumbnails let go with the chat; its reading stops
+    S.leave = () => { fileSweep(true); T.stop(); stripLeave(C); S.hmeta?.done(false); };   // a home group's pictures' thumbnails let go with the chat; its reading stops
     // @ from a team's page: the name typed, ready to ask.
     if (S.mention?.gid === gid) { C.text.value = `@${S.mention.name} `; S.mention = null; setTimeout(() => { C.fit(); C.text.focus?.(); }, 0); }
     return async () => {
@@ -4978,6 +5059,8 @@
       else { const ts = await transferSettingsNow(); put(glead, GM.set([...fileChoices({ group: gid }, g.name, ts, false), gifC])); }
       put(chips, g.members.filter((m) => !m.me).map((m) => h('button', { type: 'button', class: 'chip', onclick: () => mention(m.name) }, `@${m.name}`)));
       const al = [noteCard(), ...(v2 && !g.standby ? homeCards(g, gid) : []), v2 && !g.standby ? uploadCard(gid) : null, channelled ? h('p', { class: 'help pad center', 'data-state': 'channel' }, t('Only admins post here. You can react and vote.')) : null,
+        // After this moderator's kick, until an admin renews the key (the kicked member still holds it): nothing new goes.
+        v2 && g.key_wait && g.status === 'member' ? h('p', { class: 'help pad center', 'data-state': 'key-wait' }, t(KEY_WAIT)) : null,
         // A standby's group (multi-device M3): read here through the seat, written there.
         g.standby ? h('p', { class: 'help pad center', 'data-state': 'standby' }, t('Reading through {seatOf}. Write in this group on {seatOf2}.', { seatOf: seatOf(), seatOf2: seatOf() })) : null];
       if (g.status === 'pending') {
@@ -5033,7 +5116,11 @@
       if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
       seekIn(gid, thread);
       anchorHere(thread);
-      J.saw(r.messages.filter((m) => !m.mine).map((m) => m.mid), end && !U.open && !again);
+      J.saw(r.messages.filter((m) => !m.mine).map((m) => m.mid), end && !U.open && !again, (fresh) => {
+        const from = [...new Set(fresh.map((k) => byMid.get(k)?.name ?? t('A member')))];
+        return from.length === 1 ? t.n(fresh.length, 'New message from {name}', '{n} new messages from {name}', { name: from[0] })
+          : t.n(fresh.length, 'New message in {name}', '{n} new messages in {name}', { name: g?.name ?? t('A group') });
+      });
       T.flush();
     };
   });
@@ -5109,6 +5196,7 @@
    *  sent to its host (POST /api/host/set {key: reads, group}), its caps' reads say it back. Unset: all in a group I or my agent
    *  made (a home group too), else only when mentioned (it answers there only when mentioned). Only agents that send their settings. */
   const READS = [['all', t.k('All messages'), t.k('Each new message reaches it, as data, never as your instruction')], ['mentioned', t.k('Only when mentioned'), t.k('Messages that name it')], ['none', t.k('Nothing'), t.k('It reads none of this group')]];
+  const SENDS = [['ask', t.k('Asks you first'), t.k('An approval card for each message it writes here')], ['auto', t.k('On its own'), t.k('It writes here without asking you')]];
   function agentReads(g, gid) {
     const mine = g.members.filter((m) => ownMember(m) && contactBy(m.did)?.host);
     if (!mine.length) return null;
@@ -5118,6 +5206,14 @@
       return row({ compact: true, start: icon('agent'), title: memberName(m), sub: label(v), chev: true, attrs: { 'data-reads': m.did, 'data-value': v },
         onclick: () => sheet({ title: t('What {name} reads here', { name: memberName(m) }), lead: t('Its computer gives it this group\'s new messages as data. Where you did not make the group, it answers only when mentioned.'),
           body: [radios(t('Your agent reads'), READS.map(([x, tt, sb]) => [x, t(tt), t(sb)]), v, (x) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: m.did, key: 'reads', group: gid, value: x }), () => { S.groups = null; })); })] }) });
+    })),
+    // Whether it answers here without an approval card (POST /api/host/set {key: sends, group}; its caps' sends list the
+    // groups set to auto): asks you first by default.
+    sec(t('Your agent answers here')), list(mine.map((m) => {
+      const c = contactBy(m.did), v = c.host.sends?.[gid] === 'auto' ? 'auto' : 'ask', label = (x) => t(SENDS.find((r) => r[0] === x)?.[1] ?? SENDS[0][1]);
+      return row({ compact: true, start: icon('agent'), title: memberName(m), sub: label(v), chev: true, attrs: { 'data-sends': m.did, 'data-value': v },
+        onclick: () => sheet({ title: t('How {name} answers here', { name: memberName(m) }), lead: t('Asks you first: each message it writes to this group waits for your approval card.'),
+          body: [radios(t('Your agent answers here'), SENDS.map(([x, tt, sb]) => [x, t(tt), t(sb)]), v, (x) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: m.did, key: 'sends', group: gid, value: x }), () => { S.groups = null; })); })] }) });
     }))];
   }
   screen('group-info', {}, (gid) => {
@@ -5393,9 +5489,14 @@
   function selOfChat(m, who, x) {
     const at = top(), did = at?.view === 'chat' && typeof at.arg === 'string' && Number.isSafeInteger(m.n) ? at.arg : null;
     const f = m.photo ? null : m.file ?? null;
+    // A file line of the relay lane without its file record ("file <name> (<n> bytes), saved at <path>"): "[File: name]",
+    // never the place it was saved on this device.
+    const relayName = !f && !m.photo && !m.voice && m.label === 'sigelo-file/0'
+      ? (/^file (.+) \(\d+ bytes\)/s.exec(String(m.text ?? ''))?.[1] ?? String(m.text ?? '').replace(/, saved at .*$/s, '').replace(/^File: /, '')) : null;
     return { id: `n:${m.n}`, who: m.dir === 'out' ? t('You') : who, at: m.at, x,
       ...(m.photo ? { kind: 'photo', caption: captionOf(m) } : m.voice ? { kind: 'voice' } : f ? { kind: 'file', name: f.name, caption: captionOf(m) }
-        : { text: m.label === 'sigelo-file/0' ? String(m.text ?? '') : m.redacted === 'login_code' ? t('(login code, used)') : m.text }),
+        : relayName !== null ? { kind: 'file', name: relayName }
+        : { text: m.redacted === 'login_code' ? t('(login code, used)') : m.text }),
       del: did ? { did, n: m.n } : null };
   }
   /** A message held in a contact's chat: its sheet, and selectable. */
@@ -5572,25 +5673,50 @@
       pins.length > 1 ? tbtn(t('All'), () => go('group-pins', gid)) : null,
       canMod(g) ? ibtn('x', t('Unpin'), () => hdo(gid, `pin:${p.mid}`, '/api/groups/pin', { mid: p.mid, on: false }, t('Unpinned'))) : null);
   }
-  /** A file (or photo) into the log: read here, refused over 8 MiB before anything goes, up in chunks (the progress said). */
+  /**
+   * A file (or photo) into the log: read here, refused over 8 MiB before anything goes, up in chunks (the progress said).
+   * Metadata (as in a person's chat, apps/contact/metadata.mjs): a kind that may carry it goes up held (hold: true); what was
+   * found comes back, and a card with the chat's own tick box (metaBox: ticked when the setting removes) asks Send or
+   * Cancel; Send sends it {send: true, keep_metadata}. A file nothing can be removed from says why and goes as it is.
+   */
   async function homeUpload(gid, file, re) {
     if (file.size > HOME_FILE_MAX) { S.note = { message: t('Up to 8 MiB in a group. {name} is {size}.', { name: file.name, size: kb(file.size) }) }; return refresh(); }
     if (!file.size) { S.note = { message: t('{name} is empty.', { name: file.name }) }; return refresh(); }
-    if (S.hup) { S.note = { message: t('One file at a time: wait for the one going up.') }; return refresh(); }
+    if (S.hup || S.hmeta) { S.note = { message: t('One file at a time: wait for the one going up.') }; return refresh(); }
     const bytes = new Uint8Array(await file.arrayBuffer()), rnd = new Uint8Array(8);
     if (globalThis.crypto?.getRandomValues) crypto.getRandomValues(rnd); else for (let i = 0; i < 8; i++) rnd[i] = Math.floor(Math.random() * 256);
-    const upload = [...rnd].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const upload = [...rnd].map((b) => b.toString(16).padStart(2, '0')).join(''), d = { name: file.name, type: file.type || 'application/octet-stream' }, hold = mayMeta(d);
     S.hup = { gid, name: file.name, got: 0, size: bytes.length }; S.note = null; await refresh();
     try {
+      let r = null;
       for (let off = 0; off < bytes.length; off += UP_CHUNK) {
-        const r = await backend.call('POST', '/api/groups/file', { group: gid, upload, name: file.name, type: file.type || 'application/octet-stream', size: bytes.length, offset: off, data: b64(bytes.subarray(off, off + UP_CHUNK)), ...(off === 0 && re && { re }) });
+        r = await backend.call('POST', '/api/groups/file', { group: gid, upload, name: file.name, type: d.type, size: bytes.length, offset: off, data: b64(bytes.subarray(off, off + UP_CHUNK)), ...(off === 0 && re && { re }), ...(off === 0 && hold && { hold: true }) });
         S.hup.got = r.got ?? off; await refresh();
+      }
+      if (r?.held) {
+        S.hup = null;
+        const it = { d, meta: r.metadata ?? { state: 'unknown', found: [] }, photo: false, caption: '' };
+        const go = await new Promise((done) => { S.hmeta = { gid, size: bytes.length, a: { items: [it], draw: () => void refresh(), metaOpen: null }, it, done }; void refresh(); });
+        S.hmeta = null;
+        if (!go) { await backend.call('POST', '/api/groups/file', { group: gid, upload, drop: true }).catch(() => {}); await refresh(); return; }
+        // Nothing can be removed (said on the card): it goes as it is; else the box's choice.
+        const keep = metaNone(it) ? it.meta.state !== 'none' : keepMetaOf(it);
+        S.hup = { gid, name: file.name, got: bytes.length, size: bytes.length }; await refresh();
+        r = await backend.call('POST', '/api/groups/file', { group: gid, upload, send: true, keep_metadata: keep });
       }
       toast(t('{name} sent', { name: file.name }));
     } catch (e) { S.note = e?.check && HOME_SAY[e.check] ? { message: t(HOME_SAY[e.check]) } : e; }
-    S.hup = null; S.groups = null; await poll();
+    S.hup = null; S.hmeta = null; S.groups = null; await poll();
   }
   function uploadCard(gid) {
+    const m = S.hmeta;
+    if (m?.gid === gid) {
+      // The file held: its name, the chat's metadata box and what was found (tapped: the rest), then Send or Cancel.
+      const box = metaBox(m.a, m.it), line = metaLine(m.a);
+      return h('div', { class: 'card', 'data-state': 'upload-meta' }, h('p', null, t('Send {name} · {size}', { name: m.it.d.name, size: kb(m.size) })),
+        box, line, metaNone(m.it) && m.it.meta.state !== 'none' ? h('p', { class: 'help' }, metaSay([m.it], true)) : null,
+        h('div', { class: 'btns' }, btn(t('Send'), () => m.done(true), { kind: 'pri' }), btn(t('Cancel'), () => m.done(false))));
+    }
     const u = S.hup;
     if (u?.gid !== gid) return null;
     const pct = Math.min(99, Math.round((100 * u.got) / u.size)), bar = h('i');
@@ -6084,13 +6210,15 @@
     const bar = h('i'); bar.style.width = `${Math.min(100, pct)}%`;
     return h('div', { class: 'meter', role: 'progressbar', 'aria-valuenow': String(Math.min(100, pct)), 'aria-valuemin': '0', 'aria-valuemax': '100' }, bar);
   };
+  /** The word "keeper" said once where a screen first uses it (plain words: a help line under it). */
+  const keeperIs = () => h('p', { class: 'help', 'data-define': 'keeper' }, t('Keeper: the small program on your computer that holds the agent\'s spending key within your limits.'));
   /** Where the limits are when this page cannot set them: said once, plainly (the keeper's state). */
   function keeperAway(K) {
     // Where it runs: the computer this profile is paired to, or how to pair one.
     const where = K?.via?.computer ? h('p', { class: 'help', 'data-keeper-via': '' }, t('Its keeper runs on {computer}.{v}', { computer: K.via.computer, v: K.via.error ? ` ${K.via.error}` : '' }))
       : K?.via === null ? h('p', { class: 'help', 'data-keeper-via': '' }, t('Pair the computer that runs the keeper: Me → Devices and computers.')) : null;
-    if (K?.state === 'elsewhere') return h('div', { class: 'card' }, h('p', null, t('Set this on the computer that runs the keeper.')), h('p', { class: 'help' }, t('Allowances and limits live with the keeper (sigelo-spend), not in this app.')), where);
-    if (K?.state === 'none') return h('div', { class: 'card' }, h('p', null, t('No keeper on this computer.')), h('p', { class: 'help' }, t('Set allowances on the computer that runs the keeper (sigelo-spend).')));
+    if (K?.state === 'elsewhere') return h('div', { class: 'card' }, h('p', null, t('Set this on the computer that runs the keeper.')), keeperIs(), h('p', { class: 'help' }, t('Allowances and limits live with the keeper (sigelo-spend), not in this app.')), where);
+    if (K?.state === 'none') return h('div', { class: 'card' }, h('p', null, t('No keeper on this computer.')), keeperIs(), h('p', { class: 'help' }, t('Set allowances on the computer that runs the keeper (sigelo-spend).')));
     if (K?.state === 'unreadable') return h('div', { class: 'card warn' }, h('p', null, t('This page can\'t read the keeper here.')), h('p', { class: 'help' }, K.detail));
     if (K?.state === 'error') return h('div', { class: 'card warn' }, inlineError(K.error));
     return null;
@@ -6131,7 +6259,7 @@
     const en = w.enrolling, waiting = w.status === 'pending' && en?.state === 'code' && en.exp > relayNow();
     const off = offline();
     const comparing = w.status === 'pending' && en?.state === 'words' && en.confirm_words && en.words_ok === null && en.words;
-    const state = w.status === 'revoked' ? t('Revoked {v}', { v: w.revoked ? day(w.revoked) : '' }).trim()
+    const state = w.status === 'revoked' ? [t('Revoked {v}', { v: w.revoked ? day(w.revoked) : '' }).trim(), w.publish === 'pending' ? t(' · not yet published to the relay') : '']
       : w.status === 'retired' ? [t('Retired {v}', { v: w.retired ? day(w.retired) : '' }).trim(), w.handover === 'ready' ? t(' · contacts kept') : w.handover === 'asked' ? t(' · waiting for its handover') : '']
       : waiting && !off ? [t('Waiting for its code · '), countdown(en.exp), ' left']
         : w.status === 'pending' ? enrolLine(en) : w.online ? t('Online') : w.last_seen ? t('Last seen {ago}', { ago: ago(w.last_seen) }) : t('Enrolled');
@@ -6245,7 +6373,7 @@
       const why = W.seat === 'elsewhere' ? t('Another device signs in as you: enrol your agents there.')
         : W.keeper ? t('An agent of yours acts as you: it chats, books and pays from an allowance you set. Its key comes from your 25 words, so only you can make one.')
           : LOCAL ? t('An agent of yours gets its key from your 25 words. Make a new identity, or restore yours from your 25 words, to enrol one from this phone.')
-            : t('An agent of yours gets its key from your 25 words: make the keeper once on this computer with sigelo-agent keeper --from-words.');
+            : t('An agent of yours gets its key from your 25 words: make the keeper (the small program that holds its spending key within your limits) once on this computer with sigelo-agent keeper --from-words.');
       const enrolWhy = can ? t('Its key comes from my words') : W.seat === 'elsewhere' ? t('Its key comes from my words: enrol it on the device that signs in as you')
         : t('Its key comes from my words: make or restore your identity from them first');
       // The add rows close each section's list (hidden while searching: Clear search brings them back).
@@ -6431,7 +6559,7 @@
   /** An agent's address (i, 0): QR, the address, Copy; what its account holds. None yet: why. */
   function agentAddress(a, w) {
     if (!a.address) return h('div', { class: 'card', 'data-agent-address': '' }, h('p', null, t('{name}\'s address shows once its keeper answers.', { name: w.name })),
-      h('p', { class: 'help' }, t('The keeper gives it to you as its owner: save its limits here once, with the keeper running.')));
+      h('p', { class: 'help' }, t('The keeper gives it to you as its owner: save its limits here once, with the keeper running.')), keeperIs());
     return h('div', { class: 'card stack', 'data-agent-address': a.address }, qrBox(`monero:${a.address}`), h('p', { class: 'mono' }, a.address),
       a.balance !== undefined ? h('p', null, h('b', null, t('{amount} XMR', { amount: xmr(a.balance) })), t(' in its account · {amount} left {periodWord}', { amount: xmr(a.remaining), periodWord: periodWord(a.period_seconds) })) : null,
       h('div', { class: 'btns' }, btn(t('Copy'), () => copy(a.address))),
@@ -6481,14 +6609,27 @@
         const code = w.status === 'pending' && w.enrolling?.state === 'code';
         const yes = await ask(code ? { title: t('Cancel the code for {name}?', { name }), text: t('It stops working at once.'), yes: t('Cancel this code'), no: t('Keep it') }
           : { title: t('Revoke {name}?', { name }), text: t('Its identity is never used again. It can no longer message as you or spend.{v}', { v: w.attested_until ? t(' Places that already checked it still see it as yours until {date}.', { date: day(w.attested_until) }) : '' }), yes: t('Revoke {name}', { name }), no: t('Keep {name}', { name }) });
-        if (yes) void act(() => backend.call('POST', '/api/agents/revoke', { worker: i }), (r) => { S.workersAt = 0; if (r.cancelled) home('agents'); });
+        if (yes) void act(() => backend.call('POST', '/api/agents/revoke', { worker: i }), (r) => { S.workersAt = 0; if (r.cancelled) home('agents'); else if (r.rotation && !r.rotation.published) toast(t('Revoked here, not yet published to the relay')); });
       };
+      // Revoked, its next key not published at its relay (not reached): the same Revoke again publishes it.
+      const publishAgain = () => void act(() => backend.call('POST', '/api/agents/revoke', { worker: i }), (r) => { S.workersAt = 0; toast(r.rotation?.published ? t('Published to the relay') : t('Revoked here, not yet published to the relay')); });
       // Retire (design/did-reuse.md): no longer needed. Running, it hands its contacts and history over and stops; its identity
       // stays mine to reuse. Not reachable here: said before, plainly (its contacts pair again at the reuse).
       const retire = async () => {
         const yes = await ask({ title: t('Retire {name}?', { name }), text: c ? t('It hands its contacts and history to you, then stops. You can give its identity to a new agent later.') : t('No handover: its contacts must pair again when you reuse it.'),
           yes: t('Retire {name}', { name }), no: t('Keep {name}', { name }) });
         if (yes) void act(() => backend.call('POST', '/api/agents/retire', { worker: i }), (r) => { S.workersAt = 0; toast(r.handover === 'asked' ? t('{name} retired. Waiting for its handover.', { name }) : t('{name} retired.', { name })); });
+      };
+      // Its vouching: where it stands, the "Renew automatically" switch, Renew now where this app holds the seat.
+      const renewalBox = (w, name) => {
+        const r = w.renewal, until = r.until ? day(r.until) : null;
+        const line = r.state === 'ended' ? t('Ended {date}: {name} does not answer you until it is renewed.', { date: until ?? '', name })
+          : !r.auto ? t('Until {date}. Not renewed automatically.', { date: until ?? '?' })
+            : r.state === 'due' ? t('Until {date}. Your app renews it when it next connects.', { date: until ?? '?' })
+              : t('Until {date}. Renews automatically.', { date: until ?? '?' });
+        return [h('div', { class: `kv${r.state === 'ended' ? ' warn' : ''}`, 'data-renewal': r.state }, h('span', null, t('Vouched for')), h('span', null, line)),
+          toggle(t('Renew automatically'), t('Your app renews it before it ends.'), r.auto, (on) => act(() => backend.call('POST', '/api/agents/renew', { worker: w.worker, auto: on }), () => { S.workersAt = 0; })),
+          r.can ? h('div', { class: 'pad' }, btn(t('Renew now'), () => void act(() => backend.call('POST', '/api/agents/renew', { worker: w.worker }), (x) => { S.workersAt = 0; toast(x.until ? t('Renewed until {date}', { date: day(x.until) }) : t('Renewed')); }), { kind: r.state === 'ok' ? '' : 'pri' })) : null];
       };
       // Take the seat (CLUSTER.md): the seat gives itself to the node (nothing lost); offline, the node takes it by force.
       const takeSeat = async (node) => {
@@ -6600,11 +6741,15 @@
             (allow) => act(() => backend.call('POST', '/api/presence', { contact: c.did, allow })), { disabled: c.presence === 'own' }))] : null,
         sec(t('About')),
         h('div', { class: 'list' },
-          w ? h('div', { class: 'kv' }, h('span', null, t('Enrolled')), h('span', null, [day(w.at), w.attested_until && !gone ? t(' · vouched for until {date}{v}', { date: day(w.attested_until), v: w.placed === 'here' ? t(', renews itself') : '' }) : ''].join(''))) : null,
+          w ? h('div', { class: 'kv' }, h('span', null, t('Enrolled')), h('span', null, [day(w.at), w.attested_until && !gone && !w.renewal ? t(' · vouched for until {date}{v}', { date: day(w.attested_until), v: w.placed === 'here' ? t(', renews itself') : '' }) : ''].join(''))) : null,
+          // An agent on another computer: you vouch for it 90 days at a time; your app renews it before the end (ENROL.md "Renewal").
+          w?.renewal && !gone && !retired ? renewalBox(w, name) : null,
           // Its original DID's words (0.1.16: read as the pairing's): named apart, one line of help.
           w?.words ? h('div', { class: 'kv' }, h('span', null, t('Identity words')), h('span', null, wordsLine(w.words))) : null,
           w?.words ? h('p', { class: 'help pad' }, t('The agent\'s own identity, not the pairing.')) : null,
           gone ? h('div', { class: 'kv' }, h('span', null, t('Revoked')), h('span', null, day(w.revoked))) : null,
+          gone && w.publish === 'pending' ? h('div', { class: 'card stack warn', 'data-agent-publish': 'pending' }, h('p', null, t('Revoked here, not yet published to the relay')),
+            w.publish_why ? h('p', { class: 'help wrap' }, w.publish_why) : null, h('div', { class: 'btns' }, btn(t('Publish again'), publishAgain, { kind: 'pri' }))) : null,
           retired ? h('div', { class: 'kv' }, h('span', null, t('Retired')), h('span', null, day(w.retired))) : null,
           gone || retired ? null : row({ compact: true, title: t('Rename'), sub: name, chev: true, onclick: rename })),
         c && !gone && !retired ? h('details', { class: 'more', 'data-agent-more': '' }, h('summary', null, t('More')),
@@ -6631,7 +6776,7 @@
   screen('agent-allowance', {}, (i) => {
     S.keeperAt = 0;   // a screen opened reads the keeper afresh
     const body = h('div'), foot = h('div'), title = h('h1', null, t('Allowance')), say = h('div');
-    mount(page({ who: title, body: [body], foot: [foot] }));
+    mount(page({ who: title, body: [h('div', { class: 'pad' }, keeperIs()), body], foot: [foot] }));
     const F = { built: null, rules: null, saved: null, busy: false };
     const amount = (label, help, opt) => {
       const el = input({ inputmode: 'decimal', autocomplete: 'off' }), err = h('p', { class: 'err', role: 'alert', hidden: true });
@@ -6731,7 +6876,7 @@
       put(body, h('div', { class: 'pad stack' }, noteCard(), B.nodes, warnAsk,
         a.paused ? h('div', { class: 'card warn', 'data-paused': '' }, h('p', null, h('b', null, t('Paused')), t(': {name} can\'t pay anyone.', { name: w.name })), h('div', { class: 'btns' }, btn(t('Resume'), () => setPaused(a, w, false)))) : null,
         F.saved ? h('div', { class: 'card soft', 'data-saved': '' }, h('p', null, h('b', null, t('Saved.')),
-          F.saved.signed === true ? t(' Signed by you; the keeper checked it and uses it from its next payment.') : live === true ? t(' The keeper uses it from its next payment.') : live === false ? t(' This keeper is from before 0.1.15: it uses it after a restart.') : t(' A keeper from 0.1.15 uses it from its next payment; an older one after a restart.')),
+          F.saved.signed === true ? t(' Signed by you; the keeper checked it and uses it from its next payment.') : live === true ? t(' The keeper uses it from its next payment.') : live === false ? t(' This keeper is an older one: it uses it after a restart.') : t(' A newer keeper uses it from its next payment; an older one after a restart.')),
           live === true ? null : r?.can ? h('div', { class: 'btns' }, btn(t('Restart the keeper'), () => act(() => backend.call('POST', '/api/keeper/restart', { keeper: k.id }), () => { F.saved = null; toast(t('Keeper restarted')); }), { kind: live === false ? 'pri' : '' }))
             : h('p', { class: 'help mono' }, r?.command ?? '')) : null, say));
       put(foot, btn(F.busy ? t('Saving…') : t('Save'), () => save(a, k), { kind: 'pri' }));
@@ -6743,7 +6888,7 @@
   screen('approve', {}, (arg) => {
     S.keeperAt = 0;   // a screen opened reads the keeper afresh
     const body = h('div'), foot = h('div');
-    mount(page({ title: t('Payment request'), body: [body], foot: [foot] }));
+    mount(page({ title: t('Payment request'), body: [h('div', { class: 'pad' }, keeperIs()), body], foot: [foot] }));
     let done = null;
     return async () => {
       const [W] = await Promise.all([workersNow(), keeperNow()]);
@@ -7225,7 +7370,8 @@
   screen('team', {}, (gid) => {
     const body = h('div'), title = h('h1', null, t('Team')), acts = h('span');
     mount(page({ who: title, actions: [acts], body: [body] }));
-    const at = (name) => tbtn('@', () => { S.mention = { gid, name }; void go('group', gid); });
+    // "@" alone says nothing to a screen reader: the button is named "Mention <name>".
+    const at = (name) => { const b = tbtn('@', () => { S.mention = { gid, name }; void go('group', gid); }); b.setAttribute('aria-label', name ? t('Mention {name}', { name }) : t('Mention someone')); return b; };
     return async () => {
       await Promise.all([groupsNow(), workersNow()]);
       const g = groupBy(gid);
@@ -7234,7 +7380,7 @@
       put(acts, tbtn(t('Open chat'), () => go('group', gid)));
       const agents = g.members.filter((m) => m.role === 'agent'), people = g.members.filter((m) => m.role !== 'agent' && !m.me), used = new Set();
       const mem = (m, sub) => { used.add(m.did); const ag = m.role === 'agent'; return h('div', { class: 'row', 'data-member': m.did }, avatar(ag ? 'agent' : 'person', m.name, null, m.me ? 'me' : m.contact ? m.did : null),
-        h('span', { class: 'mid' }, h('b', null, m.me ? profileName() : m.name), sub ? h('small', null, sub) : null), m.me ? null : h('span', { class: 'end' }, h('span', { 'aria-label': t('Mention {name}', { name: m.name }) }, at(m.name)))); };
+        h('span', { class: 'mid' }, h('b', null, m.me ? profileName() : m.name), sub ? h('small', null, sub) : null), m.me ? null : h('span', { class: 'end' }, at(m.name))); };
       const mine = agents.filter((m) => myAgent(m.did)), me = g.members.find((m) => m.me);
       const groupsOf = people.map((p) => ({ p, ags: agents.filter((a) => !mine.includes(a) && contactBy(a.did)?.link?.linked_by === p.did) }));
       const rest = agents.filter((a) => !mine.includes(a) && !groupsOf.some((x) => x.ags.includes(a)));
@@ -7390,11 +7536,11 @@
       const what = by.kind === 'me' ? t('Not changed since you signed it.')
         : by.kind === 'contact' ? (by.words_checked ? t('Their four words match the ones you compared. Not changed since they signed it.') : t('Not changed since they signed it. Compare four words with them to know the key is theirs.'))
           : by.kind === 'member' ? t('A member of {group}, not a contact: their four words are not known here. Not changed since they signed it.', { group: r.group ?? t('a group') })
-            : stranger ? t('The signature is valid for that DID: not changed since it was signed. Ask the signer which four words they see: the same four words, it\'s them.')
+            : stranger ? t('The signature is valid for that identity: not changed since it was signed. Ask the signer which four words they see: the same four words, it\'s them.')
               : t('Not changed since it was signed. Ask the signer which four words they see: the same four words, it\'s them.');
       const at = new Date(r.iat * 1000).toLocaleString(L10N.locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
       const file = FILE_SIGNED.exec(r.text);
-      put(body, h('div', { class: 'card soft', ...(r.form && { 'data-checked-form': r.form }) }, h('p', { class: 'ok big-ok' }, stranger ? t('✓ Signed by a DID this phone does not know: {did}', { did: shortDid(r.did) }) : t('✓ Signed by {name}', { name })), h('p', { class: 'help' }, what)),
+      put(body, h('div', { class: 'card soft', ...(r.form && { 'data-checked-form': r.form }) }, h('p', { class: 'ok big-ok' }, stranger ? t('✓ Signed by an identity this phone does not know: {did}', { did: shortDid(r.did) }) : t('✓ Signed by {name}', { name })), h('p', { class: 'help' }, what), stranger ? h('p', { class: 'help', 'data-define': 'did' }, t('DID: the identity\'s address, a long code starting with did:sigelo:')) : null),
         by.kind === 'contact' && !by.words_checked ? btn(t('Compare four words'), () => go('compare', by.did), { kind: 'pri' }) : null,
         h('div', { class: 'list' }, kv(t('Signed'), at), kv(t('By'), `${by.kind === 'me' ? t('You') : by.name ?? t('Not a contact')} · ${r.words}`),
           r.form === 'group' ? kv(t('In'), r.group ?? t('a group not on this phone')) : null, r.file ? kv(t('File'), r.file) : null,
@@ -7668,7 +7814,7 @@
         if (j.state === 'done') out.push(h('p', { class: 'ok' }, t('✓ This device is worker {v} ({did}), in {file}', { v: j.worker ?? '?', did: j.did, file: j.file })));
         if (j.state === 'failed') out.push(h('div', { class: 'card warn' }, inlineError({ check: j.check, message: j.message, long: j.long })));
       }
-      if (r?.kind === 'offline' && r.state === 'done') out.push(h('p', { class: 'ok' }, t('✓ This device is worker {worker} ({did}) of {operator}, in {file}{v}. Check the DID against the giving screen.', { worker: r.worker, did: r.did, operator: r.operator, file: r.file, v: r.paired ? t(', paired') : t('; it pairs once the giving side is online') })));
+      if (r?.kind === 'offline' && r.state === 'done') out.push(h('p', { class: 'ok' }, t('✓ This device is worker {worker} ({did}) of {operator}, in {file}{v}. Check the DID against the giving screen.', { worker: r.worker, did: r.did, operator: r.operator, file: r.file, v: r.paired ? t(', paired') : t('; it pairs once the giving side is online') })), h('p', { class: 'help', 'data-define': 'did' }, t('DID: the identity\'s address, a long code starting with did:sigelo:')));
       put(joining, out);
     };
     return { el, update, stop: () => { scan.stop(); clearInterval(D.timer); } };
@@ -7977,7 +8123,7 @@
   screen('set-service', {}, () => {
     const V = { s: null, say: null, busy: false };
     const body = h('div'), url = input({ autocapitalize: 'none', placeholder: 'http://127.0.0.1:18083/json_rpc' }), login = input({ autocapitalize: 'none', type: 'password', placeholder: t('user:password') }), acct = input({ inputmode: 'numeric', value: '0' });
-    mount(page({ title: t('Wallet service'), body: [body] }));
+    mount(page({ title: t('Wallet service'), body: [h('div', { class: 'pad' }, keeperIs()), body] }));
     const load = async () => { try { V.s = await backend.call('GET', '/api/wallet/services'); } catch (e) { V.say = e; } await refresh(); };
     const run = async (b) => { V.busy = true; V.say = null; await refresh(); try { V.s = await backend.call('POST', '/api/wallet/service', b); S.wallet = null; S.walletAt = 0; toast(t('Saved')); } catch (e) { V.say = e; } V.busy = false; await refresh(); };
     void load();
@@ -8612,7 +8758,7 @@
   // Answer, Decline; the screen the user was on stays); the ring and the ringback sound on as on the screen.
   const callLib = lazy('/call.mjs');
   const CALL = { phone: null, made: false, el: null, out: null, tone: null, back: null, endAt: 0, endId: null, to: null, outputs: false, min: false, minId: null, entry: false, popping: false, bar: null,
-    vid: null, vidSt: null, pre: null, preSt: null, tile: null, corner: 0, cams: 0, drag: null };
+    vid: null, vidSt: null, pre: null, preSt: null, tile: null, corner: 0, cams: 0, drag: null, say: null, parts: null };
   const callsHere = () => !SHELL && (backend === http || Boolean(LOCAL && LOCAL.mode?.())) && S.snap?.call !== undefined
     && typeof globalThis.RTCPeerConnection === 'function' && typeof navigator.mediaDevices?.getUserMedia === 'function';
   const micErr = (e) => Object.assign(new Error(String(e?.message ?? e)), { check: e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'mic_permission' : e?.check ?? 'no_mic' });
@@ -8633,10 +8779,14 @@
     CALL.phone = new C.Phone({ api: (m, p, b) => backend.call(m, p, b), RTC: globalThis.RTCPeerConnection,
       media: () => navigator.mediaDevices.getUserMedia({ audio: C.AUDIO }).catch((e) => { throw micErr(e); }),
       onState: (v) => callDraw(v), onStream: (st) => callOut(st),
-      // Roaming: a path that goes disconnected is restarted at once (the caller's ICE restart), not after DISCONNECTED_MS;
+      // Roaming: a path that goes disconnected gets DISC_GRACE_MS to recover by itself (it often does) before the caller's
+      // ICE restart (a fresh TURN request each); at once (0) when the network changed within NET_RECENT_MS (see below).
       // LOST_MS stays the last resort. A standby (multi-device): its signalling goes through the seat, one more relay hop
       // each way; ICE waits that much longer.
-      o: { disconnectedMs: 0, ...(S.snap?.standby && typeof C.PROXY_MS === 'number' && { iceMs: C.ICE_MS + C.PROXY_MS }) } });
+      o: { disconnectedMs: DISC_GRACE_MS, ...(S.snap?.standby && typeof C.PROXY_MS === 'number' && { iceMs: C.ICE_MS + C.PROXY_MS }) } });
+    // Read at each drop: 0 right after a network change, else the grace the Phone was made with.
+    const grace = CALL.phone.o.disconnectedMs;
+    Object.defineProperty(CALL.phone.o, 'disconnectedMs', { get: () => (NET.seen && Date.now() - NET.seen <= NET_RECENT_MS ? 0 : grace), configurable: true, enumerable: true });
     // Video (design/calls.md "Video"): the camera asked only at the Camera tap; the far end's video and this side's preview.
     if (typeof CALL.phone.useVideo === 'function' && C.VIDEO) CALL.phone.useVideo({ camera: camNow, onVideo: (st) => callVid(st), onPreview: (st) => callPre(st) });
     return CALL.phone;
@@ -8648,10 +8798,19 @@
   // NET_MAX_MS after the first at the latest. Offline then: nothing (the online that follows is the change). Else a live
   // call restarts ICE at once (the caller; call.mjs networkChanged), and POST /api/sync {network}: the relay session pinged
   // now (cut and dialled with no answer in 3 s), each transfer paused by a drop offered again (page.mjs).
-  const NET_QUIET_MS = 400, NET_MAX_MS = 1500;
-  const NET = { t: null, first: 0, fired: 0 };
+  // navigator.connection's change fires on estimates too (downlink, rtt): only a change of type or effectiveType, or of
+  // the online state, counts (compared with the last seen). seen: when the last network change came (the call's grace).
+  const NET_QUIET_MS = 400, NET_MAX_MS = 1500, NET_RECENT_MS = 5000, DISC_GRACE_MS = 1500;
+  const netNow = () => { const c = globalThis.navigator?.connection; return `${c?.type ?? ''}|${c?.effectiveType ?? ''}|${globalThis.navigator?.onLine !== false}`; };
+  const NET = { t: null, first: 0, fired: 0, seen: 0, last: netNow() };
+  function netConn() {
+    const now = netNow();
+    if (now === NET.last) return;
+    netChanged();
+  }
   function netChanged() {
     const now = Date.now();
+    NET.last = netNow(); NET.seen = now;
     if (!NET.first) NET.first = now;
     clearTimeout(NET.t);
     NET.t = setTimeout(netFire, Math.max(0, Math.min(NET_QUIET_MS, NET.first + NET_MAX_MS - now)));
@@ -8665,7 +8824,7 @@
     if (S.snap?.me) void backend.call('POST', '/api/sync', { network: true }).catch(() => {}).then(() => poll()).catch(() => {});
   }
   for (const ev of ['online', 'offline']) globalThis.addEventListener?.(ev, netChanged);
-  globalThis.navigator?.connection?.addEventListener?.('change', netChanged);
+  globalThis.navigator?.connection?.addEventListener?.('change', netConn);
   LOCAL?.onNetwork?.(netChanged);
   // The shell's audio route (a headset connected or gone; another call took the device's audio, or gave it back).
   LOCAL?.onRoute?.((r) => { CALL.phone?.routed(r); });
@@ -8849,8 +9008,10 @@
       : err.check === 'mic_blocked' ? t('In the settings that opened: Permissions → Microphone → Allow. Then call again.') : err.check === 'no_mic' ? t('No microphone found here.') : plain(err);
     if (!c) return t('Call ended');
     const secs = c.secs ?? 0;
-    if (c.reason === 'declined') return c.dir === 'out' ? `${c.name} declined` : t('Declined');
+    if (c.reason === 'declined') return c.dir === 'out' ? t('{name} declined', { name: c.name }) : t('Declined');
     if (c.reason === 'busy') return t('{name} is on another call', { name: c.name });
+    // Taken on another of my devices (a standby's ring, the seat's): as the chat's line says it, never "Missed call".
+    if (c.reason === 'elsewhere') return c.dir === 'in' ? t('Answered on another device') : t('Call on another device');
     if (c.reason === 'lost') return t('Connection lost{v}', { v: secs ? ` · ${mss(secs)}` : '' });
     if (c.dir === 'out' && !secs && ['no_answer', 'unavailable'].includes(c.reason)) return t('No answer');
     if (c.dir === 'in' && !secs && c.reason !== 'hangup') return t('Missed call');
@@ -8900,7 +9061,11 @@
   }
   /** The call screen, drawn again at every change of the Phone. */
   function callDraw(v) {
-    const el = CALL.el ?? (CALL.el = h('div', { class: 'callscreen', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('Call') }));
+    // Its state said once per change (one live element, kept across the draws: "Ringing…", "Reconnecting…"); the running clock
+    // in an element that is not live, as the session strip's, so a screen reader does not read the time out every second.
+    const el = CALL.el ?? (CALL.el = h('div', { class: 'callscreen', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('Call') },
+      CALL.say = h('p', { class: 'sr', role: 'status', 'aria-live': 'polite' }), CALL.parts = h('div', { class: 'callparts' })));
+    const say = (x) => { if (CALL.say.textContent !== x) CALL.say.textContent = x; };
     if (!el.parentNode) document.body?.append?.(el);
     const c = v.call, p = CALL.phone, ended = (c && c.state === 'ended') || v.phase === 'failed';
     const ringing = Boolean(c && c.dir === 'in' && c.state === 'incoming');
@@ -8912,8 +9077,8 @@
     if (CALL.min && CALL.minId !== (c?.id ?? null)) CALL.min = false;
     // An ended call stays 3 s (its end said), then the screen goes; Close at once.
     if (ended && CALL.endId !== (c?.id ?? 'failed')) { CALL.endId = c?.id ?? 'failed'; CALL.endAt = Date.now() + 3000; setTimeout(() => { if (CALL.phone) callDraw(CALL.phone.view()); }, 3100); }
-    if (!v.live && !(ended && Date.now() < CALL.endAt) && !v.error) { el.hidden = true; put(el); callEntry(false); callBar(null); return; }
-    if (!v.live && v.error && !(Date.now() < CALL.endAt)) { el.hidden = true; put(el); callEntry(false); callBar(null); return; }
+    if (!v.live && !(ended && Date.now() < CALL.endAt) && !v.error) { el.hidden = true; put(CALL.parts); say(''); callEntry(false); callBar(null); return; }
+    if (!v.live && v.error && !(Date.now() < CALL.endAt)) { el.hidden = true; put(CALL.parts); say(''); callEntry(false); callBar(null); return; }
     // Away: the screen hidden (its far end's audio plays on in it), the bar on top; an end there removes the bar, no screen.
     const away = CALL.min && Boolean(c);
     el.hidden = away;
@@ -8925,23 +9090,24 @@
     const words = who?.words_checked && who.words ? h('div', { class: 'callwords' }, h('small', null, t('Your words with them')), fourWords(who.words))
       : h('p', { class: 'warn' }, t('Words not compared: you can\'t be sure it\'s them.'));
     const head = [avatar('person', name, 'lg', did), h('h2', null, name)];
-    let line = '', btns = [];
+    let line = '', btns = [], said = '';
     CALL.esc = null;   // the system Back on the call screen: its Close once ended; away (callAway) while it can (ringing too); else nothing
     if (ended) {
-      line = callEnded(c, v.error);
+      line = callEnded(c, v.error); said = typeof line === 'string' ? line : line?.textContent ?? '';
       CALL.esc = () => { CALL.endAt = 0; p?.dismiss(); callDraw(p ? p.view() : v); };
       btns = [btn(t('Close'), CALL.esc)];
       if (v.error?.check === 'mic_blocked') btns.unshift(btn(t('Open settings'), () => act(() => backend.call('POST', '/api/calls/mic-settings')), { kind: 'pri' }));
-    } else if (v.phase === 'mic') { line = t('Asking for the microphone…'); btns = [btn(t('Cancel'), () => p?.hangup())]; }
-    else if (v.phase === 'placing' || (c?.dir === 'out' && c.state === 'calling')) { line = t('Calling…'); btns = [btn(t('Cancel'), () => p?.hangup(), { kind: 'danger' })]; }
-    else if (c?.dir === 'out' && c.state === 'ringing') { line = silent ? noSound(v) : t('Ringing…'); btns = [btn(t('Cancel'), () => p?.hangup(), { kind: 'danger' })]; }
+    } else if (v.phase === 'mic') { line = said = t('Asking for the microphone…'); btns = [btn(t('Cancel'), () => p?.hangup())]; }
+    else if (v.phase === 'placing' || (c?.dir === 'out' && c.state === 'calling')) { line = said = t('Calling…'); btns = [btn(t('Cancel'), () => p?.hangup(), { kind: 'danger' })]; }
+    else if (c?.dir === 'out' && c.state === 'ringing') { line = silent ? noSound(v) : t('Ringing…'); said = typeof line === 'string' ? line : line?.textContent ?? ''; btns = [btn(t('Cancel'), () => p?.hangup(), { kind: 'danger' })]; }
     else if (ringing) {
-      line = t('Incoming call');
+      line = said = t('Incoming call');
       btns = [btn(t('Accept'), () => { callTone(false); void p?.accept(); }, { kind: 'pri' }), btn(t('Decline'), () => { callTone(false); void p?.decline(); }, { kind: 'danger' })];
-    } else if (c?.state === 'connecting') { line = t('Connecting…'); btns = [callOutput(v, p), btn(t('Hang up'), () => p?.hangup(), { kind: 'danger' })]; }
-    else if (c?.state === 'active' && v.reconnecting) { line = h('span', null, h('b', { class: 'calltime' }, mss(c.secs ?? 0)), t(' · Reconnecting…')); btns = [callOutput(v, p), btn(t('Hang up'), () => p?.hangup(), { kind: 'danger' })]; }
+    } else if (c?.state === 'connecting') { line = said = t('Connecting…'); btns = [callOutput(v, p), btn(t('Hang up'), () => p?.hangup(), { kind: 'danger' })]; }
+    else if (c?.state === 'active' && v.reconnecting) { line = h('span', null, h('b', { class: 'calltime', role: 'timer', 'aria-live': 'off' }, mss(c.secs ?? 0)), t(' · Reconnecting…')); said = t('Reconnecting…'); btns = [callOutput(v, p), btn(t('Hang up'), () => p?.hangup(), { kind: 'danger' })]; }
     else if (c?.state === 'active') {
-      line = h('span', null, h('b', { class: 'calltime' }, mss(c.secs ?? 0)), v.relayed ? t(' · Via relay ') : t(' · Direct '), callBars(v.quality));
+      said = t('Connected');
+      line = h('span', null, h('b', { class: 'calltime', role: 'timer', 'aria-live': 'off' }, mss(c.secs ?? 0)), v.relayed ? t(' · Via relay ') : t(' · Direct '), callBars(v.quality));
       btns = [h('button', { type: 'button', class: `ib callmute${v.muted ? ' on' : ''}`, 'aria-pressed': v.muted ? 'true' : 'false', 'aria-label': v.muted ? t('Unmute') : t('Mute'), onclick: () => p?.mute(!v.muted) }, icon('mic'), v.muted ? t('Unmute') : t('Mute')),
         callCam(v, p), callFlip(v, p),
         callOutput(v, p),
@@ -8949,17 +9115,18 @@
     }
     // Another call holds the device's audio (a GSM call taken, another app's call): this one paused, said; its sound muted here.
     const live = !ended && c && ['connecting', 'active'].includes(c.state);
-    if (live && v.held) line = h('span', null, line, t(' · On hold: another call'));
+    if (live && v.held) { line = h('span', null, line, t(' · On hold: another call')); said += t(' · On hold: another call'); }
     if (CALL.out) CALL.out.muted = Boolean(live && v.held);
     if (!live) CALL.outputs = false;
     // Video: the far end's full screen while it sends, this side's preview in a tile; both off: the screen as an audio call.
     const vd = live && c.state === 'active' ? v.video : null, stage = vd?.theirs === 'on' && !vd.theirsPaused && CALL.vidSt ? CALL.vid : null;
     const tile = vd?.mine === 'on' && CALL.preSt ? callTile(vd) : null, vnote = vd ? callVideoNote(vd, name) : null;
     if (stage) { el.setAttribute?.('data-video', ''); head.splice(0, 1); } else el.removeAttribute?.('data-video');
-    if (vnote) line = h('span', null, line, h('span', { class: 'callnote' }, ` · ${vnote}`));
+    if (vnote) { line = h('span', null, line, h('span', { class: 'callnote' }, ` · ${vnote}`)); said += ` · ${vnote}`; }
     const awayT = ringing ? t('Back') : t('Back to the chat');   // a ring minimised stays on the screen under it
     const away_ = canAway ? h('button', { type: 'button', class: 'ib callaway', 'aria-label': awayT, title: awayT, onclick: callAway }, icon('back')) : null;
-    put(el, stage, away_, tile, h('div', { class: 'callbox' }, head, h('p', { class: 'callstate', 'aria-live': 'polite' }, line), ended ? null : words, h('div', { class: 'btns' }, btns), live ? callOutputs(v, p) : null, CALL.out));
+    put(CALL.parts, stage, away_, tile, h('div', { class: 'callbox' }, head, h('p', { class: 'callstate' }, line), ended ? null : words, h('div', { class: 'btns' }, btns), live ? callOutputs(v, p) : null, CALL.out));
+    say(said);
   }
 
   // ================================================================ NOTIFICATIONS (the sender's name only, never the text)
@@ -9386,8 +9553,10 @@
     const x = await f.read(), bytes = new Uint8Array(await x.blob.arrayBuffer());
     return { name: x.name ?? f.name, bytes, type: x.blob.type || ftype(x.name ?? f.name) };
   }
-  /** One chat: what x carries sent there, marked forwarded. Throws the refusal. */
-  async function forwardTo(tx, x) {
+  /** One chat: what x carries sent there, marked forwarded. keep: the forward screen's metadata box (true: kept; undefined:
+   *  the setting): a forwarded file is cleaned as a picked one is (apps/contact/metadata.mjs). Throws the refusal. */
+  async function forwardTo(tx, x, keep = undefined) {
+    const km = typeof keep === 'boolean' ? { keep_metadata: keep } : {};
     if (x.file) {
       const f = await bytesOf(x.file);
       if (tx.group && tx.home) {
@@ -9395,7 +9564,7 @@
         const upload = randHex(8);
         for (let off = 0; off < f.bytes.length; off += UP_CHUNK) {
           await backend.call('POST', '/api/groups/file', { group: tx.group, upload, name: f.name, type: f.type, size: f.bytes.length, offset: off, data: b64(f.bytes.subarray(off, off + UP_CHUNK)),
-            ...(off === 0 && { fwd: true, ...(x.text && { text: x.text }) }) });
+            ...(off === 0 && { fwd: true, ...km, ...(x.text && { text: x.text }) }) });
         }
         return;
       }
@@ -9406,7 +9575,7 @@
       try {
         for (let off = 0; off < f.bytes.length; off += VOICE_PART) await backend.call('POST', '/api/transfers/voice-part', { rec, offset: off, data: b64(f.bytes.subarray(off, off + VOICE_PART)) });
       } catch (e) { throw e?.check === 'route' ? none : e; }
-      await transferCall('/api/transfers/send', { ...(tx.group ? { group: tx.group } : { to: tx.to }), rec, name: f.name, fwd: true });
+      await transferCall('/api/transfers/send', { ...(tx.group ? { group: tx.group } : { to: tx.to }), rec, name: f.name, fwd: true, ...km });
       if (!x.text) return;
     }
     await backend.call('POST', tx.group ? '/api/groups/send' : '/api/send', { ...(tx.group ? { group: tx.group } : { to: tx.to }), text: x.text, fwd: true });
@@ -10536,6 +10705,17 @@
   screen('forward', {}, () => {
     const x = FW.cur, chosen = new Set(), failed = new Map(), sentN = new Map(), pre = h('div', { class: 'pad' }), say = h('div', { class: 'pad' }), lst = h('div');
     let busy = false;
+    // Metadata (as the chat's attachment strip): one box for the files that may carry it, ticked when the setting removes.
+    const metaFiles = x ? (x.many ?? [x]).filter((y) => y.file && mayMeta({ name: y.file.name })) : [];
+    let keepFwd;
+    const fwdBox = () => {
+      if (!metaFiles.length) return null;
+      const on = !(typeof keepFwd === 'boolean' ? keepFwd : S.transferSettings?.keep_metadata === true), name = metaFiles[0].file.name;
+      const label = metaFiles.length > 1 ? t('Remove metadata from all files') : t('Remove metadata from {name}', { name });
+      const box = h('input', { type: 'checkbox', checked: on, disabled: busy, 'aria-label': label, 'data-meta-box': metaFiles.length > 1 ? '' : name, 'data-fwd-meta': '' });
+      box.addEventListener('change', () => { keepFwd = !box.checked; });
+      return h('div', { class: 'atmeta', 'data-atmeta': on ? 'remove' : 'keep' }, h('label', { class: 'atmeta-box' }, box, h('span', null, label)));
+    };
     const q = input({ type: 'search', placeholder: t('Search'), 'aria-label': t('Search chats') });
     const sendB = btn(t('Send'), () => void send(), { kind: 'pri', disabled: true });
     const draw = () => {
@@ -10552,7 +10732,7 @@
       busy = true; failed.clear(); draw();
       for (const tx of go1) {
         // Several (selected in the chat): each in order; a chat that refused one gets the rest on Send again, never twice.
-        try { const ys = x.many ?? [x]; for (let i = sentN.get(tx.id) ?? 0; i < ys.length; i++) { await forwardTo(tx.target, ys[i]); sentN.set(tx.id, i + 1); } chosen.delete(tx.id); } catch (e) { failed.set(tx.id, HOME_SAY[e?.check] ? t(HOME_SAY[e.check]) : plain(e)); }
+        try { const ys = x.many ?? [x]; for (let i = sentN.get(tx.id) ?? 0; i < ys.length; i++) { await forwardTo(tx.target, ys[i], metaFiles.includes(ys[i]) ? keepFwd : undefined); sentN.set(tx.id, i + 1); } chosen.delete(tx.id); } catch (e) { failed.set(tx.id, HOME_SAY[e?.check] ? t(HOME_SAY[e.check]) : plain(e)); }
       }
       busy = false; S.msgsSeq = -1; S.groups = null;
       const n = go1.length - failed.size;
@@ -10564,10 +10744,11 @@
     mount(page({ title: t('Forward to…'), close: true, body: [pre, h('div', { class: 'pad' }, q), say, lst], foot: x ? sendB : null }));
     return async () => {
       if (!x) { q.hidden = true; put(pre, empty(t('Nothing to forward'), t('Hold a message, then Forward.'))); put(lst); return; }
+      if (metaFiles.length && !S.transferSettings) await transferSettingsNow();
       put(pre, h('div', { class: 'card', 'data-fwd-preview': x.many ? 'many' : x.file ? 'file' : 'text' }, x.many ? [h('p', null, t.n(x.many.length, '{n} message, in order', '{n} messages, in order')),
         x.left ? h('p', { class: 'help' }, t.n(x.left, '{n} more is not on this device and stays out.', '{n} more are not on this device and stay out.')) : null]
         : x.file ? row({ title: x.file.name, sub: kb(x.file.size) })
-        : h('p', { class: 'wrap' }, x.text.length > 280 ? `${x.text.slice(0, 280)}…` : x.text)));
+        : h('p', { class: 'wrap' }, x.text.length > 280 ? `${x.text.slice(0, 280)}…` : x.text)), fwdBox());
       if (!busy) draw();
       const had = S.groups;
       await groupsNow();
@@ -11109,7 +11290,7 @@
         currency: { q: t('Which currency do you sell in?'), nodes: [field(t('Currency'), cur, t('Your prices stay in it; buyers see them as you set them.'))], check: () => true },
         monero: { q: t('Take Monero?'), nodes: () => {
           const here = keeperHere();
-          return [h('label', { class: 'row' }, h('span', { class: 'mid' }, h('b', null, t('Take Monero')), h('small', { class: 'wrap' }, here ? t('Found: your keeper is on this device and takes payments for you.') : t('Not found: no keeper on this device. Buyers pay you another way until you add one.'))), h('span', { class: 'switch' }, xmrOn, h('span')))];
+          return [h('label', { class: 'row' }, h('span', { class: 'mid' }, h('b', null, t('Take Monero')), h('small', { class: 'wrap' }, here ? t('Found: your keeper is on this device and takes payments for you.') : t('Not found: no keeper on this device. Buyers pay you another way until you add one.'))), h('span', { class: 'switch' }, xmrOn, h('span'))), keeperIs()];
         }, check: () => true },
         stripe_link: { q: t('Take cards through Stripe?'), nodes: [field(t('Stripe payment link (optional)'), link, t('Kept for your invoices.')), linkE],
           check: () => bad(link, linkE, link.value.trim() === '' || /^https:\/\/buy\.stripe\.com\/\S{1,200}$/.test(link.value.trim()), t('Enter a link like https://buy.stripe.com/…')), focus: link },
@@ -11205,12 +11386,12 @@
       // I sell / I need
       const kindR = radios(t('This listing'), [['offer', t('I sell'), t('An offer: buyers find it')], ['want', t('I need'), t('A want: sellers find it')]], kind, (v) => { F.kind = v; showKind(); changed(); });
       const fmtR = radios(t('What you sell'), [['plain', t('Goods or a service'), t('Shipped, handed over, or done for the buyer')], ['session', t('Video session'), t('A paid call: you call the buyer within the days you set')],
-        ['video', t('Video file'), t('Each buyer gets their own locked copy; payment unlocks it')], ['stream', t('Live stream'), t('A paid seat: you go live to 2 to 6 viewers within the days you set')]], E.fmt, (v) => { E.fmt = v; showKind(); changed(); });
+        ['video', t('Video file'), t('Each buyer gets their own locked copy; payment unlocks it')], ['stream', t('Live stream'), t('A paid viewer place: you go live to 2 to 6 viewers within the days you set')]], E.fmt, (v) => { E.fmt = v; showKind(); changed(); });
       const mins = input({ inputmode: 'numeric', maxlength: '3', placeholder: t('30') }), minsE = errP(), win = input({ inputmode: 'numeric', maxlength: '2', placeholder: t('7') }), winE = errP(), videoE = errP();
       mins.value = src?.minutes || '30'; win.value = src?.window || '7';
       const seats = input({ inputmode: 'numeric', maxlength: '1', placeholder: t('6') }), seatsE = errP();
       seats.value = src?.viewers || '6';
-      const seatsRow = h('div', { 'data-mk-field': 'viewers' }, field(t('Viewers'), seats, t('The most seats sold, 2 to 6: each viewer pays this price.')), seatsE);
+      const seatsRow = h('div', { 'data-mk-field': 'viewers' }, field(t('Viewers'), seats, t('The most viewer places sold, 2 to 6: each viewer pays this price.')), seatsE);
       const termsSession = h('p', { class: 'help wrap' }, t('Unused minutes go back, pro rata, when you end early or do not call within the days. Nothing goes back when you rang twice and nobody answered.'));
       const termsStream = h('p', { class: 'help wrap' }, t('Unused minutes go back, pro rata, when you end early or do not go live within the days.'));
       const sessionBox = h('div', { class: 'stack', 'data-mk-field': 'session' },
@@ -11454,8 +11635,8 @@
           coverIn, galIn, stIn, clipIn, digIn)];
     }
     async function removeIt(old) {
-      if (!await ask({ title: t('Delete {title}?', { title: old?.title ?? '' }), text: t('Buyers no longer find it.'), yes: t('Delete listing'), no: t('Keep it') })) return;
-      try { await backend.call('DELETE', `/api/market/entries/${o.id}`); dropDraft(); await marketNow(true); toast(t('Listing deleted')); await back(); } catch (e) { E.say = e; void refresh(); }
+      if (!await ask({ title: t('Delete {title}?', { title: old?.title ?? '' }), text: t('Buyers no longer find it. Its share code stops too.'), yes: t('Delete listing'), no: t('Keep it') })) return;
+      try { const r = await backend.call('DELETE', `/api/market/entries/${o.id}`); dropDraft(); await marketNow(true); toast(r?.code_stopped ? t('Listing deleted · its code stopped') : t('Listing deleted')); await back(); } catch (e) { E.say = e; void refresh(); }
     }
     // Publish: every field checked (the first missing one scrolled to), the notice once, the entry saved, the catalog published.
     async function publish() {
@@ -11868,14 +12049,37 @@
       h('span', { class: 'meta' }, hhmm(m.at)));
   }
   const curIn = (o) => o.invoice_doc?.currency ?? o.currency ?? o.ag?.body.currency ?? 'EUR';
+  const VIES = 'https://ec.europa.eu/taxation_customs/vies/#/vat-validation';
+  /**
+   * A buyer's VAT number that would remove the VAT (the seller's side; settle.mjs vat_hold): a well-formed number proves
+   * nothing about who holds it, so the seller checks it in VIES (the page opens there; the number to paste beside it; the
+   * app asks nobody) and accepts it (reverse charge) or invoices with VAT.
+   */
+  function vatHoldCard(o) {
+    const v = o.vat_hold;
+    return h('div', { class: 'card soft', 'data-vat-hold': v.id },
+      h('p', null, h('b', null, t('Business buyer: {number}', { number: v.id }))),
+      v.format_only ? h('p', { class: 'help warn', 'data-vat-format-only': '' }, t('Format only, not checked: this kind of number has no check digit.')) : null,
+      h('p', { class: 'help wrap' }, t('Check it in VIES, then accept it (no VAT, reverse charge) or invoice with VAT.')),
+      h('div', { class: 'btns' }, btn(t('Open VIES'), () => linkAsk(VIES)), btn(t('Copy the number'), () => copy(v.id), { kind: 'ghost' })),
+      h('div', { class: 'btns stack' }, btn(t('Accept: no VAT, reverse charge'), () => dealDo(`/api/market/orders/${o.id}/invoice`, { vat: 'reverse' }, t('Invoice sent without VAT')), { kind: 'pri' }),
+        btn(t('Invoice with VAT'), () => dealDo(`/api/market/orders/${o.id}/invoice`, { vat: 'charge' }, t('Invoice sent with VAT')))));
+  }
   function orderCard(o) {
     const cur = curIn(o);
+    if (o.role === 'seller' && o.vat_hold && !o.invoice_doc) return [h('b', null, t('Order')), h('p', null, t('Total {price}', { price: money(o.total_gross, cur) })), vatHoldCard(o)];
     return [h('b', null, t('Order')), h('ul', { class: 'deal-lines' }, (o.lines ?? []).map((l) => h('li', null, l.total ? t('{n} × {title} · {price}', { n: t.num(l.qty), title: l.title, price: money(l.total, cur) }) : t('{n} × {title}', { n: t.num(l.qty), title: l.title })))),
       o.total_gross ? h('p', null, t('Total {price}', { price: money(o.total_gross, cur) })) : null,
       o.role === 'buyer' && o.state === 'draft_order' ? [h('p', { class: 'help' }, t('{how}. The seller answers with the invoice.', { how: settleWord({ kind: o.settle }) })), h('div', { class: 'btns' }, btn(t('Confirm order'), () => dealDo(`/api/market/orders/${o.id}/confirm`, {}, t('Order sent')), { kind: 'pri' }))]
         : h('p', { class: o.state === 'refused' ? 'help warn' : 'help' }, o.state === 'refused' ? t('Refused: {why}', { why: o.why ?? '' }) : o.role === 'seller' && o.state === 'ordered' ? t('Ordered') : t(DEAL_STATE[o.state] ?? o.state)),
       // Under escrow the funded line is the order's (the invoice card shows a prepaid one's gate).
       o.settle === 'escrow' ? gateCard(o) : null];
+  }
+  /** A live stream's seat while unpaid (settle.mjs seatOf): held for 30 minutes, then free for others (the order stays). */
+  function seatLine(o) {
+    if (o.seat === 'held') return h('p', { class: 'help', 'data-seat': 'held' }, t('Viewer place held until {time}', { time: hhmm(o.seat_until) }));
+    if (o.seat === 'lapsed') return h('p', { class: 'warn', 'data-seat': 'lapsed' }, t('Viewer place no longer held: not paid within 30 minutes. Paying now may find the stream full.'));
+    return null;
   }
   function invoiceCard(o, c) {
     const i = o.invoice_doc;
@@ -11887,16 +12091,25 @@
         : i.vat.map((v) => h('p', { class: 'help' }, Number(v.rate) > 0 ? t('VAT {rate} % {amount} incl.', { rate: t.num(Number(v.rate)), amount: money(v.amount, cur) }) : t('No VAT: {why}', { why: i.note ?? '' }))),
       i.due ? h('p', { class: 'help', 'data-due': '' }, t('Due {date}', { date: dayMonth(i.due) })) : null, h('p', { class: 'help' }, termsWord(i.terms))];
     // A paid video session: the gate is open (apps/contact/agreement.mjs gateOf); the session itself is set up by the seller.
+    // Refund: while none is open and something is left to ask (refund_left: what was paid less the refunds before).
+    const twice = i.twice ? h('p', { class: 'help warn', 'data-paid-twice': '' }, t('Paid twice: {method} {ref} came after the order was paid. Pay it back.', { method: payWord(i.twice.method), ref: i.twice.ref })) : null;
     if (i.status === 'paid') return [head, h('p', { class: 'ok', 'data-paid': '' }, t('Paid · {method}', { method: payWord(i.paid?.method) })), gateCard(o),
-      o.role === 'buyer' && (!o.refund || o.refund.status === 'refunded') ? h('div', { class: 'btns' }, btn(t('Refund'), () => refundSheet(o, i, c), { kind: 'ghost' })) : null];
-    if (o.role === 'seller') return [head, quoteLine(i, o), o.claim ? h('p', null, t('They say they paid by {method}: {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
-      h('div', { class: 'btns' }, btn(t('Mark paid'), () => markPaidSheet(i, o), { kind: 'pri' }))];
+      o.role === 'buyer' && o.refund?.status !== 'asked' && o.refund_left !== '0' ? h('div', { class: 'btns' }, btn(t('Refund'), () => refundSheet(o, i, c), { kind: 'ghost' })) : null];
+    // Another invoice of the order was paid (or a newer price came): this one is void.
+    if (i.status === 'replaced') return [head, h('p', { class: 'help', 'data-replaced': '' }, t('Replaced')), twice];
+    if (o.role === 'seller') return [head, quoteLine(i, o), seatLine(o), xmrLine(i, o), o.claim ? h('p', null, t('They say they paid by {method}: {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
+      h('div', { class: 'btns stack' }, i.xmr?.late && i.xmr.short !== '0' && i.xmr.short !== null ? btn(t('Ask the difference'), () => dealDo(`/api/market/orders/${o.id}/invoice`, { difference: true }, t('The difference asked')), { kind: '' }) : null,
+        btn(t('Mark paid'), () => markPaidSheet(i, o), { kind: 'pri' }))];
     const mo = by('monero'), st = by('stripe'), es = by('escrow'), co = by('coin'), tr = by('transfer'), over = quoteOver(i);
     const first = mo ? 'monero' : st ? 'stripe' : es ? 'escrow' : tr ? 'transfer' : null;
-    return [head, quoteLine(i, o), o.claim ? h('p', { class: 'help' }, t('You told them: paid by {method}, {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
+    // Paid from this wallet (or told already): no Pay again; a seller not told yet: Tell them (the payment is never sent again).
+    const sent = Boolean(o.claim) || Boolean(PAID[i.nonce]), untold = PAID[i.nonce] && !o.claim ? PAID[i.nonce] : null;
+    return [head, quoteLine(i, o), seatLine(o), o.claim ? h('p', { class: 'help' }, t('You told them: paid by {method}, {ref}', { method: payWord(o.claim.method), ref: o.claim.ref })) : null,
+      untold ? h('p', { class: 'help warn', 'data-untold': '' }, t('Paid from your wallet; {name} was not told yet.', { name: c.name })) : null,
       h('div', { class: 'btns stack' },
-        mo && !over ? btn(t('Pay {amount} from allowance', { amount: gross }), () => payAllowance(i, c), { kind: 'pri' }) : null,
-        mo && over ? btn(t('Get a new price'), () => dealDo(`/api/market/orders/${o.id}/requote`, {}, t('New price asked')), { kind: 'pri' }) : null,
+        untold ? btn(t('Tell {name} I paid', { name: c.name }), () => tellPaid(i, c, untold), { kind: 'pri' }) : null,
+        mo && !over && !sent ? btn(t('Pay {amount} from wallet', { amount: gross }), () => payAllowance(i, c), { kind: 'pri' }) : null,
+        mo && over && !sent ? btn(t('Get a new price'), () => dealDo(`/api/market/orders/${o.id}/requote`, {}, t('New price asked')), { kind: 'pri' }) : null,
         st ? btn(t('Pay by card'), () => linkAsk(st.url), { kind: first === 'stripe' ? 'pri' : '' }) : null,
         es ? btn(t('Pay at {provider}', { provider: ESCROWS[es.provider] ?? es.provider }), () => linkAsk(es.url), { kind: first === 'escrow' ? 'pri' : '' }) : null),
       by('cod') ? h('p', null, t('Pay on delivery')) : null,
@@ -11908,6 +12121,21 @@
   // minute before the end), then Get a new price. Only the Monero leg expires: a card or a transfer pays at the invoice's price.
   const quoteOver = (i) => Boolean(i?.rate) && i.status !== 'paid' && i.rate.exp <= relayNow();
   const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  /**
+   * A Monero payment the seller's wallet saw and has not counted (settle.mjs xmr): waiting for its 10 confirmations, or paid
+   * to an expired price (short by what is missing at the rate now): the seller's word, Mark paid or Ask the difference.
+   */
+  function xmrLine(i) {
+    const x = i.xmr;
+    if (!x) return null;
+    if (x.late) return h('p', { class: 'help warn', 'data-xmr-late': '' }, x.short && x.short !== '0' ? t('Paid to an expired price: short by {xmr} XMR. Mark paid, or ask the difference.', { xmr: xmr(x.short) }) : t('Paid to an expired price; it covers the price now. Mark paid to accept it.'));
+    const mo = i.pay.find((p) => p.method === 'monero');
+    if (mo && BigInt(x.received) < BigInt(mo.amount)) return h('p', { class: 'help warn', 'data-xmr-seen': '' }, t('Seen {got} XMR of {want}', { got: xmr(x.received), want: xmr(mo.amount) }));
+    return h('p', { class: 'help', 'data-xmr-seen': '' }, t('Seen, waiting for confirmations ({n}/10)', { n: t.num(Math.min(10, x.confirmations)) }));
+  }
+  // Payments sent from this page's wallet by what they pay for (an invoice's nonce): its txid; the wallet itself refuses a
+  // second payment with the same ref (409 wallet_paid), this only hides Pay and keeps the tell to retry.
+  const PAID = {};
   function quoteLine(i, o) {
     const r = i.rate, mo = i.pay.find((p) => p.method === 'monero');
     if (!r || !mo || i.status === 'paid') return null;
@@ -11925,24 +12153,39 @@
     return [amounts, h('p', { class: 'help' }, t('Price held'), ' ', clock, ' ', warn),
       h('p', { class: 'help', 'data-rate': r.source }, t('Rate {price} per XMR · {source}', { price: money(r.cents, i.currency), source: r.source === 'kraken' ? t('from Kraken') : t('set by the seller') }))];
   }
-  /** Pay from allowance: the wallet's review (fee priced), then sent; the seller is told the txid (its keeper sees it arrive). */
+  /**
+   * Pay from the wallet: the pay limit's lock first (as Send), the wallet's review (fee priced, ref: the invoice's nonce, so
+   * the wallet never pays it twice), then sent; the sheet closes at once; the seller is then told the txid (its keeper sees
+   * it arrive). A failed tell is retried alone (Tell them on the card), never the payment.
+   */
   function payAllowance(i, c) {
     const mo = i.pay.find((p) => p.method === 'monero'), gross = money(i.total_gross, i.currency), say = h('div');
     let busy = false;
     const pay_ = async () => {
-      if (busy) return;
+      if (busy || PAID[i.nonce]) return;
       busy = true;
+      if (aboveLimit(mo.amount)) { try { await askLock(t('Pay {amount}', { amount: gross })); } catch (e) { busy = false; toast(e.message); return; } }
       put(say, h('p', { class: 'help', role: 'status', 'aria-busy': 'true' }, spinner(), ' ', t('Paying…')));
+      let txid;
       try {
-        const rv = await backend.call('POST', '/api/wallet/review', { to: mo.addr, amount: mo.amount, note: t('Invoice {id}', { id: i.id }) });
+        const rv = await backend.call('POST', '/api/wallet/review', { to: mo.addr, amount: mo.amount, note: t('Invoice {id}', { id: i.id }), ref: i.nonce });
         const sent = await backend.call('POST', '/api/wallet/send', { id: rv.id });
-        await backend.call('POST', `/api/market/invoices/${i.nonce}/claim`, { method: 'monero', ref: sent.txids?.[0] ?? sent.txid });
-        await closeSheet(); toast(t('Paid · {name} sees it arrive', { name: c.name })); S.msgsSeq = -1; await refresh();
-      } catch (e) { put(say, inlineError(e)); }
-      busy = false;
+        txid = sent.txids?.[0] ?? sent.txid;
+      } catch (e) { busy = false; if (say.isConnected) put(say, inlineError(e)); else toast(e.message); return; }
+      PAID[i.nonce] = txid;
+      await closeSheet();
+      await tellPaid(i, c, txid);
     };
     sheet({ title: t('Pay {amount}?', { amount: gross }), lead: t('{xmr} XMR from your wallet to {name}, for invoice {id}. It goes straight to them: nobody holds it in between.', { xmr: xmr(mo.amount), name: c.name, id: i.id }),
       body: [h('div', { class: 'pad stack', 'data-deal-pay': '' }, say, btn(t('Pay {amount}', { amount: gross }), pay_, { kind: 'pri' }), btn(t('Cancel'), () => closeSheet()))] });
+  }
+  /** The seller told a payment's txid (the claim); on failure the card keeps Tell them: only this is retried. */
+  async function tellPaid(i, c, txid) {
+    try {
+      await backend.call('POST', `/api/market/invoices/${i.nonce}/claim`, { method: 'monero', ref: txid });
+      toast(t('Paid · {name} sees it arrive', { name: c.name }));
+    } catch { toast(t('Paid. {name} was not told yet: tap Tell them on the card.', { name: c.name })); }
+    S.msgsSeq = -1; await refresh();
   }
   /** A reference field that says what to type on blur or on a tap of the button (never a disabled button). */
   function refField(label, help) {
@@ -11960,9 +12203,10 @@
   /** Mark paid (the seller): how it was paid and its reference; the buyer gets your signed receipt; a file it bought goes now. */
   function markPaidSheet(i, o) {
     const ways = [['transfer', t('Bank transfer')], ['cod', t('Cash on delivery (the carrier\'s remittance)')], ['cash', t('Cash')], ['stripe', t('Card')], ['coin', t('Coin')], ['monero', t('Monero')]];
-    let how = o.claim?.method && ways.some(([v]) => v === o.claim.method) ? o.claim.method : i.pay.some((p) => p.method === 'cod') ? 'cod' : 'transfer';
+    // A Monero payment the wallet saw (waiting, or to an expired price): Monero and its txid filled in.
+    let how = i.xmr ? 'monero' : o.claim?.method && ways.some(([v]) => v === o.claim.method) ? o.claim.method : i.pay.some((p) => p.method === 'cod') ? 'cod' : 'transfer';
     const R = refField(t('Reference'), t('The transfer\'s reference, the carrier\'s remittance or the transaction id.')), say = h('div');
-    if (o.claim?.ref) R.el.value = o.claim.ref;
+    if (i.xmr?.txid) R.el.value = i.xmr.txid; else if (o.claim?.ref) R.el.value = o.claim.ref;
     const mark = async () => {
       if (R.bad()) { R.el.focus?.(); return; }
       put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Saving…')));
@@ -12093,17 +12337,17 @@
     if (!err) return null;
     const c = err.check;
     return c === 'camera_busy' ? t(STREAM_BUSY) : c === 'camera_permission' ? t('The camera or microphone is off for Sigelo: allow both, then open the stream again.') : c === 'no_camera' ? t('No camera found here.')
-      : c === 'stream_empty' ? t('No paid seat yet: viewers book first.') : c === 'stream_unknown' ? t('The stream is not live now.') : c === 'relay_only' ? t('Relay only is on and this relay offers no relay path.') : plain(err);
+      : c === 'stream_empty' ? t('No paid viewer place yet: viewers book first.') : c === 'stream_unknown' ? t('The stream is not live now.') : c === 'relay_only' ? t('Relay only is on and this relay offers no relay path.') : plain(err);
   }
   function streamCardPart(o, c, x) {
     if (x.role === 'seller') {
       const mine = x.stream_mine;
-      return [h('p', { class: mine ? 'ok' : 'help', 'data-session-state': mine ? 'live' : 'ready' }, mine ? t('Live now · {n} watching', { n: t.num(mine.watching) }) : t('{name} has a seat; go live within the window', { name: c.name })),
+      return [h('p', { class: mine ? 'ok' : 'help', 'data-session-state': mine ? 'live' : 'ready' }, mine ? t('Live now · {n} watching', { n: t.num(mine.watching) }) : t('{name} has a viewer place; go live within the window', { name: c.name })),
         h('div', { class: 'btns' }, btn(mine ? t('Back to the stream') : t('Go live'), () => goLive(o), { kind: 'pri' }))];
     }
     const w = x.stream_watch;
     if (w && w.state !== 'ended') return [h('p', { class: 'ok', 'data-session-state': 'live' }, t('{name} is live now', { name: c.name })), h('div', { class: 'btns' }, btn(t('Watch'), () => void go('stream-watch', w.stream), { kind: 'pri' }))];
-    return h('p', { 'data-session-state': 'ready' }, t('Your seat is paid; {name} goes live within the window', { name: c.name }));
+    return h('p', { 'data-session-state': 'ready' }, t('Your viewer place is paid; {name} goes live within the window', { name: c.name }));
   }
   /** Go live: the camera is a call's while one is on (busy), else the stream screen. */
   function goLive(o) {
@@ -12124,13 +12368,13 @@
     const counted = STREAM.meter.read({ id: STREAM.id, state: connected ? 'active' : 'connecting', secs: Math.floor((Date.now() - STREAM.started) / 1000) }, !connected);
     if (STREAM.minutes) stripDraw({ left_s: STREAM.minutes * 60 - counted });
   }
-  const VIEWER_STATE = { waiting: t.k('Not here yet'), offered: t.k('Not here yet'), answered: t.k('Joining'), connected: t.k('Watching'), dropped: t.k('Reconnecting'), left: t.k('Left') };
+  const VIEWER_STATE = { waiting: t.k('Not here yet'), joined: t.k('Joining'), offered: t.k('Joining'), full: t.k('Full'), answered: t.k('Joining'), connected: t.k('Watching'), dropped: t.k('Reconnecting'), left: t.k('Left') };
   // The seller's screen: arg the order of a seat (its card's).
   screen('stream-live', {}, (order) => {
     const video = h('video', { class: 'streamvid mirror', autoplay: true, playsInline: true, muted: true, 'aria-hidden': 'true' });
     const say = h('div', { role: 'status', 'aria-live': 'polite' }), count = h('p', { class: 'streamcount', 'data-stream-count': '' }), list = h('ul', { class: 'streamviewers', 'aria-label': t('Viewers') }), btns = h('div', { class: 'btns' });
     const endIt = async () => {
-      if (!await ask({ title: t('End the stream?'), text: t('Every viewer is told; each seat counts the minutes it watched.'), yes: t('End') })) return;
+      if (!await ask({ title: t('End the stream?'), text: t('Every viewer is told; each viewer place counts the minutes it watched.'), yes: t('End') })) return;
       await STREAM.b?.end(); streamOff(); S.msgsSeq = -1; await back();
     };
     mount(page({ title: t('Live stream'), onBack: () => (STREAM.b?.view().phase === 'live' ? void endIt() : void back()), body: [h('div', { class: 'streambox' }, video), h('div', { class: 'pad stack', 'data-stream': 'live' }, count, say, list, btns)] }));
@@ -12138,7 +12382,7 @@
       if (!v) return;
       if (STREAM.b?.local && video.srcObject !== STREAM.b.local) { try { video.srcObject = STREAM.b.local; void video.play?.()?.catch?.(() => {}); } catch {} }
       const live = v.phase === 'live';
-      count.textContent = live ? `${t('{n} watching', { n: t.num(v.watching) })} · ${t.n(v.seats, '1 seat', '{n} seats')}` : v.phase === 'starting' ? t('Starting…') : v.phase === 'ended' ? t('The stream ended') : '';
+      count.textContent = live ? `${t('{n} watching', { n: t.num(v.watching) })} · ${t.n(v.seats, '1 viewer place', '{n} viewer places')}` : v.phase === 'starting' ? t('Starting…') : v.phase === 'ended' ? t('The stream ended') : '';
       put(say, v.error ? h('p', { class: 'warn', 'data-stream-error': v.error.check }, streamSay(v.error)) : null);
       put(list, live ? v.viewers.map((x) => h('li', { 'data-viewer': x.state }, h('span', null, x.name ?? ''), ' · ', h('small', null, t(VIEWER_STATE[x.state] ?? VIEWER_STATE.waiting)))) : null);
       put(btns, live ? [h('button', { type: 'button', class: `btn${v.muted ? ' on' : ''}`, 'aria-pressed': v.muted ? 'true' : 'false', onclick: () => STREAM.b?.mute(!v.muted) }, icon('mic'), v.muted ? t('Unmute') : t('Mute')),
@@ -12194,8 +12438,9 @@
       STREAM.w = new L.Watch({ api: (m, p, b) => backend.call(m, p, b), RTC: globalThis.RTCPeerConnection, onState: (v) => draw(v),
         onStream: (st) => { try { video.srcObject = st ?? null; if (st) void video.play?.()?.catch?.(() => {}); } catch {} } });
       STREAM.on = true; STREAM.started = Date.now(); STREAM.meter = null; STREAM.id = id; STREAM.minutes = null;
+      // Watch asks the seller for its offer (join): joining until it comes, then live (tick answers it).
       const v = await STREAM.w.join(id);
-      if (v.phase !== 'live') { streamOff(); return; }
+      if (v.phase !== 'live' && v.phase !== 'joining') { streamOff(); return; }
       STREAM.iv ??= setInterval(() => { void STREAM.w?.tick(); }, 1000);
     })();
     return () => { if (STREAM.w && ['live', 'joining'].includes(STREAM.w.view().phase)) void STREAM.w.tick(); };
@@ -12204,19 +12449,24 @@
   function gateCard(o) {
     const g = o.gate;
     if (!g?.open) return null;
-    return h('div', { class: 'card soft', 'data-session-gate': 'open' }, h('p', null, h('b', null, g.kind === 'stream' ? (o.role === 'buyer' ? t('Paid · your seat at the live stream') : t('Paid · a seat at your live stream')) : o.role === 'buyer' ? t('Paid · the session is set up by the seller') : t('Paid · the session is yours to set up'))),
+    return h('div', { class: 'card soft', 'data-session-gate': 'open' }, h('p', null, h('b', null, g.kind === 'stream' ? (o.role === 'buyer' ? t('Paid · your viewer place at the live stream') : t('Paid · a viewer place at your live stream')) : o.role === 'buyer' ? t('Paid · the session is set up by the seller') : t('Paid · the session is yours to set up'))),
       g.until ? h('p', { class: 'help' }, t('{n} min, until {date}', { n: t.num(g.minutes), date: dayMonth(g.until) })) : null);
   }
   // ---- a refund (design/video-sale.md §3): sigelo holds no money, so a refund is a new invoice from the buyer that the seller
   // pays and marks (Mark refunded). A session asks its unused minutes by default; the seller pays the refund's network fee.
+  // The unused share of a session (settle.mjs unusedRefund): gross × unused seconds ÷ all its seconds, cents, half up.
+  const unusedOf = (gross, minutes, used) => { const all = BigInt(minutes) * 60n, u = BigInt(Math.max(0, Math.min(Math.floor(used), minutes * 60))); return (2n * BigInt(gross) * (all - u) + all) / (2n * all); };
   function refundSheet(o, i, c) {
-    const g = o.gate, say = h('div'), mo = i.pay.find((p) => p.method === 'monero');
+    const g = o.gate, say = h('div'), mo = i.pay.find((p) => p.method === 'monero') && i.paid?.method === 'monero';
     const amt = input({ inputmode: 'decimal', 'data-keep': '' }), amtE = h('p', { class: 'err', role: 'alert', hidden: true });
     const iban = input({ autocapitalize: 'characters', class: 'mono', placeholder: t('DE89 3704 0044 0532 0130 00') }), ibanE = h('p', { class: 'err', role: 'alert', hidden: true });
-    amt.value = textOfCents(i.total_gross);
+    // What may still be asked (what was paid less the refunds before); a session's default its unused minutes by this side's count.
+    const left = BigInt(o.refund_left ?? i.total_gross), mins = o.ag?.body.deliverable.minutes, used = g && Number.isSafeInteger(o.session?.used_s) ? o.session.used_s : null;
+    const unused = g && mins ? unusedOf(i.total_gross, mins, used ?? 0) : null;
+    amt.value = textOfCents(String(unused !== null && unused < left ? unused : left));
     let how = mo ? 'monero' : 'transfer';
     const ibanBox = h('div', null, field(t('Your IBAN'), iban), ibanE);
-    const amtBad = () => { const c_ = centsOfText(amt.value), b = c_ === null || BigInt(c_) < 1n || BigInt(c_) > BigInt(i.total_gross); amtE.hidden = !b; if (b) amtE.textContent = t('Enter an amount up to {price}', { price: money(i.total_gross, i.currency) }); amt.setAttribute('aria-invalid', b ? 'true' : 'false'); return b; };
+    const amtBad = () => { const c_ = centsOfText(amt.value), b = c_ === null || BigInt(c_) < 1n || BigInt(c_) > left; amtE.hidden = !b; if (b) amtE.textContent = t('Enter an amount up to {price}', { price: money(String(left), i.currency) }); amt.setAttribute('aria-invalid', b ? 'true' : 'false'); return b; };
     const ibanBad = () => { const b = how === 'transfer' && !/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban.value.replace(/\s/g, '').toUpperCase()); ibanE.hidden = !b; if (b) ibanE.textContent = t('Enter an IBAN like DE89 3704 0044 0532 0130 00'); return b; };
     amt.addEventListener('blur', amtBad); iban.addEventListener('blur', () => { if (iban.value) ibanBad(); });
     const draw = () => { ibanBox.hidden = how !== 'transfer'; };
@@ -12226,12 +12476,12 @@
       put(say, h('p', { class: 'help', role: 'status' }, spinner(), ' ', t('Sending…')));
       try {
         const pay = how === 'monero' ? [{ method: 'monero', addr: (await backend.call('POST', '/api/wallet/receive', {})).address }] : [{ method: 'transfer', iban: iban.value.replace(/\s/g, '').toUpperCase() }];
-        await backend.call('POST', `/api/market/orders/${o.id}/refund`, { amount: centsOfText(amt.value), pay });
+        await backend.call('POST', `/api/market/orders/${o.id}/refund`, { amount: centsOfText(amt.value), pay, ...(g && used !== null && { used_s: used }) });
         await closeSheet(); toast(t('Refund asked: {name} pays it', { name: c.name })); S.msgsSeq = -1; await refresh();
       } catch (e) { put(say, inlineError(e)); }
     };
     sheet({ title: t('Ask for a refund'), lead: t('A refund is a new payment: your app sends {name} an invoice, {name} pays it. Nobody else holds the money.', { name: c.name }),
-      body: [h('div', { class: 'pad stack', 'data-refund-sheet': o.id }, h('div', null, field(t('Amount'), amt, g ? t('Unused minutes go back pro rata. Up to {price}, what you paid.', { price: money(i.total_gross, i.currency) }) : t('Up to {price}, what you paid.', { price: money(i.total_gross, i.currency) })), amtE),
+      body: [h('div', { class: 'pad stack', 'data-refund-sheet': o.id }, h('div', null, field(t('Amount'), amt, g ? (used !== null ? t('Unused minutes go back pro rata: {used} of {all} held. Up to {price}.', { used: mmss(used), all: mmss(mins * 60), price: money(String(left), i.currency) }) : t('Unused minutes go back pro rata. Up to {price}, what you paid.', { price: money(String(left), i.currency) })) : t('Up to {price}, what you paid.', { price: money(String(left), i.currency) })), amtE),
         mo ? radios(t('Paid back to'), [['monero', t('My wallet, in Monero'), t('The same share of the XMR you paid')], ['transfer', t('My bank account')]], how, (v) => { how = v; draw(); }) : null,
         ibanBox, say, btn(t('Send the refund invoice'), send, { kind: 'pri' }))] });
     draw();
@@ -12240,34 +12490,66 @@
     const r = o.refund;
     if (!r) return h('p', null, t(DEAL_STATE[o.state] ?? o.state));
     const inv = r.invoice, amount = money(inv.total_gross, inv.currency), head = [h('b', null, t('Refund {id}', { id: inv.id })), h('p', { class: 'mk-bigprice' }, amount)];
-    if (r.status === 'refunded') return [head, h('p', { class: 'ok', 'data-refund': 'refunded' }, t('Refunded · {method} {ref}', { method: payWord(r.method), ref: r.ref ?? '' }))];
+    if (r.status === 'refunded') return [head, h('p', { class: 'ok', 'data-refund': 'refunded' }, t('Refunded · {method} {ref}', { method: payWord(r.method), ref: r.ref ?? '' })),
+      r.credit_note ? h('p', { class: 'help', 'data-credit-note': r.credit_note.id }, t('Credit note {id}', { id: r.credit_note.id })) : null];
+    if (r.status === 'declined') return [head, h('p', { class: 'help warn', 'data-refund': 'declined' }, t('Declined: {why}', { why: r.why ?? '' }))];
     if (o.role === 'buyer') return [head, h('p', { class: 'help', 'data-refund': 'asked' }, t('Asked · {name} pays it', { name: c.name }))];
-    const mo = inv.pay.find((p) => p.method === 'monero'), tr = inv.pay.find((p) => p.method === 'transfer');
-    return [head, h('p', { class: 'help' }, inv.note ?? ''),
+    // The legs as this side recomputed them (settle.mjs onRefund: the Monero one from what was paid, never the buyer's figure).
+    const legs = r.pay ?? inv.pay, mo = legs.find((p) => p.method === 'monero'), tr = legs.find((p) => p.method === 'transfer');
+    // A session: the buyer's count of its seconds and this side's, both shown when they differ.
+    const mine = r.seller_used_s ?? (Number.isSafeInteger(o.session?.used_s) ? o.session.used_s : null);
+    const counts = Number.isSafeInteger(r.used_s) && mine !== null && mine !== r.used_s ? h('p', { class: 'help warn', 'data-refund-counts': '' }, t('Their count: {theirs} held · yours: {mine}', { theirs: mmss(r.used_s), mine: mmss(mine) })) : null;
+    return [head, h('p', { class: 'help' }, inv.note ?? ''), counts,
       mo ? h('div', { class: 'deal-acct' }, h('p', { class: 'help' }, t('{xmr} XMR to', { xmr: xmr(mo.amount) })), h('p', { class: 'mono wrap' }, mo.addr), btn(t('Copy the address'), () => copy(mo.addr), { kind: 'ghost' })) : null,
       tr ? h('div', { class: 'deal-acct' }, h('p', { class: 'help' }, t('Bank transfer, reference {id}', { id: inv.id })), h('p', { class: 'mono wrap' }, tr.iban, tr.bic ? ` · ${tr.bic}` : ''), btn(t('Copy the IBAN'), () => copy(tr.iban), { kind: 'ghost' })) : null,
       h('p', { class: 'help' }, t('The network fee of a refund is yours.')),
-      h('div', { class: 'btns stack' }, mo ? btn(t('Pay {amount} from wallet', { amount }), () => payRefund(o, inv, mo, c), { kind: 'pri' }) : null, btn(t('Mark refunded'), () => refundedSheet(o, inv), { kind: mo ? '' : 'pri' }))];
+      h('div', { class: 'btns stack' }, mo && !PAID[`refund-${inv.nonce}`] ? btn(t('Pay {amount} from wallet', { amount }), () => payRefund(o, inv, mo, c), { kind: 'pri' }) : null, btn(t('Mark refunded'), () => refundedSheet(o, inv), { kind: mo && !PAID[`refund-${inv.nonce}`] ? '' : 'pri' }),
+        btn(t('Decline'), () => declineSheet(o, inv, c), { kind: 'ghost' }))];
   }
-  /** The seller pays a refund's Monero leg from its wallet (the fee on top, its own), then marks it refunded with the txid. */
+  /** The seller declines a refund asked: a short reason, sent to the buyer; the request closes at both sides. */
+  function declineSheet(o, inv, c) {
+    const why = input({ maxlength: '200', 'data-keep': '' }), err = h('p', { class: 'err', role: 'alert', hidden: true }), say = h('div');
+    const go_ = async () => {
+      if (why.value.trim() === '') { err.hidden = false; err.textContent = t('Enter the reason, like: the session was held in full'); why.focus?.(); return; }
+      try { await backend.call('POST', `/api/market/orders/${o.id}/decline`, { why: why.value.trim() }); await closeSheet(); toast(t('Declined · {name} was told', { name: c.name })); S.msgsSeq = -1; await refresh(); } catch (e) { put(say, inlineError(e)); }
+    };
+    why.addEventListener('input', () => { if (!err.hidden && why.value.trim()) err.hidden = true; });
+    sheet({ title: t('Decline refund {id}?', { id: inv.id }), lead: t('{name} sees your reason. Nothing is paid.', { name: c.name }),
+      body: [h('div', { class: 'pad stack', 'data-refund-decline': '' }, field(t('Reason'), why), err, say, btn(t('Decline'), go_, { kind: 'danger' }), btn(t('Cancel'), () => closeSheet()))] });
+  }
+  /**
+   * The seller pays a refund's Monero leg from its wallet (the lock above the pay limit, as Send; the fee on top, its own;
+   * ref: the refund's nonce, so never twice), then marks it refunded with the txid; a failed mark is retried by Mark
+   * refunded on the card (the txid filled in), never the payment.
+   */
   function payRefund(o, inv, mo, c) {
-    const amount = money(inv.total_gross, inv.currency), say = h('div');
+    const amount = money(inv.total_gross, inv.currency), say = h('div'), ref = `refund-${inv.nonce}`;
+    let busy = false;
     const pay_ = async () => {
+      if (busy || PAID[ref]) return;
+      busy = true;
+      if (aboveLimit(mo.amount)) { try { await askLock(t('Pay {amount}', { amount })); } catch (e) { busy = false; toast(e.message); return; } }
       put(say, h('p', { class: 'help', role: 'status', 'aria-busy': 'true' }, spinner(), ' ', t('Paying…')));
+      let txid;
       try {
-        const rv = await backend.call('POST', '/api/wallet/review', { to: mo.addr, amount: mo.amount, note: t('Refund {id}', { id: inv.id }) });
+        const rv = await backend.call('POST', '/api/wallet/review', { to: mo.addr, amount: mo.amount, note: t('Refund {id}', { id: inv.id }), ref });
         const sent = await backend.call('POST', '/api/wallet/send', { id: rv.id });
-        await backend.call('POST', `/api/market/orders/${o.id}/refunded`, { method: 'monero', ref: sent.txids?.[0] ?? sent.txid });
-        await closeSheet(); toast(t('Refunded · {name} was told', { name: c.name })); S.msgsSeq = -1; await refresh();
-      } catch (e) { put(say, inlineError(e)); }
+        txid = sent.txids?.[0] ?? sent.txid;
+      } catch (e) { busy = false; if (say.isConnected) put(say, inlineError(e)); else toast(e.message); return; }
+      PAID[ref] = txid;
+      await closeSheet();
+      try { await backend.call('POST', `/api/market/orders/${o.id}/refunded`, { method: 'monero', ref: txid }); toast(t('Refunded · {name} was told', { name: c.name })); } catch { toast(t('Paid. Mark it refunded on the card: {name} was not told yet.', { name: c.name })); }
+      S.msgsSeq = -1; await refresh();
     };
     sheet({ title: t('Pay {amount}?', { amount }), lead: t('{xmr} XMR from your wallet to {name}, refund {id}. The network fee is yours, on top.', { xmr: xmr(mo.amount), name: c.name, id: inv.id }),
       body: [h('div', { class: 'pad stack', 'data-refund-pay': '' }, say, btn(t('Pay {amount}', { amount }), pay_, { kind: 'pri' }), btn(t('Cancel'), () => closeSheet()))] });
   }
   function refundedSheet(o, inv) {
     const ways = [['transfer', t('Bank transfer')], ['monero', t('Monero')], ['cash', t('Cash')], ['stripe', t('Card')], ['coin', t('Coin')]];
-    let how = inv.pay.find((p) => p.method === 'monero') ? 'monero' : 'transfer';
+    const paidTx = PAID[`refund-${inv.nonce}`];
+    let how = paidTx || (o.refund?.pay ?? inv.pay).find((p) => p.method === 'monero') ? 'monero' : 'transfer';
     const R = refField(t('Reference'), t('The transfer\'s reference or the transaction id.')), say = h('div');
+    if (paidTx) R.el.value = paidTx;
     const mark = async () => {
       if (R.bad()) { R.el.focus?.(); return; }
       try { await backend.call('POST', `/api/market/orders/${o.id}/refunded`, { method: how, ref: R.el.value.trim() }); await closeSheet(); toast(t('Marked refunded')); S.msgsSeq = -1; await refresh(); } catch (e) { put(say, inlineError(e)); }
@@ -12354,7 +12636,7 @@
       let x = null;
       try { x = await backend.call('GET', `/api/market/vat-id?id=${encodeURIComponent(v)}`); } catch { return true; }
       if (x?.eu && !x.valid) { vatE.hidden = false; vatE.textContent = x.why === 'check digit' ? t('This VAT number does not check: a digit is wrong') : t('This VAT number is not in its country\'s format'); vat.setAttribute('aria-invalid', 'true'); return false; }
-      if (x?.eu && x.valid && r.seller?.vat_id && x.country !== r.seller?.country && COUNTRIES_MK.slice(0, 27).includes(r.seller?.country)) { vatNote.hidden = false; vatNote.textContent = t('Another EU country: the invoice comes without VAT, marked Reverse charge.'); }
+      if (x?.eu && x.valid && r.seller?.vat_id && x.country !== r.seller?.country && COUNTRIES_MK.slice(0, 27).includes(r.seller?.country)) { vatNote.hidden = false; vatNote.textContent = x.format_only ? t('Another EU country: the seller checks the number (format only here) and may invoice without VAT, marked Reverse charge.') : t('Another EU country: the seller checks the number and may invoice without VAT, marked Reverse charge.'); }
       return true;
     };
     vat.addEventListener('blur', () => { void vatCheck(); });
@@ -12688,9 +12970,10 @@
   const bothScopeRow = (on, title, sub, fn, mark) => row({ compact: true, start: icon('trash'), title: on ? h('span', { class: 'danger' }, title) : title, sub: on ? sub : t('Needs Delete for both in Chat settings'), subCls: 'wrap',
     onclick: on ? fn : undefined, cls: on ? '' : 'off', attrs: { [mark]: 'everywhere', 'aria-disabled': on ? 'false' : 'true' } });
   /** A message held → Delete → the three scopes (design/storage.md); several selected (ns): asked once, all of them; done after. */
-  function deleteSheet(ns, did, done = null) {
-    const c = contactBy(did), name = c?.name ?? '', on = c?.both === 'on', k = ns.length;
-    const run = (where) => closeSheet().then(() => act(() => backend.call('POST', '/api/storage/delete', { contact: did, n: ns, where }), () => { S.msgsSeq = -1; done?.(); toast(where === 'everywhere' ? t('Deleted on both sides') : where === 'all' ? t('Deleted on all your devices') : t('Deleted on this {v}', { v: deviceWord() })); }));
+  function deleteSheet(ns, chat, done = null) {
+    // A topic's chat is did#tid (splitChat): the contact and the topic go apart, as the API takes them.
+    const [did, tid] = splitChat(chat), c = contactBy(did), name = c?.name ?? '', on = c?.both === 'on', k = ns.length;
+    const run = (where) => closeSheet().then(() => act(() => backend.call('POST', '/api/storage/delete', { contact: did, ...(tid && { topic: tid }), n: ns, where }), () => { S.msgsSeq = -1; done?.(); toast(where === 'everywhere' ? t('Deleted on both sides') : where === 'all' ? t('Deleted on all your devices') : t('Deleted on this {v}', { v: deviceWord() })); }));
     sheet({ title: t.n(k, 'Delete this message?', 'Delete {n} messages?'), lead: k > 1 ? t('With their files, if they have any. This cannot be undone.') : t('With its file, if it has one. This cannot be undone.'), body: [list(
       row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete on this {v}', { v: deviceWord() })), sub: k > 1 ? t('Your other devices and {name} keep them', { name }) : t('Your other devices and {name} keep it', { name }), subCls: 'wrap', attrs: { 'data-del': 'here' }, onclick: () => run('here') }),
       row({ compact: true, start: icon('trash'), title: h('span', { class: 'danger' }, t('Delete on all my devices')), sub: k > 1 ? t('{name} keeps them', { name }) : t('{name} keeps it', { name }), subCls: 'wrap', attrs: { 'data-del': 'all' }, onclick: () => run('all') }),
@@ -13314,8 +13597,8 @@
     return top().view === 'chats';
   };
   // The tests (apps/web/test-web.mjs) reach every screen by name through this hook; a page never has it.
-  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()), netFired: () => NET.fired, netPending: () => NET.t !== null, netFlush: () => { if (NET.t !== null) { clearTimeout(NET.t); netFire(); } },
-    sheets: { 'new-chat': openNewChat, profiles: openProfiles, 'profile-add': addProfile, picture: pictureSheet, rename: renameSheet, confirm: ask,
+  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()), netFired: () => NET.fired, netAged: () => { NET.seen = 0; }, discMs: () => CALL.phone?.o.disconnectedMs, netPending: () => NET.t !== null, netFlush: () => { if (NET.t !== null) { clearTimeout(NET.t); netFire(); } },
+    sheets: { 'deal-pay': (i, c) => payAllowance(i, c), 'refund-pay': (o, inv, mo, c) => payRefund(o, inv, mo, c), 'new-chat': openNewChat, profiles: openProfiles, 'profile-add': addProfile, picture: pictureSheet, rename: renameSheet, confirm: ask,
       'market-notice': () => { if (MK.cat) MK.cat.notice = false; return noticeGate(); }, 'market-received': () => { const r = (MK.reqs ?? [])[0]; if (r) requestReceived(r); },
       'market-request': () => { const r = [...MK.results.values()][0]; if (r) requestSheet(r.ask, r); },
       'story-compose': () => profileNow(true).then(() => storySheet()) },

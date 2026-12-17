@@ -93,6 +93,8 @@ interface Car {
 /** A contact as the carrier lists it (the fields a host reads). */
 /** link: the operator's introduction this contact came with (store.mjs; kind and note since the host's link notice). */
 export interface WatchContact { name: string; did: string; current_did?: string; chain: string[]; revoked?: boolean; tier?: string; presence?: string; host_peer?: boolean; ours?: boolean;
+  /** Blocked here (store.mjs blocked): what it sends is dropped, its home-group posts too. */
+  blocked?: boolean;
   /** It runs a host (its receipts said hosted: true, or it sent busy marks): what it sends is an agent's output; its kind as it said it. */
   hosted_peer?: boolean; kind_peer?: string | null;
   /** Its app folds a hosted agent's progress lines (its receipts said fold: true): progress goes live. */
@@ -107,6 +109,15 @@ export type Routed = Item & { id: string; sender: string };
 /** A group message for the host (WatchOptions.inbound): key `<gid>.<mid>` (a home group's: homeKey's), v 1 a group of contacts
  *  (group.mjs), 2 a home group (group2.mjs); tier: the sender's (own, friend, member: a home member who is no contact); name: the
  *  contact store's, else the one it gave itself; foreign: a group of contacts made by no one of the operator's (group.mjs). */
+/** A home group made by no one of the operator's (as group.mjs foreignOf for a group of contacts): its owner (the groups file's
+ *  member with role owner; unknown: foreign) is not this agent, not its operator, not a contact filed own or one of its own. */
+export function homeForeign(owner: { did: string; me?: boolean } | undefined, operators: Iterable<string>, contacts: WatchContact[]): boolean {
+  if (owner === undefined) return true;
+  if (owner.me === true) return false;
+  const ops = new Set(operators);
+  return !ops.has(owner.did) && !contacts.some((c) => !c.revoked && (c.did === owner.did || c.current_did === owner.did || c.chain.includes(owner.did))
+    && (c.ours === true || c.tier === 'own' || c.chain.some((d) => ops.has(d))));
+}
 export interface GroupInbound { key: string; v: 1 | 2; tier: string; name: string; contact: boolean; foreign: boolean; item: GroupItem | HomeItem }
 export interface WatchOptions {
   identity: string; onMessage?: string; onNotice?: string; onPairing?: string; quiet?: boolean;
@@ -451,11 +462,11 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       await GR.groupRound(carrier, path, { messages: [], events: [], dropped: {} }, { tiers: [], said: say });
       const G = await contactModule<GroupLib>('group'), file = G.groupsPath(path);
       // A host (o.inbound): every sender's but a quiet one's, waiting in the file, its answer taken out; nothing spooled or told.
+      // A quiet sender's are taken out as skipped (never handed on, not read again at every poll).
       if (o.inbound !== undefined) {
-        const all = G.unread({ carrier, file }).filter((i) => i.tier !== 'quiet');
-        if (all.length === 0) return;
-        const took = o.inbound(all.map((i) => ({ key: `${i.group.gid}.${i.mid}`, v: 1, tier: i.tier, name: i.name, contact: i.contact, foreign: i.foreign, item: i })));
-        if (took.size > 0) G.unread({ carrier, file, pick: (x) => took.has(`${x.group.gid}.${x.mid}`) });
+        const waiting = G.unread({ carrier, file }), all = waiting.filter((i) => i.tier !== 'quiet');
+        const took = all.length > 0 ? o.inbound(all.map((i) => ({ key: `${i.group.gid}.${i.mid}`, v: 1, tier: i.tier, name: i.name, contact: i.contact, foreign: i.foreign, item: i }))) : new Set<string>();
+        if (took.size > 0 || all.length < waiting.length) G.unread({ carrier, file, pick: (x) => x.tier === 'quiet' || took.has(`${x.group.gid}.${x.mid}`) });
         return;
       }
       const fresh = G.unread({ carrier, file }).filter((i) => !pushed.has(`${i.group.gid}.${i.mid}`));
@@ -491,12 +502,22 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     const homePushed = new Set<string>();
     const homeKey = (i: HomeItem): string => `${i.group.gid}.${i.mid}.${i.typ}.${i.edited ? createHash('sha256').update(JSON.stringify([i.content, i.poll ?? null])).digest('hex').slice(0, 12) : ''}`;
     const sameHome = (a: HomeItem, b: HomeItem): boolean => homeKey(a) === homeKey(b);
+    // Each home group's owner (homeForeign), read once a round: a group joined by a code is foreign unless an own one made it.
+    let owners: { by: Map<string, { did: string; me?: boolean }>; ops: string[] } | null = null;
+    const foreignHome = (gid: string, contacts: WatchContact[]): boolean => {
+      if (owners === null) {
+        let by = new Map<string, { did: string; me?: boolean }>();
+        try { by = new Map((HG['list']!({ carrier, file: homeFile }) as { gid: string; members: { did: string; role: string; me?: boolean }[] }[]).flatMap((g) => g.members.filter((m) => m.role === 'owner').map((m) => [g.gid, m] as const))); } catch {}
+        owners = { by, ops: [...DV.operatorsOf(path).keys()] };
+      }
+      return homeForeign(owners.by.get(gid), owners.ops, contacts);
+    };
     let homeDue = false;
     const homeTurn = (): void => {
       if (homeDue) return;                       // one waits in the queue already: it reads everything new
       homeDue = true;
       later(async () => {
-        homeDue = false;
+        homeDue = false; owners = null;
         if (!(HG['live']!({ carrier: null, file: homeFile }) as number)) return;
         try { await HG['sync']!({ carrier, file: homeFile, take: false }); } catch (e) { note(`${who}: home groups: ${(e as Error).message}`); }
         // Contact requests the sync opened (GROUPS.md "Contact requests"): into the market's requests, the one inbox; never accepted here.
@@ -504,17 +525,26 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         const waiting: HomeItem[] = [];
         HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => { waiting.push(x); return false; } });
         const contacts = carrier.contacts().contacts;
+        // A blocked contact's items (THREAT-MODEL §2.27; group2.mjs drops its new posts, this takes those still waiting from
+        // before the block out of the queue): never a turn, a spool file or a notice.
+        const barred = (i: HomeItem): boolean => contacts.some((x) => x.blocked === true && (x.did === i.from || x.chain.includes(i.from) || x.chain.includes(i.current_did)));
+        if (waiting.some(barred)) {
+          HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => barred(x) });
+          waiting.splice(0, waiting.length, ...waiting.filter((x) => !barred(x)));
+        }
         // A host (o.inbound): each waiting one but a quiet contact's and reactions, its answer taken out; nothing spooled or told.
+        // Those two are taken out as skipped (never handed on, not read again at every poll).
         if (o.inbound !== undefined) {
-          const give: GroupInbound[] = [];
+          const give: GroupInbound[] = [], skip = new Set<string>();
           for (const i of waiting) {
-            if (i.typ === 'reactions') continue;
+            if (i.typ === 'reactions') { skip.add(homeKey(i)); continue; }
             const c = contacts.find((x) => !x.revoked && (x.did === i.from || x.current_did === i.from || x.chain.includes(i.from)));
             const tier = i.operator ? 'own' : c ? (c.tier ?? 'friend') : 'member';
-            if (tier !== 'quiet') give.push({ key: homeKey(i), v: 2, tier, name: c?.name ?? i.name, contact: c !== undefined, foreign: false, item: { ...i, name: c?.name ?? i.name } });
+            if (tier !== 'quiet') give.push({ key: homeKey(i), v: 2, tier, name: c?.name ?? i.name, contact: c !== undefined, foreign: foreignHome(i.group.gid, contacts), item: { ...i, name: c?.name ?? i.name } });
+            else skip.add(homeKey(i));
           }
           const took = give.length > 0 ? o.inbound(give) : new Set<string>();
-          if (took.size > 0) HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => took.has(homeKey(x)) });
+          if (took.size > 0 || skip.size > 0) HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => took.has(homeKey(x)) || skip.has(homeKey(x)) });
           return;
         }
         const others = new Map<string, { group: HomeItem['group']; from: string; name: string; tier: string; count: number; home: string }>();

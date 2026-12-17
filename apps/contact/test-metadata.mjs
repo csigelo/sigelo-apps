@@ -10,7 +10,7 @@
 //   node apps/contact/test-metadata.mjs   → ALL PASS (n)
 import { createHash } from 'node:crypto';
 import { deflateRawSync, deflateSync, inflateRawSync, crc32 as zcrc } from 'node:zlib';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as M from './metadata.mjs';
@@ -406,6 +406,32 @@ function walkOgg(b) {
       const n = T.sweepSent({ identity });
       ok(n === 1 && !existsSync(c) && existsSync(d) && existsSync(e2), `the start's sweep: older than 24 h and sent by no record deleted; one still sending and a new one kept (${n})`);
       ok(existsSync(photo) && same(new Uint8Array(readFileSync(photo)), JPEG), 'the operator\'s file untouched throughout');
+      // A file removal could not clean: refused (check metadata, the line says how to keep it); kept, it goes as it is.
+      const dmg = join(dir, 'damaged.jpg');
+      writeFileSync(dmg, u8(Uint8Array.of(0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff), s8('GPS-IN-HERE')));
+      let no = null;
+      try { await T.prepare({ identity, path: dmg }); } catch (x) { no = x; }
+      ok(no?.check === 'metadata' && /could not be removed from damaged\.jpg: .*--keep-metadata/.test(no.message) && no.metadata?.state === 'cannot', `host: a damaged JPEG refused unless kept (${no?.message})`);
+      const kf = await T.prepare({ identity, path: dmg, keepMetadata: true });
+      ok(kf.file === dmg && kf.kept === true, 'host: kept → the file itself, marked kept (a retry keeps it so)');
+      ok((await T.inspectMeta({ identity, path: photo })).state === 'found', 'host: inspectMeta reads a file on this computer (POST /api/transfers/metadata on the computer)');
+      // A retry of a record that sent the file itself (nothing found then): the file changed since → refused; else cleaned again.
+      {
+        const E = await import('./transfer-engine.mjs'), io = T.nodeIo(identity), did = 'did:sigelo:zBobRetry', sent = [];
+        const carrier = { contacts: () => ({ contacts: [{ did, name: 'bob', tier: 'own' }] }), send: async (to, m) => { sent.push(m); return { status: 'sent' }; } };
+        const plain = join(dir, 'plain.jpg');
+        writeFileSync(plain, PROBE);
+        const f0 = await T.prepare({ identity, path: plain, keepMetadata: true }), st0 = statSync(plain);
+        E.state(io, Math.floor(Date.now() / 1000), (s) => { s.out.r1 = { id: 'r1', to: did, contact: 'bob', file: plain, name: 'plain.jpg', size: st0.size, mtimeMs: st0.mtimeMs, sha256: f0.whole, state: 'failed', reason: 'ice_timeout', at: Math.floor(Date.now() / 1000) }; });
+        writeFileSync(plain, JPEG);
+        let ch = null;
+        try { await E.retry({ carrier, io, id: 'r1' }); } catch (x) { ch = x; }
+        ok(ch?.check === 'file_changed', `retry: the file changed since it was offered → refused, not sent with what it holds now (${ch?.check})`);
+        const st1 = statSync(plain);
+        E.state(io, Math.floor(Date.now() / 1000), (s) => { Object.assign(s.out.r1, { size: st1.size, mtimeMs: st1.mtimeMs, state: 'failed' }); });
+        const nr = await E.retry({ carrier, io, id: 'r1' });
+        ok(nr.file !== plain && nr.orig === plain && !has(readFileSync(nr.file), 'Pixelcam'), 'retry: a record without a cleaned copy is cleaned again');
+      }
       const r = await T.nodeIo(identity).prepare({ path: d, doc: d });   // as a resume calls it
       ok(r.file === d && r.whole === sha(readFileSync(d)), 'a resume reads its cleaned copy again (not refused as one of the identity\'s files)');
     }
@@ -417,6 +443,127 @@ function walkOgg(b) {
   ok(typeof C.fileBytesFor === 'function', 'carrier: fileBytesFor exported');
   const a = await C.fileBytesFor(JPEG, 'p.jpg', false), b = await C.fileBytesFor(JPEG, 'p.jpg', true);
   ok(a.length < JPEG.length && !has(a, 'Pixelcam') && b === JPEG, 'carrier: sendFile cleans by default; keepMetadata sends the bytes as they are');
+}
+
+// ================================================================ what a cleaned file keeps: only what decoding needs
+// (an audit's repros: XMP as attributes, PDF strings and IDs, DNG tags, blocks the category scan did not know, files built
+// to hang or crash the walk, a fuzz of every kind).
+const jpegOf = (...segs) => u8(Uint8Array.of(0xff, 0xd8), ...segs, Uint8Array.of(0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x12, 0xff, 0xd9));
+const XMP_ATTR = '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" exif:GPSLatitude="48,51.5N" xmp:CreatorTool="Phone 9 Pro"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>';
+{
+  // XMP whose properties are attributes of rdf:Description: found, and removed whatever the kinds found say.
+  const j = await M.cleanBytes(jpegOf(app(0xe1, u8(s8('http://ns.adobe.com/xap/1.0/\0'), enc.encode(XMP_ATTR)))));
+  ok(j.state === 'found' && j.found.includes('location') && !has(j.bytes, 'GPSLatitude') && !has(j.bytes, 'Phone 9'), `jpeg: XMP as attributes found and removed (${j.found})`);
+  const empty = await M.cleanBytes(jpegOf(app(0xe1, u8(s8('http://ns.adobe.com/xap/1.0/\0'), s8('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description rdf:about="" pdf:Producer="P"/></rdf:RDF></x:xmpmeta>')))));
+  ok(empty.state === 'found' && !has(empty.bytes, 'Producer'), 'jpeg: any XMP packet goes, whatever it names');
+  const w = await M.cleanBytes(riff(rchunk('VP8X', Uint8Array.of(0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0)), rchunk('VP8L', Uint8Array.of(0x2f, 0, 0, 0, 0)), rchunk('XMP ', enc.encode(XMP_ATTR))));
+  ok(w.state === 'found' && !has(w.bytes, 'GPSLatitude') && walkRiff(w.bytes) !== null, 'webp: XMP as attributes removed, the RIFF sound');
+  const p = await M.cleanBytes(u8(s8('\x89PNG\r\n\x1a\n'), IHDR, chunk('iTXt', u8(s8('XML:com.adobe.xmp\0\0\0\0\0'), enc.encode(XMP_ATTR))), IDAT, IEND));
+  ok(p.state === 'found' && !has(p.bytes, 'GPSLatitude'), 'png: XMP as attributes removed');
+}
+{
+  // JPEG: kept SOI, SOF, DHT, DQT, DRI, SOS…EOI, ICC, JFIF (its thumbnail dropped), Adobe APP14; everything else goes.
+  const jfxx = app(0xe0, s8('JFXX\0\x10thumbJaneThumb')), fpxr = app(0xe2, s8('FPXR\0secretFPXR')), c2pa = app(0xeb, s8('JP\0\0\0\0\0\x01jumbc2pa claim_generator; author Jane C2PA'));
+  const jfif = app(0xe0, u8(s8('JFIF\0\x01\x02\x00\x00\x48\x00\x48'), Uint8Array.of(1, 1), Uint8Array.of(1, 2, 3))), adobe = app(0xee, s8('Adobe\0\x64\0\0\0\0\x02')), dqt = app(0xdb, new Uint8Array(65));
+  const c = await M.cleanBytes(u8(jpegOf(jfif, ICC, adobe, dqt, jfxx, fpxr, c2pa, app(0xe5, s8('private'))), s8('TRAILER-AFTER-EOI')));
+  const segs = walkJpeg(c.bytes);
+  ok(c.state === 'found' && segs !== null && !['JaneThumb', 'secretFPXR', 'Jane C2PA', 'private', 'TRAILER'].some((x) => has(c.bytes, x)), `jpeg: APP11 C2PA, JFXX, FPXR, any other APPn and the tail removed (${c.found})`);
+  ok(segs?.some((x) => x.m === 0xe2 && asc(x.data, 0, 11) === 'ICC_PROFILE') && segs.some((x) => x.m === 0xee) && segs.some((x) => x.m === 0xdb) && segs.some((x) => x.m === 0xe0 && x.len === 16), 'jpeg: ICC, Adobe APP14 and DQT kept; JFIF kept without its thumbnail');
+  // PNG: only the decoding chunks stay (caBX, a private chunk go).
+  const pc = await M.cleanBytes(u8(s8('\x89PNG\r\n\x1a\n'), IHDR, chunk('caBX', s8('c2pa Jane PNG')), chunk('prVt', s8('Jane priv')), chunk('pHYs', new Uint8Array(9)), IDAT, IEND));
+  ok(pc.state === 'found' && !has(pc.bytes, 'Jane') && has(pc.bytes, 'pHYs') && walkPng(pc.bytes) !== null, 'png: caBX and a private chunk removed, pHYs kept, the chunks sound');
+}
+{
+  // MP3: an ID3v2 tag appended (its 3DI footer) and Lyrics3 at the end; FLAC: an APPLICATION block (riff, bext).
+  const tag = (fr, footer) => { const h = u8(s8('ID3'), Uint8Array.of(4, 0, footer ? 0x10 : 0), syncsafe(fr.length)); return footer ? u8(h, fr, s8('3DI'), Uint8Array.of(4, 0, 0x10), syncsafe(fr.length)) : u8(h, fr); };
+  const f4 = (id, t) => { const d = u8(Uint8Array.of(3), s8(t)); return u8(s8(id), Uint8Array.of(0, 0, 0, d.length, 0, 0), d); };
+  const lyr = u8(s8('LYRICSBEGIN'), s8('IND0000210AUT00010Jane Lyric'), s8('000043LYRICS200'));
+  const m = await M.cleanBytes(u8(tag(f4('TIT2', 'Song'), false), AUDIO, lyr, tag(f4('TPE1', 'Jane Appended'), true)), { name: 'a.mp3' });
+  ok(m.state === 'found' && !['Song', 'Jane Appended', 'Jane Lyric', '3DI', 'LYRICS'].some((x) => has(m.bytes, x)) && same(m.bytes, AUDIO), `mp3: the appended ID3v2 and Lyrics3 removed, the audio alone left (${m.found})`);
+  const blk = (t, d, last) => u8(Uint8Array.of(t | (last ? 0x80 : 0), (d.length >> 16) & 255, (d.length >> 8) & 255, d.length & 255), d);
+  const fl = await M.cleanBytes(u8(s8('fLaC'), blk(0, new Uint8Array(34), false), blk(2, s8('riffLIST....INFOIART Jane Riff bext JaneLaptop'), true), s8('FRAMES')));
+  ok(fl.state === 'found' && !has(fl.bytes, 'Jane') && has(fl.bytes, 'FRAMES') && fl.bytes[4] === 0x80, 'flac: an APPLICATION block removed, STREAMINFO the last block');
+}
+{
+  // Office: the document's thumbnail (with its relationship) and a workbook's x15ac:absPath removed.
+  const ct = CT.replace('</Types>', '<Default Extension="jpeg" ContentType="image/jpeg"/></Types>'), rels = RELS.replace('</Relationships>', '<Relationship Id="rId9" Type="t" Target="docProps/thumbnail.jpeg"/></Relationships>');
+  const wb = '<workbook xmlns:mc="m"><mc:AlternateContent xmlns:mc="m"><mc:Choice Requires="x15"><x15ac:absPath url="C:\\Users\\jane\\Docs\\" xmlns:x15ac="x"/></mc:Choice></mc:AlternateContent><sheets/></workbook>';
+  const src = zipOf([['[Content_Types].xml', ct, true], ['_rels/.rels', rels, true], ['xl/workbook.xml', wb, true], ['docProps/thumbnail.jpeg', 'JPEG-THUMB-Jane', false]]);
+  const c = await M.cleanBytes(src, { name: 'b.xlsx' }), z = readZip(c.bytes);
+  ok(c.state === 'found' && c.found.includes('thumbnail') && z !== null && !z.has('docProps/thumbnail.jpeg') && !/thumbnail/.test(z.get('_rels/.rels') ?? 'thumbnail'), `office: docProps/thumbnail.jpeg and its relationship removed (${c.found})`);
+  ok(z !== null && !/absPath|jane/.test(z.get('xl/workbook.xml') ?? 'absPath') && /<sheets\/>/.test(z.get('xl/workbook.xml') ?? ''), 'office: x15ac:absPath removed, the workbook kept');
+}
+{
+  // TIFF and DNG: an allow-list; the camera's serial, the raw file's name, the unique model, private data, a document name go.
+  const strs = { 0x0100: null, 0x010d: 'C:\\Users\\jane\\shoot\\x.tif\0', 0x010f: 'Canon\0', 0xc614: 'Canon EOS R5 uniq\0', 0xc62f: 'SERIAL-0042137\0', 0xc634: 'PRIVATE-BLOB\0', 0xc68b: 'IMG_JANE_0001.CR3\0' };
+  const tags = Object.keys(strs).map(Number), n = tags.length, ifdAt = 8, dataAt = ifdAt + 2 + n * 12 + 4, b = new Uint8Array(dataAt + 200), dv = new DataView(b.buffer);
+  b.set(s8('MM')); dv.setUint16(2, 42); dv.setUint32(4, ifdAt); dv.setUint16(ifdAt, n);
+  let d = dataAt;
+  tags.forEach((t, k) => { const at = ifdAt + 2 + k * 12; dv.setUint16(at, t); if (strs[t] === null) { dv.setUint16(at + 2, 3); dv.setUint32(at + 4, 1); dv.setUint16(at + 8, 640); return; } const s = s8(strs[t]); dv.setUint16(at + 2, 2); dv.setUint32(at + 4, s.length); dv.setUint32(at + 8, d); b.set(s, d); d += s.length; });
+  const c = await M.cleanBytes(b.subarray(0, d), { name: 'x.dng' });
+  ok(c.state === 'found' && !['Canon', 'SERIAL', 'PRIVATE', 'IMG_JANE', 'jane\\shoot', 'EOS R5'].some((x) => has(c.bytes, x)), `tiff/dng: only the image-structure tags left (${c.found})`);
+  ok(((c.bytes[8] << 8) | c.bytes[9]) === 1 && ((c.bytes[10] << 8) | c.bytes[11]) === 0x0100, 'tiff/dng: ImageWidth kept, alone');
+}
+{
+  // PDF: an XMP stream (attributes, no /Type, a /Metadata reference), the Info's strings by reference, the trailer's /ID.
+  const xa = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description rdf:about="" pdf:Author="Jane Secret" pdf:Producer="Acme Writer 3"/></rdf:RDF></x:xmpmeta>';
+  const objs = ['<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>', '<< /Type /Pages /Kids [] /Count 0 >>', '<< /Title 4 0 R /Author (Bob Smith) >>', '(Secret merger plan)', `<< /Subtype /XML /Length ${xa.length} >>\nstream\n${xa}\nendstream`];
+  let s = '%PDF-1.7\n';
+  const offs = [];
+  objs.forEach((o, i) => { offs.push(s.length); s += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const x = s.length;
+  s += `xref\n0 6\n0000000000 65535 f \n${offs.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R /Info 3 0 R /ID [<00A1B2C3D4E5F6> <00A1B2C3D4E5F6>] >>\nstartxref\n${x}\n%%EOF\n`;
+  const c = await M.cleanBytes(s8(s), { name: 'a.pdf' }), out = asc(c.bytes, 0, c.bytes.length);
+  ok(c.state === 'found' && c.bytes.length === s.length && !/Jane|Acme|Bob|Secret merger|A1B2/.test(out) && xrefOk(c.bytes), `pdf: XMP without /Type, the Info's referenced string, the /ID blanked; the same length, xref valid (${c.found})`);
+  ok(/4 0 obj\n\(\) +\nendobj/.test(out) && /\/ID \[<00000000000000> <00000000000000>\]/.test(out), 'pdf: the string object left as () and spaces, the /ID zeros');
+  // Built to make the walk quadratic: refused (cannot) in well under a second or two, not minutes.
+  const t0 = Date.now();
+  let p1 = '%PDF-1.4\n';
+  for (let i = 0; i < 30000; i++) p1 += `/Info ${i + 10} 0 R\n`;
+  const r1 = await M.inspect(M.bytesReader(s8(`${p1}1 0 obj\n<< /Type /Catalog >>\nendobj\n${' '.repeat(2e6)}`)));
+  const t1 = Date.now();
+  let p2 = '%PDF-1.4\n';
+  for (let i = 0; i < 30000; i++) p2 += `${i + 1} 0 obj <<\n`;
+  const r2 = await M.inspect(M.bytesReader(s8(p2 + '>>'.repeat(30000))));
+  const t2 = Date.now();
+  ok(r1.state !== 'found' && t1 - t0 < 2000 && r2.state === 'cannot' && t2 - t1 < 1000, `pdf: 30,000 /Info references and 30,000 nested dictionaries end fast (${t1 - t0} ms, ${t2 - t1} ms)`);
+}
+{
+  // MP4: trak boxes nested 20,000 deep → cannot, no stack overflow.
+  let inner = box('udta');
+  for (let i = 0; i < 20000; i++) inner = box('trak', inner);
+  const x = await M.inspect(M.bytesReader(u8(box('ftyp', s8('isom'), b32(0), s8('isom')), box('moov', inner))));
+  ok(x.state === 'cannot', `mp4: boxes nested 20,000 deep → cannot (${x.state})`);
+}
+{
+  // A fuzz: 4,000 mutations of each kind's fixture; nothing escapes (every answer a state), none slow.
+  let rnd = 12345;
+  const R = (n) => { rnd = (rnd * 1103515245 + 12345) & 0x7fffffff; return rnd % n; };
+  const seeds = { jpeg: JPEG, png: PNG, webp: WEBP, mp3: MP3, tiff: tiffBlock(), pdf: s8('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Metadata 3 0 R >>\nendobj\n2 0 obj\n<< /Author (me) >>\nendobj\n3 0 obj\n<< /Type /Metadata /Length 30 >>\nstream\n<dc:creator>me</dc:creator>   \nendstream\nendobj\ntrailer\n<< /Info 2 0 R /Root 1 0 R >>\n'),
+    zip: zipOf([['[Content_Types].xml', CT, false], ['docProps/core.xml', CORE, false]]) };
+  const escapes = [];
+  let slow = 0;
+  for (const [k, s] of Object.entries(seeds)) {
+    for (let i = 0; i < 4000; i++) {
+      const b = Uint8Array.from(s);
+      for (let j = 1 + R(4); j > 0; j--) b[R(b.length)] = R(3) ? [0, 1, 2, 0x7f, 0x80, 0xff][R(6)] : R(256);
+      const t = Date.now();
+      try { await M.cleanBytes(b); } catch (e) { escapes.push(`${k}: ${e.constructor.name} ${e.message}`); }
+      if (Date.now() - t > 1000) slow++;
+    }
+  }
+  ok(escapes.length === 0 && slow === 0, `fuzz: 4,000 mutations of each of ${Object.keys(seeds).length} kinds, nothing thrown, none slow (${escapes.length}: ${escapes.slice(0, 2).join('; ')}; slow ${slow})`);
+}
+{
+  // The refusal: a kind known here that could not be cleaned goes only kept; a kind not known goes as it is.
+  ok(M.refusal({ state: 'cannot' }) && M.refusal({ state: 'too_large' }) && M.refusal({ state: 'encrypted' }) && !M.refusal({ state: 'unknown' }) && !M.refusal({ state: 'found', partial: true }) && !M.refusal({ state: 'none' }),
+    'refusal: cannot, too_large, encrypted refused; unknown, none and a partial clean go');
+  const C = await import('./carrier.mjs'), broken = u8(Uint8Array.of(0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff));
+  let e = null;
+  try { await C.fileCleanFor(broken, 'b.jpg', false); } catch (x) { e = x; }
+  ok(e?.check === 'metadata' && /metadata could not be removed from b\.jpg: .*; pass --keep-metadata to send it as it is/.test(e.message) && e.metadata?.state === 'cannot', `carrier: a damaged JPEG refused, the line says how to keep (${e?.message})`);
+  const kept = await C.fileCleanFor(broken, 'b.jpg', true), clean = await C.fileCleanFor(JPEG, 'p.jpg', false);
+  ok(kept.bytes === broken && kept.meta === null && clean.meta?.state === 'found' && !has(clean.bytes, 'Pixelcam'), 'carrier: kept → the bytes as they are; cleaned → its metadata said');
 }
 
 for (const f of fails) console.log('FAIL ' + f);

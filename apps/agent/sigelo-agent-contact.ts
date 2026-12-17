@@ -48,7 +48,7 @@ import { eraseRequest, pubPath, recoverWith, recoveryKey } from './sigelo-agent-
 // `invite --help` minted a code.
 const SPEC: Record<string, { flags: Record<string, boolean>; args: [number, number] }> = {
   invite: { flags: { '--name': true, '--ttl': true, '--json': false, '--long': false, '--relay': true, '--renew': false, '--cancel': true, '--public': false, '--months': true, '--cap': true, '--open': false, '--kind': true }, args: [0, 0] },
-  accept: { flags: { '--name': true, '--wait': true, '--tier': true, '--relay': true, '--words': true, '--kind': true }, args: [1, Infinity] },
+  accept: { flags: { '--name': true, '--wait': true, '--tier': true, '--relay': true, '--words': true, '--words-anyway': false, '--kind': true }, args: [1, Infinity] },
   public: { flags: { '--json': false }, args: [0, 2] },
   contacts: { flags: {}, args: [0, 0] },
   tier: { flags: {}, args: [2, 2] },
@@ -96,7 +96,8 @@ export const USAGE = `Pairing with other agents, and talking to them through a r
        [--tier friend|quiet]               --tier: how its messages reach you (default friend; own is detected)
        [--relay <host>]                    --relay: the inviter's relay, when asked (relay_tag)
        [--words "<four words>"]            a public code (PUB-…): the words its page prints beside it; another
-                                           inviter's are refused (words), nothing paired
+                                           inviter's are refused (words), nothing paired; words not those of
+       [--words-anyway]                    the code's current key ask first (words_check): this sends anyway
        [--kind agent|desk]                 as invite's
   contacts                                 contacts (four words to check; re_pair: pair again; ours: yours by key;
                                            tier: how far you trust it), pending codes and answers
@@ -117,7 +118,8 @@ export const USAGE = `Pairing with other agents, and talking to them through a r
                                            contact's mailbox) or refused; fetched: never known (seen receipts: contacts)
   send-file <did|name> <path>              a file, at most 8 MiB, end-to-end encrypted, one login; its
        [--keep-metadata]                   metadata (location, camera, dates, authors) removed first unless
-                                           --keep-metadata or transfer settings --metadata keep;
+                                           --keep-metadata or transfer settings --metadata keep (a file it
+                                           cannot clean is refused unless --keep-metadata);
                                            inbox saves one received to <identity>.files/<contact>-<id>/ (0600);
                                            larger (16 GiB), direct or over Tor: sigelo-agent transfer send
   inbox [--wait <s>] [--expect]            messages and events since the last call (shown once), waiting up
@@ -183,11 +185,11 @@ interface Carrier {
   sync(o?: { wait?: number }): Promise<void>;
   send(to: string, text: string, o: { label?: string; local?: boolean }): Promise<unknown>;
   reply(id: string, text: string, o: { label?: string; local?: boolean }): Promise<{ status: string; detail?: string; name: string; delivery: Delivery | null }>;
-  replyFile(id: string, path: string, o?: { local?: boolean; keepMetadata?: boolean }): Promise<{ status: string; detail?: string; name: string; file: FileSent; delivery: Delivery | null }>;
+  replyFile(id: string, path: string, o?: { local?: boolean; keepMetadata?: boolean }): Promise<{ status: string; detail?: string; name: string; file: FileSent; delivery: Delivery | null; metadata?: MetaSaid }>;
   replyStatus(id: string): ReplyStatus;
   quote(id: string): string;
   sendAll(to: string, texts: string[], o: { label?: string; local?: boolean }): Promise<{ status: string }[]>;
-  sendFile(to: string, path: string, o?: { local?: boolean; keepMetadata?: boolean }): Promise<{ status: string; name: string; detail?: string; file: FileSent }>;
+  sendFile(to: string, path: string, o?: { local?: boolean; keepMetadata?: boolean }): Promise<{ status: string; name: string; detail?: string; file: FileSent; metadata?: MetaSaid }>;
   inbox(o: { wait?: number; tiers?: string[]; local?: boolean }): Promise<Batch>;
   /** Read marks (carrier.mjs read): a seen receipt to each sender of these items, once per message, by code. */
   read(items: unknown[], o?: { local?: boolean }): Promise<{ to: string; upto: number; status?: string | null; error?: string }[]>;
@@ -346,6 +348,14 @@ export async function contactDependency(spec: string): Promise<unknown> {
 /** apps/contact/domains.mjs: the link a purpose is written with, and a link read back on any accepted host. */
 export type Domains = { linkFor(purpose: string, tail?: string): string; parseLink(url: string): { purpose: string; host: string; page: string; fragment: string } | null };
 /** Another module of the same sigelo-contact (device, sync, mirror, standby, qr, qr-decode, page, domains, trust, rental, market-facts, settle), from the directory contactLib checks. */
+/** What metadata removal did to a file sent (carrier.mjs sendFile's metadata) → { kind, state, found, partial }. */
+interface MetaSaid { kind: string | null; state: string; found: string[]; partial: boolean }
+/** One line on stderr when removal took out something or left part of it (partial: said, never silent). */
+function metaNote(name: string, m: MetaSaid | undefined): void {
+  if (!m) return;
+  if (m.state === 'found') note(`metadata removed from ${name}: ${m.found.join(', ')}`);
+  if (m.partial) note(`metadata: part of ${name}'s could not be removed (inside a compressed part of the file); it went cleaned as far as it could be`);
+}
 /**
  * Metadata on send (apps/contact/metadata.mjs): may a file sent from this identity keep its metadata? --keep-metadata says
  * yes for this send; else the setting keep_metadata (transfer settings --metadata, the app's Settings → Privacy; off:
@@ -959,7 +969,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         // A join link on either host (sigelo.ai or sigelo.io: apps/contact/domains.mjs), the page bare or as .html or .md.
         const joinLink = (await contactModule<Domains>('domains')).parseLink(typed)?.purpose === 'join';
         if (/^PUB/i.test(typed) || joinLink || typed.startsWith('sgl2')) {
-          const r = await c.accept(typed, { name, wait, ...(tier !== undefined && { tier }), ...(relay !== undefined && { relay }), ...(words !== undefined && { words }) });
+          const r = await c.accept(typed, { name, wait, ...(tier !== undefined && { tier }), ...(relay !== undefined && { relay }), ...(words !== undefined && { words }), ...(flags.has('--words-anyway') && { wordsAnyway: true }) });
           note(r.contact ? `paired with ${r.contact.did} as "${r.contact.name}"${words !== undefined ? ': its four words match the page' : ''}`
             : r.status === 'waiting_approval' ? 'sent: they accept each new chat; inbox says when you are paired (or that the request ended after 7 days)' : String(r.detail ?? r.status));
           if (words === undefined) note('not checked: compare the inviter\'s four words with those beside its code (accept --words)');
@@ -1068,6 +1078,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
           if (args.length > 0 || flags.has('--label')) throw misuse('reply --to <msg-id> --file <path>: no text and no --label beside a file');
           const r = await c.replyFile(to, file, { ...queuedFor, keepMetadata: await keepMetaFor(path, flags) });
           out(r);
+          metaNote(r.file.name, r.metadata);
           note(`📎 ${r.file.name} ${sizeText(r.file.size)} → ${r.name}: ${r.status}${r.status === 'queued' && !w ? ` (exit 0; do not send it again): ${r.detail ?? ''}` : ''}`);
           kicked();
           break;
@@ -1088,6 +1099,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
           throw e;
         });
         out(r);
+        metaNote(r.file.name, r.metadata);
         note(`📎 ${r.file.name} ${sizeText(r.file.size)} → ${r.name}: ${r.status}${r.status === 'queued' && !w ? ` (exit 0; do not send it again): ${r.detail ?? ''}` : ''}`);
         kicked();
         break;

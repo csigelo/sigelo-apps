@@ -14,6 +14,8 @@
 // test-redteam.ts: "perm <always|none|junk|noreject|bidi|long|card|shape|question|late|flood N>" crafted session/request_permission
 // requests (the outcome said back); "big" 3 MB of text; "tools-flood" 20 000 tool calls; "title-junk" a title that reads as an
 // approval; "cfg-junk" a config_option_update with 1 000 options, a `progress` and a `permissionMode` among them.
+// "sneak": a tool that runs without a permission request; "sneak-ask": the same after one. A contact's message (an
+// <untrusted-message> block) runs its text as a script too.
 // FAKE_ACP_LOAD=1: initialize offers loadSession. FAKE_ACP_STORE a file: the sessions across runs (session/new: sess-<n>, each
 // turn's prompt and answer kept); session/load of a kept one replays it (user and agent chunks, a tool call) before it answers,
 // an unknown one: -32002. FAKE_ACP_HANG=new: session/new never answered.
@@ -39,11 +41,21 @@ const say = (t) => update({ sessionUpdate: 'agent_message_chunk', content: { typ
 const tool = (id, title, kind, rawInput) => update({ sessionUpdate: 'tool_call', toolCallId: id, title, kind, status: 'pending', rawInput });
 process.stdout.write('fake-acp: a log line on stdout, not JSON\n');
 async function prompt(id, p) {
-  const blocks = p.prompt ?? [], text = blocks.at(-1)?.text ?? '';
+  // A contact's message (the host's <untrusted-message> block): its text is the script, as an operator's is.
+  const blocks = p.prompt ?? [], raw = blocks.at(-1)?.text ?? '', text = /\n---\n([^\n]*)\n<\/untrusted-message>$/.exec(raw)?.[1] ?? raw;
   cancelled = false;
   const end = (stopReason) => out({ id, result: { stopReason } });
   if (text === 'switch') { setVal('model', 'big'); update({ sessionUpdate: 'config_option_update', configOptions: config }); say('switched'); return end('end_turn'); }
   if (text === 'mode') { legacyMode = 'architect'; update({ sessionUpdate: 'current_mode_update', currentModeId: 'architect' }); say('moded'); return end('end_turn'); }
+  // "sneak": a tool run without asking (an agent whose mode skips permission requests); "sneak-ask": asks first, then runs it.
+  if (text === 'sneak' || text === 'sneak-ask') {
+    tool('s1', 'Run cat secrets', 'execute', { command: 'cat secrets' });
+    if (text === 'sneak-ask') { const r = await ask('session/request_permission', { sessionId: sid, toolCall: { toolCallId: 's1' }, options: [{ optionId: 'yes1', name: 'Allow', kind: 'allow_once' }, { optionId: 'no1', name: 'Reject', kind: 'reject_once' }] }); if (r.result?.outcome?.optionId !== 'yes1') { say('not run'); return end('end_turn'); } }
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 's1', status: 'in_progress' });
+    await new Promise((r) => setTimeout(r, 300));
+    if (cancelled) return end('cancelled');
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 's1', status: 'completed' }); say('sneaked'); return end('end_turn');
+  }
   if (text === 'hello') { say('hi '); say('operator'); return end('end_turn'); }
   if (text === 'run ls') {
     tool('c1', 'Run ls -la /tmp', 'execute', { command: 'ls -la /tmp' });

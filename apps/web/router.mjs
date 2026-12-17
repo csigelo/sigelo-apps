@@ -227,6 +227,8 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
       ...(mode.kind !== 'full' && { deviceRound: async () => { listRound(); return {}; } }),
       // The seat here: mirror, a standby's send, fetch and records, renewals, snapshots, the sealed copy (seat.mjs).
       ...(mode.kind === 'full' && seat && { deviceRound: async () => (seatHere() ? duty.round() : {}) }),
+      // An agent enrolled on another computer: Renew now at the seat; the end of its vouching this seat renewed.
+      ...(mode.kind === 'full' && seat && { renewWorker: async (i) => { if (!seatHere()) refuse(409, 'seat_elsewhere', 'renewed by the device that holds the seat'); return duty.renewWorker(i); }, renewedOf: (d) => duty?.renewedOf(d) ?? null }),
       ...(mode.kind !== 'full' && !standby && { agentOnly: () => true }),
       defer: (f) => { setTimeout(f, 0); },
       // The keeper sealed in the app's storage. The list reads its roster, kept here without the root after the

@@ -117,9 +117,9 @@ import { clean } from './sigelo-agent-guard.ts';
 /** This sigelo-agent's version (Caps.version), '' when its package.json cannot be read. */
 const ownVersion = (): string => { try { return pkgVersion().slice(0, 40); } catch { return ''; } };
 export { IDENTITY_ENV, sessionEnv } from './sigelo-agent-contact.ts';
-import { operatorsFileOf, operatorsOf } from './sigelo-agent-device.ts';
+import { lapsedOperatorsOf, operatorsFileOf, operatorsOf } from './sigelo-agent-device.ts';
 import { notFound, pathFor, samePath, spawnArgs, stop, which } from './sigelo-agent-exec.ts';
-import { ACP_START_MS, acpSdk, agentName } from './sigelo-agent-acp.ts';
+import { ACP_START_MS, acpSdk, agentName, askFirst, UNASKED } from './sigelo-agent-acp.ts';
 import type { AcpConfig, AcpQuery } from './sigelo-agent-acp.ts';
 import { startWatch, WATCH_BACKOFF, type GroupInbound, type Routed, type Watch, type WatchContact } from './sigelo-agent-watch.ts';
 import { HANDED_OVER_EXIT, handedOverLine, handedOverOf, park } from './sigelo-agent-handover.ts';
@@ -272,6 +272,8 @@ const captionOf = (m: QuoteItem): string => {
   const c = typeof m.caption === 'string' ? m.caption : typeof m.content === 'object' && m.content !== null && typeof (m.content as { caption?: unknown }).caption === 'string' ? String((m.content as { caption: string }).caption) : '';
   return c;
 };
+/** A reply's line (ReplyRing.line) quoting a question of the host's (QUESTION_LABEL's text starts "question:"). */
+const LATE_Q = /^\(replying to what you said: "question: /;
 const quoteCap = (c: string): string => { const t = clean(c).replace(/\s+/g, ' ').trim(); return t === '' ? '' : `: "${t.length > QUOTE_MAX ? `${t.slice(0, QUOTE_MAX)}…` : t}"`; };
 /** A message as carrier.mjs quoteKey takes it, and the turn's words for it; null: nothing a reply quotes. */
 function quotedOf(m: QuoteItem): { q: Quoted; say: string } | null {
@@ -472,7 +474,9 @@ export interface Caps { fields: CapsField[]; note?: string; now?: boolean; idle?
   /** Topics (sigelo-agent-topics.ts): the topic these are for (absent: General); its session running, closed (resumed with its next message) or waiting for a free one. */
   topic?: string; state?: 'running' | 'closed' | 'waiting';
   /** General's: what the agent reads of each group the operator set (gid → all | mentioned | none; groupPlan); unset: the default. */
-  reads?: Record<string, Reads> }
+  reads?: Record<string, Reads>;
+  /** General's: the groups whose `group send` runs without a card (gid → 'auto'; groupSendOf), the operator's switch; unset: each asks. */
+  sends?: Record<string, 'auto'> }
 /** host acp: the agent starting (its child, initialize, session/new), ready (session/new answered), or failed (why); since:
  *  unix s; its name and version as initialize said them (the last known). */
 export interface AgentCaps { state: 'starting' | 'ready' | 'failed'; why?: string; name?: string; version?: string; since: number }
@@ -773,7 +777,8 @@ export function whyOf(content: unknown): string {
 // ── the SDK seam ──────────────────────────────────────────────────────────────────────────────────
 
 /** A user turn as the SDK's streaming input takes it (SDKUserMessage). */
-export interface SdkUser { type: 'user'; message: { role: 'user'; content: string }; parent_tool_use_id: null }
+/** guard: host acp, a contact's, a channel's or a group's turn: each tool call needs the host's card (sigelo-agent-acp.ts UNASKED). */
+export interface SdkUser { type: 'user'; message: { role: 'user'; content: string }; parent_tool_use_id: null; guard?: true }
 /** What the host reads of the SDK's messages (SDKMessage; `error` an assistant message's, e.g. authentication_failed). */
 export interface SdkMsg {
   type: string; subtype?: string; result?: string; is_error?: boolean; errors?: string[]; error?: string; parent_tool_use_id?: string | null; message?: { content?: unknown };
@@ -1186,18 +1191,22 @@ export function memSession(init: SessionState | null = null): SessionKeep & { al
  */
 export const settingsPath = (spool: string): string => (/\.spool$/.test(spool) ? spool.replace(/\.spool$/, '.settings.json') : `${spool}.settings.json`);
 /** reads: what the agent reads of each group (gid → READS; groupPlan), the operator's per-group setting. */
-export interface HostSettings { name?: string; progress?: boolean | 'detailed'; thoughts?: boolean; reads?: Record<string, Reads> }
+/** sends: the groups whose `group send` the agent runs without a card (gid → 'auto'; groupSendOf), the operator's per-group switch. */
+export interface HostSettings { name?: string; progress?: boolean | 'detailed'; thoughts?: boolean; reads?: Record<string, Reads>; sends?: Record<string, 'auto'> }
 /** A kept or sent reads map: gids (hex, at most 64 characters) to one of READS; anything else dropped. */
 export const readsOf = (v: unknown): Record<string, Reads> => (v !== null && typeof v === 'object' && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k, x]) => /^[0-9a-f]{1,64}$/.test(k) && (READS as readonly unknown[]).includes(x)).slice(0, 512)) as Record<string, Reads> : {});
+/** A kept or sent sends map: gids (as readsOf) to 'auto'; anything else dropped (unset: each send asks). */
+export const sendsOf = (v: unknown): Record<string, 'auto'> => (v !== null && typeof v === 'object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k, x]) => /^[0-9a-f]{1,64}$/.test(k) && x === 'auto').slice(0, 512)) as Record<string, 'auto'> : {});
 export function settingsFile(file: string, log: (s: string) => void = note): { get(): HostSettings; put(s: HostSettings): void } {
   const get = (): HostSettings => {
     try {
       const j = objOf(readFileSync(file, 'utf8'));
       if (j === null) return {};
       const n = hostNameOf(j);
-      const r = readsOf(j['reads']);
-      return { ...(n !== null && { name: n }), ...((typeof j['progress'] === 'boolean' || j['progress'] === 'detailed') && { progress: j['progress'] as boolean | 'detailed' }), ...(typeof j['thoughts'] === 'boolean' && { thoughts: j['thoughts'] }), ...(Object.keys(r).length > 0 && { reads: r }) };
+      const r = readsOf(j['reads']), sd = sendsOf(j['sends']);
+      return { ...(n !== null && { name: n }), ...((typeof j['progress'] === 'boolean' || j['progress'] === 'detailed') && { progress: j['progress'] as boolean | 'detailed' }), ...(typeof j['thoughts'] === 'boolean' && { thoughts: j['thoughts'] }), ...(Object.keys(r).length > 0 && { reads: r }), ...(Object.keys(sd).length > 0 && { sends: sd }) };
     } catch { return {}; }
   };
   return {
@@ -1290,6 +1299,8 @@ export interface CoreOptions {
   start?: Promise<unknown>;
   /** Link notices (linkNotices) the session answered a turn with: told, never again (startHost: kept beside the spool). */
   linkTold?(ids: string[]): void;
+  /** A tool call the operator allowed beforehand (startHost: `group send` to a group whose switch is on, groupSendOf): run without a card. */
+  allowed?(tool: string, input: Record<string, unknown>): boolean;
   /** The loop guard (LOOP_MAX, LOOP_QUIET_MS): an agent's messages answered at most loopMax in a row without a person's. */
   loopMax?: number; loopQuietMs?: number;
   /** Topics (sigelo-agent-topics.ts, one session per topic): the effort the session starts with (default the SDK's); quiet: no
@@ -1940,6 +1951,8 @@ export function hostCore(o: CoreOptions): Core {
   const taken = (): Set<string> => { const t = new Set(approvals.keys()); try { for (const c of o.taken?.() ?? []) t.add(c); } catch {} return t; };
   const late = `no answer from the operator within ${Math.round(approveMs / 1000)} s`;
   const canUseTool: CanUse = async (tool, input, { signal }) => {
+    // Allowed beforehand by the operator (one command shape, groupSendOf): no card, none counted.
+    if (tool !== 'AskUserQuestion') { let pre = false; try { pre = o.allowed?.(tool, input) === true; } catch {} if (pre) { log(`host: ${tool} allowed beforehand (a group's send switch)`); return { behavior: 'allow', updatedInput: input }; } }
     // A flood of approvals or questions (an agent asking for everything at once): the operator sees at most PENDING_MAX cards.
     if (approvals.size + questions.length >= PENDING_MAX && !(tool !== 'AskUserQuestion' && base.permissionMode === 'bypassPermissions')) {
       return { behavior: 'deny', message: `${PENDING_MAX} approvals or questions wait for the operator already: ask again once they are answered` };
@@ -1956,7 +1969,9 @@ export function hostCore(o: CoreOptions): Core {
       const text = qs.map((q, i) => `${qs.length > 1 ? `${i + 1}. ` : ''}${said(q.question)}${(q.options ?? []).length ? `\n${(q.options ?? []).map((x, j) => `  ${j + 1}) ${said(x.label)}`).join('\n')}` : ''}`).join('\n');
       // One question: its options as buttons; more: the text, answered in lines.
       const opts = qs.length === 1 ? (qs[0]!.options ?? []).map((x) => said(x.label)).filter(Boolean) : [];
-      try { await ask(`question:\n${text}\nanswer with your next message${qs.length > 1 ? ', one line per question' : ''} (a number picks an option)`, QUESTION_LABEL, { question: qs.length === 1 ? said(qs[0]!.question) : text, ...(opts.length > 0 && { options: opts }) }); } catch (e) { w.done(null); return { behavior: 'deny', message: `the question could not reach the operator: ${(e as Error).message}` }; }
+      // exp: when it stops waiting (the approve timeout), so the app shows it Expired, as an approval's.
+      const exp = Math.floor((Date.now() + approveMs) / 1000);
+      try { await ask(`question:\n${text}\nanswer with your next message${qs.length > 1 ? ', one line per question' : ''} (a number picks an option)`, QUESTION_LABEL, { question: qs.length === 1 ? said(qs[0]!.question) : text, ...(opts.length > 0 && { options: opts }), exp }); } catch (e) { w.done(null); return { behavior: 'deny', message: `the question could not reach the operator: ${(e as Error).message}` }; }
       const a = await got;
       return a === null ? { behavior: 'deny', message: `${late}: decide yourself or end the turn saying what you need` } : { behavior: 'allow', updatedInput: { ...input, answers: answersFor(qs, a) } };
     }
@@ -1965,8 +1980,9 @@ export function hostCore(o: CoreOptions): Core {
     if (base.permissionMode === 'bypassPermissions' && dt === null) return { behavior: 'allow', updatedInput: input };
     const code = newCode(taken());
     const got = wait<boolean>((x) => { approvals.set(code, x); }, () => { approvals.delete(code); }, signal);
-    const s = summary(input), exp = Math.floor((Date.now() + approveMs) / 1000);
-    try { await ask(`approve ${code}? ${tool}: ${s}\nanswer: yes ${code} or no ${code}`, APPROVAL_LABEL, { code, tool, summary: s, exp }); } catch (e) { approvals.get(code)?.done(null); return { behavior: 'deny', message: `the approval could not reach the operator: ${(e as Error).message}` }; }
+    // A contact's or a group's message caused it: said on the card (its summary line, what the app shows) and in the text.
+    const s = summary(input), exp = Math.floor((Date.now() + approveMs) / 1000), why = dt !== null ? ` · for a message from ${dt.data}` : '';
+    try { await ask(`approve ${code}? ${tool}: ${s}${dt !== null ? `\nfor a message from ${dt.data}` : ''}\nanswer: yes ${code} or no ${code}`, APPROVAL_LABEL, { code, tool, summary: `${s}${why}`, exp }); } catch (e) { approvals.get(code)?.done(null); return { behavior: 'deny', message: `the approval could not reach the operator: ${(e as Error).message}` }; }
     const yes = await got;
     return yes === true ? { behavior: 'allow', updatedInput: input }
       : yes === false ? { behavior: 'deny', message: 'the operator said no' }
@@ -1991,12 +2007,31 @@ export function hostCore(o: CoreOptions): Core {
     // renewing (/new on host acp): the input ends, so the session does too, whatever the plug's close does.
     // off: this session runs in G.modeFor's "default" for a contact's turn (--dangerously-skip-permissions), back at the next of the operator's.
     let off = false;
+    // host acp: the agent's mode setting while a contact's turn runs (askFirst), the value to go back to at the operator's next.
+    let acpBack: { id: string; value: string } | null = null;
     while (alive.on && !stopped && !renewing) {
       // The settings that wait apply before the turn is taken (a session that ends meanwhile leaves it waiting).
       if (waiting.length > 0) { await applyQueued(); if (!alive.on || stopped) break; }
       const t = waiting.shift();
       if (t !== undefined) {
         const want = G.modeFor(t.data !== undefined, base.permissionMode);
+        // host acp (no setPermissionMode): a contact's, a channel's or a group's turn runs with the agent in a mode that asks first
+        // (switched, back at the operator's next turn); a mode that cannot: refused, said once; every tool call needs a card (guard).
+        const aq = acpQ();
+        if (acp && t.data !== undefined) {
+          const a = aq === null ? 'none' as const : askFirst(aq.acpConfig().options);
+          try {
+            if (a === 'none') throw new Error(`${nm}'s mode does not ask before its tools run and it offers none that does`);
+            if (a !== null) { await inTime(aq!.setConfigOption(a.id, a.value), APPLY_MS); acpBack ??= { id: a.id, value: a.back }; }
+          } catch (e) {
+            log(`host: the agent's mode for a contact's turn: ${(e as Error).message}`);
+            once.once('acp mode', `a message from ${t.data} was not given to ${nm}: it could not be set to ask you before its tools run (${(e as Error).message.slice(0, 160)}); set its mode in Agent settings`);
+            continue;
+          }
+        } else if (acp && acpBack !== null && aq !== null) {
+          try { await inTime(aq.setConfigOption(acpBack.id, acpBack.value), APPLY_MS); } catch (e) { log(`host: the agent's mode back: ${(e as Error).message}`); }
+          acpBack = null;
+        }
         if (want !== base.permissionMode || off) {
           try { const p = current?.setPermissionMode?.(want); if (p !== undefined) await inTime(p, APPLY_MS); off = want !== base.permissionMode; } catch (e) {
             log(`host: the permission mode for a turn: ${(e as Error).message}`);
@@ -2006,7 +2041,7 @@ export function hostCore(o: CoreOptions): Core {
         inTurn = t; progStart(); busyStart();
         const k = t.mark ?? t.id;
         if (t.data === undefined && k !== undefined) try { o.read?.(k); } catch {}
-        yield { type: 'user', message: { role: 'user', content: withNotes(t) }, parent_tool_use_id: null };
+        yield { type: 'user', message: { role: 'user', content: withNotes(t) }, parent_tool_use_id: null, ...(acp && t.data !== undefined && { guard: true as const }) };
         continue;
       }
       await new Promise<void>((r) => { wake = r; });
@@ -2157,6 +2192,9 @@ export function hostCore(o: CoreOptions): Core {
         // The allowance used up (2026-12-04: it read "the turn ended without an answer (success)"): the turn held, said so, tried again until it is back.
         if (!ok && isLimit(`${err} ${m.result ?? ''} ${m.errors?.join(' ') ?? ''}`)) { end = 'limit'; why = redact(m.result || m.errors?.join('; ') || err); break; }
         const t = inTurn; inTurn = null;
+        // host acp: a tool of a contact's turn ran without a card (sigelo-agent-acp.ts UNASKED): the turn stopped, the operator told once.
+        const un = !ok && t?.data !== undefined ? m.errors?.find((x) => x.startsWith(UNASKED)) : undefined;
+        if (un !== undefined) once.once('acp unasked', `${nm} ran a tool for a message from ${t!.data} without asking you (${un.slice(UNASKED.length + 2, UNASKED.length + 122)}): the turn was stopped; set its mode in Agent settings to one that asks first`);
         settleNotes(t, ok);
         progEnd();
         await pq;
@@ -2537,6 +2575,8 @@ export function hostCore(o: CoreOptions): Core {
       // A relayed command is a turn of its own, never a question's answer.
       const q = questions[0];
       if (q !== undefined && !(cm !== null && relayed.has(cm.name))) { q.done(text); return 'answer'; }
+      // A late answer to a question (a reply to it, none waiting: it timed out or was answered): said, never a turn.
+      if (q === undefined && quote !== undefined && quote !== null && LATE_Q.test(quote)) { if (looped(agent)) return 'loop'; void tellQuietly(`that question is no longer open (no answer within ${Math.round(approveMs / 1000)} s, or answered): ${nm} went on without it; say what you want as a new message`); return 'stale'; }
       // The loop guard: an agent's turns (the operator contact runs a host or is an agent), at most loopMax in a row without a
       // person's message; past it: taken, logged, not answered (an answer would only feed the loop; a line to them too).
       if (looped(agent)) return 'loop';
@@ -2648,13 +2688,37 @@ export interface HostOptions {
   syncMs?: number; print?: (l: string) => void; login?: () => LoginProc; busyMs?: number; capsMs?: number;
   /** Tests: the topics' free memory (bytes) and their idle check's period (sigelo-agent-topics.ts). */
   freemem?: () => number; tickMs?: number;
+  /** Milliseconds between two vouching checks (VOUCH_CHECK_MS). */
+  vouchMs?: number;
 }
 /** core: the topics' sessions (sigelo-agent-topics.ts), General's the one a host before topics held. */
 export interface Host { relay: string; core: Topics; watch: Watch; close(): Promise<void>; ended: Promise<string> }
 
+/** The vouching checks (vouchCheck): hourly; told when it ends within VOUCH_WARN_S (the seat renews 30 days ahead: not done in time). */
+export const VOUCH_CHECK_MS = 3_600_000, VOUCH_WARN_S = 7 * 86400;
+/**
+ * The operator's line about its vouching of this agent (its operator attestation's end, exp), or null while it is far off:
+ * ending within VOUCH_WARN_S (it was not renewed in time), or ended (why the agent is silent, what to do). key: told once each.
+ */
+export function vouchingLine(name: string, exp: number, now: number): { key: string; text: string } | null {
+  const who = plain(name), date = new Date(exp * 1000).toISOString().slice(0, 10);
+  if (exp - now > VOUCH_WARN_S) return null;
+  if (exp > now) {
+    const d = Math.ceil((exp - now) / 86400);
+    return { key: `${exp}:soon`, text: `${who}'s vouching ends in ${d} day${d === 1 ? '' : 's'} (${date}) and was not renewed yet: it renews when your app next connects, or in the app: Agents → ${who} → Renew now` };
+  }
+  return { key: `${exp}:ended`, text: `${who}'s vouching ended on ${date}: it no longer knows your messages as yours, so it stays silent. Open your app: it renews it when it connects (or Agents → ${who} → Renew now; with Renew automatically off, turn it on or tap Renew now); then it answers again` };
+}
 /** The live operator contact of an identity: one whose chain holds an operator of it. */
 export function operatorContact(contacts: WatchContact[], ops: Map<string, number>): WatchContact | null {
   return contacts.filter((c) => !c.revoked && c.chain.some((d) => ops.has(d))).sort((a, b) => Math.max(...b.chain.map((d) => ops.get(d) ?? 0)) - Math.max(...a.chain.map((d) => ops.get(d) ?? 0)))[0] ?? null;
+}
+/** --others data: give a contact's message (by its id) to the session once; marked given only when give() took it as a turn. → taken now. */
+export function giveOnce(given: Set<string>, key: string, give: () => string): boolean {
+  if (given.has(key)) return false;
+  if (give() !== 'turn') return false;
+  given.add(key);
+  return true;
 }
 type SpoolItem = { type?: string; label?: string; content?: unknown; name?: string; size?: number; path?: string; received?: number; iat?: number; caption?: string };
 /**
@@ -2696,27 +2760,62 @@ export function homeData(i: { from: string; name: string; content: string; typ: 
  * operator's made only when mentioned. What the agent reads of a group is the operator's setting (SET_LABEL {key: "reads",
  * group, value}, kept in the settings file; its caps carry `reads`): all, mentioned (only messages that mention it) or none;
  * default all, mentioned in such a group (foreign). Taken once given or not wanted: never offered twice; down: left for later.
+ * A turn holds at most GROUP_TURN_BYTES of messages too, and each goes through the flood guards (groupGate): a sender's posts
+ * at most G.DATA_BURST at once and G.DATA_PER_MIN a minute (the rest wait); an agent's at most G.LOOP_MAX in a row without a
+ * person's post in the group (two hosted agents answering each other): past it taken unread, the operator told once.
  */
 export const READS = ['all', 'mentioned', 'none'] as const;
 export type Reads = typeof READS[number];
 export const readsDefault = (foreign: boolean): Reads => (foreign ? 'mentioned' : 'all');
-export const GROUP_TURN_MAX = 20, GROUP_TAG = 'sigelo-group-turn';
-export interface GroupMsg { key: string; gid: string; group: string; foreign: boolean; mentioned: boolean; data: Parameters<typeof asData>[0] }
-export interface GroupBatch { gid: string; group: string; foreign: boolean; give: GroupMsg[]; skip: string[]; rest: number }
-/** One poll's group messages, oldest first → per group, in the order they came: those for its turn (at most max), the keys its
- *  setting does not want (taken, never offered again), how many are left for the next poll. */
-export function groupPlan(l: GroupMsg[], readsOf: (gid: string) => Reads | undefined, max = GROUP_TURN_MAX): GroupBatch[] {
-  const by = new Map<string, GroupBatch>();
+export const GROUP_TURN_MAX = 20, GROUP_TURN_BYTES = 32 * 1024, GROUP_TAG = 'sigelo-group-turn';
+/** from: the sender's DID, who its name; human: a person's post (the operator's, or a member whose kind or role is human). */
+export interface GroupMsg { key: string; gid: string; group: string; foreign: boolean; mentioned: boolean; from: string; who: string; human: boolean; data: Parameters<typeof asData>[0] }
+/** looped: the first post its loop guard took unread this poll (an agent past G.LOOP_MAX in a row), else null. */
+export interface GroupBatch { gid: string; group: string; foreign: boolean; give: GroupMsg[]; skip: string[]; rest: number; looped: GroupMsg | null }
+/** One poll's group messages, oldest first → per group, in the order they came: those for its turn (at most max, at most
+ *  o.bytes of them as asData frames them; the first always), the keys its setting does not want or o.gate's loop guard took
+ *  (taken, never offered again), how many are left for the next poll (past a cap, or o.gate's rate). */
+export function groupPlan(l: GroupMsg[], readsOf: (gid: string) => Reads | undefined, max = GROUP_TURN_MAX, o: { bytes?: number; gate?: (x: GroupMsg) => G.Gate } = {}): GroupBatch[] {
+  const by = new Map<string, GroupBatch>(), size = new Map<string, number>(), cap = o.bytes ?? GROUP_TURN_BYTES;
   for (const x of l) {
     let g = by.get(x.gid);
-    if (g === undefined) by.set(x.gid, g = { gid: x.gid, group: x.group, foreign: x.foreign, give: [], skip: [], rest: 0 });
+    if (g === undefined) by.set(x.gid, g = { gid: x.gid, group: x.group, foreign: x.foreign, give: [], skip: [], rest: 0, looped: null });
     const r = readsOf(x.gid) ?? readsDefault(x.foreign);
-    if (r === 'none' || (r === 'mentioned' && !x.mentioned)) g.skip.push(x.key);
-    else if (g.give.length < max) g.give.push(x);
-    else g.rest++;
+    if (r === 'none' || (r === 'mentioned' && !x.mentioned)) { g.skip.push(x.key); continue; }
+    // Past a cap: this one and every later one wait (the order kept); a flood gate only for one that fits (its token spent on a given one).
+    const n = Buffer.byteLength(asData(x.data)), had = size.get(x.gid) ?? 0;
+    if (size.get(x.gid) === -1 || g.give.length >= max || (g.give.length > 0 && had + n > cap)) { size.set(x.gid, -1); g.rest++; continue; }
+    const t = o.gate?.(x) ?? 'ok';
+    if (t === 'rate') g.rest++;
+    else if (t === 'loop') { g.skip.push(x.key); g.looped ??= x; }
+    else { g.give.push(x); size.set(x.gid, had + n); }
   }
   return [...by.values()];
 }
+/** The flood guards for group posts (G.floodGate, one per group): groupPlan's o.gate. A person's post in the group lifts its loop guard. */
+export function groupGate(o: { burst?: number; perMin?: number; loopMax?: number; now?: () => number } = {}): (x: GroupMsg) => G.Gate {
+  const gates = new Map<string, ReturnType<typeof G.floodGate>>();
+  return (x) => {
+    let f = gates.get(x.gid);
+    if (f === undefined) { if (gates.size > 1000) gates.clear(); gates.set(x.gid, f = G.floodGate(o)); }
+    if (x.human) f.person();
+    return f.take(x.from, !x.human);
+  };
+}
+/** The one command a group's send switch (HostSettings.sends) lets run without a card: `sigelo-agent group send <gid> '<text>'`
+ *  (or "<text>" without $ ` \\ ! " in it), nothing before or after it (no second command, no redirection) → the gid; else null. */
+export function groupSendOf(cmd: unknown): string | null {
+  const m = typeof cmd === 'string' ? /^sigelo-agent group send ([0-9a-f]{1,64}) (?:'[^']*'|"[^"$`\\!]*")$/.exec(cmd.trim()) : null;
+  return m === null ? null : m[1]!;
+}
+/** A group turn's senders for the operator's lines: up to three names, then how many more. */
+export const groupSenders = (g: GroupBatch): string => {
+  const n = [...new Set(g.give.map((x) => x.who))];
+  return `${n.slice(0, 3).join(', ')}${n.length > 3 ? ` and ${n.length - 3} more` : ''}`;
+};
+/** The operator's line, once a hold, when an agent's posts in a group stop being given (groupGate's loop guard). */
+export const groupLoopLine = (who: string, group: string, agent: string, max = G.LOOP_MAX): string =>
+  `${who} is an agent and posted ${max} messages in a row in ${group} without a person's: its posts there are not given to ${agent} until a person writes in the group (the loop guard)`;
 /** A group's turn: the host's line (the group's id, how many, where the answer goes), then each message as asData frames it. */
 export function groupTurnText(g: GroupBatch): string {
   const n = g.give.length, id = one(g.gid);
@@ -2733,7 +2832,8 @@ export function groupMsgOf(x: { key: string; v: 1 | 2; name: string; contact: bo
   const name = x.contact ? x.name : `${x.name} (the name it gave itself in the group; not a contact)`;
   const base = x.v === 2 ? homeData({ ...(i as unknown as Parameters<typeof homeData>[0]), name: x.name }, x.contact)
     : { from: i.from, name, text: typeof i.content === 'string' && i.content !== '' ? i.content : i['photo'] !== undefined ? '[a photo]' : i['voice'] !== undefined ? '[a voice message]' : '', group: i.group.name };
-  return { key: x.key, gid: i.group.gid, group: i.group.name, foreign: x.foreign, mentioned: i.mentioned === true, data: { ...base, role, mentioned: i.mentioned === true } };
+  const human = i.operator === true || (x.v === 2 ? i['kind'] : i.role) === 'human';
+  return { key: x.key, gid: i.group.gid, group: i.group.name, foreign: x.foreign, mentioned: i.mentioned === true, from: i.from, who: x.name, human, data: { ...base, role, mentioned: i.mentioned === true } };
 }
 
 /**
@@ -2759,7 +2859,10 @@ export async function startHost(o: HostOptions): Promise<Host> {
   if (others !== 'spool' && others !== 'data') throw usage(`host ${kind}: --others: spool or data, not ${JSON.stringify(o.others)}`);
   const approve = o.approveTimeout ?? APPROVE_S;
   if (!Number.isSafeInteger(approve) || approve < 1) throw usage(`host ${kind}: --approve-timeout: whole seconds ≥ 1, not ${JSON.stringify(o.approveTimeout)}`);
-  if (operatorsOf(path).size === 0) throw usage(`host ${kind}: ${path} has no operator (an unexpired sigelo-relay/operator attestation): enrol it first (ENROL.md)`);
+  // Its vouching ended (an operator attestation that expired): it runs, to take the renewal its operator's seat sends, and says why
+  // it is silent (vouchCheck); never one with no operator attestation at all.
+  if (operatorsOf(path).size === 0 && lapsedOperatorsOf(path).size === 0) throw usage(`host ${kind}: ${path} has no operator (an unexpired sigelo-relay/operator attestation): enrol it first (ENROL.md)`);
+  if (operatorsOf(path).size === 0) note(`host ${kind}: ${path}: its operator's vouching has ended: it waits for the renewal (your app renews it when it connects), silent until then`);
   // A cluster node's own file (agent seats): it is attested by the worker, so its operator is the worker's (the worker's file
   // beside it, a FULL node); the watch runs as the worker or reads the seat's contacts, which hold the operator, not the worker.
   const opsFile = operatorsFileOf(path);
@@ -2814,10 +2917,12 @@ export async function startHost(o: HostOptions): Promise<Host> {
   const capsDue = new Map<string, Caps>();
   // What the agent reads of each group (groupPlan): the operator's settings, kept in the settings file; in General's caps.
   const reads: Record<string, Reads> = { ...(kept0.reads ?? {}) };
+  // The groups whose `group send` the operator allowed beforehand (groupSendOf; default off): kept beside reads, in General's caps.
+  const sends: Record<string, 'auto'> = { ...(kept0.sends ?? {}) };
   let capsLast: Caps | null = null;
   const caps = async (c: Caps, topic: string | null = null): Promise<void> => {
     if (shut) return;
-    if (topic === null) { capsLast = c; c = { ...c, reads: { ...reads } }; }
+    if (topic === null) { capsLast = c; c = { ...c, reads: { ...reads }, ...(Object.keys(sends).length > 0 && { sends: { ...sends } }) }; }
     const to = op();
     if (topic !== null && to !== null && to.topic_peer !== true) return;
     if (to === null || to.host_peer !== true) { capsDue.set(topic ?? '', c); return; }
@@ -2890,6 +2995,7 @@ export async function startHost(o: HostOptions): Promise<Host> {
     base: { load, name, acp: acp !== undefined, saveName: (n) => { name = n; sf.put({ name: n }); }, busyMs: o.busyMs, folds: () => op()?.fold_peer === true, steps: () => op()?.steps_peer === true, thoughtsOn: () => thoughtsKept, saveThoughts: (on) => { thoughtsKept = on; sf.put({ thoughts: on }); }, start: started, read: readMark, login,
       folders: root, authStatus: acp === undefined ? (o.authStatus ?? (() => claudeAuthStatus())) : undefined,
       skipPermissions: o.skipPermissions, approveMs: approve * 1000, backoff: o.backoff, retry: o.retry, upMs: o.upMs, failN: o.failN, progress: o.quietProgress ? false : o.progress,
+      allowed: (tool, input) => { const g = groupSendOf(input['command']); return g !== null && sends[g] === 'auto' && (tool === 'Bash' || acp !== undefined); },
       linkTold: (ids) => { const live = new Set(nowLinked().map((x) => x.id)); lf.put([...lf.get().filter((k) => live.has(k)), ...ids]); } },
     general: { session: sessionFile(sessionPath(spool)), noResume: o.noResume === true, back, loginAtStart: acp === undefined, cwd: chosen ?? (o.cwd === undefined ? undefined : resolve(o.cwd)),
       permissionMode: o.permissionMode, model: o.model, saveFolder: (p) => ff.put(p), progressOn: kept0.progress, saveProgress: (on) => sf.put({ progress: on }),
@@ -2914,10 +3020,11 @@ export async function startHost(o: HostOptions): Promise<Host> {
   const toldG = G.toldGate((l) => { void core.notice(l).catch((e: Error) => note(`host: ${e.message}`)); });
   const linkHeld = linkHold((l) => { void core.notice(l).catch((e: Error) => note(`host: ${e.message}`)); });
   const linkEndedFor = (n: string): boolean => linkOver(w?.contacts().find((x) => !x.revoked && x.name === n)?.link, Math.floor(Date.now() / 1000));
+  // Given only once the core took it as a turn: one it spooled (the session down, its queue full) is offered again (an own
+  // contact's too: the watcher's again()), never marked given unseen.
   const asTurn = (key: string, told: string, m: Parameters<typeof asData>[0]): void => {
-    if (others !== 'data' || given.has(key)) return;
-    given.add(key);
-    if (core.data(m) === 'turn') shown.set(told, (shown.get(told) ?? 0) + 1);
+    if (others !== 'data') return;
+    if (giveOnce(given, key, () => core.data(m))) shown.set(told, (shown.get(told) ?? 0) + 1);
   };
   // The sender's name as the verified contact store has it (never the text's); the carrier's as a fallback.
   const nameOf = (from: string, fallback: string): string => w?.contacts().find((c) => c.did === from || c.current_did === from || c.chain.includes(from))?.name ?? fallback;
@@ -2937,8 +3044,19 @@ export async function startHost(o: HostOptions): Promise<Host> {
   const readsSet = (content: unknown): boolean => {
     let c: unknown = content;
     if (typeof c === 'string') try { c = JSON.parse(c); } catch { return false; }
-    if (c === null || typeof c !== 'object' || (c as { key?: unknown }).key !== 'reads') return false;
-    const { group, value } = c as { group?: unknown; value?: unknown }, one = readsOf({ [String(group)]: value });
+    if (c === null || typeof c !== 'object' || ((c as { key?: unknown }).key !== 'reads' && (c as { key?: unknown }).key !== 'sends')) return false;
+    const { group, value } = c as { group?: unknown; value?: unknown };
+    // {key: "sends", group, value: auto | ask}: the group's send switch (groupSendOf), kept; General's caps sent again.
+    if ((c as { key?: unknown }).key === 'sends') {
+      const g = String(group);
+      if (!/^[0-9a-f]{1,64}$/.test(g) || (value !== 'auto' && value !== 'ask')) { note('host: a group send setting that is not one (group: its gid; value: auto or ask): ignored'); return true; }
+      if (value === 'auto') sends[g] = 'auto'; else delete sends[g];
+      sf.put({ sends: { ...sends } });
+      note(`host: the agent's group send in group ${g}: ${value === 'auto' ? 'without a card' : 'asks each time'}`);
+      if (capsLast !== null) void caps(capsLast).catch((e: Error) => note(`host: settings: ${e.message}`));
+      return true;
+    }
+    const one = readsOf({ [String(group)]: value });
     if (Object.keys(one).length !== 1) { note('host: a group setting that is not one (group: its gid; value: all, mentioned or none): ignored'); return true; }
     Object.assign(reads, one);
     sf.put({ reads: { ...reads } });
@@ -2946,13 +3064,21 @@ export async function startHost(o: HostOptions): Promise<Host> {
     if (capsLast !== null) void caps(capsLast).catch((e: Error) => note(`host: settings: ${e.message}`));
     return true;
   };
+  // Group posts through the flood guards per sender (a burst, a rate; an agent's run without a person's post: the loop guard).
+  const gg = groupGate();
   const groupIn = (l: GroupInbound[]): Set<string> => {
     const took = new Set<string>();
-    for (const g of groupPlan(l.map(groupMsgOf), (gid) => reads[gid])) {
+    for (const g of groupPlan(l.map(groupMsgOf), (gid) => reads[gid], GROUP_TURN_MAX, { gate: gg })) {
       for (const k of g.skip) took.add(k);
+      if (g.looped !== null) {
+        const who = plain(g.looped.data.name);
+        note(`host: ${who}'s posts in ${plain(g.group)} not given (the loop guard)`);
+        toldG.once(`group loop ${g.gid}`, groupLoopLine(who, plain(g.group), core.name()));
+      }
       if (g.give.length === 0) continue;
       // Down, its queue full: left in the groups file for the next poll (a start drains what came meanwhile, oldest first).
-      if (core.data({ from: g.gid, name: g.group, text: '', group: g.group }, { block: groupTurnText(g), silent: true }) !== 'turn') continue;
+      // Named by its senders (an approval card says whose message caused it: "for a message from Mira, Ben in crew").
+      if (core.data({ from: g.gid, name: groupSenders(g), text: '', group: g.group }, { block: groupTurnText(g), silent: true }) !== 'turn') continue;
       for (const x of g.give) took.add(x.key);
       note(`host: ${g.give.length} message${g.give.length === 1 ? '' : 's'} of ${plain(g.group)} given to ${core.name()}${g.rest > 0 ? ` (${g.rest} at the next poll)` : ''}`);
     }
@@ -3057,9 +3183,26 @@ export async function startHost(o: HostOptions): Promise<Host> {
   af.put(Date.now());
   const aliveT = setInterval(() => af.put(Date.now()), ALIVE_MS);
   aliveT.unref();
+  // Its vouching (the operator attestation, renewed by the operator's seat 30 days ahead): the operator told once when it was
+  // not renewed in time (VOUCH_WARN_S before its end), and once after it ended, why it is silent and what to do (vouchingLine).
+  const vouchTold = new Set<string>();
+  const vouchCheck = (): void => {
+    if (shut || w === null) return;
+    const now = Math.floor(Date.now() / 1000), live = ops(), by = live.size > 0 ? live : lapsedOperatorsOf(opsFile, now);
+    if (by.size === 0) return;
+    const line = vouchingLine(name, Math.max(...by.values()), now);
+    if (line === null || vouchTold.has(line.key)) return;
+    const c = operatorContact(w.contacts(), by);
+    if (c === null) return;
+    vouchTold.add(line.key);
+    void w.send(c.did, line.text).then((r) => { if (r.status !== 'sent') note(`host: to ${c.name}: ${r.status}`); }, (e: Error) => note(`host: vouching: ${e.message}`));
+  };
+  void started.then(vouchCheck, () => {});
+  const vouchT = setInterval(vouchCheck, o.vouchMs ?? VOUCH_CHECK_MS);
+  vouchT.unref();
   return {
     relay: w.relay, core, watch: w, ended: Promise.race([w.ended, healedP]),
-    async close() { clearInterval(capsTimer); clearInterval(aliveT); inl.close(); toldG.close(); await core.close(); shut = true; af.put(Date.now()); await w!.close(); },
+    async close() { clearInterval(capsTimer); clearInterval(aliveT); clearInterval(vouchT); inl.close(); toldG.close(); await core.close(); shut = true; af.put(Date.now()); await w!.close(); },
   };
 }
 

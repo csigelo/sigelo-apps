@@ -3,9 +3,9 @@
 
 Code: `home-wire.mjs` (pure: no network, no file, no clock). Fixtures: `fixtures/group-v2.json`, written
 by `gen-group2.mjs` from documented seeds; `test-group2.mjs` checks the code against them. Today's
-pairwise groups (`sigelo-group/1`, group.mjs) are unchanged, except that none is made any more: their creator moves them
-(group.mjs `move`, design/groups-build.md §5, §4.11), each member invited over its pairing. The home relay's side:
-relay/home.mjs. The member's side: `group2.mjs` (the CLI's home-group verbs, apps/agent/GROUPS.md). The app uses it too (page.mjs, apps/web): home groups, files, the picture, push wakes.
+pairwise groups (`sigelo-group/1`, group.mjs) are unchanged; none is made any more: their creator moves them
+(group.mjs `move`), each member invited over its pairing. The home relay's side:
+relay/home.mjs. The member's side: `group2.mjs` (the CLI's home-group verbs, apps/agent/GROUPS.md). The app (page.mjs, apps/web) uses it too.
 
 ```sh
 node apps/contact/test-group2.mjs           # the code against fixtures/group-v2.json → ALL PASS (n)
@@ -23,9 +23,12 @@ node apps/contact/gen-group2.mjs --check    # the fixture rebuilt from its seeds
    body, parses it strictly (duplicate keys refused, the bytes must be the JCS of what they parse
    to), checks its table, then the signature under the sender's chain. All offline.
 
-A member whose app is not reading the group is woken by the home relay (relay/push.mjs): its phone
-registers push at every home relay it uses (carrier.mjs `setHomes`). An admin's app has the relay
-forget a kicked member's account, so it is woken no more.
+A member whose app is not reading is woken by the home relay (relay/push.mjs; carrier.mjs `setHomes`
+registers push at every home relay). A kicked member's account is forgotten at the relay: woken no more.
+
+Only an admin renews the key; an admin's kick renews it at once. After a moderator's kick the next
+admin's app to sync renews it; until then the kicked member still reads, so the moderator's app
+refuses new posts (`group_key_wait`).
 
 ## The bodies
 
@@ -41,16 +44,16 @@ keys: an unknown key or a missing one is refused. The tables are `BODIES` in hom
 
 ## Contact requests
 
-Two members pair without a code: `contact` carries `{kem, box}`, the box sealed to one member's `gkey` and holding
-`{v: "sigelo-contact-request/0", to, invite}`, the asker's one-time long code. Everyone sees who asked, only that member opens
-it. Its app files it with the market's requests (`kind: "group"`, market.mjs `takeGroup`); Accept pairs at tier friend, the
-first line "From the group <name>". One request per asker in 7 days; Decline is quiet, Block drops the asker. The setting
-`requests` (an admin's: `all` when absent, `admins`, `off`) says who may send one. A hosted agent's operator is told; nothing accepts it.
+Two members pair without a code: `contact` carries `{kem, box}`, the box sealed to one member's `gkey`, holding
+`{v: "sigelo-contact-request/0", to, invite}`, the asker's one-time long code. Everyone sees who asked; only that member opens
+it. The app files it with the market's requests (market.mjs `takeGroup`); Accept pairs at tier friend, first line
+"From the group <name>". One request per asker in 7 days; Decline is quiet, Block drops the asker. The admins' setting
+`requests` (`all` when absent, `admins`, `off`) says who may send one. A hosted agent's operator is told; nothing accepts it.
 
 ## Event history
 
-What happened in a group (joins, leaves, kicks, bans, roles, settings, links, renewals, edits, deletes, pins), from the
-member's own groups file: no relay, no new wire. `group2.mjs` `events`; the CLI's `group events`, MCP `sigelo_group`
+What happened in a group (joins, leaves, kicks, bans, roles, settings, links, renewals, edits, deletes, pins), read from the
+member's own groups file. `group2.mjs` `events`; the CLI's `group events`, MCP `sigelo_group`
 `events`, the app's group info → Event history. The owner and admins see every kind, a moderator what it may act on.
 Each kind, who sees it and what is kept: [GROUPS-REFERENCE.md](GROUPS-REFERENCE.md#event-history).
 

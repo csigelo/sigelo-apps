@@ -42,7 +42,7 @@ export function itemRecord(it, name = null) {
   }
   const base = { did: it.contact, name, mid: it.id, label: it.label, iat: it.iat, at: it.at, ...(typeof it.topic === 'string' && { topic: it.topic }) };
   const kind = it.dir === 'out' ? 'out' : 'in', out = kind === 'out' ? { id: it.id, status: 'sent' } : {};
-  if (it.file) return { kind, ...base, ...out, text: `file ${it.file.name} (${it.file.size} bytes)`, file: { name: it.file.name, size: it.file.size, sha256: it.file.sha256, via: 'mirror', transfer: null }, fetch: it.file.id };
+  if (it.file) return { kind, ...base, ...out, text: `file ${it.file.name} (${it.file.size} bytes)`, file: { name: it.file.name, size: it.file.size, sha256: it.file.sha256, via: 'mirror', transfer: null, ...(typeof it.file.caption === 'string' && { caption: it.file.caption }) }, fetch: it.file.id };
   if (it.cut) return { kind, ...base, ...out, text: 'A long message: open it on the main device.' };
   if (it.label === PHOTO_LABEL) { try { return { kind, ...base, ...out, text: 'Photo', photo: checkPhoto(it.content) }; } catch {} }
   if (it.label === VOICE_LABEL) { try { return { kind, ...base, ...out, text: 'Voice message', voice: checkVoice(it.content) }; } catch {} }

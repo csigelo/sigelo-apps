@@ -47,7 +47,7 @@ import * as id from './sigelo-agent.ts';
 import { signer } from './sigelo-agent-keys.ts';
 import { withLock } from './sigelo-agent-monero.ts';
 import { enrolInto, keeperPath, readKeeper, rootOf, workersOf, writeKeeper, type Keeper } from './sigelo-agent-enrol.ts';
-import { clusterOfWorker, clusterSummary, deviceRound, hasTty, hereOf, listOf, recordsPath, seatGate, seatInfo, seatOfList, terminalQr, ttyLine, ttyWrite, type DevMsg } from './sigelo-agent-device.ts';
+import { clusterOfWorker, clusterSummary, deviceRound, renewWorkers, hasTty, hereOf, listOf, recordsPath, seatGate, seatInfo, seatOfList, terminalQr, ttyLine, ttyWrite, type DevMsg } from './sigelo-agent-device.ts';
 import { CONTROL_NAME, controlLine, defaultAddress, isRelay, isScope, lanControls, loadAead, newControl, openRequest, R_BODY_MAX, remoteCall, sealAnswer, type AnyControl, type Control, type Scope } from './sigelo-agent-remote.ts';
 import { relayControls, type RelayCarrier, type Relays } from './sigelo-agent-control.ts';
 import { devicePage, type DevicePage } from './sigelo-agent-device.ts';
@@ -261,7 +261,7 @@ interface PageLib {
     store: { readHistory(): string | null; append(line: string): void; clearHistory(): void; readData(): string | null; writeData(text: string): void;
       readPicture(name: string): Uint8Array | null; writePicture(name: string, bytes: Uint8Array | null): void };
     hooks: { me(): { did: string; original: string; chain: string[] }; meInfo(): { identity_file: string; recovery: string; key: string; erase: string; restored?: unknown };
-      agents(): Agent[]; seat(): unknown; seatTake?(): string | null; cluster?(original: string): unknown; deviceRound(): Promise<{ gave?: string }>; defer(f: () => void): void; hidden(x: { did?: unknown; name?: unknown }): boolean; standby?: (carrier: unknown) => unknown;
+      agents(): Agent[]; seat(): unknown; seatTake?(): string | null; cluster?(original: string): unknown; deviceRound(): Promise<{ gave?: string }>; renewWorker?(i: number): Promise<boolean>; defer(f: () => void): void; hidden(x: { did?: unknown; name?: unknown }): boolean; standby?: (carrier: unknown) => unknown;
       transfers: { lib: unknown; identity: string; make(carrier: unknown, onEvent: (e: unknown) => void, o: { compared(did: string): boolean; policy?: () => string }): unknown; rec?: unknown };
       controls: { pending(): { name: string; scope: string; words: string | null }[]; confirm(name: string, match: boolean): Promise<boolean> };
       keeper: { read(): Promise<Keeper | null>; root(k: Keeper): Promise<{ K: Uint8Array; recovery: string }>; update(fn: (k: Keeper) => void): Promise<void> } };
@@ -434,6 +434,8 @@ export async function startUi(o: UiOptions): Promise<Ui> {
       // A standby (multi-device M2, sigelo-contact standby.mjs): the device's records beside its file; the seat named by the list.
       ...(standbyAs && { standby: (car: unknown) => SBL.makeStandby({ carrier: car, self: () => standbyAs!.did, operator: () => seatOfList(path)!.operator, seat: () => seatOfList(path),
         records: { read: () => { try { return readFileSync(recordsPath(pagePath), 'utf8'); } catch { return null; } }, write: (t: string) => writePrivate(recordsPath(pagePath), t) } }) }),
+      // An agent enrolled on another computer: its vouching renewed now (the agent page's Renew now), as the seat's rounds do.
+      renewWorker: async (i: number) => { const r = await renewWorkers((page.carrier as { raw?: unknown }).raw ?? page.carrier, pagePath, false, i); return r.length > 0; },
       // The relay controls' requests are split from the device messages first (sigelo-agent-control.ts).
       deviceRound: async () => {
         const msgs = (page.carrier as { takeDevices(): DevMsg[] }).takeDevices();

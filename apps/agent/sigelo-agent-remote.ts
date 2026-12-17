@@ -53,8 +53,8 @@ const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'POST /api/r
   'GET /api/market/vat-id',
   // Paid video sessions and live streams (UI-API.md "Market"): the lists and the live one, no keys or addresses.
   'GET /api/sessions', 'GET /api/sessions/live', 'GET /api/streams',
-  // Storage (design/storage.md): what the computer holds, by chat and kind.
-  'GET /api/storage', 'GET /api/storage/chat', 'GET /api/storage/group', 'GET /api/storage/data'];
+  // Storage (design/storage.md): what the computer holds, by chat and kind (the bytes of a group's file: all, below).
+  'GET /api/storage', 'GET /api/storage/chat', 'GET /api/storage/group'];
 const CHAT = [...READ, 'POST /api/send', 'POST /api/accept', 'POST /api/invite', 'POST /api/invite/cancel', 'POST /api/public/approve', 'POST /api/public/refuse', 'POST /api/public/set', 'POST /api/words', 'POST /api/rename', 'POST /api/tag', 'POST /api/sync',
   'POST /api/links/answer', 'POST /api/pow/try', 'POST /api/wallet/sync', 'POST /api/wallet/receive', 'POST /api/wallet/label', 'POST /api/groups/send', 'POST /api/groups/create', 'POST /api/groups/add', 'POST /api/groups/rename', 'POST /api/groups/join', 'POST /api/groups/share', 'POST /api/groups/dismiss', 'POST /api/picture',
   'POST /api/groups/preview', 'POST /api/groups/sync', 'POST /api/groups/history',
@@ -73,15 +73,18 @@ const CHAT = [...READ, 'POST /api/send', 'POST /api/accept', 'POST /api/invite',
   // Stickers: one saved, removed or sent, as a GIF is. A listing's card sent into a chat, as a message is.
   'POST /api/stickers/save', 'POST /api/stickers/remove', 'POST /api/stickers/send', 'POST /api/market/listings/:id/send',
   // The buyer's and viewer's side of a paid session or stream, as a call is joined: its count, Let them call, the relay
-  // addresses (TURN credentials: not read), a viewer's answer, candidates, connection and Leave.
-  'POST /api/sessions/used', 'POST /api/sessions/let', 'GET /api/streams/ice', 'POST /api/streams/answer', 'POST /api/streams/ice', 'POST /api/streams/connected', 'POST /api/streams/leave',
+  // addresses (TURN credentials: not read), a viewer's Watch (join), answer, candidates, connection and Leave; the count and
+  // the connection below scope all are the buyer's own (remoteCall: as).
+  'POST /api/sessions/used', 'POST /api/sessions/let', 'GET /api/streams/ice', 'POST /api/streams/join', 'POST /api/streams/answer', 'POST /api/streams/ice', 'POST /api/streams/connected', 'POST /api/streams/leave',
   // An inline query (`@agent query`) to an own agent of this computer: it answers rows, as a chat message would be answered.
   'POST /api/inline',
   // Topics (UI-API.md "Topics"): making, renaming, closing and reopening one, a proposal answered and the Archive are chat, as
   // a group's rename is; deleting one (its messages go) is all, as a chat cleared is.
   'POST /api/topics', 'POST /api/topics/rename', 'POST /api/topics/close', 'POST /api/topics/reopen', 'POST /api/topics/answer', 'POST /api/archive'];
 // Block (who reaches this identity, as forget) is all.
-const ALL = [...CHAT, 'POST /api/block', 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/notify', 'POST /api/history/clear', 'POST /api/topics/delete', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
+const ALL = [...CHAT,
+  // A group file's bytes that came back by Get again: file bytes, read remotely only by a control that may do everything.
+  'GET /api/storage/data', 'POST /api/block', 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/notify', 'POST /api/history/clear', 'POST /api/topics/delete', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
   'POST /api/groups/remove', 'POST /api/groups/leave', 'POST /api/groups/role', 'POST /api/groups/brake',
   // Home groups (design/groups-build.md step 6): running one (links, requests, roles, removals, settings, its end) is all.
   'POST /api/groups/link', 'POST /api/groups/unlink', 'POST /api/groups/approve', 'POST /api/groups/refuse', 'POST /api/groups/kick', 'POST /api/groups/unbar',
@@ -89,7 +92,7 @@ const ALL = [...CHAT, 'POST /api/block', 'POST /api/forget', 'POST /api/tier', '
   // Step 8: a group of contacts moved to a home group (its members invited over the pairings).
   'POST /api/groups/move',
   'POST /api/link', 'POST /api/unlink', 'POST /api/links/allow', 'GET /api/settings', 'POST /api/settings', 'GET /api/relays', 'POST /api/relays/test',
-  'POST /api/agents/enrol-code', 'POST /api/agents/enrol-words', 'POST /api/agents/cancel', 'POST /api/agents/revoke', 'POST /api/agents/rename', 'POST /api/agents/retire', 'POST /api/agents/reuse',
+  'POST /api/agents/enrol-code', 'POST /api/agents/enrol-words', 'POST /api/agents/cancel', 'POST /api/agents/revoke', 'POST /api/agents/rename', 'POST /api/agents/retire', 'POST /api/agents/reuse', 'POST /api/agents/renew',
   // A cluster agent's seat and failover (CLUSTER.md "From the app"): orders signed in this identity's name.
   'POST /api/agents/seat', 'POST /api/agents/failover',
   'POST /api/transfers/accept', 'POST /api/transfers/decline', 'POST /api/transfers/cancel', 'POST /api/transfers/resume', 'POST /api/transfers/relay', 'POST /api/transfers/retry', 'POST /api/transfers/forget', 'POST /api/transfers/direct', 'POST /api/transfers/auto',
@@ -103,7 +106,7 @@ const ALL = [...CHAT, 'POST /api/block', 'POST /api/forget', 'POST /api/tier', '
   'PUT /api/market/catalog', 'POST /api/market/entries', 'PUT /api/market/entries/:id', 'DELETE /api/market/entries/:id', 'POST /api/market/assets', 'POST /api/market/publish', 'POST /api/market/unpublish', 'POST /api/market/notice/ack',
   // Orders, invoices, agreements, payment settings and webhooks (MARKET.md): money and signatures in this identity's name.
   'GET /api/market/orders', 'POST /api/market/orders', 'POST /api/market/orders/:id/confirm', 'POST /api/market/orders/:id/invoice', 'POST /api/market/orders/:id/shipped', 'POST /api/market/orders/:id/received',
-  'POST /api/market/orders/:id/requote', 'POST /api/market/orders/:id/again', 'POST /api/market/orders/:id/refund', 'POST /api/market/orders/:id/refunded',
+  'POST /api/market/orders/:id/requote', 'POST /api/market/orders/:id/again', 'POST /api/market/orders/:id/refund', 'POST /api/market/orders/:id/refunded', 'POST /api/market/orders/:id/decline',
   // The listings' public codes (anyone holding one pairs: the operator's, as making one is). The seller's side of a paid
   // session or stream (start, 15 minutes more, close or refund; Go live, the offers, End): orders in this identity's name.
   'GET /api/market/codes', 'POST /api/sessions/start', 'POST /api/sessions/add', 'POST /api/sessions/close', 'POST /api/streams/live', 'POST /api/streams/offer', 'POST /api/streams/end',
@@ -156,7 +159,7 @@ export async function remoteCall(scope: Scope, msg: { method: string; path: stri
   if (deviceRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'device routes are never remote: moving keys needs a human at the computer' } }];
   if (seatRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'the seat is never remote: taking it needs a human at that device' } }];
   // The device's own (its picker, its camera, opening a file there): a human holding that phone, never a control.
-  if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part', '/api/transfers/discard'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
+  if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part', '/api/transfers/discard', '/api/transfers/metadata'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
   // A call holds the microphone of the device whose page took it: a human there, never a control.
   if (url.pathname === '/api/calls' || url.pathname.startsWith('/api/calls/')) return [403, { error: { check: 'remote', message: 'calls are never remote: a call is taken on the device that rings' } }];
   if (url.pathname === '/api/transfers/send') return [403, { error: { check: 'remote', message: 'sending a file of the computer by its path is never remote: a human at the computer picks it' } }];
@@ -169,7 +172,12 @@ export async function remoteCall(scope: Scope, msg: { method: string; path: stri
       : [404, { error: { check: 'route', message: `no ${msg.method} ${url.pathname}` } }];
   }
   if (typeof b !== 'object' || b === null || Array.isArray(b)) return [400, { error: { check: 'body', message: 'a JSON object' } }];
-  const [status, body] = await dispatch(msg.method, url, b as Record<string, unknown>);
+  // A paid session's count and a stream's connection below scope all: the buyer's (viewer's) side only, whatever the body
+  // says (session.mjs and stream.mjs refuse the seller's own count from it).
+  const side = scope === 'all' ? null : key === 'POST /api/sessions/used' ? 'buyer' : key === 'POST /api/streams/connected' ? 'viewer' : null;
+  const [status, body] = await dispatch(msg.method, url, (side ? { ...(b as Record<string, unknown>), as: side } : b) as Record<string, unknown>);
+  // A digital file for sale (GET /api/market/assets answers digital: true) is what a buyer pays for: the full scope only.
+  if (key === 'GET /api/market/assets' && scope !== 'all' && (body as { digital?: unknown } | null)?.digital === true) return [403, { error: { check: 'scope', message: `a digital file for sale is outside this control's scope (${scope}): the full scope only` } }];
   return [status, scrub(scope, msg.method, url.pathname, body)];
 }
 

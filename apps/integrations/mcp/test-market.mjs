@@ -131,7 +131,7 @@ try {
   ok(r.isError && r.structured?.code === 'feedback_invoice', 'feedback on an invoice not paid by you: feedback_invoice', r.text);
   r = await s.call('sigelo_market_orders', { action: 'sessions' });
   ok(!r.isError && Array.isArray(r.data.sessions) && r.data.sessions.length === 0, 'orders sessions: none here (the one kept is a service)', r.text.slice(0, 300));
-  for (const verb of ['refund', 'refunded', 'set']) {
+  for (const verb of ['refund', 'refunded', 'set', 'paid', 'sign', 'claim', 'decline']) {
     r = await s.call('sigelo_market_orders', { action: 'deal', verb, order: oid, method: 'transfer', ref: 'x' });
     ok(r.isError && r.structured?.code === 'market_agent', `agent cannot refund: deal ${verb} refused (the operator's)`, r.text);
   }

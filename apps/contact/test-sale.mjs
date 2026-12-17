@@ -3,7 +3,8 @@
 // relay. Unlock: each buyer gets their own copy sealed under a fresh key, before payment (the default) or after it (their
 // pick); the key goes at payment, the buyer's app opens the copy and checks SHA-256 against the agreement; a copy past the
 // file lane goes as a transfer. Re-download paid only: Download again re-seals a paid file for 30 days after payment; unpaid,
-// later, or asked by the seller: refused.
+// later, or asked by the seller: refused. A live stream's seats: held by a paid order or an unpaid one younger than
+// SEAT_HOLD_S; an older unpaid order holds none (its card says so); one open unpaid order a buyer a listing.
 //   node apps/contact/test-sale.mjs   → ALL PASS (n)
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -11,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { keygen } from 'sigelo';
 import * as V from './delivery.mjs';
+import * as S_ from './settle.mjs';
 import { makeWorld } from './fixtures/deals-world.mjs';
 
 let count = 0;
@@ -75,11 +77,231 @@ try {
   const g = B1.D.view(o1).again, reseal = S.D.read().deals[o1].agains?.[0]?.sealed_sha256;
   ok(g?.done && reseal && reseal !== sealed1 && sha(readFileSync(g.path)) === sha(film), 're-download: 10 days after payment, a new sealed copy (a new key) opened and matching', JSON.stringify(g));
   await B1.D.again(o1); await W.pump();
-  ok(S.D.read().deals[o1].agains.length === 2, 're-download: again, as often as asked within the 30 days');
-  now += 21 * DAY;
+  ok(S.D.read().deals[o1].agains.length === 2, 're-download: again within the 30 days');
+  await B1.D.again(o1); await W.pump(); await B1.D.again(o1); await W.pump();
+  ok(S.D.read().deals[o1].agains.length === 3 && /at most 3 a day/.test(B1.D.view(o1).again?.refused ?? ''), 're-download: at most 3 a day (the 4th refused by the seller)', JSON.stringify(B1.D.view(o1).again));
+  now += DAY + 1;
+  await B1.D.again(o1); await W.pump();
+  ok(S.D.read().deals[o1].agains.length === 4 && B1.D.view(o1).again?.done, 're-download: the next day again');
+  // After a refund asked: none (the file was paid back, or is being).
+  await B2.D.refund(o3, { amount: '100', pay: [{ method: 'transfer', iban: 'DE02120300000000202051' }] }); await W.pump();
+  const n3 = S.D.read().deals[o3].agains?.length ?? 0;
+  ok(await failure(() => B2.D.again(o3)) === 'market_state', 're-download: none once a refund was asked (the buyer\'s side)');
+  await S.D.take({ from: b2.did, name: 'bo', label: 'sigelo-order/0', content: { typ: 'again', id: o3 } }); await W.pump();
+  ok((S.D.read().deals[o3].agains?.length ?? 0) === n3 && /refund/.test(B2.D.view(o3).again?.refused ?? ''), 're-download: and at the seller', JSON.stringify(B2.D.view(o3).again));
+  now += 20 * DAY;
   ok(await failure(() => B1.D.again(o1)) === 'market_state', 're-download paid only: more than 30 days after payment, refused here');
   await S.D.take({ from: b1.did, name: 'bea', label: 'sigelo-order/0', content: { typ: 'again', id: o1 } }); await W.pump();
-  ok(S.D.read().deals[o1].agains.length === 2 && /30 days/.test(B1.D.view(o1).again?.refused ?? ''), 're-download paid only: and at the seller', JSON.stringify(B1.D.view(o1).again));
+  ok(S.D.read().deals[o1].agains.length === 4 && /30 days/.test(B1.D.view(o1).again?.refused ?? ''), 're-download paid only: and at the seller', JSON.stringify(B1.D.view(o1).again));
+
+  // ---- a live stream's seats: paid, held (unpaid, young), lapsed (unpaid, older), one open order a buyer
+  const LIVE = { id: 'live2', kind: 'offer', cat: 'unspsc:86130000', title: 'Live class, 30 min', gross: '1500', vat_rate: 19, unit: 'task', settle: ['prepay'], format: 'stream', stream: { minutes: 30, window_days: 7, viewers: 2, refund: 'pro_rata' } };
+  const host = agent('sol'), [p1, p2, p3, p4] = ['pia', 'pat', 'pol', 'pen'].map(agent);
+  const H = W.add(host, { entries: [LIVE] }), [P1, P2, P3, P4] = [p1, p2, p3, p4].map((a) => W.add(a));
+  const hrec = (id) => Object.values(H.D.read().invoices).filter((r) => r.order === id).at(-1);
+  const seat = async (B) => { const o = await B.D.order({ to: host.did, lines: [{ entry: 'live2', qty: 1 }], settle: 'prepay', draft: false }); await W.pump(); if (B.D.view(o.id).state !== 'refused') { await B.D.sign(o.id); await W.pump(); } return o.id; };
+  const s1 = await seat(P1), s2 = await seat(P2);
+  await H.D.paid(hrec(s2).invoice.id, { method: 'transfer', ref: 'SEPA s2' }); await W.pump();
+  ok(H.D.view(s1).seat === 'held' && P1.D.view(s1).seat === 'held' && P1.D.view(s1).seat_until === P1.D.view(s1).ag.body.iat + S_.SEAT_HOLD_S && H.D.view(s2).seat === 'paid',
+    'seats: an unpaid order holds its seat for 30 minutes (both sides say until when); a paid one holds it', JSON.stringify([H.D.view(s1).seat, P1.D.view(s1).seat, H.D.view(s2).seat]));
+  const s3 = await seat(P3);
+  ok(P3.D.view(s3).state === 'refused' && P3.D.view(s3).why === 'Full', 'seats: two held (one paid, one unpaid and young): the next order "Full"', JSON.stringify([P3.D.view(s3).state, P3.D.view(s3).why]));
+  const s1b = await seat(P1);
+  ok(P1.D.view(s1b).state === 'refused' && /unpaid order/.test(P1.D.view(s1b).why ?? ''), 'seats: a second order from a buyer with one unpaid: refused', P1.D.view(s1b).why);
+  now += S_.SEAT_HOLD_S;
+  ok(H.D.view(s1).seat === 'lapsed' && P1.D.view(s1).seat === 'lapsed' && H.D.view(s1).state === 'invoiced', 'seats: unpaid past 30 minutes: the order stays (invoiced), its seat lapsed (the card says so)');
+  const s3b = await seat(P3);
+  ok(P3.D.view(s3b).state === 'invoiced' && H.D.view(s3b).seat === 'held', 'seats: the lapsed seat is free: the next buyer gets it', P3.D.view(s3b).state);
+  const s1c = await seat(P1);
+  ok(P1.D.view(s1c).state === 'refused' && /unpaid order/.test(P1.D.view(s1c).why ?? ''), 'seats: a lapsed unpaid order still counts as the buyer\'s one open order');
+  const s4 = await seat(P4);
+  ok(P4.D.view(s4).state === 'refused' && P4.D.view(s4).why === 'Full', 'seats: full again (one paid, one held)');
+
+  // ================================================================ money (design/video-sale.md §3; the market audit's findings)
+  {
+  const S_ = await import('./settle.mjs'), { signAs } = await import('./kdf.mjs'), { vatIdOf } = await import('./vatid.mjs');
+  const MON = JSON.parse(readFileSync(new URL('./fixtures/market-pay/monero.json', import.meta.url), 'utf8'));
+  const ms = agent('mona'), mb = agent('max');
+  let sub = 0;
+  // Each invoice its own subaddress (the keeper's are fresh each time), so a payment seen at one is that invoice's alone.
+  const xInvoice = async ({ amount, memo, ttl }) => {
+    const addr = MON.subaddress.slice(0, 91) + String(++sub).padStart(4, '1').replaceAll('0', 'z');
+    const body = { v: 'sigelo/0', typ: 'invoice', did: ms.did, method: 'monero', addr, iat: now, exp: now + ttl, nonce: 'z' + 'Q'.repeat(21), amount, memo };
+    return { addr, invoice: { body, sig: signAs(ms, body) } };
+  };
+  const seen = new Map(), proofs = { ...MON.check_tx_proof[MON.txid], received: '400000000000', confirmations: 2 };
+  let seenCalls = 0;
+  const monero = { ...S_.stubMonero({ ...MON, check_tx_proof: { [MON.txid]: proofs } }, xInvoice), seen: async ({ addr }) => { seenCalls++; return seen.get(addr) ?? { good: false }; } };
+  const mEntries = [{ id: 'mug', kind: 'offer', cat: 'unspsc:52151600', title: 'Beans', gross: '6000', vat_rate: 19, unit: 'piece', settle: ['prepay'] },
+    { id: 'call30', kind: 'offer', cat: 'unspsc:86130000', title: 'Video session, 30 min', gross: '6000', vat_rate: 19, unit: 'task', settle: ['prepay'], format: 'session', session: { minutes: 30, window_days: 7, refund: 'pro_rata' } },
+    { id: 'guide', kind: 'offer', cat: 'unspsc:55101500', title: 'Guide', gross: '900', vat_rate: 19, unit: 'piece', settle: ['invoice_net'], digital: { sha256: sha(film), size: film.length, type: 'application/pdf', name: 'guide.pdf' } },
+    { id: 'guide2', kind: 'offer', cat: 'unspsc:55101500', title: 'Guide, not here', gross: '900', vat_rate: 19, unit: 'piece', settle: ['invoice_net'], digital: { sha256: 'a'.repeat(64), size: 10, type: 'application/pdf', name: 'gone.pdf' } },
+    { id: 'zero', kind: 'offer', cat: 'unspsc:81111500', title: 'Advice', gross: '5000', vat_rate: 0, unit: 'piece', settle: ['prepay'] }];
+  const MS = W.add(ms, { entries: mEntries, assets: new Map([[sha(film), film]]), setup: { name: 'Mona GmbH', country: 'DE', vat_id: 'DE136695976', currency: 'EUR', monero: 'keeper', bank: { iban: 'DE89370400440532013000' } }, providers: { monero }, settings: { xmr_rate: '15000' } });
+  const MB = W.add(mb), recs = (id) => Object.values(MS.D.read().invoices).filter((r) => r.order === id).sort((a, b) => a.at - b.at || a.seq - b.seq);
+  const moOf = (r) => r.invoice.pay.find((p) => p.method === 'monero');
+  const buyM = async (entry = 'mug', buyer = {}) => { const o = await MB.D.order({ to: ms.did, lines: [{ entry, qty: 1 }], settle: entry.startsWith('guide') ? 'invoice_net' : 'prepay', draft: false, buyer: { name: 'Max', ...buyer } }); await W.pump(); if (MB.D.view(o.id).state === 'draft') { await MB.D.sign(o.id); await W.pump(); } return o.id; };
+  const tick = async () => { now += S_.MONERO_POLL_S; await MS.D.tick(); await W.pump(); };
+  const pays = (addr, x) => seen.set(addr, { good: true, received: x.amount, txid: x.txid ?? 'cd'.repeat(32), transfers: [{ txid: x.txid ?? 'cd'.repeat(32), amount: x.amount, confirmations: 10, unlock_time: 0, locked: false, timestamp: now, pool: false, ...x }] });
+  const IBAN = [{ method: 'transfer', iban: 'DE02120300000000202051' }];
+  const craft = (id, cents, xmr) => ({ v: 'sigelo-invoice/0', id: 'INV-000077', order: id, nonce: 'f'.repeat(32), iat: now, currency: 'EUR', invoice: null, agreement: null, lines: [{ entry: 'mug', title: 'Refund', qty: 1, gross: cents, vat_rate: 19, total: cents }],
+    total_gross: cents, vat: [{ rate: 19, base: String((2n * BigInt(cents) * 1000n + 1190n) / (2n * 1190n)), amount: String(BigInt(cents) - (2n * BigInt(cents) * 1000n + 1190n) / (2n * 1190n)) }], seller: { name: 'Max', country: 'DE' }, buyer: { name: 'Mona GmbH', country: 'DE' },
+    pay: [{ method: 'monero', addr: '8'.repeat(95), amount: xmr }, ...IBAN], due: now + DAY, terms: 'Refund' });
+  const refundIn = (id, cents, xmr, extra = {}) => MS.D.take({ from: mb.did, name: 'max', label: 'sigelo-order/0', content: { typ: 'refund', id, invoice: craft(id, cents, xmr), ...extra } });
+
+  // ---- 2. Monero counts at 10 confirmations and no unlock time; meanwhile "Seen, waiting for confirmations (n/10)"
+  const p1 = await buyM(), r1 = recs(p1)[0], a1 = moOf(r1).addr;
+  pays(a1, { amount: moOf(r1).amount, confirmations: 3 }); await tick();
+  const x1 = MS.D.view(p1).invoice_doc.xmr;
+  ok(MS.D.view(p1).state === 'invoiced' && x1?.confirmations === 3 && x1.received === moOf(r1).amount && x1.counted === '0', 'Monero: seen with 3 confirmations: not paid, the card says what it saw', JSON.stringify(x1));
+  pays(a1, { amount: moOf(r1).amount, confirmations: 0, pool: true }); await tick();
+  pays(a1, { amount: moOf(r1).amount, confirmations: 40, unlock_time: 3600000 }); await tick();
+  pays(a1, { amount: moOf(r1).amount, confirmations: 40, locked: true }); await tick();
+  ok(MS.D.view(p1).state === 'invoiced' && MB.D.view(p1).state === 'invoiced', 'Monero: in the pool, with an unlock time, or locked: never counted (no receipt, nothing released)');
+  pays(a1, { amount: moOf(r1).amount, confirmations: 10 }); await tick();
+  ok(MS.D.view(p1).state === 'paid' && MB.D.view(p1).state === 'paid' && MS.D.read().invoices[r1.key].paid.by === 'keeper', 'Monero: at 10 confirmations, unlocked: paid, the receipt to the buyer');
+  // A claim's tx proof: checked, 2 confirmations: waits; the poll asks again; at 12: paid by the proof.
+  const p2 = await buyM(), r2 = recs(p2)[0];
+  await MB.D.claim(MB.D.view(p2).invoice_doc.nonce, { method: 'monero', ref: MON.txid, proof: MON.tx_proof }); await W.pump();
+  ok(MS.D.view(p2).state === 'invoiced' && MS.D.view(p2).invoice_doc.xmr?.confirmations === 2, 'Monero proof: a good proof with 2 confirmations does not pay yet', JSON.stringify(MS.D.view(p2).invoice_doc.xmr));
+  proofs.confirmations = 12; await tick();
+  ok(MS.D.view(p2).state === 'paid' && MS.D.read().invoices[r2.key].paid.by === 'proof', 'Monero proof: asked again at the poll, 12 confirmations: paid by the proof');
+  ok(S_.xmrOf({ good: true, received: '5', confirmations: 10 }).counted === 0n && S_.xmrOf({ good: true, received: '5', confirmations: 10, unlock_time: null }).counted === 0n && S_.xmrOf({ good: true, received: '5', confirmations: 10, unlock_time: 0 }).counted === 5n,
+    'xmrOf: an unknown unlock time is never counted');
+
+  // ---- 8. the quote enforced: a payment seen after its 15 minutes and 5 more is the seller's decision
+  const p3 = await buyM(), r3 = recs(p3)[0];
+  now = r3.invoice.rate.exp + S_.QUOTE_GRACE_S + 1;
+  MS.D.setSettings({ xmr_rate: '20000' });
+  pays(moOf(r3).addr, { amount: moOf(r3).amount, timestamp: now }); await MS.D.tick(); await W.pump();
+  const x3 = MS.D.view(p3).invoice_doc.xmr;
+  ok(MS.D.view(p3).state === 'invoiced' && x3?.late === true && x3.short === '0',
+    'Monero quote: paid after its 15 minutes and 5 more: not counted; late, short at the rate now', JSON.stringify(x3));
+  MS.D.setSettings({ xmr_rate: '12000' }); await tick();
+  const x3b = MS.D.view(p3).invoice_doc.xmr;
+  ok(MS.D.view(p3).state === 'invoiced' && x3b.late && x3b.short === '100000000000', 'Monero quote: the rate fell to 120 €: short by 0.1 XMR', JSON.stringify(x3b));
+  const n3 = recs(p3).length;
+  await MS.D.take({ from: mb.did, name: 'max', label: 'sigelo-order/0', content: { typ: 'requote', id: p3 } }); await W.pump();
+  ok(recs(p3).length === n3, 'Monero quote: a payment came: no new price issued over it (the seller decides)');
+  const d3 = await MS.D.invoice(p3, { difference: true }); await W.pump();
+  ok(moOf(d3).amount === '100000000000' && d3.invoice.pay.length === 1 && MS.D.read().invoices[r3.key].status === 'replaced' && /after its price expired/.test(d3.invoice.note) && MB.D.view(p3).invoice_doc.id === d3.invoice.id,
+    'Monero quote: Ask the difference: a new invoice, its Monero leg the 0.1 XMR missing, the paid one replaced', JSON.stringify(d3.invoice.pay));
+  pays(moOf(d3).addr, { amount: '100000000000' }); await tick();
+  ok(MS.D.view(p3).state === 'paid' && MB.D.view(p3).state === 'paid', 'Monero quote: the difference paid: the order paid');
+  // Within the grace: counted.
+  MS.D.setSettings({ xmr_rate: '15000' });
+  const p4 = await buyM(), r4 = recs(p4)[0];
+  now = r4.invoice.rate.exp + S_.QUOTE_GRACE_S - 10;
+  pays(moOf(r4).addr, { amount: moOf(r4).amount, timestamp: now }); await MS.D.tick(); await W.pump();
+  ok(MS.D.view(p4).state === 'paid', 'Monero quote: seen within the 5 minutes\' grace: paid');
+
+  // ---- 4. a paid order is invoiced once: a payment to a replaced quote voids the newer one, both sides; no new price on it
+  const p5 = await buyM(), i51 = MB.D.view(p5).invoice_doc;
+  now += 901; await MB.D.requote(p5); await W.pump();
+  const i52 = MB.D.view(p5).invoice_doc;
+  pays(moOf(recs(p5)[0]).addr, { amount: moOf(recs(p5)[0]).amount, timestamp: recs(p5)[0].invoice.rate.exp - 60 }); await tick();
+  const st = (D, n) => D.read().invoices[n].status;
+  ok(MS.D.view(p5).state === 'paid' && MB.D.view(p5).state === 'paid' && st(MS.D, i52.nonce) === 'replaced' && st(MB.D, i52.nonce) === 'replaced' && MB.D.view(p5).invoice_doc.nonce === i51.nonce && MB.D.view(p5).invoice_doc.status === 'paid',
+    'paid once: the replaced quote\'s payment pays the order; the newer invoice void (Replaced) at both sides; the card shows the paid one', JSON.stringify([st(MS.D, i52.nonce), st(MB.D, i52.nonce), MB.D.view(p5).invoice_doc.id]));
+  now += 901;
+  ok(await failure(() => MB.D.requote(p5)) === 'market_state', 'paid once: no new price on a paid order (the buyer)');
+  const n5 = recs(p5).length;
+  await MS.D.take({ from: mb.did, name: 'max', label: 'sigelo-order/0', content: { typ: 'requote', id: p5 } }); await W.pump();
+  ok(recs(p5).length === n5, 'paid once: a new price asked anyway: the seller issues none');
+  seenCalls = 0; await tick();
+  ok(seenCalls === 0, 'paid once: the poll stops watching the order\'s quotes', seenCalls);
+  await MS.D.paid(i52.id, { method: 'monero', ref: 'tx-late' }); await W.pump();
+  ok(MS.D.read().invoices[i52.nonce].status === 'replaced' && MS.D.read().invoices[i52.nonce].twice?.ref === 'tx-late' && MS.D.view(p5).paid.ref !== 'tx-late', 'paid once: a payment to the void invoice is kept as paid twice (to pay back), the order unchanged');
+  // At most 10 new prices an order; the poll watches the current quote and the 2 before it.
+  const p6 = await buyM();
+  for (let k = 0; k < S_.REQUOTE_MAX; k++) { now += 901; await MB.D.requote(p6); await W.pump(); }
+  now += 901;
+  ok(recs(p6).length === S_.REQUOTE_MAX + 1 && await failure(() => MB.D.requote(p6)) === 'market_state', 'new prices: at most 10 an order, the 11th refused', recs(p6).length);
+  seenCalls = 0; await tick();
+  ok(seenCalls === 1 + S_.REQUOTE_WATCH, 'new prices: the poll watches the current quote and the last 2 replaced', seenCalls);
+
+  // ---- 1 and 5. refunds: the Monero leg recomputed by the seller; capped in total; kept as a list
+  const p7 = await buyM();
+  await MS.D.paid(recs(p7)[0].invoice.id, { method: 'transfer', ref: 'SEPA7' }); await W.pump();
+  ok(await failure(() => MB.D.refund(p7, { amount: '1000', pay: [{ method: 'monero', addr: '8'.repeat(95) }] })) === 'body', 'refund: a Monero leg only when the order was paid in Monero (the buyer\'s side)');
+  await refundIn(p7, '1000', '50000000000000');
+  const f7 = MS.D.view(p7).refund;
+  ok(f7?.status === 'asked' && !f7.pay.some((p) => p.method === 'monero') && f7.pay[0].method === 'transfer', 'refund: a 10 € refund carrying 50 XMR on an order paid by bank: the Monero leg dropped by the seller', JSON.stringify(f7?.pay));
+  await MS.D.refunded(p7, { method: 'transfer', ref: 'R1' }); await W.pump();
+  await refundIn(p7, '6000', '1');
+  ok(MS.D.view(p7).refund.status === 'refunded' && MS.D.view(p7).refunds.length === 1 && MS.D.view(p7).refund_left === '5000', 'refund: a second one for the full price after one of 10 €: refused (5000 left)', JSON.stringify(MS.D.view(p7).refunds.map((x) => x.invoice.total_gross)));
+  const p7b = await buyM();
+  await MS.D.paid(recs(p7b)[0].invoice.id, { method: 'transfer', ref: 'SEPA7b' }); await W.pump();
+  MS.D.addWebhook({ url: 'https://hooks.example/s', events: ['credit_note.issued'] });
+  await MB.D.refund(p7b, { amount: '1000', pay: IBAN }); await W.pump();
+  ok(MS.D.view(p7b).refund.invoice.lines[0].vat_rate === 0 && /not a tax invoice/.test(MS.D.view(p7b).refund.invoice.note), 'refund: the buyer\'s request carries no VAT and says it is a request');
+  await MS.D.refunded(p7b, { method: 'transfer', ref: 'R1' }); await W.pump();
+  const cn = MS.D.view(p7b).refunds[0].credit_note, inv7b = recs(p7b)[0].invoice;
+  ok(/^CN-[0-9]{6}$/.test(cn?.id ?? '') && MS.D.view(p7).refunds[0].credit_note.id !== cn.id && cn.of.id === inv7b.id && cn.of.nonce === inv7b.nonce && cn.total_gross === '-1000' && cn.lines[0].total === '-1000' && cn.vat[0].rate === 19 && cn.vat[0].amount === '-160' && cn.vat[0].base === '-840'
+    && MB.D.view(p7b).refunds[0].credit_note?.id === cn.id && MS.D.read().owed.some((x) => x.body.type === 'credit_note.issued' && x.body.data.id === cn.id),
+  'refund paid: the seller\'s credit note (its own number, the original\'s reference, negative lines, VAT 19 % split out), to the buyer, and the accounting webhook', JSON.stringify(cn));
+  const b7 = await MB.D.refund(p7b, { pay: IBAN }); await W.pump();
+  ok(b7.refund.invoice.total_gross === '5000' && b7.refunds.length === 2 && MS.D.view(p7b).refunds.length === 2 && MS.D.view(p7b).refunds[0].status === 'refunded', 'refund: the next one defaults to what is left (50 €); both kept, oldest first', JSON.stringify(b7.refunds.map((x) => [x.invoice.total_gross, x.status])));
+  await MS.D.refunded(p7b, { method: 'transfer', ref: 'R2' }); await W.pump();
+  ok(await failure(() => MB.D.refund(p7b, { amount: '1', pay: IBAN })) === 'market_state' && MB.D.view(p7b).refund_left === '0' && MB.D.view(p7b).refunds.every((x) => x.status === 'refunded'), 'refund: refunded in full: no more asked');
+  // Paid in Monero (0.4 XMR for 60 €): a 10 € refund's leg is 1/6 of it, whatever the buyer's invoice said.
+  const pm = await buyM(), rm_ = recs(pm)[0];
+  pays(moOf(rm_).addr, { amount: moOf(rm_).amount }); await tick();
+  await refundIn(pm, '1000', '50000000000000');
+  ok(MS.D.view(pm).refund.pay.find((p) => p.method === 'monero')?.amount === '66666666667', 'refund: paid in Monero: the leg recomputed as the refund\'s share at the paid rate (0.0667 XMR, not 50)', JSON.stringify(MS.D.view(pm).refund.pay));
+
+  // ---- 6. a session's refund: the buyer's count and the seller's own, both kept
+  const p8 = await buyM('call30');
+  await MS.D.paid(recs(p8)[0].invoice.id, { method: 'transfer', ref: 'SEPA8' }); await W.pump();
+  MS.D.setUsedOf((order) => (order === p8 ? 900 : null));
+  const b8 = await MB.D.refund(p8, { used_s: 600, pay: IBAN }); await W.pump();
+  const s8 = MS.D.view(p8).refund;
+  ok(b8.refund.invoice.total_gross === S_.unusedRefund('6000', 30, 600) && s8.used_s === 600 && s8.seller_used_s === 900, 'refund of a session: pro rata unused by default (40 €); the buyer\'s 600 s and the seller\'s own 900 s both kept', JSON.stringify(s8));
+  // 18. The seller declines a wrong request: a reason, sent; closed at both sides; the buyer may ask again.
+  ok(await failure(() => MS.D.declineRefund(p8, { why: '' })) === 'body' && await failure(() => S_.runDeal(MS.D, 'agent:decline', { order: p8, why: 'x' })) === 'market_agent', 'decline: a reason asked; not an agent\'s');
+  await MS.D.declineRefund(p8, { why: 'The session was held in full' }); await W.pump();
+  ok(MS.D.view(p8).refund.status === 'declined' && MB.D.view(p8).refund.status === 'declined' && MB.D.view(p8).refund.why === 'The session was held in full' && MB.D.view(p8).refund_left === '6000',
+    'decline: the request closed at both sides with its reason; nothing counted against what was paid');
+  await MB.D.refund(p8, { amount: '500', pay: IBAN }); await W.pump();
+  ok(MS.D.view(p8).refund.status === 'asked' && MS.D.view(p8).refunds.length === 2, 'decline: the buyer may ask again');
+
+  // ---- 3. reverse charge held for the seller: VIES by hand, accept or invoice with VAT; recorded on the invoice
+  const v1 = await buyM('mug', { vat_id: 'FR40303265045' });
+  ok(!MS.D.view(v1).invoice && MS.D.view(v1).vat_hold?.id === 'FR40303265045' && !MB.D.view(v1).invoice_doc, 'VAT number: a well-formed one of another EU country: no invoice yet, held for the seller', JSON.stringify(MS.D.view(v1).vat_hold));
+  ok(await failure(() => S_.runDeal(MS.D, 'agent:invoice', { order: v1, vat: 'reverse' })) === 'market_agent', 'VAT number: an agent cannot accept it (the operator\'s, in VIES)');
+  const iv1 = await MS.D.invoice(v1, { vat: 'reverse' }); await W.pump();
+  ok(iv1.invoice.total_gross === '5042' && /^Reverse charge/.test(iv1.invoice.note) && iv1.invoice.note.includes('FR40303265045 accepted by the seller') && iv1.vat?.reverse === true && MB.D.view(v1).invoice_doc.total_gross === '5042',
+    'VAT number: accepted: the invoice without VAT, Reverse charge, the acceptance on it', iv1.invoice.note);
+  const v2 = await buyM('mug', { vat_id: 'FR40303265045' }), iv2 = await MS.D.invoice(v2, { vat: 'charge' });
+  ok(iv2.invoice.total_gross === '6000' && Number(iv2.invoice.vat[0].rate) === 19 && !iv2.invoice.note, 'VAT number: Invoice with VAT: the gross price, VAT inside');
+  const v3 = await buyM('mug', { vat_id: 'CZ7103192745' });
+  ok(MS.D.view(v3).vat_hold?.format_only === true && vatIdOf('CZ7103192745').format_only && vatIdOf('BG7523169263').format_only && vatIdOf('LV07091910933').format_only && !vatIdOf('DE136695976').format_only,
+    'VAT number: CZ and BG 10 digits, a Latvian person\'s: format only, not checked (said on the hold)', JSON.stringify(MS.D.view(v3).vat_hold));
+  // The note "Reverse charge" only on a reverse-charge invoice: the same country, both with VAT numbers, a 0 % line.
+  const v4 = await buyM('zero', { vat_id: 'DE136695976' });
+  ok(MS.D.view(v4).invoice_doc?.note === 'No VAT charged', 'Reverse charge said only on a reverse-charge invoice (same country, 0 %: No VAT charged)', MS.D.view(v4).invoice_doc?.note);
+
+  // ---- 12. missed only for a paid order; a receipt must match its order and amount
+
+  MB.D.addWebhook({ url: 'https://hooks.example/m', events: ['delivery.missed'] });
+  const g2 = await buyM('guide2'), g2s = MB.D.view(g2).state;
+  await MB.D.take({ from: ms.did, name: 'mona', label: 'sigelo-order/0', content: { typ: 'status', id: g2, state: 'released', mode: 'file', sha256: 'f'.repeat(64) } }); await W.pump();
+  ok(g2s === 'signed' && MB.D.view(g2).state !== 'missed' && !MB.D.view(g2).fact && MB.D.read().owed.length === 0, 'missed: nothing paid (invoice_net, a file not matching before its invoice): no missed record, no webhook', JSON.stringify([g2s, MB.D.view(g2).state, MB.D.read().owed.length]));
+  const rcpt = MB.D.view(p7).paid.receipt, q9 = await buyM();
+  await MB.D.take({ from: ms.did, name: 'mona', label: 'sigelo-order/0', content: { typ: 'status', id: q9, state: 'paid', receipt: rcpt } }); await W.pump();
+  ok(MB.D.view(q9).state === 'invoiced' && MB.D.view(q9).invoice_doc.status === 'issued', 'a receipt for another order: not this order\'s payment');
+
+  // ---- 19. Stripe in a zero-decimal currency (JPY: amount_total in yen) and in EUR (cents)
+  ok(S_.stripeCents(1500, 'JPY') === 150000n && S_.stripeCents(3780, 'EUR') === 3780n && S_.stripeCents(12340, 'KWD') === 1234n && S_.stripeCents(undefined, 'EUR') === null, 'Stripe amounts: yen whole, euro cents, dinar thousandths → hundredths');
+  for (const [cur, gross, took] of [['JPY', '150000', 1500], ['EUR', '1500', 1500]]) {
+    const ys = agent(`stripe-${cur}`), YS = W.add(ys, { entries: [{ id: 'tea', kind: 'offer', cat: 'unspsc:50201706', title: 'Tea', gross, vat_rate: 10, unit: 'piece', settle: ['prepay'] }],
+      setup: { name: 'Tea', country: 'JP', currency: cur, stripe_link: 'https://buy.stripe.com/test_tea' }, settings: { stripe_whsec: 'whsec_test12345678' } });
+    const yo = await MB.D.order({ to: ys.did, lines: [{ entry: 'tea', qty: 1 }], settle: 'prepay', draft: false }); await W.pump();
+    const yn = Object.values(YS.D.read().invoices)[0].invoice.nonce, hook = async (amt) => { const raw = JSON.stringify({ type: 'checkout.session.completed', data: { object: { id: 'cs_test_1', object: 'checkout.session', client_reference_id: yn, payment_status: 'paid', amount_total: amt, currency: cur.toLowerCase() } } }); return YS.D.stripeHook(raw, S_.stripeSign(raw, 'whsec_test12345678', now)); };
+    const short = await hook(took - 1), h = await hook(took); await W.pump();
+    ok(short.handled === false && h.handled === true && YS.D.view(yo.id).state === 'paid', `Stripe webhook in ${cur}: ${took} in its smallest unit pays ${gross} hundredths; one less does not`, JSON.stringify([short, h]));
+  }
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -45,7 +45,7 @@ export interface WalletData {
   service?: { keeper?: string; url?: string; login?: string; account: number };
   node?: string; nodes?: string[]; synced_at?: number; last?: { total: string; unlocked: string; at: number };
   /** Mine, by txid: to whom, the note, and the chat message that told them (its `at`, which never changes). */
-  payments?: Record<string, { contact: string | null; note: string; at: number; msg_at: number | null; amount: string }>;
+  payments?: Record<string, { contact: string | null; note: string; at: number; msg_at: number | null; amount: string; ref?: string }>;
   payees?: Record<string, string>;
 }
 
@@ -212,7 +212,12 @@ export function makeWallet(h: WalletHooks): { routes: Record<string, (b: Json, q
   }
 
   // ---- send: review (built, not relayed), then send by id
-  const reviews = new Map<string, { exp: number; sv: string; account: number; metas: string[]; to: string; contact: string | null; agent: string | null; note: string; amount: string; fee: string }>();
+  const reviews = new Map<string, { exp: number; sv: string; account: number; metas: string[]; to: string; contact: string | null; agent: string | null; note: string; amount: string; fee: string; ref: string | null }>();
+  // ref: what a payment is for (an invoice's nonce, a refund's): once sent, a second payment with it is refused (a Pay
+  // tapped twice, a retry after the seller was not told) before anything is built or relayed.
+  const REF = /^[A-Za-z0-9:_-]{1,80}$/;
+  const paidRef = (ref: string | null): string | null => (ref ? Object.entries(W().payments ?? {}).find(([, p]) => p.ref === ref)?.[0] ?? null : null);
+  const refuseTwice = (ref: string | null): void => { const tx = paidRef(ref); if (tx) refuse(409, 'wallet_paid', `Paid already: transaction ${short(tx)} went for this. Nothing was sent again.`); };
   async function target(b: Json, net: string | null): Promise<{ addr: string; contact: string | null; agent: string | null }> {
     const to = plain(b['to']) ? b['to'] as Json : refuse(400, 'body', 'to: {addr}, {contact, addr} or {agent, keeper}');
     if (typeof to['agent'] === 'string') {
@@ -235,6 +240,8 @@ export function makeWallet(h: WalletHooks): { routes: Record<string, (b: Json, q
     const net = (v['net'] as string | null) ?? null, t = await target(b, net);
     const note = typeof b['note'] === 'string' ? b['note'].trim() : '';
     if (!NOTE.test(note)) refuse(400, 'body', 'note: at most 100 characters, no control characters');
+    const ref = b['ref'] === undefined ? null : typeof b['ref'] === 'string' && REF.test(b['ref']) ? b['ref'] : refuse(400, 'body', 'ref: what it pays for, 1 to 80 letters, digits, : _ -');
+    refuseTwice(ref);
     let metas: string[], amount: bigint, fee: bigint;
     if (b['amount'] === 'all') {
       const r = await call(sv, 'sweep_all', { address: t.addr, account_index: sv.account, do_not_relay: true, get_tx_metadata: true }, 180000);
@@ -250,13 +257,14 @@ export function makeWallet(h: WalletHooks): { routes: Record<string, (b: Json, q
     }
     const id = randomBytes(12).toString('hex'), exp = now() + REVIEW_TTL;
     for (const [k, r] of reviews) if (r.exp <= now()) reviews.delete(k);
-    reviews.set(id, { exp, sv: S.key, account: sv.account!, metas, to: t.addr, contact: t.contact, agent: t.agent, note, amount: String(amount), fee: String(fee) });
+    reviews.set(id, { exp, sv: S.key, account: sv.account!, metas, to: t.addr, contact: t.contact, agent: t.agent, note, amount: String(amount), fee: String(fee), ref });
     return { id, exp, to: t.addr, contact: t.contact, agent: t.agent, amount: String(amount), fee: String(fee), total: String(amount + fee), note, all: b['amount'] === 'all' };
   };
   const send = async (b: Json): Promise<Json> => {
     const sv = await ready(), r = reviews.get(String(b['id']));
     if (!r || r.exp <= now() || r.sv !== `${sv.url} ${sv.account}`) return refuse(409, 'review_gone', 'This review ran out: review the payment again.');
     reviews.delete(String(b['id']));
+    refuseTwice(r.ref);
     const txids: string[] = [];
     for (const m of r.metas) {
       try { txids.push(String((await call(sv, 'relay_tx', { hex: m }, 60000))['tx_hash'])); } catch (e) {
@@ -274,7 +282,7 @@ export function makeWallet(h: WalletHooks): { routes: Record<string, (b: Json, q
       const told = await h.tell(r.contact, `Paid you ${xmr(BigInt(r.amount))} XMR${r.note ? `: ${r.note}` : ''}. Transaction ${short(txids[0]!)}.`).catch(() => null);
       msgAt = told?.at ?? null;
     }
-    for (const tx of txids) d.payments[tx] = { contact: r.contact, note: r.note, at, msg_at: msgAt, amount: r.amount };
+    for (const tx of txids) d.payments[tx] = { contact: r.contact, note: r.note, at, msg_at: msgAt, amount: r.amount, ...(r.ref && { ref: r.ref }) };
     h.save(); S.at = 0;
     return { sent: true, txids, amount: r.amount, fee: r.fee, to: r.to, contact: r.contact, agent: r.agent, note: r.note, told: msgAt !== null };
   };

@@ -373,6 +373,12 @@ try {
   const kr = await ce.accept(kept.long, { name: 'alice', wait: 20 });
   await ca.stop();
   ok(kr.status === 'connected', `the kept long code, accepted with a right clock: connected (${kr.status})`);
+  // A refusal the long code would meet the same way: no long code offered (a contact revoked here, four words not the inviter's).
+  {
+    const { keepLong } = await import('./carrier.mjs'), { MsgError } = await import('./kdf.mjs');
+    const kl = ['revoked', 'words'].map((c) => keepLong(new MsgError(c, `${c}: no`), brief.code)), other = keepLong(new MsgError('relay', 'down'), brief.code);
+    ok(kl.every((e) => e.long === undefined && !e.message.includes('long code')) && other.long === brief.code, `revoked, words: no long code to retry with; another refusal keeps it (${kl.map((e) => e.message)})`);
+  }
   await ce.stop();
   // --long: no parking at all.
   const long = await ca.invite({ name: 'carol', short: false });

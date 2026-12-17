@@ -76,7 +76,7 @@ type Rec = Record<string, unknown>;
 interface Market {
   paths: { catalog: string; market: string };
   setup(f: Rec): Rec; settings(): Rec | null; catalog(): { catalog: Rec & { entries: Rec[]; seller: Rec; rev: number } } | null;
-  addEntry(e: Rec): { entry: Rec; rev: number }; removeEntry(id: string): Rec; putAsset(b: Uint8Array, type: string, o?: { digital?: boolean }): Rec & { sha256: string; size: number; type: string };
+  addEntry(e: Rec): { entry: Rec; rev: number }; removeEntry(id: string): Promise<Rec>; putAsset(b: Uint8Array, type: string, o?: { digital?: boolean }): Rec & { sha256: string; size: number; type: string };
   publish(o?: { notice?: boolean }): Promise<{ rows: Rec[]; refused: Rec[]; ask: string }>; unpublish(): Promise<Rec>; status(): Rec & { rows: Rec[]; published: boolean; held: boolean };
   search(o: Rec): Promise<{ codes: string[]; asked: number; results: (Rec & { entry: Rec; seller: Rec; words: string })[]; failed: Rec[] }>;
   request(o: Rec): Promise<Rec>; requests(): Rec[]; sent(): Rec[]; answer(id: string, what: string): Promise<Rec>; notice(): { text: string; acked: boolean };
@@ -239,8 +239,9 @@ export async function main(rest: string[]): Promise<number> {
       }
       case 'remove': {
         if (!sub) return usage('remove <id>');
-        const r = m.removeEntry(sub);
+        const r = await m.removeEntry(sub);
         if (json) out(r);
+        if (r['code_stopped']) note(`its public code stopped`);
         if (m.status().published) { const p2 = await m.publish({ notice: true }); note(`removed ${sub}; listings now ${p2.rows.length}`); kick(path); } else note(`removed ${sub}`);
         return 0;
       }

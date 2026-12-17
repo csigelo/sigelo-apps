@@ -75,11 +75,11 @@ asked (256 KB frames, 16 MB per ask). Asks: counted, never logged.
 
 ## GIFs
 
-`/gifs?q=`: `gifs.mjs`, the apps' opt-in GIF search. The relay asks Tenor with the
-operator's key as itself (no client header either way), caches 10 minutes, brakes 30 searches
-a minute per /24 or /48, and passes on loops up to 8 MiB (`/gifs/<id>`) and stills (`/gifs/<id>/still`).
-Searches counted per day in `/stats`, words never logged. `GET /gifs/status` →
-`{configured: true | false}`: a key or not, nothing else; the app shows its search switch only then.
+`/gifs?q=`: `gifs.mjs`, opt-in GIF search, after a login (`POST /gifs/session` → a ticket).
+The relay asks Tenor with the operator's key as itself (no client header), caches 10 minutes,
+brakes 30 searches a minute per /24 or /48, and passes on loops up to 8 MiB (`/gifs/<id>`) and stills
+for ids a search answered only. Searches counted in `/stats`, words never logged. `GET /gifs/status` →
+`{configured}`: a key or not; the app shows its switch only then.
 
 ## Push
 

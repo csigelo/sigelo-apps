@@ -83,7 +83,7 @@ try {
   ok(mo2 && SW.D.view(o2).gate.open && BW.D.view(o2).gate.open && SW.D.read().invoices[recOf(o2).key].paid.by === 'proof', 'gate: a Monero txid with its tx proof opens it');
 
   const o3 = await book();
-  seen.set(recOf(o3).invoice.pay.find((p) => p.method === 'monero').addr, { good: true, received: '999999999999', txid: 'ab'.repeat(32) });
+  seen.set(recOf(o3).invoice.pay.find((p) => p.method === 'monero').addr, { good: true, received: '999999999999', txid: 'ab'.repeat(32), confirmations: 10, unlock_time: 0 });
   now += 120; await SW.D.tick(); await W.pump();
   ok(SW.D.view(o3).gate.open && BW.D.view(o3).gate.open && SW.D.read().invoices[recOf(o3).key].paid.by === 'keeper', 'gate: the keeper\'s Monero poll opens it');
   seen.clear();
@@ -219,7 +219,7 @@ try {
   for (const n of [11, 12]) {
     await SSe.start(s9); await W.pump();
     const x = BSe.list({ order: s9 }).sessions[0];
-    BSe.callSeen({ id: ID32(n), did: seller.did, dir: 'in' }); BSe.callEnded({ did: seller.did, call: { id: ID32(n), state: 'missed', secs: 0 } });
+    BSe.callSeen({ id: ID32(n), did: seller.did, dir: 'in' }); now += SS.RING_MIN_S; BSe.callEnded({ did: seller.did, call: { id: ID32(n), state: 'missed', secs: 0 } });
     ok(BSe.list({ order: s9 }).sessions[0].rang === n - 10 && x.session, `an unanswered ring of the seller counted (${n - 10})`);
   }
   now += 8 * DAY;
@@ -229,6 +229,84 @@ try {
   ok(b9.state === 'closed' && BW.D.view(s9).state === 'paid' && !BW.D.view(s9).fact, 'the seller rang twice unanswered: no missed fact');
   ok(SSe.list({ order: s8 }).sessions[0].state === 'closed' && SSe.list({ order: s8 }).sessions[0].closed.reason === 'expired' && SSe.list({ order: s9 }).sessions[0].closed.reason === 'expired', 'the seller\'s engine closes it expired at the window\'s end');
   ok(await failure(() => SSe.start(s8)) === 'session_state', 'Start session: none after the window');
+
+  // ================================================================ the missed fact cannot be suppressed by the seller
+  const paidS = async (ref) => { const o = await book(); await SW.D.paid(recOf(o).invoice.id, { method: 'transfer', ref }); await W.pump(); await SSe.tick(); await W.pump(); return o; };
+  const sOf = (E, o) => E.list({ order: o }).sessions[0];
+  const fromSeller = (content) => { W.queue.push({ to: buyer.did, m: { from: seller.did, name: 'ana', label: SS.SESSION_LABEL, content } }); return W.pump(); };
+  const q1 = await paidS('SEPA q1'), q2 = await paidS('SEPA q2'), q3 = await paidS('SEPA q3'), q4 = await paidS('SEPA q4'), q5 = await paidS('SEPA q5'), q6 = await paidS('SEPA q6');
+  // q1: close done with nothing held, at once.
+  await SSe.close(sOf(SSe, q1).session, 'done'); await W.pump();
+  ok(sOf(BSe, q1).state === 'closed' && sOf(BSe, q1).closed.used_s === 0, 'a close done with 0 s held: the buyer\'s session ends (closed)');
+  // q2: one used with a made-up call id and 1 s.
+  await fromSeller({ typ: 'used', session: sOf(SSe, q2).session, call: ID32(4242), connected_s: 1 });
+  ok(sOf(BSe, q2).their_s === 0 && Object.keys(BSe.read().sessions[sOf(BSe, q2).session].calls).length === 0, 'a used for a call not tied here: dropped (nothing added, nothing counted)');
+  // q3: two rings of a second each (the seller hung up at once).
+  for (const n of [31, 32]) { await SSe.start(q3); await W.pump(); BSe.callSeen({ id: ID32(n), did: seller.did, dir: 'in' }); now += 1; BSe.callEnded({ did: seller.did, call: { id: ID32(n), state: 'missed', secs: 0 } }); }
+  ok(sOf(BSe, q3).rang === 0, 'two 1-second rings: none counted as a ring the buyer could have answered', sOf(BSe, q3).rang);
+  // q4: rings that count: one of RING_MIN_S, one declined at once.
+  await SSe.start(q4); await W.pump(); BSe.callSeen({ id: ID32(41), did: seller.did, dir: 'in' }); now += SS.RING_MIN_S - 1; BSe.callEnded({ did: seller.did, call: { id: ID32(41), state: 'no_answer', secs: 0 } });
+  ok(sOf(BSe, q4).rang === 0, `a ring of ${SS.RING_MIN_S - 1} s: not counted`);
+  await SSe.start(q4); await W.pump(); BSe.callSeen({ id: ID32(42), did: seller.did, dir: 'in' }); now += SS.RING_MIN_S; BSe.callEnded({ did: seller.did, call: { id: ID32(42), state: 'no_answer', secs: 0 } });
+  await SSe.start(q4); await W.pump(); BSe.callSeen({ id: ID32(43), did: seller.did, dir: 'in' }); BSe.callEnded({ did: seller.did, call: { id: ID32(43), state: 'declined', secs: 0 } });
+  ok(sOf(BSe, q4).rang === 2, `a ring of ${SS.RING_MIN_S} s and one declined: both counted`, sOf(BSe, q4).rang);
+  // q5: held honestly, all 30 minutes; the seller closes done.
+  now += SS.TIE_S + 1; await SSe.start(q5); await W.pump();
+  SSe.callSeen({ id: ID32(51), did: buyer.did, dir: 'out' }); BSe.callSeen({ id: ID32(51), did: seller.did, dir: 'in' });
+  SSe.callEnded({ did: buyer.did, call: { id: ID32(51), state: 'done', secs: 1800 } }); BSe.callEnded({ did: seller.did, call: { id: ID32(51), state: 'done', secs: 1800 } });
+  await SSe.used({ session: sOf(SSe, q5).session, call: ID32(51), connected_s: 1800 }); await BSe.used({ session: sOf(BSe, q5).session, call: ID32(51), connected_s: 1800 }); await W.pump();
+  await SSe.close(sOf(SSe, q5).session, 'done'); await W.pump();
+  ok(sOf(BSe, q5).used_s === 1800 && sOf(BSe, q5).their_s === 1800, 'held in full: both counts 30:00');
+  // q6: the seller's engine runs first at the window's end (close expired before the buyer's tick).
+  now += 8 * DAY;
+  await SSe.tick(); await W.pump();
+  ok(sOf(BSe, q6).state === 'closed' && sOf(BSe, q6).closed.reason === 'expired', 'the seller\'s close expired came first');
+  await BSe.tick(); await W.pump();
+  const fact = (o) => BW.D.view(o).state === 'missed' && BW.D.view(o).fact?.body.kind === 'missed';
+  for (const [o, why] of [[q1, 'close done with 0 s'], [q2, 'a made-up used'], [q3, 'two 1-second rings'], [q6, 'the seller\'s close expired first']]) {
+    ok(fact(o) && sOf(BSe, o).state === 'missed', `missed fact signed despite ${why}`, JSON.stringify([BW.D.view(o).state, sOf(BSe, o).state]));
+  }
+  ok(!fact(q4) && BW.D.view(q4).state === 'paid' && sOf(BSe, q4).state === 'closed', 'two rings the buyer could have answered: no missed fact');
+  ok(!fact(q5) && BW.D.view(q5).state === 'paid' && sOf(BSe, q5).state === 'closed', 'held in full: no missed fact');
+  await BSe.tick(); await W.pump();
+  ok([q1, q2, q3, q6].every((o) => W.queue.length === 0 && sOf(BSe, o).state === 'missed'), 'judged once: the next tick signs nothing again');
+  // ---- the counts: a peer's used never adds an entry; ties stop at CALLS_MAX
+  const q7 = await paidS('SEPA q7');
+  for (let i = 0; i < 40; i++) await fromSeller({ typ: 'used', session: sOf(SSe, q7).session, call: ID32(7000 + i), connected_s: 5 });
+  ok(Object.keys(BSe.read().sessions[sOf(BSe, q7).session].calls).length === 0, 'forty used with new call ids: the buyer\'s file grows by none');
+  for (let i = 0; i < 40; i++) { await SSe.start(q7); SSe.callSeen({ id: ID32(8000 + i), did: buyer.did, dir: 'out' }); SSe.callEnded({ did: buyer.did, call: { id: ID32(8000 + i), state: 'no_answer', secs: 0 } }); }
+  await W.pump();
+  ok(Object.keys(SSe.read().sessions[sOf(SSe, q7).session].calls).length === SS.CALLS_MAX, `forty calls tied: ${SS.CALLS_MAX} kept a session`, Object.keys(SSe.read().sessions[sOf(SSe, q7).session].calls).length);
+  // ---- a remote control (chat scope) counts for the buyer only
+  const SR = SS.sessionRoutes({ S: SSe }), BR = SS.sessionRoutes({ S: BSe });
+  ok(await failure(() => SR['POST /api/sessions/used']({ session: sOf(SSe, q5).session, call: ID32(51), connected_s: 0, as: 'buyer' })) === 'scope' && sOf(SSe, q5).used_s === 1800,
+    'a remote control\'s used on the seller\'s side: refused (403 scope), the seller\'s count unchanged');
+  ok((await BR['POST /api/sessions/used']({ session: sOf(BSe, q5).session, call: ID32(51), connected_s: 1800, as: 'buyer' })).used_s === 1800 && await failure(() => BR['POST /api/sessions/used']({ session: sOf(BSe, q5).session, call: ID32(51), connected_s: 1, as: 'seller' })) === 'body',
+    'the buyer\'s side: a remote control\'s used taken; as only "buyer"');
+  await W.pump();
+  // ---- Start session refused once the order is refunded
+  const q8 = await paidS('SEPA q8');
+  await BW.D.refund(q8, { used_s: 0, pay: [{ method: 'transfer', iban: IBAN }] }); await W.pump(); await SW.D.refunded(q8, { method: 'transfer', ref: 'SEPA back q8' }); await W.pump();
+  ok(await failure(() => SSe.start(q8)) === 'session_order', 'Start session: refused once the order was refunded');
+  // ---- a host restarted mid-call: the live mark cleared, the page's count still taken
+  const q9 = await paidS('SEPA q9');
+  await SSe.start(q9); await W.pump(); SSe.callSeen({ id: ID32(91), did: buyer.did, dir: 'out' });
+  ok(SSe.live()?.order === q9, 'a call live on the seller\'s host');
+  const SSr = SS.makeSessions({ carrier: SW.carrier, deals: SW.D, clock: () => now });
+  ok(SSr.live() === null && sOf(SSr, q9).last?.state === 'lost', 'restarted: no stale live call (it ended, lost)', JSON.stringify(sOf(SSr, q9).last));
+  await SSr.used({ session: sOf(SSr, q9).session, call: ID32(91), connected_s: 240 });
+  ok(sOf(SSr, q9).used_s === 240, 'restarted: the page\'s count for that call still taken');
+  await SSr.start(q9);
+  ok(SSr.callSeen({ id: ID32(92), did: buyer.did, dir: 'out' }) === sOf(SSr, q9).session && SSr.live()?.live?.call === ID32(92), 'restarted: the next call ties and shows its strip');
+  SW.engines = { [SS.SESSION_LABEL]: SSe }; await W.pump();
+  // ---- an added order paid after the session closed: the session open again with its minutes
+  const q10 = await paidS('SEPA q10');
+  const ad2 = await SSe.add(sOf(SSe, q10).session); await W.pump(); await BW.D.sign(ad2.id); await W.pump();
+  await SSe.close(sOf(SSe, q10).session, 'done'); await W.pump();
+  await SW.D.paid(recOf(ad2.id).invoice.id, { method: 'transfer', ref: 'SEPA add2' }); await W.pump(); await SSe.tick(); await W.pump();
+  ok(sOf(SSe, q10).state === 'ready' && sOf(SSe, q10).minutes === 45 && sOf(BSe, q10).state === 'ready' && sOf(BSe, q10).minutes === 45 && sOf(BSe, q10).closed === null,
+    'Add 15 min paid after close: the session open again at both sides, 45 min (paid time usable)', JSON.stringify([sOf(SSe, q10).state, sOf(BSe, q10).state, sOf(BSe, q10).minutes]));
+  ok((await SSe.start(q10)).left_s === 2700, 'reopened: Start session with 45:00 left');
   for (const f of fails) console.log('FAIL ' + f);
 } finally {
   rmSync(dir, { recursive: true, force: true });

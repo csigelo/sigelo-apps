@@ -240,6 +240,19 @@ const name = (n) => ({ k: `contact/${P}`, val: { name: n } });
   ok(JSON.stringify(it) === JSON.stringify({ id: 'abc123', dir: 'in', contact: P, label: '', iat: T, at: T + 1, content: 'hello' }), 'itemOf: an inbox message as an Item');
   const fi = MI.itemOf({ type: 'file', id: 'f1', from: P, label: 'sigelo-file/0', name: 'a.txt', size: 3, sha256: 'a'.repeat(64), path: '/secret/path', iat: T, received: T });
   ok(fi.file.name === 'a.txt' && fi.content === undefined && !JSON.stringify(fi).includes('/secret/path'), 'itemOf: a file as its metadata, never its path or bytes');
+  // A plain file's caption rides its Item both ways (in, out), to the standby's record; a bad one left out; an older
+  // standby (its checkItem rebuilds file from id, name, size, sha256) drops it and takes the file.
+  {
+    const fc = MI.itemOf({ type: 'file', id: 'f2', from: P, label: 'sigelo-file/0', name: 'b.pdf', size: 9, sha256: 'b'.repeat(64), caption: 'the signed copy', iat: T, received: T });
+    const oc = MI.itemOf({ out: true, id: 'o2', to: P, label: 'sigelo-file/0', at: T, file: { id: 'o2', name: 'c.pdf', size: 4, sha256: 'c'.repeat(64), caption: 'for you' } });
+    const wire = JSON.parse(JSON.stringify(MI.mirrorMessages([fc, oc], 0)[0])), back = wire.items.map((x) => MI.checkItem(x));
+    const recs = back.map((x) => SB.itemRecord(x, 'Pat'));
+    const badCap = MI.itemOf({ type: 'file', id: 'f3', from: P, label: 'sigelo-file/0', name: 'd.txt', size: 1, sha256: 'd'.repeat(64), caption: 'x\u202ey', iat: T, received: T });
+    const older = { ...back[0], file: { id: back[0].file.id, name: back[0].file.name, size: back[0].file.size, sha256: back[0].file.sha256 } };
+    ok(fc.file.caption === 'the signed copy' && oc.file.caption === 'for you' && recs[0].file.caption === 'the signed copy' && recs[1].file.caption === 'for you' && recs[1].kind === 'out'
+      && badCap && badCap.file.caption === undefined && SB.itemRecord(older, 'Pat').file.caption === undefined,
+      `mirror: a plain file's caption carried in and out to the standby's record; a bad caption left out; an older standby's file without it (${JSON.stringify(recs.map((r) => r.file))})`);
+  }
   const out = MI.itemOf({ out: true, id: 'o1', to: P, label: '', at: T, content: 'reply', rid: 'abcdefgh12' });
   ok(out.dir === 'out' && out.rid === 'abcdefgh12' && MI.itemOf({ out: true, id: 'o1', to: 'nobody', at: T, content: 'x' }) === null, 'itemOf: an out Item with the standby\'s rid; a malformed one null');
   const big = MI.checkItem({ id: 'b1', dir: 'in', contact: P, label: '', iat: T, at: T, content: 'x'.repeat(MI.ITEM_MAX) });

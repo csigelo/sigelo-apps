@@ -25,7 +25,8 @@
 //   await c.redeemGift(code)               → { exp, months }: a gift code (PRO-K7F3-Q9ZP) redeemed at this agent's relay;
 //                                            this identity is the operator whose pool is Pro until exp (relay/gifts.mjs)
 //   await c.accept(code, { name, wait, relay, words })   → { status: 'connected' | 'waiting' | 'waiting_approval' | 'pending', … }   a long code, a short one,
-//                                            or a public one (PUB-…, its link, sgl2…; words: its page's four words, checked on the reply)
+//                                            or a public one (PUB-…, its link, sgl2…; words: its page's four words, checked on the reply;
+//                                            not those of the code's current DID: words_check, unless wordsAnyway)
 //                                            (refused after a short code was fetched: .long, keepLong); relay: where a
 //                                            short code was parked, when not at this agent's relay (the inviter's --relay)
 //   await c.cancelInvite(code, { relay })  → { cancelled, name, short?, unparked?, detail? }: an unanswered invite of this agent's
@@ -56,7 +57,8 @@
 //   await c.sendFile(to, file, { local, keepMetadata })  → { status, to, name, file: {id, name, size, sha256, chunks} }: file, a path or {bytes, name}, of at most
 //                                            8 MiB; keepMetadata false: its metadata removed first (metadata.mjs; the CLI and MCP pass
 //                                            the setting keep_metadata; true, the default here, sends the bytes as they are: parts,
-//                                            sealed copies and files sent again must stay byte for byte)
+//                                            sealed copies and files sent again must stay byte for byte); the answer's metadata
+//                                            says what was found; a file it could not clean throws check metadata (sent only kept)
 //                                            8 MiB as FILE_LABEL messages (file.mjs), one login; throws as send does. Chunks
 //                                            queued wait in files/.out (0600), the state names them; gone once sent or refused.
 //                                            local (all three): no session, queued in the state file for a started carrier
@@ -160,7 +162,8 @@
 //                                          a session believed up pinged, no byte back within RESUME_PROBE_MS (3 s): cut and
 //                                          dialled at once, the backoff reset; what goes in the next RESUME_WINDOW_MS waits
 //                                          RESUME_ACK_MS (5 s) for its acknowledgement, else the same; a relay down dialled at
-//                                          once. Event reconnecting {relay, on} around such a dial (the page's "Reconnecting…").
+//                                          once, its backoff reset (once per RESUME_RESET_MS, 1 min; a resume within it keeps
+//                                          the backoff's wait). Event reconnecting {relay, on} around such a dial (the page's "Reconnecting…").
 //                                          network (the page's network-changed signal: a Wi-Fi joined or left, mobile data):
 //                                          the same, and a session pinged even if it heard a byte within RESUME_PROBE_MS (its
 //                                          socket may ride the network just left). Nothing else: a call's or a transfer's
@@ -350,7 +353,8 @@
 //     no log line, no event, no mirror Item, no file part, no call, group, link, transfer or receipt; only an earlier
 //     version's prekeys inside a message are still taken. Rotation notices and prekeys frames go on as before. A pairing
 //     with a blocked contact (an answer to a code of mine, a public code's request) is refused unanswered. All of it is
-//     silent: counted in the state's blocked_dropped only, never in dropped (which the apps show). What the others see:
+//     silent: counted in the state's blocked_dropped only, never in dropped (which the apps show); only an answer to a
+//     code I made is said to me (event pairing_failed, code blocked_used, its did and name), never to them. What the others see:
 //     the relay delivers and is acknowledged as for any envelope (it cannot tell a drop from a read); the sender's app
 //     shows its message as sent, never seen, as with a contact who does not open the chat; its pairing answer gets no
 //     reply, as an expired code. Nothing is sent to it. Presence is left as it was set.
@@ -407,7 +411,7 @@ import { RELAY, linkFor } from './domains.mjs';
 import { FILE_LABEL, MAX_FILE, assemble, checkChunk, checkManifest, chunkHead, isManifest, safeName, splitFile } from './file.mjs';
 import { itemOf, mirrorMessages } from './mirror.mjs';
 import { PHOTO_LABEL } from './photo.mjs';
-import { cleanBytes } from './metadata.mjs';
+import { cleanBytes, refusal, refusalLine } from './metadata.mjs';
 import { VOICE_LABEL } from './voice.mjs';
 import { TOPIC_ID, topicOf } from './topics.mjs';
 // Every file, lock, network and CPU call goes through a platform (README.md "Platforms"): Node's by default.
@@ -415,8 +419,19 @@ import { platform as nodePlatform } from './platform-node.mjs';
 export { proxyFor } from './platform-node.mjs';
 
 export const V = 'sigelo-carrier/0';
-/** A file's bytes as sendFile sends them: keep (true) → the same array; else its metadata removed (metadata.mjs cleanBytes). */
-export async function fileBytesFor(bytes, name, keep = true) { return keep ? bytes : (await cleanBytes(bytes, { name })).bytes; }
+/**
+ * A file's bytes as sendFile sends them → { bytes, meta }: keep (true) → the same array, meta null; else its metadata removed
+ * (metadata.mjs cleanBytes), meta { kind, state, found, partial }. A file that could not be cleaned (metadata.mjs refusal)
+ * throws check metadata: it goes only kept. keepHow: the words that keep it, for the refusal's line.
+ */
+export async function fileCleanFor(bytes, name, keep = true, keepHow = undefined) {
+  if (keep) return { bytes, meta: null };
+  const x = await cleanBytes(bytes, { name }), meta = { kind: x.kind, state: x.state, found: x.found, partial: x.partial }, no = refusal(meta, name);
+  if (no) throw Object.assign(new Error(refusalLine(name, no.why, keepHow)), { check: 'metadata', metadata: meta });
+  return { bytes: x.bytes, meta };
+}
+/** fileCleanFor's bytes alone. */
+export async function fileBytesFor(bytes, name, keep = true) { return (await fileCleanFor(bytes, name, keep)).bytes; }
 export const DEFAULT_RELAY = RELAY, MQTT_PORT = 8883, NOTICE = '$sigelo/notice';
 export const LABEL_PREKEYS = 'sigelo-msg/0 prekeys', KIND_NOTICE = 4, KIND_PREKEYS = 5, TYP_NOTICE = 'contact-notice';
 export const OPERATOR_LABEL = 'sigelo-operator/0';
@@ -618,7 +633,9 @@ export const WAKE_PROBE_MS = 5000;
 // sent within RESUME_WINDOW_MS of a resume with no acknowledgement in RESUME_ACK_MS is a dead socket alike (cut, dialled at
 // once), not a wait of ACK_MS then the backoff: a page frozen in the background came back to a socket the relay or the
 // network had dropped without a word, the first read receipt waited 15 s for its PUBACK, then the dial (0.1.26).
-export const RESUME_PROBE_MS = 3000, RESUME_ACK_MS = 5000, RESUME_WINDOW_MS = 10000;
+// A relay down is dialled at once and its backoff reset by a resume at most once per RESUME_RESET_MS; a resume within it
+// keeps the backoff's wait (a looped network signal never logs in at each call).
+export const RESUME_PROBE_MS = 3000, RESUME_ACK_MS = 5000, RESUME_WINDOW_MS = 10000, RESUME_RESET_MS = 60000;
 // While visible (the constructor's visible()): a session that heard nothing for LIVENESS[0] ms is pinged, looked at every
 // LIVENESS[1] ms, and cut (dialled at once) when nothing comes back within LIVENESS[2] ms: a dead socket is found within
 // their sum (70 s), not at MQTT.js's 1.5 × keepalive (6 min at the Android page's 240 s), and a slow one is left be.
@@ -1128,9 +1145,10 @@ export function readCode(text, now, how = 'long') {
 
 // A short code is spent once fetched (unpark): a refusal after that would lose the long code it
 // stood for, so the refusal carries it (.long, and in its words). Not when the answer it made
-// still stands (queued, or held by the relay: .kept) nor when the code was answered already.
+// still stands (queued, or held by the relay: .kept) nor when the code was answered already, nor when the long code
+// would be refused the same way (a contact revoked here, four words that are not the inviter's), nor on a question.
 export function keepLong(e, long) {
-  if (e?.kept || e?.lapsed || e?.check === 'mailbox_taken') return e;
+  if (e?.kept || e?.lapsed || ['mailbox_taken', 'revoked', 'words', 'words_check'].includes(e?.check)) return e;
   const k = new MsgError(e instanceof MsgError ? e.check : 'error', `${e instanceof Error ? reason(e) : String(e)}. The short code is used up; its long code: ${long} (keep this; accept it with the long code)`, { cause: e, http: e?.http });
   k.long = long;
   return k;
@@ -1351,7 +1369,7 @@ export class Carrier {
   #links = new Map(); #homeTaps = new Map(); #work = Promise.resolve(); #busy = 0; #lastWork = 0; #routes = new Map(); #results = new Map();
   #claimed = new Set(); #refusedTopics = new Map(); #handshakes = new Map(); #soon = new Set();
   #renewing = false;
-  #started = false; #tick = null; #timers = new Map(); #attempts = new Map(); #connecting = new Set(); #powFails = new Map(); #powWaits = new Set(); #ask = false; #spare = new Map();
+  #started = false; #tick = null; #timers = new Map(); #attempts = new Map(); #resetAt = new Map(); #connecting = new Set(); #powFails = new Map(); #powWaits = new Set(); #ask = false; #spare = new Map();
   #push = undefined; #pushState = { state: 'none' }; #turn = null;   // #turn: the last TURN credential (turnServer)   // setPush: undefined = never set (nothing sent), null = off
   #mineMemo = null; #clocks = new Map(); #selfName = () => null; #selfKind = () => null; #selfTopics = false; #homes = null;   // #homes: setHomes's fn
   #calls = [];   // the sigelo-call/0 messages received, until takeCalls (memory only: the header's "Calls")
@@ -2419,9 +2437,9 @@ export class Carrier {
     const [nonce, p] = found, keys = inviteKeys(hexToBytes(p.secret));
     for (const e of st.pending.filter((x) => x.control === 'reply' && x.topic === keys.reply_topic && x.undo)) this.#restorePeer(st, e);
     st.pending = st.pending.filter((x) => !(x.control === 'reply' && x.topic === keys.reply_topic));
-    let res, ct = null, before;
+    let res, ct = null, before, answer;
     try {
-      const answer = unseal(KIND.invite_answer, keys.key, t, bytes);
+      answer = unseal(KIND.invite_answer, keys.key, t, bytes);
       // checkAnswer spends the code its proof names; this topic is this code's alone.
       if (typeof answer?.proof?.body?.nonce === 'string' && answer.proof.body.nonce !== nonce) fail('challenge_unknown', 'the answer names another code than the one whose topic it came on');
       before = structuredClone(store.load().s.contacts);
@@ -2432,6 +2450,13 @@ export class Carrier {
       // saved after a refusal. A write that fails is this process failing: not acknowledged.
       try { store.take('invites', nonce, now); } catch {}
       store.commit();
+      // A contact blocked here answered a code of mine (store.mjs admit): nothing paired and nothing sent to them, as before;
+      // but the owner made this code, so it is said (pairing_failed blocked_used: the app offers Unblock), not dropped unsaid.
+      const held = e?.check === 'blocked' ? (() => { try { return verify(answer?.bundle, now).chain.map((d) => store.lookup(d)).find(Boolean) ?? null; } catch { return null; } })() : null;
+      if (held) {
+        return [this.#note(st, now, { type: 'pairing_failed', code: 'blocked_used', did: held.did, name: held.name, invite: nonce, invite_name: p.name,
+          detail: `${held.name}, a contact blocked here, used the code ${p.name}: nothing was paired; unblock them to write again` })];
+      }
       throw e;
     }
     const c = store.lookup(res.did), K = hexToBytes(res.pair_key);
@@ -3695,7 +3720,7 @@ export class Carrier {
   }
 
   // words (a public code's): the inviter's four words as its page published them, checked on the reply.
-  async #answer(text, how, { name, wait = 10, tier, relay, started, words } = {}) {
+  async #answer(text, how, { name, wait = 10, tier, relay, started, words, wordsAnyway } = {}) {
     if (tier !== undefined && !TIERS.includes(tier)) fail('tier', `a tier is ${TIERS.join(', ')}; not ${JSON.stringify(tier)}`);
     const named = relay === undefined ? undefined : relayArg(relay);
     const given = words === undefined || words === null ? null : normaliseWords(words);
@@ -3703,6 +3728,13 @@ export class Carrier {
       const code = readCode(text, now, how);
       const pub = code.version === PUBLIC_VERSION;
       if (given !== null && !pub) fail('words', 'four words are checked with a public code (PUB-…) only; compare a one-time code\'s words after pairing');
+      // The code names its inviter's current DID only (a digest: invite.mjs makeInvite), its page their original's words: they
+      // differ once the inviter rotated, so a mismatch here is a question, never a refusal (words_check; wordsAnyway sends):
+      // asked first, a mistyped word no longer leaves the inviter's approval waiting on a reply this side refuses. The reply
+      // (#onReply, against the chain's original) is the check.
+      if (given !== null && pub && wordsAnyway !== true && didWords(code.did) !== given) {
+        fail('words_check', 'these four words do not match what this code says (it names the inviter\'s current key; one that changed keys since its page was printed shows other words); nothing was sent: send anyway (words_anyway, accept --words-anyway) and the reply checks them');
+      }
       if (named !== undefined && code.relay !== named) fail('code_relay', `the code names ${code.relay}, not ${named} (--relay): leave --relay out, or ask the inviter which relay it used`);
       // This agent's own relay, those its operator configured, and one it named (--relay) are the operator's choice.
       if (code.relay !== this.relay && code.relay !== named && !Object.hasOwn(this.endpoints ?? {}, code.relay) && !publicRelay(code.relay)) {
@@ -4132,7 +4164,7 @@ export class Carrier {
       if (replyTo !== null) received(st, replyTo, c.did, now).reply = { ids, wait: ids, status: 'queued', queued: now, label, ...(spool && { file: contents[0]?.name ?? null }) };
       // What I send goes to my standbys too, in this lock (a file: its manifest's metadata only).
       if (!internal) {
-        if (label === FILE_LABEL) { const f = contents[0]; if (f && typeof f === 'object') this.#mirrorKeep(st, { out: true, id: ids[0], to: c.did, label, at: now, file: { id: ids[0], name: f.name, size: f.size, sha256: f.sha256 } }); }
+        if (label === FILE_LABEL) { const f = contents[0]; if (f && typeof f === 'object') this.#mirrorKeep(st, { out: true, id: ids[0], to: c.did, label, at: now, file: { id: ids[0], name: f.name, size: f.size, sha256: f.sha256, ...(typeof f.caption === 'string' && { caption: f.caption }) } }); }
         else contents.forEach((content, i) => this.#mirrorKeep(st, { out: true, id: ids[i], to: c.did, label, at: now, content, ...(i === 0 && typeof rid === 'string' && { rid }) }));
       }
       return { ids, c };
@@ -4156,8 +4188,8 @@ export class Carrier {
   // refused, so a confused or misled agent cannot send its key (platform openPath). file: a path, or
   // { bytes, name } (a page's file: no path to check). A refusal of any part throws as send does:
   // the contact gets no file, and what came of it there goes at its retention.
-  async sendFile(to, file, { local = false, keepMetadata = true } = {}) { return this.#sendFile(to, file, local, null, keepMetadata); }
-  async #sendFile(to, file, local, replyTo, keepMetadata = true) {
+  async sendFile(to, file, { local = false, keepMetadata = true, keepHow } = {}) { return this.#sendFile(to, file, local, null, keepMetadata, keepHow); }
+  async #sendFile(to, file, local, replyTo, keepMetadata = true, keepHow = undefined) {
     let bytes, leaf, what;
     if (typeof file === 'string') {
       if (file === '') fail('file', 'a file path is required');
@@ -4169,14 +4201,15 @@ export class Carrier {
       what = leaf;
     } else fail('file', 'a file path is required');
     if (bytes.length > MAX_FILE) fail('file_too_large', `${what} is ${bytes.length} bytes, at most ${MAX_FILE} (8 MiB) a file`);
-    bytes = await fileBytesFor(bytes, leaf, keepMetadata);
+    let meta;
+    ({ bytes, meta } = await fileCleanFor(bytes, leaf, keepMetadata, keepHow));
     const { manifest, chunks } = splitFile(bytes, leaf);
     const results = await this.#sendAll(to, [manifest, ...chunks], FILE_LABEL, true, local, null, undefined, replyTo);
     const refused = results.find((x) => x.status === 'refused'), queued = results.find((x) => x.status === 'queued');
     if (refused) fail(refused.code, `refused (${refused.detail}): ${manifest.name} did not go whole; send it again once that is settled`);
     const { id, name, size, sha256: sum, chunks: n } = manifest;
     return { status: queued ? 'queued' : 'sent', to: results[0].to, name: results[0].name, file: { id, name, size, sha256: sum, chunks: n },
-      ...(queued && { detail: queued.detail }) };
+      ...(queued && { detail: queued.detail }), ...(meta && { metadata: meta }) };
   }
 
   // ---- the agent task loop (apps/agent/WATCH.md "Accept now, reply later"): a message taken
@@ -4213,9 +4246,9 @@ export class Carrier {
   }
 
   /** A file, as sendFile, to the sender of message `id` → sendFile's result, with msg_id and delivery. */
-  async replyFile(id, file, { local = false, keepMetadata = true } = {}) {
+  async replyFile(id, file, { local = false, keepMetadata = true, keepHow } = {}) {
     const rec = this.#receivedFor(id);
-    const r = await this.#sendFile(rec.from, file, local, id, keepMetadata);
+    const r = await this.#sendFile(rec.from, file, local, id, keepMetadata, keepHow);
     return { ...r, msg_id: id, delivery: this.replyStatus(id).reply };
   }
 
@@ -4939,6 +4972,10 @@ export class Carrier {
       const l = this.#links.get(r);
       if (l?.up) { l.resumed = t; if (network || t - l.heard >= RESUME_PROBE_MS) void this.#probe(l, true, RESUME_PROBE_MS, true); continue; }
       if (this.#connecting.has(r) || this.#powWaits.has(r)) continue;
+      // The backoff reset and a dial at once at most once per RESUME_RESET_MS a relay: a resume within it keeps the wait
+      // (a signal looped by a control never logs in at each call; the relay's login brake stays untouched).
+      if (t - (this.#resetAt.get(r) ?? -Infinity) < RESUME_RESET_MS) { if (!this.#timers.has(r)) this.#retry(r); continue; }
+      this.#resetAt.set(r, t);
       clearTimeout(this.#timers.get(r)); this.#timers.delete(r); this.#attempts.delete(r);
       this.#retry(r, 0);
     }

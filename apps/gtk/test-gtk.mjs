@@ -215,7 +215,10 @@ const gjs = (vars) => new Promise((resolve) => { vars = { SIGELO_APP_DEBUG: '1',
     js.includes("must('restore', { words: o.words") && js.includes("ask('clipclear')") && !/console\.|show (the |your )?(seed|25 words)/i.test(js));
   const { checkWords: gtkCheck } = await import(pathToFileURL(join(S, 'web', 'seed-check.mjs')).href);
   const { checkWords: libCheck } = await import(pathToFileURL(join(ROOT, 'apps', 'contact', 'restore.mjs')).href);
-  const w = newRoot(), l = w.split(' '), cases = [w, l.slice(0, 7).join(' '), [l[1], l[0], ...l.slice(2)].join(' '), [...l.slice(0, 3), 'zzzq', ...l.slice(4)].join(' '), `${w} ${l[0]}`, l.map((x) => x.slice(0, 3)).join('\n'), w.toUpperCase()];
+  // A swap of two words keeps the checksum in about one seed of 24 (the checksum word is one of the 24): then the swapped words are a valid seed, so a root whose swap changes it.
+  let w = newRoot(), l = w.split(' ');
+  while (libCheck([l[1], l[0], ...l.slice(2)].join(' ')).ok) { w = newRoot(); l = w.split(' '); }
+  const cases = [w, l.slice(0, 7).join(' '), [l[1], l[0], ...l.slice(2)].join(' '), [...l.slice(0, 3), 'zzzq', ...l.slice(4)].join(' '), `${w} ${l[0]}`, l.map((x) => x.slice(0, 3)).join('\n'), w.toUpperCase()];
   ok('seed-check.mjs (the page\'s live check) agrees with apps/contact/restore.mjs on 25 words, partial, swapped, a bad word, 26, prefixes, capitals',
     cases.every((c) => { const a = gtkCheck(c), b = libCheck(c); return a.ok === b.ok && a.count === b.count && (a.error === null) === (b.error === null); }) && gtkCheck(w).ok === true && gtkCheck(cases[2]).ok === false);
   // Words two of Monero's lists decode (design/words-l10n.md W2): both named, as restore.mjs names them; with the language chosen, that list alone.

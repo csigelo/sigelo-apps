@@ -142,7 +142,7 @@ import javax.net.ssl.SSLSocketFactory;
  *          says something new, {ev:"wake"} at a push wake: the page's carrier logs in at once (carrier.wake({now: true})).
  *   page          the page's own state: {frozen?: boolean} its document's freeze or resume (Chromium freezes a hidden page after
  *          a minute, five before M143: a push wake then shows here at once), {woke?: true} it took a push wake (else shown
- *          here after WAKE_ACK_MS), {ring?: boolean} this device rings for calls, {relays?: [https bases]} where a wake shown
+ *          here after WAKE_ACK_MS; with {blocked: true}: only a blocked contact's envelope came, nothing shown), {ring?: boolean} this device rings for calls, {relays?: [https bases]} where a wake shown
  *          here is answered (UnifiedPush.answer). Refused "page".
  *   notify-check  Settings → Notifications → Check (NotifyCheck): {test?: true, relay?: true} → what Android and the push paths say,
  *          the last wake and where it went, the page's freezes, the tests (a native notification in 30 s; the relay's test wake).
@@ -1270,8 +1270,9 @@ public final class SigeloBridge {
     }
 
     /**
-     * page {frozen?: boolean, woke?: true} (main thread): the page's own state. frozen: its document's freeze (true) or resume
-     * (false) event; woke: it took a push wake (the fallback "New activity" is not needed). Anything else refused "page".
+     * page {frozen?: boolean, woke?: true, blocked?: true} (main thread): the page's own state. frozen: its document's freeze (true)
+     * or resume (false) event; woke: it took a push wake (the fallback "New activity" is not needed); blocked (with woke): that
+     * wake brought only a blocked contact's envelope, nothing to show. Anything else refused "page".
      */
     private void page(WebMessagePort to, int id, JSONObject m) {
         Object f = m.opt("frozen"), r = m.opt("ring");
@@ -1281,8 +1282,9 @@ public final class SigeloBridge {
             Object u = relays.opt(i);
             relaysOk = u instanceof String && RELAY_BASE.matcher((String) u).matches();
         }
-        if ((m.has("frozen") && !(f instanceof Boolean)) || (m.has("woke") && !Boolean.TRUE.equals(m.opt("woke"))) || (m.has("ring") && !(r instanceof Boolean)) || !relaysOk) {
-            fail(to, id, "page", "frozen, ring: true or false; woke: true; relays: up to " + UnifiedPush.RELAYS_MAX + " https:// bases");
+        boolean blockedOk = !m.has("blocked") || (Boolean.TRUE.equals(m.opt("blocked")) && m.has("woke"));
+        if ((m.has("frozen") && !(f instanceof Boolean)) || (m.has("woke") && !Boolean.TRUE.equals(m.opt("woke"))) || (m.has("ring") && !(r instanceof Boolean)) || !relaysOk || !blockedOk) {
+            fail(to, id, "page", "frozen, ring: true or false; woke: true; blocked: true, with woke; relays: up to " + UnifiedPush.RELAYS_MAX + " https:// bases");
             return;
         }
         if (r instanceof Boolean) prefs.edit().putBoolean(UnifiedPush.RING, (Boolean) r).apply();

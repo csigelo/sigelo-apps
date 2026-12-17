@@ -74,10 +74,12 @@ export function marketRoutes({ M, serial, refuse, changed }) {
       if (b['digital'] === true) return M.putAsset(bytesOf(b, DIGITAL_MAX), str(b, 'type'), { digital: true });
       return M.putAsset(bytesOf(b, 2 * 1024 * 1024), str(b, 'type'));
     }),
+    // digital: a file for sale (its bytes are what a buyer pays for): a remote control of the read or chat scope gets 403
+    // for it (sigelo-agent-remote.ts remoteCall); pictures and clips, and other sellers' fetched assets, are never digital.
     'GET /api/market/assets': r((_, q) => {
       const h = q.get('sha256') ?? '', x = M.asset(h);
       if (!x) refuse(404, 'market_asset', 'no such asset here: fetch it first (POST /api/market/fetch)');
-      return { sha256: h, size: x.length, data: b64(x) };
+      return { sha256: h, size: x.length, ...(M.market?.()?.assets?.[h]?.digital === true && { digital: true }), data: b64(x) };
     }),
     // A seller's catalog afresh (listing: its ask topic), or its assets by hash (want), checked and kept.
     'POST /api/market/fetch': w((b) => M.fetch(str(b, 'listing'), { ...(b['want'] !== undefined && { want: Array.isArray(b['want']) ? b['want'] : refuse(400, 'body', 'want: [sha256]') }) })),
@@ -133,7 +135,8 @@ export function dealRoutes({ D, serial, refuse, changed }) {
     'POST /api/market/orders': w((b) => D.order({ to: typeof b['contact'] === 'string' ? b['contact'] : refuse(400, 'body', 'contact: the seller (a contact)'), lines: b['lines'], settle: b['settle'] ?? 'prepay',
       ...(typeof b['listing'] === 'string' && { listing: b['listing'] }), ...(b['buyer'] !== undefined && { buyer: b['buyer'] }), ...(b['ahead'] === false && { ahead: false }) })),
     'POST /api/market/orders/:id/confirm': w((_, q) => D.confirm(q.get('id'))),
-    'POST /api/market/orders/:id/invoice': w((b, q) => D.invoice(q.get('id'), { dryRun: b['dry_run'] === true })),
+    // vat: the seller's word on a buyer's VAT number held (reverse | charge); difference: the rest asked after a payment to an expired price.
+    'POST /api/market/orders/:id/invoice': w((b, q) => D.invoice(q.get('id'), { dryRun: b['dry_run'] === true, ...(b['vat'] !== undefined && { vat: b['vat'] }), ...(b['difference'] === true && { difference: true }) })),
     'POST /api/market/orders/:id/shipped': w((b, q) => D.ship(q.get('id'), { ...(b['carrier'] !== undefined && { carrier: b['carrier'] }), ...(b['tracking'] !== undefined && { tracking: b['tracking'] }) })),
     'POST /api/market/orders/:id/received': w((_, q) => D.received(q.get('id'))),
     // The buyer: a Monero quote past its 15 minutes; the seller's app answers with a new invoice at its rate now.
@@ -143,6 +146,8 @@ export function dealRoutes({ D, serial, refuse, changed }) {
     // A refund (design/video-sale.md §3): the buyer's refund invoice ({ amount?, used_s?, pay }); the seller's Mark refunded.
     'POST /api/market/orders/:id/refund': w((b, q) => D.refund(q.get('id'), { ...(b['amount'] !== undefined && { amount: String(b['amount']) }), ...(Number.isSafeInteger(b['used_s']) && { used_s: b['used_s'] }), pay: b['pay'] })),
     'POST /api/market/orders/:id/refunded': w((b, q) => D.refunded(q.get('id'), { method: b['method'], ref: b['ref'] })),
+    // The seller declines a refund asked ({ why }): sent to the buyer, the request closed at both sides.
+    'POST /api/market/orders/:id/decline': w((b, q) => D.declineRefund(q.get('id'), { why: b['why'] })),
     // The seller: one listing's card into a contact's chat (Book, Buy or Order on it there).
     'POST /api/market/listings/:id/send': w((b, q) => D.offer(typeof b['contact'] === 'string' ? b['contact'] : refuse(400, 'body', 'contact: a contact\'s DID'), q.get('id'))),
     'GET /api/market/invoices': r((_, q) => D.invoices({ since: since(q) })),

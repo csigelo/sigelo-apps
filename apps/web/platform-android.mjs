@@ -28,11 +28,12 @@
 //   → {op:"secure", id, on, door?}                 ← {id}         FLAG_SECURE on the window (no screenshot, no recents
 //                                                                 thumbnail) while a seed screen is up; door: the system
 //                                                                 Back swallowed too (a new identity's words, create.mjs)
-//   → {op:"page", id, frozen?, woke?, ring?, relays?} ← {id}     the page's own state (SigeloBridge.page): ring this device rings for
+//   → {op:"page", id, frozen?, woke?, blocked?, ring?, relays?} ← {id}     the page's own state (SigeloBridge.page): ring this device rings for
 //                                                 calls; relays the https bases where a wake the shell showed is answered; frozen its document's freeze
 //                                                 (true) or resume (false) event (Chromium freezes a hidden page after about a
 //                                                 minute: a push wake then shows the shell's "New activity" at once); woke:true it
-//                                                 took a push wake (else that notification after SigeloBridge.WAKE_ACK_MS). Else refused "page"
+//                                                 took a push wake (else that notification after SigeloBridge.WAKE_ACK_MS); blocked:true
+//                                                 (with woke) it brought only a blocked contact's envelope: nothing shown. Else refused "page"
 //   → {op:"notify-check", id, test?, relay?}     ← {id, now, sdk, maker, permission, enabled, channel, sound, vibrate, exempt,
 //                                                 restricted, mode, state, distributor, service, streamAt, wakeAt, wakePath, wakeTo,
 //                                                 frozenAt, frozenN, testDue, testFired, testShown, relayDue, relayFired, relayShown, receiver,
@@ -464,11 +465,12 @@ function makeBridge(info, port) {
       return checkState(await request('notify-check', x));
     },
     /** The page's own state to the shell: { frozen } at its document's freeze or resume, { woke: true } once it took a push wake, { ring } this
-     *  device rings for calls, { relays } the https bases a wake shown by the shell is answered at (POST /push/ack). Else refused "page". */
-    async page({ frozen, woke, ring, relays } = {}) {
+     *  device rings for calls ({ woke, blocked: true }: it brought nothing but a blocked contact's envelope, nothing to show), { relays } the https bases a wake shown by the shell is answered at (POST /push/ack). Else refused "page". */
+    async page({ frozen, woke, blocked, ring, relays } = {}) {
       const x = {};
       if (frozen !== undefined) { if (typeof frozen !== 'boolean') throw new MsgError('page', 'frozen: true or false'); x.frozen = frozen; }
       if (woke !== undefined) { if (woke !== true) throw new MsgError('page', 'woke: true'); x.woke = true; }
+      if (blocked !== undefined) { if (blocked !== true || woke !== true) throw new MsgError('page', 'blocked: true, with woke'); x.blocked = true; }
       if (ring !== undefined) { if (typeof ring !== 'boolean') throw new MsgError('page', 'ring: true or false'); x.ring = ring; }
       if (relays !== undefined) {
         if (!Array.isArray(relays) || relays.length > 8 || !relays.every((u) => typeof u === 'string' && RELAY_BASE.test(u))) throw new MsgError('page', 'relays: up to 8 https:// bases');

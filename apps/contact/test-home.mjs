@@ -9,7 +9,7 @@
 // the old messages; an admin made after a link reads its requests, and made member again reads none. Prints "ALL PASS (n)".
 //   node test-home.mjs
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -218,6 +218,47 @@ try {
     const { ed25519 } = await import('@noble/curves/ed25519.js'), W = await import('./home-wire.mjs');
     return h.control({ typ: 'open', topic: gb.topic, epoch: gb.epoch, since: 0, as: 'admin', proof: W.b64u(ed25519.sign(G2.openInput(gb.topic, gb.epoch, h.account, Math.floor(now / 86400)), W.adminKey(W.unb64u(oldV), gb.gid, gb.epoch).seed)) });
   })) === 'home_credential', 'B opens as admin with the V it kept: home_credential (no door rows after the renewal)');
+  // A moderator's kick: only an admin renews the key, so the kicked member still holds it until an admin's app syncs. The
+  // moderator's own app posts nothing new meanwhile ("Waiting for an admin to renew the group key."), then posts again.
+  {
+    const M = agent('mod', 'relay.test'), K = agent('kicked', 'relay2.test');
+    await G2.create({ ...A.o, name: 'mods', kind: 'human', selfName: 'alice' });
+    const lm = await G2.link({ ...A.o, group: 'mods', approve: 'auto' });
+    await G2.join({ ...M.o, code: lm.code, name: 'mo', kind: 'human' }); await G2.sync(A.o); await G2.sync(M.o);
+    await G2.join({ ...K.o, code: lm.code, name: 'kit', kind: 'human' }); await G2.sync(A.o); await G2.sync(K.o); await G2.sync(M.o);
+    await G2.role({ ...A.o, group: 'mods', member: M.did, role: 'moderator' });
+    await G2.sync(M.o); await G2.sync(K.o);
+    await G2.kick({ ...M.o, group: 'mods', member: K.did });
+    const mw = G2.list(M.o).find((x) => x.name === 'mods');
+    const said = await G2.send({ ...M.o, group: 'mods', text: 'after the moderator kick' }).then(() => 'accepted', (e) => `${e.check} ${e.message}`);
+    ok(mw.key_wait === true && said.startsWith('group_key_wait ') && said.includes(G2.KEY_WAIT) && G2.KEY_WAIT === 'Waiting for an admin to renew the group key.',
+      `the moderator kicks kit: its new posts wait for an admin's renewal (${said})`, JSON.stringify(mw));
+    await G2.sync(K.o).catch(() => {});
+    ok(!G2.show({ ...K.o, group: 'mods' }).messages.some((x) => x.text === 'after the moderator kick'), 'the kicked member read nothing of it');
+    await G2.sync(A.o); await G2.sync(M.o);
+    const ma = G2.list(M.o).find((x) => x.name === 'mods'), aa = G2.list(A.o).find((x) => x.name === 'mods');
+    ok(!ma.key_wait && ma.epoch === aa.epoch && aa.epoch > mw.epoch, `the owner's app syncs: it renews the key (epoch ${mw.epoch} → ${aa.epoch}); the moderator's wait ends`, JSON.stringify([ma, aa]));
+    await G2.send({ ...M.o, group: 'mods', text: 'after the renewal' });
+    await G2.sync(K.o).catch(() => {});
+    ok(texts(await G2.sync(A.o)).includes('after the renewal') && !G2.show({ ...K.o, group: 'mods' }).messages.some((x) => x.text === 'after the renewal'), 'the moderator posts again under the new key; the owner reads it, the kicked member not');
+    // A deleted message takes no edit, reaction, vote or pin: refused before it goes, and dropped on receipt (an app that
+    // had not seen the delete): the removed text never comes back, its author is not told of a reaction.
+    const del = await G2.send({ ...M.o, group: 'mods', text: 'gone soon' });
+    await G2.sync(A.o);
+    await G2.remove({ ...M.o, group: 'mods', re: del.mid });
+    await G2.sync(A.o);
+    const refused = [await failure(() => G2.edit({ ...A.o, group: 'mods', re: del.mid, text: 'back again' })), await failure(() => G2.react({ ...A.o, group: 'mods', re: del.mid, emoji: '👍' })),
+      await failure(() => G2.pin({ ...A.o, group: 'mods', re: del.mid }))];
+    ok(refused.every((x) => x === 'group_message'), `an edit, a reaction, a pin of a deleted message: refused, group_message (${refused})`);
+    const fm = JSON.parse(readFileSync(M.o.file, 'utf8')), hm = Object.values(fm.groups).find((x) => x.name === 'mods').history.find((x) => x.mid === del.mid);
+    delete hm.deleted; hm.text = 'gone soon'; writeFileSync(M.o.file, JSON.stringify(fm));
+    await G2.edit({ ...M.o, group: 'mods', re: del.mid, text: 'the removed text again' });
+    await G2.react({ ...M.o, group: 'mods', re: del.mid, emoji: '👍' });
+    await G2.pin({ ...M.o, group: 'mods', re: del.mid });
+    const sd = await G2.sync(A.o), ad = G2.show({ ...A.o, group: 'mods' }), it = ad.messages.find((x) => x.mid === del.mid);
+    ok(it?.deleted === true && it.text === undefined && Object.keys(it.reactions ?? {}).length === 0 && !ad.group.pins.includes(del.mid) && !JSON.stringify(sd.items).includes('the removed text again'),
+      'an edit, a reaction and a pin of a deleted message from an app that missed the delete: dropped on receipt', JSON.stringify([it, ad.group.pins, sd.items]));
+  }
 } finally {
   for (const r of Object.values(R)) await r.close?.();
 }

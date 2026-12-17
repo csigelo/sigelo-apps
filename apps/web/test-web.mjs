@@ -259,13 +259,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     'receiver: none for a muted chat (off, quiet), a contact on quiet, "Alert me about" nobody (or the older notify off), an agent under "people only" (unless the human said person), no or a revoked contact');
   const nowS = 1_800_000_000, id = 'ab'.repeat(16), ring = { from: A, content: { typ: 'ring', id, attempt: 1, sdp: 'v=0', exp: nowS + 50, text: '' } };
   const may = { calls: { [A]: true }, settings: {} };
-  ok(RM.ringOf(ring, { contact: ana, data: may, kept: [], nowS })?.ring === 'Ana' && RM.ringOf(ring, { contact: ana, data: { calls: {} }, kept: [], nowS }) === null
-    && RM.ringOf(ring, { contact: ana, data: { ...may, settings: { ring_calls: false } }, kept: [], nowS }) === null && RM.ringOf(ring, { contact: ana, data: may, kept: [], nowS: nowS + 60 }) === null
+  ok(RM.ringOf(ring, { contact: ana, data: may, kept: [], nowS })?.ring === 'Ana' && RM.ringOf(ring, { contact: ana, data: { calls: {} }, kept: [], nowS })?.missed === true
+    && RM.ringOf(ring, { contact: ana, data: { ...may, settings: { ring_calls: false } }, kept: [], nowS })?.missed === true && RM.ringOf(ring, { contact: ana, data: may, kept: [], nowS: nowS + 60 })?.missed === true
     && RM.ringOf({ ...ring, from: Bo }, { contact: { ...bot }, data: { calls: { [Bo]: true } }, kept: [], nowS }) === null && RM.ringOf({ ...ring, content: { ...ring.content, attempt: 2 } }, { contact: ana, data: may, kept: [], nowS }) === null
     && RM.ringOf({ from: A, content: { typ: 'end', id, reason: 'cancelled' } }, { contact: ana, data: may, kept: [ring], nowS })?.stop === true
     && RM.ringOf({ from: A, content: { typ: 'end', id: 'cd'.repeat(16), reason: 'cancelled' } }, { contact: ana, data: may, kept: [ring], nowS }) === null
     && RM.ringOf({ from: A, content: { typ: 'cands', id, attempt: 1, cands: [] } }, { contact: ana, data: may, kept: [ring], nowS }) === null,
-    'receiver: a ring rings for a contact that may call ("Can call me"), "Ring this device" on, before its exp, a person; its end stops it; another end, a candidate or a restart does nothing');
+    'receiver: a ring rings for a contact that may call ("Can call me"), "Ring this device" on, before its exp, a person (else a missed call; an agent\'s: nothing); its end stops it; another end, a candidate or a restart does nothing');
   const files = (() => { const f = new Map(); return { read: (n) => f.get(n) ?? null, write: (n, b) => f.set(n, b), remove: (n) => f.delete(n), f }; })();
   files.write(RM.RING_FILE, new TextEncoder().encode(JSON.stringify({ v: 1, calls: [ring, { from: A, content: { typ: 'end', id, reason: 'cancelled' } }, { from: A, content: { typ: 'answer', id } }, { content: { typ: 'ring', id } }] })));
   const kept = RM.keptRing(files), taken = RM.takeRing(files);
@@ -288,7 +288,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const idB64 = Buffer.from(JSON.stringify({ v: 'sigelo/0', secret: Buffer.from(k.secret).toString('hex'), genesis: k.genesis, rotations: [], attestations: [], issuers: [] })).toString('base64');
     const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
     class FakeCarrier {
-      constructor(o) { Object.assign(this, { o, inbox: [], calls: [], sent: [], wakes: [], started: 0 }); }
+      constructor(o) { Object.assign(this, { o, statePath: o.state, inbox: [], calls: [], sent: [], wakes: [], started: 0 }); }
       contacts() { return { contacts: RV.contacts }; }
       peek() { return this.inbox; }
       takeCalls() { const c = this.calls; this.calls = []; return c; }
@@ -351,6 +351,22 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(down.notes.length === 1 && down.notes[0].wake === true && JSON.stringify(down.notes) === '[{"wake":true}]',
       `receiver: a wake that brings nothing at all posts "New activity" (notify {wake}) before its answer, as for a group (${JSON.stringify(down.notes)})`);
   }
+  // A blocked contact's message woke the phone (the relay cannot see the block): the carrier drops it unsaid, counted in its
+  // state's blocked_dropped; the receiver sees the count rise and answers page {woke, blocked} with no notification, so the
+  // shell's own "New message" fallback is swallowed too (THREAT-MODEL §2.27).
+  {
+    RV.contacts = [ana];
+    const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+    const bl = await RV.run({ settings: {} });
+    bl.c.emit({ type: 'connected', relay: 'r' });
+    bl.files.write(bl.c.statePath, enc({ blocked_dropped: 3 }));
+    bl.ev.wake();
+    bl.files.write(bl.c.statePath, enc({ blocked_dropped: 4 }));
+    await RV.tick(RM.SETTLE_MS + 200);
+    await bl.r.stop();
+    ok(typeof bl.c.statePath === 'string' && bl.notes.length === 0 && JSON.stringify(bl.pages) === '[{"woke":true,"blocked":true}]',
+      `receiver: a wake that brought only a blocked contact's envelope: no notification, page {woke, blocked} (${JSON.stringify([bl.notes, bl.pages])})`);
+  }
   // Roaming: the shell's {ev:"network"} (MainActivity: the default network changed or went) → the receiver's carrier pings its
   // session at once whatever it heard last (resume network); no notification, no page answer owed for it.
   {
@@ -402,6 +418,33 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       && JSON.stringify(two.c.sent.filter((x) => x.content.typ === 'end')) === JSON.stringify([{ did: Bo2, content: { typ: 'end', id: 'b2'.repeat(16), reason: 'busy' } }]),
       `receiver: a second caller while the first rings: the first rings on (its end only stops it), the second kept as its own call with "end busy", told busy (${JSON.stringify([two.rings, k2.map((x) => x.content.typ + ':' + x.content.id.slice(0, 2)), two.c.sent])})`);
     await two.r.stop();
+    // A ring not rung here (past the caller's window, "Can call me" off, "Ring this device" off) was taken from the relay and
+    // held in memory only: no "Missed call" in the chat. Kept with an end now: the page's Line files it as a missed call.
+    RV.contacts = [anaP];
+    const ms = [['c1'.repeat(16), callData, nowS - 5], ['c2'.repeat(16), { settings: {}, calls: {} }, nowS + 60], ['c3'.repeat(16), { ...callData, settings: { ring_calls: false } }, nowS + 60]];
+    const got = [];
+    for (const [id, d, exp] of ms) {
+      const r = await RV.run(d);
+      r.c.calls.push({ from: A, content: { typ: 'ring', id, attempt: 1, sdp: 'x', exp } }); r.c.emit({ type: 'call' }); await RV.tick();
+      got.push({ rings: r.rings.length, sent: r.c.sent.length, kept: RM.keptRing(r.files).map((x) => `${x.content.typ}:${x.content.id === id}`).join() });
+      await r.r.stop();
+    }
+    ok(got.every((g) => g.rings === 0 && g.sent === 0 && g.kept === 'end:true,ring:true'),
+      `receiver: a ring not rung here (late, "Can call me" off, "Ring this device" off): no ring, nothing sent, kept with an end for a "Missed call" (${JSON.stringify(got)})`);
+    // A ring that stopped (the caller's end), or answered busy here, posted no notification: the phone rang, stopped, showed
+    // nothing until the app opened. "Missed call" in the chat's notification now; none under "Alert me about: nobody".
+    const st = await RV.run(callData);
+    st.c.calls.push(ringM(A, 'd1'.repeat(16))); st.c.emit({ type: 'call' }); await RV.tick();
+    st.c.calls.push({ from: A, content: { typ: 'end', id: 'd1'.repeat(16), reason: 'cancelled' } }); st.c.emit({ type: 'call' }); await RV.tick();
+    const bz = await RV.run(callData, { ring: () => ({ busy: true }) });
+    bz.c.calls.push(ringM(A, 'd2'.repeat(16))); bz.c.emit({ type: 'call' }); await RV.tick();
+    const nn = await RV.run({ ...callData, settings: { alerts: 'none' } });
+    nn.c.calls.push(ringM(A, 'd3'.repeat(16))); nn.c.emit({ type: 'call' }); await RV.tick();
+    nn.c.calls.push({ from: A, content: { typ: 'end', id: 'd3'.repeat(16), reason: 'cancelled' } }); nn.c.emit({ type: 'call' }); await RV.tick();
+    const mc = JSON.stringify({ tag: `chat:${A}`, title: 'Ana', text: 'Missed call' });
+    ok(JSON.stringify(st.notes) === `[${mc}]` && JSON.stringify(bz.notes) === `[${mc}]` && nn.notes.length === 0,
+      `receiver: a ring that stops, or is answered busy here: "Missed call" in the chat's notification (none under "Alert me about: nobody") (${JSON.stringify([st.notes, bz.notes, nn.notes])})`);
+    for (const x of [st, bz, nn]) await x.r.stop();
   }
   // Audit 2 R3: each start notified again everything still kept (its "already shown" was the instance's): the ids it
   // notified are kept in SHOWN_FILE, pruned to the inbox.
@@ -752,6 +795,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     getAttribute(k) { return this.attrs[k] ?? null; }
     addEventListener(t, f, o) { const l = (this.on[t] ??= []); if (o === true || o?.capture) l.unshift(f); else l.push(f); }
     focus() { focus.el = this; }
+    blur() { if (focus.el === this) focus.el = body; }
     getContext() { return null; }
     scrollIntoView(o) { (scroll.into ??= []).push([this, o]); }
     all() { return [this, ...this.kids.filter((k) => k instanceof El).flatMap((k) => k.all())]; }
@@ -856,13 +900,16 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     'POST /api/groups/leave': (b) => { const g = gOf(b.group); g.status = 'left'; bump(); return { group: g, copies: [], told: true }; },
     'POST /api/groups/dismiss': (b) => { GR.notices = GR.notices.filter((n) => n.id !== b.id); bump(); return { dismissed: 1 }; },
     'POST /api/agents/enrol-words': (b) => { sandbox.wordsAnswer = b; return { id: b.id, state: 'sending' }; },
+    'POST /api/agents/renew': (b) => { const w = W_.workers.find((x) => x.worker === b.worker); if (b.auto !== undefined) { w.renewal.auto = b.auto; return { worker: b.worker, name: w.name, auto: b.auto }; } w.renewal.until = now() + 90 * 86400; w.renewal.state = 'ok'; return { worker: b.worker, name: w.name, until: w.renewal.until }; },
     'POST /api/pow/try': (b) => { sandbox.tried = b; return { tried: ['relay.sigelo.ai'] }; },
     'POST /api/agents/cancel': (b) => { const i = W_.workers.findIndex((x) => x.enrolling?.id === b.id); const w = W_.workers[i]; if (i >= 0) W_.workers.splice(i, 1); return { id: b.id, worker: w?.worker ?? null, cancelled: true, revoked: null, forgot: null }; },
-    'POST /api/host/set': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.contact); if (b.key === 'reads') { c.host.reads = { ...c.host.reads, [b.group]: b.value }; return { did: c.did, host: c.host, status: 'sent' }; } const f = c.host.fields.find((x) => x.key === b.key); f.next = b.value; return { did: c.did, host: c.host, status: 'sent' }; },
+    'POST /api/host/set': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.contact); if (b.key === 'sends') { c.host.sends = { ...c.host.sends, [b.group]: b.value }; return { did: c.did, host: c.host, status: 'sent' }; } if (b.key === 'reads') { c.host.reads = { ...c.host.reads, [b.group]: b.value }; return { did: c.did, host: c.host, status: 'sent' }; } const f = c.host.fields.find((x) => x.key === b.key); f.next = b.value; return { did: c.did, host: c.host, status: 'sent' }; },
     'POST /api/host/dirs': (b) => { sandbox.dirsN = (sandbox.dirsN ?? 0) + 1; return { did: b.contact, id: `q${sandbox.dirsN}`, status: 'sent' }; },
     'POST /api/host/session': (b) => ({ did: b.contact, host: null, status: 'sent' }),
     'POST /api/host/login': (b) => ({ did: b.contact, host: null, status: 'sent' }),
-    'POST /api/agents/revoke': (b) => { const w = W_.workers.find((x) => x.worker === b.worker); w.status = 'revoked'; w.revoked = now(); return { worker: b.worker, name: w.name, cancelled: false, revoked: w.revoked, forgot: w.contact }; },
+    // The first Revoke's next key not published (the relay not reached): publish pending; a second (Publish again) publishes it.
+    'POST /api/agents/revoke': (b) => { const w = W_.workers.find((x) => x.worker === b.worker), again = w.status === 'revoked'; w.status = 'revoked'; w.revoked ??= now(); w.publish = again ? 'published' : 'pending'; w.publish_why = again ? null : 'the relay was not reached';
+      return { worker: b.worker, name: w.name, cancelled: false, revoked: w.revoked, forgot: again ? null : w.contact, ...(again && { again: true }), rotation: { n: 1, did: null, published: again, ...(!again && { check: 'offline', detail: w.publish_why }) } }; },
   };
   const docLis = new Map();   // the document's listeners (the "+" row's tap elsewhere)
   const docOf = (r) => ({ getElementById: () => r, createElement: (t) => new El(t), createElementNS: (_ns, t) => new El(t), createTextNode: (t) => new Text_(t), querySelectorAll: () => [], body, get activeElement() { return focus.el; },
@@ -1137,12 +1184,32 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(asked2 && calls.some(([, p, b]) => p === '/api/agents/cancel' && b.id === 'dw2') && h1() === 'Contacts' && !rows().some((e) => e.textContent.includes('dead2')),
       'Cancel enrolment on the row\'s page: the same sheet and call; back on Agents, the row gone');
   }
+  {
+    // An agent on another computer (renewal): where its vouching stands, Renew automatically (on), Renew now at the seat.
+    const vw = W_.workers.find((x) => x.worker === 1), keepUntil = vw.attested_until;
+    vw.renewal = { auto: true, until: now() + 3 * 86400, renewed: null, state: 'due', can: true };
+    await sandbox.ui.go('agent', 1); await settle(); await poll();
+    const rbox = root.all().find((e) => e.attrs['data-renewal'] !== undefined), rsw = root.all().find((e) => e.tagName === 'INPUT' && e.attrs.role === 'switch' && e.attrs['aria-label'] === 'Renew automatically');
+    ok(rbox?.attrs['data-renewal'] === 'due' && has('Your app renews it when it next connects.') && rsw?.checked === true && btn('Renew now') && !has('vouched for until'),
+      `an agent on another computer: its vouching (due: your app renews it when it next connects), Renew automatically on, Renew now; no bare date (${rbox?.textContent})`);
+    rsw.checked = false; fire(rsw, 'change'); await settle(); await poll();
+    const offCall = calls.filter(([, p]) => p === '/api/agents/renew').at(-1)?.[2];
+    ok(offCall?.worker === 1 && offCall.auto === false && has('Not renewed automatically.'), `Renew automatically off → POST /api/agents/renew {worker, auto: false}; then "Not renewed automatically" (${JSON.stringify(offCall)})`);
+    void btn('Renew now').click(); await settle(); await poll();
+    const nowCall = calls.filter(([, p]) => p === '/api/agents/renew').at(-1)?.[2];
+    ok(nowCall?.worker === 1 && nowCall.auto === undefined && root.all().find((e) => e.attrs['data-renewal'] !== undefined)?.attrs['data-renewal'] === 'ok', `Renew now → POST /api/agents/renew {worker}; renewed (${JSON.stringify(nowCall)})`);
+    delete vw.renewal; vw.attested_until = keepUntil;
+    await sandbox.ui.go('agents'); await settle(); await poll();
+  }
   await rows()[1].click(); await settle(); await poll();
   ok(h1() === 'vps' && has('Enrolled') && has('vouched for until') && has('Rename') && btn('Revoke vps') && btn('Message') === undefined, 'an agent\'s page: Enrolled (· vouched for until), Rename, Revoke vps (no Message before its contact comes)');
   void btn('Revoke vps').click(); await settle();
   ok(sheet() && sh1() === 'Revoke vps?' && has('It can no longer message as you or spend.') && btn('Keep vps'), 'Revoke: a sheet naming it, what it means, Keep vps');
   await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Revoke vps').at(-1).click(); await settle(); await poll();
   ok(calls.some(([m, p, b]) => p === '/api/agents/revoke' && b.worker === 1) && has('Revoked') && !btn('Revoke vps'), 'Revoke (confirmed) → POST /api/agents/revoke; shown revoked, no Revoke left');
+  ok(has('Revoked here, not yet published to the relay') && has('the relay was not reached') && btn('Publish again'), 'Revoke whose next key was not published: said (and why), with Publish again');
+  void btn('Publish again').click(); await settle(); await poll();
+  ok(calls.filter(([, p, b]) => p === '/api/agents/revoke' && b.worker === 1).length === 2 && !btn('Publish again') && !has('Revoked here, not yet published to the relay'), 'Publish again → POST /api/agents/revoke again; published, the line and button gone');
   // Presence (UI-API.md): online, or "last seen …" once offline; nothing when not known.
   const person = (name, o) => ({ did: `did:sigelo:z${name}00000000000000000000000000000000000000000`, name, current_did: null, relay: 'relay.sigelo.ai', re_pair: null, words: null, pair: null, words_checked: true, tags: [], local: null,
     mine: null, unread: 0, last: null, waiting: null, not_collected: 0, queued: 0, status: 'ok', ours: false, tier: 'friend', link: null, online: null, online_since: null, last_seen: null, presence: 'deny', ...o });
@@ -1697,6 +1764,28 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await sandbox.ui.go('requests'); await settle(); await poll();
     const fc = root.all().find((e) => e.attrs['data-failed'] === '');
     ok(fc?.textContent === 'A pairing: That code does not work. Ask for a new one.Copy details' && !has('did:'), `errors: a failed pairing said in words, no DID, Copy details (${fc?.textContent})`);
+    // A contact blocked here used a code of mine (blocked_used): said by name, Unblock offered (POST /api/block on: false);
+    // a public code's reply refused for its four words (dropped/words): said in words.
+    {
+      const bb = G_.contacts.find((c) => c.name === 'bo');
+      bb.blocked = true;
+      sandbox.pending = { failed: [{ name: bb.name, did: bb.did, code: 'blocked_used', detail: `${bb.name}, a contact blocked here, used the code contact-1a2b` }, { name: null, did: null, code: 'words', detail: '1 dropped' }] };
+      sandbox.seq = (sandbox.seq ?? 1) + 1; await poll(); await settle();
+      const fb = root.all().find((e) => e.attrs['data-failed-code'] === 'blocked_used'), fw = root.all().find((e) => e.attrs['data-failed-code'] === 'words');
+      ok(fb?.textContent.startsWith('bo: A contact you blocked used this code. Nothing was paired.') && fw?.textContent.startsWith('A pairing: These four words do not match this code.'),
+        `Requests: a blocked contact who used my code, by name; a public code's words refused on the reply, in words (${fb?.textContent} | ${fw?.textContent})`);
+      await fb.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Unblock bo').click(); await settle(); await poll();
+      ok(calls.some(([, p, b]) => p === '/api/block' && b.contact === bb.did && b.on === false) && bb.blocked === false, 'its Unblock bo: POST /api/block {on: false}');
+      // My code: the code a blocked contact used says so, Unblock offered, not "This code is gone".
+      bb.blocked = true;
+      sandbox.pending = { blocked_used: [{ id: 'i9', name: 'contact-9z', did: bb.did }] }; sandbox.seq += 1; await poll();
+      await sandbox.ui.go('my-code', { id: 'i9' }); await settle(); await poll(); await settle();
+      const mb = root.all().find((e) => e.attrs['data-blocked-used'] === bb.did);
+      ok(mb?.textContent.includes('A contact you blocked used this code') && mb.textContent.includes('bo is blocked here') && !has('This code is gone') && btn('Unblock bo') && btn('Make a new code'),
+        `My code used by a blocked contact: said, Unblock bo and Make a new code (${mb?.textContent})`);
+      await back();
+      bb.blocked = false; delete sandbox.pending; sandbox.seq += 1; await poll();
+    }
     delete sandbox.pending; await back();
     ok(sandbox.copied === `not_contact: HTTP 409: ${DIDX} is not a contact`, `errors: Copy details copies the technical text (the code, the status, the message) for support (${sandbox.copied})`);
     await poll();
@@ -1740,8 +1829,17 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const hid0 = jump()?.hidden;
       body.scrollHeight = 5000; scrolled(1000);
       const shown = jump()?.hidden === false && jump().all().find((e) => e.className === 'n')?.hidden === true && jump().attrs['aria-label'] === 'To the newest message';
+      // A screen reader hears what came while the chat is open (WCAG 4.1.3): one line in a live region of its own, never shown,
+      // never for the first draw, a redraw or my own message.
+      const sr = body.all().find((e) => e.attrs['data-said'] !== undefined), heard = [], srAppend = sr?.append.bind(sr);
+      if (sr) sr.append = (x) => { heard.push(x.textContent); return srAppend(x); };
       MSGS[bo.did].push(m(5, 'in', 'one more', null), m(6, 'in', 'and another', null));
       sandbox.seq = (sandbox.seq ?? 1) + 1; await poll(); await poll();
+      const heard1 = [...heard];
+      MSGS[bo.did].push(m(7, 'out', 'mine', null)); sandbox.seq += 1; await poll(); sandbox.seq += 1; await poll();
+      MSGS[bo.did].pop(); sandbox.seq += 1; await poll();
+      ok(sr?.attrs.role === 'log' && sr.attrs['aria-live'] === 'polite' && /\bsr\b/.test(sr.className) && JSON.stringify(heard1) === '["2 new messages from bo"]' && heard.length === 1,
+        `a chat open: two messages from bo said once in the live region ("2 new messages from bo"); a redraw and my own message say nothing (${JSON.stringify(heard)})`);
       const n = jump()?.all().find((e) => e.className === 'n');
       const counted = n?.hidden === false && n.textContent === '2' && jump().attrs['aria-label'] === 'To the newest message, 2 new' && W.scrollY === 1000;
       await jump().click(); await settle();
@@ -2466,6 +2564,63 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await btn('Pair').click(); await settle(); await poll(); await settle();
     ok(calls.some(([, p, b]) => p === '/api/accept' && b.code === 'PUB-7Q4K-M2XD' && b.words === 'amber otter violin harbor') && root.all().some((e) => e.attrs['data-approval'] !== undefined) && has('They accept each new chat'),
       'Pair with a PUB code → POST /api/accept {code, words}; Sent: they accept each new chat');
+    // Refusals of a code said in the app's words: four words not the code's inviter's (the words field marked), a public code
+    // asked today already, a relay tag this app does not know (with the way to the relay setting).
+    {
+      const refuseAs = async (check, message, words = '') => {
+        routes['POST /api/accept'] = () => ({ __error: { check, message } });
+        await sandbox.ui.go('enter-code'); await settle();
+        const c = kit(root).field('Their code'); c.value = check === 'relay_tag' ? 'K7F3-Q9ZP-4WXN' : 'PUB-7Q4K-M2XD'; fire(c, 'input'); await settle();
+        if (words) { const w = kit(root).field('Their four words'); w.value = words; fire(w, 'input'); await settle(); }
+        await btn('Pair').click(); await settle(); await poll(); await settle();
+        return root.all().find((e) => e.attrs['data-code-error'] === check);
+      };
+      const ew = await refuseAs('words', 'words: these four words do not match this code: not the code its page published; nothing was sent', 'amber otter violin harbor');
+      const wIn = kit(root).field('Their four words');
+      ok(ew?.textContent === 'These four words do not match this code. Check them against the ones printed beside it.' && wIn?.attrs['aria-invalid'] === 'true',
+        `four words not the code's: "These four words do not match this code", the words field marked (${ew?.textContent} ${wIn?.attrs['aria-invalid']})`);
+      wIn.value = 'amber'; fire(wIn, 'input'); await settle();
+      ok(wIn.attrs['aria-invalid'] === 'false', 'typing in the words field: no longer marked');
+      await back();
+      // Words not those of the key the code names (words_check): a question, never a refusal; Send anyway sends with
+      // words_anyway (an inviter who changed keys shows its first key's words; the reply checks them).
+      {
+        const posts = [];
+        routes['POST /api/accept'] = (b) => { posts.push(b); return b.words_anyway === true ? { status: 'waiting_approval', did: 'did:sigelo:zShop', relay: 'relay.sigelo.ai', exp: now() + 7 * 86400 }
+          : { __error: { check: 'words_check', message: 'words_check: these four words do not match what this code says; nothing was sent' } }; };
+        await sandbox.ui.go('enter-code'); await settle();
+        const c = kit(root).field('Their code'); c.value = 'PUB-7Q4K-M2XD'; fire(c, 'input'); await settle();
+        const w = kit(root).field('Their four words'); w.value = 'amber otter violin harbor'; fire(w, 'input'); await settle();
+        void btn('Pair').click(); await settle(); await settle(); await settle();
+        const asked = sheet()?.textContent ?? '', yes = sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Send anyway');
+        ok(asked.includes('Send anyway?') && asked.includes('These words do not match what this code says.') && yes && w.attrs['aria-invalid'] === 'true',
+          `words_check: asked "Send anyway?", the words field marked, nothing refused (${asked})`);
+        await yes?.click(); await settle(); await poll(); await settle(); await poll(); await settle();
+        ok(posts.length === 2 && posts[1].words_anyway === true && posts[1].words === 'amber otter violin harbor' && root.all().some((e) => e.attrs['data-approval'] !== undefined),
+          `Send anyway: POST /api/accept again with words_anyway, then "Sent" (${JSON.stringify(posts.map((x) => x.words_anyway ?? null))})`);
+        await back();
+      }
+      const eo = await refuseAs('public_once', 'public_once: the relay refused the answer (this identity answered this public code today already: one a day)');
+      ok(eo?.textContent === 'You already asked this code today. Try again tomorrow, or ask them for a direct code.' && !has('one a day'), `public_once: an app sentence, not the relay's text (${eo?.textContent})`);
+      await back();
+      const er = await refuseAs('relay_tag', 'relay_tag: short code K7F3-Q9ZP-4WXN was made on a relay this agent does not know (relay tag 4WXN): ask the inviter which relay, then accept it with --relay <host> (remembered for its next code); or ask for the long code (invite --long)');
+      ok(er?.textContent.startsWith('This code comes from a relay this app does not know. Add it under Settings → Relay, or ask them for the long code.') && !has('--relay') && !has('invite --long'),
+        `a relay tag unknown: an app sentence, no CLI text (${er?.textContent})`);
+      await er?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Relay settings')?.click(); await settle(); await poll();
+      ok(sandbox.ui.stack().at(-1)?.view === 'set-relay', `its Relay settings button: the relay setting (${sandbox.ui.stack().at(-1)?.view})`);
+      await back(); await back();
+    }
+    // Scan: a public code, its join link (the public-code screen's own QR) and a 12-character code with its relay's tag open
+    // Enter their code with it, as an 8-character one does.
+    for (const v of ['PUB-7Q4K-M2XD', 'https://sigelo.ai/join#PUB-7Q4K-M2XD.amber-otter-violin-harbor', 'K7F3-Q9ZP-4WXN', 'k7f3q9zp']) {
+      routes['POST /api/accept'] = () => ({ status: 'waiting_approval', did: 'did:sigelo:zShop', relay: 'relay.sigelo.ai', exp: now() + 7 * 86400 });
+      await sandbox.ui.go('scan'); await settle();
+      const ta = root.all().find((e) => e.tagName === 'TEXTAREA'); ta.value = v;
+      await btn('Use the text').click(); await settle(); await poll(); await settle();
+      const top_ = sandbox.ui.stack().at(-1);
+      ok(top_?.view === 'enter-code' && top_.arg?.code === v && !has('Not a Sigelo code this app reads.'), `Scan ${v}: Enter their code with it (${top_?.view})`);
+      await back();
+    }
     routes['POST /api/accept'] = acceptWas;
     // A contact that came by my public code: marked, not compared.
     G_.contacts.push(person('pubby', { words: 'copper lantern meadow seven', pair: 'pp', words_checked: false, via: { public: 'pub1' } }));
@@ -2512,6 +2667,16 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const sent = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
       ok(sent?.contact === ana.did && sent.key === 'reads' && sent.group === g.gid && sent.value === 'none' && !sheet() && rr()?.attrs['data-value'] === 'none' && rr().textContent.includes('Nothing'),
         `…Nothing → POST /api/host/set {contact, key: reads, group, value: none}; the row says Nothing (${JSON.stringify(sent)})`);
+      // Beside it: whether it answers here without an approval card (POST /api/host/set {key: sends, group}), asks first by default.
+      const sr = () => root.all().find((e) => e.attrs['data-sends'] === ana.did);
+      ok(has('Your agent answers here') && sr()?.attrs['data-value'] === 'ask' && sr().textContent.includes('Asks you first') && !root.all().some((e) => e.attrs['data-sends'] === bo.did),
+        `group info: "Your agent answers here" for my hosted agent, Asks you first by default; none for a person (${sr()?.textContent})`);
+      await sr().click(); await settle();
+      ok(sh1() === 'How ana answers here' && radio('Asks you first')?.checked === true && radio('On its own'), 'its sheet: asks you first, on its own; the one in use chosen');
+      const auto = radio('On its own'); auto.checked = true; fire(auto, 'change'); await settle(); await poll(); await settle(); await poll();
+      const sent2 = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
+      ok(sent2?.contact === ana.did && sent2.key === 'sends' && sent2.group === g.gid && sent2.value === 'auto' && !sheet() && sr()?.attrs['data-value'] === 'auto' && sr().textContent.includes('On its own'),
+        `…On its own → POST /api/host/set {contact, key: sends, group, value: auto}; the row says On its own (${JSON.stringify(sent2)})`);
       ana.host = hostWas; bump();
       await sandbox.ui.go('group', g.gid); await settle(); await poll();
     }
@@ -2529,12 +2694,16 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await settle();
     const gq = root.all().find((e) => e.className === 'quotebar')?.textContent ?? '';
     text.value = 'nice'; fire(text, 'input');
+    const gsr = body.all().find((e) => e.attrs['data-said'] !== undefined), gheard = [], gsrAppend = gsr?.append.bind(gsr);
+    if (gsr) gsr.append = (x) => { gheard.push(x.textContent); return gsrAppend(x); };
     await aria('Send', 'BUTTON').click(); await settle(); await poll();
     const gsent = calls.filter(([, p]) => p === '/api/groups/send').at(-1)?.[2];
     GR.history[g.gid].push({ mid: '4'.repeat(16), re: '2'.repeat(16), from: bo.did, name: 'bo', role: 'human', tier: 'friend', mine: false, operator: false, note: null, text: 'agreed', mentions: [], mentioned: false, via: null, at: now() });
     bump(); await poll(); await poll();
     const gqb = root.all().find((e) => e.attrs['data-mid'] === '4'.repeat(16))?.all().find((e) => e.className === 'quote');
     ok(gq.includes('ana') && gq.includes('build is green') && gsent?.re === '2'.repeat(16) && gqb?.textContent === 'anabuild is green', `group reply: quoted, re: the mid; shown with its quote (${JSON.stringify(gsent)} ${gqb?.textContent})`);
+    if (gsr) gsr.append = gsrAppend;
+    ok(JSON.stringify(gheard) === '["New message from bo"]', `a group open: bo's message said in the live region, my own not (${JSON.stringify(gheard)})`);
     GR.history[g.gid].pop();
     // Unread position in a group: opened with bo's message unread, the line above it (its mid), scrolled there; Back: none.
     {
@@ -2870,6 +3039,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const ht = aria('Message', 'TEXTAREA'); ht.value = 'thanks'; fire(ht, 'input');
     await aria('Send', 'BUTTON').click(); await settle();
     ok(calls.some(([, p, b]) => p === '/api/groups/send' && b.group === JGID && b.text === 'thanks'), 'home group chat: Send → POST /api/groups/send {group, text}');
+    // A home group's send is not queued: its relay out of reach, "Not sent", never "Your messages wait here and go…".
+    const gsW = routes['POST /api/groups/send'];
+    routes['POST /api/groups/send'] = () => ({ __error: { check: 'home_unreached', message: 'home_unreached: Could not reach this group\'s relay. Not sent. (connect: cannot reach the relay)' }, __status: 503 });
+    const ht2 = aria('Message', 'TEXTAREA'); ht2.value = 'later'; fire(ht2, 'input');
+    await aria('Send', 'BUTTON').click(); await settle();
+    ok(root.textContent.includes('Could not reach this group\'s relay. Not sent.') && !root.textContent.includes('Your messages wait here'),
+      'home group chat, its relay out of reach: "Could not reach this group\'s relay. Not sent.", not the queued-message promise');
+    routes['POST /api/groups/send'] = gsW; ht2.value = ''; fire(ht2, 'input'); await poll();
     jg.settings.channel = true; bump(); await poll();
     ok(card('channel')?.textContent === 'Only admins post here. You can react and vote.' && noComposer(), 'only admins post: a member\'s composer gives way to "Only admins post here."');
     jg.settings.channel = false;
@@ -3009,6 +3186,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const formEl = () => root.all().find((e) => e.attrs['data-signed-form'] !== undefined), formText = () => formEl()?.all().find((e) => e.attrs['data-signed-text'] !== undefined)?.textContent;
       ok(metaOf(M('1'))?.attrs['aria-label']?.endsWith('Check who signed it') && metaOf(M('4')) && !metaOf(M('5')) && bub(M('5'))?.all().some((e) => e.tagName === 'SPAN' && e.className === 'meta'),
         'a home group\'s bubble: its time is a button to who signed it (mine too); a deleted one\'s is not');
+      {
+        // Its tap area (WCAG 2.5.8, the app's 44 px): the time's button and a reaction chip 44 px tall, the time's text still 12 px;
+        // the time's button reaches over the bubble's padding (negative margins), so the bubble keeps its size.
+        const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8'), rule = (sel) => (css.match(new RegExp(`(^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`)) ?? [])[2] ?? '';
+        ok(/min-height: 44px/.test(rule('button.meta')) && /font-size: 12px/.test(rule('button.meta')) && /margin-block: -8px -10px/.test(rule('.msg button.meta')) && /min-height: 44px/.test(rule('.react')) && /min-height: 44px/.test(rule('.reader .copycode, .msg .copycode')),
+          `ui.css: a message's time (its Signed message screen), a reaction chip and a code block's Copy each a 44 px tap area, the time's text 12 px (${rule('button.meta')} | ${rule('.react')})`);
+      }
       await metaOf(M('1')).click(); await settle(); await poll();
       ok(h1() === 'Signed message' && has('✓ Signed by bo') && has('Their four words match the ones you compared. Not changed since they signed it.') && has('Lunch at one') && has('InCrew') && has('Signed')
         && btn('Copy the text') && btn('Check another message') && formEl()?.tagName === 'DETAILS' && !formEl().attrs.open && formEl().textContent.startsWith('Signed form'),
@@ -3028,11 +3212,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await btn('Check').click(); await settle(); await poll();
       ok(h1() === 'Signed message' && has('✓ Signed by cy') && has('A member of Crew, not a contact') && has('Bring napkins') && has('InCrew') && has('Bycy · copper lantern meadow seven')
         && calls.some(([, p, b]) => p === '/api/statement/check' && b.statement === FORM('Bring napkins')), 'the Signed form pasted in Check a message → POST /api/statement/check: Signed by cy, a member of Crew, when, the text');
-      // Signed by a DID this phone does not know: the DID shown short, the signature valid for it.
+      // Signed by an identity this phone does not know: its id shown short, the signature valid for it.
       by = { kind: 'unknown', did: cyD, name: null, words_checked: false };
       await back(); kit(root).field('Paste a signed message').value = cyForm; await btn('Check').click(); await settle(); await poll();
-      ok(has('✓ Signed by a DID this phone does not know: did:sigelo:zCyNo…Mine77') && has('The signature is valid for that DID') && has('Bring napkins'),
-        'an unknown signer: Signed by a DID this phone does not know (short), the signature valid for that DID');
+      ok(has('✓ Signed by an identity this phone does not know: did:sigelo:zCyNo…Mine77') && has('The signature is valid for that identity') && has('Bring napkins') && has('DID: the identity\'s address, a long code starting with did:sigelo:'),
+        'an unknown signer: Signed by an identity this phone does not know (its id short), the signature valid for that identity, what a DID is said under it');
       await back(); await back(); await back();
       await metaOf(M('4')).click(); await settle(); await poll();
       ok(h1() === 'Signed message' && has('✓ Signed by you') && has('Not changed since you signed it.') && has('ByYou') && has('See you there'), 'my own post: Signed by you, not changed since you signed it');
@@ -3155,6 +3339,37 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const back_ = Buffer.concat(ups.map((u) => Buffer.from(u.data, 'base64')));
     ok(ups.length === 3 && ups.every((u, i) => u.group === G7 && u.upload === ups[0].upload && u.size === bytes.length && u.offset === i * 96 * 1024 && u.name === 'notes.pdf' && u.type === 'application/pdf') && back_.equals(Buffer.from(bytes)) && said7.includes('notes.pdf sent'),
       `a file of 200 KiB: POST /api/groups/file in 3 chunks of 96 KiB, one upload id, then "sent" (${ups.length})`);
+    // Metadata (as in a person's chat, apps/contact/metadata.mjs): a photo goes up held; what was found comes back, and a card
+    // with the chat's tick box (ticked: removed) asks Send; Send sends {send: true, keep_metadata}; unticked, it is kept.
+    {
+      const fileR = routes['POST /api/groups/file'], held = [];
+      const meta = (found) => ({ kind: 'jpeg', state: 'found', found, partial: false });
+      routes['POST /api/groups/file'] = (b) => {
+        held.push(b);
+        if (b.drop) return { upload: b.upload, dropped: true };
+        return b.send ? { upload: b.upload, got: 5, size: 5, gid: b.group, mid: M('7'), seq: 9, ...(!b.keep_metadata && { metadata: meta(['location', 'camera']) }) } : { upload: b.upload, got: b.size, size: b.size, held: true, metadata: meta(['location', 'camera']) };
+      };
+      const pic = new Uint8Array([0xff, 0xd8, 0xff, 0xd9, 0]);
+      const up = async (name) => { fileIn.files = [{ name, size: 5, type: 'image/jpeg', arrayBuffer: async () => pic.buffer }]; fire(fileIn, 'change'); for (let i = 0; i < 4; i++) await settle(); await poll(); };
+      const card = () => root.all().find((e) => e.attrs?.['data-state'] === 'upload-meta');
+      const boxOf = (name) => card()?.all().find((e) => e.tagName === 'INPUT' && e.attrs['data-meta-box'] === name);
+      const sendIt = async () => { await card().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Send').click(); for (let i = 0; i < 4; i++) await settle(); await poll(); };
+      await up('IMG_7.jpg');
+      const b7 = boxOf('IMG_7.jpg');
+      ok(held[0]?.hold === true && held.length === 1 && card() && (b7?.checked ?? b7?.attrs.checked) === true && card().textContent.includes('Location, camera'),
+        `a home group's photo: up held, then a card with the chat's box, ticked, and what was found (${JSON.stringify(held[0] && { hold: held[0].hold })} ${card()?.textContent})`);
+      await sendIt();
+      ok(held.at(-1)?.send === true && held.at(-1).keep_metadata === false && said7.includes('IMG_7.jpg sent') && !card(), `Send → POST /api/groups/file {send: true, keep_metadata: false}: removed (${JSON.stringify(held.at(-1))})`);
+      await up('IMG_8.jpg');
+      const b8 = boxOf('IMG_8.jpg');
+      b8.checked = false; fire(b8, 'change'); await settle();
+      await sendIt();
+      ok(held.at(-1)?.send === true && held.at(-1).keep_metadata === true, `unticked → {send: true, keep_metadata: true}: kept for this file (${JSON.stringify(held.at(-1))})`);
+      await up('IMG_9.jpg');
+      await card().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Cancel').click(); for (let i = 0; i < 4; i++) await settle(); await poll();
+      ok(held.at(-1)?.drop === true && !card() && !said7.includes('IMG_9.jpg sent'), 'Cancel → {drop: true}: nothing sent');
+      routes['POST /api/groups/file'] = fileR;
+    }
 
     // Forward and Share… from a home group (UI-API.md "Forwards"): the sheet's two rows; a text to a contact, this group and a
     // group of contacts, one refused (its posting rules: the one sentence, in its row; the others go, the refused one stays
@@ -3187,9 +3402,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       fire(bub(M('3')), 'contextmenu'); await settle();
       void sheetBtn('Forward').click(); await settle(); await settle(); await poll();
       ok(root.all().some((e) => e.attrs['data-fwd-preview'] === 'file' && e.textContent.includes('map.png')), 'Forward of a file in the log: its name and size');
+      // Its metadata box (a forward is cleaned as a picked file is): ticked when the setting removes; unticked, keep_metadata.
+      const fbox = root.all().find((e) => e.tagName === 'INPUT' && e.attrs['data-fwd-meta'] !== undefined);
+      ok(fbox && (fbox.checked ?? fbox.attrs.checked) === true && fbox.attrs['aria-label'] === 'Remove metadata from map.png', `Forward of a picture: "Remove metadata from map.png", ticked (${fbox?.attrs['aria-label']})`);
+      fbox.checked = false; fire(fbox, 'change');
       await fwdRow(G7).click(); await settle(); await fwdRow(bo.did).click(); await settle();
       await btn('Send to 2').click(); for (let i = 0; i < 6; i++) await settle(); await poll();
-      ok(ups.length === 1 && ups[0].group === G7 && ups[0].fwd === true && ups[0].name === 'map.png' && ups[0].offset === 0 && Buffer.from(ups[0].data, 'base64').toString() === 'hello' && sandbox.gfile === `/api/groups/file?group=${G7}&mid=${M('3')}`
+      ok(ups.length === 1 && ups[0].group === G7 && ups[0].fwd === true && ups[0].keep_metadata === true && ups[0].name === 'map.png' && ups[0].offset === 0 && Buffer.from(ups[0].data, 'base64').toString() === 'hello' && sandbox.gfile === `/api/groups/file?group=${G7}&mid=${M('3')}`
         && fwdRow(bo.did)?.textContent.includes('Files can\'t be forwarded from here.') && !fwdRow(G7)?.textContent.includes('forwarded from here'),
         `a file: read (GET /api/groups/file), up to the home group with fwd: true; to a contact where this page moves no files: "Files can't be forwarded from here." (${JSON.stringify(ups.map((u) => [u.group, u.fwd, u.name]))})`);
       await aria('Close', 'BUTTON').click(); await settle(); await poll();
@@ -3351,7 +3570,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Task 4: the request, then Approve.
     let taps = 0;
     await reqRow().click(); taps++; await settle(); await poll();
-    ok(h1() === 'Payment request' && has('scout asks to pay') && has('0.03 XMR') && has('seat-hold service') && has('seat-hold') && btn('Approve') && btn('Refuse'), 'a payment request: who, how much, for what, to whom (its allowlist label), Approve / Refuse');
+    ok(h1() === 'Payment request' && has('Keeper: the small program on your computer that holds the agent\'s spending key within your limits.') && has('scout asks to pay') && has('0.03 XMR') && has('seat-hold service') && has('seat-hold') && btn('Approve') && btn('Refuse'), 'a payment request: who, how much, for what, to whom (its allowlist label), Approve / Refuse');
     await btn('Approve').click(); taps++; await settle(); await poll();
     ok(taps === 2 && calls.some(([m, p, b]) => p === '/api/keeper/approve' && b.keeper === 'keeper' && b.nonce === NONCE) && has('Approved') && has('scout pays it the next time it asks'),
       'task 4, 2 taps: the Needs you row, Approve → POST /api/keeper/approve {keeper, nonce}; Approved');
@@ -3398,8 +3617,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await btn('Save limits').click(); await settle(); await poll();
     const saved = calls.find(([, p, b]) => p === '/api/keeper/agent' && b.per_tx_max)?.[2];
     ok(saved?.keeper === 'keeper' && saved.agent === 'scout' && saved.per_tx_max === '50000000000' && saved.per_period_max === '500000000000' && saved.approval_above === '20000000000' && saved.rate_per_minute === 3
-      && JSON.stringify(saved.allow) === JSON.stringify([{ addr: ADDR, label: 'seat-hold' }]) && has('Saved.') && has('This keeper is from before 0.1.15: it uses it after a restart.') && btn('Restart the keeper'),
-      `Save, to a keeper from before 0.1.15 → POST /api/keeper/agent in atomic units, the allowlist as the keeper writes it; Saved, Restart the keeper (${JSON.stringify(saved)})`);
+      && JSON.stringify(saved.allow) === JSON.stringify([{ addr: ADDR, label: 'seat-hold' }]) && has('Saved.') && has('This keeper is an older one: it uses it after a restart.') && btn('Restart the keeper'),
+      `Save, to an older keeper → POST /api/keeper/agent in atomic units, the allowlist as the keeper writes it; Saved, Restart the keeper (${JSON.stringify(saved)})`);
     await btn('Restart the keeper').click(); await settle();
     ok(calls.some(([, p, b]) => p === '/api/keeper/restart' && b.keeper === 'keeper'), 'Restart the keeper → POST /api/keeper/restart');
     KS.live = true;
@@ -4040,6 +4259,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await sandbox.ui.go('team', TEAM); await settle(); await poll();
     const at = root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === '@');
     ok(h1() === 'Studio' && has('A team is a group where each person brings their agents.') && has('You') && has('bo\'s agent') && at.length === 2 && btn('Open chat'), 'a team: You, then each person with the agents they brought (booker: bo\'s agent), @ to ask, Open chat');
+    ok(at.every((b) => /^Mention \S/.test(b.attrs['aria-label'] ?? '')) && at.at(-1)?.attrs['aria-label'] === 'Mention booker', `a team: each @ button named for a screen reader, "Mention <name>" (${at.map((b) => b.attrs['aria-label'])})`);
     await at.at(-1).click(); await settle(); await poll();
     ok(root.all().find((e) => e.attrs['aria-label'] === 'Message · @ to mention' || (e.attrs['aria-label'] === 'Message' && e.tagName === 'TEXTAREA'))?.value === '@booker ', '@ on a team\'s page: its chat, the name typed');
     // Sign a message (S2): the text, Sign, Signed by you, Send in a chat (a contact picked) → POST /api/send {to, statement}.
@@ -4209,6 +4429,17 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         'four files: each its own box (ticked by the default), an "all" box ticked');
       ok(cl?.disabled === true && cl.checked === false && cl.attrs['aria-label'] === 'clean.png: No metadata found' && lk?.disabled === true && lk.attrs['aria-label'] === 'locked.pdf: Encrypted: cannot remove' && has('No metadata found') && has('Encrypted: cannot remove'),
         'nothing to remove: the box unticked and disabled, the reason as its label and in grey beside it');
+      {
+        // The line under the box: a tappable button, its own line the tile's full width (wraps, never cut to 44 px).
+        const lkWhy = lineOf('locked.pdf')?.all().find((e) => e.tagName === 'BUTTON' && /atmeta-why/.test(e.className));
+        const kids = (lineOf('locked.pdf')?.childNodes ?? []).map((e) => e.tagName);
+        await lkWhy?.click(); await settle();
+        const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8'), rule = /\.composer \.attile \.atmeta \.atmeta-what, \.composer \.attile \.atmeta \.atmeta-why \{([^}]*)\}/.exec(css)?.[1] ?? '';
+        ok(lkWhy?.textContent === 'Encrypted: cannot remove' && JSON.stringify(kids) === '["LABEL","BUTTON"]' && lkWhy.attrs['aria-expanded'] === 'false' && has('locked.pdf: 1 encrypted PDF: its metadata cannot be removed.')
+          && /width: 100%/.test(rule) && /white-space: normal/.test(rule) && !/max-width/.test(rule) && /\.composer \.attile \.atmeta \{[^}]*flex-direction: column/.test(css),
+          `the reason under a tile: a button on its own line (box, then the line), full width and wrapping; tapped, its details under the strip (${JSON.stringify([lkWhy?.textContent, kids, rule])})`);
+        await lineOf('locked.pdf')?.all().find((e) => e.tagName === 'BUTTON')?.click(); await settle();
+      }
       await tick(boxOf('scan.pdf'), false);
       ok(allBox()?.indeterminate === true && allBox().checked === false, 'one unticked: the "all" box indeterminate');
       await tick(allBox(), true);
@@ -4837,6 +5068,26 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       if (sendTWas) routes['POST /api/send'] = sendTWas; else delete routes['POST /api/send'];
       await sandbox.ui.go('chat', bo.did); await settle(); await poll();
     }
+    // A hosted agent's question with exp (a host since 0.1.27): past it, Expired and no option to tap; a tap drawn before it
+    // ran out sends nothing; one without exp (an older host) stays open.
+    {
+      const ana = G_.mine.find((x) => x.name === 'ana'), sendTWas = routes['POST /api/send'], msgsWas = MSGS[ana.did], posted = [];
+      routes['POST /api/send'] = (b) => { posted.push(b); return { n: 99, at: now(), kind: 'out', did: b.to, id: 'w', text: b.text, status: 'sent' }; };
+      const qm = (n, exp) => ({ n, dir: 'in', at: now(), iat: now(), text: 'question: Which?', label: 'sigelo-question/0', status: null, code: null, detail: null, link: null, question: { question: 'Which?', options: ['Red', 'Blue'], ...(exp !== undefined && { exp }) } });
+      MSGS[ana.did] = [qm(1, now() - 10), qm(2), qm(3, now() + 2)];
+      await sandbox.ui.go('chat', ana.did); await settle(); await poll(); await poll();
+      const card = (n) => root.all().find((e) => e.attrs['data-prompt'] === String(n));
+      const live = (n) => (card(n)?.all() ?? []).filter((e) => e.tagName === 'BUTTON' && ['Red', 'Blue'].includes(e.textContent) && !e.disabled);
+      const stale = live(3).find((e) => e.textContent === 'Red');
+      ok(live(1).length === 0 && card(1)?.textContent.includes('Expired') && /\bdone\b/.test(card(1).className) && live(2).length === 2 && live(3).length === 2,
+        `a question past its exp: "Expired", no option to tap; one without exp and one live: their options (${JSON.stringify([card(1)?.textContent, live(2).length, live(3).length])})`);
+      await sleep(2300);
+      await stale?.click(); await settle(); await poll();
+      ok(stale && posted.length === 0 && live(3).length === 0 && card(3)?.textContent.includes('Expired'), `a tap on an option drawn before the question ran out: nothing sent, the card says Expired (${JSON.stringify([posted, card(3)?.textContent])})`);
+      MSGS[ana.did] = msgsWas;
+      if (sendTWas) routes['POST /api/send'] = sendTWas; else delete routes['POST /api/send'];
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+    }
     // A hosted agent's answer is a reply to the operator's message (its label re/<h>/r): the quote above the answer, no "reply"
     // tag; one answering a photo quotes Photo; the later parts of a long answer (label reply) carry none.
     {
@@ -5161,6 +5412,15 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
           sandbox.copied = null;
           await sb('Copy').click(); await settle(); await settle();
           ok(sandbox.copied === '[File: plan.pdf]\nQ3 plan', `one file: "[File: name]" and its caption (${JSON.stringify(sandbox.copied)})`);
+          // A relay-lane file line without its file record: "[File: name]", never the path it was saved at.
+          MSGS[bo.did] = [...MSGS[bo.did], { n: 25, dir: 'in', at: now(), iat: now(), text: 'file notes.txt (12 bytes), saved at /data/user/0/io.sigelo.app/files/bo/notes.txt', label: 'sigelo-file/0', status: null, code: null, detail: null, link: null }];
+          sandbox.seq += 1; await poll(); await poll();
+          await selectOn(tb_(24 + 1), 25); await tb_(20)?.click(); await settle();
+          sandbox.copied = null;
+          await sb('Copy')?.click(); await settle(); await settle();
+          ok(typeof sandbox.copied === 'string' && sandbox.copied.includes('[File: notes.txt]') && !sandbox.copied.includes('/data/') && !sandbox.copied.includes('saved at'),
+            `Copy: a relay-lane file line → "[File: name]", no local path (${JSON.stringify(sandbox.copied)})`);
+          MSGS[bo.did] = MSGS[bo.did].filter((m) => m.n !== 25); sandbox.seq += 1; await poll(); await poll();
           // Select all (the bar's More), then Back: the chat, out of selection mode.
           await selectOn(tb_(20), 20);
           void sb('More').click(); await settle();
@@ -6428,6 +6688,73 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         ok(panel().hidden === true && key().attrs['aria-expanded'] === 'false', 'the key closes the panel (the keyboard back: the field focused)');
         await openChat();
       }
+      // Send keeps the keyboard (a messenger's field): after Send the field is empty, the same node, and keeps the focus; the
+      // tap on Send never takes it (a WebView focuses a tapped button unless its mousedown is prevented: Android then closed
+      // the keyboard). The same for Ctrl+Enter and for a photo in the strip; a refused send keeps the text and the focus; the
+      // panel stays as it was.
+      {
+        let fld = aria('Message', 'TEXTAREA'), sendB = aria('Send', 'BUTTON');
+        const offs = [];
+        let cur = focus.el;
+        Object.defineProperty(focus, 'el', { configurable: true, get: () => cur, set: (v) => { if (cur === fld && v !== fld) offs.push(v); cur = v; } });
+        const press = async (el) => {
+          let no = false;
+          const ev = { target: el, button: 0, preventDefault() { no = true; } };
+          for (const ty of ['pointerdown', 'mousedown']) for (const f of el.on[ty] ?? []) f(ev);
+          if (!no && !el.disabled) el.focus();
+          await el.click(); await settle(); await poll();
+        };
+        const kept = () => focus.el === fld && aria('Message', 'TEXTAREA') === fld && root.contains(fld) && offs.length === 0;
+        const sends = () => calls.filter(([, p]) => p === '/api/send').map(([, , b]) => b);
+        try {
+          fld.focus(); fld.value = 'one'; fire(fld, 'input');
+          await press(sendB);
+          ok(sends().at(-1)?.text === 'one' && fld.value === '' && kept() && sendB.disabled === false,
+            `Send: the text sent, the field empty, the same node, the focus never left it (no blur: the keyboard stays) (${[sends().at(-1)?.text, fld.value, focus.el?.tagName, offs.length]})`);
+          fld.value = 'two'; fire(fld, 'input');
+          for (const f of fld.on.keydown ?? []) f({ target: fld, key: 'Enter', ctrlKey: true, metaKey: false, preventDefault() {} });
+          await settle(); await poll();
+          ok(sends().at(-1)?.text === 'two' && fld.value === '' && kept(), `Ctrl+Enter: sent, the field empty, the focus kept (${[sends().at(-1)?.text, fld.value, offs.length]})`);
+          const sendWas = routes['POST /api/send'];
+          routes['POST /api/send'] = () => ({ __error: { check: 'not_connected', message: 'not connected' }, __status: 503 });
+          fld.value = 'three'; fire(fld, 'input');
+          await press(sendB);
+          routes['POST /api/send'] = sendWas;
+          ok(fld.value === 'three' && kept(), `a refused send: the text kept, the focus too (${[fld.value, offs.length]})`);
+          fld.value = ''; fire(fld, 'input');
+          // A photo in the strip, a caption: Send sends both, the strip clears, the field keeps the focus.
+          const pickWas = routes['POST /api/transfers/pick'];
+          routes['POST /api/transfers/pick'] = (b) => (b.gif ? pickWas(b) : { doc: 'c7'.repeat(16), name: 'IMG_3.jpg', size: 1000, mtime: 1, url: 'https://app.invalid/.big/c7' });
+          const tsWas = routes['GET /api/transfers/settings'];
+          routes['GET /api/transfers/settings'] = (b, path) => ({ ...(tsWas?.(b, path) ?? {}), pick: true });
+          const trWas = sandbox.transfers;
+          sandbox.transfers = { asked: 0, active: 0 }; sandbox.seq += 1;
+          await openChat();
+          await aria('Attach', 'BUTTON').click(); await settle();
+          await root.all().find((e) => e.className === 'pick' && e.textContent === 'Photo')?.click(); await settle(); await poll();
+          routes['POST /api/transfers/pick'] = pickWas;
+          if (tsWas) routes['GET /api/transfers/settings'] = tsWas; else delete routes['GET /api/transfers/settings'];
+          const inStrip = !!stripEl(), cap = aria('Caption', 'TEXTAREA');
+          ({ fld, sendB } = { fld: cap ?? fld, sendB: aria('Send', 'BUTTON') });
+          fld.focus(); offs.length = 0;
+          fld.value = 'a view'; fire(fld, 'input');
+          const n0 = tsend.length;
+          await press(sendB); await settle();
+          const ph = tsend.slice(n0);
+          sandbox.transfers = trWas; sandbox.seq += 1;
+          ok(inStrip && cap && ph.length === 1 && ph[0].doc === 'c7'.repeat(16) && ph[0].caption === 'a view' && !stripEl() && fld.value === '' && kept() && fld.attrs.placeholder === 'Message',
+            `a photo with a caption: sent, the strip cleared, the field empty and still focused, the same node (${[inStrip, !!cap, JSON.stringify(ph), fld.value, offs.length]})`);
+          // The panel open (the field let go: the panel has the keyboard's place): Send leaves it open, the keyboard not called back.
+          await key().click(); await settle();
+          offs.length = 0;
+          fld.value = 'four'; fire(fld, 'input');
+          await press(sendB);
+          ok(sends().at(-1)?.text === 'four' && fld.value === '' && panel().hidden === false && key().attrs['aria-expanded'] === 'true' && focus.el !== fld,
+            `the panel open: Send sends, the panel stays open, the field not focused (the keyboard stays away) (${[sends().at(-1)?.text, panel().hidden, focus.el?.tagName]})`);
+          await key().click(); await settle();
+        } finally { delete focus.el; focus.el = cur; }
+        await openChat();
+      }
       // Emoji: a tap puts one in the box; the recently used row then starts with it.
       await tap(key(), 'the panel key');
       const ta = aria('Message', 'TEXTAREA');
@@ -7188,7 +7515,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(REACH.length === 26 && REACH.every(([, n, , v]) => v && n <= 6), `reachability: every Market feature within 6 taps of the first screen (${REACH.map(([f, n]) => `${f} ${n}`).join('; ')})`);
     // ---- Orders, invoices, agreements in a chat (design/market.md §5 "Chat cards"; UI-API.md "Market: orders and invoices"):
     // a listing of a seller in Chats offers Order (quantity checked on blur and at the tap), Review order puts the draft in the
-    // chat, Confirm order sends it; the invoice card (gross, VAT included, Due, Pay from allowance first, Pay by card, the IBAN),
+    // chat, Confirm order sends it; the invoice card (gross, VAT included, Due, Pay from wallet first, Pay by card, the IBAN),
     // the Pay sheet (the wallet's review and send, then the claim); the seller's Mark paid (the reference asked for); the
     // agreement's Sign → Signed by both; the delivery lines; walked by taps from the first screen.
     {
@@ -7254,10 +7581,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       // The invoice comes: the buyer's card.
       D.orders[0] = order({ state: 'invoiced', invoice_doc: invoiceDoc('buyer') }); push(lineMsg(901, 'in', 'invoice', OID, 'Invoice INV-000007: 37.80 EUR')); await poll(); await settle(); await poll();
       const ic = card('invoice');
-      const payB = btn('Pay €37.80 from allowance');
+      const payB = btn('Pay €37.80 from wallet');
       ok(ic && ic.textContent.includes('Invoice INV-000007') && ic.textContent.includes('€37.80') && ic.textContent.includes('VAT 7 % €2.47 incl.') && ic.textContent.includes(`Due ${JAN6}`) && ic.textContent.includes('Payable before delivery')
         && payB?.className === 'btn pri' && btn('Pay by card') && btn('Pay by card').className !== 'btn pri' && ic.textContent.includes('DE89370400440532013000') && btn('I paid by transfer') && !btn('Mark paid'),
-        `the Invoice card: number, gross, VAT included, Due, terms; Pay from allowance primary, Pay by card, the IBAN (${ic?.textContent})`);
+        `the Invoice card: number, gross, VAT included, Due, terms; Pay from wallet primary, Pay by card, the IBAN (${ic?.textContent})`);
       await payB.click(); await settle();
       ok(sh1() === 'Pay €37.80?' && has('0.252 XMR from your wallet to sella, for invoice INV-000007.'), `the Pay sheet names the amount, in XMR, and to whom (${sheet()?.textContent})`);
       await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Pay €37.80').click(); await settle(); await poll();
@@ -7267,10 +7594,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await fromStart();
       await tap(root.all().find((e) => e.attrs['data-chat'] === SELLER.did), 'the seller\'s chat');
       reached2('Pay an invoice (its card in the chat)', 'the chat', Boolean(card('invoice')));
-      ok(card('invoice')?.textContent.includes('You told them: paid by Monero'), 'the card says what was claimed');
+      ok(card('invoice')?.textContent.includes('You told them: paid by Monero') && !btn('Pay €37.80 from wallet'), 'the card says what was claimed; Pay is gone (never a second payment)');
       // The seller's side of an invoice: Mark paid, the reference asked for.
       D.orders[0] = order({ role: 'seller', state: 'invoiced', invoice_doc: invoiceDoc('seller'), claim: { method: 'transfer', ref: 'SEPA E2E 7', at: now() } }); sandbox.seq += 1; await poll(); await settle(); await poll();
-      ok(btn('Mark paid')?.className === 'btn pri' && !btn('Pay €37.80 from allowance') && card('invoice').textContent.includes('They say they paid by bank transfer: SEPA E2E 7'), 'the seller\'s Invoice card: Mark paid, and what the buyer said');
+      ok(btn('Mark paid')?.className === 'btn pri' && !btn('Pay €37.80 from wallet') && card('invoice').textContent.includes('They say they paid by bank transfer: SEPA E2E 7'), 'the seller\'s Invoice card: Mark paid, and what the buyer said');
       await btn('Mark paid').click(); await settle();
       ok(sh1() === 'Mark INV-000007 paid?' && field('Reference')?.value === 'SEPA E2E 7' && aria('Bank transfer', 'INPUT')?.checked === true, 'Mark paid: the sheet, the buyer\'s method and reference filled in');
       type(field('Reference'), ''); await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Mark paid').click(); await settle();
@@ -8126,6 +8453,38 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     LK.refuse = false;
     await A6.K.btn('Send 0.20 XMR').click(); await settle();
     ok(LK.unlocks.length === u0 + 2 && SENDS.length === 2 && SENDS[1].id === 'r200000000000', 'Send above the limit, the lock confirmed → sent');
+    // Paying an invoice or a refund from the wallet: the same lock above the limit; the payment once (its ref the invoice's
+    // nonce), the sheet closed at the send; a failed tell retried alone (Tell them), never the payment.
+    {
+      const NN = 'b'.repeat(32), MON = '5' + 'C'.repeat(94), REVS = [], CLAIMS = [];
+      let claimFails = 1;
+      const keep = Object.fromEntries(['POST /api/wallet/review', `POST /api/market/invoices/${NN}/claim`, 'POST /api/market/orders/0123456789abcdef/refunded'].map((k) => [k, routes[k]]));
+      routes['POST /api/wallet/review'] = (b) => { REVS.push(b); return { id: `rv${REVS.length}`, exp: now() + 600, to: b.to, amount: b.amount, fee: '30000000', note: b.note ?? '' }; };
+      routes[`POST /api/market/invoices/${NN}/claim`] = (b) => { CLAIMS.push(b); if (claimFails-- > 0) throw Object.assign(new Error('the seller is offline'), { check: 'send' }); return { ok: true }; };
+      routes['POST /api/market/orders/0123456789abcdef/refunded'] = () => ({ ok: true });
+      const inv = { id: 'INV-000009', nonce: NN, total_gross: '3780', currency: 'EUR', pay: [{ method: 'monero', addr: MON, amount: '200000000000' }] }, sella = { name: 'sella' };
+      const s0 = SENDS.length, u1 = LK.unlocks.length;
+      LK.refuse = true;
+      A6.sb.ui.sheets['deal-pay'](inv, sella); await settle();
+      await A6.K.btn('Pay €37.80').click(); await settle();
+      ok(LK.unlocks.length === u1 + 1 && LK.unlocks.at(-1)?.force === true && SENDS.length === s0 && REVS.length === 0, 'Pay an invoice above the limit: the lock asked again (force); not confirmed → no review, nothing sent');
+      LK.refuse = false;
+      A6.sb.ui.sheets['deal-pay'](inv, sella); await settle();
+      const payBtn = A6.K.btn('Pay €37.80');
+      await payBtn.click(); await settle();
+      ok(SENDS.length === s0 + 1 && REVS.at(-1)?.ref === NN && !A6.K.btn('Pay €37.80') && CLAIMS.length === 1, 'Pay an invoice: the lock confirmed, one review with the invoice\'s nonce as its ref, one send, the sheet closed at once; the tell tried', JSON.stringify(REVS.at(-1)));
+      await payBtn.click(); await settle();
+      A6.sb.ui.sheets['deal-pay'](inv, sella); await settle();
+      await A6.K.btn('Pay €37.80')?.click(); await settle();
+      ok(SENDS.length === s0 + 1 && REVS.length === 1, 'Pay tapped again (the old button, a new sheet): no second review, no second send', `${SENDS.length - s0} sends`);
+      // The refund's Pay: the same lock and ref.
+      const rinv = { id: 'INV-000010', nonce: 'c'.repeat(32), total_gross: '1000', currency: 'EUR', pay: [{ method: 'monero', addr: MON, amount: '200000000000' }] };
+      const u2 = LK.unlocks.length;
+      A6.sb.ui.sheets['refund-pay']({ id: '0123456789abcdef' }, rinv, rinv.pay[0], sella); await settle();
+      await A6.K.btn('Pay €10.00').click(); await settle();
+      ok(LK.unlocks.length === u2 + 1 && SENDS.length === s0 + 2 && REVS.at(-1)?.ref === `refund-${'c'.repeat(32)}`, 'Pay a refund above the limit: the lock asked; sent once with the refund\'s ref');
+      Object.assign(routes, keep);
+    }
 
     // Settings → Notifications (sigeloLocal.push and .stay, the Android shell's for the phone): the push mode, Built
     // in by default with its help line and state; Off ends it; Built in again asks for notifications, then once for the battery
@@ -9472,7 +9831,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         createOscillator() { const o = { frequency: { value: 0 }, connect: (x) => x, start() {}, stop() {} }; this.oscs.push(o); return o; }
         close() { this.closed = true; return Promise.resolve(); } }
       const sb = { ...sandbox, document: d, setInterval: (f, ms) => { iv.push([f, ms]); return iv.length; }, history: HS, addEventListener: (t, f) => { (lis.get(t) ?? lis.set(t, []).get(t)).push(f); }, AudioContext: AC, sigeloUiTest: (t) => { sb.ui = t; },
-        RTCPeerConnection: net.RTC, navigator: { clipboard: { writeText: async () => {} }, mediaDevices: { getUserMedia: async (c) => {
+        RTCPeerConnection: net.RTC, navigator: { connection: { type: 'wifi', effectiveType: '4g', downlink: 10, rtt: 50, l: [], addEventListener(t, f) { if (t === 'change') this.l.push(f); } }, clipboard: { writeText: async () => {} }, mediaDevices: { getUserMedia: async (c) => {
           // A call's camera (video only): refused as a browser refuses (P.camDeny), else the fake's; the microphone as before.
           if (c?.video) { P.vasked = c; if (P.camDeny) throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }); return net.camera(c.video.facingMode); }
           P.asked = c; return net.media(); },
@@ -9550,11 +9909,18 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await A.callBtn().click(); await settle();
     ok(await waitFor(() => A.shows('Ringing…') && A.shows('bob')), 'calls: the caller\'s screen, "Ringing…" once bob\'s side rings', A.screen()?.textContent);
     ok(A.backs.length === 1 && A.backs[0].on === true && A.tones(440) === 0, 'ringback: the phone app\'s host plays it at "Ringing…" (can.ringback), the page none', JSON.stringify(A.backs));
+    // The state for a screen reader: one live element kept across the draws, its words at each change; the clock not live.
+    const callLive = (P) => P.screen()?.all().filter((e) => e.attrs['aria-live'] === 'polite') ?? [];
+    const live0 = callLive(A)[0], liveText0 = live0?.textContent;
     ok(A.asked?.audio?.echoCancellation === true && A.asked.audio.noiseSuppression === true && A.asked.audio.autoGainControl === true, 'calls: the microphone asked with echo cancellation, noise suppression and gain');
     ok(await waitFor(() => B.shows('Incoming call') && B.shows('alice') && B.cbtn('Accept') && B.cbtn('Decline')), 'calls: the callee\'s screen: the name, Incoming call, Accept, Decline', B.screen()?.textContent);
     ok(B.shows('Your words with them') && B.screen().all().some((e) => e.className === 'words4'), 'calls: the pairing\'s four words on the call screen (compared once, every call)');
     await B.cbtn('Accept').click(); await settle();
     ok(await waitFor(() => A.shows('· Direct') && B.shows('· Direct') && A.cbtn('Hang up') && B.cbtn('Hang up')), 'calls: active on both sides: the timer, "Direct", Hang up', `${A.screen()?.textContent} / ${B.screen()?.textContent}`);
+    { const tm = A.screen()?.all().find((e) => e.className === 'calltime');
+      ok(callLive(A).length === 1 && callLive(A)[0] === live0 && live0.attrs.role === 'status' && /\bsr\b/.test(live0.className) && liveText0 === 'Ringing…' && live0.textContent === 'Connected'
+        && tm?.attrs['aria-live'] === 'off' && tm.attrs.role === 'timer' && A.screen().all().find((e) => e.className === 'callstate')?.attrs['aria-live'] === undefined,
+      `calls: one live element on the call screen, kept across the draws: "Ringing…", then "Connected"; the running clock a timer not read out (${liveText0} / ${live0?.textContent} / ${callLive(A).length})`); }
     ok(B.cbtn('Mute') && !B.cbtn('Speaker'), 'calls: Mute; no Speaker where the shell has none (a tab)');
     ok(A.backs.length === 2 && A.backs[1].on === false, 'ringback: off once answered', JSON.stringify(A.backs));
     // The audio output (alice: the phone app's routes): one control, the output in use; three outputs: a tap opens the choices.
@@ -9595,6 +9961,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const fire = (P, ev) => { for (const f of P.lis.get(ev) ?? []) f({}); };
       const rs = () => A.calls.filter(([, p]) => p === '/api/calls/restart').length, syncs = () => A.calls.filter(([, p]) => p === '/api/sync').length;
       const f0 = A.sb.ui.netFired(), r0 = rs(), s0 = syncs();
+      // navigator.connection's change on an estimate alone (downlink, rtt): no signal; its type changed (below): one.
+      const conn = A.sb.navigator.connection, fireConn = () => { for (const f of conn.l) f({}); };
+      Object.assign(conn, { downlink: 1.2, rtt: 300 }); fireConn();
+      const estimateQuiet = conn.l.length === 1 && !A.sb.ui.netPending();
       // The debounce's timer is flushed by the test hook (netFlush) rather than waited for: what fires is the state's to say.
       A.sb.navigator.onLine = false; fire(A, 'offline');
       const offPending = A.sb.ui.netPending();
@@ -9604,9 +9974,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       net.roam();
       let sawRec = false;
       const wr = setInterval(() => { sawRec ||= A.shows('Reconnecting…'); }, 2);
-      fire(A, 'online'); A.onNetwork?.(); fire(A, 'online'); B.onNetwork?.();
+      fire(A, 'online'); A.onNetwork?.(); conn.type = 'cellular'; fireConn(); fire(A, 'online'); B.onNetwork?.();
       const held = A.sb.ui.netPending() && A.sb.ui.netFired() === f0;
       A.sb.ui.netFlush(); await settle();
+      const discAfter = A.sb.ui.discMs();
       sawRec ||= A.shows('Reconnecting…');
       ok(offPending && offQuiet && held && typeof A.onNetwork === 'function' && A.sb.ui.netFired() === f0 + 1,
         `network signal: offline alone does nothing; a burst of events (online, the shell's, online) held by the debounce, then one signal (${A.sb.ui.netFired() - f0})`);
@@ -9615,7 +9986,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       clearInterval(wr);
       ok(restarted && synced && sawRec && syncs() === s0 + 1, `network signal: the call screen "Reconnecting…", the caller's ICE restart (POST /api/calls/restart), the session checked once (POST /api/sync) (${[restarted, synced, sawRec, syncs() - s0]})`, `${A.screen()?.textContent}`);
       ok(await waitFor(() => A.shows('· Direct') && B.shows('· Direct') && [...net.pcs].every(net.flowing), 4000) && A.line.view()?.state === 'active', 'network signal: the new path connects, the call screen as it was');
-      ok(CALLMOD.made.length >= 2 && CALLMOD.made.every((o) => o?.disconnectedMs === 0), 'the page\'s Phone restarts at a disconnected path at once (ui.js gives it disconnectedMs 0)', JSON.stringify(CALLMOD.made));
+      ok(estimateQuiet, 'network signal: navigator.connection change on downlink or rtt alone → nothing (no ICE restart, no relay check)');
+      A.sb.ui.netAged();
+      const discOld = A.sb.ui.discMs();
+      ok(CALLMOD.made.length >= 2 && CALLMOD.made.every((o) => o?.disconnectedMs === 1500) && discAfter === 0 && discOld === 300,
+        `a disconnected path: restarted after a grace (ui.js gives 1500 ms; here the fast timers' 300), at once (0) within seconds of a network change (${JSON.stringify([CALLMOD.made.map((o) => o?.disconnectedMs), discAfter, discOld])})`);
     }
     await sleep(1100); await pollBoth();
     // Away from the call screen (0.1.23: no way to reach the rest of the app during a call): its Back goes to the chat,
@@ -9851,6 +10226,24 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       && B.lines.at(-1)?.text === 'Missed call' && A.lines.at(-1)?.text === 'Busy' && !bSaw && B.line.view() === null,
       'calls: busy elsewhere: the caller sees "bob is on another call", bob a "Missed call" line, no call screen at all there', `${A.screen()?.textContent} / ${B.screen()?.textContent}`);
     B.line.alert = alertWas;
+    // 4b'. Answered on another of bob's devices (the seat says so: Line.elsewhere): his call screen says so, as his chat's
+    // line does, never "Missed call"; nor the no-path error of his last call (a new call clears the page's error).
+    await sleep(1300); await pollBoth();
+    await A.cbtn('Close')?.click(); await settle();
+    await A.callBtn().click(); await settle();
+    ok(await waitFor(() => B.cbtn('Accept')), 'calls: ringing for the answered-elsewhere try');
+    const keepWas = B.line.o.keepMs; B.line.o.keepMs = 6000;   // the ended call kept past this slower poll (KEEP_MS is 30 s in the app)
+    // Watched as it is drawn (the ended screen stays 3 s; a full poll of both pages takes longer on a slow machine).
+    let sawE = false, sawM = false;
+    const lookE = () => { const sc = B.screen(), tx = sc && !sc.hidden ? sc.textContent : ''; sawE ||= tx.includes('Answered on another device'); sawM ||= tx.includes('Missed call') || tx.includes(CM.NO_PATH); return sawE; };
+    B.line.elsewhere(B.line.view().id);
+    for (let i = 0; i < 200 && !lookE(); i++) { await settle(); await sleep(25); if (i % 20 === 19) await B.poll(); }
+    ok(sawE && !sawM && B.lines.at(-1)?.text === 'Answered on another device',
+      `calls: answered on another device: the call screen says "Answered on another device", as the chat line, not "Missed call" (${sawE} ${sawM} ${B.lines.at(-1)?.text})`);
+    B.line.o.keepMs = keepWas;
+    await (A.cbtn('Cancel') ?? A.cbtn('Hang up'))?.click(); await settle();
+    await sleep(1300); await pollBoth();
+    await A.cbtn('Close')?.click(); await settle();
     // 4c. "Ring this device for calls" (Settings → Notifications, this device's own): on by default, one sentence under it
     // (the other when this is the only device); off: nothing rings or shows here, the caller hears "Ringing…" then "No answer".
     await sleep(1300); await pollBoth();
@@ -9945,6 +10338,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const strip = (P) => P.body.all().find((e) => e.className === 'sessionstrip');
       const stripOn = (P) => Boolean(strip(P) && !strip(P).hidden);
       const stripTx = (P) => strip(P)?.textContent ?? '';
+      {
+        // At 360 px the strip ("Add 15 min for {price}" beside the time) sits below the header, the full width less a
+        // margin: never squeezed between 64 px insets over the call screen.
+        const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8'), rule = /\n\.sessionstrip \{([^}]*)\}/.exec(css)?.[1] ?? '';
+        ok(/inset-inline: var\(--s2\)/.test(rule) && /top: calc\(env\(safe-area-inset-top\) \+ 56px/.test(rule) && !/64px/.test(rule) && !/body\[data-call\] \.sessionstrip/.test(css),
+          `session strip: below the header, the full width (no 64 px insets), the same place on the call screen (${rule})`);
+      }
       await sleep(1300); await pollBoth();
       // The buyer's card first: who calls, "Let alice call you" while her calls are off here (bob switched them off above).
       ok(B.allow[A.did] === false, 'bob\'s calls from alice: off (Chat info, above)');
@@ -10042,7 +10442,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await A.sb.ui.go('chats'); await settle(); await A.poll();
       let t6 = 0;
       t6++; await A.root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-chat'] === B.did)?.click(); await settle(); await A.poll(); await A.poll();
-      ok(card(A)?.textContent.includes('Live stream') && card(A).textContent.includes('bob has a seat; go live within the window') && cardBtn(A, 'Go live')?.className === 'btn pri', `the seller's seat card: Live stream, Go live (${card(A)?.textContent})`);
+      ok(card(A)?.textContent.includes('Live stream') && card(A).textContent.includes('bob has a viewer place; go live within the window') && cardBtn(A, 'Go live')?.className === 'btn pri', `the seller's seat card: Live stream, Go live (${card(A)?.textContent})`);
       // The camera busy: a call going on (Go live tapped while it rings).
       const pcs0 = net.made, toasts6 = (P) => P.toasted ?? [];
       const goBtn = cardBtn(A, 'Go live');
@@ -10058,7 +10458,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       t6 = 2; await cardBtn(A, 'Go live')?.click(); await settle(); await sleep(200); await settle();
       const count = () => A.root.all().find((e) => e.attrs['data-stream-count'] !== undefined)?.textContent ?? '';
       R6.push(['Go live (the stream screen)', t6, 'Chats, the viewer\'s chat, the seat card, Go live', A.view() === 'stream-live']);
-      ok(await waitFor(() => A.view() === 'stream-live' && count() === '0 watching · 1 seat' && btnOf(A, 'Mute') && btnOf(A, 'End')), `Go live: the stream screen, its count, Mute, End (${count()})`, A.root.textContent.slice(0, 300));
+      ok(await waitFor(() => A.view() === 'stream-live' && count() === '0 watching · 1 viewer place' && btnOf(A, 'Mute') && btnOf(A, 'End')), `Go live: the stream screen, its count, Mute, End (${count()})`, A.root.textContent.slice(0, 300));
       ok(A.root.all().some((e) => e.tagName === 'LI' && e.attrs['data-viewer'] && e.textContent.includes('bob')) && TS.view().mine?.seats === 1, 'the viewers listed (bob, not here yet); one send-only connection made');
       // bob: Watch.
       await B.sb.ui.go('chats'); await settle(); await B.poll();
@@ -10068,7 +10468,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       tw++; await cardBtn(B, 'Watch').click(); await settle();
       R6.push(['Watch (the viewer\'s screen)', tw, 'Chats, the seller\'s chat, the seat card, Watch', B.view() === 'stream-watch']);
       const who = () => B.root.all().find((e) => e.className === 'streamcount')?.textContent ?? '';
-      ok(await waitFor(() => B.view() === 'stream-watch' && who() === 'alice · live' && count() === '1 watching · 1 seat'), `watching: bob's screen "alice · live", alice's count 1 (${who()} / ${count()})`);
+      ok(await waitFor(() => B.view() === 'stream-watch' && who() === 'alice · live' && count() === '1 watching · 1 viewer place'), `watching: bob's screen "alice · live", alice's count 1 (${who()} / ${count()})`);
       ok(B.root.all().some((e) => e.tagName === 'VIDEO' && e.attrs['aria-label'] === 'The live stream') && btnOf(B, 'Leave')?.className.includes('danger'), 'the viewer\'s screen: the video, Leave');
       ok(await waitFor(() => strip(A) && !strip(A).hidden && /^\d+:\d\d left/.test(strip(A).textContent)), `the same timer strip on the stream screen (${strip(A)?.textContent})`);
       // The chat line: an ordinary message to alice.
@@ -10450,6 +10850,31 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(T_.sends.at(-1)?.topic === TID && T_.sends.at(-1).to === tia.did, `a message in a topic: POST /api/send carries topic (${JSON.stringify(T_.sends.at(-1))})`);
       io.see(() => true); await settle();
       ok(READS.some((b) => b.contact === tia.did && b.topic === TID), `Read as seen in a topic: POST /api/read carries topic (${JSON.stringify(READS.at(-1))})`);
+      // Delete in a topic (one held, then several via Select): the contact and the topic apart ({contact: did, topic: id}), never
+      // the chat's did#id (the API's "Not a contact any more"); the sheet names the contact.
+      {
+        const dels = [], ms = MSGS[`${tia.did}#${TID}`], tapsWas = taps;
+        own('POST /api/storage/delete', (b) => { dels.push(b); return { where: b.where, chat: `${b.contact}#${b.topic}`, deleted: b.n.length, freed: 0 }; });
+        ms.push({ n: 8, dir: 'in', at: now() - 150, text: 'and the boat', label: '', ...base }); live(); await poll(); await settle();
+        const mOf = (n) => root.all().find((e) => e.attrs['data-n'] === String(n) && /(^| )msg( |$)/.test(e.className));
+        await hold(mOf(2), 'the hut message');
+        await tap(sheet()?.all().find((e) => e.attrs['data-msg-delete'] === '2'), 'Delete');
+        const named = sheet()?.textContent.includes('Your other devices and tia keep it');
+        await tap(sheet()?.all().find((e) => e.attrs['data-del'] === 'here'), 'Delete on this phone');
+        ok(named && JSON.stringify(dels[0]) === JSON.stringify({ contact: tia.did, topic: TID, n: [2], where: 'here' }),
+          `a topic's message deleted: POST /api/storage/delete {contact: did, topic: id, n}, the sheet names tia (${named} ${JSON.stringify(dels[0])})`);
+        await hold(mOf(2), 'the hut message');
+        await tap(sheet()?.all().find((e) => e.attrs['data-sel-row'] === 'n:2'), 'Select');
+        await mOf(8).click(); await settle();
+        const bar = root.all().find((e) => e.attrs['data-selbar'] !== undefined);
+        await tap(bar?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Delete'), 'the bar\'s Delete');
+        const named2 = sheet()?.textContent.includes('Your other devices and tia keep them');
+        await tap(sheet()?.all().find((e) => e.attrs['data-del'] === 'all'), 'Delete on all my devices');
+        ok(named2 && JSON.stringify(dels[1]) === JSON.stringify({ contact: tia.did, topic: TID, n: [2, 8], where: 'all' }),
+          `several of a topic deleted (Select): one POST {contact: did, topic: id, n: [2, 8]}, the sheet names tia (${named2} ${JSON.stringify(dels[1])})`);
+        ms.pop(); routes['POST /api/storage/delete'] = routesWas['POST /api/storage/delete']; if (!routes['POST /api/storage/delete']) delete routes['POST /api/storage/delete']; live(); await poll(); await settle();
+        taps = tapsWas;
+      }
       await tap(aria('Search this topic', 'BUTTON'), 'Search this topic');
       const q = root.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'search'); q.value = 'hut'; fire(q, 'input'); await sleep(300); await settle();
       reached('Search in a topic', 'Chats, tia · Plans, Search', /contact=did%3Asigelo%3Aztia[0-9]+&topic=plans2$/.test(T_.searched ?? '') && h1() === 'Search in tia · Plans');

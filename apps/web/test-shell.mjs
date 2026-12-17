@@ -449,7 +449,7 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
           else if (m.op === 'back') { state.backLog.push(m.root === true); post({ id: m.id }); }
           // The page's own state (SigeloBridge page): frozen a boolean (its document's freeze or resume), woke true (a push wake taken).
           else if (m.op === 'page') {
-            if (('frozen' in m && typeof m.frozen !== 'boolean') || ('woke' in m && m.woke !== true) || ('ring' in m && typeof m.ring !== 'boolean')
+            if (('frozen' in m && typeof m.frozen !== 'boolean') || ('woke' in m && m.woke !== true) || ('blocked' in m && (m.blocked !== true || !('woke' in m))) || ('ring' in m && typeof m.ring !== 'boolean')
               || ('relays' in m && (!Array.isArray(m.relays) || m.relays.length > 8 || !m.relays.every((u) => typeof u === 'string' && /^https:\/\/[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(u))))) throw Object.assign(new Error('page'), { check: 'page' });
             (state.pageLog ??= []).push('frozen' in m ? `frozen:${m.frozen}` : 'woke' in m ? 'woke' : 'ring' in m ? `ring:${m.ring}` : `relays:${m.relays.join(' ')}`); post({ id: m.id });
           }
@@ -1558,12 +1558,12 @@ class FakeEl {
       `notify: a topic's tag chat:<did>#k7f3q2 sent; chat:x#toolong7 and chat:x#ABC234 refused "notify" (${topicTag} / ${topicBad})`);
     await bridge.notify({ tag: 'chat:did:sigelo:zAbc#k7f3q2', cancel: true });
     // page {frozen?, woke?}: a boolean and true only, refused "page" before the shell sees it.
-    const oP = ops(), pageBad = await Promise.all([{ frozen: 'yes' }, { woke: false }, { woke: 1 }, { ring: 'on' }, { relays: 'https://relay.sigelo.ai' }, { relays: ['http://relay.sigelo.ai'] },
+    const oP = ops(), pageBad = await Promise.all([{ frozen: 'yes' }, { woke: false }, { woke: 1 }, { blocked: true }, { woke: true, blocked: 1 }, { ring: 'on' }, { relays: 'https://relay.sigelo.ai' }, { relays: ['http://relay.sigelo.ai'] },
       { relays: ['https://relay.sigelo.ai/path'] }, { relays: Array(9).fill('https://r.example') }].map((x) => checkOf(() => bridge.page(x))));
     ok(pageBad.every((c) => c === 'page') && ops() === oP && await checkOf(() => bridge.page({ frozen: true })) === 'accepted' && await checkOf(() => bridge.page({ woke: true })) === 'accepted'
-      && await checkOf(() => bridge.page({ ring: false })) === 'accepted' && await checkOf(() => bridge.page({ relays: ['https://relay.sigelo.ai', 'https://home.example:8443'] })) === 'accepted' && A.OPS.includes('page')
+      && await checkOf(() => bridge.page({ woke: true, blocked: true })) === 'accepted' && await checkOf(() => bridge.page({ ring: false })) === 'accepted' && await checkOf(() => bridge.page({ relays: ['https://relay.sigelo.ai', 'https://home.example:8443'] })) === 'accepted' && A.OPS.includes('page')
       && F.state.pageLog.at(-1) === 'relays:https://relay.sigelo.ai https://home.example:8443' && F.state.pageLog.includes('ring:false'),
-      `page: frozen and ring booleans, woke true, relays up to 8 https bases (no path, no http); anything else refused "page" here (${pageBad})`);
+      `page: frozen and ring booleans, woke true (blocked true with it only), relays up to 8 https bases (no path, no http); anything else refused "page" here (${pageBad})`);
     // notify-check: the shell's facts shaped (unknown parts dropped, a maker of the list, times as numbers); test and relay true only.
     const oC = ops(), ckBad = await Promise.all([{ test: false }, { relay: 'yes' }].map((x) => checkOf(() => bridge.notifyCheck(x))));
     const ck0 = await bridge.notifyCheck(), ck1 = await bridge.notifyCheck({ test: true }), ck2 = await bridge.notifyCheck({ relay: true });

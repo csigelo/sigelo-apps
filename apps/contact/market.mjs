@@ -6,7 +6,7 @@
 //   m.setup(fields), m.settings()        name, country, vat_id, currency, hours, lang; monero, stripe_link, stripe_key,
 //                                        coin, bank kept for a later slice (nothing done with them)
 //   m.catalog() → { catalog, statement } | null; m.setCatalog({ hours?, lang?, seller? }); m.addEntry(e), m.updateEntry(id, patch),
-//   m.removeEntry(id) → the entry and rev; m.putAsset(bytes, type, { digital? }) → { sha256, size, type }; m.asset(sha256) → bytes | null
+//   await m.removeEntry(id) → { removed, rev, code_stopped }: its public code stopped too (at the relay); m.putAsset(bytes, type, { digital? }) → { sha256, size, type }; m.asset(sha256) → bytes | null
 //   await m.publish(), await m.unpublish(), await m.round()   pointers posted, renewed daily, deleted; lapses
 //   m.attach()                            a started carrier answers asks (setLane): catalogs, assets, contact requests;
 //   m.trustWith(T)                        trust.mjs's: a catalog answer carries T.serve() as `trust`; one fetched is T.took
@@ -387,10 +387,17 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
   }
   const everyone = () => { try { return carrier.contacts().contacts; } catch { return []; } };
   const isDid = (c, did) => c.did === did || c.chain?.[0] === did;
+  /** barred(m)(did): whether did is blocked: in the market's own list (a request answered block), or a contact blocked in the chat (store.mjs
+   *  blocked, THREAT-MODEL §2.27): its asks, requests and group contact requests are dropped, its catalog not matched. */
+  function barred(m = market()) {
+    const set = new Set([...m.blocked, ...everyone().filter((c) => c.blocked === true).flatMap((c) => [c.did, ...(c.chain ?? [])])]);
+    return (did) => set.has(did);
+  }
+  const blocked = (did, m) => barred(m)(did);
   /** Who asks (its original DID): a paired contact not blocked here nor forgotten → 'contacts', anyone else 'public'. */
   function audienceOf(did) {
     const cs = everyone();
-    if (market().blocked.includes(did) || cs.some((c) => c.revoked && isDid(c, did))) return 'public';
+    if (blocked(did) || cs.some((c) => c.revoked && isDid(c, did))) return 'public';
     return cs.some((c) => !c.revoked && isDid(c, did)) ? 'contacts' : 'public';
   }
   // Contacts-only entries are served once the notice was read (a publish), whether or not the public ones are up.
@@ -418,13 +425,17 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
       return { entry: c.entries[i], rev: c.rev + 1 };
     });
   }
-  function removeEntry(id) {
-    return writeCatalog((c) => {
+  // A removed listing's public code stops with it (at the relay too): a pairing by it would otherwise still connect.
+  async function removeEntry(id) {
+    const r = writeCatalog((c) => {
       const i = c.entries.findIndex((y) => y.id === id);
       if (i < 0) fail('market_entry_unknown', `no entry ${id}`);
       c.entries.splice(i, 1);
       return { removed: id, rev: c.rev + 1 };
     });
+    if (!Object.values(market().codes ?? {}).some((y) => y.entry === id)) return { ...r, code_stopped: false };
+    // The relay unreachable now: the code stays listed (Stop on it later); a pairing by it brings no card (codeEntry).
+    try { return { ...r, code_stopped: (await stopListingCode(id)).stopped === id }; } catch (e) { return { ...r, code_stopped: false, code_error: e.check ?? 'relay' }; }
   }
   // ---- a public code for one listing (slice 4): codes by the public code's nonce → { entry, short, link, words, exp, at }
   const listed = (id) => {
@@ -609,7 +620,7 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
       if (o?.v === ASK_V) {
         let a;
         try { a = checkSigned(o, ASK_V, 'catalog-ask', ['v', 'typ', 'did', 'iat', 'to', 'kem_pk', 'reply', 'bundle', 'sig'], t, ['want']); } catch (e) { return dropped(e.check); }
-        if (m.blocked.includes(a.original)) return dropped('market_blocked');
+        if (blocked(a.original, m)) return dropped('market_blocked');
         if (braked(a.original)) return dropped('market_brake');
         const pk = unb64u(o.kem_pk);
         if (o.to !== topic || !pk || pk.length !== XWING_PUB || typeof o.reply !== 'string' || !TOPIC.test(o.reply)) return dropped('market_ask');
@@ -630,7 +641,7 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
       if (o?.v === REQUEST_V) {
         let a;
         try { a = checkSigned(o, REQUEST_V, 'contact-request', ['v', 'typ', 'did', 'iat', 'to', 'listing', 'entry', 'gross', 'invite', 'bundle', 'sig'], t, ['settle']); } catch (e) { return dropped(e.check); }
-        if (m.blocked.includes(a.original)) return dropped('market_blocked');
+        if (blocked(a.original, m)) return dropped('market_blocked');
         if (braked(a.original)) return dropped('market_brake');
         // Only an entry the requester may see (its relation applied, as for its ask).
         const c = view(audienceOf(a.original)), e = c?.entries.find((x) => x.id === o.entry);
@@ -904,10 +915,11 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
     if (cached.length === 0 && fresh.length === 0) { lockedMarket((y) => { if (y.match) y.match.next = Math.min(...recentAsks(y), t) + BRAKE.window; }); return 0; }
     const take = [...cached, ...fresh], got = await catalogs(take, { ms });
     const c = readJson(paths.catalog), mine = ownForMatch(c), cur = m.setup?.currency ?? c?.seller.currency, found = [], answered = new Set();
+    const isBlocked = barred(m);
     for (const [a, r] of got) {
       if (r.error) continue;
       answered.add(r.catalog.did);
-      if (m.blocked.includes(r.catalog.did)) continue;
+      if (isBlocked(r.catalog.did)) continue;
       found.push(...matchesIn(r, a, mine, cur));
     }
     const t2 = now();
@@ -952,7 +964,8 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
   function matches() {
     const m = market();
     const sentOf = (mt) => Object.values(m.sent).filter((r) => r.listing === mt.ask && r.entry === mt.entry.id).sort((a, b) => b.at - a.at)[0] ?? null;
-    const list = Object.values(m.matches ?? {}).filter((mt) => !m.blocked.includes(mt.did) && !isHidden(m.hidden, mt.did, mt.entry.id)).sort((a, b) => b.at - a.at || (a.key < b.key ? -1 : 1)).map((mt) => {
+    const isBlocked = barred(m);
+    const list = Object.values(m.matches ?? {}).filter((mt) => !isBlocked(mt.did) && !isHidden(m.hidden, mt.did, mt.entry.id)).sort((a, b) => b.at - a.at || (a.key < b.key ? -1 : 1)).map((mt) => {
       const r = sentOf(mt);
       return { ...mt, request: r ? { id: r.id, state: r.state, at: r.at, exp: r.exp, gross: r.gross } : null };
     });
@@ -1133,7 +1146,7 @@ export function makeMarket({ carrier, base = carrier.statePath.replace(/(\.carri
     const t = now(), why = (() => {
       if (!isObj(x) || typeof x.from !== 'string' || typeof x.invite !== 'string' || typeof x.gid !== 'string') return 'market_request';
       const m = market();
-      if (m.blocked.includes(x.from)) return 'market_blocked';
+      if (blocked(x.from, m)) return 'market_blocked';
       try { if (carrier.contacts().contacts.some((c) => !c.revoked && (c.did === x.from || c.chain?.[0] === x.from))) return 'market_paired'; } catch {}
       if ((m.asked?.[x.from] ?? -Infinity) > t - GROUP_S) return 'market_request_open';
       return null;

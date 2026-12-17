@@ -196,6 +196,36 @@ try {
     && (!existsSync(join(OTHER, '.config', 'moadim')) || !readdirSync(join(OTHER, '.config', 'moadim')).some((f) => f.includes('sigelo.local'))), again.stderr);
   ok('init --enrol with --recovery: refused, exit 2', (await cli(OTHER, ['init', '--enrol', 'K7F3-Q9ZP', '--no-recovery'])).status === 2);
   ok('enrol --finish on the server, nothing pending: exit 0, says so', ((r) => r.status === 0 && r.stderr.includes('nothing pending'))(await cli(SRV, ['enrol', '--finish'])));
+  // Renewal (ENROL.md "Renewal"): the worker's 90-day vouching renewed by the seat (here: the operator's inbox, no device list)
+  // over the pairing, adopted by the worker's inbox; automatic by default, not with its switch off; after it ended, taken still.
+  {
+    const DV = await import('./sigelo-agent-device.ts'), kfile = human.replace(/\.json$/, '.keeper.json'), t = Math.floor(Date.now() / 1000), DAY = 86400;
+    type Att = { body: { ctx: string; iat: number; exp: number }; sig: string };
+    const attOf = (): Att => (JSON.parse(readFileSync(sfile, 'utf8')) as { attestations: Att[] }).attestations.filter((x) => x.body.ctx === 'sigelo-relay/operator').sort((x, y) => y.body.exp - x.body.exp)[0]!;
+    const roster = (fn: (w: Record<string, unknown>) => void): void => { const k = JSON.parse(readFileSync(kfile, 'utf8')) as { workers: Record<string, Record<string, unknown>> }; fn(k.workers['0']!); writeFileSync(kfile, JSON.stringify(k)); };
+    // Its attestation as if enrolled long ago: iat and exp moved back, signed again by the operator; the roster's end the same.
+    const aged = (iat: number, exp: number): number => {
+      const st = JSON.parse(readFileSync(sfile, 'utf8')) as { attestations: Att[] }, a = attOf(), body = { ...a.body, iat, exp };
+      st.attestations = [...st.attestations.filter((x) => x.body.ctx !== 'sigelo-relay/operator'), { body, sig: sign(rootId(0).secret, body as never) as unknown as string }];
+      writeFileSync(sfile, JSON.stringify(st));
+      roster((w) => { w['until'] = exp; });
+      return exp;
+    };
+    const round = async (): Promise<{ op: Run; srv: Run }> => ({ op: await cli(OP, ['inbox'], { extra: { SIGELO_IDENTITY: human } }), srv: await cli(SRV, ['inbox', '--wait', '15']) });
+    const e85 = aged(t - 85 * DAY, t + 5 * DAY);
+    const before = DV.operatorsOf(sfile, e85 + DAY).size;
+    const r1 = await round(), a1 = attOf();
+    ok('renewal, automatic (the default): day 85 of 90 → the seat renews it over the pairing, the worker takes it: operators 1 at day 91 (0 before)',
+      before === 0 && r1.op.stderr.includes('vouching renewed: vps') && a1.body.exp > e85 + 80 * DAY && DV.operatorsOf(sfile, e85 + DAY).size === 1
+        && ((JSON.parse(readFileSync(kfile, 'utf8')) as { workers: Record<string, { until?: number; renewed?: number }> }).workers['0']!.until === a1.body.exp), r1.op.stderr + r1.srv.stderr);
+    roster((w) => { w['renew'] = false; });
+    const e85b = aged(t - 85 * DAY, t + 5 * DAY), r2 = await round();
+    ok('renewal with its switch off (Renew automatically off): nothing sent, the worker\'s vouching still ends at day 90', !r2.op.stderr.includes('vouching renewed') && attOf().body.exp === e85b && DV.operatorsOf(sfile, e85b + DAY).size === 0, r2.op.stderr);
+    roster((w) => { delete w['renew']; });
+    const ended = aged(t - 95 * DAY, t - 5 * DAY), lapsedOps = DV.lapsedOperatorsOf(sfile).size, r3 = await round();
+    ok('its vouching ended (day 95): the worker still takes its operator\'s renewal (only a renewal), and has an operator again',
+      ended < t && lapsedOps === 1 && r3.op.stderr.includes('vouching renewed: vps') && attOf().body.exp > t + 80 * DAY && DV.operatorsOf(sfile).size === 1, r3.op.stderr + r3.srv.stderr);
+  }
   // What models got wrong in setup (refused init over a key, codes to the wrong verb, whose, verb guesses, waits) and the enrolment boundary (THREAT-MODEL §2.11a), on the CLI.
   {
     const who = await cli(SRV, ['whoami']), wj = JSON.parse(who.stdout || '{}') as { worker?: number; operator?: string; operator_name?: string; tier?: string };
@@ -251,6 +281,9 @@ try {
   const sv = ((): { did?: string; attestations: Record<string, { ctx: string }[]> } => { try { return verify(JSON.parse(sub.stdout) as never, Math.floor(Date.now() / 1000)); } catch { return { attestations: {} }; } })();
   ok('a sub-agent with SIGELO_IDENTITY = the pooled file: bundle → worker 1, run by the operator', sub.status === 0 && sv.did === w1.did && sv.attestations[opDid]?.[0]?.ctx === 'sigelo-relay/operator', sub.stderr);
   ok('enrol --here onto a name in use: refused, nothing overwritten', (await cli(OP, ['enrol', '--name', 'helper', '--here'])).status === 1);
+  // rotate on a worker: its key comes from K (ENROL.md "Restore, rotate"); a random one would leave the roster on the old key.
+  const poolBefore = readFileSync(pool, 'utf8'), wr = await cli(OP, ['rotate'], { extra: { SIGELO_IDENTITY: pool } });
+  ok('rotate on an enrolled worker: refused (rotate_worker), exit 1, naming enrol --revoke; the file unchanged', wr.status === 1 && wr.stderr.includes('rotate_worker') && wr.stderr.includes('enrol --revoke') && readFileSync(pool, 'utf8') === poolBefore, wr.stderr);
 
   // Restore worker 0 on a third machine: the same DID.
   const e3 = await enrolOn(THIRD, ['--restore', '0']);

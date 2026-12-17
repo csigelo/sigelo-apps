@@ -39,7 +39,7 @@
  * `service install --host acp [same flags] -- <agent command…>`: the unit runs `sigelo-agent host acp … -- <command…>`, the
  * command found on PATH at install and written as its absolute path (its directory put first in the unit's PATH); not
  * found: said, written as given (host acp tells the operator until it is there). No SDK and no login asked: the agent's own.
- * --start-timeout (host acp's only) written into it as given, checked as a duration first.
+ * --start-timeout (host acp's only) and --approve-timeout (either host's) written into it as given, checked as a duration first.
  *
  * `service install | status | remove --ui` (design/platforms.md D0): the operator's page, `sigelo-agent ui --no-open` for the
  * operator's file, started at login and kept served at its local address; `sigelo-agent ui` then opens the running page in
@@ -80,12 +80,12 @@ const say = (s: string): void => { process.stdout.write(`${s}\n`); };
 /** What the service runs: node, this CLI, watch for `identity` spooling to `spool`; the environment it keeps. */
 /** boot: started at boot, before anyone logs in (the default for --host; --boot for watch, --no-boot for a host): see bootOf.
  *  keyAgent: the key rests with the key agent (KEYS.md): a systemd unit wants and follows sigelo-key-agent.service. */
-export interface Plan { node: string; cli: string; identity: string; spool: string; env: Record<string, string>; host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string; boot?: boolean; keyAgent?: boolean }
+export interface Plan { node: string; cli: string; identity: string; spool: string; env: Record<string, string>; host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string; approveTimeout?: string; boot?: boolean; keyAgent?: boolean }
 // The variables a watcher needs as this shell has them (the relay, the key's provider); never a secret.
 // SIGELO_IDENTITY_PASSPHRASE_FILE and SIGELO_SDK_DIR are paths (a sealed key's passphrase file, the SDK's directory), never the
 // secret itself: SIGELO_IDENTITY_PASSPHRASE is never written into a unit.
 const KEPT = ['SIGELO_RELAY', 'SIGELO_RELAY_ENDPOINTS', 'SIGELO_RELAY_TRANSPORT', 'SIGELO_SHORT_RELAY', 'SIGELO_KEY_PROVIDER', 'SIGELO_KEY_AGENT', 'SIGELO_IDENTITY_PASSPHRASE_FILE', 'SIGELO_SDK_DIR', 'SIGELO_NAME', 'HTTPS_PROXY', 'NO_PROXY'];
-export function planFor(identity: string, spool?: string, env: NodeJS.ProcessEnv = process.env, cli = process.argv[1] ?? '', o: { host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string } = {}): Plan {
+export function planFor(identity: string, spool?: string, env: NodeJS.ProcessEnv = process.env, cli = process.argv[1] ?? '', o: { host?: 'claude' | 'acp'; acp?: string[]; cwd?: string; folders?: string; skipPermissions?: boolean; quietProgress?: boolean; others?: 'data'; installSdk?: boolean; startTimeout?: string; approveTimeout?: string } = {}): Plan {
   const id = resolve(identity);
   const kept = Object.fromEntries([...KEPT, ...(o.host ? ['PATH'] : [])].filter((k) => typeof env[k] === 'string' && env[k] !== '').map((k) => [k, env[k]!]));
   // host acp: the agent's command on PATH → its absolute path, its directory first in the unit's PATH (a service's PATH is short).
@@ -99,9 +99,9 @@ export function planFor(identity: string, spool?: string, env: NodeJS.ProcessEnv
     }
   }
   return { node: process.execPath, cli: resolve(cli), identity: id, spool: resolve(spool ?? `${id.replace(/\.json$/, '')}.spool`), env: { SIGELO_IDENTITY: id, ...kept },
-    ...(o.host && { host: o.host, ...(acp && { acp }), cwd: resolve(o.cwd ?? process.cwd()), ...(o.folders !== undefined && { folders: resolve(o.folders) }), ...(o.skipPermissions && { skipPermissions: true }), ...(o.quietProgress && { quietProgress: true }), ...(o.others && { others: o.others }), ...(o.host === 'claude' && { installSdk: o.installSdk !== false }), ...(o.host === 'acp' && o.startTimeout !== undefined && { startTimeout: o.startTimeout }) }) };
+    ...(o.host && { host: o.host, ...(acp && { acp }), cwd: resolve(o.cwd ?? process.cwd()), ...(o.folders !== undefined && { folders: resolve(o.folders) }), ...(o.skipPermissions && { skipPermissions: true }), ...(o.quietProgress && { quietProgress: true }), ...(o.others && { others: o.others }), ...(o.host === 'claude' && { installSdk: o.installSdk !== false }), ...(o.host === 'acp' && o.startTimeout !== undefined && { startTimeout: o.startTimeout }), ...(o.approveTimeout !== undefined && { approveTimeout: o.approveTimeout }) }) };
 }
-export const argsOf = (p: Plan): string[] => [p.node, p.cli, ...(p.host ? ['host', p.host] : ['watch']), '--identity', p.identity, '--spool', p.spool, ...(p.host && p.cwd ? ['--cwd', p.cwd] : []), ...(p.host && p.folders ? ['--folders', p.folders] : []), ...(p.host && p.skipPermissions ? ['--dangerously-skip-permissions'] : []), ...(p.host && p.quietProgress ? ['--quiet-progress'] : []), ...(p.host === 'claude' && p.installSdk ? ['--install-sdk'] : []), ...(p.host && p.others ? ['--others', p.others] : []), ...(p.host === 'acp' && p.startTimeout ? ['--start-timeout', p.startTimeout] : []), '--quiet',
+export const argsOf = (p: Plan): string[] => [p.node, p.cli, ...(p.host ? ['host', p.host] : ['watch']), '--identity', p.identity, '--spool', p.spool, ...(p.host && p.cwd ? ['--cwd', p.cwd] : []), ...(p.host && p.folders ? ['--folders', p.folders] : []), ...(p.host && p.skipPermissions ? ['--dangerously-skip-permissions'] : []), ...(p.host && p.quietProgress ? ['--quiet-progress'] : []), ...(p.host === 'claude' && p.installSdk ? ['--install-sdk'] : []), ...(p.host && p.others ? ['--others', p.others] : []), ...(p.host === 'acp' && p.startTimeout ? ['--start-timeout', p.startTimeout] : []), ...(p.host && p.approveTimeout ? ['--approve-timeout', p.approveTimeout] : []), '--quiet',
   ...(p.host === 'acp' && p.acp ? ['--', ...p.acp] : [])];
 const what = (p: Plan): string => (p.host ? `sigelo-agent host ${p.host}` : 'sigelo-agent watch');
 
@@ -478,12 +478,12 @@ async function doctor(p0: Plan, os: string, u: { name: string; file: string }, n
 /** How long `service doctor` waits for the relay's answer (ms). */
 export const DOCTOR_NET_MS = 5000;
 
-export const USAGE = `service install [--spool <dir>] [--boot | --no-boot] [--host claude|acp [--cwd <dir>] [--folders <dir>] [--dangerously-skip-permissions] [--quiet-progress] [--others data] [--start-timeout <s|5m>] [--print-daemon]] [-- <agent command…>] | service status | service doctor | service remove
+export const USAGE = `service install [--spool <dir>] [--boot | --no-boot] [--host claude|acp [--cwd <dir>] [--folders <dir>] [--dangerously-skip-permissions] [--quiet-progress] [--others data] [--approve-timeout <s|10m>] [--start-timeout <s|5m>] [--print-daemon]] [-- <agent command…>] | service status | service doctor | service remove
       the listener as a service of this machine, one per identity (systemd user unit sigelo-watch-<tag>; macOS LaunchAgent;
       Windows: the step printed): sigelo-agent watch --spool <dir> --quiet for this identity, restarted always; inbox and
       the MCP read its spool; --host claude: it runs host claude instead (a Claude session in <dir>, default here, fed the
       operator's messages; --folders: the folders the operator's app may pick from, default the home folder); --host acp
-      -- <agent command…>: host acp with that agent, its command found on PATH now and written as its full path (--start-timeout passed on); an earlier sigelo-watch (and its timer) running this identity is retired; status lists every
+      -- <agent command…>: host acp with that agent, its command found on PATH now and written as its full path (--start-timeout passed on; --approve-timeout to either host); an earlier sigelo-watch (and its timer) running this identity is retired; status lists every
       sigelo unit here and any two that claim one identity. --boot (the default with --host; --no-boot: at login only): it starts
       at boot with nobody logged in (Linux: loginctl enable-linger; Windows: a task at startup; macOS: a LaunchAgent at login,
       --print-daemon prints the LaunchDaemon for boot); a key only a login can open (the OS keychain) is refused, the way out said.
@@ -510,15 +510,16 @@ export async function main(path: string, rest: string[]): Promise<number> {
     if (k === '--quiet-progress' && sub === 'install' && !quietProgress) { quietProgress = true; i--; continue; }
     if ((k === '--boot' || k === '--no-boot') && sub === 'install' && bootFlag === null) { bootFlag = k === '--boot'; i--; continue; }
     if (k === '--print-daemon' && sub === 'install' && !printDaemon) { printDaemon = true; i--; continue; }
-    if (!['--spool', '--host', '--cwd', '--folders', '--others', '--start-timeout'].includes(k) || v === undefined || f[k] !== undefined || sub !== 'install') { note(`usage: ${USAGE}`); return 2; }
+    if (!['--spool', '--host', '--cwd', '--folders', '--others', '--start-timeout', '--approve-timeout'].includes(k) || v === undefined || f[k] !== undefined || sub !== 'install') { note(`usage: ${USAGE}`); return 2; }
     f[k] = v;
   }
   if (f['--host'] === 'acp' && sub === 'install' && (agent === undefined || agent.length === 0 || agent[0] === '')) { note(`service install --host acp: the agent's command after --: service install --host acp -- <command> [args…]\n${USAGE}`); return 2; }
   if (!['install', 'status', 'remove', 'doctor'].includes(sub ?? '') || (sub === 'doctor' && more.length > 0) || (printDaemon && bootFlag === false) || (f['--host'] !== undefined && f['--host'] !== 'claude' && f['--host'] !== 'acp') || (agent !== undefined && f['--host'] !== 'acp') || (f['--others'] !== undefined && !['spool', 'data'].includes(f['--others']))
-    || ((f['--cwd'] !== undefined || f['--folders'] !== undefined || f['--others'] !== undefined || skip || quietProgress) && f['--host'] === undefined)
+    || ((f['--cwd'] !== undefined || f['--folders'] !== undefined || f['--others'] !== undefined || f['--approve-timeout'] !== undefined || skip || quietProgress) && f['--host'] === undefined)
     || (f['--start-timeout'] !== undefined && f['--host'] !== 'acp')) { note(`usage: ${USAGE}`); return 2; }
   if (f['--start-timeout'] !== undefined) try { duration(f['--start-timeout'], '--start-timeout'); } catch (e) { note(`service: ${(e as Error).message}`); return 2; }
-  const p = planFor(path, f['--spool'], process.env, process.argv[1] ?? '', f['--host'] ? { host: f['--host'] as 'claude' | 'acp', ...(agent && { acp: agent }), cwd: f['--cwd'], folders: f['--folders'], skipPermissions: skip, quietProgress, ...(f['--others'] === 'data' && { others: 'data' as const }), ...(f['--start-timeout'] !== undefined && { startTimeout: f['--start-timeout'] }) } : {}), dir = dirFor(os);
+  if (f['--approve-timeout'] !== undefined) try { duration(f['--approve-timeout'], '--approve-timeout'); } catch (e) { note(`service: ${(e as Error).message}`); return 2; }
+  const p = planFor(path, f['--spool'], process.env, process.argv[1] ?? '', f['--host'] ? { host: f['--host'] as 'claude' | 'acp', ...(agent && { acp: agent }), cwd: f['--cwd'], folders: f['--folders'], skipPermissions: skip, quietProgress, ...(f['--others'] === 'data' && { others: 'data' as const }), ...(f['--start-timeout'] !== undefined && { startTimeout: f['--start-timeout'] }), ...(f['--approve-timeout'] !== undefined && { approveTimeout: f['--approve-timeout'] }) } : {}), dir = dirFor(os);
   // At boot: the default for a host (the operator logs in from the app after a restart), --boot for a watcher; --print-daemon is one.
   p.boot = bootFlag ?? (p.host !== undefined || printDaemon);
   if (printDaemon) p.boot = true;
@@ -591,7 +592,7 @@ export async function main(path: string, rest: string[]): Promise<number> {
     }
     mkdirSync(dir, { recursive: true });
     retireOthers();
-    const what_ = `${what(p)}${p.skipPermissions ? ' --dangerously-skip-permissions' : ''}${p.quietProgress ? ' --quiet-progress' : ''}${p.others ? ` --others ${p.others}` : ''}${p.startTimeout ? ` --start-timeout ${p.startTimeout}` : ''}${p.acp ? ` -- ${p.acp.join(' ')}` : ''}`;
+    const what_ = `${what(p)}${p.skipPermissions ? ' --dangerously-skip-permissions' : ''}${p.quietProgress ? ' --quiet-progress' : ''}${p.others ? ` --others ${p.others}` : ''}${p.startTimeout ? ` --start-timeout ${p.startTimeout}` : ''}${p.approveTimeout ? ` --approve-timeout ${p.approveTimeout}` : ''}${p.acp ? ` -- ${p.acp.join(' ')}` : ''}`;
     const again = existsSync(u.file);
     if (os === 'linux') {
       writeFileSync(u.file, unitOf(p), { mode: 0o644 });

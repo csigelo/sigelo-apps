@@ -146,6 +146,23 @@ export async function homeFeaturesUi(): Promise<void> {
     ok('ui home 7: bob sees the file (name, size, type) and its text', bF?.['file'].name === 'notes.bin' && bF['file']?.size === bytes.length && bF['text'] === 'the notes' && !bF['file']?.only, JSON.stringify(bF));
     const got = await B.call('GET', `/api/groups/file?group=${gid}&mid=${last['mid']}`);
     ok('ui home 7: GET /api/groups/file → the same bytes', got['http'] === 200 && got['name'] === 'notes.bin' && Buffer.from(String(got['data']), 'base64').equals(bytes), `${errOf(got)} ${got['size']}`);
+    // Metadata (apps/contact/metadata.mjs): a photo into the group is cleaned on this device first; held, it says what was found.
+    {
+      const xmp = Buffer.from('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description exif:GPSLatitude="48,51N-SECRET"/></rdf:RDF></x:xmpmeta>', 'latin1');
+      const seg = Buffer.concat([Buffer.from([0xff, 0xe1, (xmp.length + 2) >> 8, (xmp.length + 2) & 255]), xmp]);
+      const pic = Buffer.concat([Buffer.from([0xff, 0xd8]), seg, Buffer.from([0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x12, 0xff, 0xd9])]), upP = randomBytes(8).toString('hex');
+      const h1 = await A.call('POST', '/api/groups/file', { group: gid, upload: upP, name: 'IMG_1.jpg', type: 'image/jpeg', size: pic.length, offset: 0, data: pic.toString('base64'), hold: true });
+      const md = h1['metadata'] as J | undefined;
+      ok('ui home 7: a photo held → {held, metadata}: the location found, nothing sent yet', h1['http'] === 200 && h1['held'] === true && md?.['state'] === 'found' && (md['found'] as string[]).includes('location') && h1['mid'] === undefined, say(h1));
+      const g1 = await A.call('POST', '/api/groups/file', { group: gid, upload: upP, send: true });
+      const bP = g1['mid'] ? await seen(B, g1['mid'], (m) => Boolean(m['file'])) : undefined;
+      const gP = bP ? await B.call('GET', `/api/groups/file?group=${gid}&mid=${g1['mid']}`) : {};
+      const back = Buffer.from(String(gP['data'] ?? ''), 'base64');
+      ok('ui home 7: Send → the photo in the log without its metadata (the setting removes)', g1['http'] === 200 && back.length > 0 && !back.includes('SECRET') && back[0] === 0xff && back[1] === 0xd8, `${say(g1)} ${back.length}`);
+      const dmg = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff, 0x41]), upD = randomBytes(8).toString('hex');
+      const r1 = await A.call('POST', '/api/groups/file', { group: gid, upload: upD, name: 'bad.jpg', type: 'image/jpeg', size: dmg.length, offset: 0, data: dmg.toString('base64') });
+      ok('ui home 7: a damaged JPEG, not kept → 409 metadata, the line naming why and how to keep', r1['http'] === 409 && (r1['error'] as J | undefined)?.['check'] === 'metadata' && /could not be removed from bad\.jpg/.test(String((r1['error'] as J | undefined)?.['message'])), JSON.stringify(r1));
+    }
     // At the limit: 8 MiB exactly, 32 parts in the log (the free tier's rate: 2 a second after a burst of 20).
     const full = randomBytes(8 * 2 ** 20), up8 = randomBytes(8).toString('hex'), t8 = Date.now();
     let l8: J = {};

@@ -57,7 +57,7 @@ ${GIVEN}
   add-attestation <{body,sig} json|->    store a world's attestation about us
   forget-issuer <did>                    drop a retired issuer's attestations and genesis
   bundle                                 verify, then print the SPEC §8 bundle
-  rotate                                 voluntary rotation to a fresh key (not on a key from your words)
+  rotate                                 voluntary rotation to a fresh key (not on a key from your words, nor an enrolled agent)
 
 Monero (MONERO.md §2-§3, SPEC §6):
   wallet-set <json|->                    install the treasury's VIEW-ONLY keys
@@ -415,7 +415,7 @@ try {
     }
     case 'rotate': {
       if (rest.includes('--recovery')) usage(`rotate: this command does voluntary rotations only.${OFFLINE_RECOVERY}`);
-      // A derived identity (keeper --from-words) is refused there: its next key is rotation n + 1 of the words.
+      // A derived identity (keeper --from-words) and an enrolled agent (an operator attestation) are refused there.
       const store = update((s) => { const r = keys.rotate(path, s, now); return { store: r, result: r }; });
       keys.commit(store);
       note('rotated; the previous key is retired. Ask each world to reissue its attestation to the new DID.');

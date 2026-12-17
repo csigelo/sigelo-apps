@@ -172,6 +172,7 @@ label.row { cursor: pointer; }
 .field input, .field textarea, .field select, input.box, textarea.box, select.box { width: 100%; min-height: 48px; padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); }
 .field textarea { min-height: 96px; resize: vertical; }
 .field input.big { font: 600 20px/1.2 var(--mono); letter-spacing: .04em; }
+.field input[aria-invalid="true"] { border: 2px solid var(--danger); }
 .switch { position: relative; flex: none; width: 52px; height: 32px; }
 .switch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; z-index: 1; }
 .switch span { position: absolute; inset: 0; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--border); transition: background .15s; }
@@ -272,7 +273,10 @@ video.scan { display: block; width: 100%; max-height: 50vh; border-radius: var(-
 .msg > .tick { position: absolute; inset-inline-start: -52px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; cursor: pointer; }
 .msg > .tick input { width: 24px; height: 24px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .msg[data-picked] { box-shadow: 0 0 0 2px var(--accent); }
-button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: none; font: inherit; font-size: 12px; cursor: pointer; }
+/* The time under a message: the path to its Signed message screen. A 44 px tap area, the text still small: the button
+   reaches 10 px over the bubble's bottom padding and the line above, so the bubble keeps its size. */
+button.meta { width: 100%; min-height: 44px; padding: 0; border: 0; background: none; font: inherit; font-size: 12px; cursor: pointer; }
+.msg button.meta { margin-block: -8px -10px; }
 /* 0.1.19: the text selects and copies like any text; the controls around it (the signature, a quote, the time, Copy) do not take the selection. */
 .msg .text { user-select: text; -webkit-user-select: text; }
 /* A finger's hold opens the message sheet; it must not also start the system's word selection (its blue handles stayed
@@ -285,7 +289,7 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 /* Inline code and a block, delimited on either bubble: the out bubble's colour is close to --surface-2, so there --surface. */
 .msg code.icode { border: 1px solid var(--border); padding: 0 4px; }
 .msg.out code.icode, .msg.out .codeblock { background: var(--surface); }
-.reader .codeblock pre, .msg .codeblock pre { margin: 0; padding: 30px var(--s3) var(--s2); overflow-x: auto; white-space: pre; overflow-wrap: normal; word-break: normal; font: 13px/1.45 var(--mono); unicode-bidi: isolate; direction: ltr; text-align: start; }
+.reader .codeblock pre, .msg .codeblock pre { margin: 0; padding: 36px var(--s3) var(--s2); overflow-x: auto; white-space: pre; overflow-wrap: normal; word-break: normal; font: 13px/1.45 var(--mono); unicode-bidi: isolate; direction: ltr; text-align: start; }
 .reader .codeblock pre code, .msg .codeblock pre code { background: none; padding: 0; font-size: inherit; }
 /* A wide block says it scrolls sideways: a fade on the edge with more (ui.js codeBlock: scrolls, at-end, scrolled); Copy above it.
    Physical sides on purpose (inset): the code runs left to right in every language (pre: direction ltr), so more is on the right. */
@@ -295,7 +299,8 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 .codeblock.scrolls:not(.at-end)::after { display: block; inset: 0 0 0 auto; border-radius: 0 8px 8px 0; background: linear-gradient(to right, transparent, var(--cb-bg)); }
 .codeblock.scrolls.scrolled::before { display: block; inset: 0 auto 0 0; border-radius: 8px 0 0 8px; background: linear-gradient(to left, transparent, var(--cb-bg)); }
 .codeblock .copycode { z-index: 1; }
-.reader .copycode, .msg .copycode { position: absolute; top: 2px; inset-inline-end: 2px; min-height: 28px; padding: 0 var(--s2); border: 0; border-radius: 6px; background: none; color: var(--link); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+/* Copy: a 44 px tap area, its word where it was (6 px over the block's top edge, the code 36 px down). */
+.reader .copycode, .msg .copycode { position: absolute; top: -6px; inset-inline-end: 2px; min-height: 44px; padding: 0 var(--s2); border: 0; border-radius: 6px; background: none; color: var(--link); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 /* Select text (a message's sheet): the message's text alone, selectable with the system's handles; the clipboard's off-screen field. */
 .seltext { margin: 0; padding: var(--s4) var(--s3); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; font-size: 17px; line-height: 1.5; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 .offclip { position: fixed; top: 0; inset-inline-start: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
@@ -436,9 +441,10 @@ button.meta { width: 100%; min-height: 24px; padding: 0; border: 0; background: 
 .atmeta-box { display: inline-flex; align-items: center; gap: var(--s2); min-width: 44px; min-height: 44px; cursor: pointer; }
 .composer .attile.withmeta { height: auto; }
 .composer .attile.withmeta img { height: 88px; }
-.composer .attile.withmeta .ated { bottom: 40px; }
-.composer .attile .atmeta { font-size: 11px; line-height: 1.2; }
-.composer .attile .atmeta .atmeta-what, .composer .attile .atmeta .atmeta-why { min-height: 44px; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44px; display: inline-flex; align-items: center; }
+.composer .attile.withmeta .ated { top: 48px; bottom: auto; }
+/* Under a tile: the box, then what was found (or why nothing goes) on its own line, the tile's full width, wrapping. */
+.composer .attile .atmeta { font-size: 11px; line-height: 1.2; flex-direction: column; align-items: stretch; }
+.composer .attile .atmeta .atmeta-what, .composer .attile .atmeta .atmeta-why { display: block; width: 100%; min-height: 44px; padding: 2px; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .atmeta .atmeta-why { color: var(--text-2); }
 .atmeta-box input { width: 22px; height: 22px; margin: 11px; }
 .atmeta-box.muted { color: var(--text-2); cursor: default; }
@@ -657,6 +663,8 @@ button.quote { min-height: 44px; width: 100%; }
 /* Calls: the call screen over every screen (under the toasts), a call's line in a chat. */
 .callscreen { position: fixed; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; padding: var(--s6) var(--s4) calc(var(--s6) + env(safe-area-inset-bottom)); background: var(--bg); }
 .callscreen[hidden] { display: none; }
+/* The screen's parts, drawn again at each change, in a box that takes no place: its live state line stays put beside them. */
+.callparts { display: contents; }
 .callbox { display: flex; flex-direction: column; align-items: center; gap: var(--s3); width: 100%; max-width: 360px; text-align: center; }
 .callbox h2 { margin: 0; font-size: 24px; font-weight: 600; overflow-wrap: anywhere; }
 .callstate { margin: 0; color: var(--text-2); font-size: 16px; }
@@ -685,13 +693,13 @@ button.quote { min-height: 44px; width: 100%; }
 .callscreen .callaway { position: absolute; top: calc(env(safe-area-inset-top) + var(--s2)); left: var(--s2); }
 .callbar { position: fixed; top: 0; left: 0; right: 0; z-index: 24; display: flex; align-items: center; gap: var(--s1); max-width: 600px; margin: 0 auto; min-height: 48px; padding: env(safe-area-inset-top) var(--s2) 0; background: var(--accent); color: var(--on-accent); }
 /* A paid session's timer strip (design/video-sale.md §2): over the call screen's top, clear of its Back; under the call bar when away. */
-.sessionstrip { position: fixed; top: calc(env(safe-area-inset-top) + var(--s2)); inset-inline: 64px; z-index: 26; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s2); max-width: 420px; min-height: 44px; margin: 0 auto; padding: var(--s1) var(--s3); border-radius: var(--r); background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,.12); font-variant-numeric: tabular-nums; }
+/* Below the header (56 px), the full width less a margin: "Add 15 min for {price}" beside the time fits at 360 px. */
+.sessionstrip { position: fixed; top: calc(env(safe-area-inset-top) + 56px + var(--s1)); inset-inline: var(--s2); z-index: 26; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s2); max-width: 560px; min-height: 44px; margin: 0 auto; padding: var(--s1) var(--s2); border-radius: var(--r); background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0,0,0,.12); font-variant-numeric: tabular-nums; }
 .sessionstrip[hidden] { display: none; }
 .sessionstrip .strip-time { font-weight: 600; }
 .sessionstrip .strip-say:empty { display: none; }
 .sessionstrip[data-phase="notice"] { border-color: var(--warn); }
 .sessionstrip[data-phase="up"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-body[data-call] .sessionstrip { top: calc(env(safe-area-inset-top) + 56px); }
 .callbar[hidden] { display: none; }
 .callbar-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); min-height: 48px; padding: 0 var(--s1); border: 0; background: none; color: inherit; font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
 .callbar-go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -713,7 +721,7 @@ body[data-call] .inbanner { top: calc(env(safe-area-inset-top) + 56px); }
 .callbars.q1 i.on { background: var(--warn); }
 /* Home groups in the chat (design/groups-build.md step 7): reactions, the message sheet's quick row, polls, the pinned bar, files. */
 .reacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.react { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; min-width: 44px; padding: 0 10px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
+.react { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 22px; background: var(--surface); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
 .react span { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-2); }
 .react.on { border-color: var(--accent); background: var(--accent-soft); }
 .react.on span { color: var(--text); }

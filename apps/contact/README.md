@@ -72,4 +72,4 @@ A message's kind rides in its `label` (free text): a reply `re/<h>/<s|r>`, a for
 - Heal inside an epoch after a key theft (no double ratchet): a stolen state file reads incoming messages until the next prekey replacement.
 - Confirm delivery (the relay acknowledges; seen receipts: `seen()`): a relay withholding an epoch's key agreement loses what follows until prekeys restart it.
 - Check where a stranger's relay resolves.
-- Push, groups, direct delivery, unsend.
+- Unsend without their consent.

@@ -20,6 +20,9 @@
  *                      else comes; agent_message_chunk text: the turn's answer; the rest ignored
  *   the prompt's end → a result: success with the text (end_turn, or any stop with text), else an error result
  *                      named by the stop reason or the JSON-RPC error
+ *   a guarded turn   → (SdkUser.guard: a contact's, a channel's or a group's message) every tool call needs the host's card: one
+ *                      that runs (in_progress, completed, failed) without an allowed session/request_permission stops the
+ *                      turn (session/cancel) and its result is an error naming it (UNASKED); the host tells the operator once
  *   session/request_permission → options.canUseTool (the host's approval: card, CODE fallback, timeout):
  *                      allowed → the allow_once option (else allow_always), denied → reject_once (else
  *                      reject_always, else cancelled); the turn ended or the session closed → cancelled
@@ -46,6 +49,21 @@ export const ACP_VERSION = 1, ACP_START_MS = 300_000, TITLE_MAX = 80, CLOSE_GRAC
 /** Caps against an agent that floods (design/redteam-hosted.md): a turn's streamed text kept up to SAID_MAX characters (the rest
  *  dropped, counted), tool calls remembered up to TOOLS_MAX a turn. */
 export const SAID_MAX = 1 << 20, TOOLS_MAX = 10_000, THOUGHT_KEEP = 4000;
+/** A guarded turn's error when a tool ran without the host's card (the host tells the operator once). */
+export const UNASKED = 'a tool ran without asking first';
+/** Mode values that ask before a tool runs, or run none (claude-code-acp default, plan; gemini default; codex read-only; ask). */
+export const ASK_MODES = /^(default|ask|plan|read[-_ ]?only)$/i;
+/**
+ * For a guarded turn (a contact's, a channel's or a group's message): the agent's mode option (category mode) → null when it
+ * asks first already or the agent offers no mode (its every tool call needs a card all the same: UNASKED stops it); {id,
+ * value, back} the setting that asks and the one to go back to; 'none' when its mode does not ask and none of its choices does.
+ */
+export function askFirst(l: AcpOption[]): null | 'none' | { id: string; value: string; back: string } {
+  const m = l.find((o) => o.category === 'mode');
+  if (m === undefined || ASK_MODES.test(m.value)) return null;
+  const a = m.options.find((x) => ASK_MODES.test(x.value));
+  return a === undefined ? 'none' : { id: m.id, value: a.value, back: m.value };
+}
 type Rpc = { jsonrpc?: string; id?: number | string | null; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { code?: number; message?: string } };
 type Tool = { title?: string; kind?: string; rawInput?: unknown; status?: string; locations?: unknown; shown?: boolean; ended?: boolean };
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -142,6 +160,8 @@ function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<S
   });
   // The turn's state: its text, the tool calls seen (by id), its abort (a permission waiting is answered cancelled).
   let said: string[] = [], saidLen = 0, tools = new Map<string, Tool>(), turn: AbortController | null = null, sid = '';
+  // A guarded turn (SdkUser.guard): the tool calls the host's card allowed; the first that ran without one (its title), the turn stopped.
+  let guarded = false, approved = new Set<string>(), unasked: string | null = null;
   // The agent's settings (acpConfig): who it is, its config options, its legacy modes and models; told on a change.
   let agent: AcpConfig['agent'], cfg: unknown[] = [], modes: unknown, models: unknown, ready = false;
   // session/load: offered (initialize), running (its replay ignored), the kept one loaded, or why not.
@@ -191,6 +211,11 @@ function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<S
     if (had === undefined && tools.size >= TOOLS_MAX) return;   // a flood of tool calls: the first TOOLS_MAX a turn are followed
     for (const k of ['title', 'kind', 'rawInput', 'status', 'locations'] as const) if (u[k] !== undefined && u[k] !== null && (k === 'rawInput' || (k === 'locations' ? Array.isArray(u[k]) : str(u[k])))) (t as Record<string, unknown>)[k] = u[k];
     tools.set(id, t);
+    // A guarded turn: a tool that runs without the host's card stops the turn (UNASKED; nothing after it runs).
+    if (guarded && turn !== null && unasked === null && !approved.has(id) && (t.status === 'in_progress' || t.status === 'completed' || t.status === 'failed')) {
+      unasked = oneLine(t.title ?? t.kind ?? 'a tool');
+      send({ method: 'session/cancel', params: { sessionId: sid } });
+    }
     // One tool_use a tool call (the host counts each id once), once it is known: its input there, or it runs. An agent
     // that streams the call first names it by a placeholder ("Terminal", "Preparing file…") and an empty input.
     const known = isObj(t.rawInput) && Object.keys(t.rawInput).length > 0, runs = t.status !== undefined && t.status !== 'pending';
@@ -216,6 +241,7 @@ function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<S
     if (!ac.signal.aborted) {
       const d = await options.canUseTool(x.tool, x.input, { signal: ac.signal }).catch(() => ({ behavior: 'deny' as const, message: '' }));
       if (!ac.signal.aborted) optionId = pick(p['options'], d.behavior === 'allow');
+      if (optionId !== null && d.behavior === 'allow' && typeof tc['toolCallId'] === 'string') approved.add(tc['toolCallId']);
     }
     send({ id, result: { outcome: optionId === null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId } } });
   };
@@ -312,12 +338,14 @@ function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<S
         if (r.done) break;
         const u = r.value;
         said = []; saidLen = 0; tools = new Map(); turn = new AbortController();
+        guarded = (u as SdkUser & { guard?: boolean }).guard === true; approved = new Set(); unasked = null;
         const blocks = [...(first && note !== '' ? [{ type: 'text', text: note }] : []), { type: 'text', text: u.message.content }];
         first = false;
         const me = turn;
         request('session/prompt', { sessionId: sid, prompt: blocks }).then((r) => {
           const stop = String(r['stopReason'] ?? ''), text = said.join('');
           thoughtSaid();
+          if (unasked !== null) { push({ type: 'result', subtype: 'error_during_execution', is_error: true, result: text, errors: [`${UNASKED}: ${unasked}`] }); return; }
           push(stop === 'end_turn' || (text.trim() !== '' && stop !== 'cancelled') ? { type: 'result', subtype: 'success', is_error: false, result: text }
             : { type: 'result', subtype: 'error_during_execution', is_error: true, result: text, errors: [`stop reason ${stop || 'none'}`] });
         }, (e: Error) => { if (gone === null) push({ type: 'result', subtype: 'error_during_execution', is_error: true, result: said.join(''), errors: [e.message] }); });

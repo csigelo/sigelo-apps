@@ -13,6 +13,7 @@ import { makePage } from './page.mjs';
 import { makeStandby } from './standby.mjs';
 import * as SY from './sync.mjs';
 import * as G2 from './group2.mjs';
+import { gifRoutes, loopType } from './gifs.mjs';
 
 let count = 0;
 const fails = [];
@@ -493,6 +494,9 @@ const DAY = 86400, now = () => Math.floor(Date.now() / 1000);
     `bo's proposal: the seat's line on both standbys; his accept that answered nothing: no line on any (${await lines(Se)} / ${await lines(N1)})`);
   const sbA = await N1.call('POST', '/api/storage/both', { contact: B, do: 'accept' });
   ok(sbA.status === 409 && sbA.body.error.check === 'standby' && msg[B].length === 0, 'a standby\'s Allow: 409 standby (the consent is the seat\'s), nothing sent');
+  // Paid sessions and live streams are the seat's: a standby says where to go (409 standby), never 404.
+  const sbS = [await N1.call('GET', '/api/sessions'), await N1.call('POST', '/api/sessions/start', { order: '0123456789abcdef' }), await N1.call('POST', '/api/streams/live', { order: '0123456789abcdef' })];
+  ok(sbS.every((r) => r.status === 409 && r.body.error.check === 'standby' && /^Do this on phone A/.test(r.body.error.message)), 'a standby\'s sessions and streams: 409 standby "Do this on phone A"', JSON.stringify(sbS.map((r) => [r.status, r.body?.error?.check])));
   await Se.call('POST', '/api/storage/both', { contact: B, do: 'accept' }); await sync();
   ok(await lines(N1) === 'in:propose,out:accept' && (await N1.call('GET', '/api/storage')).body.both.some((x) => x.did === B && x.state === 'on'), `the seat's accept: its line on the standby, the consent on there (by the records) (${await lines(N1)})`);
   // A delete matching nothing: no line on the seat, none on the standby.
@@ -827,6 +831,63 @@ const DAY = 86400, now = () => Math.floor(Date.now() / 1000);
   dev[OP].push({ from: D1, label: 'sigelo-device/1', content: MI.fileAsk('8'.repeat(64), 'x', { ask: 'did:sigelo:zNobodyXyz11' }) }); evs[OP]({ type: 'device' });
   await round(Se);
   ok(devlog.some((m) => m.to === D1 && m.content?.typ === 'file-have' && m.content.contact === 'none') && !msg[B].some((m) => m.content?.sha256 === '8'.repeat(64)), 'a relayed ask for someone not a contact: none, nothing sent');
+}
+
+{
+  // GIF search's ticket (gifs.mjs, relay/gifs.mjs): a login first (POST /gifs/session), its ticket on every call (?t=);
+  // a 401 gifs_login (a relay restarted) logs in once more; a refused login says so, nothing fetched.
+  const calls = [], tickets = ['A'.repeat(22), 'B'.repeat(22)];
+  const MP4 = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]);
+  let refuseLogin = false;
+  const carrier = {
+    relayHttp: async (method, path) => {
+      calls.push(`${method} ${path}`);
+      if (path === '/gifs/session') return refuseLogin ? { status: 401, body: { ok: false, check: 'gifs_login', detail: 'the login was refused (pow)' } } : { status: 200, body: { ok: true, ticket: tickets.shift(), ttl: 1800 } };
+      if (path.endsWith(`t=${'A'.repeat(22)}`)) return { status: 401, body: { ok: false, check: 'gifs_login' } };
+      return { status: 200, body: { ok: true, results: [{ id: '101', title: 'cat', w: 1, h: 1, preview: '/gifs/101/still' }], next: null } };
+    },
+    relayBytes: async (path) => { calls.push(`GET ${path}`); return { status: 200, type: 'video/mp4', bytes: MP4 }; },
+  };
+  const refuse = (status, check, m) => { throw Object.assign(new Error(m), { status, check }); };
+  const R = gifRoutes({ carrier, data: { settings: { gif_search: true } }, saveData: () => {}, store: null, refuse, serial: (f) => f(), rec: { write: async () => {} }, routes: { 'POST /api/transfers/send': async () => ({}) } });
+  const r = await R['GET /api/gifs/search'](null, new URLSearchParams({ q: 'cats' }));
+  await R['POST /api/gifs/send']({ to: 'did:sigelo:zX', id: '101' });
+  ok(r.results.length === 1 && JSON.stringify(calls.map((c) => c.replace(/\?.*t=/, ' t='))) === JSON.stringify(['POST /gifs/session', 'GET /gifs t=' + 'A'.repeat(22), 'POST /gifs/session', 'GET /gifs t=' + 'B'.repeat(22), 'GET /gifs/101 t=' + 'B'.repeat(22)]),
+    `GIF search: a login first, its ticket on each call; a 401 gifs_login logs in once more (${calls.join(' | ')})`);
+  const R2 = gifRoutes({ carrier, data: { settings: { gif_search: true } }, saveData: () => {}, store: null, refuse, serial: (f) => f(), routes: {} });
+  refuseLogin = true; calls.length = 0;
+  let e2 = null;
+  try { await R2['GET /api/gifs/search'](null, new URLSearchParams({ q: 'cats' })); } catch (e) { e2 = e; }
+  ok(e2?.check === 'gifs_login' && e2.status === 502 && calls.length === 1, `a login the relay refuses: 502 gifs_login, no search sent (${e2?.message})`);
+}
+{
+  // A GIF's bytes from the relay are what they are (gifs.mjs loopType, pictureType), never what the relay's header says:
+  // an MP4 (ftyp), a WebM (EBML) or a GIF is taken and named by its kind; anything else refused, nothing sent.
+  const B = (...x) => new Uint8Array([...x, ...new Array(16).fill(0)]);
+  const MP4 = B(0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70), WEBM = B(0x1a, 0x45, 0xdf, 0xa3), GIF = B(0x47, 0x49, 0x46, 0x38, 0x39, 0x61), GIF7 = B(0x47, 0x49, 0x46, 0x38, 0x37, 0x61);
+  const HTML = new TextEncoder().encode('<html><script>alert(1)</script></html>'), PNG = B(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a), JPEG = B(0xff, 0xd8, 0xff, 0xe0);
+  ok(loopType(MP4) === 'video/mp4' && loopType(WEBM) === 'video/webm' && loopType(GIF) === 'image/gif' && loopType(GIF7) === 'image/gif' && loopType(HTML) === null && loopType(PNG) === null && loopType(new Uint8Array([1, 2, 3])) === null,
+    'loopType: MP4 by its ftyp box, WebM by its EBML header, GIF87a/GIF89a; HTML, PNG, a few bytes: none');
+  let loop = HTML, still = HTML;
+  const sent = [], refuse = (status, check, m) => { throw Object.assign(new Error(m), { status, check }); };
+  const carrier = {
+    relayHttp: async () => ({ status: 200, body: { ok: true, ticket: 'C'.repeat(22), ttl: 1800 } }),
+    relayBytes: async (path) => ({ status: 200, type: path.includes('/still') ? 'image/png' : 'video/mp4', bytes: path.includes('/still') ? still : loop }),
+  };
+  const R = gifRoutes({ carrier, data: { settings: { gif_search: true } }, saveData: () => {}, store: null, refuse, serial: (f) => f(), rec: { write: async () => {} }, routes: { 'POST /api/transfers/send': async (b) => { sent.push(b.name); return {}; } } });
+  const tryy = async (f) => { try { return await f(); } catch (e) { return e; } };
+  const h = await tryy(() => R['POST /api/gifs/send']({ to: 'did:sigelo:zX', id: '201', title: 'cat' }));
+  ok(h.status === 502 && h.check === 'gifs_upstream' && sent.length === 0, `HTML labelled video/mp4: refused 502 gifs_upstream, nothing sent (${h.message})`);
+  loop = WEBM;
+  const w = await R['POST /api/gifs/send']({ to: 'did:sigelo:zX', id: '202', title: 'cat' });
+  loop = GIF;
+  const g = await R['POST /api/gifs/send']({ to: 'did:sigelo:zX', id: '203', title: 'cat' });
+  ok(w.name === 'cat-202.gif.webm' && w.gif.type === 'video/webm' && g.name === 'cat-203.gif' && g.gif.type === 'image/gif' && sent.join() === 'cat-202.gif.webm,cat-203.gif',
+    `labelled video/mp4, named by what the bytes are: a WebM .gif.webm, a GIF .gif (${sent.join(', ')})`);
+  const s1 = await tryy(() => R['GET /api/gifs/still'](null, new URLSearchParams({ id: '201' })));
+  still = JPEG;
+  const s2 = await R['GET /api/gifs/still'](null, new URLSearchParams({ id: '201' }));
+  ok(s1.status === 502 && s1.check === 'gifs_upstream' && s2.type === 'image/jpeg', 'a still: HTML labelled image/png refused; a JPEG labelled image/png said to be image/jpeg');
 }
 
 for (const f of fails) console.log('FAIL ' + f);

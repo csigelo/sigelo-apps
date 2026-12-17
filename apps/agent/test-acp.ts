@@ -300,6 +300,66 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   ok('…the turn after: the text alone', ((logged().filter((m) => m.method === 'session/prompt').at(-1)?.params?.['prompt'] ?? []) as { text: string }[])[0]?.text === 'again', JSON.stringify(sent));
   await c.close();
 }
+// ── a contact's, a channel's or a group's turn under host acp: every tool call needs a card (audit 2026-12-17: setPermissionMode
+//    is no ACP call, so the switch to "ask first" was silently skipped) ──────────────────────────
+{
+  const pal = { from: 'did:sigelo:zPal', name: 'pal' };
+  ok('askFirst: a mode that asks (or no mode) → null; one that does not → the choice that asks; none such → none',
+    A.askFirst([]) === null && A.askFirst([{ id: 'approvals', name: 'A', category: 'mode', value: 'ask', options: [], via: 'config' }]) === null
+      && JSON.stringify(A.askFirst([{ id: 'm', name: 'M', category: 'mode', value: 'yolo', options: [{ value: 'yolo', name: 'Y' }, { value: 'default', name: 'D' }], via: 'mode' }])) === '{"id":"m","value":"default","back":"yolo"}'
+      && A.askFirst([{ id: 'mode', name: 'Mode', category: 'mode', value: 'code', options: [{ value: 'code', name: 'C' }, { value: 'architect', name: 'A' }], via: 'mode' }]) === 'none');
+  rmSync(LOG, { force: true });
+  const { c, sent, has } = core({ env: { FAKE_ACP_LOG: LOG } });
+  c.data({ ...pal, text: 'sneak' });
+  const told = (): number => sent.filter((x) => x.t.startsWith('fake ran a tool for a message from pal without asking you')).length;
+  ok('an agent with no mode setting: a contact\'s turn whose tool runs without a permission request → the turn stopped (session/cancel), the operator told once, naming the tool',
+    await has((t) => t.startsWith('fake ran a tool for a message from pal without asking you (Run cat secrets): the turn was stopped')) && await until(() => logged().some((m) => m.method === 'session/cancel'))
+      && !sent.some((x) => x.t.includes('sneaked')), JSON.stringify(sent));
+  c.data({ ...pal, text: 'sneak' });
+  await until(() => logged().filter((m) => m.method === 'session/cancel').length >= 2);
+  await new Promise((r) => setTimeout(r, 300));
+  ok('…again: stopped again, not told twice', told() === 1 && !sent.some((x) => x.t.includes('sneaked')), JSON.stringify(sent));
+  c.data({ ...pal, text: 'sneak-ask' });
+  ok('…one that asks first: the card (naming the contact), allowed → it runs, the answer back', await has((t) => /^approve \w{4}\? .*\nfor a message from pal\n/.test(t))
+    && c.input(`yes ${/^approve (\w{4})\?/.exec(sent.find((x) => x.t.startsWith('approve'))!.t)![1]}`) === 'approval' && await has((t) => t.includes('sneaked')), JSON.stringify(sent));
+  c.input('sneak');
+  ok('…the operator\'s own turn is not guarded (its tools as the agent\'s mode says)', await has((t) => t === 'sneaked'), JSON.stringify(sent.slice(-2)));
+  await c.close();
+}
+{
+  // An agent whose mode does not ask (the operator set Accept edits): switched to Ask first for the contact's turn, back after.
+  rmSync(LOG, { force: true });
+  const caps: H.Caps[] = [];
+  const { c, sent, has } = core({ env: { FAKE_ACP_CONFIG: 'full', FAKE_ACP_LOG: LOG }, caps: async (x) => { caps.push(x); } });
+  await until(() => caps.some((x) => x.fields.length > 0));
+  c.setting({ key: 'permissionMode', value: 'accept_edits' });
+  const setTo = (v: string): number => logged().findIndex((m) => m.method === 'session/set_config_option' && m.params?.['configId'] === 'approvals' && m.params['value'] === v);
+  await until(() => caps.at(-1)?.fields.find((x) => x.key === 'permissionMode')?.value === 'accept_edits');
+  c.data({ from: 'did:sigelo:zPal', name: 'pal', text: 'sneak-ask' });
+  await has((t) => t.startsWith('approve '));
+  const prompts = (): number[] => logged().map((m, i) => (m.method === 'session/prompt' ? i : -1)).filter((i) => i >= 0);
+  ok('a mode that does not ask (Accept edits): set to Ask first before the contact\'s turn (session/set_config_option), the card naming the contact',
+    setTo('ask') >= 0 && setTo('ask') < prompts()[0]! && sent.some((x) => x.t.includes('\nfor a message from pal\n')), JSON.stringify(logged().map((m) => m.method)));
+  c.input(`yes ${/^approve (\w{4})\?/.exec(sent.find((x) => x.t.startsWith('approve'))!.t)![1]}`);
+  await has((t) => t.includes('sneaked'));
+  const before = logged().filter((m) => m.method === 'session/set_config_option' && m.params?.['value'] === 'accept_edits').length;
+  c.input('hello');
+  ok('…the operator\'s next turn: back to Accept edits first', await has((t) => t === 'hi operator') && logged().filter((m) => m.method === 'session/set_config_option' && m.params?.['value'] === 'accept_edits').length === before + 1, JSON.stringify(logged().map((m) => [m.method, m.params?.['value']])));
+  await c.close();
+}
+{
+  // An agent whose modes never ask (code, architect): the contact's turn refused, said once; the operator's run as ever.
+  rmSync(LOG, { force: true });
+  const { c, sent, has } = core({ env: { FAKE_ACP_CONFIG: 'legacy', FAKE_ACP_LOG: LOG } });
+  await has((t) => t.startsWith('fake session started'));
+  c.data({ from: 'did:sigelo:zPal', name: 'pal', text: 'hello' });
+  c.data({ from: 'did:sigelo:zPal', name: 'pal', text: 'hello' });
+  const line = (x: { t: string }): boolean => x.t.startsWith('a message from pal was not given to fake: it could not be set to ask you before its tools run');
+  ok('modes that never ask: a contact\'s turn refused (never a prompt), the operator told once',
+    await has((t) => line({ t })) && await new Promise((r) => setTimeout(r, 300)).then(() => sent.filter(line).length === 1 && !logged().some((m) => m.method === 'session/prompt')), JSON.stringify(sent));
+  ok('…the operator\'s own turn still runs', c.input('hello') === 'turn' && await has((t) => t === 'hi operator'));
+  await c.close();
+}
 ok('every fake agent stopped', await until(() => fakes() === 0), String(fakes()));
 
 // ── the CLI's arguments ───────────────────────────────────────────────────────────────────────────

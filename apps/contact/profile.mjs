@@ -223,8 +223,15 @@ export function makeProfile({ carrier, market, base = carrier.statePath.replace(
   const everyone = () => { try { return carrier.contacts().contacts; } catch { return []; } };
   const contacts = () => everyone().filter((c) => !c.revoked);
   const contactOf = (did) => contacts().find((c) => c.did === did || c.chain?.[0] === did) ?? null;
-  // Blocked: the market's block list (a request's Block), or a contact blocked in the chat (forgotten: revoked, never to pair again).
-  const blocked = (did) => { try { return market.market().blocked.includes(did) || everyone().some((c) => c.revoked && (c.did === did || c.chain?.[0] === did)); } catch { return false; } };
+  // Blocked: the market's block list (a request's Block), a contact blocked in the chat (store.mjs blocked, THREAT-MODEL §2.27:
+  // never a contacts reader, no profile update sent to it), or one forgotten (revoked, never to pair again).
+  const barred = () => {
+    let l = [];
+    try { l = market.market().blocked; } catch {}
+    const set = new Set([...l, ...everyone().filter((c) => c.revoked || c.blocked === true).flatMap((c) => [c.did, ...(c.chain ?? [])])]);
+    return (did) => set.has(did);
+  };
+  const blocked = (did) => { try { return barred()(did); } catch { return false; } };
   /** Who asks: a paired, unblocked contact, or anyone else (public). */
   const audienceOf = (did) => (contactOf(did) && !blocked(did) ? 'contacts' : 'public');
   const sees = (vis, aud) => vis === 'public' || (vis === 'contacts' && aud === 'contacts');
@@ -379,9 +386,10 @@ export function makeProfile({ carrier, market, base = carrier.statePath.replace(
     const p = profile(), s = state(), vis = part === 'story' ? p.visibility.story : p.visibility[part];
     if (vis === 'private') return 0;
     let n = 0;
+    const isBlocked = barred();
     for (const c of contacts()) {
       const d = c.chain?.[0] ?? c.did;
-      if (!s.readers.includes(d) || blocked(d)) continue;
+      if (!s.readers.includes(d) || isBlocked(d)) continue;
       try { await carrier.send(c.did, { rev: p.rev, story_rev: s.story_rev }, { label: MARK_LABEL }); n++; } catch {}
     }
     return n;

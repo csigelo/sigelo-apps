@@ -4,13 +4,16 @@
 // key (503 gifs_off), the answer's shape (relay paths only, never the provider's addresses or the key), no
 // header of the client passed on and none of the provider's passed back, the 10-minute cache, the brakes per
 // network (429 with Retry-After), the loop streamed and capped, the still cached, an id from an older search,
-// the provider failing, the count in the operator's /stats only, no query word in the log. Prints "ALL PASS (n)".
+// the provider failing, the count in the operator's /stats only, no query word in the log; a login first (POST
+// /gifs/session → a ticket), pictures only for ids a search answered (never a call to the provider's API), searches
+// and pictures on budgets apart. Prints "ALL PASS (n)".
 import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startRelay } from '../server.mjs';
-import { GIF_MAX } from '../gifs.mjs';
+import { GIF_MAX, TICKET_SECONDS } from '../gifs.mjs';
+import { clientId, identity, password } from './fixtures.mjs';
 
 let n = 0, failed = 0;
 const ok = (cond, what) => { n++; if (cond) console.log(`ok ${what}`); else { failed++; console.log(`FAIL ${what}`); } };
@@ -61,12 +64,23 @@ const start = (gifs) => startRelay({ host: 'relay.test', db: join(mkdtempSync(jo
   diskUsed: () => 0.1, log: (l) => lines.push(l), push: false, ...(gifs && { gifs }) });
 const KEY = 'test-tenor-key-0123456789';
 const PHONE = { 'x-real-ip': '198.51.100.23', 'user-agent': 'PhoneAgent/9.1 (Pixel 8)', 'accept-language': 'pt-PT', cookie: 'sid=phone-secret', referer: 'https://app.invalid/chat', 'x-forwarded-for': '198.51.100.23' };
-const get = async (relay, path, headers = PHONE) => {
-  const res = await fetch(`http://127.0.0.1:${relay.ports.http}${path}`, { headers });
+// t: the ticket sent as ?t= (T, the app's own, by default; null: none).
+let T = null;
+const withT = (path, t) => (t ? `${path}${path.includes('?') ? '&' : '?'}t=${t}` : path);
+const get = async (relay, path, headers = PHONE, t = T) => {
+  const res = await fetch(`http://127.0.0.1:${relay.ports.http}${withT(path, path === '/gifs/status' ? null : t)}`, { headers });
   const buf = Buffer.from(await res.arrayBuffer());
   let json = null;
   try { json = JSON.parse(buf.toString('utf8')); } catch {}
   return { status: res.status, headers: res.headers, buf, json };
+};
+// POST /gifs/session with a fresh challenge's login fields (or the body given).
+const alice = identity('alice');
+const session = async (relay, headers = PHONE, body = null) => {
+  const base = `http://127.0.0.1:${relay.ports.http}`;
+  const { challenge } = await (await fetch(`${base}/challenge?did=${encodeURIComponent(alice.did)}`, { headers })).json();
+  const res = await fetch(`${base}/gifs/session`, { method: 'POST', headers, body: JSON.stringify(body ?? { username: alice.did, client_id: clientId(alice), password: password(alice, challenge) }) });
+  return { status: res.status, json: await res.json().catch(() => null) };
 };
 
 // ---- off: no key
@@ -80,6 +94,18 @@ const get = async (relay, path, headers = PHONE) => {
 }
 
 const relay = await start({ key: KEY, upstream: `${furl()}/v2`, searches: { n: 5, window: 60 }, media: { n: 50, window: 60 } });
+// ---- a login first: no ticket, a forged one, a refused login → 401, the provider not asked
+{
+  const a = await get(relay, '/gifs?q=cats'), b = await get(relay, '/gifs/101'), c = await get(relay, '/gifs/101/still'), d = await get(relay, '/gifs?q=cats', PHONE, 'A'.repeat(22));
+  ok([a, b, c, d].every((r) => r.status === 401 && r.json?.check === 'gifs_login') && seen.length === 0, 'no ticket or a forged one: GET /gifs, /gifs/<id>, /gifs/<id>/still 401 gifs_login, the provider not asked');
+  const bad = await session(relay, PHONE, { username: alice.did, client_id: clientId(alice), password: '{}' });
+  const odd = await session(relay, PHONE, { username: alice.did });
+  ok(bad.status === 401 && bad.json?.check === 'gifs_login' && odd.status === 400, 'POST /gifs/session: a refused login 401 gifs_login; other fields 400');
+  const s = await session(relay);
+  ok(s.status === 200 && s.json.ok === true && /^[A-Za-z0-9_-]{22}$/.test(s.json.ticket) && s.json.ttl === TICKET_SECONDS && Object.keys(s.json).sort().join() === 'ok,ticket,ttl' && seen.length === 0,
+    'POST /gifs/session with POST /check\'s login fields: {ok, ticket, ttl}, no identity named, the provider not asked');
+  T = s.json.ticket;
+}
 // ---- the status: configured, nothing else, the provider not asked
 {
   const st = await get(relay, '/gifs/status');
@@ -137,10 +163,8 @@ const relay = await start({ key: KEY, upstream: `${furl()}/v2`, searches: { n: 5
   const s1 = await get(relay, '/gifs/101/still'), n1 = seen.length, s2 = await get(relay, '/gifs/101/still');
   ok(s1.status === 200 && s1.headers.get('content-type') === 'image/png' && s1.buf.equals(STILL) && s2.buf.equals(STILL) && seen.length === n1, 'GET /gifs/<id>/still: the still, cached (the provider asked once)');
   ok((await get(relay, '/gifs/103/still')).json?.check === 'gifs_unknown', 'a GIF without a still: 404 gifs_unknown');
-  const old = await get(relay, '/gifs/x999');
-  ok(old.status === 200 && old.buf.equals(LOOP) && seen.some((q) => q.path === '/v2/posts' && new URL(q.url, 'http://f').searchParams.get('ids') === 'x999'), 'an id from no recent search: looked up (posts), then the loop');
-  const none = await get(relay, '/gifs/nope1');
-  ok(none.status === 404 && none.json.check === 'gifs_unknown', 'an id the provider does not know: 404 gifs_unknown');
+  const n2 = seen.length, old = await get(relay, '/gifs/x999'), still = await get(relay, '/gifs/x999/still');
+  ok(old.status === 404 && old.json.check === 'gifs_unknown' && still.status === 404 && seen.length === n2 && !seen.some((q) => q.path === '/v2/posts'), 'an id no search here answered: 404 gifs_unknown, the provider not asked');
   ok((await get(relay, '/gifs/..%2Fetc')).status === 404 && (await get(relay, '/gifs/101/other')).status === 404, 'any other path under /gifs/: 404');
 }
 // ---- sizes: a loop over 8 MiB is never offered; one whose length lied is cut
@@ -165,12 +189,36 @@ const relay = await start({ key: KEY, upstream: `${furl()}/v2`, searches: { n: 5
   const b = await get(relay, '/gifs?q=boom', ip);
   ok(b.status === 502 && b.json.check === 'gifs_upstream', 'the provider failing: 502 gifs_upstream');
 }
+// ---- the audit's case: 600 made-up ids from two networks cost the provider nothing; a search from a third answers
+{
+  const n0 = seen.length, codes = new Set();
+  for (const net of ['198.18.1.9', '198.18.2.9']) for (let i = 0; i < 300; i++) codes.add((await get(relay, `/gifs/z${i}n${net.length}`, { 'x-real-ip': net })).status);
+  const r = await get(relay, '/gifs?q=kittens', { 'x-real-ip': '198.18.3.9' });
+  ok(seen.slice(n0).filter((q) => q.path.startsWith('/v2/')).length === 1 && [...codes].every((c) => c === 404 || c === 429) && r.status === 200 && r.json.results.length === 3,
+    `600 made-up ids from two networks: refused (${[...codes].join(', ')}), no call to the provider's API; a search from a third network answers`);
+  const late = await get(relay, '/gifs?q=kittens', { 'x-real-ip': '198.18.3.9' }, null);
+  ok(late.status === 401, 'the same search without the ticket: 401');
+}
+// ---- searches and pictures on budgets apart: the relay-wide search budget is charged by searches only
+{
+  const r2 = await start({ key: KEY, upstream: `${furl()}/v2`, searchesAll: { n: 2, window: 60 }, media: { n: 1000, window: 60 } });
+  now = Math.ceil(now / 60) * 60 + 1;
+  const t = (await session(r2)).json.ticket;
+  const a = await get(r2, '/gifs?q=one', PHONE, t);
+  let pics = 0;
+  for (let i = 0; i < 20; i++) pics += (await get(r2, i % 2 ? '/gifs/101' : `/gifs/u${i}`, PHONE, t)).status === 200 ? 1 : 0;
+  const b = await get(r2, '/gifs?q=two', PHONE, t), c = await get(r2, '/gifs?q=three', PHONE, t);
+  ok(a.status === 200 && pics === 10 && b.status === 200 && c.status === 429 && c.json.check === 'rate', 'pictures (10 fetched, 10 refused) leave the relay-wide search budget whole: the 2nd search answers, the 3rd is over it');
+  now += TICKET_SECONDS;
+  ok((await get(r2, '/gifs/101', PHONE, t)).status === 401, `a ticket past ${TICKET_SECONDS} s: 401`);
+  await r2.close();
+}
 // ---- counted for the operator only; never a word logged
 {
   const op = await get(relay, '/stats', {}), pub = await get(relay, '/stats', { 'x-real-ip': '192.0.2.9' });
   ok(op.json.gifs?.queries_today >= 10, `the operator's /stats (loopback): gifs.queries_today (${op.json.gifs?.queries_today})`);
   ok(!/gifs|gif_/.test(JSON.stringify(pub.json)), 'the /stats a proxied request gets: no GIF count');
-  ok(!lines.some((l) => /cats|dog|huge|liar|funny/.test(l)), 'the log holds no query word');
+  ok(!lines.some((l) => /cats|dog|huge|liar|funny|kittens/.test(l)), 'the log holds no query word');
 }
 
 await relay.close();

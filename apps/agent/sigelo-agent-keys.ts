@@ -34,6 +34,8 @@ export interface Signer { did: string; key: string; sign(body: object): string; 
 const PROVIDERS: string[] = ['file', 'keychain', 'agent'];
 /** The operator identity `keeper --from-words` makes (sigelo-agent-enrol.ts): seed-derived. */
 type Derived = { derived?: { path: string; n: number } };
+/** The operator attestation's context (relay/operator.mjs): an identity carrying one is an enrolled agent. */
+const OPERATOR_CTX = 'sigelo-relay/operator';
 
 /** A refusal by its §2.5 code: the message starts with it and `.check` carries it (the MCP server's `code`). */
 export function fail(code: string, detail: string): never {
@@ -235,6 +237,11 @@ export function init(path: string, recovery: string | null, provider?: string, e
 export function rotate(path: string, s: Store, now: number, env: Env = process.env): Store {
   const d = (s as Derived).derived;
   if (d) throw new SigeloError(`rotate: this identity comes from your 25 words (${d.path}): a random key would not. Its next key is rotation ${d.n + 1} of them: sigelo-agent keeper --from-words --rotate-me`);
+  // An enrolled agent (worker i of a keeper root: it carries an operator attestation): its keys come from its operator's
+  // words, rotation n+1 included; a random key here would leave the operator's roster on the old one (ENROL.md "Restore, rotate").
+  if (s.attestations.some((a) => (a as { body?: { ctx?: unknown } }).body?.ctx === OPERATOR_CTX)) {
+    fail('rotate_worker', 'this identity is an enrolled agent (its operator vouches for it): its next key comes from its operator\'s words, never from rotate here. A leaked key: on the operator\'s computer, sigelo-agent enrol --revoke <name> (its next key published), or enrol --restore <i> --rotate to place it again');
+  }
   const p = using(path, s, env);
   if (p === 'file' && !isSealed(s)) return rotateKey(s, now);
   if (p === 'agent') { s.rotations.push(request({ op: 'rotate', did: did(head(s)), to: 'software' }, env)['rotation'] as Rotation); return s; }

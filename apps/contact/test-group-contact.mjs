@@ -9,7 +9,7 @@
 // An agent member's side (the watcher's path): filed, announced, never accepted by itself.
 //   node apps/contact/test-group-contact.mjs   → ALL PASS (n)
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -186,6 +186,30 @@ try {
   ok(r4?.state === 'pending' && r4.agent === undefined && r4.group_name === 'Trip' && C.events.some((e) => e.type === 'market_request' && e.group === 'Trip' && e.name === 'alice'), 'C files it and announces it (the host tells its operator)', JSON.stringify(r4));
   await sleep(1500); await C.m.round();
   ok(C.m.requests()[0].state === 'pending' && contact(C, A) === null, 'nothing accepts it by itself: pending, no contact');
+
+  // ---- a blocked contact's posts in a home group (THREAT-MODEL §2.27): dropped at B, never shown, never an item; from now on only
+  const before = await G2.send({ ...A.o, group: 'Trip', text: 'before the block' });
+  const bMsg = await G2.send({ ...B.o, group: 'Trip', text: 'bob speaks' });
+  await G2.sync(B.o);
+  ok(G2.show({ ...B.o, group: 'Trip' }).messages.some((m) => m.mid === before.mid), 'B reads A\'s post before blocking A');
+  B.c.setBlocked(A.did, true);
+  const fileOf = (x) => Object.values(JSON.parse(readFileSync(x.o.file, 'utf8')).groups)[0];
+  const drops0 = fileOf(B).blocked_dropped ?? 0, dropped0 = JSON.stringify(fileOf(B).dropped);
+  const hid = await G2.send({ ...A.o, group: 'Trip', text: 'while blocked' });
+  await G2.react({ ...A.o, group: 'Trip', re: bMsg.mid, emoji: '👍' });
+  const hp = await G2.poll({ ...A.o, group: 'Trip', question: 'Blocked poll?', options: ['yes', 'no'] });
+  await G2.edit({ ...A.o, group: 'Trip', re: before.mid, text: 'edited while blocked' });
+  const sb = await G2.sync(B.o), shown = G2.show({ ...B.o, group: 'Trip' });
+  ok(!sb.items.some((i) => i.from === A.did) && !JSON.stringify(G2.unread({ ...B.o })).includes('while blocked'), 'B blocks A: A\'s message, reaction, poll and edit are no item (never a turn)', JSON.stringify(sb.items));
+  ok(!shown.messages.some((m) => m.mid === hid.mid || m.mid === hp.mid) && !JSON.stringify(fileOf(B)).includes('while blocked') && !shown.messages.find((m) => m.mid === bMsg.mid)?.reactions?.['👍'],
+    '…not in B\'s chat, nor anywhere in its groups file; the reaction not counted', JSON.stringify(shown.messages.slice(-3)));
+  ok(shown.messages.find((m) => m.mid === before.mid)?.text === 'before the block', '…the post kept from before the block stays, unedited (block is from now on)');
+  ok(fileOf(B).blocked_dropped - drops0 === 4 && JSON.stringify(fileOf(B).dropped) === dropped0, `counted apart (blocked_dropped ${fileOf(B).blocked_dropped - drops0}), never in dropped`, JSON.stringify(fileOf(B)));
+  await G2.sync(C.o);
+  ok(G2.show({ ...C.o, group: 'Trip' }).messages.some((m) => m.mid === hid.mid), 'C, who did not block A, reads it');
+  B.c.setBlocked(A.did, false);
+  const after = await G2.send({ ...A.o, group: 'Trip', text: 'after unblock' });
+  ok((await G2.sync(B.o)).items.some((i) => i.mid === after.mid), 'unblocked: A\'s next post reaches B');
 } catch (e) {
   ok(false, 'the run', e.stack);
 } finally {

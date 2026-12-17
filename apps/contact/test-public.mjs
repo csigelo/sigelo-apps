@@ -7,11 +7,11 @@
 // (design/video-sale.md slice 4): a PUB code for one listing; a joiner paired by it gets that listing's card in the chat.
 //   node apps/contact/test-public.mjs   → ALL PASS (n)
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { keygen } from 'sigelo';
+import { keygen, rotate } from 'sigelo';
 import { connect } from 'mqtt';
 import { didWords } from './short.mjs';
 import { KIND } from './envelope.mjs';
@@ -126,14 +126,40 @@ try {
   ok(dbox.events.some((e) => e.type === 'paired' && e.words_checked === true) && daveSide?.via?.words === 'checked', `the link's words matched: checked against the page (${JSON.stringify(daveSide?.via)})`);
   ok(daveAtAlice.fingerprint !== carolAtAlice.fingerprint && daveAtAlice.pair !== carolAtAlice.pair, 'every joiner its own pairing key (pair ids differ)');
 
-  // Wrong words: nothing paired at the joiner.
-  const erin = agent('erin'), ce = make(erin);
-  ok((await ce.accept(p.short, { wait: 1, words: 'abandon ability able about' })).status === 'waiting_approval', 'erin accepts with other words');
+  // Other words than those of the key the code names: a question before anything goes (words_check), never a refusal: no
+  // request at the inviter, no answer kept; sent anyway (wordsAnyway), the reply checks them against the chain's original.
+  const erin = agent('erin'), ce = make(erin), erinStore = join(dir, 'erin.local.contacts.json');
+  const answers = () => (existsSync(erinStore) ? Object.keys(JSON.parse(readFileSync(erinStore, 'utf8')).accepts) : []);
+  const wrongW = await failure(() => ce.accept(p.short, { wait: 1, words: 'abandon ability able about' }));
+  ok(wrongW.check === 'words_check' && /nothing was sent/.test(wrongW.message) && wrongW.long === undefined && !(await ca.inbox({ wait: 1 })).events.some((e) => e.type === 'public_request') && answers().length === 0 && view().today === 2,
+    `other words than the code's key's: asked before sending (words_check), no request at the inviter (${wrongW.message})`);
+  ok((await ce.accept(p.short, { wait: 1, words: 'abandon ability able about', wordsAnyway: true })).status === 'waiting_approval', 'erin sends anyway: waiting for approval');
   const r3 = (await ca.inbox({ wait: 2 })).events.find((e) => e.type === 'public_request');
   ok(r3?.did === erin.did && view().today === 3, 'the third request today (the cap is three)');
   await ca.approvePublic(r3.id);
   const ebox = await ce.inbox({ wait: 3 });
-  ok(!ce.contacts().contacts.some((x) => x.did === alice.did) && JSON.stringify(ebox).includes('words'), `a words mismatch: refused words, nothing paired (${JSON.stringify(ebox)})`);
+  ok(!ce.contacts().contacts.some((x) => x.did === alice.did) && ebox.dropped?.words === 1, `the reply decides: a words mismatch counted dropped/words, nothing paired (${JSON.stringify(ebox)})`);
+
+  // An inviter who changed keys after its page was printed: its code names the current key, its words are the original's.
+  // The joiner with the right words is asked (the code cannot tell), sends anyway, and pairs with the words checked.
+  {
+    const gil = agent('gil'), orig = gil.did, next = keygen({ seed: seed('gil next'), recovery: gil.genesis.recovery, created: CREATED, nonce: seed('gil next nonce').slice(0, 16) });
+    gil.bundle.rotations.push(rotate({ genesis: gil.genesis, next_genesis: next.genesis, iat: now - 60, reason: 'voluntary', secret: gil.secret, next_secret: next.secret }));
+    gil.secret = next.secret;
+    pro.add(accountOf(orig)); pro.add(accountOf(next.did));
+    const cg = make(gil), gp = await cg.invitePublic({ name: 'gils', cap: 3 });
+    const hal = agent('hal'), ch = make(hal);
+    const q = await failure(() => ch.accept(gp.short, { wait: 1, words: gp.words }));
+    ok(gp.words === didWords(orig) && didWords(next.did) !== gp.words && q.check === 'words_check',
+      `a rotated inviter's own words: a question, not a refusal (${q.check}: ${q.message})`);
+    ok((await ch.accept(gp.short, { wait: 1, words: gp.words, wordsAnyway: true })).status === 'waiting_approval', 'hal sends anyway: waiting for approval');
+    const rq = (await cg.inbox({ wait: 2 })).events.find((e) => e.type === 'public_request');
+    await cg.approvePublic(rq.id);
+    const hbox = await ch.inbox({ wait: 3 }), gilAtHal = ch.contacts().contacts.find((x) => x.did === orig);
+    ok(hbox.events.some((e) => e.type === 'paired' && e.words_checked === true) && gilAtHal?.via?.words === 'checked' && !hbox.dropped?.words,
+      `the rotated inviter's right words pass on the reply: paired, words checked (${JSON.stringify(gilAtHal?.via)})`);
+    await cg.stop(); await ch.stop();
+  }
 
   // The cap: a fourth today is refused by the relay.
   const frank = agent("frank"), cf = make(frank);
@@ -217,6 +243,10 @@ try {
     ok((await failure(() => KD.offer(lea.did, mine.id))).check === 'market_entry', 'a card: never an Only me listing');
     const st = await KM.stopListingCode(en.id);
     ok(st.stopped === en.id && KM.listingCodes().length === 0 && !ck.contacts().publics.some((x) => x.id === lc.id), 'listing code: Stop revokes it, at the relay too');
+    // Removing a listing stops its code with it (the entry gone, the code no longer pairs).
+    const lc2 = await KM.listingCode(en.id), rm = await KM.removeEntry(en.id);
+    ok(rm.removed === en.id && rm.code_stopped === true && KM.listingCodes().length === 0 && !ck.contacts().publics.some((x) => x.id === lc2.id) && KM.codeEntry(lc2.id) === null,
+      'listing removed: its public code stopped too, at the relay', JSON.stringify(rm));
     await ck.stop();
   }
 } finally {

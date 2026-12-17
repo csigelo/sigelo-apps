@@ -8,6 +8,7 @@
 //   node apps/contact/test-topics.mjs   → ALL PASS (n)
 import * as T from './topics.mjs';
 import { quoteKey, reLabel } from './carrier.mjs';
+import { descOf } from './storage.mjs';
 import { makePage } from './page.mjs';
 import * as MI from './mirror.mjs';
 import * as SY from './sync.mjs';
@@ -673,6 +674,12 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
   ok(hc.host?.fields.find((f) => f.key === 'keep')?.value === 'on' && ht?.host?.fields.find((f) => f.key === 'keep')?.value === 'off' && ht.host.state === 'closed'
     && set.status === 200 && set.body.topic === site && JSON.stringify(sent[0]) === JSON.stringify({ key: 'keep', value: 'on', topic: site }) && ask.status === 200 && sent[1]?.ask === 'caps' && sent[1].topic === site && noT.status === 404,
     `a topic's caps kept as its own (state.topics[].host; General's keep on stays); Keep running set and asked with topic (${JSON.stringify([ht?.host, sent])})`);
+  // A group's send switch (sigelo-agent-host.ts groupSendOf): {key: sends, group, value: auto | ask} to the host, kept in its host; checked.
+  const w2 = cal.wire.length, on = await cal.call('POST', '/api/host/set', { contact: HO, key: 'sends', group: 'aa11', value: 'auto' });
+  const keptOn = (await contact(cal, HO)).host?.sends?.aa11, off = await cal.call('POST', '/api/host/set', { contact: HO, key: 'sends', group: 'aa11', value: 'ask' });
+  const keptOff = (await contact(cal, HO)).host?.sends?.aa11, badS = await cal.call('POST', '/api/host/set', { contact: HO, key: 'sends', group: 'aa11', value: 'always' }), sentS = cal.wire.slice(w2).map((x) => x.content);
+  ok(on.status === 200 && keptOn === 'auto' && off.status === 200 && keptOff === undefined && badS.status === 400 && JSON.stringify(sentS) === '[{"key":"sends","group":"aa11","value":"auto"},{"key":"sends","group":"aa11","value":"ask"}]',
+    `POST /api/host/set {key: sends, group, value}: auto kept, ask clears it, anything else 400; both sent to the host (${JSON.stringify([keptOn, keptOff, sentS])})`);
   // No cap on the topics I make (design/topics.md §3): past 50 open ones with a contact, one line in its General; their caps stay theirs.
   box[PE].length = 0;
   const codes = [];
@@ -704,7 +711,7 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
 {
   // A GIF sent in a topic carries it as a picked file does (gifs.mjs → POST /api/transfers/send {topic}); a group's: refused.
   const got = [], refuse = (status, check, m) => { throw Object.assign(new Error(m), { status, check }); };
-  const R = gifRoutes({ carrier: { relayBytes: async () => ({ status: 200, type: 'video/mp4', bytes: new Uint8Array([1, 2, 3]) }) }, data: { settings: { gif_search: true } }, saveData: () => {}, store: null,
+  const R = gifRoutes({ carrier: { relayHttp: async () => ({ status: 200, body: { ok: true, ticket: 'T'.repeat(22), ttl: 1800 } }), relayBytes: async () => ({ status: 200, type: 'video/mp4', bytes: new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]) }) }, data: { settings: { gif_search: true } }, saveData: () => {}, store: null,
     refuse, serial: (f) => f(), rec: { write: async () => {} }, routes: { 'POST /api/transfers/send': async (b) => { got.push(b); return {}; } } });
   await R['POST /api/gifs/send']({ to: A, id: '101', title: 'cat', topic: 'k7f3q2' });
   await R['POST /api/gifs/send']({ to: A, id: '101' });
@@ -819,6 +826,30 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
     `received: the photo with its caption, the file with its manifest's; a reply to the photo found by the photo's key, its quote the caption (${JSON.stringify([ph?.photo?.caption, fl?.file?.caption, rp?.re])})`);
   const st = (await call('GET', '/api/state')).body, last = [...st.groups.contacts, ...st.groups.mine].find((c) => c.did === OLDA)?.last;
   ok(last?.text === 'For you', `the chat list's last line: the caption, not "Photo" (${JSON.stringify(last)})`);
+  // Deleted, the caption that went after it as a reply goes too (the sender recorded it with the photo: cap_after): on all my
+  // devices (the free record names both) and everywhere (the Delete for both names both); the toast's "both sides" true.
+  {
+    const capD = descOf({ kind: 'out', text: 'For you', at: 0 }).h, photoN = mine[0].n;
+    const frees = () => Object.values(JSON.parse(data.t).storage.frees).filter((f) => f.chat === OLDA && f.only);
+    const da = await call('POST', '/api/storage/delete', { contact: OLDA, n: [photoN], where: 'all' });
+    const fa = frees().at(-1);
+    ok(da.status === 200 && fa?.only.length === 2 && fa.only.some((x) => x.h === capD && x.by === 's') && !(await call('GET', `/api/messages?contact=${q(OLDA)}&peek=1`)).body.messages.some((m) => m.n === photoN),
+      `Delete on all my devices: the photo and its caption's reply named (${JSON.stringify(fa?.only)})`);
+    // Again, everywhere (Delete for both on): one more photo with a caption to the older app.
+    await call('POST', '/api/storage/both', { contact: OLDA, do: 'propose' });
+    box[ME].push({ from: OLDA, name: 'ol', label: 'sigelo-both/0', content: { do: 'accept' }, iat: now() });
+    await page.drain(); await new Promise((r) => setTimeout(r, 5)); await page.serial(async () => {});
+    await call('POST', '/api/transfers/send', { to: OLDA, path: '/pics/IMG_3.jpg', photo: shot, caption: 'For you' });
+    const p3 = (await call('GET', `/api/messages?contact=${q(OLDA)}&peek=1`)).body.messages.find((m) => m.photo?.name === 'IMG_3.jpg');
+    wire.splice(0);
+    const de = await call('POST', '/api/storage/delete', { contact: OLDA, n: [p3.n], where: 'everywhere' });
+    const bw = wire.filter((x) => x.to === OLDA && x.label === 'sigelo-both/0' && x.content.do === 'delete');
+    ok(de.status === 200 && bw.length === 1 && bw[0].content.msgs.length === 2 && bw[0].content.msgs.some((x) => x.h === capD && x.by === 's') && frees().at(-1)?.only.length === 2,
+      `Delete everywhere: the Delete for both names the photo and its caption's reply, so neither stays on their side (${JSON.stringify(bw.map((x) => x.content))})`);
+    // To an app that takes captions: one message, nothing more named.
+    const dn = await call('POST', '/api/storage/delete', { contact: NEW, n: [fm.at(-1).n], where: 'all' });
+    ok(dn.status === 200 && frees().length >= 2 && Object.values(JSON.parse(data.t).storage.frees).filter((f) => f.chat === NEW && f.only).at(-1)?.only.length === 1, 'a caption the file carried: only the file named');
+  }
 }
 
 for (const f of fails) console.log('FAIL ' + f);

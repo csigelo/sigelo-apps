@@ -105,7 +105,8 @@
 //
 // Block (UI-API.md, POST /api/block): POST /api/block { contact, on } sets the contact store's mark (carrier.mjs "Blocked contacts":
 // every carrier of this identity drops what they send, before it is kept, so no message, file, call, group invite or pairing
-// of theirs reaches this page, a standby or a host). The contact stays, its chat stays; state's contacts say blocked; a send,
+// of theirs reaches this page, a standby or a host; their home-group posts, which come over the home relay, group2.mjs drops by
+// their signed sender, from the block on). The contact stays, its chat stays; state's contacts say blocked; a send,
 // a file and a call to them are refused 409 blocked ("You blocked <name>. Unblock to write."). The seat's alone, as "Can
 // call me" is: a standby shows it from the seat's block/<DID> records (sync.mjs) and is refused 409 standby.
 //
@@ -151,7 +152,7 @@
 // portable form (an earlier version shows the text as it is). No protocol object: a chat-layer body.
 //
 // A hosted agent's approval and question (apps/agent sigelo-agent-host.ts "Approvals"): APPROVAL_LABEL {code, tool,
-// summary, exp, text}, QUESTION_LABEL {question, options?, text}; checked (promptOf), kept as `approval` / `question`
+// summary, exp, text}, QUESTION_LABEL {question, options?, exp?, text}; checked (promptOf), kept as `approval` / `question`
 // beside a one-line text; the page's buttons answer with a reply's text (`yes CODE`, an option). Malformed: shown as data.
 //
 // A hosted agent's settings (UI-API.md "Agent settings"; sigelo-agent-host.ts): HOST_CAPS_LABEL {fields: [{key, value,
@@ -160,7 +161,7 @@
 // `label`, else dropped; `now`: a change applies at once; `agent` {state starting|ready|failed, why?, name?, version?,
 // since}: whether an ACP agent runs (agentOf; malformed: dropped, the rest kept); commands [{name, args?, help}], the chat
 // commands it takes, a malformed row dropped), kept as data.host[did], never in the
-// history; the contact's `host` (reads: what it reads of each group, set from the group's page). POST /api/host/set sends HOST_SET_LABEL {key, value} (a choice it offered; key reads: with group) and marks it
+// history; the contact's `host` (reads: what it reads of each group, sends: the groups its group send needs no card in, both set from the group's page). POST /api/host/set sends HOST_SET_LABEL {key, value} (a choice it offered; keys reads and sends: with group) and marks it
 // next until the agent says again. POST /api/host/ask sends HOST_SET_LABEL {ask: "caps"}: the host sends its caps again (the
 // agent page's Ask again). A rename of an own agent that sent its caps (POST /api/rename, /api/agents/rename) also sends
 // HOST_SET_LABEL {name}: the host says that name in its own lines and keeps it (hostName). A HOST_SET_LABEL that reaches a
@@ -214,6 +215,7 @@ import { STREAM_LABEL, makeStreams, streamRoutes } from './stream.mjs';
 import { MARK_LABEL as PROFILE_MARK, makeProfile } from './profile.mjs';
 import { profileRoutes } from './profile-routes.mjs';
 import { FILE_LABEL } from './file.mjs';
+import { cleanBytes, refusal, refusalLine } from './metadata.mjs';
 import { gifRoutes } from './gifs.mjs';
 import { PHOTO_LABEL, checkCaption, checkPhoto } from './photo.mjs';
 import { VOICE_LABEL, VOICE_SIZE_MAX, checkVoice } from './voice.mjs';
@@ -249,6 +251,8 @@ export { STATEMENT_LABEL, STATEMENT_MAX, signStatement, checkStatement };
 const PICTURE_TYPES = new Set(['image/jpeg', 'image/webp']);
 /** A received file the page reads whole to save it (GET /api/files/data): at most this. */
 export const FILE_DATA_MAX = 64 * 2 ** 20;
+/** The network signal (POST /api/sync {network}) acted on at most once this long: the page debounces it, a control may not. */
+export const NET_SIGNAL_MS = 5000;
 // A file received that the phone app keeps (transfer-web.mjs DOC): a record's `saved` names its doc, never a path or a URI.
 const DOC_SAVED = 'doc:';
 
@@ -297,7 +301,8 @@ export function promptOf(label, c) {
   }
   if (label === QUESTION_LABEL) {
     if (!str(c.question, 4000) || (c.options !== undefined && (!Array.isArray(c.options) || c.options.length > 20 || !c.options.every((o) => str(o, 200) && o.trim() !== '')))) return null;
-    const value = { question: c.question, ...(c.options?.length && { options: c.options }) };
+    // exp (a host since 0.1.27): when it stops waiting; the app shows it Expired then (a host before: never).
+    const value = { question: c.question, ...(c.options?.length && { options: c.options }), ...(Number.isSafeInteger(c.exp) && { exp: c.exp }) };
     return { key: 'question', value, text: `question: ${c.question}${value.options ? `\n${value.options.map((o, i) => `  ${i + 1}) ${o}`).join('\n')}` : ''}` };
   }
   return null;
@@ -380,6 +385,8 @@ export function agentOf(a) {
 /** A hosted agent's settings as it announced them → {fields, note?} (a key not known here dropped), or null (malformed). */
 /** What a hosted agent reads of a group (sigelo-agent-host.ts READS): POST /api/host/set {key: "reads", group, value}. */
 export const HOST_READS = ['all', 'mentioned', 'none'];
+/** Whether its `group send` to a group runs without a card (sigelo-agent-host.ts groupSendOf): POST /api/host/set {key: "sends", group, value}; default ask. */
+export const HOST_SENDS = ['auto', 'ask'];
 export function capsOf(c) {
   if (typeof c !== 'object' || c === null || Array.isArray(c) || !Array.isArray(c.fields) || c.fields.length > 16) return null;
   const str = (v, max) => typeof v === 'string' && v.length <= max, fields = [];
@@ -401,7 +408,10 @@ export function capsOf(c) {
   // reads: what the agent reads of each group its operator set (gid → all | mentioned | none); anything else dropped.
   const reads = c.reads !== null && typeof c.reads === 'object' && !Array.isArray(c.reads)
     ? Object.fromEntries(Object.entries(c.reads).filter(([k, v]) => /^[0-9a-f]{1,64}$/.test(k) && HOST_READS.includes(v)).slice(0, 512)) : {};
-  return { fields, ...(Object.keys(reads).length > 0 && { reads }), ...(c.note !== undefined && { note: c.note }), ...(c.now === true && { now: true }), ...(c.idle === true && { idle: true }), ...(c.inline === true && { inline: true }), ...(version !== null && { version }), ...(agent !== null && { agent }), ...(commands.length > 0 && { commands }), ...(session !== null && { session }) };
+  // sends: the groups whose `group send` runs without a card (gid → auto); anything else dropped.
+  const sends = c.sends !== null && typeof c.sends === 'object' && !Array.isArray(c.sends)
+    ? Object.fromEntries(Object.entries(c.sends).filter(([k, v]) => /^[0-9a-f]{1,64}$/.test(k) && v === 'auto').slice(0, 512)) : {};
+  return { fields, ...(Object.keys(reads).length > 0 && { reads }), ...(Object.keys(sends).length > 0 && { sends }), ...(c.note !== undefined && { note: c.note }), ...(c.now === true && { now: true }), ...(c.idle === true && { idle: true }), ...(c.inline === true && { inline: true }), ...(version !== null && { version }), ...(agent !== null && { agent }), ...(commands.length > 0 && { commands }), ...(session !== null && { session }) };
 }
 // ---- search (UI-API.md "Search"): a substring of the texts this device holds, case and accents folded. Each code point is
 // folded alone (NFD, marks dropped, lower case) so that a hit in the folded text maps back to the text as written: at[i]
@@ -696,6 +706,8 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
           break;
         case 'pairing_failed': case 're_pair': case 'rotated': case 'dropped':
           if (e.type === 'dropped') named.add(String(e['check']));
+          // A contact blocked here used a code of mine (carrier.mjs blocked_used): that code's screen says who, with Unblock.
+          if (e.type === 'pairing_failed' && e['code'] === 'blocked_used') { const inv = [...invites.values()].find((x) => x.name === e['invite_name'] && !x.paired && !x.blocked); if (inv && d) inv.blocked = d; }
           record({ kind: 'event', type: e.type, did: d, name: e['name'], code: e['code'] ?? e['check'], detail: e['detail'] });
           break;
       }
@@ -870,6 +882,8 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     onLine: (l) => { if (l.did) record({ kind: l.dir, did: l.did, ...(l.name && { name: l.name }), text: l.text, label: SESSION_LABEL, deal: { kind: 'session', id: l.id }, ...(l.dir === 'out' && { status: 'sent' }) }); },
     onEvent: (e) => { if (e.type === 'session') changed(); },
     calls: { on: (d) => data.calls?.[d], set: (d, on) => { data.calls ??= {}; if (on === null) delete data.calls[d]; else data.calls[d] = on; saveData(); changed(); } } }) : null;
+  // A session's refund asked: this side's own count of its seconds, kept beside the buyer's (settle.mjs onRefund).
+  if (SS) DL.setUsedOf((order) => SS.list({ order }).sessions[0]?.used_s ?? null);
   // The trust score and rental (trust.mjs, rental.mjs): the orders as the deals engine keeps them (its factsSource, through
   // market-facts.mjs), an hour block's next invoice issued by it; beside the market, the seat's.
   const FX = DL ? makeFacts({ carrier: raw, source: DL.factsSource }) : null;
@@ -1772,6 +1786,25 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       ...(hit[1].told && { check: hit[1].told.check, detail: hit[1].told.detail }) } : null;
   };
   const clusterRow = (x) => (x ? { nodes: x.nodes, seat: x.seat, hooks: x.hooks, names: x.names.map((d) => ({ name: d.name, rank: d.rank, seat: d.seat, hooks: d.hooks, seen: d.seen })) } : { nodes: 0, seat: null, hooks: null, names: [] });
+  // Revoke's next key published at the worker's relay (enrol.mjs revokeRotation): key n superseded there. Not reached: said
+  // (the workers' publish: pending), the roster's key the next one either way; a second Revoke publishes the same rotation.
+  async function publishRevoke(k, i, w) {
+    const root = await K.root(k), b0 = carrier.identity().bundle, issuer = b0.rotations?.at(-1)?.next_genesis ?? b0.genesis, n = w.rotated !== undefined ? (w.n ?? 1) - 1 : (w.n ?? 0);
+    let rot;
+    try {
+      rot = await E.revokeRotation({ carrier, keeper: root, i, n, relay: w.attestation?.body?.claims?.relay ?? carrier.relay, base: `${carrier.statePath.replace(/(\.carrier)?\.json$/, '')}.revoke-${i}`,
+        ...(w.attestation?.body && { attestation: w.attestation, issuer }) });
+    } catch (err) { rot = { n: n + 1, did: null, published: false, check: err.check ?? 'rotation', detail: err.message }; } finally { root.K.fill(0); }
+    const t = nowS();
+    await K.update((x) => {
+      const y = x.workers[i];
+      if (!y) return;
+      if (rot.did) Object.assign(y, { n: rot.n, did: rot.did, rotated: y.rotated ?? t });
+      if (rot.published) { y.published = t; delete y.publish; } else y.publish = { check: rot.check, detail: rot.detail };
+    });
+    changed();
+    return { n: rot.n, did: rot.did ?? null, published: rot.published, ...(!rot.published && { check: rot.check, detail: rot.detail }) };
+  }
   // A one-time code for worker i at rotation n (Enrol, Reuse): the body's options checked, the code issued on this page's
   // session, the roster and the page's enrolment kept. handover: a reuse's sealed snapshot (enrol.mjs issue), meta its kept
   // entry, put back by a cancel before its key went.
@@ -1832,6 +1865,14 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     const x = hooks.cluster?.(w.original) ?? null;
     return x ? x.names.filter((d) => d.rank === 'full').length : null;
   }
+  // The renewal state of a remote worker's vouching (UI-API.md GET /api/agents/workers `renewal`): auto (its switch), until,
+  // state: ok, due (within RENEW_BEFORE_S, the seat renews it at its next round), ended; can: Renew now acts here (the seat).
+  const RENEW_BEFORE_S = 30 * 86400;
+  function renewalOf(w, c, seat) {
+    const t = nowS(), until = hooks.renewedOf?.(w.original) ?? w.until ?? w.attestation?.body?.exp ?? null, auto = w.renew !== false;
+    const state = until === null ? 'unknown' : until <= t ? 'ended' : until - t < RENEW_BEFORE_S ? 'due' : 'ok';
+    return { auto, until, renewed: w.renewed ?? null, state, can: Boolean(hooks.renewWorker) && seat !== 'elsewhere' && Boolean(c) };
+  }
   async function workers() {
     const k = K ? await K.read() : null, st = hooks.seat?.() ?? null, seat = st ? (st.here ? 'here' : 'elsewhere') : null;
     if (!k) return { keeper: false, seat, workers: [] };
@@ -1847,12 +1888,14 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       const status = w.revoked !== undefined ? 'revoked' : w.retired !== undefined ? 'retired' : going && w.reused !== undefined ? 'pending' : c || here ? 'enrolled' : going ? 'pending' : 'unplaced';
       const ho = status === 'retired' ? hstate(n) : null;
       return { worker: n, name: w.name, did: c?.current_did ?? w.did, original: w.original, words: didWords(w.original), rank: w.rank ?? null, placed: w.placed, at: w.at, status, revoked: w.revoked ?? null,
-        retired: w.retired ?? null, handover: ho ? ho.state : null, handover_why: ho?.entry?.refused ?? null, n: w.n ?? 0,
+        retired: w.retired ?? null, publish: status === 'revoked' ? (w.published !== undefined ? 'published' : 'pending') : null, publish_why: status === 'revoked' && w.published === undefined ? w.publish?.detail ?? null : null, handover: ho ? ho.state : null, handover_why: ho?.entry?.refused ?? null, n: w.n ?? 0,
         seen: c ? seen(c.did) : null, tier: c?.tier ?? null, contact: c?.did ?? null, local: here?.name ?? null,
         online: c?.online ?? null, last_seen: c?.last_seen ?? null,
         // Enrolled --cluster (one identity on several nodes): its nodes and seat as its seat last told (or its file here), else null.
         cluster: w.cluster === true ? clusterRow(hooks.cluster?.(w.original) ?? null) : null,
-        attested_until: here?.mine?.exp ?? w.until ?? w.attestation?.body?.exp ?? null,
+        attested_until: here?.mine?.exp ?? hooks.renewedOf?.(w.original) ?? w.until ?? w.attestation?.body?.exp ?? null,
+        // An agent on another computer: its vouching renewed by the seat (automatic unless switched off), Renew now where this is the seat.
+        renewal: w.placed === 'remote' && status === 'enrolled' ? renewalOf(w, c, seat) : null,
         // Not in this page's memory (made before a restart): what the pending file says, sending again or waiting for the machine.
         // A revoked worker carries no enrolment (its attempt ended with it): history only.
         enrolling: status === 'revoked' || status === 'retired' ? null : e && e.state !== 'expired' ? pub(e) : status === 'pending' ? orphan(n) : null };
@@ -1924,7 +1967,10 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       return { name: p.name, exp: p.exp, relay: p.relay, ...(ours && { id: ours.id, short: ours.short ?? null, short_exp: ours.short_exp ?? null, code: ours.code, group: ours.group ?? null }) };
     });
     const paired = [...invites.values()].filter((x) => x.paired).map((x) => ({ id: x.id, name: x.name, paired: x.paired }));
-    const failed = recs.filter((r) => r.kind === 'event' && r.type === 'pairing_failed' && r.at > t - DAY).slice(-5).map((r) => ({ name: r.name, did: r.did, code: r.code, detail: r.detail, at: r.at }));
+    // Codes of mine a contact blocked here used (nothing paired): who, for the code's screen.
+    const blockedUsed = [...invites.values()].filter((x) => x.blocked).map((x) => ({ id: x.id, name: x.name, did: x.blocked }));
+    // A pairing failed, and a public code's reply refused for its four words (carrier.mjs: dropped/words, nothing paired).
+    const failed = recs.filter((r) => r.kind === 'event' && (r.type === 'pairing_failed' || (r.type === 'dropped' && r.code === 'words')) && r.at > t - DAY).slice(-5).map((r) => ({ name: r.name, did: r.did, code: r.code, detail: r.detail, at: r.at }));
     const m = hooks.me();
     // The Archive (UI-API.md "Topics"): chats archived (a contact's General, a topic: closed ones by themselves) and their unread.
     const arch = live_.flatMap((x) => [...(x.archived ? [x.unread_general] : []), ...x.topics.filter((y) => y.archived).map((y) => y.unread)]);
@@ -1950,7 +1996,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       groups: { mine: mineGroup, contacts: rest },
       // Chat groups (GROUPS.md): the tab's badge and its notices; the list is GET /api/groups.
       chats: chatsState(),
-      pending: { invites: pendingInvites, paired, answers: c.answers, failed, public: publicInvite(c), publics: c.publics ?? [] },
+      pending: { invites: pendingInvites, paired, blocked_used: blockedUsed, answers: c.answers, failed, public: publicInvite(c), publics: c.publics ?? [] },
       introductions: introductions(c.contacts),
       transfers: transferCounts(),
       // The live call (GET /api/calls has the rest), or null: the page's call screen and its poll.
@@ -2183,7 +2229,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       const items = homeItems(msgs), lastM = msgs.at(-1);
       const members = g.members.map((m) => ({ did: m.did, name: m.me ? m.name : nameOf(m.did, m.name), kind: m.kind, role: m.role, me: m.me, contact: !m.me && cs.has(m.did) }));
       const owner = members.find((m) => m.role === 'owner');
-      return { gid: g.gid, name: g.name, v: 2, home: g.home, home_own: g.home === carrier.relay, status: g.status,
+      return { gid: g.gid, name: g.name, v: 2, home: g.home, home_own: g.home === carrier.relay, status: g.status, ...(f.key_wait && { key_wait: true }),
         ended: g.status === 'closed' ? f.closed ?? 'end' : null, banned: g.status === 'removed' && (f.barred ?? []).includes(me),
         role: g.role, mine: g.role === 'owner', owner: f.owner ?? null, owner_words: f.owner ? didWords(f.owner) : null, owner_name: owner ? (owner.me ? null : owner.name) : f.owner ? nameOf(f.owner, null) : null,
         settings: g.settings ?? {}, brake: g.settings?.brake ?? 20, pins: g.pins ?? [], requests: g.requests,
@@ -2318,7 +2364,9 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const at = (homeOne(g)?.members ?? []).filter((m) => !m.me && new RegExp(`(^|\\s)@${esc(m.name)}(?=$|[\\s.,!?:;])`).test(text)).map((m) => m.did);
       const given = Array.isArray(b['mentions']) ? b['mentions'].filter((x) => typeof x === 'string') : [];
-      const r = await G2.send({ ...hfile(), group: g, text, ...(typeof re === 'string' && re !== '' && { re }), mentions: [...new Set([...given, ...at])] });
+      // A home group's send is not queued (no outbox, unlike a chat's): its relay out of reach, it did not go and says so.
+      const r = await G2.send({ ...hfile(), group: g, text, ...(typeof re === 'string' && re !== '' && { re }), mentions: [...new Set([...given, ...at])] })
+        .catch((e) => (['connect', 'not_connected'].includes(e?.check) ? refuse(503, 'home_unreached', `Could not reach this group's relay. Not sent. (${e.message})`) : Promise.reject(e)));
       if (fwd) fwdMark(g, r.mid);
       return { gid: g, mid: r.mid, seq: r.seq ?? null, copies: [], via_creator: [], unreached: [] };
     })),
@@ -2349,6 +2397,23 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   const midArg = (b, k = 'mid') => (typeof b[k] === 'string' && /^[0-9a-f]{16}$/.test(b[k]) ? b[k] : refuse(400, 'body', `${k}: a message's mid (16 hex)`));
   const FILE_LOG = 8 * 2 ** 20, UPLOAD_CHUNK = 128 * 1024, UPLOADS = new Map();
   const sweepUploads = () => { for (const [k, u] of UPLOADS) if (nowS() - u.at > 600) UPLOADS.delete(k); };
+  // Metadata on send (metadata.mjs; UI-API.md "Metadata"), as in a person's chat: a file into a home group is cleaned on
+  // this device first unless kept (keep_metadata, else the setting; a forward too); one removal could not clean is refused
+  // (check metadata) unless kept. → the send's answer, with metadata: what was found.
+  const metaOf = (m) => ({ kind: m.kind, state: m.state, found: m.found, partial: m.partial });
+  const keepDefault = () => { try { return transfers ? transfers.lib.settings({ identity: hooks.transfers.identity }).keep_metadata === true : false; } catch { return false; } };
+  const homeFileGo = async (g, id, u, keepArg) => {
+    const keep = keepArg ?? keepDefault();
+    let bytes = u.bytes, meta = null;
+    if (!keep) {
+      const m = await cleanBytes(u.bytes, { name: u.name }), no = refusal(metaOf(m), u.name, u.type);
+      if (no) refuse(409, 'metadata', refusalLine(u.name, no.why, 'untick Remove metadata (keep_metadata: true)'));
+      bytes = m.bytes; meta = metaOf(m);
+    }
+    const r = await serial(() => G2.sendFile({ ...hfile(), group: g, name: u.name, type: u.type, bytes, text: u.text, re: u.re }));
+    if (u.fwd) fwdMark(g, r.mid);
+    return { upload: id, got: u.bytes.length, size: u.bytes.length, gid: g, mid: r.mid, seq: r.seq ?? null, ...(meta && { metadata: meta }) };
+  };
   Object.assign(homeRoutes, {
     'POST /api/groups/react': (b) => serial(() => homeCall(async () => {
       const g = hgid(b);
@@ -2376,6 +2441,15 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     'POST /api/groups/file': (b) => homeCall(async () => {
       sweepUploads();
       const g = hgid(b), id = typeof b['upload'] === 'string' && /^[0-9a-f]{16,32}$/.test(b['upload']) ? b['upload'] : refuse(400, 'body', 'upload: 16 to 32 hex, the same for every chunk of one file');
+      const keepArg = b['keep_metadata'] === undefined ? undefined : typeof b['keep_metadata'] === 'boolean' ? b['keep_metadata'] : refuse(400, 'body', 'keep_metadata: true or false');
+      // A file held (hold: true at its first chunk): sent by {upload, send: true, keep_metadata?}, or let go by {upload, drop: true}.
+      if (b['send'] === true || b['drop'] === true) {
+        const u = UPLOADS.get(id);
+        if (!u || !u.held || u.group !== g) refuse(409, 'upload', 'no file of this upload is waiting here: send it again');
+        UPLOADS.delete(id);
+        if (b['drop'] === true) return { upload: id, dropped: true };
+        return homeFileGo(g, id, u, keepArg ?? u.keep);
+      }
       const size = b['size'], off = b['offset'];
       if (!Number.isSafeInteger(size) || size < 1) refuse(400, 'body', 'size: the file\'s bytes');
       if (size > FILE_LOG) refuse(400, 'group_file_size', `a file in a group is at most 8 MiB; this one is ${(size / 2 ** 20).toFixed(1)} MiB`);
@@ -2387,16 +2461,17 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
         if (!u && UPLOADS.size >= 4) refuse(409, 'busy', 'four files are coming up already: wait for one');
         const name = typeof b['name'] === 'string' ? b['name'] : refuse(400, 'body', 'name: the file\'s name');
         u = { group: g, name, type: typeof b['type'] === 'string' && b['type'] !== '' ? b['type'].toLowerCase() : 'application/octet-stream', bytes: new Uint8Array(size), got: 0, at: nowS(),
-          text: typeof b['text'] === 'string' && b['text'].trim() !== '' ? b['text'] : undefined, re: typeof b['re'] === 'string' && b['re'] !== '' ? b['re'] : undefined, fwd: fwdArg(b) };
+          text: typeof b['text'] === 'string' && b['text'].trim() !== '' ? b['text'] : undefined, re: typeof b['re'] === 'string' && b['re'] !== '' ? b['re'] : undefined, fwd: fwdArg(b),
+          keep: keepArg, hold: b['hold'] === true };
         UPLOADS.set(id, u);
       }
       if (!u || u.group !== g || off !== u.got || u.bytes.length !== size || u.got + chunk.length > size) { UPLOADS.delete(id); refuse(409, 'upload', 'not the next chunk of this upload: start again from offset 0'); }
       u.bytes.set(chunk, u.got); u.got += chunk.length; u.at = nowS();
       if (u.got < size) return { upload: id, got: u.got, size };
+      // Held: what removal would take out said first (the chat's line and box), the file kept here until send or drop.
+      if (u.hold) { const m = await cleanBytes(u.bytes, { name: u.name }); u.held = true; u.at = nowS(); return { upload: id, got: size, size, held: true, metadata: metaOf(m) }; }
       UPLOADS.delete(id);
-      const r = await serial(() => G2.sendFile({ ...hfile(), group: g, name: u.name, type: u.type, bytes: u.bytes, text: u.text, re: u.re }));
-      if (u.fwd) fwdMark(g, r.mid);
-      return { upload: id, got: size, size, gid: g, mid: r.mid, seq: r.seq ?? null };
+      return homeFileGo(g, id, u, u.keep);
     }),
     'GET /api/groups/file': (_, q) => homeCall(async () => {
       const g = q.get('group');
@@ -2495,8 +2570,8 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     const d = contactOf(one).did, id = v === 'general' ? null : optTopic(v, d) ?? refuse(400, 'body', 'topic: an id, or general');
     return (r) => (r.topic ?? null) === id;
   }
-  // GET /api/search (UI-API.md "Search"): the contacts' histories (texts and signed messages; photos, voice and files are
-  // not text) and the groups' (G.history, as GET /api/groups/history reads it), newest first. A read of what is here only:
+  // GET /api/search (UI-API.md "Search"): the contacts' histories (texts and signed messages; a photo's or a file's caption;
+  // voice is not text) and the groups' (G.history, as GET /api/groups/history reads it), newest first. A read of what is here only:
   // no carrier call, no read mark, no receipt.
   const searchText = (r) => (r.label === STATEMENT_LABEL ? textOf(r.text).replace(/(?:^|\n)sigelo-statement\/0\s[\s\S]*$/, '').replace(SIGNED_LINE, '') : textOf(r.text));
   function search(q) {
@@ -2512,8 +2587,11 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     if (grp === null) {
       const by = new Map((one !== null ? [contactOf(one)] : carrier.contacts().contacts.filter((x) => !x.revoked && !hidden(x))).map((c) => [c.did, c]));
       for (const r of recs) {
-        if ((r.kind !== 'in' && r.kind !== 'out') || !by.has(r.did) || r.photo || r.voice || r.file || [PHOTO_LABEL, VOICE_LABEL, FILE_LABEL].includes(r.label) || !tq(r)) continue;
-        hit({ chat: r.did, kind: 'contact', name: by.get(r.did).name, n: r.n, dir: r.kind, at: r.at, topic: liveTopic(r) }, searchText(r));
+        if ((r.kind !== 'in' && r.kind !== 'out') || !by.has(r.did) || r.voice || !tq(r)) continue;
+        // A photo or a file: its caption, the only text it has.
+        const media = Boolean(r.photo || r.file || [PHOTO_LABEL, VOICE_LABEL, FILE_LABEL].includes(r.label)), cap = (r.photo ?? r.file)?.caption;
+        if (media && !(typeof cap === 'string' && cap.trim())) continue;
+        hit({ chat: r.did, kind: 'contact', name: by.get(r.did).name, n: r.n, dir: r.kind, at: r.at, topic: liveTopic(r) }, media ? cap : searchText(r));
       }
     }
     if (one === null && q.get('topic') === null) {
@@ -2522,7 +2600,8 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       for (const g of gs) {
         let items = [];
         try { items = G.history({ carrier, file: groupsFile, group: g.gid }); } catch {}
-        for (const i of items) if (!i.photo && !i.voice) hit({ chat: g.gid, kind: 'group', name: g.name, n: i.mid, dir: i.mine ? 'out' : 'in', at: i.received ?? i.iat }, textOf(i.content));
+        // A group's photo: its text is its caption ("Photo" without one).
+        for (const i of items) if (!i.voice && (!i.photo || (typeof i.content === 'string' && i.content !== 'Photo'))) hit({ chat: g.gid, kind: 'group', name: g.name, n: i.mid, dir: i.mine ? 'out' : 'in', at: i.received ?? i.iat }, textOf(i.content));
       }
       // Home groups' chats (the groups file's history).
       const hs = homeList().filter((g) => g.status !== 'joining' && (grp === null || g.gid === grp));
@@ -2604,6 +2683,8 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     const skip = tab !== 'files' ? null : [...new Set([...lists.media, ...lists.voice].map((e) => (e.r ?? e).photo?.sha256 ?? (e.r ?? e).voice?.sha256).filter(Boolean))];
     return { chat, kind, tab, counts: Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.length])), items: all.slice(start, end).reverse().map(out), older: start > 0 ? start : null, ...(skip && { skip }) };
   }
+  // The last network signal acted on (POST /api/sync {network}): one per NET_SIGNAL_MS.
+  let netAt = -Infinity;
   const routes = {
     'GET /api/state': async (_, q) => { if (draining) await draining; return state(Number(q.get('since') ?? 0) || 0); },
     'GET /api/me': () => {
@@ -2761,7 +2842,9 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       // words: a public code's four words, as its page printed them (checked on the reply).
       if (b['words'] !== undefined && (typeof b['words'] !== 'string' || b['words'].trim() === '')) refuse(400, 'body', 'words: the four words beside a public code');
       const words = typeof b['words'] === 'string' ? b['words'] : undefined;
-      const r = await carrier.accept(code, { ...(name !== undefined && { name }), wait: 10, ...(tier !== undefined && { tier }), ...(words !== undefined && { words }), started: startedBy(b) });
+      // words_anyway: the human answered the words_check question (send anyway; the reply checks the words).
+      if (b['words_anyway'] !== undefined && typeof b['words_anyway'] !== 'boolean') refuse(400, 'body', 'words_anyway: true or false');
+      const r = await carrier.accept(code, { ...(name !== undefined && { name }), wait: 10, ...(tier !== undefined && { tier }), ...(words !== undefined && { words }), ...(b['words_anyway'] === true && { wordsAnyway: true }), started: startedBy(b) });
       const now = r.contact ? carrier.contacts().contacts.find((x) => x.did === r.contact.did) : undefined;
       return r.contact ? { status: r.status, contact: { ...r.contact, pair: now?.pair ?? null, tier: now?.tier ?? null } }
         : { ...r, exp: carrier.contacts().answers.find((x) => x.did === r.did)?.exp ?? null };
@@ -2807,6 +2890,16 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
         if (typeof g !== 'string' || !/^[0-9a-f]{1,64}$/.test(g) || !HOST_READS.includes(value)) refuse(400, 'body', `group: a gid; value: one of ${HOST_READS.join(', ')}`);
         const r = await carrier.send(c.did, { key, group: g, value }, { label: HOST_SET_LABEL });
         h.reads = { ...(h.reads ?? {}), [g]: value };
+        saveData(); changed();
+        return { did: c.did, host: h, status: r.status };
+      }
+      // Its group send to one group without a card (a group's page): {key: "sends", group: its gid, value: auto | ask}; kept as sent.
+      if (key === 'sends' && !tp) {
+        const g = b['group'];
+        if (typeof g !== 'string' || !/^[0-9a-f]{1,64}$/.test(g) || !HOST_SENDS.includes(value)) refuse(400, 'body', `group: a gid; value: one of ${HOST_SENDS.join(', ')}`);
+        const r = await carrier.send(c.did, { key, group: g, value }, { label: HOST_SET_LABEL });
+        const { [g]: _, ...rest } = h.sends ?? {};
+        h.sends = value === 'auto' ? { ...rest, [g]: 'auto' } : rest;
         saveData(); changed();
         return { did: c.did, host: h, status: r.status };
       }
@@ -2997,8 +3090,10 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     // network (ui.js's network-changed signal: the browser's online and connection change, the Android shell's default
     // network): the session pinged at once whatever it heard last (carrier.resume network), each transfer paused by a drop
     // tried again now and a channel gone quiet since dropped (transfer-engine.mjs network). A live call is the page's own
-    // (call.mjs Phone networkChanged): nothing here touches it.
-    'POST /api/sync': (b) => (b?.network === true ? (carrier.resume?.({ network: true }), transfers?.engine.network?.(), { network: true })
+    // (call.mjs Phone networkChanged): nothing here touches it. At most one per NET_SIGNAL_MS: another within it is answered
+    // {network: true, throttled: true} and does nothing (a control looping it neither logs in nor offers transfers again).
+    'POST /api/sync': (b) => (b?.network === true ? (Date.now() - netAt < NET_SIGNAL_MS ? { network: true, throttled: true }
+      : (netAt = Date.now(), carrier.resume?.({ network: true }), transfers?.engine.network?.(), { network: true }))
       : b?.resume === true ? (carrier.resume?.(), { resumed: true })
       : serial(async () => { carrier.wake?.({ now: true, probe: true }); await carrier.sync(); return { synced: true }; })),
     'POST /api/history/clear': (b) => serial(async () => {
@@ -3240,7 +3335,9 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     'POST /api/agents/revoke': (b) => serial(async () => {
       seatHere();
       const k = await keeperOr(), i = b['worker'], w = workerOf(k, i);
-      if (w.revoked !== undefined) refuse(409, 'revoked', `worker ${i} (${w.name}) is revoked already`);
+      if (w.revoked !== undefined && w.published !== undefined) refuse(409, 'revoked', `worker ${i} (${w.name}) is revoked already, and its next key was published`);
+      // Revoked here, its next key not published at its relay (not reached; or revoked by an earlier release): Publish again.
+      if (w.revoked !== undefined) return { worker: i, name: w.name, cancelled: false, revoked: w.revoked, forgot: null, again: true, attested_until: w.until ?? w.attestation?.body?.exp ?? null, rotation: await publishRevoke(k, i, w) };
       if (w.placed === 'device') refuse(409, 'device', `${w.name} is a device: revoke it under Devices (it is told to delete its keys)`);
       const e = [...enrolling.values()].filter((x) => x.worker === i).at(-1);
       // A code nobody answered: cancelled, the index free again. Anything further: the worker may hold its key: revoked.
@@ -3276,23 +3373,8 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       await K.update((x) => { if (x.workers[i]) { x.workers[i].revoked = t; delete x.workers[i].retired; } });
       // Compromised: a handover kept for it is let go (never placed again, never with that state).
       if (hoFile) HO.drop(hoFile, i, t, carrier.platform);
-      // Its next key published at its relay (enrol.mjs revokeRotation): key n superseded there. Not reached: said; the
-      // roster's key is the next one either way (sigelo-agent enrol --revoke publishes it later).
-      const root = await K.root(k), b0 = carrier.identity().bundle, issuer = b0.rotations?.at(-1)?.next_genesis ?? b0.genesis;
-      let rot;
-      try {
-        rot = await E.revokeRotation({ carrier, keeper: root, i, n: w.n ?? 0, relay: w.attestation?.body?.claims?.relay ?? carrier.relay, base: `${carrier.statePath.replace(/(\.carrier)?\.json$/, '')}.revoke-${i}`,
-          ...(w.attestation?.body && { attestation: w.attestation, issuer }) });
-      } catch (err) { rot = { n: (w.n ?? 0) + 1, did: null, published: false, check: err.check ?? 'rotation', detail: err.message }; } finally { root.K.fill(0); }
-      await K.update((x) => {
-        const y = x.workers[i];
-        if (!y) return;
-        if (rot.did) Object.assign(y, { n: rot.n, did: rot.did, rotated: t });
-        if (rot.published) { y.published = t; delete y.publish; } else y.publish = { check: rot.check, detail: rot.detail };
-      });
-      changed();
-      return { worker: i, name: w.name, cancelled: false, revoked: t, forgot: c?.did ?? null, attested_until: w.until ?? w.attestation?.body?.exp ?? null,
-        rotation: { n: rot.n, did: rot.did ?? null, published: rot.published, ...(!rot.published && { check: rot.check, detail: rot.detail }) } };
+      const rotation = await publishRevoke(k, i, w);
+      return { worker: i, name: w.name, cancelled: false, revoked: t, forgot: c?.did ?? null, attested_until: w.until ?? w.attestation?.body?.exp ?? null, rotation };
     }),
     'POST /api/agents/rename': (b) => serial(async () => {
       seatHere();
@@ -3306,6 +3388,26 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       await K.update((x) => { if (x.workers[i]) x.workers[i].name = name; });
       changed();
       return { worker: i, name };
+    }),
+    // Renew (ENROL.md "Renewal"): {worker, auto}: its "Renew automatically" switch; {worker}: Renew now, at the seat (hooks.renewWorker).
+    'POST /api/agents/renew': (b) => serial(async () => {
+      seatHere();
+      const k = await keeperOr(), i = b['worker'], w = workerOf(k, i);
+      if (w.placed !== 'remote') refuse(409, 'renew_local', `${w.name} is not an agent on another computer: ${w.placed === 'device' ? 'a device renews under Devices' : 'Enrol on its page renews it'}`);
+      if (w.revoked !== undefined || w.retired !== undefined) refuse(409, w.revoked !== undefined ? 'revoked' : 'retired', `${w.name} is ${w.revoked !== undefined ? 'revoked' : 'retired'}`);
+      if (b['auto'] !== undefined) {
+        if (typeof b['auto'] !== 'boolean') refuse(400, 'body', 'auto: true or false');
+        await K.update((x) => { const y = x.workers[i]; if (y) { if (b['auto']) delete y.renew; else y.renew = false; } });
+        changed();
+        return { worker: i, name: w.name, auto: b['auto'] };
+      }
+      if (!hooks.renewWorker) refuse(409, 'not_here', 'renewed by the device that holds the seat');
+      let sent;
+      try { sent = await hooks.renewWorker(i); } catch (err) { refuse(409, err.check ?? 'renew', err.message.replace(/^\w+: /, '')); }
+      if (!sent) refuse(409, 'renew_unpaired', `${w.name} is not paired here: it renews once it is`);
+      changed();
+      const k2 = await K.read(), w2 = k2?.workers?.[i] ?? w;
+      return { worker: i, name: w.name, until: hooks.renewedOf?.(w.original) ?? w2.until ?? null };
     }),
     // A cluster worker's nodes (apps/agent/CLUSTER.md "One DID on several nodes"): its seat, failover and nodes as its seat last
     // told; Take the seat (an order the seat acts on: it gives itself, as `device seat give`; forced, the node takes it from its
@@ -3432,9 +3534,11 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   // Calls (UI-API.md "Calls"): the Line's routes; a person present, never an agent (agents calling: later). Every write is
   // refused once the seat went to another device (it would log in as you beside it).
   // A paid live stream (design/video-sale.md §2b, stream.mjs): its signalling over the carrier, its seats session.mjs's; the
-  // camera busy while a call is on; TURN and "Always relay my media" as for calls.
+  // camera busy while a call is on; TURN and "Always relay my media" as for calls; a peer paired through a public code (its
+  // contact's `via`, as the transfer engine reads it: not a compared contact) relayed only.
   const LV = SS ? makeStreams({ send: (to, content) => carrier.send(to, content, { label: STREAM_LABEL }), sessions: SS, deals: DL, nameOf: (d) => liveContact(d)?.name ?? null,
     stun: () => stunOf(carrier.relay), turn: () => (globalThis.process?.env?.SIGELO_TURN === 'off' ? null : carrier.turnServer?.() ?? null), policy: relayMedia,
+    policyFor: (d) => policyOf(relayMedia() === 'relay', liveContact(d)?.via ? 'relay' : null),
     busy: () => line.current() !== null, onEvent: (e) => { if (e.type === 'stream') changed(); } }) : null;
   const callRouteSet = callRoutes({
     line, contactOf: (v) => { const x = contactOf(v); return liveContact(x.did) ?? refuse(404, 'not_contact', 'not a contact'); },
@@ -3463,10 +3567,10 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   else if (sb) for (const k of Object.keys(dealRoutes({ D: null, serial, refuse, changed }))) routes[k] = () => refuse(409, 'standby', `Do this on ${seatName()}: this device reads through it.`);
   // Paid sessions (UI-API.md "Sessions"): the seat's, as the market's.
   if (SS) Object.assign(routes, sessionRoutes({ S: SS, serial, changed }));
+  else if (sb) for (const k of Object.keys(sessionRoutes({ S: null }))) routes[k] = () => refuse(409, 'standby', `Do this on ${seatName()}: this device reads through it.`);
   // Live streams (UI-API.md "Live streams"): the seat's too.
   if (LV) Object.assign(routes, streamRoutes({ T: LV, serial, changed }));
   else if (sb) for (const k of Object.keys(streamRoutes({ T: null }))) routes[k] = () => refuse(409, 'standby', `Do this on ${seatName()}: this device reads through it.`);
-  else if (sb) for (const k of Object.keys(sessionRoutes({ S: null }))) routes[k] = () => refuse(409, 'standby', `Do this on ${seatName()}: this device reads through it.`);
   if (PF) Object.assign(routes, profileRoutes({ PF, M: MK, serial, refuse, changed }));
   if (sb) { const get = routes['GET /api/calls']; routes['GET /api/calls'] = (b, q) => { const r = get(b, q); if (q?.get?.('rtc') === '1') pagePolled(); return r; }; }
   // A file of a chat (the bubble's Save to Downloads, Save to gallery, Open, a thumbnail): its bytes, for the page to put where
@@ -3613,6 +3717,13 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   const canFree = () => hooks.dropFiles === true;
   const bothState = (did) => data.both[did]?.state ?? 'off';
   const isMsg = (r) => r.kind === 'in' || r.kind === 'out';
+  // A caption that went after its photo or file as a reply (captionAfter: to an app before captions, or before its first
+  // receipt) is a message of its own on the other side and on my other devices (one bubble here): the sender records when
+  // it went (cap_after), and a delete of the media names that reply too (capDescs), DEL_MAX descriptors a body or a record.
+  const capOf = (r) => { const c = (r.photo ?? r.file)?.caption; return typeof c === 'string' && c !== '' ? c : null; };
+  const capDescs = (r) => (Number.isSafeInteger(r.cap_after) && capOf(r) !== null ? [descOf({ kind: r.kind, text: capOf(r), at: r.cap_after })] : []);
+  const descsOf = (pick) => [...pick.map(descOf), ...pick.flatMap(capDescs)];
+  const chunks = (xs) => { const out = []; for (let i = 0; i < xs.length; i += DEL_MAX) out.push(xs.slice(i, i + DEL_MAX)); return out; };
   const tlistAll = () => (transfers ? transfers.lib.list({ carrier, identity: hooks.transfers.identity }) : { in: [], out: [] });
   const lineBytes = (r) => JSON.stringify(r).length + 1;
   const freeId = () => hexOf(6);
@@ -4387,16 +4498,20 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     }
     // A clear for both names the newest of theirs I have (last): their side clears its own messages up to it, none after.
     const t = nowS(), last = where === 'everywhere' && !pick ? lastIn(recs, d) : null;
-    const body = where !== 'everywhere' ? null : pick ? { do: 'delete', msgs: pick.map(descOf) } : { do: 'clear', upto: t, ...(last && { last }) };
+    // Picked ones go with their captions sent after them as replies (capDescs): DEL_MAX descriptors a body, a record.
+    const descs = pick ? chunks(descsOf(pick)) : null;
+    const bodies = where !== 'everywhere' ? [] : pick ? descs.map((msgs) => ({ do: 'delete', msgs })) : [{ do: 'clear', upto: t, ...(last && { last }) }];
     // Here (and on my devices) first, then the contact: a send that fails after answers its error and the delete here stands
     // (the bytes are gone: nothing to put back); a queued one goes at the next connection.
-    let r;
+    let r = { deleted: 0, freed: 0 };
     if (where === 'here') { const set = new Set(pick ?? []); r = await dropMsgs(d, pick ? (x) => set.has(x) : () => true); }
-    else r = await freeAll(pick ? { chat: d, upto: t, msgs: true, only: pick.map(descOf), at: t } : { chat: d, upto: t, msgs: true, at: t });
-    if (body) {
+    else if (!pick) r = await freeAll({ chat: d, upto: t, msgs: true, at: t });
+    else for (const only of descs) { const x = await freeAll({ chat: d, upto: t, msgs: true, only, at: t }); r = { deleted: r.deleted + (x.deleted ?? 0), freed: r.freed + (x.freed ?? 0) }; }
+    for (const body of bodies) {
       try { await carrier.send(d, body, { label: BOTH_LABEL }); } catch (e) { if (!/queued/.test(e.message)) throw e; }
-      sayBoth(d, body, 'out');
     }
+    // One line in the chat, of the messages picked (a caption's reply is its media's).
+    if (bodies.length) sayBoth(d, pick ? { do: 'delete', msgs: pick.map(descOf) } : bodies[0], 'out');
     return { where, chat: d, deleted: r.deleted ?? 0, freed: r.freed ?? 0 };
   });
   routes['POST /api/storage/rules'] = (b) => serial(async () => {
@@ -4840,11 +4955,12 @@ function transferRoutes({ X, engine, host, carrier, identity, serial, contactOf,
       const caption = b['caption'] === undefined || b['caption'] === '' ? null : vo ? refuse(400, 'body', 'caption: not with a voice message') : (() => { try { return checkCaption(b['caption']); } catch (e) { e.status = 400; throw e; } })();
       const src = vo ? await host.rec.keep(recOf(b), vo.name) : fwdName !== null ? await host.rec.keep(recOf(b), fwdName) : sourceOf(b);
       // keep_metadata (metadata.mjs; UI-API.md "Metadata"): this send's choice, else the setting keep_metadata (off: removed on
-      // this device before anything is encrypted). A voice message and a forwarded file go as they are. name: the file's,
-      // for the cleaned copy (a doc).
-      const keepMeta = vo || fwdName !== null ? true : b['keep_metadata'] === undefined ? undefined : typeof b['keep_metadata'] === 'boolean' ? b['keep_metadata'] : refuse(400, 'body', 'keep_metadata: true or false');
+      // this device before anything is encrypted). A voice message goes as it is (recorded here); a forwarded file is cleaned
+      // as one picked is (a photo received keeps its sender's location otherwise), its box on the forward screen the choice.
+      // A file removal could not clean is refused (check metadata) unless kept. name: the file's, for the cleaned copy (a doc).
+      const keepMeta = vo ? true : b['keep_metadata'] === undefined ? undefined : typeof b['keep_metadata'] === 'boolean' ? b['keep_metadata'] : refuse(400, 'body', 'keep_metadata: true or false');
       const metaName = !vo && fwdName === null && typeof b['name'] === 'string' && b['name'].trim() !== '' && b['name'].length <= 200 && !/[\\/\u0000-\u001f]/.test(b['name']) ? b['name'] : undefined;
-      const prep = { carrier, identity, ...src, ...(keepMeta !== undefined && { keepMetadata: keepMeta }), ...(metaName && { name: metaName }) };
+      const prep = { carrier, identity, ...src, ...(keepMeta !== undefined && { keepMetadata: keepMeta }), ...(metaName && { name: metaName }), keepHow: 'untick Remove metadata (keep_metadata: true)' };
       // The doc picked, replaced by its cleaned copy: let go once sent (a photo taken here deleted from the app's cache).
       const done = async (f, r) => { if (f.replaced) await letGo(f.replaced); return f.meta ? { ...r, metadata: f.meta } : r; };
       if (shot) { const p = { ...shot, sha256: '0'.repeat(64), size: 0, name: 'x' }; try { checkPhoto(p); } catch (e) { e.status = 400; throw e; } }
@@ -4880,6 +4996,8 @@ function transferRoutes({ X, engine, host, carrier, identity, serial, contactOf,
       const capPeer = caption !== null && c.caption_peer === true, cap = caption !== null ? { caption } : {};
       const r = await X.sendTo({ carrier, identity, to: c.did, f, ...(via && { via }), ...(d !== undefined && { direct: d }), ...(tp.topic && !shot && !vo && { topic: tp.topic }), ...(capPeer && { caption }) });
       void engine.kick();
+      // The caption's reply, recorded with the media (cap_after: when it went), so a Delete everywhere names it too (capDescs).
+      const capAfter = (at) => (caption !== null && !capPeer ? { cap_after: at } : {});
       const captionAfter = async (kind) => {
         if (caption === null || capPeer) return;
         try { await carrier.sendAll(c.did, [caption], { label: tp.label(reLabel(quoted_({ [kind]: { sha256: r.sha256 } }), true)) }); } catch (e) { if (!/queued/.test(e.message)) throw e; }
@@ -4889,12 +5007,13 @@ function transferRoutes({ X, engine, host, carrier, identity, serial, contactOf,
         const ph = full(shot, f, r.name), at = Math.floor(Date.now() / 1000);
         let x = null;
         try { [x] = await carrier.sendAll(c.did, [capPeer ? { ...ph, caption } : ph], { label: tp.label(PHOTO_LABEL) }); } catch (e) { if (!/queued/.test(e.message)) throw e; }
-        record({ kind: 'out', did: c.did, id: x?.id ?? null, text: 'Photo', label: PHOTO_LABEL, photo: { ...ph, ...cap }, status: x?.status ?? 'queued', code: x?.code, detail: x?.detail, at, ...kept, ...tp.rec });
+        record({ kind: 'out', did: c.did, id: x?.id ?? null, text: 'Photo', label: PHOTO_LABEL, photo: { ...ph, ...cap }, status: x?.status ?? 'queued', code: x?.code, detail: x?.detail, at, ...kept, ...tp.rec, ...capAfter(at) });
         await captionAfter('photo');
       }
       if (!shot && !vo) {
         // (0.1.19) Any other file: its own bubble in this chat (name, size; the lane and state from its transfer), kept in the history.
-        record({ kind: 'out', did: c.did, id: null, text: `File: ${r.name}`, label: FILE_LABEL, file: { name: r.name, size: r.size, sha256: r.sha256, via: null, transfer: r.id, ...cap }, status: 'sent', at: Math.floor(Date.now() / 1000), ...(fwd && { fwd: true }), ...kept, ...tp.rec });
+        const at = Math.floor(Date.now() / 1000);
+        record({ kind: 'out', did: c.did, id: null, text: `File: ${r.name}`, label: FILE_LABEL, file: { name: r.name, size: r.size, sha256: r.sha256, via: null, transfer: r.id, ...cap }, status: 'sent', at, ...(fwd && { fwd: true }), ...kept, ...tp.rec, ...capAfter(at) });
         await captionAfter('file');
       }
       if (vo) {
@@ -4918,9 +5037,12 @@ function transferRoutes({ X, engine, host, carrier, identity, serial, contactOf,
     }) }),
     // What removing metadata would take out of a doc picked here (the attachment strip's line: metadata.mjs) → { kind, state,
     // found, partial }; nothing written. name: the file's (its kind when the bytes do not say).
-    ...(docs && typeof X.inspectMeta === 'function' && { 'POST /api/transfers/metadata': (b) => call(async () => {
+    // The computer: {path}, a file on it (the host's own files refused, as a send refuses them).
+    ...(typeof X.inspectMeta === 'function' && { 'POST /api/transfers/metadata': (b) => call(async () => {
+      const name = typeof b['name'] === 'string' ? b['name'].slice(0, 200) : '';
+      if (!docs) return X.inspectMeta({ carrier, identity, path: typeof b['path'] === 'string' && b['path'] !== '' ? b['path'] : refuse(400, 'body', 'path: a file on this computer'), name });
       const doc = typeof b['doc'] === 'string' && /^[0-9a-z]{1,64}$/.test(b['doc']) ? b['doc'] : refuse(400, 'body', 'doc: a file picked on this phone');
-      return X.inspectMeta({ doc, name: typeof b['name'] === 'string' ? b['name'].slice(0, 200) : '' });
+      return X.inspectMeta({ doc, name });
     }) }),
     // The microphone asked of the shell before the page records (Android: RECORD_AUDIO at the first); none elsewhere.
     // Refused once, never asked again (the shell remembers): mic-settings opens the app's settings page instead.

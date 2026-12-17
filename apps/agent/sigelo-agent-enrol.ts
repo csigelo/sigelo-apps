@@ -183,7 +183,7 @@ type MeStore = Store & { derived?: { path: string; n: number } };
 // root_hex: K plain (0600); or root: K sealed in the OS keychain (a FULL device's, DEVICES.md), provider "keychain".
 // created: the UTC day the file was first made (YYYY-MM-DD), kept after; not signed, read by nothing here.
 export interface Keeper { v: string; keeper: number; root_hex?: string; root?: keychain.WrappedSecret; provider?: string; recovery: string; me?: Me; created?: string;
-  workers: Record<string, { name: string; n: number; did: string; original: string; placed: string; at: number; rank?: string; cluster?: boolean; via?: string; revoked?: number; retired?: number; reused?: number; retired_was?: number; published?: number; publish?: { check: string; detail: string }; rotated?: number; attestation?: { body: { exp: number; iat: number }; sig: string }; until?: number }> }
+  workers: Record<string, { name: string; n: number; did: string; original: string; placed: string; at: number; rank?: string; cluster?: boolean; via?: string; revoked?: number; retired?: number; reused?: number; retired_was?: number; published?: number; publish?: { check: string; detail: string }; rotated?: number; attestation?: { body: { exp: number; iat: number }; sig: string }; until?: number; renew?: boolean; renewed?: number }> }
 export const keeperPath = (op: string): string => op.replace(/\.json$/, '') + '.keeper.json';
 export function readKeeper(op: string): Keeper {
   const f = keeperPath(op);

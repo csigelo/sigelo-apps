@@ -40,7 +40,7 @@
 //   epochs: { e: { E?, W, HK } }, V? (admins), L, gkey (its X-Wing seed), mine: { n, ck }, chains: { e: { hint:
 //   { n, ck, skipped } } }, keys: { seq: mk } (a welcome's), roster: { original: { current, name, kind, role,
 //   gkey, chain, since, L? } }, settings, barred, links, requests, asks, history, pins, seen, sent, run,
-//   roster_keys (the message keys of roster rows, for the next welcome), dropped: { check: n }, acts (kicks,
+//   roster_keys (the message keys of roster rows, for the next welcome), dropped: { check: n }, blocked_dropped (a blocked contact's posts, apply), acts (kicks,
 //   deletes and pins, by whom), events (the event history: each roster body, renewal, edit, delete and pin applied, a
 //   refusal of this admin's, newest EVENTS_MAX; no text), moderate (the operator's: { on, rules }), mod_day (this member's count here a UTC day), contact_in (contact requests opened, not taken yet) }; mod (its count across groups)
 // Keys are base64url. Message keys are deleted once used (§2.2), except roster rows' (a welcome hands them on).
@@ -64,8 +64,15 @@ export const REQUESTS_MAX = 200;
 const CONTACT_IN_MAX = 50;
 // Bodies that change the roster, settings or links: their message keys go to a joiner (welcome keys).
 const ROSTER_TYPS = new Set(['create', 'add', 'leave', 'kick', 'unbar', 'role', 'kind', 'profile', 'handover', 'settings', 'link', 'unlink', 'moved', 'end']);
+// Bodies on one message: refused on a deleted one (an unpin goes).
+const ON_ITEM = new Set(['edit', 'react', 'vote', 'pin']);
 // Bodies sent under the admin credential when this member holds the vault.
+// What a blocked contact posts that this member drops (apply): content, never the group's state.
+const BLOCKABLE = new Set(['msg', 'poll', 'edit', 'react', 'vote', 'poll_end', 'blob', 'contact']);
 const ADMIN_TYPS = new Set(['create', 'add', 'welcome', 'epoch', 'link', 'unlink', 'vault', 'history', 'settings', 'role', 'kick', 'unbar', 'kind', 'handover', 'moved', 'end']);
+// After a moderator's kick, until an admin renews the key: what this moderator may not post (the kicked member would read it).
+const WAIT_TYPS = new Set(['msg', 'poll', 'blob', 'edit', 'react', 'vote', 'poll_end']);
+export const KEY_WAIT = 'Waiting for an admin to renew the group key.';
 const OPERATOR_CTX = 'sigelo-relay/operator';
 // How long a catch-up waits with nothing arriving, and for its own entry to come back (ms).
 const QUIET_MS = 1500, ECHO_MS = 15000;
@@ -116,7 +123,15 @@ function meOf(carrier, now) {
   const r = verify({ ...bundle, bindings: [] }, now), operators = new Set();
   for (const [iss, bodies] of Object.entries(r.attestations ?? {})) if (!r.chain.includes(iss) && bodies.some((b) => b.ctx === OPERATOR_CTX)) operators.add(iss);
   const genesis = [bundle.genesis, ...bundle.rotations.map((x) => x.next_genesis)].at(-1);
-  return { original: r.chain[0], current: r.did, operators, own: { genesis: bundle.genesis, rotations: bundle.rotations }, genesis, sign: (body) => signAs(id, body) };
+  // blocked(...dids): whether any of them is a DID of a contact this identity blocked (store.mjs blocked); read once, when asked.
+  let barred = null;
+  const blocked = (...dids) => { barred ??= blockedDids(carrier); return dids.some((d) => barred.has(d)); };
+  return { original: r.chain[0], current: r.did, operators, own: { genesis: bundle.genesis, rotations: bundle.rotations }, genesis, sign: (body) => signAs(id, body), blocked };
+}
+/** Every DID of the chains of the contacts this identity blocked (carrier contacts(), blocked: true). */
+export function blockedDids(carrier) {
+  const l = carrier?.contacts?.().contacts ?? [];
+  return new Set(l.filter((c) => c.blocked === true).flatMap((c) => [c.did, c.current_did, ...(c.chain ?? [])]).filter((d) => typeof d === 'string'));
 }
 const nowOf = (carrier) => checkNow(carrier.clock());
 
@@ -243,6 +258,14 @@ function apply(G, ctx, seq, head, who, content, mk) {
   // The picture's blob (keep slot 9) too: a joiner reads it with the roster (step 7).
   if (ROSTER_TYPS.has(b.typ) || (b.typ === 'blob' && head.slot === W.KEEP_AVATAR)) { G.roster_keys.push({ seq, key: b64(mk) }); if (G.roster_keys.length > ROSTER_KEYS_MAX) G.roster_keys.splice(0, G.roster_keys.length - ROSTER_KEYS_MAX); }
   const mine = who.original === me.original;
+  // A blocked contact's post (THREAT-MODEL §2.27): its messages, polls, edits, reactions, votes, poll ends, file parts and
+  // contact requests are dropped here, before the history or the inbox, so never shown and never a turn; counted in
+  // G.blocked_dropped only (not dropped, which the apps show). Its roster entries (a leave, an admin's acts) still take effect:
+  // the group's state is everyone's. From now on only: its posts already kept from before the block stay.
+  if (!mine && BLOCKABLE.has(b.typ) && !(b.typ === 'blob' && head.slot > 0) && me.blocked?.(who.original, who.current)) {
+    G.blocked_dropped = (G.blocked_dropped ?? 0) + 1; G.seen[b.mid] = b.iat;
+    return;
+  }
   const pre = EVENT_TYPS.has(b.typ) ? eventPre(G, b, who, item) : null;
   switch (b.typ) {
     case 'create':
@@ -285,6 +308,9 @@ function apply(G, ctx, seq, head, who, content, mk) {
       if (b.bar && !G.barred.includes(b.member)) G.barred.push(b.member);
       if (b.member === me.original) G.status = 'removed';
       else if (isAdmin(roleOf(G, me.original))) { G.renew_due = true; forgetLater(G, b.member); }
+      // A moderator's own kick: only an admin renews the key, at its app's next sync; until then this member's posts wait
+      // (the kicked member still holds the key and would read them).
+      else if (mine) G.key_wait = true;
       break;
     case 'unbar': G.barred = G.barred.filter((d) => d !== b.member); break;
     case 'role':
@@ -350,8 +376,9 @@ function apply(G, ctx, seq, head, who, content, mk) {
     }
     // The inbox (§4.4): an edit updates the item still waiting, else comes again marked edited; a deleted one
     // waiting is taken back; a reaction to this member's own message is a count; a poll's end carries its tallies.
+    // On a deleted message an edit, a reaction, a vote or a pin is dropped (its text gone, its author not told again).
     case 'edit':
-      if (item) {
+      if (item && !item.deleted) {
         item.text = b.text; item.edited = true;
         // Its signed form is the edit's now (the text shown is the edit's): signed by its author too.
         if (item.from === who.original) item.signed = keptSig(content); else delete item.signed;
@@ -368,7 +395,7 @@ function apply(G, ctx, seq, head, who, content, mk) {
       }
       break;
     case 'react':
-      if (item) {
+      if (item && !item.deleted) {
         const l = (item.reactions[b.emoji] ??= []).filter((d) => d !== who.original); if (b.on) l.push(who.original); if (l.length) item.reactions[b.emoji] = l; else delete item.reactions[b.emoji];
         if (item.from === me.original && !mine) {
           const it = { label: LABEL, group: { gid: G.gid, name: G.name }, typ: 'reactions', mid: item.mid, re: item.mid, reactions: Object.fromEntries(Object.entries(item.reactions).map(([e, x]) => [e, x.length])), home: G.home, iat: b.iat, received: me.now ?? b.iat };
@@ -377,7 +404,7 @@ function apply(G, ctx, seq, head, who, content, mk) {
         }
       }
       break;
-    case 'pin': G.pins = G.pins.filter((m) => m !== b.re); if (b.on) G.pins.push(b.re); act(G, seq, who, b, { re: b.re, on: b.on }); break;
+    case 'pin': if (b.on && item?.deleted) break; G.pins = G.pins.filter((m) => m !== b.re); if (b.on) G.pins.push(b.re); act(G, seq, who, b, { re: b.re, on: b.on }); break;
     case 'vote': if (item?.poll && !item.poll.closed) { W.checkVote(b, item.poll); if (b.choices.length) item.poll.votes[who.original] = b.choices; else delete item.poll.votes[who.original]; } break;
     case 'poll_end': if (item?.poll) { item.poll.closed = true; if (!mine) ctx.items.push({ ...itemOf(G, item, me), typ: 'poll_end' }); } break;
     case 'blob': ctx.blobs?.put(G, seq, who.original, b, head.slot); break;   // a file's part, the avatar (step 7: blobStore)
@@ -415,6 +442,7 @@ function letters(G, ctx, b) {
     for (const m of Object.values(G.roster)) if (m.L) m.L = b64(W.nextLetterKey(unb(m.L), G.gid));
   }
   G.epoch = next;
+  delete G.key_wait;
   G.mine = { n: 0, ck: b64(W.chainStart(unb(G.epochs[next].E), G.gid, me.original)) };
   G.chains[next] = {};
   // Read in seq order, this renewal comes after the leave or kick that made one due here: another admin did it (a symmetric
@@ -614,8 +642,10 @@ class Session {
   async post(typ, fields, { authorize = true, slot = 0 } = {}) {
     const G = this.G, ctx = this.refresh(), me = ctx.me;
     if (typ !== 'create') await this.ensure();
+    if (G.key_wait && WAIT_TYPS.has(typ)) fail('group_key_wait', KEY_WAIT);
     const body = { v: W.GROUP2_V, typ, gid: G.gid, mid: W.newMid(), iat: ctx.now, from: me.current, epoch: G.epoch, at: G.seq, ...fields };
     W.checkBody(body);
+    if (ON_ITEM.has(typ) && !(typ === 'pin' && !body.on) && G.history.find((x) => x.mid === body.re)?.deleted) fail('group_message', `message ${body.re} was deleted`);
     if (authorize && typ !== 'create') {
       const named = body.member ?? body.to, t = typeof named === 'string' && G.roster[named] ? { did: named, role: G.roster[named].role, kind: G.roster[named].kind } : null;
       const item = typeof body.re === 'string' ? G.history.find((x) => x.mid === body.re) : undefined;
@@ -1363,7 +1393,7 @@ function summary(G, me, s) {
     members: Object.entries(G.roster).map(([did, m]) => ({ did, name: m.name, kind: m.kind, role: m.role, me: me?.original === did })),
     links: Object.entries(G.links).filter(([, l]) => l.exp > (me?.now ?? 0)).map(([id, l]) => ({ id, exp: l.exp, approve: l.approve, ...(l.code && { code: l.code }) })),
     requests: Object.keys(G.requests).length + Object.keys(G.asks).length, pins: G.pins, dropped: G.dropped, ...(G.suspect && { suspect: G.suspect }), ...(G.super && { supergroup: { ...G.super, address: `${G.super.name}@${G.home}` } }),
-    ...(G.invited && { invited: G.invited }), ...(G.moved_from && { moved_from: G.moved_from }) };
+    ...(G.invited && { invited: G.invited }), ...(G.moved_from && { moved_from: G.moved_from }), ...(G.key_wait && { key_wait: true }) };
 }
 export function list({ carrier, file }) {
   const { s } = open({ carrier, file }), now = nowOf(carrier), me = { ...meOf(carrier, now), now };

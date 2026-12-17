@@ -35,7 +35,8 @@ export const USAGE = `sigelo-agent transfer — big files agent to agent (TRANSF
        [--wait <s>]                        (your addresses to them) or over Tor; --via tor: Tor only;
        [--keep-metadata]                   --direct: may this contact see your address (asked once; own: on);
                                            metadata (location, camera, dates, authors) is removed from a copy
-                                           first unless --keep-metadata or settings --metadata keep
+                                           first unless --keep-metadata or settings --metadata keep; a file it
+                                           cannot clean (damaged, encrypted PDF) is refused unless --keep-metadata
   transfer list                            both sides: asked, offering, active (MB, MB/s), done, failed
   transfer accept <id> [--direct on|off]   yes to a file offered to you (free disk checked); nothing is
        [--via tor] [--wait <s>]            written before it; saved as send-file saves, one inbox item
@@ -184,6 +185,10 @@ export async function main(rest: string[]): Promise<number> {
             note(`transfer send ${p}: ${(e as Error).message}`); failed++; continue;
           }
           ids.push(r.id);
+          // What removal took out, and a part it could not (said, never silent).
+          const m = (r as { metadata?: { state: string; found: string[]; partial: boolean } }).metadata;
+          if (m?.state === 'found') note(`transfer ${r.id}: metadata removed from ${r.name}: ${m.found.join(', ')}`);
+          if (m?.partial) note(`transfer ${r.id}: part of ${r.name}'s metadata could not be removed (inside a compressed part of the file); it goes cleaned as far as it could be`);
           note(`transfer ${r.id}: ${r.name} (${mb(r.size)}) offered to ${r.contact}; it goes once their operator says yes (or their size rule)`);
         }
         if (ids.length === 0) return 1;

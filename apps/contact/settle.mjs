@@ -90,8 +90,35 @@ export async function fetchRate(fetchFn, currency) {
   if (cents < 1n) throw new MsgError('rate', `${RATE_EXCHANGE.name}: a price of zero`);
   return String(cents);
 }
-// Download again (design/video-sale.md §2): a paid file, re-sealed by the seller's device, for 30 days after payment.
-export const AGAIN_S = 30 * 86400;
+// Download again (design/video-sale.md §2): a paid file, re-sealed by the seller, for 30 days after payment, at most
+// AGAIN_PER_DAY a day (each is a new sealed copy of the whole file), none once a refund was asked.
+export const AGAIN_S = 30 * 86400, AGAIN_PER_DAY = 3;
+// A Monero payment counts once it has XMR_CONFIRMATIONS and no unlock time (a transaction in the pool, or locked, can still
+// vanish or never be spendable), and only when it was seen within its quote (QUOTE_S) and QUOTE_GRACE_S more: a later one
+// was priced at an old rate, and the seller decides (Mark paid, or ask the difference). New prices: at most REQUOTE_MAX an
+// order; the poll watches the current quote and the REQUOTE_WATCH before it.
+export const XMR_CONFIRMATIONS = 10, QUOTE_GRACE_S = 5 * 60, REQUOTE_MAX = 10, REQUOTE_WATCH = 2;
+/**
+ * A Monero payment as the seller's wallet reports it (moneroRpc seen or check, a stub's fixture): { transfers: [{ txid,
+ * amount, confirmations, unlock_time, locked, timestamp, pool }] }, or one transfer's fields on the answer itself. → { received
+ * (atomic, all of them, the pool's too), counted (those with XMR_CONFIRMATIONS, out of the pool, unlock_time 0, not locked),
+ * confirmations (the fewest), txid, at (the earliest time the wallet gives, or null) }; amounts as BigInt.
+ */
+export function xmrOf(v) {
+  const ts = Array.isArray(v?.transfers) ? v.transfers : v?.good ? [{ txid: v.txid ?? null, amount: v.received, confirmations: v.confirmations, unlock_time: v.unlock_time, locked: v.locked, timestamp: v.timestamp, pool: v.in_pool === true || v.pool === true }] : [];
+  let received = 0n, counted = 0n, confirmations = null, at = null, txid = null;
+  for (const t of ts) {
+    const a = /^[0-9]{1,20}$/.test(String(t?.amount ?? '')) ? BigInt(String(t.amount)) : 0n;
+    if (a === 0n) continue;
+    const c = Number.isSafeInteger(t.confirmations) && t.confirmations > 0 ? t.confirmations : 0;
+    received += a;
+    confirmations = confirmations === null ? c : Math.min(confirmations, c);
+    txid ??= typeof t.txid === 'string' ? t.txid : null;
+    if (t.pool !== true && c >= XMR_CONFIRMATIONS && (t.unlock_time === 0 || t.unlock_time === '0') && t.locked !== true) counted += a;
+    if (Number.isSafeInteger(t.timestamp) && t.timestamp > 0) at = at === null ? t.timestamp : Math.min(at, t.timestamp);
+  }
+  return { received, counted, confirmations: confirmations ?? 0, txid, at };
+}
 /**
  * A session's unused minutes as money (design/video-sale.md §2 refund rule): gross × unused seconds / all its seconds, in
  * cents, rounded half up; used_s the connected seconds (0: nothing held, all of it back). → cents as a string.
@@ -102,12 +129,28 @@ export function unusedRefund(gross, minutes, usedS = 0) {
 }
 /** Minutes added to a paid session (its seller's "Add 15 min"): the listing's gross × added ÷ its minutes, in cents, rounded half up. */
 export const ADD_MINUTES = 15;
+/** A live stream's seat (design/video-sale.md §2b): held by a paid order, or by an unpaid one younger than SEAT_HOLD_S; an
+ *  older unpaid order stays (it may still be paid) but holds no seat. One open unpaid order a buyer a listing. */
+export const SEAT_HOLD_S = 30 * 60;
+const ENDED = ['refused', 'expired', 'missed', 'done', 'disputed'];
+const holdSince = (x) => x.ag?.body?.iat ?? x.at;
+/** A stream order's seat: 'paid' (held), 'held' (unpaid, within SEAT_HOLD_S), 'lapsed' (unpaid, older), or null (ended). */
+export function seatOf(x, t) {
+  if (x.held || ENDED.includes(x.state)) return null;
+  if (A.gateOf(x)?.open) return 'paid';
+  return t - holdSince(x) < SEAT_HOLD_S ? 'held' : 'lapsed';
+}
 export function addPrice(gross, minutes, added = ADD_MINUTES) {
   const all = BigInt(minutes);
   return String((2n * BigInt(gross) * BigInt(added) + all) / (2n * all));
 }
 export const DAY = 86400, STRIPE_POLL_S = 30, ESCROW_POLL_S = 60, MONERO_POLL_S = 60, OVERDUE_S = 14 * DAY, STRIPE_TOLERANCE_S = 300, HOOK_TRIES = 5;
-export const EVENTS = ['invoice.issued', 'invoice.paid', 'agreement.signed', 'delivery.done', 'delivery.missed'];
+export const EVENTS = ['invoice.issued', 'invoice.paid', 'agreement.signed', 'delivery.done', 'delivery.missed', 'credit_note.issued'];
+// Stripe's amounts are in the currency's smallest unit (docs.stripe.com/currencies): none for these zero-decimal ones, a
+// thousandth for these three-decimal ones; the catalog's are hundredths everywhere. → hundredths, or null (not whole).
+export const STRIPE_ZERO = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
+export const STRIPE_THREE = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
+export const stripeCents = (n, cur) => (!Number.isSafeInteger(n) || n < 0 ? null : STRIPE_ZERO.has(cur) ? BigInt(n) * 100n : STRIPE_THREE.has(cur) ? BigInt(n) / 10n : BigInt(n));
 export const ESCROW_CURRENCIES = { 'escrow.com': ['USD', 'EUR', 'GBP', 'AUD', 'CAD'], trustap: ['USD', 'EUR', 'GBP'], kleros: [] };
 const SETTINGS = ['xmr_rate', 'xmr_rate_fetch', 'stripe_whsec', 'public_url', 'escrow', 'deadline_days', 'net_days', 'ahead', 'peppol', 'auto', 'dry_run', 'address', 'contact'];
 const PARTS = (o, keys) => isObj(o) && Object.keys(o).length > 0 && Object.keys(o).every((k) => keys.includes(k) && typeof o[k] === 'string' && o[k] !== '' && o[k].length <= 120 && !/[\u0000-\u001f]/.test(o[k]));
@@ -116,6 +159,8 @@ const isObj = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 const hex = bytesToHex;
 const oneLine = (t, n = 120) => String(t ?? '').replace(/[\u0000-\u001f\u007f‪-‮⁦-⁩]/g, ' ').slice(0, n);
 const money = (c, cur) => `${I.amountOf(c)} ${cur}`;
+/** Atomic units (10^-12 XMR) → "0.0123" (up to 12 decimals, trailing zeros dropped). */
+const xmrText = (a) => { const s = String(a).padStart(13, '0'), f = s.slice(-12).replace(/0+$/, ''); return `${s.slice(0, -12)}${f ? `.${f}` : ''}`; };
 const SERVICE_UNITS = new Set(['hour', 'task']);
 const COUNTRY = /^[A-Z]{2}$/;
 /**
@@ -141,7 +186,10 @@ export function cardOf(o) {
     ...(typeof c.network_transaction_id === 'string' && /^[\x21-\x7e]{1,100}$/.test(c.network_transaction_id) && { network_ref: c.network_transaction_id }) };
 }
 
-export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(\.carrier)?\.json$/, ''), clock = carrier.clock, providers = {}, fetch: fetchFn = globalThis.fetch?.bind(globalThis), onLine = () => {}, onEvent = () => {}, sendBig = null }) {
+export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(\.carrier)?\.json$/, ''), clock = carrier.clock, providers = {}, fetch: fetchFn = globalThis.fetch?.bind(globalThis), onLine = () => {}, onEvent = () => {}, sendBig = null, usedOf: usedOf0 = null }) {
+  // usedOf(order) → this side's connected seconds of a paid session (the session engine's count, session.mjs list), or
+  // null: read when a refund of a session comes, kept beside the buyer's count. Set later by the host (setUsedOf).
+  let usedOf = usedOf0;
   const F = carrier.platform.files;
   const path = `${base}.deals.json`;
   const now = () => clock();
@@ -304,8 +352,13 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const withAg = Boolean(digital || session || service || o.settle === 'escrow');
     if (withAg && lines.length > 1) return refuse('Order a file or a service on its own: one line.');
     if ((session || entries[0].format === 'video') && lines[0].qty !== 1) return refuse('One video session or video file an order.');
-    // A live stream: its most viewers (2 to 6) paid or on their way; the next one is refused, "Full".
-    if (session?.format === 'stream' && !add && Object.values(s0.deals).filter((x) => x.role === 'seller' && x.lines?.[0]?.entry === session.id && !x.held && !['refused', 'expired', 'missed', 'done', 'disputed'].includes(x.state)).length >= session.stream.viewers) return refuse('Full');
+    // A live stream: its most viewers (2 to 6) paid or held (unpaid, younger than SEAT_HOLD_S); the next one is refused,
+    // "Full". One open unpaid order a buyer: a second is refused while the first is neither paid nor ended.
+    if (session?.format === 'stream' && !add) {
+      const t0 = now(), of = Object.values(s0.deals).filter((x) => x.role === 'seller' && x.lines?.[0]?.entry === session.id);
+      if (of.some((x) => x.peer === m.from && ['held', 'lapsed'].includes(seatOf(x, t0)))) return refuse('You have an unpaid order for this already: pay it or let it expire first.');
+      if (of.filter((x) => ['paid', 'held'].includes(seatOf(x, t0))).length >= session.stream.viewers) return refuse('Full');
+    }
     if (add) {
       if (session?.format !== 'session' || !Number.isSafeInteger(add.minutes) || add.minutes < 1) return;
       const g = addPrice(lines[0].gross, session.session.minutes, add.minutes);
@@ -346,20 +399,25 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
 
   // ---- the seller's invoice: from the deal's lines; pay methods from the setup
   // dry: no Monero subaddress minted (a dry run sends nothing and spends no index).
-  async function payMethods(d, inv, dry = false) {
+  // less: XMR (atomic) paid already to an expired quote (the difference asked): the Monero leg alone, that much less.
+  async function payMethods(d, inv, dry = false, less = null) {
     const su = setup() ?? {}, st = read().settings, pay = [];
     let monero = null, rate;
+    if (less !== null && !(su.monero === 'keeper' && providers.monero && st.xmr_rate && !dry)) fail('market_pay', 'the difference is asked in Monero: the keeper and a rate first (PUT /api/market/pay xmr_rate)');
     if (d.settle === 'escrow') pay.push({ method: 'escrow', provider: d.escrow.provider, tx: d.escrow.tx, url: d.escrow.url });
     else if (d.settle === 'on_delivery') pay.push({ method: 'cod' });
     else {
       if (su.monero === 'keeper' && providers.monero && st.xmr_rate && !dry) {
         // Ceiling: the seller is never paid less than the gross at its own rate.
-        const amount = String((BigInt(d.total_gross) * 10n ** 12n + BigInt(st.xmr_rate) - 1n) / BigInt(st.xmr_rate));
+        const full = (BigInt(d.total_gross) * 10n ** 12n + BigInt(st.xmr_rate) - 1n) / BigInt(st.xmr_rate);
+        if (less !== null && full <= BigInt(less)) fail('market_state', 'what was paid covers the price at the rate now: Mark paid');
+        const amount = String(less === null ? full : full - BigInt(less));
         // The quote: the §6.3 invoice holds QUOTE_S, the rate beside it (cents, typed or read, when); then a new price.
         monero = await providers.monero.invoice({ amount, memo: `${inv.id} ${inv.nonce}`, ttl: QUOTE_S });
         pay.push({ method: 'monero', addr: monero.addr, amount });
         rate = { cents: st.xmr_rate, source: st.xmr_rate_source ?? 'seller', at: st.xmr_rate_at ?? now(), exp: now() + QUOTE_S };
       }
+      if (less !== null) return { pay, invoice: monero?.invoice ?? null, rate };
       if (su.stripe_link) pay.push({ method: 'stripe', url: `${su.stripe_link}${su.stripe_link.includes('?') ? '&' : '?'}client_reference_id=${inv.nonce}` });
       if (su.coin) pay.push({ method: 'coin', chain: su.coin.chain, addr: su.coin.addr });
       if (su.bank) pay.push({ method: 'transfer', iban: su.bank.iban.replace(/\s/g, ''), ...(su.bank.bic && { bic: su.bank.bic }) });
@@ -367,8 +425,20 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (!pay.length) fail('market_pay', 'no way to be paid is set up: market setup --stripe-link, --coin, --iban, or Monero through the keeper with a rate (PUT /api/market/pay xmr_rate)');
     return { pay, invoice: monero?.invoice ?? null, rate };
   }
-  async function issue(id, { dryRun = false, block = null, qty = null, again = false } = {}) {
-    const s0 = read(), d0 = dealOf(s0, id);
+  // vat: the seller's word on a buyer's VAT number that would remove the VAT (reverse charge): 'reverse' (checked in VIES,
+  // accepted) or 'charge' (invoiced with VAT); kept on the order. difference: after a payment to an expired quote, a new
+  // invoice whose Monero leg asks the rest at the rate now (the paid one replaced; both payments together pay the order).
+  async function issue(id, { dryRun = false, block = null, qty = null, again = false, vat = null, difference = false } = {}) {
+    if (vat !== null && vat !== 'reverse' && vat !== 'charge') fail('body', 'vat: "reverse" (the number checked in VIES, accepted) or "charge" (invoice with VAT)');
+    if (vat !== null && !dryRun) locked((s) => { const y = dealOf(s, id); if (y.role !== 'seller' || !y.vat_hold) fail('market_state', 'no VAT number waits for your word on this order'); y.vat_decision = { reverse: vat === 'reverse', id: y.vat_hold.id, at: now(), by: 'seller' }; delete y.vat_hold; bump(s, y); });
+    let s0 = read(), less = null;
+    if (difference) {
+      const d1 = dealOf(s0, id), r1 = d1.invoice ? s0.invoices[d1.invoice] : null;
+      if (d1.role !== 'seller' || !r1?.xmr?.late || r1.status !== 'issued') fail('market_state', 'the difference is asked of a payment to an expired price');
+      less = r1.xmr.received;
+      again = true;
+    }
+    const d0 = dealOf(s0, id);
     // A block (issueBlock): the same order, its one line for qty hours at the agreement's unit price.
     const d = block === null ? d0 : { ...d0, lines: [{ ...d0.lines[0], qty, total: String(BigInt(d0.lines[0].gross) * BigInt(qty)) }] };
     if (block !== null) d.total_gross = d.lines[0].total;
@@ -382,25 +452,37 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (d.state !== allowed && !dryRun && block === null && !again) fail('market_state', `${d.state}: an invoice goes at ${allowed}`);
     const t = now(), nonce = I.newNonce(), number = `INV-${String(s0.inv_seq + 1).padStart(6, '0')}`;
     const due = k === 'invoice_net' ? t + (d.ag?.body.settle.days ?? s0.settings.net_days ?? 14) * DAY : k === 'on_delivery' ? null : Math.min(d.deadline, t + 7 * DAY);
-    // Reverse charge (vatid.mjs): the seller in the EU with a VAT number, the buyer's valid and of another EU country: each
-    // line at its price less the VAT inside it, rate 0, the invoice marked so. Otherwise the gross price (one everywhere).
-    const rc = reverseCharge({ seller: su.country, sellerVat: su.vat_id, buyerVat: d.buyer?.vat_id });
+    // Reverse charge (vatid.mjs): the seller in the EU with a VAT number, the buyer's valid and of another EU country, and
+    // the seller's acceptance (a well-formed number proves nothing about who holds it: the seller checks it in VIES): each
+    // line at its price less the VAT inside it, rate 0, the invoice marked so. Without that word yet, held (vat_hold, the
+    // order's card asks it); a dry run shows it without VAT. Otherwise the gross price (one everywhere).
+    const rc0 = reverseCharge({ seller: su.country, sellerVat: su.vat_id, buyerVat: d.buyer?.vat_id }), dec = d0.vat_decision ?? null;
+    if (rc0 && !dec && !dryRun) {
+      const v = vatIdOf(d.buyer.vat_id), hold = { id: v.id, country: v.country, ...(v.format_only && { format_only: true }), at: now() };
+      const x = locked((s) => { const y = s.deals[id]; if (y.vat_hold?.id === hold.id) return null; y.vat_hold = hold; return bump(s, y); });
+      if (x) { line(x.peer, 'out', 'invoice', id, `Business buyer: ${hold.id}${hold.format_only ? ' (format only, not checked)' : ''}, check it in VIES and accept, or invoice with VAT`); changed(x); }
+      return { held: 'vat', vat_hold: read().deals[id].vat_hold };
+    }
+    const rc = rc0 && (dryRun ? dec?.reverse !== false : dec.reverse === true);
     const rcLines = rc ? d.lines.map((l) => { const r = BigInt(I.tenths(l.vat_rate)), unit = (2n * BigInt(l.gross) * 1000n + 1000n + r) / (2n * (1000n + r)); return { ...l, gross: String(unit), vat_rate: 0, total: String(unit * BigInt(l.qty)) }; }) : d.lines;
     const dp = rc ? { ...d, lines: rcLines, total_gross: String(rcLines.reduce((a, l) => a + BigInt(l.total), 0n)) } : d;
     const zero = dp.lines.every((l) => I.tenths(l.vat_rate) === 0);
     const draft = { id: number, nonce, due };
-    const { pay, invoice, rate } = await payMethods(dp, draft, dryRun);
+    const { pay, invoice, rate } = await payMethods(dp, draft, dryRun, less);
+    // The note: reverse charge (and the seller's acceptance of the number, on the invoice itself), no VAT, or the difference.
+    const rcNote = rc ? `Reverse charge: VAT to be accounted for by the buyer. Buyer's VAT number ${d.buyer.vat_id} accepted by the seller${vatIdOf(d.buyer.vat_id).format_only ? ' (format only, not checked here)' : ''}` : null;
+    const r1 = less !== null ? s0.invoices[d0.invoice] : null, diffNote = r1 ? `${r1.invoice.id} was paid ${xmrText(less)} XMR after its price expired; this invoice asks the rest in Monero` : null;
+    const note = [rcNote ?? (zero ? 'No VAT charged' : null), diffNote].filter(Boolean).join('. ') || undefined;
     const inv = I.buildInvoice({ id: number, order: d.id, nonce, iat: t, currency: d.currency, lines: dp.lines.map(({ entry, title, cat, unit, qty, gross, vat_rate, total }) => ({ entry, title, cat, unit, qty, gross, vat_rate, total })),
       seller: { name: su.name, country: su.country, currency: su.currency, ...(su.vat_id && { vat_id: su.vat_id }), ...(s0.settings.address && { address: s0.settings.address }), ...(s0.settings.contact && { contact: s0.settings.contact }) }, buyer: d.buyer, pay, due,
-      terms: I.termsOf(k, d.ag?.body.settle.days ?? s0.settings.net_days ?? 14), agreement: d.agreement, invoice, rate,
-      ...(zero && { note: rc || (d.buyer.vat_id && su.vat_id) ? 'Reverse charge: VAT to be accounted for by the buyer' : 'No VAT charged' }) });
+      terms: I.termsOf(k, d.ag?.body.settle.days ?? s0.settings.net_days ?? 14), agreement: d.agreement, invoice, rate, ...(note && { note }) });
     if (dryRun) return { dry_run: true, invoice: inv };
     const rec = locked((s) => {
       const x = dealOf(s, id);
       s.inv_seq += 1;
-      const r = bump(s, { key: nonce, role: 'seller', peer: x.peer, order: x.id, invoice: inv, status: 'issued', paid: null, at: t, ...(block !== null && { block }) });
+      const r = bump(s, { key: nonce, role: 'seller', peer: x.peer, order: x.id, invoice: inv, status: 'issued', paid: null, at: t, ...(block !== null && { block }), ...(rc && { vat: x.vat_decision }), ...(less !== null && { less, of: x.invoice }) });
       s.invoices[nonce] = r;
-      // The earlier quote: replaced (a payment to it still counts: the poll keeps it).
+      // The earlier quote: replaced (a payment to it within its quote still counts: the poll keeps the last REQUOTE_WATCH).
       if (again && x.invoice && s.invoices[x.invoice]) { s.invoices[x.invoice].status = 'replaced'; s.invoices[x.invoice].replaced_by = nonce; bump(s, s.invoices[x.invoice]); }
       x.invoice = nonce;
       if (A.canStep(x.settle, x.agreement !== null, x.state, 'invoiced')) A.step(x, 'invoiced', t);
@@ -420,51 +502,95 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   // marks it (Mark refunded). Up to what was paid; a session's default its unused minutes, pro rata. A Monero leg asks the
   // same share of the XMR paid; the network fee of a refund is the seller's. Nothing changes the order's state.
   const paidNow = (d) => { const c = A.chainOf(d.settle, d.agreement !== null), i = c.indexOf(d.state), k = c.indexOf(d.settle === 'escrow' ? 'funded' : 'paid'); return Boolean(d.paid) || (i >= 0 && k >= 0 && i >= k); };
+  // The refunds of an order, oldest first (each { invoice, status: asked | refunded, at, pay?, used_s?, seller_used_s?, … });
+  // an older file's one refund too. Asked and refunded together never pass what was paid.
+  const refundsOf = (d) => (Array.isArray(d?.refunds) ? d.refunds : d?.refund ? [d.refund] : []);
+  const refundedSum = (d) => refundsOf(d).filter((x) => x.status !== 'declined').reduce((a, x) => a + BigInt(x.invoice.total_gross), 0n);
+  const withRefund = (y, x) => { y.refunds = [...refundsOf(y), x]; delete y.refund; };
+  const lastRefundTo = (y, patch) => { const rs = refundsOf(y).map((x) => ({ ...x })); Object.assign(rs.at(-1), patch); y.refunds = rs; delete y.refund; };
+  // A Monero leg of a refund: the refund's share of the XMR the order was paid with, at the rate it was paid at (the paid
+  // invoice's Monero amount for its gross), rounded up; none when the order was not paid in Monero.
+  const xmrShare = (d, inv0, cents) => { const mo0 = inv0.pay.find((p) => p.method === 'monero'); return mo0 && d.paid?.method === 'monero' ? String((BigInt(mo0.amount) * BigInt(cents) + BigInt(inv0.total_gross) - 1n) / BigInt(inv0.total_gross)) : null; };
   async function refund(id, { amount, used_s: usedS, pay } = {}) {
     const s0 = read(), d = dealOf(s0, id), r = d.invoice ? s0.invoices[d.invoice] : null;
     if (d.role !== 'buyer' || !r || !paidNow(d)) fail('market_state', 'a refund is asked by the buyer of a paid order');
-    if (d.refund && d.refund.status !== 'refunded') fail('market_state', 'a refund is open already');
-    const inv0 = r.invoice, total = BigInt(inv0.total_gross), dv = d.ag?.body.deliverable;
-    const cents = amount !== undefined ? String(amount) : dv?.kind === 'session' || dv?.kind === 'stream' ? unusedRefund(inv0.total_gross, dv.minutes, usedS ?? 0) : inv0.total_gross;
-    if (!/^[1-9][0-9]{0,13}$/.test(cents) || BigInt(cents) > total) fail('body', `amount: cents, 1 to ${inv0.total_gross} (what was paid)`);
+    if (refundsOf(d).some((x) => x.status === 'asked')) fail('market_state', 'a refund is open already');
+    if (usedS !== undefined && (!Number.isSafeInteger(usedS) || usedS < 0)) fail('body', 'used_s: the seconds held, a whole number');
+    const inv0 = r.invoice, total = BigInt(inv0.total_gross), dv = d.ag?.body.deliverable, left = total - refundedSum(d), sess = dv?.kind === 'session' || dv?.kind === 'stream';
+    if (left <= 0n) fail('market_state', `refunded in full already (${inv0.total_gross})`);
+    const unused = sess ? unusedRefund(inv0.total_gross, dv.minutes, usedS ?? 0) : null;
+    const cents = amount !== undefined ? String(amount) : String(unused !== null && BigInt(unused) < left ? BigInt(unused) : left);
+    if (!/^[1-9][0-9]{0,13}$/.test(cents) || BigInt(cents) > left) fail('body', `amount: cents, 1 to ${left} (what was paid${left < total ? ', less the refunds before' : ''})`);
     if (!Array.isArray(pay) || pay.length === 0 || pay.length > 2) fail('body', 'pay: where the seller pays it: [{ method: "monero", addr }] and/or [{ method: "transfer", iban, bic? }]');
-    const mo0 = inv0.pay.find((p) => p.method === 'monero');
+    const xmr = xmrShare(d, inv0, cents);
     const legs = pay.map((p) => {
       if (isObj(p) && p.method === 'monero' && typeof p.addr === 'string') {
-        if (!mo0) fail('body', 'pay: Monero only when the order was invoiced in Monero');
-        return { method: 'monero', addr: p.addr, amount: String((BigInt(mo0.amount) * BigInt(cents) + total - 1n) / total) };
+        if (xmr === null) fail('body', 'pay: Monero only when the order was paid in Monero');
+        return { method: 'monero', addr: p.addr, amount: xmr };
       }
       if (isObj(p) && p.method === 'transfer' && typeof p.iban === 'string') return { method: 'transfer', iban: p.iban.replace(/\s/g, '').toUpperCase(), ...(typeof p.bic === 'string' && p.bic && { bic: p.bic.toUpperCase() }) };
       return fail('body', 'pay: { method: "monero", addr } or { method: "transfer", iban, bic? }');
     });
     const l0 = inv0.lines[0], t = now();
     const inv = I.buildInvoice({ id: `INV-${String(s0.inv_seq + 1).padStart(6, '0')}`, order: d.id, iat: t, currency: inv0.currency,
-      lines: [{ entry: l0.entry, title: oneLine(`Refund: ${l0.title}`, 200), cat: l0.cat, unit: l0.unit, qty: 1, gross: cents, vat_rate: l0.vat_rate, total: cents }],
+      // A request, not a tax invoice (no VAT split out: a private buyer charges none): the seller's credit note is the document.
+      lines: [{ entry: l0.entry, title: oneLine(`Refund: ${l0.title}`, 200), cat: l0.cat, unit: l0.unit, qty: 1, gross: cents, vat_rate: 0, total: cents }],
       seller: { name: oneLine(d.buyer?.name || inv0.buyer?.name || 'Buyer', 120), country: d.buyer?.country ?? inv0.buyer?.country ?? inv0.seller.country, ...(d.buyer?.vat_id && { vat_id: d.buyer.vat_id }) },
       buyer: { name: inv0.seller.name, ...(inv0.seller.vat_id && { vat_id: inv0.seller.vat_id }), country: inv0.seller.country }, pay: legs, due: t + 14 * DAY,
-      terms: 'Refund, payable on receipt', note: `Refund of ${inv0.id}${(dv?.kind === 'session' || dv?.kind === 'stream') && amount === undefined ? `: ${Math.max(0, dv.minutes * 60 - (usedS ?? 0))} s unused of ${dv.minutes * 60} s` : ''}` });
-    const x = locked((s) => { s.inv_seq += 1; const y = s.deals[id]; y.refund = { invoice: inv, status: 'asked', at: t }; return bump(s, y); });
-    await send(x.peer, { typ: 'refund', id, invoice: inv }, ORDER_LABEL);
+      terms: 'Refund request, payable on receipt', note: `Refund request for ${inv0.id}, not a tax invoice: the seller's credit note is${sess && (amount === undefined || usedS !== undefined) ? `: ${Math.max(0, dv.minutes * 60 - (usedS ?? 0))} s unused of ${dv.minutes * 60} s` : ''}` });
+    // used_s: the buyer's count of a session's seconds, sent beside the invoice (the seller's card shows its own beside it).
+    const x = locked((s) => { s.inv_seq += 1; const y = s.deals[id]; withRefund(y, { invoice: inv, status: 'asked', at: t, ...(sess && usedS !== undefined && { used_s: usedS }) }); return bump(s, y); });
+    await send(x.peer, { typ: 'refund', id, invoice: inv, ...(sess && usedS !== undefined && { used_s: usedS }) }, ORDER_LABEL);
     line(x.peer, 'out', 'refund', id, `Refund asked: ${money(cents, inv.currency)}`);
     changed(x);
     return view(id);
   }
+  // The seller's side: the buyer's invoice checked against the order (its total with the refunds before at most what was
+  // paid); its Monero leg recomputed here (xmrShare: the buyer's figure is never taken), dropped when the order was not
+  // paid in Monero; a session's two counts kept (the buyer's used_s, this side's from the session engine, usedOf).
   async function onRefund(m, o) {
     const s0 = read(), d = s0.deals[o.id], r = d?.invoice ? s0.invoices[d.invoice] : null;
-    if (!d || d.role !== 'seller' || d.peer !== m.from || !r || !paidNow(d) || (d.refund && d.refund.status !== 'refunded')) return;
+    if (!d || d.role !== 'seller' || d.peer !== m.from || !r || !paidNow(d) || refundsOf(d).some((x) => x.status === 'asked')) return;
     try { I.checkInvoice(o.invoice); } catch (e) { emit({ type: 'market_dropped', check: 'market_invoice', detail: e.message }); return; }
-    if (o.invoice.order !== d.id || o.invoice.currency !== r.invoice.currency || BigInt(o.invoice.total_gross) > BigInt(r.invoice.total_gross)) return;
-    const x = locked((s) => { const y = s.deals[o.id]; y.refund = { invoice: o.invoice, status: 'asked', at: now() }; return bump(s, y); });
+    if (o.invoice.order !== d.id || o.invoice.currency !== r.invoice.currency || BigInt(o.invoice.total_gross) + refundedSum(d) > BigInt(r.invoice.total_gross)) return;
+    const xmr = xmrShare(d, r.invoice, o.invoice.total_gross);
+    const pay = o.invoice.pay.flatMap((p) => (p.method !== 'monero' ? [p] : xmr === null ? [] : [{ ...p, amount: xmr }]));
+    const dv = d.ag?.body.deliverable, sess = dv?.kind === 'session' || dv?.kind === 'stream';
+    let mine = null;
+    if (sess && usedOf) { try { const u = usedOf(d.id); mine = Number.isSafeInteger(u) ? u : null; } catch {} }
+    const x = locked((s) => { const y = s.deals[o.id]; withRefund(y, { invoice: o.invoice, pay, status: 'asked', at: now(), ...(sess && Number.isSafeInteger(o.used_s) && o.used_s >= 0 && { used_s: o.used_s }), ...(mine !== null && { seller_used_s: mine }) }); return bump(s, y); });
     line(m.from, 'in', 'refund', o.id, `Refund asked: ${money(o.invoice.total_gross, o.invoice.currency)}`);
     changed(x);
   }
   async function refunded(id, { method, ref } = {}) {
     const d0 = dealOf(read(), id);
-    if (d0.role !== 'seller' || d0.refund?.status !== 'asked') fail('market_state', 'only an asked refund of yours is marked refunded');
+    if (d0.role !== 'seller' || refundsOf(d0).at(-1)?.status !== 'asked') fail('market_state', 'only an asked refund of yours is marked refunded');
     if (typeof method !== 'string' || !/^[a-z_]{2,20}$/.test(method) || typeof ref !== 'string' || ref.trim() === '' || ref.length > 200) fail('body', '{ method, ref }: how it was paid and its reference');
-    const x = locked((s) => { const y = s.deals[id]; y.refund = { ...y.refund, status: 'refunded', method, ref: ref.trim(), refunded_at: now() }; return bump(s, y); });
-    await send(x.peer, { typ: 'status', id, state: 'refunded', method, ref: ref.trim() }, ORDER_LABEL);
-    line(x.peer, 'out', 'refund', id, `Refunded · ${method} ${oneLine(ref, 60)}`);
+    // The credit note against the order's paid invoice (invoice.mjs buildCreditNote): its own sequence, kept with the
+    // refund, sent to the buyer, and the accounting webhook's credit_note.issued.
+    const x = locked((s) => {
+      const y = s.deals[id], r = s.invoices[y.invoice], last = refundsOf(y).at(-1);
+      s.cn_seq = (s.cn_seq ?? 0) + 1;
+      const cn = I.buildCreditNote({ id: `CN-${String(s.cn_seq).padStart(6, '0')}`, of: r.invoice, cents: last.invoice.total_gross, iat: now(), refund: { method, ref: ref.trim() } });
+      lastRefundTo(y, { status: 'refunded', method, ref: ref.trim(), refunded_at: now(), credit_note: cn });
+      notify(s, 'credit_note.issued', cn);
+      return bump(s, y);
+    });
+    const cn = refundsOf(x).at(-1).credit_note;
+    await send(x.peer, { typ: 'status', id, state: 'refunded', method, ref: ref.trim(), credit_note: cn }, ORDER_LABEL);
+    line(x.peer, 'out', 'refund', id, `Refunded · ${method} ${oneLine(ref, 60)} · credit note ${cn.id}`);
+    changed(x);
+    void deliverHooks();
+    return view(id);
+  }
+  /** The seller declines a refund asked (a short reason, sent): the request closed at both sides, nothing paid. */
+  async function declineRefund(id, { why } = {}) {
+    const d0 = dealOf(read(), id);
+    if (d0.role !== 'seller' || refundsOf(d0).at(-1)?.status !== 'asked') fail('market_state', 'only an asked refund of yours is declined');
+    if (typeof why !== 'string' || why.trim() === '' || why.length > 200) fail('body', 'why: the reason, 1 to 200 characters');
+    const x = locked((s) => { const y = s.deals[id]; lastRefundTo(y, { status: 'declined', why: oneLine(why.trim(), 200), declined_at: now() }); return bump(s, y); });
+    await send(x.peer, { typ: 'status', id, state: 'refund_declined', why: oneLine(why.trim(), 200) }, ORDER_LABEL);
+    line(x.peer, 'out', 'refund', id, `Refund declined: ${oneLine(why, 120)}`);
     changed(x);
     return view(id);
   }
@@ -495,9 +621,13 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   // ---- a new price (design/video-sale.md §3): the buyer asks once the quote's 15 minutes ran out; the seller's engine
   // issues the order's invoice again at its rate now (a new nonce, subaddress and number), the earlier one replaced.
   const quoteOver = (inv) => Boolean(inv?.rate) && now() >= inv.rate.exp;
+  // An order paid by any of its invoices gets no new price; nor one past REQUOTE_MAX of them (both sides check).
+  const anyPaid = (s, d) => paidNow(d) || Object.values(s.invoices).some((v) => v.order === d.id && v.status === 'paid');
+  const requotes = (s, d) => Object.values(s.invoices).filter((v) => v.order === d.id && v.role === d.role && v.status === 'replaced' && v.block === undefined).length;
   async function requote(id) {
     const s0 = read(), d = dealOf(s0, id), r = d.invoice ? s0.invoices[d.invoice] : null;
-    if (d.role !== 'buyer' || !r || r.status !== 'issued') fail('market_state', 'only an unpaid invoice of yours gets a new price');
+    if (d.role !== 'buyer' || !r || r.status !== 'issued' || anyPaid(s0, d)) fail('market_state', 'only an unpaid invoice of yours gets a new price');
+    if (requotes(s0, d) >= REQUOTE_MAX) fail('market_state', `at most ${REQUOTE_MAX} new prices an order: pay another way, or order again`);
     if (!quoteOver(r.invoice)) fail('market_state', `the price holds until ${new Date(r.invoice.rate?.exp * 1000 || 0).toISOString()}: pay it, or wait`);
     await send(d.peer, { typ: 'requote', id }, ORDER_LABEL);
     line(d.peer, 'out', 'invoice', id, 'New price asked');
@@ -505,24 +635,39 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   }
   async function onRequote(m, o) {
     const s0 = read(), d = s0.deals[o.id], r = d?.invoice ? s0.invoices[d.invoice] : null;
-    if (!d || d.role !== 'seller' || d.peer !== m.from || !r || r.status !== 'issued' || !quoteOver(r.invoice)) return;
+    if (!d || d.role !== 'seller' || d.peer !== m.from || !r || r.status !== 'issued' || !quoteOver(r.invoice) || anyPaid(s0, d) || r.xmr || requotes(s0, d) >= REQUOTE_MAX) return;
     if (A.ENDED.has(d.state) || d.state === 'refused') return;
     await issue(d.id, { again: true });
   }
 
   // ---- paid: the seller marks it (Mark paid, a proof checked, a webhook, a poll); a signed receipt goes to the buyer
+  // The same order's other invoices (of the same hour block, or none): when one is paid, the rest are void ("Replaced").
+  const siblings = (s, r) => Object.values(s.invoices).filter((v) => v.order === r.order && v.key !== r.key && v.role === r.role && (v.block ?? null) === (r.block ?? null));
+  const voidSiblings = (s, r) => { for (const v of siblings(s, r)) if (v.status === 'issued' || v.status === 'replaced') { v.status = 'replaced'; v.replaced_by ??= r.key; bump(s, v); } };
   async function markPaid(key, { method, ref, by, card = null }) {
     const s0 = read(), r0 = s0.invoices[key];
     if (!r0 || r0.role !== 'seller') fail('market_invoice_unknown', 'no invoice of yours by that id');
     if (r0.status === 'paid') return r0;
     const who = me(), d0 = s0.deals[r0.order];
+    // A payment to an invoice of an order another invoice paid already (a replaced quote, a second card payment): kept on it
+    // as paid twice, the order unchanged, said once: the seller pays it back.
+    const twin = siblings(s0, r0).find((v) => v.status === 'paid');
+    if (twin) {
+      if (r0.twice) return r0;
+      const x = locked((s) => { const r = s.invoices[key]; r.twice = { method, ref, at: now(), by, paid_by: twin.key }; bump(s, r); return s.deals[r.order] ? bump(s, s.deals[r.order]) : null; });
+      line(r0.peer, 'out', 'invoice', r0.order, `Paid twice: ${r0.invoice.id} (replaced by ${twin.invoice.id}, paid) · ${method} ${oneLine(ref, 60)} · pay it back`);
+      if (x) changed(x);
+      return read().invoices[key];
+    }
     const rb = A.receiptBody({ did: who.original, order: r0.order, invoice: r0.invoice.id, agreement: d0?.agreement ?? null, method, ref, total_gross: r0.invoice.total_gross, currency: r0.invoice.currency, iat: now() });
     const receipt = A.signed(who.id, rb);
     const d = locked((s) => {
       const r = s.invoices[key], x = s.deals[r.order];
-      r.status = 'paid'; r.paid = { method, ref, at: now(), by, ...(card && { card }) }; bump(s, r);
+      r.status = 'paid'; r.paid = { method, ref, at: now(), by, ...(card && { card }) }; delete r.replaced_by; bump(s, r);
+      voidSiblings(s, r);
       notify(s, 'invoice.paid', { ...r.invoice, paid: r.paid });
       if (!x) return null;
+      if (r.block === undefined) x.invoice = key;
       x.paid = { method, ref, at: now(), receipt };
       if (A.canStep(x.settle, x.agreement !== null, x.state, 'paid')) A.step(x, 'paid', now());
       if (x.state === 'paid' && (x.settle === 'on_delivery' || x.settle === 'invoice_net')) A.step(x, 'done', now());
@@ -558,16 +703,42 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   async function onClaim(m, o) {
     const s0 = read(), r = s0.invoices[o.invoice];
     if (!r || r.role !== 'seller' || r.peer !== m.from || r.status === 'paid') return;
-    const c = { method: oneLine(o.method, 20), ref: oneLine(o.ref, 200), at: now(), ...(typeof o.proof === 'string' && { proof: o.proof.slice(0, 4000) }) };
+    const c = { method: oneLine(o.method, 20), ref: oneLine(o.ref, 200), at: now(), invoice: r.key, ...(typeof o.proof === 'string' && { proof: o.proof.slice(0, 4000) }) };
     locked((s) => { const d = s.deals[r.order]; if (d) { d.claim = c; bump(s, d); } });
     line(m.from, 'in', 'invoice', r.order, `They paid by ${c.method}: ${c.ref}`);
-    const mo = r.invoice.pay.find((p) => p.method === 'monero');
-    if (c.method === 'monero' && mo && providers.monero?.check) {
-      try {
-        const v = await providers.monero.check({ addr: mo.addr, txid: c.ref, proof: c.proof ?? null, message: r.invoice.nonce });
-        if (v?.good && BigInt(v.received ?? '0') >= BigInt(mo.amount)) await markPaid(r.key, { method: 'monero', ref: c.ref, by: 'proof' });
-      } catch (e) { emit({ type: 'deal_check_failed', id: r.order, detail: e.message }); }
-    }
+    if (c.method === 'monero' && c.proof) await proofCheck(r.key);
+  }
+  /** A Monero claim's tx proof (check_tx_proof): counted as xmrSeen says; the poll asks again until it counts. */
+  async function proofCheck(key) {
+    const s = read(), r = s.invoices[key], d = r ? s.deals[r.order] : null, c = d?.claim, mo = r?.invoice.pay.find((p) => p.method === 'monero');
+    if (!r || !mo || !providers.monero?.check || c?.method !== 'monero' || !c.proof || c.invoice !== key) return;
+    try {
+      const v = await providers.monero.check({ addr: mo.addr, txid: c.ref, proof: c.proof, message: r.invoice.nonce });
+      if (v?.good) await xmrSeen(key, { ...v, txid: c.ref }, c.at, 'proof');
+    } catch (e) { emit({ type: 'deal_check_failed', id: r.order, detail: e.message }); }
+  }
+  /**
+   * A Monero payment seen at an invoice's subaddress (the keeper's poll, or a claim's proof; first: when the buyer said it
+   * paid): paid once XMR_CONFIRMATIONS of it count (xmrOf) and it was seen within the quote and QUOTE_GRACE_S; until then
+   * kept on the invoice's record as xmr { txid, received, counted, confirmations, seen_at, late?, short? } for the card
+   * ("Seen, waiting for confirmations (n/10)"). Seen later: late, short (at the rate now, what is missing): the seller's
+   * word (Mark paid, or the difference asked).
+   */
+  async function xmrSeen(key, v, first, by) {
+    const s = read(), r = s.invoices[key], mo = r?.invoice.pay.find((p) => p.method === 'monero');
+    if (!r || !mo || r.status === 'paid' || r.twice) return;
+    const x = xmrOf(v);
+    if (x.received === 0n) return;
+    const t = now(), seenAt = Math.min(r.xmr?.seen_at ?? t, Number.isSafeInteger(first) ? first : t, x.at ?? t), exp = r.invoice.rate?.exp;
+    const late = Number.isSafeInteger(exp) && seenAt > exp + QUOTE_GRACE_S;
+    if (!late && x.counted >= BigInt(mo.amount)) { await markPaid(key, { method: 'monero', ref: String(x.txid ?? 'monero'), by }); return; }
+    const rate = s.settings.xmr_rate, want = late && rate ? (BigInt(r.invoice.total_gross) * 10n ** 12n + BigInt(rate) - 1n) / BigInt(rate) : null;
+    const xmr = { txid: x.txid, received: String(x.received), counted: String(x.counted), confirmations: x.confirmations, seen_at: seenAt, ...(late && { late: true, short: want === null ? null : String(want > x.received ? want - x.received : 0n) }) };
+    if (JSON.stringify(xmr) === JSON.stringify(r.xmr)) return;
+    const said = r.xmr ? (late && !r.xmr.late) : true;
+    const d = locked((s1) => { const y = s1.invoices[key]; y.xmr = xmr; bump(s1, y); return s1.deals[y.order] ? bump(s1, s1.deals[y.order]) : null; });
+    if (said) line(r.peer, 'out', 'invoice', r.order, late ? `Paid to an expired price${xmr.short && xmr.short !== '0' ? `: short by ${xmrText(xmr.short)} XMR` : ''}` : `Seen, waiting for confirmations (${Math.min(x.confirmations, XMR_CONFIRMATIONS)}/${XMR_CONFIRMATIONS})`);
+    if (d) changed(d);
   }
 
   // ---- signing (the buyer), and what follows (the seller)
@@ -746,13 +917,18 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
       case 'paid': {
         let rb;
         try { rb = A.checkReceipt(o.receipt, m.from, at); } catch { return; }
+        // The receipt names this order, and one of its invoices with that invoice's amount and currency: else not ours.
+        const r0 = Object.values(s0.invoices).find((v) => v.order === d.id && v.role === 'buyer' && v.invoice.id === rb.invoice);
+        if (!r0 || rb.order !== d.id || rb.total_gross !== r0.invoice.total_gross || rb.currency !== r0.invoice.currency) { emit({ type: 'market_dropped', check: 'market_receipt', detail: `a receipt for ${String(rb.invoice)} does not match order ${d.id}` }); return; }
         const x = locked((s) => {
-          const y = s.deals[o.id];
+          const y = s.deals[o.id], r = s.invoices[r0.key];
           y.paid = { method: rb.method, ref: rb.ref, at, receipt: o.receipt };
           if (A.canStep(y.settle, y.agreement !== null, y.state, 'paid')) A.step(y, 'paid', at);
           if (y.state === 'paid' && (y.settle === 'on_delivery' || y.settle === 'invoice_net')) A.step(y, 'done', at);
-          const r = Object.values(s.invoices).find((v) => v.order === y.id && v.invoice.id === rb.invoice) ?? (y.invoice && s.invoices[y.invoice]);
-          if (r) { r.status = 'paid'; r.paid = { method: rb.method, ref: rb.ref, at, by: 'seller' }; bump(s, r); notify(s, 'invoice.paid', { ...r.invoice, paid: r.paid }); }
+          r.status = 'paid'; r.paid = { method: rb.method, ref: rb.ref, at, by: 'seller' }; delete r.replaced_by; bump(s, r); notify(s, 'invoice.paid', { ...r.invoice, paid: r.paid });
+          // The order's other open invoices (a newer quote, an older one): void, "Replaced"; the paid one is the order's.
+          voidSiblings(s, r);
+          if (r.block === undefined) y.invoice = r.key;
           return bump(s, y);
         });
         line(m.from, 'in', 'invoice', o.id, `Paid · confirmed by ${nameOf(m.from) ?? 'the seller'}`);
@@ -796,9 +972,14 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
         break;
       }
       case 'refunded':
-        if (d.refund?.status !== 'asked') return;
-        locked((s) => { const y = s.deals[o.id]; y.refund = { ...y.refund, status: 'refunded', method: oneLine(o.method, 20), ref: oneLine(o.ref, 200), refunded_at: at }; bump(s, y); });
+        if (refundsOf(d).at(-1)?.status !== 'asked') return;
+        locked((s) => { const y = s.deals[o.id]; lastRefundTo(y, { status: 'refunded', method: oneLine(o.method, 20), ref: oneLine(o.ref, 200), refunded_at: at, ...(isObj(o.credit_note) && o.credit_note.v === I.CREDIT_V && /^CN-[0-9]{6,9}$/.test(String(o.credit_note.id)) && o.credit_note.order === o.id && { credit_note: o.credit_note }) }); bump(s, y); });
         line(m.from, 'in', 'refund', o.id, `Refunded · ${oneLine(o.method, 20)} ${oneLine(o.ref, 60)}`);
+        break;
+      case 'refund_declined':
+        if (refundsOf(d).at(-1)?.status !== 'asked') return;
+        locked((s) => { const y = s.deals[o.id]; lastRefundTo(y, { status: 'declined', why: oneLine(o.why, 200), declined_at: at }); bump(s, y); });
+        line(m.from, 'in', 'refund', o.id, `Refund declined: ${oneLine(o.why, 120)}`);
         break;
       case 'funded': case 'disputed': case 'done': {
         const x = locked((s) => { const y = s.deals[o.id]; if (A.canStep(y.settle, y.agreement !== null, y.state, o.state)) A.step(y, o.state, at); if (y.escrow) y.escrow.status = o.state; return bump(s, y); });
@@ -863,6 +1044,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (p === null || !(d.paid || (i >= 0 && k >= 0 && i >= k))) return 'not paid';
     if (now() - p > AGAIN_S) return 'more than 30 days after payment';
     if (d.state === 'missed' || d.state === 'disputed') return d.state;
+    if (refundsOf(d).some((x) => x.status !== 'declined')) return 'a refund was asked';
     return null;
   };
   async function again(id) {
@@ -876,7 +1058,8 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   async function onAgain(m, o) {
     const d = read().deals[o.id];
     if (!d || d.role !== 'seller' || d.peer !== m.from) return;
-    const why = againWhy(d), bytes = why ? null : market.asset(d.ag.body.deliverable.sha256);
+    const why = againWhy(d) ?? ((d.agains ?? []).filter((x) => x.at > now() - DAY).length >= AGAIN_PER_DAY ? `at most ${AGAIN_PER_DAY} a day: ask again tomorrow` : null);
+    const bytes = why ? null : market.asset(d.ag.body.deliverable.sha256);
     if (why || !bytes) { await send(d.peer, { typ: 'status', id: d.id, state: 'again', refused: why ?? 'the file is no longer on the seller\'s device' }, ORDER_LABEL); return; }
     const sl = V.seal(bytes), name = `${digitalName(d)}${V.SEALED_EXT}`;
     if (sl.sealed.length > V.FILE_LANE_MAX) { if (!sendBig) { await send(d.peer, { typ: 'status', id: d.id, state: 'again', refused: 'over 8 MiB and no transfer here' }, ORDER_LABEL); return; } await sendBig(d.peer, { bytes: sl.sealed, name }); } else await carrier.sendFile(d.peer, { bytes: sl.sealed, name });
@@ -921,7 +1104,9 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const s0 = read(), d = s0.deals[id];
     if (!d || d.role !== 'buyer' || !d.agreement || !A.canStep(d.settle, true, d.state, 'missed')) return;
     const who = me(), proof = d.paid?.receipt ?? (d.claim ? { method: d.claim.method, ref: d.claim.ref, ...(d.claim.proof && { tx_proof: d.claim.proof }) } : d.escrow ? { method: 'escrow', provider: d.escrow.provider, tx: d.escrow.tx } : null);
-    const fact = proof ? A.signed(who.id, A.missedBody({ did: who.original, agreement: d.agreement, proof, iat: now() })) : null;
+    // Missed is a paid order's (§7): with nothing paid (an invoice_net file before its invoice) nothing is recorded or sent.
+    if (!proof) { if (why === 'mismatch') line(d.peer, 'in', 'delivery', id, 'The file does not match the agreement: do not pay for it'); return; }
+    const fact = A.signed(who.id, A.missedBody({ did: who.original, agreement: d.agreement, proof, iat: now() }));
     const x = locked((s) => { const y = s.deals[id]; A.step(y, 'missed', now()); y.fact = fact; y.missed_why = why; notify(s, 'delivery.missed', { ...summary(y), why }); return bump(s, y); });
     if (fact) await send(x.peer, { id, fact }, FACT_LABEL);
     line(x.peer, 'in', 'delivery', id, why === 'session' ? 'Not held within its window · recorded' : why === 'mismatch' ? 'The file does not match the agreement · recorded' : why === 'link' ? 'The link did not come up within 24 hours · recorded' : 'Not delivered by the deadline · recorded');
@@ -1026,8 +1211,10 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (!isObj(o) || !(type === 'checkout.session.async_payment_succeeded' || (type === 'checkout.session.completed' && o.payment_status === 'paid'))) return false;
     const s = read(), r = s.invoices[o.client_reference_id];
     if (!r || r.role !== 'seller' || r.status === 'paid' || !r.invoice.pay.some((p) => p.method === 'stripe')) return false;
-    // The amount Stripe took, in its smallest unit (cents for EUR), against the gross: a link of another price does not pay this.
-    if (Number.isSafeInteger(o.amount_total) && String(o.currency ?? '').toUpperCase() === r.invoice.currency && BigInt(o.amount_total) < BigInt(r.invoice.total_gross)) return false;
+    // The amount Stripe took, in its smallest unit (cents for EUR), against the gross: a link of another price, another
+    // currency, or a session that names no amount does not pay this (both must match; a mismatch waits for Mark paid).
+    const took = stripeCents(o.amount_total, r.invoice.currency);
+    if (took === null || String(o.currency ?? '').toUpperCase() !== r.invoice.currency || took < BigInt(r.invoice.total_gross)) return false;
     // The card (BG-18 on the UBL): from the session where it came expanded (the poll asks so), else asked of Stripe by its
     // payment_intent with the key (a webhook's session names it only); unknown: left out.
     let card = cardOf(o);
@@ -1090,14 +1277,18 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
         emit({ type: 'deal_rate', cents });
       } catch (e) { emit({ type: 'deal_poll_failed', provider: 'rate', detail: e.message }); }
     }
-    // Monero: an unpaid invoice's subaddress, as the keeper sees it (the --tx-notify path), every minute; a replaced quote
-    // too (a payment sent to it before the new price still pays the order).
-    if (providers.monero?.seen && t - (s0.polled.monero ?? 0) >= MONERO_POLL_S) {
+    // Monero: an unpaid invoice's subaddress, as the keeper sees it (the --tx-notify path), every minute; the last
+    // REQUOTE_WATCH replaced quotes of an unpaid order too (a payment sent within its quote still pays the order; xmrSeen
+    // counts it at XMR_CONFIRMATIONS). A claim's tx proof asked again while it waits for its confirmations.
+    if ((providers.monero?.seen || providers.monero?.check) && t - (s0.polled.monero ?? 0) >= MONERO_POLL_S) {
       locked((s) => { s.polled.monero = t; });
-      for (const r of Object.values(s0.invoices)) {
-        const mo = r.role === 'seller' && (r.status === 'issued' || (r.status === 'replaced' && s0.deals[r.order]?.invoice && s0.invoices[s0.deals[r.order].invoice]?.status !== 'paid')) && r.invoice.pay.find((p) => p.method === 'monero');
-        if (!mo) continue;
-        try { const v = await providers.monero.seen({ addr: mo.addr, amount: mo.amount }); if (v?.good && BigInt(v.received ?? '0') >= BigInt(mo.amount)) await markPaid(r.key, { method: 'monero', ref: String(v.txid ?? 'monero'), by: 'keeper' }); } catch {}
+      for (const r of moneroWatch(s0)) {
+        const mo = r.invoice.pay.find((p) => p.method === 'monero'), c = s0.deals[r.order]?.claim;
+        try {
+          const v = providers.monero.seen ? await providers.monero.seen({ addr: mo.addr, amount: mo.amount }) : null;
+          if (v?.good) await xmrSeen(r.key, v, c?.invoice === r.key ? c.at : null, 'keeper');
+          else if (c?.invoice === r.key && c.proof) await proofCheck(r.key);
+        } catch {}
       }
     }
     // Escrow: the provider's state of each open transaction, every 60 s (no webhook needed).
@@ -1144,15 +1335,30 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     await deliverHooks();
   }
 
+  /** The seller's invoices the Monero poll watches: issued ones, and the last REQUOTE_WATCH replaced quotes of an unpaid order. */
+  function moneroWatch(s) {
+    const mo = (r) => r.role === 'seller' && !r.twice && r.invoice.pay.some((p) => p.method === 'monero');
+    const out = Object.values(s.invoices).filter((r) => mo(r) && r.status === 'issued');
+    for (const d of Object.values(s.deals)) {
+      if (d.role !== 'seller' || anyPaid(s, d)) continue;
+      out.push(...Object.values(s.invoices).filter((r) => r.order === d.id && mo(r) && r.status === 'replaced' && r.block === undefined).sort((a, b) => b.at - a.at).slice(0, REQUOTE_WATCH));
+    }
+    return out;
+  }
   // ---- reads
   const summary = (d) => ({ id: d.id, role: d.role, peer: d.peer, settle: d.settle, state: d.state, total_gross: d.total_gross, currency: d.currency, agreement: d.agreement, invoice: d.invoice, deadline: d.deadline, seq: d.seq });
   function view(id) {
     const s = read(), d = dealOf(s, id), r = d.invoice ? s.invoices[d.invoice] : null;
-    const { release: rel, ...rest } = d;
+    const { release: rel, refund: _r, ...rest } = d, refunds = refundsOf(d);
+    // refund: the newest (refunds: all, oldest first); refund_left: what may still be asked (what was paid less them).
     return { ...rest, again: d.again ? { ...d.again, key: undefined } : null, release: rel ? { ...rel, key: d.role === 'seller' ? rel.key : undefined } : null, name: nameOf(d.peer), chain: A.chainOf(d.settle, d.agreement !== null), gate: A.gateOf(d),
-      invoice_doc: r ? { ...r.invoice, status: r.status, paid: r.paid } : null, overdue: Boolean(s.overdue[d.peer]),
+      refund: refunds.at(-1) ?? null, refunds, refund_left: r && paidNow(d) ? String(BigInt(r.invoice.total_gross) - refundedSum(d) > 0n ? BigInt(r.invoice.total_gross) - refundedSum(d) : 0n) : null,
+      // xmr: a Monero payment seen and not yet counted (the seller's); twice: paid again after another invoice paid the order.
+      invoice_doc: r ? { ...r.invoice, status: r.status, paid: r.paid, ...(r.xmr && { xmr: r.xmr }), ...(r.twice && { twice: r.twice }), ...(r.vat && { vat: r.vat }) } : null, overdue: Boolean(s.overdue[d.peer]),
       // A video file's locked copy (the buyer): here once its bytes came; Download again open while againWhy says nothing.
-      ...(d.copy && { copy: { ...d.copy, here: Boolean(s.files?.[d.copy.sealed_sha256]) } }), ...(d.role === 'buyer' && d.ag?.body.deliverable.sha256 && { again_until: againWhy(d) === null ? paidAtOf(d) + AGAIN_S : null }) };
+      ...(d.copy && { copy: { ...d.copy, here: Boolean(s.files?.[d.copy.sealed_sha256]) } }),
+      // A live stream's seat: paid, held until (unpaid), or lapsed (unpaid past SEAT_HOLD_S: no seat kept; paying may find it full).
+      ...(d.ag?.body.deliverable.kind === 'stream' && { seat: seatOf(d, now()), seat_until: holdSince(d) + SEAT_HOLD_S }), ...(d.role === 'buyer' && d.ag?.body.deliverable.sha256 && { again_until: againWhy(d) === null ? paidAtOf(d) + AGAIN_S : null }) };
   }
   const since = (n) => (x) => (x.seq ?? 0) > (Number.isSafeInteger(n) ? n : 0);
   function orders({ since: n = 0, peer } = {}) {
@@ -1161,7 +1367,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   }
   function invoices({ since: n = 0 } = {}) {
     const s = read();
-    return { invoices: Object.values(s.invoices).filter(since(n)).sort((a, b) => a.seq - b.seq).map((r) => ({ ...r.invoice, role: r.role, peer: r.peer, status: r.status, paid: r.paid, seq: r.seq })), seq: s.seq };
+    return { invoices: Object.values(s.invoices).filter(since(n)).sort((a, b) => a.seq - b.seq).map((r) => ({ ...r.invoice, role: r.role, peer: r.peer, status: r.status, paid: r.paid, ...(r.replaced_by && { replaced_by: s.invoices[r.replaced_by]?.invoice.id ?? null }), ...(r.xmr && { xmr: r.xmr }), ...(r.twice && { twice: r.twice }), seq: r.seq })), seq: s.seq };
   }
   function agreements({ since: n = 0 } = {}) {
     const s = read();
@@ -1238,8 +1444,8 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     return issue(d.id, { block, qty });
   }
   return {
-    factsSource, path, settings, setSettings, webhooks, addWebhook, removeWebhook, order, confirm, take, invoice: issue, requote, again, offer, listings, refund, refunded, paid, claim, sign, deliver, ship, received, accept, release, tick,
-    extend, held, sessionMissed: (id) => missed(id, 'session'),
+    factsSource, path, settings, setSettings, setUsedOf: (fn) => { usedOf = typeof fn === 'function' ? fn : null; }, webhooks, addWebhook, removeWebhook, order, confirm, take, invoice: issue, requote, again, offer, listings, refund, refunded, paid, claim, sign, deliver, ship, received, accept, release, tick,
+    declineRefund, extend, held, sessionMissed: (id) => missed(id, 'session'),
     stripeHook, escrowHook, hook, orders, invoices, agreements, view, ubl, read, hookSecret: () => read().settings.hook_secret ?? null,
   };
 }
@@ -1272,33 +1478,42 @@ export function factsOf(s, original) {
 }
 
 /**
- * What an agent may not do alone (design/video-sale.md §5): pay or mark a refund, ask one, change the payment settings (the
- * Monero rate is a price). Its operator does these in the app or the CLI. Calls are refused to agents elsewhere (page.mjs
- * callable); prices are the operator's in the catalog. An agent's verbs come as "agent:<verb>" (the MCP tools'
- * runOp "deal.agent:<verb>"): these are refused with market_agent, the rest run as the operator's.
+ * What an agent may not do alone (design/video-sale.md §5): pay, mark or decline a refund, ask one, change the payment
+ * settings (the Monero rate is a price), Mark paid (it signs a receipt and releases a file: a payment counts by itself only
+ * through a checked Monero proof or a provider), sign an agreement (a promise to pay), claim a payment (say how an invoice
+ * was paid). Its operator does these in the app or the CLI. Calls are refused to
+ * agents elsewhere (page.mjs callable); prices are the operator's in the catalog. An agent's verbs come as "agent:<verb>"
+ * (the MCP tools' runOp "deal.agent:<verb>"): these are refused with market_agent here, the rest run as the operator's.
  */
 export const AGENT_MAY_NOT = new Map([
   ['refund', 'a refund is your operator\'s to ask'], ['refunded', 'a refund is your operator\'s to pay and mark'], ['set', 'payment settings and the Monero rate are your operator\'s'],
+  ['paid', 'Mark paid is your operator\'s: a Monero payment counts by its checked proof, the others by the provider or your operator'],
+  ['sign', 'signing an agreement (a promise to pay) is your operator\'s'], ['claim', 'saying how an invoice was paid is your operator\'s'],
+  ['decline', 'declining a refund is your operator\'s'],
 ]);
 /** A deal verb by name (a CLI beside a watcher asks it: market.mjs runOp "deal.<verb>"; an agent's "deal.agent:<verb>"). */
 export function runDeal(D, op, o = {}) {
   if (typeof op === 'string' && op.startsWith('agent:')) {
     op = op.slice(6);
     if (AGENT_MAY_NOT.has(op)) throw new MsgError('market_agent', `not for an agent: ${AGENT_MAY_NOT.get(op)}`);
+    // A buyer's VAT number accepted (no VAT on the invoice) is a tax decision: the operator's, after checking it in VIES.
+    if (op === 'invoice' && o?.vat === 'reverse') throw new MsgError('market_agent', 'not for an agent: accepting a VAT number (reverse charge) is your operator\'s, checked in VIES');
   }
   switch (op) {
-    case 'sessions': return { sessions: D.orders().orders.filter((x) => x.gate).map((x) => ({ id: x.id, role: x.role, peer: x.peer, name: x.name, state: x.state, gate: x.gate, refund: x.refund ? { status: x.refund.status, total_gross: x.refund.invoice.total_gross } : null })) };
+    case 'sessions': return { sessions: D.orders().orders.filter((x) => x.gate).map((x) => ({ id: x.id, role: x.role, peer: x.peer, name: x.name, state: x.state, gate: x.gate, refund: x.refund ? { status: x.refund.status, total_gross: x.refund.invoice.total_gross } : null, refund_left: x.refund_left })) };
     case 'orders': return D.orders(o);
     case 'order': return D.order({ ...o, draft: o.draft !== false });
     case 'invoices': return D.invoices(o);
     case 'agreements': return D.agreements(o);
-    case 'invoice': return D.invoice(o.order, { dryRun: o.dry_run === true });
+    case 'invoice': return D.invoice(o.order, { dryRun: o.dry_run === true, ...(o.vat !== undefined && { vat: o.vat }), ...(o.difference === true && { difference: true }) });
     case 'requote': return D.requote(o.order);
     case 'again': return D.again(o.order);
     case 'offer': return D.offer(o.to, o.entry);
     case 'refund': return D.refund(o.order, o);
     case 'refunded': return D.refunded(o.order, o);
     case 'paid': return D.paid(o.invoice, o);
+    case 'claim': return D.claim(o.invoice, o);
+    case 'decline': return D.declineRefund(o.order, o);
     case 'sign': return D.sign(o.order);
     case 'deliver': return D.deliver(o.order, o.file);
     case 'ship': return D.ship(o.order, o);
@@ -1385,14 +1600,19 @@ export function moneroRpc({ url, login = null, fetch: f = globalThis.fetch, invo
     check: async ({ addr, txid, proof, message }) => {
       if (!proof) return { good: false };
       const x = await call('check_tx_proof', { txid, address: addr, message, signature: proof });
-      return { good: x.good === true, received: String(x.received ?? 0), confirmations: x.confirmations ?? 0, in_pool: x.in_pool === true };
+      // check_tx_proof names no unlock time: the wallet's own record of the transfer does (unknown: null, not counted yet).
+      let tr = null;
+      try { tr = (await call('get_transfer_by_txid', { txid, account_index: account })).transfer ?? null; } catch {}
+      return { good: x.good === true, received: String(x.received ?? 0), confirmations: x.confirmations ?? 0, in_pool: x.in_pool === true, unlock_time: tr?.unlock_time ?? null, locked: tr?.locked === true, timestamp: tr?.timestamp ?? null };
     },
+    // seen: each incoming transfer with what counting needs (settle.mjs xmrOf): confirmations, unlock_time, locked,
+    // timestamp; the pool's marked pool (0 confirmations, never counted).
     seen: async ({ addr }) => {
       const idx = await call('get_address_index', { address: addr });
       const x = await call('get_transfers', { in: true, pool: true, account_index: idx.index?.major ?? account, subaddr_indices: [idx.index?.minor ?? 0] });
-      const all = [...(x.in ?? []), ...(x.pool ?? [])];
-      const got = all.reduce((a, t) => a + BigInt(t.amount ?? 0), 0n);
-      return { good: all.length > 0, received: String(got), txid: all[0]?.txid ?? null };
+      const one = (t, pool) => ({ txid: t.txid ?? null, amount: String(t.amount ?? 0), confirmations: pool ? 0 : t.confirmations ?? 0, unlock_time: t.unlock_time ?? null, locked: t.locked === true, timestamp: t.timestamp ?? null, pool });
+      const transfers = [...(x.in ?? []).map((t) => one(t, false)), ...(x.pool ?? []).map((t) => one(t, true))];
+      return { good: transfers.length > 0, received: String(transfers.reduce((a, t) => a + BigInt(t.amount), 0n)), txid: transfers[0]?.txid ?? null, transfers };
     },
   };
 }
@@ -1401,7 +1621,7 @@ export function stubMonero(fixture, invoice) {
   return {
     dry: true, invoice,
     // As the wallet would: the proof is the one recorded for that txid, or it does not check.
-    check: async ({ txid, proof }) => { const x = fixture.check_tx_proof?.[txid]; return x && proof && proof === fixture.tx_proof ? { good: x.good, received: String(x.received), confirmations: x.confirmations } : { good: false }; },
-    seen: async ({ addr }) => { const x = fixture.transfers?.[addr]; return x ? { good: true, received: String(x.amount), txid: x.txid } : { good: false }; },
+    check: async ({ txid, proof }) => { const x = fixture.check_tx_proof?.[txid]; return x && proof && proof === fixture.tx_proof ? { good: x.good, received: String(x.received), confirmations: x.confirmations, in_pool: x.in_pool === true, unlock_time: x.unlock_time ?? 0, locked: x.locked === true, timestamp: x.timestamp ?? null } : { good: false }; },
+    seen: async ({ addr }) => { const x = fixture.transfers?.[addr]; return x ? { good: true, received: String(x.amount), txid: x.txid, transfers: [{ txid: x.txid, amount: String(x.amount), confirmations: x.confirmations ?? 0, unlock_time: x.unlock_time ?? 0, locked: x.locked === true, timestamp: x.timestamp ?? null, pool: x.pool === true }] } : { good: false }; },
   };
 }

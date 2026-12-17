@@ -334,8 +334,12 @@ if (process.env.SIGELO_PEPPOL_DIR) {
     const RS = W.add(rs, { entries: [{ id: 'call30', kind: 'offer', cat: 'unspsc:86130000', title: 'Video session, 30 min', gross: '6000', vat_rate: 19, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Ana GmbH', country: 'DE', vat_id: 'DE136695976', currency: 'EUR', bank: { iban: 'DE89370400440532013000' } } });
     const RB = W.add(rb), inv = (id) => RB.D.view(id).invoice_doc;
     const buy = async (vat) => { const x = await RB.D.order({ to: rs.did, lines: [{ entry: 'call30', qty: 1 }], settle: 'prepay', draft: false, buyer: { name: 'Acme', ...(vat && { vat_id: vat }) } }); await W.pump(); return x.id; };
-    const fr = inv(await buy('FR 40 303265045'));
-    ok(fr.total_gross === '5042' && fr.lines[0].vat_rate === 0 && fr.vat[0].amount === '0' && fr.note === 'Reverse charge: VAT to be accounted for by the buyer' && fr.buyer.vat_id === 'FR40303265045' && /<cbc:ID>AE<\/cbc:ID>/.test(RS.D.ubl(fr.id)),
+    // Held for the seller's word (checked in VIES), then accepted: Reverse charge, the acceptance on the invoice.
+    const frId = await buy('FR 40 303265045');
+    ok(!inv(frId) && RS.D.view(frId).vat_hold?.id === 'FR40303265045', 'reverse charge: held for the seller until it accepts the number');
+    await RS.D.invoice(frId, { vat: 'reverse' }); await W.pump();
+    const fr = inv(frId);
+    ok(fr.total_gross === '5042' && fr.lines[0].vat_rate === 0 && fr.vat[0].amount === '0' && fr.note === 'Reverse charge: VAT to be accounted for by the buyer. Buyer\'s VAT number FR40303265045 accepted by the seller' && fr.buyer.vat_id === 'FR40303265045' && /<cbc:ID>AE<\/cbc:ID>/.test(RS.D.ubl(fr.id)),
       'reverse charge: a French business buying from a German one: 50.42 € without VAT, marked Reverse charge (UBL category AE)', JSON.stringify({ t: fr.total_gross, n: fr.note }));
     const de = inv(await buy('DE136695976')), none = inv(await buy(null));
     ok(de.total_gross === '6000' && Number(de.vat[0].rate) === 19 && !de.note && none.total_gross === '6000' && Number(none.vat[0].rate) === 19, 'reverse charge: the same country, or no number: the gross price, VAT inside');
@@ -435,6 +439,12 @@ try {
   ok((await S.D.stripeHook(raw1, S_.stripeSign(raw1, 'whsec_other12345', now))).status === 400 && stateOf(S, o1.id) === 'invoiced', 'a webhook signed with another secret: 400, nothing paid');
   const short = JSON.stringify(fill({ ...ev1, data: { object: { ...ev1.data.object, amount_total: 100 } } }, 'nonce', iv1.nonce));
   ok((await S.D.stripeHook(short, S_.stripeSign(short, 'whsec_test12345678', now))).handled === false, 'a session that paid less than the gross: not this invoice\'s payment');
+  // The check is never skipped: another currency (the same number), or no amount at all, does not pay it either.
+  const usd = JSON.stringify(fill({ ...ev1, data: { object: { ...ev1.data.object, currency: 'usd' } } }, 'nonce', iv1.nonce)), noAmt = fill({ ...ev1 }, 'nonce', iv1.nonce);
+  delete noAmt.data.object.amount_total;
+  const noAmtRaw = JSON.stringify(noAmt);
+  ok((await S.D.stripeHook(usd, S_.stripeSign(usd, 'whsec_test12345678', now))).handled === false && (await S.D.stripeHook(noAmtRaw, S_.stripeSign(noAmtRaw, 'whsec_test12345678', now))).handled === false && stateOf(S, o1.id) === 'invoiced',
+    'a session in another currency, or one without amount_total: not this invoice\'s payment (still invoiced)');
   const h1 = await S.D.stripeHook(raw1, S_.stripeSign(raw1, 'whsec_test12345678', now));
   await flow(S, B);
   ok(h1.handled && stateOf(S, o1.id) === 'paid' && stateOf(B, o1.id) === 'paid' && B.D.view(o1.id).paid.receipt.body.ref === 'cs_test_a1fixtureSession0001', 'the Stripe webhook (checkout.session.completed, its nonce) paid it; the buyer holds the seller\'s signed receipt', JSON.stringify(h1));
@@ -608,7 +618,7 @@ try {
   await S.D.tick();
   const parsed = hooked.map((h) => ({ ...JSON.parse(h.raw), sig: h.sig, raw: h.raw }));
   const types = new Set(parsed.map((p) => p.type));
-  ok(S_.EVENTS.every((e) => types.has(e)), 'the accounting webhook got invoice.issued, invoice.paid, agreement.signed, delivery.done, delivery.missed', JSON.stringify([...types]));
+  ok(S_.EVENTS.filter((e) => e !== 'credit_note.issued').every((e) => types.has(e)), 'the accounting webhook got invoice.issued, invoice.paid, agreement.signed, delivery.done, delivery.missed (credit_note.issued: test-sale.mjs)', JSON.stringify([...types]));
   ok(parsed.every((p) => { const [t, v1] = p.sig.split(',').map((x) => x.split('=')[1]); return v1 === createHmac('sha256', hk.secret).update(`${t}.${p.raw}`).digest('hex'); }), 'each signed: Sigelo-Signature t, v1 = HMAC-SHA256(secret, "t.body")');
   ok(parsed.find((p) => p.type === 'invoice.paid' && p.data.id === 'INV-000001')?.data.paid.method === 'stripe', 'invoice.paid carries the invoice and how it was paid');
   ok(B.D.orders().orders.every((o) => o.peer === seller.did) && !JSON.stringify(B.D.orders()).includes('esc-key'), 'the buyer\'s lists: its own; no seller secret anywhere on its side');

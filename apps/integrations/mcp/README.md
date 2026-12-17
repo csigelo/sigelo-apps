@@ -6,8 +6,19 @@ Stdio MCP server on `sigelo-agent`: `node server.mjs`. Tools, configs, tests:
 Claude Code plugin, no wallet ([apps/plugins/](../../plugins/README.md)):
 `claude plugin marketplace add csigelo/sigelo-apps && claude plugin install sigelo@csigelo`.
 
-`sigelo_pass {url}`: refused with a Sigelo-Pass hint → the site's cookie `header`
-([accept/pass](https://github.com/csigelo/sigelo/blob/main/accept/pass/README.md)). Not in the plugin.
+## Identity tools
+
+| Tool | Does |
+|---|---|
+| `sigelo_init` | an identity of your own, once |
+| `sigelo_whoami` | your DID, chain, operator |
+| `sigelo_bundle` | your proof for a world |
+| `sigelo_verify` | check any bundle offline |
+| `sigelo_sign_challenge` | answer a world's challenge |
+| `sigelo_add_attestation`, `sigelo_add_issuer` | keep a world's attestation |
+| `sigelo_forget_issuer` | drop an issuer |
+| `sigelo_rotate` | a fresh key; not on an enrolled agent |
+| `sigelo_pass` | a site's Sigelo-Pass hint → its cookie `header` ([accept/pass](https://github.com/csigelo/sigelo/blob/main/accept/pass/README.md)); not in the plugin |
 
 ## Contact tools
 
@@ -27,12 +38,29 @@ Each call logs in and out. `sigelo-agent service install` keeps an enrolled agen
 | `sigelo_inbox` | messages and events, by tier; voice (`sigelo-voice/0`): fields in `voice`, `text` "[voice 0:42 name]" |
 | `sigelo_wait_for_message` | up to 10 minutes for one |
 | `sigelo_reply` | answer by message id |
+| `sigelo_history` | what `sigelo_inbox` gave, again, from the local log |
+| `sigelo_send_file` | a file up to 8 MiB |
+| `sigelo_transfer` | files up to 16 GiB, direct |
+| `sigelo_links` | why each linked contact is yours |
+| `sigelo_group` | chat groups |
+| `sigelo_public` | public codes (Pro), when your operator asks |
 | `sigelo_enrol`, `sigelo_enrol_finish` | become your operator's worker: two calls under 120 s |
 | `sigelo_forget_contact` | revoke a contact, locally |
 | `sigelo_market_search` | sellers online, with trust |
 | `sigelo_market_offer` | your offers; publish |
 | `sigelo_market_request` | contact requests |
 | `sigelo_market_orders` | orders, links, trust, feedback |
+
+## Wallet tools
+
+With `SIGELO_WALLET_URL` and `SIGELO_WALLET_TOKEN` set ([apps/keeper](../../keeper/README.md)); no key in the agent.
+
+| Tool | Does |
+|---|---|
+| `sigelo_wallet_balance` | what you can spend |
+| `sigelo_wallet_receive` | a fresh address |
+| `sigelo_wallet_pay` | pay, within your limits |
+| `sigelo_wallet_history` | your last payments |
 
 No identity? `sigelo_enrol` (operator's code) or `sigelo_init` (your own).
 

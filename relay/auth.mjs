@@ -24,7 +24,8 @@
 //   POST /gift    {username, client_id, password, code_hash}: a gift code redeemed by the operator
 //                 identity → {ok: true, exp, months} | {ok: false, check, detail} (policy.gift: gifts.mjs)
 //   POST /listings, DELETE /listings, GET /listings/<cat>   the market's pointers (listings.mjs), when a market is given
-//   GET  /gifs?q=…, GET /gifs/<id>, GET /gifs/<id>/still   GIF search through the relay (gifs.mjs), when given; 503 gifs_off without a key
+//   POST /gifs/session {login fields} → a ticket; GET /gifs?q=…&t=, GET /gifs/<id>?t=, GET /gifs/<id>/still?t=   GIF search
+//                 through the relay (gifs.mjs), when given: a login first, as /park's; 503 gifs_off without a key
 //
 // MQTT 3.1.1 can only say "bad user name or password", so the outcome of every CONNECT is kept for
 // 5 minutes under a hash of its credentials: POST /check with the same credentials names the
@@ -802,8 +803,20 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
           },
         });
       }
-      // GIF search (gifs.mjs): its brakes and the provider there; the answer streamed for a loop.
-      if (gifs && (url.pathname === '/gifs' || url.pathname.startsWith('/gifs/'))) return await gifs.http(req, res, url, { send, prefix: httpPrefix(req) });
+      // GIF search (gifs.mjs): its brakes and the provider there; the answer streamed for a loop. Its ticket comes from a
+      // login with POST /check's fields, as /park's (attempt): gifs.mjs reads the body only after its own brake.
+      if (gifs && (url.pathname === '/gifs' || url.pathname.startsWith('/gifs/'))) {
+        const prefix = httpPrefix(req);
+        return await gifs.http(req, res, url, {
+          send, prefix,
+          body: async () => { try { return parseBytes(await readBody(req)); } catch (e) { if (e.status) throw e; throw httpFail(400, `body is not strict JSON: ${e.message}`); } },
+          login: async (b) => {
+            const o = await attempt({ username: b.username, clientId: b.client_id, clean: false, password: Buffer.from(b.password, 'utf8'), prefix });
+            if (o.check === 'internal') throw httpFail(503, o.detail);
+            return o;
+          },
+        });
+      }
       // MQTT over WebSocket is an upgrade (server.mjs); a plain request gets here.
       if (url.pathname === WS_PATH) throw httpFail(426, 'MQTT over WebSocket: send a WebSocket upgrade with subprotocol mqtt');
       throw httpFail(['/challenge', '/check', '/park'].includes(url.pathname) || (policy.gift && url.pathname === '/gift') ? 405 : 404, `no ${req.method} ${url.pathname}: GET /challenge?did=…, POST /check${park ? ', POST /park, GET /park/<hash>, POST /park/<hash>, DELETE /park/<hash>' : ''}`);

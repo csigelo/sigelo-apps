@@ -11,8 +11,8 @@
    ]
   },
   {
-   "key": " A keeper from 0.1.15 uses it from its next payment; an older one after a restart.",
-   "draft": " Ein Keeper ab 0.1.15 nutzt es ab der nächsten Zahlung, ein älterer erst nach einem Neustart.",
+   "key": " A newer keeper uses it from its next payment; an older one after a restart.",
+   "draft": " Ein neuerer Keeper nutzt es ab der nächsten Zahlung, ein älterer erst nach einem Neustart.",
    "why": [
     "drafter: „it“ (the saved setting) unclear; rendered as „es“. Same for 15, 17, 18.",
     "piece: ui.js joins it to other text; check the word order in place"
@@ -55,8 +55,8 @@
    ]
   },
   {
-   "key": " This keeper is from before 0.1.15: it uses it after a restart.",
-   "draft": " Dieser Keeper ist älter als 0.1.15: Er nutzt es erst nach einem Neustart.",
+   "key": " This keeper is an older one: it uses it after a restart.",
+   "draft": " Dieser Keeper ist ein älterer: Er nutzt es erst nach einem Neustart.",
    "why": [
     "piece: ui.js joins it to other text; check the word order in place"
    ]
@@ -1822,14 +1822,6 @@
    ]
   },
   {
-   "key": "big center",
-   "draft": "big center",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
    "key": "bitcoin",
    "draft": "bitcoin",
    "why": [
@@ -1862,22 +1854,6 @@
    "key": "card",
    "draft": "Karte",
    "why": [
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "card center",
-   "draft": "card center",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "card tap",
-   "draft": "card tap",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
     "piece: ui.js joins it to other text; check the word order in place"
    ]
   },
@@ -2130,14 +2106,6 @@
    ]
   },
   {
-   "key": "ib back",
-   "draft": "ib back",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
    "key": "in it",
    "draft": "darin",
    "why": [
@@ -2226,22 +2194,6 @@
    ]
   },
   {
-   "key": "lead center",
-   "draft": "lead center",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "lead strong",
-   "draft": "lead strong",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
    "key": "lets people in",
    "draft": "lässt Leute herein",
    "why": [
@@ -2287,14 +2239,6 @@
    "key": "moving",
    "draft": "wird übertragen",
    "why": [
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "muted say",
-   "draft": "muted say",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
     "piece: ui.js joins it to other text; check the word order in place"
    ]
   },
@@ -2525,14 +2469,6 @@
    ]
   },
   {
-   "key": "progress indeterminate",
-   "draft": "progress indeterminate",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
    "key": "quiet",
    "draft": "leise",
    "why": [
@@ -2600,14 +2536,6 @@
    "draft": "scout",
    "why": [
     "drafter: 'scout' is the sample agent name in the look preview: kept as is; could be localized as a name.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "seal small",
-   "draft": "seal small",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
     "piece: ui.js joins it to other text; check the word order in place"
    ]
   },
@@ -2917,14 +2845,6 @@
    "key": "waiting for your answer",
    "draft": "wartet auf Ihre Antwort",
    "why": [
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "welcome home",
-   "draft": "welcome home",
-   "why": [
-    "drafter: Looks like a CSS class name passed through t() (className: t(...)), not UI text: kept unchanged. Translating it would break styling; probably should not be a string at all.",
     "piece: ui.js joins it to other text; check the word order in place"
    ]
   },

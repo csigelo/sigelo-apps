@@ -257,6 +257,16 @@ try {
   v = await A.p.view(K.did, { part: 'story', fresh: true });
   ok(v.total === 1 && !v.entries.some((x) => x.entry.id === s3.entry.id), 'a deleted post vanishes at the next ask');
 
+  // Blocked in the chat (store.mjs blocked, the contact kept): no contacts reader, no mark sent; unblocked, as before.
+  K.c.setBlocked(A.did, true);
+  const dropsA = K.events.filter((e) => e.check === 'profile_blocked').length;
+  v = await A.p.view(K.did, { part: 'story', fresh: true, ms: 2500 });
+  ok(v.online === false && K.events.filter((e) => e.check === 'profile_blocked').length === dropsA + 1, 'ana blocked in the chat (still a contact): her ask dropped as blocked, no contacts part', JSON.stringify(v).slice(0, 200));
+  ok(await K.p.mark('story') === 0, 'a story mark: none to ana while she is blocked');
+  K.c.setBlocked(A.did, false);
+  v = await A.p.view(K.did, { part: 'story', fresh: true });
+  ok(v.online && v.total === 1 && v.contact === true, 'unblocked: her ask answered as a contact\'s again');
+
   // ---- offline: the contact's copy, said so
   await K.c.stop();
   ok(await until(async () => (await A.p.locate(K.did)) === null), 'k\'s carrier stopped: not found');

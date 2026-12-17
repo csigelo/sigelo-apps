@@ -66,6 +66,7 @@ import { TRANSFER_SEND } from './carrier.mjs';
 import { FILE_LABEL, MAX_FILE, safeName, sha256Hex } from './file.mjs';
 import { MsgError, fail } from './kdf.mjs';
 import { RELAY_ONLY } from './call.mjs';
+import { refusal, refusalLine } from './metadata.mjs';
 import {
   ANSWER_WAIT, AUTO_MB, CHUNK, DAY, GATHER_MS, ICE_MS, MANIFEST_TTL, MAX_SIZE, Have, Pull, Serve, TRANSFER_LABEL, WAIT_ALL, WAIT_CONTACT,
   acceptRule, channelLabel, checkMessage, listOf, manifest, newKey, noPath, pathOrder, sealedChannel, torRoles,
@@ -158,18 +159,28 @@ export async function send({ carrier, io, to, path, doc, via = 'auto', direct, l
   if (via !== 'auto' && via !== 'tor') fail('usage', 'via: auto or tor');
   const c = contactOf(carrier, to);
   state(io, nowS(carrier), (s) => decideDirect(s, c, direct));
-  return sendTo({ carrier, io, to: c.did, f: await prepare({ io, path, doc, keepMetadata }), via, direct, local, group });
+  const f = await prepare({ io, path, doc, keepMetadata });
+  const r = await sendTo({ carrier, io, to: c.did, f, via, direct, local, group });
+  return f.meta ? { ...r, metadata: f.meta } : r;
 }
 /**
  * The file sent, hashed once: → { file, name, size, mtimeMs, hashes, whole, meta? } (sendTo, fanOut take it).
  * keepMetadata (true, false; absent: the setting keep_metadata, off by default): false has the io clean a copy first
  * (metadata.mjs: location, camera, dates, authors out, on this device, before anything is encrypted) and send that one; meta
- * then says what was found ({ kind, state, found, partial }). An io without clean sends the file as it is.
+ * then says what was found ({ kind, state, found, partial }). An io without clean sends the file as it is. A file removal
+ * could not clean (metadata.mjs refusal: damaged, too large, an encrypted PDF, not the kind its name says) is refused,
+ * check metadata (its meta beside): it goes only kept. kept: true on what goes as it is by choice (a retry keeps it so).
+ * keepHow: the words that keep it, for the refusal's line.
  */
-export function prepare({ io, path, doc, name, keepMetadata }) {
+export async function prepare({ io, path, doc, name, keepMetadata, keepHow }) {
   if (keepMetadata !== undefined && typeof keepMetadata !== 'boolean') fail('usage', 'keep_metadata: true or false');
   const keep = keepMetadata ?? state(io, Math.floor(Date.now() / 1000), (s) => s.settings.keep_metadata === true);
-  return io.prepare({ path, doc, ...(name !== undefined && { name }), clean: !keep });
+  const f = await io.prepare({ path, doc, ...(name !== undefined && { name }), clean: !keep });
+  if (keep) return { ...f, kept: true };
+  const label = name ?? f.name ?? String(path ?? doc ?? '').split('/').pop();
+  const no = f.meta ? refusal(f.meta, label) : null;
+  if (no) throw Object.assign(new MsgError('metadata', refusalLine(label, no.why, keepHow)), { message: refusalLine(label, no.why, keepHow), metadata: f.meta });
+  return f;
 }
 /** A file prepared, offered to one contact (the direct switch settled first). */
 export async function sendTo({ carrier, io, to, f, via = 'auto', direct, local = false, group = null, topic = null, caption = null }) {
@@ -211,7 +222,7 @@ export async function sendPrepared({ carrier, io, c, f, via = 'auto', local = fa
   const cap = typeof caption === 'string' && caption !== '' && c.caption_peer === true && !group ? caption : null;
   const m = manifest({ name: safeName(f.name), size: f.size, sha256: f.whole, hashes: f.hashes, now, key, topic: tp, caption: cap });
   io.list.write(m.id, 'out', f.hashes);
-  const rec = { id: m.id, to: c.did, contact: c.name, file: f.file, name: m.name, size: m.size, mtimeMs: f.mtimeMs, sha256: m.sha256, chunks: m.chunks, list: m.list, exp: m.exp, via, state: 'offered', attempt: 0, at: now, sent: 0, ...(group && { group }), ...(key && { sealed: true }), ...(tp && { topic: tp }), ...(cap && { caption: cap }), ...(f.orig && { orig: f.orig }) };
+  const rec = { id: m.id, to: c.did, contact: c.name, file: f.file, name: m.name, size: m.size, mtimeMs: f.mtimeMs, sha256: m.sha256, chunks: m.chunks, list: m.list, exp: m.exp, via, state: 'offered', attempt: 0, at: now, sent: 0, ...(group && { group }), ...(key && { sealed: true }), ...(tp && { topic: tp }), ...(cap && { caption: cap }), ...(f.orig && { orig: f.orig }), ...(f.kept && { kept: true }) };
   state(io, now, (s) => { s.out[m.id] = rec; if (key) { s.keys ??= {}; s.keys[m.id] = key; } });
   try { await sendMsg(carrier, c.did, m, local); } catch (e) {
     state(io, now, (s) => { s.out[m.id].state = 'failed'; s.out[m.id].reason = e.check ?? 'send'; s.out[m.id].detail = e.message; });
@@ -278,8 +289,16 @@ export async function retry({ carrier, io, id, local = false, engine = null }) {
     if (['done', 'relaying', 'cancelled', 'declined'].includes(x.state)) fail('transfer_state', `transfer ${id} is ${x.state}`);
     return { ...x };
   });
-  // A cleaned copy: cleaned again from the operator's file (orig), the copy itself may be gone.
-  const f = r.orig ? await io.prepare({ path: r.orig, clean: true }) : await io.prepare({ path: r.file, doc: r.file });
+  // A cleaned copy: cleaned again from the operator's file (orig), the copy itself may be gone. The file itself (nothing
+  // was found in it, or it was kept): kept by choice, read again as it is; else it must be the file offered (a change could
+  // have brought metadata in), and is cleaned again (refused as prepare refuses).
+  let f;
+  if (r.orig) f = await prepare({ io, path: r.orig, doc: r.orig, keepMetadata: false });
+  else if (r.kept) f = { ...(await io.prepare({ path: r.file, doc: r.file })), kept: true };
+  else {
+    if (await io.changed(r)) fail('file_changed', `${r.name} changed or went since it was offered: send it again`);
+    f = await prepare({ io, path: r.file, doc: r.file, keepMetadata: false });
+  }
   engine?.drop(id, 'cancelled');
   state(io, now, (s) => { if (s.out[id]) Object.assign(s.out[id], { state: 'cancelled', at: now, retried: true }); });
   await sendMsg(carrier, r.to, { typ: 'end', id, reason: 'cancelled' }, local).catch(() => {});

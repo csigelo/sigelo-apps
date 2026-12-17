@@ -605,12 +605,22 @@ export function operatorsOf(file: string, now = nowS()): Map<string, number> {
   } catch {}
   return ops;
 }
+/**
+ * The operators whose sigelo-relay/operator attestation of this identity has ended (no unexpired one left): as operatorsOf
+ * saw them the second before the last one ended. Only their `renew` is taken (onDevice): a lapsed agent renewed by its seat.
+ */
+export function lapsedOperatorsOf(file: string, now = nowS()): Map<string, number> {
+  if (operatorsOf(file, now).size > 0) return new Map();
+  let last = 0;
+  try { for (const a of (load(file).attestations ?? []) as Attestation[]) if (a?.body?.ctx === OPERATOR_CTX && a.body.exp <= now) last = Math.max(last, a.body.exp); } catch {}
+  return last > 0 ? operatorsOf(file, last - 1) : new Map();
+}
 // This device's operator as a live contact (did, current_did, current_key), or null: then no device message is taken.
 // A FULL device also knows its operator by the operator identity it holds (with its keeper), the one its
 // signed list names: past the device's own attestation it still reads a newer seat record, so a lapsed
 // seat never logs in beside a newer one.
-function operatorOf(c: unknown, file: string): { did: string; current_did: string; current_key: string; name: string; fingerprint?: string | null } | null {
-  const ops = operatorsOf(file), held = readList(file)?.operator;
+function operatorOf(c: unknown, file: string, lapsed = false): { did: string; current_did: string; current_key: string; name: string; fingerprint?: string | null } | null {
+  const ops = lapsed ? lapsedOperatorsOf(file) : operatorsOf(file), held = readList(file)?.operator;
   if (typeof held === 'string' && fullHere(held, file)) ops.set(held, Number.MAX_SAFE_INTEGER);
   if (ops.size === 0) return null;
   const exp = (x: { chain: string[] }): number => Math.max(0, ...x.chain.map((d) => ops.get(d) ?? 0));
@@ -626,9 +636,17 @@ type FileItem = { type?: string; from?: string; sha256?: string; path?: string; 
 /** The device: its device messages (from its operator only): material, list, wipe, seat, snapshot, renew, sync, state. A wipe answers `wiped`; the caller deletes after stopping the carrier. items: the batch's messages, where a snapshot's file is (taken: `used`). */
 async function onDevice(c: unknown, file: string, dev: Dev, msgs: DevMsg[], items: unknown[] = []): Promise<Handled> {
   const out: Handled = { refused: [] }, self = did(load(file).genesis), op = operatorOf(c, file), t = nowS();
+  // Its vouching ended: only a renewal from the operator that vouched for it is taken (renewWorkers), nothing else.
+  const lapsed = op === null ? operatorOf(c, file, true) : null;
   if (op && msgs.some((m) => m.from === op.did)) heardSeat(file);
   for (const m of msgs) {
     try {
+      if (lapsed !== null && m.from === lapsed.did) {
+        const x = dev.readMessage(m.content) as DevMsg['content'];
+        if (x.typ !== 'renew') refuse('device_from', `a device message (${x.typ}) from ${m.name}, whose vouching of this identity has ended: only a renewal is taken`);
+        out.renewed = renewHere(file, lapsed, x['attestation'] as Attestation, x['issuer'] as Genesis, t);
+        continue;
+      }
       if (!op || m.from !== op.did) refuse('device_from', `a device message from ${m.name} (${m.from}), not your operator: ignored`);
       const x = dev.readMessage(m.content) as DevMsg['content'];
       if (x.typ === 'material') {
@@ -1115,6 +1133,37 @@ async function renewDue(c: unknown, op: string, dev: Dev, force: boolean): Promi
   return done;
 }
 
+/**
+ * Agents enrolled on another computer (roster placed 'remote'): their operator attestation (90 days) renewed by the seat the
+ * way a device's is (ENROL.md "Renewal"), once it ends within WORKER_RENEW_BEFORE, sent over the pairing (a `renew` device
+ * message) and adopted by the worker's watch or host (onDevice). Automatic unless its switch is off (roster `renew: false`,
+ * the app's "Renew automatically"); only: that worker now, its switch on or off (the app's Renew now); force: every one due
+ * or not whose switch is on (device sync --renew). A worker with no live pairing here is skipped. → the names renewed.
+ */
+export const WORKER_RENEW_BEFORE = 30 * 86400;
+export async function renewWorkers(c: unknown, op: string, force = false, only?: number): Promise<string[]> {
+  if (!existsSync(keeperPath(op))) return [];
+  const { enrol } = await libs(), me = load(op), t = nowS(), k = readKeeper(op), done: string[] = [];
+  const cs = dc(c).contacts().contacts.filter((x) => !x.revoked);
+  for (const [i, w] of Object.entries(k.workers)) {
+    if (w.placed !== 'remote' || w.revoked !== undefined || w.retired !== undefined) continue;
+    if (only !== undefined ? Number(i) !== only : w.renew === false) continue;
+    const exp = w.until ?? w.attestation?.body.exp ?? w.at + 90 * 86400;
+    if (only === undefined && !force && exp - t >= WORKER_RENEW_BEFORE) continue;
+    const ct = cs.find((x) => x.did === w.original || x.chain.includes(w.original));
+    if (!ct) { if (only !== undefined) refuse('renew_unpaired', `${w.name} is not paired here: it renews once it is`); continue; }
+    const relay = (w.attestation?.body as { claims?: { relay?: string } } | undefined)?.claims?.relay ?? (c as { relay: string }).relay;
+    const attestation = enrol.operatorAttestation({ sign: signer(op, me).sign, iss: did(head(me)), sub: w.original, relay, now: t }) as Attestation;
+    try { await sendDevice(c, ct.did, { v: 'sigelo-device/1', typ: 'renew', attestation, issuer: head(me) }); } catch (e) {
+      if (only !== undefined) throw e;
+      note(`renewal of ${w.name}: not sent (${(e as Error).message})`); continue;
+    }
+    writeKeeper(op, (x) => { const y = x.workers[i]; if (y) { y.until = attestation.body.exp; y.renewed = t; } });
+    done.push(w.name);
+  }
+  return done;
+}
+
 const inlineMax = (dev: Dev): number => { const v = Number(process.env['SIGELO_SNAPSHOT_INLINE_MAX']); return Number.isSafeInteger(v) && v > 0 ? v : dev.INLINE_MAX; };
 /** One sealed snapshot to one device DID: inline, or as a sigelo-file/0 file first, then the message naming it. → 'inline' | 'file'. */
 async function sendSnapshot(c: unknown, dev: Dev, to: string, bytes: Uint8Array, body: { epoch: number; seq: number }): Promise<string> {
@@ -1236,10 +1285,14 @@ export async function deviceRound(c: unknown, file: string, batch?: Batch, said:
       if (clusterOf(file)) { const h = hereOf(file); if (h) { const n = await flushHeldAsSeat(c, h.file); if (n) said(`${n} message(s) held on this node as a standby sent as the worker`); } }
     }
     if (gone.gave === undefined && (seatHere(file) || !readList(file)?.seat)) {
+      // The agents enrolled on other computers: their vouching renewed before it ends (renewWorkers).
+      try { const r = await renewWorkers(c, file); if (r.length) said(`vouching renewed: ${r.join(', ')}`); } catch (e) { said(`renewals: ${(e as Error).message}`); }
       try { const v = await vaultRound(c, file); if (v) said(`the sealed copy at the relay refreshed (copy ${v.seq}, ${v.size} bytes)`); } catch (e) { said(`the sealed copy: ${(e as Error).message}`); }
     }
     return { ...(batch && { batch }), ...(gone.gave !== undefined && { gave: gone.gave }) };
   }
+  // An operator with no device list (one machine, no seat): the agents it enrolled on other computers renewed all the same.
+  if (existsSync(keeperPath(file)) && !readList(file)) { try { const r = await renewWorkers(c, file); if (r.length) said(`vouching renewed: ${r.join(', ')}`); } catch (e) { said(`renewals: ${(e as Error).message}`); } }
   const msgs = taken ?? dc(c).takeDevices();
   // A cluster node that has not yet said to this seat that it takes a list carrying failover: said now (devicePush), once.
   try { const lc = readList(file), self = did(load(file).genesis); if (lc?.cluster && lc.seat && lc.seat.holder !== self && readSeatLocal(file).caps !== lc.seat.epoch) await devicePush(c, file, false); } catch (e) { said(`device: ${(e as Error).message}`); }
@@ -2788,7 +2841,7 @@ async function sync(f: Map<string, string>): Promise<number> {
     if (gone.gave === undefined) {
       const now = readList(op) ?? list;
       synced = await pushList(c, now, op, now.seat ? 'seat' : 'list');
-      renewed = await renewDue(c, op, dev, f.has('--renew'));
+      renewed = [...await renewDue(c, op, dev, f.has('--renew')), ...await renewWorkers(c, op, f.has('--renew'))];
       snaps = await pushSnapshots(c, op, dev, true);
       const r0 = gone.records, r1 = await seatRecords(c, op, [], { full });
       records = { took: (r0?.took ?? 0) + r1.took, sent: (r0?.sent ?? 0) + r1.sent, states: (r0?.states ?? 0) + r1.states, refused: (r0?.refused ?? 0) + r1.refused };

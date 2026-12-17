@@ -21,14 +21,17 @@
 //                              chat, tag chat:<did> or chat:<did>#<topic> as ui.js tags them; then { took: true }
 //   a group's                "New activity" (notify wake): its rows are the activity's page's to open
 //   a call                   ring (ringOf): the shell's ring (call-ring, the caller's name; CallService), "Ringing…" to a
-//                              contact shown presence, and the ring kept in RING_FILE; its end stops it. The activity's page
+//                              contact shown presence, and the ring kept in RING_FILE; its end stops it ("Missed call" in
+//                              the chat's notification, as for a ring answered busy here). The activity's page
 //                              feeds the kept ring to its Line at its next login (router.mjs takeRing): within the caller's
-//                              window it rings there and is answered, later it is a "Missed call"
+//                              window it rings there and is answered, later it is a "Missed call"; one not rung here (past its
+//                              window, "Can call me" or "Ring this device" off) is kept with an end: a "Missed call" there too
 //   {ev:"call-action"}       the ring's Decline: `end declined` to the caller, kept with the ring
 //   {ev:"wake"}              the session probed (carrier.resume: pinged, cut and dialled at once with no answer in 3 s); answered page {woke} with the next notification or ring, else
 //                              once the fetch for it is done (connected, nothing more delivered for SETTLE_MS, the look done)
 //                              whatever it notified (a muted chat, "Alert me about: nobody"); nothing came at all (a home
-//                              group's row, at a relay it keeps no session with): "New activity" first, as for a group
+//                              group's row, at a relay it keeps no session with): "New activity" first, as for a group;
+//                              nothing but a blocked contact's envelope (dropped): no notification, page {woke, blocked}
 //   {ev:"nudge", probe?}     the end of Doze, a new network, Stay connected's alarm: the carrier dials at once (probe: a session
 //                              believed up checked too), as boot.mjs does for the activity's page
 //   {ev:"network"}           the default network changed, lost or back (MainActivity, CallService): the session pinged at once
@@ -130,16 +133,18 @@ export function soundingRing(kept, nowS) {
 
 /**
  * What a call message does here (sigelo-call/0, as call.mjs Line takes it with no page to answer): ring { ring: name } for a
- * ring that may ring here (a contact allowed to call, "Ring this device for calls" on, not past its exp); stop for the end
- * of the ring kept; null otherwise. nowS: unix seconds.
+ * ring that may ring here (a contact allowed to call, "Ring this device for calls" on, not past its exp); missed { missed:
+ * true } for a person's ring that may not (kept with an end: the page's Line files "Missed call"); stop for the end of the
+ * ring kept; null otherwise. nowS: unix seconds.
  */
 export function ringOf(m, { contact, data, kept, nowS }) {
   const x = m?.content;
   if (!x || typeof x !== 'object' || !ID.test(String(x.id ?? '')) || !contact || contact.revoked || contact.did !== m.from) return null;
   // Its end stops the ring only while it sounds (no end kept for it yet: one answered busy or declined rings no more).
   if (x.typ === 'end') return kept.some((k) => k.content.typ === 'ring' && k.content.id === x.id && k.from === m.from) && !kept.some((k) => k.content.typ === 'end' && k.content.id === x.id) ? { stop: true } : null;
-  if (x.typ !== 'ring' || x.attempt !== 1 || typeof x.sdp !== 'string' || !Number.isSafeInteger(x.exp) || x.exp <= nowS) return null;
-  if (data?.settings?.ring_calls === false || data?.calls?.[contact.did] !== true || agentOf(data, contact)) return null;
+  if (x.typ !== 'ring' || x.attempt !== 1 || typeof x.sdp !== 'string' || !Number.isSafeInteger(x.exp) || agentOf(data, contact)) return null;
+  // Past its exp, from a contact not allowed to call, or "Ring this device" off: not rung, a missed call for the page's Line.
+  if (x.exp <= nowS || data?.settings?.ring_calls === false || data?.calls?.[contact.did] !== true) return { missed: true };
   return { ring: contact.name || 'Sigelo' };
 }
 
@@ -170,7 +175,7 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
   // The inbox ids notified (or left out) already, by this receiver or an earlier one (SHOWN_FILE): a restart (the process
   // ended, the handoff again before the activity's page took the inbox) notified everything still kept once more.
   const shown = new Set((readJson(files, SHOWN_FILE)?.ids ?? []).filter((x) => typeof x === 'string' && x.length <= 128));
-  let woke = false, upSaid = false, looking = false, again = false, stopped = false, settle = null, wakeGot = 0;
+  let woke = false, upSaid = false, looking = false, again = false, stopped = false, settle = null, wakeGot = 0, wakeBlocked = 0;
   const counts = new Map(), online = new Set();   // online: the relays connected now
   // visible: never (a WebView with no window reads as visible): no liveness pings here, the keepalive alone (240 s).
   const carrier = makeCarrier({ identity: () => ({ secret: unhex(s.secret), bundle }), ...pathsFor(IDENTITY), ...env, ...(relay && !env.relay && { relay }), keep: true, platform, visible: () => false,
@@ -186,7 +191,10 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
       else if (e.type === 'group') void groupNote();
     } });
   const contactOf = (did) => carrier.contacts().contacts.find((c) => c.did === did) ?? null;
-  const wokeSaid = () => { if (!woke) return; woke = false; clearTimeout(settle); settle = null; void raw.page({ woke: true }).catch(() => {}); };
+  const wokeSaid = (blocked = false) => { if (!woke) return; woke = false; clearTimeout(settle); settle = null; void raw.page({ woke: true, ...(blocked && { blocked: true }) }).catch(() => {}); };
+  // What the carrier dropped from blocked contacts so far (its state's blocked_dropped, carrier.mjs "Blocked contacts"): the
+  // carrier says nothing of such a drop, so a wake that brought only that is told from this count rising.
+  const blockedNow = () => { const n = readJson(files, carrier.statePath)?.blocked_dropped; return Number.isSafeInteger(n) ? n : 0; };
   const tookOne = () => { wokeSaid(); void op(raw, { took: true }).catch(() => {}); };
   // A wake answered whatever it brought, once its fetch is done: connected, no event for SETTLE_MS, no look running (else the
   // shell's generic "New message" after its WAKE_ACK_MS, and the relay woke this phone again a minute later). Each event
@@ -198,9 +206,12 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
   }
   // Nothing came for the wake at all: what woke the phone is not here to read (a home group's row at its home relay, which
   // only the activity's page keeps a session with): "New activity", as for a group, unless "Alert me about" is nobody.
+  // Nothing came but a blocked contact's envelope, dropped by the carrier (THREAT-MODEL §2.27): no notification at all, and
+  // the shell told so (page {woke, blocked}), which swallows its own "New message" fallback.
   async function wokeDone() {
-    if (wakeGot === 0 && alertsOf(data()) !== 'none') { try { await raw.notify({ wake: true }); } catch {} }
-    wokeSaid();
+    const blocked = wakeGot === 0 && blockedNow() > wakeBlocked;
+    if (wakeGot === 0 && !blocked && alertsOf(data()) !== 'none') { try { await raw.notify({ wake: true }); } catch {} }
+    wokeSaid(blocked);
   }
   async function look() {
     if (looking) { again = true; return; }
@@ -238,17 +249,28 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
   async function busyHere(c, id) {
     keepCall(files, c.did, { typ: 'end', id, reason: 'busy' });
     await platform.flush();
+    await missedNote(c);
     if (c.presence === 'allow' || c.presence === 'own') void carrier.send(c.did, { typ: 'end', id, reason: 'busy' }, { label: CALL_LABEL, internal: CALL_SEND, local: false }).catch(() => {});
+  }
+  // A ring that stopped (the caller's end) or was answered busy here: "Missed call" in its chat's notification, as the
+  // activity's page says it (else the phone rang, stopped and showed nothing until the app opened).
+  async function missedNote(c) {
+    if (!c || alertsOf(data()) === 'none' || c.tier === 'quiet') return;
+    const tag = `chat:${c.did}`;
+    counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    try { await raw.notify({ tag, title: clip(c.name || 'Sigelo'), text: t('Missed call') }); tookOne(); } catch {}
   }
   async function calls() {
     for (const m of carrier.takeCalls()) {
       const c = contactOf(m.from), d = data(), r = ringOf(m, { contact: c, data: d, kept: keptRing(files), nowS: nowSec() });
       if (!r) continue;
+      // Not rung here: the ring kept with an end, so the page's Line files it as a missed call (taken from the relay, it is nowhere else).
+      if (r.missed) { keepCall(files, m.from, m.content); keepCall(files, m.from, { typ: 'end', id: m.content.id, reason: 'no_answer' }); await platform.flush(); continue; }
       // A ring while another kept ring still sounds (not ended, before its exp): this one busy, never replacing it silently.
       if (r.ring && soundingRing(keptRing(files), nowSec()) !== null) { keepCall(files, m.from, m.content); await busyHere(c, m.content.id); continue; }
       keepCall(files, m.from, m.content);
       await platform.flush();
-      if (r.stop) { try { await raw.request('call-ring', { on: false }); } catch {} continue; }
+      if (r.stop) { try { await raw.request('call-ring', { on: false }); } catch {} await missedNote(c); continue; }
       let busy = false;
       // With the call's id: the shell's full-screen ring, Answer (the activity takes it) and Decline ({ev:"call-action"} here).
       try { busy = (await raw.request('call-ring', { on: true, name: clip(r.ring), call: m.content.id }))?.busy === true; } catch {}
@@ -262,7 +284,7 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
   // A push wake: the session probed and dialled at once; answered (page {woke}) by what it brings, or once its fetch is done
   // (settled) when it brings nothing to show here: what is muted, "Alert me about: nobody"; nothing at all: "New activity".
 
-  raw.onEvent(() => { if (stopped) return; woke = true; wakeGot = 0; try { resume(); } catch {} settled(); }, 'wake');
+  raw.onEvent(() => { if (stopped) return; woke = true; wakeGot = 0; wakeBlocked = blockedNow(); try { resume(); } catch {} settled(); }, 'wake');
   // The shell's nudge (Receiver.nudge): no notification owed for it.
   raw.onEvent((m) => { if (stopped) return; try { carrier.wake({ now: true, ...(m?.probe === true && { probe: true }) }); } catch {} }, 'nudge');
   // The shell's network change (Receiver.network): no notification owed for it either.

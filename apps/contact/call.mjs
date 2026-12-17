@@ -440,7 +440,8 @@ export class Line {
     checkSdp(sdp);
     if (call.answered === null || attempt !== call.attempt + 1) bad('call_state', `the next restart is ${call.attempt + 1}`, 409);
     call.attempt = attempt;
-    await this.#say(call, { typ: 'restart', id, attempt, sdp });
+    // Not sent (the relay connection down): not counted, the page's retry asks for the same attempt again.
+    try { await this.#say(call, { typ: 'restart', id, attempt, sdp }); } catch (e) { if (call.attempt === attempt) call.attempt = attempt - 1; throw e; }
     this.changed();
     return this.view();
   }
@@ -502,7 +503,7 @@ export class Line {
         else if (call.dir === 'in' && x.attempt === call.attempt + 1) call.early = { attempt: x.attempt, cands: x.cands };
         break;
       case 'restart':
-        if (call.dir === 'in' && call.answered !== null && x.attempt === call.attempt + 1) {
+        if (call.dir === 'in' && call.answered !== null && (x.attempt === call.attempt + 1 || (x.attempt === call.attempt && x.attempt > 1))) {   // a repeat with a fresh offer: the caller's retry of a restart it could not send
           call.attempt = x.attempt; this.#signal(call, { typ: 'restart', attempt: x.attempt, sdp: x.sdp });
           if (call.early?.attempt === x.attempt) this.#signal(call, { typ: 'cands', attempt: x.attempt, cands: call.early.cands });
           call.early = null;
@@ -1125,7 +1126,7 @@ export class Phone {
     }
     const fresh = !was || was.id !== call.id;
     this.call = call;
-    if (fresh) { this.applied = 0; if (call.dir === 'in') { this.id = null; this.attempt = 1; } }
+    if (fresh) { this.applied = 0; this.error = null; if (call.dir === 'in') { this.id = null; this.attempt = 1; } }   // a new call: the last one's error goes
     if (call.state === 'ended') { if (this.pc || this.stream) this.#close(); this.#changed(); return; }
     // Glare: theirs stands and this side wanted the call too: taken at once.
     if (call.dir === 'in' && call.state === 'incoming' && call.glare && !this.pc) { this.#changed(); return this.accept(); }

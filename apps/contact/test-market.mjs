@@ -275,11 +275,19 @@ if (!existsSync(join(RELAY_DIR, 'server.mjs')) || !existsSync(join(RELAY_DIR, 'n
   const sa = agent('agent-seller'), ba = agent('agent-buyer');
   const SW = W.add(sa, { entries: [{ id: 'call30', kind: 'offer', cat: 'unspsc:86130000', title: 'Video session, 30 min', gross: '6000', vat_rate: 19, unit: 'task', settle: ['prepay'], format: 'session', session: { minutes: 30, window_days: 7, refund: 'pro_rata' } }] }), BW = W.add(ba);
   const o = await BW.D.order({ to: sa.did, lines: [{ entry: 'call30', qty: 1 }], settle: 'prepay', draft: false }); await W.pump(); await BW.D.sign(o.id); await W.pump();
-  // Confirming a payment is the agent's to do (the may list); a session then shows in its orders' sessions.
-  const inv = SW.D.view(o.id).invoice_doc;
-  await S_.runDeal(SW.D, 'agent:paid', { invoice: inv.id, method: 'transfer', ref: 'SEPA a1' }); await W.pump();
+  // Mark paid is not the agent's (it signs a receipt and opens the gate): refused here, through the watcher's verb too;
+  // the operator marks it; a session then shows in the agent's orders' sessions.
+  const inv = SW.D.view(o.id).invoice_doc, mk0 = { runDeal: (op, x) => S_.runDeal(SW.D, op, x) };
+  ok(await failure(() => S_.runDeal(SW.D, 'agent:paid', { invoice: inv.id, method: 'transfer', ref: 'SEPA a1' })) === 'market_agent' && await failure(() => M.runOp(mk0, 'deal.agent:paid', { invoice: inv.id, method: 'transfer', ref: 'SEPA a1' })) === 'market_agent'
+    && SW.D.view(o.id).state !== 'paid' && SW.D.read().invoices[inv.nonce].status === 'issued', 'agent cannot Mark paid (directly and through deal.agent:paid): the invoice stays issued', SW.D.view(o.id).state);
+  ok(await failure(() => S_.runDeal(BW.D, 'agent:claim', { invoice: inv.nonce, method: 'transfer', ref: 'SEPA a1' })) === 'market_agent' && !BW.D.view(o.id).claim, 'agent cannot claim a payment (how an invoice was paid)');
+  const o2 = await BW.D.order({ to: sa.did, lines: [{ entry: 'call30', qty: 1 }], settle: 'prepay', draft: false }); await W.pump();
+  ok(await failure(() => S_.runDeal(BW.D, 'agent:sign', { order: o2.id })) === 'market_agent' && BW.D.view(o2.id).state === 'draft', 'agent cannot sign an agreement (a promise to pay)');
+  await W.pump();
+  await S_.runDeal(SW.D, 'paid', { invoice: inv.id, method: 'transfer', ref: 'SEPA a1' }); await W.pump();
   const ses = await S_.runDeal(SW.D, 'agent:sessions');
-  ok(ses.sessions.length === 1 && ses.sessions[0].gate.open === true && ses.sessions[0].gate.minutes === 30 && SW.D.view(o.id).state === 'paid', 'agent: confirms payment; its sessions list the paid session, gate open', JSON.stringify(ses));
+  const s1 = ses.sessions.find((x) => x.id === o.id);
+  ok(ses.sessions.length === 2 && s1.gate.open === true && s1.gate.minutes === 30 && SW.D.view(o.id).state === 'paid', 'the operator marks it paid; the agent\'s sessions list the paid session, gate open', JSON.stringify(ses));
   const IBAN = { pay: [{ method: 'transfer', iban: 'DE02120300000000202051' }] };
   ok(await failure(() => S_.runDeal(BW.D, 'agent:refund', { order: o.id, ...IBAN })) === 'market_agent' && !BW.D.view(o.id).refund, 'agent cannot refund: a buyer\'s agent asks no refund');
   await S_.runDeal(BW.D, 'refund', { order: o.id, ...IBAN }); await W.pump();
@@ -290,7 +298,7 @@ if (!existsSync(join(RELAY_DIR, 'server.mjs')) || !existsSync(join(RELAY_DIR, 'n
   ok(await failure(() => M.runOp(mk, 'deal.agent:refunded', { order: o.id, method: 'transfer', ref: 'x' })) === 'market_agent', 'agent cannot refund: through the watcher\'s market verb (deal.agent:…) too');
   await S_.runDeal(SW.D, 'refunded', { order: o.id, method: 'transfer', ref: 'SEPA back' }); await W.pump();
   ok(BW.D.view(o.id).refund.status === 'refunded', 'the operator marks it refunded');
-  ok([...S_.AGENT_MAY_NOT.keys()].join() === 'refund,refunded,set', 'the may-not list: refund, refunded, set');
+  ok([...S_.AGENT_MAY_NOT.keys()].join() === 'refund,refunded,set,paid,sign,claim,decline', 'the may-not list: refund, refunded, set, paid, sign, claim, decline');
   rmSync(wdir, { recursive: true, force: true });
 }
 // ================================================================ on a loopback relay
@@ -372,6 +380,14 @@ try {
   ok(await failure(() => S.m.putAsset(new Uint8Array(64 * 1024 * 1024 + 1), 'application/pdf', { digital: true })) === 'market_asset', 'a digital file over 64 MB: market_asset');
   const dg = S.m.putAsset(pdf, 'application/pdf', { digital: true });
   ok(dg.size === pdf.length && S.m.market().assets[dg.sha256]?.digital === true, 'a digital file kept by its hash, marked digital');
+  {
+    // GET /api/market/assets says digital for a file for sale (a remote control of the read or chat scope is refused it there).
+    const { marketRoutes } = await import('./market-routes.mjs');
+    const MR = marketRoutes({ M: S.m, serial: (f) => f(), refuse: (st, check, why) => { throw Object.assign(new Error(why), { status: st, check }); }, changed: () => {} });
+    const ga = (h) => MR['GET /api/market/assets']({}, new URLSearchParams({ sha256: h }));
+    const [gd, gp] = [await ga(dg.sha256), await ga(as.sha256)];
+    ok(gd.digital === true && gd.size === pdf.length && gp.digital === undefined && gp.size > 0, 'GET /api/market/assets: a digital file answers digital: true, a picture not', JSON.stringify([gd.digital, gp.digital]));
+  }
   ok(await failure(() => S.m.addEntry({ id: 'guide', kind: 'offer', cat: '50201706', title: 'Roasting guide (PDF)', gross: '900', vat_rate: '25,5', unit: 'piece', digital: { sha256: 'e'.repeat(64), size: 9, type: 'application/pdf', name: 'x.pdf' } })) === 'market_asset', 'an entry naming a digital file not here: market_asset');
   const ge = S.m.addEntry({ id: 'guide', kind: 'offer', cat: '50201706', title: 'Roasting guide (PDF)', gross: '900', vat_rate: '25,5', unit: 'piece', gallery: [as], digital: { ...dg, name: 'roasting-guide.pdf', preview_sha256: as.sha256 } });
   ok(ge.entry.digital.sha256 === dg.sha256 && ge.entry.vat_rate === '25.5', 'an offer with its digital file and a decimal VAT rate');
@@ -427,7 +443,7 @@ try {
   for (const [i, c] of ['10101501', '11101501', '12101501'].entries()) S.m.addEntry({ id: `x${i}abc`, kind: 'offer', cat: c, title: `Thing ${i}`, gross: '100', vat_rate: 19, unit: 'piece' });
   p = await S.m.publish();
   ok(p.refused.some((x) => x.check === 'listing_cap'), `past ${FREE_ROWS} rows: listing_cap reported`, JSON.stringify(p.refused));
-  for (const i of [0, 1, 2]) S.m.removeEntry(`x${i}abc`);
+  for (const i of [0, 1, 2]) await S.m.removeEntry(`x${i}abc`);
   p = await S.m.publish();
   ok(p.refused.length === 0 && p.rows.length === 5, 'entries removed, published again: their rows deleted', JSON.stringify(p));
 
@@ -473,6 +489,16 @@ try {
   s = await F.m.search({ q: 'coffee' });
   ok(!s.results.some((x) => ['beans', 'draft'].includes(x.entry.id)), 'search by a stranger: neither the contacts nor the private entry');
   ok(await failure(() => F.m.request({ listing: hit.ask, entry: 'beans' })) === 'market_entry_unknown', 'a stranger cannot request a contacts-only entry: not in what it was served');
+  // Blocked in the chat (store.mjs blocked, THREAT-MODEL §2.27; the contact kept): no longer a contact to the market.
+  S.c.setBlocked(B.did, true);
+  const bdrops = S.events.filter((e) => e.type === 'market_dropped' && e.check === 'market_blocked').length;
+  ok(await failure(() => B.m.fetch(hit.ask, { ms: 2500 })) === 'market_no_answer', 'B blocked in the chat: its ask dropped, no contacts-only entries (nor the public ones)');
+  await B.m.request({ listing: hit.ask, entry: 'beans' }).catch(() => {});
+  await sleep(1000);
+  ok(!S.m.requests().some((r) => r.did === B.did && r.entry === 'beans') && S.events.filter((e) => e.type === 'market_dropped' && e.check === 'market_blocked').length >= bdrops + 2,
+    '…its request (from the catalog it holds) dropped as market_blocked, never pending', JSON.stringify(S.m.requests()));
+  S.c.setBlocked(B.did, false);
+  ok(eid(await B.m.fetch(hit.ask)) === 'beans,coffee,guide,nails,pets', 'unblocked: a contact again, the contacts entries served');
   // The profile's Haves: the catalog as the same relation sees it (the part public, so the entries decide).
   for (const x of [S, B, F]) { x.p = PR.makeProfile({ carrier: x.c, market: x.m, base: x.base }); x.m.extend(x.p.lane); }
   S.p.save({ name: 'Roastery', visibility: { profile: 'public', story: 'contacts', haves: 'public', wants: 'public' } });

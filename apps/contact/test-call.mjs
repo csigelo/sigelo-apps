@@ -376,6 +376,35 @@ for (const how of ['promise', 'sync']) {
   stop(A, B);
 }
 
+// 4b. A restart that could not leave (the relay connection down at a network change; the carrier queues it and
+// sends it once back): not counted, the retry asks for the same attempt, the callee answers that fresh offer; connected again.
+{
+  const net = fakeNet(), world = {}, A = host('alice', net, world), B = host('bob', net, world);
+  await sleep(60);
+  await A.phone.place(DIDS.bob);
+  await rings(B);
+  await B.phone.accept();
+  ok(await until(() => state(A) === 'active' && state(B) === 'active'), 'unsent restart: the call connected');
+  await sleep(200);
+  const real = A.line.send, queued = [];
+  let fail = 1;
+  A.line.send = async (to, c) => {
+    if (c.typ === 'restart' && fail > 0) { fail--; A.sent.push(c); queued.push([to, c]); throw Object.assign(new Error('connect: the message stays queued, it goes at the next connection'), { check: 'connect' }); }
+    return real(to, c);
+  };
+  net.fail();
+  ok(await until(() => queued.length === 1, 2000), 'unsent restart: the first restart fails to leave');
+  ok(A.line.calls.get(A.line.view().id).attempt === 1, 'unsent restart: not counted by the Line');
+  await sleep(300);
+  for (const [to, c] of queued) { const x = JSON.parse(JSON.stringify(c)); setTimeout(() => world[to]?.line.receive({ from: A.did, content: x }), 2); }
+  ok(await until(() => [...net.pcs].every((p) => p.iceConnectionState === 'connected') && !A.phone.view().reconnecting && !B.phone.view().reconnecting, 1400),
+    'unsent restart: the retry of the same attempt goes, the callee answers it; connected again within LOST_MS');
+  ok(state(A) === 'active' && state(B) === 'active' && A.phone.attempt === 2 && B.sent.filter((x) => x.typ === 'answer' && x.attempt === 2).length === 2,
+    'unsent restart: attempt 2 on both sides, its answer given to each offer', JSON.stringify([A.phone.attempt, B.sent.map((x) => [x.typ, x.attempt])]));
+  A.line.send = real;
+  await A.phone.hangup();
+  stop(A, B);
+}
 // 5. Roaming and weak links: a network change (failed → restart → connected), the shell's network
 // event, a lossy link (bitrate down, back up), signalling late, repeated and out of order.
 {

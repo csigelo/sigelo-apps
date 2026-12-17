@@ -207,6 +207,24 @@ await page.close();
   const hg = [await hs('read', 'GET'), await hs('read', 'POST'), await hs('read', 'DELETE'), await hs('chat', 'POST'), await hs('chat', 'DELETE')];
   ok('remote: market Hidden: the list read; a hide and its undo chat (as Dismiss)', JSON.stringify(hg) === JSON.stringify([200, 403, 403, 200, 200]), JSON.stringify(hg));
 }
+// ── a group file's bytes (GET /api/storage/data, base64): file bytes are never read by a read or chat control, only all;
+// what the computer holds (its sizes) stays read
+{
+  const routes = { 'GET /api/storage/data': 1, 'GET /api/storage/group': 1 };
+  const st = async (scope: 'read' | 'chat' | 'all', path: string): Promise<number> => (await rm.remoteCall(scope, { method: 'GET', path, body: {} }, routes, async () => [200, {}]))[0];
+  const got = [await st('read', '/api/storage/data?group=g&mid=m'), await st('chat', '/api/storage/data?group=g&mid=m'), await st('all', '/api/storage/data?group=g&mid=m'), await st('read', '/api/storage/group?group=g')];
+  ok('remote: a group file\'s bytes (storage/data) only for scope all; the storage numbers read', JSON.stringify(got) === JSON.stringify([403, 403, 200, 200]), JSON.stringify(got));
+}
+// ── a paid session's count and a stream's connection below scope all: the buyer's (viewer's) side only (as, set by remoteCall
+// whatever the body says); scope all: the body as sent
+{
+  const routes = { 'POST /api/sessions/used': 1, 'POST /api/streams/connected': 1, 'POST /api/streams/join': 1 };
+  const seen: Record<string, unknown>[] = [];
+  const st = async (scope: 'read' | 'chat' | 'all', path: string, body: Record<string, unknown>): Promise<number> => (await rm.remoteCall(scope, { method: 'POST', path, body }, routes, async (_m, _u, b) => { seen.push(b); return [200, {}]; }))[0];
+  const got = [await st('chat', '/api/sessions/used', { session: 's', as: 'seller' }), await st('chat', '/api/streams/connected', { stream: 'x', to: 'did:sigelo:z1' }), await st('all', '/api/sessions/used', { session: 's' }), await st('chat', '/api/streams/join', { stream: 'x' }), await st('read', '/api/sessions/used', { session: 's' })];
+  ok('remote: sessions used and streams connected in chat scope go as the buyer\'s (as: buyer, viewer), whatever the body said; scope all as sent; Watch (join) chat; read none',
+    JSON.stringify(got) === JSON.stringify([200, 200, 200, 200, 403]) && seen[0]?.['as'] === 'buyer' && seen[1]?.['as'] === 'viewer' && seen[2]?.['as'] === undefined && seen[3]?.['as'] === undefined, JSON.stringify([got, seen]));
+}
 // ── orders, invoices, agreements (MARKET.md "Orders"): scope all only, each by its pattern (an order's id, INV-…, .xml)
 {
   const keys = ['GET /api/market/orders', 'POST /api/market/orders/:id/confirm', 'GET /api/market/invoices/:id.xml', 'POST /api/market/invoices/:id/paid', 'POST /api/market/agreements/:id/sign', 'PUT /api/market/pay', 'POST /api/market/webhooks'];
@@ -230,6 +248,13 @@ await page.close();
   ok('remote: scope read: GET /api/state carries a waiting invite without its codes (short, code); chat and all get them; the page\'s own answer is untouched',
     rs.pending.invites[0].name === 'carol' && rs.pending.invites[0].code === undefined && rs.pending.invites[0].short === undefined && cs.pending.invites[0].code === 'sgl1Long' && as.pending.invites[0].short === 'K7F3-Q9ZP'
       && state.pending.invites[0]!.code === 'sgl1Long', JSON.stringify(rs));
+  // A digital file for sale (the route answers digital: true): refused to read and chat (403 scope), the full scope only;
+  // a picture (no digital) to any scope that reads the market.
+  const ar = { 'GET /api/market/assets': 1 }, dig = { sha256: 'd'.repeat(64), size: 3, digital: true, data: 'AAAA' }, pic = { sha256: 'e'.repeat(64), size: 3, data: 'AAAA' };
+  const ag = async (scope: 'read' | 'chat' | 'all', body: unknown) => rm.remoteCall(scope, { method: 'GET', path: `/api/market/assets?sha256=${'d'.repeat(64)}` }, ar, async () => [200, body]);
+  const [dr, dc, da, pr] = [await ag('read', dig), await ag('chat', dig), await ag('all', dig), await ag('read', pic)];
+  ok('remote: GET /api/market/assets of a digital file: read and chat → 403 scope, no bytes; all → 200; a picture → 200 to read',
+    dr[0] === 403 && (dr[1] as any).error.check === 'scope' && (dr[1] as any).data === undefined && dc[0] === 403 && da[0] === 200 && (da[1] as any).data === 'AAAA' && pr[0] === 200, JSON.stringify([dr, dc[0], da[0], pr[0]]));
   const [rw, cw, aw] = [await call('read', '/api/agents/workers', workers), await call('chat', '/api/agents/workers', workers), await call('all', '/api/agents/workers', workers)];
   ok('remote: GET /api/agents/workers: an enrolment\'s code and command only to scope all (read and chat see its state)', rw.workers[0].enrolling.state === 'code' && rw.workers[0].enrolling.code === undefined && rw.workers[0].enrolling.command === undefined
     && cw.workers[0].enrolling.code === undefined && aw.workers[0].enrolling.code === 'K7F3-Q9ZP', JSON.stringify([rw, cw]));
@@ -440,7 +465,8 @@ else {
     ok('remote e2e: settings and relays sealed (scope all): the setting kept, SIGELO_RELAY-like caller relay still fixed; no registry → []', se.status === 200 && sp.body.relay === 'corp.example.com' && sp.body.fixed === 'relay.test'
       && rl.status === 200 && rl.body.relays.length === 0, JSON.stringify([se, sp, rl]));
     const wk = await call('GET', '/api/agents/workers'), ec = await call('POST', '/api/agents/enrol-code', { name: 'vps' });
-    const rn = await call('POST', '/api/agents/rename', { worker: ec.body.worker, name: 'vps2' }), rv = await call('POST', '/api/agents/revoke', { worker: ec.body.worker }), rt = await call('POST', '/api/relays/test', { relay: 'relay.test' });
+    const rn = await call('POST', '/api/agents/rename', { worker: ec.body.worker, name: 'vps2' }), rw = await call('POST', '/api/agents/renew', { worker: ec.body.worker, auto: false }), rv = await call('POST', '/api/agents/revoke', { worker: ec.body.worker }), rt = await call('POST', '/api/relays/test', { relay: 'relay.test' });
+    ok('remote e2e agents: the Renew automatically switch of an agent on another computer, sealed (scope all) → 200, auto false kept', rw.status === 200 && rw.body.auto === false && rw.body.worker === ec.body.worker, JSON.stringify(rw).slice(0, 300));
     ok('remote e2e agents: the list, an enrol code (ENROL-, 12 characters: relay.test names its tag), rename, revoke (the unused code cancelled), the relay Test, sealed (scope all) → 200', wk.status === 200 && wk.body.keeper === true && ec.status === 200
       && /^ENROL-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(ec.body.code) && rn.body.name === 'vps2' && rv.body.cancelled === true && rt.body.ok === true, JSON.stringify([ec, rn, rv, rt]).slice(0, 900));
     const ec3 = await call('POST', '/api/agents/enrol-code', { name: 'vps3', confirm_words: true }), ew = await call('POST', '/api/agents/enrol-words', { id: ec3.body.id, match: false }), pt = await call('POST', '/api/pow/try', {});
@@ -632,17 +658,17 @@ else {
         call('POST', '/api/stickers/save', { name: 'x', data: 'aGk=' }), call('POST', '/api/stickers/remove', { id: 'nope1' }), call('POST', '/api/stickers/send', { to: nobody, id: 'nope1' }),
         call('GET', '/api/gifs/status'), call('GET', '/api/gifs/local?q=cat'), call('GET', '/api/market/codes'), call('GET', '/api/market/vat-id?id=DE123456789'),
         call('POST', `/api/market/orders/${no}/requote`, {}), call('POST', `/api/market/orders/${no}/again`, {}), call('POST', `/api/market/orders/${no}/refund`, {}),
-        call('POST', `/api/market/orders/${no}/refunded`, { method: 'transfer', ref: 'x' }), call('POST', '/api/market/listings/nope1/send', { contact: nobody }),
+        call('POST', `/api/market/orders/${no}/refunded`, { method: 'transfer', ref: 'x' }), call('POST', `/api/market/orders/${no}/decline`, { why: 'x' }), call('POST', '/api/market/listings/nope1/send', { contact: nobody }),
         call('GET', '/api/sessions'), call('GET', '/api/sessions/live'), call('POST', '/api/sessions/start', { order: no }), call('POST', '/api/sessions/used', { session: s0, call: 'x', connected_s: 1 }),
         call('POST', '/api/sessions/close', { session: s0, reason: 'done' }), call('POST', '/api/sessions/add', { session: s0 }), call('POST', '/api/sessions/let', { session: s0 }),
         call('GET', '/api/streams'), call('GET', '/api/streams/ice'), call('POST', '/api/streams/live', { order: no }), call('POST', '/api/streams/offer', { stream: s0, to: nobody, sdp: 'v=0' }),
         call('POST', '/api/streams/answer', { stream: s0, sdp: 'v=0' }), call('POST', '/api/streams/ice', { stream: s0, cands: [] }), call('POST', '/api/streams/connected', { stream: s0, on: true }),
-        call('POST', '/api/streams/end', { stream: s0 }), call('POST', '/api/streams/leave', { stream: s0 })]);
+        call('POST', '/api/streams/end', { stream: s0 }), call('POST', '/api/streams/leave', { stream: s0 }), call('POST', '/api/streams/join', { stream: s0 })]);
       const keys = ['POST /api/block', 'GET /api/stickers', 'GET /api/stickers/file', 'POST /api/stickers/save', 'POST /api/stickers/remove', 'POST /api/stickers/send', 'GET /api/gifs/status', 'GET /api/gifs/local',
         'GET /api/market/codes', 'GET /api/market/vat-id', 'POST /api/market/orders/:id/requote', 'POST /api/market/orders/:id/again', 'POST /api/market/orders/:id/refund', 'POST /api/market/orders/:id/refunded',
-        'POST /api/market/listings/:id/send', 'GET /api/sessions', 'GET /api/sessions/live', 'POST /api/sessions/start', 'POST /api/sessions/used', 'POST /api/sessions/close', 'POST /api/sessions/add',
+        'POST /api/market/orders/:id/decline', 'POST /api/market/listings/:id/send', 'GET /api/sessions', 'GET /api/sessions/live', 'POST /api/sessions/start', 'POST /api/sessions/used', 'POST /api/sessions/close', 'POST /api/sessions/add',
         'POST /api/sessions/let', 'GET /api/streams', 'GET /api/streams/ice', 'POST /api/streams/live', 'POST /api/streams/offer', 'POST /api/streams/answer', 'POST /api/streams/ice', 'POST /api/streams/connected',
-        'POST /api/streams/end', 'POST /api/streams/leave'];
+        'POST /api/streams/end', 'POST /api/streams/leave', 'POST /api/streams/join'];
       const reached = got.map((x) => x.status !== 403 && !(x.status === 404 && x.body?.error?.check === 'route') && x.status !== 500);
       ok('remote e2e: block, stickers, GIFs here, the market\'s codes, VAT check, order verbs, a listing\'s card, paid sessions and live streams each reached', reached.every(Boolean),
         JSON.stringify(got.map((x, i) => [keys[i], x.status, x.body?.error?.check ?? 'ok'])));

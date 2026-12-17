@@ -654,6 +654,15 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
   // 2026-12-13 (design/push.md): Chromium freezes a hidden page that plays nothing about a minute after it was hidden (blink
   // PageSchedulerImpl, kStopInBackground, on by default on Android): the port's messages wait with it. A push wake to a page
   // that said it is frozen shows "New activity" at once; to a running one, it must answer (page {woke}) within WAKE_ACK_MS.
+  // A wake that brought only a blocked contact's envelope (THREAT-MODEL §2.27): the receiver answers page {woke, blocked} and
+  // notifies nothing; the shell takes blocked with woke only and shows no fallback for it.
+  {
+    const rcv = read(REPO, 'apps', 'web', 'receiver.mjs');
+    ok(/boolean blockedOk = !m\.has\("blocked"\) \|\| \(Boolean\.TRUE\.equals\(m\.opt\("blocked"\)\) && m\.has\("woke"\)\);/.test(jbl) && /\|\| !relaysOk \|\| !blockedOk\) \{\s*fail\(to, id, "page",/.test(jbl)
+      && /const blocked = wakeGot === 0 && blockedNow\(\) > wakeBlocked;\s*if \(wakeGot === 0 && !blocked && alertsOf\(data\(\)\) !== 'none'\) \{[^\n]*\}\s*wokeSaid\(blocked\);/.test(rcv)
+      && /void raw\.page\(\{ woke: true, \.\.\.\(blocked && \{ blocked: true \}\) \}\)/.test(rcv) && /wakeBlocked = blockedNow\(\);/.test(rcv) && /readJson\(files, carrier\.statePath\)\?\.blocked_dropped/.test(rcv),
+    'wake from a blocked contact: the receiver sees the carrier\'s blocked_dropped rise and answers page {woke, blocked} with no notification; the shell takes blocked only with woke, and its fallback is cleared by the answer');
+  }
   {
     const u = java['UnifiedPush.java'], boot = read(REPO, 'apps', 'web', 'boot.mjs');
     ok(/static final long WAKE_ACK_MS = 5_000L;/.test(jbl) && /this\.wakeUntaken = \(\) -> \{\s*if \(told\.isEmpty\(\)\) return;\s*List<WebPush\.Wake> all = new ArrayList<>\(told\);\s*told\.clear\(\);[\s\S]{0,300}?UnifiedPush\.untaken\(ctx, show\);\s*for \(WebPush\.Wake w : all\) if \(w != show\) UnifiedPush\.answer\(ctx, w\);/.test(jbl)
@@ -669,7 +678,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     // push wake alike, and its carrier pings no more than its keepalive asks (visible: never).
     ok(/const resumeCarrier = \(\) => \{ try \{ const c = router\?\.carrier; if \(typeof c\?\.resume === 'function'\) c\.resume\(\);/.test(boot)
       && /front = m\.on === true; if \(front\) resumeCarrier\(\);/.test(boot)
-      && /typeof carrier\.resume === 'function' \? carrier\.resume\(\)/.test(read(REPO, 'apps', 'web', 'receiver.mjs')) && /woke = true; wakeGot = 0; try \{ resume\(\); \}/.test(read(REPO, 'apps', 'web', 'receiver.mjs'))
+      && /typeof carrier\.resume === 'function' \? carrier\.resume\(\)/.test(read(REPO, 'apps', 'web', 'receiver.mjs')) && /woke = true; wakeGot = 0; wakeBlocked = blockedNow\(\); try \{ resume\(\); \}/.test(read(REPO, 'apps', 'web', 'receiver.mjs'))
       && /keep: true, platform, visible: \(\) => false,/.test(read(REPO, 'apps', 'web', 'receiver.mjs')),
       'resume: the thaw, the activity back in front and a push wake check the session at once (a ping, no answer in 3 s: dialled again with no wait); the receiver\'s push wake too, and no liveness pings there');
     // The relay's tag (relay/push.mjs relayTag): a wake's token answered at the relay whose tag it carries only; an untagged one
@@ -766,7 +775,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     ok(A ? states.join() === A.RECEIVER_STATES.filter((x) => x !== 'off').join() && whys.join() === A.RECEIVER_WHY.join() && hows.every((h) => A.HANDOFF_HOW.includes(h)) : states.length === 4,
       `receiver: its states, why it did not log in, and how a handoff went, the same both sides (${states}; ${whys}; ${hows})`);
     ok(!/from '\.\/(boot|router|shell|welcome|setup)\.mjs'|vendor\/ui\.js|vendor\/contact\/page\.mjs|vendor\/contact\/call\.mjs/.test(rm)
-      && [...rm.matchAll(/request\('([a-z-]+)'/g)].every((m) => jOps.includes(m[1])) && /raw\.notify\(/.test(rm) && /raw\.page\(\{ woke: true \}\)/.test(rm)
+      && [...rm.matchAll(/request\('([a-z-]+)'/g)].every((m) => jOps.includes(m[1])) && /raw\.notify\(/.test(rm) && /raw\.page\(\{ woke: true[ ,}]/.test(rm)
       && read(MAIN, 'res', 'values', 'strings.xml').includes('<string name="check_receiver">'),
       'receiver: its page loads the carrier alone (no boot.mjs, router, page.mjs, call.mjs or ui.js) and asks only what its bridge answers; its test notification\'s line');
   }
@@ -950,9 +959,9 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     ok(/static void network\(\) \{\s*if \(state == RUNNING && page != null\) page\.network\(\);/.test(rj) && /void network\(\) \{\s*if \(port == null\) return;\s*try \{\s*post\(port, new JSONObject\(\)\.put\("ev", "network"\)\);/.test(jbl)
       && /\}, 'network'\);/.test(rv) && /carrier\.resume\(\{ network: true \}\)/.test(rv) && /m\.ev === 'network'/.test(pa),
       'roaming: {ev:"network"} to the receiver\'s page while it runs (its carrier pings its session at once); never kept for a late listener');
-    ok(/for \(const ev of \['online', 'offline'\]\) globalThis\.addEventListener\?\.\(ev, netChanged\);/.test(ui) && /navigator\?\.connection\?\.addEventListener\?\.\('change', netChanged\);/.test(ui)
+    ok(/for \(const ev of \['online', 'offline'\]\) globalThis\.addEventListener\?\.\(ev, netChanged\);/.test(ui) && /navigator\?\.connection\?\.addEventListener\?\.\('change', netConn\);/.test(ui)
       && /backend\.call\('POST', '\/api\/sync', \{ network: true \}\)/.test(ui) && /roam\(app, true\);/.test(cs),
-      'roaming: one debounced page signal from the shell\'s {ev:"network"}, the browser\'s online, offline and connection change; CallService still watches during a call (the activity may be gone)');
+      'roaming: one debounced page signal from the shell\'s {ev:"network"}, the browser\'s online, offline and connection change (its type or effectiveType only); CallService still watches during a call (the activity may be gone)');
   }
 }
 ok(!/onCreateOptionsMenu|onOptionsItemSelected|M_RELOAD|android\.view\.Menu|getActionBar/.test(code(ma)) && /void reload\(\) \{\s*if \(web != null\) web\.loadUrl\(START\);/.test(ma)
@@ -998,7 +1007,9 @@ ok(/onShowFileChooser/.test(ma) && /ACTION_GET_CONTENT/.test(ma) && /FileChooser
     ok(/if \(S\.transferSettings\?\.shot && typeof navigator\.mediaDevices\?\.getUserMedia === 'function'\) return shootHere\(target, who\);/.test(ui) && ui.includes("const NO_CAMERA_APP = t.k('No camera app answered. Pick a photo instead.');")
       && /backend\.call\('POST', '\/api\/transfers\/keep', \{ rec, name \}\)/.test(ui) && /'POST \/api\/transfers\/keep': \(b\) => serial\(/.test(pg) && /shot: docs && typeof host\.rec\?\.keep === 'function'/.test(pg),
       'camera: no camera app → the page\'s own viewfinder and shutter (the photo kept as a doc through voice-part and keep, sent as a photo), else "No camera app answered. Pick a photo instead." and the picker'); }
-  ok(/setType\(m\.optBoolean\("gif", false\) \? "image\/gif" : m\.optBoolean\("images", false\) \? "image\/\*" : "\*\/\*"\)/.test(bf), 'big files: the picker for GIFs only when the page asks gif (the GIFs tab\'s From this phone), pictures only when it asks images (the composer\'s Photo), any file otherwise');
+  ok(/setType\(gif \? "\*\/\*" : m\.optBoolean\("images", false\) \? "image\/\*" : "\*\/\*"\)/.test(bf) && /if \(gif\) i\.putExtra\(Intent\.EXTRA_MIME_TYPES, GIF_TYPES\);/.test(bf)
+    && /static final String\[\] GIF_TYPES = \{"image\/gif", "video\/mp4", "video\/webm"\};/.test(bf) && /boolean gif = m\.optBoolean\("gif", false\);/.test(bf),
+    'big files: the picker for GIFs (and the MP4 and WebM messengers save them as) only when the page asks gif (the GIFs tab\'s From this phone), pictures only when it asks images (the composer\'s Photo), any file otherwise');
   ok(/putExtra\(Intent\.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple\)/.test(bf) && /getClipData\(\)/.test(bf) && /put\("docs", a\)\.put\("picked", picked\)/.test(bf) && /PICK_MAX = 16/.test(bf),
     'big files: several picked at once when the page asks multiple (EXTRA_ALLOW_MULTIPLE, the ClipData\'s items in order, at most 16) → {docs, picked}');
   ok(/MediaStore\.Downloads\.EXTERNAL_CONTENT_URI/.test(bf) && /RELATIVE_PATH, !gallery \? Environment\.DIRECTORY_DOWNLOADS : video \? Environment\.DIRECTORY_MOVIES : Environment\.DIRECTORY_PICTURES\)/.test(bf) && /IS_PENDING, 1/.test(bf)

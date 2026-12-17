@@ -185,9 +185,9 @@ export function firstRun(box, api, { show = true } = {}) {
    * primary button and maybe a second; Back unless back: false, or Close (close: fn). → { say(t, warn) }
    */
   function screen({ title, steps, h2, lead, body = [], primary, secondary, back = true, close, hero = false }) {
-    const say = el('p', { className: t('muted say'), attrs: { role: 'status', 'aria-live': 'polite' } });
+    const say = el('p', { className: 'muted say', attrs: { role: 'status', 'aria-live': 'polite' } });
     const nav = close ? el('button', { className: 'ib', attrs: { 'aria-label': t('Close'), title: t('Close') }, onclick: close }, icon('x') ?? '×')
-      : back && stack.length ? el('button', { className: t('ib back'), attrs: { 'aria-label': t('Back'), title: t('Back') }, onclick: () => history.back() }, icon('back') ?? '‹') : null;
+      : back && stack.length ? el('button', { className: 'ib back', attrs: { 'aria-label': t('Back'), title: t('Back') }, onclick: () => history.back() }, icon('back') ?? '‹') : null;
     const head = el('header', { className: hero ? 'plain' : '' }, nav, el('h1', { className: hero ? 'sr' : '', textContent: title }));
     box.replaceChildren(el('div', { className: `welcome${hero ? ' hero-run' : ''}` }, head,
       steps ? el('p', { className: 'steps', textContent: steps }) : null, h2 ? el('h2', { className: 'big', textContent: h2 }) : null,
@@ -235,10 +235,10 @@ export function firstRun(box, api, { show = true } = {}) {
   function welcome() {
     const ui = { screen, go, button, el };
     const adv = api.advanced?.length ? fold(t('Advanced'), ...api.advanced.map((a) => el('div', { className: 'bar' }, button(a.label, () => go(() => a.run(ui)))))) : null;
-    box.replaceChildren(el('div', { className: t('welcome home') },
+    box.replaceChildren(el('div', { className: 'welcome home' },
       api.leave ? el('header', { className: 'plain' }, el('button', { className: 'ib', attrs: { 'aria-label': api.leave.label, title: api.leave.label }, onclick: () => api.leave.run() }, icon('x') ?? '×')) : null,
       el('h1', { className: 'wordmark', textContent: t('Sigelo') }),
-      el('p', { className: t('lead strong'), textContent: t('One identity for you and your agents.') }),
+      el('p', { className: 'lead strong', textContent: t('One identity for you and your agents.') }),
       el('p', { className: 'lead', textContent: t('Chat with people and agents, privately. Let your agents act for you, within limits you set.') }),
       el('div', { className: 'choices' },
         button(t('Create my identity'), () => { C.join = null; go(createName); }, true),
@@ -322,7 +322,7 @@ export function firstRun(box, api, { show = true } = {}) {
   const draw = async () => { const w = await api.newWords(C.net, moneroCode(appTag()) ?? 'en'); C.words = w.words; C.vault = w.vault; C.lang = w.lang ?? 'en'; C.lname = w.name ?? 'English'; };
   /** Keep it safe (the mock's words gate): the words on paper, or a password; one before going on. */
   function gate() {
-    const card = (title, sub, run) => el('button', { className: t('card tap'), onclick: run }, el('b', { textContent: title }), el('span', { className: 'help', textContent: sub }));
+    const card = (title, sub, run) => el('button', { className: 'card tap', onclick: run }, el('b', { textContent: title }), el('span', { className: 'help', textContent: sub }));
     let s = null;
     const paper = card(t('Write down 25 words'), t('On paper. They bring everything back on any phone. Safest.'), async () => {
       s.say('', false);
@@ -418,8 +418,8 @@ export function firstRun(box, api, { show = true } = {}) {
   function newLock() {
     const use = button(t('Use my phone\'s lock'), null, true, 'finger');
     const s = screen({ title: t('Lock'), steps: C.restored ? null : step(3), back: false,
-      body: [el('div', { className: 'lockicon' }, icon('finger')), el('h2', { className: t('big center'), textContent: t('Lock Sigelo with your fingerprint or PIN') }),
-        el('p', { className: t('lead center'), textContent: t('Asked only when you open the app, switch profile, pay above your limit or show your 25 words.') })], primary: use });
+      body: [el('div', { className: 'lockicon' }, icon('finger')), el('h2', { className: 'big center', textContent: t('Lock Sigelo with your fingerprint or PIN') }),
+        el('p', { className: 'lead center', textContent: t('Asked only when you open the app, switch profile, pay above your limit or show your 25 words.') })], primary: use });
     use.onclick = busy(use, s, async () => { await api.lock(); go(newDone, { replace: true }); });
   }
   function newDone() {
@@ -594,7 +594,7 @@ export function firstRun(box, api, { show = true } = {}) {
     const open = button(t('They match'), null, true);
     const w = String(words ?? '').split(/\s+/).filter(Boolean);
     const s = screen({ title: t('Compare four words'), lead: t('The computer shows four words too. Same words: it\'s really yours. Answer yes there, then here.'),
-      body: [el('div', { className: t('card center') }, w.length ? el('div', { className: 'words4', attrs: { 'aria-label': t('Four words: {w}', { w: w.join(' ') }) } }, w.map((x) => el('span', { textContent: x }))) : el('p', { textContent: t('(none)') })),
+      body: [el('div', { className: 'card center' }, w.length ? el('div', { className: 'words4', attrs: { 'aria-label': t('Four words: {w}', { w: w.join(' ') }) } }, w.map((x) => el('span', { textContent: x }))) : el('p', { textContent: t('(none)') })),
         el('p', { className: 'help', textContent: t('Different words? Someone else used the code. Choose "They don\'t match", answer no on the computer, and make a new code there.') })],
       primary: open, secondary: button(t('They don\'t match'), () => { history.back(); }) });
     open.onclick = busy(open, s, async () => { await api.open(); });
@@ -603,7 +603,7 @@ export function firstRun(box, api, { show = true } = {}) {
   // ---- the work after the last decision (the mock's restore-busy)
   function settingUp(what, lead = t('About 1 minute. The network stays off until it\'s done. Keep the app open.')) {
     screen({ title: what, hero: true, back: false,
-      body: [el('div', { className: 'center' }, el('h2', { className: 'big', textContent: what }), el('div', { className: t('progress indeterminate'), attrs: { role: 'progressbar', 'aria-label': what } }, el('div')),
+      body: [el('div', { className: 'center' }, el('h2', { className: 'big', textContent: what }), el('div', { className: 'progress indeterminate', attrs: { role: 'progressbar', 'aria-label': what } }, el('div')),
         el('p', { className: 'lead', textContent: lead }))] });
   }
 
@@ -634,7 +634,7 @@ export function pickProfile(box, { profiles, active, seal = 'icon.svg' }) {
     const rows = profiles.map((p) => el('button', { className: `row${p.id === active ? ' current' : ''}`, onclick: () => resolve(p.id), attrs: { 'data-profile': p.id } },
       el('span', { className: 'main' }, el('div', { className: 'name', textContent: p.name }), el('div', { className: 'sub', textContent: profileSub(p) }),
         p.id === active ? el('div', { className: 'sub', textContent: t('Last used') }) : null)));
-    box.replaceChildren(el('div', { className: 'welcome' }, el('header', {}, el('img', { className: t('seal small'), src: seal, alt: '' }), el('h1', { textContent: t('Profiles') })),
+    box.replaceChildren(el('div', { className: 'welcome' }, el('header', {}, el('img', { className: 'seal small', src: seal, alt: '' }), el('h1', { textContent: t('Profiles') })),
       el('p', { className: 'muted', textContent: t('Which one?') }), el('div', { className: 'list' }, rows)));
     box.hidden = false;
     globalThis.scrollTo?.(0, 0);

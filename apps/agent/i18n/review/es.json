@@ -11,8 +11,8 @@
    ]
   },
   {
-   "key": " A keeper from 0.1.15 uses it from its next payment; an older one after a restart.",
-   "draft": " Un keeper desde la 0.1.15 lo usa a partir de su próximo pago; uno anterior, tras reiniciarse.",
+   "key": " A newer keeper uses it from its next payment; an older one after a restart.",
+   "draft": " Un keeper más reciente lo usa a partir de su próximo pago; uno anterior, tras reiniciarse.",
    "why": [
     "piece: ui.js joins it to other text; check the word order in place"
    ]
@@ -53,8 +53,8 @@
    ]
   },
   {
-   "key": " This keeper is from before 0.1.15: it uses it after a restart.",
-   "draft": " Este keeper es anterior a la 0.1.15: lo usa tras reiniciarse.",
+   "key": " This keeper is an older one: it uses it after a restart.",
+   "draft": " Este keeper es uno anterior: lo usa tras reiniciarse.",
    "why": [
     "piece: ui.js joins it to other text; check the word order in place"
    ]
@@ -1579,14 +1579,6 @@
    ]
   },
   {
-   "key": "big center",
-   "draft": "big center",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
    "key": "bitcoin",
    "draft": "bitcoin",
    "why": [
@@ -1618,22 +1610,6 @@
    "key": "card",
    "draft": "tarjeta",
    "why": [
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "card center",
-   "draft": "card center",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "card tap",
-   "draft": "card tap",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
     "piece: ui.js joins it to other text; check the word order in place"
    ]
   },
@@ -1888,14 +1864,6 @@
    ]
   },
   {
-   "key": "ib back",
-   "draft": "ib back",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
    "key": "in it",
    "draft": "ya está",
    "why": [
@@ -1974,22 +1942,6 @@
    ]
   },
   {
-   "key": "lead center",
-   "draft": "lead center",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "lead strong",
-   "draft": "lead strong",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
    "key": "lets people in",
    "draft": "deja entrar",
    "why": [
@@ -2035,14 +1987,6 @@
    "key": "moving",
    "draft": "transfiriendo",
    "why": [
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "muted say",
-   "draft": "muted say",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
     "piece: ui.js joins it to other text; check the word order in place"
    ]
   },
@@ -2273,14 +2217,6 @@
    ]
   },
   {
-   "key": "progress indeterminate",
-   "draft": "progress indeterminate",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
    "key": "quiet",
    "draft": "en silencio",
    "why": [
@@ -2347,14 +2283,6 @@
    "key": "scout",
    "draft": "scout",
    "why": [
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "seal small",
-   "draft": "seal small",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
     "piece: ui.js joins it to other text; check the word order in place"
    ]
   },
@@ -2653,14 +2581,6 @@
    "key": "waiting for your answer",
    "draft": "esperando tu respuesta",
    "why": [
-    "piece: ui.js joins it to other text; check the word order in place"
-   ]
-  },
-  {
-   "key": "welcome home",
-   "draft": "welcome home",
-   "why": [
-    "drafter: CSS class name (or form field name) passed through t(); kept unchanged, must not be translated. Probably should leave the catalogue.",
     "piece: ui.js joins it to other text; check the word order in place"
    ]
   },

@@ -147,6 +147,30 @@ export function buildInvoice({ id, order, nonce = newNonce(), iat, currency, lin
   return checkInvoice(inv);
 }
 
+export const CREDIT_V = 'sigelo-credit-note/0';
+/**
+ * The seller's credit note for a refund paid (EN 16931 type 381, the credit note): its own number (CN-000001, the seller's
+ * sequence), the original invoice's reference (BT-25: its number and nonce), negative lines, one per VAT rate of the
+ * original, the refund shared out by each rate's part of the original's gross (the last rate takes what is left), the VAT
+ * inside each split out as on the original (a reverse-charge or 0 % original: 0, its note kept). cents: the gross refunded.
+ *   { v: "sigelo-credit-note/0", id, order, of: { id, nonce }, iat, currency, lines: [{ entry, title, qty: 1, gross, vat_rate,
+ *     total }] (negative cents), total_gross (negative), vat: [{ rate, base, amount }] (negative), seller, buyer, note, refund }
+ */
+export function buildCreditNote({ id, of, cents, iat, refund = null }) {
+  if (!/^CN-[0-9]{6,9}$/.test(id) || !/^[1-9][0-9]{0,13}$/.test(String(cents)) || BigInt(cents) > BigInt(of.total_gross)) fail('market_invoice', 'a credit note: CN-…, at most the original\'s gross');
+  const groups = new Map();
+  for (const l of of.lines) groups.set(tenths(l.vat_rate), (groups.get(tenths(l.vat_rate)) ?? 0n) + BigInt(l.total));
+  const total = BigInt(of.total_gross), want = BigInt(cents), rates = [...groups].sort((a, b) => b[0] - a[0]);
+  let left = want;
+  const parts = rates.map(([r, g], k) => { const c = k === rates.length - 1 ? left : div(want * g, total); left -= c; return [r, c]; }).filter(([, c]) => c > 0n);
+  const title = of.lines.length === 1 ? of.lines[0].title : `order ${of.order}`;
+  const lines = parts.map(([r, c]) => ({ entry: of.lines.find((l) => tenths(l.vat_rate) === r)?.entry ?? of.lines[0].entry, title: `Refund: ${title}`.slice(0, 200), qty: 1, gross: String(c), vat_rate: rateOut(r), total: String(c) }));
+  const s = vatSplit(lines), neg = (x) => (x === '0' ? '0' : `-${x}`);
+  return { v: CREDIT_V, id, order: of.order, of: { id: of.id, nonce: of.nonce }, iat, currency: of.currency,
+    lines: lines.map((l) => ({ ...l, gross: neg(l.gross), total: neg(l.total) })), total_gross: neg(s.total), vat: s.vat.map((v) => ({ rate: v.rate, base: neg(v.base), amount: neg(v.amount) })),
+    seller: of.seller, buyer: of.buyer, note: `Credit note for ${of.id}${of.note && /^Reverse charge/.test(of.note) ? `. ${of.note}` : ''}`.slice(0, 500), ...(refund && { refund }) };
+}
+
 /** The terms (BT-20) for a settlement kind, in words. */
 export function termsOf(kind, days) {
   if (kind === 'on_delivery') return 'Payable on delivery';

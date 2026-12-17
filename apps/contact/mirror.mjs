@@ -33,7 +33,7 @@
 //                                                                              how many did not answer; contact, the relayed
 //                                                                              contact step: asked (sent), none (no copy came)
 //
-// Item = { id, dir: "in" | "out", contact, group?, label, iat, at, content?, file?: { id, name, size, sha256 }, cut?, rid?, topic? }
+// Item = { id, dir: "in" | "out", contact, group?, label, iat, at, content?, file?: { id, name, size, sha256, caption? }, cut?, rid?, topic? }
 //   topic: the chat's topic (topics.mjs); on the wire (mirror, handover) it rides on the label as the chat's suffix does
 //   (<label>#<id>, wireItem), so an older standby takes the Item (its label a tag) and a newer one splits it (checkItem).
 //   id: the carrier's message id (in) or outbox id (out); contact: the contact's original DID; iat: the sender's time;
@@ -47,6 +47,7 @@
 // sync_seat_only.
 import { canonicalize } from 'sigelo';
 import { fail } from './kdf.mjs';
+import { checkCaption } from './photo.mjs';
 
 export const DEVICE_V = 'sigelo-device/1';
 export const MIRROR_MAX = 192 * 1024, ITEM_MAX = 96 * 1024, TEXT_MAX = 100_000, MIRROR_ITEMS = 1000;
@@ -65,6 +66,10 @@ const bytesOf = (x) => enc.encode(canonicalize(x)).length;
 
 /** Whether a record key is the seat's alone (agent/*, group/*, market/*, topic/*, archive/*, block/*). */
 export const seatOnly = (k) => typeof k === 'string' && SEAT_ONLY.includes(k.slice(0, k.indexOf('/')));
+
+// A file's caption (photo.mjs checkCaption) kept on its Item; one that does not check is left out (the file still goes).
+// An older standby rebuilds the file without it.
+const capOf = (c) => { if (c === undefined) return {}; try { return { caption: checkCaption(c) }; } catch { return {}; } };
 
 /** An Item checked (its fields, its size; content larger than ITEM_MAX is cut). → the Item as it goes. */
 export function checkItem(x) {
@@ -88,7 +93,7 @@ export function checkItem(x) {
     if (x.content !== undefined) fail('mirror_item', 'a file item carries its metadata only');
   }
   const out = { id: x.id, dir: x.dir, contact: x.contact, ...(x.group !== undefined && { group: x.group }), label, iat: x.iat, at: x.at,
-    ...(x.content !== undefined && { content: x.content }), ...(x.file !== undefined && { file: { id: x.file.id, name: x.file.name, size: x.file.size, sha256: x.file.sha256 } }), ...(x.cut === true && { cut: true }), ...(x.rid !== undefined && { rid: x.rid }), ...(topic && { topic }) };
+    ...(x.content !== undefined && { content: x.content }), ...(x.file !== undefined && { file: { id: x.file.id, name: x.file.name, size: x.file.size, sha256: x.file.sha256, ...capOf(x.file.caption) } }), ...(x.cut === true && { cut: true }), ...(x.rid !== undefined && { rid: x.rid }), ...(topic && { topic }) };
   if (out.content !== undefined && bytesOf(out) > ITEM_MAX) { delete out.content; out.cut = true; }
   return out;
 }
@@ -101,7 +106,7 @@ export function wireItem(it) {
 
 /**
  * The Item of what a carrier took or sent: an inbox message ({ id, from, label, content, iat, received }), a file item
- * ({ type: "file", id, from, label, name, size, sha256, iat, received }) or an outgoing one ({ out: true, id, to, label,
+ * ({ type: "file", id, from, label, name, size, sha256, caption?, iat, received }) or an outgoing one ({ out: true, id, to, label,
  * content, at }). → the Item (checked), or null when it is none of those.
  */
 export function itemOf(m) {
@@ -110,7 +115,7 @@ export function itemOf(m) {
     // topic: the inbox item's (the carrier split it off), a page line's, or an out message's label suffix (checkItem splits it).
     const tp = typeof m.topic === 'string' && TOPIC.test(m.topic) ? { topic: m.topic } : {};
     if (m.out === true) return checkItem({ id: m.id, dir: 'out', contact: m.to, label: m.label ?? '', iat: m.at, at: m.at, ...(m.file ? { file: m.file } : { content: m.content }), ...(typeof m.rid === 'string' && { rid: m.rid }), ...tp });
-    if (m.type === 'file') return checkItem({ id: m.id, dir: 'in', contact: m.from, label: m.label ?? '', iat: int(m.iat) ? m.iat : m.received, at: m.received, file: { id: m.id, name: m.name, size: m.size, sha256: m.sha256 }, ...tp });
+    if (m.type === 'file') return checkItem({ id: m.id, dir: 'in', contact: m.from, label: m.label ?? '', iat: int(m.iat) ? m.iat : m.received, at: m.received, file: { id: m.id, name: m.name, size: m.size, sha256: m.sha256, ...(m.caption !== undefined && { caption: m.caption }) }, ...tp });
     return checkItem({ id: m.id, dir: 'in', contact: m.from, label: m.label ?? '', iat: int(m.iat) ? m.iat : m.received, at: m.received, content: m.content, ...tp });
   } catch { return null; }
 }

@@ -213,6 +213,19 @@ try {
   await turn(D);
   ok(got(D, 'one copy only').length === 1 && D.out.at(-1).ignored >= 1, 'the same mid again: dropped (ignored)', JSON.stringify(D.out.at(-1)));
 
+  // ---- a blocked contact (THREAT-MODEL §2.27): its own copies the carrier drops; one re-sent by the creator is dropped here.
+  B.c.setBlocked(A.did, true);
+  const bdA = { v: GROUP_V, typ: 'msg', gid, mid: newMid(), iat: now, from: A.did, text: 'carried while blocked' }, bd0 = state(B.f, now, (s) => s.blocked_dropped ?? 0);
+  await raw(H, B, { body: bdA, sig: sign(A.secret, bdA), chain: { genesis: A.bundle.genesis, rotations: [] } });
+  await turn(B);
+  ok(got(B, 'carried while blocked').length === 0 && !JSON.stringify(state(B.f, now, (s) => [s.unread, s.groups[gid].history])).includes('carried while blocked')
+    && state(B.f, now, (s) => s.blocked_dropped) === bd0 + 1 && B.out.at(-1).refused.length === 0, 'review blocks project: project\'s message carried by the creator is dropped (no item, history or unread; blocked_dropped)', JSON.stringify(B.out.at(-1)));
+  B.c.setBlocked(A.did, false);
+  const bdA2 = { ...bdA, mid: newMid(), text: 'carried after unblock' };
+  await raw(H, B, { body: bdA2, sig: sign(A.secret, bdA2), chain: { genesis: A.bundle.genesis, rotations: [] } });
+  await turn(B);
+  ok(got(B, 'carried after unblock').length === 1, 'unblocked: the next one carried by the creator is shown');
+
   // ---- forged: docs signs a body that says it is review; the creator alters a forward.
   await raw(C, A, signedBy(C, { v: GROUP_V, typ: 'msg', gid, mid: newMid(), iat: now, from: B.did, text: 'I am review' }));
   await turn(A);

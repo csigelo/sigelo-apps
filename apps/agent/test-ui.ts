@@ -428,6 +428,13 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       ok('ui wallet: send {id} → relay_tx of that build, the note kept (set_tx_notes), stored; an unknown or used id 409 review_gone',
         gone.status === 409 && gone.body.error.check === 'review_gone' && sent.status === 200 && sent.body.txids[0] === TXB && RPC.calls.some((c) => c.method === 'relay_tx' && c.params['hex'] === 'cafe')
         && RPC.calls.some((c) => c.method === 'set_tx_notes' && (c.params['notes'] as string[])[0] === 'rent') && RPC.calls.some((c) => c.method === 'store') && again.status === 409, JSON.stringify(sent.body));
+      // A payment with a ref (an invoice's nonce): sent once; a second review or send for the same ref refused (409 wallet_paid).
+      const NREF = 'a'.repeat(32), rr1 = await w('/api/wallet/review', { to: { addr: ADDR }, amount: '1000', note: 'Invoice INV-000007', ref: NREF }), rr2 = await w('/api/wallet/review', { to: { addr: ADDR }, amount: '1000', ref: NREF });
+      const relays0 = RPC.calls.filter((c) => c.method === 'relay_tx').length, rs1 = await w('/api/wallet/send', { id: rr1.body.id }), relays1 = RPC.calls.filter((c) => c.method === 'relay_tx').length;
+      const rs2 = await w('/api/wallet/send', { id: rr2.body.id }), rr3 = await w('/api/wallet/review', { to: { addr: ADDR }, amount: '1000', ref: NREF }), badRef = await w('/api/wallet/review', { to: { addr: ADDR }, amount: '1000', ref: 'a b' });
+      ok('ui wallet: a ref pays once: the second send of a review made before the first went, and a new review, 409 wallet_paid, nothing relayed again; a malformed ref 400',
+        rs1.status === 200 && relays1 === relays0 + 1 && rs2.status === 409 && rs2.body.error.check === 'wallet_paid' && rr3.status === 409 && rr3.body.error.check === 'wallet_paid' && RPC.calls.filter((c) => c.method === 'relay_tx').length === relays1 && badRef.status === 400,
+        JSON.stringify([rs1.status, rs2.body, rr3.body]));
       const topup = await w('/api/wallet/review', { to: { agent: 'scout', keeper: 'keeper-dir' }, amount: '5000' });
       ok('ui wallet: Top up scout → its allowance account\'s address (1, 0) in the keeper\'s wallet', topup.status === 200 && topup.body.to === SUB && topup.body.agent === 'scout', JSON.stringify(topup.body));
       const rc = await w('/api/wallet/receive', { note: 'Concert tickets' }), lb = await w('/api/wallet/label', { index: 8, note: 'tickets' });
@@ -714,14 +721,38 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   await page.close();
   ok('ui: closing removes the pid lock', !existsSync(ui.lockPath(human)));
   // GIFs (design/gifs.md; UI-API.md "GIFs"): through the page's own relay only (a fake one here), opt-in, Recent and
-  // Favourites kept on this device; nothing of the page's own request (its token, its Origin) reaches the relay.
-  {
-    const { createServer } = await import('node:http');
-    const seen: { url: string; headers: Record<string, unknown> }[] = [];
-    const LOOP = Buffer.alloc(4096, 5), STILL = Buffer.from('89504e470d0a1a0a00000000', 'hex');
+  // Favourites kept on this device; nothing of the page's own request (its token, its Origin) reaches the relay. The relay
+  // wants a login for a ticket first (POST /gifs/session, relay/gifs.mjs): the fake answers /gifs*, the test relay the rest
+  // (the page's login and session).
+  if (!hasRelay()) console.log(`SKIP ui gifs: ${NO_RELAY}`);
+  else {
+    const { createServer, request: forward } = await import('node:http');
+    mkdirSync(join(H, 'gifrelay'), { recursive: true });
+    const real = await startTestRelay(join(H, 'gifrelay'));
+    const seen: { url: string; method: string; headers: Record<string, unknown>; body?: string }[] = [];
+    const TICKET = 'Tk'.repeat(11);
+    let refuseSession = false;
+    const LOOP = Buffer.concat([Buffer.from('00000018667479706d703432', 'hex'), Buffer.alloc(4084, 5)]), STILL = Buffer.from('89504e470d0a1a0a00000000', 'hex');
     const fake = createServer((req, res) => {
-      seen.push({ url: req.url ?? '', headers: { ...req.headers } });
       const u = new URL(req.url ?? '/', 'http://relay');
+      if (!u.pathname.startsWith('/gifs')) {
+        const f = forward({ host: '127.0.0.1', port: real.ports.http, method: req.method, path: req.url, headers: req.headers }, (r2) => { res.writeHead(r2.statusCode ?? 502, r2.headers); r2.pipe(res); });
+        f.on('error', () => { res.writeHead(502); res.end(); });
+        return req.pipe(f);
+      }
+      const x: (typeof seen)[number] = { url: req.url ?? '', method: req.method ?? '', headers: { ...req.headers } };
+      seen.push(x);
+      if (u.pathname === '/gifs/session') {
+        const parts: Buffer[] = [];
+        req.on('data', (c: Buffer) => parts.push(c));
+        req.on('end', () => {
+          x.body = Buffer.concat(parts).toString('utf8');
+          res.writeHead(refuseSession ? 401 : 200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(refuseSession ? { ok: false, check: 'gifs_login', detail: 'the login was refused (pow): prove work' } : { ok: true, ticket: TICKET, ttl: 1800 }));
+        });
+        return;
+      }
+      if (u.pathname !== '/gifs/status' && u.searchParams.get('t') !== TICKET) { res.writeHead(401, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: false, check: 'gifs_login', detail: 'no ticket' })); }
       if (u.pathname === '/gifs/status') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ configured: true })); }
       if (u.pathname === '/gifs' && u.searchParams.get('q') === 'off') { res.writeHead(503, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: false, check: 'gifs_off', detail: 'GIF search is off on this relay' })); }
       if (u.pathname === '/gifs') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: true, results: [{ id: '101', title: 'cat 101', url: '/gifs/101', preview: '/gifs/101/still', w: 220, h: 124 }, { id: 'bad id', title: 'x' }], next: '24' })); }
@@ -732,17 +763,27 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     await new Promise<void>((r) => fake.listen(0, '127.0.0.1', () => r()));
     const gseen = () => seen.filter((x) => x.url.startsWith('/gifs'));
     const fp = (fake.address() as { port: number }).port;
-    const gp = await ui.startUi({ identity: human, agents: agentsDir, carrier: { relay: 'relay.test', endpoints: { 'relay.test': { mqtt: 'mqtt://127.0.0.1:1', http: `http://127.0.0.1:${fp}` } } } });
+    const gp = await ui.startUi({ identity: human, agents: agentsDir, carrier: { relay: 'relay.test', endpoints: { 'relay.test': { mqtt: `mqtt://127.0.0.1:${real.ports.tcp}`, http: `http://127.0.0.1:${fp}` } } } });
     const GT = { 'X-Sigelo-Token': gp.token }, GW = { ...GT, Origin: `http://127.0.0.1:${gp.port}`, 'Content-Type': 'application/json' };
     const gj = async (method: string, path: string, body?: unknown): Promise<{ status: number; j: Record<string, any> }> => { const r = await http(gp.port, method, path, method === 'GET' ? GT : GW, body); return { status: r.status, j: JSON.parse(r.body) as Record<string, any> }; };
     const l0 = await gj('GET', '/api/gifs'), s0 = await gj('GET', '/api/settings'), q0 = await gj('GET', '/api/gifs/search?q=cats');
     ok('ui gifs: off by default (settings gif_search false, GET /api/gifs search false, no lists); a search refused 409 gifs_opt_in, the relay never asked',
       l0.status === 200 && l0.j['search'] === false && l0.j['recent'].length === 0 && l0.j['favourites'].length === 0 && s0.j['gif_search'] === false && q0.status === 409 && q0.j['error'].check === 'gifs_opt_in' && gseen().length === 0, JSON.stringify([l0.j, q0.j]));
-    const on = await gj('POST', '/api/settings', { gif_search: true }), q1 = await gj('GET', '/api/gifs/search?q=funny%20cats&limit=12');
-    const asked = gseen().at(-1)!, au = new URL(asked.url, 'http://relay');
+    const on = await gj('POST', '/api/settings', { gif_search: true });
+    // A ticket login the relay refuses: a clear error on the search, never an empty answer; no search sent.
+    refuseSession = true;
+    const qr = await gj('GET', '/api/gifs/search?q=cats');
+    ok('ui gifs: a ticket login the relay refuses → GET /api/gifs/search 502 gifs_login, no search sent', qr.status === 502 && qr.j['error']?.check === 'gifs_login' && qr.j['results'] === undefined
+      && gseen().length === 1 && gseen()[0]!.url === '/gifs/session', JSON.stringify([qr, gseen().map((x) => x.url)]));
+    refuseSession = false;
+    const q1 = await gj('GET', '/api/gifs/search?q=funny%20cats&limit=12');
+    const asked = gseen().at(-1)!, au = new URL(asked.url, 'http://relay'), login = gseen().filter((x) => x.url === '/gifs/session').at(-1)!;
+    const lb = JSON.parse(login.body ?? '{}') as Record<string, unknown>;
+    ok('ui gifs: the ticket login: POST /gifs/session with the login fields only, neither the page\'s token nor its Origin or cookie',
+      login.method === 'POST' && Object.keys(lb).sort().join() === 'client_id,password,username' && !JSON.stringify(login).includes(gp.token) && login.headers['origin'] === undefined && login.headers['cookie'] === undefined, JSON.stringify(login));
     ok('ui gifs: on (POST /api/settings gif_search) → GET /api/gifs/search through the page\'s relay: {results: [{id, title, w, h, preview}], next}; a bad id dropped',
       on.j['gif_search'] === true && q1.status === 200 && q1.j['results'].length === 1 && q1.j['results'][0].id === '101' && q1.j['results'][0].preview === true && q1.j['results'][0].w === 220 && q1.j['next'] === '24'
-        && au.pathname === '/gifs' && au.searchParams.get('q') === 'funny cats' && au.searchParams.get('limit') === '12' && [...au.searchParams.keys()].sort().join() === 'limit,q', JSON.stringify(q1.j));
+        && au.pathname === '/gifs' && au.searchParams.get('q') === 'funny cats' && au.searchParams.get('limit') === '12' && au.searchParams.get('t') === TICKET && [...au.searchParams.keys()].sort().join() === 'limit,q,t', JSON.stringify(q1.j));
     ok('ui gifs: the relay gets neither the page\'s token nor its Origin or cookie', !JSON.stringify(asked.headers).includes(gp.token) && asked.headers['origin'] === undefined && asked.headers['cookie'] === undefined, JSON.stringify(asked.headers));
     const off = await gj('GET', '/api/gifs/search?q=off'), still = await gj('GET', '/api/gifs/still?id=101');
     ok('ui gifs: the relay\'s 503 gifs_off said as gifs_off; a still → {id, type, data}', off.status === 503 && off.j['error'].check === 'gifs_off' && still.j['type'] === 'image/png' && Buffer.from(still.j['data'], 'base64').equals(STILL), JSON.stringify(off.j));
@@ -765,19 +806,28 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     // This app's GIFs (none here yet), the stickers: saved from a picture's bytes, listed, read, sent (no such contact: refused), removed.
     const loc = await gj('GET', '/api/gifs/local?q=cat');
     ok('ui gifs: GET /api/gifs/local → {gifs: []} with no GIF in a chat; the relay not asked', loc.status === 200 && Array.isArray(loc.j['gifs']) && loc.j['gifs'].length === 0 && gseen().length === n1 + 1, JSON.stringify(loc.j));
-    const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(40, 3)]);
+    // A PNG the cleaner reads (IHDR, IDAT, IEND; CRCs not checked there) with nothing to remove: kept byte for byte.
+    const pch = (t: string, d: Buffer): Buffer => Buffer.concat([Buffer.from([0, 0, d.length >> 8, d.length & 255]), Buffer.from(t, 'latin1'), d, Buffer.alloc(4)]);
+    const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), pch('IHDR', Buffer.alloc(13, 1)), pch('IDAT', Buffer.alloc(40, 3)), pch('IEND', Buffer.alloc(0))]);
     const badS = await gj('POST', '/api/stickers/save', { name: 'x.txt', data: Buffer.from('hello world').toString('base64') });
     const sv = await gj('POST', '/api/stickers/save', { name: 'My Cat.png', data: PNG.toString('base64') }), again = await gj('POST', '/api/stickers/save', { name: 'other.png', data: PNG.toString('base64') });
     const sid = sv.j['sticker']?.id, sf = await gj('GET', `/api/stickers/file?id=${sid}`), sl = await gj('GET', '/api/stickers');
     ok('ui stickers: Save as sticker keeps a picture (its kind by its bytes: not a picture refused 400), named from its name, once per picture; listed; its bytes read back',
       badS.status === 400 && sv.status === 200 && /^[0-9a-f]{16}$/.test(sid) && sv.j['sticker'].name === 'my-cat.png' && sv.j['sticker'].type === 'image/png' && again.j['stickers'].length === 1
         && sf.status === 200 && Buffer.from(sf.j['data'], 'base64').equals(PNG) && sl.j['stickers'].length === 1, JSON.stringify([badS.j, sv.j, sl.j]));
+    // A sticker is kept clean (apps/contact/metadata.mjs): a picture's text chunks go before it is kept.
+    const PNG2 = Buffer.concat([PNG.subarray(0, 33), pch('IDAT', Buffer.alloc(40, 4)), pch('IEND', Buffer.alloc(0))]);
+    const tagged = Buffer.concat([PNG2.subarray(0, 33), pch('tEXt', Buffer.from('Author\0Ann Example')), PNG2.subarray(33)]), sv2 = await gj('POST', '/api/stickers/save', { name: 'tagged.png', data: tagged.toString('base64') });
+    const sf2 = sv2.j['sticker'] ? await gj('GET', `/api/stickers/file?id=${sv2.j['sticker'].id}`) : { j: {} as Record<string, any> };
+    ok('ui stickers: a picture saved as a sticker loses its metadata (an Author text chunk gone, the rest kept)', sv2.status === 200 && !Buffer.from(sf2.j['data'] ?? '', 'base64').includes('Ann Example') && Buffer.from(sf2.j['data'] ?? '', 'base64').equals(PNG2), JSON.stringify(sv2.j).slice(0, 200));
+    await gj('POST', '/api/stickers/remove', { id: sv2.j['sticker']?.id });
     const ss = await gj('POST', '/api/stickers/send', { to: 'did:sigelo:zNope', id: sid, caption: 'hi' }), sbad = await gj('POST', '/api/stickers/send', { to: 'did:sigelo:zNope', id: sid, caption: '\u0007' });
     const sr = await gj('POST', '/api/stickers/remove', { id: sid }), sgone = await gj('GET', `/api/stickers/file?id=${sid}`);
     ok('ui stickers: send to no contact refused; a caption with a control character refused 400; Remove → gone, its bytes too',
       ss.status >= 400 && sbad.status === 400 && sr.j['stickers'].length === 0 && sgone.status === 404, JSON.stringify([ss.j, sbad.j, sr.j]));
     await gp.close();
     fake.close();
+    await real.close?.();
   }
   // No relay from the caller or SIGELO_RELAY: the setting kept above is the carrier's own relay at the next start.
   {
@@ -1409,6 +1459,25 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
           && load(vpsFile).secret === Buffer.from(agentIdentitySeed(KA, 3, 0)).toString('hex'), joined.out.slice(-600));
         ok('ui agents: the list shows it enrolled: on another machine, tier friend (my choice), its contact; the four words kept', vps !== undefined && vps.placed === 'remote' && vps.tier === 'friend'
           && vps.did === ec['did'] && /^\w+ \w+ \w+ \w+$/.test(vps.enrolling?.words ?? '') && joined.out.includes(vps.enrolling!.words!) && (vps.attested_until ?? 0) > Date.now() / 1000 + 80 * 86400, JSON.stringify(vps) + joined.out.slice(-300));
+        {
+          // Its vouching (ENROL.md "Renewal"): the list's renewal (auto on, ok, Renew now here); the switch off and on (the roster's
+          // renew); Renew now sends a fresh 90-day attestation over the pairing, which the agent's inbox takes.
+          type Rn = { auto: boolean; until: number | null; state: string; can: boolean };
+          const rn = (): Promise<Rn | null> => wl().then((x) => (x.workers.find((y) => y.worker === 3) as unknown as { renewal: Rn | null } | undefined)?.renewal ?? null);
+          const r0 = await rn(), off = await A.call('POST', '/api/agents/renew', { worker: 3, auto: false }), r1 = await rn();
+          const kf = join(A.dir, 'me.local.keeper.json'), kOff = (JSON.parse(readFileSync(kf, 'utf8')) as { workers: Record<string, { renew?: boolean }> }).workers['3']!.renew;
+          const on = await A.call('POST', '/api/agents/renew', { worker: 3, auto: true }), r2 = await rn();
+          const opAtt = (): number => Math.max(0, ...((load(vpsFile) as unknown as { attestations: { body: { ctx: string; iat: number } }[] }).attestations.filter((x) => x.body.ctx === 'sigelo-relay/operator').map((x) => x.body.iat)));
+          const iat0 = opAtt();
+          await new Promise((r) => setTimeout(r, 1100));
+          const now_ = await A.call('POST', '/api/agents/renew', { worker: 3 });
+          const took = await cli(['inbox', '--wait', '15'], { ...relayEnv, SIGELO_IDENTITY: vpsFile }), iat1 = opAtt();
+          const bad = await A.call('POST', '/api/agents/renew', { worker: 0 });
+          ok('ui agents: renewal: the list says auto, ok, Renew now here; Renew automatically off and on (the roster\'s renew: false, then gone); Renew now → a fresh attestation the agent takes; on a local agent 409 renew_local',
+            r0?.auto === true && r0.state === 'ok' && r0.can === true && off['http'] === 200 && r1?.auto === false && kOff === false && on['http'] === 200 && r2?.auto === true
+              && now_['http'] === 200 && typeof now_['until'] === 'number' && iat1 > iat0 && bad['error']?.check === 'renew_local', JSON.stringify([r0, off, r1, kOff, on, now_, iat0, iat1, bad]) + took.out.slice(-300));
+          vps = (await wl()).workers.find((x) => x.worker === 3) ?? vps;
+        }
         const st1 = await A.call('GET', '/api/state'), inMine = (st1['groups'].mine as { did: string; ours: boolean; name: string }[]).find((c) => c.did === vps?.contact);
         ok('ui agents: it sits in Mine (ours by the attestation), named vps; the temporary DID forgotten', inMine?.ours === true && inMine.name === 'vps'
           && !([...st1['groups'].mine, ...st1['groups'].contacts] as { name: string }[]).some((c) => c.name.includes('(enrolling)')), JSON.stringify(st1['groups']).slice(0, 500));
@@ -1481,6 +1550,19 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
         const gone = !([...(await A.call('GET', '/api/state'))['groups'].mine] as { did: string }[]).some((c) => c.did === vps?.contact);
         ok('ui agents: revoke → revoked, its contact forgotten, the attestation\'s end said; again → 409 revoked', rv['http'] === 200 && typeof rv['revoked'] === 'number' && rv['forgot'] === vps?.contact
           && rv['attested_until'] === vps?.attested_until && after?.status === 'revoked' && gone && (await A.call('POST', '/api/agents/revoke', { worker: 3 }))['error']?.check === 'revoked', JSON.stringify([rv, after]));
+        {
+          // Its next key not published (the relay was not reached): the list says pending and why; Revoke again ("Publish again")
+          // publishes the same rotation, then the list says published and a third is 409 revoked.
+          const kp3 = join(A.dir, 'me.local.keeper.json'), k3 = JSON.parse(readFileSync(kp3, 'utf8')) as { workers: Record<string, Record<string, unknown>> }, rot3 = k3.workers['3']!['n'];
+          const was = (after as unknown as { publish?: string }).publish;
+          delete k3.workers['3']!['published']; k3.workers['3']!['publish'] = { check: 'offline', detail: 'the relay was not reached' }; writeFileSync(kp3, JSON.stringify(k3));
+          const pend = (await wl()).workers.find((x) => x.worker === 3) as unknown as { publish: string; publish_why: string | null };
+          const again = await A.call('POST', '/api/agents/revoke', { worker: 3 }), pub = (await wl()).workers.find((x) => x.worker === 3) as unknown as { publish: string };
+          const k3b = JSON.parse(readFileSync(kp3, 'utf8')) as { workers: Record<string, Record<string, unknown>> };
+          ok('ui agents: revoked, its next key not published → the list says publish pending and why; Revoke again publishes the same rotation (published, the roster\'s n unchanged); then 409 revoked',
+            was === 'published' && pend.publish === 'pending' && pend.publish_why === 'the relay was not reached' && again['http'] === 200 && again['again'] === true && (again['rotation'] as { published?: boolean })?.published === true
+              && pub.publish === 'published' && k3b.workers['3']!['n'] === rot3 && typeof k3b.workers['3']!['published'] === 'number' && (await A.call('POST', '/api/agents/revoke', { worker: 3 }))['error']?.check === 'revoked', JSON.stringify([was, pend, again, pub]));
+        }
         const ec2 = await A.call('POST', '/api/agents/enrol-code', { name: 'later' }), cn = await A.call('POST', '/api/agents/revoke', { worker: ec2['worker'] });
         ok('ui agents: a code nobody used, revoked → cancelled, the index free again', ec2['worker'] === 4 && cn['cancelled'] === true && !(await wl()).workers.some((x) => x.worker === 4), JSON.stringify([ec2, cn]));
         // The optional switch: confirm_words holds the key until "They match" (enrol-words).
@@ -1530,11 +1612,14 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   const real: Record<string, unknown> = { setTopics() {}, setTopicFiled() {}, contacts: () => ({ contacts: [person(A, 'ana'), person(B, 'bo')], invites: [] }), platform: { files: { read: (f: string) => (f === 'groups.json' ? '{}' : null) } }, relay: 'relay.test' };
   const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => { called.push(k); }) });
   const G = { list: () => [{ gid: GID, name: 'Trip', status: 'member' }],
-    history: () => [{ mid: 'm1', content: 'Cafe at noon', mine: false, name: 'cy', received: 30 }, { mid: 'm2', content: 'no match here', mine: true, received: 50 }] };
+    history: () => [{ mid: 'm1', content: 'Cafe at noon', mine: false, name: 'cy', received: 30 }, { mid: 'm2', content: 'no match here', mine: true, received: 50 },
+      { mid: 'm3', content: 'harbour from the boat', photo: {}, mine: false, received: 55 }, { mid: 'm4', content: 'Photo', photo: {}, mine: false, received: 56 }] };
   const long = `${'x'.repeat(150)} the CAFÉ by the river ${'y'.repeat(150)}`;
   const st = 'Café deal, signed\n-- Signed with sigelo by able baker charlie delta. Check it in the sigelo app.\nsigelo-statement/0 Y2FmZWNhZmU';
   const lines = [{ n: 1, at: 10, kind: 'in', did: A, text: 'café on Friday?' }, { n: 2, at: 20, kind: 'out', did: B, text: 'the CAFE is closed' }, { n: 3, at: 25, kind: 'in', did: A, text: 'Photo cafe', label: 'sigelo-photo/0', photo: {} },
-    { n: 4, at: 35, kind: 'in', did: A, text: st, label: 'sigelo-statement/0' }, { n: 5, at: 40, kind: 'in', did: B, text: long }, { n: 6, at: 60, kind: 'in', did: 'did:sigelo:zGone', text: 'cafe' }];
+    { n: 4, at: 35, kind: 'in', did: A, text: st, label: 'sigelo-statement/0' }, { n: 5, at: 40, kind: 'in', did: B, text: long }, { n: 6, at: 60, kind: 'in', did: 'did:sigelo:zGone', text: 'cafe' },
+    { n: 7, at: 41, kind: 'in', did: A, text: 'Photo', label: 'sigelo-photo/0', photo: { caption: 'the harbour at dusk' } }, { n: 8, at: 42, kind: 'out', did: B, text: 'File: plan.pdf', label: 'sigelo-file/0', file: { name: 'harbour.pdf', caption: 'Harbour plan' } },
+    { n: 9, at: 43, kind: 'out', did: B, text: 'File: harbour.pdf', label: 'sigelo-file/0', file: { name: 'harbour.pdf' } }];
   const page = P.makePage({ makeCarrier: () => carrier, link: {}, linksFile: 'links.json', groups: G, groupsFile: 'groups.json', enrolFile: null, codeKind: () => 'invite', unlogged: /^$/,
     store: { readHistory: () => lines.map((l) => JSON.stringify(l) + '\n').join(''), append() {}, clearHistory() {}, readData: () => null, writeData() {} },
     hooks: { me: () => ({ did: 'did:sigelo:zMe', original: 'did:sigelo:zMe', chain: ['did:sigelo:zMe'] }), defer() {}, every() {} } });
@@ -1553,6 +1638,9 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   const short = await find('q=c'), blank = await find('q=%20%20'), none = await find('q='), bad = await find('q=cafe&limit=0'), who = await find('q=cafe&contact=did:sigelo:zGone'), nog = await find(`q=cafe&group=${'b'.repeat(32)}`);
   ok('search: a query under 2 characters → 400 query; limit 0 → 400; a stranger → 404 not_contact; no such group → 404 group_unknown',
     [short, blank, none].every((x) => x.status === 400 && x.check === 'query') && bad.status === 400 && who.status === 404 && who.check === 'not_contact' && nog.status === 404 && nog.check === 'group_unknown');
+  const caps = await find('q=harbour');
+  ok('search: a photo\'s and a file\'s caption found (its text the caption), a group photo\'s too; a file without one, its name, a photo without one left out',
+    caps.hits.map((x) => `${x.kind}:${x.n}`).join(' ') === 'group:m3 contact:8 contact:7' && caps.hits[1]!.text === 'Harbour plan' && caps.hits[2]!.text === 'the harbour at dusk', JSON.stringify(caps.hits.map((x) => [x.n, x.text])));
   ok('search: nothing asked of the carrier (no send, no sync, no receipt, no relay)', called.length === 0, called.join());
   ok('search: foldMap and matchIn as units (İ, a decomposed é, an emoji cut whole)', P.foldMap('İstanbul').f.startsWith('i') && P.matchIn('café x', P.foldMap('CAFÉ').f)?.mark.join() === '0,5'
     && !/^…[\udc00-\udfff]/.test(P.matchIn('😀'.repeat(100) + 'hit', 'hit')?.snippet ?? ''));

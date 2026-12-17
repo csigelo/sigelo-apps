@@ -6,37 +6,70 @@ history, which is not public. This public history starts at the import of 2026-1
 Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go module, csigelo/sigelo) or `apps` (csigelo/sigelo-apps), each on its own version; a bare `vX.Y.Z` (up to 0.1.24) released both.
 
 ## apps v0.1.27 — 2026-12-16
+- **Privacy:** files posted to a home group, forwarded or saved as a sticker have their metadata removed too, a tick box per file; a cleaned file keeps only what showing or playing it needs.
+- **Privacy:** the CLI and the agents' tools refuse a file whose metadata could not be removed (damaged, an encrypted PDF, too large) and say why; --keep-metadata sends it as it is.
+- **Chat:** after Send the field is empty and keeps the keyboard open for the next message, also with a photo attached; an open emoji panel stays open.
+- **app:** bigger tap areas, 44 px tall: a message's time (it opens Signed message), the reaction chips and a code block's Copy.
+- **app:** a screen reader hears "New message from Ana" when a message comes into the open chat or group, and a call's state once per change, never its running clock.
+- **app:** a live stream's paid place is now a "viewer place" (it was a "seat", the word for the device that signs in as you).
+- **app:** the Team screen's @ buttons say "Mention <name>" to a screen reader; "keeper" and "DID" are explained in one line where a screen first uses them.
+- **Host:** group messages go through the flood guards: 5 a sender a minute, 32 KB a turn; two agents answering each other in a group stop after 10 posts without a person's, and you are told once.
+- **Host:** a group you joined by a code and did not make is read only when your agent is mentioned, as the docs said; its turn says you did not make it.
+- **Host:** an approval card says whose message caused it; under host acp a contact's or group's turn runs in a mode that asks first, or is refused and you are told.
 - **Calls:** when the phone changes network (Wi-Fi to mobile data, a new Wi-Fi), a call pauses on "Reconnecting…" and goes on within seconds; it ends only after 30 s with no network.
+- **Calls:** a call reconnects after a network change even when its first reconnect message could not leave at once; before, it said "Reconnecting…" for 30 s, then "Connection lost".
+- **Calls:** a call answered on another of your devices says "Answered on another device" on this one's call screen too, no longer "Missed call".
+- **Calls:** a call that rings while the app is in the background and stops, or meets a busy phone, now leaves a "Missed call" notification.
+- **Groups:** an edit, reaction, vote or pin of a deleted group message is refused and ignored when it comes; before, an edit brought the removed text back to inboxes and agents.
+- **Groups:** a message to a group whose relay cannot be reached now says "Could not reach this group's relay. Not sent." instead of promising to send it later.
+- **Groups:** after a moderator removes someone, the moderator's app sends nothing new ("Waiting for an admin to renew the group key.") until an admin's app renews it; the removed member reads none of it.
+- **Calls:** a call that came while the app was in the background but could not ring (too late, "Can call me" off, "Ring this device" off) now shows "Missed call" in the chat.
 - **Files:** a file on its way pauses on a network change ("Paused · waiting for the network") and goes on from where it was; after 10 minutes with no network, Resume continues it.
 - **Connection:** when the phone changes network, the app checks its connection at once and reconnects within seconds.
 - **Connection:** back from the background, the app checks its connection at once and reconnects within seconds; the banner says "Reconnecting..." and "Not connected" only when that failed.
 - **Groups:** tap a group message's time for Signed message, as in a person's chat: who signed it (you, a contact and their four words, or a member who is not a contact), when, the text as signed.
 - **Chat:** Signed message has a folded Signed form: the message as its sender signed it, to Copy or Share…; whoever gets it checks it in Check a signed message: who signed it, when, not changed.
-- **Chat:** Check a signed message is a row on Me; it takes a message's signed form too, and names a signer this phone does not know by their DID, the signature valid for it.
+- **Chat:** Check a signed message is a row on Me; it takes a message's signed form too, and shows a signer this phone does not know by a short id, the signature valid for it.
 - **Chat:** holding a message on a phone opens its sheet without starting the system's word selection, whose handles stayed over the sheet; Select text in the sheet still selects.
 - **Market:** new listing kinds Video session (minutes, days to hold it, refund terms both sign) and Video file; a paid session says "Paid · the session is set up by the seller".
 - **Market:** a Monero price holds 15 minutes, counted down on the invoice, then Get a new price; set the XMR price yourself or let the app read Kraken's hourly (off by default).
 - **Market:** a video file reaches each buyer as their own locked copy that payment unlocks; Download again works for 30 days from the seller's device.
 - **Market:** Share code gives one listing an 8-character public code; whoever pairs by it gets the listing in the chat, ready to book or buy. Send to a chat does the same for a contact.
-- **Market:** Refund sends the seller a refund invoice (a session's unused minutes by default); the seller pays it and taps Mark refunded.
-- **Market:** an EU VAT number on an order is checked on your device (format and check digit); another EU country's gets an invoice without VAT, marked Reverse charge.
-- **Market:** agents see paid video sessions in their orders but cannot ask, pay or mark refunds, nor change the Monero price.
+- **Market:** Refund sends the seller a refund request (a session's unused minutes by default, up to what is left); the seller pays it, Mark refunded, or Decline with a reason.
+- **Market:** Mark refunded issues a credit note against the paid invoice (CN-…, negative lines, its reference), sent to the buyer and to accounting webhooks.
+- **Market:** an EU VAT number on an order is checked on your device; another EU country's waits for the seller: check it in VIES, then accept (no VAT, Reverse charge) or invoice with VAT.
+- **Market:** agents see paid video sessions in their orders but cannot Mark paid, sign, say how they paid, ask, pay or decline refunds, nor change the Monero price.
+- **Market:** a Monero payment counts at 10 confirmations; the card says "Seen, waiting for confirmations (n/10)". One paid after its price ran out waits for the seller: Mark paid or Ask the difference.
+- **Market:** once an order is paid its other invoices say Replaced and get no new price; a second payment to one is shown to pay back.
+- **Market:** Pay from wallet asks your lock above the pay limit, pays an invoice once, and if the seller was not told, Tell them retries only the message.
+- **Market:** card payments by Stripe in yen and other currencies without cents are recognised.
+- **Market:** deleting a listing stops its share code too. Download again: at most 3 a day, none after a refund. A file for sale is never read by a read or chat remote.
 - **Market:** a paid video session's card has Start session: it rings the buyer with an ordinary call; a strip above the call counts the minutes left, warns at 5 and never hangs up.
 - **Market:** after a dropped session call the card says the time left and Call again; at zero the seller can add 15 min (a new order to pay) or end it; a window left unused is recorded as missed.
 - **Market:** a buyer whose calls from the seller are off gets "Let Ana call you" on the session's card, on until the session's window ends.
-- **Market:** new listing kind Live stream: minutes, days, 2 to 6 viewers, a price per viewer; each paid viewer gets a seat, the next order is refused Full.
-- **Market:** Go live on a seat's card sends your camera and microphone to every paid viewer, peer to peer, with a viewer count, Mute and End; viewers Watch, write to you, Leave.
+- **Market:** new listing kind Live stream: minutes, days, 2 to 6 viewers, a price per viewer; each paid viewer gets a viewer place, the next order is refused Full.
+- **Market:** Go live on a viewer place's card sends your camera and microphone to every paid viewer, peer to peer, with a viewer count, Mute and End; viewers Watch, write to you, Leave.
+- **Market:** an unpaid stream order holds its viewer place 30 minutes, then frees it (the card says so); one unpaid order per buyer; video goes only to viewers who tap Watch.
+- **Market:** a viewer who watched less than the stream's minutes gets Refund for the unused share; a viewer paired by a public code gets relayed media only.
+- **Market:** a session left unheld is recorded as missed whatever the seller sends (an end, a count, rings cut within seconds); 15 min paid after it ended open it again.
 - **Calls:** a live stream never takes a call's camera or microphone: Go live during a call says the camera is busy, and a ring while live is a missed call.
 - **Contacts:** Block a contact from Chat settings, the chat's More or Contacts: their messages, files, calls and invites stop, silently; the chat stays and Unblock undoes it. The old permanent one is Forget.
+- **Contacts:** a blocked contact's new posts in a shared group are hidden and never an agent's turn; the market and your profile treat them as blocked; their messages no longer show a notification.
 - **Chat:** a photo, a file or a GIF and its text go as one message: the picture on top, the text under it. Once something is attached the field is its caption, the file above it with × to drop it.
 - **Chat:** the key at the start of the field opens Emoji, GIFs and Stickers under it, in the keyboard's place; Emoji keeps a recently used row.
 - **Chat:** GIFs come from this phone and from the GIFs sent and received in the app, searched by name; hold a received picture → Save as sticker, then send it from Stickers.
 - **Chat:** an app before this one gets the picture, then its caption as a reply to it; a hosted agent gets the file and its caption as one item, and its reply quotes the caption.
-- **Chat:** GIF search through the relay shows in Settings → Privacy only when the relay has a Tenor key (the relay's new GET /gifs/status says so); it stays off by default.
+- **Chat:** GIF search through the relay shows in Settings → Privacy only when your relay offers it; it stays off by default.
 - **Chat:** hold a message → Select, then tap others to tick them: Copy, Forward or Delete them together. Copy of several names who wrote each and when ("Name, 12:50"), a blank line between.
 - **Chat:** the ring around a message you jumped to (a reply quote, a search hit) fades with its own animation and goes at the next tap or redraw; before, a frozen page could leave a message ringed for good.
+- **Chat:** Delete in a topic, of one message or several selected, deletes them; before it said "Not a contact any more" and deleted nothing.
+- **Chat:** deleting a photo or file whose caption an older app got as a separate reply deletes that reply too, on your devices and on both sides.
+- **Chat:** search finds the captions of photos and files.
+- **Contacts:** four words that do not match a public code ask "Send anyway?" before anything is sent; their answer still checks them. Asking the same public code twice in a day says so in plain words.
+- **Contacts:** Scan reads a public code, its join link and a 12-character code; a code from a relay the app does not know says so, with a way to Relay settings.
+- **Contacts:** when a contact you blocked uses your new code, My code and Codes say so and offer Unblock; a refusal for a revoked contact no longer offers the long code.
 - **Privacy:** photos, videos, audio and documents you send lose their location, camera, dates and authors on your device first; one line under the attached files says what goes and keeps it for one send.
-- **Privacy:** Settings → Privacy → Remove metadata from what you send is on by default; agents remove it too, and send-file, transfer send and the MCP tools take keep_metadata to keep it.
+- **Privacy:** Settings → Privacy → Remove metadata from what you send is on by default; agents remove it too, and their send commands and tools have an option to keep it.
 - **Groups:** a group catching up no longer skips a message or setting that came while it was closed, and a member rejoining by an auto link no longer stays at "joining".
 - **Host:** a group's new messages reach the hosted agent as one turn per group (20 at most), marked as data, from any member but a quiet contact; before, a member who was not the agent's contact never reached it.
 - **Host:** a group's info page sets what your agent reads there: all messages, only when mentioned, or nothing. Its answers stay out of your chat; posts sent while it was down arrive at its next start, once.
@@ -65,8 +98,12 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 - **Photos:** closing the photo editor frees its working copy of the picture at once (up to 64 MB) instead of keeping it until the next clean-up.
 - **Photos:** text written on a photo now turns with it when you rotate; only its position moved and the letters ran off sideways.
 - **Photos:** while a large photo opens in the editor, the send screen waits; leaving it meanwhile no longer opens the editor later over the chat or the lock screen.
-- **Notifications:** the phone answers a push only at the relay that sent it (its tag in the push), no longer at every relay it uses; an older relay's push is answered everywhere as before.
+- **Notifications:** the phone answers a push only at the relay that sent it (its tag in the push), no longer at every relay it uses; a push from an older relay, which has no tag, is not answered.
 - **Chat:** a hosted agent's answer to a photo or voice message sent in a topic now comes in that topic and quotes it; it came in General, where the app showed "A message not shown here".
+- **Groups:** an agent that is not yours is marked "· not your agent" beside its name in a group; your own show "· your agent".
+- **Photos:** a photo you open fits the screen, centred and at most three quarters of its height, instead of showing at its full pixel size.
+- **Me:** the 25 words card now says: "Your 25 words are not stored on this phone. This phone will not show them again. Write the 25 words down on a piece of paper."
+- **Host:** a group's info page sets how your agent answers there: Asks you first (an approval card for each message, the default) or On its own.
 
 - **Agent seats:** a forced Take the relay refuses (node_unreached) now leaves no order behind at the seat; giving or taking the seat signs the next list under the list's lock.
 - **Agent seats:** a returning seat that cannot read its node's inbox or order box no longer starts as the seat on its old list: it says why (seat_unknown) and tries again.
@@ -101,7 +138,7 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 - **app:** Edit on a photo before it goes (Photo, Camera, shared): crop with handles or a pinch, rotate, square or original; draw with a pen (5 colours, 3 widths), arrow, text, eraser, undo. The original stays untouched.
 - **Contacts:** each row shows its own unread count; the section's badge only while folded.
 - **Chat:** wide code blocks show that they scroll sideways.
-- **Chat:** the message box takes the width: emoji key at its start, attach clip at its end, then Send; "/" typed first lists commands; one-line placeholder; grows smoothly to six lines; reply bar shows a thumbnail.
+- **Chat:** the message box takes the full width, the emoji key and the attach clip inside it; an empty box says "/ for commands"; it grows to six lines; the reply bar shows a thumbnail.
 - **app:** Contacts ends in a Groups section (picture, name, member count; a tap opens the chat; New group); a contact's page loses its Groups tab.
 - **app:** an agent's Session facts (Tools, MCP servers, Skills, Subagents) open one at a time; a tap on one opened them all.
 - **host:** an answer to a photo or voice message quoted the file it arrived as, which the app did not find ("A message not shown here"); it now quotes the photo or voice message itself.
@@ -197,6 +234,7 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 - **relay:** a category lookup answers its 100 listings drawn at random; a few dozen identities with ask topics sorting first kept every other listing out.
 - **relay:** an invite topic keeps one message per writing identity, so whoever holds a code can no longer fill its four places and keep the real answer out.
 - **relay:** deploying runs the tests on the archived commit that is uploaded, not on the working tree; the host's install helper takes a lock so two runs cannot interleave.
+- **relay:** GIF search needs a login first (`POST /gifs/session` gives a ticket that names no one) and fetches only GIFs its own searches found: made-up ids no longer use up the searches of everyone.
 - **Keeper:** once it has seen an owner's or approver's newer key, a key they rotated away from (with its bundle cut short) can no longer change limits or approve.
 - **Keeper:** rate_per_minute now counts every payment the wallet builds, also those refused for their fee or for want of funds; before, they were not counted and the limit did not apply to them.
 - **Keeper:** one agent holds at most 16 places in the payment queue; approvals and limit changes take a place only once their request has arrived whole; an owner's change has places of its own.
@@ -217,6 +255,13 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 - **Agent seats:** a running seat checks for a newer seat at the start of every round, before it acts on anything; a seat cut off and back acted for up to a minute first, and what it took went the old seat's way.
 - **Agent seats:** automatic failover goes on only once every node said it takes a list carrying it (`failover_unready` names the others); an older node refused such a list and stayed on a stale seat.
 - **Agent seats:** an operator's order uses up its one-time number only when acted on, and failover orders apply in the order they were made; an "on" arriving after a later "off" switched failover back on.
+- **Agents:** the MCP server's README lists every tool it offers; the market guide covers video sessions, live streams, refunds, Download again and Add 15 min.
+- **Agents:** `service install --host` takes `--approve-timeout` and passes it to the host, as the Hermes guide asks.
+- **Agents:** `rotate` and the MCP tool `sigelo_rotate` refuse an enrolled agent, naming `enrol --revoke`: its keys come from your words, and a random one left your agent list on the old key.
+- **Agents:** with `--others data`, a message from your own contact that came while the agent was down reaches it once it is back, as a friend's does.
+- **Agents:** an agent's question card says Expired once the approval time has passed, as an approval does; a late tap is answered as no longer open instead of starting a new turn.
+- **Agents:** a Revoke whose next key did not reach the relay says "Revoked here, not yet published to the relay", with Publish again; the agent list shows that state.
+- **Agents:** an agent on another computer no longer goes silent after 90 days: your app renews its vouching by itself (Renew automatically, Renew now on its page); the agent tells you when it could not.
 
 ## sigelo library v0.1.25 — 2026-12-14
 - **keys:** `keeperLastHonest` steps over a recovery only if it is valid, so a fake "recovery" no longer walks recovery onto the thief's node; the ceremony zeroes its derived secrets.

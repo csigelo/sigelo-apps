@@ -407,6 +407,9 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
     const pt = S.argsOf(S.planFor(id, undefined, { PATH: '/usr/bin' } as NodeJS.ProcessEnv, CLI, { host: 'acp', acp: ['a'], cwd: H, startTimeout: '10m' }));
     ok('service --host acp --start-timeout: passed on to host acp (before --quiet); host claude: never written', pt.slice(pt.indexOf('--start-timeout'), pt.indexOf('--start-timeout') + 3).join(' ') === '--start-timeout 10m --quiet'
       && !S.argsOf(S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H, startTimeout: '10m' })).includes('--start-timeout'), JSON.stringify(pt));
+    const pat = S.argsOf(S.planFor(id, undefined, { PATH: '/usr/bin' } as NodeJS.ProcessEnv, CLI, { host: 'acp', acp: ['hermes', 'acp'], cwd: H, approveTimeout: '240' }));
+    ok('service --approve-timeout: passed on to the host (HOSTING.md: below Hermes\' own approvals.timeout); a plain watch: never written', pat.slice(pat.indexOf('--approve-timeout'), pat.indexOf('--approve-timeout') + 2).join(' ') === '--approve-timeout 240'
+      && !S.argsOf(S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { approveTimeout: '240' })).includes('--approve-timeout') && S.USAGE.includes('[--approve-timeout <s|10m>]'), JSON.stringify(pa));
   }
   // At boot (HOSTING.md "Survives a reboot"): the backoff, never given up; the key agent's unit; Windows ONSTART as the user; the LaunchDaemon.
   ok('service at boot: the unit restarts always, 15 s growing to 300 s (RestartSteps, RestartMaxDelaySec), never given up (StartLimitIntervalSec=0), after network-online.target; no key agent: no Wants of it',
@@ -492,6 +495,8 @@ if (a.includes('is-active') || a.includes('print')) {
         && S.parseUnit(readFileSync(join(U, nb), 'utf8')).exec.includes('--dangerously-skip-permissions') && ib.stdout.includes(`journalctl --user -u ${nb.replace('.service', '')}`), ib.stdout + ib.stderr);
     const t1 = await runB('service', 'install', '--start-timeout', '5m'), t2 = await runB('service', 'install', '--host', 'claude', '--start-timeout', '5m'), t3 = await runB('service', 'install', '--host', 'acp', '--start-timeout', 'soon', '--', 'x');
     ok('service install --start-timeout: without --host acp → 2 (usage); not a duration → 2, said', t1.status === 2 && t2.status === 2 && t3.status === 2 && t3.stderr.includes('--start-timeout: whole seconds'), t1.stderr + t3.stderr);
+    const a1 = await runB('service', 'install', '--approve-timeout', '240'), a2 = await runB('service', 'install', '--host', 'claude', '--approve-timeout', 'soon');
+    ok('service install --approve-timeout: without --host → 2 (usage); not a duration → 2, said', a1.status === 2 && a2.status === 2 && a2.stderr.includes('--approve-timeout'), a1.stderr + a2.stderr);
     // A conflict, made by hand: the legacy unit and timer for A beside A's own unit.
     legacy(A);
     writeFileSync(join(fb, 'active'), `${nb}\n`);
@@ -790,6 +795,20 @@ if (a.includes('is-active') || a.includes('print')) {
     ok('reply-hook.sh: a hosted agent\'s answer (SIGELO_HOSTED=1, labelled re/<hash>/r) and a reply: never answered; a person\'s quoted message: answered',
       s1 === 0 && s2 === 0 && s3 === 0 && !said().includes('from a hosted agent') && !said().includes('a reply itself') && said().includes(`reply --to ${'d'.repeat(32)} - a quoted line from a person`), said());
   }
+}
+
+// A home group's owner (homeForeign, audit 2026-12-17: every home group was read as the operator's): made by this agent, its
+// operator, or a contact filed own or one of its own → not foreign; a public group joined by a code (its owner a stranger or a
+// friend), or an owner not known yet → foreign (the host reads it only when mentioned, its turn says the operator did not make it).
+{
+  const { homeForeign } = await import('./sigelo-agent-watch.ts');
+  const c = (did: string, o: { tier?: string; ours?: boolean; chain?: string[] } = {}) => ({ name: did.slice(-3), did, chain: o.chain ?? [did], tier: o.tier ?? 'friend', ...(o.ours && { ours: true }) });
+  const cs = [c('did:sigelo:zOwn', { tier: 'own' }), c('did:sigelo:zOurs', { ours: true }), c('did:sigelo:zFriend'), c('did:sigelo:zOpOld', { tier: 'friend', chain: ['did:sigelo:zOpOld', 'did:sigelo:zOpNow'] })];
+  ok('homeForeign: the agent\'s own group, its operator\'s (by DID or a contact whose chain holds it), an own contact\'s, one of its own agents\' → not foreign',
+    !homeForeign({ did: 'did:sigelo:zMe', me: true }, [], cs) && !homeForeign({ did: 'did:sigelo:zOp' }, ['did:sigelo:zOp'], cs) && !homeForeign({ did: 'did:sigelo:zOpOld' }, ['did:sigelo:zOpNow'], cs)
+      && !homeForeign({ did: 'did:sigelo:zOwn' }, [], cs) && !homeForeign({ did: 'did:sigelo:zOurs' }, [], cs));
+  ok('…a public group joined by a code: its owner a stranger, a friend, or not known yet → foreign',
+    homeForeign({ did: 'did:sigelo:zStranger' }, ['did:sigelo:zOp'], cs) && homeForeign({ did: 'did:sigelo:zFriend' }, [], cs) && homeForeign(undefined, [], cs));
 }
 
 done(import.meta.filename);

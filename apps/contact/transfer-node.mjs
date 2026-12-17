@@ -223,6 +223,15 @@ const ioOf = (o) => nodeIo(o.identity, o.carrier?.filesDir, null, o.carrier?.log
 export const state = (identity, now, fn) => E.state(nodeIo(identity), now, fn);
 export const send = (o) => E.send({ ...o, io: ioOf(o) });
 export const prepare = (o) => E.prepare({ ...o, io: ioOf(o) });
+/** What removing metadata would take out of a file on this computer (the page's line and box) → { kind, state, found, partial }. */
+export async function inspectMeta({ identity, carrier, path, name }) {
+  const f = sendable(path, { base: identity.replace(/\.json$/, ''), files: carrier?.filesDir, log: carrier?.logPath ?? null }, MAX_SIZE);
+  const M = await import('./metadata.mjs'), fh = await openFile(f.real, 'r');
+  try {
+    const reader = { size: f.size, read: async (o, n) => { const b = Buffer.alloc(Math.max(0, Math.min(n, f.size - o))); const { bytesRead } = await fh.read(b, 0, b.length, o); return u8(b.subarray(0, bytesRead)); } };
+    return await M.inspect(reader, { name: typeof name === 'string' && name !== '' ? name : f.name });
+  } finally { await fh.close(); }
+}
 export const sendTo = (o) => E.sendTo({ ...o, io: ioOf(o) });
 export const fanOut = (o) => E.fanOut({ ...o, io: ioOf(o) });
 export const accept = (o) => E.accept({ ...o, io: ioOf(o) });

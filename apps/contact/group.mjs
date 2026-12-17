@@ -67,7 +67,8 @@
 //
 // The file, 0600, beside the identity (x.json → x.groups.json), under its own lock:
 //   { v, groups: { gid: { group, status: member|pending|frozen|left|removed, run, seen: {mid: iat},
-//     history: [items], held: [items while pending], at } }, unread: [items], orphans: [{m, until, check}] }
+//     history: [items], held: [items while pending], at } }, unread: [items], orphans: [{m, until, check}],
+//     blocked_dropped (a blocked contact's messages dropped, onMessage) }
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { canonicalize, did as didOf, verify, verifySig } from 'sigelo';
 import { GROUP_LABEL, GROUP2_LABEL, GROUP_SEND } from './carrier.mjs';
@@ -624,6 +625,10 @@ function onMessage(s, m, ctx) {
   if (Object.hasOwn(g.seen, b.mid)) { out.ignored++; return; }
   g.seen[b.mid] = b.iat;
   if (b.typ === 'leave') return onLeave(s, g, sender, ctx);
+  // A blocked contact's message, re-sent by the creator (its own envelopes the carrier drops already, THREAT-MODEL §2.27):
+  // dropped before the history, the unread and the brake, counted in the file's blocked_dropped only. From now on only: its
+  // messages kept from before the block stay.
+  if (sender.did !== mine.original && holding(view, sender.did)?.blocked === true) { s.blocked_dropped = (s.blocked_dropped ?? 0) + 1; return; }
   // The loop brake: agent messages in a row, as this member saw them.
   if (sender.role === 'agent' && R.brake !== 'off' && g.run >= R.brake) fail('group_quiet', `${g.run} agent messages in a row in ${R.name} (brake ${R.brake}): ${sender.name}'s dropped until a human writes`);
   g.run = sender.role === 'human' ? 0 : g.run + 1;

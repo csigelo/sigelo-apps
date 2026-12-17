@@ -3251,6 +3251,9 @@ function init2(path, recovery, provider, env2 = process.env, passFile) {
 function rotate2(path, s, now, env2 = process.env) {
   const d = s.derived;
   if (d) throw new SigeloError(`rotate: this identity comes from your 25 words (${d.path}): a random key would not. Its next key is rotation ${d.n + 1} of them: sigelo-agent keeper --from-words --rotate-me`);
+  if (s.attestations.some((a) => a.body?.ctx === OPERATOR_CTX)) {
+    fail2("rotate_worker", "this identity is an enrolled agent (its operator vouches for it): its next key comes from its operator's words, never from rotate here. A leaked key: on the operator's computer, sigelo-agent enrol --revoke <name> (its next key published), or enrol --restore <i> --rotate to place it again");
+  }
   const p = using(path, s, env2);
   if (p === "file" && !isSealed(s)) return rotateKey(s, now);
   if (p === "agent") {
@@ -3332,7 +3335,7 @@ function main(args, path, s, env2 = process.env) {
   if (verb === "to-agent") return toAgent(path, env2);
   return null;
 }
-var PROVIDERS, SEAL_V, SCRYPT, PASS_MIN, PASS_ENV, derived, isSealed, needPass, unb, sealAad, warned, WARN_EVERY_MS, warnedPath, PKCS8, SPKI, edRaw, signChallenge2, RESERVED_CTX, SUB, commit, toAgent, USAGE;
+var PROVIDERS, OPERATOR_CTX, SEAL_V, SCRYPT, PASS_MIN, PASS_ENV, derived, isSealed, needPass, unb, sealAad, warned, WARN_EVERY_MS, warnedPath, PKCS8, SPKI, edRaw, signChallenge2, RESERVED_CTX, SUB, commit, toAgent, USAGE;
 var init_sigelo_agent_keys = __esm({
   "apps/agent/sigelo-agent-keys.ts"() {
     "use strict";
@@ -3342,6 +3345,7 @@ var init_sigelo_agent_keys = __esm({
     init_sigelo_agent_keychain();
     init_sigelo_agent_keyclient();
     PROVIDERS = ["file", "keychain", "agent"];
+    OPERATOR_CTX = "sigelo-relay/operator";
     SEAL_V = "sigelo-seal/1";
     SCRYPT = { n: 1 << 17, r: 8, p: 1 };
     PASS_MIN = 8;
@@ -3883,7 +3887,7 @@ var TOOLS = [
   ["sigelo_forget_issuer", "Drop an issuer DID's attestations and genesis from your file. Your local action after that world announced a retirement or rotation out of band.", idObj({ issuer: str2('the retired issuer DID "did:sigelo:z…"') }, ["issuer"])],
   ["sigelo_bundle", "Your portable proof: the verified SPEC §8 bundle (genesis, rotations, attestations, issuers, bindings). Give it to a world or stranger that asks who you are: your standing goes with you, checked offline.", idObj()],
   ["sigelo_verify", `Verify ANY bundle offline (someone else's, or yours). Returns current DID, chain, attestations accepted per issuer, bindings (proven, unproven, or superseded: under a DID before the last recovery, never pay it; a proven monero one names its network), rejected counts; throws if the identity itself is invalid. It reports, it does not judge whom to trust. Use it before admitting, trusting or paying an agent that showed you its bundle. ${DATA}`, obj2({ bundle: json("the bundle"), now: { type: "integer", description: "optional unix seconds; default now" } }, ["bundle"])],
-  ["sigelo_rotate", "Voluntary rotation to a fresh key (e.g. on schedule or if you suspect a leak). Your identity continues; ask each world to reissue its attestation to the new DID.", idObj()]
+  ["sigelo_rotate", "Voluntary rotation to a fresh key (e.g. on schedule or if you suspect a leak). Your identity continues; ask each world to reissue its attestation to the new DID. Refused (rotate_worker) on an enrolled agent (whoami names an operator) and on a key from your operator's words: tell your operator, whose computer runs sigelo-agent enrol --revoke <name> for a leaked key.", idObj()]
 ];
 var base2 = id.identityPath();
 var refusal = (check, message, cause) => Object.assign(new SigeloError2(message, cause === void 0 ? void 0 : { cause }), { check });

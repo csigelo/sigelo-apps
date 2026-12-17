@@ -89,6 +89,20 @@ Stripe session with the nonce: webhook, else its key polled every 30 s) or by yo
 receipt and a file goes at once (8 MiB in the chat, or sealed ahead and its key). Paid and nothing by the deadline: the
 buyer's app signs a missed fact over that receipt. Unpaid 14 days past due on terms: that buyer pays first.
 
+**Video sessions.** A session listing sells minutes within some days. Paid, its chat card gives the seller **Start
+session** (rings the buyer), then **Call again** after a drop; the buyer may tap **Let <name> call you**.
+
+**Add 15 min.** At zero, the seller's card offers **Add 15 min for <price>**: a new order of the same listing.
+
+**Live streams.** A stream listing sells 2 to 6 seats: the seller taps **Go live**, each paid viewer **Watch**.
+
+**Refunds.** A new payment, held by nobody. The buyer taps **Refund** on the paid invoice's card (a session's unused
+minutes pro rata; to Monero or a bank account); the seller pays that invoice or taps **Mark refunded**. The seller's
+**End and refund the unused time** ends a session and leaves the buyer that Refund.
+
+**Download again.** For 30 days after payment, on the buyer's order card: the seller's device sends the file again
+while both are online.
+
 **Accounting.** `GET /api/market/invoices?since=`, `/orders`, `/agreements`; each invoice as Peppol BIS 3.0 UBL
 (`…/<id>.xml`, the buyer's Peppol ID from its order; German to German: your post code, city and a contact person with
 phone and e-mail from Your shop, and by card complete once Stripe reports the card); webhooks for `invoice.issued|paid`, `agreement.signed`, `delivery.done|missed`. sigelo holds no money,

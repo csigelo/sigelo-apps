@@ -108,9 +108,13 @@ async function emit(r, plan, write) {
 const sorted = (set) => CATS.filter((c) => set.has(c));
 
 // ---- XMP and TIFF/Exif: shared by jpeg, png, webp, heif, tiff
-/** The kinds of detail an XMP packet holds (its text). */
+/**
+ * The kinds of detail an XMP packet holds (its text), for the line only: a packet is removed whatever this finds (a
+ * property may be an element or an attribute of rdf:Description). Empty (nothing but the packet's frame): no kind.
+ */
 function xmpCats(text, out = new Set()) {
-  if (!/<[A-Za-z][\w.-]*:[A-Za-z]|[A-Za-z][\w.-]*:[A-Za-z][\w.-]*\s*=\s*"/.test(text.replace(/<\/?x:xmpmeta[^>]*>|<\?xpacket[^>]*\?>|<\/?rdf:(RDF|Description)[^>]*>|xmlns:[\w.-]+="[^"]*"/g, ''))) return out;
+  const bare = text.replace(/<\?xpacket[^>]*\?>|xmlns:[\w.-]+\s*=\s*("[^"]*"|'[^']*')|(rdf:about|x:xmptk|rdf:parseType)\s*=\s*("[^"]*"|'[^']*')|<\/?(x:xmpmeta|rdf:RDF|rdf:Description)\b|\/?>/g, '');
+  if (!/[A-Za-z][\w.-]*:[A-Za-z]/.test(bare)) return out;
   const has = (re) => re.test(text);
   if (has(/exif:GPS|GPSLatitude|GPSLongitude|Iptc4xmpCore:Location|photoshop:City|photoshop:Country|Iptc4xmpExt:LocationShown/)) out.add('location');
   if (has(/tiff:Make|tiff:Model|exifEX:Lens|aux:Lens|aux:SerialNumber|exifEX:BodySerialNumber/)) out.add('camera');
@@ -123,12 +127,16 @@ function xmpCats(text, out = new Set()) {
   out.add('other');
   return out;
 }
+/** A block that goes whatever it holds: its kinds, else 'other' (so the file is cleaned and the line says something). */
+const xmpOr = (text, found) => { const n = found.size, c = xmpCats(text, found); if (c.size === n) found.add('other'); };
 const TSZ = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
 // TIFF/Exif tags and what they say (IFD0's; an Exif IFD's other tags are the camera's settings).
 const TAG = { 0x010e: 'comment', 0x010f: 'camera', 0x0110: 'camera', 0x0131: 'software', 0x0132: 'date', 0x013b: 'author', 0x013c: 'software',
   0x8298: 'author', 0x9003: 'date', 0x9004: 'date', 0x9010: 'date', 0x9011: 'date', 0x9012: 'date', 0x9286: 'comment', 0x927c: 'camera',
   0xa420: 'other', 0xa430: 'author', 0xa431: 'camera', 0xa432: 'camera', 0xa433: 'camera', 0xa434: 'camera', 0xa435: 'camera',
   0x9c9b: 'title', 0x9c9c: 'comment', 0x9c9d: 'author', 0x9c9e: 'comment', 0x9c9f: 'comment', 0x02bc: 'other', 0x83bb: 'other', 0x8649: 'other' };
+// IFD0 tags that only say how the picture is laid out (sizes, resolution, sampling): nothing about who, where or when.
+const EXIF_LAYOUT = new Set([0x0100, 0x0101, 0x0102, 0x0103, 0x0106, 0x0112, 0x0115, 0x011a, 0x011b, 0x011c, 0x0128, 0x0201, 0x0202, 0x0211, 0x0212, 0x0213, 0x0214]);
 const EXIF_IFD = 0x8769, GPS_IFD = 0x8825, INTEROP_IFD = 0xa005;
 /** A TIFF structure (b, from t: 'II' or 'MM') → { le, u16, u32, ifd(off) → { n, entries: [{ tag, type, count, size, val, at }] } }. */
 function tiffOf(b, t = 0) {
@@ -164,6 +172,7 @@ function exifInfo(b, t = 0) {
       if (e.tag === GPS_IFD) { const g = T.ifd(T.u32(e.at + 8)); out.add(g.entries.some((x) => x.tag >= 1 && x.tag <= 6 || x.tag === 0x1d) ? 'location' : 'other'); continue; }
       if (TAG[e.tag]) out.add(TAG[e.tag]);
       else if (inExif) out.add('camera');
+      else if (!EXIF_LAYOUT.has(e.tag)) out.add('other');   // DocumentName, a camera's serial, anything not the layout
     }
     if (depth === 0 && d.next) { out.add('thumbnail'); }
   };
@@ -180,6 +189,8 @@ function iptcCats(d, out) {
 // ---- JPEG
 const ORIENT_APP1 = (o) => Uint8Array.of(0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, o, 0, 0, 0, 0, 0, 0);
 const XMP_NS = 'http://ns.adobe.com/xap/1.0/\0', XMP_EXT = 'http://ns.adobe.com/xmp/extension/\0';
+/** The markers a decoder needs: SOF0-15, DHT, DAC (C0-CF), DQT, DNL, DRI, DHP, EXP (DB-DF); SOS and EOI are the walk's. */
+const JPEG_KEEP = (m) => (m >= 0xc0 && m <= 0xcf) || (m >= 0xdb && m <= 0xdf);
 /** The position of the next marker after entropy-coded data from p (FF then not 00, not RSTn, not a fill FF), or -1. */
 async function nextMarker(r, p) {
   for (;;) {
@@ -204,18 +215,29 @@ async function jpeg(r) {
     if (len < 2 || p + 2 + len > r.size) bad('segment outside');
     if (m === 0xda) { const q = await nextMarker(r, p + 2 + len); if (q < 0) break; p = q; continue; }
     const seg = { off: p, len: 2 + len, bytes: null };
+    // Kept: what decoding needs (JPEG_KEEP), the ICC profile (colours), JFIF without its thumbnail and Adobe's APP14 (the
+    // colour transform of a CMYK or YCCK picture). Everything else goes, whatever it is.
+    if (JPEG_KEEP(m)) { p += 2 + len; continue; }
+    const tag = ascii(await r.read(p + 4, Math.min(len - 2, 36)));
+    if (m === 0xe2 && tag.startsWith('ICC_PROFILE\0')) { p += 2 + len; continue; }
+    if (m === 0xee && tag.startsWith('Adobe')) { p += 2 + len; continue; }
+    if (m === 0xe0 && tag.startsWith('JFIF\0')) {
+      if (len > 16) { found.add('thumbnail'); const h = Uint8Array.from(await readExact(r, p, 18)); h[2] = 0; h[3] = 16; h[16] = 0; h[17] = 0; seg.bytes = h; edits.push(seg); }
+      p += 2 + len; continue;
+    }
     if (m === 0xe1) {
       const d = await r.read(p + 4, Math.min(len - 2, 65533));
       if (ascii(d, 0, 6) === 'Exif\0\0') {
+        // An Exif of the picture's layout alone (orientation, resolution: one cleaned here before) says nothing more.
         try { const x = exifInfo(d, 6); x.cats.forEach((c) => found.add(c)); if (x.orientation !== 1 && orientation === 1) orientation = x.orientation; } catch (e) { if (!(e instanceof Bad)) throw e; found.add('other'); }
         if (exifAt < 0) exifAt = p;
-      } else if (ascii(d, 0, XMP_NS.length) === XMP_NS || ascii(d, 0, XMP_EXT.length) === XMP_EXT) xmpCats(new TextDecoder().decode(d.subarray(XMP_NS.length)), found);
+      } else if (ascii(d, 0, XMP_NS.length) === XMP_NS || ascii(d, 0, XMP_EXT.length) === XMP_EXT) xmpOr(new TextDecoder().decode(d.subarray(XMP_NS.length)), found);
       else found.add('other');
-      edits.push(seg);
-    } else if (m === 0xed) { iptcCats(await r.read(p + 4, len - 2), found); edits.push(seg); }
-    else if (m === 0xec) { found.add('other'); edits.push(seg); }
-    else if (m === 0xfe) { const d = await r.read(p + 4, len - 2); if (d.some((x) => x > 32)) found.add('comment'); edits.push(seg); }
-    else if (m === 0xe2 && ascii(await r.read(p + 4, 4)) === 'MPF\0') { found.add('other'); edits.push(seg); }
+    } else if (m === 0xed) { iptcCats(await r.read(p + 4, len - 2), found); }
+    else if (m === 0xfe) { const d = await r.read(p + 4, len - 2); found.add(d.some((x) => x > 32) ? 'comment' : 'other'); }
+    else if (m === 0xe0 && tag.startsWith('JFXX\0')) found.add('thumbnail');
+    else found.add('other');   // APP11 (JUMBF, C2PA), APP2 FPXR and MPF, APP12, any other APPn or marker
+    edits.push(seg);
     p += 2 + len;
   }
   if (eoi < 0) bad('no end of picture');
@@ -226,7 +248,9 @@ async function jpeg(r) {
 }
 
 // ---- PNG
-const PNG_DROP = new Set(['tEXt', 'iTXt', 'zTXt', 'eXIf', 'tIME']);
+// Kept: what decoding and its colours need (APNG's frames too; cICP, mDCV and cLLI: an HDR picture's colour space and
+// light levels, as iCCP). Every other chunk goes (text, Exif, time, C2PA caBX, a private chunk), whatever it holds.
+const PNG_KEEP = new Set(['IHDR', 'PLTE', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'bKGD', 'pHYs', 'IDAT', 'IEND', 'acTL', 'fcTL', 'fdAT', 'cICP', 'mDCV', 'cLLI']);
 const PNG_KEY = { Title: 'title', Author: 'author', Copyright: 'author', Description: 'comment', Comment: 'comment', 'Creation Time': 'date', Software: 'software', Source: 'camera' };
 async function png(r) {
   const found = new Set(), edits = [];
@@ -234,14 +258,14 @@ async function png(r) {
   while (p + 12 <= r.size) {
     const h = await readExact(r, p, 8), len = be32(h, 0), type = ascii(h, 4, 4), total = 12 + len;
     if (!/^[A-Za-z]{4}$/.test(type) || p + total > r.size) bad('chunk outside');
-    if (PNG_DROP.has(type)) {
+    if (!PNG_KEEP.has(type)) {
       if (type === 'tIME') found.add('date');
       else if (type === 'eXIf') { try { exifInfo(await r.read(p + 8, Math.min(len, 1 << 20))).cats.forEach((c) => found.add(c)); } catch (e) { if (!(e instanceof Bad)) throw e; found.add('other'); } }
-      else {
+      else if (type === 'tEXt' || type === 'iTXt' || type === 'zTXt') {
         const d = await r.read(p + 8, Math.min(len, 1 << 20)), z = d.indexOf(0), key = ascii(d, 0, z < 0 ? Math.min(79, d.length) : z);
-        if (key === 'XML:com.adobe.xmp' && type === 'iTXt' && d[z + 1] === 0) { let q = z + 3; for (let k = 0; k < 2; k++) q = d.indexOf(0, q) + 1; xmpCats(new TextDecoder().decode(d.subarray(q)), found); }
+        if (key === 'XML:com.adobe.xmp' && type === 'iTXt' && d[z + 1] === 0) { let q = z + 3; for (let k = 0; k < 2; k++) q = d.indexOf(0, q) + 1; xmpOr(new TextDecoder().decode(d.subarray(q)), found); }
         else found.add(PNG_KEY[key] ?? 'other');
-      }
+      } else found.add('other');
       edits.push({ off: p, len: total });
     }
     p += total;
@@ -252,7 +276,8 @@ async function png(r) {
   return { found, plan: found.size ? editPlan(r.size, edits) : null };
 }
 
-// ---- WebP
+// ---- WebP: kept, the picture's chunks (and ICCP: colours); EXIF, XMP and any other chunk go.
+const WEBP_KEEP = new Set(['VP8X', 'VP8 ', 'VP8L', 'ALPH', 'ANIM', 'ANMF', 'ICCP']);
 async function webp(r) {
   const found = new Set(), edits = [];
   const h = await readExact(r, 0, 12);
@@ -263,14 +288,16 @@ async function webp(r) {
     const c = await readExact(r, p, 8), id = ascii(c, 0, 4), len = le32(c, 4), total = 8 + len + (len & 1);
     if (p + 8 + len > end) bad('chunk outside');
     if (id === 'VP8X') { vp8x = p; flags = (await readExact(r, p + 8, 1))[0]; }
-    if (id === 'EXIF' || id === 'XMP ') {
-      const d = await r.read(p + 8, Math.min(len, 1 << 20));
-      if (id === 'XMP ') xmpCats(new TextDecoder().decode(d), found);
-      else { try { exifInfo(d, ascii(d, 0, 6) === 'Exif\0\0' ? 6 : 0).cats.forEach((x) => found.add(x)); } catch (e) { if (!(e instanceof Bad)) throw e; found.add('other'); } }
+    if (!WEBP_KEEP.has(id)) {
+      const d = id === 'EXIF' || id === 'XMP ' ? await r.read(p + 8, Math.min(len, 1 << 20)) : null;
+      if (id === 'XMP ') xmpOr(new TextDecoder().decode(d), found);
+      else if (id === 'EXIF') { try { exifInfo(d, ascii(d, 0, 6) === 'Exif\0\0' ? 6 : 0).cats.forEach((x) => found.add(x)); } catch (e) { if (!(e instanceof Bad)) throw e; found.add('other'); } }
+      else found.add('other');
       edits.push({ off: p, len: Math.min(total, end - p) }); dropped += Math.min(total, end - p);
     }
     p += total;
   }
+  if (end < r.size) found.add('other');
   if (!found.size) return { found, plan: null };
   const size = new Uint8Array(4); putLe32(size, 0, end - 8 - dropped);
   edits.push({ off: 4, len: 4, bytes: size });
@@ -357,23 +384,54 @@ async function heif(r) {
     const ranges = it.ext.map(([o, n]) => [it.method === 1 ? idatAt + o : o, n]), total = ranges.reduce((a, x) => a + x[1], 0);
     if (total > 16 * 2 ** 20 || ranges.some(([o, n]) => o + n > r.size || n === 0)) bad('item outside');
     const d = cat(await Promise.all(ranges.map(([o, n]) => readExact(r, o, n))));
-    let cats = new Set();
-    if (xmp) cats = xmpCats(new TextDecoder().decode(d));
-    else { try { if (d.length >= 4 + 8) cats = exifInfo(d, 4 + be32(d, 0)).cats; } catch (e) { if (!(e instanceof Bad)) throw e; cats.add('other'); } }
-    if (!cats.size) continue;
-    cats.forEach((c) => found.add(c));
-    // The same length, blank: an empty Exif (header, no tags) or an empty XMP packet, then padding.
+    // The same length, blank: an empty Exif (header, no tags) or an empty XMP packet, then padding. An item already that
+    // blank (a file cleaned here before) stays; any other is blanked whatever the kinds found say (the line's only).
     const blank = new Uint8Array(total);
     if (xmp) { blank.fill(0x20); const s = enc.encode('<x:xmpmeta xmlns:x="adobe:ns:meta/"/>'); if (s.length <= total) blank.set(s); }
     else if (total >= 18) blank.set([0, 0, 0, 0, 0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0]);
+    if (d.every((x, i) => x === blank[i])) continue;
+    let cats = new Set();
+    if (xmp) cats = xmpCats(new TextDecoder().decode(d));
+    else { try { if (d.length >= 4 + 8) cats = exifInfo(d, 4 + be32(d, 0)).cats; } catch (e) { if (!(e instanceof Bad)) throw e; } }
+    if (!cats.size) cats.add('other');
+    cats.forEach((c) => found.add(c));
     let at = 0;
     for (const [o, n] of ranges) { edits.push({ off: o, len: n, bytes: blank.subarray(at, at + n) }); at += n; }
   }
   return { found, plan: found.size ? editPlan(r.size, edits) : null };
 }
 
-// ---- TIFF (in place, read whole)
-const TIFF_DROP = new Set([...Object.keys(TAG).map(Number), EXIF_IFD, GPS_IFD]);
+// ---- TIFF and DNG (in place, read whole): an allow-list. Each IFD keeps only the tags a decoder needs (TIFF_KEEP); every
+// other tag goes with its value (zeroed), the Exif, GPS and Interop IFDs too. SubIFDs (a DNG's raw image) are walked the same.
+// TIFF 6.0 baseline and extensions: the image's structure, strips and tiles, colour and resolution.
+const TIFF_KEEP = new Set([
+  0x00fe, 0x00ff, 0x0100, 0x0101, 0x0102, 0x0103, 0x0106, 0x010a, 0x0111, 0x0112, 0x0115, 0x0116, 0x0117, 0x011a, 0x011b,
+  0x011c, 0x0128, 0x012d, 0x013d, 0x013e, 0x013f, 0x0140, 0x0142, 0x0143, 0x0144, 0x0145, 0x014a, 0x0152, 0x0153, 0x0154,
+  0x0155, 0x015b, 0x0200, 0x0201, 0x0202, 0x0211, 0x0212, 0x0213, 0x0214, 0x8773,
+  // TIFF/EP, as DNG uses them: CFARepeatPatternDim, CFAPattern.
+  0x828d, 0x828e,
+  // DNG 1.5 (Adobe's specification), what rendering the raw data needs: DNGVersion, DNGBackwardVersion, CFAPlaneColor,
+  // CFALayout, LinearizationTable, BlackLevelRepeatDim, BlackLevel, BlackLevelDeltaH/V, WhiteLevel, DefaultScale,
+  // DefaultCropOrigin/Size, ColorMatrix1/2, CameraCalibration1/2, ReductionMatrix1/2, AnalogBalance, AsShotNeutral,
+  // AsShotWhiteXY, BaselineExposure, BaselineNoise, BaselineSharpness, BayerGreenSplit, LinearResponseLimit,
+  // ChromaBlurRadius, AntiAliasStrength, ShadowScale, CalibrationIlluminant1/2, BestQualityScale, ActiveArea, MaskedAreas,
+  // AsShotICCProfile, AsShotPreProfileMatrix, CurrentICCProfile, CurrentPreProfileMatrix, ColorimetricReference,
+  // NoiseReductionApplied, ProfileHueSatMapDims, ProfileHueSatMapData1/2, ProfileToneCurve, ProfileEmbedPolicy,
+  // ForwardMatrix1/2, PreviewColorSpace, SubTileBlockSize, RowInterleaveFactor, ProfileLookTableDims, ProfileLookTableData,
+  // OpcodeList1/2/3, NoiseProfile, OriginalDefaultFinalSize, OriginalBestQualitySize, OriginalDefaultCropSize,
+  // ProfileHueSatMapEncoding, ProfileLookTableEncoding, BaselineExposureOffset, DefaultBlackRender, RawToPreviewGain,
+  // DefaultUserCrop. Not kept (they say who, what camera, which file): UniqueCameraModel 0xC614, LocalizedCameraModel 0xC615,
+  // CameraSerialNumber 0xC62F, LensInfo 0xC630, DNGPrivateData 0xC634, MakerNoteSafety 0xC635, RawDataUniqueID 0xC65D,
+  // OriginalRawFileName 0xC68B, OriginalRawFileData 0xC68C, the profile's and preview's names, dates and digests.
+  0xc612, 0xc613, 0xc616, 0xc617, 0xc618, 0xc619, 0xc61a, 0xc61b, 0xc61c, 0xc61d, 0xc61e, 0xc61f, 0xc620, 0xc621, 0xc622,
+  0xc623, 0xc624, 0xc625, 0xc626, 0xc627, 0xc628, 0xc629, 0xc62a, 0xc62b, 0xc62c, 0xc62d, 0xc62e, 0xc631, 0xc632, 0xc633,
+  0xc65a, 0xc65b, 0xc65c, 0xc68d, 0xc68e, 0xc68f, 0xc690, 0xc691, 0xc692, 0xc6bf, 0xc6f7, 0xc6f9, 0xc6fa, 0xc6fb, 0xc6fc,
+  0xc6fd, 0xc714, 0xc715, 0xc71a, 0xc71e, 0xc71f, 0xc725, 0xc726, 0xc740, 0xc741, 0xc74e, 0xc761, 0xc791, 0xc792, 0xc793,
+  0xc7a3, 0xc7a4, 0xc7a5, 0xc7a6, 0xc7a8, 0xc7b5,
+]);
+// What a dropped tag says, for the line (TAG's, then these; anything else: other).
+const TIFF_CAT = { 0x010d: 'other', 0xc614: 'camera', 0xc615: 'camera', 0xc62f: 'camera', 0xc630: 'camera', 0xc634: 'camera', 0xc635: 'camera', 0xc68b: 'other', 0xc68c: 'other', 0xc71b: 'date' };
+const SUB_IFDS = 0x014a;
 async function tiff(r, max) {
   if (r.size > max) return { tooLarge: true };
   const b = Uint8Array.from(await readExact(r, 0, r.size)), found = new Set(), T = tiffOf(b);
@@ -389,31 +447,42 @@ async function tiff(r, max) {
     }
     zeros.push([off, 2 + d.n * 12 + 4]);
   };
-  const seen = new Set();
-  for (let off = T.first; off && !seen.has(off) && seen.size < 64; ) {
-    seen.add(off);
-    const d = T.ifd(off), keep = [];
-    for (const e of d.entries) {
-      if (!TIFF_DROP.has(e.tag)) { keep.push(e); continue; }
-      if (e.tag === EXIF_IFD || e.tag === GPS_IFD) {
-        const sub = T.u32(e.at + 8), g = T.ifd(sub);
-        if (e.tag === GPS_IFD) found.add(g.entries.some((y) => (y.tag >= 1 && y.tag <= 6) || y.tag === 0x1d) ? 'location' : 'other');
-        else for (const y of g.entries) found.add(TAG[y.tag] ?? 'camera');
-        zeroIfd(sub, 1);
-      } else {
-        found.add(TAG[e.tag]);
-        if (e.size > 4) zeros.push([e.val, e.size]);
+  const seen = new Set(), todo = [[T.first, 0]];
+  while (todo.length) {
+    let [off, depth] = todo.pop();
+    while (off && !seen.has(off)) {
+      if (seen.size >= 256) bad('too many IFDs');
+      seen.add(off);
+      const d = T.ifd(off), keep = [];
+      for (const e of d.entries) {
+        if (TIFF_KEEP.has(e.tag)) {
+          keep.push(e);
+          if (e.tag === SUB_IFDS && depth < 4) for (let k = 0; k < e.count && k < 64; k++) todo.push([T.u32(e.size > 4 ? e.val + 4 * k : e.at + 8), depth + 1]);
+          continue;
+        }
+        if (e.tag === EXIF_IFD || e.tag === GPS_IFD || e.tag === INTEROP_IFD) {
+          try {
+            const sub = T.u32(e.at + 8), g = T.ifd(sub);
+            if (e.tag === GPS_IFD) found.add(g.entries.some((y) => (y.tag >= 1 && y.tag <= 6) || y.tag === 0x1d) ? 'location' : 'other');
+            else for (const y of g.entries) found.add(TAG[y.tag] ?? 'camera');
+            if (!g.n) found.add('other');
+            zeroIfd(sub, 1);
+          } catch (x) { if (!(x instanceof Bad)) throw x; found.add('other'); }
+        } else {
+          found.add(TAG[e.tag] ?? TIFF_CAT[e.tag] ?? 'other');
+          if (e.size > 4) zeros.push([e.val, e.size]);
+        }
       }
+      if (keep.length !== d.n) {
+        // The IFD rewritten shorter where it is: the kept entries, the next IFD's offset, then zeros.
+        const ent = keep.map((e) => b.slice(e.at, e.at + 12)), next = d.next, len = 2 + d.n * 12 + 4;
+        b.fill(0, off, off + len);
+        w16(off, keep.length);
+        ent.forEach((x, k) => b.set(x, off + 2 + k * 12));
+        w32(off + 2 + keep.length * 12, next);
+      }
+      off = d.next;
     }
-    if (keep.length !== d.n) {
-      // The IFD rewritten shorter where it is: the kept entries, the next IFD's offset, then zeros.
-      const ent = keep.map((e) => b.slice(e.at, e.at + 12)), next = d.next, len = 2 + d.n * 12 + 4;
-      b.fill(0, off, off + len);
-      w16(off, keep.length);
-      ent.forEach((x, k) => b.set(x, off + 2 + k * 12));
-      w32(off + 2 + keep.length * 12, next);
-    }
-    off = d.next;
   }
   if (!found.size) return { found, plan: null };
   for (const [o, n] of zeros) if (o >= 8 && o + n <= b.length) b.fill(0, o, o + n);
@@ -440,7 +509,8 @@ function boxCats(d, out = new Set()) {
 }
 const TIMED = new Set(['mvhd', 'tkhd', 'mdhd']);
 /** moov (or trak, mdia, minf, stbl) rebuilt: udta, meta and the XMP uuid out, times zeroed. removed: [absolute offset, length]. */
-function rebuild(b, box, abs, found, removed) {
+function rebuild(b, box, abs, found, removed, depth = 0) {
+  if (depth > 16) bad('boxes nested too deep');
   const parts = [], kids = boxesIn(b, box.off + box.hdr, box.off + box.size);
   for (const k of kids) {
     const at = abs + (k.off - box.off);
@@ -450,7 +520,7 @@ function rebuild(b, box, abs, found, removed) {
       removed.push([at, k.size]);
       continue;
     }
-    if (['trak', 'mdia', 'minf', 'stbl', 'edts'].includes(k.type)) { parts.push(rebuild(b, k, at, found, removed)); continue; }
+    if (['trak', 'mdia', 'minf', 'stbl', 'edts'].includes(k.type)) { parts.push(rebuild(b, k, at, found, removed, depth + 1)); continue; }
     const c = Uint8Array.from(b.subarray(k.off, k.off + k.size));
     if (TIMED.has(k.type)) {
       const v = c[k.hdr], n = v === 1 ? 16 : 8;
@@ -465,9 +535,10 @@ function rebuild(b, box, abs, found, removed) {
   return out;
 }
 /** Every stco and co64 in a rebuilt moov: each chunk offset moved back by what was removed before it. */
-function fixOffsets(m, box, shift) {
+function fixOffsets(m, box, shift, depth = 0) {
+  if (depth > 16) bad('boxes nested too deep');
   for (const k of boxesIn(m, box.off + box.hdr, box.off + box.size)) {
-    if (['trak', 'mdia', 'minf', 'stbl'].includes(k.type)) fixOffsets(m, k, shift);
+    if (['trak', 'mdia', 'minf', 'stbl'].includes(k.type)) fixOffsets(m, k, shift, depth + 1);
     else if (k.type === 'stco' || k.type === 'co64') {
       const q = k.off + k.hdr + 4, n = be32(m, q), w = k.type === 'co64' ? 8 : 4;
       if (q + 4 + n * w > k.off + k.size) bad('chunk offsets outside');
@@ -510,18 +581,20 @@ async function mp4(r, max) {
 }
 
 // ---- PDF (in place, same length, read whole)
-/** The end (after >>) of the dictionary opening at s[i] === '<<'. */
-function dictEnd(s, i) {
+/** The end (after >>) of the dictionary opening at s[i] === '<<'; spend(n): the steps taken (a budget for the whole file). */
+function dictEnd(s, i, spend = () => {}) {
   let depth = 0;
+  const from = i;
   while (i < s.length) {
     const c = s[i];
     if (c === '(') { let n = 1; i++; while (i < s.length && n) { if (s[i] === '\\') i++; else if (s[i] === '(') n++; else if (s[i] === ')') n--; i++; } continue; }
     if (c === '%') { while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i++; continue; }
     if (c === '<' && s[i + 1] === '<') { depth++; i += 2; continue; }
-    if (c === '>' && s[i + 1] === '>') { depth--; i += 2; if (depth === 0) return i; continue; }
+    if (c === '>' && s[i + 1] === '>') { depth--; i += 2; if (depth === 0) { spend(i - from); return i; } continue; }
     if (c === '<') { while (i < s.length && s[i] !== '>') i++; i++; continue; }
     i++;
   }
+  spend(s.length - from);
   bad('dictionary not closed');
 }
 const PDF_INFO = { Author: 'author', Creator: 'software', Producer: 'software', CreationDate: 'date', ModDate: 'date', Title: 'title', Subject: 'comment', Keywords: 'comment' };
@@ -534,6 +607,14 @@ async function inflate(bytes, fmt, cap = 8 * 2 ** 20) {
     return cat(parts);
   } catch { return null; }
 }
+/** The first value of sorted a that is at least x, or -1. */
+const atLeast = (a, x) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < x) lo = m + 1; else hi = m; } return lo < a.length ? a[lo] : -1; };
+/**
+ * Blanked in place: every Info dictionary (and the strings its entries point to), every XMP stream (one a /Metadata names,
+ * one whose dictionary says /Type /Metadata or /Subtype /XML, one whose bytes hold an XMP packet) whatever its kinds, every
+ * /Metadata reference and the trailer's /ID. The objects are indexed once, one scan; a budget of steps refuses a file built
+ * to make the walk quadratic. What cannot be reached (inside a compressed object stream) is partial, never said removed.
+ */
 async function pdf(r, max) {
   if (r.size > max) return { tooLarge: true };
   const b = Uint8Array.from(await readExact(r, 0, r.size)), found = new Set();
@@ -541,47 +622,82 @@ async function pdf(r, max) {
   for (let o = 0; o < b.length; o += 65536) s += String.fromCharCode.apply(null, b.subarray(o, o + 65536));
   if (!/%PDF-\d/.test(s.slice(0, 1024))) bad('not a PDF');
   if (/\/Encrypt\s*(\d+\s+\d+\s+R|<<)/.test(s)) return { found, plan: null, encrypted: true };
+  let budget = 4 * s.length + (1 << 20);
+  const spend = (n) => { budget -= n; if (budget < 0) bad('too complex to read here'); };
   const blank = (a, z) => { for (let i = a; i < z; i++) if (b[i] !== 0x0a && b[i] !== 0x0d) b[i] = 0x20; };
-  const defs = (n, g) => [...s.matchAll(new RegExp(`(?:^|[^0-9])(${n}\\s+${g}\\s+obj)\\b`, 'g'))].map((x) => x.index + x[0].length);
   const dictAt = (i) => { const j = s.slice(i, i + 64).search(/\S/); return j >= 0 && s.startsWith('<<', i + j) ? i + j : -1; };
+  // The index: each object's start (after "obj") by "n g", in file order; every endstream and endobj.
+  const objs = [], byKey = new Map(), ends = [], endobjs = [];
+  for (const x of s.matchAll(/(?:^|[^0-9])(\d+)\s+(\d+)\s+obj\b/g)) {
+    const key = `${+x[1]} ${+x[2]}`, at = x.index + x[0].length;
+    objs.push({ key, at });
+    (byKey.get(key) ?? byKey.set(key, []).get(key)).push(at);
+  }
+  for (let i = s.indexOf('endstream'); i >= 0; i = s.indexOf('endstream', i + 9)) ends.push(i);
+  for (let i = s.indexOf('endobj'); i >= 0; i = s.indexOf('endobj', i + 6)) endobjs.push(i);
   let partial = false;
-  // Info dictionaries (every trailer's and every xref stream's /Info).
-  for (const ref of new Set([...s.matchAll(/\/Info\s+(\d+)\s+(\d+)\s+R/g)].map((x) => `${x[1]} ${x[2]}`))) {
-    const [n, g] = ref.split(' '), at = defs(n, g);
-    if (!at.length) { partial = true; continue; }   // inside a compressed object stream
+  const refsOf = (re) => new Set([...s.matchAll(re)].map((x) => `${+x[1]} ${+x[2]}`));
+  // Info dictionaries (every trailer's and every xref stream's /Info), and the string objects their entries point to.
+  const strings = new Set();
+  for (const ref of refsOf(/\/Info\s+(\d+)\s+(\d+)\s+R/g)) {
+    const at = byKey.get(ref);
+    if (!at) { partial = true; continue; }   // inside a compressed object stream
     for (const i of at) {
       const a = dictAt(i);
       if (a < 0) continue;
-      const z = dictEnd(s, a), inner = s.slice(a + 2, z - 2);
-      const keys = [...inner.matchAll(/\/([A-Za-z]+)/g)].map((x) => x[1]).filter((k) => !/^(Type)$/.test(k));
+      const z = dictEnd(s, a, spend), inner = s.slice(a + 2, z - 2);
+      const keys = [...inner.matchAll(/\/([A-Za-z]+)/g)].map((x) => x[1]).filter((k) => k !== 'Type');
       if (!keys.length) continue;
       for (const k of keys) found.add(PDF_INFO[k] ?? 'other');
+      for (const x of inner.matchAll(/\/[A-Za-z]+\s+(\d+)\s+(\d+)\s+R/g)) strings.add(`${+x[1]} ${+x[2]}`);
       blank(a + 2, z - 2);
     }
   }
-  // XMP streams: every object whose dictionary says /Type /Metadata, and every /Metadata reference.
-  for (const x of s.matchAll(/(?:^|[^0-9])\d+\s+\d+\s+obj\b/g)) {
-    const a = dictAt(x.index + x[0].length);
+  for (const ref of strings) {
+    const at = byKey.get(ref);
+    if (!at) { partial = true; continue; }
+    for (const i of at) {
+      const e = atLeast(endobjs, i);
+      if (e < 0) continue;
+      const body = s.slice(i, e), j = body.search(/\S/);
+      if (j < 0 || !(body[j] === '(' || (body[j] === '<' && body[j + 1] !== '<'))) continue;
+      blank(i, e); b[i + j] = 0x28; b[i + j + 1] = 0x29;   // () then spaces: an empty string, the same length
+    }
+  }
+  // XMP streams.
+  const named = refsOf(/\/Metadata\s+(\d+)\s+(\d+)\s+R/g);
+  for (const { key, at } of objs) {
+    const a = dictAt(at);
     if (a < 0) continue;
-    const z = dictEnd(s, a), d = s.slice(a, z);
-    if (!/\/Type\s*\/Metadata\b/.test(d)) continue;
+    const z = dictEnd(s, a, spend), d = s.slice(a, z);
     const st = /^\s*stream(\r\n|\n|\r)/.exec(s.slice(z, z + 32));
     if (!st) continue;
-    const from = z + st[0].length, end = s.indexOf('endstream', from);
+    const from = z + st[0].length, end = atLeast(ends, from);
     if (end < 0) continue;
+    const filt = /\/Filter\s*(\/\w+|\[[^\]]*\])/.exec(d);
+    const raw = filt ? null : s.slice(from, end);
+    if (!(named.has(key) || /\/Type\s*\/Metadata\b|\/Subtype\s*\/XML\b/.test(d) || (raw !== null && /x:xmpmeta|<\?xpacket/.test(raw)))) continue;
     const data = b.subarray(from, end);
     if (!data.some((c) => c !== 0x20 && c !== 0x0a && c !== 0x0d)) continue;
-    const filt = /\/Filter\s*(\/\w+|\[[^\]]*\])/.exec(d);
-    let text = null;
-    if (!filt) text = new TextDecoder().decode(data);
-    else if (/^\/FlateDecode$|^\[\s*\/FlateDecode\s*\]$/.test(filt[1])) { const raw = await inflate(data, 'deflate'); text = raw ? new TextDecoder().decode(raw) : null; }
-    if (text === null) found.add('other'); else { const c = xmpCats(text); if (!c.size) continue; c.forEach((y) => found.add(y)); }
+    let text = raw;
+    if (filt && /^\/FlateDecode$|^\[\s*\/FlateDecode\s*\]$/.test(filt[1])) { const x = await inflate(data, 'deflate'); text = x ? new TextDecoder().decode(x) : null; }
+    if (text === null) found.add('other'); else xmpOr(text, found);
     blank(from, end);
     if (filt) blank(a + filt.index, a + filt.index + filt[0].length);
     const dp = /\/DecodeParms\s*<</.exec(d);
     if (dp) blank(a + dp.index, a + dictEnd(d, dp.index + dp[0].length - 2));
   }
   for (const x of s.matchAll(/\/Metadata\s+\d+\s+\d+\s+R/g)) { found.add('other'); blank(x.index, x.index + x[0].length); }
+  // The trailer's /ID (the file's identifier, made from its path, time and size when it was written): zeros, the same length.
+  for (const x of s.matchAll(/\/ID\s*\[\s*(<[0-9A-Fa-f\s]*>|\((?:\\.|[^\\)])*\))\s*(<[0-9A-Fa-f\s]*>|\((?:\\.|[^\\)])*\))\s*\]/g)) {
+    let changed = false, from = 0;
+    for (const m of [x[1], x[2]]) {
+      const at = x.index + (from = x[0].indexOf(m, from)); from += m.length;
+      if (m.startsWith('(')) { if (/[^ ]/.test(m.slice(1, -1))) { blank(at + 1, at + m.length - 1); changed = true; } continue; }
+      for (let i = at + 1; i < at + m.length - 1; i++) if (/[1-9A-Fa-f]/.test(s[i])) { b[i] = 0x30; changed = true; }
+    }
+    if (changed) found.add('other');
+  }
   if (!found.size) return { found, plan: null, partial, cannot: partial };
   return { found, plan: [b], partial };
 }
@@ -602,8 +718,11 @@ async function zip(r) {
   if (count === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff) return { found: new Set(), plan: null, cannot: true };
   const cd = await readExact(r, cdOff, cdSize), ents = [];
   for (let o = 0, k = 0; k < count; k++) {
-    if (le32(cd, o) !== 0x02014b50) bad('central directory');
+    if (o + 46 > cd.length || le32(cd, o) !== 0x02014b50) bad('central directory');
     const nl = le16(cd, o + 28), xl = le16(cd, o + 30), cl = le16(cd, o + 32), len = 46 + nl + xl + cl;
+    if (o + len > cd.length) bad('central directory');
+    if (le32(cd, o + 20) === 0xffffffff || le32(cd, o + 42) === 0xffffffff) return { found: new Set(), plan: null, cannot: true };
+    if (le32(cd, o + 42) + 30 > cdOff) bad('entry outside');
     ents.push({ rec: cd.subarray(o, o + len), name: new TextDecoder().decode(cd.subarray(o + 46, o + 46 + nl)), flags: le16(cd, o + 8), method: le16(cd, o + 10), csize: le32(cd, o + 20), lho: le32(cd, o + 42) });
     o += len;
   }
@@ -641,15 +760,33 @@ async function zip(r) {
     }
     if (t === null || /<\w/.test((t ?? '').replace(/^[\s\S]*?<Properties[^>]*>/, '')) || found.size > before) repl.set(app.name, enc.encode(APP_EMPTY));
   }
-  if (custom) {
-    found.add('other');
+  // Removed with their entries in [Content_Types].xml and _rels/.rels: docProps/custom.xml and the document's thumbnail.
+  const drops = [];
+  if (custom) { found.add('other'); drops.push(custom.name); }
+  for (const x of ents) if (/^docProps\/thumbnail\.\w+$/i.test(x.name)) { found.add('thumbnail'); drops.push(x.name); }
+  if (drops.length) {
     const ct = by('[Content_Types].xml'), rels = by('_rels/.rels');
     const [ctT, relsT] = [ct ? await text(ct) : null, rels ? await text(rels) : null];
     if (ctT !== null && (rels ? relsT !== null : true)) {
-      repl.set(custom.name, null);
-      repl.set(ct.name, enc.encode(ctT.replace(/<Override[^>]*PartName="\/docProps\/custom\.xml"[^>]*\/>/g, '')));
-      if (rels) repl.set(rels.name, enc.encode(relsT.replace(/<Relationship[^>]*Target="\/?docProps\/custom\.xml"[^>]*\/>/g, '')));
-    } else repl.set(custom.name, enc.encode(CUSTOM_EMPTY));   // no inflate here: emptied in place of removed
+      let c = ctT, l = relsT;
+      for (const n of drops) {
+        const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        c = c.replace(new RegExp(`<Override[^>]*PartName="/${esc}"[^>]*/>`, 'gi'), '');
+        if (l !== null) l = l.replace(new RegExp(`<Relationship[^>]*Target="/?${esc}"[^>]*/>`, 'gi'), '');
+        repl.set(n, null);
+      }
+      repl.set(ct.name, enc.encode(c));
+      if (rels) repl.set(rels.name, enc.encode(l));
+    } else for (const n of drops) repl.set(n, n === custom?.name ? enc.encode(CUSTOM_EMPTY) : new Uint8Array(0));   // no inflate here: emptied in place of removed
+  }
+  // A workbook's x15ac:absPath: the folder it was saved in on its author's computer (a user name, often).
+  const wb = by('xl/workbook.xml');
+  if (wb) {
+    const t = await text(wb);
+    if (t !== null && /<x15ac:absPath\b/.test(t)) {
+      found.add('other');
+      repl.set(wb.name, enc.encode(t.replace(/<mc:AlternateContent\b[^>]*>\s*<mc:Choice\b[^>]*>\s*<x15ac:absPath\b[^>]*\/>\s*<\/mc:Choice>\s*<\/mc:AlternateContent>/g, '').replace(/<x15ac:absPath\b[^>]*\/>/g, '')));
+    }
   }
   if (commentLen) found.add('other');
   if (!found.size) return { found, plan: null };
@@ -671,6 +808,7 @@ async function zip(r) {
       let dd = 0;
       if (x.flags & 8) { const s = await r.read(dataAt + x.csize, 4); dd = s.length === 4 && le32(s, 0) === 0x08074b50 ? 16 : 12; }
       const len = dataAt - x.lho + x.csize + dd;
+      if (x.lho + len > cdOff) bad('entry outside');
       plan.push([x.lho, len]); at += len;
     }
     cds.push({ lho: x.lho, rec });
@@ -713,22 +851,42 @@ async function mp3(r) {
   const found = new Set(), edits = [];
   const start = await id3v2(r, 0, found);
   if (start > 0) edits.push({ off: 0, len: start });
+  // The end: ID3v1, an APE tag, an ID3v2 tag appended (its footer, 3DI), Lyrics3 (v1 and v2), in any order, each taken off
+  // until none is left.
   let end = r.size;
-  if (end - start >= 128) {
-    const t = await r.read(end - 128, 128);
-    if (ascii(t, 0, 3) === 'TAG') {
-      const f = (o, n) => t.subarray(o, o + n).some((x) => x > 32);
-      if (f(3, 30) || f(63, 30)) found.add('title');
-      if (f(33, 30)) found.add('author');
-      if (f(93, 4)) found.add('date');
-      if (f(97, 28)) found.add('comment');
-      found.add('other');
-      end -= 128;
+  for (let k = 0; k < 16; k++) {
+    const was = end;
+    if (end - start >= 128) {
+      const t = await r.read(end - 128, 128);
+      if (ascii(t, 0, 3) === 'TAG') {
+        const f = (o, n) => t.subarray(o, o + n).some((x) => x > 32);
+        if (f(3, 30) || f(63, 30)) found.add('title');
+        if (f(33, 30)) found.add('author');
+        if (f(93, 4)) found.add('date');
+        if (f(97, 28)) found.add('comment');
+        found.add('other');
+        end -= 128;
+      }
     }
-  }
-  if (end - start >= 32) {
-    const a = await r.read(end - 32, 32);
-    if (ascii(a, 0, 8) === 'APETAGEX') { const n = le32(a, 12) + (le32(a, 20) & 0x80000000 ? 32 : 0); if (n <= end - start) { end -= n; found.add('other'); } }
+    if (end - start >= 32) {
+      const a = await r.read(end - 32, 32);
+      if (ascii(a, 0, 8) === 'APETAGEX') { const n = le32(a, 12) + (le32(a, 20) & 0x80000000 ? 32 : 0); if (n <= end - start) { end -= n; found.add('other'); } }
+    }
+    if (end - start >= 20) {
+      const a = await r.read(end - 10, 10);
+      if (ascii(a, 0, 3) === '3DI') { const n = synch(a, 6) + 20; if (n <= end - start) { await id3v2(r, end - n, found); end -= n; } }
+    }
+    if (end - start >= 15) {
+      const a = ascii(await r.read(end - 15, 15));
+      // Its start: where the size says (v2), else the last LYRICSBEGIN within reach (v1: at most 5100 bytes; a v2 size wrong).
+      if (a.endsWith('LYRICS200') || a.endsWith('LYRICSEND')) {
+        const n = /^\d{6}LYRICS200$/.test(a) ? +a.slice(0, 6) + 15 : 0;
+        if (n && n <= end - start && ascii(await r.read(end - n, 11)) === 'LYRICSBEGIN') { end -= n; found.add('other'); continue; }
+        const w = Math.min(Math.max(n, 5100) + 1024, end - start), t = ascii(await r.read(end - w, w)), i = t.lastIndexOf('LYRICSBEGIN');
+        if (i >= 0) { end -= w - i; found.add('other'); }
+      }
+    }
+    if (end === was) break;
   }
   if (end < r.size) edits.push({ off: end, len: r.size - end });
   return { found, plan: found.size ? editPlan(r.size, edits) : null };
@@ -744,6 +902,8 @@ function vorbisComments(d, o, found) {
   for (let k = 0; k < n && q + 4 <= d.length; k++) { const l = le32(d, q), s = ascii(d, q + 4, Math.min(l, 64)), eq = s.indexOf('='); found.add(VC_CAT((eq < 0 ? s : s.slice(0, eq)).toUpperCase())); q += 4 + l; }
   return vendor;
 }
+// Kept: STREAMINFO, PADDING, SEEKTABLE, CUESHEET (what playing needs); VORBIS_COMMENT, PICTURE, APPLICATION and any other go.
+const FLAC_KEEP = new Set([0, 1, 3, 5]);
 async function flac(r) {
   const found = new Set();
   const p = await id3v2(r, 0, found);
@@ -756,11 +916,12 @@ async function flac(r) {
     blocks.push({ type, off: q, len });
     if (type === 4) { const d = await r.read(q + 4, Math.min(len, 16 * 2 ** 20)); const b4 = found.size; vorbisComments(d, 0, found); if (found.size === b4 && le32(d, 4 + le32(d, 0)) > 0) found.add('other'); }
     if (type === 6) found.add('cover');
+    if (!FLAC_KEEP.has(type) && type !== 4 && type !== 6) found.add('other');   // APPLICATION (a riff or bext chunk), any other
     q += 4 + len;
     if (h[0] & 0x80) break;
   }
   if (!found.size) return { found, plan: null };
-  const keep = blocks.filter((x) => x.type !== 4 && x.type !== 6), plan = [enc.encode('fLaC')];
+  const keep = blocks.filter((x) => FLAC_KEEP.has(x.type)), plan = [enc.encode('fLaC')];
   keep.forEach((x, i) => { const h = Uint8Array.from(Uint8Array.of(x.type | (i === keep.length - 1 ? 0x80 : 0), (x.len >> 16) & 255, (x.len >> 8) & 255, x.len & 255)); plan.push(h, [x.off + 4, x.len]); });
   plan.push([q, r.size - q]);
   return { found, plan };
@@ -863,15 +1024,35 @@ const RUN = { jpeg, png, webp, heif, tiff, mp4, pdf, zip, mp3, flac, ogg };
 async function plan(reader, { name = '', max = BIG } = {}) {
   const r = buffered(reader);
   if (r.size === 0) return { kind: null, state: 'unknown', found: [], partial: false };
-  let kind = await kindOf(r, name);
-  if (!kind) return { kind: null, state: 'unknown', found: [], partial: false };
-  let x;
-  try { x = await RUN[kind](r, max); } catch (e) { if (e instanceof Bad) return { kind: kind === 'zip' ? 'zip' : kind, state: 'cannot', found: [], partial: false }; throw e; }
+  let kind = null, x;
+  try {
+    kind = await kindOf(r, name);
+    if (!kind) return { kind: null, state: 'unknown', found: [], partial: false };
+    x = await RUN[kind](r, max);
+    // Every range the cleaned file copies lies inside the file (a damaged length refused here, not while writing).
+    if (x.plan) for (const p of x.plan) if (!(p instanceof Uint8Array) && !(Number.isSafeInteger(p[0]) && Number.isSafeInteger(p[1]) && p[0] >= 0 && p[1] >= 0 && p[0] + p[1] <= r.size)) bad('a range outside the file');
+  } catch (e) { if (e instanceof Bad || e instanceof RangeError) return { kind, state: 'cannot', found: [], partial: false }; throw e; }
   if (kind === 'zip') { if (x.notOffice) return { kind, state: 'unknown', found: [], partial: false }; kind = 'office'; }
   const found = x.found ? sorted(x.found) : [];
   const state = x.tooLarge ? 'too_large' : x.encrypted ? 'encrypted' : x.cannot ? 'cannot' : x.plan ? 'found' : 'none';
   return { kind, state, found, partial: !!x.partial, plan: state === 'found' ? x.plan : null, r };
 }
+/**
+ * Whether a send must stop here: removal was asked and this file is of a kind known here that could not be cleaned
+ * (damaged or a form not cleaned here, as a fragmented MP4 or a ZIP64; too large; an encrypted PDF) → { why } | null. Such
+ * a file goes only when the operator keeps its metadata for it (keep_metadata, --keep-metadata). A partial clean goes,
+ * said (partial). A kind not known here (unknown: a text, an archive, AAC, MKV) carries nothing this knows how to remove
+ * and goes as it is, its state in the answer.
+ */
+export function refusal(meta) {
+  const st = meta?.state;
+  const why = st === 'cannot' ? 'it is damaged, or of a form this cannot clean'
+    : st === 'too_large' ? `it is over ${BIG / 2 ** 20} MiB, the most read whole here`
+      : st === 'encrypted' ? 'it is an encrypted PDF' : null;
+  return why ? { why } : null;
+}
+/** The line a refused send says (refusal), the way to keep given by keep ("pass --keep-metadata", "set keep_metadata: true"). */
+export const refusalLine = (name, why, keep = 'pass --keep-metadata') => `metadata could not be removed from ${name}: ${why}; ${keep} to send it as it is`;
 /** What removal would take out of the file the reader reads (nothing written). */
 export async function inspect(reader, o = {}) { const { plan: _p, r: _r, ...x } = await plan(reader, o); return x; }
 /** The file cleaned, written in order to write(bytes) when state is 'found' (else nothing is written) → inspect's answer and size. */

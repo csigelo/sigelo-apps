@@ -8,7 +8,7 @@
 //   await s.round()        the device messages a drain left (sync, state-ask, send, fetch, handover, wiped; a call is the
 //                          page's Line's), then: the mirror set to the live paired standbys (the carrier mirrors every
 //                          inbox Item in the inbox lock: carrier.mjs), the records folded and forwarded, held envelopes
-//                          tried again, renewals due, the list's seen stamped, the snapshot to FULL standbys, the sealed copy
+//                          tried again, renewals due (devices, and agents enrolled elsewhere), the list's seen stamped, the snapshot to FULL standbys, the sealed copy
 //   await s.prime(k)       the keys a round needs from the keeper root, derived once while it is open (k: the opened keeper
 //                          JSON): the snapshot key, R_j and its topic, V_j's identity; K itself is never kept
 //   s.vaultView(), await s.vaultSet({ on } | { refresh: true }, { online })   GET and POST /api/devices/vault at the seat
@@ -41,6 +41,8 @@ const BASE = 'app/me.local';
 export const LIST = `${BASE}.devices.json`, RECORDS = `${BASE}.records.json`, VAULT = `${BASE}.vault.json`, ROUND = `${BASE}.seat-round.json`, READER = `${BASE}.vault-reader.json`;
 // This device's own identity's files (its pairing with you, its sessions): never the operator's.
 export const DEVICE = `${BASE}.device.json`;
+// WORKER_RENEW_BEFORE: an agent enrolled on another computer (90 days of vouching), as apps/agent/sigelo-agent-device.ts renewWorkers.
+const WORKER_RENEW_BEFORE = 30 * 86400;
 const HOUR = 3600, SEEN_EVERY = 6 * HOUR, RENEW_BEFORE = 7 * 86400, VAULT_RETRY = 600, HELD_FILE_S = 7 * 86400;
 // Seconds between two reads of this device's own inbox while it holds the seat (a take by force elsewhere); a handover's
 // sessions inline beside its Items up to HANDOVER_MAX bytes (the CLI's), else as a file first.
@@ -302,7 +304,31 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
       done.push(d.name);
     }
     if (done.length) said(`renewed: ${done.join(', ')}`);
+    try { const w = await renewWorkers(); if (w.length) said(`vouching renewed: ${w.join(', ')}`); } catch (e) { said(`renewals: ${e.message}`); }
   }
+  // ---- agents enrolled on other computers (roster placed remote): their vouching (90 days) renewed WORKER_RENEW_BEFORE ahead,
+  // as the CLI's renewWorkers: unless its switch is off (renew: false); only: that one now (Renew now). Kept in the round's file.
+  async function renewWorkers(only) {
+    const k = rosterNow(), t = nowS(), s = me(), loc = local(), done = [];
+    const cs = car().contacts().contacts.filter((x) => !x.revoked);
+    for (const [i, w] of Object.entries(k?.workers ?? {})) {
+      if (w.placed !== 'remote' || w.revoked !== undefined || w.retired !== undefined) continue;
+      if (only !== undefined ? Number(i) !== only : w.renew === false) continue;
+      const exp = loc.renewed?.[w.original] ?? w.until ?? w.attestation?.body?.exp ?? w.at + 90 * 86400;
+      if (only === undefined && exp - t >= WORKER_RENEW_BEFORE) continue;
+      const ct = cs.find((x) => x.did === w.original || x.chain?.includes(w.original));
+      if (!ct) { if (only !== undefined) fail(409, 'renew_unpaired', `${w.name} is not paired here: it renews once it is`); continue; }
+      const secret = unhex(s.secret);
+      let attestation;
+      try { attestation = operatorAttestation({ secret, iss: didOf(headOf(s)), sub: w.original, relay: w.attestation?.body?.claims?.relay ?? car().relay, now: t }); } finally { secret.fill(0); }
+      try { await toDevice(ct.did, { v: 'sigelo-device/1', typ: 'renew', attestation, issuer: headOf(s) }); } catch (e) { if (only !== undefined) throw e; said(`renewal of ${w.name}: not sent (${e.message})`); continue; }
+      setLocal((y) => { (y.renewed ??= {})[w.original] = attestation.body.exp; });
+      done.push(w.name);
+    }
+    return done;
+  }
+  /** The renewed end of an agent's vouching this seat sent (its original DID), or null. */
+  const renewedOf = (original) => local().renewed?.[original] ?? null;
 
   // ---- the snapshot: the operator's files sealed under the snapshot key (device.mjs SNAP_FILES, as the CLI's buildSnapshot)
   function snapshotOf(l) {
@@ -575,5 +601,6 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
     return {};
   }
 
-  return { round, prime, primeNow, drop, records, vaultRound, vaultView, vaultSet, pairDevice, notes, holds, keys: () => keys !== null };
+  return { round, prime, primeNow, drop, records, vaultRound, vaultView, vaultSet, pairDevice, notes, holds, keys: () => keys !== null,
+    renewWorker: async (i) => (await renewWorkers(i)).length > 0, renewedOf };
 }

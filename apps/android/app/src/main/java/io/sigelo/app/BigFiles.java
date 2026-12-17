@@ -267,16 +267,22 @@ final class BigFiles {
 
     // ---------------------------------------------------------------- pick and photo (main thread)
 
+    /** The GIF pick's types: GIFs, and the videos messengers save them as. */
+    static final String[] GIF_TYPES = {"image/gif", "video/mp4", "video/webm"};
+
     void pick(JSONObject m, Reply r) throws SigeloBridge.Refused {
         String profile = profileOf(m);
         if (pendingPick != null) pendingPick.no("cancelled", "another pick");
         pendingPick = r;
         pendingPickProfile = profile;
         pendingPickMultiple = m.optBoolean("multiple", false);
-        // images: pictures only (the composer's Photo, and the way on when there is no camera app).
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(m.optBoolean("gif", false) ? "image/gif" : m.optBoolean("images", false) ? "image/*" : "*/*")
+        // images: pictures only (the composer's Photo, and the way on when there is no camera app). gif: GIFs, and the MP4 and
+        // WebM that messengers save GIFs as (the composer sends one as a file).
+        boolean gif = m.optBoolean("gif", false);
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(gif ? "*/*" : m.optBoolean("images", false) ? "image/*" : "*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        if (gif) i.putExtra(Intent.EXTRA_MIME_TYPES, GIF_TYPES);
         try {
             activity.startActivityForResult(i, REQ_PICK);
         } catch (ActivityNotFoundException e) {

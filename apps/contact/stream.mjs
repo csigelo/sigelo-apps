@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A paid live stream to a handful of viewers (design/video-sale.md §2b; THREAT-MODEL §2.29): the seller's camera and
-// microphone, captured once, sent over one send-only RTCPeerConnection per paid viewer, peer to peer (no relay forwards
+// microphone, captured once, sent over one send-only RTCPeerConnection per paid viewer who taps Watch, peer to peer (no relay forwards
 // the video; TURN as for calls where no direct pair answers). Not a call: its own connections and signalling, never
 // call.mjs's Line nor its tracks; a ring while a stream runs is answered busy by the host (page.mjs: a "Missed call",
 // the app's own logic) and the stream goes on. Nothing is recorded. The seats are the market's: a listing of format
 // "stream" (catalog.mjs: minutes, window, 2 to 6 viewers, a price per viewer), each paid order a session.mjs seat
-// (`ready`); the next order once all seats are sold is refused "Full" (settle.mjs).
+// (`ready`); the next order once all seats are held is refused "Full" (settle.mjs), and a viewer's Watch past the listing's
+// viewers is answered `end full` here. Go live tells each seat (`live`, no address in it); the seller's page makes a
+// viewer's offer (its candidates) only once that viewer's `join` came. A viewer paired through a public code (a contact
+// `via` one, not compared) gets relayed media only, as "Always relay my media" does for everyone (policyFor).
 //
 // Two halves, as call.mjs's:
 //   makeStreams  the host's, where the carrier runs (page.mjs): the signalling in and out, who may watch, the seats'
@@ -17,13 +20,15 @@
 //
 // The messages, label STREAM_LABEL, inside the pairing's end-to-end envelope; content {typ, stream (32 hex), …}, every
 // member checked exactly:
+//   live    seller  {session (the viewer's seat, 16 hex)}   Go live: the seat may Watch
+//   join    viewer  {}   the viewer tapped Watch: the offer is made for it now
 //   offer   seller  {session (the viewer's seat, 16 hex), sdp (send-only; one sha-256 fingerprint), pad}
 //   answer  viewer  {sdp (receive-only), pad}
 //   ice     either  {cands: ["candidate:…"]}   candidates gathered after the description left
 //   end     either  {reason: ended (the seller's End) | left (the viewer's Leave) | full | busy}
 // offer and answer are padded to SPAD characters of JSON.
 export const STREAM_LABEL = 'sigelo-stream/0';
-export const TYPS = Object.freeze(['offer', 'answer', 'ice', 'end']);
+export const TYPS = Object.freeze(['live', 'join', 'offer', 'answer', 'ice', 'end']);
 export const ENDS = Object.freeze(['ended', 'left', 'full', 'busy']);
 export const MAX_VIEWERS = 6, SPAD = 16384, SDP_MAX = 12288, CANDS_MAX = 16, CAND_MAX = 512, SIGNALS_MAX = 64;
 /** The camera: 320 × 240 at 15 fps (640 × 480 at most), as a call's video; about 300 kbit/s to each viewer. */
@@ -51,7 +56,7 @@ const checkCands = (l) => {
   if (!Array.isArray(l) || l.length < 1 || l.length > CANDS_MAX || !l.every((c) => typeof c === 'string' && c.length <= CAND_MAX && /^candidate:[\x20-\x7e]+$/.test(c))) bad('stream_message', `cands: 1 to ${CANDS_MAX} "candidate:…" lines`);
   return l;
 };
-const KEYS = { offer: ['session', 'sdp'], answer: ['sdp'], ice: ['cands'], end: ['reason'] };
+const KEYS = { live: ['session'], join: [], offer: ['session', 'sdp'], answer: ['sdp'], ice: ['cands'], end: ['reason'] };
 /** A sigelo-stream/0 content checked exactly → it, or throws stream_message (stream_sdp for its SDP). */
 export function checkStream(x) {
   if (!isObj(x) || !TYPS.includes(x.typ)) bad('stream_message', `typ: one of ${TYPS.join(', ')}`);
@@ -59,7 +64,8 @@ export function checkStream(x) {
   if (keys.some((k) => !want.includes(k)) || want.some((k) => k !== 'pad' && !Object.hasOwn(x, k))) bad('stream_message', `${x.typ}: {${want.join(', ')}}`);
   if (!HEX32.test(x.stream)) bad('stream_message', 'stream: 32 hex digits');
   if (x.pad !== undefined && (typeof x.pad !== 'string' || !/^\.*$/.test(x.pad))) bad('stream_message', 'pad: dots');
-  if (x.typ === 'offer') { if (!HEX16.test(x.session)) bad('stream_message', 'session: 16 hex digits'); checkStreamSdp(x.sdp, 'sendonly'); }
+  if ((x.typ === 'offer' || x.typ === 'live') && !HEX16.test(x.session)) bad('stream_message', 'session: 16 hex digits');
+  if (x.typ === 'offer') checkStreamSdp(x.sdp, 'sendonly');
   if (x.typ === 'answer') checkStreamSdp(x.sdp, 'recvonly');
   if (x.typ === 'ice') checkCands(x.cands);
   if (x.typ === 'end' && !ENDS.includes(x.reason)) bad('stream_message', `reason: one of ${ENDS.join(', ')}`);
@@ -76,9 +82,10 @@ export function padded(content) {
  *   send(did, content) → the carrier's send, label STREAM_LABEL;  sessions: session.mjs's engine;  deals: settle.mjs's
  *   nameOf(did) → a contact's name;  stun(did) → ['host:port'];  turn() → { urls, username, credential } | null
  *   policy() → "relay" with "Always relay my media" on, else "all";  busy() → a call going on here (the camera's)
+ *   policyFor(did) → that peer's: "relay" for a contact paired through a public code, else policy()
  *   now() → milliseconds
  */
-export function makeStreams({ send, sessions, deals = null, nameOf = () => null, stun = () => [], turn = async () => null, policy = () => 'all', busy = () => false, now = () => Date.now(), onEvent = () => {} }) {
+export function makeStreams({ send, sessions, deals = null, nameOf = () => null, stun = () => [], turn = async () => null, policy = () => 'all', policyFor = () => policy(), busy = () => false, now = () => Date.now(), onEvent = () => {} }) {
   let mine = null, last = null;
   const watching = new Map();   // stream id → a stream offered to me
   let RW = null, CM = null;
@@ -88,12 +95,18 @@ export function makeStreams({ send, sessions, deals = null, nameOf = () => null,
   const signal = (box, s) => { if (box.signals.length >= SIGNALS_MAX) return; box.signals.push({ n: ++box.n, ...s }); emit({ type: 'stream' }); };
   const secsOf = (v) => v.secs + (v.on !== null ? Math.max(0, Math.floor((now() - v.on) / 1000)) : 0);
   const entryOf = (order) => { try { const o = deals?.view(order); return o?.ag?.body?.entry ?? o?.lines?.[0]?.entry ?? null; } catch { return null; } };
+  /** The listing's viewers (its agreement's), at most MAX_VIEWERS: the most watching at once. */
+  const seatsOf = (order) => { try { const v = deals?.view(order)?.ag?.body?.deliverable?.viewers; return Number.isSafeInteger(v) && v >= 1 ? Math.min(v, MAX_VIEWERS) : MAX_VIEWERS; } catch { return MAX_VIEWERS; } };
+  const pol = (did) => (policy() === 'relay' || (did && policyFor(did) === 'relay') ? 'relay' : 'all');
+  /** The peer of a stream here: a viewer of mine (to) or the seller of one I watch. */
+  const peerOf = (stream, to) => (mine?.id === stream ? to : watching.get(stream)?.from ?? null);
   /** This side live: a stream of mine, or one watched (answered). A ring meanwhile is answered busy (page.mjs). */
   const active = () => Boolean(mine) || [...watching.values()].some((w) => w.state === 'answered' || w.state === 'connected');
 
-  async function ice() {
+  /** The ICE servers and policy for one peer (to: a viewer of mine; stream: one I watch); relay for a code-paired peer. */
+  async function ice(stream = null, to = null) {
     await lib();
-    const p = policy() === 'relay' ? 'relay' : 'all';
+    const p = pol(stream ? peerOf(stream, to) : to);
     let t = null;
     try { t = (await turn()) ?? null; } catch {}
     if (p === 'relay' && !t) bad('relay_only', CM.RELAY_ONLY, 409);
@@ -107,29 +120,45 @@ export function makeStreams({ send, sessions, deals = null, nameOf = () => null,
     const seats = sessions.list().sessions.filter((x) => x.role === 'seller' && x.kind === 'stream' && x.state === 'ready' && now() / 1000 <= x.until && entryOf(x.order) === entry);
     if (!entry || !seats.length) bad('stream_empty', 'no paid seat for this stream yet', 409);
     const id = hex(16), minutes = Math.max(...seats.map((x) => x.minutes));
-    mine = { id, entry, order, minutes, at: now(), viewers: new Map() };
-    for (const x of seats.slice(0, MAX_VIEWERS)) mine.viewers.set(x.peer, { did: x.peer, name: x.name ?? nameOf(x.peer), session: x.session, state: 'waiting', signals: [], n: 0, on: null, secs: 0 });
+    mine = { id, entry, order, minutes, at: now(), viewers: new Map(), limit: seatsOf(order) };
+    // Each seat told the stream is live (no address yet: the offer waits for its Watch), the stream tied to the seat.
+    for (const x of seats.slice(0, MAX_VIEWERS)) {
+      mine.viewers.set(x.peer, { did: x.peer, name: x.name ?? nameOf(x.peer), session: x.session, minutes: x.minutes, state: 'waiting', joined: false, signals: [], n: 0, on: null, secs: 0 });
+      try { sessions.tie?.(x.session, id); } catch {}
+      void say(x.peer, { typ: 'live', stream: id, session: x.session });
+    }
     // More seats than a stream takes (not sold so by this app): the rest are told it is full.
     for (const x of seats.slice(MAX_VIEWERS)) void say(x.peer, { typ: 'end', stream: id, reason: 'full' });
     emit({ type: 'stream' });
     return view();
   }
   const viewerOf = (did) => mine?.viewers.get(did) ?? bad('stream_unknown', 'not a viewer of this stream', 404);
-  const relay = (sdp) => (policy() === 'relay' ? CM.relayOnly(sdp) : sdp);
+  const relay = (sdp, did) => (pol(did) === 'relay' ? CM.relayOnly(sdp) : sdp);
+  /** The seller's page: a viewer's offer, only once that viewer tapped Watch (its join). */
   async function offer(stream, to, sdp) {
     if (!mine || mine.id !== stream) bad('stream_unknown', 'no such stream live here', 404);
     const v = viewerOf(to);
+    if (!v.joined || v.state === 'full' || v.state === 'left') bad('stream_state', 'that viewer has not tapped Watch', 409);
     await lib();
-    const s = relay(checkStreamSdp(sdp, 'sendonly'));
+    const s = relay(checkStreamSdp(sdp, 'sendonly'), to);
     v.state = v.state === 'connected' ? 'connected' : 'offered';
     await say(to, { typ: 'offer', stream, session: v.session, sdp: s });
+    return { sent: true };
+  }
+  /** The viewer's Watch: the seller asked for its offer (join). */
+  async function join(stream) {
+    const w = watching.get(stream) ?? bad('stream_unknown', 'The stream is not live now.', 404);
+    if (w.state === 'ended') bad('stream_state', 'that stream ended', 409);
+    if (w.state === 'live') w.state = 'joining';
+    await say(w.from, { typ: 'join', stream });
+    emit({ type: 'stream' });
     return { sent: true };
   }
   async function answer(stream, sdp) {
     const w = watching.get(stream) ?? bad('stream_unknown', 'no such stream offered here', 404);
     if (w.state === 'ended') bad('stream_state', 'that stream ended', 409);
     await lib();
-    const s = relay(checkStreamSdp(sdp, 'recvonly'));
+    const s = relay(checkStreamSdp(sdp, 'recvonly'), w.from);
     w.state = 'answered';
     await say(w.from, { typ: 'answer', stream, sdp: s });
     return { sent: true };
@@ -137,7 +166,7 @@ export function makeStreams({ send, sessions, deals = null, nameOf = () => null,
   async function cands(stream, to, list) {
     checkCands(list);
     await lib();
-    const l = policy() === 'relay' ? list.filter((c) => / typ relay/.test(c)).map((c) => CM.relayOnly(`a=${c}`).slice(2)) : list;
+    const l = pol(peerOf(stream, to)) === 'relay' ? list.filter((c) => / typ relay/.test(c)).map((c) => CM.relayOnly(`a=${c}`).slice(2)) : list;
     if (!l.length) return { sent: 0 };
     if (mine?.id === stream) { viewerOf(to); await say(to, { typ: 'ice', stream, cands: l }); return { sent: l.length }; }
     const w = watching.get(stream) ?? bad('stream_unknown', 'no such stream here', 404);
@@ -152,7 +181,8 @@ export function makeStreams({ send, sessions, deals = null, nameOf = () => null,
     emit({ type: 'stream' });
     return { secs: secsOf(v) };
   }
-  /** End (the seller): every viewer told; each seat's seconds to session.mjs (used), then closed done. */
+  /** End (the seller): every viewer told; each seat's seconds to session.mjs (used), then closed: done when it watched its
+   *  minutes, refund when less (the viewer's card offers the unused share back, pro rata, as a session's). */
   async function end(stream) {
     if (!mine || mine.id !== stream) bad('stream_unknown', 'no such stream live here', 404);
     const m = mine;
@@ -161,7 +191,7 @@ export function makeStreams({ send, sessions, deals = null, nameOf = () => null,
       const s = secsOf(v);
       v.secs = s; v.on = null;
       await say(v.did, { typ: 'end', stream, reason: 'ended' });
-      try { await sessions.streamUsed(v.session, stream, s); if (s > 0) await sessions.close(v.session, 'done'); } catch (e) { emit({ type: 'stream_session_failed', detail: e?.message }); }
+      try { await sessions.streamUsed(v.session, stream, s); if (s > 0) await sessions.close(v.session, s >= (v.minutes ?? m.minutes) * 60 ? 'done' : 'refund'); } catch (e) { emit({ type: 'stream_session_failed', detail: e?.message }); }
     }
     last = { ...summary(m), ended: now() };
     emit({ type: 'stream' });
@@ -182,16 +212,19 @@ export function makeStreams({ send, sessions, deals = null, nameOf = () => null,
     let x;
     try { x = checkStream(m.content); } catch (e) { emit({ type: 'stream_dropped', check: e.check, detail: e.message }); return true; }
     await lib();
-    if (x.typ === 'offer') {
+    if (x.typ === 'offer' || x.typ === 'live') {
       // Only from the seller of a paid seat of mine (session.mjs: a buyer's stream session from that contact, ready).
       const seat = sessions.list({ peer: m.from }).sessions.find((s) => s.session === x.session && s.role === 'buyer' && s.kind === 'stream' && s.state === 'ready');
-      if (!seat) { emit({ type: 'stream_dropped', check: 'stream_seat', detail: 'an offer for no paid seat of mine' }); return true; }
+      if (!seat) { emit({ type: 'stream_dropped', check: 'stream_seat', detail: `${x.typ === 'live' ? 'a live notice' : 'an offer'} for no paid seat of mine` }); return true; }
       const w = watching.get(x.stream);
       if (w && w.from !== m.from) return true;
       if (w && w.state === 'ended') return true;
-      const n = w ?? { id: x.stream, from: m.from, name: nameOf(m.from), session: x.session, minutes: seat.minutes, state: 'offer', offer: null, signals: [], n: 0, on: null, secs: 0, reason: null, at: now() };
-      n.offer = RW.noMdns(x.sdp); n.offerN = (n.offerN ?? 0) + 1;
-      if (n.state !== 'connected') n.state = 'offer';
+      const n = w ?? { id: x.stream, from: m.from, name: nameOf(m.from), session: x.session, minutes: seat.minutes, state: 'live', offer: null, signals: [], n: 0, on: null, secs: 0, reason: null, at: now() };
+      try { sessions.tie?.(x.session, x.stream); } catch {}
+      if (x.typ === 'offer') {
+        n.offer = RW.noMdns(x.sdp); n.offerN = (n.offerN ?? 0) + 1;
+        if (n.state !== 'connected') n.state = 'offer';
+      }
       watching.set(x.stream, n);
       if (watching.size > 8) watching.delete(watching.keys().next().value);
       emit({ type: 'stream' });
@@ -200,13 +233,17 @@ export function makeStreams({ send, sessions, deals = null, nameOf = () => null,
     if (mine?.id === x.stream) {
       const v = mine.viewers.get(m.from);
       if (!v) return true;
-      if (x.typ === 'answer') {
-        // Full: never more than MAX_VIEWERS answered at once.
-        const n = [...mine.viewers.values()].filter((y) => y !== v && ['answered', 'connected', 'dropped'].includes(y.state)).length;
-        if (n >= MAX_VIEWERS) { void say(m.from, { typ: 'end', stream: x.stream, reason: 'full' }); return true; }
+      if (x.typ === 'join') {
+        // Full: never more than the listing's viewers watching at once (a seat sold past them: told so, here).
+        if (['joined', 'offered', 'answered', 'connected', 'dropped'].includes(v.state)) { signal(v, { typ: 'join' }); return true; }
+        const n = [...mine.viewers.values()].filter((y) => y !== v && ['joined', 'offered', 'answered', 'connected', 'dropped'].includes(y.state)).length;
+        if (n >= mine.limit) { v.state = 'full'; void say(m.from, { typ: 'end', stream: x.stream, reason: 'full' }); emit({ type: 'stream' }); return true; }
+        v.joined = true; v.state = 'joined'; signal(v, { typ: 'join' });
+      } else if (x.typ === 'answer') {
+        if (!v.joined || v.state === 'full') return true;
         v.state = v.state === 'connected' ? 'connected' : 'answered'; signal(v, { typ: 'answer', sdp: RW.noMdns(x.sdp) });
       } else if (x.typ === 'ice') signal(v, { typ: 'ice', cands: x.cands });
-      else if (x.typ === 'end') { v.secs = secsOf(v); v.on = null; v.state = 'left'; signal(v, { typ: 'end', reason: x.reason }); }
+      else if (x.typ === 'end') { v.secs = secsOf(v); v.on = null; v.state = 'left'; v.joined = false; signal(v, { typ: 'end', reason: x.reason }); }
       return true;
     }
     const w = watching.get(x.stream);
@@ -227,12 +264,13 @@ export function makeStreams({ send, sessions, deals = null, nameOf = () => null,
       watching: [...watching.values()].map((w) => ({ stream: w.id, from: w.from, name: w.name, session: w.session, minutes: w.minutes, state: w.state, reason: w.reason, offer: w.state === 'ended' ? null : w.offer, offer_n: w.offerN ?? 0, secs: secsOf(w), signals: w.signals.map((s) => ({ ...s })) })),
     };
   }
-  return { take, live, offer, answer, cands, connected, end, leave, ice, view, active, close() { mine = null; watching.clear(); } };
+  return { take, live, offer, join, answer, cands, connected, end, leave, ice, view, active, close() { mine = null; watching.clear(); } };
 }
 
 /**
  * The /api/streams routes (UI-API.md "Live streams") over one host; serial(fn) runs a write in turn.
- *   GET  /api/streams            { mine, last, watching }       GET /api/streams/ice   { ice: RTCIceServer[], policy }
+ *   GET  /api/streams            { mine, last, watching }       GET /api/streams/ice?stream=&to=   { ice: RTCIceServer[], policy } (that peer's)
+ *   POST /api/streams/join {stream}   the viewer's Watch: the seller's page makes its offer now
  *   POST /api/streams/live {order}   the seller's Go live: the seats  → GET's mine
  *   POST /api/streams/offer {stream, to, sdp}   POST /api/streams/answer {stream, sdp}   POST /api/streams/ice {stream, to?, cands}
  *   POST /api/streams/connected {stream, to?, on}   POST /api/streams/end {stream}   POST /api/streams/leave {stream}
@@ -243,12 +281,14 @@ export function streamRoutes({ T, serial = (f) => f(), changed = () => {} }) {
   const did = (v) => (typeof v === 'string' && /^did:sigelo:\S{1,200}$/.test(v) ? v : bad('body', 'to: a contact\'s DID'));
   return {
     'GET /api/streams': () => T.view(),
-    'GET /api/streams/ice': () => T.ice(),
+    'GET /api/streams/ice': (_, q) => T.ice(q?.get?.('stream') ? id(q.get('stream')) : null, q?.get?.('to') ? did(q.get('to')) : null),
+    'POST /api/streams/join': w((b) => T.join(id(b['stream']))),
     'POST /api/streams/live': w((b) => T.live(typeof b['order'] === 'string' ? b['order'] : bad('body', 'order: the stream\'s order'))),
     'POST /api/streams/offer': w((b) => T.offer(id(b['stream']), did(b['to']), b['sdp'])),
     'POST /api/streams/answer': w((b) => T.answer(id(b['stream']), b['sdp'])),
     'POST /api/streams/ice': w((b) => T.cands(id(b['stream']), b['to'] === undefined ? null : did(b['to']), b['cands'])),
-    'POST /api/streams/connected': w((b) => T.connected(id(b['stream']), b['to'] === undefined ? null : did(b['to']), b['on'] === true)),
+    // as: 'viewer' from a remote control of chat scope: only the viewer's own connection, never a seller's count of a viewer.
+    'POST /api/streams/connected': w((b) => T.connected(id(b['stream']), b['to'] === undefined ? null : b['as'] === 'viewer' ? bad('scope', 'a seller\'s count of its viewers is set on the seller\'s own device', 403) : did(b['to']), b['on'] === true)),
     'POST /api/streams/end': w((b) => T.end(id(b['stream']))),
     'POST /api/streams/leave': w((b) => T.leave(id(b['stream']))),
   };
@@ -287,10 +327,8 @@ export class Broadcast {
     try {
       this.host = (await this.api('POST', '/api/streams/live', { order })).mine;
       this.stream = this.host.stream;
-      this.ice = await this.api('GET', '/api/streams/ice');
-      // The camera and the microphone: once, for every viewer.
+      // The camera and the microphone: once, for every viewer. Each viewer's offer waits for its Watch (tick: a join).
       this.local = await this.media();
-      for (const v of this.host.viewers) await this.#offer(v.did);
       this.phase = 'live';
     } catch (e) {
       this.error = { check: e?.check ?? 'stream', message: e?.message ?? String(e) };
@@ -302,7 +340,11 @@ export class Broadcast {
     return this.view();
   }
   async #offer(did) {
-    const pc = new this.RTC({ iceServers: this.ice.ice, bundlePolicy: 'max-bundle', ...(this.ice.policy === 'relay' && { iceTransportPolicy: 'relay' }) });
+    const old = this.pcs.get(did);
+    if (old) { this.pcs.delete(did); try { old.pc.close(); } catch {} }
+    // That viewer's ICE: relay only for one paired through a public code (or with "Always relay my media").
+    const ice = await this.api('GET', `/api/streams/ice?stream=${this.stream}&to=${encodeURIComponent(did)}`);
+    const pc = new this.RTC({ iceServers: ice.ice, bundlePolicy: 'max-bundle', ...(ice.policy === 'relay' && { iceTransportPolicy: 'relay' }) });
     const p = { pc, applied: 0, on: false, sent: new Set() };
     this.pcs.set(did, p);
     // Send-only: this side's one capture, the same tracks to each viewer; nothing received.
@@ -328,6 +370,9 @@ export class Broadcast {
     if (!r?.mine || r.mine.stream !== this.stream) { this.phase = 'ended'; this.#stopAll(); this.#changed(); return this.view(); }
     this.host = r.mine;
     for (const v of r.mine.viewers) {
+      // A viewer's Watch (join): its offer made now (again, if it came back).
+      const seen = this.joins?.get(v.did) ?? 0, j = v.signals.filter((x) => x.typ === 'join' && x.n > seen).at(-1);
+      if (j) { (this.joins ??= new Map()).set(v.did, j.n); try { await this.#offer(v.did); this.pcs.get(v.did).applied = j.n; } catch (e) { this.error = { check: e?.check ?? 'stream', message: e?.message ?? String(e) }; } }
       const p = this.pcs.get(v.did);
       if (!p) continue;
       for (const s of v.signals.filter((x) => x.n > p.applied)) {
@@ -382,16 +427,16 @@ export class Watch {
     this.stream = stream; this.phase = 'joining'; this.error = null; this.#changed();
     try {
       const r = await this.api('GET', '/api/streams'), w = r?.watching?.find((x) => x.stream === stream);
-      if (!w || !w.offer) throw Object.assign(new Error('The stream is not live now.'), { check: 'stream_unknown' });
+      if (!w || w.state === 'ended') throw Object.assign(new Error('The stream is not live now.'), { check: 'stream_unknown' });
       this.info = w;
-      await this.#answer(w);
-      this.phase = 'live';
+      // An offer here already (a seller's app that offers at Go live): answered; else Watch asks for it (join), tick answers.
+      if (w.offer) { await this.#answer(w); this.phase = 'live'; } else { this.offerN = w.offer_n; await this.api('POST', '/api/streams/join', { stream }); }
     } catch (e) { this.error = { check: e?.check ?? 'stream', message: e?.message ?? String(e) }; this.phase = 'failed'; this.#close(); }
     this.#changed();
     return this.view();
   }
   async #answer(w) {
-    const ice = await this.api('GET', '/api/streams/ice');
+    const ice = await this.api('GET', `/api/streams/ice?stream=${this.stream}`);
     this.#close();
     const pc = new this.RTC({ iceServers: ice.ice, bundlePolicy: 'max-bundle', ...(ice.policy === 'relay' && { iceTransportPolicy: 'relay' }) });
     this.pc = pc; this.offerN = w.offer_n; this.applied = w.signals.at(-1)?.n ?? 0; this.sent = new Set();
@@ -416,8 +461,8 @@ export class Watch {
     try { r = await this.api('GET', '/api/streams'); } catch { return this.view(); }
     const w = r?.watching?.find((x) => x.stream === this.stream);
     if (!w || w.state === 'ended') { this.reason = w?.reason ?? 'ended'; this.phase = 'ended'; this.#close(); this.#changed(); return this.view(); }
-    // The seller's page offered again (it came back): answered again.
-    if (w.offer && w.offer_n > this.offerN && this.phase === 'live') { try { await this.#answer(w); } catch {} }
+    // The offer asked for by Watch, or the seller's page offered again (it came back): answered.
+    if (w.offer && w.offer_n > this.offerN) { try { this.info = w; await this.#answer(w); this.phase = 'live'; this.#changed(); } catch {} }
     for (const s of w.signals.filter((x) => x.n > this.applied)) {
       this.applied = s.n;
       try { if (s.typ === 'ice') for (const c of s.cands) await this.pc?.addIceCandidate({ candidate: c, sdpMid: '0' }); } catch {}
