@@ -8,6 +8,9 @@ import { userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, startTestRelay, tmpHome } from './test-helpers.ts';
+// A CLI answer parsed as JSON: a non-JSON answer (a crash, an error, an empty stdout) is a FAIL line that shows what came, never an uncaught SyntaxError that ends the file without a summary.
+const jp = <T = any>(r: { status: number | null; stdout: string; stderr: string }): T => { try { return JSON.parse(r.stdout || 'null') as T; } catch { ok(`a CLI answer is JSON (exit ${r.status})`, false, `stdout: ${r.stdout.slice(0, 300)} | stderr: ${r.stderr.slice(0, 400)}`); return {} as T; } };
+
 
 // ── tiers and watch (apps/contact/store.mjs tiers, sigelo-agent-watch.ts, WATCH.md) ───────────────
 // Against the in-process relay: alice makes three codes, then runs `watch` with no hook; three
@@ -37,7 +40,7 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       let u: unknown = null;
       for (const end = Date.now() + ms; u !== want && Date.now() < end;) {
         await cli(n, 'inbox', '--wait', '2');
-        u = (JSON.parse((await cli(n, 'contacts')).stdout || '{}') as { contacts?: { name: string; seen_upto: unknown }[] }).contacts?.find((c) => c.name === 'alice')?.seen_upto ?? null;
+        u = (jp((await cli(n, 'contacts'))) as { contacts?: { name: string; seen_upto: unknown }[] }).contacts?.find((c) => c.name === 'alice')?.seen_upto ?? null;
       }
       return u;
     };
@@ -45,7 +48,7 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
     let w1: ReturnType<typeof watcher> | null = null, w2: ReturnType<typeof watcher> | null = null;
     try {
       for (const n of ['alice', 'mine', 'pal', 'hotel', 'late']) await cli(n, 'init', '--no-recovery');
-      const didOf = async (n: string) => (JSON.parse((await cli(n, 'whoami')).stdout) as { did: string }).did;
+      const didOf = async (n: string) => (jp((await cli(n, 'whoami'))) as { did: string }).did;
       const D = { mine: await didOf('mine'), pal: await didOf('pal'), hotel: await didOf('hotel') };
       const code: Record<string, string> = {};
       for (const n of ['mine', 'pal', 'hotel']) code[n] = (await cli('alice', 'invite', '--long', '--name', n)).stdout.trim();
@@ -60,19 +63,19 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       const acc: Record<string, { status: number | null; stdout: string; stderr: string }> = {};
       for (const n of ['mine', 'pal', 'hotel']) acc[n] = await cli(n, 'accept', code[n]!, '--name', 'alice', '--wait', '30', ...(n === 'hotel' ? ['--tier', 'quiet'] : []));
       ok('watch: each accept, made while alice\'s watcher runs, comes back connected: the invite completed by itself',
-        ['mine', 'pal', 'hotel'].every((n) => acc[n]!.status === 0 && (JSON.parse(acc[n]!.stdout) as { status: string }).status === 'connected'), JSON.stringify(acc));
+        ['mine', 'pal', 'hotel'].every((n) => acc[n]!.status === 0 && (jp(acc[n]!) as { status: string }).status === 'connected'), JSON.stringify(acc));
       ok('accept: prints the tier and how to change it (friend by default; --tier quiet)', acc['pal']!.stderr.includes('tier: friend (change with `tier alice quiet`)')
-        && acc['hotel']!.stderr.includes('tier: quiet (change with `tier alice friend`)') && (JSON.parse(acc['hotel']!.stdout) as { contact: { tier: string } }).contact.tier === 'quiet', acc['pal']!.stderr + acc['hotel']!.stderr);
+        && acc['hotel']!.stderr.includes('tier: quiet (change with `tier alice friend`)') && (jp(acc['hotel']!) as { contact: { tier: string } }).contact.tier === 'quiet', acc['pal']!.stderr + acc['hotel']!.stderr);
       const badTier = await cli('pal', 'accept', 'sgl1x', '--tier', 'own');
       ok('accept --tier own → exit 2 (own is detected)', badTier.status === 2 && badTier.stderr.includes('own is detected'), badTier.stderr);
       ok('watch: a line per pairing completed on alice\'s side, with the four words', await until(() => (w1!.out.match(/^paired /gm) ?? []).length === 3), w1.out);
       // alice's tiers: the tier verb, by name; refusals.
       const tOwn = await cli('alice', 'tier', 'mine', 'own'), tQuiet = await cli('alice', 'tier', D.hotel, 'quiet');
-      ok('tier <name> own, tier <did> quiet → {did, name, tier}, a line saying what it means', tOwn.status === 0 && (JSON.parse(tOwn.stdout) as { tier: string; did: string }).did === D.mine
-        && tOwn.stderr.includes('pushed in full') && (JSON.parse(tQuiet.stdout) as { tier: string; name: string }).name === 'hotel', tOwn.stderr + tQuiet.stdout);
+      ok('tier <name> own, tier <did> quiet → {did, name, tier}, a line saying what it means', tOwn.status === 0 && (jp(tOwn) as { tier: string; did: string }).did === D.mine
+        && tOwn.stderr.includes('pushed in full') && (jp(tQuiet) as { tier: string; name: string }).name === 'hotel', tOwn.stderr + tQuiet.stdout);
       const tBad = await cli('alice', 'tier', 'pal', 'vip'), tNone = await cli('alice', 'tier', 'nobody', 'quiet');
       ok('tier: an unknown tier → exit 2; no such contact → exit 1, not_contact', tBad.status === 2 && tNone.status === 1 && tNone.stderr.includes('is not a contact'), tBad.stderr + tNone.stderr);
-      const cs = await cli('alice', 'contacts'), listed = (JSON.parse(cs.stdout) as { contacts: { name: string; tier: string; ours: boolean }[] }).contacts;
+      const cs = await cli('alice', 'contacts'), listed = (jp(cs) as { contacts: { name: string; tier: string; ours: boolean }[] }).contacts;
       ok('contacts: each with its tier, none ours (no attestation; own by choice) (JSON and the stderr line)', listed.map((c) => `${c.name}:${c.tier}`).sort().join() === 'hotel:quiet,mine:own,pal:friend' && listed.every((c) => c.ours === false)
         && cs.stderr.includes('sigelo-agent: mine: a contact, its messages are pushed in full (tier own)\n') && cs.stderr.includes('sigelo-agent: hotel: a contact, its messages wait in the inbox, no notice (tier quiet)\n'), cs.stdout + cs.stderr);
       await new Promise((r) => setTimeout(r, 1500));
@@ -116,18 +119,18 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       // The CLI beside a watcher: inbox reads what it received, without a session; by tier.
       const own = await cli('alice', 'inbox', '--tier', 'own');
       ok('inbox --tier own beside the watcher: no login (said), nothing left (the hook took the own ones)', own.status === 0 && own.stderr.includes('holds the relay session: reading what it received')
-        && (JSON.parse(own.stdout) as { messages: unknown[] }).messages.length === 0, own.stderr);
+        && (jp(own) as { messages: unknown[] }).messages.length === 0, own.stderr);
       // The single-owner rule (WATCH.md): beside the watcher, send and send-file queue for it (no
       // login) and it sends them at once (the kick file); the other session verbs refuse, busy.
       const sw = await cli('alice', 'send', 'pal', 'reply while watched');
-      ok('send beside the watcher: exit 0, queued for it, no login (said)', sw.status === 0 && (JSON.parse(sw.stdout) as { status: string }).status === 'queued'
+      ok('send beside the watcher: exit 0, queued for it, no login (said)', sw.status === 0 && (jp(sw) as { status: string }).status === 'queued'
         && sw.stderr.includes('send: queued for sigelo-agent watch (pid '), sw.stderr);
       writeFileSync(join(H, 'note.txt'), 'a file through the watcher\n');
       const sf = await cli('alice', 'send-file', 'pal', join(H, 'note.txt'));
       ok('send-file beside the watcher: exit 0, queued for it', sf.status === 0 && sf.stderr.includes('send-file: queued for sigelo-agent watch (pid '), sf.stderr);
       const got: { content?: unknown; type?: string; name?: string }[] = [], t1 = Date.now();
       while (Date.now() - t1 < 30000 && !(got.some((m) => m.content === 'reply while watched') && got.some((m) => m.type === 'file'))) {
-        got.push(...(JSON.parse((await cli('pal', 'inbox', '--wait', '5')).stdout || '{"messages":[]}') as { messages: typeof got }).messages);
+        got.push(...(jp((await cli('pal', 'inbox', '--wait', '5'))) as { messages: typeof got }).messages);
       }
       ok('the watcher sent both, well before its 60 s round: pal gets the message and the file', got.some((m) => m.content === 'reply while watched') && got.some((m) => m.type === 'file' && m.name === 'note.txt'), JSON.stringify(got));
       // Invite and accept beside the watcher go through it (never "stop it first"); the
@@ -137,16 +140,16 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       const wi = await cli('alice', 'invite', '--name', 'zed');
       const zc = wi.stdout.trim(), za = await cli('zed', 'accept', zc, '--name', 'alice', '--wait', '30');
       ok('invite beside the watcher: exit 0, a code, made through the watcher; the other side pairs with it', wi.status === 0 && /^[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(zc) && wi.stderr.includes(`through sigelo-agent watch (pid ${w2.c.pid})`)
-        && !/Ctrl-C|stop it/.test(wi.stderr) && za.status === 0 && (JSON.parse(za.stdout) as { status: string }).status === 'connected', wi.stderr + za.stderr);
+        && !/Ctrl-C|stop it/.test(wi.stderr) && za.status === 0 && (jp(za) as { status: string }).status === 'connected', wi.stderr + za.stderr);
       const yc = (await cli('zed', 'invite', '--name', 'alice2')).stdout.trim(), wa = await cli('alice', 'accept', yc, '--name', 'zed2', '--wait', '5');
-      ok('accept beside the watcher: exit 0, answered through the watcher', wa.status === 0 && wa.stderr.includes('through sigelo-agent watch') && ['connected', 'waiting'].includes((JSON.parse(wa.stdout) as { status: string }).status), wa.stdout + wa.stderr);
+      ok('accept beside the watcher: exit 0, answered through the watcher', wa.status === 0 && wa.stderr.includes('through sigelo-agent watch') && ['connected', 'waiting'].includes((jp(wa) as { status: string }).status), wa.stdout + wa.stderr);
       const we = await cli('alice', 'accept', 'ENROL-K7F3-Q9ZP');
       ok('accept of an enrol code beside the watcher: exit 2, "that is an enrol code", nothing asked of the watcher', we.status === 2 && we.stderr.includes('that is an enrol code'), we.stderr);
       for (const args of [['forget', D.pal], ['pro', 'redeem', 'PRO-K7F3-Q9ZP']]) {
         const b = await cli('alice', ...args);
         ok(`${args[0]} beside the watcher: exit 1, busy, saying who holds the session`, b.status === 1 && b.stderr.includes(`is watched by sigelo-agent watch (pid ${w2.c.pid})`), b.stderr);
       }
-      ok('the refused forget changed nothing', (JSON.parse((await cli('alice', 'contacts')).stdout) as { contacts: { name: string; revoked: boolean }[] }).contacts.find((c) => c.name === 'pal')?.revoked === false);
+      ok('the refused forget changed nothing', (jp((await cli('alice', 'contacts'))) as { contacts: { name: string; revoked: boolean }[] }).contacts.find((c) => c.name === 'pal')?.revoked === false);
       ok('the watcher kept its one session throughout: connected once', (w2.err.match(/connected to relay\.test/g) ?? []).length === 1, w2.err);
       w2.c.kill('SIGTERM');
       ok('watch with hooks: SIGTERM → exit 0', (await w2.exit) === 0);
@@ -159,11 +162,11 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       await until(() => w2!.err.includes('connected to relay.test'));
       await cli('mine', 'send', 'alice', 'ping from mine');
       const back: { content?: unknown; label?: string }[] = [], t2 = Date.now();
-      while (Date.now() - t2 < 40000 && !back.some((m) => m.content === 'PING FROM MINE')) back.push(...(JSON.parse((await cli('mine', 'inbox', '--wait', '5')).stdout || '{"messages":[]}') as { messages: typeof back }).messages);
+      while (Date.now() - t2 < 40000 && !back.some((m) => m.content === 'PING FROM MINE')) back.push(...(jp((await cli('mine', 'inbox', '--wait', '5'))) as { messages: typeof back }).messages);
       ok('reply-hook.sh: an own message answered by the command in SIGELO_REPLY_CMD, sent back labelled reply', back.some((m) => m.content === 'PING FROM MINE' && m.label === 'reply'), JSON.stringify(back) + w2.err.slice(-400));
       await cli('mine', 'send', 'alice', 'a reply itself', '--label', 'reply');
       await new Promise((r) => setTimeout(r, 4000));
-      const none = (JSON.parse((await cli('mine', 'inbox', '--wait', '3')).stdout || '{"messages":[]}') as { messages: unknown[] }).messages;
+      const none = (jp((await cli('mine', 'inbox', '--wait', '3'))) as { messages: unknown[] }).messages;
       ok('reply-hook.sh: a message labelled reply is not answered (no loop between two such agents)', none.length === 0, JSON.stringify(none));
       w2.c.kill('SIGTERM');
       await w2.exit;
@@ -173,7 +176,7 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       // rule, --spool (accept now), reply --to <id> later, reply --status.
       const mineIn = async (want: string): Promise<{ content?: unknown; label?: string }[]> => {
         const got: { content?: unknown; label?: string }[] = [], t = Date.now();
-        while (Date.now() - t < 40000 && !got.some((m) => m.content === want)) got.push(...(JSON.parse((await cli('mine', 'inbox', '--wait', '5')).stdout || '{"messages":[]}') as { messages: typeof got }).messages);
+        while (Date.now() - t < 40000 && !got.some((m) => m.content === want)) got.push(...(jp((await cli('mine', 'inbox', '--wait', '5'))) as { messages: typeof got }).messages);
         return got;
       };
       for (const [args, what] of [[['--hook-timeout', 'soon'], '--hook-timeout soon'], [['--hook-timeout', '-1'], '--hook-timeout -1'], [['--spool', join(H, 'sp'), '--on-message', 'true'], '--spool with --on-message']] as const) {
@@ -220,33 +223,33 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
         const b = JSON.parse(readFileSync(bp, 'utf8')), r = verify(b, Math.floor(Date.now() / 1000));
         // WATCH.md's snippet, as written there.
         const g = item.signed, gen = [b.genesis, ...b.rotations.map((x: { next_genesis: unknown }) => x.next_genesis)].find((x) => did(x) === g.body.from);
-        const aliceDid = (JSON.parse((await cli('alice', 'whoami')).stdout) as { did: string }).did;
+        const aliceDid = (jp((await cli('alice', 'whoami'))) as { did: string }).did;
         ok('spool round trip: the sender\'s bundle verifies (§9) to body.from, the sig verifies under that genesis key, to names alice',
           item.verified === true && gen !== undefined && r.chain.includes(g.body.from) && r.did === g.body.from && gen.key === g.key && verifySig(gen.key, g.body, g.sig) && g.body.to === aliceDid
             && !verifySig(gen.key, { ...g.body, content: 'changed' }, g.sig), JSON.stringify(item));
         const GO = join(PROTO ?? '/nonexistent', 'go'), built = join(GO, 'sigelo-verify');
         if (PROTO && (existsSync(built) || spawnSync('go', ['version']).status === 0)) {
           const v = spawnSync(existsSync(built) ? built : 'go', [...(existsSync(built) ? [] : ['run', './cmd/sigelo-verify']), bp], { cwd: GO, encoding: 'utf8' });
-          ok('spool round trip: the Go reference verifier names the same current DID as body.from', v.status === 0 && (JSON.parse(v.stdout) as { did: string }).did === g.body.from, v.stdout + v.stderr);
+          ok('spool round trip: the Go reference verifier names the same current DID as body.from', v.status === 0 && (jp(v) as { did: string }).did === g.body.from, v.stdout + v.stderr);
         } else console.log(`SKIP spool round trip with the Go verifier: ${PROTO ? 'go is not on PATH and go/sigelo-verify is not built' : 'no go/ (SIGELO_PROTOCOL_DIR=<a checkout of csigelo/sigelo>)'}`);
       }
       // inbox beside a spooling watcher (the service): it takes what was spooled, files deleted, no login (which would evict it).
       const fromSpool = await cli('alice', 'inbox', '--tier', 'own');
-      const fs1 = (JSON.parse(fromSpool.stdout) as { messages: { id: string; content: string }[] }).messages;
+      const fs1 = (jp(fromSpool) as { messages: { id: string; content: string }[] }).messages;
       ok('inbox beside the spooling watcher: the spooled message, taken (its file deleted), said', fs1.length === 1 && fs1[0]!.id === task.id && fs1[0]!.content === 'a task for later' && spooled().length === 0
         && fromSpool.stderr.includes('from the watcher\'s spool') && w2.c.exitCode === null, fromSpool.stdout + fromSpool.stderr);
-      ok('and a second inbox has none left', (JSON.parse((await cli('alice', 'inbox', '--tier', 'own')).stdout) as { messages: unknown[] }).messages.length === 0);
+      ok('and a second inbox has none left', (jp((await cli('alice', 'inbox', '--tier', 'own'))) as { messages: unknown[] }).messages.length === 0);
       const su = await uptoOf('mine', (task as { iat?: number }).iat);
       ok('watch --spool read marks: the spooled message read by inbox → its seen receipt, queued for the watcher, sent by it', typeof su === 'number' && su === (task as { iat?: number }).iat, JSON.stringify([su, task]));
       const rq = await cli('alice', 'reply', '--to', task.id, 'done:', 'the task');
-      ok('reply --to <id> beside the watcher: queued for it (exit 0)', rq.status === 0 && (JSON.parse(rq.stdout) as { status: string; msg_id: string }).status === 'queued'
-        && (JSON.parse(rq.stdout) as { msg_id: string }).msg_id === task.id && rq.stderr.includes('reply: queued for sigelo-agent watch'), rq.stdout + rq.stderr);
+      ok('reply --to <id> beside the watcher: queued for it (exit 0)', rq.status === 0 && (jp(rq) as { status: string; msg_id: string }).status === 'queued'
+        && (jp(rq) as { msg_id: string }).msg_id === task.id && rq.stderr.includes('reply: queued for sigelo-agent watch'), rq.stdout + rq.stderr);
       const answer = await mineIn('done: the task');
       ok('the reply reaches the sender, labelled reply', answer.some((m) => m.content === 'done: the task' && m.label === 'reply'), JSON.stringify(answer));
       type St = { reply: { status: string; published_at: number | null; parts: number } | null; fetched: null; from: string; name: string };
       let st: St = { reply: null, fetched: null, from: '', name: '' };
       for (const t = Date.now(); Date.now() - t < 20000 && st.reply?.status !== 'published';) {
-        st = JSON.parse((await cli('alice', 'reply', '--to', task.id, '--status')).stdout || '{}') as St;
+        st = jp((await cli('alice', 'reply', '--to', task.id, '--status'))) as St;
         if (st.reply?.status !== 'published') await new Promise((r) => setTimeout(r, 500));
       }
       ok('reply --to <id> --status beside the watcher: published (the relay holds it), fetched null (never known), the sender', st.reply?.status === 'published' && typeof st.reply.published_at === 'number'
@@ -256,33 +259,33 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       w2 = null;
       // Without a watcher: reply logs in and sends; the earlier hook's message is answered by its id too.
       const r2 = await cli('alice', 'reply', '--to', slowId, 'the slow result', '--label', 'result');
-      ok('reply --to <id> alone: sent', r2.status === 0 && (JSON.parse(r2.stdout) as { status: string; delivery: { status: string } }).status === 'sent'
-        && (JSON.parse(r2.stdout) as { delivery: { status: string } }).delivery.status === 'published', r2.stdout + r2.stderr);
+      ok('reply --to <id> alone: sent', r2.status === 0 && (jp(r2) as { status: string; delivery: { status: string } }).status === 'sent'
+        && (jp(r2) as { delivery: { status: string } }).delivery.status === 'published', r2.stdout + r2.stderr);
       ok('the slow task\'s answer reaches it, with its label', (await mineIn('the slow result')).some((m) => m.content === 'the slow result' && m.label === 'result'));
       const s2 = await cli('alice', 'reply', '--to', slowId, '--status');
       ok('reply --status: one line for people too', s2.status === 0 && s2.stderr.includes(`reply to ${slowId} (mine): published `) && s2.stderr.includes('fetched: never known (the relay does not say; a seen receipt, if they send one, says shown)'), s2.stderr);
       writeFileSync(join(H, 'result.txt'), 'a result file\n');
       const rf = await cli('alice', 'reply', '--to', slowId, '--file', join(H, 'result.txt'));
-      ok('reply --to <id> --file: the file to the sender', rf.status === 0 && (JSON.parse(rf.stdout) as { file: { name: string } }).file.name === 'result.txt', rf.stdout + rf.stderr);
+      ok('reply --to <id> --file: the file to the sender', rf.status === 0 && (jp(rf) as { file: { name: string } }).file.name === 'result.txt', rf.stdout + rf.stderr);
       const unknown = await cli('alice', 'reply', '--to', '0'.repeat(32), 'hello'), malformed = await cli('alice', 'reply', '--to', 'nope', 'hello'), noTo = await cli('alice', 'reply', 'hello');
       ok('reply: an unknown id → exit 1, msg_unknown; a malformed one → msg_id; no --to → exit 2', unknown.status === 1 && unknown.stderr.includes('msg_unknown') && malformed.status === 1 && malformed.stderr.includes('a message id is 32 hex digits') && noTo.status === 2,
         unknown.stderr + malformed.stderr + noTo.stderr);
-      const hist = (JSON.parse((await cli('alice', 'history')).stdout) as { messages: { id?: string; content?: unknown }[] }).messages;
+      const hist = (jp((await cli('alice', 'history'))) as { messages: { id?: string; content?: unknown }[] }).messages;
       ok('history: each message with its id, the same as the hook and the spool saw', hist.find((m) => m.content === 'a slow task')?.id === slowId && hist.find((m) => m.content === 'a task for later')?.id === task.id, JSON.stringify(hist.map((m) => m.id)));
       // invite --ttl: 60 s to an hour for a short code (a slow agent), refused before any login otherwise.
       for (const t of ['30', '2h', 'soon']) {
         const iv = await cli('alice', 'invite', '--ttl', t);
         ok(`invite --ttl ${t} → exit 2`, iv.status === 2 && iv.stderr.includes('--ttl'), iv.stderr);
       }
-      const hourly = await cli('alice', 'invite', '--ttl', '1h', '--json'), hj = JSON.parse(hourly.stdout || '{}') as { short_exp?: number; exp?: number };
+      const hourly = await cli('alice', 'invite', '--ttl', '1h', '--json'), hj = jp(hourly) as { short_exp?: number; exp?: number };
       ok('invite --ttl 1h: a short code for an hour, said so', hourly.status === 0 && Math.abs((hj.short_exp ?? 0) - Date.now() / 1000 - 3600) < 30 && hourly.stderr.includes('good for 1 hour'), hourly.stdout + hourly.stderr);
       const fr = await cli('alice', 'inbox', '--tier', 'own,friend');
-      const frm = (JSON.parse(fr.stdout) as { messages: { content: string }[] }).messages.map((m) => m.content);
+      const frm = (jp(fr) as { messages: { content: string }[] }).messages.map((m) => m.content);
       ok('inbox --tier own,friend: the friend\'s two messages; the quiet ones stay', frm.join() === 'hello from pal,again from pal', fr.stdout);
       ok('inbox --tier: a bad tier → exit 2', (await cli('alice', 'inbox', '--tier', 'vip')).status === 2);
       const qt = await cli('alice', 'inbox', '--tier', 'friend', '--quiet-too');
-      ok('inbox --tier friend --quiet-too: the quiet contact\'s two', (JSON.parse(qt.stdout) as { messages: { content: string }[] }).messages.map((m) => m.content).join() === 'hello from hotel,again from hotel', qt.stdout);
-      ok('inbox: then nothing', (JSON.parse((await cli('alice', 'inbox')).stdout) as { messages: unknown[] }).messages.length === 0);
+      ok('inbox --tier friend --quiet-too: the quiet contact\'s two', (jp(qt) as { messages: { content: string }[] }).messages.map((m) => m.content).join() === 'hello from hotel,again from hotel', qt.stdout);
+      ok('inbox: then nothing', (jp((await cli('alice', 'inbox'))) as { messages: unknown[] }).messages.length === 0);
       // pro redeem: a gift code (apps/contact/short.mjs giftHash), loaded as the runbook loads one
       // (node relay/gifts.mjs load), redeemed by alice as the operator; once only.
       const { giftHash } = await import(pathToFileURL(join(ROOT, 'apps', 'contact', 'short.mjs')).href) as { giftHash(t: string): string };
@@ -290,7 +293,7 @@ import { CLI, PROTO, RELAY, ROOT, cliIn, done, fakeExe, hasRelay, NO_RELAY, ok, 
       writeFileSync(join(H, 'gifts.jsonl'), `${JSON.stringify({ code_hash: giftHash('PRO-K7F3-Q9ZP'), months: 6, expires: exp, campaign: 'test' })}\n`);
       const load = spawnSync('node', [join(RELAY, 'gifts.mjs'), 'load', join(H, 'gifts.jsonl')], { env: { ...process.env, RELAY_DB: join(H, 'relay.db') }, encoding: 'utf8' });
       ok('pro redeem: a gift code loaded into the test relay', load.status === 0 && load.stdout.includes('1 codes loaded'), load.stderr);
-      const pr = await cli('alice', 'pro', 'redeem', 'pro', 'k7f3', 'q9zp'), pj = JSON.parse(pr.stdout || '{}') as { operator?: string; months?: number; pro_until?: string; relay?: string };
+      const pr = await cli('alice', 'pro', 'redeem', 'pro', 'k7f3', 'q9zp'), pj = jp(pr) as { operator?: string; months?: number; pro_until?: string; relay?: string };
       const aliceDid = await didOf('alice');
       ok('pro redeem, typed in lowercase, in three pieces: exit 0, the operator (alice\'s original DID), 6 months, the Pro expiry on stdout and stderr',
         pr.status === 0 && pj.operator === aliceDid && pj.months === 6 && pj.relay === 'relay.test' && /^\d{4}-\d\d-\d\dT00:00:00Z$/.test(pj.pro_until ?? '')
@@ -500,14 +503,14 @@ if (a.includes('is-active') || a.includes('print')) {
     // A conflict, made by hand: the legacy unit and timer for A beside A's own unit.
     legacy(A);
     writeFileSync(join(fb, 'active'), `${nb}\n`);
-    const st = await runA('service', 'status'), sj = JSON.parse(st.stdout) as { unit: string; installed: boolean; active: string; units: { name: string; identity: string; runs: string; legacy: boolean; active: string; mine: boolean; timer?: string }[]; conflicts: { identity: string; units: string[] }[] };
+    const st = await runA('service', 'status'), sj = jp(st) as { unit: string; installed: boolean; active: string; units: { name: string; identity: string; runs: string; legacy: boolean; active: string; mine: boolean; timer?: string }[]; conflicts: { identity: string; units: string[] }[] };
     ok('service status: every sigelo unit with its identity, what it runs, active or not; the legacy one with its timer; the conflict on A listed and said',
       st.status === 3 && sj.unit === na && sj.installed && sj.active === 'inactive' && sj.units.length === 3
         && sj.units.some((x) => x.name === 'sigelo-watch.service' && x.legacy && x.identity === A && x.runs === 'watch' && x.mine && x.timer === 'sigelo-watch.timer')
         && sj.units.some((x) => x.name === nb && !x.legacy && x.identity === B && x.runs === 'host claude' && !x.mine && x.active === 'active')
         && sj.conflicts.length === 1 && sj.conflicts[0]!.identity === A && sj.conflicts[0]!.units.sort().join(' ') === [na, 'sigelo-watch.service'].sort().join(' ')
         && st.stderr.includes('service: conflict: ') && st.stderr.includes(`all run ${A}`), st.stdout + st.stderr);
-    const sb = JSON.parse((await runB('service', 'status')).stdout) as { conflicts: unknown[] };
+    const sb = jp((await runB('service', 'status'))) as { conflicts: unknown[] };
     const ra = await runA('service', 'remove'), c3 = calls();
     const rb = await runB('service', 'remove');
     ok('service remove: A\'s own unit and its legacy service and timer gone (disable --now each); B\'s own; B\'s status saw the same conflict (machine-wide)',
@@ -527,7 +530,7 @@ if (a.includes('is-active') || a.includes('print')) {
       im.stdout.includes('retired the earlier io.sigelo.watch') && !existsSync(join(U, 'io.sigelo.watch.plist')) && calls().indexOf(`launchctl bootout gui/${process.getuid?.() ?? 0}/io.sigelo.watch\n`) >= 0
         && calls().indexOf(`launchctl bootout gui/${process.getuid?.() ?? 0}/io.sigelo.watch\n`) < calls().indexOf(`launchctl bootstrap gui/${process.getuid?.() ?? 0} ${join(U, `${la}.plist`)}`), im.stdout + im.stderr);
     writeFileSync(join(fb, 'active'), `${la}\n`);
-    const sm = JSON.parse((await runM('service', 'status')).stdout) as { unit: string; active: boolean; units: { name: string }[] };
+    const sm = jp((await runM('service', 'status'))) as { unit: string; active: boolean; units: { name: string }[] };
     const rm2 = await runM('service', 'remove');
     ok('service on macOS: io.sigelo.watch.<tag>.plist, launchctl bootstrap; status lists it, loaded; remove: bootout, gone',
       im.status === 0 && calls().includes(`launchctl bootstrap gui/${process.getuid?.() ?? 0} ${join(H, 'units', `${la}.plist`)}`) && sm.unit === la && sm.active === true && sm.units.length === 1
@@ -539,7 +542,7 @@ if (a.includes('is-active') || a.includes('print')) {
     const task = (who: string): void => writeFileSync(join(fb, 'task-sigelo-watch.xml'), `<Task><Actions><Exec><Command>${process.execPath}</Command><Arguments>&quot;${CLI}&quot; watch --identity &quot;${who}&quot; --quiet</Arguments></Exec></Actions></Task>`);
     const runW = cliIn({ ...env0, PATH: `${fb}${delimiter}${env0.PATH}`, SIGELO_IDENTITY: A, SIGELO_SERVICE_OS: 'win32' }, H);
     task(A);
-    const wa = await runW('service', 'install'), wr = await runW('service', 'remove'), ws = JSON.parse((await runW('service', 'status')).stdout) as { units: { name: string; identity: string; legacy: boolean; mine: boolean }[] };
+    const wa = await runW('service', 'install'), wr = await runW('service', 'remove'), ws = jp((await runW('service', 'status'))) as { units: { name: string; identity: string; legacy: boolean; mine: boolean }[] };
     task(B);
     const wb = await runW('service', 'install');
     ok('service on Windows: a legacy task of this identity: its end and delete printed before the new task (install, remove); of another: left, said; status lists it',
@@ -625,7 +628,7 @@ if (a.includes('is-active') || a.includes('print')) {
       noOp.status === 2 && noOp.stderr.includes('keeper --from-words') && bad.status === 2 && iu.status === 0 && /^sigelo-ui-[0-9a-f]{8}\.service$/.test(un.unit)
         && ub !== null && ub.exec.slice(2).join(' ') === `ui --no-open --identity ${human}` && ub.restart === 'always' && ub.wanted === 'default.target' && ub.env['SIGELO_RELAY'] === 'relay.example' && !('SIGELO_IDENTITY' in ub.env)
         && calls().includes(`systemctl --user enable --now ${un.unit}`) && iu.stdout.includes('Open it: sigelo-agent ui'), noOp.stderr + iu.stdout + iu.stderr);
-    const su = await runUL('service', 'status', '--ui'), sj2 = JSON.parse(su.stdout || '{}') as { installed?: boolean; unit?: string; running?: boolean };
+    const su = await runUL('service', 'status', '--ui'), sj2 = jp(su) as { installed?: boolean; unit?: string; running?: boolean };
     const ru = await runUL('service', 'remove', '--ui');
     ok('service status --ui: installed, its unit, no page running (exit 3, said); remove --ui: disable --now, the unit gone',
       su.status === 3 && sj2.installed === true && sj2.unit === un.unit && sj2.running === false && su.stderr.includes('no page holds')
@@ -656,7 +659,7 @@ if (a.includes('is-active') || a.includes('print')) {
       none.status === 2 && ins.status === 0 && existsSync(unit) && ins.stderr.includes(`(dry run) systemctl --user enable --now ${un}`) && ins.stdout.includes(`journalctl --user -u ${un.replace('.service', '')}`) && ins.stdout.includes('loginctl enable-linger')
       && S.parseUnit(readFileSync(unit, 'utf8')).exec.includes(join(H, 'svc.local.spool')), ins.stdout + ins.stderr);
     const st = await run('service', 'status');
-    ok('service status: installed, no watcher now (exit 3, said)', st.status === 3 && (JSON.parse(st.stdout) as { installed: boolean; listening: boolean }).installed === true && st.stderr.includes('no watcher holds'), st.stdout + st.stderr);
+    ok('service status: installed, no watcher now (exit 3, said)', st.status === 3 && (jp(st) as { installed: boolean; listening: boolean }).installed === true && st.stderr.includes('no watcher holds'), st.stdout + st.stderr);
     const rm = await run('service', 'remove');
     ok('service remove: the unit gone, disable --now (dry)', rm.status === 0 && !existsSync(unit) && rm.stderr.includes(`systemctl --user disable --now ${un}`), rm.stdout + rm.stderr);
     ok('service: a bad subcommand, or --dangerously-skip-permissions without --host → exit 2', (await run('service', 'start')).status === 2 && (await run('service', 'install', '--dangerously-skip-permissions')).status === 2);
@@ -722,7 +725,7 @@ if (a.includes('is-active') || a.includes('print')) {
     const signedBy = async (text: string): Promise<string> => {
       await until(async () => {
         const r = await cli('bob', 'inbox', '--wait', '2');
-        for (const m of (JSON.parse(r.stdout || '{}') as { messages?: { content?: unknown; signed?: { body?: { from?: string } } }[] }).messages ?? []) if (typeof m.content === 'string') got.set(m.content, m.signed?.body?.from ?? '');
+        for (const m of (jp(r) as { messages?: { content?: unknown; signed?: { body?: { from?: string } } }[] }).messages ?? []) if (typeof m.content === 'string') got.set(m.content, m.signed?.body?.from ?? '');
         return got.has(text);
       }, 40000);
       return got.get(text) ?? '';
@@ -740,14 +743,14 @@ if (a.includes('is-active') || a.includes('print')) {
       c.stdout.on('data', (d) => { ww.out += d; }); c.stderr.on('data', (d) => { ww.err += d; });
       await until(() => ww.err.includes('connected to relay.test'));
       const acc = await cli('bob', 'accept', code, '--name', 'alice', '--wait', '30');
-      const before = (JSON.parse((await cli('alice', 'whoami')).stdout) as { did: string }).did;
+      const before = (jp((await cli('alice', 'whoami'))) as { did: string }).did;
       await cli('alice', 'send', 'bob', 'before');
       ok('watch reload: paired; alice\'s watcher sends as her genesis DID', acc.status === 0 && await signedBy('before') === before, ww.err);
       const plain = await cli('alice', 'rotate');
-      const rot = await cli('alice', 'rotate', '--force'), now = (JSON.parse(rot.stdout || '{}') as { did?: string }).did ?? '';
+      const rot = await cli('alice', 'rotate', '--force'), now = (jp(rot) as { did?: string }).did ?? '';
       ok('watch reload: rotate beside the watcher refused (exit 4); --force from outside rotates', plain.status === 4 && rot.status === 0 && now !== '' && now !== before, plain.stderr + rot.stderr);
       ok('…the watcher takes it up: one line, identity reloaded: head <the new DID>', await until(() => ww.err.includes(`identity reloaded: head ${now}`), 10000), ww.err);
-      const aliceAt = async (): Promise<string> => { await cli('bob', 'inbox', '--wait', '2'); return (JSON.parse((await cli('bob', 'contacts')).stdout || '{}') as { contacts?: { name: string; current_did?: string }[] }).contacts?.find((x) => x.name === 'alice')?.current_did ?? ''; };
+      const aliceAt = async (): Promise<string> => { await cli('bob', 'inbox', '--wait', '2'); return (jp((await cli('bob', 'contacts'))) as { contacts?: { name: string; current_did?: string }[] }).contacts?.find((x) => x.name === 'alice')?.current_did ?? ''; };
       ok('…the contact gets the chain (the rotation notice): bob holds alice at the new DID', await until(async () => (await aliceAt()) === now, 40000), ww.err);
       await cli('alice', 'send', 'bob', 'after the rotation');
       ok('…and the watcher now signs as the new head: bob\'s copy signed by it', await signedBy('after the rotation') === now, ww.err);
@@ -764,7 +767,7 @@ if (a.includes('is-active') || a.includes('print')) {
       writeFileSync(A, rotated);
       // A recovery beside it (SPEC §7.1, from the last honest node: the genesis): it parts from the served chain at a
       // recovery rotation, and is taken up; the voluntary chain written back afterwards is a fork of it: refused.
-      const rec = await cli('alice', 'recover', '--recovery-key', join(H, 'alice.recovery.key'), '--force'), rd = (JSON.parse(rec.stdout || '{}') as { did?: string }).did ?? '';
+      const rec = await cli('alice', 'recover', '--recovery-key', join(H, 'alice.recovery.key'), '--force'), rd = (jp(rec) as { did?: string }).did ?? '';
       ok('watch reload: a recovery beside the watcher (recover --force): taken up, sessions afresh, said in one line',
         rec.status === 0 && rd !== '' && await until(() => ww.err.includes(`identity reloaded: head ${rd} (a recovery from ${before}; every session afresh)`), 10000), rec.stderr + ww.err);
       writeFileSync(A, rotated);
