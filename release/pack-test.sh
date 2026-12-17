@@ -114,6 +114,16 @@ done
 [ -z "$(find node_modules -mindepth 3 -path '*/node_modules/sigelo-contact/package.json')" ] || fail "a nested second copy of sigelo-contact"
 [ -z "$(find node_modules -mindepth 3 -path '*/node_modules/sigelo-agent/package.json')" ] || fail "a nested second copy of sigelo-agent"
 ok "npm install of the tarballs ($tgzs) in $c (one shared sigelo $sv, one sigelo-contact, one sigelo-agent)"
+# Every relative import of every installed module resolves inside the install: a file left out of a package's `files`
+# list is found here by name, not by the first command that happens to import it.
+unresolved=$(node --input-type=module -e '
+import { readFileSync, readdirSync, existsSync } from "node:fs"; import { join, dirname, resolve, relative } from "node:path";
+const roots = process.argv.slice(1); const bad = [];
+for (const root of roots) { const files = []; const walk = (p) => { for (const e of readdirSync(p, { withFileTypes: true })) { const q = join(p, e.name); if (e.isDirectory()) { if (e.name !== "node_modules") walk(q); } else files.push(q); } }; walk(root);
+  for (const f of files) { if (!/\.(mjs|js|cjs)$/.test(f)) continue; const src = readFileSync(f, "utf8"); for (const m of src.matchAll(/(?:from|import)\s*\(?\s*["\x27](\.{1,2}\/[^"\x27]+)["\x27]/g)) { const t = resolve(dirname(f), m[1]); if (!existsSync(t)) bad.push(relative(dirname(root), f) + " -> " + m[1]); } } }
+console.log(bad.join("\n"));' node_modules/sigelo node_modules/sigelo-contact node_modules/sigelo-agent node_modules/sigelo-mcp node_modules/sigelo-transfer node_modules/sigelo-key-agent node_modules/sigelo-spend node_modules/sigelo-recovery-kit 2>&1) || fail "the import check could not run: $unresolved"
+[ -z "$unresolved" ] || fail "an installed module imports a file its package does not ship: $unresolved"
+ok "every relative import of the installed packages resolves (nothing left out of a files list)"
 if [ $apps = 1 ]; then
 # sigelo-contact finds sigelo-transfer beside it, with its DTLS checks in place (TURN_OK; else it would not load).
 out=$(node --input-type=module -e "const { pathToFileURL } = await import('node:url'); const m = await import(pathToFileURL(process.argv[1]).href); const r = await m.loadRtc(); console.log(r ? 'TURN_OK ' + r.TURN_OK : 'none')" "$c/node_modules/sigelo-contact/transfer-node.mjs" 2>&1)
