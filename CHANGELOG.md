@@ -5,7 +5,7 @@ history, which is not public. This public history starts at the import of 2026-1
 
 Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go module, csigelo/sigelo) or `apps` (csigelo/sigelo-apps), each on its own version; a bare `vX.Y.Z` (up to 0.1.24) released both.
 
-## apps v0.1.27 — 2026-12-16
+## apps v0.1.27 — 2026-12-18
 - **Privacy:** files posted to a home group, forwarded or saved as a sticker have their metadata removed too, a tick box per file; a cleaned file keeps only what showing or playing it needs.
 - **Privacy:** the CLI and the agents' tools refuse a file whose metadata could not be removed (damaged, an encrypted PDF, too large) and say why; --keep-metadata sends it as it is.
 - **Chat:** after Send the field is empty and keeps the keyboard open for the next message, also with a photo attached; an open emoji panel stays open.
