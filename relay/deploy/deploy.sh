@@ -141,6 +141,11 @@ if [ "$dry" = 0 ]; then
   mkdir "$tested"
   git -C "$top" archive --format=tar "HEAD${prefix:+:$prefix}" | tar -x -C "$tested"
   [ -f "$tested/server.mjs" ] || die "git archive HEAD${prefix:+:$prefix} holds no server.mjs"
+  # The front page names the apps' version (site/build.mjs APPS_VERSION, apps/integrations/mcp/package.json; the agent's
+  # package.json for its check): the two files beside the stage, as they sit in the apps repository, tracked only.
+  for f in apps/integrations/mcp/package.json apps/agent/package.json; do
+    if git -C "$top" cat-file -e "HEAD:$f" 2>/dev/null; then git -C "$top" archive --format=tar HEAD "$f" | tar -x -C "$work"; fi
+  done
   ln -s "$root/node_modules" "$tested/node_modules"
 fi
 run sh -c "cd '$tested' && npm test"

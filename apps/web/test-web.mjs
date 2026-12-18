@@ -10268,8 +10268,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     let bSeen = false;
     const bLooks = () => { bSeen ||= Boolean((B.screen() && !B.screen().hidden && /Incoming|alice/.test(B.screen().textContent)) || B.barOn()); };
     ok(await waitFor(() => { bLooks(); return A.shows('Ringing…'); }), 'ring this device off: the caller hears "Ringing…" as before', A.screen()?.textContent);
-    ok(await waitFor(() => { bLooks(); return A.lines.length > rl && A.lines.at(-1)?.text === 'No answer'; }) && B.lines.at(-1)?.text === 'Missed call' && !bSeen && B.line.view() === null && (B.alerts?.length ?? 0) === ra,
-      'ring this device off: no incoming call screen nor bar here; the caller\'s "No answer", a "Missed call" line here', `${A.lines.at(-1)?.text} / ${B.lines.at(-1)?.text} / ${bSeen}`);
+    // Both lines waited for together (the ring runs its full time; a slow machine adds to it; B's line may land a poll after A's).
+    const noAnswer = await waitFor(() => { bLooks(); return A.lines.length > rl && A.lines.at(-1)?.text === 'No answer' && B.lines.at(-1)?.text === 'Missed call'; }, 90000);
+    ok(noAnswer && !bSeen && B.line.view() === null && (B.alerts?.length ?? 0) === ra,
+      `ring this device off: no incoming call screen nor bar here; the caller's "No answer", a "Missed call" line here (${A.lines.at(-1)?.text} / ${B.lines.at(-1)?.text} / seen ${bSeen})`);
     await sleep(1300); await pollBoth();
     await A.cbtn('Close')?.click(); await settle();
     delete B.settings.ring_calls; await B.poll();
