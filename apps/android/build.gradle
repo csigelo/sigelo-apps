@@ -3,5 +3,5 @@
 // 8.9.1 is the first AGP for API 36 (compileSdk and targetSdk 36); 8.9 needs Gradle 8.11.1, the version F-Droid's own
 // Gradle takes from the wrapper. Since 8.8 its D8 no longer varies with the CPU count (F-Droid's reproducible-builds advice).
 plugins {
-    id 'com.android.application' version '8.9.3' apply false
+    id 'com.android.application' version '9.5.3' apply false
 }
