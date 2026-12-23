@@ -4,7 +4,7 @@
 // the outside, the way an agent meets it.
 //
 //   node deploy/check.mjs                         https://sigelo.ai and relay.sigelo.ai
-//   node deploy/check.mjs --origin URL --relay HOST [--mqtt HOST:PORT] [--ws HOST:PORT]
+//   node deploy/check.mjs --origin URL --relay HOST [--mqtt HOST:PORT] [--ws HOST:PORT] [--turn HOST]
 //
 // Checks: the front page (200, HTML) and its headers (HSTS, nosniff, a Content-Security-Policy, a
 // Referrer-Policy, no cookie); /pay-monero.html (301 to /pro.html); each page sigelo.io moved here
@@ -22,7 +22,13 @@
 // certbot's deploy hook: a renewal that never reached it shows here); MQTT over WebSocket at
 // wss://<relay>/mqtt: the upgrade answers 101 with subprotocol mqtt and the same CONNECT gets
 // CONNACK 4 through it, and a plain GET /mqtt is refused (not 2xx); STUN on udp <relay>:3478 answers a
-// Binding request with the address it came from (coturn, turnserver.conf). Prints PASS/FAIL lines, then ALL PASS and exit
+// Binding request with the address it came from (coturn, turnserver.conf); TURN over TLS on
+// <turn>:443 (default turn.sigelo.ai with the default relay, else only when --turn names one): the
+// TLS handshake with that server name answers with a certificate for it, valid 14 more days, and a
+// STUN Binding request over it gets coturn's answer (nginx's stream routed the name to coturn); and
+// relay.json comes without Sigelo-Seen-Loopback (nginx sees this check's own address, not
+// 127.0.0.1: the PROXY protocol header and realip work, so the limits, X-Real-IP and the logs keep
+// the client's address). Prints PASS/FAIL lines, then ALL PASS and exit
 // 0, or FAIL and exit 1. No dependencies, node >= 22. Certificates are verified as any client
 // does; for a test against a self-signed relay, NODE_EXTRA_CA_CERTS=<its cert>.
 import { randomBytes } from 'node:crypto';
@@ -31,7 +37,7 @@ import tls from 'node:tls';
 import { readFileSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
-const opts = { '--origin': 'https://sigelo.ai', '--relay': 'relay.sigelo.ai', '--mqtt': '', '--ws': '' };
+const opts = { '--origin': 'https://sigelo.ai', '--relay': 'relay.sigelo.ai', '--mqtt': '', '--ws': '', '--turn': null };
 for (let i = 0; i < argv.length; i += 2) {
   if (!(argv[i] in opts) || argv[i + 1] === undefined) { console.error(`check.mjs: unknown argument or missing value: ${argv[i]}`); process.exit(2); }
   opts[argv[i]] = argv[i + 1];
@@ -39,6 +45,7 @@ for (let i = 0; i < argv.length; i += 2) {
 const ORIGIN = opts['--origin'].replace(/\/+$/, ''), RELAY = opts['--relay'];
 const [MQTT_HOST, MQTT_PORT] = opts['--mqtt'] ? opts['--mqtt'].split(':') : [RELAY, '8883'];
 const [WS_HOST, WS_PORT] = opts['--ws'] ? opts['--ws'].split(':') : [RELAY, '443'];
+const TURN_HOST = opts['--turn'] ?? (RELAY === 'relay.sigelo.ai' ? 'turn.sigelo.ai' : ''), TURNS_PORT = 443;
 // The DID of test-vectors.json's first vector: well-formed, public, from a documented seed. Asking a
 // challenge for it costs the relay nothing it keeps (the nonce is stateless).
 const PROBE_DID = 'did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG';
@@ -98,6 +105,11 @@ await check('relay.json', `https://${RELAY}/relay.json`, (r, b) => {
   if (missing.length) return `missing ${missing.join(', ')}`;
   return j.endpoints?.mqtt_ws === `wss://${RELAY}/mqtt` ? '' : `endpoints.mqtt_ws ${JSON.stringify(j.endpoints?.mqtt_ws)}, want "wss://${RELAY}/mqtt"`;
 });
+// Port 443 goes through nginx's stream (nginx-stream.conf) with a PROXY protocol header; nginx.conf's
+// realip makes the client's address $remote_addr. Were it not applied, every client would be 127.0.0.1
+// (one bucket for every limit, X-Real-IP 127.0.0.1 to the relay), and relay.sigelo.ai says so.
+await check(`https://${RELAY} sees this check's address, not 127.0.0.1`, `https://${RELAY}/relay.json`, (r) => (r.headers.get('sigelo-seen-loopback')
+  ? 'Sigelo-Seen-Loopback: nginx sees 127.0.0.1 (the stream\'s PROXY protocol header or the realip lines are missing)' : ''));
 // The relay's counts are usage metrics, the operator's only (deploy/stats.sh reads them on the host).
 {
   const { r, body, err } = await get(`https://${RELAY}/stats`), name = '/stats 404 from outside (counts on the host only)';
@@ -232,6 +244,38 @@ const stunProbe = (host, port) => new Promise((resolve) => {
 {
   const why = await stunProbe(RELAY, STUN_PORT), name = `STUN on udp ${RELAY}:${STUN_PORT}`;
   if (why) fail(name, why); else pass(name);
+}
+
+// TURN over TLS on 443 (turns:, relay/turn.mjs): TLS with SNI <turn> → nginx's stream → coturn's TLS
+// listener. The certificate is checked as any client does (the name, the chain), then one STUN Binding
+// request over the TLS stream (RFC 8489 framing over TCP: the message as is), answered by coturn.
+const stunTls = (host, port) => new Promise((resolve) => {
+  const tx = randomBytes(12), req = Buffer.concat([Buffer.from([0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]), tx]);
+  let got = Buffer.alloc(0), days;
+  const done = (v) => { s.destroy(); resolve({ days, ...v }); };
+  const s = tls.connect({ host, port, servername: host, timeout: 20000 }, () => {
+    days = (Date.parse(s.getPeerCertificate().valid_to) - Date.now()) / 86400e3;
+    s.write(req);
+  });
+  s.on('data', (d) => {
+    got = Buffer.concat([got, d]);
+    if (got.length < 20 || got.length < 20 + got.readUInt16BE(2)) return;
+    if (got.readUInt16BE(0) !== 0x0101 || !got.subarray(8, 20).equals(tx)) return done({ err: `not a Binding success for this request: ${got.subarray(0, 4).toString('hex')}` });
+    let ok = false;
+    for (let o = 20; o + 4 <= got.length; o += 4 + Math.ceil(got.readUInt16BE(o + 2) / 4) * 4) if (got.readUInt16BE(o) === 0x0020) ok = true;
+    done(ok ? {} : { err: 'a success response without XOR-MAPPED-ADDRESS' });
+  });
+  s.on('timeout', () => done({ err: 'timeout' }));
+  s.on('error', (e) => done({ err: e.code ?? e.message }));
+  s.on('close', () => done({ err: 'closed before an answer (the name routed elsewhere, or coturn has no TLS listener)' }));
+});
+if (TURN_HOST) {
+  const t = await stunTls(TURN_HOST, TURNS_PORT), name = `TURN over TLS: STUN on tls ${TURN_HOST}:${TURNS_PORT}`;
+  if (t.err) fail(name, t.err); else pass(name);
+  const cname = `certificate ${TURN_HOST}:${TURNS_PORT}`;
+  if (t.days === undefined) fail(cname, t.err ?? 'no certificate');
+  else if (t.days < DAYS) fail(cname, `expires in ${t.days.toFixed(1)} days (renewal or certbot-turn-hook.sh failing)`);
+  else pass(`${cname} (${Math.floor(t.days)} days left)`);
 }
 
 console.log(failed ? `FAIL (${failed} of ${n})` : `ALL PASS (${n})`);

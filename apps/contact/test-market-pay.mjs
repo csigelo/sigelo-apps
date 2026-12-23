@@ -186,6 +186,24 @@ if (process.env.SIGELO_PEPPOL_DIR) {
   rmSync(tmp, { recursive: true, force: true });
 } else console.log('SKIP the Peppol BIS 3.0 schematron: set SIGELO_PEPPOL_DIR (Saxon-HE-10.9.jar and the compiled CEN-EN16931-UBL.xsl, PEPPOL-EN16931-UBL.xsl)');
 
+// The keeper's wallet asked to check a payment (moneroRpc): a transaction key by check_tx_key, a payment proof by
+// check_tx_proof with the invoice's nonce as its message; neither: nothing asked.
+{
+  const asked = [];
+  const f = async (_u, init) => {
+    const b = JSON.parse(init.body); asked.push([b.method, b.params]);
+    const result = b.method === 'check_tx_key' ? { confirmations: 11, in_pool: false, received: 5 } : b.method === 'check_tx_proof' ? { good: true, confirmations: 11, in_pool: false, received: 5 } : { transfer: { unlock_time: 0, locked: false, timestamp: 7 } };
+    return { status: 200, json: async () => ({ jsonrpc: '2.0', id: '0', result }) };
+  };
+  const R = S_.moneroRpc({ url: 'http://127.0.0.1:1', fetch: f, invoice: null }), TX = 'b'.repeat(64);
+  const k = await R.check({ addr: 'ADDR', txid: TX, proof: 'c'.repeat(64), message: 'n'.repeat(32) }), p = await R.check({ addr: 'ADDR', txid: TX, proof: 'OutProofV2abc', message: 'n'.repeat(32) }), none = await R.check({ addr: 'ADDR', txid: TX });
+  const z = await R.check({ addr: 'ADDR', txid: TX, proof: 'd'.repeat(128), message: '' });
+  ok(k.good === true && k.received === '5' && k.confirmations === 11 && k.unlock_time === 0 && p.good === true && none.good === false && z.good === true
+    && JSON.stringify(asked.map(([m]) => m)) === '["check_tx_key","get_transfer_by_txid","check_tx_proof","get_transfer_by_txid","check_tx_key","get_transfer_by_txid"]'
+    && asked[0][1].tx_key === 'c'.repeat(64) && asked[0][1].address === 'ADDR' && asked[2][1].signature === 'OutProofV2abc' && asked[2][1].message === 'n'.repeat(32),
+  'moneroRpc check: a tx key (64 hex digits, or more for additional keys) by check_tx_key, a payment proof by check_tx_proof with its message; neither: no call', JSON.stringify(asked));
+}
+
 // ================================================================ two engines in memory (fixtures/deals-world.mjs)
 {
   const { makeWorld } = await import('./fixtures/deals-world.mjs');
@@ -315,6 +333,50 @@ if (process.env.SIGELO_PEPPOL_DIR) {
     async function fetchRateOf(cur) { price = '152.37'; try { return await S_.fetchRate(net, cur); } catch (e) { return e.check; } }
     ok(calls.at(-1).url.endsWith('pair=XMRUSD'), 'rate fetch: the pair is XMR and the shop\'s currency');
   }
+  // ---- paid from another Monero app (no wallet on the buyer's phone: ui.js pay-other; MARKET.md "Paying without a wallet
+  // on this phone"): the claim carries the transaction id the person typed, its tx key or payment proof optional; the
+  // seller's side counts the payment as always (the keeper's view at 10 confirmations, or the key or proof checked).
+  {
+    const MONh = fixture('monero'), hs = agent('handoff-seller'), hb = agent('handoff-buyer'), TXK = 'e'.repeat(64);
+    let hsub = 0;
+    const hInvoice = async ({ amount, memo, ttl }) => {
+      const addr = MONh.subaddress.slice(0, 91) + String(++hsub).padStart(4, '1').replaceAll('0', 'z');
+      const body = { v: 'sigelo/0', typ: 'invoice', did: hs.did, method: 'monero', addr, iat: wnow, exp: wnow + ttl, nonce: 'z' + 'Q'.repeat(21), amount, memo };
+      return { addr, invoice: { body, sig: signAs(hs, body) } };
+    };
+    const seen = new Map(), proofs = { ...MONh.check_tx_proof[MONh.txid], received: '400000000000', confirmations: 12 };
+    const monero = { ...S_.stubMonero({ ...MONh, tx_key: TXK, check_tx_proof: { [MONh.txid]: proofs } }, hInvoice), seen: async ({ addr }) => seen.get(addr) ?? { good: false } };
+    const HS = W.add(hs, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee, roasted, 1 kg', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }],
+      setup: { name: 'Hand-off shop', country: 'DE', currency: 'EUR', monero: 'keeper', bank: { iban: 'DE89370400440532013000' } }, providers: { monero }, settings: { xmr_rate: '15000' } });
+    W.add(hb);
+    const HB = W.of(hb);
+    const buy = async () => { const o = await HB.D.order({ to: hs.did, lines: [{ entry: 'beans', qty: 1 }], settle: 'prepay', draft: false }); await W.pump(); return o.id; };
+    const tick = async () => { wnow += S_.MONERO_POLL_S; await HS.D.tick(); await W.pump(); };
+    const pays = (addr, txid, confirmations) => seen.set(addr, { good: true, received: '400000000000', txid, transfers: [{ txid, amount: '400000000000', confirmations, unlock_time: 0, locked: false, timestamp: wnow, pool: false }] });
+    // A typed transaction id, nothing more: told; the keeper's view of the subaddress counts it at 10 confirmations.
+    const h1 = await buy(), hi1 = HB.D.view(h1).invoice_doc, ha1 = hi1.pay.find((p) => p.method === 'monero').addr, TX1 = 'ab'.repeat(32);
+    await HB.D.claim(hi1.nonce, { method: 'monero', ref: TX1 }); await W.pump();
+    ok(HB.D.view(h1).claim?.ref === TX1 && HB.D.view(h1).claim.proof === undefined && HS.D.view(h1).claim?.method === 'monero' && HS.D.view(h1).claim.ref === TX1 && HS.D.view(h1).state === 'invoiced',
+      'another Monero app: a claim with the typed transaction id alone reaches the seller; not paid on the word alone', JSON.stringify(HS.D.view(h1).claim));
+    pays(ha1, TX1, 3); await tick();
+    ok(HS.D.view(h1).state === 'invoiced' && HS.D.view(h1).invoice_doc.xmr?.confirmations === 3 && HB.D.view(h1).state === 'invoiced', 'another Monero app: seen at the subaddress with 3 confirmations: waiting, not paid');
+    pays(ha1, TX1, 10); await tick();
+    ok(HS.D.view(h1).state === 'paid' && HB.D.view(h1).state === 'paid' && HS.D.read().invoices[hi1.nonce].paid.ref === TX1 && HS.D.read().invoices[hi1.nonce].paid.by === 'keeper',
+      'another Monero app: at 10 confirmations paid on both sides, the transaction its reference', JSON.stringify(HS.D.read().invoices[hi1.nonce].paid));
+    // A wrong transaction id: with a tx key it does not check; alone, nothing at the subaddress: still unpaid; refused as before.
+    const h2 = await buy(), hi2 = HB.D.view(h2).invoice_doc;
+    await HB.D.claim(hi2.nonce, { method: 'monero', ref: 'cd'.repeat(32), proof: TXK }); await W.pump(); await tick();
+    ok(HS.D.view(h2).state === 'invoiced' && HS.D.view(h2).claim?.proof === TXK && !HS.D.view(h2).invoice_doc.xmr, 'another Monero app: a wrong transaction id with a tx key: the check fails, not paid');
+    const h3 = await buy(), hi3 = HB.D.view(h3).invoice_doc;
+    await HB.D.claim(hi3.nonce, { method: 'monero', ref: 'ef'.repeat(32) }); await W.pump(); await tick(); await tick();
+    ok(HS.D.view(h3).state === 'invoiced' && HB.D.view(h3).state === 'invoiced' && HS.D.view(h3).claim?.ref === 'ef'.repeat(32), 'another Monero app: a wrong transaction id alone, nothing seen at the subaddress: not paid (Mark paid stays the seller\'s word)');
+    ok(await failure(() => HB.D.claim(hi3.nonce, { method: 'monero', ref: 'ef'.repeat(32), proof: 'x'.repeat(4001) })) === 'body' && await failure(() => HB.D.claim(hi3.nonce, { method: 'monero', ref: '' })) === 'body',
+      'a claim: a proof over 4000 characters, or no transaction id: refused');
+    // Told again with the right transaction id and its tx key (Change the transaction id): checked, 12 confirmations: paid by the key.
+    await HB.D.claim(hi2.nonce, { method: 'monero', ref: MONh.txid, proof: TXK }); await W.pump();
+    ok(HS.D.view(h2).state === 'paid' && HB.D.view(h2).state === 'paid' && HS.D.read().invoices[hi2.nonce].paid.by === 'proof' && HS.D.read().invoices[hi2.nonce].paid.ref === MONh.txid,
+      'another Monero app: told again, the right transaction id with its tx key: checked, 12 confirmations, paid', JSON.stringify(HS.D.read().invoices[hi2.nonce].paid));
+  }
   // ---- VAT number and reverse charge (design/video-sale.md slice 7): format and check digit on the device
   {
     const { vatIdOf, reverseCharge, EU } = await import('./vatid.mjs');
@@ -347,6 +409,87 @@ if (process.env.SIGELO_PEPPOL_DIR) {
     const forged = '0123456789abcdef';
     await RS.D.take({ from: rb.did, name: 'rc-buyer', label: 'sigelo-order/0', content: { typ: 'order', id: forged, lines: [{ entry: 'call30', qty: 1 }], settle: 'prepay', listing: null, buyer: { name: 'X', vat_id: 'FR40303265046' } } }); await W.pump();
     ok(!RS.D.read().deals[forged], 'reverse charge: and at the seller (an order sent around the check gets no invoice)');
+  }
+  // ---- the buyer's claim never times a Monero payment (the market audit): the wallet's own time does; a claim's only for the
+  // transaction it names when the wallet gives that one no time. What the seller's card is told of each claim (checked or not).
+  {
+    const MONc = fixture('monero'), cs = agent('claim-seller'), cb = agent('claim-buyer');
+    let sub = 0;
+    const cInvoice = async ({ amount, memo, ttl }) => { const addr = MONc.subaddress.slice(0, 91) + String(++sub).padStart(4, '1').replaceAll('0', 'z'); const body = { v: 'sigelo/0', typ: 'invoice', did: cs.did, method: 'monero', addr, iat: wnow, exp: wnow + ttl, nonce: 'z' + 'Q'.repeat(21), amount, memo }; return { addr, invoice: { body, sig: signAs(cs, body) } }; };
+    const seen = new Map(), proofs = {};
+    const monero = { ...S_.stubMonero({ ...MONc, check_tx_proof: proofs }, cInvoice), seen: async ({ addr }) => seen.get(addr) ?? { good: false } };
+    const CS = W.add(cs, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Shop', country: 'DE', currency: 'EUR', monero: 'keeper', bank: { iban: 'DE89370400440532013000' } }, providers: { monero }, settings: { xmr_rate: '15000' } });
+    const CB = W.add(cb), REAL = 'cd'.repeat(32), MADE_UP = 'ab'.repeat(32);
+    const recC = (id) => Object.values(CS.D.read().invoices).filter((r) => r.order === id).at(-1);
+    const buyC = async () => { const x = await CB.D.order({ to: cs.did, lines: [{ entry: 'beans', qty: 1 }], settle: 'prepay', draft: false }); await W.pump(); const i = CB.D.view(x.id).invoice_doc; return { id: x.id, i, mo: i.pay.find((p) => p.method === 'monero') }; };
+    const tx = (txid, amount, at) => ({ txid, amount, confirmations: 10, unlock_time: 0, locked: false, timestamp: at, pool: false });
+    const sees = (addr, ...ts) => seen.set(addr, { good: true, received: ts.reduce((a, t) => a + BigInt(t.amount), 0n).toString(), txid: ts[0].txid, transfers: ts });
+    const poll = async () => { wnow += S_.MONERO_POLL_S; await CS.D.tick(); await W.pump(); };
+    // 1. "I paid" at minute 14 with a made-up transaction id; the payment three days later at the old XMR amount: late, the
+    //    seller decides; the claim's check says the wallet saw another transaction.
+    const a = await buyC(), t0 = wnow;
+    wnow = t0 + 14 * 60; await CB.D.claim(a.i.nonce, { method: 'monero', ref: MADE_UP }); await W.pump();
+    ok(CS.D.view(a.id).claim?.check?.state === 'waiting', 'a Monero claim, the wallet watching: its check waiting', JSON.stringify(CS.D.view(a.id).claim));
+    wnow = t0 + 3 * DAY; sees(a.mo.addr, tx(REAL, a.mo.amount, wnow)); await poll();
+    const ra = recC(a.id);
+    ok(ra.status === 'issued' && ra.xmr?.late === true && CS.D.view(a.id).state === 'invoiced' && CS.D.view(a.id).claim.check.state === 'failed' && /other transactions/.test(CS.D.view(a.id).claim.check.detail),
+      'a claim at minute 14 with a made-up id, paid three days later at the old amount: not paid (late, the seller decides); the check failed', JSON.stringify([ra.status, ra.xmr, CS.D.view(a.id).claim]));
+    // 2. The same claim with the real id, a transfer the wallet gives no time (a tx proof's answer; seen three days later): paid.
+    const b = await buyC(), t1 = wnow;
+    proofs[REAL] = { good: true, received: b.mo.amount, confirmations: 12, in_pool: false };
+    wnow = t1 + 14 * 60; await CB.D.claim(b.i.nonce, { method: 'monero', ref: REAL, proof: MONc.tx_proof }); await W.pump();
+    ok(recC(b.id).status === 'paid' && CB.D.view(b.id).state === 'paid' && recC(b.id).paid.by === 'proof', 'a claim at minute 14 with the real id and its proof, no time from the wallet: paid', JSON.stringify(recC(b.id).xmr ?? recC(b.id).paid));
+    const b2 = await buyC(), t2 = wnow;
+    proofs[REAL] = { good: true, received: b2.mo.amount, confirmations: 12, in_pool: false };
+    wnow = t2 + 14 * 60; await CS.D.take({ from: cb.did, name: 'claim-buyer', label: 'sigelo-order/0', content: { typ: 'paid', id: b2.id, invoice: b2.i.nonce, method: 'monero', ref: REAL } }); await W.pump();
+    wnow = t2 + 3 * DAY; seen.set(b2.mo.addr, { good: true, received: b2.mo.amount, txid: REAL, transfers: [{ ...tx(REAL, b2.mo.amount, null) }] }); await poll();
+    ok(recC(b2.id).status === 'paid' && CS.D.view(b2.id).claim.check.state === 'seen', 'the same with the real id, the wallet seeing it three days later with no time of its own: paid by the claim\'s time; the check seen');
+    // 3. The real id, but the wallet's own time three days later: the claim never moves a transfer the wallet timed.
+    const c = await buyC(), t3 = wnow;
+    wnow = t3 + 14 * 60; await CB.D.claim(c.i.nonce, { method: 'monero', ref: REAL }); await W.pump();
+    wnow = t3 + 3 * DAY; sees(c.mo.addr, tx(REAL, c.mo.amount, wnow)); await poll();
+    ok(recC(c.id).status === 'issued' && recC(c.id).xmr?.late === true, 'the real id, the wallet\'s own time three days later: late (the wallet\'s time counts)', JSON.stringify(recC(c.id).xmr));
+    // 4. A small transfer within the quote and the rest three days later: made when the sum was reached, so late.
+    const e = await buyC(), t4 = wnow, half = String(BigInt(e.mo.amount) / 2n);
+    sees(e.mo.addr, tx('e1'.repeat(32), half, t4 + 60), tx('e2'.repeat(32), String(BigInt(e.mo.amount) - BigInt(half)), t4 + 3 * DAY));
+    wnow = t4 + 3 * DAY; await poll();
+    ok(recC(e.id).status === 'issued' && recC(e.id).xmr?.late === true, 'part within the quote, the rest three days later: late (paid when the sum was reached)', JSON.stringify(recC(e.id).xmr));
+    // 5. Paid more than asked to one invoice: paid, flagged over (XMR and its value at the quote's rate), said in the chat.
+    const f = await buyC(), more = String(BigInt(f.mo.amount) + 20000000000n);
+    sees(f.mo.addr, tx('f1'.repeat(32), more, wnow)); await poll();
+    const of = CS.D.view(f.id).invoice_doc.over;
+    ok(recC(f.id).status === 'paid' && of?.xmr === '20000000000' && of.gross === '300',
+      'paid 0.02 XMR more than asked: paid, the invoice flags 0.02 XMR (3.00 €) over (the seller pays it back)', JSON.stringify(of));
+    // 6. What the seller's card is told: a bank transfer claim is never checked here; a Monero claim with no wallet connection
+    //    (a provider that only mints invoices) cannot be; a proof that does not check: failed.
+    const g = await buyC();
+    await CB.D.claim(g.i.nonce, { method: 'transfer', ref: 'SEPA 1' }); await W.pump();
+    ok(CS.D.view(g.id).claim.check.state === 'unchecked', 'a bank transfer claim: unchecked (the seller looks in its account)');
+    const h_ = await buyC();
+    await CB.D.claim(h_.i.nonce, { method: 'monero', ref: MADE_UP, proof: 'OutProofV2' + 'x'.repeat(30) }); await W.pump();
+    ok(CS.D.view(h_.id).claim.check.state === 'failed' && /does not check/.test(CS.D.view(h_.id).claim.check.detail) && recC(h_.id).status === 'issued', 'a proof that does not check: failed, said; not paid', JSON.stringify(CS.D.view(h_.id).claim));
+    const ns = agent('claim-seller-bare'), nb = agent('claim-buyer-bare');
+    const NS = W.add(ns, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Shop', country: 'DE', currency: 'EUR', monero: 'keeper' }, providers: { monero: { invoice: cInvoice } }, settings: { xmr_rate: '15000' } });
+    const NB = W.add(nb), xo = await NB.D.order({ to: ns.did, lines: [{ entry: 'beans', qty: 1 }], settle: 'prepay', draft: false }); await W.pump();
+    await NB.D.claim(NB.D.view(xo.id).invoice_doc.nonce, { method: 'monero', ref: REAL, proof: MONc.tx_proof }); await W.pump();
+    ok(NS.D.view(xo.id).claim.check.state === 'none' && NS.D.view(xo.id).state === 'invoiced', 'a Monero claim where no wallet connection can check it: none (the card says so), not paid', JSON.stringify(NS.D.view(xo.id).claim));
+    // 7. Ask the difference: the buyer's claim stays the first invoice's; the new one is not told paid; its difference in cents.
+    const d = await buyC(), t5 = wnow;
+    wnow = t5 + 30 * 60; sees(d.mo.addr, tx(REAL, d.mo.amount, wnow));
+    await CB.D.claim(d.i.nonce, { method: 'monero', ref: REAL }); await W.pump();
+    CS.D.setSettings({ xmr_rate: '14000' }); await poll();
+    await CS.D.invoice(d.id, { difference: true }); await W.pump();
+    const bv = CB.D.view(d.id), sv = CS.D.view(d.id);
+    ok(bv.invoice_doc.nonce !== d.i.nonce && bv.claim.invoice === d.i.nonce && bv.invoice_doc.difference?.gross === '400' && sv.invoice_doc.difference?.gross === '400' && bv.invoice_doc.total_gross === '6000',
+      'the difference asked: the buyer\'s claim stays the first invoice\'s (the new one shows Pay); its difference 4.00 € of 60.00 €', JSON.stringify([bv.claim, bv.invoice_doc.difference, bv.invoice_doc.pay]));
+    CS.D.setSettings({ xmr_rate: '15000' });
+    // 8. The signed §6.3 invoice names the Monero leg's address and amount, or the invoice is refused.
+    const good = recC(d.id).invoice;
+    ok(checkOf(() => I.checkInvoice(good)) === 'accepted' && checkOf(() => I.checkInvoice({ ...good, pay: [{ ...good.pay[0], addr: MONc.subaddress.slice(0, 91) + '9999' }] })) === 'market_invoice'
+      && checkOf(() => I.checkInvoice({ ...good, pay: [{ ...good.pay[0], amount: '1' }] })) === 'market_invoice', 'checkInvoice: a Monero leg with another address or amount than the signed invoice: refused');
+    const forged = { ...good, nonce: 'e'.repeat(32), pay: [{ ...good.pay[0], addr: MONc.subaddress.slice(0, 91) + '9999' }] };
+    await CB.D.take({ from: cs.did, name: 'claim-seller', label: 'sigelo-invoice/0', content: forged }); await W.pump();
+    ok(!CB.D.read().invoices['e'.repeat(32)] && CB.D.view(d.id).invoice_doc.nonce === bv.invoice_doc.nonce, 'a received invoice whose Monero leg is not what the seller signed: dropped');
   }
   rmSync(wdir, { recursive: true, force: true });
 }

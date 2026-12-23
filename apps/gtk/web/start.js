@@ -83,7 +83,8 @@ async function standby() {
   const take = Object.assign(document.createElement('button'), { className: 'primary', textContent: 'Take the seat here' });
   // The words kept behind a password: that password guards the seat too (its proof, from the words opened here).
   const kept = (await ask('words-status'))?.kept === true && WL !== null;
-  const pw = Object.assign(document.createElement('input'), { type: 'password', autocomplete: 'current-password' });
+  const pw = Object.assign(document.createElement('input'), { type: 'password', autocomplete: 'off', autocapitalize: 'none', spellcheck: false });
+  for (const [k, v] of [['autocorrect', 'off'], ['data-lpignore', 'true'], ['data-1p-ignore', 'true'], ['data-secret', '']]) pw.setAttribute(k, v);
   pw.setAttribute('aria-label', 'Your words password');
   const label = Object.assign(document.createElement('label'), { textContent: 'Your words password' });
   const s = fr.screen({ title: 'Standby', back: false, lead: 'Another device holds your seat, so this phone does not log in as you. Take the seat here only if that device is stopped or lost: two devices logging in as you lose each other\'s messages.', body: kept ? [label, pw] : [], primary: take });

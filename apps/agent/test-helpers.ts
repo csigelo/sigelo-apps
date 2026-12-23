@@ -85,3 +85,13 @@ export async function startTestRelay(dir: string, host = 'relay.test', vendor?: 
     policy: (c: unknown) => relayPolicy(c, { ...(vendor && { vendor }), pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } }, freeQueue: 64 * 1024 * 1024, tiers: TIERS }) });
   return Object.assign(relay, { endpoints: { [host]: { mqtt: `mqtt://127.0.0.1:${relay.ports.tcp}`, http: `http://127.0.0.1:${relay.ports.http}` } } });
 }
+
+/** A message under the host's or its app's own label (carrier.mjs hostOwned: settings, the Session card, an inline query, a card),
+ *  sent as page.mjs and the host send it (HOST_SEND): the CLI's send --label refuses those labels, so a test standing in for the app,
+ *  or for a modified client, sends them this way. The relay from the environment (SIGELO_RELAY, SIGELO_RELAY_ENDPOINTS). */
+export async function appSend(identity: string, to: string, content: unknown, label: string): Promise<{ status: string }> {
+  const { lib } = await (await import('./sigelo-agent-contact.ts')).contactLib(), I = await import('./sigelo-agent.ts'), { signer } = await import('./sigelo-agent-keys.ts');
+  const c = new lib.Carrier({ identity: () => { const s = I.load(identity); return { sign: signer(identity, s).sign, bundle: I.bundleOf(s) }; }, ...lib.pathsFor(identity), ...lib.optionsFromEnv() }) as unknown as
+    { send(to: string, content: unknown, o: { label: string; internal: unknown }): Promise<{ status: string }> };
+  return c.send(to, content, { label, internal: (lib as unknown as { HOST_SEND: symbol }).HOST_SEND });
+}

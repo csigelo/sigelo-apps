@@ -170,7 +170,7 @@ try {
     await click(tab, 'Create my identity');
     await click(tab, 'Next');
     await tab.ev(`(async () => { const end = Date.now() + 30000; for (;;) { const c = [...document.querySelectorAll('#setup button')].find((b) => b.querySelector('b')?.textContent === 'Set a password'); if (c) { c.click(); return; } if (Date.now() > end) throw new Error('no Set a password'); await new Promise((y) => setTimeout(y, 200)); } })()`);
-    await tab.ev(`(async () => { const end = Date.now() + 30000; for (;;) { const p = [...document.querySelectorAll('#setup input[type=password]')]; if (p.length === 2) { for (const i of p) { i.value = 'smoke-test-password'; i.dispatchEvent(new Event('input', { bubbles: true })); } return; } if (Date.now() > end) throw new Error('no password fields'); await new Promise((y) => setTimeout(y, 200)); } })()`);
+    await tab.ev(`(async () => { const end = Date.now() + 30000; for (;;) { const hide = [...document.querySelectorAll('#setup button')].find((b) => b.textContent === 'Hide password'); if (hide) hide.click(); const p = [...document.querySelectorAll('#setup input[type=password]')]; if (p.length === 2) { for (const i of p) { i.value = 'smoke-test-password'; i.dispatchEvent(new Event('input', { bubbles: true })); } return; } if (Date.now() > end) throw new Error('no password fields'); await new Promise((y) => setTimeout(y, 200)); } })()`);
     await click(tab, 'Set password');
     // Making the identity (key generation, the seal): then You're set, its Open Sigelo reloads the page.
     const loaded = new Promise((y) => { const f = (m) => { if (m.sessionId === tab.sessionId && m.method === 'Page.loadEventFired') { listeners.delete(f); y(); } }; listeners.add(f); });

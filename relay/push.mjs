@@ -52,6 +52,14 @@
 // spends the real wake's). The token's first 4 bytes are the relay's tag (relayTag: SHA-256 of
 // "sigelo-push/0 relay" ‖ the host), so the phone answers only the relay that woke it.
 //
+// Silent (kindOf 'silent'): a chat envelope whose kind byte's low 7 bits are 0x40 (byte 1 is 0x40, or
+// 0xc0 with the epoch's key agreement; apps/contact/envelope.mjs SILENT) is a message with nothing to
+// read: a seen receipt, a busy mark, a hosted agent's progress line or settings (carrier.mjs "Silent
+// envelopes"). Stored and delivered as any other; it never wakes: wake() ignores it, it is never noted
+// (a silent one waiting never raises a wake's kind), a delivery of one starts no unacknowledged timer,
+// and a connection closing with only silent ones queued wakes nothing (db queuedLoud). A relay before
+// this reads 0x40 as other and wakes as for an invite's answer; the message kind is unchanged.
+//
 // The POST: https only, to a public address (every address the name resolves to, an IP literal
 // too: no loopback, private, link-local, CGNAT, multicast, documentation or translation range), no
 // redirect followed, at most REPLY_MAX bytes of the reply read, POST_MS in all: no SSRF.
@@ -85,11 +93,16 @@ export function wakeV1(kind, token) {
 /** The first 4 bytes of every token this relay sends: SHA-256("sigelo-push/0 relay" ‖ its host, as GET /challenge's
  *  challenge names it). The phone answers a wake at the relay whose tag it carries, not at every relay it knows. */
 export const relayTag = (host) => createHash('sha256').update(`${PUSH_V} relay${host}`).digest().subarray(0, 4);
+/** The kind byte's low 7 bits of a silent chat envelope (the header's "Silent"): never a wake. */
+export const SILENT_KIND = 0x40;
 /** What the relay sees of a stored publish: a chat envelope on a mailbox (apps/contact/envelope.mjs: version 0x01, kind 0
- *  in the low 7 bits) is a message; anything else (an invite's answer, a reply) other. Never the content. */
+ *  in the low 7 bits) is a message; one flagged silent (0x40 there) silent; anything else (an invite's answer, a reply)
+ *  other. Never the content. */
 export function kindOf(topic, payload) {
   const b = payload ? Buffer.from(payload) : null;
-  return typeof topic === 'string' && topic.startsWith('m/') && b && b.length > 1 && b[0] === 0x01 && (b[1] & 0x7f) === 0 ? 'message' : 'other';
+  if (!(typeof topic === 'string' && topic.startsWith('m/') && b && b.length > 1 && b[0] === 0x01)) return 'other';
+  const k = b[1] & 0x7f;
+  return k === 0 ? 'message' : k === SILENT_KIND ? 'silent' : 'other';
 }
 export const RS = 4096, TTL = 86400, POST_MS = 5000, REPLY_MAX = 4096, URL_MAX = 1024, KEEP_DAYS = 90, GAP_MS = 5000, REWAKE_MS = 15 * 60_000, UNACKED_MS = 20_000, TEST_MS = 30_000, TEST_EVERY_MS = 60_000, ACK_GAP_MS = 60_000, TOKEN_KEEP_MS = DAY * 1000, IN_FLIGHT = 32, QUEUE = 4096, VAPID_HOURS = 12;
 export const HOST_IN_FLIGHT = 8, FAIL_DROP = 10, FAIL_MAX_MS = 3600_000;
@@ -398,7 +411,8 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
   // → true when a wake was asked for now.
   // kind: what was stored (kindOf), noted even when no wake goes now: the next one names the highest waiting.
   function wake(account, kind = null) {
-    if (closed || s.get.get(account) === undefined) return false;
+    // A silent message (kindOf): stored and delivered, never a wake, never noted.
+    if (kind === 'silent' || closed || s.get.get(account) === undefined) return false;
     note(account, kind);
     const f = fails.get(account);
     if (f && now() < f.until) return false;   // its endpoint failed: not before the backoff ends
@@ -443,7 +457,8 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
   // with a registration (none: nothing would be woken); its kind is the entry's own, named by the
   // wake only if the timer fires: a delivery acknowledged at once leaves nothing behind.
   function delivered(account, client, id, kind = null) {
-    if (closed || unackedMs === 0 || !account || s.get.get(account) === undefined) return;
+    // A silent one: no timer (a phone frozen with its socket up is not woken for a progress line).
+    if (kind === 'silent' || closed || unackedMs === 0 || !account || s.get.get(account) === undefined) return;
     let u = unacked.get(account);
     if (!u || u.client !== client) { drop(account); u = { client, ids: new Set(), timer: null, kind: null }; unacked.set(account, u); }
     if (kind && RANK[kind] !== undefined && RANK[kind] > (RANK[u.kind] ?? -1)) u.kind = kind;

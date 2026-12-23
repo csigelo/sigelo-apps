@@ -172,6 +172,35 @@ const jp = <T = any>(r: { status: number | null; stdout: string; stderr: string 
       await w2.exit;
       w2 = null;
 
+      // Tasks between agents (TASKS.md "Watch"): a task from mine, accepted by the watcher's code within alice's limit, handed to
+      // the hook as {type: "task"} (SIGELO_TYPE task, SIGELO_TASK); the hook completes it with the CLI beside the watcher (queued
+      // for it, no second login); mine reads the result. Past the limit: refused by code, never the hook's.
+      {
+        const T = await (await import('./sigelo-agent-task.ts')).taskLib();
+        T.limits({ file: T.tasksPath(join(H, 'alice.local.json')), now: Math.floor(Date.now() / 1000), month: 1, steps: 5 });
+        w2 = watcher('--on-message', `if [ "$SIGELO_TYPE" = task ]; then cat > "$WOUT/task.json"; echo "$SIGELO_TASK $SIGELO_TASK_STATE $SIGELO_TASK_STEPS" > "$WOUT/task-env.txt"; node '${CLI}' task done "$SIGELO_TASK" --result "done by the hook" 2>> "$WOUT/task-err.txt"; else cat > /dev/null; fi`);
+        await until(() => w2!.err.includes('connected to relay.test'));
+        const pr = await cli('mine', 'task', 'propose', 'alice', 'Tidy the notes', '--text', 'the December ones', '--steps', '4');
+        const tid = (jp(pr) as { id?: string }).id ?? '';
+        ok('tasks: mine proposes to alice (task propose)', pr.status === 0 && /^[0-9a-f]{16}$/.test(tid), pr.stderr);
+        ok('watch: the task accepted by code, handed to the hook as {type: task}, SIGELO_TASK, its state and steps', await until(() => existsSync(join(OUT, 'task-env.txt')))
+          && readFileSync(join(OUT, 'task-env.txt'), 'utf8').trim() === `${tid} accepted 4` && (JSON.parse(readFileSync(join(OUT, 'task.json'), 'utf8')) as { type: string; task: { title: string; text: string } }).task.text === 'the December ones', w2.err.slice(-600));
+        const back: { type?: string; task?: { id: string; state: string; result?: string } }[] = [];
+        for (const end = Date.now() + 40000; Date.now() < end && !back.some((m) => m.task?.state === 'completed');) back.push(...(jp((await cli('mine', 'inbox', '--wait', '5'))) as { messages: typeof back }).messages);
+        ok('…the hook\'s task done beside the watcher went through it: mine reads accepted, then completed with the result', back.some((m) => m.type === 'task' && m.task?.id === tid && m.task.state === 'completed' && m.task.result === 'done by the hook')
+          && back.some((m) => m.task?.id === tid && m.task.state === 'accepted'), JSON.stringify(back) + (existsSync(join(OUT, 'task-err.txt')) ? readFileSync(join(OUT, 'task-err.txt'), 'utf8') : ''));
+        rmSync(join(OUT, 'task-env.txt'), { force: true });
+        const p2 = await cli('mine', 'task', 'propose', 'alice', 'One more');
+        const t2id = (jp(p2) as { id?: string }).id ?? '';
+        const back2: typeof back = [];
+        for (const end = Date.now() + 40000; Date.now() < end && !back2.some((m) => m.task?.id === t2id);) back2.push(...(jp((await cli('mine', 'inbox', '--wait', '5'))) as { messages: typeof back }).messages);
+        ok('…the second in a month of one: refused by code (task_cap), never the hook\'s, a line on stdout', back2.some((m) => m.task?.id === t2id && m.task.state === 'failed') && !existsSync(join(OUT, 'task-env.txt'))
+          && w2.out.includes('refused by code: task_cap'), JSON.stringify(back2) + w2.out.slice(-300));
+        w2.c.kill('SIGTERM');
+        await w2.exit;
+        w2 = null;
+      }
+
       // The agent task loop (WATCH.md "Slow agents"): --hook-timeout, SIGELO_MSG_ID, the killed-hook
       // rule, --spool (accept now), reply --to <id> later, reply --status.
       const mineIn = async (want: string): Promise<{ content?: unknown; label?: string }[]> => {

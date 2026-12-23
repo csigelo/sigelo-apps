@@ -60,6 +60,105 @@ const chainOnly = (a) => ({ ...a.bundle, attestations: [], issuers: [] });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+// ================================================================ the page's one switch, "Can call me and see me online"
+// (page.mjs over a stand-in carrier): POST /api/calls/allow sets the calls and the presence together; once a profile, a
+// contact whose calls were on already gets presence on too (an own agent's presence is never touched).
+{
+  const { makePage } = await import('./page.mjs');
+  const EVE = 'did:sigelo:zEve000001', ME = 'did:sigelo:zMe0000001', ANA = 'did:sigelo:zAna000001', BO = 'did:sigelo:zBo0000001', CY = 'did:sigelo:zCy0000001', OWN = 'did:sigelo:zOwn000001';
+  const persons = { [ANA]: { did: ANA, name: 'ana', presence: 'deny' }, [BO]: { did: BO, name: 'bo', presence: 'deny' }, [CY]: { did: CY, name: 'cy', presence: 'allow' }, [OWN]: { did: OWN, name: 'own', presence: 'own' }, [EVE]: { did: EVE, name: 'eve', presence: 'deny', blocked: true } };
+  for (const c of Object.values(persons)) Object.assign(c, { chain: [c.did], revoked: false, pair: 'p', seen_upto: null, seen_topics: {}, tier: 'friend' });
+  const set = [];
+  const real = {
+    relay: 'relay.test', filesDir: 'cs/files',
+    contacts: () => ({ contacts: Object.values(persons), invites: [], answers: [], failed: [], renewing: [], publics: [] }),
+    platform: { files: { read: () => null, remove: () => {}, write: () => {} } },
+    inbox: async () => ({ messages: [], events: [], dropped: {} }),
+    setBlocked: (d, on) => { persons[d].blocked = on; return { did: d, blocked: on }; },
+    setPresence: (d, allow) => { const c = persons[d]; if (!allow && c.presence === 'own') throw Object.assign(new Error('own'), { check: 'presence_own' }); if (c.presence !== 'own') c.presence = allow ? 'allow' : 'deny'; set.push([c.name, allow]); return { did: d, name: c.name, presence: c.presence }; },
+  };
+  const evq = [];
+  real.inbox = async () => ({ messages: [], events: evq.splice(0), dropped: {} });
+  const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => undefined) });
+  // Before: ana's calls on (presence off), bo's off, own's on (an own agent: its presence is always on).
+  const data = { t: JSON.stringify({ calls: { [ANA]: true, [BO]: false, [OWN]: true, [EVE]: true } }) }, hist = { t: '' };
+  const page = makePage({ makeCarrier: () => carrier, link: {}, linksFile: 'cs.links.json', codeKind: () => 'invite', unlogged: /^sigelo-device\//,
+    store: { readHistory: () => hist.t, append: (l) => { hist.t += l; }, clearHistory: () => { hist.t = ''; }, readData: () => data.t, writeData: (t) => { data.t = t; } },
+    hooks: { me: () => ({ did: ME, original: ME, chain: [ME] }), defer: (f) => setTimeout(f, 0), every: () => null, dropFiles: true } });
+  const call = async (m, path, b) => { const [status, body] = await page.dispatch(m, new URL(`http://127.0.0.1${path}`), b); return { status, body }; };
+  try { await page.start(); } catch {}
+  ok(persons[EVE].presence === 'deny' && !set.some(([n]) => n === 'eve'), `the migration skips a blocked contact whose calls were on: eve sees nothing (${JSON.stringify(set)})`);
+  ok(persons[ANA].presence === 'allow' && persons[BO].presence === 'deny' && persons[CY].presence === 'allow' && JSON.parse(data.t).settings?.call_presence === 1 && !set.some(([n]) => n === 'own'),
+    `the switch's migration, once: ana's calls on, so she sees me online now; bo (calls off) and cy (presence alone) as they were; an own agent untouched (${JSON.stringify(set)})`);
+  const note0 = (await call('GET', '/api/state')).body.presence_note;
+  ok(JSON.stringify(note0) === JSON.stringify([{ did: ANA, name: 'ana' }]), `the migration said once: who sees me online now (ana, not cy who did already) (${JSON.stringify(note0)})`);
+  const nr = await call('POST', '/api/presence/note', {});
+  ok(nr.status === 200 && (await call('GET', '/api/state')).body.presence_note === null && JSON.parse(data.t).settings?.call_presence_note === undefined, 'POST /api/presence/note: the notice read, gone for good');
+  set.length = 0;
+  try { await page.start(); } catch {}
+  ok(set.length === 0 && (await call('GET', '/api/state')).body.presence_note === null, 'the migration runs once a profile (its mark kept), its notice not again');
+  // "Show when I'm online to new people": presence alone; the person's calls stay off (the switch's line says that state).
+  const DEE = 'did:sigelo:zDee000001';
+  persons[DEE] = { did: DEE, name: 'dee', presence: 'deny', chain: [DEE], revoked: false, pair: 'p', seen_upto: null, seen_topics: {}, tier: 'friend' };
+  await call('POST', '/api/settings', { new_presence: true });
+  evq.push({ type: 'paired', did: DEE, name: 'dee' });
+  await page.drain(); await page.serial(async () => {});
+  const sd = (await call('GET', '/api/state')).body, dee = [...sd.groups.contacts, ...sd.groups.mine].find((c) => c.did === DEE);
+  ok(persons[DEE].presence === 'allow' && dee?.can_call === false && dee.presence === 'allow', `new_presence: a new person sees me online, their calls off (${JSON.stringify(dee && [dee.can_call, dee.presence])})`);
+  const on = await call('POST', '/api/calls/allow', { contact: BO, on: true });
+  ok(on.status === 200 && on.body.can_call === true && persons[BO].presence === 'allow', `switched on for bo: his calls ring here and he sees me online (${JSON.stringify(on.body)})`);
+  const off = await call('POST', '/api/calls/allow', { contact: ANA, on: false });
+  ok(off.status === 200 && off.body.can_call === false && persons[ANA].presence === 'deny', `switched off for ana: neither (${JSON.stringify(off.body)})`);
+  const blk = await call('POST', '/api/block', { contact: BO, on: true });
+  const sb0 = (await call('GET', '/api/state')).body, boC = [...sb0.groups.contacts, ...sb0.groups.mine].find((c) => c.did === BO);
+  ok(blk.status === 200 && persons[BO].presence === 'deny' && boC?.can_call === false && JSON.parse(data.t).calls[BO] === undefined, `blocked: bo's calls off and he no longer sees me online (${JSON.stringify(boC && [boC.can_call, boC.presence])})`);
+  await call('POST', '/api/block', { contact: BO, on: false });
+  ok(persons[BO].presence === 'deny' && boC?.can_call === false, 'unblocked: both stay off until switched on by hand');
+  await call('POST', '/api/calls/allow', { contact: BO, on: true });
+  const dflt = await call('POST', '/api/calls/allow', { contact: BO, on: null });
+  ok(dflt.status === 200 && dflt.body.can_call === false && dflt.body.set === false && persons[BO].presence === 'deny', 'the default again (null) for bo: off, both');
+  const own = await call('POST', '/api/calls/allow', { contact: OWN, on: false });
+  ok(own.status === 200 && persons[OWN].presence === 'own', 'off for an own agent: its presence stays (own agents always see each other)');
+  const st = (await call('GET', '/api/state')).body, cOf = (d) => [...st.groups.contacts, ...st.groups.mine].find((c) => c.did === d);
+  ok(cOf(ANA)?.can_call === false && cOf(ANA)?.presence === 'deny' && cOf(CY)?.can_call === false && cOf(CY)?.presence === 'allow', 'GET /api/state: each contact\'s can_call and presence, as the switch reads them');
+  try { await page.halt?.(); } catch {}
+}
+
+// ================================================================ the switch on a standby: the seat's state, read from its records
+// (contact/<DID> presence, which the seat's switch sets with the calls), never this device's unsynced data.calls; the route is
+// the seat's (409 standby).
+{
+  const { makePage } = await import('./page.mjs');
+  const { makeStandby } = await import('./standby.mjs');
+  const SY = await import('./sync.mjs');
+  const ME = agent('sb pad').did, OP = agent('sb seat').did, ANA = agent('sb ana').did, BO = agent('sb bo').did;
+  const real = {
+    relay: 'relay.test', filesDir: 'sb/files',
+    contacts: () => ({ contacts: [], invites: [], answers: [], failed: [], renewing: [], publics: [] }),
+    platform: { files: { read: () => null, remove: () => {}, write: () => {} } },
+    inbox: async () => ({ messages: [], events: [], dropped: {} }), takeDevices: () => [], takeCalls: () => [], send: async () => ({ status: 'sent', id: 'm1' }),
+  };
+  const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => undefined) });
+  const st = SY.emptyStore(OP), T = Math.floor(Date.now() / 1000);
+  SY.merge(st, [{ k: `contact/${ANA}`, t: T, by: OP, val: { name: 'ana', tier: 'friend', did: ANA, presence: 'allow' } },
+    { k: `contact/${BO}`, t: T, by: OP, val: { name: 'bo', tier: 'friend', did: BO, presence: 'deny' } }], { now: T });
+  let text = JSON.stringify(st);
+  // This device's own data says the opposite (an old local copy): never shown.
+  const data = { t: JSON.stringify({ calls: { [BO]: true } }) }, hist = { t: '' };
+  const page = makePage({ makeCarrier: () => carrier, link: {}, linksFile: 'sb.links.json', codeKind: () => 'invite', unlogged: /^sigelo-device\//,
+    store: { readHistory: () => hist.t, append: (l) => { hist.t += l; }, clearHistory: () => { hist.t = ''; }, readData: () => data.t, writeData: (t) => { data.t = t; } },
+    hooks: { me: () => ({ did: ME, original: ME, chain: [ME] }), defer: (f) => setTimeout(f, 0), every: () => null, dropFiles: true,
+      standby: (raw) => makeStandby({ carrier: raw, self: () => ME, operator: () => OP, records: { read: () => text, write: (x) => { text = x; } }, seat: () => ({ name: 'phone A' }) }) } });
+  const call = async (m, path, b) => { const [status, body] = await page.dispatch(m, new URL(`http://127.0.0.1${path}`), b); return { status, body }; };
+  try { await page.start(); } catch {}
+  const s0 = (await call('GET', '/api/state')).body, cOf = (d) => [...(s0.groups?.contacts ?? []), ...(s0.groups?.mine ?? [])].find((c) => c.did === d);
+  ok(s0.standby?.seat === 'phone A' && cOf(ANA)?.can_call === true && cOf(BO)?.can_call === false,
+    `a standby: each switch as the seat has it (ana on, bo off), not this device's own data (${JSON.stringify([cOf(ANA)?.can_call, cOf(BO)?.can_call])})`);
+  const r = await call('POST', '/api/calls/allow', { contact: ANA, on: false });
+  ok(r.status === 409 && r.body.error?.check === 'standby' && /^Do this on phone A/.test(r.body.error.message), `a standby's switch: refused, "Do this on phone A" (${JSON.stringify(r)})`);
+  try { await page.halt?.(); } catch {}
+}
+
 const RELAY_DIR = process.env.SIGELO_RELAY_DIR ?? join(HERE, '..', '..', 'relay');
 if (!existsSync(join(RELAY_DIR, 'server.mjs'))) {
   report();

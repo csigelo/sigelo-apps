@@ -16,9 +16,13 @@
 //   | XChaCha20-Poly1305 nonce (24) | ciphertext + tag (n + 16). The "header" is everything before the nonce.
 // So an envelope is its padded plaintext plus 62 bytes, or plus 1,198 while it carries. A sender
 // writes none longer than MAX_ENVELOPE; a receiver refuses a padded plaintext over MAX_PADDED.
-// The kind byte: the kind in its low 7 bits (0 message, 1 and 2 invite answer and reply, 3 reserved
+// The kind byte: the kind in its low 6 bits (0 message, 1 and 2 invite answer and reply, 3 reserved
 // for groups), plus CARRIES when the header carries the key agreement that begins its epoch. Only a
 // message carries one, and counter 0 always does; later counters may or may not (Epoch recovery).
+// Plus SILENT (0x40) on a message that is nothing to read (a receipt, a progress line: carrier.mjs
+// "Silent envelopes"): the relay stores and delivers it as any other but never wakes a phone for it
+// (relay/push.mjs kindOf). Sent only to a contact whose app opens it (its receipts said silent: 1):
+// a reader before this refuses kind 0x40 as unknown. Authenticated with the rest of the header.
 // Additional data = header ‖ UTF-8 topic, so an envelope moved to another mailbox or week fails.
 // Plaintext = JCS({body, sig}) then ISO/IEC 7816-4 padding: one 0x80 byte, then 0x00 up to the
 // next multiple of 256 (always 1 to 256 bytes added). JCS text ends in "}", never 0x00, so the
@@ -82,6 +86,8 @@ export const KIND = { message: 0, invite_answer: 1, invite_reply: 2, group: 3 };
 // The kind byte's high bit: this header carries the prekey id and X-Wing ciphertext that begin its
 // epoch (the header's "Layout" and "Epoch recovery").
 export const CARRIES = 0x80;
+// The kind byte's second bit: a message the relay wakes no phone for (the header's "Layout").
+export const SILENT = 0x40;
 export const EPOCH_MESSAGES = 1000, EPOCH_SECONDS = 7 * 86400, BLOCK = 256, MAX_PADDED = 1 << 20;
 // The longest envelope a sender writes: the largest message a relay stores, on any tier (relay/README.md
 // "Limits", 1 MB for Pro; relay/allowance.mjs). A relay closes the connection, with no
@@ -110,12 +116,13 @@ const sameBytes = (a, b) => { if (a.length !== b.length) return false; for (let 
 const BODY = ['v', 'typ', 'from', 'to', 'pair', 'epoch', 'n', 'iat', 'label', 'content'];
 
 // kem: the prekey id and X-Wing ciphertext (16 + 1,120 bytes) when the header carries them, else
-// null; counter 0 always carries them.
-export function header(kind, epoch, n, kem = null) {
+// null; counter 0 always carries them. silent: a message flagged SILENT.
+export function header(kind, epoch, n, kem = null, silent = false) {
   if (n === 0 && kem === null) fail('kind', 'counter 0 must carry the encapsulation that begins its epoch');
   if (kem !== null && kind !== KIND.message) fail('kind', `kind ${kind} carries no encapsulation (flag 0x80)`);
+  if (silent && kind !== KIND.message) fail('kind', `kind ${kind} is never silent (flag 0x40)`);
   const h = new Uint8Array(HEAD + (kem ? KEM : 0));
-  h[0] = 1; h[1] = kind | (kem ? CARRIES : 0); h.set(epoch, 2); new DataView(h.buffer).setUint32(18, n);
+  h[0] = 1; h[1] = kind | (kem ? CARRIES : 0) | (silent ? SILENT : 0); h.set(epoch, 2); new DataView(h.buffer).setUint32(18, n);
   if (kem) h.set(kem, HEAD);
   return h;
 }
@@ -124,10 +131,11 @@ export function header(kind, epoch, n, kem = null) {
 export function parse(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 2) fail('length', 'shorter than the header');
   if (bytes[0] !== 1) fail('version', `version byte ${bytes[0]}, this reader knows 1`);
-  const kind = bytes[1] & 0x7f, carries = (bytes[1] & CARRIES) !== 0;
+  const kind = bytes[1] & 0x3f, carries = (bytes[1] & CARRIES) !== 0, silent = (bytes[1] & SILENT) !== 0;
   if (kind === KIND.group) fail('kind', 'kind 3 is reserved for groups');
   if (kind > KIND.group) fail('kind', `unknown kind ${kind}`);
   if (carries && kind !== KIND.message) fail('kind', `kind ${kind} carries no encapsulation (flag 0x80)`);
+  if (silent && kind !== KIND.message) fail('kind', `kind ${kind} is never silent (flag 0x40)`);
   if (bytes.length < HEAD) fail('length', 'shorter than the header');
   const n = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(18), hl = carries ? HEAD + KEM : HEAD;
   // One spelling per message: an epoch begins only with its key agreement, so counter 0 without it
@@ -135,7 +143,7 @@ export function parse(bytes) {
   if (n === 0 && !carries) fail('kind', 'counter 0 without the encapsulation flag (0x80)');
   const ct = bytes.length - hl - NONCE;
   if (ct < BLOCK + TAG || (ct - TAG) % BLOCK !== 0 || ct - TAG > MAX_PADDED) fail('length', `${bytes.length} bytes is not a header, a nonce and a padded ciphertext`);
-  return { kind, carries, epoch: bytes.subarray(2, 18), n, prekey: carries ? bytes.subarray(HEAD, HEAD + 16) : null, kem: carries ? bytes.subarray(HEAD + 16, hl) : null,
+  return { kind, carries, silent, epoch: bytes.subarray(2, 18), n, prekey: carries ? bytes.subarray(HEAD, HEAD + 16) : null, kem: carries ? bytes.subarray(HEAD + 16, hl) : null,
     head: bytes.subarray(0, hl), nonce: bytes.subarray(hl, hl + NONCE), ct: bytes.subarray(hl + NONCE) };
 }
 
@@ -253,7 +261,7 @@ function startEpoch(s, now, rng) {
 // the session changes until slot.commit(); slot.discard() zeroes what was derived. So a message
 // refused while sealing (too large, say) leaves no gap, and no epoch begun for nothing. Exported
 // with seal() so a test can seal a body send() would never build; an application calls send().
-export function nextSlot(s, now, rng = randomBytes) {
+export function nextSlot(s, now, rng = randomBytes, silent = false) {
   if (s.peer.revoked) fail('revoked', `${s.peer.did} was revoked by this owner`);
   checkNow(now);
   const cur = s.out.epoch;
@@ -264,7 +272,7 @@ export function nextSlot(s, now, rng = randomBytes) {
     || cur.self !== s.me.current_did || cur.peer !== s.peer.current_did;
   const e = due ? startEpoch(s, now, rng) : cur, n = e.n, kem = e.carry ? e.kem : null, { mk, next } = step(e.ck.slice());
   return {
-    head: header(KIND.message, e.id, n, kem), mk, epoch: e.id, n, prekey: kem ? hex(kem.subarray(0, 16)) : null, last_resort: e.lastResort,
+    head: header(KIND.message, e.id, n, kem, silent), mk, epoch: e.id, n, prekey: kem ? hex(kem.subarray(0, 16)) : null, last_resort: e.lastResort,
     commit() {
       if (e !== cur) { if (e.oneTime) { s.out.used.add(e.oneTime); s.out.returned.delete(e.oneTime); } cur?.ck.fill(0); s.out.epoch = e; }
       e.ck.fill(0); e.ck = next; e.n = n + 1;
@@ -305,11 +313,12 @@ export function seal(s, slot, signed, now, rng = randomBytes) {
   } finally { slot.mk.fill(0); }
 }
 
-export function send(s, { label, content }, now, rng = randomBytes) {
+// silent: the envelope flagged SILENT (the header's "Layout"): no phone is woken for it.
+export function send(s, { label, content, silent = false }, now, rng = randomBytes) {
   if (typeof label !== 'string') fail('body', 'label must be a string');
   if (content === undefined) fail('body', 'content is required');
   try { canonicalize({ label, content }); } catch (e) { fail('body', `label or content is not canonical JSON (no floats): ${e.message}`); }
-  const slot = nextSlot(s, now, rng);
+  const slot = nextSlot(s, now, rng, silent === true);
   try {
     const body = { v: MSG_V, typ: 'message', from: s.me.current_did, to: s.peer.did, pair: s.pair, epoch: hex(slot.epoch), n: slot.n, iat: now, label, content };
     const r = seal(s, slot, { body, sig: signAs(s.me, body) }, now, rng);

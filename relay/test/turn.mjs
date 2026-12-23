@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'mqtt';
 import { startRelay } from '../server.mjs';
-import { HOUR, TURN_TOPIC, TURN_V, credentialFor, readSecret, restPassword, turnCredentials, turnUrls } from '../turn.mjs';
+import { HOUR, TURN_TOPIC, TURN_V, credentialFor, readSecret, restPassword, tlsHostOf, turnCredentials, turnUrls } from '../turn.mjs';
 import { clientId, identity, password } from './fixtures.mjs';
 
 let n = 0, failed = 0;
@@ -53,6 +53,15 @@ ok(restPassword('Jefe', 'what do ya want for nothing?') === Buffer.from('effcdf6
     .filter(([name, text]) => { try { readSecret(f(name.replace(/ /g, '-'), text)); return true; } catch { return false; } }).map(([name]) => name);
   ok(bad.length === 0, `readSecret refuses: short, spaces, two lines, empty, a quote (taken: ${bad})`);
   ok(turnUrls('relay.example.org:8883').join() === 'turn:relay.example.org:3478?transport=udp,turn:relay.example.org:3478?transport=tcp', 'turnUrls: the relay\'s name, coturn\'s port 3478, UDP then TCP');
+  ok(turnUrls('relay.example.org', 'turn.example.org').join() === 'turn:relay.example.org:3478?transport=udp,turn:relay.example.org:3478?transport=tcp,turns:turn.example.org:443?transport=tcp',
+    'turnUrls with a TURN TLS host: UDP 3478, TCP 3478, then turns: on 443 over TCP, last (the fallback)');
+  ok(turnUrls('relay.example.org', null).length === 2 && turnCredentials({ secret: SECRET, host: 'relay.test', clock: () => 1e9 }).issue('x').turn.urls.length === 2,
+    'no TURN TLS host: the two URIs of today, no turns:');
+  const refused = ['turn.example.org:443', 'Turn.Example.org', 'localhost', '', 'a b.org', 'turn.example.org/x', '-a.example.org', 'turn..example.org']
+    .filter((h) => { try { tlsHostOf(h); return true; } catch { return false; } });
+  ok(refused.length === 0 && tlsHostOf('turn.sigelo.ai') === 'turn.sigelo.ai', `tlsHostOf: a lower-case DNS name with a dot, no port, no path (taken: ${refused})`);
+  const tt = turnCredentials({ secret: SECRET, host: 'relay.test', tlsHost: 'turn.test', clock: () => 1e9 }).issue('x').turn;
+  ok(tt.urls.at(-1) === 'turns:turn.test:443?transport=tcp' && tt.urls.length === 3 && tt.username && tt.credential === restPassword(SECRET, tt.username), 'turnCredentials with tlsHost: the same credential, the turns: URI last');
   const t = turnCredentials({ secret: SECRET, host: 'relay.test', clock: () => 1e9, perHour: 2 });
   const a = t.issue('x'), b2 = t.issue('x'), c = t.issue('x'), d = t.issue('y');
   ok(a.turn && b2.turn && c.code === 'rate' && d.turn, 'turnCredentials: perHour answers per identity, then rate; another identity is not held back');
@@ -111,6 +120,15 @@ try {
   const leak = [t.username, t.credential, SECRET, last.credential].filter((s) => lines.some((l) => l.includes(s)));
   ok(leak.length === 0, 'the log holds no username, credential or secret');
   await end(A); await end(B);
+
+  // A TURN TLS host (RELAY_TURN_TLS_HOST): the answer's urls end with turns: on 443.
+  await relay.close();
+  relay = await startRelay({ ...cfg, db: join(dir, 'tls.db'), turnTlsHost: 'turn.test' });
+  const D = await login(bob);
+  await publish(D, TURN_TOPIC, Buffer.alloc(0));
+  const td = notices(D).filter((x) => x.code === 'turn').at(-1)?.turn;
+  ok(td && td.urls.join() === turnUrls('relay.test', 'turn.test').join() && td.urls.at(-1) === 'turns:turn.test:443?transport=tcp', 'with turnTlsHost the relay answers udp 3478, tcp 3478, turns:<TLS host>:443?transport=tcp, in that order');
+  await end(D);
 
   // No secret: GET /challenge says nothing; the topic is a closed session, as any topic the relay does not take.
   await relay.close();

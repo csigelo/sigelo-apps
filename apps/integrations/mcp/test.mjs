@@ -85,7 +85,7 @@ await new Promise((r) => keeper.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${keeper.address().port}`;
 
 const IDENTITY_TOOLS = ['sigelo_add_attestation', 'sigelo_add_issuer', 'sigelo_bundle', 'sigelo_forget_issuer', 'sigelo_init', 'sigelo_pass', 'sigelo_rotate', 'sigelo_sign_challenge', 'sigelo_verify', 'sigelo_whoami'];
-const CONTACT_TOOLS = ['sigelo_accept', 'sigelo_contacts', 'sigelo_enrol', 'sigelo_enrol_finish', 'sigelo_forget_contact', 'sigelo_group', 'sigelo_history', 'sigelo_inbox', 'sigelo_invite', 'sigelo_kin', 'sigelo_links', 'sigelo_market_offer', 'sigelo_market_orders', 'sigelo_market_request', 'sigelo_market_search', 'sigelo_presence', 'sigelo_public', 'sigelo_reply', 'sigelo_send', 'sigelo_send_file', 'sigelo_set_tier', 'sigelo_transfer', 'sigelo_wait_for_message'];
+const CONTACT_TOOLS = ['sigelo_accept', 'sigelo_contacts', 'sigelo_enrol', 'sigelo_enrol_finish', 'sigelo_forget_contact', 'sigelo_group', 'sigelo_history', 'sigelo_inbox', 'sigelo_invite', 'sigelo_kin', 'sigelo_links', 'sigelo_market_offer', 'sigelo_market_orders', 'sigelo_market_request', 'sigelo_market_search', 'sigelo_presence', 'sigelo_public', 'sigelo_reply', 'sigelo_send', 'sigelo_send_file', 'sigelo_set_tier', 'sigelo_task', 'sigelo_transfer', 'sigelo_wait_for_message'];
 // Present here only if sigelo-contact resolves, as the server decides it (contact.mjs load).
 const sidecar = await import('../../agent/sigelo-agent-contact.ts');
 const HAS_CONTACT = await sidecar.contactLib().then(() => true, (e) => { if (sidecar.absent(e)) return false; throw e; });
@@ -444,6 +444,13 @@ try {
     ok(!r.isError && r.data.contacts.length === 0 && r.data.invites.length === 0 && r.data.answers.length === 0 && r.data.failed?.length === 0, 'contact: sigelo_contacts on a fresh identity (failed: none)', r.text);
     r = await c5.call('sigelo_send', { to: 'nobody', text: 'hi' });
     ok(r.isError && /^REFUSED: not_contact/.test(r.text), 'contact: send to an unknown name refused by name', r.text);
+    // An enrol code in any of its shapes: refused before any fetch (the relay here is a closed port: a fetch would say offline).
+    for (const code of ['ENROL-K7F3-Q9ZP', ' enrol k7f3 q9zp ', 'Enrol\u2013K7F3\u2013Q9ZP', 'ENROLK7F3Q9ZP']) {
+      r = await c5.call('sigelo_accept', { code, name: 'boss' });
+      ok(r.isError && r.structured?.code === 'enrol_code' && r.text.split('\n').length === 1 && r.text.includes('that is an enrol code') && r.text.includes('sigelo_enrol') && r.text.includes('nothing was fetched'),
+        `contact: sigelo_accept of the enrol code ${JSON.stringify(code)}: one line naming sigelo_enrol, nothing fetched`, r.text);
+    }
+    ok((await c5.call('sigelo_contacts')).data.contacts.length === 0, 'contact: no contact made by those');
     // sigelo_send_file: refused by name before anything connects.
     r = await c5.call('sigelo_send_file', { to: 'nobody' });
     ok(r.isError && r.structured?.code === 'usage' && r.structured.message === 'path is required', 'contact: sigelo_send_file with no path: usage', r.text);
@@ -605,6 +612,38 @@ ${code.slice(60)}
       ok(!r.isError && r.data?.presence === 'deny', 'relay: sigelo_presence {allow: false}: deny (cleared in a session)', r.text);
       r = await a.call('sigelo_presence', { contact: 'bob', allow: 'yes' });
       ok(r.isError && r.structured?.code === 'usage', 'relay: sigelo_presence with allow not a boolean: usage', r.text);
+      // Tasks between agents (apps/contact/task.mjs): alice proposes, bob's code accepts within his operator's limit (1 a month), bob
+      // completes it, alice reads the result; a second one past the month's count is refused by code; the label is the task handler's.
+      {
+        const T = await import('../../contact/task.mjs'), bobTasks = T.tasksPath(join(dir, 'bob.local.json'));
+        r = await b.call('sigelo_task', { action: 'limits' });
+        ok(!r.isError && r.data?.month === 0 && r.data?.steps === 20 && r.data?.contact === null && r.data?.per_contact === 0, 'tasks: sigelo_task limits: the defaults (none a month, half of it from one contact), read only', r.text);
+        T.limits({ file: bobTasks, now: Math.floor(Date.now() / 1000), month: 1, steps: 10 });
+        r = await a.call('sigelo_task', { action: 'propose', to: 'bob', title: 'Count the files', text: 'in the shared folder', steps: 3 });
+        const tid = r.data?.id;
+        ok(!r.isError && r.data?.state === 'proposed' && /^[0-9a-f]{16}$/.test(tid ?? ''), 'tasks: sigelo_task propose to bob: proposed', r.text);
+        r = await b.call('sigelo_inbox', { wait: 3 });
+        const got = r.data?.messages?.find((m) => m.type === 'task');
+        ok(got?.event === 'new' && got.task?.id === tid && got.task.state === 'accepted' && got.task.steps === 3 && got.task.title === 'Count the files' && got.content === undefined, 'tasks: bob\'s sigelo_inbox: {type: task, event: new}, accepted by code, 3 steps', r.text);
+        ok((await b.call('sigelo_task', { action: 'limits' })).data?.used === 1, 'tasks: one counted this month');
+        r = await b.call('sigelo_task', { action: 'cancel', id: tid });
+        ok(r.isError && r.structured?.code === 'task_state', 'tasks: the executor cannot cancel it (task_state)', r.text);
+        r = await b.call('sigelo_task', { action: 'complete', id: tid.slice(0, 6), result: 'seven files' });
+        ok(!r.isError && r.data?.state === 'completed', 'tasks: bob completes it by its first characters', r.text);
+        r = await a.call('sigelo_inbox', { wait: 3 });
+        const ts = (r.data?.messages ?? []).filter((m) => m.type === 'task');
+        ok(ts.map((m) => m.task.state).join() === 'accepted,completed' && ts[1].task.result === 'seven files', 'tasks: alice reads accepted, then completed with the result', r.text);
+        r = await a.call('sigelo_task', { action: 'propose', to: 'bob', title: 'One more' });
+        r = await b.call('sigelo_inbox', { wait: 3 });
+        const refused = r.data?.messages?.find((m) => m.type === 'task');
+        ok(refused?.event === 'refused' && refused.task.check === 'task_cap', 'tasks: the second in a month of one: refused by code (task_cap)', r.text);
+        r = await a.call('sigelo_inbox', { wait: 3 });
+        ok(r.data?.messages?.find((m) => m.type === 'task')?.task?.state === 'failed', 'tasks: alice reads it failed', r.text);
+        r = await a.call('sigelo_send', { to: 'bob', text: 'x', label: 'sigelo-task/0' });
+        ok(r.isError && r.structured?.code === 'body', 'tasks: sigelo_send with the label sigelo-task/0: refused (body)', r.text);
+        r = await a.call('sigelo_task', { action: 'show', id: tid });
+        ok(!r.isError && r.data?.trail?.map((x) => x.state).join() === 'proposed,accepted,completed', 'tasks: show: the trail', r.text);
+      }
       // Links (apps/contact/link.mjs): the label is the link handler's own; a link message from bob (here an
       // ask, which alice refuses: he is not her operator) never reaches her sigelo_inbox, history or log.
       r = await b.call('sigelo_send', { to: 'alice', text: 'x', label: 'sigelo-link/1' });

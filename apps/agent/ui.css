@@ -80,6 +80,10 @@ h1[tabindex="-1"]:focus, .panel:focus { outline: none; }
 .foot:has(> div:only-child:empty) { display: none; }
 .ib { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0; border-radius: 22px; border: 0; background: none; color: inherit; cursor: pointer; flex: none; }
 .ib:active, .row:active, .btn:active { opacity: .7; }
+/* The chat header's Call: dimmed while they are not known online (still a button: its tap says so), "In call" with its word during a call with them. */
+.ib.callbtn.dim { opacity: .55; }
+.ib.callbtn.incall { gap: var(--s1); padding: 0 var(--s3); background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600; }
+.ib.callbtn .ibt[hidden] { display: none; }
 .tb { display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--s3); border-radius: 22px; border: 0; background: none; color: var(--link); font-weight: 500; cursor: pointer; }
 .pchip { display: flex; align-items: center; gap: var(--s2); min-height: 48px; max-width: 290px; padding-block: var(--s1) var(--s1); padding-inline: var(--s2) var(--s3); border-radius: 24px; border: 0; background: none; cursor: pointer; text-align: start; min-width: 0; }
 .pchip:active { background: var(--surface-2); }
@@ -139,6 +143,9 @@ label.row { cursor: pointer; }
 /* A chat whose notifications are not On: a small crossed bell beside its name (its row, its header). */
 .belloff { display: inline-flex; align-items: center; margin-inline-start: 6px; color: var(--text-2); vertical-align: -2px; }
 .belloff .ic { width: 14px; height: 14px; }
+/* A pinned chat's mark (Chats; its words are its aria-label). */
+.pinmark { display: inline-flex; align-items: center; color: var(--text-2); }
+.pinmark .ic { width: 14px; height: 14px; }
 .tabs button i { position: relative; }
 .tabcount { position: absolute; top: -4px; inset-inline-start: 38px; min-width: 20px; height: 20px; padding: 0 6px; font-size: 12px; border-radius: 10px; }
 .kv { display: flex; justify-content: space-between; gap: var(--s3); min-height: 48px; align-items: center; padding: var(--s2) var(--s4); }
@@ -260,7 +267,22 @@ video.scan { display: block; width: 100%; max-height: 50vh; border-radius: var(-
 .msg .meta { display: block; font-size: 12px; color: var(--text-2); text-align: end; margin-top: 2px; }
 .msg .path { font-size: 12px; color: var(--text-2); word-break: break-all; }
 .msg.in[data-n] { cursor: pointer; }
-.msg.swipe { touch-action: pan-y pinch-zoom; }
+.msg.swipe { position: relative; touch-action: pan-y pinch-zoom; transition: transform 150ms ease-in; }
+.msg.swipe.pulling { transition: none; }
+/* Gestures (ui.js GESTURES): the reply arrow beside a bubble being swiped left (filled once far enough), the round Back arrow
+   coming in from the start side, the tab a swipe would open lighting up in the tab bar. Hints only: they never take a tap. */
+.msg .swipeico { position: absolute; top: 50%; inset-inline-end: -44px; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin-top: -16px; border-radius: 50%; background: var(--surface-2); color: var(--text-2); opacity: 0; pointer-events: none; }
+.msg .swipeico.on { background: var(--accent); color: var(--on-accent); }
+.msg .swipeico svg, .swipeback svg { width: 20px; height: 20px; }
+.screen[data-gx] > .body { touch-action: pan-y pinch-zoom; }
+[dir="rtl"] .swipeback > svg.ic, [dir="rtl"] .msg .swipeico > svg.ic { transform: scaleX(-1); }
+.swipeback { position: fixed; inset-inline-start: 8px; z-index: 6; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 50%; background: var(--surface); border: 1px solid var(--border); color: var(--text-2); opacity: 0; pointer-events: none; }
+.swipeback.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.tabs button i::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 16px; background: var(--accent-soft); opacity: 0; }
+.tabs button.peek i { isolation: isolate; }
+.tabs button.peek i::before { opacity: var(--peek, 0); }
+.tabs button.peek[data-peek] { color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .msg.swipe { transition: none; } .msg .swipeico { inset-inline-end: 4px; } .swipeback { transform: none !important; } }
 /* Selection mode (a message's sheet → Select): the selection bar in the top bar's place; a 44 px tickbox at each message's
    start, in the room the thread leaves on that side; a ticked message ringed; no text selection meanwhile (a tap ticks). */
 [data-selecting] > .top:not(.selbar) { display: none; }
@@ -288,6 +310,9 @@ button.meta { width: 100%; min-height: 44px; padding: 0; border: 0; background: 
 .reader .codeblock, .msg .codeblock { position: relative; margin: var(--s1) 0; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; white-space: normal; }
 /* Inline code and a block, delimited on either bubble: the out bubble's colour is close to --surface-2, so there --surface. */
 .msg code.icode { border: 1px solid var(--border); padding: 0 4px; }
+/* A "# ", "## " or "### " line: bold, a line of its own, the text's size (no heading element). */
+.msg .mdh { display: block; }
+.msg .mdh b { font-weight: 600; }
 .msg.out code.icode, .msg.out .codeblock { background: var(--surface); }
 .reader .codeblock pre, .msg .codeblock pre { margin: 0; padding: 36px var(--s3) var(--s2); overflow-x: auto; white-space: pre; overflow-wrap: normal; word-break: normal; font: 13px/1.45 var(--mono); unicode-bidi: isolate; direction: ltr; text-align: start; }
 .reader .codeblock pre code, .msg .codeblock pre code { background: none; padding: 0; font-size: inherit; }
@@ -302,6 +327,12 @@ button.meta { width: 100%; min-height: 44px; padding: 0; border: 0; background: 
 /* Copy: a 44 px tap area, its word where it was (6 px over the block's top edge, the code 36 px down). */
 .reader .copycode, .msg .copycode { position: absolute; top: -6px; inset-inline-end: 2px; min-height: 44px; padding: 0 var(--s2); border: 0; border-radius: 6px; background: none; color: var(--link); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 /* Select text (a message's sheet): the message's text alone, selectable with the system's handles; the clipboard's off-screen field. */
+/* The single-message page (Signed message): its text selectable on touch too (a poll never redraws it under a selection). */
+.sel { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+.sel button, .sel summary { user-select: none; -webkit-user-select: none; }
+/* Order sections (the Contacts tab): a section's name, then Move up and Move down. */
+.ordrow { cursor: default; gap: var(--s1); }
+.ordrow .ib:disabled { opacity: .35; cursor: default; }
 .seltext { margin: 0; padding: var(--s4) var(--s3); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; font-size: 17px; line-height: 1.5; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 .offclip { position: fixed; top: 0; inset-inline-start: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .msg .text ul, .msg .text ol { margin: 2px 0; padding-inline-start: 1.4em; white-space: normal; }
@@ -338,7 +369,13 @@ button.meta { width: 100%; min-height: 44px; padding: 0; border: 0; background: 
 .pm.none::before { content: ""; box-sizing: border-box; width: 8px; height: 8px; border: 1.5px solid currentColor; border-radius: 50%; }
 .plines { margin: 4px 0 0; padding-block: 0 0; padding-inline: var(--s2) 0; list-style: none; }
 .plines li { display: flex; gap: 6px; }
-.plines .pt { min-width: 0; overflow-wrap: anywhere; }
+.plines .pt { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+/* The time column never wraps ("01:03 PM" on one line): its own width, tabular figures; a long line wraps its text only. */
+.plines .pold { align-items: baseline; }
+.plines .pold .meta { flex: none; min-width: 3.6em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Brief: "+N more" between the first and the last steps, opened in place. */
+.plines .pmore { min-height: 44px; align-items: center; }
+.plines .pmore-btn { min-height: 44px; padding: 0 var(--s2); border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
 /* A step line (277 px at 360 dp): mark 16, name ≤ 56 (cut), the summary (the only part that shrinks), the duration 40 (never cut). */
 .plines .pstep, .plines .pplan, .plines .pagent-head { align-items: center; flex-wrap: wrap; min-height: 44px; }
 .plines .pnm { flex: none; max-width: 56px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
@@ -354,7 +391,7 @@ button.meta { width: 100%; min-height: 44px; padding: 0; border: 0; background: 
 .pagent-head[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .pagent-head .pd { min-width: 48px; }
 .plines.nested { margin: 0 0 0 7px; padding-inline: 8px 0; border-inline-start: 2px solid var(--border); }
-.plines .pcut, .plines .ptotal { min-height: 32px; align-items: center; }
+.plines .pcut, .plines .pgap, .plines .ptotal { min-height: 32px; align-items: center; }
 .plines .ptotal { color: var(--text-2); }
 @media (prefers-reduced-motion: reduce) { .pm .spin { animation: none; } }
 .big-ok { font-weight: 600; font-size: 20px; margin: 0; }
@@ -420,31 +457,13 @@ button.meta { width: 100%; min-height: 44px; padding: 0; border: 0; background: 
 .giftile.sticker { background: none; }
 .giftile.sticker img { object-fit: contain; }
 /* The attachment strip above the field (UI-API.md "Captions"): each file waiting, × to drop it (44 px), the pen for a photo. */
-.composer .atstrip { flex: 1 0 100%; display: flex; gap: var(--s2); align-items: center; overflow-x: auto; padding-top: 6px; }
-.composer .atstrip[hidden] { display: none; }
-.composer .attile { position: relative; flex: none; width: 88px; height: 88px; border-radius: 10px; background: var(--border); overflow: visible; }
-.composer .attile img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 10px; }
-.composer .attile .atfile { display: flex; align-items: center; justify-content: center; height: 56px; }
-.composer .attile .atname { display: block; padding: 0 4px; font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.composer .attile .atx { position: absolute; top: -8px; inset-inline-end: -8px; min-width: 44px; min-height: 44px; border-radius: 50%; background: none; }
-.composer .attile .atx svg { padding: 3px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; }
-.composer .attile .ated { position: absolute; bottom: -4px; inset-inline-end: -4px; min-width: 44px; min-height: 44px; background: none; }
-.composer .attile .ated svg { padding: 3px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; }
-.composer .atmore { flex: none; }
 /* The metadata line under the attached files (UI-API.md "Metadata"): a "Remove metadata" tick box under each file and what was found, an "all" box for several, each a 44 px target. */
-.composer .atmetarow { flex: 1 0 100%; }
-.composer .atmetarow[hidden] { display: none; }
 .atmeta { font-size: 13px; color: var(--text-2); }
 .atmeta .atmeta-row { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; }
 .atmeta .tb, .atmetaall .tb { min-height: 44px; }
 .atmeta, .atmetaall .atmeta-box { display: flex; align-items: center; }
 .atmeta-box { display: inline-flex; align-items: center; gap: var(--s2); min-width: 44px; min-height: 44px; cursor: pointer; }
-.composer .attile.withmeta { height: auto; }
-.composer .attile.withmeta img { height: 88px; }
-.composer .attile.withmeta .ated { top: 48px; bottom: auto; }
 /* Under a tile: the box, then what was found (or why nothing goes) on its own line, the tile's full width, wrapping. */
-.composer .attile .atmeta { font-size: 11px; line-height: 1.2; flex-direction: column; align-items: stretch; }
-.composer .attile .atmeta .atmeta-what, .composer .attile .atmeta .atmeta-why { display: block; width: 100%; min-height: 44px; padding: 2px; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .atmeta .atmeta-why { color: var(--text-2); }
 .atmeta-box input { width: 22px; height: 22px; margin: 11px; }
 .atmeta-box.muted { color: var(--text-2); cursor: default; }
@@ -458,6 +477,29 @@ button.meta { width: 100%; min-height: 44px; padding: 0; border: 0; background: 
 .composer .emobody .empty.small { padding: var(--s4); }
 .composer .emogrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 2px; }
 .composer .emo1 { min-height: 44px; border: 0; border-radius: 8px; background: none; font-size: 24px; cursor: pointer; }
+/* The emoji picker (ui.js emojiPicker: the panel's Emoji tab, a reaction's More): the search and the categories stay on top
+   while the grid scrolls; the categories are tabs, 44 px; an emoji with skin tones has a small corner mark; its tones a
+   row of six over it. The system's font draws them all. */
+.emopick { position: relative; }
+.emopick .emohead { position: sticky; top: calc(-1 * var(--s2)); z-index: 1; margin: calc(-1 * var(--s2)) 0 var(--s1); padding-top: var(--s2); background: var(--surface); }
+.panel .emopick .emohead { top: 0; margin-top: 0; padding-top: 0; }
+.emopick .kpsearch { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s1); padding: 0 var(--s3); min-height: 44px; border-radius: 22px; background: var(--bg); color: var(--text-2); }
+.emopick .kpsearch input { flex: 1 1 0; min-width: 0; min-height: 44px; border: 0; background: none; }
+.emopick .kpsearch input:focus-visible { outline: none; }
+.emopick .kpsearch:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+.emocats { display: flex; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; border-bottom: 1px solid var(--border); }
+.emocat { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); font-size: 20px; cursor: pointer; opacity: .7; }
+.emocat[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); opacity: 1; }
+.emocat .ic { width: 22px; height: 22px; }
+.emocat:focus-visible, .emopick .emo1:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.emopick .emogrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 2px; padding-top: var(--s1); }
+.emopick .emo1 { position: relative; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--text); font-size: 24px; line-height: 1; cursor: pointer; }
+.emopick .emo1.tones::after { content: ""; position: absolute; inset-inline-end: 3px; bottom: 3px; border: 3px solid transparent; border-inline-end-color: var(--text-2); border-bottom-color: var(--text-2); opacity: .6; }
+.emopick .emonone { grid-column: 1 / -1; padding: var(--s3); }
+.panel .emopick .emogrid { max-height: 50vh; overflow-y: auto; }
+.emotones { position: absolute; z-index: 2; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 4px 16px rgba(0, 0, 0, .18); }
+.emotones[hidden] { display: none; }
+.emotones .emo1.on { background: var(--accent-soft); }
 .gifgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; }
 .giftile { display: block; min-height: 72px; aspect-ratio: 4 / 3; padding: 0; border: 0; border-radius: 8px; background: var(--border); overflow: hidden; cursor: pointer; }
 .giftile img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -785,12 +827,50 @@ body[data-call] .inbanner { top: calc(env(safe-area-inset-top) + 56px); }
 .steps input.mono { width: 100%; min-height: 48px; border: 2px solid var(--accent); border-radius: var(--r); padding: 0 var(--s3); background: var(--surface); font-size: 16px; }
 /* Compose: the files picked before they go (a thumbnail or an icon, name and size, Remove; a caption line under each). */
 .att { padding: var(--s2) var(--s4) var(--s3); }
+/* The send screen: an item's metadata box, then what was found (or why nothing goes) on its own line, its full width, wrapping. */
+.att .atmeta { flex-wrap: wrap; }
+.att .atmeta .atmeta-what, .att .atmeta .atmeta-why { flex: 1 1 12em; min-width: 0; min-height: 44px; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+/* The send screen: each item's state while the send runs (Removing metadata…, Sending…, Sent, Not sent and why). */
+.att .atstate { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); }
+.att .atstate .ic { width: 16px; height: 16px; }
+.att .atstate.sent { color: var(--ok); }
+.att .atstate.failed { color: var(--danger); white-space: normal; }
+.att.at-sent .att-img, .att.at-sent .att-ic { opacity: .6; }
+.att.at-clean .att-img, .att.at-send .att-img { animation: atpulse 1.2s ease-in-out infinite; }
+@keyframes atpulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .att.at-clean .att-img, .att.at-send .att-img { animation: none; } }
+/* An album in a chat: up to 4 tiles (1: one wide; 2: side by side; 3: one tall and two; 4: two by two), "+N" on the 4th. */
+.msg.album { padding: 4px 4px 6px; width: min(320px, 78vw); }
+.msg.album .agrid { display: grid; gap: 2px; border-radius: 10px; overflow: hidden; }
+.msg.album .agrid.n2 { grid-template-columns: 1fr 1fr; }
+.msg.album .agrid.n3 { grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; }
+.msg.album .agrid.n3 .atile:first-child { grid-row: span 2; }
+.msg.album .agrid.n4 { grid-template-columns: 1fr 1fr; }
+.msg.album .atile { position: relative; min-height: 96px; aspect-ratio: 1; background: var(--border); }
+.msg.album .agrid.n3 .atile:first-child { aspect-ratio: auto; }
+.msg.album .atile-b { display: block; width: 100%; height: 100%; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
+.msg.album .atile-b:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.msg.album .atile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.msg.album .aticon, .album-view .aticon { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 100%; padding: 4px; color: var(--text-2); overflow: hidden; }
+.msg.album .aticon small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.album .aplus { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.5); color: #fff; font-size: 24px; font-weight: 600; }
+.msg.album .abadge { position: absolute; top: 4px; inset-inline-end: 4px; min-width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 11px; background: rgba(0,0,0,.6); color: #fff; font-size: 13px; }
+.msg.album .abadge.bad { background: var(--danger); color: var(--surface); }
+.msg.album .abadge .ic { width: 16px; height: 16px; }
+.msg.album .atile .tick { position: absolute; top: 0; inset-inline-start: 0; z-index: 1; }
+.msg.album .acaps .cap { display: flex; gap: 6px; align-items: baseline; }
+.msg.album .capn { flex: none; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 10px; background: var(--border); font-size: 12px; text-align: center; line-height: 20px; }
+.msg.album .tag, .msg.album .why, .msg.album .meta { padding: 0 6px; }
+.album-view .aticon.big { min-height: 200px; border: 1px solid var(--border); border-radius: 10px; }
+.album-view .aticon.big .ic { width: 48px; height: 48px; }
+.album-view .anav { justify-content: space-between; }
+.album-view .anav .ib { min-width: 48px; min-height: 48px; }
 .att + .att { border-top: 1px solid var(--border); }
 .att-row { display: flex; align-items: center; gap: var(--s3); min-height: 56px; }
 .att-img, .att-ic { flex: none; width: 56px; height: 56px; border-radius: 8px; }
 .att-img { object-fit: cover; background: var(--border); }
 .att-ic { display: flex; align-items: center; justify-content: center; background: var(--bg); border: 1px solid var(--border); color: var(--text-2); }
-.att-cap { width: 100%; min-height: 44px; margin-top: var(--s2); padding: 0 var(--s3); border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); color: inherit; font-size: 16px; }
+.att-cap { width: 100%; min-height: 44px; margin-top: var(--s2); padding: var(--s2) var(--s3); resize: vertical; font-family: inherit; line-height: 1.35; border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); color: inherit; font-size: 16px; }
 /* A chat's browser under its page (Media, Files, Voice, Links, Pinned, Groups): tabs that scroll sideways, the open one
    underlined in the accent; Media a grid of three. */
 .browse { margin-top: var(--s6); }
@@ -879,9 +959,16 @@ body[data-call] .screen[data-player] { top: calc(48px + env(safe-area-inset-top)
 .screen[data-player][data-faded] > .top, .screen[data-player][data-faded] > .pbar { opacity: 0; pointer-events: none; }
 .screen[data-player][data-faded] { cursor: none; }
 @media (prefers-reduced-motion: reduce) { .screen[data-player] > .top, .screen[data-player] > .pbar { transition: none; } .pload { animation: none; opacity: 1; } .pwait .spin, .pskel .spin { animation: none; } }
-body[data-pip] > :not(#app), body[data-pip] #app > :not([data-player]), body[data-pip] .screen[data-player] > :not(.body), body[data-pip] .pstage > :not(.pvideo) { display: none !important; }
+body[data-pip] > :not(#app):not(.callscreen), body[data-pip] #app > :not([data-player]), body[data-pip] .screen[data-player] > :not(.body), body[data-pip] .pstage > :not(.pvideo) { display: none !important; }
 body[data-pip] .screen[data-player] { top: 0; }
 body[data-pip] #app { padding-top: 0; }
+/* The call in the small window: the picture (the far end's video, else the avatar) and the name; no state line, words or buttons. */
+body[data-pip] .callscreen { padding: var(--s2); }
+body[data-pip] .callscreen .callstate, body[data-pip] .callscreen .callwords, body[data-pip] .callscreen .callbox > .warn, body[data-pip] .callscreen .btns,
+body[data-pip] .callscreen .calloutputs, body[data-pip] .callscreen .callaway, body[data-pip] .callscreen .calltile { display: none !important; }
+body[data-pip] .callscreen .callbox { gap: var(--s1); }
+body[data-pip] .callscreen .callbox h2 { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+body[data-pip] .callscreen[data-video] .callbox { padding: var(--s1) var(--s2); background: rgba(0,0,0,.6); }
 /* A clip's frame (a market entry's, a profile post's): its first picture, a play mark; a tap plays it full screen. */
 .vtile { position: relative; display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9; height: auto; padding: 0; border: 0; overflow: hidden; background: #000; cursor: pointer; }
 .vtile .vt-frame { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
@@ -1076,3 +1163,7 @@ details.inforow[open] > summary > .ic { transform: rotate(90deg); }
 .streamchat { display: flex; gap: var(--s2); align-items: center; }
 .streamchat[hidden] { display: none; }
 .streamchat input { flex: 1; min-width: 0; min-height: 44px; }
+
+/* A quote of a photo: its thumbnail first, as the reply bar shows it. */
+.quote[data-quote-pic] { display: grid; grid-template-columns: 40px 1fr; column-gap: 8px; align-items: center; }
+.quote[data-quote-pic] .qthumb { grid-row: span 2; width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }

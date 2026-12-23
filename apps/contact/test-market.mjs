@@ -298,7 +298,7 @@ if (!existsSync(join(RELAY_DIR, 'server.mjs')) || !existsSync(join(RELAY_DIR, 'n
   ok(await failure(() => M.runOp(mk, 'deal.agent:refunded', { order: o.id, method: 'transfer', ref: 'x' })) === 'market_agent', 'agent cannot refund: through the watcher\'s market verb (deal.agent:…) too');
   await S_.runDeal(SW.D, 'refunded', { order: o.id, method: 'transfer', ref: 'SEPA back' }); await W.pump();
   ok(BW.D.view(o.id).refund.status === 'refunded', 'the operator marks it refunded');
-  ok([...S_.AGENT_MAY_NOT.keys()].join() === 'refund,refunded,set,paid,sign,claim,decline', 'the may-not list: refund, refunded, set, paid, sign, claim, decline');
+  ok([...S_.AGENT_MAY_NOT.keys()].join() === 'refund,refunded,set,paid,sign,claim,decline,withdraw', 'the may-not list: refund, refunded, set, paid, sign, claim, decline, withdraw');
   rmSync(wdir, { recursive: true, force: true });
 }
 // ================================================================ on a loopback relay

@@ -8,6 +8,9 @@
 //   const p = await peer({ stun, turn, gatherMs, policy })   one side of a pairing's transfer attempt; turn: { urls, username,
 //                               credential } (apps/contact/carrier.mjs turnServer) or null: werift takes the first turn: URI
 //                               (UDP, then TCP to the same server when UDP fails) and uses its candidate only when no direct pair answers;
+//                               when the list holds a turns: URI (TLS on 443, relay/turn.mjs) and TCP to the first URI's port
+//                               does not open within REACH_MS (a network that lets only web ports out), the turns: URI goes
+//                               first (turnFirst), its host as the TLS server name (SNI: nginx routes by it);
 //                               policy "relay" ("Always relay my media", SIGELO_ICE_POLICY=relay): werift's forceTurn (no host
 //                               or srflx candidate gathered, no check from one), no STUN, and what leaves holds relayed candidates
 //                               only, their raddr zeroed (werift puts the mapped public address there); without turn: relay_only
@@ -27,6 +30,7 @@
 // both Finished messages. Without those checks in place this module does not load (the error says why):
 // transfers then go over Tor only, as when sigelo-transfer is not installed.
 import { createSecretKey } from 'node:crypto';
+import net from 'node:net';
 import { harden, hardened, passed, werift, WERIFT } from './dtls-verify.mjs';
 
 export { WERIFT };
@@ -45,6 +49,30 @@ const fail = (check, why) => { throw Object.assign(new Error(`${check}: ${why}`)
 export const TURN_OK = hardened();
 export const iceServers = (stun, turn = null) => [...(stun.length ? [{ urls: stun.map((s) => `stun:${s}`) }] : []),
   ...(turn && TURN_OK ? [{ urls: [...turn.urls], username: turn.username, credential: turn.credential }] : [])];
+
+// werift uses one TURN URI, the first; the relay lists UDP 3478, TCP 3478, then TLS on 443. A TCP connect to the first
+// URI's host and port tells a network that lets 3478 out (keep the order: UDP, then werift's TCP fallback) from one
+// that lets only web ports out (TLS first). Asked only when the list holds a turns: URI: a relay without one costs nothing.
+export const REACH_MS = 1500;
+const uriOf = (u) => { const m = /^(turns?):([A-Za-z0-9.-]+)(?::(\d{1,5}))?(?:\?transport=(udp|tcp))?$/.exec(u); return m ? { scheme: m[1], host: m[2], port: Number(m[3] ?? (m[1] === 'turns' ? 5349 : 3478)) } : null; };
+/** TCP to host:port opens within ms → true, else false. */
+export const tcpReach = (host, port, ms = REACH_MS) => new Promise((resolve) => {
+  const s = net.connect({ host, port });
+  const done = (v) => { clearTimeout(t); s.destroy(); resolve(v); };
+  const t = setTimeout(() => done(false), ms);
+  s.once('connect', () => done(true));
+  s.once('error', () => done(false));
+});
+/** turn → the same, its turns: URI first when the first turn: URI's host and port do not answer TCP (reach); else as given. */
+export async function turnFirst(turn, reach = tcpReach) {
+  if (!turn || !Array.isArray(turn.urls)) return turn;
+  const tls = turn.urls.find((u) => uriOf(u)?.scheme === 'turns'), first = uriOf(turn.urls[0] ?? '');
+  if (!tls || !first || first.scheme === 'turns') return turn;
+  if (await reach(first.host, first.port).catch(() => false)) return turn;
+  return { ...turn, urls: [tls, ...turn.urls.filter((u) => u !== tls)] };
+}
+/** werift's TLS options for the TURN URI it takes (the first): the server name, sent as SNI and checked against the certificate. */
+export const turnTls = (turn) => { const u = uriOf(turn?.urls?.[0] ?? ''); return u?.scheme === 'turns' ? { servername: u.host } : undefined; };
 const noMdns = (sdp) => sdp.split(/\r?\n/).filter((l) => !/^a=candidate:.* [0-9a-f-]+\.local /i.test(l)).join('\r\n');
 
 // werift creates a cipher for every DTLS record from the raw key bytes, and Node prepares that key
@@ -97,8 +125,9 @@ export async function peer({ stun = [], turn = null, gatherMs = 3000, policy = '
   if (!hardened()) fail('dtls_unverified', 'werift\'s handshake checks are not in place');
   const relay = policy === 'relay';
   if (relay && !(turn && TURN_OK)) throw Object.assign(new Error(RELAY_ONLY), { check: 'relay_only' });
-  const pc = new RTCPeerConnection({ iceServers: iceServers(relay ? [] : stun, turn), iceStunGatherTimeout: Math.max(1, Math.ceil(gatherMs / 1000)),   // werift: seconds
-    ...(relay && { iceTransportPolicy: 'relay' }) });
+  const t = turn && TURN_OK ? await turnFirst(turn) : turn, tlsOpt = t && TURN_OK ? turnTls(t) : undefined;
+  const pc = new RTCPeerConnection({ iceServers: iceServers(relay ? [] : stun, t), iceStunGatherTimeout: Math.max(1, Math.ceil(gatherMs / 1000)),   // werift: seconds
+    ...(tlsOpt && { turnTlsOptions: tlsOpt }), ...(relay && { iceTransportPolicy: 'relay' }) });
   let dc = null, want = null, gotDc;
   const dcP = new Promise((r) => { gotDc = r; });
   pc.onDataChannel.subscribe((ch) => {

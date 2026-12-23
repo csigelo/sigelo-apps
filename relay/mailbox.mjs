@@ -531,7 +531,8 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
     const session = client && sessionOf(client);
     if (push !== null && session) push.ended(session.account, client);   // no unacknowledged wake for a session that ended
     if (push === null || !session || online(client.id)) return;
-    try { if (db.queuedAny(client.id, clock())) push.wake(session.account); } catch { /* the database closing */ }
+    // Only silent ones queued (push.mjs "Silent"): nothing to wake for.
+    try { if (db.queuedLoud(client.id, clock())) push.wake(session.account); } catch { /* the database closing */ }
   }
 
   // Before the database closes: no batch runs after it.

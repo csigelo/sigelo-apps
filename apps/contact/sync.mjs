@@ -19,6 +19,7 @@
 // Record = { k, t, by, del?, val }    at most RECORD_MAX bytes (JCS)
 //   k    contact/<original DID> | group/<id> | agent/<i> | setting/<name> | read/<original DID>[/<topic>] | tag/<original DID> | storage/…
 //        | topic/<original DID>/<topic> | archive/<original DID>[/<topic>] | block/<original DID>
+//        | pin/<chat> | pins/<chat>   (chat: <original DID>[/<topic>], or group/<gid>)
 //   t    unix seconds of the edit; by: the editing device's DID; del: true, a deletion (val null), kept TOMBSTONE_S
 //   val  contact: { name, kind, tier, presence, did, words, ours, kin, relay, paired } (a device's edit: name and tier only)
 //        group: { name, kind: 1 | 2, members, admins, home? }   agent: { name, did, n, j, tier, placed }
@@ -34,6 +35,14 @@
 //        blocked). The seat's carrier drops what a blocked contact sends, so no standby ever gets it; the record only tells a
 //        standby's page to show "Blocked". An older device refuses the key, so the seat sends it only to a device whose sync
 //        or state-ask said blocks: 1 (blocksOnly, as topicsOnly).
+//   pins (any device edits them, as read marks and tags; this person's own, never told to the other side)
+//        pin/<chat>: { at } (the chat pinned to the top of the Chats list since at; gone: not pinned; the chat with yourself,
+//        Saved messages, is pin/<own original DID>)   pins/<chat>: { msgs: [{ h, by, at }] } (a contact's chat or a topic:
+//        its pinned messages in pin order, each as storage.mjs descOf names it, at most PINS_MAX) or { mids: [mid] } (a group's
+//        chat, group/<gid>: its messages by their mid). An older device refuses these keys (readKey), so the seat sends them only
+//        to a device whose sync or state-ask said pins: 1 (pinsOnly, as topicsOnly); the other way, a device sends its own pin
+//        edits only to a seat whose sync said pins: 1 (forwardFor, ackFor; store.seat_pins), an older seat refusing the whole
+//        sync for one such key: until then they wait, pending, and its read marks and names go without them.
 //   market (the seat's alone, like agent and group; its own files: foldSection below)
 //        market/seller: the setup less its keys { name, country, vat_id?, currency, hours, lang, monero, stripe_link?, coin?,
 //        bank?, address?, contact?, visibility? }   market/entry/<id>: a catalog entry as catalog.mjs checks it (asset hashes as
@@ -66,7 +75,7 @@ import { seatOnly } from './mirror.mjs';
 export const RECORDS_V = 'sigelo-records/1';
 export const RECORD_MAX = 4 * 1024, SYNC_MAX = 64 * 1024, STATE_INLINE_MAX = 192 * 1024, STATE_PLAIN_MAX = 16 * 1024 * 1024;
 export const TOMBSTONE_S = 90 * 86400, SKEW = 300;
-export const KINDS = Object.freeze(['contact', 'group', 'agent', 'setting', 'read', 'tag', 'market', 'storage', 'topic', 'archive', 'block']);
+export const KINDS = Object.freeze(['contact', 'group', 'agent', 'setting', 'read', 'tag', 'market', 'storage', 'topic', 'archive', 'block', 'pin', 'pins']);
 // Topics (design/topics.md §2): a topic's key, a read mark's or an archive mark's subject (General: the DID alone).
 const TOPIC_KEY = /^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{8,128}\/[a-z2-7]{6}$/, CHAT_KEY = /^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{8,128}(\/[a-z2-7]{6})?$/;
 export const TOPIC_FIELDS = Object.freeze(['name', 'icon', 'by', 'at', 'state', 'keep']), TOPIC_STATES = Object.freeze(['open', 'closed', 'deleted']);
@@ -78,8 +87,20 @@ export const knowsTopics = (store, did) => store?.topics?.[did] === 1;
 export const blocksOnly = (k) => typeof k === 'string' && k.startsWith('block/');
 /** Whether the seat's store says device did knows blocks (its sync or state-ask said blocks: 1). */
 export const knowsBlocks = (store, did) => store?.blocks?.[did] === 1;
+/** Whether a record key is one only a device that knows pins takes (pin/…, pins/…). */
+export const pinsOnly = (k) => typeof k === 'string' && (k.startsWith('pin/') || k.startsWith('pins/'));
+/** Whether the seat's store says device did knows pins (its sync or state-ask said pins: 1). */
+export const knowsPins = (store, did) => store?.pins?.[did] === 1;
 const forDevice = (records, store, did) => (did === undefined ? records
-  : records.filter((r) => (knowsTopics(store, did) || !topicsOnly(r.k)) && (knowsBlocks(store, did) || !blocksOnly(r.k))));
+  : records.filter((r) => (knowsTopics(store, did) || !topicsOnly(r.k)) && (knowsBlocks(store, did) || !blocksOnly(r.k)) && (knowsPins(store, did) || !pinsOnly(r.k))));
+// Pins: a chat's subject (a contact's chat key, or group/<gid>), at most PINS_MAX messages pinned in one chat.
+export const PINS_MAX = 50;
+const PIN_ID = (id) => CHAT_KEY.test(id) || /^group\/[A-Za-z0-9_.-]{1,128}$/.test(id);
+const MID = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** A page's chat id (a chat key: did or did#topic; a group's gid) → its pin record's subject (did[/topic] | group/<gid>). */
+export const pinSubject = (chat) => (String(chat).startsWith('did:') ? String(chat).replace('#', '/') : `group/${chat}`);
+/** A pin record's subject → the page's chat id. */
+export const pinChat = (id) => (id.startsWith('group/') ? id.slice(6) : id.replace('/', '#'));
 // A storage record (design/storage.md): its forms and fields.
 const STORAGE_ID = /^(rules|chat\/did:sigelo:z[1-9A-HJ-NP-Za-km-z]{8,128}|group\/[0-9a-f]{32}|free\/[0-9a-f]{12})$/;
 export const STORAGE_RULES = Object.freeze(['days', 'cap']), STORAGE_CHAT = Object.freeze(['keep', 'days', 'both']), STORAGE_FREE = Object.freeze(['chat', 'group', 'upto', 'msgs', 'only', 'own', 'at', 'done']), STORAGE_GROUP = Object.freeze(['keep', 'days']);
@@ -114,6 +135,8 @@ const FIELDS = Object.freeze({
   topic: TOPIC_FIELDS,
   archive: ['at'],
   block: ['at'],
+  pin: ['at'],
+  pins: ['msgs', 'mids'],
 });
 
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -161,8 +184,8 @@ export function readKey(k) {
   if (typeof k !== 'string' || k.length > 200) fail('sync_record', 'k: a record key');
   const at = k.indexOf('/'), kind = k.slice(0, at), id = k.slice(at + 1);
   if (at < 1 || !KINDS.includes(kind)) fail('sync_record', `k ${JSON.stringify(k)}: ${KINDS.map((x) => `${x}/…`).join(', ')}`);
-  const good = kind === 'group' ? GROUP_ID.test(id) : kind === 'agent' ? /^(0|[1-9]\d{0,8})$/.test(id) : kind === 'setting' ? SETTINGS.includes(id) : kind === 'market' ? MARKET_ID.test(id) : kind === 'storage' ? STORAGE_ID.test(id) : kind === 'topic' ? TOPIC_KEY.test(id) : kind === 'read' || kind === 'archive' ? CHAT_KEY.test(id) : DID.test(id);
-  if (!good) fail('sync_record', `k ${JSON.stringify(k)}: ${kind === 'setting' ? `a setting of ${SETTINGS.join(', ')}` : kind === 'agent' ? 'agent/<worker index>' : kind === 'group' ? 'group/<id>' : kind === 'market' ? 'market/seller, market/entry/<id>, market/hide/<did>[/<entry>], market/dismiss/<did>/<entry>/<rev>' : kind === 'storage' ? 'storage/rules, storage/chat/<DID>, storage/free/<12 hex>' : kind === 'topic' ? 'topic/<original DID>/<topic id>' : kind === 'read' || kind === 'archive' ? `${kind}/<original DID>[/<topic id>]` : `${kind}/<original DID>`}`);
+  const good = kind === 'group' ? GROUP_ID.test(id) : kind === 'agent' ? /^(0|[1-9]\d{0,8})$/.test(id) : kind === 'setting' ? SETTINGS.includes(id) : kind === 'market' ? MARKET_ID.test(id) : kind === 'storage' ? STORAGE_ID.test(id) : kind === 'topic' ? TOPIC_KEY.test(id) : kind === 'read' || kind === 'archive' ? CHAT_KEY.test(id) : kind === 'pin' || kind === 'pins' ? PIN_ID(id) : DID.test(id);
+  if (!good) fail('sync_record', `k ${JSON.stringify(k)}: ${kind === 'setting' ? `a setting of ${SETTINGS.join(', ')}` : kind === 'agent' ? 'agent/<worker index>' : kind === 'group' ? 'group/<id>' : kind === 'market' ? 'market/seller, market/entry/<id>, market/hide/<did>[/<entry>], market/dismiss/<did>/<entry>/<rev>' : kind === 'storage' ? 'storage/rules, storage/chat/<DID>, storage/free/<12 hex>' : kind === 'topic' ? 'topic/<original DID>/<topic id>' : kind === 'read' || kind === 'archive' ? `${kind}/<original DID>[/<topic id>]` : kind === 'pin' || kind === 'pins' ? `${kind}/<original DID>[/<topic id>] or ${kind}/group/<id>` : `${kind}/<original DID>`}`);
   return { kind, id };
 }
 
@@ -227,7 +250,14 @@ function checkVal(kind, val, k) {
     if (!int(val.at)) fail('sync_record', `${k}: at, unix seconds`);
     if (!TOPIC_STATES.includes(val.state)) fail('sync_record', `${k}: state, ${TOPIC_STATES.join(', ')}`);
     if (val.keep !== undefined && val.keep !== true) fail('sync_record', `${k}: keep, true or absent`);
-  } else if ((kind === 'archive' || kind === 'block') && !int(val.at)) fail('sync_record', `${k}: at, unix seconds`);
+  } else if ((kind === 'archive' || kind === 'block' || kind === 'pin') && !int(val.at)) fail('sync_record', `${k}: at, unix seconds`);
+  else if (kind === 'pins') {
+    const group = k.startsWith('pins/group/'), list = group ? val.mids : val.msgs;
+    if ((group ? val.msgs : val.mids) !== undefined || !Array.isArray(list) || list.length < 1 || list.length > PINS_MAX) fail('sync_record', `${k}: ${group ? 'mids' : 'msgs'}, 1 to ${PINS_MAX} messages`);
+    const good = group ? list.every((m) => typeof m === 'string' && MID.test(m))
+      : list.every((d) => isObject(d) && Object.keys(d).every((x) => ['h', 'by', 'at'].includes(x)) && typeof d.h === 'string' && /^[0-9a-f]{16}$/.test(d.h) && (d.by === 's' || d.by === 'r') && int(d.at));
+    if (!good || new Set(list.map((x) => canonicalize(x))).size !== list.length) fail('sync_record', `${k}: ${group ? 'mids: message ids' : 'msgs: { h, by, at } each'}, each once`);
+  }
 }
 
 /**
@@ -323,16 +353,19 @@ export function edit(store, k, val, { by, now, order = [] }) {
  * The syncs a device sends: its pending records (those still its own edits), in messages of at most
  * SYNC_MAX bytes, each with the next seq. Re-sends what was sent and not acked yet. → [message].
  */
-export function outgoing(store, { by, topics = false, blocks = false }) {
+export function outgoing(store, { by, topics = false, blocks = false, pins = false }) {
   const recs = [];
   for (const k of Object.keys(store.pending).sort()) {
     const r = store.records[k];
     if (!r || r.by !== by || seatOnly(k)) { delete store.pending[k]; continue; }   // a newer edit from elsewhere stands (or the seat's alone): nothing to send
+    // A pin record only to a seat that said pins: 1 (seat_pins): an older seat refuses the whole sync for one key it does
+    // not know (read marks and names with it). It waits, pending, until the seat says it.
+    if (pinsOnly(k) && store.seat_pins !== 1) continue;
     recs.push(wire(r));
   }
   // topics: this device knows topics (its app), said in every sync: the seat sends it the topics' records from then on.
-  // blocks: the same for the block records.
-  const msgs = chunk(recs).map((records) => ({ v: DEVICE_V, typ: 'sync', seq: ++store.seq, ack: store.peer, records, ...(topics && { topics: 1 }), ...(blocks && { blocks: 1 }) }));
+  // blocks: the same for the block records; pins for the pin records.
+  const msgs = chunk(recs).map((records) => ({ v: DEVICE_V, typ: 'sync', seq: ++store.seq, ack: store.peer, records, ...(topics && { topics: 1 }), ...(blocks && { blocks: 1 }), ...(pins && { pins: 1 }) }));
   for (const m of msgs) for (const r of m.records) store.pending[r.k] = m.seq;
   return msgs;
 }
@@ -371,6 +404,8 @@ export function takeSync(store, m, { order = [], now }) {
   const won = merge(store, m.records, { order, now });
   if (m.ack > store.ack) store.ack = Math.min(m.ack, store.seq);
   for (const [k, q] of Object.entries(store.pending)) if (q > 0 && q <= store.ack) delete store.pending[k];
+  // pins: 1, the seat takes pin records (forwardFor, ackFor say it): this device's pins go from now on.
+  if (m.pins === 1) store.seat_pins = 1;
   let gap = null;
   if (m.records.length && m.seq > store.peer + 1) gap = store.peer;
   if (m.seq > store.peer) store.peer = m.seq;
@@ -411,6 +446,8 @@ function noteTopics(store, m, from) {
   if (m?.topics === 1 && typeof from === 'string' && store.topics?.[from] !== 1) (store.topics = isObject(store.topics) ? store.topics : {})[from] = 1;
   // blocks: 1, the same for the block records (blocksOnly), kept as blocks: { did: 1 }.
   if (m?.blocks === 1 && typeof from === 'string' && store.blocks?.[from] !== 1) (store.blocks = isObject(store.blocks) ? store.blocks : {})[from] = 1;
+  // pins: 1, the same for the pin records (pinsOnly), kept as pins: { did: 1 }.
+  if (m?.pins === 1 && typeof from === 'string' && store.pins?.[from] !== 1) (store.pins = isObject(store.pins) ? store.pins : {})[from] = 1;
 }
 /** The seat takes a state-ask from device `from`: its since, and its word on topics noted. → since. */
 export function seatAsk(store, m, { from }) {
@@ -432,7 +469,7 @@ export function deviceEdit(store, k, val, o) {
  * tags: { did: [..] | null }, reads: { did: upto }, settings: { name: value | null }, storage: { k: val | null } }.
  */
 export function writeBack(won, { self }) {
-  const out = { contacts: [], tags: {}, reads: {}, settings: {}, storage: {} };
+  const out = { contacts: [], tags: {}, reads: {}, settings: {}, storage: {}, pinned: {}, pins: {} };
   for (const r of won) {
     if (!isObject(r) || r.by === self || seatOnly(r.k)) continue;
     let kind, id;
@@ -445,6 +482,9 @@ export function writeBack(won, { self }) {
     else if (kind === 'setting') out.settings[id] = v ? v.value : null;
     // A chat's consent (both) is the seat's to say: a standby's copy of it is never taken.
     else if (kind === 'storage') out.storage[r.k] = v && r.k.startsWith('storage/chat/') ? Object.fromEntries(Object.entries(v).filter(([f]) => f !== 'both')) : v;
+    // Pins: under the page's chat id (did, did#id, a gid); null: unpinned, or no message pinned there any more.
+    else if (kind === 'pin') out.pinned[pinChat(id)] = v && int(v.at) ? v.at : null;
+    else if (kind === 'pins') out.pins[pinChat(id)] = v ? (v.mids ?? v.msgs).slice() : null;
   }
   return out;
 }
@@ -526,9 +566,10 @@ export function forward(store, changed) {
 }
 /** One forwarded part as device `did` gets it: with its ack (the highest seq of its the seat took); the topics' records only
  *  to a device that knows topics (a part with none left still goes, empty: its seq leaves no gap). */
-export const forwardFor = (store, part, did) => ({ v: DEVICE_V, typ: 'sync', seq: part.seq, ack: store.peers[did] ?? 0, records: forDevice(part.records, store, did) });
+//  pins: 1 says this seat takes pin records (a device sends its own only to a seat that said so: outgoing).
+export const forwardFor = (store, part, did) => ({ v: DEVICE_V, typ: 'sync', seq: part.seq, ack: store.peers[did] ?? 0, records: forDevice(part.records, store, did), pins: 1 });
 /** An ack alone for device `did` (no records: seq stays the seat's current). */
-export const ackFor = (store, did) => ({ v: DEVICE_V, typ: 'sync', seq: store.seq, ack: store.peers[did] ?? 0, records: [] });
+export const ackFor = (store, did) => ({ v: DEVICE_V, typ: 'sync', seq: store.seq, ack: store.peers[did] ?? 0, records: [], pins: 1 });
 
 // ---------------------------------------------------------------- state
 
@@ -538,7 +579,7 @@ export function readStateAsk(m) {
   return m.since;
 }
 /** A state-ask (topics: this device knows topics, said to the seat). */
-export const stateAsk = (since, { topics = false, blocks = false } = {}) => ({ v: DEVICE_V, typ: 'state-ask', since, ...(topics && { topics: 1 }), ...(blocks && { blocks: 1 }) });
+export const stateAsk = (since, { topics = false, blocks = false, pins = false } = {}) => ({ v: DEVICE_V, typ: 'state-ask', since, ...(topics && { topics: 1 }), ...(blocks && { blocks: 1 }), ...(pins && { pins: 1 }) });
 
 /** The state body since seq `since` (0: every record, deletions too): { seq, since, records }, records in key order; did: the
  *  device it goes to (the topics' records only to one that knows topics; absent: all). */
@@ -623,7 +664,7 @@ const TIERS = new Set(['own', 'friend', 'quiet']);
  *   roster    the keeper's workers { i: { name, did, n, placed, revoked? } }, keeper j; tiers: original DID → tier
  *   groups    [{ gid, name, v?, home?, members: [{ did, role }] }] (group.mjs and group2.mjs list())
  */
-export function project({ contacts = [], data = {}, roster = {}, j = null, groups = [], skip = [] } = {}) {
+export function project({ contacts = [], data = {}, roster = {}, j = null, groups = [], skip = [], self = null } = {}) {
   const out = new Map(), put = (k, val) => { try { readKey(k); checkVal(readKey(k).kind, val, k); out.set(k, val); } catch {} };
   const kinds = isObject(data.kind) ? data.kind : {}, tiers = new Map();
   for (const c of contacts) {
@@ -654,6 +695,14 @@ export function project({ contacts = [], data = {}, roster = {}, j = null, group
   }
   for (const [key, at] of Object.entries(isObject(data.archived) ? data.archived : {})) { const [d, t] = key.split('#'); if (tiers.has(d) && int(at)) put(t ? `archive/${d}/${t}` : `archive/${d}`, { at }); }
   for (const [d, tags] of Object.entries(isObject(data.tags) ? data.tags : {})) if (tiers.has(d) && Array.isArray(tags) && tags.length) put(`tag/${d}`, { tags });
+  // Pins (data.pinned: chat id → when pinned; data.pins: chat id → its pinned messages): a contact's chat, a group's, and the
+  // chat with yourself (self: the operator's original DID, Saved messages).
+  const pinOk = (chat) => { const d = String(chat).split('#')[0]; return !String(chat).startsWith('did:') || tiers.has(d) || (self !== null && d === self && !String(chat).includes('#')); };
+  for (const [chat, at] of Object.entries(isObject(data.pinned) ? data.pinned : {})) if (pinOk(chat) && int(at)) put(`pin/${pinSubject(chat)}`, { at });
+  for (const [chat, list] of Object.entries(isObject(data.pins) ? data.pins : {})) {
+    if (!pinOk(chat) || !Array.isArray(list) || !list.length) continue;
+    put(`pins/${pinSubject(chat)}`, String(chat).startsWith('did:') ? { msgs: list.slice(-PINS_MAX).map((d) => ({ h: d.h, by: d.by, at: d.at })) } : { mids: list.slice(-PINS_MAX) });
+  }
   // Storage (design/storage.md): the rules, each chat's and group's exception, a chat's consent, the frees of the last FREE_KEEP_S.
   const sto = isObject(data.storage) ? data.storage : {}, both = isObject(data.both) ? data.both : {};
   if (isObject(sto.rules) && (sto.rules.days || sto.rules.cap)) put('storage/rules', { days: sto.rules.days ?? 0, cap: sto.rules.cap ?? 0 });

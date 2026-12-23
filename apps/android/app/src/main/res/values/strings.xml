@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">Sigelo</string>
     <string name="unlock_identity">Unlock the identity this phone holds</string>
+    <string name="lock_after_call">Sigelo is locked. It asks your screen lock once the call ends.</string>
     <string name="notify_channel">Messages and payment requests (on screen)</string>
     <string name="notify_public">New message</string>
     <string name="stay_channel">Connection</string>

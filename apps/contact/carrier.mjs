@@ -46,7 +46,7 @@
 //                                            (agents running by it, 0 when off), busy_peer (they take busy marks), host_peer (they
 //                                            take a hosted agent's settings), hosted_peer (they run a host: their receipts said
 //                                            hosted: true, or a busy mark came), fold_peer (their app folds a hosted agent's
-//                                            progress lines: their receipts said fold: true), steps_peer (that app reads progress step records: steps: 1), caption_peer (they take captions: caption: 1), xfer_peer (they take sigelo-transfer/1), topic_peer (their app
+//                                            progress lines: their receipts said fold: true), steps_peer (that app reads progress step records: steps: 1), silent_peer (their reader opens silent envelopes: silent: 1), caption_peer (they take captions: caption: 1), album_peer (they show albums: album: 1), xfer_peer (they take sigelo-transfer/1), topic_peer (their app
 //                                            knows topics: their receipts said topics: 1), seen_topics ({id: n}: their newest
 //                                            receipt per topic, topics.mjs), busy_topics ({id: n}: their topics' busy marks on), tier
 //                                            (store.mjs: own, friend, quiet) and tier_by, prekeys: its
@@ -336,6 +336,14 @@
 //     Every receipt also says caption: 1: this side takes a caption on a photo's preview and a file's manifest (photo.mjs,
 //     transfer.mjs), kept as caption_peer (contacts()), never cleared; to a contact without it the page sends the caption
 //     as a text replying to the picture or the file instead.
+//     And album: 1: this side shows photos and videos sent together as one album (photo.mjs album, transfer.mjs), kept as
+//     album_peer (contacts()), never cleared; to a contact without it they go with no album id, each its own bubble there.
+//     And silent: 1: this side opens silent envelopes (below), kept as silent_peer (contacts()) from the latest receipt.
+//   - Silent envelopes (envelope.mjs SILENT, the kind byte 0x40): a message that is nothing to read, its label in SILENT_LABELS
+//     (a seen receipt, a busy mark, a hosted agent's progress line and its settings; a topic's suffix counts as its base),
+//     goes flagged to a contact whose latest receipt said silent: 1. The relay stores and delivers it as any other and wakes
+//     no phone for it (relay/push.mjs kindOf 'silent'); the app reads it with the next fetch a real message or a poll brings.
+//     A relay before this wakes as for any other kind; a contact without silent: 1 gets it unflagged (its reader refuses 0x40).
 //   - Topics (topics.mjs): a chat message's label may end in #<id>, its topic. Split off at receipt (topicOf): the inbox
 //     item's label is the base, its `topic` the id; the signed body keeps the label as sent. Only a label that takes one
 //     (free text, the chat's media and prompts) is split, so a suffix never routes a control body past these checks.
@@ -489,6 +497,9 @@ export const UNLOGGED = /^sigelo-(identity|enrol|device|link|transfer|busy|hando
 // LINKS_MAX, the oldest go) for link.mjs handle(), which takeLinks() them; sent only by link.mjs
 // (send's internal: LINK_SEND), so a caller's label (an MCP client's, a model's) cannot forge one.
 export const LINK_LABEL = 'sigelo-link/1', LINK_SEND = Symbol('sigelo-link send');
+// Tasks between agents (task.mjs, sigelo-task/0): sent only by the task handler (send's internal: TASK_SEND), so a caller's
+// label (an MCP client's, a model's) cannot move a task past its rules.
+export const TASK_LABEL = 'sigelo-task/0', TASK_SEND = Symbol('sigelo-task send');
 const LINKS_MAX = 64;
 // Groups (group.mjs, sigelo-group/1): the same, kept apart in st.groups (at most GROUPS_MAX) for
 // group.mjs handle(), which checks the sender's inner signature and the roster; sent only with GROUP_SEND.
@@ -514,9 +525,9 @@ const HANDOVERS_MAX = 8, HANDOVERS_PER = 2;
 // (a seat that moved): held HELD_S, at most HELD_MAX, for retryHeld once that copy's state is here (handover).
 const MIRROR_QUEUE = 2000, HELD_MAX = 256, HELD_S = 7 * 86400;
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
-// What a standby's chat shows: messages, replies, files (metadata), photos, voice, statements, a hosted agent's prompts.
+// What a standby's chat shows: messages, replies, files (metadata), photos, voice, statements, a hosted agent's prompts and task cards.
 // Never pictures, a hosted agent's settings, nor the carrier's or the verbs' own labels.
-const MIRRORED = /^(?!sigelo-)|^sigelo-(file|photo|voice|statement|approval|question)\/0$/;
+const MIRRORED = /^(?!sigelo-)|^sigelo-(file|photo|voice|statement|approval|question|task-card)\/0$/;
 // Delete for both and Get again lines (storage.mjs; design/storage.md §3): passed on only as the page files them (mirrorItems),
 // never as they come or go here: the page writes a line only for a step it took (consent on, a message matched, a first ask),
 // so a standby shows the seat's lines, no more.
@@ -551,6 +562,14 @@ export const CALL_LABEL = 'sigelo-call/0', CALL_SEND = Symbol('sigelo-call send'
 const CALLS_MAX = 64;
 // Seen receipts (the header's): sent only with SEEN_SEND, never an inbox message.
 export const SEEN_LABEL = 'sigelo-seen/0', SEEN_SEND = Symbol('sigelo-seen send');
+// The host's and its app's own labels (apps/agent/sigelo-agent-host.ts, page.mjs): settings, the Session card, the login, an
+// inline query, approval and question cards, task cards, topic cards, progress lines. The app trusts them from its own agent's
+// DID, so they are sent only with HOST_SEND (the host's watch, the page's routes): never by hand (send --label, a model's tool,
+// a hosted session's queued send), so nothing can draw an approval card, a sign-in link or settings in the host's voice.
+export const HOST_SEND = Symbol('sigelo-host send');
+const HOST_OWNED = ['sigelo-host-', 'sigelo-approval/', 'sigelo-question/', 'sigelo-task-card/', 'sigelo-topic/', 'sigelo-inline/'];
+/** A label (its topic suffix "#<id>" aside) that only the host and its app send. */
+export const hostOwned = (label) => { const l = String(label).replace(/#.*$/s, ''); return l === 'progress' || HOST_OWNED.some((x) => l.startsWith(x)); };
 // UnifiedPush (apps/agent/UI-API.md "Push", relay/push.mjs): a phone app's endpoint and keys, registered with this agent's own
 // relay over its session (setPush), where GET /challenge says the relay takes them.
 export const HOME_TOPIC = '$sigelo/home', HOME_V = 'sigelo-home/0', HOME_ROW = /^g\/[0-9a-f]{32}$/;
@@ -559,6 +578,11 @@ export const PUSH_TOPIC = '$sigelo/push', PUSH_V = 'sigelo-push/0';
 export const TURN_TOPIC = '$sigelo/turn', TURN_V = 'sigelo-turn/0', TURN_WAIT_MS = 5000, TURN_KEEP_S = 600;
 // Busy marks (the header's): sent only with BUSY_SEND, never an inbox message; one is good for BUSY_TTL_S seconds.
 export const BUSY_LABEL = 'sigelo-busy/0', BUSY_SEND = Symbol('sigelo-busy send'), BUSY_TTL_S = 45;
+// Silent envelopes (the header's): the labels whose messages wake no phone. Not a task card, an approval or a question: those
+// are for the reader to act on, and wake as messages.
+export const SILENT_LABELS = new Set([SEEN_LABEL, BUSY_LABEL, 'progress', 'sigelo-host-caps/0']);
+/** Does a message with this label go silent (to a contact that opens silent envelopes)? A topic's suffix counts as its base. */
+export const silentLabel = (label) => typeof label === 'string' && SILENT_LABELS.has(topicOf(label).label);
 // Names (0.1.17: "the system allocated some random text" for a new contact). Once paired, each side tells the other its
 // display name (selfName) in a seen receipt {seen: 0, name}: an existing message older clients take as a receipt and
 // whose extra member they ignore (no new label, no new typ). The receiver files the contact under it only while the
@@ -1609,7 +1633,7 @@ export class Carrier {
     try { k = this.#selfKind(); } catch {}
     if (k !== 'agent' && k !== 'desk') k = null;
     if (n === null && k === null) return;
-    this.#entry(st, did).outbox.push({ id: randomId(), label: SEEN_LABEL, content: { seen: 0, ...(n !== null && { name: n }), ...(k !== null && { kind: k }), busy: true, host: true, xfer: 1, caption: 1, ...(this.#selfTopics && { topics: 1 }) } });
+    this.#entry(st, did).outbox.push({ id: randomId(), label: SEEN_LABEL, content: { seen: 0, ...(n !== null && { name: n }), ...(k !== null && { kind: k }), busy: true, host: true, xfer: 1, caption: 1, album: 1, silent: 1, ...(this.#selfTopics && { topics: 1 }) } });
   }
 
   #note(st, now, ev) {
@@ -1996,6 +2020,10 @@ export class Carrier {
       if (r.body.content?.topics === 1) this.#entry(st, c.did).topic_peer = true;
       // caption: 1: they take a caption on a photo's preview and a file's manifest (photo.mjs, transfer.mjs); never cleared.
       if (r.body.content?.caption === 1) this.#entry(st, c.did).caption_peer = true;
+      // album: 1: their app shows photos sent together as one album (photo.mjs album); never cleared.
+      if (r.body.content?.album === 1) this.#entry(st, c.did).album_peer = true;
+      // silent: 1: their reader opens silent envelopes (the header's). From the latest receipt: a seat moved to an older app refuses them.
+      { const e = this.#entry(st, c.did); if (r.body.content?.silent === 1) e.silent_peer = true; else delete e.silent_peer; }
       const tp = r.body.content?.topic;
       // Its kind (the header's "Kinds"): agent or desk kept; person, or anything else, says nothing.
       const said = r.body.content?.kind;
@@ -2735,7 +2763,7 @@ export class Carrier {
       while (e.outbox.length > 0) {
         const item = e.outbox[0];
         try {
-          const m = send(s, { label: item.label, content: item.spool ? this.#spooled(item.id) : item.content }, now);
+          const m = send(s, { label: item.label, content: item.spool ? this.#spooled(item.id) : item.content, silent: e.silent_peer === true && silentLabel(item.label) }, now);
           e.outbox.shift();
           if (e.waiting === noReader(c.name)) e.waiting = null;
           this.#persist(st, s);
@@ -4018,8 +4046,8 @@ export class Carrier {
             // Presence (the header's): what this contact sees of mine, and theirs as read now (null: not known).
             presence: store.presenceOf(c, now), blocked: store.blockedOf(c), blocked_at: store.blockedOf(c) ? c.blocked : null, online: st.presence?.[c.did]?.online ?? null, online_since: st.presence?.[c.did]?.since ?? null, last_seen: st.presence?.[c.did]?.last_seen ?? null,
             seen_upto: e?.seen_upto ?? null, seen_peer: e?.seen_peer === true,
-            busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, hosted_peer: e?.hosted_peer === true, fold_peer: e?.fold_peer === true, steps_peer: e?.steps_peer === true, xfer_peer: e?.xfer_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
-            kind_peer: e?.kind_peer ?? null, topic_peer: e?.topic_peer === true, caption_peer: e?.caption_peer === true, seen_topics: { ...(e?.seen_topics ?? {}) },
+            busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, hosted_peer: e?.hosted_peer === true, fold_peer: e?.fold_peer === true, steps_peer: e?.steps_peer === true, silent_peer: e?.silent_peer === true, xfer_peer: e?.xfer_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
+            kind_peer: e?.kind_peer ?? null, topic_peer: e?.topic_peer === true, caption_peer: e?.caption_peer === true, album_peer: e?.album_peer === true, seen_topics: { ...(e?.seen_topics ?? {}) },
             busy_topics: Object.fromEntries(Object.entries(e?.busy_topics ?? {}).filter(([, b]) => b.until > now).map(([k, b]) => [k, b.n])) };
         }),
         invites: Object.values(s.invites).filter((p) => p.exp > now).map((p) => ({ name: p.name, exp: p.exp, relay: p.relay,
@@ -4058,7 +4086,7 @@ export class Carrier {
   async seen(to, upto, { local = false, hosted = false, fold = false, steps = false, topics = false, topic = null } = {}) {
     if (!Number.isSafeInteger(upto) || upto < 0) fail('body', 'upto: unix seconds, 0 for none yet');
     if (topic !== null && (typeof topic !== 'string' || !TOPIC_ID.test(topic))) fail('body', 'topic: 6 characters of a-z2-7, or null for General');
-    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1, caption: 1, ...(hosted === true && { hosted: true }), ...(fold === true && { fold: true }), ...(fold === true && steps === true && { steps: 1 }), ...(topics === true && { topics: 1 }), ...(topic !== null && { topic }) },
+    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1, caption: 1, album: 1, silent: 1, ...(hosted === true && { hosted: true }), ...(fold === true && { fold: true }), ...(fold === true && steps === true && { steps: 1 }), ...(topics === true && { topics: 1 }), ...(topic !== null && { topic }) },
       { label: SEEN_LABEL, local, internal: SEEN_SEND });
   }
   // This side's app knows topics (topics.mjs): the name's receipt at a pairing says topics: 1 too (the page sets it).
@@ -4125,6 +4153,7 @@ export class Carrier {
     if (typeof label !== 'string') fail('body', 'label must be a string');
     if (label === LABEL_PREKEYS || label === OPERATOR_LABEL) fail('body', `the label ${JSON.stringify(label)} is the carrier's own`);
     if (label.startsWith('sigelo-link/') && internal !== LINK_SEND) fail('body', `the label ${JSON.stringify(label)} is the link handler's own (sigelo-agent link)`);
+    if (label.startsWith('sigelo-task/') && internal !== TASK_SEND) fail('body', `the label ${JSON.stringify(label)} is the task handler's own (sigelo-agent task)`);
     if (label.startsWith('sigelo-group/') && internal !== GROUP_SEND) fail('body', `the label ${JSON.stringify(label)} is the group handler's own (sigelo-agent group send)`);
     if (label.startsWith('sigelo-transfer/') && internal !== TRANSFER_SEND) fail('body', `the label ${JSON.stringify(label)} is the transfer engine's own (sigelo-agent transfer)`);
     if (label.startsWith('sigelo-call/') && internal !== CALL_SEND) fail('body', `the label ${JSON.stringify(label)} is the calls' own (the page's call screen)`);
@@ -4132,6 +4161,7 @@ export class Carrier {
     if (label.startsWith('sigelo-feedback') && internal !== TRUST_SEND) fail('body', `the label ${JSON.stringify(label)} is the trust score's own (the market)`);
     if (label.startsWith('sigelo-busy/') && internal !== BUSY_SEND) fail('body', `the label ${JSON.stringify(label)} is the busy marks' own`);
     if (label.startsWith('sigelo-device/') && internal !== DEVICE_SEND) fail('body', `the label ${JSON.stringify(label)} is the device verbs' own (sigelo-agent device)`);
+    if (hostOwned(label) && internal !== HOST_SEND) fail('body', `the label ${JSON.stringify(label)} is the host's and its app's own (sigelo-agent host, the app's agent cards and settings)`);
     if (label.startsWith('sigelo-handover/') && internal !== HANDOVER_SEND) fail('body', `the label ${JSON.stringify(label)} is the handover's own (Retire in the app, sigelo-agent enrol --retire)`);
     if (!Array.isArray(contents) || contents.length === 0) fail('body', 'at least one message');
     for (const content of contents) {
@@ -4565,8 +4595,11 @@ export class Carrier {
   #mirrorKeep(st, m) {
     const to = st.mirror?.to;
     if (!to?.length) return false;
-    const it = m.item !== undefined ? m.item : itemOf(m);
+    let it = m.item !== undefined ? m.item : itemOf(m);
     if (!it || to.includes(it.contact) || !(MIRRORED.test(it.label) || (m.item !== undefined && MIRROR_FILED.test(it.label)))) return false;
+    // A photo's preview goes without its album id (as a file's Item carries none): a standby of an app before albums checks
+    // the preview's members exactly and showed the whole preview as text. Its caption stays (every standby takes it).
+    if (it.label.replace(/#[a-z2-7]{6}$/, '') === PHOTO_LABEL && isObject(it.content) && Object.hasOwn(it.content, 'album')) { const { album: _a, ...c } = it.content; it = { ...it, content: c }; }
     const q = st.mirror.items;
     if (q.some((x) => x.id === it.id && x.dir === it.dir)) return false;
     q.push(it);

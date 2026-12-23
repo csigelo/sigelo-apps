@@ -264,6 +264,15 @@ try {
     'decline: the request closed at both sides with its reason; nothing counted against what was paid');
   await MB.D.refund(p8, { amount: '500', pay: IBAN }); await W.pump();
   ok(MS.D.view(p8).refund.status === 'asked' && MS.D.view(p8).refunds.length === 2, 'decline: the buyer may ask again');
+  // The buyer withdraws a refund it asked while the seller has not answered: closed at both sides, nothing counted; once
+  // answered (refunded or declined) it is no longer withdrawn; not an agent's.
+  ok(await failure(() => MS.D.withdrawRefund(p8)) === 'market_state' && await failure(() => S_.runDeal(MB.D, 'agent:withdraw', { order: p8 })) === 'market_agent', 'withdraw: the buyer\'s alone, never an agent\'s');
+  await MB.D.withdrawRefund(p8); await W.pump();
+  ok(MB.D.view(p8).refund.status === 'withdrawn' && MS.D.view(p8).refund.status === 'withdrawn' && MB.D.view(p8).refund_left === '6000' && MS.D.view(p8).refund_left === '6000' && await failure(() => MS.D.refunded(p8, { method: 'transfer', ref: 'x' })) === 'market_state',
+    'withdraw: closed at both sides, nothing counted; the seller no longer marks it refunded', JSON.stringify([MB.D.view(p8).refund.status, MS.D.view(p8).refund.status]));
+  ok(await failure(() => MB.D.withdrawRefund(p8)) === 'market_state', 'withdraw: only while asked and unanswered');
+  await MB.D.refund(p8, { amount: '500', pay: IBAN }); await W.pump();
+  ok(MS.D.view(p8).refund.status === 'asked' && MS.D.view(p8).refunds.length === 3, 'withdraw: the buyer may ask again');
 
   // ---- 3. reverse charge held for the seller: VIES by hand, accept or invoice with VAT; recorded on the invoice
   const v1 = await buyM('mug', { vat_id: 'FR40303265045' });

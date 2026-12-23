@@ -148,6 +148,8 @@ export function dealRoutes({ D, serial, refuse, changed }) {
     'POST /api/market/orders/:id/refunded': w((b, q) => D.refunded(q.get('id'), { method: b['method'], ref: b['ref'] })),
     // The seller declines a refund asked ({ why }): sent to the buyer, the request closed at both sides.
     'POST /api/market/orders/:id/decline': w((b, q) => D.declineRefund(q.get('id'), { why: b['why'] })),
+    // The buyer withdraws a refund it asked, while the seller has not answered: closed at both sides.
+    'POST /api/market/orders/:id/withdraw': w((_, q) => D.withdrawRefund(q.get('id'))),
     // The seller: one listing's card into a contact's chat (Book, Buy or Order on it there).
     'POST /api/market/listings/:id/send': w((b, q) => D.offer(typeof b['contact'] === 'string' ? b['contact'] : refuse(400, 'body', 'contact: a contact\'s DID'), q.get('id'))),
     'GET /api/market/invoices': r((_, q) => D.invoices({ since: since(q) })),

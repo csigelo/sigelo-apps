@@ -13,7 +13,8 @@
 //                           save of a file: (name, bytes) → name; by default an <a download>) }
 //   app.local               what ui.js reads as globalThis.sigeloLocal: { call, onChange, mode, share, unlock, secure, profiles, computers, words,
 //                           lock, notify, openSettings, onOpen, shared, reload, bars, powEngine }
-//   app.ready               → the backend (rejects while there is none: the first run, the connect view)
+//   app.ready               → the backend (rejects while there is none: the first run, the connect view; waits while the
+//                           screen lock was not confirmed at the start: see local.retry)
 //
 // local.profiles (ui.js: the Profiles sheet, Settings → Profiles): list() → { active, limit, profiles }; use(id) the switch: the lock
 // once (the shell's unlock), the active id kept, a reload; rename(id, name); add(path?) a new profile, its
@@ -22,7 +23,8 @@
 // needs words: true ("I have the 25 words") and its name typed, a remote one its name, one not set up
 // yet nothing; then the lock, the drop, the wipe (the active one: after the reload). Refusals throw an
 // Error with { check, status }. A words profile whose words are kept behind a password (words.mjs) needs
-// that password too ({ password }).
+// that password too ({ password }). { name, forgot: true } (the lock screen's "Forgot the password? Start over"): the profile in use
+// only, its name typed, no words tick and no words password (refused profile_forgot for another one); the screen lock still asked.
 // local.words (ui.js Settings → Backup and recovery): words.mjs wordsApi over the active profile; local.secure(on): FLAG_SECURE.
 // local.backup (ui.js Settings → Backup and recovery → Back up this profile; backup.mjs): status() → { kind, can, kept };
 // make({ password, repeat }) the lock, then the words password (kept: through the page's gate; none kept: a new one for
@@ -32,6 +34,10 @@
 // local.computers (ui.js Me → Devices and computers, a remote profile in the Android app): list() → { active,
 // limit, computers, profile }; use(id) the switch (the lock once, a reload), add() the pairing screens after a reload,
 // forget(id) its control key gone here (the lock), → { revoke }: what to run on the computer, which keeps it until then.
+// local.retry() (ui.js's card "The screen lock was not confirmed", Try again): a start that stopped at an unconfirmed screen lock
+// (the identity's key, the shell's prompt cancelled or taken away) tries again → true once the identity opened, false when the
+// lock was refused again; nothing to retry: false. Meanwhile every call answers check cancelled at once, never a dead page:
+// the start waits, and tries again by itself when the activity is back in front after it left ({ev:"foreground"} false then true).
 // local.unlock(opts): the shell's screen lock (none: at once); { force: true } asks it even within a minute of the last (a payment
 // above the pay limit).
 // local.lock (the Android app only; else undefined): { kind: 'screen', get() → { on, after (minutes), secure (the phone has a screen
@@ -44,6 +50,8 @@
 // group: notifications not in keep, posted before `before`, removed; "New activity" too when keep is empty, unless another
 // profile here registered push (its wake may be that one's). local.foreground() → true | false (the shell's {ev:"foreground"}:
 // the activity resumed or not) | null (no shell, or not said yet); local.onForeground(fn): fn(on) at each change.
+// local.callOnly() → true while only the call screen may show (the shell's {ev:"call-only"}: the app lock deferred by a call, the
+// app over the lock screen for a ring), else false; local.onCallOnly(fn): fn(on) at each change (the Android app only).
 // local.reload() (ui.js Settings → About, "Reload the app"): the shell loads the page again from its start; a tab, env.reload().
 // local.stay (the Android app only; else undefined): Stay connected, the shell's switch for the phone (not per profile; no longer in Settings, Built in push keeps the process):
 // get() → { on, exempt, asked, notify, notifyAsked, notifyBlocked, notifyQuiet, maker, makerOwn, makerDone }, set({ on }), battery(yes), notifications(yes),
@@ -104,7 +112,7 @@ const SETTINGS = 'app/settings.json', PUSHED = 'push-registered', PICKED = 'sige
 const PATHS = new Set(['create', 'join', 'restore', 'computer', 'backup']);
 const refuse = (status, check, message) => { throw Object.assign(new Error(message), { status, check }); };
 
-export function boot({ shell = null, target, box = null, main = null, mqtt, indexedDB = globalThis.indexedDB, storage = globalThis.localStorage, session = null, reload, seal = './vendor/icon.svg', pow, locks, download = pageDownload } = {}) {
+export function boot({ shell = null, target, box = null, main = null, mqtt, indexedDB = globalThis.indexedDB, storage = globalThis.localStorage, session = null, reload, seal = './vendor/icon.svg', pow, locks, download = pageDownload, doc = globalThis.document } = {}) {
   let router = null, raw = null, bridge = null, prof = null, own = null, ownDid = null, regOk, regNo, profOk;
   // The receiver's handoff: away while it holds the session ({ p: resolved once this page logged in again }); the identity's bytes
   // this page opened (handed to it: a FULL key opens only within the screen lock's window); the router of a self profile made
@@ -122,6 +130,20 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
   const shellOf = async () => raw ?? (await rawP);
   // Predictive Back: the shell told, at each change of the page, whether Back would leave the app (platform-android.mjs watchBack).
   rawP.then((r) => { if (r) watchBack(r); }, () => {});
+  // The keyboard's learning: off while a password or words field has the focus (a password field, or one marked data-secret: a
+  // revealed password, the 25 words), on again after (the shell's keyboard-private: IME_FLAG_NO_PERSONALIZED_LEARNING).
+  if (shell && typeof doc?.addEventListener === 'function') {
+    let kp = false;
+    const secretField = (e) => !!e && ((e.tagName === 'INPUT' && e.type === 'password') || (typeof e.hasAttribute === 'function' && e.hasAttribute('data-secret')));
+    const look = () => {
+      const on = secretField(doc.activeElement);
+      if (on === kp) return;
+      kp = on;
+      rawP.then((r) => r?.keyboardPrivate?.(on)).catch(() => {});
+    };
+    doc.addEventListener('focusin', look, true);
+    doc.addEventListener('focusout', () => setTimeout(look, 0), true);
+  }
   // Stay connected's nudge: the running carrier dials at once (past a backoff's wait) each relay that is down; probe (the end
   // of Doze, a new default network): a session it believes up is checked too, its socket may have died without a word.
   rawP.then((r) => r?.onEvent((m) => { try { router?.carrier?.wake?.({ now: true, ...(m?.probe === true && { probe: true }) }); } catch {} }, 'nudge'), () => {});
@@ -131,7 +153,22 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
   let front = null;
   const fronts = new Set();
   // Back in front: the session checked at once (resumeCarrier), before the page's read marks go out on a socket that may be dead.
-  rawP.then((r) => r?.onEvent((m) => { front = m.on === true; if (front) resumeCarrier(); for (const f of fronts) { try { f(front); } catch {} } }, 'foreground'), () => {});
+  // A start held by an unconfirmed lock (stuckOn): tried again at a return to the front after the app left with it (armed), never
+  // at the return the prompt itself caused (its answer comes before it).
+  // Only the call screen ({ev:"call-only", on}, MainActivity callOnlySync): ui.js refuses every other screen meanwhile.
+  let callOnly = false;
+  const callOnlys = new Set();
+  rawP.then((r) => r?.onEvent((m) => {
+    callOnly = m.on === true;
+    for (const f of callOnlys) { try { f(callOnly); } catch {} }
+  }, 'call-only'), () => {});
+  rawP.then((r) => r?.onEvent((m) => {
+    front = m.on === true;
+    if (!front && startErr) armed = true;
+    if (front && armed && startErr) { armed = false; void retry(); }
+    if (front) resumeCarrier();
+    for (const f of fronts) { try { f(front); } catch {} }
+  }, 'foreground'), () => {});
   // A push wake (UnifiedPush): mail waits at the relay; the carrier logs in at once, past any backoff. The wake does not say
   // whose: when another profile here registered push too, or none runs here (a computer's, the picker), it may be one that
   // runs only when active, so the shell's one "New activity" as well (a wake per profile: ROADMAP).
@@ -260,6 +297,31 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     }).catch(() => {});
   };
   const hideMain = (on) => { if (main) main.hidden = on; };
+  // The start held at the identity's key because the screen lock was not confirmed (the shell's check cancelled): startErr while
+  // it waits; again() lets it try once more; stuck settles at each refusal (calls during a try answer then, not at the next success).
+  const STUCK = Symbol('stuck');
+  let startErr = null, again = null, armed = false, stuckNow, stuck = null, tried = null;
+  const newStuck = () => { stuck = new Promise((y) => { stuckNow = y; }); };
+  newStuck();
+  const stuckOn = (e) => { startErr = e; armed = false; const y = stuckNow; newStuck(); y(STUCK); tried?.(false); tried = null; };
+  async function retry() {
+    if (!startErr || !again) return false;
+    const go = again;
+    again = null; startErr = null;
+    const done = new Promise((y) => { tried = y; });
+    go();
+    return done;
+  }
+  /** The identity opened, with the screen lock where its key needs it; not confirmed: the start waits (stuckOn) for a retry. */
+  async function openIdentity(platform) {
+    for (;;) {
+      try { const id = await loadIdentity(platform); tried?.(true); tried = null; return id; } catch (e) {
+        if (!shell || e?.check !== 'cancelled') throw e;
+        stuckOn(e);
+        await new Promise((y) => { again = y; });
+      }
+    }
+  }
 
   const ready = (async () => {
     if (shell) { raw = await rawP; await wipeIfAsked(raw, { indexedDB, storage }); }
@@ -295,7 +357,7 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
       return router;
     }
     const platform = bridge ? await androidPlatform({ bridge, mqtt, name, ...extra }) : await webPlatform({ mqtt, name, ...extra });
-    const id = await loadIdentity(platform);
+    const id = await openIdentity(platform);
     if (id === null) {
       setup(platform, store, name, reg);
       refuse(403, 'identity', 'This app holds no identity yet.');
@@ -385,14 +447,17 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
       reload();
       return { active: p.id, reload: true };
     },
-    async remove(id, { name, words, password } = {}) {
+    async remove(id, { name, words, password, forgot = false } = {}) {
       const reg = await regP, p = reg.byId(id) ?? refuse(404, 'profile', `no profile ${JSON.stringify(id)}`);
+      const active = reg.active()?.id === id;
+      // Forgot the words password (ui.js's lock screen, "Start over"): the profile in use only, "I have the 25 words" ticked, its
+      // name typed and the screen lock (the Android app); only the password is not asked (it is the one forgotten).
+      if (forgot === true && !active) refuse(400, 'profile_forgot', 'Only the profile in use starts over from its lock screen.');
       if (p.kind === 'words' && words !== true) refuse(400, 'profile_words', 'Tick "I have the 25 words": only they bring this identity back.');
       if (p.kind !== null && String(name ?? '').trim() !== p.name) refuse(400, 'profile_name', `Type the profile's name, ${p.name}, to remove it.`);
-      const active = reg.active()?.id === id;
       if (p.kind !== null) await raw?.unlock();
-      // Its words kept behind a password (words.mjs): that password too.
-      if (p.kind === 'words') await withProfile(id, (q) => guard(q, password));
+      // Its words kept behind a password (words.mjs): that password too, unless it is the password that was forgotten.
+      if (p.kind === 'words' && forgot !== true) await withProfile(id, (q) => guard(q, password));
       await reg.drop(id);
       // An added profile left before its first run: back to the one it was added from (the lock was asked at add).
       const from = sess.get(FROM);
@@ -503,7 +568,10 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
   const local = Object.freeze({
     async call(method, path, body) {
       let r;
-      try { r = await ready; } catch (e) { return { status: e.status ?? 503, body: { error: { check: e.check ?? 'start', message: e.message } } }; }
+      const said = (e) => ({ status: e.status ?? 503, body: { error: { check: e.check ?? 'start', message: e.message } } });
+      if (startErr) return said(startErr);
+      try { r = await Promise.race([ready, stuck]); } catch (e) { return said(e); }
+      if (r === STUCK) return said(startErr ?? { check: 'cancelled', message: 'the screen lock was not confirmed' });
       // The receiver holds the session: answered once this page logged in again (nothing read from, or written to, storage meanwhile).
       while (away) await away.p;
       return (router ?? r).call(method, path, body);
@@ -516,6 +584,8 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     // The screen lock before a screen that shows or spends the identity (ui.js: a screen declared guard); a page has none.
     // force: asked even within a minute of the last confirmation (a payment above the pay limit).
     async unlock({ force = false } = {}) { if (shell) await (await shellOf()).unlock({ force: force === true }); },
+    // The start again after "The screen lock was not confirmed" (its card's Try again): true once the identity opened.
+    retry: shell ? () => retry() : undefined,
     // The app lock's settings (Settings → Lock), the shell's; a page has none.
     lock: shell ? Object.freeze({ kind: 'screen', get: async () => (await shellOf()).lockGet(), set: async (o) => (await shellOf()).lockSet(o ?? {}) }) : undefined,
     // System notifications (the sender's or group's name only); a page has none.
@@ -526,6 +596,8 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     // The activity in front (true), not (false), or not said (null: no shell, or before its first word); fn(on) at each change.
     foreground: () => front,
     onForeground(fn) { if (shell && typeof fn === 'function') fronts.add(fn); },
+    callOnly: () => callOnly,
+    onCallOnly(fn) { if (shell && typeof fn === 'function') callOnlys.add(fn); },
     // This app's page in the system settings: a permission Android no longer asks for (the Android app only).
     openSettings: shell ? async () => (await shellOf()).openSettings() : undefined,
     // fn(tag) when one of our notifications is tapped.

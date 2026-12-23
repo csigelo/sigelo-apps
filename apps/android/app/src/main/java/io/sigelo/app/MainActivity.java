@@ -22,21 +22,29 @@ import android.graphics.Insets;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Icon;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.util.Rational;
+import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
@@ -48,6 +56,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
@@ -85,7 +95,14 @@ import java.util.regex.Pattern;
  * words, a profile switch, a payment above the limit; asked whether the lock is on or off; within
  * CONFIRMED_MS of the last confirmation not again, unless forced). The page is hidden until it is
  * confirmed; not confirmed, the app goes to the background, locked. The FULL key's own window in
- * AndroidKeyStore (SigeloBridge.AUTH_SECONDS) stays the inner guard.
+ * AndroidKeyStore (SigeloBridge.AUTH_SECONDS) stays the inner guard. The prompt is the platform's BiometricPrompt
+ * (Android 10+: the screen lock or a strong biometric, what the FULL key takes), the old confirm screen where it cannot ask
+ * (Android 9, no sensor). Never raised while a call is live or ringing (ours or another app's) nor in picture in picture:
+ * the ask waits until the app is in front, full size, with no call (askIfFree); the locked window says why meanwhile. A
+ * ring or a call is never a way past the lock: locked (a return during our own ring or call too), the page shows only while
+ * our ring or call lasts, and then only its call screen (callOnly: the page told, its other screens and the tab bar
+ * refused; Back goes to the home screen); once it ends the page is hidden again and the lock asked. Shown over the
+ * lock screen for a ring, the call screen alone too while the phone stays locked, whatever the app lock says.
  *
  * Big files (SigeloBridge "big-*", BigFiles): the system's picker and camera answer
  * here (onActivityResult, the camera's and the storage permission's results); a file the page reads is
@@ -164,7 +181,17 @@ public final class MainActivity extends Activity {
     private boolean handedOver;
     private ValueCallback<Uri[]> pendingFiles;
     private PermissionRequest pendingCamera;
+    /** The screen lock's ask (one answer for every asker, merged): waiting while afterAuth is set and no prompt is up. */
     private Runnable afterAuth, authCancelled;
+    /** A prompt on the screen; the app lock's own ask among the merged ones; a lock due once our call ends; the call said once. */
+    private boolean prompting, lockAsk, saidCall;
+    private CancellationSignal authSignal;
+    /** The locked window's line while the ask waits for a call to end (never secret: nothing of the page shows). */
+    private TextView waitNote;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable ticker = this::tick;
+    /** While an ask or a deferred lock waits in front: looked at again this often (a call's end has no callback for other apps). */
+    private static final long WAIT_MS = 2_000;
     private final List<Consumer<Boolean>> pendingNotify = new ArrayList<>();
     /** elapsedRealtime: when the app left the screen (-1: it has not), when the screen lock was last confirmed (-1: never). */
     private long awayAt = -1, unlockedAt = -1;
@@ -202,11 +229,21 @@ public final class MainActivity extends Activity {
         if (saved == null) BigFiles.sweep(this);
         pipListen();
         WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
-        web = new WebView(this);
+        web = new WebView(this) {
+            // A password or words field has the focus (keyboardPrivate): the keyboard told not to learn from what is typed there.
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo out) {
+                InputConnection ic = super.onCreateInputConnection(out);
+                if (keyboardPrivate) out.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+                return ic;
+            }
+        };
         // The WebView in a frame: from Android 15 the window is edge to edge (targetSdk 36 cannot opt out on Android 16), and
         // the frame's padding keeps the page out from under the bars, the cutout and the keyboard (edgeToEdge).
         FrameLayout frame = new FrameLayout(this);
         frame.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        waitNote = waitNote();
+        frame.addView(waitNote, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(frame);
         if (Build.VERSION.SDK_INT >= 35) edgeToEdge(frame);
         syncBack();
@@ -370,6 +407,30 @@ public final class MainActivity extends Activity {
 
     /** Shown over the lock screen for a ring (overLock): never otherwise. */
     private boolean overLocked;
+    /** Only the call's screen reachable (callOnlySync): the page told (SigeloBridge callOnly), Back to the home screen. */
+    private boolean callOnly;
+    /** Locked, the page shown for our ring or call (its call screen alone): callOnlySync. */
+    private boolean callShown;
+
+    /**
+     * The call alone: whenever the app is locked (the page hidden, or shown for our ring or call: its call screen only), and
+     * while this activity is over the lock screen for a ring with the phone still locked (no keyguard service: taken as
+     * locked). The page is told before it shows. Looked at again at each change and while in front (tick).
+     */
+    private void callOnlySync() {
+        KeyguardManager km = getSystemService(KeyguardManager.class);
+        boolean on = locked || (overLocked && (km == null || km.isKeyguardLocked()));
+        if (on != callOnly) {
+            callOnly = on;
+            if (bridge != null) bridge.callOnly(on);
+            syncBack();
+        }
+        boolean shown = locked && CallService.active();
+        if (shown == callShown) return;
+        callShown = shown;
+        if (shown) waitSay(false);
+        if (web != null && locked) web.setVisibility(shown ? View.VISIBLE : View.INVISIBLE);
+    }
 
     /**
      * A ring's launch (ACTION_RING, ACTION_ANSWER): this activity over the lock screen and the screen turned on (API 27+; the
@@ -381,6 +442,7 @@ public final class MainActivity extends Activity {
         overLocked = on;
         setShowWhenLocked(on);
         setTurnScreenOn(on);
+        callOnlySync();
     }
 
     /** CallService: no ring and no call left; the activity running, if any, back under the lock screen. */
@@ -417,7 +479,7 @@ public final class MainActivity extends Activity {
      */
     private void syncBack() {
         if (Build.VERSION.SDK_INT < 33 || handedOver) return;
-        boolean want = door || !backRoot || !isTaskRoot();
+        boolean want = door || callOnly || !backRoot || !isTaskRoot();
         if (want == backRegistered) return;
         if (backCallback == null) backCallback = (OnBackInvokedCallback) this::back;
         OnBackInvokedDispatcher d = getOnBackInvokedDispatcher();
@@ -435,6 +497,8 @@ public final class MainActivity extends Activity {
 
     private void back() {
         if (door) return;
+        // The call alone (callOnly): Back never reaches the page's other screens; the app goes to the background, the call on.
+        if (callOnly) { moveTaskToBack(true); return; }
         // The page decides (ui.js sigeloBack: the call screen, a sheet, the screen before; "exit" on Chats, the first
         // screen). The WebView's own history is not asked first: a reload (Reload the app, a profile switch, a standby)
         // leaves the old page's entries behind it, and Back walked into them, loading the whole app again each time.
@@ -481,15 +545,15 @@ public final class MainActivity extends Activity {
             parked = false;
             web.loadUrl(START);
         }
-        if (awayAt >= 0 && bridge != null && SystemClock.elapsedRealtime() - awayAt >= bridge.lockAfter() * 60_000L) locked = true;
+        if (awayAt >= 0 && bridge != null && SystemClock.elapsedRealtime() - awayAt >= bridge.lockAfter() * 60_000L) due();
         awayAt = -1;
-        // Our own prompt in front (afterAuth set) hid this activity: its answer comes in onActivityResult.
-        if (locked && afterAuth == null) lockNow();
+        // Our own prompt up (the confirm screen hid this activity): its answer comes in onActivityResult.
+        if (locked && !prompting) lockNow();
     }
 
     @Override
     protected void onStop() {
-        if (afterAuth == null) awayAt = SystemClock.elapsedRealtime();
+        if (!prompting) awayAt = SystemClock.elapsedRealtime();
         stoppedNow = true;
         // Away: the receiver takes the session after Receiver.DELAY_MS (not for a rotation or a resize: the same page goes on;
         // not for a second instance that handed its share over: the page on the screen is the first's, and stays).
@@ -519,12 +583,40 @@ public final class MainActivity extends Activity {
         locked = true;
         if (pipOn) pipApply();   // never small while the lock is up
         if (web != null) web.setVisibility(View.INVISIBLE);
+        applySecure();   // the locked window shows nothing secret: screenshots of it allowed
+        callShown = false;
+        callOnlySync();   // the page told call-only; shown again at once for our ring or call, its call screen alone
+        if (lockAsk && afterAuth != null) {   // asked already, waiting or up: not twice
+            askIfFree();
+            return;
+        }
+        lockAsk = true;
         // Not confirmed: to the background, still locked; asked again when it comes back (onStart).
         confirmCredential(this::showPage, () -> moveTaskToBack(true));
     }
 
+    /** Away long enough: locked now, a ring or a call on or not (callOnlySync shows its call screen alone meanwhile). */
+    private void due() {
+        locked = true;
+        callOnlySync();
+    }
+
+    /** A call on this phone: ours live or ringing (CallService), or another app's (its audio mode). No prompt then. */
+    private boolean callLive() {
+        return CallService.active() || callAudio();
+    }
+
+    /** In front, full size, no call: a prompt may come up now. */
+    private boolean mayAsk() {
+        return resumedNow && !isInPictureInPictureMode() && !callLive();
+    }
+
     private void showPage() {
         locked = false;
+        callShown = false;
+        callOnlySync();
+        waitSay(false);
+        applySecure();   // a secret screen under the lock: guarded again before it shows
         if (pipOn) pipApply();   // auto-enter again, now that the page shows
         if (web != null) web.setVisibility(View.VISIBLE);
     }
@@ -546,6 +638,7 @@ public final class MainActivity extends Activity {
         if (handedOver) return;
         resumedNow = true;
         if (pipLeft) pipBack();
+        tick();   // an ask that waited (a call, the small window, the app away) comes up now if it may
         // The lifecycle contract (apps/android/README.md): the WebView resumed (the page visible again), then the page told
         // {ev:"foreground", on:true}: its chat on the screen is seen from here, read and its notification removed.
         if (web != null) web.onResume();
@@ -560,6 +653,7 @@ public final class MainActivity extends Activity {
             return;
         }
         resumedNow = false;
+        ui.removeCallbacks(ticker);
         // The page told first ({ev:"foreground", on:false}): from here nothing on its screen is seen, so a message for the chat
         // it shows raises a notification and is not marked read. Then the WebView paused (document.visibilityState "hidden"):
         // animations only, the page's JavaScript (the carrier) runs on. In the small window not paused: the video plays.
@@ -580,6 +674,8 @@ public final class MainActivity extends Activity {
         if (pipReceiver != null) unregisterReceiver(pipReceiver);
         pipReceiver = null;
         watchNetwork(false);
+        ui.removeCallbacks(ticker);
+        if (authSignal != null) authSignal.cancel();   // a prompt of this activity's: gone with it
         if (bridge != null) bridge.close();
         if (web != null) web.destroy();
         web = null;
@@ -633,6 +729,7 @@ public final class MainActivity extends Activity {
         public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
             // A page loading (a start, Reload the app, a profile switch): Back is the page's until it says otherwise.
             if (v == web) backRoot(false);
+            if (v == web) keyboardPrivate(false);   // a new page: no field has the focus yet
             // No player in a page loading: never small until it says so.
             if (v == web) pip(false, false, 16, 9, false);
         }
@@ -648,6 +745,14 @@ public final class MainActivity extends Activity {
                     startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE));
                 } catch (ActivityNotFoundException e) {
                     // no browser: nothing opens
+                }
+            }
+            // A payment handed to another Monero app (ui.js pay-other: Open my Monero app), tapped: the app that takes monero: URIs.
+            if (r.isForMainFrame() && r.hasGesture() && "monero".equals(scheme)) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, u));
+                } catch (ActivityNotFoundException e) {
+                    // no Monero app: nothing opens; the page offers Copy address, Copy amount and the QR
                 }
             }
             return true;
@@ -711,20 +816,31 @@ public final class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
             if (pendingFiles != null) pendingFiles.onReceiveValue(null);
             pendingFiles = cb;
-            Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE);
+            // A page's <input type=file>: multiple takes several; accept with pictures or videos only (a profile picture, a QR's
+            // image) opens the gallery (BigFiles.galleryIntents), anything else the file manager.
+            boolean multiple = p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
             String[] types = mimeTypes(p.getAcceptTypes());
+            List<Intent> tries = new ArrayList<>();
+            String media = mediaOnly(types);
+            if (media != null) tries.addAll(BigFiles.galleryIntents(multiple, media.isEmpty() ? null : media));
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
             if (types.length == 1) {
                 i.setType(types[0]);
             } else {
                 i.setType("*/*");
                 if (types.length > 1) i.putExtra(Intent.EXTRA_MIME_TYPES, types);
             }
-            try {
-                startActivityForResult(i, REQ_FILE);
-            } catch (ActivityNotFoundException e) {
-                pendingFiles = null;
-                cb.onReceiveValue(null);
+            tries.add(i);
+            for (Intent x : tries) {
+                try {
+                    startActivityForResult(x, REQ_FILE);
+                    return true;
+                } catch (ActivityNotFoundException e) {
+                    // the next way
+                }
             }
+            pendingFiles = null;
+            cb.onReceiveValue(null);
             return true;
         }
     }
@@ -733,6 +849,33 @@ public final class MainActivity extends Activity {
      * The picker's types from a file input's accept list: MIME types as they are; an extension
      * (".json") means any type, since what a document provider calls a .json file varies.
      */
+    /**
+     * The gallery's one type for these accept types: "image/*" or "video/*" when they are all pictures or all videos (a single
+     * exact type as itself), "" when they mix the two, null when any is something else (the file manager then).
+     */
+    static String mediaOnly(String[] types) {
+        if (types.length == 0) return null;
+        boolean img = false, vid = false;
+        for (String t : types) {
+            if (t.startsWith("image/")) img = true;
+            else if (t.startsWith("video/")) vid = true;
+            else return null;
+        }
+        if (img && vid) return "";
+        if (types.length == 1) return types[0];
+        return img ? "image/*" : "video/*";
+    }
+
+    /** What a chooser returned: several (ClipData, multiple) or one (getData), null when cancelled. */
+    static Uri[] chosen(int result, Intent data) {
+        if (result != Activity.RESULT_OK || data == null) return null;
+        List<Uri> us = new ArrayList<>();
+        android.content.ClipData clip = data.getClipData();
+        if (clip != null) for (int k = 0; k < clip.getItemCount(); k++) if (clip.getItemAt(k).getUri() != null) us.add(clip.getItemAt(k).getUri());
+        if (us.isEmpty() && data.getData() != null) us.add(data.getData());
+        return us.isEmpty() ? null : us.toArray(new Uri[0]);
+    }
+
     static String[] mimeTypes(String[] accept) {
         List<String> out = new ArrayList<>();
         if (accept != null) {
@@ -834,16 +977,17 @@ public final class MainActivity extends Activity {
         else p.deny();
     }
 
-    /** The screen lock, for the FULL identity's key (valid 5 minutes after): ok or no runs on this thread. */
-    @SuppressWarnings("deprecation")   // createConfirmDeviceCredentialIntent: the one prompt API 28 to 35 share without AndroidX
+    /**
+     * The screen lock, for the FULL identity's key (valid 5 minutes after): ok or no runs on this thread, once. No screen lock
+     * set: no at once. A second ask while one waits or is up joins it (one answer for both). The prompt comes up only when
+     * the app may ask (mayAsk); until then the ask waits (askIfFree, tick).
+     */
     void confirmCredential(Runnable ok, Runnable no) {
         KeyguardManager km = getSystemService(KeyguardManager.class);
-        Intent i = km == null ? null : km.createConfirmDeviceCredentialIntent(getString(R.string.app_name), getString(R.string.unlock_identity));
-        if (i == null) {
+        if (km == null || !km.isDeviceSecure()) {
             no.run();
             return;
         }
-        // A prompt up already (the lock's, say, while the page asks for a key): its one answer serves both.
         if (afterAuth != null) {
             Runnable ok0 = afterAuth, no0 = authCancelled;
             afterAuth = () -> {
@@ -854,16 +998,150 @@ public final class MainActivity extends Activity {
                 no0.run();
                 no.run();
             };
+            askIfFree();
             return;
         }
         afterAuth = ok;
         authCancelled = no;
+        askIfFree();
+    }
+
+    /** The waiting ask up now if it may (mayAsk); else it waits, the reason said while a call holds it, looked at again in front. */
+    private void askIfFree() {
+        if (afterAuth == null || prompting) return;
+        if (mayAsk()) {
+            waitSay(false);
+            prompting = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && biometric()) return;
+            credentialScreen();
+            return;
+        }
+        waitSay(resumedNow && callLive());
+        if (resumedNow) {
+            ui.removeCallbacks(ticker);
+            ui.postDelayed(ticker, WAIT_MS);
+        }
+    }
+
+    /** In front: the call alone looked at again (our ring or call ended, the phone unlocked meanwhile), a waiting ask raised; again in WAIT_MS while one waits. */
+    private void tick() {
+        ui.removeCallbacks(ticker);
+        if (!resumedNow) return;
+        callOnlySync();   // our ring or call ended: the page hidden again; the phone unlocked meanwhile
+        askIfFree();
+        if (callOnly) ui.postDelayed(ticker, WAIT_MS);
+    }
+
+    /** The prompt's errors that end it as not confirmed (the person's no, or no answer; no negative button: the screen lock is offered); BIOMETRIC_ERROR_CANCELED is the system's. */
+    private static boolean refused(int code) {
+        return code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED || code == BiometricPrompt.BIOMETRIC_ERROR_TIMEOUT;
+    }
+
+    /** What the prompt takes: the FULL key's own (AUTH_DEVICE_CREDENTIAL | AUTH_BIOMETRIC_STRONG); a weak biometric does not open it. */
+    private static final int AUTHENTICATORS = BiometricManager.Authenticators.DEVICE_CREDENTIAL | BiometricManager.Authenticators.BIOMETRIC_STRONG;
+
+    /**
+     * Android 10+: the platform's BiometricPrompt, the screen lock or a strong biometric. → false: it cannot ask here (the
+     * confirm screen instead). An error that says it cannot authenticate (no sensor, none enrolled, a lockout, the hardware
+     * busy) falls back to the confirm screen too; the system's cancel (the app left the screen, a call came) waits for the next
+     * time in front, unless the app is still there to ask (then: not confirmed, as a no).
+     */
+    @SuppressWarnings("deprecation")   // setDeviceCredentialAllowed: Android 10's way; setAllowedAuthenticators from Android 11
+    private boolean biometric() {
+        BiometricPrompt.Builder b = new BiometricPrompt.Builder(this).setTitle(getString(R.string.app_name)).setSubtitle(getString(R.string.unlock_identity));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            BiometricManager bm = getSystemService(BiometricManager.class);
+            if (bm == null || bm.canAuthenticate(AUTHENTICATORS) != BiometricManager.BIOMETRIC_SUCCESS) return false;
+            b.setAllowedAuthenticators(AUTHENTICATORS);
+        } else {
+            b.setDeviceCredentialAllowed(true);
+        }
+        CancellationSignal signal = new CancellationSignal();
+        authSignal = signal;
+        try {
+            b.build().authenticate(signal, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                @Override
+                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) {
+                    if (authSignal == signal) authDone(true);
+                }
+
+                @Override
+                public void onAuthenticationError(int code, CharSequence why) {
+                    if (authSignal != signal) return;
+                    authSignal = null;
+                    if (refused(code)) authDone(false);
+                    else if (code != BiometricPrompt.BIOMETRIC_ERROR_CANCELED) credentialScreen();
+                    else if (mayAsk()) authDone(false);
+                    else {
+                        prompting = false;   // asked again once in front with no call (tick)
+                        waitSay(resumedNow && callLive());
+                    }
+                }
+            });
+        } catch (RuntimeException e) {
+            authSignal = null;
+            return false;
+        }
+        return true;
+    }
+
+    /** The confirm screen (KeyguardManager's), where BiometricPrompt cannot ask: Android 9, or no way it takes. */
+    @SuppressWarnings("deprecation")   // createConfirmDeviceCredentialIntent: the fallback only
+    private void credentialScreen() {
+        KeyguardManager km = getSystemService(KeyguardManager.class);
+        Intent i = km == null ? null : km.createConfirmDeviceCredentialIntent(getString(R.string.app_name), getString(R.string.unlock_identity));
+        if (i == null) {
+            authDone(false);
+            return;
+        }
         try {
             startActivityForResult(i, REQ_AUTH);
         } catch (ActivityNotFoundException e) {
-            afterAuth = authCancelled = null;
-            no.run();
+            authDone(false);
         }
+    }
+
+    /** The one answer: every merged asker told, the next ask starts afresh. */
+    private void authDone(boolean yes) {
+        Runnable ok = afterAuth, no = authCancelled;
+        afterAuth = authCancelled = null;
+        prompting = lockAsk = saidCall = false;
+        authSignal = null;
+        waitSay(false);
+        if (yes) unlockedAt = SystemClock.elapsedRealtime();
+        if (yes && ok != null) ok.run();
+        else if (!yes && no != null) no.run();
+    }
+
+    /** The locked window's line (the ask waits for the call to end); with the page on the screen, said once as a toast. */
+    private void waitSay(boolean on) {
+        // Over the call screen (locked, the page shown for our ring or call): never.
+        if (waitNote != null && on && locked && !callShown) paintNote(waitNote);
+        if (waitNote != null) waitNote.setVisibility(on && locked && !callShown ? View.VISIBLE : View.GONE);
+        if (on && !locked && !saidCall) {
+            saidCall = true;
+            Toast.makeText(this, R.string.lock_after_call, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** The line itself: centred, large enough to read (18 sp, scaled with the font size), read out when it shows. */
+    private TextView waitNote() {
+        TextView v = new TextView(this);
+        v.setText(R.string.lock_after_call);
+        v.setGravity(Gravity.CENTER);
+        v.setTextSize(18);
+        int pad = Math.round(24 * getResources().getDisplayMetrics().density);
+        v.setPadding(pad, pad, pad, pad);
+        v.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        v.setVisibility(View.GONE);
+        return v;
+    }
+
+    /** In the system's day or night colours at each show (the window keeps uiMode changes: no restart repaints it). */
+    private void paintNote(TextView v) {
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        v.setBackgroundColor(night ? 0xFF121212 : 0xFFFFFFFF);
+        v.setTextColor(night ? 0xFFFFFFFF : 0xFF1A1A1A);
     }
 
     @Override
@@ -871,16 +1149,13 @@ public final class MainActivity extends Activity {
         if (req == REQ_FILE) {
             ValueCallback<Uri[]> cb = pendingFiles;
             pendingFiles = null;
-            if (cb != null) cb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            // parseResult reads getData() alone: several chosen come as ClipData (chosen).
+            if (cb != null) cb.onReceiveValue(chosen(result, data));
             return;
         }
         if (bridge != null && bridge.bigResult(req, result, data)) return;
         if (req == REQ_AUTH) {
-            Runnable ok = afterAuth, no = authCancelled;
-            afterAuth = authCancelled = null;
-            if (result == RESULT_OK) unlockedAt = SystemClock.elapsedRealtime();
-            if (result == RESULT_OK && ok != null) ok.run();
-            else if (no != null) no.run();
+            authDone(result == RESULT_OK);
             return;
         }
         super.onActivityResult(req, result, data);
@@ -1060,9 +1335,41 @@ public final class MainActivity extends Activity {
     /** Back to full screen from the small window: the screen lock asked as at a return, when away that long since it went small. */
     private void pipBack() {
         pipLeft = false;
-        if (pipAt >= 0 && bridge != null && SystemClock.elapsedRealtime() - pipAt >= bridge.lockAfter() * 60_000L) locked = true;
+        if (pipAt >= 0 && bridge != null && SystemClock.elapsedRealtime() - pipAt >= bridge.lockAfter() * 60_000L) due();
         pipAt = -1;
-        if (locked && afterAuth == null) lockNow();
+        if (locked && !prompting) lockNow();
+    }
+
+    /** The page's word (SigeloBridge "secure"): a secret screen is up (UI-API.md "Secret screens"). */
+    private boolean secureWanted;
+
+    void secure(boolean on) {
+        secureWanted = on;
+        applySecure();
+    }
+
+    /**
+     * FLAG_SECURE while a secret screen is up and the page shows (no screenshot, no recording, a blank recents thumbnail; from API 33
+     * the recents screenshot refused too); off while the lock hides the page: nothing secret is on the locked window, and people
+     * show its errors when they ask for help. The recents screenshot stays refused while the page holds a secret screen.
+     */
+    private void applySecure() {
+        if (secureWanted && !locked) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(!secureWanted);
+    }
+
+    /**
+     * The page's word (SigeloBridge "keyboard-private", boot.mjs): a password or words field has the focus. The input connection
+     * made again (restartInput) so the keyboard takes IME_FLAG_NO_PERSONALIZED_LEARNING now, and drops it once off.
+     */
+    private volatile boolean keyboardPrivate;
+
+    void keyboardPrivate(boolean on) {
+        if (keyboardPrivate == on) return;
+        keyboardPrivate = on;
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        if (imm != null && web != null) imm.restartInput(web);
     }
 
     void modeChanged() {

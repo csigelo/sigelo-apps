@@ -12,7 +12,7 @@ const inputs: { text: string; id?: string; quote?: string | null; key?: string |
 const stub = (o: CoreOptions): Core => (keptOf.push(o.kept), {
   input(text, id, quote, key, agent) { inputs.push({ text, id, quote, key, agent }); return 'turn'; },
   data: () => 'turn', notice: async () => {}, sessions: () => 1, down: () => null, setting: () => 'now', name: () => 'Claude', caps: () => null,
-  dirsReq: () => 'answered', sessionReq: () => 'set', loginReq: () => 'refused', linkNotices() {}, idle: () => false, codes: () => [], close: async () => {},
+  dirsReq: () => 'answered', sessionReq: () => 'set', loginReq: () => 'refused', linkNotices() {}, idle: () => false, codes: () => [], approve: async () => null, cancelTask: () => 'none', close: async () => {},
 });
 // The spool as the watcher keeps it: what the route did not take (returned 'held') is written there by id; a Kept reads it by id.
 const spool = new Map<string, string>();

@@ -415,6 +415,9 @@ def('mime', (x) => typeof x === 'string' && MIME.test(x), 'a media type, lower c
 def('name', (x) => typeof x === 'string' && x.trim() === x && x !== '' && len(x) <= NAME_MAX && !CONTROL.test(x), `1 to ${NAME_MAX} characters, trimmed, no control or bidi characters`, 'group_text');
 def('memberName', (x) => typeof x === 'string' && x.trim() === x && x !== '' && len(x) <= MEMBER_NAME_MAX && !CONTROL.test(x), `1 to ${MEMBER_NAME_MAX} characters, trimmed, no control or bidi characters`, 'group_text');
 def('fileName', (x) => typeof x === 'string' && x !== '' && len(x) <= 255 && !CONTROL.test(x) && !/[/\\]/.test(x), '1 to 255 characters, no control characters, no / or \\', 'group_text');
+// A task's content (task.mjs checks its fields): an object of at most TASK_BYTES as JSON.
+export const TASK_BYTES = 24 * 1024;
+def('taskContent', (x) => isObject(x) && typeof x.typ === 'string' && new TextEncoder().encode(JSON.stringify(x)).length <= TASK_BYTES, `a task object (task.mjs) of at most ${TASK_BYTES} bytes as JSON`);
 def('text', (x) => typeof x === 'string' && x.trim() !== '' && len(x) <= TEXT_MAX && !TEXT_CONTROL.test(x), `1 to ${TEXT_MAX} characters, no control characters but tab and new line`, 'group_text');
 def('about', (x) => typeof x === 'string' && len(x) <= ABOUT_MAX && !TEXT_CONTROL.test(x), `0 to ${ABOUT_MAX} characters, no control characters but tab and new line`, 'group_text');
 def('reason', (x) => typeof x === 'string' && x.trim() !== '' && len(x) <= REASON_MAX && !TEXT_CONTROL.test(x), `1 to ${REASON_MAX} characters`, 'group_text');
@@ -492,6 +495,9 @@ export const BODIES = Object.freeze({
   vote: [R({ re: 'hex8', choices: 'choices' }), O({})],
   poll_end: [R({ re: 'hex8' }), O({})],
   blob: [R({ sha256: 'sha256', type: 'mime', part: 'blobPart', parts: 'blobPart', data: 'data' }), O({})],
+  // A task for one member (task.mjs, sigelo-task/0): the group's log holds it until that member reads it (a backlog for one
+  // away); every member can read it, only `to` acts on it. Its content is task.mjs's to check; here its size.
+  task: [R({ to: 'did', task: 'taskContent' }), O({})],
 });
 export const TYPS = Object.freeze(Object.keys(BODIES));
 // Reserved, refused until group calls are built: call.
@@ -668,6 +674,7 @@ export function authorize(b, ctx) {
     case 'profile': case 'history_ask': case 'react': case 'vote': return;
     case 'contact': if (requests === 'off') no('while contact requests are off here'); if (requests === 'admins' && !at('admin')) no('needs an admin here (contact requests: admins)'); return;
     case 'msg': case 'poll': if (channel && !at('admin')) no('in channel mode: only admins post'); return;
+    case 'task': if (needTarget().did === self) no('to oneself'); return;
     case 'edit': if (author !== self) no('of someone else\'s message'); return;
     case 'delete': if (author !== self && !at('moderator')) no('of someone else\'s message needs a moderator or admin'); return;
     case 'pin': if (!at('moderator')) no('needs a moderator or admin'); return;

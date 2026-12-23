@@ -598,15 +598,18 @@ const profileOps = {
     saveRegistry();
     return { ...listed(), reload: true };
   },
-  async remove(id, { name, words, proof } = {}) {
+  async remove(id, { name, words, proof, forgot = false } = {}) {
     const p = byId(id);
     if (!p) return no('profile', `no profile ${JSON.stringify(id)}`);
+    // Forgot the words password (the page's lock screen, "Start over"): the profile in use only, "I have the 25 words" ticked and
+    // its name typed; only the password is not asked (it is the one forgotten).
+    if (forgot === true && id !== activeId()) return no('profile_forgot', 'Only the profile in use starts over from its lock screen.');
     // Not set up by the list, but files there (a first run that went further than the list knows): asked as what they are.
     if (p.kind === null && kindOnDisk(id) !== null) { p.kind = kindOnDisk(id); saveRegistry(); }
     if (p.kind === 'words' && words !== true) return no('profile_words', 'Tick "I have the 25 words": only they bring this identity back.');
     if (p.kind !== null && String(name ?? '').trim() !== p.name) return no('profile_name', `Type the profile's name, ${p.name}, to remove it.`);
-    // Its words kept behind a password: the page's proof of that password too.
-    const g = p.kind === 'words' ? wordsGuard(id, proof) : null;
+    // Its words kept behind a password: the page's proof of that password too, unless that password is the one forgotten.
+    const g = p.kind === 'words' && forgot !== true ? wordsGuard(id, proof) : null;
     if (g !== null && g !== true) return g;
     const active = id === activeId();
     if (active) { await stopSelf(); client = null; }
@@ -714,6 +717,9 @@ if (TEST) {
     out.remove = [(await profileOps.remove('p1', { name: 'Profile 1', words: true })).check, (await profileOps.remove('p1', { name: 'Profile 1', words: true, proof: bad })).check];
     out.dropped = [wordsOps.drop({ proof: check }).ok, keptWords.get() === null, wordsOps.get({}).check];
     out.again = wordsOps.keep({ blob, check }).ok;
+    // Forgot the password (the lock screen's Start over): "I have the 25 words" ticked and the name typed; the profile in use only.
+    out.forgot = [(await profileOps.remove('p1', { name: 'Profile 1', forgot: true })).check, (await profileOps.remove('p1', { name: 'Profile 2', words: true, forgot: true })).check,
+      (await profileOps.remove('p9', { name: 'x', words: true, forgot: true })).check, keptWords.get('p1') !== null];
     const rm = await profileOps.remove('p1', { name: 'Profile 1', words: true, proof: check });
     out.removed = [rm.ok, keptWords.get('p1') === null, exists(identityPath('p1'))];
     keptWords.clear('p1');
@@ -966,7 +972,7 @@ app.connect('activate', () => {
     async 'profile-use'({ id }) { return reopen(await profileOps.use(String(id))); },
     async 'profile-rename'({ id, name }) { return profileOps.rename(String(id), name); },
     async 'profile-add'() { return reopen(await profileOps.add()); },
-    async 'profile-remove'({ id, name, words, proof }) { return reopen(await profileOps.remove(String(id), { name, words: words === true, proof })); },
+    async 'profile-remove'({ id, name, words, proof, forgot }) { return reopen(await profileOps.remove(String(id), { name, words: words === true, proof, forgot: forgot === true })); },
     // The words password (Me → Security, the offer after a create or a restore, the guards above).
     async 'words-status'(m) { return wordsOps.status(m); },
     async 'words-get'(m) { return wordsOps.get(m); },

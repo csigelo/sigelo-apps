@@ -260,6 +260,11 @@
           "reply": "{\"ok\":true,\"sig\":\"z5r8JzyiyNL12VLNbZUmbHWF9Pkq4TEpP4DjPZWStU7kJxyTH5jPpg7xCeiH59ZPgquP9nBpLNzjJeHYJDzDTAh8E\"}"
         },
         {
+          "name": "sign sigelo-group/2 task",
+          "request": "{\"op\":\"sign\",\"did\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"body\":{\"v\":\"sigelo-group/2\",\"typ\":\"task\",\"gid\":\"abababababababababababababababab\",\"mid\":\"cdcdcdcdcdcdcdcd\",\"iat\":1790000000,\"from\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"epoch\":1,\"at\":7}}",
+          "reply": "{\"ok\":true,\"sig\":\"z513htnWahT9V1kJzJNL3BG2ZWq5nThKNu33i543j3i7XmZo86pER1Eb4VZpmg8toxa4WadKjGsnLpLWxUbS4wG8M\"}"
+        },
+        {
           "name": "sign sigelo-group/2 invite",
           "request": "{\"op\":\"sign\",\"did\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"body\":{\"v\":\"sigelo-group/2\",\"typ\":\"invite\",\"gid\":\"abababababababababababababababab\",\"name\":\"g\",\"owner\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"home\":\"relay.test\",\"door\":\"cdcdcdcdcdcdcdcd\",\"door_key\":\"k\",\"link\":\"cdcdcdcdcdcdcdcd\",\"by\":\"did:sigelo:zF5FYbH5zNLX5pfd7DZUjPirXeAFzLVxrdFyCrnexdpBG\",\"iat\":1790000000,\"exp\":1790086400,\"approve\":\"admin\"}}",
           "reply": "{\"ok\":true,\"sig\":\"z5kNZPbM9oatR68T74SP7rp2yfCQ13gBy17dsg9jwZT9hwheEb23ST41QHDEG57HScDEMRa3QCGyPDiiiu8QyTUod\"}"

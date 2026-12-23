@@ -67,6 +67,7 @@ import { FILE_LABEL, MAX_FILE, safeName, sha256Hex } from './file.mjs';
 import { MsgError, fail } from './kdf.mjs';
 import { RELAY_ONLY } from './call.mjs';
 import { refusal, refusalLine } from './metadata.mjs';
+import { ALBUM } from './photo.mjs';
 import {
   ANSWER_WAIT, AUTO_MB, CHUNK, DAY, GATHER_MS, ICE_MS, MANIFEST_TTL, MAX_SIZE, Have, Pull, Serve, TRANSFER_LABEL, WAIT_ALL, WAIT_CONTACT,
   acceptRule, channelLabel, checkMessage, listOf, manifest, newKey, noPath, pathOrder, sealedChannel, torRoles,
@@ -183,11 +184,11 @@ export async function prepare({ io, path, doc, name, keepMetadata, keepHow }) {
   return f;
 }
 /** A file prepared, offered to one contact (the direct switch settled first). */
-export async function sendTo({ carrier, io, to, f, via = 'auto', direct, local = false, group = null, topic = null, caption = null }) {
+export async function sendTo({ carrier, io, to, f, via = 'auto', direct, local = false, group = null, topic = null, caption = null, album = null }) {
   if (via !== 'auto' && via !== 'tor') fail('usage', 'via: auto or tor');
   const c = contactOf(carrier, to), now = nowS(carrier);
   state(io, now, (s) => decideDirect(s, c, direct));
-  return sendPrepared({ carrier, io, c, f, via, local, group, now, topic, caption });
+  return sendPrepared({ carrier, io, c, f, via, local, group, now, topic, caption, album });
 }
 /**
  * A group's file: one transfer per member this side is paired with, the file hashed once
@@ -215,14 +216,16 @@ export async function fanOut({ carrier, io, members, f, direct, via = 'auto', lo
 }
 /** A file hashed once, offered to contact c (a group's members share one f). topic: the chat topic it goes in (its manifest
  *  names it only to a contact whose app knows topics, topic_peer; the receiver files its bubble there). caption: the text sent
- *  with it (transfer.mjs manifest), named only to a contact whose receipts said caption: 1 (caption_peer); → captioned: it went. */
-export async function sendPrepared({ carrier, io, c, f, via = 'auto', local = false, group = null, now = nowS(carrier), topic = null, caption = null }) {
+ *  with it (transfer.mjs manifest), named only to a contact whose receipts said caption: 1 (caption_peer); → captioned: it went.
+ *  album: the id of the album it goes in (photo.mjs ALBUM), named only to a contact whose receipts said album: 1 (album_peer). */
+export async function sendPrepared({ carrier, io, c, f, via = 'auto', local = false, group = null, now = nowS(carrier), topic = null, caption = null, album = null }) {
   if (f.size > MAX_SIZE) fail('transfer_too_large', `${f.size} bytes: at most ${MAX_SIZE} (16 GiB) a file`);
   const key = state(io, now, (s) => (xferOf(s, c) ? newKey() : null)), tp = typeof topic === 'string' && /^[a-z2-7]{6}$/.test(topic) && c.topic_peer === true && !group ? topic : null;
   const cap = typeof caption === 'string' && caption !== '' && c.caption_peer === true && !group ? caption : null;
-  const m = manifest({ name: safeName(f.name), size: f.size, sha256: f.whole, hashes: f.hashes, now, key, topic: tp, caption: cap });
+  const alb = typeof album === 'string' && ALBUM.test(album) && c.album_peer === true && !group ? album : null;
+  const m = manifest({ name: safeName(f.name), size: f.size, sha256: f.whole, hashes: f.hashes, now, key, topic: tp, caption: cap, album: alb });
   io.list.write(m.id, 'out', f.hashes);
-  const rec = { id: m.id, to: c.did, contact: c.name, file: f.file, name: m.name, size: m.size, mtimeMs: f.mtimeMs, sha256: m.sha256, chunks: m.chunks, list: m.list, exp: m.exp, via, state: 'offered', attempt: 0, at: now, sent: 0, ...(group && { group }), ...(key && { sealed: true }), ...(tp && { topic: tp }), ...(cap && { caption: cap }), ...(f.orig && { orig: f.orig }), ...(f.kept && { kept: true }) };
+  const rec = { id: m.id, to: c.did, contact: c.name, file: f.file, name: m.name, size: m.size, mtimeMs: f.mtimeMs, sha256: m.sha256, chunks: m.chunks, list: m.list, exp: m.exp, via, state: 'offered', attempt: 0, at: now, sent: 0, ...(group && { group }), ...(key && { sealed: true }), ...(tp && { topic: tp }), ...(cap && { caption: cap }), ...(alb && { album: alb }), ...(f.orig && { orig: f.orig }), ...(f.kept && { kept: true }) };
   state(io, now, (s) => { s.out[m.id] = rec; if (key) { s.keys ??= {}; s.keys[m.id] = key; } });
   try { await sendMsg(carrier, c.did, m, local); } catch (e) {
     state(io, now, (s) => { s.out[m.id].state = 'failed'; s.out[m.id].reason = e.check ?? 'send'; s.out[m.id].detail = e.message; });
@@ -624,7 +627,7 @@ export class Engine {
         }
         const waiting = Object.values(s.in).filter((y) => y.state === 'asked');
         if (waiting.length >= WAIT_ALL || waiting.filter((y) => y.from === m.from).length >= WAIT_CONTACT) return 'busy';
-        const rec = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'asked', attempt: 0, at: now, got: 0, ...(x.key !== undefined && { sealed: true }), ...(x.topic !== undefined && { topic: x.topic }), ...(x.caption !== undefined && { caption: x.caption }) };
+        const rec = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'asked', attempt: 0, at: now, got: 0, ...(x.key !== undefined && { sealed: true }), ...(x.topic !== undefined && { topic: x.topic }), ...(x.caption !== undefined && { caption: x.caption }), ...(x.album !== undefined && { album: x.album }) };
         s.in[x.id] = rec;
         // The accept rule: a yes given by the rule, when the disk has room. Whatever the direct switch: off (or not
         // asked yet), #offer leaves direct out and the file comes over Tor, else the sender's relay lane (no_path).
@@ -1017,7 +1020,7 @@ export class Engine {
     a?.proto.finish('done');
     this.st((s) => { if (s.in[id]) Object.assign(s.in[id], { state: 'done', got: r.size, at: this.now(), saved: path, path_used: a?.path ?? s.in[id].path_used ?? null }); delete s.in[id]?.reason; delete s.in[id]?.detail; });
     if (a) { this.attempts.delete(id); setTimeout(() => this.closeAttempt(a), 2000).unref?.(); }
-    carrier.deliver({ type: 'file', from: c.did, contact: c.name, current_did: c.current_did, label: FILE_LABEL, name: r.name, size: r.size, sha256: r.sha256, path, transfer: id, via: a?.path ?? null, ...(typeof r.topic === 'string' && { topic: r.topic }), ...(typeof r.caption === 'string' && { caption: r.caption }) });
+    carrier.deliver({ type: 'file', from: c.did, contact: c.name, current_did: c.current_did, label: FILE_LABEL, name: r.name, size: r.size, sha256: r.sha256, path, transfer: id, via: a?.path ?? null, ...(typeof r.topic === 'string' && { topic: r.topic }), ...(typeof r.caption === 'string' && { caption: r.caption }), ...(typeof r.album === 'string' && { album: r.album }) });
     await sendMsg(carrier, r.from, { typ: 'end', id, reason: 'done', ...(a && { attempt: a.attempt }) }, false).catch(() => {});
     this.emit('done', { id, side: 'in', name: r.name, path, via: a?.path ?? null, rate: a?.rate ?? null });
   }

@@ -17,8 +17,8 @@
 #      files that are uploaded (an untracked file of the clone was tested, never shipped), runs
 #      `npm test` and
 #      `node test/allowance.mjs` (allowances, proof of work, operators, licences), the helper's
-#      allowlist self-test and its check of deploy/nginx.conf (the host would refuse a config that
-#      fails it), the stats chart's self-test (deploy/stats-chart.mjs: R16 of server-setup.sh
+#      allowlist self-test and its checks of deploy/nginx.conf and deploy/nginx-stream.conf (the host
+#      would refuse a config that fails them), the stats chart's self-test (deploy/stats-chart.mjs: R16 of server-setup.sh
 #      --relay installs it), builds the front page with `node site/build.mjs --final` (refused while a
 #      placeholder is open) and runs `node site/test.mjs`: any failure and nothing is uploaded;
 #   2. stages the tracked files of HEAD plus the site/dist built in step 1, installs the dependencies in the stage
@@ -36,7 +36,9 @@
 #      dependency tree, and the release is rolled back (sigelo-relay-apply --rollback) before
 #      deploy.sh stops. The stage is the deploy user's until the helper reads it, so whatever runs
 #      as that user meanwhile can change any file of it, node_modules included;
-#   5. node deploy/check.mjs: the live checks of sigelo.ai; the exit status is the check's.
+#   5. node deploy/check.mjs: the live checks of sigelo.ai, port 443's sharing among them (TURN over
+#      TLS with SNI turn.sigelo.ai answers a STUN request, relay.sigelo.ai still answers, and nginx
+#      sees the check's own address, not 127.0.0.1); the exit status is the check's.
 #
 # --rollback runs sigelo-relay-apply --rollback (the previous release and its nginx config back;
 # run it again to roll forward), then the check. --dry-run prints every command and runs none.
@@ -152,6 +154,7 @@ run sh -c "cd '$tested' && npm test"
 run sh -c "cd '$tested' && node test/allowance.mjs"
 run sh "$tested/deploy/sigelo-relay-apply" --self-test
 run sh "$tested/deploy/sigelo-relay-apply" --check "$tested/deploy/nginx.conf"
+run sh "$tested/deploy/sigelo-relay-apply" --check-stream "$tested/deploy/nginx-stream.conf"
 run node "$tested/deploy/stats-chart.mjs" --self-test
 run node "$tested/site/build.mjs" --final
 run node "$tested/site/test.mjs"

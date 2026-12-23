@@ -52,8 +52,8 @@ import { attest, canonicalize, did, keygen, rotate, sign, verify, verifySig } fr
 import { readHandover, handoverMessage, readMirror } from './mirror.mjs';
 import { KEEP_ONLY, keepRefuses, newestVault, readVaultHeader, sealVault, standbysOf, vaultBody } from './device.mjs';
 import { pausedUntil, readVault, refreshVault, vaultPro } from './vault.mjs';
-import { CALL_LABEL, CALL_SEND, GROUP2_LABEL, GROUP_SEND, DEVICE_LABEL, DEVICE_SEND, mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_SEND, BUSY_TTL_S, TYP_NOTICE, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal } from './carrier.mjs';
-import { MAX_ENVELOPE, header, pad } from './envelope.mjs';
+import { CALL_LABEL, CALL_SEND, GROUP2_LABEL, GROUP_SEND, DEVICE_LABEL, DEVICE_SEND, mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_SEND, BUSY_TTL_S, SILENT_LABELS, silentLabel, TYP_NOTICE, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal, HOST_SEND, hostOwned } from './carrier.mjs';
+import { MAX_ENVELOPE, SILENT, header, pad, parse as parseEnvelope } from './envelope.mjs';
 import { V as STORE_V, answerId, buildAnswer, checkAnswer, checkReply, inviteKeys, makeInvite, parseInvite } from './invite.mjs';
 import { isoWeek, pairId, topic } from './kdf.mjs';
 import { checkPrekeys, kemDecapsulate, kemEncapsulate, kemKey } from './prekeys.mjs';
@@ -741,6 +741,13 @@ try {
     const fi = dev.takeDevices().filter((m) => m.content?.typ === 'mirror').flatMap((m) => m.content.items);
     ok(fi.length === 1 && fi[0].file?.name === 'note.txt' && fi[0].file.size === 12 && /^[0-9a-f]{64}$/.test(fi[0].file.sha256) && fi[0].content === undefined && fi[0].label === 'sigelo-file/0',
       'a file is mirrored as its metadata only (name, size, sha256), never its bytes');
+    // A photo's preview with an album id: mirrored without it (a standby of an app before albums checks the members exactly
+    // and showed the preview as text); its caption kept.
+    const pv = { type: 'image/jpeg', data: '/9j/4A==', w: 4, h: 3, sha256: 'ab'.repeat(32), size: 9, name: 'IMG_1.jpg', caption: 'the lake', album: '0123456789abcdef' };
+    await seatC.send('cora', pv, { label: 'sigelo-photo/0' });
+    await dev.inbox();
+    const pm = dev.takeDevices().filter((m) => m.content?.typ === 'mirror').flatMap((m) => m.content.items).find((x) => x.label === 'sigelo-photo/0');
+    ok(pm && pm.content.album === undefined && pm.content.caption === 'the lake' && pm.content.sha256 === pv.sha256, `a photo's preview mirrored without its album id, its caption kept (${JSON.stringify(pm?.content && Object.keys(pm.content))})`);
     // Delete for both and Get again (design/storage.md §3): never mirrored as they come or go; the page files the lines it wrote.
     await cora.send('seat', { do: 'delete', msgs: [{ h: '0'.repeat(16), by: 's', at: now }] }, { label: 'sigelo-both/0' });
     await seatC.send('cora', { do: 'propose' }, { label: 'sigelo-both/0' });
@@ -939,6 +946,39 @@ try {
     await bob.seen(A.original, now, { fold: true });
     await alice.inbox();
     ok(off && bobAt().fold_peer === true, 'fold_peer from the latest receipt too: one without fold: true → false, the next with it → true');
+    // Silent envelopes (the header's): every receipt says silent: 1, kept as silent_peer; to such a contact a progress line (and a
+    // receipt, a busy mark, a host's settings) goes with the kind byte's 0x40, which the relay wakes no phone for; a message does not.
+    const heldFor = () => q('SELECT payload FROM messages WHERE account = ? ORDER BY seq', accountOf(B.original)).map((x) => Buffer.from(x.payload));
+    ok(bobAt().silent_peer === true, 'every receipt says silent: 1: alice has bob as silent_peer');
+    await bob.inbox();
+    ok(heldFor().length === 0, 'nothing waits for bob');
+    await alice.send(B.original, 'working: Bash: npm test', { label: 'progress', internal: HOST_SEND });
+    await alice.send(B.original, 'working: Read: a.ts', { label: 'progress#abcdef' , internal: HOST_SEND });
+    await alice.send(B.original, 'done', { label: 'tests' });
+    const h1 = heldFor(), k1 = h1.map((b) => b[1] & 0x7f);
+    ok(h1.length === 3 && k1.join() === '64,64,0' && parseEnvelope(new Uint8Array(h1[0])).silent === true && parseEnvelope(new Uint8Array(h1[2])).silent === false,
+      `held for bob: the two progress lines (a topic's suffix too) flagged 0x40, the message not (${k1.join()})`);
+    const g1 = (await bob.inbox()).messages;
+    ok(g1.length === 3 && g1[0].label === 'progress' && g1[0].content === 'working: Bash: npm test' && g1[1].label === 'progress' && g1[1].topic === 'abcdef' && g1[2].content === 'done',
+      `bob opens the silent ones as any other (${g1.map((m) => `${m.label}${m.topic ? `#${m.topic}` : ''}`).join()})`);
+    ok(silentLabel('progress') && silentLabel('progress#abcdef') && silentLabel(SEEN_LABEL) && silentLabel(BUSY_LABEL) && silentLabel('sigelo-host-caps/0')
+      && !silentLabel('tests') && !silentLabel('') && !silentLabel('sigelo-task-card/0') && !silentLabel('sigelo-approval/0') && !silentLabel('sigelo-question/0') && SILENT_LABELS.size === 4 && SILENT === 0x40,
+      'silentLabel: progress (with a topic too), receipts, busy marks, host settings; never a message, a task card, an approval or a question');
+    // A contact whose latest receipt lacks silent: 1 (a seat moved to an older app, whose reader refuses 0x40): unflagged.
+    editState(A, (st) => { delete st.peers[B.original].silent_peer; });
+    await alice.send(B.original, 'working: Bash: ls', { label: 'progress', internal: HOST_SEND });
+    const h2 = heldFor();
+    ok(h2.length === 1 && (h2[0][1] & 0x7f) === 0 && (await bob.inbox()).messages[0]?.content === 'working: Bash: ls', 'to a contact without silent: 1 the progress line goes unflagged, opened as before');
+    await bob.seen(A.original, now);
+    await alice.inbox();
+    ok(bobAt().silent_peer === true, 'its next receipt with silent: 1: silent_peer again');
+    // A reader refuses 0x40 on anything but a message.
+    let refused = '';
+    try { header(1, new Uint8Array(16), 1, null, true); } catch (e) { refused = e.check; }
+    const forged = new Uint8Array(400); forged[0] = 1; forged[1] = 0x41; forged[21] = 1;
+    let refused2 = '';
+    try { parseEnvelope(forged); } catch (e) { refused2 = e.check; }
+    ok(refused === 'kind' && refused2 === 'kind' && header(0, new Uint8Array(16), 1, null, true)[1] === 0x40, 'the flag on any kind but a message: refused writing and reading');
   }
 
   // ================================================================ topics (topics.mjs, the header's "Topics"): the suffix split at receipt, the flag, a topic's receipt
@@ -962,17 +1002,55 @@ try {
         && bad(() => TR.checkMessage({ ...m, caption: ' untrimmed ' })) && bad(() => TR.checkMessage({ ...m, caption: 5 })),
         'a transfer manifest: caption optional, checked as a preview\'s (trimmed text)');
     }
+    // Albums (photo.mjs album): every receipt says album: 1 too, kept as album_peer; a preview and a manifest take an album id.
+    ok(bobAt().album_peer === true && alice.contacts().contacts.every((x) => typeof x.album_peer === 'boolean'), 'every receipt says album: 1: alice has bob as album_peer (a boolean on every contact)');
+    {
+      const { checkPhoto, checkAlbum } = await import('./photo.mjs'), TR = await import('./transfer.mjs');
+      const P = { type: 'image/jpeg', data: '/9j/4A==', w: 4, h: 3, sha256: 'a'.repeat(64), size: 10, name: 'a.jpg' }, A = '0123456789abcdef';
+      const bad = (f) => { try { f(); return false; } catch { return true; } };
+      ok(checkPhoto({ ...P, album: A }).album === A && checkPhoto({ ...P, album: A, caption: 'x' }).caption === 'x' && checkPhoto(P).album === undefined && bad(() => checkPhoto({ ...P, album: 'ABCDEF0123456789' }))
+        && bad(() => checkPhoto({ ...P, album: 'abc' })) && bad(() => checkPhoto({ ...P, album: 7 })) && checkAlbum(A) === A && bad(() => checkAlbum('x')),
+        'a photo preview: album optional (16 lowercase hex), beside a caption; anything else refused');
+      const m = TR.manifest({ name: 'a.mp4', size: 10, sha256: 'b'.repeat(64), hashes: new Uint8Array(32), now: 1000, album: A });
+      ok(m.album === A && TR.checkMessage(m) === m && !('album' in TR.manifest({ name: 'a.mp4', size: 10, sha256: 'b'.repeat(64), hashes: new Uint8Array(32), now: 1000 })) && bad(() => TR.checkMessage({ ...m, album: 'nope' })),
+        'a transfer manifest: album optional, checked as a preview\'s');
+    }
     const was = bobAt().seen_upto;
     await bob.seen(A.original, now + 50, { topics: true, topic: 'k7f3q2' });
     await alice.inbox();
     ok(bobAt().seen_topics.k7f3q2 === now + 50 && bobAt().seen_upto === was && events.alice.some((e) => e.type === 'seen' && e.topic === 'k7f3q2'),
       'a topic\'s receipt: kept for that topic (seen_topics, event seen with topic); General\'s seen_upto untouched');
     await refuses(() => bob.seen(A.original, now, { topic: 'BAD' }), 'body', 'a receipt\'s topic that is no id');
-    for (const [t, l] of [['in a topic', '#k7f3q2'], ['a reply in a topic', 're/0123456789abcdef/s#k7f3q2'], ['a control label', 'sigelo-host-caps/0#k7f3q2']]) await bob.send(A.original, say(t), { label: l });
+    for (const [t, l] of [['in a topic', '#k7f3q2'], ['a reply in a topic', 're/0123456789abcdef/s#k7f3q2'], ['a control label', 'sigelo-host-caps/0#k7f3q2']]) await bob.send(A.original, say(t), { label: l, internal: HOST_SEND });
     const got = (await alice.inbox()).messages;
     ok(got.length === 3 && got[0].label === '' && got[0].topic === 'k7f3q2' && got[0].signed.body.label === '#k7f3q2' && verifySig(got[0].signed.key, got[0].signed.body, got[0].signed.sig) === true
       && got[1].label === 're/0123456789abcdef/s' && got[1].topic === 'k7f3q2' && got[2].label === 'sigelo-host-caps/0#k7f3q2' && got[2].topic === undefined,
       `a chat label's suffix split off at receipt (the item's topic; the signed body as sent); a control label's never (${JSON.stringify(got.map((m) => [m.label, m.topic]))})`);
+  }
+
+  // ================================================================ the host's and its app's labels: HOST_SEND only
+  // The app trusts these from its own agent's DID (an approval card, a sign-in link, settings, task results, progress): sent by
+  // hand (send --label, a model's tool, a hosted session's queued send) they would speak in the host's voice. Refused, in a topic too.
+  {
+    const own = ['sigelo-approval/0', 'sigelo-question/0', 'sigelo-host-login/0', 'sigelo-task-card/0', 'sigelo-host-caps/0', 'sigelo-host-set/0', 'sigelo-host-dirs/0',
+      'sigelo-host-session/0', 'sigelo-topic/0', 'sigelo-inline/0', 'progress', 'progress#k7f3q2', 'sigelo-approval/0#k7f3q2'];
+    for (const l of own) await refuses(() => bob.send(A.original, { code: 'ZZZZ', tool: 'Bash', summary: 'spoofed' }, { label: l }), 'body', `send by hand under the host's label ${l}`);
+    await refuses(() => bob.sendAll(A.original, ['x'], { label: 'sigelo-approval/0' }), 'body', 'sendAll by hand under the approval label');
+    await refuses(() => bob.send(A.original, 'x', { label: 'sigelo-approval/0', internal: BUSY_SEND }), 'body', 'the approval label with another handler\'s symbol');
+    ok(own.every(hostOwned) && !['', 'reply', 'progressive', 'sigelo-hostile', 're/0123456789abcdef/s', '#k7f3q2', 'sigelo-channel/0'].some(hostOwned), 'hostOwned: the host\'s labels (a topic suffix too), no other');
+    const r = await bob.send(A.original, { state: 'done' }, { label: 'sigelo-host-login/0', internal: HOST_SEND });
+    ok(r.status === 'sent' || r.status === 'queued', `the host's label with HOST_SEND: sent (${r.status})`);
+    await alice.inbox();
+  }
+
+  // ================================================================ enrol codes as pasted: folded before the check
+  {
+    const S = await import('./short.mjs');
+    const shapes = ['ENROL-K7F3-Q9ZP', 'ENROL-K7F3\u200b-Q9ZP', '\u200bENROL-K7F3-Q9ZP\u2060', '\uff25\uff2e\uff32\uff2f\uff2c\uff0d\uff2b\uff17\uff26\uff13\uff0d\uff31\uff19\uff3a\uff30', 'https://sigelo.io/enrol/ENROL-K7F3-Q9ZP', 'ENROLL-K7F3-Q9ZP', 'enroll k7f3 q9zp'];
+    const bad = shapes.filter((t) => !S.isEnrolCode(t) || S.stripEnrol(t).replace(/[\s-]/g, '').toUpperCase() !== 'K7F3Q9ZP');
+    ok(bad.length === 0 && !S.isEnrolCode('K7F3-Q9ZP') && !S.isEnrolCode('https://sigelo.io/join/K7F3-Q9ZP') && S.stripEnrol('K7F3-Q9ZP') === 'K7F3-Q9ZP',
+      `an enrol code with a zero-width space, fullwidth letters, a link before it or ENROLL-: read as one, its short code taken out (${JSON.stringify(bad)})`);
+    await refuses(() => alice.accept('ENROL-K7F3\u200b-Q9ZP', { name: 'x' }), 'enrol_code', 'accept of an enrol code with a zero-width space');
   }
 
   // ================================================================ busy marks (the header's): inside the envelope, never a message
@@ -1448,7 +1526,7 @@ try {
     const id = await import(pathToFileURL(join(HERE, '..', 'agent', 'sigelo-agent.ts')).href);
     const env = { SIGELO_RELAY: HOST, SIGELO_RELAY_ENDPOINTS: JSON.stringify(endpoints) };
     const tools = await mcp.load({ installed: false, id, env, clock: () => now });
-    ok(tools && tools.tools.map(([n]) => n).join() === 'sigelo_invite,sigelo_accept,sigelo_contacts,sigelo_kin,sigelo_set_tier,sigelo_presence,sigelo_send,sigelo_send_file,sigelo_inbox,sigelo_forget_contact,sigelo_links,sigelo_group,sigelo_transfer,sigelo_wait_for_message,sigelo_reply,sigelo_enrol,sigelo_enrol_finish,sigelo_public,sigelo_history,sigelo_market_search,sigelo_market_offer,sigelo_market_request,sigelo_market_orders', 'the MCP module lists the twenty-three tools (the market\'s four last)');
+    ok(tools && tools.tools.map(([n]) => n).join() === 'sigelo_invite,sigelo_accept,sigelo_contacts,sigelo_kin,sigelo_set_tier,sigelo_presence,sigelo_send,sigelo_send_file,sigelo_inbox,sigelo_forget_contact,sigelo_links,sigelo_group,sigelo_transfer,sigelo_wait_for_message,sigelo_reply,sigelo_enrol,sigelo_enrol_finish,sigelo_task,sigelo_public,sigelo_history,sigelo_market_search,sigelo_market_offer,sigelo_market_request,sigelo_market_orders', 'the MCP module lists the twenty-four tools (the market\'s four last)');
     ok(tools.tools.every(([, d, s]) => typeof d === 'string' && s.type === 'object' && s.additionalProperties === false && s.properties.identity), 'each with a closed schema and the profile argument');
     const daveFile = join(dir, 'dave.local.json');
     id.init(daveFile, keygen({ seed: seed('dave recovery'), recovery: 'sha256:' + '0'.repeat(64) }).key);
@@ -2486,7 +2564,8 @@ try {
         // page is given 15 s to find the dead socket, the hidden one must not cut it within 4.5 s (the keepalive alone).
         const cut = await until(() => seen(who, (e) => e.type === 'disconnected').length > d2, vis ? 15000 : 4500);
         if (vis) {
-          ok(cut && await until(() => seen(who, (e) => e.type === 'connected').length === v0 + 2, 10000),
+          // The dial after the cut: at once by design; 20 s here, as the cut's 15 s (a full export's run on a phone saw 10 s pass).
+          ok(cut && await until(() => seen(who, (e) => e.type === 'connected').length === v0 + 2, 20000),
             `visible: a frozen socket found by the liveness ping (${Date.now() - t2} ms, 2.7 s by design), dialled again`);
         } else ok(!cut, 'hidden: no liveness ping, the keepalive alone (nothing cut within 4.5 s)');
       } finally { await c.stop(); }

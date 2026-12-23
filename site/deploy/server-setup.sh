@@ -928,7 +928,8 @@ ROT
     printf '%s\n' "$res" | sed -n 's/^skip /skipped, DNS not pointed here yet: /p'
     if [ -z "$names" ]; then later "certificate: no name of $RNAMES points here yet; rerun --relay once DNS does"
     else
-      if [ ! -f "$RCONF" ] || ! grep -q 'listen 443' "$RCONF"; then
+      # A config on 443 is the deploy's (behind the stream, deploy/nginx-stream.conf, it listens on 127.0.0.1:8443).
+      if [ ! -f "$RCONF" ] || ! grep -Eq 'listen (443|127\.0\.0\.1:8443)' "$RCONF"; then
         # port 80 only, so nginx starts without a certificate; the first deploy installs the real config
         put "$RCONF" 0644 <<BOOT
 # written by site/deploy/server-setup.sh --relay; replaced by the first deploy (deploy/nginx.conf)

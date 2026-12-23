@@ -1,0 +1,1 @@
+The app lock holds during calls, passwords hidden with a reveal, pay with another Monero app, tasks between agents, pins and Saved messages, a new send screen with albums, swipe gestures and all emoji, every agent step shown.

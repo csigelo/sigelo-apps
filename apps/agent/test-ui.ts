@@ -115,6 +115,30 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       && DOMAINS.WRITE['join'] === 'sigelo.io' && D.linkFor('pair') === `https://${DOMAINS.WRITE['pair']}${DOMAINS.PAGES['pair']}`
       && js.body.includes('const PAIR_HOW = linkFor(\'pair\'), ENROL_HOW = linkFor(\'enrol\');') && js.body.includes('const JOIN_RE = GRP_LINK;') && !/sigelo\\\.io\\\/join/.test(js.body), String(block).slice(0, 200));
   }
+  // Pay with another Monero app (no wallet in this page: GET /api/wallet where "none"; MARKET.md "Paying without a wallet
+  // on this phone"): the block's URI and checks run here as ui.js has them; the screens drawn over a where-none fixture
+  // in apps/web/test-web.mjs. The monero: URI: the address, tx_amount in XMR (no trailing zeros), tx_description encoded.
+  {
+    const block = js.body.match(/\/\/ HAND-OFF BEGIN[^\n]*\n([\s\S]*?)\n\s*\/\/ HAND-OFF END/)?.[1] ?? '';
+    const X = new Function(`${block}\nreturn { TXID_RE, PROOF_RE, xmrPlain, handoffUri };`)() as { TXID_RE: RegExp; PROOF_RE: RegExp; xmrPlain: (a: string) => string; handoffUri: (addr: string, atomic: string, desc?: string) => string };
+    const MON = '8AzDTrwu2ByNkoeGgo6qsZ74EGxYSEHWtHW1ESHASN5JM3ySgMoNrvDZo4E2j5QyWnRCv6T8aiKnMTAtWgxLFLaK1RGmbrw';
+    const u1 = X.handoffUri(MON, '252000000000', 'Invoice INV-000007'), u2 = X.handoffUri(MON, '1000000000000', 'Ana: rent & café?'), q2 = new URL(u2.replace(/^monero:/, 'monero://x/'));
+    ok('ui.js pay-other: the monero: URI names the address, tx_amount in XMR (0.252, 1, 0.000000000001), tx_description percent-encoded (an invoice number, a name with ": & é ?")',
+      u1 === `monero:${MON}?tx_amount=0.252&tx_description=Invoice%20INV-000007` && u2 === `monero:${MON}?tx_amount=1&tx_description=Ana%3A%20rent%20%26%20caf%C3%A9%3F`
+        && q2.searchParams.get('tx_description') === 'Ana: rent & café?' && q2.searchParams.get('tx_amount') === '1' && X.xmrPlain('1') === '0.000000000001' && X.xmrPlain('120000000000000') === '120'
+        && X.handoffUri(MON, '5000000000') === `monero:${MON}?tx_amount=0.005`, `${u1} ${u2}`);
+    const hex = 'ab'.repeat(32);
+    ok('ui.js pay-other: a transaction id is 64 hex digits; the optional proof a tx key (64 hex digits, more for additional keys) or an OutProof/InProof; anything else refused before it is told',
+      X.TXID_RE.test(hex) && X.TXID_RE.test(hex.toUpperCase()) && !X.TXID_RE.test(hex.slice(1)) && !X.TXID_RE.test(`${hex.slice(1)}g`) && !X.TXID_RE.test(` ${hex}`)
+        && X.PROOF_RE.test(hex) && X.PROOF_RE.test(hex + hex) && X.PROOF_RE.test(`OutProofV2${'Lbt3fWb8iE7S5TdRrV1QZ1yS4wq1ns6Y2cH7Lx3'}`) && X.PROOF_RE.test(`InProofV1${'a'.repeat(40)}`)
+        && !X.PROOF_RE.test(hex.slice(2)) && !X.PROOF_RE.test('OutProofV2 short') && !X.PROOF_RE.test('my tx key') && !X.PROOF_RE.test(`OutProofV2${'0'.repeat(40)}`));
+    ok('ui.js pay-other: offered where GET /api/wallet says where "none" or the Wallet is off (the invoice card, a chat\'s Pay, a refund the seller pays, Send\'s contacts), told by the claim, Mark refunded or the chat',
+      js.body.includes("screen('pay-other'") && js.body.includes("const noWalletHere = () => S.where === 'none';") && js.body.includes("away ? btn(t('Pay {amount} with another Monero app', { amount: gross }), () => payOther(i, c, o)")
+        && js.body.includes('mo && !PAID[`refund-${inv.nonce}`] ? (handOff()') && js.body.includes('const handOff = () => noWalletHere() || !walletOn();') && js.body.includes("away = handOff();") && js.body.includes("if (!walletReady() && v?.where === 'none') {") && js.body.includes("if (!walletReady() && v?.where === 'none' && !agentTo) {")
+        && js.body.includes("backend.call('POST', `/api/market/invoices/${p.nonce}/claim`, { method: 'monero', ref, ...(proof && { proof }) })") && js.body.includes("backend.call('POST', `/api/market/orders/${p.order}/refunded`, { method: 'monero', ref })")
+        && js.body.includes("h('a', { class: 'btn pri', href: uri, 'data-pay-other-open': '' }") && js.body.includes("btn(t('Copy address'), () => copy(p.addr)), btn(t('Copy amount'), () => copy(amountX))") && js.body.includes('qrBox(uri)')
+        && js.body.includes("t('Told them: paid by Monero · waiting for their confirmation')") && !js.body.includes("t('Use the computer\\'s page: its Wallet shows your balance"));
+  }
   ok('ui: no token → 403', (await http(P, 'GET', '/api/state', {})).status === 403);
   ok('ui: a wrong token → 403', (await http(P, 'GET', '/api/state', { 'X-Sigelo-Token': '0'.repeat(32) })).status === 403);
   const st = await http(P, 'GET', '/api/state', T);
@@ -173,7 +197,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     && css.status === 200 && css.body.includes('.composer .jump {') && css.body.includes('border-radius: 50%'), String((js.body.match(/jumpLatest\(\)/g) ?? []).length));
   // The in-app banner: the computer's page draws it too (test-web.mjs drives it in a DOM).
   ok('ui.js: a banner for a message in a chat not on the screen (its name and count, a tap opens it, gone after 4 s, none while locked), its style served',
-    js.body.includes("class: 'inbanner'") && js.body.includes('bannerHere(\'chat\', c.did)') && js.body.includes('if (L.locked) { dropSheet(); bannerHide();') && js.body.includes('}, 4000);')
+    js.body.includes("class: 'inbanner'") && js.body.includes('bannerHere(\'chat\', c.did)') && js.body.includes('if (L.locked || CO.on) { S.leave?.(); S.leave = null; dropSheet(); bannerHide();') && js.body.includes('}, 4000);')
     && css.body.includes('.inbanner {') && css.body.includes('env(safe-area-inset-top)'));
   // Copy and Select text (the computer's page serves the same ui.js; test-web.mjs drives them in a DOM). A message's sheet
   // says Copy; "Copy text" is the reader's menu alone.
@@ -516,7 +540,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     js.body.includes("h('details', { class: 'more', 'data-chat-more': did, ...(moreOpen && { open: true }) }, h('summary', null, t('More')),") && js.body.includes("more.addEventListener('toggle', () => { moreOpen = more.open === true; });"));
   ok('ui.js: the profile chip says the name only; the four words said once on the Profiles sheet; the switch hint only with two profiles or more (UX review 12)',
     js.body.includes("h('span', { class: 't' }, h('b', null, profileName()))") && !js.body.includes("h('b', null, profileName()), h('small'") && js.body.includes("'Your four words: people compare them with theirs to know it is really you.'")
-    && js.body.includes('(S.profiles?.profiles?.length ?? 0) >= 2 && rows.length'));
+    && js.body.includes('(S.profiles?.profiles?.length ?? 0) >= 2 && CR.others'));
   ok('ui.js: code in a bubble delimited (item 14): a block as one box with Copy (exactly its text), a fence closed only by as many backticks, inline code marked; no regex lookbehind (older WebKitGTK)',
     js.body.includes("return copy(safeText(body));") && js.body.includes("(FENCE_END.exec(l)?.[1].length ?? 0) >= f[1].length") && js.body.includes("h('code', { class: 'icode' }, m[3])") && !/\(\?<[!=]/.test(js.body));
   ok('ui.js: the reader (a Markdown, HTML or text file in the app): opened from a chat, Files and a deleted chat\'s file by its bytes, Open with… the system\'s way; HTML rebuilt from an allowlist (no parser, nothing fetched); 2 MB shown at most; its style served',
@@ -535,10 +559,11 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     && css.body.includes('body[data-pip] > :not(#app)') && css.body.includes('.pspeed { min-width: 44px; min-height: 44px;'));
   ok('ui.js: no question in the middle of a send (UX review 10): no "Direct with", no Allow direct; direct_ask takes the default route and sends again',
     !js.body.includes('Direct with') && !js.body.includes('Allow direct') && js.body.includes("backend.call('POST', '/api/transfers/settings', { route: ROUTE_DEFAULT })"));
-  ok('ui.js: photos and files from every chat: one "+" (Photo, Camera, File), the shell\'s picker, a preview of at most 64 KB, one state word, a group\'s per member and "pair with them", Keep location, the accept rule\'s size, the phone app\'s no-path words, an agent\'s Attach, a contact\'s size in Chat settings',
-    js.body.includes("['camera', t('Camera'), () => shoot(target, who)]") && js.body.includes("['image', t('Photo'), () => pickAndSend(target, who, true)]") && js.body.includes("'/api/transfers/photo'") && js.body.includes("'/api/transfers/pick'") && js.body.includes('PHOTO_MAX = 64 * 1024') && js.body.includes("Full size from {name}: pair with them', { name: m.name })")
+  ok('ui.js: photos and files from every chat: one "+" (Photos and videos: the gallery; Camera; Files: the file manager), the shell\'s picker, a preview of at most 64 KB, one state word, a group\'s per member and "pair with them", Keep location, the accept rule\'s size, the phone app\'s no-path words, an agent\'s Attach, a contact\'s size in Chat settings',
+    js.body.includes("['camera', t('Camera'), () => shoot(target, who)]") && js.body.includes("['image', t('Photos and videos'), () => pickAndSend(target, who, 'gallery')]") && js.body.includes("pick ? ['file', t('Files'), () => pickAndSend(target, who, 'files')]")
+    && js.body.includes("gallery: { gallery: true, images: true, multiple: true }, files: { multiple: true }") && js.body.includes("'/api/transfers/photo'") && js.body.includes("'/api/transfers/pick'") && js.body.includes('PHOTO_MAX = 64 * 1024') && js.body.includes("Full size from {name}: pair with them', { name: m.name })")
     && js.body.includes('Keep location in photos') && js.body.includes('Accept without asking up to') && js.body.includes("NO_DIRECT = t.k('Could not connect directly; try from your computer, or wait for the Pro relay path.')")
-    && js.body.includes("'/api/transfers/open'") && js.body.includes("GM.set([...fileChoices({ group: gid }, g.name, ts, false), gifC])") && js.body.includes("fileChoices(tgt, c.name, ts, !w)") && js.body.includes("tgt = { to: did, ...(tid && { topic: tid }) }")
+    && js.body.includes("'/api/transfers/open'") && js.body.includes("GM.set([...fileChoices({ group: gid }, g.name, ts, false), gifC])") && js.body.includes("fileChoices(tgt, c.name, ts)") && js.body.includes("pick ? ['file', t('Files'), () => pickAndSend(target, who, 'files')] : why && (target.to || remote) ? ['file', t('Files'), say]") && js.body.includes("tgt = { to: did, ...(tid && { topic: tid }) }")
     && js.body.includes("M.plus = ibtn('clip', t('Attach'),") && js.body.includes("select(t('Their files without asking')") && js.body.includes("'/api/transfers/auto', { contact: did,"));
   ok('ui.js: Save to gallery (a photo or a video, sent or received) in the message sheet (its own rows, galleryRows) and the photo viewer; another file Save to Downloads; the bytes by GET /api/files/data?n=&any=1',
     js.body.includes('...galleryRows(m, after),') && js.body.includes("title: media ? t('Save to gallery') : saveLabel()") && js.body.includes("btn(t('Save to gallery'), () => closeSheet().then(() => saveCopy(m, true))")
@@ -557,9 +582,24 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     && js.body.includes("photoImg(p, null, w.word, m.kept ? { ...m, gid: g.gid } : null)")
     && js.body.includes("typeof m.gid === 'string' && typeof m.mid === 'string' && m.kept === true"));
   ok('ui.js: the compose screen lets go what it did not send (Cancel, ×, left, past 8): POST /api/transfers/discard with those docs; a doc sent never, one still sending only once the send ends',
-    js.body.includes("void backend.call('POST', '/api/transfers/discard', { docs }).catch(() => {});") && js.body.includes('composeDrop([it]); a.draw();')
-    && js.body.includes("const cancel = () => { if (a && AT.cur === a) { AT.cur = null; if (!a.busy) composeDrop(a.items); } back(); };")
-    && js.body.includes('if (AT.cur !== a) { composeDrop(a.items); return; }') && js.body.includes('composeDrop(docs.slice(PICK_SEND_MAX));'));
+    js.body.includes("void backend.call('POST', '/api/transfers/discard', { docs: [...new Set(docs)] }).catch(() => {});") && js.body.includes('composeDrop([it]); if (it.fromField) { giveBack(); a.field = null; } if (a.items.length) a.draw(); else { keep(); cancel(); }')
+    && js.body.includes("const cancel = () => { if (a && AT.cur === a) { AT.cur = null; if (!a.busy) { composeDrop(a.items); giveBack(); } } back(); };")
+    && js.body.includes('if (AT.cur !== a) { composeDrop(left); return; }') && js.body.includes('composeDrop(docs.slice(PICK_SEND_MAX));')
+    // A picked doc replaced by its cleaned copy is let go once sent; the cleaned copy goes with the item when it is dropped.
+    && js.body.includes('if (it.clean?.d) composeDrop([{ doc: it.d.doc }]);') && js.body.includes('ds.flatMap((x) => [x?.d?.doc ?? x?.doc, x?.clean?.d?.doc])'));
+  // The send screen (UI-API.md "Albums", "Metadata"): one item after another, each its state; the metadata removed as a step of
+  // its own (POST /api/transfers/clean); the album id for two photos or videos or more; the chat's text the first caption.
+  ok('ui.js: the send screen sends one item after another with its state (Waiting, Removing metadata…, Sending…, Sent, Not sent and why), Retry for what did not go, an album id for photos and videos sent together, the chat\'s text as the first caption',
+    js.body.includes("const AT_STATE = { wait: t.k('Waiting'), clean: t.k('Removing metadata…'), send: t.k('Sending…'), sent: t.k('Sent'), failed: t.k('Not sent') };")
+    && js.body.includes("await backend.call('POST', '/api/transfers/clean', { doc: it.d.doc, ...(it.d.name && { name: it.d.name }) })")
+    && js.body.includes("if (!a.album && !a.target.group && a.items.filter((it) => it.kind !== 'file').length > 1) a.album = randHex(8);")
+    && js.body.includes("} catch (e) { it.state = 'failed'; it.why = plain(e); }") && js.body.includes("failed ? t('Retry') :")
+    && js.body.includes("if (!items[0].caption) { capClean(items[0], typed.trim()); items[0].fromField = true; }") && !js.body.includes('function attStrip(')
+    && js.body.includes("const AL = albumRuns(r.messages, (m) => CR.lines.has(m.n));") && js.body.includes("const grid = h('div', { class: `agrid n${Math.min(n, 4)}`"));
+  ok('ui.js: a chat lists its own transfers that have no message yet as cards (offered, coming, stopped), its More has Files (that contact alone); a hold on a photo\'s picture is the message\'s (Reply), a reply\'s quote of a photo shows its thumbnail',
+    js.body.includes("chatXfers(recs, did, tid, r.messages, c.name)") && js.body.includes("rs.map((r) => transferCard(r, 'in'))") && js.body.includes("go('files', { to: did, only: true })")
+    && js.body.includes("!['ph', 'fl', 'gifbox'].some((k) => c.classList?.contains?.(k))") && js.body.includes("h('img', { class: 'qthumb', src: photoSrc(pic), alt: '', 'data-quote-thumb': '' })")
+    && js.body.includes("NO_FILES_REMOTE = t.k("));
   // The Session card (UI-API.md "Agent settings"): the computer page has its three routes, under the same token and Origin rules.
   const nope = 'did:sigelo:zNope';
   const hsr = [await tr('POST', '/api/host/dirs', { contact: nope, path: '' }), await tr('POST', '/api/host/session', { contact: nope, do: 'new' }), await tr('POST', '/api/host/login', { contact: nope, do: 'start' }),
@@ -760,6 +800,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       if (u.pathname === '/gifs/101/still') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(STILL); }
       res.writeHead(404, { 'content-type': 'application/json' }); res.end('{"ok":false,"check":"gifs_unknown"}');
     });
+    fake.keepAliveTimeout = 0;   // an idle socket is never closed by this fake: a close racing the page's next request read as "the relay closed the connection"
     await new Promise<void>((r) => fake.listen(0, '127.0.0.1', () => r()));
     const gseen = () => seen.filter((x) => x.url.startsWith('/gifs'));
     const fp = (fake.address() as { port: number }).port;
@@ -1256,9 +1297,9 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
         const bc = new lib.Carrier({ identity: () => { const s = I.load(bot); return { sign: signer(bot, s).sign, bundle: I.bundleOf(s) }; }, ...lib.pathsFor(bot), relay: 'relay.test', shortRelay: 'relay.test', registry: false, endpoints }) as any;
         try {
           const op = (bc.contacts().contacts as { did: string; name: string }[]).find((c) => c.name === 'operator')!.did, exp = Math.floor(Date.now() / 1000) + 300, bd = (group.mine[0] as unknown as { did: string }).did;
-          await bc.send(op, { code: 'AB2C', tool: 'Bash', summary: 'ls -la /tmp', exp, text: 'approve AB2C? Bash: ls -la /tmp\nanswer: yes AB2C or no AB2C' }, { label: 'sigelo-approval/0' });
-          await bc.send(op, { question: 'Which colour?', options: ['red', 'blue'], text: 'question:\nWhich colour?' }, { label: 'sigelo-question/0' });
-          await bc.send(op, { code: 'TOOLONG', tool: 'Bash', summary: 'x', exp, text: 'x' }, { label: 'sigelo-approval/0' });
+          await bc.send(op, { code: 'AB2C', tool: 'Bash', summary: 'ls -la /tmp', exp, text: 'approve AB2C? Bash: ls -la /tmp\nanswer: yes AB2C or no AB2C' }, { label: 'sigelo-approval/0', internal: lib.HOST_SEND });
+          await bc.send(op, { question: 'Which colour?', options: ['red', 'blue'], text: 'question:\nWhich colour?' }, { label: 'sigelo-question/0', internal: lib.HOST_SEND });
+          await bc.send(op, { code: 'TOOLONG', tool: 'Bash', summary: 'x', exp, text: 'x' }, { label: 'sigelo-approval/0', internal: lib.HOST_SEND });
           type PM = { n: number; dir: string; text: string; label: string; approval?: Record<string, unknown>; question?: Record<string, unknown>; re?: { n: number | null; dir: string } };
           const pm = async (): Promise<PM[]> => ((await A.call('GET', `/api/messages?contact=${encodeURIComponent(bd)}`))['messages'] ?? []) as PM[];
           const all = await until(async () => { const l = await pm(); return l.filter((m) => m.label.startsWith('sigelo-')).length >= 3 ? l : undefined; });
@@ -1272,8 +1313,8 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
           ok('ui approvals: Allow = POST /api/send {text: "yes CODE", re: n} → a reply quoting it (re.n the approval); the agent receives the text "yes AB2C"',
             ans['http'] === 200 && String(ans['label']).startsWith('re/') && out?.re?.n === ap?.n && out?.re?.dir === 'in' && back !== undefined && String(back.label).startsWith('re/'), JSON.stringify([ans, out, back]));
           // Progress lines (label progress): never unread, never the chat's preview or time; the answer after them is.
-          await bc.send(op, 'working: Bash: ls', { label: 'progress' });
-          await bc.send(op, 'working: Read: a.ts', { label: 'progress' });
+          await bc.send(op, 'working: Bash: ls', { label: 'progress', internal: lib.HOST_SEND });
+          await bc.send(op, 'working: Read: a.ts', { label: 'progress', internal: lib.HOST_SEND });
           await bc.send(op, 'the answer', { label: '' });
           type St = { did: string; unread: number; last: { text: string; at: number } | null };
           const st = await until(async () => ((await A.call('GET', '/api/state'))['groups'].mine as St[]).find((c) => c.did === bd && c.unread > 0));
@@ -1282,8 +1323,8 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
           ok('ui progress lines: labelled progress in GET /api/messages; never unread (1: the answer, unread_from its n), never the preview (last: the answer)',
             st?.unread === 1 && st.last?.text === 'the answer' && ins.map((m) => m.label).join() === 'progress,progress,' && from === ins[2]?.n, JSON.stringify([st, ins, from]));
           // A step record (UI-API.md "Progress lines": an app whose receipts say steps: 1): its text, and prog with the fields that check.
-          await bc.send(op, { text: 'working: Run: make', s: 2, k: 'execute', p: 1, o: [{ s: 1, ok: 0, d: 12, why: 'exit 2' }, { s: 'x' }], junk: 1 }, { label: 'progress' });
-          await bc.send(op, { text: 'worked: 2 steps', end: 1, n: 2, f: 1, plan: [1, 2, 'fix'] }, { label: 'progress' });
+          await bc.send(op, { text: 'working: Run: make', s: 2, k: 'execute', p: 1, o: [{ s: 1, ok: 0, d: 12, why: 'exit 2' }, { s: 'x' }], junk: 1 }, { label: 'progress', internal: lib.HOST_SEND });
+          await bc.send(op, { text: 'worked: 2 steps', end: 1, n: 2, f: 1, plan: [1, 2, 'fix'] }, { label: 'progress', internal: lib.HOST_SEND });
           type PP = PM & { prog?: Record<string, unknown> };
           const got = async (): Promise<PP[]> => (await A.call('GET', `/api/messages?contact=${encodeURIComponent(bd)}`))['messages'] as PP[];
           await until(async () => ((await got()).filter((m) => m.prog !== undefined).length === 2 ? true : undefined));

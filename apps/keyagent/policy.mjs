@@ -15,7 +15,7 @@ import { core, refuse, S } from './protocol.mjs';
  */
 export const GROUP2_TYPS = ['create', 'join', 'add', 'leave', 'kick', 'unbar', 'role', 'kind', 'profile', 'handover', 'settings', 'link',
   'unlink', 'state', 'moved', 'end', 'epoch', 'vault', 'welcome', 'history', 'history_ask', 'contact', 'answer', 'msg', 'edit', 'delete', 'react',
-  'pin', 'poll', 'vote', 'poll_end', 'blob'];
+  'pin', 'poll', 'vote', 'poll_end', 'blob', 'task'];
 
 /**
  * [v, typ, the field naming the signer, the start flag it needs (or null), whose DID that field holds:

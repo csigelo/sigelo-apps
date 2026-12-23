@@ -9,7 +9,8 @@
 // forgetting, a 500 retried, unregister, refusals by name, the endpoint sealed at rest, a wake when a reader's connection
 // closes with mail still queued for it (written to a dead socket), the 90 days, a delivery to a connected session that
 // no PUBACK follows in UNACKED_MS (pings or not; the rewake, the drop's wake deduped, none acknowledged in time or
-// without an endpoint), and a test wake (Settings → Notifications → Check: one a minute, past the dedupe). Prints "ALL PASS (n)".
+// without an endpoint), silent envelopes (stored and delivered, never a wake: away, unacknowledged or at a close; never
+// raising a wake's kind), and a test wake (Settings → Notifications → Check: one a minute, past the dedupe). Prints "ALL PASS (n)".
 //   node relay/test/push.mjs
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify as cryptoVerify } from 'node:crypto';
 import { mkdtempSync, readFileSync, existsSync, statSync } from 'node:fs';
@@ -169,6 +170,8 @@ const ENDPOINT = url('/upBob?up=1');
 const regBytes = (endpoint = ENDPOINT) => Buffer.from(JSON.stringify({ v: PUSH_V, endpoint, p256dh: RFC.uaPublic, auth: RFC.auth }));
 const box = `m/${randomBytes(16).toString('hex')}`;
 const wakes = () => hits.filter((h) => h.url === '/upBob?up=1');
+// A chat envelope's first bytes (apps/contact/envelope.mjs): version 1, the kind byte, then filler.
+const envOf = (kindByte) => Buffer.concat([Buffer.from([0x01, kindByte]), randomBytes(62)]);
 const queuedFor = (id) => relay.db.raw.prepare('SELECT count(*) AS n FROM messages WHERE client_id = ?').get(clientId(id)).n;
 try {
   const ch = await (await fetch(`${base()}/challenge?did=${encodeURIComponent(bob.did)}`)).json();
@@ -341,6 +344,24 @@ try {
   await publish(A3, uc, randomBytes(64));
   await sleep(U + 300);
   ok(hits.length === before && pushStats().unacked_today === 2 && queuedFor(carol) > 0 && relay.push.pending().unacked === 0, 'a session without a registered endpoint, unacknowledged: no POST, nothing counted, nothing kept for it');
+  // A silent envelope (a progress line) to bob connected, never acknowledged (a page frozen with its socket up): no timer, no
+  // wake; his session drops with only silent ones queued: none either; the next message to him away wakes him.
+  await end(B); await until(() => relay.broker.clients[clientId(bob)] === undefined);
+  ms += REWAKE_MS;
+  B = await login(bob);
+  await subscribe(B, ub);
+  await until(() => queuedFor(bob) === 0);
+  const sendS = B._sendPacket.bind(B);
+  B._sendPacket = (p, ...r) => (p.cmd === 'puback' ? r.find((f) => typeof f === 'function')?.() : sendS(p, ...r));
+  await publish(A3, ub, envOf(0x40));
+  await sleep(U + 300);
+  ok(wakes().length === 2 && queuedFor(bob) === 1 && relay.push.pending().unacked === 0 && pushStats().unacked_today === 2, 'a silent envelope to a connected bob, never acknowledged: no timer, no wake');
+  B.stream.destroy();
+  await until(() => relay.broker.clients[clientId(bob)] === undefined);
+  await sleep(300);
+  ok(wakes().length === 2 && queuedFor(bob) === 1, 'his connection closes with only a silent one queued: no wake');
+  await publish(A3, ub, envOf(0));
+  ok(await until(() => wakes().length === 3), 'then a message to him away: woken');
   await Promise.all([end(A3), end(B), end(C)]);
 
   // A test (the app's Settings → Notifications → Check): {v, test: true} → one wake testMs later, past the dedupe, the same
@@ -448,6 +469,31 @@ try {
   ms += GAP_MS;
   await publish(AK, boxK, env(1));
   ok(await until(() => wakes().length === 5) && opened(4)[19] === KIND_CODE.other && noEntry === 0, `a message acknowledged at once, then bob away and an invite answer: the wake says o, not m (${String.fromCharCode(opened(4)?.[19])})`);
+  // Silent (push.mjs "Silent"): a chat envelope whose kind byte's low 7 bits are 0x40 (a receipt, a progress line) is stored and
+  // delivered, never a wake, and never raises the kind of the next one.
+  ok(kindOf(boxK, env(0x40)) === 'silent' && kindOf(boxK, env(0xc0)) === 'silent' && kindOf(boxK, env(0x41)) === 'other' && kindOf('i/' + 'a'.repeat(32), env(0x40)) === 'other'
+    && kindOf(boxK, Buffer.from([2, 0x40, 0])) === 'other' && !Object.hasOwn(KIND_CODE, 'silent'),
+    'kindOf: 0x40 (or 0xc0, carrying) on a mailbox: silent; 0x41, an invite topic, another version: other; no wake byte for it');
+  ms += REWAKE_MS;
+  const q0 = queuedFor(bob);
+  await publish(AK, boxK, env(0x40));
+  await publish(AK, boxK, env(0xc0));
+  await sleep(300);
+  ok(wakes().length === 5 && queuedFor(bob) === q0 + 2, `bob away, two silent envelopes: both stored (${queuedFor(bob) - q0}), no wake`);
+  await publish(AK, boxK, env(1));
+  ok(await until(() => wakes().length === 6) && opened(5)[19] === KIND_CODE.other, 'then an invite answer: woken, kind o (the silent ones waiting raise nothing)');
+  ms += REWAKE_MS;
+  await publish(AK, boxK, env(0x40));
+  await sleep(300);
+  const quiet = wakes().length === 6;
+  await publish(AK, boxK, env(0));
+  ok(quiet && await until(() => wakes().length === 7) && opened(6)[19] === KIND_CODE.message, 'a silent one (no wake), then a message: it wakes, kind m');
+  B = await login(bob);
+  await until(() => queuedFor(bob) === 0);
+  await sleep(100);
+  const silentIn = B.box.filter((m) => m.t === boxK && (m.p[1] & 0x7f) === 0x40).length;
+  ok(silentIn === 3 && queuedFor(bob) === 0, `bob logs in: the silent ones delivered as any other (${silentIn} of 3)`);
+  await end(B); await until(() => relay.broker.clients[clientId(bob)] === undefined);
   await end(AK);
 
   // A test wake's token is kept beside the real wake's (answering the test spent the real one), and every token

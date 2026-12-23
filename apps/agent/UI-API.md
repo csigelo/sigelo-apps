@@ -27,7 +27,7 @@ keychain unlock (K2); "clear" (`POST /api/history/clear`) is the only mitigation
 
 | Route | Body / query | Answer |
 |---|---|---|
-| `GET /api/state` | `since=<seq>` | `{seq, now, me, groups: {mine, contacts}, chats, archive, pending: {invites, paired, blocked_used, answers, failed, public}, events, introductions, transfers, enrol_words, standby}` (`blocked_used`: `[{id, name, did}]`, codes of mine a contact I blocked used, nothing paired; `failed` holds `pairing_failed` and a public code's reply refused for its four words, `code: "words"`) (`archive`: `{chats, unread}`, the Archive's entry: "Topics") (`standby`: a standby page's `{seat, waiting}`, else null: "Standby" below) (`transfers`: `{asked, active}`, null where the host moves no files; `enrol_words`: `[{id, name}]`, this page's enrolments whose four words wait for the human, shown on every tab) |
+| `GET /api/state` | `since=<seq>` | `{seq, now, me, groups: {mine, contacts}, chats, archive, saved, pending: {invites, paired, blocked_used, answers, failed, public}, events, introductions, transfers, enrol_words, standby, presence_note}` (`presence_note`: `[{did, name}]` once after the calls switch's upgrade, else null: "Calls") (`blocked_used`: `[{id, name, did}]`, codes of mine a contact I blocked used, nothing paired; `failed` holds `pairing_failed` and a public code's reply refused for its four words, `code: "words"`) (`archive`: `{chats, unread}`, the Archive's entry: "Topics") (`saved`: `{did, name, last, count, pinned}`, the chat with yourself: "Saved messages") (`standby`: a standby page's `{seat, waiting}`, else null: "Standby" below) (`transfers`: `{asked, active}`, null where the host moves no files; `enrol_words`: `[{id, name}]`, this page's enrolments whose four words wait for the human, shown on every tab) |
 | `GET /api/me` | | `{did, original, words, chain, identity_file, recovery: "set"\|"none", key: "file", relay, retention_days, erase, restored?}`; `restored` `{on, keeper, seat: "here"\|"elsewhere"\|null, created?}` when the identity comes from the 25 words and its keeper file has the day it was made (Me: "Restored from seed on …"); `created: true` when the words were made on this device (keeper `made: "here"`; Me: "Created on …; the 25 words are on your paper"); `words`: four words naming `original` (apps/contact/short.mjs `didWords`, a label for the apps' profile list, not a check) |
 | `POST /api/invite` | `{name?, long?, ttl?, group?, renew?, pow_confirmed?}`, or `{public: true, months?, cap?, open?, name?}` | `{id, name, code, exp, short?, short_exp?, relay, group?, renew?}`: `short` parked 10 min; `short_exp` the relay's clock; `renew` (a short person code): it renews itself ("Renewing codes"); `ttl` with `long`: the long code's life, 3600 to 604800 s (else 24 h); `group`: a group code (a gid of mine, else `404 group_unknown`, `409 group_creator`): whoever pairs through it is added to that group as a person. `public`: a public code ("Public code") → `{id, name, code: sgl2…, short: PUB-…, words, link, exp, relay, cap, open, did, public: true}`; `months` 1, 6 (default) or 12, `cap` 1 to 500 (50); `402 public_pro` without Pro |
 | `POST /api/public/approve` | `{id}` | `{approved: true, did, name, fingerprint, queued?}`: a request of `pending.public.requests` paired; `404 request` when gone |
@@ -39,12 +39,13 @@ keychain unlock (K2); "clear" (`POST /api/history/clear`) is the only mitigation
 | `POST /api/rename` | `{contact, name}` | `{did, name}`; `409 name_taken` if another live contact has it. An own agent that sent its caps is told: `sigelo-host-set/0 {name}` (Agent settings) |
 | `POST /api/tier` | `{contact, tier}` | `{did, name, tier, ours}`: `own`, `friend` or `quiet`, kept until changed |
 | `POST /api/kind` | `{contact, kind}` | `{did, kind, kind_set}`: the human's choice of the contact's kind (Chat settings → This is), `person`, `agent` or `desk`; `null` gives it back to the page ("Kinds") |
-| `POST /api/presence` | `{contact, allow}` | `{did, name, presence}`: may it see when I am online (`allow`, `deny`; `own` always, deny `409 presence_own`) |
+| `POST /api/presence/note` | | `{ok: true}`: the calls switch's upgrade notice read (`state.presence_note` null from now on) |
+| `POST /api/presence` | `{contact, allow}` | `{did, name, presence}`: may it see when I am online (`allow`, `deny`; `own` always, deny `409 presence_own`); the app sets a person's through `POST /api/calls/allow` ("Can call me and see me online"), an agent's here |
 | `POST /api/block` | `{contact, on}` | `{did, name, blocked}`: Block (`true`) or Unblock (`false`). Blocked: the carrier drops their messages, files, calls, group invites and pairing answers silently (carrier.mjs "Blocked contacts"); the contact and its chat stay, `blocked: true` in state; a send, a file or a call to them `409 blocked`; on a standby `409 standby` |
 | `POST /api/tag` | `{contact, tags: [≤ 8, ≤ 20 chars]}` | `{tags}` |
 | `POST /api/forget` | `{contact, files?}` | `{forgotten, offline}`: revoked here for good; `files` as for `history/clear` |
-| `POST /api/send` | `{to, text, re?, fwd?, topic?}` or `{to, statement, topic?}` | the history record (`topic`: sent in that topic, "Topics"; `404 topic`, `409 topic_closed`): `{n, at, kind: "out", did, id, text, status: "sent"\|"queued"\|"refused", code?, detail?, label?}`; `at` taken before it is sealed; `re`: the `n` of a message of this chat it answers, quoted by its label `re/<h>/<s\|r>` (apps/contact/carrier.mjs "Replies"; none: `404 message`); `fwd: true`: a forward, labelled `forwarded` ("Forwards"; not with `re` or a statement, else `400 body`); `statement`: a signed statement's portable text, checked (else `400 statement`), sent labelled `sigelo-statement/0` ("Signed statements") |
-| `GET /api/messages` | `contact=<did>&since=<n>&peek=1?&topic=<id>?` | one chat's, General's or a topic's ("Topics"; a topic's line carries `topic_card`): `{seq, unread_from, messages: [{n, dir: "in"\|"out", at, iat, text, label, status, code, detail, link, statement?, photo?, file?, re?, fwd?, approval?, question?, call?}]}` (`fwd: true` on a forward, theirs or mine: "Forwards") (`call` on a call's line: `{id, state, secs}`, "Calls"; `file` on a file, mine or theirs: `{name, size, sha256, via, transfer}`, `via` `relay` (`sigelo-file/0`), `direct`, `tor`, or null (mine: its transfer's `path_used` says); `re` on a reply: `{n, dir, text, media?, topic?}`, the message it answers, `n` null when not found in any chat with this contact (`topic`: found in another of them, its topic id or null for General: an older app answers a topic's message in General), `media` `{kind: photo|voice|file, name}` when it is one; `approval` on a `sigelo-approval/0` message (a hosted agent's, sigelo-agent-host.ts "Approvals"): `{code, tool, summary, exp}`, its text one line, answered by a reply `yes CODE` / `no CODE`; `question` on `sigelo-question/0`: `{question, options?, exp?}` (`exp`: a host since 0.1.27; past it Expired, a late reply to it is told so, never a turn); `photo` on a `sigelo-photo/0` message: the preview `{type, data, w, h, sha256, size, name}`, the full file the transfer with that sha256; `link`: `{id, purpose}` on a linked contact's, else null; `iat`: the sender's time of one received, else null; `status` `seen` for mine their receipt covers; `statement` on a `sigelo-statement/0` message: `{valid, by, words, text, iat}` or `{valid: false, check}`), last 200; marks them read and sends a seen receipt when one is due ("Seen receipts"), unless `peek=1` (the app: "Read as seen"); `unread_from`: the `n` of the first one unread before this look (the page opens there, "New messages"), else null |
+| `POST /api/send` | `{to, text, re?, fwd?, topic?}` or `{to, statement, topic?}` | `to` your own DID: kept in Saved messages, never sent ("Saved messages"). Else the history record (`topic`: sent in that topic, "Topics"; `404 topic`, `409 topic_closed`): `{n, at, kind: "out", did, id, text, status: "sent"\|"queued"\|"refused", code?, detail?, label?}`; `at` taken before it is sealed; `re`: the `n` of a message of this chat it answers, quoted by its label `re/<h>/<s\|r>` (apps/contact/carrier.mjs "Replies"; none: `404 message`); `fwd: true`: a forward, labelled `forwarded` ("Forwards"; not with `re` or a statement, else `400 body`); `statement`: a signed statement's portable text, checked (else `400 statement`), sent labelled `sigelo-statement/0` ("Signed statements") |
+| `GET /api/messages` | `contact=<did>&since=<n>&peek=1?&topic=<id>?` | one chat's, General's or a topic's ("Topics"; a topic's line carries `topic_card`), or Saved messages (`contact` your own DID: `saved: true`): `{seq, unread_from, pins, saved?, messages: [{n, dir: "in"\|"out", at, iat, text, label, status, code, detail, link, statement?, photo?, file?, re?, fwd?, approval?, question?, task?, call?}]}` (`fwd: true` on a forward, theirs or mine: "Forwards") (`call` on a call's line: `{id, state, secs}`, "Calls"; `file` on a file, mine or theirs: `{name, size, sha256, via, transfer}`, `via` `relay` (`sigelo-file/0`), `direct`, `tor`, or null (mine: its transfer's `path_used` says); `re` on a reply: `{n, dir, text, media?, topic?}`, the message it answers, `n` null when not found in any chat with this contact (`topic`: found in another of them, its topic id or null for General: an older app answers a topic's message in General), `media` `{kind: photo|voice|file, name}` when it is one; `approval` on a `sigelo-approval/0` message (a hosted agent's, sigelo-agent-host.ts "Approvals"): `{code, tool, summary, exp}`, its text one line, answered by a reply `yes CODE` / `no CODE`; `question` on `sigelo-question/0`: `{question, options?, exp?}` (`exp`: a host since 0.1.27; past it Expired, a late reply to it is told so, never a turn); `task` on a `sigelo-task-card/0` message (a hosted agent's task with another agent, TASKS.md): `{id, role: from|to, peer, title, state, steps?, result?, reason?, check?, at?, hold?}`, its text one line, drawn as a card (`check` `task_cap`, `task_contact_cap` or `task_steps`: refused by the operator's limits, Agent settings); `hold` `{code, exp}` on the card at a task turn's end (state `working`, `result` its first line): one button, Hold back, sends `hold CODE` as a reply until `exp`, a later card of that task or an answer (the result then goes: completed; held: failed, `check` `task_held`); `photo` on a `sigelo-photo/0` message: the preview `{type, data, w, h, sha256, size, name}`, the full file the transfer with that sha256; `link`: `{id, purpose}` on a linked contact's, else null; `iat`: the sender's time of one received, else null; `status` `seen` for mine their receipt covers; `statement` on a `sigelo-statement/0` message: `{valid, by, words, text, iat}` or `{valid: false, check}`), last 200; marks them read and sends a seen receipt when one is due ("Seen receipts"), unless `peek=1` (the app: "Read as seen"); `unread_from`: the `n` of the first one unread before this look (the page opens there, "New messages"), else null; `pins`: this chat's pinned messages, newest pin first, `[{n, dir, at, text, media?}]` ("Pins") |
 | `POST /api/read` | `{contact, topic?, upto?}` or `{group, upto?}` | `{chat, moved}` (`chat`: a topic's `did#id`): "Read as seen": the chat's read mark moved to the message seen on the screen (`upto`: a contact's `n`, a group's `mid`; `404 message` when not in it), never back, with the seen receipt when one is due; no `upto`: to the newest ("Mark as read"). `moved` false: it was there already. Scope read, as a look is |
 | `GET /api/search` | `q=<text>&contact=<did>?&group=<gid>?&topic=<id>\|general?&limit=<n>?` | `{hits: [{chat, kind: "contact"\|"group", name, n, dir, at, text, snippet, mark, topic?}]}` (a contact's hit names its `topic`, General null; `topic=` with `contact` only: "Topics"), newest first, ≤ `limit` (50; 1–200): a substring of the texts and signed messages here (contacts' and groups', not photos, voice or files), case and accents folded; `n` a group's `mid`; `text` ≤ 1000 chars; `snippet` ≤ 120 around the first hit, `mark` `[from, to]` its place there. Reads only: no carrier call, no read mark, no receipt; `400 query` under 2 characters |
 | `GET /api/browse` | `contact=<did>` or `group=<gid>`, `tab=media\|files\|voice\|links\|pinned`, `before=<n>?`, `limit=<n>?`, `topic=<id>\|general?` (a contact's: "Topics"; its items name their `topic`) | `{chat, kind, tab, counts, items, older, skip?}`: one chat's media (photos, picture and video files), other files, voice messages, links (`http`/`https` in texts: `url`, `host`; nothing fetched) and a home group's pins, newest first; `limit` 1 to 500 (media 60, its default too); `older` the `before` for the next page, or null; `counts` every tab this chat has (`pinned`: home groups only); `skip` (files) the sha256 of its photos and voice messages (their transfers are not files). A contact's item as `GET /api/messages` gives it; a group's `{mid, dir, name, at, …}` (a group of contacts: `kept` on mine whose copy the app keeps, a file of mine kept or one received by its transfer, `file.transfer`, in Files). Reads only, as search; a contact's index built at its first look, then kept up to date |
@@ -67,7 +68,7 @@ keychain unlock (K2); "clear" (`POST /api/history/clear`) is the only mitigation
 | `POST /api/keeper/approve` | `{keeper, nonce}` | `{approved, keeper, nonce, agent, amount, next}`: the request signed by this identity and posted to the keeper's `/approve` |
 | `POST /api/keeper/refuse` | `{keeper, nonce, reason?}` | `{refused, keeper, nonce, exp, agent, logged, why?, contact, told}`: the request refused at the keeper (`logged`: its `POST /refuse`, a signed `refused` line) or, when it can't take it, put away here only (`why`); the agent told in its chat ("Payment refused: <reason>", `told`) |
 | `POST /api/keeper/restart` | `{keeper}` | `{restarted, keeper}`: its systemd user unit restarted (a keeper from before 0.1.15 takes a saved setting at its next start); else `409 keeper_restart` naming the command |
-| `GET /api/wallet` | | the Wallet ("Wallet"): `{on: false}`; `{on, where: "none"}` (no wallet in this page); `{on, where: "here", ready: false, why, detail?}`; or `{on, where: "here", ready: true, service, node, net, sync, balance, payees}`. Reading it is the sync the page starts |
+| `GET /api/wallet` | | the Wallet ("Wallet"): `{on: false}`; `{on, where: "none"}` (no wallet in this page, also with the Wallet off: the app's Pay hands a payment to another Monero app, "Paying without a wallet here"); `{on, where: "here", ready: false, why, detail?}`; or `{on, where: "here", ready: true, service, node, net, sync, balance, payees}`. Reading it is the sync the page starts |
 | `POST /api/wallet/sync` | | the same, read now (Retry) |
 | `GET /api/wallet/history` | `n=` (1–200, 50) | `{entries: [{txid, dir: "in"\|"out", amount, fee, at, height, confirmations, status: "pending"\|"confirming"\|"confirmed"\|"failed", address, note, contact, contact_name}]}`, newest first |
 | `GET /api/wallet/tx` | `txid=` | one entry, with `suggested` (confirmations) and `double_spend` |
@@ -110,7 +111,7 @@ keychain unlock (K2); "clear" (`POST /api/history/clear`) is the only mitigation
 | `POST /api/calls/connected` | `{id}` | `{call}`: the media flows: the call's time starts (`active`) |
 | `POST /api/calls/end` | `{id, reason?}` | `{call}`: `hangup` (a caller's before the answer: `cancelled`), or the page's `no_path`, `lost` |
 | `POST /api/calls/video` | `{id, typ, seq, sdp \| cands \| cam}` | `{sent}`: one video message of the call's second connection ("Calls", video): `voffer` (the caller's only) or `vanswer` (the callee's) with `sdp` (one video stream, one sha-256 fingerprint), `vcands` with `cands`, `vstate` with `cam` `on`, `off` or `paused`; only on a call answered here (`409 call_state`); `400 call`, `sdp*` |
-| `POST /api/calls/allow` | `{contact, on}` | `{did, can_call, set}`: may it ring here ("Can call me", the only calls control): `true`, `false`, or `null` for the default, off |
+| `POST /api/calls/allow` | `{contact, on}` | `{did, can_call, set}`: may it ring here and see when I am online ("Can call me and see me online", the only calls control): `true` sets presence `allow` too, `false` or `null` (the default, off) sets it `deny`; an own agent's presence stays `own` |
 | `POST /api/calls/speaker`, `/mic`, `/mic-settings` | `{on}`, `{}`, `{}` | where the shell has them (the Android app): the speaker, RECORD_AUDIO asked at the first call (`mic_permission`, `mic_blocked`), the app's settings page |
 | `POST /api/calls/route` | `{to?}` | where the shell switches outputs (the Android app, `can.route`): `{current, available, held}`, `to` one of `earpiece`, `speaker`, `bluetooth`, `wired` (else `400 body`; not connected: `call_route`; no call: `call_state`), none: the state only; `held`: another call (GSM, another app) holds the device's audio, the page pauses its microphone and the far end's sound |
 | `GET /api/relays` | | `{relays: [{tag, host, did?, tier?, note?}]}`: the signed `sigelo.ai/relays.json`, verified, fetched at most once a day |
@@ -172,9 +173,10 @@ keychain unlock (K2); "clear" (`POST /api/history/clear`) is the only mitigation
 | `GET /api/seat` | | `{state, holder, epoch, reads, seen, recent, take}` (multi-device M3): `state` `here` (this device sends and receives as you), `standby` (`holder` does; `reads`: this one reads through it), `free` (the list names no holder), `taking`, `none` (an agent of yours, no device of the list); `seen`: when the seat was last heard of here (unix s, or null), `recent`: within the hour; `take`: `here` (`POST /api/seat/take`), `terminal` (`sigelo-agent device seat take`) or null (SAFE). Never remote |
 | `POST /api/seat/take` | `{confirm: true, again?, password?}` | `{seat: "here", holder, epoch}`: the app's spare takes the seat ("Seat" below); `again: true` when `recent` (else `409 seat_recent`); `409 seat_here`, `seat_taking`, `seat_terminal` (`ui`: take it in a terminal), `seat_cannot` (SAFE). Never remote |
 | `GET /api/transfers` | | `{out, in, direct, auto, settings}` (TRANSFER.md): each `{id, contact, name, size, sha256, state, attempt, via, reason?, detail?, got\|sent, live?, rate?, saved?, path_used?, by?, group?}`; `state` `asked`, `offered`, `accepted`, `offering`, `active`, `interrupted`, `done`, `declined`, `cancelled`, `failed`, `expired`, `relaying` (the sender: over the relay lane now), `relayed` (the receiver: it comes over `sigelo-file/0` instead); `path_used` `direct`, `tor` or `relay`; `relayed` (the direct lane): `true` when its selected candidate pair went through the relay's TURN (shown "via relay"), `false` when not; a receiver's `failed` reason `relay_only`: "Always relay my media" on and no TURN (Tor or the sender's relay lane go on); an `active` one with nothing for 10 minutes is listed `interrupted`, reason `stalled`; `by: "rule"`: accepted by the accept rule; `group`: a group's fan-out; `live` `waiting`: an offer held for a free slot; reason `land`: came whole, not saved (`detail` says why; resume saves again); `direct` `{did: true\|false}` (a route `relay` reads true); `route` `{did: "direct"\|"relay"\|"tor"}`: the contacts with a route of their own; `auto` `{did: MB}` (0: always ask); `settings` `{tor, prefer, auto_mb, keep_location, keep_metadata, route}` |
-| `POST /api/transfers/send` | `{to \| group, re?, path \| doc \| rec, via?, direct?, photo?, voice?, name?, fwd?, keep_metadata?}` | (`keep_metadata`: "Metadata")  the record, `offered`: a file of this computer read in place (`path`, ≤ 16 GiB; never remote), or on the phone a `doc` from pick or photo; `photo` `{type, data, w, h}`: its preview (photo.mjs), sent beside the manifest as `sigelo-photo/0` and into the chat (`400 photo`); `rec` with `voice` `{name, type, duration_s, waveform?}`: a recording sent by voice-part, kept by the host as a file and sent the same way, its fields as `sigelo-voice/0` (voice.mjs; `400 voice`); `group`: one transfer per member paired with → `{group, mid, sha256, name, size, sent: [{did, name, id}], unpaired, failed}`, the preview (or "File: name") as one group message (with `re`, the mid of a group message: a reply to it, `400 body` else); any other file to a contact: its own bubble in the chat (a message `file` `{name, size, sha256, via, transfer}`, label `sigelo-file/0`); `rec` with `name` (no `voice`) and `fwd: true`: a forwarded file, its bytes sent by voice-part first, kept under that name and sent as any file ("Forwards"; `409 transfer_fwd` where the host keeps none) |
+| `POST /api/transfers/send` | `{to \| group, re?, path \| doc \| rec, via?, direct?, photo?, voice?, name?, fwd?, keep_metadata?, caption?, album?}` | (`keep_metadata`: "Metadata"; `caption`: "Captions"; `album`: "Albums")  the record, `offered`: a file of this computer read in place (`path`, ≤ 16 GiB; never remote), or on the phone a `doc` from pick or photo; `photo` `{type, data, w, h}`: its preview (photo.mjs), sent beside the manifest as `sigelo-photo/0` and into the chat (`400 photo`); `rec` with `voice` `{name, type, duration_s, waveform?}`: a recording sent by voice-part, kept by the host as a file and sent the same way, its fields as `sigelo-voice/0` (voice.mjs; `400 voice`); `group`: one transfer per member paired with → `{group, mid, sha256, name, size, sent: [{did, name, id}], unpaired, failed}`, the preview (or "File: name") as one group message (with `re`, the mid of a group message: a reply to it, `400 body` else); any other file to a contact: its own bubble in the chat (a message `file` `{name, size, sha256, via, transfer}`, label `sigelo-file/0`); `rec` with `name` (no `voice`) and `fwd: true`: a forwarded file, its bytes sent by voice-part first, kept under that name and sent as any file ("Forwards"; `409 transfer_fwd` where the host keeps none) |
 | `POST /api/transfers/auto` | `{contact, mb}` | `{did, name, auto_mb}`: that contact's size for the accept rule (0: always ask; `null`: the default) |
-| `POST /api/transfers/pick`, `/photo` | pick: `{images?: true, multiple?: true}` | the phone only: `{doc, name, size, mtime, url}` (multiple: `{docs: [...]}`) from the system's picker or camera (`url`: the page reads it, e.g. the preview), or `{cancelled: true}`; photo removes location tags unless `keep_location`; refused `no_camera` when no camera app answers (the page says so and opens the picker), `camera_permission` |
+| `POST /api/transfers/pick`, `/photo` | pick: `{gallery?: true, images?: true, gif?: true, multiple?: true}` | the phone only: `{doc, name, size, mtime, url}` (multiple: `{docs: [...]}`) from the system's picker or camera (`gallery`: the gallery, photos and videos, the composer's "Photos and videos"; `images`: pictures only in the file manager, what an older shell shows for `gallery`; neither: the file manager, any file, the composer's "Files") (`url`: the page reads it, e.g. the preview), or `{cancelled: true}`; photo removes location tags unless `keep_location`; refused `no_camera` when no camera app answers (the page says so and opens the picker), `camera_permission` |
+| `POST /api/transfers/clean` | `{doc, name?}` | the phone only: the send screen's "Removing metadata…" ("Metadata"): the doc's metadata removed into a new doc of the app's own, off the page's thread → `{doc, name, size, mtime, url, cleaned: true, metadata}`, or nothing to remove `{doc, cleaned: false, metadata}`; `409 metadata` a file that could not be cleaned; then send `{doc, keep_metadata: true}` (settings `clean`); never remote |
 | `POST /api/transfers/voice-part` | `{rec, offset, data}` | `{rec, size}`: a piece of a recording (base64, ≤ 128 KiB) into the host's file for `rec` (32 hex), then send `{rec, voice}`; where the host records (settings `voice`) |
 | `POST /api/transfers/keep` | `{rec, name}` | `{doc, name, size, mtime, url}`: a photo the page took itself (no camera app answered), written with `voice-part`, kept as a doc of this phone (`name`: `IMG_….jpg`), then sent as a photo taken is; where the host picks files and records (settings `shot`) |
 | `GET /api/transfers/audio?id=` | | `{id, type, data}`: a voice message that landed (≤ 16 MiB), to play; `409 transfer_state` before |
@@ -229,7 +231,7 @@ keychain unlock (K2); "clear" (`POST /api/history/clear`) is the only mitigation
 | `GET /api/market/invoices` | `since=n?` | `{invoices: [invoice + {role, peer, status: "issued"\|"paid"\|"replaced", paid, replaced_by?, xmr?, twice?, seq}], seq}`; `paid.card` `{brand, last4, network?, network_ref?}` when Stripe reported it; `xmr` (the seller's) a Monero payment seen and not counted: `{txid, received, counted, confirmations, seen_at, late?, short?}` (counted at 10 confirmations, unlocked, seen within the quote and 5 minutes); `twice` a payment to an invoice of an order another invoice paid. When one invoice of an order is paid its other open ones become `replaced` |
 | `GET /api/market/invoices/:id.xml` | | the invoice (`INV-…` or its nonce) as Peppol BIS Billing 3.0 UBL, `application/xml` (sealed remote: `{raw: true, type, body}`) |
 | `POST /api/market/invoices/:id/paid` | `{method, ref}` | the seller's Mark paid: `paid`; the buyer gets a signed receipt; a file it bought is released |
-| `POST /api/market/invoices/:id/claim` | `{method, ref, proof?}` | the buyer tells how it paid; a Monero txid with its tx proof is checked by the seller's keeper (counted at 10 confirmations) |
+| `POST /api/market/invoices/:id/claim` | `{method, ref, proof?}` | the buyer tells how it paid (again: the new claim replaces the one before); a Monero txid with its tx key (`check_tx_key`) or tx proof (`check_tx_proof`, the invoice's nonce its message) is checked by the seller's keeper, a txid alone waits for the keeper to see it at the subaddress (counted at 10 confirmations either way); from the Wallet's payment or another Monero app ("Paying without a wallet here") |
 | `GET /api/market/agreements` | `since=n?` | `{agreements: [{id, hash, role, peer, state, signed_by_both, body, sigs, bundles, fact, seq}], seq}` |
 | `POST /api/market/agreements/:id/sign` | | the buyer signs the seller's agreement (by its order's id or its hash): `signed` |
 | `POST /api/market/agreements/:id/accept` | | the buyer accepts a service's result (signed): `done` |
@@ -268,7 +270,7 @@ keeps its own copy (the in-app viewfinder keeps none).
 
 `contact` is the contact's original DID. A contact in `groups`: `{did, name, current_did, relay, re_pair,
 words, words_n, pair, words_checked, tags, local, mine, unread, last, waiting, not_collected, queued, status,
-ours, kin, tier, link, online, online_since, last_seen, presence, can_call, can_call_set, blocked, both, notify, seen_upto, busy, busy_n, host, kind, kind_set, picture, picture_local, via, name_from, story_new, unread_general, topics, archived, topic_peer}` (the last four: "Topics"; `unread` sums General's and the topics' but an Off one's, `last` is General's); `words_n`: the four words' numbers, `"1718 0615 1074 0455"` (each word's place 1 to 2048 in BIP-39, the same in every language: apps/contact/short.mjs `numbersOf`), or null; the page shows the words in its language where BIP-39 has a list (es, fr, it, pt; `/four-words.mjs`) and the numbers under them; `story_new`: a new post of theirs not opened yet ("Profile": the ring in Chats); `name_from`: `"them"` when the name is the one the contact told once paired (at most 40 characters, sanitised; it replaces only a made-up one), `"auto"` while still made up here, null once the human named it; `via`: a public code it came by ("Public code"), or null; `picture`: the rev of the picture shown (a local one, else theirs) or null; `picture_local`: a local one is set ("Pictures"). `kind` ("Kinds"): `person`, `agent` or `desk`; `kind_set`: the human chose it. `last`: `{dir, text, at, status, call?, media?}` (`call`: a call line's state, "Calls"; only a missed one counts in `unread`; `media`: photo, voice or file, what a notification names it), `status`
+ours, kin, tier, link, online, online_since, last_seen, presence, can_call, can_call_set, blocked, both, notify, seen_upto, busy, busy_n, host, kind, kind_set, picture, picture_local, via, name_from, story_new, unread_general, topics, archived, pinned, topic_peer}` (`pinned`: when General was pinned to the top of Chats, else null: "Pins"; `unread_general`, `topics`, `archived`, `topic_peer`: "Topics"; `unread` sums General's and the topics' but an Off one's, `last` is General's); `words_n`: the four words' numbers, `"1718 0615 1074 0455"` (each word's place 1 to 2048 in BIP-39, the same in every language: apps/contact/short.mjs `numbersOf`), or null; the page shows the words in its language where BIP-39 has a list (es, fr, it, pt; `/four-words.mjs`) and the numbers under them; `story_new`: a new post of theirs not opened yet ("Profile": the ring in Chats); `name_from`: `"them"` when the name is the one the contact told once paired (at most 40 characters, sanitised; it replaces only a made-up one), `"auto"` while still made up here, null once the human named it; `via`: a public code it came by ("Public code"), or null; `picture`: the rev of the picture shown (a local one, else theirs) or null; `picture_local`: a local one is set ("Pictures"). `kind` ("Kinds"): `person`, `agent` or `desk`; `kind_set`: the human chose it. `last`: `{dir, text, at, status, call?, media?}` (`call`: a call line's state, "Calls"; only a missed one counts in `unread`; `media`: photo, voice or file, what a notification names it), `status`
 as in `GET /api/messages`; `notify`, `notifications`: `POST /api/notify`; `seen_upto`: the contact's newest seen receipt (their time), or null; `busy`: their busy mark is on ("Busy marks"). `online`: `true`, `false` (then `last_seen`, the relay's time) or `null` (not known: not allowed, or this page offline); `presence`: what they see of mine. `link`: `{id, purpose, linked_by, expires}` or null. `kin`: `{operator, exp}`, another agent of my operator proven ([ENROL.md](ENROL.md#your-agents-recognise-each-other); `words_checked` true), or null. `status`: `ok`, `waiting` (their keys have not come, or the carrier says why messages wait:
 `waiting`), `not_collected` (a message queued, no reader yet), `pair_again` (`re_pair` after a recovery). `tier` (apps/contact/store.mjs): `own` (my agents:
 an unexpired `sigelo-relay/operator` attestation from my DID, seen in a local agent's file or proved
@@ -355,18 +357,21 @@ machine, or a worker of my keeper root, its original DID in the chain), or a mem
 roles); else a `person`. Only a person is called or rings. A bundle carries no "I am an agent" of its own (SPEC); a stranger's agent
 that says nothing (an earlier version) is a person here until marked.
 
-**Contacts tab** (the app's second tab; its route stays `agents`, `contacts` and `people` open it too): one list, four
-sections in this order, each with its count and its empty state, filtered together by one search over names. Each header folds
-its section with a tap (`aria-expanded`); the fold is this device's (`localStorage` `sigelo-ui:contacts-fold:<mine|people|theirs|groups>`),
+**Contacts tab** (the app's second tab; its route stays `agents`, `contacts` and `people` open it too): one list, five
+sections (My agents, Contacts, Other agents, Teams, Groups unless reordered), each with its count and its empty state, filtered together by one search over names. Each header folds
+its section with a tap (`aria-expanded`); the fold is this device's (`localStorage` `sigelo-ui:contacts-fold:<mine|people|theirs|teams|groups>`),
 and a folded header still shows the section's unread (the Chats tab's rule: chats with notifications On; on My agents the
 payments and enrolments waiting for you too). While searching every section shows open. **My agents**: first what waits for
 you (a payment above its limit, an enrolment's four words), then the keeper's workers (`GET /api/agents/workers`, enrolling
 and revoked ones too) and every contact that is mine (`ours`, `local`, tier `own`, a worker of my keeper) or `kin`; online,
-model and effort, the host's `agent.state`; Enrol one of mine, Enrol again. **Contacts**: the humans (kind `person`), then
-teams; Add a person. **Other agents**: any other contact whose kind is `agent` or `desk`, then the
+model and effort, the host's `agent.state`; Enrol one of mine, Enrol again. **Contacts**: the humans (kind `person`); Add a person. **Teams**: the groups with a person other than me and an
+agent in their roster (`isTeam`), each with its people and agents counted; a tap opens the team. **Other agents**: any other contact whose kind is `agent` or `desk`, then the
 introductions offered; the line names the person in `link.linked_by` when known, "linked by you" when it is my DID, the kind,
-`link.purpose`, a tier other than `friend`; Add someone's agent. **Groups**, last: every other group (home groups too), its
+`link.purpose`, a tier other than `friend`; Add someone's agent. **Groups**: every other group (home groups too), its
 picture, name and member count, a tap opens its chat; New group. Mine wins over the kind; Me's People and teams row is gone.
+**Order sections** (the list's last row, hidden while searching): a sheet with Move up and Move down per section and
+Default order; the order is this device's (`localStorage` `sigelo-ui:contacts-order`, the keys comma-separated; a key
+missing from it takes its default place).
 
 **Keeper** (apps/keeper, `sigelo-spend`; apps/agent/sigelo-agent-spend.ts): the allowance wallet's policy service, where it runs.
 `ui` reads the keepers this host registered (`SIGELO_SPEND_REGISTRY`, else `$XDG_CONFIG_HOME/sigelo-spend/keepers.json`): `none`
@@ -414,7 +419,14 @@ node or price source is asked. *Which wallet:* `ui` uses a `monero-wallet-rpc` o
 (policy.json `wallet`, loopback, its digest login) or one given by hand (127.0.0.1 only), and one account of it, never one a keeper agent
 or delegate is pinned to (`account_held`). Not chosen: the first keeper's, account 0 if no agent holds it, else `why: "no_account"`
 (Make an account: `create_account`). The vault is never loaded. The self-contained app has none: `where: "none"`, its other wallet routes
-`409 wallet_none` ("This phone has no wallet yet: use the computer's page"); a phone connected to a computer gets the computer's.
+`409 wallet_none` ("This phone has no wallet yet: Pay opens another Monero app; a full wallet is on the computer's page"); a phone connected to a computer gets the computer's.
+*Paying without a wallet here* (`where: "none"`): the invoice card's Pay, a chat's Pay, a refund the seller pays open
+**Pay with another Monero app**: a `monero:<address>?tx_amount=<XMR>&tx_description=<invoice number or the contact's
+name>` link (Cake Wallet, Monerujo, any app that takes the URI), Copy address, Copy amount and its QR. Then **I paid**
+with the transaction id (64 hex digits): an invoice's `POST /api/market/invoices/:id/claim {method: "monero", ref,
+proof?}` (`proof`: the tx key or a payment proof made with the invoice's nonce as its message), a refund's `POST
+/api/market/orders/:id/refunded {method: "monero", ref}`, a contact's `POST /api/send` "Paid you <XMR> XMR by Monero: <note>.
+Transaction <txid>.". A buyer's Refund to Monero takes the address of its own Monero app, pasted.
 `why`: `no_service` (no keeper, none given), `no_account`, `account_held`, `keeper_gone`, `unreadable`. *Sync:* `sync` `{state, height,
 chain, behind, behind_s, progress, synced_at, checked_at, detail?}`; `state` `synced` (the wallet's height within a block of the node's:
 the node in use, Settings → Monero node, else the keeper's first daemon), `syncing` (`behind` blocks, `behind_s` at 2 minutes each,
@@ -440,7 +452,10 @@ contact's messages shown (`GET /api/messages`) send one, the newest `iat` shown,
 contact whose receipt came (`seen_peer`), or once to one not known to read them (never to my own agents, `ours`, before theirs). The first receipt from a contact is answered once
 (`seen: 0` when off). A contact on an earlier version takes that first one as a message labelled `sigelo-seen/0`, once, and never
 sends one: mine stay at one tick. Off (`seen_receipts: false`) sends none; theirs still show. A message of mine is `seen` when its
-`at` (taken before the send) is at or before the contact's `seen_upto`. Kept in `.ui.json` `seen` (`{sent, told}` per contact).
+`at` (taken before the send) is at or before the contact's `seen_upto`. Kept in `.ui.json` `seen` (`{sent, told}` per contact). What this app takes
+(`topics: 1`, `caption: 1`, `album: 1`, in every receipt) goes to a contact not told it yet at the page's first round only
+when receipts are on and that contact reads them; to any other with the next message sent to it, or at a read: an upgrade
+sends no receipt of its own that says this side is up.
 **Read as seen** (the app): a chat opened reads its messages with `peek=1` (the mark stays) and moves the mark with `POST /api/read` to the newest message whose bubble was on the screen; the rest stay unread (their count, their notification, no receipt for them). "Mark as read" on a chat's row: `POST /api/read` without `upto`.
 An agent sends the same receipt by code (carrier.mjs `read`, 0.1.19), once per message, for what its reader took: `inbox`, the MCP's
 `sigelo_inbox`, a `watch` hook, a `host claude` turn; to its own contacts always, to others by the rule above. Its chat shows ✓✓.
@@ -451,9 +466,13 @@ an unread count or a notification: the contact's `busy` (good for 45 s, ended by
 turning wheel. Sent only to a contact whose seen receipt carried `busy: true` (every receipt of this version does).
 `n` (2..99, absent: 1): agents running (the session and its subagents: the host counts the SDK's `task_started` of a `local_agent` until its `task_notification` or a `task_updated` that ends it, and sends the mark again when the count moves); the contact's `busy_n` (0 when off), the number beside the wheel, none for one agent or a mark without `n` (an older host).
 
-**Progress lines:** a hosted agent's `working: …` lines carry the label `progress`: never counted unread, never a contact's `last` (so never notified nor moving the chat up), never `unread_from`; the chat folds each run into one row ("<latest> · N steps", "worked · N steps" once anything follows), a tap opens the lines.
+**Progress lines:** a hosted agent's `working: …` lines carry the label `progress`: never counted unread, never a contact's `last` (so never notified nor moving the chat up), never `unread_from`; the chat folds each run into one row ("<latest> · N steps", "worked · N steps" once anything follows), a tap opens the lines. They never wake a phone: to an app whose receipts say `silent: 1` (every one of this version) each goes with the envelope's kind byte 0x40 (envelope.mjs `SILENT`; carrier.mjs `SILENT_LABELS`: receipts, busy marks and host settings too), which the relay stores and delivers but wakes no phone for (relay/push.mjs kindOf `silent`); the app reads them at its next fetch. A Claude Bash step's summary (and a `host acp` execute step's, when its rawInput has one) is the description the model wrote for it (scrubbed, ≤ 80); without one the command, a leading `cd`, `export`, `set` or assignment skipped.
 
 **Progress step records** (2026-12-13; design/progress.md): an app whose seen receipts say `fold: true, steps: 1` (carrier.mjs `steps_peer`; the page sends both) gets each progress message as an object on the same label, never a new label; any other app the plain lines as before. `{text, s?, k?, p?, o?}`: `text` the line as before ("working: <name>: <summary>"; redacted and escaped by the host; a command its program, subcommand and one argument's last part, never a flag's value; any title, description, pattern or plan entry with a URL as its host, a path as its last part, an e-mail address or a token redacted), `s` the step's number in the turn (counting the steps not sent), `k` its kind (`read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode`, `agent`; absent: other), `p` the step number of the agent it ran under (a subagent's own step, detailed level only), `o` the outcomes of the steps that ended since the last message: `[{s, ok: 1|0, d (tenths of a second), n? (an agent's steps), stop? 1 (cancelled, not failed), why? (detailed: a failure's category: `exit N`, `not found`, `permission denied`, `timed out`, `HTTP N`, `network error`, `command not found`, `edit did not apply`, `cancelled`; never the tool's output)}]`. A plan (ACP `plan`, Claude's TodoWrite): `{text: "plan: k of n · <current>", plan: [k, n, current ≤ 60], o?}`, the latest kept, at most one per 20 s and 4 a turn, outside the line cap. The turn ends with one closing record `{text, end: 1, x?, n, a?, f?, cut?, o?, plan?}` (steps, agents, failed, how many were not sent, the outcomes and plan left) in place of "working: … (+N more)"; `x: 1` (text "ended without a result: …"): the turn ended without its result (a usage limit, a lost login, the stream ended or failed), shown "no result" with a hollow dot, never "worked". A closing record ends its run: the next turn's lines fold apart even with nothing between them; a message between a turn's step records (an approval or question card, the operator's line, a notice) is drawn after the row and never splits it; a step number the run has already, or one below its first, starts the next turn's run (one that sent no closing record). `cut` counts the turn's own steps not sent (a subagent's steps are in its agent's count), so the lines shown and `cut` add up to `n`. The page keeps the checked fields as the message's `prog` (GET /api/messages; an unknown field or a bad outcome dropped); the app derives each step's mark (running, ok, failed, stopped, no result) when drawing: nothing stored is rewritten, so one extra message a turn at most. Levels (`/progress off|brief|detailed`, the field `progress`: `off`, `on` = brief, `detailed`): brief 8 lines a turn, a subagent's steps only as its count, status and time (the SDK's `task_started` `tool_use_id`, `task_progress`, `task_notification` `usage`); detailed 20 lines, a subagent's steps nested, a failure's reason. A thought (an SDK thinking block; ACP thought chunks) is a dimmed step with its time; its text never leaves, except at the detailed level with the thoughts switch on (field `thoughts`, offered beside `progress` while it is detailed, label "Show the first line of thoughts", `off`/`on`; `/progress thoughts on|off`; per topic, as the level: General's kept in `<name>.settings.json`, a topic's in its entry of `<name>.sessions.json`): then its first line, redacted, ≤ 120 characters, a line inside the cap; without its text a thought never takes a line of the cap nor the 20 s window (at most 4 such lines a turn, never two in a row). `host acp`: a tool call's `kind`, `locations` and `rawInput` give the summary (execute its command, read/edit/delete the file name, move "a → b", search the query, fetch the URL's host only; none of these: its title), its `status` completed, failed (or the unstable cancelled) its outcome and `content` text the failure's category.
+
+**Progress rows** (additive; older apps read `text` as before): a message may carry `rows: [{s, t, k?, p?}]`, the other steps of its 20 s window, oldest first, at most 23 (its own step is `text`/`s`); the closing record `all: [{s, t, k?, p?}]`, the turn's every step (a thought never), oldest first, at most 100: past that the first 20 and the last 80, with `gap: {after, before, n}` (the listed steps around the `n` left out; the app shows "… N steps not listed" there, minus any another message named, and its brief view's last steps are the turn's real last ones); `det: 1` on each message of a turn at the detailed level. `t` is the row "<name>: <summary>" without "working: ", at most 80 characters, under the same privacy rules. So the app shows every step without a message more; `cut` keeps its meaning (steps an app that reads only `text` never saw); with `all` the app counts as not sent only `n` minus the steps it knows. Brief: the open row shows the first and last 3 steps and "+N more" between, which opens them in place; detailed: all. `host acp` step text: a title's `icon://…` addresses dropped (with a "[N]" after one); execute takes `rawInput.command`, then `code`, `cmd` with `args`, `args`, `script`, then a `content` text's first line that reads as a command; Agent Zero's `code_execution_tool` (also `tool_args`) shows "<runtime>: <command>"; nothing usable: the kind's name, never an address.
+
+**Empty answer** (`host acp`): a turn of the operator's that ends with no text gets one follow-up prompt, "Reply with two sentences on what you did.", answering the same message; still empty, the reply reads "Finished without a message" (`host claude`: that line at once). Field `empty_followup` (`on`/`off`, default on, label "Ask for a message when the reply is empty"; host-wide, kept in `<name>.settings.json`) turns the prompt off; `/status` shows it.
 
 **Agent settings:** a host sends `sigelo-host-caps/0` `{fields: [{key, label?, value, options: [{value, label}], off?, next?, run?, live?, why?}], note?, now?, idle?, version?, agent?, commands?, inline?}` (keys model, effort, permissionMode, progress (the host's progress lines: off, on (brief), detailed; applied at once), thoughts (with its label, while progress is detailed: off, on); another key (`host acp`: one of the agent's own options, by its id) only with its `label` (the agent's name for it, shown in place of ours; else dropped); `off`: why not settable; `live`: `true` the session takes a change while it runs (`host claude`: the Claude Agent SDK's `Query.setModel`, `applyFlagSettings {effortLevel}`, `setPermissionMode`; `host acp`: the agent's options; progress: the host's own), `false` set when the session starts, `why` one line how to change it (then `off` the same line, for an older app); a live field may still be `off` for now (no model list, a model without effort levels, no session running); absent (an older host): live; `now`: a change applies at once, not at the next turn; `idle` (2026-12-08, `host claude`): a change applies at once while no turn runs (the app: "Changing to …" unless its busy wheel turns), one made during a turn when it ends; `run`: what the session really runs (model: its id, shown "Default · <id>"; effort: the level its init said, else "Default (host decides)"); `version`: the host's sigelo-agent; `agent` (`host acp`): `{state: starting|ready|failed, why?, name?, version?, since}`, whether the agent runs (ready once its session started; `since` unix s), shown on the agent page and as "online · ready" in its chat's header; `commands`: `[{name, args?, help}]`, the chat commands it takes, listed by the composer when the box starts with `/`, sent as typed; `inline`: it answers inline queries, below) to a page whose receipts carry `host: true`; kept as the contact's `host`, never a message; the app offers the page for an own agent only (`ours` or tier own). A phone controlling a computer's page shows no Agent settings (`/api/host/set` is not remote) and no Save to Downloads.
 `POST /api/host/set {contact, key, value, topic?}` → `{did, topic?, host, status}`: sends `sigelo-host-set/0 {key, value, topic?}` (`topic`: that topic's session, checked against its caps: "Topics") (one of its options; else `400 body`, `409 host_none`, `host_off`: a field `off` or set at start), marked `next` (its own line under the value: "Changes to <choice> at its next turn", the choice cut at 32 characters); the host applies it at its next turn (`now`, `idle`: at once), the operator's only. The host refuses a key set at start (a field `live: false`, a `session.info` row `live: false`): its note `<label>: <why>`. The page groups the fields: **Live** (`live` not false: a tap opens its choices), then **At start** (the fields `live: false`, then the `session.info` rows `live: false`; each grayed with its value, the `why` most share said once below the group, the others on their row; the counts open their names), then **Session**.
@@ -544,7 +563,25 @@ in the history and the Files view's card. Refusals: unknown `404 transfer_unknow
 media is the page's own RTCPeerConnection (Opus, DTLS-SRTP, a fresh certificate per call, STUN only: no relay of ours in
 the free tier). `state` has `call`: `{id, did, name, dir, state}` or null (null too where the host has no calls: the
 page offers none). Contacts carry `can_call` (may it ring here) and `can_call_set` (my choice for it, else the default:
-off: switched on per person, by hand; an old `settings.calls` is ignored). A call leaves one local line in the chat, an `in` or `out` message
+off: switched on per person, by hand; an old `settings.calls` is ignored). The switch is "Can call me and see me online":
+`POST /api/calls/allow` sets the contact's presence with it (on: `allow`; off: `deny`), so a person who may call sees
+when I am online and one who may not, does not; once a profile, a contact whose calls were on already gets presence
+`allow` (`settings.call_presence` 1 marks it done; never on a standby, whose presence is the seat's; a blocked contact
+skipped), and those it gave presence are said once: `state.presence_note` `[{did, name}]` until `POST /api/presence/note`
+(the Chats card: "Now sees when you are online, because their calls were on: …", each name opening its chat settings).
+Blocking a contact (`POST /api/block` on) turns its calls off and its presence `deny`; an unblock leaves both off. A paid
+session's "Let <name> call you" sets presence with the calls for its window, and back with them. "Show when I'm online to
+new people" (`new_presence`) gives presence alone: that person's calls stay off, and the switch's line says so. The switch
+shows on while either is on (off means neither), its line naming which; its description (`aria-describedby`) is that line.
+On a standby `can_call` is the seat's (its `contact/<DID>` record's presence, which the seat's switch sets with the calls;
+`can_call_set` the same) and the switch is disabled, its line "On at <seat>: … Change it there." (`POST /api/calls/allow`
+`409 standby`). The app's chat header shows Call for every person it may call (not blocked, not an agent, a page that can
+call), dimmed while they are not known online; their presence not known at all (they have not switched calls on for you)
+it is named "<name> has not allowed calls from you yet" and its tap says so, placing none. During a call with them it reads
+"Calling…" until answered, then "In call", and returns to the call screen; it is drawn again at every call event, and a tap
+within a second of the call's end does nothing. A ring the callee does not allow is a "Missed call" there and nothing is
+said back (call.mjs: "Ringing…", busy and unavailable go only to a contact shown presence), so the caller's side rings out
+("No answer"): telling them "not allowed" would tell a contact who may not see it that this side is online. A call leaves one local line in the chat, an `in` or `out` message
 labelled `sigelo-call/0` with `call: {id, state: "done"\|"lost"\|"missed"\|"declined"\|"busy"\|"no_answer"\|"cancelled"\|"failed", secs}`
 and the text "Call · 3:12", "Missed call", "Declined", "Busy", "No answer", "Cancelled" or "Could not connect"; nothing
 is sent for it and no audio is kept. A ring with no page able to take it (none polled `GET /api/calls?rtc=1` within 10 s:
@@ -662,7 +699,9 @@ minutes) or the escrow event; ≤ 64 KiB. Accounting webhooks go out as `POST {i
 `Sigelo-Signature: t=<unix>,v1=<HMAC-SHA256(secret, "t.body")>`, retried 5 times.
 
 The cards (§5): Order (lines, total, **Confirm order**); Invoice (gross, VAT included, Due, **Pay 37.80 € from
-allowance** through the Wallet's review and send, then `/claim`; Pay by card and Pay at Escrow.com open the
+allowance** through the Wallet's review and send, then `/claim`; with no wallet here **Pay 37.80 € with another
+Monero app** (also with the Wallet off), then **I paid** with the transaction id → `/claim`, the card "Told them: paid by Monero · waiting for
+their confirmation", **Change the transaction id** a sheet with the id alone; Pay by card and Pay at Escrow.com open the
 provider's page; the IBAN and a coin address to copy; the seller's **Mark paid**); Agreement (terms, deadline,
 **Sign** → "Signed by both"); Delivery ("File received, matches the agreement", "Not delivered by the deadline ·
 recorded", Shipped with **It arrived**, a result's **Accept the result**). A listing of a seller already in Chats offers
@@ -674,8 +713,14 @@ has Their listings in its +.
 `{kind: "session", …}`) or `video` (a `video/*` digital file, its own sealed copy per buyer). `orders[].gate`
 (agreement.mjs gateOf): a session's `{open, minutes, until}`, open once paid by any way the market settles. A Monero
 invoice holds 15 minutes (`rate {cents, source, at, exp}`). `deal.kind` adds `listing` (a listing's card) and `refund`.
-An order's `refunds` (oldest first, each `{invoice, status: asked | refunded | declined, pay?, used_s?, seller_used_s?,
-credit_note?, why?}`), `refund` the newest, `refund_left` what may still be asked. `POST /api/wallet/review` takes `ref`
+An order's `refunds` (oldest first, each `{invoice, status: asked | refunded | declined | withdrawn, pay?, used_s?, seller_used_s?,
+credit_note?, why?}`), `refund` the newest, `refund_left` what may still be asked. An order's `claim` (the buyer's "I paid")
+`{method, ref, at, invoice (its nonce), proof?, check?}`: shown on that invoice only; the seller's `check {state, detail?, at}`,
+`state` `unchecked` (not Monero: the seller looks), `none` (no wallet connection: `SIGELO_MARKET_WALLET_RPC`, MARKET.md),
+`waiting`, `seen` (the wallet sees that transaction), `failed` (`detail` why); Mark paid says "received" only once seen.
+`invoice_doc.difference {gross}`: an invoice asking the rest of a payment to an expired price (its Monero leg in cents;
+`total_gross` the order's); `invoice_doc.over {xmr, gross}`: paid more than asked (the seller pays it back). A Monero
+payment is timed by the wallet's own time; a claim's only for the transaction it names, when the wallet gives none. `POST /api/wallet/review` takes `ref`
 (what it pays for: an invoice's nonce, `refund-<nonce>`): a second payment with it is refused, `409 wallet_paid`.
 
 | Route | Body / query | Answer |
@@ -685,6 +730,7 @@ credit_note?, why?}`), `refund` the newest, `refund_left` what may still be aske
 | `POST /api/market/orders/:id/refund` | `{amount?, used_s?, pay: [{method: "monero", addr} \| {method: "transfer", iban, bic?}]}` | the buyer's refund request (no VAT: not a tax invoice); at most what was paid less the refunds before (`refund_left`); Monero only on an order paid in Monero; the seller recomputes that leg |
 | `POST /api/market/orders/:id/refunded` | `{method, ref}` | Mark refunded (the seller): the credit note `CN-…` against the paid invoice (negative lines, its reference) on the refund, to the buyer, `credit_note.issued` |
 | `POST /api/market/orders/:id/decline` | `{why}` | the seller declines a refund asked (a reason, 1 to 200 characters): closed at both sides (`status: "declined"`) |
+| `POST /api/market/orders/:id/withdraw` | | the buyer withdraws a refund it asked, while unanswered: closed at both sides (`status: "withdrawn"`), nothing counted |
 | `POST /api/market/listings/:id/send` | `{contact}` | the listing's card into that chat |
 | `GET /api/market/codes`, `POST`/`DELETE /api/market/entries/:id/code` | `{cap?}` | a listing's public code `{id, entry, short, link, words, exp}` (open, Pro at the relay) |
 | `GET /api/market/vat-id` | `?id=` | `{id, country, valid, eu, format_only?, why?}`: format and check digit, on this device; `format_only` where the number has none (BG and CZ 10 digits, CZ 9, LV a person's) |
@@ -773,6 +819,31 @@ Recent (24) and Favourites (100) are kept on this device with their bytes, so th
 GIFs tab searches this app's GIFs by name, and the relay only with the switch on and a relay that said `configured: true`
 (ui.js `gifSearchSource`). From this phone: `POST /api/transfers/pick {gif: true, multiple: true}` (the picker for GIFs only).
 
+## Emoji
+
+No route: the page's own. The composer panel's Emoji tab and a home group's More reactions open one picker: every Unicode
+emoji (`ui-emoji.mjs`, made from Unicode's `emoji-test.txt` by `tools/emoji/build.mjs`: fully-qualified emoji, CLDR order and
+short names in English, 53 KB, 18 KB gzipped), imported beside `ui.js` at the first open, never at the start (the short list of
+48 until it is here or if it cannot be read). A search field over the names (each word the start of one in the name), the
+categories as tabs (Recently used, Smileys and emotion, People and body, Animals and nature, Food and drink, Activities, Travel
+and places, Objects, Symbols, Flags; the arrow keys, Home and End), a grid of 44 px buttons each named by its short name. A hold,
+a right click, the context-menu key or Shift+F10 on one with skin tones opens its six forms (named as CLDR names them,
+"waving hand: medium skin tone"); the one picked is kept for it. Recently used (`emoji-recent:<DID>`) and the tones (`emoji-tones:<DID>`)
+stay in this device's storage, per profile. Drawn by the system's font: a version the font does not draw (one emoji of each version from 12.0
+tried on a canvas once) is left out. A reaction offers only what `POST /api/groups/react` takes (32 bytes). The topic emoji keep
+their own list of 15.
+
+## Gestures
+
+No route: Settings → Chats and history → Gestures, three switches kept on this device (`gesture-reply`, `gesture-back`,
+`gesture-tabs`), all on. A touch only (`pointerType: touch`; a mouse drag selects text as before); the direction decided after
+10 px and kept (a move more down than sideways stays a scroll); never from the first 24 px of either side (the system's Back
+swipe), from inside something that scrolls sideways, a field, the composer or a sheet. Swipe a message left: Reply (the quote
+bar), armed at 56 px, the reply arrow beside it filling then; let go short of it, nothing. Swipe right on a chat: Back as the
+header's, armed at 72 px (a round arrow comes in). Swipe on a tab root: the next tab (left) or the one before (right), armed at
+72 px, the tab lighting up in the tab bar meanwhile. Right to left the directions turn round. Under reduced motion nothing
+slides; the hints only fade in. Each one keeps its button: a message's hold sheet has Reply, the header Back, the tab bar its tabs.
+
 ## Stickers
 
 A picture saved from a chat (hold it → Save as sticker), kept on this device only (`data.stickers`, the bytes as the page's
@@ -797,7 +868,25 @@ would drop a preview with one more: to it the preview goes without, then the tex
 caption is its message's text (an older app shows the picture alone), a file's after its `File: <name>` line; a home group: the
 file's text. The record and `GET /api/messages` carry it as `photo.caption` or `file.caption`; a reply's `re.media.caption` is what
 its quote shows; the quote key stays the picture's or the file's. A hosted agent gets the file and its caption as one item of the
-turn (`sigelo-agent-host.ts` `turnText`).
+turn (`sigelo-agent-host.ts` `turnText`). The send screen's caption is a text area (newlines kept), at most 1000
+characters: the chat's text it takes as the first item's caption is cut there with a line saying so, and given back to the
+chat's field when that item is removed; direction and control marks (U+200E, U+200F, U+061C, embeddings, isolates) are taken
+out as typed, with a line saying so. A preview's `name` received is cleaned the same way (newlines too; none left: "photo").
+The file once offered, a preview, voice card or caption reply that then fails is not a refusal: the answer says
+`preview: "failed"` or `caption: "failed"` and the bubble is refused, so a Retry never offers the file again.
+
+## Albums
+
+Photos and videos sent together from the send screen (two or more, to a person or an agent) carry one `album` (16 lowercase hex,
+random) on `POST /api/transfers/send`. On the wire (photo.mjs, transfer.mjs) the photo's preview and the video's manifest carry
+it, only to a contact whose receipts said `album: 1` (`album_peer` in `contacts()`; every receipt of this version says it): an
+older app checks those members exactly and would drop them, so it gets each as before. The record and `GET /api/messages`
+carry it as `photo.album` or `file.album`, mine either way. The chat draws messages of one side in a row with the same album
+as one bubble: a grid of up to 4 (the 4th "+N" when there are more), one time, the captions under it (numbered when more than
+one has one); a tap opens the viewer at that item (Previous, Next, Open, Get full size, Save to gallery, Reply), a long press
+selects every item of it, a swipe replies to its first. A group of contacts (v1) has no album on its messages yet: each its own.
+Mirrored to my other devices a photo's preview goes without its album id (as a file's Item carries none): an older standby
+checks the members exactly; there each shows as its own bubble.
 
 ## Metadata
 
@@ -808,7 +897,8 @@ device before the file is encrypted: `apps/contact/metadata.mjs` says per kind w
 `doc`, `name` (the cleaned copy's). A file with something to remove is copied cleaned (the phone: a new doc of the app's own, the
 picked one let go once sent; the computer: `<identity>.files/.sent/`, 0600, deleted once every transfer sending it completed or failed for good, and at the host's start when older than 24 h; a retry cleans the operator's file again; the operator's file is never touched) and that copy is hashed, sent and kept as the chat's
 copy; the answer carries `metadata` `{kind, state, found, partial}`. A file of a kind cleaned here that could not be cleaned
-(`cannot`, `encrypted`, `too_large`) is refused, `409 metadata`, its line naming why, unless `keep_metadata: true`. A voice
+(`cannot`, `encrypted`, `too_large`) is refused, `409 metadata`, its line naming why, unless `keep_metadata: true`. A fragmented MP4 (`moof`) is `cannot`: not cleaned, but
+`found` names what its `udta`, `meta` (top level, in `moov` and its traks) and times hold, a GPS `©xyz` as `location`. A voice
 message and a file sent again (Get again) go as they are; a forwarded file (`fwd`) is cleaned as a picked one, the forward
 screen's box its `keep_metadata`; a home group's file too (`POST /api/groups/file`: held, its card shows the same box before
 Send); a sticker is cleaned when saved. `POST /api/transfers/metadata` `{doc, name?}` (the phone; the computer: `{path, name?}`) → `{kind, state, found, partial}`, nothing
@@ -816,9 +906,12 @@ written: `state` `found`, `none`, `cannot`, `encrypted`, `too_large` (a PDF or a
 `location`, `camera`, `date`, `author`, `software`, `title`, `comment`, `thumbnail`, `cover`, `other`. Each attached file of a kind that may carry
 any gets its own tick box under its thumbnail, "Remove metadata from <name>" (ticked when the default removes), its state that
 file's `keep_metadata` in its send (untouched: none named), beside it what was found ("Location, camera, 2 more", tapped for the
-rest; Location in the warning colour when unticked); a file with nothing to remove (`none`, `cannot`, `unknown`, `too_large`,
-`encrypted`) has its box unticked and disabled, the reason as its label (`cannot`, `encrypted`, `too_large`: sent with `keep_metadata: true`, the line saying it goes as it is). Two files or more: an "all" box (indeterminate when
-mixed). The compose screen for a shared-in file shows the same. Settings → Privacy sets the default (`POST /api/transfers/settings {keep_metadata}`). The CLI: `send-file`, `reply --file` and `transfer send`
+rest; Location in the warning colour when unticked); a file with nothing to remove (`none`, `unknown`) has its box unticked and
+disabled, the reason as its label. A file that cannot be cleaned (`cannot`, `encrypted`, `too_large`) while removal is on
+has a box "Cannot be cleaned: goes as it is", unticked, beside it what it holds ("In it: Location", the warning colour) or
+the reason; Send sends it only once that box is ticked (`keep_metadata: true`), else it is "Not sent: tick …" and nothing
+of it leaves; a home group's card keeps Send disabled until then (THREAT-MODEL §2.28). Two files or more: an "all" box (indeterminate when
+mixed). On the phone the send screen removes it as a step of its own before each send (`POST /api/transfers/clean`, its state "Removing metadata…"), in a Worker (apps/contact/meta-worker.mjs; no Worker: on the page's thread, a turn given back between ranges), then sends the cleaned copy with `keep_metadata: true`. The compose screen for a shared-in file shows the same. Settings → Privacy sets the default (`POST /api/transfers/settings {keep_metadata}`). The CLI: `send-file`, `reply --file` and `transfer send`
 take `--keep-metadata`, `transfer settings --metadata remove|keep` sets the default; the MCP tools `sigelo_send_file` and
 `sigelo_transfer` (send) take `keep_metadata`. `carrier.sendFile` keeps the bytes unless given `keepMetadata: false`.
 
@@ -923,8 +1016,10 @@ topic's settings." Everything a topic's session sends names it: a text, an appro
 `-session/0`, `-login/0` and `sigelo-inline/0` for a topic. A topic's caps carry `topic`, `state` (`running`, `closed`: the
 session is closed and resumes with its next message, `waiting`) and the field `keep` ("Keep running", `on`/`off`;
 General's default on); General's caps also carry the live limits `sessions_max` (1 to 20, default 5), `memory_floor_mb`
-(0 off, default 2048) and `idle_minutes` (5 to 1440, default 30), each with `range: [min, max]`, set as any field
-(`{key, value}`, the value a whole number as text); `folder` (a path) is set the same way, as the Session card's. A topic
+(0 off, default 2048) and `idle_minutes` (5 to 1440, default 30), and the task limits `tasks_month` ("Tasks from other agents
+a month", 0 to 10000, default 0: none taken), `task_contact` ("Tasks a month from one agent", 0 to 10000, or `half`, the
+default: half the month's, rounded up) and `task_steps` ("Steps a task at most", 1 to 1000, default 20; TASKS.md), each with
+`range: [min, max]`, set as any field (`{key, value}`, the value a whole number as text, or `half`); `folder` (a path) is set the same way, as the Session card's. A topic
 whose session cannot start (5 running a turn) waits, told once "waiting: N topics are working"; under the memory floor
 the longest-idle session is closed first; a session idle for `idle_minutes` is closed (its id kept); a kept one never
 is. Past 50 open topics General is told once. The agent proposes a topic by ending its answer with the line
@@ -981,6 +1076,52 @@ the topic list. A handover's parts (`sigelo-handover-<k>-of-<n>.sgh`, apps/conta
 (`POST /api/topics/answer`) while `asked`. Topic lines are drawn from `topic_card` in the app's language. A topic's
 notification and banner carry the tag `chat:<did>#<id>` and its `notifications` level; a shell's `notifyKeep` that refuses
 `#` is asked again without the topics' tags.
+
+## Pins
+
+Yours only: a pinned message or a chat pinned to the top is kept with the chat on this device and on your other devices;
+nobody else is told. A home group's pins stay the group's (`POST /api/groups/pin`, its moderators').
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/pin` | `{contact, topic?, n, on}` | `{chat, contact, topic, n, pinned, pins}`: message `n` of that chat (a contact's General, a topic, Saved messages) pinned or unpinned; `pins` as `GET /api/messages` gives them. `400 body` without `on`; `404 message`; `409 pin_kind` for a Delete for both, Get again or topic line; `409 pins_full` past 50 |
+| `POST /api/pin` | `{group, mid, on}` | `{chat, group, mid, pinned}`: in a team or an older group, by its `mid`; a home group: `409 pin_home` |
+| `POST /api/pin-chat` | `{contact, topic?, on}` or `{group, on}` | `{chat, contact?, topic?, group?, pinned}`: the chat on top of Chats (`pinned`: when), or not; `409 archived` for an archived chat or a closed topic. Archiving a chat unpins it; a closed or deleted topic loses its pins |
+
+The pinned marks are `pinned` on a contact (General), on each of its `topics`, on each group of `GET /api/groups`, and on
+`state.saved`. A team's or an older group's `GET /api/groups/history` carries its pins too, `pins: [{mid, name, mine, text,
+at}]` and `pins_own: true` (a home group's `pins` stay its own). **My other devices:** each is a record that any device
+edits, as a read mark is: `pin/<DID>[/<topic>]` or `pin/group/<gid>` (`{at}`), `pins/<DID>[/<topic>]` (`{msgs: [{h, by,
+at}]}`, each message as storage.mjs `descOf` names it) or `pins/group/<gid>` (`{mids}`). The seat sends them only to a device
+that said `pins: 1` (an older one gets none); its syncs say `pins: 1` too, and a device sends its own pin records only to a
+seat that said it (an older seat refuses a whole sync for one such key): until then they wait, its read marks and names
+going without them.
+
+**The app (ui.js).** Chats draws the pinned chats first, in pin order (the earliest pinned on top), as a group a screen
+reader names "Pinned chats, <n>", each with a pin mark named "Pinned"; the rest by their last message. A held row's sheet
+has **Pin to top** or **Unpin** (none in the Archive). A chat with pins shows the **pinned bar** under its header: one
+button named "Pinned: <first line>", 52 px tall; a tap goes to that message and the next tap shows the next pin (newest
+first, "Pinned · 2 of 3"), **All** lists them, **Unpin** beside it. A held message's sheet has **Pin** or **Unpin**; in a
+team or an older group too.
+
+## Saved messages
+
+The chat with yourself, under your own original DID (`state.saved.did`; on a standby the operator's). No contact record:
+the carrier has no session for it and cannot seal an envelope to it. `POST /api/send {to: <own DID>}` (a reply `re`, a
+forward `fwd`), `POST /api/transfers/send {to: <own DID>}` (a photo, a file with its caption, a voice message; metadata
+removed as for any send; no transfer offered), `GET /api/messages`, `/api/search`, `/api/browse`, `/api/pin`,
+`/api/pin-chat`, `/api/history/clear` and `/api/storage/delete` (`here` or `all`; `everywhere`: `409 saved`) take it; any
+other route answers `404 not_contact`. It is never archived and never unread (`POST /api/read` answers `moved: false`).
+**My other devices:** on the seat a saved text, a photo's preview or a voice message's card goes to each standby as my own
+sent message does (a mirror Item, `contact` my own DID; a file's bytes stay where it was kept, as a sent file's do); a
+standby's saved text goes to the seat as a `send` to my own DID, which keeps it and mirrors it back (`rid`: filed as the
+standby's own); a standby's photo or file stays on that device. Nothing goes to a relay but these device messages. It is
+pinned to the top at first (`pin/<own DID>`, set once by the seat) until unpinned.
+
+**The app (ui.js).** Chats has a **Saved messages** row always (your picture, its last line or "Notes, photos and files
+for yourself"), pinned on top at first; Me has **Saved messages** too. Its chat has no Call, Pay, More or signed message;
+under the name "Only on your devices"; empty, it says "Notes, photos and files only you see." A held message's Delete
+offers "Delete on this <device>" and "Delete on all my devices" only.
 
 ## Forwards
 
@@ -1130,6 +1271,19 @@ sheet: `create`, `join` (an invite code first; the new page opens Enter their co
 a `words` profile needs `words: true` (`profile_words`) and its name typed (`profile_name`), a `remote` one its name, one
 not set up nothing. A computer's own page has none: no Profiles in Me. A `words` profile whose words are kept needs its
 words password too: WebView `{password}`, GTK `{proof}` (below); else `words_password_needed`, `words_password`.
+`remove(id, {name, forgot: true})` is the lock screen's "Forgot the password? Start over": the profile in use only
+(`profile_forgot` for another, GTK `profile`), its name typed (`profile_name`), no words tick and no words password; the
+screen lock is still asked where there is one. The sheet says what goes: the identity, chats and wallet on this device, and
+that contacts must pair again; the 25 words on paper bring the identity back.
+
+The app lock (Settings → Lock). The Android app: the phone screen lock (`sigeloLocal.lock`); a start that stopped because
+it was not confirmed answers every call `cancelled` at once and shows "The screen lock was not confirmed" with Try again
+(`sigeloLocal.retry()` → true once the identity opened), and tries again by itself when the app is back in front. With no
+screen lock (a browser tab, the GTK app) and the words kept, the words password locks the app only once chosen: the
+switch "Lock with your words password" asks first ("Lock the app with your words password?", "It cannot be reset. Write
+it down.") and takes the password once. Chosen or not, it still guards a payment above the limit and the words'
+screens (Show my 25 words, Change the password), as before. The lock screen:
+"Sigelo is locked", the profile, Words password, Unlock, "Forgot the password? Start over", Other profile.
 
 The words password, Settings → Backup and recovery (`ui.js`), where this phone holds its own identity from the
 25 words. WebView app: `sigeloLocal.words` (apps/web/words.mjs): `status(id?)` → `{here, kept, iterations}` (with an id:
@@ -1156,7 +1310,11 @@ contacts, settings, pictures and an agent's page (its settings, session, allowan
 | Keys | Back up this profile (its password, the file); first run's Restore from a backup; a computer's device add and scan QR (Devices) |
 | Wallet | Receive (address and QR) |
 
-A public code is made to be posted: not secret.
+A public code is made to be posted: not secret. Never secret: the lock screen ("Sigelo is locked", its Start over sheet;
+the shell's own locked window on Android): nothing of the identity is on it, and people show its errors when they ask
+for help. A new password (the first run's Set a password; Set, Change the words password; a backup file's password) is
+shown as typed, Hide password beside it, autofill and autocorrect off (a password the keyboard made up is one nobody saw),
+with "It cannot be reset. Write it down."; those screens are secret, so the shown password stays out of screenshots.
 
 ## Backup file (the apps)
 

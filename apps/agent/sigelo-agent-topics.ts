@@ -524,11 +524,13 @@ export function topicHost(o: TopicHostOptions): Topics {
       if (s.core !== null) return s.core.setting(content);
       // A closed session: its entry set, checked against the choices its caps (else General's) offer.
       const st = settingOf(c), f = st === null ? undefined : idleCaps(s)?.fields.find((x) => x.key === st.key);
-      if (st === null || f === undefined || f.off !== undefined || !f.options.some((x) => x.value === st.value) || !['model', 'effort', 'permissionMode', 'progress', 'thoughts'].includes(st.key)) {
+      if (st === null || f === undefined || f.off !== undefined || !f.options.some((x) => x.value === st.value) || !['model', 'effort', 'permissionMode', 'progress', 'thoughts', 'empty_followup'].includes(st.key)) {
         s.note = st === null ? 'Not a setting' : f === undefined ? `${st.key}: not known until this topic's session runs` : f.off ?? `${f.label ?? st.key}: not one of its choices`;
         sendCaps(s); return 'refused';
       }
       if (st.key === 'progress') { s.e.progress = keptOf(levelOf(st.value) ?? 'off'); if (s.id === '') gen.saveProgress?.(s.e.progress); }
+      // The empty-answer follow-up: the host's, for every topic (kept beside the spool).
+      else if (st.key === 'empty_followup') o.base.saveFollowup?.(st.value === 'on');
       else if (st.key === 'thoughts') { if (st.value === 'on') s.e.thoughts = true; else delete s.e.thoughts; if (s.id === '') o.base.saveThoughts?.(st.value === 'on'); } else s.e[st.key as 'model' | 'effort' | 'permissionMode'] = st.value;
       save(); sendCaps(s);
       return 'now';
@@ -588,6 +590,9 @@ export function topicHost(o: TopicHostOptions): Topics {
     },
     idle: () => liveSlots().every((s) => s.core!.idle()),
     codes: () => liveSlots().flatMap((s) => s.core!.codes()),
+    approve: (tool, what) => G().core?.approve(tool, what) ?? Promise.resolve(null),
+    // A task's turn runs in General's session (startHost giveTask): its cancel goes there.
+    cancelTask: (id) => G().core?.cancelTask(id) ?? 'none',
     live: () => liveSlots().map((s) => s.id),
     waiting: () => waitQ.map((s) => s.id),
     table: () => keepT.get(),

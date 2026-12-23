@@ -180,9 +180,9 @@ await page.close();
 
 // ── the scope table covers every route of UI-API.md; read ⊂ chat ⊂ all
 {
-  const all = [...readFileSync(join(import.meta.dirname, 'UI-API.md'), 'utf8').matchAll(/^\| `((?:GET|POST|PUT|DELETE) \/api\/[a-z_/:.-]+)`/gm)].map((m) => m[1]!);
+  const all = [...new Set([...readFileSync(join(import.meta.dirname, 'UI-API.md'), 'utf8').matchAll(/^\| `((?:GET|POST|PUT|DELETE) \/api\/[a-z_/:.-]+)`/gm)].map((m) => m[1]!))];   // a route documented twice (two body shapes) counts once
   // The device routes (D4) are documented too, and in no scope: deviceRoute refuses them before any scope.
-  const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), seats = all.filter((x) => rm.seatRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !seats.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic', 'POST /api/transfers/discard', 'POST /api/files/orphans/open'].includes(x) && !x.includes(' /api/calls'));
+  const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), seats = all.filter((x) => rm.seatRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !seats.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/clean', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic', 'POST /api/transfers/discard', 'POST /api/files/orphans/open'].includes(x) && !x.includes(' /api/calls'));
   const [r, c, a] = [rm.SCOPES.read, rm.SCOPES.chat, rm.SCOPES.all];
   const calls = all.filter((x) => x.includes(' /api/calls'));
   ok('remote: the call routes of UI-API.md are in no scope, refused 403 remote', calls.length >= 10 && !calls.some((x) => a.has(x) || c.has(x) || r.has(x))
@@ -452,6 +452,16 @@ else {
         JSON.stringify([...steps, an].map((x) => [x.status, x.body?.error?.check])));
       done_.set('POST /api/topics/answer', 200);
     }
+    // The calls switch's upgrade notice read (UI-API.md presence_note), sealed (scope all) → 200.
+    const pnote = await call('POST', '/api/presence/note', {});
+    ok('remote e2e: POST /api/presence/note → 200 {ok: true}', pnote.status === 200 && pnote.body.ok === true, JSON.stringify(pnote));
+    // Pins (UI-API.md "Pins"): a message pinned for yourself and the chat pinned to the top, sealed (scope all) → 200; off again.
+    const pm = await call('POST', '/api/send', { to: bob!.did, text: 'pin me' }), pl = await call('GET', `/api/messages?contact=${encodeURIComponent(bob!.did)}`);
+    const pn = pl.body.messages?.find((m: { text?: string }) => m.text === 'pin me')?.n ?? pl.body.messages?.at(-1)?.n;
+    const p1 = await call('POST', '/api/pin', { contact: bob!.did, n: pn, on: true }), p0 = await call('POST', '/api/pin', { contact: bob!.did, n: pn, on: false });
+    const c1 = await call('POST', '/api/pin-chat', { contact: bob!.did, on: true }), c0 = await call('POST', '/api/pin-chat', { contact: bob!.did, on: false });
+    ok('remote e2e pins: a message pinned and unpinned, the chat pinned to the top and back, sealed (scope all) → 200', pm.status === 200 && p1.status === 200 && p0.status === 200 && c1.status === 200 && c0.status === 200,
+      JSON.stringify([pm.status, pn, p1, p0, c1, c0]).slice(0, 500));
     // Files of a deleted chat (UI-API.md): a computer keeps no copies (count 0: the sheets show no box); files passes through.
     const fk = await call('GET', `/api/files/kept?contact=${encodeURIComponent(bob!.did)}&forget=1`), fo = await call('GET', '/api/files/orphans');
     const fc = await call('POST', '/api/history/clear', { contact: bob!.did, files: false }), fx = await call('POST', '/api/history/clear', { contact: bob!.did, files: 'x' });
@@ -658,7 +668,7 @@ else {
         call('POST', '/api/stickers/save', { name: 'x', data: 'aGk=' }), call('POST', '/api/stickers/remove', { id: 'nope1' }), call('POST', '/api/stickers/send', { to: nobody, id: 'nope1' }),
         call('GET', '/api/gifs/status'), call('GET', '/api/gifs/local?q=cat'), call('GET', '/api/market/codes'), call('GET', '/api/market/vat-id?id=DE123456789'),
         call('POST', `/api/market/orders/${no}/requote`, {}), call('POST', `/api/market/orders/${no}/again`, {}), call('POST', `/api/market/orders/${no}/refund`, {}),
-        call('POST', `/api/market/orders/${no}/refunded`, { method: 'transfer', ref: 'x' }), call('POST', `/api/market/orders/${no}/decline`, { why: 'x' }), call('POST', '/api/market/listings/nope1/send', { contact: nobody }),
+        call('POST', `/api/market/orders/${no}/refunded`, { method: 'transfer', ref: 'x' }), call('POST', `/api/market/orders/${no}/decline`, { why: 'x' }), call('POST', `/api/market/orders/${no}/withdraw`, {}), call('POST', '/api/market/listings/nope1/send', { contact: nobody }),
         call('GET', '/api/sessions'), call('GET', '/api/sessions/live'), call('POST', '/api/sessions/start', { order: no }), call('POST', '/api/sessions/used', { session: s0, call: 'x', connected_s: 1 }),
         call('POST', '/api/sessions/close', { session: s0, reason: 'done' }), call('POST', '/api/sessions/add', { session: s0 }), call('POST', '/api/sessions/let', { session: s0 }),
         call('GET', '/api/streams'), call('GET', '/api/streams/ice'), call('POST', '/api/streams/live', { order: no }), call('POST', '/api/streams/offer', { stream: s0, to: nobody, sdp: 'v=0' }),
@@ -666,7 +676,7 @@ else {
         call('POST', '/api/streams/end', { stream: s0 }), call('POST', '/api/streams/leave', { stream: s0 }), call('POST', '/api/streams/join', { stream: s0 })]);
       const keys = ['POST /api/block', 'GET /api/stickers', 'GET /api/stickers/file', 'POST /api/stickers/save', 'POST /api/stickers/remove', 'POST /api/stickers/send', 'GET /api/gifs/status', 'GET /api/gifs/local',
         'GET /api/market/codes', 'GET /api/market/vat-id', 'POST /api/market/orders/:id/requote', 'POST /api/market/orders/:id/again', 'POST /api/market/orders/:id/refund', 'POST /api/market/orders/:id/refunded',
-        'POST /api/market/orders/:id/decline', 'POST /api/market/listings/:id/send', 'GET /api/sessions', 'GET /api/sessions/live', 'POST /api/sessions/start', 'POST /api/sessions/used', 'POST /api/sessions/close', 'POST /api/sessions/add',
+        'POST /api/market/orders/:id/decline', 'POST /api/market/orders/:id/withdraw', 'POST /api/market/listings/:id/send', 'GET /api/sessions', 'GET /api/sessions/live', 'POST /api/sessions/start', 'POST /api/sessions/used', 'POST /api/sessions/close', 'POST /api/sessions/add',
         'POST /api/sessions/let', 'GET /api/streams', 'GET /api/streams/ice', 'POST /api/streams/live', 'POST /api/streams/offer', 'POST /api/streams/answer', 'POST /api/streams/ice', 'POST /api/streams/connected',
         'POST /api/streams/end', 'POST /api/streams/leave', 'POST /api/streams/join'];
       const reached = got.map((x) => x.status !== 403 && !(x.status === 404 && x.body?.error?.check === 'route') && x.status !== 500);

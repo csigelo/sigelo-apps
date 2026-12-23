@@ -192,6 +192,12 @@ for (const moovFirst of [true, false]) {
   const frag = u8(box('ftyp', s8('iso6'), b32(0)), box('moov', box('udta', box('\xa9xyz', s8('+1+2/')))), box('moof', s8('x')), box('mdat', s8('y')));
   const fi = await M.inspect(M.bytesReader(frag));
   ok(fi.state === 'cannot', `mp4: a fragmented file → cannot (${fi.state})`);
+  ok(fi.found.includes('location'), `mp4: a fragmented file's GPS in moov/udta is named in found (${fi.found})`);
+  // In a trak's meta and with set times: location and date named, still not cleaned.
+  const frag2 = u8(box('ftyp', s8('iso6'), b32(0)), box('moov', full('mvhd', 0, b32(1_700_000_000), b32(1_700_000_100), new Uint8Array(88)),
+    box('trak', full('meta', 0, box('keys', s8('com.apple.quicktime.location.ISO6709'))))), box('moof', s8('x')), box('mdat', s8('y')));
+  const f2 = await M.inspect(M.bytesReader(frag2));
+  ok(f2.state === 'cannot' && f2.found.join() === 'location,date', `mp4: a fragmented file's trak meta and mvhd times → location, date (${f2.state} ${f2.found})`);
 }
 
 // ================================================================ PDF

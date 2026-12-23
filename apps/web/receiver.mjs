@@ -25,7 +25,7 @@
 //                              the chat's notification, as for a ring answered busy here). The activity's page
 //                              feeds the kept ring to its Line at its next login (router.mjs takeRing): within the caller's
 //                              window it rings there and is answered, later it is a "Missed call"; one not rung here (past its
-//                              window, "Can call me" or "Ring this device" off) is kept with an end: a "Missed call" there too
+//                              window, "Can call me and see me online" or "Ring this device" off) is kept with an end: a "Missed call" there too
 //   {ev:"call-action"}       the ring's Decline: `end declined` to the caller, kept with the ring
 //   {ev:"wake"}              the session probed (carrier.resume: pinged, cut and dialled at once with no answer in 3 s); answered page {woke} with the next notification or ring, else
 //                              once the fetch for it is done (connected, nothing more delivered for SETTLE_MS, the look done)

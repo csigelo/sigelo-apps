@@ -499,5 +499,23 @@ if (!existsSync(built) && !hasGo) {
   rmSync(HH, { recursive: true, force: true });
 }
 
+// accept with an enrol code (ENROL.md "Place a worker"): one line naming init --enrol (the MCP tool: sigelo_enrol), exit 2, nothing fetched,
+// no pairing tried; in every shape a model typed it: after flags, in pieces, lowercase, with dashes of another kind. A contact named enrol-bot is not one.
+{
+  const HE = tmpHome('id-enrol');
+  const acc = (...a: string[]) => spawnSync('node', [CLI, 'accept', ...a], { env: { PATH: process.env['PATH'], SIGELO_KEY_PROVIDER: 'file', HOME: HE, SIGELO_RELAY: 'relay.test',
+    SIGELO_RELAY_ENDPOINTS: JSON.stringify({ 'relay.test': { mqtt: 'mqtt://127.0.0.1:9', http: 'http://127.0.0.1:9' } }) }, encoding: 'utf8', timeout: 30_000 });
+  const shapes: string[][] = [['ENROL-K7F3-Q9ZP'], ['--name', 'boss', 'ENROL-K7F3-Q9ZP'], ['ENROL', 'K7F3', 'Q9ZP', '--wait', '5'], ['enrol-k7f3-q9zp'], ['ENROL\u2013K7F3\u2013Q9ZP'], ['ENROLK7F3Q9ZP', '--tier', 'friend'],
+    // Pasted from a chat, a phone keyboard or a link: a zero-width space, fullwidth letters, the link before it, ENROLL.
+    ['ENROL-K7F3\u200b-Q9ZP'], ['\uff25\uff2e\uff32\uff2f\uff2c\uff0d\uff2b\uff17\uff26\uff13\uff0d\uff31\uff19\uff3a\uff30'], ['https://sigelo.io/enrol/ENROL-K7F3-Q9ZP'], ['ENROLL-K7F3-Q9ZP']];
+  const bad = shapes.map((a) => [a, acc(...a)] as const).filter(([, r]) => !(r.status === 2 && r.stderr.trim().split('\n').length === 1 && r.stderr.includes('that is an enrol code: run init --enrol CODE')
+    && r.stderr.includes('sigelo-agent init --enrol') && r.stderr.includes('nothing was fetched')));
+  ok(`accept with an enrol code, ${shapes.length} shapes: exit 2, one line naming init --enrol, nothing fetched (${bad.map(([a, r]) => `${a.join(' ')}: ${r.status} ${r.stderr.slice(0, 160)}`).join(' | ')})`, bad.length === 0);
+  ok('…and nothing written: no identity, state or contact store', !existsSync(join(HE, '.config')));
+  const named = acc('K7F3-Q9ZP', '--name', 'enrol-bot', '--wait', '1');
+  ok('a pairing code with a contact named enrol-bot: not taken for an enrol code', !named.stderr.includes('enrol code'), named.stderr);
+  rmSync(HE, { recursive: true, force: true });
+}
+
 console.log(`HOME was ${HOME}`);
 done(import.meta.filename);

@@ -62,6 +62,8 @@ const SUBS: Record<string, { flags: string[]; args: [number, number] }> = {
   direct: { flags: [], args: [2, 2] }, auto: { flags: [], args: [2, 2] }, settings: { flags: ['--tor', '--prefer', '--auto', '--metadata'], args: [0, 0] },
 };
 const VALUED = ['--via', '--direct', '--wait', '--tor', '--prefer', '--auto', '--metadata', '--identity'];
+/** A sub-verb's flags as main reads them (1 takes the next word, 0 stands alone); null: no such sub-verb (the host's queue). */
+export const flagKinds = (sub: string): Map<string, 0 | 1 | 2> | null => (Object.hasOwn(SUBS, sub) ? new Map([...SUBS[sub]!.flags, '--identity', '--operator'].map((f) => [f, VALUED.includes(f) ? 1 : 0])) : null);
 const SESSION = ['send', 'accept', 'resume', 'decline', 'cancel'];
 const out = (x: unknown): void => console.log(safeJson(JSON.stringify(x, null, 2)));
 const note = (s: string): void => console.error(`sigelo-agent: ${safeText(s)}`);

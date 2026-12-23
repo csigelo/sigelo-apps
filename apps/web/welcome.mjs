@@ -64,7 +64,7 @@ export function t(key, vars) { const i = I18N(); return i ? i.t(key, vars) : fil
 t.k = (s) => s;
 export const DEFAULT_RELAY = 'relay.sigelo.ai', CLIP_SECONDS = 60, NAME = /^[a-z0-9][a-z0-9_-]{0,19}$/;
 export const NAME_RULE = t.k('Lowercase letters, digits, _ and -, at most 20.');
-export const WORDS_ATTRS = Object.freeze({ autocomplete: 'off', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', 'data-lpignore': 'true', 'data-1p-ignore': 'true' });
+export const WORDS_ATTRS = Object.freeze({ autocomplete: 'off', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', 'data-lpignore': 'true', 'data-1p-ignore': 'true', 'data-secret': '' });
 const CODE = /^[0-9A-Z]{4}-?[0-9A-Z]{4}$/;
 /** Monero's twelve word lists (sigelo's mnemonic.ts codes): the 25 words are shown in the app's language where Monero has its list. */
 export const MONERO_LANGS = Object.freeze(['zh', 'en', 'nl', 'fr', 'es', 'de', 'it', 'pt', 'ja', 'ru', 'eo', 'jbo']);
@@ -172,6 +172,22 @@ function field(label, control, help) {
   return el('div', { className: 'field' }, el('label', { textContent: label, htmlFor: control.id, attrs: { for: control.id } }), control, help ? el('p', { className: 'help', textContent: help }) : null);
 }
 const monthOk = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+/**
+ * Show password / Hide password for a new password's fields, hidden at first (password fields: a keyboard learns nothing from
+ * them): a 44 px text button naming what it does; a tap shows them all until tapped again, held they show while it is held.
+ */
+const HOLD_MS = 400;
+function shownToggle(...inputs) {
+  let shown = false, downAt = 0, held = false;
+  for (const x of inputs) if (!x.id) x.id = `fr${++fid}`;
+  const b = el('button', { className: 'ghost pw-eye', attrs: { type: 'button', 'aria-controls': inputs.map((x) => x.id).join(' ') } });
+  const draw = (on = shown) => { for (const x of inputs) x.type = on ? 'text' : 'password'; b.textContent = on ? t('Hide password') : t('Show password'); };
+  b.onpointerdown = () => { downAt = Date.now(); held = false; draw(true); };
+  b.onpointerup = b.onpointercancel = b.onpointerleave = () => { if (downAt && Date.now() - downAt >= HOLD_MS) { held = true; draw(); } downAt = 0; };
+  b.onclick = () => { if (held) { held = false; return; } shown = !shown; draw(); };
+  draw();
+  return b;
+}
 
 /** The first run in `box` (show false: nothing drawn until welcome()) → { welcome, screen, go, button, stop }. */
 export function firstRun(box, api, { show = true } = {}) {
@@ -331,13 +347,17 @@ export function firstRun(box, api, { show = true } = {}) {
     const pass = card(t('Set a password'), t('The words stay on this phone, locked by it. Lose the phone and they are gone.'), () => go(wordsPassword));
     s = screen({ title: t('Keep it safe'), steps: step(2), h2: t('Choose how to protect your identity'), lead: t('Your identity and money come from 25 words. Pick one before you go on.'), body: [el('div', { className: 'stack' }, paper, pass)] });
   }
-  /** Set a password: the words drawn and kept here under it (never shown), checked by this page, the identity made. */
+  /**
+   * Set a password: the words drawn and kept here under it (never shown), checked by this page, the identity made. Both fields are
+   * password fields (Show password reveals both, tapped or held): no autofill, no autocorrect, so no password a keyboard or a
+   * password manager made up that nobody saw; it cannot be reset, and the screen says so. FLAG_SECURE while it is up (SECRET).
+   */
   function wordsPassword() {
-    const attrs = { autocomplete: 'new-password', autocapitalize: 'none', spellcheck: 'false' };
-    const pw = el('input', { type: 'password', attrs }), again = el('input', { type: 'password', attrs });
+    const pw = el('input', { type: 'password', attrs: { ...WORDS_ATTRS } }), again = el('input', { type: 'password', attrs: { ...WORDS_ATTRS } });
     const set = button(t('Set password'), null, true);
+    const pwField = field(t('Password'), pw, t('At least 8 characters.')), eye = shownToggle(pw, again);
     const s = screen({ title: t('Set a password'), steps: step(2), lead: t('It locks your 25 words on this phone. You need it to see them again in Settings.'),
-      body: [field(t('Password'), pw, t('At least 8 characters.')), field(t('Repeat it'), again)], primary: set });
+      body: [pwField, el('div', { className: 'bar' }, eye), field(t('Repeat it'), again), el('p', { className: 'warn', textContent: t('It cannot be reset. Write it down.') })], primary: set });
     set.onclick = busy(set, s, async () => {
       if ([...pw.value].length < 8) throw new Error(t('A password of at least 8 characters.'));
       if (pw.value !== again.value) throw new Error(t('The two passwords are not the same.'));
@@ -543,7 +563,7 @@ export function firstRun(box, api, { show = true } = {}) {
   // ---- restore from a backup file (backup.mjs): the file, its password; the same identity, so the old phone must go
   function restoreFile() {
     const file = el('input', { type: 'file', accept: '.sbk', attrs: { 'aria-label': t('The backup file') } });
-    const pw = el('input', { type: 'password', attrs: { autocomplete: 'current-password', autocapitalize: 'none', spellcheck: 'false' } });
+    const pw = el('input', { type: 'password', attrs: { ...WORDS_ATTRS } });
     const start = button(t('Restore'), null, true);
     const s = screen({ title: t('Restore from a backup'), lead: t('The .sbk file you saved from your old phone, and its password.'),
       body: [field(t('Backup file'), file), field(t('Its password'), pw, t('Your words password when the old phone kept your words, else the one you gave the file.')),

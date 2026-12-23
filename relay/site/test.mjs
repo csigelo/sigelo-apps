@@ -137,7 +137,7 @@ ok(SELLER === 'sigelo' && src.privacy.includes(`GDPR controller: ${SELLER_LINE('
   'seller: the trade name "sigelo", a business registered in the EU, legal name and address on request (terms: and on invoices), in privacy.md and terms.md; no company form named on any page');
 
 // ---- contact: one address, receive-only, no form, no account wording ---------------------------
-// The last label starts with a letter: a pinned package (npx -y sigelo-mcp@0.1.27) is no address.
+// The last label starts with a letter: a pinned package (npx -y sigelo-mcp@0.1.28) is no address.
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z][A-Za-z0-9-]*/g;
 for (const p of PAGES) {
   const mails = [...new Set([...(src[p.slug].match(EMAIL) ?? []), ...(html[p.slug].match(EMAIL) ?? [])])];
@@ -845,8 +845,15 @@ const confText = readFileSync(DEPLOY, 'utf8'), conf = nginxTree(confText);
 ok(deployRefusals(DEPLOY).length === 0, `deploy gate: relay/deploy/nginx.conf passes (access logs off or cut to /24 or /48 in every server block, errors at crit, /_stats/ behind auth, /licence proxied, X-Real-IP)${deployRefusals(DEPLOY).length ? ` (${deployRefusals(DEPLOY).join('; ')})` : ''}`);
 if (conf) {
   const servers = serversIn(conf), named = (name, port) => servers.filter((s) => s.directives.includes(`server_name ${name}`) && s.directives.some((d) => d.startsWith(`listen ${port}`)));
-  const [apex] = named('sigelo.ai', 443), [www] = named('www.sigelo.ai', 443), [relay] = named(HOST, 443);
+  // Port 443 belongs to nginx's stream (deploy/nginx-stream.conf): the TLS servers listen behind it, on loopback, with the PROXY header.
+  const TLS = '127.0.0.1:8443 ssl http2 proxy_protocol';
+  const [apex] = named('sigelo.ai', TLS), [www] = named('www.sigelo.ai', TLS), [relay] = named(HOST, TLS);
   const tls = [apex, www, relay].filter(Boolean);
+  ok(servers.every((s) => !s.directives.some((d) => /^listen (\[::\]:)?443\b/.test(d))) && conf.directives.includes('set_real_ip_from 127.0.0.1') && conf.directives.includes('real_ip_header proxy_protocol')
+    && servers.filter((s) => s.directives.some((d) => d.startsWith('listen 127.0.0.1:8443'))).every((s) => s.directives.some((d) => d.startsWith(`listen ${TLS}`))),
+    'nginx: no http server on port 443 itself (the stream holds it); every TLS server on 127.0.0.1:8443 with proxy_protocol, the client\'s address from it (realip, loopback only)');
+  ok(relay?.directives.includes('add_header Sigelo-Seen-Loopback $sigelo_loopback always') && conf.blocks.find((b) => b.head === 'map $remote_addr $sigelo_loopback')?.directives.join('|') === 'default ""|127.0.0.1 1|::1 1',
+    'nginx: relay.sigelo.ai says Sigelo-Seen-Loopback only when it sees 127.0.0.1 or ::1 (deploy/check.mjs fails on it)');
   ok(tls.length === 3 && tls.every((s) => s.directives.includes('ssl_certificate /etc/letsencrypt/live/sigelo.ai/fullchain.pem') && s.directives.includes('add_header Strict-Transport-Security "max-age=31536000" always')),
     'nginx: sigelo.ai, www.sigelo.ai and relay.sigelo.ai on 443, the sigelo.ai certificate lineage, HSTS for a year');
   ok(www?.directives.includes('return 301 https://sigelo.ai$request_uri') && named('sigelo.ai www.sigelo.ai', 80).some((s) => everyDirective(s).includes('return 301 https://sigelo.ai$request_uri')),

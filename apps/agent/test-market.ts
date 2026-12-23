@@ -3,10 +3,13 @@
 // relay in this process: usage refusals; the seller sets up, adds an offer with a cover, two gallery pictures and a text
 // file, and a want; lists; publish refuses before the notice, then lists at the relay; a watcher on the seller answers;
 // the buyer searches by words, then sends a contact request; the seller's verbs go through its watcher: requests,
-// accept; the buyer pairs at tier friend and reads the entry line; remove, unpublish, taxonomy.
+// accept; the buyer pairs at tier friend and reads the entry line; remove, unpublish, taxonomy; the default Monero provider
+// (a wallet set, no wallet connection): a buyer's "I paid" is not checked and nothing is marked paid by itself.
 //   node test-market.ts   → ALL PASS test-market.ts (n ok)
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { keygen } from 'sigelo';
+import { deriveRoot } from 'sigelo/dist/keys.js';
 import { join } from 'node:path';
 import { CLI, cliIn, done, hasRelay, NO_RELAY, ok, startTestRelay, tmpHome } from './test-helpers.ts';
 
@@ -142,6 +145,38 @@ try {
   const mode = (await import('node:fs')).statSync(join(H, 'seller.local.market.json')).mode & 0o777;
   ok('market.json: 0600', mode === 0o600, mode.toString(8));
   ok('the market file never names a net price', !/"net/.test(readFileSync(join(H, 'seller.local.catalog.json'), 'utf8')));
+  {
+    // The default Monero provider (MARKET.md "Checking I paid"): a wallet set, no SIGELO_MARKET_WALLET_RPC. Nothing checks a
+    // buyer's "I paid": the seller's card says so (none), and nothing is marked paid by itself.
+    const H2 = tmpHome('market-default'), env = { PATH: process.env['PATH'] ?? '', SIGELO_KEY_PROVIDER: 'file', HOME: H2, SIGELO_IDENTITY: join(H2, 'keep.local.json'), SIGELO_RELAY: 'relay.test', SIGELO_RELAY_REGISTRY: 'off' };
+    const K = cliIn(env, H2);
+    await K('init', '--no-recovery');
+    const hex = (b: Uint8Array): string => Buffer.from(b).toString('hex'), d = deriveRoot(new Uint8Array(32).fill(0x11), 'stagenet');
+    const ws = await K('wallet-set', JSON.stringify({ net: 'stagenet', view_key: hex(d.treasury.a), public_spend_key: hex(d.treasury.B), address: d.treasury.address }));
+    const was = { k: process.env['SIGELO_KEY_PROVIDER'], h: process.env['HOME'], r: process.env['SIGELO_MARKET_WALLET_RPC'] };
+    process.env['SIGELO_KEY_PROVIDER'] = 'file'; process.env['HOME'] = H2; delete process.env['SIGELO_MARKET_WALLET_RPC'];
+    try {
+      const { dealProviders } = await import('./sigelo-agent-market.ts');
+      const P = await dealProviders(join(H2, 'keep.local.json'), { PATH: env.PATH }) as { monero?: Record<string, unknown> };
+      ok('the default Monero provider (wallet-set, no SIGELO_MARKET_WALLET_RPC): it mints invoices, nothing more (no seen, no check)', ws.status === 0 && Object.keys(P.monero ?? {}).join() === 'invoice', JSON.stringify(Object.keys(P.monero ?? {})) + ws.stderr);
+      const { makeWorld } = await import(['..', 'contact', 'fixtures', 'deals-world.mjs'].join('/')) as { makeWorld: (o: object) => { add: (a: object, o?: object) => { D: Record<string, (...a: unknown[]) => unknown> }; pump: () => Promise<void> } };
+      const ag = (l: string): object => { const k = keygen({ recovery: new Uint8Array(32) }); return { label: l, did: k.did, secret: k.secret, genesis: k.genesis, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: k.genesis, rotations: [], bindings: [], attestations: [], issuers: [] } }; };
+      let t = Math.floor(Date.now() / 1000);
+      const W = makeWorld({ dir: mkdtempSync(join(H2, 'w-')), clock: () => t }), sa = ag('shop') as { did: string }, ba = ag('max') as { did: string };
+      const SW = W.add(sa, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Shop', country: 'DE', currency: 'EUR', monero: 'keeper' }, providers: P, settings: { xmr_rate: '15000' } });
+      const BW = W.add(ba);
+      const o = await BW.D['order']!({ to: sa.did, lines: [{ entry: 'beans', qty: 1 }], settle: 'prepay', draft: false }) as { id: string }; await W.pump();
+      type V = { state: string; claim: { check?: { state: string } } | null; invoice_doc: { nonce: string; pay: { method: string; addr?: string }[]; invoice: { body: { addr: string } } | null } | null };
+      const bi = (BW.D['view']!(o.id) as V).invoice_doc!;
+      ok('the default provider\'s invoice: a Monero leg to a fresh subaddress, its signed invoice the same address', bi.pay.some((p) => p.method === 'monero' && p.addr === bi.invoice?.body.addr));
+      await BW.D['claim']!(bi.nonce, { method: 'monero', ref: 'cd'.repeat(32), proof: 'OutProofV2' + 'x'.repeat(40) }); await W.pump();
+      for (let k = 0; k < 3; k++) { t += 60; await SW.D['tick']!(); await W.pump(); }
+      const sv = SW.D['view']!(o.id) as V;
+      ok('"I paid" with the default provider: the claim not checked (none: no wallet connection here), nothing marked paid by itself', sv.claim?.check?.state === 'none' && sv.state === 'invoiced' && (BW.D['view']!(o.id) as V).state === 'invoiced', JSON.stringify(sv.claim));
+    } finally {
+      for (const [k, v] of [['SIGELO_KEY_PROVIDER', was.k], ['HOME', was.h], ['SIGELO_MARKET_WALLET_RPC', was.r]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+  }
 } finally {
   for (const w of watchers) { w.c.kill('SIGTERM'); await w.exit; }
   await R.close?.();

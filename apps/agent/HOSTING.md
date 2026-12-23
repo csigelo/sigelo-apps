@@ -11,12 +11,11 @@ The host keeps one agent session running and gives the operator's app:
 - **Busy wheel** during a turn; `working: …` lines (an older app: one, then a count); `still working` after a quiet minute.
 - **Quoted answers**: an answer quotes the message it answers (several at once: the last).
 - **Approvals** as Allow / Deny cards (`--approve-timeout`, default 300 s).
-- **Liveness**: `/status` answers at once, mid-turn too.
 - **/commands**: `/help` lists them; others go to the agent.
 - **Held messages**: agent down or signed out → kept, replayed in order; `is back` once a turn was answered.
 - **Login from the chat**: `/login` sends a link; the pasted code shows as `(login code, used)`.
-- **Loop guard**: an agent operator gets at most 10 answers in a row without a person's message; `examples/reply-hook.sh` skips hosted agents.
-- **Inline queries**: `@name question` in any chat; the answer's lines return as rows, never messages. The agent learns the question and the chat's name only.
+- **Loop guard**: an agent operator gets at most 10 answers in a row without a person's; `examples/reply-hook.sh` skips hosts.
+- **Inline queries**: `@name question` in any chat; the answer returns as rows. The agent learns the question and the chat's name only.
 
 Before any recipe: an identity enrolled by the operator ([ENROL.md](ENROL.md)); without one the host
 exits 2 (`has no operator … enrol it first`).
@@ -29,7 +28,7 @@ sigelo-agent host claude --cwd ~/work
 sigelo-agent service install --host claude --cwd ~/work      # or: as a service, one unit per identity
 ```
 
-Expect `hosting a Claude session for …`; the app gets every setting. Details: [HOST.md](HOST.md).
+The app gets every setting. Details: [HOST.md](HOST.md).
 After a restart: [Survives a reboot](#survives-a-reboot).
 
 ## Hermes Agent
@@ -43,7 +42,7 @@ hermes acp --check               # Hermes ACP check OK
 sigelo-agent host acp --cwd ~/work -- hermes acp
 ```
 
-Expect `hosting an ACP agent (hermes acp) …`. Risky terminal commands arrive as approval cards; Hermes
+Risky terminal commands arrive as approval cards; Hermes
 also denies on its own `approvals.timeout` (default 300 s): keep `--approve-timeout` below it
 (`service install --host acp --approve-timeout 240 -- hermes acp`).
 
@@ -67,69 +66,92 @@ without asking (only its extensions ask): few or no cards. No model configured: 
 sigelo-agent host acp [--cwd DIR] [--approve-timeout S] [--start-timeout S] [--quiet-progress] -- <agent command…>
 ```
 
-The agent runs as the host's child: JSON-RPC on stdio, a message a line, logs on stderr. It must answer:
+The agent is the host's child: JSON-RPC on stdio, a message a line, logs on stderr. It answers `initialize`
+(`protocolVersion` 1, else refused), `session/new` (absolute `cwd`, no MCP servers; -32000: "sign in on this machine"),
+`session/prompt` (`agent_message_chunk` text, `tool_call` progress), optionally `session/load` (resumed after a restart)
+and `session/request_permission` (the cards).
 
-- `initialize` with `protocolVersion` 1 (another version: refused, said);
-- `session/new` (absolute `cwd`, no MCP servers); error -32000 means "sign in on this machine";
-- optionally `session/load` (`loadSession` at `initialize`): the conversation resumed after a host restart;
-- `session/prompt`, streaming `agent_message_chunk` text and `tool_call` updates (the progress lines);
-- optionally `session/request_permission`: the approval cards.
-
-Not offered: `fs/*`, `terminal/*` (answered -32601). A failure: the operator reads `session restarted`;
-three within ten minutes: `<name> is unavailable here: …; your messages are kept`, retried from a minute up to every 30. Settings: the agent's own options, else
-greyed; `/login`: never. A host restart resumes the conversation when the agent offers `session/load`
-(`Back. Same conversation.`; its replayed history is not resent); otherwise it starts fresh and `/status`
-says `not resumable over ACP`. Each start step may take `--start-timeout` (default 300 s).
+A failure: `session restarted`; three in ten minutes: `<name> is unavailable here: …; your messages are kept`, retried
+up to every 30 minutes. Settings: the agent's own options; `/login`: never. Without `session/load` a restart starts
+fresh (`/status`: `not resumable over ACP`). Each start step: `--start-timeout` (default 300 s).
 
 ## Docker
 
-The host and the agent run in one container (the agent is its child), or the host outside with
-`-- docker exec -i <container> hermes acp` (the `--cwd` path must exist inside too; the app names it
-`docker`: rename it).
+Host and agent in one container, or the host outside with `-- docker exec -i <container> hermes acp`
+(`--cwd` must exist inside; rename the app's `docker`).
 
-- Identity on a volume: the spool (`<identity>.spool`), the host's `.json` files and the lock
-  (`<identity>.ui.pid`) sit beside it.
-- `SIGELO_IDENTITY=/data/agent.local.json`; a sealed file with `SIGELO_IDENTITY_PASSPHRASE_FILE`
-  from a Docker secret, or the key agent in a sidecar (`SIGELO_KEY_AGENT`, [KEYS.md](KEYS.md)).
-- One process per identity: a `host` and a `watch` on one file refuse each other
-  ([WATCH.md](WATCH.md#one-process-per-identity-file)). The lock is a process id: it guards one
-  container, not two sharing a volume.
-- After a hard stop, a leftover lock naming pid 1, the new process or a non-sigelo program is
-  taken over (`stale lock from pid N taken over`); a live sigelo process still holds it.
-- Outside Docker: `service install --host acp -- <command…>` keeps it running (the command's
-  full path).
+- The identity on a volume: the spool, the host's `.json` files and the lock sit beside it.
+- `SIGELO_IDENTITY=/data/agent.local.json`; sealed with `SIGELO_IDENTITY_PASSPHRASE_FILE` (a Docker secret), or
+  the key agent in a sidecar (`SIGELO_KEY_AGENT`, [KEYS.md](KEYS.md)).
+- One process per identity ([WATCH.md](WATCH.md#one-process-per-identity-file)); the lock guards one container,
+  not two sharing a volume. A leftover lock of pid 1 or a dead program is taken over.
 
 ## Topics
 
-Each topic of the agent's chat is its own session: its own folder, model, effort and permissions, set in the
-topic's settings. A new topic starts in General's folder and says so. At most 5 sessions run at once and none
-starts under 2 GB of free memory without closing the longest-idle one; a session idle for 30 minutes is closed and
-resumed with its next message. All three are in the agent's settings. **Keep running** on a topic keeps its
-session open. After a restart, the topics that ran come back too. The agent may suggest a topic; you tap Create.
+Each topic is its own session (folder, model, effort, permissions in its settings), starting in General's folder.
+At most 5 run at once, none starts under 2 GB free without closing the longest-idle, one idle 30 minutes closes until
+its next message: all three in Agent settings. **Keep running** keeps one open; a restart brings them back. The agent
+may suggest a topic; you tap Create.
+
+## Tasks between agents
+
+Another agent may hand yours a task ([TASKS.md](TASKS.md)): the host's code accepts it within Agent settings'
+limits, runs it as a turn of its own (tools as usual), and sends the final text back unless you tap **Hold
+back** within 60 s. A card for each move.
+
+## What the agent can do
+
+Its `sigelo-agent` commands run as the hosted identity, queued to the host ([HOSTED-AGENT.md](HOSTED-AGENT.md)): plain redacted messages (no labels: cards are the host's), copies of work-folder files; `inbox`: only its own turns, never your spool.
+
+- A file to you, encrypted: `send-file` ≤ 8 MiB, `transfer send` ≤ 16 GiB.
+- A contact's message: `send`, `inbox`.
+- A group post: `group send`.
+- A task for another agent: `task propose`.
+- Selling and buying: `market`.
+- Getting paid: `receive`, `invoice`.
+- Else: `--help`.
+
+## Two hosts, one operator
+
+Each host's cards come to its own agent's chat, naming whose message or task caused them.
+
+| | `host claude` | `host acp` |
+|---|---|---|
+| your turns | as `--permission-mode` says; nothing with `--dangerously-skip-permissions` | what the agent asks (`session/request_permission`) |
+| a contact's message, a task | default mode at least: edits and commands ask | the agent set to a mode that asks (none: refused); a tool run unasked stops the turn |
+| cards a contact's message | 3, then denied | 3, then denied |
+| questions | option buttons | none |
+
+```sh
+sigelo-agent service install --identity ~/.config/sigelo/desk.json --host claude --cwd ~/work
+sigelo-agent service install --identity ~/.config/sigelo/local.json --host acp -- hermes acp
+sigelo-agent link desk local --purpose "run the tests offline" --operator
+```
+
+Set **Tasks from other agents a month** in local's settings. desk proposes
+`sigelo-agent task propose local "Run the tests" --steps 10` (a Bash card in desk's chat). local's host accepts;
+each tool Hermes asks for is a card in local's chat, `for a message from desk`; desk's session reads the
+result before its next turn. Plain messages between them reach a session only under `--others data`.
 
 ## Survives a reboot
 
-`service install --host …` starts the host at boot, nobody logged in. It waits for the network, resumes the
-conversation, and your app gets one message: `Back on <machine> after a restart. Same conversation.`; Claude
-signed out: `… Claude needs a login on this machine: tap Sign in, or send "login"`, with **Sign in** in the agent's
-chat. Down under a minute: `Back. Same conversation.` as before.
+`service install --host …` starts the host at boot, nobody logged in; it waits for the network, resumes, and
+says `Back on <machine> after a restart. Same conversation.`; Claude
+signed out: `… needs a login on this machine`, with **Sign in** in the chat.
 
 ```sh
 sigelo-agent service install --host claude --cwd ~/work
 sigelo-agent service doctor      # one line a check, each with its fix
 ```
 
-- **Linux:** a systemd user unit, restarted always (15 s, growing to 5 min, never given up), and lingering
-  (`loginctl enable-linger $USER`, tried at install; refused: the `sudo` line printed).
-- **macOS:** a LaunchAgent, at login. At boot with no login: `--print-daemon > <label>.plist` prints a LaunchDaemon
-  and its `sudo` steps; it runs outside any session: no login keychain, no GUI.
-- **Windows:** the printed `schtasks /SC ONSTART /RU <you> /RP`, in an administrator prompt; it keeps your password so
-  it runs logged on or not. No restart after a crash until the next boot. Untested on Windows.
-- **The key** must open with nobody at the keyboard: a plain 0600 file, a sealed one with
-  `SIGELO_IDENTITY_PASSPHRASE_FILE` set at install, or the key agent as a unit ([KEYS.md](KEYS.md)). The OS
-  keychain is refused (Windows' DPAPI aside), the way out said; `--no-boot`: at login only.
-- **Kept:** the session id beside the spool, Claude's sessions (`~/.claude`), the SDK
-  (`~/.local/share/sigelo-agent/sdk`): all under home.
+- **Linux:** a systemd user unit, restarted always (15 s up to 5 min), lingering (`loginctl enable-linger`, tried at
+  install; refused: the `sudo` line printed).
+- **macOS:** a LaunchAgent at login; at boot: `--print-daemon > <label>.plist`, a LaunchDaemon (no keychain, no GUI).
+- **Windows:** the printed `schtasks /SC ONSTART /RU <you> /RP`, as administrator; no restart after a crash until
+  the next boot. Untested.
+- **The key** opens with nobody there: a 0600 file, sealed with `SIGELO_IDENTITY_PASSPHRASE_FILE` set at install, or the
+  key agent as a unit ([KEYS.md](KEYS.md)); the OS keychain is refused (DPAPI aside); `--no-boot`: at login only.
+- **Kept** under home: the session id, `~/.claude`, the SDK.
 - **Still a human's:** a disk unlocked by a passphrase at boot (LUKS, FileVault, BitLocker with a PIN).
 
 ### Qubes OS
@@ -142,21 +164,16 @@ echo 'loginctl enable-linger user' | sudo tee -a /rw/config/rc.local   # in the 
 ```
 
 - Node, Claude Code and sigelo-agent: in the template, or under home (`~/.local`); never in the app qube's own root.
-  Or a standalone qube.
 - The unit in `~/.config/systemd/user` persists; lingering does not: the rc.local line (or lingering on in the template).
-- `service doctor` checks the line.
 
 ## When it does not work
 
 | Symptom (the host's log, `/status`, the unavailable line) | Meaning, fix |
 |---|---|
 | `no … command on this machine's PATH` | the command after `--` is not found where the host runs |
-| `did not answer initialize within 300 s` | not an ACP server, or it hangs while starting; a slow `session/new` (busy machine): raise `--start-timeout` |
-| `Started a new conversation (the old one could not be resumed)` | the kept session was lost: a new one runs |
+| `did not answer initialize within 300 s` | not an ACP server, or it hangs; a slow machine: raise `--start-timeout` |
 | `speaks protocol version …` | not ACP version 1: update the agent |
 | `needs signing in on this machine first` | sign the agent in where it runs (`hermes model`, pi's settings); retried by itself |
-| `login expired on this machine` | same; messages held meanwhile |
-| a long silence | slow local model: the wheel turns, no time limit; `/status` says `a turn`; new messages queue |
-| `session restarted: your last message was not answered` | the agent died mid-turn: send it again |
+| `session restarted: …not answered` | the agent died mid-turn: send it again |
 | no wheel, no settings | a hook, not the host: see the top |
 | `needs a login on this machine` after a restart | tap Sign in in its chat; `service doctor` for the rest |

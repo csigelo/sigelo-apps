@@ -72,6 +72,9 @@ const SPEC: Record<string, { flags: Record<string, boolean>; args: [number, numb
 // Every verb that uses an identity takes the file (--identity) or the operator role (--operator).
 for (const [v, x] of Object.entries(SPEC)) if (v !== 'recovery-key') Object.assign(x.flags, { '--identity': true, '--operator': false });
 export const VERBS = Object.keys(SPEC);
+/** A verb's flags as its parser (main) reads them: 1 takes the next word, 0 stands alone; null: no such verb (the host's queue,
+ *  sigelo-agent-hostqueue.ts, classes a queued command with this table, so it reads the arguments as the verb will). */
+export const flagKinds = (verb: string): Map<string, 0 | 1 | 2> | null => (Object.hasOwn(SPEC, verb) ? new Map(Object.entries(SPEC[verb]!.flags).map(([f, v]) => [f, v ? 1 : 0])) : null);
 
 export const USAGE = `Pairing with other agents, and talking to them through a relay (the verbs below; "contacts" only lists them)
 
@@ -228,6 +231,8 @@ export function kinNote(path: string, e: { [k: string]: unknown }): string {
 export const lifeText = (s: number): string => (s % 3600 === 0 ? `${s / 3600} hour${s === 3600 ? '' : 's'}` : s % 60 === 0 ? `${s / 60} minute${s === 60 ? '' : 's'}` : `${s} s`);
 interface CarrierLib {
   DEFAULT_RELAY: string;
+  /** The host's and its app's labels go only with it (carrier.mjs hostOwned). */
+  HOST_SEND: symbol;
   messageId(m: unknown): string;
   Carrier: new (o: object) => Carrier;
   pathsFor(identityFile: string): { store: string; state: string; log?: string };
@@ -276,7 +281,7 @@ export function linkNotes(r: LinkOut, o: { received?: boolean } = {}): string[] 
   ];
 }
 interface Kdf { pairId(K: Uint8Array): string; unhex(s: unknown, len: number, check: string): Uint8Array }
-interface Short { codeKind(text: string): 'short' | 'long'; normaliseShort(text: string): string; numbersOf?(words: string): string | null }
+interface Short { codeKind(text: string): 'short' | 'long'; isEnrolCode(text: string): boolean; normaliseShort(text: string): string; numbersOf?(words: string): string | null }
 // The four words' numbers (short.mjs numbersOf, design/words-l10n.md W3), once sigelo-contact is loaded: each word's place 1 to
 // 2048, the same in every language, so a person whose app shows the words in Spanish compares them with this terminal.
 let numbersOf: ((words: string) => string | null) | null = null;
@@ -367,7 +372,7 @@ async function keepMetaFor(identity: string, flags: Map<string, string>): Promis
   return X.settings({ identity }).keep_metadata === true;
 }
 
-export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'sync' | 'mirror' | 'standby' | 'vault' | 'restore' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin' | 'market' | 'catalog' | 'unspsc' | 'vat' | 'domains' | 'trust' | 'rental' | 'market-facts' | 'settle' | 'handover'): Promise<T> {
+export async function contactModule<T = Record<string, unknown>>(name: 'device' | 'sync' | 'mirror' | 'standby' | 'vault' | 'restore' | 'qr' | 'qr-decode' | 'page' | 'control' | 'invite' | 'group' | 'group2' | 'transfer-node' | 'voice' | 'call' | 'kin' | 'market' | 'catalog' | 'unspsc' | 'vat' | 'domains' | 'trust' | 'rental' | 'market-facts' | 'settle' | 'handover' | 'task'): Promise<T> {
   await contactLib();
   try { return await import(pathToFileURL(join(contactDir(), `${name}.mjs`)).href) as T; } catch (e) {
     if (absent(e)) throw notFound(`sigelo-contact is incomplete: ${(e as Error).message.split('\n')[0]}`);
@@ -525,7 +530,7 @@ export const ASKS = ['invite', 'accept', 'cancelInvite', 'invitePublic', 'home',
 /** The group2.mjs verbs a watcher runs when asked (CLI group, MCP sigelo_group and sigelo_send beside it); move is group.mjs's (a
  *  group of contacts made a home group, design/groups-build.md §5), run there with the home groups file beside. */
 export const HOME_ASKS = ['create', 'add', 'move', 'link', 'unlink', 'join', 'sync', 'requests', 'approve', 'refuse', 'send', 'react', 'edit', 'remove', 'pin', 'poll', 'vote', 'pollEnd',
-  'kick', 'unbar', 'role', 'set', 'leave', 'handover', 'end', 'renew', 'historyAsk', 'name', 'moderate'] as const;
+  'kick', 'unbar', 'role', 'set', 'leave', 'handover', 'end', 'renew', 'historyAsk', 'name', 'moderate', 'task'] as const;
 export type Ask = typeof ASKS[number];
 /** Ask the watcher on `identity` to run `op` with `args` on its session → its result, or its refusal rethrown (check kept). */
 export async function askWatcher(identity: string, op: Ask, args: unknown[], waitMs: number): Promise<unknown> {
@@ -962,6 +967,8 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         const typed = args.join('').replace(/\s+/g, ''), wait = seconds(flags.get('--wait'), '--wait', WAIT_MAX) ?? 10, tier = flags.get('--tier'), relay = flags.get('--relay');
         // own is detected (an operator attestation), never claimed at accept: tier <name> own after.
         if (tier !== undefined && tier !== 'friend' && tier !== 'quiet') throw misuse(`--tier: friend or quiet, not ${JSON.stringify(tier)} (own is detected; set it later with tier <name> own)`);
+        // An enrol code (cli.ts says so first): never fetched here, never paired with.
+        if (short.isEnrolCode(typed)) throw misuse(`that is an enrol code: run init --enrol CODE (sigelo-agent init --enrol ${typed} --wait 60), on the machine to enrol, with no identity yet; nothing was fetched`);
         // Short or long by its shape (apps/contact/short.mjs codeKind), before either parser runs: each
         // refusal then says how the code was read.
         // A public code (PUB-…, its link, or sgl2…): the carrier fetches it (not spent) and checks --words.
@@ -1128,6 +1135,8 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
           const h = await L.handle({ carrier: c, file: L.linksPath(path), batch: got, local: w?.kind === 'watch' });
           fresh = h.batch ?? got;
           for (const l of linkNotes(h)) note(l);
+          // Task messages (HOSTING.md "Tasks between agents"): by code, each an item {type: task}; beside a watcher, by it.
+          if (w?.kind !== 'watch') fresh = await (await import('./sigelo-agent-task.ts')).taskRound(c, path, fresh);
           // Device messages (DEVICES.md): by code too; beside a watcher, by it.
           if (w?.kind !== 'watch') fresh = (await (await import('./sigelo-agent-device.ts')).deviceRound(c, path, fresh)).batch ?? fresh;
           // Group messages (GROUPS.md): checked by code, labelled; beside a watcher, from the state it fills.

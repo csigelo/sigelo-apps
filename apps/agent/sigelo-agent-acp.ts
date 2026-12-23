@@ -31,6 +31,7 @@
  *                      then unavailable after FAIL_N, exactly as for the SDK
  *   close()          → session/cancel when a turn runs, stdin ended, the child stopped: SIGTERM after a grace
  *                      (CLOSE_GRACE_MS, its exit ends it early), SIGKILL CLOSE_KILL_MS later; the query awaits the exit
+ *   interrupt()      → session/cancel when a turn runs (a task turn its proposer cancelled): the turn ends, the session stays
  * No cancel on a new operator message: the SDK plug queues it as the next turn, and so does this one.
  * The agent's settings (the app's Agent settings, acpConfig): initialize's agentInfo; session/new's configOptions (select
  * only: boolean ones are not offered at initialize; grouped choices flattened), else its legacy `modes` and the unstable
@@ -75,7 +76,7 @@ export interface AcpOption { id: string; name: string; category?: string; value:
  *  kept one (session/load answered); resumeError: why the kept one was not loaded (session/new instead). */
 export interface AcpConfig { ready: boolean; agent?: { name: string; version?: string }; options: AcpOption[]; loadSession?: boolean; sessionId?: string; resumed?: boolean; resumeError?: string }
 /** The query the ACP plug returns: the host's, its settings and their control. */
-export type AcpQuery = AsyncIterable<SdkMsg> & { close(): void; acpConfig(): AcpConfig; setConfigOption(id: string, value: string): Promise<void>; setMode(id: string): Promise<void> };
+export type AcpQuery = AsyncIterable<SdkMsg> & { close(): void; interrupt(): Promise<void>; acpConfig(): AcpConfig; setConfigOption(id: string, value: string): Promise<void>; setMode(id: string): Promise<void> };
 // Choices: [{value, name}], or groups of them [{group, name, options}] (flattened).
 const choicesOf = (l: unknown, deep = true): { value: string; name: string }[] => (Array.isArray(l) ? l.filter(isObj) : []).flatMap((o) =>
   deep && Array.isArray(o['options']) ? choicesOf(o['options'], false) : str(o['value']) ? [{ value: o['value'], name: str(o['name']) && o['name'] !== '' ? o['name'] : o['value'] }] : []);
@@ -110,9 +111,13 @@ export function agentName(cmd: string[]): string {
 /** The host's own question tool (sigelo-agent-host.ts canUseTool): a name an agent's title never takes, or its request would
  *  be a question card and any answer an allow (design/redteam-hosted.md R50). */
 export const HOST_QUESTION = 'AskUserQuestion';
-/** What an approval names: the tool call's title (else its kind), its raw input (else its kind as a description). */
+/** A title without the icon addresses some agents put in it (Agent Zero: "icon://terminal [12] …", its log line's icon and
+ *  number): each `icon://…` token gone, with a "[N]" right after it; what is left one line. Never shown as an address. */
+export const stripIcons = (s: string): string => s.replace(/(^|\s)icon:\/\/\S*(?:\s*\[\d{1,6}\])?/gi, '$1').replace(/\s+/g, ' ').trim();
+/** What an approval names: the tool call's title (its icon addresses dropped; else its kind), its raw input (else its kind as a description). */
 export function toolOf(t: Tool): { tool: string; input: Record<string, unknown> } {
-  const name = oneLine(str(t.title) && t.title !== '' ? t.title : str(t.kind) && t.kind !== '' ? t.kind : 'tool');
+  const title = str(t.title) ? stripIcons(t.title) : '';
+  const name = oneLine(title !== '' ? title : str(t.kind) && t.kind !== '' ? t.kind : 'tool');
   const tool = name === HOST_QUESTION ? `${name} (the agent's tool)` : name;
   return { tool, input: isObj(t.rawInput) && Object.keys(t.rawInput).length > 0 ? t.rawInput : { description: String(t.kind ?? '') } };
 }
@@ -213,7 +218,7 @@ function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<S
     tools.set(id, t);
     // A guarded turn: a tool that runs without the host's card stops the turn (UNASKED; nothing after it runs).
     if (guarded && turn !== null && unasked === null && !approved.has(id) && (t.status === 'in_progress' || t.status === 'completed' || t.status === 'failed')) {
-      unasked = oneLine(t.title ?? t.kind ?? 'a tool');
+      unasked = oneLine((str(t.title) ? stripIcons(t.title) : '') || t.kind || 'a tool');
       send({ method: 'session/cancel', params: { sessionId: sid } });
     }
     // One tool_use a tool call (the host counts each id once), once it is known: its input there, or it runs. An agent
@@ -359,6 +364,8 @@ function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<S
       }
     } finally { close(); await exited; }
   }
-  return Object.assign(run(), { close, setConfigOption, setMode, acpConfig: (): AcpConfig => ({ ready, ...(agent !== undefined && { agent }), options: view(),
+  // The running turn ended (the host's task turn its proposer cancelled): session/cancel, a permission waiting answered cancelled.
+  const interrupt = async (): Promise<void> => { if (turn !== null && sid !== '' && !closed) { send({ method: 'session/cancel', params: { sessionId: sid } }); turn.abort(); } };
+  return Object.assign(run(), { close, interrupt, setConfigOption, setMode, acpConfig: (): AcpConfig => ({ ready, ...(agent !== undefined && { agent }), options: view(),
     ...(loadSession !== undefined && { loadSession }), ...(ready && { sessionId: sid, resumed }), ...(resumeError !== undefined && { resumeError }) }) });
 }

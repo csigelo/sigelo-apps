@@ -84,7 +84,7 @@ const CHAT = [...READ, 'POST /api/send', 'POST /api/accept', 'POST /api/invite',
 // Block (who reaches this identity, as forget) is all.
 const ALL = [...CHAT,
   // A group file's bytes that came back by Get again: file bytes, read remotely only by a control that may do everything.
-  'GET /api/storage/data', 'POST /api/block', 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/notify', 'POST /api/history/clear', 'POST /api/topics/delete', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
+  'GET /api/storage/data', 'POST /api/block', 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/presence/note', 'POST /api/notify', 'POST /api/history/clear', 'POST /api/topics/delete', 'POST /api/pin', 'POST /api/pin-chat', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
   'POST /api/groups/remove', 'POST /api/groups/leave', 'POST /api/groups/role', 'POST /api/groups/brake',
   // Home groups (design/groups-build.md step 6): running one (links, requests, roles, removals, settings, its end) is all.
   'POST /api/groups/link', 'POST /api/groups/unlink', 'POST /api/groups/approve', 'POST /api/groups/refuse', 'POST /api/groups/kick', 'POST /api/groups/unbar',
@@ -106,7 +106,7 @@ const ALL = [...CHAT,
   'PUT /api/market/catalog', 'POST /api/market/entries', 'PUT /api/market/entries/:id', 'DELETE /api/market/entries/:id', 'POST /api/market/assets', 'POST /api/market/publish', 'POST /api/market/unpublish', 'POST /api/market/notice/ack',
   // Orders, invoices, agreements, payment settings and webhooks (MARKET.md): money and signatures in this identity's name.
   'GET /api/market/orders', 'POST /api/market/orders', 'POST /api/market/orders/:id/confirm', 'POST /api/market/orders/:id/invoice', 'POST /api/market/orders/:id/shipped', 'POST /api/market/orders/:id/received',
-  'POST /api/market/orders/:id/requote', 'POST /api/market/orders/:id/again', 'POST /api/market/orders/:id/refund', 'POST /api/market/orders/:id/refunded', 'POST /api/market/orders/:id/decline',
+  'POST /api/market/orders/:id/requote', 'POST /api/market/orders/:id/again', 'POST /api/market/orders/:id/refund', 'POST /api/market/orders/:id/refunded', 'POST /api/market/orders/:id/decline', 'POST /api/market/orders/:id/withdraw',
   // The listings' public codes (anyone holding one pairs: the operator's, as making one is). The seller's side of a paid
   // session or stream (start, 15 minutes more, close or refund; Go live, the offers, End): orders in this identity's name.
   'GET /api/market/codes', 'POST /api/sessions/start', 'POST /api/sessions/add', 'POST /api/sessions/close', 'POST /api/streams/live', 'POST /api/streams/offer', 'POST /api/streams/end',
@@ -159,7 +159,7 @@ export async function remoteCall(scope: Scope, msg: { method: string; path: stri
   if (deviceRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'device routes are never remote: moving keys needs a human at the computer' } }];
   if (seatRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'the seat is never remote: taking it needs a human at that device' } }];
   // The device's own (its picker, its camera, opening a file there): a human holding that phone, never a control.
-  if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part', '/api/transfers/discard', '/api/transfers/metadata'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
+  if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part', '/api/transfers/discard', '/api/transfers/metadata', '/api/transfers/clean'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
   // A call holds the microphone of the device whose page took it: a human there, never a control.
   if (url.pathname === '/api/calls' || url.pathname.startsWith('/api/calls/')) return [403, { error: { check: 'remote', message: 'calls are never remote: a call is taken on the device that rings' } }];
   if (url.pathname === '/api/transfers/send') return [403, { error: { check: 'remote', message: 'sending a file of the computer by its path is never remote: a human at the computer picks it' } }];

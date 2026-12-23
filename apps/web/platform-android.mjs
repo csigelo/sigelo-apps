@@ -93,7 +93,7 @@
 //                                                                 unread) posted before `before` (ms since the epoch: when the page read the
 //                                                                 state it judged by); pay:… never. activity and keep empty: "New activity" too
 //   → {op:"open-settings", id}                     ← {id}         this app's page in the system settings
-//   → {op:"big-pick", id, profile, images?, gif?, multiple?} | {op:"big-photo", id, profile, keepLocation}  ← {id, doc, name, size, mtime, url} | {id, cancelled:true}
+//   → {op:"big-pick", id, profile, images?, gallery?, gif?, multiple?} | {op:"big-photo", id, profile, keepLocation}  ← {id, doc, name, size, mtime, url} | {id, cancelled:true}
 //                                                 (multiple: ← {id, docs: [{doc, name, size, mtime, url}, …]}, several chosen at once)
 //                                                 the system's picker (the read grant kept) or camera (the location tags removed unless kept;
 //                                                 CAMERA asked at the first); doc: 32 hex, this profile's; refused no_camera (no app
@@ -188,6 +188,8 @@
 // (MainActivity, CallService during a call): ui.js's network signal (the relay session pinged, a call's ICE restarted, a
 // paused transfer offered again); never kept for a later listener; ← {ev:"foreground", on} the activity resumed (on) or
 // paused (MainActivity onResume/onPause, and at once to each new port): on false nothing on the page's screen is seen (ui.js);
+// ← {ev:"call-only", on} only the call screen reachable (the app lock deferred by a call, or the app over the lock
+// screen for a ring; MainActivity callOnlySync, and to each new port while on): ui.js refuses every other screen;
 // ← {ev:"wake"} a push wake (mail waits at the relay): the session checked, else a login at once; ← {ev:"push", …as the op answers} the
 // distributor's answer (a new endpoint, a failure, unregistered);
 // ← {ev:"call-action", action, id} a ring's Answer (the activity opened by it: the page accepts call id once it rings there) or
@@ -218,7 +220,7 @@ export const SHARE_OUT_MAX = 100_000;
 export const MAKERS = Object.freeze(['samsung', 'xiaomi', 'huawei', 'honor', 'oppo', 'oneplus', 'realme', 'vivo']);
 export const OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'mode', 'wiped', 'secure', 'bars', 'reload', 'open-settings', 'clip-clear', 'clip-copy', 'copy', 'share', 'unlock', 'forget-profile', 'lock', 'notify', 'stay', 'push',
   'big-pick', 'big-photo', 'big-hash', 'big-stat', 'big-write', 'big-flush', 'big-digest', 'big-drop', 'big-free', 'big-land', 'big-open', 'big-awake',
-  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect', 'media', 'page', 'notify-check', 'receiver']);
+  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect', 'media', 'page', 'notify-check', 'receiver', 'keyboard-private']);
 const PUSH_STATES = new Set(['off', 'none', 'pick', 'registering', 'ok', 'failed', 'unregistered', 'unavailable']);
 export const PUSH_MODES = Object.freeze(['builtin', 'app', 'off']);
 const WAKE_TO = new Set(['page', 'receiver', 'unanswered', 'frozen', 'none']);
@@ -344,6 +346,7 @@ function makeBridge(info, port) {
     // A handoff is a state: only its latest kept (a page that sets its listener late still hears where it stands).
     if (m.ev === 'handoff') { const i = early.findIndex((x) => x.ev === 'handoff'); if (i >= 0) early.splice(i, 1); }
     if (m.ev === 'foreground') { const i = early.findIndex((x) => x.ev === 'foreground'); if (i >= 0) early.splice(i, 1); }
+    if (m.ev === 'call-only') { const i = early.findIndex((x) => x.ev === 'call-only'); if (i >= 0) early.splice(i, 1); }
     if (early.length < 16) early.push(m);
   };
   port.onmessage = (e) => {
@@ -402,6 +405,8 @@ function makeBridge(info, port) {
     async forgetProfile(profile) { await request('forget-profile', { profile }); },
     /** FLAG_SECURE on (a seed screen is up) or off; door: the system Back does nothing while on. */
     async secure(on, { door = false } = {}) { await request('secure', { on: on === true, door: on === true && door === true }); },
+    /** The keyboard told not to learn (MainActivity: IME_FLAG_NO_PERSONALIZED_LEARNING) while on: a password or words field has the focus. */
+    async keyboardPrivate(on) { await request('keyboard-private', { on: on === true }); },
     /** The system bars in the page's background ("#rrggbb"); anything else refused (check "bars"), here and in the shell. */
     async bars(colour) {
       if (typeof colour !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(colour)) throw new MsgError('bars', 'a colour #rrggbb');
@@ -604,10 +609,11 @@ export function bigFiles(bridge, { profile = bridge.profile ?? 'p1', fetch: get 
   const desc = (x) => (x.cancelled ? null : { doc: id(x.doc, 'doc'), name: String(x.name), size: Number(x.size), mtime: Number(x.mtime), url: String(x.url) });
   return Object.freeze({
     profile,
-    /** The system's document picker → { doc, name, size, mtime, url } | null (cancelled); images: pictures only. multiple:
-     *  several may be chosen → [{ doc, … }, …] | null (an older shell answers one: a list of one). */
-    async pick({ images = false, gif = false, multiple = false } = {}) {
-      const x = await req('big-pick', { ...(images === true && { images: true }), ...(gif === true && { gif: true }), ...(multiple === true && { multiple: true }) });
+    /** The system's document picker (the file manager) → { doc, name, size, mtime, url } | null (cancelled); images: pictures
+     *  only; gallery: the gallery for photos and videos instead (an older shell: pictures in the file manager).
+     *  multiple: several may be chosen → [{ doc, … }, …] | null (an older shell answers one: a list of one). */
+    async pick({ images = false, gif = false, multiple = false, gallery = false } = {}) {
+      const x = await req('big-pick', { ...(images === true && { images: true }), ...(gallery === true && { gallery: true }), ...(gif === true && { gif: true }), ...(multiple === true && { multiple: true }) });
       if (multiple !== true) return desc(x);
       if (x.cancelled) return null;
       return Array.isArray(x.docs) ? x.docs.map(desc).filter(Boolean) : [desc(x)];

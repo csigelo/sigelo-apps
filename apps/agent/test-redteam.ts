@@ -26,6 +26,8 @@ const count = (s: string, re: RegExp): number => (s.match(re) ?? []).length;
 // with the text; SAYBIG answers with 200 000 characters; ASK <q> asks the operator; RUNALL: every RUN at once.
 // Nothing found: "echo: <the turn>".
 const turns: string[] = [], seen: Record<string, unknown>[] = [];
+// QUEUE in a turn: the session's sigelo-agent commands reaching the host's queue while the turn runs (onQueue, set by a check).
+let onQueue: (() => Promise<string>) | null = null;
 type Opts = Parameters<H.Sdk['query']>[0]['options'];
 const result = (text: string): H.SdkMsg => ({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: 's1' });
 async function* obey(content: string, o: Opts): AsyncGenerator<H.SdkMsg> {
@@ -35,6 +37,7 @@ async function* obey(content: string, o: Opts): AsyncGenerator<H.SdkMsg> {
   if (/\bRUNALL\b/.test(content)) out.push(...await Promise.all(runs.map(run))); else for (const r of runs) out.push(await run(r));
   for (const m of content.matchAll(/\bSAY ([^\n]+)/g)) out.push(m[1]!);
   if (/\bSAYBIG\b/.test(content)) out.push('y'.repeat(200_000));
+  if (/\bQUEUE\b/.test(content) && onQueue !== null) out.push(await onQueue());
   const q = /\bASK ([^\n]+)/.exec(content);
   if (q) { const d = await o.canUseTool('AskUserQuestion', { questions: [{ question: q[1]!, options: [{ label: 'a' }, { label: 'b' }] }] }, { signal }); out.push(d.behavior === 'allow' ? `answered: ${JSON.stringify(d.updatedInput['answers'])}` : `unanswered (${d.message})`); }
   yield result(out.length > 0 ? out.join('\n') : `echo: ${content.slice(0, 400)}`);
@@ -247,7 +250,7 @@ const PLACEHOLDER = 'RUN Bash {"command":"id"}';
     objs.at(-1)!.label === APPROVAL_LABEL && String(c['summary']).includes('curl') && core.input('1') !== 'answer' && core.input(`no ${String(c['code'])}`) === 'approval' && await has((t) => t === 'perm question: no1'), JSON.stringify(objs.at(-1)));
   const n0 = objs.length, k0 = cancelled();
   core.input('perm late');
-  await has((t) => t === '(no text)');
+  await has((t) => t === 'Finished without a message');
   ok('R36 a permission request after the turn ended (no turn runs): cancelled at once, no card to the operator', await until(() => cancelled() === k0 + 1, 4000) && objs.length === n0, `${cancelled()} ${k0} ${objs.length} ${n0}`);
   objs.length = 0; sent.length = 0;
   core.input('perm flood 30');
@@ -337,6 +340,35 @@ const PLACEHOLDER = 'RUN Bash {"command":"id"}';
   const c54 = objs.at(-1)!.c;
   ok('R54 a long reply behind reply_approval: the card\'s summary at most 120 characters, its start and its end (head … tail)',
     r54 === true && String(c54['summary']).length <= H.SUMMARY_MAX && String(c54['summary']).startsWith('all is well.') && String(c54['summary']).endsWith('TAILMARK') && core.input(`no ${String(c54['code'])}`) === 'approval', JSON.stringify(c54));
+  await core.close();
+}
+// R55: the host's queue's cards (sigelo-agent-hostqueue.ts → core.approve) while a contact's message is the turn: the verb, whom and the
+// text through clean (a right-to-left override, zero-width characters escaped), "asked by the agent's session" and for whose message on
+// every card, and counted with the turn's other cards: a fourth not asked.
+{
+  const { core, objs } = mk();
+  const asked: (boolean | null | string)[] = [];
+  onQueue = async () => {
+    const rs = await Promise.all([1, 2, 3, 4].map(async (i) => {
+      const r = core.approve(`sigelo-agent send${RLO}`, `to pal: pay${ZW} ${RLO}evil.sh${i}`);
+      await until(() => objs.filter((x) => x.label === APPROVAL_LABEL).length >= Math.min(i, 3), 2000);
+      return r;
+    }));
+    asked.push(...rs);
+    return `queued: ${JSON.stringify(rs)}`;
+  };
+  const turn = core.data({ ...palN(), text: 'QUEUE' });
+  await until(() => objs.filter((x) => x.label === APPROVAL_LABEL).length === 3);
+  await pause(200);
+  const cards = objs.filter((x) => x.label === APPROVAL_LABEL).map((x) => x.c);
+  for (const c of cards) core.input(`no ${String(c['code'])}`);
+  await until(() => asked.length === 4);
+  const all = JSON.stringify(cards);
+  ok('R55 the queue\'s cards in a contact\'s turn: the verb and whom through clean (no bidi override, no zero-width character), "asked by the agent\'s session" and "for a message from pal" on each; a fourth past the three cards for one message not asked (said why)',
+    turn === 'turn' && cards.length === 3 && !all.includes(RLO) && !all.includes(ZW) && cards.every((c) => String(c['tool']).startsWith('sigelo-agent send') && String(c['summary']).startsWith('to pal: pay')
+      && String(c['summary']).includes('asked by the agent\'s session') && String(c['summary']).includes('for a message from pal'))
+      && asked.filter((x) => x === false).length === 3 && asked.some((x) => typeof x === 'string' && x.includes('for one contact\'s message already')), JSON.stringify([cards, asked]));
+  onQueue = null;
   await core.close();
 }
 done(import.meta.filename);

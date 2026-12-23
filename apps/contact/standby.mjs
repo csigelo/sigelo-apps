@@ -14,7 +14,8 @@
 //   await sb.askTopic({ do, contact, topic?, name?, icon?, on? })  a topic step through the seat (mirror.mjs topic-ask) → { rid }
 // This device knows topics (design/topics.md §2): its syncs and state-asks say topics: 1, and it asks every record once
 // (a state since 0) when it has not said so before, so the seat's topics' records reach a device that upgraded. It knows
-// blocks the same way (blocks: 1, blocks_said): the seat's block/<DID> records say which contacts show "Blocked" here.
+// blocks the same way (blocks: 1, blocks_said): the seat's block/<DID> records say which contacts show "Blocked" here; and
+// pins (pins: 1, pins_said): pin/… and pins/…, the chats and messages this person pinned, edited on any device.
 //   await sb.edit(k, val, { after? })  an edit of mine (sync.mjs deviceEdit: agent/* and group/* refused sync_seat_only), sent
 //                          at once; after: the changed record's t, so this edit's t is later even within its second
 //   await sb.fetch(id)     a mirrored file's bytes asked of the seat
@@ -84,7 +85,7 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
           else if (typ === 'sync') {
             const r = withStore((st) => SY.takeSync(st, x, { order: order(), now: clock() }));
             out.records += r.won.length;
-            if (r.gap !== null) void toSeat(SY.stateAsk(r.gap, { topics: true, blocks: true })).catch(() => {});
+            if (r.gap !== null) void toSeat(SY.stateAsk(r.gap, { topics: true, blocks: true, pins: true })).catch(() => {});
           } else {
             // A state inline (a state as a file needs the CLI's device sync: the host's round).
             out.stateTaken = x;
@@ -115,10 +116,10 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
     async askTopic(x) { const r = newRid(); await toSeat(topicAsk({ rid: r, ...x })); return { rid: r }; },
     async push() {
       // Every record asked for when none is here, or once when this device has not said it knows topics (topics_said) or
-      // blocks (blocks_said) yet.
-      const { msgs, ask } = withStore((st) => ({ msgs: SY.outgoing(st, { by: self(), topics: true, blocks: true }), ask: (st.peer === 0 && Object.keys(st.records).length === 0) || st.topics_said !== 1 || st.blocks_said !== 1 }));
+      // blocks (blocks_said) or pins (pins_said) yet.
+      const { msgs, ask } = withStore((st) => ({ msgs: SY.outgoing(st, { by: self(), topics: true, blocks: true, pins: true }), ask: (st.peer === 0 && Object.keys(st.records).length === 0) || st.topics_said !== 1 || st.blocks_said !== 1 || st.pins_said !== 1 }));
       for (const m of msgs) await toSeat(m);
-      if (ask) { await toSeat(SY.stateAsk(0, { topics: true, blocks: true })); withStore((st) => { st.topics_said = 1; st.blocks_said = 1; }); }
+      if (ask) { await toSeat(SY.stateAsk(0, { topics: true, blocks: true, pins: true })); withStore((st) => { st.topics_said = 1; st.blocks_said = 1; st.pins_said = 1; }); }
       return { sent: msgs.reduce((n, m) => n + m.records.length, 0), asked: ask };
     },
   };

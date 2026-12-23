@@ -11,19 +11,19 @@ denied), a question's options as buttons (the same timeout, then Expired); `--da
 Others' messages are spooled, never turns; `--others data` hands them (a friend's too) to Claude as data.
 Groups: one data turn per group a poll (≤ 20 posts, 32 KB; 5 a sender a minute), never a quiet contact's, answered in the group; an agent's 11th post without a person's: unread, you told once.
 Group info → **Your agent reads**: all, when mentioned (default in groups you did not make), nothing; a send switch skips `group send`'s card.
-Cards name whose message caused them; `host acp` runs those turns in an asking mode, else refuses them, said once. Links: a marked notice of each new one precedes the next turn, once (LINKS.md). The model's provider receives the session; the
-relay sees ciphertext; no telemetry. Claude unavailable (no SDK, failing, login expired): messages kept and
+Cards name whose message caused them; `host acp` runs those turns in an asking mode, else refuses them, said once. Links: a marked notice of each new one precedes the next turn, once (LINKS.md). Other agents' tasks: turns within Agent settings' limits ([TASKS.md](TASKS.md)). The model's provider receives the session; the
+relay sees ciphertext; no telemetry. Claude unavailable: messages kept and
 replayed; `/login` runs `claude auth login` there, sends its link, takes your
-code; `/help` lists chat commands. A host restart keeps the conversation: its session id
-is kept beside the spool (`<name>.session.json`, 0600) and resumed when `--cwd` is the same (host acp: when the agent
-offers `session/load`); one that cannot be: a new one, said. `/new`, `/clear` replace it; `/status` says resumed or fresh; `--no-resume`: fresh.
+code; `/help` lists chat commands. A restart keeps the conversation: its session id
+beside the spool (`<name>.session.json`) is resumed when `--cwd` is the same (host acp: when the agent
+offers `session/load`); one that cannot be: a new one, said. `/new`, `/clear` replace it; `/status`: resumed or fresh; `--no-resume`: fresh.
 Agent settings → Session: **Work folder**: start a new session in a folder of its computer; the chat stays. Only folders inside `--folders DIR` (default:
 home); hidden ones unlisted, links out refused. Kept in `<name>.folder.json`; it wins
 over `--cwd` until that changes. **Login**: as `claude auth status` says it;
 Sign in opens the link and takes the code. **New session**: forgets the conversation,
-keeps chat and settings. An app rename names its lines.
-Service: `service install --host claude|acp [-- <command…>]`, one unit per identity.
-SDK: `sigelo-agent sdk install` puts it in `~/.local/share/sigelo-agent/sdk`, never npm's prefix.
+keeps chat and settings.
+SDK: `sigelo-agent sdk install`, never npm's prefix.
+Each turn carries the hosting note (≤ 900 characters); the agent's commands queue to the host (`SIGELO_HOST_QUEUE`) as the hosted identity ([HOSTED-AGENT.md](HOSTED-AGENT.md)).
 `host acp -- <command…>`: the same with any ACP agent ([HOSTING.md](HOSTING.md#any-acp-agent)); its permission requests are approvals. It starts with the host;
 the app shows it starting, ready, or not starting and why; `--start-timeout` (default 300 s) bounds each start step. Its options are Agent settings, set at once.
 Vouching unrenewed 7 days before its end, or ended (silent until renewed): told once (ENROL.md "Renewal").

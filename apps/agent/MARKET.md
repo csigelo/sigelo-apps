@@ -29,9 +29,9 @@ size, type and name; buyers see "Digital file · 3.2 MB"; the ask never serves t
 
 **Categories.** UNSPSC codes, 8 digits (`--cat`): segment, family, class, commodity. Codes from UNSPSC; labels ours.
 No UNSPSC titles ship: their redistribution terms could not be confirmed. The app carries our own short labels and
-search words for the 57 segments and for about 650 families and classes of everyday goods and services. `market
-taxonomy "nails"` gives up to 8 codes, the most specific first (class, then family, then segment), each with its
-`level`; a family or segment drops out where a class under it matched as well. Pick a commodity or class.
+search words for the 57 segments and about 650 families and classes of everyday goods and services. `market
+taxonomy "nails"` gives up to 8 codes, the most specific first (class, family, segment), each with its
+`level`; a family or segment drops out where a class under it matched too. Pick a commodity or class.
 
 **Publish.** Small rows at your relay, never the text: per entry its code, its class and its family (a commodity 3
 rows, a class 2, a family 1; never the segment), shared between entries alike, so a word search that names the class
@@ -83,6 +83,7 @@ Card, coin and bank details are kept for invoices, not used yet. Routes: UI-API.
 **Orders.** A buyer's order reaches the seller's watcher or app, which answers the invoice from its own catalog:
 gross lines, the VAT inside them, the ways you set up (Monero to a fresh subaddress with a signed invoice, your Stripe
 link with the invoice's nonce, a coin address, your IBAN). A file or a service gets an agreement both sign first.
+An invoice whose Monero leg is not the address and amount its signed invoice names is refused.
 Settlement: `prepay`, `on_delivery` (cash on delivery, paid when the carrier remits), `escrow` (Escrow.com: the
 provider holds the money), `invoice_net` (delivered first, due in 7 to 60 days). Paid by proof (a Monero tx proof, a
 Stripe session with the nonce: webhook, else its key polled every 30 s) or by your `paid`: the buyer gets your signed
@@ -97,8 +98,15 @@ session** (rings the buyer), then **Call again** after a drop; the buyer may tap
 **Live streams.** A stream listing sells 2 to 6 seats: the seller taps **Go live**, each paid viewer **Watch**.
 
 **Refunds.** A new payment, held by nobody. The buyer taps **Refund** on the paid invoice's card (a session's unused
-minutes pro rata; to Monero or a bank account); the seller pays that invoice or taps **Mark refunded**. The seller's
+minutes pro rata; to Monero or a bank account); the seller pays that invoice or taps **Mark refunded**. Until the seller answers, the buyer may **Withdraw** it. The seller's
 **End and refund the unused time** ends a session and leaves the buyer that Refund.
+
+**Paying without a wallet on this phone.** Pay on an invoice, in a chat or on a refund you owe opens **Pay with another Monero app**: a `monero:` link with the address, the XMR amount and the invoice number, plus Copy and a QR; then **I paid** with the transaction id (and its key or proof, if shown); the seller confirms it when they see it.
+
+**Checking "I paid".** "I paid" is the buyer's word. With a wallet connection (`SIGELO_MARKET_WALLET_RPC`) the seller's watcher checks the transaction id, key or proof against its own wallet and counts the payment at 10 confirmations, timed by the wallet; without one nothing is checked, the card says so, and Mark paid is the seller's own word after looking in their wallet. A claim made before paying never moves the price window: the wallet's own time counts.
+
+**Ask the difference.** A payment made after its price expired waits for you: **Mark paid**, or **Ask the difference**,
+a new invoice for the rest in Monero. The buyer's card shows the difference beside the order's total, with Pay.
 
 **Download again.** For 30 days after payment, on the buyer's order card: the seller's device sends the file again
 while both are online.

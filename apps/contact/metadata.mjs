@@ -31,7 +31,8 @@
 //   mp4    (MP4, MOV, 3GP, M4A) udta and meta boxes at the top level, in moov and in each trak (© tags, GPS ©xyz,
 //          com.apple.quicktime.location.ISO6709, keys, ilst), the XMP uuid box; the creation and modification times of
 //          mvhd, tkhd and mdhd set to 0 (unknown). mdat is never read or changed: box sizes are rewritten and every stco
-//          and co64 chunk offset moved by what went before it. A fragmented file (moof) is not cleaned.
+//          and co64 chunk offset moved by what went before it. A fragmented file (moof) is not cleaned; what its
+//          udta, meta and times hold is still named in found.
 //   pdf    in place, same length, so the xref stays valid: the Info dictionaries emptied, every XMP Metadata stream blanked
 //          and its filter dropped, every /Metadata reference blanked. Encrypted: kept as is. Read whole: at most max.
 //   office (DOCX, XLSX, PPTX) docProps/core.xml and app.xml reduced to their empty valid form; docProps/custom.xml removed with
@@ -552,8 +553,18 @@ function fixOffsets(m, box, shift, depth = 0) {
 async function mp4(r, max) {
   const found = new Set(), removed = [], top = await topBoxes(r);
   if (top.some((x) => x.type === 'moof')) {
-    // Fragmented: offsets in moof and mfra would move too. Said, not cleaned.
-    for (const x of top) if (x.type === 'udta' || x.type === 'meta') found.add('other');
+    // Fragmented: offsets in moof and mfra would move too. Not cleaned, but what it carries is said: the top-level udta
+    // and meta, and those inside moov and its traks (a GPS ©xyz there names location), read through rebuild (output unused).
+    for (const x of top) {
+      if (x.type === 'udta' || x.type === 'meta') {
+        if (x.size > 64 * 2 ** 20) { found.add('other'); continue; }
+        boxCats(await readExact(r, x.off + x.hdr, x.size - x.hdr), found);
+      } else if (x.type === 'moov') {
+        if (x.size > max) { found.add('other'); continue; }
+        const b = await readExact(r, x.off, x.size);
+        rebuild(b, { type: 'moov', off: 0, hdr: x.hdr, size: x.size }, x.off, found, []);
+      }
+    }
     return { found, plan: null, cannot: true };
   }
   const edits = [];

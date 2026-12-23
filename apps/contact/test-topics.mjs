@@ -7,9 +7,10 @@
 // caps, the Archive, search and browse by topic, a topic's storage.
 //   node apps/contact/test-topics.mjs   → ALL PASS (n)
 import * as T from './topics.mjs';
-import { quoteKey, reLabel } from './carrier.mjs';
+import { HOST_SEND, quoteKey, reLabel } from './carrier.mjs';
 import { descOf } from './storage.mjs';
 import { makePage } from './page.mjs';
+import { checkPhoto } from './photo.mjs';
 import * as MI from './mirror.mjs';
 import * as SY from './sync.mjs';
 import { makeStandby } from './standby.mjs';
@@ -215,8 +216,8 @@ let plans;
 }
 {
   // A proposal (an agent's): a card with Create and No in General; Create makes it (the new card back), No declines.
-  await bo.page.serial(() => bo.page.carrier.send(A, { do: 'propose', id: 'aaaaaa', name: 'Refactor', icon: '', folder: '/srv/app' }, { label: T.TOPIC_LABEL }));
-  await bo.page.serial(() => bo.page.carrier.send(A, { do: 'propose', id: 'bbbbbb', name: 'Nope', icon: '' }, { label: T.TOPIC_LABEL }));
+  await bo.page.serial(() => bo.page.carrier.send(A, { do: 'propose', id: 'aaaaaa', name: 'Refactor', icon: '', folder: '/srv/app' }, { label: T.TOPIC_LABEL, internal: HOST_SEND }));
+  await bo.page.serial(() => bo.page.carrier.send(A, { do: 'propose', id: 'bbbbbb', name: 'Nope', icon: '' }, { label: T.TOPIC_LABEL, internal: HOST_SEND }));
   await drain();
   const lines = (await msgs(ana, B, null, true)).filter((m) => m.topic_card?.do === 'propose');
   ok(lines.length === 2 && lines.every((l) => l.topic_card.state === 'asked') && lines[0].topic_card.folder === '/srv/app' && lines[0].text === 'bo proposes a topic: "Refactor"' && !(await contact(ana, B)).topics.some((t) => t.id === 'aaaaaa'),
@@ -232,7 +233,7 @@ let plans;
     `Create: the topic is made (by me), its card goes; No: decline {why: no}, a line; answered once; the proposals' lines say made and declined (${JSON.stringify(cards)})`);
   // A hosted agent's "new" is read as a proposal (its operator makes topics).
   bo.persons[A].hosted_peer = true;
-  await ana.page.serial(() => ana.page.carrier.send(B, { do: 'new', id: 'cccccc', name: 'Agent made', icon: '', at: now() }, { label: T.TOPIC_LABEL }));
+  await ana.page.serial(() => ana.page.carrier.send(B, { do: 'new', id: 'cccccc', name: 'Agent made', icon: '', at: now() }, { label: T.TOPIC_LABEL, internal: HOST_SEND }));
   await drain();
   ok(!(await contact(bo, A)).topics.some((t) => t.id === 'cccccc') && (await msgs(bo, A, null, true)).at(-1)?.topic_card?.do === 'propose', 'a hosted agent\'s new topic comes as a proposal');
   delete bo.persons[A].hosted_peer;
@@ -424,6 +425,19 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
 }
 
 {
+  // An upgrade: no receipt of its own at the first drain to a contact that never sent one (it would say this side is up);
+  // what this app takes (topics, captions, albums) goes with my next message to it.
+  const G = 'did:sigelo:zGus888888', Hh = 'did:sigelo:zHal999999';
+  box[G] = []; box[Hh] = [];
+  const gu = world(G, 'gus', [[Hh, 'hal']]);
+  await gu.page.drain(); await gu.page.drain();
+  const r0 = gu.receipts.length;
+  await send(gu, Hh, 'hello hal');
+  ok(r0 === 0 && gu.receipts.length === 1 && gu.receipts[0].topics === true && gu.receipts[0].to === Hh,
+    `upgrade: no receipt at the first drain to a contact not reading them; topics, captions, albums told with the next message (${JSON.stringify([r0, gu.receipts])})`);
+}
+
+{
   // F2: an older app answers my topic's message: its reply lands in General, its quote found in the topic (re.topic says which).
   const id = (await ana.call('POST', '/api/topics', { contact: O, name: 'Q' })).body.topic.id;
   await send(ana, O, 'question in a topic', id);
@@ -483,6 +497,8 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
       inbox: async () => ({ messages: box[me].splice(0).map((m) => { const x = T.topicOf(m.label); return { ...m, label: x.label, ...(x.topic && { topic: x.topic }) }; }), events: [], dropped: {} }),
       takeDevices: (pick) => { const l = dev[me]; if (typeof pick !== 'function') return l.splice(0); const took = l.filter((m) => pick(m)); dev[me] = l.filter((m) => !took.includes(m)); return took; },
       mirrorTo: () => (seat ? [D1] : []), takeCalls: () => [],
+      // The page's own Items (carrier.mjs mirrorItems): Saved messages only here (the tests before them file none).
+      ...(seat && { mirrorItems: (items) => { const its = items.filter((it) => it.contact === OP); for (const x of MI.mirrorMessages(its, mseq.n)) { mseq.n = x.seq; dev[D1].push({ from: OP, label: DL, content: x }); } return its.length; } }),
       seen: async (to, upto, o = {}) => { seen.push({ to, upto, ...o }); return { status: 'sent' }; },
       send: async (to, content, { label = '', rid } = {}) => {
         const id = `m${Math.random().toString(36).slice(2, 10)}`;
@@ -509,6 +525,8 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
     const msgs = dev[OP].splice(0).filter((m) => m.from === D1), t = (clock.t = Math.max(now(), clock.t + 1)), from = [];
     for (const m of msgs.filter((x) => x.content?.typ === 'send')) {
       const x = MI.readSend(m.content), tp = x.topic === undefined ? {} : { topic: x.topic };
+      // A Saved message (apps/web/seat.mjs act): kept by the seat's page and mirrored, never sent.
+      if (x.to === OP) { const r = Se.page.savedFrom({ rid: x.rid, content: x.content, label: x.label ?? '', via: 'd1' }); dev[D1].push({ from: OP, label: DL, content: MI.sentMessage({ rid: x.rid, status: r.status, ...(r.id && { id: r.id }) }) }); continue; }
       let label = x.label ?? '';
       if (x.topic) label = (await Se.page.serial(() => Se.page.topicSend(B, x.topic))).label(label);
       const r = await Se.page.carrier.send(B, x.content, { label, rid: x.rid });
@@ -520,7 +538,7 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
       if (m.content?.typ === 'sync') { const w = SY.seatTake(seatSt, m.content, { from: m.from, order, now: t }); changed.push(...w); from.push(...w); }
       else if (m.content?.typ === 'state-ask') asks.set(m.from, SY.seatAsk(seatSt, m.content, { from: m.from }));
     }
-    changed.push(...SY.fold(seatSt, SY.project({ contacts: [bo], data: Se.page.data }), { by: OP, now: t, order }));
+    changed.push(...SY.fold(seatSt, SY.project({ contacts: [bo], data: Se.page.data, self: OP }), { by: OP, now: t, order }));
     if (changed.length) for (const p of SY.forward(seatSt, changed).messages) dev[D1].push({ from: OP, label: DL, content: SY.forwardFor(seatSt, p, D1) });
     for (const [d, since] of asks) dev[d].push({ from: OP, label: DL, content: (await SY.packState(SY.stateBody(seatSt, since, d))).message });
     if (from.length) Se.page.applyBack(SY.writeBack(from, { self: OP }));
@@ -642,6 +660,44 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
   await Se.call('POST', '/api/topics/reopen', { contact: B, topic: trips });
   await settle(Se);
   ok((await tq(Se, trips)).body.messages.some((m) => m.file?.name === 'map.pdf') && !(await tq(Se, null)).body.messages.some((m) => m.file?.name === 'map.pdf'), 'a file whose transfer named a topic: its bubble in that topic');
+  // Pins between my devices (sync.mjs pin/…, pins/…; the standby says pins: 1): a message pinned on the standby is pinned on
+  // the seat; a chat pinned on the seat is pinned on the standby; Saved messages pinned by default on both.
+  {
+    const ask = devLog.filter((m) => m.to === OP && (m.content?.typ === 'state-ask' || m.content?.typ === 'sync')).at(-1);
+    const bm = (await tq(N1, null)).body.messages.find((m) => m.dir === 'in'), boBox = box[B].length;
+    const pn = await N1.call('POST', '/api/pin', { contact: B, n: bm.n, on: true });
+    await round();
+    const seatPins = (await tq(Se, null)).body.pins, rec = N1.records().records[`pins/${B}`];
+    ok(ask?.content.pins === 1 && pn.status === 200 && rec?.val.msgs.length === 1 && seatPins.length === 1 && seatPins[0].text === bm.text && box[B].length === boBox,
+      `a message pinned on the standby: its pins/<DID> record to the seat, pinned there (the same message); nothing to bo (${JSON.stringify([rec?.val, seatPins])})`);
+    const pc = await Se.call('POST', '/api/pin-chat', { contact: B, on: true });
+    await round(); await round();
+    const sSaved = (await N1.call('GET', '/api/state')).body.saved;
+    ok(pc.status === 200 && (await sCon(N1)).pinned === pc.body.pinned && N1.records().records[`pin/${B}`]?.val.at === pc.body.pinned && sSaved?.did === OP && sSaved.pinned === 1,
+      `a chat pinned on the seat: pin/<DID> on the standby, pinned there; Saved messages (my own DID) pinned there too (${JSON.stringify(sSaved)})`);
+    const up = await N1.call('POST', '/api/pin-chat', { contact: B, on: false });
+    await round();
+    ok(up.status === 200 && (await sCon(Se)).pinned === null && (await sCon(N1)).pinned === null, 'unpinned on the standby: unpinned on the seat (the deletion wins)');
+    // Saved messages on the standby: through the seat (a send to my own DID), kept there and mirrored back as mine; bo gets nothing.
+    const bo0 = box[B].length, sv = await N1.call('POST', '/api/send', { to: OP, text: 'note to self' });
+    const sendMsg = devLog.filter((m) => m.to === OP && m.content?.typ === 'send').at(-1)?.content;
+    await round(); await round();
+    const onSeat = (await Se.call('GET', `/api/messages?contact=${q(OP)}&peek=1`)).body.messages, onSb = (await N1.call('GET', `/api/messages?contact=${q(OP)}&peek=1`)).body.messages;
+    ok(sv.status === 200 && sendMsg?.to === OP && onSeat.filter((m) => m.text === 'note to self').length === 1 && onSb.filter((m) => m.text === 'note to self').length === 1 && onSb.find((m) => m.text === 'note to self').status === 'sent'
+      && box[B].length === bo0 && box[OP].length === 0,
+      `Saved messages on a standby: to the seat (send to my own DID), kept there, mirrored back once, sent; bo's box unchanged (${JSON.stringify(onSb.map((m) => [m.text, m.status]))})`);
+    const sv2 = await Se.call('POST', '/api/send', { to: OP, text: 'from the seat' });
+    await round();
+    ok(sv2.status === 200 && (await N1.call('GET', `/api/messages?contact=${q(OP)}&peek=1`)).body.messages.some((m) => m.text === 'from the seat') && box[B].length === bo0,
+      'a Saved message on the seat: mirrored to the standby as my own; nothing to bo');
+    // An older device (it never said pins: 1) gets no pin record.
+    const st = SY.emptyStore(OP);
+    SY.merge(st, [{ k: `pin/${B}`, t: now(), by: OP, val: { at: 5 } }, { k: `pins/${B}`, t: now(), by: OP, val: { msgs: [{ h: '0123456789abcdef', by: 's', at: 5 }] } }, { k: `contact/${B}`, t: now(), by: OP, val: { name: 'bo' } }], { now: now() });
+    SY.seatAsk(st, SY.stateAsk(0, { topics: true, blocks: true }), { from: D2 });
+    SY.seatAsk(st, SY.stateAsk(0, { topics: true, blocks: true, pins: true }), { from: D1 });
+    ok(!SY.stateBody(st, 0, D2).records.some((r) => SY.pinsOnly(r.k)) && SY.stateBody(st, 0, D1).records.filter((r) => SY.pinsOnly(r.k)).length === 2 && SY.stateBody(st, 0, D2).records.some((r) => r.k === `contact/${B}`),
+      'stateBody: the pin records only to a device that said pins: 1 (an older one: its contacts still)');
+  }
 }
 
 {
@@ -815,6 +871,17 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
   const fm = (await call('GET', `/api/messages?contact=${q(NEW)}&peek=1`)).body.messages;
   ok(r3.status === 200 && sent[2].manifestCaption === 'the plan' && fm.at(-1)?.file?.caption === 'the plan' && r4.status === 400 && r4.body.error?.check === 'caption',
     `a file with a caption: its manifest carries it, its bubble shows it; a control character refused 400 caption (${JSON.stringify([fm.at(-1)?.file, r4.body])})`);
+  // The preview refused after the file was offered (not queued): the send is not refused (a Retry would offer the file
+  // again); the answer and the bubble say the preview failed.
+  {
+    const was = real.sendAll, n0 = sent.length;
+    real.sendAll = async () => { throw Object.assign(new Error('the relay refused it'), { check: 'quota' }); };
+    const rf = await call('POST', '/api/transfers/send', { to: NEW, path: '/pics/IMG_f.jpg', photo: shot });
+    real.sendAll = was;
+    const pb = (await call('GET', `/api/messages?contact=${q(NEW)}&peek=1`)).body.messages.find((m) => m.photo?.name === 'IMG_f.jpg');
+    ok(rf.status === 200 && rf.body.preview === 'failed' && sent.length === n0 + 1 && pb?.status === 'refused' && pb.code === 'quota',
+      `the preview refused after the offer: the send answers 200 with preview: failed (one offer, nothing to retry), its bubble refused (${JSON.stringify([rf.status, rf.body.preview, pb?.status, pb?.code])})`);
+  }
   // Received: a preview with a caption and a file whose manifest had one (the item carries it); a reply to the photo quotes its caption.
   box[ME].push({ from: NEW, name: 'nu', label: 'sigelo-photo/0', content: { ...shot, sha256: 'ef'.repeat(32), size: 3000, name: 'IMG_9.jpg', caption: 'Look!' }, iat: now() });
   box[ME].push({ type: 'file', id: 'f1', from: NEW, contact: 'nu', label: 'sigelo-file/0', name: 'notes.txt', size: 12, sha256: '12'.repeat(32), path: 'cap/files/notes.txt', transfer: 'cd'.repeat(16), caption: 'my notes', iat: now() });
@@ -850,6 +917,118 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
     const dn = await call('POST', '/api/storage/delete', { contact: NEW, n: [fm.at(-1).n], where: 'all' });
     ok(dn.status === 200 && frees().length >= 2 && Object.values(JSON.parse(data.t).storage.frees).filter((f) => f.chat === NEW && f.only).at(-1)?.only.length === 1, 'a caption the file carried: only the file named');
   }
+
+  // Saved messages (UI-API.md "Saved messages"): a photo and a file with captions into the chat with yourself are prepared as any
+  // send (metadata), then kept here as mine: no transfer offered (sendTo), no preview or caption on the wire, nothing for a relay.
+  {
+    const w0 = wire.length, s0 = sent.length;
+    const sp = await call('POST', '/api/transfers/send', { to: ME, path: '/pics/IMG_7.jpg', photo: shot, caption: 'the receipt' });
+    const sf = await call('POST', '/api/transfers/send', { to: ME, path: '/docs/plan.pdf', caption: 'for later' });
+    const st = await call('POST', '/api/transfers/send', { to: ME, path: '/docs/x.pdf', topic: 'k7f3q2' });
+    const sm = (await call('GET', `/api/messages?contact=${q(ME)}&peek=1`)).body;
+    const ph = sm.messages?.find((m) => m.photo), fl = sm.messages?.find((m) => m.file);
+    ok(sp.status === 200 && sp.body.saved === true && sf.status === 200 && st.status === 400 && wire.length === w0 && sent.length === s0 && sm.saved === true
+      && ph?.dir === 'out' && ph.photo.caption === 'the receipt' && fl?.file.caption === 'for later' && fl.file.transfer === null,
+      `Saved messages: a photo and a file with captions kept here, nothing sent (wire ${wire.length - w0}, transfers ${sent.length - s0}); a topic 400 (${JSON.stringify([sp.body, st.status])})`);
+  }
+  // Albums (photo.mjs album, UI-API.md "Albums"): the photos and videos of one send share an id. To an app that shows albums
+  // (album_peer: its receipts said album: 1) the previews and the manifests carry it; to an older one (it checks a preview's
+  // members exactly) nothing more goes; here the records carry it either way, so this chat shows them as one album.
+  {
+    persons[NEW].album_peer = true;
+    const A = '0123456789abcdef', w0 = wire.length, s0 = sent.length;
+    const a1 = await call('POST', '/api/transfers/send', { to: NEW, path: '/pics/IMG_4.jpg', photo: shot, caption: 'first', album: A });
+    const a2 = await call('POST', '/api/transfers/send', { to: NEW, path: '/pics/IMG_5.jpg', photo: shot, album: A });
+    const a3 = await call('POST', '/api/transfers/send', { to: NEW, path: '/pics/clip.mp4', album: A });
+    const pw = wire.slice(w0).filter((x) => x.label === 'sigelo-photo/0');
+    ok([a1, a2, a3].every((r) => r.status === 200) && pw.length === 2 && pw.every((x) => x.content.album === A && checkPhoto(x.content).album === A) && pw[0].content.caption === 'first'
+      && sent.slice(s0).map((x) => x.album).join() === [A, A, A].join(), `to an app that shows albums: both previews and the video's manifest carry the album id (${JSON.stringify(pw.map((x) => x.content.album))})`);
+    const B = 'fedcba9876543210', w1 = wire.length, s1 = sent.length;
+    await call('POST', '/api/transfers/send', { to: OLDA, path: '/pics/IMG_6.jpg', photo: shot, album: B });
+    await call('POST', '/api/transfers/send', { to: OLDA, path: '/pics/IMG_7.jpg', photo: shot, album: B });
+    const ow = wire.slice(w1).filter((x) => x.label === 'sigelo-photo/0');
+    ok(ow.length === 2 && ow.every((x) => Object.keys(x.content).sort().join() === KEYS.join()) && sent.slice(s1).every((x) => x.album === undefined),
+      `to an older app: the previews with exactly their old members, no album in the manifest (${JSON.stringify(ow.map((x) => Object.keys(x.content)))})`);
+    const mn = (await call('GET', `/api/messages?contact=${q(NEW)}&peek=1`)).body.messages.filter((m) => m.dir === 'out' && (m.photo?.album ?? m.file?.album) === A);
+    const mo = (await call('GET', `/api/messages?contact=${q(OLDA)}&peek=1`)).body.messages.filter((m) => m.dir === 'out' && m.photo?.album === B);
+    ok(mn.length === 3 && mn[0].photo?.caption === 'first' && mn[2].file?.name === 'clip.mp4' && mo.length === 2, `here: the three records carry the album to the new app, the two to the older app too (${mn.length}, ${mo.length})`);
+    const bad = await call('POST', '/api/transfers/send', { to: NEW, path: '/pics/IMG_8.jpg', photo: shot, album: 'XYZ' });
+    ok(bad.status === 400 && bad.body.error?.check === 'body', `a malformed album id: 400 body (${JSON.stringify(bad.body)})`);
+    // Received: two previews and a video's file with one album id; one preview from an older app with none.
+    const C = '1111222233334444';
+    box[ME].push({ from: NEW, name: 'nu', label: 'sigelo-photo/0', content: { ...shot, sha256: 'a1'.repeat(32), size: 3000, name: 'IMG_21.jpg', album: C, caption: 'one' }, iat: now() });
+    box[ME].push({ from: NEW, name: 'nu', label: 'sigelo-photo/0', content: { ...shot, sha256: 'a2'.repeat(32), size: 3000, name: 'IMG_22.jpg', album: C }, iat: now() });
+    box[ME].push({ type: 'file', id: 'f2', from: NEW, contact: 'nu', label: 'sigelo-file/0', name: 'clip.mp4', size: 12, sha256: 'a3'.repeat(32), path: 'cap/files/clip.mp4', transfer: 'ce'.repeat(16), album: C, iat: now() });
+    box[ME].push({ from: OLDA, name: 'ol', label: 'sigelo-photo/0', content: { ...shot, sha256: 'a4'.repeat(32), size: 3000, name: 'IMG_23.jpg' }, iat: now() });
+    box[ME].push({ from: NEW, name: 'nu', label: 'sigelo-photo/0', content: { ...shot, sha256: 'a5'.repeat(32), size: 3000, name: 'IMG_24.jpg', album: 'NOT-HEX' }, iat: now() });
+    await page.drain(); await new Promise((r) => setTimeout(r, 5)); await page.serial(async () => {});
+    const rn = (await call('GET', `/api/messages?contact=${q(NEW)}&peek=1`)).body.messages, ro = (await call('GET', `/api/messages?contact=${q(OLDA)}&peek=1`)).body.messages;
+    const got = rn.filter((m) => m.dir === 'in' && (m.photo?.album ?? m.file?.album) === C), old = ro.find((m) => m.photo?.name === 'IMG_23.jpg');
+    ok(got.length === 3 && got[0].photo.caption === 'one' && got[2].file?.name === 'clip.mp4' && old && old.photo.album === undefined && !rn.some((m) => m.photo?.name === 'IMG_24.jpg'),
+      `received: the two previews and the video's file with their album id; an older app's preview without one; a malformed id dropped as any bad preview (${JSON.stringify(got.map((m) => m.photo?.name ?? m.file?.name))})`);
+  }
+}
+
+{
+  // Pins (UI-API.md "Pins"): a message pinned in a contact's chat or a topic is mine only (nothing goes to them); several, the
+  // newest first; Unpin. A chat pinned to the top of Chats, in pin order; archived ones never. Saved messages: the chat with
+  // yourself, never sent anywhere (the stand-in carrier counts every envelope: none), pinned by default, its messages pinned too.
+  const PA = 'did:sigelo:zPinAna1111', PB = 'did:sigelo:zPinBo22222';
+  box[PA] = []; box[PB] = [];
+  const pa = world(PA, 'pa', [[PB, 'pb']]), pb = world(PB, 'pb', [[PA, 'pa']]);
+  const dr = async () => { for (const w of [pa, pb]) await w.page.drain(); await new Promise((r) => setTimeout(r, 5)); for (const w of [pa, pb]) await w.page.serial(async () => {}); };
+  for (const x of ['one', 'two', 'three']) await send(pb, PA, x);
+  await dr();
+  const top = await pa.call('POST', '/api/topics', { contact: PB, name: 'Trip' }), trip = top.body.topic.id;
+  await dr();
+  await send(pb, PA, 'in the topic', trip);
+  await dr();
+  const gm = await msgs(pa, PB, null, true), n1 = gm.find((m) => m.text === 'one').n, n3 = gm.find((m) => m.text === 'three').n;
+  const w0 = pa.wire.length, r0 = pa.receipts.length;
+  const p1 = await pa.call('POST', '/api/pin', { contact: PB, n: n1, on: true }), p3 = await pa.call('POST', '/api/pin', { contact: PB, n: n3, on: true });
+  const tn = (await msgs(pa, PB, trip, true)).find((m) => m.text === 'in the topic').n, pt = await pa.call('POST', '/api/pin', { contact: PB, topic: trip, n: tn, on: true });
+  const view = (await pa.call('GET', `/api/messages?contact=${q(PB)}&peek=1`)).body.pins, tview = (await pa.call('GET', `/api/messages?contact=${q(PB)}&topic=${trip}&peek=1`)).body.pins;
+  ok(p1.status === 200 && p1.body.pinned === true && p3.body.pins.length === 2 && view.map((x) => x.text).join() === 'three,one' && view[0].n === n3 && pt.status === 200 && tview.length === 1 && tview[0].text === 'in the topic'
+    && pa.wire.length === w0 && pa.receipts.length === r0 && Array.isArray(JSON.parse(pa.page.data ? JSON.stringify(pa.page.data) : '{}').pins?.[PB]),
+    `POST /api/pin: General's two pins newest first, the topic's its own; nothing went to pb (wire ${pa.wire.length - w0}) (${JSON.stringify(view)})`);
+  const un = await pa.call('POST', '/api/pin', { contact: PB, n: n3, on: false }), bad = await Promise.all([pa.call('POST', '/api/pin', { contact: PB, n: n1 }), pa.call('POST', '/api/pin', { contact: PB, n: 99999, on: true }), pa.call('POST', '/api/pin', { contact: 'did:sigelo:zNobody', n: 1, on: true })]);
+  ok(un.status === 200 && un.body.pins.map((x) => x.text).join() === 'one' && bad.map((r) => r.status).join() === '400,404,404', 'Unpin leaves the other; on missing 400, an unknown message or chat 404');
+  // Pinned chats: General, then the topic; in state with when; archive refused while pinned? No: archiving unpins; pinning an archived one 409.
+  const c1 = await pa.call('POST', '/api/pin-chat', { contact: PB, on: true }), c2 = await pa.call('POST', '/api/pin-chat', { contact: PB, topic: trip, on: true });
+  const s1 = await contact(pa, PB);
+  ok(c1.status === 200 && c1.body.chat === PB && Number.isSafeInteger(c1.body.pinned) && c2.body.chat === `${PB}#${trip}` && s1.pinned === c1.body.pinned && s1.topics.find((t) => t.id === trip).pinned === c2.body.pinned && pa.wire.length === w0,
+    `POST /api/pin-chat: General and a topic pinned, their pinned in state; nothing sent (${JSON.stringify([c1.body, c2.body])})`);
+  await pa.call('POST', '/api/archive', { contact: PB, topic: trip, on: true });
+  const c3 = await pa.call('POST', '/api/pin-chat', { contact: PB, topic: trip, on: true }), s2 = await contact(pa, PB);
+  ok(s2.topics.find((t) => t.id === trip).pinned === null && s2.topics.find((t) => t.id === trip).archived === true && c3.status === 409 && c3.body.error.check === 'archived' && s2.pinned === c1.body.pinned,
+    'archiving a pinned chat unpins it; an archived chat cannot be pinned (409 archived); General stays pinned');
+  const c4 = await pa.call('POST', '/api/pin-chat', { contact: PB, on: false }), c5 = await pa.call('POST', '/api/pin-chat', { contact: PB });
+  ok(c4.status === 200 && c4.body.pinned === null && (await contact(pa, PB)).pinned === null && c5.status === 400, 'Unpin from the top: pinned null; on missing 400');
+  // Saved messages: its own state, pinned at first; a text, a reply in it and a forward into it kept here; nothing to any relay.
+  const sv0 = (await state(pa)).saved, wS = pa.wire.length, rS = pa.receipts.length, boxB = box[PB].length;
+  const t1 = await send(pa, PA, 'buy milk'), t2 = await pa.call('POST', '/api/send', { to: PA, text: 'and bread', re: t1.body.n }), t3 = await pa.call('POST', '/api/send', { to: PA, text: 'one', fwd: true });
+  const badS = await Promise.all([pa.call('POST', '/api/send', { to: PA, text: 'x', topic: trip }), pa.call('POST', '/api/send', { to: PA, text: '  ' }), pa.call('POST', '/api/send', { to: PA, statement: 'x' })]);
+  await dr();
+  const sm = (await pa.call('GET', `/api/messages?contact=${q(PA)}`)).body, sv1 = (await state(pa)).saved;
+  ok(sv0?.did === PA && Number.isSafeInteger(sv0.pinned) && sv0.count === 0 && t1.status === 200 && t1.body.did === PA && t1.body.kind === 'out' && t2.status === 200 && t3.status === 200
+    && sm.saved === true && sm.messages.map((m) => m.text).join() === 'buy milk,and bread,one' && sm.messages[1].re?.n === t1.body.n && sm.messages[2].fwd === true
+    && badS.map((r) => r.status).join() === '400,400,400' && sv1.count === 3 && sv1.last.text === 'one' && sv1.last.dir === 'out',
+    `Saved messages: state.saved {did: my own, pinned}; a text, a reply, a forward kept; a topic, an empty text, a statement 400 (${JSON.stringify(sv1)})`);
+  ok(pa.wire.length === wS && pa.receipts.length === rS && box[PB].length === boxB && box[PA].length === 0 && !(await state(pa)).groups.contacts.some((c) => c.did === PA),
+    `Saved messages: no envelope for a relay (the stand-in carrier sent ${pa.wire.length - wS}, receipts ${pa.receipts.length - rS}); no contact of my own DID`);
+  const sp = await pa.call('POST', '/api/pin', { contact: PA, n: t1.body.n, on: true }), spv = (await pa.call('GET', `/api/messages?contact=${q(PA)}&peek=1`)).body.pins;
+  const hits = (await pa.call('GET', `/api/search?q=milk`)).body.hits, one = (await pa.call('GET', `/api/search?q=bread&contact=${q(PA)}`)).body.hits;
+  const read = await pa.call('POST', '/api/read', { contact: PA }), arch = await pa.call('POST', '/api/archive', { contact: PA, on: true });
+  const unS = await pa.call('POST', '/api/pin-chat', { contact: PA, on: false }), sv2 = (await state(pa)).saved;
+  const delAll = await pa.call('POST', '/api/storage/delete', { contact: PA, n: [t3.body.n], where: 'everywhere' }), delHere = await pa.call('POST', '/api/storage/delete', { contact: PA, n: [t3.body.n], where: 'here' });
+  ok(sp.status === 200 && spv[0]?.text === 'buy milk' && hits.some((x) => x.chat === PA && x.name === 'Saved messages') && one.length === 1 && read.status === 200 && arch.status === 404
+    && unS.status === 200 && sv2.pinned === null && delAll.status === 409 && delAll.body.error.check === 'saved' && delHere.status === 200 && pa.wire.length === wS,
+    `Saved messages: a pin, search (all chats and this one), read is nothing, never archived (404), unpinned from the top, Delete for both refused, here deleted; still nothing sent (${JSON.stringify([arch.status, delAll.body])})`);
+  // Its pin record: under my own DID (sync.mjs project self), the other kinds as the records carry them.
+  const proj = SY.project({ contacts: [{ did: PB, name: 'pb', tier: 'friend' }], data: pa.page.data, self: PA });
+  ok(proj.get(`pins/${PB}`)?.msgs.length === 1 && proj.get(`pins/${PB}/${trip}`)?.msgs.length === 1 && proj.get(`pins/${PA}`)?.msgs.length === 1 && !proj.has(`pin/${PB}`) && !proj.has(`pin/${PA}`)
+    && !SY.project({ contacts: [], data: pa.page.data }).has(`pins/${PA}`),
+    `project: pins/<DID>[/<topic>] and pins/<own DID> (with self) as records; unpinned chats none (${[...proj.keys()].filter((k) => k.startsWith('pin')).join(' ')})`);
 }
 
 for (const f of fails) console.log('FAIL ' + f);

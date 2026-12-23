@@ -17,8 +17,12 @@
 #      It does not stop a stolen deploy key from shipping its own code; it records what ran, in a
 #      log the deploy user cannot rewrite;
 #   3. checks the release's deploy/nginx.conf against the allowlist below, installs it as
-#      /etc/nginx/conf.d/sigelo-relay.conf and runs nginx -t; a config that fails either leaves
-#      everything as it was;
+#      /etc/nginx/conf.d/sigelo-relay.conf, and its deploy/nginx-stream.conf (port 443 shared by TLS
+#      server name, nginx's main context) against the stream allowlist as
+#      /etc/nginx/sigelo-relay-stream.conf, then runs nginx -t; a config that fails either leaves
+#      everything as it was. A release without nginx-stream.conf (one from before it, on a rollback)
+#      gets that file empty. The stream file is installed only while /etc/nginx/nginx.conf includes
+#      it and no other nginx file listens on port 443 itself (README.md "TURN over TLS on 443");
 #   4. swaps app.new in, restarts sigelo-relay and waits for its ports (8791 for nginx, 8883 for
 #      MQTT over TLS); once it is up the old code is kept as app.prev; if it does not come up, the
 #      old code and its nginx config go back and the relay is restarted on them;
@@ -30,6 +34,7 @@
 #   sigelo-relay-apply --rollback   swap app and app.prev back (its nginx config with it), restart
 #   sigelo-relay-apply --check FILE only the allowlist over FILE (refused as root; deploy.sh runs
 #                                   it on deploy/nginx.conf before uploading)
+#   sigelo-relay-apply --check-stream FILE  the same, the stream allowlist (deploy/nginx-stream.conf)
 #   sigelo-relay-apply --self-test  the allowlist refuses each hostile line of its list (no root)
 #
 # An install and a rollback hold $DST/apply.lock (flock) from start to end: a second run while one
@@ -44,7 +49,12 @@
 # string is fixed here too (LOGFMT: no full address, no query string; the maps it reads are the
 # deploy gate's, relay/site/build.mjs), the stats password file, the sigelo.ai certificate, the
 # relay's loopback upstream (http://127.0.0.1:8791), the one proxy header X-Real-IP $remote_addr,
-# ports 80 and 443. The check reads the root-owned copy in
+# ports 80 and 443, or 127.0.0.1:8443 with ssl and proxy_protocol (behind the stream), the client's
+# address from proxy_protocol believed from 127.0.0.1 and ::1 only. The stream file may hold one
+# stream block: the map of $ssl_preread_server_name to exactly 127.0.0.1:8443 (default) and
+# 127.0.0.1:5350 (turn.sigelo.ai), a front server on 443 and [::]:443 with ssl_preread and
+# proxy_protocol on, passing to that map, and an inner server on 127.0.0.1:5350 (proxy_protocol) to
+# coturn's 127.0.0.1:5349, proxy_protocol off. The check reads the root-owned copy in
 # /opt/sigelo-relay/app, the file that is installed. What a stolen deploy key can still do: run its
 # own code as sigelo-relay and change the site's content, headers and redirects. The filter is the
 # one site/deploy/sigelo-nginx-apply uses for sigelo.io, reviewed by us, no outside review yet.
@@ -64,6 +74,8 @@ DEPLOY_USER=sigelo
 DST=/opt/sigelo-relay
 WEB=/var/www/sigelo.ai/dist
 CONF=/etc/nginx/conf.d/sigelo-relay.conf
+SCONF=/etc/nginx/sigelo-relay-stream.conf
+MAINCONF=/etc/nginx/nginx.conf
 UNIT=sigelo-relay.service
 # The one access log format nginx.conf may define (site/deploy/nginx.conf's, sigelo.io): the
 # address cut to /24 or /48, the path without its query, the referrer's host.
@@ -72,14 +84,8 @@ LOGFMT='$sigelo_net - - [$time_local] "$request_method $sigelo_path $server_prot
 say() { echo "[sigelo-relay-apply] $*"; }
 die() { echo "[sigelo-relay-apply] $*" >&2; exit 1; }
 
-check_conf() { # $1 = file; prints every offending line, returns 1 if any
-  # The tokenizer follows nginx's own (ngx_conf_read_token): a quote opens a string only at the
-  # start of a token and must be followed by a space, ; or {; a backslash escapes the next byte;
-  # # starts a comment only at the start of a token. Whatever it cannot place is refused: quotes
-  # inside a token, text after the terminator, strings spanning lines, and `${`: nginx keeps a {
-  # that follows an unescaped $ inside the token, so its statement would go on where this reader
-  # sees a block open.
-  awk -v logfmt="$LOGFMT" '
+# The tokenizer both allowlists share (awk functions): bad(msg) and tokenize(line) → tok[1..ntok], term.
+TOK='
     function bad(msg) { printf "  line %d: %s: %s\n", NR, msg, raw; err = 1; return 0 }
     function tokenize(l,    i, j, c, q, L) {   # fills tok[1..ntok] and term; 0 if malformed
       ntok = 0; term = ""; L = length(l); i = 1
@@ -112,6 +118,17 @@ check_conf() { # $1 = file; prints every offending line, returns 1 if any
       if (term == "") return bad("statement does not end on its line with ; or {")
       return 1
     }
+'
+
+check_conf() { # $1 = file; prints every offending line, returns 1 if any
+  # The tokenizer follows nginx's own (ngx_conf_read_token): a quote opens a string only at the
+  # start of a token and must be followed by a space, ; or {; a backslash escapes the next byte;
+  # # starts a comment only at the start of a token. Whatever it cannot place is refused: quotes
+  # inside a token, text after the terminator, strings spanning lines, and `${`: nginx keeps a {
+  # that follows an unescaped $ inside the token, so its statement would go on where this reader
+  # sees a block open.
+  awk -v logfmt="$LOGFMT" '
+'"$TOK"'
     BEGIN {
       n = split("map limit_req_zone server listen server_name server_tokens return access_log " \
         "error_log ssl_certificate ssl_certificate_key ssl_protocols ssl_ciphers " \
@@ -120,7 +137,7 @@ check_conf() { # $1 = file; prints every offending line, returns 1 if any
         "charset_types gzip gzip_vary gzip_min_length gzip_types add_header location if rewrite " \
         "try_files error_page internal limit_req limit_req_status client_max_body_size proxy_pass " \
         "proxy_set_header proxy_http_version proxy_buffering proxy_read_timeout proxy_send_timeout " \
-        "log_format auth_basic auth_basic_user_file", a, " ")
+        "log_format auth_basic auth_basic_user_file set_real_ip_from real_ip_header", a, " ")
       for (i = 1; i <= n; i++) allowed[a[i]] = 1
       depth = 0; block = ""; blockdepth = 0
     }
@@ -174,8 +191,16 @@ check_conf() { # $1 = file; prints every offending line, returns 1 if any
       if (d == "listen") {
         ok = (ntok >= 2 && tok[2] ~ /^(\[::\]:)?(80|443)$/)
         for (i = 3; i <= ntok; i++) if (tok[i] != "ssl" && tok[i] != "http2" && tok[i] != "default_server") ok = 0
-        if (!ok) bad("listen must be [[::]:]80|443 [ssl] [http2] [default_server]")
+        # behind the stream on 443 (nginx-stream.conf): loopback, TLS, the PROXY protocol header
+        if (ntok >= 2 && tok[2] == "127.0.0.1:8443") {
+          ok = 1; s = 0; pp = 0
+          for (i = 3; i <= ntok; i++) { if (tok[i] == "ssl") s = 1; else if (tok[i] == "proxy_protocol") pp = 1; else if (tok[i] != "http2" && tok[i] != "default_server") ok = 0 }
+          if (!s || !pp) ok = 0
+        }
+        if (!ok) bad("listen must be [[::]:]80|443 [ssl] [http2] [default_server], or 127.0.0.1:8443 ssl [http2] proxy_protocol [default_server]")
       }
+      if (d == "set_real_ip_from" && v != "127.0.0.1" && v != "::1") bad("set_real_ip_from must be 127.0.0.1 or ::1 (the stream on this host, nothing else)")
+      if (d == "real_ip_header" && v != "proxy_protocol") bad("real_ip_header must be proxy_protocol")
       if (d == "error_page") {
         ok = (ntok >= 3 && tok[ntok] ~ /^\/[A-Za-z0-9_.-]+$/)
         for (i = 2; i < ntok; i++) if (tok[i] !~ /^[45][0-9][0-9]$/) ok = 0
@@ -189,6 +214,66 @@ check_conf() { # $1 = file; prints every offending line, returns 1 if any
       if (d == "ssl_session_cache" && !(ntok == 2 && v ~ /^shared:[a-z_]+:[0-9]+m$/)) bad("ssl_session_cache must be shared:<name>:<n>m")
     }
     END { if (depth != 0) { printf "  unbalanced braces at end of file (depth %d)\n", depth; err = 1 } exit err }
+  ' "$1"
+}
+
+check_stream() { # $1 = file (deploy/nginx-stream.conf); prints every offending line, returns 1 if any
+  awk "$TOK"'
+    function endserver() {
+      if (pass == "$sigelo_upstream") {
+        if (nl == 0 || other) bad("the front server listens on 443 and [::]:443 only, no option")
+        if (preread != "on") bad("the front server needs ssl_preread on")
+        if (pp != "on") bad("the front server needs proxy_protocol on (8443 takes the client address from it)")
+      } else if (pass == "127.0.0.1:5349") {
+        if (nl != 1 || !inner || other) bad("the inner server listens on 127.0.0.1:5350 proxy_protocol only")
+        if (preread == "on") bad("the inner server reads no server name")
+        if (pp == "on") bad("the inner server sends no PROXY header (coturn reads none)")
+      } else bad("a stream server must proxy_pass $sigelo_upstream or 127.0.0.1:5349")
+    }
+    BEGIN { depth = 0; streams = 0; inmap = 0; inserver = 0 }
+    {
+      raw = $0; line = $0
+      sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
+      if (line == "" || line ~ /^#/) next
+      if (!tokenize(line)) next
+      if (term == "}") {
+        if (ntok != 0) { bad("} must be alone on its line"); next }
+        if (depth == 0) { bad("unbalanced }"); next }
+        if (inserver && depth == 2) { endserver(); inserver = 0 }
+        if (inmap && depth == 2) inmap = 0
+        depth--; next
+      }
+      if (ntok == 0) { bad("empty statement"); next }
+      k = tok[1]
+      if (inmap) {
+        if (term != ";" || ntok != 2) { bad("map entry is not key value;"); next }
+        if (!((tok[1] == "default" && tok[2] == "127.0.0.1:8443") || (tok[1] == "turn.sigelo.ai" && tok[2] == "127.0.0.1:5350"))) bad("map entries: default 127.0.0.1:8443 and turn.sigelo.ai 127.0.0.1:5350 only")
+        next
+      }
+      if (term == "{") {
+        depth++
+        if (depth == 1 && ntok == 1 && k == "stream") { if (++streams > 1) bad("one stream block"); next }
+        if (depth == 2 && ntok == 1 && k == "server") { inserver = 1; pass = ""; preread = ""; pp = ""; nl = 0; inner = 0; other = 0; next }
+        if (depth == 2 && ntok == 3 && k == "map" && tok[2] == "$ssl_preread_server_name" && tok[3] == "$sigelo_upstream") { inmap = 1; next }
+        bad("block not allowed here (stream { map $ssl_preread_server_name $sigelo_upstream { } server { } } only)"); next
+      }
+      if (!inserver || depth != 2) { bad("directive outside a stream server: " k); next }
+      v = (ntok == 2) ? tok[2] : ""
+      if (k == "listen") {
+        nl++
+        if (ntok == 2 && (v == "443" || v == "[::]:443")) next
+        if (ntok == 3 && tok[2] == "127.0.0.1:5350" && tok[3] == "proxy_protocol") { inner = 1; next }
+        other = 1; bad("listen must be 443, [::]:443 or 127.0.0.1:5350 proxy_protocol"); next
+      }
+      if (k == "ssl_preread") { if (v != "on" && v != "off") bad("ssl_preread on|off"); preread = v; next }
+      if (k == "proxy_protocol") { if (v != "on" && v != "off") bad("proxy_protocol on|off"); pp = v; next }
+      if (k == "proxy_pass") { if (v != "$sigelo_upstream" && v != "127.0.0.1:5349") bad("proxy_pass must be $sigelo_upstream or 127.0.0.1:5349 (coturn TLS)"); if (pass != "") bad("one proxy_pass per server"); pass = v; next }
+      if (k == "proxy_timeout" || k == "proxy_connect_timeout") { if (v !~ /^[0-9]{1,3}s$/) bad(k " must be 1-999 seconds, as Ns"); next }
+      if (k == "access_log") { if (!(ntok == 2 && v == "off")) bad("access_log must be off (the stream logs nothing)"); next }
+      if (k == "error_log") { if (!(ntok == 3 && tok[2] == "/var/log/nginx/sigelo/error.log" && tok[3] ~ /^(crit|alert|emerg)$/)) bad("error_log must be /var/log/nginx/sigelo/error.log crit|alert|emerg"); next }
+      bad("directive not allowed in a stream server: " k)
+    }
+    END { if (depth != 0) { printf "  unbalanced braces at end of file (depth %d)\n", depth; err = 1 } if (streams != 1) { print "  no stream block"; err = 1 } exit err }
   ' "$1"
 }
 
@@ -253,21 +338,87 @@ map $uri $x {\n        inc\lude /etc/shadow;\n    }
 map $uri ${\n        $a 1;\n    }
 types {\n        include /etc/shadow;\n    }
 error_page 404 =200 /etc/shadow;
+set_real_ip_from 0.0.0.0/0;
+set_real_ip_from 192.0.2.1;
+set_real_ip_from 127.0.0.0/8;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+listen 127.0.0.1:8443 ssl;
+listen 127.0.0.1:8443 proxy_protocol;
+listen 0.0.0.0:8443 ssl proxy_protocol;
+listen [::]:8443 ssl proxy_protocol;
+listen 127.0.0.1:8443 ssl proxy_protocol reuseport;
+stream {\n    }
 BAD
+  # The stream file: the minimal one (nginx-stream.conf's shape) allowed; each change below refused.
+  # A line: "front|<line>", "inner|<line>", "map|<line>" or "top|<line>" adds it there; "-front|<text>"
+  # drops the front server's line with that text.
+  sok() {  # $1 = where, $2 = line → the stream config on stdout
+    w=$1 l=$2
+    printf 'stream {\n'
+    [ "$w" != top ] || printf '%s\n' "$l"
+    printf '    map $ssl_preread_server_name $sigelo_upstream {\n        default 127.0.0.1:8443;\n        turn.sigelo.ai 127.0.0.1:5350;\n'
+    [ "$w" != map ] || printf '        %s\n' "$l"
+    printf '    }\n    server {\n'
+    for x in 'listen 443;' 'listen [::]:443;' 'ssl_preread on;' 'proxy_protocol on;' 'proxy_timeout 900s;' 'proxy_pass $sigelo_upstream;' 'access_log off;' 'error_log /var/log/nginx/sigelo/error.log crit;'; do
+      [ "$w" = -front ] && [ "$x" = "$l" ] && continue
+      printf '        %s\n' "$x"
+    done
+    [ "$w" != front ] || printf '        %s\n' "$l"
+    printf '    }\n    server {\n        listen 127.0.0.1:5350 proxy_protocol;\n        proxy_timeout 900s;\n        proxy_pass 127.0.0.1:5349;\n'
+    [ "$w" != inner ] || printf '        %s\n' "$l"
+    printf '    }\n}\n'
+  }
+  sok none '' > "$t/sok.conf"
+  check_stream "$t/sok.conf" > "$t/out" || { cat "$t/out"; echo "FAIL the minimal stream config is refused"; f=1; }
+  [ ! -f "$(dirname "$0")/nginx-stream.conf" ] || check_stream "$(dirname "$0")/nginx-stream.conf" > "$t/out" || { cat "$t/out"; echo "FAIL nginx-stream.conf beside this script is refused"; f=1; }
+  check_stream "$t/ok.conf" > /dev/null 2>&1 && { echo "FAIL the stream allowlist takes an http server"; f=1; }
+  m=0
+  while IFS='|' read -r w l; do
+    m=$((m + 1))
+    sok "$w" "$l" | sed 's/\\n/\n/g' > "$t/sbad.conf"
+    if check_stream "$t/sbad.conf" > /dev/null; then echo "FAIL stream allowed: $w|$l"; f=1; fi
+  done <<'SBAD'
+front|proxy_pass 192.0.2.1:443;
+front|proxy_pass 127.0.0.1:22;
+inner|proxy_pass unix:/run/systemd/private;
+front|listen 8443;
+front|listen 22;
+front|listen 443 reuseport;
+inner|listen 127.0.0.1:5351 proxy_protocol;
+top|server {\n        listen 2222;\n        proxy_pass 127.0.0.1:22;\n    }
+map|evil.example 192.0.2.1:443;
+map|turn.sigelo.ai 127.0.0.1:22;
+map|default 127.0.0.1:8791;
+map|include /etc/shadow;
+top|map $remote_addr $sigelo_upstream {\n    }
+front|proxy_protocol off;
+-front|proxy_protocol on;
+-front|ssl_preread on;
+inner|proxy_protocol on;
+front|include /etc/shadow;
+front|access_log /etc/cron.d/x;
+front|error_log /etc/cron.d/x crit;
+front|ssl_certificate /etc/shadow;
+top|load_module /usr/lib/nginx/modules/x.so;
+front|resolver 192.0.2.1;
+front|proxy_bind 192.0.2.1;
+SBAD
   [ "$f" = 0 ] || die "self-test FAILED (above)"
-  say "self-test: the minimal config allowed, $n hostile configs refused"
+  say "self-test: the minimal config allowed, $n hostile configs refused; the minimal stream config allowed, $m hostile stream configs refused"
 }
 
 case $# in
   0) action=apply ;;
-  1) case $1 in --rollback) action=rollback ;; --self-test) self_test; exit 0 ;; *) die "takes no argument but --rollback (or --check FILE, --self-test)" ;; esac ;;
-  2) [ "$1" = --check ] || die "takes no argument but --rollback (or --check FILE, --self-test)"
+  1) case $1 in --rollback) action=rollback ;; --self-test) self_test; exit 0 ;; *) die "takes no argument but --rollback (or --check FILE, --check-stream FILE, --self-test)" ;; esac ;;
+  2) case $1 in --check | --check-stream) ;; *) die "takes no argument but --rollback (or --check FILE, --check-stream FILE, --self-test)" ;; esac
      # Its error lines repeat the file: as root that prints a file only root may read. The sudo rule
      # allows no --check; this holds should a wider rule ever allow it.
-     [ "$(id -u)" != 0 ] || die "--check runs without root: as root it would print the lines of any file named"
-     check_conf "$2" || die "$2 fails the allowlist (lines above)"
-     say "$2 passes the allowlist"; exit 0 ;;
-  *) die "takes no argument but --rollback (or --check FILE, --self-test)" ;;
+     [ "$(id -u)" != 0 ] || die "$1 runs without root: as root it would print the lines of any file named"
+     if [ "$1" = --check ]; then check_conf "$2" || die "$2 fails the allowlist (lines above)"; say "$2 passes the allowlist"
+     else check_stream "$2" || die "$2 fails the stream allowlist (lines above)"; say "$2 passes the stream allowlist"; fi
+     exit 0 ;;
+  *) die "takes no argument but --rollback (or --check FILE, --check-stream FILE, --self-test)" ;;
 esac
 [ "$(id -u)" = 0 ] || die "run as root (sudo -n $0)"
 [ -f /etc/sigelo-relay.env ] || die "/etc/sigelo-relay.env missing: run site/deploy/server-setup.sh --relay first"
@@ -294,16 +445,43 @@ up() {
   return 1
 }
 
-# nginx.conf of the code now in $DST/app (root-owned) → allowlist → $CONF, then nginx -t. On
-# failure the file it replaced goes back and the function fails.
+# nginx.conf of the code now in $DST/app (root-owned) → allowlist → $CONF, and its nginx-stream.conf
+# → stream allowlist → $SCONF (a release without one: $SCONF empty), then nginx -t. On failure the
+# files they replaced go back and the function fails.
+# The stream takes port 443 from the http servers: only while nginx.conf includes $SCONF (else nginx
+# -t passes and nothing listens on 443) and no other nginx file listens on 443 itself (else the
+# reload cannot bind it). On a release without the stream, a file still listening on 127.0.0.1:8443
+# (sigelo-push.conf) is named: it needs its old copy back.
+listens_443() {  # the other nginx files that listen on port 443 of a public address
+  for f in /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
+    [ -f "$f" ] && [ "$f" != "$CONF" ] || continue
+    if grep -Eq '^[[:space:]]*listen[[:space:]]+(\[::\]:|\*:|0\.0\.0\.0:)?443([[:space:];]|$)' "$f"; then echo "$f"; fi
+  done
+}
 install_conf() {
   [ -f "$DST/app/deploy/nginx.conf" ] || { echo "[sigelo-relay-apply] $DST/app/deploy/nginx.conf missing" >&2; return 1; }
   check_conf "$DST/app/deploy/nginx.conf" >&2 || { echo "[sigelo-relay-apply] $DST/app/deploy/nginx.conf fails the allowlist (lines above): the previous config is kept" >&2; return 1; }
+  stream=$DST/app/deploy/nginx-stream.conf
+  if [ -f "$stream" ]; then
+    check_stream "$stream" >&2 || { echo "[sigelo-relay-apply] $stream fails the stream allowlist (lines above): the previous config is kept" >&2; return 1; }
+    grep -Eq "^[[:space:]]*include[[:space:]]+$SCONF;" "$MAINCONF" || { echo "[sigelo-relay-apply] $MAINCONF does not include $SCONF (README.md \"TURN over TLS on 443\"): the previous config is kept" >&2; return 1; }
+    others=$(listens_443)
+    [ -z "$others" ] || { echo "[sigelo-relay-apply] these still listen on port 443 themselves, which the stream now holds: $others (install the release's copy, e.g. deploy/ntfy/nginx-push.conf, then deploy again): the previous config is kept" >&2; return 1; }
+  else
+    stream=""
+    for f in /etc/nginx/conf.d/*.conf; do
+      [ -f "$f" ] && [ "$f" != "$CONF" ] && grep -q '127\.0\.0\.1:8443' "$f" && echo "[sigelo-relay-apply] $f listens behind the stream (127.0.0.1:8443), which this release has not: put its earlier copy back" >&2
+    done
+  fi
   if [ -f "$CONF" ]; then cp -p "$CONF" "$CONF.was"; fi
+  if [ -f "$SCONF" ]; then cp -p "$SCONF" "$SCONF.was"; fi
   install -m 0644 -o root -g root "$DST/app/deploy/nginx.conf" "$CONF"
-  if nginx -t 2>&1; then rm -f "$CONF.was"; return 0; fi
+  if [ -n "$stream" ]; then install -m 0644 -o root -g root "$stream" "$SCONF"
+  elif [ -f "$SCONF" ] || grep -Eq "^[[:space:]]*include[[:space:]]+$SCONF;" "$MAINCONF"; then printf '# no stream in this release\n' > "$SCONF"; chmod 0644 "$SCONF"; fi
+  if nginx -t 2>&1; then rm -f "$CONF.was" "$SCONF.was"; return 0; fi
   if [ -f "$CONF.was" ]; then mv "$CONF.was" "$CONF"; else rm -f "$CONF"; fi
-  echo "[sigelo-relay-apply] nginx -t refused $DST/app/deploy/nginx.conf: the previous config is kept" >&2
+  if [ -f "$SCONF.was" ]; then mv "$SCONF.was" "$SCONF"; fi
+  echo "[sigelo-relay-apply] nginx -t refused $DST/app/deploy/nginx.conf or nginx-stream.conf: the previous config is kept" >&2
   return 1
 }
 

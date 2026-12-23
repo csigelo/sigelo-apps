@@ -134,7 +134,7 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
   function projection(l, st) {
     const c = car(), groupsNow = [];
     for (const g of groups) { try { groupsNow.push(...g.mod.list({ carrier: c, file: g.file }).map((x) => ({ ...x, v: g.v }))); } catch {} }
-    const k = rosterNow(), proj = SY.project({ contacts: c.contacts().contacts, data: page().data, roster: k?.workers ?? {}, j: k?.keeper ?? null, groups: groupsNow, skip: l?.devices.map((d) => d.did) ?? [] });
+    const k = rosterNow(), proj = SY.project({ contacts: c.contacts().contacts, data: page().data, roster: k?.workers ?? {}, j: k?.keeper ?? null, groups: groupsNow, skip: l?.devices.map((d) => d.did) ?? [], self: operator() });
     // The roster not opened since the start: the agent records stand as they are (never deleted for want of it).
     if (!k) for (const [key, r] of Object.entries(st.records)) if (key.startsWith('agent/') && r.del !== true && r.val) proj.set(key, r.val);
     return proj;
@@ -219,6 +219,13 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
       try { m = readSend(x); } catch (e) {
         if (typeof x.rid === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(x.rid)) await answer(d, x.rid, 'refused', { check: e.check ?? 'send_message' });
         throw e;
+      }
+      // Saved messages (the chat with yourself, page.mjs savedFrom): kept here and mirrored to every standby, never sent.
+      if (m.to === operator() && typeof page().savedFrom === 'function') {
+        const r = m.topic === undefined ? page().savedFrom({ rid: m.rid, content: m.content, label: m.label ?? '', via: d.name }) : { status: 'refused', check: 'topic' };
+        await answer(d, m.rid, r.status, { ...(r.id !== undefined && { id: r.id }), ...(r.check !== undefined && { check: r.check }) });
+        said(`a Saved message kept for ${d.name} (${r.status})`);
+        return;
       }
       const devices = new Set(l.devices.map((e) => e.did)), ct = car().contacts().contacts.find((y) => !y.revoked && y.did === m.to && !devices.has(y.did));
       if (!ct) { await answer(d, m.rid, 'refused', { check: 'not_contact' }); fail(409, 'not_contact', `${d.name} sends to ${m.to}, not a contact of yours`); }

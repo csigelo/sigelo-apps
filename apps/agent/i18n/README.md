@@ -35,5 +35,5 @@ A key added later shows in English and makes the file stale (a note); translate 
 
 ## Refused
 
-A `{name}` changed, a plural form missing, a kept word dropped, straight quotes, over 320 KB (80 KB gzipped); in `LANGS`:
+A `{name}` changed, a plural form missing, a kept word dropped, straight quotes, over 352 KB (108 KB gzipped); in `LANGS`:
 a key missing, stale, review flags left, not reviewed.

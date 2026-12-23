@@ -22,7 +22,9 @@ import * as door from './sigelo-agent-pass.ts';
 import * as service from './sigelo-agent-service.ts';
 import * as host from './sigelo-agent-host.ts';
 import * as kin from './sigelo-agent-kin.ts';
+import * as task from './sigelo-agent-task.ts';
 import * as market from './sigelo-agent-market.ts';
+import * as hq from './sigelo-agent-hostqueue.ts';
 
 // The first thing --help shows (models invented verbs from the rest of it).
 export const GIVEN = `You were given a code?
@@ -37,6 +39,7 @@ const USAGE = `sigelo-agent — a portable sigelo/0 identity for an AI agent, an
 ${GIVEN}
 
   --version                              print the version
+  help hosted                            the guide for an agent under sigelo-agent host (HOSTED-AGENT.md)
 
   init --recovery <z…> | --no-recovery   create the identity (once, on first run); refused over one here
        [--passphrase-file <f>]           the key sealed under a passphrase (KEYCHAIN.md)
@@ -99,7 +102,7 @@ it passes (never for init or adopt, never from a process it started: identity_in
 This process never holds a Monero spend key: wallet-set refuses one.`;
 
 // Every verb, for "did you mean" (the contact verbs, those dispatched above, and this file's own).
-const ALL_VERBS = [...contact.VERBS, 'ui', 'market', 'enrol', 'keeper', 'watch', 'host', 'sdk', 'device', 'group', 'transfer', 'control', 'service', 'init', 'adopt', 'whoami', 'kin', 'keys', 'seal', 'unseal',
+const ALL_VERBS = [...contact.VERBS, 'ui', 'market', 'enrol', 'keeper', 'watch', 'host', 'sdk', 'device', 'group', 'task', 'transfer', 'control', 'service', 'init', 'adopt', 'whoami', 'kin', 'keys', 'seal', 'unseal',
   'sign-challenge', 'attest', 'sign-http', 'pass', 'add-issuer', 'add-attestation', 'forget-issuer', 'bundle', 'rotate', 'wallet-set', 'bind', 'receive', 'invoice', 'verify-invoice', 'pair'];
 /** The verb nearest `x`: edit distance at most 2 and half its length (or a prefix of 3+), else null. */
 function nearest(x: string): string | null {
@@ -129,7 +132,7 @@ function linesOf(block: string, v: string): string | null {
 }
 // The verbs with a usage block of their own (a file each); the rest take their lines from the blocks below.
 const BLOCKS: Record<string, () => string> = { enrol: () => enrol.USAGE, keeper: () => enrol.USAGE, device: () => device.USAGE, group: () => group.USAGE, transfer: () => transfer.USAGE, market: () => market.USAGE,
-  watch: () => watch.USAGE, service: () => service.USAGE, host: () => host.USAGE, sdk: () => host.SDK_USAGE, control: () => control.CONTROL_USAGE, keys: () => keys.USAGE };
+  watch: () => watch.USAGE, task: () => task.USAGE, service: () => service.USAGE, host: () => host.USAGE, sdk: () => host.SDK_USAGE, control: () => control.CONTROL_USAGE, keys: () => keys.USAGE };
 /** `<verb> --help`: its usage block, or null for a word that is not a verb. */
 export function usageOf(v: string): string | null {
   if (BLOCKS[v]) return BLOCKS[v]();
@@ -188,11 +191,27 @@ if (cmd !== undefined && !cmd.startsWith('-') && rest.some((a) => a === '--help'
 // Codes given to the wrong verb, said in one line before anything runs (models gave codes to the verb they guessed).
 {
   // The shape of apps/contact/short.mjs isEnrolCode, here before the contact library loads.
-  const isEnrolCode = (t: string): boolean => /^\s*ENROL[\s\-\u2010-\u2015\u2212]*[0-9A-Za-z]/i.test(t);
-  const code = rest.find((a) => !a.startsWith('--')), all = rest.filter((a) => !a.startsWith('--')).join(' ');
-  if (cmd === 'accept' && code !== undefined && (isEnrolCode(code) || /^\s*ENROL\s+[0-9A-Za-z]{4}/i.test(all))) { console.error('sigelo-agent: that is an enrol code: run init --enrol CODE (sigelo-agent init --enrol ' + code + ' --wait 60), on a machine with no identity yet; nothing was fetched'); process.exit(2); }
+  // Folded as short.mjs enrolText folds it: format characters out, NFKC, a link before it dropped, ENROLL read as ENROL.
+  const fold = (t: string): string => t.replace(/\p{Cf}/gu, '').normalize('NFKC').replace(/^\s*[a-z][a-z0-9+.-]*:\/\/\S*(?=ENROL)/i, '').replace(/^(\s*)ENROLL(?=[\s\-\u2010-\u2015\u2212]*[0-9A-Za-z])/i, '$1ENROL');
+  const isEnrolCode = (t: string): boolean => /^\s*ENROL[\s\-\u2010-\u2015\u2212]*[0-9A-Za-z]/i.test(fold(t));
+  const code = rest.find((a) => !a.startsWith('--'));
+  // accept: any argument but a flag's value (accept --name boss ENROL-K7F3-Q9ZP), in pieces too (ENROL K7F3 Q9ZP). No pairing code
+  // holds ENROL (the short codes' alphabet has no O or L; a long code is lowercase).
+  const VALUED = new Set(['--name', '--relay', '--tier', '--wait', '--words', '--identity', '--kind']);
+  const pos = cmd === 'accept' ? rest.filter((a, i) => !a.startsWith('--') && !(i > 0 && VALUED.has(rest[i - 1]!))) : [];
+  const enrolShape = (t: string): boolean => /^\s*ENROL[\s\-\u2010-\u2015\u2212]*[0-9A-Za-z]{4}[\s\-\u2010-\u2015\u2212]*[0-9A-Za-z]{4}/i.test(fold(t));
+  const enrolAt = pos.findIndex((_, i) => enrolShape(pos.slice(i).join('')));
+  if (enrolAt >= 0) { const at = fold(pos.slice(enrolAt).join(' ')); console.error(`sigelo-agent: that is an enrol code: run init --enrol CODE (sigelo-agent init --enrol ${/^\S+$/.test(at) ? at : JSON.stringify(at)} --wait 60), on the machine to enrol, with no identity yet; nothing was fetched`); process.exit(2); }
   if (cmd === 'invite' && (rest.includes('--code') || (code !== undefined && isEnrolCode(code)))) { console.error('sigelo-agent: invite makes YOUR code for a contact; a code you were given goes to accept CODE (a pairing code) or init --enrol CODE (an enrol code, ENROL-…)'); process.exit(2); }
   if (cmd === 'contacts' && rest[0] === 'accept') { console.error('sigelo-agent: "contacts" lists your contacts; to answer a code: sigelo-agent accept CODE'); process.exit(2); }
+}
+// help hosted: the guide for an agent under sigelo-agent host (HOSTED-AGENT.md), on stdout.
+if (cmd === 'help' && rest[0] === 'hosted') { const g = hq.hostedGuide(); if (g === null) { note('help hosted: HOSTED-AGENT.md is missing from this install'); process.exit(1); } process.stdout.write(g); process.exit(0); }
+// A hosted agent's own command (sigelo-agent-hostqueue.ts): no identity in its session, the host's queue given: a queueable verb
+// goes to the host, which runs it as the hosted identity; every other verb runs as before (and finds no identity).
+if (cmd !== undefined && process.env[hq.QUEUE_ENV] && !process.env['SIGELO_IDENTITY']) {
+  const q = hq.queueOf(cmd, rest);
+  if (q !== null) await contact.exit(await hq.askHost(process.env[hq.QUEUE_ENV]!, cmd, rest, q));
 }
 // The contact verbs live apart from the identity core (INTEGRATION.md) and need nothing below.
 // contact.exit never resolves: it exits once stdout has drained.
@@ -206,6 +225,7 @@ if (cmd === 'host') await contact.exit(await host.main(rest));
 if (cmd === 'sdk') await contact.exit(await host.sdkMain(rest));
 if (cmd === 'device') await contact.exit(await device.main(rest));
 if (cmd === 'group') await contact.exit(await group.main(rest));
+if (cmd === 'task') await contact.exit(await task.main(rest));
 if (cmd === 'transfer') await contact.exit(await transfer.main(rest));
 if (cmd === 'market') await contact.exit(await market.main(rest));
 if (cmd === 'control') await contact.exit(await control.controlMain(rest));

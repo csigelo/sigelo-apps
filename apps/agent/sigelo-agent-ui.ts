@@ -145,6 +145,8 @@ const STATIC: Record<string, [string, string]> = {
   '/': ['ui.html', 'text/html'], '/ui.html': ['ui.html', 'text/html'], '/ui.js': ['ui.js', 'text/javascript'], '/ui.css': ['ui.css', 'text/css'],
   // The photo editor of the compose screen (ui.js imports it beside itself at the first Edit).
   '/ui-photo.mjs': ['ui-photo.mjs', 'text/javascript'],
+  // Every emoji with its name (ui.js imports it beside itself at the first open of an emoji picker).
+  '/ui-emoji.mjs': ['ui-emoji.mjs', 'text/javascript'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/sw.js': ['sw.js', 'text/javascript'], '/icon.svg': ['icon.svg', 'image/svg+xml'],
   '/icon-maskable.svg': ['icon-maskable.svg', 'image/svg+xml'],
   '/shim-zlib.mjs': ['shim-zlib.mjs', 'text/javascript'], '/shim-kdf.mjs': ['shim-kdf.mjs', 'text/javascript'],
@@ -269,7 +271,7 @@ interface PageLib {
     carrier: unknown; routes: Record<string, Route>; dispatch(method: string, url: URL, b: Record<string, unknown>): Promise<[number, unknown]>;
     start(): Promise<void>; halt(): Promise<void>; serial<T>(f: () => Promise<T>): Promise<T>; data: unknown; saveData(): void;
     live: { online: Set<string>; seatGone: string | null }; seen(did: string): number | null; setDevices(d: DevicePage): void; onChange(f: () => void): () => void;
-    applyBack(wb: unknown): void; fileLines(lines: Record<string, unknown>[]): void;
+    applyBack(wb: unknown): void; fileLines(lines: Record<string, unknown>[]): void; savedFrom(x: { rid: string; content: string; label: string; via: string }): { status: string; id?: string; check?: string };
   };
 }
 const refuse = (status: number, check: string, message: string): never => { throw Object.assign(new Error(message), { check, status }); };
@@ -441,7 +443,7 @@ export async function startUi(o: UiOptions): Promise<Ui> {
         const msgs = (page.carrier as { takeDevices(): DevMsg[] }).takeDevices();
         const [mine, rest] = relay ? relay.split(msgs) as [DevMsg[], DevMsg[]] : [[], msgs];
         // The seat's effects (multi-device M2): a standby's edits and the lines of its sends into this page.
-        const r = await deviceRound((page.carrier as { raw?: unknown }).raw ?? page.carrier, pagePath, undefined, (l) => note(l), rest, { back: (wb) => page.applyBack(wb), lines: (ls) => page.fileLines(ls) });
+        const r = await deviceRound((page.carrier as { raw?: unknown }).raw ?? page.carrier, pagePath, undefined, (l) => note(l), rest, { back: (wb) => page.applyBack(wb), lines: (ls) => page.fileLines(ls), saved: (x) => page.savedFrom(x) });
         if (relay) {
           for (const p of relay.look()) paired(p);
           if (r.gave !== undefined) await relay.refuseAll(mine, r.gave);

@@ -134,10 +134,17 @@ export const codeHash = (text) => bytesToHex(sha256(concatBytes(utf8ToBytes(PARK
 // ENROL_TTL_MAX: an enrolment code may live a day (relay/park.mjs ENROL_TTL), an invite's short code an hour.
 export const ENROL_PREFIX = 'ENROL', ENROL_TTL_MAX = 86400;
 const ENROL_RE = /^\s*ENROL[\s\-\u2010-\u2015\u2212]*/i;
-/** Whether `text` is an enrolment code by its shape: ENROL, then a short code. */
-export const isEnrolCode = (text) => typeof text === 'string' && text.length <= MAX_INPUT + 8 && ENROL_RE.test(text) && isShort(text.replace(ENROL_RE, ''));
-/** The short code inside an enrolment code (ENROL- taken off); any other text as it is. */
-export const stripEnrol = (text) => (isEnrolCode(text) ? text.replace(ENROL_RE, '') : text);
+/** A pasted enrolment code as a person meant it: zero-width and other format characters out, NFKC folded (fullwidth letters and
+ *  digits), a link before it dropped (…/ENROL-K7F3-Q9ZP), ENROLL- read as ENROL-. Only a text that then starts ENROL changes. */
+export const enrolText = (text) => {
+  if (typeof text !== 'string' || text.length > 4 * MAX_INPUT) return text;
+  const t = text.replace(/\p{Cf}/gu, '').normalize('NFKC').replace(/^\s*[a-z][a-z0-9+.-]*:\/\/\S*(?=ENROL)/i, '').replace(/^(\s*)ENROLL(?=[\s\-\u2010-\u2015\u2212]*[0-9A-Za-z])/i, '$1ENROL');
+  return ENROL_RE.test(t) ? t : text;
+};
+/** Whether `text` is an enrolment code by its shape (enrolText): ENROL, then a short code. */
+export const isEnrolCode = (text) => { const t = enrolText(text); return typeof t === 'string' && t.length <= MAX_INPUT + 8 && ENROL_RE.test(t) && isShort(t.replace(ENROL_RE, '')); };
+/** The short code inside an enrolment code (enrolText, ENROL- taken off); any other text as it is. */
+export const stripEnrol = (text) => (isEnrolCode(text) ? enrolText(text).replace(ENROL_RE, '') : text);
 /** "K7F3Q9ZP" → "ENROL-K7F3-Q9ZP", how an enrolment code is shown. */
 export const formatEnrol = (norm) => `${ENROL_PREFIX}-${formatShort(norm)}`;
 

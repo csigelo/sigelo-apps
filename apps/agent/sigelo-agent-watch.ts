@@ -66,6 +66,7 @@ import { takeLock } from './sigelo-agent-ui.ts';
 import * as DV from './sigelo-agent-device.ts';
 import { answerHandover, HANDED_OVER_EXIT, handedOverLine, handedOverOf, park, type HandoverAnswer } from './sigelo-agent-handover.ts';
 import { deviceRound, seatGate } from './sigelo-agent-device.ts';
+import { groupTaskIn, taskIn, taskLib, taskView, TASK_LABEL, type TaskEvent, type TaskLib, type TaskRec } from './sigelo-agent-task.ts';
 
 export const HOOK_MS = 120_000;
 const SYNC_MS = 60_000, DEAL_TICK_MS = 30_000, KICK_MS = 1000, NOTICE_MS = 300, TEXT_MAX = 200, RELOAD_MS = 2000;
@@ -145,6 +146,9 @@ export interface WatchOptions {
   told?: (t: { name: string; where: 'spool' | 'inbox'; count?: number; id?: string }) => void;
   /** After each link round (links filed, ended, or none): the host's link notices (sigelo-agent-host.ts linkNotices). */
   links?: () => void;
+  /** A task handled by code (sigelo-agent-task.ts: filed, accepted or refused, its answer sent): the host takes it on (a turn, a card)
+   *  instead of the hook or the line. */
+  task?: (e: TaskEvent & { rec: TaskRec }) => void;
   /** A contact request from a home group, filed in the requests (market.mjs takeGroup): the host tells its operator; nothing accepts it. */
   asked?: (r: { did: string; name: string; group: string }) => void;
 }
@@ -160,6 +164,8 @@ export interface Watch {
   /** A busy mark on the watcher's session (carrier.mjs busy; n: agents running): skipped for a contact that never said it reads them.
    *  topic: the topic whose session runs (sigelo-agent-topics.ts), a member of the mark's body (design/topics.md §3). */
   busy(to: string, on: boolean, n?: number, topic?: string): Promise<{ status: string }>;
+  /** A task's move out on the watcher's session (sigelo-agent-task.ts): through its home group (group), else over the pairing. */
+  taskOut(m: { to: string; content: Record<string, unknown>; group?: string }): Promise<void>;
 }
 
 // The same stored message: by its id; an item kept by an earlier version has none, and its sender,
@@ -298,9 +304,33 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     };
     const tierOf = (m: Item): Item | undefined => carrier.peek().find((x) => same(x, m));
     const friendSaid = new Set<string>();
+    // Tasks (HOSTING.md "Tasks between agents"): filed and answered by code, then handed on: to the host (o.task), else to the
+    // hook (--on-message, the item {type: "task", id, event, from, name, task}, SIGELO_TYPE task) or the spool; else a line.
+    let TL: TaskLib | null = null;
+    const tasks = async (): Promise<TaskLib> => (TL ??= await taskLib());
+    async function taskOn(ev: TaskEvent & { name?: string }): Promise<void> {
+      const T = await tasks();
+      if (ev.event === 'ignored') { note(`${who}: a task message${ev.name ? ` from ${ev.name}` : ''} ignored (${ev.check ?? 'task_message'})`); return; }
+      if (ev.rec === undefined || ev.event === 'dup') return;
+      const rec = ev.rec;
+      if (o.task !== undefined) { try { o.task({ ...ev, rec }); } catch (e) { note(`${who}: a task: ${(e as Error).message}`); } return; }
+      const tid = `task.${rec.id}.${rec.state}`, item = { type: 'task', id: tid, event: ev.event, from: rec.peer, name: rec.name, task: taskView(rec) };
+      if (ev.event === 'refused' || !pushes) { say(`${T.line(rec)}${ev.event === 'refused' ? ` (refused by code: ${rec.check}; task limits)` : ''}`); return; }
+      if (spool !== null) { const f = spooled(tid, item); if (f !== null) say(`${T.line(rec)} → ${f}`); return; }
+      const env = { ...base, SIGELO_TYPE: 'task', SIGELO_FROM: rec.peer, SIGELO_NAME: rec.name, SIGELO_MSG_ID: tid, SIGELO_TASK: rec.id, SIGELO_TASK_STATE: rec.state, ...(rec.steps !== null && { SIGELO_TASK_STEPS: String(rec.steps) }) };
+      if (!(await run(o.onMessage!, item, env))) note(`${who}: task ${rec.id.slice(0, 8)}: the hook failed; the task is kept (sigelo-agent task show ${rec.id.slice(0, 8)})`);
+    }
+    async function taskTurn(kept: Item): Promise<void> {
+      let one = true;
+      carrier.take((x) => { if (!one || !same(x, kept)) return false; one = false; return true; });
+      const ev = await taskIn(await tasks(), { carrier, contacts: carrier.contacts().contacts, path, from: kept.from, content: kept.content });
+      await taskOn(ev);
+    }
     async function onMessage(m: Item): Promise<void> {
       const kept = tierOf(m);
       if (!kept) return;                          // taken already (an inbox beside us)
+      // A task message (sigelo-agent-task.ts): by code, whoever sent it (a quiet contact's is refused there), never a hook's to read raw.
+      if (m.label === TASK_LABEL) { await taskTurn(kept); return; }
       const tier = kept.tier ?? 'friend', name = m.contact ?? m.name ?? m.from;
       if (tier === 'own') {
         const { tier: _t, ...rest } = kept;
@@ -532,6 +562,18 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
           HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => barred(x) });
           waiting.splice(0, waiting.length, ...waiting.filter((x) => !barred(x)));
         }
+        // Tasks for this agent in a home group (its log held them while it was away): by code, taken out, handed on as tasks are.
+        const tw = waiting.filter((i) => i.typ === 'task');
+        if (tw.length > 0) {
+          HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => x.typ === 'task' && tw.some((y) => sameHome(x, y)) });
+          waiting.splice(0, waiting.length, ...waiting.filter((x) => x.typ !== 'task'));
+          const T = await tasks();
+          for (const i of tw) {
+            const ev = await groupTaskIn(T, { item: i as HomeItem & { task?: unknown }, contacts, foreign: foreignHome(i.group.gid, contacts), path,
+              post: (gid, to, content) => HG['task']!({ carrier, file: homeFile, group: gid, to, task: content }) as Promise<unknown> });
+            await taskOn(ev);
+          }
+        }
         // A host (o.inbound): each waiting one but a quiet contact's and reactions, its answer taken out; nothing spooled or told.
         // Those two are taken out as skipped (never handed on, not read again at every poll).
         if (o.inbound !== undefined) {
@@ -676,7 +718,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     const X = await (await import('./sigelo-agent-contact.ts')).contactModule<{ Engine: new (o: object) => { kick(): Promise<void>; close(): Promise<void> } }>('transfer-node');
     engine = new X.Engine({ carrier, identity: path, onEvent: onTransfer });
     // What waited before this start: deals' messages to their engine; own pushed, one notice per friend.
-    for (const m of carrier.peek()) if (dealLabels.has(String((m as { label?: string }).label))) dealTurn(m as unknown as Ev); else if (m.tier === 'own' || m.tier === 'friend') offer(m);
+    for (const m of carrier.peek()) if (dealLabels.has(String((m as { label?: string }).label))) dealTurn(m as unknown as Ev); else if (m.tier === 'own' || m.tier === 'friend' || m.label === TASK_LABEL) offer(m);
     // A CLI or MCP accept or invite beside us (sigelo-agent-contact.ts askWatcher): run on this session, answered.
     const askRound = (): void => later(async () => {
       const n = await serveAsks(path, (op: Ask, args: unknown[]) => (op === 'home' ? homeAsk(args) : op === 'market' ? MKL.runOp(mk, String(args[0]), args[1]) : (carrier as unknown as Record<Ask, (...a: unknown[]) => Promise<unknown>>)[op](...args)));
@@ -694,7 +736,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     homeTurn();
     // Each round: an own message a hook left unread (it failed, or was stopped) is offered again.
     // A host's friend hook (o.friend): a friend's message it did not take (its session down, its queue full) is offered again too.
-    const again = (): void => { if (pushes) for (const m of carrier.peek()) if ((m.tier === 'own' || (m.tier === 'friend' && o.friend !== undefined)) && !dealLabels.has(String((m as { label?: string }).label))) offer(m); };
+    const again = (): void => { for (const m of carrier.peek()) if (m.label === TASK_LABEL || (pushes && (m.tier === 'own' || (m.tier === 'friend' && o.friend !== undefined)) && !dealLabels.has(String((m as { label?: string }).label)))) offer(m); };
     const timer = setInterval(() => { carrier.sync().then(() => { if (closed) return; again(); askRound(); linkRound(); deviceTurn(); groupTurn(); homeTurn(); void engine?.kick(); }, () => {}); }, o.syncMs ?? SYNC_MS);
     // Deals: the Stripe poll (30 s), escrow (60 s), deadlines (settle.mjs tick).
     const dealTimer = setInterval(() => later(() => deals.tick()), DEAL_TICK_MS);
@@ -740,11 +782,22 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       contacts: () => (standby ? standbyContacts() : carrier.contacts().contacts),
       // Once closed: kept in the outbox for the next session of this identity (local), never sent on one of its own.
       // A standby node: a text through the seat (it sends as the worker); anything else is the seat's alone.
-      send: (to, text, label = '') => (standby ? standbySend(to, text, label) : carrier.send(to, text, { label, local: closed })),
+      // The host's own (HOST_SEND, carrier.mjs hostOwned): its cards, settings and progress go only this way, never by hand.
+      send: (to, text, label = '') => (standby ? standbySend(to, text, label) : carrier.send(to, text, { label, local: closed, internal: (lib as unknown as { HOST_SEND?: symbol }).HOST_SEND } as { label: string; local: boolean })),
       read: standby ? async () => {} : mark,
       // A busy mark once closed: moot (no turn runs here any more), never sent.
       busy: async (to, on, n, topic) => (closed || standby ? { status: 'skipped' } : topic === undefined ? carrier.busy(to, on, { n }) : busyIn(to, on, n ?? 1, topic)),
       idle: async () => { await new Promise((r) => setTimeout(r, NOTICE_MS + 50)); await queue; },
+      // A task's move, in the queue with everything else (once closed: the pairing's outbox for the next session; a group's post waits for none).
+      taskOut: (m) => new Promise<void>((ok, no) => {
+        const go = async (): Promise<void> => {
+          if (m.group !== undefined) { await HG['task']!({ carrier, file: homeFile, group: m.group, to: m.to, task: m.content }); return; }
+          const r = await (await tasks()).send(carrier, m.to, m.content, closed);
+          if (r.status === 'refused') throw new Error(`not sent: ${r.detail ?? 'refused'}`);
+        };
+        if (closed) { if (m.group === undefined) void go().then(ok, no); else no(new Error('the host stopped: the move waits for its next start')); return; }
+        queue = queue.then(go).then(ok, (e: Error) => { no(e); });
+      }),
       async close() {
         if (closed) return;
         closed = true;

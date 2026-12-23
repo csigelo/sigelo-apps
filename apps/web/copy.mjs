@@ -38,6 +38,8 @@ const SOURCES = [
   ['vendor/ui.css', 'apps/agent/ui.css'],
   // The photo editor of the compose screen: ui.js imports it beside itself at the first Edit.
   ['vendor/ui-photo.mjs', 'apps/agent/ui-photo.mjs'],
+  // Every emoji with its name (tools/emoji/build.mjs): ui.js imports it beside itself at the first open of an emoji picker.
+  ['vendor/ui-emoji.mjs', 'apps/agent/ui-emoji.mjs'],
   // The page's languages (design/localization.md): each shipped one's file, ui.js fetches it beside itself.
   ['vendor/i18n/', 'apps/agent/i18n/'],
   ['vendor/icon.svg', 'apps/agent/icon.svg'],
@@ -48,14 +50,15 @@ const SOURCES = [
 // Imports a module makes only when run in Node, never in the page: remote-client.mjs finds its own
 // dependencies in Node (nodeDeps) and is given them in the page (shell.mjs). Not followed.
 export const NODE_ONLY = { 'vendor/remote-client.mjs': ['node:module', 'node:url'] };
-// The page's modules (not copied: they are the app), and the QR codec ui.js imports by name.
-const ENTRIES = ['./app.mjs', './boot.mjs', './receiver.mjs', './profiles.mjs', './computers.mjs', './router.mjs', './platform-web.mjs', './platform-stub.mjs', './pow-worker.mjs', './platform-android.mjs', './ws-over-stream.mjs', './shell.mjs', './seed.mjs', './create.mjs', '/qr.mjs', '/qr-decode.mjs', '/voice-web.mjs', '/call.mjs', '/session.mjs', '/stream.mjs', '/four-words.mjs'];
+// The page's modules (not copied: they are the app), and the QR codec ui.js imports by name; the metadata Worker
+// transfer-web.mjs starts beside itself (new URL('./meta-worker.mjs', import.meta.url): no import to follow).
+const ENTRIES = ['./vendor/contact/meta-worker.mjs', './app.mjs', './boot.mjs', './receiver.mjs', './profiles.mjs', './computers.mjs', './router.mjs', './platform-web.mjs', './platform-stub.mjs', './pow-worker.mjs', './platform-android.mjs', './ws-over-stream.mjs', './shell.mjs', './seed.mjs', './create.mjs', '/qr.mjs', '/qr-decode.mjs', '/voice-web.mjs', '/call.mjs', '/session.mjs', '/stream.mjs', '/four-words.mjs'];
 // The languages ui.js ships (its LANGS; English is ui.js itself): their files, never the tests' fixture (i18n/test.json).
 const LANG_FILES = (() => { try { const m = /const LANGS = (\[.*\]);/.exec(readFileSync(join(REPO, 'apps', 'agent', 'ui.js'), 'utf8')); return JSON.parse(m[1].replace(/'/g, '"')).map(([tag]) => tag).filter((tag) => tag !== 'en').map((tag) => `vendor/i18n/${tag}.json`); } catch { return []; } })();
 // What the page imports only where the protocol package has it (a specifier in a variable, ../contact/mnemonic-langs.mjs):
 // Monero's twelve word lists (sigelo 0.1.25 or later). Present: vendored, and walked from; absent: skipped.
 export const OPTIONAL = ['vendor/sigelo/mnemonic.js', 'vendor/sigelo/monero-wordlists.js'];
-const ASSETS = ['vendor/ui.js', 'vendor/ui.css', 'vendor/ui-photo.mjs', 'vendor/icon.svg', 'vendor/package.json', ...LANG_FILES];
+const ASSETS = ['vendor/ui.js', 'vendor/ui.css', 'vendor/ui-photo.mjs', 'vendor/ui-emoji.mjs', 'vendor/icon.svg', 'vendor/package.json', ...LANG_FILES];
 
 export const sourceOf = (rel) => {
   for (const [to, from] of SOURCES) {

@@ -131,6 +131,12 @@ export function checkInvoice(x) {
   if (x.due !== null && !Number.isSafeInteger(x.due)) fail('market_invoice', 'due: unix seconds or null');
   if (!str(x.terms, 200) || (x.note !== undefined && !str(x.note, 500))) fail('market_invoice', 'terms or note');
   if (x.rate !== undefined && (!rateOk(x.rate, x.iat) || !x.pay.some((p) => p.method === 'monero'))) fail('market_invoice', 'rate: { cents, source, at, exp } beside a Monero leg');
+  // The signed SPEC §6.3 invoice names what is paid: its address and amount are the Monero leg's, or the invoice is refused
+  // (a leg that differs from what the seller's key signed is not the seller's).
+  if (x.invoice !== null) {
+    const b = x.invoice.body, mo = x.pay.find((p) => p.method === 'monero');
+    if (!mo || b.method !== 'monero' || b.addr !== mo.addr || b.amount !== mo.amount) fail('market_invoice', 'invoice: the signed Monero invoice names another address or amount than the Monero leg');
+  }
   return x;
 }
 

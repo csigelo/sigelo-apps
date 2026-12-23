@@ -52,6 +52,12 @@ The agent's token goes to its own file, never into the keeper directory: `--agen
 PATH` (0600, the only copy; it must not exist), default `~/.config/sigelo-wallet/<dir>-<agent>.token`.
 Every choice is a flag; a refusal names the flag and writes nothing.
 
+**Selling in Monero (the market).** A seller's watcher (`sigelo-agent watch`) checks a buyer's "I paid" only through a
+wallet connection: `SIGELO_MARKET_WALLET_RPC=http://127.0.0.1:<port>` (the wallet-rpc of the wallet invoices are paid
+to) and `SIGELO_MARKET_WALLET_LOGIN=user:pass` (its RPC login) in the watcher's environment. Without them nothing is
+checked or marked paid by itself: the seller's card says so, and the seller marks it paid by hand (apps/agent/MARKET.md
+"Checking I paid").
+
 `init` makes no wallet. To make the allowance wallet from the ceremony's package, in a
 `monero-wallet-rpc --wallet-dir D`: `sigelo-spend wallet-restore --keeper-package keeper-0.json
 --wallet-rpc URL --wallet-file allowance --password-file P --daemon node:38089`. It scans from

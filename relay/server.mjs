@@ -32,6 +32,8 @@
 //                       TURN credentials over $sigelo/turn and GET /challenge says turn. Default: the
 //                       systemd credential turn-secret ($CREDENTIALS_DIRECTORY/turn-secret) when there
 //                       is one; none = no TURN
+//     RELAY_TURN_TLS_HOST  the name nginx routes to coturn's TLS listener (deploy/nginx-stream.conf), e.g.
+//                       turn.sigelo.ai: the credential's urls end with turns:<it>:443?transport=tcp; unset = none
 //     RELAY_HOME        off: no home-relay groups (home.mjs); else on. GET /challenge says home
 //     RELAY_OPERATOR_DID  the original DID of this relay's operator, as the signed relay registry lists
 //                       it: the supergroup slots it sells (home.mjs slot) are checked against it; unset = none
@@ -61,7 +63,7 @@ import { closedOperators, closedRelay } from './closed.mjs';
 import { PRESENCE_WILL, presence as presenceMarkers } from './presence.mjs';
 import { pushKeys, pushWakes } from './push.mjs';
 import { homes } from './home.mjs';
-import { readSecret, turnCredentials } from './turn.mjs';
+import { readSecret, tlsHostOf, turnCredentials } from './turn.mjs';
 import { market as marketOf } from './listings.mjs';
 import { gifs as gifsOf } from './gifs.mjs';
 
@@ -300,7 +302,7 @@ export async function startRelay(cfg) {
   // UnifiedPush wakes (push.mjs): cfg.push false = off; else its options (tests: anyAddress, ca, send). GET /challenge says so.
   const push = cfg.push === false ? null : pushWakes({ db, host: cfg.host, clock, log, stats, keyFile: cfg.pushKey ?? join(dirname(cfg.db), 'push.key'), ...(cfg.push ?? {}) });
   // TURN credentials (turn.mjs): cfg.turnSecret, the secret coturn shares; none = off. GET /challenge says so.
-  const turn = cfg.turnSecret ? turnCredentials({ secret: cfg.turnSecret, host: cfg.host, clock, ...(cfg.turnPerHour && { perHour: cfg.turnPerHour }) }) : null;
+  const turn = cfg.turnSecret ? turnCredentials({ secret: cfg.turnSecret, host: cfg.host, tlsHost: cfg.turnTlsHost ?? null, clock, ...(cfg.turnPerHour && { perHour: cfg.turnPerHour }) }) : null;
   // Home-relay groups (home.mjs): cfg.home false = off; cfg.operator: the operator's original DID
   // (supergroup slots); cfg.homeLimits: tests' numbers. Its wake lists are sealed under the push key
   // file's key, which is made here when push is off. GET /challenge says home.
@@ -476,6 +478,7 @@ function fromEnv(env) {
   const cred = env.CREDENTIALS_DIRECTORY ? join(env.CREDENTIALS_DIRECTORY, 'turn-secret') : null;
   const turnFile = env.RELAY_TURN_SECRET_FILE || (cred && existsSync(cred) ? cred : null);
   if (turnFile) { try { cfg.turnSecret = readSecret(turnFile); } catch (e) { die(`RELAY_TURN_SECRET_FILE: ${e.message}`); } }
+  if (env.RELAY_TURN_TLS_HOST) { try { cfg.turnTlsHost = tlsHostOf(env.RELAY_TURN_TLS_HOST); } catch (e) { die(`RELAY_TURN_TLS_HOST: ${e.message}`); } }
   if (!Number.isInteger(cfg.loginRate) || cfg.loginRate < 1) die('RELAY_LOGIN_RATE: want a whole number of logins per minute, at least 1');
   for (const [k, name] of [['maxSessions', 'RELAY_MAX_SESSIONS'], ['maxPerPrefix', 'RELAY_MAX_PER_PREFIX']]) {
     if (!Number.isSafeInteger(cfg[k]) || cfg[k] < 1) die(`${name}: want a whole number of sessions, at least 1`);

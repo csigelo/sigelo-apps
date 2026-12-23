@@ -68,7 +68,7 @@ const ROSTER_TYPS = new Set(['create', 'add', 'leave', 'kick', 'unbar', 'role', 
 const ON_ITEM = new Set(['edit', 'react', 'vote', 'pin']);
 // Bodies sent under the admin credential when this member holds the vault.
 // What a blocked contact posts that this member drops (apply): content, never the group's state.
-const BLOCKABLE = new Set(['msg', 'poll', 'edit', 'react', 'vote', 'poll_end', 'blob', 'contact']);
+const BLOCKABLE = new Set(['msg', 'poll', 'edit', 'react', 'vote', 'poll_end', 'blob', 'contact', 'task']);
 const ADMIN_TYPS = new Set(['create', 'add', 'welcome', 'epoch', 'link', 'unlink', 'vault', 'history', 'settings', 'role', 'kick', 'unbar', 'kind', 'handover', 'moved', 'end']);
 // After a moderator's kick, until an admin renews the key: what this moderator may not post (the kicked member would read it).
 const WAIT_TYPS = new Set(['msg', 'poll', 'blob', 'edit', 'react', 'vote', 'poll_end']);
@@ -408,6 +408,16 @@ function apply(G, ctx, seq, head, who, content, mk) {
     case 'vote': if (item?.poll && !item.poll.closed) { W.checkVote(b, item.poll); if (b.choices.length) item.poll.votes[who.original] = b.choices; else delete item.poll.votes[who.original]; } break;
     case 'poll_end': if (item?.poll) { item.poll.closed = true; if (!mine) ctx.items.push({ ...itemOf(G, item, me), typ: 'poll_end' }); } break;
     case 'blob': ctx.blobs?.put(G, seq, who.original, b, head.slot); break;   // a file's part, the avatar (step 7: blobStore)
+    // A task for one member (task.mjs): only `to` takes it, as an inbox item typ task (its content the task object, checked by
+    // task.mjs where it is handled); never a chat message, never in the history. Read from the log whenever that member syncs:
+    // a member away finds it at its next sync; G.seen (the mid) and the task file (its peer and id) keep it from coming twice.
+    case 'task':
+      if (!mine && b.to === me.original) {
+        const operator = me.operators.has(who.original);
+        ctx.items.push({ label: LABEL, group: { gid: G.gid, name: G.name }, mid: b.mid, seq, typ: 'task', from: who.original, current_did: who.current, name: sender.name, role: sender.role, kind: sender.kind,
+          operator, ...(!operator && { note: NOT_OPERATOR }), content: '', task: b.task, mentioned: false, home: G.home, iat: b.iat, received: me.now ?? b.iat });
+      }
+      break;
     default: break;   // state: not used by this client yet
   }
   if (pre) logEvent(G, seq, b, pre);
@@ -1077,6 +1087,14 @@ const memberOf = (S, who) => {
 };
 export const send = verb('msg', (S, { text, re, mentions = [] }) => ({ text, ...(re && { re }), ...(mentions.length && { mentions: mentions.map((m) => memberOf(S, m)) }) }));
 export const react = verb('react', (S, { re, emoji, on = true }) => ({ re, emoji, on }));
+/** A task for one member (task.mjs; a task body): the log holds it until that member reads it. → { mid, seq }. */
+export const task = verb('task', (S, { to, task: t }) => ({ to: memberOf(S, to), task: t }));
+/** A member named (a name, a DID): { gid, group, did (original), current, name, kind }, read from the file. */
+export function member({ carrier, file, group, member: who }) {
+  const { s } = open({ carrier, file }), G = pick(s, group);
+  const d = memberOf({ G }, who), m = G.roster[d] ?? fail('group_member', `${JSON.stringify(who)} is not a member of ${G.name}`);
+  return { gid: G.gid, group: G.name, did: d, current: m.current, name: m.name, kind: m.kind };
+}
 export const edit = verb('edit', (S, { re, text }) => ({ re, text }));
 /** Delete a message: one's own, or (a moderator, an admin) another's: a capped member's counted (modGate), a model's never an admin's or moderator's. */
 export async function remove({ carrier, file, group, re, model = false }) {

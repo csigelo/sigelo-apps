@@ -163,7 +163,7 @@
   },
   "vendor/contact/carrier.mjs": {
    "from": "apps/contact/carrier.mjs",
-   "sha256": "0ac319977e873e04c776a7f3f4a427176df91ac6d5dfe1996aa4294eafb96479"
+   "sha256": "8acb7163ebff5349dc7ba26b7171044270f2353076ca2873a5ae84028a9642f4"
   },
   "vendor/contact/catalog.mjs": {
    "from": "apps/contact/catalog.mjs",
@@ -195,7 +195,7 @@
   },
   "vendor/contact/envelope.mjs": {
    "from": "apps/contact/envelope.mjs",
-   "sha256": "0b0f18df3c8093587be59aa870d5ddcdf99ae42cee214bda02087cd4c523b457"
+   "sha256": "c15d39a811179d73f8f0a41929d2138c4be52dca401db2aa98bc4dd9866f689e"
   },
   "vendor/contact/file.mjs": {
    "from": "apps/contact/file.mjs",
@@ -215,7 +215,7 @@
   },
   "vendor/contact/group2.mjs": {
    "from": "apps/contact/group2.mjs",
-   "sha256": "d7e5db456f5e6804e96e11dc63ef051a62b450a55fedf00c10a94c0bb5967098"
+   "sha256": "a9e4813fac1902976e480d9cbdeab1106d738c75e1f2ae974f2d952c2711a79e"
   },
   "vendor/contact/handover.mjs": {
    "from": "apps/contact/handover.mjs",
@@ -223,7 +223,7 @@
   },
   "vendor/contact/home-wire.mjs": {
    "from": "apps/contact/home-wire.mjs",
-   "sha256": "23a96ef6bf50ff364633e2c0cbc3276930f34ec60d9f17a35d8e11687175a4e8"
+   "sha256": "594adb50e58525d97901cbc180ab5b4b14155cd9722090ff58a79157e2ca96a4"
   },
   "vendor/contact/invite.mjs": {
    "from": "apps/contact/invite.mjs",
@@ -231,7 +231,7 @@
   },
   "vendor/contact/invoice.mjs": {
    "from": "apps/contact/invoice.mjs",
-   "sha256": "dbd1c6734c98b788fd9042d4f18209a0b7bee20c23b76c7fea76d497b942a4a5"
+   "sha256": "857e4349da4db31854996dd45cd50683823e63f27c629db2d08ccf5edba99ccc"
   },
   "vendor/contact/kdf.mjs": {
    "from": "apps/contact/kdf.mjs",
@@ -251,15 +251,19 @@
   },
   "vendor/contact/market-routes.mjs": {
    "from": "apps/contact/market-routes.mjs",
-   "sha256": "db38bf69ee8a964cd96ee2691691acfee99f434b3146ab964f0f51eb54f38c89"
+   "sha256": "80f1cb91c24b29a23693339527944fbdfe1723b0021449693dd1316484288cd9"
   },
   "vendor/contact/market.mjs": {
    "from": "apps/contact/market.mjs",
    "sha256": "b94a5dc5b47a9c591a95a906d395a9939236ba20321d6abcb5c840144fcd72c6"
   },
+  "vendor/contact/meta-worker.mjs": {
+   "from": "apps/contact/meta-worker.mjs",
+   "sha256": "aa700241950ed144ae4396f41b776f85f6645266186d01e358baa2dfeadc2311"
+  },
   "vendor/contact/metadata.mjs": {
    "from": "apps/contact/metadata.mjs",
-   "sha256": "3a16e39142e1a5e3f2a49b9bb4138fe3f690ed9098ae9ff0b8179b8073f93bb0"
+   "sha256": "da95871304246c6babc0fce0771a1b9218c9815f1b4391f52a346d6bac01d1e7"
   },
   "vendor/contact/mirror.mjs": {
    "from": "apps/contact/mirror.mjs",
@@ -271,11 +275,11 @@
   },
   "vendor/contact/page.mjs": {
    "from": "apps/contact/page.mjs",
-   "sha256": "1e7642fc71ab2e607cf5961fe65ffd819e8266c8d70d0c243a962468e446e069"
+   "sha256": "0c0f18b2116aadc11b51b77cdf8622c575f7ea93aafad5170ebeba88bf49dce6"
   },
   "vendor/contact/photo.mjs": {
    "from": "apps/contact/photo.mjs",
-   "sha256": "474e48aa2dee9262bfc714b7041f0d5eff46605a879c257f83e57709baf52736"
+   "sha256": "be4c2e92898ceb41be39b074302bb56393bc5e2b49cc1e782ecfa6e239b7ac83"
   },
   "vendor/contact/prekeys.mjs": {
    "from": "apps/contact/prekeys.mjs",
@@ -323,11 +327,11 @@
   },
   "vendor/contact/settle.mjs": {
    "from": "apps/contact/settle.mjs",
-   "sha256": "b08b1250ee53b9d5f321b483faf4765b6ec9a26e5116ca44127c19e1594270f1"
+   "sha256": "9df311bd71d5c27356610bc29674ccc1f49f37374e4f7dcbfce6b9432561781f"
   },
   "vendor/contact/short.mjs": {
    "from": "apps/contact/short.mjs",
-   "sha256": "93eea5781df7a00408578d6f581168a8b515a814b1db2c0cb2807056bf653d13"
+   "sha256": "1c837ef0d9770f3e727cc1f2482a0a0ec457b4dae45543ace6ce7740d23a6a46"
   },
   "vendor/contact/signed.mjs": {
    "from": "apps/contact/signed.mjs",
@@ -335,7 +339,7 @@
   },
   "vendor/contact/standby.mjs": {
    "from": "apps/contact/standby.mjs",
-   "sha256": "b5a25975c67a6af328d3f228155f6d4675b20755da5edddac644e98745bf6726"
+   "sha256": "7a2ad08d352fcf478a16be53a591a8bed08db3e212d17a671758ca9dda66aa95"
   },
   "vendor/contact/statement.mjs": {
    "from": "apps/contact/statement.mjs",
@@ -355,7 +359,7 @@
   },
   "vendor/contact/sync.mjs": {
    "from": "apps/contact/sync.mjs",
-   "sha256": "41868c6d95eb4aed7449c950178889ea73f4f31ed02b4ba1f5bda11e68876168"
+   "sha256": "18c4ff65da1582bbcf932038192b8c7d1980eb215ec4e7588505cc62876f69e9"
   },
   "vendor/contact/topics.mjs": {
    "from": "apps/contact/topics.mjs",
@@ -363,15 +367,15 @@
   },
   "vendor/contact/transfer-engine.mjs": {
    "from": "apps/contact/transfer-engine.mjs",
-   "sha256": "beb702455fcedb179fab72420a53eea48b729cb6f2515dd40e7f295358646009"
+   "sha256": "1f3a2041941f84b652e66ae8954d2ede952a372d12c71ab896b5958d930926ef"
   },
   "vendor/contact/transfer-web.mjs": {
    "from": "apps/contact/transfer-web.mjs",
-   "sha256": "7a839f3bded9a7bbb4e5e757aef25ace86a755d6477bec3e737bf738b4b4421d"
+   "sha256": "701413f57b4a4981e1764cc10d898dfbc98ab004d35244866de53a26e745f793"
   },
   "vendor/contact/transfer.mjs": {
    "from": "apps/contact/transfer.mjs",
-   "sha256": "a3ba06e045a0ea56a977096c950ecc55945cb3c828bda5e2a2d79bd6f58ae45c"
+   "sha256": "dab0570a5bbb21ef0660106e1a39ec0af34dcddc47723aa7695e470e82c470c0"
   },
   "vendor/contact/trust.mjs": {
    "from": "apps/contact/trust.mjs",
@@ -419,7 +423,7 @@
   },
   "vendor/package.json": {
    "from": "apps/agent/package.json",
-   "sha256": "305bdc3aad26e38ca56ab1545ebb3f6563538921b65ee98e9f3e0eb0aaf93237"
+   "sha256": "060b43a452e150a568895bcd0fabe7aa19f72e171b3f87849dbbca1d6c243e05"
   },
   "vendor/remote-client.mjs": {
    "from": "apps/agent/remote-client.mjs",
@@ -457,17 +461,21 @@
    "from": "apps/contact/node_modules/sigelo/dist/sigelo.js",
    "sha256": "ffd74d8bcb06290f6b206c226b37019ba180b56ddac859816e9ae6d73f359817"
   },
+  "vendor/ui-emoji.mjs": {
+   "from": "apps/agent/ui-emoji.mjs",
+   "sha256": "975a9185d2f50bdd50bae31518718dc6d0c08bbed3b2ae9760587efd294d80b6"
+  },
   "vendor/ui-photo.mjs": {
    "from": "apps/agent/ui-photo.mjs",
    "sha256": "c2f8506d88b0dd09b58309dfa90d54d9d119308cb449a3756ef15cdea6ce382d"
   },
   "vendor/ui.css": {
    "from": "apps/agent/ui.css",
-   "sha256": "6f2e5ed189d9325e8b6150537c3e456a534130f2b24f9ddc9c098e7a8e5e6e10"
+   "sha256": "9d206b0c21043333d9596195facf88bca23a87bf9ca668afb93ad338e78deb23"
   },
   "vendor/ui.js": {
    "from": "apps/agent/ui.js",
-   "sha256": "867cf322a4aedd2d691f33b8146bdb5aff0a5eefdff1b388297d65007a8082a5"
+   "sha256": "1eed8296fd0f2d97a6e7529613125a277d94ae16179cc9872cd249580b0ebe19"
   }
  }
 }

@@ -98,6 +98,30 @@ async function prompt(id, p) {
     say('stepped');
     return end('end_turn');
   }
+  // The host's queue from the agent's side: its environment, and its own `sigelo-agent send-file` run as a shell tool would.
+  if (text === 'queue') {
+    const { spawn } = await import('node:child_process');
+    const keys = Object.keys(env).filter((k) => /^SIGELO_(IDENTITY|KEY|HUMAN)/.test(k)).join();
+    const r = await new Promise((ok) => { const p = spawn(process.execPath, [env.FAKE_ACP_CLI, 'send-file', 'boss', 'a.txt'], { env: { ...env, HOME: env.FAKE_ACP_HOME }, cwd: env.FAKE_ACP_WORK, stdio: ['ignore', 'pipe', 'pipe'] }); let o = ''; p.stdout.on('data', (d) => { o += d; }); p.on('close', (c) => ok(`${c} ${o.trim()}`)); });
+    say(`queue=${env.SIGELO_HOST_QUEUE ?? ''} keys=${keys} sent=${r}`); return end('end_turn');
+  }
+  // Agent Zero's shapes (an icon address for a title, the command in rawInput's runtime and code), and other ways to name a command.
+  if (text === 'a0') {
+    const done = (id) => update({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' });
+    tool('a1', 'icon://terminal [12]', 'other', { runtime: 'terminal', code: 'ls -la /srv/someone/private' }); done('a1');
+    tool('a2', 'icon://code [13] code_execution_tool - python', 'other', { tool_name: 'code_execution_tool', tool_args: { runtime: 'python', code: 'import os\nprint(os.environ["KEY"])' } }); done('a2');
+    tool('a3', 'icon://construction', 'execute', { cmd: 'npm', args: ['test', '--', '--token=abc123'] }); done('a3');
+    update({ sessionUpdate: 'tool_call', toolCallId: 'a4', title: 'icon://wrench [2]', kind: 'other', status: 'in_progress', rawInput: {} }); done('a4');
+    tool('a5', 'Shell', 'execute', { content: '$ cargo build --release' }); done('a5');
+    tool('a6', 'Shell', 'execute', { content: 'I will build it now.' }); done('a6');
+    say('a0 done');
+    return end('end_turn');
+  }
+  // Many steps in one window (rows), and more than the closing record's list holds.
+  if (/^many \d+$/.test(text)) { const n = Number(text.slice(5)); for (let i = 1; i <= n; i++) { tool(`m${i}`, `Run step${i}`, 'execute', { command: `step${i} go` }); update({ sessionUpdate: 'tool_call_update', toolCallId: `m${i}`, status: 'completed' }); } await new Promise((r) => setTimeout(r, 700)); say('many done'); return end('end_turn'); }
+  // A turn that ends without a message; the host's one follow-up answered (FAKE_ACP_MUTE: empty again).
+  if (text === 'empty') { tool('e1', 'Run ls', 'execute', { command: 'ls' }); update({ sessionUpdate: 'tool_call_update', toolCallId: 'e1', status: 'completed' }); return end('end_turn'); }
+  if (text === 'Reply with two sentences on what you did.') { if (!env.FAKE_ACP_MUTE) say('I listed the folder. Nothing else changed.'); return end('end_turn'); }
   // The red team's scripts (test-redteam.ts): crafted permission requests, floods, a title that lies.
   if (text.startsWith('perm ')) {
     const how = text.slice(5), RLO = '\u202e';

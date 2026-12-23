@@ -15,7 +15,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keygen } from 'sigelo';
 import { CHUNK, LOW, acceptRule, checkMessage, chunkLength, chunksOf, noPath } from './transfer.mjs';
 import * as E from './transfer-engine.mjs';
-import { webIo, webTransfers } from './transfer-web.mjs';
+import { Worker as NodeWorker } from 'node:worker_threads';
+import { cleanInWorker, webIo, webTransfers } from './transfer-web.mjs';
+import * as MD from './metadata.mjs';
 import { channelOf, iceServers, noMdns, peer as webPeer } from './rtc-web.mjs';
 import * as W from './rtc-web.mjs';
 import { PHOTO_LABEL, PHOTO_MAX, checkPhoto, imageType } from './photo.mjs';
@@ -112,6 +114,8 @@ export function fakeShell({ landFails = null, keepFails = null } = {}) {
   ok(checkOf(() => checkPhoto({ ...p, data: b64(new Uint8Array(PHOTO_MAX + 1).fill(0xff)) })) === 'photo', 'more than 64 KB: photo');
   ok(checkOf(() => checkPhoto({ ...p, w: 0 })) === 'photo' && checkOf(() => checkPhoto({ ...p, extra: 1 })) === 'photo' && checkOf(() => checkPhoto({ ...p, sha256: 'x' })) === 'photo', 'w, unknown keys, sha256: photo');
   ok(checkOf(() => checkPhoto({ ...p, type: 'image/png', data: b64(new Uint8Array([0x89, 0x50, 0x4e, 0x47])) })) === 'photo', 'PNG (or any other type): photo');
+  ok(checkPhoto({ ...p, name: 'IMG_\u202egpj.exe\u200f\n' }).name === 'IMG_gpj.exe' && checkPhoto({ ...p, name: '\u2066\u2069' }).name === 'photo',
+    'a received name cleaned as a caption is (direction marks, controls, newlines out; none left: "photo"), never shown reversed in the viewer\'s title');
 }
 
 // ================================================================ the page's data channel (fake RTCDataChannel)
@@ -151,6 +155,82 @@ export function fakeShell({ landFails = null, keepFails = null } = {}) {
   X.settings({ patch: { keep_metadata: false } });
   const plain = sh.big.add('notes.bin', seeded('x', 100)), pf = await X.prepare({ doc: plain.doc, name: 'notes.bin' });
   ok(pf.file === plain.doc && pf.meta?.state === 'unknown', 'a kind not known here: the doc itself (unknown: "cannot check")');
+}
+
+// ================================================================ metadata removed off the page's thread (meta-worker.mjs)
+// A Worker running meta-worker.mjs: a Node thread speaking the page's Worker interface (postMessage with a transfer list,
+// onmessage, onerror, terminate), as a WebView's module worker does.
+const META_URL = pathToFileURL(join(HERE, 'meta-worker.mjs')).href;
+class MetaWorker {
+  constructor() {
+    MetaWorker.made = (MetaWorker.made ?? 0) + 1;
+    this.w = new NodeWorker(new URL(`data:text/javascript,${encodeURIComponent(`import { parentPort } from 'node:worker_threads'; const { serve } = await import(${JSON.stringify(META_URL)}); const answer = serve((m, tr) => parentPort.postMessage(m, tr ?? [])); parentPort.on('message', (d) => void answer(d)); parentPort.postMessage({ ready: true });`)}`));
+    this.w.on('message', (data) => this.onmessage?.({ data }));
+    this.w.on('error', (e) => this.onerror?.(e));
+  }
+  postMessage(data, tr) { this.w.postMessage(data, tr ?? []); }
+  terminate() { void this.w.terminate(); }
+}
+{
+  // A large photo: an Exif with a location, then picture data with no marker in it for the cleaner to scan (48 MB, the
+  // work of a long video's walk), then its end.
+  const tiff = Uint8Array.of(0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 0, 2, 0x4e, 0, 0, 0, 0, 0, 0, 0);
+  const head = Uint8Array.from([0xff, 0xd8, 0xff, 0xe1, 0, 52, ...Buffer.from('Exif\0\0', 'latin1'), ...tiff, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0]);
+  const N = 48 * 2 ** 20, big = new Uint8Array(head.length + N + 2);
+  big.set(head); const body = seeded('scan', N); for (let i = 0; i < N; i++) if (body[i] === 0xff) body[i] = 0xfe;
+  big.set(body, head.length); big.set([0xff, 0xd9], head.length + N);
+  // The event loop's longest stall while fn runs (a 2 ms tick), and whether a poll (a timer turn) was answered before it ended.
+  const stalls = async (fn) => {
+    let last = performance.now(), worst = 0, ticks = 0, ended = false, polled = null;
+    const iv = setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last); last = now; ticks++; }, 2);
+    const poll = new Promise((r) => setTimeout(() => r(!ended), 5)).then((x) => { polled = x; });
+    const t0 = performance.now(), x = await fn(); ended = true;
+    const ms = performance.now() - t0;
+    clearInterval(iv); worst = Math.max(worst, performance.now() - last); await poll;
+    return { x, worst, ticks, ms, polled };
+  };
+  // The walk on this thread with nothing given back (as before): the measure of what a page would stall.
+  const inline = await stalls(() => MD.clean(MD.bytesReader(big), async () => {}, { name: 'IMG_9.jpg' }));
+  const sh = fakeShell(), io = webIo({ files: sh.files, big: sh.big, worker: () => new MetaWorker() }), X = webTransfers(io);
+  // The shell writes to a file; this fake's partial grows by doubling (a copy per piece would be the fake's own stall).
+  const caps = new Map(), drop0 = sh.big.drop;
+  sh.big.write = async (part, offset, b) => {
+    let c = caps.get(part);
+    const need = offset + b.length;
+    if (!c || c.buf.length < need) { const nb = new Uint8Array(Math.max(need, (c?.buf.length ?? 0) * 2, 64 << 20)); if (c) nb.set(c.buf.subarray(0, c.len)); c = { buf: nb, len: c?.len ?? 0 }; caps.set(part, c); }
+    c.buf.set(b, offset); c.len = Math.max(c.len, need); sh.big.parts.set(part, c.buf.subarray(0, c.len));
+  };
+  sh.big.drop = async (part) => { caps.delete(part); return drop0(part); };
+  const d = sh.big.add('IMG_9.jpg', big);
+  const made0 = MetaWorker.made ?? 0;
+  const w = await stalls(() => X.cleanDoc({ doc: d.doc, name: d.name }));
+  const c = w.x.doc && sh.big.docs.get(w.x.doc.doc);
+  ok(w.x.meta.state === 'found' && w.x.meta.found.join() === 'location' && c && c.bytes.length === big.length - 54 && c.name === 'IMG_9.jpg' && sha(c.bytes.subarray(c.bytes.length - 2 - N, c.bytes.length - 2)) === sha(body)
+    && (MetaWorker.made ?? 0) === made0 + 1, 'cleanDoc in a Worker: the location removed into a new doc under the file\'s name, the picture data byte for byte', JSON.stringify(w.x.meta));
+  ok(w.polled === true && w.ticks > 3 && w.worst < inline.worst / 2, `the page's thread free while a 48 MB photo is cleaned in the Worker: a poll answered before it ended, longest stall ${w.worst.toFixed(0)} ms (the walk on the page's thread: ${inline.worst.toFixed(0)} ms in one piece), ${w.ticks} ticks over ${w.ms.toFixed(0)} ms`);
+  console.log(`  metadata: a 48 MB JPEG walked on the page's thread stalls it ${inline.worst.toFixed(0)} ms in one piece; in the Worker the longest stall is ${w.worst.toFixed(0)} ms (${w.ms.toFixed(0)} ms in all)`);
+  // No Worker here (an older WebView): the walk on the page's thread, a turn of the event loop given back between ranges.
+  const io2 = webIo({ files: sh.files, big: sh.big, worker: () => null }), X2 = webTransfers(io2);
+  const f = await stalls(() => X2.cleanDoc({ doc: d.doc, name: d.name }));
+  ok(f.x.meta.state === 'found' && sh.big.docs.get(f.x.doc.doc)?.bytes.length === big.length - 54 && f.polled === true && f.worst < inline.worst / 2,
+    `no Worker: the same cleaned copy, a turn given back between ranges (a poll answered; longest stall ${f.worst.toFixed(0)} ms)`);
+  // A worker that never says it is ready (a module worker refused): the page walks it itself after readyMs.
+  const mute = { postMessage() {}, terminate() { mute.ended = true; } };
+  const quiet = await cleanInWorker(() => mute, MD.bytesReader(big.subarray(0, 4096)), async () => {}, 'x.jpg', { readyMs: 30 });
+  ok(quiet === null && mute.ended === true, 'a worker silent past readyMs: ended, null (the page walks the file itself)');
+  // A worker that dies part way: what it wrote let go, the file walked here from its start, the same bytes.
+  class Dying extends MetaWorker { constructor() { super(); this.n = 0; const on = (data) => { if (Array.isArray(data.write) && ++this.n === 2) { this.terminate(); setTimeout(() => this.onerror?.({ message: 'gone' }), 0); return; } this.onmessage?.({ data }); }; this.w.removeAllListeners('message'); this.w.on('message', on); } }
+  const io3 = webIo({ files: sh.files, big: sh.big, worker: () => new Dying() }), small = sh.big.add('IMG_2.jpg', big.subarray(0, head.length + 3 * 2 ** 20).slice());
+  const sm = sh.big.docs.get(small.doc).bytes; sm.set([0xff, 0xd9], sm.length - 2);
+  const parts0 = sh.big.parts.size, y = await webTransfers(io3).cleanDoc({ doc: small.doc, name: small.name });
+  ok(y.meta.state === 'found' && sh.big.docs.get(y.doc.doc)?.bytes.length === sm.length - 54 && sh.big.parts.size === parts0, 'a worker that dies part way: its pieces let go, the file cleaned here instead, nothing left behind');
+  // A file that changed meanwhile: said (file_changed), nothing kept.
+  const ch = sh.big.add('IMG_3.jpg', big.subarray(0, head.length + 2 * 2 ** 20).slice()), cb = sh.big.docs.get(ch.doc).bytes; cb.set([0xff, 0xd9], cb.length - 2);
+  const rd = sh.big.read; let reads = 0;
+  sh.big.read = async (...a) => { if (++reads === 2) sh.big.docs.get(ch.doc).mtime = 2000; return rd(...a); };
+  const why = await failure(() => X.cleanDoc({ doc: ch.doc, name: ch.name }));
+  sh.big.read = rd;
+  ok(why === 'file_changed' && sh.big.parts.size === parts0, 'the file changed while it was cleaned: file_changed, the partial let go', why);
 }
 
 // ================================================================ a group's fan-out over a fake carrier
@@ -289,6 +369,29 @@ const peers = [], rtcSeen = { ...rtc, peer: async (o) => {
   const w = await rtc.peer({ stun: [], turn: { ...TURN, urls: ['turn:127.0.0.1:9?transport=udp'] }, gatherMs: 200 });
   ok(w.pc && typeof (await w.offer('sigelo-transfer/0 t 1')) === 'string', 'werift takes a TURN server (one that answers nothing: host candidates still offered)');
   w.close();
+}
+// TURN over TLS on 443 (relay/turn.mjs, RELAY_TURN_TLS_HOST): the relay's list ends with a turns: URI. The carrier keeps it,
+// the page and the call pass it as given; werift, which takes one URI only, puts it first when 3478 does not answer TCP.
+{
+  const TLS = { ...TURN, urls: [...TURN.urls, 'turns:turn.test:443?transport=tcp'] };
+  const { turnOf } = await import('./carrier.mjs'), { iceServersOf } = await import('./call.mjs');
+  const kept = turnOf({ v: 'sigelo-turn/0', urls: TLS.urls, username: TLS.username, credential: TLS.credential, exp: TLS.exp });
+  ok(kept && kept.urls.join() === TLS.urls.join(), 'the carrier keeps the relay\'s turns:<host>:443?transport=tcp, after the two turn: URIs, as sent', JSON.stringify(kept));
+  ok(JSON.stringify(iceServers([], TLS)[0].urls) === JSON.stringify(TLS.urls) && JSON.stringify(iceServersOf([], TLS)[0].urls) === JSON.stringify(TLS.urls) && JSON.stringify(rtc.iceServers([], TLS)[0].urls) === JSON.stringify(TLS.urls),
+    'the page\'s transfer, the call and sigelo-transfer pass every URI on, turns: and ?transport=tcp kept (the browser and the WebView try them all)');
+  const asked = [];
+  const open = await rtc.turnFirst(TLS, async (h, p) => { asked.push(`${h}:${p}`); return true; });
+  const shut = await rtc.turnFirst(TLS, async () => false);
+  ok(open === TLS && asked.join() === 'relay.test:3478', 'werift (one URI): 3478 answers TCP → the order kept, UDP first (werift falls back to TCP on its own)');
+  ok(shut.urls.join() === ['turns:turn.test:443?transport=tcp', ...TURN.urls].join() && shut.username === TURN.username && rtc.turnTls(shut)?.servername === 'turn.test' && rtc.turnTls(TLS) === undefined,
+    'werift: 3478 does not answer (web ports only) → the turns: URI first, its host the TLS server name (SNI)', JSON.stringify(shut));
+  let probed = 0;
+  ok(await rtc.turnFirst(TURN, async () => { probed++; return false; }) === TURN && probed === 0 && await rtc.turnFirst(null) === null, 'werift: no turns: URI in the list → nothing probed, the list as given');
+  const lsn = (await import('node:net')).createServer().listen(0, '127.0.0.1');
+  await new Promise((r) => lsn.once('listening', r));
+  const port = lsn.address().port, up = await rtc.tcpReach('127.0.0.1', port, 1000);
+  await new Promise((r) => lsn.close(r));
+  ok(up === true && await rtc.tcpReach('127.0.0.1', port, 1000) === false, 'tcpReach: a listening port → true, a closed one → false');
 }
 // The phone engine's clock for the pause, its retries and the silent-channel drop: the wall's plus SKEW.ms, which the roaming
 // checks move forward (no check waits on the wall for those timers).

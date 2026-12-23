@@ -292,7 +292,7 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
   function bigOp(m) {
     const B = state.big;
     switch (m.op) {
-      case 'big-pick': B.picks = [...(B.picks ?? []), m.images === true]; B.multi = [...(B.multi ?? []), m.multiple === true];
+      case 'big-pick': B.picks = [...(B.picks ?? []), m.images === true]; B.multi = [...(B.multi ?? []), m.multiple === true]; B.gallery = [...(B.gallery ?? []), m.gallery === true];
         // Several chosen (EXTRA_ALLOW_MULTIPLE): B.nextMany, answered {docs}; an older shell (B.oneOnly) answers the first alone.
         if (m.multiple === true && B.nextMany && !B.oneOnly) return { docs: B.nextMany.map((x) => newDoc(profileOf(m), ...x)) };
         if (B.nextMany) return newDoc(profileOf(m), ...B.nextMany[0]);
@@ -429,6 +429,8 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
               const al = aliasOf(profile, a);
               if (data.length < at + 28 || (kind === 'identity' ? a > 1 : kind === 'keeper' || kind === 'words' ? a !== 1 : a !== 2) || !keys.has(al)) throw Object.assign(new Error('not sealed here'), { check: 'sealed' });
               if (a === 1 && state.locked) throw Object.assign(new Error('not unlocked'), { check: 'cancelled' });
+              // refuse: the next n FULL opens find the screen lock not confirmed (the prompt cancelled, or taken away by a call).
+              if (a === 1 && state.refuse > 0) { state.refuse--; state.refused = (state.refused ?? 0) + 1; throw Object.assign(new Error('the screen lock was not confirmed'), { check: 'cancelled' }); }
               const d = createDecipheriv('aes-256-gcm', keys.get(al), data.subarray(at, at + 12));
               d.setAAD(Buffer.from(aadOf(kind, profile, computer))); d.setAuthTag(data.subarray(data.length - 16));
               let out;
@@ -447,6 +449,8 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
           else if (m.op === 'secure') { state.secure = m.on === true; state.door = state.secure && m.door === true; state.secureLog.push(`${state.secure}${state.door ? '+door' : ''}`); post({ id: m.id }); }
           // Predictive Back's word (SigeloBridge back → MainActivity.backRoot): a boolean only, anything else read as false.
           else if (m.op === 'back') { state.backLog.push(m.root === true); post({ id: m.id }); }
+          // The keyboard's learning (SigeloBridge keyboard-private → MainActivity IME_FLAG_NO_PERSONALIZED_LEARNING).
+          else if (m.op === 'keyboard-private') { (state.kbLog ??= []).push(m.on === true); post({ id: m.id }); }
           // The page's own state (SigeloBridge page): frozen a boolean (its document's freeze or resume), woke true (a push wake taken).
           else if (m.op === 'page') {
             if (('frozen' in m && typeof m.frozen !== 'boolean') || ('woke' in m && m.woke !== true) || ('blocked' in m && (m.blocked !== true || !('woke' in m))) || ('ring' in m && typeof m.ring !== 'boolean')
@@ -876,9 +880,23 @@ class FakeEl {
     b('Create my identity').onclick();
     await b('Next').onclick();
     b('Set a password').onclick();
-    const pws = box6.all().filter((e) => e.tagName === 'INPUT' && e.type === 'password');
-    ok(t6() === 'Set a password' && pws.length === 2 && pws.every((x) => x.attrs.autocomplete === 'new-password') && box6.textContent.includes('It locks your 25 words on this phone. You need it to see them again in Settings.')
-      && b('Set password') && b('‹'), 'Set a password (the mock\'s words): the password and its repeat, Set password, Back to the choice');
+    const pws = box6.all().filter((e) => e.tagName === 'INPUT');
+    const hidden0 = pws.every((x) => x.type === 'password' && x.attrs.autocomplete === 'off' && x.attrs.autocorrect === 'off' && x.attrs.spellcheck === 'false' && x.attrs.autocapitalize === 'none' && x.attrs['data-secret'] === '');
+    const show = b('Show password'), ctl = show?.attrs['aria-controls'];
+    show?.onpointerdown?.(); const held = pws.every((x) => x.type === 'text');
+    await sleep(450); show?.onpointerup?.(); show?.onclick();
+    const shown = held && pws.every((x) => x.type === 'password') && b('Show password');
+    const tap = (x) => { x?.onpointerdown?.(); x?.onpointerup?.(); x?.onclick?.(); };
+    tap(b('Show password'));
+    const hide = b('Hide password');
+    tap(hide);
+    const hidden = hidden0 && pws.every((x) => x.type === 'password') && b('Show password');
+    b('Show password')?.onclick();
+    await until(() => F6.state.secure === true, 2000);
+    ok(t6() === 'Set a password' && pws.length === 2 && shown && hidden && pws.every((x) => x.type === 'text') && ctl === pws.map((x) => x.id).join(' ')
+      && box6.textContent.includes('It locks your 25 words on this phone. You need it to see them again in Settings.') && box6.textContent.includes('It cannot be reset. Write it down.')
+      && F6.state.secure === true && b('Set password') && b('‹'),
+      `Set a password: the password and its repeat password fields (autofill, autocorrect off, data-secret); Show password held shows both while held, tapped until Hide password; it cannot be reset, said; FLAG_SECURE; Set password, Back to the choice (${hidden0}, ${held}, ${shown}, ${hidden}, ${pws.map((x) => x.type)}, ${JSON.stringify(pws[0]?.attrs)})`);
     pws[0].value = 'short'; pws[1].value = 'short';
     await b('Set password').onclick();
     const tooShort = /at least 8 characters/.test(box6.textContent) && t6() === 'Set a password';
@@ -1003,7 +1021,7 @@ class FakeEl {
       k.b('Create my identity').onclick();
       await k.b('Next').onclick();
       k.b('Set a password').onclick();
-      const pws = k.bx.all().filter((e) => e.tagName === 'INPUT' && e.type === 'password');
+      const pws = k.bx.all().filter((e) => e.tagName === 'INPUT');
       pws[0].value = 'correct horse'; pws[1].value = 'correct horse';
       await k.b('Set password').onclick();
       await until(() => k.title() === 'Lock', 15000);
@@ -1335,6 +1353,82 @@ class FakeEl {
   }
 }
 
+// ================================================================ 1d2. a start whose screen lock was not confirmed (boot.mjs openIdentity,
+// local.retry): the FULL key refused once at the start; every call answers cancelled at once (no dead page); Try again (retry)
+// opens it; or the start tries again by itself at the return to the front after the app left (not at the prompt's own return).
+{
+  const SD = await import(pathToFileURL(join(HERE, 'seed.mjs')).href), B = await import(pathToFileURL(join(HERE, 'boot.mjs')).href);
+  const WD = await import(pathToFileURL(join(HERE, 'words.mjs')).href), PR = await import(pathToFileURL(join(HERE, 'profiles.mjs')).href);
+  const { mnemonicFromRoot } = await import('sigelo/dist/keys.js');
+  const words = (() => { const S = new Uint8Array(32).fill(9); S[31] = 0x0c; return mnemonicFromRoot(S); })();
+  const saved = Object.fromEntries(['document', 'location', 'history', 'addEventListener', 'removeEventListener'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  Object.assign(globalThis, { document: { createElement: (t) => new FakeEl(t) }, location: { hash: '', reload() {} }, history: { pushState() {}, back() {} }, addEventListener() {}, removeEventListener() {} });
+  const memStore = () => { const m = new Map(); return { m, get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+  const F = fakeShell({ mode: 'self' }), idb = new FakeIDB(), storage = memStore(), pow = A.androidPow(W.workerPow(() => new FakeWorker()));
+  const apps = [];
+  let reloads = 0;
+  // The document's focus (boot.mjs: the keyboard told not to learn while a password or words field has it).
+  const DOC = { lis: {}, activeElement: null, addEventListener(t, f) { (this.lis[t] ??= []).push(f); }, focus(el) { this.activeElement = el; for (const f of this.lis.focusin ?? []) f({ target: el }); }, blur() { this.activeElement = null; for (const f of this.lis.focusout ?? []) f({}); } };
+  const page = () => { DOC.lis = {}; const a = B.boot({ shell: F.shell, target: F.target, box: new FakeEl('section'), main: new FakeEl('main'), mqtt: mqttEsm, indexedDB: idb, storage, session: memStore(), reload() { reloads++; }, pow, doc: DOC }); apps.push(a); return a; };
+  try {
+    const p0 = await A.androidPlatform({ bridge: await F.connect(), mqtt: mqttEsm, indexedDB: idb, pow });
+    await SD.restoreInto(p0, { words, name: 'tab', relay: 'relay.test', restore: {}, seat: 'here', now: 1761400000 });
+    await WD.keepWords(p0, words, 'forgotten words', { iterations: 1000 });
+    try { p0.db?.close?.(); } catch {}
+    // ---- refused once: the card's error at once, then Try again opens it
+    F.state.refuse = 1; F.state.refused = 0;
+    const a1 = page();
+    let settled = false;
+    void a1.ready.then(() => { settled = true; }, () => { settled = true; });
+    await until(() => F.state.refused === 1, 5000);
+    const t0 = Date.now(), r1 = await a1.local.call('GET', '/api/me'), r1b = await a1.local.call('GET', '/api/state?since=0'), fast = Date.now() - t0 < 1000;
+    ok(r1.status === 503 && r1.body.error.check === 'cancelled' && /the screen lock was not confirmed$/.test(r1.body.error.message) && r1b.body.error.check === 'cancelled' && fast && settled === false && typeof a1.local.retry === 'function',
+      `lock not confirmed at the start: every call answers check cancelled at once (the card's "The screen lock was not confirmed"), the start waits, not rejected (${JSON.stringify(r1.body)}, ${fast}, ${settled})`);
+    const again = await a1.local.retry(), r2 = await a1.local.call('GET', '/api/me'), rt = await a1.ready;
+    ok(again === true && r2.status === 200 && typeof r2.body.did === 'string' && typeof rt?.call === 'function' && await a1.local.retry() === false,
+      `Try again (local.retry): the start goes on, the identity opens, the page answers (${again}, ${r2.status}); nothing left to retry: false`);
+    try { await rt.stop?.(); } catch {}
+    // ---- refused twice: Try again refused again says so (false), the calls answer cancelled again, not hanging
+    F.state.refuse = 2; F.state.refused = 0;
+    const a2 = page();
+    await until(() => F.state.refused === 1, 5000);
+    const no = await a2.local.retry(), r3 = await a2.local.call('GET', '/api/me');
+    ok(no === false && F.state.refused === 2 && r3.body.error.check === 'cancelled', `Try again refused again: false, still cancelled at once (${no}, ${F.state.refused})`);
+    // ---- the return to the front tries again by itself: not at a foreground true with no leaving first, then after the app left
+    F.event({ ev: 'foreground', on: true }); await sleep(100);
+    const notYet = F.state.refused === 2 && (await a2.local.call('GET', '/api/me')).body.error?.check === 'cancelled';
+    F.event({ ev: 'foreground', on: false }); await sleep(20); F.event({ ev: 'foreground', on: true });
+    const rt2 = await a2.ready, r4 = await a2.local.call('GET', '/api/me');
+    ok(notYet && r4.status === 200 && typeof rt2?.call === 'function', `back in front after leaving: the start tried again by itself and opened (not at a return the prompt caused: ${notYet}, ${r4.status})`);
+    // ---- The keyboard's learning: off while a password field or one marked data-secret has the focus, on again after; a plain field asks nothing
+    const kb0 = (F.state.kbLog ?? []).length, secretEl = new FakeEl('textarea'); secretEl.setAttribute('data-secret', ''); secretEl.hasAttribute = (k) => k in secretEl.attrs;
+    const pwEl = Object.assign(new FakeEl('input'), { type: 'password' }), plainEl = Object.assign(new FakeEl('input'), { type: 'text', hasAttribute: () => false });
+    DOC.focus(pwEl); await sleep(30); DOC.blur(); await sleep(30); DOC.focus(plainEl); await sleep(30); DOC.focus(secretEl); await sleep(30); DOC.blur(); await sleep(30);
+    const kbs = (F.state.kbLog ?? []).slice(kb0).join();
+    ok(kbs === 'true,false,true,false', `keyboard-private: on at a password field's focus, off at its blur; a plain field asks nothing; on at a data-secret field (the 25 words, a revealed password), off after (${kbs})`);
+    // ---- The call alone ({ev:"call-only"}, MainActivity callOnlySync): local.callOnly() and onCallOnly(fn) follow the shell's word
+    const coSeen = [], co0 = a2.local.callOnly();
+    a2.local.onCallOnly((on) => coSeen.push(on));
+    F.event({ ev: 'call-only', on: true }); await sleep(20);
+    const co1 = a2.local.callOnly();
+    F.event({ ev: 'call-only', on: false }); await sleep(20);
+    ok(co0 === false && co1 === true && a2.local.callOnly() === false && coSeen.join() === 'true,false', `call-only: local.callOnly() false, true, false, onCallOnly told each change (${co0}, ${co1}, ${coSeen})`);
+    // ---- Forgot the password? Start over: the profile in use erased with "I have the 25 words" ticked and its name typed, the
+    // screen lock asked; never its words password (the one forgotten). Without the tick: refused, nothing erased.
+    const noTick = await a2.local.profiles.remove('p1', { name: 'Profile 1', forgot: true }).then(() => null, (e) => e.check);
+    const regT = JSON.parse(new TextDecoder().decode(idb.dbs.get(PR.REGISTRY_DB).stores.get('files').get(PR.REGISTRY)));
+    ok(noTick === 'profile_words' && reloads === 0 && regT.profiles.some((p) => p.id === 'p1'), `Start over (forgot) without "I have the 25 words": refused profile_words, the profile kept (${noTick})`);
+    const u0 = F.log.ops.filter((o) => o === 'unlock').length;
+    const rmF = await a2.local.profiles.remove('p1', { name: 'Profile 1', words: true, forgot: true });
+    const reg = JSON.parse(new TextDecoder().decode(idb.dbs.get(PR.REGISTRY_DB).stores.get('files').get(PR.REGISTRY)));
+    ok(rmF.reload === true && reloads === 1 && !reg.profiles.some((p) => p.id === 'p1' && p.kind === 'words') && F.log.ops.filter((o) => o === 'unlock').length === u0 + 1,
+      `Start over (forgot): the profile in use dropped with the tick and its name (its kept words' password not asked), the screen lock asked, a reload (${JSON.stringify(reg.profiles)})`);
+  } finally {
+    for (const a of apps) { try { await (await Promise.race([a.ready, sleep(50).then(() => null)]))?.stop?.(); } catch {} }
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
+}
+
 // ================================================================ 1e. the words password (words.mjs, boot.mjs local.words)
 // over the fake shell: kept as kind words under the FULL key; Show after the lock and the password; a wrong password
 // said after 2 s, then 4 (no lockout); change (the old one asked); remove (the words deleted); removing a profile
@@ -1398,6 +1492,10 @@ class FakeEl {
     const L2 = page('p2').local;
     await app.ready;
     ok((await L2.words.status('p1')).kept === true && (await L2.words.status()).kept === true, 'status of another profile: p1\'s words kept (read from its database)');
+    const forgotOther = await checkOf(() => L2.profiles.remove('p1', { name: 'Profile 1', forgot: true })), forgotName = await checkOf(() => L2.profiles.remove('p2', { name: 'Profile 9', words: true, forgot: true }));
+    const forgotTick = await checkOf(() => L2.profiles.remove('p2', { name: 'Profile 2', forgot: true }));
+    ok(forgotOther === 'profile_forgot' && forgotName === 'profile_name' && forgotTick === 'profile_words' && (await L2.words.status()).kept === true,
+      `Start over (forgot): never another profile (profile_forgot), the name typed even so (profile_name), "I have the 25 words" ticked even so (profile_words); nothing removed (${forgotOther}, ${forgotName}, ${forgotTick})`);
     const need = await checkOf(() => L2.profiles.remove('p1', { name: 'Profile 1', words: true }));
     const [c4] = await timed(() => L2.profiles.remove('p1', { name: 'Profile 1', words: true, password: 'p2 password' }));
     ok(need === 'words_password_needed' && c4 === 'words_password' && JSON.parse(new TextDecoder().decode(idb.dbs.get(PR.REGISTRY_DB).stores.get('files').get(PR.REGISTRY))).profiles.some((p) => p.id === 'p1'),
@@ -2545,6 +2643,11 @@ try {
   // The composer's Photo: the picker for pictures only (images), any file otherwise.
   await big.pick({ images: true }); await big.pick();
   ok(F.state.big.picks.slice(-2).join() === 'true,false', `big: pick {images: true} asks the shell for pictures only; a plain pick does not (${F.state.big.picks.join()})`);
+  // The composer's two choices: "Photos and videos" asks the shell for the gallery (gallery, and images for an older
+  // shell, which then shows pictures in the file manager); "Files" asks neither: the file manager, any file.
+  await big.pick({ gallery: true, images: true, multiple: true }); await big.pick({ multiple: true });
+  ok(F.state.big.gallery.slice(-2).join() === 'true,false' && F.state.big.picks.slice(-2).join() === 'true,false' && F.state.big.multi.slice(-2).join() === 'true,true',
+    `big: pick {gallery} asks for the gallery (images beside it for an older shell); Files asks for neither (${F.state.big.gallery.join()})`);
   // Several at once: pick {multiple} → a list of docs, in the order chosen; an older shell's one → a list of one.
   F.state.big.nextMany = [['a.pdf', new Uint8Array(3)], ['b.pdf', new Uint8Array(4)], ['c.pdf', new Uint8Array(5)]];
   const many = await big.pick({ multiple: true });

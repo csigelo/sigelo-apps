@@ -114,6 +114,10 @@ const SUBS: Record<string, { flags: string[]; args: [number, number] }> = {
 const VALUED = ['--human', '--brake', '--re', '--mention', '--identity', '--home', '--name', '--ttl', '--cap', '--approve', '--reason', '--rules', '--kicks', '--deletes', '--code', '--after', '--since', '--limit'];
 // Flags without a value (--human is valued for pairwise groups: a list; on a home group it stands alone).
 const BARE = ['--off', '--multi', '--bar', '--private', '--listed', '--json'];
+/** A sub-verb's flags as main reads them (1 takes the next word, 0 stands alone; --human alone on join and create); null: no
+ *  such sub-verb (the host's queue). */
+export const flagKinds = (sub: string): Map<string, 0 | 1 | 2> | null => (Object.hasOwn(SUBS, sub)
+  ? new Map([...SUBS[sub]!.flags, '--identity', '--operator'].map((f) => [f, VALUED.includes(f) && !BARE.includes(f) && !(f === '--human' && (sub === 'join' || sub === 'create')) ? 1 : 0])) : null);
 const HOME_ONLY = ['link', 'unlink', 'sync', 'show', 'events', 'requests', 'approve', 'refuse', 'react', 'edit', 'delete', 'pin', 'poll', 'vote', 'poll-end', 'kick', 'unbar', 'role', 'set', 'history', 'handover', 'end', 'renew', 'moderate', 'name', 'card', 'listed'];
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Home = Record<string, (o: any) => unknown>;

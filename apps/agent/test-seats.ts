@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newRoot } from 'sigelo/dist/keys.js';
-import { CLI, done, hasRelay, NO_RELAY, ok, startTestRelay } from './test-helpers.ts';
+import { appSend, CLI, done, hasRelay, NO_RELAY, ok, startTestRelay } from './test-helpers.ts';
 
 // ---- the seat rules without a relay (final audit 2026-12-13)
 {
@@ -298,7 +298,8 @@ try {
     const labels: string[] = [];
     const sw = await startWatch({ identity: W, who: 'host', quiet: true, spool: join(D, 'seat-spool'), print: () => {}, route: (m) => { labels.push(String(m.label ?? '')); return true; } });
     await sleep(1500);
-    await cli(CARL, ['send', 'wk', '{"model":"x"}', '--label', 'sigelo-host-set/0']);
+    // As the app sends its settings (HOST_SEND): the CLI's send --label refuses the host's labels.
+    { const was = { ...process.env }; Object.assign(process.env, env(CARL)); try { await appSend(join(CARL, '.config', 'moadim', 'sigelo.local.json'), 'wk', '{"model":"x"}', 'sigelo-host-set/0'); } finally { for (const k of Object.keys(process.env)) if (!(k in was)) delete process.env[k]; Object.assign(process.env, was); } }
     await cli(CARL, ['send', 'wk', 'plain at the seat']);
     const routedSet = await until(() => labels.includes('sigelo-host-set/0'), 90000);
     await sleep(3000);

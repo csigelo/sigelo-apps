@@ -25,7 +25,6 @@ import android.security.keystore.KeyProperties;
 import android.security.keystore.UserNotAuthenticatedException;
 import android.service.notification.StatusBarNotification;
 import android.util.Base64;
-import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebMessage;
 import android.webkit.WebMessagePort;
@@ -116,7 +115,8 @@ import javax.net.ssl.SSLSocketFactory;
  *          clipboard): plain, not marked sensitive, never emptied; 1 to SHARE_OUT_MAX characters, else refused "clip".
  *   unlock        the screen lock, before a screen that shows or spends the identity (MainActivity.unlock:
  *          not again within a minute of the last confirmation unless force, a payment above the pay limit;
- *          none set on the phone: ok).
+ *          none set on the phone: ok). The prompt waits while a call is live or the app is in the small window, then
+ *          answers ok or cancelled as before.
  *   lock          the app lock's settings, kept here (SharedPreferences "lock_on", default true; "lock_after",
  *          minutes, 1, 5, 15 or 60, default 1): MainActivity asks the screen lock at a start and at a return
  *          after that long away, or not at all when off. A weaker setting asks the screen lock first. The
@@ -375,6 +375,8 @@ public final class SigeloBridge {
         web.postWebMessage(new WebMessage(PORT_MESSAGE, new WebMessagePort[] {ch[1]}), Uri.parse(MainActivity.ORIGIN));
         // Where the app stands now (in front or not): each page hears it first, then at each change (foreground).
         postFront(mine);
+        // The call alone (MainActivity callOnly): a page loaded meanwhile hears it before anything else, then at each change.
+        if (callOnly) postCallOnly(mine);
         // A ring's Answer that opened the app: to the page once its port is open, once.
         if (pendingCall != null) {
             post(mine, pendingCall);
@@ -684,14 +686,16 @@ public final class SigeloBridge {
                 break;
             case "secure": {
                 boolean on = m.optBoolean("on", false);
-                if (on) activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                else activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                // FLAG_SECURE already blanks the recents thumbnail; from API 33 the recents screenshot is refused too.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) activity.setRecentsScreenshotEnabled(!on);
+                activity.secure(on);   // FLAG_SECURE, held off while the lock hides the page (MainActivity.secure)
                 activity.door(on && m.optBoolean("door", false));
                 post(to, ok(id));
                 break;
             }
+            case "keyboard-private":
+                // A password or words field has the focus (boot.mjs): the keyboard told not to learn what is typed, until off.
+                activity.keyboardPrivate(m.optBoolean("on", false));
+                post(to, ok(id));
+                break;
             case "clip-clear": {
                 ClipboardManager cm = activity.getSystemService(ClipboardManager.class);
                 if (cm != null) cm.clearPrimaryClip();
@@ -1219,6 +1223,22 @@ public final class SigeloBridge {
     void foreground(boolean on) {
         front = on;
         if (port != null) postFront(port);
+    }
+
+    /** Only the call's screen reachable (MainActivity callOnlySync; main thread): {ev:"call-only", on} to the page (ui.js data-call-only). */
+    private boolean callOnly;
+
+    void callOnly(boolean on) {
+        callOnly = on;
+        if (port != null) postCallOnly(port);
+    }
+
+    private void postCallOnly(WebMessagePort to) {
+        try {
+            post(to, new JSONObject().put("ev", "call-only").put("on", callOnly));
+        } catch (JSONException e) {
+            // nothing to say it with
+        }
     }
 
     private void postFront(WebMessagePort to) {

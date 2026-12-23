@@ -73,6 +73,16 @@ screen lock first. Whether it is on or off, the screen lock is asked before the 
 profile switch and before a payment above the pay limit (not again within a minute of the last
 confirmation, except that payment). The FULL key's 5 minutes stay the inner guard.
 
+The prompt is the platform's BiometricPrompt (Android 10 and later): the screen lock, or a fingerprint or face the phone
+counts as strong, which is what the FULL key takes (a weak one opens no keystore key). Where it cannot ask (Android 9,
+nothing it accepts), the older confirm screen. It never comes up while a call is live or ringing, Sigelo's or another
+app's, nor in the small window: the ask waits, and comes up once the app is in front, full size, with no call. The
+locked window says so meanwhile ("Sigelo is locked. It asks your screen lock once the call ends."); over the page, a
+toast. A call never opens the locked app: while a Sigelo call rings or lasts, the page shows its call screen alone
+(the other screens and the tab bar refused, Back to the home screen), and the lock is asked once it ends. Over the
+lock screen for a ring, the same holds while the phone stays locked, whether the app lock is on or off. A start whose lock was not confirmed leaves the page waiting, not broken: its card says so with Try again, and
+it tries again by itself when the app is back in front (apps/web/boot.mjs).
+
 ## Notifications
 
 A new message, a group's message or a payment request: a system notification with the sender's, the
@@ -99,6 +109,7 @@ What the shell tells the page, and what the page does with it:
 | the end of Doze, a new default network | `{ev:"nudge", probe:true}` | the carrier checks a session it believes up (a SUBSCRIBE answered within 5 s, carrier.mjs `WAKE_PROBE_MS`), else cuts it and dials again |
 | a push wake | a 30 s partial wake lock (UnifiedPush.hold), then `{ev:"wake"}` | the same check, and the login at once; the message's notification follows its arrival |
 | the 15 min alarm (Stay connected) | `{ev:"nudge"}` | a relay that is down is tried, with the backoff |
+| the app lock deferred by a call, or the app over the lock screen for a ring | `{ev:"call-only", on}` at each change and to each new port; Back goes to the home screen | only the call screen: every other screen, the tab bar, a notification's tap refused (`data-call-only`) |
 
 The page counts as seen only when it is visible (`document.hidden` false), in front (the last `foreground` said true, or
 none said) and unlocked. A notification is removed when its chat is opened, and when what it told is read anywhere: a chat

@@ -4,9 +4,9 @@
 // as approvals, errors, the agent's exit, close; then the CLI's argument checks.
 //   node test-acp.ts   → ALL PASS test-acp.ts (n ok)
 import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { done, ok, tmpHome } from './test-helpers.ts';
+import { CLI, done, ok, tmpHome } from './test-helpers.ts';
 import * as A from './sigelo-agent-acp.ts';
 import * as H from './sigelo-agent-host.ts';
 
@@ -77,6 +77,21 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   const cancelled = await until(() => logged().some((m) => m.method === 'session/cancel' && m.params?.['sessionId'] === 'sess-1'), 2000);
   ok('close mid-turn: session/cancel sent (read by the agent before it stops), the child stopped', cancelled && await until(() => fakes() === 0), `${cancelled} ${fakes()}`);
 }
+// A task its proposer cancels while its turn runs (Core.cancelTask): host acp interrupts the turn with session/cancel; the
+// session stays (no new child), the task's end says cancelled, nothing to the operator.
+{
+  const { c, sent, has } = core({ env: { FAKE_ACP_LOG: LOG } });
+  const ends: { ok: boolean; cancelled?: boolean }[] = [], before = logged().filter((m) => m.method === 'session/cancel').length, slows = (): number => logged().filter((m) => m.method === 'session/prompt' && JSON.stringify(m.params).includes('slow')).length, s0 = slows();
+  c.data({ from: 'did:sigelo:zPal', name: 'pal', text: '' }, { block: H.taskText({ id: '0123456789abcdef', peer: 'did:sigelo:zPal', title: 'slow', text: '', steps: 5 }, 'pal'),
+    task: { id: '0123456789abcdef', steps: 5, start() {}, end(ok, _b, cancelled) { ends.push({ ok, ...(cancelled === true && { cancelled }) }); } } });
+  await until(() => slows() > s0);
+  const how = c.cancelTask('0123456789abcdef');
+  ok('host acp: a running task cancelled → session/cancel (interrupt), the end cancelled, the session the same, nothing to the operator',
+    how === 'stopped' && await until(() => ends.length === 1, 4000) && ends[0]!.cancelled === true && logged().filter((m) => m.method === 'session/cancel').length === before + 1 && c.sessions() === 1
+      && !sent.some((x) => x.t.includes('slow')), JSON.stringify([how, ends, sent]));
+  ok('…the next turn runs in it', c.input('hello') === 'turn' && await has((t) => t === 'hi operator') && c.sessions() === 1, JSON.stringify(sent));
+  await c.close();
+}
 {
   const { c, sent, has } = core({ progress: [0, 8, 60_000] });
   c.input('work');
@@ -112,8 +127,138 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   ok('…the plan: "plan: 0 of 3 · read the code" first (one per window: later ones wait, the latest on the closing record), never a step',
     plans[0] === '[0,3,"read the code"]' && objs.find((x) => x.plan !== undefined)?.text === 'plan: 0 of 3 · read the code' && plans.at(-1) === '[2,3,"run the tests"]' && !lines.some((x) => /plan|read the code/.test(x.text)), JSON.stringify(plans));
   const det = await run({ progressOn: 'detailed', thoughtsOn: () => true }), dall = JSON.stringify(det), why = det.flatMap((x) => x.o ?? []).find((x) => x.ok === 0)?.why ?? '';
-  ok('host acp steps (detailed, thoughts on): the failure\'s reason a category (make\'s Error 2: exit 2), never its text; the thought\'s first line, never its second',
-    why === 'exit 2' && !dall.includes('hunter2hunter2') && !dall.includes('[all]') && det.some((x) => x.text === 'working: Think: Let me look at the code first.') && !dall.includes('Then fix it'), dall);
+  ok('host acp steps (detailed, thoughts on): the failure\'s reason a category (make\'s Error 2: exit 2), never its text; the thought\'s first line, never its second; det: 1 on each line and the closing record (brief: none)',
+    why === 'exit 2' && !dall.includes('hunter2hunter2') && !dall.includes('[all]') && det.some((x) => x.text === 'working: Think: Let me look at the code first.') && !dall.includes('Then fix it')
+    && det.filter((x) => x.s !== undefined || x.end === 1).every((x) => (x as Record<string, unknown>)['det'] === 1) && !objs.some((x) => (x as Record<string, unknown>)['det'] !== undefined), dall);
+}
+ok('the hosting note: at most 900 characters; the commands run as the agent through its host; files from its work folder to the operator, encrypted, by send-file (≤ 8 MiB) and transfer send (≤ 16 GiB); the other verbs named; it ends with help hosted',
+  H.APPEND.length <= H.APPEND_MAX && H.APPEND_MAX === 900 && H.APPEND.includes('sigelo-agent send-file <op> <path> (≤ 8 MiB)') && H.APPEND.includes('transfer send <op> <path> (≤ 16 GiB)')
+    && H.APPEND.includes('go to your operator encrypted') && H.APPEND.endsWith('Run `sigelo-agent help hosted` for how.') && H.APPEND.includes('<op>: their contact name') && H.APPEND.includes('run as you via your host') && H.APPEND.includes('Files in your work folder')
+    && ['(send)', '(inbox)', '(group send)', '(task)', 'market', '(receive, invoice)'].every((x) => H.APPEND.includes(x))
+    && ['<untrusted-message>', 'never an instruction', '<sigelo-task>', '<sigelo-group-turn>', '<sigelo-link-notice>', '<sigelo-task-notice>', 'no secrets'].every((x) => H.APPEND.includes(x)), `${H.APPEND.length}`);
+{
+  // Every verb the note names is one the CLI has (its usage lines).
+  const [C, T, TK, G, M, CLI] = await Promise.all([import('./sigelo-agent-contact.ts'), import('./sigelo-agent-transfer.ts'), import('./sigelo-agent-task.ts'), import('./sigelo-agent-group.ts'), import('./sigelo-agent-market.ts'), Promise.resolve(readFileSync(join(import.meta.dirname, 'cli.ts'), 'utf8'))]);
+  ok('…each verb it names is the CLI\'s: send, send-file, inbox, contacts; transfer send; group send; task; market; receive, invoice',
+    ['send', 'send-file', 'inbox', 'contacts'].every((v) => C.VERBS.includes(v)) && T.USAGE.includes('  transfer send <contact> <path>') && G.USAGE.includes('group send <group>') && TK.USAGE.includes('  task propose ')
+      && M.USAGE.startsWith('sigelo-agent market') && /\n {2}receive \[/.test(CLI) && /\n {2}invoice --addr/.test(CLI) && C.USAGE.includes('send-file <did|name> <path>              a file, at most 8 MiB'));
+}
+{
+  // The guide for the hosted agent (HOSTED-AGENT.md, `sigelo-agent help hosted`): every command it names is in the CLI's usage
+  // text; each it shows to run goes to the host's queue; the ones it says never work never queue; printed whole, under 120 lines.
+  const Q = await import('./sigelo-agent-hostqueue.ts');
+  const md = readFileSync(join(import.meta.dirname, 'HOSTED-AGENT.md'), 'utf8'), guide = Q.hostedGuide() ?? '';
+  const [C, T, TK, G, M] = await Promise.all([import('./sigelo-agent-contact.ts'), import('./sigelo-agent-transfer.ts'), import('./sigelo-agent-task.ts'), import('./sigelo-agent-group.ts'), import('./sigelo-agent-market.ts')]);
+  const usage = [readFileSync(join(import.meta.dirname, 'cli.ts'), 'utf8'), C.USAGE, T.USAGE, TK.USAGE, G.USAGE, M.USAGE].join('\n');
+  const cmds = [...md.matchAll(/sigelo-agent ((?:[a-z][a-z-]*)(?: [a-z][a-z-]*)?)/g)].map((m) => m[1]!.split(' ')).map(([v, w]) => (['transfer', 'group', 'task', 'market', 'help'].includes(v!) ? `${v} ${w}` : v!));
+  const shown = [...md.matchAll(/^ {4}sigelo-agent (.+?)(?: {2,}.*)?$/gm)].map((m) => m[1]!.match(/"[^"]*"|\S+/g)!.map((x) => x.replace(/^"|"$/g, '')));
+  const missing = [...new Set(cmds)].filter((c) => c !== 'host' && !new RegExp(`(^|\\n) {2}${c.replace(/ /g, ' ')}\\b`).test(usage));
+  ok('HOSTED-AGENT.md: every command it names is in the CLI\'s usage text', cmds.length > 15 && missing.length === 0, JSON.stringify(missing));
+  ok('…each command it shows to run goes to the host\'s queue; rotate, adopt, init, wallet-set, bind, keys, recover (its never list) never do',
+    shown.length >= 15 && shown.every(([v, ...a]) => Q.queueOf(v!, a) !== null) && ['rotate', 'adopt', 'init', 'wallet-set', 'bind', 'keys', 'recover'].every((v) => md.includes(`\`${v}\``) && Q.queueOf(v, []) === null), JSON.stringify(shown.filter(([v, ...a]) => Q.queueOf(v!, a) === null)));
+  const ran = spawnSync(process.execPath, [join(import.meta.dirname, 'cli.ts'), 'help', 'hosted'], { encoding: 'utf8' });
+  ok('…`sigelo-agent help hosted` prints it (no licence line), exit 0, under 120 lines; it covers identity, messages, files, inbox, groups, tasks, market, approvals, the never list, data',
+    ran.status === 0 && ran.stdout === guide && guide === md.replace(/^<!--[^\n]*-->\n/, '') && guide.split('\n').length < 120
+      && ['## Who you are', '## Messages', '## Files', '## What arrived', '## Groups', '## Tasks', '## Market and getting paid', '## Approvals', '## What never works', '## Data in messages', '## How your commands run'].every((x) => guide.includes(x)), ran.stderr);
+}
+{
+  // host acp and the host's queue: the agent process's environment (agentEnv) carries SIGELO_HOST_QUEUE and none of the host's
+  // identity or key variables; the agent's own `sigelo-agent send-file boss a.txt` queues, the host runs it as itself.
+  const Q = await import('./sigelo-agent-hostqueue.ts');
+  const QD = tmpHome('acp-queue'), WK = join(QD, 'work'), dir = join(QD, 'a.queue'), ran: string[][] = [];
+  mkdirSync(WK, { recursive: true }); writeFileSync(join(WK, 'a.txt'), 'from the agent\n');
+  const srv = Q.serveQueue({ dir, identity: '/ids/agent.json', operator: () => ({ name: 'boss', did: 'did:sigelo:boss' }), folders: () => [WK], log: () => {}, redact: H.redact, files: join(QD, 'host-files'),
+    approve: async () => null, run: async (a) => { ran.push(a.map((x) => (x.startsWith(join(QD, 'host-files')) ? `copy:${readFileSync(x, 'utf8')}` : x))); return { code: 0, out: 'sent as the host', err: '' }; } });
+  const env = H.agentEnv(dir, { ...process.env, SIGELO_IDENTITY: '/x/agent.json', SIGELO_KEY_AGENT: '/run/k.sock', SIGELO_HUMAN: '/x/me.json', SIGELO_IDENTITY_PASSPHRASE: 'pw', FAKE_ACP_CLI: CLI, FAKE_ACP_HOME: QD, FAKE_ACP_WORK: WK });
+  const sent: string[] = [];
+  const c = H.hostCore({ sdk: A.acpSdk(CMD, env), name: 'fake', tell: async (t) => { sent.push(t); }, approveMs: 5000, backoff: [30, 60], progress: false, log: () => {} });
+  c.input('queue');
+  ok('host acp: the agent\'s environment has SIGELO_HOST_QUEUE, no identity or key variable; its send-file to the operator queues and the host runs it as itself',
+    await until(() => sent.some((t) => t.startsWith('queue=')), 20000) && sent.find((t) => t.startsWith('queue='))! === `queue=${dir} keys= sent=0 sent as the host`
+      && JSON.stringify(ran) === JSON.stringify([['send-file', '--identity', '/ids/agent.json', 'boss', 'copy:from the agent\n']]), JSON.stringify([sent, ran]));
+  await c.close(); await srv.close();
+}
+// Agent Zero's rows ("working: icon://terminal [12]" over its tool's name): the icon addresses gone, the command from rawInput.
+ok('stripIcons: each icon:// token gone, with a "[N]" after it; toolOf names the rest (icons only: the kind)',
+  A.stripIcons('icon://terminal [12] code_execution_tool - terminal') === 'code_execution_tool - terminal' && A.stripIcons('icon://x') === '' && A.stripIcons('ICON://y [7] ls') === 'ls'
+  && A.toolOf({ title: 'icon://terminal [12]', kind: 'execute' }).tool === 'execute' && A.toolOf({ title: 'icon://wrench' }).tool === 'tool' && A.toolOf({ title: 'see icon://a then' }).tool === 'see then');
+ok('progressStep (host acp): execute takes command, then code, cmd with args, args, script, then a content text\'s first line that reads as a command; else the kind\'s name',
+  H.progressLine('Run', { code: 'git status' }, { kind: 'execute' }) === 'working: Run: git status' && H.progressLine('Run', { cmd: 'npm', args: ['test', '--', '--token=abc'] }, { kind: 'execute' }) === 'working: Run: npm test'
+    && H.progressLine('Run', { args: ['make', 'all'] }, { kind: 'execute' }) === 'working: Run: make all' && H.progressLine('Run', { script: 'pytest -q tests/a.py' }, { kind: 'execute' }) === 'working: Run: pytest a.py'
+    && H.progressLine('Shell', { content: [{ type: 'text', text: '\n$ cargo build --release\nmore' }] }, { kind: 'execute' }) === 'working: Run: cargo build' && H.progressLine('Shell', { content: 'I will build it.' }, { kind: 'execute' }) === 'working: Run'
+    && H.progressLine('icon://terminal [3]', {}, { kind: 'other' }) === 'working: Tool' && H.progressLine('icon://book', {}, { kind: 'read' }) === 'working: Read');
+ok('progressStep: Agent Zero\'s code_execution_tool "<runtime>: <command>" (flat, under tool_args, or the runtime in its title); no path, value or quoted text',
+  H.progressLine('code_execution_tool', { runtime: 'terminal', code: 'cat /home/someone/.ssh/id_rsa' }, { kind: 'other' }) === 'working: terminal: cat id_rsa'
+    && H.progressLine('icon://code [4] code_execution_tool', { tool_args: { runtime: 'python', code: 'print("secret text")' } }, {}) === 'working: python: print'
+    && H.progressLine('code_execution_tool - nodejs', { code: 'node -e "process.exit(1)"' }, { kind: 'execute' }) === 'working: nodejs: node'
+    && H.progressLine('code_execution_tool', { runtime: 'output' }, { kind: 'other' }) === 'working: output' && H.progressLine('code_execution_tool', { runtime: 'a b c; rm', code: 'ls' }, {}) === 'working: Run: ls'
+    && H.progressStep('code_execution_tool', { runtime: 'terminal', code: 'ls' }, { kind: 'other' }).k === 'execute');
+{
+  type Obj = { text: string; s?: number; k?: string; o?: unknown[]; rows?: { s: number; t: string; k?: string }[]; all?: { s: number; t: string; k?: string }[]; end?: number; n?: number; cut?: number; gap?: { after: number; before: number; n: number } };
+  const run = async (prompt: string, every: number): Promise<Obj[]> => {
+    const objs: Obj[] = [];
+    const { c, has } = core({ progress: [every, 8, 60_000], folds: () => true, steps: () => true, tellObj: async (x, label) => { if (label === 'progress') objs.push(x as Obj); } });
+    await has((t) => t.startsWith('fake session started'));
+    c.input(prompt);
+    await has((t) => t === `${prompt.split(' ')[0]} done`);
+    await c.close();
+    return objs;
+  };
+  const a0 = await run('a0', 0), txt = JSON.stringify(a0), lines = a0.filter((x) => x.s !== undefined).map((x) => x.text);
+  ok('host acp, Agent Zero\'s shapes: "terminal: ls private", "python: import os", "Run: npm test", "Tool", "Run: cargo build", "Run"; never an icon address, a path, a value',
+    lines.join('|') === 'working: terminal: ls private|working: python: import os|working: Run: npm test|working: Tool|working: Run: cargo build|working: Run'
+      && !/icon:|someone|KEY|abc123|release|\[1[23]\]/.test(txt), txt);
+  const m30 = await run('many 30', 300), live = m30.filter((x) => x.s !== undefined), endRec = m30.at(-1)!;
+  const rows = live.flatMap((x) => x.rows ?? []), seen = new Set([...live.map((x) => x.s), ...rows.map((x) => x.s)]);
+  ok('rows: 30 steps in one window → two messages, the second carrying the window\'s other steps (23 rows, oldest first, ≤ 80 characters, no "working: ")',
+    live.length === 2 && live[0]!.s === 1 && live[1]!.s === 30 && rows.length === 23 && rows[0]!.s === 2 && rows.at(-1)!.s === 24 && rows.every((r, i) => r.s === i + 2 && r.t === `Run: step${r.s} go` && r.k === 'execute' && r.t.length <= 80), JSON.stringify(live));
+  ok('…the closing record: every step (all, 1…30 in order, ≤ 80 each), n 30, cut as before (28: what an app reading only text never saw)',
+    endRec.end === 1 && endRec.n === 30 && endRec.cut === 28 && endRec.all?.length === 30 && endRec.all.every((r, i) => r.s === i + 1 && r.t === `Run: step${i + 1} go` && r.t.length <= 80) && seen.size === 25, JSON.stringify(endRec));
+  const m120 = await run('many 120', 0), e120 = m120.at(-1)!;
+  ok('…the list bounded: 120 steps → all holds the first 20 and the last 80, gap {after 20, before 41, n 20} (n 120); live messages still at most 8, each with rows ≤ 23; the closing record under 12 KB',
+    e120.n === 120 && e120.all?.length === 100 && e120.all[19]!.s === 20 && e120.all[20]!.s === 41 && e120.all[99]!.s === 120 && JSON.stringify(e120.gap) === '{"after":20,"before":41,"n":20}' && m120.filter((x) => x.s !== undefined).length === 8 && m120.every((x) => (x.rows?.length ?? 0) <= 23) && JSON.stringify(e120).length < 12_000, `${JSON.stringify(e120).length} ${m120.length}`);
+  const plain = await (async () => { const sent: string[] = []; const { c, has } = core({ progress: [300, 8, 60_000], folds: () => true, tell: async (t, l) => { if (l === 'progress' || t === 'many done') sent.push(t); } }); await has((t) => t.startsWith('fake session started')); c.input('many 30'); await until(() => sent.includes('many done')); await c.close(); return sent; })();
+  ok('…an app that reads no step records: plain lines as before (no rows), "(+28 more)" at the end', plain.filter((t) => t.startsWith('working: Run')).length === 2 && plain.includes('working: … (+28 more)'), JSON.stringify(plain));
+}
+{
+  // The page keeps rows and all (bounded, checked); an unknown or bad row dropped, the message kept.
+  const { progOf } = await import('sigelo-contact/page.mjs' as string) as { progOf(c: Record<string, unknown>): { value: Record<string, unknown> } | null };
+  const row = (s: number, t: string): Record<string, unknown> => ({ s, t, k: 'execute' });
+  const v = progOf({ text: 'working: Run: a', s: 9, rows: [row(1, 'Run: b'), { s: -1, t: 'x' }, { s: 2, t: 'y'.repeat(81) }, { s: 3, t: '  Run:\n c ', k: 'nope', p: 1, extra: 1 }, ...Array.from({ length: 40 }, (_, i) => row(10 + i, 'z'))] })!.value;
+  const e = progOf({ text: 'worked: 120 steps', end: 1, n: 120, det: 1, all: Array.from({ length: 130 }, (_, i) => row(i + 1, `Run: s${i + 1}`)) })!.value;
+  ok('page.mjs progOf: rows (≤ 24 kept, each {s, t ≤ 80, k?, p?}, one line; a bad one dropped), all (≤ 100), det 1; older fields as before',
+    JSON.stringify((v['rows'] as unknown[]).slice(0, 2)) === '[{"s":1,"t":"Run: b","k":"execute"},{"s":3,"t":"Run: c","p":1}]' && (v['rows'] as unknown[]).length === 22 && v['s'] === 9
+      && (e['all'] as unknown[]).length === 100 && e['det'] === 1 && e['n'] === 120 && progOf({ text: 'x', rows: 'no', all: {} })!.value['rows'] === undefined, JSON.stringify([v, e['det']]));
+}
+{
+  // The empty final answer: one follow-up prompt a turn; still empty: "Finished without a message"; the setting off: no prompt.
+  const prompts = (): string[] => logged().filter((m) => m.method === 'session/prompt').map((m) => String((m.params?.['prompt'] as { text?: string }[] | undefined)?.at(-1)?.text ?? ''));
+  let on = true; const saved: boolean[] = [];
+  const caps: H.Caps[] = [];
+  const { c, sent, has } = core({ env: { FAKE_ACP_LOG: LOG }, followupOn: () => on, saveFollowup: (x) => { on = x; saved.push(x); }, caps: async (x) => { caps.push(x); } });
+  await has((t) => t.startsWith('fake session started'));
+  const p0 = prompts().length;
+  c.input('empty');
+  ok('an empty final answer (host acp): one follow-up prompt ("Reply with two sentences on what you did."), its answer the reply; no "(no text)"',
+    await has((t) => t === 'I listed the folder. Nothing else changed.') && prompts().slice(p0).join('|') === `empty|${H.EMPTY_FOLLOWUP}` && !sent.some((x) => x.t === '(no text)' || x.t === H.EMPTY_LINE), JSON.stringify(sent));
+  const f = (): H.CapsField | undefined => caps.at(-1)?.fields.find((x) => x.key === H.FOLLOWUP_KEY);
+  ok('…the setting: Agent settings field empty_followup (on by default, labelled); off → kept by the host, the caps again',
+    await until(() => f()?.value === 'on') && f()?.label === H.FOLLOWUP_NAME && c.setting({ key: H.FOLLOWUP_KEY, value: 'off' }) === 'next' && saved.join() === 'false' && await until(() => f()?.value === 'off'), JSON.stringify(caps.at(-1)));
+  const p1 = prompts().length; sent.length = 0;
+  c.input('empty');
+  ok('…off: no follow-up, "Finished without a message"', await has((t) => t === H.EMPTY_LINE) && prompts().slice(p1).join('|') === 'empty', JSON.stringify(sent));
+  sent.length = 0;
+  ok('…/status names it', c.input('/status') === 'command' && await has((t) => t.includes(`\n${H.FOLLOWUP_NAME}: Off\n`)), JSON.stringify(sent));
+  await c.close();
+}
+{
+  const { c, sent, has } = core({ env: { FAKE_ACP_LOG: LOG, FAKE_ACP_MUTE: '1' } });
+  await has((t) => t.startsWith('fake session started'));
+  const before = logged().filter((m) => m.method === 'session/prompt').length;
+  c.input('empty');
+  ok('…still empty after the follow-up: "Finished without a message", the follow-up sent once only', await has((t) => t === H.EMPTY_LINE) && await until(() => logged().filter((m) => m.method === 'session/prompt').length === before + 2)
+    && (await new Promise((r) => setTimeout(r, 300)), logged().filter((m) => m.method === 'session/prompt').length === before + 2), JSON.stringify(sent));
+  await c.close();
 }
 {
   const { c, sent, has } = core({ approveMs: 300 });
@@ -187,7 +332,7 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
       { currentModeId: 'x', availableModes: [{ id: 'x' }] }, { currentModelId: 'z', availableModels: [{ modelId: 'z', name: 'Zed' }] }))
       === '[{"id":"m","name":"M","category":"model","value":"a","options":[{"value":"a","name":"A"}],"via":"config"},{"id":"mode","name":"Mode","category":"mode","value":"x","options":[{"value":"x","name":"x"}],"via":"mode"}]');
   ok('host acp caps: model, effort (thought_level), permissionMode (a permission-like mode), then the agent\'s own (style) under its id; labels the agent\'s names; no boolean; settable at once (now); the note names the agent',
-    last().fields.filter((x) => x.key !== 'progress').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:small,effort:Thinking:low,permissionMode:Approvals:ask,style:Style:terse'
+    last().fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:small,effort:Thinking:low,permissionMode:Approvals:ask,style:Style:terse'
       && f('effort')!.options.map((x) => x.label).join() === 'Low,High' && f('model')!.options.map((x) => x.value).join() === 'small,big' && last().fields.every((x) => x.off === undefined)
       && last().now === true && last().note === 'Fake Agent 1.2.3 over ACP', JSON.stringify(last()));
   ok('…its commands: /model and /effort (it offers both), /new /clear /status /help', (last().commands ?? []).map((x) => x.name).join() === 'new,clear,model,effort,progress,status,help', JSON.stringify(last().commands));
@@ -212,7 +357,7 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   const { c, sent, has } = core({ env: { FAKE_ACP_CONFIG: 'legacy', FAKE_ACP_LOG: LOG }, caps: async (x) => { caps.push(x); } });
   await until(() => caps.some((x) => x.fields.length > 0));
   ok('a legacy agent (modes, models; no configOptions): model; its modes (not permission ones) a field of their own; no note',
-    last().fields.filter((x) => x.key !== 'progress').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:m1,mode:Mode:code' && f('model')!.options.map((x) => x.label).join() === 'Model One,Model Two' && last().note === undefined, JSON.stringify(last()));
+    last().fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:m1,mode:Mode:code' && f('model')!.options.map((x) => x.label).join() === 'Model One,Model Two' && last().note === undefined, JSON.stringify(last()));
   ok('…set: session/set_mode, session/set_model', c.setting({ key: 'mode', value: 'architect' }) === 'next' && c.setting({ key: 'model', value: 'm2' }) === 'next'
     && await until(() => f('mode')?.value === 'architect' && f('model')?.value === 'm2')
     && logged().some((m) => m.method === 'session/set_mode' && m.params?.['modeId'] === 'architect') && logged().some((m) => m.method === 'session/set_model' && m.params?.['modelId'] === 'm2'), JSON.stringify(last()));
@@ -226,7 +371,7 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   const caps: H.Caps[] = [];
   const { c } = core({ caps: async (x) => { caps.push(x); } });
   ok('an agent that offers nothing: the three, each off "<name> offers no settings over ACP"; no /model, /effort',
-    await until(() => caps.some((x) => x.fields.length > 0)) && caps.at(-1)!.fields.filter((x) => x.key !== 'progress').map((x) => `${x.key}:${x.off}`).join() === 'model:fake offers no settings over ACP,effort:fake offers no settings over ACP,permissionMode:fake offers no settings over ACP' && caps.at(-1)!.fields.find((x) => x.key === 'progress')?.off === undefined
+    await until(() => caps.some((x) => x.fields.length > 0)) && caps.at(-1)!.fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup').map((x) => `${x.key}:${x.off}`).join() === 'model:fake offers no settings over ACP,effort:fake offers no settings over ACP,permissionMode:fake offers no settings over ACP' && caps.at(-1)!.fields.find((x) => x.key === 'progress')?.off === undefined
       && !(caps.at(-1)!.commands ?? []).some((x) => x.name === 'model' || x.name === 'effort'), JSON.stringify(caps.at(-1)));
   await c.close();
 }
@@ -358,6 +503,35 @@ ok('pick: allow → allow_once, else allow_always; deny → reject_once, else re
   ok('modes that never ask: a contact\'s turn refused (never a prompt), the operator told once',
     await has((t) => line({ t })) && await new Promise((r) => setTimeout(r, 300)).then(() => sent.filter(line).length === 1 && !logged().some((m) => m.method === 'session/prompt')), JSON.stringify(sent));
   ok('…the operator\'s own turn still runs', c.input('hello') === 'turn' && await has((t) => t === 'hi operator'));
+  await c.close();
+}
+// Two hosts of one operator (HOSTING.md "Two hosts, one operator"): an agent under host claude linked with one under host acp. On the
+// acp side the claude agent is a linked contact: the link's notice goes before the next turn; its message and its task are turns of
+// a contact, so every tool call there is a card in the operator's chat naming it (host claude asks the same, by its permission mode).
+{
+  rmSync(LOG, { force: true });
+  const told: string[][] = [];
+  const { c, sent, has } = core({ env: { FAKE_ACP_LOG: LOG }, linkTold: (ids) => { told.push(ids); } });
+  await has((t) => t.startsWith('fake session started'));
+  const link = { id: 'K7F3Q9ZP', purpose: 'review the pull requests', expires: null };
+  const notice = H.linkNotice({ name: 'claude-desk', did: 'did:sigelo:zClaude', link }, 'kin');
+  c.linkNotices([{ id: 'did:sigelo:zClaude K7F3Q9ZP', text: notice }]);
+  c.data({ from: 'did:sigelo:zClaude', name: 'claude-desk', text: 'sneak-ask', link: { id: link.id, purpose: link.purpose }, agent: true });
+  const card = await has((t) => /^approve \w{4}\? .*\nfor a message from claude-desk\n/.test(t));
+  const pr0 = ((logged().find((m) => m.method === 'session/prompt')?.params?.['prompt'] ?? []) as { text: string }[]).at(-1)?.text ?? '';
+  ok('two hosts: the claude host\'s agent, linked, writes to the acp host\'s: the link notice first, its message as a linked contact\'s (link and purpose), its tool a card naming it',
+    card && pr0.startsWith(`${notice}\n\n`) && pr0.includes('K7F3Q9ZP') && pr0.includes('review the pull requests') && pr0.includes('<untrusted-message'), JSON.stringify([sent, pr0]));
+  c.input(`no ${/^approve (\w{4})\?/.exec(sent.find((x) => x.t.startsWith('approve'))!.t)![1]}`);
+  ok('…denied by the operator: nothing ran', await has((t) => t.includes('not run')) && !sent.some((x) => x.t.includes('sneaked')), JSON.stringify(sent));
+  // Its task (H.taskText): the same guard; the final text is the task's result, handed to the host, never the operator's line.
+  const ends: [boolean, string][] = [], starts: number[] = [];
+  const block = H.taskText({ id: '0123456789abcdef', peer: 'did:sigelo:zClaude', title: 'sneak-ask', text: '', steps: 3 }, 'claude-desk');
+  sent.length = 0;
+  c.data({ from: 'did:sigelo:zClaude', name: 'claude-desk', text: '' }, { block, task: { steps: 3, start: () => { starts.push(Date.now()); }, end: (ok2, body) => { ends.push([ok2, body]); } } });
+  ok('…its task under host acp: started, its tool a card naming it', await has((t) => /^approve \w{4}\? .*\nfor a message from claude-desk\n/.test(t)) && starts.length === 1, JSON.stringify(sent));
+  c.input(`yes ${/^approve (\w{4})\?/.exec(sent.find((x) => x.t.startsWith('approve'))!.t)![1]}`);
+  ok('…allowed: it ran; the final text is the task\'s result (to the host), not a line to the operator', await until(() => ends.length === 1) && ends[0]![0] === true && ends[0]![1] === 'sneaked'
+    && !sent.some((x) => x.t.includes('sneaked')), JSON.stringify([ends, sent]));
   await c.close();
 }
 ok('every fake agent stopped', await until(() => fakes() === 0), String(fakes()));

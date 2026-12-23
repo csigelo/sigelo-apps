@@ -149,23 +149,23 @@ async function pair(ci, ca, name, back, opts = {}) {
 // Rounds both ways, so hints, asks and proofs cross.
 const rounds = async (...cs) => { for (let i = 0; i < 4; i++) for (const c of cs) { now += 5; await c.inbox(); } };
 try {
-  const H = agent('human'), A = agent('claude'), B = agent('hermes'), F = agent('friend'), Q = agent('hotel');
+  const H = agent('human'), A = agent('clio'), B = agent('hermes'), F = agent('friend'), Q = agent('hotel');
   operate(H, A); operate(H, B);
   const ch = make(H), ca = make(A), cb = make(B), cf = make(F), cq = make(Q);
 
-  await pair(ca, cb, 'hermes', 'claude');
+  await pair(ca, cb, 'hermes', 'clio');
   ok(tierAt(ca, B.did) === 'friend' && tierAt(cb, A.did) === 'friend', 'two agents of one operator, just paired: friend (a pairing carries chains only)');
   await rounds(ca, cb);
   ok(tierAt(ca, B.did) === 'own' && tierAt(cb, A.did) === 'own', 'after their operator hints, asks and proofs cross: each is own to the other');
-  ok(events.claude.some((e) => e.type === 'tier' && e.did === B.did && e.tier === 'own'), 'a tier event says so');
+  ok(events.clio.some((e) => e.type === 'tier' && e.did === B.did && e.tier === 'own'), 'a tier event says so');
   // Siblings (kin.mjs): the same operator's attestation and one recovery commitment (these test agents share one).
   const kinAt = (c, did) => c.contacts().contacts.find((x) => x.did === did)?.kin;
   ok(kinAt(ca, B.did)?.operator === H.did && kinAt(cb, A.did)?.operator === H.did, 'and each is filed kin, its operator mine', kinAt(ca, B.did));
-  ok(events.claude.filter((e) => e.type === 'kin' && e.did === B.did && e.operator === H.did).length === 1, 'one kin event (no four words to compare)');
-  const as = JSON.parse(readFileSync(pathsFor(join(dir, 'claude.local.json')).store, 'utf8')).contacts[B.did];
+  ok(events.clio.filter((e) => e.type === 'kin' && e.did === B.did && e.operator === H.did).length === 1, 'one kin event (no four words to compare)');
+  const as = JSON.parse(readFileSync(pathsFor(join(dir, 'clio.local.json')).store, 'utf8')).contacts[B.did];
   ok(as.tier === 'own' && as.tier_by === 'auto' && as.operator_exp === A.bundle.attestations[0].body.exp, 'written: tier own, auto, until the attestation expires');
 
-  await pair(ca, cf, 'friend', 'claude');
+  await pair(ca, cf, 'friend', 'clio');
   await rounds(ca, cf);
   const fBox = await cf.inbox();
   ok(tierAt(ca, F.did) === 'friend' && tierAt(cf, A.did) === 'friend', 'a contact who knows none of the operators: friend both ways');
@@ -173,14 +173,14 @@ try {
   const fState = JSON.parse(readFileSync(pathsFor(join(dir, 'friend.local.json')).state, 'utf8'));
   ok(fBox.messages.length === 0 && !JSON.stringify(fState).includes(H.did) && !(fState.peers[A.did]?.op_asked), 'it got hints only: no operator DID, nothing asked, nothing in its inbox');
 
-  await pair(ch, ca, 'claude', 'operator');
+  await pair(ch, ca, 'clio', 'operator');
   ok(tierAt(ca, H.did) === 'own', 'an agent and its operator: the operator is own at once');
   await rounds(ch, ca);
   ok(tierAt(ch, A.did) === 'own', 'and the agent is own to the operator once it proves the attestation');
   ok(kinAt(ca, H.did) === null && kinAt(ch, A.did)?.operator === H.did, 'the operator is no sibling; to the operator, its agent is kin');
 
   // accept with a tier: the owner's choice, filed with the contact.
-  const r = await pair(ca, cq, 'hotel', 'claude', { tier: 'quiet' });
+  const r = await pair(ca, cq, 'hotel', 'clio', { tier: 'quiet' });
   ok(r.status === 'connected' || tierAt(cq, A.did) === 'quiet', `accept {tier: quiet} pairs (${r.status})`);
   ok(tierAt(cq, A.did) === 'quiet' && JSON.parse(readFileSync(pathsFor(join(dir, 'hotel.local.json')).store, 'utf8')).contacts[A.did].tier_by === 'owner', 'accept {tier: quiet}: the contact filed quiet, by the owner');
   let bad = 'accepted';
@@ -191,7 +191,7 @@ try {
 
   // inbox by tier: own taken, friend and quiet stay.
   await rounds(ca, cb, cf, cq);
-  for (const [c, to, text] of [[cb, 'claude', 'from hermes'], [cf, 'claude', 'from friend'], [cq, 'claude', 'from hotel']]) { now += 5; await c.send(to, text); }
+  for (const [c, to, text] of [[cb, 'clio', 'from hermes'], [cf, 'clio', 'from friend'], [cq, 'clio', 'from hotel']]) { now += 5; await c.send(to, text); }
   now += 5;
   const own = await ca.inbox({ tiers: ['own'] });
   ok(own.messages.map((m) => m.content).join() === 'from hermes', `inbox {tiers: [own]}: the own contact's message only (${own.messages.map((m) => m.content)})`);
@@ -199,16 +199,16 @@ try {
   ok(left.map((m) => `${m.content}:${m.tier}`).sort().join() === 'from friend:friend,from hotel:quiet', 'peek: the rest stay, each with its tier');
   const taken = ca.take((m, t) => t === 'friend');
   ok(taken.length === 1 && taken[0].content === 'from friend' && ca.peek().length === 1, 'take(pick): the friend\'s taken, the quiet one stays');
-  const t0 = events.claude.filter((e) => e.type === 'connected').length;
+  const t0 = events.clio.filter((e) => e.type === 'connected').length;
   const local = await ca.inbox({ local: true });
-  ok(local.messages.map((m) => m.content).join() === 'from hotel' && local.offline === undefined && events.claude.filter((e) => e.type === 'connected').length === t0,
+  ok(local.messages.map((m) => m.content).join() === 'from hotel' && local.offline === undefined && events.clio.filter((e) => e.type === 'connected').length === t0,
     'inbox {local: true}: what the state holds, no session');
   let badTiers = 'accepted';
   try { await ca.inbox({ tiers: ['vip'] }); } catch (e) { badTiers = e.check; }
   ok(badTiers === 'tier', 'inbox with an unknown tier: tier');
-  ok(!events.claude.some((e) => e.type === 'message' && e.label === OPERATOR_LABEL), 'no operator message ever reached onEvent as a message');
+  ok(!events.clio.some((e) => e.type === 'message' && e.label === OPERATOR_LABEL), 'no operator message ever reached onEvent as a message');
 
-  // H renews claude's attestation: claude hints again, hermes asks again (an hour on), claude proves
+  // H renews clio's attestation: clio hints again, hermes asks again (an hour on), clio proves
   // the renewed one, and hermes keeps it own past the first one's expiry.
   const exp0 = A.bundle.attestations[0].body.exp;
   operate(H, A, 90, now + 3600);
@@ -219,9 +219,9 @@ try {
 
   // A hostile contact (THREAT-MODEL §2.12). mallory holds its own key only. Its proof is a chain
   // that rotates from its genesis into hermes's public one (a rotation is signed by the key it
-  // leaves), carrying hermes's operator attestation from H: before, claude filed mallory own.
+  // leaves), carrying hermes's operator attestation from H: before, clio filed mallory own.
   const M = agent('mallory'), cm = make(M);
-  await pair(ca, cm, 'mallory', 'claude');
+  await pair(ca, cm, 'mallory', 'clio');
   await rounds(ca, cm);
   const mFiles = pathsFor(join(dir, 'mallory.local.json'));
   const inject = async (content) => {
@@ -238,16 +238,16 @@ try {
   const byMallory = { ...forged, rotations: [{ ...forged.rotations[0], sig_next: forged.rotations[0].sig }] };
   ok(verify(byMallory, now).did === M.did, 'the chain countersigned by mallory\'s key: not a candidate, it ends at mallory');
   ok(verify(forged, now).did === B.did && verify(forged, now).attestations[H.did]?.length === 1, 'the forged chain verifies, ends at hermes, and carries H\'s attestation');
-  const dropped0 = events.claude.filter((e) => e.type === 'dropped').length;
+  const dropped0 = events.clio.filter((e) => e.type === 'dropped').length;
   await inject({ proof: forged });
-  ok(tierAt(ca, M.did) === 'friend' && events.claude.filter((e) => e.type === 'dropped').length > dropped0, 'a proof nobody asked for: dropped, mallory stays friend');
+  ok(tierAt(ca, M.did) === 'friend' && events.clio.filter((e) => e.type === 'dropped').length > dropped0, 'a proof nobody asked for: dropped, mallory stays friend');
   const K = Uint8Array.from(Buffer.from(JSON.parse(readFileSync(mFiles.store, 'utf8')).contacts[A.did].pair_key, 'hex'));
   await inject({ hints: [operatorHint(K, 'hint', M.did, H.did)] });
-  ok(JSON.parse(readFileSync(pathsFor(join(dir, 'claude.local.json')).state, 'utf8')).peers[M.did].op_asked === H.did, 'mallory guesses H\'s DID in a hint: claude asks (a contact learns what it can guess)');
+  ok(JSON.parse(readFileSync(pathsFor(join(dir, 'clio.local.json')).state, 'utf8')).peers[M.did].op_asked === H.did, 'mallory guesses H\'s DID in a hint: clio asks (a contact learns what it can guess)');
   await inject({ proof: forged });
-  ok(tierAt(ca, M.did) === 'friend' && events.claude.some((e) => e.type === 'dropped' && e.check === 'current_did'), 'asked, the forged proof ends at another DID than mallory\'s: current_did, still friend');
+  ok(tierAt(ca, M.did) === 'friend' && events.clio.some((e) => e.type === 'dropped' && e.check === 'current_did'), 'asked, the forged proof ends at another DID than mallory\'s: current_did, still friend');
   let label = 'accepted';
-  try { await cm.send('claude', { hints: [] }, { label: OPERATOR_LABEL }); } catch (e) { label = e.check; }
+  try { await cm.send('clio', { hints: [] }, { label: OPERATOR_LABEL }); } catch (e) { label = e.check; }
   ok(label === 'body', 'send with the carrier\'s operator label: body');
   cm.stop();
   for (const c of [ch, ca, cb, cf, cq]) await c.stop();

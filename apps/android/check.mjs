@@ -2,7 +2,7 @@
 // The Android project checked without the SDK: what can be known of it on a
 // machine with Node alone. The build itself runs on CI (.github/workflows/android.yml).
 //   node apps/android/check.mjs     → ALL PASS (n)
-// The manifest and resources (well-formed, sixteen permissions (storage on Android 9 only; the microphone for voice messages and calls; a call's
+// The manifest and resources (well-formed, seventeen permissions (storage on Android 9 only; the app lock's BiometricPrompt; the microphone for voice messages and calls; a call's
 // foreground service, audio, proximity lock and ring vibration, Bluetooth up to Android 11 only; boot for Built in push; music's foreground service), one provider not exported, five services (Stay
 // connected, Built in push, the push connector's raise, a call, music and voice messages), three receivers (the push app's, Built in push's boot, Check's test alarm), no backup, references resolve, the
 // icon from assets/brand/app-icon.svg), the Gradle files (AGP pinned, minSdk 28, targetSdk 36, no
@@ -123,8 +123,8 @@ ok(Object.values(xml).every(Boolean), `XML: ${xmlFiles.length} files well-formed
 const man = xml['apps/android/app/src/main/AndroidManifest.xml'];
 {
   const perms = all(man, 'uses-permission').map((p) => p.attrs['android:name']).sort();
-  ok(perms.join() === 'android.permission.ACCESS_NETWORK_STATE,android.permission.BLUETOOTH,android.permission.CAMERA,android.permission.FOREGROUND_SERVICE,android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK,android.permission.FOREGROUND_SERVICE_MICROPHONE,android.permission.FOREGROUND_SERVICE_SPECIAL_USE,android.permission.INTERNET,android.permission.MODIFY_AUDIO_SETTINGS,android.permission.POST_NOTIFICATIONS,android.permission.RECEIVE_BOOT_COMPLETED,android.permission.RECORD_AUDIO,android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.permission.USE_FULL_SCREEN_INTENT,android.permission.VIBRATE,android.permission.WAKE_LOCK,android.permission.WRITE_EXTERNAL_STORAGE',
-    `manifest: INTERNET, CAMERA, POST_NOTIFICATIONS, RECORD_AUDIO (voice messages, calls), WRITE_EXTERNAL_STORAGE; for Stay connected FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; for calls FOREGROUND_SERVICE_MICROPHONE, MODIFY_AUDIO_SETTINGS, WAKE_LOCK, VIBRATE, ACCESS_NETWORK_STATE, BLUETOOTH (a headset before Android 12), USE_FULL_SCREEN_INTENT (the receiver's ring on a locked phone); for Built in push RECEIVE_BOOT_COMPLETED; for music FOREGROUND_SERVICE_MEDIA_PLAYBACK only (no READ_PHONE_STATE, no MANAGE_OWN_CALLS, no BLUETOOTH_CONNECT) (${perms})`);
+  ok(perms.join() === 'android.permission.ACCESS_NETWORK_STATE,android.permission.BLUETOOTH,android.permission.CAMERA,android.permission.FOREGROUND_SERVICE,android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK,android.permission.FOREGROUND_SERVICE_MICROPHONE,android.permission.FOREGROUND_SERVICE_SPECIAL_USE,android.permission.INTERNET,android.permission.MODIFY_AUDIO_SETTINGS,android.permission.POST_NOTIFICATIONS,android.permission.RECEIVE_BOOT_COMPLETED,android.permission.RECORD_AUDIO,android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.permission.USE_BIOMETRIC,android.permission.USE_FULL_SCREEN_INTENT,android.permission.VIBRATE,android.permission.WAKE_LOCK,android.permission.WRITE_EXTERNAL_STORAGE',
+    `manifest: INTERNET, CAMERA, POST_NOTIFICATIONS, RECORD_AUDIO (voice messages, calls), WRITE_EXTERNAL_STORAGE; for Stay connected FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; for calls FOREGROUND_SERVICE_MICROPHONE, MODIFY_AUDIO_SETTINGS, WAKE_LOCK, VIBRATE, ACCESS_NETWORK_STATE, BLUETOOTH (a headset before Android 12), USE_FULL_SCREEN_INTENT (the receiver's ring on a locked phone); for Built in push RECEIVE_BOOT_COMPLETED; for the app lock USE_BIOMETRIC (the platform's BiometricPrompt); for music FOREGROUND_SERVICE_MEDIA_PLAYBACK only (no READ_PHONE_STATE, no MANAGE_OWN_CALLS, no BLUETOOTH_CONNECT) (${perms})`);
   ok(all(man, 'uses-feature').some((f) => f.attrs['android:name'] === 'android.hardware.microphone' && f.attrs['android:required'] === 'false'), 'manifest: a microphone not required (a phone without one still installs it)');
   const wes = all(man, 'uses-permission').find((p) => p.attrs['android:name'] === 'android.permission.WRITE_EXTERNAL_STORAGE');
   const blu = all(man, 'uses-permission').find((p) => p.attrs['android:name'] === 'android.permission.BLUETOOTH');
@@ -287,20 +287,81 @@ ok(/boolean audio = res\.length == 1 && PermissionRequest\.RESOURCE_AUDIO_CAPTUR
   && !/RECORD_AUDIO\}, REQ_/.test(ma),
   'microphone: the WebView granted audio capture only, for our origin only, once RECORD_AUDIO is; never a second prompt from the WebView');
 const jbl = java['SigeloBridge.java'];
-ok(/private boolean locked = true;/.test(ma) && /protected void onStart\(\) \{[\s\S]*?SystemClock\.elapsedRealtime\(\) - awayAt >= bridge\.lockAfter\(\) \* 60_000L\) locked = true;[\s\S]*?if \(locked && afterAuth == null\) lockNow\(\);/.test(ma)
-  && /protected void onStop\(\) \{\s*if \(afterAuth == null\) awayAt = SystemClock\.elapsedRealtime\(\);/.test(ma) && /if \(bridge == null \|\| !bridge\.lockOn\(\) \|\| bridge\.mode\(\) == null \|\| km == null \|\| !km\.isDeviceSecure\(\)\) \{\s*showPage\(\);/.test(ma)
+ok(/private boolean locked = true;/.test(ma) && /protected void onStart\(\) \{[\s\S]*?SystemClock\.elapsedRealtime\(\) - awayAt >= bridge\.lockAfter\(\) \* 60_000L\) due\(\);[\s\S]*?if \(locked && !prompting\) lockNow\(\);/.test(ma)
+  && /private void due\(\) \{\s*locked = true;\s*callOnlySync\(\);\s*\}/.test(ma) && !/lockDue/.test(code(ma))
+  && /protected void onStop\(\) \{\s*if \(!prompting\) awayAt = SystemClock\.elapsedRealtime\(\);/.test(ma) && /if \(bridge == null \|\| !bridge\.lockOn\(\) \|\| bridge\.mode\(\) == null \|\| km == null \|\| !km\.isDeviceSecure\(\)\) \{\s*showPage\(\);/.test(ma)
   && /setVisibility\(View\.INVISIBLE\)/.test(ma) && !/LOCK_AFTER_MS/.test(ma)
   && /void unlock\(Runnable ok, Runnable no, boolean force\) \{[\s\S]*?boolean recent = !force && unlockedAt >= 0 && SystemClock\.elapsedRealtime\(\) - unlockedAt < CONFIRMED_MS;/.test(ma) && /static final long CONFIRMED_MS = 60_000;/.test(ma)
-  && /if \(afterAuth != null\) \{/.test(ma) && !/authCancelled\.run\(\);/.test(ma)
+  && /if \(afterAuth != null\) \{/.test(ma) && !/authCancelled\.run\(\);/.test(ma) && !/\.cancel\(\);/.test(ma.replace('if (authSignal != null) authSignal.cancel();', ''))
   && /activity\.unlock\([^;]*m\.optBoolean\("force", false\)\);/.test(jbl) && /prefs\.getBoolean\("lock_on", true\)/.test(jbl) && /prefs\.getInt\("lock_after", 1\)/.test(jbl)
   && /static final int\[\] LOCK_AFTER = \{1, 5, 15, 60\};/.test(jbl) && JSON.stringify(A?.LOCK_AFTER ?? [1, 5, 15, 60]) === '[1,5,15,60]'
   && /boolean weaker = \(lockOn\(\) && !on1\) \|\| after1 > lockAfter\(\);\s*if \(weaker\) activity\.unlock\(save,/.test(jbl) && /\.put\("secure", km != null && km\.isDeviceSecure\(\)\)/.test(jbl),
   'app lock: the screen lock at a start and at a return after the set minutes (1, 5, 15, 60; default 1), none when off (default on), the page hidden until confirmed; '
   + 'the page\'s own asks always (a minute\'s window, force skips it); a weaker setting asks the lock first; a second ask joins the prompt up, never cancels it');
+// The prompt (a field report: the screen lock asked at a start during a call came back not confirmed, and the page stayed
+// dead): the platform's BiometricPrompt from Android 10, taking what the FULL key takes (DEVICE_CREDENTIAL | BIOMETRIC_STRONG: a
+// class 2 biometric opens no keystore key), the deprecated confirm screen only where it cannot ask; no dependency for it (the
+// androidx.biometric wrapper needs a FragmentActivity and AppCompat at run time). Never raised while a call is live or ringing,
+// ours or another app's, nor in picture in picture: the ask waits, looked at again while in front, and comes up once free.
+{
+  const ask = /private void askIfFree\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', cs = /private void credentialScreen\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+  const bio = /private boolean biometric\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+  ok(/import android\.hardware\.biometrics\.BiometricPrompt;/.test(ma) && /AUTHENTICATORS = BiometricManager\.Authenticators\.DEVICE_CREDENTIAL \| BiometricManager\.Authenticators\.BIOMETRIC_STRONG;/.test(ma)
+    && !/BIOMETRIC_WEAK/.test(code(ma)) && /bm\.canAuthenticate\(AUTHENTICATORS\) != BiometricManager\.BIOMETRIC_SUCCESS\) return false;/.test(bio) && /b\.setAllowedAuthenticators\(AUTHENTICATORS\);/.test(bio)
+    && /b\.setDeviceCredentialAllowed\(true\);/.test(bio) && /if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.Q && biometric\(\)\) return;\s*credentialScreen\(\);/.test(ask)
+    && (code(ma).match(/createConfirmDeviceCredentialIntent/g) ?? []).length === 1 && /createConfirmDeviceCredentialIntent/.test(cs) && /startActivityForResult\(i, REQ_AUTH\)/.test(cs)
+    && /else if \(code != BiometricPrompt\.BIOMETRIC_ERROR_CANCELED\) credentialScreen\(\);/.test(bio)
+    && /if \(req == REQ_AUTH\) \{\s*authDone\(result == RESULT_OK\);/.test(ma)
+    && read(MAIN, 'AndroidManifest.xml').includes('<uses-permission android:name="android.permission.USE_BIOMETRIC" />'),
+    'app lock: the platform BiometricPrompt (Android 10+), the screen lock or a strong biometric only (what the FULL key takes, never a weak one); the deprecated confirm screen only where it cannot ask (Android 9, none it takes, its errors); USE_BIOMETRIC');
+  ok(/private boolean callLive\(\) \{\s*return CallService\.active\(\) \|\| callAudio\(\);/.test(ma) && /private boolean mayAsk\(\) \{\s*return resumedNow && !isInPictureInPictureMode\(\) && !callLive\(\);/.test(ma)
+    && /^\s*if \(afterAuth == null \|\| prompting\) return;\s*if \(mayAsk\(\)\) \{/.test(ask) && /ui\.postDelayed\(ticker, WAIT_MS\);/.test(ask)
+    && (code(ma).match(/\bcredentialScreen\(\);/g) ?? []).length === 2 && (code(ma).match(/\bbiometric\(\)/g) ?? []).length === 2 && (code(ma).match(/prompting = true;/g) ?? []).length === 1 && /prompting = true;\s*if \(Build/.test(ask)
+    && /protected void onResume\(\) \{[\s\S]*?tick\(\);/.test(ma) && /protected void onPause\(\) \{[\s\S]*?ui\.removeCallbacks\(ticker\);/.test(ma)
+    && /void confirmCredential\(Runnable ok, Runnable no\) \{[\s\S]*?askIfFree\(\);\s*return;\s*\}\s*afterAuth = ok;\s*authCancelled = no;\s*askIfFree\(\);/.test(ma)
+    && /private void tick\(\) \{\s*ui\.removeCallbacks\(ticker\);\s*if \(!resumedNow\) return;\s*callOnlySync\(\);[^\n]*\n\s*askIfFree\(\);\s*if \(callOnly\) ui\.postDelayed\(ticker, WAIT_MS\);/.test(ma) && /<string name="lock_after_call">[^<]+<\/string>/.test(read(MAIN, 'res', 'values', 'strings.xml')),
+    'app lock: never a prompt while a call is live or ringing (ours or another app\'s audio) nor in picture in picture: the ask waits (said on the locked window, a toast over the page), raised once in front, full size, with no call; locked during our own ring or call, the lock is asked once it ends');
+}
+// The call alone (an audit: a ring or a live call left the whole app open without the app lock, even over the lock
+// screen): locked, the page is told call-only and stays hidden but for our own ring or call, shown then with its call screen
+// alone; over the lock screen for a ring, the same while the phone is locked; Back then goes to the home screen, never into the
+// page; only showPage (the lock confirmed or nothing to ask) unlocks; a ring or a call never defers the lock.
+{
+  const sync = /private void callOnlySync\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', backB = /private void back\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+  const lockN = /private void lockNow\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', show = /private void showPage\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+  ok(/boolean on = locked \|\| \(overLocked && \(km == null \|\| km\.isKeyguardLocked\(\)\)\);/.test(sync) && /if \(bridge != null\) bridge\.callOnly\(on\);\s*syncBack\(\);/.test(sync)
+    && /boolean shown = locked && CallService\.active\(\);/.test(sync) && /if \(web != null && locked\) web\.setVisibility\(shown \? View\.VISIBLE : View\.INVISIBLE\);/.test(sync)
+    && sync.indexOf('bridge.callOnly(on)') < sync.indexOf('setVisibility')
+    && /^\s*if \(door\) return;\s*\/\/[^\n]*\n\s*if \(callOnly\) \{ moveTaskToBack\(true\); return; \}/.test(backB) && /boolean want = door \|\| callOnly \|\| !backRoot \|\| !isTaskRoot\(\);/.test(ma)
+    && /setVisibility\(View\.INVISIBLE\);\s*applySecure\(\);[^\n]*\n\s*callShown = false;\s*callOnlySync\(\);/.test(lockN) && /^\s*locked = false;\s*callShown = false;\s*callOnlySync\(\);/.test(show)
+    && (code(ma).match(/\blocked = false;/g) ?? []).length === 1 && /setTurnScreenOn\(on\);\s*callOnlySync\(\);/.test(ma)
+    && /waitNote\.setVisibility\(on && locked && !callShown \?/.test(ma)
+    && /if \(callOnly\) postCallOnly\(mine\);/.test(jbl) && /put\("ev", "call-only"\)\.put\("on", callOnly\)/.test(jbl)
+    && /if \(m\.ev === 'call-only'\) \{ const i = early\.findIndex/.test(pa),
+    'the call alone: locked, the page told call-only (before it shows) and hidden but for our ring or call, its call screen alone; over the lock screen the same while it is locked; Back to the home screen; a ring or call never unlocks or defers the lock');
+}
+// The keyboard's learning (a password typed or revealed must not be learned): while a password or words field has the focus the
+// page says keyboard-private (boot.mjs, from focusin and focusout), the WebView's input connection carries
+// IME_FLAG_NO_PERSONALIZED_LEARNING and is made again (restartInput) at each change; off again at its blur and at a new page.
+{
+  const boot = read(REPO, 'apps', 'web', 'boot.mjs'), pa2 = read(REPO, 'apps', 'web', 'platform-android.mjs');
+  const ui = read(REPO, 'apps', 'agent', 'ui.js'), wel = read(REPO, 'apps', 'web', 'welcome.mjs');
+  ok(/web = new WebView\(this\) \{[\s\S]*?public InputConnection onCreateInputConnection\(EditorInfo out\) \{\s*InputConnection ic = super\.onCreateInputConnection\(out\);\s*if \(keyboardPrivate\) out\.imeOptions \|= EditorInfo\.IME_FLAG_NO_PERSONALIZED_LEARNING;\s*return ic;/.test(ma)
+    && /void keyboardPrivate\(boolean on\) \{\s*if \(keyboardPrivate == on\) return;\s*keyboardPrivate = on;\s*InputMethodManager imm = getSystemService\(InputMethodManager\.class\);\s*if \(imm != null && web != null\) imm\.restartInput\(web\);/.test(ma)
+    && /if \(v == web\) keyboardPrivate\(false\);/.test(ma)
+    && /case "keyboard-private":\s*\/\/[^\n]*\n\s*activity\.keyboardPrivate\(m\.optBoolean\("on", false\)\);\s*post\(to, ok\(id\)\);/.test(jbl) && ops.includes('keyboard-private')
+    && /async keyboardPrivate\(on\) \{ await request\('keyboard-private', \{ on: on === true \}\); \}/.test(pa2)
+    && /e\.tagName === 'INPUT' && e\.type === 'password'\) \|\| \(typeof e\.hasAttribute === 'function' && e\.hasAttribute\('data-secret'\)\)/.test(boot)
+    && /doc\.addEventListener\('focusin', look, true\);/.test(boot) && /doc\.addEventListener\('focusout', \(\) => setTimeout\(look, 0\), true\);/.test(boot) && /r\?\.keyboardPrivate\?\.\(on\)/.test(boot)
+    && /const pwField = \(label, fresh = false\) => h\('input', \{ type: 'password',/.test(ui) && /'data-secret': '', 'aria-label': label \}\)/.test(ui) && /'data-secret': ''/.test(/export const WORDS_ATTRS = [^\n]*/.exec(wel)?.[0] ?? ''),
+    'keyboard: IME_FLAG_NO_PERSONALIZED_LEARNING on the WebView\'s input connection while a password or words field has the focus (keyboard-private from boot.mjs focusin/focusout, the input restarted at each change; off at a new page); every words-password field a password field, marked data-secret');
+}
 // The secret screens (apps/agent/UI-API.md "Secret screens"): the bridge's secure sets and clears FLAG_SECURE, and from API 33
 // refuses the recents screenshot while on; the op is the page's (platform-android.mjs OPS).
-ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);\s*else activity\.getWindow\(\)\.clearFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);[\s\S]*?if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU\) activity\.setRecentsScreenshotEnabled\(!on\);[\s\S]*?break;/.test(jbl)
-  && ops.includes('secure'), 'secret screens: secure sets and clears FLAG_SECURE (no screenshot, no recording, a blank recents thumbnail), the recents screenshot refused too from API 33');
+ok(/case "secure": \{[\s\S]*?activity\.secure\(on\);[\s\S]*?break;/.test(jbl)
+  && /private void applySecure\(\) \{\s*if \(secureWanted && !locked\) getWindow\(\)\.addFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);\s*else getWindow\(\)\.clearFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);\s*if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU\) setRecentsScreenshotEnabled\(!secureWanted\);/.test(ma)
+  && /web\.setVisibility\(View\.INVISIBLE\);\s*applySecure\(\);/.test(ma) && /private void showPage\(\) \{[^}]*applySecure\(\);/.test(ma)
+  && ops.includes('secure'), 'secret screens: secure sets and clears FLAG_SECURE (no screenshot, no recording, a blank recents thumbnail), the recents screenshot refused too from API 33; off while the lock hides the page (the locked window shows nothing secret), on again before it shows');
 // Android 16 (targetSdk 36; developer.android.com/about/versions/16/behavior-changes-16). Predictive back: onBackPressed is
 // no longer called there and KEYCODE_BACK no longer dispatched, so the app opts in (enableOnBackInvokedCallback) and registers
 // its own callback while the page has somewhere to go back to; only on the first screen with nothing open (ui.js
@@ -311,11 +372,11 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     'predictive back: the manifest opts in (enableOnBackInvokedCallback="true" on the application, not refused on the activity)');
   ok(all(man, 'meta-data').some((m) => m.attrs['android:name'] === 'android.webkit.WebView.MetricsOptOut' && m.attrs['android:value'] === 'true'),
     'WebView metrics: the manifest opts out (android.webkit.WebView.MetricsOptOut), so the system WebView reports no usage for this app');
-  ok(/boolean want = door \|\| !backRoot \|\| !isTaskRoot\(\);/.test(ma) && /if \(Build\.VERSION\.SDK_INT < 33 \|\| handedOver\) return;/.test(ma)
+  ok(/boolean want = door \|\| callOnly \|\| !backRoot \|\| !isTaskRoot\(\);/.test(ma) && /if \(Build\.VERSION\.SDK_INT < 33 \|\| handedOver\) return;/.test(ma)
     && /d\.registerOnBackInvokedCallback\(OnBackInvokedDispatcher\.PRIORITY_DEFAULT, \(OnBackInvokedCallback\) backCallback\);/.test(ma)
     && /else d\.unregisterOnBackInvokedCallback\(\(OnBackInvokedCallback\) backCallback\);/.test(ma) && /backCallback = \(OnBackInvokedCallback\) this::back;/.test(ma)
     && !/PRIORITY_OVERLAY|OnBackAnimationCallback/.test(code(ma)),
-    'predictive back: the page\'s callback (Android 13+) registered unless the page says Back would leave from here, never while the door is shut or the activity is not its task\'s root');
+    'predictive back: the page\'s callback (Android 13+) registered unless the page says Back would leave from here, never while the door is shut, the call alone is up or the activity is not its task\'s root');
   ok(/public void onBackPressed\(\) \{\s*back\(\);\s*\}/.test(ma) && /private void back\(\) \{\s*if \(door\) return;/.test(ma)
     && /evaluateJavascript\("typeof sigeloBack === 'function' \? sigeloBack\(\) : null"/.test(ma) && !/KEYCODE_BACK|onKeyDown|onKeyUp|dispatchKeyEvent/.test(code(ma)),
     'predictive back: one Back for both paths (onBackPressed before Android 13, the callback after) that asks the page first; no key event relied on (Android 16 sends none)');
@@ -370,7 +431,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     'pip: one action (Pause while it plays, Play while paused), an immutable broadcast to this package, received unexported, only play or pause passed on; let go at onDestroy');
   ok(/public void onPictureInPictureModeChanged\(boolean in, Configuration c\) \{[\s\S]*?bridge\.pipChanged\(in\);/.test(ma) && /if \(web != null && !isInPictureInPictureMode\(\)\) web\.onPause\(\);/.test(ma)
     && /private void pipClosed\(\) \{[\s\S]*?bridge\.pipAction\("close"\);/.test(ma) && /if \(pipLeft\) pipClosed\(\);/.test(ma) && /if \(pipLeft\) pipBack\(\);/.test(ma)
-    && /private void pipBack\(\) \{[\s\S]*?bridge\.lockAfter\(\) \* 60_000L\) locked = true;[\s\S]*?if \(locked && afterAuth == null\) lockNow\(\);/.test(ma),
+    && /private void pipBack\(\) \{[\s\S]*?bridge\.lockAfter\(\) \* 60_000L\) due\(\);[\s\S]*?if \(locked && !prompting\) lockNow\(\);/.test(ma),
     'pip: the page told in and out; the WebView kept running in the window; dismissed: close (playback ends); back to full screen: the screen lock as at a return when away that long');
   ok(/case "pip": \{[\s\S]*?activity\.pip\(on, Boolean\.TRUE\.equals\(m\.opt\("playing"\)\), w, h, Boolean\.TRUE\.equals\(m\.opt\("enter"\)\)\)/.test(jbl) && /case "pip-rect": \{[\s\S]*?activity\.pipRect\(x, y, w, h\);/.test(jbl)
     && /new JSONObject\(\)\.put\("ev", "pip"\)\.put\("on", on\)/.test(jbl) && /new JSONObject\(\)\.put\("ev", "pip-action"\)\.put\("action", action\)/.test(jbl)
@@ -517,7 +578,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
       'UX review 11: Chat settings for a person: This is, Their files, How files go, online, Clear, Delete, Forget under More; Notifications and Block on top'); }
   // UX review 12: the chip on every tab root is the name only; the hint about switching only with two profiles or more.
   { const ui = read(REPO, 'apps', 'agent', 'ui.js'), fill = ui.slice(ui.indexOf('function fillChip()'), ui.indexOf('const TABS = '));
-    ok(fill.includes("h('b', null, profileName())") && !fill.includes('wordsLine') && /PROFILES && \(S\.profiles\?\.profiles\?\.length \?\? 0\) >= 2 && rows\.length && prefs\.get\('hint-switch'\)/.test(ui),
+    ok(fill.includes("h('b', null, profileName())") && !fill.includes('wordsLine') && /PROFILES && \(S\.profiles\?\.profiles\?\.length \?\? 0\) >= 2 && CR\.others && prefs\.get\('hint-switch'\)/.test(ui),
       'UX review 12: the profile chip shows the name only; the switch hint only with two profiles or more'); }
   // Item 14: a code block's Copy goes the app's one copy path (copy() → toClipboard(): the page's clipboard, refused the shell's
   // copy op, else execCommand; none: the Select text screen), its text as is.
@@ -628,8 +689,8 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     && /void foreground\(boolean on\) \{\s*front = on;\s*if \(port != null\) postFront\(port\);\s*\}/.test(jbl) && /put\("ev", "foreground"\)\.put\("on", front\)/.test(jbl)
     && /web\.postWebMessage\(new WebMessage\(PORT_MESSAGE[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*postFront\(mine\);/.test(jbl)
     && /m\.ev === 'foreground'/.test(pa) && /foreground: \(\) => front,/.test(read(REPO, 'apps', 'web', 'boot.mjs'))
-    && /const pageSeen = \(\) => !globalThis\.document\?\.hidden && LOCAL\?\.foreground\?\.\(\) !== false && !L\.locked;/.test(read(REPO, 'apps', 'agent', 'ui.js')),
-    'lifecycle: onResume → web.onResume() then {ev:"foreground", on:true}; onPause → on:false then web.onPause() (not in picture in picture); a new page hears the state at once; the page counts as seen only when visible, in front and unlocked');
+    && /const pageSeen = \(\) => !globalThis\.document\?\.hidden && LOCAL\?\.foreground\?\.\(\) !== false && !L\.locked && !CO\.on;/.test(read(REPO, 'apps', 'agent', 'ui.js')),
+    'lifecycle: onResume → web.onResume() then {ev:"foreground", on:true}; onPause → on:false then web.onPause() (not in picture in picture); a new page hears the state at once; the page counts as seen only when visible, in front, unlocked and not the call alone');
   // A session the page believes up may be dead without a word: the end of Doze and a new default network nudge with a probe,
   // a push wake probes and dials at once; every wake (Built in's stream, the push app's broadcast) holds the CPU 30 s first.
   {
@@ -677,7 +738,7 @@ ok(/case "secure": \{[\s\S]*?if \(on\) activity\.getWindow\(\)\.addFlags\(Window
     // ({ev:"foreground", on:true}) and a push wake each check the session at once (carrier.mjs resume: a ping, 3 s); the receiver's
     // push wake alike, and its carrier pings no more than its keepalive asks (visible: never).
     ok(/const resumeCarrier = \(\) => \{ try \{ const c = router\?\.carrier; if \(typeof c\?\.resume === 'function'\) c\.resume\(\);/.test(boot)
-      && /front = m\.on === true; if \(front\) resumeCarrier\(\);/.test(boot)
+      && /front = m\.on === true;[^}]*?(\n[^\n]*){0,3}\s*if \(front\) resumeCarrier\(\);/.test(boot)
       && /typeof carrier\.resume === 'function' \? carrier\.resume\(\)/.test(read(REPO, 'apps', 'web', 'receiver.mjs')) && /woke = true; wakeGot = 0; wakeBlocked = blockedNow\(\); try \{ resume\(\); \}/.test(read(REPO, 'apps', 'web', 'receiver.mjs'))
       && /keep: true, platform, visible: \(\) => false,/.test(read(REPO, 'apps', 'web', 'receiver.mjs')),
       'resume: the thaw, the activity back in front and a push wake check the session at once (a ping, no answer in 3 s: dialled again with no wait); the receiver\'s push wake too, and no liveness pings there');
@@ -970,7 +1031,9 @@ ok(!/onCreateOptionsMenu|onOptionsItemSelected|M_RELOAD|android\.view\.Menu|getA
   && /w\.setStatusBarColor\(colour\);\s*w\.setNavigationBarColor\(colour\);/.test(ma) && /SYSTEM_UI_FLAG_LIGHT_STATUS_BAR \| View\.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR/.test(ma)
   && /if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.R && w\.getInsetsController\(\) != null\) w\.getInsetsController\(\)\.setSystemBarsAppearance\(light \? LIGHT_BARS : 0, LIGHT_BARS\);/.test(ma),
   'no action bar: no menu; Reload is the page\'s (bridge "reload": answered, then the start loaded); the system bars in the page\'s background (bridge "bars", #rrggbb checked), the icons light or dark to match, Android 11+ through the insets controller too');
-ok(/onShowFileChooser/.test(ma) && /ACTION_GET_CONTENT/.test(ma) && /FileChooserParams\.parseResult/.test(ma), 'files: a file input opens the system picker');
+ok(/onShowFileChooser/.test(ma) && /ACTION_GET_CONTENT/.test(ma) && /boolean multiple = p\.getMode\(\) == FileChooserParams\.MODE_OPEN_MULTIPLE;/.test(ma) && /putExtra\(Intent\.EXTRA_ALLOW_MULTIPLE, multiple\)/.test(ma)
+  && /if \(media != null\) tries\.addAll\(BigFiles\.galleryIntents\(multiple, media\.isEmpty\(\) \? null : media\)\);/.test(ma) && /if \(cb != null\) cb\.onReceiveValue\(chosen\(result, data\)\);/.test(ma) && /data\.getClipData\(\)/.test(ma),
+  'files: a file input opens the system picker; multiple takes several (ClipData read: parseResult reads one); pictures or videos only (accept image/*): the gallery');
 {
   // Big files: BigFiles and PhotoProvider.
   const bf = java['BigFiles.java'], pp = java['PhotoProvider.java'];
@@ -1007,9 +1070,18 @@ ok(/onShowFileChooser/.test(ma) && /ACTION_GET_CONTENT/.test(ma) && /FileChooser
     ok(/if \(S\.transferSettings\?\.shot && typeof navigator\.mediaDevices\?\.getUserMedia === 'function'\) return shootHere\(target, who\);/.test(ui) && ui.includes("const NO_CAMERA_APP = t.k('No camera app answered. Pick a photo instead.');")
       && /backend\.call\('POST', '\/api\/transfers\/keep', \{ rec, name \}\)/.test(ui) && /'POST \/api\/transfers\/keep': \(b\) => serial\(/.test(pg) && /shot: docs && typeof host\.rec\?\.keep === 'function'/.test(pg),
       'camera: no camera app → the page\'s own viewfinder and shutter (the photo kept as a doc through voice-part and keep, sent as a photo), else "No camera app answered. Pick a photo instead." and the picker'); }
-  ok(/setType\(gif \? "\*\/\*" : m\.optBoolean\("images", false\) \? "image\/\*" : "\*\/\*"\)/.test(bf) && /if \(gif\) i\.putExtra\(Intent\.EXTRA_MIME_TYPES, GIF_TYPES\);/.test(bf)
-    && /static final String\[\] GIF_TYPES = \{"image\/gif", "video\/mp4", "video\/webm"\};/.test(bf) && /boolean gif = m\.optBoolean\("gif", false\);/.test(bf),
-    'big files: the picker for GIFs (and the MP4 and WebM messengers save them as) only when the page asks gif (the GIFs tab\'s From this phone), pictures only when it asks images (the composer\'s Photo), any file otherwise');
+  ok(/setType\(gif \? "\*\/\*" : gallery \|\| m\.optBoolean\("images", false\) \? "image\/\*" : "\*\/\*"\)/.test(bf) && /if \(gif\) doc\.putExtra\(Intent\.EXTRA_MIME_TYPES, GIF_TYPES\);/.test(bf)
+    && /static final String\[\] GIF_TYPES = \{"image\/gif", "video\/mp4", "video\/webm"\};/.test(bf) && /boolean gif = m\.optBoolean\("gif", false\), gallery = m\.optBoolean\("gallery", false\) && !gif;/.test(bf),
+    'big files: the picker for GIFs (and the MP4 and WebM messengers save them as) only when the page asks gif (the GIFs tab\'s From this phone), pictures only when it asks images, any file otherwise (the composer\'s Files: the file manager)');
+  // The composer's "Photos and videos": the gallery, never the file manager first (two choices that opened the same
+  // picker): the system's photo picker (ACTION_PICK_IMAGES, no type: photos and videos, several up to the picker's limit) where
+  // the phone has one, else ACTION_GET_CONTENT for image/* and video/* (the gallery apps answer it), the file manager last.
+  ok(/if \(gallery\) tries\.addAll\(galleryIntents\(pendingPickMultiple\)\);/.test(bf) && /new Intent\(MediaStore\.ACTION_PICK_IMAGES\)/.test(bf)
+    && /putExtra\(MediaStore\.EXTRA_PICK_IMAGES_MAX, Math\.max\(2, Math\.min\(PICK_MAX, MediaStore\.getPickImagesMaxLimit\(\)\)\)\)/.test(bf)
+    && /if \(Build\.VERSION\.SDK_INT >= 33\) return true;/.test(bf) && /SdkExtensions\.getExtensionVersion\(Build\.VERSION_CODES\.R\) >= 2/.test(bf)
+    && /new Intent\(Intent\.ACTION_GET_CONTENT\)[^;]*;\s*if \(typeOf != null\) g\.setType\(typeOf\);\s*else g\.setType\("\*\/\*"\)\.putExtra\(Intent\.EXTRA_MIME_TYPES, MEDIA_TYPES\);/.test(bf)
+    && /static final String\[\] MEDIA_TYPES = \{"image\/\*", "video\/\*"\};/.test(bf) && /for \(Intent i : tries\) \{\s*try \{\s*activity\.startActivityForResult\(i, REQ_PICK\);\s*return;/.test(bf),
+    'big files: gallery → the system\'s photo picker (Android 13+, or 11 and 12 with its update), else a gallery app (GET_CONTENT image/* and video/*), else the file manager; the first that answers');
   ok(/putExtra\(Intent\.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple\)/.test(bf) && /getClipData\(\)/.test(bf) && /put\("docs", a\)\.put\("picked", picked\)/.test(bf) && /PICK_MAX = 16/.test(bf),
     'big files: several picked at once when the page asks multiple (EXTRA_ALLOW_MULTIPLE, the ClipData\'s items in order, at most 16) → {docs, picked}');
   ok(/MediaStore\.Downloads\.EXTERNAL_CONTENT_URI/.test(bf) && /RELATIVE_PATH, !gallery \? Environment\.DIRECTORY_DOWNLOADS : video \? Environment\.DIRECTORY_MOVIES : Environment\.DIRECTORY_PICTURES\)/.test(bf) && /IS_PENDING, 1/.test(bf)
@@ -1117,6 +1189,10 @@ ok(/setUserAuthenticationRequired\(true\)/.test(java['SigeloBridge.java']) && /B
   { const pe = (await AS.files()).find(([p]) => p === 'vendor/ui-photo.mjs'), ui = read(REPO, 'apps', 'agent', 'ui.js');
     ok(pe && C.sourceOf('vendor/ui-photo.mjs') === join(REPO, 'apps', 'agent', 'ui-photo.mjs') && /lazy\(new URL\('ui-photo\.mjs', ME_URL/.test(ui),
       'photo editor: vendor/ui-photo.mjs in the page\'s files (from apps/agent/ui-photo.mjs), ui.js imports it beside itself'); }
+  // The emoji data (apps/agent/ui-emoji.mjs, tools/emoji/build.mjs): ui.js imports it beside itself at the first open of a picker.
+  { const em = (await AS.files()).find(([p]) => p === 'vendor/ui-emoji.mjs'), ui = read(REPO, 'apps', 'agent', 'ui.js');
+    ok(em && C.sourceOf('vendor/ui-emoji.mjs') === join(REPO, 'apps', 'agent', 'ui-emoji.mjs') && /lazy\(new URL\('ui-emoji\.mjs', ME_URL/.test(ui),
+      'emoji: vendor/ui-emoji.mjs in the page\'s files (from apps/agent/ui-emoji.mjs), ui.js imports it beside itself'); }
   if (existsSync(AS.OUT)) {
     let out = '';
     try { out = execFileSync(process.execPath, [join(HERE, 'assets.mjs'), '--check'], { encoding: 'utf8' }); } catch (e) { out = String(e.stdout); }

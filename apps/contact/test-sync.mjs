@@ -568,6 +568,65 @@ const name = (n) => ({ k: `contact/${P}`, val: { name: n } });
   ok(sb.contacts().find((c) => c.did === P)?.blocked === false, 'unblocked at the seat: the standby\'s contact is not blocked any more');
 }
 
+// ================================================================ pins (UI-API.md "Pins"): any device edits them, only devices that know pins get them
+{
+  const rk = (k, val) => checkOf(() => SY.checkRecord({ k, t: T, by: PHONE, val }, { now: T }));
+  const D = { h: '0123456789abcdef', by: 's', at: T };
+  ok(SY.KINDS.includes('pin') && SY.KINDS.includes('pins') && rk(`pin/${P}`, { at: T }) === 'accepted' && rk(`pin/${P}/abcdef`, { at: T }) === 'accepted' && rk(`pin/group/${'a'.repeat(32)}`, { at: T }) === 'accepted'
+    && rk(`pins/${P}`, { msgs: [D] }) === 'accepted' && rk(`pins/group/g1`, { mids: ['m1', 'm2'] }) === 'accepted',
+    'records: pin/<DID>[/<topic>] and pin/group/<gid> { at }; pins/… { msgs: [{ h, by, at }] } for a contact\'s chat, { mids } for a group\'s');
+  ok([rk(`pin/${P}`, {}), rk(`pin/${P}`, { at: T, x: 1 }), rk('pin/someone', { at: T }), rk(`pins/${P}`, { msgs: [] }), rk(`pins/${P}`, { mids: ['m1'] }), rk(`pins/group/g1`, { msgs: [D] }),
+    rk(`pins/${P}`, { msgs: [D, D] }), rk(`pins/${P}`, { msgs: [{ ...D, h: 'xyz' }] }), rk(`pins/${P}`, { msgs: Array.from({ length: SY.PINS_MAX + 1 }, (_, i) => ({ ...D, at: i })) })].every((c) => c === 'sync_record'),
+    'refused: no at, another field, not a DID; no pins, the other list, one twice, a bad descriptor, past PINS_MAX');
+  ok(SY.pinsOnly(`pin/${P}`) && SY.pinsOnly(`pins/${P}`) && !SY.pinsOnly(`contact/${P}`) && !MI.seatOnly(`pin/${P}`) && SY.pinSubject(`${P}#abcdef`) === `${P}/abcdef` && SY.pinSubject('g1') === 'group/g1' && SY.pinChat(`${P}/abcdef`) === `${P}#abcdef` && SY.pinChat('group/g1') === 'g1',
+    'pinsOnly; any device edits pins (not the seat\'s alone); a chat id ↔ its record subject');
+  const pr = SY.project({ contacts: [{ did: P, name: 'Pat' }], data: { pinned: { [P]: T - 5, [`${P}#abcdef`]: T - 4, g1: T - 3, [OP]: 1, [Q]: T }, pins: { [P]: [D], g1: ['m1'] } }, self: OP });
+  ok(pr.get(`pin/${P}`)?.at === T - 5 && pr.get(`pin/${P}/abcdef`)?.at === T - 4 && pr.get('pin/group/g1')?.at === T - 3 && pr.get(`pin/${OP}`)?.at === 1 && !pr.has(`pin/${Q}`) && pr.get(`pins/${P}`)?.msgs[0].h === D.h && pr.get('pins/group/g1')?.mids[0] === 'm1',
+    'project: the pinned chats (a contact\'s, a topic, a group, Saved messages under my own DID; not a stranger\'s) and the pinned messages');
+  const seat = SY.emptyStore(OP);
+  SY.fold(seat, pr, { by: SEAT, now: T, order });
+  SY.seatAsk(seat, SY.stateAsk(0, { topics: true, blocks: true, pins: true }), { from: PHONE }); SY.seatAsk(seat, SY.stateAsk(0, { topics: true, blocks: true }), { from: PAD });
+  ok(SY.knowsPins(seat, PHONE) && !SY.knowsPins(seat, PAD) && SY.stateBody(seat, 0, PHONE).records.some((r) => r.k === `pins/${P}`) && !SY.stateBody(seat, 0, PAD).records.some((r) => SY.pinsOnly(r.k))
+    && SY.outgoing(SY.emptyStore(OP), { by: PHONE, pins: true }).every((m) => m.pins === 1) && SY.stateAsk(0, { pins: true }).pins === 1,
+    'a device that knows pins says pins: 1; the seat keeps it (knowsPins) and sends pin records to it only');
+  // A standby's edits: taken by the seat, written back (writeBack pinned, pins; null: gone).
+  const st = SY.emptyStore(OP), recs = [{ k: `pin/${P}/abcdef`, t: T, by: PHONE, val: { at: T } }, { k: `pins/${P}`, t: T, by: PHONE, del: true, val: null }, { k: 'pins/group/g1', t: T, by: PHONE, val: { mids: ['m9'] } }];
+  const w = SY.seatTake(st, { v: 'sigelo-device/1', typ: 'sync', seq: 1, ack: 0, records: recs, pins: 1 }, { from: PHONE, order, now: T });
+  const wb = SY.writeBack(w, { self: SEAT });
+  ok(w.refused.length === 0 && st.pins?.[PHONE] === 1 && wb.pinned[`${P}#abcdef`] === T && wb.pins[P] === null && wb.pins.g1[0] === 'm9', `writeBack: a standby's pins under their chat ids (${JSON.stringify([wb.pinned, wb.pins])})`);
+}
+// The standby's side: it says pins: 1, and an upgraded one (blocks said, pins not) asks every record once.
+{
+  const sent = [];
+  let text = JSON.stringify({ ...SY.emptyStore(OP), peer: 3, topics_said: 1, blocks_said: 1, seat_pins: 1 });
+  const car = { send: async (to, content) => { sent.push({ to, content }); return { status: 'sent' }; }, takeDevices: () => [] };
+  const sb = SB.makeStandby({ carrier: car, self: () => PHONE, operator: () => OP, records: { read: () => text, write: (t) => { text = t; } }, seat: () => ({ name: 'laptop', order }), clock: () => T });
+  await sb.push();
+  ok(sent.some((m) => m.content.typ === 'state-ask' && m.content.since === 0 && m.content.pins === 1) && JSON.parse(text).pins_said === 1, 'an upgraded standby (pins not said): a state since 0 asked once, pins: 1');
+  await sb.edit(`pin/${P}`, { at: T });
+  ok(sent.at(-1).content.typ === 'sync' && sent.at(-1).content.pins === 1 && sent.at(-1).content.records[0].k === `pin/${P}`, 'its pin edit goes as a sync saying pins: 1');
+}
+// A seat of an older app (before pins: its readKey refuses pin/ and pins/, and with one such key the whole sync) never said
+// pins: 1: a standby's pin edits wait for it, its read mark and its rename go; once the seat's sync says pins: 1, they go.
+{
+  const oldSeatTake = (store, m, o) => { for (const r of m.records) if (SY.pinsOnly(r.k)) { const e = new Error(`k ${r.k}`); e.check = 'sync_record'; throw e; } return SY.seatTake(store, m, o); };
+  const dev = SY.emptyStore(OP), seat = SY.emptyStore(OP);
+  seat.records[`contact/${P}`] = { k: `contact/${P}`, t: T - 9, by: SEAT, val: { name: 'pia', tier: 'friend', did: P } };
+  SY.deviceEdit(dev, `read/${P}`, { upto: 5 }, { by: PHONE, now: T, order });
+  SY.deviceEdit(dev, `pin/${P}`, { at: T }, { by: PHONE, now: T, order });
+  SY.deviceEdit(dev, `contact/${P}`, { name: 'Pia R', tier: 'friend' }, { by: PHONE, now: T, order });
+  const m1 = SY.outgoing(dev, { by: PHONE, topics: true, blocks: true, pins: true });
+  let took = null, err = null;
+  try { for (const m of m1) took = oldSeatTake(seat, m, { from: PHONE, order, now: T }); } catch (e) { err = e.check; }
+  ok(err === null && m1.flatMap((m) => m.records.map((r) => r.k)).join() === `contact/${P},read/${P}` && Boolean(seat.records[`read/${P}`]) && seat.records[`contact/${P}`].val.name === 'Pia R' && dev.pending[`pin/${P}`] === 0,
+    `an older seat (no pins: 1 said): the read mark and the rename go, taken; the pin waits, pending (${JSON.stringify([err, m1.flatMap((m) => m.records.map((r) => r.k)), took?.length])})`);
+  // The seat upgraded: its ack says pins: 1; the pin goes with the next sync.
+  SY.takeSync(dev, SY.ackFor(SY.readStore(JSON.stringify(seat)), PHONE), { order, now: T + 1 });
+  const m2 = SY.outgoing(dev, { by: PHONE, topics: true, blocks: true, pins: true });
+  ok(dev.seat_pins === 1 && m2.flatMap((m) => m.records.map((r) => r.k)).includes(`pin/${P}`) && SY.forwardFor(seat, { seq: 1, records: [] }, PHONE).pins === 1,
+    'the seat says pins: 1 in its ack and its forwards: the pin goes with the next sync');
+}
+
 for (const f of fails) console.log('FAIL ' + f);
 if (fails.length) { console.log(`${fails.length} FAILED, ${count - fails.length} passed`); process.exit(1); }
 console.log(`ALL PASS (${count})`);

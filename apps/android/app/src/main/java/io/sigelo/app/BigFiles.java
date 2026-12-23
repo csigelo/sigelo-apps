@@ -64,7 +64,9 @@ import java.util.regex.Pattern;
  * at offsets, then has the partial kept as a file of the app's own (big-keep). Only the operator's Save to Downloads or
  * Save to gallery (big-land) puts a file into Downloads, Pictures or Movies.
  *
- *   big-pick   the system's document picker (ACTION_OPEN_DOCUMENT; images: pictures only; gif: GIFs only); the read grant kept (a resume after a
+ *   big-pick   the system's document picker, the file manager (ACTION_OPEN_DOCUMENT; images: pictures only; gif: GIFs only), or with
+ *              gallery the gallery for photos and videos (galleryIntent: the system's photo picker where it has one,
+ *              else ACTION_GET_CONTENT for image/* and video/*, which the gallery apps answer); the read grant kept (a resume after a
  *              restart still reads it) → {doc, name, size, mtime} | {cancelled}; multiple: several may be chosen (EXTRA_ALLOW_MULTIPLE,
  *              at most PICK_MAX) → {docs: [{doc, name, size, mtime}, …], picked: how many were chosen} | {cancelled}
  *   big-photo  a camera app (ACTION_IMAGE_CAPTURE, explicit per app; several: the system's chooser) into this app's private files
@@ -109,7 +111,7 @@ final class BigFiles {
     private static final Pattern SAFE_NAME = Pattern.compile("[\\\\/:*?\"<>|\\x00-\\x1f]");
     private static final int NAME_MAX = 200;
     /** Files in one pick (multiple): the page sends at most 8 at once; a few more kept from a long selection are dropped there. */
-    private static final int PICK_MAX = 16;
+    static final int PICK_MAX = 16;
     /** A file read whole by the page (no from/to: a photo it downscales for the preview): at most this. */
     private static final long PREVIEW_MAX = 64L << 20;
     /** from= and to= of a range: decimal, short enough for a long. */
@@ -276,20 +278,61 @@ final class BigFiles {
         pendingPick = r;
         pendingPickProfile = profile;
         pendingPickMultiple = m.optBoolean("multiple", false);
-        // images: pictures only (the composer's Photo, and the way on when there is no camera app). gif: GIFs, and the MP4 and
-        // WebM that messengers save GIFs as (the composer sends one as a file).
-        boolean gif = m.optBoolean("gif", false);
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(gif ? "*/*" : m.optBoolean("images", false) ? "image/*" : "*/*")
+        // gallery: the gallery, photos and videos (the composer's "Photos and videos"); images: pictures only in the file
+        // manager (an older page's Photo). gif: GIFs, and the MP4 and WebM that messengers save GIFs as (sent as a file).
+        // Anything else: the file manager, any file (the composer's "Files").
+        boolean gif = m.optBoolean("gif", false), gallery = m.optBoolean("gallery", false) && !gif;
+        List<Intent> tries = new ArrayList<>();
+        if (gallery) tries.addAll(galleryIntents(pendingPickMultiple));
+        Intent doc = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(gif ? "*/*" : gallery || m.optBoolean("images", false) ? "image/*" : "*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        if (gif) i.putExtra(Intent.EXTRA_MIME_TYPES, GIF_TYPES);
-        try {
-            activity.startActivityForResult(i, REQ_PICK);
-        } catch (ActivityNotFoundException e) {
-            pendingPick = null;
-            r.no("pick", "no file picker on this phone");
+        if (gif) doc.putExtra(Intent.EXTRA_MIME_TYPES, GIF_TYPES);
+        if (gallery) doc.setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, MEDIA_TYPES);
+        tries.add(doc);
+        // The first that some app answers: the photo picker, a gallery app, then the file manager.
+        for (Intent i : tries) {
+            try {
+                activity.startActivityForResult(i, REQ_PICK);
+                return;
+            } catch (ActivityNotFoundException e) {
+                // the next way
+            }
         }
+        pendingPick = null;
+        r.no("pick", "no file picker on this phone");
     }
+
+    /** The gallery pick's types: photos and videos. */
+    static final String[] MEDIA_TYPES = {"image/*", "video/*"};
+
+    /** The system's photo picker (MediaStore.ACTION_PICK_IMAGES): Android 13 and later, and 11 or 12 with its system update. */
+    static boolean photoPicker() {
+        if (Build.VERSION.SDK_INT >= 33) return true;
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && android.os.ext.SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2;
+    }
+
+    /**
+     * The ways into the gallery for photos and videos, in order: the system's photo picker (no type: both; several:
+     * up to PICK_MAX, or the picker's own limit when lower), then ACTION_GET_CONTENT for image/* and video/* (every gallery app
+     * answers it). typeOf: null, else the one type the picker shows (a page's input accept="image/*").
+     */
+    static List<Intent> galleryIntents(boolean multiple, String typeOf) {
+        List<Intent> out = new ArrayList<>();
+        if (photoPicker()) {
+            Intent p = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            if (typeOf != null) p.setType(typeOf);
+            if (multiple) p.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.max(2, Math.min(PICK_MAX, MediaStore.getPickImagesMaxLimit())));
+            out.add(p);
+        }
+        Intent g = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+        if (typeOf != null) g.setType(typeOf);
+        else g.setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, MEDIA_TYPES);
+        out.add(g);
+        return out;
+    }
+
+    static List<Intent> galleryIntents(boolean multiple) { return galleryIntents(multiple, null); }
 
     void photo(JSONObject m, Reply r) throws SigeloBridge.Refused {
         String profile = profileOf(m);

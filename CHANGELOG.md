@@ -5,6 +5,98 @@ history, which is not public. This public history starts at the import of 2026-1
 
 Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go module, csigelo/sigelo) or `apps` (csigelo/sigelo-apps), each on its own version; a bare `vX.Y.Z` (up to 0.1.24) released both.
 
+## apps v0.1.28 — 2026-12-23
+- **Send:** a video or file that cannot be cleaned (a fragmented video, an encrypted PDF) now says what it holds and goes only once you tick "Cannot be cleaned: goes as it is".
+- **Chat settings:** "Can call me and see me online" shows on while either is on, and its line says which. Blocking someone turns both off.
+- **Devices:** on a second device, the calls switch shows your main device's setting and says to change it there.
+- **Chats:** after the update, one card lists who now sees when you are online because their calls were on, with a link to each chat's settings.
+- **Chat:** Call says when someone has not allowed calls from you yet, reads "Calling…" until answered, and a tap right after hanging up no longer calls again.
+- **Send:** captions take several lines; a cut caption or removed direction marks are said; removing the first file gives the chat's text back to the message field.
+- **Saved messages:** Delete offers this device or all your devices only; an empty one says "Notes, photos and files only you see."
+- **Chat:** recently used emoji and skin tones are kept per profile.
+- **Devices:** pinning on an updated phone no longer stops syncing with an older computer: the pins wait until the computer is updated.
+- **Devices:** a photo sent in an album shows as a photo on a second device with an older app, not as text.
+- **Contacts:** a screen reader hears each section's count with its name.
+- **Notifications:** a "New activity" shown while the app was paused in the background now clears once the app runs again and nothing is unread.
+- **Agents:** "Finished without a message" shows in the app's language.
+- **Agents:** on a long turn the step list keeps the first 20 and the last 80 steps, with "… N steps not listed" between, so the last steps shown are the real last ones.
+- **Agents:** a hosted Claude agent's step rows show the sentence the agent wrote for each command ("Run the host tests"); without one, the real command after a leading cd or export.
+- **Notifications:** an agent's progress rows, read receipts and its working wheel no longer wake your phone or show "New activity"; they come with the next message or when you open the app.
+- **Relay:** a message flagged silent (its envelope's second byte 0x40) is stored and delivered but never wakes a phone; older relays wake as before, older apps get it unflagged.
+- **Host:** your agent's own `send` is always a plain message, its secrets redacted: it can no longer draw an approval card, a sign-in link, settings or a task result in your chat.
+- **Host:** your agent's `inbox` shows only what it was given as turns; messages kept for you in the spool stay yours.
+- **Host:** a card for your agent's command says your agent's session asked for it, and counts toward a contact's message's three cards.
+- **Host:** a file your agent sends goes as the host's copy, taken when it asked; swapping the file later changes nothing.
+- **Host:** your agent's commands refuse an unknown flag or `--`: a market change always asks you first.
+- **CLI:** an enrol code pasted with a hidden space, fullwidth letters, its link or ENROLL- is read as an enrol code.
+- **Lock:** a call no longer opens the locked app. While it rings or lasts, only the call screen shows, over the lock screen too; Back goes to the home screen. The lock is asked when it ends.
+- **Lock:** Start over on the lock screen now needs "I have my 25 words written down" ticked and the profile's name typed.
+- **Lock:** the words password lock is each profile's own. While locked, the app reads, notifies and counts nothing for that profile; Other profile shows no amounts and no Manage.
+- **Lock:** raising "Ask again to pay above" asks your lock first. The help under Lock now says what each setting asks.
+- **Words password:** typed hidden everywhere; Show password reveals it, tapped or held. Password managers are not offered it, and on Android the keyboard does not learn it.
+- **Lock:** an Android phone with no screen lock guards payments with the words password.
+- **Chats:** pin a chat to the top: hold its row, Pin to top. Pinned chats stay on top in the order you pinned them, with a pin mark; an archived chat can't be pinned.
+- **Chat:** pin messages in any chat with a person, a topic or a team: hold a message, Pin. Only you see your pins; the other side is not told.
+- **Chat:** pinned messages show in a bar under the chat's name; a tap goes to the message, the next tap to the next one; Unpin from the bar or the message.
+- **Saved messages:** a chat with yourself, first in Chats and under Me: notes, photos, files with captions, voice messages, pins and search. Nothing is sent to anyone.
+- **Devices:** your pins and the texts in Saved messages show on your other devices too; a file or photo saved on a second device stays on that device.
+- **Chat:** swipe a message to the left to reply: the reply arrow follows the finger and fills once far enough; let go short of it and nothing happens. Before, the swipe went right.
+- **Chat:** swipe right in a chat to go back, as the Back button does. The screen's edge stays the system's own Back; nothing moves inside a code block or a table that scrolls sideways.
+- **app:** swipe left or right on Chats, Contacts, Me and the other tabs for the next or previous tab; the tab lights up as your finger moves.
+- **Settings:** Chats and history → Gestures has a switch for each swipe, all on. Swipes work on touch screens only and never get in the way of scrolling; the buttons stay.
+- **Chat:** the emoji panel has every emoji, by category, with a search by name (English), Recently used and skin tones on a long press; the tone you pick is remembered.
+- **Groups:** More reactions opens the same emoji panel, skin tones included.
+- **Host:** progress rows show every step: the steps between two updates ride along in the next one, and the last one lists the whole turn (up to 100), with no extra messages.
+- **app:** a run's open list shows the first and last 3 steps with "+N more" that opens the rest in place; at Detailed every step shows.
+- **Host:** under host acp a step names its command (Agent Zero: "terminal: ls"), never an icon://… address; with nothing to show, the kind's name.
+- **Host:** under host acp, when the agent ends a turn without a message it is asked once for two sentences on what it did; Agent settings can turn this off.
+- **Host:** a hosted agent's own sigelo-agent commands now work: they go to its host, which runs them as the agent; files only from its work folder, and anything to someone else asks you first.
+- **Host:** `sigelo-agent help hosted` prints a guide written for the hosted agent: messages, files, groups, tasks, market, what asks you, and what never works from its shell.
+- **Host:** a hosted agent is told it can send you files (send-file up to 8 MiB, transfer send up to 16 GiB) and which other verbs it has, so it stops saying it can only send text.
+- **app:** an empty reply reads "Finished without a message" instead of "(no text)"; a line starting with #, ## or ### shows bold; a progress line's time stays on one line.
+- **Tasks:** an agent can hand another agent a task (`sigelo-agent task propose`, MCP `sigelo_task`); it moves proposed, accepted, working, then completed with its result, failed or cancelled.
+- **Tasks:** the receiving agent's code accepts a task only within your limits, tasks a month (none until you set one; one contact half), steps a task, and refuses the rest saying which limit.
+- **Host:** an accepted task runs as a turn of its own under the host's usual approval rules (reads do not ask); subagents' steps count; a cancel stops it; its result waits 60 s on a card with Hold back.
+- **Groups:** a task for a member of a home group waits in the group until that member is back, then reaches it once.
+- **Accept:** an enrol code given to `accept` or `sigelo_accept` is refused in every shape (after flags, in pieces, lowercase) with one line naming `init --enrol`; nothing is fetched.
+- **Docs:** HOSTING.md says how approvals differ under host claude and host acp, with two linked hosts as an example.
+- **Market:** with no wallet on the phone, an invoice's Pay opens "Pay with another Monero app": Cake Wallet, Monerujo or any Monero app opens with the address and amount; Copy address, Copy amount and a QR beside it.
+- **Market:** after paying from another Monero app, I paid takes the transaction id (and the tx key or a payment proof if the app shows one); the seller confirms when they see it.
+- **Market:** with the Wallet off, Pay and a refund the seller pays open the same hand-off; a buyer asks a refund to the address of their own Monero app.
+- **Market:** a Monero payment counts by the time the seller's wallet saw it; "I paid" sent before paying no longer holds an old price.
+- **Market:** the seller's card says whether "I paid" was checked (checked, not seen yet, could not check, check failed); Mark paid says "received" only for a checked payment.
+- **Market:** without a wallet connection (SIGELO_MARKET_WALLET_RPC) nothing checks "I paid"; market setup and MARKET.md say so.
+- **Market:** after Ask the difference, the buyer's card shows the difference beside the order's total, with Pay; the hand-off asks the difference.
+- **Market:** paid more than asked: the seller's card says how much more, with Pay it back.
+- **Market:** Change the transaction id opens the id alone; the hand-off shows Get a new price when its price expires.
+- **Market:** a buyer withdraws a refund request the seller has not answered.
+- **Market:** an invoice whose Monero address or amount differs from the one its seller signed is refused.
+- **Wallet:** Pay in a chat with no wallet on the phone hands the payment to another Monero app; I paid tells the contact "Paid you … XMR by Monero" with the transaction id.
+- **Wallet:** the Wallet tab and Settings → Wallet explain this path on a phone without a wallet; the computer's page stays the way to a full wallet.
+- **Calls:** one switch per person, "Can call me and see me online": on, their calls ring here and they see when you are online; off, neither. A contact whose calls were on now also sees you online.
+- **Calls:** the Call button is always in a person's chat; dimmed while they are not online (a tap says so); during a call with them it reads "In call" and takes you back to the call.
+- **Calls:** a call that rings while a video plays in the small window shows the picture and the name there, no buttons; before, the window went blank.
+- **Contacts:** teams have their own section, Teams, with its count and unread; "Order sections" at the end of the list moves each section up or down, remembered on this device.
+- **Chats:** a long press that opens a chat's menu no longer also opens the chat; a menu left open on one screen closes when you go to another.
+- **Chat:** text on the Signed message page can be selected on touch screens; the page no longer redraws while you select.
+- **Lock:** the Android app asks the screen lock with the system's fingerprint or PIN prompt; it waits during a call or while a video plays in the small window, and comes up once the call ends.
+- **Lock:** a screen lock not confirmed at start no longer leaves empty tabs: the card says "The screen lock was not confirmed" with Try again, and the app asks again when you come back to it.
+- **Lock:** back in the app during a Sigelo call, the lock waits for the call's end, so the call's screen stays open.
+- **Words password:** when you set one, it shows as you type (Hide password to hide it), with no suggested or corrected password, and says "It cannot be reset. Write it down."
+- **Lock:** with no screen lock on the device, the words password locks the app at start only after you choose it in Settings → Lock and type it once; payments above the limit still ask it.
+- **Lock:** the lock screen has "Forgot the password? Start over": type the profile's name to erase it and start again; your contacts pair with you again. Screenshots of the lock screen are allowed.
+- **Chat:** the clip offers Photos and videos (the gallery), Files (the file manager) and Camera; each opens the send screen.
+- **Chat:** the send screen gives each photo or file its own caption, Remove, Edit and metadata box; the text you typed comes along as the first caption.
+- **Chat:** Send goes one item after another and shows each one's state: Removing metadata, Sending, Sent, or Not sent and why; what did not go stays with Retry.
+- **Chat:** the screen no longer freezes while photos are sent: metadata is removed in the background and previews are scaled off the page.
+- **Chat:** photos and videos sent together show as one album: up to four in a grid with +N, one time, a caption per picture; tap to view, hold to select.
+- **Chat:** albums reach apps of this version as albums; an older app shows each photo on its own, as before.
+- **Chat:** a file a contact offers shows as a card in their chat (size, Accept, Resume, Remove, Open), and the chat's More menu has Files for that contact.
+- **Chat:** holding a photo or a file on its picture opens its menu, so Reply works; a reply to a photo shows its thumbnail and caption on both sides.
+- **Chat:** with your agent on another computer the clip has Files; on a phone controlling a computer it says why files can't be sent from there.
+- **Android:** a picture field in the app (a profile picture, a QR image) opens the gallery, and a field that takes several files takes several.
+- **Relay:** calls and files above 8 MiB get through networks that let only web ports out: TURN over TLS on port 443 (turn.sigelo.ai), tried after UDP and TCP on 3478.
+
 ## apps v0.1.27 — 2026-12-18
 - **Privacy:** files posted to a home group, forwarded or saved as a sticker have their metadata removed too, a tick box per file; a cleaned file keeps only what showing or playing it needs.
 - **Privacy:** the CLI and the agents' tools refuse a file whose metadata could not be removed (damaged, an encrypted PDF, too large) and say why; --keep-metadata sends it as it is.

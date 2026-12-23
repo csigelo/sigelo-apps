@@ -34,6 +34,7 @@ mailboxes and get store-and-forward while offline. One SQLite file.
 | `RELAY_PUSH_KEY` | `push.key` beside `RELAY_DB` | the wakes' key file: the seal of the registrations at rest and the VAPID key; made at the first start, 0600; lost or replaced, the registrations kept no longer open and each phone registers again at its next login. `backup.sh` archives it as `push.key`, 0600; to restore, with the relay stopped and before `--restore`: `install -m 0600 -o sigelo-relay -g sigelo-relay push.key /var/lib/sigelo-relay/push.key` (over the one the first start made) |
 | `RELAY_PUSH_UNACKED_MS` | 20000 | a delivery to a connected session that no PUBACK follows in this many ms wakes its phone as if it were away (a ping does not count); `0`: off |
 | `RELAY_TURN_SECRET_FILE` | the systemd credential `turn-secret`, if any | coturn's `static-auth-secret`, one line: logged-in identities get TURN credentials (`turn.mjs`) and GET /challenge says `turn`; none = no TURN ("STUN and TURN" below) |
+| `RELAY_TURN_TLS_HOST` | unset | the name nginx routes to coturn's TLS listener, e.g. `turn.sigelo.ai`: the TURN credential's `urls` end with `turns:<it>:443?transport=tcp` ("TURN over TLS on 443" below); unset: UDP and TCP on 3478 only |
 | `RELAY_HOME` | on | `off`: no home-relay groups (`home.mjs`), and GET /challenge does not say `home` |
 | `RELAY_OPERATOR_DID` | unset | this relay's operator identity, its original DID, as the signed registry lists it: the supergroup slots it sells are checked against it (`node home.mjs slot <file>`, step 8); unset: none sold |
 | `RELAY_TENOR_KEY` | unset | the operator's Tenor API key (Google Cloud console, Tenor API): `GET /gifs` proxies the apps' opt-in GIF search with it (`gifs.mjs`, design/gifs.md); unset: `/gifs` answers 503 `gifs_off` and the apps say search is off on this relay |
@@ -110,7 +111,8 @@ other, for the relay and reloads it (new handshakes get the new certificate, con
 nginx reloads after either. nginx.conf names its lineage, so nginx cannot load it before the first
 issuance, which runs against a port-80-only config (below); both serve `/.well-known/acme-challenge/`
 from `/var/www/acme`, so issuance and renewals work with nginx up and certbot never edits a config.
-`deploy/check.mjs` fails unless the certificate on 8883 names relay.sigelo.ai alone.
+`deploy/check.mjs` fails unless the certificate on 8883 names relay.sigelo.ai alone. A third,
+`/etc/letsencrypt/live/turn.sigelo.ai/`, is coturn's, copied by `certbot-turn-hook.sh` ("TURN over TLS on 443").
 `site/deploy/server-setup.sh --relay` sets this up, and replaces a broker's copy of sigelo.ai's key.
 `deploy/cert-lineage.sh` (as root on the host) checks and repairs it alone: `--check` reports; without it the
 script issues or renews the `relay.sigelo.ai` lineage by webroot, removes any other lineage's stored hook that
@@ -138,7 +140,7 @@ certbot certonly --webroot -w /var/www/acme --cert-name relay.sigelo.ai -d relay
 RENEWED_LINEAGE=/etc/letsencrypt/live/relay.sigelo.ai /etc/letsencrypt/renewal-hooks/deploy/sigelo-relay
 ```
 
-**Firewall.** Open 443/tcp (nginx, MQTT over WebSocket included), 8883/tcp (the broker itself, not
+**Firewall.** Open 443/tcp (nginx, MQTT over WebSocket and TURN over TLS included; never 5349 or 8443, loopback only), 8883/tcp (the broker itself, not
 proxied), 80/tcp (certbot, and the redirect to https), 3478/udp and tcp and 49160-49400/udp (STUN and TURN, below).
 
 **Deploy.** `relay/deploy/deploy.sh [--from <apps clone>]` runs on a clean clone of the apps repository (origin csigelo/sigelo-apps) whose HEAD is on origin/main: it stages that commit's relay/ folder, tests and hashes it, and records the apps repository's commit; it refuses any other clone, the private tree included.
@@ -219,7 +221,7 @@ hour per identity. GET /challenge says `turn: "sigelo-turn/0"` while the relay h
 
 | Setting | Value | Why |
 |---|---|---|
-| listeners | 3478 udp and tcp | TCP for networks with no UDP out; no TLS or DTLS listener (`turns:` on 443 later) |
+| listeners | 3478 udp and tcp; TLS 5349, reached through nginx on 443 | TCP for networks with no UDP out; TLS for those with only web ports out (below); no DTLS |
 | relayed ports | udp 49160-49400 | 241 allocations at most; the firewall opens the same range |
 | `user-quota` | 8 | allocations at once per identity per hour |
 | `total-quota` | 200 | allocations at once on the host |
@@ -231,6 +233,61 @@ hour per identity. GET /challenge says `turn: "sigelo-turn/0"` while the relay h
 
 Cost: a relayed voice hour is about 100 MB through the host; a relayed transfer its size twice (in and
 out). Not metered yet.
+
+## TURN over TLS on 443
+
+Some networks let only web ports out (an agent in a container, hotel and office networks): 3478 is
+shut, and a call or a transfer above 8 MiB finds no path, not even through the relay host. TURN over
+TLS on port 443 passes there. nginx owns 443, so it is shared by TLS server name: nginx's stream
+module (`nginx-stream.conf`, in nginx's main context) reads the name in the ClientHello without
+decrypting anything; `turn.sigelo.ai` goes to coturn's TLS listener on 127.0.0.1:5349, every other
+name to nginx's HTTPS servers, which now listen on 127.0.0.1:8443 and take the client's address from
+a PROXY protocol header (`real_ip_header proxy_protocol`, believed from loopback only). The rate
+limits, `X-Real-IP` to the relay and the logs keep the client's address; `deploy/check.mjs` fails if
+nginx sees 127.0.0.1 (relay.sigelo.ai then sends `Sigelo-Seen-Loopback`). The relay lists
+`turns:turn.sigelo.ai:443?transport=tcp` last (`RELAY_TURN_TLS_HOST`): browsers and the Android
+WebView try every URI; sigelo-transfer (werift uses one) puts it first when TCP to 3478 does not open.
+
+Port 443 carries TCP only: TURN over TLS reaches coturn over TCP, and the relayed side is still UDP
+(49160-49400). coturn sees these clients as 127.0.0.1 (no PROXY header): quotas count per username, as
+for UDP. coturn binds 5349 on every address (it has no address per listener); the firewall keeps it
+closed, so only nginx reaches it, over lo. Peers stay as for UDP: the `denied-peer-ip` lines (loopback,
+private, CGNAT, link-local, documentation, reserved ranges, `fc00::/7`, `fe80::/10`, `64:ff9b::/96`,
+`100::/64`) and coturn's default refusal of loopback peers (127.0.0.0/8, ::1) hold for every listener;
+`no-tcp-relay` keeps TCP peers out. What the network sees: a TLS connection to the relay host's
+address on 443 naming `turn.sigelo.ai`; the relay host sees what it sees of a relayed call over UDP.
+
+The host steps, once, as root on the relay host, in this order (relay/ is the release's, as deployed):
+
+1. DNS: `turn.sigelo.ai` to the relay host, as `relay.sigelo.ai` (a CNAME to it, or the same A and AAAA records).
+2. nginx's stream module: `nginx -V 2>&1 | grep -o stream_ssl_preread_module`, or, built as a module,
+   `ls /etc/nginx/modules-enabled/ | grep stream` (Debian: package `libnginx-mod-stream`).
+3. The release's helper (its stream allowlist): `install -m 0755 -o root -g root relay/deploy/sigelo-relay-apply /usr/local/sbin/sigelo-relay-apply`,
+   then, as any user but root, `sh /usr/local/sbin/sigelo-relay-apply --self-test`.
+4. nginx's main context: `install -m 0644 /dev/null /etc/nginx/sigelo-relay-stream.conf`, then
+   `grep -qx 'include /etc/nginx/sigelo-relay-stream.conf;' /etc/nginx/nginx.conf || echo 'include /etc/nginx/sigelo-relay-stream.conf;' >> /etc/nginx/nginx.conf`
+   (the end of the file, outside `http {}`), then `nginx -t && systemctl reload nginx` (nothing changes yet).
+5. push.sigelo.ai, without a reload: `install -m 0644 relay/deploy/ntfy/nginx-push.conf /etc/nginx/conf.d/sigelo-push.conf`
+   (it listens on 127.0.0.1:8443 now; the helper refuses the deploy while any other nginx file listens on 443).
+6. The deploy, right after step 5, from the deploy machine: `relay/deploy/deploy.sh`. The helper installs both
+   files, runs `nginx -t` and reloads. Its live check passes but for the two "TURN over TLS" lines, which
+   wait for steps 7 to 9. Should the reload not take 443 over from the http servers (`journalctl -u nginx`):
+   `systemctl restart nginx` (a second without the sites). Should the deploy fail, put the earlier
+   `sigelo-push.conf` back before anything reloads nginx.
+7. The certificate, a lineage of its own, through the webroot the release's port-80 server now serves for the name:
+   `certbot certonly --webroot -w /var/www/acme --cert-name turn.sigelo.ai -d turn.sigelo.ai`
+   (`certbot certonly --nginx -d turn.sigelo.ai` works too, but edits nginx's config while it runs).
+8. The hook: `install -m 0755 -o root -g root relay/deploy/certbot-turn-hook.sh /etc/letsencrypt/renewal-hooks/deploy/sigelo-turn`,
+   the first copy by hand: `RENEWED_LINEAGE=/etc/letsencrypt/live/turn.sigelo.ai /etc/letsencrypt/renewal-hooks/deploy/sigelo-turn`,
+   then `ls -l /etc/turnserver/` (fullchain.pem and privkey.pem, 0640 root:turnserver).
+9. coturn's config, rebuilt as in "STUN and TURN" (the repository's `turnserver.conf` plus the secret
+   line), then `systemctl restart coturn` (once, to open 5349; later certificates come by SIGUSR2) and
+   `ss -ltn 'sport = :5349'`. 5349 stays closed in nftables.
+10. The relay names it: `echo RELAY_TURN_TLS_HOST=turn.sigelo.ai >> /etc/sigelo-relay.env && systemctl restart sigelo-relay`,
+    then, from the deploy machine, `node relay/deploy/check.mjs`: ALL PASS.
+
+A rollback to a release from before the stream empties `/etc/nginx/sigelo-relay-stream.conf` and names
+`sigelo-push.conf`, which then needs its earlier copy (listening on 443) back.
 
 ## nginx
 
@@ -280,7 +337,8 @@ The firewall is unchanged. `deploy/check.mjs` checks the upgrade (101, subprotoc
 to a CONNECT without credentials) and that a plain GET is refused.
 
 `relay/deploy/deploy.sh` installs it with each release, through `sigelo-relay-apply`, as
-`/etc/nginx/conf.d/sigelo-relay.conf`, after `nginx -t`; the site's root `/var/www/sigelo.ai/dist`
+`/etc/nginx/conf.d/sigelo-relay.conf`, and `nginx-stream.conf` as `/etc/nginx/sigelo-relay-stream.conf`
+(port 443, "TURN over TLS on 443"), after `nginx -t`; the site's root `/var/www/sigelo.ai/dist`
 links to the release's `site/dist`. Debian only, as `sigelo-relay-apply` and `site/deploy/server-setup.sh
 --relay` are: the latter removes the default site (its own `default_server`, and it logs addresses),
 sets nginx's own `error_log` to crit, and rotates `/var/log/nginx/sigelo/` daily, 7 kept. By hand,
@@ -293,6 +351,7 @@ install -d -m 0750 -o root -g www-data /var/log/nginx/sigelo && rm -f /etc/nginx
 sed -i 's|^error_log .*|error_log /var/log/nginx/error.log crit;|' /etc/nginx/nginx.conf
 sed -i 's|^\([[:space:]]*\)rotate .*|\1rotate 7|' /etc/logrotate.d/nginx
 printf '/var/log/nginx/sigelo/*.log {\n  daily\n  rotate 7\n  missingok\n  notifempty\n  postrotate\n    { kill -USR1 "$(cat /run/nginx.pid)" || systemctl kill -s USR1 nginx.service || nginx -s reopen; } 2>/dev/null || true\n  endscript\n}\n' > /etc/logrotate.d/sigelo-ai
+install -m 0644 relay/deploy/nginx-stream.conf /etc/nginx/sigelo-relay-stream.conf   # included once at nginx.conf's top level ("TURN over TLS on 443", step 4)
 install -m 0644 relay/deploy/nginx.conf /etc/nginx/conf.d/sigelo-relay.conf && nginx -t && systemctl reload nginx
 ```
 

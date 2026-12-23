@@ -1350,7 +1350,7 @@ async function projectionOf(c: unknown, op: string, l: List | null, sy: Sync): P
       if (existsSync(file)) groups.push(...(G['list']({ carrier: c, file }) as { v?: number }[]).map((g) => ({ ...g, v: name === 'group2' ? 2 : 1 })));
     } catch {}
   }
-  return sy.project({ contacts, data, roster: k.workers, j: k.keeper, groups, skip: l?.devices.map((d) => d.did) ?? [] }) as Map<string, unknown>;
+  return sy.project({ contacts, data, roster: k.workers, j: k.keeper, groups, skip: l?.devices.map((d) => d.did) ?? [], self: did(load(op).genesis) }) as Map<string, unknown>;
 }
 
 /**
@@ -1473,7 +1473,7 @@ async function seatRecords(c: unknown, op: string, msgs: DevMsg[], o: { full?: b
   // A standby's edits written back into this seat's own files (an edit on a standby lands in the seat's page too).
   if (fromDevices.length) {
     const wb = sy.writeBack(fromDevices, { self: by }) as WriteBack;
-    if (wb.contacts.length || Object.keys(wb.tags).length || Object.keys(wb.reads).length || Object.keys(wb.settings).length) {
+    if (wb.contacts.length || Object.keys(wb.tags).length || Object.keys(wb.reads).length || Object.keys(wb.settings).length || Object.keys(wb.pinned ?? {}).length || Object.keys(wb.pins ?? {}).length) {
       try { await (o.fx ?? fileEffects(op, c)).back(wb); } catch (e) { said(`records: not written back (${(e as Error).message})`); }
     }
   }
@@ -1532,9 +1532,13 @@ async function devicePush(c: unknown, file: string, full: boolean, explicit = fa
 
 // ---------------------------------------------------------------- mirroring and replies (multi-device M2, apps/contact/mirror.mjs, standby.mjs)
 
-interface WriteBack { contacts: { did: string; name?: string; tier?: string }[]; tags: Record<string, string[] | null>; reads: Record<string, number>; settings: Record<string, unknown> }
+interface WriteBack { contacts: { did: string; name?: string; tier?: string }[]; tags: Record<string, string[] | null>; reads: Record<string, number>; settings: Record<string, unknown>; pinned?: Record<string, number | null>; pins?: Record<string, unknown[] | null> }
 /** Where a seat's device round puts what it changed beyond records: a running page (its applyBack, fileLines), else the files. */
-export interface SeatEffects { back(wb: WriteBack): Promise<void> | void; lines(l: Record<string, unknown>[]): Promise<void> | void }
+export interface SeatEffects {
+  back(wb: WriteBack): Promise<void> | void; lines(l: Record<string, unknown>[]): Promise<void> | void;
+  // A standby's Saved message, kept by the page that runs here (page.mjs savedFrom); without one, lines and the mirror do it.
+  saved?(x: { rid: string; content: string; label: string; via: string }): Promise<{ status: string; id?: string; check?: string }> | { status: string; id?: string; check?: string };
+}
 type Line = Record<string, unknown>;
 /** An identity's page history beside it (x.json → x.history.jsonl, 0600, a JSON line each). */
 const historyPath = (file: string): string => file.replace(/\.json$/, '') + '.history.jsonl';
@@ -1581,7 +1585,10 @@ function fileEffects(op: string, c: unknown): SeatEffects {
       withLock(uiFile, () => {
         let d: Mod = {};
         try { d = JSON.parse(readFileSync(uiFile, 'utf8')) as Mod; } catch {}
-        for (const k of ['tags', 'read_at', 'settings']) d[k] ??= {};
+        for (const k of ['tags', 'read_at', 'settings', 'pinned', 'pins']) d[k] ??= {};
+        // Pins edited on a standby (sync.mjs writeBack): the chat's mark, its pinned messages; null: gone.
+        for (const [x, at] of Object.entries(wb.pinned ?? {})) { if (at === null) delete d['pinned'][x]; else d['pinned'][x] = at; }
+        for (const [x, l] of Object.entries(wb.pins ?? {})) { if (!l?.length) delete d['pins'][x]; else d['pins'][x] = l; }
         for (const [x, tags] of Object.entries(wb.tags)) { if (tags?.length) d['tags'][x] = tags; else delete d['tags'][x]; }
         for (const [k, v] of Object.entries(wb.settings)) { if (v === null) delete d['settings'][k]; else d['settings'][k] = v; }
         for (const [x, upto] of Object.entries(wb.reads)) if (upto > (d['read_at'][x] ?? 0)) { d['read_at'][x] = upto; if (d['settings']['seen'] !== false) receipts.push([x, upto]); }
@@ -1622,6 +1629,19 @@ async function seatAct(c: unknown, op: string, d: Entry, x: Mod, fx: SeatEffects
     try { m = mi.readSend(x); } catch (e) {
       if (typeof x['rid'] === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(x['rid'])) await answer(x['rid'], 'refused', { check: (e as { check?: string }).check ?? 'send_message' });
       throw e;
+    }
+    // Saved messages (the chat with yourself, page.mjs savedFrom): kept as mine and mirrored to every standby, never sent.
+    if (m['to'] === did(load(op).genesis)) {
+      const text = m['content'], good = m['topic'] === undefined && typeof text === 'string' && text.trim() !== '';
+      const id = `s${randomBytes(8).toString('hex')}`, at = nowS(), label = (m['label'] ?? '') as string;
+      if (good && fx.saved) { const r = await fx.saved({ rid: m['rid'] as string, content: text, label, via: d.name }); await answer(m['rid'], r.status, { ...(r.id !== undefined && { id: r.id }), ...(r.check !== undefined && { check: r.check }) }); }
+      else if (good) {
+        await fx.lines([{ kind: 'out', did: m['to'], id, text, label, status: 'sent', via: d.name }]);
+        try { dc(c).mirrorItems([{ id, dir: 'out', contact: m['to'], label, iat: at, at, content: text, rid: m['rid'] }]); } catch {}
+        await answer(m['rid'], 'sent', { id });
+      } else await answer(m['rid'], 'refused', { check: m['topic'] === undefined ? 'send_message' : 'topic' });
+      said(`a Saved message kept for ${d.name}`);
+      return;
     }
     const devices = new Set(l?.devices.map((e) => e.did) ?? []), ct = dc(c).contacts().contacts.find((y) => !y.revoked && y.did === m['to'] && !devices.has(y.did));
     if (!ct) { await answer(m['rid'], 'refused', { check: 'not_contact' }); refuse('not_contact', `${d.name} sends to ${m['to']}, not a contact of yours`); }

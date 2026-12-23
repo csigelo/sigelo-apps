@@ -92,6 +92,10 @@ const VALUED = new Set(['--name', '--country', '--currency', '--vat', '--hours',
   '--unit', '--qty', '--settle', '--was', '--text', '--text-file', '--cover', '--media', '--digital', '--i18n-file', '--id', '--max', '--gross', '--identity', '--vis',
   '--xmr-rate', '--stripe-whsec', '--public-url', '--escrow', '--net-days', '--deadline-days', '--ahead', '--peppol', '--method', '--ref', '--carrier', '--tracking']);
 const BARE = new Set(['--from', '--json', '--yes', '--want', '--sent', '--operator', '--dry-run', '--xml']);
+/** The flags as parse reads them: 1 takes the next word, 0 stands alone, 2 every word up to the next flag (--gallery); the host's
+ *  queue (sigelo-agent-hostqueue.ts) classes a queued market command with it. FILE_FLAGS: those whose words are files read here. */
+export const flagKinds = (): Map<string, 0 | 1 | 2> => new Map<string, 0 | 1 | 2>([...[...VALUED].map((f) => [f, 1] as const), ...[...BARE].map((f) => [f, 0] as const), ['--gallery', 2]]);
+export const FILE_FLAGS: ReadonlySet<string> = new Set(['--text-file', '--cover', '--media', '--digital', '--i18n-file', '--gallery']);
 function parse(rest: string[]): { args: string[]; flags: Map<string, string>; gallery: string[] } {
   const args: string[] = [], flags = new Map<string, string>(), gallery: string[] = [];
   for (let i = 0; i < rest.length; i++) {
@@ -191,6 +195,8 @@ export async function main(rest: string[]): Promise<number> {
         });
         if (json) out(s);
         note(`market setup: ${String(s!['name'])}, ${String(s!['country'])}, prices in ${String(s!['currency'])} gross${s!['monero'] === 'keeper' ? '; Monero through your keeper' : ''}${s!['stripe_link'] || s!['stripe_key'] || s!['coin'] || s!['bank'] ? '; card, coin and bank details kept for invoices (not used yet)' : ''}`);
+        // Checking "I paid" needs the wallet connection (MARKET.md "Checking I paid"): said at setup, where it is missing.
+        if (s!['monero'] === 'keeper' && !process.env['SIGELO_MARKET_WALLET_RPC']) note('market setup: a buyer\'s "I paid" in Monero is not checked here: set SIGELO_MARKET_WALLET_RPC (your keeper\'s monero-wallet-rpc, SIGELO_MARKET_WALLET_LOGIN user:pass) for the watcher to check payments and mark them paid; without it, look in your wallet and Mark paid');
         return 0;
       }
       case 'offer': case 'want': {

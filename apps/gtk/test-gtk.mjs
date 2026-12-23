@@ -286,6 +286,8 @@ const gjs = (vars) => new Promise((resolve) => { vars = { SIGELO_APP_DEBUG: '1',
     wr.overwrite?.join() === 'words_password_needed,words_password,true' && wr.drop?.join() === 'words_password_needed,words_password', JSON.stringify(wr));
   ok('gjs, words: the same password guards removing the profile (no proof, a wrong one: refused, kept); the right proof drops the words; kept again, the profile removed with them',
     wr.remove?.join() === 'words_password_needed,words_password' && wr.dropped?.join() === 'true,true,words_none' && wr.again === true && wr.removed?.join() === 'true,true,false', JSON.stringify(wr));
+  ok('gjs, words: Start over (forgot the password) still needs "I have the 25 words" ticked and the profile\'s name typed, and only for the profile in use (profile_words, profile_name, profile)',
+    wr.forgot?.join() === 'profile_words,profile_name,profile,true', JSON.stringify(wr.forgot));
 
   // ── profiles (design/profiles.md P1): p1 as before (migrated), p2 in its own files and keyring item, the limit, a switch, a removal
   const HP = join(T, 'home-profiles'), w2 = newRoot(), pr = await restoreIn(HP, { SIGELO_APP_TEST: 'profiles', SIGELO_APP_WORDS: w, SIGELO_APP_WORDS2: w2 });
