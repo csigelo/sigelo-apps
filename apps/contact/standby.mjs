@@ -15,7 +15,8 @@
 // This device knows topics (design/topics.md §2): its syncs and state-asks say topics: 1, and it asks every record once
 // (a state since 0) when it has not said so before, so the seat's topics' records reach a device that upgraded. It knows
 // blocks the same way (blocks: 1, blocks_said): the seat's block/<DID> records say which contacts show "Blocked" here; and
-// pins (pins: 1, pins_said): pin/… and pins/…, the chats and messages this person pinned, edited on any device.
+// pins (pins: 1, pins_said): pin/… and pins/…, the chats and messages this person pinned, edited on any device; and pictures
+// (pictures: 1, pictures_said): pic/me and pic/<DID>, mine and my contacts' (the seat sends them after a state, by syncs).
 //   await sb.edit(k, val, { after? })  an edit of mine (sync.mjs deviceEdit: agent/* and group/* refused sync_seat_only), sent
 //                          at once; after: the changed record's t, so this edit's t is later even within its second
 //   await sb.fetch(id)     a mirrored file's bytes asked of the seat
@@ -38,8 +39,10 @@ const nowS = () => Math.floor(Date.now() / 1000);
 export function itemRecord(it, name = null) {
   // A group's message: kept apart from the 1:1 chats (kind group, its gid), for the standby's group chats.
   if (it.group !== undefined) {
-    const c = it.content;
-    return { kind: 'group', dir: it.dir, gid: it.group, did: it.contact, name, mid: it.id, label: it.label, iat: it.iat, at: it.at, text: it.cut ? 'A long message: open it on the main device.' : typeof c === 'string' ? c : typeof c?.text === 'string' ? c.text : JSON.stringify(c ?? null) };
+    // A home group's entry (agent seats): content { text, name (its author's, in the group), seq?, file?: { name, size } }.
+    const c = it.content, f = c?.file, who = name ?? (typeof c?.name === 'string' ? c.name : null);
+    const text = it.cut ? 'A long message: open it on the main device.' : typeof c === 'string' ? c : f && typeof f.name === 'string' ? `file ${f.name} (${Number(f.size) || 0} bytes)${typeof c.text === 'string' && c.text ? `: ${c.text}` : ''}` : typeof c?.text === 'string' ? c.text : JSON.stringify(c ?? null);
+    return { kind: 'group', dir: it.dir, gid: it.group, did: it.contact, name: who, mid: it.id, label: it.label, iat: it.iat, at: it.at, text };
   }
   const base = { did: it.contact, name, mid: it.id, label: it.label, iat: it.iat, at: it.at, ...(typeof it.topic === 'string' && { topic: it.topic }) };
   const kind = it.dir === 'out' ? 'out' : 'in', out = kind === 'out' ? { id: it.id, status: 'sent' } : {};
@@ -59,8 +62,11 @@ export function contactOfRecord(did, v) {
 }
 
 export function makeStandby({ carrier, self, operator, records, seat = () => null, clock = nowS }) {
-  const read = () => { const t = records.read(); return t ? SY.readStore(t) : SY.emptyStore(operator()); };
-  const withStore = (fn) => { const st = read(), was = JSON.stringify(st), r = fn(st), now = JSON.stringify(st); if (now !== was) records.write(now); return r; };
+  const fresh = () => { const t = records.read(); return t ? SY.readStore(t) : SY.emptyStore(operator()); };
+  // The records read for a look (records(), contacts()): parsed once per text, as the pictures make it larger (not to change).
+  let memo = { text: undefined, st: null };
+  const read = () => { const t = records.read(); if (t !== memo.text || !memo.st) memo = { text: t, st: t ? SY.readStore(t) : SY.emptyStore(operator()) }; return memo.st; };
+  const withStore = (fn) => { const st = fresh(), was = JSON.stringify(st), r = fn(st), now = JSON.stringify(st); if (now !== was) records.write(now); return r; };
   const toSeat = (content) => carrier.send(operator(), content, { label: DEVICE_LABEL, internal: DEVICE_SEND });
   const order = () => seat()?.order ?? [];
   const sb = {
@@ -85,7 +91,7 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
           else if (typ === 'sync') {
             const r = withStore((st) => SY.takeSync(st, x, { order: order(), now: clock() }));
             out.records += r.won.length;
-            if (r.gap !== null) void toSeat(SY.stateAsk(r.gap, { topics: true, blocks: true, pins: true })).catch(() => {});
+            if (r.gap !== null) void toSeat(SY.stateAsk(r.gap, { topics: true, blocks: true, pins: true, pictures: true })).catch(() => {});
           } else {
             // A state inline (a state as a file needs the CLI's device sync: the host's round).
             out.stateTaken = x;
@@ -116,10 +122,10 @@ export function makeStandby({ carrier, self, operator, records, seat = () => nul
     async askTopic(x) { const r = newRid(); await toSeat(topicAsk({ rid: r, ...x })); return { rid: r }; },
     async push() {
       // Every record asked for when none is here, or once when this device has not said it knows topics (topics_said) or
-      // blocks (blocks_said) or pins (pins_said) yet.
-      const { msgs, ask } = withStore((st) => ({ msgs: SY.outgoing(st, { by: self(), topics: true, blocks: true, pins: true }), ask: (st.peer === 0 && Object.keys(st.records).length === 0) || st.topics_said !== 1 || st.blocks_said !== 1 || st.pins_said !== 1 }));
+      // blocks (blocks_said) or pins (pins_said) or pictures (pictures_said) yet.
+      const { msgs, ask } = withStore((st) => ({ msgs: SY.outgoing(st, { by: self(), topics: true, blocks: true, pins: true, pictures: true }), ask: (st.peer === 0 && Object.keys(st.records).length === 0) || st.topics_said !== 1 || st.blocks_said !== 1 || st.pins_said !== 1 || st.pictures_said !== 1 }));
       for (const m of msgs) await toSeat(m);
-      if (ask) { await toSeat(SY.stateAsk(0, { topics: true, blocks: true, pins: true })); withStore((st) => { st.topics_said = 1; st.blocks_said = 1; st.pins_said = 1; }); }
+      if (ask) { await toSeat(SY.stateAsk(0, { topics: true, blocks: true, pins: true, pictures: true })); withStore((st) => { st.topics_said = 1; st.blocks_said = 1; st.pins_said = 1; st.pictures_said = 1; }); }
       return { sent: msgs.reduce((n, m) => n + m.records.length, 0), asked: ask };
     },
   };

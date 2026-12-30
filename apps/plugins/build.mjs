@@ -87,7 +87,8 @@ for (const [from, to] of TARGETS) {
   });
   const out = r.outputFiles[0].text.replaceAll(REPO + '/', '');
   if (/sigelo-agent-pass|integrations\/mcp\/pass\.mjs/.test(out)) throw new Error(`apps/plugins/build.mjs: sigelo_pass (network) left in apps/plugins/${to}`);
-  if (/sigelo_invite|carrier\.mjs|post-quantum|from "mqtt"/.test(out)) throw new Error(`apps/plugins/build.mjs: contact code left in apps/plugins/${to}`);
+  // The gate names every sigelo tool in its lists (SIGELO_WRITE): sigelo_invite marks contact code in the server only.
+  if ((to === 'sigelo/server.mjs' && /sigelo_invite/.test(out)) || /carrier\.mjs|post-quantum|from "mqtt"/.test(out)) throw new Error(`apps/plugins/build.mjs: contact code left in apps/plugins/${to}`);
   const dest = join(HERE, to);
   if (check) {
     let cur = '';

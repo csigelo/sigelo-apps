@@ -53,15 +53,15 @@ big-endian; a DID its UTF-8 text; a link id its 8 bytes.
 Message key at counter n: kdf.mjs `step` n times from CK0 (`HMAC(CK, 1)`, next `HMAC(CK, 2)`).
 Letter hint: first 8 bytes of HMAC(L, `"sigelo-group/2 hint\n"` ‖ next epoch).
 
-**Letters** (in `epoch` bodies, at a renewal): symmetric `{hint, box}`, the box opening to E' (and V
+**Letters** (in `epoch` bodies, at a renewal, in parts when large): symmetric `{hint, box}`, the box opening to E' (and V
 for an admin); or KEM `{hint, kem, box}`, X-Wing to the member's gkey, opening to a fresh L and E'
-(and V). A kicked member has no letter.
+(and V). A kicked member has none in any part; the renewal is registered first.
 
 **Boxes to one member** (`vault`, `welcome`, `history`): `kem` (X-Wing to its gkey) and `box`,
 key = HKDF(shared secret, `"sigelo-group/2 <typ>\n"` ‖ epoch). Inside, JCS: vault `{V, L: {DID: key}, D?: [{id, seed}]}`
 (`D`: the door seeds of the links open at its sealing, 1 to 16, absent when none);
-welcome `{L, chains: [{hint, n, ck}], keys: [{seq, key}], secrets: [{epoch, E}]}` (`secrets` per the
-owner's history setting); history `{secrets}`.
+welcome `{L, chains: [{hint, n, ck}], keys: [{seq, key}], secrets: [{epoch, E}]}` (`keys`: the newest `state` too, read when
+roster rows expired; `secrets` per the owner's history setting); history `{secrets}`.
 
 ## The bodies, in detail
 

@@ -88,9 +88,12 @@ jobs:
           npx tauri icon ../../assets/brand/app-icon.svg -o src-tauri/icons
           node fetch-node.mjs --target ${{ matrix.target }}
           node stage-agent.mjs
+      # The cache above restores target/ whole, the installers of earlier runs in bundle/ too: gone before this build.
       - name: build, unsigned
         working-directory: apps/desktop
-        run: npx tauri build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+        run: |
+          rm -rf "src-tauri/target/${{ matrix.target }}/release/bundle"
+          npx tauri build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
       - name: the files and their SHA256SUMS
         run: |
           out="$RUNNER_TEMP/desktop"
@@ -98,6 +101,12 @@ jobs:
           b="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
           find "$b" -maxdepth 2 -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.dmg' \) -exec cp {} "$out/" \;
           node apps/desktop/sums.mjs "$out"
+      - name: every file of the artifact is this commit's version (apps/agent/package.json)
+        run: |
+          v="$(node -p "require('./apps/agent/package.json').version")"
+          if awk '{print $2}' "$RUNNER_TEMP/desktop/SHA256SUMS" | grep -v -F "_${v}_"; then
+            echo "::error::SHA256SUMS lists a file that is not version $v (above)"; exit 1
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1 (tag v7)
         with:
           name: sigelo-desktop-${{ matrix.target }}

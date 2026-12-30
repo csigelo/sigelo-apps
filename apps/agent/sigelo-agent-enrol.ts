@@ -22,8 +22,8 @@ import { randomBytes } from 'node:crypto';
 import { did, keygen, parseBytes, VERSION } from 'sigelo';
 import * as keys from 'sigelo/dist/keys.js';
 import { keeperRoot, newRootBytes, recoveryCommitment, vaultFromRoot } from 'sigelo/dist/keys.js';
-import { bundleOf, head, identityPath, load, save, type Store } from './sigelo-agent.ts';
-import { main as keysMain, signer } from './sigelo-agent-keys.ts';
+import { bundleOf, head, identityPath, load, save, verifiedOperators, type Store } from './sigelo-agent.ts';
+import { isSealedRoot, main as keysMain, openRoot, sealFile, signer, warmSeal, type SealedSecret } from './sigelo-agent-keys.ts';
 import * as keychain from './sigelo-agent-keychain.ts';
 import { withLock } from './sigelo-agent-monero.ts';
 import { answerHandover, transcriptDir } from './sigelo-agent-handover.ts';
@@ -164,6 +164,7 @@ export function carrierFor(lib: Libs['lib'], path: string, temp = false, enrolHa
   // it was key_agent_mismatch, and the enrolment never paired. It lives minutes and is dropped.
   // enrolHash: the enrolment code it holds (its park hash): its first login asks the base proof of work.
   const env = temp ? { ...process.env, SIGELO_KEY_AGENT: undefined } : process.env;
+  if (!temp) warmSeal(path, env);
   return new lib.Carrier({ ...(enrolHash !== null && { enrolHash }),
     identity: () => { let s; try { s = load(path); } catch (e) { throw unreadable(path, e); } return { sign: signer(path, s, env).sign, bundle: bundleOf(s) }; },
     ...lib.pathsFor(path), ...lib.optionsFromEnv(), keep: true,
@@ -180,9 +181,10 @@ export function carrierFor(lib: Libs['lib'], path: string, temp = false, enrolHa
 interface Me { n: number; did: string; original: string }
 /** The operator identity file: seed-derived, marked so `rotate` refuses a random key (cli.ts). */
 type MeStore = Store & { derived?: { path: string; n: number } };
-// root_hex: K plain (0600); or root: K sealed in the OS keychain (a FULL device's, DEVICES.md), provider "keychain".
+// root_hex: K plain (0600); or root: K sealed in the OS keychain (a FULL device's, DEVICES.md), provider "keychain"; or root:
+// K sealed under the identity's passphrase (sigelo-seal/1, KEYCHAIN.md "The keeper root"), provider "file" (seal does it).
 // created: the UTC day the file was first made (YYYY-MM-DD), kept after; not signed, read by nothing here.
-export interface Keeper { v: string; keeper: number; root_hex?: string; root?: keychain.WrappedSecret; provider?: string; recovery: string; me?: Me; created?: string;
+export interface Keeper { v: string; keeper: number; root_hex?: string; root?: keychain.WrappedSecret | SealedSecret; provider?: string; recovery: string; me?: Me; created?: string;
   workers: Record<string, { name: string; n: number; did: string; original: string; placed: string; at: number; rank?: string; cluster?: boolean; via?: string; revoked?: number; retired?: number; reused?: number; retired_was?: number; published?: number; publish?: { check: string; detail: string }; rotated?: number; attestation?: { body: { exp: number; iat: number }; sig: string }; until?: number; renew?: boolean; renewed?: number }> }
 export const keeperPath = (op: string): string => op.replace(/\.json$/, '') + '.keeper.json';
 export function readKeeper(op: string): Keeper {
@@ -190,12 +192,12 @@ export function readKeeper(op: string): Keeper {
   if (!existsSync(f)) throw usageError(`enrol: no keeper root at ${f}: make it once from your 25 words: sigelo-agent keeper --from-words (read from the terminal, never the command line)`);
   let k: Keeper;
   try { k = parseBytes(readFileSync(f)) as never; } catch (e) { throw new Error(`keeper: ${f} does not parse (${(e as Error).message}): make it again with sigelo-agent keeper --from-words`, { cause: e }); }
-  const sealed = k?.root !== undefined && k.root_hex === undefined && (k.root as { provider?: unknown }).provider === 'keychain';
+  const sealed = k?.root !== undefined && k.root_hex === undefined && ((k.root as { provider?: unknown }).provider === 'keychain' || isSealedRoot(k.root));
   if (k?.v !== KEEPER_V || !(sealed || /^[0-9a-f]{64}$/.test(k.root_hex ?? '')) || typeof k.workers !== 'object') throw new Error(`keeper: ${f} is not a ${KEEPER_V} file: make it again with sigelo-agent keeper --from-words`);
   return k;
 }
 export const rootOf = (k: Keeper): { K: Uint8Array; recovery: string } =>
-  ({ K: k.root_hex !== undefined ? Uint8Array.from(Buffer.from(k.root_hex, 'hex')) : keychain.unwrapRoot(k.root!, k.keeper, k.recovery), recovery: k.recovery });
+  ({ K: k.root_hex !== undefined ? Uint8Array.from(Buffer.from(k.root_hex, 'hex')) : isSealedRoot(k.root) ? openRoot(k.root, k.keeper, k.recovery) : keychain.unwrapRoot(k.root!, k.keeper, k.recovery), recovery: k.recovery });
 export const writeKeeper = (op: string, fn: (k: Keeper) => void): Keeper => withLock(keeperPath(op), () => { const k = readKeeper(op); fn(k); save(keeperPath(op), k as never); return k; });
 
 /** The 25 words from the terminal, not echoed, or from stdin when it is not one. Never argv. */
@@ -595,8 +597,8 @@ export function dropTemp(temp: string): void {
  */
 export function workerOf(path: string, s: Store, storePath?: string): { worker: number | null; operator: { did: string; name: string | null; tier: string | null } } | null {
   const mark = (s as Store & { enrolled?: { worker?: number | null; operator?: string } }).enrolled;
-  const att = s.attestations.find((a) => (a as { body?: { ctx?: string } }).body?.ctx === 'sigelo-relay/operator') as { body: { iss: string } } | undefined;
-  const op = mark?.operator ?? att?.body.iss;
+  // The operator: its enrolled mark, else the issuer of an operator attestation that verifies (never a planted one).
+  const op = mark?.operator ?? [...verifiedOperators(s)].sort((x, y) => y[1] - x[1])[0]?.[0];
   if (op === undefined) return null;
   let name: string | null = null, tier: string | null = null;
   try {
@@ -620,13 +622,22 @@ export function alreadyHere(path: string): string {
 
 /** --force: the identity's files kept as `<file>.bak` (each of its family: .contacts.json → .contacts.json.bak…) before
  *  another takes its place; refused, nothing moved, when a .bak is there already. → the files kept. */
+// Everything beside an identity file that is that identity's (its state, its spool, what it was given), moved with it by
+// init --force; runtime files (locks, the page's url and log) stay, and the keeper file (the words', not the identity's).
+export const IDENTITY_FILES = ['.json', '.contacts.json', '.carrier.json', '.held.json', '.enrol.json', '.history.jsonl', '.inbox.log', '.ui.json', '.files', '.spool',
+  '.links.json', '.devices.json', '.device.json', '.seat.json', '.kind', '.passes.json', '.groups.json', '.tasks.json', '.transfers.json', '.orders.json', '.records.json',
+  '.handover.json', '.clusters.json', '.cluster-notes.json', '.cluster-hooks.json', '.blobs', '.parts', '.group-parts', '.vault.json', '.vault-reader.json', '.snapshot.sgs'];
 export function keepBak(file: string): string[] {
-  const base = file.replace(/\.json$/, ''), moves = ['.json', '.contacts.json', '.carrier.json', '.held.json', '.enrol.json', '.history.jsonl', '.ui.json', '.files']
+  const base = file.replace(/\.json$/, ''), moves = IDENTITY_FILES
     .filter((x) => existsSync(base + x)).map((x) => [base + x, `${base + x}.bak`] as const);
   const taken = moves.find(([, to]) => existsSync(to));
   if (taken) throw Object.assign(new Error(`init --force: ${taken[1]} exists, from an earlier --force: keep it somewhere safe first; nothing moved`), { check: 'bak_exists' });
   for (const [from, to] of moves) renameSync(from, to);
   return moves.map(([, to]) => to);
+}
+/** keepBak undone (a new identity that could not be made: its key provider failed): each .bak moved back where nothing is now. */
+export function undoBak(kept: string[]): void {
+  for (const to of kept) { const from = to.replace(/\.bak$/, ''); if (!existsSync(from)) renameSync(to, from); }
 }
 
 // The machine's place(): the worker's file written under its lock, then pairing as the worker.
@@ -647,7 +658,8 @@ const placer = (l: Libs, path: string, wait: () => number) => async (x: Granted,
     if (did(load(path).genesis) !== x.original) throw new l.kdf.MsgError('enrol_exists', `${path} holds another identity: moved it away? nothing replaced`);
     return false;
   });
-  note(`identity replaced: ${path} (0600) is now ${x.did}`);
+  // A file that held this worker already (the same original DID: a grant run again) is kept as it is: said so.
+  note(made ? `identity replaced: ${path} (0600) is now ${x.did}` : `identity kept: ${path} holds this worker already (${x.original}); nothing replaced`);
   if (took) note(`handover: ${tookLine(took)}`);
   else if (x.handover_refused) note(`handover refused (${x.handover_refused.check}): ${x.handover_refused.detail}. Key only: its contacts must pair again`);
   // With a key agent the worker's key goes there, as init's does (SIGELO_KEY_PROVIDER=agent): a file key
@@ -655,6 +667,14 @@ const placer = (l: Libs, path: string, wait: () => number) => async (x: Granted,
   if (made && (process.env['SIGELO_KEY_AGENT'] || process.env['SIGELO_KEY_PROVIDER'] === 'agent')) {
     keysMain(['to-agent'], path, load(path));
     note(`the worker's key is in the key agent; ${path} holds none`);
+  } else if (made && process.env['SIGELO_KEY_PROVIDER'] === 'keychain') {
+    // As init with SIGELO_KEY_PROVIDER=keychain: wrapped in the OS keychain (keychain_unavailable when none answers).
+    keysMain(['wrap'], path, load(path));
+    note(`the worker's key is in the OS keychain; ${path} holds none`);
+  } else if (made && (process.env['SIGELO_IDENTITY_PASSPHRASE_FILE'] || process.env['SIGELO_IDENTITY_PASSPHRASE'])) {
+    // As init with a passphrase: the file key sealed under it.
+    sealFile(path, 'seal');
+    note(`the worker's key is sealed under the passphrase (${path})`);
   }
   const wc = carrierFor(l.lib, path);
   try {
@@ -820,14 +840,40 @@ export async function runMachine(l: Libs, path: string, temp: string, wait: numb
   } finally { await c.stop(); }
 }
 
+/**
+ * The files enrol --finish and enrol status work on. No --identity: the operator's (SIGELO_HUMAN, else the default) and the
+ * agent beside it (SIGELO_IDENTITY, else the default). --identity <path>: the operator's file when it is one (its keeper
+ * beside it, or the operator's own path) and nothing joins there; else the machine's identity, as init --enrol --identity
+ * keeps it: its pending enrolment (<base>.enrol.json, <base>.enrol-<hash>.json) and the worker written there.
+ */
+export function finishPaths(l: Libs, flag: string | undefined, env: Record<string, string | undefined> = process.env): { opPath: string; agentPath: string } {
+  if (flag === undefined) { const op = operatorPath(undefined, env); return { opPath: op, agentPath: agentFileFor(op, env) }; }
+  const p = resolve(flag), joining = existsSync(l.enrol.enrolPath(p)) && l.enrol.pending(l.enrol.enrolPath(p), nowS(), (s) => Object.keys(s.joining).length > 0);
+  if (!joining && (existsSync(keeperPath(p)) || p === resolve(humanPath(env)))) return { opPath: p, agentPath: agentFileFor(p, env) };
+  return { opPath: operatorPath(undefined, env), agentPath: p };
+}
+
+/** enrol --finish on a machine's identity file (a device scan taken up again: sigelo-agent-device.ts). → its exit code. */
+export const finishHere = (path: string, wait: number): Promise<number> => finish(path, wait);
 /** Whatever is pending here: the operator's issued, the machine's joining, a worker's own pairing. */
 async function finish(opFlag: string | undefined, wait: number): Promise<number> {
   const l = await libs(), { lib, enrol } = l, end = Date.now() + wait * 1000, left = (): number => Math.max(0, Math.ceil((end - Date.now()) / 1000));
-  const opPath = operatorPath(opFlag), agentPath = agentFileFor(opPath);
+  const { opPath, agentPath } = finishPaths(l, opFlag);
   const temps = [...new Set(enrol.pending(enrol.enrolPath(agentPath), nowS(), (s) => Object.values(s.joining).map((j) => j.temp)).filter((t): t is string => typeof t === 'string' && existsSync(t)))];
   const issued = existsSync(opPath) && resolve(opPath) !== resolve(agentPath) && enrol.pending(enrol.enrolPath(opPath), nowS(), (s) => Object.values(s.issued).some((e) => !e.done));
   const answering = existsSync(agentPath) && temps.length === 0 && carrierFor(lib, agentPath).contacts().answers.length > 0;
-  if (temps.length === 0 && !issued && !answering) { note('enrol: nothing pending here'); return 0; }
+  if (temps.length === 0 && !issued && !answering) {
+    // This identity is what a finished enrolment made (a finish asked again, after a client gave up on its wait): said so.
+    let w: ReturnType<typeof workerOf> = null, me: string | null = null;
+    try { const st = load(agentPath); w = workerOf(agentPath, st); me = did(head(st)); } catch {}
+    if (w && me !== null) {
+      note(`enrol: done: this machine is worker ${w.worker ?? '?'} of ${w.operator.name ?? 'its operator'} (${w.operator.did}) as ${me}; its enrolment finished, nothing is pending`);
+      out({ status: 'done', worker: w.worker, did: me, operator: w.operator.did, operator_name: w.operator.name });
+      return 0;
+    }
+    note('enrol: nothing pending here');
+    return 0;
+  }
   if (temps.length > 0 || answering) holderFor(agentPath, 'enrol --finish');
   if (issued) holderFor(opPath, 'enrol --finish');
   if (issued) await (await import('./sigelo-agent-device.ts')).seatGate(opPath, 'enrol --finish');
@@ -1101,11 +1147,11 @@ function sayStep(x: Step): void {
  * its pending enrolments as enrol --list (and this machine's own, when one is pending). JSON on stdout.
  */
 async function statusMain(opFlag: string | undefined): Promise<number> {
-  const opPath = operatorPath(opFlag), agentPath = agentFileFor(opPath), l = await libs();
+  const l = await libs(), { opPath, agentPath } = finishPaths(l, opFlag);
   const operator = existsSync(opPath) && resolve(opPath) !== resolve(agentPath);
   const steps = machineSteps(l, agentPath).filter((x) => !operator || x.step !== 'joined');
   for (const x of steps) sayStep(x);
-  if (operator) return await listPending(opFlag);
+  if (operator) return await listPending(opPath);
   if (steps.length === 0) note(`enrol: nothing pending here: ${agentPath} is not enrolling and is no operator's worker (an enrol code you were given: sigelo-agent init --enrol <code>)`);
   out(steps.map((x) => ({ step: x.step, operator: x.operator ?? null, ...(x.operator_name !== undefined && { operator_name: x.operator_name }), ...(x.worker !== undefined && { worker: x.worker }),
     ...(x.step === 'words' && { words: x.words ?? null }), ...(x.exp !== undefined && { until: until(x.exp) }), ...(x.said && { check: x.said.check, detail: x.said.detail }) })));

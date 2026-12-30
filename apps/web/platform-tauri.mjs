@@ -50,9 +50,11 @@ export function externalOk(url, origin) {
 /** A file's name as the page gives it: 1 to 255 characters, no path, no control character. */
 export const nameOk = (name) => typeof name === 'string' && name.length >= 1 && name.length <= 255 && !/[\\/\p{Cc}]/u.test(name) && name !== '.' && name !== '..';
 
-/** A name the system's opener would run, not show (Windows, macOS, Linux; a trailing dot or space is dropped by Windows): such a
- *  file is never opened from here, only saved (the shell writes it to its cache, where no download mark makes the system ask). */
-export const RUNS = /\.(exe|com|bat|cmd|scr|pif|cpl|msi|msp|msc|lnk|url|hta|jar|js|jse|vbs|vbe|wsf|wsh|ws|ps1|psm1|psd1|ps1xml|reg|inf|scf|chm|appx|appxbundle|msix|appref-ms|settingcontent-ms|library-ms|searchconnector-ms|application|gadget|diagcab|xll|website|command|tool|terminal|app|pkg|mpkg|workflow|scpt|scptd|applescript|fileloc|webloc|inetloc|desktop|sh|bash|zsh|csh|ksh|fish|run|bin|appimage|py|pyw|pl|rb|php|deb|rpm|flatpakref|snap)$/i;
+/** A name the system's opener would run, not show (Windows, macOS, Linux; a trailing dot or space is dropped by Windows), or
+ *  hands to a program that runs what it holds (a disk image mounted, a remote desktop, a macro document, a web page or SVG in a
+ *  browser from a local path): such a file is never opened from here, only saved (the shell writes it to its cache, where no
+ *  download mark makes the system ask). */
+export const RUNS = /\.(exe|com|bat|cmd|scr|pif|cpl|msi|msp|msc|lnk|url|hta|jar|js|jse|vbs|vbe|wsf|wsh|ws|ps1|psm1|psd1|ps1xml|reg|inf|scf|chm|appx|appxbundle|msix|appref-ms|settingcontent-ms|library-ms|searchconnector-ms|application|gadget|diagcab|xll|website|command|tool|terminal|app|pkg|mpkg|workflow|scpt|scptd|applescript|fileloc|webloc|inetloc|desktop|sh|bash|zsh|csh|ksh|fish|run|bin|appimage|py|pyw|pl|rb|php|deb|rpm|flatpakref|snap|rdp|iso|img|vhd|vhdx|docm|xlsm|pptm|html|htm|xhtml|svg|mht|mhtml|dmg|jnlp|one|appinstaller|search-ms)$/i;
 export const runs = (name) => RUNS.test(String(name).replace(/[.\s]+$/, ''));
 
 /** Bytes as base64, in chunks (a 64 MiB file through one String.fromCharCode would overflow the stack). */

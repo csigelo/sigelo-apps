@@ -21,6 +21,12 @@
 //   fetch     device → seat   { v, typ: "fetch", file }                       file: a file Item's id; the seat sends its bytes as
 //                                                                              sigelo-file/0
 //   handover  old seat → new  { v, typ: "handover", items: [Item] }          what the old seat took and never passed on (§1)
+//   group-send device → seat  { v, typ: "group-send", rid, group, text?, re?, mentions?, file?, part?, parts?, data? }
+//                                                                              a standby's post in a home group (agent seats): the
+//                                                                              seat posts it as the operator and answers `sent` (id:
+//                                                                              the post's mid); a file { name, type, size, sha256 } in
+//                                                                              parts of GROUP_PART bytes (data: base64url), put together
+//                                                                              at the seat; at most GROUP_FILE_MAX
 //   file-ask  seat → device   { v, typ: "file-ask", sha256, name? }          Get again among my devices (design/storage.md §6):
 //             device → seat   { …, ask? }                                    the seat asks its standbys for a freed file; a
 //                                                                              standby asks the seat to find one (here or on them);
@@ -44,7 +50,7 @@
 //   sent before as a sigelo-file/0 file): the new seat opens what it holds with them (M3, carrier.mjs mergeHeld).
 // Records a device may not edit (the seat's alone): agent/* (the enrolment registry) and group/* (keys and rosters live
 // in the group files), market/*, topic/* and archive/* (a standby asks the seat: topic-ask): a sync carrying one is refused
-// sync_seat_only.
+// sync_seat_only. So is a contact's picture (pic/<DID>, sync.mjs picSeatOnly); my own (pic/me) any device sets.
 import { canonicalize } from 'sigelo';
 import { fail } from './kdf.mjs';
 import { checkCaption } from './photo.mjs';
@@ -190,6 +196,34 @@ export function readTopicDone(m) {
   if (m.topic !== undefined && (typeof m.topic !== 'string' || !TOPIC.test(m.topic))) fail('topic_ask', 'topic-done: topic, a topic id');
   if (m.check !== undefined && (typeof m.check !== 'string' || m.check.length > 64)) fail('topic_ask', 'topic-done: check, a refusal\'s code');
   if (m.say !== undefined && (typeof m.say !== 'string' || m.say.length > TOPIC_SAY_MAX)) fail('topic_ask', `topic-done: say, at most ${TOPIC_SAY_MAX} characters`);
+  return m;
+}
+// A standby's post in a home group through the seat (agent seats, apps/agent/GROUPS.md "On a standby node"). An older seat
+// refuses the typ (device_message) and never answers: the standby's post stays "waiting".
+export const GROUP_PART = 96 * 1024, GROUP_FILE_MAX = 8 * 1024 * 1024, GROUP_PARTS = Math.ceil(GROUP_FILE_MAX / GROUP_PART), MENTIONS_MAX = 50;
+const B64U = /^[A-Za-z0-9_-]*$/, MIME = /^[A-Za-z0-9!#$&^_.+-]{1,64}\/[A-Za-z0-9!#$&^_.+-]{1,64}$/;
+/** One group-send message (a text post, or one part of a file post). */
+export const groupSendMessage = (x) => readGroupSend({ v: DEVICE_V, typ: 'group-send', ...x });
+export function readGroupSend(m) {
+  const bad = (w) => fail('group_send', `group-send: ${w}`);
+  if (!isObject(m) || m.v !== DEVICE_V || m.typ !== 'group-send' || Object.keys(m).some((k) => !['v', 'typ', 'rid', 'group', 'text', 're', 'mentions', 'file', 'part', 'parts', 'data'].includes(k))) bad('{rid, group, text?, re?, mentions?, file?, part?, parts?, data?}');
+  if (typeof m.rid !== 'string' || !RID.test(m.rid)) bad('rid: 8 to 64 of A-Z a-z 0-9 _ -');
+  if (typeof m.group !== 'string' || !ID.test(m.group)) bad('group: a group id');
+  if (m.text !== undefined && (typeof m.text !== 'string' || m.text.length > TEXT_MAX || (m.file === undefined && m.text.trim() === ''))) bad(`text: 1 to ${TEXT_MAX} characters`);
+  if (m.re !== undefined && (typeof m.re !== 'string' || !ID.test(m.re))) bad('re: a message id');
+  if (m.mentions !== undefined && (!Array.isArray(m.mentions) || m.mentions.length > MENTIONS_MAX || m.mentions.some((x) => typeof x !== 'string' || x === '' || x.length > 200))) bad(`mentions: at most ${MENTIONS_MAX} names or DIDs`);
+  if (m.file === undefined) {
+    if (m.text === undefined) bad('a text or a file');
+    if (m.part !== undefined || m.parts !== undefined || m.data !== undefined) bad('part, parts, data go with a file');
+    return m;
+  }
+  const f = m.file;
+  if (m.mentions !== undefined) bad('mentions go with a text, not a file');
+  if (!isObject(f) || Object.keys(f).some((k) => !['name', 'type', 'size', 'sha256'].includes(k)) || typeof f.name !== 'string' || f.name === '' || f.name.length > 255 || /[\u0000-\u001f\u007f/\\]/.test(f.name)
+    || typeof f.type !== 'string' || !MIME.test(f.type) || !int(f.size, 1) || f.size > GROUP_FILE_MAX || typeof f.sha256 !== 'string' || !HEX64.test(f.sha256)) bad(`file: {name, type, size (1 to ${GROUP_FILE_MAX}), sha256}`);
+  const parts = Math.ceil(f.size / GROUP_PART), want = (p) => Math.min(GROUP_PART, f.size - p * GROUP_PART);
+  if (m.parts !== parts || !int(m.part) || m.part >= parts) bad(`part, parts: ${parts} part(s) of ${GROUP_PART} bytes`);
+  if (typeof m.data !== 'string' || !B64U.test(m.data) || m.data.length !== Math.ceil((want(m.part) * 4) / 3)) bad(`data: part ${m.part}'s ${want(m.part)} bytes, base64url`);
   return m;
 }
 /** A standby's tap on a mirrored file: the seat sends its bytes. */

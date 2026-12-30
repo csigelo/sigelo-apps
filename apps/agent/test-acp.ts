@@ -156,6 +156,14 @@ ok('the hosting note: at most 900 characters; the commands run as the agent thro
   ok('HOSTED-AGENT.md: every command it names is in the CLI\'s usage text', cmds.length > 15 && missing.length === 0, JSON.stringify(missing));
   ok('…each command it shows to run goes to the host\'s queue; rotate, adopt, init, wallet-set, bind, keys, recover (its never list) never do',
     shown.length >= 15 && shown.every(([v, ...a]) => Q.queueOf(v!, a) !== null) && ['rotate', 'adopt', 'init', 'wallet-set', 'bind', 'keys', 'recover'].every((v) => md.includes(`\`${v}\``) && Q.queueOf(v, []) === null), JSON.stringify(shown.filter(([v, ...a]) => Q.queueOf(v!, a) === null)));
+  // The Approvals table (cluster-worker item 7): each row's commands queue with that card rule (queueOf), as the guide says.
+  const rows: [string, string[], 'never' | 'to' | 'always'][] = [['whoami', [], 'never'], ['contacts', [], 'never'], ['inbox', [], 'never'], ['send-status', ['x'], 'never'], ['receive', [], 'never'],
+    ['invoice', ['--addr', 'a', '--amount', '1'], 'never'], ['task', ['list'], 'never'], ['task', ['show', 'x'], 'never'], ['transfer', ['list'], 'never'], ['transfer', ['resume', 'x'], 'never'],
+    ['market', ['search', 'bread'], 'never'], ['market', ['list'], 'never'], ['send', ['pal', 'hi'], 'to'], ['send-file', ['pal', 'a.txt'], 'to'], ['transfer', ['send', 'pal', 'a.bin'], 'to'],
+    ['task', ['propose', 'pal', 'run it'], 'to'], ['group', ['send', 'team', 'hi'], 'always'], ['task', ['propose', 'pal', 'run it', '--group', 'team'], 'always'], ['market', ['offer', '--title', 't'], 'always']];
+  const wrong = rows.filter(([v, a, c]) => Q.queueOf(v, a)?.card !== c);
+  ok('…its Approvals table: each command queues with the card rule the table gives it (never, unless to the operator, always)',
+    wrong.length === 0 && md.includes('| `send`, `send-file`, `transfer send`, `task propose` | unless to your operator |'), JSON.stringify(wrong.map(([v, a]) => [v, a, Q.queueOf(v, a)])));
   const ran = spawnSync(process.execPath, [join(import.meta.dirname, 'cli.ts'), 'help', 'hosted'], { encoding: 'utf8' });
   ok('…`sigelo-agent help hosted` prints it (no licence line), exit 0, under 120 lines; it covers identity, messages, files, inbox, groups, tasks, market, approvals, the never list, data',
     ran.status === 0 && ran.stdout === guide && guide === md.replace(/^<!--[^\n]*-->\n/, '') && guide.split('\n').length < 120
@@ -332,7 +340,7 @@ ok('progressStep: Agent Zero\'s code_execution_tool "<runtime>: <command>" (flat
       { currentModeId: 'x', availableModes: [{ id: 'x' }] }, { currentModelId: 'z', availableModels: [{ modelId: 'z', name: 'Zed' }] }))
       === '[{"id":"m","name":"M","category":"model","value":"a","options":[{"value":"a","name":"A"}],"via":"config"},{"id":"mode","name":"Mode","category":"mode","value":"x","options":[{"value":"x","name":"x"}],"via":"mode"}]');
   ok('host acp caps: model, effort (thought_level), permissionMode (a permission-like mode), then the agent\'s own (style) under its id; labels the agent\'s names; no boolean; settable at once (now); the note names the agent',
-    last().fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:small,effort:Thinking:low,permissionMode:Approvals:ask,style:Style:terse'
+    last().fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup' && x.key !== 'background').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:small,effort:Thinking:low,permissionMode:Approvals:ask,style:Style:terse'
       && f('effort')!.options.map((x) => x.label).join() === 'Low,High' && f('model')!.options.map((x) => x.value).join() === 'small,big' && last().fields.every((x) => x.off === undefined)
       && last().now === true && last().note === 'Fake Agent 1.2.3 over ACP', JSON.stringify(last()));
   ok('…its commands: /model and /effort (it offers both), /new /clear /status /help', (last().commands ?? []).map((x) => x.name).join() === 'new,clear,model,effort,progress,status,help', JSON.stringify(last().commands));
@@ -357,7 +365,7 @@ ok('progressStep: Agent Zero\'s code_execution_tool "<runtime>: <command>" (flat
   const { c, sent, has } = core({ env: { FAKE_ACP_CONFIG: 'legacy', FAKE_ACP_LOG: LOG }, caps: async (x) => { caps.push(x); } });
   await until(() => caps.some((x) => x.fields.length > 0));
   ok('a legacy agent (modes, models; no configOptions): model; its modes (not permission ones) a field of their own; no note',
-    last().fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:m1,mode:Mode:code' && f('model')!.options.map((x) => x.label).join() === 'Model One,Model Two' && last().note === undefined, JSON.stringify(last()));
+    last().fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup' && x.key !== 'background').map((x) => `${x.key}:${x.label}:${x.value}`).join() === 'model:Model:m1,mode:Mode:code' && f('model')!.options.map((x) => x.label).join() === 'Model One,Model Two' && last().note === undefined, JSON.stringify(last()));
   ok('…set: session/set_mode, session/set_model', c.setting({ key: 'mode', value: 'architect' }) === 'next' && c.setting({ key: 'model', value: 'm2' }) === 'next'
     && await until(() => f('mode')?.value === 'architect' && f('model')?.value === 'm2')
     && logged().some((m) => m.method === 'session/set_mode' && m.params?.['modeId'] === 'architect') && logged().some((m) => m.method === 'session/set_model' && m.params?.['modelId'] === 'm2'), JSON.stringify(last()));
@@ -371,7 +379,7 @@ ok('progressStep: Agent Zero\'s code_execution_tool "<runtime>: <command>" (flat
   const caps: H.Caps[] = [];
   const { c } = core({ caps: async (x) => { caps.push(x); } });
   ok('an agent that offers nothing: the three, each off "<name> offers no settings over ACP"; no /model, /effort',
-    await until(() => caps.some((x) => x.fields.length > 0)) && caps.at(-1)!.fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup').map((x) => `${x.key}:${x.off}`).join() === 'model:fake offers no settings over ACP,effort:fake offers no settings over ACP,permissionMode:fake offers no settings over ACP' && caps.at(-1)!.fields.find((x) => x.key === 'progress')?.off === undefined
+    await until(() => caps.some((x) => x.fields.length > 0)) && caps.at(-1)!.fields.filter((x) => x.key !== 'progress' && x.key !== 'empty_followup' && x.key !== 'background').map((x) => `${x.key}:${x.off}`).join() === 'model:fake offers no settings over ACP,effort:fake offers no settings over ACP,permissionMode:fake offers no settings over ACP' && caps.at(-1)!.fields.find((x) => x.key === 'progress')?.off === undefined
       && !(caps.at(-1)!.commands ?? []).some((x) => x.name === 'model' || x.name === 'effort'), JSON.stringify(caps.at(-1)));
   await c.close();
 }

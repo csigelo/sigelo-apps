@@ -413,6 +413,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
   const buckets = new Map();  // topic ‖ lane ('', ' admin', ' door') → {tokens, at}: entries a second
   const switches = new Map(); // topic → {at, day, n}: renewals switched
   const pendingAt = new Map();// topic → when its pending renewal was registered (memory: a restart lapses it)
+  const pendingBy = new Map();// topic → {account, client}: the session that registered it (its letters parts, its end)
   const once = new Map();     // door → {day, accounts}: one request per account per link per day
   const wakes = new Map();    // topic → {list: Map(account → [admin, day, epoch]), dirty}
   const used = new Map();     // topic → the day of its last open or row, written by the sweep
@@ -440,14 +441,18 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     if (!w) {
       let list = [];
       try { list = openWake(key, topic, blob === undefined ? s.home.get(topic)?.wake : blob); } catch { log('home wake list unreadable: started anew'); }
-      // [admin, day, epoch]: the epoch it last opened; a list sealed before the epoch was kept counts as the current one.
+      // [admin, day, epoch]: the epoch it last opened; a list sealed before the epoch was kept counts as the current one,
+      // its admin flag not (no epoch proves it: the admins open as admin again at their next sync).
       const cur = s.home.get(topic)?.epoch ?? 1;
-      w = { list: new Map(list.map(([a, admin, day, epoch]) => [a, [admin, day, Number.isSafeInteger(epoch) ? epoch : cur]])), dirty: false };
+      w = { list: new Map(list.map(([a, admin, day, epoch]) => [a, Number.isSafeInteger(epoch) ? [admin, day, epoch] : [false, day, cur]])), dirty: false };
       wakes.set(topic, w);
     }
     return w;
   }
   const touch = (topic, now) => used.set(topic, dayOf(now));
+  // An admin of the group now: on its wake list as admin by an open of the current epoch (a switch clears every flag; an
+  // older list's flag read back after a restart names an older epoch and counts for nothing).
+  const adminNow = (topic, account) => { const v = wakeOf(topic).list.get(account); return Boolean(v?.[0]) && v[2] === s.home.get(topic)?.epoch; };
 
   // ---- delivery ----
   const frame = (lane, seq, payload) => { const h = Buffer.alloc(9); h[0] = lane; h.writeBigUInt64BE(BigInt(seq), 1); return Buffer.concat([h, payload]); };
@@ -582,6 +587,9 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
       pending = h.pending ? JSON.parse(Buffer.from(h.pending).toString('utf8')) : null;
       const at = pendingAt.get(topic);
       if (!pending || at === undefined || now - at > L.pendingSeconds) return { code: 'home_epoch', detail: 'a letters part with no renewal registered (or it lapsed after 10 minutes): register the next epoch first' };
+      // Only the session that registered the renewal sends its letters: another holder of this epoch's admin key (an admin
+      // kicked a moment ago) cannot finish someone else's renewal with letters of its own.
+      if (pendingBy.get(topic)?.account !== session.account) return { code: 'home_epoch', detail: 'a letters part from another identity than the one that registered this renewal' };
     }
     if (diskFull()) return { code: 'relay_full', detail: 'this relay stores nothing until disk use falls below 70 %' };
     if (e.slot > 0) {
@@ -615,7 +623,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     touch(topic, now);
     stats?.count('stored');
     if (switched) {
-      pendingAt.delete(topic);
+      pendingAt.delete(topic); pendingBy.delete(topic);
       // Admin is proved per epoch (an open as admin under the new admin key): an admin made member or removed by this
       // renewal keeps no door-row wakes and parks or cancels no GRP code. The admins open again as admin at once.
       const w = wakeOf(topic);
@@ -678,7 +686,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
         if (w.list.delete(r.account)) w.dirty = true;
         return yes('forgot', r.topic);
       }
-      case 'epoch': return renew(session, r, h, owner, now);
+      case 'epoch': return renew(client, session, r, h, owner, now);
       case 'door': {
         if (h.closed) return no('home_closed', 'this group\'s log is closed');
         if (!adminSigned(h, r)) return no('home_credential', 'door: sig does not verify under this epoch\'s admin write key');
@@ -776,12 +784,15 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     return { ...yes('opened', r.topic, { epoch: r.epoch, first: e.first, last: e.last ?? h.seq, current: h.epoch, cap: t.cap }), then: () => { try { pump(client, r.topic, st); } catch { endOpen(client, r.topic); } } };
   }
 
-  function renew(session, r, h, owner, now) {
+  function renew(client, session, r, h, owner, now) {
     if (h.closed) return no('home_closed', 'this group\'s log is closed');
     if (r.sig === undefined ? !owner : !adminSigned(h, r)) return no('home_credential', 'epoch: sig by this epoch\'s admin write key, or none from the owner\'s own session');
     if (r.epoch !== h.epoch + 1) return no('home_epoch', `epoch ${r.epoch}: the next is ${h.epoch + 1}`);
-    const at = pendingAt.get(r.topic);
-    if (h.pending && at !== undefined && now - at <= L.pendingSeconds && !(owner && r.sig === undefined)) return no('home_epoch', 'a renewal is pending (10 minutes, then it lapses): one at a time');
+    // One pending at a time. The owner's own session replaces any (an admin it removed still holds this epoch's admin key
+    // and could otherwise hold the group's renewals); the session that registered it may register again; another waits
+    // until it switches, lapses (PENDING_SECONDS) or its session ends.
+    const at = pendingAt.get(r.topic), by = pendingBy.get(r.topic);
+    if (h.pending && at !== undefined && now - at <= L.pendingSeconds && !owner && by?.account !== session.account) return no('home_epoch', 'a renewal is pending (10 minutes, then it lapses): one at a time');
     const sw = switches.get(r.topic);
     if (sw && now - sw.at < L.switchGap) return no('home_epoch', `the last renewal switched ${now - sw.at} s ago: at most one per ${L.switchGap} s`);
     if (sw && sw.day === today(now) && sw.n >= L.switchesDay) return no('home_epoch', `${L.switchesDay} renewals today, the most a day: after 00:00 UTC`);
@@ -791,7 +802,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     if (r.members > most) return no('home_cap', `${r.members} members: this group holds at most ${most}`);
     const pending = { epoch: r.epoch, write: r.write, admin: r.admin, parts: r.parts, got: 0, members: r.members, channel: r.channel };
     db.tx(() => s.homePending.run(r.topic, Buffer.from(canonicalize(pending))));
-    pendingAt.set(r.topic, now);
+    pendingAt.set(r.topic, now); pendingBy.set(r.topic, { account: session.account, client });
     return yes('pending', r.topic, { epoch: r.epoch, parts: r.parts });
   }
 
@@ -849,7 +860,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
 
   function drop(topic) {
     db.settle(() => db.tx(() => { s.nameFree.run(topic); s.homeDrop.run(topic); }));
-    wakes.delete(topic); used.delete(topic); pendingAt.delete(topic); for (const lane of ['', ' admin', ' door']) buckets.delete(topic + lane);
+    wakes.delete(topic); used.delete(topic); pendingAt.delete(topic); pendingBy.delete(topic); for (const lane of ['', ' admin', ' door']) buckets.delete(topic + lane);
     switches.delete(topic);
     for (const client of [...(readers.get(topic) ?? [])]) { endOpen(client, topic); answer(client, { typ: 'dropped', topic }); }
   }
@@ -874,6 +885,8 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
   const subscribable = (client, topic) => opened.get(client)?.has(topic) === true;
   // The session's connection ended.
   function gone(client) {
+    // A renewal registered by this connection lapses with it: nobody else could send its letters.
+    for (const [topic, by] of pendingBy) if (by.client === client) { pendingBy.delete(topic); pendingAt.delete(topic); }
     const mine = opened.get(client);
     if (!mine) return;
     for (const topic of [...mine.keys()]) endOpen(client, topic);
@@ -891,7 +904,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
       const b = r.body, d = s.door.get(b.door);
       if (b.home !== host) throw ['park', `invite: its home is ${JSON.stringify(b.home)}, not this relay`];
       if (!d || d.exp <= now || topicOf(b.gid) !== d.topic) throw ['park', 'invite: its door is not a live link of its group here (register the door first)'];
-      if (!(wakeOf(d.topic).list.get(account)?.[0])) throw ['park', 'a GRP code is parked by an admin of its group (a session that opened it as admin)'];
+      if (!adminNow(d.topic, account)) throw ['park', 'a GRP code is parked by an admin of its group (a session that opened it as admin)'];
       if (!Number.isSafeInteger(exp) || exp <= now || exp > b.exp || exp > d.exp || exp > now + LINK_MAX + SKEW) throw ['park', 'exp: in the future, no later than the invite\'s exp and its door\'s'];
       if (s.code.get(code_hash)) throw ['park_taken', 'a code is parked under this hash: make another'];
       if (s.codesOf.get(d.topic, now).n >= CODES_MAX) throw ['park_full', `${CODES_MAX} GRP codes for this group, its most: unlink one first`];
@@ -903,7 +916,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     // Its group's admins (on the wake list as admin) may cancel. → true or false.
     cancel(hash, account, now = now0()) {
       const c = s.code.get(hash);
-      if (!c || c.exp <= now || !(wakeOf(c.topic).list.get(account)?.[0])) return false;
+      if (!c || c.exp <= now || !adminNow(c.topic, account)) return false;
       db.tx(() => s.codeDrop.run(hash));
       return true;
     },
@@ -956,7 +969,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
       idleFrom = page.length === 64 ? page.at(-1).topic : '';
     });
     for (const topic of new Set(gone)) { drop(topic); dropped++; }
-    for (const [topic] of pendingAt) if (now - pendingAt.get(topic) > L.pendingSeconds) pendingAt.delete(topic);
+    for (const [topic] of pendingAt) if (now - pendingAt.get(topic) > L.pendingSeconds) { pendingAt.delete(topic); pendingBy.delete(topic); }
     if (rows || dropped) log(`sweep homes rows=${rows} dropped=${dropped}`);
     return { rows, dropped };
   }

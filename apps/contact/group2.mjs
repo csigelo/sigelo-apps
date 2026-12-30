@@ -42,7 +42,10 @@
 //   gkey, chain, since, L? } }, settings, barred, links, requests, asks, history, pins, seen, sent, run,
 //   roster_keys (the message keys of roster rows, for the next welcome), dropped: { check: n }, blocked_dropped (a blocked contact's posts, apply), acts (kicks,
 //   deletes and pins, by whom), events (the event history: each roster body, renewal, edit, delete and pin applied, a
-//   refusal of this admin's, newest EVENTS_MAX; no text), moderate (the operator's: { on, rules }), mod_day (this member's count here a UTC day), contact_in (contact requests opened, not taken yet) }; mod (its count across groups)
+//   refusal of this admin's, newest EVENTS_MAX; no text), moderate (the operator's: { on, rules }), mod_day (this member's count here a UTC day), contact_in (contact requests opened, not taken yet),
+//   state ({ upto, at, rows, keys }: the newest complete kept state read, for the next welcome), base (the upto of the state a joiner took its
+//   roster from), grant_create and grant_settings (the signed bodies a state's grants carry), letter_parts (a renewal's parts read so far),
+//   stalled (the epoch the relay moved to with no letter of it read here), renew_due, vault_due (admins owed the vault after a full renewal) }; mod (its count across groups)
 // Keys are base64url. Message keys are deleted once used (§2.2), except roster rows' (a welcome hands them on).
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -64,6 +67,11 @@ export const REQUESTS_MAX = 200;
 const CONTACT_IN_MAX = 50;
 // Bodies that change the roster, settings or links: their message keys go to a joiner (welcome keys).
 const ROSTER_TYPS = new Set(['create', 'add', 'leave', 'kick', 'unbar', 'role', 'kind', 'profile', 'handover', 'settings', 'link', 'unlink', 'moved', 'end']);
+// Under a state's upto (G.base, a joiner that took its roster from it): only these are applied; the roster is the state's.
+const BASE_READ = new Set(['msg', 'poll', 'edit', 'delete', 'react', 'vote', 'poll_end', 'pin', 'blob']);
+// A state is posted again before an admission when it is older than STATE_AGE or STATE_ROWS roster bodies (rows expire at the
+// owner's retention, 14 days at least, so the rows after a state's upto are always there); its parts at most STATE_PART_BYTES.
+const STATE_AGE = 7 * 86400, STATE_ROWS = 200, STATE_PART_BYTES = 400 * 1024;
 // Bodies on one message: refused on a deleted one (an unpin goes).
 const ON_ITEM = new Set(['edit', 'react', 'vote', 'pin']);
 // Bodies sent under the admin credential when this member holds the vault.
@@ -76,6 +84,10 @@ export const KEY_WAIT = 'Waiting for an admin to renew the group key.';
 const OPERATOR_CTX = 'sigelo-relay/operator';
 // How long a catch-up waits with nothing arriving, and for its own entry to come back (ms).
 const QUIET_MS = 1500, ECHO_MS = 15000;
+// A renewal's letters a part (an entry is at most 1 MiB, 512 KiB on a free owner's home): a KEM letter is about 1.7 KB, a
+// symmetric one 150 bytes. LIMITS: the numbers a test makes small (a renewal in parts without hundreds of members).
+export const LIMITS = { letterPartBytes: 400 * 1024 };
+const LETTER_SIZE = { kem: 1800, sym: 150 };
 
 const b64 = W.b64u, unb = (s) => W.unb64u(s) ?? fail('group_file', 'a key in the groups file is not base64url');
 const u32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n); return b; };
@@ -153,7 +165,13 @@ function chainRec(G, e, hint) {
   }
   return null;
 }
-/** The message key at counter n of a chain record (64 skipped keys kept, kdf.mjs step), or null: before this member's start. */
+/**
+ * The message key at counter n of a chain record (64 skipped keys kept, kdf.mjs step), or null: before this member's start.
+ * Works on the record it is given: readEntry hands it a copy and keeps the copy only once the row opened and every check
+ * passed (envelope.mjs does the same for a pairing), so a row sealed under someone's hint with a far counter and a body that
+ * does not open moves nobody's chain.
+ */
+const copyRec = (rec) => ({ n: rec.n, ck: rec.ck, skipped: { ...rec.skipped } });
 function takeKey(rec, n) {
   if (n < rec.n) { const k = rec.skipped[n]; if (k === undefined) return null; delete rec.skipped[n]; return unb(k); }
   if (n - rec.n > JUMP_MAX) fail('group_order', `a counter ${n - rec.n} ahead of the last one read`);
@@ -209,7 +227,7 @@ function readEntry(G, ctx, { seq, bytes }) {
     ctx.echo?.set(content.body.mid, { seq, mk: own.mk });
     return apply(G, ctx, seq, head, { original: ctx.me.original, current: ctx.me.current }, content, unb(own.mk));
   }
-  let mk = G.keys[seq] ? unb(G.keys[seq]) : null, hint = null;
+  let mk = G.keys[seq] ? unb(G.keys[seq]) : null, hint = null, commit = () => {};
   if (mk) delete G.keys[seq];
   else {
     const ek = G.epochs[head.epoch];
@@ -217,11 +235,14 @@ function readEntry(G, ctx, { seq, bytes }) {
     const hd = W.openHeader(bytes, G.topic, unb(ek.HK));
     hint = W.hex(hd.hint);
     const rec = chainRec(G, head.epoch, hint) ?? fail('group_member', 'a sender this member does not know (its hint)');
-    mk = takeKey(rec, hd.n);
+    // On a copy: the sender's chain moves only once the row opened under its key and passed every check below.
+    const next = copyRec(rec);
+    mk = takeKey(next, hd.n);
     if (mk === null) return count(G, 'group_history');   // before this member's start in the epoch
+    commit = () => { G.chains[head.epoch][hint] = next; };
   }
   const content = W.openEntry(bytes, G.topic, mk), b = content.body;
-  if (b.typ === 'welcome' && b.to === ctx.me.original && G.welcomed === seq) { G.seen[b.mid] = b.iat; return; }   // opened before the rest (sync)
+  if (b.typ === 'welcome' && b.to === ctx.me.original && G.welcomed === seq) { commit(); G.seen[b.mid] = b.iat; return; }   // opened before the rest (sync)
   let who;
   if (b.typ === 'create') {
     if (Object.keys(G.roster).length > 0) fail('group_order', 'a second create');
@@ -231,13 +252,32 @@ function readEntry(G, ctx, { seq, bytes }) {
     let o = byCurrent(G, b.from);
     if (o === null && content.chain) { const c = W.chainKey(content.chain, ctx.now); if (G.roster[c.original]) o = c.original; }
     if (o === null || !G.roster[o]) fail('group_member', `${b.from} is not a member`);
-    who = W.verifyContent(content, content.chain ?? G.roster[o].chain, ctx.now);
+    // A chain it carries counts only together with the rotations held for the member (SPEC §7.3 over both): a shorter
+    // chain (a retired key) or a fork that does not win resolves to another key than the one that signed, and is refused.
+    const chain = content.chain ? mergeChain(G.roster[o].chain, content.chain, ctx.now) : G.roster[o].chain;
+    who = W.verifyContent(content, chain, ctx.now);
     if (who.original !== o) fail('group_sig', 'a chain that is not the member\'s');
-    if (content.chain) G.roster[o].chain = content.chain;
-    G.roster[o].current = who.current;
     if (hint !== null && hintOf(G, head.epoch, o) !== hint) fail('group_sig', 'sent under another member\'s chain');
+    G.roster[o].chain = chain;
+    G.roster[o].current = who.current;
   }
+  commit();
   return apply(G, ctx, seq, head, who, content, mk);
+}
+/**
+ * The member's chain as held, with the rotations of a chain it carried merged in (store.mjs admit does the same for a
+ * contact): one genesis; SPEC §7.3 picks the current key over every rotation seen, so a rotation once seen is never undone
+ * by a chain that leaves it out. → the merged chain (at most CHAIN_MAX rotations), or group_sig.
+ */
+function mergeChain(held, carried, now) {
+  if (!held) return carried;
+  if (canonicalize(held.genesis) !== canonicalize(carried?.genesis)) fail('group_sig', 'a chain from another genesis than the member\'s');
+  const seen = new Set(held.rotations.map((r) => canonicalize(r)));
+  const rotations = [...held.rotations, ...(carried.rotations ?? []).filter((r) => !seen.has(canonicalize(r)))];
+  if (rotations.length > W.CHAIN_MAX) fail('group_sig', `a chain of more than ${W.CHAIN_MAX} rotations`);
+  const merged = { genesis: held.genesis, rotations };
+  W.chainKey(merged, now);
+  return merged;
 }
 // A message row's signature as it came (signedRow, the portable signed form: signed.mjs): its body without the text, which
 // the row holds already, and the sig. Checked on receipt (verifyContent) or this agent's own.
@@ -247,13 +287,17 @@ function apply(G, ctx, seq, head, who, content, mk) {
   const b = content.body, me = ctx.me, now = ctx.now;
   if (b.gid !== G.gid) fail('group_message', 'a body for another group');
   if (G.seen[b.mid] !== undefined) fail('group_message', 'a mid seen already');
+  // seen is bounded (SEEN_MAX, shared by every body): a message or poll whose mid an item of the history holds is one again.
+  if ((b.typ === 'msg' || b.typ === 'poll') && G.history.some((x) => x.mid === b.mid)) fail('group_message', 'a mid the history holds already');
+  // A joiner that took its roster from a state (takeState): what the rows up to its upto did to the roster is in it already.
+  if (G.base !== undefined && seq <= G.base && !BASE_READ.has(b.typ)) { G.seen[b.mid] = b.iat; return; }
   W.checkFresh(b, now);
   if (b.typ !== 'create' && b.at >= seq) suspect(G, 'at');
   const role = b.typ === 'create' ? null : roleOf(G, who.original);
   const named = b.member ?? b.to;
   const target = typeof named === 'string' && G.roster[named] ? { did: named, role: G.roster[named].role, kind: G.roster[named].kind } : null;
   const item = typeof b.re === 'string' ? G.history.find((x) => x.mid === b.re) : undefined;
-  W.authorize(b, { role, self: who.original, target, author: item?.from ?? null, channel: G.settings.channel, agents: G.settings.agents, requests: G.settings.requests ?? 'all', slot: head.slot });
+  W.authorize(b, { role, self: who.original, target, author: item?.from ?? null, authorRole: item ? (G.roster[item.from]?.role ?? 'member') : null, channel: G.settings.channel, agents: G.settings.agents, requests: G.settings.requests ?? 'all', slot: head.slot });
   const sender = G.roster[who.original];
   // The picture's blob (keep slot 9) too: a joiner reads it with the roster (step 7).
   if (ROSTER_TYPS.has(b.typ) || (b.typ === 'blob' && head.slot === W.KEEP_AVATAR)) { G.roster_keys.push({ seq, key: b64(mk) }); if (G.roster_keys.length > ROSTER_KEYS_MAX) G.roster_keys.splice(0, G.roster_keys.length - ROSTER_KEYS_MAX); }
@@ -270,6 +314,7 @@ function apply(G, ctx, seq, head, who, content, mk) {
   switch (b.typ) {
     case 'create':
       if (b.home !== G.home) fail('group_message', `a create for home ${b.home}, not ${G.home}`);
+      G.grant_create = { body: b, sig: content.sig };
       G.owner = who.original; G.name = b.name; G.settings = { ...b.settings };
       G.roster[who.original] = { current: who.current, name: 'owner', kind: 'human', role: 'owner', gkey: null, chain: content.chain, since: seq };
       break;
@@ -286,7 +331,8 @@ function apply(G, ctx, seq, head, who, content, mk) {
       const j = b.request.body;
       G.roster[d] = { current: b.member.current, name: b.member.name, kind: b.member.kind, role: 'member', gkey: j.gkey, chain: j.chain, since: seq };
       const e = head.epoch, c = (G.chains[e] ??= {}), hint = G.epochs[e] ? hintOf(G, e, d) : null;
-      if (d === me.original) { G.status = 'member'; G.joined = seq; }
+      // In: an invitation it took (invited, then join) is done; list says who let it in (accepted).
+      if (d === me.original) { G.status = 'member'; G.joined = seq; if (G.invited) { G.accepted = { by: who.original, at: now }; delete G.invited; } }
       else if (hint !== null && !c[hint]) c[hint] = { n: 0, ck: b64(G.epochs[e].E ? W.chainStart(unb(G.epochs[e].E), G.gid, d) : W.openChainStart(unb(G.epochs[e].HK), G.gid, d, b.ck)), skipped: {} };
       if (G.V) G.roster[d].L = b64(W.openForAdmins(unb(G.V), G.gid, d, b.vault));
       for (const [id, r] of Object.entries(G.requests)) if (r.original === d) delete G.requests[id];
@@ -327,7 +373,11 @@ function apply(G, ctx, seq, head, who, content, mk) {
         takeDoors(G, box.D ?? []);
       }
       break;
-    case 'settings': Object.assign(G.settings, b.settings); if (b.settings.name) G.name = b.settings.name; break;
+    case 'settings':
+      Object.assign(G.settings, b.settings); if (b.settings.name) G.name = b.settings.name;
+      // The newest owner's word on the settings a state's own settings cannot hold (mod, requests): a state's grants.
+      for (const k of W.OPTIONAL_SETTINGS) if (Object.hasOwn(b.settings, k)) (G.grant_settings ??= {})[k] = { body: b, sig: content.sig };
+      break;
     case 'link':
       G.links[b.id] = { door: b.door, door_key: b.door_key, exp: b.exp, cap: b.cap, approve: b.approve, ...(G.links[b.id]?.code && { code: G.links[b.id].code, code_hash: G.links[b.id].code_hash }),
         ...(G.V ? { seed: b64(W.openDoorSeed(unb(G.V), G.gid, b.id, b.box)) } : { box: b.box }) };
@@ -367,7 +417,7 @@ function apply(G, ctx, seq, head, who, content, mk) {
       if (agent && G.settings.brake !== 'off' && G.run >= G.settings.brake && !mine) fail('group_quiet', `${G.run} agent messages in a row, the group's brake`);
       G.run = agent ? G.run + 1 : 0;
       const it = { mid: b.mid, seq, typ: b.typ, from: who.original, current: who.current, name: sender.name, kind: sender.kind, role: sender.role, iat: b.iat,
-        ...(b.text !== undefined && { text: b.text }), ...(b.re !== undefined && { re: b.re }), ...(b.mentions && { mentions: b.mentions }), ...(b.file && { file: b.file }),
+        ...(b.text !== undefined && { text: b.text }), ...(b.re !== undefined && { re: b.re }), ...(b.mentions && { mentions: b.mentions }), ...(b.file && { file: b.file }), ...(b.voice && { voice: b.voice }),
         ...(b.typ === 'poll' && { poll: { question: b.question, options: b.options, multi: b.multi, votes: {}, closed: false } }), reactions: {}, signed: keptSig(content) };
       G.history.push(it);
       if (G.history.length > HISTORY_MAX) G.history.splice(0, G.history.length - HISTORY_MAX);
@@ -418,27 +468,43 @@ function apply(G, ctx, seq, head, who, content, mk) {
           operator, ...(!operator && { note: NOT_OPERATOR }), content: '', task: b.task, mentioned: false, home: G.home, iat: b.iat, received: me.now ?? b.iat });
       }
       break;
-    default: break;   // state: not used by this client yet
+    case 'state': {
+      // An admin's snapshot of the roster (keep slots 1-8, a part each): kept as the keys of its newest complete set, which
+      // the next welcome hands on so a joiner learns the roster when the rows before it have expired (takeState).
+      const w = G.state_wip?.upto === b.upto && G.state_wip.n === b.parts ? G.state_wip : (G.state_wip = { upto: b.upto, n: b.parts, keys: {} });
+      w.keys[b.part] = { seq, key: b64(mk) };
+      if (Object.keys(w.keys).length === w.n) { G.state = { upto: w.upto, at: b.iat, rows: G.state_rows ?? 0, keys: Object.values(w.keys) }; delete G.state_wip; }
+      break;
+    }
+    default: break;
   }
+  if (ROSTER_TYPS.has(b.typ)) G.state_rows = (G.state_rows ?? 0) + 1;
   if (pre) logEvent(G, seq, b, pre);
   G.seen[b.mid] = b.iat;
   const ks = Object.keys(G.seen);
   if (ks.length > SEEN_MAX) for (const k of ks.slice(0, ks.length - SEEN_MAX)) delete G.seen[k];
 }
-// An epoch body (one part: this client writes renewals of one): this member's letter opens the next
-// epoch; none means it was removed. Then every holder steps its letter keys (§2.3).
+// An epoch body, part `part` of `parts` (a large group's letters take several): this member's letter, in whichever part,
+// opens the next epoch; none in any part means it was removed. At the last part every holder steps its letter keys (§2.3).
 function letters(G, ctx, b) {
   const next = b.next, me = ctx.me;
-  let fresh = null;
+  // An earlier renewal read again (a joiner given the epoch secrets reads the log before its own epoch): nothing to take.
+  if (next <= G.epoch) return;
+  // What the parts read so far gave (a part without this member's letter is not a removal until the last).
+  const lp = G.letter_parts?.next === next ? G.letter_parts : (G.letter_parts = { next, kem: false, fresh: null });
+  if (b.letters.some((x) => x.kem !== undefined)) lp.kem = true;
   if (!G.epochs[next]?.E) {
     const r = W.openLetter(b.letters, unb(G.L), G.gid, next, gkeyPair(G).secretKey);
-    if (r === null) { if (G.status === 'member') G.status = 'removed'; return; }
-    installEpoch(G, next, r.E);
-    if (r.V) G.V = b64(r.V);
-    fresh = r.L ?? null;
+    if (r !== null) {
+      installEpoch(G, next, r.E);
+      if (r.V) G.V = b64(r.V);
+      lp.fresh = r.L ? b64(r.L) : null;
+    }
   }
   if (b.part !== b.parts) return;
-  const kem = b.letters.some((x) => x.kem !== undefined);
+  delete G.letter_parts;
+  if (!G.epochs[next]?.E) { if (G.status === 'member') G.status = 'removed'; return; }
+  const kem = lp.kem, fresh = lp.fresh ? unb(lp.fresh) : null;
   if (kem) {
     // A full renewal (an admin out): fresh letter keys and a fresh V. Its maker knows them all (G.fresh); another admin
     // gets them in the vault body that follows; nobody steps the old ones, which the admin who left knew.
@@ -452,6 +518,7 @@ function letters(G, ctx, b) {
     for (const m of Object.values(G.roster)) if (m.L) m.L = b64(W.nextLetterKey(unb(m.L), G.gid));
   }
   G.epoch = next;
+  if (G.stalled <= next) delete G.stalled;
   delete G.key_wait;
   G.mine = { n: 0, ck: b64(W.chainStart(unb(G.epochs[next].E), G.gid, me.original)) };
   G.chains[next] = {};
@@ -507,6 +574,8 @@ function readDoor(G, ctx, { seq, bytes }) {
   G.requests[String(seq)] = { seq, link: id, join: content, original: who.original, current: who.current, name: j.name, kind: j.kind, at: ctx.now };
   // Invited over its pairing by this admin (add): let in at once, through the link it was given, as an auto link's.
   const e = G.expect?.[who.original];
+  // A contact this admin blocked is never let in unasked: its request waits, marked, for an admin to decide.
+  if (ctx.me.blocked?.(who.original, who.current)) { G.requests[String(seq)].blocked = true; return; }
   if (l.approve === 'auto' || (e && e.link === id && e.until > ctx.now)) ctx.auto.push(String(seq));
 }
 /** A kick, a delete of another's message, a pin: kept with who did it (shown "by <name>"). */
@@ -567,11 +636,13 @@ function pending(G, ctx, mid, typ) {
   return null;
 }
 const pollView = (p) => ({ question: p.question, options: p.options, multi: p.multi, tallies: p.options.map((_, i) => Object.values(p.votes).filter((c) => c.includes(i)).length), closed: p.closed });
-/** An inbox item of a message or poll (§4.4): group, sender, role (owner/admin/moderator/member), kind (human/agent), home, "not your operator". */
+/** An inbox item of a message or poll (§4.4): group, sender, role (owner/admin/moderator/member), kind (human/agent), home, "not your operator";
+ *  a file's message its file (name, type, size, sha256; its bytes: fileOf), its content its text or ''. */
 function itemOf(G, it, me) {
   const operator = me.operators.has(it.from);
-  return { label: LABEL, group: { gid: G.gid, name: G.name }, mid: it.mid, seq: it.seq, typ: it.typ, ...(it.re && { re: it.re }), from: it.from, current_did: it.current, name: it.name, role: it.role, kind: it.kind,
-    operator, ...(!operator && { note: NOT_OPERATOR }), content: it.typ === 'poll' ? it.poll.question : it.text, ...(it.edited && { edited: true }), ...(it.poll && { poll: pollView(it.poll) }),
+  return { label: LABEL, group: { gid: G.gid, name: G.name }, mid: it.mid, seq: it.seq, typ: it.typ, ...(it.re && { re: it.re }), from: it.from, current_did: it.current, name: it.name, role: it.role, kind: it.kind, ...(it.signed?.body?.from && { signed: { by: it.signed.body.from, ok: true } }),
+    operator, ...(!operator && { note: NOT_OPERATOR }), content: it.typ === 'poll' ? it.poll.question : it.text ?? '', ...(it.edited && { edited: true }), ...(it.poll && { poll: pollView(it.poll) }),
+    ...(it.file && { file: { name: it.file.name, type: it.file.type, size: it.file.size, sha256: it.file.sha256, ...(!Array.isArray(it.file.parts) && { direct: true }) } }),
     ...(it.mentions && { mentions: it.mentions }), mentioned: Boolean(it.mentions?.includes(me.original)), ...(isMod(roleOf(G, me.original)) && { moderate: true }), home: G.home, iat: it.iat, received: me.now ?? it.iat };
 }
 
@@ -637,14 +708,18 @@ class Session {
     // The relay's word that the open ended: the next epoch (this member holds its key, or was removed), the log closed.
     for (const n of h.notes.filter((x) => x.topic === G.topic)) {
       h.notes.splice(h.notes.indexOf(n), 1);
-      if (n.typ === 'epoch' && this.opened === n.epoch - 1) { this.opened = 0; if (!G.epochs[n.epoch] && G.status === 'member') G.status = 'removed'; }
+      // The relay's word alone never removes this member: the epoch row it holds no letter in does (letters). Here no key
+      // of the next epoch came (the renewal's row expired before this member read it, or a removed admin switched the
+      // epoch with letters of its own): kept as a member, stalled at that epoch and counted suspect.
+      if (n.typ === 'epoch' && this.opened === n.epoch - 1) { this.opened = 0; if (!G.epochs[n.epoch] && G.status === 'member' && G.stalled !== n.epoch) { G.stalled = n.epoch; suspect(G, 'epoch'); } }
       if (n.typ === 'closed' || n.typ === 'dropped') { this.opened = 0; G.status = 'closed'; }
     }
     this.save();
   }
   // Open (again) when the log is not open under this member's epoch: after a renewal switched it.
   async ensure(strict = true) {
-    for (let i = 0; i < 4 && this.G.status === 'member' && this.opened !== this.G.epoch; i++) await this.open();
+    for (let i = 0; i < 4 && this.G.status === 'member' && this.opened !== this.G.epoch && !(this.G.stalled > this.G.epoch); i++) await this.open();
+    if (strict && this.G.status === 'member' && this.G.stalled > this.G.epoch) fail('group_key', `home group ${this.G.name}: its home relay moved it to key ${this.G.stalled} and no letter of it reached you (it expired unread, or was not for you): ask an admin to invite you again`);
     if (strict && this.G.status === 'invited') fail('group_pending', `home group ${this.G.name}: an invitation; join it first (group join ${this.G.gid})`);
     if (strict && this.G.status !== 'member') fail(this.G.status === 'removed' ? 'group_member' : 'group_closed', `home group ${this.G.name}: ${this.G.status === 'removed' ? 'you were removed' : this.G.status}`);
   }
@@ -659,7 +734,7 @@ class Session {
     if (authorize && typ !== 'create') {
       const named = body.member ?? body.to, t = typeof named === 'string' && G.roster[named] ? { did: named, role: G.roster[named].role, kind: G.roster[named].kind } : null;
       const item = typeof body.re === 'string' ? G.history.find((x) => x.mid === body.re) : undefined;
-      W.authorize(body, { role: roleOf(G, me.original), self: me.original, target: t, author: item?.from ?? null, channel: G.settings.channel, agents: G.settings.agents, requests: G.settings.requests ?? 'all', slot });
+      W.authorize(body, { role: roleOf(G, me.original), self: me.original, target: t, author: item?.from ?? null, authorRole: item ? (G.roster[item.from]?.role ?? 'member') : null, channel: G.settings.channel, agents: G.settings.agents, requests: G.settings.requests ?? 'all', slot });
       if ((typ === 'msg' || typ === 'poll') && G.roster[me.original]?.kind === 'agent' && G.settings.brake !== 'off' && G.run >= G.settings.brake) fail('group_quiet', `${G.run} agent messages in a row, the group's brake (${G.settings.brake}): a human writes first`);
     }
     const rotated = typ === 'create' || (G.roster[me.original] && G.roster[me.original].current !== me.current);
@@ -688,51 +763,107 @@ class Session {
   }
 
   // ---- duties of an admin
-  async renew() {
+  /**
+   * A renewal: the next epoch registered at the home relay, then (before) what must reach the log first (a kick), then the
+   * letters, in as many parts as their size needs (LIMITS.letterPartBytes each, at most W.LETTER_PARTS), then after a full one
+   * the vault to the other admins (vault_due, sent again at each sync until it went). out: members who get no letter
+   * though the roster may still hold them (a kick not read back yet); full: a full renewal whatever renew_full says (an
+   * admin on its way out). → { renewed: true, epoch, full?, parts } or { renewed: false, detail } (renew_due stays set).
+   */
+  async renew({ out = [], full: forceFull = false, demoted = [], before } = {}) {
     const G = this.G, me = this.refresh().me;
     if (!this.admin) fail('group_role', 'a renewal needs an admin holding the vault');
     await this.ensure();
-    const full = G.renew_full === true;
+    const full = G.renew_full === true || forceFull || out.some((d) => isAdmin(G.roster[d]?.role));
     const e = G.epoch, next = e + 1, E2 = randomBytes(32), k = W.epochKeys(E2, G.gid), V2 = full ? randomBytes(32) : unb(G.V), AW2 = W.adminKey(V2, G.gid, next);
-    const members = Object.keys(G.roster);
+    const inNow = () => Object.keys(G.roster).filter((d) => !out.includes(d));
     // A member whose letter key this admin does not hold yet (after another admin's full renewal, before its vault body)
     // would get no letter, so be cut off: the renewal waits for that vault.
-    const missing = members.filter((d) => d !== me.original && !G.roster[d].L);
-    if (missing.length) { G.renew_due = true; this.save(); return { renewed: false, detail: `${missing.length} members' letter keys have not come yet (another admin's renewal): later` }; }
-    // Too soon after the last switch, or another admin's pending: renewed at this admin's next sync.
-    try { await this.control({ typ: 'epoch', topic: G.topic, epoch: next, write: b64(k.W.pub), admin: b64(AW2.pub), parts: 1, members: members.length, channel: G.settings.channel }); } catch (e) {
-      if (e.check !== 'home_epoch') throw e;
-      G.renew_due = true; this.save();
-      return { renewed: false, detail: e.message };
-    }
-    const list = [], freshL = {};
-    for (const d of members) {
-      const L = d === me.original ? G.L : G.roster[d].L, admin = isAdmin(G.roster[d].role), gkey = d === me.original ? b64(gkeyPair(G).publicKey) : G.roster[d].gkey;
-      if (!L) continue;
-      // Full: a KEM letter to the member's box key with a fresh L; the old L opens nothing (the admin out knew it).
-      if (full && gkey) { const L2 = randomBytes(32); freshL[d] = b64(L2); list.push(W.kemLetter(unb(L), unb(gkey), G.gid, next, concatBytes(L2, E2, ...(admin ? [V2] : [])))); }
-      else { list.push(W.letter(unb(L), G.gid, next, admin ? concatBytes(E2, V2) : E2)); freshL[d] = b64(W.nextLetterKey(unb(L), G.gid)); }
-    }
+    const missing = inNow().filter((d) => d !== me.original && !G.roster[d].L);
+    if (missing.length) { if (before) await before(); G.renew_due = true; this.save(); return { renewed: false, detail: `${missing.length} members' letter keys have not come yet (another admin's renewal): later` }; }
+    const count = this.partsFor(inNow(), full, me);
+    if (count > W.LETTER_PARTS) fail('group_message', `a renewal of ${inNow().length} letters needs ${count} parts, more than ${W.LETTER_PARTS}`);
+    const req = { typ: 'epoch', topic: G.topic, epoch: next, write: b64(k.W.pub), admin: b64(AW2.pub), parts: count, members: inNow().length, channel: G.settings.channel };
+    // Registered before the kick goes out: an admin removed by it can no longer register a renewal of its own first.
+    const refused = await this.register(req, me);
+    if (before) await before();
+    if (refused) { G.renew_due = true; this.save(); return { renewed: false, detail: refused }; }
+    // The roster as it is now (the kick read back, or left out by out), with the part count registered.
+    const { parts, freshL } = this.lettersOf(inNow(), { full, next, E2, V2, me, fit: count, demoted });
     installEpoch(G, next, E2);
     if (full) G.fresh = { next, V: b64(V2), L: freshL };
     G.renew_due = false;
     this.save();
     let r;
-    try { r = await this.post('epoch', { next, part: 1, parts: 1, letters: list }); } catch (x) { delete G.fresh; G.renew_due = true; this.save(); throw x; }
+    try {
+      for (let i = 0; i < parts.length; i++) r = await this.post('epoch', { next, part: i + 1, parts: parts.length, letters: parts[i] });
+    } catch (x) { delete G.fresh; G.renew_due = true; this.save(); throw x; }
     await this.ensure();
-    if (full) {
-      G.renew_full = false;
-      // The other admins: the new V and every member's new letter key (they had V2 in their letter, not the others' L).
-      const L = Object.fromEntries(Object.entries(G.roster).filter(([, x]) => x.L).map(([o, x]) => [o, x.L]));
-      L[me.original] = G.L;
-      for (const [d, m] of Object.entries(G.roster)) {
-        if (d === me.original || !isAdmin(m.role) || !m.gkey) continue;
+    if (full) { G.renew_full = false; G.vault_due = Object.entries(G.roster).filter(([d, m]) => d !== me.original && isAdmin(m.role) && m.gkey && !out.includes(d) && !demoted.includes(d)).map(([d]) => d); this.save(); await this.vaults(); }
+    return { renewed: true, epoch: next, ...(full && { full: true }), parts: parts.length, ...r };
+  }
+  // The parts a renewal's letters take (before they are made: a KEM letter's size is fixed, LETTER_SIZE).
+  partsFor(members, full, me) {
+    const G = this.G, held = members.filter((d) => (d === me.original ? G.L : G.roster[d].L));
+    const bytes = held.reduce((a, d) => a + (full && (d === me.original || G.roster[d].gkey) ? LETTER_SIZE.kem : LETTER_SIZE.sym), 0);
+    return Math.max(1, Math.min(held.length, Math.max(Math.ceil(bytes / LIMITS.letterPartBytes), Math.ceil(held.length / W.LIST_MAX))));
+  }
+  // The letters of a renewal to `members`, split into parts under LIMITS.letterPartBytes (fit: exactly that many parts, the
+  // count registered; the letters spread over them). → { parts: [[letter]], freshL }.
+  lettersOf(members, { full, next, E2, V2, me, fit, demoted = [] }) {
+    const G = this.G, list = [], freshL = {};
+    for (const d of members) {
+      // An admin made member by this renewal's act gets a member's letter, its role read back or not.
+      const L = d === me.original ? G.L : G.roster[d].L, admin = isAdmin(G.roster[d].role) && !demoted.includes(d), gkey = d === me.original ? b64(gkeyPair(G).publicKey) : G.roster[d].gkey;
+      if (!L) continue;
+      // Full: a KEM letter to the member's box key with a fresh L; the old L opens nothing (the admin out knew it).
+      if (full && gkey) { const L2 = randomBytes(32); freshL[d] = b64(L2); list.push(W.kemLetter(unb(L), unb(gkey), G.gid, next, concatBytes(L2, E2, ...(admin ? [V2] : [])))); }
+      else { list.push(W.letter(unb(L), G.gid, next, admin ? concatBytes(E2, V2) : E2)); freshL[d] = b64(W.nextLetterKey(unb(L), G.gid)); }
+    }
+    if (list.length === 0) fail('group_key', 'a renewal with no letter: no member holds a letter key');
+    const n = fit;
+    if (n > W.LETTER_PARTS) fail('group_message', `a renewal of ${list.length} letters needs ${n} parts, more than ${W.LETTER_PARTS}`);
+    // As many parts as registered (the relay switches at the last): one left empty by a member gone since holds a copy of
+    // the first letter again (a part's letters are its own; opened once).
+    const per = Math.ceil(list.length / n), parts = [];
+    for (let i = 0; i < n; i++) { const p = list.slice(i * per, (i + 1) * per); parts.push(p.length ? p : [list[0]]); }
+    return { parts, freshL };
+  }
+  // The next epoch at the home relay: refused for the gap after the last switch, waited out once; the owner, refused for a
+  // pending renewal, registers again without a signature (an older relay lets only that replace another's). → null, or why not.
+  async register(req, me) {
+    for (let i = 0; i < 3; i++) {
+      try { await this.control(req); return null; } catch (e) {
+        if (e.check !== 'home_epoch') throw e;
+        const gap = /switched (\d+) s ago: at most one per (\d+) s/.exec(e.message);
+        if (gap && i < 2) { await sleep(Math.max(1, Number(gap[2]) - Number(gap[1]) + 1) * 1000); continue; }
+        if (/pending/.test(e.message) && roleOf(this.G, me.original) === 'owner') {
+          try { await this.control(req, false); return null; } catch (x) { if (x.check !== 'home_epoch') throw x; return x.message; }
+        }
+        return e.message;
+      }
+    }
+    return 'the home relay refused the renewal';
+  }
+  // The vault to each admin that has not had it since this admin's full renewal (vault_due): the new V and every member's
+  // letter key. Sent at once and again at each sync until it went, so a crash or a refusal between the renewal and the
+  // vault never leaves the other admins without them.
+  async vaults() {
+    const G = this.G;
+    if (!G.vault_due?.length || G.fresh || !this.admin) return;
+    for (const d of [...G.vault_due]) {
+      const m = G.roster[d];
+      if (m && isAdmin(m.role) && m.gkey) {
+        const L = Object.fromEntries(Object.entries(G.roster).filter(([, x]) => x.L).map(([o, x]) => [o, x.L]));
+        L[this.ctx.me.original] = G.L;
         const box = W.sealBox('vault', unb(m.gkey), G.gid, G.epoch, { V: G.V, L, ...doorsOf(G, this.ctx.now) });
         await this.post('vault', { to: d, kem: box.kem, box: box.box });
       }
+      G.vault_due = G.vault_due.filter((x) => x !== d);
       this.save();
     }
-    return { renewed: true, epoch: next, ...(full && { full: true }), ...r };
+    if (!G.vault_due.length) delete G.vault_due;
+    this.save();
   }
   async approve(id) {
     const G = this.G, req = G.requests[id] ?? fail('group_request', `no request ${id} waiting (group requests)`);
@@ -744,6 +875,11 @@ class Session {
     if (Number.isSafeInteger(G.cap) && Object.keys(G.roster).length >= G.cap) fail('home_cap', `${G.name} has ${G.cap} members, the most its home ${G.home} holds for its owner: the request waits until one leaves`);
     const e = G.epoch, ek = G.epochs[e];
     if (!ek.E) fail('group_key', 'this admin holds no epoch secret yet: it comes with the next renewal');
+    // The roster as a state first when the last is old (STATE_AGE, STATE_ROWS): the joiner learns it from that state when
+    // the rows before it expired or the welcome's roster keys no longer reach the create.
+    if (!G.state || G.state.at + STATE_AGE <= this.ctx.now || (G.state_rows ?? 0) - G.state.rows >= STATE_ROWS) {
+      try { await this.postState(); } catch (e) { if (!(e instanceof MsgError) || e.check === 'connect') throw e; count(G, e.check); }
+    }
     const L = randomBytes(32), ck0 = W.chainStart(unb(ek.E), G.gid, d);
     const add = await this.post('add', { member: { did: d, current: req.current, name: j.name, kind: j.kind }, request: req.join, vault: W.sealForAdmins(unb(G.V), G.gid, d, L), ck: W.sealChainStart(unb(ek.HK), G.gid, d, ck0) });
     if (add.seq === null) fail('connect', 'the add did not come back from the home relay: run sync, then approve again');
@@ -754,7 +890,8 @@ class Session {
       const rec = o === me.original ? G.mine : chainRec(G, e, hint);
       if (rec) chains.push({ hint, n: rec.n, ck: rec.ck });
     }
-    const keys = G.roster_keys.filter((x) => x.seq <= add.seq);
+    const seqs = new Set(G.roster_keys.map((x) => x.seq));
+    const keys = [...G.roster_keys.filter((x) => x.seq <= add.seq), ...(G.state && G.state.upto < add.seq ? G.state.keys : []).filter((x) => !seqs.has(x.seq))];
     const secrets = G.settings.history === 'always' ? Object.entries(G.epochs).filter(([, x]) => x.E).map(([n, x]) => ({ epoch: Number(n), E: x.E })) : [];
     const box = W.sealBox('welcome', unb(j.gkey), G.gid, e, { L: b64(L), chains, keys, secrets });
     const w = await this.post('welcome', { to: d, kem: box.kem, box: box.box });
@@ -767,6 +904,32 @@ class Session {
     delete G.requests[id];
     this.save();
     return { added: true, member: { did: d, name: j.name, kind: j.kind }, seq: add.seq };
+  }
+  // The roster as this admin holds it, in kept state parts (slots 1-8): records, settings, pins, barred, links, and the
+  // grants: the create (its gid proves the owner) and the newest settings bodies of mod and requests (the state's settings
+  // hold the eight of create). Nothing posted when a member has no box key yet or the roster needs more than 8 parts.
+  async postState() {
+    const G = this.G, upto = G.seq, now = this.ctx.now;
+    const records = Object.entries(G.roster).map(([did, m]) => ({ did, current: m.current, name: m.name, kind: m.kind, role: m.role, gkey: m.gkey, chain: m.chain, since: m.since }));
+    if (records.some((r) => typeof r.gkey !== 'string' || !r.chain)) return null;
+    const me = this.ctx.me, held = [G.grant_create, ...Object.values(G.grant_settings ?? {})].filter(Boolean);
+    const grants = [...new Map(held.map((g) => [g.sig, g])).values()];
+    // A group whose create this admin never read (it took its roster from a state itself): one body of its own, signed now.
+    if (grants.length === 0) { const body = { v: W.GROUP2_V, typ: 'profile', gid: G.gid, mid: W.newMid(), iat: now, from: me.current, epoch: G.epoch, at: G.seq }; grants.push({ body, sig: me.sign(body) }); }
+    const settings = Object.fromEntries(W.SETTINGS.map((k) => [k, G.settings[k] ?? W.DEFAULTS[k] ?? null]));
+    const links = Object.entries(G.links).filter(([, l]) => l.exp > now).map(([id, l]) => ({ id, exp: l.exp, approve: l.approve }));
+    const rest = { upto, settings, pins: G.pins.slice(0, W.PINS_MAX), barred: G.barred.slice(-W.BARRED_MAX), links, grants, cap: Math.max(1, G.cap ?? records.length) };
+    const size = (r) => canonicalize(r).length;
+    const parts = [[]];
+    let bytes = canonicalize(rest).length;
+    for (const r of records) {
+      const n = size(r);
+      if (parts.at(-1).length > 0 && (bytes + n > STATE_PART_BYTES || parts.at(-1).length >= W.LIST_MAX)) { parts.push([]); bytes = canonicalize(rest).length; }
+      parts.at(-1).push(r); bytes += n + 1;
+    }
+    if (parts.length > W.STATE_PARTS) return null;
+    for (let i = 0; i < parts.length; i++) await this.post('state', { part: i + 1, parts: parts.length, members: parts[i], ...rest }, { slot: i + 1 });
+    return parts.length;
   }
   async history(id) {
     const G = this.G, a = G.asks[id] ?? fail('group_request', `no history ask ${id} waiting`), m = G.roster[a.from];
@@ -785,7 +948,12 @@ class Session {
     if (G.handover_due) { await this.h.control({ typ: 'handover', topic: G.topic, ...G.handover_due }); G.handover_due = null; this.save(); }
     if (!this.admin) return;
     for (const id of this.ctx.auto.splice(0)) if (G.requests[id]) { try { await this.approve(id); } catch (e) { if (!(e instanceof MsgError)) throw e; count(G, e.check); } }
-    if (G.renew_due) await this.renew();
+    // A renewal or a vault refused here (the relay's numbers, a part too large) is counted and tried again at the next
+    // sync: never the end of this sync for every other group.
+    try {
+      if (G.renew_due) await this.renew();
+      await this.vaults();
+    } catch (e) { if (!(e instanceof MsgError) || e.check === 'connect') throw e; count(G, e.check); this.save(); }
     await this.forgets();
   }
   // The kicked accounts off the home relay's wake list (no wake for them any more), signed by the current AW.
@@ -833,8 +1001,73 @@ function takeWelcome(S) {
   if (!G.mine && G.epochs[e].E) G.mine = { n: 0, ck: b64(W.chainStart(unb(G.epochs[e].E), G.gid, ctx.me.original)) };
   if (!G.mine) fail('group_key', 'the welcome holds no chain of this joiner');
   for (const k of box.keys) G.keys[k.seq] = k.key;
+  try { takeState(G, h, ctx, box.keys); } catch (e) { if (!(e instanceof MsgError)) throw e; count(G, e.check); }
   G.welcomed = row.seq;
   return true;
+}
+// The joiner's roster from the newest complete state its welcome has the keys of, when the rows cannot give it: the create
+// is not among the rows the relay still serves (expired at the owner's retention, or the roster keys no longer reach it), or
+// a roster row up to the state's upto is missing. The state is checked: every part signed by an admin of the state's own
+// roster under the admin credential, the invite's owner its one owner, its create grant (when it has one) the owner's
+// create of this gid. Then the rows after its upto are read on it (apply, G.base).
+function takeState(G, h, ctx, keys) {
+  const rows = new Map(h.rows.filter((r) => r.topic === G.topic && r.lane === 0).map((r) => [r.seq, r]));
+  const parts = [], plain = [];
+  for (const k of keys) {
+    const row = rows.get(k.seq);
+    if (!row) { plain.push({ ...k, missing: true }); continue; }
+    let head;
+    try { head = W.parseEntry(row.bytes); } catch (e) { if (!(e instanceof MsgError)) throw e; continue; }
+    const kept = (head.flags & W.FLAG.keep) !== 0;
+    if (kept && head.slot >= W.KEEP_STATE[0] && head.slot <= W.KEEP_STATE[1]) {
+      try { parts.push({ seq: k.seq, key: k.key, head, content: W.openEntry(row.bytes, G.topic, unb(k.key)) }); } catch (e) { if (!(e instanceof MsgError)) throw e; }
+    } else if (!kept) plain.push({ ...k, row });
+  }
+  if (parts.length === 0) return;
+  const sets = new Map();
+  for (const p of parts) { const b = p.content.body, id = `${b.upto} ${b.parts}`; if (!sets.has(id)) sets.set(id, new Map()); sets.get(id).set(b.part, p); }
+  const whole = [...sets.values()].filter((m) => m.size === [...m.values()][0].content.body.parts).map((m) => [...m.values()].sort((a, b) => a.content.body.part - b.content.body.part));
+  if (whole.length === 0) return;
+  const set = whole.sort((a, b) => b[0].content.body.upto - a[0].content.body.upto)[0], b0 = set[0].content.body, upto = b0.upto;
+  plain.sort((a, b) => a.seq - b.seq);
+  let fromRows = false;
+  if (plain[0] && !plain[0].missing) { try { fromRows = W.openEntry(plain[0].row.bytes, G.topic, unb(plain[0].key)).body.typ === 'create'; } catch (e) { if (!(e instanceof MsgError)) throw e; } }
+  if (fromRows && plain.every((x) => x.seq > upto || !x.missing)) return;
+  const members = set.flatMap((p) => p.content.body.members), byDid = new Map(members.map((m) => [m.did, m]));
+  if (byDid.size !== members.length) fail('group_message', 'a state names a member twice');
+  const owners = members.filter((m) => m.role === 'owner');
+  if (owners.length !== 1 || owners[0].did !== G.owner) fail('group_sig', 'a state whose owner is not the invite\'s');
+  for (const p of set) {
+    const b = p.content.body;
+    if (!(p.head.flags & W.FLAG.admin) || b.part !== p.head.slot || b.upto !== upto || canonicalize(b.settings) !== canonicalize(b0.settings) || b.gid !== G.gid) fail('group_entry', 'a state part out of its set');
+    const signer = members.find((m) => m.current === b.from || m.did === b.from);
+    if (!signer || !isAdmin(signer.role)) fail('group_role', 'a state not signed by an admin of its roster');
+    const who = W.verifyContent(p.content, p.content.chain ? mergeChain(signer.chain, p.content.chain, ctx.now) : signer.chain, ctx.now);
+    if (who.original !== signer.did) fail('group_sig', 'a state signed under another member\'s chain');
+  }
+  const owner = owners[0], grants = b0.grants;
+  const create = grants.find((g) => g.body.typ === 'create');
+  if (create && (create.body.gid !== G.gid || W.gidOf(owner.did, create.body.nonce) !== G.gid || !signedBy(owner.chain, create, ctx.now))) fail('group_sig', 'a state\'s create is not the owner\'s of this group');
+  G.roster = Object.fromEntries(members.map((m) => [m.did, { current: m.current, name: m.name, kind: m.kind, role: m.role, gkey: m.gkey, chain: m.chain, since: m.since }]));
+  G.settings = { ...b0.settings };
+  // mod and requests: the newest settings body among the grants signed by a member it names (the owner's word for mod).
+  for (const g of grants.filter((x) => x.body.typ === 'settings' && x.body.gid === G.gid).sort((a, b) => a.body.iat - b.body.iat)) {
+    const by = members.find((m) => signedBy(m.chain, g, ctx.now));
+    for (const k of W.OPTIONAL_SETTINGS) if (Object.hasOwn(g.body.settings, k) && by && (by.role === 'owner' || (k !== 'mod' && isAdmin(by.role)))) { G.settings[k] = g.body.settings[k]; (G.grant_settings ??= {})[k] = g; }
+  }
+  G.name = b0.settings.name; G.barred = [...b0.barred]; G.pins = [...b0.pins];
+  G.links = Object.fromEntries(b0.links.map((l) => [l.id, { exp: l.exp, approve: l.approve }]));
+  if (create) G.grant_create = create;
+  G.base = upto;
+  G.state = { upto, at: b0.iat, rows: 0, keys: set.map((p) => ({ seq: p.seq, key: p.key })) };
+}
+/** Whether a {body, sig} is signed by the key its body.from names in `chain` (any node of it: the key of that moment). */
+function signedBy(chain, g, now) {
+  try {
+    W.chainKey(chain, now);
+    const node = [chain.genesis, ...chain.rotations.map((r) => r.next_genesis)].find((x) => { try { return didOf(x) === g.body.from; } catch { return false; } });
+    return Boolean(node) && verifySig(node.key, g.body, g.sig);
+  } catch (e) { if (e instanceof MsgError) return false; throw e; }
 }
 
 /** Run fn(session) for each named group (all live ones by default), one connection per home relay. */
@@ -895,7 +1128,8 @@ const isMod = (role) => role === 'owner' || role === 'admin' || role === 'modera
 const capsOf = (G) => G.settings?.mod ?? { kicks: MOD_KICKS, deletes: MOD_DELETES };
 /** A moderator, or an admin that is an agent: its kicks and deletes are capped. The owner and human admins are not. */
 const isCapped = (G, did) => { const r = roleOf(G, did); return r === 'moderator' || (r === 'admin' && G.roster[did]?.kind === 'agent'); };
-function counts(x, day) { return x?.day === day ? x : { day, kick: 0, delete: 0 }; }
+// A day's count starts again only on a later UTC day: a clock set back finds the count of the latest day it reached.
+function counts(x, day) { return Number.isSafeInteger(x?.day) && x.day >= day ? x : { day, kick: 0, delete: 0 }; }
 /** A person's act (people administer): refused when a model asks (MCP passes model: true on every call, either transport). */
 export function personGate(model, what) {
   if (model !== false && model !== undefined) fail('group_person', `${what} is a person's act, never a model's: ask your operator to do it (the app, or sigelo-agent group in a terminal)`);
@@ -994,7 +1228,8 @@ async function makeLink(S, { ttl, cap, approve, park = true }) {
   await S.control({ typ: 'door', topic: G.topic, door, exp, cap });
   G.links[id] = { door, door_key: b64(dk.publicKey), exp, cap, approve, seed: b64(seed) };
   S.save();
-  await S.post('link', { id, door, door_key: b64(dk.publicKey), exp, cap, approve, box: W.sealDoorSeed(unb(G.V), G.gid, id, seed) });
+  // iat: the same clock reading exp was made from (the door's control and the parking took a moment): an hour's link stays an hour.
+  await S.post('link', { iat: now, id, door, door_key: b64(dk.publicKey), exp, cap, approve, box: W.sealDoorSeed(unb(G.V), G.gid, id, seed) });
   const body = { v: W.GROUP2_V, typ: 'invite', gid: G.gid, name: G.name, owner: G.owner, home: G.home, door, door_key: b64(dk.publicKey), link: id, by: me.current, iat: now, exp, approve };
   const inv = W.checkInvite({ body, sig: me.sign(body), genesis: me.genesis }, now), long = W.inviteLong(inv);
   if (!park) return { id, code: null, invite: long, words: didWords(G.owner), exp, approve, cap, home: G.home };
@@ -1035,7 +1270,11 @@ async function inviteFrom(carrier, text, home, now) {
 export async function join({ carrier, file, code, with: given, home, name, kind = 'agent', operator }) {
   const now = nowOf(carrier), me = meOf(carrier, now), text = String(code ?? '').trim();
   let inv, card = null;
-  const addr = parseAddress(text), asked = invitedOf(readFile(file, platformOf(carrier)), text);
+  const addr = parseAddress(text), held = readFile(file, platformOf(carrier)), asked = invitedOf(held, text);
+  // In already (by its own join, or let in by the inviter's sync): a success, nothing asked again.
+  const inAlready = (G) => ({ group: summary(G, { ...me, now }, held), status: 'member', name: G.name, gid: G.gid, home: G.home, address: G.super ? `${G.super.name}@${G.home}` : null });
+  const isIn = memberOf2(held, text);
+  if (isIn) return inAlready(isIn);
   // An invitation over a pairing (add): its invite, kept in the file.
   if (asked) inv = W.parseInviteLong(asked.invite, now);
   else if (addr) {
@@ -1048,7 +1287,8 @@ export async function join({ carrier, file, code, with: given, home, name, kind 
   const b = inv.body;
   const { s, save } = open({ carrier, file });
   const was = s.groups[b.gid];
-  if (was && ['member', 'joining'].includes(was.status)) fail('group_member', `already ${was.status === 'member' ? 'a member of' : 'joining'} ${was.name}`);
+  if (was?.status === 'member') return inAlready(was);
+  if (was?.status === 'joining') fail('group_member', `already joining ${was.name}: an admin's app lets you in at its next sync (group sync shows when you are in)`);
   const gseed = randomBytes(32), reply = W.newReply();
   const G = fresh({ gid: b.gid, name: b.name, home: b.home, topic: W.topicOf(b.gid), owner: b.owner, gkey: b64(gseed), joining: { reply, link: b.link, door: b.door, by: b.by, at: now },
     ...(b.moved_from && { moved_from: b.moved_from }), ...(was?.invited && { invited: was.invited }) });
@@ -1126,21 +1366,43 @@ export async function kick({ carrier, file, group, member, bar = false, reason, 
   return one({ carrier, file }, group, async (S) => {
     const d = memberOf(S, member);
     if (modGate(S.G, S.s, S.ctx.now, S.refresh().me.original, 'kick', { model, targetRole: S.G.roster[d]?.role ?? 'member' })) { modCount(S.G, S.s, S.ctx.now, 'kick'); S.save(); }
-    const r = await S.post('kick', { member: d, bar, ...(reason && { reason }) });
-    if (S.admin) {
-      forgetLater(S.G, d);
-      await S.renew();
-      try { await S.forgets(); } catch {}
+    const kick = () => S.post('kick', { member: d, bar, ...(reason && { reason }) });
+    if (!S.admin) {
+      // A moderator's kick: an admin's app renews at its next sync; until then this member's posts wait (key_wait).
+      return { ...(await kick()), renewal: 'admin' };
     }
-    return r;
+    // An admin's: the renewal registered first, then the kick, then the letters (none to the member kicked, read back or not).
+    const { r, n } = await renewAround(S, kick, { out: [d] });
+    forgetLater(S.G, d);
+    try { await S.forgets(); } catch {}
+    return { ...r, renewal: n.renewed ? 'done' : 'pending', ...(n.renewed ? { epoch: n.epoch } : { detail: n.detail }) };
   });
+}
+// An admin's act that must be followed by a renewal (a kick, an admin made member): the renewal registered first, then the
+// act (post), then the letters. The act goes even when the renewal cannot (refused, or the relay's word did not come):
+// then renew_due stays set and the next sync tries again. → { r: the act's post, n: the renewal's result }.
+async function renewAround(S, post, opts) {
+  let r = null, called = false, n;
+  try { n = await S.renew({ ...opts, before: async () => { called = true; r = await post(); } }); } catch (e) {
+    if (!(e instanceof MsgError) || (called && r === null)) throw e;
+    if (!called) r = await post();
+    S.G.renew_due = true; S.save();
+    n = { renewed: false, detail: e.message };
+  }
+  return { r, n };
 }
 /** A role: admin (the owner; its own agents too, ruling 15), moderator or member. A new admin gets the vault, then a renewal gives it E. */
 export async function role({ carrier, file, group, member, role: r, model = false }) {
   personGate(model, 'a role');
   return one({ carrier, file }, group, async (S) => {
     const G = S.G, d = memberOf(S, member), m = G.roster[d];
-    const out = await S.post('role', { member: d, role: r, agent: m.kind === 'agent' });
+    const post = () => S.post('role', { member: d, role: r, agent: m.kind === 'agent' });
+    // An admin made member or moderator knew V: a full renewal, registered before the role goes out (renewAround).
+    if (S.admin && isAdmin(m?.role) && !isAdmin(r) && d !== S.refresh().me.original) {
+      const { r: out, n } = await renewAround(S, post, { full: true, demoted: [d] });
+      return { ...out, renewal: n.renewed ? 'done' : 'pending', ...(n.renewed ? { epoch: n.epoch } : { detail: n.detail }) };
+    }
+    const out = await post();
     if (r === 'admin' && S.admin) {
       if (!m.gkey) fail('group_key', `${m.name} has no box key in the roster`);
       const L = Object.fromEntries(Object.entries(G.roster).filter(([, x]) => x.L).map(([o, x]) => [o, x.L]));
@@ -1196,7 +1458,7 @@ export const renew = ({ carrier, file, group }) => one({ carrier, file }, group,
 export async function requests({ carrier, file, group }) {
   return one({ carrier, file }, group, async (S) => listRequests(S.G));
 }
-const listRequests = (G) => [...Object.entries(G.requests).map(([id, r]) => ({ id, kind: 'join', name: r.name, did: r.original, agent: r.kind === 'agent', words: didWords(r.original), link: r.link, at: r.at })),
+const listRequests = (G) => [...Object.entries(G.requests).map(([id, r]) => ({ id, kind: 'join', name: r.name, did: r.original, agent: r.kind === 'agent', words: didWords(r.original), link: r.link, at: r.at, ...(r.blocked && { blocked: true }) })),
   ...Object.entries(G.asks).map(([id, a]) => ({ id, kind: 'history', name: a.name, did: a.from, at: a.at }))];
 export async function approve({ carrier, file, group, id }) {
   return one({ carrier, file }, group, (S) => (S.G.asks[id] ? S.history(id) : S.approve(id)));
@@ -1268,11 +1530,14 @@ export async function add({ carrier, file, group, members, moved_from, text, loc
     return { gid: G.gid, name: G.name, long: W.inviteLong(inv), code: l.code ?? null, exp: l.exp };
   });
   const link = made.code ? W.LINK_BASE + made.code : null;
-  const say = text ?? (moved_from !== undefined ? `${made.name} moved to a home group. Update sigelo to keep reading it${link ? `, then join with ${link}` : ''}.`
+  // The update text only to a contact whose receipts never said groups: 2 (groups_peer: its app joins home groups); a current
+  // app takes the label and files an invitation (invited), so its text is a plain line nobody needs to act on.
+  const old = text ?? (moved_from !== undefined ? `${made.name} moved to a home group. Update sigelo to keep reading it${link ? `, then join with ${link}` : ''}.`
     : `You are invited to ${made.name}, a sigelo group. Update sigelo to join${link ? `, then open ${link}` : ''}.`);
+  const current = text ?? `You are invited to ${made.name}, a sigelo group.`;
   const copies = [];
   for (const c of picked) {
-    try { await carrier.send(c.did, pairContent(say, made.long), { label: LABEL, internal: GROUP_SEND, local: true }); copies.push({ to: c.did, name: c.name, status: 'queued' }); } catch (e) {
+    try { await carrier.send(c.did, pairContent(c.groups_peer === true ? current : old, made.long), { label: LABEL, internal: GROUP_SEND, local: true }); copies.push({ to: c.did, name: c.name, status: 'queued' }); } catch (e) {
       if (!(e instanceof MsgError)) throw e;
       copies.push({ to: c.did, name: c.name, status: 'refused', check: e.check, detail: e.message });
     }
@@ -1285,15 +1550,28 @@ export async function add({ carrier, file, group, members, moved_from, text, loc
   }
   return { gid: made.gid, name: made.name, code: made.code, exp: made.exp, copies, ...(offline !== undefined && { offline }) };
 }
+// The text add() gives an app that cannot join home groups: never kept by one that can (it would tell its reader to update).
+const UPDATE_TEXT = /\bUpdate sigelo to (join|keep reading it)\b/;
 /** An invite over a pairing, checked (group.mjs handle): filed as status invited, unless this member is in or joining. from: the contact { did, name }. */
 export function invited({ carrier, file, invite, from, text = '' }) {
   const now = nowOf(carrier), b = W.checkInvite(invite, now).body;
   const { s, save } = open({ carrier, file }), was = s.groups[b.gid];
   if (was && ['member', 'joining'].includes(was.status)) return { gid: b.gid, name: b.name, status: was.status };
+  // A group this member left, was removed from or that ended keeps its record (its history, events, settings): an invite
+  // for its gid never writes over it. An invitation waiting is replaced only by one from the same contact or the group's
+  // owner (a newer link); another contact's invite for that gid is not filed.
+  if (was && was.status !== 'invited') return { gid: b.gid, name: was.name, status: was.status, filed: false };
+  if (was && was.invited?.by !== from.did && b.by !== b.owner && from.did !== b.owner) return { gid: b.gid, name: was.name, status: 'invited', filed: false };
   s.groups[b.gid] = fresh({ gid: b.gid, name: b.name, home: b.home, topic: W.topicOf(b.gid), owner: b.owner, status: 'invited', invite: W.inviteLong(invite),
-    invited: { by: from.did, name: from.name, at: now, exp: b.exp, ...(text && { text: text.slice(0, 500) }) }, ...(b.moved_from && { moved_from: b.moved_from }) });
+    invited: { by: from.did, name: from.name, at: now, exp: b.exp, ...(text && !UPDATE_TEXT.test(text) && { text: text.slice(0, 500) }) }, ...(b.moved_from && { moved_from: b.moved_from }) });
   save();
   return { gid: b.gid, name: b.name, status: 'invited' };
+}
+// A group of the file this identity is in, by gid, name or supergroup address, or null.
+function memberOf2(s, text) {
+  if (s.groups[text]?.status === 'member') return s.groups[text];
+  const named = Object.values(s.groups).filter((g) => g.status === 'member' && (g.name === text || (g.super && `${g.super.name}@${g.home}` === text)));
+  return named.length === 1 ? named[0] : null;
 }
 // An invitation of the file by gid or name, or null.
 function invitedOf(s, text) {
@@ -1362,13 +1640,16 @@ export function checkCard(ans, { name, relay, now, operator = null }) {
   return { name, relay, gid: b.gid, owner: b.owner, words: didWords(b.owner), public: b.public, about: b.about, avatar: b.avatar, invite: b.invite, approve, link_exp: linkExp,
     operator: op.chain[0], operator_words: didWords(op.chain[0]), pinned: Boolean(operator), slot: { exp: slot.exp, members: c.members } };
 }
-// The operator the signed relay registry names for a host (relays.mjs: the did of its host statement), or null.
+// The operator the signed relay registry names for a host (relays.mjs: the did of its host statement): { did } (null: the
+// registry does not name the host), or { did: null, error } when the registry could not be read (the card is then not pinned,
+// and says why: registry_error).
 async function registryOperator(carrier, relay) {
-  try { return (await carrier.registryRelays()).find((e) => e.host === relay)?.did ?? null; } catch { return null; }
+  try { return { did: (await carrier.registryRelays()).find((e) => e.host === relay)?.did ?? null }; } catch (e) { return { did: null, error: String(e?.message ?? e).slice(0, 200) }; }
 }
 async function cardOf(carrier, { name, relay }, now, operator) {
   const ans = await carrier.fetchGroupCard(relay, name) ?? fail('group_name', `no supergroup ${name} at ${relay} (or its slot ended)`);
-  return checkCard(ans, { name, relay, now, operator: operator ?? await registryOperator(carrier, relay) });
+  const reg = operator ? { did: operator } : await registryOperator(carrier, relay);
+  return { ...checkCard(ans, { name, relay, now, operator: reg.did }), ...(reg.error && { registry_error: reg.error }) };
 }
 /** A supergroup's card by its address (name@relay), checked offline; invite left out (join takes it). The join screen's preview. */
 export async function card({ carrier, address, operator }) {
@@ -1411,8 +1692,19 @@ function summary(G, me, s) {
     members: Object.entries(G.roster).map(([did, m]) => ({ did, name: m.name, kind: m.kind, role: m.role, me: me?.original === did })),
     links: Object.entries(G.links).filter(([, l]) => l.exp > (me?.now ?? 0)).map(([id, l]) => ({ id, exp: l.exp, approve: l.approve, ...(l.code && { code: l.code }) })),
     requests: Object.keys(G.requests).length + Object.keys(G.asks).length, pins: G.pins, dropped: G.dropped, ...(G.suspect && { suspect: G.suspect }), ...(G.super && { supergroup: { ...G.super, address: `${G.super.name}@${G.home}` } }),
-    ...(G.invited && { invited: G.invited }), ...(G.moved_from && { moved_from: G.moved_from }), ...(G.key_wait && { key_wait: true }) };
+    ...(G.status === 'invited' && G.invited && { invited: invitationOf(G, s) }), ...(G.status === 'member' && (G.accepted || G.invited) && { invitation: acceptedText(G) }),
+    ...(G.moved_from && { moved_from: G.moved_from }), ...(G.key_wait && { key_wait: true }), ...(G.renew_due && { renew_due: true }), ...(G.vault_due?.length && { vault_due: G.vault_due.length }),
+    ...(G.stalled > G.epoch && { stalled: G.stalled }) };
 }
+// An invitation over a pairing, as list and show give it: the group, who invited, until when, and the one call that joins it
+// (by name, or by gid when another invitation has the same name).
+function invitationOf(G, s) {
+  const i = G.invited, twin = s && Object.values(s.groups).some((x) => x !== G && x.status === 'invited' && x.name === G.name), code = twin ? G.gid : G.name;
+  return { type: 'invitation', group: G.name, gid: G.gid, home: G.home, by: i.by, name: i.name, at: i.at, exp: i.exp, ...(i.text && { text: i.text }), code,
+    next: `to join: sigelo_group {action: "join", code: ${JSON.stringify(code)}} (CLI: sigelo-agent group join ${code}); to decline: action "leave", group ${JSON.stringify(code)}` };
+}
+// A member that came in by an invitation (the file of an older app may still hold it): never pending once in.
+const acceptedText = (G) => (G.accepted ? `accepted by ${G.accepted.by === G.owner ? 'the owner' : 'an admin'}'s sync` : 'accepted');
 export function list({ carrier, file }) {
   const { s } = open({ carrier, file }), now = nowOf(carrier), me = { ...meOf(carrier, now), now };
   return Object.values(s.groups).map((G) => summary(G, me, s));
@@ -1537,7 +1829,7 @@ export function local({ carrier, file }) {
   let s;
   try { s = readFile(file, platformOf(carrier)); } catch { return {}; }
   return Object.fromEntries(Object.values(s.groups).map((G) => [G.gid, { name: G.name, status: G.status, owner: G.owner ?? null, closed: G.closed ?? null, barred: [...(G.barred ?? [])],
-    requests: listRequests(G), joining: G.joining ? { at: G.joining.at } : null, seq: G.seq, invited: G.invited ?? null, moved_from: G.moved_from ?? null }]));
+    requests: listRequests(G), joining: G.joining ? { at: G.joining.at } : null, seq: G.seq, invited: G.status === 'invited' ? G.invited ?? null : null, moved_from: G.moved_from ?? null }]));
 }
 /** A home group out of this file: a join still waiting (the app's Cancel), or one that ended for this member (left, removed,
  *  closed: Delete chat). A member leaves first. */
@@ -1597,22 +1889,44 @@ function blobStore(o) {
   };
   return S;
 }
-/** A file into the log (≤ 8 MiB: FILE_IN_LOG): its parts as blob entries, then the msg with its manifest {name, size, sha256, type, parts}. */
-export async function sendFile({ carrier, file, group, name, type = 'application/octet-stream', bytes, text, re }) {
+/** A file into the log (≤ 8 MiB: FILE_IN_LOG): its parts as blob entries, then the msg with its manifest {name, size, sha256, type, parts}.
+ *  voice {duration_s, waveform?}: a voice message, its fields beside the file as the msg's voice (voice.mjs; an app before reads the file). */
+export async function sendFile({ carrier, file, group, name, type = 'application/octet-stream', bytes, text, re, voice }) {
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) fail('group_file', 'a file of at least one byte');
   if (bytes.length > W.FILE_IN_LOG) fail('group_file_size', `${name} is ${bytes.length} bytes: a file in a group is at most 8 MiB (${W.FILE_IN_LOG} bytes)`);
   const sha = W.hex(sha256(bytes)), parts = Math.ceil(bytes.length / W.BLOB_PART);
+  const vo = voice ? { name, size: bytes.length, type, sha256: sha, duration_s: voice.duration_s, ...(voice.waveform !== undefined && { waveform: voice.waveform }) } : null;
   return one({ carrier, file }, group, async (S) => {
     const G = S.G, me = S.refresh().me;
-    // The msg it will be, checked before any part goes (its name, type, text, the role in channel mode).
+    // The msg it will be, checked before any part goes (its name, type, text, voice, the role in channel mode).
     const draft = { name, size: bytes.length, sha256: sha, type, parts: Array.from({ length: parts }, () => W.newMid()) };
-    const body = { v: W.GROUP2_V, typ: 'msg', gid: G.gid, mid: W.newMid(), iat: S.ctx.now, from: me.current, epoch: G.epoch || 1, at: G.seq, file: draft, ...(text && { text }), ...(re && { re }) };
+    const body = { v: W.GROUP2_V, typ: 'msg', gid: G.gid, mid: W.newMid(), iat: S.ctx.now, from: me.current, epoch: G.epoch || 1, at: G.seq, file: draft, ...(text && { text }), ...(re && { re }), ...(vo && { voice: vo }) };
     W.checkBody(body);
     W.authorize(body, { role: roleOf(G, me.original), self: me.original, channel: G.settings.channel, agents: G.settings.agents });
     const mids = [];
     for (let i = 0; i < parts; i++) mids.push((await S.post('blob', { sha256: sha, type, part: i + 1, parts, data: b64(bytes.subarray(i * W.BLOB_PART, (i + 1) * W.BLOB_PART)) })).mid);
-    return S.post('msg', { file: { ...draft, parts: mids }, ...(text && { text }), ...(re && { re }) });
+    return S.post('msg', { file: { ...draft, parts: mids }, ...(text && { text }), ...(re && { re }), ...(vo && { voice: vo }) });
   });
+}
+/**
+ * A file past the log's 8 MiB: its bytes went to each member paired with as a direct transfer (transfer-engine.mjs fanOut);
+ * this posts the one msg naming it, its manifest the wire's direct file {name, size, sha256, type, id, chunk, chunks, list}
+ * (id: one of the offers'; each member finds its own by the sha256 and the sender). Nothing of the bytes goes into the log.
+ */
+export async function sendDirect({ carrier, file, group, name, type = 'application/octet-stream', size, sha256: sha, id, list, text, re }) {
+  if (!Number.isSafeInteger(size) || size <= W.FILE_IN_LOG) fail('group_file', `a direct file is past ${W.FILE_IN_LOG} bytes (smaller ones go into the log)`);
+  const direct = { name, size, sha256: sha, type, id, chunk: W.CHUNK, chunks: Math.ceil(size / W.CHUNK), list };
+  return one({ carrier, file }, group, async (S) => S.post('msg', { file: direct, ...(text && { text }), ...(re && { re }) }));
+}
+/** A file's media type by its name's extension (a file post from a CLI or an MCP server, where no picker says it); else octet-stream. */
+const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown',
+  csv: 'text/csv', json: 'application/json', zip: 'application/zip', mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', ogg: 'audio/ogg', m4a: 'audio/mp4' };
+export const fileType = (name) => TYPES[/\.([A-Za-z0-9]{1,8})$/.exec(String(name))?.[1]?.toLowerCase() ?? ''] ?? 'application/octet-stream';
+/** sendFile with the bytes as base64url (data): a file post asked of a watcher, whose asks are JSON (sigelo-agent group send --file). */
+export async function sendFileData({ data, ...o }) {
+  const bytes = typeof data === 'string' ? W.unb64u(data) : null;
+  if (!bytes) fail('group_file', 'data: the file\'s bytes as base64url');
+  return sendFile({ ...o, bytes });
 }
 /** A file of a message, from the parts this member kept: → { name, type, size, sha256, bytes }; group_file_gone when a part is not here. */
 export function fileOf({ carrier, file, group, mid }) {
@@ -1689,3 +2003,5 @@ export function avatarOf({ carrier, file, group }) {
   // A picture is shown as one: an admin's type that is not a common image is not handed on (a page never renders it as a document).
   return bytes && W.hex(sha256(bytes)) === a.sha256 ? { type: /^image\/(png|jpeg|gif|webp)$/.test(a.type) ? a.type : 'application/octet-stream', sha256: a.sha256, bytes } : null;
 }
+// The state machine's reading of one row, for the wire tests (test-group2.mjs): never a verb.
+export const internals = Object.freeze({ readRow, fresh, installEpoch });

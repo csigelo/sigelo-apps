@@ -285,7 +285,7 @@ export function checkAnswer(answer, store, now, agree) {
   // pair: challenge_unknown. Single use: the invite and its secret are deleted, and the file
   // saved, before anything else is checked, whatever happens next.
   const p = store.take('invites', answer.proof.body.nonce, now) ?? fail('challenge_unknown', 'not issued here, or already answered');
-  if (now >= p.exp) fail('challenge_expired', `expired at ${p.exp}`);                          // pair: challenge_expired
+  if (now >= (p.until ?? p.exp)) fail('challenge_expired', `expired at ${p.until ?? p.exp}`);  // pair: challenge_expired (until: store.mjs)
   const r = attempt('bundle', () => verify(answer.bundle, now));                               // pair: bundle (§9, offline)
   if (r.did !== claimed) fail('card_did', `the bundle resolves to ${r.did}, the proof claims ${claimed}`);  // pair: card_did
   // pair: challenge_did. A re-key code is pinned to the contact it was made for. A new contact's
@@ -343,7 +343,7 @@ export function checkReply(reply, store, now, agree) {
   shape(reply, 'reply', ['v', 'typ', 'bundle', 'proof', 'kem_ct', 'prekeys']);                // pair: card
   const claimed = reply.proof.body.did;
   const p = store.take('accepts', reply.proof.body.nonce, now) ?? fail('challenge_unknown', 'answers no pending answer of ours, or already replied');  // pair: challenge_unknown
-  if (now >= p.exp) fail('challenge_expired', `the code expired at ${p.exp}`);                // pair: challenge_expired
+  if (now >= (p.until ?? p.exp)) fail('challenge_expired', `the code expired at ${p.until ?? p.exp}`);  // pair: challenge_expired (until: store.mjs)
   const r = attempt('bundle', () => verify(reply.bundle, now));                                // pair: bundle
   if (r.did !== claimed) fail('card_did', `the bundle resolves to ${r.did}, the proof claims ${claimed}`);  // pair: card_did
   if (!r.chain.includes(p.code_did)) fail('code_did', `the code names ${p.code_did}, which is not in the replier's chain`);  // pair: challenge_did's place

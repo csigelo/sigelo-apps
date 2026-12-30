@@ -58,7 +58,7 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { md5 } from '@noble/hashes/legacy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { parseBytes, verify } from 'sigelo';
+import { did as didOf, parseBytes, verify, verifySig } from 'sigelo';
 import { MsgError } from './kdf.mjs';
 import { chainOnly } from './statement.mjs';
 import * as A from './agreement.mjs';
@@ -152,6 +152,8 @@ export const ADD_MINUTES = 15;
  *  older unpaid order stays (it may still be paid) but holds no seat. One open unpaid order a buyer a listing. */
 export const SEAT_HOLD_S = 30 * 60;
 const ENDED = ['refused', 'expired', 'missed', 'done', 'disputed'];
+// The buyer's states a seller's refusal may end: the order sent, or the seller's agreement not yet signed by the buyer.
+const REFUSABLE = new Set(['ordered', 'draft']);
 const holdSince = (x) => x.ag?.body?.iat ?? x.at;
 /** A stream order's seat: 'paid' (held), 'held' (unpaid, within SEAT_HOLD_S), 'lapsed' (unpaid, older), or null (ended). */
 export function seatOf(x, t) {
@@ -178,8 +180,17 @@ const isObj = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 const hex = bytesToHex;
 const oneLine = (t, n = 120) => String(t ?? '').replace(/[\u0000-\u001f\u007f‪-‮⁦-⁩]/g, ' ').slice(0, n);
 const money = (c, cur) => `${I.amountOf(c)} ${cur}`;
+const invNo = (n) => `INV-${String(n).padStart(6, '0')}`;
 /** Atomic units (10^-12 XMR) → "0.0123" (up to 12 decimals, trailing zeros dropped). */
 const xmrText = (a) => { const s = String(a).padStart(13, '0'), f = s.slice(-12).replace(/0+$/, ''); return `${s.slice(0, -12)}${f ? `.${f}` : ''}`; };
+/** "0.0123" (xmrText's) → atomic units, or null. */
+const xmrAtomic = (t) => { const m = /^([0-9]{1,8})(?:\.([0-9]{1,12}))?$/.exec(String(t)); return m ? BigInt(m[1]) * 10n ** 12n + BigInt((m[2] ?? '').padEnd(12, '0')) : null; };
+/** The XMR paid late before a difference invoice (atomic, 0n for any other): the seller's record, else its note's figure. */
+const lessOf = (r) => {
+  if (r?.less !== undefined && /^[0-9]{1,20}$/.test(String(r.less))) return BigInt(r.less);
+  const m = / was paid ([0-9.]+) XMR after its price expired/.exec(r?.invoice?.note ?? '');
+  return (m && xmrAtomic(m[1])) ?? 0n;
+};
 const SERVICE_UNITS = new Set(['hour', 'task']);
 const COUNTRY = /^[A-Z]{2}$/;
 /**
@@ -395,11 +406,17 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const d = { id: o.id, role: 'seller', peer: m.from, listing: typeof o.listing === 'string' ? o.listing.slice(0, 64) : c.ask ?? null, lines, settle: o.settle, currency: c.seller.currency, ...(video && { video: true, ahead: o.ahead !== false }), ...(add && { add_of: add.of }),
       total_gross: String(lines.reduce((a, l) => a + BigInt(l.total), 0n)), buyer: b, state: withAg ? 'draft' : 'ordered', history: [{ state: withAg ? 'draft' : 'ordered', at: t }], at: t,
       agreement: null, ag: null, invoice: null, deadline: A.deadlineOf(t, days), paid: null, claim: null, shipped: null, release: null, delivered: null, fact: null, escrow: null };
+    // A total the invoice cannot carry (past 14 digits of cents), or an agreement for nothing: refused, said to the buyer.
+    if (!/^(0|[1-9][0-9]{0,13})$/.test(d.total_gross)) return refuse('The total is too large for one invoice: order less.');
+    if (withAg && d.total_gross === '0') return refuse('Nothing to pay: a file or a service is agreed for a price.');
     if (withAg) {
       const e = digital ?? session ?? service, who = me();
-      const body = A.checkBody({ v: A.AGREEMENT_V, listing: d.listing ?? '', entry: e.id, seller: who.original, buyer: m.from, gross: d.total_gross, vat_rate: e.vat_rate ?? 0, currency: d.currency,
+      let body;
+      try {
+        body = A.checkBody({ v: A.AGREEMENT_V, listing: d.listing ?? '', entry: e.id, seller: who.original, buyer: m.from, gross: d.total_gross, vat_rate: e.vat_rate ?? 0, currency: d.currency,
         deliverable: digital ? { sha256: e.digital.sha256, size: e.digital.size, ...(e.digital.preview_sha256 && { preview_sha256: e.digital.preview_sha256 }) } : session?.format === 'stream' ? { kind: 'stream', ...session.stream } : session ? { kind: 'session', ...session.session, ...(add && { minutes: add.minutes }) } : { kind: 'result' },
         deadline: d.deadline, settle: { kind: o.settle, ...(o.settle === 'escrow' && { provider: s0.settings.escrow.provider }), ...(o.settle === 'invoice_net' && { days: s0.settings.net_days ?? 14 }) }, iat: t });
+      } catch (e) { return refuse(`This listing cannot be agreed as it is (${e.message.replace(/^[a-z_]+: /, '')}): ask the seller.`); }
       const sg = A.signed(who.id, body);
       d.ag = { body, sigs: { seller: sg.sig }, bundles: { seller: sg.bundle } };
       d.agreement = A.hashOf(body);
@@ -454,7 +471,9 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (difference) {
       const d1 = dealOf(s0, id), r1 = d1.invoice ? s0.invoices[d1.invoice] : null;
       if (d1.role !== 'seller' || !r1?.xmr?.late || r1.status !== 'issued') fail('market_state', 'the difference is asked of a payment to an expired price');
-      less = r1.xmr.received;
+      // Only what the wallet counts (10 confirmations, out of the pool, unlocked): a payment still in the pool or locked may vanish.
+      if (!/^[1-9][0-9]{0,19}$/.test(String(r1.xmr.counted ?? '')) || r1.xmr.counted !== r1.xmr.received) fail('market_state', `the late payment counts once it has its ${XMR_CONFIRMATIONS} confirmations and is unlocked: ask the difference then`);
+      less = r1.xmr.counted;
       again = true;
     }
     const d0 = dealOf(s0, id);
@@ -469,7 +488,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     // again: a new price for an unpaid invoice whose quote ran out (requote); the order stays invoiced.
     if (d.invoice && !dryRun && block === null && !again) fail('market_state', `invoiced already (${s0.invoices[d.invoice]?.invoice.id})`);
     if (d.state !== allowed && !dryRun && block === null && !again) fail('market_state', `${d.state}: an invoice goes at ${allowed}`);
-    const t = now(), nonce = I.newNonce(), number = `INV-${String(s0.inv_seq + 1).padStart(6, '0')}`;
+    const t = now(), nonce = I.newNonce();
     const due = k === 'invoice_net' ? t + (d.ag?.body.settle.days ?? s0.settings.net_days ?? 14) * DAY : k === 'on_delivery' ? null : Math.min(d.deadline, t + 7 * DAY);
     // Reverse charge (vatid.mjs): the seller in the EU with a VAT number, the buyer's valid and of another EU country, and
     // the seller's acceptance (a well-formed number proves nothing about who holds it: the seller checks it in VIES): each
@@ -486,8 +505,13 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const rcLines = rc ? d.lines.map((l) => { const r = BigInt(I.tenths(l.vat_rate)), unit = (2n * BigInt(l.gross) * 1000n + 1000n + r) / (2n * (1000n + r)); return { ...l, gross: String(unit), vat_rate: 0, total: String(unit * BigInt(l.qty)) }; }) : d.lines;
     const dp = rc ? { ...d, lines: rcLines, total_gross: String(rcLines.reduce((a, l) => a + BigInt(l.total), 0n)) } : d;
     const zero = dp.lines.every((l) => I.tenths(l.vat_rate) === 0);
+    // The number: reserved under the lock before anything is awaited (two issues at once never share one); given back when
+    // no way to be paid comes and nothing took a later one.
+    const seqNo = dryRun ? read().inv_seq + 1 : locked((s) => { s.inv_seq += 1; return s.inv_seq; }), number = invNo(seqNo);
     const draft = { id: number, nonce, due };
-    const { pay, invoice, rate } = await payMethods(dp, draft, dryRun, less);
+    let pm;
+    try { pm = await payMethods(dp, draft, dryRun, less); } catch (e) { if (!dryRun) locked((s) => { if (s.inv_seq === seqNo) s.inv_seq -= 1; }); throw e; }
+    const { pay, invoice, rate } = pm;
     // The note: reverse charge (and the seller's acceptance of the number, on the invoice itself), no VAT, or the difference.
     const rcNote = rc ? `Reverse charge: VAT to be accounted for by the buyer. Buyer's VAT number ${d.buyer.vat_id} accepted by the seller${vatIdOf(d.buyer.vat_id).format_only ? ' (format only, not checked here)' : ''}` : null;
     const r1 = less !== null ? s0.invoices[d0.invoice] : null, diffNote = r1 ? `${r1.invoice.id} was paid ${xmrText(less)} XMR after its price expired; this invoice asks the rest in Monero` : null;
@@ -498,7 +522,6 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (dryRun) return { dry_run: true, invoice: inv };
     const rec = locked((s) => {
       const x = dealOf(s, id);
-      s.inv_seq += 1;
       const r = bump(s, { key: nonce, role: 'seller', peer: x.peer, order: x.id, invoice: inv, status: 'issued', paid: null, at: t, ...(block !== null && { block }), ...(rc && { vat: x.vat_decision }), ...(less !== null && { less, of: x.invoice }) });
       s.invoices[nonce] = r;
       // The earlier quote: replaced (a payment to it within its quote still counts: the poll keeps the last REQUOTE_WATCH).
@@ -527,9 +550,15 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   const refundedSum = (d) => refundsOf(d).filter((x) => x.status !== 'declined' && x.status !== 'withdrawn').reduce((a, x) => a + BigInt(x.invoice.total_gross), 0n);
   const withRefund = (y, x) => { y.refunds = [...refundsOf(y), x]; delete y.refund; };
   const lastRefundTo = (y, patch) => { const rs = refundsOf(y).map((x) => ({ ...x })); Object.assign(rs.at(-1), patch); y.refunds = rs; delete y.refund; };
-  // A Monero leg of a refund: the refund's share of the XMR the order was paid with, at the rate it was paid at (the paid
-  // invoice's Monero amount for its gross), rounded up; none when the order was not paid in Monero.
-  const xmrShare = (d, inv0, cents) => { const mo0 = inv0.pay.find((p) => p.method === 'monero'); return mo0 && d.paid?.method === 'monero' ? String((BigInt(mo0.amount) * BigInt(cents) + BigInt(inv0.total_gross) - 1n) / BigInt(inv0.total_gross)) : null; };
+  // A Monero leg of a refund: the refund's share of all the XMR the order was paid with (a difference invoice's leg and the
+  // late payment before it, r.less here, its note's figure at the buyer), at the rate it was paid at, rounded up; none when
+  // the order was not paid in Monero.
+  const xmrShare = (d, r0, cents) => {
+    const inv0 = r0.invoice, mo0 = inv0.pay.find((p) => p.method === 'monero');
+    if (!mo0 || d.paid?.method !== 'monero') return null;
+    const all = BigInt(mo0.amount) + lessOf(r0);
+    return String((all * BigInt(cents) + BigInt(inv0.total_gross) - 1n) / BigInt(inv0.total_gross));
+  };
   async function refund(id, { amount, used_s: usedS, pay } = {}) {
     const s0 = read(), d = dealOf(s0, id), r = d.invoice ? s0.invoices[d.invoice] : null;
     if (d.role !== 'buyer' || !r || !paidNow(d)) fail('market_state', 'a refund is asked by the buyer of a paid order');
@@ -541,7 +570,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const cents = amount !== undefined ? String(amount) : String(unused !== null && BigInt(unused) < left ? BigInt(unused) : left);
     if (!/^[1-9][0-9]{0,13}$/.test(cents) || BigInt(cents) > left) fail('body', `amount: cents, 1 to ${left} (what was paid${left < total ? ', less the refunds before' : ''})`);
     if (!Array.isArray(pay) || pay.length === 0 || pay.length > 2) fail('body', 'pay: where the seller pays it: [{ method: "monero", addr }] and/or [{ method: "transfer", iban, bic? }]');
-    const xmr = xmrShare(d, inv0, cents);
+    const xmr = xmrShare(d, r, cents);
     const legs = pay.map((p) => {
       if (isObj(p) && p.method === 'monero' && typeof p.addr === 'string') {
         if (xmr === null) fail('body', 'pay: Monero only when the order was paid in Monero');
@@ -551,14 +580,16 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
       return fail('body', 'pay: { method: "monero", addr } or { method: "transfer", iban, bic? }');
     });
     const l0 = inv0.lines[0], t = now();
-    const inv = I.buildInvoice({ id: `INV-${String(s0.inv_seq + 1).padStart(6, '0')}`, order: d.id, iat: t, currency: inv0.currency,
+    // Built under the lock: its number the next of the sequence, never one another issue took meanwhile.
+    const build = (no) => I.buildInvoice({ id: invNo(no), order: d.id, iat: t, currency: inv0.currency,
       // A request, not a tax invoice (no VAT split out: a private buyer charges none): the seller's credit note is the document.
       lines: [{ entry: l0.entry, title: oneLine(`Refund: ${l0.title}`, 200), cat: l0.cat, unit: l0.unit, qty: 1, gross: cents, vat_rate: 0, total: cents }],
       seller: { name: oneLine(d.buyer?.name || inv0.buyer?.name || 'Buyer', 120), country: d.buyer?.country ?? inv0.buyer?.country ?? inv0.seller.country, ...(d.buyer?.vat_id && { vat_id: d.buyer.vat_id }) },
       buyer: { name: inv0.seller.name, ...(inv0.seller.vat_id && { vat_id: inv0.seller.vat_id }), country: inv0.seller.country }, pay: legs, due: t + 14 * DAY,
       terms: 'Refund request, payable on receipt', note: `Refund request for ${inv0.id}, not a tax invoice: the seller's credit note is${sess && (amount === undefined || usedS !== undefined) ? `: ${Math.max(0, dv.minutes * 60 - (usedS ?? 0))} s unused of ${dv.minutes * 60} s` : ''}` });
     // used_s: the buyer's count of a session's seconds, sent beside the invoice (the seller's card shows its own beside it).
-    const x = locked((s) => { s.inv_seq += 1; const y = s.deals[id]; withRefund(y, { invoice: inv, status: 'asked', at: t, ...(sess && usedS !== undefined && { used_s: usedS }) }); return bump(s, y); });
+    let inv;
+    const x = locked((s) => { s.inv_seq += 1; inv = build(s.inv_seq); const y = s.deals[id]; withRefund(y, { invoice: inv, status: 'asked', at: t, ...(sess && usedS !== undefined && { used_s: usedS }) }); return bump(s, y); });
     await send(x.peer, { typ: 'refund', id, invoice: inv, ...(sess && usedS !== undefined && { used_s: usedS }) }, ORDER_LABEL);
     line(x.peer, 'out', 'refund', id, `Refund asked: ${money(cents, inv.currency)}`);
     changed(x);
@@ -572,7 +603,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     if (!d || d.role !== 'seller' || d.peer !== m.from || !r || !paidNow(d) || refundsOf(d).some((x) => x.status === 'asked')) return;
     try { I.checkInvoice(o.invoice); } catch (e) { emit({ type: 'market_dropped', check: 'market_invoice', detail: e.message }); return; }
     if (o.invoice.order !== d.id || o.invoice.currency !== r.invoice.currency || BigInt(o.invoice.total_gross) + refundedSum(d) > BigInt(r.invoice.total_gross)) return;
-    const xmr = xmrShare(d, r.invoice, o.invoice.total_gross);
+    const xmr = xmrShare(d, r, o.invoice.total_gross);
     const pay = o.invoice.pay.flatMap((p) => (p.method !== 'monero' ? [p] : xmr === null ? [] : [{ ...p, amount: xmr }]));
     const dv = d.ag?.body.deliverable, sess = dv?.kind === 'session' || dv?.kind === 'stream';
     let mine = null;
@@ -681,6 +712,15 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
   // The same order's other invoices (of the same hour block, or none): when one is paid, the rest are void ("Replaced").
   const siblings = (s, r) => Object.values(s.invoices).filter((v) => v.order === r.order && v.key !== r.key && v.role === r.role && (v.block ?? null) === (r.block ?? null));
   const voidSiblings = (s, r) => { for (const v of siblings(s, r)) if (v.status === 'issued' || v.status === 'replaced') { v.status = 'replaced'; v.replaced_by ??= r.key; bump(s, v); } };
+  // Paid after the order expired (a late transfer, a Monero payment the poll counted, Mark paid): the order goes on from where
+  // it stood, with a deadline as long as its first, so the goods still come or the buyer's missed fact does.
+  function reopen(y, at) {
+    if (y.state !== 'expired') return;
+    const was = y.history.filter((h) => h.state !== 'expired').at(-1)?.state ?? (y.agreement !== null ? 'signed' : 'ordered');
+    const span = Number.isSafeInteger(y.deadline) ? y.deadline - (y.ag?.body.iat ?? y.at ?? at) : 14 * DAY;
+    y.state = was; y.history.push({ state: was, at, reopened: 'paid' });
+    y.deadline = at + Math.max(DAY, span);
+  }
   async function markPaid(key, { method, ref, by, card = null, over = null }) {
     const s0 = read(), r0 = s0.invoices[key];
     if (!r0 || r0.role !== 'seller') fail('market_invoice_unknown', 'no invoice of yours by that id');
@@ -707,6 +747,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
       notify(s, 'invoice.paid', { ...r.invoice, paid: r.paid });
       if (!x) return null;
       if (r.block === undefined) x.invoice = key;
+      reopen(x, now());
       x.paid = { method, ref, at: now(), receipt };
       if (A.canStep(x.settle, x.agreement !== null, x.state, 'paid')) A.step(x, 'paid', now());
       if (x.state === 'paid' && (x.settle === 'on_delivery' || x.settle === 'invoice_net')) A.step(x, 'done', now());
@@ -971,6 +1012,9 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     const at = now();
     switch (o.state) {
       case 'refused':
+        // A refusal answers an order (onOrder): before anything is signed by the buyer or paid. Later it is dropped: a paid
+        // order keeps its deadline and its missed fact.
+        if (!REFUSABLE.has(d.state)) { emit({ type: 'market_dropped', check: 'market_state', detail: `a refusal of order ${d.id} at ${d.state}` }); return; }
         locked((s) => { const y = s.deals[o.id]; y.state = 'refused'; y.history.push({ state: 'refused', at }); y.why = oneLine(o.why, 200); bump(s, y); });
         line(m.from, 'in', 'order', o.id, `Refused: ${oneLine(o.why, 200)}`);
         break;
@@ -982,6 +1026,7 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
         if (!r0 || rb.order !== d.id || rb.total_gross !== r0.invoice.total_gross || rb.currency !== r0.invoice.currency) { emit({ type: 'market_dropped', check: 'market_receipt', detail: `a receipt for ${String(rb.invoice)} does not match order ${d.id}` }); return; }
         const x = locked((s) => {
           const y = s.deals[o.id], r = s.invoices[r0.key];
+          reopen(y, at);
           y.paid = { method: rb.method, ref: rb.ref, at, receipt: o.receipt };
           if (A.canStep(y.settle, y.agreement !== null, y.state, 'paid')) A.step(y, 'paid', at);
           if (y.state === 'paid' && (y.settle === 'on_delivery' || y.settle === 'invoice_net')) A.step(y, 'done', at);
@@ -1213,12 +1258,68 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     changed(x);
     await notifyDone(x);
   }
+  // What the buyer expects an invoice of this order to total: the agreement's gross; else the first invoice taken (a new
+  // price asks the same); else the buyer's own priced lines (what its catalog showed); null: nothing to hold it to.
+  const expectedOf = (d) => {
+    if (d.ag) return BigInt(d.ag.body.gross);
+    if (d.invoice && /^[0-9]{1,14}$/.test(String(d.total_gross))) return BigInt(d.total_gross);
+    return Array.isArray(d.lines) && d.lines.length && d.lines.every((l) => /^[0-9]{1,14}$/.test(String(l.total ?? ''))) ? d.lines.reduce((a, l) => a + BigInt(l.total), 0n) : null;
+  };
+  /**
+   * Why the buyer does not take this invoice, or null. Never on an order that ended or was paid (an hour agreement's next block
+   * aside: one line, the agreement's entry at its unit price); never at another total than expectedOf (reverse charge: the VAT
+   * inside taken out, at most 27 %, the highest EU rate). A difference invoice totals the price and asks the rest in Monero.
+   */
+  function invoiceRefusal(s, d, inv) {
+    const ended = `the order is ${d.state === 'draft_order' ? 'not sent' : d.state}`;
+    if (d.state === 'refused' || d.state === 'draft_order') return ended;
+    const unsigned = moneroUnsigned(d.peer, inv);
+    if (unsigned) return unsigned;
+    const ln = inv.lines;
+    // An hour agreement runs on in blocks after its first is done (settle.mjs blocks), until missed, disputed or expired.
+    if (hourOf(d) && d.invoice) {
+      if (A.SIDE.includes(d.state)) return ended;
+      const unit = String(d.lines[0].gross);
+      return ln.length === 1 && ln[0].entry === d.ag.body.entry && String(ln[0].gross) === unit && BigInt(ln[0].total) === BigInt(unit) * BigInt(ln[0].qty) ? null : 'not a block of the hours agreed, at their price';
+    }
+    if (A.ENDED.has(d.state)) return ended;
+    if (anyPaid(s, d)) return 'the order is paid already';
+    const want = expectedOf(d), got = BigInt(inv.total_gross);
+    if (want === null || got === want) return null;
+    const rc = /^Reverse charge/.test(inv.note ?? '') && Boolean(d.buyer?.vat_id) && ln.every((l) => I.tenths(l.vat_rate) === 0);
+    if (rc && got < want && got * 1270n >= want * 1000n) return null;
+    return `its total ${money(inv.total_gross, inv.currency)} is not the ${money(String(want), inv.currency)} ordered`;
+  }
+  /**
+   * A Monero leg is paid to what the seller's key signed (SPEC §6.3): the signed invoice must come with it, signed by the
+   * seller's current key as this side holds its chain (carrier.chainOf; checkInvoice already matched address and amount).
+   * → why not, or null.
+   */
+  function moneroUnsigned(seller, inv) {
+    if (!inv.pay.some((p) => p.method === 'monero')) return null;
+    if (inv.invoice === null) return 'its Monero leg comes without the seller\'s signed invoice';
+    if (typeof carrier.chainOf !== 'function') return null;
+    const ch = carrier.chainOf(seller), b = inv.invoice.body;
+    if (!ch) return 'the seller\'s keys are not known here';
+    let r;
+    try { r = verify({ v: 'sigelo/0', typ: 'bundle', genesis: ch.genesis, rotations: ch.rotations ?? [], bindings: [], attestations: [], issuers: [] }, now()); } catch { return 'the seller\'s chain does not verify'; }
+    const g = [ch.genesis, ...(ch.rotations ?? []).map((x) => x.next_genesis)].find((x) => { try { return didOf(x) === b.did; } catch { return false; } });
+    if (b.did !== r.did || !g) return 'its Monero invoice is not signed by the seller\'s current key';
+    try { if (verifySig(g.key, b, inv.invoice.sig)) return null; } catch {}
+    return 'its Monero invoice\'s signature does not verify';
+  }
   // The buyer's side of an invoice.
   async function onInvoice(m, inv) {
     try { I.checkInvoice(inv); } catch (e) { emit({ type: 'market_dropped', check: 'market_invoice', detail: e.message }); return; }
     const s0 = read(), d = s0.deals[inv.order];
     if (!d || d.role !== 'buyer' || d.peer !== m.from || s0.invoices[inv.nonce]) return;
     if (d.agreement !== inv.agreement) return;
+    const why = invoiceRefusal(s0, d, inv);
+    if (why) {
+      emit({ type: 'market_dropped', check: 'market_invoice', detail: `${inv.id} for order ${d.id}: ${why}` });
+      line(m.from, 'in', 'invoice', inv.order, `Invoice ${oneLine(inv.id, 40)} not taken: ${why}`);
+      return;
+    }
     const x = locked((s) => {
       const y = s.deals[inv.order];
       s.invoices[inv.nonce] = bump(s, { key: inv.nonce, role: 'buyer', peer: m.from, order: y.id, invoice: inv, status: 'issued', paid: null, at: now() });
@@ -1287,11 +1388,19 @@ export function makeDeals({ carrier, market, base = carrier.statePath.replace(/(
     await markPaid(r.key, { method: 'stripe', ref: String(o.id ?? 'stripe'), by: 'stripe', card });
     return true;
   }
-  /** An escrow service's event { event, tx } (its webhook, or a poll's answer as one). */
+  /**
+   * An escrow service's webhook { event, tx }: unsigned, so a hint only. The provider is asked for that transaction's state
+   * (the 60 s poll's call) and the order steps only to what it answers; without a provider to ask, refused.
+   */
   async function escrowHook(raw) {
     let ev;
     try { ev = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return { status: 400, handled: false }; }
-    return { status: 200, handled: await escrowEvent(ev?.event, ev?.tx) };
+    const tx = typeof ev?.tx === 'string' || Number.isSafeInteger(ev?.tx) ? String(ev.tx) : null;
+    if (!tx || !Object.values(read().deals).some((x) => x.role === 'seller' && x.escrow?.tx === tx)) return { status: 200, handled: false };
+    if (!providers.escrow?.status) return { status: 400, handled: false, why: 'no escrow provider here to confirm the event' };
+    let state;
+    try { state = await providers.escrow.status({ tx, key: read().settings.escrow?.key ?? null }); } catch (e) { emit({ type: 'deal_poll_failed', provider: 'escrow', detail: e.message }); return { status: 503, handled: false }; }
+    return { status: 200, handled: state ? await escrowEvent(state, tx) : false };
   }
   async function escrowEvent(event, tx) {
     const d = Object.values(read().deals).find((x) => x.role === 'seller' && x.escrow?.tx === tx);
@@ -1564,6 +1673,8 @@ export const AGENT_MAY_NOT = new Map([
   ['sign', 'signing an agreement (a promise to pay) is your operator\'s'], ['claim', 'saying how an invoice was paid is your operator\'s'],
   ['decline', 'declining a refund is your operator\'s'], ['withdraw', 'withdrawing a refund is your operator\'s'],
 ]);
+/** The payment terms an agent's order stays a draft on (runDeal "agent:order"). */
+export const AGENT_TERMS = new Set(['on_delivery', 'invoice_net']);
 /** A deal verb by name (a CLI beside a watcher asks it: market.mjs runOp "deal.<verb>"; an agent's "deal.agent:<verb>"). */
 export function runDeal(D, op, o = {}) {
   if (typeof op === 'string' && op.startsWith('agent:')) {
@@ -1571,6 +1682,8 @@ export function runDeal(D, op, o = {}) {
     if (AGENT_MAY_NOT.has(op)) throw new MsgError('market_agent', `not for an agent: ${AGENT_MAY_NOT.get(op)}`);
     // A buyer's VAT number accepted (no VAT on the invoice) is a tax decision: the operator's, after checking it in VIES.
     if (op === 'invoice' && o?.vat === 'reverse') throw new MsgError('market_agent', 'not for an agent: accepting a VAT number (reverse charge) is your operator\'s, checked in VIES');
+    // An order on payment terms (cash on delivery, an invoice due later) is a promise to pay, like signing: a draft only, sent by the operator.
+    if (op === 'order' && o?.draft === false && AGENT_TERMS.has(o?.settle)) throw new MsgError('market_agent', `not for an agent: an order on ${o.settle} terms promises to pay; leave it as a draft for your operator to send`);
   }
   switch (op) {
     case 'sessions': return { sessions: D.orders().orders.filter((x) => x.gate).map((x) => ({ id: x.id, role: x.role, peer: x.peer, name: x.name, state: x.state, gate: x.gate, refund: x.refund ? { status: x.refund.status, total_gross: x.refund.invoice.total_gross } : null, refund_left: x.refund_left })) };

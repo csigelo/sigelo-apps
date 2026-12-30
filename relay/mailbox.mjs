@@ -78,6 +78,9 @@ const refusal = (why) => Object.assign(new Error(why), { check: 'publish' });
 const empty = () => Readable.from([]);
 // A part of the sealed copy at the relay (apps/contact/device.mjs: "SGV1" in clear, then the sealed part): a message's
 // envelope starts 0x01 (apps/contact/envelope.mjs), so the magic names the copy and nothing else.
+// The Pro gate on it (policy.vault) is a business rule, not a security boundary: the relay sees
+// ciphertext and can tell a part only by the magic, so a modified client that leaves it off stores
+// its parts as ordinary messages under the free tier's quotas, which bound it as they bound any message.
 const SGV1 = Buffer.from('SGV1');
 export const isVaultPart = (payload) => payload.length > SGV1.length && SGV1.equals(payload.subarray(0, SGV1.length));
 const live = (c, now) => c !== undefined && !c.dead && (c.expires === null || c.expires > now);
@@ -105,6 +108,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
   // packet objects on its way to the reader but always passes the payload Buffer along by
   // reference, and the payload is all the relay knows a message by; a weak key frees with it.
   const rowOf = new WeakMap();
+  const readerOf = new WeakMap();   // a live publish's payload → the client id of the claim it was stored for
   const inviteWriters = new Map();   // invite topic → { writers: Set of accounts, expires }: one message each (the header)
   // The subscriptions subscriptionsByClient hands Aedes to restore a session: Aedes authorizes each
   // again, and those are granted on a read, not a write per claim.
@@ -196,7 +200,7 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
       const q = reading.get(c.client_id);
       if (q && seq <= q.after) q.after = seq - 1;
       db.touchClaim(topic, now);
-      rowOf.set(packet.payload, id);
+      rowOf.set(packet.payload, id); readerOf.set(packet.payload, c.client_id);
       return null;
     });
     if (r === 'dropped') { packet.topic = SINK; packet.payload = Buffer.alloc(0); return null; }
@@ -350,6 +354,11 @@ export function mailboxes({ db, clock, diskFull, sessionOf, online, policy = {},
   function forward(client, packet) {
     if (lane !== null && ASK.test(packet.topic)) return lane.forward(client, packet);   // only to its holder now
     if (!MAILBOX.test(packet.topic) && !INVITE.test(packet.topic)) return packet;   // notices
+    // A live publish goes to the holder of the claim it was stored for alone: a session subscribed
+    // to the topic since before its claim ended (an invite topic's expiry) and another identity
+    // claimed it gets nothing of the new holder's.
+    const reader = readerOf.get(packet.payload);
+    if (reader !== undefined && reader !== client.id) return null;
     // Every reader's queue stream begins at its connect, before anything else can reach it: a
     // reader without one is held, never let through out of order.
     const q = order.get(client);

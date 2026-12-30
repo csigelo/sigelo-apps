@@ -85,8 +85,8 @@ _, st = os.waitpid(pid, 0)
 sys.stdout.write(buf.decode('utf8', 'replace'))
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 99)
 `);
-const inPty = (home: string, args: string[], steps: [string, string][]) => new Promise<Run>((resolve) => {
-  const c = spawn('python3', ['-I', DRIVER, JSON.stringify(steps), 'node', CLI, ...args], { env: env(home), cwd: home });
+const inPty = (home: string, args: string[], steps: [string, string][], more: Record<string, string> = {}) => new Promise<Run>((resolve) => {
+  const c = spawn('python3', ['-I', DRIVER, JSON.stringify(steps), 'node', CLI, ...args], { env: { ...env(home), ...more }, cwd: home });
   let stdout = '';
   c.stdout.on('data', (d) => { stdout += d; }); c.stderr.on('data', (d) => { stdout += d; });
   c.on('close', (status) => resolve({ status, stdout: stdout.replace(/\r/g, ''), stderr: '' }));
@@ -254,6 +254,35 @@ try {
     const lapList = readJ(lapMe.replace(/\.json$/, '.devices.json')) as { seq: number; devices: { name: string; rank: string }[] };
     ok('…the signed list beside it (and beside its device file), lap rank full', lapList.devices.some((d) => d.name === 'lap' && d.rank === 'full') && existsSync(pool(LAP, 'lap').replace(/\.json$/, '.devices.json')));
 
+    // A FULL scan cut off once its device is placed and paired (before the list and the identity: its next login, the second proof
+    // of work): the hint at the cut; device status says what is missing; device scan --finish goes on from there (nothing started over).
+    {
+      const CUT = mkdtempSync(join(tmpdir(), 'sigelo-dev-cut-')), into = pool(CUT, 'cutlap');
+      let qrC = '';
+      rmSync(human.replace(/\.json$/, '.device-qr.json'), { force: true });
+      const addC = inPty(OP, ['device', 'add', '--name', 'cutlap', '--full', '--wait', '150'], [['Type FULL to go on: ', 'FULL\r'], ['\\[y/N\\] ', 'y\r']]);
+      await waitFor(() => { try { qrC = (readJ(human.replace(/\.json$/, '.device-qr.json')) as { qr: string }).qr; } catch {} return qrC; });
+      const sc = spawn('node', [CLI, 'device', 'scan', qrC, '--name', 'cutlap', '--wait', '90'], { env: env(CUT), cwd: CUT, detached: true });
+      let cutErr = '';
+      sc.stderr.on('data', (d) => { cutErr += d; }); sc.stdout.on('data', () => {});
+      const closed = new Promise<number | null>((r) => sc.on('close', (st) => r(st)));
+      await waitFor(() => (cutErr.includes('this device\'s identity:') ? 'y' : ''));
+      process.kill(-sc.pid!, 'SIGTERM');
+      const cutCode = await closed;
+      ok('device scan cut (SIGTERM) once the device is placed: exit 143, the hint names scan --finish --into <file>', cutCode === 143 && cutErr.includes(`sigelo-agent device scan --finish --into ${into}`), `${cutCode} ${cutErr.slice(-600)}`);
+      const st = await cli(CUT, ['device', 'status', '--identity', into]);
+      const sj = json(st.stdout) as { pending?: string | null; list?: number | null };
+      ok('device status on the cut device: its list not here yet (pending list or enrol), and the line to go on (scan --finish)', (existsSync(meOf(CUT)) || (st.status === 0 && sj.pending === 'list' && sj.list === null && st.stderr.includes(`device scan --finish --into ${into}`))), st.stdout + st.stderr);
+      const fin = await cli(CUT, ['device', 'scan', '--finish', '--into', into, '--wait', '90']);
+      const rC = await addC;
+      verbose('add (cut)', rC); verbose('scan --finish (cut)', fin);
+      const cm = existsSync(meOf(CUT)) ? readJ(meOf(CUT)) as { secret: string } : null;
+      ok('device scan --finish: taken up from the device file (not refused enrol_exists, not a new device), the list and your identity here', fin.status === 0 && !fin.stderr.includes('enrol_exists') && cm?.secret === opMe.secret
+        && existsSync(into.replace(/\.json$/, '.devices.json')) && rC.status === 0 && Object.values((readJ(kfile) as { workers: Record<string, { name: string }> }).workers).filter((w) => w.name === 'cutlap').length === 1, fin.stdout + fin.stderr + rC.stdout.slice(-600));
+      const st2 = await cli(CUT, ['device', 'status', '--identity', into]);
+      ok('…device status after: nothing pending, rank full, the identity here', st2.status === 0 && json(st2.stdout)['pending'] === null && json(st2.stdout)['rank'] === 'full' && json(st2.stdout)['identity_here'] === true, st2.stdout + st2.stderr);
+    }
+
     // Offline FULL into a home whose OS keychain answers (the fake secret-tool): key and K sealed.
     const steps: [string, string][] = [['Type FULL to go on: ', 'FULL\r'], ...Array.from({ length: 8 }, (): [string, string] => ['Enter: the (next frame|words)|Press Enter once typed', '\r'])];
     const offF = await inPty(OP, ['device', 'add', '--name', 'desk', '--full', '--offline', '--paged'], steps);
@@ -280,7 +309,7 @@ try {
     // The list: signed by you, sent to every device, taken; again: nothing new.
     const sy = await cli(OP, ['device', 'sync']);
     const opList = readJ(human.replace(/\.json$/, '.devices.json')) as { seq: number; devices: { name: string; rank: string }[]; sig: string };
-    ok(`device sync: the list (seq ${opList.seq}: phone, pad, tab, lap, desk) to each paired device`, sy.status === 0 && json(sy.stdout)['synced'] === 5 && opList.devices.map((d) => `${d.name}:${d.rank}`).join() === 'phone:safe,pad:safe,tab:safe,lap:full,desk:full', sy.stdout + sy.stderr);
+    ok(`device sync: the list (seq ${opList.seq}: phone, pad, tab, lap, cutlap, desk) to each paired device`, sy.status === 0 && json(sy.stdout)['synced'] === 6 && opList.devices.map((d) => `${d.name}:${d.rank}`).join() === 'phone:safe,pad:safe,tab:safe,lap:full,cutlap:full,desk:full', sy.stdout + sy.stderr);
     const phoneFile = pool(PHONE, 'phone'), ps = await cli(PHONE, ['device', 'sync', '--identity', phoneFile, '--wait', '15']);
     ok('a SAFE device takes it: device sync --identity, the list beside its file, the same signature', ps.status === 0 && (readJ(phoneFile.replace(/\.json$/, '.devices.json')) as { sig: string }).sig === opList.sig, ps.stderr + ps.stdout);
     const ps2 = await cli(PHONE, ['device', 'sync', '--identity', phoneFile, '--wait', '0']);
@@ -321,6 +350,31 @@ try {
       && pl.devices.filter((d) => d.revoked !== undefined).map((d) => d.name).sort().join() === 'desk,lap,pad,tab', ps3.stderr + JSON.stringify(pl));
     const lsj = await cli(OP, ['device', 'list', '--json']);
     ok('device list --json: lap full revoked, phone live', ((d) => d.find((x) => x.name === 'lap')?.rank === 'full' && !!d.find((x) => x.name === 'lap')?.revoked && d.find((x) => x.name === 'phone')?.revoked === null)((json(lsj.stdout)['devices'] ?? []) as { name: string; rank: string; revoked: number | null }[]), lsj.stdout);
+    // The 10-minute window ran out after the words (add's clock read 11 minutes on right after the "y"): nothing went, and the
+    // signed list and the roster say SAFE, so the device can neither ask for the seat nor hand items over as FULL.
+    const SKEWJS = join(D, 'skew-after-words.mjs');
+    writeFileSync(SKEWJS, `import tty from 'node:tty';
+let skew = 0, armed = false; const real = Date.now;
+// Only add's own clock reads (nowS called from addOnline itself): the enrolment and the relay keep the real time.
+Date.now = () => { if (!skew) return real(); const f = (new Error().stack ?? '').split('\\n'); return real() + (/\\bnowS\\b/.test(f[2] ?? '') && /\\baddOnline\\b/.test(f[3] ?? '') ? skew : 0); };
+const w = tty.WriteStream.prototype.write;
+tty.WriteStream.prototype.write = function (c, ...a) { if (String(c).includes('Do its words read:')) armed = true; return w.call(this, c, ...a); };
+const e = tty.ReadStream.prototype.emit;
+tty.ReadStream.prototype.emit = function (ev, d, ...a) { if (armed && ev === 'data' && /[\\r\\n]/.test(String(d))) { armed = false; setImmediate(() => { skew = 660000; }); } return e.call(this, ev, d, ...a); };
+`);
+    const LATE = mkdtempSync(join(tmpdir(), 'sigelo-dev-late-'));
+    let qrL = '';
+    rmSync(human.replace(/\.json$/, '.device-qr.json'), { force: true });
+    const addL = inPty(OP, ['device', 'add', '--name', 'late', '--full', '--wait', '90'], [['Type FULL to go on: ', 'FULL\r'], ['\\[y/N\\] ', 'y\r']], { NODE_OPTIONS: `--import ${pathToFileURL(SKEWJS).href}` });
+    await waitFor(() => { try { qrL = (readJ(human.replace(/\.json$/, '.device-qr.json')) as { qr: string }).qr; } catch {} return qrL; });
+    const scL = await cli(LATE, ['device', 'scan', qrL, '--name', 'late', '--wait', '60']);
+    const rL = await addL;
+    verbose('add --full, window run out', rL); verbose('scan (late)', scL);
+    const lateIn = (readJ(human.replace(/\.json$/, '.devices.json')) as { devices: { name: string; rank: string }[] }).devices.find((d) => d.name === 'late');
+    const lateK = Object.values((readJ(kfile) as { workers: Record<string, { name: string; rank?: string }> }).workers).find((w) => w.name === 'late');
+    ok('device add --full whose 10 minutes ran out: exit 1, nothing sent, rank safe in the output, the signed list and the roster', rL.status === 1 && rL.stdout.includes('were not sent') && /"rank": "safe"/.test(rL.stdout)
+      && lateIn?.rank === 'safe' && lateK?.rank === 'safe' && !existsSync(meOf(LATE)), rL.stdout + JSON.stringify(lateIn) + JSON.stringify(lateK));
+    ok('…and lap, sent its material earlier, stays full in the roster', Object.values((readJ(kfile) as { workers: Record<string, { name: string; rank?: string }> }).workers).find((w) => w.name === 'lap')?.rank === 'full');
   } else console.log('  SKIP FULL, list and revoke: no python3 (pty)');
 
   // ---- the seat (D3): an operator and two FULL devices; give, take, take --force; standby refusals; snapshots
@@ -453,6 +507,21 @@ try {
     await cli(BETA, ['inbox', '--identity', betaFile]);
     ok('Market switch: off on alpha → the seat\'s page data (settings.market false) and beta\'s record', paM.status === 0 && (readJ(uiP) as { settings?: Record<string, unknown> }).settings?.['market'] === false
       && recOf(betaFile)?.records['setting/market']?.val?.['value'] === false, paM.stdout + paM.stderr + syM2.stdout + syM2.stderr + JSON.stringify(readJ(uiP)));
+    // Pictures (UI-API.md "Pictures"): my picture in the seat's page files becomes its pic/me record. alpha's page ran (ui, its
+    // standby said pictures: 1): it gets it; beta only ever ran the CLI's device sync, which never says pictures: 1 (as an older
+    // app): no picture record, and no error.
+    const picB = Buffer.alloc(1500, 7); picB.set([0xff, 0xd8, 0xff, 0xe0]);
+    const SYp = SYm as unknown as { pictureRev(d: string, n: number): string };
+    mkdirSync(me3.replace(/\.json$/, '.pictures'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(me3.replace(/\.json$/, '.pictures'), 'me'), picB, { mode: 0o600 });
+    writeFileSync(uiP, JSON.stringify({ ...(readJ(uiP) as object), pics: { me: { type: 'image/jpeg', rev: SYp.pictureRev(picB.toString('base64'), picB.length), at: now() } } }), { mode: 0o600 });
+    const syP = await cli(OP3, ['device', 'sync', '--wait', '5']);
+    const inPA = await cli(ALPHA, ['inbox', '--identity', alphaFile]), inPB = await cli(BETA, ['inbox', '--identity', betaFile]);
+    const seatPic = recOf(me3)?.records['pic/me']?.val as { rev?: string; data?: string } | undefined;
+    ok('pictures: my picture at the seat is its pic/me record (the bytes, the rev); alpha (its page said pictures: 1) gets it; beta (never said it) none, and no error',
+      syP.status === 0 && inPA.status === 0 && inPB.status === 0 && seatPic?.data === picB.toString('base64') && seatPic.rev === SYp.pictureRev(picB.toString('base64'), picB.length)
+      && (recOf(alphaFile)?.records['pic/me']?.val as { data?: string } | undefined)?.data === picB.toString('base64') && !Object.keys(recOf(betaFile)?.records ?? {}).some((k) => k.startsWith('pic/')),
+      syP.stderr + JSON.stringify([syP.status, inPA.status, inPB.status, seatPic?.rev, seatPic?.data?.length, Object.keys(recOf(alphaFile)?.records ?? {}), Object.keys(recOf(betaFile)?.records ?? {})]) + inPA.stderr + inPB.stderr);
     const cs1 = await cli(CARL, ['send', 'op', 'hello you']);
     const si1 = await cli(OP3, ['inbox', '--operator']);
     ok('M2: carl writes to you; the seat reads it', cs1.status === 0 && si1.stdout.includes('hello you'), cs1.stderr + si1.stdout + si1.stderr);
@@ -573,6 +642,11 @@ try {
     // No answer in time (alpha, the seat, reads no inbox now): exit 3, and the same three keys, the seat still alpha's.
     const t3 = await cli(BETA, ['device', 'seat', 'take', '--wait', '2']);
     ok('device seat take with no answer in time: exit 3, holder alpha, epoch 4, holds false, imported null', t3.status === 3 && core(t3) === JSON.stringify(['alpha', 4, false]) && json(t3.stdout)['imported'] === null, t3.stdout + t3.stderr);
+    // A plain revoke at the seat: no mirror to the revoked device from that moment (not only from the next seat round).
+    const mirrorOf = (): string[] => (readJ(meOf(ALPHA).replace(/\.json$/, '.carrier.json')) as { mirror?: { to?: string[] } }).mirror?.to ?? [];
+    const betaDid = (readJ(meOf(ALPHA).replace(/\.json$/, '.devices.json')) as { devices: { name: string; did: string }[] }).devices.find((d) => d.name === 'beta')!.did;
+    const wasTo = mirrorOf().includes(betaDid), rvB = await cli(ALPHA, ['device', 'revoke', 'beta', '--wait', '2']);
+    ok('device revoke beta (plain) at the seat: beta out of the mirror at once', wasTo && rvB.status === 0 && !mirrorOf().includes(betaDid), JSON.stringify([wasTo, mirrorOf()]) + rvB.stdout + rvB.stderr);
   } else console.log('  SKIP the seat: no python3 (pty)');
 
 
@@ -763,18 +837,29 @@ try {
         && !kText('.history.jsonl').includes('not for the drawer') && !kText('.records.json').includes(danDid) && (json(kAfter.stdout)['records'] as { state: unknown }).state === null, kIn.stdout + kAsk.stdout + kAfter.stdout + kAfter.stderr);
       ok('keep device: its state-ask refused at the seat (device_backup_only)', kSeat.includes('device_backup_only') && kSeat.includes('drawer'), kSeat);
 
+      // The copy moves with the seat (switch and numbering): main gives the seat to newa, whose first seat round finds copy 2
+      // at the relay, keeps the copy on and writes copy 3; given back, main writes copy 4 (never a lower number than the relay's).
+      const vOf = (h: string, id?: string): Record<string, unknown> => json(spawnSync('node', [CLI, 'device', 'vault', ...(id ? ['--identity', id] : [])], { env: env(h), encoding: 'utf8' }).stdout);
+      const gvN = await cli(OP4, ['device', 'seat', 'give', 'newa']);
+      await cli(NA, ['device', 'sync', '--identity', naFile, '--wait', '10']);
+      const nsy = await cli(NA, ['device', 'sync']), nv = vOf(NA);
+      ok('seat give newa: its first seat round keeps the sealed copy on and writes copy 3 (the switch and the number came with the seat)', gvN.status === 0 && holder4(NA) === 'newa' && nv['on'] === true && nv['seq'] === 3 && json(nsy.stdout)['vault'] === 3,
+        gvN.stdout + nsy.stdout + nsy.stderr + JSON.stringify(nv));
+      const gvM = await cli(NA, ['device', 'seat', 'give', 'main']);
+      await cli(OP4, ['device', 'sync', '--identity', pool(OP4, 'main'), '--wait', '10']);
+      const msy = await cli(OP4, ['device', 'sync']), mv = vOf(OP4);
+      ok('…given back to main: copy 4 (main\'s own counter was at 2)', gvM.status === 0 && holder4(OP4) === 'main' && mv['on'] === true && mv['seq'] === 4, gvM.stdout + msy.stdout + msy.stderr + JSON.stringify(mv));
       // The seat seen within a day: both offered, add first; nothing written.
       const rb = await cli(NB, ['keeper', '--from-words', '--restore', '--name', 'newb'], { input: W4 });
       ok('restore, the seat seen minutes ago: exit 3, "add" (from main) first, then "take"; nothing written', rb.status === 3 && JSON.stringify(json(rb.stdout)['offers']) === '["add","take"]' && json(rb.stdout)['holder'] === 'main'
         && rb.stderr.includes('Add this machine from main') && !existsSync(meOf(NB)), rb.stdout + rb.stderr);
-      await cli(OP4, ['device', 'vault', 'refresh']);
+      // No refresh between the attempts: a restore that stops short leaves the copy whole for the next run.
       const rt = await cli(NB, ['keeper', '--from-words', '--restore', '--name', 'newb', '--take'], { input: W4 });
-      ok('…take, the seat seen within the hour: a second confirm (seat_recent; --again)', rt.status === 1 && rt.stderr.includes('seat_recent') && !existsSync(meOf(NB)), rt.stdout + rt.stderr);
-      await cli(OP4, ['device', 'vault', 'refresh']);
+      ok('…take, the seat seen within the hour: a second confirm (seat_recent; --again), the copy still there after the first run', rt.status === 1 && rt.stderr.includes('seat_recent') && !existsSync(meOf(NB)), rt.stdout + rt.stderr);
       const rg = await cli(NB, ['keeper', '--from-words', '--restore', '--name', 'newb', '--take', '--again'], { input: W4 });
       const kb = readJ(meOf(NB).replace(/\.json$/, '.keeper.json')) as { workers: Record<string, { name: string }> };
-      ok('…take --again: the seat here (epoch 2), every device of the copy\'s list plus this one, the roster back, dan in the contact store, a fresh copy written',
-        rg.status === 0 && json(rg.stdout)['holds'] === true && json(rg.stdout)['epoch'] === 2 && holder4(NB) === 'newb' && l4(NB).devices.length === 4
+      ok('…take --again: the seat here (epoch 4: two gives before), every device of the copy\'s list plus this one, the roster back, dan in the contact store, a fresh copy written',
+        rg.status === 0 && json(rg.stdout)['holds'] === true && json(rg.stdout)['epoch'] === 4 && holder4(NB) === 'newb' && l4(NB).devices.length === 4
           && ['main', 'newa', 'drawer', 'newb'].every((n) => Object.values(kb.workers).some((w) => w.name === n)) && Object.values(contactsOf(meOf(NB))).some((c) => c.did === danDid) && json(rg.stdout)['copy'] !== null, rg.stdout + rg.stderr);
       const back = await cli(OP4, ['inbox', '--operator']);
       ok('the old seat, back: it reads the new list first and stands by (seat_elsewhere, newb)', back.status === 1 && back.stderr.includes('seat_elsewhere') && holder4(OP4) === 'newb', back.stderr);

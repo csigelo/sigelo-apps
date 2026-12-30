@@ -76,12 +76,20 @@ export function cardOf(T: TaskLib, r: TaskRec, why = '', hold?: { code: string; 
   return { id: r.id, role: r.role, peer: r.name, title: r.title, state: r.state, ...(r.steps !== null && { steps: r.steps }), ...(r.result !== undefined && { result: r.result.slice(0, 2000) }),
     ...(r.reason !== undefined && { reason: r.reason }), ...(r.check !== undefined && { check: r.check }), ...(r.group !== undefined && { group: r.group }), ...(hold !== undefined && { hold }), at: r.at, text: `${T.line(r)}${why}` };
 }
-/** The result's first line (≤ 160 characters), what a hold card shows. */
+/** The result's first line (≤ 160 characters): an older app's one line. */
 export const firstLine = (s: string): string => { const l = (s.split('\n').map((x) => x.trim()).find((x) => x !== '') ?? '').replace(/\s+/g, ' '); return l.length > 160 ? `${l.slice(0, 159)}…` : l; };
-/** The card at a task turn's end (state working): the result's first line, Hold back until exp; its text for an older app. */
-export function holdCard(T: TaskLib, r: TaskRec, result: string, code: string, exp: number, secs: number): Content {
+/** What a task card shows of a result at most (the app takes 2000 characters): a longer one its start and its end, its length said. */
+export const TASK_SHOWN = 2000;
+export const shownResult = (s: string): string => {
+  if (s.length <= TASK_SHOWN) return s;
+  const note = `\n… [${s.length} characters; the middle not shown here] …\n`, room = TASK_SHOWN - note.length, tail = Math.floor(room / 3);
+  return `${s.slice(0, room - tail)}${note}${s.slice(s.length - tail)}`;
+};
+/** The card at a task turn's end (state working): the whole result (shownResult), Hold back until exp; its text for an older app.
+ *  secs null: a result longer than the card goes only once the operator allows it (an approval card follows). */
+export function holdCard(T: TaskLib, r: TaskRec, result: string, code: string, exp: number, secs: number | null): Content {
   const first = firstLine(result);
-  return { ...cardOf(T, { ...r, result: first }, '', { code, exp }), text: `task ${r.id.slice(0, 8)} from ${r.name} "${r.title}": done; its result goes to ${r.name} in ${secs} s unless you send hold ${code}${first ? `: ${first}` : ''}` };
+  return { ...cardOf(T, { ...r, result: shownResult(result) }, '', { code, exp }), text: `task ${r.id.slice(0, 8)} from ${r.name} "${r.title}": done; its result ${secs === null ? `(${result.length} characters) goes to ${r.name} once you allow it, or send hold ${code}` : `goes to ${r.name} in ${secs} s unless you send hold ${code}`}${first ? `: ${first}` : ''}` };
 }
 /** `hold CODE` (any case) → the code; anything else → null. */
 export function holdOf(text: string): string | null {

@@ -178,6 +178,8 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
         },
         // Open: a file received (kept by the app: its doc; one of before in Downloads: its URI) or one I sent (its doc).
         pick: (o) => big.pick(o), photo: (o) => big.photo(o), open: (saved, name) => big.open(docOfSaved(saved) ?? saved, name),
+        // A picture picked or taken, decoded by the shell (the Me screen's picture: HEIC too, upright, small).
+        ...(big.picture && { picture: (doc, o) => big.picture(doc, o) }),
         // A doc let go (the compose screen's Cancel, a sent file's transfer or chat removed): a file kept here deleted.
         ...(big.forget && { discard: (doc) => big.forget(doc) }),
         // The chat's own copy of a file sent or received (its doc), read whole by range (GET /api/files/data: Save to gallery,

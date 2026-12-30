@@ -18,6 +18,7 @@
  * 'home': it runs them on its session and answers); beside a page, they refuse.
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { bundleOf, load } from './sigelo-agent.ts';
 import { signer } from './sigelo-agent-keys.ts';
 import { actingFile, askWatcher, contactLib, contactModule, debug, holderFor, kick, lockHolder, noIdentity, safeJson, safeText, unreadable, type Batch, type Domains } from './sigelo-agent-contact.ts';
@@ -26,7 +27,7 @@ interface Member { did: string; name: string; role: string; me: boolean; contact
 export interface GroupSummary { gid: string; name: string; status: string; ver: number; brake: number | 'off'; creator: string; creator_name: string | null; mine: boolean; foreign: boolean; run: number; members: Member[] }
 interface Copy { to: string; name?: string; status: string; check?: string; detail?: string }
 interface Sent { copies: Copy[]; offline?: string }
-export interface Notice { type: 'group'; why: 'invited' | 'stranger' | 'creator_left'; gid: string; name: string; creator: string; creator_name?: string; members?: number; added?: { did: string; name: string; role: string }[];
+export interface Notice { type: 'group'; why: 'invited' | 'stranger' | 'creator_left'; gid: string; name: string; creator: string; creator_name?: string; next?: string; members?: number; added?: { did: string; name: string; role: string }[];
   v?: 2; home?: string; moved_from?: string }
 export interface GroupOut extends Sent { notices: Notice[]; joined: { gid: string; name: string; creator_name: string; home?: string }[]; removed: { gid: string; name: string; member?: string; left?: boolean }[];
   moved?: { gid: string; name: string; to: string; home: string; creator_name: string }[];
@@ -34,10 +35,16 @@ export interface GroupOut extends Sent { notices: Notice[]; joined: { gid: strin
 type O = { carrier: unknown; file: string; local?: boolean };
 /** A group message as inbox (and watch's hook) gets it (apps/contact/group.mjs onMessage). */
 export interface GroupItem { label: string; group: { gid: string; name: string }; mid: string; re?: string; from: string; current_did: string; name: string; role: string; tier: string; operator: boolean;
-  note?: string; contact: boolean; content: string; mentions?: string[]; mentioned: boolean; foreign: boolean; via?: string; iat: number; received: number }
+  note?: string; contact: boolean; content: string; mentions?: string[]; mentioned: boolean; foreign: boolean; via?: string; iat: number; received: number;
+  /** The member's signature over the post, checked before it was filed: by its DID then (group.mjs onMessage). */
+  signed?: { by: string; ok: boolean } }
 /** A home group's inbox item (apps/contact/group2.mjs itemOf; GROUPS-REFERENCE.md "Home groups", Inbox). */
 export interface HomeItem { label: string; group: { gid: string; name: string }; mid: string; seq: number; typ: string; re?: string; from: string; current_did: string; name: string; role: string; kind: string;
-  operator: boolean; note?: string; content: string; edited?: boolean; poll?: unknown; mentions?: string[]; mentioned: boolean; home: string; iat: number; received: number }
+  operator: boolean; note?: string; content: string; edited?: boolean; poll?: unknown; mentions?: string[]; mentioned: boolean; home: string; iat: number; received: number;
+  /** The author's signature over what the item shows, checked before the row was applied (group2.mjs itemOf): by its DID then. */
+  signed?: { by: string; ok: boolean };
+  /** A file's message: what it carries; path where a host's watcher saved its bytes (null: not on this device), never the sender's name for it. */
+  file?: { name: string; type: string; size: number; sha256: string; path?: string | null } }
 export interface GroupLib {
   groupsPath(identityFile: string): string;
   list(o: O): GroupSummary[];
@@ -72,6 +79,10 @@ Home groups (one home relay; anyone joins by link, no pairing):
   group events <group> [--since 7d|<date>] [--limit 100] [--json]   the event history, one line each, newest first
                                            (the owner, admins: all; moderators: kicks, bans, deletes, pins)
   group send <group> <text|-> [--re <mid>] [--mention a,b]      group show <group>   the chat
+  group send <group> --file <path> [--caption <text>] [--keep-metadata] [--direct on|off]   a file from your work
+                          folder (as send-file: secrets refused, its metadata removed unless kept); past 8 MiB
+                          to each member you are paired with as a transfer (--direct: as transfer send), one
+                          message in the group naming it; sigelo-agent watch moves the bytes
   group react <group> <mid> <emoji> [--off] | edit <group> <mid> <text> | delete <group> <mid> | pin <group> <mid> [--off]
   group poll <group> <question> <option>... [--multi] | vote <group> <mid> <n>... | poll-end <group> <mid>
   group kick <group> <member> [--bar] | unbar <group> <member> | role <group> <member> admin|moderator|member
@@ -99,7 +110,7 @@ const SUBS: Record<string, { flags: string[]; args: [number, number] }> = {
   list: { flags: [], args: [0, 0] }, create: { flags: ['--human', '--brake', '--home', '--name'], args: [1, Infinity] }, add: { flags: ['--human'], args: [2, Infinity] },
   move: { flags: ['--home'], args: [1, 1] },
   remove: { flags: [], args: [2, Infinity] }, rename: { flags: [], args: [2, 2] }, brake: { flags: [], args: [2, 2] }, join: { flags: ['--home', '--name', '--human', '--code'], args: [1, 1] },
-  leave: { flags: [], args: [1, 1] }, send: { flags: ['--re', '--mention'], args: [2, Infinity] },
+  leave: { flags: [], args: [1, 1] }, send: { flags: ['--re', '--mention', '--file', '--caption', '--keep-metadata', '--direct'], args: [1, Infinity] },
   // home groups
   link: { flags: ['--ttl', '--cap', '--approve'], args: [1, 1] }, unlink: { flags: [], args: [2, 2] }, sync: { flags: [], args: [0, 1] }, show: { flags: [], args: [1, 1] },
   requests: { flags: [], args: [1, 1] }, events: { flags: ['--since', '--limit', '--json'], args: [1, 1] }, approve: { flags: [], args: [2, 2] }, refuse: { flags: [], args: [2, 2] },
@@ -111,7 +122,7 @@ const SUBS: Record<string, { flags: string[]; args: [number, number] }> = {
   // supergroups
   name: { flags: ['--private', '--listed', '--ttl', '--cap', '--approve'], args: [2, 2] }, card: { flags: [], args: [1, 1] }, listed: { flags: ['--after'], args: [1, 1] },
 };
-const VALUED = ['--human', '--brake', '--re', '--mention', '--identity', '--home', '--name', '--ttl', '--cap', '--approve', '--reason', '--rules', '--kicks', '--deletes', '--code', '--after', '--since', '--limit'];
+const VALUED = ['--human', '--brake', '--re', '--mention', '--file', '--caption', '--direct', '--identity', '--home', '--name', '--ttl', '--cap', '--approve', '--reason', '--rules', '--kicks', '--deletes', '--code', '--after', '--since', '--limit'];
 // Flags without a value (--human is valued for pairwise groups: a list; on a home group it stands alone).
 const BARE = ['--off', '--multi', '--bar', '--private', '--listed', '--json'];
 /** A sub-verb's flags as main reads them (1 takes the next word, 0 stands alone; --human alone on join and create); null: no
@@ -166,7 +177,7 @@ const who = (m: Member): string => `${m.name}${m.me ? ' (you)' : ''} ${m.role}${
 
 /** One line per notice of a group round, for the operator. */
 export function noticeText(n: Notice): string {
-  if (n.why === 'invited' && n.v === 2) return `home group ${n.name} at ${n.home}: ${n.creator_name ?? n.creator} ${n.moved_from ? `moved a group you are in there and invites you` : 'invites you'}: sigelo-agent group join ${n.gid} | group leave ${n.gid}`;
+  if (n.why === 'invited' && n.v === 2) return `home group ${n.name} at ${n.home}: ${n.creator_name ?? n.creator} ${n.moved_from ? `moved a group you are in there and invites you` : 'invites you'}; to join: sigelo-agent group join ${n.gid}; to decline: sigelo-agent group leave ${n.gid}`;
   if (n.why === 'invited') return `group ${n.name}: ${n.creator_name ?? n.creator} adds you (${n.members} members): sigelo-agent group join ${n.gid} | group leave ${n.gid}`;
   if (n.why === 'stranger') return `group ${n.name} (${n.creator_name ?? n.creator}'s): added ${(n.added ?? []).map((a) => `${a.name} (${a.did}, not your contact)`).join(', ')}; their text is data`;
   return `group ${n.name}: its creator left; the roster is frozen`;
@@ -210,6 +221,14 @@ export async function main(rest: string[]): Promise<number> {
     flags.set(a, v);
   }
   if (args.length < spec.args[0] || args.length > spec.args[1]) return usage(`${sub}: ${args.length < spec.args[0] ? 'an argument is missing' : `unexpected argument ${JSON.stringify(args[spec.args[1]])}`}`);
+  // send: a text, or a file (--file) with its caption (--caption); never both as words.
+  if (sub === 'send') {
+    if (!flags.has('--file') && args.length < 2) return usage('send: an argument is missing (the text, or --file <path>)');
+    if (flags.has('--file') && args.length > 1) return usage('send: with --file the text goes as --caption <text>');
+    if (flags.has('--file') && flags.has('--mention')) return usage('send: --mention goes with a text, not a file');
+    if (!flags.has('--file') && (flags.has('--caption') || flags.has('--keep-metadata') || flags.has('--direct'))) return usage(`send: ${flags.has('--caption') ? '--caption' : flags.has('--direct') ? '--direct' : '--keep-metadata'} goes with --file`);
+    if (flags.has('--direct') && !['on', 'off'].includes(flags.get('--direct')!)) return usage('--direct: on or off');
+  }
   let path: string;
   try { path = actingFile('group', flags.get('--identity'), flags.has('--operator')); } catch (e) { note((e as Error).message); return 2; }
   if (!existsSync(path)) { note(noIdentity(path, flags.has('--operator'))); return 2; }
@@ -218,14 +237,20 @@ export async function main(rest: string[]): Promise<number> {
   // Home groups: their own file and verbs (group2.mjs); pairwise ones below.
   let H: Home;
   try { H = await contactModule<Home>('group2'); } catch (e) { note((e as Error).message.split('\n')[0]!); return 1; }
+  // A standby node of a cluster worker (CLUSTER.md, GROUPS.md "On a standby node"): its home groups read from the seat's mirror
+  // here, a post through the seat; every other verb is the seat's, refused here naming it.
+  const sbr = await standbyMain(sub, args, flags, path, lib, H);
+  if (sbr !== null) return sbr;
   const homeFile = H['groups2Path']!(path) as string;
   const homeGroup = (g: string | undefined): boolean => g !== undefined && Boolean(H['has']!({ carrier: null, file: homeFile, group: g }));
   // An invitation over a pairing waiting in the home groups file (by gid or name): join takes it, leave declines it.
-  const invited = (g: string): boolean => Object.entries(H['local']!({ carrier: null, file: homeFile }) as Record<string, { name: string; status: string }>).some(([gid, x]) => x.status === 'invited' && (gid === g || x.name === g));
+  const inHome = (g: string, status: string): boolean => Object.entries(H['local']!({ carrier: null, file: homeFile }) as Record<string, { name: string; status: string }>).some(([gid, x]) => x.status === status && (gid === g || x.name === g));
+  const invited = (g: string): boolean => inHome(g, 'invited');
   // Every new group is a home group (step 8: sigelo-group/1 creation retired); a group of contacts made before is moved (move).
-  const home = HOME_ONLY.includes(sub) || sub === 'create' || (sub === 'join' && (isHomeInvite(args[0]!) || invited(args[0]!))) || (['send', 'leave', 'add'].includes(sub) && homeGroup(args[0]));
+  const home = HOME_ONLY.includes(sub) || sub === 'create' || (sub === 'join' && (isHomeInvite(args[0]!) || invited(args[0]!) || inHome(args[0]!, 'member'))) || (['send', 'leave', 'add'].includes(sub) && homeGroup(args[0]));
   if (sub === 'add' && home && flags.has('--human')) return usage('add: --human is for a group of contacts (a home group\'s joiner says what it is)');
   if (home) return homeMain(sub, args, flags, path, lib, H, homeFile);
+  if (sub === 'send' && flags.has('--file')) { note(`group send --file: ${args[0]} is a group of contacts; a file goes to a home group (group move ${args[0]} makes it one)`); return 1; }
   // The verbs that send log in, unless a watcher holds the session: then they queue for it.
   let w: { pid: number; kind: 'ui' | 'watch' } | null = null;
   if (!['list', 'join'].includes(sub)) {
@@ -250,10 +275,13 @@ export async function main(rest: string[]): Promise<number> {
     switch (sub) {
       case 'list': {
         const r = G.list(o);
-        let hg: { name: string; gid: string; home: string; status: string; role: string | null; members: unknown[] }[] = [];
+        let hg: { name: string; gid: string; home: string; status: string; role: string | null; members: unknown[]; invited?: { name: string; next: string }; invitation?: string }[] = [];
         try { hg = H['list']!({ carrier: c, file: homeFile }) as typeof hg; } catch (e) { note((e as Error).message); }
         out([...r, ...hg]);
-        for (const g of hg) note(`${g.name} (${g.gid.slice(0, 8)}…, home group at ${g.home}, ${g.status}${g.role ? `, ${g.role}` : ''}): ${g.members.length} members`);
+        for (const g of hg) {
+          if (g.status === 'invited' && g.invited) { note(`${g.name} (${g.gid.slice(0, 8)}…, home group at ${g.home}): invitation from ${g.invited.name}, ${g.invited.next}`); continue; }
+          note(`${g.name} (${g.gid.slice(0, 8)}…, home group at ${g.home}, ${g.status}${g.invitation ? ` (invitation ${g.invitation})` : ''}${g.role ? `, ${g.role}` : ''}): ${g.members.length} members`);
+        }
         for (const g of r) note(`${g.name} (${g.gid.slice(0, 8)}…, ${g.status}${g.mine ? ', yours' : `, ${g.creator_name ?? g.creator}'s`}${g.foreign ? ', foreign' : ''}, brake ${g.brake}): ${g.members.map(who).join('; ')}`);
         if (r.length === 0 && hg.length === 0) note('group list: none (group create <name>)');
         return 0;
@@ -304,12 +332,88 @@ export async function main(rest: string[]): Promise<number> {
   }
 }
 
+/** On a standby node of a cluster worker: list, show (from the seat's mirror here), send (through the seat); the rest refused,
+ *  naming the seat and the command to run there. null: this is no standby (or the seat came here meanwhile): as everywhere. */
+async function standbyMain(sub: string, args: string[], flags: Map<string, string>, path: string, lib: { Carrier: new (o: object) => unknown; pathsFor(p: string): object; optionsFromEnv(): object }, H: Home): Promise<number | null> {
+  const DV = await import('./sigelo-agent-device.ts');
+  if (!DV.clusterOf(path) && !DV.listOf(path)?.cluster) return null;
+  const sb = DV.standbyHere(path);
+  if (!sb) return null;
+  try {
+    if (sub === 'list' || sub === 'show') {
+      const r = await DV.standbyGroupsRead(path, sub === 'show' ? args[0] : undefined);
+      if (!r) return null;
+      const fresh = r.watcher ? `this node's watcher takes the seat's mirror as it comes` : `as last taken: device sync --identity ${r.device} takes newer`;
+      if (sub === 'list') {
+        out({ standby: true, seat: r.seat, groups: r.groups });
+        for (const g of r.groups!) note(`${g.name} (${g.gid.slice(0, 8)}…, ${g.kind === 2 ? `home group${g.home ? ` at ${g.home}` : ''}` : 'a group of contacts'}): ${g.members.length} members, ${g.messages} message(s) here`);
+        note(r.groups!.length ? `a standby node: the groups as ${r.seat} (the seat) names them; ${fresh}` : `a standby node: no groups from ${r.seat} (the seat) yet; ${fresh}`);
+      } else {
+        out({ standby: true, seat: r.seat, group: r.group, messages: r.messages });
+        note(`${r.group!.name}: ${r.messages!.length} message(s), the seat's mirror (${r.seat}); ${fresh}`);
+      }
+      return 0;
+    }
+    if (sub === 'send') {
+      let file: { name: string; type: string; bytes: Uint8Array } | undefined;
+      if (flags.has('--file')) {
+        const keep = flags.has('--keep-metadata') || (await contactModule<{ settings(o: { identity: string }): { keep_metadata?: boolean } }>('transfer-node')).settings({ identity: path }).keep_metadata === true;
+        const c = new lib.Carrier({ identity: () => { throw new Error('a standby node does not log in as the worker'); }, ...lib.pathsFor(path), ...lib.optionsFromEnv() });
+        const f = await (c as { prepareFile(p: string, o: object): Promise<{ bytes: Uint8Array; name: string; meta: { state: string; found: string[]; partial: boolean } | null }> }).prepareFile(resolve(flags.get('--file')!), { keepMetadata: keep, keepHow: '--keep-metadata' });
+        if (f.meta?.state === 'found') note(`metadata removed from ${f.name}: ${f.meta.found.join(', ')}`);
+        file = { name: f.name, type: H['fileType']!(f.name) as string, bytes: f.bytes };
+      }
+      const text = file ? flags.get('--caption') : args[1] === '-' && args.length === 2 ? readFileSync(0, 'utf8').replace(/\r?\n$/, '') : args.slice(1).join(' ');
+      if (!file && (text ?? '').trim() === '') throw Object.assign(new Error('send: the text is empty'), { usage: true });
+      return await DV.standbyGroupOut(path, { group: args[0]!, ...(text !== undefined && { text }), ...(flags.has('--re') && { re: flags.get('--re')! }), ...(!file && { mentions: list(flags.get('--mention')) }), ...(file && { file }) });
+    }
+  } catch (e) {
+    note(e instanceof Error ? e.message : String(e));
+    debug(e, { identity: path });
+    return (e as { usage?: boolean } | null)?.usage === true ? 2 : 1;
+  }
+  const again = ['group', sub, ...args.map((a) => (/^[\w@.:/-]+$/.test(a) ? a : JSON.stringify(a))), ...[...flags].filter(([k]) => k !== '--identity' && k !== '--operator').flatMap(([k, v]) => (v === '' ? [k] : [k, /^[\w@.:/-]+$/.test(v) ? v : JSON.stringify(v)]))].join(' ');
+  note(`seat_elsewhere: group ${sub}: this node is a standby of the worker; the seat is with ${sb.seat} (epoch ${sb.epoch}). Here group send, show and list go through the seat; ${sub} runs at the seat only: on ${sb.seat}, sigelo-agent ${again} --identity <the worker's file there>`);
+  return 1;
+}
 /** Invites over pairings refused or still queued, said; 1 when one was refused. */
 function copiesNote(r: Record<string, unknown>): number {
   const copies = (r['copies'] ?? []) as Copy[], bad = copies.filter((x) => x.status === 'refused');
   for (const x of bad) note(`group invite: to ${x.name ?? x.to}: refused, ${x.check}: ${x.detail ?? ''}`);
   if (r['offline'] !== undefined) note(`group invite: offline, queued: ${String(r['offline'])}`);
   return bad.length > 0 ? 1 : 0;
+}
+interface BigLib {
+  prepare(o: object): Promise<{ name: string; size: number; whole: string; hashes: Uint8Array; meta?: { state: string; found: string[]; partial: boolean } }>;
+  fanOut(o: object): Promise<{ sent: { did: string; name: string; id: string }[]; unpaired: { did: string; name: string }[]; failed: { did: string; name: string; check: string; detail: string }[] }>;
+}
+/**
+ * group send --file past the log's 8 MiB (UI-API.md "In the chat"): read in place by transfer send's rules (the work
+ * folder, secrets, this identity's files; metadata removed unless kept), offered to each member paired with as a transfer of
+ * its own (the direct switch as transfer send asks it: --direct, else direct_ask), then one message in the group naming it
+ * (sendDirect). Members not paired with get nothing, said; none reached: nothing posted, exit 1. A watcher moves the bytes.
+ */
+async function bigToGroup(x: { c: unknown; path: string; o: Record<string, unknown>; g: string; at: string; keep: boolean; caption: string | undefined; run: (n: string, a: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  H: Home; watcher: { pid: number } | null; direct: string | undefined; re: string | undefined }): Promise<number> {
+  const X = await contactModule<BigLib>('transfer-node'), { createHash } = await import('node:crypto');
+  const show = x.H['show']!({ ...x.o, group: x.g }) as { group: { gid: string; name: string; members: { did: string; name: string; me: boolean }[] } };
+  const f = await X.prepare({ carrier: x.c, identity: x.path, path: x.at, keepMetadata: x.keep, keepHow: '--keep-metadata' });
+  let fan;
+  try {
+    fan = await X.fanOut({ carrier: x.c, identity: x.path, f, group: show.group.gid, local: x.watcher !== null, ...(x.direct !== undefined && { direct: x.direct === 'on' }),
+      members: show.group.members.filter((m) => !m.me).map((m) => ({ did: m.did, name: m.name, contact: true })) });
+  } catch (e) { if ((e as { check?: string }).check === 'direct_ask') (e as Error).message += ': pass --direct on or --direct off'; throw e; }
+  const why = [...fan.unpaired.map((m) => `${m.name} (not your contact)`), ...fan.failed.map((m) => `${m.name} (${m.check}: ${m.detail})`)];
+  if (!fan.sent.length) { note(`group send --file: ${f.name} is past 8 MiB, so it goes to each member you are paired with; ${why.length ? `none could get it: ${why.join(', ')}` : 'no other member'}; nothing posted`); return 1; }
+  const r = await x.run('sendDirect', { group: x.g, name: f.name, type: x.H['fileType']!(f.name), size: f.size, sha256: f.whole, id: fan.sent[0]!.id, list: createHash('sha256').update(f.hashes).digest('hex'),
+    ...(x.caption !== undefined && x.caption.trim() !== '' && { text: x.caption }), ...(x.re !== undefined && { re: x.re }) });
+  out({ ...r, name: f.name, size: f.size, direct: true, sent: fan.sent, unpaired: fan.unpaired, failed: fan.failed, ...(f.meta && { metadata: f.meta }) });
+  if (f.meta?.state === 'found') note(`metadata removed from ${f.name}: ${f.meta.found.join(', ')}`);
+  if (f.meta?.partial) note(`metadata: part of ${f.name}'s could not be removed (inside a compressed part of the file); it went cleaned as far as it could be`);
+  note(`📎 ${f.name} (${f.size} bytes) is past 8 MiB: offered to ${fan.sent.map((m) => m.name).join(', ')} as a transfer each, one message in ${show.group.name} names it${why.length ? `; not to ${why.join(', ')}` : ''}`);
+  if (x.watcher) kick(x.path);
+  note(x.watcher ? `the bytes move through sigelo-agent watch (pid ${x.watcher.pid}) once each says yes: transfer list shows how far` : 'the bytes move once each says yes while sigelo-agent watch runs on this identity: transfer list shows how far');
+  return fan.failed.length ? 1 : 0;
 }
 /** How long a verb asked of the watcher may wait for its answer (a join's first login at a home: a proof of work). */
 export const HOME_ASK_MS = 330_000;
@@ -362,6 +466,7 @@ async function homeMain(sub: string, args: string[], flags: Map<string, string>,
       case 'join': {
         const r = await run('join', { code: g, kind, ...(flags.has('--home') && { home: flags.get('--home') }), ...(flags.has('--name') && { name: flags.get('--name') }), ...(flags.has('--code') && { with: flags.get('--code') }) });
         out(r);
+        if (r['status'] === 'member') { note(`home group ${String(r['name'])}: already a member${r['address'] ? ` (${String(r['address'])})` : ''}; nothing to do`); return 0; }
         if (r['supergroup']) note(`supergroup ${r['supergroup']}: its card checked (the relay operator's slot, the owner's signature)`);
         note(`home group ${(r['group'] as { name: string }).name}: asked to join (owner's four words: ${r['words']}); ${r['approve'] === 'auto' ? 'an admin\'s app lets you in at its next sync' : 'an admin approves it'}; group sync shows when you are in`);
         return 0;
@@ -378,7 +483,7 @@ async function homeMain(sub: string, args: string[], flags: Map<string, string>,
       case 'card': {
         const r = await run('card', { address: g });
         out(r);
-        note(`${r['address']}: ${r['public'] ? `public, ${r['approve'] === 'auto' ? 'joins at once' : 'an admin approves'}` : 'private: join with a code from an admin (--code)'}; owner's four words: ${r['words']}; operator ${r['pinned'] ? '(the relay registry\'s)' : '(NOT in the relay registry: compare its four words)'}: ${r['operator_words']}`);
+        note(`${r['address']}: ${r['public'] ? `public, ${r['approve'] === 'auto' ? 'joins at once' : 'an admin approves'}` : 'private: join with a code from an admin (--code)'}; owner's four words: ${r['words']}; operator ${r['pinned'] ? '(the relay registry\'s)' : r['registry_error'] ? `(the relay registry could not be read, ${String(r['registry_error'])}: compare its four words)` : '(NOT in the relay registry: compare its four words)'}: ${r['operator_words']}`);
         return 0;
       }
       case 'listed': out(await run('listed', { relay: g, ...(flags.has('--after') && { after: flags.get('--after') }) })); return 0;
@@ -402,6 +507,24 @@ async function homeMain(sub: string, args: string[], flags: Map<string, string>,
       case 'requests': { const r = await run('requests', { group: g }) as unknown as { id: string; kind: string; name: string; words?: string }[]; out(r); for (const x of r) note(`${x.id}: ${x.kind} ${x.name}${x.words ? ` (${x.words})` : ''}: group approve ${g} ${x.id} | refuse ${g} ${x.id}`); return 0; }
       case 'approve': case 'refuse': out(await run(sub, { group: g, id: args[1] })); return 0;
       case 'send': {
+        if (flags.has('--file')) {
+          // As a file to a contact (send-file): read here, by the work-folder and secret rules, at most 8 MiB (the group's log),
+          // its metadata removed unless kept; then posted (beside a watcher, its bytes handed to it).
+          const keep = flags.has('--keep-metadata') || (await contactModule<{ settings(o: { identity: string }): { keep_metadata?: boolean } }>('transfer-node')).settings({ identity: path }).keep_metadata === true;
+          const at = resolve(flags.get('--file')!), caption = flags.get('--caption');
+          const f = await (c as { prepareFile(p: string, o: object): Promise<{ bytes: Uint8Array; name: string; meta: { state: string; found: string[]; partial: boolean } | null }> })
+            .prepareFile(at, { keepMetadata: keep, keepHow: '--keep-metadata' })
+            .catch((e: Error & { check?: string }) => { if (e.check === 'file_too_large') return null; throw e; });
+          // Past the log's 8 MiB: to each member paired with (bigToGroup), one message naming it.
+          if (f === null) return await bigToGroup({ c, path, o, g, at, keep, caption, run, H, watcher: w, direct: flags.get('--direct'), re: flags.get('--re') });
+          const r = await run('sendFileData', { group: g, name: f.name, type: H['fileType']!(f.name), data: Buffer.from(f.bytes).toString('base64url'),
+            ...(caption !== undefined && caption.trim() !== '' && { text: caption }), ...(flags.has('--re') && { re: flags.get('--re') }) });
+          out({ ...r, name: f.name, size: f.bytes.length, ...(f.meta && { metadata: f.meta }) });
+          if (f.meta?.state === 'found') note(`metadata removed from ${f.name}: ${f.meta.found.join(', ')}`);
+          if (f.meta?.partial) note(`metadata: part of ${f.name}'s could not be removed (inside a compressed part of the file); it went cleaned as far as it could be`);
+          note(`📎 ${f.name} (${f.bytes.length} bytes) posted in the group`);
+          return 0;
+        }
         const text = args[1] === '-' && args.length === 2 ? readFileSync(0, 'utf8').replace(/\r?\n$/, '') : args.slice(1).join(' ');
         out(await run('send', { group: g, text, ...(flags.has('--re') && { re: flags.get('--re') }), mentions: list(flags.get('--mention')) }));
         return 0;
@@ -418,9 +541,14 @@ async function homeMain(sub: string, args: string[], flags: Map<string, string>,
         return 0;
       }
       case 'poll-end': out(await run('pollEnd', { group: g, re: args[1] })); return 0;
-      case 'kick': out(await run('kick', { group: g, member: args[1], bar: flags.has('--bar'), ...(flags.has('--reason') && { reason: flags.get('--reason') }) })); return 0;
+      case 'kick': case 'role': {
+        const r = sub === 'kick' ? await run('kick', { group: g, member: args[1], bar: flags.has('--bar'), ...(flags.has('--reason') && { reason: flags.get('--reason') }) }) : await run('role', { group: g, member: args[1], role: args[2] });
+        out(r);
+        // The group key not renewed yet: the member out still reads until it is (the next sync tries again).
+        if (r['renewal'] === 'pending') note(`${sub}: the group key is not renewed yet (${String(r['detail'] ?? '')}); the next group sync tries again, and until then ${args[1]} still reads the group`);
+        return 0;
+      }
       case 'unbar': out(await run('unbar', { group: g, member: args[1] })); return 0;
-      case 'role': out(await run('role', { group: g, member: args[1], role: args[2] })); return 0;
       case 'set': out(await run('set', { group: g, key: args[1], value: args.slice(2).join(' ') })); return 0;
       case 'history': out(await run('historyAsk', { group: g })); note('history: asked; an admin answers it (policy "request")'); return 0;
       case 'handover': out(await run('handover', { group: g, member: args[1] })); return 0;

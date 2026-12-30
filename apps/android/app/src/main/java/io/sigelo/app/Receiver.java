@@ -7,9 +7,11 @@ import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import android.webkit.ConsoleMessage;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -212,6 +214,13 @@ final class Receiver {
         SigeloBridge b = new SigeloBridge(app, w);
         w.addJavascriptInterface(b.shell(), "SigeloShell");
         w.setWebViewClient(new Client());
+        // Its console never in logcat (the WebView copies every line there unless a client handles it).
+        w.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                return true;
+            }
+        });
         view = w;
         page = b;
         w.loadUrl(MainActivity.START + "?receiver=1");

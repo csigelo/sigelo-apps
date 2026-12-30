@@ -9,8 +9,9 @@
  *   key_agent_timeout      no reply within 60 s (a touch not given)
  *   <the agent's code>     a refusal (policy_typ, policy_did, policy_rotation, key_unknown, …)
  */
+import { lstatSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { posix } from 'node:path';
+import { dirname, posix } from 'node:path';
 import { MessageChannel, type MessagePort, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { parseBytes, SigeloError } from 'sigelo';
 
@@ -25,6 +26,24 @@ export function socketPath(env: Env = process.env, platform: string = process.pl
   // A POSIX socket path, joined the POSIX way even when asked from Windows (install-unit's text).
   if (platform === 'darwin') return posix.join(env['TMPDIR'] || tmpdir(), 'sigelo', 'agent.sock');
   return env['XDG_RUNTIME_DIR'] ? posix.join(env['XDG_RUNTIME_DIR'], 'sigelo', 'agent.sock') : posix.join(tmpdir(), `sigelo-${userInfo().uid}`, 'agent.sock');
+}
+
+/**
+ * Before anything is written to it: the socket and its directory are this user's, the directory a real one closed to
+ * group and world (as the agent makes it: apps/keyagent/store.mjs privateDir), the socket a socket. Else
+ * key_agent_unsafe: another user who made /tmp/sigelo-<uid>/ first (no XDG_RUNTIME_DIR: su, cron, some SSH setups)
+ * gets neither a seed nor a body to sign. Nothing there yet: key_agent_unavailable. Windows (a named pipe): not checked.
+ */
+export function checkSocket(path: string, platform: string = process.platform, uid: number | undefined = process.getuid?.()): void {
+  if (platform === 'win32' || uid === undefined) return;
+  let st;
+  try { st = lstatSync(path); } catch (e) { return fail('key_agent_unavailable', `nothing at ${path} (${(e as { code?: string }).code ?? 'unreadable'}); start it with sigelo-key-agent start`); }
+  const dir = dirname(path), ds = lstatSync(dir);
+  if (!st.isSocket()) fail('key_agent_unavailable', `${path} is not a socket (a dead agent's leftover?): nothing sent; start it with sigelo-key-agent start`);
+  if (st.uid !== uid) fail('key_agent_unsafe', `${path} belongs to uid ${st.uid}, not yours (${uid}): nothing sent`);
+  if (!ds.isDirectory()) fail('key_agent_unsafe', `${dir} is not a directory (a symlink?): nothing sent`);
+  if (ds.uid !== uid) fail('key_agent_unsafe', `${dir} belongs to uid ${ds.uid}, not yours (${uid}): nothing sent`);
+  if (ds.mode & 0o077) fail('key_agent_unsafe', `${dir} is mode ${(ds.mode & 0o777).toString(8)}, open to group or world (the agent makes it 0700): nothing sent`);
 }
 
 // One request per message: connect (2 s), write the line, read to the first newline (60 s). The
@@ -50,7 +69,9 @@ function channel(): { port: MessagePort; flag: Int32Array } {
 
 /** One request of §4.2 (`{ op: "sign", did, body }`, …) and its reply; a refusal throws by its code. */
 export function request(req: Record<string, unknown>, env: Env = process.env): Record<string, unknown> {
-  const path = socketPath(env), c = channel(), id = ++seq, until = Date.now() + REPLY_MS + CONNECT_MS + 1000;
+  const path = socketPath(env);
+  checkSocket(path);
+  const c = channel(), id = ++seq, until = Date.now() + REPLY_MS + CONNECT_MS + 1000;
   type Msg = { id: number; code?: string; detail?: string; bytes?: Uint8Array };
   let m: Msg | undefined;
   Atomics.store(c.flag, 0, 0);

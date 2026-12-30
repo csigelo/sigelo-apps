@@ -29,7 +29,7 @@ import { relayPolicy } from '../allowance.mjs';
 import { mailboxes } from '../mailbox.mjs';
 import { KEEP as PRESENCE_KEEP, MARKER_BYTES, MARKERS, PER_ACCOUNT, PER_NETWORK, PRESENCE_WILL, presence as presenceMarkers } from '../presence.mjs';
 import { solve } from '../pow.mjs';
-import { LOOKUPS_ALL, PARK_SKEW, PARK_TTL, parking } from '../park.mjs';
+import { COMPLETE_TTL, LOOKUPS_ALL, PARK_SKEW, PARK_TTL, inviteAnswerTopic, parking } from '../park.mjs';
 import { CREATED, bundleOf, clientId, identity, password, recovered, rotated, seed, selfSigned } from './fixtures.mjs';
 
 let n = 0, failed = 0;
@@ -937,6 +937,15 @@ const X = topic('i'), Y = topic('i');
   now = zEnd;
   const s = relay.sweep();
   ok(s0.invites + s.invites >= 1 && rows('SELECT * FROM claims WHERE topic = ?', Z).length === 0, `and goes then (${s0.invites + s.invites} invites swept)`);
+  // Alice is still connected and subscribed to Z when another identity claims it anew: what is
+  // written to Z now is the new holder's, never forwarded to her old subscription (R-3).
+  const h2 = (await login(hana)).client;
+  ok(await subscribe(h2, Z) === 1, 'another identity claims the swept invite topic while its former reader is connected');
+  await publish(b, Z, payload(200));
+  ok(await until(() => messages(h2, Z).length === 1), 'the new holder gets what is written to it');
+  await sleep(200);
+  ok(messages(a, Z).length === 0, 'its former reader, still subscribed, gets nothing of it');
+  await end(h2);
 }
 
 // ================================================================ a reader that stops reading holds up no one else
@@ -1105,6 +1114,23 @@ const getStats = async (r = relay) => { const res = await fetch(`${base(r)}/stat
   const o2 = await opView(), p2 = (await getStats(S2)).text;
   ok(o2.active_identities_7d === 1 && o2.active_identities_30d === 2, `GET /stats operator view six days on: alice (seen six days ago) in the 7 days, bob (seven) only in the 30 (${o2.active_identities_7d}, ${o2.active_identities_30d})`);
   ok(!OPERATOR_KEYS.some((k) => p2.includes(k)) && statsShape(JSON.parse(p2)).length === 0, 'GET /stats with X-Real-IP (as nginx forwards every request): no active_identities or groups key, the public shape exactly');
+  // A backslash in the path (auth.mjs badPath, R1): nginx lets /park/..\stats into its /park/
+  // location, Node's URL reads it as /stats. Sent by hand (fetch would rewrite it): 400, no counts;
+  // the WebSocket upgrade at /park/..\mqtt neither. A backslash in the query is not the path.
+  const rawHttp = (path, extra = 'Connection: close\r\n') => new Promise((resolve) => {
+    let got = '';
+    const sock = tcpConnect(S2.ports.http, '127.0.0.1', () => sock.write(`GET ${path} HTTP/1.1\r\nHost: relay\r\nX-Real-IP: 192.0.2.7\r\n${extra}\r\n`));
+    sock.setEncoding('latin1').on('data', (d) => { got += d; }).on('close', () => resolve(got)).on('error', () => resolve(got));
+  });
+  const bs = [];
+  for (const path of ['/park/..\\stats', '/gifs/..\\stats', '/park/..%5cstats', '/park/..%5Cstats', '/group/..\\..\\stats', '\\stats']) {
+    const got = await rawHttp(path);
+    if (!/^HTTP\/1\.1 400 /.test(got) || /identities|logins_today/.test(got)) bs.push(`${path}: ${got.split('\r\n')[0]}`);
+  }
+  ok(bs.length === 0, `a backslash in the path, raw or %5c, is 400 and never the counts${bs.length ? ` (${bs.join('; ')})` : ''}`);
+  const up = await rawHttp('/park/..\\mqtt', 'Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: mqtt\r\nConnection: Upgrade\r\n');
+  ok(/^HTTP\/1\.1 400 /.test(up), `a WebSocket upgrade at /park/..\\mqtt is 400, not MQTT (${up.split('\r\n')[0]})`);
+  ok(/^HTTP\/1\.1 200 /.test(await rawHttp(`/challenge?did=${encodeURIComponent(alice.did)}&x=a%5cb\\c`)), 'a backslash in the query only is no reason to refuse (GET /challenge 200)');
   snow += 95 * DAY;
   S2.sweep(snow);
   ok(S2.db.raw.prepare('SELECT count(*) AS n FROM stats_days').get().n === 1, 'stats_days: rows older than 90 days go at the sweep');
@@ -1485,10 +1511,10 @@ function walStates(r, name, tag = name) {
   const from = lines.length;
   const H = (b) => createHash('sha256').update(b).digest();
   // A long code (apps/contact/invite.mjs, spelled out here): version 1 | DID digest | secret | exp | relay length | relay | checksum.
-  const longCode = (id, { relay = 'relay.test', exp = now + DAY, flip = false } = {}) => {
+  const longCode = (id, { relay = 'relay.test', exp = now + DAY, flip = false, secret = randomBytes(32) } = {}) => {
     const host = Buffer.from(relay), e = Buffer.alloc(4);
     e.writeUInt32BE(exp);
-    const body = Buffer.concat([Buffer.from([1]), H(canonicalize(id.genesis)), randomBytes(32), e, Buffer.from([host.length]), host]), sum = H(body).subarray(0, 4);
+    const body = Buffer.concat([Buffer.from([1]), H(canonicalize(id.genesis)), secret, e, Buffer.from([host.length]), host]), sum = H(body).subarray(0, 4);
     if (flip) sum[0] ^= 1;
     return 'sgl1' + multibase(Buffer.concat([body, sum])).slice(1);
   };
@@ -1506,6 +1532,37 @@ function walStates(r, name, tag = name) {
   ok(r.status === 200 && r.json.ok === true && r.json.exp === now + 600 && pr.park.size() === 1, `POST /park: alice parks her long code under a short code's hash (${JSON.stringify(r.json)})`);
   r = await fetchPark(h);
   ok(r.status === 200 && r.json.ok === true && r.json.invite === inv, 'GET /park/<hash>: the long code, as parked');
+  // Late answers (park.mjs answer_by): an answer after the long code's exp is refused at the relay, so one it holds came in
+  // time; both answers name that exp, and the topic is judged until COMPLETE_TTL after it.
+  {
+    const secret = randomBytes(32), exp = now + 600, hl = hashOf('LATE0001'), t = inviteAnswerTopic(secret);
+    const p1 = await park(alice, { code_hash: hl, invite: longCode(alice, { secret, exp }), exp }), g1 = await fetchPark(hl);
+    const before = pr.park.guard.check(t, 'acct', exp - 1), at = pr.park.guard.check(t, 'acct', exp);
+    ok(COMPLETE_TTL === DAY && p1.json.ok === true && p1.json.answer_by === exp && g1.json.answer_by === exp && before === undefined && at?.code === 'code_expired',
+      `late answers: POST and GET /park name answer_by (the long code's exp, as the apps make it: the short code's own); an answer before it passes, at it code_expired (${JSON.stringify(p1.json)}; ${JSON.stringify(at)})`);
+    // A long code naming an exp far past its short code's life here: kept no longer than the short
+    // code's life plus PARK_SKEW, so a parker cannot hold an entry past any other's (R2). A parking of
+    // its own: the relay above keeps 3 codes at most.
+    const lp = parking({ host: 'relay.test', clock: () => now }), sFar = randomBytes(32), tFar = inviteAnswerTopic(sFar);
+    const pFar = lp.park({ code_hash: hashOf('LATE0003'), invite: longCode(alice, { secret: sFar, exp: 4e9 }), exp: now + 600 }, alice.did, now, 'acct-a');
+    ok(pFar.answer_by === now + 600 + PARK_SKEW && lp.guard.check(tFar, 'x', now + 600 + PARK_SKEW - 1) === undefined && lp.guard.check(tFar, 'x', now + 600 + PARK_SKEW)?.code === 'code_expired',
+      `late answers: a long code's far-off exp is clamped to the short code's life and PARK_SKEW (${JSON.stringify(pFar)})`);
+    // Another account parking a long code of its own over the same answer topic (whoever holds the
+    // secret can build one) neither shortens the first parker's window nor gets one of its own.
+    const sV = randomBytes(32), tV = inviteAnswerTopic(sV);
+    lp.park({ code_hash: hashOf('LATE0004'), invite: longCode(alice, { secret: sV, exp: now + 600 }), exp: now + 600 }, alice.did, now, 'acct-a');
+    const pSteal = lp.park({ code_hash: hashOf('LATE0005'), invite: longCode(bob, { secret: sV, exp: now + 120 }), exp: now + 120 }, bob.did, now, 'acct-b');
+    ok(pSteal.answer_by === undefined && lp.guard.check(tV, 'x', now + 200) === undefined && lp.guard.check(tV, 'x', now + 600)?.code === 'code_expired',
+      `late answers: another account's park over the same topic leaves the first parker's window as it was (${JSON.stringify(pSteal)})`);
+    const pAgain = lp.park({ code_hash: hashOf('LATE0006'), invite: longCode(alice, { secret: sV, exp: now + 900 }), exp: now + 900 }, alice.did, now, 'acct-a');
+    ok(pAgain.answer_by === now + 900, 'late answers: the same parker parking again for its topic moves its own window');
+    // Forgotten COMPLETE_TTL after the exp (a parking of its own: a sweep here would purge the tombstones tested below).
+    const own = parking({ host: 'relay.test', clock: () => now }), s2 = randomBytes(32), t2 = inviteAnswerTopic(s2);
+    own.park({ code_hash: hashOf('LATE0002'), invite: longCode(alice, { secret: s2, exp }), exp: now + 600 }, alice.did, now, 'acct');
+    const kept = own.guard.check(t2, 'acct', exp + COMPLETE_TTL - 1);
+    own.sweep(exp + COMPLETE_TTL);
+    ok(kept?.code === 'code_expired' && own.guard.check(t2, 'acct', exp + COMPLETE_TTL) === undefined, 'late answers: judged until a day after the code\'s exp, then forgotten at a sweep');
+  }
   const again = await fetchPark(h), unknown = await fetchPark(hashOf('00000000')), malformed = await fetchPark('K7F3-Q9ZP');
   ok([again, unknown, malformed].every((x) => x.status === 404 && x.json.check === 'park_unknown') && JSON.stringify(again.json) === JSON.stringify(unknown.json) && JSON.stringify(unknown.json) === JSON.stringify(malformed.json),
     'one use: the second fetch is park_unknown (404), word for word as a hash nobody parked and a malformed one');
@@ -1711,6 +1768,14 @@ function walStates(r, name, tag = name) {
     const many = [];
     for (let i = 0; i < 9; i++) many.push((await get6(hM)).status);
     ok(many.slice(0, 8).every((x) => x === 200) && many[8] === 404, `at most 8 fetches of one enrolment code, then park_unknown (${many.join()})`);
+    // Day-long codes hold at most a 24th of the cap and 16 per parking account (R-4); plain codes still park.
+    const tryPark = (pk, id, hash, extra, owner) => { try { return pk.park({ code_hash: hashOf(hash), invite: longCode(id), exp: now + 600, ...extra }, id.did, now, owner); } catch (e) { return { check: e.check }; } };
+    const small = parking({ host: 'relay.test', clock: () => now, max: 48 });
+    const share = ['ENRSHR01', 'ENRSHR02', 'ENRSHR03'].map((h, i) => tryPark(small, alice, h, { enrol: true }, `owner-${i}`).check ?? 'ok');
+    ok(share.join() === 'ok,ok,park_full' && (tryPark(small, alice, 'PLAINS01', {}, 'owner-9').check ?? 'ok') === 'ok', `enrolment codes: 2 of a 48-code relay (a 24th) at once, the third park_full, a plain code still parks (${share})`);
+    const big = parking({ host: 'relay.test', clock: () => now });
+    const mine = Array.from({ length: 17 }, (_, i) => tryPark(big, alice, `ENRMNE${String(i).padStart(2, '0')}`, { enrol: true }, 'acct-1').check ?? 'ok');
+    ok(mine.slice(0, 16).every((x) => x === 'ok') && mine[16] === 'park_full' && (tryPark(big, bob, 'ENRMNEBB', { enrol: true }, 'acct-2').check ?? 'ok') === 'ok', `enrolment codes: 16 per parking account, the 17th park_full, another account's still parks (${mine.slice(14)})`);
   }
   await pr6.close();
   // The relay-wide lookup ceiling too: a network's share 1 of 8, its second cancel is rate.

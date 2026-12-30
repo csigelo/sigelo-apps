@@ -310,6 +310,79 @@ try {
     const short = await hook(took - 1), h = await hook(took); await W.pump();
     ok(short.handled === false && h.handled === true && YS.D.view(yo.id).state === 'paid', `Stripe webhook in ${cur}: ${took} in its smallest unit pays ${gross} hundredths; one less does not`, JSON.stringify([short, h]));
   }
+
+  // ================================================================ a hostile seller, a hostile agent
+  const I = await import('./invoice.mjs');
+  // The seller's own invoice, rebuilt with other lines or another number (what a hostile seller's app could send).
+  const forge = (raw, { id = 'INV-000099', gross, invoice = raw.invoice } = {}) => I.buildInvoice({ id, order: raw.order, nonce: I.newNonce(), iat: now, currency: raw.currency, agreement: raw.agreement, invoice,
+    lines: raw.lines.map((l) => (gross ? { ...l, gross, total: String(BigInt(gross) * BigInt(l.qty)) } : l)), seller: raw.seller, buyer: raw.buyer, pay: raw.pay, due: raw.due, terms: raw.terms, ...(raw.rate && { rate: raw.rate }), ...(raw.note && { note: raw.note }) });
+  const toBuyer = (inv) => MB.D.take({ from: ms.did, name: 'mona', label: 'sigelo-invoice/0', content: inv });
+  // Difference, then a full Monero refund: the share of all XMR paid (the late 0.4 and the difference 0.1), at both sides.
+  MS.D.setSettings({ xmr_rate: '15000' });
+  const q1 = await buyM(), q1r = recs(q1)[0];
+  now = q1r.invoice.rate.exp + S_.QUOTE_GRACE_S + 1;
+  pays(moOf(q1r).addr, { amount: moOf(q1r).amount, timestamp: now, confirmations: 3 }); await MS.D.tick(); await W.pump();
+  MS.D.setSettings({ xmr_rate: '12000' });
+  ok(await failure(() => MS.D.invoice(q1, { difference: true })) === 'market_state', 'Ask the difference: not while the late payment lacks its 10 confirmations (only what the wallet counts is credited)');
+  pays(moOf(q1r).addr, { amount: moOf(q1r).amount, timestamp: now }); await tick();
+  const q1d = await MS.D.invoice(q1, { difference: true }); await W.pump();
+  pays(moOf(q1d).addr, { amount: moOf(q1d).amount }); await tick();
+  ok(moOf(q1d).amount === '100000000000' && MB.D.view(q1).state === 'paid' && MS.D.view(q1).state === 'paid', 'difference paid at 120 €: 0.4 XMR late and 0.1 XMR asked');
+  const q1b = await MB.D.refund(q1, { pay: [{ method: 'monero', addr: '8'.repeat(95) }] }); await W.pump();
+  const legB = q1b.refund.invoice.pay.find((p) => p.method === 'monero')?.amount, legS = MS.D.view(q1).refund?.pay.find((p) => p.method === 'monero')?.amount;
+  ok(legB === '500000000000' && legS === '500000000000', 'a full refund after a difference: 0.5 XMR back, all that was paid in Monero (the buyer\'s ask and the seller\'s figure)', JSON.stringify([legB, legS]));
+
+  // A new invoice after payment: not taken (the paid one stays, the total and what may be refunded too).
+  const q2 = await buyM(), q2r = recs(q2)[0];
+  await MS.D.paid(q2r.invoice.id, { method: 'transfer', ref: 'SEPA q2' }); await W.pump();
+  await toBuyer(forge(q2r.invoice, { gross: '9000' }));
+  await toBuyer(forge(q2r.invoice, { gross: '1' }));
+  const v2b = MB.D.view(q2);
+  ok(v2b.state === 'paid' && v2b.invoice_doc.id === q2r.invoice.id && v2b.invoice_doc.status === 'paid' && v2b.total_gross === '6000' && v2b.refund_left === '6000',
+    'after payment a further invoice (9000, or 1 cent) is not taken: the paid invoice stays the order\'s, refund cap 6000', JSON.stringify([v2b.invoice_doc.id, v2b.total_gross, v2b.refund_left]));
+  // Before payment: another total than the agreement's (or the first invoice's) is not taken; a Monero leg must come signed by the seller.
+  const q3 = await buyM('call30'), q3r = recs(q3)[0];
+  await toBuyer(forge(q3r.invoice, { gross: '7000' }));
+  ok(MB.D.view(q3).invoice_doc.id === q3r.invoice.id && MB.D.view(q3).total_gross === '6000', 'unpaid, an invoice of 70 € for an agreement of 60 €: not taken');
+  await toBuyer(forge(q3r.invoice, { invoice: null }));
+  const other = { body: { ...q3r.invoice.invoice.body, did: mb.did } }; other.sig = signAs(mb, other.body);
+  await toBuyer(forge(q3r.invoice, { invoice: other }));
+  ok(MB.D.view(q3).invoice_doc.id === q3r.invoice.id && Object.values(MB.D.read().invoices).filter((r) => r.order === q3).length === 1, 'a Monero leg without the seller\'s signed invoice, or signed by another identity: not taken');
+  await toBuyer(forge(q3r.invoice, { id: 'INV-000098' }));
+  ok(MB.D.view(q3).invoice_doc.id === 'INV-000098', 'the same total, signed by the seller (a new price): taken');
+
+  // The seller's refusal after payment: dropped; the order stays paid (its deadline's missed fact still comes).
+  await MB.D.take({ from: ms.did, name: 'mona', label: 'sigelo-order/0', content: { typ: 'status', id: q2, state: 'refused', why: 'sorry' } });
+  ok(MB.D.view(q2).state === 'paid', 'status refused after payment: ignored, the order stays paid');
+
+  // An agent's order on payment terms: a draft only.
+  ok(await failure(() => S_.runDeal(MB.D, 'agent:order', { to: ms.did, lines: [{ entry: 'mug', qty: 1 }], settle: 'on_delivery', draft: false })) === 'market_agent'
+    && await failure(() => S_.runDeal(MB.D, 'agent:order', { to: ms.did, lines: [{ entry: 'mug', qty: 1 }], settle: 'invoice_net', draft: false })) === 'market_agent', 'an agent sends no order on payment terms (on delivery, net) in its operator\'s name');
+  const ad = await S_.runDeal(MB.D, 'agent:order', { to: ms.did, lines: [{ entry: 'mug', qty: 1 }], settle: 'on_delivery' });
+  ok(ad.state === 'draft_order', 'an agent\'s order on terms stays a draft for its operator');
+
+  // An agreement for nothing: refused, said to the buyer (not left waiting).
+  MS.entries.push({ id: 'free', kind: 'offer', cat: 'unspsc:81111500', title: 'Free advice', gross: '0', vat_rate: 0, unit: 'task', settle: ['prepay'] });
+  const q4 = await MB.D.order({ to: ms.did, lines: [{ entry: 'free', qty: 1 }], settle: 'prepay', draft: false }); await W.pump();
+  ok(MB.D.view(q4.id).state === 'refused' && /Nothing to pay/.test(MB.D.view(q4.id).why ?? ''), 'a service at 0: refused with a reason', JSON.stringify([MB.D.view(q4.id).state, MB.D.view(q4.id).why]));
+
+  // Paid after the order expired: it goes on, paid at both sides, with a fresh deadline.
+  const q5 = await buyM();
+  now += 15 * DAY; await MS.D.tick(); await MB.D.tick(); await W.pump();
+  const e5 = [MS.D.view(q5).state, MB.D.view(q5).state];
+  await MS.D.paid(recs(q5).at(-1).invoice.id, { method: 'transfer', ref: 'SEPA late' }); await W.pump();
+  ok(e5.join() === 'expired,expired' && MS.D.view(q5).state === 'paid' && MB.D.view(q5).state === 'paid' && MB.D.view(q5).deadline > now && MS.D.view(q5).deadline > now, 'paid after it expired: the order goes on (paid at both, a new deadline)', JSON.stringify([e5, MS.D.view(q5).state, MB.D.view(q5).state]));
+
+  // Two invoices issued at once while the Monero leg is slow: two numbers.
+  const sl = agent('slow-seller');
+  let release_ = null;
+  const gate = new Promise((r) => { release_ = r; });
+  const slow = async (x) => { await gate; return xInvoice(x); };
+  const SL = W.add(sl, { entries: mEntries, setup: { name: 'Slow', country: 'DE', currency: 'EUR', monero: 'keeper', bank: { iban: 'DE89370400440532013000' } }, providers: { monero: { invoice: slow } }, settings: { xmr_rate: '15000', auto: false } });
+  const ya = await MB.D.order({ to: sl.did, lines: [{ entry: 'mug', qty: 1 }], settle: 'prepay', draft: false }), yb = await MB.D.order({ to: sl.did, lines: [{ entry: 'mug', qty: 1 }], settle: 'prepay', draft: false }); await W.pump();
+  const both = Promise.all([SL.D.invoice(ya.id), SL.D.invoice(yb.id)]);
+  release_(); const [ia, ib] = await both;
+  ok(ia.invoice.id !== ib.invoice.id && SL.D.read().inv_seq === 2, 'two invoices issued at once: two numbers', JSON.stringify([ia.invoice.id, ib.invoice.id]));
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

@@ -433,6 +433,40 @@ try {
   ok(gb.events.filter((e) => e.type === 'pairing_failed' && e.code === 'code_expired').length === 1 && Date.now() - t2 < 30000,
     `inbox --wait 60 ends when the answer expires, and says so (${JSON.stringify(gb.events)}, ${Date.now() - t2} ms)`);
   await cg.stop();
+  // A short code answered in time completes later (relay/park.mjs answer_by): the inviter offline past the code's
+  // expiry, the answer the relay took before it is read within a day after it, and the joiner waits as long.
+  const hhmm = (t) => { const d = new Date(t * 1000).toISOString(); return `${d.slice(11, 16)} UTC${d.slice(0, 10) === new Date(now * 1000).toISOString().slice(0, 10) ? '' : ` on ${d.slice(0, 10)}`}`; };
+  {
+    now += 600;   // past the lookup brake's window, which the rate check above filled
+    const hugo = agent('hugo'), ch = make(hugo), sc = await ca.invite({ name: 'hugo', ttl: 120, short: true });
+    const answeredAt = now, hw = await ch.accept(sc.short, { name: 'alice', wait: 1 });
+    ok(hw.status === 'waiting' && hw.until === sc.exp + 86400
+      && hw.detail === `answer delivered; the pairing completes when the inviter's agent next connects; if the inviter does not connect before ${hhmm(sc.exp + 86400)} this pairing fails`,
+      `late: accept of a short code, the inviter offline: waiting, the deadline a day after the code's expiry named (${hw.detail})`);
+    // Asked again (a client that gave up on its wait): not park_unknown, but when it was answered and what comes.
+    const h2 = await ch.accept(sc.short, { name: 'alice', wait: 1 });
+    ok(h2.status === 'waiting' && h2.already === true && h2.detail.startsWith(`you already answered this code at ${hhmm(answeredAt)}; the pairing completes when the inviter's agent connects; see sigelo_contacts or sigelo_inbox`),
+      `late: the same short code again from the same identity: said so, not park_unknown (${h2.detail})`);
+    now += 121 + 3600;
+    ok(ch.contacts().answers.length === 1 && ch.contacts().failed.length === 0, 'late: past the code\'s expiry the answer still waits (no pairing_failed)');
+    await ca.inbox({ wait: 2 });
+    const hb = await ch.inbox({ wait: 10 });
+    ok(hb.events.some((e) => e.type === 'paired' && e.did === alice.did) && ca.contacts().contacts.some((x) => x.did === hugo.did),
+      `late: the inviter connects an hour after the code expired: paired on both sides (${JSON.stringify(hb.events.map((e) => e.type))})`);
+    const h3 = await ch.accept(sc.short, { name: 'alice', wait: 1 });
+    ok(h3.status === 'connected' && h3.already === true && h3.contact?.did === alice.did, `late: the code again once paired: connected, said so (${h3.detail})`);
+    await ch.stop();
+    // The inviter never comes: the joiner's answer fails a day after the code's expiry, said so.
+    const ida = agent('ida'), ci = make(ida), sc2 = await ca.invite({ name: 'ida', ttl: 120, short: true });
+    ok((await ci.accept(sc2.short, { name: 'alice', wait: 1 })).status === 'waiting', 'late: ida answers, the inviter offline');
+    now += 121 + 86400;
+    const lf = ci.contacts().failed[0];
+    ok(lf?.code === 'code_expired' && lf.detail === `the inviter's agent (alice) did not connect before ${new Date((sc2.exp + 86400) * 1000).toISOString().replace('.000', '')}, a day after its code expired: this pairing failed; ask the inviter for a new code`,
+      `late: a day after the code's expiry with no inviter: pairing_failed code_expired, said so (${lf?.detail})`);
+    const i2 = await failure(() => ci.accept(sc2.short, { name: 'alice', wait: 1 }));
+    ok(i2.check === 'park_unknown' && i2.message.includes('you already answered it at') && i2.message.includes('that pairing did not complete'), `late: the code again after it failed: park_unknown, said why (${i2.message})`);
+    await ci.stop();
+  }
   // A gift code (relay/gifts.mjs), redeemed by carol as the operator: the relay gets its hash only.
   const gift = makeShort(), shown = formatGift(gift);
   relay.db.raw.prepare('INSERT INTO gift_campaigns (campaign, issued) VALUES (?, 1)').run('test');

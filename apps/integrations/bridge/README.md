@@ -34,7 +34,7 @@ A customer writes to your bot. The bridge sends the desk one `sigelo-channel/0` 
 lane. The host gives it to your agent as **marked data** from `tg:<chat id>`: no key, no tier, no
 rights, never a contact. The agent's final text is the reply: `{channel, handle, re, text, files}` back
 to the bridge, then `sendMessage` as a reply to the customer's message. A line `attach: /absolute/path`
-sends that file too, after your Allow. You read one line per answer (`to tg:12345 on telegram: …`).
+sends that file too, after your Allow (from the host's folder or `SIGELO_SEND_ROOT`). You read one line per answer (`to tg:12345 on telegram: …`).
 
 **Privacy note**, shown at setup and once per channel on your phone:
 

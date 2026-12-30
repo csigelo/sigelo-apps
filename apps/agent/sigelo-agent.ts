@@ -22,7 +22,7 @@
  * here knows what a wallet is; it only carries the `bindings` that file mints (SPEC §6).
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { Attestation, Binding, Bundle, Genesis, Rotation, VerifyResult } from 'sigelo';
@@ -75,8 +75,12 @@ export function load(path: string): Store {
 export function save(path: string, store: Store): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = join(dirname(path), `.${basename(path)}.${randomBytes(8).toString('hex')}.tmp`);
-  writeFileSync(tmp, JSON.stringify(store, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  // Synced before the rename and the folder after it: a crash leaves the old key or the new one, never an empty file.
+  const fd = openSync(tmp, 'wx', 0o600);
+  try { writeFileSync(fd, JSON.stringify(store, null, 2) + '\n'); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(tmp, path);
+  let dfd: number | null = null;
+  try { dfd = openSync(dirname(path), 'r'); fsyncSync(dfd); } catch { /* a folder that cannot be synced here */ } finally { if (dfd !== null) closeSync(dfd); }
 }
 
 /** First run. `recovery` is the recovery PUBLIC key (multibase); `keygen` warns when it is null. */
@@ -108,11 +112,23 @@ export function challengeDid(s: Store, body: Record<string, unknown>): string {
 /** The plain-file path: sign a challenge `challengeDid` accepts. */
 export const signChallenge = (s: Store, body: Record<string, unknown>): { did: string; sig: string } => ({ did: challengeDid(s, body), sig: sign(secretOf(s), body) });
 
-/** Store a world's attestation. Opaque here — structure only, no judgement (SPEC §9.8). */
+/** sigelo's own attestation contexts (operators, relays, licences), as sigelo-agent-keys.ts RESERVED_CTX. */
+const RESERVED = /^(sigelo-relay\/|sigelo-spend$|sigelo\.(ai|io)\/)/;
+/**
+ * Store a world's attestation. Opaque here — structure only, no judgement (SPEC §9.8); except one in sigelo's own
+ * contexts (an operator's, a relay's): stored only when it verifies now, its issuer's genesis stored first (add-issuer),
+ * so a planted one never names an operator.
+ */
 export function addAttestation(s: Store, a: Attestation): Store {
   structure(a?.body, 'attestation');
   if (typeof a.sig !== 'string') throw new SigeloError('add-attestation: missing sig');
   if (!chainOf(s).includes(a.body.sub)) throw new SigeloError(`add-attestation: sub ${a.body.sub} is not a DID of this identity`);
+  if (RESERVED.test(a.body.ctx)) {
+    const now = Math.floor(Date.now() / 1000), r = verify({ ...bundleOf(s), bindings: [], attestations: [{ body: a.body, sig: a.sig }] }, now);
+    if (!(r.attestations[a.body.iss] ?? []).length) {
+      throw new SigeloError(`add-attestation: ${a.body.ctx} is sigelo's own context: stored only when it verifies (its issuer's genesis stored first with add-issuer, signed by that key, unexpired); this one does not`);
+    }
+  }
   // SPEC §5: there is no revocation list, freshness comes from reissuance — so a fresh
   // attestation from the same issuer for the same `ctx` replaces the one it supersedes.
   s.attestations = s.attestations.filter((x) => x.body.iss !== a.body.iss || x.body.ctx !== a.body.ctx).concat({ body: a.body, sig: a.sig }); // §3.1: nothing unsigned rides along
@@ -124,6 +140,29 @@ export function addIssuer(s: Store, g: Genesis): Store {
   structure(g, 'genesis');
   if (!s.issuers.some((x) => did(x) === did(g))) s.issuers.push(g);
   return s;
+}
+
+/**
+ * The operators of an identity: the issuers of its sigelo-relay/operator attestations that verify (apps/contact/store.mjs
+ * operatorsOfBundle): unexpired ones, else the last ones that ended (a lapsed worker). A planted attestation names nobody.
+ */
+export function verifiedOperators(s: Store, now = Math.floor(Date.now() / 1000)): Map<string, number> {
+  const b = { ...bundleOf(s), bindings: [] }, at = (t: number): Map<string, number> => {
+    const ops = new Map<string, number>();
+    try {
+      const r = verify(b, t);
+      for (const [iss, bodies] of Object.entries(r.attestations)) {
+        if (r.chain.includes(iss)) continue;
+        for (const x of bodies) if (x.ctx === 'sigelo-relay/operator' && r.chain.includes(x.sub)) ops.set(iss, Math.max(ops.get(iss) ?? 0, x.exp));
+      }
+    } catch {}
+    return ops;
+  };
+  const cur = at(now);
+  if (cur.size > 0) return cur;
+  const ends = [...new Set((s.attestations ?? []).filter((a) => a?.body?.ctx === 'sigelo-relay/operator' && Number.isSafeInteger(a.body.exp) && a.body.exp > 0 && a.body.exp <= now).map((a) => a.body.exp))].sort((x, y) => y - x);
+  for (const e of ends.slice(0, 8)) { const was = at(e - 1); if (was.size > 0) return was; }
+  return cur;
 }
 
 /** SPEC §8. `bindings` is whatever `bind` has stored — empty until a wallet is bound. */

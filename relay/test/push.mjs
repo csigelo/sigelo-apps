@@ -550,6 +550,29 @@ try {
     q.close(); fdb.close();
   }
 
+  // A database error inside a wake (R-9): logged, never an unhandled rejection that ends the relay;
+  // the next wake still goes.
+  {
+    const edb = openDb(join(dir, 'err.db'));
+    const unhandled = [], logged = [], onRej = (e) => unhandled.push(e);
+    process.on('unhandledRejection', onRej);
+    let t = 0, status = 410, posts = 0;
+    const regOf = () => { const e = createECDH('prime256v1'); e.generateKeys(); return Buffer.from(JSON.stringify({ v: PUSH_V, endpoint: 'https://gone.example/x', p256dh: e.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') })); };
+    const p = pushWakes({ db: edb, host: 'relay.test', clock: () => now, keyFile: join(dir, 'err.key'), anyAddress: true, send: async () => { posts++; return status; }, now: () => t, unackedMs: 0, log: (l) => logged.push(l) });
+    const acct = 'e'.repeat(64), acct2 = 'd'.repeat(64);
+    p.register(acct, regOf()); p.register(acct2, regOf());
+    const settle = edb.settle;
+    edb.settle = () => { throw new Error('disk I/O error'); };
+    p.wake(acct, 'message');
+    await sleep(50);
+    edb.settle = settle; status = 201; t += REWAKE_MS;
+    p.wake(acct2, 'message');
+    await sleep(50);
+    process.off('unhandledRejection', onRej);
+    ok(unhandled.length === 0 && logged.includes('push bug Error') && posts === 2, `a database error after a wake's POST: logged (${logged.join('; ')}), no unhandled rejection, the next wake goes (${posts} POSTs)`);
+    p.close(); edb.close();
+  }
+
   // An identity that has proven no work registers no endpoint and asks no test (the relay would POST to any https URL it
   // names); it may unregister. POST /push/ack reads at most 64 bytes.
   await relay.close();

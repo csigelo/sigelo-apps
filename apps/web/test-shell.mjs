@@ -567,7 +567,7 @@ function fakeShell({ mode = 'self', wipe = false, hosts = {}, ca } = {}) {
             post({ id: m.id, ...P, on: P.mode !== 'off', distributors: state.pushApps, endpoint: ok2 ? P.endpoint : null, p256dh: ok2 ? 'B' + 'A'.repeat(86) : null, auth: ok2 ? 'Q'.repeat(22) : null });
           }
           else if (m.op.startsWith('big-') || m.op.startsWith('share-') || m.op === 'mic' || m.op === 'app-settings') post({ id: m.id, ...bigOp(m) });
-          else if (m.op === 'unlock') { state.forced.push(m.force === true); state.unlocks = (state.unlocks ?? 0) + 1; if (state.locked) throw Object.assign(new Error('the screen lock was not confirmed'), { check: 'cancelled' }); post({ id: m.id }); }
+          else if (m.op === 'unlock') { state.forced.push(m.app === true ? 'app' : m.force === true); state.unlocks = (state.unlocks ?? 0) + 1; if (state.locked) throw Object.assign(new Error('the screen lock was not confirmed'), { check: 'cancelled' }); post({ id: m.id }); }
           else throw Object.assign(new Error(`no op ${m.op}`), { check: 'op' });
         } catch (e) { if (m.id !== undefined) post({ id: m.id, error: { check: e.check ?? 'connect', message: e.message } }); }
       };
@@ -1746,8 +1746,8 @@ class FakeEl {
       && F1.log.ops.length === o2 + 6 && off.on === false && g1.on === false && g1.after === 60 && typeof g1.secure === 'boolean',
       `local.lock: get → { on, after, secure }; after 1, 5, 15, 60 accepted, 7 (and others) refused "lock" before the shell; on false kept (${refused})`);
     const f0 = F1.state.forced.length;
-    await L1.unlock({ force: true }); await L1.unlock(); await L1.unlock({ force: 'yes' });
-    ok(F1.state.forced.slice(f0).join() === 'true,false,false', `local.unlock: { force: true } passed through, anything else not (${F1.state.forced.slice(f0)})`);
+    await L1.unlock({ force: true }); await L1.unlock(); await L1.unlock({ force: 'yes' }); await L1.unlock({ app: true }); await L1.unlock({ app: 1 });
+    ok(F1.state.forced.slice(f0).join() === 'true,false,false,app,false', `local.unlock: { force: true } passed through, { app: true } (the locked call screen's Unlock) as app, anything else neither (${F1.state.forced.slice(f0)})`);
     // ---- without the shell: no lock, no notify, onOpen a no-op, unlock at once
     const L0 = boot(null);
     let t0 = Date.now();
@@ -2941,7 +2941,15 @@ try {
   // prompt): never handed to the system's opener; Save still takes it (security audit 2026-12-13).
   const nRun = asked.length, runs = [];
   for (const nm of ['invoice.pdf.bat', 'x.EXE', 'run.command', 'a.lnk', 'b.hta', 'c.js', 'd.vbs', 'e.ps1', 'f.desktop', 'g.sh', 'h.jar', 'i.msi', 'j.scr', 'k.cmd. ', 'l.url', 'm.fileloc', 'n.appimage', 'o.reg']) runs.push(await check(() => D.openFile(nm, new Uint8Array([1]))));
+  // Opened by a program that runs what it holds (a disk image, a remote desktop, a macro document, a page or an SVG from a path).
+  for (const nm of ['a.rdp', 'b.ISO', 'c.img', 'd.vhd', 'e.docm', 'f.xlsm', 'g.pptm', 'h.html', 'i.htm', 'j.svg', 'k.mht', 'l.dmg', 'm.jnlp', 'n.one', 'o.appinstaller', 'p.search-ms']) runs.push(await check(() => D.openFile(nm, new Uint8Array([1]))));
   await D.openFile('notes.txt', new Uint8Array([1]));
+  {
+    // The shell's own list (core/src/lib.rs RUNS) is this one, word for word.
+    const rs = readFileSync(join(REPO, 'apps', 'desktop', 'core', 'src', 'lib.rs'), 'utf8'), arr = /pub const RUNS: &\[&str\] = &\[([\s\S]*?)\];/.exec(rs)?.[1] ?? '';
+    const rust = [...arr.replace(/\/\/[^\n]*/g, '').matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort().join(), js = /\\\.\((.*)\)\$/.exec(T.RUNS.source)?.[1].split('|').sort().join();
+    ok(rust !== '' && rust === js, `tauri open-file: the shell's RUNS (core/src/lib.rs) and the page's are one list (${rust.split(',').length} and ${js?.split(',').length})`);
+  }
   ok(runs.every((r) => r === 'open') && asked.length === nRun + 1 && last().name === 'notes.txt',
     `tauri open-file: a program or script by its name (.bat, .exe, .command, .lnk, .js, .desktop, .sh…, a trailing dot or space too) refused here, the shell never asked; a text file opens (${runs})`);
 

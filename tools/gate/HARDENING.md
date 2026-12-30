@@ -93,6 +93,14 @@ A granted `Bash` can start something that acts after the grant closes. Two opt-i
 
 ## 4. MCP writers, a heuristic
 
+sigelo-mcp's own tools are classed by name, under any server name: every tool that sends, answers,
+pairs, joins, changes the identity or a contact, signs or pays (`SIGELO_WRITE` in `gate.mjs`:
+`sigelo_reply`, `sigelo_accept`, `sigelo_group`, `sigelo_rotate`, `sigelo_enrol`, …) is in the
+default `privileged` list as `mcp__*__<tool>` (`mcp_allow` does not lift it); the read-only ones
+(`SIGELO_READ`: `sigelo_inbox`, `sigelo_send_status`, …) skip the name rule. A config's own
+`privileged` replaces the default list: keep those entries (Hermes: built in, whatever
+`hermes_privileged` says). For every other server:
+
 An MCP tool is privileged when the tool part of its name (`mcp__<server>__<tool>`, Hermes
 `mcp_<server>_<tool>`) matches `mcp_write_pattern` anywhere, case-insensitive, unless listed in
 `mcp_allow`. Names are chosen by the server's author: a `query` that runs `DELETE` passes, and

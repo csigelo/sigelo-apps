@@ -122,7 +122,7 @@ import javax.net.ssl.SSLSocketFactory;
  *          after that long away, or not at all when off. A weaker setting asks the screen lock first. The
  *          answer names them and secure (the phone has a screen lock).
  *   notify        a system notification on one channel ("messages_high", channel()): the title and text the page gives (a name
- *          and a generic line, never a message's text), the lock screen's public version only "sigelo" and
+ *          and a generic line; a message's text only with "Show message text in notifications" on), the lock screen's public version only "sigelo" and
  *          "New message"; the tag (chat:, group: or pay:, TAG) is its notification tag and id, and comes back
  *          when it is tapped. cancel: removed. ask: POST_NOTIFICATIONS asked (Android 13+) → granted. wake: the push
  *          wake's "New activity" (UnifiedPush.newActivity), for a wake the page cannot tell is its own profile's.
@@ -208,7 +208,26 @@ public final class SigeloBridge {
      * because Android never raises a channel's importance once made; the first one ("messages", default importance) is
      * left as its user set it: not made again, not deleted.
      */
-    static final String CHANNEL = "messages_high", OPEN = "io.sigelo.app.OPEN", EXTRA_OPEN = "open";
+    static final String CHANNEL = "messages_high", OPEN = "io.sigelo.app.OPEN", EXTRA_OPEN = "open", EXTRA_OPEN_KEY = "open_key";
+
+    /**
+     * This install's word in its notifications' tap intents (OPEN): MainActivity is exported (the launcher's), so any app may
+     * send OPEN with a tag; only a tap on our own notification carries this key (no other app reads a PendingIntent's extras).
+     * Kept in the app's preferences: a notification outlives the process.
+     */
+    static synchronized String openKey(Context c) {
+        SharedPreferences p = c.getSharedPreferences("sigelo", Context.MODE_PRIVATE);
+        String k = p.getString("open_key", null);
+        if (k == null) {
+            byte[] b = new byte[16];
+            new java.security.SecureRandom().nextBytes(b);
+            StringBuilder h = new StringBuilder();
+            for (byte x : b) h.append(String.format(java.util.Locale.ROOT, "%02x", x));
+            k = h.toString();
+            p.edit().putString("open_key", k).apply();
+        }
+        return k;
+    }
     private static final int NOTE_MAX = 100;
     /** notify {keep}: at most this many tags kept (the page's chats and groups with something unread). */
     static final int KEEP_MAX = 2000;
@@ -542,6 +561,9 @@ public final class SigeloBridge {
                 // nothing on
             }
             MediaPlayback.stop(activity);
+            // The page is gone (the activity ended, or its renderer did): a share it held goes with it, its copy deleted now
+            // rather than by the next cold start's sweep.
+            dropShare();
         }
         if (StayConnected.page == this) StayConnected.page = null;
         closePort();
@@ -772,6 +794,12 @@ public final class SigeloBridge {
                 main.post(activity::reload);
                 break;
             case "unlock":
+                // app: the locked call screen's Unlock (a person's tap; MainActivity.unlockApp): the app lock now, during our call too.
+                if (m.optBoolean("app", false)) {
+                    activity.unlockApp(() -> post(to, ok(id)), () -> fail(to, id, "cancelled", "the screen lock was not confirmed"),
+                            () -> fail(to, id, "lock_closed", "the screen lock was closed before an answer"));
+                    break;
+                }
                 activity.unlock(() -> post(to, ok(id)), () -> fail(to, id, "cancelled", "the screen lock was not confirmed"), m.optBoolean("force", false));
                 break;
             case "lock":
@@ -822,6 +850,9 @@ public final class SigeloBridge {
                 break;
             case "big-stat":
                 answer(to, id, () -> big.stat(m).put("id", id));
+                break;
+            case "big-picture":
+                answer(to, id, () -> big.picture(m).put("id", id));
                 break;
             case "big-write":
                 answer(to, id, () -> big.write(m).put("id", id));
@@ -1040,6 +1071,7 @@ public final class SigeloBridge {
         final int after1 = after;
         Runnable save = () -> {
             prefs.edit().putBoolean("lock_on", on1).putInt("lock_after", after1).apply();
+            activity.runOnUiThread(activity::lockChanged);   // the recents snapshot follows the lock at once
             KeyguardManager km = activity.getSystemService(KeyguardManager.class);
             try {
                 post(to, ok(id).put("on", on1).put("after", after1).put("secure", km != null && km.isDeviceSecure()));
@@ -1422,7 +1454,7 @@ public final class SigeloBridge {
                 .build();
         // The tag as the Intent's data too: two tags whose hashCode is the same (the request code) would otherwise be one
         // PendingIntent (extras do not tell Intents apart), the older notification opening the newer chat.
-        Intent open = new Intent(ctx, MainActivity.class).setAction(OPEN).setData(Uri.fromParts("sigelo", tag, null)).putExtra(EXTRA_OPEN, tag)
+        Intent open = new Intent(ctx, MainActivity.class).setAction(OPEN).setData(Uri.fromParts("sigelo", tag, null)).putExtra(EXTRA_OPEN, tag).putExtra(EXTRA_OPEN_KEY, openKey(ctx))
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent tap = PendingIntent.getActivity(ctx, tag.hashCode(), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new Notification.Builder(ctx, CHANNEL)

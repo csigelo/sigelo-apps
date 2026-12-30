@@ -1637,7 +1637,64 @@ var arg = (k) => {
   const i = process.argv.indexOf(k);
   return i < 0 ? void 0 : process.argv[i + 1];
 };
-var PRIVILEGED = ["Bash", "Monitor", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Task", "Agent", "RemoteTrigger"];
+var SIGELO_WRITE = [
+  "sigelo_accept",
+  "sigelo_add_attestation",
+  "sigelo_add_issuer",
+  "sigelo_busy",
+  "sigelo_enrol",
+  "sigelo_enrol_finish",
+  "sigelo_forget_contact",
+  "sigelo_forget_issuer",
+  "sigelo_group",
+  "sigelo_init",
+  "sigelo_invite",
+  "sigelo_market_offer",
+  "sigelo_market_orders",
+  "sigelo_market_request",
+  "sigelo_pass",
+  "sigelo_presence",
+  "sigelo_public",
+  "sigelo_reply",
+  "sigelo_rotate",
+  "sigelo_send",
+  "sigelo_send_file",
+  "sigelo_set_tier",
+  "sigelo_sign_challenge",
+  "sigelo_task",
+  "sigelo_transfer",
+  "sigelo_wallet_pay",
+  "sigelo_wallet_receive"
+];
+var SIGELO_READ = [
+  "sigelo_bundle",
+  "sigelo_contacts",
+  "sigelo_help",
+  "sigelo_history",
+  "sigelo_inbox",
+  "sigelo_kin",
+  "sigelo_links",
+  "sigelo_market_search",
+  "sigelo_send_status",
+  "sigelo_verify",
+  "sigelo_wait_for_message",
+  "sigelo_wallet_balance",
+  "sigelo_wallet_history",
+  "sigelo_whoami"
+];
+var PRIVILEGED = [
+  "Bash",
+  "Monitor",
+  "PowerShell",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+  "Task",
+  "Agent",
+  "RemoteTrigger",
+  ...SIGELO_WRITE.map((t) => `mcp__*__${t}`)
+];
 var MCP_WRITE = "write|edit|create|delete|remove|update|insert|set|execute|exec|run|send|post|put|push|commit|merge|move|rename|upload|deploy|install|kill|pay|transfer";
 var TAINT_EXEMPT = ["Write", "Edit", "MultiEdit", "NotebookEdit", "TodoWrite"];
 var BACKGROUND = "\\b(nohup|setsid|disown|systemd-run|crontab|start-stop-daemon|daemonize)\\b|(^|[;&|(\\n`]|\\$\\()\\s*((sudo|doas|exec|command|env)\\s+)*(at|batch|screen|tmux)\\b|(^|[^&|>])&(?![&>])";
@@ -1674,8 +1731,9 @@ function loadConfig(path = arg("--config") ?? process.env.SIGELO_GATE_CONFIG ?? 
     background: new RegExp(c.background_pattern ?? BACKGROUND)
   };
 }
-var listed = (list, tool) => list.some((p) => p.endsWith("*") ? tool.startsWith(p.slice(0, -1)) : p === tool);
-var privileged = (cfg, tool) => listed(cfg.privileged, tool) || tool.startsWith("mcp__") && !listed(cfg.mcp_allow, tool) && cfg.mcp_write.test(tool.split("__").slice(2).join("__"));
+var glob = (p) => new RegExp(`^${p.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+var listed = (list, tool) => list.some((p) => p.includes("*") ? glob(p).test(tool) : p === tool);
+var privileged = (cfg, tool) => listed(cfg.privileged, tool) || tool.startsWith("mcp__") && !listed(cfg.mcp_allow, tool) && !SIGELO_READ.includes(tool.split("__").slice(2).join("__")) && cfg.mcp_write.test(tool.split("__").slice(2).join("__"));
 var taints = (cfg, tool) => listed(cfg.taint, tool) && !listed(cfg.taint_exempt, tool);
 var rtrim = (s) => s.replace(/[ \t\r\n]+$/, "");
 var PASTE = /^[\r\n]*<pasted_content id="([\w-]{1,32})">\n([\s\S]*)\n<\/pasted_content id="\1">$/;
@@ -1965,6 +2023,8 @@ export {
   LINE,
   MCP_WRITE,
   PRIVILEGED,
+  SIGELO_READ,
+  SIGELO_WRITE,
   SKEW,
   TAINT_EXEMPT,
   WRITER_MS,

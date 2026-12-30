@@ -517,7 +517,7 @@ export const entryOf = (l, did) => l?.devices.find((d) => d.did === did && d.rev
 
 // A backup-only device (role keep, design §5): the seat sends it the list, its renewals and the sealed copy's parts, never a
 // mirror or a record, and never rings it; what a standby asks of the seat (KEEP_REFUSED) is refused from it, KEEP_ONLY.
-export const KEEP_ONLY = 'device_backup_only', KEEP_REFUSED = Object.freeze(['send', 'fetch', 'call', 'sync', 'state-ask', 'file-ask', 'file-have', 'topic-ask']);
+export const KEEP_ONLY = 'device_backup_only', KEEP_REFUSED = Object.freeze(['send', 'fetch', 'group-send', 'call', 'sync', 'state-ask', 'file-ask', 'file-have', 'topic-ask']);
 export const isKeep = (d) => d?.role === 'keep';
 /** The seat's standbys in l (mirror, records, rings): live, paired (a Set of DIDs), not `here`, no keep device. */
 export const standbysOf = (l, { here, paired }) => (l?.devices ?? []).filter((d) => d.revoked === undefined && d.did !== here && paired.has(d.did) && !isKeep(d));
@@ -641,7 +641,7 @@ export function checkMaterial(c, { from, self, now }) {
 }
 
 /** A device message's shape (§7.2): material, list, wipe, wiped, seat-ask, seat, snapshot, renew; sync, state-ask, state (sync.mjs);
- *  mirror, send, sent, fetch, file-ask, file-have, topic-ask, topic-done, handover (mirror.mjs checks them whole); vault (a part of the parked copy, to a keep device). → the message. */
+ *  mirror, send, sent, fetch, group-send, file-ask, file-have, topic-ask, topic-done, handover (mirror.mjs checks them whole); vault (a part of the parked copy, to a keep device). → the message. */
 export function readMessage(c) {
   if (!isObject(c) || c.v !== DEVICE_V || typeof c.typ !== 'string') fail('device_message', `not a ${DEVICE_V} message`);
   if (c.typ === 'list' || c.typ === 'wipe' || c.typ === 'seat') { if (!isObject(c.devices)) fail('device_message', `${c.typ}: devices`); }
@@ -660,6 +660,7 @@ export function readMessage(c) {
   else if (c.typ === 'send') { if (typeof c.rid !== 'string' || typeof c.to !== 'string' || typeof c.content !== 'string') fail('device_message', 'send: rid, to, content'); }
   else if (c.typ === 'sent') { if (typeof c.rid !== 'string' || typeof c.status !== 'string') fail('device_message', 'sent: rid, status'); }
   else if (c.typ === 'fetch') { if (typeof c.file !== 'string') fail('device_message', 'fetch: file'); }
+  else if (c.typ === 'group-send') { if (typeof c.rid !== 'string' || typeof c.group !== 'string') fail('device_message', 'group-send: rid, group'); }
   else if (c.typ === 'topic-ask' || c.typ === 'topic-done') { if (typeof c.rid !== 'string' || (c.typ === 'topic-ask' ? typeof c.do !== 'string' : typeof c.status !== 'string')) fail('device_message', `${c.typ}: rid, ${c.typ === 'topic-ask' ? 'do' : 'status'}`); }
   else if (c.typ === 'file-ask' || c.typ === 'file-have') { if (typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || (c.typ === 'file-have' && typeof c.have !== 'boolean')) fail('device_message', `${c.typ}: sha256${c.typ === 'file-have' ? ', have' : ''}`); }
   else if (c.typ === 'order') { if (!isObject(c.order)) fail('device_message', 'order: {body, sig, bundle}'); }
@@ -669,7 +670,7 @@ export function readMessage(c) {
     if (!Number.isSafeInteger(c.j) || !Number.isSafeInteger(c.seq) || c.seq < 1 || !Number.isSafeInteger(c.part) || !Number.isSafeInteger(c.parts) || c.part < 0 || c.part >= c.parts || c.parts > VAULT_PARTS
       || typeof c.topic !== 'string' || !VAULT_TOPIC.test(c.topic) || typeof c.sha256 !== 'string' || !HEX64.test(c.sha256) || !Number.isSafeInteger(c.size)) fail('device_message', 'vault: j, seq, part, parts, topic, sha256, size');
     if ((typeof c.data === 'string') === (c.file !== undefined)) fail('device_message', 'vault: data inline or a file, one of them');
-  } else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch, file-ask, file-have, topic-ask, topic-done, call, handover, vault or cluster`);
+  } else if (c.typ !== 'material') fail('device_message', `typ ${JSON.stringify(c.typ)}: material, list, wipe, wiped, seat-ask, seat, snapshot, renew, sync, state-ask, state, mirror, send, sent, fetch, group-send, file-ask, file-have, topic-ask, topic-done, call, handover, vault or cluster`);
   return c;
 }
 
@@ -864,6 +865,52 @@ export function openVault(parts, K, { operator } = {}) {
   if (b.j !== j || b.seq !== seq) fail('device_vault', 'the body is not the copy its headers name');
   if (operator !== undefined && b.operator !== operator) fail('device_vault', `a copy of ${b.operator}, not of ${operator}`);
   return b;
+}
+/**
+ * The newest copy among parts read that opens with K and that `accept` (the caller's check of its body, which throws when
+ * not) takes: → { j, seq, body }, or null when no seq has all its parts. A part is chosen per place by whether it opens (each
+ * is sealed on its own, its header bound), so a written part that does not open, a forged header with any seq or a second
+ * part at one place, is skipped, never the reason a genuine copy is not restored. Every whole copy refused: the newest's
+ * refusal is thrown (device_vault_key when K opens none).
+ */
+export function openNewestVault(parts, K, { operator, accept } = {}) {
+  const by = new Map();
+  for (const c of parts) {
+    let h;
+    try { h = readVaultHeader(c); } catch { continue; }
+    const k = `${h.j}/${h.seq}/${h.parts}`, g = by.get(k) ?? { j: h.j, seq: h.seq, n: h.parts, at: new Map() };
+    const xs = g.at.get(h.part) ?? [];
+    if (xs.length < 4 && !xs.some((x) => x.length === c.length && x.every((b, i) => b === c[i]))) xs.push(c);
+    g.at.set(h.part, xs);
+    by.set(k, g);
+  }
+  const whole = [...by.values()].filter((g) => g.at.size === g.n).sort((a, b) => b.seq - a.seq || b.j - a.j);
+  if (!whole.length) return null;
+  const R = vaultKey(K);
+  let first;
+  try {
+    for (const g of whole) {
+      try {
+        const pick = Array.from({ length: g.n }, (_, i) => g.at.get(i).find((c) => { try { xchacha20poly1305(R, c.slice(15, VAULT_HEAD), c.subarray(0, VAULT_HEAD)).decrypt(c.subarray(VAULT_HEAD)); return true; } catch { return false; } }));
+        if (pick.some((c) => c === undefined)) fail('device_vault_key', 'this keeper root does not open the copy (another keeper, or it was changed on the way)');
+        const body = openVault(pick, K, { operator });
+        if (accept) accept(body);
+        return { j: g.j, seq: g.seq, body };
+      } catch (e) { first ??= e; }
+    }
+  } finally { R.fill(0); }
+  throw first;
+}
+/** The highest seq among parts sealed under R (vaultKey(K)): what a seat new to its epoch continues from (0: none opens). */
+export function sealedSeq(parts, R) {
+  let top = 0;
+  for (const c of parts) {
+    let h;
+    try { h = readVaultHeader(c); } catch { continue; }
+    if (h.seq <= top) continue;
+    try { xchacha20poly1305(R, c.slice(15, VAULT_HEAD), c.subarray(0, VAULT_HEAD)).decrypt(c.subarray(VAULT_HEAD)); top = h.seq; } catch {}
+  }
+  return top;
 }
 /** The list's entries with `seen` stamped: the holder's at now, the others' from seen (did → unix seconds) when newer. */
 export function stampSeen(devices, { holder, seen = {}, now }) {

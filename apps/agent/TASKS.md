@@ -11,7 +11,8 @@ sigelo-agent task limits [--month <n>] [--contact <n>|half] [--steps <n>]   # th
 
 **Lifecycle.** proposed → accepted → working → completed (the result attached) or failed; the proposer
 cancels until it ends. The executor's code accepts or refuses, never its model; a final task never moves
-again. The same proposal twice is one task. Both sides keep the task and its trail (`<identity>.tasks.json`).
+again. The same proposal twice is one task. Both keep it 92 days (`<identity>.tasks.json`); refusals,
+the last 100.
 
 **Limits.** Tasks accepted a calendar month (default 0: none), from one contact (default half of those, rounded
 up) and steps a task (default 20). A proposal asking more steps, or past a count, is refused and told
@@ -25,8 +26,8 @@ alone; away, it gets it at its next sync, once. Its moves go back the same way.
 
 **Host.** An accepted task is a turn of its own: the task as data, at most its steps (tool calls, its subagents'
 too; past them the turn stops and the task fails). Its tools follow the host's usual rules: under `host claude`
-reads run unasked, edits and commands ask. The final text is the result: your card shows its first line with
-**Hold back** (`hold CODE`) for 60 s, then it goes to the proposer. A cancel stops the turn. A card for each move.
+reads run unasked, edits and commands ask. The final text is the result: your card shows it,
+**Hold back** (`hold CODE`) 60 s, then it goes; longer than the card: on your Allow. A cancel stops the turn. A card for each move.
 A task you proposed that ended: a marked notice before your agent's next turn.
 
 **Watch.** `--on-message` gets `{type: "task", id, event, task}` (`SIGELO_TYPE=task`, `SIGELO_TASK`,

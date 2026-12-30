@@ -33,6 +33,23 @@ PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# No capability, no new namespace, no kernel or clock setting, the usual service system calls only
+# (a call outside them fails with EPERM instead of killing the process). Not MemoryDenyWriteExecute:
+# V8's JIT writes the code it runs.
+CapabilityBoundingSet=
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 MemoryMax=512M
 
 [Install]

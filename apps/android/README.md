@@ -75,19 +75,21 @@ confirmation, except that payment). The FULL key's 5 minutes stay the inner guar
 
 The prompt is the platform's BiometricPrompt (Android 10 and later): the screen lock, or a fingerprint or face the phone
 counts as strong, which is what the FULL key takes (a weak one opens no keystore key). Where it cannot ask (Android 9,
-nothing it accepts), the older confirm screen. It never comes up while a call is live or ringing, Sigelo's or another
-app's, nor in the small window: the ask waits, and comes up once the app is in front, full size, with no call. The
-locked window says so meanwhile ("Sigelo is locked. It asks your screen lock once the call ends."); over the page, a
-toast. A call never opens the locked app: while a Sigelo call rings or lasts, the page shows its call screen alone
-(the other screens and the tab bar refused, Back to the home screen), and the lock is asked once it ends. Over the
-lock screen for a ring, the same holds while the phone stays locked, whether the app lock is on or off. A start whose lock was not confirmed leaves the page waiting, not broken: its card says so with Try again, and
+nothing it accepts), the older confirm screen. Another app's call (a phone call, another voice app) changes nothing:
+the lock asks as usual and the whole app works during it. A Sigelo call never opens the locked app by itself: while it
+rings or lasts, the page shows the call screen and a locked screen under it ("Sigelo is locked", who the call is with,
+ringing or how long, **Unlock**, **Back to the call**); the other screens and the tab bar are refused, Back goes to the
+home screen. The lock does not pop up over the call by itself; a tap on Unlock asks it at once, the call untouched, and
+then the whole app shows with the call bar. Not confirmed, or closed by the phone, the screen says so with Try again;
+otherwise the lock is asked once the call ends. Over the lock screen for a ring, the same holds while the phone stays
+locked, whether the app lock is on or off; Unlock then asks the phone to unlock first. A start whose lock was not confirmed leaves the page waiting, not broken: its card says so with Try again, and
 it tries again by itself when the app is back in front (apps/web/boot.mjs).
 
 ## Notifications
 
 A new message, a group's message or a payment request: a system notification with the sender's, the
-group's or the agent's name and a generic line ("New message"), never the message's text. On the lock
-screen only "sigelo" and "New message". One channel, "Messages and payment requests". A tap opens that
+group's or the agent's name and a generic line ("New message"); the message's text only with Settings → "Show message
+text in notifications" (off by default). On the lock screen only "sigelo" and "New message". One channel, "Messages and payment requests". A tap opens that
 chat, group or request. Android 13 and later ask the permission when the page first asks. The channel turned off in
 Android's settings counts as notifications off (the page's card, Settings → Notifications' row; nothing is dropped in silence);
 set to silent there, the row says "Notifications are silent" and its tap opens that channel's own page.
@@ -109,7 +111,7 @@ What the shell tells the page, and what the page does with it:
 | the end of Doze, a new default network | `{ev:"nudge", probe:true}` | the carrier checks a session it believes up (a SUBSCRIBE answered within 5 s, carrier.mjs `WAKE_PROBE_MS`), else cuts it and dials again |
 | a push wake | a 30 s partial wake lock (UnifiedPush.hold), then `{ev:"wake"}` | the same check, and the login at once; the message's notification follows its arrival |
 | the 15 min alarm (Stay connected) | `{ev:"nudge"}` | a relay that is down is tried, with the backoff |
-| the app lock deferred by a call, or the app over the lock screen for a ring | `{ev:"call-only", on}` at each change and to each new port; Back goes to the home screen | only the call screen: every other screen, the tab bar, a notification's tap refused (`data-call-only`) |
+| the app locked during a Sigelo ring or call (never another app's call), or the app over the lock screen for a ring | `{ev:"call-only", on}` at each change and to each new port; Back goes to the home screen; `{op:"unlock", app:true}` (the Unlock tap) asks the lock at once and ends it once confirmed | only the call screen and the locked call screen (Unlock, Back to the call); every other screen, the tab bar, a notification's tap refused (`data-call-only`) |
 
 The page counts as seen only when it is visible (`document.hidden` false), in front (the last `foreground` said true, or
 none said) and unlocked. A notification is removed when its chat is opened, and when what it told is read anywhere: a chat
@@ -229,7 +231,8 @@ origin only. Over it, `sigelo-bridge/0` (listed in `apps/web/platform-android.mj
   `notify` (show, cancel, ask the permission); the shell's event `{ev:"open", tag}` when a notification is tapped.
 - Big files (`BigFiles.java`): `big-pick` (the system's document picker, the read grant
   kept), `big-photo` (the system's camera into the app's private files, `files/photos`, through `PhotoProvider`, not exported; CAMERA asked
-  at the first photo; location tags removed unless kept), `big-hash`, `big-stat`; the page reads a file by range
+  at the first photo; location tags removed unless kept), `big-hash`, `big-stat`, `big-picture` (decoded at most 2048 px long;
+  over 100 megapixels by its header, or out of memory, refused `picture_large`, never a crash); the page reads a file by range
   at `/.big/<doc>` (409 once it changed); `big-write` / `big-flush` / `big-digest` / `big-drop` a partial in
   private storage; `big-keep` keeps a file received, whole and checked, as the app's own (`files/photos`, a doc: the
   chat's copy, never Downloads); `big-land` (only the operator's Save to Downloads, Save to gallery or a backup) moves a

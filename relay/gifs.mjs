@@ -24,9 +24,11 @@
 // own. Answers are cached CACHE_SECONDS per query (search) and per id (stills), so the same words from
 // many phones reach the provider once. Braked per /24 or /48 (SEARCHES, and as many logins for tickets; MEDIA) and
 // relay-wide (SEARCHES_ALL, the provider's quota, charged by searches only: pictures come from the provider's media
-// addresses a search gave, never from its API). Searches are counted per UTC day for the operator's /stats
+// addresses a search gave, never from its API), with park.mjs fairCeiling's fair share: no network more than an
+// eighth of it, and an eighth kept for networks that asked nothing yet in the window. Searches are counted per UTC day for the operator's /stats
 // (stats.mjs gif_queries); a query's words are never logged or kept past the cache.
 import { randomBytes } from 'node:crypto';
+import { fairCeiling } from './park.mjs';
 
 export const TENOR = 'https://tenor.googleapis.com/v2';
 export const GIF_MAX = 8 * 1024 * 1024, STILL_MAX = 512 * 1024, ANSWER_MAX = 1024 * 1024, CACHE_SECONDS = 600, UPSTREAM_MS = 8000;
@@ -77,15 +79,16 @@ export function gifs({ key = null, clock, stats = null, log = () => {}, upstream
   let stillBytes = 0;
   const rates = new Map();   // kind + prefix → { window, n }
   const tickets = new Map(); // ticket → its end (Unix seconds); nothing else, oldest first
+  const all = fairCeiling(searchesAll);   // the provider's quota, shared fairly across networks
 
   // ---- brakes: fixed windows (listings.mjs charge's shape)
   function charge(kind, prefix, now) {
-    const rule = kind === 'search' || kind === 'session' ? searches : kind === 'all' ? searchesAll : media, w = Math.floor(now / rule.window), k = `${kind} ${prefix}`;
+    const rule = kind === 'search' || kind === 'session' ? searches : media, w = Math.floor(now / rule.window), k = `${kind} ${prefix}`;
     let r = rates.get(k);
     if (!r || r.window !== w) { r = { window: w, n: 0 }; rates.set(k, r); }
     if (++r.n <= rule.n) return;
     const after = Math.max(1, Math.ceil((w + 1) * rule.window - now));
-    fail(429, 'rate', kind === 'all' ? `more GIF searches on this relay than it makes in ${rule.window} s: wait` : `more than ${rule.n} GIF ${kind === 'search' ? 'searches' : kind === 'session' ? 'logins' : 'pictures'} from this network in ${rule.window} s: wait`, after);
+    fail(429, 'rate', `more than ${rule.n} GIF ${kind === 'search' ? 'searches' : kind === 'session' ? 'logins' : 'pictures'} from this network in ${rule.window} s: wait`, after);
   }
 
   // ---- the provider: the relay's own request, its own headers only
@@ -139,7 +142,8 @@ export function gifs({ key = null, clock, stats = null, log = () => {}, upstream
     const k = `${q.toLowerCase()}\n${pos}\n${limit}`, hit = found.get(k);
     // A cached answer's ids stay fetchable while it is given out (KEEP_MEDIA may have dropped them).
     if (hit && now - hit.at < cacheSeconds) { remember(hit.rows, hit.at); return hit.body; }
-    charge('all', '*', now);
+    const o = all(prefix, now);
+    if (o !== undefined) fail(429, 'rate', `more GIF searches on this relay than it makes in ${o.window} s: wait`, Math.max(1, Math.ceil((o.w + 1) * o.window - now)));
     const v = await apiJson('search', { q, limit: String(limit), ...(pos !== '' && { pos }) });
     const rows = (Array.isArray(v.results) ? v.results : []).map(readResult).filter(Boolean);
     remember(rows, now);

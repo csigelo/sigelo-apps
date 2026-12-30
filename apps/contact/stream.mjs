@@ -440,7 +440,16 @@ export class Watch {
     this.#close();
     const pc = new this.RTC({ iceServers: ice.ice, bundlePolicy: 'max-bundle', ...(ice.policy === 'relay' && { iceTransportPolicy: 'relay' }) });
     this.pc = pc; this.offerN = w.offer_n; this.applied = w.signals.at(-1)?.n ?? 0; this.sent = new Set();
-    pc.addEventListener('track', (ev) => { try { this.onStream(ev.streams?.[0] ?? null); } catch {} });
+    // A track with no stream (its sender named none, "a=msid:-", as call.mjs's video part sees too): this connection's
+    // received tracks in a stream of their own, so the video is shown rather than read as none.
+    const got = [];
+    pc.addEventListener('track', (ev) => {
+      if (this.pc !== pc) return;
+      const MS = globalThis.MediaStream;
+      if (ev.track && !got.includes(ev.track)) got.push(ev.track);
+      const s = ev.streams?.[0] ?? (got.length && typeof MS === 'function' ? new MS(got) : null);
+      try { this.onStream(s); } catch {}
+    });
     pc.addEventListener('iceconnectionstatechange', () => {
       const on = live_(pc.iceConnectionState);
       if (on === this.on || this.pc !== pc) return;

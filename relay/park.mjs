@@ -3,8 +3,8 @@
 //
 //   POST /park           {username, client_id, password, code_hash, invite, exp}: the login fields of
 //                        POST /check (auth.mjs: a fresh GET /challenge nonce, signed, spent here),
-//                        then what to park → {ok: true, exp} | {ok: false, check, detail}
-//   GET  /park/<hash>    → 200 {ok: true, invite, enrol?}, replaced at once by a tombstone (one use;
+//                        then what to park → {ok: true, exp, answer_by?} | {ok: false, check, detail}
+//   GET  /park/<hash>    → 200 {ok: true, invite, enrol?, answer_by?}, replaced at once by a tombstone (one use;
 //                        an enrolment code: enrol true, kept until the grant, below)
 //                        | 404 {ok: false, check: "park_unknown", detail} | 429 {ok: false, check: "rate", detail}
 //   DELETE /park/<hash>  {username, client_id, password}: the same login fields (a fresh nonce, spent
@@ -56,6 +56,18 @@
 // A miss and a hit cost one Map lookup each; a malformed hash looks up the empty string, so every
 // miss takes one path.
 //
+// Late answers (answer_by): a parked code's answer topic (inviteAnswerTopic), kept with the long code's own exp until
+// COMPLETE_TTL after it (LATE_MAX at most; past it a park says no answer_by). A publish to it after that exp is
+// refused code_expired (guard, mailbox.mjs), so an answer the relay holds arrived in time, judged by this clock: its
+// inviter, offline at the expiry, still reads it and completes the pairing within COMPLETE_TTL (apps/contact/store.mjs
+// until), and the joiner waits as long. answer_by (the long code's exp) in both answers says this relay judges so; an
+// enrolment code has its own rules (below), none. A restart drops these as it drops the parked codes.
+// The exp kept is the long code's, but never past the short code's own life on this relay (until) and
+// PARK_SKEW: a parker naming a far-off exp in its long code holds an entry no longer than any other.
+// An entry is its parker's: a park of another account for the same answer topic (whoever holds the
+// invite's secret can build a long code for it under their own DID) leaves it as it is, and gets no
+// answer_by, so it can neither shorten nor stretch the first parker's window.
+//
 // Cancel ("Cancel this code", apps/contact/carrier.mjs cancelInvite): the entry keeps its parker's
 // account (auth.mjs: the hash of the original DID, so a key rotation in between still cancels) and
 // a cancel by that account turns it into the tombstone a fetch leaves, until the original exp: a
@@ -104,7 +116,10 @@ import { createHash, hkdfSync } from 'node:crypto';
 //     the code's answer topic does not count against its parker's mailboxes while it waits
 //     (enrolTopics, allowance.mjs claim). The challenge is charged as a lookup, since it answers
 //     whether a hash is parked: no free oracle.
-export const ENROL_TTL = 86400, ENROL_FETCHES = 8, ENROL_GRACE = 4;
+// Since it lives up to 24 times an invite's hour, enrolment codes (their tombstones included) hold at
+// most ENROL_SHARE of the relay's cap at once, and ENROL_PER_OWNER per parking account: a flood of
+// day-long codes cannot hold every short code for a day (park_full).
+export const ENROL_TTL = 86400, ENROL_FETCHES = 8, ENROL_GRACE = 4, ENROL_SHARE = 1 / 24, ENROL_PER_OWNER = 16;
 const INVITE_ANSWER_LABEL = 'sigelo-invite/0 answer topic';
 /** An invite's answer topic from its 32-byte secret (apps/contact/invite.mjs inviteKeys): i/ + hex HKDF-SHA256(secret, no salt, label, 16). */
 export const inviteAnswerTopic = (secret) => 'i/' + Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), INVITE_ANSWER_LABEL, 16)).toString('hex');
@@ -113,6 +128,8 @@ export const inviteAnswerTopic = (secret) => 'i/' + Buffer.from(hkdfSync('sha256
 export const PARK_TTL = 3600, PARK_MAX = 50000;
 // Seconds an inviter's clock may run ahead of the relay's (apps/contact/carrier.mjs SKEW).
 export const PARK_SKEW = 300;
+// Late answers (the header): kept a day after the long code's exp, at most LATE_MAX topics.
+export const COMPLETE_TTL = 86400, LATE_MAX = 4 * PARK_MAX;
 export const LOOKUPS = { n: 20, window: 600 }, PARKS = { n: 10, window: 3600 }, LOOKUPS_ALL = { n: 600, window: 600 };
 export const HASH_RE = /^[0-9a-f]{64}$/;
 export const PARK_FIELDS = ['username', 'client_id', 'password', 'code_hash', 'invite', 'exp'];
@@ -209,11 +226,12 @@ const didDigest = (d) => (typeof d === 'string' && /^did:sigelo:z[1-9A-HJ-NP-Za-
  * host: this relay's name; clock: Unix seconds; ttl: PARK_TTL (tests: an older relay's 600).
  * db: relay/db.mjs, for public codes (none: POST /park refuses them); pro(account, now): whether the
  * account draws on a Pro licence (allowance.mjs pool); claimOf(topic): db.mjs claim.
- * → { charge, park, fetch, cancel, set, publicOf, guard, sweep, size, publics, enrolGrace, enrolTopics, isEnrol }.
+ * → { charge, park, fetch, cancel, set, publicOf, guard, sweep, size, publics, enrolGrace, enrolTopics, isEnrol, answerBy }.
  */
 export function parking({ host, clock, max = PARK_MAX, lookups = LOOKUPS, parks = PARKS, lookupsAll = LOOKUPS_ALL, ttl = PARK_TTL,
   db = null, pro = () => false, publicFetches = PUBLIC_FETCHES, publicFetchesAll = PUBLIC_FETCHES_ALL, perAccount = PUBLIC_PER_ACCOUNT }) {
-  const held = new Map();    // code_hash → { invite, exp, owner }; invite null: a tombstone (fetched or cancelled)
+  const held = new Map();    // code_hash → { invite, exp, owner, by? }; invite null: a tombstone (fetched or cancelled)
+  const late = new Map();    // answer topic → { exp: the long code's exp (clamped), owner } (late answers, the header)
   const rates = new Map();   // kind + prefix → { window, n }
   const all = fairCeiling(lookupsAll);   // lookups from every network
   const allPublic = fairCeiling(publicFetchesAll);   // public-code fetches from every network
@@ -273,6 +291,7 @@ export function parking({ host, clock, max = PARK_MAX, lookups = LOOKUPS, parks 
   function sweep(now = clock()) {
     let n = 0;
     for (const [h, e] of held) if (e.exp <= now) { held.delete(h); n++; }
+    for (const [t, l] of late) if (l.exp + COMPLETE_TTL <= now) late.delete(t);
     if (db) {
       const gone = [...pub].filter(([, e]) => e.exp <= now), dirty = [...pub].filter(([, e]) => e.dirty && e.exp > now);
       if (gone.length || dirty.length) {
@@ -338,11 +357,24 @@ export function parking({ host, clock, max = PARK_MAX, lookups = LOOKUPS, parks 
     if (exp > code.exp) fail('park', 'exp: after the invite\'s own expiry');
     const was = held.get(code_hash);
     if ((was && was.exp > now) || pub.get(code_hash)?.exp > now || groups?.has(code_hash, now)) fail('park_taken', 'a code is parked under this hash: make another');
+    if (enrol) {
+      let all = 0, mineN = 0;
+      for (const e of held.values()) if (e.enrol && e.exp > now) { all++; if (e.owner === owner) mineN++; }
+      if (mineN >= ENROL_PER_OWNER) fail('park_full', `${ENROL_PER_OWNER} enrolment codes of yours wait on this relay, its most: cancel one, or wait until one is used or ends`);
+      if (all >= Math.max(1, Math.floor(max * ENROL_SHARE))) fail('park_full', 'this relay holds as many enrolment codes as it keeps at once: try again in a few hours');
+    }
     if (held.size >= max && sweep(now) === 0 && !was) fail('park_full', `${max} short codes are parked on this relay, its most: try again in a few minutes, or use the long code (invite --long)`);
     // Kept PARK_TTL at most by this relay's clock, whatever the inviter's says.
     const until = Math.min(exp, now + life);
-    held.set(code_hash, { invite, exp: until, owner, ...(enrol && { enrol: true, fetches: 0, grace: 0, topic: inviteAnswerTopic(code.secret) }) });
-    return { exp: until, ...(enrol && { enrol: true }) };
+    // A plain code's answer topic: an answer after the long code's exp is refused (late answers, the header).
+    let by = null;
+    if (!enrol) {
+      const t = inviteAnswerTopic(code.secret);
+      const l = late.get(t), live = l !== undefined && l.exp + COMPLETE_TTL > now, at = Math.min(code.exp, until + PARK_SKEW);
+      if (live ? l.owner === owner : (l !== undefined || late.size < LATE_MAX)) { late.set(t, { exp: at, owner }); by = at; }
+    }
+    held.set(code_hash, { invite, exp: until, owner, ...(by !== null && { by }), ...(enrol && { enrol: true, fetches: 0, grace: 0, topic: inviteAnswerTopic(code.secret) }) });
+    return { exp: until, ...(by !== null && { answer_by: by }), ...(enrol && { enrol: true }) };
   }
 
   // → the long code, gone from here at once (a tombstone holds the hash until its exp); or null
@@ -360,6 +392,12 @@ export function parking({ host, clock, max = PARK_MAX, lookups = LOOKUPS, parks 
     if (e.enrol && ++e.fetches < ENROL_FETCHES) return e.invite;
     held.set(k, { invite: null, exp: e.exp, owner: e.owner });
     return e.invite;
+  }
+
+  // The answer_by of a live plain code under `hash` (late answers, the header), or null: GET /park says it.
+  function answerBy(hash, now = clock()) {
+    const e = typeof hash === 'string' && HASH_RE.test(hash) ? held.get(hash) : undefined;
+    return e !== undefined && e.invite !== null && e.exp > now && Number.isSafeInteger(e.by) ? e.by : null;
   }
 
   // Whether a live enrolment code waits under `hash`: GET /park/<hash> says so (enrol: true), so the
@@ -432,6 +470,9 @@ export function parking({ host, clock, max = PARK_MAX, lookups = LOOKUPS, parks 
   // taken) or { code, detail }; count, once it is stored.
   const guard = {
     check(topic, account, now = clock()) {
+      // A parked code's answer after the long code's exp (late answers, the header).
+      const by = late.get(topic)?.exp;
+      if (by !== undefined && by <= now) return { code: 'code_expired', detail: 'this code expired before its answer reached the relay: ask the inviter for a new one' };
       const h = byTopic.get(topic);
       if (h === undefined) return undefined;
       const e = pub.get(h), today = Math.floor(now / DAY);
@@ -459,5 +500,5 @@ export function parking({ host, clock, max = PARK_MAX, lookups = LOOKUPS, parks 
   // A live GRP code under this hash (GET /park/<hash> says group: true).
   const isGroup = (hash, now = clock()) => typeof hash === 'string' && HASH_RE.test(hash) && groups?.has(hash, now) === true;
   const setGroups = (g) => { groups = g; };
-  return { charge, park, fetch, cancel, set, publicOf, guard, sweep, size, publics, enrolGrace, enrolTopics, isEnrol, isGroup, setGroups };
+  return { charge, park, fetch, cancel, set, publicOf, guard, sweep, size, publics, enrolGrace, enrolTopics, isEnrol, isGroup, setGroups, answerBy };
 }

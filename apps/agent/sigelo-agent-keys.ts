@@ -18,7 +18,7 @@ import { copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, randomBytes, scryptSync, sign as edSign, verify as edVerify } from 'node:crypto';
 import type { Admission, Attestation, AttestationBody, Genesis, Rotation } from 'sigelo';
 import { decodeKey, did, keygen, rotate as rotation, sign, SigeloError, structure, verifySig, VERSION } from 'sigelo';
-import { challengeDid, head, load, rotateKey, save, secretOf, type Store } from './sigelo-agent.ts';
+import { challengeDid, head, load, rotateKey, save, secretOf, verifiedOperators, type Store } from './sigelo-agent.ts';
 import { withLock } from './sigelo-agent-monero.ts';
 import * as keychain from './sigelo-agent-keychain.ts';
 import { request, socketPath } from './sigelo-agent-keyclient.ts';
@@ -35,7 +35,6 @@ const PROVIDERS: string[] = ['file', 'keychain', 'agent'];
 /** The operator identity `keeper --from-words` makes (sigelo-agent-enrol.ts): seed-derived. */
 type Derived = { derived?: { path: string; n: number } };
 /** The operator attestation's context (relay/operator.mjs): an identity carrying one is an enrolled agent. */
-const OPERATOR_CTX = 'sigelo-relay/operator';
 
 /** A refusal by its §2.5 code: the message starts with it and `.check` carries it (the MCP server's `code`). */
 export function fail(code: string, detail: string): never {
@@ -113,6 +112,51 @@ export function unsealSeed(s: Store, pass: Buffer): Uint8Array {
   return seed;
 }
 
+// ── a keeper root under the same passphrase (KEYCHAIN.md "The keeper root"): <identity>.keeper.json `root` ───────────
+//   root = { provider: "file", v: "sigelo-seal/1", kdf: "scrypt", n, r, p, salt, nonce, ct }, no root_hex; ct = AES-256-GCM(key,
+//   nonce, K_j, AAD "sigelo-seal/1\nscrypt <n> <r> <p>\nkeeper <j>\n<recovery commitment>") ‖ tag, the key as the identity's
+//   (scrypt of the passphrase; the identity's salt when it is sealed, so one derivation opens both).
+const rootAad = (w: Pick<SealedSecret, 'n' | 'r' | 'p'>, j: number, recovery: string): Buffer => Buffer.from(`${SEAL_V}\nscrypt ${w.n} ${w.r} ${w.p}\nkeeper ${j}\n${recovery}`, 'utf8');
+/** Is this keeper `root` one sealed under a passphrase? */
+export const isSealedRoot = (r: unknown): r is SealedSecret => typeof r === 'object' && r !== null && (r as { v?: unknown }).v === SEAL_V && (r as { provider?: unknown }).provider === 'file';
+/** K_j sealed under `pass` (salt: the identity's, when it is sealed); read back before it is returned. */
+export function sealRoot(K: Uint8Array, j: number, recovery: string, pass: Buffer, salt?: string): SealedSecret {
+  const h = { ...SCRYPT, salt: salt ?? randomBytes(32).toString('base64url') }, nonce = randomBytes(12), c = createCipheriv('aes-256-gcm', sealKey(h, pass), nonce).setAAD(rootAad(h, j, recovery));
+  const out: SealedSecret = { provider: 'file', v: SEAL_V, kdf: 'scrypt', ...h, nonce: nonce.toString('base64url'), ct: Buffer.concat([c.update(K), c.final(), c.getAuthTag()]).toString('base64url') };
+  unsealRoot(out, j, recovery, pass).fill(0);
+  return out;
+}
+/** The keeper root of a passphrase-sealed one; the caller zeroes it. */
+export function unsealRoot(w: Partial<SealedSecret>, j: number, recovery: string, pass: Buffer): Uint8Array {
+  if (w.kdf !== 'scrypt' || !Number.isSafeInteger(w.n) || w.n! < 1 << 15 || w.n! > 1 << 20 || (w.n! & (w.n! - 1)) !== 0 || w.r !== 8 || w.p !== 1) fail('seal_invalid', `a ${SEAL_V} keeper root with kdf ${JSON.stringify(w.kdf)} n ${w.n} r ${w.r} p ${w.p}: this sigelo-agent reads scrypt, n a power of two from 2^15 to 2^20, r 8, p 1`);
+  const nonce = unb(w.nonce, 12, 'nonce'), ct = unb(w.ct, 48, 'ct'), d = createDecipheriv('aes-256-gcm', sealKey(w as SealedSecret, pass), nonce).setAAD(rootAad(w as SealedSecret, j, recovery));
+  d.setAuthTag(ct.subarray(32));
+  const K = new Uint8Array(d.update(ct.subarray(0, 32)));
+  try { d.final(); } catch { K.fill(0); fail('passphrase_wrong', 'the sealed keeper root does not open with this passphrase (or the keeper file was changed)'); }
+  return K;
+}
+/** A passphrase-sealed keeper root opened with the environment's passphrase (SIGELO_IDENTITY_PASSPHRASE_FILE, as the identity's). */
+export const openRoot = (w: SealedSecret, j: number, recovery: string, env: Env = process.env): Uint8Array => unsealRoot(w, j, recovery, needPass(env, 'the keeper root is sealed'));
+/** The keeper file beside an identity file (sigelo-agent-enrol.ts keeperPath), and its root's form: plain, passphrase or keychain. */
+const keeperBeside = (path: string): string => path.replace(/\.json$/, '') + '.keeper.json';
+type KeeperFile = { v?: string; keeper?: number; recovery?: string; root_hex?: string; root?: { provider?: string; v?: string }; provider?: string; cluster?: boolean };
+function keeperAt(path: string): { file: string; k: KeeperFile; form: 'plain' | 'passphrase' | 'keychain' } | null {
+  const file = keeperBeside(path);
+  let k: KeeperFile;
+  try { k = JSON.parse(readFileSync(file, 'utf8')) as KeeperFile; } catch { return null; }
+  if (typeof k?.root_hex === 'string') return { file, k, form: 'plain' };
+  if (isSealedRoot(k?.root)) return { file, k, form: 'passphrase' };
+  if (k?.root?.provider === 'keychain') return { file, k, form: 'keychain' };
+  return null;
+}
+/**
+ * A sealed key's scrypt derivation done now, best effort (no passphrase, a wrong one: said at the first signature as before):
+ * a carrier made on the identity signs its first message after the relay login, and a derivation of seconds there let another
+ * login of the same DID (a cluster's seat coming back) take the session first.
+ */
+export function warmSeal(path: string, env: Env = process.env): void {
+  try { const s = load(path); if (providerOf(s) !== 'file' || !isSealed(s)) return; const p = passphrase(env); if (p) unsealSeed(s, p).fill(0); } catch { /* said at the first signature */ }
+}
 /** The seed of `s` in its own form (plain, sealed, keychain); the caller zeroes it. */
 export function seedOf(s: Store, env: Env = process.env): Uint8Array {
   if (providerOf(s) !== 'file') return keychain.unwrap(s);
@@ -132,13 +176,19 @@ export const warnedPath = (path: string): string => `${path}.warned`;
  * time (whoami, keys status). A file not there (a test's stand-in path) gets no marker.
  */
 export function plainWarning(path: string, s: Store, always = false): void {
-  if (warned || providerOf(s) !== 'file' || isSealed(s)) return;
+  if (warned) return;
+  // The keeper root beside it only when it is a cluster keeper (cluster: true, sigelo-agent-enrol.ts): a worker node, often
+  // headless, holds it. An operator's own keeper file on its own device is not nagged about.
+  const key = providerOf(s) === 'file' && !isSealed(s), kp = keeperAt(path), root = kp?.form === 'plain' && kp.k.cluster === true;
+  if (!key && !root) return;
   const d = did(head(s)), mark = warnedPath(path);
   if (!always) {
     try { if (Date.now() - statSync(mark).mtimeMs < WARN_EVERY_MS && readFileSync(mark, 'utf8') === d) return; } catch {}
   }
   warned = true;
-  console.error(`sigelo-agent: identity key in plain hex at ${path}; set SIGELO_KEY_PROVIDER=keychain|agent or seal it: sigelo-agent seal --passphrase-file <file>`);
+  if (key) console.error(`sigelo-agent: identity key in plain hex at ${path}; set SIGELO_KEY_PROVIDER=keychain|agent or seal it: sigelo-agent seal --passphrase-file <file>`);
+  // The cluster keeper: every node's own DID derives from it.
+  if (root) console.error(`sigelo-agent: keeper root in plain hex at ${kp!.file}; seal it with the identity: sigelo-agent seal --passphrase-file <file>${key ? '' : ' (the same passphrase as the identity\'s)'}`);
   if (existsSync(path)) { try { writeFileSync(mark, d, { mode: 0o600 }); } catch {} }
 }
 
@@ -239,7 +289,8 @@ export function rotate(path: string, s: Store, now: number, env: Env = process.e
   if (d) throw new SigeloError(`rotate: this identity comes from your 25 words (${d.path}): a random key would not. Its next key is rotation ${d.n + 1} of them: sigelo-agent keeper --from-words --rotate-me`);
   // An enrolled agent (worker i of a keeper root: it carries an operator attestation): its keys come from its operator's
   // words, rotation n+1 included; a random key here would leave the operator's roster on the old one (ENROL.md "Restore, rotate").
-  if (s.attestations.some((a) => (a as { body?: { ctx?: unknown } }).body?.ctx === OPERATOR_CTX)) {
+  // Read from attestations that verify (verifiedOperators): a planted one neither makes it a worker nor blocks rotate.
+  if ((s as Store & { enrolled?: unknown }).enrolled !== undefined || verifiedOperators(s, now).size > 0) {
     fail('rotate_worker', 'this identity is an enrolled agent (its operator vouches for it): its next key comes from its operator\'s words, never from rotate here. A leaked key: on the operator\'s computer, sigelo-agent enrol --revoke <name> (its next key published), or enrol --restore <i> --rotate to place it again');
   }
   const p = using(path, s, env);
@@ -262,8 +313,13 @@ export const commit = (s: Store, env: Env = process.env): void => { try { if (pr
 const toAgent = (path: string, env: Env): object => withLock(path, () => {
   const s = load(path), p = providerOf(s), g = head(s), d = did(g);
   if (p === 'agent') fail('key_provider_required', `keys to-agent: ${path} holds no key: the agent has it already`);
-  withSeed(s, (seed) => { try { request({ op: 'import', genesis: g, seed: Buffer.from(seed).toString('hex') }, env); } catch (e) { if ((e as { check?: string }).check !== 'key_held') throw e; } }, env);
-  if (request({ op: 'pubkey', did: d }, env)['key'] !== g.key) fail('key_mismatch', `the key agent holds another key for ${d}; ${path} is unchanged`);
+  // The agent asked first (the socket checked by request: this user's, its directory 0700): one that holds this DID
+  // proves it by its public key and no seed goes; one that holds another key gets none either.
+  const held = (): unknown => { try { return request({ op: 'pubkey', did: d }, env)['key']; } catch (e) { if ((e as { check?: string }).check === 'key_unknown') return null; throw e; } };
+  const before = held();
+  if (before !== null && before !== g.key) fail('key_mismatch', `the key agent holds another key for ${d}; ${path} is unchanged, no key sent`);
+  if (before === null) withSeed(s, (seed) => { try { request({ op: 'import', genesis: g, seed: Buffer.from(seed).toString('hex') }, env); } catch (e) { if ((e as { check?: string }).check !== 'key_held') throw e; } }, env);
+  if (held() !== g.key) fail('key_mismatch', `the key agent holds another key for ${d}; ${path} is unchanged`);
   save(path, Object.assign(s, { provider: 'agent', secret: { provider: 'agent' } }));
   return { did: d, provider: 'agent', file: path, key_agent: socketPath(env), note: 'older copies of the file (backups, sync folders) still hold the key: rotate if one may have leaked' };
 });
@@ -274,13 +330,42 @@ const toAgent = (path: string, env: Env): object => withLock(path, () => {
  */
 export function sealFile(path: string, verb: 'seal' | 'unseal', o: { passFile?: string; keepPlain?: boolean } = {}, env: Env = process.env): object {
   return withLock(path, () => {
-    const s = load(path), p = providerOf(s);
-    if (p !== 'file') fail('key_provider_required', `${verb}: ${path} holds a ${p} key; ${verb} moves a file key (keys unwrap --plain first)`);
-    if (isSealed(s) === (verb === 'seal')) fail('key_provider_required', `${verb}: ${path} is ${verb === 'seal' ? 'sealed already' : 'not sealed'}`);
+    const s = load(path), p = providerOf(s), kp = keeperAt(path);
+    // The keeper root beside it goes with it (one passphrase for both); a key sealed already, or not a file key, with a plain
+    // keeper root: the keeper root alone (the migration of a node sealed before keeper roots were).
+    const rootToo = kp !== null && kp.form === (verb === 'seal' ? 'plain' : 'passphrase');
+    const keyToo = p === 'file' && isSealed(s) !== (verb === 'seal');
+    if (!keyToo && !rootToo) {
+      if (p !== 'file') fail('key_provider_required', `${verb}: ${path} holds a ${p} key; ${verb} moves a file key (keys unwrap --plain first)`);
+      fail('key_provider_required', `${verb}: ${path} is ${verb === 'seal' ? 'sealed already' : 'not sealed'}${kp ? `, its keeper root (${kp.file}) ${kp.form === 'plain' ? 'plain' : `sealed (${kp.form})`}` : ''}`);
+    }
     const pass = needPass(env, `${verb} needs the passphrase: --passphrase-file <file>, or`, o.passFile);
+    if (verb === 'seal' && pass.length < PASS_MIN) fail('passphrase_short', `a passphrase of at least ${PASS_MIN} bytes`);
+    // One passphrase for both: a sealed key must open with it before its keeper root is sealed under it.
+    if (!keyToo && isSealed(s)) unsealSeed(s, pass).fill(0);
+    const rootDone = (): object => {
+      if (!rootToo) return {};
+      // Read again under the keeper file's lock (a roster written meanwhile is kept).
+      const now = keeperAt(path);
+      if (now?.form !== kp!.form) fail('key_provider_required', `${verb}: ${kp!.file} changed meanwhile: run it again`);
+      const k = now!.k, j = k.keeper!, rec = k.recovery!;
+      if (!Number.isSafeInteger(j) || typeof rec !== 'string') fail('seal_invalid', `${kp!.file}: not a keeper file (keeper, recovery)`);
+      if (verb === 'seal') {
+        const K = Uint8Array.from(Buffer.from(k.root_hex!, 'hex'));
+        try { const { root_hex: _h, ...rest } = k; Object.assign(rest, { provider: 'file', root: sealRoot(K, j, rec, pass, isSealed(s) ? (s.secret as SealedSecret).salt : undefined) }); writeKeeperFile(kp!.file, rest); } finally { K.fill(0); }
+      } else {
+        const K = unsealRoot(k.root as SealedSecret, j, rec, pass);
+        try { const { root: _r, provider: _p, ...rest } = k; writeKeeperFile(kp!.file, { ...rest, root_hex: Buffer.from(K).toString('hex') }); } finally { K.fill(0); }
+      }
+      return { keeper: { file: kp!.file, form: verb === 'seal' ? 'passphrase' : 'plain' } };
+    };
+    if (!keyToo) {
+      const r = withLock(kp!.file, rootDone);
+      return { did: did(head(s)), provider: p, ...(p === 'file' && { sealed: isSealed(s) }), file: path, ...r,
+        ...(verb === 'seal' && { note: `the keeper root sealed under the passphrase (the identity key was already ${p === 'file' ? 'sealed' : `in the ${p}`}); older copies of ${kp!.file} still hold it in plain hex: delete them` }) };
+    }
     let bak: string | undefined;
     if (verb === 'seal') {
-      if (pass.length < PASS_MIN) fail('passphrase_short', `a passphrase of at least ${PASS_MIN} bytes`);
       if (o.keepPlain) { bak = `${path}.bak`; if (existsSync(bak)) fail('backup_exists', `${bak} exists: move it away first`); copyFileSync(path, bak); }
       const seed = secretOf(s);
       try { s.secret = sealSeed(seed, s, pass); } finally { seed.fill(0); }
@@ -289,10 +374,13 @@ export function sealFile(path: string, verb: 'seal' | 'unseal', o: { passFile?: 
       try { s.secret = Buffer.from(seed).toString('hex'); } finally { seed.fill(0); }
     }
     save(path, Object.assign(s, { provider: 'file' }));
-    return { did: did(head(s)), provider: 'file', sealed: verb === 'seal', file: path, ...(bak && { plain_copy: bak }),
-      ...(verb === 'seal' && { note: `older copies of the file (${bak ? `${bak}, ` : ''}backups, sync folders) still hold the key in plain hex: delete them, or rotate if one may have leaked` }) };
+    const r = rootToo ? withLock(kp!.file, rootDone) : {};
+    return { did: did(head(s)), provider: 'file', sealed: verb === 'seal', file: path, ...(bak && { plain_copy: bak }), ...r,
+      ...(verb === 'seal' && { note: `older copies of the file (${bak ? `${bak}, ` : ''}${rootToo ? `${kp!.file}'s, ` : ''}backups, sync folders) still hold the key in plain hex: delete them, or rotate if one may have leaked` }) };
   });
 }
+/** A keeper file written whole, 0600 (save: temp sibling, rename). */
+const writeKeeperFile = (file: string, k: object): void => save(file, k as never);
 /** `adopt --rotation` writes a plain new key: sealed again here when the file was sealed. */
 export function sealAgain(s: Store, env: Env = process.env): Store {
   const seed = secretOf(s);
@@ -308,8 +396,9 @@ export const USAGE = `Where the identity key rests (identity file field "provide
   keys to-agent                          move the key into sigelo-key-agent (SIGELO_KEY_AGENT, else its
                                          default socket); the file then says {"provider":"agent"}
   seal [--passphrase-file <f>] [--keep-plain]  seal a plain file key under a passphrase (scrypt,
-                                         AES-256-GCM; KEYCHAIN.md); --keep-plain: <file>.bak
-  unseal [--passphrase-file <f>]         write it back as plain hex
+                                         AES-256-GCM; KEYCHAIN.md), and the keeper root beside it
+                                         (<file>.keeper.json); --keep-plain: <file>.bak
+  unseal [--passphrase-file <f>]         write both back as plain hex
   A sealed file is read with SIGELO_IDENTITY_PASSPHRASE_FILE=<f> (a Docker secret) or
   SIGELO_IDENTITY_PASSPHRASE (weaker: inherited by every child process)`;
 
@@ -321,7 +410,18 @@ export function main(args: string[], path: string, s: Store, env: Env = process.
     plainWarning(path, s, true);
     let code = 'ok';   // an agent signs no probe body (§4.3): its key for this DID must be the head key
     try { if (p !== 'agent') signer(path, s, env).sign({ v: 'sigelo-keys/0', typ: 'probe', did: d }); else if (request({ op: 'pubkey', did: d }, env)['key'] !== head(s).key) fail('key_mismatch', d); } catch (e) { code = (e as { check?: string }).check ?? 'error'; }
-    return { did: d, provider: p, ...(isSealed(s) && { sealed: true }), file: path, key_agent: env['SIGELO_KEY_AGENT'] ?? null, signs: code === 'ok', ...(code !== 'ok' && { code }) };
+    // The keeper root beside it (an operator's, a cluster worker's): its form, and whether it opens (never K itself).
+    const kp = keeperAt(path);
+    let keeper: object | null = null;
+    if (kp) {
+      let kc = 'ok';
+      try {
+        if (kp.form === 'passphrase') openRoot(kp.k.root as SealedSecret, kp.k.keeper!, kp.k.recovery!, env).fill(0);
+        else if (kp.form === 'keychain') keychain.unwrapRoot(kp.k.root as keychain.WrappedSecret, kp.k.keeper!, kp.k.recovery!, keychain.systemKeychain(env)).fill(0);
+      } catch (e) { kc = (e as { check?: string }).check ?? 'error'; }
+      keeper = { file: kp.file, form: kp.form, opens: kc === 'ok', ...(kc !== 'ok' && { code: kc }) };
+    }
+    return { did: d, provider: p, ...(isSealed(s) && { sealed: true }), file: path, key_agent: env['SIGELO_KEY_AGENT'] ?? null, signs: code === 'ok', ...(code !== 'ok' && { code }), ...(keeper && { keeper }) };
   }
   if (verb === 'wrap' || verb === 'unwrap') return keychain.move(path, verb, args.includes('--plain'), keychain.systemKeychain(env));
   if (verb === 'to-agent') return toAgent(path, env);

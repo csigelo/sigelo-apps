@@ -40,7 +40,7 @@ const obj = (what: string, x: unknown): Record<string, unknown> => {
 
 /** A fresh identity file from `{identity_seed_hex, genesis, did?}`; other fields (a /delegate
  *  answer's token, url, …) are ignored and never written. `init`'s format exactly. */
-export function adopt(path: string, input: unknown, force: boolean): Store {
+export function adopt(path: string, input: unknown, force: boolean, keep?: (path: string) => string[]): Store {
   const i = obj('adopt', input);
   structure(i['genesis'], 'genesis');
   const genesis = i['genesis'] as Genesis;
@@ -48,6 +48,8 @@ export function adopt(path: string, input: unknown, force: boolean): Store {
   const secret = seedFor('adopt', i['identity_seed_hex'], genesis.key);
   if (existsSync(path) && !force) throw new SigeloError(`adopt: ${path} already holds an identity — refusing to overwrite it (--force replaces it, and loses its attestations)`);
   const store: Store = { v: VERSION, secret, genesis, rotations: [], attestations: [], issuers: [] };
+  // --force over an identity: kept as <file>.bak first, with its files (as init --force: sigelo-agent-enrol.ts keepBak).
+  if (existsSync(path) && keep) keep(path);
   save(path, store);
   return store;
 }

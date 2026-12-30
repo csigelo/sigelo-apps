@@ -88,6 +88,18 @@ export class FakeBig {
     return { name: d.name, size: d.bytes.length, mtime: d.mtime, sha256: Buffer.from(this.sha(d.bytes)).toString('hex'), hashes };
   }
   async stat(doc) { const d = this.docs.get(doc); return { size: d.bytes.length, mtime: d.mtime }; }
+  // big-picture: the doc decoded by the phone (ImageDecoder) → a small JPEG; a HEIC is read (Android reads it), bytes that are no
+  // picture refused picture_format with the type the provider gives; a file named huge… picture_large (over 100 megapixels).
+  // pictureAsked: what was asked.
+  async picture(doc, o) {
+    this.pictureAsked = [...(this.pictureAsked ?? []), { doc, ...o }];
+    const d = this.docs.get(doc);
+    if (!d) throw Object.assign(new Error('no such file here (pick it again)'), { check: 'file' });
+    const jpeg = d.bytes[0] === 0xff && d.bytes[1] === 0xd8, heic = Buffer.from(d.bytes.subarray(4, 12)).toString('latin1') === 'ftypheic';
+    if (!jpeg && !heic) throw Object.assign(new Error(/\.tiff?$/i.test(d.name) ? 'image/tiff' : 'not a picture this phone reads'), { check: 'picture_format' });
+    if (/^huge/i.test(d.name)) throw Object.assign(new Error('more than 100 megapixels'), { check: 'picture_large' });   // its header past the bound
+    return { type: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'), w: 1024, h: 768, format: heic ? 'image/heic' : 'image/jpeg' };
+  }
   async read(doc, offset, length) { return this.docs.get(doc).bytes.slice(offset, offset + length); }
   async write(part, offset, b) { const p = this.parts.get(part) ?? new Uint8Array(0), q = new Uint8Array(Math.max(p.length, offset + b.length)); q.set(p); q.set(b, offset); this.parts.set(part, q); }
   async flush() {}

@@ -7,7 +7,13 @@
 // original file is never written to. A picture over MAX_PIXELS is refused before it is decoded (its header's size), so a
 // 20000 × 20000 file never takes 1.5 GB; a transparent one is laid on white (a JPEG has no transparency).
 //
-//   editPhoto({ src, name, h, t, mount, under, canvas?, decode?, alive? }) → Promise<{ bytes, w, h, type } | null>
+//   editPhoto({ src, name, h, t, mount, under, canvas?, decode?, alive?, square? }) → Promise<{ bytes, w, h, type } | null>
+//
+// square ({ round, side? }): the picture's crop (ui.js pictureSheet): the crop locked to a square, from the middle square; drag
+// it, pinch it (or Zoom in, Zoom out, the arrow keys), Rotate; no drawing. The final picture shown as it will appear (round:
+// a circle, a person's or a group's; else an agent's rounded square), over the photo and beside the controls. Use → the
+// square (at most side pixels, 1024 by default); Skip → { skip: true } (the middle square, as it was); Cancel, Back → null.
+// Use with nothing moved is Skip.
 //
 // h and t are ui.js's (elements, words); mount the element the editor goes into; under the screen made inert meanwhile
 // (left inert at the end if it was before: its host's). alive() is asked once the picture is read, before anything is shown:
@@ -25,6 +31,8 @@ export const COLOURS = [['#ffffff', 'White'], ['#1d1d1b', 'Black'], ['#e53935', 
 export const WIDTHS = [['Thin', 0.006], ['Medium', 0.012], ['Thick', 0.024]];
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+// The arrow keys' step on the square's crop: a twentieth of its side.
+const ARROWS = { ArrowLeft: [-0.05, 0], ArrowRight: [0.05, 0], ArrowUp: [0, -0.05], ArrowDown: [0, 0.05] };
 
 // ---- EXIF orientation
 /** A JPEG's EXIF orientation (1 to 8), 1 where it has none or is not a JPEG. */
@@ -263,13 +271,17 @@ export function turned(base, mk) {
   g.setTransform(0, 1, -1, 0, H, 0); g.drawImage(base, 0, 0); g.setTransform(1, 0, 0, 1, 0, 0);
   return cv;
 }
-/** The edit burnt in: the crop of the picture with every mark → a canvas of the crop's size, on white (a JPEG's). */
-export function bake(st, mk) {
-  const c = whole(st.crop), cv = mk(c.w, c.h), g = cv.getContext('2d');
-  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.w, c.h);   // else a transparent PNG goes black
-  g.setTransform(1, 0, 0, 1, -c.x, -c.y); g.drawImage(st.base, 0, 0); drawMarks(g, st.ops); g.setTransform(1, 0, 0, 1, 0, 0);
+/** The edit burnt in: the crop of the picture with every mark → a canvas of the crop's size (at most max a side), on white (a JPEG's). */
+export function bake(st, mk, max = Infinity) {
+  const c = whole(st.crop), f = fitWithin(c.w, c.h, max), cv = mk(f.w, f.h), g = cv.getContext('2d'), k = f.w / c.w;
+  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#ffffff'; g.fillRect(0, 0, f.w, f.h);   // else a transparent PNG goes black
+  g.setTransform(k, 0, 0, k, -c.x * k, -c.y * k); g.drawImage(st.base, 0, 0); drawMarks(g, st.ops); g.setTransform(1, 0, 0, 1, 0, 0);
   return cv;
 }
+/** The square crop moved by a step (dx, dy: shares of its side; the arrow keys) inside W × H. */
+export const nudgeRect = (r, dx, dy, W, H) => dragHandle(r, 'move', dx * r.w, dy * r.h, W, H);
+/** Whether the crop is the middle square of W × H still (Use then is Skip: the picture as it was). */
+export const isMiddle = (r, W, H) => { const m = aspectRect(W, H, 1); return Math.abs(r.x - m.x) < 1 && Math.abs(r.y - m.y) < 1 && Math.abs(r.w - m.w) < 1; };
 async function jpegOf(cv) {
   for (const q of JPEG_Q) {
     const b = await new Promise((r) => cv.toBlob(r, 'image/jpeg', q));
@@ -289,8 +301,9 @@ export async function editPhoto(o) {
   } catch (e) { throw new Error(e?.code === 'big' ? t('This photo is too large to edit here.') : t('This photo can\'t be read here.')); }
   // The host gone from under it while the picture was read (Back, Send, the lock): nothing opens over another screen.
   if (o.alive && !o.alive()) { base.width = 0; base.height = 0; return null; }
-  const st = { base, crop: null, ops: [], redo: [], ratio: null, aspect: 'free', mode: 'crop', tool: 'pen', colour: 2, width: 1, live: null, turns: 0 };
-  st.crop = { x: 0, y: 0, w: st.base.width, h: st.base.height };
+  const sq = o.square ?? null, round = sq?.round !== false;
+  const st = { base, crop: null, ops: [], redo: [], ratio: null, aspect: sq ? 'square' : 'free', mode: 'crop', tool: 'pen', colour: 2, width: 1, live: null, turns: 0 };
+  st.crop = sq ? aspectRect(st.base.width, st.base.height, 1) : { x: 0, y: 0, w: st.base.width, h: st.base.height };
   const W = () => st.base.width, H = () => st.base.height;
   const changed = () => st.turns % 4 !== 0 || st.ops.length > 0 || whole(st.crop).w !== W() || whole(st.crop).h !== H();
 
@@ -298,15 +311,19 @@ export async function editPhoto(o) {
     let done = false, view = { s: 1, ox: 0, oy: 0, R: null, dpr: 1, cw: 0, ch: 0 };
     const opener = doc?.activeElement;
     const pressed = (b, on) => { b.setAttribute('aria-pressed', on ? 'true' : 'false'); };
-    const cv = h('canvas', { class: 'pe-canvas', role: 'img', 'aria-label': t('The photo being edited'), 'data-pe-canvas': '' });
+    const cv = h('canvas', { class: 'pe-canvas', role: 'img', 'aria-label': o.square ? t('The photo: drag the square, or use the arrow keys; plus and minus zoom') : t('The photo being edited'), 'data-pe-canvas': '', ...(o.square && { tabindex: '0' }) });
     const stage = h('div', { class: 'pe-stage' }, cv);
     const say = h('p', { class: 'pe-say', role: 'status', 'aria-live': 'polite', 'data-pe-size': '' });
     const textIn = h('input', { type: 'text', class: 'pe-text', maxlength: '80', 'aria-label': t('Text to add'), placeholder: t('Type, then tap the photo') });
     const bt = (label, fn, cls = 'pe-b', extra = {}) => h('button', { type: 'button', class: cls, onclick: fn, ...extra }, label);
     const undoB = bt(t('Undo'), () => undo(), 'pe-b'), redoB = bt(t('Redo'), () => redo(), 'pe-b');
-    const doneB = bt(t('Done'), () => finish(), 'btn pri auto pe-done'), cancelB = bt(t('Cancel'), () => close(null), 'tb');
+    const doneB = bt(sq ? t('Use') : t('Done'), () => finish(), 'btn pri auto pe-done', sq ? { 'data-pe-use': '' } : {}), cancelB = bt(t('Cancel'), () => close(null), 'tb');
+    // The square's (a picture): Skip keeps the middle square; Zoom in and out, a pinch's visible twin; the final picture's preview.
+    const skipB = sq ? bt(t('Skip'), () => close({ skip: true }), 'tb', { 'data-pe-skip': '' }) : null;
+    const zoomB = sq ? [[t('Zoom out'), 1.25, 'out'], [t('Zoom in'), 0.8, 'in']].map(([l, f, k]) => bt(l, () => zoom(f), 'pe-b', { 'data-pe-zoom': k })) : [];
+    const prev = sq ? h('canvas', { class: `pe-prev${round ? ' round' : ''}`, width: 72, height: 72, role: 'img', 'aria-label': round ? t('The picture as it will show: a circle') : t('The picture as it will show: a rounded square'), 'data-pe-preview': round ? 'circle' : 'square' }) : null;
     const aspects = [['free', t('Free')], ['square', t('Square')], ['orig', t('Original')]].map(([k, l]) => { const b = bt(l, () => setAspect(k), 'pe-b', { 'data-pe-aspect': k }); return [k, b]; });
-    const cropRow = h('div', { class: 'pe-row', role: 'group', 'aria-label': t('Crop') }, bt(t('Rotate'), () => rotate(), 'pe-b', { 'aria-label': t('Rotate a quarter turn') }), aspects.map(([, b]) => b));
+    const cropRow = h('div', { class: 'pe-row', role: 'group', 'aria-label': t('Crop') }, prev, bt(t('Rotate'), () => rotate(), 'pe-b', { 'aria-label': t('Rotate a quarter turn'), 'data-pe-rotate': '' }), sq ? zoomB : aspects.map(([, b]) => b));
     const tools = [['pen', t('Pen')], ['arrow', t('Arrow')], ['text', t('Text')], ['erase', t('Eraser')]].map(([k, l]) => [k, bt(l, () => { st.tool = k; draw(); }, 'pe-b', { 'data-pe-tool': k })]);
     const NAMES = [t('White'), t('Black'), t('Red'), t('Yellow'), t('Blue')], SIZES = [t('Thin'), t('Medium'), t('Thick')];
     const colours = COLOURS.map((_, i) => [i, h('button', { type: 'button', class: `pe-sw pe-c${i}`, 'aria-label': NAMES[i], onclick: () => { st.colour = i; if (st.tool === 'erase') st.tool = 'pen'; draw(); } })]);
@@ -317,9 +334,10 @@ export async function editPhoto(o) {
       h('div', { class: 'pe-row pe-textrow' }, textIn));
     const modes = [['crop', t('Crop')], ['draw', t('Draw')]].map(([k, l]) => [k, bt(l, () => { st.mode = k; draw(); }, 'pe-mode', { 'data-pe-mode': k })]);
     const panel = h('div', { class: 'pe-panel' }, cropRow, drawRows);
-    const el = h('div', { class: 'pe', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('Edit photo'), tabindex: '-1', 'data-photo-edit': '', onkeydown: (ev) => key(ev) },
-      h('div', { class: 'pe-top' }, cancelB, h('h1', { class: 'sr' }, t('Edit photo')), h('span', { class: 'pe-sp' }), undoB, redoB, doneB),
-      stage, say, panel, h('div', { class: 'pe-modes', role: 'group', 'aria-label': t('Edit photo') }, modes.map(([, b]) => b)));
+    const title = sq ? t('Crop your picture') : t('Edit photo');
+    const el = h('div', { class: sq ? 'pe pe-sq' : 'pe', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1', 'data-photo-edit': '', ...(sq && { 'data-pe-square': round ? 'circle' : 'square' }), onkeydown: (ev) => key(ev) },
+      h('div', { class: 'pe-top' }, cancelB, h('h1', { class: 'sr' }, title), h('span', { class: 'pe-sp' }), ...(sq ? [skipB] : [undoB, redoB]), doneB),
+      stage, say, panel, sq ? null : h('div', { class: 'pe-modes', role: 'group', 'aria-label': t('Edit photo') }, modes.map(([, b]) => b)));
 
     // ---- drawing the screen: the controls' state, then the picture
     function draw() {
@@ -331,8 +349,9 @@ export async function editPhoto(o) {
       cropRow.hidden = st.mode !== 'crop'; drawRows.hidden = st.mode !== 'draw';
       textIn.parentNode.hidden = st.mode !== 'draw' || st.tool !== 'text';
       undoB.disabled = !st.ops.length; redoB.disabled = !st.redo.length;
+      if (sq) preview();
       const c = whole(st.crop);
-      say.textContent = st.mode === 'crop' ? t('Crop: {w} × {h}', { w: c.w, h: c.h }) : st.tool === 'text' ? t('Type the text, then tap where it goes.') : st.tool === 'erase' ? t('Touch a mark to take it away.') : t('Draw: {w} × {h}', { w: c.w, h: c.h });
+      say.textContent = sq ? t('Drag or pinch to choose what shows.') : st.mode === 'crop' ? t('Crop: {w} × {h}', { w: c.w, h: c.h }) : st.tool === 'text' ? t('Type the text, then tap where it goes.') : st.tool === 'erase' ? t('Touch a mark to take it away.') : t('Draw: {w} × {h}', { w: c.w, h: c.h });
       paint();
     }
     function paint() {
@@ -363,9 +382,30 @@ export async function editPhoto(o) {
       g.fillStyle = '#fff';
       const hs = 18 * dpr, th = 4 * dpr;
       for (const [x, y, sx, sy] of [[l, tp, 1, 1], [r, tp, -1, 1], [l, b, 1, -1], [r, b, -1, -1]]) { g.fillRect(sx > 0 ? x : x - hs, sy > 0 ? y : y - th, hs, th); g.fillRect(sx > 0 ? x : x - th, sy > 0 ? y : y - hs, th, hs); }
+      if (sq) shapeOver(g, l, tp, r - l);
+    }
+    // The picture as it will show: inside the square, what the circle (or the agent's rounded square) leaves out dimmed, its edge
+    // drawn; and the small preview beside the controls, at the size a page's head shows it.
+    function shapeOver(g, x, y, side) {
+      const rr = round ? side / 2 : side * 0.28;
+      g.save?.(); g.beginPath();
+      g.rect(x, y, side, side);
+      if (g.roundRect) g.roundRect(x, y, side, side, rr); else if (round && g.arc) { g.moveTo(x + side, y + side / 2); g.arc(x + side / 2, y + side / 2, side / 2, 0, Math.PI * 2, true); }
+      g.fillStyle = 'rgba(0,0,0,.45)'; g.fill?.('evenodd');
+      g.beginPath(); if (g.roundRect) g.roundRect(x, y, side, side, rr); else if (round && g.arc) g.arc(x + side / 2, y + side / 2, side / 2, 0, Math.PI * 2);
+      g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 2 * (view.dpr || 1); g.stroke?.();
+      g.restore?.();
+    }
+    function preview() {
+      const pg = prev?.getContext?.('2d');
+      if (!pg) return;
+      const c = st.crop, n = prev.width;
+      pg.setTransform(1, 0, 0, 1, 0, 0); pg.fillStyle = '#ffffff'; pg.fillRect(0, 0, n, n);
+      pg.drawImage(st.base, c.x, c.y, c.w, c.h, 0, 0, n, n);
     }
 
     // ---- what the buttons do
+    function zoom(f) { st.crop = pinchRect(st.crop, f, W(), H(), 1); draw(); }
     const ratioNow = () => (st.aspect === 'square' ? 1 : st.aspect === 'orig' ? W() / H() : null);
     function setAspect(k) { st.aspect = k; const r = ratioNow(); if (r) st.crop = aspectRect(W(), H(), r); draw(); }
     function rotate() {
@@ -401,7 +441,8 @@ export async function editPhoto(o) {
       if (st.mode === 'crop') {
         if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; gest = { k: 'pinch', d0: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, c0: st.crop }; return; }
         const hd = handleAt(p);
-        gest = hd ? { k: 'crop', hd, p0: p, c0: st.crop } : null;
+        // The square's: a drag anywhere moves it (a pan), its corners still size it.
+        gest = hd ? { k: 'crop', hd, p0: p, c0: st.crop } : sq ? { k: 'crop', hd: 'move', p0: p, c0: st.crop } : null;
         return;
       }
       if (ptrs.size > 1) { st.live = null; gest = null; return; }
@@ -439,6 +480,9 @@ export async function editPhoto(o) {
       if (ev.key === 'Escape') { if (ev.target === textIn) return; ev.preventDefault?.(); close(null); }   // typing: a keyboard's Escape never throws the marks away
       else if (mod && k === 'z' && !ev.shiftKey && ev.target !== textIn) { ev.preventDefault?.(); undo(); }
       else if (mod && ((k === 'z' && ev.shiftKey) || k === 'y') && ev.target !== textIn) { ev.preventDefault?.(); redo(); }
+      // The square's crop by the keyboard (on the photo): the arrows move it, + and - zoom.
+      else if (sq && ev.target === cv && ARROWS[ev.key]) { ev.preventDefault?.(); st.crop = nudgeRect(st.crop, ...ARROWS[ev.key], W(), H()); draw(); }
+      else if (sq && ev.target === cv && (ev.key === '+' || ev.key === '=' || ev.key === '-')) { ev.preventDefault?.(); zoom(ev.key === '-' ? 1.25 : 0.8); }
     }
     const onResize = () => paint();
     function close(v) {
@@ -454,17 +498,19 @@ export async function editPhoto(o) {
     }
     async function finish() {
       if (done) return;
-      if (!changed()) { close(null); return; }
+      // The square untouched (the middle one, upright): Skip's, the picture as it was.
+      if (sq && st.turns % 4 === 0 && isMiddle(st.crop, W(), H())) { close({ skip: true }); return; }
+      if (!sq && !changed()) { close(null); return; }
       doneB.disabled = true; doneB.textContent = t('Saving…');
       let out = null;
       try {
-        out = bake(st, mk);
+        out = bake(st, mk, sq ? sq.side ?? 1024 : Infinity);
         const bytes = await jpegOf(out), w = out.width, ht = out.height;
         out.width = 0; out.height = 0;   // the baked canvas let go as well
         close({ bytes, w, h: ht, type: 'image/jpeg' });
       } catch {
         if (out) { out.width = 0; out.height = 0; }
-        doneB.disabled = false; doneB.textContent = t('Done');
+        doneB.disabled = false; doneB.textContent = sq ? t('Use') : t('Done');
         say.textContent = t('This edit could not be saved. Try a smaller crop.');
       }
     }

@@ -4,7 +4,8 @@
 // work asked of strangers on an open relay: the operator and the identities it attests log in, claim
 // and deliver with no proof of work (GET /challenge asks 0 bits); a stranger is refused `closed`,
 // with a proof of work, with an attestation from someone else, for another relay, expired, or from
-// a key the operator rotated away from, and stores nothing; POST /park for admitted identities
+// a key the operator rotated away from, and stores nothing; what the old key admitted ends at the
+// operator's next login (live sessions, logins without a bundle); POST /park for admitted identities
 // only; a session ends with its attestation; the sweep keeps an admitted account while the
 // attestation runs; GET /stats names the operators and no one else; RELAY_CLOSED_OPERATOR read and
 // refused. Prints "ALL PASS (n)".
@@ -127,9 +128,22 @@ try {
   const op2 = rotated(op, 'closed operator 2');
   const fresh = identity('closed agent 2');
   const old = vouch(op, fresh);
-  ok((await login(fresh, { bundle: withVouch(fresh, op, old) })).check === 'ok', 'before the operator\'s rotation reaches the relay: its old key admits');
+  const f1 = await login(fresh, { bundle: withVouch(fresh, op, old) });
+  ok(f1.check === 'ok' && f1.client, 'before the operator\'s rotation reaches the relay: its old key admits');
+  let f1Closed = false;
+  f1.client?.on('close', () => { f1Closed = true; });
   const o2 = await login(op2);
   ok(o2.client && o2.check === 'ok', 'the operator logs in after its rotation');
+  // What the old key admitted ends with it (R-1): the live session at once, and a login without a
+  // bundle on the cached admission is refused, the old agent's too.
+  for (let i = 0; i < 100 && !f1Closed; i++) await sleep(20);
+  ok(f1Closed, 'the operator\'s login after its rotation ends the live session its old key admitted');
+  const bareAfter = async (id) => { const { challenge } = await getChallenge(id.did); return mqttConnect({ username: id.did, clientId: clientId(id), password: password(id, challenge, { bundle: false }) }); };
+  const ba = await bareAfter(fresh), bb = await bareAfter(agent);
+  ok(!ba.client && !bb.client, 'a login without a bundle on an admission by the old key is refused (both identities it admitted)');
+  ba.client && await end(ba.client); bb.client && await end(bb.client);
+  const reb = await login(fresh, { bundle: withVouch(fresh, op, old) });
+  ok(!reb.client && reb.check === 'closed' && reb.detail.includes('current key'), `and with its old attestation in a bundle: refused closed, not the current key (${reb.check})`);
   await end(o2.client);
   const fresh2 = identity('closed agent 3');
   const stale = await login(fresh2, { bundle: withVouch(fresh2, op, vouch(op, fresh2)) });

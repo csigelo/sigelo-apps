@@ -289,7 +289,10 @@ ok(/boolean audio = res\.length == 1 && PermissionRequest\.RESOURCE_AUDIO_CAPTUR
 const jbl = java['SigeloBridge.java'];
 ok(/private boolean locked = true;/.test(ma) && /protected void onStart\(\) \{[\s\S]*?SystemClock\.elapsedRealtime\(\) - awayAt >= bridge\.lockAfter\(\) \* 60_000L\) due\(\);[\s\S]*?if \(locked && !prompting\) lockNow\(\);/.test(ma)
   && /private void due\(\) \{\s*locked = true;\s*callOnlySync\(\);\s*\}/.test(ma) && !/lockDue/.test(code(ma))
-  && /protected void onStop\(\) \{\s*if \(!prompting\) awayAt = SystemClock\.elapsedRealtime\(\);/.test(ma) && /if \(bridge == null \|\| !bridge\.lockOn\(\) \|\| bridge\.mode\(\) == null \|\| km == null \|\| !km\.isDeviceSecure\(\)\) \{\s*showPage\(\);/.test(ma)
+  && /protected void onStop\(\) \{[^}]*?\s*awayAt = SystemClock\.elapsedRealtime\(\);\s*awayAsking = prompting;/.test(ma) && !/if \(!prompting\) awayAt/.test(code(ma))
+  // A-1: away while a prompt was up is judged by its answer: not confirmed and away that long → the lock, the page hidden
+  && /if \(awayAt >= 0 && awayAsking && prompting\) askAwayAt = awayAt;\s*else if \(awayAt >= 0/.test(ma)
+  && /private void authDone\(boolean yes\) \{[\s\S]*?long away = askAwayAt;\s*askAwayAt = -1;[\s\S]*?if \(!yes && !locked && away >= 0 && bridge != null && SystemClock\.elapsedRealtime\(\) - away >= bridge\.lockAfter\(\) \* 60_000L\) \{\s*due\(\);\s*lockNow\(\);/.test(ma) && /if \(bridge == null \|\| !bridge\.lockOn\(\) \|\| bridge\.mode\(\) == null \|\| km == null \|\| !km\.isDeviceSecure\(\)\) \{\s*showPage\(\);/.test(ma)
   && /setVisibility\(View\.INVISIBLE\)/.test(ma) && !/LOCK_AFTER_MS/.test(ma)
   && /void unlock\(Runnable ok, Runnable no, boolean force\) \{[\s\S]*?boolean recent = !force && unlockedAt >= 0 && SystemClock\.elapsedRealtime\(\) - unlockedAt < CONFIRMED_MS;/.test(ma) && /static final long CONFIRMED_MS = 60_000;/.test(ma)
   && /if \(afterAuth != null\) \{/.test(ma) && !/authCancelled\.run\(\);/.test(ma) && !/\.cancel\(\);/.test(ma.replace('if (authSignal != null) authSignal.cancel();', ''))
@@ -297,30 +300,45 @@ ok(/private boolean locked = true;/.test(ma) && /protected void onStart\(\) \{[\
   && /static final int\[\] LOCK_AFTER = \{1, 5, 15, 60\};/.test(jbl) && JSON.stringify(A?.LOCK_AFTER ?? [1, 5, 15, 60]) === '[1,5,15,60]'
   && /boolean weaker = \(lockOn\(\) && !on1\) \|\| after1 > lockAfter\(\);\s*if \(weaker\) activity\.unlock\(save,/.test(jbl) && /\.put\("secure", km != null && km\.isDeviceSecure\(\)\)/.test(jbl),
   'app lock: the screen lock at a start and at a return after the set minutes (1, 5, 15, 60; default 1), none when off (default on), the page hidden until confirmed; '
+  + 'time away during a prompt counts unless it was confirmed; '
   + 'the page\'s own asks always (a minute\'s window, force skips it); a weaker setting asks the lock first; a second ask joins the prompt up, never cancels it');
 // The prompt (a field report: the screen lock asked at a start during a call came back not confirmed, and the page stayed
 // dead): the platform's BiometricPrompt from Android 10, taking what the FULL key takes (DEVICE_CREDENTIAL | BIOMETRIC_STRONG: a
 // class 2 biometric opens no keystore key), the deprecated confirm screen only where it cannot ask; no dependency for it (the
-// androidx.biometric wrapper needs a FragmentActivity and AppCompat at run time). Never raised while a call is live or ringing,
-// ours or another app's, nor in picture in picture: the ask waits, looked at again while in front, and comes up once free.
+// androidx.biometric wrapper needs a FragmentActivity and AppCompat at run time). The app lock's own ask is never raised by itself
+// while our ring or call lasts, nor in picture in picture: it waits, looked at again while in front, and comes up once free.
+// Another app's call holds nothing (an operator report: a phone call left the locked app a blank window, no way in).
 {
-  const ask = /private void askIfFree\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', cs = /private void credentialScreen\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+  const ask = /private void askIfFree\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', rz = /private void raise\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', cs = /private void credentialScreen\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
   const bio = /private boolean biometric\(\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
   ok(/import android\.hardware\.biometrics\.BiometricPrompt;/.test(ma) && /AUTHENTICATORS = BiometricManager\.Authenticators\.DEVICE_CREDENTIAL \| BiometricManager\.Authenticators\.BIOMETRIC_STRONG;/.test(ma)
     && !/BIOMETRIC_WEAK/.test(code(ma)) && /bm\.canAuthenticate\(AUTHENTICATORS\) != BiometricManager\.BIOMETRIC_SUCCESS\) return false;/.test(bio) && /b\.setAllowedAuthenticators\(AUTHENTICATORS\);/.test(bio)
-    && /b\.setDeviceCredentialAllowed\(true\);/.test(bio) && /if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.Q && biometric\(\)\) return;\s*credentialScreen\(\);/.test(ask)
+    && /b\.setDeviceCredentialAllowed\(true\);/.test(bio) && /^\s*prompting = true;\s*if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.Q && biometric\(\)\) return;\s*credentialScreen\(\);\s*$/.test(rz)
     && (code(ma).match(/createConfirmDeviceCredentialIntent/g) ?? []).length === 1 && /createConfirmDeviceCredentialIntent/.test(cs) && /startActivityForResult\(i, REQ_AUTH\)/.test(cs)
     && /else if \(code != BiometricPrompt\.BIOMETRIC_ERROR_CANCELED\) credentialScreen\(\);/.test(bio)
     && /if \(req == REQ_AUTH\) \{\s*authDone\(result == RESULT_OK\);/.test(ma)
     && read(MAIN, 'AndroidManifest.xml').includes('<uses-permission android:name="android.permission.USE_BIOMETRIC" />'),
     'app lock: the platform BiometricPrompt (Android 10+), the screen lock or a strong biometric only (what the FULL key takes, never a weak one); the deprecated confirm screen only where it cannot ask (Android 9, none it takes, its errors); USE_BIOMETRIC');
-  ok(/private boolean callLive\(\) \{\s*return CallService\.active\(\) \|\| callAudio\(\);/.test(ma) && /private boolean mayAsk\(\) \{\s*return resumedNow && !isInPictureInPictureMode\(\) && !callLive\(\);/.test(ma)
-    && /^\s*if \(afterAuth == null \|\| prompting\) return;\s*if \(mayAsk\(\)\) \{/.test(ask) && /ui\.postDelayed\(ticker, WAIT_MS\);/.test(ask)
-    && (code(ma).match(/\bcredentialScreen\(\);/g) ?? []).length === 2 && (code(ma).match(/\bbiometric\(\)/g) ?? []).length === 2 && (code(ma).match(/prompting = true;/g) ?? []).length === 1 && /prompting = true;\s*if \(Build/.test(ask)
+  ok(/private boolean mayAsk\(\) \{\s*return resumedNow && !isInPictureInPictureMode\(\) && \(userWaits \|\| !CallService\.active\(\)\);/.test(ma) && !/callLive/.test(code(ma))
+    && !/callAudio/.test(/private boolean mayAsk\(\) \{[^}]*\}/.exec(ma)?.[0] ?? 'callAudio') && !/lock_after_call/.test(code(ma) + read(MAIN, 'res', 'values', 'strings.xml'))
+    && /^\s*if \(afterAuth == null \|\| prompting\) return;\s*if \(mayAsk\(\)\) \{\s*raise\(\);\s*return;\s*\}/.test(ask) && /ui\.postDelayed\(ticker, WAIT_MS\);/.test(ask)
+    && (code(ma).match(/\bcredentialScreen\(\);/g) ?? []).length === 2 && (code(ma).match(/\bbiometric\(\)/g) ?? []).length === 2 && (code(ma).match(/prompting = true;/g) ?? []).length === 1 && (code(ma).match(/\braise\(\);/g) ?? []).length === 2
+    && /else \{\s*userWaits = true;[^\n]*\n\s*confirmCredential\(ok, no\);/.test(ma)
     && /protected void onResume\(\) \{[\s\S]*?tick\(\);/.test(ma) && /protected void onPause\(\) \{[\s\S]*?ui\.removeCallbacks\(ticker\);/.test(ma)
     && /void confirmCredential\(Runnable ok, Runnable no\) \{[\s\S]*?askIfFree\(\);\s*return;\s*\}\s*afterAuth = ok;\s*authCancelled = no;\s*askIfFree\(\);/.test(ma)
-    && /private void tick\(\) \{\s*ui\.removeCallbacks\(ticker\);\s*if \(!resumedNow\) return;\s*callOnlySync\(\);[^\n]*\n\s*askIfFree\(\);\s*if \(callOnly\) ui\.postDelayed\(ticker, WAIT_MS\);/.test(ma) && /<string name="lock_after_call">[^<]+<\/string>/.test(read(MAIN, 'res', 'values', 'strings.xml')),
-    'app lock: never a prompt while a call is live or ringing (ours or another app\'s audio) nor in picture in picture: the ask waits (said on the locked window, a toast over the page), raised once in front, full size, with no call; locked during our own ring or call, the lock is asked once it ends');
+    && /private void tick\(\) \{\s*ui\.removeCallbacks\(ticker\);\s*if \(!resumedNow\) return;\s*callOnlySync\(\);[^\n]*\n\s*askIfFree\(\);\s*if \(callOnly\) ui\.postDelayed\(ticker, WAIT_MS\);/.test(ma),
+    'app lock: its own ask never pops up by itself over our ring or call nor in picture in picture (it waits, raised once in front, full size, our call over); another app\'s call holds nothing (no audio mode looked at, no locked window text); a person\'s ask (the page\'s) comes during our call too');
+  // Unlock on the locked call screen (the person's tap: SigeloBridge "unlock" with app): the prompt at once, our call live or
+  // ringing; over the lock screen the system's own unlock first; confirmed, the page whole; not confirmed during the call, the
+  // locked call screen stays and the auto ask still waits; the prompt closed by the system said (lock_closed), never silent.
+  const ua = /void unlockApp\(Runnable ok, Runnable no, Runnable shut\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '', ad = /private void authDone\(boolean yes\) \{([\s\S]*?)\n    \}\n/.exec(ma)?.[1] ?? '';
+  ok(/if \(overLocked && km != null && km\.isKeyguardLocked\(\)\) \{\s*km\.requestDismissKeyguard\(this,/.test(ua) && /public void onDismissSucceeded\(\) \{\s*callOnlySync\(\);\s*unlockApp\(ok, no, shut\);/.test(ua)
+    && /tapping = true;\s*if \(prompting\) return;[^\n]*\n\s*raise\(\);\s*$/.test(ua) && !/mayAsk|CallService/.test(ua)
+    && /if \(tap && !yes && CallService\.active\(\)\) \{\s*prompting = false;\s*authSignal = null;\s*if \(tNo != null\) tNo\.run\(\);\s*return;\s*\}/.test(ad) && ad.indexOf('CallService.active()') < ad.indexOf('afterAuth = authCancelled = null')
+    && /if \(tap && yes && locked\) showPage\(\);/.test(ad) && /else if \(tapping\) tapClosed\(\);/.test(ma) && /if \(shut != null\) shut\.run\(\);/.test(ma)
+    && /if \(m\.optBoolean\("app", false\)\) \{\s*activity\.unlockApp\(\(\) -> post\(to, ok\(id\)\), \(\) -> fail\(to, id, "cancelled", [^)]*\),\s*\(\) -> fail\(to, id, "lock_closed", /.test(jbl)
+    && /request\('unlock', app === true \? \{ app: true \}/.test(pa),
+    'app lock: Unlock on the locked call screen asks the screen lock at once during our ring or call (a person\'s tap; the system\'s own unlock first over the lock screen); confirmed, the page whole with the call on; refused, the locked call screen stays and the auto ask waits; a prompt the system closed answers lock_closed');
 }
 // The call alone (an audit: a ring or a live call left the whole app open without the app lock, even over the lock
 // screen): locked, the page is told call-only and stays hidden but for our own ring or call, shown then with its call screen
@@ -335,7 +353,7 @@ ok(/private boolean locked = true;/.test(ma) && /protected void onStart\(\) \{[\
     && /^\s*if \(door\) return;\s*\/\/[^\n]*\n\s*if \(callOnly\) \{ moveTaskToBack\(true\); return; \}/.test(backB) && /boolean want = door \|\| callOnly \|\| !backRoot \|\| !isTaskRoot\(\);/.test(ma)
     && /setVisibility\(View\.INVISIBLE\);\s*applySecure\(\);[^\n]*\n\s*callShown = false;\s*callOnlySync\(\);/.test(lockN) && /^\s*locked = false;\s*callShown = false;\s*callOnlySync\(\);/.test(show)
     && (code(ma).match(/\blocked = false;/g) ?? []).length === 1 && /setTurnScreenOn\(on\);\s*callOnlySync\(\);/.test(ma)
-    && /waitNote\.setVisibility\(on && locked && !callShown \?/.test(ma)
+    && !/waitNote|waitSay/.test(code(ma))
     && /if \(callOnly\) postCallOnly\(mine\);/.test(jbl) && /put\("ev", "call-only"\)\.put\("on", callOnly\)/.test(jbl)
     && /if \(m\.ev === 'call-only'\) \{ const i = early\.findIndex/.test(pa),
     'the call alone: locked, the page told call-only (before it shows) and hidden but for our ring or call, its call screen alone; over the lock screen the same while it is locked; Back to the home screen; a ring or call never unlocks or defers the lock');
@@ -359,9 +377,10 @@ ok(/private boolean locked = true;/.test(ma) && /protected void onStart\(\) \{[\
 // The secret screens (apps/agent/UI-API.md "Secret screens"): the bridge's secure sets and clears FLAG_SECURE, and from API 33
 // refuses the recents screenshot while on; the op is the page's (platform-android.mjs OPS).
 ok(/case "secure": \{[\s\S]*?activity\.secure\(on\);[\s\S]*?break;/.test(jbl)
-  && /private void applySecure\(\) \{\s*if \(secureWanted && !locked\) getWindow\(\)\.addFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);\s*else getWindow\(\)\.clearFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);\s*if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU\) setRecentsScreenshotEnabled\(!secureWanted\);/.test(ma)
+  && /private void applySecure\(\) \{\s*if \(secureWanted && !locked\) getWindow\(\)\.addFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);\s*else getWindow\(\)\.clearFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);\s*\/\/[^\n]*\n\s*if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.TIRAMISU\) setRecentsScreenshotEnabled\(!secureWanted && !\(bridge != null && bridge\.lockOn\(\)\)\);/.test(ma)
+  && /void lockChanged\(\) \{\s*applySecure\(\);\s*\}/.test(ma) && /putInt\("lock_after", after1\)\.apply\(\);\s*activity\.runOnUiThread\(activity::lockChanged\);/.test(jbl)
   && /web\.setVisibility\(View\.INVISIBLE\);\s*applySecure\(\);/.test(ma) && /private void showPage\(\) \{[^}]*applySecure\(\);/.test(ma)
-  && ops.includes('secure'), 'secret screens: secure sets and clears FLAG_SECURE (no screenshot, no recording, a blank recents thumbnail), the recents screenshot refused too from API 33; off while the lock hides the page (the locked window shows nothing secret), on again before it shows');
+  && ops.includes('secure'), 'secret screens: secure sets and clears FLAG_SECURE (no screenshot, no recording, a blank recents thumbnail), the recents screenshot refused too from API 33 (always while the app lock is on, from the moment it is turned on); off while the lock hides the page (the locked window shows nothing secret), on again before it shows');
 // Android 16 (targetSdk 36; developer.android.com/about/versions/16/behavior-changes-16). Predictive back: onBackPressed is
 // no longer called there and KEYCODE_BACK no longer dispatched, so the app opts in (enableOnBackInvokedCallback) and registers
 // its own callback while the page has somewhere to go back to; only on the first screen with nothing open (ui.js
@@ -482,7 +501,7 @@ ok(/case "secure": \{[\s\S]*?activity\.secure\(on\);[\s\S]*?break;/.test(jbl)
   ok(/case "media":\s*media\(to, id, m\);/.test(jbl) && /MediaPlayback\.update\(activity, \(String\) st, \(String\) k, \(String\) t, a == null \? "" : \(String\) a, d, p\);/.test(jbl)
     && /new JSONObject\(\)\.put\("ev", "media-action"\)\.put\("action", action\);\s*if \(position >= 0\) o\.put\("position", position\);/.test(jbl)
     && /CallService\.call\(activity, false, null\);\s*\} catch \(Refused e\) \{\s*\/\/ nothing on\s*\}\s*MediaPlayback\.stop\(activity\);[^\n]*\n\s*\}\s*closePort\(\);/.test(jbl)
-    && /\} catch \(Refused e\) \{\s*\/\/ nothing on\s*\}\s*MediaPlayback\.stop\(activity\);\s*\}\s*if \(StayConnected\.page == this\)/.test(jbl)
+    && /\} catch \(Refused e\) \{\s*\/\/ nothing on\s*\}\s*MediaPlayback\.stop\(activity\);\s*(\/\/[^\n]*\n\s*)*dropShare\(\);\s*\}\s*if \(StayConnected\.page == this\)/.test(jbl)
     && ops.includes('media') && /static final int TEXT_MAX = 200;/.test(mp) && /export const MEDIA_TEXT_MAX = 200;/.test(pa) && /static final double SECONDS_MAX = 604_800;/.test(mp) && /export const MEDIA_SECONDS_MAX = 604_800;/.test(pa)
     && /ACTIONS = Arrays\.asList\("play", "pause", "previous", "next", "stop", "seek"\)/.test(mp) && /MEDIA_ACTIONS = Object\.freeze\(\['play', 'pause', 'previous', 'next', 'stop', 'seek'\]\)/.test(pa)
     && /m\.ev === 'media-action'\) return;/.test(pa),
@@ -508,7 +527,7 @@ ok(/case "secure": \{[\s\S]*?activity\.secure\(on\);[\s\S]*?break;/.test(jbl)
     'notify: private on the lock screen, its public version "Sigelo" / "New message" (no name)');
   ok(/PendingIntent\.getActivity\(ctx, tag\.hashCode\(\), open, PendingIntent\.FLAG_IMMUTABLE \| PendingIntent\.FLAG_UPDATE_CURRENT\)/.test(nb)
     && !/FLAG_MUTABLE|getBroadcast|getService/.test(code(jbl))
-    && /new Intent\(ctx, MainActivity\.class\)\.setAction\(OPEN\)\.setData\(Uri\.fromParts\("sigelo", tag, null\)\)\.putExtra\(EXTRA_OPEN, tag\)\s*\.addFlags\(Intent\.FLAG_ACTIVITY_SINGLE_TOP \| Intent\.FLAG_ACTIVITY_CLEAR_TOP\)/.test(nb)
+    && /new Intent\(ctx, MainActivity\.class\)\.setAction\(OPEN\)\.setData\(Uri\.fromParts\("sigelo", tag, null\)\)\.putExtra\(EXTRA_OPEN, tag\)\.putExtra\(EXTRA_OPEN_KEY, openKey\(ctx\)\)\s*\.addFlags\(Intent\.FLAG_ACTIVITY_SINGLE_TOP \| Intent\.FLAG_ACTIVITY_CLEAR_TOP\)/.test(nb)
     && /\.setAutoCancel\(true\)/.test(nb) && /\.setCategory\(Notification\.CATEGORY_MESSAGE\)/.test(nb) && /nm\.notify\(tag, tag\.hashCode\(\), n\);/.test(nb) && /nm\.cancel\(tag, tag\.hashCode\(\)\);/.test(nb),
     'notify: the tap an immutable PendingIntent to MainActivity (explicit, action io.sigelo.app.OPEN, the tag, the tag as its data too: two tags of one hashCode stay two PendingIntents), auto-cancelled, category message, the tag its tag and id');
   ok(tagJ && A?.TAG ? tagJ === A.TAG.source : tagJ === '^(chat|group|pay):[A-Za-z0-9:._-]{1,200}(#[a-z2-7]{6})?$', `notify: the same tag pattern both sides (${tagJ})`);
@@ -524,7 +543,7 @@ ok(/case "secure": \{[\s\S]*?activity\.secure\(on\);[\s\S]*?break;/.test(jbl)
     // "New activity" tapped (2026-12-04): the tag chat:newest (no sender: the wake has none), the page opens the newest unread chat.
     const na = /static boolean newActivity\(Context c, boolean message\) \{([\s\S]*?)\n    \}\n/.exec(java['UnifiedPush.java'])?.[1] ?? '';
     ok(/NEWEST = "chat:newest";/.test(java['UnifiedPush.java']) && new RegExp(tagJ).test('chat:newest')
-      && /new Intent\(c, MainActivity\.class\)\.setAction\(SigeloBridge\.OPEN\)\.putExtra\(SigeloBridge\.EXTRA_OPEN, NEWEST\)\s*\.addFlags\(Intent\.FLAG_ACTIVITY_SINGLE_TOP \| Intent\.FLAG_ACTIVITY_CLEAR_TOP\)/.test(na)
+      && /new Intent\(c, MainActivity\.class\)\.setAction\(SigeloBridge\.OPEN\)\.putExtra\(SigeloBridge\.EXTRA_OPEN, NEWEST\)\.putExtra\(SigeloBridge\.EXTRA_OPEN_KEY, SigeloBridge\.openKey\(c\)\)\s*\.addFlags\(Intent\.FLAG_ACTIVITY_SINGLE_TOP \| Intent\.FLAG_ACTIVITY_CLEAR_TOP\)/.test(na)
       && /PendingIntent\.getActivity\(c, WAKE_TAG\.hashCode\(\), open, PendingIntent\.FLAG_IMMUTABLE \| PendingIntent\.FLAG_UPDATE_CURRENT\)/.test(na),
       '"New activity" tapped: the open event with the tag chat:newest (an immutable tap, as a message\'s), which the page resolves to the newest unread chat');
   }
@@ -540,7 +559,7 @@ ok(/case "secure": \{[\s\S]*?activity\.secure\(on\);[\s\S]*?break;/.test(jbl)
   }
   ok(/requestPermissions\(new String\[\] \{POST_NOTIFICATIONS\}, REQ_NOTIFY\)/.test(ma) && /if \(req == REQ_NOTIFY\) \{/.test(ma) && /if \(req != REQ_CAMERA\) \{\s*super\.onRequestPermissionsResult/.test(ma) && /Build\.VERSION\.SDK_INT < 33 \|\| checkSelfPermission\(POST_NOTIFICATIONS\)/.test(ma),
     'notify: POST_NOTIFICATIONS asked when the page asks (Android 13+), its own request code; the camera\'s path as before');
-  ok(/protected void onNewIntent\(Intent i\) \{\s*super\.onNewIntent\(i\);\s*HeldShare held = HeldShare\.take\(this, i, null\);[^\n]*\n\s*setIntent\(i\);\s*opened\(i\);/.test(ma) && /if \(saved == null\) opened\(getIntent\(\)\);/.test(ma) && /SigeloBridge\.OPEN\.equals\(i\.getAction\(\)\)/.test(ma)
+  ok(/protected void onNewIntent\(Intent i\) \{\s*super\.onNewIntent\(i\);\s*if \(sane\(i\) == null\) return;[^\n]*\n\s*HeldShare held = HeldShare\.take\(this, i, null\);[^\n]*\n\s*setIntent\(i\);\s*opened\(i\);/.test(ma) && /if \(saved == null\) opened\(getIntent\(\)\);/.test(ma) && /SigeloBridge\.OPEN\.equals\(i\.getAction\(\)\)/.test(ma)
     && /if \(port != null\) postOpen\(port, tag\);\s*else pendingOpen = tag;/.test(jbl) && /if \(pendingOpen != null\) \{\s*String tag = pendingOpen;\s*pendingOpen = null;\s*postOpen\(mine, tag\);/.test(jbl) && /put\("ev", "open"\)\.put\("tag", tag\)/.test(jbl)
     && /if \(typeof m\?\.ev === 'string'\) \{[\s\S]{0,400}?return;\n\s*\}\n\s*const w = waiting\.get\(m\?\.id\);/.test(pa),
     'open event: a tap (onNewIntent, or the start\'s intent) posts {ev:"open", tag}, kept until the page\'s port is open and posted once; the page routes ev messages to their listeners, never to a request waiting');
@@ -607,12 +626,24 @@ ok(/case "secure": \{[\s\S]*?activity\.secure\(on\);[\s\S]*?break;/.test(jbl)
     && /android:launchMode="singleTask"/.test(read(MAIN, 'AndroidManifest.xml')),
     'share: one page per process: a second MainActivity (a share started beside the running one) hands its intent and its file\'s copy over (open, share), brings the running task to the front and finishes before a WebView (once the shared stream is open); no lock, page or Stay connected of its own meanwhile; its onDestroy ends nothing of the running one\'s');
   const hs = java['HeldShare.java'] ?? '';
-  ok(/return "content"\.equals\(u\.getScheme\(\)\) && a != null && !a\.equals\(PhotoProvider\.AUTHORITY\) && !a\.equals\(pkg\) && !a\.startsWith\(pkg \+ "\."\);/.test(hs)
+  // A-2: a crafted intent (an extra of a class this app lacks) ends that intent, never the process: every exported entry
+  // reads all extras once in sane() first; the small window's receiver (exported before Android 13) takes our PendingIntents only.
+  const up = java['UnifiedPush.java'] ?? '';
+  ok(/static Intent sane\(Intent i\) \{\s*if \(i == null\) return null;\s*try \{\s*Bundle b = i\.getExtras\(\);\s*if \(b != null\) for \(String k : b\.keySet\(\)\) b\.get\(k\);\s*return i;\s*\} catch \(RuntimeException e\) \{\s*return null;/.test(ma)
+    && /super\.onCreate\(saved\);\s*\/\/[^\n]*\n\s*if \(sane\(getIntent\(\)\) == null\) setIntent\(new Intent\(Intent\.ACTION_MAIN\)\);\s*MainActivity other = running\.get\(\);/.test(ma)
+    && /protected void onNewIntent\(Intent i\) \{\s*super\.onNewIntent\(i\);\s*if \(sane\(i\) == null\) return;/.test(ma)
+    && /public void onReceive\(Context c, Intent i\) \{\s*\/\/[^\n]*\n\s*if \(MainActivity\.sane\(i\) == null\) return;\s*String action = i\.getAction\(\), token = i\.getStringExtra\("token"\);/.test(up)
+    && /if \(sane\(i\) == null \|\| !PIP_KEY\.equals\(i\.getStringExtra\(EXTRA_PIP_KEY\)\)\) return;/.test(ma) && /putExtra\(EXTRA_PIP_KEY, PIP_KEY\)/.test(ma)
+    && /PIP_KEY = java\.util\.UUID\.randomUUID\(\)\.toString\(\);/.test(ma),
+    'intents: every exported entry (the activity\'s start and new intent, the push receiver) reads all extras once first and drops an intent that does not read; the small window\'s Play and Pause need this process\'s key');
+  // A-5: content://0@io.sigelo.app.photos/… (the resolver drops the user id) refused: any "@", case aside
+  ok(/if \(!"content"\.equals\(u\.getScheme\(\)\) \|\| a == null \|\| a\.isEmpty\(\) \|\| a\.indexOf\('@'\) >= 0\) return false;/.test(hs)
+    && /return !l\.equals\(PhotoProvider\.AUTHORITY\.toLowerCase\(java\.util\.Locale\.ROOT\)\) && !l\.equals\(p\) && !l\.startsWith\(p \+ "\."\);/.test(hs)
     && /if \(!foreign\(app, u\)\) \{\s*h\.finish\(-1, "share", NOT_OURS\);/.test(hs) && /if \(seq != shareSeq\) \{\s*if \(file != null\) file\.drop\(\);\s*return;/.test(jbl)
     && /if \(shareEv != null\) \{\s*post\(mine, shareEv\);/.test(jbl) && /static final int SHARE_TEXT_MAX = 100_000;/.test(jbl) && /TEXT_MAX = 100_000/.test(read(REPO, 'apps', 'contact', 'page.mjs'))
     && /JSONObject held\(String profile, HeldShare h\)[\s\S]*?File from = h\.claim\(\);[\s\S]*?keepDoc\(profile, doc, "f:" \+ file\);\s*return describe\(profile, doc, "f:" \+ file\);/.test(bf)
     && /case "share-take":\s*shareTake\(to, id, m\);/.test(jbl) && /if \(text == null && f == null\) \{\s*fail\(to, id, "share", "nothing shared"\);/.test(jbl),
-    'share: a file only another app\'s content URI (file:// and the app\'s own authorities refused), the latest share wins, told again to each new page; a text at most the page\'s TEXT_MAX; share-take makes the copy a doc of the profile named (as big-pick), refused "share" when nothing is held');
+    'share: a file only another app\'s content URI (file:// and the app\'s own authorities refused, with a user id or in other case too), the latest share wins, told again to each new page; a text at most the page\'s TEXT_MAX; share-take makes the copy a doc of the profile named (as big-pick), refused "share" when nothing is held');
   // 0.1.22/0.1.23 ("The grant to read it is gone (pick it again)", then "Nothing shared"): the read grant Android attaches to a
   // shared URI ends with the activity that received it (a second instance hands over and finishes). The URI is read only
   // inside HeldShare (take, then its copy thread), started first thing where the intent arrives (MainActivity's onCreate and
@@ -628,7 +659,7 @@ ok(/case "secure": \{[\s\S]*?activity\.secure\(on\);[\s\S]*?break;/.test(jbl)
     const tc = fnOf('static HeldShare take('), cc = fnOf('private void copy('), rest = tc && cc ? hc.replace(tc, '').replace(cc, '') : 'getContentResolver';
     ok(takes === 2 && /Runnable whenOpen = null;\s*if \(second\) whenOpen = this::finish;\s*HeldShare held = saved == null \? HeldShare\.take\(this, getIntent\(\), whenOpen\) : null;/.test(onc)
       && onc.indexOf('HeldShare.take(') < onc.indexOf('other.handOver') && onc.indexOf('HeldShare.take(') < onc.indexOf('new WebView(this)')
-      && /^\s*super\.onNewIntent\(i\);\s*HeldShare held = HeldShare\.take\(this, i, null\);/.test(oni)
+      && /^\s*super\.onNewIntent\(i\);\s*if \(sane\(i\) == null\) return;[^\n]*\n\s*HeldShare held = HeldShare\.take\(this, i, null\);/.test(oni)
       && !/EXTRA_STREAM|openFileDescriptor\(u|openInputStream\(|getParcelableExtra\(Intent\.EXTRA_STREAM/.test(others) && !/"u:" \+ u\b|shareUri/.test(others)
       && /i\.removeExtra\(Intent\.EXTRA_STREAM\);\s*i\.setClipData\(null\);/.test(takeFn) && takeFn.indexOf('removeExtra') < takeFn.indexOf('COPY.execute')
       && /cr\.openFileDescriptor\(u, "r"\)/.test(copyFn) && /finally \{\s*if \(opened != null\) main\.post\(opened\);/.test(copyFn)
@@ -1071,17 +1102,37 @@ ok(/onShowFileChooser/.test(ma) && /ACTION_GET_CONTENT/.test(ma) && /boolean mul
       && /backend\.call\('POST', '\/api\/transfers\/keep', \{ rec, name \}\)/.test(ui) && /'POST \/api\/transfers\/keep': \(b\) => serial\(/.test(pg) && /shot: docs && typeof host\.rec\?\.keep === 'function'/.test(pg),
       'camera: no camera app → the page\'s own viewfinder and shutter (the photo kept as a doc through voice-part and keep, sent as a photo), else "No camera app answered. Pick a photo instead." and the picker'); }
   ok(/setType\(gif \? "\*\/\*" : gallery \|\| m\.optBoolean\("images", false\) \? "image\/\*" : "\*\/\*"\)/.test(bf) && /if \(gif\) doc\.putExtra\(Intent\.EXTRA_MIME_TYPES, GIF_TYPES\);/.test(bf)
-    && /static final String\[\] GIF_TYPES = \{"image\/gif", "video\/mp4", "video\/webm"\};/.test(bf) && /boolean gif = m\.optBoolean\("gif", false\), gallery = m\.optBoolean\("gallery", false\) && !gif;/.test(bf),
-    'big files: the picker for GIFs (and the MP4 and WebM messengers save them as) only when the page asks gif (the GIFs tab\'s From this phone), pictures only when it asks images, any file otherwise (the composer\'s Files: the file manager)');
+    && /static final String\[\] GIF_TYPES = \{"image\/gif", "video\/mp4", "video\/webm"\};/.test(bf) && /boolean gif = m\.optBoolean\("gif", false\), gallery = m\.optBoolean\("gallery", false\) && !gif, stills = gallery && m\.optBoolean\("stills", false\);/.test(bf)
+    && /if \(gallery && !stills\) doc\.setType\("\*\/\*"\)\.putExtra\(Intent\.EXTRA_MIME_TYPES, MEDIA_TYPES\);/.test(bf),
+    'big files: the picker for GIFs (and the MP4 and WebM messengers save them as) only when the page asks gif (the GIFs tab\'s From this phone), pictures only when it asks images (the gallery\'s photos alone with stills: a profile picture), any file otherwise (the composer\'s Files: the file manager)');
   // The composer's "Photos and videos": the gallery, never the file manager first (two choices that opened the same
   // picker): the system's photo picker (ACTION_PICK_IMAGES, no type: photos and videos, several up to the picker's limit) where
   // the phone has one, else ACTION_GET_CONTENT for image/* and video/* (the gallery apps answer it), the file manager last.
-  ok(/if \(gallery\) tries\.addAll\(galleryIntents\(pendingPickMultiple\)\);/.test(bf) && /new Intent\(MediaStore\.ACTION_PICK_IMAGES\)/.test(bf)
+  ok(/if \(gallery\) tries\.addAll\(galleryIntents\(pendingPickMultiple, stills \? "image\/\*" : null\)\);/.test(bf) && /new Intent\(MediaStore\.ACTION_PICK_IMAGES\)/.test(bf)
     && /putExtra\(MediaStore\.EXTRA_PICK_IMAGES_MAX, Math\.max\(2, Math\.min\(PICK_MAX, MediaStore\.getPickImagesMaxLimit\(\)\)\)\)/.test(bf)
     && /if \(Build\.VERSION\.SDK_INT >= 33\) return true;/.test(bf) && /SdkExtensions\.getExtensionVersion\(Build\.VERSION_CODES\.R\) >= 2/.test(bf)
     && /new Intent\(Intent\.ACTION_GET_CONTENT\)[^;]*;\s*if \(typeOf != null\) g\.setType\(typeOf\);\s*else g\.setType\("\*\/\*"\)\.putExtra\(Intent\.EXTRA_MIME_TYPES, MEDIA_TYPES\);/.test(bf)
     && /static final String\[\] MEDIA_TYPES = \{"image\/\*", "video\/\*"\};/.test(bf) && /for \(Intent i : tries\) \{\s*try \{\s*activity\.startActivityForResult\(i, REQ_PICK\);\s*return;/.test(bf),
     'big files: gallery → the system\'s photo picker (Android 13+, or 11 and 12 with its update), else a gallery app (GET_CONTENT image/* and video/*), else the file manager; the first that answers');
+  // The Me screen's picture (UI-API.md "Pictures"): the doc decoded here by ImageDecoder (HEIC, a photo too large for the page;
+  // upright by its EXIF), brought to side px, laid on white, a JPEG; a format Android reads neither refused picture_format with its type.
+  ok(/case "big-picture":\s*answer\(to, id, \(\) -> big\.picture\(m\)\.put\("id", id\)\);/.test(read(JAVA, 'SigeloBridge.java')) && /JSONObject picture\(JSONObject m\) throws Exception \{/.test(bf)
+    && /ImageDecoder\.decodeBitmap\(src, \(dec, info, s\) -> \{/.test(bf) && /dec\.setTargetSize\(/.test(bf) && /c\.drawColor\(0xFFFFFFFF\);/.test(bf)
+    && /CompressFormat\.JPEG, 90/.test(bf) && /throw new SigeloBridge\.Refused\("picture_format", format == null \? "not a picture this phone reads" : format\);/.test(bf)
+    && /side < 16 \|\| side > PICTURE_SIDE_MAX/.test(bf) && /PICTURE_SIDE = 1024, PICTURE_SIDE_MAX = 2048/.test(bf),
+    'big files: big-picture decodes a doc with ImageDecoder (HEIC too, upright), at most side (1024, ≤ 2048) px, on white, a JPEG; refused picture_format naming its type');
+  // A picture too large to read (AND-1): over 100 megapixels by its header, refused before it is decoded; an OutOfMemoryError
+  // (an Error, which answer()'s catch (Exception) misses) caught around the decode alone, the bitmaps freed: picture_large, not a crash.
+  {
+    const pic = bf.slice(bf.indexOf('JSONObject picture(JSONObject m)'), bf.indexOf('private String typeOfDoc('));
+    ok(/PICTURE_PIXELS_MAX = 100_000_000L/.test(bf) && /if \(\(long\) iw \* ih > PICTURE_PIXELS_MAX\) throw new PictureTooLarge\(\);/.test(pic)
+      && pic.indexOf('throw new PictureTooLarge()') < pic.indexOf('dec.setTargetSize(')
+      && /catch \(PictureTooLarge e\) \{\s*throw new SigeloBridge\.Refused\("picture_large", tooLarge\);/.test(pic)
+      && /catch \(Throwable e\) \{[^}]*if \(bm != null\) bm\.recycle\(\);\s*if \(out != null\) out\.recycle\(\);[^}]*if \(e instanceof Exception\) throw \(Exception\) e;[^}]*throw new SigeloBridge\.Refused\("picture_large", tooLarge\);/.test(pic)
+      && /finally \{\s*if \(bm != null\) bm\.recycle\(\);\s*if \(out != null\) out\.recycle\(\);\s*\}/.test(pic)
+      && (bf.match(/catch \(Throwable/g) ?? []).length === 1,
+      'big files: big-picture refuses a picture over 100 megapixels by its header (before setTargetSize, never decoded) and an out-of-memory decode (catch Throwable there alone, the bitmaps freed): picture_large');
+  }
   ok(/putExtra\(Intent\.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple\)/.test(bf) && /getClipData\(\)/.test(bf) && /put\("docs", a\)\.put\("picked", picked\)/.test(bf) && /PICK_MAX = 16/.test(bf),
     'big files: several picked at once when the page asks multiple (EXTRA_ALLOW_MULTIPLE, the ClipData\'s items in order, at most 16) → {docs, picked}');
   ok(/MediaStore\.Downloads\.EXTERNAL_CONTENT_URI/.test(bf) && /RELATIVE_PATH, !gallery \? Environment\.DIRECTORY_DOWNLOADS : video \? Environment\.DIRECTORY_MOVIES : Environment\.DIRECTORY_PICTURES\)/.test(bf) && /IS_PENDING, 1/.test(bf)
@@ -1347,8 +1398,20 @@ print(json.dumps({'on': sorted(str(k) for k in d[True]), 'jobs': {k: {'coe': v.g
   // The emulator smoke (apps/web/smoke/emulator.sh): the debug APK on API 34 x86_64, its start read in logcat; apk waits for it.
   ok(/reactivecircus\/android-emulator-runner@[0-9a-f]{40}/.test(wf) && /api-level: 34\b/.test(wf) && /arch: x86_64/.test(wf) && /sh apps\/web\/smoke\/emulator\.sh builds\/sigelo-\*-debug\.apk 90/.test(wf)
     && existsSync(join(REPO, 'apps', 'web', 'smoke', 'emulator.sh')), 'workflow: the debug APK started on an emulator (API 34, x86_64) by apps/web/smoke/emulator.sh, up to 90 s');
-  ok(/public boolean onConsoleMessage\(ConsoleMessage m\) \{\s*if \(m\.message\(\) != null && m\.message\(\)\.startsWith\("sigelo: "\)\) Log\.i\("sigelo", m\.message\(\)\);\s*return false;\s*\}/.test(ma) && (ma.match(/\bLog\.[a-z]\(/g) ?? []).length === 1,
-    'MainActivity: the page\'s "sigelo: " console lines (its start: ready or fatal) in logcat, tag sigelo; nothing else logged');
+  ok(/public boolean onConsoleMessage\(ConsoleMessage m\) \{\s*if \(m\.message\(\) != null && m\.message\(\)\.startsWith\("sigelo: "\)\) Log\.i\("sigelo", m\.message\(\)\);\s*return true;\s*\}/.test(ma) && (ma.match(/\bLog\.[a-z]\(/g) ?? []).length === 1
+    && /w\.setWebChromeClient\(new WebChromeClient\(\) \{\s*@Override\s*public boolean onConsoleMessage\(ConsoleMessage m\) \{\s*return true;\s*\}/.test(java['Receiver.java'] ?? ''),
+    'MainActivity: the page\'s "sigelo: " console lines (its start: ready or fatal) in logcat, tag sigelo; nothing else logged (both WebViews handle their console, so Chromium copies none)');
+// A-8: the page gone (the activity ended or its renderer did): the share it held is dropped, its copy deleted then.
+ok(/MediaPlayback\.stop\(activity\);\s*(\/\/[^\n]*\n\s*)*dropShare\(\);\s*\}\s*if \(StayConnected\.page == this\)/.test(java['SigeloBridge.java'] ?? ''),
+  'share: a held share\'s copy deleted when its page closes (the activity gone, a renderer crash), not a day later');
+// A-6: OPEN (a notification's tap) counts only with this install's key, which every notification of ours carries.
+{ const up = java['UnifiedPush.java'] ?? '', jb = java['SigeloBridge.java'] ?? '';
+  ok(/if \(!SigeloBridge\.openKey\(this\)\.equals\(i\.getStringExtra\(SigeloBridge\.EXTRA_OPEN_KEY\)\)\) return;\s*String tag = i\.getStringExtra\(SigeloBridge\.EXTRA_OPEN\);/.test(ma)
+    && /putExtra\(EXTRA_OPEN, tag\)\.putExtra\(EXTRA_OPEN_KEY, openKey\(ctx\)\)/.test(jb) && /putExtra\(SigeloBridge\.EXTRA_OPEN, NEWEST\)\.putExtra\(SigeloBridge\.EXTRA_OPEN_KEY, SigeloBridge\.openKey\(c\)\)/.test(up)
+    && /new java\.security\.SecureRandom\(\)\.nextBytes\(b\);/.test(jb)
+    && Object.values(java).join('\n').split('.setAction(SigeloBridge.OPEN)').length + Object.values(java).join('\n').split('.setAction(OPEN)').length === 4,
+    'notifications: a tap\'s OPEN carries this install\'s random key (kept in the preferences); an OPEN without it (any app may start the activity) is ignored');
+}
   // A strict YAML parse where Python has PyYAML (CI's runner does): duplicate keys refused.
   let parsed = null;
   try {

@@ -191,8 +191,8 @@ Docs: https://github.com/csigelo/sigelo-apps/blob/main/apps/integrations/mcp/REA
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(); process.exit(0); });
   // The first line is the one to parse; the rest is for the human starting it.
   say(`listening on ${url(port)}`);
-  if (!loopback(opt.host)) say(`WARNING: ${opt.host} is not loopback: anyone who reaches it with the token acts as this identity, and plain HTTP carries the token in clear`);
-  say(`identity ${base}; one process serves one identity (SIGELO_IDENTITY picks the file)`);
+  if (!loopback(opt.host)) say(`WARNING: ${opt.host} is not loopback: anyone who reaches it with the token acts as this identity and its profiles, and plain HTTP carries the token in clear`);
+  say(`identity ${base}, and every profile beside it (sigelo.<name>.local.json, the tools' identity argument): the token acts as any of them; a process of its own per identity keeps them apart`);
   // The token is printed once, when made; later starts name the file.
   say(tok.given ? 'bearer token given (SIGELO_MCP_TOKEN or --token), not printed' : tok.made ? `new token, kept in ${tok.file}; paste into your client: ${url(port)}  Authorization: Bearer ${tok.token}` : `bearer token in ${tok.file}`);
   say(`Open WebUI: Settings > Integrations > External Tool Servers > + : Type MCP (Streamable HTTP), URL ${url(port)}, Auth Bearer, the token in Key`);

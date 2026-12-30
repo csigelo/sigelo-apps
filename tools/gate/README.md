@@ -44,6 +44,6 @@ the first file, search, web, MCP or command output read ends the grant; with it 
 - Persuasion and exfiltration through unprivileged tools (`WebFetch`, `Read`, MCP) are not stopped.
 - With `--allow-after-read`, an injected file can steer the granted tools for that turn. Taint is per
   turn unless `taint_scope` is `session`: text read in earlier turns is still in the context.
-- MCP writers are found by tool name, a heuristic. Hermes keeps state in memory, one process.
+- MCP writers are found by tool name, a heuristic; sigelo's own writing tools are listed by name. Hermes keeps state in memory, one process.
 - A granted shell runs as the agent's user: rc files, units and cron entries outlive the grant
   (`kill_orphans` and `deny_background` bound daemons, not those; HARDENING §2).

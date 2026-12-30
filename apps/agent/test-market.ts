@@ -8,7 +8,7 @@
 //   node test-market.ts   → ALL PASS test-market.ts (n ok)
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { keygen } from 'sigelo';
+import { keygen, verify } from 'sigelo';
 import { deriveRoot } from 'sigelo/dist/keys.js';
 import { join } from 'node:path';
 import { CLI, cliIn, done, hasRelay, NO_RELAY, ok, startTestRelay, tmpHome } from './test-helpers.ts';
@@ -162,7 +162,9 @@ try {
       const { makeWorld } = await import(['..', 'contact', 'fixtures', 'deals-world.mjs'].join('/')) as { makeWorld: (o: object) => { add: (a: object, o?: object) => { D: Record<string, (...a: unknown[]) => unknown> }; pump: () => Promise<void> } };
       const ag = (l: string): object => { const k = keygen({ recovery: new Uint8Array(32) }); return { label: l, did: k.did, secret: k.secret, genesis: k.genesis, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: k.genesis, rotations: [], bindings: [], attestations: [], issuers: [] } }; };
       let t = Math.floor(Date.now() / 1000);
-      const W = makeWorld({ dir: mkdtempSync(join(H2, 'w-')), clock: () => t }), sa = ag('shop') as { did: string }, ba = ag('max') as { did: string };
+      // The seller is the keeper's own identity, as on a watcher: the buyer checks the signed Monero invoice against its chain.
+      const st = await import('./sigelo-agent.ts'), ks = await import('./sigelo-agent-keys.ts'), kp = join(H2, 'keep.local.json'), ksd = st.load(kp), kb = st.bundleOf(ksd);
+      const W = makeWorld({ dir: mkdtempSync(join(H2, 'w-')), clock: () => t }), sa = { label: 'shop', did: verify(kb, t).did, sign: ks.signer(kp, ksd).sign, bundle: kb }, ba = ag('max') as { did: string };
       const SW = W.add(sa, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Shop', country: 'DE', currency: 'EUR', monero: 'keeper' }, providers: P, settings: { xmr_rate: '15000' } });
       const BW = W.add(ba);
       const o = await BW.D['order']!({ to: sa.did, lines: [{ entry: 'beans', qty: 1 }], settle: 'prepay', draft: false }) as { id: string }; await W.pump();

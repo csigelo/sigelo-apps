@@ -374,7 +374,8 @@ function walkOgg(b) {
 // ================================================================ the host: settings, transfer-node prepare, carrier sendFile
 {
   const T = await import('./transfer-node.mjs');
-  const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'sigelo-meta-')), identity = join(dir, 'me.json');
+  const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'sigelo-meta-')), identity = join(dir, 'me.json'), cwd = process.cwd();
+  process.chdir(dir);   // the work folder (platform-node.mjs sendable): the files sent are made in it
   try {
     writeFileSync(identity, '{}');
     ok(T.settings({ identity }).keep_metadata === false, 'settings: keep_metadata off by default (metadata removed)');
@@ -441,7 +442,7 @@ function walkOgg(b) {
       const r = await T.nodeIo(identity).prepare({ path: d, doc: d });   // as a resume calls it
       ok(r.file === d && r.whole === sha(readFileSync(d)), 'a resume reads its cleaned copy again (not refused as one of the identity\'s files)');
     }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
 }
 {
   // carrier.sendFile's own cleaning (a file of at most 8 MiB, in memory): the module's cleanBytes, the flag keeps.
@@ -561,6 +562,35 @@ const XMP_ATTR = '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta x
   ok(escapes.length === 0 && slow === 0, `fuzz: 4,000 mutations of each of ${Object.keys(seeds).length} kinds, nothing thrown, none slow (${escapes.length}: ${escapes.slice(0, 2).join('; ')}; slow ${slow})`);
 }
 {
+  // T-6: a timed metadata track (GoPro gpmd: its samples in mdat, often GPS) is never called cleaned.
+  {
+    const gp = box('trak', full('tkhd', 0, new Uint8Array(80)), box('mdia', full('hdlr', 0, new Uint8Array(4), s8('meta'), new Uint8Array(13)),
+      box('minf', box('stbl', full('stsd', 0, b32(1), box('gpmd', new Uint8Array(8)))))));
+    const moov = box('moov', full('mvhd', 0, new Uint8Array(96)), gp), v = u8(box('ftyp', s8('isom'), b32(512), s8('isommp41')), moov, box('mdat', s8('GPS5 48.8577 2.2950')));
+    const x = await M.inspect(M.bytesReader(v));
+    ok(x.kind === 'mp4' && x.state === 'cannot' && x.found.includes('location') && M.refusal(x), `mp4: a gpmd telemetry track → location found, cannot (not sent unless kept) (${x.state} ${x.found})`);
+  }
+  // T-7: tags appended after the audio: an ID3v1 on a FLAC, an ID3v2.3 (no footer) at an MP3's end; both taken off.
+  {
+    const si = new Uint8Array(34); si[0] = 0x10;
+    const id3v1 = new Uint8Array(128); id3v1.set(s8('TAG')); id3v1.set(s8('Secret Title'), 3); id3v1.set(s8('Alice Artist'), 33);
+    const fl = await M.cleanBytes(u8(s8('fLaC'), Uint8Array.of(0x80, 0, 0, 34), si, new Uint8Array(100).fill(0xaa), id3v1));
+    ok(fl.kind === 'flac' && fl.state === 'found' && fl.found.includes('author') && !has(fl.bytes, 'Alice Artist') && fl.bytes.length === 4 + 4 + 34 + 100, `flac: an ID3v1 after the frames taken off (${fl.state} ${fl.found})`);
+    const id3 = (body) => { const n = body.length; return u8(s8('ID3'), Uint8Array.of(3, 0, 0, (n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127), body); };
+    const frame = (id, t) => { const d = u8(Uint8Array.of(0), s8(t)); return u8(s8(id), b32(d.length), Uint8Array.of(0, 0), d); };
+    const mp = await M.cleanBytes(u8(id3(frame('TIT2', 'Front')), Uint8Array.of(0xff, 0xfb, 0x90, 0), new Uint8Array(400), id3(frame('TPE1', 'Alice Appended'))), { name: 'a.mp3' });
+    ok(mp.state === 'found' && mp.found.includes('author') && !has(mp.bytes, 'Alice Appended') && !has(mp.bytes, 'Front'), `mp3: an ID3v2.3 appended without a footer taken off (${mp.found})`);
+  }
+  // T-8: a PDF whose Info lies in a compressed object stream: never called cleaned, even with a trailer /ID found beside it.
+  {
+    const { deflateSync } = await import('node:zlib');
+    const comp = deflateSync(Buffer.from('5 0 << /Author (Alice Secret) /Title (Plan) >>', 'latin1'));
+    const pdf = u8(s8('%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n'),
+      s8(`4 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${comp.length} >>\nstream\n`), new Uint8Array(comp), s8('\nendstream\nendobj\n'),
+      s8('trailer\n<< /Root 1 0 R /Info 5 0 R /ID [<0123456789abcdef0123456789abcdef> <0123456789abcdef0123456789abcdef>] >>\n%%EOF\n'));
+    const x = await M.inspect(M.bytesReader(pdf));
+    ok(x.kind === 'pdf' && x.state === 'cannot' && x.partial === true && M.refusal(x), `pdf: Info in an object stream → cannot, refused unless kept (${x.state}, partial ${x.partial})`);
+  }
   // The refusal: a kind known here that could not be cleaned goes only kept; a kind not known goes as it is.
   ok(M.refusal({ state: 'cannot' }) && M.refusal({ state: 'too_large' }) && M.refusal({ state: 'encrypted' }) && !M.refusal({ state: 'unknown' }) && !M.refusal({ state: 'found', partial: true }) && !M.refusal({ state: 'none' }),
     'refusal: cannot, too_large, encrypted refused; unknown, none and a partial clean go');

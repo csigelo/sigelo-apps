@@ -14,7 +14,7 @@
 // state: 'found' (removable: found lists what), 'none' (nothing found), 'cannot' (a known kind this cannot clean safely, or
 // damaged), 'encrypted' (an encrypted PDF: kept as is), 'too_large' (a kind read whole here over max), 'unknown' (not a
 // kind known here: kept as is). found: CATS in that order. partial: something found could not be removed (a PDF's Info
-// dictionary inside a compressed object stream).
+// dictionary inside a compressed object stream: the state is cannot then).
 //
 // Per kind, what goes (and why the rest stays):
 //   jpeg   APP1 (Exif with GPS, camera, dates and its thumbnail; XMP), APP12, APP13 (IPTC, Photoshop), COM, the MPF APP2 and
@@ -32,7 +32,8 @@
 //          com.apple.quicktime.location.ISO6709, keys, ilst), the XMP uuid box; the creation and modification times of
 //          mvhd, tkhd and mdhd set to 0 (unknown). mdat is never read or changed: box sizes are rewritten and every stco
 //          and co64 chunk offset moved by what went before it. A fragmented file (moof) is not cleaned; what its
-//          udta, meta and times hold is still named in found.
+//          udta, meta and times hold is still named in found. A timed metadata track (GoPro gpmd, camm, a drone's
+//          telemetry: samples in mdat, often GPS) is not cleaned either: location found, state cannot.
 //   pdf    in place, same length, so the xref stays valid: the Info dictionaries emptied, every XMP Metadata stream blanked
 //          and its filter dropped, every /Metadata reference blanked. Encrypted: kept as is. Read whole: at most max.
 //   office (DOCX, XLSX, PPTX) docProps/core.xml and app.xml reduced to their empty valid form; docProps/custom.xml removed with
@@ -509,11 +510,25 @@ function boxCats(d, out = new Set()) {
   return out;
 }
 const TIMED = new Set(['mvhd', 'tkhd', 'mdhd']);
+// Track handlers and sample entries of timed metadata (a track of data, not of picture or sound).
+const META_HANDLERS = new Set(['meta', 'camm', 'gpmd']), META_ENTRIES = new Set(['gpmd', 'camm', 'mett', 'metx', 'mebx', 'djmd', 'dbgi', 'rtmd']);
+/** Whether trak k (in b) is a timed metadata track: its mdia's hdlr names a metadata handler, or its stsd a metadata entry. */
+function timedTrack(b, k) {
+  const kid = (box, type) => boxesIn(b, box.off + box.hdr, box.off + box.size).find((x) => x.type === type) ?? null;
+  const mdia = kid(k, 'mdia'), hdlr = mdia && kid(mdia, 'hdlr');
+  if (hdlr && hdlr.size >= hdlr.hdr + 12 && META_HANDLERS.has(ascii(b, hdlr.off + hdlr.hdr + 8, 4))) return true;
+  const stsd = mdia && kid(mdia, 'minf') && kid(kid(mdia, 'minf'), 'stbl') && kid(kid(kid(mdia, 'minf'), 'stbl'), 'stsd');
+  if (stsd && stsd.size >= stsd.hdr + 16) return META_ENTRIES.has(ascii(b, stsd.off + stsd.hdr + 12, 4));
+  return false;
+}
 /** moov (or trak, mdia, minf, stbl) rebuilt: udta, meta and the XMP uuid out, times zeroed. removed: [absolute offset, length]. */
-function rebuild(b, box, abs, found, removed, depth = 0) {
+function rebuild(b, box, abs, found, removed, depth = 0, notes = {}) {
   if (depth > 16) bad('boxes nested too deep');
   const parts = [], kids = boxesIn(b, box.off + box.hdr, box.off + box.size);
   for (const k of kids) {
+    // A timed metadata track (handler meta, camm; GoPro gpmd, a drone's telemetry, a phone's timed location): its samples lie
+    // in mdat, which is never changed here, and often carry GPS: the file is not called cleaned (T-6).
+    if (k.type === 'trak' && timedTrack(b, k)) { found.add('location'); notes.timed = true; }
     const at = abs + (k.off - box.off);
     if (k.type === 'udta' || k.type === 'meta' || (k.type === 'uuid' && hex(b, k.off + k.hdr, 16) === XMP_UUID)) {
       const d = b.subarray(k.off + k.hdr, k.off + k.size);
@@ -521,7 +536,7 @@ function rebuild(b, box, abs, found, removed, depth = 0) {
       removed.push([at, k.size]);
       continue;
     }
-    if (['trak', 'mdia', 'minf', 'stbl', 'edts'].includes(k.type)) { parts.push(rebuild(b, k, at, found, removed, depth + 1)); continue; }
+    if (['trak', 'mdia', 'minf', 'stbl', 'edts'].includes(k.type)) { parts.push(rebuild(b, k, at, found, removed, depth + 1, notes)); continue; }
     const c = Uint8Array.from(b.subarray(k.off, k.off + k.size));
     if (TIMED.has(k.type)) {
       const v = c[k.hdr], n = v === 1 ? 16 : 8;
@@ -578,8 +593,9 @@ async function mp4(r, max) {
       removed.push([x.off, x.size]); edits.push({ off: x.off, len: x.size });
     } else if (x.type === 'moov') {
       if (x.size > max) return { tooLarge: true };
-      const b = await readExact(r, x.off, x.size);
-      moov = { x, bytes: rebuild(b, { type: 'moov', off: 0, hdr: x.hdr, size: x.size }, x.off, found, removed) };
+      const b = await readExact(r, x.off, x.size), notes = {};
+      moov = { x, bytes: rebuild(b, { type: 'moov', off: 0, hdr: x.hdr, size: x.size }, x.off, found, removed, 0, notes) };
+      if (notes.timed) return { found, plan: null, cannot: true };
     }
   }
   if (!found.size) return { found, plan: null };
@@ -709,7 +725,10 @@ async function pdf(r, max) {
     }
     if (changed) found.add('other');
   }
-  if (!found.size) return { found, plan: null, partial, cannot: partial };
+  // The Info dictionary (author, title, dates) or its strings out of reach (in a compressed object stream): never called
+  // cleaned, whatever else was found (a trailer's /ID): not sent unless kept (T-8).
+  if (partial) { found.add('other'); return { found, plan: null, partial, cannot: true }; }
+  if (!found.size) return { found, plan: null, partial };
   return { found, plan: [b], partial };
 }
 
@@ -858,12 +877,11 @@ async function id3v2(r, p, found) {
     p = end;
   }
 }
-async function mp3(r) {
-  const found = new Set(), edits = [];
-  const start = await id3v2(r, 0, found);
-  if (start > 0) edits.push({ off: 0, len: start });
-  // The end: ID3v1, an APE tag, an ID3v2 tag appended (its footer, 3DI), Lyrics3 (v1 and v2), in any order, each taken off
-  // until none is left.
+// How far from the end an ID3v2 tag appended without a footer is looked for (tailTags).
+const TAIL_SCAN = 256 * 1024;
+/** The end of an audio file less its trailing tags (ID3v1, an APE tag, an ID3v2 tag appended, with its footer or not, Lyrics3
+ *  v1 and v2), in any order, each taken off until none is left; what they hold added to found. From start: the audio's. */
+async function tailTags(r, start, found) {
   let end = r.size;
   for (let k = 0; k < 16; k++) {
     const was = end;
@@ -897,8 +915,26 @@ async function mp3(r) {
         if (i >= 0) { end -= w - i; found.add('other'); }
       }
     }
+    // An ID3v2 tag appended without a footer (v2.3 has none): an "ID3" header within TAIL_SCAN of the end whose size ends
+    // exactly there.
+    if (end - start >= 20) {
+      const w = Math.min(TAIL_SCAN, end - start), t = await r.read(end - w, w);
+      for (let i = w - 10; i >= 0; i--) {
+        if (t[i] !== 0x49 || t[i + 1] !== 0x44 || t[i + 2] !== 0x33 || t[i + 3] < 2 || t[i + 3] > 4 || [6, 7, 8, 9].some((k) => t[i + k] > 127)) continue;
+        const at = end - w + i;
+        if (at + 10 + synch(t, i + 6) + (t[i + 5] & 0x10 ? 10 : 0) !== end) continue;
+        await id3v2(r, at, found); found.add('other'); end = at; break;
+      }
+    }
     if (end === was) break;
   }
+  return end;
+}
+async function mp3(r) {
+  const found = new Set(), edits = [];
+  const start = await id3v2(r, 0, found);
+  if (start > 0) edits.push({ off: 0, len: start });
+  const end = await tailTags(r, start, found);
   if (end < r.size) edits.push({ off: end, len: r.size - end });
   return { found, plan: found.size ? editPlan(r.size, edits) : null };
 }
@@ -931,10 +967,12 @@ async function flac(r) {
     q += 4 + len;
     if (h[0] & 0x80) break;
   }
+  // Tags some tools append after the frames (ID3v1, APE, ID3v2): taken off as an MP3's are.
+  const end = await tailTags(r, q, found);
   if (!found.size) return { found, plan: null };
   const keep = blocks.filter((x) => FLAC_KEEP.has(x.type)), plan = [enc.encode('fLaC')];
   keep.forEach((x, i) => { const h = Uint8Array.from(Uint8Array.of(x.type | (i === keep.length - 1 ? 0x80 : 0), (x.len >> 16) & 255, (x.len >> 8) & 255, x.len & 255)); plan.push(h, [x.off + 4, x.len]); });
-  plan.push([q, r.size - q]);
+  plan.push([q, end - q]);
   return { found, plan };
 }
 const OGG_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n << 24; for (let k = 0; k < 8; k++) c = c & 0x80000000 ? (c << 1) ^ 0x04c11db7 : c << 1; t[n] = c >>> 0; } return t; })();

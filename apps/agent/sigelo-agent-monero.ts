@@ -19,7 +19,8 @@
  * needs of a receiver — not "I can spend it", which would need `b`.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, linkSync, openSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { hostname } from 'node:os';
 import type { Binding, Bundle, Genesis, Proof } from 'sigelo';
 import { did, SigeloError, structure, verify, verifySig, VERSION } from 'sigelo';
 import type { Net } from 'sigelo/dist/monero.js';
@@ -27,12 +28,38 @@ import { decodeAddress, sigeloMoneroSigAddr, subaddress, verifySigeloMoneroSigAd
 import { head, type Store } from './sigelo-agent.ts';
 import type { Signer } from './sigelo-agent-keys.ts';
 
-/** A lock whose pid's process is gone: removed, one line (read twice: one taken over meanwhile stays). */
+const one = (f: string, link = false): string => { try { return (link ? readlinkSync(f) : readFileSync(f, 'utf8')).replace(/\s+/g, '') || '-'; } catch { return '-'; } };
+let here: string | null = null;
+/** Where this process's pids mean something, the second line of every lock it writes: "<host> <boot id> <pid namespace>"
+ *  (Linux: /proc/sys/kernel/random/boot_id, /proc/self/ns/pid; elsewhere "-"). As apps/contact/platform-node.mjs machine. */
+export const machine = (): string => (here ??= `${hostname().replace(/\s+/g, '') || '-'} ${one('/proc/sys/kernel/random/boot_id')} ${one('/proc/self/ns/pid', true)}`);
+/** A lock's text → its first line, and the holder's host when that is another host or boot (a pid this process cannot see:
+ *  never stale; a CLI in a container once took a live watcher's lock), else null. The same host after a reboot: null (gone).
+ *  No second line (an older client's): judged by its pid, as before. */
+export function lockText(text: string, me: string = machine()): { first: string; host: string | null; gone: boolean } {
+  const [first = '', where] = text.trim().split('\n'), [h, b, n] = (where ?? '').trim().split(' '), [mh, mb, mn] = me.split(' ');
+  const foreign = where !== undefined && (h !== mh || (b === mb && n !== mn));
+  // This host, an earlier boot: stale whatever the pid (that pid now names some other process).
+  const gone = where !== undefined && !foreign && b !== mb && !!b && b !== '-' && mb !== '-';
+  return { first: first.trim(), host: foreign ? h || '?' : null, gone };
+}
+/** The refusal for a lock held from elsewhere (file: the identity file, or the lock). */
+export const elsewhereText = (file: string, host: string, pid: number | string): string =>
+  `${file} is held by a process on another host or boot (${host}, pid ${pid}): stop it there, or use another identity file`;
+
+/** A lock whose pid's process is gone: removed, one line (read twice: one taken over meanwhile stays). Held elsewhere: never. */
 function staleLock(lock: string): boolean {
-  const held = (): string => { try { return readFileSync(lock, 'utf8').trim(); } catch { return ''; } }, t = held();
-  if (!/^\d+$/.test(t) || Number(t) === process.pid) return false;
-  try { process.kill(Number(t), 0); return false; } catch (e) { if ((e as { code?: string }).code === 'EPERM' || held() !== t) return false; }
-  rmSync(lock, { force: true });
+  const held = (): string => { try { return readFileSync(lock, 'utf8').trim(); } catch { return ''; } }, raw = held(), { first: t, host, gone } = lockText(raw);
+  if (host !== null || !/^\d+$/.test(t) || Number(t) === process.pid) return false;
+  if (gone) { if (held() !== raw) return false; }
+  else try { process.kill(Number(t), 0); return false; } catch (e) { if ((e as { code?: string }).code === 'EPERM' || held() !== raw) return false; }
+  // Renamed aside, then read: a fresh lock another process made meanwhile is put back, never removed (platform-node.mjs takeAway).
+  const aside = `${lock}.${randomBytes(6).toString('hex')}.stale`;
+  try { renameSync(lock, aside); } catch { return false; }
+  let got = '';
+  try { got = readFileSync(aside, 'utf8').trim(); } catch {}
+  if (got !== raw) { try { linkSync(aside, lock); } catch {} rmSync(aside, { force: true }); return false; }
+  rmSync(aside, { force: true });
   console.error(`sigelo-agent: removed the stale lock ${lock} (its process ${t} is gone)`);
   return true;
 }
@@ -146,16 +173,31 @@ export function receive(s: Store, major: number): { account: number; index: numb
  * the only sleep available on a synchronous path. A lock nobody released is named, never
  * silently broken: breaking it is what would reissue an index.
  */
+/** A lock written whole or not at all (a temporary file linked into place; as platform-node.mjs placeLock). EEXIST: held. */
+function placeLock(lock: string, text: string): void {
+  const tmp = `${lock}.${randomBytes(6).toString('hex')}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+  try { linkSync(tmp, lock); } catch (e) {
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS'].includes((e as { code?: string }).code ?? '')) throw e;
+    const fd = openSync(lock, 'wx', 0o600);
+    try { writeSync(fd, text); } finally { closeSync(fd); }
+  } finally { rmSync(tmp, { force: true }); }
+}
 export function withLock<T>(path: string, fn: () => T): T {
   const lock = `${path}.lock`;
   const idle = new Int32Array(new SharedArrayBuffer(4));
   for (let i = 0; ; i++) {
-    try { const fd = openSync(lock, 'wx', 0o600); try { writeSync(fd, `${process.pid}\n`); } finally { closeSync(fd); } break; } catch (e) {
+    try { placeLock(lock, `${process.pid}\n${machine()}\n`); break; } catch (e) {
       // EEXIST: held. On Windows an open during the holder's delete can come back EPERM/EBUSY/EACCES
       // (the file is marked for deletion but still there): held too, retry.
       if (!['EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes((e as { code?: string }).code ?? '')) throw e;
       // Its process gone (a killed CLI): removed with one line (apps/contact/platform-node.mjs staleLock).
       if (staleLock(lock)) continue;
+      if (i === LOCK_TRIES) {
+        let l: { first: string; host: string | null } = { first: '', host: null };
+        try { l = lockText(readFileSync(lock, 'utf8')); } catch {}
+        if (l.host !== null) throw new SigeloError(`lock: ${elsewhereText(lock, l.host, l.first)}`);
+      }
       if (i === LOCK_TRIES) throw new SigeloError(`lock: ${lock} is still held after ${(LOCK_TRIES * LOCK_MS) / 1000}s — another sigelo-agent holds it, or one was killed holding it; delete the file to continue`);
       Atomics.wait(idle, 0, 0, LOCK_MS);
     }

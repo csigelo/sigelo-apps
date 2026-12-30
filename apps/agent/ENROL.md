@@ -67,7 +67,8 @@ Then you send the worker's identity (key, chain, attestation) once over that end
 (label `sigelo-identity/0`) with an invite the worker answers, so its contacts start with you. The
 temporary DID is forgotten on both sides and its mailboxes given up. Without `--wait`, or with
 either side offline, run `sigelo-agent enrol --finish` (pending 24 hours): it waits up to 120 s (`--wait`) for the
-other side, the app's grant included, and exits 1 with why when it does not come.
+other side, the app's grant included, and exits 1 with why when it does not come. `--identity <path>`
+(or `SIGELO_IDENTITY`) as given to `init --enrol`: its pending enrolment and the worker stay at that path.
 The code is spent at the grant, not at its fetch: a refused proof of work, a crash or a tool timeout
 (under a 120 s tool cap pass `--wait 60`) leaves it pending on the server, and `enrol --finish`, or the
 same `init --enrol` again, takes it up. A new identity holding a live enrol code proves the base work only.
@@ -75,7 +76,9 @@ same `init --enrol` again, takes it up. A new identity holding a live enrol code
 stops one, at the relay too: a server that joined is told (`enrol_cancelled`), and its `enrol --finish` is refused in
 one line, nothing left pending. `enrol status` works on both sides: on the server, its step (waiting for the code;
 joined, words pending, with the four words again; waiting for the grant; joined), the time left and what next; on
-yours, the same list as `--list`. `enrol --finish` says the joined line and its four words again at that step.
+yours, the same list as `--list`. `enrol --finish` says the joined line and its four words again at that step;
+on a worker whose enrolment finished it says `done` (JSON: `status`, `worker`, `did`, `operator`, `operator_name`).
+`sigelo_enrol` and `sigelo_enrol_finish` wait 45 s at most per call; past that they say `started` or `pending`: call again.
 A lost key is sent again: the server asks again at most once a minute, and you resend a refused one.
 A request you refuse or hold is answered with why (label `sigelo-enrol/1`, `{typ: "status", check,
 detail}`, no key): `enrol --finish` on the server prints `not done yet: <check>: <detail>`; the app shows the same.
@@ -155,7 +158,9 @@ looks for it: its host resumes the conversation when it runs in the same work fo
 5.2 MiB packed in 3 parts (…)"). Past 640 KiB packed, the snapshot goes in sealed parts of at most 8 MiB as files
 (`sigelo-file/0`, each checked by its hash, then the whole); at most 64 MiB: past it the transcript, then the log stay
 behind; still past it the worker retires key only and says so. Its `watch` or `host`
-answers by itself (else `sigelo-agent enrol --hand-over` there); `--retire` waits `--wait` s (60) for it. You keep it
+answers by itself (else `sigelo-agent enrol --hand-over` there), and only to its operator: the issuer of an operator
+attestation in its file that verifies (signed by that issuer's stored genesis; unexpired, or the last one that ended).
+`whoami` and `rotate` read the operator the same way, and `add-attestation` stores one only when it verifies. `--retire` waits `--wait` s (60) for it. You keep it
 sealed beside your identity (`me.local.handover.json`, under a key from K, 90 days). Once it went, that copy stops:
 every verb on it refuses `handed_over`, its `watch` does not start, what its contacts send waits at the relay for the
 next copy (as long as the relay keeps it). Started again from a backup made before, it is a second live copy: reuse with `--rotate`.

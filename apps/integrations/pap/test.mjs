@@ -91,7 +91,10 @@ ok(ev.client_id === ex.params.client_id && ev.operators[0]?.did === op.did, `exa
 
 // 8. the CLI, with a stand-in for sigelo-agent: present.mjs reads no key file
 const dir = mkdtempSync(join(tmpdir(), 'pap-')), fake = join(dir, 'sigelo-agent');
-writeFileSync(join(dir, 'b.json'), JSON.stringify(bundleOf()));
+// present.mjs and this check read the real clock: an operator attestation good for a year from today (the fixed NOW's
+// 89 days ran out).
+const today = Math.floor(Date.now() / 1000);
+writeFileSync(join(dir, 'b.json'), JSON.stringify(bundleOf([], [opAtt(a.did, today - DAY, today + 365 * DAY)])));
 writeFileSync(fake, `#!/usr/bin/env node
 import { readFileSync } from 'node:fs'; import { sign } from ${JSON.stringify(new URL('./node_modules/sigelo/dist/sigelo.js', import.meta.url).href)};
 const [verb, body] = process.argv.slice(2);

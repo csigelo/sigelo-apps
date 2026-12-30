@@ -58,7 +58,7 @@ import { canonicalize, did as didOf, parse, verifySig } from 'sigelo';
 import { HANDOVER_LABEL, HANDOVER_SEND, V as CARRIER_V } from './carrier.mjs';
 import { V as STORE_V } from './invite.mjs';
 import { MsgError, checkNow, fail, signAs } from './kdf.mjs';
-import { OPERATOR_CTX } from './store.mjs';
+import { OPERATOR_CTX, operatorsOfBundle } from './store.mjs';
 import { MAX_FILE } from './file.mjs';
 import { platform as nodePlatform } from './platform-node.mjs';
 
@@ -302,7 +302,8 @@ export async function answer({ carrier, identity, worker = null, nodes = [], ext
   const msgs = carrier.takeHandovers(), out = { handed: null, refused: [], sizes: null };
   if (msgs.length === 0) return out;
   const id = carrier.identity(), b = id.bundle, chain = [b.genesis, ...(b.rotations ?? []).map((r) => r.next_genesis)], original = didOf(b.genesis), signer = didOf(chain.at(-1));
-  const operators = new Set((identity?.attestations ?? b.attestations ?? []).filter((a) => a?.body?.ctx === OPERATOR_CTX).map((a) => a.body.iss));
+  // Its operators from attestations that verify (store.mjs operatorsOfBundle): a planted one names nobody.
+  const operators = new Set(operatorsOfBundle(identity ? { ...b, attestations: identity.attestations ?? [], issuers: identity.issuers ?? b.issuers ?? [] } : b, Math.floor(Date.now() / 1000)).keys());
   const cs = carrier.contacts().contacts;
   for (const m of msgs) {
     const x = readMessage(m.content);

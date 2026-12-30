@@ -46,6 +46,10 @@ const DAY = 86400, now = () => Math.floor(Date.now() / 1000);
   ok(ns({ do: 'clear', upto: 200, last: seen }) === '1,2' && ns({ do: 'clear', upto: 200 }) === '2' && ns({ do: 'clear', upto: 200, last: { ...seen, h: '0'.repeat(16), at: 110 } }) === '1,2,3'
     && S.lastIn([...cr, { n: 6, kind: 'in', did: 'A', text: 'Asks to allow Delete for both', both: { do: 'propose' }, at: 9002 }], 'A')?.at === 400,
     'clearPick: theirs by their time (a later one stays), mine up to the one they had (by n: a message of mine written after stays even when its clock says earlier), none without it, by time when it is gone; lastIn skips the Delete for both lines');
+  // A `last` that matches nothing here, made up far ahead (Fable M-9): by time, never past the tap, never one still queued.
+  const cq = [...cr, { n: 7, kind: 'out', did: 'A', text: 'after the tap', at: 5000 }, { n: 8, kind: 'out', did: 'A', text: 'queued', at: 120, status: 'queued' }];
+  ok(cq.filter(S.clearPick(cq, 'A', { do: 'clear', upto: 200, last: { h: '0'.repeat(16), by: 'r', at: 9e15 } })).map((r) => r.n).join() === '1,2,3',
+    'clearPick: an unmatched last far ahead takes mine only up to the time they tapped, none still queued');
   // The clear passed on to my devices (clearFrees): by the seat's times up to the first message kept, the later ones named.
   const dr = [{ n: 1, kind: 'in', did: 'A', text: 'after tap', iat: 200, at: 1000 }, { n: 2, kind: 'in', did: 'A', text: 'before tap', iat: 100, at: 1010 }, { n: 3, kind: 'in', did: 'A', text: 'old', iat: 50, at: 900 }];
   const dg = dr.filter(S.clearPick(dr, 'A', { do: 'clear', upto: 150 })), fv = S.clearFrees(dr, 'A', dg, 2000);

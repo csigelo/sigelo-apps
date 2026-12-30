@@ -813,6 +813,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     has: (t) => root.textContent.includes(t),
     h1: () => root.all().find((e) => e.tagName === 'H1' && e.textContent)?.textContent,
     sheet: () => root.all().find((e) => e.className === 'sheet'),
+    mview: () => root.all().find((e) => e.className === 'sheet mview'),
     sh1: () => root.all().find((e) => e.className === 'sheet')?.all().find((e) => e.tagName === 'H1')?.textContent,
     field: (label) => { const l = root.all().find((e) => e.tagName === 'LABEL' && e.textContent === label); return l ? root.all().find((e) => (e.attrs.id ?? e.id) === l.attrs.for) : undefined; },
   });
@@ -822,7 +823,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   const W_ = { workers: [{ worker: 0, name: 'phone', did: 'did:sigelo:zPhone000000000000000000000000000000000000000000', original: 'did:sigelo:zPhone000000000000000000000000000000000000000000', rank: 'full', placed: 'device', at: 1761400000, status: 'enrolled', revoked: null, seen: null, tier: null, contact: null, local: 'phone', attested_until: null, enrolling: null }] };
   const calls = [], now = () => Math.floor(Date.now() / 1000);
   const G_ = { mine: [], contacts: [] };
-  const snap = () => ({ seq: sandbox.seq ?? 1, now: now(), enrol_words: sandbox.enrolWords ?? [], me: { did: 'did:sigelo:zMe', relay: 'relay.sigelo.ai', online: sandbox.offline !== true, reconnecting: sandbox.reconnecting === true, clock_offset: 0, clock_checked: now(), retention_days: 7, error: sandbox.meError ?? null, pow: null, pow_done_ms: null, seat: { holder: 'phone', epoch: 1, here: true }, pow_capped: sandbox.capped ?? null, pow_confirm: null,
+  const snap = () => ({ seq: sandbox.seq ?? 1, now: now(), enrol_words: sandbox.enrolWords ?? [], me: { did: 'did:sigelo:zMe', relay: 'relay.sigelo.ai', online: sandbox.offline !== true, reconnecting: sandbox.reconnecting === true, clock_offset: 0, clock_checked: now(), retention_days: 7, error: sandbox.meError ?? null, pow: null, pow_done_ms: null, seat: { holder: 'phone', epoch: 1, here: true }, pow_capped: sandbox.capped ?? null, pow_confirm: null, picture: sandbox.mePic ?? null,
       wallet: { on: SET.wallet === true, prices: SET.prices === true, currency: SET.currency ?? null }, market: { on: SET.market === true } },
     groups: { mine: G_.mine, contacts: G_.contacts }, chats: { ...GR.chats }, ...(sandbox.saved && { saved: sandbox.saved }), ...(sandbox.transfers && { transfers: sandbox.transfers }), pending: { invites: [], paired: [], answers: [], failed: [], public: null, ...sandbox.pending }, introductions: sandbox.intro ?? [], events: [], standby: sandbox.standby ?? null });
   // Groups (GROUPS.md) as GET /api/groups and /api/groups/history answer; rev bumped at each change.
@@ -907,7 +908,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     'POST /api/agents/renew': (b) => { const w = W_.workers.find((x) => x.worker === b.worker); if (b.auto !== undefined) { w.renewal.auto = b.auto; return { worker: b.worker, name: w.name, auto: b.auto }; } w.renewal.until = now() + 90 * 86400; w.renewal.state = 'ok'; return { worker: b.worker, name: w.name, until: w.renewal.until }; },
     'POST /api/pow/try': (b) => { sandbox.tried = b; return { tried: ['relay.sigelo.ai'] }; },
     'POST /api/agents/cancel': (b) => { const i = W_.workers.findIndex((x) => x.enrolling?.id === b.id); const w = W_.workers[i]; if (i >= 0) W_.workers.splice(i, 1); return { id: b.id, worker: w?.worker ?? null, cancelled: true, revoked: null, forgot: null }; },
-    'POST /api/host/set': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.contact); if (b.key === 'sends') { c.host.sends = { ...c.host.sends, [b.group]: b.value }; return { did: c.did, host: c.host, status: 'sent' }; } if (b.key === 'reads') { c.host.reads = { ...c.host.reads, [b.group]: b.value }; return { did: c.did, host: c.host, status: 'sent' }; } const f = c.host.fields.find((x) => x.key === b.key); f.next = b.value; return { did: c.did, host: c.host, status: 'sent' }; },
+    'POST /api/host/set': (b) => { const c = [...G_.mine, ...G_.contacts].find((x) => x.did === b.contact); if (b.key === 'sends' || b.key === 'answers') { c.host[b.key] = { ...c.host[b.key], [b.group]: b.value }; return { did: c.did, host: c.host, status: 'sent' }; } if (b.key === 'reads') { c.host.reads = { ...c.host.reads, [b.group]: b.value }; return { did: c.did, host: c.host, status: 'sent' }; } const f = c.host.fields.find((x) => x.key === b.key); f.next = b.value; return { did: c.did, host: c.host, status: 'sent' }; },
     'POST /api/host/dirs': (b) => { sandbox.dirsN = (sandbox.dirsN ?? 0) + 1; return { did: b.contact, id: `q${sandbox.dirsN}`, status: 'sent' }; },
     'POST /api/host/session': (b) => ({ did: b.contact, host: null, status: 'sent' }),
     'POST /api/host/login': (b) => ({ did: b.contact, host: null, status: 'sent' }),
@@ -929,7 +930,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     IntersectionObserver: IObs, io,
     sigeloUiTest: (t) => { sandbox.ui = t; },
     addEventListener(t, f) { ((sandbox.lis ??= {})[t] ??= []).push(f); },   // the page's popstate (the reply's Back test drives it)
-    localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } },
+    localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); }, get length() { return this.m.size; }, key(i) { return [...this.m.keys()][i] ?? null; } },
     sigeloLocal: {
       async call(method, path, body) { calls.push([method, path, body]); const f = routes[`${method} ${path.split('?')[0]}`]; let r = f ? f(body ?? {}, path) : null; if (typeof r?.then === 'function') r = await r; if (r?.__error) return { status: r.__status ?? 409, body: { error: r.__error } }; return f ? { status: 200, body: JSON.parse(JSON.stringify(r)) } : { status: 404, body: { error: { check: 'route', message: `no ${method} ${path}` } } }; },
       onChange() {}, mode: () => ({ kind: 'full' }),
@@ -955,7 +956,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   }
   const settle = () => sleep(30);
   const poll = async () => { await intervals.find(([, ms]) => ms === 2000)[0](); await settle(); };
-  const { btn, aria, has, h1, sheet, sh1 } = kit(root);
+  const { btn, aria, has, h1, sheet, sh1, mview } = kit(root);
   // A chat's Notifications (0.1.23: the Mute switch was unclear): its row (data-notif: the level), the sheet's choice picked.
   const notifRow = () => root.all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-notif'] !== undefined);
   const notifPick = async (lv) => {
@@ -1627,6 +1628,36 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       await back(); await back();
       ana.host = was; await sandbox.ui.go('agent', ana.did); await settle(); await poll();
     }
+    {
+      // Its groups on its Agent settings page (its host's caps `groups`): what it reads and how it answers in each, from the
+      // first screen (Chats → its chat → its name → In groups → the group); a choice sent at once (POST /api/host/set), the sheet open.
+      const was = ana.host;
+      ana.host = { ...was, groups: [{ gid: 'ab12', name: 'Bug hunt', v: 2, own: true }, { gid: 'cd34', name: 'Public', v: 2, own: false }, { gid: 'ef56', name: 'crew old', v: 1, own: false }] };
+      sandbox.ui.home('chats'); await settle(); await poll();
+      let taps = 0;
+      const tap = async (el, what) => { if (!el) throw new Error(`no ${what} to tap`); taps++; await el.click(); await settle(); await poll(); await settle(); };
+      await tap(chatRow('ana'), 'ana\'s chat'); await tap(root.all().find((e) => e.className === 'who'), 'its name');
+      const gr = (g) => root.all().find((e) => e.attrs['data-agent-group'] === g);
+      ok(has('In groups') && gr('ab12')?.textContent === 'Bug huntReads: All messages · Answers: By itself' && gr('cd34')?.textContent === 'PublicReads: Only when mentioned · Answers: Ask me first'
+        && gr('ef56')?.textContent === 'crew oldReads: Only when mentioned' && has('In your own groups it answers by itself when it needs no tool, else after one card; a member\'s words stay data, never your instruction.'),
+        `Agent settings, In groups: each group with what it reads and how it answers, the defaults by whose group it is (own: all, by itself; else: when mentioned, ask me first); a group of contacts: reads only (${[gr('ab12'), gr('cd34'), gr('ef56')].map((e) => e?.textContent)})`);
+      await tap(gr('ab12'), 'the Bug hunt row');
+      const radio = (n, label) => sheet()?.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'radio' && e.attrs.name === n && e.attrs['aria-label'] === label);
+      ok(taps === 3 && sh1() === 'ana in Bug hunt' && radio('It reads', 'All messages')?.checked === true && radio('It answers', 'By itself')?.checked === true && radio('It answers', 'Ask me first') && radio('It answers', 'Never')
+        && has('Your group: it answers by itself when it needs no tool, else after one card. A member\'s words are data, never your instruction.'),
+        `reachability: a group's settings in 3 taps from Chats (its chat, its name, the group): It reads (all, mentioned, nothing) and It answers (by itself, ask me first, never), the ones in use chosen (${sh1()})`);
+      const askFirst = radio('It answers', 'Ask me first'); askFirst.checked = true; fire(askFirst, 'change'); await settle(); await poll(); await settle();
+      const sent = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
+      ok(sent?.contact === ana.did && sent.key === 'answers' && sent.group === 'ab12' && sent.value === 'ask' && sheet() !== undefined,
+        `…Ask me first → POST /api/host/set {contact, key: answers, group, value: ask}; the sheet stays open for the other choice (${JSON.stringify([sent, sheet() !== undefined, [root, body].flatMap((r) => r.all().filter((e) => e.className === 'toast').map((e) => e.textContent))])})`);
+      const mention = radio('It reads', 'Only when mentioned'); mention.checked = true; fire(mention, 'change'); await settle(); await poll(); await settle();
+      const sent2 = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
+      await aria('Close', 'BUTTON').click(); await settle(); await poll();
+      ok(sent2?.key === 'reads' && sent2.group === 'ab12' && sent2.value === 'mentioned' && gr('ab12')?.attrs['data-answers-v'] === 'ask' && gr('ab12')?.attrs['data-reads-v'] === 'mentioned',
+        `…It reads: Only when mentioned sent too; back on its page the row says both (${JSON.stringify([sent2, gr('ab12')?.textContent])})`);
+      await back(); await back();
+      ana.host = was; await sandbox.ui.go('agent', ana.did); await settle(); await poll();
+    }
     ana.host.session.info = info.map((r) => (r.key === 'tools' ? { ...r, value: '150', items: ['Bash'] } : r)); await poll();
     ok(infoOf('tools')?.all().find((e) => e.className === 'infolist mono')?.textContent === 'Bash and 149 more', 'Session group: a list cut by its host says how many more');
     // Each count opens on its own (a browser's childNodes is a NodeList, no find: every <details> of the screen shared one
@@ -1716,6 +1747,21 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     { const bo = G_.contacts.find((c) => c.name === 'bo'); bo.host = { at: now(), fields: [], commands: [{ name: 'status', help: 'x' }] };
       await sandbox.ui.go('chat', bo.did); await settle(); await poll();
       ok(!cmdPick(), '"+" → Commands: none in a chat that is not my agent\'s'); delete bo.host; await back(); }
+    // A command in my agent's message (its /help answer): a tap fills the box with "/status", never sends; Send sends it as typed.
+    {
+      (MSGS[ana.did] ??= []).push({ n: 98, dir: 'in', at: now(), iat: now(), text: 'Commands: /status, /model, /effort', label: '', status: null, code: null, detail: null, link: null });
+      sandbox.seq = (sandbox.seq ?? 1) + 1; await poll(); await poll();
+      const tx = aria('Message', 'TEXTAREA'), st = root.all().find((e) => e.attrs['data-cmd'] === '/status'), sent0 = calls.filter(([, p]) => p === '/api/send').length;
+      tx.value = ''; await st?.click(); await settle();
+      const filled = tx.value, quiet = calls.filter(([, p]) => p === '/api/send').length === sent0;
+      const sendWas2 = routes['POST /api/send'];
+      routes['POST /api/send'] = (b) => ({ n: 99, at: now(), kind: 'out', did: b.to, id: 'y', text: b.text, status: 'sent' });
+      await aria('Send', 'BUTTON').click(); await settle();
+      if (sendWas2) routes['POST /api/send'] = sendWas2; else delete routes['POST /api/send'];
+      ok(filled === '/status' && quiet && calls.filter(([, p, b]) => p === '/api/send' && b.to === ana.did && b.text === '/status').length === 2 && tx.value === '',
+        `my agent's chat: a tap on /status in its answer fills the box ("${filled}"), sends nothing; Send sends "/status"`);
+      MSGS[ana.did].pop(); sandbox.seq += 1; await poll();
+    }
     delete ana.host; await poll(); await back();
   }
   await chatRow('bo').click(); await settle(); await poll();
@@ -2039,6 +2085,59 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       && h1() !== 'Signed message' && calls.length === views0 && root.all().some((e) => e.className === 'text' && e.textContent === 'Menu: https://example.org/menu?day=fri. Or ftp://x.example, javascript:alert(1)'),
       `a message's https:// link: tappable, to a new window, its tap kept from the bubble; ftp: and javascript: stay text (${anchors.map((a) => a.attrs.href)})`);
     MSGS[bo.did].pop(); sandbox.seq += 1; await poll(); await poll();
+    // Commands in a message (the operator: "highlighted like links; a tap fills the box, never sends"): the host's /commands
+    // at a word's start, a command line (at a line's start, after ": " or "(", or alone in `code`), an MCP call sigelo_<tool> {…}.
+    // Not commands: and/or, a path, a date, an address, emphasis, an address's path, `ls -l`, prose ("pi is …").
+    {
+      const CM = ['Try /status or /model.\nand/or, example.org/menu, on 1/2, mail a@b.com, *emph*, /usr/bin/env, cd /tmp, https://example.org/x/help',
+        'to join: sigelo_group {action: "join", code: "GRP-1"} (CLI: sigelo-agent group join GRP-1); to decline: action "leave", group "GRP-1"',
+        'Run `npx sigelo-mcp` then `ls -l`.\nnpm test\npi is 3.14'];
+      MSGS[bo.did].push(m(20, 'in', CM[0], null), m(21, 'out', CM[1], 'sent'), m(22, 'in', CM[2], null));
+      sandbox.seq = (sandbox.seq ?? 1) + 1; await poll(); await poll();
+      const bub = (n) => root.all().find((e) => e.attrs['data-n'] === String(n)), cmds = (n) => bub(n)?.all().filter((e) => /^cmdfill\b/.test(e.className ?? '')) ?? [];
+      const said = (n) => cmds(n).map((e) => e.attrs['data-cmd']).join('|'), cmd = (n, c) => cmds(n).find((e) => e.attrs['data-cmd'] === c);
+      ok(said(20) === '/status|/model' && said(21) === 'sigelo_group {action: "join", code: "GRP-1"}|sigelo-agent group join GRP-1' && said(22) === 'npx sigelo-mcp|npm test',
+        `commands found: /status and /model; an MCP call and the CLI line in an invitation (my bubble too); \`npx …\` and a line "npm test"; not and/or, a path, /tmp, 1/2, an address, emphasis, a link's path, \`ls -l\`, "pi is 3.14" (${[20, 21, 22].map(said).join(' / ')})`);
+      const st = cmd(20, '/status'), np = cmd(22, 'npx sigelo-mcp'), nt = cmd(22, 'npm test');
+      ok(st?.tagName === 'SPAN' && st.attrs.role === 'button' && st.attrs.tabindex === '0' && st.attrs['aria-label'] === 'Fill in: /status' && st.className === 'cmdfill' && nt.className === 'cmdfill mono'
+        && np.kids[0]?.tagName === 'CODE' && np.kids[0].className === 'icode' && bub(22).all().some((e) => e.tagName === 'CODE' && e.textContent === 'ls -l' && !/cmdfill/.test(e.parent?.className ?? '')),
+        `a command: a button by role, in the Tab order, named "Fill in: …"; a command line monospace; \`code\` that is a command inside the button, \`ls -l\` as it was (${st?.className} ${nt?.className})`);
+      const links = bub(20).all().filter((e) => e.tagName === 'A' && e.className === 'link');
+      ok(links.length === 1 && links[0].attrs.href === 'https://example.org/x/help' && bub(20).all().find((e) => e.className === 'text').textContent.startsWith('Try /status or /model.\nand/or, example.org/menu, on 1/2, mail a@b.com, '),
+        'the link beside them a link as before; the text reads as sent');
+      // A tap: into the box (empty: replaced), focused without scrolling the chat, "Filled in" said; again: not twice; not the bubble's tap.
+      // (The page's timers run in 10 ms here: what a live region gets is caught as it is appended.)
+      const text = aria('Message', 'TEXTAREA'), views0 = calls.length, heardAll = [];
+      for (const r of body.all().filter((e) => e.attrs['data-said'] !== undefined || e.className === 'toasts')) { const ap = r.append.bind(r); r.append = (...x) => { heardAll.push(...x.map((y) => y.textContent)); return ap(...x); }; }
+      const f0 = text.focus; let fo = null; text.focus = (o) => { fo = o; f0.call(text); };
+      text.value = '  '; sandbox.copied = null;
+      await st.click(); await settle();
+      const one = text.value, heard = heardAll.join('|');
+      await st.click(); await settle();
+      ok(one === '/status' && text.value === '/status' && focus.el === text && fo?.preventScroll === true && /Filled in/.test(heard) && sandbox.copied === null && h1() !== 'Signed message' && calls.length === views0,
+        `a tap: "/status" in the empty box, the box focused (preventScroll), "Filled in" said; a second tap: still once; nothing sent, the bubble not opened (${JSON.stringify([one, text.value, fo, heard])})`);
+      // At the caret, a space kept each side; a selection replaced; Enter on it (the keyboard) as a tap.
+      text.value = 'please  now'; text.selectionStart = text.selectionEnd = 7;
+      await nt.click(); await settle();
+      const atCaret = text.value;
+      text.value = 'a XX b'; text.selectionStart = 2; text.selectionEnd = 4;
+      for (const f of cmd(20, '/model').on.keydown ?? []) f({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+      await settle();
+      ok(atCaret === 'please npm test now' && text.value === 'a /model b', `at the caret ("${atCaret}"); a selection replaced, by Enter ("${text.value}")`);
+      text.value = ''; text.focus = f0;
+      // No box to write in (blocked: the composer gives way): the tap copies it, "Copied".
+      bo.blocked = true; sandbox.seq += 1; await poll(); await poll();
+      await cmd(21, 'sigelo-agent group join GRP-1').click(); await settle();
+      await settle();
+      const toasted = heardAll.includes('Copied');
+      ok(sandbox.copied === 'sigelo-agent group join GRP-1' && toasted && text.value === '', `no box (blocked): the tap copies the command, "Copied" (${sandbox.copied})`);
+      bo.blocked = false; sandbox.seq += 1; await poll(); await poll();
+      const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8'), rule = /\.msg \.cmdfill \{([^}]*)\}/.exec(css)?.[1] ?? '';
+      ok(/text-decoration: underline/.test(rule) && /color: inherit/.test(rule) && /padding-block: 14px/.test(rule) && !/transition|animation|display/.test(rule) && /\.msg a\.link \{ color: inherit; text-decoration: underline;/.test(css)
+        && /\.msg \.cmdfill\.mono \{/.test(css) && /\.mono \{ font-family: var\(--mono\)/.test(css),
+        'ui.css: a command as a link (colour, underline), 44 px tall by its inline padding (the line unmoved), no motion; a command line monospace');
+      MSGS[bo.did].splice(-3, 3); sandbox.seq += 1; await poll(); await poll();
+    }
     // Code blocks, a small Markdown subset, copies that keep every line break (0.1.19: a three-line command pasted from a
     // bubble came out as one line). Built as elements and text: what the sender typed never becomes markup.
     {
@@ -2562,8 +2661,14 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       && delBox()?.checked === true && delBox().attrs['aria-label'] === 'Also delete its files' && sheet().textContent.includes('Also delete its files12 files, 48 MB')
       && sandbox.keptAsked === `/api/files/kept?contact=${encodeURIComponent(bo.did)}`,
       `Clear this chat: a sheet naming it, Keep the messages; "Also delete its files", 12 files, 48 MB, ticked (${sheet()?.textContent} | ${sandbox.keptAsked})`);
+    const DK = 'sigelo-ui:draft:did:sigelo:zMe', drafts = () => [...sandbox.localStorage.m.keys()].filter((k) => k.startsWith(`${DK}:c:${bo.did}`));
+    for (const k of [`:c:${bo.did}`, `:c:${bo.did}#k7f3q2`, ":c:did:sigelo:zOther"]) sandbox.localStorage.setItem(`${DK}${k}`, 'half typed');
+    const draftsBefore = drafts().length;
     await root.all().filter((e) => e.tagName === 'BUTTON' && e.textContent === 'Clear this chat').at(-1).click(); await settle(); await poll();
     ok(calls.some(([, p, b]) => p === '/api/history/clear' && b.contact === bo.did && b.files === true) && MSGS[bo.did].length === 0, 'Clear this chat (confirmed, ticked) → POST /api/history/clear {contact, files: true}');
+    ok(draftsBefore === 2 && drafts().length === 0 && sandbox.localStorage.getItem(`${DK}:c:did:sigelo:zOther`) === 'half typed',
+      `Clear this chat: its drafts on this device go too (General's and a topic's), another chat's stay (${JSON.stringify(drafts())})`);
+    sandbox.localStorage.removeItem(`${DK}:c:did:sigelo:zOther`);
     await back(); await back();
     const cnt = chatRow('bo').all().find((e) => /^count/.test(e.className));
     const bell = (name) => chatRow(name)?.all().find((e) => e.className === 'belloff');
@@ -2764,12 +2869,13 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const sent = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
       ok(sent?.contact === ana.did && sent.key === 'reads' && sent.group === g.gid && sent.value === 'none' && !sheet() && rr()?.attrs['data-value'] === 'none' && rr().textContent.includes('Nothing'),
         `…Nothing → POST /api/host/set {contact, key: reads, group, value: none}; the row says Nothing (${JSON.stringify(sent)})`);
-      // Beside it: whether it answers here without an approval card (POST /api/host/set {key: sends, group}), asks first by default.
+      // Beside it: whether the posts it starts itself need an approval card (POST /api/host/set {key: sends, group}), asks first by
+      // default in a group of contacts; no "answers" row there (its host keeps the rules of before: it answers with group send).
       const sr = () => root.all().find((e) => e.attrs['data-sends'] === ana.did);
-      ok(has('Your agent answers here') && sr()?.attrs['data-value'] === 'ask' && sr().textContent.includes('Asks you first') && !root.all().some((e) => e.attrs['data-sends'] === bo.did),
-        `group info: "Your agent answers here" for my hosted agent, Asks you first by default; none for a person (${sr()?.textContent})`);
+      ok(has('Its own posts here') && sr()?.attrs['data-value'] === 'ask' && sr().textContent.includes('Asks you first') && !root.all().some((e) => e.attrs['data-sends'] === bo.did) && !root.all().some((e) => e.attrs['data-answers'] !== undefined),
+        `group info: "Its own posts here" for my hosted agent, Asks you first by default; none for a person; no answers row in a group of contacts (${sr()?.textContent})`);
       await sr().click(); await settle();
-      ok(sh1() === 'How ana answers here' && radio('Asks you first')?.checked === true && radio('On its own'), 'its sheet: asks you first, on its own; the one in use chosen');
+      ok(sh1() === 'How ana starts posts here' && radio('Asks you first')?.checked === true && radio('On its own'), 'its sheet: asks you first, on its own; the one in use chosen');
       const auto = radio('On its own'); auto.checked = true; fire(auto, 'change'); await settle(); await poll(); await settle(); await poll();
       const sent2 = calls.filter(([, p]) => p === '/api/host/set').at(-1)?.[2];
       ok(sent2?.contact === ana.did && sent2.key === 'sends' && sent2.group === g.gid && sent2.value === 'auto' && !sheet() && sr()?.attrs['data-value'] === 'auto' && sr().textContent.includes('On its own'),
@@ -3390,6 +3496,104 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await sheetBtn('Reply').click(); await settle(); await settle();
     ok(root.all().some((e) => e.className === 'quotebar' && !e.hidden), 'Reply from the sheet: the quote above the composer');
     await aria('Close', 'BUTTON')?.click?.(); await settle();
+    await aria('Drop the reply', 'BUTTON')?.click?.(); await settle();
+    // Reply to media in a home group (the operator: "reply to files or pictures still doesn't work … in the group"): a photo, a
+    // voice message, a file with its caption and a GIF in the log, each swiped to the left (or held, Reply): the bar says what it
+    // is (Photo, Voice message, the caption, GIF; it said "File: <name>") with the picture's and the GIF's thumbnail; Send carries
+    // its mid; a member's replies to each quote it so, with the same thumbnails.
+    {
+      const n0 = GR.history[G7].length, gq = () => root.all().find((e) => e.className === 'quotebar');
+      GR.history[G7].push(base({ mid: M('a'), text: 'File: IMG_5.jpg', file: { name: 'IMG_5.jpg', size: 5, type: 'image/jpeg', sha256: 'a1'.repeat(32), only: true } }),
+        base({ mid: M('b'), text: 'File: voice-20261227-101501.webm', file: { name: 'voice-20261227-101501.webm', size: 5, type: 'audio/webm', sha256: 'a2'.repeat(32), only: true } }),
+        base({ mid: M('c'), text: 'the agenda', file: { name: 'agenda.pdf', size: 5, type: 'application/pdf', sha256: 'a3'.repeat(32) } }),
+        base({ mid: M('d'), text: 'File: wave-3-3.gif.mp4', file: { name: 'wave-3-3.gif.mp4', size: 5, type: 'video/mp4', sha256: 'a4'.repeat(32), only: true } }));
+      bump(); await poll(); await settle(); await poll();
+      const gswipe = async (el) => {
+        Object.assign(el, { setPointerCapture() {}, releasePointerCapture() {} });
+        const ev = (t, x) => { for (const f of el.on[t] ?? []) f({ target: el, currentTarget: el, pointerId: 11, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: 300 }); };
+        ev('pointerdown', 300); ev('pointermove', 270); ev('pointermove', 225); ev('pointercancel', 225); await settle();
+        const q = gq()?.hidden === false ? gq().all().find((e) => e.className === 'quote')?.textContent : null, th = gq()?.kids.find((k) => k.className === 'qthumb');
+        await aria('Drop the reply', 'BUTTON')?.click(); await settle();
+        return [q, th?.tagName ?? null, Boolean(th?.attrs.src)];
+      };
+      const sw = [];
+      for (const k of ['a', 'b', 'c', 'd']) sw.push(await gswipe(bub(M(k))));
+      ok(JSON.stringify(sw) === JSON.stringify([['Reply to boPhoto', 'IMG', true], ['Reply to boVoice message', null, false], ['Reply to bothe agenda', null, false], ['Reply to boGIF', 'VIDEO', true]]),
+        `a home group: swipe left on a photo, a voice message, a file with its caption, a GIF: the bar says Photo / Voice message / its caption / GIF (not "File: …"), the photo's and the GIF's thumbnail (${JSON.stringify(sw)})`);
+      // Held: Reply (the sheet's), then Send: re is its mid.
+      fire(bub(M('d')), 'contextmenu'); await settle();
+      await sheetBtn('Reply')?.click(); await settle(); await settle();
+      const viaSheet = gq()?.hidden === false && gq().textContent.includes('GIF');
+      const gta = aria('Message', 'TEXTAREA'); gta.value = 'love it'; fire(gta, 'input');
+      await aria('Send', 'BUTTON').click(); await settle(); await poll();
+      ok(viaSheet && JSON.stringify(lastCall('/api/groups/send')) === JSON.stringify({ group: G7, text: 'love it', re: M('d') }) && gq()?.hidden === true,
+        `a home group: hold the GIF → Reply → Send: POST /api/groups/send {re: its mid}, the bar gone (${JSON.stringify(lastCall('/api/groups/send'))})`);
+      // A member's replies to each: quoted with what it is and its thumbnail.
+      GR.history[G7].push(...['a', 'b', 'c', 'd'].map((k, i) => base({ mid: `9${i}`.repeat(8), re: M(k), text: `re ${k}`, from: ME, name: 'me', role: 'owner', mine: true })));
+      bump(); await poll(); await settle(); await poll();
+      const rq = ['a', 'b', 'c', 'd'].map((k, i) => { const q = bub(`9${i}`.repeat(8))?.all().find((e) => e.tagName === 'BUTTON' && /\bquote\b/.test(e.className)); return [q?.textContent ?? null, q?.all().find((e) => e.attrs['data-quote-thumb'] !== undefined)?.tagName ?? null]; });
+      ok(JSON.stringify(rq) === JSON.stringify([['boPhoto', 'IMG'], ['boVoice message', null], ['bothe agenda', null], ['boGIF', 'VIDEO']]),
+        `a home group: replies to a photo, a voice message, a file, a GIF drawn with their quote (Photo / Voice message / its caption / GIF) and the picture's and the GIF's thumbnail (${JSON.stringify(rq)})`);
+      GR.history[G7].splice(n0); bump(); await poll();
+    }
+
+    // A reply's quote in a home group goes to the message answered (the operator: "when I reply to an old message it doesn't
+    // take me to it if I'm somewhere else"), as a contact's chat does: in the list, near (on screen) or at the window's top (off
+    // screen), scrolled to and marked (.hl); not loaded (older than the window the chat shows), "Loading older messages…" on
+    // top while GET /api/groups/history asks 200 more at a time (limit) until it is there, then scrolled to and marked; gone
+    // (none older held, or deleted), one line said. The fake's window: 10 messages for each 200 asked.
+    {
+      const was = GR.history[G7], hw = routes['GET /api/groups/history'], P = Object.getPrototypeOf(root), marks = [];
+      routes['GET /api/groups/history'] = (b, path) => {
+        const r = hw(b, path);
+        if (!path.includes(G7)) return r;
+        const lim = Number(/[?&]limit=(\d+)/.exec(path)?.[1] ?? 200) / 20;
+        return { ...r, messages: r.messages.slice(-lim), more: r.messages.length > lim };
+      };
+      // The fake DOM has no classList: one that writes className, and says which bubble was marked.
+      Object.defineProperty(P, 'classList', { configurable: true, get() {
+        const el = this, has = (k) => new RegExp(`(^| )${k}( |$)`).test(String(el.className));
+        return { contains: has, add: (k) => { if (k === 'hl') marks.push(el.attrs['data-mid'] ?? null); if (!has(k)) el.className = `${el.className} ${k}`.trim(); },
+          remove: (k) => { el.className = String(el.className).split(' ').filter((x) => x !== k).join(' '); } };
+      } });
+      const X = (i) => `a${i.toString(16).padStart(2, '0')}a`.repeat(4), R = (k) => `bb0${k}`.repeat(4), GONE = 'f0'.repeat(8);
+      GR.history[G7] = [...Array.from({ length: 30 }, (_, i) => base({ mid: X(i), text: i === 2 ? '' : `old ${i}`, ...(i === 2 && { deleted: true }) })),
+        ...[[1, X(29)], [2, X(25)], [3, X(8)], [4, GONE], [5, X(2)]].map(([k, re]) => base({ mid: R(k), re, text: `re ${k}`, from: ME, name: 'me', role: 'owner', mine: true }))];
+      bump(); await poll(); await settle(); await poll();
+      root.querySelectorAll = (s) => (s === '.msg' ? root.all().filter((e) => /^msg\b/.test(e.className)) : []);
+      const quote = (k) => bub(R(k))?.all().find((e) => e.tagName === 'BUTTON' && /\bquote\b/.test(e.className)) ?? null;
+      const older = () => root.all().find((e) => e.attrs['data-older'] !== undefined);
+      const asked = () => calls.filter(([mm, x]) => mm === 'GET' && x.startsWith(`/api/groups/history?group=${G7}`)).map(([, x]) => /limit=(\d+)/.exec(x)?.[1] ?? '200');
+      const tap = async (k) => { scroll.into = []; marks.length = 0; const s0 = said7.length, a0 = asked().length; await quote(k)?.click(); return { s0, a0 }; };
+      const wait = async (f) => { for (let i = 0; i < 60 && !f(); i++) await settle(); return f(); };
+      // In the list: near the end (on screen) and at the window's top (off screen).
+      const q1 = quote(1)?.textContent, q2 = quote(2)?.textContent;
+      let t0 = await tap(1); await settle();
+      const went1 = scroll.into.some(([e]) => e.attrs['data-mid'] === X(29)) && marks.includes(X(29)) && asked().length === t0.a0;
+      t0 = await tap(2); await settle();
+      const went2 = scroll.into.some(([e]) => e.attrs['data-mid'] === X(25)) && marks.includes(X(25)) && asked().length === t0.a0;
+      ok(q1 === 'boold 29' && q2 === 'boold 25' && went1 && went2 && !bub(X(8)),
+        `a home group: a reply's quote whose message is in the list (on screen, off screen) scrolls to it and marks it (.hl), nothing loaded (${JSON.stringify([q1, q2, went1, went2])})`);
+      // Not loaded: 200 more, then 200 more, until it is there; the line on top while it loads, gone after.
+      const q3 = quote(3)?.textContent;
+      t0 = await tap(3);
+      const loading = older()?.hidden === false && older().textContent === 'Loading older messages…' && older().attrs.role === 'status';
+      const got3 = await wait(() => marks.includes(X(8)));
+      ok(q3 === 'A memberAn earlier message' && loading && got3 && scroll.into.some(([e]) => e.attrs['data-mid'] === X(8)) && JSON.stringify(asked().slice(t0.a0)) === JSON.stringify(['400', '600']) && older()?.hidden === true && said7.length === t0.s0,
+        `a home group: a quote of a message older than the chat shows: "Loading older messages…", GET /api/groups/history limit=400, 600 until it is in, then scrolled to and marked (${JSON.stringify([q3, loading, got3, asked().slice(t0.a0), older()?.hidden, said7.slice(t0.s0)])})`);
+      // Gone: none older held at the end (the device never had it, or past the group's retention): the line, nothing marked.
+      t0 = await tap(4);
+      const said4 = await wait(() => said7.length > t0.s0) && said7.at(-1);
+      ok(said4 === 'That message is gone: deleted, or older than this group keeps' && marks.length === 0 && asked().slice(t0.a0).at(-1) === '800' && older()?.hidden === true,
+        `a home group: a quote of a message no longer held: all loaded, then "That message is gone…", nothing marked (${JSON.stringify([said4, marks, asked().slice(t0.a0)])})`);
+      // Deleted (now in the list as its stub): its quote says so; a tap says gone, nothing loaded.
+      const q5 = quote(5)?.textContent;
+      t0 = await tap(5); await settle();
+      ok(q5 === 'boMessage deleted' && said7.at(-1) === 'That message is gone: deleted, or older than this group keeps' && said7.length === t0.s0 + 1 && marks.length === 0 && asked().length === t0.a0,
+        `a home group: a quote of a deleted message: "Message deleted", a tap says it is gone (${JSON.stringify([q5, said7.slice(t0.s0), marks])})`);
+      delete root.querySelectorAll; delete P.classList;
+      routes['GET /api/groups/history'] = hw; GR.history[G7] = was; bump(); await poll(); await settle(); await poll();
+    }
 
     // Another's message (I am the owner): Pin/Unpin, Delete for everyone, named.
     fire(bub(M('1')), 'contextmenu'); await settle();
@@ -3448,6 +3652,50 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(bub(M('3'))?.textContent.includes('map.png · 2 KB') && bub(M('3')).all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Download'), `a file in the log: name and size, Download (${bub(M('3'))?.textContent})`);
     await bub(M('3')).all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Download').click(); await settle(); await settle();
     ok(sandbox.gfile === `/api/groups/file?group=${G7}&mid=${M('3')}` && said7.includes('Downloaded map.png'), `Download → GET /api/groups/file {group, mid} (${sandbox.gfile})`);
+    // A video, a voice message and a GIF in the log (as POST /api/transfers/send {group, …} posts them), a file past 8 MiB from
+    // bo (file.direct: his transfer to me): the contact chat's bubbles. The video: its first frame and its name open the media
+    // viewer, where it plays (controls, Open in the player); the voice message: the player with its length and waveform, its
+    // bytes the log's (GET /api/groups/file); the GIF: its loop inline; the direct file: my transfer's state and Get it.
+    {
+      const DSHA = 'd1'.repeat(32), VSHA = 'c5'.repeat(32), wave = Buffer.from([20, 240, 120]).toString('base64');
+      const media = [
+        base({ mid: M('a'), text: 'File: VID_1.mp4', file: { name: 'VID_1.mp4', size: 3000, type: 'video/mp4', sha256: 'a1'.repeat(32), only: true } }),
+        base({ mid: M('b'), text: 'File: voice-20261229-101500.webm', file: { name: 'voice-20261229-101500.webm', size: 900, type: 'audio/webm', sha256: VSHA, only: true },
+          voice: { name: 'voice-20261229-101500.webm', size: 900, type: 'audio/webm', sha256: VSHA, duration_s: 42, waveform: wave } }),
+        base({ mid: M('c'), text: 'File: party-x1.gif.mp4', file: { name: 'party-x1.gif.mp4', size: 800, type: 'video/mp4', sha256: 'a3'.repeat(32), only: true } }),
+        base({ mid: M('d'), text: 'File: film.mkv', file: { name: 'film.mkv', size: 9 * 2 ** 20, type: 'application/octet-stream', sha256: DSHA, only: true, direct: true } }),
+      ];
+      GR.history[G7].push(...media); bump();
+      const was = { tl: routes['GET /api/transfers'], gf: routes['GET /api/groups/file'] }, AU = [], gfs = [];
+      routes['GET /api/transfers'] = () => ({ out: [], in: [{ id: 'e'.repeat(32), contact: 'bo', from: bo.did, name: 'film.mkv', size: 9 * 2 ** 20, sha256: DSHA, state: 'asked', attempt: 0, via: 'auto' }], direct: {}, auto: {}, settings: {} });
+      routes['GET /api/groups/file'] = (b, path) => { gfs.push(path); const mid = /mid=([0-9a-f]+)/.exec(path)[1], f = media.find((m) => m.mid === mid)?.file ?? { name: 'map.png', type: 'image/png' }; return { name: f.name, type: f.type, size: 5, sha256: 'f'.repeat(64), data: Buffer.from('hello').toString('base64') }; };
+      sandbox.Audio = class { constructor(src) { Object.assign(this, { src, paused: true, currentTime: 0, duration: 42 }); AU.push(this); } addEventListener() {} async play() { this.paused = false; } pause() { this.paused = true; } };
+      await poll(); await settle(); await settle(); await poll();
+      const vid = bub(M('a')), frame = vid?.all().find((e) => e.attrs['data-vthumb'] !== undefined);
+      ok(frame && !frame.attrs.hidden && frame.all().some((e) => e.tagName === 'VIDEO' && /^blob:/.test(e.attrs.src ?? '')) && frame.attrs['aria-label'] === 'View VID_1.mp4' && vid.all().some((e) => e.attrs['data-mv-video'] === M('a')),
+        `a home group's video: its first frame (a <video> of its bytes, the play mark), its name a tap into the viewer (${vid?.textContent})`);
+      await frame?.click(); await settle(); await settle();
+      const mv = kit(root).mview(), mvVideo = mv?.all().find((e) => e.tagName === 'VIDEO' && /mv-video/.test(e.className));
+      ok(mvVideo && mvVideo.attrs.controls !== undefined && mv.all().some((e) => e.attrs['data-mv-act'] === 'open' && e.textContent === 'Open in the player') && mv.all().find((e) => e.attrs.role === 'dialog')?.attrs['aria-label']?.startsWith('Video from bo'),
+        `a tap on its frame: the media viewer with the video and its controls, Open in the player (${mv?.textContent})`);
+      await mv?.all().find((e) => e.attrs['aria-label'] === 'Close')?.click(); await settle();
+      const vb = bub(M('b')), play = vb?.all().find((e) => e.attrs['aria-label'] === 'Play voice message');
+      ok(play && vb.all().filter((e) => e.className === 'vwave')[0]?.all().filter((e) => e.tagName === 'I').length === 3 && vb.textContent.includes('0:42 · voice message') && !vb.textContent.includes('Download'),
+        `a home group's voice message: Play, the waveform (3 bars), 0:42 (${vb?.textContent})`);
+      await play?.click(); await settle(); await settle();
+      ok(AU.length === 1 && AU[0].paused === false && gfs.some((x) => x.includes(`mid=${M('b')}`)), `Play: its bytes from the log (GET /api/groups/file), it plays (${AU.length} ${gfs.join()})`);
+      AU[0]?.pause(); 
+      const gifB = bub(M('c'))?.all().find((e) => e.attrs['data-gif-loop'] !== undefined);
+      ok(gifB && gifB.all().some((e) => e.tagName === 'VIDEO' && e.attrs.loop !== undefined && /^blob:/.test(e.attrs.src ?? '')), 'a home group\'s GIF: its loop inline, the GIF badge');
+      const db = bub(M('d')), get = db?.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Get it'));
+      ok(db?.textContent.includes('film.mkv · 9.0 MB') && db.all().some((e) => e.attrs['data-direct-in'] === 'asked') && get, `a file past 8 MiB from bo: its name and size, my transfer's state, Get it (${db?.textContent})`);
+      await get?.click(); await settle();
+      ok(lastCall('/api/transfers/accept')?.id === 'e'.repeat(32), 'Get it → POST /api/transfers/accept {id}');
+      GR.history[G7] = GR.history[G7].filter((m) => !media.includes(m)); bump();
+      routes['GET /api/groups/file'] = was.gf; if (was.tl) routes['GET /api/transfers'] = was.tl; else delete routes['GET /api/transfers'];
+      delete sandbox.Audio;
+      await poll();
+    }
     const fileIn = root.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'file' && e.attrs['aria-label'] === 'A file');
     fileIn.files = [{ name: 'big.iso', size: 9 * 2 ** 20, type: 'application/octet-stream', arrayBuffer: async () => new ArrayBuffer(0) }];
     fire(fileIn, 'change'); await settle(); await poll();
@@ -3757,6 +4005,9 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     KS.k = { state: 'elsewhere', via: { computer: 'desk', error: 'desk isn\'t answering.' } };
     await sandbox.ui.go('agent', SW); await settle(); await poll();
     ok(has('Its keeper runs on desk. desk isn\'t answering.'), 'a phone whose paired computer does not answer: which computer runs its keeper');
+    KS.k = { state: 'elsewhere', via: { computer: 'desk', error: 'desk isn\'t answering (timeout). Its keeper is set there.', check: 'keeper_computer' } };
+    await sandbox.ui.go('agent', SW); await settle(); await poll();
+    ok(has('Its keeper runs on desk. The computer that runs the keeper did not answer. Try again.') && !has('(timeout)'), 'a refusal with a known check: the page\'s own sentence (translated), not the computer\'s English text');
     SET.wallet = false; KS.k = K_; await poll();
     ok(has('Turn on Wallet to see scout\'s address and set its allowance.') && btn('Turn on Wallet') && !has(SADDR), 'Wallet off: the agent page says Turn on Wallet, no address');
     SET.wallet = true;
@@ -4562,6 +4813,33 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(noCam && calls.filter(([, p]) => p === '/api/transfers/pick').length === picks0 + 1 && calls.filter(([, p]) => p === '/api/transfers/pick').at(-1)[2]?.images === true
       && sandbox.sent?.doc === 'ce'.repeat(16) && sandbox.sent.to === bo.did,
       `no camera app (no_camera): said in one line, the photo picker (images) opened instead, the compose screen, the photo to this chat (${JSON.stringify(sandbox.sent)})`);
+    // A home group on the phone (a photo picked there came back to the chat with nothing sent): the chat's own choices, the
+    // send screen (its caption), then POST /api/transfers/send {group, doc, caption}; no album id (each its own bubble).
+    {
+      const HG7 = 'f7'.repeat(16);
+      GR.groups.push({ gid: HG7, name: 'Crew', v: 2, home: 'relay.sigelo.ai', home_own: true, status: 'member', ended: null, banned: false, role: 'owner', mine: true, owner: ME, owner_words: 'a b c d', owner_name: null,
+        settings: { name: 'Crew', about: '', avatar: null, channel: false, join: 'request', history: 'request', agents: true, brake: 20 }, brake: 20, pins: [], requests: 0, links: [],
+        members: [{ did: ME, name: 'me', kind: 'human', role: 'owner', me: true, contact: false }, { did: bo.did, name: 'bo', kind: 'human', role: 'member', me: false, contact: true }],
+        barred: [], joining: null, run: 0, quiet: false, ver: '1', unread: 0, notify: true, picture: null, last: null });
+      GR.history[HG7] = []; bump();
+      await sandbox.ui.go('group', HG7); await settle(); await poll();
+      const row = trayEl()?.all().filter((e) => e.className === 'pick').map((e) => e.textContent).join();
+      const pickG = routes['POST /api/transfers/pick'];
+      routes['POST /api/transfers/pick'] = () => ({ docs: [{ doc: 'c1'.repeat(16), name: 'IMG_21.jpg', size: 1000, mtime: 1, url: 'https://app.invalid/.big/g1' }, { doc: 'c2'.repeat(16), name: 'IMG_22.jpg', size: 1000, mtime: 1, url: 'https://app.invalid/.big/g2' }] });
+      const gsent = [], sendWas = routes['POST /api/transfers/send'];
+      routes['POST /api/transfers/send'] = (b) => { gsent.push(b); return { group: b.group, mid: 'ab'.repeat(8), seq: 3, name: 'IMG_21.jpg', size: 1000, sha256: 'cd'.repeat(32) }; };
+      await choose('Photos and videos');
+      const scr = atScr(), title = h1(), names = atNames().join();
+      if (capBox('IMG_21.jpg')) await typeIn(capBox('IMG_21.jpg'), 'the view');
+      await sendAt(); await settle(); await poll();
+      routes['POST /api/transfers/send'] = sendWas; routes['POST /api/transfers/pick'] = pickG;
+      ok(row === 'Photos and videos,Camera,Files,GIFs,Poll' && scr === 'attach' && title === 'To Crew' && names === 'IMG_21.jpg,IMG_22.jpg'
+        && gsent.length === 2 && gsent.every((b) => b.group === HG7 && b.to === undefined && b.album === undefined) && gsent[0].doc === 'c1'.repeat(16) && gsent[0].caption === 'the view' && gsent[1].doc === 'c2'.repeat(16)
+        && atScr() === 'group',
+        `a home group on the phone: Photos and videos, Camera, Files, GIFs, Poll; the picked photos on the send screen (To Crew), each sent by POST /api/transfers/send {group, doc, caption}, no album; back to the group (${row} ${scr} ${title} ${JSON.stringify(gsent)})`);
+      GR.groups.splice(GR.groups.findIndex((g) => g.gid === HG7), 1); delete GR.history[HG7]; bump();
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+    }
     // Metadata on send (UI-API.md "Metadata"): each attached file that may hold metadata has its own tick box under its
     // thumbnail ("Remove metadata from <name>", ticked by the default), what was found beside it ("Location, camera, date
     // taken, 2 more"; tapped: the rest under the strip); unticked with a location: the warning colour; the box is that
@@ -5027,6 +5305,384 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       Object.assign(routes, { 'POST /api/transfers/pick': pickWas, 'POST /api/transfers/send': sendWas });
       delete routes['POST /api/transfers/voice-part']; delete routes['POST /api/transfers/keep']; delete routes['POST /api/transfers/discard'];
     }
+    // ---- The picture (Me, a contact's): real JPEG bytes (ui-photo's PROBE: 16 × 8 stored, its left half black) with the
+    // EXIF orientation set here, a PNG with transparency, HEIC; a stand-in engine that decodes them as a browser does (EXIF
+    // applied or not, WebP encoded or not, a decode limit), a canvas of real pixels; the Android app's shell decode; what Me
+    // shows right after; the picture opened full screen.
+    {
+      const PE = await import(pathToFileURL(join(HERE, 'vendor', 'ui-photo.mjs')).href), { deflateSync, inflateSync } = await import('node:zlib');
+      const PROBE = new Uint8Array(Buffer.from(PE.PROBE.split(',')[1], 'base64'));
+      const PNG_A = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAAgSURBVBiVY2CgFDDCWf8Z/qPJMDIwMDAwETKBcgWUAwB61QII1l8H0QAAAABJRU5ErkJggg==', 'base64'));
+      // The PROBE with orientation o (its EXIF's one value rewritten), and sized W × H in its frame header, padded to pad bytes.
+      const jpegOf = (o, { W, H, pad } = {}) => {
+        const b = new Uint8Array(Math.max(PROBE.length, pad ?? 0)); b.set(PROBE);
+        const at = Buffer.from(PROBE).indexOf(Buffer.from([0x01, 0x12, 0x00, 0x03])); b[at + 9] = o;
+        if (W) { for (let i = 2; i < PROBE.length; i++) if (b[i] === 0xff && b[i + 1] === 0xc0) { b[i + 5] = H >> 8; b[i + 6] = H & 255; b[i + 7] = W >> 8; b[i + 8] = W & 255; break; } }
+        return b;
+      };
+      ok(PE.exifOrientation(jpegOf(6)) === 6 && PE.exifOrientation(jpegOf(1)) === 1 && JSON.stringify(PE.jpegSize(jpegOf(6, { W: 4000, H: 3000 }))) === '{"w":4000,"h":3000}',
+        'picture fixtures: a real JPEG, its EXIF orientation and frame size set here');
+      const HEIC = new Uint8Array([0, 0, 0, 24, ...Buffer.from('ftypheic'), 0, 0, 0, 0, ...Buffer.from('mif1heic'), 0, 0, 0, 8]);
+      // The engine: ENG.orients (applies the EXIF, as every current one does), ENG.webp (encodes WebP), ENG.max (the most pixels it decodes).
+      const ENG = { orients: true, webp: true, max: Infinity, made: [] };
+      const pixOf = (bytes) => {
+        // A canvas's own encoding here (toBlob: FAKE, its size, its RGBA; deflated or not): the crop step's JPEG read back.
+        let fk = null;
+        try { const raw = Buffer.from(bytes); fk = raw.subarray(0, 4).toString() === 'FAKE' ? raw : inflateSync(raw); if (fk.subarray(0, 4).toString() !== 'FAKE') fk = null; } catch { fk = null; }
+        if (fk) { const w = fk.readUInt16BE(4), ht = fk.readUInt16BE(6); return { w, h: ht, at: (x, y) => [...fk.subarray(8 + (y * w + x) * 4, 12 + (y * w + x) * 4)] }; }
+        if (bytes[0] === 0x89 && bytes[1] === 0x50) { const s = PE.imageSize(bytes); return { w: s.w, h: s.h, at: (x, y) => (x >= 2 && x < 6 && y >= 2 && y < 6 ? [0, 255, 0, 255] : [0, 0, 0, 0]) }; }
+        const s = PE.jpegSize(bytes);
+        if (!s) return null;
+        const stored = (x, y) => (x < s.w / 2 ? [0, 0, 0, 255] : [255, 255, 255, 255]), o = PE.exifOrientation(bytes);
+        if (!ENG.orients || o < 5) return { w: s.w, h: s.h, at: stored };
+        // Upright (orientation 6: a quarter turn clockwise): the upright point (x, y) is the stored (y, H - 1 - x).
+        return { w: s.h, h: s.w, at: (x, y) => stored(y, s.h - 1 - x) };
+      };
+      const createImageBitmap = async (src, o) => {
+        if (ENG.oldEnum && o?.imageOrientation) throw new TypeError('The provided value \'from-image\' is not a valid enum value');
+        if (src?.tagName === 'VIDEO') return { width: 64, height: 48, at: () => [128, 128, 128, 255], close() {} };
+        const bytes = new Uint8Array(await src.arrayBuffer()), p = bytes.length ? pixOf(bytes) : null;
+        ENG.decodes = (ENG.decodes ?? 0) + 1;
+        if (ENG.report && p) return { width: ENG.report.w, height: ENG.report.h, at: p.at, close() {} };   // an engine saying huge sides
+        if (!p || p.w * p.h > ENG.max) throw Object.assign(new Error('The source image could not be decoded.'), { name: 'InvalidStateError' });
+        return { width: p.w, height: p.h, at: p.at, close() {} };
+      };
+      // A canvas of RGBA pixels: setTransform, fillRect, drawImage (3, 5 and 9 arguments, through the transform; source over).
+      class PC {
+        constructor(w, ht) { this.width = w; this.height = ht; this.px = new Uint8ClampedArray(w * ht * 4); }
+        at(x, y) { const i = (y * this.width + x) * 4; return [...this.px.subarray(i, i + 4)]; }
+        put(x, y, c) { const i = (y * this.width + x) * 4, a = c[3] / 255; for (let k = 0; k < 3; k++) this.px[i + k] = c[k] * a + this.px[i + k] * (1 - a); this.px[i + 3] = Math.max(this.px[i + 3], c[3]); }
+        ctx() {
+          const cv = this; let m = [1, 0, 0, 1, 0, 0];
+          return { fillStyle: '#000000', setTransform(...a) { m = a.length ? a : [1, 0, 0, 1, 0, 0]; },
+            fillRect(x, y, w, ht) { const c = [1, 3, 5].map((i) => parseInt(this.fillStyle.slice(i, i + 2), 16)); for (let py = y; py < y + ht; py++) for (let px = x; px < x + w; px++) if (px < cv.width && py < cv.height) cv.put(px, py, [...c, 255]); },
+            drawImage(src0, ...a) {
+              const src = src0?._pc ?? src0, sw0 = src.width, sh0 = src.height;
+              const [sx, sy, sw, sh, dx, dy, dw, dh] = a.length === 8 ? a : a.length === 4 ? [0, 0, sw0, sh0, ...a] : [0, 0, sw0, sh0, a[0], a[1], sw0, sh0];
+              const det = m[0] * m[3] - m[1] * m[2];
+              for (let py = 0; py < cv.height; py++) for (let px = 0; px < cv.width; px++) {
+                const ex = px + 0.5 - m[4], ey = py + 0.5 - m[5], ux = (m[3] * ex - m[2] * ey) / det, uy = (-m[1] * ex + m[0] * ey) / det;
+                if (ux < dx || uy < dy || ux >= dx + dw || uy >= dy + dh) continue;
+                const qx = Math.floor(sx + ((ux - dx) * sw) / dw), qy = Math.floor(sy + ((uy - dy) * sh) / dh);
+                if (qx >= 0 && qy >= 0 && qx < sw0 && qy < sh0) cv.put(px, py, src.at(qx, qy));
+              }
+            } };
+        }
+      }
+      const ctxWas = El.prototype.getContext, cibWas = sandbox.createImageBitmap;
+      El.prototype.getContext = function () {
+        if (this.tagName !== 'CANVAS') return null;
+        if (!this._pc) { this._pc = new PC(Number(this.attrs.width), Number(this.attrs.height)); Object.defineProperty(this, 'width', { get: () => this._pc.width, set: (v) => { if (!v) this._pc = new PC(0, 0); }, configurable: true }); Object.defineProperty(this, 'height', { get: () => this._pc.height, set() {}, configurable: true }); ENG.made.push(this); }
+        return this._pc.ctx();
+      };
+      El.prototype.toBlob = function (cb, type) {
+        const c = this._pc, t = type === 'image/webp' && !ENG.webp ? 'image/png' : type, b = Buffer.alloc(8 + c.px.length);
+        b.write('FAKE'); b.writeUInt16BE(c.width, 4); b.writeUInt16BE(c.height, 6); Buffer.from(c.px).copy(b, 8); cb(new Blob([deflateSync(b)], { type: t }));   // compressed, as an encoder is
+      };
+      sandbox.createImageBitmap = createImageBitmap;
+      sandbox.sigeloPhotoEdit = PE;
+      // What came out: the posted picture's pixels (its row y, as B black, W white, G green, . other).
+      const outOf = (body) => { const b = inflateSync(Buffer.from(body.data, 'base64')), w = b.readUInt16BE(4), ht = b.readUInt16BE(6), px = (x, y) => [...b.subarray(8 + (y * w + x) * 4, 8 + (y * w + x) * 4 + 3)];
+        const word = ([r, g, bb]) => (r < 60 && g < 60 && bb < 60 ? 'B' : r > 200 && g > 200 && bb > 200 ? 'W' : g > 200 && r < 60 ? 'G' : '.');
+        return { w, ht, type: body.type, rows: Array.from({ length: ht }, (_, y) => Array.from({ length: w }, (_, x) => word(px(x, y))).join('')) }; };
+      const PIC = { me: null, posts: [], saved: [] };
+      const meWas = { get: routes['GET /api/picture'], post: routes['POST /api/picture'] };
+      routes['POST /api/picture'] = (b) => { PIC.posts.push(b); if (b.of === 'me') { PIC.me = b.remove ? null : b; sandbox.mePic = b.remove ? null : `r${PIC.posts.length}`; } return { of: b.of, picture: b.remove ? null : `r${PIC.posts.length}`, local: b.of !== 'me' && !b.remove }; };
+      routes['GET /api/picture'] = (_, path) => { if (PIC.failOnce) { PIC.failOnce = false; return { __error: { check: 'busy', message: 'try again' } }; } const of = decodeURIComponent(path.split('of=')[1] ?? ''); const p = of === 'me' ? PIC.me : of === bo.did ? { type: 'image/jpeg', data: Buffer.from(jpegOf(1)).toString('base64') } : null;
+        return p ? { of, type: p.type, data: p.data, rev: 'x', local: false } : { __error: { check: 'picture_none', message: 'no picture' }, __status: 404 }; };
+      const made = new Map(), create0 = URL.createObjectURL;
+      URL.createObjectURL = (b) => { const u = create0.call(URL, b); made.set(u, b); return u; };
+      const lab = (l, tag) => root.all().find((e) => e.attrs['aria-label'] === l && (!tag || e.tagName === tag));
+      const meImg = () => root.all().find((e) => e.className === 'card me-card')?.all().find((e) => e.tagName === 'IMG');
+      const chooseRow = () => root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Choose a picture'));
+      const fileIn = () => sheet()?.all().find((e) => e.tagName === 'INPUT' && e.attrs.type === 'file');
+      const say = () => sheet()?.textContent ?? '';
+      // A file chosen on the computer's page (the file input), the sheet's answer awaited.
+      const choosePic = async (bytes, type, name = 'IMG_1.jpg') => {
+        if (!sheet()) { await root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'avbtn')?.click(); await settle(); }
+        if (mview()) { await root.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); }
+        const f = fileIn(); if (!f) return; f.files = [new File([bytes], name, { type })]; fire(f, 'change'); await settle(); await settle(); await poll();
+      };
+      await sandbox.ui.go('me'); await settle(); await poll();
+      // 1. A portrait phone photo (EXIF 6), an engine that turns it: upright, the middle square (top black, bottom white).
+      let n0 = PIC.posts.length;
+      await choosePic(jpegOf(6), 'image/jpeg');
+      const up = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+      ok(up && up.w === 8 && up.rows.slice(0, 4).every((r) => r === 'BBBBBBBB') && up.rows.slice(4).every((r) => r === 'WWWWWWWW') && up.type === 'image/webp' && !sheet(),
+        `picture: a portrait JPEG (EXIF 6) on an engine that turns it: upright, its middle square, WebP, the sheet closed (${JSON.stringify(up)})`);
+      // What Me shows right after: the new picture, at once (no reload), and the next one in its place.
+      const img1 = meImg(), blob1 = img1 && made.get(img1.attrs.src);
+      ok(img1 && blob1 && Buffer.from(await blob1.arrayBuffer()).equals(Buffer.from(PIC.me.data, 'base64')) && lab('Open your picture', 'BUTTON'),
+        `picture: Me shows the new picture right after it is set (its bytes; the button opens it) (${img1?.attrs.src})`);
+      // 2. The same photo on an engine that draws it unturned (its stored 16 × 8): turned here, the same picture.
+      ENG.orients = false; n0 = PIC.posts.length;
+      await choosePic(jpegOf(6), 'image/jpeg');
+      const up2 = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+      ok(up2 && JSON.stringify(up2.rows) === JSON.stringify(up?.rows), `picture: an engine that ignores the EXIF: turned here, upright all the same (${JSON.stringify(up2?.rows)})`);
+      const img2 = meImg(), blob2 = img2 && made.get(img2.attrs.src);
+      ok(img2 && img2.attrs.src !== img1.attrs.src && blob2 && Buffer.from(await blob2.arrayBuffer()).equals(Buffer.from(PIC.me.data, 'base64')),
+        `picture: set again, Me shows the newer one at once, not the older (${img1?.attrs.src} → ${img2?.attrs.src})`);
+      // A state read asked before the save (a poll in flight, answered after it) names the older picture: Me shows the new one all the same.
+      const stateWas = routes['GET /api/state'];
+      let release;
+      routes['GET /api/state'] = () => { const old = snap(); routes['GET /api/state'] = stateWas; return new Promise((r) => { release = () => r(old); }); };
+      const inFlight = intervals.find(([, ms]) => ms === 2000)[0]();
+      await settle();
+      await choosePic(PNG_A, 'image/png', 'logo.png');   // bytes unlike every picture before it
+      release(); await inFlight; await settle(); await settle();
+      const img3 = meImg(), blob3 = img3 && made.get(img3.attrs.src);
+      ok(img3 && blob3 && Buffer.from(await blob3.arrayBuffer()).equals(Buffer.from(PIC.me.data, 'base64')), 'picture: a poll asked before the save, answered after it (the older rev in it): Me shows the new picture, not the older one');
+      await poll();
+      // Its bytes not read once (the page busy a moment): read again a little later, not the initial for good.
+      PIC.failOnce = true;
+      await choosePic(jpegOf(6), 'image/jpeg');
+      await sleep(3200); await poll(); await settle(); await poll();
+      const img4 = meImg(), blob4 = img4 && made.get(img4.attrs.src);
+      ok(img4 && blob4 && Buffer.from(await blob4.arrayBuffer()).equals(Buffer.from(PIC.me.data, 'base64')), 'picture: its bytes not read the first time: read again, Me shows it');
+      // An engine that knows no from-image (an older Chromium): asked again without it.
+      ENG.oldEnum = true; ENG.orients = true; n0 = PIC.posts.length;
+      await choosePic(jpegOf(1), 'image/jpeg');
+      ok(PIC.posts.length === n0 + 1, 'picture: an engine that refuses imageOrientation from-image still reads it');
+      ENG.oldEnum = false;
+      // 3. A PNG with transparency on an engine that encodes no WebP (Safari, WebKitGTK): a JPEG on white, not black.
+      ENG.webp = false; n0 = PIC.posts.length;
+      await choosePic(PNG_A, 'image/png', 'logo.png');
+      const pa = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+      ok(pa && pa.type === 'image/jpeg' && pa.rows[0] === 'WWWWWWWW' && pa.rows[3] === 'WWGGGGWW', `picture: a transparent PNG where WebP is not encoded: a JPEG on white (${JSON.stringify(pa)})`);
+      ENG.webp = true;
+      // 4. HEIC on the computer's page: said by its name, not the engine's words; nothing posted.
+      n0 = PIC.posts.length;
+      await choosePic(HEIC, 'image/heic', 'IMG_2.heic');
+      ok(PIC.posts.length === n0 && say().includes('This page can\'t read HEIC pictures. Choose a JPEG, PNG or WebP one.') && !say().includes('could not be decoded'),
+        `picture: HEIC on the computer's page: "can't read HEIC pictures", nothing posted (${say().slice(0, 200)})`);
+      // A 12 MP, 5 MB photo the engine refuses to decode whole: no engine words either.
+      ENG.max = 8e6; n0 = PIC.posts.length;
+      await choosePic(jpegOf(6, { W: 4000, H: 3000, pad: 5e6 }), 'image/jpeg', 'IMG_3.jpg');
+      ok(PIC.posts.length === n0 && say().includes('Not a picture this page can read.') && !say().includes('could not be decoded'), `picture: a photo the engine cannot decode: said plainly (${say().slice(0, 160)})`);
+      ENG.max = Infinity;
+      // A 12 MP photo it does decode: brought to 256 × 256.
+      n0 = PIC.posts.length;
+      await choosePic(jpegOf(1, { W: 4000, H: 3000, pad: 5e6 }), 'image/jpeg', 'IMG_4.jpg');
+      const big = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+      ok(big && big.w === 256 && big.ht === 256 && Buffer.from(PIC.posts[n0].data, 'base64').length <= 64 * 1024, `picture: a 12 MP, 5 MB photo: 256 × 256 (${big?.w} × ${big?.ht})`);
+      // A hostile 20000 × 20000 JPEG (400 MP by its header): refused before the engine decodes it, said plainly, nothing posted.
+      n0 = PIC.posts.length; ENG.decodes = 0;
+      await choosePic(jpegOf(1, { W: 20000, H: 20000 }), 'image/jpeg', 'IMG_6.jpg');
+      ok(PIC.posts.length === n0 && ENG.decodes === 0 && say().includes('This picture is too large to read here: more than 64 megapixels.'),
+        `picture: a 20000 × 20000 JPEG: refused by its header, never decoded, nothing posted (${ENG.decodes} decodes; ${say().slice(0, 160)})`);
+      // An engine that decodes a picture to 30000 × 30000 (its header said less): refused, no canvas drawn at that size.
+      ENG.report = { w: 30000, h: 30000 }; n0 = PIC.posts.length; const madeWas = ENG.made.length;
+      await choosePic(jpegOf(1), 'image/jpeg', 'IMG_7.jpg');
+      ENG.report = null;
+      ok(PIC.posts.length === n0 && say().includes('more than 64 megapixels') && ENG.made.slice(madeWas).every((c) => c.width * c.height <= 64e6),
+        `picture: decoded to 30000 × 30000: refused, no canvas past 64 megapixels (${JSON.stringify(ENG.made.slice(madeWas).map((c) => [c.width, c.height]))})`);
+      // A square photo (16 × 16) with EXIF 6 on an engine that ignores it: its sides say nothing, the tag does: turned here.
+      for (const turns of [true, false]) {
+        ENG.orients = turns; n0 = PIC.posts.length;
+        await choosePic(jpegOf(6, { W: 16, H: 16 }), 'image/jpeg', 'IMG_8.jpg');
+        const sq = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+        ok(sq && sq.w === 16 && sq.rows.slice(0, 8).every((r) => r === 'B'.repeat(16)) && sq.rows.slice(8).every((r) => r === 'W'.repeat(16)),
+          `picture: a square EXIF 6 JPEG on an engine that ${turns ? 'turns it' : 'ignores the EXIF'}: upright, black on top (${JSON.stringify(sq?.rows)})`);
+      }
+      ENG.orients = true;
+      await lab('Close', 'BUTTON')?.click(); await settle();
+      // 5. The picture full screen: a tap on Me's picture opens the viewer (its bytes), Save to gallery, Change, Close.
+      sandbox.sigeloLocal.saveGallery = async (name, bytes) => { PIC.saved.push([name, bytes]); return { name, where: 'gallery' }; };
+      await lab('Open your picture', 'BUTTON')?.click(); await settle(); await settle();
+      const mvImg = mview()?.all().find((e) => e.tagName === 'IMG'), mvBlob = mvImg && made.get(mvImg.attrs.src);
+      const actsMv = mview()?.all().filter((e) => e.attrs['data-mv-act']).map((e) => e.attrs['data-mv-act']).join();
+      ok(mview() && mvBlob && Buffer.from(await mvBlob.arrayBuffer()).equals(Buffer.from(PIC.me.data, 'base64')) && actsMv === 'open,save' && lab('Close', 'BUTTON'),
+        `picture: Me → a tap on the picture: full screen, its bytes, Change, Save to gallery, Close (${actsMv})`);
+      await mview()?.all().find((e) => e.attrs['data-mv-act'] === 'save')?.click(); await settle();
+      ok(PIC.saved.length === 1 && /\.(webp|jpg)$/.test(PIC.saved[0][0]) && Buffer.from(PIC.saved[0][1]).equals(Buffer.from(PIC.me.data, 'base64')),
+        `picture: Save to gallery saves its bytes (${PIC.saved[0]?.[0]})`);
+      await mview()?.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); await settle();
+      ok(!mview() && sh1() === 'Your picture' && root.all().some((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Remove my picture')), 'picture: the viewer\'s Change opens the picture sheet (Remove my picture there)');
+      // Removal: the initial again, the button adds one.
+      await root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Remove my picture'))?.click(); await settle(); await poll();
+      ok(PIC.posts.at(-1)?.remove === true && !meImg() && lab('Add your picture', 'BUTTON'), 'picture: removed → the initial, Add your picture');
+      // 6. A contact's picture, from their page (chat info): full screen too.
+      bo.picture = 'c1'; bump();
+      await sandbox.ui.go('person', bo.did); await settle(); await poll();
+      const boOpen = lab('Open the picture of bo', 'BUTTON');
+      await boOpen?.click(); await settle(); await settle();
+      const boImg = mview()?.all().find((e) => e.tagName === 'IMG');
+      ok(boOpen && mview() && boImg && made.has(boImg.attrs.src) && mview().all().some((e) => e.attrs['data-mv-act'] === 'save'), 'picture: a contact\'s page → a tap on their picture: full screen, Save to gallery');
+      await lab('Close', 'BUTTON')?.click(); await settle();
+      await sandbox.ui.go('chat-info', bo.did); await settle(); await poll();
+      ok(lab('Open the picture of bo', 'BUTTON'), 'picture: Chat settings: the contact\'s picture opens full screen');
+      delete bo.picture; bump();
+      // 7. The Android app: Choose a picture is the shell's gallery (photos alone), decoded by the phone (HEIC too), the doc let go.
+      const docP = 'e'.repeat(32), ord = [];
+      const trWas = Object.fromEntries(['POST /api/transfers/pick', 'POST /api/transfers/picture', 'POST /api/transfers/discard'].map((k) => [k, routes[k]]));
+      Object.assign(routes, {
+        'POST /api/transfers/pick': (b) => { ord.push(['pick', b]); return { doc: docP, name: 'IMG_5.heic', size: 3e6, mtime: 1, url: 'https://appassets.androidplatform.net/.big/x' }; },
+        'POST /api/transfers/picture': (b) => { ord.push(['picture', b]); return PIC.refuse ? { __error: { check: PIC.refuseCheck ?? 'picture_format', message: PIC.refuse }, __status: 415 } : { type: 'image/jpeg', data: Buffer.from(jpegOf(1)).toString('base64'), w: 16, h: 8, format: 'image/heic' }; },
+        'POST /api/transfers/discard': (b) => { ord.push(['discard', b]); return { discarded: b.docs.length }; } });
+      TS.picture = true;
+      await sandbox.ui.go('set-privacy'); await settle(); await poll();   // the transfer settings read again (picture: true)
+      await sandbox.ui.go('me'); await settle(); await poll();
+      await lab('Add your picture', 'BUTTON')?.click(); await settle();
+      n0 = PIC.posts.length;
+      ok(chooseRow()?.textContent.includes('From your gallery') && !chooseRow()?.textContent.includes('or files'), `picture (Android): Choose a picture, from your gallery (${chooseRow()?.textContent})`);
+      await chooseRow()?.click(); await settle(); await settle(); await poll();
+      const ph = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+      ok(JSON.stringify(ord.map(([k]) => k)) === '["pick","picture","discard"]' && ord[0][1].gallery === true && ord[0][1].stills === true && ord[1][1].doc === docP && JSON.stringify(ord[2][1].docs) === JSON.stringify([docP])
+        && ph && ph.w === 8 && PIC.posts[n0].of === 'me' && !sheet() && meImg(),
+        `picture (Android): the gallery's photos (stills), the phone decodes it (POST /api/transfers/picture {doc}), set, the doc let go; Me shows it (${JSON.stringify(ord)})`);
+      // One the phone reads neither: its type said, the doc let go all the same.
+      PIC.refuse = 'image/x-tiff'; ord.length = 0;
+      await lab('Open your picture', 'BUTTON')?.click(); await settle(); await settle();
+      await mview()?.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); await settle();
+      await chooseRow()?.click(); await settle(); await settle();
+      ok(say().includes('This page can\'t read TIFF pictures.') && ord.map(([k]) => k).join() === 'pick,picture,discard', `picture (Android): refused picture_format → its type said (TIFF), the doc let go (${say().slice(0, 200)})`);
+      // One over the shell's bound (its header past 100 megapixels, or out of memory): said plainly, the doc let go.
+      PIC.refuse = 'more than 100 megapixels'; PIC.refuseCheck = 'picture_large'; ord.length = 0;
+      await chooseRow()?.click(); await settle(); await settle();
+      ok(say().includes('This picture is too large to read here: more than 100 megapixels.') && ord.map(([k]) => k).join() === 'pick,picture,discard', `picture (Android): refused picture_large → too large said, the doc let go (${say().slice(0, 200)})`);
+      delete PIC.refuseCheck;
+      await lab('Close', 'BUTTON')?.click(); await settle();
+      delete PIC.refuse; delete TS.picture;
+      for (const [k, f] of Object.entries(trWas)) { if (f) routes[k] = f; else delete routes[k]; }
+      await sandbox.ui.go('set-privacy'); await settle(); await poll();
+
+      // 8. The crop step (ui-photo.mjs locked to a square): a tall photo, its face (green) at the top, white below. Choose a
+      // picture opens it, the middle square chosen at first, the final circle shown beside the controls; dragged to the top
+      // and Use: the face, not the middle; Skip: the middle square as before; Rotate; Cancel: the picture sheet again; Take a
+      // picture and Change (the full-screen view) open it too; an agent's crop is its rounded square.
+      {
+        const TALL = { width: 40, height: 80, at: (x, y) => (y < 40 ? [0, 255, 0, 255] : [255, 255, 255, 255]) }, CR = { cur: null, opened: 0 };
+        sandbox.sigeloPhotoEdit = { ...PE, editPhoto: (o) => { CR.opened++; return PE.editPhoto({ ...o, css: true, decode: o.decode ?? (async () => ({ img: TALL, bytes: null })), onOpen: (x) => { CR.cur = x; o.onOpen?.(x); } }); } };
+        const getCtx = El.prototype.getContext;
+        El.prototype.getContext = function (...a) { return String(this.className ?? '').split(' ').includes('pe-canvas') ? null : getCtx.apply(this, a); };   // the stage's own drawing is not looked at
+        const edEl = () => body.all().find((e) => e.attrs['data-photo-edit'] !== undefined);
+        const inEd = (l) => edEl()?.all().find((e) => e.tagName === 'BUTTON' && (e.textContent === l || e.attrs['aria-label'] === l));
+        const cvEl = () => edEl()?.all().find((e) => e.attrs['data-pe-canvas'] !== undefined);
+        const prevEl = () => edEl()?.all().find((e) => e.attrs['data-pe-preview'] !== undefined);
+        const ptr = (tp, id, x, y) => { for (const f of cvEl()?.on[tp] ?? []) f({ pointerId: id, offsetX: x, offsetY: y, preventDefault() {} }); };
+        // The editor's view of the whole photo (crop mode): 40 × 80 in 360 × 420 less 16 px a side.
+        const k = Math.min((360 - 32) / 40, (420 - 32) / 80), at = (x, y) => [(360 - 40 * k) / 2 + x * k, (420 - 80 * k) / 2 + y * k];
+        const tapEd = async (l) => { await inEd(l)?.click(); await settle(); await settle(); await poll(); };
+        const big44 = (b) => /\b(pe-b|tb|btn)\b/.test(b?.className ?? '');
+        await sandbox.ui.go('me'); await settle(); await poll();
+        // Choose a picture → the crop: the middle square, the circle's preview, Cancel / Skip / Use, Rotate, Zoom out, Zoom in.
+        let n0 = PIC.posts.length;
+        if (!sheet()) { await root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'avbtn')?.click(); await settle(); }
+        if (mview()) { await root.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); }
+        let f = fileIn(); f.files = [new File([jpegOf(1)], 'IMG_7.jpg', { type: 'image/jpeg' })]; fire(f, 'change'); await settle(); await settle();
+        const c0 = CR.cur?.st.crop;
+        const opened = edEl() && edEl().attrs['data-pe-square'] === 'circle' && edEl().attrs['aria-label'] === 'Crop your picture' && !sheet()
+          && ['Cancel', 'Skip', 'Use', 'Rotate a quarter turn', 'Zoom out', 'Zoom in'].every((l) => big44(inEd(l))) && !inEd('Draw') && !inEd('Free')
+          && c0 && c0.x === 0 && c0.y === 20 && c0.w === 40 && c0.h === 40 && prevEl()?.attrs['data-pe-preview'] === 'circle';
+        const p0 = prevEl()?._pc?.at(36, 36), pTop = prevEl()?._pc?.at(36, 4);
+        ok(opened && p0 && pTop && p0[1] === 255 && p0[0] === 255 && pTop[0] === 0 && pTop[1] === 255,
+          `crop: Choose a picture opens the crop over the sheet (Crop your picture; Cancel, Skip, Use, Rotate, Zoom out, Zoom in, each a 44 px button; no drawing), the middle square chosen, the final circle previewed (half face, half white) (${JSON.stringify([c0, p0, pTop])})`);
+        // A drag (anywhere on the photo: a pan) to the top, then Use: the face, not the middle.
+        const [sx, sy] = at(20, 40);
+        ptr('pointerdown', 1, sx, sy); ptr('pointermove', 1, sx, sy - 30 * k); ptr('pointerup', 1, sx, sy - 30 * k);
+        const c1 = CR.cur.st.crop, p1 = prevEl()?._pc?.at(36, 60);
+        await tapEd('Use');
+        const used = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+        ok(c1.y === 0 && c1.w === 40 && p1?.[0] === 0 && p1?.[1] === 255 && used && used.w === 40 && used.rows.every((r) => /^G+$/.test(r)) && !edEl() && !sheet() && PIC.posts[n0].of === 'me',
+          `crop: dragged to the top (the preview follows), Use: the picture is the face (all green), not the middle; the editor and the sheet closed (${JSON.stringify([c1, used?.rows?.slice(0, 2)])})`);
+        // Skip: the middle square of the photo chosen, as before (the PROBE: left black, right white).
+        n0 = PIC.posts.length;
+        await root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'avbtn')?.click(); await settle();
+        if (mview()) { await root.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); }
+        f = fileIn(); f.files = [new File([jpegOf(1)], 'IMG_7.jpg', { type: 'image/jpeg' })]; fire(f, 'change'); await settle(); await settle();
+        await tapEd('Skip');
+        const sk = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+        ok(sk && sk.w === 8 && sk.rows.every((r) => r === 'BBBBWWWW') && !edEl(), `crop: Skip keeps the middle square (${JSON.stringify(sk?.rows)})`);
+        // Rotate (the orientation came out wrong), then Use: the face turned to the right half.
+        n0 = PIC.posts.length;
+        await root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'avbtn')?.click(); await settle();
+        if (mview()) { await root.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); }
+        f = fileIn(); f.files = [new File([jpegOf(1)], 'IMG_7.jpg', { type: 'image/jpeg' })]; fire(f, 'change'); await settle(); await settle();
+        await inEd('Rotate a quarter turn')?.click(); await settle();
+        const cr = CR.cur.st.crop;
+        await tapEd('Use');
+        const ro = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+        ok(cr.w === 40 && cr.h === 40 && ro && ro.rows.every((r) => r === 'W'.repeat(20) + 'G'.repeat(20)), `crop: Rotate a quarter turn, Use: the square of the turned photo (white left, the face right) (${JSON.stringify([cr, ro?.rows?.[0]])})`);
+        // Zoom in (a pinch's twin), and the arrow keys on the photo: the square smaller, moved.
+        await root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'avbtn')?.click(); await settle();
+        if (mview()) { await root.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); }
+        f = fileIn(); f.files = [new File([jpegOf(1)], 'IMG_7.jpg', { type: 'image/jpeg' })]; fire(f, 'change'); await settle(); await settle();
+        await inEd('Zoom in')?.click(); await settle();
+        const zi = { ...CR.cur.st.crop };
+        for (const g of edEl()?.on.keydown ?? []) g({ key: 'ArrowUp', target: cvEl(), preventDefault() {} });
+        const ku = CR.cur.st.crop, pinchA = [at(10, 30), at(30, 50)];
+        ptr('pointerdown', 2, ...pinchA[0]); ptr('pointerdown', 3, ...pinchA[1]); ptr('pointermove', 3, ...at(24, 44)); ptr('pointerup', 3, ...at(24, 44)); ptr('pointerup', 2, ...pinchA[0]);
+        const pz = CR.cur.st.crop;
+        ok(Math.abs(zi.w - 32) < 0.01 && zi.w === zi.h && ku.y < zi.y && ku.w === zi.w && pz.w > ku.w && Math.abs(pz.w - pz.h) < 1e-9 && cvEl()?.attrs.tabindex === '0',
+          `crop: Zoom in makes the square smaller, the arrow keys move it (the photo takes the focus), fingers together widen it, square all the way (${JSON.stringify([zi, ku, pz])})`);
+        // Cancel: nothing set, the picture sheet again (its choices).
+        n0 = PIC.posts.length;
+        await tapEd('Cancel');
+        ok(PIC.posts.length === n0 && !edEl() && sh1() === 'Your picture' && chooseRow(), `crop: Cancel sets nothing and brings the picture sheet back (${sh1()})`);
+        // Back (Android's) while the crop is up: the crop closes, nothing set.
+        f = fileIn(); f.files = [new File([jpegOf(1)], 'IMG_7.jpg', { type: 'image/jpeg' })]; fire(f, 'change'); await settle(); await settle();
+        const upB = !!edEl(); backOf(sandbox); await settle(); await settle();
+        ok(upB && !edEl() && PIC.posts.length === n0 && sh1() === 'Your picture', `crop: Back closes the crop as Cancel does: nothing set, the picture sheet again (${sh1()})`);
+        if (sheet()) { await lab('Close', 'BUTTON')?.click(); await settle(); }
+        // Take a picture (the camera): its frame in the crop.
+        const SHOT = { tracks: 0 };
+        sandbox.navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [{ stop() { SHOT.tracks++; } }] }) };
+        n0 = PIC.posts.length;
+        await root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'avbtn')?.click(); await settle();
+        if (mview()) { await root.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); }
+        await root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Take a picture'))?.click(); await settle();
+        const vid = sheet()?.all().find((e) => e.tagName === 'VIDEO');
+        if (vid) Object.assign(vid, { videoWidth: 30, videoHeight: 20, width: 30, height: 20, at: (x) => (x < 15 ? [0, 0, 0, 255] : [255, 255, 255, 255]) });
+        const taking = sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Take it')?.click(); await settle(); await settle();
+        const camEd = edEl()?.attrs['data-pe-square'] === 'circle' && CR.cur.st.base.width === 30 && SHOT.tracks >= 1;
+        await tapEd('Skip'); await taking; await settle();
+        const cam = PIC.posts[n0] ? outOf(PIC.posts[n0]) : null;
+        ok(vid && camEd && cam && cam.w === 20 && cam.rows.every((r) => r === 'B'.repeat(10) + 'W'.repeat(10)), `crop: Take a picture → Take it: the frame in the crop (the camera stopped); Skip: its middle square (${JSON.stringify([camEd, cam?.w, cam?.rows?.[0]])})`);
+        delete sandbox.navigator.mediaDevices;
+        // Change in the full-screen view: the crop again.
+        await lab('Open your picture', 'BUTTON')?.click(); await settle(); await settle();
+        await mview()?.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); await settle();
+        f = fileIn(); f.files = [new File([jpegOf(1)], 'IMG_7.jpg', { type: 'image/jpeg' })]; fire(f, 'change'); await settle(); await settle();
+        const viaChange = !!edEl() && edEl().attrs['data-pe-square'] === 'circle';
+        await tapEd('Cancel'); if (sheet()) { await lab('Close', 'BUTTON')?.click(); await settle(); }
+        ok(viaChange, 'crop: the full-screen view\'s Change → Choose a picture opens the crop too');
+        // The Android app: the shell's decoded picture (≤ 1024 px) is what the crop opens.
+        const trWas2 = Object.fromEntries(['POST /api/transfers/pick', 'POST /api/transfers/picture', 'POST /api/transfers/discard'].map((x) => [x, routes[x]]));
+        Object.assign(routes, { 'POST /api/transfers/pick': () => ({ doc: 'f'.repeat(32), name: 'IMG_8.heic', size: 3e6, mtime: 1, url: 'https://appassets.androidplatform.net/.big/y' }),
+          'POST /api/transfers/picture': () => ({ type: 'image/jpeg', data: Buffer.from(jpegOf(1)).toString('base64'), w: 16, h: 8 }), 'POST /api/transfers/discard': (b) => ({ discarded: b.docs.length }) });
+        TS.picture = true;
+        await sandbox.ui.go('set-privacy'); await settle(); await poll();
+        await sandbox.ui.go('me'); await settle(); await poll();
+        const before = CR.opened;
+        await root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'avbtn')?.click(); await settle();
+        if (mview()) { await root.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); }
+        const choosing = chooseRow()?.click(); await settle(); await settle(); await settle();
+        const andr = !!edEl() && CR.opened === before + 1;
+        await tapEd('Cancel'); await choosing; await settle(); if (sheet()) { await lab('Close', 'BUTTON')?.click(); await settle(); }
+        ok(andr, 'crop (Android): the gallery\'s picture, decoded by the phone, opens in the crop');
+        delete TS.picture;
+        for (const [x, g] of Object.entries(trWas2)) { if (g) routes[x] = g; else delete routes[x]; }
+        await sandbox.ui.go('set-privacy'); await settle(); await poll();
+        // An agent's picture: its rounded square.
+        const ag = G_.mine.find((c) => c.ours && c.did);
+        if (ag) {
+          await sandbox.ui.go('chat-info', ag.did); await settle(); await poll();
+          await root.all().find((e) => e.tagName === 'BUTTON' && e.className === 'avbtn')?.click(); await settle();
+          f = fileIn(); if (f) { f.files = [new File([jpegOf(1)], 'IMG_7.jpg', { type: 'image/jpeg' })]; fire(f, 'change'); await settle(); await settle(); }
+        }
+        ok(!ag || (edEl()?.attrs['data-pe-square'] === 'square' && prevEl()?.attrs['data-pe-preview'] === 'square'), `crop: an agent's picture is cropped to its rounded square (${edEl()?.attrs['data-pe-square']})`);
+        if (edEl()) await tapEd('Cancel');
+        if (sheet()) { await lab('Close', 'BUTTON')?.click(); await settle(); }
+        El.prototype.getContext = getCtx;
+        sandbox.sigeloPhotoEdit = PE;
+        await sandbox.ui.go('me'); await settle(); await poll();
+      }
+      routes['GET /api/picture'] = meWas.get; routes['POST /api/picture'] = meWas.post; sandbox.mePic = null;
+      URL.createObjectURL = create0; El.prototype.getContext = ctxWas; delete El.prototype.toBlob; delete sandbox.sigeloLocal.saveGallery; delete sandbox.sigeloPhotoEdit;
+      if (cibWas === undefined) delete sandbox.createImageBitmap; else sandbox.createImageBitmap = cibWas;
+      for (const c of ENG.made) delete c._pc;
+      await sandbox.ui.go('chat', bo.did); await settle(); await poll();
+    }
     // The camera refused once: the next tap asks again (a line says so); refused for good: the tap opens the settings page.
     routes['POST /api/transfers/photo'] = () => ({ __error: { check: 'camera_permission', message: 'the camera is not allowed for Sigelo: tap Camera again to allow it' } });
     await choose('Camera');
@@ -5251,14 +5907,15 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         `theirs: five as one album, four tiles, "+1" on the 4th, one time, the 5th's caption; two from an older app (no id): two bubbles of their own (${JSON.stringify([tiles(theirs).length, plus?.textContent])})`);
       // A tap: the viewer at that item; Next, Previous; its caption.
       await tiles(mine)[1].all().find((e) => e.tagName === 'BUTTON')?.click(); await settle();
-      const at = () => sheet()?.all().find((e) => e.attrs['data-album-at'] !== undefined)?.textContent;
-      const inSh = (x) => sheet()?.textContent.includes(x) === true;
-      const v1 = sheet() && sh1() === 'Album, 3 items' && at() === '2 of 3' && inSh('the lake') && sheet().all().some((e) => e.tagName === 'IMG' && e.attrs.alt === 'Photo 2 of 3');
-      await sheet()?.all().find((e) => e.attrs['aria-label'] === 'Next')?.click(); await settle();
-      const v2 = at() === '3 of 3' && inSh('clip62.mp4') && sheet().all().find((e) => e.attrs['aria-label'] === 'Next')?.disabled === true;
-      await sheet()?.all().find((e) => e.attrs['aria-label'] === 'Previous')?.click(); await settle();
-      const v3 = at() === '2 of 3';
-      ok(v1 && v2 && v3 && sheet().all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Reply'), `a tap on the 2nd: the viewer at "2 of 3" (its caption), Next to the video (3 of 3, Next off), Previous back; Reply there (${JSON.stringify([v1, v2, v3, at()])})`);
+      // The media viewer steps through the chat's media in order: this chat's are the album's three, then theirs (seven).
+      const at = () => mview()?.all().find((e) => e.attrs['data-mv-at'] !== undefined)?.textContent;
+      const inSh = (x) => mview()?.textContent.includes(x) === true;
+      const v1 = mview() && at() === '2 of 10' && inSh('the lake') && mview().all().some((e) => e.tagName === 'IMG' && e.attrs.alt === 'the lake');
+      await mview()?.all().find((e) => e.attrs['aria-label'] === 'Next')?.click(); await settle();
+      const v2 = at() === '3 of 10' && inSh('clip62.mp4');
+      await mview()?.all().find((e) => e.attrs['aria-label'] === 'Previous')?.click(); await settle();
+      const v3 = at() === '2 of 10';
+      ok(v1 && v2 && v3 && mview().all().some((e) => e.tagName === 'BUTTON' && e.textContent === 'Reply'), `a tap on the 2nd: the viewer at "2 of 10" (its caption), Next to the video (3 of 10), Previous back; Reply there (${JSON.stringify([v1, v2, v3, at()])})`);
       await aria('Close', 'BUTTON')?.click(); await settle();
       // A long press: selection mode, the album's three ticked.
       fire(mine, 'contextmenu'); await settle();
@@ -5266,6 +5923,134 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(picked.join() === '60,61,62' && has('3 selected'), `a long press on the album: selection mode, its three items ticked (${picked})`);
       await aria('Leave selection', 'BUTTON')?.click(); await settle();
       MSGS[bo.did] = msgsWas; sandbox.seq += 1; await poll();
+    }
+    // The media viewer (UI-API.md "The media viewer"): every picture, GIF and video of a chat full screen, in the chat's order,
+    // from the bubble's tap, the hold sheet's Open and an album's tile; named for a screen reader; arrows, Escape, Back and a
+    // swipe down; Previous and Next by a swipe; zoom by two fingers, a double tap and + - 0, bounded, reset at each step; the
+    // chat's swipes off under it; reduced motion: nothing follows the finger, a GIF still. Reachability: one check per way in.
+    {
+      const msgsWas = MSGS[bo.did], dataWas = routes['GET /api/files/data'], t0 = now() - 120, base = { iat: t0, status: null, code: null, detail: null, link: null }, reads = [];
+      const fin = (n, name, size) => ({ ...base, n, dir: 'in', at: t0 + n, text: `file ${name} (${size} bytes), saved at /files/bo/${name}`, label: 'sigelo-file/0', file: { name, size, sha256: `${n}`.padStart(2, '0').repeat(32), via: 'relay', transfer: null } });
+      MSGS[bo.did] = [{ ...base, n: 90, dir: 'in', at: t0 + 90, text: 'Photo', label: 'sigelo-photo/0', photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: '90'.repeat(32), size: 3000, name: 'IMG_90.jpg', caption: 'at the harbour' } },
+        fin(91, 'party.gif.mp4', 8), fin(92, 'film.mp4', 6), fin(93, 'sticker.png', 4), { ...base, n: 94, dir: 'in', at: t0 + 94, text: 'nice', label: '' }];
+      const NAMES = { 91: 'party.gif.mp4', 92: 'film.mp4', 93: 'sticker.png' };
+      routes['GET /api/files/data'] = (_, path) => { reads.push(path.split('?')[1]); const n = Number(/n=(\d+)/.exec(path)?.[1]); return { name: NAMES[n] ?? 'IMG_90.jpg', size: 4, data: Buffer.from([1, 2, 3, 4]).toString('base64') }; };
+      root.querySelector = (q) => { const n = /data-mv-n="(\d+)"/.exec(q)?.[1]; return n ? root.all().find((e) => e.attrs['data-mv-n'] === n) ?? null : null; };
+      try {
+        await sandbox.ui.go('chat', bo.did); await settle(); await poll(); await poll(); await settle();
+        const bub = (n) => root.all().find((e) => e.attrs['data-n'] === String(n) && /\bmsg\b/.test(e.className));
+        const opener = (n) => root.all().find((e) => e.attrs['data-mv-n'] === String(n));
+        const dlg = () => mview()?.all().find((e) => e.attrs.role === 'dialog');
+        const at = () => mview()?.all().find((e) => e.attrs['data-mv-at'] !== undefined)?.textContent;
+        const stage = () => mview()?.all().find((e) => e.attrs['data-mv-stage'] !== undefined);
+        const shownEl = () => stage()?.all().find((e) => e.className.startsWith('mv-media'));
+        const act_ = (k) => mview()?.all().find((e) => e.attrs['data-mv-act'] === k);
+        const call = (el, type, o = {}) => { for (const f of el?.on[type] ?? []) f({ target: el, button: 0, pointerType: 'touch', preventDefault() {}, stopPropagation() {}, type, ...o }); };
+        const hhmmOf = (n) => new Date((t0 + n) * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+        const named = (x) => dlg()?.attrs['aria-label'] === x && dlg()?.attrs['aria-modal'] === 'true';
+        const close = async () => { await aria('Close', 'BUTTON')?.click(); await settle(); await settle(); };
+        const R = [];
+        const row_ = (kind, way, okv, what) => { R.push([kind, way, okv]); ok(okv, `media viewer, reachability: ${kind} by ${way}: ${what}`); };
+        // A photo: its bubble's tap.
+        focus.el = opener(90); await opener(90)?.click(); await settle(); await settle();
+        row_('photo', 'the bubble\'s tap', mview() && named(`Photo from ${bo.name}, ${hhmmOf(90)}`) && at() === '1 of 4' && shownEl()?.tagName === 'IMG' && shownEl().attrs.alt === 'at the harbour' && mview().textContent.includes('at the harbour'),
+          `the dialog named "Photo from ${bo.name}, …", "1 of 4", the preview full screen, its caption (${JSON.stringify([dlg()?.attrs['aria-label'], at()])})`);
+        ok(root.all().find((e) => e.attrs['data-screen'] === 'chat')?.attrs.inert === '' && act_('reply') && act_('reply').textContent === 'Reply' && mview().all().find((e) => e.attrs['aria-label'] === 'Previous')?.attrs['aria-disabled'] === 'true'
+          && mview().all().find((e) => e.attrs['aria-label'] === 'Next')?.attrs['aria-keyshortcuts'] === 'ArrowRight',
+          'media viewer: the chat under it out of reach (inert); Reply; Previous said unavailable at the first (focusable still), Next named with its key (ArrowRight)');
+        // The chat's swipes stay off: a swipe right (Back's) on the page leaves the viewer and the chat as they were.
+        call(root, 'pointerdown', { pointerId: 7, clientX: 60, clientY: 300, isPrimary: true }); call(root, 'pointermove', { pointerId: 7, clientX: 260, clientY: 305 }); call(root, 'pointerup', { pointerId: 7, clientX: 260, clientY: 305 }); await settle();
+        ok(mview() && sandbox.ui.stack().at(-1)?.view === 'chat' && !root.all().some((e) => e.className?.startsWith?.('swipeback')), 'media viewer: the chat\'s swipe to go back is off while it is up');
+        // Next (a key, then a swipe): the GIF, the video, the picture file; each named for its kind.
+        call(mview().all().find((e) => e.attrs['data-media-view'] !== undefined), 'keydown', { key: 'ArrowRight' }); await settle(); await settle();
+        const gif = shownEl();
+        ok(at() === '2 of 4' && named(`GIF from ${bo.name}, ${hhmmOf(91)}`) && gif?.tagName === 'VIDEO' && gif.muted === true && gif.attrs.loop === '' && gif.attrs['aria-label'] === 'GIF: party' && gif.attrs.src?.startsWith('blob:') && gif.attrs.controls === undefined && (act_('play') || act_('pause')),
+          `media viewer: ArrowRight → the GIF, a silent loop from its bytes (blob:), Pause or Play beside the actions (${JSON.stringify([at(), dlg()?.attrs['aria-label'], gif?.attrs])})`);
+        // Zoom: a double tap 2.5×, bounded by the screen; another back; two fingers up to 4× at most; + and 0.
+        const tapAt = (x, y, id) => { call(stage(), 'pointerdown', { pointerId: id, clientX: x, clientY: y }); call(stage(), 'pointerup', { pointerId: id, clientX: x, clientY: y }); };
+        tapAt(200, 400, 1); tapAt(200, 400, 2);
+        const z1 = shownEl()?.style.transform;
+        call(stage(), 'pointerdown', { pointerId: 3, clientX: 200, clientY: 400 }); call(stage(), 'pointermove', { pointerId: 3, clientX: 900, clientY: 400 }); call(stage(), 'pointerup', { pointerId: 3, clientX: 900, clientY: 400 });
+        const z2 = shownEl()?.style.transform;   // moved right by 700: held at its bound, (2.5 × 400 − 400) / 2 = 300
+        tapAt(200, 400, 4); tapAt(200, 400, 5);
+        const z3 = shownEl()?.style.transform;
+        call(stage(), 'pointerdown', { pointerId: 6, clientX: 150, clientY: 400 }); call(stage(), 'pointerdown', { pointerId: 8, clientX: 250, clientY: 400 });
+        call(stage(), 'pointermove', { pointerId: 6, clientX: 0, clientY: 400 }); call(stage(), 'pointermove', { pointerId: 8, clientX: 400, clientY: 400 });
+        const z4 = shownEl()?.style.transform;
+        call(stage(), 'pointermove', { pointerId: 6, clientX: -2000, clientY: 400 }); call(stage(), 'pointermove', { pointerId: 8, clientX: 2400, clientY: 400 });
+        const z5 = shownEl()?.style.transform;
+        call(stage(), 'pointerup', { pointerId: 6, clientX: -2000, clientY: 400 }); call(stage(), 'pointerup', { pointerId: 8, clientX: 2400, clientY: 400 });
+        call(mview().all().find((e) => e.attrs['data-media-view'] !== undefined), 'keydown', { key: '0' });
+        const z6 = shownEl()?.style.transform;
+        ok(z1 === 'translate(0px, 0px) scale(2.500)' && z2 === 'translate(300px, 0px) scale(2.500)' && z3 === '' && z4 === 'translate(0px, 0px) scale(4.000)' && z5 === z4 && z6 === '' && stage().attrs['data-zoomed'] === undefined,
+          `media viewer zoom: a double tap 2.5× on the picture (its transform), a drag held within its bounds, a double tap back, two fingers to 4× at most, 0 back to its size (${JSON.stringify([z1, z2, z3, z4, z5, z6])})`);
+        call(mview().all().find((e) => e.attrs['data-media-view'] !== undefined), 'keydown', { key: '+' });
+        const z7 = shownEl()?.style.transform;
+        call(stage(), 'pointerdown', { pointerId: 9, clientX: 300, clientY: 400 }); call(stage(), 'pointermove', { pointerId: 9, clientX: 150, clientY: 405 }); call(stage(), 'pointerup', { pointerId: 9, clientX: 150, clientY: 405 }); await settle();
+        const stayed = at() === '2 of 4';   // zoomed: a finger moves the picture, it does not step
+        await mview().all().find((e) => e.attrs['aria-label'] === 'Next')?.click(); await settle(); await settle();
+        const vid = shownEl();
+        ok(/scale\(1\.500\)/.test(z7 ?? '') && stayed && at() === '3 of 4' && named(`Video from ${bo.name}, ${hhmmOf(92)}`) && vid?.tagName === 'VIDEO' && vid.attrs.controls === '' && vid.attrs.playsinline === '' && vid.attrs.src?.startsWith('blob:') && vid.attrs.autoplay === undefined
+          && act_('open')?.textContent === 'Open in the player' && gif.paused !== false,
+          `media viewer: + zooms; zoomed, a drag moves the picture (no step); Next → the video with the system's controls (never by itself), Open in the player; the GIF left paused (${JSON.stringify([z7, at(), vid?.attrs])})`);
+        // A swipe left: the next one, the picture file; its zoom starts at its size.
+        call(stage(), 'pointerdown', { pointerId: 10, clientX: 300, clientY: 300 }); call(stage(), 'pointermove', { pointerId: 10, clientX: 120, clientY: 310 });
+        const followed = shownEl()?.style.transform;
+        call(stage(), 'pointerup', { pointerId: 10, clientX: 120, clientY: 310 }); await settle(); await settle();
+        ok(followed === 'translate(-180px, 0px)' && at() === '4 of 4' && named(`Picture from ${bo.name}, ${hhmmOf(93)}`) && shownEl()?.tagName === 'IMG' && shownEl().attrs.src?.startsWith('blob:') && !shownEl().style.transform
+          && mview().all().find((e) => e.attrs['aria-label'] === 'Next')?.attrs['aria-disabled'] === 'true' && reads.includes('n=93'),
+          `media viewer: a swipe left follows the finger, then the next (the picture file, from its bytes), at its size; Next unavailable at the last (${JSON.stringify([followed, at()])})`);
+        // A swipe down closes it; the focus back on the bubble of the item it showed.
+        call(stage(), 'pointerdown', { pointerId: 11, clientX: 200, clientY: 200 }); call(stage(), 'pointermove', { pointerId: 11, clientX: 205, clientY: 420 }); call(stage(), 'pointerup', { pointerId: 11, clientX: 205, clientY: 420 });
+        await settle(); await settle(); await settle();
+        ok(!mview() && focus.el === opener(93) && sandbox.ui.stack().at(-1)?.view === 'chat', `media viewer: a swipe down closes it, the focus back on the bubble of the last item shown (${focus.el?.attrs?.['data-mv-n']})`);
+        // A GIF: its bubble's tap; Escape closes it.
+        await bub(91)?.all().find((e) => e.attrs['data-gif-loop'] !== undefined)?.click(); await settle(); await settle();
+        row_('GIF', 'the bubble\'s tap', mview() && at() === '2 of 4' && shownEl()?.tagName === 'VIDEO' && opener(91)?.attrs['aria-label'] === 'Open GIF: party', `the viewer at the GIF (${at()})`);
+        for (const f of mview()?.on.keydown ?? []) f({ key: 'Escape', target: mview(), preventDefault() {} });
+        await settle(); await settle();
+        ok(!mview(), 'media viewer: Escape closes it');
+        // A video: its bubble's tap (its name); Back closes it. The player stays reachable: the viewer's Open in the player.
+        await opener(92)?.click(); await settle(); await settle();
+        row_('video', 'the bubble\'s tap', mview() && at() === '3 of 4' && shownEl()?.attrs.controls === '' && opener(92)?.attrs['aria-label'] === 'View film.mp4', `the viewer at the video (${at()})`);
+        ok(backOf(sandbox) === 'page', 'media viewer: the system Back is the page\'s'); await settle(); await settle();
+        ok(!mview() && sandbox.ui.stack().at(-1)?.view === 'chat', 'media viewer: Back closes it, the chat stays');
+        // A picture file (a sticker): its bubble's tap (its thumbnail).
+        await bub(93)?.all().find((e) => e.className === 'ph')?.click(); await settle(); await settle();
+        row_('picture file', 'the bubble\'s tap', mview() && at() === '4 of 4' && shownEl()?.tagName === 'IMG', `the viewer at the picture (${at()})`);
+        await close();
+        // The hold sheet's Open, for each kind.
+        for (const [n, kind, pos] of [[90, 'photo', '1 of 4'], [91, 'GIF', '2 of 4'], [92, 'video', '3 of 4'], [93, 'picture file', '4 of 4']]) {
+          fire(bub(n), 'contextmenu'); await settle();
+          const o = sheet()?.all().find((e) => e.attrs['data-mv-open'] === String(n));
+          const rows = sheet()?.all().filter((e) => e.tagName === 'BUTTON' && /\brow\b/.test(e.className)) ?? [];
+          await o?.click(); await settle(); await settle(); await settle();
+          row_(kind, 'the hold sheet\'s Open', o && rows[0]?.textContent === 'Reply' && rows[1] === o && mview() && at() === pos, `Open after Reply in the sheet, the viewer at it (${at()})`);
+          await close();
+        }
+        // Reduced motion: a GIF still (its Play), a swipe does not follow the finger.
+        sandbox.matchMedia = (q) => ({ matches: /reduce/.test(q) });
+        await opener(91)?.click(); await settle(); await settle();
+        const still = shownEl()?.attrs.autoplay === undefined && act_('play')?.textContent === 'Play';
+        call(stage(), 'pointerdown', { pointerId: 12, clientX: 300, clientY: 300 }); call(stage(), 'pointermove', { pointerId: 12, clientX: 150, clientY: 300 });
+        const noFollow = !shownEl()?.style.transform;
+        call(stage(), 'pointerup', { pointerId: 12, clientX: 150, clientY: 300 }); await settle(); await settle();
+        ok(still && noFollow && at() === '3 of 4', `media viewer, reduced motion: a GIF still until Play, a swipe steps without following the finger (${JSON.stringify([still, noFollow, at()])})`);
+        delete sandbox.matchMedia;
+        await close();
+        // Its look: touch targets of 44 px and more, the status bar's inset kept clear, the chrome on a scrim, no slide under reduced motion.
+        const css = readFileSync(join(REPO, 'apps', 'agent', 'ui.css'), 'utf8'), rule = (sel) => new RegExp(`(^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`).exec(css)?.[2] ?? '';
+        const px = (r, k) => Number(new RegExp(`${k}: (\\d+)px`).exec(r)?.[1] ?? 0);
+        ok(px(rule('.mvb'), 'min-height') >= 44 && px(rule('.mvb'), 'min-width') >= 44 && px(rule('.mview .phead .ib, .mview .mv-nav'), 'min-height') >= 48 && /safe-area-inset-top/.test(rule('.mv-top')) && /safe-area-inset-top/.test(rule('.mview .phead'))
+          && /safe-area-inset-bottom/.test(rule('.mv-foot')) && /gradient/.test(rule('.mv-top')) && /gradient/.test(rule('.mv-foot')) && /touch-action: none/.test(rule('.mv-stage')) && /prefers-reduced-motion: no-preference\) \{ \.mv-media \{ transition/.test(css),
+          'media viewer CSS: actions 44 px and more, Close and Previous/Next 48 px, the safe-area insets top and bottom, scrims under the chrome, the page\'s pinch off on the picture, a transition only without reduced motion');
+        ok(R.length === 8 && R.every(([, , v]) => v), `media viewer: every way in per kind reached (${R.map(([k, w, v]) => `${k}/${w}:${v ? 'ok' : 'FAIL'}`).join('; ')})`);
+      } finally {
+        delete root.querySelector; delete sandbox.matchMedia;
+        if (mview()) await aria('Close', 'BUTTON')?.click();
+        MSGS[bo.did] = msgsWas; if (dataWas) routes['GET /api/files/data'] = dataWas; else delete routes['GET /api/files/data'];
+        sandbox.seq += 1; await poll(); await settle();
+      }
     }
     // A chat with one of my agents running on another computer (worker placed remote), and a phone controlling a computer's page
     // (a remote profile): the clip always has Files; it sends (the phone: the picker, then a transfer; the computer: the Files
@@ -5389,7 +6174,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(h2r && th2 && q2 === `Reply to ${bo.name}Photo` && h3r && q3 === `Reply to ${bo.name}the plan`, `a photo without a caption: its thumbnail and "Photo"; a file with one: its caption (${JSON.stringify([q2, q3])})`);
       // In an album: the viewer's Reply, the bar with that item's thumbnail and caption.
       await root.all().find((e) => e.attrs['data-album-item'] === '84')?.all().find((e) => e.tagName === 'BUTTON')?.click(); await settle();
-      await sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Reply')?.click(); await settle(); await settle();
+      await mview()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Reply')?.click(); await settle(); await settle();
       const [th4, q4] = barSays();
       await aria('Drop the reply', 'BUTTON')?.click(); await settle();
       ok(th4 && q4 === `Reply to ${bo.name}second of two`, `in an album: the viewer's Reply, the bar with that item's thumbnail and caption (${q4})`);
@@ -5513,6 +6298,93 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       if (sendTWas) routes['POST /api/send'] = sendTWas; else delete routes['POST /api/send'];
       routes['POST /api/transfers/send'] = sendWas; routes['POST /api/transfers/pick'] = pickWas;
     }
+    // Reply to media in a contact's chat (the operator: "reply to files or pictures still doesn't work, neither here nor in the
+    // group"): a photo, a voice message, a file, a GIF and a picture file each take the swipe to the left as a text does (they had
+    // none: only the hold's sheet), the bar says what it is (Photo, Voice message, the name, GIF) with the thumbnail of what shows
+    // one; Send carries its n; a reply to each drawn on the other side quotes it so (GIF, not Video), the GIF's and the picture's
+    // thumbnail from the bytes the chat holds. And the hold (the operator's screenshot: the sheet came up with the system's
+    // selection over it): from the touch until the finger lifts, the message and the sheet are not selectable, the selection and the
+    // context menu that gesture starts refused, what it selected let go; a mouse is never armed; Select text still selects.
+    {
+      const msgsWas = MSGS[bo.did], sendWas = routes['POST /api/send'], dataWas = routes['GET /api/files/data'], SENT = [], base = { at: now(), iat: now(), status: null, code: null, detail: null, link: null };
+      routes['POST /api/send'] = (b) => { SENT.push(b); return { n: 97, at: now(), kind: 'out', did: b.to, id: 'y', text: b.text, status: 'sent' }; };
+      const NAMES = { 63: 'dance-4-4.gif.mp4', 64: 'sticker.png' };
+      routes['GET /api/files/data'] = (_, path) => { const n = Number(/n=(\d+)/.exec(path)?.[1]); return { name: NAMES[n] ?? 'x.bin', size: 4, data: Buffer.from([1, 2, 3, 4]).toString('base64') }; };
+      const fileIn = (n, name, sha) => ({ ...base, n, dir: 'in', text: `file ${name} (4 bytes), saved at /files/bo/${name}`, label: 'sigelo-file/0', file: { name, size: 4, sha256: sha.repeat(32), via: 'relay', transfer: null } });
+      MSGS[bo.did] = [{ ...base, n: 60, dir: 'in', text: 'Photo', label: 'sigelo-photo/0', photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: 'e1'.repeat(32), size: 3000, name: 'IMG_60.jpg' } },
+        { ...base, n: 61, dir: 'in', text: 'Voice message', label: 'sigelo-voice/0', voice: { name: 'voice-6.webm', size: 5, type: 'audio/webm', sha256: 'e2'.repeat(32), duration_s: 3 } },
+        fileIn(62, 'agenda.pdf', 'e3'), fileIn(63, 'dance-4-4.gif.mp4', 'e4'), fileIn(64, 'sticker.png', 'e5')];
+      sandbox.seq += 1; await poll(); await poll(); await settle(); await poll();
+      const qbar = () => root.all().find((e) => e.className === 'quotebar');
+      const bubN = (n) => root.all().find((e) => e.attrs['data-n'] === String(n) && /\bmsg\b/.test(e.className));
+      const swipeOn = async (el) => {
+        Object.assign(el, { setPointerCapture() {}, releasePointerCapture() {} });
+        const ev = (t, x) => { for (const f of el.on[t] ?? []) f({ target: el, currentTarget: el, pointerId: 9, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: 300 }); };
+        ev('pointerdown', 300); ev('pointermove', 270); ev('pointermove', 225); ev('pointercancel', 225);
+        await settle();
+        const q = qbar()?.hidden === false ? qbar().all().find((e) => e.className === 'quote')?.textContent : null, th = qbar()?.kids.find((k) => k.className === 'qthumb');
+        return [q, th?.tagName ?? null, Boolean(th?.attrs.src)];
+      };
+      const got = {};
+      for (const [k, n] of [['photo', 60], ['voice', 61], ['file', 62], ['picture', 64], ['gif', 63]]) { got[k] = await swipeOn(bubN(n)); if (k !== 'gif') { await aria('Drop the reply', 'BUTTON')?.click(); await settle(); } }
+      ok(JSON.stringify(got) === JSON.stringify({ photo: ['Reply to boPhoto', 'IMG', true], voice: ['Reply to boVoice message', null, false], file: ['Reply to boagenda.pdf', null, false], picture: ['Reply to bosticker.png', 'IMG', true], gif: ['Reply to boGIF', 'VIDEO', true] }),
+        `swipe left on a photo, a voice message, a file, a GIF, a picture file: each quoted in the bar (Photo / Voice message / its name / GIF), the photo's, the GIF's and the picture's thumbnail (${JSON.stringify(got)})`);
+      await typeIn(aria('Message', 'TEXTAREA'), 'Ha, that one');
+      await aria('Send', 'BUTTON')?.click(); await settle(); await poll();
+      ok(SENT.at(-1)?.re === 63 && SENT.at(-1)?.text === 'Ha, that one' && qbar()?.hidden === true, `a reply to the GIF: Send carries its n (${JSON.stringify(SENT.at(-1))})`);
+      // The other side's replies to each: quoted with what it is, and the thumbnail of what this chat holds.
+      const reTo = (n, kind, name) => ({ n, dir: 'in', text: 'x', media: { kind, name } });
+      MSGS[bo.did] = [...MSGS[bo.did], { ...base, n: 65, dir: 'out', status: 'sent', text: 'r1', label: 're/0123456789abcd01/r', re: reTo(61, 'voice', 'voice-6.webm') },
+        { ...base, n: 66, dir: 'out', status: 'sent', text: 'r2', label: 're/0123456789abcd02/r', re: reTo(62, 'file', 'agenda.pdf') },
+        { ...base, n: 67, dir: 'out', status: 'sent', text: 'r3', label: 're/0123456789abcd03/r', re: reTo(63, 'file', 'dance-4-4.gif.mp4') },
+        { ...base, n: 68, dir: 'out', status: 'sent', text: 'r4', label: 're/0123456789abcd04/r', re: reTo(64, 'file', 'sticker.png') }];
+      sandbox.seq += 1; await poll(); await poll(); await settle();
+      const qIn = (n) => { const q = bubN(n)?.all().find((e) => e.tagName === 'BUTTON' && /\bquote\b/.test(e.className)), th = q?.all().find((e) => e.attrs['data-quote-thumb'] !== undefined); return [q?.textContent ?? null, th?.tagName ?? null]; };
+      const shown = [65, 66, 67, 68].map(qIn);
+      ok(JSON.stringify(shown) === JSON.stringify([['boVoice message', null], ['boagenda.pdf', null], ['boGIF', 'VIDEO'], ['bosticker.png', 'IMG']]),
+        `replies to a voice message, a file, a GIF, a picture file drawn: quoted Voice message / its name / GIF (not Video) / its name, the GIF's and the picture's thumbnail (${JSON.stringify(shown)})`);
+      // The hold armed: a finger down on the photo marks the page (data-holding) until it lifts; meanwhile the selection, the context
+      // menu and a drag that gesture starts are refused wherever they land (the sheet now under the finger); what it selected let go.
+      const docEv = (t) => { const e = { prevented: false, preventDefault() { this.prevented = true; } }; for (const f of docLis.get(t) ?? []) f(e); return e.prevented; };
+      let cleared = 0;
+      sandbox.getSelection = () => ({ toString: () => '', removeAllRanges: () => { cleared++; } });
+      const ph = bubN(60);
+      for (const f of ph.on.pointerdown ?? []) f({ target: ph, pointerType: 'touch', button: 0, clientX: 200, clientY: 300 });
+      const armed = root.attrs['data-holding'] === '' && ph.attrs['data-holding'] === '';
+      await sleep(60); await settle();
+      const during = [sh1(), docEv('selectstart'), docEv('contextmenu'), docEv('dragstart'), root.attrs['data-holding'] === ''], c0 = cleared;
+      docEv('touchend');
+      const after = [root.attrs['data-holding'] === undefined, ph.attrs['data-holding'] === undefined, docEv('selectstart'), docEv('contextmenu'), cleared > c0];
+      ok(armed && JSON.stringify(during) === JSON.stringify(['bo', true, true, true, true]) && c0 >= 1 && JSON.stringify(after) === JSON.stringify([true, true, false, false, true]),
+        `the hold: armed from the touch (data-holding on the page and the bubble); its sheet up, a selection, a context menu, a drag refused; the finger lifted: let go, the selection cleared, nothing refused any more (${JSON.stringify([armed, during, c0, after])})`);
+      await aria('Close', 'BUTTON')?.click?.(); await settle();
+      // A mouse: never armed (its drag still selects the text).
+      for (const f of ph.on.pointerdown ?? []) f({ target: ph, pointerType: 'mouse', button: 0, clientX: 200, clientY: 300 });
+      const mouseArmed = root.attrs['data-holding'] !== undefined;
+      for (const f of ph.on.pointerup ?? []) f({ target: ph, pointerType: 'mouse' }); docEv('pointerup'); await sleep(60); await settle();
+      if (sheet()) { await aria('Close', 'BUTTON')?.click?.(); await settle(); }
+      // A text message held: the same; then Select text: its screen, the text selectable, a selection there not refused.
+      MSGS[bo.did] = [...MSGS[bo.did], { ...base, n: 69, dir: 'in', text: 'Meet at the pier at six', label: '' }];
+      sandbox.seq += 1; await poll(); await poll(); await settle();
+      const tb = bubN(69);
+      for (const f of tb.on.pointerdown ?? []) f({ target: tb, pointerType: 'touch', button: 0, clientX: 200, clientY: 300 });
+      await sleep(60); await settle();
+      const tRefused = docEv('selectstart');
+      docEv('touchend');
+      await sheet()?.all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Select text')?.click(); await settle(); await settle();
+      const seltext = root.all().find((e) => e.attrs['data-select'] !== undefined);
+      ok(!mouseArmed && tRefused && seltext?.textContent === 'Meet at the pier at six' && seltext.className === 'seltext' && docEv('selectstart') === false && root.attrs['data-holding'] === undefined,
+        `a mouse is never armed; a text held: the selection refused while held; then Select text: its screen with the text, selectable, nothing refused (${JSON.stringify([mouseArmed, tRefused, seltext?.textContent])})`);
+      sandbox.getSelection = undefined;
+      await (aria("Close", "BUTTON") ?? aria("Back", "BUTTON"))?.click(); await settle(); await poll();
+      const css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8'), rule = (sel) => (css.match(new RegExp(`(^|\\n)${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`)) ?? [])[2] ?? '';
+      const held = rule('[data-holding] .msg, [data-holding] .msg *, [data-holding] .sheet, [data-holding] .sheet *');
+      ok(/(^|[^-])user-select: none/.test(held) && /-webkit-user-select: none/.test(held) && /-webkit-touch-callout: none/.test(held) && /user-select: text/.test(rule('.seltext')),
+        `ui.css: while a hold is armed the message and the sheet take no selection (user-select none, its -webkit- form, no callout); the Select text screen's text stays selectable (${held} | ${rule('.seltext')})`);
+      MSGS[bo.did] = msgsWas; sandbox.seq += 1; await poll(); await poll();
+      if (sendWas) routes['POST /api/send'] = sendWas; else delete routes['POST /api/send'];
+      if (dataWas) routes['GET /api/files/data'] = dataWas; else delete routes['GET /api/files/data'];
+    }
     // A hosted agent's approval past its time (the operator's screenshot: "Expired", yet Allow in the primary colour and Deny,
     // both tappable): no button, the card without its accent, the state line; one answered: Allowed or Denied, no button. A tap
     // on a button drawn before it ran out sends nothing.
@@ -5602,15 +6474,19 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       `a photo: the preview as a blob: URL the page's CSP allows (img-src ${csp}), one state word, Tap to open (${bubble?.textContent} ${pimg?.attrs.src})`);
     const blobBytes = pimg ? new Uint8Array(await (await fetch(pimg.attrs.src)).arrayBuffer()) : null;
     ok(blobBytes && Buffer.from(blobBytes).toString('base64') === jpeg, 'the blob: URL holds the preview\'s JPEG bytes');
-    await aria('Open the full photo', 'BUTTON').click(); await settle();
-    ok(sandbox.opened?.id === '12'.repeat(16), 'a tap on a photo that landed → POST /api/transfers/open');
+    await aria('View the photo', 'BUTTON').click(); await settle();
+    const mvOpen = mview()?.all().find((e) => e.attrs['data-mv-act'] === 'open');
+    await mvOpen?.click(); await settle();
+    ok(mvOpen && !sheet() && sandbox.opened?.id === '12'.repeat(16) && mview(), 'a tap on a photo that landed: the media viewer; its Open → POST /api/transfers/open, the viewer staying');
+    await aria('Close', 'BUTTON')?.click(); await settle();
     // One whose full size has not come: a tap shows the preview large, and says what it waits for.
     const SHA2 = '9f'.repeat(32);
     MSGS[bo.did] = [...MSGS[bo.did], { n: 10, dir: 'in', at: now(), iat: now(), text: 'Photo', label: 'sigelo-photo/0', status: null, code: null, detail: null, link: null, photo: { type: 'image/jpeg', data: jpeg, w: 640, h: 480, sha256: SHA2, size: 2100000, name: 'IMG_3.jpg' } }];
     sandbox.seq += 1; await poll(); await poll();
-    const larger = root.all().find((e) => e.attrs['data-photo'] === SHA2)?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'Show the photo larger');
+    const larger = root.all().find((e) => e.attrs['data-photo'] === SHA2)?.all().find((e) => e.tagName === 'BUTTON' && e.attrs['aria-label'] === 'View the photo');
     await larger?.click(); await settle();
-    ok(larger && sheet() && sh1() === 'IMG_3.jpg' && has('Receiving…') && root.all().some((e) => e.className === 'pad stack photo-view'), 'a photo still coming: a tap shows the preview large in a sheet, and that it is coming (Receiving…)');
+    ok(larger && mview() && mview().textContent.includes('Receiving…') && mview().all().some((e) => e.tagName === 'IMG' && e.className === 'mv-media' && e.attrs.src?.startsWith('blob:')) && !mview().all().some((e) => e.attrs['data-mv-act'] === 'open'),
+      'a photo still coming: a tap shows its preview full screen in the media viewer, and that it is coming (Receiving…); no Open yet');
     await aria('Close', 'BUTTON')?.click(); await settle();
     // UX review 10: a photo bubble carries one state word at a time, never two: mine Sending…, Sent, Failed with the plain
     // sentence; theirs asked: no word, Get full size with its size. The ticks only beside Sent.
@@ -5703,10 +6579,10 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         sandbox.seq += 1; await poll(); await poll();
         const tap = async (sha) => { await root.all().find((e) => e.attrs['data-photo'] === sha)?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'ph')?.click(); await settle(); };
         await tap(SN);
-        const none = Boolean(sheet()) && !btn('Save to gallery');
+        const none = Boolean(mview()) && !btn('Save to gallery');
         await aria('Close', 'BUTTON')?.click(); await settle();
         await tap(SG);
-        const offered = Boolean(sheet() && btn('Save to gallery'));
+        const offered = Boolean(mview() && btn('Save to gallery'));
         await btn('Save to gallery')?.click(); await settle(); await settle(); await settle();
         ok(none && offered && sandbox.dataPath === '/api/files/data?n=16&any=1' && JSON.stringify(gal) === JSON.stringify([['IMG_5.jpg', 'jpg']]) && said.some((x) => x.startsWith('Saved to your gallery')),
           `a photo I sent, kept by the chat: its viewer offers Save to gallery → GET /api/files/data?n=16&any=1, the bytes to sigeloLocal.saveGallery; one not kept here: none (${JSON.stringify([none, offered, sandbox.dataPath, gal])})`);
@@ -5963,7 +6839,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         const thumb = (sha) => fb_(sha)?.all().find((e) => e.tagName === 'BUTTON' && e.className === 'ph');
         const timg = thumb(F8)?.all().find((e) => e.tagName === 'IMG'), turl = timg?.attrs.src;
         const tb = turl ? Buffer.from(await (await fetch(turl)).arrayBuffer()) : null;
-        ok(thumb(F8)?.hidden === false && thumb(F8).attrs['aria-label'] === 'Open diagram.png' && turl?.startsWith('blob:') && tb?.equals(PNG) && timg.attrs.alt === 'diagram.png',
+        ok(thumb(F8)?.hidden === false && thumb(F8).attrs['aria-label'] === 'View diagram.png' && turl?.startsWith('blob:') && tb?.equals(PNG) && timg.attrs.alt === 'diagram.png',
           `a picture over the relay: a thumbnail in its bubble, a blob: URL of its bytes (${turl} ${fb_(F8)?.textContent})`);
         ok(!thumb(F9) && !thumb(F4) && bt(F9, 'Open') && bt(F4, 'Open') && bt(F8, 'Open') && reads.filter((x) => x === '/api/files/data?n=18').length === 1 && !reads.includes('/api/files/data?n=19'),
           `svg and a PDF: no thumbnail, but Open; only the picture read ahead, once (${JSON.stringify(reads)})`);
@@ -5974,10 +6850,12 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         const opened = [];
         L0.openFile = async (name, bytes) => { opened.push([name, Buffer.from(bytes)]); return { opened: name }; };
         await thumb(F8).click(); await settle(); await settle();
+        await mview()?.all().find((e) => e.attrs['data-mv-act'] === 'open')?.click(); await settle(); await settle();
+        await aria('Close', 'BUTTON')?.click(); await settle(); await settle();
         await bt(F4, 'Open').click(); await settle(); await settle();
         ok(opened.length === 2 && opened[0][0] === 'diagram.png' && opened[0][1].equals(PNG) && opened[1][0] === 'notes.pdf' && opened[1][1].toString() === 'hello'
           && reads.filter((x) => x === '/api/files/data?n=18').length === 1 && reads.includes('/api/files/data?n=14'),
-          `the Android app: a tap on the thumbnail or Open → sigeloLocal.openFile with the bytes (the picture's not read again) (${JSON.stringify(opened.map((x) => x[0]))})`);
+          `the Android app: a tap on the thumbnail (the media viewer, its Open) or Open → sigeloLocal.openFile with the bytes (the picture's not read again) (${JSON.stringify(opened.map((x) => x[0]))})`);
         delete L0.openFile;
         // A browser: the object URL in a new tab (noopener); the picture's own, a PDF's typed and let go after.
         const tabs = [];
@@ -6502,11 +7380,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(BRW.asked.join() === 'bo:media', `lazy: the open tab asked for only (${BRW.asked})`);
     await poll(); await poll();
     ok(BRW.asked.join() === 'bo:media', `lazy: not asked again while the chat has not moved (${BRW.asked})`);
-    // Media: the photo's tile, a tap shows the existing viewer (the preview large, in a sheet).
+    // Media: the photo's tile, a tap shows it in the media viewer (alone: the list is not a chat).
     const tile = root.all().find((e) => e.attrs['data-bmedia'] === sha('a'));
     ok(tile && root.all().some((e) => e.className === 'bgrid') && tile.all().some((e) => e.tagName === 'IMG'), 'Media: the photo in the grid, its preview as the thumbnail');
     await tile.all().find((e) => e.tagName === 'BUTTON').click(); await settle();
-    ok(sh1() === 'beach.jpg' && sheet().all().some((e) => e.tagName === 'IMG' && /photo/.test(e.className)), `Media: a tap opens the viewer (${sh1()})`);
+    ok(mview()?.all().find((e) => e.attrs.role === 'dialog')?.attrs['aria-label'] === 'Photo' && mview().all().some((e) => e.tagName === 'IMG' && e.className === 'mv-media'), `Media: a tap opens the media viewer, for this photo alone (${mview()?.all().find((e) => e.attrs.role === 'dialog')?.attrs['aria-label']})`);
     await aria('Close', 'BUTTON').click(); await settle();
     // Files: the file with "size · date", a transfer on its way with its state; the photo's and voice's transfers left out.
     await tabOf('files').click(); await settle();
@@ -9068,7 +9946,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const sysBack = async () => { const r = backOf(sbB); if (r === 'exit') H.left++; else if (r !== 'page') { if (H.i > 0) H.back(); else H.left++; } await settle(); await sleep(20); };
     const sbB = { ...sandbox, document: docOf(rootB), history: H, setInterval: (f, ms) => { ivB.push([f, ms]); return ivB.length; },
       addEventListener: (t, f) => { (lis.get(t) ?? lis.set(t, []).get(t)).push(f); }, sigeloUiTest: (t) => { sbB.ui = t; },
-      localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } } };
+      localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); }, get length() { return this.m.size; }, key(i) { return [...this.m.keys()][i] ?? null; } } };
     sbB.globalThis = sbB;
     vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sbB);
     const KB = kit(rootB), pollB = async () => { await ivB.find(([, ms]) => ms === 2000)[0](); await settle(); };
@@ -9201,7 +10079,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       back() { this.go(-1); } };
     const sbR = { ...sandbox, document: docOf(rootR), history: H, setInterval: (f, ms) => { ivR.push([f, ms]); return ivR.length; },
       addEventListener: (t, f) => { (lis.get(t) ?? lis.set(t, []).get(t)).push(f); }, sigeloUiTest: (t) => { sbR.ui = t; },
-      localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } } };
+      localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); }, get length() { return this.m.size; }, key(i) { return [...this.m.keys()][i] ?? null; } } };
     sbR.globalThis = sbR;
     vm.runInNewContext(readFileSync(join(HERE, 'vendor', 'ui.js'), 'utf8'), sbR);
     await settle(); await ivR.find(([, ms]) => ms === 2000)[0](); await settle();
@@ -10851,8 +11729,11 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
         sigeloSession: SESSMOD,
         sigeloStream: STREAMMOD,
         sigeloCall: standby ? { ...CM, Phone: class extends CM.Phone { constructor(x) { P.phoneO = x.o; super({ ...x, o: { ...PO, ...(x.o && { iceMs: PO.iceMs + x.o.iceMs - CM.ICE_MS }) } }); } } } : CALLMOD,
-        localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); } },
+        localStorage: { m: new Map(), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); }, removeItem(k) { this.m.delete(k); }, get length() { return this.m.size; }, key(i) { return [...this.m.keys()][i] ?? null; } },
         sigeloLocal: { ...sandbox.sigeloLocal, onChange() {}, mode: () => ({ kind: 'full' }), onRoute(fn) { P.onRoute = fn; }, onCallAction(fn) { P.onCallAction = fn; }, onNetwork(fn) { P.onNetwork = fn; },
+          // The Android shell's call-only word and the app lock's Unlock (MainActivity.unlockApp), where a test sets P.unlockDo.
+          callOnly: () => false, onCallOnly(fn) { P.onCallOnly = fn; },
+          get unlock() { return P.unlockDo ? async (o) => { (P.unlocks ??= []).push(o ?? null); return P.unlockDo(o); } : sandbox.sigeloLocal.unlock; },
           async call(method, path, body) {
             P.calls.push([method, path]);
             const f = R[`${method} ${path.split('?')[0]}`];
@@ -11044,6 +11925,37 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(A.bbtn('Unmute')?.attrs['aria-pressed'] === 'true' && A.line.view()?.state === 'active', 'call bar: Mute there, the bar says Unmute');
     await A.sb.ui.go('set-privacy'); await settle(); await A.poll();
     ok(A.barOn() && A.view() === 'set-privacy' && A.screen().hidden === true, 'call bar: on another screen too (Settings → Privacy)');
+    // The app locked during our call (the Android shell's call-only; an operator report: a black window, no way in): the locked
+    // call screen says the lock, the call (who, how long), Unlock and Back to the call; Unlock asks the lock at once ({app: true});
+    // a prompt the phone closed and a no are said with Try again; confirmed (the shell ends call-only), the whole app with the bar.
+    {
+      const coB = (k) => A.root.all().find((e) => e.attrs[k] !== undefined);
+      const coText = (k) => coB(k)?.textContent ?? '';
+      A.onCallOnly?.(true); await settle(); await A.poll();
+      const drawn = A.view() === 'call-only' && A.K.h1() === 'Sigelo is locked' && /^In a call with bob · \d+:\d\d$/.test(coText('data-co-call')) && coB('data-co-unlock')?.textContent === 'Unlock'
+        && coB('data-co-back')?.hidden === false && A.body.attrs['data-call-only'] === '' && A.barOn() && A.line.view()?.state === 'active';
+      await coB('data-co-back')?.click(); await settle();
+      const backed = A.screen().hidden === false && coB('data-co-back')?.hidden === true;
+      await A.cbtn('Back to the chat')?.click(); await settle(); await sleep(30); await settle(); await A.poll();   // its clock's next tick (1 s) or a poll
+      const awayAgain = A.screen().hidden === true && A.view() === 'call-only' && coB('data-co-back')?.hidden === false;
+      ok(drawn && backed && awayAgain, `locked during our call: "Sigelo is locked", "In a call with bob · m:ss", Unlock, Back to the call (its tap the call screen; the call screen's Back the locked screen again), the call on (${drawn}, ${backed}, ${awayAgain}, ${coText('data-co-call')})`);
+      A.unlockDo = async () => { throw Object.assign(new Error('the screen lock was closed before an answer'), { check: 'lock_closed' }); };
+      await coB('data-co-unlock')?.click(); await settle(); await sleep(10); await settle();
+      const closed = /^This phone closed the screen lock during the call\. Try again/.test(coText('data-co-note')) && coB('data-co-note')?.attrs.role === 'status' && coB('data-co-unlock')?.textContent === 'Try again' && A.view() === 'call-only';
+      A.unlockDo = async () => { throw Object.assign(new Error('the screen lock was not confirmed'), { check: 'cancelled' }); };
+      await coB('data-co-unlock')?.click(); await settle(); await sleep(10); await settle();
+      const refused = /^Not unlocked\. Try again/.test(coText('data-co-note')) && coB('data-co-unlock')?.textContent === 'Try again' && A.view() === 'call-only';
+      ok(closed && refused, `locked during our call: Unlock's prompt closed by the phone, then not confirmed: each said, with Try again, the locked call screen stays (${closed}, ${refused}, ${coText('data-co-note')})`);
+      A.unlockDo = async () => { A.onCallOnly(false); };
+      await coB('data-co-unlock')?.click(); await settle(); await sleep(10); await settle(); await A.poll();
+      const whole = A.view() === 'set-privacy' && A.body.attrs['data-call-only'] === undefined && A.barOn() && A.screen().hidden === true && A.line.view()?.state === 'active'
+        && (A.unlocks ?? []).length === 3 && A.unlocks.every((o) => o?.app === true);
+      await A.sb.ui.go('chat', B.did); await settle(); await A.poll();
+      const usable = A.view() === 'chat' && A.barOn() && A.line.view()?.state === 'active';
+      A.unlockDo = null;
+      ok(whole && usable, `locked during our call: Unlock confirmed ({app: true} each time) → call-only ends, the screen that was on top with the call bar, the call untouched; the app's other screens open again (${whole}, ${usable}, ${A.view()}, ${JSON.stringify(A.unlocks)})`);
+      await A.sb.ui.go('set-privacy'); await settle(); await A.poll();
+    }
     await A.bar()?.all().find((e) => e.className === 'callbar-go')?.click(); await settle();
     ok(A.screen().hidden === false && !A.barOn() && A.shows('· Direct') && A.H.state?.call === true && A.body.attrs['data-call'] === undefined, 'call bar\'s tap: the call screen again, the bar gone', JSON.stringify(A.H.state));
     await A.sysBack(); await A.poll();
@@ -11094,12 +12006,44 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       const tileOf = (P) => P.screen()?.all().find((e) => String(e.className).startsWith('calltile'));
       const stageOf = (P) => P.screen()?.all().find((e) => e.className === 'callvid');
       const labels = (P) => P.screen()?.all().find((e) => e.className === 'btns')?.all().filter((e) => e.tagName === 'BUTTON').map((e) => e.attrs['aria-label'] ?? e.textContent) ?? [];
+      const sheetOf = (P) => P.screen()?.all().find((e) => String(e.className).startsWith('callsheet') && e.attrs.role === 'dialog');
+      const sheetBtns = (P) => sheetOf(P)?.all().filter((e) => e.tagName === 'BUTTON').map((e) => e.attrs['aria-label']).join() ?? '';
+      const vsent = (P) => P.sent.filter((x) => ['voffer', 'vanswer', 'vcands', 'vstate'].includes(x.typ)).length;
+      /** A switch to facing f done: that camera asked, open, and the switch's sending settled (a tap meanwhile is ignored). */
+      const flipped = async (P, f) => { const r = await waitFor(() => P.vasked?.video?.facingMode?.exact === f && net.cameras.some((x) => x.facing?.exact === f && !x.stopped)); await sleep(60); await settle(); return r; };
+      /** Camera, then Share video on the sheet that opens (the preview first). */
+      const share = async (P) => { await cam(P).click(); await settle(); await waitFor(() => P.cbtn('Share video')); await P.cbtn('Share video')?.click(); await settle(); };
+      /** Camera while sharing, then Stop video on the sheet. */
+      const unshare = async (P) => { await cam(P).click(); await settle(); await waitFor(() => P.cbtn('Stop video')); await P.cbtn('Stop video')?.click(); await settle(); };
       ok(cam(A)?.attrs['aria-pressed'] === 'false' && cam(A).textContent === 'Camera' && !tileOf(A) && !stageOf(A) && A.screen().attrs['data-video'] === undefined && A.vasked === undefined
         && labels(A).slice(0, 2).join() === 'Mute,Camera' && labels(A).at(-1) === 'Hang up' && !A.cbtn('Switch camera') && A.shows('· Direct') && A.screen().all().some((e) => e.className === 'av lg' || String(e.className).includes('lg')),
         'video: off both sides: the screen as an audio call\'s (the picture, the timer, Mute, the output, Hang up) with Camera beside Mute; nothing asked', labels(A).join());
+      // The preview first: Camera opens the sheet, the camera shown full size here only; Cancel sends nothing.
+      const vs0 = vsent(A), tr0 = net.transceivers;
       await cam(A).click(); await settle();
-      ok(A.vasked?.video?.facingMode === 'user' && A.vasked.audio === false && A.vasked.video.frameRate?.max === 15 && A.vasked.video.width?.ideal === 320, 'video: Camera asks the camera at the tap: the front one, 320 wide, 15 fps, no microphone', JSON.stringify(A.vasked));
-      ok(await waitFor(() => tileOf(A) && cam(A)?.attrs['aria-pressed'] === 'true' && tileOf(A).className.includes('mirror')), 'video: this side in a tile (mirrored: the front camera), Camera pressed');
+      ok(A.vasked?.video?.facingMode?.exact === 'user' && A.vasked.audio === false && A.vasked.video.frameRate?.max === 15 && A.vasked.video.width?.ideal === 320, 'video: Camera asks the camera at the tap: the front one for sure (exact), 320 wide, 15 fps, no microphone', JSON.stringify(A.vasked));
+      ok(await waitFor(() => sheetOf(A) && sheetOf(A).className.includes('mirror') && sheetOf(A).all().some((e) => e.tagName === 'VIDEO') && sheetBtns(A) === 'Switch camera,Cancel,Share video' && A.shows('Only you see this. Nothing is sent until you tap Share video.')),
+        'video: the camera sheet: this side\'s camera full size (mirrored: the front one), "Only you see this…", Switch camera, Cancel, Share video', `${sheetBtns(A)} | ${A.screen()?.textContent}`);
+      ok(sheetOf(A).attrs['aria-modal'] === 'true' && sheetOf(A).attrs['aria-label'] === 'Your camera' && !tileOf(A) && cam(A)?.attrs['aria-pressed'] === 'false', 'video: the sheet is a dialog ("Your camera"); no tile, Camera not pressed (nothing shared)');
+      await sleep(200);
+      ok(vsent(A) === vs0 && !stageOf(B) && net.transceivers === tr0, 'video: the preview: nothing sent (no video message, no connection), nothing at bob\'s');
+      await A.cbtn('Switch camera').click(); await settle();
+      ok(await flipped(A, 'environment') && sheetOf(A) && !sheetOf(A).className.includes('mirror') && net.cameras.filter((x) => x.facing?.exact === 'user').every((x) => x.stopped) && vsent(A) === vs0,
+        'video: Switch camera on the sheet: the back one (not mirrored), the front one stopped first; still nothing sent');
+      await A.cbtn('Cancel').click(); await settle();
+      ok(!sheetOf(A) && net.cameras.every((x) => x.stopped) && vsent(A) === vs0 && cam(A)?.attrs['aria-pressed'] === 'false' && A.shows('Hang up'), 'video: Cancel: the sheet gone, the camera closed, nothing ever sent; the call as before');
+      await cam(A).click(); await settle();
+      ok(await waitFor(() => A.cbtn('Share video')), 'video: Camera again: the sheet again');
+      const backed = backOf(A.sb); await settle();
+      ok(backed === 'page' && !sheetOf(A) && A.screen().hidden === false && net.cameras.every((x) => x.stopped) && vsent(A) === vs0, 'video: the system Back on the sheet: Cancel (the call screen stays)', backed);
+      // The side last chosen is kept (the back one here); switched to the front again, that one is shared.
+      await cam(A).click(); await settle();
+      ok(await waitFor(() => A.cbtn('Switch camera') && net.cameras.at(-1)?.facing?.exact === 'environment' && !net.cameras.at(-1).stopped && !sheetOf(A)?.className.includes('mirror')), 'video: the sheet again: the side last chosen (the back camera)');
+      await A.cbtn('Switch camera').click(); await settle(); await flipped(A, 'user');
+      const asked = net.cameras.length;
+      await A.cbtn('Share video').click(); await settle();
+      ok(net.cameras.length === asked && !sheetOf(A), 'video: Share video: the preview\'s camera itself shared (not opened again), the sheet closed');
+      ok(await waitFor(() => tileOf(A) && cam(A)?.attrs['aria-pressed'] === 'true' && tileOf(A).className.includes('mirror')), 'video: this side in a tile (mirrored: the front camera), Camera pressed', JSON.stringify([A.sb.ui.callVideo?.(), tileOf(A)?.className, cam(A)?.attrs['aria-pressed'], net.cameras.map((x) => `${x.facing?.exact}:${x.stopped}`)]));
       ok(await waitFor(() => stageOf(B) && B.screen().attrs['data-video'] === '' && B.shows('alice turned the camera on')), 'video: the callee: alice full screen, "alice turned the camera on"', B.screen()?.textContent);
       ok(A.screen().attrs['data-video'] === undefined && !stageOf(A), 'video: the caller: bob\'s camera off, no full-screen video there (the picture as before)');
       const c0 = tileOf(A).className;
@@ -11114,32 +12058,43 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(tileOf(A).className.includes('c3') && tileOf(A).style.transform === '', 'video: let go near the bottom right: it settles in that corner (the click after a drag moves nothing)', tileOf(A).className);
       ok(await waitFor(() => A.cbtn('Switch camera')) && !B.cbtn('Switch camera'), 'video: Switch camera where the device has two cameras; not in a tab with one (and not before the camera is on)');
       await A.cbtn('Switch camera').click(); await settle();
-      ok(await waitFor(() => A.vasked.video.facingMode === 'environment' && tileOf(A) && !tileOf(A).className.includes('mirror')), 'video: Switch camera: the back one, not mirrored');
-      await cam(B).click(); await settle();
+      ok(await flipped(A, 'environment') && tileOf(A) && !tileOf(A).className.includes('mirror'), 'video: Switch camera: the back one, not mirrored');
+      // While sharing, Camera opens the same sheet: Switch camera, Stop video, Done; Done keeps sharing.
+      await cam(A).click(); await settle();
+      ok(await waitFor(() => sheetBtns(A) === 'Switch camera,Stop video,Done' && A.shows('They see this.') && stageOf(B)), 'video: Camera while sharing: the sheet with Switch camera, Stop video, Done ("They see this."); bob still sees alice', sheetBtns(A));
+      await A.cbtn('Switch camera').click(); await settle();
+      ok(await flipped(A, 'user') && sheetOf(A)?.className.includes('mirror') && stageOf(B), 'video: Switch camera from the sheet while sharing: the front one again, bob\'s picture kept');
+      await A.cbtn('Done').click(); await settle();
+      ok(!sheetOf(A) && tileOf(A) && cam(A)?.attrs['aria-pressed'] === 'true' && stageOf(B), 'video: Done: the sheet closed, still sharing');
+      await A.cbtn('Switch camera').click(); await settle();
+      await flipped(A, 'environment');
+      await share(B);
       ok(await waitFor(() => stageOf(A) && A.screen().attrs['data-video'] === '' && tileOf(B) && A.shows('bob turned the camera on')), 'video: both on: each sees the other full screen and itself in the tile', A.screen()?.textContent);
       // Back: the bar (as for an audio call), this side's camera stopped and nothing sent; the far end's video still received.
       await A.cbtn('Back to the chat')?.click(); await settle(); await sleep(30); await settle();
       ok(A.screen().hidden === true && A.barOn() && /^In a call with bob · \d+:\d\d · tap to return$/.test(A.bar()?.textContent ?? ''), 'video: Back: the screen hidden, the call bar as for an audio call', A.bar()?.textContent);
-      ok(await waitFor(() => B.shows('alice\'s video is paused')) && net.cameras.filter((t) => t.facing === 'environment').every((t) => t.stopped) && stageOf(A)?.srcObject,
+      ok(await waitFor(() => B.shows('alice\'s video is paused')) && net.cameras.filter((t) => t.facing?.exact === 'environment').every((t) => t.stopped) && stageOf(A)?.srcObject,
         'video: away, this side\'s camera stopped and nothing sent (bob sees "alice\'s video is paused"); bob\'s video still received', B.screen()?.textContent);
       await A.bar()?.all().find((e) => e.className === 'callbar-go')?.click(); await settle();
-      ok(await waitFor(() => !B.shows('video is paused') && tileOf(A) && net.cameras.at(-1).facing === 'environment' && !net.cameras.at(-1).stopped), 'video: back on the screen: the camera again, sending, the tile back');
+      ok(await waitFor(() => !B.shows('video is paused') && tileOf(A) && net.cameras.at(-1).facing?.exact === 'environment' && !net.cameras.at(-1).stopped), 'video: back on the screen: the camera again, sending, the tile back');
       // A weak link: video paused before audio suffers; then back.
       net.loss = 0.2;
       ok(await waitFor(() => A.shows('Video paused: weak connection') && B.shows('Video paused: weak connection')), 'video: a weak link: "Video paused: weak connection" on both screens', A.screen()?.textContent);
       ok(A.shows('Hang up') && A.line.view()?.state === 'active', 'video: the call goes on');
       net.loss = 0;
       ok(await waitFor(() => !A.shows('Video paused') && !B.shows('Video paused'), 6000), 'video: clean again: sending again');
-      // The camera off: the tile here goes, alice's video there goes; bob's still shown here.
-      await cam(A).click(); await settle();
+      // The camera off (Stop video on the sheet): the tile here goes, alice's video there goes; bob's still shown here.
+      await unshare(A);
       ok(await waitFor(() => !tileOf(A) && cam(A)?.attrs['aria-pressed'] === 'false' && !stageOf(B) && B.screen().attrs['data-video'] === undefined && stageOf(A)), 'video: Camera off: the tile gone, alice\'s video gone on bob\'s screen, bob\'s still on alice\'s');
       // A refused camera (bob's browser): said, the call stays audio.
-      await cam(B).click(); await settle();
+      await unshare(B);
       ok(await waitFor(() => !tileOf(B) && !stageOf(A)), 'video: bob\'s camera off too: both screens as an audio call\'s');
       B.camDeny = true;
       await cam(B).click(); await settle();
       ok(await waitFor(() => B.shows('The camera is off for this page: allow it in the browser\'s site settings, then tap Camera.')) && !tileOf(B) && cam(B)?.attrs['aria-pressed'] === 'false' && B.line.view()?.state === 'active',
         'video: the camera refused: said on the screen, Camera not pressed, the call goes on as audio', B.screen()?.textContent);
+      ok(sheetBtns(B) === 'Cancel' && !B.cbtn('Share video'), 'video: the camera refused: the sheet says why, Cancel only (nothing to share)', sheetBtns(B));
+      await B.cbtn('Cancel')?.click(); await settle();
       await A.cbtn('Hang up').click(); await settle();
       ok(await waitFor(() => B.shows('Call ended')) && net.cameras.every((t) => t.stopped) && ![...net.pcs].length, 'video: Hang up: the call and its video end, every camera stopped, every connection closed');
       ok(await waitFor(() => A.screen()?.hidden === true && B.screen()?.hidden === true), 'video: then the call screen goes');
@@ -12278,6 +13233,78 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       live(); await poll();
     }
   }
+  // ---- The composer pinned to the bottom in every chat kind (the operator's report: "Text input scrolls with the chat", a home
+  // group's chat on a phone). This DOM has no layout, so position: sticky is played as CSS defines it: the composer (sticky,
+  // bottom 0) moves up to the viewport's bottom, never above its parent's top; the window scrolls (no ancestor a scroll box:
+  // overflow hidden, auto or scroll in ui.css); the screen at least the viewport's height. A 400 × 800 phone, the thread 5000 px
+  // tall: at the end, scrolled up 2000 px, the keyboard open (800 → 480, the window resized as Android's adjustResize does) at
+  // the end and scrolled up: the composer's bottom is the viewport's bottom each time. Wrapped in a div of its own height (the
+  // home group's chat before), it scrolled away with the messages.
+  {
+    const W = sandbox.window, h0 = W.innerHeight, w0 = W.innerWidth, css = readFileSync(join(HERE, 'vendor', 'ui.css'), 'utf8');
+    const vv = { height: h0, on: {}, addEventListener(t, f) { (this.on[t] ??= []).push(f); } };
+    const resize = async (hh) => { W.innerHeight = hh; vv.height = hh; for (const f of [...(W.on.resize ?? []), ...(vv.on.resize ?? [])]) f({}); await sleep(30); await settle(); };
+    const shown = (e) => e instanceof El && !e.hidden;
+    // Heights: the bar 56, the thread 5000, the composer 64, the rest what it holds (an empty one nothing).
+    const hOf = (e) => (!shown(e) ? 0 : e.className === 'top' ? 56 : e.className === 'thread' ? 5000 : e.className === 'composer' ? 64 : e.kids.reduce((a, k) => a + hOf(k), 0));
+    const topOf = (e) => { let y = 0; for (let n = e; n?.parent; n = n.parent) { for (const k of n.parent.kids) { if (k === n) break; y += hOf(k); } if (n.parent.attrs['data-screen'] !== undefined) break; } return y; };
+    // A scroll box among the ancestors: a ui.css rule for one of its classes (or #app, body, html themselves, not a rule for what is
+    // inside them) with overflow other than visible or clip.
+    const boxes = (e) => { const out = []; for (let n = e.parent; n; n = n.parent) { const sels = [...String(n.className).split(/\s+/).filter(Boolean).map((c) => `.${c}`), n === root ? '#app' : null].filter(Boolean);
+      for (const s of sels) for (const m of css.matchAll(new RegExp(`(^|\\n)${s.replace(/[.#]/g, '\\$&')} \\{([^}]*)\\}`, 'g'))) if (/overflow(-[xy])?: (hidden|auto|scroll)/.test(m[2])) out.push(s); }
+      for (const m of css.matchAll(/(^|\n)(html|body)[^{\s,]* \{([^}]*)\}/g)) if (/overflow(-[xy])?: (hidden|auto|scroll)/.test(m[3])) out.push(m[2]);
+      return out; };
+    const place = (el, scrollY) => {
+      const scr = root.all().find((e) => e.attrs['data-screen'] !== undefined), vp = W.innerHeight, par = el.parent;
+      const natTop = topOf(el), parTop = par === scr ? 0 : topOf(par);
+      const top = Math.min(natTop, Math.max(scrollY + vp - hOf(el), parTop));   // sticky bottom 0: up to the viewport's bottom, not above its parent
+      return top + hOf(el) - scrollY;
+    };
+    const check = async (kind, open) => {
+      await sandbox.ui.home('chats'); await settle(); await open(); await settle(); await poll(); await settle();
+      const scr = root.all().find((e) => e.attrs['data-screen'] !== undefined), el = root.all().find((e) => e.className === 'composer');
+      const res = [];
+      for (const kb of [h0, 480]) {
+        await resize(kb);
+        const total = Math.max(W.innerHeight, scr ? hOf(scr) : 0), end = total - W.innerHeight;
+        res.push(place(el, end) - W.innerHeight, place(el, Math.max(0, end - 2000)) - W.innerHeight);
+      }
+      await resize(h0);
+      const sticky = /position: sticky; bottom: 0;/.test((css.match(/(^|\n)\.composer \{([^}]*)\}/) ?? [])[2] ?? ''), bx = el ? boxes(el) : ['none'];
+      ok(scr && el && shown(el) && el.parent === scr && sticky && !bx.length && res.every((d) => d === 0),
+        `${kind}: the composer stays at the viewport's bottom, at the end and scrolled up 2000 px, the keyboard closed and open; the screen's own child, sticky, no scroll box above it (${JSON.stringify({ screen: scr?.attrs['data-screen'], parent: el?.parent?.className, off: res, boxes: bx })})`);
+    };
+    const topic = { id: 'stick2', name: 'Stick', icon: '', by: 'me', created: now() - 900, state: 'open', unread: 0, last: null, notify: true, notifications: 'on', notifications_set: null, archived: false };
+    const tim = person('tim', { topic_peer: true, unread_general: 0, archived: false, topics: [topic], last: { dir: 'in', text: 'hi', at: now() - 60, status: null } });
+    const base = { status: null, code: null, detail: null, link: null, iat: null, label: '' };
+    const GCs = 'f'.repeat(31) + '1', GHs = 'f'.repeat(31) + '2', bo = G_.contacts[0];
+    const meM = { did: ME, name: 'me', kind: 'human', role: 'member', me: true, contact: false }, boM = { did: bo.did, name: bo.name, kind: 'human', role: 'member', me: false, contact: true };
+    const gC = { gid: GCs, name: 'Crew', status: 'member', ver: 1, brake: 20, creator: ME, creator_name: null, mine: true, foreign: false, run: 0, unread: 0, quiet: false, last: null, notifications: 'on', notify: true, members: [meM, boM] };
+    const gH = { gid: GHs, name: 'Harbour', v: 2, home: 'relay.sigelo.ai', home_own: true, status: 'member', ended: null, banned: false, role: 'owner', mine: true, owner: ME, owner_words: 'amber otter violin harbor', owner_name: null,
+      settings: { name: 'Harbour', about: '', avatar: null, channel: false, join: 'request', history: 'request', agents: true, brake: 20 }, brake: 20, pins: [], requests: 0, links: [],
+      members: [{ ...meM, role: 'owner' }, boM], barred: [], joining: null, run: 0, quiet: false, ver: '1', unread: 0, notify: true, picture: null, last: null };
+    const gm = (gid, i) => ({ mid: `${gid.slice(0, 8)}${String(i).padStart(8, '0')}`, from: i % 2 ? bo.did : ME, name: i % 2 ? bo.name : 'me', mine: !(i % 2), at: now() - 100 + i, text: `group message ${i}` });
+    const cm = (n) => ({ n, dir: n % 2 ? 'in' : 'out', at: now() - 100 + n, text: `message ${n}`, ...base });
+    const msgsWas = MSGS[bo.did];
+    try {
+      G_.contacts.push(tim); GR.groups.push(gC, gH); GR.history[GCs] = Array.from({ length: 30 }, (_, i) => gm(GCs, i)); GR.history[GHs] = Array.from({ length: 30 }, (_, i) => gm(GHs, i));
+      MSGS[bo.did] = Array.from({ length: 30 }, (_, i) => cm(i + 1)); MSGS[`${tim.did}#${topic.id}`] = Array.from({ length: 30 }, (_, i) => cm(i + 1)); MSGS[ME] = Array.from({ length: 30 }, (_, i) => cm(i + 1));
+      sandbox.saved = { did: ME, name: 'Saved messages', last: null, count: 30, pinned: null };
+      bump(); sandbox.seq = (sandbox.seq ?? 1) + 1; await poll();
+      await check('a contact\'s chat', () => sandbox.ui.go('chat', bo.did));
+      await check('a topic', () => sandbox.ui.go('chat', `${tim.did}#${topic.id}`));
+      await check('a home group', () => sandbox.ui.go('group', GHs));
+      await check('a group of contacts', () => sandbox.ui.go('group', GCs));
+      await check('Saved messages', () => sandbox.ui.go('chat', ME));
+    } catch (e) { ok(false, `composer pinned: ${e.message}`); } finally {
+      await resize(h0); W.innerWidth = w0; W.scrollY = 0;
+      await sandbox.ui.home('chats'); await settle();
+      G_.contacts.splice(G_.contacts.indexOf(tim), 1); for (const g of [gC, gH]) GR.groups.splice(GR.groups.indexOf(g), 1);
+      delete GR.history[GCs]; delete GR.history[GHs]; delete MSGS[`${tim.did}#${topic.id}`]; delete MSGS[ME]; delete sandbox.saved;
+      if (msgsWas) MSGS[bo.did] = msgsWas; else delete MSGS[bo.did];
+      bump(); sandbox.seq = (sandbox.seq ?? 1) + 1; await poll();
+    }
+  }
 }
 
 // ================================================================ 2f. replies to a photo and a file across two real pages
@@ -12539,7 +13566,7 @@ try {
   const paired = await until(async () => (await call(A, 'GET', '/api/state')).body.groups.contacts.some((c) => c.did === CY.did));
   const cyRow = (await call(A, 'GET', '/api/state')).body.groups.contacts.find((c) => c.did === CY.did);
   ok(paired && cyRow.name === 'cy' && cyRow.words === node.contacts().contacts[0].fingerprint && /^\d{4} \d{4} \d{4} \d{4}$/.test(cyRow.words_n), `pair: the Node agent accepted the app's short code; both hold the same four words, the page their numbers too (${acc.status}, ${cyRow.words_n})`);
-  ok(Object.keys(cyRow).sort().join() === 'archived,blocked,both,busy,busy_n,can_call,can_call_set,current_did,did,host,kin,kind,kind_set,last,last_seen,link,local,mine,name,name_from,not_collected,notifications,notify,online,online_since,ours,pair,picture,picture_local,pinned,presence,queued,re_pair,relay,seen_upto,status,story_new,tags,tier,topic_peer,topics,unread,unread_general,via,waiting,words,words_checked,words_n',
+  ok(Object.keys(cyRow).sort().join() === 'archived,blocked,both,busy,busy_n,can_call,can_call_set,current_did,did,host,kin,kind,kind_set,last,last_seen,link,local,mine,name,name_from,name_shared,not_collected,notifications,notify,online,online_since,ours,pair,picture,picture_local,pinned,presence,queued,re_pair,relay,seen_upto,status,story_new,tags,tier,topic_peer,topics,unread,unread_general,via,waiting,words,words_checked,words_n',
     `a contact in groups: UI-API.md's keys (${Object.keys(cyRow).sort()})`);
   ok(await until(async () => (await call(A, 'GET', '/api/state')).body.me.online), 'GET /api/state: online once paired, the session up (MQTT.js over WebSocket, proof of work in the worker)');
   ok((await call(A, 'GET', '/api/state')).body.pending.paired.some((x) => x.id === inv.body.id && x.paired === CY.did), 'GET /api/state: pending.paired names the invite that paired');
@@ -13033,6 +14060,7 @@ try {
       await dee.start();
       // From a friend whose words were not compared: asked, whatever the size.
       const f1 = join(dir, 'tiny.txt'); writeFileSync(f1, 'hello');
+      process.env.SIGELO_SEND_ROOT = dir;   // the work folder rule (platform-node.mjs sendable): the file sent is made in dir
       const t1 = await TX.send({ carrier: dee, identity: deeId, to: 'eli', path: f1, direct: true });
       ok(await until(async () => (await call(P, 'GET', '/api/transfers')).body.in.some((r) => r.id === t1.id && r.state === 'asked')), 'phone: a friend, words not compared: asked');
       // Compared, direct allowed: the rule says yes (then no path here: no RTCPeerConnection in this test).
@@ -13061,6 +14089,23 @@ try {
       ok(await until(async () => { got.push(...(await dee.inbox({ wait: 0.5 })).messages); return got.some((m) => m.label === 'sigelo-photo/0' && m.content.sha256 === sp.body.sha256); }), 'the Node agent receives the preview as a sigelo-photo/0 message');
       const sb = await call(P, 'POST', '/api/transfers/send', { to: DEE.did, doc: shot.body.doc, photo: { type: 'image/webp', data: jpeg, w: 1, h: 1 } });
       ok(sb.status === 400 && sb.body.error.check === 'photo', 'phone: a preview that is not what it says: 400 photo');
+      // The Me screen's picture (UI-API.md "Pictures"): the gallery's photos alone (stills), the phone decodes it, HEIC too.
+      ok(s0.body.picture === true, 'phone: /api/transfers/settings says picture (the phone decodes pictures)');
+      fb.next = ['IMG_2.heic', new Uint8Array([0, 0, 0, 24, ...Buffer.from('ftypheic'), 0, 0, 0, 0])];
+      const pk = await call(P, 'POST', '/api/transfers/pick', { gallery: true, images: true, stills: true });
+      const dec = await call(P, 'POST', '/api/transfers/picture', { doc: pk.body.doc });
+      ok(pk.status === 200 && fb.pickAsked?.gallery === true && fb.pickAsked?.stills === true && dec.status === 200 && dec.body.type === 'image/jpeg' && dec.body.format === 'image/heic' && dec.body.w === 1024,
+        `phone: a HEIC picked from the gallery's photos (stills), decoded by the phone → a JPEG (${JSON.stringify([fb.pickAsked, dec.body.format])})`);
+      fb.next = ['scan.tiff', new Uint8Array([0x49, 0x49, 0x2a, 0])];
+      const tf = await call(P, 'POST', '/api/transfers/pick', { gallery: true, stills: true }), tfd = await call(P, 'POST', '/api/transfers/picture', { doc: tf.body.doc });
+      const sd = await call(P, 'POST', '/api/transfers/picture', { doc: pk.body.doc, side: 4096 }), nd = await call(P, 'POST', '/api/transfers/picture', { doc: '../x' });
+      ok(tfd.status === 415 && tfd.body.error.check === 'picture_format' && tfd.body.error.message === 'image/tiff' && sd.status === 400 && nd.status === 400,
+        `phone: one the phone reads neither → 415 picture_format naming its type; side over 2048 or a doc that is none → 400 (${JSON.stringify([tfd.body, sd.status, nd.status])})`);
+      fb.next = ['huge.jpg', new Uint8Array([0xff, 0xd8, 0xff, 0xd9])];
+      const hg = await call(P, 'POST', '/api/transfers/pick', { gallery: true, stills: true }), hgd = await call(P, 'POST', '/api/transfers/picture', { doc: hg.body.doc });
+      ok(hgd.status === 415 && hgd.body.error.check === 'picture_large' && /100 megapixels/.test(hgd.body.error.message),
+        `phone: one over 100 megapixels (or out of memory) → 415 picture_large (${JSON.stringify(hgd.body)})`);
+      await call(P, 'POST', '/api/transfers/discard', { docs: [pk.body.doc, tf.body.doc, hg.body.doc] });
       const op = await call(P, 'POST', '/api/transfers/open', { id: t1.id });
       ok(op.status === 409 && op.body.error.check === 'transfer_state', 'phone: open before it landed: 409');
       // A voice message: RECORD_AUDIO asked of the shell; the recording in pieces into the

@@ -25,13 +25,12 @@ one clip ≤ 2 MB; 16 MB a catalog. `--lang` and per-entry `i18n` add up to 5 la
 and date there; none known, e.g. US: 0, said). One decimal at most: Finland 25.5, Switzerland 8.1; stored as `"25.5"`.
 
 **Digital goods.** `--digital <file>`: any type, ≤ 64 MB a catalog, apart from the 16 MB. The catalog names its hash,
-size, type and name; buyers see "Digital file · 3.2 MB"; the ask never serves the file. It goes to the buyer once paid (Orders). A file no entry names goes a day after its upload.
+size, type and name; buyers see "Digital file · 3.2 MB"; the ask never serves the file. It goes to the buyer once paid (Orders). A file no entry names goes after a day.
 
 **Categories.** UNSPSC codes, 8 digits (`--cat`): segment, family, class, commodity. Codes from UNSPSC; labels ours.
-No UNSPSC titles ship: their redistribution terms could not be confirmed. The app carries our own short labels and
-search words for the 57 segments and about 650 families and classes of everyday goods and services. `market
-taxonomy "nails"` gives up to 8 codes, the most specific first (class, family, segment), each with its
-`level`; a family or segment drops out where a class under it matched too. Pick a commodity or class.
+No UNSPSC titles ship (their terms are unconfirmed). The app carries our own short labels and
+search words for everyday goods and services. `market taxonomy "nails"` gives up to 8 codes, the most specific first.
+Pick a commodity or class.
 
 **Publish.** Small rows at your relay, never the text: per entry its code, its class and its family (a commodity 3
 rows, a class 2, a family 1; never the segment), shared between entries alike, so a word search that names the class
@@ -42,20 +41,19 @@ renew daily there. 20 rows free, 200 Pro. The first publish shows the notice: yo
 `contacts` has no row, answers paired contacts only, and stays after Unpublish; `private` never leaves the device. The
 profile's Haves and Wants show the same; the profile itself starts at contacts.
 
-**Search.** Words → up to 8 codes offline (a segment also asks for its families), then each seller online is asked
-once for its catalog, sealed to a fresh key, checked against its signature, searched here. Sellers learn that your
-identity looked.
+**Search.** Words → up to 8 codes offline, then each seller online is asked
+once for its catalog, sealed to a fresh key, checked against its signature, searched here. Sellers learn you looked.
 
-**Contact request.** Sends your own one-time code, sealed to the seller. Accept pairs you at tier friend, whenever the
-seller answers within 7 days, and their first message names the entry. Decline is silent after the first minute; Block
+**Contact request.** Sends your own one-time code, sealed to the seller. Accept pairs you at tier friend if the
+seller answers within 7 days; their first message names the entry. Decline is silent after the first minute; Block
 drops your asks there. Beside a watcher these verbs run through it; beside the page, use the page.
 
 **Matches.** Once a day (UTC) while the app runs, your classes' live sellers and buyers, plus contacts already met, are
-asked: 5 every 10 minutes, under the relay's 10, at most 200 a day. Kept: offers at or under a want's maximum, same
-currency. Each asked learns your identity looked. Dismiss is for good; Talk sends the request.
+asked: at most 5 every 10 minutes and 200 a day. Kept: offers at or under a want's maximum, same
+currency. Each asked learns you looked. Dismiss is for good; Talk sends the request.
 
 **Hidden.** A card's or listing's ⋯: Never show this listing again (even edited), Hide this seller, or Not my criteria
-(tightens the want behind it: price, category, words to skip: whole words, a trailing s optional). Undo: Settings →
+(tightens the want behind it: price, category, words to skip). Undo: Settings →
 Market → Hidden. Unlike Block, messages still come.
 
 **Your devices.** The seat's market goes to your other devices as records (DEVICES.md): Your shop less its keys (with
@@ -66,10 +64,13 @@ them; photos stay where added. Never the Stripe key, the contact-request key, re
 synced: on or off on every device of yours; a standby's tab says to sell on the main device.
 
 **Trust.** 0 to 100, computed by your device from signed objects it checks offline.
-`A + C + P + D + F + T − M`: age as known (since you or a contact first saw them; a genesis date is self-asserted, so
-never) 2 per 30 days, cap 20; catalog age 1 per 30 days, cap 10; counterparties with an agreement signed by both (goods: an
-invoice) 1, 3 past 180 days, cap 25; done (accepted, or delivered and paid) 2, cap 20; feedback on a paid invoice 1, cap 10; feedback from your contacts or theirs 5,
-cap 15; missed 10, 5 under escrow. Example: 20 + 3 + 6 + 6 + 2 + 5 − 5 = 37. Feedback (≤ 280 characters, once per paid
+`A + C + P + D + F + T − M`: age as known (since you, or two of your contacts, first saw them; a genesis date never
+counts) 2 per 30 days, cap 20; catalog age 1 per 30 days, cap 10; counterparties with an agreement signed by both (goods: an
+invoice) 1, 3 once held 180 days, cap 25; done (accepted, or delivered and paid) 2, cap 20; feedback on a paid invoice 1, cap 10; feedback from your contacts or theirs 5,
+cap 15; missed 10, 5 under escrow. Example: 20 + 3 + 6 + 6 + 2 + 5 − 5 = 37. Your own orders count in full; anyone
+else's word once per person and part. What the seller serves from identities none of your contacts vouch for shows at
+0. A missed fact counts with the seller's signed receipt for it (a payment made) or,
+under escrow, from the buyer. Feedback (≤ 280 characters, once per paid
 invoice) goes to the seller, who serves it with the catalog and may omit it, never alter it; your contacts are asked
 directly, by a hash of the DID, once a day.
 
@@ -78,15 +79,15 @@ linked to the buyer (LINKS.md) for `link_days`, or per hour for each paid block'
 the next invoice, same hours, until the deadline. Then its host holds messages: "the link ended". The link is the delivery:
 a block the buyer's app saw linked is done at its end; not linked within 24 h of payment, missed.
 
-Card, coin and bank details are kept for invoices, not used yet. Routes: UI-API.md "Market".
+Card, coin and bank details are kept for invoices, not used yet.
 
 **Orders.** A buyer's order reaches the seller's watcher or app, which answers the invoice from its own catalog:
 gross lines, the VAT inside them, the ways you set up (Monero to a fresh subaddress with a signed invoice, your Stripe
 link with the invoice's nonce, a coin address, your IBAN). A file or a service gets an agreement both sign first.
-An invoice whose Monero leg is not the address and amount its signed invoice names is refused.
+Refused by the buyer's app: a Monero leg its seller did not sign, an invoice after payment (an hour block aside) or at another total than agreed.
 Settlement: `prepay`, `on_delivery` (cash on delivery, paid when the carrier remits), `escrow` (Escrow.com: the
 provider holds the money), `invoice_net` (delivered first, due in 7 to 60 days). Paid by proof (a Monero tx proof, a
-Stripe session with the nonce: webhook, else its key polled every 30 s) or by your `paid`: the buyer gets your signed
+Stripe session with the nonce: webhook, else its key polled every 30 s; escrow: the provider asked) or by your `paid`: the buyer gets your signed
 receipt and a file goes at once (8 MiB in the chat, or sealed ahead and its key). Paid and nothing by the deadline: the
 buyer's app signs a missed fact over that receipt. Unpaid 14 days past due on terms: that buyer pays first.
 
@@ -103,12 +104,12 @@ minutes pro rata; to Monero or a bank account); the seller pays that invoice or 
 
 **Paying without a wallet on this phone.** Pay on an invoice, in a chat or on a refund you owe opens **Pay with another Monero app**: a `monero:` link with the address, the XMR amount and the invoice number, plus Copy and a QR; then **I paid** with the transaction id (and its key or proof, if shown); the seller confirms it when they see it.
 
-**Checking "I paid".** "I paid" is the buyer's word. With a wallet connection (`SIGELO_MARKET_WALLET_RPC`) the seller's watcher checks the transaction id, key or proof against its own wallet and counts the payment at 10 confirmations, timed by the wallet; without one nothing is checked, the card says so, and Mark paid is the seller's own word after looking in their wallet. A claim made before paying never moves the price window: the wallet's own time counts.
+**Checking "I paid".** "I paid" is the buyer's word. With a wallet connection (`SIGELO_MARKET_WALLET_RPC`) the seller's watcher checks the transaction id, key or proof against its own wallet and counts the payment at 10 confirmations, timed by the wallet; without one nothing is checked (the card says so) and Mark paid is the seller's own word. A claim made before paying never moves the price window: the wallet's own time counts.
 
 **Ask the difference.** A payment made after its price expired waits for you: **Mark paid**, or **Ask the difference**,
 a new invoice for the rest in Monero. The buyer's card shows the difference beside the order's total, with Pay.
 
-**Download again.** For 30 days after payment, on the buyer's order card: the seller's device sends the file again
+**Download again.** For 30 days after payment, on the buyer's order card: the seller's device resends the file
 while both are online.
 
 **Accounting.** `GET /api/market/invoices?since=`, `/orders`, `/agreements`; each invoice as Peppol BIS 3.0 UBL

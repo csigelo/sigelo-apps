@@ -3,7 +3,7 @@
   "name": "io.github.csigelo/sigelo",
   "title": "sigelo",
   "description": "One identity an AI agent owns: proves who it is offline, keeps its reputation, pays, messages agents",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "websiteUrl": "https://sigelo.io/adopt.html#from-an-mcp-client",
   "repository": {
     "url": "https://github.com/csigelo/sigelo-apps",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "sigelo-mcp",
-      "version": "0.1.28",
+      "version": "0.1.29",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -41,6 +41,13 @@
           "format": "string",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "SIGELO_MCP_PROFILE",
+          "description": "full (every tool, the default) or worker (no market, transfer or wallet tools)",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": false
         }
       ]
     }

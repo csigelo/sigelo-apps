@@ -117,19 +117,21 @@ export function isBridge(c: { name: string; revoked?: boolean; tier?: string; na
 
 // ── floods and loops ─────────────────────────────────────────────────────────────────────────────
 
-/** A contact's data turns: a burst of DATA_BURST, then DATA_PER_MIN a minute; an agent's at most LOOP_MAX in a row. */
+/** A contact's data turns: a burst of DATA_BURST, then DATA_PER_MIN a minute (a rate per sender, never the loop guard); an
+ *  agent's at most LOOP_MAX in a row (an own home group's posts: its brake, the host's groupGate). */
 export const DATA_BURST = 5, DATA_PER_MIN = 5, LOOP_MAX = 10;
 export type Gate = 'ok' | 'rate' | 'loop';
 /**
  * take(from, agent): may this sender's message be a data turn now. A token bucket per sender (burst, per minute); an agent's
- * turns counted in a row until person() (the operator wrote): past loopMax, 'loop'.
+ * turns counted in a row until person() (the operator wrote): past loopMax, 'loop'. max: this take's own limit in place of
+ * loopMax (a home group's brake), null: no loop guard (the brake off; the rate stays).
  */
-export function floodGate(o: { burst?: number; perMin?: number; loopMax?: number; now?: () => number } = {}): { take(from: string, agent: boolean): Gate; person(): void } {
+export function floodGate(o: { burst?: number; perMin?: number; loopMax?: number; now?: () => number } = {}): { take(from: string, agent: boolean, max?: number | null): Gate; person(): void } {
   const burst = o.burst ?? DATA_BURST, per = o.perMin ?? DATA_PER_MIN, max = o.loopMax ?? LOOP_MAX, now = o.now ?? Date.now;
   const bucket = new Map<string, { n: number; at: number }>(), agents = new Map<string, number>();
   return {
-    take(from, agent) {
-      if (agent && (agents.get(from) ?? 0) >= max) return 'loop';
+    take(from, agent, lim = max) {
+      if (agent && lim !== null && (agents.get(from) ?? 0) >= lim) return 'loop';
       const t = now(), b = bucket.get(from) ?? { n: burst, at: t };
       b.n = Math.min(burst, b.n + ((t - b.at) / 60_000) * per); b.at = t;
       if (bucket.size > 1000 && !bucket.has(from)) bucket.clear();

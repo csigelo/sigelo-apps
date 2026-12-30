@@ -76,6 +76,9 @@ import java.util.regex.Pattern;
  *              the page takes the photo itself (getUserMedia, big-keep), else offers the picker
  *   big-hash   each 1 MiB chunk's SHA-256 and the whole file's, here (the page would take minutes) → {name, size, mtime, sha256, hashes}
  *   big-stat   {size, mtime}: the sender checks the file is still the one hashed
+ *   big-picture a doc decoded here (ImageDecoder: HEIC too, upright by its EXIF), at most side px long, on white, as a JPEG
+ *              → {type, data (base64), w, h, format}: the Me screen's picture; refused picture_format (the file's type) when Android reads none,
+ *              picture_large over 100 megapixels (its header) or out of memory
  *   a range    GET ORIGIN/.big/<doc>?size=&mtime=&from=&to= (MainActivity.serve → range): those bytes (≤ 1 MiB),
  *              409 when size or mtime moved, 404 for any other doc. No base64: the page fetch()es them. No from/to:
  *              the whole file, up to 64 MiB (a photo the page downscales for its preview).
@@ -281,14 +284,15 @@ final class BigFiles {
         // gallery: the gallery, photos and videos (the composer's "Photos and videos"); images: pictures only in the file
         // manager (an older page's Photo). gif: GIFs, and the MP4 and WebM that messengers save GIFs as (sent as a file).
         // Anything else: the file manager, any file (the composer's "Files").
-        boolean gif = m.optBoolean("gif", false), gallery = m.optBoolean("gallery", false) && !gif;
+        // stills: the gallery's photos alone, no videos (a profile picture).
+        boolean gif = m.optBoolean("gif", false), gallery = m.optBoolean("gallery", false) && !gif, stills = gallery && m.optBoolean("stills", false);
         List<Intent> tries = new ArrayList<>();
-        if (gallery) tries.addAll(galleryIntents(pendingPickMultiple));
+        if (gallery) tries.addAll(galleryIntents(pendingPickMultiple, stills ? "image/*" : null));
         Intent doc = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(gif ? "*/*" : gallery || m.optBoolean("images", false) ? "image/*" : "*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, pendingPickMultiple)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         if (gif) doc.putExtra(Intent.EXTRA_MIME_TYPES, GIF_TYPES);
-        if (gallery) doc.setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, MEDIA_TYPES);
+        if (gallery && !stills) doc.setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, MEDIA_TYPES);
         tries.add(doc);
         // The first that some app answers: the photo picker, a gallery app, then the file manager.
         for (Intent i : tries) {
@@ -686,6 +690,84 @@ final class BigFiles {
     JSONObject stat(JSONObject m) throws Exception {
         long[] st = statOf(docOf(profileOf(m), hex32(m, "doc")));
         return new JSONObject().put("size", st[0]).put("mtime", st[1]);
+    }
+
+    /** The longest side big-picture gives (side's default) and the most it may be asked for. */
+    static final int PICTURE_SIDE = 1024, PICTURE_SIDE_MAX = 2048;
+    /** The most pixels big-picture reads (its header's size, before any decode): 100 megapixels, a phone's largest photo. */
+    static final long PICTURE_PIXELS_MAX = 100_000_000L;
+
+    /** Thrown from the header callback: the picture is over PICTURE_PIXELS_MAX, never decoded. */
+    private static final class PictureTooLarge extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /**
+     * A picked or taken picture decoded here and given back small (the Me screen's picture, PICTURE_SIDE on its longer side,
+     * at most side): Android's ImageDecoder reads what the WebView cannot (HEIC and HEIF, a photo too large for the page to
+     * decode) and turns it upright by its EXIF orientation; laid on white (a JPEG has no transparency) → {type: image/jpeg,
+     * data (base64), w, h, format (the file's type, as its provider says)}. Not a picture Android reads: refused
+     * picture_format with its type. Over PICTURE_PIXELS_MAX by its header, or out of memory while read: refused
+     * picture_large, the bitmaps freed (an OutOfMemoryError is an Error, which answer()'s catch would not take).
+     */
+    JSONObject picture(JSONObject m) throws Exception {
+        String where = docOf(profileOf(m), hex32(m, "doc"));
+        int side = m.optInt("side", PICTURE_SIDE);
+        if (side < 16 || side > PICTURE_SIDE_MAX) throw new SigeloBridge.Refused("big", "side: 16 to " + PICTURE_SIDE_MAX);
+        String format = typeOfDoc(where);
+        android.graphics.ImageDecoder.Source src = where.startsWith("f:")
+            ? android.graphics.ImageDecoder.createSource(new File(photos(activity), where.substring(2)))
+            : android.graphics.ImageDecoder.createSource(activity.getContentResolver(), Uri.parse(where.substring(2)));
+        String tooLarge = "more than " + PICTURE_PIXELS_MAX / 1_000_000 + " megapixels";
+        android.graphics.Bitmap bm = null, out = null;
+        java.io.ByteArrayOutputStream jpeg = new java.io.ByteArrayOutputStream();
+        int w, h;
+        try {
+            bm = android.graphics.ImageDecoder.decodeBitmap(src, (dec, info, s) -> {
+                int iw = info.getSize().getWidth(), ih = info.getSize().getHeight(), longer = Math.max(iw, ih);
+                if ((long) iw * ih > PICTURE_PIXELS_MAX) throw new PictureTooLarge();
+                if (longer > side) dec.setTargetSize(Math.max(1, Math.round(iw * (float) side / longer)), Math.max(1, Math.round(ih * (float) side / longer)));
+                dec.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+            out = android.graphics.Bitmap.createBitmap(bm.getWidth(), bm.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(out);
+            c.drawColor(0xFFFFFFFF);
+            c.drawBitmap(bm, 0, 0, null);
+            out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, jpeg);
+            w = out.getWidth();
+            h = out.getHeight();
+        } catch (PictureTooLarge e) {
+            throw new SigeloBridge.Refused("picture_large", tooLarge);
+        } catch (android.graphics.ImageDecoder.DecodeException | IllegalArgumentException e) {
+            throw new SigeloBridge.Refused("picture_format", format == null ? "not a picture this phone reads" : format);
+        } catch (Throwable e) {
+            // OutOfMemoryError (a picture the decoder could not scale down) and any other Error: refused, not a crash.
+            // The bitmaps freed first, whatever was thrown.
+            if (bm != null) bm.recycle();
+            if (out != null) out.recycle();
+            bm = null;
+            out = null;
+            if (e instanceof Exception) throw (Exception) e;   // a file gone, a provider refusing: as before
+            throw new SigeloBridge.Refused("picture_large", tooLarge);
+        } finally {
+            if (bm != null) bm.recycle();
+            if (out != null) out.recycle();
+        }
+        return new JSONObject().put("type", "image/jpeg").put("data", Base64.encodeToString(jpeg.toByteArray(), Base64.NO_WRAP)).put("w", w).put("h", h)
+            .put("format", format == null ? JSONObject.NULL : format);
+    }
+
+    /** A doc's MIME type: its provider's for a picked one, by its name for a file kept here; null when none is known. */
+    private String typeOfDoc(String where) {
+        if (where.startsWith("f:")) {
+            String n = where.substring(2), ext = n.lastIndexOf('.') >= 0 ? n.substring(n.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT) : "";
+            return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        }
+        try {
+            return activity.getContentResolver().getType(Uri.parse(where.substring(2)));
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**

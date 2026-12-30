@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { canonicalize } from 'sigelo';
 import * as W from './home-wire.mjs';
 import { cast, seed } from './gen-group2.mjs';
+import { signAs } from './kdf.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 let count = 0;
@@ -195,6 +196,97 @@ const ORIG = { A: A.did, B: B0.did, C: C.did };
   ok(checkOf(() => W.sealEntry({ topic, epoch: 1, flags: W.FLAG.admin, write: AW[1], HK: K[1].HK, hint: new Uint8Array(8), n: 0, mk: new Uint8Array(32), content: state.content })) === 'group_entry', 'a state part is always kept');
   ok(checkOf(() => W.checkVote({ choices: [2] }, { options: ['a', 'b'], multi: false })) === 'group_message' && checkOf(() => W.checkVote({ choices: [0, 1] }, { options: ['a', 'b'], multi: false })) === 'group_message' && checkOf(() => W.checkVote({ choices: [0, 1] }, { options: ['a', 'b'], multi: true })) === 'accepted', 'a vote against its poll');
   ok(W.TYPS.length === 33 && W.TYPS.includes('task') && W.TYPS.includes('answer') && !W.TYPS.includes('call') && W.RESERVED.includes('call'), '33 body types (task the newest), call reserved');
+}
+
+// ================================================================ the state machine on forged rows (group2.mjs readRow)
+{
+  const { readRow, fresh, installEpoch } = (await import('./group2.mjs')).internals;
+  const { B1 } = cast(), T0 = (await import('./gen-group2.mjs')).T0, now = T0 + 5000, E = seed('E1'), Kx = W.epochKeys(E, gid);
+  const member = (G, d, role, chain, current = d) => { G.roster[d] = { current, name: role, kind: 'human', role, gkey: null, chain, since: 1 }; };
+  const groupOf = () => { const G = fresh({ gid, topic, home: 'relay.sigelo.ai', owner: A.did, status: 'member', gkey: W.b64u(seed('gk')) }); installEpoch(G, 1, E); G.epoch = 1; member(G, A.did, 'owner', chains.A); return G; };
+  const ctxOf = () => ({ me: { original: A.did, current: A.did, operators: new Set(), blocked: () => false }, now, items: [], auto: [] });
+  let i = 0, seq = 10;
+  const post = (n, signer, from, { chain, text = 'hi', mk } = {}) => {
+    const body = { v: W.GROUP2_V, typ: 'msg', gid, mid: (++i).toString(16).padStart(16, '0'), iat: now, from, epoch: 1, at: seq, text };
+    const content = { body, sig: signAs({ secret: signer.secret }, body), ...(chain && { chain }) };
+    return W.sealEntry({ topic, epoch: 1, write: Kx.W, HK: Kx.HK, hint: W.senderHint(Kx.HK, B0.did), n, mk: mk ?? W.messageKey(W.chainStart(E, gid, B0.did), n), content });
+  };
+  // Burn: C, a member (it holds E, so W and HK), seals one row under B's hint at counter 4096 with a body under a junk key.
+  {
+    const G = groupOf(), ctx = ctxOf();
+    member(G, B0.did, 'member', chains.B0); member(G, C.did, 'member', chains.C);
+    readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(0, B0, B0.did) });
+    readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(4096, C, C.did, { mk: new Uint8Array(32) }) });
+    const rec = Object.values(G.chains[1])[0];
+    for (let n = 1; n <= 5; n++) readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(n, B0, B0.did, { text: `hi ${n}` }) });
+    ok(rec.n === 1 && ctx.items.length === 6 && (G.dropped.group_key ?? 0) === 1 && !G.dropped.group_history, `a forged row far ahead under another's hint moves no chain: B's next rows all read (chain at ${Object.values(G.chains[1])[0].n}, ${ctx.items.length} items, ${JSON.stringify(G.dropped)})`);
+    // The same with C's own signature on a body that opens: refused (another member's chain), nothing moved either.
+    readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(4096, C, C.did) });
+    readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(6, B0, B0.did, { text: 'hi 6' }) });
+    ok(Object.values(G.chains[1])[0].n === 7 && ctx.items.length === 7 && G.dropped.group_sig === 1, `a row that opens, signed by another member under B's hint: group_sig, B's chain unmoved (${JSON.stringify(G.dropped)})`);
+  }
+  // Rollback: B rotated B0 → B1 (the roster holds the chain with the rotation); a holder of the retired key B0 posts with the
+  // chain before the rotation: refused, the roster keeps B1; B's real key posts on, with no chain.
+  {
+    const G = groupOf(), ctx = ctxOf();
+    member(G, B0.did, 'member', chains.B1, B1.did);
+    readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(0, B0, B0.did, { chain: chains.B0, text: 'by the retired key' }) });
+    readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(1, B1, B1.did, { text: 'by B1' }) });
+    ok(G.roster[B0.did].current === B1.did && G.roster[B0.did].chain.rotations.length === 1 && ctx.items.map((x) => x.content).join() === 'by B1' && G.dropped.group_sig === 1,
+      `a chain without the rotation held: the retired key's post refused, the roster keeps the current key, its own posts read (${JSON.stringify([ctx.items.map((x) => x.content), G.dropped])})`);
+    // A member's rotation carried in its post is taken (a chain that extends the one held).
+    const H = groupOf(), hx = ctxOf();
+    member(H, B0.did, 'member', chains.B0);
+    readRow(H, hx, { lane: 0, seq: ++seq, bytes: post(0, B1, B1.did, { chain: chains.B1, text: 'rotated' }) });
+    ok(H.roster[B0.did].current === B1.did && hx.items.length === 1, 'a chain that extends the one held: taken, its rotation kept');
+  }
+  // A mid used again once seen let it go (SEEN_MAX is shared by every body): a message whose mid the history holds is refused.
+  {
+    const G = groupOf(), ctx = ctxOf();
+    member(G, B0.did, 'member', chains.B0);
+    readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(0, B0, B0.did, { text: 'first' }) });
+    const mid = G.history[0].mid;
+    delete G.seen[mid];
+    i--;
+    readRow(G, ctx, { lane: 0, seq: ++seq, bytes: post(1, B0, B0.did, { text: 'again' }) });
+    ok(G.history.length === 1 && G.history[0].mid === mid && G.history[0].text === 'first' && G.dropped.group_message === 1, 'a message reusing a mid the history holds: dropped, the first kept (G-9)');
+  }
+}
+// ================================================================ who deletes whose message: the kick's ranks
+{
+  const del = { typ: 'delete', re: '0'.repeat(16) };
+  const as = (role, authorRole) => checkOf(() => W.authorize(del, { role, self: 'did:me', author: 'did:other', authorRole }));
+  ok(as('moderator', 'member') === 'accepted' && as('moderator', 'moderator') === 'group_role' && as('moderator', 'admin') === 'group_role' && as('admin', 'moderator') === 'accepted'
+    && as('admin', 'admin') === 'group_role' && as('admin', 'owner') === 'group_role' && as('owner', 'admin') === 'accepted' && as('member', 'member') === 'group_role' && as('moderator', null) === 'accepted',
+    'delete of another\'s message: a moderator a member\'s, an admin a moderator\'s, the owner an admin\'s; nobody the owner\'s');
+}
+
+// ================================================================ a file post from a CLI or an MCP server (sigelo-agent group send --file)
+{
+  const G2 = await import('./group2.mjs');
+  ok(G2.fileType('a.PDF') === 'application/pdf' && G2.fileType('p.jpeg') === 'image/jpeg' && G2.fileType('notes') === 'application/octet-stream' && G2.fileType('x.tar.zst') === 'application/octet-stream',
+    'fileType: the media type by the name\'s extension, any case; else application/octet-stream');
+  const bad = async (data) => { try { await G2.sendFileData({ carrier: null, file: '/nonexistent/x.groups2.json', group: 'g', name: 'a.txt', data }); return 'accepted'; } catch (e) { return e.check; } };
+  ok((await bad('aGk=')) === 'group_file' && (await bad('a+b/')) === 'group_file' && (await bad(42)) === 'group_file', 'sendFileData: data not unpadded base64url: group_file, before the groups file is read');
+  ok(W.unb64u(Buffer.from('the minutes\n').toString('base64url'))?.length === 12, 'sendFileData\'s data: Node\'s base64url is what home-wire reads');
+  const dir = async (size) => { try { await G2.sendDirect({ carrier: null, file: '/nonexistent/x.groups2.json', group: 'g', name: 'a.bin', size, sha256: '0'.repeat(64), id: '1'.repeat(32), list: '2'.repeat(64) }); return 'accepted'; } catch (e) { return e.check; } };
+  ok((await dir(8 * 2 ** 20)) === 'group_file' && (await dir(12)) === 'group_file', 'sendDirect: a file of 8 MiB or less is refused (it goes into the log), before the groups file is read');
+  const big = { name: 'a.bin', size: 8 * 2 ** 20 + 1, sha256: '0'.repeat(64), type: 'application/octet-stream', id: '1'.repeat(32), chunk: W.CHUNK, chunks: 9, list: '2'.repeat(64) };
+  const body = (f) => { try { W.checkBody({ v: W.GROUP2_V, typ: 'msg', gid: '3'.repeat(32), mid: '4'.repeat(16), iat: 1, from: A.did, epoch: 1, at: 0, file: f }); return 'ok'; } catch (e) { return e.check; } };
+  ok(body(big) === 'ok' && body({ ...big, chunks: 8 }) !== 'ok' && body({ ...big, size: 100 }) !== 'ok', 'a direct file (sendDirect\'s manifest) passes the wire past 8 MiB only, its chunks the size\'s');
+}
+
+// ================================================================ a reply to a photo, a voice message, a file or a GIF (the operator: "reply to files or
+// pictures still doesn't work … in the group"): re names the message by its mid whatever it holds; a file may answer one too.
+{
+  const now = 1798000000, base = { v: W.GROUP2_V, typ: 'msg', gid, iat: now, from: A.did, epoch: 1, at: 3 };
+  const fileOf = (name, type, size) => ({ name, size, sha256: 'ab'.repeat(32), type, parts: Array.from({ length: Math.ceil(size / W.BLOB_PART) }, (_, k) => (k + 1).toString(16).padStart(16, '0')) });
+  const files = [fileOf('IMG_5.jpg', 'image/jpeg', 300000), fileOf('voice-20261227-101501.webm', 'audio/webm', 9000), fileOf('agenda.pdf', 'application/pdf', 12), fileOf('wave-3-3.gif.mp4', 'video/mp4', 40000)];
+  const checks = files.map((f, k) => [checkOf(() => W.checkBody({ ...base, mid: `a${k}`.padEnd(16, '0'), file: f })), checkOf(() => W.checkBody({ ...base, mid: `b${k}`.padEnd(16, '0'), text: 'nice', re: `a${k}`.padEnd(16, '0') }))]);
+  const fileReply = checkOf(() => W.checkBody({ ...base, mid: 'c'.repeat(16), file: files[2], text: 'the agenda', re: 'a0'.padEnd(16, '0') }));
+  const badRe = checkOf(() => W.checkBody({ ...base, mid: 'd'.repeat(16), text: 'nice', re: 'A0' }));
+  ok(checks.every(([a, b]) => a === 'accepted' && b === 'accepted') && fileReply === 'accepted' && badRe !== 'accepted',
+    `a reply by mid to a photo, a voice message, a file and a GIF in the log; a file (with its caption) answering one; re not a mid refused (${JSON.stringify([checks, fileReply, badRe])})`);
 }
 
 for (const f of fails) console.log('FAIL ' + f);

@@ -5,7 +5,7 @@
 // implementations must agree; then adopt (a keeper's /delegate answer, a recovery rotation).
 //   node test-identity.ts   (the Go cross-check SKIPs, loudly, when `go` is not on PATH)
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { attest, did, keygen, rotate, sign, verify, verifySig, type Binding, type Genesis, type Rotation } from 'sigelo';
 import { agentIdentitySeed, deriveRoot, keeperRoot, newRoot, recoveryCommitment, rootFromMnemonic } from 'sigelo/dist/keys.js';
@@ -82,6 +82,44 @@ ok('init over an identity: refused, naming it and where a code goes, never "move
   try { r2('init', '--no-recovery', '--force'); } catch (e) { again = String((e as { stderr?: string }).stderr ?? ''); }
   ok('init --force: the old identity kept as <file>.bak first, a new one written; a second --force with the .bak there: refused, nothing moved',
     second.did !== first.did && did(kept.genesis) === first.did && again.includes('.bak exists') && (JSON.parse(r2('whoami')) as { did: string }).did === second.did, again);
+  // Its spool, inbox log, links and kind move with it (Fable C-8); a key provider that fails puts the old identity back.
+  const H3 = tmpHome('id-force2'), r3 = (env: Record<string, string>, ...a: string[]) => spawnSync('node', [CLI, ...a], { env: { PATH: process.env['PATH'], SIGELO_KEY_PROVIDER: 'file', HOME: H3, ...env }, encoding: 'utf8' });
+  const p3 = join(H3, '.config', 'moadim', 'sigelo.local.json'), b3 = p3.replace(/\.json$/, ''), one = JSON.parse(r3({}, 'init', '--no-recovery').stdout) as { did: string };
+  for (const x of ['.inbox.log', '.links.json', '.kind', '.passes.json']) writeFileSync(b3 + x, '{}', { mode: 0o600 });
+  mkdirSync(`${b3}.spool`, { recursive: true });
+  const was = readFileSync(p3, 'utf8'), bad = r3({ SIGELO_KEY_PROVIDER: 'agent', SIGELO_KEY_AGENT: join(H3, 'none', 'agent.sock') }, 'init', '--no-recovery', '--force');
+  ok('init --force with a key provider that fails: refused, the old identity and its files back where they were, no .bak left',
+    bad.status !== 0 && readFileSync(p3, 'utf8') === was && !existsSync(`${p3}.bak`) && existsSync(`${b3}.inbox.log`) && existsSync(`${b3}.spool`) && bad.stderr.includes('back as it was'), bad.stderr);
+  const good = r3({}, 'init', '--no-recovery', '--force');
+  ok('init --force: the spool, the inbox log, links, kind and passes kept as .bak with the identity',
+    good.status === 0 && ['.json', '.inbox.log', '.links.json', '.kind', '.passes.json', '.spool'].every((x) => existsSync(`${b3}${x}.bak`)) && !existsSync(`${b3}.inbox.log`) && (JSON.parse(good.stdout) as { did: string }).did !== one.did, good.stderr);
+  rmSync(H2, { recursive: true, force: true }); rmSync(H3, { recursive: true, force: true });
+}
+
+{
+  // Who the operator is comes from attestations that verify: a planted sigelo-relay/operator attestation (bad signature,
+  // an issuer whose genesis is not stored) is refused by add-attestation and, written into the file by other means,
+  // names nobody (whoami has no operator, rotate is not refused as a worker's). A genuine one, its issuer stored: taken.
+  const HW = tmpHome('id-operator'), rw = (a: string[], input?: string): { status: number | null; stdout: string; stderr: string } => spawnSync('node', [CLI, ...a], { env: { PATH: process.env['PATH'], SIGELO_KEY_PROVIDER: 'file', HOME: HW }, encoding: 'utf8', input });
+  const w = JSON.parse(rw(['init', '--no-recovery']).stdout) as { did: string }, op = keygen({ recovery: new Uint8Array(32) }), t = Math.floor(Date.now() / 1000);
+  const body = { v: 'sigelo/0', typ: 'attestation', iss: op.did, sub: w.did, iat: t - 60, exp: t + 86400, ctx: 'sigelo-relay/operator', admission: 'invite', admission_by: op.did, claims: { relay: 'r.test' } } as const;
+  const planted = { body: { ...body, iat: 1, exp: 2 }, sig: 'AAAA' }, real = { body, sig: sign(op.secret, body) };
+  const p1 = rw(['add-attestation', JSON.stringify(planted)]), p2 = rw(['add-attestation', JSON.stringify(real)]);
+  ok('add-attestation: an operator attestation that does not verify (a junk signature; a real one whose issuer is not stored): refused, nothing stored',
+    p1.status !== 0 && p1.stderr.includes('stored only when it verifies') && p2.status !== 0 && (JSON.parse(rw(['whoami']).stdout) as { attestations: number; operator?: string }).attestations === 0, p1.stderr + p2.stderr);
+  const f = join(HW, '.config', 'moadim', 'sigelo.local.json'), st = load(f);
+  st.attestations.push({ body: { ...body, sig: undefined } as never, sig: 'AAAA' }, { body: { ...body, iss: op.did, exp: 2, iat: 1 }, sig: sign(op.secret, { ...body, exp: 2, iat: 1 }) });
+  st.attestations = st.attestations.map((a) => ({ body: Object.fromEntries(Object.entries(a.body).filter(([, v]) => v !== undefined)) as never, sig: a.sig }));
+  save(f, st);
+  const who = JSON.parse(rw(['whoami']).stdout) as { operator?: string }, rot = rw(['rotate']);
+  ok('planted operator attestations in the file (a junk signature; a signed one whose issuer is not stored): whoami names no operator, rotate is not refused as a worker\'s',
+    who.operator === undefined && rot.status === 0 && !rot.stderr.includes('rotate_worker'), JSON.stringify(who) + rot.stderr);
+  const HG = tmpHome('id-operator-real'), rg = (a: string[]): { status: number | null; stdout: string; stderr: string } => spawnSync('node', [CLI, ...a], { env: { PATH: process.env['PATH'], SIGELO_KEY_PROVIDER: 'file', HOME: HG }, encoding: 'utf8' });
+  const g = JSON.parse(rg(['init', '--no-recovery']).stdout) as { did: string }, gb = { ...body, sub: g.did }, ga = { body: gb, sig: sign(op.secret, gb) };
+  const gi = rg(['add-issuer', JSON.stringify(op.genesis)]), gadd = rg(['add-attestation', JSON.stringify(ga)]), gw = JSON.parse(rg(['whoami']).stdout || '{}') as { operator?: string }, grot = rg(['rotate']);
+  ok('a genuine operator attestation, its issuer stored first: stored; whoami names that operator; rotate refused (rotate_worker)',
+    gi.status === 0 && gadd.status === 0 && gw.operator === op.did && grot.status !== 0 && grot.stderr.includes('rotate_worker'), gadd.stderr + JSON.stringify(gw) + grot.stderr);
+  rmSync(HW, { recursive: true, force: true }); rmSync(HG, { recursive: true, force: true });
 }
 
 // ── whoami ────────────────────────────────────────────────────────────────────────────────
@@ -387,7 +425,7 @@ if (!existsSync(built) && !hasGo) {
     f['secret'] === hex(seed) && (!posixModes || (statSync(idFile).mode & 0o777) === 0o600) && !readFileSync(idFile, 'utf8').includes('tok-secret'));
   ok('adopt refuses to overwrite without --force', at2Fails(JSON.stringify(answer), 'adopt', '-').includes('refusing to overwrite'));
   at2In(JSON.stringify(answer), 'adopt', '-', '--force');
-  ok('adopt --force replaces it', JSON.parse(at2('whoami')).did === minted.did);
+  ok('adopt --force replaces it, the old identity kept as <file>.bak first (THREAT-MODEL §2.11a)', JSON.parse(at2('whoami')).did === minted.did && existsSync(`${idFile}.bak`) && did((JSON.parse(readFileSync(`${idFile}.bak`, 'utf8')) as { genesis: Genesis }).genesis) === adopted.did);
   const att = attest({ secret: world.secret, iss: world.did, sub: minted.did, iat: now - 60, exp: now + 86400, ctx: CTX, admission: 'open', claims: { n: 1 } });
   at2In(JSON.stringify(world.genesis), 'add-issuer', '-');
   at2In(JSON.stringify(att), 'add-attestation', '-');

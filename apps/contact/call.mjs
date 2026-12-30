@@ -1178,7 +1178,8 @@ export class Phone {
    * onPreview(stream | null) this side's. Without it the page still receives the far end's video, it shows no Camera.
    */
   useVideo({ camera, onVideo = () => {}, onPreview = () => {} } = {}) { this.vh = { camera, onVideo, onPreview }; }
-  /** view().video: mine and theirs on or off; paused: this side's sending (weak, away); theirsPaused; facing; can; error. */
+  /** view().video: mine off, preview (the camera open, shown only here, nothing sent) or on; theirs on or off; paused: this
+   *  side's sending (weak, away); theirsPaused; facing; can; error. */
   #vView() {
     const v = this.v;
     return { mine: v?.mine ?? 'off', theirs: v && v.theirs !== 'off' ? 'on' : 'off', theirsPaused: v?.theirs === 'paused', paused: v?.mine === 'on' ? v.paused : null,
@@ -1188,7 +1189,7 @@ export class Phone {
     if (this.v && this.v.id === this.id) return this.v;
     if (this.v) this.#vEnd();
     this.v = { id: this.id, mine: 'off', theirs: 'off', paused: null, facing: 'user', since: 0, error: null, stream: null, remote: null, told: 'off', mySeq: 0, theirSeq: 0,
-      pc: null, tr: null, seq: 0, applied: 0, answered: false, hasRemote: false, pending: [], early: null, policy: 'all', relayed: null, clean: 0, downAt: 0, rebuilt: 0 };
+      pc: null, tr: null, seq: 0, applied: 0, answered: false, hasRemote: false, pending: [], early: null, policy: 'all', relayed: null, clean: 0, downAt: 0, rebuilt: 0, gen: 0, opening: false, flipping: false };
     this.#start('vwatch', this.o.statsMs, () => this.#vWatch());
     return this.v;
   }
@@ -1196,21 +1197,48 @@ export class Phone {
   #vOut(v, sdp) { return v.policy === 'relay' ? relayOnly(sdp) : sdp; }
   #vTracks(v) { for (const t of v.stream?.getTracks?.() ?? []) { try { t.stop(); } catch {} } v.stream = null; try { this.vh?.onPreview(null); } catch {} }
 
-  /** Camera: this side's camera on (the permission asked at this tap only) or off. The call's audio goes on as it was. */
+  /** The camera opened for this side's eyes only (the preview before sharing): mine "preview", nothing sent, no message, no
+   *  connection; video(true) then shares this very camera, video(false) closes it. The permission asked at this tap only. */
+  async preview() {
+    const c = this.call;
+    if (!c || c.state !== 'active' || !this.id || !this.pc || typeof this.vh?.camera !== 'function') return;
+    const v = this.#v();
+    if (v.mine !== 'off' || v.opening) return;
+    v.error = null;
+    if (await this.#vOpen(v)) v.mine = 'preview';
+    this.#changed();
+  }
+  /** The camera of v.facing opened into v.stream (the one before stopped), the preview told; → whether it opened (false:
+   *  refused, v.error said; or cancelled, by Camera off or the end). Opened while the screen is away (a permission dialog
+   *  over the app): closed again at once, opened once back. */
+  async #vOpen(v) {
+    const gen = ++v.gen;
+    v.opening = true;
+    let s;
+    try { s = await this.vh.camera(v.facing); } catch (e) { if (v.gen === gen) { v.opening = false; v.error = this.#vErr(e); } return false; }
+    const stop = () => { for (const t of s?.getTracks?.() ?? []) { try { t.stop(); } catch {} } };
+    if (this.v !== v || v.gen !== gen || this.call?.state !== 'active') { stop(); return false; }
+    v.opening = false;
+    if (v.paused === 'away') { stop(); return true; }
+    for (const t of s.getVideoTracks?.() ?? []) { try { t.contentHint = 'motion'; } catch {} }
+    const old = v.stream;
+    v.stream = s;
+    if (old && old !== s) for (const t of old.getTracks?.() ?? []) { try { t.stop(); } catch {} }
+    try { this.vh.onPreview(s); } catch {}
+    return true;
+  }
+  /** Camera: this side's camera shared (from the preview: that same camera; else opened now, the permission asked at this
+   *  tap only) or off (a camera still opening: cancelled). The call's audio goes on as it was. */
   async video(on) {
     const c = this.call;
     if (!c || c.state !== 'active' || !this.id || !this.pc) return;
     if (on && typeof this.vh?.camera !== 'function') return;
     const v = this.#v();
     if (on) {
-      if (v.mine === 'on') return;
+      if (v.mine === 'on' || (v.opening && v.mine !== 'preview')) return;   // the preview's camera switching: shared once it opens
       v.error = null;
-      let s;
-      try { s = await this.vh.camera(v.facing); } catch (e) { v.error = this.#vErr(e); this.#changed(); return; }
-      if (this.v !== v || this.call?.state !== 'active') { for (const t of s?.getTracks?.() ?? []) { try { t.stop(); } catch {} } return; }
-      for (const t of s.getVideoTracks?.() ?? []) { try { t.contentHint = 'motion'; } catch {} }
-      v.stream = s; v.mine = 'on';
-      try { this.vh.onPreview(s); } catch {}
+      if (v.mine !== 'preview' && !await this.#vOpen(v)) { this.#changed(); return; }
+      v.mine = 'on';
       this.#changed();
       await this.#vRun(async () => {
         this.#vSay();
@@ -1220,27 +1248,38 @@ export class Phone {
         else this.#start('vwait', this.o.videoWaitMs ?? VIDEO_WAIT_MS, () => { if (this.v === v && !v.pc && v.mine === 'on') this.#vNone(v); });
       });
     } else {
-      if (v.mine === 'off') return;
+      if (v.opening) { v.gen++; v.opening = false; }
+      if (v.mine === 'off') { this.#vTracks(v); this.#changed(); return; }
+      const was = v.mine;
       v.mine = 'off'; v.paused = v.paused === 'away' ? 'away' : null;
       this.#vTracks(v);
-      await this.#vRun(async () => { await this.#vSend(); this.#vSay(); });
+      if (was === 'on') await this.#vRun(async () => { await this.#vSend(); this.#vSay(); });
     }
     this.#changed();
   }
-  /** Switch camera (front, back): the other one asked, sent in place of this one. */
+  /**
+   * Switch camera (front, back), in the preview or while sharing: one camera open at a time (most phones cannot open both:
+   * the second refused while the first runs), so this one stopped, the other opened and put on the same sender in its
+   * place (replaceTrack: no new offer, the far end's picture goes on). The other refused: this one opened again.
+   */
   async flip() {
     const v = this.v;
-    if (!v || v.mine !== 'on' || v.paused === 'away') return;
-    const facing = v.facing === 'user' ? 'environment' : 'user';
-    let s;
-    try { s = await this.vh.camera(facing); } catch (e) { v.error = this.#vErr(e); this.#changed(); return; }
-    if (this.v !== v || v.mine !== 'on') { for (const t of s?.getTracks?.() ?? []) { try { t.stop(); } catch {} } return; }
-    const old = v.stream;
-    v.stream = s; v.facing = facing;
-    for (const t of s.getVideoTracks?.() ?? []) { try { t.contentHint = 'motion'; } catch {} }
-    try { this.vh.onPreview(s); } catch {}
-    await this.#vRun(() => this.#vSend());
-    for (const t of old?.getTracks?.() ?? []) { try { t.stop(); } catch {} }
+    if (!v || v.mine === 'off' || v.paused === 'away' || v.flipping || typeof this.vh?.camera !== 'function') return;
+    v.flipping = true;
+    const was = v.facing, mine = v.mine;
+    try {
+      for (const t of v.stream?.getTracks?.() ?? []) { try { t.stop(); } catch {} }
+      v.facing = was === 'user' ? 'environment' : 'user';
+      v.error = null;
+      if (!await this.#vOpen(v)) {
+        const e = v.error;
+        if (this.v !== v || v.mine !== mine) return;
+        v.facing = was;
+        if (await this.#vOpen(v)) v.error = e;
+        else { v.stream = null; await this.video(false); return; }
+      }
+      if (v.mine === 'on') await this.#vRun(() => this.#vSend());
+    } finally { v.flipping = false; }
     this.#changed();
   }
   /** The call screen away (Back to the bar, the page hidden): this side's camera stopped and nothing sent (battery); the far
@@ -1251,15 +1290,13 @@ export class Phone {
     if (away) {
       if (v.paused === 'away') return;
       v.paused = 'away';
-      if (v.mine === 'on') this.#vTracks(v);
+      if (v.mine !== 'off') this.#vTracks(v);
       await this.#vRun(async () => { await this.#vSend(); this.#vSay(); });
     } else {
       if (v.paused !== 'away') return;
       v.paused = null; v.clean = 0;
-      if (v.mine === 'on') {
-        try { const s = await this.vh.camera(v.facing); if (this.v !== v || v.mine !== 'on') { for (const t of s?.getTracks?.() ?? []) t.stop?.(); return; } v.stream = s; try { this.vh.onPreview(s); } catch {} }
-        catch (e) { v.error = this.#vErr(e); v.mine = 'off'; }
-      }
+      if (v.mine !== 'off' && !await this.#vOpen(v) && this.v === v) { v.mine = 'off'; this.#vTracks(v); }
+      if (this.v !== v) return;
       await this.#vRun(async () => { await this.#vSend(); this.#vSay(); });
     }
     this.#changed();
@@ -1268,7 +1305,7 @@ export class Phone {
   #vSay() {
     const v = this.v;
     if (!v || !this.id) return;
-    const cam = v.mine === 'off' ? 'off' : v.paused ? 'paused' : 'on';
+    const cam = v.mine !== 'on' ? 'off' : v.paused ? 'paused' : 'on';
     if (cam === v.told) return;
     v.told = cam;
     void this.api('POST', '/api/calls/video', { id: this.id, typ: 'vstate', seq: ++v.mySeq, cam }).catch(() => {});
@@ -1282,7 +1319,14 @@ export class Phone {
     v.policy = policy;
     const pc = new this.RTC({ iceServers: iceServersOf(policy === 'relay' ? [] : this.stun, turn), bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require',
       ...(policy === 'relay' && { iceTransportPolicy: 'relay' }), ...(certificates && { certificates }) });
-    pc.addEventListener('track', (ev) => { if (this.v !== v || v.pc !== pc) return; v.remote = ev.streams?.[0] ?? null; try { this.vh?.onVideo(v.remote); } catch {} });
+    // The far end's track in a stream of its own: the video sender is a bare transceiver (no stream named in its SDP, "a=msid:-"),
+    // so the event's streams is empty (it was taken as "no video": the far end's tile stayed empty while frames arrived).
+    pc.addEventListener('track', (ev) => {
+      if (this.v !== v || v.pc !== pc) return;
+      const MS = globalThis.MediaStream;
+      v.remote = ev.streams?.[0] ?? (ev.track && typeof MS === 'function' ? new MS([ev.track]) : null);
+      try { this.vh?.onVideo(v.remote); } catch {}
+    });
     return pc;
   }
   /** VP8 first where the browser says (smaller SDP, a software encoder everywhere). */

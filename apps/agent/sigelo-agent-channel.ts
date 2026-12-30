@@ -8,11 +8,14 @@
  * The turn's final text is the reply: an envelope {channel, handle, re: <its id>, text, files} back to the bridge. A line
  * `attach: /absolute/path` in it sends that file too, only after the operator's Allow (an approval card, as a tool's);
  * approve: true (the bridge's reply_approval) puts the whole reply behind one. Denied or timed out: dropped, the operator told.
+ * An attached file follows the host's queue's rule (sigelo-agent-hostqueue.ts takeFile): inside a session's work folder, copied
+ * once before its card (one descriptor, no link followed, hashed as read); the copy is what goes, so nothing swapped after the
+ * card is sent.
  */
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
+import { takeFile } from './sigelo-agent-hostqueue.ts';
 import type { Routed, WatchContact } from './sigelo-agent-watch.ts';
 import { isBridge } from './sigelo-agent-guard.ts';
 
@@ -57,7 +60,8 @@ export function attachments(body: string): { text: string; paths: string[] } {
 export function cliSendFile(identity: string, did: string, path: string): Promise<{ ok: boolean; detail: string }> {
   const cli = join(import.meta.dirname, import.meta.filename.endsWith('.ts') ? 'cli.ts' : 'cli.js');
   return new Promise((done) => {
-    const p = spawn(process.execPath, [cli, 'send-file', did, path, '--identity', identity], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const env = { ...process.env }; delete env['SIGELO_HOST_QUEUE'];   // the host as itself, never a hosted session
+    const p = spawn(process.execPath, [cli, 'send-file', did, path, '--identity', identity], { stdio: ['ignore', 'ignore', 'pipe'], env });
     let err = '';
     p.stderr.on('data', (d: Buffer) => { err += String(d); });
     p.on('error', (e) => done({ ok: false, detail: e.message }));
@@ -71,6 +75,10 @@ export interface DeskOptions {
   render(v: ChannelView): string;
   send(to: string, content: Record<string, unknown>): Promise<{ status: string; detail?: string }>;
   sendFile(to: string, path: string): Promise<{ ok: boolean; detail: string }>;
+  /** The work folders of the sessions running now: an attached file must be inside one. */
+  folders(): string[];
+  /** Where the host keeps its copies of attached files (a directory of its own). */
+  files: string;
   /** A line to the operator (the privacy note, once per channel). */
   tell(line: string): void;
   log(line: string): void;
@@ -100,23 +108,25 @@ export function channelDesk(o: DeskOptions): { route(m: Routed, c: WatchContact 
       const reply: ChannelReply = async (body, approve) => {
         const { text, paths } = attachments(body), sent: ChannelFile[] = [], notes: string[] = [];
         const no = (yes: boolean | null): string => (yes === false ? 'the operator said no' : 'no answer in time');
+        // Each file copied once now, before any card (the work-folder rule, no link followed): what the card names is what goes.
         const files = paths.flatMap((p) => {
-          let size = -1;
-          try { const st = statSync(p); if (st.isFile()) size = st.size; } catch {}
-          if (size < 0 || size > CHANNEL_FILE_MAX) { notes.push(`${basename(p)} not sent: ${size < 0 ? 'no such file' : 'over 8 MiB'}`); return []; }
-          return [{ p, size }];
+          const t = takeFile(p, o.folders(), o.files, CHANNEL_FILE_MAX);
+          if ('bad' in t) { notes.push(`${basename(p)} not sent: ${t.bad.slice(p.length + 2)}`); return []; }
+          return [{ p, ...t }];
         });
-        if (text === '' && files.length === 0) return `on ${where}'s message: nothing sent${notes.length ? ` (${notes.join('; ')})` : ''}`;
-        // reply_approval: one card for the whole reply, its files named; else each file its own card (never sent unasked).
-        const whole = e.approve === true ? await approve(`reply to ${where}`, `${text}${files.length ? ` [+ ${files.map((f) => f.p).join(', ')}]` : ''}`) : true;
-        if (whole !== true) return `on ${where}'s message: dropped (${no(whole)}): ${text}`;
-        for (const f of files) {
-          const yes = e.approve === true ? true : await approve(`send a file to ${where}`, `${f.p} (${f.size} bytes)`);
-          if (yes !== true) { notes.push(`${basename(f.p)} not sent: ${no(yes)}`); continue; }
-          const r = await o.sendFile(c.did, f.p);
-          if (!r.ok) { notes.push(`${basename(f.p)} not sent: ${r.detail}`); continue; }
-          sent.push({ name: basename(f.p), size: f.size, sha256: createHash('sha256').update(readFileSync(f.p)).digest('hex') });
-        }
+        try {
+          if (text === '' && files.length === 0) return `on ${where}'s message: nothing sent${notes.length ? ` (${notes.join('; ')})` : ''}`;
+          // reply_approval: one card for the whole reply, its files named; else each file its own card (never sent unasked).
+          const whole = e.approve === true ? await approve(`reply to ${where}`, `${text}${files.length ? ` [+ ${files.map((f) => `${f.at} (${f.size} bytes)`).join(', ')}]` : ''}`) : true;
+          if (whole !== true) return `on ${where}'s message: dropped (${no(whole)}): ${text}`;
+          for (const f of files) {
+            const yes = e.approve === true ? true : await approve(`send a file to ${where}`, `${f.at} (${f.size} bytes)`);
+            if (yes !== true) { notes.push(`${basename(f.p)} not sent: ${no(yes)}`); continue; }
+            const r = await o.sendFile(c.did, f.copy);
+            if (!r.ok) { notes.push(`${basename(f.p)} not sent: ${r.detail}`); continue; }
+            sent.push({ name: basename(f.copy), size: f.size, sha256: f.sha256 });
+          }
+        } finally { for (const f of files) rmSync(f.dir, { recursive: true, force: true }); }
         const tail = notes.length > 0 ? `\n(${notes.join('; ')})` : '';
         if (text === '' && sent.length === 0) return `on ${where}'s message: nothing sent${tail}`;
         const r = await o.send(c.did, { channel: e.channel, handle: e.handle, ...(e.id !== undefined && { re: e.id }), text, files: sent });

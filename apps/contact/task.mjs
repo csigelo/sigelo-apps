@@ -33,7 +33,8 @@
 //     tasks: { "<role> <peer> <id>": record } }   (contact absent or null: half the month's, rounded up)
 //   record { id, role: from (this agent proposed it) | to (this agent executes it), peer (the other's original DID), name,
 //            title, text, steps, state, result?, reason?, check?, group?, at (its last move), trail: [{ state, at, by }] }
-// A final task is dropped KEPT_S after its last move; at most TASKS_MAX are kept (the oldest final ones go first).
+// A final task is dropped KEPT_S (92 days, past a proposal's 91-day window) after its last move; at most TASKS_MAX are kept,
+// of them at most REFUSED_MAX refusals (proposals the code refused), which go first, then the oldest final ones.
 import { randomBytes } from '@noble/hashes/utils.js';
 import { canonicalize } from 'sigelo';
 import { TASK_LABEL, TASK_SEND } from './carrier.mjs';
@@ -54,7 +55,8 @@ export const TITLE_MAX = 120, TEXT_MAX = 8000, RESULT_MAX = 16000, REASON_MAX = 
 export const LIMITS = Object.freeze({ month: 0, steps: 20, contact: null });
 /** The tasks a month one contact may have accepted: the operator's number (contact), else half the month's, rounded up. */
 export const perContact = (L) => (Number.isSafeInteger(L.contact) ? Math.min(L.contact, L.month) : Math.ceil(L.month / 2));
-export const KEPT_S = 90 * 86400, TASKS_MAX = 500, SKEW = 300, OLDEST = 91 * 86400;
+// KEPT_S past OLDEST (and its SKEW): a proposal still in its window always finds its record (a resend is never a second task).
+export const KEPT_S = 92 * 86400, TASKS_MAX = 500, REFUSED_MAX = 100, SKEW = 300, OLDEST = 91 * 86400;
 const ID = /^[0-9a-f]{16}$/, CHECK = /^[a-z_]{1,32}$/;
 // Control and bidi characters: refused in a title (one line), and but for tab and line feed in a text.
 const CTRL_LINE = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/, CTRL_TEXT = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/;
@@ -123,9 +125,14 @@ export function state(file, now, fn = () => undefined, platform = nodePlatform) 
     for (const m of Object.keys(s.months)) if (m < old) delete s.months[m];
     if (isObject(s.by)) { for (const m of Object.keys(s.by)) if (m < old || !isObject(s.by[m])) delete s.by[m]; } else delete s.by;
     const out = fn(s, month);
-    const keys = Object.keys(s.tasks);
-    if (keys.length > TASKS_MAX) {
-      const drop = keys.filter((k) => FINAL.has(s.tasks[k].state)).sort((a, b) => s.tasks[a].at - s.tasks[b].at).slice(0, keys.length - TASKS_MAX);
+    // Refusals (proposals the code refused) kept apart: at most REFUSED_MAX, and the first to go past TASKS_MAX, so proposals
+    // from anyone, refused, never push this agent's own and accepted tasks out of the file.
+    const oldest = (ks) => ks.sort((a, b) => s.tasks[a].at - s.tasks[b].at);
+    const refused = oldest(Object.keys(s.tasks).filter((k) => refusal(s.tasks[k])));
+    for (const k of refused.splice(0, Math.max(0, refused.length - REFUSED_MAX))) delete s.tasks[k];
+    const over = Object.keys(s.tasks).length - TASKS_MAX;
+    if (over > 0) {
+      const drop = [...refused, ...oldest(Object.keys(s.tasks).filter((k) => FINAL.has(s.tasks[k].state) && !refusal(s.tasks[k])))].slice(0, over);
       for (const k of drop) delete s.tasks[k];
     }
     if (canonicalize(s) !== before) writeJson(files, file, s);
@@ -133,6 +140,8 @@ export function state(file, now, fn = () => undefined, platform = nodePlatform) 
   }, 'sigelo');
 }
 const view = (r) => ({ ...r, trail: r.trail.map((x) => ({ ...x })) });
+/** A proposal this side's code refused (receive): proposed by the peer, failed by code at once. */
+const refusal = (r) => r.role === 'to' && r.state === 'failed' && r.trail?.length === 2 && r.trail[1].by === 'code';
 const move = (r, to, now, by) => { r.state = to; r.at = now; r.trail.push({ state: to, at: now, by }); };
 
 const limitsOf = (s) => ({ month: s.limits.month ?? LIMITS.month, steps: s.limits.steps ?? LIMITS.steps, contact: Number.isSafeInteger(s.limits.contact) ? s.limits.contact : null });

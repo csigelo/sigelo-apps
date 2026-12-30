@@ -183,8 +183,10 @@ const at = async (t, fn) => { const keep = now; now = t; try { return await fn()
   // The viewer fetches the catalog (market.mjs: T.took): seen now, the evidence kept.
   tV.took(S.did, ev2);
   const v1 = tV.of(S.did);
-  // F 3 (three invoices); B1 is the viewer's contact → T 5 each for its two; P: B1 (first 200 days ago) 3 + B2 1; D: two accepted.
-  ok(v1.parts.F === 3 && v1.parts.T === 10 && v1.parts.P === 4 && v1.parts.D === 4 && v1.parts.A === 0 && v1.score === 21, 'from the served evidence: F 3, T 10 (the viewer\'s contact signed two), P 3 + 1, D 2 + 2 → 21', JSON.stringify(v1.parts));
+  // Only what the viewer's contact B1 vouches for counts, once per part: F 1, T 5, P 1 (its age from this device's first
+  // sight, not the 200 days its iat says), D 2. B2 is nobody the viewer knows: its feedback and agreement shown at 0.
+  ok(v1.parts.F === 1 && v1.parts.T === 5 && v1.parts.P === 1 && v1.parts.D === 2 && v1.parts.A === 0 && v1.score === 9, 'from the served evidence: what the viewer\'s contact vouches for, once per part (F 1, T 5, P 1, D 2) → 9', JSON.stringify(v1.parts));
+  ok(v1.inputs.some((r) => r.part === 'F' && r.by === B2.did && r.points === 0 && r.voucher === null) && v1.inputs.some((r) => r.part === 'P' && r.counterparty === B2.did && r.points === 0), 'served by the seller, signed by a stranger: shown, 0 points');
   ok(v1.known === true && v1.inputs.some((r) => r.part === 'T' && r.by === B1.did && r.by_name === 'buyer1' && r.hop === 1), 'inputs: the contact\'s feedback named, hop 1');
   // Goods (no agreement): B2's coffee, prepay, shipped and received: an order all the same (D, P) in B2's own record.
   const og = await W.of(B2).D.order({ to: S.did, lines: [{ entry: 'beans', qty: 1 }], settle: 'prepay', draft: false });
@@ -205,13 +207,13 @@ const at = async (t, fn) => { const keep = now; now = t; try { return await fn()
   ok(r.asked === 2, 'the viewer asks its two contacts');
   await tB1.handle(); await tK2.handle(); await tV.handle();
   const v2 = tV.of(S.did);
-  ok(v2.parts.T === 15 && v2.inputs.some((x) => x.part === 'T' && x.hop === 2 && x.by === B2.did && x.via_name === 'buyer2-contact'), 'two hops: B2\'s feedback through K2 counts (theirs, hop 2); T capped at 15', JSON.stringify(v2.parts));
+  ok(v2.parts.T === 10 && v2.parts.F === 2 && v2.inputs.some((x) => x.part === 'T' && x.hop === 2 && x.by === B2.did && x.via_name === 'buyer2-contact' && x.points === 5), 'two hops: B2\'s feedback through K2 counts once (theirs, hop 2): T 5 + 5, F 1 + 1', JSON.stringify(v2.parts));
   ok((await tV.ask(S.did)).cached === true, 'asked again within a day: the answers kept, no new ask');
 
   // A seller omitting feedback: serves none; the contacts' word stays.
   tV.took(S.did, { v: T.TRUST_V, feedback: [], agreements: [], facts: [] });
   const v3 = tV.of(S.did);
-  ok(v3.parts.T === 15 && v3.parts.F === 3 && v3.parts.D === 0 && v3.parts.P === 0, 'a seller omitting feedback: what it hid from its own answer still comes from the viewer\'s contacts (F 3, T 15); its orders unproven (P 0, D 0)', JSON.stringify(v3.parts));
+  ok(v3.parts.T === 10 && v3.parts.F === 2 && v3.parts.D === 0 && v3.parts.P === 0, 'a seller omitting feedback: what it hid from its own answer still comes from the viewer\'s contacts (F 2, T 10); its orders unproven (P 0, D 0)', JSON.stringify(v3.parts));
   // A missed delivery reported by a contact: B1's escrow order, funded, nothing by the deadline: B1's app signs missed → −5.
   W.of(S).D.setSettings({ deadline_days: 1 });
   const o5 = await at(now - 2 * DAY, async () => {
@@ -245,6 +247,78 @@ const at = async (t, fn) => { const keep = now; now = t; try { return await fn()
   ok(JSON.parse(readFileSync(tS.file, 'utf8')).seen[B2.did].identity === now, 'saw: a requester\'s first sight kept');
 }
 rmSync(dir, { recursive: true, force: true });
+
+// ================================================================ what costs nothing counts nothing
+{
+  const d2 = mkdtempSync(join(tmpdir(), 'sigelo-trust-sybil-'));
+  const seller = agent('sybil-seller'), viewer = agent('sybil-viewer'), friend = agent('sybil-friend'), friend2 = agent('sybil-friend2');
+  const sent2 = [], inbox = [];
+  const mk = (contacts) => T.makeTrust({ carrier: { statePath: join(d2, `v${contacts.length}-${Math.random().toString(16).slice(2)}.json`), clock: () => now, platform, identity: () => id(viewer),
+    contacts: () => ({ contacts: contacts.map((c) => ({ did: c.did, name: c.label, chain: [c.did], tier: 'friend' })) }), send: async (to, content) => { sent2.push({ to, content }); }, takeTrust: () => inbox.splice(0) }, facts: { agreements: () => [], invoices: () => [], facts: () => [] } });
+  // 25 identities made offline: agreements backdated 700 days, accepted, feedback on invoices never issued.
+  const feedback = [], agreements = [], facts = [];
+  for (let i = 0; i < 25; i++) {
+    const sy = agent(`sybil${i}`), ag = agreement(seller, sy, { iat: now - 700 * DAY });
+    agreements.push(ag);
+    const ab = { v: 'sigelo-accepted/0', did: sy.did, agreement: ag.hash, sha256: null, iat: now };
+    facts.push({ body: ab, sig: sign(sy.secret, ab), bundle: chainOnly(sy.bundle) });
+    feedback.push(T.signFeedback(id(sy), { invoice: hex(`never ${i}`), agreement: ag.hash, to: seller.did, text: 'great' }, now));
+  }
+  const V1 = mk([]);
+  V1.took(seller.did, { v: T.TRUST_V, feedback, agreements, facts });
+  const r1 = V1.of(seller.did);
+  ok(r1.score === 0 && r1.parts.P === 0 && r1.parts.D === 0 && r1.parts.F === 0 && r1.inputs.length >= 75 && r1.known === false, 'a seller\'s own Sybils (offline identities, backdated agreements, feedback on made-up invoices): shown, scored 0', JSON.stringify(r1.parts));
+  // One of them a contact of the viewer: counted once per part, its age from first sight (P 1, not 3).
+  const contactSy = agent('sybil0');
+  const V2 = mk([contactSy]);
+  V2.took(seller.did, { v: T.TRUST_V, feedback, agreements, facts });
+  const r2 = V2.of(seller.did);
+  ok(r2.parts.P === 1 && r2.parts.D === 2 && r2.parts.F === 1 && r2.parts.T === 5 && r2.score === 9, 'one of them a contact of yours: P 1 (first seen now, its iat 700 days back ignored), D 2, F 1, T 5', JSON.stringify(r2.parts));
+  now += 181 * DAY;
+  V2.took(seller.did, { v: T.TRUST_V, feedback, agreements, facts });
+  ok(V2.of(seller.did).parts.P === 3, 'the same agreement held 181 days on this device: P 3');
+  now -= 181 * DAY;
+
+  // Missed facts: the buyer's own word of a payment counts nothing; the seller's receipt for that agreement counts, once per buyer.
+  const buyer = friend;
+  const answer = async (V, from, fs, extra = {}) => {
+    await V.ask(seller.did);
+    const ask = sent2.filter((x) => x.to === from.did && x.content.typ === 'ask').at(-1).content;
+    inbox.push({ label: T.FEEDBACK_ASK_LABEL, from: from.did, content: { typ: 'answer', id: ask.id, about: ask.about, feedback: [], facts: fs, ...extra } });
+    await V.handle();
+  };
+  const missedWith = (b, ag, proof) => { const body = A.missedBody({ did: b.did, agreement: ag.hash, proof, iat: now }); return { fact: { body, sig: sign(b.secret, body), bundle: chainOnly(b.bundle) }, agreement: { body: ag.body, sigs: ag.sigs, bundles: ag.bundles } }; };
+  const ags = Array.from({ length: 8 }, (_, i) => agreement(seller, buyer, { iat: now - DAY - i }));
+  const V3 = mk([buyer]);
+  await answer(V3, buyer, ags.map((ag) => missedWith(buyer, ag, { method: 'transfer', ref: 'never paid' })));
+  ok(V3.of(seller.did).parts.M === 0, 'eight missed facts over agreements never paid (the buyer\'s word only): M 0', JSON.stringify(V3.of(seller.did).parts));
+  const receipt = (ag) => A.signed(id(seller), A.receiptBody({ did: seller.did, order: '0'.repeat(16), invoice: 'INV-000001', agreement: ag.hash, method: 'transfer', ref: 'SEPA', total_gross: ag.body.gross, currency: 'EUR', iat: now }));
+  const V4 = mk([buyer]);
+  await answer(V4, buyer, ags.slice(0, 3).map((ag) => missedWith(buyer, ag, receipt(ag))));
+  const r4 = V4.of(seller.did);
+  ok(r4.parts.M === 10 && r4.inputs.filter((x) => x.part === 'M').length === 3, 'paid (the seller\'s receipt naming each agreement): missed counts, once per buyer (M 10 of three)', JSON.stringify(r4.parts));
+  const V5 = mk([buyer]);
+  await answer(V5, buyer, [missedWith(buyer, ags[0], receipt(ags[1]))]);
+  ok(V5.of(seller.did).parts.M === 0, 'a receipt for another agreement: not this one\'s payment, M 0');
+
+  // Ages: one contact's word alone backdates nothing; two contacts: the later of their two dates.
+  const V6 = mk([friend, friend2]);
+  await V6.ask(seller.did);
+  for (const [f, v] of [[friend, now - 400 * DAY]]) { const ask = sent2.filter((x) => x.to === f.did && x.content.typ === 'ask').at(-1).content; inbox.push({ label: T.FEEDBACK_ASK_LABEL, from: f.did, content: { typ: 'answer', id: ask.id, about: ask.about, feedback: [], facts: [], seen: v, catalog_seen: v } }); }
+  await V6.handle();
+  ok(V6.of(seller.did).parts.A === 0 && V6.of(seller.did).parts.C === 0, 'one contact says it saw them 400 days ago: A 0, C 0 (one word alone)', JSON.stringify(V6.of(seller.did).parts));
+  { const ask = sent2.filter((x) => x.to === friend2.did && x.content.typ === 'ask').at(-1).content; inbox.push({ label: T.FEEDBACK_ASK_LABEL, from: friend2.did, content: { typ: 'answer', id: ask.id, about: ask.about, feedback: [], facts: [], seen: now - 60 * DAY } }); }
+  await V6.handle();
+  const r6 = V6.of(seller.did);
+  ok(r6.parts.A === 4 && r6.parts.C === 0 && r6.inputs.find((x) => x.part === 'A').by === friend2.did, 'a second contact saw them 60 days ago: A from the later of the two (60 days: 4)', JSON.stringify(r6.parts));
+
+  // The seller keeps at most GOT_PER_SENDER feedback of one sender.
+  const St = T.makeTrust({ carrier: { statePath: join(d2, 'seller.json'), clock: () => now, platform, identity: () => id(seller), contacts: () => ({ contacts: [{ did: friend.did, name: 'f', chain: [friend.did], tier: 'friend' }] }), send: async () => {}, takeTrust: () => inbox.splice(0) }, facts: { agreements: () => [], invoices: () => [], facts: () => [] } });
+  for (let i = 0; i < T.GOT_PER_SENDER + 5; i++) inbox.push({ label: T.FEEDBACK_LABEL, from: friend.did, content: T.signFeedback(id(friend), { invoice: hex(`flood ${i}`), to: seller.did, text: 'x' }, now) });
+  const h2 = await St.handle();
+  ok(h2.feedback === T.GOT_PER_SENDER, `the seller keeps at most ${T.GOT_PER_SENDER} feedback from one sender`, JSON.stringify(h2));
+  rmSync(d2, { recursive: true, force: true });
+}
 
 for (const f of fails) console.log('FAIL ' + f);
 if (fails.length) { console.log(`${fails.length} FAILED, ${count - fails.length} passed`); process.exit(1); }

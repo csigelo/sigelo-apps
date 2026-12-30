@@ -16,11 +16,16 @@
 // The credential is coturn's TURN REST scheme (`use-auth-secret`, `static-auth-secret`): username
 // "<expiry, unix seconds>:<tag>", password base64(HMAC-SHA1(secret, username)); coturn computes the
 // same from its copy of the secret and refuses a username whose time has passed. exp is the end of
-// the hour after the current one, so a credential lives 1 to 2 hours, and one identity gets one
-// username per clock hour: coturn's user-quota (allocations at once per username) then counts per
-// identity. tag: 16 base64url characters of HMAC-SHA256(secret, "sigelo-turn/0\n" ‖ account ‖ "\n" ‖ exp):
-// on the wire a STUN username is plain text, so it names no DID and links no two hours of one
-// identity; only the relay can tell whose it is.
+// the hour after the current one, so a credential lives 1 to 2 hours. tag: 16 base64url characters
+// of HMAC-SHA256(secret, "sigelo-turn/0\n" ‖ account), the same every hour for one identity: with
+// use-auth-secret coturn counts user-quota (allocations at once) by the part of the username after
+// the "<digits>:" (coturn userdb.c get_real_username, as in 4.6.1, the version the host runs), so the quota is per identity,
+// across hours. A tag that changed every hour gave each hour's username a quota of its own, and an
+// allocation refreshed past its username's expiry (as coturn allows) let one identity pile up 8 an
+// hour (about 13 identities held the host's 200). On the wire a STUN username is plain text: the tag
+// names no DID and no account; only the relay can tell whose it is. It is stable, so the coturn host
+// and a watcher of the client's network can link two relayed sessions of one identity, as
+// they can by the client's address anyway.
 //
 // The TLS fallback: with a TURN TLS host (RELAY_TURN_TLS_HOST, e.g. turn.sigelo.ai) the list ends with
 // turns:<it>:443?transport=tcp, TURN over TLS on port 443, for a network that lets only web ports out.
@@ -42,7 +47,7 @@ export const restPassword = (secret, username) => createHmac('sha1', secret).upd
 /** The credential for account at now: { username, credential, exp }. */
 export function credentialFor(secret, account, now) {
   const exp = (Math.floor(now / HOUR) + 2) * HOUR;
-  const tag = createHmac('sha256', secret).update(`${TURN_V}\n${account}\n${exp}`, 'utf8').digest('base64url').slice(0, 16);
+  const tag = createHmac('sha256', secret).update(`${TURN_V}\n${account}`, 'utf8').digest('base64url').slice(0, 16);
   const username = `${exp}:${tag}`;
   return { username, credential: restPassword(secret, username), exp };
 }

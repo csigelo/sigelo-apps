@@ -58,7 +58,7 @@ export interface HandoverAnswer {
  *  default <identity>.spool when it is there; null: none. */
 export function spoolOf(path: string): string | null {
   try {
-    const m = / watch (.+)$/.exec(readFileSync(`${base(resolve(path))}.ui.pid`, 'utf8').trim());
+    const m = / watch (.+)$/.exec(readFileSync(`${base(resolve(path))}.ui.pid`, 'utf8').trim().split('\n')[0]!.trim());
     if (m) return resolve(m[1]!);
   } catch {}
   const d = `${base(resolve(path))}.spool`;

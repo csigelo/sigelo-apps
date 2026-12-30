@@ -195,6 +195,11 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   ok('ui.js: jump to latest in the chat and the group chat (a round button in the composer, the count, the view kept), its style served',
     (js.body.match(/jumpLatest\(\)/g) ?? []).length === 3 && (js.body.match(/J\.saw\(r\.messages/g) ?? []).length === 2 && js.body.includes("class: 'jump'") && js.body.includes('To the newest message')
     && css.status === 200 && css.body.includes('.composer .jump {') && css.body.includes('border-radius: 50%'), String((js.body.match(/jumpLatest\(\)/g) ?? []).length));
+  // The composer the screen's own child in every chat (test-web.mjs plays its sticking per chat kind): in a group too, its @ chips
+  // inside it; wrapped in a div of its own height, it scrolled away with the messages.
+  ok('ui.js: the composer sits directly in the chat and the group chat screen (after: [C.el, …]), a group\'s @ chips in it, their style served',
+    js.body.includes('after: [C.el, blockBar]') && js.body.includes('after: [C.el]') && js.body.includes('[RQ.el, GM.tray, chips]') && !js.body.includes("h('div', null, chips, C.el)")
+    && css.body.includes('.composer .mentions {') && /\.composer \{ position: sticky; bottom: 0;/.test(css.body));
   // The in-app banner: the computer's page draws it too (test-web.mjs drives it in a DOM).
   ok('ui.js: a banner for a message in a chat not on the screen (its name and count, a tap opens it, gone after 4 s, none while locked), its style served',
     js.body.includes("class: 'inbanner'") && js.body.includes('bannerHere(\'chat\', c.did)') && js.body.includes('if (L.locked || CO.on) { S.leave?.(); S.leave = null; dropSheet(); bannerHide();') && js.body.includes('}, 4000);')
@@ -542,7 +547,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     js.body.includes("h('span', { class: 't' }, h('b', null, profileName()))") && !js.body.includes("h('b', null, profileName()), h('small'") && js.body.includes("'Your four words: people compare them with theirs to know it is really you.'")
     && js.body.includes('(S.profiles?.profiles?.length ?? 0) >= 2 && CR.others'));
   ok('ui.js: code in a bubble delimited (item 14): a block as one box with Copy (exactly its text), a fence closed only by as many backticks, inline code marked; no regex lookbehind (older WebKitGTK)',
-    js.body.includes("return copy(safeText(body));") && js.body.includes("(FENCE_END.exec(l)?.[1].length ?? 0) >= f[1].length") && js.body.includes("h('code', { class: 'icode' }, m[3])") && !/\(\?<[!=]/.test(js.body));
+    js.body.includes("return copy(safeText(body));") && js.body.includes("(FENCE_END.exec(l)?.[1].length ?? 0) >= f[1].length") && js.body.includes("codeSpan(m[3], mk)") && js.body.includes("h('code', { class: 'icode' }, x)") && !/\(\?<[!=]/.test(js.body));
   ok('ui.js: the reader (a Markdown, HTML or text file in the app): opened from a chat, Files and a deleted chat\'s file by its bytes, Open with… the system\'s way; HTML rebuilt from an allowlist (no parser, nothing fetched); 2 MB shown at most; its style served',
     js.body.includes("screen('reader', {}, () => {") && js.body.includes('const RD_MAX = 2 * 2 ** 20;') && js.body.includes("READ_EXT = { md: 'md', markdown: 'md', html: 'html', htm: 'html', txt: 'text', log: 'text', json: 'text', csv: 'text' }")
     && js.body.includes("readerOpen({ name: r.name, size: r.size, read: () => fileRead(`id=${r.id}`), openWith: sysOpen })") && js.body.includes("openWith: sysOpen ?? (sysOpenable(o.name) ? () => openReceived(key, () => fileRead(q), true) : null)")
@@ -565,8 +570,8 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     && js.body.includes('Keep location in photos') && js.body.includes('Accept without asking up to') && js.body.includes("NO_DIRECT = t.k('Could not connect directly; try from your computer, or wait for the Pro relay path.')")
     && js.body.includes("'/api/transfers/open'") && js.body.includes("GM.set([...fileChoices({ group: gid }, g.name, ts, false), gifC])") && js.body.includes("fileChoices(tgt, c.name, ts)") && js.body.includes("pick ? ['file', t('Files'), () => pickAndSend(target, who, 'files')] : why && (target.to || remote) ? ['file', t('Files'), say]") && js.body.includes("tgt = { to: did, ...(tid && { topic: tid }) }")
     && js.body.includes("M.plus = ibtn('clip', t('Attach'),") && js.body.includes("select(t('Their files without asking')") && js.body.includes("'/api/transfers/auto', { contact: did,"));
-  ok('ui.js: Save to gallery (a photo or a video, sent or received) in the message sheet (its own rows, galleryRows) and the photo viewer; another file Save to Downloads; the bytes by GET /api/files/data?n=&any=1',
-    js.body.includes('...galleryRows(m, after),') && js.body.includes("title: media ? t('Save to gallery') : saveLabel()") && js.body.includes("btn(t('Save to gallery'), () => closeSheet().then(() => saveCopy(m, true))")
+  ok('ui.js: Save to gallery (a photo or a video, sent or received) in the message sheet (its own rows, galleryRows) and the media viewer; another file Save to Downloads; the bytes by GET /api/files/data?n=&any=1',
+    js.body.includes('...galleryRows(m, after),') && js.body.includes("title: media ? t('Save to gallery') : saveLabel()") && js.body.includes("save: savable(m) ? () => saveCopy(m, media) : null, saveLabel: media ? t('Save to gallery') : saveLabel(),")
     && js.body.includes("saveBytes(Number.isSafeInteger(m.n) ? `n=${m.n}&any=1` : `group=${encodeURIComponent(m.gid)}&mid=${m.mid}`, media)") && js.body.includes("backend.call('GET', `/api/files/data?${q}`)") && js.body.includes("typeof LOCAL?.saveGallery === 'function'"));
   // Deleting a chat asks about its files: "Also delete its files" with their count and size, ticked, on Delete, Clear, Block and
   // Leave group and Clear all history (askFiles, GET /api/files/kept); unticked they stay, under Files → From a deleted chat.
@@ -579,7 +584,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     js.body.includes("/^(content|doc):/.test(r.saved ?? '')") && js.body.includes("r.saved && /^doc:/.test(r.saved) ? h('p', { class: 'help' }, t('Kept in the app, private to it. {saveLabel} lets your other apps see it.', { saveLabel: saveLabel() }))")
     && js.body.includes("const actOf = (m) => (o.did ? fileAct(m, st.L, o.did) : m.kept || m.file?.transfer ? keptFileAct(m, o.gid) : homeFileAct(m, o.gid));")
     && js.body.includes("const q = m.file?.transfer ? `id=${m.file.transfer}` : `group=${encodeURIComponent(gid)}&mid=${m.mid}`, key = `k:${q}`;")
-    && js.body.includes("photoImg(p, null, w.word, m.kept ? { ...m, gid: g.gid } : null)")
+    && js.body.includes("photoImg(p, null, w.word, { ...m, gid: g.gid }, t('You'))") && js.body.includes("save: m && savable(m) ? () => saveCopy(m, true) : null")
     && js.body.includes("typeof m.gid === 'string' && typeof m.mid === 'string' && m.kept === true"));
   ok('ui.js: the compose screen lets go what it did not send (Cancel, ×, left, past 8): POST /api/transfers/discard with those docs; a doc sent never, one still sending only once the send ends',
     js.body.includes("void backend.call('POST', '/api/transfers/discard', { docs: [...new Set(docs)] }).catch(() => {});") && js.body.includes('composeDrop([it]); if (it.fromField) { giveBack(); a.field = null; } if (a.items.length) a.draw(); else { keep(); cancel(); }')
@@ -598,7 +603,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
     && js.body.includes("const AL = albumRuns(r.messages, (m) => CR.lines.has(m.n));") && js.body.includes("const grid = h('div', { class: `agrid n${Math.min(n, 4)}`"));
   ok('ui.js: a chat lists its own transfers that have no message yet as cards (offered, coming, stopped), its More has Files (that contact alone); a hold on a photo\'s picture is the message\'s (Reply), a reply\'s quote of a photo shows its thumbnail',
     js.body.includes("chatXfers(recs, did, tid, r.messages, c.name)") && js.body.includes("rs.map((r) => transferCard(r, 'in'))") && js.body.includes("go('files', { to: did, only: true })")
-    && js.body.includes("!['ph', 'fl', 'gifbox'].some((k) => c.classList?.contains?.(k))") && js.body.includes("h('img', { class: 'qthumb', src: photoSrc(pic), alt: '', 'data-quote-thumb': '' })")
+    && js.body.includes("!['ph', 'fl', 'gifbox'].some((k) => c.classList?.contains?.(k))") && js.body.includes("const th = qthumb(pic, thumb, { 'data-quote-thumb': '' });") && js.body.includes("return h('img', { class: 'qthumb', src: photoSrc(p), alt: '', ...attrs });")
     && js.body.includes("NO_FILES_REMOTE = t.k("));
   // The Session card (UI-API.md "Agent settings"): the computer page has its three routes, under the same token and Origin rules.
   const nope = 'did:sigelo:zNope';
@@ -787,7 +792,8 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
         req.on('data', (c: Buffer) => parts.push(c));
         req.on('end', () => {
           x.body = Buffer.concat(parts).toString('utf8');
-          res.writeHead(refuseSession ? 401 : 200, { 'content-type': 'application/json' });
+          // A refusal is written whole, then the socket ends (Connection: close): never a kept socket closed under the next call.
+          res.writeHead(refuseSession ? 401 : 200, { 'content-type': 'application/json', ...(refuseSession && { connection: 'close' }) });
           res.end(JSON.stringify(refuseSession ? { ok: false, check: 'gifs_login', detail: 'the login was refused (pow): prove work' } : { ok: true, ticket: TICKET, ttl: 1800 }));
         });
         return;
@@ -800,7 +806,7 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       if (u.pathname === '/gifs/101/still') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(STILL); }
       res.writeHead(404, { 'content-type': 'application/json' }); res.end('{"ok":false,"check":"gifs_unknown"}');
     });
-    fake.keepAliveTimeout = 0;   // an idle socket is never closed by this fake: a close racing the page's next request read as "the relay closed the connection"
+    fake.keepAliveTimeout = 0;   // an idle socket is never closed by this fake while the checks run
     await new Promise<void>((r) => fake.listen(0, '127.0.0.1', () => r()));
     const gseen = () => seen.filter((x) => x.url.startsWith('/gifs'));
     const fp = (fake.address() as { port: number }).port;
@@ -901,9 +907,10 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
   let out = '', err = '';
   cli.stdout.on('data', (d) => { out += d; }); cli.stderr.on('data', (d) => { err += d; });
   const end = Date.now() + 20000;
-  while (!/http:\/\/127\.0\.0\.1:\d+\/#t=[0-9a-f]{32}/.test(out) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+  while (!(/http:\/\/127\.0\.0\.1:\d+\/#t=[0-9a-f]{32}/.test(out) && err.includes('Ctrl-C stops it')) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
   const url = /http:\/\/127\.0\.0\.1:(\d+)\/#t=([0-9a-f]{32})/.exec(out);
   const meRes = url ? await http(Number(url[1]), 'GET', '/api/me', { 'X-Sigelo-Token': url[2]! }) : null;
+  ok('ui (CLI): the link with its key only on stdout; stderr (a service\'s log) names the address and the file', url !== null && !/#t=/.test(err) && err.includes(`your page (experimental): http://127.0.0.1:${url[1]}/ `) && err.includes(ui.urlPath(made)), err);
   ok('ui (CLI) after keeper --from-words: the page answers for the root identity of the words',
     kp.status === 0 && existsSync(made) && first?.did !== undefined && meRes?.status === 200 && (JSON.parse(meRes.body) as { did: string }).did === first.did, `${kp.stderr}\n${out}\n${err}`);
   // A page runs on the file (the login service, service install --ui): ui again prints its address (opened in the browser
@@ -1279,6 +1286,14 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
       const noK = await B.call('POST', '/api/agents/enrol', { agent: 'x' });
       renameSync(`${bk}.away`, bk);
       ok('ui e2e: Enrol without a keeper root → 400, run sigelo-agent keeper --from-words once', noK['http'] === 400 && noK['error']?.check === 'keeper' && String(noK['error']?.message).includes('sigelo-agent keeper --from-words'), JSON.stringify(noK));
+      // A watcher (or a host) on the agent's file: pairing would log a second carrier in beside it, so 409 busy.
+      const botLock = bot.replace(/\.json$/, '') + '.ui.pid';
+      // A process standing in for the watcher (its command line names sigelo, as a real one's does).
+      const watcher = spawn('node', ['-e', 'setTimeout(() => {}, 30000)', 'sigelo-agent-watch-stand-in'], { stdio: 'ignore' });
+      writeFileSync(botLock, `${watcher.pid} watch\n`);
+      const pairW = await A.call('POST', '/api/agents/pair', { agent: 'bot' });
+      rmSync(botLock, { force: true }); watcher.kill();
+      ok('ui e2e: pair beside a watcher on the agent\'s file → 409 busy, nothing paired', pairW['http'] === 409 && pairW['error']?.check === 'busy', JSON.stringify(pairW));
       const pairBot = await A.call('POST', '/api/agents/pair', { agent: 'bot' });
       const group = (await A.call('GET', '/api/state'))['groups'] as { mine: { name: string; local: string; words_checked: boolean; mine: { days_left: number } }[] };
       ok('ui e2e: pair with my agent in-process → connected; it sits in Mine (tier own, detected), on this machine, words checked', pairBot['status'] === 'connected' && group.mine[0]?.local === 'bot'
@@ -1584,7 +1599,10 @@ import { CLI, done, hasRelay, NO_RELAY, ok, posixModes, startTestRelay, tmpHome 
         writeFileSync(lp, JSON.stringify({ ...l, seat: { holder: 'did:sigelo:zElsewhere', epoch: 9 } }));
         const se = await A.call('POST', '/api/agents/enrol-code', { name: 'other' }), sr = await A.call('POST', '/api/agents/revoke', { worker: 3 }), sw = await wl();
         const sre = await A.call('POST', '/api/agents/retire', { worker: 3 }), sru = await A.call('POST', '/api/agents/reuse', { worker: 3 });
+        const sen = await A.call('POST', '/api/agents/enrol', { agent: 'default' }), spa = await A.call('POST', '/api/agents/pair', { agent: 'default' });
         writeFileSync(lp, keepList);
+        ok('ui agents: the seat elsewhere → POST /api/agents/enrol and /api/agents/pair 409 seat_elsewhere (no worker index handed out off the seat)', sen['http'] === 409 && sen['error']?.check === 'seat_elsewhere'
+          && spa['http'] === 409 && spa['error']?.check === 'seat_elsewhere', JSON.stringify([sen, spa]));
         ok('ui agents: the seat elsewhere → enrol-code, revoke, retire and reuse 409 seat_elsewhere; the list still reads (seat elsewhere)', se['http'] === 409 && se['error']?.check === 'seat_elsewhere'
           && sr['http'] === 409 && sr['error']?.check === 'seat_elsewhere' && sre['error']?.check === 'seat_elsewhere' && sru['error']?.check === 'seat_elsewhere' && sw.http === 200 && sw.seat === 'elsewhere', JSON.stringify([se, sr, sre, sru, sw.seat]));
         const rv = await A.call('POST', '/api/agents/revoke', { worker: 3 }), after = (await wl()).workers.find((x) => x.worker === 3);

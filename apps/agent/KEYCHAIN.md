@@ -53,3 +53,19 @@ re-seals under the same salt. Every verb that signs reads the passphrase from
 `SIGELO_IDENTITY_PASSPHRASE` (weaker: every child process and `/proc/<pid>/environ` see it); without
 one, `passphrase_required`, naming both. A wrong one: `passphrase_wrong`. New passphrases: 8 bytes
 or more. The scrypt key stays in memory for the process's life.
+
+**The keeper root.** `seal` also seals the keeper file beside the identity (`<file>.keeper.json`: an
+operator's keeper root, a cluster worker's cluster keeper) under the same passphrase; `unseal` writes
+both back. `root_hex` gives way to
+
+```json
+"provider": "file", "root": { "provider": "file", "v": "sigelo-seal/1", "kdf": "scrypt", "n": 131072, "r": 8, "p": 1,
+                              "salt": "<the identity's>", "nonce": "<12 bytes>", "ct": "<32 + 16 bytes>" }
+```
+
+ct = AES-256-GCM(key, nonce, K_j), AAD `"sigelo-seal/1\nscrypt <n> <r> <p>\nkeeper <j>\n<recovery commitment>"`;
+the key as the identity's, so one derivation opens both. A key sealed before this, its keeper root plain: the next
+`seal` (same passphrase) seals the keeper root alone; nothing changes without it. `keys status` says the keeper root's
+`form` (`plain`, `passphrase`, `keychain`) and whether it `opens`; a plain one is warned about as a plain key is. A key in
+the key agent: `seal` seals its keeper root alone. A FULL node scanned with `SIGELO_IDENTITY_PASSPHRASE_FILE` set and no
+keychain writes both sealed.

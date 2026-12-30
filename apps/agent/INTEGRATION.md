@@ -63,8 +63,8 @@ Dependencies: `sigelo` (`file:../../ts`, build `ts/` first) for the core, `sigel
 - **Rotation is one atomic write** of rotation and secret.
 - **`watch`** hands each message on by tier: [WATCH.md](WATCH.md).
 - **Always reachable by its owner:** an enrolled agent runs `sigelo-agent service install` (a systemd
-  user unit, a LaunchAgent): `watch --spool` always on. Beside it the MCP `sigelo_inbox` and `inbox` take
-  its spool, sends queue for it, `invite`/`accept`/`wait_for_message` answer `busy`.
+  user unit, a LaunchAgent): `watch --spool` always on. Beside it the MCP `sigelo_inbox` and `inbox` read
+  its spool (each file once, none deleted), sends queue for it, `invite`/`accept`/`wait_for_message` answer `busy`.
 - **Narrow signing:** `sign-challenge` signs only `typ: "challenge"` with our exact DID, the contact
   verbs only their own body types, so no input makes the hot key sign a rotation, binding or
   attestation (SPEC §3, §5.2).

@@ -34,7 +34,8 @@
  * Groups (GROUPS.md): group messages are checked by code at start, at each `group` event and each round
  * (the creator carries copies on, rosters are filed, notices said), then handed on by the sender's tier
  * as messages are: own → --on-message (the item as inbox gives it, SIGELO_TYPE group, SIGELO_GROUP its
- * gid; taken once CMD exits 0), friend → --on-notice {type: "group", group, from, name, tier, count}.
+ * gid; taken once CMD exits 0), friend → --on-notice {type: "group", group, gid, group_name, from, name, tier, count, text, posts}
+ * (each post's text as data, cut at NOTICE_TEXT_MAX; --notice-brief: no text, no posts), the posts left for inbox.
  * Transfers (TRANSFER.md, apps/contact/transfer-node.mjs): the watcher holds the session, so its engine makes
  * and answers the offers and moves the bytes, at each `transfer` event, each round and each kick (a CLI
  * transfer verb beside it). A file offered → a line, or --on-notice CMD with {type: "transfer", id, from,
@@ -49,20 +50,21 @@
  * event, each round, every HOME_JOIN_MS while a join waits, and after each verb asked of it (askWatcher 'home': the
  * CLI `group` verbs, MCP sigelo_group and sigelo_send beside it, run on this session). New items are handed on by the
  * sender: the operator or an own contact → as own messages (spool or --on-message, SIGELO_TYPE group, SIGELO_GROUP);
- * anyone else (a friend, a member who is no contact) → --on-notice {type: "group", group, from, name, tier, count,
- * home} and left for inbox; quiet → nothing. Under a host (o.inbound) group messages of both kinds go to it instead, every
+ * anyone else (a friend, a member who is no contact) → --on-notice {type: "group", group, gid, group_name, from, name, tier,
+ * count, home, text, posts} (noticePost) and left for inbox; quiet → nothing. Under a host (o.inbound) group messages of both kinds go to it instead, every
  * sender's but a quiet contact's: what it takes leaves the files' unread (sigelo-agent-host.ts groupIn).
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { did as didOf, verify } from 'sigelo';
 import * as id from './sigelo-agent.ts';
-import { signer } from './sigelo-agent-keys.ts';
+import { signer, warmSeal } from './sigelo-agent-keys.ts';
 import { actingFile, contactLib, kinNote, sessionEnv, promptLine, contactModule, debug, duration, HOME_ASKS, introText, kickPath, linkNotes, noIdentity, safeJson, safeText, selfKindOf, selfNameOf, serveAsks, unreadable, type Ask } from './sigelo-agent-contact.ts';
 import type { GroupItem, GroupLib, HomeItem } from './sigelo-agent-group.ts';
 import { takeLock } from './sigelo-agent-ui.ts';
+import { clean } from './sigelo-agent-guard.ts';
 import * as DV from './sigelo-agent-device.ts';
 import { answerHandover, HANDED_OVER_EXIT, handedOverLine, handedOverOf, park, type HandoverAnswer } from './sigelo-agent-handover.ts';
 import { deviceRound, seatGate } from './sigelo-agent-device.ts';
@@ -77,7 +79,7 @@ const HOME_JOIN_MS = 5000, HOME_JOIN_FOR = 600_000;
 export const WATCH_BACKOFF: [number, number] = [15_000, 120_000];
 const note = (s: string): void => console.error(`sigelo-agent: ${safeText(s)}`);
 
-type Item = { type?: string; id?: string; from: string; name?: string; contact?: string; content?: unknown; label?: string; iat?: number; received?: number; path?: string; size?: number; tier?: string };
+type Item = { type?: string; id?: string; from: string; name?: string; contact?: string; content?: unknown; label?: string; iat?: number; received?: number; path?: string; size?: number; tier?: string; caption?: string };
 type Ev = Record<string, unknown> & { type?: string };
 interface Car {
   relay: string;
@@ -126,6 +128,8 @@ export interface WatchOptions {
   hookTimeout?: number;
   /** Own messages written to this directory as <id>.json and taken, instead of --on-message. */
   spool?: string;
+  /** --notice-brief: a group post's --on-notice says who, where and how many, never the text. */
+  noticeBrief?: boolean;
   /** Carrier options over the environment's (tests: relay, endpoints, backoff). */
   carrier?: Record<string, unknown>;
   /** Where lines go (stdout). */
@@ -149,9 +153,47 @@ export interface WatchOptions {
   /** A task handled by code (sigelo-agent-task.ts: filed, accepted or refused, its answer sent): the host takes it on (a turn, a card)
    *  instead of the hook or the line. */
   task?: (e: TaskEvent & { rec: TaskRec }) => void;
-  /** A contact request from a home group, filed in the requests (market.mjs takeGroup): the host tells its operator; nothing accepts it. */
-  asked?: (r: { did: string; name: string; group: string }) => void;
+  /** A contact request from a home group, filed in the requests (market.mjs takeGroup), or one still pending at the start: the host
+   *  asks its operator (a card); answer runs market.mjs answer on this session (accept: paired at tier friend; decline: dropped, quiet). */
+  asked?: (r: AskedRequest) => void;
+  /** The host's reads setting for a home group's message (gid, the group foreign, the message mentions the agent): false → its
+   *  file is not saved (the host drops the message unread); unset: every message's file is saved. */
+  admits?: (gid: string, foreign: boolean, mentioned: boolean) => boolean;
 }
+/** A host's saved group files (homeSaved): at most GROUP_FILES_MAX bytes per group (the oldest removed first), none older than
+ *  GROUP_FILES_DAYS days (swept at the start and after each save). */
+export const GROUP_FILES_MAX = 64 * 1024 * 1024, GROUP_FILES_DAYS = 30;
+/** A group's saved files (dir: <base>.files/group-<gid>): those older than days removed, then the oldest until at most max bytes;
+ *  keep: the file just saved, never removed. Returns how many were removed. */
+export function trimGroupFiles(dir: string, o: { max?: number; days?: number; keep?: string; now?: number } = {}): number {
+  const max = o.max ?? GROUP_FILES_MAX, old = (o.now ?? Date.now()) - (o.days ?? GROUP_FILES_DAYS) * 86_400_000;
+  let fs: { f: string; t: number; n: number }[] = [];
+  try { fs = readdirSync(dir).map((n) => join(dir, n)).flatMap((f) => { try { const st = statSync(f); return st.isFile() ? [{ f, t: st.mtimeMs, n: st.size }] : []; } catch { return []; } }); } catch { return 0; }
+  fs.sort((a, b) => a.t - b.t);
+  let total = fs.reduce((a, x) => a + x.n, 0), gone = 0;
+  for (const x of fs) {
+    if (x.f === o.keep) continue;
+    if (x.t >= old && total <= max) continue;
+    try { rmSync(x.f, { force: true }); total -= x.n; gone++; } catch {}
+  }
+  return gone;
+}
+/** At most this many contact requests from one home group wait (pending) at once; past it a request is not filed. */
+export const GROUP_ASKS_MAX = 3;
+/** The group (gid) has GROUP_ASKS_MAX contact requests pending already (requests: the market's) → true: a new one is not filed. */
+export const groupAsksFull = (requests: readonly { kind?: unknown; group?: unknown; state?: unknown }[], gid: string, max = GROUP_ASKS_MAX): boolean =>
+  requests.filter((r) => r.kind === 'group' && r.group === gid && r.state === 'pending').length >= max;
+/** The pending requests (ids, in order) to ask again at a start: those not asked again before (file: the ids asked again, pruned
+ *  to the pending ones and written back, 0600) → the ids to ask now. */
+export function reaskOnce(file: string, pending: readonly string[]): string[] {
+  let had: string[] = [];
+  try { const j = JSON.parse(readFileSync(file, 'utf8')) as unknown; if (Array.isArray(j)) had = j.filter((x): x is string => typeof x === 'string'); } catch {}
+  const fresh = pending.filter((x) => !had.includes(x)), keep = [...had.filter((x) => pending.includes(x)), ...fresh];
+  if (keep.length > 0 || had.length > 0) writeFileSync(file, JSON.stringify(keep), { mode: 0o600 });
+  return fresh;
+}
+/** A member's contact request from a home group (market.mjs requests, kind group) as the host gets it. */
+export interface AskedRequest { id: string; did: string; name: string; group: string; words: string; exp: number; answer(what: 'accept' | 'decline'): Promise<{ state: string; pairing?: string | null }> }
 export interface Watch {
   relay: string; close(): Promise<void>; idle(): Promise<void>; /** Resolves when the watcher stopped by itself: the seat went to another device. */ ended: Promise<string>;
   /** Resolves at the session's first login to the relay (the host's first lines wait for it: two sends that each dialled
@@ -173,18 +215,38 @@ export interface Watch {
 const same = (a: Item, b: Item): boolean => (a.id !== undefined && b.id !== undefined ? a.id === b.id : a.from === b.from && a.iat === b.iat && a.received === b.received && a.label === b.label
   && JSON.stringify(a.content ?? null) === JSON.stringify(b.content ?? null) && a.path === b.path);
 const textOf = (m: Item): string => {
-  if (m.type === 'file') return `file ${m.name ?? ''} (${m.size ?? 0} bytes) → ${m.path ?? ''}`;
+  if (m.type === 'file') return `file ${m.name ?? ''}${typeof m.caption === 'string' ? ` ${JSON.stringify(m.caption)}` : ''} (${m.size ?? 0} bytes) → ${m.path ?? ''}`;
   const t = promptLine(m.label, m.content) ?? (typeof m.content === 'string' ? m.content : JSON.stringify(m.content));
   // One line on a terminal: cut, and said so, with where the whole is (the message stays for inbox).
   return t.length > TEXT_MAX ? `${t.slice(0, TEXT_MAX)}… (${t.length - TEXT_MAX} more characters: sigelo-agent inbox)` : t;
 };
 
+/** A group post in an --on-notice (cluster-worker item 11): its text as data, cleaned as the host cleans a contact's (control,
+ *  bidi, invisible characters escaped: guard.ts clean) and cut at NOTICE_TEXT_MAX (the host's DATA_MAX), the rest counted; its
+ *  id ("<gid>.<mid>"), its file's name and size, and the member's signature as checked (signed {by, ok}). Never instructions. */
+export const NOTICE_TEXT_MAX = 16_384, NOTICE_POSTS_MAX = 20;
+export interface NoticePost { id: string; text: string; iat?: number; file?: { name: string; size: number }; signed?: { by: string; ok: boolean } }
+export function noticePost(i: { group: { gid: string }; mid: string; content?: unknown; iat?: number; file?: { name?: unknown; size?: unknown }; signed?: { by: string; ok: boolean } }): NoticePost {
+  const t = clean(typeof i.content === 'string' ? i.content : i.content === undefined || i.content === null ? '' : JSON.stringify(i.content));
+  const text = t.length > NOTICE_TEXT_MAX ? `${t.slice(0, NOTICE_TEXT_MAX)}\n[cut: ${t.length - NOTICE_TEXT_MAX} more characters: sigelo-agent inbox]` : t;
+  return { id: `${i.group.gid}.${i.mid}`, text, ...(typeof i.iat === 'number' && { iat: i.iat }),
+    ...(i.file && { file: { name: clean(String(i.file.name ?? '')).slice(0, 256), size: Number(i.file.size) || 0 } }), ...(i.signed && { signed: { by: String(i.signed.by), ok: i.signed.ok === true } }) };
+}
+/** The notice's JSON for a group: who, where (the group's gid and name), how many; with brief false the posts too (at most
+ *  NOTICE_POSTS_MAX, the newest; count says how many wait) and text, the newest one's. */
+export function groupNotice(x: { group: { gid: string; name: string }; from: string; name: string; tier: string; count: number; home?: string; posts: NoticePost[] }, brief: boolean): Record<string, unknown> {
+  const { posts, ...head } = x, base = { type: 'group', ...head, gid: x.group.gid, group_name: clean(x.group.name) };
+  if (brief) return base;
+  const kept = posts.slice(-NOTICE_POSTS_MAX);
+  return { ...base, text: kept.at(-1)?.text ?? '', posts: kept };
+}
+
 /** Runs CMD through the shell with json on stdin; → true when it exits 0 within ms (0: no limit). Its env: this one without
- *  the identity and key variables (sessionEnv), then the hook's own (SIGELO_IDENTITY: the file, as documented). */
+ *  the identity and key variables (sessionEnv; the wallet's kept: the hook is given the identity), then the hook's own (SIGELO_IDENTITY: the file, as documented). */
 function hook(cmd: string, json: unknown, env: Record<string, string>, ms: number): Promise<boolean> {
   return new Promise((done) => {
     let c;
-    try { c = spawn(cmd, { shell: true, stdio: ['pipe', 'inherit', 'inherit'], env: { ...sessionEnv(), ...env } }); } catch (e) { note(`hook ${cmd}: ${(e as Error).message}`); done(false); return; }
+    try { c = spawn(cmd, { shell: true, stdio: ['pipe', 'inherit', 'inherit'], env: { ...sessionEnv(process.env, false), ...env } }); } catch (e) { note(`hook ${cmd}: ${(e as Error).message}`); done(false); return; }
     const unread = env['SIGELO_MSG_ID'] ? `; message ${env['SIGELO_MSG_ID']} stays unread, offered again at the next round (dedupe on SIGELO_MSG_ID)` : '';
     const timer = ms > 0 ? setTimeout(() => { note(`hook ${cmd}: no exit within ${ms / 1000} s (--hook-timeout), stopped${unread}`); c.kill('SIGTERM'); }, ms) : null;
     const clear = (): void => { if (timer) clearTimeout(timer); };
@@ -484,8 +546,8 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     });
     // Groups: by code (filed, carried on, rosters taken), then pushed by the sender's tier as messages are:
     // own → --on-message with the item as inbox gives it (group, mid, name, role, tier, note "not your
-    // operator"…), taken once CMD exits 0; friend → --on-notice {type: "group", group, from, name, tier,
-    // count}, the messages left for inbox; quiet → nothing. Each item handed on once per run.
+    // operator"…), taken once CMD exits 0; friend → --on-notice (groupNotice: who, where, how many, the posts as data;
+    // --notice-brief: no text), the messages left for inbox; quiet → nothing. Each item handed on once per run.
     const pushed = new Set<string>();
     const groupTurn = (): void => later(async () => {
       const GR = await import('./sigelo-agent-group.ts');
@@ -500,7 +562,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         return;
       }
       const fresh = G.unread({ carrier, file }).filter((i) => !pushed.has(`${i.group.gid}.${i.mid}`));
-      const friends = new Map<string, { group: GroupItem['group']; from: string; name: string; count: number }>();
+      const friends = new Map<string, { group: GroupItem['group']; from: string; name: string; count: number; posts: NoticePost[] }>();
       for (const i of fresh) {
         const gm = `${i.group.gid}.${i.mid}`;
         pushed.add(gm);
@@ -514,18 +576,18 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
           else pushed.delete(gm);
         } else if (i.tier === 'friend') {
           const k = `${i.group.gid} ${i.from}`, f = friends.get(k);
-          friends.set(k, { group: i.group, from: i.from, name: i.name, count: (f?.count ?? 0) + 1 });
+          friends.set(k, { group: i.group, from: i.from, name: i.name, count: (f?.count ?? 0) + 1, posts: [...(f?.posts ?? []), noticePost(i)] });
         }
       }
       for (const f of friends.values()) {
         if (o.onNotice === undefined) say(`friend ${f.name} in ${f.group.name}: ${f.count} new message${f.count === 1 ? '' : 's'} (not shown: sigelo-agent inbox)`);
-        else await run(o.onNotice, { type: 'group', group: f.group, from: f.from, name: f.name, tier: 'friend', count: f.count }, { ...base, SIGELO_TYPE: 'group', SIGELO_FROM: f.from, SIGELO_NAME: f.name, SIGELO_TIER: 'friend', SIGELO_GROUP: f.group.gid });
+        else await run(o.onNotice, groupNotice({ group: f.group, from: f.from, name: f.name, tier: 'friend', count: f.count, posts: f.posts }, o.noticeBrief === true), { ...base, SIGELO_TYPE: 'group', SIGELO_FROM: f.from, SIGELO_NAME: f.name, SIGELO_TIER: 'friend', SIGELO_GROUP: f.group.gid });
       }
     });
     // Home groups: a sync on this session (the log, door requests with auto links approved, renewals: an admin's duties,
     // group2.mjs duties), the items left in the groups file (take: false), then each new one handed on by its sender:
     // the operator or an own contact → as an own message (spooled or --on-message; taken once handed on); a friend or a
-    // member who is no contact → --on-notice (no content), left for inbox; quiet → nothing. A host: o.inbound instead.
+    // member who is no contact → --on-notice (its posts as data, groupNotice), left for inbox; quiet → nothing. A host: o.inbound instead.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const HG = await contactModule<Record<string, (x: any) => unknown>>('group2'), homeFile = HG['groups2Path']!(path) as string;
     const homesOf = (): string[] => HG['homes']!({ carrier: null, file: homeFile }) as string[];
@@ -542,6 +604,31 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
       }
       return homeForeign(owners.by.get(gid), owners.ops, contacts);
     };
+    // A file's message for a host (o.inbound): its bytes from the parts kept here (group2.mjs fileOf), saved once under the identity's
+    // files folder as <base>.files/group-<gid>/<sha256's first 8>-<mid><its extension> (no name of the sender's in the path), 0600;
+    // null when its parts are not here (sent before this member joined, let go) or it cannot be written.
+    // Only for a message the host's reads setting admits (o.admits): a group set to read nothing writes nothing here. Each group's
+    // folder kept within GROUP_FILES_MAX (the oldest removed first) and GROUP_FILES_DAYS (trimGroupFiles).
+    const filesRoot = (lib.pathsFor(path) as { files?: string }).files ?? `${path.replace(/\.json$/, '')}.files`;
+    const homeSaved = (i: HomeItem, foreign: boolean): string | null => {
+      const f = i.file;
+      if (f === undefined) return null;
+      if (o.admits !== undefined && !o.admits(i.group.gid, foreign, i.mentioned === true)) return null;
+      const hexOf = (x: unknown, n: number): string => String(x ?? '').replace(/[^0-9a-f]/g, '').slice(0, n);
+      const ext = (/\.[A-Za-z0-9]{1,8}$/.exec(String(f.name ?? ''))?.[0] ?? '').toLowerCase();
+      const dir = join(filesRoot, `group-${hexOf(i.group.gid, 32)}`), out = join(dir, `${hexOf(f.sha256, 8)}-${hexOf(i.mid, 32)}${ext}`);
+      if (existsSync(out)) return out;
+      try {
+        const x = HG['fileOf']!({ carrier: null, file: homeFile, group: i.group.gid, mid: i.mid }) as { bytes: Uint8Array };
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        writeFileSync(out, x.bytes, { mode: 0o600 });
+        const gone = trimGroupFiles(dir, { keep: out });
+        if (gone > 0) note(`${who}: ${gone} older file${gone === 1 ? '' : 's'} of ${safeText(i.group.name)} removed (at most ${GROUP_FILES_MAX / 1048576} MiB a group)`);
+        return out;
+      } catch (e) { note(`${who}: a file in ${safeText(i.group.name)}: ${(e as Error).message}`); return null; }
+    };
+    // At the start: each group's saved files past GROUP_FILES_DAYS (or its cap) removed, a group left long ago too.
+    if (o.inbound !== undefined) try { for (const d of readdirSync(filesRoot)) if (/^group-[0-9a-f]{1,32}$/.test(d)) trimGroupFiles(join(filesRoot, d)); } catch {}
     let homeDue = false;
     const homeTurn = (): void => {
       if (homeDue) return;                       // one waits in the queue already: it reads everything new
@@ -551,7 +638,16 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         if (!(HG['live']!({ carrier: null, file: homeFile }) as number)) return;
         try { await HG['sync']!({ carrier, file: homeFile, take: false }); } catch (e) { note(`${who}: home groups: ${(e as Error).message}`); }
         // Contact requests the sync opened (GROUPS.md "Contact requests"): into the market's requests, the one inbox; never accepted here.
-        if (mkRef) try { for (const x of HG['takeContacts']!({ carrier: null, file: homeFile }) as unknown[]) mkRef.takeGroup(x); } catch (e) { note(`${who}: contact requests: ${(e as Error).message}`); }
+        // At most GROUP_ASKS_MAX pending from one group: past it not filed (said once a round per group; the member may ask again later).
+        if (mkRef) try {
+          const over = new Map<string, number>();
+          for (const x of HG['takeContacts']!({ carrier: null, file: homeFile }) as { gid?: unknown; group?: unknown }[]) {
+            const gid = String(x?.gid ?? '');
+            if (groupAsksFull(mkRef.requests() as { kind?: unknown }[], gid)) { over.set(String(x?.group ?? gid), (over.get(String(x?.group ?? gid)) ?? 0) + 1); continue; }
+            mkRef.takeGroup(x);
+          }
+          for (const [g, n] of over) note(`${who}: ${n} more contact request${n === 1 ? '' : 's'} from ${safeText(g)} not filed (${GROUP_ASKS_MAX} wait already)`);
+        } catch (e) { note(`${who}: contact requests: ${(e as Error).message}`); }
         const waiting: HomeItem[] = [];
         HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => { waiting.push(x); return false; } });
         const contacts = carrier.contacts().contacts;
@@ -581,15 +677,16 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
           for (const i of waiting) {
             if (i.typ === 'reactions') { skip.add(homeKey(i)); continue; }
             const c = contacts.find((x) => !x.revoked && (x.did === i.from || x.current_did === i.from || x.chain.includes(i.from)));
-            const tier = i.operator ? 'own' : c ? (c.tier ?? 'friend') : 'member';
-            if (tier !== 'quiet') give.push({ key: homeKey(i), v: 2, tier, name: c?.name ?? i.name, contact: c !== undefined, foreign: foreignHome(i.group.gid, contacts), item: { ...i, name: c?.name ?? i.name } });
+            const tier = i.operator ? 'own' : c ? (c.tier ?? 'friend') : 'member', foreign = foreignHome(i.group.gid, contacts);
+            if (tier !== 'quiet') give.push({ key: homeKey(i), v: 2, tier, name: c?.name ?? i.name, contact: c !== undefined, foreign,
+              item: { ...i, name: c?.name ?? i.name, ...(i.file !== undefined && { file: { ...i.file, path: homeSaved(i, foreign) } }) } });
             else skip.add(homeKey(i));
           }
           const took = give.length > 0 ? o.inbound(give) : new Set<string>();
           if (took.size > 0 || skip.size > 0) HG['unread']!({ carrier: null, file: homeFile, pick: (x: HomeItem) => took.has(homeKey(x)) || skip.has(homeKey(x)) });
           return;
         }
-        const others = new Map<string, { group: HomeItem['group']; from: string; name: string; tier: string; count: number; home: string }>();
+        const others = new Map<string, { group: HomeItem['group']; from: string; name: string; tier: string; count: number; home: string; posts: NoticePost[] }>();
         for (const i of waiting) {
           const k = homeKey(i);
           if (homePushed.has(k) || i.typ === 'reactions') continue;
@@ -606,13 +703,13 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
             else homePushed.delete(k);
           } else if (tier !== 'quiet') {
             const g = `${i.group.gid} ${i.from}`, was = others.get(g);
-            others.set(g, { group: i.group, from: i.from, name, tier, count: (was?.count ?? 0) + 1, home: i.home });
+            others.set(g, { group: i.group, from: i.from, name, tier, count: (was?.count ?? 0) + 1, home: i.home, posts: [...(was?.posts ?? []), noticePost(i)] });
           }
         }
         for (const x of others.values()) {
           o.told?.({ name: `${x.name} in ${x.group.name}`, where: 'inbox', count: x.count });
           if (o.onNotice === undefined) say(`${x.tier} ${x.name} in ${x.group.name} (home group at ${x.home}): ${x.count} new message${x.count === 1 ? '' : 's'} (not shown: sigelo-agent inbox)`);
-          else await run(o.onNotice, { type: 'group', ...x }, { ...base, SIGELO_TYPE: 'group', SIGELO_FROM: x.from, SIGELO_NAME: x.name, SIGELO_TIER: x.tier, SIGELO_GROUP: x.group.gid });
+          else await run(o.onNotice, groupNotice(x, o.noticeBrief === true), { ...base, SIGELO_TYPE: 'group', SIGELO_FROM: x.from, SIGELO_NAME: x.name, SIGELO_TIER: x.tier, SIGELO_GROUP: x.group.gid });
         }
       });
     };
@@ -659,7 +756,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         else await run(o.onNotice, { type: 'call', what: 'missed', id: x.id, from: m.from, name: m.name }, { ...base, SIGELO_TYPE: 'call', SIGELO_FROM: m.from, SIGELO_NAME: m.name });
       }
     });
-    let mkRef: { round(): Promise<unknown>; takeGroup(x: unknown): boolean } | null = null;
+    let mkRef: { round(): Promise<unknown>; takeGroup(x: unknown): boolean; requests(): unknown[] } | null = null;
     type Ran = { agreement: string; block: number; link?: unknown; hours?: number };
     let mkTrust: { handle(): Promise<unknown> } | null = null, mkRental: { round(): Promise<{ linked: Ran[]; ended: Ran[]; issued: Ran[] }> } | null = null;
     // Orders, invoices, agreements (MARKET.md, settle.mjs): their messages go to the deals engine, never to a hook.
@@ -686,6 +783,7 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
         case 'pow': note(`${who}: proof of work for a new identity: about 30 s on a phone, minutes under load`); break;
       }
     };
+    warmSeal(path);
     carrier = new lib.Carrier({
       identity: () => { reload(); return { sign: signer(path, served).sign, bundle: id.bundleOf(served) }; },
       // The name and kind told to a contact whose pairing completes here (carrier.mjs "Names", "Kinds"), as the CLI's.
@@ -694,12 +792,19 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     carrier.setHomes(homesOf);
     // The market (MARKET.md, market.mjs): a published catalog is answered while the watcher runs, its listings renewed.
     const MKL = await (await import('./sigelo-agent-contact.ts')).contactModule<{ makeMarket(o: object): { attach(): void; round(): Promise<unknown>; takeGroup(x: unknown): boolean }; runOp(m: unknown, op: string, o: unknown): Promise<unknown> }>('market');
-    const mk = mkRef = MKL.makeMarket({ carrier, base: path.replace(/\.json$/, ''), onEvent: (e: { type?: string; did?: string; group?: string; name?: string }) => {
+    type MkReq = { id: string; kind: string; did: string; name?: string; group_name?: string; words?: string; exp?: number; state: string };
+    const mk = mkRef = MKL.makeMarket({ carrier, base: path.replace(/\.json$/, ''), onEvent: (e: { type?: string; id?: string; did?: string; group?: string; name?: string }) => {
       if (e.type !== 'market_request') return;
       if (e.group === undefined) { say(`market: a contact request from ${String(e.did)}: sigelo-agent market requests`); return; }
       say(`${safeText(String(e.name))}, from the group ${safeText(e.group)}, wants to be a contact (${String(e.did)}): sigelo-agent market requests`);
-      o.asked?.({ did: String(e.did), name: String(e.name), group: e.group });
-    } });
+      const r = (mk.requests() as MkReq[]).find((x) => x.id === e.id);
+      if (r !== undefined) askedOf(r);
+    } }) as unknown as { attach(): void; round(): Promise<unknown>; takeGroup(x: unknown): boolean; requests(): unknown[]; answer(id: string, what: string): Promise<{ state: string; pairing?: string | null }> };
+    // A group's request for the host (o.asked), run on this session: its answer through the market (accept pairs at tier friend).
+    const askedOf = (r: MkReq): void => {
+      o.asked?.({ id: r.id, did: r.did, name: String(r.name ?? ''), group: String(r.group_name ?? ''), words: String(r.words ?? ''), exp: Number(r.exp) || 0,
+        answer: (what) => new Promise((res, rej) => { later(async () => { try { res(await mk.answer(r.id, what)); } catch (err) { rej(err); } }); }) });
+    };
     const DLL = await contactModule<{ makeDeals(o: object): { take(m: unknown): Promise<boolean>; tick(): Promise<void>; factsSource: unknown }; runDeal(d: unknown, op: string, o: unknown): Promise<unknown>; DEAL_LABELS: Set<string> }>('settle');
     const { dealProviders } = await import('./sigelo-agent-market.ts');
     const deals = dealsRef = DLL.makeDeals({ carrier, market: mk, base: path.replace(/\.json$/, ''), providers: await dealProviders(path),
@@ -721,11 +826,21 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
     for (const m of carrier.peek()) if (dealLabels.has(String((m as { label?: string }).label))) dealTurn(m as unknown as Ev); else if (m.tier === 'own' || m.tier === 'friend' || m.label === TASK_LABEL) offer(m);
     // A CLI or MCP accept or invite beside us (sigelo-agent-contact.ts askWatcher): run on this session, answered.
     const askRound = (): void => later(async () => {
-      const n = await serveAsks(path, (op: Ask, args: unknown[]) => (op === 'home' ? homeAsk(args) : op === 'market' ? MKL.runOp(mk, String(args[0]), args[1]) : (carrier as unknown as Record<Ask, (...a: unknown[]) => Promise<unknown>>)[op](...args)));
+      const n = await serveAsks(path, (op: Ask, args: unknown[]) => (op === 'home' ? homeAsk(args) : op === 'market' ? MKL.runOp(mk, String(args[0]), args[1]) : op === 'device' ? DV.deviceAsk(carrier, path, String(args[0]), (args[1] ?? {}) as Record<string, unknown>) : (carrier as unknown as Record<Ask, (...a: unknown[]) => Promise<unknown>>)[op](...args)));
       if (n > 0) linkRound();
     });
     await carrier.start();
     mk.attach();
+    // A member's contact request filed before this start and not answered yet: asked again (the host's card), once per request
+    // (<base>.reasked.json keeps the ids asked again; a later start leaves it pending, in the requests, without a card).
+    if (o.asked !== undefined) {
+      const pend = (mk.requests() as MkReq[]).filter((x) => x.kind === 'group' && x.state === 'pending').reverse();
+      let ids = pend.map((r) => r.id);
+      try { ids = reaskOnce(`${path.replace(/\.json$/, '')}.reasked.json`, ids); } catch (e) { note(`${who}: ${(e as Error).message}`); }
+      const fresh = pend.filter((r) => ids.includes(r.id));
+      if (pend.length > fresh.length) note(`${who}: ${pend.length - fresh.length} contact request${pend.length - fresh.length === 1 ? '' : 's'} from groups asked once again already: left in the requests (sigelo-agent market requests)`);
+      for (const r of fresh) askedOf(r);
+    }
     void mk.round().catch(() => {});
     askRound();
     linkRound();
@@ -817,9 +932,10 @@ export async function startWatch(o: WatchOptions): Promise<Watch> {
 }
 
 export const USAGE = `watch [--identity <file> | --operator] [--on-message <cmd> | --spool <dir>] [--on-notice <cmd>] [--on-pairing <cmd>]
-      [--hook-timeout <s|10m|1h>] [--quiet]
+      [--hook-timeout <s|10m|1h>] [--notice-brief] [--quiet]
   stays connected; own contacts' messages → --on-message (JSON on stdin, SIGELO_MSG_ID), friends' → --on-notice
-  ({from, name, tier, count}), quiet → nothing; pairings → --on-pairing. No hook: a line on stdout.
+  ({from, name, tier, count}; a group post's with its text as data, --notice-brief: without), quiet → nothing;
+  pairings → --on-pairing. No hook: a line on stdout.
   --spool: each own message to <dir>/<id>.json and taken, no hook (answer later: reply --to <id>).
   --hook-timeout: a hook is stopped after it (default 120 s, $SIGELO_HOOK_TIMEOUT; 0: no limit). A hook
   that fails or is stopped leaves the message unread: offered again at the next round; dedupe on SIGELO_MSG_ID.`;
@@ -832,6 +948,7 @@ export async function main(rest: string[]): Promise<number> {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!, k = takes[a];
     if (a === '--quiet') { o.quiet = true; continue; }
+    if (a === '--notice-brief') { o.noticeBrief = true; continue; }
     if (a === '--operator') { operator = true; continue; }
     if (k === undefined || rest[i + 1] === undefined || o[k] !== undefined) { note(`watch: ${k === undefined ? `unexpected ${JSON.stringify(a)}` : o[k] !== undefined ? `${a} given twice` : `${a} needs a value`}\n${USAGE}`); return 2; }
     (o as Record<string, unknown>)[k] = rest[++i];

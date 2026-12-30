@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * The transfer verbs of the sidecar (TRANSFER.md, apps/contact/transfer-node.mjs):
- * `sigelo-agent transfer send|accept|decline|cancel|resume|forget|list|direct|settings`. A file of up to
+ * `sigelo-agent transfer send|accept|decline|cancel|resume|forget|list|direct|route|auto|settings`. A file of up to
  * 16 GiB goes agent to agent, direct (sigelo-transfer) or over a one-shot Tor onion; the relay carries
  * four small signed messages. Beside a watcher on the identity, the verbs change the transfers file,
  * queue what they send and kick it (its engine moves the bytes); beside a page they refuse (busy). With
@@ -21,7 +21,8 @@ interface Engine { kick(): Promise<void>; idle(ms?: number, busy?: () => boolean
 export interface TransferLib {
   send(o: object): Promise<Rec>; accept(o: object): Rec; resume(o: object): Rec; decline(o: object): Promise<Rec>; cancel(o: object): Promise<Rec>; forget(o: object): Rec;
   list(o: object): { out: Rec[]; in: Rec[]; direct: Record<string, boolean>; settings: { tor: boolean; prefer: string } };
-  setDirect(o: object): { did: string; name: string; direct: boolean }; settings(o: object): { tor: boolean; prefer: string; auto_mb: number; keep_metadata?: boolean };
+  setDirect(o: object): { did: string; name: string; direct: boolean }; setRoute(o: object): { did: string; name: string; route: string | null; uses: string | null };
+  contactOf(carrier: unknown, who: string): { did: string; name: string; tier?: string; ours?: boolean }; settings(o: object): { tor: boolean; prefer: string; auto_mb: number; keep_metadata?: boolean };
   setAuto(o: object): { did: string; name: string; auto_mb: number | null };
   intake(o: object): Promise<unknown[]>;
   torCaps(cfg: unknown): Promise<{ serve: boolean; connect: boolean }>; torConfig(): unknown; loadRtc(): Promise<unknown>;
@@ -44,6 +45,10 @@ export const USAGE = `sigelo-agent transfer — big files agent to agent (TRANSF
   transfer resume <id> [--wait <s>]        after a drop, a lapsed offer, or stuck: only the chunks missing
   transfer forget <id>                     the record and its partials gone, here
   transfer direct <contact> on|off         the direct switch for that contact
+  transfer route <contact>                 how that contact's files go: direct (it sees your address), relay
+       [direct|relay|tor|default]          (the direct lane through your relay's TURN: it sees the relay's),
+                                           tor (no direct lane); default: own agents direct, others as the
+                                           app's default, else asked; no value: prints the current one
   transfer auto <contact> <MB>|default     that contact's size for landing without a question (0: always ask)
   transfer settings [--tor on|off] [--prefer fast|private] [--auto <MB>]   Tor (off when no tor daemon
        [--metadata remove|keep]            answers); Pro's order; files from own agents and contacts (and
@@ -59,7 +64,7 @@ export const SEND_MAX = 8;
 const SUBS: Record<string, { flags: string[]; args: [number, number] }> = {
   send: { flags: ['--via', '--direct', '--wait', '--keep-metadata'], args: [2, SEND_MAX + 1] }, list: { flags: [], args: [0, 0] }, accept: { flags: ['--direct', '--via', '--wait'], args: [1, 1] },
   decline: { flags: [], args: [1, 1] }, cancel: { flags: [], args: [1, 1] }, resume: { flags: ['--wait', '--direct'], args: [1, 1] }, forget: { flags: [], args: [1, 1] },
-  direct: { flags: [], args: [2, 2] }, auto: { flags: [], args: [2, 2] }, settings: { flags: ['--tor', '--prefer', '--auto', '--metadata'], args: [0, 0] },
+  direct: { flags: [], args: [2, 2] }, route: { flags: [], args: [1, 2] }, auto: { flags: [], args: [2, 2] }, settings: { flags: ['--tor', '--prefer', '--auto', '--metadata'], args: [0, 0] },
 };
 const VALUED = ['--via', '--direct', '--wait', '--tor', '--prefer', '--auto', '--metadata', '--identity'];
 /** A sub-verb's flags as main reads them (1 takes the next word, 0 stands alone); null: no such sub-verb (the host's queue). */
@@ -112,6 +117,7 @@ export async function main(rest: string[]): Promise<number> {
   if (prefer !== undefined && prefer !== 'fast' && prefer !== 'private') return usage('--prefer: fast or private');
   const auto = flags.has('--auto') ? Number(flags.get('--auto')) : undefined;
   if (auto !== undefined && (!Number.isFinite(auto) || auto < 0)) return usage('--auto: a size in MB, 0: always ask');
+  if (sub === 'route' && args[1] !== undefined && !['direct', 'relay', 'tor', 'default'].includes(args[1])) return usage(`route: direct, relay, tor or default, not ${JSON.stringify(args[1])}`);
   if (sub === 'auto' && args[1] !== 'default' && !(Number.isFinite(Number(args[1])) && Number(args[1]) >= 0)) return usage('auto: a size in MB (0: always ask), or default');
   let path: string;
   try { path = actingFile('transfer', flags.get('--identity'), flags.has('--operator')); } catch (e) { note((e as Error).message); return 2; }
@@ -210,6 +216,22 @@ export async function main(rest: string[]): Promise<number> {
         const on = onOff(args[1], 'direct');
         const r = X.setDirect({ carrier: c, identity: path, contact: args[0]!, on });
         out(r); note(`transfer direct ${r.name}: ${r.direct ? 'on: it may see your public and local addresses' : 'off: Tor, else no path'}`);
+        return 0;
+      }
+      case 'route': {
+        // The per-contact route the app's "How files go" sets (transfer-engine.mjs routeFor): direct, relay (TURN), tor, or the default.
+        const said = (route: string | null): string => (route === 'direct' ? 'direct: it sees your public and local addresses' : route === 'relay' ? 'relay: the direct lane only through your relay (TURN): it sees the relay\'s address, not yours'
+          : route === 'tor' ? 'tor: no direct lane (Tor, else the relay lane up to 8 MiB)' : 'not chosen: asked at the first transfer (pass --direct on|off)');
+        const DEF = 'default: own agents and contacts direct, any other contact the default route of the app\'s Settings → Privacy, else asked';
+        if (args[1] === undefined) {
+          const ct = X.contactOf(c, args[0]!), l = X.list({ carrier: c, identity: path }) as { route?: Record<string, string>; settings: { route?: string | null } };
+          const ownRoute = l.route?.[ct.did] ?? null, uses = ownRoute ?? (ct.tier === 'own' || ct.ours === true ? 'direct' : l.settings.route ?? null);
+          out({ did: ct.did, name: ct.name, route: ownRoute, uses });
+          note(`transfer route ${ct.name}: ${ownRoute === null ? 'the default, now ' : ''}${said(uses)}; ${DEF}`);
+          return 0;
+        }
+        const r = X.setRoute({ carrier: c, identity: path, contact: args[0]!, route: args[1] === 'default' ? null : args[1] });
+        out(r); note(`transfer route ${r.name}: ${r.route === null ? 'the default, now ' : ''}${said(r.uses)}${r.route === null ? `; ${DEF}` : ''}`);
         return 0;
       }
       case 'auto': {

@@ -355,7 +355,9 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
     inFlight--;
     const left = hostFlight.get(hostOf) - 1;
     if (left > 0) hostFlight.set(hostOf, left); else hostFlight.delete(hostOf);
-    if (!closed) {
+    // The answer's bookkeeping writes to the database: an error there (disk full, a bug) is logged
+    // and the queue goes on, never an unhandled rejection that ends the relay.
+    if (!closed) try {
       if (status === 404 || status === 410) {
         // Gone at the distributor: the registration with it (its sealed copy still being this one).
         const now2 = s.get.get(account);
@@ -376,7 +378,7 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
           log(`push failed ${why ?? status}`);
         }
       } else { fails.delete(account); stats?.count('wakes'); }
-    }
+    } catch (e) { woken.delete(account); log(`push bug ${e.name}`); }
     const h = held.get(hostOf);
     if (h) {
       const a = h.shift();
@@ -387,10 +389,13 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
     next();
   }
   const next = () => {
-    while (!closed && inFlight < IN_FLIGHT && queue.length > 0) void fire(queue.shift());
+    while (!closed && inFlight < IN_FLIGHT && queue.length > 0) start(queue.shift());
   };
+  // fire is async and nobody awaits it: what it throws before its request (a database read) is
+  // logged here, never an unhandled rejection that ends the process.
+  const start = (account) => { fire(account).catch((e) => { woken.delete(account); log(`push bug ${e.name}`); }); };
   const enqueue = (account) => {
-    if (inFlight < IN_FLIGHT && queue.length === 0) return void fire(account);
+    if (inFlight < IN_FLIGHT && queue.length === 0) return void start(account);
     if (queue.length >= QUEUE) { woken.delete(account); log('push dropped queue_full'); return; }
     queue.push(account);
   };

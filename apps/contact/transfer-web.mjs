@@ -114,8 +114,10 @@ export const docOfSaved = (saved) => (typeof saved === 'string' && saved.startsW
 
 export function webIo({ files, big, base = 'app/me.local', flushEach = 1, worker = metaWorker }) {
   const file = `${base}.transfers.json`, dir = `${base}.files/.transfer/`;
-  let freeBytes = Infinity;
-  const refresh = () => { void big.free().then((n) => { if (Number.isFinite(n)) freeBytes = n; }, () => {}); };
+  // null until the bridge's first answer (the engine accepts nothing on an unknown disk: T-12); a bridge that cannot tell
+  // (Infinity) is taken at its word.
+  let freeBytes = null;
+  const refresh = () => { void big.free().then((n) => { if (typeof n === 'number' && !Number.isNaN(n)) freeBytes = n; }, () => {}); };
   refresh();
   return {
     flushEach,

@@ -83,6 +83,9 @@ goes under the host instead (settings, busy wheel, progress): [HOSTING.md](HOSTI
 elsewhere: same words, nobody in between. Your own agents skip them, checked by key
 ([ENROL.md](ENROL.md#the-four-words)).
 
+**Inviter offline:** a short code answered in time pairs when the inviter next connects, up to a day after its
+expiry; `accept` names the deadline and, asked again, what came of it.
+
 **Busy:** a running `watch` or page is the only process logged in on its identity file; `send`,
 `accept`, `invite` go through a watch, other session verbs answer `busy`
 ([WATCH.md](WATCH.md#one-process-per-identity-file)).

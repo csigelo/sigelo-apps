@@ -9,7 +9,7 @@
 // DEL_ONION, and a SOCKS5 port that connects the onion to the service's local port), or the real one
 // when SIGELO_TEST_TOR names its control port. SIGELO_TEST_MB: the size of the direct file (default 50).
 //   node apps/contact/test-transfer.mjs   → ALL PASS (n)
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -42,6 +42,7 @@ const hashesOf = (bytes) => {
 };
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NOW = Date.parse('2026-11-03T12:00:00Z') / 1000;
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ================================================================ the messages and the frames
 {
@@ -273,6 +274,83 @@ export function attempt(bytes, m, hashes, { have, known = null, drop, alter, rea
   rmSync(g, { recursive: true, force: true });
 }
 
+// ================================================================ the engine against a fake io and carrier (T-2, T-3, T-9)
+{
+  const E = await import('./transfer-engine.mjs');
+  const fakeIo = (part) => {
+    let text = null; const mem = new Map();
+    return { mem, text: () => text, io: { lock: (f) => f(), read: () => text, write: (t) => { text = t; },
+      have: { read: (id) => mem.get('h' + id) ?? null, write: (id, b) => (b === null ? mem.delete('h' + id) : mem.set('h' + id, b)) },
+      list: { read: (id, s) => mem.get(s + id) ?? null, write: (id, s, b) => mem.set(s + id, b), drop: (id, s) => mem.delete(s + id) },
+      part: part ?? { open: async () => ({ write: async () => {}, flush: async () => {}, close: async () => {} }), drop: () => {}, sha256: async () => '' }, free: () => 1e12, tor: null } };
+  };
+  const MAL = 'did:sigelo:mallory', hex = (n) => n.toString(16).padStart(32, '0');
+  const fakeCarrier = (now, contacts = [{ did: MAL, name: 'mallory', tier: 'friend' }]) => {
+    const q = [], sent = [];
+    return { q, sent, c: { clock: () => now.t, contacts: () => ({ contacts }), takeTransfers: (pick = () => true) => { const t = q.filter(pick); q.length = 0; return t; },
+      send: async (to, c) => { sent.push(c); }, connected: () => true, deliver: () => {} } };
+  };
+  // T-2: a manifest's expiry is cut to 7 days (and the clocks' skew) from its arrival: a sender's "never" lapses.
+  {
+    const now = { t: 1_800_000_000 }, F = fakeIo(), C = fakeCarrier(now), e = new E.Engine({ carrier: C.c, io: F.io, timer: false });
+    for (let i = 1; i <= 8; i++) C.q.push({ from: MAL, name: 'mallory', content: { typ: 'manifest', id: hex(i), name: 'x.bin', size: 1, sha256: 'a'.repeat(64), chunk: CHUNK, chunks: 1, list: 'b'.repeat(64), exp: Number.MAX_SAFE_INTEGER } });
+    await e.round();
+    const s0 = JSON.parse(F.text());
+    ok(Object.values(s0.in).every((r) => r.exp <= now.t + 7 * 86400 + 600), 'a manifest\'s exp past 7 days: kept as 7 days from its arrival (T-2)', JSON.stringify(Object.values(s0.in).map((r) => r.exp - now.t)));
+    now.t += 30 * 86400;
+    await e.round();
+    C.q.push({ from: MAL, name: 'mallory', content: { typ: 'manifest', id: hex(99), name: 'x.bin', size: 1, sha256: 'a'.repeat(64), chunk: CHUNK, chunks: 1, list: 'b'.repeat(64), exp: now.t + 3600 } });
+    await e.round();
+    const s = JSON.parse(F.text());
+    ok(Object.values(s.in).filter((r) => r.id !== hex(99)).every((r) => r.state === 'expired') && s.in[hex(99)]?.state === 'asked' && !C.sent.some((x) => x.typ === 'end' && x.reason === 'busy'),
+      'thirty days on: the eight expired, a ninth asked (not busy)', JSON.stringify(Object.values(s.in).map((r) => r.state)));
+    await e.close();
+  }
+  // T-3: a part that cannot be opened (a full disk), or a contact forgotten while its file lands: the record fails, no rejection escapes.
+  {
+    const seen = [], on = (x) => seen.push(String(x?.message ?? x));
+    process.on('unhandledRejection', on);
+    const now = { t: 1_800_000_000 };
+    const full = fakeIo({ open: async () => { throw Object.assign(new Error('ENOSPC: no space left on device, open'), { code: 'ENOSPC' }); }, drop: () => {}, sha256: async () => '' });
+    const C1 = fakeCarrier(now, []), e1 = new E.Engine({ carrier: C1.c, io: full.io, timer: false });
+    const r1 = { id: '0'.repeat(32), size: 5, chunks: 1, list: 'b'.repeat(64), sha256: 'a'.repeat(64), from: 'did:sigelo:x', name: 'x' };
+    e1.pull(r1, { attempt: 1 }, { on() {}, send() {}, buffered: () => 0, close() {} });
+    await sleepMs(100);
+    await e1.close();
+    let buf = Buffer.alloc(0);
+    const file = Buffer.from('hello'), h = sha256(file);
+    const land = fakeIo({ open: async () => ({ write: async (b, pos) => { const n = Buffer.alloc(Math.max(buf.length, pos + b.length)); buf.copy(n); Buffer.from(b).copy(n, pos); buf = n; }, flush: async () => {}, close: async () => {} }),
+      drop: () => {}, sha256: async () => createHash('sha256').update(buf).digest('hex') });
+    const C2 = fakeCarrier(now, []), e2 = new E.Engine({ carrier: C2.c, io: land.io, timer: false }), handlers = [];
+    const r2 = { id: '1'.repeat(32), size: 5, chunks: 1, list: listOf(h), sha256: createHash('sha256').update(file).digest('hex'), from: 'did:sigelo:gone', name: 'x' };
+    E.state(land.io, now.t, (s) => { s.in[r2.id] = { ...r2, state: 'active', attempt: 1, at: now.t, got: 0, exp: now.t + 3600 }; });
+    const ch = { on(ev, fn) { if (ev === 'frame') handlers.push(fn); }, buffered: () => 0, close() {}, send(f) { const x = readFrame(f); if (x.type === T.WANT) setTimeout(() => handlers.forEach((g) => g(frames.data(0, 0, file))), 1); } };
+    e2.attempts.set(r2.id, { attempt: 1 });
+    e2.pull(r2, e2.attempts.get(r2.id), ch);
+    setTimeout(() => handlers.forEach((g) => g(frames.list(0, h))), 1);
+    await sleepMs(400);
+    const rec2 = JSON.parse(land.text()).in[r2.id];
+    await e2.close();
+    process.off('unhandledRejection', on);
+    ok(seen.length === 0, 'a full disk at open, a contact forgotten while its file lands: no unhandled rejection (T-3)', seen.join(' | '));
+    ok(rec2?.state === 'failed' && rec2.reason === 'land', 'the landing that could not finish: failed (land), said in the record', JSON.stringify(rec2));
+  }
+  // T-9: a contact echoing my outgoing id: not taken as an incoming transfer; my key, my record and its chunk list stay mine.
+  {
+    const now = { t: 1_800_000_000 }, F = fakeIo(), C = fakeCarrier(now, [{ did: MAL, name: 'mallory', tier: 'friend', xfer_peer: true }]);
+    E.state(F.io, now.t, (s) => { s.direct[MAL] = false; });
+    const rec = await E.sendTo({ carrier: C.c, io: F.io, to: MAL, f: { file: '/tmp/x', name: 'report.pdf', size: 1, mtimeMs: 1, hashes: new Uint8Array(32), whole: 'c'.repeat(64) } });
+    const k1 = JSON.parse(F.text()).keys?.[rec.id];
+    const e = new E.Engine({ carrier: C.c, io: F.io, timer: false });
+    C.q.push({ from: MAL, name: 'mallory', content: { typ: 'manifest', id: rec.id, name: 'echo.bin', size: 1, sha256: 'a'.repeat(64), chunk: CHUNK, chunks: 1, list: 'b'.repeat(64), exp: now.t + 3600, key: 'd'.repeat(64) } });
+    await e.round();
+    const s = JSON.parse(F.text());
+    ok(!s.in[rec.id] && s.out[rec.id] && (s.keys?.[rec.id] ?? null) === (k1 ?? null), 'an echoed id: no incoming record, the outgoing key kept (T-9)', JSON.stringify({ in: !!s.in[rec.id], key: s.keys?.[rec.id] === k1 }));
+    E.forget({ carrier: C.c, io: F.io, id: rec.id });
+    await e.close();
+  }
+}
+
 const RELAY_DIR = process.env.SIGELO_RELAY_DIR ?? join(HERE, '..', '..', 'relay');
 if (!existsSync(join(RELAY_DIR, 'server.mjs')) || !existsSync(join(RELAY_DIR, 'node_modules'))) {
   report();
@@ -296,6 +374,7 @@ setTimeout(() => { console.log(`FAIL the run did not finish in 1500 s (${count} 
 
 const HOST = 'relay.test', now = NOW;
 const dir = mkdtempSync(join(tmpdir(), 'sigelo-transfer-'));
+process.chdir(dir);   // the work folder (platform-node.mjs sendable): the files sent here are made in it
 const relay = await startRelay({ host: HOST, db: join(dir, 'relay.db'), tcpPort: 0, httpPort: 0, loginRate: 100000, verifyBudget: 1e9, clock: () => now, diskUsed: () => 0.1,
   log: () => {}, policy: (ctx) => relayPolicy(ctx, { pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } } }) });
 const endpoints = { [HOST]: { mqtt: `mqtt://127.0.0.1:${relay.ports.tcp}`, http: `http://127.0.0.1:${relay.ports.http}` } };
@@ -377,9 +456,10 @@ try {
   await until(() => at('done') !== undefined);
   const secs = (at('done') - at('active')) / 1000, rate = (MB / secs).toFixed(2);
   console.log(`direct over werift, both agents in this process: ${MB} MB in ${secs.toFixed(1)} s = ${rate} MB/s`);
-  const doneIn = B.rec('in', r2.id);
-  ok(doneIn.path_used === 'direct' && existsSync(doneIn.saved) && createHash('sha256').update(readFileSync(doneIn.saved)).digest('hex') === want && (statSync(doneIn.saved).mode & 0o777) === 0o600, 'saved whole, 0600, the SHA-256 of the file sent');
-  ok(doneIn.saved.startsWith(join(B.c.filesDir, '')) && basename(doneIn.saved) === `${want.slice(0, 8)}-big.bin`, 'placed as send-file places one: <files>/<contact>-<hex>/<sha8>-<name>');
+  // Not done within the bound (a loaded machine: the export's suites run beside this one): the checks fail by name, no crash.
+  const doneIn = B.rec('in', r2.id) ?? {}, savedAt = typeof doneIn.saved === 'string' ? doneIn.saved : '';
+  ok(doneIn.path_used === 'direct' && savedAt !== '' && existsSync(savedAt) && createHash('sha256').update(readFileSync(savedAt)).digest('hex') === want && (statSync(savedAt).mode & 0o777) === 0o600, 'saved whole, 0600, the SHA-256 of the file sent');
+  ok(savedAt.startsWith(join(B.c.filesDir, '')) && basename(savedAt) === `${want.slice(0, 8)}-big.bin`, 'placed as send-file places one: <files>/<contact>-<hex>/<sha8>-<name>');
   ok(await until(() => A.rec('out', r2.id)?.state === 'done'), 'the sender: done');
   const box = (await B.c.inbox()).messages.filter((m) => m.type === 'file' && m.transfer === r2.id);
   ok(box.length === 1 && box[0].path === doneIn.saved && box[0].size === big.length, 'one inbox item {type: "file", transfer}');
@@ -441,7 +521,7 @@ try {
   ok(await until(() => B.rec('in', r3.id)?.state === 'done', 300000), 'cut midway: resumed and done', JSON.stringify(B.rec('in', r3.id)));
   ok(B.rec('in', r3.id).attempt >= 2 && B.events.some((e) => e.what === 'interrupted' && e.id === r3.id), `the resume was a new attempt (${B.rec('in', r3.id).attempt})`);
   ok(r3.sealed === true && B.rec('in', r3.id).sealed === true, '/1 from now on: the resumed transfer was sealed, each attempt under its own key');
-  ok(createHash('sha256').update(readFileSync(B.rec('in', r3.id).saved)).digest('hex') === createHash('sha256').update(mid).digest('hex'), 'the resumed file is whole');
+  ok(createHash('sha256').update(readFileSync(B.rec('in', r3.id)?.saved ?? '/nonexistent/not-landed')).digest('hex') === createHash('sha256').update(mid).digest('hex'), 'the resumed file is whole');
 
   // The file changed after it was offered: file_changed on both sides.
   const chPath = file('ch.bin', seeded('ch', 3000)), r4 = await send(chPath);
@@ -459,10 +539,14 @@ try {
 
   // The accept rule: from an own contact, under the size set, it lands without a question.
   X.settings({ identity: B.identity, patch: { auto_mb: 25 } });
-  const small = seeded('auto', 2 * CHUNK + 1), r9 = await send(file('auto.jpg', small));
+  // With a caption and an album (the app's send; bob's receipts said caption: 1 and album: 1): on the inbox item, as on the record.
+  const small = seeded('auto', 2 * CHUNK + 1), cap9 = 'the plan\nas agreed', alb9 = 'ab12'.repeat(4);
+  const r9 = await X.sendTo({ carrier: A.c, identity: A.identity, to: 'bob', f: await X.prepare({ carrier: A.c, identity: A.identity, path: file('auto.jpg', small) }), caption: cap9, album: alb9 });
   ok(await until(() => B.rec('in', r9.id)?.state === 'done', 120000), 'own contact, 2 MB under 25 MB: landed with no accept', JSON.stringify(B.rec('in', r9.id)));
+  const box9 = (await B.c.inbox()).messages.filter((m) => m.type === 'file' && m.transfer === r9.id);
+  ok(box9.length === 1 && box9[0].caption === cap9 && box9[0].album === alb9 && B.rec('in', r9.id).caption === cap9, 'direct lane: the inbox file item carries the caption and the album', JSON.stringify([box9, B.rec('in', r9.id)]));
   ok(B.rec('in', r9.id)?.by === 'rule' && B.events.some((e) => e.what === 'landing' && e.id === r9.id) && !B.events.some((e) => e.what === 'asked' && e.id === r9.id), 'by the rule: a landing event, no question');
-  ok(createHash('sha256').update(readFileSync(B.rec('in', r9.id).saved)).digest('hex') === createHash('sha256').update(small).digest('hex'), 'and whole');
+  ok(createHash('sha256').update(readFileSync(B.rec('in', r9.id)?.saved ?? '/nonexistent/not-landed')).digest('hex') === createHash('sha256').update(small).digest('hex'), 'and whole');
   X.setAuto({ carrier: B.c, identity: B.identity, contact: 'alice', mb: 0 });
   const r10 = await send(file('ask.bin', seeded('ask', 10)));
   ok(await until(() => B.rec('in', r10.id)?.state === 'asked'), 'the contact set to always ask: asked');
@@ -483,7 +567,8 @@ try {
   // No path: direct off on the receiver, no Tor: no_path, the free refusal's words.
   X.setDirect({ carrier: B.c, identity: B.identity, contact: 'alice', on: false });
   X.settings({ identity: B.identity, patch: { tor: false } });
-  const r6 = await send(file('np.bin', seeded('np', 10)));
+  const cap6 = 'over the relay, said with it', alb6 = 'cd34'.repeat(4), np6 = seeded('np', 10);
+  const r6 = await X.sendTo({ carrier: A.c, identity: A.identity, to: 'bob', f: await X.prepare({ carrier: A.c, identity: A.identity, path: file('np.bin', np6) }), caption: cap6, album: alb6 });
   await until(() => B.rec('in', r6.id)?.state === 'asked');
   X.accept({ carrier: B.c, identity: B.identity, id: r6.id }); B.e.kick();
   const np = () => B.events.find((e) => e.what === 'failed' && e.id === r6.id && e.reason === 'no_path');
@@ -491,34 +576,69 @@ try {
   ok(/No direct path to alice .* and no Tor\. Up to 8 MiB: send-file/.test(np()?.detail ?? ''), 'the refusal names send-file', np()?.detail);
   // (0.1.19) An own contact, under 8 MiB: the sender then sends it over the relay lane by itself; the receiver's record relayed.
   ok(await until(() => A.rec('out', r6.id)?.path_used === 'relay' && B.rec('in', r6.id)?.state === 'relayed'), 'and it goes over the relay lane: done via relay, the receiver\'s record relayed', JSON.stringify([A.rec('out', r6.id), B.rec('in', r6.id)]));
+  const sha6 = createHash('sha256').update(np6).digest('hex');
+  let box6 = [];
+  ok(await until(async () => { box6 = (await B.c.inbox()).messages.filter((m) => m.type === 'file' && m.sha256 === sha6); return box6.length > 0; }) && box6.length === 1
+    && box6[0].caption === cap6 && box6[0].album === alb6 && box6[0].transfer === undefined && B.rec('in', r6.id)?.caption === cap6,
+  'relay lane (sigelo-file/0, no caption of its own): the inbox file item carries the manifest\'s caption and album, as the direct lane\'s', JSON.stringify(box6));
   X.settings({ identity: B.identity, patch: { tor: true } });
 
   // ============================================================ Tor, against a fake tor (or a real one: SIGELO_TEST_TOR)
-  const fake = await fakeTor();
-  for (const x of [A, B]) { await x.e.close(); x.newEngine({ tor: { control: ['127.0.0.1', fake.control], socks: ['127.0.0.1', fake.socks], password: null } }); }
-  ok(JSON.stringify(await X.torCaps({ control: ['127.0.0.1', fake.control], socks: ['127.0.0.1', fake.socks], password: null })) === '{"serve":true,"connect":true}', 'torCaps: the fake tor serves and connects');
+  // The fake speaks tor's own login (SAFECOOKIE: it proves it holds the cookie first) and, as tor does, removes an onion made
+  // without Detach when the control connection that made it closes.
+  const cookieFile = join(dir, 'control_auth_cookie');
+  writeFileSync(cookieFile, randomBytes(32), { mode: 0o600 });
+  const fake = await fakeTor({ methods: 'COOKIE,SAFECOOKIE', cookieFile });
+  // SIGELO_TEST_TOR=<control host:port>,<socks host:port> with SIGELO_TOR_COOKIE: the flows below run through that real tor
+  // (its network: a new onion takes up to a minute to be reachable); the fake's log checks are skipped then.
+  const real = process.env.SIGELO_TEST_TOR ? { ...X.torConfig({ SIGELO_TOR: process.env.SIGELO_TEST_TOR, SIGELO_TOR_COOKIE: process.env.SIGELO_TOR_COOKIE }) } : null;
+  const torCfg = real ?? { control: ['127.0.0.1', fake.control], socks: ['127.0.0.1', fake.socks], password: null, cookie: cookieFile };
+  if (real) console.log(`the Tor flows run through the real tor at ${real.control.join(':')}`);
+  for (const x of [A, B]) { await x.e.close(); x.newEngine({ tor: torCfg, ...(real && { torConnectMs: 180000 }) }); }
+  ok(JSON.stringify(await X.torCaps(torCfg)) === '{"serve":true,"connect":true}', 'torCaps: the fake tor (SAFECOOKIE, SIGELO_TOR_COOKIE) serves and connects');
+  ok(real !== null || fake.log.some((l) => /^AUTHCHALLENGE SAFECOOKIE [0-9a-f]{64}$/.test(l)) && !fake.log.some((l) => l.includes(readFileSync(cookieFile).toString('hex'))), 'SAFECOOKIE: a challenge, the cookie itself never sent');
+  {
+    // T-1: a process in tor's place names another file as the cookie (an identity file here): never read, nothing of it sent.
+    const pretend = join(dir, 'pretend.local.json');
+    writeFileSync(pretend, JSON.stringify({ secret: 'deadbeef'.repeat(8) }));
+    const bad = await fakeTor({ methods: 'COOKIE,SAFECOOKIE', cookieFile: pretend, liar: true });
+    const badCfg = { control: ['127.0.0.1', bad.control], socks: ['127.0.0.1', 1], password: null, cookie: null };
+    const said = await X.torControl(badCfg).then((c) => { c.close(); return 'logged in'; }, (e) => e.message);
+    ok(said.includes('outside tor\'s data folders') && !bad.log.some((l) => /^AUTH/.test(l)), 'a COOKIEFILE outside tor\'s data folders: not read, no login sent', `${said} | ${bad.log.join(' | ')}`);
+    ok(X.torCookie({ cookie: null }, cookieFile, [dir]).cookie?.length === 32 && X.torCookie({ cookie: null }, pretend, [dir]).cookie === null,
+      'under a tor data folder: a 32-byte cookie read; any other length refused');
+    await bad.close();
+    // Only plain COOKIE offered (its bytes would go to whoever listens): refused, even with the right cookie configured.
+    const plain = await fakeTor({ methods: 'COOKIE', cookieFile });
+    const said2 = await X.torControl({ ...badCfg, control: ['127.0.0.1', plain.control], cookie: cookieFile }).then((c) => { c.close(); return 'logged in'; }, (e) => e.message);
+    ok(/cannot authenticate/.test(said2) && !plain.log.some((l) => /^AUTHENTICATE/.test(l)), 'plain COOKIE only: refused, the cookie never sent', said2);
+    await plain.close();
+    // SAFECOOKIE from a port that does not hold the cookie: its proof fails, nothing sent after the challenge.
+    const wrong = await fakeTor({ methods: 'SAFECOOKIE', cookieFile, wrongHash: true });
+    const said3 = await X.torControl({ ...badCfg, control: ['127.0.0.1', wrong.control], cookie: cookieFile }).then((c) => { c.close(); return 'logged in'; }, (e) => e.message);
+    ok(/did not prove it holds the cookie/.test(said3) && !wrong.log.some((l) => /^AUTHENTICATE/.test(l)), 'a port that cannot prove the cookie: refused before AUTHENTICATE', said3);
+    await wrong.close();
+  }
   ok(JSON.stringify(await X.torCaps({ control: ['127.0.0.1', 1], socks: ['127.0.0.1', 1], password: null })) === '{"serve":false,"connect":false}', 'torCaps: no daemon: off');
   const tf = seeded('tor', 5 * CHUNK + 9), r7 = await send(file('tor.bin', tf));
   await until(() => B.rec('in', r7.id)?.state === 'asked');
   X.accept({ carrier: B.c, identity: B.identity, id: r7.id }); B.e.kick();   // direct is off at bob: Tor
-  ok(await until(() => B.rec('in', r7.id)?.state === 'done', 120000), 'direct off at the receiver: over Tor, done', JSON.stringify(B.rec('in', r7.id)));
+  ok(await until(() => B.rec('in', r7.id)?.state === 'done', real ? 400000 : 120000), 'direct off at the receiver: over Tor, done', JSON.stringify(B.rec('in', r7.id)));
   ok(B.rec('in', r7.id)?.sealed === true, 'over Tor, sealed too (the token first, in clear, then sealed frames)');
-  ok(B.rec('in', r7.id)?.path_used === 'tor' && createHash('sha256').update(readFileSync(B.rec('in', r7.id).saved)).digest('hex') === createHash('sha256').update(tf).digest('hex'), 'the file came over the onion stream, whole');
-  ok(fake.log.some((l) => /^ADD_ONION NEW:ED25519-V3 Flags=DiscardPK,V3Auth Port=\d+,127\.0\.0\.1:\d+ ClientAuthV3=[A-Z2-7]{52}$/.test(l)), 'ADD_ONION: a fresh key discarded, client authorization', fake.log.join(' | '));
-  ok(fake.log.some((l) => /^ONION_CLIENT_AUTH_ADD [a-z2-7]{56} x25519:/.test(l)) && fake.authOk > 0, 'the connector adds the client key, and it is the service\'s');
-  ok(await until(() => fake.log.some((l) => l.startsWith('DEL_ONION '))), 'DEL_ONION when done');
-  ok(fake.wrongToken === 0, 'the stream proved its token');
-  // A stream without the token: closed, nothing served.
-  fake.stranger = true;
+  ok(B.rec('in', r7.id)?.path_used === 'tor' && createHash('sha256').update(readFileSync(B.rec('in', r7.id)?.saved ?? '/nonexistent/not-landed')).digest('hex') === createHash('sha256').update(tf).digest('hex'), 'the file came over the onion stream, whole');
+  if (!real) ok(fake.log.some((l) => /^ADD_ONION NEW:ED25519-V3 Flags=DiscardPK,Detach,V3Auth Port=\d+,127\.0\.0\.1:\d+ ClientAuthV3=[A-Z2-7]{52}$/.test(l)), 'ADD_ONION: a fresh key discarded, detached (it outlives the control connection, as tor needs), client authorization', fake.log.join(' | '));
+  if (!real) ok(fake.log.some((l) => /^ONION_CLIENT_AUTH_ADD [a-z2-7]{56} x25519:/.test(l)) && fake.authOk > 0, 'the connector adds the client key, and it is the service\'s');
+  if (!real) ok(await until(() => fake.log.some((l) => l.startsWith('DEL_ONION '))), 'DEL_ONION when done');
+  if (!real) ok(fake.wrongToken === 0, 'the stream proved its token');
+  // A stream without the token: closed, nothing served (the fake's SOCKS port makes that stranger).
+  fake.stranger = !real;
   X.setDirect({ carrier: B.c, identity: B.identity, contact: 'alice', on: true });
   const r8 = await send(file('via.bin', seeded('via', 2 * CHUNK)), { via: 'tor' });
   await until(() => B.rec('in', r8.id)?.state === 'asked');
   X.accept({ carrier: B.c, identity: B.identity, id: r8.id }); B.e.kick();
-  ok(await until(() => B.rec('in', r8.id)?.state === 'done', 120000), '--via tor with direct on: Tor all the same, done', JSON.stringify(B.rec('in', r8.id)));
+  ok(await until(() => B.rec('in', r8.id)?.state === 'done', real ? 400000 : 120000), '--via tor with direct on: Tor all the same, done', JSON.stringify(B.rec('in', r8.id)));
   ok(B.rec('in', r8.id)?.path_used === 'tor', 'via tor: never direct');
-  ok(fake.strangerClosed === true, 'a connection to the onion without the token is closed');
-  // The real tor, when one runs here.
-  if (process.env.SIGELO_TEST_TOR) console.log('SIGELO_TEST_TOR set: see the real-tor run in test-transfer-tor (not in this file)');
+  if (!real) ok(fake.strangerClosed === true, 'a connection to the onion without the token is closed');
   await fake.close();
 } finally {
   await A.e?.close().catch(() => {}); await B.e?.close().catch(() => {});
@@ -528,15 +648,19 @@ try {
 }
 
 /**
- * A fake tor: a control port (PROTOCOLINFO with METHODS=NULL, AUTHENTICATE, ADD_ONION, DEL_ONION,
+ * A fake tor: a control port (PROTOCOLINFO with METHODS (NULL, or COOKIE/SAFECOOKIE with its COOKIEFILE), AUTHCHALLENGE
+ * (SAFECOOKIE, tor's HMACs), AUTHENTICATE, ADD_ONION (an onion without Detach removed when its connection closes), DEL_ONION,
  * ONION_CLIENT_AUTH_ADD, ONION_CLIENT_AUTH_REMOVE) and a SOCKS5 port that connects <service>.onion:port to
  * the target ADD_ONION named, once the client key that matches the service's ClientAuthV3 was added.
  */
-async function fakeTor() {
+async function fakeTor({ methods = 'NULL', cookieFile = null, wrongHash = false, liar = false } = {}) {
   const services = new Map(), auth = new Map(), log = [];
   const t = { log, authOk: 0, wrongToken: 0, stranger: false, strangerClosed: false };
   const control = net.createServer((s) => {
-    let buf = '';
+    let buf = '', authed = methods === 'NULL', challenge = null;
+    const mine = new Set();
+    // tor's rule: an onion made without Detach goes with the control connection that made it.
+    s.on('close', () => { for (const id of mine) services.delete(id); });
     s.on('error', () => {});
     s.on('data', (d) => {
       buf += d;
@@ -545,12 +669,23 @@ async function fakeTor() {
         const line = buf.slice(0, i); buf = buf.slice(i + 2);
         log.push(line);
         const [cmd] = line.split(' ');
-        if (cmd === 'PROTOCOLINFO') s.write('250-PROTOCOLINFO 1\r\n250-AUTH METHODS=NULL\r\n250-VERSION Tor="0.4.8.0"\r\n250 OK\r\n');
-        else if (cmd === 'AUTHENTICATE') s.write('250 OK\r\n');
+        const H = (k, m) => createHmac('sha256', `Tor safe cookie authentication ${k} hash`).update(m).digest('hex');
+        if (cmd === 'PROTOCOLINFO') s.write(`250-PROTOCOLINFO 1\r\n250-AUTH METHODS=${methods}${cookieFile ? ` COOKIEFILE="${cookieFile}"` : ''}\r\n250-VERSION Tor="0.4.8.0"\r\n250 OK\r\n`);
+        else if (cmd === 'AUTHCHALLENGE') {
+          // A liar does not hold the cookie it named; a real tor answers HMAC(cookie | client nonce | server nonce).
+          const cn = Buffer.from(line.split(' ')[2] ?? '', 'hex'), sn = randomBytes(32), cookie = liar ? randomBytes(32) : readFileSync(cookieFile);
+          challenge = Buffer.concat([cookie, cn, sn]);
+          s.write(`250 AUTHCHALLENGE SERVERHASH=${wrongHash ? 'ab'.repeat(32) : H('server-to-controller', challenge)} SERVERNONCE=${sn.toString('hex')}\r\n`);
+        } else if (cmd === 'AUTHENTICATE') {
+          const arg = line.split(' ')[1] ?? '';
+          authed = methods === 'NULL' || (challenge !== null && arg === H('controller-to-server', challenge)) || (methods.split(',').includes('COOKIE') && cookieFile && arg === readFileSync(cookieFile).toString('hex'));
+          s.write(authed ? '250 OK\r\n' : '515 Authentication failed\r\n');
+        } else if (!authed && cmd !== 'QUIT') s.write('514 Authentication required.\r\n');
         else if (cmd === 'ADD_ONION') {
           const port = /Port=(\d+),127\.0\.0\.1:(\d+)/.exec(line), key = /ClientAuthV3=([A-Z2-7]+)/.exec(line)?.[1] ?? null;
           const id = createHash('sha256').update(line + Math.random()).digest('hex').replace(/[^a-z2-7]/g, '').padEnd(56, 'a').slice(0, 56).replace(/[0189]/g, 'q');
           services.set(id, { virt: Number(port[1]), local: Number(port[2]), key, at: Date.now() });
+          if (!/Flags=[A-Za-z,]*\bDetach\b/.test(line)) mine.add(id);
           s.write(`250-ServiceID=${id}\r\n250 OK\r\n`);
         } else if (cmd === 'DEL_ONION') { services.delete(line.split(' ')[1]); s.write('250 OK\r\n'); }
         else if (cmd === 'ONION_CLIENT_AUTH_ADD') { const [, id, k] = line.split(' '); auth.set(id, k.replace(/^x25519:/, '')); s.write('250 OK\r\n'); }

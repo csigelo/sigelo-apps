@@ -408,6 +408,18 @@ ok(UNLOGGED.test('sigelo-device/1') && UNLOGGED.test('sigelo-identity/0') && UNL
   ok(D.checkList(t.list, { keys: [opKey], operator: r.did }) === t.list && t.list.seat.holder === w0.original && t.notes.imported === 1 && !t.notes.elsewhere, 'takeSeat: the standby signs the list naming itself, notes say here');
   const ck = (f) => checkOf(f);
   ok(ck(() => RS.takeSeat(r.notes, r.identity, now)) === 'seat_here' && ck(() => RS.takeSeat(e.notes, operatorIdentity(keeperRoot(S, 9), 0), now)) === 'seat_here', 'takeSeat refused: the seat is here already; another operator\'s notes');
+  // A spare with the seat's list here (it came from the seat): the take signs from it, epoch + 1, and the seat's devices take it.
+  {
+    const sec = Uint8Array.from(Buffer.from(r.identity.secret, 'hex')), lap = { name: 'lap', worker: 3, did: 'did:sigelo:zLapLapLapLapLapLapLapLapLapLapLapLapLap', rank: 'full', added: now, by: r.did };
+    const atLap = D.signList({ operator: r.did, seq: 6, iat: now + 1, devices: [lap], seat: { holder: lap.did, epoch: 3, iat: now + 1 } }, (b) => sign(sec, b));
+    const tl = RS.takeSeat(e.notes, e.identity, now + 60, atLap);
+    const took = D.acceptList(atLap, tl.list, { keys: [opKey] });
+    ok(tl.list.seq === 7 && tl.list.seat.epoch === 4 && tl.list.seat.holder === w0.original && tl.notes.imported === 4 && tl.list.devices.some((d) => d.name === 'lap') && took.seat.holder === w0.original,
+      'takeSeat with the seat\'s list here: seq + 1, seat epoch + 1, its devices kept; a device holding that list takes the new one');
+    ok(checkOf(() => D.acceptList(atLap, t.list, { keys: [opKey] })) === 'device_seat_stale', 'takeSeat without a list (epoch 1): a device of a newer list refuses it (why the list is used when here)');
+    const gone = D.signList({ operator: r.did, seq: 7, iat: now + 1, devices: [lap, { ...e.notes.entry, revoked: now + 1 }], seat: { holder: lap.did, epoch: 3, iat: now + 1 } }, (b) => sign(sec, b));
+    ok(checkOf(() => RS.takeSeat(e.notes, e.identity, now + 60, gone)) === 'device_seat', 'takeSeat refused when the list here has this device revoked');
+  }
   // A device that held the seat and lost it (a take by force elsewhere): it takes it back, the list kept, every session afresh.
   {
     const sec = Uint8Array.from(Buffer.from(r.identity.secret, 'hex')), lap = { name: 'lap', worker: 3, did: 'did:sigelo:zLapLapLapLapLapLapLapLapLapLapLapLapLap', rank: 'full', added: now, by: r.did };
@@ -552,6 +564,15 @@ if (TWELVE) {
   const pick = D.newestVault([many.at(-1), ...older, ...many.slice().reverse(), many[0]]), partial = D.newestVault([many[0], ...older]);
   ok(pick.seq === 9 && pick.parts.length === many.length && canonicalize(D.openVault(pick.parts, K)) === canonicalize(big) && partial.seq === 8 && D.newestVault([many[1]]) === null,
     'vault: the newest whole copy among repeats and older ones, any order; a copy with a part missing is passed over');
+  // A forged part (SGV1, any seq, unsealed) next to the genuine copies: passed over, never the reason a restore fails.
+  const forge = (seq, part = 0, n = 1) => { const x = Uint8Array.from(parts[0]); new DataView(x.buffer).setBigUint64(5, BigInt(seq)); x[13] = part; x[14] = n; return x; };
+  const hi = forge(Number.MAX_SAFE_INTEGER), dup = forge(9, 1, many.length);
+  const on = D.openNewestVault([hi, ...older, dup, ...many], K, { operator: vx.operator });
+  ok(D.newestVault([hi, ...many]).seq === Number.MAX_SAFE_INTEGER && on?.seq === 9 && canonicalize(on.body) === canonicalize(big),
+    'vault: a forged header with the highest seq and a forged part at a genuine place: openNewestVault opens the genuine newest copy');
+  const rej = D.openNewestVault([hi, ...older, ...many], K, { accept: (b) => { if (b.seq === 9) throw new Error('device_vault_list: not yours'); } });
+  ok(rej?.seq === 8 && checkOf(() => D.openNewestVault([hi], K)) === 'device_vault_key' && D.openNewestVault([many[0]], K) === null,
+    'vault: a copy the caller refuses falls back to the next; only forged parts: device_vault_key; no whole copy: null');
   ok(checkOf(() => D.openVault(many.slice().reverse(), K)) === 'device_vault' && checkOf(() => D.sealVault({ ...vx.body, snapshot: randomBytes(9 * 1024 * 1024).toString('base64') }, K)) === 'device_vault_size',
     'vault: parts out of order, or a copy over 32 parts: refused');
   const msg = { v: D.DEVICE_V, typ: 'vault', j: 1, seq: 3, topic: vx.topic, part: 0, parts: 1, sha256: '0'.repeat(64), size: parts[0].length, data: 'AA==' };
@@ -673,6 +694,30 @@ if (TWELVE) {
     && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'archive', contact: P })) === 'topic_ask' && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'archive', contact: P, on: true })) === 'accepted'
     && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'delete', contact: P, topic: id })) === 'topic_ask' && checkOf(() => MI.topicAsk({ rid: 'abcdefgh12', do: 'close', contact: P, topic: id, extra: 1 })) === 'topic_ask',
     'topic-ask {rid, do, contact, topic?, name?, icon?, on?} and topic-done {rid, status, topic?, check?, say?}: new without a topic, set/close/open with one, archive with on; delete is not asked (the seat\'s); refused from a keep device');
+}
+
+// ================================================================ a standby's post in a home group (agent seats, mirror.mjs group-send)
+{
+  const P = 'did:sigelo:z' + 'P'.repeat(20), T0 = 1792000000, rid = 'abcdefgh12', gid = '0'.repeat(32);
+  const t = MI.groupSendMessage({ rid, group: gid, text: 'hi', re: 'm1', mentions: ['ann'] });
+  const bytes = new Uint8Array(MI.GROUP_PART + 10).fill(7), sha256 = createHash('sha256').update(bytes).digest('hex'), file = { name: 'a.bin', type: 'application/octet-stream', size: bytes.length, sha256 };
+  const parts = [0, 1].map((i) => MI.groupSendMessage({ rid, group: gid, file, part: i, parts: 2, data: Buffer.from(bytes.subarray(i * MI.GROUP_PART, (i + 1) * MI.GROUP_PART)).toString('base64url'), text: 'cap' }));
+  ok(D.readMessage(t) === t && parts.every((m) => D.readMessage(m) === m) && D.KEEP_REFUSED.includes('group-send') && D.keepRefuses({ role: 'keep' }, 'group-send'),
+    'group-send: a text, and a file in parts of GROUP_PART, read as device messages; refused from a keep device');
+  ok(checkOf(() => MI.groupSendMessage({ rid, group: gid })) === 'group_send' && checkOf(() => MI.groupSendMessage({ rid, group: gid, text: ' ' })) === 'group_send'
+    && checkOf(() => MI.groupSendMessage({ rid, group: gid, file, part: 0, parts: 1, data: parts[0].data })) === 'group_send'
+    && checkOf(() => MI.groupSendMessage({ rid, group: gid, file, part: 1, parts: 2, data: parts[0].data })) === 'group_send'
+    && checkOf(() => MI.groupSendMessage({ rid, group: gid, file: { ...file, size: MI.GROUP_FILE_MAX + 1 }, part: 0, parts: MI.GROUP_PARTS + 1, data: '' })) === 'group_send'
+    && checkOf(() => MI.groupSendMessage({ rid, group: gid, file: { ...file, name: '../x' }, part: 0, parts: 2, data: parts[0].data })) === 'group_send'
+    && checkOf(() => MI.groupSendMessage({ rid, group: gid, file, part: 0, parts: 2, data: parts[0].data, mentions: ['ann'] })) === 'group_send'
+    && checkOf(() => MI.groupSendMessage({ rid, group: gid, text: 'x', extra: 1 })) === 'group_send',
+    'group-send refused: no text nor file, an empty text, parts that do not match the size, a part of the wrong length, over 8 MiB, a path in the name, mentions with a file, an unknown field');
+  // The seat's mirror of a home group's entry: its text and author in the content; a standby files it as a group line.
+  const it = MI.checkItem({ id: 'g1', dir: 'in', contact: P, group: gid, label: '', iat: T0, at: T0, content: { text: 'hello', name: 'Ann', seq: 3 } });
+  const fit = MI.checkItem({ id: 'g2', dir: 'out', contact: P, group: gid, label: '', iat: T0, at: T0, content: { text: 'cap', name: 'me', file: { name: 'a.bin', size: 10 } }, rid });
+  const r = SB.itemRecord(it, null), rf = SB.itemRecord(fit, null), rn = SB.itemRecord(it, 'Ann the contact');
+  ok(r.kind === 'group' && r.gid === gid && r.text === 'hello' && r.name === 'Ann' && rn.name === 'Ann the contact' && rf.text === 'file a.bin (10 bytes): cap' && rf.dir === 'out',
+    'itemRecord of a home group\'s entry: kind group, its text, its author\'s name (a contact\'s name first), a file as its name and size with the caption');
 }
 
 report();

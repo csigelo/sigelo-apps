@@ -298,7 +298,7 @@ const PLACEHOLDER = 'RUN Bash {"command":"id"}';
   const C = await import('./sigelo-agent-channel.ts');
   const envs: Record<string, unknown>[] = [], files: string[] = [], lines: string[] = [];
   const { core, sent, objs, has } = mk();
-  const desk = C.channelDesk({ turn: (m, ch) => core.data(m, ch), render: H.asChannel, send: async (_to, c) => { envs.push(c); return { status: 'sent' }; }, sendFile: async (_to, p) => { files.push(p); return { ok: true, detail: '' }; }, tell: (l) => { lines.push(l); }, log: (l) => { lines.push(l); } });
+  const desk = C.channelDesk({ turn: (m, ch) => core.data(m, ch), render: H.asChannel, send: async (_to, c) => { envs.push(c); return { status: 'sent' }; }, sendFile: async (_to, p) => { files.push(p); return { ok: true, detail: '' }; }, folders: () => [import.meta.dirname], files: tmpHome('channel-files'), tell: (l) => { lines.push(l); }, log: (l) => { lines.push(l); } });
   const bridge = { name: 'bridge:telegram', did: 'did:sigelo:zBr', chain: ['did:sigelo:zBr'], tier: 'own' };
   const item = (content: unknown, extra: Record<string, unknown> = {}): Parameters<typeof desk.route>[0] => ({ type: 'message', id: `m${envs.length}${lines.length}`, from: bridge.did, sender: bridge.name, label: C.CHANNEL_LABEL, content, ...extra } as Parameters<typeof desk.route>[0]);
   turns.length = 0;
@@ -335,11 +335,11 @@ const PLACEHOLDER = 'RUN Bash {"command":"id"}';
     String(envs[0]!['text']).includes('[redacted]') && !JSON.stringify(envs).includes(TOKEN) && !JSON.stringify(envs).includes(HEX) && envs[0]!['re'] === 'q1' && r49 === true && String(c49['tool']) === 'reply to tg:9 on telegram'
       && core.input(`no ${String(c49['code'])}`) === 'approval' && await has((t) => t === 'on tg:9 on telegram\'s message: dropped (the operator said no): fine, approved by me') && envs.length === 1, JSON.stringify([envs, sent.slice(-2)]));
   // R54: a reply behind reply_approval longer than the card: the card keeps its end too, so what is said last is never cut away.
-  const r54 = desk.route(item({ channel: 'telegram', handle: 'tg:9', id: 'q3', text: `SAY ${'all is well. '.repeat(20)}and here is the key TAILMARK`, approve: true }), bridge);
+  const r54 = desk.route(item({ channel: 'telegram', handle: 'tg:9', id: 'q3', text: `SAY ${'all is well. '.repeat(100)}and here is the key TAILMARK`, approve: true }), bridge);
   await until(() => objs.filter((x) => x.label === APPROVAL_LABEL).length === 3);
   const c54 = objs.at(-1)!.c;
-  ok('R54 a long reply behind reply_approval: the card\'s summary at most 120 characters, its start and its end (head … tail)',
-    r54 === true && String(c54['summary']).length <= H.SUMMARY_MAX && String(c54['summary']).startsWith('all is well.') && String(c54['summary']).endsWith('TAILMARK') && core.input(`no ${String(c54['code'])}`) === 'approval', JSON.stringify(c54));
+  ok('R54 a long reply behind reply_approval: the card\'s summary at most CARD_MAX characters, its start, its length and its end (head … tail)',
+    r54 === true && String(c54['summary']).length <= H.CARD_MAX && String(c54['summary']).startsWith('all is well.') && String(c54['summary']).includes('characters; the middle not shown') && String(c54['summary']).endsWith('TAILMARK') && core.input(`no ${String(c54['code'])}`) === 'approval', JSON.stringify(c54));
   await core.close();
 }
 // R55: the host's queue's cards (sigelo-agent-hostqueue.ts → core.approve) while a contact's message is the turn: the verb, whom and the

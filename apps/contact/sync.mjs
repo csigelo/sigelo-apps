@@ -19,7 +19,7 @@
 // Record = { k, t, by, del?, val }    at most RECORD_MAX bytes (JCS)
 //   k    contact/<original DID> | group/<id> | agent/<i> | setting/<name> | read/<original DID>[/<topic>] | tag/<original DID> | storage/…
 //        | topic/<original DID>/<topic> | archive/<original DID>[/<topic>] | block/<original DID>
-//        | pin/<chat> | pins/<chat>   (chat: <original DID>[/<topic>], or group/<gid>)
+//        | pin/<chat> | pins/<chat>   (chat: <original DID>[/<topic>], or group/<gid>) | pic/me | pic/<original DID>
 //   t    unix seconds of the edit; by: the editing device's DID; del: true, a deletion (val null), kept TOMBSTONE_S
 //   val  contact: { name, kind, tier, presence, did, words, ours, kin, relay, paired } (a device's edit: name and tier only)
 //        group: { name, kind: 1 | 2, members, admins, home? }   agent: { name, did, n, j, tier, placed }
@@ -49,6 +49,15 @@
 //        "sha256:<hex>"; at most MARKET_ENTRY_MAX bytes, a cover's data inline)   market/hide/<did>[/<entry>]: { title?, name,
 //        words, at }   market/dismiss/<did>/<entry>/<rev>: {}. Never the Stripe key, the X-Wing seed, the ask topic, the
 //        cache, asks, requests, cards or the deals file (<identity>.deals.json): what the seat's market keeps for itself.
+//   pictures (UI-API.md "Pictures"; the seat's, but a device edits pic/me: it goes to the seat, which sends it to the contacts)
+//        pic/me, pic/<original DID>: { type: image/jpeg | image/webp, data: base64 of at most PICTURE_MAX bytes, rev, local? }
+//        (my own picture; a contact's as the seat shows it: local, one set on that device for them, else theirs; rev:
+//        pictureRev of the bytes, the page's). At most PIC_RECORD_MAX bytes a record; a sync carrying them at most
+//        PICS_SYNC_MAX (only pictures in it: chunk). Never in a state (a phone takes only an inline one): after a state the
+//        seat sends a knowing device the picture records since (pictureSyncs: syncs at its current seq), and a state since 0
+//        leaves a device's picture records where they are (takeState). An older device refuses the key, so the seat sends them
+//        only to a device whose sync or state-ask said pictures: 1 (picsOnly, as pinsOnly); a device sends pic/me only to a
+//        seat whose sync said pictures: 1 (seat_pictures), until then it waits, pending.
 //   storage (design/storage.md; any device edits it, each applies it to its own files)
 //        storage/rules: { days, cap } (keep media N days, 0 forever; the size limit in GB, 0 none)
 //        storage/chat/<original DID>: { keep?: "forever", days?, both? } (a chat's exception; both: the Delete for both
@@ -75,7 +84,7 @@ import { seatOnly } from './mirror.mjs';
 export const RECORDS_V = 'sigelo-records/1';
 export const RECORD_MAX = 4 * 1024, SYNC_MAX = 64 * 1024, STATE_INLINE_MAX = 192 * 1024, STATE_PLAIN_MAX = 16 * 1024 * 1024;
 export const TOMBSTONE_S = 90 * 86400, SKEW = 300;
-export const KINDS = Object.freeze(['contact', 'group', 'agent', 'setting', 'read', 'tag', 'market', 'storage', 'topic', 'archive', 'block', 'pin', 'pins']);
+export const KINDS = Object.freeze(['contact', 'group', 'agent', 'setting', 'read', 'tag', 'market', 'storage', 'topic', 'archive', 'block', 'pin', 'pins', 'pic']);
 // Topics (design/topics.md §2): a topic's key, a read mark's or an archive mark's subject (General: the DID alone).
 const TOPIC_KEY = /^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{8,128}\/[a-z2-7]{6}$/, CHAT_KEY = /^did:sigelo:z[1-9A-HJ-NP-Za-km-z]{8,128}(\/[a-z2-7]{6})?$/;
 export const TOPIC_FIELDS = Object.freeze(['name', 'icon', 'by', 'at', 'state', 'keep']), TOPIC_STATES = Object.freeze(['open', 'closed', 'deleted']);
@@ -91,8 +100,49 @@ export const knowsBlocks = (store, did) => store?.blocks?.[did] === 1;
 export const pinsOnly = (k) => typeof k === 'string' && (k.startsWith('pin/') || k.startsWith('pins/'));
 /** Whether the seat's store says device did knows pins (its sync or state-ask said pins: 1). */
 export const knowsPins = (store, did) => store?.pins?.[did] === 1;
+/** Whether a record key is a picture's (pic/me, pic/<DID>): only a device that knows pictures takes it. */
+export const picsOnly = (k) => typeof k === 'string' && k.startsWith('pic/');
+/** Whether the seat's store says device did knows pictures (its sync or state-ask said pictures: 1). */
+export const knowsPictures = (store, did) => store?.pictures?.[did] === 1;
+/** A picture record a device may not edit: a contact's (pic/<DID>); pic/me, my own, any device edits. */
+export const picSeatOnly = (k) => picsOnly(k) && k !== 'pic/me';
 const forDevice = (records, store, did) => (did === undefined ? records
-  : records.filter((r) => (knowsTopics(store, did) || !topicsOnly(r.k)) && (knowsBlocks(store, did) || !blocksOnly(r.k)) && (knowsPins(store, did) || !pinsOnly(r.k))));
+  : records.filter((r) => (knowsTopics(store, did) || !topicsOnly(r.k)) && (knowsBlocks(store, did) || !blocksOnly(r.k)) && (knowsPins(store, did) || !pinsOnly(r.k)) && (knowsPictures(store, did) || !picsOnly(r.k))));
+// Pictures (UI-API.md "Pictures"): at most PICTURE_MAX bytes each (page.mjs takes no larger), its record at most PIC_RECORD_MAX
+// bytes (JCS; the base64 and its fields), a sync carrying pictures at most PICS_SYNC_MAX bytes in all (two of the largest).
+export const PICTURE_MAX = 64 * 1024, PIC_RECORD_MAX = 96 * 1024, PICS_SYNC_MAX = 192 * 1024;
+export const PICTURE_TYPES = Object.freeze(['image/jpeg', 'image/webp']);
+const PIC_B64_MAX = Math.ceil(PICTURE_MAX / 3) * 4;
+/** A picture's rev, as the page names it (a change mark, FNV-1a of its base64 and its length; not a check of anything). */
+export function pictureRev(data, n) {
+  let x = 0x811c9dc5;
+  for (let i = 0; i < data.length; i++) { x ^= data.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; }
+  return `${x.toString(36)}${n.toString(36)}`;
+}
+/** A picture's file name among the page's (store.readPicture): me; l-… or t-… and 16 hex of its subject's SHA-256. */
+export const pictureFile = (key) => (key === 'me' ? 'me' : `${key[0]}-${bytesToHex(sha256(utf8ToBytes(key.slice(2)))).slice(0, 16)}`);
+/** The bytes base64 text of canonical form stands for (its length less the padding). */
+const b64Size = (t) => (t.length / 4) * 3 - (t.endsWith('==') ? 2 : t.endsWith('=') ? 1 : 0);
+/**
+ * The pictures of the page's data (data.pics: me, l:<DID>, t:<DID>; a group's stay on their device) → { me?, <DID>?: { type,
+ * data, local? } }, a contact's as it shows: the local one, else theirs. read(key) → its bytes as base64, or null.
+ */
+export function picturesOf(pics, read) {
+  const out = {};
+  if (!isObject(pics)) return out;
+  const one = (key, local) => {
+    const p = pics[key];
+    if (!isObject(p) || !PICTURE_TYPES.includes(p.type)) return null;
+    let data = null;
+    try { data = read(key); } catch {}
+    return typeof data === 'string' && data !== '' ? { type: p.type, data, ...(local && { local: true }) } : null;
+  };
+  const me = one('me', false);
+  if (me) out.me = me;
+  const dids = new Set(Object.keys(pics).map((k) => /^[lt]:(did:sigelo:z[1-9A-HJ-NP-Za-km-z]{8,128})$/.exec(k)?.[1]).filter(Boolean));
+  for (const d of [...dids].sort()) { const v = one(`l:${d}`, true) ?? one(`t:${d}`, false); if (v) out[d] = v; }
+  return out;
+}
 // Pins: a chat's subject (a contact's chat key, or group/<gid>), at most PINS_MAX messages pinned in one chat.
 export const PINS_MAX = 50;
 const PIN_ID = (id) => CHAT_KEY.test(id) || /^group\/[A-Za-z0-9_.-]{1,128}$/.test(id);
@@ -137,6 +187,7 @@ const FIELDS = Object.freeze({
   block: ['at'],
   pin: ['at'],
   pins: ['msgs', 'mids'],
+  pic: ['type', 'data', 'rev', 'local'],
 });
 
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -184,8 +235,8 @@ export function readKey(k) {
   if (typeof k !== 'string' || k.length > 200) fail('sync_record', 'k: a record key');
   const at = k.indexOf('/'), kind = k.slice(0, at), id = k.slice(at + 1);
   if (at < 1 || !KINDS.includes(kind)) fail('sync_record', `k ${JSON.stringify(k)}: ${KINDS.map((x) => `${x}/…`).join(', ')}`);
-  const good = kind === 'group' ? GROUP_ID.test(id) : kind === 'agent' ? /^(0|[1-9]\d{0,8})$/.test(id) : kind === 'setting' ? SETTINGS.includes(id) : kind === 'market' ? MARKET_ID.test(id) : kind === 'storage' ? STORAGE_ID.test(id) : kind === 'topic' ? TOPIC_KEY.test(id) : kind === 'read' || kind === 'archive' ? CHAT_KEY.test(id) : kind === 'pin' || kind === 'pins' ? PIN_ID(id) : DID.test(id);
-  if (!good) fail('sync_record', `k ${JSON.stringify(k)}: ${kind === 'setting' ? `a setting of ${SETTINGS.join(', ')}` : kind === 'agent' ? 'agent/<worker index>' : kind === 'group' ? 'group/<id>' : kind === 'market' ? 'market/seller, market/entry/<id>, market/hide/<did>[/<entry>], market/dismiss/<did>/<entry>/<rev>' : kind === 'storage' ? 'storage/rules, storage/chat/<DID>, storage/free/<12 hex>' : kind === 'topic' ? 'topic/<original DID>/<topic id>' : kind === 'read' || kind === 'archive' ? `${kind}/<original DID>[/<topic id>]` : kind === 'pin' || kind === 'pins' ? `${kind}/<original DID>[/<topic id>] or ${kind}/group/<id>` : `${kind}/<original DID>`}`);
+  const good = kind === 'group' ? GROUP_ID.test(id) : kind === 'agent' ? /^(0|[1-9]\d{0,8})$/.test(id) : kind === 'setting' ? SETTINGS.includes(id) : kind === 'market' ? MARKET_ID.test(id) : kind === 'storage' ? STORAGE_ID.test(id) : kind === 'topic' ? TOPIC_KEY.test(id) : kind === 'read' || kind === 'archive' ? CHAT_KEY.test(id) : kind === 'pin' || kind === 'pins' ? PIN_ID(id) : kind === 'pic' ? id === 'me' || DID.test(id) : DID.test(id);
+  if (!good) fail('sync_record', `k ${JSON.stringify(k)}: ${kind === 'setting' ? `a setting of ${SETTINGS.join(', ')}` : kind === 'agent' ? 'agent/<worker index>' : kind === 'group' ? 'group/<id>' : kind === 'market' ? 'market/seller, market/entry/<id>, market/hide/<did>[/<entry>], market/dismiss/<did>/<entry>/<rev>' : kind === 'storage' ? 'storage/rules, storage/chat/<DID>, storage/free/<12 hex>' : kind === 'topic' ? 'topic/<original DID>/<topic id>' : kind === 'read' || kind === 'archive' ? `${kind}/<original DID>[/<topic id>]` : kind === 'pin' || kind === 'pins' ? `${kind}/<original DID>[/<topic id>] or ${kind}/group/<id>` : kind === 'pic' ? 'pic/me or pic/<original DID>' : `${kind}/<original DID>`}`);
   return { kind, id };
 }
 
@@ -231,6 +282,8 @@ function checkVal(kind, val, k) {
   const fields = kind === 'market' ? marketFields(k) : kind === 'storage' ? storageFields(k) : FIELDS[kind];
   const extra = Object.keys(val).filter((f) => !fields.includes(f));
   if (extra.length) fail(KEY_FIELD.test(extra[0]) ? 'sync_key' : 'sync_record', `${k}: no field ${JSON.stringify(extra[0])} in a ${kind} record (${fields.join(', ') || 'none'})`);
+  // A picture's bytes are base64 (no text to look for keys in): its own checks.
+  if (kind === 'pic') { checkPic(k, val); return; }
   checkValue(val, k, 0, k.startsWith('market/entry/') ? MARKET_ENTRY_MAX : 1024);
   const str = (f, max = 200) => { if (val[f] !== undefined && val[f] !== null && (typeof val[f] !== 'string' || val[f].length > max)) fail('sync_record', `${k}: ${f}, text of at most ${max} characters`); };
   const did = (f) => { if (val[f] !== undefined && val[f] !== null && (typeof val[f] !== 'string' || !DID.test(val[f]))) fail('sync_record', `${k}: ${f}, a DID`); };
@@ -260,6 +313,20 @@ function checkVal(kind, val, k) {
   }
 }
 
+/** A picture record's value: its type, its bytes (canonical base64, 1 to PICTURE_MAX, a JPEG's or a WebP's first bytes), its rev. */
+function checkPic(k, val) {
+  const bad = (m) => fail('sync_record', `${k}: ${m}`);
+  if (!PICTURE_TYPES.includes(val.type)) bad('type, image/jpeg or image/webp');
+  const d = val.data;
+  if (typeof d !== 'string' || d.length === 0 || d.length % 4 !== 0 || d.length > PIC_B64_MAX || !/^[A-Za-z0-9+/]+={0,2}$/.test(d)) bad(`data, base64 of at most ${PICTURE_MAX / 1024} KB`);
+  const n = b64Size(d), head = unb64(d.slice(0, 24));
+  if (n < 1 || n > PICTURE_MAX || !head) bad(`data, a picture of at most ${PICTURE_MAX / 1024} KB`);
+  const jpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff, webp = head.length >= 12 && String.fromCharCode(...head.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...head.subarray(8, 12)) === 'WEBP';
+  if (!(val.type === 'image/jpeg' ? jpeg : webp)) bad(`data, not a ${val.type === 'image/jpeg' ? 'JPEG' : 'WebP'} picture`);
+  if (val.rev !== pictureRev(d, n)) bad('rev, the picture\'s own (pictureRev)');
+  if (val.local !== undefined && (val.local !== true || k === 'pic/me')) bad('local, true on a contact\'s picture only');
+}
+
 /**
  * A record checked: its key, t, by, del, its value's fields for its kind (no key material), at most
  * RECORD_MAX bytes; t at most SKEW ahead of `now` when now is given. → the record as it goes on the wire
@@ -277,7 +344,7 @@ export function checkRecord(r, { now } = {}) {
   if (r.del === true) { if (r.val !== null) fail('sync_record', `${r.k}: a deletion carries val null`); }
   else checkVal(kind, r.val, r.k);
   const w = { k: r.k, t: r.t, by: r.by, ...(r.del === true && { del: true }), val: r.del === true ? null : r.val };
-  const n = bytesOf(w), max = r.k.startsWith('market/entry/') ? MARKET_ENTRY_MAX : RECORD_MAX;
+  const n = bytesOf(w), max = r.k.startsWith('market/entry/') ? MARKET_ENTRY_MAX : picsOnly(r.k) ? PIC_RECORD_MAX : RECORD_MAX;
   if (n > max) fail('sync_record_size', `${r.k}: ${n} bytes, at most ${max}`);
   return w;
 }
@@ -317,10 +384,20 @@ export function readStore(x, { operator } = {}) {
   return out;
 }
 
-/** Deletions older than TOMBSTONE_S dropped. → how many. */
+/**
+ * Deletions older than TOMBSTONE_S dropped. → how many. What they leave behind (low-water marks, kept in the store): `low`,
+ * the newest t of a deletion dropped, at or below which seatTake takes no device edit for a key it holds nothing of (an edit
+ * older than a deletion no longer kept would bring the deleted value back: sync_stale); `low_s`, the newest seat seq among them, before which a
+ * device's state-ask is answered with everything (stateBody: it may still hold what those deletions removed).
+ */
 export function prune(store, now) {
   let n = 0;
-  for (const [k, r] of Object.entries(store.records)) if (r.del === true && r.t < now - TOMBSTONE_S) { delete store.records[k]; delete store.pending[k]; n++; }
+  for (const [k, r] of Object.entries(store.records)) {
+    if (r.del !== true || r.t >= now - TOMBSTONE_S) continue;
+    if (!int(store.low) || r.t > store.low) store.low = r.t;
+    if (int(r.s) && (!int(store.low_s) || r.s > store.low_s)) store.low_s = r.s;
+    delete store.records[k]; delete store.pending[k]; n++;
+  }
   return n;
 }
 
@@ -353,25 +430,33 @@ export function edit(store, k, val, { by, now, order = [] }) {
  * The syncs a device sends: its pending records (those still its own edits), in messages of at most
  * SYNC_MAX bytes, each with the next seq. Re-sends what was sent and not acked yet. → [message].
  */
-export function outgoing(store, { by, topics = false, blocks = false, pins = false }) {
+export function outgoing(store, { by, topics = false, blocks = false, pins = false, pictures = false }) {
   const recs = [];
   for (const k of Object.keys(store.pending).sort()) {
     const r = store.records[k];
-    if (!r || r.by !== by || seatOnly(k)) { delete store.pending[k]; continue; }   // a newer edit from elsewhere stands (or the seat's alone): nothing to send
+    if (!r || r.by !== by || seatOnly(k) || picSeatOnly(k)) { delete store.pending[k]; continue; }   // a newer edit from elsewhere stands (or the seat's alone): nothing to send
     // A pin record only to a seat that said pins: 1 (seat_pins): an older seat refuses the whole sync for one key it does
     // not know (read marks and names with it). It waits, pending, until the seat says it.
     if (pinsOnly(k) && store.seat_pins !== 1) continue;
+    // My picture (pic/me) the same: only to a seat that said pictures: 1 (seat_pictures).
+    if (picsOnly(k) && store.seat_pictures !== 1) continue;
     recs.push(wire(r));
   }
   // topics: this device knows topics (its app), said in every sync: the seat sends it the topics' records from then on.
   // blocks: the same for the block records; pins for the pin records.
-  const msgs = chunk(recs).map((records) => ({ v: DEVICE_V, typ: 'sync', seq: ++store.seq, ack: store.peer, records, ...(topics && { topics: 1 }), ...(blocks && { blocks: 1 }), ...(pins && { pins: 1 }) }));
+  const msgs = chunk(recs).map((records) => ({ v: DEVICE_V, typ: 'sync', seq: ++store.seq, ack: store.peer, records, ...(topics && { topics: 1 }), ...(blocks && { blocks: 1 }), ...(pins && { pins: 1 }), ...(pictures && { pictures: 1 }) }));
   for (const m of msgs) for (const r of m.records) store.pending[r.k] = m.seq;
   return msgs;
 }
 
-/** Records cut into lists whose sync message stays within max bytes (JCS). */
+/**
+ * Records cut into lists whose sync message stays within max bytes (JCS); the pictures' apart, in lists of their own within
+ * PICS_SYNC_MAX (a sync without one stays within SYNC_MAX, as an older device reads it).
+ */
 export function chunk(records, max = SYNC_MAX) {
+  return [...cut(records.filter((r) => !picsOnly(r.k)), max), ...cut(records.filter((r) => picsOnly(r.k)), Math.max(max, PICS_SYNC_MAX))];
+}
+function cut(records, max) {
   const head = bytesOf({ v: DEVICE_V, typ: 'sync', seq: Number.MAX_SAFE_INTEGER, ack: Number.MAX_SAFE_INTEGER, records: [] });
   const out = [];
   let cur = [], size = head;
@@ -385,12 +470,15 @@ export function chunk(records, max = SYNC_MAX) {
   return out;
 }
 
-/** A sync message's shape and size checked (records each checked at merge). → the message. */
+/**
+ * A sync message's shape and size checked (records each checked at merge): within PICS_SYNC_MAX when it holds pictures
+ * alone (chunk keeps them apart), else within SYNC_MAX, a picture among them or not. → the message.
+ */
 export function readSync(m) {
   if (!isObject(m) || m.v !== DEVICE_V || m.typ !== 'sync') fail('sync_message', `not a ${DEVICE_V} sync`);
   if (!int(m.seq) || !int(m.ack) || !Array.isArray(m.records)) fail('sync_message', 'sync: seq, ack, records');
-  const n = bytesOf(m);
-  if (n > SYNC_MAX) fail('sync_size', `a sync of ${n} bytes, at most ${SYNC_MAX}: send several`);
+  const n = bytesOf(m), max = m.records.length && m.records.every((r) => isObject(r) && picsOnly(r.k)) ? PICS_SYNC_MAX : SYNC_MAX;
+  if (n > max) fail('sync_size', `a sync of ${n} bytes, at most ${max}: send several`);
   return m;
 }
 
@@ -406,6 +494,8 @@ export function takeSync(store, m, { order = [], now }) {
   for (const [k, q] of Object.entries(store.pending)) if (q > 0 && q <= store.ack) delete store.pending[k];
   // pins: 1, the seat takes pin records (forwardFor, ackFor say it): this device's pins go from now on.
   if (m.pins === 1) store.seat_pins = 1;
+  // pictures: 1, the seat takes pic/me from here and sends the pictures (pictureSyncs): this device's picture goes from now on.
+  if (m.pictures === 1) store.seat_pictures = 1;
   let gap = null;
   if (m.records.length && m.seq > store.peer + 1) gap = store.peer;
   if (m.seq > store.peer) store.peer = m.seq;
@@ -425,12 +515,18 @@ export function seatTake(store, m, { from, order = [], now }) {
   for (const r of m.records) if (!isObject(r) || r.by !== from) fail('sync_by', `a record by ${isObject(r) ? r.by : '?'} from ${from}: a device sends its own edits only`);
   // agent/* and group/* are the seat's alone (multi-device M2): refused one by one, the rest taken.
   for (const r of m.records) checkRecord(r, { now });   // every one checked first: a key anywhere refuses the lot
-  const refused = m.records.filter((r) => seatOnly(r.k)).map((r) => ({ k: r.k, check: 'sync_seat_only' }));
+  // The seat's relay (setting/relay, setting/relays) is the seat's connection: a device's edit of it is refused, as a
+  // device's page keeps its own connection where it is (page.mjs settingsIn).
+  // A contact's picture (pic/<DID>) is the seat's to say too; my own (pic/me) any device sets.
+  const refused = m.records.filter((r) => seatOnly(r.k) || SEAT_SETTINGS.has(r.k) || picSeatOnly(r.k)).map((r) => ({ k: r.k, check: 'sync_seat_only' }));
   // A contact record: a device says its name and tier only; the rest (did, words, kind, ours, presence, relay, …) is the
   // seat's copy, never a device's (a fake fingerprint, a kind that silences calls). A contact the seat has no copy of, or a
   // deletion: the seat's alone.
   const takes = [];
-  for (const r of m.records.filter((x) => !seatOnly(x.k))) {
+  for (const r of m.records.filter((x) => !seatOnly(x.k) && !SEAT_SETTINGS.has(x.k) && !picSeatOnly(x.k))) {
+    // An edit at or below the low-water mark for a key the seat holds nothing of: it may be older than a deletion pruned
+    // since (prune), so it would bring the deleted value back (a device away for months): refused.
+    if (!store.records[r.k] && int(store.low) && r.t <= store.low) { refused.push({ k: r.k, check: 'sync_stale' }); continue; }
     if (!r.k.startsWith('contact/')) { takes.push(r); continue; }
     const cur = store.records[r.k];
     if (r.del === true || !cur || cur.del === true || !isObject(cur.val)) { refused.push({ k: r.k, check: 'sync_seat_only' }); continue; }
@@ -441,6 +537,7 @@ export function seatTake(store, m, { from, order = [], now }) {
   return Object.assign(won, { refused });
 }
 
+const SEAT_SETTINGS = new Set(['setting/relay', 'setting/relays']);
 /** A device's word that it knows topics (topics: 1 in its sync or state-ask), kept in the seat's store (topics: { did: 1 }). */
 function noteTopics(store, m, from) {
   if (m?.topics === 1 && typeof from === 'string' && store.topics?.[from] !== 1) (store.topics = isObject(store.topics) ? store.topics : {})[from] = 1;
@@ -448,6 +545,8 @@ function noteTopics(store, m, from) {
   if (m?.blocks === 1 && typeof from === 'string' && store.blocks?.[from] !== 1) (store.blocks = isObject(store.blocks) ? store.blocks : {})[from] = 1;
   // pins: 1, the same for the pin records (pinsOnly), kept as pins: { did: 1 }.
   if (m?.pins === 1 && typeof from === 'string' && store.pins?.[from] !== 1) (store.pins = isObject(store.pins) ? store.pins : {})[from] = 1;
+  // pictures: 1, the same for the picture records (picsOnly), kept as pictures: { did: 1 }.
+  if (m?.pictures === 1 && typeof from === 'string' && store.pictures?.[from] !== 1) (store.pictures = isObject(store.pictures) ? store.pictures : {})[from] = 1;
 }
 /** The seat takes a state-ask from device `from`: its since, and its word on topics noted. → since. */
 export function seatAsk(store, m, { from }) {
@@ -459,17 +558,19 @@ export function seatAsk(store, m, { from }) {
 /** A device's own edit (edit), refused sync_seat_only for agent/* and group/*: those change at the seat only. */
 export function deviceEdit(store, k, val, o) {
   if (seatOnly(k)) fail('sync_seat_only', `${k}: changed at the seat only (agents, groups and the market are its files)`);
+  if (picSeatOnly(k)) fail('sync_seat_only', `${k}: a contact's picture changes at the seat only (pic/me: your own, from any device)`);
   return edit(store, k, val, o);
 }
 
 /**
  * What the seat writes back into its own files for records that won and are not its own edits (by ≠ self): a
- * contact's name and tier (the contact store), tags, read marks, settings and storage records (the page's data). The rest
+ * contact's name and tier (the contact store), tags, read marks, settings and storage records (the page's data), my picture
+ * (pictures: { me: { type, data } | null }). The rest
  * (kind, presence, words, a chat's Delete for both consent, …) are the seat's to say. → { contacts: [{ did, name?, tier? }],
  * tags: { did: [..] | null }, reads: { did: upto }, settings: { name: value | null }, storage: { k: val | null } }.
  */
 export function writeBack(won, { self }) {
-  const out = { contacts: [], tags: {}, reads: {}, settings: {}, storage: {}, pinned: {}, pins: {} };
+  const out = { contacts: [], tags: {}, reads: {}, settings: {}, storage: {}, pinned: {}, pins: {}, pictures: {} };
   for (const r of won) {
     if (!isObject(r) || r.by === self || seatOnly(r.k)) continue;
     let kind, id;
@@ -485,6 +586,8 @@ export function writeBack(won, { self }) {
     // Pins: under the page's chat id (did, did#id, a gid); null: unpinned, or no message pinned there any more.
     else if (kind === 'pin') out.pinned[pinChat(id)] = v && int(v.at) ? v.at : null;
     else if (kind === 'pins') out.pins[pinChat(id)] = v ? (v.mids ?? v.msgs).slice() : null;
+    // My picture set (or removed: null) on a standby: the seat keeps it and sends it to the contacts. A contact's: never here.
+    else if (kind === 'pic' && id === 'me') out.pictures.me = v ? { type: v.type, data: v.data } : null;
   }
   return out;
 }
@@ -497,7 +600,8 @@ export function writeBack(won, { self }) {
 export function fold(store, proj, { by, now, order = [] }) {
   const edits = [];
   for (const [k, val] of proj) {
-    const h = bytesToHex(sha256(utf8ToBytes(canonicalize(val))));
+    // A picture by its rev (its bytes hashed every round would cost a phone 64 KB each).
+    const h = bytesToHex(sha256(utf8ToBytes(canonicalize(picsOnly(k) && isObject(val) ? { type: val.type, rev: val.rev, local: val.local === true } : val))));
     if (store.base[k] === h) continue;
     store.base[k] = h;
     const cur = store.records[k];
@@ -567,9 +671,10 @@ export function forward(store, changed) {
 /** One forwarded part as device `did` gets it: with its ack (the highest seq of its the seat took); the topics' records only
  *  to a device that knows topics (a part with none left still goes, empty: its seq leaves no gap). */
 //  pins: 1 says this seat takes pin records (a device sends its own only to a seat that said so: outgoing).
-export const forwardFor = (store, part, did) => ({ v: DEVICE_V, typ: 'sync', seq: part.seq, ack: store.peers[did] ?? 0, records: forDevice(part.records, store, did), pins: 1 });
+//  pictures: 1, the same for pic/me (and the picture records come: pictureSyncs).
+export const forwardFor = (store, part, did) => ({ v: DEVICE_V, typ: 'sync', seq: part.seq, ack: store.peers[did] ?? 0, records: forDevice(part.records, store, did), pins: 1, pictures: 1 });
 /** An ack alone for device `did` (no records: seq stays the seat's current). */
-export const ackFor = (store, did) => ({ v: DEVICE_V, typ: 'sync', seq: store.seq, ack: store.peers[did] ?? 0, records: [], pins: 1 });
+export const ackFor = (store, did) => ({ v: DEVICE_V, typ: 'sync', seq: store.seq, ack: store.peers[did] ?? 0, records: [], pins: 1, pictures: 1 });
 
 // ---------------------------------------------------------------- state
 
@@ -579,13 +684,27 @@ export function readStateAsk(m) {
   return m.since;
 }
 /** A state-ask (topics: this device knows topics, said to the seat). */
-export const stateAsk = (since, { topics = false, blocks = false, pins = false } = {}) => ({ v: DEVICE_V, typ: 'state-ask', since, ...(topics && { topics: 1 }), ...(blocks && { blocks: 1 }), ...(pins && { pins: 1 }) });
+export const stateAsk = (since, { topics = false, blocks = false, pins = false, pictures = false } = {}) => ({ v: DEVICE_V, typ: 'state-ask', since, ...(topics && { topics: 1 }), ...(blocks && { blocks: 1 }), ...(pins && { pins: 1 }), ...(pictures && { pictures: 1 }) });
 
 /** The state body since seq `since` (0: every record, deletions too): { seq, since, records }, records in key order; did: the
- *  device it goes to (the topics' records only to one that knows topics; absent: all). */
+ *  device it goes to (the topics' records only to one that knows topics; absent: all). A since before low_s: since 0. No
+ *  picture in it (a phone takes only an inline state): pictureSyncs after it. */
 export function stateBody(store, since = 0, did) {
-  const records = forDevice(Object.keys(store.records).sort().map((k) => store.records[k]).filter((r) => since === 0 || (r.s ?? 0) > since).map(wire), store, did);
+  since = sinceOf(store, since);
+  const records = forDevice(Object.keys(store.records).sort().filter((k) => !picsOnly(k)).map((k) => store.records[k]).filter((r) => since === 0 || (r.s ?? 0) > since).map(wire), store, did);
   return { seq: store.seq, since, records };
+}
+// Asked from before a deletion pruned since (prune's low_s): everything, so the device drops what that deletion removed.
+const sinceOf = (store, since) => (since > 0 && int(store.low_s) && since < store.low_s ? 0 : since);
+/**
+ * The picture records that go with a state since `since` to device did (none to a device that never said pictures: 1): syncs
+ * at the seat's current seq (the state's: no gap, nothing counted twice), each within PICS_SYNC_MAX. → [message].
+ */
+export function pictureSyncs(store, since, did) {
+  if (!knowsPictures(store, did)) return [];
+  since = sinceOf(store, since);
+  const recs = Object.keys(store.records).filter(picsOnly).sort().map((k) => store.records[k]).filter((r) => since === 0 || (r.s ?? 0) > since).map(wire);
+  return chunk(recs).map((records) => ({ v: DEVICE_V, typ: 'sync', seq: store.seq, ack: store.peers[did] ?? 0, records, pins: 1, pictures: 1 }));
 }
 
 const b64 = (b) => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
@@ -634,15 +753,18 @@ export async function openState(m, bytes) {
 
 /**
  * The device takes a state: since 0 replaces every record (its own edits still pending stay where they
- * win), else the records merge. The seat's seq is noted. → how many records changed.
+ * win; the pictures stay: they come apart, pictureSyncs), else the records merge. The seat's seq is noted. → how many records changed.
  */
 export function takeState(store, body, { order = [], now, by }) {
   let n = 0;
   if (body.since === 0) {
     const mine = Object.keys(store.pending).map((k) => store.records[k]).filter((r) => r && r.by === by);
     const before = canonicalize(Object.keys(store.records).sort().map((k) => wire(store.records[k])));
+    // The pictures never come in a state (pictureSyncs bring them): the ones here stay.
+    const pics = Object.entries(store.records).filter(([k]) => picsOnly(k));
     store.records = {};
-    merge(store, body.records, { order, now });
+    merge(store, body.records.filter((r) => !picsOnly(r?.k)), { order, now });
+    for (const [k, r] of pics) store.records[k] ??= r;
     for (const r of mine) if (wins(r, store.records[r.k], order)) store.records[r.k] = wire(r);
     for (const k of Object.keys(store.pending)) if (store.records[k]?.by !== by) delete store.pending[k];
     n = before === canonicalize(Object.keys(store.records).sort().map((k) => wire(store.records[k]))) ? 0 : body.records.length;
@@ -663,8 +785,9 @@ const TIERS = new Set(['own', 'friend', 'quiet']);
  *   data      the page's data (x.ui.json): settings, read_at, tags, kind
  *   roster    the keeper's workers { i: { name, did, n, placed, revoked? } }, keeper j; tiers: original DID → tier
  *   groups    [{ gid, name, v?, home?, members: [{ did, role }] }] (group.mjs and group2.mjs list())
+ *   pictures  picturesOf(data.pics, …): mine and each live contact's, as pic/me and pic/<DID>
  */
-export function project({ contacts = [], data = {}, roster = {}, j = null, groups = [], skip = [], self = null } = {}) {
+export function project({ contacts = [], data = {}, roster = {}, j = null, groups = [], skip = [], self = null, pictures = {} } = {}) {
   const out = new Map(), put = (k, val) => { try { readKey(k); checkVal(readKey(k).kind, val, k); out.set(k, val); } catch {} };
   const kinds = isObject(data.kind) ? data.kind : {}, tiers = new Map();
   for (const c of contacts) {
@@ -717,6 +840,11 @@ export function project({ contacts = [], data = {}, roster = {}, j = null, group
     if (/^[0-9a-f]{32}$/.test(g) && Object.keys(val).length) put(`storage/group/${g}`, val);
   }
   for (const [id, v] of Object.entries(isObject(sto.frees) ? sto.frees : {})) put(`storage/free/${id}`, v);
+  // Pictures (UI-API.md "Pictures"): mine, and each live contact's as the seat shows it; one that does not check stays off.
+  for (const [id, x] of Object.entries(isObject(pictures) ? pictures : {})) {
+    if ((id !== 'me' && !tiers.has(id)) || !isObject(x) || typeof x.data !== 'string' || x.data.length % 4 !== 0) continue;
+    put(`pic/${id}`, { type: x.type, data: x.data, rev: pictureRev(x.data, b64Size(x.data)), ...(x.local === true && id !== 'me' && { local: true }) });
+  }
   for (const [i, w] of Object.entries(roster)) {
     if (!w || w.revoked !== undefined || !/^(0|[1-9]\d*)$/.test(i)) continue;
     const orig = w.original ?? w.did;

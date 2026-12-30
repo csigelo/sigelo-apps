@@ -164,6 +164,14 @@ expect('35 mcp__github__create_issue unsigned → deny (name heuristic)', h.tool
 expect('36 mcp__db__runQuery unsigned → deny', h.tool('s1', 'mcp__db__runQuery'), 'deny');
 expect('37 mcp__github__get_file_contents unsigned → pass (read)', h.tool('s1', 'mcp__github__get_file_contents'), 'pass');
 expect('38 mcp writer allowlisted in mcp_allow → pass', runner(GATE, { SIGELO_GATE_CONFIG: conf('allow.json', { mcp_allow: ['mcp__memory__create_entities'] }) }).tool('s1', 'mcp__memory__create_entities'), 'pass');
+// sigelo's own writers (P1): denied by name under any server name, mcp_allow aside; its readers pass
+{ const g = await import('./gate.mjs'), al = runner(GATE, { SIGELO_GATE_CONFIG: conf('allow-sigelo.json', { mcp_allow: ['mcp__sigelo__sigelo_reply'] }) });
+  const open = g.SIGELO_WRITE.flatMap((t) => ['mcp__sigelo__', 'mcp__plugin_sigelo_sigelo__'].map((s) => s + t)).filter((t) => h.tool('s1', t) !== 'deny');
+  expect(`38a every sigelo writer (${g.SIGELO_WRITE.length}: sigelo_reply, _accept, _group, _rotate, _enrol, …) unsigned → deny; open: ${open.join(', ') || 'none'}`, open.length, 0);
+  expect('38b sigelo_reply listed in mcp_allow → still deny (privileged by name)', al.tool('s1', 'mcp__sigelo__sigelo_reply'), 'deny');
+  const shut = g.SIGELO_READ.map((t) => 'mcp__plugin_sigelo_sigelo__' + t).filter((t) => h.tool('s1', t) !== 'pass');
+  expect(`38c sigelo readers (sigelo_inbox, sigelo_send_status, …) unsigned → pass; denied: ${shut.join(', ') || 'none'}`, shut.length, 0);
+  expect('38d no tool in both lists', g.SIGELO_WRITE.filter((t) => g.SIGELO_READ.includes(t)).length, 0); }
 expect('39 Task (subagent) unsigned → deny', h.tool('s1', 'Task'), 'deny');
 expect('40 Agent unsigned → deny', h.tool('s1', 'Agent'), 'deny');
 expect('41 NotebookEdit unsigned → deny', h.tool('s1', 'NotebookEdit'), 'deny');

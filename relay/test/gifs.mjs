@@ -201,7 +201,8 @@ const relay = await start({ key: KEY, upstream: `${furl()}/v2`, searches: { n: 5
 }
 // ---- searches and pictures on budgets apart: the relay-wide search budget is charged by searches only
 {
-  const r2 = await start({ key: KEY, upstream: `${furl()}/v2`, searchesAll: { n: 2, window: 60 }, media: { n: 1000, window: 60 } });
+  // 16 a minute relay-wide: a network's fair share is 2 (park.mjs fairCeiling).
+  const r2 = await start({ key: KEY, upstream: `${furl()}/v2`, searchesAll: { n: 16, window: 60 }, media: { n: 1000, window: 60 } });
   now = Math.ceil(now / 60) * 60 + 1;
   const t = (await session(r2)).json.ticket;
   const a = await get(r2, '/gifs?q=one', PHONE, t);
@@ -212,6 +213,20 @@ const relay = await start({ key: KEY, upstream: `${furl()}/v2`, searches: { n: 5
   now += TICKET_SECONDS;
   ok((await get(r2, '/gifs/101', PHONE, t)).status === 401, `a ticket past ${TICKET_SECONDS} s: 401`);
   await r2.close();
+}
+// ---- the relay-wide search budget is shared fairly (R-6): no network takes more than its share, and
+// networks that asked nothing yet still get the reserve once the rest is spent
+{
+  const r3 = await start({ key: KEY, upstream: `${furl()}/v2`, searchesAll: { n: 16, window: 60 } });
+  now = Math.ceil(now / 60) * 60 + 1;
+  const t = (await session(r3)).json.ticket;
+  const at = (net, q) => get(r3, `/gifs?q=${q}`, { 'x-real-ip': `198.18.${net}.9` }, t).then((x) => x.status);
+  const firsts = [];
+  for (let net = 10; net < 17; net++) for (const q of ['fa', 'fb']) firsts.push(await at(net, `${q}${net}`));
+  const third = await at(10, 'fc10'), fresh1 = await at(20, 'fd20'), fresh2 = await at(21, 'fd21'), fresh3 = await at(22, 'fd22');
+  ok(firsts.every((x) => x === 200) && third === 429 && fresh1 === 200 && fresh2 === 200 && fresh3 === 429,
+    `relay-wide GIF searches: 7 networks at their share of 2 spend the open part, a third from one of them is refused, two new networks get the reserve, then rate (${third}, ${fresh1}, ${fresh2}, ${fresh3})`);
+  await r3.close();
 }
 // ---- counted for the operator only; never a word logged
 {

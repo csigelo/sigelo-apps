@@ -33,8 +33,18 @@ const now = () => Math.floor(Date.now() / 1000);
 const clean = (s) => String(s).replace(/[^\w :./'-]/g, '?').slice(0, 160); // a reason can quote attacker text (iss)
 const arg = (k) => { const i = process.argv.indexOf(k); return i < 0 ? undefined : process.argv[i + 1]; };
 
+// sigelo-mcp's own tools that send, answer, pair, join, change the identity or its contacts, sign or pay: privileged by
+// name under any server name (mcp__<server>__sigelo_x), not left to the MCP_WRITE heuristic (HARDENING.md §4). Its other
+// tools only read: SIGELO_READ. apps/integrations/mcp's tests check that every tool it lists is in one of the two.
+export const SIGELO_WRITE = ['sigelo_accept', 'sigelo_add_attestation', 'sigelo_add_issuer', 'sigelo_busy', 'sigelo_enrol', 'sigelo_enrol_finish',
+  'sigelo_forget_contact', 'sigelo_forget_issuer', 'sigelo_group', 'sigelo_init', 'sigelo_invite', 'sigelo_market_offer', 'sigelo_market_orders',
+  'sigelo_market_request', 'sigelo_pass', 'sigelo_presence', 'sigelo_public', 'sigelo_reply', 'sigelo_rotate', 'sigelo_send', 'sigelo_send_file',
+  'sigelo_set_tier', 'sigelo_sign_challenge', 'sigelo_task', 'sigelo_transfer', 'sigelo_wallet_pay', 'sigelo_wallet_receive'];
+export const SIGELO_READ = ['sigelo_bundle', 'sigelo_contacts', 'sigelo_help', 'sigelo_history', 'sigelo_inbox', 'sigelo_kin', 'sigelo_links',
+  'sigelo_market_search', 'sigelo_send_status', 'sigelo_verify', 'sigelo_wait_for_message', 'sigelo_wallet_balance', 'sigelo_wallet_history', 'sigelo_whoami'];
 // RemoteTrigger starts a cloud agent, outside this machine and this gate: privileged like a subagent.
-export const PRIVILEGED = ['Bash', 'Monitor', 'PowerShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Task', 'Agent', 'RemoteTrigger'];
+export const PRIVILEGED = ['Bash', 'Monitor', 'PowerShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Task', 'Agent', 'RemoteTrigger',
+  ...SIGELO_WRITE.map((t) => `mcp__*__${t}`)];
 // An MCP tool whose name says it changes something is privileged unless allowlisted (a heuristic: HARDENING.md §4).
 export const MCP_WRITE = 'write|edit|create|delete|remove|update|insert|set|execute|exec|run|send|post|put|push|commit|merge|move|rename|upload|deploy|install|kill|pay|transfer';
 // Tools whose result is only the harness's own confirmation: they do not taint. Everything else does.
@@ -69,10 +79,14 @@ export function loadConfig(path = arg('--config') ?? process.env.SIGELO_GATE_CON
   };
 }
 
-/** "Bash" matches Bash; "mcp__*" every MCP tool; "*" every tool. */
-export const listed = (list, tool) => list.some((p) => (p.endsWith('*') ? tool.startsWith(p.slice(0, -1)) : p === tool));
+/** "Bash" matches Bash; "mcp__*" every MCP tool; "*" every tool; "mcp__*__sigelo_send" that tool under any server name.
+ *  `*` matches any run of characters; everything else literally. */
+const glob = (p) => new RegExp(`^${p.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+export const listed = (list, tool) => list.some((p) => (p.includes('*') ? glob(p).test(tool) : p === tool));
+// sigelo's read-only tools skip the name rule (sigelo_send_status matches "send" and only reads).
 export const privileged = (cfg, tool) => listed(cfg.privileged, tool)
-  || (tool.startsWith('mcp__') && !listed(cfg.mcp_allow, tool) && cfg.mcp_write.test(tool.split('__').slice(2).join('__')));
+  || (tool.startsWith('mcp__') && !listed(cfg.mcp_allow, tool) && !SIGELO_READ.includes(tool.split('__').slice(2).join('__'))
+    && cfg.mcp_write.test(tool.split('__').slice(2).join('__')));
 export const taints = (cfg, tool) => listed(cfg.taint, tool) && !listed(cfg.taint_exempt, tool);
 
 /** Trailing spaces, tabs, CR and LF only (not JS trimEnd's Unicode set), the same in sign.mjs and core.py. */

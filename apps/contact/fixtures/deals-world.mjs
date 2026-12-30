@@ -3,7 +3,7 @@
 // of every other), messages carried by pump(). What the engines write is the real <base>.deals.json. Test code only.
 //
 //   const W = makeWorld({ dir, clock })
-//   const x = W.add(agent, { entries?, setup?, settings?, providers?, assets? })   agent: { label, did, secret, bundle };
+//   const x = W.add(agent, { entries?, setup?, settings?, providers?, assets? })   agent: { label, did, secret | sign, bundle };
 //     assets: Map sha256 → bytes (the seller's digital files: market.asset); fetch: a mock of the network (default none)
 //     x.D (makeDeals), x.base, x.carrier, x.engines (label → an engine with take: set by a test);  await W.pump()   until no message is left
 //   await W.service(seller, buyer, entry, { settle?, qty?, accept?, pay? })  an order of a service walked to paid, delivered,
@@ -22,7 +22,8 @@ export function makeWorld({ dir, clock }) {
     const base = join(dir, a.label), x = { a, base, entries };
     x.carrier = {
       statePath: `${base}.carrier.json`, clock, platform, filesDir: join(dir, `${a.label}-files`), logPath: `${base}.log`,
-      identity: () => ({ secret: a.secret, bundle: a.bundle }),
+      identity: () => (a.sign ? { sign: a.sign, bundle: a.bundle } : { secret: a.secret, bundle: a.bundle }),
+      chainOf: (did) => { const m = members.get(did); return m ? { genesis: m.a.bundle.genesis, rotations: m.a.bundle.rotations ?? [] } : null; },
       contacts: () => ({ contacts: [...members.values()].filter((m) => m.a.did !== a.did).map((m) => ({ did: m.a.did, name: m.a.label, chain: [m.a.did], revoked: false, tier: 'friend' })) }),
       send: async (to, content, { label }) => { queue.push({ to, m: { from: a.did, name: a.label, label, content: JSON.parse(JSON.stringify(content)) } }); return { status: 'sent' }; },
       // A file goes as the carrier delivers one: kept on disk, its message (type file, sha256, path) to the peer.

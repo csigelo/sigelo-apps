@@ -15,6 +15,7 @@ import * as MI from './mirror.mjs';
 import * as SB from './standby.mjs';
 import * as SY from './sync.mjs';
 import * as VA from './vault.mjs';
+import { PICTURE_LABEL, makePage } from './page.mjs';
 
 let count = 0;
 const fails = [];
@@ -625,6 +626,202 @@ const name = (n) => ({ k: `contact/${P}`, val: { name: n } });
   const m2 = SY.outgoing(dev, { by: PHONE, topics: true, blocks: true, pins: true });
   ok(dev.seat_pins === 1 && m2.flatMap((m) => m.records.map((r) => r.k)).includes(`pin/${P}`) && SY.forwardFor(seat, { seq: 1, records: [] }, PHONE).pins === 1,
     'the seat says pins: 1 in its ack and its forwards: the pin goes with the next sync');
+}
+
+// Deletion markers pruned after TOMBSTONE_S: what they leave behind (Y1, D-10), and the seat's relay a device cannot set (D-8).
+{
+  const seat = SY.emptyStore(OP), k = `tag/${P}`, sync = (seq, records) => ({ v: D.DEVICE_V, typ: 'sync', seq, ack: 0, records });
+  SY.seatTake(seat, sync(1, [{ k, t: T, by: PHONE, val: { tags: ['work'] } }]), { from: PHONE, order, now: T });
+  SY.seatTake(seat, sync(2, [{ k, t: T + 100, by: PHONE, del: true, val: null }]), { from: PHONE, order, now: T + 100 });
+  seat.records[k].s = 7; seat.seq = 9;
+  const later = T + 100 + SY.TOMBSTONE_S + 10;
+  ok(SY.prune(seat, later) === 1 && seat.low === T + 100 && seat.low_s === 7, 'prune: the deletion dropped, its t and seat seq kept as low-water marks');
+  // A pad away for the 90 days, its edit from before the deletion delivered now: refused, the tag stays deleted.
+  const late = SY.seatTake(seat, sync(1, [{ k, t: T + 50, by: PAD, val: { tags: ['old'] } }, { k: `tag/${Q}`, t: later - 5, by: PAD, val: { tags: ['new'] } }]), { from: PAD, order, now: later });
+  ok(late.length === 1 && late.refused.map((r) => `${r.k}:${r.check}`).join() === `${k}:sync_stale` && seat.records[k] === undefined && seat.records[`tag/${Q}`]?.val.tags[0] === 'new',
+    'seatTake: an edit older than a pruned deletion of its key is refused (sync_stale); a newer one is taken');
+  ok(SY.readStore(JSON.stringify(seat)).low === T + 100, 'the low-water marks survive the store read back');
+  // A device asking since before the pruned deletion gets everything (it drops what the deletion removed); a later since as asked.
+  ok(SY.stateBody(seat, 3).since === 0 && SY.stateBody(seat, 8).since === 8 && SY.stateBody(seat, 0).since === 0, 'stateBody: since before low_s answered with everything (since 0)');
+  const dev = SY.emptyStore(OP);
+  dev.records[k] = { k, t: T, by: PHONE, val: { tags: ['work'] } };
+  SY.takeState(dev, SY.stateBody(seat, 3), { order, now: later, by: PAD });
+  ok(dev.records[k] === undefined && dev.records[`tag/${Q}`] !== undefined, 'a device away past the prune: its copy of the deleted tag gone after the state');
+  const rel = SY.seatTake(seat, sync(2, [{ k: 'setting/relay', t: later, by: PAD, val: { value: 'evil.example' } }, { k: 'setting/relays', t: later, by: PAD, val: { value: ['evil.example'] } }, { k: 'setting/alerts', t: later, by: PAD, val: { value: 'none' } }]), { from: PAD, order, now: later });
+  ok(rel.length === 1 && rel.refused.map((r) => r.k).join() === 'setting/relay,setting/relays' && rel.refused.every((r) => r.check === 'sync_seat_only') && seat.records['setting/relay'] === undefined,
+    'seatTake: a device\'s setting/relay and setting/relays refused (sync_seat_only); its other settings taken');
+}
+
+// ================================================================ pictures across my devices (UI-API.md "Pictures"): pic/me, pic/<DID>
+{
+  const b64 = (u) => Buffer.from(u).toString('base64');
+  const jpeg = (n, x = 1) => { const u = new Uint8Array(n).fill(x); u.set([0xff, 0xd8, 0xff, 0xe0]); return u; };
+  const webp = (n, x = 2) => { const u = new Uint8Array(n).fill(x); u.set([...Buffer.from('RIFF'), 0, 0, 0, 0, ...Buffer.from('WEBP')]); return u; };
+  const val = (u, type = 'image/jpeg', more = {}) => ({ type, data: b64(u), rev: SY.pictureRev(b64(u), u.length), ...more });
+  const rk = (k, v) => checkOf(() => SY.checkRecord({ k, t: T, by: PHONE, val: v }, { now: T }));
+  const big = jpeg(SY.PICTURE_MAX);
+  ok(SY.KINDS.includes('pic') && rk('pic/me', val(jpeg(900))) === 'accepted' && rk(`pic/${P}`, val(webp(700), 'image/webp', { local: true })) === 'accepted' && rk('pic/me', val(big)) === 'accepted',
+    'records: pic/me and pic/<DID> { type, data, rev, local? }; a picture of 64 KB fits its record');
+  ok([rk('pic/me', val(jpeg(SY.PICTURE_MAX + 1))), rk('pic/me', { ...val(jpeg(90)), rev: 'x1' }), rk('pic/me', val(jpeg(90), 'image/png')), rk('pic/me', val(jpeg(90), 'image/webp')), rk('pic/me', val(jpeg(90), 'image/jpeg', { local: true })),
+    rk('pic/someone', val(jpeg(90))), rk('pic/me', { ...val(jpeg(90)), data: 'not base64!' }), rk('pic/me', { ...val(jpeg(90)), x: 1 })].every((c) => c === 'sync_record'),
+    'refused: past 64 KB, another rev, a type it is not, a JPEG called WebP, local on mine, not a DID, not base64, another field');
+  ok(SY.picsOnly('pic/me') && SY.picSeatOnly(`pic/${P}`) && !SY.picSeatOnly('pic/me') && !MI.seatOnly('pic/me') && checkOf(() => SY.deviceEdit(SY.emptyStore(OP), `pic/${P}`, val(jpeg(90)), { by: PHONE, now: T, order })) === 'sync_seat_only'
+    && checkOf(() => SY.deviceEdit(SY.emptyStore(OP), 'pic/me', val(jpeg(90)), { by: PHONE, now: T, order })) === 'accepted',
+    'a device sets my picture (pic/me); a contact\'s (pic/<DID>) is the seat\'s: sync_seat_only');
+  // The seat's files: mine, a contact's own and one set here for another (local wins), a stranger's left out.
+  const pics = { me: { type: 'image/jpeg' }, [`t:${P}`]: { type: 'image/webp' }, [`t:${Q}`]: { type: 'image/jpeg' }, [`l:${Q}`]: { type: 'image/jpeg' }, [`t:${R}`]: { type: 'image/jpeg' }, 'l:g1': { type: 'image/jpeg' } };
+  const bytes = { me: big, [`t:${P}`]: webp(SY.PICTURE_MAX), [`t:${Q}`]: jpeg(300, 3), [`l:${Q}`]: jpeg(SY.PICTURE_MAX, 4), [`t:${R}`]: jpeg(500) };
+  const of = SY.picturesOf(pics, (k) => (bytes[k] ? b64(bytes[k]) : null));
+  ok(Object.keys(of).sort().join() === [P, Q, R, 'me'].sort().join() && of[Q].local === true && of[Q].data === b64(bytes[`l:${Q}`]) && !of[P].local && of.me.type === 'image/jpeg',
+    'picturesOf: mine and each contact\'s as shown (one set here wins over theirs), no group\'s');
+  const proj = SY.project({ contacts: [{ did: P, name: 'Pat' }, { did: Q, name: 'Quinn' }], pictures: of });
+  ok(proj.get('pic/me')?.rev === SY.pictureRev(b64(big), big.length) && proj.get(`pic/${P}`)?.type === 'image/webp' && proj.get(`pic/${Q}`)?.local === true && !proj.has(`pic/${R}`),
+    'project: pic/me and each live contact\'s picture (a stranger\'s left out)');
+  const seat = SY.emptyStore(OP);
+  SY.seatAsk(seat, SY.stateAsk(0, { topics: true, blocks: true, pins: true, pictures: true }), { from: PHONE });
+  SY.seatAsk(seat, SY.stateAsk(0, { topics: true, blocks: true, pins: true }), { from: PAD });
+  const won = SY.fold(seat, proj, { by: SEAT, now: T, order }), fw = SY.forward(seat, won);
+  const sizes = fw.messages.map((m) => [m.records.some((r) => SY.picsOnly(r.k)), m.records.every((r) => SY.picsOnly(r.k)), Buffer.byteLength(canonicalize(SY.forwardFor(seat, m, PHONE)))]);
+  ok(fw.messages.length >= 3 && sizes.filter(([pic]) => pic).length >= 2 && sizes.every(([pic, only, n]) => (pic ? only && n <= SY.PICS_SYNC_MAX : n <= SY.SYNC_MAX)) && fw.messages.every((m) => checkOf(() => SY.readSync(SY.forwardFor(seat, m, PHONE))) === 'accepted'),
+    `forward: the pictures in syncs of their own, each within PICS_SYNC_MAX; the rest within SYNC_MAX (${JSON.stringify(sizes)})`);
+  ok(checkOf(() => SY.readSync({ v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [{ k: 'pic/me', t: T, by: SEAT, val: val(big) }, { k: `pic/${P}`, t: T, by: SEAT, val: val(jpeg(SY.PICTURE_MAX, 7)) }, { k: `pic/${Q}`, t: T, by: SEAT, val: val(jpeg(SY.PICTURE_MAX, 8)) }] })) === 'sync_size',
+    'readSync: a sync of three 64 KB pictures is past PICS_SYNC_MAX (sync_size)');
+  // A sync mixing a picture with other records keeps SYNC_MAX (I1): only a pictures-only sync gets PICS_SYNC_MAX.
+  const filler = Array.from({ length: 24 }, (_, i) => ({ k: `pin/${P}/${i}`, t: T, by: SEAT, val: { s: 'x'.repeat(3000) } }));
+  const small = { k: 'pic/me', t: T, by: SEAT, val: val(jpeg(1000, 9)) };
+  ok(checkOf(() => SY.readSync({ v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [small, ...filler] })) === 'sync_size'
+    && checkOf(() => SY.readSync({ v: D.DEVICE_V, typ: 'sync', seq: 1, ack: 0, records: [small, { k: `pic/${P}`, t: T, by: SEAT, val: val(jpeg(SY.PICTURE_MAX, 10)) }] })) === 'accepted',
+    'readSync: one picture among 72 KB of other records is past SYNC_MAX (sync_size); pictures alone past 64 KB are taken');
+  // A device that said pictures: 1 gets them; an older one (PAD) none, its parts still in sequence; never in a state.
+  const toPad = fw.messages.map((m) => SY.forwardFor(seat, m, PAD)), toPhone = fw.messages.map((m) => SY.forwardFor(seat, m, PHONE));
+  ok(toPad.every((m) => !m.records.some((r) => SY.picsOnly(r.k))) && toPad.length === toPhone.length && toPhone.flatMap((m) => m.records).filter((r) => SY.picsOnly(r.k)).length === 3
+    && !SY.stateBody(seat, 0, PHONE).records.some((r) => SY.picsOnly(r.k)) && SY.pictureSyncs(seat, 0, PAD).length === 0,
+    'the pictures to a device that said pictures: 1 only; an older one\'s parts go without them; no picture in a state');
+  // An older device's own code (its readKey refuses pic/…): every part it gets takes, its seq moving on.
+  const oldDev = SY.emptyStore(OP), oldTake = (m) => { for (const r of m.records) if (SY.picsOnly(r.k)) { const e = new Error(r.k); e.check = 'sync_record'; throw e; } return SY.takeSync(oldDev, m, { order, now: T }); };
+  const oldChecks = toPad.map((m) => checkOf(() => oldTake(m)));
+  ok(oldChecks.every((c) => c === 'accepted') && oldDev.peer === fw.seq && !Object.keys(oldDev.records).some(SY.picsOnly), `an older device: every forward taken, no picture record, no error (${oldChecks})`);
+  // The state since 0 and then the pictures: syncs at the seat's seq (no gap), the pictures kept through a later state.
+  const dev = SY.emptyStore(OP), ps = SY.pictureSyncs(seat, 0, PHONE);
+  SY.takeState(dev, SY.stateBody(seat, 0, PHONE), { order, now: T, by: PHONE });
+  const gaps = ps.map((m) => SY.takeSync(dev, m, { order, now: T }).gap);
+  SY.takeState(dev, SY.stateBody(seat, 0, PHONE), { order, now: T, by: PHONE });
+  ok(ps.length >= 2 && ps.every((m) => m.seq === seat.seq && m.pictures === 1) && gaps.every((g) => g === null) && dev.records['pic/me']?.val.rev === proj.get('pic/me').rev && Object.keys(dev.records).filter(SY.picsOnly).length === 3,
+    'pictureSyncs: every picture after a state since 0, at its seq (no gap); a later state since 0 leaves them');
+  // My picture set on a device: waits for a seat that said pictures: 1, then goes; the seat writes it back.
+  const d2 = SY.emptyStore(OP), mine = val(webp(1200, 9), 'image/webp');
+  SY.deviceEdit(d2, 'pic/me', mine, { by: PHONE, now: T + 5, order });
+  const before = SY.outgoing(d2, { by: PHONE, pictures: true });
+  SY.takeSync(d2, SY.ackFor(seat, PHONE), { order, now: T + 5 });
+  const after = SY.outgoing(d2, { by: PHONE, pictures: true });
+  const w = SY.seatTake(seat, after[0], { from: PHONE, order, now: T + 5 }), wb = SY.writeBack(w, { self: SEAT });
+  const refusedP = SY.seatTake(seat, { v: D.DEVICE_V, typ: 'sync', seq: 9, ack: 0, records: [{ k: `pic/${P}`, t: T + 6, by: PHONE, val: val(jpeg(90)) }] }, { from: PHONE, order, now: T + 6 });
+  ok(before.length === 0 && d2.seat_pictures === 1 && after[0]?.pictures === 1 && after[0].records[0].k === 'pic/me' && w.length === 1 && wb.pictures.me?.data === mine.data
+    && refusedP.refused[0]?.check === 'sync_seat_only' && seat.records[`pic/${P}`].by === SEAT,
+    'pic/me from a device: pending until the seat says pictures: 1, then taken and written back; a device\'s pic/<DID> refused');
+  // The seat's files then give the same picture: no edit of its own (the device's stands).
+  const proj2 = new Map(proj); proj2.set('pic/me', mine);
+  ok(SY.fold(seat, proj2, { by: SEAT, now: T + 7, order }).length === 0 && seat.records['pic/me'].by === PHONE, 'fold: the seat\'s files giving the device\'s picture: no new edit');
+  // The standby says pictures: 1; an upgraded one asks every record once.
+  const sent = [];
+  let text = JSON.stringify({ ...SY.emptyStore(OP), peer: 3, topics_said: 1, blocks_said: 1, pins_said: 1 });
+  const car = { send: async (to, content) => { sent.push({ to, content }); return { status: 'sent' }; }, takeDevices: () => [] };
+  const sb = SB.makeStandby({ carrier: car, self: () => PHONE, operator: () => OP, records: { read: () => text, write: (t) => { text = t; } }, seat: () => ({ name: 'laptop', order }), clock: () => T });
+  await sb.push();
+  ok(sent.some((m) => m.content.typ === 'state-ask' && m.content.since === 0 && m.content.pictures === 1) && JSON.parse(text).pictures_said === 1, 'an upgraded standby (pictures not said): a state since 0 asked once, pictures: 1');
+}
+
+// ================================================================ pictures between two pages: the seat (OP) and a standby (D1)
+{
+  const OPp = 'did:sigelo:zSeatPic1111', D1 = 'did:sigelo:zDevPic11111', D2 = 'did:sigelo:zDevOldP2222', B = 'did:sigelo:zBoPic222222';
+  const nowS = () => Math.floor(Date.now() / 1000), DL = 'sigelo-device/1';
+  const dev = { [OPp]: [], [D1]: [] }, box = { [OPp]: [], [D1]: [], [B]: [] }, evs = {};
+  const bo = { did: B, name: 'bo', chain: [B], revoked: false, pair: 'p', seen_upto: null, seen_peer: false };
+  const b64 = (u) => Buffer.from(u).toString('base64');
+  const jpeg = (n, x) => { const u = new Uint8Array(n).fill(x); u.set([0xff, 0xd8, 0xff, 0xe0]); return b64(u); };
+  function node(me, name, seat) {
+    const hist = { t: '' }, data = { t: null }, pics = new Map();
+    let text = null;
+    const real = {
+      relay: 'relay.test', filesDir: `${name}/files`, platform: { files: { read: () => null, remove: () => {}, write: () => {} } },
+      contacts: () => ({ contacts: seat ? [bo] : [], invites: [], answers: [], failed: [], renewing: [], publics: [] }),
+      inbox: async () => ({ messages: box[me].splice(0), events: [], dropped: {} }),
+      takeDevices: (pick) => { const l = dev[me]; if (typeof pick !== 'function') return l.splice(0); const took = l.filter((m) => pick(m)); dev[me] = l.filter((m) => !took.includes(m)); return took; },
+      mirrorTo: () => (seat ? [D1] : []), takeCalls: () => [],
+      send: async (to, content, { label = '' } = {}) => {
+        if (label === DL) { dev[to].push({ from: me, label, content }); evs[to]?.({ type: 'device' }); } else box[to].push({ from: me, name, label, content, iat: nowS() });
+        return { status: 'sent', id: `m${Math.random().toString(36).slice(2, 10)}` };
+      },
+      sendAll: async (to, texts, o = {}) => { const out = []; for (const t of texts) out.push(await real.send(to, t, o)); return out; },
+    };
+    const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => undefined) });
+    if (!seat) { const st = SY.emptyStore(OPp); SY.merge(st, [{ k: `contact/${B}`, t: nowS(), by: OPp, val: { name: 'bo', tier: 'friend', did: B } }], { now: nowS() }); text = JSON.stringify(st); }
+    const page = makePage({ makeCarrier: (onEvent) => { evs[me] = onEvent; return carrier; }, link: {}, linksFile: `${name}.links.json`, codeKind: () => 'invite', unlogged: /^sigelo-device\//,
+      store: { readHistory: () => hist.t, append: (l) => { hist.t += l; }, clearHistory: () => { hist.t = ''; }, readData: () => data.t, writeData: (t) => { data.t = t; },
+        readPicture: (f) => pics.get(f) ?? null, writePicture: (f, b) => { if (b === null) pics.delete(f); else pics.set(f, b); } },
+      hooks: { me: () => ({ did: me, original: me, chain: [me] }), defer: (f) => setTimeout(f, 0), every: () => null, dropFiles: true,
+        ...(!seat && { standby: (raw) => SB.makeStandby({ carrier: raw, self: () => me, operator: () => OPp, records: { read: () => text, write: (t) => { text = t; } }, seat: () => ({ name: 'phone A', order: [OPp, D1] }) }) }) } });
+    const call = async (m, path, b) => { const [status, body] = await page.dispatch(m, new URL(`http://127.0.0.1${path}`), b); return { status, body }; };
+    return { page, call, pics, records: () => (text ? JSON.parse(text) : null) };
+  }
+  const Se = node(OPp, 'seat', true), N1 = node(D1, 'd1', false);
+  // The seat's device round as apps/web/seat.mjs records() does it; an older standby (D2: it never says pictures: 1) beside,
+  // its store taking every sync the seat sends it with an older app's readKey (pic/… refused).
+  const seatSt = SY.emptyStore(OPp), order = [OPp, D1, D2], clock = { t: nowS() }, old = SY.emptyStore(OPp), oldErr = [];
+  SY.seatAsk(seatSt, SY.stateAsk(0, { topics: true, blocks: true, pins: true }), { from: D2 });
+  const oldTake = (m) => { try { for (const r of m.records) if (SY.picsOnly(r.k)) throw Object.assign(new Error(r.k), { check: 'sync_record' }); SY.takeSync(old, m, { order, now: clock.t }); } catch (e) { oldErr.push(e.check ?? e.message); } };
+  async function seatRound() {
+    const msgs = dev[OPp].splice(0).filter((m) => m.from === D1), t = (clock.t = Math.max(nowS(), clock.t + 1)), from = [], changed = [], asks = new Map();
+    for (const m of msgs) {
+      if (m.content?.typ === 'sync') { const w = SY.seatTake(seatSt, m.content, { from: m.from, order, now: t }); changed.push(...w); from.push(...w); }
+      else if (m.content?.typ === 'state-ask') asks.set(m.from, SY.seatAsk(seatSt, m.content, { from: m.from }));
+    }
+    changed.push(...SY.fold(seatSt, SY.project({ contacts: [bo], data: Se.page.data, self: OPp, pictures: Se.page.pictures() }), { by: OPp, now: t, order }));
+    if (changed.length) for (const p of SY.forward(seatSt, changed).messages) { dev[D1].push({ from: OPp, label: DL, content: SY.forwardFor(seatSt, p, D1) }); oldTake(SY.forwardFor(seatSt, p, D2)); }
+    for (const [d, since] of asks) {
+      dev[d].push({ from: OPp, label: DL, content: (await SY.packState(SY.stateBody(seatSt, since, d))).message });
+      for (const m of SY.pictureSyncs(seatSt, since, d)) dev[d].push({ from: OPp, label: DL, content: m });
+    }
+    for (const m of SY.pictureSyncs(seatSt, 0, D2)) oldTake(m);
+    if (from.length) Se.page.applyBack(SY.writeBack(from, { self: OPp }));
+  }
+  const settle = async (w) => { await w.page.drain(); await new Promise((r) => setTimeout(r, 5)); await w.page.serial(async () => {}); };
+  const round = async () => { await settle(Se); await seatRound(); await settle(N1); await settle(N1); await settle(Se); };
+  const me = async (w) => (await w.call('GET', '/api/state')).body.me?.picture ?? null;
+  const boOf = async (w) => { const s = (await w.call('GET', '/api/state')).body; return [...s.groups.contacts, ...s.groups.mine].find((c) => c.did === B)?.picture ?? null; };
+  const pic = async (w, of) => (await w.call('GET', `/api/picture?of=${encodeURIComponent(of)}`)).body;
+
+  await N1.page.start?.().catch(() => {});
+  const early = await N1.call('POST', '/api/picture', { of: 'me', type: 'image/jpeg', data: jpeg(500, 1) });
+  ok(early.status === 409 && early.body.error.check === 'standby', `a standby before the seat says it takes pictures: 409 standby, as before (${early.status} ${early.body.error?.message})`);
+  await N1.sb?.push?.();
+  // 1. My picture set at the seat appears on the standby.
+  const set = await Se.call('POST', '/api/picture', { of: 'me', type: 'image/jpeg', data: jpeg(3000, 5) });
+  await round(); await round();
+  ok(set.status === 200 && (await me(N1)) === set.body.picture && (await pic(N1, 'me')).data === jpeg(3000, 5),
+    `a picture set at the seat appears on the standby: the same rev, the same bytes (${set.body.picture} ${await me(N1)})`);
+  // 2. A contact's picture received at the seat appears on the standby.
+  box[OPp].push({ from: B, name: 'bo', label: PICTURE_LABEL, content: { type: 'image/jpeg', data: jpeg(2000, 6) }, iat: nowS() });
+  await round(); await round();
+  const boSeat = await boOf(Se);
+  ok(boSeat !== null && (await boOf(N1)) === boSeat && (await pic(N1, B)).data === jpeg(2000, 6) && (await pic(N1, B)).local === false,
+    `a contact's picture received at the seat appears on the standby (${boSeat} ${await boOf(N1)})`);
+  // 3. The standby sets my picture: it goes to the seat, which keeps it, sends it to bo, and it stays on the standby.
+  const box0 = box[B].length, mine = await N1.call('POST', '/api/picture', { of: 'me', type: 'image/jpeg', data: jpeg(4000, 7) });
+  const shownAt = await me(N1);
+  await round(); await round();
+  const toBo = box[B].slice(box0).filter((m) => m.label === PICTURE_LABEL).at(-1);
+  ok(mine.status === 200 && shownAt === mine.body.picture && (await me(Se)) === mine.body.picture && (await pic(Se, 'me')).data === jpeg(4000, 7) && toBo?.content.data === jpeg(4000, 7) && (await me(N1)) === mine.body.picture,
+    `a standby sets my picture: shown there at once, kept by the seat, sent to bo, still the same on the standby (${JSON.stringify([mine.status, mine.body, await me(Se), Boolean(toBo)])})`);
+  // Removed on the standby: gone at the seat (bo told) and here.
+  const rm = await N1.call('POST', '/api/picture', { of: 'me', remove: true });
+  await round(); await round();
+  ok(rm.status === 200 && (await me(Se)) === null && (await me(N1)) === null && box[B].filter((m) => m.label === PICTURE_LABEL).at(-1)?.content.remove === true, 'removed on the standby: gone at the seat (bo told) and on the standby');
+  const other = await N1.call('POST', '/api/picture', { of: B, type: 'image/jpeg', data: jpeg(500, 1) });
+  ok(other.status === 409 && other.body.error.check === 'standby', 'a contact\'s picture on a standby: the seat\'s (409 standby)');
+  // 4. An older standby: no picture record, no error, its records still moving.
+  ok(oldErr.length === 0 && !Object.keys(old.records).some(SY.picsOnly) && old.records[`contact/${B}`] !== undefined && old.peer > 0,
+    `an older standby (no pictures: 1): no picture record and no error; its contacts still come (${JSON.stringify([oldErr, Object.keys(old.records)])})`);
 }
 
 for (const f of fails) console.log('FAIL ' + f);

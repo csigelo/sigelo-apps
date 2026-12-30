@@ -28,8 +28,8 @@
 # login with their operator attestation, and counters may be lost. The extract is read in
 # one transaction, so its tables agree with each other.
 # Beside the extract, the push key ($RELAY_PUSH_KEY, push.key beside the database, push.mjs): the seal
-# of the push registrations in the extract's database and the VAPID key. Lost, every phone registers
-# again at its next login. Copied 0600 into the scratch x/ (never via the list below: the state
+# of the home groups' wake lists in the extract and the VAPID key. The push registrations themselves
+# are not extracted: every phone registers again at its next login, as it does if the key is lost. Copied 0600 into the scratch x/ (never via the list below: the state
 # directory stays out of it), archived as push.key, 0600; none while the relay has made none.
 #
 # Run as root, the extract and the restore run as the user sigelo-relay: SQLite may create the

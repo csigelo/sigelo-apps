@@ -55,9 +55,9 @@ ok('#1b while the pumped message is still unanswered its id is still in the tabl
 // The crash: a new host on the same table and spool, the old one never closed.
 const answeredBefore = answered.length;
 const h2 = mk();
-await until(() => answered.length >= answeredBefore + 2);
+await until(() => answered.length >= answeredBefore + 1);   // the two held messages replay as one turn (waiting plain messages are merged)
 console.log('after the crash: waiting', h2.waiting(), 'live', h2.live(), 'answered since', answered.slice(answeredBefore));
-ok('#1c a new host on the same table replays both held messages, answers them, empties the spool and the table', answered.slice(answeredBefore).join() === 'please slow,second'
+ok('#1c a new host on the same table replays both held messages, answers them, empties the spool and the table', answered.slice(answeredBefore).join() === 'please slow\n\nsecond'
   && await until(() => spool.size === 0 && table.get().topics['bbbbbb']?.held === undefined), JSON.stringify([answered, [...spool.keys()], table.get().topics['bbbbbb']]));
 await h2.close();
 for (const r of release) r();

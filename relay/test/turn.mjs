@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 // relay/test/turn.mjs — TURN credentials (turn.mjs, sigelo-turn/0): coturn's REST password against
-// vectors computed apart (Python's hmac, below), the username's hour and opaque tag, the secret file,
+// vectors computed apart (Python's hmac, below), the username's hour and its opaque tag, stable per identity (coturn's quota key), the secret file,
 // then the relay on loopback: GET /challenge says turn only with a secret; a logged-in session asks on
 // $sigelo/turn and gets {code: "turn", id, turn} before its PUBACK, nothing delivered; the hourly
 // limit; nothing of a credential in the log; no secret: the topic closes the session. Prints "ALL PASS (n)".
@@ -38,9 +38,15 @@ ok(restPassword('Jefe', 'what do ya want for nothing?') === Buffer.from('effcdf6
   const m = /^(\d+):([A-Za-z0-9_-]{16})$/.exec(c.username);
   ok(m && Number(m[1]) === c.exp && c.exp === Date.parse('2026-11-26T16:00:00Z') / 1000, `exp: the end of the next hour (${c.exp - t} s from now: 1 to 2 hours); username "<exp>:<16 base64url>"`);
   ok(c.credential === restPassword(SECRET, c.username), 'credential: coturn\'s password for that username');
-  ok(c2.username === c.username && c3.username !== c.username && c3.exp === c.exp + HOUR, 'one username per identity per clock hour (coturn\'s user-quota counts it); the next hour another');
-  ok(credentialFor(SECRET, 'b'.repeat(64), t).username !== c.username && credentialFor('another-secret-of-thirty-two-chars', acct, t).username !== c.username, 'another identity, or another secret: another tag');
-  ok(!c.username.includes(acct.slice(0, 8)) && !c3.username.includes(m[2]), 'the tag names no account and links no two hours');
+  ok(c2.username === c.username && c3.username !== c.username && c3.exp === c.exp + HOUR, 'one username per identity per clock hour; the next hour another expiry');
+  // coturn (use-auth-secret) counts user-quota by the part after "<digits>:" (userdb.c get_real_username):
+  // the tag must not change with the hour, or each hour's username gets a quota of its own and
+  // refreshed allocations pile up (T1).
+  const quotaKey = (u) => u.slice(u.indexOf(':') + 1);
+  const day = Array.from({ length: 48 }, (_, h) => credentialFor(SECRET, acct, t + h * HOUR).username);
+  ok(new Set(day.map(quotaKey)).size === 1 && new Set(day).size === 48 && quotaKey(c3.username) === m[2], 'the tag (coturn\'s quota key) is the same for one identity every hour, two days long; only the expiry moves');
+  ok(credentialFor(SECRET, 'b'.repeat(64), t).username !== c.username && quotaKey(credentialFor(SECRET, 'b'.repeat(64), t).username) !== m[2] && credentialFor('another-secret-of-thirty-two-chars', acct, t).username !== c.username, 'another identity, or another secret: another tag');
+  ok(!c.username.includes(acct.slice(0, 8)), 'the tag names no account');
 }
 
 // ---- the secret file and the URIs

@@ -104,6 +104,21 @@ export function fakeShell({ landFails = null, keepFails = null } = {}) {
   ok(E.trustOf(c({ via: { public: 'x' } }), () => true) === 'other' && E.trustOf(c({ tier: 'quiet' }), () => true) === 'other', 'trustOf: a public-code joiner and quiet are always other');
 }
 
+// ================================================================ the free space before the bridge answered (T-12)
+{
+  const sh = fakeShell();
+  let answer;
+  sh.big.free = () => new Promise((r) => { answer = r; });
+  const io = webIo({ files: sh.files, big: sh.big, worker: null });
+  ok(io.free() === null, 'webIo: the free space unknown until the bridge answers (null), never Infinity');
+  E.state(io, 1_800_000_000, (s) => { s.in['a'.repeat(32)] = { id: 'a'.repeat(32), from: 'did:sigelo:x', contact: 'x', name: 'big.bin', size: 5e9, chunks: chunksOf(5e9), sha256: 'b'.repeat(64), list: 'c'.repeat(64), exp: 1_800_003_600, state: 'asked', attempt: 0, at: 1_800_000_000, got: 0 }; });
+  const carrier = { clock: () => 1_800_000_000, contacts: () => ({ contacts: [{ did: 'did:sigelo:x', name: 'x', tier: 'own' }] }) };
+  ok(checkOf(() => E.accept({ carrier, io, id: 'a'.repeat(32) })) === 'disk_unknown', 'accept before the answer: disk_unknown (nothing taken on trust)');
+  answer(1e12);
+  await new Promise((r) => setTimeout(r, 10));
+  ok(io.free() === 1e12, 'once answered: the bridge\'s number');
+}
+
 // ================================================================ the preview
 {
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]), b64 = (b) => Buffer.from(b).toString('base64');
@@ -332,6 +347,7 @@ const rtc = await import(pathToFileURL(join(HERE, '..', 'transfer', 'rtc.mjs')).
 setTimeout(() => { console.log(`FAIL the run did not finish in 900 s (${count} checks so far)`); process.exit(1); }, 900_000).unref();
 const HOST = 'relay.test', now = Date.parse('2026-11-13T12:00:00Z') / 1000;
 const dir = mkdtempSync(join(tmpdir(), 'sigelo-transfer-web-'));
+process.chdir(dir);   // the work folder (platform-node.mjs sendable): the files sent are made in it
 const relay = await startRelay({ host: HOST, db: join(dir, 'relay.db'), tcpPort: 0, httpPort: 0, loginRate: 100000, verifyBudget: 1e9, clock: () => now, diskUsed: () => 0.1,
   log: () => {}, policy: (ctx) => relayPolicy(ctx, { pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } } }) });
 const endpoints = { [HOST]: { mqtt: `mqtt://127.0.0.1:${relay.ports.tcp}`, http: `http://127.0.0.1:${relay.ports.http}` } };

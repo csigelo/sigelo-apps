@@ -318,10 +318,20 @@ const W2 = writeKey(), AW2 = writeKey();
 const lap = await send(O, g.topic, entry(g.topic, 1, g.AW, { flags: FLAG.admin | FLAG.letters }));
 const reg = await ctl(M, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false }, g.AW));
 const regBad = await ctl(M, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 3, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false }, g.AW));
-const regTwo = await ctl(M, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false }, g.AW));
+// A second while one is pending: from another identity holding the admin key (J here: an admin kicked a moment ago), refused.
+const regTwo = await ctl(J, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false }, g.AW));
 const regW = await ctl(M, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false }, g.W));
-ok(lap?.code === 'home_epoch' && reg?.typ === 'pending' && regBad?.code === 'home_epoch' && regTwo?.code === 'home_epoch' && regW?.code === 'home_credential',
-  `renewal: registered by an admin's sig (pending); refused: letters before it, epoch 3, a second while one is pending (home_epoch), a sig by W (home_credential) (${[lap, reg, regBad, regTwo, regW].map((x) => x?.code === 'home' ? x.typ : x?.code)})`);
+const regAgain = await ctl(M, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false }, g.AW));
+ok(lap?.code === 'home_epoch' && reg?.typ === 'pending' && regBad?.code === 'home_epoch' && regTwo?.code === 'home_epoch' && regW?.code === 'home_credential' && regAgain?.typ === 'pending',
+  `renewal: registered by an admin's sig (pending), again by the same identity; refused: letters before it, epoch 3, another identity's while one is pending (home_epoch), a sig by W (home_credential) (${[lap, reg, regBad, regTwo, regW, regAgain].map((x) => x?.code === 'home' ? x.typ : x?.code)})`);
+// The letters of M's renewal come from M only: J, holding the same epoch's admin key, cannot finish it with its own.
+const lettersJ = await send(J, g.topic, entry(g.topic, 1, g.AW, { flags: FLAG.admin | FLAG.letters, size: 2000 }));
+ok(lettersJ?.code === 'home_epoch' && count(relay, 'SELECT epoch AS n FROM homes WHERE topic = ?', g.topic) === 1, `a letters part from another identity than the one that registered the renewal: home_epoch, no switch (${lettersJ?.code})`);
+// The owner, signed or not, replaces another's pending renewal (an admin it removed would otherwise hold the renewals).
+const ownSigned = await ctl(O, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false }, g.AW));
+const afterOwner = await ctl(M, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false }, g.AW));
+const lettersM = await send(M, g.topic, entry(g.topic, 1, g.AW, { flags: FLAG.admin | FLAG.letters, size: 2000 }));
+ok(ownSigned?.typ === 'pending' && afterOwner?.code === 'home_epoch' && lettersM?.code === 'home_epoch', `the owner's signed renewal replaces an admin's pending one; that admin can neither replace the owner's nor send its letters (${[ownSigned, afterOwner, lettersM].map((x) => x?.code === 'home' ? x.typ : x?.code)})`);
 const own = await ctl(O, { typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 2, members: 3, channel: false });
 ok(own?.typ === 'pending', 'the owner\'s own session registers without a sig, and replaces a pending one');
 const lastBefore = count(relay, 'SELECT seq AS n FROM homes WHERE topic = ?', g.topic);
@@ -703,6 +713,50 @@ ok(over.a?.code === 'home_cap', 'and 1,001 is home_cap');
   ok(R3.db.raw.prepare('SELECT count(*) AS n FROM push').get().n === 4 && R3.db.raw.prepare('SELECT wake FROM homes').all().every((r) => r.wake !== null && !Buffer.from(r.wake).toString('latin1').includes(c.M.account)), 'four registrations here; the wake list stays sealed at rest');
   for (const k of ['O', 'X']) await end(c[k]);
   await R3.close();
+}
+
+// ================================================================ a pending renewal and its session; the admin mark across a restart
+// A renewal registered by one connection lapses when it ends (nobody else could send its letters); another admin then
+// registers at once. The wake list read back after a restart from before a switch (a crash before the sweep wrote it) names
+// the old epoch: its admin mark parks and cancels no GRP code until an open as admin under the current epoch.
+{
+  const db4 = join(dir, 'r4.db'), opts4 = { ...base, db: db4, log: () => {}, policy: (ctx) => relayPolicy(ctx, policyConfig()), homeLimits: { entryRate: { free: BIG, paid: BIG } } };
+  let R4 = await startRelay(opts4);
+  const ids = { O: identity('r4 owner'), A: identity('r4 admin'), B: identity('r4 admin two') };
+  const c = {};
+  for (const [k, id] of Object.entries(ids)) c[k] = await login(id, R4);
+  const g = await makeGroup(c.O);
+  for (const k of ['A', 'B']) await open(c[k], g, { as: 'admin' });
+  const W2 = writeKey(), AW2 = writeKey();
+  const regA = await ctl(c.A, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 1, members: 3, channel: false }, g.AW));
+  const heldB = await ctl(c.B, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 1, members: 3, channel: false }, g.AW));
+  await end(c.A);
+  await sleep(100);
+  const regB = await ctl(c.B, signed({ v: HOME_V, typ: 'epoch', topic: g.topic, epoch: 2, write: W2.b64, admin: AW2.b64, parts: 1, members: 3, channel: false }, g.AW));
+  ok(regA?.typ === 'pending' && heldB?.code === 'home_epoch' && regB?.typ === 'pending', `a pending renewal ends with the connection that registered it: another admin registers then (${[regA, heldB, regB].map((x) => x?.code === 'home' ? x.typ : x?.code)})`);
+  // The door and an invite for it; the owner opens as admin, the list is written (sweep), then B's renewal switches.
+  const door = `d/${randomBytes(16).toString('hex')}`;
+  await ctl(c.O, signed({ v: HOME_V, typ: 'door', topic: g.topic, door, exp: now + 5 * DAY, cap: 5 }, g.AW));
+  await open(c.O, g, { as: 'admin' });
+  R4.sweep(now);
+  const stale = R4.db.raw.prepare('SELECT wake FROM homes WHERE topic = ?').get(g.topic).wake;
+  ok(await send(c.B, g.topic, entry(g.topic, 1, g.AW, { flags: FLAG.admin | FLAG.letters })) === null && count(R4, 'SELECT epoch AS n FROM homes WHERE topic = ?', g.topic) === 2, 'B\'s letters switch the group to epoch 2');
+  for (const k of ['O', 'B']) await end(c[k]);
+  await R4.close();
+  // The crash: the list as it was before the switch.
+  { const { DatabaseSync } = await import('node:sqlite'); const raw = new DatabaseSync(db4); raw.prepare('UPDATE homes SET wake = ? WHERE topic = ?').run(stale, g.topic); raw.close(); }
+  R4 = await startRelay(opts4);
+  const ownerId = ids.O, body = { v: 'sigelo-group/2', typ: 'invite', gid: g.gid, name: 'Restart', owner: ownerId.original, home: HOST, door, door_key: 'A'.repeat(1622), link: randomBytes(8).toString('hex'), by: ownerId.did, iat: now, exp: now + 5 * DAY, approve: 'admin' };
+  const inv4 = Buffer.from(canonicalize({ body, sig: sign(ownerId.secret, body), genesis: ownerId.genesis })).toString('base64url');
+  const park4 = async (h) => postJson(R4, '/park', { ...(await loginFields(ownerId, R4)), code_hash: createHash('sha256').update(h).digest('hex'), invite: inv4, exp: now + DAY });
+  const before = await park4('r4 stale');
+  c.O = await login(ownerId, R4);
+  const g2 = { ...g, W: W2, AW: AW2, epoch: 2 };
+  await open(c.O, g2, { as: 'admin' });
+  const after = await park4('r4 fresh');
+  ok(!before.json.ok && after.json.ok, `after a restart, a wake list from before the switch: its old admin mark parks nothing; an open as admin under epoch 2 does (${before.json.check}, ${after.json.ok})`);
+  await end(c.O);
+  await R4.close();
 }
 
 // ================================================================ 1,000 members

@@ -81,6 +81,33 @@ const snapOf = (o = {}) => H.makeSnapshot({ id: 'a'.repeat(32), worker: 0, origi
   ok(wrong.handover === null && wrong.handover_refused?.check === 'handover_index' && wrong.did === w.did, 'a grant whose snapshot is another index\'s: the snapshot refused, the identity taken (key only)');
   const sm = checkIdentity(identityMessage(id, invite, 0, null, null, smuggled), { operator: opC, relay: 'relay.test', now });
   ok(sm.handover === null && sm.handover_refused?.check === 'handover_smuggle', 'a grant whose snapshot holds another DID\'s contacts: refused (handover_smuggle)');
+  // answer(): who the operator is comes from attestations that verify (store.mjs operatorsOfBundle). A planted one (a junk
+  // signature; one signed by the asker whose genesis the worker does not carry) makes the asker nobody; the genuine one,
+  // unexpired or the last one ended (a lapsed worker), is its operator.
+  {
+    const me = ident('answer me'), mal = ident('answer mallory'), t = NOW();
+    const opAtt = (k, exp, iat = t - 60) => { const body = { v: 'sigelo/0', typ: 'attestation', iss: k.did, sub: me.did, iat, exp, ctx: 'sigelo-relay/operator', admission: 'invite', admission_by: k.did, claims: { relay: 'r.test' } }; return { body, sig: sign(k.secret, body) }; };
+    const fake = (asker, identity) => {
+      const seen = { handed: 0, sent: 0 };
+      const carrier = { takeHandovers: () => [{ from: asker.did, name: 'owner', content: H.askMessage({ id: 'ab'.repeat(16), worker: 0, original: me.did }) }],
+        identity: () => ({ secret: me.secret, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: me.genesis, rotations: [], bindings: [], attestations: identity.attestations, issuers: identity.issuers } }),
+        contacts: () => ({ contacts: [{ did: asker.did, chain: [asker.did], name: 'owner' }] }),
+        send: async () => { seen.sent++; }, handOver: async () => { seen.handed++; return { to: asker.did }; } };
+      return { seen, run: () => H.answer({ carrier, identity, worker: 0 }) };
+    };
+    const cases = [
+      ['a junk signature', { attestations: [{ body: opAtt(mal, 2, 1).body, sig: 'AAAA' }], issuers: [mal.genesis] }],
+      ['signed by the asker, its genesis not carried', { attestations: [opAtt(mal, t + 86400)], issuers: [] }],
+    ];
+    for (const [what, identity] of cases) {
+      const f = fake(mal, identity), r = await f.run();
+      ok(r.handed === null && r.refused[0]?.check === 'handover_from' && f.seen.handed === 0 && f.seen.sent === 0, `answer: a planted operator attestation (${what}): the asker is not the operator, nothing handed over (${JSON.stringify(r.refused)})`);
+    }
+    const g = fake(mal, { attestations: [opAtt(mal, t + 86400)], issuers: [mal.genesis] }), gr = await g.run();
+    ok(gr.handed?.to === mal.did && g.seen.handed === 1, 'answer: a genuine operator attestation, unexpired: its issuer is the operator, handed over');
+    const l = fake(mal, { attestations: [opAtt(mal, t - 10, t - 1000), { body: opAtt(ident('answer other'), t - 5, t - 900).body, sig: 'AAAA' }], issuers: [mal.genesis] }), lr = await l.run();
+    ok(lr.handed?.to === mal.did, 'answer: the last genuine one ended (a lapsed worker): still its operator; a later planted one does not hide it');
+  }
   // Kept: the file, 0600; an ask runs out after 7 days.
   const d = mkdtempSync(join(tmpdir(), 'sigelo-handover-unit-')), kf = H.keptPath(join(d, 'me.local.json'));
   try {
@@ -274,6 +301,21 @@ try {
   const tk = H.take({ carrier: co, file: kf, K, geneses: chainOf });
   ok(ka.handed === null && ka.refused[0]?.check === 'key_agent' && vc.handedOver() === null && tk.refused.some((x) => x.check === 'key_agent') && H.stateOf(kf, 0, NOW()).entry?.id === ak.id && H.stateOf(kf, 0, NOW()).state === 'none',
     `the key holder refuses the snapshot: refused key_agent, told to the operator, nothing marked (${JSON.stringify([ka.refused, tk.refused])})`);
+
+  // The worker's carrier (#handoverPeer): a contact named operator only by a planted attestation (a junk signature) in
+  // the worker's bundle: its handover messages are dropped, counted, never taken.
+  {
+    const vi = await vps.carrier.invite({ name: 'mallory' });
+    await vps.carrier.start();
+    const vm = await mallory.carrier.accept(vi.code, { name: 'vps', wait: 20 });
+    await vps.carrier.stop();
+    const pb = { v: 'sigelo/0', typ: 'attestation', iss: mallory.did, sub: w0.original, iat: 1, exp: NOW() + 86400, ctx: 'sigelo-relay/operator', admission: 'invite', admission_by: mallory.did, claims: { relay: HOST } };
+    vps.s.attestations.push({ body: pb, sig: 'AAAA' });
+    for (let k = 0; k < 3; k++) await mallory.carrier.send(w0.original, H.askMessage({ id: String(k + 3).repeat(32), worker: 0, original: w0.original }), { label: H.HANDOVER_LABEL, internal: HANDOVER_SEND });
+    const ibV = await vps.carrier.inbox({ wait: 5 }), tv = vps.carrier.takeHandovers();
+    vps.s.attestations.pop();
+    ok(vm.status === 'connected' && !tv.some((x) => x.from === mallory.did) && ibV.dropped?.handover_from === 3, `a planted operator attestation in the worker's bundle: the contact it names is no operator, its asks dropped (${JSON.stringify(ibV.dropped)})`);
+  }
 
   // Retire, live: the operator asks; the worker hands over and stops.
   const a = await H.ask({ carrier: co, file: kf, i: 0, n: 0, original: w0.original, to: w0.original });

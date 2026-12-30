@@ -35,7 +35,7 @@ import { enrolPath, operatorAttestation, workerIdentity } from './vendor/contact
 import { handoverMessage, itemOf, mirrorMessages, readFetch, readHandover, readMirror, readSend, sentMessage } from './vendor/contact/mirror.mjs';
 import { itemRecord } from './vendor/contact/standby.mjs';
 import * as SY from './vendor/contact/sync.mjs';
-import { VAULT_NEEDS_PRO, VAULT_SAYS, VAULT_SWITCH, pausedUntil, readVault, readerIdentity, refreshDue, refreshVault, vaultPro } from './vendor/contact/vault.mjs';
+import { VAULT_NEEDS_PRO, VAULT_SAYS, VAULT_SWITCH, pausedUntil, probeVault, readVault, readerIdentity, refreshDue, refreshVault, vaultPro } from './vendor/contact/vault.mjs';
 
 const BASE = 'app/me.local';
 export const LIST = `${BASE}.devices.json`, RECORDS = `${BASE}.records.json`, VAULT = `${BASE}.vault.json`, ROUND = `${BASE}.seat-round.json`, READER = `${BASE}.vault-reader.json`;
@@ -134,7 +134,8 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
   function projection(l, st) {
     const c = car(), groupsNow = [];
     for (const g of groups) { try { groupsNow.push(...g.mod.list({ carrier: c, file: g.file }).map((x) => ({ ...x, v: g.v }))); } catch {} }
-    const k = rosterNow(), proj = SY.project({ contacts: c.contacts().contacts, data: page().data, roster: k?.workers ?? {}, j: k?.keeper ?? null, groups: groupsNow, skip: l?.devices.map((d) => d.did) ?? [], self: operator() });
+    const k = rosterNow(), proj = SY.project({ contacts: c.contacts().contacts, data: page().data, roster: k?.workers ?? {}, j: k?.keeper ?? null, groups: groupsNow, skip: l?.devices.map((d) => d.did) ?? [], self: operator(),
+      pictures: page().pictures?.() ?? {} });
     // The roster not opened since the start: the agent records stand as they are (never deleted for want of it).
     if (!k) for (const [key, r] of Object.entries(st.records)) if (key.startsWith('agent/') && r.del !== true && r.val) proj.set(key, r.val);
     return proj;
@@ -195,7 +196,7 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
         msgs: fwd ? fwd.messages.map((x) => SY.forwardFor(st, x, d.did)) : acks.has(d.did) ? [SY.ackFor(st, d.did)] : [],
         // The topics' records only to a device that said it knows topics (sync.mjs topicsOnly).
         state: full ? SY.stateBody(st, 0, d.did) : asks.has(d.did) ? SY.stateBody(st, asks.get(d.did), d.did) : null,
-      }));
+      })).map((x) => ({ ...x, pics: x.state ? SY.pictureSyncs(st, x.state.since, x.d.did) : [] }));
     });
     let sent = 0, states = 0;
     const history = plan.some((x) => x.state?.since === 0 && !full) ? joined() : [];
@@ -203,6 +204,8 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
       try {
         for (const m of x.msgs) { await toDevice(x.d.did, m); sent++; }
         if (x.state) { await sendState(x.d.did, x.state); states++; }
+        // The pictures since (never in a state): to a device that said pictures: 1, after it.
+        for (const m of x.pics) { await toDevice(x.d.did, m); sent++; }
         if (x.state?.since === 0 && !full && history.length && x.d.mirror !== false) for (const m of mirrorMessages(history, 0)) await toDevice(x.d.did, m);
       } catch (e) { said(`records to ${x.d.name}: not sent (${e.message}); it asks again after the gap`); }
     }
@@ -391,11 +394,21 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
     return withRecords((st) => {
       SY.prune(st, t);
       SY.fold(st, projection(l, st), { by: here()?.did ?? operator(), now: t, order: l.devices.map((d) => d.did) });
-      return Object.values(st.records).map((r) => SY.wire(r));
+      // No picture in the copy: it stays small (a restore from it shows initials until the pictures come again).
+      return Object.values(st.records).filter((r) => !SY.picsOnly(r.k)).map((r) => SY.wire(r));
     });
   }
   let vaulting = null;
   async function vaultRound(force = false) {
+    // The seat moved here (an epoch after the first, not yet seen by the copy here): the copies at the relay read, none
+    // taken; one there turns the switch on (unless turned off here) and sets the counter past it (vault.mjs probeVault), once per epoch.
+    const e0 = list()?.seat?.epoch;
+    if (holds() && keys && e0 > 1 && vaultLocal().epoch !== e0) {
+      try {
+        const top = await asReader((reader, relay) => probeVault(reader, { relay, topic: keys.topic, R: keys.R }));
+        setVault((x) => { x.epoch = e0; if (top > 0) { x.on ??= true; x.seq = Math.max(x.seq ?? 0, top); delete x.at; delete x.hash; } });
+      } catch { /* not read (offline, the relay): again at the next round */ }
+    }
     const st = vaultLocal(), t = nowS();
     if (!st.on || st.pending || !holds()) return null;
     // Not on a Pro licence (the relay's word at the last login): no refresh, so the copy written before stays.
@@ -418,7 +431,7 @@ export function makeSeat({ platform, identity, page, here, roster = () => null, 
           try { for (const part of parts) await sendPart(d.did, part, readVaultHeader(part)); keep++; } catch (e) { said(`the copy to ${d.name}: not sent (${e.message})`); }
         }
         const size = parts.reduce((a, x) => a + x.length, 0);
-        setVault((x) => { Object.assign(x, { seq, at: t, hash, size, parts: parts.length }); delete x.error; delete x.tried; });
+        setVault((x) => { Object.assign(x, { seq, at: t, hash, size, parts: parts.length }, l.seat && { epoch: l.seat.epoch }); delete x.error; delete x.tried; });
         said(`the sealed copy at the relay refreshed (copy ${seq}, ${size} bytes)`);
         return { seq, size, parts: parts.length, dropped, keep };
       } catch (e) {

@@ -72,6 +72,7 @@ jobs:
       - name: the page's tests (the web app; the Android page side over a fake shell)
         run: |
           node apps/web/test-web.mjs
+          node apps/web/test-group-files.mjs
           node apps/web/test-shell.mjs
       - name: the page into the APK's assets, and the project checked
         run: |

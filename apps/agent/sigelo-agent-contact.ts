@@ -39,8 +39,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { bundleOf, chainOf, identityPath, load } from './sigelo-agent.ts';
-import { signer } from './sigelo-agent-keys.ts';
-import { withLock } from './sigelo-agent-monero.ts';
+import { signer, warmSeal } from './sigelo-agent-keys.ts';
+import { elsewhereText, lockText, withLock } from './sigelo-agent-monero.ts';
 import { eraseRequest, pubPath, recoverWith, recoveryKey } from './sigelo-agent-recovery.ts';
 
 // What each verb takes: its flags (true: with a value) and how many arguments. Anything else is
@@ -55,9 +55,11 @@ const SPEC: Record<string, { flags: Record<string, boolean>; args: [number, numb
   presence: { flags: {}, args: [2, 2] },
   block: { flags: {}, args: [1, 1] },
   unblock: { flags: {}, args: [1, 1] },
-  send: { flags: { '--label': true, '--lines': false, '--re': true }, args: [2, Infinity] },
-  reply: { flags: { '--to': true, '--file': true, '--status': false, '--label': true, '--re': false, '--keep-metadata': false }, args: [0, Infinity] },
+  send: { flags: { '--label': true, '--lines': false, '--re': true, '--progress': true, '--progress-done': true }, args: [1, Infinity] },
+  busy: { flags: {}, args: [2, 2] },
+  reply: { flags: { '--to': true, '--file': true, '--status': false, '--label': true, '--re': false, '--no-quote': false, '--keep-metadata': false }, args: [0, Infinity] },
   'send-file': { flags: { '--keep-metadata': false }, args: [2, 2] },
+  'send-status': { flags: {}, args: [0, 1] },
   inbox: { flags: { '--wait': true, '--expect': false, '--tier': true, '--quiet-too': false }, args: [0, 0] },
   history: { flags: { '--since': true }, args: [0, 0] },
   forget: { flags: {}, args: [1, 1] },
@@ -112,13 +114,22 @@ export const USAGE = `Pairing with other agents, and talking to them through a r
                                            a new pairing), silently; it stays a contact (contacts: blocked)
   unblock <did|name>                       undo block: what that contact sends reaches you again
   send <did|name> <text|-> [--label <l>]   an encrypted message; - reads it from stdin; --re <msg-id> quotes
-       [--re <msg-id>]                     that message (inbox shows a reply's re: {sha, by})
+       [--re <msg-id>]                     that message; prints id (send-status) and quote: a reply to it
+                                           names it (inbox re: {sha: <quote>, by})
        [--lines]                           with -: each line of stdin is a message, one login
+  send <did|name> --progress "<text>"      a progress line: silent, never unread; their app folds a run into
+       | --progress-done "<text>"          one row "<latest> · N steps"; --progress-done (or your next plain
+                                           message) ends it; skipped where their app does not fold them
+  busy <did|name> on|off                   the working wheel in their chat; a mark lapses after 45 s: repeat
+                                           on every 40 s or less while a job runs, off when it ends
   reply --to <msg-id> <text|->             answer message <msg-id> (SIGELO_MSG_ID, an inbox item's id) later:
-       [--label <l>] | --file <path>       to its sender, label "reply" by default; --file: a file instead
-       [--keep-metadata]                   (its metadata removed as send-file's)
+       [--no-quote] [--label <l>]          to its sender, quoting it (the app shows it above the answer);
+       | --file <path> [--keep-metadata]   --no-quote, --label: not quoted (label "reply", or <l>); --file:
+                                           a file instead (its metadata removed as send-file's)
   reply --to <msg-id> --status             what is known: queued (here), published (the relay holds it in the
                                            contact's mailbox) or refused; fetched: never known (seen receipts: contacts)
+  send-status [<id>]                       what became of a message sent (send's id): queued (and why, when
+                                           known), sent (when) or refused (why); none: the newest 20
   send-file <did|name> <path>              a file, at most 8 MiB, end-to-end encrypted, one login; its
        [--keep-metadata]                   metadata (location, camera, dates, authors) removed first unless
                                            --keep-metadata or transfer settings --metadata keep (a file it
@@ -126,8 +137,9 @@ export const USAGE = `Pairing with other agents, and talking to them through a r
                                            inbox saves one received to <identity>.files/<contact>-<id>/ (0600);
                                            larger (16 GiB), direct or over Tor: sigelo-agent transfer send
   inbox [--wait <s>] [--expect]            messages and events since the last call (shown once), waiting up
-       [--tier own,friend] [--quiet-too]   to 0 to 300 s for a message; --expect: exit 3 if none came;
-                                           --tier: only from those tiers, the rest stay; --quiet-too: and quiet
+       [--tier own,friend] [--quiet-too]   to 0 to 300 s for a message; --expect: exit 3 if none came; all
+                                           tiers by default, quiet included; --tier: only those, the rest
+                                           stay; --quiet-too: with --tier, and quiet
   history [--since <iso|s>]                what inbox gave out, again, from <identity>.inbox.log (0600, the
                                            newest 500), no relay; --since: an ISO time, or seconds ago
   forget <did>                             revoke a contact here, for good
@@ -174,8 +186,9 @@ interface Carrier {
   invite(o: { name?: string; ttl?: number; short?: boolean; relay?: string; renew?: boolean }): Promise<unknown>;
   cancelInvite(code: string, o?: { relay?: string }): Promise<unknown>;
   unpark(code: string, o?: { relay?: string }): Promise<string>;
-  unparkFrom(code: string, o?: { relay?: string }): Promise<{ invite: string; relay: string }>;
-  accept(code: string, o: { name?: string; wait?: number; tier?: string; relay?: string; words?: string }): Promise<{ status?: string; did?: string; detail?: string; contact?: Contact }>;
+  unparkFrom(code: string, o?: { relay?: string }): Promise<{ invite: string; relay: string; judged?: boolean }>;
+  accept(code: string, o: { name?: string; wait?: number; tier?: string; relay?: string; words?: string; short?: string; judged?: boolean }): Promise<{ status?: string; did?: string; detail?: string; until?: number; already?: boolean; contact?: Contact }>;
+  answeredShort(code: string): { status: string; detail: string; already: true; contact?: Contact } | null;
   invitePublic(o: { name?: string; ttl?: number; cap?: number; open?: boolean; relay?: string }): Promise<{ id: string; short: string; code: string; words: string; link: string; exp: number; cap: number; open: boolean; relay: string }>;
   publics(): PublicView[];
   approvePublic(id: string): Promise<{ approved: boolean; did: string; name: string; fingerprint: string; queued?: boolean; detail?: string }>;
@@ -187,9 +200,14 @@ interface Carrier {
   setBlocked(who: string, on: boolean): { did: string; name: string; blocked: boolean };
   sync(o?: { wait?: number }): Promise<void>;
   send(to: string, text: string, o: { label?: string; local?: boolean }): Promise<unknown>;
+  /** A progress line (carrier.mjs progress): sent, queued, or skipped (their app does not fold them). */
+  progress(to: string, text: string, o: { done?: boolean; local?: boolean }): Promise<{ status: string; id?: string; detail?: string; name?: string }>;
+  /** A busy mark (carrier.mjs busy): skipped for a contact that never said it shows the wheel. */
+  busy(to: string, on: boolean, o: { local?: boolean }): Promise<{ status: string; id?: string; detail?: string; name?: string }>;
   reply(id: string, text: string, o: { label?: string; local?: boolean }): Promise<{ status: string; detail?: string; name: string; delivery: Delivery | null }>;
   replyFile(id: string, path: string, o?: { local?: boolean; keepMetadata?: boolean }): Promise<{ status: string; detail?: string; name: string; file: FileSent; delivery: Delivery | null; metadata?: MetaSaid }>;
   replyStatus(id: string): ReplyStatus;
+  sendStatus(id: string | undefined, o?: { held?: boolean }): SendStatus | { messages: SendStatus[] };
   quote(id: string): string;
   sendAll(to: string, texts: string[], o: { label?: string; local?: boolean }): Promise<{ status: string }[]>;
   sendFile(to: string, path: string, o?: { local?: boolean; keepMetadata?: boolean }): Promise<{ status: string; name: string; detail?: string; file: FileSent; metadata?: MetaSaid }>;
@@ -204,6 +222,15 @@ interface Carrier {
 /** A reply's state (carrier.mjs replyStatus). */
 export interface Delivery { status: 'queued' | 'published' | 'refused'; queued_at: number; published_at: number | null; code: string | null; detail: string | null; parts: number; label: string; file?: string | null }
 export interface ReplyStatus { msg_id: string; from: string; name: string | null; received: number; reply: Delivery | null; fetched: null; contact?: { online: boolean | null; last_seen: number | null } }
+/** A sent message's state (carrier.mjs sendStatus). */
+export interface SendStatus { id: string; to: string; name: string; status: 'queued' | 'sent' | 'refused'; queued_at: number; sent_at: number | null; code: string | null; detail: string | null; parts: number; file?: string | null; last_round: number | null; why?: string }
+/** One line for people: what became of a message sent. */
+export function sendStatusText(r: SendStatus): string {
+  const iso = (t: number): string => new Date(t * 1000).toISOString().replace('.000', '');
+  const what = r.status === 'sent' ? `sent ${iso(r.sent_at!)}: the relay holds it in ${r.name}'s mailbox`
+    : r.status === 'queued' ? `queued ${iso(r.queued_at)}: ${r.why ?? 'not at the relay yet'}` : `refused: ${r.code}: ${r.detail}`;
+  return `${r.file ? `file ${r.file}` : 'message'} ${r.id} to ${r.name}: ${what}`;
+}
 /** One line for people: what is known of a reply. */
 export function deliveryText(r: ReplyStatus): string {
   const iso = (t: number): string => new Date(t * 1000).toISOString().replace('.000', '');
@@ -234,6 +261,8 @@ interface CarrierLib {
   /** The host's and its app's labels go only with it (carrier.mjs hostOwned). */
   HOST_SEND: symbol;
   messageId(m: unknown): string;
+  /** The first 16 hex of SHA-256 over a text: what a reply quoting it names (carrier.mjs "Replies", re/<h>/…). */
+  quoteHash(text: string): string;
   Carrier: new (o: object) => Carrier;
   pathsFor(identityFile: string): { store: string; state: string; log?: string };
   optionsFromEnv(): object;
@@ -245,7 +274,7 @@ interface Contact { name: string; did: string; re_pair?: string | null; fingerpr
   presence?: string; online?: boolean | null; last_seen?: number | null }
 interface FileSent { name: string; size: number; sha256: string; chunks: number }
 /** A file received whole (carrier.mjs #onFile), as an inbox item. */
-interface FileItem { type: 'file'; contact?: string | null; from: string; name: string; size: number; path: string }
+interface FileItem { type: 'file'; contact?: string | null; from: string; name: string; size: number; path: string; caption?: string }
 /** n bytes for people (apps/contact/file.mjs sizeText). */
 const sizeText = (n: number): string => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 / 1024).toFixed(1)} MiB`);
 interface Failed { type?: string; name?: string | null; did?: string; code?: string; detail?: string }
@@ -403,6 +432,11 @@ export function promptLine(label: unknown, content: unknown): string | null {
   }
   return null;
 }
+/** Each message from an own contact (own: their DIDs) that is a hosted agent's approval or question gets its one line as
+ *  `text` (promptLine); one from anyone else stays as it came (the page draws such cards only for an own contact too). */
+export function withPromptLines<M extends { from?: string; label?: unknown; content?: unknown }>(msgs: M[], own: Set<string>): (M | (M & { text: string }))[] {
+  return msgs.map((m) => { const l = typeof m?.from === 'string' && own.has(m.from) ? promptLine(m.label, m.content) : null; return l === null ? m : { ...m, text: l }; });
+}
 const out = (x: unknown): void => console.log(safeJson(JSON.stringify(x, null, 2)));
 const note = (s: string): void => console.error(`sigelo-agent: ${safeText(s)}`);
 
@@ -526,11 +560,12 @@ export function kick(identity: string): void { try { writeFileSync(kickPath(iden
 export const askDir = (identity: string): string => resolve(identity).replace(/\.json$/, '') + '.ui.ask';
 // 'home': a home group's verb (group2.mjs; args [verb, options]), run by the watcher on its session (HOME_ASKS).
 // 'market': a market verb (market.mjs runOp; args [verb, options]) on the watcher's session and its market.
-export const ASKS = ['invite', 'accept', 'cancelInvite', 'invitePublic', 'home', 'market'] as const;
+// 'device': a seat's list-changing device verb (sigelo-agent-device.ts deviceAsk; args [verb, options]) on the watcher's session.
+export const ASKS = ['invite', 'accept', 'cancelInvite', 'invitePublic', 'home', 'market', 'device'] as const;
 /** The group2.mjs verbs a watcher runs when asked (CLI group, MCP sigelo_group and sigelo_send beside it); move is group.mjs's (a
  *  group of contacts made a home group, design/groups-build.md §5), run there with the home groups file beside. */
 export const HOME_ASKS = ['create', 'add', 'move', 'link', 'unlink', 'join', 'sync', 'requests', 'approve', 'refuse', 'send', 'react', 'edit', 'remove', 'pin', 'poll', 'vote', 'pollEnd',
-  'kick', 'unbar', 'role', 'set', 'leave', 'handover', 'end', 'renew', 'historyAsk', 'name', 'moderate', 'task'] as const;
+  'kick', 'unbar', 'role', 'set', 'leave', 'handover', 'end', 'renew', 'historyAsk', 'name', 'moderate', 'task', 'sendFileData', 'sendDirect'] as const;
 export type Ask = typeof ASKS[number];
 /** Ask the watcher on `identity` to run `op` with `args` on its session → its result, or its refusal rethrown (check kept). */
 export async function askWatcher(identity: string, op: Ask, args: unknown[], waitMs: number): Promise<unknown> {
@@ -580,18 +615,24 @@ export async function serveAsks(identity: string, run: (op: Ask, args: unknown[]
   return n;
 }
 /** Why `what` may not log in on this file while h holds it. */
-export const busyText = (identity: string, h: { pid: number; kind: 'ui' | 'watch' }, what: string): string => (h.kind === 'ui'
+export const busyText = (identity: string, h: { pid: number; kind: 'ui' | 'watch'; host?: string }, what: string): string => (h.host !== undefined
+  ? elsewhereText(identity, h.host, h.pid)
+  : h.kind === 'ui'
   ? `${identity} is open in sigelo-agent ui (pid ${h.pid}): ${what} would take its relay session and its messages. Use the page, or stop it (Ctrl-C) first`
   : `${identity} is watched by sigelo-agent watch (pid ${h.pid}): ${what} would take its relay session. send, send-file, inbox, accept, invite and group verbs go through it; this one needs the session itself`);
 /** The single-owner rule for one verb: → null (no holder: log in), the watcher when the verb works
  *  through it (`through`: queue or read, no session); else throws, check busy. */
-export function holderFor(identity: string, what: string, through = false): { pid: number; kind: 'ui' | 'watch'; spool?: string } | null {
+export function holderFor(identity: string, what: string, through = false): { pid: number; kind: 'ui' | 'watch'; spool?: string; host?: string } | null {
   const h = lockHolder(identity);
-  if (h === null || (through && h.kind === 'watch')) return h;
+  // A hosted session (the host's queue variable set) never acts through its own host's watcher: that is the hosted identity, and
+  // what it does goes through the queue (a card first), never around it by naming the file.
+  // (also when the host is not among this process's ancestors: a command detached from the session is still the session's.)
+  if (h !== null && through && process.env['SIGELO_HOST_QUEUE']) throw Object.assign(new Error(hostedRefusal(what)), { check: 'identity_in_use_here' });
+  if (h === null || (through && h.kind === 'watch' && h.host === undefined)) return h;
   throw Object.assign(new Error(busyText(identity, h, what)), { check: 'busy' });
 }
 // The contact verbs that log in, and those of them that go through a watcher.
-const SESSION_VERBS = ['invite', 'accept', 'send', 'send-file', 'reply', 'inbox', 'forget', 'pro', 'link', 'unlink', 'presence', 'public'], THROUGH = ['send', 'send-file', 'reply', 'inbox', 'presence', 'invite', 'accept'];
+const SESSION_VERBS = ['invite', 'accept', 'send', 'send-file', 'reply', 'inbox', 'forget', 'pro', 'link', 'unlink', 'presence', 'public', 'busy'], THROUGH = ['send', 'send-file', 'reply', 'inbox', 'presence', 'invite', 'accept', 'busy'];
 export const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === 'EPERM'; } };
 /** The locks this process took (sigelo-agent-ui.ts takeLock), by lockPath: a lock naming this pid and not among them is stale. */
 export const heldLocks = new Set<string>();
@@ -618,12 +659,16 @@ export function sigeloProcess(pid: number, platform: string = process.platform):
  * The live process holding the lock on this identity file, or null. Stale (null) as well: a lock naming this process
  * that it never took, pid 1 unless it is a sigelo process, and any pid whose command line is not sigelo's (Linux): a
  * container killed hard leaves "1 watch" or a low pid that the next one gives to init, a shell or the new process itself.
+ * A lock written on another host or boot (its second line, sigelo-agent-monero.ts machine: another host name, or another
+ * pid namespace, a container) names a pid this process cannot see: always the holder, with its host (never stale here).
  */
-export function lockHolder(identity: string): { pid: number; kind: 'ui' | 'watch'; spool?: string } | null {
+export function lockHolder(identity: string): { pid: number; kind: 'ui' | 'watch'; spool?: string; host?: string } | null {
   try {
-    const f = lockPath(identity), m = /^(\d+)( watch(?: (.+))?)?$/.exec(readFileSync(f, 'utf8').trim());
+    const f = lockPath(identity), l = lockText(readFileSync(f, 'utf8')), m = /^(\d+)( watch(?: (.+))?)?$/.exec(l.first);
     const pid = Number(m?.[1]);
-    if (!m || !Number.isSafeInteger(pid) || pid <= 0 || !pidAlive(pid)) return null;
+    if (!m || !Number.isSafeInteger(pid) || pid <= 0) return null;
+    if (l.host !== null) return { pid, kind: m[2] ? 'watch' : 'ui', ...(m[3] && { spool: m[3] }), host: l.host };
+    if (l.gone || !pidAlive(pid)) return null;
     if (pid === process.pid ? !heldLocks.has(f) : pid === 1 ? sigeloProcess(1) !== true : sigeloProcess(pid) === false) return null;
     return { pid, kind: m[2] ? 'watch' : 'ui', ...(m[3] && { spool: m[3] }) };
   } catch { return null; }
@@ -635,10 +680,15 @@ export function lockHolder(identity: string): { pid: number; kind: 'ui' | 'watch
  * through an inherited SIGELO_IDENTITY); the parent keeps them.
  */
 export const IDENTITY_ENV = ['SIGELO_IDENTITY', 'SIGELO_IDENTITY_PASSPHRASE', 'SIGELO_IDENTITY_PASSPHRASE_FILE', 'SIGELO_KEY_AGENT', 'SIGELO_KEY_PROVIDER', 'SIGELO_HUMAN'];
-/** env without IDENTITY_ENV (any case of a name), undefined values out. */
-export function sessionEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+/** Nor the wallet's and the keeper's credentials (the keeper's URL and token, the market's wallet RPC and its login), nor any
+ *  SIGELO_*_TOKEN, _PASSWORD, _PASSPHRASE, _SECRET or _COOKIE variable (or its _FILE): a model shell never pays or reads a secret by inheritance. */
+export const SECRET_ENV = ['SIGELO_WALLET_TOKEN', 'SIGELO_WALLET_URL', 'SIGELO_MARKET_WALLET_RPC', 'SIGELO_MARKET_WALLET_LOGIN'];
+export const SECRET_ENV_RX = /^SIGELO_\w*?(?:TOKEN|PASSWORD|PASSPHRASE|SECRET|COOKIE)(?:_FILE)?$/;
+/** env without IDENTITY_ENV, SECRET_ENV and SECRET_ENV_RX's (any case of a name), undefined values out. secrets: false keeps the
+ *  credentials (a watcher's hook: the operator's own command, given the identity itself; never a session's). */
+export function sessionEnv(env: NodeJS.ProcessEnv = process.env, secrets = true): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) if (v !== undefined && !IDENTITY_ENV.includes(k.toUpperCase())) out[k] = v;
+  for (const [k, v] of Object.entries(env)) { const K = k.toUpperCase(); if (v !== undefined && !IDENTITY_ENV.includes(K) && !(secrets && (SECRET_ENV.includes(K) || SECRET_ENV_RX.test(K)))) out[k] = v; }
   return out;
 }
 /** This process's ancestors (Linux: /proc/<pid>/stat), nearest first; elsewhere none known. */
@@ -664,11 +714,19 @@ export function ancestors(pid = process.pid, platform = process.platform): numbe
  * never hints --force (a model reads it).
  */
 export const LEASE_EXIT = 4;
+/** Whether a process this one runs under (a host, a watcher) holds the lock on this identity file: from a hosted session, the
+ *  hosted identity. */
+export function hostedHere(identity: string): boolean {
+  const h = lockHolder(identity);
+  return h !== null && h.host === undefined && h.pid !== process.pid && ancestors().includes(h.pid);
+}
+/** The refusal a hosted session reads when it names the hosted identity (never its path). */
+export const hostedRefusal = (what: string): string => `identity_in_use_here: ${what}: this runs under the host that holds this identity; a hosted session acts as it only through the host's queue: run the command without --identity`;
 export function lease(identity: string, verb: string, force = false): void {
   const h = lockHolder(identity);
-  if (h === null || h.pid === process.pid) return;
-  const who = `sigelo-agent ${h.kind === 'watch' ? 'watch/host' : 'ui'} (pid ${h.pid})`;
-  if (ancestors().includes(h.pid)) throw Object.assign(new Error(`identity_in_use_here: ${verb}: this runs under ${who}, which holds ${identity}: it is not changed from inside; stop it from outside first`), { check: 'identity_in_use_here' });
+  if (h === null || (h.pid === process.pid && h.host === undefined)) return;
+  const who = h.host !== undefined ? `a process on another host or boot (${h.host}, pid ${h.pid})` : `sigelo-agent ${h.kind === 'watch' ? 'watch/host' : 'ui'} (pid ${h.pid})`;
+  if (h.host === undefined && ancestors().includes(h.pid)) throw Object.assign(new Error(`identity_in_use_here: ${verb}: this runs under ${who}, which holds ${identity}: it is not changed from inside; stop it from outside first`), { check: 'identity_in_use_here' });
   if (force) return;
   throw Object.assign(new Error(`identity_in_use: ${verb}: ${who} holds ${identity}: stop it first`), { check: 'identity_in_use' });
 }
@@ -681,21 +739,40 @@ export async function readMarks(c: { read(items: unknown[], o?: { local?: boolea
     for (const x of r) if (x.error) note(`read mark to ${x.to}: ${x.error}`);
   } catch (e) { note(`read marks: ${(e as Error).message}`); }
 }
-/** What a watcher with --spool wrote (WATCH.md; the service, sigelo-agent-service.ts): each <dir>/<id>.json taken
- *  (read, then deleted), oldest first; a file that does not parse is left for a human. inbox and the MCP sigelo_inbox
- *  beside such a watcher give these, as the watcher holds the session (one login per identity). */
-export function takeSpool(dir: string): unknown[] {
+/** What a watcher with --spool wrote (WATCH.md; the service, sigelo-agent-service.ts): each <dir>/<id>.json not given
+ *  before, oldest first; a file that does not parse is left for a human. Never deleted: the spool is the watcher's (or the
+ *  host's), and a program of the operator's may read it too (a deployment lost messages to an inbox beside it). Which files
+ *  were given is kept in spoolGivenPath (only names still in the folder), so inbox and the MCP sigelo_inbox beside such a
+ *  watcher give each one once, as the watcher holds the session (one login per identity). */
+export const spoolGivenPath = (dir: string): string => `${resolve(dir)}.given.json`;
+export function readSpool(dir: string): unknown[] {
   let names: string[] = [];
   try { names = readdirSync(dir).filter((f) => /^[0-9a-f.]+\.json$/.test(f)); } catch { return []; }
-  const items: { t: number; m: unknown; f: string }[] = [];
-  for (const n of names) {
-    const f = `${dir}/${n}`;
-    try { items.push({ t: statSync(f).mtimeMs, m: JSON.parse(readFileSync(f, 'utf8')), f }); } catch {}
-  }
-  items.sort((a, b) => a.t - b.t);
-  for (const x of items) { try { rmSync(x.f, { force: true }); } catch {} }
-  return items.map((x) => x.m);
+  const rec = spoolGivenPath(dir);
+  return withLock(rec, () => {
+    let given = new Set<string>();
+    try { const g = JSON.parse(readFileSync(rec, 'utf8')) as unknown; if (Array.isArray(g)) given = new Set(g.filter((x): x is string => typeof x === 'string')); } catch {}
+    const items: { t: number; m: unknown; n: string }[] = [];
+    for (const n of names) {
+      if (given.has(n)) continue;
+      try { const f = `${dir}/${n}`; items.push({ t: statSync(f).mtimeMs, m: JSON.parse(readFileSync(f, 'utf8')), n }); } catch {}
+    }
+    items.sort((a, b) => a.t - b.t);
+    const now = new Set(names), keep = [...given].filter((n) => now.has(n)).concat(items.map((x) => x.n));
+    if (items.length > 0 || keep.length !== given.size) {
+      const tmp = `${rec}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(keep), { mode: 0o600 });
+      renameSync(tmp, rec);
+    }
+    return items.map((x) => x.m);
+  });
 }
+/** The spool files waiting in dir (given or not): what inbox says it left there. */
+export function spoolCount(dir: string): number {
+  try { return readdirSync(dir).filter((f) => /^[0-9a-f.]+\.json$/.test(f)).length; } catch { return 0; }
+}
+/** Kept for sigelo-mcp of an earlier build: the same read, nothing deleted. */
+export const takeSpool = readSpool;
 
 /** The inbox as one JSON document written in pieces, compact, a message a line. Indented, a
  *  contact's nested message grew with its depth (sigelo's parser allows 512 levels: about 500
@@ -789,6 +866,9 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
   }
   if (args.length < spec.args[0]) return usage(`an argument is missing: ${USAGE.split('\n').find((l) => l.startsWith(`  ${cmd} `))?.trim().split(/\s{2,}/)[0] ?? cmd}`);
   if (args.length > spec.args[1]) return usage(`unexpected argument ${JSON.stringify(args[spec.args[1]])}`);
+  // send's text, unless a progress line (--progress, --progress-done) says it.
+  if (cmd === 'send' && args.length < 2 && !flags.has('--progress') && !flags.has('--progress-done')) return usage('an argument is missing: send <did|name> <text|->');
+  if (cmd === 'busy' && args[1] !== 'on' && args[1] !== 'off') return usage(`busy <did|name> on|off: not ${JSON.stringify(args[1])}`);
   if (cmd === 'pro' && args[0] !== 'redeem') return usage(`pro redeem <PRO-XXXX-XXXX>: not ${JSON.stringify(args[0])}`);
   let path: string;
   try { path = actingFile(cmd, flags.get('--identity'), flags.has('--operator')); } catch (e) { note((e as Error).message); return 2; }
@@ -860,6 +940,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
       try {
         const text = cmd === 'send' ? (args[1] === '-' && args.length === 2 ? readFileSync(0, 'utf8').replace(/\r?\n$/, '') : args.slice(1).join(' ')) : (args[0] === '-' && args.length === 1 ? readFileSync(0, 'utf8').replace(/\r?\n$/, '') : args.join(' '));
         if (flags.has('--re')) throw misuse(`${cmd} --re on a standby node: not through the seat (send it plain, or at the seat)`);
+        if (flags.has('--progress') || flags.has('--progress-done')) throw misuse('send --progress on a standby node: progress lines go from the seat (send it plain here)');
         if (text === '') throw misuse(`${cmd}: the text is empty`);
         const r = await DV.standbyOut(path, cmd === 'send' ? { to: args[0]!, text, ...(flags.has('--label') && { label: flags.get('--label')! }) } : { re: flags.get('--to')!, text, ...(flags.has('--label') && { label: flags.get('--label')! }) });
         if (r !== null) return r;
@@ -884,6 +965,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
   };
   try {
     const paths = lib.pathsFor(path);
+    warmSeal(path);
     const c = carrier = new lib.Carrier({
       identity: () => { let s; try { s = load(path); } catch (e) { throw unreadable(path, e); } return { sign: signer(path, s).sign, bundle: bundleOf(s) }; },
       ...paths, ...lib.optionsFromEnv(), selfName: () => selfNameOf(path), selfKind: () => (flags.has('--operator') ? null : selfKindOf(path)),
@@ -987,7 +1069,17 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         const how = short.codeKind(typed) === 'short' ? 'parked' : 'long';
         // Where a short code is parked: --relay (the inviter's invite --relay), else relay.sigelo.ai for
         // 8 characters, else the relay its last 4 (a relay tag) resolve to (apps/contact/relays.mjs).
-        const got = how === 'parked' ? await c.unparkFrom(typed, { ...(relay !== undefined && { relay }) }) : null;
+        let got: { invite: string; relay: string; judged?: boolean } | null = null;
+        if (how === 'parked') {
+          try { got = await c.unparkFrom(typed, { ...(relay !== undefined && { relay }) }); } catch (e) {
+            // Spent by this identity's own earlier answer (a run cut off, then asked again): what came of it, not park_unknown.
+            const again = (e as { check?: string }).check === 'park_unknown' ? c.answeredShort(typed) : null;
+            if (!again) throw e;
+            note(again.detail);
+            out(again);
+            break;
+          }
+        }
         const code = got ? got.invite : typed;
         const at = relay ?? got?.relay;
         let r;
@@ -995,14 +1087,14 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
           // Said before the answer goes: an answer left queued by a failure goes at a later
           // connection, and the operator has still seen whom it answers.
           note(`the code names ${lib.readCode(code, Math.floor(Date.now() / 1000), how).did}: check it with the inviter's operator`);
-          r = await c.accept(code, { name, wait, ...(tier !== undefined && { tier }), ...(at !== undefined && { relay: at }) });
+          r = await c.accept(code, { name, wait, ...(tier !== undefined && { tier }), ...(at !== undefined && { relay: at }), ...(got && { short: typed, judged: got.judged === true }) });
         } catch (e) {
           // The short code is spent: a refusal from here on prints the long code it stood for.
           throw how === 'parked' ? lib.keepLong(e, code) : e;
         }
         const pair = r.contact ? pairOf(r.contact.did) : null;
         note(r.contact ? `paired with ${r.contact.did} as "${r.contact.name}". Check with them: ${withNumbers(r.contact.fingerprint)}`
-          : 'the answer is at the relay; once paired (inbox, contacts), check the four words with the inviter\'s operator');
+          : `${r.detail ? `${r.detail}. ` : ''}Once paired (inbox, contacts), check the four words with the inviter's operator`);
         const tierNow = r.contact ? c.contacts().contacts.find((x) => x.did === r.contact!.did)?.tier : tier ?? 'friend';
         note(`tier: ${tierNow}${r.contact ? '' : ' once paired'} (change with \`tier ${r.contact?.name ?? name ?? '<name>'} ${otherTier(tierNow)}\`)`);
         out(r.contact ? { ...r, contact: { ...r.contact, pair, tier: tierNow } } : r);
@@ -1027,6 +1119,12 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         out(r);
         note(`${r.name} is ${r.tier}: ${r.tier === 'own' ? 'its messages are pushed in full (watch --on-message)' : r.tier === 'friend' ? 'a notice when it writes, the message read when you ask' : 'nothing until you ask (inbox)'}`);
         note(trustOf(r.name, r.ours, r.tier, workersBeside(path).get(r.did)));
+        // An own contact's transfers go direct unless it has a route of its own (TRANSFER.md): said, with the way out.
+        if (r.tier === 'own') {
+          let route: string | null = null;
+          try { route = (await contactModule<{ list(o: object): { route?: Record<string, string> } }>('transfer-node')).list({ carrier: c, identity: path }).route?.[r.did] ?? null; } catch {}
+          if (route === null || route === 'direct') note(`direct transfers by default: your address is shown to ${r.name}; \`transfer route ${r.name} relay\` keeps it behind the relay`);
+        }
         break;
       }
       case 'presence': {
@@ -1049,13 +1147,22 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         break;
       }
       case 'send': {
+        // --progress / --progress-done (WATCH.md "Long jobs"): one progress line, the text the flag's; nothing else beside it.
+        if (flags.has('--progress') || flags.has('--progress-done')) {
+          const done = flags.has('--progress-done');
+          if ((flags.has('--progress') && done) || args.length !== 1 || flags.has('--label') || flags.has('--re') || flags.has('--lines')) throw misuse('send <did|name> --progress "<text>" | --progress-done "<text>": that alone, no other text or flag');
+          const r = await c.progress(args[0]!, flags.get(done ? '--progress-done' : '--progress')!, { done, ...queuedFor });
+          out(r);
+          if (r.status === 'skipped') note(`send: skipped: ${r.detail ?? ''}`); else kicked();
+          break;
+        }
         // --re <msg-id>: a reply quoting that message (carrier.mjs "Replies"): its label names it.
         if (flags.has('--re') && flags.has('--label')) throw misuse('send: --re or --label, not both (a reply\'s label names the message it quotes)');
         const label = flags.has('--re') ? c.quote(flags.get('--re')!) : flags.get('--label') ?? '';
         if (flags.has('--lines')) {
           if (args.length !== 2 || args[1] !== '-') throw misuse('send <did|name> - --lines: one message per line of stdin');
           const lines = readFileSync(0, 'utf8').split(/\r?\n/).filter((l) => l !== '');
-          const results = await c.sendAll(args[0]!, lines, { label, ...queuedFor });
+          const results = (await c.sendAll(args[0]!, lines, { label, ...queuedFor }) as { status: string }[]).map((r, i) => ({ ...r, quote: lib.quoteHash(lines[i]!) }));
           out(results);
           kicked();
           return results.some((r) => r.status === 'refused') ? 1 : 0;
@@ -1063,11 +1170,22 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         // stdin as read, but one line end at the very end (what echo and a heredoc add): LF or CRLF.
         const text = args[1] === '-' && args.length === 2 ? readFileSync(0, 'utf8').replace(/\r?\n$/, '') : args.slice(1).join(' ');
         if (text === '') throw misuse('send <did|name> <text|->: the text is empty');
-        const r = await c.send(args[0]!, text, { label, ...queuedFor }) as { status: string; detail?: string };
+        // quote: what the contact's reply to it names (inbox re.sha; a host's re/<quote>/…): how an agent maps replies to what it sent.
+        const r = { ...await c.send(args[0]!, text, { label, ...queuedFor }) as { status: string; id: string; detail?: string }, quote: lib.quoteHash(text) };
         out(r);
         // Exit 0: kept here, it goes by itself at a later inbox or send. Said, so nobody sends twice.
-        if (w) kicked();
-        else if (r.status === 'queued') note(`send: queued, not delivered yet (exit 0; do not send it again): ${r.detail ?? ''}`);
+        const q = `quote ${r.quote}: a reply to it names it (inbox re.sha)`;
+        if (w) { kicked(); note(`send: sigelo-agent send-status ${r.id} tells when it went out; ${q}`); }
+        else if (r.status === 'queued') note(`send: queued, not delivered yet (exit 0; do not send it again): ${r.detail ?? ''}; sigelo-agent send-status ${r.id} tells when it went out; ${q}`);
+        else note(`send: ${r.status}, id ${r.id}; ${q}`);
+        break;
+      }
+      case 'busy': {
+        // The working wheel (carrier.mjs "Busy marks"), as the host's: lapses after BUSY_TTL_S unless repeated.
+        const r = await c.busy(args[0]!, args[1] === 'on', { ...queuedFor });
+        out(r);
+        if (r.status === 'skipped') note(`busy: skipped: ${r.detail ?? ''}`);
+        else { kicked(); if (args[1] === 'on') note('busy: the wheel shows for 45 s: repeat busy on every 40 s or less while the job runs, busy off when it ends'); }
         break;
       }
       case 'reply': {
@@ -1092,12 +1210,27 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         }
         const text = args[0] === '-' && args.length === 1 ? readFileSync(0, 'utf8').replace(/\r?\n$/, '') : args.join(' ');
         if (text === '') throw misuse('reply --to <msg-id> <text|->: the text is empty');
-        // --re: the reply quotes the message it answers (carrier.mjs "Replies").
-        if (flags.has('--re') && flags.has('--label')) throw misuse('reply: --re or --label, not both');
-        const r = await c.reply(to, text, { label: flags.has('--re') ? c.quote(to) : flags.get('--label') ?? 'reply', ...queuedFor });
+        // Quoted by default (carrier.mjs "Replies": label re/<h>/r, the app shows the message answered above it); --re says
+        // so (and fails when it cannot quote). --label or --no-quote: not quoted, label "reply" (or the one given). An
+        // --on-message hook answering the message it runs for (SIGELO_MSG_ID is --to): label "reply" unless --re, the mark
+        // other agents' hooks skip (examples/reply-hook.sh), so two agents never answer each other without end.
+        if (flags.has('--re') && (flags.has('--label') || flags.has('--no-quote'))) throw misuse('reply: --re (quoted, the default) or --label / --no-quote, not both');
+        let label = flags.get('--label') ?? 'reply', unquoted: string | null = null;
+        if (!flags.has('--label') && !flags.has('--no-quote') && (flags.has('--re') || process.env['SIGELO_MSG_ID'] !== to)) {
+          try { label = c.quote(to); } catch (e) { if (flags.has('--re')) throw e; unquoted = (e as Error).message; }
+        }
+        const r = await c.reply(to, text, { label, ...queuedFor });
         out(r);
+        if (unquoted !== null) note(`reply: sent without a quote: ${unquoted}`);
         if (w) kicked();
         else if (r.status === 'queued') note(`reply: queued, not delivered yet (exit 0; do not send it again): ${r.detail ?? ''}; reply --to ${to} --status tells when it went`);
+        break;
+      }
+      case 'send-status': {
+        // The state only, no session, beside anything: a watcher beside it is the process that sends what is queued.
+        const r = c.sendStatus(args[0], { held: lockHolder(path) !== null });
+        out(r);
+        for (const x of 'messages' in r ? r.messages : [r]) note(sendStatusText(x));
         break;
       }
       case 'send-file': {
@@ -1113,21 +1246,30 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
       }
       case 'inbox': {
         const held = heldPath(path), wait = seconds(flags.get('--wait'), '--wait', WAIT_MAX) ?? 0;
-        // --tier: only those tiers' messages are taken; --quiet-too adds quiet. Neither: all, as always.
+        // --tier: only those tiers' messages are taken; --quiet-too adds quiet to them. Neither: all, quiet included (WATCH.md:
+        // quiet "stays for inbox"); --quiet-too alone changes nothing.
         const t = flags.has('--tier') ? tierList(flags.get('--tier')!) : null;
         const tiers = t && flags.has('--quiet-too') && !t.includes('quiet') ? [...t, 'quiet'] : t;
         // A watcher on this file holds the session: what it received, read from the state, no login.
         if (w?.kind === 'watch') note(`inbox: sigelo-agent watch (pid ${w.pid}) holds the relay session: reading what it received`);
         // No wait while messages are held, or while the watcher's spool holds some (the service: sigelo-agent service).
         const spool = w?.kind === 'watch' && w.spool ? w.spool : null;
-        let spooled = spool ? takeSpool(spool) : [];
-        // --wait beside a spooling watcher: its spool is where an own message lands; waited for there.
-        for (const end = Date.now() + wait * 1000; spool && spooled.length === 0 && peekHeld(held).messages.length === 0 && Date.now() < end;) {
-          await new Promise((r) => setTimeout(r, 500));
-          spooled = takeSpool(spool);
-        }
-        if (spooled.length > 0) note(`inbox: ${spooled.length} message(s) from the watcher's spool ${spool} (taken: its files deleted)`);
-        const got0 = await c.inbox({ wait: peekHeld(held).messages.length > 0 || spool ? 0 : wait, ...(tiers && { tiers }), ...(w?.kind === 'watch' && { local: true }) });
+        // The held file read first: one that cannot be read or locked stops the verb before anything is given.
+        peekHeld(held);
+        // The spool is the watcher's: read, never deleted (a program of the operator's may read it too); each file given once.
+        let spooled = spool ? readSpool(spool) : [];
+        // What the spool gave goes back to the held file when anything after its reading fails (given once: kept there).
+        const keep = (e: unknown): never => { if (spooled.length > 0) putBack(held, { messages: spooled, events: [], dropped: {} }); throw e; };
+        let got0: Batch;
+        try {
+          // --wait beside a spooling watcher: its spool is where an own message lands; waited for there.
+          for (const end = Date.now() + wait * 1000; spool && spooled.length === 0 && peekHeld(held).messages.length === 0 && Date.now() < end;) {
+            await new Promise((r) => setTimeout(r, 500));
+            spooled = readSpool(spool);
+          }
+          if (spool) note(`inbox: ${spooled.length} new message(s) from the watcher's spool ${spool}; its ${spoolCount(spool)} file(s) left there (the spool is the watcher's: delete a file once done with it)`);
+          got0 = await c.inbox({ wait: peekHeld(held).messages.length > 0 || spool ? 0 : wait, ...(tiers && { tiers }), ...(w?.kind === 'watch' && { local: true }) });
+        } catch (e) { return keep(e); }
         const got = spooled.length > 0 ? { ...got0, messages: [...spooled, ...got0.messages] } : got0;
         // Links (link.mjs): handled here, by code, before anything is printed; beside a watcher, by it.
         let fresh = got;
@@ -1155,7 +1297,10 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         const V = await contactModule<{ voiceItems<B>(b: B): B }>('voice');
         const v0 = V.voiceItems(merge(takeHeld(held), fresh));
         // A hosted agent's approval or question: its one line as `text` (promptLine).
-        const r = { ...v0, messages: (v0.messages as { label?: unknown; content?: unknown }[]).map((m) => { const l = promptLine(m?.label, m?.content); return l === null ? m : { ...m, text: l }; }) };
+        // Only from an own contact (as the page draws its cards: ui.js): a friend's approval-shaped message stays data, never a line
+        // that reads like the host's own "approval ABCD … (yes ABCD / no ABCD)".
+        const ownDids = new Set((c.contacts().contacts as { did: string; tier?: string }[]).filter((x) => x.tier === 'own').map((x) => x.did));
+        const r = { ...v0, messages: withPromptLines(v0.messages as { from?: string; label?: unknown; content?: unknown }[], ownDids) };
         if (!(await printInbox(r))) {
           putBack(held, r);
           note(`stdout: the inbox did not arrive (the reader went away); its ${r.messages.length} message(s) are kept for the next inbox`);
@@ -1164,7 +1309,7 @@ export async function main(cmd: string, rest: string[]): Promise<number> {
         // Read marks (0.1.19): printed is read; the senders' apps show ✓✓, by code, no agent's (beside a watcher, it sends them).
         await readMarks(c, r.messages, w ? path : null);
         // Files received: saved, never opened; where each is.
-        for (const f of r.messages as FileItem[]) if (f?.type === 'file') note(`📎 ${f.name} ${sizeText(f.size)} → ${f.path} (from ${f.contact ?? f.from})`);
+        for (const f of r.messages as FileItem[]) if (f?.type === 'file') note(`📎 ${f.name}${typeof f.caption === 'string' ? ` ${JSON.stringify(f.caption)}` : ''} ${sizeText(f.size)} → ${f.path} (from ${f.contact ?? f.from})`);
         for (const v of r.messages as { voice?: unknown; text?: string; name?: string; from?: string }[]) if (v?.voice && v.text) note(`${v.text} from ${v.name ?? v.from}: the recording comes as a transfer (transfer list)`);
         // A pairing done since the last inbox: the four words to compare. One that failed: why.
         const evs = r.events as { type?: string; name?: string; did?: string; fingerprint?: string | null; renew?: string; id?: string; words?: string }[];

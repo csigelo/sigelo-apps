@@ -52,6 +52,10 @@
 // this owner's public codes (sigelo-public/0, public.mjs), with the pairing requests waiting for
 // approval and the answer ids seen (replays dropped). An accept of a public code has public: true,
 // and words when the joiner was given the inviter's four words; its exp is the request's (7 days).
+// until: an invite or answer kept past its code's exp for the pairing to complete (COMPLETE after it), when
+// the relay that parked the short code refuses an answer that arrives after the code's exp (relay/park.mjs
+// answer_by): what reached it in time completes when the other side connects. An answer holds late (that
+// deadline) until the relay takes it (answered), then until. live(p): the entry's deadline.
 // The file holds one-time secrets, Bob's one-time key and
 // pairing keys, so it is written 0600. Two simultaneous writers still need the integrator's lock.
 import { utf8ToBytes } from '@noble/hashes/utils.js';
@@ -63,10 +67,55 @@ export const TIERS = ['own', 'friend', 'quiet'];
 // UTF-8 as readFileSync(…, 'utf8') reads it: a byte order mark is kept (JSON.parse refuses it).
 const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true });
 export const OPERATOR_CTX = 'sigelo-relay/operator';
+/**
+ * The operators of a bundle as a handover or a worker check reads them: the issuers (never a DID of its own chain) of its
+ * sigelo-relay/operator attestations that verify (signed by an issuer genesis it carries, about a DID of its chain),
+ * issuer DID → latest exp. Unexpired ones first; none left: those whose last one ended, as verified the second before it
+ * ended (a lapsed worker still answers its operator). An attestation that does not verify (a planted one) never counts.
+ */
+export function operatorsOfBundle(bundle, now) {
+  const at = (t) => {
+    const ops = new Map();
+    try {
+      const r = verify({ ...bundle, bindings: [] }, t);
+      for (const [iss, bodies] of Object.entries(r.attestations)) {
+        if (r.chain.includes(iss)) continue;
+        for (const b of bodies) if (b.ctx === OPERATOR_CTX && r.chain.includes(b.sub)) ops.set(iss, Math.max(ops.get(iss) ?? 0, b.exp));
+      }
+    } catch {}
+    return ops;
+  };
+  const cur = at(now);
+  if (cur.size > 0) return cur;
+  // The ended ones, latest first (one that does not verify is skipped, never hides an earlier genuine one); a few at most.
+  const ends = [...new Set((bundle?.attestations ?? []).filter((a) => a?.body?.ctx === OPERATOR_CTX && Number.isSafeInteger(a.body.exp) && a.body.exp > 0 && a.body.exp <= now).map((a) => a.body.exp))].sort((x, y) => y - x);
+  for (const e of ends.slice(0, 8)) { const was = at(e - 1); if (was.size > 0) return was; }
+  return cur;
+}
 // The longest name rename() gives a contact, in characters.
 export const NAME_MAX = 64;
+// Characters a name never shows: format characters (zero-width space, joiners, word joiner, soft hyphen, the Mongolian
+// vowel separator, bidi marks), the combining grapheme joiner, Hangul fillers, variation selectors, the braille blank.
+export const INVISIBLE = /[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\uffa0\u2800\ufe00-\ufe0f]/gu;
+// Letters drawn like Latin ones (Cyrillic, Greek), and digits like letters: folded by nameKey.
+const LOOKALIKE = { 'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x', 'ѕ': 's', 'і': 'i', 'ї': 'i', 'ј': 'j', 'ԁ': 'd', 'ӏ': 'l', 'ԛ': 'q', 'ԝ': 'w', 'һ': 'h', 'ɡ': 'g',
+  'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'n', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x', 'ω': 'w', 'ϲ': 'c', 'ı': 'i', '0': 'o', '1': 'l', '|': 'l', '5': 's', '$': 's' };
+/**
+ * A name as two names are compared (never shown): NFKC, invisible characters and combining marks dropped, lower case,
+ * lookalike letters folded (Cyrillic "а", Greek "ο", "0" → "o", "1" and "i" and "I" → "l"), spaces squeezed, "rn" → "m". Two
+ * contacts whose names have one key are "two contacts sharing a name": freeName and rename keep them apart.
+ */
+export function nameKey(n) {
+  if (typeof n !== 'string') return '';
+  const t = n.normalize('NFKD').replace(INVISIBLE, '').replace(/\p{M}/gu, '').normalize('NFKC').toLowerCase();
+  return [...t].map((ch) => LOOKALIKE[ch] ?? ch).join('').replace(/i/g, 'l').replace(/rn/g, 'm').replace(/[\s_\-.]+/g, ' ').trim();
+}
 // Renewing codes: seconds a process's claim on a due series holds; the codes used kept per series.
 export const RENEW_CLAIM = 120, RENEW_USED = 10;
+// An answered code completes up to a day after the code's own exp (until, above).
+export const COMPLETE = 86400;
+/** An invite's or an answer's deadline: until when kept for completion, else its code's exp. */
+export const live = (p) => p.until ?? p.exp;
 // What a record keeps of its tier through admit (a re-pair, a merged notice).
 const TIER_KEYS = ['tier', 'tier_by', 'operator_exp', 'link', 'presence', 'kin', 'blocked'];
 // A recovery key used and replaced still governs every node up to its retirement (SPEC §7.2), and
@@ -162,7 +211,7 @@ export class Contacts {
   }
 
   /** What contact c sees of this agent's presence: "own" (an own agent: always), "allow" (the owner's choice), or "deny" (the default). */
-  presenceOf(c, now) { return this.oursOf(c, now) || this.tierOf(c, now) === 'own' ? 'own' : c.presence === true ? 'allow' : 'deny'; }
+  presenceOf(c, now) { return this.oursOf(c, now) || this.tierOf(c, now) === 'own' ? 'own' : c.presence === true && !this.blockedOf(c) ? 'allow' : 'deny'; }
 
   /**
    * The owner's choice for a contact (a name or any DID of its chain): may it see whether this agent
@@ -187,7 +236,8 @@ export class Contacts {
   setBlocked(who, on, now) {
     if (typeof on !== 'boolean') fail('blocked', 'on: true or false');
     const c = this.#find(who);
-    if (on && !this.blockedOf(c)) c.blocked = Math.max(1, Math.floor(now)); else if (!on) delete c.blocked;
+    // Blocked: they no longer see when this agent is online (an unblock leaves it off: allowed again by hand), whichever verb blocked.
+    if (on && !this.blockedOf(c)) { c.blocked = Math.max(1, Math.floor(now)); delete c.presence; } else if (!on) delete c.blocked;
     this.save();
     return { did: c.did, name: c.name, blocked: this.blockedOf(c) };
   }
@@ -228,11 +278,34 @@ export class Contacts {
 
   // A new contact's name, unique among the live ones (two contacts with one
   // name made send <name> refuse both): taken, it gets the first free numeric suffix, name-2, name-3…
+  // Taken means: another live contact's name has the same nameKey (a lookalike, an invisible character).
   freeName(name, did) {
     if (typeof name !== 'string') return name;
-    const taken = (n) => Object.values(this.s.contacts).some((x) => !x.revoked && x.did !== did && x.name === n);
+    const taken = (n) => { const k = nameKey(n); return Object.values(this.s.contacts).some((x) => !x.revoked && x.did !== did && nameKey(x.name) === k); };
     if (!taken(name)) return name;
     for (let i = 2; ; i++) { const n = `${[...name].slice(0, NAME_MAX - String(i).length - 1).join('')}-${i}`; if (!taken(n)) return n; }
+  }
+
+  /**
+   * A name the owner chose for a contact just paired (invite --name, accept --name) wins over one a contact told or was
+   * given here (name_from "auto" or "them"): that holder is renamed (the first free "name (2)"…), the new contact takes
+   * the name. One the owner chose for the holder too stays; the new one keeps its suffix. → the holder renamed, or null.
+   */
+  claimName(did, name) {
+    const c = this.s.contacts[did];
+    if (!c || typeof name !== 'string' || c.name === name) return null;
+    const k = nameKey(name), holder = Object.values(this.s.contacts).find((x) => !x.revoked && x.did !== did && nameKey(x.name) === k);
+    if (!holder || (holder.name_from !== 'auto' && holder.name_from !== 'them')) return null;
+    if (Object.values(this.s.contacts).some((x) => !x.revoked && x.did !== did && x.did !== holder.did && nameKey(x.name) === k)) return null;
+    let to = holder.name;
+    const taken = (n) => { const kk = nameKey(n); return kk === k || Object.values(this.s.contacts).some((x) => !x.revoked && x.did !== holder.did && x.did !== did && nameKey(x.name) === kk); };
+    for (let i = 2; taken(to) && i < 100; i++) to = `${holder.name} (${i})`;
+    if (taken(to)) return null;
+    holder.name = to;
+    c.name = name;
+    delete c.name_from;
+    this.save();
+    return { did: holder.did, name: to };
   }
 
   /**
@@ -241,11 +314,12 @@ export class Contacts {
    * share is refused by every verb that takes a name). Kept through a re-pair. → { did, name }.
    */
   rename(who, name) {
-    if (typeof name !== 'string' || name.trim() === '' || [...name.trim()].length > NAME_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
-      fail('name', `a name is 1 to ${NAME_MAX} characters, no control characters`);
+    if (typeof name !== 'string' || name.trim() === '' || [...name.trim()].length > NAME_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(name) || new RegExp(INVISIBLE.source, 'u').test(name)) {
+      fail('name', `a name is 1 to ${NAME_MAX} characters, no control or invisible characters`);
     }
-    const c = this.#find(who), to = name.trim();
-    if (Object.values(this.s.contacts).some((x) => !x.revoked && x.did !== c.did && x.name === to)) fail('name_taken', `another contact is called ${JSON.stringify(to)}`);
+    const c = this.#find(who), to = name.trim(), k = nameKey(to);
+    const other = Object.values(this.s.contacts).find((x) => !x.revoked && x.did !== c.did && nameKey(x.name) === k);
+    if (other) fail('name_taken', other.name === to ? `another contact is called ${JSON.stringify(to)}` : `another contact's name looks the same: ${JSON.stringify(other.name)}`);
     c.name = to;
     delete c.name_from;   // the human's name: never replaced by the one the contact tells (carrier.mjs "Names")
     this.save();
@@ -315,8 +389,8 @@ export class Contacts {
     let n = 0;
     for (const k of ['invites', 'accepts']) {
       for (const [nonce, p] of Object.entries(this.s[k])) {
-        if (p.exp > now) continue;
-        if (k === 'accepts') (this.gone ??= []).push({ id: nonce, code_did: p.code_did, name: p.name, exp: p.exp, relay: p.relay, ...(p.public && { public: true }) });
+        if (live(p) > now) continue;
+        if (k === 'accepts') (this.gone ??= []).push({ id: nonce, code_did: p.code_did, name: p.name, exp: live(p), relay: p.relay, ...(p.public && { public: true }), ...(p.until !== undefined && { late: true }) });
         delete this.s[k][nonce]; n++;
       }
     }
@@ -328,7 +402,8 @@ export class Contacts {
     }
     // A series with no current code and nothing due is over (its code ran out unused).
     for (const id of Object.keys(this.s.renew ?? {})) {
-      if (this.s.renew[id].due || Object.values(this.s.invites).some((p) => p.renew === id)) continue;
+      // (A code kept past its exp for a late reading, until, is no current code.)
+      if (this.s.renew[id].due || Object.values(this.s.invites).some((p) => p.renew === id && p.exp > now)) continue;
       delete this.s.renew[id]; n++;
     }
     if (this.s.renew && Object.keys(this.s.renew).length === 0) delete this.s.renew;
@@ -427,6 +502,19 @@ export class Contacts {
   addAccept(code, id, name, now, kem_sk = null, as = null, named = false, tier = null, extra = {}) {
     if (tier !== null && !TIERS.includes(tier)) fail('tier', `a tier is ${TIERS.join(', ')}; not ${JSON.stringify(tier)}`);
     return this.#add('accepts', id, { secret: hex(code.secret), code_did: code.did, exp: code.exp, name, relay: code.relay, kem_sk, as, ...(named && { named: true }), ...(tier && { tier }), ...extra }, now, TTL_MAX + SKEW);
+  }
+
+  /** The relay took this answer (carrier.mjs #flushing): one kept for completion (late) is kept until then. */
+  answered(id) {
+    const p = this.load().s.accepts[id];
+    if (!p || p.late === undefined) return;
+    p.until = p.late; delete p.late; this.save();
+  }
+  /** The relay that parked this invite's short code judges an answer's time (relay/park.mjs answer_by): kept COMPLETE past exp. */
+  keepInvite(nonce) {
+    const p = this.load().s.invites[nonce];
+    if (!p) return;
+    p.until = p.exp + COMPLETE; this.save();
   }
 
   /** A public code of mine (makeInvite version 2): kept until its exp or Revoke. → its nonce. */

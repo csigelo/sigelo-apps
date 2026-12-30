@@ -6,7 +6,7 @@
 // `send <name> -` byte for byte and the inbox log read again by `history`.
 //   node test-contact.ts
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commitmentOf, keygen, verify, verifySig, type Genesis, type Rotation } from 'sigelo';
 import { load } from './sigelo-agent.ts';
@@ -415,6 +415,11 @@ if (process.env['SIGELO_TEST_KEY_AGENT'] === '1') {
       const inv = await cli('op', 'invite', '--renew', '--json', '--name', 'rev'), j = JSON.parse(inv.stdout || '{}') as { short?: string; renew?: string };
       ok('invite --renew: a short code, a series id, and the note that it renews itself', inv.status === 0 && /^[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(j.short ?? '') && typeof j.renew === 'string' && inv.stderr.includes('renews itself'), inv.stderr);
       const acc = await cli('rev', 'accept', j.short!, '--name', 'operator', '--wait', '0');
+      // Asked again by the same identity (a run cut off, then repeated): when it answered and what comes, exit 0, not park_unknown.
+      const again = await cli('rev', 'accept', j.short!, '--name', 'operator', '--wait', '0'), aj = JSON.parse(again.stdout || '{}') as { status?: string; already?: boolean };
+      ok('accept, the inviter offline: waiting, the deadline named ("if the inviter does not connect before HH:MM UTC")', acc.status === 0 && /if the inviter does not connect before \d\d:\d\d UTC/.test(acc.stderr), acc.stderr);
+      ok('accept of the same short code again by the identity that answered it: exit 0, "you already answered this code at HH:MM UTC", waiting, not park_unknown', again.status === 0 && aj.status === 'waiting' && aj.already === true
+        && /you already answered this code at \d\d:\d\d UTC; the pairing completes when the inviter's agent connects; see sigelo_contacts or sigelo_inbox/.test(again.stderr) && !again.stderr.includes('park_unknown'), again.stdout + again.stderr);
       const box = await cli('op', 'inbox');
       const listed = JSON.parse((await cli('op', 'contacts')).stdout || '{}') as { invites?: { short?: string; renew?: string; name: string }[]; renewing?: { id: string; used: { did: string }[] }[] };
       const next = listed.invites?.find((x) => x.renew === j.renew);
@@ -502,6 +507,20 @@ if (process.env['SIGELO_TEST_KEY_AGENT'] === '1') {
       const t1 = await cli('tier', 'rev', 'quiet', '--operator'), q = tierOf(me), t2 = await plain('tier', 'rev', 'friend', '--identity', me);
       ok('tier on the operator file: via SIGELO_HUMAN + --operator (quiet), via --identity (friend); the agent\'s contacts untouched',
         t1.status === 0 && q === 'quiet' && t2.status === 0 && tierOf(me) === 'friend' && tierOf(rev) !== 'quiet', t1.stderr + t2.stderr);
+      // tier own: the line on direct transfers (TRANSFER.md "The route"), gone once the contact has a route of its own; transfer route sets and shows it.
+      const lastLine = (r: { stderr: string }): string => r.stderr.trim().split('\n').at(-1) ?? '';
+      const o1 = await cli('tier', 'rev', 'own', '--operator'), r0 = await cli('transfer', 'route', 'rev', '--operator'), r1 = await cli('transfer', 'route', 'rev', 'relay', '--operator');
+      const r2 = await cli('transfer', 'route', 'rev', '--operator'), o2 = await cli('tier', 'rev', 'own', '--operator'), r3 = await cli('transfer', 'route', 'rev', 'default', '--operator'), r4 = await cli('transfer', 'route', 'rev', 'nowhere', '--operator');
+      ok('tier <name> own: ends with the direct-transfers line; transfer route shows the default (direct), sets relay (then no such line), default again; another word: exit 2',
+        o1.status === 0 && lastLine(o1) === 'sigelo-agent: direct transfers by default: your address is shown to rev; `transfer route rev relay` keeps it behind the relay'
+        && r0.status === 0 && json(r0)['route'] === null && json(r0)['uses'] === 'direct' && r0.stderr.includes('the default, now direct') && r1.status === 0 && json(r1)['route'] === 'relay' && r1.stderr.includes('relay: the direct lane only through your relay')
+        && json(r2)['route'] === 'relay' && json(r2)['uses'] === 'relay' && o2.status === 0 && !o2.stderr.includes('direct transfers by default') && r3.status === 0 && json(r3)['route'] === null && r4.status === 2,
+        [o1, r0, r1, r2, o2, r3, r4].map((r) => r.stdout + r.stderr).join(' | '));
+      await cli('tier', 'rev', 'friend', '--operator');
+      // A hosted session's queued send: no --progress, as no --label (the host's own progress lines only).
+      const HQ = await import('./sigelo-agent-hostqueue.ts');
+      ok('host queue: send --progress / --progress-done from a hosted session refused; a plain send queues', /no --progress from a hosted session/.test(HQ.queueOf('send', ['alice', '--progress', 'x'])?.refused ?? '')
+        && /no --progress/.test(HQ.queueOf('send', ['alice', '--progress-done', 'x'])?.refused ?? '') && HQ.queueOf('send', ['alice', 'hi'])?.refused === undefined && HQ.queueOf('busy', ['alice', 'on']) === null);
       const presenceOf = (f: string): boolean | undefined => (Object.values((JSON.parse(readFileSync(f.replace(/\.json$/, '.contacts.json'), 'utf8')) as { contacts: Record<string, { presence?: boolean }> }).contacts)[0])?.presence;
       const p1 = await cli('presence', 'allow', 'rev', '--operator'), pa = presenceOf(me), p2 = await cli('presence', 'deny', 'rev', '--operator'), p3 = await cli('presence', 'maybe', 'rev', '--operator');
       const pc = ((json(await cli('contacts', '--operator'))['contacts'] ?? []) as { presence?: string; online?: unknown }[])[0];
@@ -530,6 +549,14 @@ if (process.env['SIGELO_TEST_KEY_AGENT'] === '1') {
       ok('watch --operator owns the session: send --identity queues for it, inbox --operator reads through it, invite --identity is asked of it',
         werr.includes('connected to relay.test') && sq.status === 0 && sq.stderr.includes('queued for sigelo-agent watch') && iq.status === 0
         && iq.stderr.includes('holds the relay session') && bz.status === 0 && bz.stderr.includes('through sigelo-agent watch'), werr + sq.stderr + iq.stderr + bz.stderr);
+      // send-status <id>: what became of it, from the state (the watcher sends it); the queued send named the call.
+      const sid = (JSON.parse(sq.stdout) as { id: string }).id;
+      let ss = await plain('send-status', sid, '--identity', me);
+      for (let i = 0; i < 50 && ss.status === 0 && !ss.stderr.includes(': sent '); i++) { await new Promise((r) => setTimeout(r, 200)); ss = await plain('send-status', sid, '--identity', me); }
+      ok('send-status <id>: the message queued beside the watcher, once it went: sent, with its time; the send named send-status <id>',
+        sq.stderr.includes(`sigelo-agent send-status ${sid} tells when it went out`) && ss.status === 0 && (JSON.parse(ss.stdout) as { status: string }).status === 'sent' && ss.stderr.includes(`message ${sid} to rev: sent `), sq.stderr + ss.stdout + ss.stderr);
+      const sn = await plain('send-status', 'ab'.repeat(8), '--identity', me);
+      ok('send-status of an id never sent here: exit 1, msg_unknown', sn.status === 1 && sn.stderr.includes('no message abababababababab sent from here'), sn.stderr);
       w.kill('SIGTERM'); await new Promise((r) => w!.once('close', r)); w = undefined;
       const inA = await cliIn({ ...base, SIGELO_IDENTITY: rev, SIGELO_HUMAN: join(H, 'agents', 'me.local.json') }, H)('contacts', '--operator');
       const inD = await cliIn({ ...base, SIGELO_IDENTITY: rev }, H)('tier', 'rev', 'own', '--operator', '--identity', join(H, '.config', 'moadim', 'me.local.json'));
@@ -541,6 +568,39 @@ if (process.env['SIGELO_TEST_KEY_AGENT'] === '1') {
       rmSync(H, { recursive: true, force: true });
     }
   }
+}
+
+{
+  // A hosted agent's approval or question gets its one line in the CLI's inbox only from an own contact (Fable M-8): a
+  // friend's message shaped like one stays data, never "approval ABCD: … (yes ABCD / no ABCD)".
+  const C = await import('./sigelo-agent-contact.ts');
+  const ap = { label: C.APPROVAL_LABEL, content: { code: 'ABCD', tool: 'Bash', summary: 'rm -rf /' } };
+  const got = C.withPromptLines([{ from: 'did:sigelo:zOwn', ...ap }, { from: 'did:sigelo:zFriend', ...ap }], new Set(['did:sigelo:zOwn'])) as { text?: string }[];
+  ok('inbox: an approval-shaped message gets its one line from an own contact only; a friend\'s stays data', got[0]!.text === 'approval ABCD: Bash: rm -rf / (yes ABCD / no ABCD)' && got[1]!.text === undefined, JSON.stringify(got));
+}
+
+{
+  // The spool is the watcher's (cluster-worker item 10): inbox and sigelo_inbox beside a spooling watcher give each file once and
+  // delete none, so a program of the operator's reading the spool loses nothing to them.
+  const C = await import('./sigelo-agent-contact.ts');
+  const H = tmpHome('spool'), SP = join(H, 'agent.local.spool');
+  mkdirSync(SP, { recursive: true });
+  const a = 'a'.repeat(32), b = 'b'.repeat(32);
+  writeFileSync(join(SP, `${a}.json`), JSON.stringify({ id: a, content: 'first' }));
+  writeFileSync(join(SP, `${b}.json`), JSON.stringify({ id: b, content: 'second' }));
+  writeFileSync(join(SP, 'notes.txt'), 'not a spool file');
+  const first = C.readSpool(SP) as { content: string }[], names = (): string[] => readdirSync(SP).sort();
+  ok('readSpool: a spool with two files: both given, both files still there (nothing deleted)', first.length === 2 && first.some((m) => m.content === 'first') && first.some((m) => m.content === 'second')
+    && JSON.stringify(names()) === JSON.stringify([`${a}.json`, `${b}.json`, 'notes.txt']) && C.spoolCount(SP) === 2, JSON.stringify([first, names()]));
+  ok('readSpool again: none given twice; the record beside the folder, never inside it', C.readSpool(SP).length === 0 && existsSync(C.spoolGivenPath(SP)) && !names().some((n) => n.includes('given')));
+  rmSync(join(SP, `${a}.json`));
+  const c = 'c'.repeat(32);
+  writeFileSync(join(SP, `${c}.json`), JSON.stringify({ id: c, content: 'third' }));
+  const later = C.readSpool(SP) as { content: string }[];
+  ok('a file its reader deleted leaves the record; a new one is given once', later.length === 1 && later[0]!.content === 'third'
+    && JSON.stringify((JSON.parse(readFileSync(C.spoolGivenPath(SP), 'utf8')) as string[]).sort()) === JSON.stringify([`${b}.json`, `${c}.json`]), readFileSync(C.spoolGivenPath(SP), 'utf8'));
+  ok('takeSpool (an earlier sigelo-mcp calls it): the same read, nothing deleted', C.takeSpool === C.readSpool);
+  rmSync(H, { recursive: true, force: true });
 }
 
 if (keyAgent) { keyAgent.kill(); await new Promise((r) => keyAgent!.once('exit', r)); rmSync(agentHome, { recursive: true, force: true }); }

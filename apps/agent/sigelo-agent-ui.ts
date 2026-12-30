@@ -37,7 +37,7 @@
  */
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isIPv4 } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -45,7 +45,7 @@ import { fileURLToPath } from 'node:url';
 import { did, verify, VERSION, type Attestation, type Genesis } from 'sigelo';
 import * as id from './sigelo-agent.ts';
 import { signer } from './sigelo-agent-keys.ts';
-import { withLock } from './sigelo-agent-monero.ts';
+import { machine, withLock } from './sigelo-agent-monero.ts';
 import { enrolInto, keeperPath, readKeeper, rootOf, workersOf, writeKeeper, type Keeper } from './sigelo-agent-enrol.ts';
 import { clusterOfWorker, clusterSummary, deviceRound, renewWorkers, hasTty, hereOf, listOf, recordsPath, seatGate, seatInfo, seatOfList, terminalQr, ttyLine, ttyWrite, type DevMsg } from './sigelo-agent-device.ts';
 import { CONTROL_NAME, controlLine, defaultAddress, isRelay, isScope, lanControls, loadAead, newControl, openRequest, R_BODY_MAX, remoteCall, sealAnswer, type AnyControl, type Control, type Scope } from './sigelo-agent-remote.ts';
@@ -191,30 +191,63 @@ export function uiHolder(identity: string): number | null {
   return h?.kind === 'ui' ? h.pid : null;
 }
 export const busy = (identity: string, pid: number, what: string): string => busyText(identity, { pid, kind: 'ui' }, what);
+/** A lock file this young that is still empty is being written by its taker (an older sigelo creates, then writes). */
+const LOCK_YOUNG_MS = 10_000;
 /** The lock for a page (kind ui) or a watcher; refused while either runs on the file. → its release. */
 // spool: a watcher's --spool directory, kept in the lock so inbox beside it reads what it spooled (sigelo-agent-contact.ts takeSpool).
 export function takeLock(identity: string, kind: 'ui' | 'watch' = 'ui', spool: string | null = null): () => void {
-  const f = lockPath(identity), mine = kind === 'ui' ? String(process.pid) : `${process.pid} watch${spool !== null && !/[\r\n]/.test(spool) ? ` ${spool}` : ''}`;
-  for (let i = 0; i < 3; i++) {
-    try {
-      const fd = openSync(f, 'wx', 0o600);
-      writeSync(fd, mine); closeSync(fd);
-      heldLocks.add(f);
-      return () => { heldLocks.delete(f); try { if (readFileSync(f, 'utf8').trim() === mine) rmSync(f, { force: true }); } catch {} };
-    } catch (e) {
-      if ((e as { code?: string }).code !== 'EEXIST') throw e;
+  // Then where this pid lives (machine): a lock from another host or container is never taken over (lockHolder).
+  const f = lockPath(identity), mine = `${kind === 'ui' ? String(process.pid) : `${process.pid} watch${spool !== null && !/[\r\n]/.test(spool) ? ` ${spool}` : ''}`}\n${machine()}`;
+  const tag = `${process.pid}.${randomBytes(6).toString('hex')}`, tmp = `${f}.${tag}.new`;
+  // The holder's line written whole before the lock exists (a private file linked to the lock's name; the link fails when the lock
+  // exists), so no one ever reads an empty lock as stale. A file system without hard links: created exclusively, then written.
+  const create = (): boolean => {
+    try { linkSync(tmp, f); return true; } catch (e) {
+      const c = (e as { code?: string }).code;
+      if (c === 'EEXIST') return false;
+      if (c !== 'EPERM' && c !== 'ENOTSUP' && c !== 'EOPNOTSUPP' && c !== 'ENOSYS') throw e;
+    }
+    let fd: number;
+    try { fd = openSync(f, 'wx', 0o600); } catch (e) { if ((e as { code?: string }).code === 'EEXIST') return false; throw e; }
+    try { writeSync(fd, mine); } finally { closeSync(fd); }
+    return true;
+  };
+  writeFileSync(tmp, mine, { mode: 0o600, flag: 'wx' });
+  try {
+    for (let i = 0; i < 5; i++) {
+      if (create()) {
+        heldLocks.add(f);
+        return () => { heldLocks.delete(f); try { if (readFileSync(f, 'utf8').trim() === mine) rmSync(f, { force: true }); } catch {} };
+      }
+      let seen: string;
+      try { seen = readFileSync(f, 'utf8'); } catch { continue; }   // gone meanwhile: tried again
       const h = lockHolder(identity);
       if (h !== null) {
         const what = kind === 'ui' ? (h.kind === 'ui' ? 'a second page' : 'a page') : (h.kind === 'watch' ? 'a second watcher' : 'a watcher');
         throw Object.assign(new Error(busyText(identity, h, what)), { check: 'busy' });
       }
-      // Left by a process that is gone; or its pid now runs something else (lockHolder: this process, pid 1, not sigelo): said.
-      let was = NaN;
-      try { was = Number(/^(\d+)/.exec(readFileSync(f, 'utf8').trim())?.[1]); } catch {}
-      if (Number.isSafeInteger(was) && was > 0 && pidAlive(was)) process.stderr.write(`sigelo-agent: stale lock from pid ${was} taken over (${f})\n`);
-      rmSync(f, { force: true });
+      // Empty (an older sigelo between its create and its write): taken by someone a moment ago, never stale while young.
+      if (seen.trim() === '') {
+        let age = Infinity;
+        try { age = Date.now() - statSync(f).mtimeMs; } catch {}
+        if (age < LOCK_YOUNG_MS) throw Object.assign(new Error(`${identity} is being taken by another sigelo process right now: try again in a moment`), { check: 'busy' });
+      }
+      // Left by a process that is gone; or its pid now runs something else (lockHolder: this process, pid 1, not sigelo). Taken
+      // over by moving it aside (one rename: what moves is exactly what was there) and reading it again: the text judged stale →
+      // deleted; another (a fresh lock another process took meanwhile) → put back, and asked again. Never a delete by name.
+      const aside = `${f}.${tag}.stale`;
+      try { renameSync(f, aside); } catch { continue; }
+      let moved: string | null = null;
+      try { moved = readFileSync(aside, 'utf8'); } catch {}
+      if (moved === seen) {
+        const was = Number(/^(\d+)/.exec(seen.trim())?.[1]);
+        if (Number.isSafeInteger(was) && was > 0 && pidAlive(was)) process.stderr.write(`sigelo-agent: stale lock from pid ${was} taken over (${f})\n`);
+      } else {
+        try { linkSync(aside, f); } catch {}
+      }
+      rmSync(aside, { force: true });
     }
-  }
+  } finally { rmSync(tmp, { force: true }); }
   throw new Error(`cannot take ${f}`);
 }
 
@@ -376,7 +409,9 @@ export async function startUi(o: UiOptions): Promise<Ui> {
   const P = await contactModule<PageLib>('page');
   const SBL = await contactModule<{ makeStandby(o: object): unknown }>('standby');
   // Transfers (TRANSFER.md): the page owns the session, so its engine moves the files (apps/contact/page.mjs hooks.transfers).
-  const TX = await contactModule<{ Engine: new (o: object) => unknown; voiceFiles(identity: string): unknown }>('transfer-node');
+  const TX = await contactModule<{ Engine: new (o: object) => unknown; voiceFiles(identity: string): unknown; sendScope?(s: 'work' | 'any'): string }>('transfer-node');
+  // The operator's own app: a file picked anywhere on this computer may go (secrets still refused; SIGELO_SEND_ROOT still limits it).
+  TX.sendScope?.('any');
   // Groups (GROUPS.md): the page handles them at each drain (apps/contact/page.mjs groupRound); the verbs beside it refuse busy.
   const G = await contactModule<GroupLib>('group');
   // Home groups (design/groups-build.md step 6): the same group2.mjs as the phone app; its file beside the identity.
@@ -545,6 +580,14 @@ export async function startUi(o: UiOptions): Promise<Ui> {
     if (a.error) refuse(409, 'agent', `${a.file}: ${a.error}`);
     return a;
   };
+  // As the CLI's enrol (sigelo-agent-enrol.ts) and the page's own enrol routes: a worker index is allocated, and an agent
+  // paired, only where the seat is (a standby, or this machine with the seat elsewhere, would hand out an index the seat
+  // hands out again: two agents with one key).
+  const atSeat = (): void => {
+    if (standbyAs) refuse(409, 'standby', 'Do this on the device that holds the seat: this one reads through it.');
+    const st = seatInfo(path);
+    if (st && !st.here) refuse(409, 'seat_elsewhere', `the seat is with ${st.holder}: agents are enrolled there (DEVICES.md)`);
+  };
   Object.assign(routes, {
     'GET /api/agents': () => {
       const cs = carrier.contacts().contacts, workers = rosterOrNull();
@@ -557,6 +600,7 @@ export async function startUi(o: UiOptions): Promise<Ui> {
     // Enrol (ENROL.md): worker i of the keeper root into the agent's file, so the 25 words restore it;
     // a worker already only has its operator attestation renewed. Nothing here attests a random key.
     'POST /api/agents/enrol': (b: Record<string, unknown>) => serial(async () => {
+      atSeat();
       const a = agentOf(b['agent']), m = me(), t = nowS(), workers = rosterOrNull();
       if (workers === null) refuse(400, 'keeper', `no keeper root at ${keeperPath(path)}: run sigelo-agent keeper --from-words once (your 25 words, read from the terminal)`);
       const holder = lockHolder(a.file);
@@ -576,9 +620,11 @@ export async function startUi(o: UiOptions): Promise<Ui> {
         ...(r.contacts > 0 && { warning: `${r.contacts} contact(s) of ${a.name} know its old DID ${r.old}: they must pair again` }) };
     }),
     'POST /api/agents/pair': (b: Record<string, unknown>) => serial(async () => {
+      atSeat();
       const a = agentOf(b['agent']);
-      const holder = uiHolder(a.file);
-      if (holder !== null) refuse(409, 'busy', busy(a.file, holder, 'pairing here'));
+      // Any holder of the agent's file (a page, a watcher, a host): a second carrier logged in beside it would take its session.
+      const holder = lockHolder(a.file);
+      if (holder !== null) refuse(409, 'busy', busyText(a.file, holder, 'pairing here'));
       // Both sides in this process: my code, the agent's carrier answers it, mine replies.
       const inv = await carrier.invite({ name: a.name === 'default' ? 'agent' : a.name, short: false });
       const other = new lib.Carrier({ identity: () => { const s = id.load(a.file); return { sign: signer(a.file, s).sign, bundle: id.bundleOf(s) }; }, ...lib.pathsFor(a.file), ...opts }) as unknown as Car;
@@ -887,7 +933,8 @@ export async function main(rest: string[]): Promise<number> {
   console.log(ui.url);
   const uf = urlPath(path);
   try { writePrivate(uf, `${ui.url}\n`); } catch {}
-  note(`your page (experimental): ${ui.url} (this machine only; the link is its key: do not share it). Ctrl-C stops it.`);
+  // stderr may be a log (a service's journal, the LaunchAgent's .ui.log): the key only on stdout and in the 0600 file.
+  note(`your page (experimental): ${ui.url.replace(/#.*$/, '')} (this machine only); its link with the key on stdout and in ${uf}: do not share it. Ctrl-C stops it.`);
   if (ui.standby !== null) note(`standby: the seat is with ${ui.standby}; this page reads and sends through it (sigelo-agent device seat take moves it here)`);
   if (ui.remote) {
     if (ui.remote.line !== null) console.log(ui.remote.line);

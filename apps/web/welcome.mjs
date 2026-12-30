@@ -62,6 +62,8 @@ const fill = (s, v) => (v ? String(s).replace(/\{(\w+)\}/g, (m, k) => (Object.ha
 export function t(key, vars) { const i = I18N(); return i ? i.t(key, vars) : fill(key, vars); }
 /** A key kept as English in a table built at load, translated where it is drawn. */
 t.k = (s) => s;
+/** A count's sentence (ui.js t.n): English one / other (the key), a language's form by its plural category; {n} the count. */
+t.n = (n, one, other, vars) => { const i = I18N(); return i?.n ? i.n(n, one, other, vars) : fill(n === 1 ? one : other, { ...vars, n }); };
 export const DEFAULT_RELAY = 'relay.sigelo.ai', CLIP_SECONDS = 60, NAME = /^[a-z0-9][a-z0-9_-]{0,19}$/;
 export const NAME_RULE = t.k('Lowercase letters, digits, _ and -, at most 20.');
 export const WORDS_ATTRS = Object.freeze({ autocomplete: 'off', autocorrect: 'off', autocapitalize: 'none', spellcheck: 'false', 'data-lpignore': 'true', 'data-1p-ignore': 'true', 'data-secret': '' });
@@ -416,7 +418,7 @@ export function firstRun(box, api, { show = true } = {}) {
       settingUp(t('Making your identity'));
       let r;
       try { r = await api.confirm(answers, { name: C.name, relay: C.relay }); } catch (e) { return failed(e); }
-      if (r?.wrong) { go(() => createCheck(t('Word{v} {wrong} did not match. Check your paper, then try again.', { v: r.wrong.length > 1 ? 's' : '', wrong: r.wrong.join(', ') })), { replace: true }); return undefined; }
+      if (r?.wrong) { go(() => createCheck(t.n(r.wrong.length, 'Word {wrong} did not match. Check your paper, then try again.', 'Words {wrong} did not match. Check your paper, then try again.', { wrong: r.wrong.join(', ') })), { replace: true }); return undefined; }
       C.made = r;
       return afterMade();
     });
@@ -539,7 +541,7 @@ export function firstRun(box, api, { show = true } = {}) {
     if (r?.confirm) { R.confirm = r.confirm; current = restoreConfirm; restoreConfirm(); return; }
     restored(r);
   }
-  const agoOf = (tx) => { const m = Math.max(1, Math.round((Date.now() / 1000 - tx) / 60)); return m < 60 ? t('{m} minute{v} ago', { m, v: m === 1 ? '' : 's' }) : t('{round} hour{v} ago', { round: Math.round(m / 60), v: Math.round(m / 60) === 1 ? '' : 's' }); };
+  const agoOf = (tx) => { const m = Math.max(1, Math.round((Date.now() / 1000 - tx) / 60)); return m < 60 ? t.n(m, '1 minute ago', '{n} minutes ago') : t.n(Math.round(m / 60), '1 hour ago', '{n} hours ago'); };
   function restoreChoice() {
     const c = R.choose, add = button(c.copy ? t('Add this phone from {holder}', { holder: c.holder }) : t('Add this phone from another device'), null, true), take = button(c.copy ? t('Take the seat here') : t('Start here as the main one'), null, 'ghost');
     const s = screen({ title: c.copy ? t('Your other device') : t('No sealed copy found'), back: false,

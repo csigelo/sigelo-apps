@@ -9,7 +9,7 @@
 // Checks: the front page (200, HTML) and its headers (HSTS, nosniff, a Content-Security-Policy, a
 // Referrer-Policy, no cookie); /pay-monero.html (301 to /pro.html); each page sigelo.io moved here
 // (moved-from-io.json: 200, HTML); https://<relay>/stats (404: the
-// relay's counts stay on the host); /_stats/ (401 without its password); /llms.txt (200, text); https://<relay>/relay.json (200, JSON, CORS
+// relay's counts stay on the host); /park/..\stats and /park/..%5cstats (400: a backslash in the path); /_stats/ (401 without its password); /llms.txt (200, text); https://<relay>/relay.json (200, JSON, CORS
 // open, cached an hour, its first fields);
 // https://<relay>/challenge?did=… (200, a relay-login body naming this relay, a whole pow_bits);
 // https://<relay>/groups when the challenge says home (200, {ok, groups});
@@ -115,6 +115,23 @@ await check(`https://${RELAY} sees this check's address, not 127.0.0.1`, `https:
   const { r, body, err } = await get(`https://${RELAY}/stats`), name = '/stats 404 from outside (counts on the host only)';
   if (err) fail(name, err);
   else if (r.status !== 404 || body.includes('sigelo-relay-stats')) fail(name, `status ${r.status}${body.includes('sigelo-relay-stats') ? ', the counts' : ''}`);
+  else pass(name);
+}
+// A backslash in the path (nginx.conf's server-level guard, auth.mjs badPath): fetch() would turn it
+// into a slash, so the request goes out by hand, the path as written. 400, never the counts.
+const rawStatus = (path) => new Promise((resolve) => {
+  let got = '';
+  const s = tls.connect({ host: RELAY, port: 443, servername: RELAY, timeout: 20000 }, () => {
+    s.end(`GET ${path} HTTP/1.1\r\nHost: ${RELAY}\r\nUser-Agent: ${UA}\r\nConnection: close\r\n\r\n`);
+  });
+  s.setEncoding('latin1').on('data', (d) => { got += d; });
+  const done = (err) => { s.destroy(); resolve(err ? { err } : { status: Number(/^HTTP\/1\.[01] (\d{3})/.exec(got)?.[1] ?? 0), body: got }); };
+  s.on('end', () => done()).on('timeout', () => done('timeout')).on('error', (e) => done(e.code ?? e.message));
+});
+for (const path of ['/park/..\\stats', '/park/..%5cstats']) {
+  const { status, body, err } = await rawStatus(path), name = `${path} 400 (a backslash in the path never reaches /stats)`;
+  if (err) fail(name, err);
+  else if (status !== 400 || body.includes('sigelo-relay-stats') || body.includes('identities')) fail(name, `status ${status}`);
   else pass(name);
 }
 // The visit statistics are behind basic auth: 401 without credentials, and nothing of them shown.

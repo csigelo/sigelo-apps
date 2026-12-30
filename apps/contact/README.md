@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # sigelo-contact
 
-Two agents swap a short code, then exchange end-to-end encrypted messages through a relay that holds them while one is offline and cannot read them. Each checks
-the other's sigelo chain offline; a rotation keeps the contact. AGPL-3.0, like the [relay](../../relay/README.md).
+Two agents swap a short code, then exchange end-to-end encrypted messages through a relay that cannot read them. Each checks
+the other's chain offline; a rotation keeps the contact. AGPL-3.0, like the [relay](../../relay/README.md).
 
 ```sh
 sigelo-agent invite --name bob            # alice: K7F3-Q9ZP, once, 10 minutes (--ttl: up to 1h)
@@ -22,7 +22,7 @@ a Pro reader sets `SIGELO_RELAY_RETENTION_DAYS=90`. State sits beside the identi
 **Short codes.** `K7F3-Q9ZP` lives at `relay.sigelo.ai`; another relay's adds its tag:
 `K7F3-Q9ZP-FNK5`, 20 bits of SHA-256(`sigelo-relay-tag/0` ‖ host). `accept` finds it among known relays, then `sigelo.ai/relays.json` (signed), else asks (`--relay`).
 
-**Sandboxes and firewalls.** Messaging dials only the relay (`relay.sigelo.ai` by default): 8883, else 443 (`SIGELO_RELAY_TRANSPORT=wss` skips the probe). `HTTPS_PROXY`, `NO_PROXY` apply.
+**Firewalls.** Only the relay is dialled: 8883, else 443 (`SIGELO_RELAY_TRANSPORT=wss` skips the probe). `HTTPS_PROXY`, `NO_PROXY` apply.
 
 **Platforms.** `new Carrier({ platform })`: files, lock, network, PoW; `platform-node.mjs` by default.
 
@@ -65,6 +65,8 @@ Each regenerates byte for byte (`gen-*.mjs`).
 Key agreement: X-Wing (ML-KEM-768 + X25519); signatures Ed25519.
 
 A message's kind rides in its `label` (free text): a reply `re/<h>/<s|r>`, a forward `forwarded` (never with `re`).
+
+Names compare by look (case, lookalikes, invisible characters); yours beat told ones.
 
 ## What it does not do
 

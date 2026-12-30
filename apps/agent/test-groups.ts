@@ -9,7 +9,7 @@
 // with group join), and a create naming no contact makes nothing.
 //   node test-groups.ts   → ALL PASS test-groups.ts (n ok)
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLI, cliIn, done, hasRelay, NO_RELAY, ok, startTestRelay, tmpHome } from './test-helpers.ts';
 import type { Ran } from './test-helpers.ts';
@@ -148,6 +148,51 @@ try {
   const hs = await cli('lead', 'group', 'send', 'crew', 'in the new home');
   ok('lead: group send crew goes to the home group now', hs.status === 0 && (JSON.parse(hs.stdout || '{}') as { seq?: number }).seq !== undefined, hs.stdout + hs.stderr);
   ok('a reads it', (await inbox('a')).messages.some((m) => m.label === 'sigelo-group/2' && m.content === 'in the new home'));
+  // A file to the home group (group send --file): the work-folder, secret and size rules of send-file; posted into the group's log.
+  writeFileSync(join(H, 'notes.txt'), 'the minutes\n');
+  const fs1 = await cli('lead', 'group', 'send', 'crew', '--file', 'notes.txt', '--caption', 'the notes');
+  const fr = JSON.parse(fs1.stdout || '{}') as { mid?: string; seq?: number; name?: string; size?: number };
+  ok('lead: group send crew --file notes.txt --caption: posted (mid, seq, name, size)', fs1.status === 0 && typeof fr.mid === 'string' && fr.seq !== undefined && fr.name === 'notes.txt' && fr.size === 12, fs1.stdout + fs1.stderr);
+  const fa = (await inbox('a')).messages.find((m) => m.label === 'sigelo-group/2' && m.content === 'the notes') as (Msg & { file?: { name: string; size: number } }) | undefined;
+  ok('a reads it: the caption with the file\'s name and size', fa?.file?.name === 'notes.txt' && fa.file.size === 12, JSON.stringify(fa));
+  const outside = join(tmpHome('groups-outside'), 'x.txt'), big = join(H, 'big.bin');
+  writeFileSync(outside, 'x'); writeFileSync(join(H, '.env'), 'TOKEN=1\n'); writeFileSync(big, Buffer.alloc(8 * 2 ** 20 + 1));
+  const [fo, fe, fk] = [await cli('lead', 'group', 'send', 'crew', '--file', outside), await cli('lead', 'group', 'send', 'crew', '--file', '.env'),
+    await cli('lead', 'group', 'send', 'crew', '--file', 'lead.local.json')];
+  ok('group send --file refused as send-file is: outside the work folder, a secret, an identity file: exit 1, nothing posted',
+    fo.status === 1 && fo.stderr.includes('outside the work folder') && fe.status === 1 && fe.stderr.includes('not sent') && fk.status === 1 && fk.stderr.includes('identity files'), [fo, fe, fk].map((r) => r.stderr).join(' | '));
+  // Past 8 MiB: offered to each member paired with as a transfer (a and b), one message in the group naming it; a reads the
+  // message (a direct file, its size) and finds the transfer from lead waiting for its yes. A file outside the work folder past
+  // 8 MiB is refused as transfer send refuses it; --direct without --file is a usage error.
+  const bigOut = join(tmpHome('groups-outside-big'), 'big.bin');
+  writeFileSync(bigOut, Buffer.alloc(8 * 2 ** 20 + 1));
+  const [fb, fbo, fbd] = [await cli('lead', 'group', 'send', 'crew', '--file', 'big.bin', '--direct', 'off', '--caption', 'the big one'), await cli('lead', 'group', 'send', 'crew', '--file', bigOut, '--direct', 'off'),
+    await cli('lead', 'group', 'send', 'crew', 'hi', '--direct', 'off')];
+  const fbr = JSON.parse(fb.stdout || '{}') as { mid?: string; direct?: boolean; size?: number; sent?: { name: string }[]; unpaired?: unknown[] };
+  ok('lead: group send crew --file big.bin (past 8 MiB): a transfer to a and b each, one message posted; outside the work folder refused; --direct without --file: exit 2',
+    fb.status === 0 && fbr.direct === true && fbr.size === 8 * 2 ** 20 + 1 && fbr.sent?.map((m) => m.name).sort().join() === 'a,b' && typeof fbr.mid === 'string' && fb.stderr.includes('past 8 MiB')
+      && fbo.status === 1 && fbo.stderr.includes('outside the work folder') && fbd.status === 2, [fb, fbo, fbd].map((r) => r.stdout + r.stderr).join(' | '));
+  const fba = (await inbox('a')).messages.find((m) => m.label === 'sigelo-group/2' && m.mid === fbr.mid) as (Msg & { file?: { name: string; size: number; direct?: boolean } }) | undefined;
+  const tla = JSON.parse((await cli('a', 'transfer', 'list')).stdout || '{}') as { in?: { name: string; size: number; state: string; contact: string }[] };
+  ok('a reads it: the message names the file and its size (direct), and lead\'s transfer of it reached a, taken as a contact\'s is (asked, or its size rule)',
+    fba?.file?.name === 'big.bin' && fba.file.size === 8 * 2 ** 20 + 1 && fba.file.direct === true && fba.content === 'the big one' && !!tla.in?.some((x) => x.name === 'big.bin' && x.size === 8 * 2 ** 20 + 1 && (x.state === 'asked' || (x.state === 'accepted' && (x as { by?: string }).by === 'rule'))),
+    JSON.stringify(fba) + JSON.stringify(tla.in));
+  const [ft, fc, fg] = [await cli('lead', 'group', 'send', 'crew', 'words', '--file', 'notes.txt'), await cli('lead', 'group', 'send', 'crew', 'hi', '--caption', 'x'),
+    await cli('lead', 'group', 'send', g?.gid ?? '', '--file', 'notes.txt')];
+  ok('group send: a text with --file, --caption without --file: exit 2; --file to the old group of contacts: exit 1, said',
+    ft.status === 2 && fc.status === 2 && fg.status === 1 && fg.stderr.includes('group of contacts'), [ft, fc, fg].map((r) => r.stderr.split('\n')[0]).join(' | '));
+  // Beside a watcher (a host's too): the file read and cleaned here, its bytes handed to the watcher, which posts it on its session.
+  {
+    const w3 = spawn('node', [CLI, 'watch'], { env: envOf('lead'), cwd: H });
+    let w3out = '';
+    w3.stdout.on('data', (d) => { w3out += d; }); w3.stderr.on('data', (d) => { w3out += d; });
+    const end = Date.now() + 30_000;
+    while (!w3out.includes('connected to relay.test') && Date.now() < end) await new Promise((r) => setTimeout(r, 200));
+    const fw = await cli('lead', 'group', 'send', 'crew', '--file', 'notes.txt', '--caption', 'through the watcher');
+    await new Promise<void>((r) => { w3.on('close', () => r()); w3.kill('SIGTERM'); });
+    const fwa = (await inbox('a')).messages.find((m) => m.content === 'through the watcher') as (Msg & { file?: { name: string } }) | undefined;
+    ok('beside lead\'s watcher: group send --file goes through it (on its session); a reads it', fw.status === 0 && fw.stderr.includes('through sigelo-agent watch') && fwa?.file?.name === 'notes.txt', fw.stdout + fw.stderr + w3out.slice(-400));
+  }
   const old = await cli('lead', 'group', 'send', g?.gid ?? '', 'old?');
   ok('the old group by its gid: exit 1, group_moved', old.status === 1 && old.stderr.includes('group_moved'), old.stderr);
 
@@ -162,6 +207,14 @@ try {
   await cli('lead', 'group', 'sync');
   const sc = JSON.parse((await cli('c', 'group', 'sync', 'team')).stdout || '{}') as { groups?: { status: string }[] };
   ok('lead\'s sync lets c in (it invited c): a member', sc.groups?.[0]?.status === 'member', JSON.stringify(sc));
+  const cl = await cli('c', 'group', 'list');
+  const clr = (JSON.parse(cl.stdout || '[]') as { name: string; status: string; invited?: unknown; invitation?: string }[]).find((x) => x.name === 'team');
+  ok('c: group list: team a member, the invitation accepted, nothing pending', clr?.status === 'member' && !clr.invited && clr.invitation === 'accepted by the owner\'s sync' && cl.stderr.includes('member (invitation accepted by the owner\'s sync)'), cl.stdout + cl.stderr);
+  for (const x of ['team', mtr.group?.gid ?? '']) {
+    const again = await cli('c', 'group', 'join', x);
+    const ar = JSON.parse(again.stdout || '{}') as { status?: string; name?: string };
+    ok(`c: group join ${x === 'team' ? 'team' : 'its gid'} again: exit 0, status member`, again.status === 0 && ar.status === 'member' && ar.name === 'team' && again.stderr.includes('already a member'), again.stdout + again.stderr);
+  }
   const na = await cli('lead', 'group', 'add', 'team', 'nobody');
   ok('group add team nobody: exit 1, not_contact', na.status === 1 && na.stderr.includes('not_contact'), na.stderr);
 } finally {

@@ -5,7 +5,7 @@
  * (0.1.17: "An agent MUST always get the owner messages. This must be app level"). The service runs
  * `sigelo-agent watch --spool <dir> --quiet` for one identity file: it holds the relay session, every own
  * message lands in <dir>/<id>.json, and `inbox` and the MCP `sigelo_inbox` beside it take them from there
- * (sigelo-agent-contact.ts takeSpool) instead of logging in, which would evict it.
+ * (sigelo-agent-contact.ts readSpool: given once, never deleted) instead of logging in, which would evict it.
  *
  * One unit per identity: its name carries TAG, 8 hex of the sha256 of the identity file's path,
  * so several identities on one machine each get their own: sigelo-watch-<tag>.service, io.sigelo.watch.<tag>,
@@ -105,8 +105,15 @@ export const argsOf = (p: Plan): string[] => [p.node, p.cli, ...(p.host ? ['host
   ...(p.host === 'acp' && p.acp ? ['--', ...p.acp] : [])];
 const what = (p: Plan): string => (p.host ? `sigelo-agent host ${p.host}` : 'sigelo-agent watch');
 
-// systemd: a word with a space, a quote or a backslash in double quotes, escaped; % doubled (a specifier otherwise).
-const sdWord = (w: string): string => { const t = w.replace(/%/g, '%%'); return /[\s"\\]/.test(t) ? `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : t; };
+// systemd: a word with a space, a quote or a backslash in double quotes, escaped; % doubled (a specifier otherwise). A line
+// break or another control character is refused (it would end the line and start a directive of its own); in ExecStart,
+// $ doubled (a variable otherwise).
+const sdWord = (w: string, exec = false): string => {
+  if (/[\u0000-\u001f\u007f]/.test(w)) throw Object.assign(new Error(`service: ${JSON.stringify(w)} holds a line break or another control character: a unit cannot carry it; use a path or value without one`), { check: 'service_value' });
+  const t = w.replace(/%/g, '%%').replace(/\$/g, exec ? '$$$$' : '$');
+  return /[\s"\\]/.test(t) ? `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : t;
+};
+const sdExec = (w: string): string => sdWord(w, true);
 /** The restart backoff of a unit: RESTART_S, growing in RESTART_STEPS to RESTART_MAX_S (systemd 254 and later; an older one
  *  ignores the two keys with a warning and keeps RESTART_S). */
 export const RESTART_STEPS = 5, RESTART_MAX_S = 300;
@@ -116,14 +123,14 @@ export const RESTART_STEPS = 5, RESTART_MAX_S = 300;
 export function unitOf(p: Plan): string {
   const ka = p.keyAgent ? ['Wants=sigelo-key-agent.service', 'After=sigelo-key-agent.service'] : [];
   return ['[Unit]', `Description=sigelo: receive your owner's messages (${what(p)})`, 'Wants=network-online.target', 'After=network-online.target', ...ka, 'StartLimitIntervalSec=0', '',
-    '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${argsOf(p).map(sdWord).join(' ')}`,
+    '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${argsOf(p).map(sdExec).join(' ')}`,
     'Restart=always', `RestartSec=${RESTART_S}`, `RestartSteps=${RESTART_STEPS}`, `RestartMaxDelaySec=${RESTART_MAX_S}`, `RestartPreventExitStatus=${HANDED_OVER_EXIT}`, `SuccessExitStatus=${HANDED_OVER_EXIT}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
 }
 /** A unit read back: its ExecStart words and its Environment, as systemd splits them (the subset unitOf writes). */
 export function parseUnit(text: string): { exec: string[]; env: Record<string, string>; restart: string | null; wanted: string | null; prevent: string | null } {
-  const words = (s: string): string[] => {
+  const words = (s: string, exec = false): string[] => {
     const out: string[] = [];
-    for (const m of s.matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/g)) out.push((m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : m[2]!).replace(/%%/g, '%'));
+    for (const m of s.matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/g)) { const w = (m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : m[2]!).replace(/%%/g, '%'); out.push(exec ? w.replace(/\$\$/g, '$') : w); }
     return out;
   };
   const env: Record<string, string> = {};
@@ -132,7 +139,7 @@ export function parseUnit(text: string): { exec: string[]; env: Record<string, s
     const m = /^(\w+)=(.*)$/.exec(l);
     if (!m) continue;
     if (m[1] === 'Environment') for (const w of words(m[2]!)) { const i = w.indexOf('='); if (i > 0) env[w.slice(0, i)] = w.slice(i + 1); }
-    if (m[1] === 'ExecStart') exec = words(m[2]!);
+    if (m[1] === 'ExecStart') exec = words(m[2]!, true);
     if (m[1] === 'Restart') restart = m[2]!;
     if (m[1] === 'WantedBy') wanted = m[2]!;
     if (m[1] === 'RestartPreventExitStatus') prevent = m[2]!;
@@ -314,8 +321,9 @@ export function uiPlanFor(identity: string, env: NodeJS.ProcessEnv = process.env
 export const uiArgsOf = (p: UiPlan): string[] => [p.node, p.cli, 'ui', '--no-open', '--identity', p.identity];
 /** The page's systemd user unit. */
 export const uiUnitOf = (p: UiPlan): string => ['[Unit]', 'Description=sigelo: your page at login (sigelo-agent ui)', 'Wants=network-online.target', 'After=network-online.target', '',
-  '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${uiArgsOf(p).map(sdWord).join(' ')}`,
-  'Restart=always', `RestartSec=${RESTART_S}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
+  '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${uiArgsOf(p).map(sdExec).join(' ')}`,
+  // stdout carries the page's link with its key: never into the journal.
+  'StandardOutput=null', 'Restart=always', `RestartSec=${RESTART_S}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
 /** The page's macOS LaunchAgent. */
 export function uiPlistOf(p: UiPlan, label = uiNamesOf(p.identity).label): string {
   const str = (s: string): string => `<string>${xml(s)}</string>`;

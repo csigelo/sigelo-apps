@@ -97,8 +97,13 @@ try {
   const o5 = await book('escrow');
   const tx = SW.D.view(o5).escrow?.tx;
   ok(tx && SW.D.view(o5).gate.open === false, 'escrow: a transaction opened, the gate still shut');
+  // The hook is unsigned: a hint only; the provider is asked, and the order steps to what it answers.
+  const forged = await SW.D.escrowHook(JSON.stringify({ event: 'payment_received', tx })); await W.pump();
+  ok(forged.handled === false && SW.D.view(o5).state === 'signed' && !SW.D.view(o5).gate.open, 'gate: an escrow hook the provider does not confirm (not funded there) opens nothing', JSON.stringify(forged));
+  escrow.set(tx, 'payment_received');
   await SW.D.escrowHook(JSON.stringify({ event: 'payment_received', tx })); await W.pump();
-  ok(SW.D.view(o5).state === 'funded' && SW.D.view(o5).gate.open && BW.D.view(o5).gate.open, 'gate: an escrow provider\'s hook (funded) opens it');
+  ok(SW.D.view(o5).state === 'funded' && SW.D.view(o5).gate.open && BW.D.view(o5).gate.open, 'gate: an escrow provider\'s hook (funded), confirmed by the provider, opens it');
+  escrow.set(tx, 'dispute');
   await SW.D.escrowHook(JSON.stringify({ event: 'dispute', tx })); await W.pump();
   ok(SW.D.view(o5).gate.open === false, 'gate: shut again when disputed');
   ok(A.gateOf({ settle: 'prepay', state: 'paid', ag: { body: { deliverable: { kind: 'result' } } } }) === null && A.gateOf(null) === null, 'gateOf: null for anything but a session');

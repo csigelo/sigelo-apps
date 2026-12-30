@@ -16,6 +16,13 @@ MCP_WRITE = 'write|edit|create|delete|remove|update|insert|set|execute|exec|run|
 HERMES_PRIVILEGED = ['terminal', 'process_manage', 'execute_code', 'write_file', 'patch', 'delegate_task', 'cronjob_manage',
                      'browser_exec', 'browser_cdp', 'computer_use', 'skill_manage', 'memory',
                      'browser_vault_fill', 'browser_vault_enter_code', 'browser_vault_save_login', 'browser_vault_unlock']
+# sigelo-mcp's own writing and read-only tools (= gate.mjs SIGELO_WRITE, SIGELO_READ): privileged, or not, by name under any server.
+SIGELO_WRITE = ['sigelo_accept', 'sigelo_add_attestation', 'sigelo_add_issuer', 'sigelo_busy', 'sigelo_enrol', 'sigelo_enrol_finish',
+                'sigelo_forget_contact', 'sigelo_forget_issuer', 'sigelo_group', 'sigelo_init', 'sigelo_invite', 'sigelo_market_offer', 'sigelo_market_orders',
+                'sigelo_market_request', 'sigelo_pass', 'sigelo_presence', 'sigelo_public', 'sigelo_reply', 'sigelo_rotate', 'sigelo_send', 'sigelo_send_file',
+                'sigelo_set_tier', 'sigelo_sign_challenge', 'sigelo_task', 'sigelo_transfer', 'sigelo_wallet_pay', 'sigelo_wallet_receive']
+SIGELO_READ = ['sigelo_bundle', 'sigelo_contacts', 'sigelo_help', 'sigelo_history', 'sigelo_inbox', 'sigelo_kin', 'sigelo_links',
+               'sigelo_market_search', 'sigelo_send_status', 'sigelo_verify', 'sigelo_wait_for_message', 'sigelo_wallet_balance', 'sigelo_wallet_history', 'sigelo_whoami']
 ATT_KEYS = ['admission', 'claims', 'ctx', 'exp', 'iat', 'iss', 'sub', 'typ', 'v']
 GEN_KEYS = ['created', 'key', 'nonce', 'recovery', 'typ', 'v']
 A2A_FRAME = re.compile(r'^\[A2A inbound — message from a remote agent peer named .*?\]\n\n', re.S)
@@ -94,7 +101,11 @@ def verify_instruction(text, env, cfg, now=None, nonces=None):
 
 
 def privileged(cfg, tool):
-    return tool in cfg['privileged'] or (tool.startswith('mcp_') and tool not in cfg['mcp_allow'] and bool(cfg['mcp_write'].search(tool[4:])))
+    if tool in cfg['privileged']: return True
+    if not tool.startswith('mcp_'): return False
+    if any(tool.endswith('_' + t) for t in SIGELO_WRITE): return True
+    if any(tool.endswith('_' + t) for t in SIGELO_READ): return False
+    return tool not in cfg['mcp_allow'] and bool(cfg['mcp_write'].search(tool[4:]))
 
 
 def _attr(s):  # attacker-influenced (peer name, a DID from the envelope): no quotes, tags or newlines

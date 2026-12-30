@@ -39,7 +39,7 @@
 // lock was refused again; nothing to retry: false. Meanwhile every call answers check cancelled at once, never a dead page:
 // the start waits, and tries again by itself when the activity is back in front after it left ({ev:"foreground"} false then true).
 // local.unlock(opts): the shell's screen lock (none: at once); { force: true } asks it even within a minute of the last (a payment
-// above the pay limit).
+// above the pay limit); { app: true } the app lock itself at the person's Unlock on the locked call screen (call-only ends once confirmed).
 // local.lock (the Android app only; else undefined): { kind: 'screen', get() → { on, after (minutes), secure (the phone has a screen
 // lock) }, set({ on?, after? }) → the same } (after 1, 5, 15 or 60, else refused check lock): the shell's lock at a start and at a
 // return after `after` minutes away; off, the page's own asks (the 25 words, a switch, a payment above the limit) still ask.
@@ -50,7 +50,7 @@
 // group: notifications not in keep, posted before `before`, removed; "New activity" too when keep is empty, unless another
 // profile here registered push (its wake may be that one's). local.foreground() → true | false (the shell's {ev:"foreground"}:
 // the activity resumed or not) | null (no shell, or not said yet); local.onForeground(fn): fn(on) at each change.
-// local.callOnly() → true while only the call screen may show (the shell's {ev:"call-only"}: the app lock deferred by a call, the
+// local.callOnly() → true while only the call screen may show (the shell's {ev:"call-only"}: the app locked during our own ring or call (never another app's), the
 // app over the lock screen for a ring), else false; local.onCallOnly(fn): fn(on) at each change (the Android app only).
 // local.reload() (ui.js Settings → About, "Reload the app"): the shell loads the page again from its start; a tab, env.reload().
 // local.stay (the Android app only; else undefined): Stay connected, the shell's switch for the phone (not per profile; no longer in Settings, Built in push keeps the process):
@@ -583,7 +583,8 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
     async share(text) { if (!raw) throw new Error('no share sheet'); await raw.share(text); },
     // The screen lock before a screen that shows or spends the identity (ui.js: a screen declared guard); a page has none.
     // force: asked even within a minute of the last confirmation (a payment above the pay limit).
-    async unlock({ force = false } = {}) { if (shell) await (await shellOf()).unlock({ force: force === true }); },
+    // app: the app lock itself, now (ui.js's locked call screen, the person's Unlock): during our call too (MainActivity.unlockApp).
+    async unlock({ force = false, app = false } = {}) { if (shell) await (await shellOf()).unlock(app === true ? { app: true } : { force: force === true }); },
     // The start again after "The screen lock was not confirmed" (its card's Try again): true once the identity opened.
     retry: shell ? () => retry() : undefined,
     // The app lock's settings (Settings → Lock), the shell's; a page has none.

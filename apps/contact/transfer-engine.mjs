@@ -7,7 +7,7 @@
 //   const io = { lock(fn), read() → text | null, write(text),                          the records file, under its lock
 //     have: { read(id) → bytes | null, write(id, bits) }, list: { read(id, side), write(id, side, bytes), drop(id, side) },
 //     part: { open(id) → { write(bytes, pos), flush(), close() }, drop(id), sha256(id) → hex, exists?(id) },
-//     free() → bytes free (sync; Infinity: unknown), land(r, c) → the place it was saved (a path, a content URI),
+//     free() → bytes free (sync; null: not known yet, nothing accepted until it is), land(r, c) → the place it was saved (a path, a content URI),
 //     prepare({ path | doc }) → { file, name, size, mtimeMs, hashes, whole }, source(r) → { read(i), close() },
 //     changed(r) → true when the file sent is not the one hashed (size or modification time moved),
 //     tor: null | { caps(), serve(engine, side, r, a), connect(engine, side, r, x, a), close(a) },
@@ -77,6 +77,8 @@ export const FILE_V = 'sigelo-transfers/1';
 export { TRANSFER_LABEL };
 export { RELAY_ONLY };
 const KEPT = 30 * DAY, RETRY_MS = 5000, STUN_PORT = 3478;
+// How far past MANIFEST_TTL a manifest's expiry may lie (the two clocks apart): a later one is cut to it (T-2).
+const EXP_SKEW = 600;
 export const FREE_MARGIN = 64 * CHUNK;
 export const RELAY_MAX = MAX_FILE, FALLBACK_MS = 20_000, STALL_MS = 30_000, STALE_S = 600;
 /** Roaming: a drop paused at most PAUSE_MS without a channel; a channel silent NET_STALL_MS after a network change is dead; retries spaced up to RETRY_MAX_MS. */
@@ -173,10 +175,10 @@ export async function send({ carrier, io, to, path, doc, via = 'auto', direct, l
  * check metadata (its meta beside): it goes only kept. kept: true on what goes as it is by choice (a retry keeps it so).
  * keepHow: the words that keep it, for the refusal's line.
  */
-export async function prepare({ io, path, doc, name, keepMetadata, keepHow }) {
+export async function prepare({ io, path, doc, name, keepMetadata, keepHow, again = false }) {
   if (keepMetadata !== undefined && typeof keepMetadata !== 'boolean') fail('usage', 'keep_metadata: true or false');
   const keep = keepMetadata ?? state(io, Math.floor(Date.now() / 1000), (s) => s.settings.keep_metadata === true);
-  const f = await io.prepare({ path, doc, ...(name !== undefined && { name }), clean: !keep });
+  const f = await io.prepare({ path, doc, ...(name !== undefined && { name }), clean: !keep, ...(again && { again: true }) });
   if (keep) return { ...f, kept: true };
   const label = name ?? f.name ?? String(path ?? doc ?? '').split('/').pop();
   const no = f.meta ? refusal(f.meta, label) : null;
@@ -241,6 +243,8 @@ const haveOf = (io, r) => { const b = io.have.read(r.id); try { return new Have(
 /** Free disk for a record (in s), or disk_full. */
 const room = (io, r, promised = 0) => {
   const need = r.size - haveOf(io, r).bytes(r.size), free = io.free();
+  // Not known yet (a page's first answer still to come): nothing is taken on trust (T-12); an accept says so.
+  if (free === null || free === undefined || Number.isNaN(free)) fail('disk_unknown', `the free space here is not known yet: accept ${r.name} again in a moment`);
   if (free < need + promised + FREE_MARGIN) fail('disk_full', `${r.name} needs ${need} bytes more here, ${free} are free${promised ? ` (${promised} promised to files accepted before)` : ''}`);
 };
 
@@ -296,11 +300,12 @@ export async function retry({ carrier, io, id, local = false, engine = null }) {
   // was found in it, or it was kept): kept by choice, read again as it is; else it must be the file offered (a change could
   // have brought metadata in), and is cleaned again (refused as prepare refuses).
   let f;
-  if (r.orig) f = await prepare({ io, path: r.orig, doc: r.orig, keepMetadata: false });
-  else if (r.kept) f = { ...(await io.prepare({ path: r.file, doc: r.file })), kept: true };
+  // again: a file sent from here before (its folder was allowed then), so the work-folder rule is not asked again.
+  if (r.orig) f = await prepare({ io, path: r.orig, doc: r.orig, keepMetadata: false, again: true });
+  else if (r.kept) f = { ...(await io.prepare({ path: r.file, doc: r.file, again: true })), kept: true };
   else {
     if (await io.changed(r)) fail('file_changed', `${r.name} changed or went since it was offered: send it again`);
-    f = await prepare({ io, path: r.file, doc: r.file, keepMetadata: false });
+    f = await prepare({ io, path: r.file, doc: r.file, keepMetadata: false, again: true });
   }
   engine?.drop(id, 'cancelled');
   state(io, now, (s) => { if (s.out[id]) Object.assign(s.out[id], { state: 'cancelled', at: now, retried: true }); });
@@ -334,18 +339,21 @@ export async function cancel({ carrier, io, id, local = false, engine = null }) 
   await sendMsg(carrier, side === 'in' ? r.from : r.to, { typ: 'end', id, reason: 'cancelled' }, local).catch(() => {});
   return r;
 }
-/** A finished, failed or unwanted record and its partials gone, here only. */
-export function forget({ carrier, io, id, engine = null }) {
+/** A finished, failed or unwanted record and its partials gone here. One not over yet (an offer still out, a file asked
+ *  here) is ended there too (cancelled, declined), so it is not offered again nor sent over the relay lane (T-11). */
+export function forget({ carrier, io, id, engine = null, local = false }) {
   const now = nowS(carrier);
-  const r = state(io, now, (s) => {
+  const { r, side } = state(io, now, (s) => {
     const x = either(s, id);
     if (x.side === 'in' && STATES_LIVE_IN.includes(x.r.state)) fail('transfer_state', `transfer ${id} is ${x.r.state}: cancel it first`);
     delete s[x.side][id];
-    return x.r;
+    return x;
   });
   engine?.drop(id, 'cancelled');
   dropPartial(io, id);
   io.list.drop(id, 'out');
+  const open = side === 'out' ? !['done', 'declined', 'cancelled', 'expired', 'relayed'].includes(r.state) : ['asked', 'interrupted'].includes(r.state);
+  if (open) void sendMsg(carrier, side === 'in' ? r.from : r.to, { typ: 'end', id, reason: side === 'in' ? 'declined' : 'cancelled' }, local).catch(() => {});
   return r;
 }
 export function dropPartial(io, id) { io.part.drop(id); io.have.write(id, null); io.list.drop(id, 'in'); }
@@ -545,10 +553,12 @@ export class Engine {
   }
 
   async round(pick) {
+    // Each message on its own: one that fails in any way (a refusal, a Tor error, a bug) is said and the batch goes on, since
+    // the messages were taken from the carrier and the rest would be lost (T-10).
     for (const m of this.carrier.takeTransfers(pick)) {
       try { await this.#onMessage(m); } catch (e) {
-        if (!(e instanceof MsgError)) throw e;
-        this.emit('refused', { from: m.from, check: e.check, detail: e.message });
+        if (e instanceof MsgError) this.emit('refused', { from: m.from, check: e.check, detail: e.message });
+        else this.emit('error', { from: m.from, detail: e?.message ?? String(e) });
       }
     }
     const now = this.now(), relay = [], stopped = [], up = pick ? true : this.up();
@@ -613,21 +623,25 @@ export class Engine {
   async #onMessage(m) {
     const x = checkMessage(m.content), now = this.now();
     if (x.typ === 'manifest') {
+      // The expiry is the sender's word: kept at most MANIFEST_TTL (and a clock's EXP_SKEW) from its arrival here.
+      const exp = Math.min(x.exp, now + MANIFEST_TTL + EXP_SKEW);
       let c = null;
       try { c = contactOf(this.carrier, m.from); } catch {}
       const trust = c ? trustOf(c, this.compared) : 'other';
       const r = this.st((s) => {
         if (s.in[x.id]) return null;   // seen
+        // An id this side sends under (a contact echoing it): never taken as an incoming one (its key, cancel and forget are mine).
+        if (s.out[x.id]) return 'echo';
         if (x.exp <= now) return null;
         // sigelo-transfer/1: a key pins the sender (it sent /1); none, from a contact pinned so, is refused.
         if (x.key !== undefined) { mark(s, 'xfer', m.from); s.keys ??= {}; s.keys[x.id] = x.key; }
         else if (pinnedOf(s, m.from)) {
-          s.in[x.id] = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'failed', reason: 'transfer_downgrade', detail: DOWNGRADE, attempt: 0, at: now, got: 0 };
+          s.in[x.id] = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp, state: 'failed', reason: 'transfer_downgrade', detail: DOWNGRADE, attempt: 0, at: now, got: 0 };
           return 'downgrade';
         }
         const waiting = Object.values(s.in).filter((y) => y.state === 'asked');
         if (waiting.length >= WAIT_ALL || waiting.filter((y) => y.from === m.from).length >= WAIT_CONTACT) return 'busy';
-        const rec = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp: x.exp, state: 'asked', attempt: 0, at: now, got: 0, ...(x.key !== undefined && { sealed: true }), ...(x.topic !== undefined && { topic: x.topic }), ...(x.caption !== undefined && { caption: x.caption }), ...(x.album !== undefined && { album: x.album }) };
+        const rec = { id: x.id, from: m.from, contact: m.name, name: safeName(x.name), size: x.size, sha256: x.sha256, chunks: x.chunks, list: x.list, exp, state: 'asked', attempt: 0, at: now, got: 0, ...(x.key !== undefined && { sealed: true }), ...(x.topic !== undefined && { topic: x.topic }), ...(x.caption !== undefined && { caption: x.caption }), ...(x.album !== undefined && { album: x.album }) };
         s.in[x.id] = rec;
         // The accept rule: a yes given by the rule, when the disk has room. Whatever the direct switch: off (or not
         // asked yet), #offer leaves direct out and the file comes over Tor, else the sender's relay lane (no_path).
@@ -645,6 +659,7 @@ export class Engine {
         }
         return { ...rec };
       });
+      if (r === 'echo') fail('transfer_message', 'a manifest under the id of a transfer sent from here');
       if (r === 'busy') { await sendMsg(this.carrier, m.from, { typ: 'end', id: x.id, reason: 'busy' }, false).catch(() => {}); return; }
       if (r === 'downgrade') {
         this.emit('failed', { id: x.id, side: 'in', reason: 'transfer_downgrade', detail: DOWNGRADE });
@@ -674,7 +689,9 @@ export class Engine {
     const a = this.attempts.get(r.id);
     if (x.reason === 'try_tor') {
       if (side !== 'out' || !a || a.attempt !== x.attempt || !this.io.tor) return;
-      return this.io.tor.serve(this, side, r, a);
+      // Detached: the control port's answers (up to 15 s a command) must not hold the next message (T-10).
+      void Promise.resolve().then(() => this.io.tor.serve(this, side, r, a)).catch((e) => this.emit('error', { id: r.id, detail: e?.message ?? String(e) }));
+      return;
     }
     if (x.reason === 'done' && side === 'out') {
       this.st((s) => { if (s.out[r.id]) Object.assign(s.out[r.id], { state: 'done', at: this.now(), sent: r.size }); });
@@ -956,6 +973,7 @@ export class Engine {
     const t0 = Date.now(), start = a.got;
     let saved = Date.now(), part = null;
     const opened = io.part.open(id).then((p) => { part = p; return p; });
+    opened.catch(() => {});   // its failure is the attempt's (onEnd below, a write), never an unhandled rejection (T-3)
     this.emit('active', { id, side: 'in', path: a.path });
     a.proto = new Pull({
       m: { ...r, chunk: CHUNK }, have, hashes: known, channel: ch, flushEach: io.flushEach ?? 8,
@@ -970,7 +988,7 @@ export class Engine {
       },
       onList: (h) => { try { io.list.write(id, 'in', h); } catch {} },
       onProgress: (n) => { a.got += n; a.moved = Date.now(); a.rate = (a.got - start) / 1e6 / Math.max(0.001, (Date.now() - t0) / 1000); },
-      onEnd: (reason, o) => { void opened.then(() => this.#pulled(r, a, part, have, reason, o), (e) => this.#pulled(r, a, null, have, 'cancelled', { gone: true, error: e })); },
+      onEnd: (reason, o) => { void opened.then(() => this.#pulled(r, a, part, have, reason, o), (e) => this.#pulled(r, a, null, have, 'cancelled', { gone: true, error: e })).catch((e) => this.#landFailed(r, a, e)); },
     });
     a.proto.start();
   }
@@ -999,18 +1017,26 @@ export class Engine {
     }
     return this.#land(r, a);
   }
+  // Whatever failed while the file was finished, read back or placed (a full disk, a permission, the contact forgotten
+  // meanwhile): the record failed (land), the partial kept, said; never a rejection nobody handles (the process would end).
+  #landFailed(r, a, e) {
+    if (a && this.attempts.get(r.id) === a) { this.attempts.delete(r.id); this.closeAttempt(a); }
+    this.fail('in', r.id, 'land', `${r.name} could not be finished: ${e?.message ?? e}`);
+  }
   // A file read back whole: placed (io.land), one inbox item, the sender told done. Not placed (no room, no
   // permission): said in the record (failed, land), the partial kept; resume tries again without the network.
   async #land(r, a) {
     const id = r.id, io = this.io, carrier = this.carrier;
-    if (!a && (await io.part.sha256(id)) !== r.sha256) {
-      dropPartial(io, id);
-      this.fail('in', id, 'chunk_hash', 'the file read back is not the manifest\'s: dropped');
-      return;
-    }
-    const c = contactOf(carrier, r.from);
-    let path;
-    try { path = await io.land(r, c); } catch (e) {
+    let c, path;
+    try {
+      if (!a && (await io.part.sha256(id)) !== r.sha256) {
+        dropPartial(io, id);
+        this.fail('in', id, 'chunk_hash', 'the file read back is not the manifest\'s: dropped');
+        return;
+      }
+      c = contactOf(carrier, r.from);
+      path = await io.land(r, c);
+    } catch (e) {
       if (a) { this.attempts.delete(id); this.closeAttempt(a); }
       this.fail('in', id, 'land', `${r.name} came whole but could not be saved: ${e.message}`);
       return;

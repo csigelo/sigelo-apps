@@ -6,7 +6,9 @@
 // and off, the callee's, the callee first; the call's own connection untouched meanwhile; a weak link pausing video and
 // leaving audio, resuming once clean; relay only for video too; the screen away (stops the camera and sending, keeps
 // receiving); the camera refused (the call stays audio); an older app (no video: said, audio on); a network change
-// (the call reconnects first, then a fresh video connection); the end (everything closed).
+// (the call reconnects first, then a fresh video connection); the end (everything closed); the preview before sharing
+// (nothing sent), Switch camera (one camera open at a time, the same sender), the screen away while the camera opens.
+// The far end's track arrives with no stream (a bare transceiver, as browsers give it): shown all the same.
 //   node apps/contact/test-call-video.mjs   → ALL PASS (n)
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -165,7 +167,7 @@ const BASE = {
     'voffer from the caller, vanswer from the callee: padded, one video stream each');
   ok(net.made === made0 + 2 && net.transceivers === 1 && A.phone.v.pc.cfg.bundlePolicy === 'max-bundle' && A.phone.v.pc.cfg.certificates?.length === 1 && A.phone.v.pc !== pcA,
     'one transceiver, on a connection of its own with a fresh certificate (the call\'s connection is another)');
-  ok(await until(() => vv(B).theirs === 'on' && vv(B).since > 0 && B.vids.at(-1)?.video === true), 'the callee: theirs on (the screen says they turned the camera on), the far end\'s video given');
+  ok(await until(() => vv(B).theirs === 'on' && vv(B).since > 0 && B.vids.at(-1)?.getVideoTracks?.()[0]?.kind === 'video'), 'the callee: theirs on (the screen says they turned the camera on), the far end\'s video given');
   const e = enc(A);
   ok(e?.active === true && e.maxBitrate === VIDEO_BPS && e.maxFramerate === 15 && e.priority === 'very-low' && e.networkPriority === 'very-low' && vsender(A).p.degradationPreference === 'maintain-framerate'
     && vsender(A).track?.kind === 'video' && vsender(A).track.contentHint === 'motion',
@@ -375,6 +377,85 @@ const BASE = {
   ok(await until(() => A.phone.v?.seq > seq0 && videoUp(A, B) && net.flowing(A.phone.v.pc) && enc(A)?.active === true && enc(B)?.active === true, 6000), 'then a fresh video connection, video flowing again', `${A.phone.v?.seq} ${A.phone.v?.pc?.iceConnectionState}`);
   clearInterval(w);
   ok(ended.length === 0 && A.cams === cams[0] && B.cams === cams[1] && vv(A).mine === 'on' && vv(B).mine === 'on' && !net.cameras.slice(-2).some((t) => t.stopped), 'the call never ended; the cameras kept on, not asked again', JSON.stringify([ended, A.cams, B.cams, cams]));
+  await A.phone.hangup(); stop(A, B);
+}
+
+// 11. The preview before sharing, Switch camera, one camera open at a time (most phones refuse the second while the first
+// runs: the fake camera here does), the screen away while the camera opens (Android's permission dialog over the app).
+{
+  const net = withVideo(fakeNet()), world = { net };
+  const phoneCam = (H) => async (f) => { H.cams++; if (net.cameras.some((t) => !t.stopped && t.owner === H.name)) throw Object.assign(new Error('Could not start video source'), { check: 'no_camera' }); if (H.noBack && f === 'environment') throw Object.assign(new Error('no back camera'), { check: 'no_camera' }); const s = await net.camera(f); s.getVideoTracks()[0].owner = H.name; return s; };
+  const A = host('alice', net, world, { camera: (f) => phoneCam(A)(f) }), B = host('bob', net, world, { camera: (f) => phoneCam(B)(f) });
+  await sleep(60); await talk(A, B);
+  const posted0 = A.posted.filter((x) => x.path === '/api/calls/video').length, made0 = net.made;
+  await A.phone.preview();
+  ok(vv(A).mine === 'preview' && A.cams === 1 && A.previews.at(-1)?.getVideoTracks()[0]?.kind === 'video' && A.phone.v.pc === null && net.made === made0
+    && A.posted.filter((x) => x.path === '/api/calls/video').length === posted0 && !A.sent.some((x) => VIDEO_TYPS.includes(x.typ)), 'the preview: the camera open and shown here only; no connection, no video message, nothing sent', JSON.stringify(vv(A)));
+  await sleep(200);
+  ok(vv(B).theirs === 'off' && !A.sent.some((x) => VIDEO_TYPS.includes(x.typ)), 'the far end sees nothing of a preview (no vstate either)');
+  await A.phone.flip();
+  ok(vv(A).mine === 'preview' && vv(A).facing === 'environment' && A.previews.at(-1)?.getVideoTracks()[0]?.facing === 'environment' && net.cameras.at(-2).stopped && vv(A).error === null && !A.sent.some((x) => VIDEO_TYPS.includes(x.typ)),
+    'Switch camera in the preview: the front one stopped first, the back one opened and shown; still nothing sent', JSON.stringify(vv(A)));
+  const camsBefore = A.cams, shown = A.previews.at(-1);
+  await A.phone.video(true);
+  ok(vv(A).mine === 'on' && A.cams === camsBefore && A.previews.at(-1) === shown && await until(() => videoUp(A, B) && vsender(A)?.track === shown.getVideoTracks()[0] && enc(A)?.active === true),
+    'Share: the camera of the preview itself sent (not opened again), the video connection made');
+  ok(await until(() => vv(B).theirs === 'on' && B.vids.at(-1)?.getVideoTracks?.()[0]?.kind === 'video'), 'the far end shows it');
+  const snd = vsender(A), rep0 = snd.replaced, offers0 = A.sent.filter((x) => x.typ === 'voffer').length, pc0 = A.phone.v.pc, vids0 = B.vids.length;
+  await A.phone.flip();
+  ok(vv(A).facing === 'user' && vsender(A) === snd && snd.replaced === rep0 + 1 && snd.track?.facing === 'user' && !snd.track.stopped && A.phone.v.pc === pc0 && enc(A).active === true,
+    'Switch camera while sharing: the same connection and sender, the new camera put in place (replaceTrack)', JSON.stringify([vv(A), snd.replaced, rep0]));
+  await sleep(200);
+  ok(A.sent.filter((x) => x.typ === 'voffer').length === offers0 && B.vids.length === vids0 && vv(B).theirs === 'on', 'no new offer; the far end keeps its picture (no new stream, no off)');
+  // The other camera refused: this one again, the reason said, still sharing.
+  A.noBack = true;
+  await A.phone.flip();
+  ok(vv(A).facing === 'user' && vv(A).mine === 'on' && vv(A).error?.check === 'no_camera' && vsender(A).track?.facing === 'user' && !vsender(A).track.stopped && enc(A).active === true,
+    'the back camera refused: the front one again, still sharing, the reason said', JSON.stringify(vv(A)));
+  A.noBack = false;
+  // The preview of a sharing camera is reachable; Stop from it: off, the far end told.
+  await A.phone.video(false);
+  ok(vv(A).mine === 'off' && net.cameras.filter((t) => t.owner === 'alice').every((t) => t.stopped) && await until(() => vv(B).theirs === 'off'), 'Stop: the camera off, the far end told');
+  // A preview cancelled: nothing ever sent.
+  const sentV = A.sent.filter((x) => VIDEO_TYPS.includes(x.typ)).length;
+  await A.phone.preview(); await A.phone.video(false);
+  await sleep(150);
+  ok(vv(A).mine === 'off' && A.sent.filter((x) => VIDEO_TYPS.includes(x.typ)).length === sentV && A.previews.at(-1) === null && net.cameras.filter((t) => t.owner === 'alice').every((t) => t.stopped), 'Cancel on the preview: the camera closed, nothing sent');
+  // The screen away while the camera opens (a permission dialog): the camera closed at once; back: opened again, one at a time.
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  B.phone.useVideo({ camera: async (f) => { await slow; return phoneCam(B)(f); }, onVideo: (s) => B.vids.push(s), onPreview: (s) => B.previews.push(s) });
+  const opening = B.phone.preview();
+  await sleep(20);
+  await B.phone.videoAway(true);
+  B.phone.useVideo({ camera: (f) => phoneCam(B)(f), onVideo: (s) => B.vids.push(s), onPreview: (s) => B.previews.push(s) });
+  release(); await opening;
+  ok(vv(B).mine === 'preview' && B.phone.v.stream === null, 'away while the camera opened: nothing held while away');
+  await B.phone.videoAway(false);
+  ok(vv(B).mine === 'preview' && B.phone.v.stream?.getVideoTracks()[0] && !B.phone.v.stream.getVideoTracks()[0].stopped && net.cameras.filter((t) => t.owner === 'bob' && !t.stopped).length === 1, 'back: the camera opened again, one open', JSON.stringify(vv(B)));
+  await B.phone.video(false);
+  // Camera off while it is still opening: cancelled, nothing sent.
+  let rel2;
+  const slow2 = new Promise((r) => { rel2 = r; });
+  B.phone.useVideo({ camera: async (f) => { await slow2; return net.camera(f); }, onVideo: (s) => B.vids.push(s), onPreview: (s) => B.previews.push(s) });
+  const sentB = B.sent.filter((x) => VIDEO_TYPS.includes(x.typ)).length;
+  const on = B.phone.video(true);
+  await B.phone.video(false);
+  rel2(); await on;
+  ok(vv(B).mine === 'off' && net.cameras.at(-1).stopped && B.sent.filter((x) => VIDEO_TYPS.includes(x.typ)).length === sentB, 'Camera off while the camera opened: cancelled, the camera closed, nothing sent');
+  // Share tapped while the preview's camera is still switching: shared once the other camera is open (never stuck in preview).
+  let rel3;
+  const slow3 = new Promise((r) => { rel3 = r; });
+  B.phone.useVideo({ camera: async (f) => { if (f === 'environment') await slow3; return phoneCam(B)(f); }, onVideo: (s) => B.vids.push(s), onPreview: (s) => B.previews.push(s) });
+  await B.phone.preview();
+  const flipping = B.phone.flip();
+  await sleep(20);
+  const sharing = B.phone.video(true);
+  rel3(); await flipping; await sharing;
+  ok(vv(B).mine === 'on' && vv(B).facing === 'environment' && await until(() => vsender(B)?.track?.facing === 'environment' && !vsender(B).track.stopped && enc(B)?.active === true && vv(A).theirs === 'on'),
+    'Share during a switch in the preview: shared, the switched camera sent', JSON.stringify([vv(B), vsender(B)?.track]));
+  await B.phone.video(false);
+  ok(state(A) === 'active' && state(B) === 'active' && connected(audioPc(A)) && connected(audioPc(B)), 'the call itself untouched throughout');
   await A.phone.hangup(); stop(A, B);
 }
 

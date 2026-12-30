@@ -30,28 +30,35 @@
 // kept); off: Tor, else no path. The accept rule: transfer-engine.mjs. Tor: settings.tor
 // (default on), effective only when a tor daemon answers (SIGELO_TOR: "<control host:port>[,<socks
 // host:port>]", default 127.0.0.1:9051,127.0.0.1:9050; "off": none; SIGELO_TOR_PASSWORD for a
-// HashedControlPassword). STUN: SIGELO_STUN, host:port, comma-separated ("" = host candidates only),
+// HashedControlPassword; the cookie by SAFECOOKIE only, from SIGELO_TOR_COOKIE or the COOKIEFILE tor reports when it lies in
+// one of tor's own data folders, torCookie). STUN: SIGELO_STUN, host:port, comma-separated ("" = host candidates only),
 // default port 3478 of this agent's relay host and the contact's (coturn there, relay/deploy/README.md).
 import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { closeSync, createReadStream, existsSync, readdirSync, fdatasyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, createReadStream, existsSync, fstatSync, readdirSync, readSync, realpathSync, fdatasyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { open as openFile } from 'node:fs/promises';
 import net from 'node:net';
 import { createRequire } from 'node:module';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TRANSFER_SEND, contactDir } from './carrier.mjs';
 import { fail } from './kdf.mjs';
-import { sendable, transact } from './platform-node.mjs';
+import { replaceSynced, sendable, sendScope, transact } from './platform-node.mjs';
 import * as E from './transfer-engine.mjs';
 import { CHUNK, MAX_SIZE, T, TRANSFER_LABEL, chunkLength, chunksOf, deframer, enframe, frames, readFrame } from './transfer.mjs';
 
 export const { FILE_V, contactOf, directFor, routeFor, trustOf } = E;
 const { OVER } = E;
 export { TRANSFER_LABEL };
+/** The process's send scope (platform-node.mjs sendScope): 'any' in the operator's own app, 'work' (the default) elsewhere. */
+export { sendScope };
+// A file being sent is opened never through a symbolic link at its last step (sendable resolved it).
+const NOFOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 const TOR_CONNECT_MS = 120_000, TOR_PROBE_MS = 1500, SENT_KEEP_MS = 24 * 3600 * 1000;
 
 export const transfersPath = (identity) => identity.replace(/\.json$/, '') + '.transfers.json';
-const writeAtomic = (file, bytes) => { const tmp = `${file}.tmp`; rmSync(tmp, { force: true }); writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' }); renameSync(tmp, file); };
+// The transfers file, durably (platform-node.mjs replaceSynced: synced before and after the rename; T-13).
+const writeAtomic = (file, bytes) => replaceSynced(file, bytes);
 const folder = (d) => mkdirSync(d, { recursive: true, mode: 0o700 });
 const datasync = (fd) => { try { fdatasyncSync(fd); } catch {} };
 const u8 = (b) => new Uint8Array(b.buffer, b.byteOffset, b.length);
@@ -111,13 +118,13 @@ export function nodeIo(identity, filesDir = identity.replace(/\.json$/, '') + '.
       }
       fail('file_exists', `64 files of that name and hash are in ${to} already`);
     },
-    async prepare({ path, clean = false }) {
+    async prepare({ path, clean = false, again = false }) {
       // A cleaned copy of ours (a resume reads it again): checked when it was made, not refused as one of this identity's files.
       if (!clean && isSent(path)) {
         const st = statSync(path), { hashes, whole } = await hashFile(path, st.size);
         return { file: path, name: basename(path).replace(/^[0-9a-f]{16}-/, ''), size: st.size, mtimeMs: st.mtimeMs, hashes, whole };
       }
-      const f = sendable(path, { base: identity.replace(/\.json$/, ''), files: filesDir, log: logPath }, MAX_SIZE);
+      const f = sendable(path, { base: identity.replace(/\.json$/, ''), files: filesDir, log: logPath }, MAX_SIZE, { again });
       // Metadata removed (transfer-engine.mjs prepare): a cleaned copy, 0600, in <files>/.sent/, is what is hashed and read
       // chunk by chunk; the file itself is never written to. Nothing to remove: the file itself, as before.
       let meta;
@@ -132,7 +139,7 @@ export function nodeIo(identity, filesDir = identity.replace(/\.json$/, '') + '.
       const { hashes, whole } = await hashFile(f.real, f.size);
       // The file must still be the one hashed.
       const s2 = statSync(f.real);
-      if (s2.size !== f.size || s2.mtimeMs !== f.mtimeMs) fail('file_changed', `${path} changed while it was read: send it again`);
+      if (s2.size !== f.size || s2.mtimeMs !== f.mtimeMs || s2.ino !== f.ino || s2.dev !== f.dev) fail('file_changed', `${path} changed while it was read: send it again`);
       return { file: f.real, name: f.name, size: f.size, mtimeMs: f.mtimeMs, hashes, whole, ...(meta && { meta }) };
     },
     // The cleaned copies (.sent/): each deleted once every record sending it is over for good (OVER), never the operator's file.
@@ -179,7 +186,7 @@ export function nodeIo(identity, filesDir = identity.replace(/\.json$/, '') + '.
  * cannot be cleaned (the file goes as it is; meta says why).
  */
 async function cleanCopy(f, dir) {
-  const M = await import('./metadata.mjs'), fh = await openFile(f.real, 'r');
+  const M = await import('./metadata.mjs'), fh = await openFile(f.real, NOFOLLOW);
   const reader = { size: f.size, read: async (o, n) => { const b = Buffer.alloc(Math.max(0, Math.min(n, f.size - o))); const { bytesRead } = await fh.read(b, 0, b.length, o); return u8(b.subarray(0, bytesRead)); } };
   let out = null, fd = null;
   try {
@@ -202,7 +209,7 @@ async function cleanCopy(f, dir) {
 }
 
 async function hashFile(file, size) {
-  const n = chunksOf(size), hashes = new Uint8Array(n * 32), whole = createHash('sha256'), fh = await openFile(file, 'r'), buf = Buffer.alloc(CHUNK);
+  const n = chunksOf(size), hashes = new Uint8Array(n * 32), whole = createHash('sha256'), fh = await openFile(file, NOFOLLOW), buf = Buffer.alloc(CHUNK);
   try {
     for (let i = 0; i < n; i++) {
       const len = chunkLength(size, i);
@@ -226,7 +233,7 @@ export const prepare = (o) => E.prepare({ ...o, io: ioOf(o) });
 /** What removing metadata would take out of a file on this computer (the page's line and box) → { kind, state, found, partial }. */
 export async function inspectMeta({ identity, carrier, path, name }) {
   const f = sendable(path, { base: identity.replace(/\.json$/, ''), files: carrier?.filesDir, log: carrier?.logPath ?? null }, MAX_SIZE);
-  const M = await import('./metadata.mjs'), fh = await openFile(f.real, 'r');
+  const M = await import('./metadata.mjs'), fh = await openFile(f.real, NOFOLLOW);
   try {
     const reader = { size: f.size, read: async (o, n) => { const b = Buffer.alloc(Math.max(0, Math.min(n, f.size - o))); const { bytesRead } = await fh.read(b, 0, b.length, o); return u8(b.subarray(0, bytesRead)); } };
     return await M.inspect(reader, { name: typeof name === 'string' && name !== '' ? name : f.name });
@@ -275,7 +282,35 @@ export function torConfig(env = process.env) {
   if (v === 'off') return null;
   const [c, s] = (v || '127.0.0.1:9051,127.0.0.1:9050').split(',').map((x) => x.trim());
   const hp = (x, d) => { const m = /^(.+):(\d{1,5})$/.exec(x ?? ''); return m ? [m[1], Number(m[2])] : d; };
-  return { control: hp(c, ['127.0.0.1', 9051]), socks: hp(s, ['127.0.0.1', 9050]), password: env.SIGELO_TOR_PASSWORD ?? null };
+  return { control: hp(c, ['127.0.0.1', 9051]), socks: hp(s, ['127.0.0.1', 9050]), password: env.SIGELO_TOR_PASSWORD ?? null, cookie: env.SIGELO_TOR_COOKIE || null };
+}
+// Where a tor keeps its control cookie (its DataDirectory, or CookieAuthFile's usual places): a COOKIEFILE the control port
+// names elsewhere is never read (a process listening on the port in tor's place could name any file).
+const TOR_DIRS = (home = homedir()) => ['/var/lib/tor', '/var/run/tor', '/run/tor', '/var/db/tor', '/usr/local/var/lib/tor', '/usr/local/var/run/tor',
+  '/opt/homebrew/var/lib/tor', '/data/data/org.torproject.android', join(home, '.tor'), join(home, '.local', 'share', 'torbrowser'),
+  join(home, 'Library', 'Application Support', 'TorBrowser-Data'), ...(process.env.APPDATA ? [join(process.env.APPDATA, 'tor')] : [])];
+const COOKIE_LEN = 32;
+/**
+ * The control cookie: the file SIGELO_TOR_COOKIE names (cfg.cookie), else the COOKIEFILE tor reported, only when it lies
+ * under a known tor data directory (TOR_DIRS). Opened not through a link at its last step, exactly 32 bytes. → the bytes,
+ * or null (with why).
+ */
+export function torCookie(cfg, reported, dirs = TOR_DIRS()) {
+  const given = cfg.cookie ?? null, file = given ?? reported ?? null;
+  if (!file) return { cookie: null, why: 'no cookie file' };
+  let real;
+  try { real = realpathSync(file); } catch { return { cookie: null, why: `the cookie file ${file} cannot be read` }; }
+  if (given === null && !dirs.some((d) => { let r = d; try { r = realpathSync(d); } catch { return false; } return real.startsWith(r + sep); })) {
+    return { cookie: null, why: `the control port named a cookie file outside tor's data folders (${file}): not read; set SIGELO_TOR_COOKIE=<its path> if it is tor's` };
+  }
+  let fd;
+  try { fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch { return { cookie: null, why: `the cookie file ${file} cannot be read` }; }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size !== COOKIE_LEN) return { cookie: null, why: `${file} is not a tor control cookie (32 bytes)` };
+    const b = Buffer.alloc(COOKIE_LEN);
+    return readSync(fd, b, 0, COOKIE_LEN, 0) === COOKIE_LEN ? { cookie: b, why: null } : { cookie: null, why: `${file} is shorter than a cookie` };
+  } finally { closeSync(fd); }
 }
 const connectTcp = (host, port, ms) => new Promise((ok, no) => {
   const s = net.connect({ host, port });
@@ -311,19 +346,20 @@ export async function torControl(cfg, ms = TOR_PROBE_MS) {
   try {
     const info = (await cmd('PROTOCOLINFO 1')).join('\n');
     const methods = /METHODS=([A-Z,]+)/.exec(info)?.[1].split(',') ?? [], cookieFile = /COOKIEFILE="((?:[^"\\]|\\.)*)"/.exec(info)?.[1]?.replace(/\\(.)/g, '$1');
-    let cookie = null;
-    if (cookieFile && (methods.includes('SAFECOOKIE') || methods.includes('COOKIE'))) { try { cookie = readFileSync(cookieFile); } catch {} }
+    // The cookie only by SAFECOOKIE (the port proves it holds the cookie before anything goes): plain COOKIE would hand its bytes
+    // to whoever listens there. Every tor that offers COOKIE offers SAFECOOKIE too.
+    let cookie = null, why = null;
+    if (!methods.includes('NULL') && methods.includes('SAFECOOKIE')) ({ cookie, why } = torCookie(cfg, cookieFile));
     if (methods.includes('NULL')) await cmd('AUTHENTICATE');
-    else if (cookie && methods.includes('SAFECOOKIE')) {
+    else if (cookie) {
       const cn = randomBytes(32), r = (await cmd(`AUTHCHALLENGE SAFECOOKIE ${cn.toString('hex')}`)).join(' ');
       const sh = /SERVERHASH=([0-9A-Fa-f]{64})/.exec(r)?.[1], sn = /SERVERNONCE=([0-9A-Fa-f]{64})/.exec(r)?.[1];
       if (!sh || !sn) fail('tor', 'tor: AUTHCHALLENGE answer unreadable');
       const msg = Buffer.concat([cookie, cn, Buffer.from(sn, 'hex')]);
       if (createHmac('sha256', 'Tor safe cookie authentication server-to-controller hash').update(msg).digest('hex') !== sh.toLowerCase()) fail('tor', 'tor: the control port did not prove it holds the cookie');
       await cmd(`AUTHENTICATE ${createHmac('sha256', 'Tor safe cookie authentication controller-to-server hash').update(msg).digest('hex')}`);
-    } else if (cookie && methods.includes('COOKIE')) await cmd(`AUTHENTICATE ${cookie.toString('hex')}`);
-    else if (cfg.password !== null && methods.includes('HASHEDPASSWORD')) await cmd(`AUTHENTICATE "${cfg.password.replace(/[\\"]/g, '\\$&')}"`);
-    else fail('tor', `tor: cannot authenticate to the control port (methods ${methods.join(',') || 'none'}; set SIGELO_TOR_PASSWORD, or make the cookie readable)`);
+    } else if (cfg.password !== null && methods.includes('HASHEDPASSWORD')) await cmd(`AUTHENTICATE "${cfg.password.replace(/[\\"]/g, '\\$&')}"`);
+    else fail('tor', `tor: cannot authenticate to the control port (methods ${methods.join(',') || 'none'}; ${why ?? 'set SIGELO_TOR_PASSWORD, or SIGELO_TOR_COOKIE=<the cookie file>'})`);
   } catch (e) { s.destroy(); throw e; }
   return { cmd, close: () => { try { s.end('QUIT\r\n'); } catch {} s.destroy(); } };
 }
@@ -425,7 +461,7 @@ function torOf(cfg) {
       const ctl = await torControl(cfg);
       let onion;
       try {
-        const lines = await ctl.cmd(`ADD_ONION NEW:ED25519-V3 Flags=DiscardPK${key ? ',V3Auth' : ''} Port=${port},127.0.0.1:${local}${key ? ` ClientAuthV3=${key.pub}` : ''}`);
+        const lines = await ctl.cmd(`ADD_ONION NEW:ED25519-V3 Flags=DiscardPK,Detach${key ? ',V3Auth' : ''} Port=${port},127.0.0.1:${local}${key ? ` ClientAuthV3=${key.pub}` : ''}`);
         onion = /ServiceID=([a-z2-7]{56})/.exec(lines.join('\n'))?.[1] ?? fail('tor', 'tor: ADD_ONION gave no ServiceID');
       } finally { ctl.close(); }
       a.onion = onion;

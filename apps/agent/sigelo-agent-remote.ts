@@ -37,7 +37,7 @@ export interface Control { id: string; key: string; scope: Scope; ctr: number; c
 // The wallet (sigelo-agent-wallet.ts): its state, history and the price are read (the balance is the computer's, shown to
 // whoever reads the chats); a sync, a receive address and its note are chat; Send (money leaves), the wallet service and
 // the node are all.
-const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'POST /api/read', 'GET /api/search', 'GET /api/browse', 'GET /api/links', 'GET /api/agents/workers', 'GET /api/groups', 'GET /api/groups/history', 'GET /api/groups/requests', 'GET /api/groups/file', 'POST /api/groups/events', 'GET /api/transfers',
+const READ = ['GET /api/state', 'GET /api/me', 'GET /api/messages', 'POST /api/read', 'GET /api/search', 'GET /api/browse', 'GET /api/links', 'GET /api/agents/workers', 'GET /api/groups', 'GET /api/groups/history', 'GET /api/groups/requests', 'POST /api/groups/events', 'GET /api/transfers',
   'GET /api/wallet', 'GET /api/wallet/history', 'GET /api/wallet/tx', 'GET /api/price', 'GET /api/picture', 'GET /api/attestations', 'POST /api/statement/check', 'GET /api/signed',
   // Files of a deleted chat: what a delete would take, and those kept (a computer keeps none: the sheets show no box).
   'GET /api/files/kept', 'GET /api/files/orphans',
@@ -83,8 +83,9 @@ const CHAT = [...READ, 'POST /api/send', 'POST /api/accept', 'POST /api/invite',
   'POST /api/topics', 'POST /api/topics/rename', 'POST /api/topics/close', 'POST /api/topics/reopen', 'POST /api/topics/answer', 'POST /api/archive'];
 // Block (who reaches this identity, as forget) is all.
 const ALL = [...CHAT,
-  // A group file's bytes that came back by Get again: file bytes, read remotely only by a control that may do everything.
-  'GET /api/storage/data', 'POST /api/block', 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/presence/note', 'POST /api/notify', 'POST /api/history/clear', 'POST /api/topics/delete', 'POST /api/pin', 'POST /api/pin-chat', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
+  // A group file's bytes (as it is shown, or as it came back by Get again): file bytes, read remotely only by a control that may
+  // do everything, as a chat's files are never read remotely at all.
+  'GET /api/groups/file', 'GET /api/storage/data', 'POST /api/block', 'POST /api/forget', 'POST /api/tier', 'POST /api/presence', 'POST /api/presence/note', 'POST /api/notify', 'POST /api/history/clear', 'POST /api/topics/delete', 'POST /api/pin', 'POST /api/pin-chat', 'GET /api/agents', 'POST /api/agents/enrol', 'POST /api/agents/pair',
   'POST /api/groups/remove', 'POST /api/groups/leave', 'POST /api/groups/role', 'POST /api/groups/brake',
   // Home groups (design/groups-build.md step 6): running one (links, requests, roles, removals, settings, its end) is all.
   'POST /api/groups/link', 'POST /api/groups/unlink', 'POST /api/groups/approve', 'POST /api/groups/refuse', 'POST /api/groups/kick', 'POST /api/groups/unbar',
@@ -159,7 +160,7 @@ export async function remoteCall(scope: Scope, msg: { method: string; path: stri
   if (deviceRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'device routes are never remote: moving keys needs a human at the computer' } }];
   if (seatRoute(url.pathname)) return [403, { error: { check: 'remote', message: 'the seat is never remote: taking it needs a human at that device' } }];
   // The device's own (its picker, its camera, opening a file there): a human holding that phone, never a control.
-  if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part', '/api/transfers/discard', '/api/transfers/metadata', '/api/transfers/clean'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
+  if (['/api/transfers/pick', '/api/transfers/photo', '/api/transfers/picture', '/api/transfers/keep', '/api/transfers/open', '/api/transfers/mic', '/api/transfers/voice-part', '/api/transfers/discard', '/api/transfers/metadata', '/api/transfers/clean'].includes(url.pathname)) return [403, { error: { check: 'remote', message: 'the picker, camera, microphone and files of a device are never remote' } }];
   // A call holds the microphone of the device whose page took it: a human there, never a control.
   if (url.pathname === '/api/calls' || url.pathname.startsWith('/api/calls/')) return [403, { error: { check: 'remote', message: 'calls are never remote: a call is taken on the device that rings' } }];
   if (url.pathname === '/api/transfers/send') return [403, { error: { check: 'remote', message: 'sending a file of the computer by its path is never remote: a human at the computer picks it' } }];

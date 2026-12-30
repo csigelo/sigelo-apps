@@ -117,7 +117,8 @@ export function fakeNet({ lateMs = 60, connectMs = 15 } = {}) {
 
 // Video (test-call-video.mjs, test-web.mjs's video call): withVideo(net) gives net.RTC transceivers, as call.mjs's second
 // connection uses them (addTransceiver, getTransceivers, a sender's replaceTrack and parameters), an SDP with one video
-// stream on a connection that has one, a remote video stream at connection, getStats of kind video (net.vloss, else
+// stream on a connection that has one, the remote video track at connection with no stream (a bare transceiver's, as
+// browsers give it; globalThis.MediaStream made where node has none), getStats of kind video (net.vloss, else
 // net.loss); net.camera(facing) a stream with one video track; net.transceivers counts addTransceiver calls. A connection
 // with no transceiver is fakeNet's, byte for byte.
 export function withVideo(net) {
@@ -139,7 +140,8 @@ export function withVideo(net) {
     }
     async setRemoteDescription(d) { if (/^m=video/m.test(d.sdp) && !this.transceivers.length) this.transceivers.push(tr('video', 'recvonly')); return super.setRemoteDescription(d); }
     emit(t, ev = {}) {
-      if (t === 'track' && this.transceivers.length) { const track = new VTrack('video'); ev = { streams: [{ id: ev.streams?.[0]?.id, video: true, getVideoTracks: () => [track], getTracks: () => [track] }] }; }
+      // As a browser does for a bare transceiver (its sender named no stream: "a=msid:-"): the track, no stream.
+      if (t === 'track' && this.transceivers.length) ev = { track: this.transceivers[0].receiver.track, streams: [] };
       return super.emit(t, ev);
     }
     async getStats() {
@@ -149,6 +151,8 @@ export function withVideo(net) {
     }
   }
   net.RTC = VPC;
+  // The browser's MediaStream where the run has none (node): a stream of the tracks given.
+  if (typeof globalThis.MediaStream !== 'function') globalThis.MediaStream = class { constructor(ts = []) { this.id = `s${++seq}`; this.tracks = [...ts]; } getVideoTracks() { return this.tracks.filter((x) => x.kind === 'video'); } getAudioTracks() { return this.tracks.filter((x) => x.kind === 'audio'); } getTracks() { return [...this.tracks]; } };
   net.camera = async (facing = 'user') => { const t = new VTrack('video', facing); net.cameras.push(t); return { id: `c${++seq}`, getVideoTracks: () => [t], getTracks: () => [t], getAudioTracks: () => [] }; };
   return net;
 }

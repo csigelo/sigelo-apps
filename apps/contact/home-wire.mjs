@@ -656,13 +656,13 @@ export function verifyAdd(content, adminChain, now) {
  *   role      the signer's role then (owner, admin, moderator, member), null when not a member
  *   self      the signer's original DID
  *   target    for member/to bodies: {did, role, kind} of the member named (null if not in the group)
- *   author    for edit, delete, poll_end: the original DID that sent `re`; authorRole its role now
+ *   author    for edit, delete, poll_end: the original DID that sent `re`; authorRole its role now (delete: the kick's ranks)
  *   channel, agents, requests   the group's settings then (requests absent: all)
  *   slot      the entry's keep slot (blob: 9 is the avatar, an admin's)
  * Throws group_member (not in the group) or group_role. Not for join (the door) or answer (reply topic).
  */
 export function authorize(b, ctx) {
-  const { role, self, target = null, author = null, channel = false, agents = true, slot = 0, requests = 'all' } = ctx;
+  const { role, self, target = null, author = null, authorRole = null, channel = false, agents = true, slot = 0, requests = 'all' } = ctx;
   const no = (why, check = 'group_role') => fail(check, `${an(b.typ)} body ${why}`);
   if (b.typ === 'create') return;
   if (b.typ === 'join' || b.typ === 'answer') no('is not a log body');
@@ -676,7 +676,13 @@ export function authorize(b, ctx) {
     case 'msg': case 'poll': if (channel && !at('admin')) no('in channel mode: only admins post'); return;
     case 'task': if (needTarget().did === self) no('to oneself'); return;
     case 'edit': if (author !== self) no('of someone else\'s message'); return;
-    case 'delete': if (author !== self && !at('moderator')) no('of someone else\'s message needs a moderator or admin'); return;
+    case 'delete':
+      if (author === self) return;
+      if (!at('moderator')) no('of someone else\'s message needs a moderator or admin');
+      // The kick's ranks: an admin's or the owner's message goes by the owner only (the owner's by nobody else), a moderator's by an admin.
+      if ((authorRole === 'owner' || authorRole === 'admin') && role !== 'owner') no(`of ${an(authorRole)}'s message needs the owner`);
+      if (authorRole === 'moderator' && !at('admin')) no('of a moderator\'s message needs an admin');
+      return;
     case 'pin': if (!at('moderator')) no('needs a moderator or admin'); return;
     case 'poll_end': if (author !== self && !at('admin')) no('of someone else\'s poll needs an admin'); return;
     case 'blob': if (slot === KEEP_AVATAR && !at('admin')) no('in the avatar slot needs an admin'); return;

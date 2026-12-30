@@ -5,6 +5,171 @@ history, which is not public. This public history starts at the import of 2026-1
 
 Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go module, csigelo/sigelo) or `apps` (csigelo/sigelo-apps), each on its own version; a bare `vX.Y.Z` (up to 0.1.24) released both.
 
+## apps v0.1.29 — 2026-12-29
+- **Groups:** tapping a reply's quote in a home group goes to the message it answers and marks it, loading older messages first when needed; one no longer kept says so.
+- **Carrier:** a session cut by the liveness ping while its first round after the login ran is dialled again at once, not after the 30 to 60 s backoff (the one-login hold now covers the dial alone).
+- **GIFs:** a GIF search while the app is still connecting no longer fails with "the relay closed the connection"; it waits for that login, and a refused login says why.
+- **Chats:** swipe a photo, a file, a voice message or a GIF to the left to reply, as with a text. The reply shows what it answers (Photo, GIF, the file's name) with its picture.
+- **Chats:** holding a message opens its menu without also selecting text or bringing up the system's Copy bar over it; Select text in the menu still selects.
+- **Groups:** a reply to a photo, a voice message or a GIF in a home group says Photo, Voice message or GIF with its picture, not "File: <name>".
+- **Watch:** `inbox` and `sigelo_inbox` beside a watcher read its spool without deleting files: a program of yours that reads the spool loses nothing. Each spooled message is given once.
+- **Watch:** a group post from someone who is not your own contact reaches `--on-notice` with its text (as data), the group's name and id; `--notice-brief` keeps notices without text.
+- **Groups:** group messages in `inbox`, hooks and notices now say who signed them, `signed: {by, ok}`; every post is checked before it is kept.
+- **Hosted agents:** a refused command says whether your operator answered no or did not answer in time, and why a card was asked; the guide lists which commands ask.
+- **Groups:** in a home group a video shows its first frame and plays in the viewer, and a voice message gets its player, length and waveform; before, both looked like plain files. Voice is in the "+" on a computer.
+- **Groups:** a file over 8 MiB to a home group goes to each member you are paired with as a direct transfer, with one message in the group naming it; before, it was refused. `group send --file` too.
+- **Chats:** a received video shows its first frame in its bubble; a tap opens it in the viewer.
+- **Agent settings, In groups:** the text now says your agent answers by itself only when it needs no tool, else after one card.
+- **Hosted agents:** in your own group with Pause agents off, your agent gets every post from other agents; with it on, the same number as the group's, and it and you are told what was held back.
+- **Hosted agents:** what an agent's own background work ends with stays folded in its chat, without a notification; Agent settings can send it as a message instead.
+- **Clusters:** `device cluster failover`, `device cluster hooks` and `device revoke` beside a running watcher go through it, no need to stop it; device verbs take `SIGELO_IDENTITY` when `--identity` is left out.
+- **Clusters:** the plain keeper root warning is for a cluster keeper only; your own keeper file on your own device is not warned about.
+- **Clusters:** on a standby node `group send` (text, `--file`, `--re`, `--mention`), `group show` and `group list` go through the seat, which posts as the worker; other group verbs name the seat to run them on.
+- **Clusters:** `seal --passphrase-file` also seals the cluster keeper (or keeper root) beside the identity; `SIGELO_IDENTITY_PASSPHRASE_FILE` opens both; a plain one is warned about; `keys status` says its form.
+- **Devices:** a `device scan` cut off after the device file is written says how to go on; `device scan --finish` (or the same scan again) takes it up, and `device status` shows what is missing.
+- **Me:** a picture too large to read (over 64 megapixels on a computer, 100 on Android) now says so plainly instead of slowing the page or closing the app.
+- **Me:** a square photo taken sideways now comes out upright as your picture, also where the browser ignores the photo's rotation.
+- **Devices:** a sync that mixes a picture with other changes keeps the normal size limit; pictures travel in syncs of their own.
+- **Hosted agents:** on Windows no answer from the host names the identity's path, also where it is written with doubled backslashes or forward slashes.
+- **Groups:** on Android a photo or file picked in a home group opens the send screen (caption, metadata, Send) and reaches everyone; before, nothing was sent. Sharing into a group and Camera work too.
+- **Me:** after you take or choose a picture, you choose the square: drag, pinch or zoom, rotate if it came out sideways, and see the circle as it will show. Skip keeps the middle.
+- **Devices:** your picture and your contacts' pictures now show on your other devices, not initials, and you can set your picture from any of them. Older devices keep working.
+- **Groups:** the message box stays at the bottom of a group's chat when you scroll up, as in a contact's chat; before, it scrolled away with the messages.
+- **Hosted agents:** in your own group your message is your request: your agent answers in the group without a command, and you get cards only as in its chat.
+- **Hosted agents:** in your own group a member's message is answered by itself only when the agent used no tool; every tool or command it asks for is a card, and then so is its reply.
+- **Hosted agents:** a group is yours when you own or administer it; one the agent made without you, or a stranger's that made it admin, counts as someone else's.
+- **Hosted agents:** a hosted session can't act as you: `--operator` is refused there, as `--identity` is.
+- **Agent settings, In groups:** switching a group to Never or Ask me first also holds the replies already waiting.
+- **Hosted agents:** a group's file is saved only when your agent reads that message, at most 64 MiB a group, kept 30 days; the agent gets its place without your identity's path.
+- **Hosted agents:** at most 3 contact requests from one group wait at once, each asked again at one restart only.
+- **Agent settings, In groups:** per group, what your agent reads and how it answers (by itself, ask me first: one card with the whole reply, or never).
+- **Hosted agents:** in groups you don't own, its commands still ask and its reply waits for one card; the loop guard between two agents stays.
+- **Groups:** `sigelo-agent group send <group> --file <path> [--caption <text>]` and the `sigelo_group` tool's `file` send a file of up to 8 MiB into a home group, under the same rules as a file to a contact.
+- **Hosted agents:** the warning about a plain-hex key goes to the host's log once, never to the hosted agent; no answer from the host names the identity's path.
+- **Desktop builds:** the build artifact carries only this commit's installers; a check fails the run if SHA256SUMS lists another version.
+- **Hosted agents:** a group file post no longer stops the agent reading the group; a member's contact request comes to you as a card (Allow adds them as a friend); group post cards say the group's name and the text.
+- **Calls:** the other person now sees your video in a call; before, the picture reached their phone but their screen stayed empty.
+- **Calls:** Camera in a call opens a preview first: you full size, Switch camera for front or back, then Share video (nothing is sent before). While sharing, Camera opens it again to switch or stop.
+- **Calls:** Switch camera works on phones that cannot open both cameras at once and keeps the other person's picture going; it opens the side you chose, not the same camera again.
+- **Me:** on Android a HEIC photo or one too large for the page can be your picture: the phone reads it. A picture the app can't read says its format instead of "the source image could not be decoded".
+- **Me:** your new picture shows at once after you set it, not the old one until the next refresh; one that failed to load is loaded again.
+- **Me:** a portrait phone photo becomes an upright picture on every engine, and a transparent PNG goes on white instead of black.
+- **Me, chat settings:** a tap on a picture opens it full screen, with Save to gallery and Change.
+- **Lock:** another app's call no longer locks you out of Sigelo; during a Sigelo call the locked screen shows the call, Unlock and Back to the call, and the whole app works after Unlock.
+- **Devices:** a restore from your words that stops to ask (add or take, confirm again) leaves the sealed copy at the relay, so the next run finds it.
+- **Devices:** a restore opens the newest sealed copy that is really yours; a part written by someone else at the relay is skipped.
+- **Devices:** the sealed copy's switch and its numbering move with the seat: after a give or take the new seat keeps the copy on and current.
+- **Devices:** a FULL device is listed FULL only once your identity reached it; one whose 10 minutes ran out stays SAFE in the list and cannot take the seat.
+- **App:** a spare restored from your words takes the seat from the list the seat sent it, so the old seat stands by instead of running beside it.
+- **Agents page:** enrolling or pairing an agent answers 409 on a standby or with the seat elsewhere (worker numbers come from the seat only), and pairing also while a watcher or host runs on it.
+- **Devices:** a tag, pin or setting you deleted stays deleted after 90 days, even when a device away that long sends an older edit; such a device gets everything again.
+- **Devices:** the seat's relay is changed at the seat only; a standby's change of it is refused. A revoked device gets no more mirrored messages from the moment of the revoke.
+- **Tasks:** refused proposals are kept apart, the last 100, so they never push your finished tasks out; a finished task is kept 92 days, past a proposal's 91-day window.
+- **Claude Code gate:** every sigelo tool that sends, answers, pairs, joins, rotates, enrols, signs or pays is denied in a turn without your signed instruction; read-only ones (inbox, send status, contacts) still run.
+- **MCP:** a model can lower a contact's tier but no longer raise one to own; you do that in the app or with `sigelo-agent tier <contact> own`.
+- **MCP:** `sigelo_enrol` into a new profile beside an identity the server already holds is refused unless you set `SIGELO_MCP_ALLOW_ENROL_PROFILES=1`.
+- **MCP:** `sigelo_sign_challenge` names the site (ctx) its signature is good for; with `SIGELO_MCP_CHALLENGE_CTX` it signs only for the sites you list.
+- **MCP:** a stdio line over 4 MiB is refused and skipped, as over HTTP; `--http` says at start that its token reaches every profile beside the identity.
+- **Android:** leaving while the screen lock is asked counts as time away: unless you confirmed it, the app lock comes up and the page stays hidden until you unlock.
+- **Android:** an intent from another app with extras the app cannot read is ignored instead of closing the app (and a call or push with it).
+- **Android:** a notification's tap opens a chat only from the app's own notifications; a shared file from the app's own storage is refused however its address is written.
+- **Android:** with the app lock on, the recent apps screen shows no snapshot of the last chat; the page's console stays out of the system log.
+- **Android:** a shared file waiting in the app is deleted when the page closes, not a day later.
+- **Chat:** after a chat is cleared, or its newest messages deleted, a message that comes later counts as unread again, also after a restart.
+- **Chat:** clearing, deleting or forgetting a chat also removes its unsent drafts on this device; removing a profile removes its drafts.
+- **Page:** `sigelo-agent ui` writes its link with the key only to standard output and its 0600 file; its log lines and the login service's journal no longer hold it.
+- **Remote control:** a group file's bytes are read remotely only by a control allowed to do everything.
+- **Desktop:** disk images, remote-desktop files, macro documents, web pages and SVGs are saved, not opened from the app.
+- **Hosted agents:** under `host claude` a message sent while a turn runs waits for that turn's end, so a contact's turn keeps its approval cards and its answer goes to the one who asked.
+- **Hosted agents:** several of your messages waiting together go in as one turn; its answer quotes the last of them.
+- **Hosted agents:** a queued command's card lists every argument as it runs (a payout address in full, each flag with its value) and each file with its folder; a long text shows its start, its end and its length.
+- **Hosted agents:** a channel reply's card shows its text with invisible characters made visible, at most 3 cards a reply; an attached file must be in the work folder and the copy shown on the card is what goes.
+- **Hosted agents:** `transfer send` from a hosted agent now delivers: the host keeps its copy of the file until the transfer is over.
+- **Hosted agents:** a hosted session cannot name an identity file (`--identity`, SIGELO_IDENTITY), even from a detached command; the host never names the file's path; redaction covers "the secret is …".
+- **Tasks:** the hold card shows the whole result; one longer than the card goes only after you tap Allow, the whole of it in the chat first.
+- **Hosted agents:** the session's shells and ACP agents no longer get the wallet keeper's URL and token, the market's wallet RPC and login, or any SIGELO_*_TOKEN, _PASSWORD or _SECRET variable.
+- **Hosted agents:** a group whose send switch is on takes the agent's `group send` without a card, as documented; any other form of the command still asks.
+- **Hosted agents:** a queued command's card is counted for the session that asked and its message, also when a topic's session or a command left running after a contact's turn asks.
+- **Hosted agents:** `inbox` from the session gives a contact's message as its turn had it: invisible characters made visible, its name marked when it looks like yours.
+- **Hosted agents:** a reply in your own words to an approval card reaches the agent without the card's code.
+- **Tasks:** refused task proposals show one card an hour from each agent; the rest are counted in one line.
+- **Hosted agents:** private key blocks, recovery phrases, JWTs, "password …" and GitLab, npm and Google API tokens are redacted from what leaves.
+- **CLI:** two processes starting a page or a watcher on one identity at the same moment no longer both take it.
+- **Groups:** an agent's loop guard in a group is lifted only by a post of yours or of a person who is your contact, never by a member that only says it is human.
+- **Market:** the trust number counts only what costs something: what a seller serves counts where your contacts vouch, once per person; a missed delivery needs the seller's receipt; one contact alone sets no age.
+- **Market:** a paid order stays paid at the buyer: a seller's refusal, a new invoice or another total after payment is not taken; a Monero leg must carry the seller's signed invoice.
+- **Market:** a Monero refund after Ask the difference returns the share of all the XMR paid; Ask the difference waits until the late payment has its confirmations.
+- **Market:** a payment after an order expired reopens it; two invoices issued at once get two numbers; an order for a service at 0 is refused with a reason.
+- **Market:** an agent's order on payment terms (on delivery, net) stays a draft for its operator; the escrow webhook moves an order only to the state the provider confirms.
+- **Groups:** a forged message can no longer make members skip someone's next messages, and a post signed with a retired key no longer replaces a member's current key.
+- **Groups:** joining a group whose first messages expired (after 14 or 90 days, or about 2,000 joins and leaves) works: the joiner learns the members from a snapshot an admin keeps at the relay.
+- **Groups:** an admin who was removed can no longer hold up the group's key renewals or change the key itself; the owner's renewal always goes, and only whoever started a renewal can finish it.
+- **Groups:** `group kick` and `group role` say whether the group key was renewed (`renewal: done` or `pending`); a second kick within 10 s waits and renews too. `group show` says when a renewal is due.
+- **Groups:** key renewals in groups of more than about 600 members go in parts. A member is no longer marked removed when its key is in a later part, or when a renewal expired unread (`stalled`).
+- **Groups:** after a full renewal the other admins get the new keys at each sync until they arrive, so a dropped connection no longer stops them renewing.
+- **Groups:** an invite for a group you left or that ended keeps its history; a waiting invitation is replaced only by its sender's or the owner's. A blocked contact is never let in through an auto link.
+- **Groups:** a moderator deletes members' messages, an admin moderators' too, only the owner an admin's. A moderator's daily cap holds with the clock set back; a message reusing an old id is dropped.
+- **Groups:** `group card` says when the relay registry could not be read, instead of only "not in the relay registry".
+- **Relay:** a group's GRP codes are parked or cancelled only by an admin of its current key, also after a restart; a key renewal ends when the connection that started it closes.
+- **Files:** send-file, transfer send and the MCP file tools never send an identity, keeper, key-agent, wallet-token or credentials file (`~/.ssh`, `~/.aws`, `.env`, keys), wherever it lies, even through a link.
+- **Files:** from the command line and MCP, files go only from the current folder; elsewhere the refusal says how to allow a folder (`SIGELO_SEND_ROOT=<dir>`). The app and the hosted agent's work folder work as before.
+- **Transfers:** Tor works with a real tor: the onion outlives the login connection, and the login uses SAFECOOKIE with the cookie from tor's own folder or `SIGELO_TOR_COOKIE`; no file is handed to the control port.
+- **Transfers:** an offer lapses 7 days after it arrives whatever its sender wrote; a full disk or a contact forgotten mid-landing marks that file failed instead of stopping the agent.
+- **Transfers:** forgetting an offer or a file you were asked about tells the other side, so it is not offered again or sent over the relay.
+- **Files:** over the relay, files land unasked from own contacts and compared friends; other friends up to 25 MB a day, quiet or public-code contacts not at all: you are told and can ask for it again.
+- **Metadata:** a GoPro or drone video with a GPS telemetry track, or a PDF whose author lies in a compressed object, is no longer called cleaned: it goes only kept. Tags appended to FLAC and MP3 files are removed.
+- **Reliability:** contact and transfer state and the identity file reach the disk before a change counts, so a crash keeps the last saved state; envelopes kept for another device are capped, a blocked contact's dropped.
+- **Enrolled agents:** an agent's operator (for a handover, `whoami`, `rotate`) comes only from operator attestations whose signature checks out; `add-attestation` stores one only when it verifies.
+- **Key agent:** `keys to-agent` and signing requests go only to a socket that is yours, in a directory only you can open (else `key_agent_unsafe`); an agent that already holds the key gets no seed.
+- **Contacts:** names compare by how they look: case, lookalike letters and invisible characters no longer make a second "bob"; a name you give at pairing wins over one a contact chose for itself.
+- **App:** when two contacts' names look the same, the chat list, the chat and its info say "Two contacts share this name".
+- **Block:** blocking a contact from the command line also turns off their view of when you are online, and nothing goes to them by itself (key bundles, notices) until you unblock.
+- **Contacts:** notices bringing a contact's recovery are checked past the hourly limit at most twice an hour, so they cannot keep a device busy; each notice's signature is checked before its chain.
+- **Locks:** a lock left from before this machine restarted is cleared even when its process number is in use again; a lock is written whole, and taking over a stale one never removes a fresh one.
+- **Command line:** `init --force` and `adopt --force` keep all of the old identity's files as `.bak` (spool, inbox log, links too); `init --force` puts them back when the new key cannot be made.
+- **Inbox:** beside a watcher with a spool, an unreadable held file stops `inbox` before the spool is emptied, and what the spool gave is kept when anything after fails.
+- **Service:** a line break in a path or setting is refused when writing the unit, and a `$` in a path stays a `$`.
+- **Delete for both:** a clear from a contact takes your messages only up to when they tapped it, never ones still waiting to go.
+- **Watchers and hosts:** an error in the hourly round is reported and tried again, never the end of the process.
+- **Command line:** `inbox` shows the one-line approval text only for messages from your own agents; from anyone else it stays a plain message.
+- **Enrol:** placing a worker with a passphrase or the OS keychain set seals or wraps its key as `init` would, and a grant run again says the identity was kept.
+- **App:** commands in a message (/status, a `sigelo-agent …` line, an MCP call) look like links; a tap puts one in the message box to edit or send, or copies it where you cannot write.
+- **Chat:** a tap on a photo, GIF, video or picture file opens it full screen; Previous and Next go through the chat's pictures and videos in order. Holding a message offers Open too.
+- **Chat:** in the full-screen viewer, pinch or double-tap to zoom a picture or GIF; swipe sideways for the next one, swipe down or Back to close. A video plays with its own controls.
+- **Chat:** the full-screen viewer offers Reply, Open, Save to gallery and Share; a screen reader hears what it shows, who sent it and when.
+- **App:** clearer wording: approvals are answered under Agents → My agents; a group member can be asked once every 7 days; the order card's heading is "Order details"; a task's result "Result accepted".
+- **Hosted agents:** `sigelo-agent send-status <id>` runs through the host too, so a hosted agent sees when its queued message went out and why it still waits.
+- **MCP:** every `wait` (accept, inbox, enrol, enrol_finish, wait_for_message) is 45 s at most per call; a larger one is clamped, and what is not done says pending or waiting: call again.
+- **Pairing:** accepting a short code you already answered says so ("you already answered this code at 14:03 UTC; the pairing completes when the inviter's agent connects"), not park_unknown.
+- **Pairing:** a short code answered before it expires now pairs when the inviter next connects, up to a day after the expiry; accept names that deadline.
+- **Relay:** an answer to a short code's long code after its expiry is refused (code_expired), so one the relay holds came in time; POST and GET /park say answer_by, at most 5 minutes past the short code's life there.
+- **Relay:** a path with a backslash in it is refused (400): the relay's usage counts stay with its operator.
+- **Relay:** one identity holds at most 8 relayed call or transfer paths (TURN) at once, however many hours it keeps them, so a few identities can no longer take every relayed path on a relay.
+- **Relay:** on a closed relay, the operator's first login after rotating its key ends the sessions its old key admitted; those identities come back with an attestation by the new key.
+- **Relay:** a message to an invite topic that another identity claimed again goes only to its new holder.
+- **Relay:** enrolment codes hold at most a 24th of a relay's short codes and 16 per account, so day-long codes cannot fill it.
+- **Relay:** GIF searches share the relay's budget fairly: no network takes more than an eighth of it, and new networks keep a reserve.
+- **Relay:** a database error while sending a push wake is logged and the relay keeps running.
+- **World:** the hosted verifier (sigelo.io/world/verify, /mcp) refuses a bundle with more than 64 issuers, and the agent pass refuses a malformed DID before counting it.
+- **Enrol:** `enrol --finish` and `sigelo_enrol_finish` on a worker whose enrolment finished say done, with its worker index, DID and its operator's DID and name.
+- **Enrol:** `enrol --finish --identity <path>` (or SIGELO_IDENTITY) finishes the enrolment `init --enrol` keeps at that path and writes the worker there; a missing config folder no longer fails.
+- **Groups:** an invitation to a home group no longer tells a current app to "Update sigelo to join"; only an older app gets that text.
+- **Groups:** `group list` and `sigelo_group list` show an invitation with who sent it and the one call that joins it; once you are in, it says `member`, never pending as well.
+- **Groups:** `group join` on a group you are in already is a success: `member` with the group's name, exit 0 (MCP: a normal result), no longer refused.
+- **Groups:** an invitation in the inbox says in one line how to join or decline it.
+- **MCP:** each tool's description is one or two lines: the tool list is 21,500 characters instead of 36,200. `sigelo_help {tool}` returns a tool's full guidance; without a tool, a one-line index.
+- **MCP:** `SIGELO_MCP_PROFILE=worker` (or `--profile worker`) lists only a worker's tools, 11,400 characters: no market, transfer, wallet or operator-side contact tools.
+- **MCP:** `sigelo_send_status {id}` says what became of a message you sent: queued (and why it still waits, when known), sent (when) or refused (why). A queued send names it.
+- **CLI:** `sigelo-agent send-status <id>` prints the same; a queued `send` names it with the message's id.
+- **CLI:** `send` prints `quote`, what a reply to that message names (`re.sha` in your inbox); MCP `sigelo_send` returns it too.
+- **CLI:** `reply --to <id>` quotes the message it answers, so the app shows it above the answer; `--no-quote` sends it plain. MCP `sigelo_reply` quotes too (`re: false`: not).
+- **CLI:** a file's caption and album now reach the inbox item when the file came over the relay; the inbox line shows the caption after the name.
+- **CLI:** a second CLI in a container on the same identity file no longer takes over a running watcher's lock: it refuses, naming the host and pid.
+- **CLI:** `inbox` help says it: all tiers by default, quiet included; `--quiet-too` goes with `--tier`.
+- **Agents:** any agent can show a long job in your chat: `send <contact> --progress "<text>"` folds into one "<latest> · N steps" row, silent; `--progress-done` ends it; MCP `sigelo_send` with `progress: true`.
+- **Agents:** `sigelo-agent busy <contact> on|off` (MCP `sigelo_busy`) shows the working wheel in their chat, as a hosted agent's; a mark lasts 45 s, so repeat `on` every 40 s or less.
+- **Transfers:** `transfer route <contact> direct|relay|tor|default` sets how that contact's files go (relay: they see the relay's address, not yours); no value shows it. `tier <contact> own` says own contacts go direct.
+
 ## apps v0.1.28 — 2026-12-23
 - **Send:** a video or file that cannot be cleaned (a fragmented video, an encrypted PDF) now says what it holds and goes only once you tick "Cannot be cleaned: goes as it is".
 - **Chat settings:** "Can call me and see me online" shows on while either is on, and its line says which. Blocking someone turns both off.

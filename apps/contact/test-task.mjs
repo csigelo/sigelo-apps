@@ -119,6 +119,26 @@ const P = 'did:sigelo:proposer', X = 'did:sigelo:executor';
   ok(ask(P, T0 + 10 * 86400).event === 'new', 'the next month: each contact counted afresh');
 }
 
+// ================================================================ refusals never push finished tasks out; the retention window
+{
+  const fx = join(dir, 'k1.tasks.json');
+  T.limits({ file: fx, now: T0, month: 50 });
+  const prop = (n, t = T0) => ({ v: T.TASK_V, typ: 'proposed', id: n.toString(16).padStart(16, '0'), iat: t, title: `task ${n}` });
+  const mine = [];
+  for (let n = 1; n <= 3; n++) {
+    T.receive({ file: fx, now: T0, peer: P, name: 'boss', tier: 'own', content: prop(n) });
+    mine.push(T.moveTask({ file: fx, now: T0 + n, id: prop(n).id, to: 'completed', result: `result ${n}` }).rec.id);
+  }
+  // 600 refused proposals (a quiet contact, fresh ids each), newer than the finished tasks.
+  for (let n = 1000; n < 1600; n++) T.receive({ file: fx, now: T0 + 100 + n, peer: 'did:sigelo:quiet', name: 'q', tier: 'quiet', content: prop(n, T0 + 100) });
+  const all = T.list({ file: fx, now: T0 + 2000 }), refusedN = all.filter((r) => r.check === 'task_tier').length;
+  ok(mine.every((id) => all.some((r) => r.id === id && r.state === 'completed')) && refusedN === T.REFUSED_MAX && all.length === 3 + T.REFUSED_MAX,
+    '600 refused proposals: every finished task and its result kept; the newest REFUSED_MAX refusals beside them', JSON.stringify([all.length, refusedN]));
+  // The same proposal again inside its window (91 days from its iat) finds its record: never a second task.
+  const late = T.receive({ file: fx, now: T0 + T.OLDEST - 10, peer: P, name: 'boss', tier: 'own', content: prop(1) });
+  ok(T.KEPT_S > T.OLDEST + T.SKEW && late.event === 'dup', 'a resend at the end of its window: dup (a final task is kept past the window)', JSON.stringify(late));
+}
+
 // ================================================================ the label is the task handler's
 {
   const { Carrier, pathsFor, TASK_LABEL } = await import('./carrier.mjs');

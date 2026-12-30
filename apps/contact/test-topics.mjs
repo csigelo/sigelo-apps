@@ -68,8 +68,8 @@ const A = 'did:sigelo:zAna111111', B = 'did:sigelo:zBo2222222', O = 'did:sigelo:
 const box = { [A]: [], [B]: [], [O]: [] }, W = {};
 // A stand-in carrier: inbox() hands over what others sent, its label split as carrier.mjs does (topicOf); seen() passes the
 // receipt's flags on to the other side's view of this one (topic_peer, seen_upto, seen_topics).
-function world(me, name, people) {
-  const hist = { t: '' }, data = { t: null }, receipts = [], wire = [];
+function world(me, name, people, kept = null) {
+  const hist = kept?.hist ?? { t: '' }, data = kept?.data ?? { t: null }, receipts = [], wire = [];
   const persons = Object.fromEntries(people.map(([did, n]) => [did, { did, name: n, chain: [did], revoked: false, pair: 'p', seen_upto: null, seen_topics: {}, topic_peer: false }]));
   const real = {
     relay: 'relay.test', filesDir: `${name}/files`,
@@ -96,7 +96,7 @@ function world(me, name, people) {
     store: { readHistory: () => hist.t, append: (l) => { hist.t += l; }, clearHistory: () => { hist.t = ''; }, readData: () => data.t, writeData: (t) => { data.t = t; } },
     hooks: { me: () => ({ did: me, original: me, chain: [me] }), defer: (f) => setTimeout(f, 0), every: () => null, dropFiles: true } });
   const call = async (m, path, b) => { const [status, body] = await page.dispatch(m, new URL(`http://127.0.0.1${path}`), b); return { status, body }; };
-  return Object.assign(W[me], { me, page, call, persons, receipts, wire, hist });
+  return Object.assign(W[me], { me, page, call, persons, receipts, wire, hist, kept: { hist, data } });
 }
 const ana = world(A, 'ana', [[B, 'bo'], [O, 'old']]), bo = world(B, 'bo', [[A, 'ana']]);
 const old = world(O, 'old', [[A, 'ana']]);
@@ -734,8 +734,13 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
   const w2 = cal.wire.length, on = await cal.call('POST', '/api/host/set', { contact: HO, key: 'sends', group: 'aa11', value: 'auto' });
   const keptOn = (await contact(cal, HO)).host?.sends?.aa11, off = await cal.call('POST', '/api/host/set', { contact: HO, key: 'sends', group: 'aa11', value: 'ask' });
   const keptOff = (await contact(cal, HO)).host?.sends?.aa11, badS = await cal.call('POST', '/api/host/set', { contact: HO, key: 'sends', group: 'aa11', value: 'always' }), sentS = cal.wire.slice(w2).map((x) => x.content);
-  ok(on.status === 200 && keptOn === 'auto' && off.status === 200 && keptOff === undefined && badS.status === 400 && JSON.stringify(sentS) === '[{"key":"sends","group":"aa11","value":"auto"},{"key":"sends","group":"aa11","value":"ask"}]',
-    `POST /api/host/set {key: sends, group, value}: auto kept, ask clears it, anything else 400; both sent to the host (${JSON.stringify([keptOn, keptOff, sentS])})`);
+  ok(on.status === 200 && keptOn === 'auto' && off.status === 200 && keptOff === 'ask' && badS.status === 400 && JSON.stringify(sentS) === '[{"key":"sends","group":"aa11","value":"auto"},{"key":"sends","group":"aa11","value":"ask"}]',
+    `POST /api/host/set {key: sends, group, value}: auto kept, ask kept (off stays off in an own group too), anything else 400; both sent to the host (${JSON.stringify([keptOn, keptOff, sentS])})`);
+  // How its answer in a home group is posted (sigelo-agent-host.ts ANSWERS): {key: answers, group, value: self | ask | never}, kept; checked.
+  const w3 = cal.wire.length, an = await cal.call('POST', '/api/host/set', { contact: HO, key: 'answers', group: 'aa11', value: 'never' });
+  const keptA = (await contact(cal, HO)).host?.answers?.aa11, badA = await cal.call('POST', '/api/host/set', { contact: HO, key: 'answers', group: 'aa11', value: 'loud' }), sentA = cal.wire.slice(w3).map((x) => x.content);
+  ok(an.status === 200 && keptA === 'never' && badA.status === 400 && JSON.stringify(sentA) === '[{"key":"answers","group":"aa11","value":"never"}]',
+    `POST /api/host/set {key: answers, group, value}: self | ask | never kept and sent to the host, anything else 400 (${JSON.stringify([keptA, sentA])})`);
   // No cap on the topics I make (design/topics.md §3): past 50 open ones with a contact, one line in its General; their caps stay theirs.
   box[PE].length = 0;
   const codes = [];
@@ -1029,6 +1034,33 @@ const drain2 = async () => { for (const w of [cy, di]) await w.page.drain(); awa
   ok(proj.get(`pins/${PB}`)?.msgs.length === 1 && proj.get(`pins/${PB}/${trip}`)?.msgs.length === 1 && proj.get(`pins/${PA}`)?.msgs.length === 1 && !proj.has(`pin/${PB}`) && !proj.has(`pin/${PA}`)
     && !SY.project({ contacts: [], data: pa.page.data }).has(`pins/${PA}`),
     `project: pins/<DID>[/<topic>] and pins/<own DID> (with self) as records; unpinned chats none (${[...proj.keys()].filter((k) => k.startsWith('pin')).join(' ')})`);
+}
+
+// A chat cleared, or its newest messages deleted here, then the page started again: a new message comes in unread (numbers go on
+// above every read mark; a cleared chat's read marks go with it).
+{
+  const P1 = 'did:sigelo:zPee666666', P2 = 'did:sigelo:zQuu777777';
+  box[P1] = []; box[P2] = [];
+  let p1 = world(P1, 'p1', [[P2, 'p2']]);
+  const p2 = world(P2, 'p2', [[P1, 'p1']]);
+  const dr = async () => { for (const w of [p1, p2]) await w.page.drain(); await new Promise((r) => setTimeout(r, 5)); for (const w of [p1, p2]) await w.page.serial(async () => {}); };
+  const unread = async () => (await contact(p1, P2))?.unread;
+  for (const t of ['one', 'two', 'three']) await send(p2, P1, t);
+  await dr();
+  await p1.call('POST', '/api/read', { contact: P2 });
+  const u0 = await unread(), cl = await p1.call('POST', '/api/history/clear', { contact: P2, files: false });
+  p1 = world(P1, 'p1', [[P2, 'p2']], p1.kept);   // the page again, over the same store
+  await send(p2, P1, 'after the clear');
+  await dr();
+  const u1 = await unread();
+  await p1.call('POST', '/api/read', { contact: P2 });
+  const mine = (await msgs(p1, P2, null, true)).filter((m) => m.dir === 'in'), del = await p1.call('POST', '/api/storage/delete', { contact: P2, n: mine.map((m) => m.n), where: 'here' });
+  p1 = world(P1, 'p1', [[P2, 'p2']], p1.kept);
+  await send(p2, P1, 'after the delete');
+  await dr();
+  const u2 = await unread(), last = (await msgs(p1, P2, null, true)).at(-1);
+  ok(u0 === 0 && cl.status === 200 && u1 === 1 && del.status === 200 && u2 === 1 && last?.text === 'after the delete',
+    `a chat cleared, or its newest messages deleted here, then a restart: the next message is unread (${JSON.stringify([u0, cl.status, u1, del.status, u2, last?.text])})`);
 }
 
 for (const f of fails) console.log('FAIL ' + f);

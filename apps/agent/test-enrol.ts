@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decodeKey, did, keygen, sign, verify } from 'sigelo';
 import * as keys from 'sigelo/dist/keys.js';
@@ -75,12 +75,12 @@ const cli = (home: string, args: string[], o: { onLine?: (l: string) => void; in
 const verbose = (what: string, r: Run): void => { if (process.env['SIGELO_TEST_VERBOSE'] === '1') console.log(`  ${what} exit ${r.status}\n${r.stdout}${r.stderr}`.replace(/^/gm, '  | ')); };
 const words4 = (s: string): string | undefined => /Check with them: (\w+ \w+ \w+ \w+)/.exec(s)?.[1];
 // The operator's `enrol …` (it prints the code first) beside the machine's `init --enrol <code>`.
-async function enrolOn(home: string, args: string[], machineArgs: string[] = []): Promise<{ op: Run; m: Run; code: string }> {
+async function enrolOn(home: string, args: string[], machineArgs: string[] = [], machineEnv?: Record<string, string>): Promise<{ op: Run; m: Run; code: string }> {
   let code = '';
   const got = new Promise<void>((r) => { const t = setInterval(() => { if (code) { clearInterval(t); r(); } }, 50); });
   const op = cli(OP, ['enrol', ...args, '--wait', '90'], { onLine: (l) => { code = l.trim(); } });
   await Promise.race([got, op]);
-  const m = await cli(home, ['init', '--enrol', code, '--wait', '90', ...machineArgs]);
+  const m = await cli(home, ['init', '--enrol', code, '--wait', '90', ...machineArgs], machineEnv ? { extra: machineEnv } : {});
   const r = { op: await op, m, code };
   verbose(`enrol ${args.join(' ')}`, r.op); verbose(`init --enrol (${home})`, r.m);
   return r;
@@ -195,7 +195,7 @@ try {
   ok('the same code a second time: exit 1, park_unknown, no identity left behind', again.status === 1 && again.stderr.includes('park_unknown') && !existsSync(agentFile(OTHER))
     && (!existsSync(join(OTHER, '.config', 'moadim')) || !readdirSync(join(OTHER, '.config', 'moadim')).some((f) => f.includes('sigelo.local'))), again.stderr);
   ok('init --enrol with --recovery: refused, exit 2', (await cli(OTHER, ['init', '--enrol', 'K7F3-Q9ZP', '--no-recovery'])).status === 2);
-  ok('enrol --finish on the server, nothing pending: exit 0, says so', ((r) => r.status === 0 && r.stderr.includes('nothing pending'))(await cli(SRV, ['enrol', '--finish'])));
+  ok('enrol --finish on the server, its enrolment finished: exit 0, done, nothing pending', ((r) => r.status === 0 && r.stderr.includes('enrol: done: this machine is worker 0') && r.stderr.includes('nothing is pending'))(await cli(SRV, ['enrol', '--finish'])));
   // Renewal (ENROL.md "Renewal"): the worker's 90-day vouching renewed by the seat (here: the operator's inbox, no device list)
   // over the pairing, adopted by the worker's inbox; automatic by default, not with its switch off; after it ended, taken still.
   {
@@ -334,6 +334,11 @@ try {
     ok('enrol status on the operator: its pending enrolments, as --list (the same JSON)', os.status === 0 && ol.status === 0 && os.stdout === ol.stdout && (JSON.parse(os.stdout) as { name: string }[]).some((r) => r.name === 'lazy'), os.stdout + os.stderr);
     const ss = await cli(SRV, ['enrol', 'status']), sx = JSON.parse(ss.stdout || '[]') as { step: string; worker?: number }[];
     ok('enrol status on a joined worker: "joined", whose worker, nothing pending', ss.status === 0 && sx[0]?.step === 'joined' && sx[0].worker === 0 && ss.stderr.includes(`enrol: step: joined: this machine is worker 0 of operator (${opDid}); nothing pending`), ss.stdout + ss.stderr);
+    // enrol --finish asked again after the enrolment finished (a client that gave up on its wait): done, who this machine is.
+    const fd = await cli(SRV, ['enrol', '--finish', '--wait', '1']), fj = JSON.parse(fd.stdout || '{}') as { status?: string; worker?: number; did?: string; operator?: string; operator_name?: string };
+    ok('enrol --finish on a joined worker: done (exit 0), worker index, its DID, the operator\'s DID and name, not "nothing pending here"', fd.status === 0 && fj.status === 'done' && fj.worker === 0
+      && /^did:sigelo:z/.test(fj.did ?? '') && fj.operator === opDid && fj.operator_name === 'operator' && !fd.stderr.includes('nothing pending here')
+      && fd.stderr.includes(`enrol: done: this machine is worker 0 of operator (${opDid}) as ${fj.did}`), fd.stdout + fd.stderr);
   }
   // In turn, short waits, until the machine's identity is replaced while the operator is away: exit 1, why, no JSON,
   // no four words (the reported case: the grant came only to a second run a minute later).
@@ -405,7 +410,10 @@ try {
   // Low trust at enrolment: ours by key, its messages not pushed (--tier friend|quiet, tier_by owner).
   ok('enrol --tier own: refused, exit 2 (own is the default)', (await cli(OP, ['enrol', '--name', 'x', '--tier', 'own'])).status === 2);
   ok('enrol --confirm-words without a terminal: refused, exit 2, nothing issued', ((r) => r.status === 2 && r.stderr.includes('/dev/tty'))(await cli(OP, ['enrol', '--name', 'asked', '--confirm-words'])));
-  const w4 = derived(4, 0), e6 = await enrolOn(SIXTH, ['--name', 'reviewer', '--tier', 'friend', '--operator-name', 'boss']);
+  const w4 = derived(4, 0), e6 = await enrolOn(SIXTH, ['--name', 'reviewer', '--tier', 'friend', '--operator-name', 'boss'], [], { SIGELO_IDENTITY_PASSPHRASE: 'a passphrase for the worker' });
+  // A passphrase on the machine (Fable C-7): the worker's key is sealed under it, as init would; never plain hex.
+  const f6 = existsSync(agentFile(SIXTH)) ? readFileSync(agentFile(SIXTH), 'utf8') : '';
+  ok('init --enrol with SIGELO_IDENTITY_PASSPHRASE: the worker\'s key sealed under it (no plain hex), said', e6.m.status === 0 && /"secret": \{/.test(f6) && f6.includes('sigelo-seal/1') && e6.m.stderr.includes('sealed under the passphrase'), e6.m.stderr + f6.slice(0, 300));
   ok('enrol --operator-name boss: the worker files its operator as "boss"', contactsOf(agentFile(SIXTH))[opDid]?.name === 'boss', JSON.stringify(contactsOf(agentFile(SIXTH))));
   const r6 = JSON.parse(e6.op.stdout.split('\n').slice(1).join('\n') || '{}') as { ours?: boolean; tier?: string; did?: string };
   const l4 = (await listOp()), c4 = l4.list.find((x) => x.did === w4.did);
@@ -556,6 +564,40 @@ try {
     ok('enrol --retire then --reuse of a cluster worker: the roster entry and its new file keep cluster: true', rc.status === 0 && uc.status === 0 && Object.values(ros2).some((w) => w.name === 'cw2' && w.cluster === true)
       && existsSync(cw2) && (JSON.parse(readFileSync(cw2, 'utf8')) as { cluster?: boolean }).cluster === true, rc.stderr + uc.stderr);
     rmSync(CL, { recursive: true, force: true });
+  }
+
+  // A non-default identity path (a container: /app/sigelo/bot.local.json, no ~/.config/moadim): init --enrol --identity keeps the
+  // pending enrolment beside it, and enrol --finish --identity (SIGELO_IDENTITY too) takes it up there and writes the worker there.
+  {
+    const T = mkdtempSync(join(tmpdir(), 'sigelo-enrol-path-')), P = join(T, 'app', 'sigelo', 'bot.local.json'), ex = { SIGELO_IDENTITY: P };
+    try {
+      const fresh = await cli(T, ['enrol', '--finish', '--wait', '1']);
+      ok('enrol --finish in a fresh home (no default config folder): no ENOENT on the lock; nothing pending, exit 0', fresh.status === 0 && fresh.stderr.includes('nothing pending here') && !fresh.stderr.includes('ENOENT'), fresh.stderr);
+      let pc = '';
+      const po = await cli(OP, ['enrol', '--name', 'pathbot', '--ttl', '1h'], { onLine: (l) => { pc = l.trim(); } });
+      const pm1 = await cli(T, ['init', '--enrol', pc, '--identity', P, '--wait', '2']);
+      const beside = readdirSync(dirname(P));
+      ok('init --enrol --identity <path>: pending (exit 3), kept beside that path (<base>.enrol.json, <base>.enrol-<hash>.json)', po.status === 0 && pm1.status === 3
+        && beside.includes('bot.local.enrol.json') && beside.some((f) => /^bot\.local\.enrol-[0-9a-f]{8}\.json$/.test(f)), pm1.stderr + beside.join());
+      const st = await cli(T, ['enrol', 'status', '--identity', P]);
+      ok('enrol status --identity <path>: that path\'s enrolment (step code)', st.status === 0 && (JSON.parse(st.stdout || '[]') as { step: string }[])[0]?.step === 'code', st.stdout + st.stderr);
+      let replaced = false;
+      for (let k = 0; k < 6 && !replaced; k++) {
+        await cli(OP, ['enrol', '--finish', '--wait', '4']);
+        const m = await cli(T, ['enrol', '--finish', '--identity', P, '--wait', '4'], { extra: ex });
+        verbose(`finish --identity ${k}`, m);
+        if (m.stderr.includes('identity replaced:')) replaced = true;
+      }
+      const mOne = cli(T, ['enrol', '--finish', '--identity', P, '--wait', '90'], { extra: ex });
+      await new Promise((r) => setTimeout(r, 3000));
+      const opF = await cli(OP, ['enrol', '--finish', '--wait', '60']), mF = await mOne;
+      const pw = Number(Object.entries((JSON.parse(readFileSync(human.replace(/\.json$/, '.keeper.json'), 'utf8')) as { workers: Record<string, { name: string }> }).workers).find(([, w]) => w.name === 'pathbot')?.[0]);
+      ok(`enrol --finish --identity <path> (SIGELO_IDENTITY the same): the worker written at that path, paired with the operator; nothing at the default path (op ${opF.status}, machine ${mF.status})`,
+        replaced && mF.status === 0 && existsSync(P) && (JSON.parse(readFileSync(P, 'utf8')) as { secret: string }).secret === Buffer.from(derived(pw, 0).seed).toString('hex')
+        && contactsOf(P)[opDid]?.tier === 'own' && !existsSync(agentFile(T)) && !readdirSync(dirname(P)).some((f) => f.includes('.enrol-')), mF.stdout + mF.stderr + opF.stderr);
+      const again = await cli(T, ['enrol', '--finish', '--wait', '1'], { extra: ex });
+      ok('enrol --finish with SIGELO_IDENTITY alone, the enrolment finished: done, that worker', again.status === 0 && (JSON.parse(again.stdout || '{}') as { worker?: number }).worker === pw, again.stdout + again.stderr);
+    } finally { rmSync(T, { recursive: true, force: true }); }
   }
 
   // The relay saw no key in clear: not the workers' seeds, not K (hex, base64, base64url, raw).

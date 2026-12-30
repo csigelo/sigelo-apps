@@ -24,9 +24,9 @@
 //       notes     me.local.seat.json: { v, here: {name, did, worker}, imported: 1 } or, elsewhere,
 //                 { v, here, elsewhere: true, entry } (the list entry `takeSeat` signs later)
 //   restoreFromRoot(S, o)       the same from the 32-byte root (a new identity, apps/contact/create.mjs); S stays the caller's
-//   takeSeat(notes, identity, now) → { list, notes }   standby → seat: the list naming this device
-//                                 (epoch 1: the other device's list is not known here, so this is
-//                                 `seat take --force` semantics; the caller warns first)
+//   takeSeat(notes, identity, now, list?) → { list, notes }   standby → seat: the list naming this device; with the
+//                                 list this device has from the seat, at its seq + 1 and seat epoch + 1 (the other devices
+//                                 take it); without one, epoch 1 (`seat take --force` semantics; the caller warns first)
 //   takeSeatBack(notes, list, identity, now) → { list, notes, fresh: true }   a device that held the seat and lost it (the
 //                                 list here names another holder) takes it back: the list at seq + 1, its devices kept,
 //                                 the seat epoch + 1 naming it; fresh: every session afresh at the start (`seat take --force`
@@ -53,7 +53,7 @@ import { did as didOf, sign as signWith } from 'sigelo';
 import { keeperRoot, mnemonicFromRoot, recoveryCommitment, rootFromMnemonic } from 'sigelo/dist/keys.js';
 import { listsOf, mnemonicLanguage } from './mnemonic-langs.mjs';
 import { scReduce32 } from 'sigelo/dist/monero.js';
-import { DEVICE_DAYS, KEEPER_V, VAULT_I, checkList, checkName, newestVault, nextSeat, openSnapshot, openVault, signList, vaultTopic } from './device.mjs';
+import { DEVICE_DAYS, KEEPER_V, VAULT_I, checkList, checkName, nextSeat, openNewestVault, openSnapshot, signList, vaultTopic } from './device.mjs';
 import { operatorAttestation, operatorChain, operatorIdentity, workerChain, workerIdentity } from './enrol.mjs';
 import { checkRelay } from './invite.mjs';
 import { checkNow, fail } from './kdf.mjs';
@@ -181,17 +181,29 @@ function derive(S, { name, relay, net = 'mainnet', restore = {}, seat = 'here', 
   } finally { K?.fill(0); secret?.fill(0); }
 }
 
-/** A standby restored device takes the seat: the list naming it, signed by the operator key in `identity`. */
-export function takeSeat(notes, identity, now) {
+/**
+ * A standby restored device takes the seat, signed by the operator key in `identity`. With the list this device has from
+ * the seat (verified under your chain): the list at seq + 1, its devices kept, this device FULL in it, the seat epoch + 1, a
+ * list the other devices take (the old seat stands by once it reads it). Without one: a list of its own, epoch 1.
+ */
+export function takeSeat(notes, identity, now, list = null) {
   checkNow(now);
   if (notes?.v !== SEAT_LOCAL_V || !notes.elsewhere || !notes.entry) fail('seat_here', 'this device holds the seat already, or was not restored as a standby');
   const original = didOf(identity.genesis);
   if (notes.entry.by !== original) fail('seat_here', 'the seat notes are another operator\'s');
+  if (list) checkList(list, { keys: [identity.genesis.key, ...(identity.rotations ?? []).map((r) => r.next_genesis.key)], operator: original });
   const secret = hexToBytes(identity.secret);
   try {
     const entry = { ...notes.entry, added: now };
-    const list = signList({ operator: original, seq: 1, iat: now, devices: [entry], seat: nextSeat(undefined, entry.did, now) }, (b) => signWith(secret, b));
-    return { list, notes: { v: SEAT_LOCAL_V, here: notes.here, imported: 1 } };
+    let devices = [entry];
+    if (list) {
+      const mine = list.devices.find((d) => d.did === entry.did), other = list.devices.find((d) => d.worker === entry.worker && d.did !== entry.did);
+      if (mine?.revoked !== undefined) fail('device_seat', 'this device is revoked in your device list: restore it again');
+      if (!mine && other) fail('device_index', `index ${entry.worker} is ${other.name}'s in your device list: add this device from the seat instead`);
+      devices = mine ? list.devices.map((d) => (d === mine ? { ...d, rank: 'full' } : d)) : [...list.devices, entry];
+    }
+    const next = signList({ operator: original, seq: (list?.seq ?? 0) + 1, iat: now, devices, seat: nextSeat(list?.seat, entry.did, now) }, (b) => signWith(secret, b));
+    return { list: next, notes: { v: SEAT_LOCAL_V, here: notes.here, imported: next.seat.epoch } };
   } finally { secret.fill(0); }
 }
 
@@ -249,12 +261,16 @@ function access(S0, { j = KEEPER_J, recentS = RECENT_S } = {}) {
     reader, topic, operator: original, j,
     open(parts, now) {
       alive();
-      const w = newestVault(parts);
-      if (!w) return null;
-      const body = openVault(w.parts, K, { operator: original });
       const keys = Array.from({ length: OP_ROTATIONS + 1 }, (_, n) => { const x = operatorChain(S, n); x.secret.fill(0); return { n, key: (x.rotations.at(-1)?.next_genesis ?? x.genesis).key }; });
-      const hit = keys.find((k) => { try { checkList(body.devices, { keys: [k.key], operator: original }); return true; } catch { return false; } });
-      if (!hit) fail('device_vault_list', 'the copy\'s device list is not signed by your identity: not taken');
+      let hit;
+      // The newest copy that opens and whose list your identity signed: a part that does not open (written by anyone who
+      // knows the topic) is passed over, so it cannot hide the genuine copy (device.mjs openNewestVault).
+      const w = openNewestVault(parts, K, { operator: original, accept: (b) => {
+        hit = keys.find((k) => { try { checkList(b.devices, { keys: [k.key], operator: original }); return true; } catch { return false; } });
+        if (!hit) fail('device_vault_list', 'the copy\'s device list is not signed by your identity: not taken');
+      } });
+      if (!w) return null;
+      const body = w.body;
       signedAt = hit.n;
       return { body, list: body.devices, offer: restoreOffer(body.devices, now, recentS) };
     },

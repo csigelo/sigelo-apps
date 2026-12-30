@@ -31,7 +31,7 @@ the same issuer and `ctx`.
 
 **Who says what:** you attest that these DIDs are your service. A verifier
 (`sigelo-verify`, the MCP `sigelo_verify`) checks your signature and reports the claim as data
-about the member, without judging it; the relying party decides whether your word is enough.
+about the member; the relying party decides whether your word is enough.
 
 ## How it works
 
@@ -56,7 +56,6 @@ about the member, without judging it; the relying party decides whether your wor
 - **One pairing per member:** a contact pairs, and compares four words, once per member.
 - **No shared conversation memory:** a member sees only what was sent to it; any sharing is yours.
 - **Membership cannot be withdrawn before `exp`:** there is no revocation list (SPEC §5): keep `exp` short.
-- **Relying parties must read the claim:** sigelo does not interpret `claims`.
 - **No member signs as the service:** there is no service DID. A copy of one key on several
   machines is a FULL device (DEVICES.md), and whoever takes one machine takes the identity; the
   seat lets one machine at a time log in as you; failover is opt-in (below).
@@ -81,10 +80,11 @@ Failover is manual unless you turn it on (below). A worker enrolled without `--c
 `cluster_off`.
 
 **Nodes.** A FULL node holds the worker's key and the cluster keeper derived from it, never your keeper root; a SAFE node
-holds neither and never takes the seat. No `--keep`, no vault.
+holds neither and never takes the seat. No `--keep`, no vault. Headless: `seal --passphrase-file <f>` seals the key and
+the cluster keeper; `SIGELO_IDENTITY_PASSPHRASE_FILE` opens both.
 
-**Standbys** run `watch`, `host` and `send`/`reply` on the worker's file (or the node's): they read the seat's mirror and
-send through it. Seat offline: the message waits at the relay, said so, until a seat reads it, this node after a take.
+**Standbys** run `watch`, `host`, `send`/`reply` and `group send`/`show`/`list` on the worker's file (or the node's): they
+read the seat's mirror and send through it. Seat offline: the message waits at the relay until a seat reads it.
 Hooks fire on one node only: the one `device cluster hooks` names, else the seat; elsewhere the message is taken unhooked.
 
 **A stolen node.** `device revoke <node> --lost` at the seat. FULL: the key may be alive: you run

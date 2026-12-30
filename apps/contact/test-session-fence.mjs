@@ -4,11 +4,12 @@
 // page.mjs wires them (the Line's changed and line hooks read by the session engine, session.mjs): a plain call and a paid
 // session's call (start, then the same Call) must give the same sigelo-call/0 messages, member for member, size for size;
 // and a live stream running beside a call (stream.mjs, its own connections) must not change what the call sends either,
-// nor share a track with it; a ring while it runs is a "Missed call" (answered busy, the Line's own way) and it goes on. With a git checkout and a master branch: the fenced files unchanged against master.
+// nor share a track with it; a ring while it runs is a "Missed call" (answered busy, the Line's own way) and it goes on. With a git checkout and a master branch: the fenced files unchanged against master
+// (call.mjs but for its Phone's video part).
 //   node apps/contact/test-session-fence.mjs   → ALL PASS (n)
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -169,10 +170,23 @@ try {
   const FENCED = ['apps/contact/call.mjs', 'apps/contact/rtc-web.mjs', 'apps/contact/voice.mjs', 'apps/contact/voice-web.mjs', 'apps/web/vendor/contact/call.mjs', 'apps/web/vendor/contact/rtc-web.mjs',
     'apps/web/vendor/contact/voice.mjs', 'apps/web/vendor/contact/voice-web.mjs', 'apps/android/app/src/main/assets/web/vendor/contact/call.mjs', 'apps/android/app/src/main/assets/web/vendor/contact/rtc-web.mjs',
     'apps/android/app/src/main/assets/web/vendor/contact/voice.mjs', 'apps/android/app/src/main/assets/web/vendor/contact/voice-web.mjs', 'apps/android/app/src/main/java/io/sigelo/app/CallService.java'];
-  let diff = null;
-  try { const root = join(HERE, '..', '..'); execFileSync('git', ['-C', root, 'rev-parse', '--verify', '-q', 'master'], { stdio: 'ignore' }); diff = execFileSync('git', ['-C', root, 'diff', '--stat', 'master', '--', ...FENCED], { encoding: 'utf8' }); } catch {}
+  // call.mjs itself: byte for byte against master but for the call class's video part (from its "video" marker to the class's
+  // end: the second connection, design/calls.md "Video"), which may change; everything a call sends stays as it was.
+  const VMARK = '  // ---------------------------------------------------------------- video (design/calls.md "Video")\n';
+  const audioOf = (src) => { const a = src.indexOf(VMARK), b = src.lastIndexOf('\n}\n'); return a < 0 || b < a ? null : src.slice(0, a) + src.slice(b); };
+  let diff = null, callSame = null;
+  try {
+    const root = join(HERE, '..', '..');
+    execFileSync('git', ['-C', root, 'rev-parse', '--verify', '-q', 'master'], { stdio: 'ignore' });
+    diff = execFileSync('git', ['-C', root, 'diff', '--stat', 'master', '--', ...FENCED.filter((f) => f !== 'apps/contact/call.mjs')], { encoding: 'utf8' });
+    const was = audioOf(execFileSync('git', ['-C', root, 'show', 'master:apps/contact/call.mjs'], { encoding: 'utf8' })), now = audioOf(readFileSync(join(HERE, 'call.mjs'), 'utf8'));
+    callSame = was !== null && was === now;
+  } catch {}
   if (diff === null) console.log('SKIP the fenced files against master: no git checkout with a master branch here');
-  else ok(diff.trim() === '', 'the fenced files (call.mjs, rtc-web.mjs, voice.mjs, voice-web.mjs, their copies, CallService.java): unchanged against master', diff);
+  else {
+    ok(diff.trim() === '', 'the fenced files (rtc-web.mjs, voice.mjs, voice-web.mjs, their copies, CallService.java): unchanged against master', diff);
+    ok(callSame === true, 'call.mjs: unchanged against master outside the call class\'s video part (the call, its messages and its connection byte for byte)');
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

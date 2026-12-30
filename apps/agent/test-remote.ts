@@ -182,13 +182,15 @@ await page.close();
 {
   const all = [...new Set([...readFileSync(join(import.meta.dirname, 'UI-API.md'), 'utf8').matchAll(/^\| `((?:GET|POST|PUT|DELETE) \/api\/[a-z_/:.-]+)`/gm)].map((m) => m[1]!))];   // a route documented twice (two body shapes) counts once
   // The device routes (D4) are documented too, and in no scope: deviceRoute refuses them before any scope.
-  const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), seats = all.filter((x) => rm.seatRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !seats.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/clean', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic', 'POST /api/transfers/discard', 'POST /api/files/orphans/open'].includes(x) && !x.includes(' /api/calls'));
+  const devices = all.filter((x) => rm.deviceRoute(x.split(' ')[1]!)), seats = all.filter((x) => rm.seatRoute(x.split(' ')[1]!)), routes = all.filter((x) => !devices.includes(x) && !seats.includes(x) && !['POST /api/transfers/send', 'GET /api/files/data', 'POST /api/transfers/pick', 'POST /api/transfers/clean', 'POST /api/transfers/picture', 'POST /api/transfers/open', 'POST /api/transfers/keep', 'POST /api/transfers/voice-part', 'POST /api/transfers/mic', 'POST /api/transfers/discard', 'POST /api/files/orphans/open'].includes(x) && !x.includes(' /api/calls'));
   const [r, c, a] = [rm.SCOPES.read, rm.SCOPES.chat, rm.SCOPES.all];
   const calls = all.filter((x) => x.includes(' /api/calls'));
   ok('remote: the call routes of UI-API.md are in no scope, refused 403 remote', calls.length >= 10 && !calls.some((x) => a.has(x) || c.has(x) || r.has(x))
     && (await Promise.all(calls.map(async (x) => (await rm.remoteCall('all', { method: x.split(' ')[0]!, path: x.split(' ')[1]! }, {}, async () => [200, {}]))[0]))).every((s) => s === 403), JSON.stringify(calls));
   ok('remote: every UI-API.md route but the device ones is in scope all; read ⊂ chat ⊂ all', routes.length >= 17 && routes.every((x) => a.has(x)) && a.size === routes.length
     && [...r].every((x) => c.has(x)) && [...c].every((x) => a.has(x)), JSON.stringify(routes.filter((x) => !a.has(x))));
+  ok('remote: a group file\'s bytes (GET /api/groups/file, up to 8 MiB) only in scope all, as GET /api/storage/data', a.has('GET /api/groups/file') && !c.has('GET /api/groups/file') && !r.has('GET /api/groups/file')
+    && (await rm.remoteCall('read', { method: 'GET', path: '/api/groups/file' }, { 'GET /api/groups/file': true }, async () => [200, {}]))[0] === 403 && (await rm.remoteCall('chat', { method: 'GET', path: '/api/groups/file' }, { 'GET /api/groups/file': true }, async () => [200, {}]))[0] === 403);
   ok('remote: the device routes of UI-API.md (list, add, confirm, words, scan, revoke, sync, the sealed copy: GET and POST) are in no scope', devices.length === 9 && !devices.some((x) => a.has(x) || c.has(x) || r.has(x)), JSON.stringify(devices));
   ok('remote: the seat routes of UI-API.md (GET /api/seat, POST /api/seat/take) are in no scope, refused 403 remote at any scope', seats.length === 2 && !seats.some((x) => a.has(x) || c.has(x) || r.has(x))
     && (await Promise.all(seats.map(async (x) => (await rm.remoteCall('all', { method: x.split(' ')[0]!, path: x.split(' ')[1]! }, {}, async () => [200, {}]))))).every(([st, b]) => st === 403 && (b as { error: { check: string } }).error.check === 'remote'), JSON.stringify(seats));
@@ -423,9 +425,13 @@ else {
         await call('POST', '/api/groups/rename', { group: gid, name: 'ship' }), await call('POST', '/api/groups/dismiss', { id: 'all' })];
       const theirs = await bcall('POST', '/api/groups/create', { name: 'theirs', members: [acc.contact.did] });
       const inv_ = await until(async () => ((await call('GET', '/api/groups')).body.groups as { gid: string; status: string }[]).find((x) => x.gid === theirs.group?.gid && x.status === 'invited'), 30000);
-      const jn = await call('POST', '/api/groups/join', { group: theirs.group?.gid }), lv = await call('POST', '/api/groups/drop', { group: theirs.group?.gid });
+      const jn = await call('POST', '/api/groups/join', { group: theirs.group?.gid });
+      // The other page admits an invited member by itself: the drop races its admission (seen admitted within the two calls
+      // on a loaded machine). Cancelled before it (drop: 200), or admitted first (drop: 409 group_member) and then left.
+      let lv = await call('POST', '/api/groups/drop', { group: theirs.group?.gid });
+      if (lv.status === 409 && lv.body.error === 'group_member') lv = await call('POST', '/api/groups/leave', { group: theirs.group?.gid });
       const mv = await call('POST', '/api/groups/move', { group: gid });
-      ok('remote e2e groups: list, create (a home group, bob invited), history, send, add, brake, rename, dismiss sealed (scope all) → 200; the other page\'s invitation here, joined and cancelled; move of a home group → 404',
+      ok('remote e2e groups: list, create (a home group, bob invited), history, send, add, brake, rename, dismiss sealed (scope all) → 200; the other page\'s invitation here, joined and cancelled (or admitted and left); move of a home group → 404',
         gs.every((x) => x.status === 200) && mk.body.group?.v === 2 && inv_ !== undefined && jn.status === 200 && jn.body.status === 'waiting' && lv.status === 200 && mv.status === 404, JSON.stringify([...gs, jn, lv, mv].map((x) => [x.status, x.body?.error?.check])));
     }
     // Pictures, statements, proof of age (UI-API.md), sealed: set mine (scope chat), read it, sign (scope all) and check, the attestations.
@@ -873,7 +879,9 @@ else {
     writeFileSync(file, JSON.stringify(idf), { mode: 0o600 });
     const bundle = { v: 'sigelo/0', typ: 'bundle', genesis: idf.genesis, rotations: [], bindings: [], attestations: [], issuers: [] };
     let ctl: any = null;
-    const car = new L.Carrier({ identity: () => ({ secret: hexToBytes(idf.secret), bundle }), ...L.pathsFor(file), ...carrier, onEvent: (e: { type: string }) => ctl?.onEvent(e) });
+    // sentAt: when each of its messages was taken by the relay (its PUBACK), while a test listens (the rate cap's arrivals).
+    const tap: { sentAt: number[] | null } = { sentAt: null };
+    const car = new L.Carrier({ identity: () => ({ secret: hexToBytes(idf.secret), bundle }), ...L.pathsFor(file), ...carrier, onEvent: (e: { type: string }) => { if (e.type === 'sent') tap.sentAt?.push(Date.now()); ctl?.onEvent(e); } });
     const r = await car.accept(t.code, { relay: t.relay ?? undefined, name: 'computer', wait: 15 });
     const opDid = r.contact?.did as string;
     ctl = C.makeControl({ operator: opDid, timeout });
@@ -881,7 +889,7 @@ else {
     let sent = 0, flying = 0;
     const send = car.send.bind(car);
     car.send = async (...a: unknown[]) => { sent++; flying++; try { return await send(...a); } finally { flying--; } };
-    const x = { car, ctl, did: didOf(idf.genesis), words: car.contacts().contacts.find((c: { did: string }) => c.did === opDid)?.fingerprint as string, status: r.status, get sent() { return sent; }, get flying() { return flying; },
+    const x = { car, ctl, tap, did: didOf(idf.genesis), words: car.contacts().contacts.find((c: { did: string }) => c.did === opDid)?.fingerprint as string, status: r.status, get sent() { return sent; }, get flying() { return flying; },
       // A client of its own on the same carrier (a fake clock's hooks): the one before stopped.
       use(extra: object) { ctl.stop(); ctl = x.ctl = C.makeControl({ operator: opDid, timeout, ...extra }); ctl.attach(car); return ctl; } };
     apps.push(x);
@@ -978,9 +986,28 @@ else {
     // The 409 above opened no lease: the next probe (PROBE_MIN later) takes it again, then the burst.
     await until(async () => ((await all.ctl.call('GET', '/api/me')).status === 200 ? true : undefined), (C.PROBE_MIN + 5) * 1000);
     await new Promise((r) => setTimeout(r, 2000));   // its token back in the bucket
+    // The computer's carrier state and its lock, watched (inotify: any folder, tmpfs or a disk): what each request costs there.
+    const { watch } = await import('node:fs'), sp = L.pathsFor(op).state.split('/').pop() as string, fsAt: { t: number; f: string }[] = [];
+    const w = watch(Pd, (_ev, f) => { if (f === sp || f === `${sp}.lock`) fsAt.push({ t: Date.now(), f }); });
+    all.tap.sentAt = [];
     const many = await Promise.all(Array.from({ length: 14 }, () => all.ctl.call('GET', '/api/me')));
-    const n200 = many.filter((r) => r.status === 200).length, n429 = many.filter((r) => r.status === 429).length;
-    ok('relay: rate cap: of 14 at once, about 10 answered, one 429 rate, the rest dropped (no answer)', n200 >= 9 && n200 <= 12 && n429 === 1 && many.find((r) => r.status === 429)?.body.error.check === 'rate', JSON.stringify(many.map((r) => r.status)));
+    w.close();
+    const at = all.tap.sentAt.slice(0, 14); all.tap.sentAt = null;
+    // The cap counts at arrival (sigelo-agent-control.ts split), and the 14 arrive one by one: the app's carrier keeps one
+    // message in flight (carrier.mjs #publish), each sent when the relay took the one before. What the bucket allows is
+    // what it answers, whatever the speed of this machine: BURST, plus RATE a second over the arrivals' spread.
+    let clock = 0, allowed = 0; const sim = C.bucket({ now: () => clock });
+    for (const t of at) { clock = t; if (sim.take()) allowed++; else break; }
+    const n200 = many.filter((r) => r.status === 200).length, n429 = many.filter((r) => r.status === 429).length, spread = at.length === 14 ? at[13]! - at[0]! : NaN;
+    ok('relay: rate cap: of 14 at once, the burst and the refill over their arrivals answered (± 1), one 429 rate, the rest dropped (no answer)',
+      at.length === 14 && n200 >= C.BURST - 1 && Math.abs(n200 - allowed) <= 1 && n429 === 1 && many.find((r) => r.status === 429)?.body.error.check === 'rate'
+      && many.every((r) => [200, 429, 504].includes(r.status)), JSON.stringify({ statuses: many.map((r) => r.status), allowed, spread_ms: spread, per_request_ms: Math.round(spread / 13) }));
+    // Per request at the computer (between the first arrival and the last): 2 state writes (the request received, its device
+    // message taken; each synced to the disk) and about 14 locks (each reads the whole state); at most 3 and 18. A state written
+    // at every lock (fixed before: saveState skips an unchanged text), or new per-request work, shows here on any folder.
+    const inWin = fsAt.filter((x) => x.t >= at[0]! && x.t <= at[13]!), writes = inWin.filter((x) => x.f === sp).length / 13, locks = inWin.filter((x) => x.f !== sp).length / 2 / 13;
+    ok('relay: rate cap: each request costs the computer at most 3 state writes and 18 locks (inotify on its folder)', at.length === 14 && writes <= 3 && locks <= 18 && locks >= 1,
+      JSON.stringify({ writes: writes.toFixed(2), locks: locks.toFixed(2) }));
     // Several computers in a profile: control pair --operator <did> (the app profile's operator, the GTK phone app): a computer whose
     // page is another identity refused other_operator after the code, nothing kept; the profile's own → paired, its original DID said.
     const { spawn } = await import('node:child_process'), { existsSync } = await import('node:fs');

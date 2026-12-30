@@ -38,7 +38,7 @@
 // without it only the fixture part runs, and the run says SKIP for the rest.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import fsModule, { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fsModule, { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { connect as netConnect, createServer as createNetServer } from 'node:net';
@@ -52,7 +52,7 @@ import { attest, canonicalize, did, keygen, rotate, sign, verify, verifySig } fr
 import { readHandover, handoverMessage, readMirror } from './mirror.mjs';
 import { KEEP_ONLY, keepRefuses, newestVault, readVaultHeader, sealVault, standbysOf, vaultBody } from './device.mjs';
 import { pausedUntil, readVault, refreshVault, vaultPro } from './vault.mjs';
-import { CALL_LABEL, CALL_SEND, GROUP2_LABEL, GROUP_SEND, DEVICE_LABEL, DEVICE_SEND, mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_SEND, BUSY_TTL_S, SILENT_LABELS, silentLabel, TYP_NOTICE, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal, HOST_SEND, hostOwned } from './carrier.mjs';
+import { CALL_LABEL, CALL_SEND, GROUP2_LABEL, GROUP_SEND, DEVICE_LABEL, DEVICE_SEND, mirrorPendingOf, Carrier, INVITE_BYTES, KEEPALIVE_S, KIND_PREKEYS, LABEL_PREKEYS, MAX_PACKET, MAX_ROTATIONS, NOTICE_CHECKS, RECOVERY_CHECKS, POW_COST, POW_MAX, POW_MAX_OTHER, POW_SEARCHES, SEEN_LABEL, BUSY_LABEL, BUSY_SEND, BUSY_TTL_S, PROGRESS_MAX, SILENT_LABELS, silentLabel, TYP_NOTICE, messageId, V as CARRIER_V, keepaliveOf, limitPackets, noticeKey, pathsFor, powCost, prekeysKey, retentionOf, seal, solvePow, unseal, HOST_SEND, hostOwned, boundHeld, HELD_PER, HELD_BYTES, FILE_DAY_BYTES, reLabel, reOf, quoteKey, quoteHashes } from './carrier.mjs';
 import { MAX_ENVELOPE, SILENT, header, pad, parse as parseEnvelope } from './envelope.mjs';
 import { V as STORE_V, answerId, buildAnswer, checkAnswer, checkReply, inviteKeys, makeInvite, parseInvite } from './invite.mjs';
 import { isoWeek, pairId, topic } from './kdf.mjs';
@@ -191,7 +191,7 @@ const make = (a, extra = {}) => {
     clock: () => now, onEvent: (e) => events[a.label].push(e), keep: true, backoff: [100, 400], retentionDays: 7, ...extra });
 };
 const seen = (who, f) => events[who].filter(f);
-const texts = (who) => seen(who, (e) => e.type === 'message').map((e) => e.content);
+const texts = (who) => seen(who, (e) => e.type === 'message' && typeof e.content === 'string').map((e) => e.content);
 const stateOf = (a) => JSON.parse(readFileSync(pathsFor(join(dir, `${a.label}.local.json`)).state, 'utf8'));
 // The contact's re_pair as the carrier's contacts() lists it.
 const marked = (carrier, peer) => carrier.contacts().contacts.find((c) => c.did === peer.original)?.re_pair;
@@ -847,6 +847,25 @@ try {
     editState(Ur, (x) => { x.held_alt[Qn.original].at = now - 8 * DAY; });
     ursa.retryHeld();
     ok(stateOf(Ur).held_alt === undefined, 'the other copy\'s sessions go after 7 days');
+    // M-1: bounded by contact and by size, the newest kept; a blocked contact's never held, and dropped when it is blocked.
+    {
+      const at = now, list = [...Array.from({ length: HELD_PER + 10 }, (_, i) => ({ did: 'a', bytes: 'x', at: at + i })), { did: 'b', bytes: 'y', at }, { did: 'c', bytes: 'z', at }];
+      const b1 = boundHeld(list, at + 100), b2 = boundHeld([{ did: 'a', bytes: 'x'.repeat(HELD_BYTES - 10), at }, { did: 'b', bytes: 'y'.repeat(20), at: at + 1 }], at + 100), b3 = boundHeld(list, at + 100, (d) => d === 'a');
+      ok(b1.kept.filter((x) => x.did === 'a').length === HELD_PER && b1.kept.filter((x) => x.did === 'a')[0].at === at + 10 && b1.kept.length === HELD_PER + 2 && b1.gone === 10,
+        `held: at most ${HELD_PER} a contact, the newest kept, another contact's untouched (${JSON.stringify({ kept: b1.kept.length, gone: b1.gone })})`);
+      ok(b2.kept.length === 1 && b2.kept[0].did === 'b' && b2.gone === 1, `held: at most ${HELD_BYTES} bytes of them in all, the oldest go first`);
+      ok(b3.kept.every((x) => x.did !== 'a') && b3.kept.length === 2, 'held: a blocked contact\'s none');
+      editState(Ur, (x) => { x.peers[Qn.original].session.in.epochs = []; });
+      await quint.send('ursa', 'held again');
+      await ursa.inbox();
+      ok((stateOf(Ur).held_env ?? []).length === 1, 'one held for quint');
+      ursa.setBlocked('quint', true);
+      ok(stateOf(Ur).held_env === undefined, 'quint blocked: its held envelopes go at once');
+      await quint.send('ursa', 'while blocked and unreadable');
+      await ursa.inbox();
+      ok(stateOf(Ur).held_env === undefined, 'a blocked contact\'s envelope that cannot be opened: never held');
+      ursa.setBlocked('quint', false);
+    }
     await Promise.allSettled([quint.stop(), ursa.stop()]);
   }
 
@@ -972,6 +991,26 @@ try {
     await bob.seen(A.original, now);
     await alice.inbox();
     ok(bobAt().silent_peer === true, 'its next receipt with silent: 1: silent_peer again');
+    // Progress lines by hand (progress(): a watcher's or a CLI's own identity, the host's shape): only where the app folds them.
+    ok(bobAt().fold_peer === false && (await alice.progress(B.original, 'fetched 40 pages')).status === 'skipped' && heldFor().length === 0,
+      'progress(): skipped to a contact whose latest receipt did not say fold: true; nothing sent');
+    await bob.seen(A.original, now, { fold: true });
+    await alice.inbox();
+    const p1 = await alice.progress(B.original, '  fetched\n40\u202e pages  '), p2 = await alice.progress(B.original, '120 pages', { done: true });
+    const h3 = heldFor(), g3 = (await bob.inbox()).messages;
+    ok(p1.status === 'sent' && p2.status === 'sent' && h3.length === 2 && h3.every((b) => (b[1] & 0x7f) === 64) && g3.map((m) => `${m.label}:${m.content}`).join() === 'progress:working: fetched 40 pages,progress:worked: 120 pages',
+      `progress(): one line "working: <text>" (controls and bidi out), silent; done without steps_peer: the plain "worked: …" line (${JSON.stringify(g3.map((m) => m.content))})`);
+    await bob.seen(A.original, now, { fold: true, steps: true });
+    await alice.inbox();
+    await alice.progress(B.original, 'all done', { done: true });
+    const g4 = (await bob.inbox()).messages;
+    ok(g4.length === 1 && g4[0].label === 'progress' && g4[0].content?.text === 'worked: all done' && g4[0].content.end === 1 && Object.keys(g4[0].content).length === 2, `done to an app with steps_peer: the closing record (${JSON.stringify(g4[0]?.content)})`);
+    const q1 = await alice.progress(B.original, 'queued one', { local: true });
+    ok(q1.status === 'queued' && stateOf(A).peers[B.original].outbox.some((x) => x.label === 'progress' && x.content === 'working: queued one'), 'progress(local): kept in the outbox for the session holder');
+    await alice.inbox(); await bob.inbox();
+    await refuses(() => alice.progress(B.original, ' \n '), 'body', 'a progress line with no text');
+    await refuses(() => alice.progress(B.original, 'x'.repeat(PROGRESS_MAX + 1)), 'body', 'a progress line past PROGRESS_MAX');
+    await refuses(() => alice.send(B.original, 'working: by hand', { label: 'progress' }), 'body', 'send under the progress label by hand (progress() only)');
     // A reader refuses 0x40 on anything but a message.
     let refused = '';
     try { header(1, new Uint8Array(16), 1, null, true); } catch (e) { refused = e.check; }
@@ -1135,10 +1174,73 @@ try {
     ok((await bob.inbox()).messages.map((m) => m.content).join() === 'batch 1,batch 2,batch 3', 'bob receives the three, in order');
   }
 
+  // ================================================================ quote(id): the label of a reply quoting a message received (the header's "Replies")
+  {
+    await alice.send('bob', say('quote me'));
+    await alice.sendFile('bob', { bytes: utf8('a file to quote'), name: 'q.txt' });
+    const got = (await bob.inbox()).messages, t = got.find((m) => m.content === 'quote me'), f = got.find((m) => m.type === 'file' && m.name === 'q.txt');
+    const h = (x) => createHash('sha256').update(x).digest('hex').slice(0, 16);
+    ok(t && f && bob.quote(messageId(t)) === `re/${h('quote me')}/r` && bob.quote(messageId(f)) === `re/${h(`sigelo-file/0 ${f.sha256}`)}/r`,
+      'quote: a text by the hash of its text; a file by its quote key ("sigelo-file/0 <sha256>"), as the app quotes one', JSON.stringify([t, f]));
+    const r = await bob.reply(messageId(t), say('quoted back'), { label: bob.quote(messageId(t)) }), back = (await alice.inbox()).messages.find((m) => m.content === 'quoted back');
+    ok(r.status === 'sent' && back?.label === `re/${h('quote me')}/r` && back.re?.sha === h('quote me') && back.re.by === 'me', 'and a reply with it: alice\'s inbox gives re {sha: the hash of her text, by: me}', JSON.stringify(back));
+    // A photo's preview and a voice message (the operator: "reply to files or pictures still doesn't work"): each quoted by its
+    // quote key, which the sender finds whatever it holds of the same sha256 (the photo, or its file as a host keeps it).
+    const PS = 'cd'.repeat(32), VS = 'ce'.repeat(32);
+    await alice.send('bob', { type: 'image/jpeg', data: '/9j/4A==', w: 4, h: 3, sha256: PS, size: 9, name: 'IMG_2.jpg' }, { label: 'sigelo-photo/0' });
+    await alice.send('bob', { name: 'voice-1.webm', type: 'audio/webm', size: 5, sha256: VS, duration_s: 3 }, { label: 'sigelo-voice/0' });
+    const got2 = (await bob.inbox()).messages, p = got2.find((m) => m.content?.sha256 === PS), v = got2.find((m) => m.content?.sha256 === VS);
+    const qp = p ? bob.quote(messageId(p)) : null, qv = v ? bob.quote(messageId(v)) : null, hp = reOf(qp ?? '')?.sha, hv = reOf(qv ?? '')?.sha;
+    ok(qp === reLabel(quoteKey({ kind: 'photo', sha256: PS }), false) && qv === reLabel(quoteKey({ kind: 'voice', sha256: VS }), false)
+      && ['photo', 'file'].every((kind) => quoteHashes({ kind, sha256: PS }).includes(hp)) && ['voice', 'file'].every((kind) => quoteHashes({ kind, sha256: VS }).includes(hv)) && !quoteHashes({ kind: 'photo', sha256: VS }).includes(hp),
+      'quote: a photo and a voice message by their quote key ("sigelo-photo/0 <sha256>", "sigelo-voice/0 <sha256>"), matched by the sender as a photo, a voice message or the file of the same sha256', JSON.stringify([qp, qv]));
+    const rp = await bob.reply(messageId(p), say('nice photo'), { label: qp }), backP = (await alice.inbox()).messages.find((m) => m.content === 'nice photo');
+    ok(rp.status === 'sent' && backP?.re?.sha === hp && backP.re.by === 'me', 'a reply to the photo: alice\'s inbox gives re {sha: its quote key\'s hash, by: me}', JSON.stringify(backP));
+  }
+
+  // ================================================================ the relay lane's accept rule (T-4): who may push a file here unasked
+  {
+    const Vi = agent('vic'), We = agent('wes'), vic = make(Vi), wes = make(We);
+    const code = (await vic.invite({ name: 'wes' })).code;
+    await wes.accept(code, { name: 'vic', wait: 0.3 });
+    await vic.inbox(); await wes.inbox(); await vic.inbox();
+    const push = async (name) => { await vic.sendFile('wes', { bytes: utf8(`the file ${name}`), name }); const b = await wes.inbox(); return { got: b.messages.some((m) => m.type === 'file' && m.name === name), asked: [...b.events, ...seen('wes', () => true)].filter((e) => e.type === 'dropped' && e.check === 'file_ask').map((e) => e.detail) }; };
+    const tierOf = () => wes.contacts().contacts.find((c) => c.did === Vi.original)?.tier;
+    const f1 = await push('friend.txt');
+    ok(f1.got && f1.asked.length === 0, `a friend's file within its day: lands (tier ${tierOf()})`, JSON.stringify(f1));
+    wes.setTier('vic', 'quiet');
+    const f2 = await push('quiet.txt');
+    ok(!f2.got && f2.asked.some((d) => d.includes('quiet.txt') && d.includes('compare your four words')), 'a quiet contact\'s file: not kept, the receiver told how to let it in (file_ask)', JSON.stringify(f2));
+    ok(!readdirSync(join(dir, 'wes.local.files'), { recursive: true }).some((f) => String(f).endsWith('quiet.txt')), '…and nothing of it on disk');
+    wes.setTier('vic', 'friend');
+    const day = Math.floor(now / 86400);
+    editState(We, (x) => { x.file_day = { [Vi.original]: { day, bytes: FILE_DAY_BYTES - 5 } }; });
+    events.wes.length = 0;
+    const f3 = await push('over.txt');
+    ok(!f3.got && f3.asked.some((d) => d.includes('over.txt') && d.includes('a day')), `a friend past ${FILE_DAY_BYTES / 1e6} MB today: asked first, not kept`, JSON.stringify(f3));
+    events.wes.length = 0;
+    wes.compared = (did) => did === Vi.original;
+    const f4 = await push('compared.txt');
+    ok(f4.got && f4.asked.length === 0, 'the same friend once its words are compared: lands unasked', JSON.stringify(f4));
+    wes.compared = () => false;
+    wes.setTier('vic', 'own');
+    const f5 = await push('own.txt');
+    ok(f5.got && f5.asked.length === 0, 'an own contact\'s file: lands unasked', JSON.stringify(f5));
+    await Promise.allSettled([vic.stop(), wes.stop()]);
+  }
+
   // ================================================================ a blocked contact (the header's "Blocked contacts"): dropped silently, undone by Unblock
   {
     const aliceAt = () => bob.contacts().contacts.find((x) => x.did === A.original), drops = () => stateOf(B).blocked_dropped ?? 0;
+    bob.setPresence('alice', true);
+    const pres0 = aliceAt().presence;
     const b0 = bob.setBlocked('alice', true);
+    // Blocking turns presence off whichever verb blocks (Fable M-6: the CLI's block left it on), and nothing goes to her by itself
+    // (M-7: a bundle she asked for would say when bob is online): owed, it goes after the unblock.
+    ok(pres0 === 'allow' && aliceAt().presence === 'deny' && storeOf(B).contacts[A.original].presence === undefined, `setBlocked: her presence off (${pres0} → ${aliceAt().presence})`);
+    editState(B, (x) => { x.peers[A.original].prekeys_resend = true; });
+    await bob.sync();
+    ok(stateOf(B).peers[A.original].prekeys_resend === true, 'blocked: a bundle owed to her is not sent (nothing goes to a blocked contact by itself)');
     ok(b0.blocked === true && aliceAt().blocked === true && Number.isSafeInteger(aliceAt().blocked_at) && storeOf(B).contacts[A.original].blocked === aliceAt().blocked_at,
       'setBlocked: the store keeps since when; contacts() says blocked and blocked_at', JSON.stringify(b0));
     ok(alice.contacts().contacts.find((x) => x.did === B.original)?.blocked === false, '…a contact not blocked: blocked false');
@@ -1168,6 +1270,8 @@ try {
     // Unblocked: the pairing is sound (the dropped envelopes' keys were spent and saved), her next message reads.
     ok(bob.setBlocked(A.original, false).blocked === false && aliceAt().blocked === false && aliceAt().blocked_at === null && storeOf(B).contacts[A.original].blocked === undefined, 'setBlocked false: the mark gone');
     ok((await alice.send('bob', say('after unblock'))).status === 'sent' && (await bob.inbox()).messages.map((m) => m.content).join() === 'after unblock', 'unblocked: her next message reaches bob');
+    await bob.sync();
+    ok(stateOf(B).peers[A.original].prekeys_resend !== true && aliceAt().presence === 'deny', 'unblocked: the owed bundle goes; her presence stays off until allowed by hand');
     ok(checkOf(() => bob.setBlocked('alice', 'yes')) === 'blocked' && checkOf(() => bob.setBlocked('nobody', true)) === 'not_contact', 'setBlocked: on a boolean, a contact by name or DID');
   }
 
@@ -1526,8 +1630,9 @@ try {
     const id = await import(pathToFileURL(join(HERE, '..', 'agent', 'sigelo-agent.ts')).href);
     const env = { SIGELO_RELAY: HOST, SIGELO_RELAY_ENDPOINTS: JSON.stringify(endpoints) };
     const tools = await mcp.load({ installed: false, id, env, clock: () => now });
-    ok(tools && tools.tools.map(([n]) => n).join() === 'sigelo_invite,sigelo_accept,sigelo_contacts,sigelo_kin,sigelo_set_tier,sigelo_presence,sigelo_send,sigelo_send_file,sigelo_inbox,sigelo_forget_contact,sigelo_links,sigelo_group,sigelo_transfer,sigelo_wait_for_message,sigelo_reply,sigelo_enrol,sigelo_enrol_finish,sigelo_task,sigelo_public,sigelo_history,sigelo_market_search,sigelo_market_offer,sigelo_market_request,sigelo_market_orders', 'the MCP module lists the twenty-four tools (the market\'s four last)');
+    ok(tools && tools.tools.map(([n]) => n).join() === 'sigelo_invite,sigelo_accept,sigelo_contacts,sigelo_kin,sigelo_set_tier,sigelo_presence,sigelo_send,sigelo_busy,sigelo_send_file,sigelo_inbox,sigelo_forget_contact,sigelo_links,sigelo_group,sigelo_transfer,sigelo_wait_for_message,sigelo_reply,sigelo_enrol,sigelo_enrol_finish,sigelo_task,sigelo_public,sigelo_send_status,sigelo_history,sigelo_market_search,sigelo_market_offer,sigelo_market_request,sigelo_market_orders', 'the MCP module lists the twenty-six tools (the market\'s four last)');
     ok(tools.tools.every(([, d, s]) => typeof d === 'string' && s.type === 'object' && s.additionalProperties === false && s.properties.identity), 'each with a closed schema and the profile argument');
+    ok(tools.tools.every(([, d, , b]) => Array.isArray(b) && typeof b[0] === 'string' && b[0].length <= 160 && b[0].length < d.length + 1), 'each with its one- or two-line description for tools/list (the full text for sigelo_help)');
     const daveFile = join(dir, 'dave.local.json');
     id.init(daveFile, keygen({ seed: seed('dave recovery'), recovery: 'sha256:' + '0'.repeat(64) }).key);
     const daveDid = id.chainOf(id.load(daveFile))[0];
@@ -1545,7 +1650,9 @@ try {
     await until(() => seen('bob', (e) => e.type === 'sent' && e.control === 'prekeys' && e.peer === daveDid).length === 1);
     await inboxOf({ wait: 1 });
     const s = await h.sigelo_send({ to: 'bob', text: say('from dave') }, daveFile);
-    ok(s.status === 'sent', `sigelo_send (${s.status})`);
+    ok(s.status === 'sent' && s.next === undefined, `sigelo_send (${s.status})`);
+    const ss = await h.sigelo_send_status({ id: s.id }, daveFile);
+    ok(ss.status === 'sent' && ss.name === 'bob' && ss.sent_at === now, `sigelo_send_status: sent, with the time (${JSON.stringify(ss)})`);
     ok(await until(() => texts('bob').includes('from dave')), 'bob receives dave\'s message');
     ok((await bob.send(daveDid, say('to dave'))).status === 'sent', 'bob answers dave');
     const got = await inboxOf({ wait: 2 });
@@ -1705,6 +1812,22 @@ try {
     mal.end(true);
     await piet.inbox();
     ok(drops((e) => e.check === 'notice_rate') === 2 && drops((e) => e.check === 'notice_sig' && !/refused before/.test(e.detail)) === NOTICE_CHECKS + 1, 'an hour later a new one is checked again');
+    // The contact holds its own recovery key: past the count it could mint a recovery rotation per notice, each a full
+    // chain check. Those get a budget of their own (RECOVERY_CHECKS an hour), then notice_rate like any other.
+    const mal2 = await rawClient(agent('mallory 2'), ep4);
+    for (let i = 0; i < NOTICE_CHECKS - 1; i++) await publish(mal2, tp(), junk(NOTICE_CHECKS + 3 + i));
+    const head = O.bundle.rotations.at(-1).next_genesis, minted = (i) => {
+      const n = keygen({ seed: seed(`odile minted ${i}`), recovery: head.recovery, created: CREATED, nonce: seed(`odile minted ${i} nonce`).slice(0, 16) });
+      const r = rotate({ genesis: head, next_genesis: n.genesis, iat: t - 10 - i, reason: 'recovery', secret: seed('odile recovery'), next_secret: n.secret });
+      return seal(4, nk, tp(), { bundle: { ...O.bundle, rotations: [...O.bundle.rotations, r] }, proof: { body: { v: CARRIER_V, typ: TYP_NOTICE, did: n.did, pair: pairId(K) }, sig: 'x' } });
+    };
+    const rate0 = drops((e) => e.check === 'notice_rate'), sig0 = drops((e) => e.check === 'notice_sig' && !/refused before/.test(e.detail));
+    for (let i = 0; i < RECOVERY_CHECKS + 2; i++) await publish(mal2, tp(), minted(i));
+    mal2.end(true);
+    await piet.inbox();
+    const sigN = drops((e) => e.check === 'notice_sig' && !/refused before/.test(e.detail)) - sig0, rateN = drops((e) => e.check === 'notice_rate') - rate0;
+    ok(sigN === NOTICE_CHECKS - 1 + RECOVERY_CHECKS && rateN === 2 && (stateOf(Pi).peers[O.original].recovery_checks ?? []).length === RECOVERY_CHECKS,
+      `past the count, notices bringing a fresh recovery rotation each: ${RECOVERY_CHECKS} checked (their proof refused before any chain check), the rest notice_rate (${sigN}, ${rateN})`);
     await relay4.close();
   }
 
@@ -2190,10 +2313,26 @@ try {
     const hello = await ines.send('jon', say('hello jon'));
     ok(hello.status === 'queued' && /jon's agent does not hold its mailbox for this pairing yet/.test(hello.detail) && stateOf(In).peers[Jo.original].outbox.length === 1,
       `M1: her first send is queued, kept in her outbox, and says why: jon's agent, not hers (${hello.status}: ${hello.detail})`);
+    // sendStatus: what became of it, from the state; the reason it waits, as known (no_reader), and with held another process's.
+    const hs = ines.sendStatus(hello.id);
+    ok(hs.status === 'queued' && hs.sent_at === null && hs.name === 'jon' && /^jon's agent does not hold its mailbox for this pairing yet/.test(hs.why) && Number.isSafeInteger(hs.last_round),
+      `sendStatus of a queued message: queued, and why (jon's mailbox not held) (${JSON.stringify(hs)})`);
+    const was = stateOf(In).peers[Jo.original].waiting;
+    editState(In, (x) => { x.peers[Jo.original].waiting = 'no prekey bundle of the contact'; });
+    ok(/^waiting for jon's fresh prekeys/.test(ines.sendStatus(hello.id).why) && /^the process holding the relay session has not sent it yet/.test(ines.sendStatus(hello.id, { held: true }).why) === false,
+      'sendStatus: a message waiting for the contact\'s prekeys says so, beside a session holder too');
+    editState(In, (x) => { x.peers[Jo.original].waiting = null; });
+    ok(/^the process holding the relay session has not sent it yet \(its last round at the relay: /.test(ines.sendStatus(hello.id, { held: true }).why) && /^no connection to the relay since /.test(ines.sendStatus(hello.id).why),
+      'sendStatus: no reason known: the session holder has not sent it yet (held), else no connection since the last round');
+    editState(In, (x) => { x.peers[Jo.original].waiting = was; });
     const hi = await jon.send(prefix, say('hi ines'));
     ok(hi.status === 'sent' && jon.contacts().contacts.map((c) => c.name).join() === prefix, `M1: jon's first send after accept reads her reply first, pairs and goes (${hi.status})`);
     const ib = await ines.inbox();
     ok(ib.messages.map((m) => m.content).join() === 'hi ines' && stateOf(In).peers[Jo.original].outbox.length === 0, 'M1: ines\'s next inbox reads him and sends her kept message');
+    const hs2 = ines.sendStatus(hello.id), all = ines.sendStatus();
+    ok(hs2.status === 'sent' && hs2.sent_at === t && hs2.why === undefined && all.messages[0]?.id === hello.id && !all.messages.some((x) => x.status === 'queued'),
+      `sendStatus once it went: sent, with the time; none named: the newest first (${JSON.stringify(hs2)})`);
+    await refuses(() => ines.sendStatus('ab'.repeat(8)), 'msg_unknown', 'sendStatus of an id never sent here');
     ok((await jon.inbox()).messages.map((m) => m.content).join() === 'hello jon', 'M1: jon reads it');
     await refuses(() => make(agent('noor'), { endpoints: epL, clock: () => t }).send('nobody', 'x'), 'not_contact', 'a name nobody answered stays not_contact');
 
@@ -2560,12 +2699,14 @@ try {
         ok(await until(() => seen(who, (e) => e.type === 'connected').length === v0 + 1), `${who}: started`);
         freeze();
         const t2 = Date.now(), d2 = seen(who, (e) => e.type === 'disconnected').length;
-        // idle + every + wait = 2.7 s by design; a loaded machine's timers slip far (6.7 and 10.5 s seen on a phone): the visible
-        // page is given 15 s to find the dead socket, the hidden one must not cut it within 4.5 s (the keepalive alone).
-        const cut = await until(() => seen(who, (e) => e.type === 'disconnected').length > d2, vis ? 15000 : 4500);
+        // idle + every + wait = 2.7 s by design; a loaded machine's timers slip far (6.7 and 10.5 s seen on a phone under a
+        // full export's run): the visible page is given 30 s to find the dead socket, the hidden one must not cut it within
+        // 4.5 s (the keepalive alone). The bounds below the backoff (30 s) matter: a cut during the first round after the
+        // dial once waited the backoff (#connect held the relay through that round), and read here as a slow machine.
+        const cut = await until(() => seen(who, (e) => e.type === 'disconnected').length > d2, vis ? 30000 : 4500);
         if (vis) {
-          // The dial after the cut: at once by design; 20 s here, as the cut's 15 s (a full export's run on a phone saw 10 s pass).
-          ok(cut && await until(() => seen(who, (e) => e.type === 'connected').length === v0 + 2, 20000),
+          // The dial after the cut: at once by design; 30 s here, as the cut's bound (the same loaded machine).
+          ok(cut && await until(() => seen(who, (e) => e.type === 'connected').length === v0 + 2, 30000),
             `visible: a frozen socket found by the liveness ping (${Date.now() - t2} ms, 2.7 s by design), dialled again`);
         } else ok(!cut, 'hidden: no liveness ping, the keepalive alone (nothing cut within 4.5 s)');
       } finally { await c.stop(); }
@@ -2621,6 +2762,129 @@ try {
     const a2 = make(A, { platform: spy, keep: false });   // a session of its own on alice's files (her started carrier reconnects after, with its backoff)
     await a2.sync();
     ok(asked.length >= 1 && asked.every((k) => k === 240), `the carrier's CONNECT carries the platform's keepalive (${asked})`);
+  }
+
+  // ================================================================ a round that throws (Fable M-5)
+  {
+    // The hourly round reads the files under the lock; one that throws (here: the store unreadable a moment) is an error
+    // event, and the process goes on: the next round, the file back, works.
+    const RT = agent('round thrower'), rt = make(RT, { tick: 150 });
+    await rt.invite({ name: 'nobody' });
+    await rt.start();
+    const sp = pathsFor(join(dir, `${RT.label}.local.json`)).store, was = readFileSync(sp, 'utf8');
+    writeFileSync(sp, '{');
+    await sleep(500);
+    const errs = seen(RT.label, (e) => e.type === 'error' && e.check === 'round');
+    writeFileSync(sp, was);
+    await sleep(400);
+    const n = seen(RT.label, (e) => e.type === 'error' && e.check === 'round').length;
+    await sleep(400);
+    ok(errs.length >= 1 && seen(RT.label, (e) => e.type === 'error' && e.check === 'round').length === n, `a round that throws: an error event (${errs[0]?.detail}), the carrier goes on; the file back, the rounds work again`);
+    await rt.stop();
+  }
+
+  // ================================================================ names that look alike (carrier.mjs "Names", store.mjs nameKey)
+  {
+    // An impostor paired by an unnamed code tells "Bob" with a zero-width space; the real Bob is paired later with the
+    // owner's own name "bob": the owner's name wins (the impostor becomes "Bob (2)", said), send bob reaches the real one.
+    const NO = agent('names owner'), NM = agent('names impostor'), NB = agent('names bob');
+    const no = make(NO, { selfName: 'Olga' }), nm = make(NM, { selfName: 'Bo\u200bb' }), nb = make(NB, { selfName: 'Bob' });
+    const ev = (a) => events[a.label];
+    await nm.accept((await no.invite({})).code, { wait: 0.3 });
+    for (let i = 0; i < 3; i++) { await no.inbox(); await nm.inbox(); }
+    const cof = (d) => no.contacts().contacts.find((x) => x.did === d);
+    ok(cof(NM.original)?.name === 'Bob' && cof(NM.original).name_from === 'them', `names: a told name loses its zero-width character (${JSON.stringify(cof(NM.original)?.name)})`);
+    await nb.accept((await no.invite({ name: 'bob' })).code, { name: 'olga', wait: 0.3 });
+    for (let i = 0; i < 3; i++) { await no.inbox(); await nb.inbox(); }
+    ok(cof(NB.original)?.name === 'bob' && cof(NM.original)?.name === 'Bob (2)' && ev(NO).some((e) => e.type === 'named' && e.did === NM.original && e.name === 'Bob (2)')
+      && !cof(NB.original).name_shared && !cof(NM.original).name_shared,
+      `names: the owner's name for the real one wins over a lookalike told one, which is renamed and said (${cof(NB.original)?.name}, ${cof(NM.original)?.name})`);
+    await no.send('bob', 'for the real bob');
+    ok((await nb.inbox()).messages.some((m) => m.content === 'for the real bob'), 'names: send bob reaches the one the owner named');
+    // The impostor tells "b0b" now: a lookalike of a taken name gets a suffix; the owner may not rename to one either.
+    const nm2 = make(NM, { selfName: 'b0b' });
+    await nm2.inbox(); await no.inbox(); await nm2.inbox(); await no.inbox();
+    ok(cof(NM.original)?.name !== 'b0b' && cof(NM.original)?.name !== 'bob', `names: a told lookalike of a taken name is not taken as is (${cof(NM.original)?.name})`);
+    await refuses(() => no.rename(NM.original, 'B\u043eb'), 'name_taken', 'names: renaming a contact to a lookalike of another\'s (a Cyrillic o): name_taken');
+    await refuses(() => no.rename(NM.original, 'Mal\u200b'), 'name', 'names: a name with an invisible character: refused');
+    // Two from before the check (written straight into the store): contacts says so (name_shared), the app shows it.
+    const sp = pathsFor(join(dir, `${NO.label}.local.json`)).store, sj = JSON.parse(readFileSync(sp, 'utf8'));
+    sj.contacts[NM.original].name = 'BOB'; writeFileSync(sp, JSON.stringify(sj));
+    ok(cof(NM.original)?.name_shared === true && cof(NB.original)?.name_shared === true, 'names: two contacts whose names look the same: name_shared on both');
+    await Promise.allSettled([no.stop(), nm.stop(), nm2.stop(), nb.stop()]);
+  }
+
+  // ================================================================ relayHttp: a closed connection, a login under way
+  {
+    // A front of the relay's HTTP (everything else forwarded): /x/login closes the connection after reading the first
+    // request, before any byte of an answer, and answers the next; /x/shut closes every one. The challenge waits `hold` ms.
+    const { request: forward } = await import('node:http');
+    const logins = [], shut = [];
+    let hold = 0, challenges = 0;
+    const front = createServer((req, res) => {
+      const parts = [];
+      req.on('data', (c) => parts.push(c));
+      req.on('end', () => {
+        const body = Buffer.concat(parts).toString('utf8');
+        if (req.url === '/x/login') {
+          logins.push(body);
+          if (logins.length === 1) return req.socket.destroy();
+          res.writeHead(401, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, check: 'gifs_login', detail: 'refused' }));
+        }
+        if (req.url === '/x/shut') { shut.push(body); return req.socket.destroy(); }
+        if (req.url.startsWith('/challenge')) challenges++;
+        setTimeout(() => {
+          const f = forward({ host: '127.0.0.1', port: relay.ports.http, method: req.method, path: req.url, headers: req.headers }, (r2) => { res.writeHead(r2.statusCode ?? 502, r2.headers); r2.pipe(res); });
+          f.on('error', () => { res.writeHead(502); res.end(); });
+          f.end(body);
+        }, req.url.startsWith('/challenge') ? hold : 0);
+      });
+    });
+    await new Promise((r) => front.listen(0, '127.0.0.1', r));
+    const fe = { [HOST]: { mqtt: endpoints[HOST].mqtt, http: `http://127.0.0.1:${front.address().port}` } };
+    try {
+      const RA = agent('retry ann'), ra = make(RA, { endpoints: fe });
+      const r1 = await ra.relayHttp('POST', '/x/login', {}).catch((e) => ({ status: e.message }));
+      const pw = logins.map((b) => JSON.parse(b).password);
+      ok(r1.status === 401 && r1.body?.check === 'gifs_login' && logins.length === 2 && pw[0] !== pw[1],
+        `relayHttp: a connection closed before any byte of the answer → once more on a fresh one, a fresh login; the relay's answer said as it is (${r1.status}, ${logins.length} tries)`);
+      await refuses(() => ra.relayHttp('POST', '/x/shut', {}), 'connect', 'relayHttp: closed again on the second try → connect, no third');
+      ok(shut.length === 2, `relayHttp: two tries at a relay that closes every connection, not more (${shut.length})`);
+      await ra.stop();
+      // A started carrier's own login under way (its challenge held): a POST asked beside it waits for that login and
+      // takes its link; a second login with the same client id would make the relay end one of the two.
+      const RB = agent('retry ben'), rb = make(RB, { endpoints: fe });
+      await rb.invite({ name: 'someone', local: true });   // a live invite: its relay is in use, so start() dials it
+      hold = 400; challenges = 0;
+      await rb.start();
+      await sleep(100);
+      const r2 = await rb.relayHttp('POST', '/x/login', {}).catch((e) => ({ status: e.message }));
+      hold = 0;
+      await sleep(200);
+      const evb = events[RB.label];
+      ok(r2.status === 401 && evb.filter((e) => e.type === 'connected').length === 1 && !evb.some((e) => e.type === 'disconnected') && challenges === 2,
+        `relayHttp beside a started carrier's login under way: one session (it waited for it), no connection ended (${evb.map((e) => e.type).join()}; ${challenges} challenges)`);
+      await rb.stop();
+    } finally { await new Promise((r) => front.close(r)); }
+  }
+
+  // ================================================================ an unchanged state is not written again
+  {
+    // Every write is synced to the disk (platform-node.mjs replaceSynced): a lock whose work changed nothing in the state
+    // leaves its file alone; one that changed it writes it, and the file read back is that state.
+    const UW = agent('unchanged writer'), np = alice.platform, wrote = [];
+    const spy = { ...np, files: { ...np.files, write: (n, b, o) => { wrote.push(n); return np.files.write(n, b, o); } } };
+    const uw = make(UW, { platform: spy, keep: false }), sp = pathsFor(join(dir, `${UW.label}.local.json`)).state;
+    const n = () => wrote.filter((x) => x === sp).length;
+    uw.takeLinks(); uw.takeTrust(); uw.takeHandovers(); uw.takeGroups();
+    const n0 = n();
+    for (let i = 0; i < 5; i++) { uw.takeLinks(); uw.takeTrust(); uw.contacts(); }
+    const n1 = n(), before = readFileSync(sp, 'utf8');
+    await uw.invite({ name: 'someone' });
+    const after = JSON.parse(readFileSync(sp, 'utf8'));
+    ok(n0 >= 1 && n1 === n0 && JSON.stringify(after) !== before && n() > n1,
+      `the carrier's state: locks that change nothing write nothing (${n1 - n0} writes for 15 of them); a change is written (${[n0, n1, n()]})`);
   }
 
   blind('after the whole run');

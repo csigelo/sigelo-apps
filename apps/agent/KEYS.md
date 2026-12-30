@@ -3,7 +3,7 @@
 
 ```sh
 sigelo-agent init --recovery "$(sigelo-agent recovery-key --out recovery.key)"  # keychain if one answers
-sigelo-agent keys status          # provider, "signs": true|false and a code; never the key
+sigelo-agent keys status          # provider, "signs" and a code; the keeper root's form; never a key
 sigelo-agent keys wrap            # plain file → keychain
 sigelo-agent keys unwrap --plain  # keychain → plain hex
 sigelo-key-agent start            # prints SIGELO_KEY_AGENT=<socket>
@@ -14,6 +14,8 @@ sigelo-agent keys to-agent        # file or keychain → the agent; the file say
 `SIGELO_KEY_PROVIDER=file|keychain|agent` picks a new identity's form; `keychain` named with no
 store fails closed (`keychain_unavailable`). No provider falls back to another; no MCP tool moves
 or shows a key.
+
+A socket or directory not yours, or not 0700: `key_agent_unsafe`.
 
 ## What each protects
 
@@ -31,7 +33,7 @@ signed statement (UI-API.md). An agent under another user, the boundary against 
 ## Choosing
 
 - **Laptop or desktop with a keychain:** the default `keychain`; add the agent when a model has a
-  shell, to keep the key out of the model's and the MCP server's processes.
+  shell.
 - **Server, daemon, hosted agent:** the agent as a unit (`sigelo-key-agent install-unit --store-plain`),
   `SIGELO_KEY_AGENT` in its clients' env; a `host claude` unit's drop-in: `Wants=` and
   `After=sigelo-key-agent.service`, `Environment=SIGELO_KEY_AGENT=%t/sigelo/agent.sock`. Same uid: it reads the store.

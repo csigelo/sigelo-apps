@@ -128,7 +128,11 @@ final class HeldShare {
      */
     static boolean foreign(Context c, Uri u) {
         String a = u.getAuthority(), pkg = c.getPackageName();
-        return "content".equals(u.getScheme()) && a != null && !a.equals(PhotoProvider.AUTHORITY) && !a.equals(pkg) && !a.startsWith(pkg + ".");
+        // "0@io.sigelo.app.photos": the resolver drops a user id before the "@" and opens our own provider; any "@" is refused,
+        // and the rest compared without regard to case.
+        if (!"content".equals(u.getScheme()) || a == null || a.isEmpty() || a.indexOf('@') >= 0) return false;
+        String l = a.toLowerCase(java.util.Locale.ROOT), p = pkg.toLowerCase(java.util.Locale.ROOT);
+        return !l.equals(PhotoProvider.AUTHORITY.toLowerCase(java.util.Locale.ROOT)) && !l.equals(p) && !l.startsWith(p + ".");
     }
 
 

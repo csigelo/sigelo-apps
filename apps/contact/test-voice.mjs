@@ -11,7 +11,7 @@ import { VOICE_LABEL, VOICE_MAX_S, checkVoice, clock, peaksOf, voiceItems, voice
 import { canRecord, downsample, record, recorderType, sniff } from './voice-web.mjs';
 import { GROUP_V, checkBody } from './group.mjs';
 import { voiceFiles } from './transfer-node.mjs';
-import { sendable } from './platform-node.mjs';
+import { sendable, sendScope } from './platform-node.mjs';
 
 let count = 0;
 const fails = [];
@@ -141,22 +141,28 @@ function fakeEnv({ supported = ['audio/webm;codecs=opus'], bytes = WEBM, deny = 
   const { path } = await R.keep(rec, 'voice-20261117-142301.webm');
   ok(path === join(dir, 'me.local.voice', 'voice-20261117-142301.webm') && Buffer.compare(readFileSync(path), Buffer.from(WEBM)) === 0 && (statSync(path).mode & 0o777) === 0o600,
     'pieces at their offsets, kept whole as <identity>.voice/<name>, 0600', path);
+  // The operator's app (sendScope 'any', as sigelo-agent ui sets it) sends what it recorded, from beside the identity.
+  const was = sendScope('any');
   ok(checkOf(() => sendable(path, { base: join(dir, 'me.local'), files: join(dir, 'me.local.files'), log: join(dir, 'me.local.inbox.log') }, 16 * 2 ** 20)) === 'accepted',
-    'the kept recording is sendable (not one of the identity\'s files)');
+    'the kept recording is sendable from the app (not one of the identity\'s files)');
+  sendScope(was);
   {
     // Secrets beside the identity or in the usual folders are never sent: the --http token, a *.password, ~/.ssh, the keeper's and
     // the bridge's folders; SIGELO_SEND_ROOT, when set, lets only files under it go.
     const own = { base: join(dir, 'me.local'), files: join(dir, 'me.local.files'), log: join(dir, 'me.local.inbox.log') };
     const saved = { HOME: process.env.HOME, XDG_DATA_HOME: process.env.XDG_DATA_HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, SIGELO_SEND_ROOT: process.env.SIGELO_SEND_ROOT };
     process.env.HOME = dir; delete process.env.XDG_DATA_HOME; delete process.env.XDG_CONFIG_HOME; delete process.env.SIGELO_SEND_ROOT;
+    const cwd = process.cwd();
+    process.chdir(dir);   // the work folder: a plain file under it goes
     const put = (...p) => { const f = join(dir, ...p); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, 'secret'); return f; };
     const secrets = [put('sigelo-mcp-http.token'), put('email.password'), put('.ssh', 'id_ed25519'), put('.local', 'share', 'sigelo-spend', 'keeper', 'spend.key'), put('.config', 'sigelo-bridge', 'email.json')];
     const refused = secrets.filter((f) => checkOf(() => sendable(f, own, 1 << 20)) !== 'accepted');
-    const plain = put('notes', 'report.txt');
+    const plain = put('notes', 'report.txt'), plainOk = checkOf(() => sendable(plain, own, 1 << 20));
     process.env.SIGELO_SEND_ROOT = join(dir, 'me.local.voice');
     const rooted = [checkOf(() => sendable(path, own, 16 * 2 ** 20)), checkOf(() => sendable(plain, own, 1 << 20))];
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-    ok(refused.length === secrets.length && checkOf(() => sendable(plain, own, 1 << 20)) === 'accepted' && rooted[0] === 'accepted' && rooted[1] !== 'accepted',
+    process.chdir(cwd);
+    ok(refused.length === secrets.length && plainOk === 'accepted' && rooted[0] === 'accepted' && rooted[1] !== 'accepted',
       'never sent: the --http token, a password file, ~/.ssh, the keeper\'s and the bridge\'s folders; with SIGELO_SEND_ROOT only files under it', JSON.stringify({ refused: refused.length, rooted }));
   }
   await R.write(rec, 0, WEBM);

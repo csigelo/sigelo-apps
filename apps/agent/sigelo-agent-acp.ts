@@ -44,6 +44,7 @@ import { resolve } from 'node:path';
 import type { CanUse, Sdk, SdkMsg, SdkUser } from './sigelo-agent-host.ts';
 import { safeText, version } from './sigelo-agent-contact.ts';
 import { spawnArgs, stop, which } from './sigelo-agent-exec.ts';
+import { SESSION_ENV } from './sigelo-agent-hostqueue.ts';
 
 const agentVersion = (): string => { try { return version(); } catch { return '0'; } };
 export const ACP_VERSION = 1, ACP_START_MS = 300_000, TITLE_MAX = 80, CLOSE_GRACE_MS = 500, CLOSE_KILL_MS = 3000;
@@ -138,7 +139,10 @@ export function acpSdk(cmd: string[], env: NodeJS.ProcessEnv = process.env, star
   return { query: ({ prompt, options }) => acpQuery(cmd, env, prompt, options, startMs) };
 }
 
-function acpQuery(cmd: string[], env: NodeJS.ProcessEnv, prompt: AsyncIterable<SdkUser>, options: Record<string, unknown> & { canUseTool: CanUse }, startMs: number): AcpQuery {
+function acpQuery(cmd: string[], env0: NodeJS.ProcessEnv, prompt: AsyncIterable<SdkUser>, options: Record<string, unknown> & { canUseTool: CanUse }, startMs: number): AcpQuery {
+  // The session's token (SESSION_ENV, the host's for this session): the agent's commands name it in the queue's requests.
+  const oe = options['env'], tok = isObj(oe) && typeof oe[SESSION_ENV] === 'string' ? oe[SESSION_ENV] : undefined;
+  const env: NodeJS.ProcessEnv = tok === undefined ? env0 : { ...env0, [SESSION_ENV]: tok };
   const cwd = resolve(typeof options['cwd'] === 'string' ? options['cwd'] : process.cwd());
   const sp = options['systemPrompt'], note = isObj(sp) && typeof sp['append'] === 'string' ? sp['append'] : '';
   const f = which(cmd[0]!, env);

@@ -574,7 +574,7 @@ async function takeInvites(carrier, file2, ctx, local) {
     const b = invite.body, refused = (e) => out.refused.push({ check: e.check, detail: e.message, from: from.did, gid: b.gid });
     let r;
     try { r = G2.invited({ carrier, file: file2, invite, from: { did: from.did, name: from.name }, text }); } catch (e) { if (!(e instanceof MsgError)) throw e; refused(e); continue; }
-    if (r.status !== 'invited') continue;
+    if (r.status !== 'invited' || r.filed === false) continue;
     if (from.tier === 'own' && !local) {
       const kind = self ? self.role : carrier.selfKind?.() ? 'agent' : 'human';
       try {
@@ -583,7 +583,8 @@ async function takeInvites(carrier, file2, ctx, local) {
         continue;
       } catch (e) { if (!(e instanceof MsgError)) throw e; refused(e); }
     }
-    out.notices.push({ type: 'group', why: 'invited', v: 2, gid: b.gid, name: b.name, home: b.home, creator: from.did, creator_name: from.name, ...(b.moved_from && { moved_from: b.moved_from }) });
+    out.notices.push({ type: 'group', why: 'invited', v: 2, gid: b.gid, name: b.name, home: b.home, creator: from.did, creator_name: from.name, ...(b.moved_from && { moved_from: b.moved_from }),
+      next: `to join: sigelo_group {action: "join", code: "${b.gid}"} (CLI: sigelo-agent group join ${b.gid}); to decline: action "leave", group "${b.gid}"` });
   }
 }
 
@@ -646,6 +647,8 @@ function onMessage(s, m, ctx) {
     name: k?.name ?? sender.name, role: sender.role, tier: k?.tier === 'quiet' ? 'quiet' : k?.tier === 'own' ? 'own' : 'friend', operator, ...(!operator && { note: NOT_OPERATOR }),
     contact: Boolean(k), content: b.text, ...(b.mentions && { mentions: b.mentions }), ...(b.photo && { photo: b.photo }), ...(b.voice && { voice: b.voice }), mentioned: (b.mentions ?? []).includes(mine.original),
     foreign: foreignOf(R.creator, mine, view), ...(via && { via }), iat: b.iat, received: m.received ?? now,
+    // The member's own signature over the body, checked above before anything was filed (direct, or carried by the creator).
+    signed: { by: b.from, ok: true },
   };
   if (g.status === 'pending') { push(g.held, item, HELD_MAX); return; }
   push(g.history, item, HISTORY_MAX);

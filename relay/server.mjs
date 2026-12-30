@@ -53,7 +53,7 @@ import { dirname, join } from 'node:path';
 import { Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, createWebSocketStream } from 'ws';
-import { auth, clientAddress, MAX_BODY, MAX_PER_PREFIX, MAX_SESSIONS, UNPROVEN_SECONDS, WS_PATH, WS_PROTOCOL, prefixOf } from './auth.mjs';
+import { auth, badPath, clientAddress, MAX_BODY, MAX_PER_PREFIX, MAX_SESSIONS, UNPROVEN_SECONDS, WS_PATH, WS_PROTOCOL, prefixOf } from './auth.mjs';
 import { openDb } from './db.mjs';
 import { mailboxes, MAX_TOPICS } from './mailbox.mjs';
 import { relayPolicyFromEnv } from './allowance.mjs';   // M4: allowances, proof of work, licences
@@ -391,7 +391,7 @@ export async function startRelay(cfg) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_FRAME, perMessageDeflate: false, handleProtocols: () => WS_PROTOCOL });
   http.on('upgrade', (req, sock, head) => {
     let path = null;
-    try { path = new URL(req.url, 'http://relay').pathname; } catch {}
+    try { if (!badPath(req.url)) path = new URL(req.url, 'http://relay').pathname; } catch {}
     const asked = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map((p) => p.trim());
     if (path !== WS_PATH || !asked.includes(WS_PROTOCOL) || String(req.headers.upgrade).toLowerCase() !== 'websocket') {
       sock.on('error', () => {});

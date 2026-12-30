@@ -8,7 +8,7 @@
 //     files: { read(name) → Uint8Array | null, write(name, bytes, { how }), remove(name), list(folder) → names,
 //              folder(name, private = []), add(names, bytes) → name | null },   // sync
 //     path:  { join, dirname, resolve },   // names are paths here: the separator is the system's
-//     flush: async () => {},               // a rename is durable: nothing to wait for
+//     flush: async () => {},               // every write is synced before it returns (replaceSynced): nothing to wait for
 //     transact: (name, fn, who) → fn(),    // fn under the lock file `<name>.lock`
 //     owner: async (identity, kind) → { release },   // `<identity>.ui.pid` (sigelo-agent ui / watch)
 //     fetch: async (url, { method, body, signal }) → { status, type, headers.get, body },   // fetch, or a tunnel
@@ -20,8 +20,8 @@
 //     openPath(path, own) → { bytes, name }: a file named by path, for sendFile (its checks)
 //   }
 //
-// files.write: how "replace" (the default) writes a fresh 0600 temporary name exclusively, then
-// renames it over name, so a reader sees the old file or the new one; "new" creates name, 0600,
+// files.write: how "replace" (the default) writes a fresh 0600 temporary name exclusively, syncs it, then
+// renames it over name and syncs the folder, so a reader (and a crash) sees the old file or the new one; "new" creates name, 0600 (synced),
 // and throws (code EEXIST) if it exists; "plain" writes name in place, 0600. files.folder: name
 // and its parents created 0700, and each of `private` set 0700. files.add: bytes saved under the
 // first of names not taken (a hard link of one temporary copy, else an exclusive write), never
@@ -30,9 +30,9 @@ import { randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { connect as tlsConnect } from 'node:tls';
-import { chmodSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
+import { chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
+import { homedir, hostname } from 'node:os';
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { connect } from 'mqtt';
@@ -46,17 +46,32 @@ const HTTP_MS = 15000;
 // ---------------------------------------------------------------- files
 
 const tmpName = (path) => join(dirname(path), `.${basename(path)}.${randomBytes(8).toString('hex')}.tmp`);
+// Durable (M-4): what is written reaches the disk before the rename makes it the file, and the rename itself before the
+// call returns (the folder synced), so a crash leaves the old file or the new one, never an empty one or a state older than
+// an acknowledgement. A file system that cannot sync a folder (some network ones) is let be.
+const syncFolder = (dir) => { let fd = null; try { fd = openSync(dir, 'r'); fsyncSync(fd); } catch { /* not supported here */ } finally { if (fd !== null) try { closeSync(fd); } catch {} } };
+/** bytes written to a fresh 0600 file at `at` (exclusively: flag wx, or w), synced to the disk. */
+export function writeSynced(at, bytes, flag = 'wx') {
+  const fd = openSync(at, flag, 0o600);
+  try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+}
+/** name replaced whole and durably: a temporary beside it written and synced, renamed over it, its folder synced. Every state
+ *  write of the platform (files.write) and of the transfers file goes through it. */
+export function replaceSynced(name, bytes) {
+  const tmp = tmpName(name);
+  try { writeSynced(tmp, bytes); renameSync(tmp, name); } catch (e) { rmSync(tmp, { force: true }); throw e; }
+  syncFolder(dirname(name));
+}
 
 export const files = {
   read(name) {
     try { return readFileSync(name); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
   },
   write(name, bytes, { how = 'replace' } = {}) {
-    if (how === 'new') return writeFileSync(name, bytes, { mode: 0o600, flag: 'wx' });
+    if (how === 'new') { writeSynced(name, bytes, 'wx'); syncFolder(dirname(name)); return; }
+    // A file's parts as they come (files.add assembles them, synced): written in place, unsynced.
     if (how === 'plain') return writeFileSync(name, bytes, { mode: 0o600 });
-    const tmp = tmpName(name);
-    writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' });
-    renameSync(tmp, name);
+    replaceSynced(name, bytes);
   },
   remove(name) { rmSync(name, { recursive: true, force: true }); },
   list(folder) { try { return readdirSync(folder); } catch { return []; } },
@@ -66,14 +81,14 @@ export const files = {
   },
   add(names, bytes) {
     const tmp = join(dirname(names[0]), `.${randomBytes(8).toString('hex')}.tmp`);
-    writeFileSync(tmp, bytes, { mode: 0o600, flag: 'wx' });
+    writeSynced(tmp, bytes);
     try {
       for (const at of names) {
-        try { linkSync(tmp, at); return at; } catch (e) {
+        try { linkSync(tmp, at); syncFolder(dirname(at)); return at; } catch (e) {
           if (e.code === 'EEXIST') continue;
           // No hard links here (FAT, some network file systems): written again, exclusively.
           if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS'].includes(e.code)) throw e;
-          try { writeFileSync(at, bytes, { mode: 0o600, flag: 'wx' }); return at; } catch (e2) { if (e2.code !== 'EEXIST') throw e2; }
+          try { writeSynced(at, bytes); syncFolder(dirname(at)); return at; } catch (e2) { if (e2.code !== 'EEXIST') throw e2; }
         }
       }
       return null;
@@ -90,27 +105,78 @@ export const path = { join, dirname, resolve };
 // every verb then waited and failed until a human deleted the file) is removed, with one line.
 // Read twice before removal, so a lock taken over in between is never removed; an empty one (being
 // written, or an older client's) waits as before.
-const LOCK_TRIES = 200, LOCK_MS = 25;
+// Its second line says where that pid lives (machine()): a lock from another host or container
+// names a pid this process cannot see, so it is never stale here (a CLI in a container once took a
+// live watcher's lock and its relay session); the same host after a reboot: its process is gone.
+const LOCK_TRIES = 200, LOCK_MS = 25, LOCK_YOUNG = 5;
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const one = (f, link = false) => { try { return (link ? readlinkSync(f) : readFileSync(f, 'utf8')).replace(/\s+/g, '') || '-'; } catch { return '-'; } };
+let here = null;
+/** Where this process's pids mean something: "<host> <boot id> <pid namespace>" (Linux: /proc/sys/kernel/random/boot_id,
+ *  /proc/self/ns/pid; elsewhere "-"). As apps/agent/sigelo-agent-monero.ts machine. */
+export const machine = () => (here ??= `${hostname().replace(/\s+/g, '') || '-'} ${one('/proc/sys/kernel/random/boot_id')} ${one('/proc/self/ns/pid', true)}`);
+/** A lock's text → { first: its first line, host: the holder's host when it is on another host or in another pid namespace
+ *  (never stale), else null; gone: true when it was written on this host in an earlier boot (stale whatever its pid: that
+ *  pid now names some other process) }. No second line (an older client's): judged by its pid, as before. */
+export function lockText(text, me = machine()) {
+  const [first = '', where] = String(text).trim().split('\n'), [h, b, n] = (where ?? '').trim().split(' '), [mh, mb, mn] = me.split(' ');
+  const foreign = where !== undefined && (h !== mh || (b === mb && n !== mn));
+  const gone = where !== undefined && !foreign && b !== mb && !!b && b !== '-' && mb !== '-';
+  return { first: first.trim(), host: foreign ? h || '?' : null, gone };
+}
+/** The refusal for a lock held from elsewhere. */
+export const elsewhereText = (file, host, pid) => `${file} is held by a process on another host or boot (${host}, pid ${pid}): stop it there, or use another identity file`;
+/**
+ * A lock whose text is `raw` taken away: renamed to a name of its own first, then read: still `raw`, removed (true);
+ * another's lock taken over between the read and the rename (fresh), put back when its place is free (false). Two
+ * processes removing one stale lock never remove the fresh one the faster of them made.
+ */
+export function takeAway(lock, raw) {
+  const aside = `${lock}.${randomBytes(6).toString('hex')}.stale`;
+  try { renameSync(lock, aside); } catch { return false; }
+  let got = null;
+  try { got = readFileSync(aside, 'utf8').trim(); } catch {}
+  if (got === raw) { rmSync(aside, { force: true }); return true; }
+  try { linkSync(aside, lock); } catch {}
+  rmSync(aside, { force: true });
+  return false;
+}
+/** A lock file written whole or not at all (a temporary file linked into place): never seen empty. EEXIST when held. */
+export function placeLock(lock, text) {
+  const tmp = `${lock}.${randomBytes(6).toString('hex')}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+  try { linkSync(tmp, lock); } catch (e) {
+    // No hard links here (some shared or FAT file systems): created, then written, as before.
+    if (e.code !== 'EPERM' && e.code !== 'ENOTSUP' && e.code !== 'EOPNOTSUPP' && e.code !== 'EXDEV' && e.code !== 'ENOSYS') throw e;
+    const fd = openSync(lock, 'wx', 0o600);
+    try { writeSync(fd, text); } finally { closeSync(fd); }
+  } finally { rmSync(tmp, { force: true }); }
+}
 export function staleLock(lock, say = (l) => console.error(l)) {
   const held = () => { try { return readFileSync(lock, 'utf8').trim(); } catch { return null; } };
-  const t = held();
-  if (!t || !/^\d+$/.test(t) || Number(t) === process.pid || pidAlive(Number(t)) || held() !== t) return false;
-  rmSync(lock, { force: true });
-  say(`sigelo: removed the stale lock ${lock} (its process ${t} is gone)`);
+  const raw = held(), { first: t, host, gone } = lockText(raw ?? '');
+  if (!raw || host !== null || !/^\d+$/.test(t) || Number(t) === process.pid || (!gone && pidAlive(Number(t))) || held() !== raw) return false;
+  if (!takeAway(lock, raw)) return false;
+  say(`sigelo: removed the stale lock ${lock} (its process ${t} is gone${gone ? ': written before this machine restarted' : ''})`);
   return true;
 }
 export function takeLockFile(lock) {
-  const fd = openSync(lock, 'wx', 0o600);
-  try { writeSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
+  placeLock(lock, `${process.pid}\n${machine()}\n`);
 }
 export function transact(name, fn, who = 'sigelo-contact') {
   const lock = `${name}.lock`, idle = new Int32Array(new SharedArrayBuffer(4));
   for (let i = 0; ; i++) {
     try { takeLockFile(lock); break; } catch (e) {
+      // Its directory not there yet (a fresh container's default config folder): made (0700), then the lock taken.
+      if (e.code === 'ENOENT' && i === 0) { mkdirSync(dirname(lock), { recursive: true, mode: 0o700 }); continue; }
       if (e.code !== 'EEXIST') throw e;
       if (staleLock(lock)) continue;
-      if (i === LOCK_TRIES) fail('lock', `${lock} is still held after ${(LOCK_TRIES * LOCK_MS) / 1000} s: another ${who} process holds it, or one was killed holding it; delete the file to continue`);
+      if (i === LOCK_TRIES) {
+        let l = { first: '', host: null };
+        try { l = lockText(readFileSync(lock, 'utf8')); } catch {}
+        if (l.host !== null) fail('lock', elsewhereText(lock, l.host, l.first));
+        fail('lock', `${lock} is still held after ${(LOCK_TRIES * LOCK_MS) / 1000} s: another ${who} process holds it, or one was killed holding it; delete the file to continue`);
+      }
       Atomics.wait(idle, 0, 0, LOCK_MS);
     }
   }
@@ -120,26 +186,34 @@ export function transact(name, fn, who = 'sigelo-contact') {
 // ---------------------------------------------------------------- one owner per identity
 
 // The pid lock beside an identity file, as apps/agent/sigelo-agent-ui.ts takeLock writes it:
-// "<pid>" for a page (kind ui), "<pid> watch" for a watcher. A lock whose process is gone is taken over.
+// "<pid>" for a page (kind ui), "<pid> watch" for a watcher, then machine() on a second line.
+// A lock whose process is gone is taken over; one held on another host or boot never is.
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 function holder(f) {
   try {
-    const m = /^(\d+)( watch)?$/.exec(readFileSync(f, 'utf8').trim()), pid = Number(m?.[1]);
-    return m && Number.isSafeInteger(pid) && pid > 0 && alive(pid) ? { pid, kind: m[2] ? 'watch' : 'ui' } : null;
+    const l = lockText(readFileSync(f, 'utf8')), m = /^(\d+)( watch)?/.exec(l.first), pid = Number(m?.[1]);
+    if (!m || !Number.isSafeInteger(pid) || pid <= 0) return null;
+    if (l.host !== null) return { pid, kind: m[2] ? 'watch' : 'ui', host: l.host };
+    if (l.gone) return null;
+    return alive(pid) ? { pid, kind: m[2] ? 'watch' : 'ui' } : null;
   } catch { return null; }
 }
 export async function owner(identity, kind = 'ui') {
-  const f = resolve(identity).replace(/\.json$/, '') + '.ui.pid', mine = kind === 'ui' ? String(process.pid) : `${process.pid} watch`;
+  const f = resolve(identity).replace(/\.json$/, '') + '.ui.pid', mine = `${kind === 'ui' ? String(process.pid) : `${process.pid} watch`}\n${machine()}`;
   for (let i = 0; i < 3; i++) {
     try {
-      const fd = openSync(f, 'wx', 0o600);
-      writeSync(fd, mine); closeSync(fd);
+      placeLock(f, mine);
       return { release: () => { try { if (readFileSync(f, 'utf8').trim() === mine) rmSync(f, { force: true }); } catch {} } };
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
+      let raw = null;
+      try { raw = readFileSync(f, 'utf8').trim(); } catch {}
+      // An empty one younger than LOCK_YOUNG s: another process between creating and writing it (an older writer): held.
+      if (raw === '') { let young = false; try { young = Date.now() - statSync(f).mtimeMs < LOCK_YOUNG * 1000; } catch {} if (young) throw Object.assign(new MsgError('busy', `${identity} is being taken by another process: try again`), { holder: null }); }
       const h = holder(f);
+      if (h?.host) throw Object.assign(new MsgError('busy', elsewhereText(identity, h.host, h.pid)), { holder: h });
       if (h !== null) throw Object.assign(new MsgError('busy', `${identity} is held by sigelo-agent ${h.kind} (pid ${h.pid})`), { holder: h });
-      rmSync(f, { force: true });   // left by a process that is gone
+      if (raw !== null) takeAway(f, raw);   // left by a process that is gone: only that one removed
     }
   }
   throw new Error(`cannot take ${f}`);
@@ -314,62 +388,159 @@ export function pow(job, bits, { deadline = Infinity, signal, onProgress } = {})
 // ---------------------------------------------------------------- sendFile's path
 
 /**
- * The file at path, read whole for sendFile: a regular file of at most MAX_FILE, and none of this
- * identity's own (own: { base: the identity file less .json, files: its folder of files received,
- * log: its inbox log }): x.* beside it, any profile's (*.local.*), files received, the log.
- * → { bytes, name }.
+ * The file at path, read whole for sendFile: a regular file of at most MAX_FILE that sendable lets go (its rules), read
+ * through the descriptor that was checked. → { bytes, name }.
  */
 export function openPath(file, own) {
-  const { real } = sendable(file, own, MAX_FILE);
+  const f = sendable(file, own, MAX_FILE, { keep: true });
   let bytes;
-  try { bytes = readFileSync(real); } catch (e) { fail('file', `cannot read ${file}: ${e.code ?? e.message}`, { cause: e }); }
-  return { bytes, name: basename(real) };
+  try { bytes = readFileSync(f.fd); } catch (e) { fail('file', `cannot read ${file}: ${e.code ?? e.message}`, { cause: e }); } finally { closeSync(f.fd); }
+  return { bytes, name: f.name };
+}
+
+// Where a file may be sent from. "work": the current folder, or SIGELO_SEND_ROOT's (one or more, path.delimiter
+// apart): a CLI's, an MCP server's (a misled agent cannot reach the rest of the disk). "any": the operator's own app
+// (sigelo-agent ui: a file picked on this computer); SIGELO_SEND_ROOT still limits it when set.
+let scope = 'work';
+/** The process's send scope: 'work' (the default) or 'any' (the operator's app). → the one before. */
+export function sendScope(s) { const was = scope; if (s === 'work' || s === 'any') scope = s; return was; }
+const realOr = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+const under = (real, dir) => real === dir || real.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+// The hosted queue's copies (apps/agent/sigelo-agent-hostqueue.ts): <spool less .spool>.queue-files/q-XXXXXX/f-XXXXXX/<name>,
+// made from a file of the session's work folder, checked there; sent by the CLI the host runs.
+const QUEUE_COPY = /\.queue-files\/q-[A-Za-z0-9]{6}\/f-[A-Za-z0-9]{6}\/[^/]+$/;
+const queueCopy = (real) => sep === '/' && QUEUE_COPY.test(real);
+// A recording or a forwarded file the app keeps for sending (<identity>.voice/<name>): beside an identity, not one of its files.
+const voiceFile = (real) => /\.voice$/.test(dirname(real));
+/** The work folders: SIGELO_SEND_ROOT's when set (each resolved; one that cannot be read refused), else the current folder
+ *  (none when it is the root of the file system). */
+export function sendRoots(env = process.env) {
+  const given = (env.SIGELO_SEND_ROOT ?? '').split(delimiter).filter((x) => x !== '');
+  if (given.length > 0) return { set: true, dirs: given.map((d) => { try { return realpathSync(d); } catch { return fail('file', `SIGELO_SEND_ROOT ${d} cannot be read: nothing is sent`); } }) };
+  const cwd = realOr(process.cwd());
+  return { set: false, dirs: cwd === parse(cwd).root ? [] : [cwd] };
 }
 
 /**
- * The checks of openPath without the read (a transfer's file is read in place, chunk by chunk):
- * a regular file of at most max bytes, none of this identity's own. → { real, name, size, mtimeMs }.
+ * The checks of openPath without the read (a transfer's file is read in place, chunk by chunk): the file opened once,
+ * not through a symbolic link at its last step (O_NOFOLLOW), and every rule applied to where the descriptor points:
+ * a regular file of at most max bytes; none of this identity's own (own: { base: the identity file less .json, files:
+ * its folder of files received, log: its inbox log }); no secret by name, place or content (secretOf, contentKind),
+ * whatever the folder; under a work folder (sendRoots) unless the scope is 'any' or o.again (a file sent before: a retry).
+ * A refusal names the kind of file, never what is in it. → { real, name, size, mtimeMs, ino, dev } (and fd with o.keep: the
+ * caller closes it).
  */
-export function sendable(file, own, max) {
-  let real, s;
+export function sendable(file, own, max, o = {}) {
+  let fd = null, real, s;
   try {
-    real = realpathSync(file);
-    s = statSync(real);
-    if (!s.isFile()) fail('file', `${file} is not a regular file`);
-    if (s.size > max) fail('file_too_large', `${file} is ${s.size} bytes, at most ${max}${max === MAX_FILE ? ' (8 MiB)' : ''} a file`);
-  } catch (e) {
-    if (e instanceof MsgError) throw e;
-    fail('file', `cannot read ${file}: ${e.code === 'ENOENT' ? 'no such file' : e.code ?? e.message}`, { cause: e });
-  }
-  // Beside the identity: its own files (x.*) and any profile's (*.local.*, sigelo-agent's pattern).
-  const base = resolve(own.base), received = (() => { try { return realpathSync(own.files); } catch { return own.files; } })();
-  let ownDir;
-  try { ownDir = realpathSync(dirname(base)); } catch { ownDir = dirname(base); }
-  const leaf = basename(real);
-  if (real.startsWith(received + sep) || real === own.log || (dirname(real) === ownDir && (leaf.startsWith(`${basename(base)}.`) || leaf.includes('.local.')))) {
-    fail('file', `${file} is one of this agent's identity files (key, contacts, state, files received, inbox log): not sent`);
-  }
-  // SIGELO_SEND_ROOT: only files under it go (the way to be sure; a list of secrets is never whole). Without it, the
-  // secrets sigelo's own programs keep, and the usual key folders, are refused by name and place.
-  const root = process.env.SIGELO_SEND_ROOT;
-  if (root) {
-    let r;
-    try { r = realpathSync(root); } catch { fail('file', `SIGELO_SEND_ROOT ${root} cannot be read: nothing is sent`); }
-    if (!real.startsWith(r + sep)) fail('file', `${file} is not under SIGELO_SEND_ROOT (${r}): not sent`);
-  }
-  const secret = secretOf(real);
-  if (secret) fail('file', `${file} is ${secret}: not sent`);
-  return { real, name: basename(real), size: s.size, mtimeMs: s.mtimeMs };
+    try {
+      const at = realpathSync(file);
+      fd = openSync(at, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      s = fstatSync(fd);
+      // Where the descriptor really points (Linux: /proc/self/fd), so a folder swapped between the resolve and the open is seen.
+      real = at;
+      try { real = readlinkSync(`/proc/self/fd/${fd}`); } catch { /* not Linux */ }
+      if (!s.isFile()) fail('file', `${file} is not a regular file`);
+      if (s.size > max) fail('file_too_large', `${file} is ${s.size} bytes, at most ${max}${max === MAX_FILE ? ' (8 MiB)' : ''} a file`);
+    } catch (e) {
+      if (e instanceof MsgError) throw e;
+      fail('file', `cannot read ${file}: ${e.code === 'ENOENT' ? 'no such file' : e.code === 'ELOOP' ? 'a symbolic link that changed' : e.code ?? e.message}`, { cause: e });
+    }
+    // This identity's own: x.* beside it, its files received, its log.
+    const base = resolve(own.base), received = realOr(own.files ?? `${base}.files`), ownDir = realOr(dirname(base));
+    if (under(real, received) || (own.log && real === realOr(own.log)) || (dirname(real) === ownDir && basename(real).startsWith(`${basename(base)}.`) && !voiceFile(real))) {
+      fail('file', `${file} is one of this agent's identity files (key, contacts, state, files received, inbox log): not sent`);
+    }
+    const kind = secretOf(real) ?? contentKind(fd, s.size);
+    if (kind) fail('file', `${file} is ${kind}: not sent`);
+    const roots = sendRoots();
+    if ((roots.set || (scope !== 'any' && o.again !== true)) && !queueCopy(real) && !roots.dirs.some((d) => under(real, d))) {
+      fail('file', roots.set ? `${file} is not under SIGELO_SEND_ROOT (${roots.dirs.join(delimiter)}): not sent`
+        : `${file} is outside the work folder${roots.dirs.length ? ` (${roots.dirs[0]})` : ''}: not sent; to allow a folder: SIGELO_SEND_ROOT=<dir>`);
+    }
+    const r = { real, name: basename(real), size: s.size, mtimeMs: s.mtimeMs, ino: s.ino, dev: s.dev };
+    if (o.keep) { r.fd = fd; fd = null; }
+    return r;
+  } finally { if (fd !== null) closeSync(fd); }
 }
-/** Why `real` (a resolved path) is a secret no tool sends, or null: by its name, or a folder secrets live in. */
+
+// Secrets by place: [folder under home (or a function of home, config, data), the kind].
+const SECRET_DIRS = (home, config, data, state) => [
+  [join(home, '.ssh'), 'an ssh file'], [join(home, '.gnupg'), 'a GnuPG file'],
+  [join(home, '.aws'), 'a cloud credentials file'], [join(home, '.azure'), 'a cloud credentials file'], [join(config, 'gcloud'), 'a cloud credentials file'],
+  [join(home, '.config', 'gcloud'), 'a cloud credentials file'], [join(home, '.kube'), 'a cluster credentials file'],
+  [join(home, '.docker', 'config.json'), 'a credentials file'], [join(home, '.netrc'), 'a credentials file'], [join(home, '.npmrc'), 'a credentials file'],
+  [join(home, '.pypirc'), 'a credentials file'], [join(home, '.git-credentials'), 'a credentials file'],
+  [join(home, '.claude'), 'a Claude Code credentials or settings file'], [join(home, '.claude.json'), 'a Claude Code credentials or settings file'],
+  [join(config, 'gh'), 'a GitHub CLI credentials file'], [join(home, '.config', 'gh'), 'a GitHub CLI credentials file'],
+  [join(config, 'moadim'), 'an identity file (moadim)'], [join(home, '.config', 'moadim'), 'an identity file (moadim)'],
+  [join(home, 'Library', 'Application Support', 'sigelo-key-agent'), 'a key-agent store'],
+];
+// sigelo's own folders, by the name's start: [the folder holding them, prefix].
+const SIGELO_NAMED = (home, config, data, state) => [config, data, state, join(home, '.config'), join(home, '.local', 'share'), join(home, '.local', 'state')];
+const sigeloKind = (name) => /^sigelo-key-agent/.test(name) ? 'a key-agent store' : /^sigelo-wallet/.test(name) ? 'a wallet token or login'
+  : /^sigelo-spend/.test(name) ? 'a keeper file (sigelo-spend)' : /^sigelo-bridge/.test(name) ? 'a bridge file (its config and passwords)'
+    : /^sigelo-gate/.test(name) ? 'a gate file' : 'a sigelo file (identities, keys, state)';
+
+/** Why `real` (a resolved path) is a secret no tool sends, or null: by its name, a folder secrets live in, or its place among an
+ *  identity's files (any profile's, not only the one sending). */
 export function secretOf(real) {
-  const leaf = basename(real), home = (() => { try { return realpathSync(homedir()); } catch { return homedir(); } })();
+  const leaf = basename(real), home = realOr(homedir());
   if (leaf === 'sigelo-mcp-http.token') return 'the sigelo-mcp --http bearer token';
-  if (/\.password$/.test(leaf) || leaf === 'spend.key') return 'a password or key file';
-  const data = process.env.XDG_DATA_HOME || join(home, '.local', 'share'), config = process.env.XDG_CONFIG_HOME || join(home, '.config');
-  const dirs = [[join(home, '.ssh'), 'an ssh file'], [join(home, '.gnupg'), 'a GnuPG file'], [join(data, 'sigelo-spend'), 'a keeper file (sigelo-spend)'],
-    [join(config, 'sigelo-spend'), 'a keeper file (sigelo-spend)'], [join(config, 'sigelo-bridge'), 'a bridge file (its config and passwords)'], [join(home, '.config', 'sigelo-bridge'), 'a bridge file (its config and passwords)']];
-  for (const [d, what] of dirs) { let r = d; try { r = realpathSync(d); } catch { /* not there */ } if (real.startsWith(r + sep)) return what; }
+  if (leaf === 'spend.key') return 'a keeper root';
+  if (/\.password$/.test(leaf)) return 'a password file';
+  if (/\.token$/.test(leaf)) return 'a token file';
+  if (/\.(pem|key|p12|pfx)$/i.test(leaf)) return 'a key or certificate file';
+  if (/^id_[A-Za-z0-9_-]+$/.test(leaf)) return 'a private key';
+  if (leaf === '.env' || leaf.startsWith('.env.')) return 'an environment file (.env)';
+  if (/\.keeper\.json$/.test(leaf)) return 'a keeper file';
+  if (/\.local\.json$/.test(leaf)) return 'an identity file';
+  if (/\.(carrier|contacts|transfers)\.json$|\.inbox\.log$|\.history\.jsonl$/.test(leaf)) return "an identity's state file";
+  if (queueCopy(real)) return null;
+  // An identity's state, beside it or in its folders (X.local.<anything>: contacts, carrier state, files received, spool,
+  // queue, history, inbox log), any profile's; its .voice/ (recordings the app sends) excepted.
+  const parts = real.split(sep);
+  for (let i = 1; i < parts.length; i++) {
+    if (!/\.local\./.test(parts[i])) continue;
+    if (i === parts.length - 2 && /\.voice$/.test(parts[i])) break;
+    return "an identity's state file";
+  }
+  // The hosted agent's spool and queue (any identity's name), a keeper's folder (its spend.key beside).
+  if (parts.some((p) => /\.(spool|queue|queue-files)$/.test(p))) return 'a host spool or queue file';
+  if (existsSync(join(dirname(real), 'spend.key'))) return 'a keeper file';
+  const env = process.env;
+  const config = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? realOr(env.XDG_CONFIG_HOME) : join(home, '.config');
+  const data = env.XDG_DATA_HOME && isAbsolute(env.XDG_DATA_HOME) ? realOr(env.XDG_DATA_HOME) : join(home, '.local', 'share');
+  const state = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? realOr(env.XDG_STATE_HOME) : join(home, '.local', 'state');
+  for (const [d, what] of SECRET_DIRS(home, config, data, state)) if (under(real, realOr(d))) return what;
+  if (!voiceFile(real)) {
+    for (const d of SIGELO_NAMED(home, config, data, state)) {
+      const r = realOr(d);
+      if (!real.startsWith(r + sep)) continue;
+      const first = real.slice(r.length + 1).split(sep)[0];
+      if (/^sigelo/.test(first)) return sigeloKind(first);
+    }
+  }
+  return null;
+}
+
+// How much of a file contentKind reads: an identity, a keeper or a key agent's store names its secret near the top.
+const SNIFF = 64 * 1024;
+/** What the start of the open file says it is, when it is a secret: a sigelo identity or key-agent store, a keeper root,
+ *  a PEM private key; else null. Never its content in the answer. */
+export function contentKind(fd, size) {
+  const n = Math.min(size, SNIFF);
+  if (n <= 0) return null;
+  const b = Buffer.alloc(n);
+  let got = 0;
+  try { got = readSync(fd, b, 0, n, 0); } catch { return null; }
+  const t = b.subarray(0, got).toString('latin1');
+  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(t) || /-----BEGIN OPENSSH PRIVATE KEY-----/.test(t)) return 'a private key';
+  if (!/^\s*(﻿|\xEF\xBB\xBF)?\s*\{/.test(t)) return null;
+  if (/"(keeper_root_hex|root_hex)"\s*:/.test(t)) return 'a keeper root';
+  if (/"v"\s*:\s*"sigelo-key-agent\//.test(t)) return 'a key-agent store';
+  if (/"secret"\s*:/.test(t) && /"genesis"\s*:/.test(t)) return 'an identity file';
+  if (/"keeper"\s*:/.test(t) && /"workers"\s*:/.test(t) && /"recovery"\s*:/.test(t)) return 'a keeper file';
   return null;
 }
 

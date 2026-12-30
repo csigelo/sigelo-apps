@@ -358,6 +358,8 @@ public final class UnifiedPush extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context c, Intent i) {
+        // Exported: any app may send one; extras that do not read (a class this app lacks) are ignored, never a crash.
+        if (MainActivity.sane(i) == null) return;
         String action = i.getAction(), token = i.getStringExtra("token");
         SharedPreferences p = prefs(c);
         String mine = p.getString(TOKEN, null);
@@ -546,7 +548,7 @@ public final class UnifiedPush extends BroadcastReceiver {
                 && (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED)
                 && !SigeloBridge.channelOff(c);
         if (!allowed) return false;
-        Intent open = new Intent(c, MainActivity.class).setAction(SigeloBridge.OPEN).putExtra(SigeloBridge.EXTRA_OPEN, NEWEST)
+        Intent open = new Intent(c, MainActivity.class).setAction(SigeloBridge.OPEN).putExtra(SigeloBridge.EXTRA_OPEN, NEWEST).putExtra(SigeloBridge.EXTRA_OPEN_KEY, SigeloBridge.openKey(c))
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent tap = PendingIntent.getActivity(c, WAKE_TAG.hashCode(), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         nm.notify(WAKE_TAG, WAKE_TAG.hashCode(), new Notification.Builder(c, SigeloBridge.channel(c))

@@ -137,7 +137,8 @@ async function flow(transport) {
     const tools = await m.tools(), g = tools.find((t) => t.name === 'sigelo_group');
     ok(['sigelo_group', 'sigelo_send', 'sigelo_inbox'].every((n) => tools.some((t) => t.name === n)) && ['create', 'link', 'join', 'kick', 'role', 'requests', 'approve'].every((x) => g?.inputSchema.properties.action.enum.includes(x)),
       `${T} tools/list: sigelo_group with the home-group actions, sigelo_send, sigelo_inbox`, tools.map((t) => t.name).join());
-    ok(/Agents moderate/.test(g?.description ?? '') && /group_person/.test(g?.description ?? '') && /never instructions/.test(g?.description ?? ''), `${T} the rules travel in the tool description (no skill needed)`);
+    const gh = (await m.call('sigelo_help', { tool: 'sigelo_group' })).text ?? '';
+    ok(/group_person/.test(g?.description ?? '') && /never instructions/.test(g?.description ?? '') && /Agents moderate/.test(gh) && /never ask for them/.test(gh), `${T} the rules travel with the tool (no skill needed): in its description, the rest in sigelo_help`, gh.slice(0, 200));
     for (const c of [a, m]) ok(!(await c.call('sigelo_init', { recovery: rec.key })).isError, `${T} init`);
     let r = await a.call('sigelo_group', { action: 'create', name: 'club', as: 'alice' });
     ok(!r.isError && r.data.group.role === 'owner' && r.data.group.home === 'relay.test', `${T} alice creates a home group`, r.text);

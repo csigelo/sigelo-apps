@@ -219,6 +219,71 @@ const file = (name: string, s: object): string => { const p = join(HOME, name); 
   ok('init with a passphrase and SIGELO_KEY_PROVIDER=keychain: passphrase_provider, nothing written', kc.status === 1 && kc.stderr.includes('passphrase_provider') && !existsSync(f2), kc.stderr);
 }
 
+// ── the keeper root beside an identity (<file>.keeper.json): sealed with it under the same passphrase (KEYCHAIN.md) ─────
+{
+  const PASS = 'correct horse battery', PF = join(HOME, 'kpass.txt'), WITH = { SIGELO_IDENTITY_PASSPHRASE_FILE: PF }, BAD = join(HOME, 'kbad.txt');
+  writeFileSync(PF, `${PASS}\n`, { mode: 0o600 }); writeFileSync(BAD, 'not the passphrase\n', { mode: 0o600 });
+  const K = 'ab'.repeat(32), rec = 'sha256:' + '0'.repeat(64);
+  const keeper = { v: 'sigelo-keeper-hot/0', keeper: 1, root_hex: K, recovery: rec, workers: {}, cluster: true };
+  // The unit: sealRoot / unsealRoot, its AAD naming the keeper index and recovery.
+  const w = keys.sealRoot(Buffer.from(K, 'hex'), 1, rec, Buffer.from(PASS));
+  ok('sealRoot: sigelo-seal/1, provider file, 48-byte ct, opens to K; another index or recovery, or a wrong passphrase: passphrase_wrong',
+    keys.isSealedRoot(w) && Buffer.from(keys.unsealRoot(w, 1, rec, Buffer.from(PASS))).toString('hex') === K && code(() => keys.unsealRoot(w, 2, rec, Buffer.from(PASS))) === 'passphrase_wrong'
+    && code(() => keys.unsealRoot(w, 1, 'sha256:' + '1'.repeat(64), Buffer.from(PASS))) === 'passphrase_wrong' && code(() => keys.unsealRoot(w, 1, rec, Buffer.from('wrong horse'))) === 'passphrase_wrong');
+  // A node: a plain key and a plain keeper root beside it. The warning names the keeper root.
+  const p = file('node.json', plain({ provider: 'file' })), kf = p.replace(/\.json$/, '.keeper.json');
+  writeFileSync(kf, JSON.stringify(keeper, null, 2) + '\n', { mode: 0o600 });
+  const who = cli(p, {}, 'whoami');
+  ok('a plain keeper root beside the identity: the warning names it too (keeper root in plain hex at <file>.keeper.json; seal)', who.status === 0 && who.stderr.includes(`keeper root in plain hex at ${kf}; seal it with the identity: sigelo-agent seal --passphrase-file`), who.stderr);
+  const st0 = cli(p, {}, 'keys', 'status');
+  ok('keys status: the keeper root\'s form, plain, it opens', st0.status === 0 && (JSON.parse(st0.stdout) as { keeper: { form: string; opens: boolean } }).keeper?.form === 'plain' && (JSON.parse(st0.stdout) as { keeper: { opens: boolean } }).keeper.opens === true, st0.stdout);
+  const se = cli(p, {}, 'seal', '--passphrase-file', PF), k1 = JSON.parse(readFileSync(kf, 'utf8')) as { root_hex?: string; root?: keys.SealedSecret; provider?: string; workers: object; cluster?: boolean };
+  ok('seal --passphrase-file: the key and the keeper root sealed under it (no root_hex, root sigelo-seal/1, the identity\'s salt), the rest of the file kept, 0600',
+    se.status === 0 && keys.isSealed(load(p)) && k1.root_hex === undefined && keys.isSealedRoot(k1.root) && k1.provider === 'file' && k1.root.salt === (load(p).secret as unknown as keys.SealedSecret).salt
+    && k1.cluster === true && typeof k1.workers === 'object' && !readFileSync(kf, 'utf8').includes(K) && (process.platform === 'win32' || (statSync(kf).mode & 0o777) === 0o600)
+    && (JSON.parse(se.stdout) as { keeper?: { form: string } }).keeper?.form === 'passphrase', se.stdout + se.stderr);
+  const { readKeeper, rootOf } = await import('./sigelo-agent-enrol.ts');
+  const was = process.env['SIGELO_IDENTITY_PASSPHRASE_FILE'];
+  process.env['SIGELO_IDENTITY_PASSPHRASE_FILE'] = PF;
+  const opened = Buffer.from(rootOf(readKeeper(p)).K).toString('hex');
+  process.env['SIGELO_IDENTITY_PASSPHRASE_FILE'] = BAD;
+  const wrong = code(() => rootOf(readKeeper(p)));
+  if (was === undefined) delete process.env['SIGELO_IDENTITY_PASSPHRASE_FILE']; else process.env['SIGELO_IDENTITY_PASSPHRASE_FILE'] = was;
+  ok('readKeeper and rootOf: a sealed root opens with SIGELO_IDENTITY_PASSPHRASE_FILE (K itself); a wrong passphrase refuses passphrase_wrong', opened === K && wrong === 'passphrase_wrong', `${wrong}`);
+  const st = cli(p, WITH, 'keys', 'status'), stBad = cli(p, { SIGELO_IDENTITY_PASSPHRASE_FILE: BAD }, 'keys', 'status');
+  const j = JSON.parse(st.stdout) as { signs: boolean; keeper: { form: string; opens: boolean } }, jb = JSON.parse(stBad.stdout || '{}') as { signs?: boolean; code?: string; keeper?: { opens: boolean; code?: string } };
+  ok('keys status: keeper form passphrase, opens; a wrong passphrase: neither signs nor opens (passphrase_wrong), and no plain-hex warning', st.status === 0 && j.signs && j.keeper.form === 'passphrase' && j.keeper.opens
+    && jb.signs === false && jb.code === 'passphrase_wrong' && jb.keeper?.opens === false && jb.keeper.code === 'passphrase_wrong' && !st.stderr.includes('plain hex'), st.stdout + stBad.stdout + st.stderr);
+  // The migration: a node sealed before keeper roots were (the key sealed, the keeper root plain): the next seal seals the keeper root only.
+  const q = file('old-node.json', plain({ provider: 'file' })), qk = q.replace(/\.json$/, '.keeper.json');
+  cli(q, {}, 'seal', '--passphrase-file', PF);
+  writeFileSync(qk, JSON.stringify(keeper, null, 2) + '\n', { mode: 0o600 });
+  const warnOld = cli(q, WITH, 'whoami'), wrongSeal = cli(q, {}, 'seal', '--passphrase-file', BAD), mid = JSON.parse(readFileSync(qk, 'utf8')) as { root_hex?: string };
+  const mig = cli(q, {}, 'seal', '--passphrase-file', PF), qk1 = JSON.parse(readFileSync(qk, 'utf8')) as { root_hex?: string; root?: unknown };
+  ok('a sealed key with a plain keeper root: the warning names the keeper root only; seal with another passphrase: passphrase_wrong, nothing changed; with its own: the keeper root sealed',
+    warnOld.stderr.includes(`keeper root in plain hex at ${qk}`) && !warnOld.stderr.includes('identity key in plain hex') && wrongSeal.status === 1 && wrongSeal.stderr.includes('passphrase_wrong') && mid.root_hex === K
+    && mig.status === 0 && qk1.root_hex === undefined && keys.isSealedRoot(qk1.root) && mig.stderr === '', warnOld.stderr + wrongSeal.stderr + mig.stdout + mig.stderr);
+  // An operator's own keeper file (no cluster mark) beside its identity: no keeper-root warning; its plain key is still said.
+  const o = file('op.json', plain({ provider: 'file' })), ok1 = o.replace(/\.json$/, '.keeper.json'), { cluster: _c, ...opKeeper } = keeper;
+  writeFileSync(ok1, JSON.stringify(opKeeper, null, 2) + '\n', { mode: 0o600 });
+  const opWho = cli(o, {}, 'whoami');
+  cli(o, {}, 'seal', '--passphrase-file', PF);
+  writeFileSync(ok1, JSON.stringify(opKeeper, null, 2) + '\n', { mode: 0o600 });
+  const opSealed = cli(o, WITH, 'whoami');
+  ok('an operator\'s plain keeper file (no cluster: true): no keeper-root warning, the plain key still named; sealed key: no warning at all',
+    opWho.status === 0 && opWho.stderr.includes(`identity key in plain hex at ${o}`) && !opWho.stderr.includes('keeper root in plain hex')
+    && opSealed.status === 0 && !opSealed.stderr.includes('plain hex'), opWho.stderr + opSealed.stderr);
+  const again = cli(q, {}, 'seal', '--passphrase-file', PF);
+  ok('…seal again: refused, sealed already (the keeper root named sealed)', again.status === 1 && again.stderr.includes('sealed already') && again.stderr.includes('sealed (passphrase)'), again.stderr);
+  const un = cli(q, {}, 'unseal', '--passphrase-file', PF), qk2 = JSON.parse(readFileSync(qk, 'utf8')) as { root_hex?: string; root?: unknown; provider?: string };
+  ok('unseal: both plain again (root_hex K, no root, no provider)', un.status === 0 && typeof load(q).secret === 'string' && qk2.root_hex === K && qk2.root === undefined && qk2.provider === undefined, un.stdout + un.stderr);
+  // Nothing changes without a seal: a plain key and keeper root stay as they are through a signing verb.
+  const r = file('kept.json', plain({ provider: 'file' })), rk = r.replace(/\.json$/, '.keeper.json');
+  writeFileSync(rk, JSON.stringify(keeper, null, 2) + '\n', { mode: 0o600 });
+  const b0 = readFileSync(rk), sg = cli(r, WITH, 'sign-challenge', JSON.stringify(vec.body));
+  ok('without seal nothing changes: a signing verb with the passphrase set leaves the plain keeper file as it was', sg.status === 0 && readFileSync(rk).equals(b0));
+}
+
 // ── the pre-K1 CLI (sigelo-agent 0.1.7) on files the new code writes ──────────────────────
 const PRE_K1 = 'b5d7d9a';
 const git = (...a: string[]) => spawnSync('git', ['-C', ROOT, ...a], { encoding: 'utf8' });

@@ -104,8 +104,9 @@ export function seatOf(platform, identity) {
   return {
     info,
     async take(now) {
-      // A spare restored as a standby (takeSeat); a device that held the seat and lost it: back, every session afresh.
-      const n = readJson(files, NOTES), r = n?.elsewhere ? takeSeat(n, identity(), now) : takeSeatBack(n, readJson(files, LIST), identity(), now), set = readJson(files, SETTINGS) ?? {};
+      // A spare restored as a standby (takeSeat: from the list the seat sent here, when one came, so the seat moves rather
+      // than a second one starting); a device that held the seat and lost it: back, every session afresh.
+      const n = readJson(files, NOTES), r = n?.elsewhere ? takeSeat(n, identity(), now, readJson(files, LIST)) : takeSeatBack(n, readJson(files, LIST), identity(), now), set = readJson(files, SETTINGS) ?? {};
       files.write(LIST, enc(r.list));
       files.write(NOTES, enc(r.notes));
       if (r.fresh) files.write(FRESH, enc({ restored: now, taken: true }));
@@ -133,7 +134,7 @@ async function netRead({ platform, reader, relay, topic }) {
   const p = pathsFor(READER), secret = hexBytes(reader.secret);
   const c = new Carrier({ identity: () => ({ secret, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: reader.genesis, rotations: reader.rotations, bindings: [], attestations: [], issuers: [] } }),
     ...p, ...envOf(platform), relay, platform, keep: true });
-  try { return await readVault(c, { relay, topic }); } finally {
+  try { return await readVault(c, { relay, topic, consume: false }); } finally {
     await c.stop().catch(() => {});
     secret.fill(0);
     for (const f of [p.store, p.state, `${p.state}.lock`]) platform.files.remove(f);
@@ -168,7 +169,7 @@ export async function restoreTaken(platform, acc, body, { name, relay, net = 'ma
       platform.files.write(where.records, te.encode(JSON.stringify(st)));
     }
     platform.files.write(FRESH, te.encode(JSON.stringify({ restored: now, from: 'copy' })));
-    platform.files.write(VAULT, te.encode(JSON.stringify({ v: 'sigelo-vault-local/1', on: true, seq: body.seq, restored: now, pending: true })));
+    platform.files.write(VAULT, te.encode(JSON.stringify({ v: 'sigelo-vault-local/1', on: true, seq: body.seq, restored: now, pending: true, ...(r.list.seat && { epoch: r.list.seat.epoch }) })));
     await platform.flush();
     return { did: r.did, worker: r.worker, seat: 'here', devices: r.list.devices.length };
   } finally { release(); }

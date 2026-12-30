@@ -9,11 +9,16 @@
 //     (an hour rental: each block done, settle.mjs blocks)
 //   T feedback from the viewer's contacts or theirs: 5 each, cap 15
 //   M missed deliveries: 10 each, 5 under escrow (the provider refunds)
+// Who vouches: your own orders and feedback count in full. Anyone else's word counts once
+// per person and part (P 1 or 3, D 2, F 1, T 5, M 10 or 5): a contact of yours who signed it, or the contact who answered
+// with it (theirs). What only the seller serves, signed by identities none of your contacts vouch for, is shown at 0: such
+// identities cost nothing to make offline. A served agreement's age starts when this device first saw it. A missed fact
+// counts with the seller's signed receipt for that agreement (a payment made), or under escrow from the buyer who answered.
 // Whole numbers only (no floats, CLAUDE.md invariant 3): A = min(20, ⌊2·days/30⌋), C = min(10, ⌊days/30⌋).
 //
 // Ages: a genesis's `created` is self-asserted (SPEC §4), so it never counts. "Known" is since this device first saw the
-// identity (a catalog, a request, a pairing) or its catalog, or since one of the viewer's contacts says it did (its answer
-// to an ask, over the pairing); the earliest wins. Age therefore costs real time: nobody can backdate it.
+// identity (a catalog, a request, a pairing) or its catalog, or since two of the viewer's contacts say they did (their
+// answers to an ask, over the pairing: the later of the two earliest); the earliest wins. One contact alone backdates nothing.
 //
 // Objects (each { body, sig, bundle }, sig over "sigelo\n" ‖ JCS(body) by the key of body.did, bundle its chain only):
 //   feedback  { v: "sigelo-feedback/0", typ: "feedback", did, invoice: <hash>, agreement?: <hash>, to: <original DID>, text ≤ 280, iat }
@@ -51,12 +56,15 @@ import { FEEDBACK_ASK_LABEL, FEEDBACK_LABEL, TRUST_SEND } from './carrier.mjs';
 import { MsgError, signAs } from './kdf.mjs';
 import { chainOnly } from './statement.mjs';
 import { ACCEPTED_V, AGREEMENT_V, FACT_V, SIGNED, doneOf, hashOf, makeFacts, paidOf } from './market-facts.mjs';
+import { checkReceipt } from './agreement.mjs';
 
 export const FEEDBACK_V = 'sigelo-feedback/0', FEEDBACK_ASK_V = 'sigelo-feedback-ask/0', TRUST_V = 'sigelo-trust/0', FILE_V = 'sigelo-trust-file/0';
 export { FEEDBACK_ASK_LABEL, FEEDBACK_LABEL };
 export const DAY = 86400, TEXT_MAX = 280, ASK_S = DAY, ASK_TO = 32, OLD_S = 180 * DAY, SKEW = 300;
 // What a catalog answer serves and an ask's answer carries, at most.
 export const SERVE_MAX = 32, ANSWER_FEEDBACK = 16, ANSWER_FACTS = 8;
+// Kept by the seller per sender (feedback), and the first sights of served agreements this device keeps.
+export const GOT_PER_SENDER = 64, AGSEEN_MAX = 4096;
 // The design's weights and caps (design/market.md §8), one place.
 export const W = { A: { per: 2, days: 30, cap: 20 }, C: { per: 1, days: 30, cap: 10 }, P: { one: 1, old: 3, cap: 25 }, D: { each: 2, cap: 20 }, F: { each: 1, cap: 10 }, T: { each: 5, cap: 15 }, M: { each: 10, escrow: 5 } };
 /** The inputs screen's sentence (design/market.md §8 "Faking", in one line). */
@@ -126,6 +134,16 @@ export function checkFact(f, ag, now) {
   const chain = signerOf(f.bundle, f.body.did ?? ag.buyer, f.body, f.sig, now);
   return chain && chain[0] === ag.buyer ? kind : null;
 }
+/**
+ * What a missed fact's proof shows was paid: "receipt" (the agreement's seller signed a receipt naming that agreement),
+ * "escrow" (an escrow agreement, the buyer's word that it funded it), or null (the buyer's own word of a payment: not
+ * counted, nothing was seen paid).
+ */
+export function proofOf(f, ag, now) {
+  const p = f?.body?.proof;
+  if (isObj(p) && isObj(p.body)) { try { return checkReceipt(p, ag.seller, now).agreement === ag.hash ? 'receipt' : null; } catch { return null; } }
+  return ag.escrow && isObj(p) && p.method === 'escrow' ? 'escrow' : null;
+}
 
 // ---------------------------------------------------------------- the formula
 
@@ -138,6 +156,13 @@ export function checkFact(f, ag, now) {
  * agreement by its hash, feedback by its invoice, a counterparty by its DID (its first agreement's age).
  */
 export function score({ now, seen = {}, agreements = [], feedback = [], missed = [] }) {
+  // voucher: undefined or "yours" counts in full; another's (a DID) once per part; null (nobody you know) 0.
+  const once = new Set(), counts = (part, v) => {
+    if (v === undefined || v === 'yours') return true;
+    if (v === null || once.has(`${part} ${v}`)) return false;
+    once.add(`${part} ${v}`); return true;
+  };
+  const vouch = (x) => (x.voucher !== undefined && { voucher: x.voucher });
   const inputs = [], days = (t) => (Number.isSafeInteger(t) && t <= now ? Math.floor((now - t) / DAY) : null);
   const ia = days(seen.identity), ic = days(seen.catalog);
   const A = ia === null ? 0 : Math.min(W.A.cap, Math.floor((W.A.per * ia) / W.A.days)), C = ic === null ? 0 : Math.min(W.C.cap, Math.floor((W.C.per * ic) / W.C.days));
@@ -148,24 +173,26 @@ export function score({ now, seen = {}, agreements = [], feedback = [], missed =
   const firstWith = new Map();
   for (const a of ags.values()) if (!firstWith.has(a.counterparty) || firstWith.get(a.counterparty).iat > a.iat) firstWith.set(a.counterparty, a);
   let P = 0;
-  for (const a of firstWith.values()) { const p = now - a.iat > OLD_S ? W.P.old : W.P.one; P += p; inputs.push({ part: 'P', points: p, counterparty: a.counterparty, agreement: a.hash, iat: a.iat, source: a.source, ...(a.order && { order: a.order }) }); }
+  for (const a of firstWith.values()) { const p = !counts('P', a.voucher) ? 0 : now - a.iat > OLD_S ? W.P.old : W.P.one; P += p; inputs.push({ part: 'P', points: p, counterparty: a.counterparty, agreement: a.hash, iat: a.iat, source: a.source, ...vouch(a), ...(a.order && { order: a.order }) }); }
   P = Math.min(W.P.cap, P);
   let D = 0;
-  for (const a of ags.values()) if (a.done) { D += W.D.each; inputs.push({ part: 'D', points: W.D.each, agreement: a.hash, source: a.source, ...(a.order && { order: a.order }) }); }
+  for (const a of ags.values()) if (a.done) { const p = counts('D', a.voucher) ? W.D.each : 0; D += p; inputs.push({ part: 'D', points: p, agreement: a.hash, source: a.source, ...vouch(a), ...(a.order && { order: a.order }) }); }
   D = Math.min(W.D.cap, D);
   const fb = new Map();
   for (const f of feedback) { const was = fb.get(f.invoice); if (!was || (f.hop > 0 && (was.hop === 0 || f.hop < was.hop))) fb.set(f.invoice, f); }
   let F = 0, T = 0;
   for (const f of fb.values()) {
-    F += W.F.each;
-    inputs.push({ part: 'F', points: W.F.each, invoice: f.invoice, by: f.by, iat: f.iat, text: f.text, source: f.source });
-    if (f.hop > 0) { T += W.T.each; inputs.push({ part: 'T', points: W.T.each, invoice: f.invoice, by: f.by, hop: f.hop, text: f.text, source: f.source }); }
+    const pf = counts('F', f.voucher) ? W.F.each : 0;
+    F += pf;
+    inputs.push({ part: 'F', points: pf, invoice: f.invoice, by: f.by, iat: f.iat, text: f.text, source: f.source, ...vouch(f) });
+    if (f.hop > 0) { const pt = counts('T', f.voucher) ? W.T.each : 0; T += pt; inputs.push({ part: 'T', points: pt, invoice: f.invoice, by: f.by, hop: f.hop, text: f.text, source: f.source, ...vouch(f) }); }
   }
   F = Math.min(W.F.cap, F); T = Math.min(W.T.cap, T);
   const ms = new Map();
   for (const m of missed) if (!ms.has(m.agreement)) ms.set(m.agreement, m);
   let M = 0;
-  for (const m of ms.values()) { const p = m.escrow ? W.M.escrow : W.M.each; M += p; inputs.push({ part: 'M', points: -p, agreement: m.agreement, escrow: m.escrow, source: m.source }); }
+  // One missed fact per buyer (its voucher: the buyer), yours in full.
+  for (const m of ms.values()) { const p = !counts('M', m.voucher) ? 0 : m.escrow ? W.M.escrow : W.M.each; M += p; inputs.push({ part: 'M', points: p ? -p : 0, agreement: m.agreement, escrow: m.escrow, source: m.source, ...vouch(m) }); }
   const parts = { A, C, P, D, F, T, M };
   const total = Math.max(0, Math.min(100, A + C + P + D + F + T - M));
   return { score: total, known: inputs.some((r) => r.points !== 0), parts, inputs };
@@ -177,7 +204,7 @@ export function makeTrust({ carrier, base = carrier.statePath.replace(/(\.carrie
   const Fs = carrier.platform.files, file = `${base}.trust.json`;
   const now = () => clock();
   const emit = (e) => { try { onEvent(e); } catch {} };
-  const fresh = () => ({ v: FILE_V, seen: {}, got: {}, mine: {}, served: {}, answers: {}, pending: {}, answered: {} });
+  const fresh = () => ({ v: FILE_V, seen: {}, got: {}, mine: {}, served: {}, answers: {}, pending: {}, answered: {}, agseen: {} });
   const read = () => { const b = Fs.read(file); if (b === null) return fresh(); try { return { ...fresh(), ...parseBytes(b) }; } catch { return fresh(); } };
   const locked = (fn) => carrier.platform.transact(file, () => { const s = read(); const r = fn(s); Fs.write(file, utf8ToBytes(JSON.stringify(s))); return r; }, 'sigelo trust');
   const me = () => { const id = carrier.identity(), r = verify(chainOnly(id.bundle), now()); return { id, did: r.did, chain: r.chain, original: r.chain[0] }; };
@@ -194,7 +221,13 @@ export function makeTrust({ carrier, base = carrier.statePath.replace(/(\.carrie
     locked((s) => {
       const x = (s.seen[did] ??= {});
       for (const k of ['identity', 'catalog']) if (!(x[k] <= t)) x[k] = t;
-      if (isObj(ev) && ev.v === TRUST_V) s.served[did] = { at: t, evidence: { feedback: (ev.feedback ?? []).slice(0, SERVE_MAX), agreements: (ev.agreements ?? []).slice(0, SERVE_MAX), facts: (ev.facts ?? []).slice(0, SERVE_MAX) } };
+      if (isObj(ev) && ev.v === TRUST_V) {
+        s.served[did] = { at: t, evidence: { feedback: (ev.feedback ?? []).slice(0, SERVE_MAX), agreements: (ev.agreements ?? []).slice(0, SERVE_MAX), facts: (ev.facts ?? []).slice(0, SERVE_MAX) } };
+        // A served agreement's age is this device's: first seen now, whatever its iat says (an iat costs nothing to backdate).
+        for (const a of s.served[did].evidence.agreements) if (isObj(a?.body)) { try { const h = hashOf(a.body); if (!(s.agseen[h] <= t)) s.agseen[h] = t; } catch {} }
+        const ks = Object.keys(s.agseen);
+        if (ks.length > AGSEEN_MAX) for (const k of ks.sort((x, y) => s.agseen[x] - s.agseen[y]).slice(0, ks.length - AGSEEN_MAX)) delete s.agseen[k];
+      }
       // Kept a month at most: a seller not seen since is not served from here.
       for (const [k, v] of Object.entries(s.served)) if (v.at < t - 30 * DAY) delete s.served[k];
     });
@@ -209,9 +242,11 @@ export function makeTrust({ carrier, base = carrier.statePath.replace(/(\.carrie
       if (!sub || !SIGNED.has(a.status) || !(mineIs(b.seller) || mineIs(b.buyer))) continue;
       // An hour rental (settle.mjs blocks): each block its link delivered counts once, as an order done.
       const blocks = Array.isArray(a.blocks) ? a.blocks.filter((x) => Number.isSafeInteger(x?.block) && Number.isSafeInteger(x.done)) : [];
-      agreements.push({ hash: a.hash, counterparty: mine.original, iat: b.iat, done: blocks.length > 0 || doneOf(a), source: 'yours', status: a.status, ...(blocks.length && { block: blocks[0].block }) });
-      for (const x of blocks.slice(1)) agreements.push({ hash: `${a.hash}/${x.block}`, counterparty: mine.original, iat: b.iat, done: true, source: 'yours', status: a.status, block: x.block });
-      if (sub === 'seller' && a.status === 'missed') missed.push({ agreement: a.hash, escrow: b.settle?.kind === 'escrow', source: 'yours' });
+      // Its age: the body's iat, never before this device's own record of the order (the other party signed the iat).
+      const iat = Number.isSafeInteger(a.at) ? Math.max(b.iat, a.at) : b.iat;
+      agreements.push({ hash: a.hash, counterparty: mine.original, iat, done: blocks.length > 0 || doneOf(a), source: 'yours', voucher: 'yours', status: a.status, ...(blocks.length && { block: blocks[0].block }) });
+      for (const x of blocks.slice(1)) agreements.push({ hash: `${a.hash}/${x.block}`, counterparty: mine.original, iat, done: true, source: 'yours', voucher: 'yours', status: a.status, block: x.block });
+      if (sub === 'seller' && a.status === 'missed') missed.push({ agreement: a.hash, escrow: b.settle?.kind === 'escrow', source: 'yours', voucher: 'yours' });
     }
     // Goods (no agreement): an order the seller invoiced is a counterparty's (P); done, or delivered and paid, counts in D.
     const goods = new Map();
@@ -224,12 +259,12 @@ export function makeTrust({ carrier, base = carrier.statePath.replace(/(\.carrie
     }
     for (const i of goods.values()) {
       const done = i.state === 'done' || (i.state === 'delivered' && paidOf(i));
-      agreements.push({ hash: i.hash, counterparty: mine.original, iat: Number.isSafeInteger(i.iat) ? i.iat : 0, done, source: 'yours', status: i.state ?? i.status, order: i.order ?? null });
+      agreements.push({ hash: i.hash, counterparty: mine.original, iat: Number.isSafeInteger(i.iat) ? i.iat : 0, done, source: 'yours', voucher: 'yours', status: i.state ?? i.status, order: i.order ?? null });
     }
     for (const f of facts.facts()) {
       if (f.body.kind !== 'missed') continue;
       const a = facts.agreements().find((x) => x.hash === f.body.agreement);
-      if (a && inIt(a.body.seller) && mineIs(a.body.buyer)) missed.push({ agreement: a.hash, escrow: a.body.settle?.kind === 'escrow', source: 'yours' });
+      if (a && inIt(a.body.seller) && mineIs(a.body.buyer)) missed.push({ agreement: a.hash, escrow: a.body.settle?.kind === 'escrow', source: 'yours', voucher: 'yours' });
     }
     return { agreements, missed };
   }
@@ -248,7 +283,9 @@ export function makeTrust({ carrier, base = carrier.statePath.replace(/(\.carrie
       if (f.to !== original && !chainOfDid.includes(f.to)) return;
       // hop: 1 a contact of the viewer signed it (whoever served it), 2 it came through a contact from theirs.
       const hop = contactSet.has(f.by) ? 1 : via !== null && via !== f.by ? 2 : 0;
-      feedback.push({ invoice: f.invoice, by: f.by, iat: f.iat, text: f.text, hop, source, ...(via && { via }) });
+      // Who vouches: yours; the contact who signed it; the contact who answered with it; else nobody (shown, 0).
+      const voucher = source === 'yours' ? 'yours' : hop === 1 ? f.by : hop === 2 ? via : null;
+      feedback.push({ invoice: f.invoice, by: f.by, iat: f.iat, text: f.text, hop, source, voucher, ...(via && { via }) });
     };
     // Served by the subject (its catalog answer): feedback, the agreements it names, their accepted facts.
     const ev = s.served[original]?.evidence;
@@ -258,27 +295,37 @@ export function makeTrust({ carrier, base = carrier.statePath.replace(/(\.carrie
       for (const a of ev.agreements) {
         const g = checkAgreement(a, t);
         if (!g || !named.has(g.hash) || (g.seller !== original && g.buyer !== original)) continue;
-        const done = ev.facts.some((f) => checkFact(f, g, t) === 'accepted');
-        agreements.push({ hash: g.hash, counterparty: g.seller === original ? g.buyer : g.seller, iat: g.iat, done, source: 'served' });
+        const done = ev.facts.some((f) => checkFact(f, g, t) === 'accepted'), cp = g.seller === original ? g.buyer : g.seller;
+        // Counted when the other party is a contact of yours (it signed the agreement); its age from this device's first sight.
+        agreements.push({ hash: g.hash, counterparty: cp, iat: Math.max(g.iat, s.agseen[g.hash] ?? t), done, source: 'served', voucher: contactSet.has(cp) ? cp : null });
       }
     }
     // Mine: feedback this identity gave the subject.
     for (const x of Object.values(s.mine)) addFeedback(x, 'yours');
     // The contacts' answers (two hops): their feedback, their missed facts, their first sight.
     const ans = s.answers[aboutOf(original)];
+    const said = { identity: [], catalog: [] };
     if (ans && ans.at > t - ASK_S) {
       for (const [from, a] of Object.entries(ans.from)) {
         if (!contactSet.has(from)) continue;
         for (const x of a.feedback ?? []) addFeedback(x, `contact:${from}`, from);
         for (const m of a.facts ?? []) {
           const g = checkAgreement(m?.agreement, t);
-          if (g && g.seller === original && checkFact(m.fact, g, t) === 'missed') missed.push({ agreement: g.hash, escrow: g.escrow, source: `contact:${from}` });
+          if (!g || g.seller !== original || checkFact(m.fact, g, t) !== 'missed') continue;
+          // Paid, as the seller's own receipt says; under escrow, the buyer's word only from the buyer who answered.
+          const pr = proofOf(m.fact, g, t);
+          if (pr === 'receipt' || (pr === 'escrow' && g.buyer === from)) missed.push({ agreement: g.hash, escrow: g.escrow, source: `contact:${from}`, voucher: g.buyer });
         }
         for (const k of ['identity', 'catalog']) {
           const v = a[k === 'identity' ? 'seen' : 'catalog_seen'];
-          if (Number.isSafeInteger(v) && v <= t && !(seen[k] <= v)) { seen[k] = v; seen[`${k}_by`] = from; }
+          if (Number.isSafeInteger(v) && v <= t) said[k].push({ v, from });
         }
       }
+    }
+    // A contact's first sight counts once a second contact's is as old: the later of the two earliest.
+    for (const k of ['identity', 'catalog']) {
+      const two = said[k].sort((x, y) => x.v - y.v)[1];
+      if (two && (seen[k] === null || seen[k] > two.v)) { seen[k] = two.v; seen[`${k}_by`] = two.from; }
     }
     const r = score({ now: t, seen, agreements, feedback, missed });
     const name = (d) => contacts().find((x) => x.did === d)?.name ?? null;
@@ -364,7 +411,8 @@ export function makeTrust({ carrier, base = carrier.statePath.replace(/(\.carrie
           const f = checkFeedback(c, t);
           // The sender signed it, about this identity: else dropped.
           if (f.by !== msg.from || !mine.chain.includes(f.to)) fail('feedback_from', 'feedback not by its sender, or not about this identity');
-          const kept = locked((s) => { if (s.got[f.invoice]) return false; s.got[f.invoice] = c; return true; });
+          // One per invoice, at most GOT_PER_SENDER from one sender.
+          const kept = locked((s) => { if (s.got[f.invoice] || Object.values(s.got).filter((x) => x?.body?.did === c.body.did).length >= GOT_PER_SENDER) return false; s.got[f.invoice] = c; return true; });
           if (kept) { out.feedback++; emit({ type: 'feedback', from: msg.from, invoice: f.invoice }); }
           continue;
         }

@@ -8,13 +8,14 @@
 //   node apps/contact/test-platform.mjs   → ALL PASS (n)
 // The relay is its own AGPL package: SIGELO_RELAY_DIR, else ../../relay; without it, SKIP the carrier part.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import fsModule, { existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keygen } from 'sigelo';
 import { Carrier, pathsFor } from './carrier.mjs';
-import { platform as node } from './platform-node.mjs';
+import { lockText, machine, openPath, owner, placeLock, platform as node, sendable, sendScope, staleLock, takeAway, transact } from './platform-node.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 let count = 0;
@@ -28,6 +29,71 @@ const report = (skip = '') => {
 };
 setTimeout(() => { console.log(`FAIL the run did not finish in 120 s (${count} checks so far)`); process.exit(1); }, 120000).unref();
 const checkOf = (f) => { try { f(); return 'accepted'; } catch (e) { return e.code ?? e.check ?? e.message; } };
+
+// ── the lock's stale rule (staleLock, transact, owner): a lock from another host or boot is never stale here.
+{
+  const ld = mkdtempSync(join(tmpdir(), 'sigelo-lock-')), lk = join(ld, 'x.lock'), said = [];
+  const [mh, mb, mn] = machine().split(' '), dead = 2 ** 22 + 12345;   // above every pid_max: no such process
+  try {
+    transact(join(ld, 'x'), () => { const t = readFileSync(lk, 'utf8'); ok(t === `${process.pid}\n${machine()}\n`, `transact: the lock names this pid and where it lives (${JSON.stringify(t)})`); });
+    ok(machine().split(' ').length === 3 && !/\s/.test(mh) && (process.platform !== 'linux' || (/^[0-9a-f-]{36}$/.test(mb) && /^pid:\[\d+\]$/.test(mn))), `machine: host, boot id, pid namespace (${machine()})`);
+    writeFileSync(lk, `${dead}\n`);
+    ok(staleLock(lk, (l) => said.push(l)) === true && !existsSync(lk) && said[0] === `sigelo: removed the stale lock ${lk} (its process ${dead} is gone)`, 'staleLock: an older client\'s lock (no second line), pid gone: stale, removed, said');
+    writeFileSync(lk, `${dead}\n${machine()}\n`);
+    ok(staleLock(lk, () => {}) === true && !existsSync(lk), 'staleLock: this host and boot, pid gone: stale, removed');
+    writeFileSync(lk, `${dead}\n${mh} 00000000-0000-0000-0000-000000000000 ${mn}\n`);
+    ok(staleLock(lk, () => {}) === true && !existsSync(lk), 'staleLock: this host, an earlier boot: stale (its process went with that boot)');
+    if (mb !== '-') {   // a boot id known here (Linux)
+    writeFileSync(lk, `1\n${mh} 00000000-0000-0000-0000-000000000000 ${mn}\n`);
+    ok(staleLock(lk, (l) => said.push(l)) === true && !existsSync(lk) && /written before this machine restarted/.test(said.at(-1)), 'staleLock: this host, an earlier boot, its pid alive now (another process): stale all the same, said');
+    writeFileSync(lk, `1\n${mh} ${mb} pid:[1]\n`);
+    ok(staleLock(lk, () => {}) === false && existsSync(lk), 'staleLock: this host and boot, another pid namespace: never stale');
+    writeFileSync(lk, `1\n${mh} 00000000-0000-0000-0000-000000000000 pid:[1]\n`);
+    ok(staleLock(lk, () => {}) === true && !existsSync(lk), 'staleLock: this host, an earlier boot, another pid namespace: stale (every namespace went with that boot)');
+    }
+    ok(lockText(`7\n${mh} - ${mn}`, `${mh} ${mb} ${mn}`).gone === false && lockText(`7\n${mh} ${mb} ${mn}`, `${mh} - ${mn}`).gone === false, 'lockText: an unknown boot id on either side is never "an earlier boot"');
+    for (const [what, where] of [['another host', `box2 ${mb} ${mn}`], ['another pid namespace (a container on this host and boot)', `${mh} ${mb} pid:[1]`]]) {
+      writeFileSync(lk, `${dead}\n${where}\n`);
+      const n = said.length;
+      ok(staleLock(lk, (l) => said.push(l)) === false && existsSync(lk) && said.length === n, `staleLock: ${what}, its pid not alive here: never stale, the lock left`);
+    }
+    ok(lockText(`7 watch /s\nbox2 b n`).host === 'box2' && lockText('7 watch /s').host === null && lockText('7 watch /s').first === '7 watch /s', 'lockText: the first line, and the foreign host');
+    writeFileSync(lk, `${dead}\nbox2 ${mb} ${mn}\n`);
+    const r = (() => { try { transact(join(ld, 'x'), () => 'ran'); return 'ran'; } catch (e) { return `${e.check} | ${e.message}`; } })();
+    ok(r === `lock | lock: ${lk} is held by a process on another host or boot (box2, pid ${dead}): stop it there, or use another identity file`, `transact: held on another host: waits, then refused with where it is held (${r})`);
+    const idf = join(ld, 'me.local.json'), pf = join(ld, 'me.local.ui.pid');
+    writeFileSync(pf, `${dead} watch\nbox2 ${mb} ${mn}`);
+    const o = await owner(idf).then(() => 'taken', (e) => `${e.check} | ${e.message}`);
+    ok(o === `busy | busy: ${idf} is held by a process on another host or boot (box2, pid ${dead}): stop it there, or use another identity file` && existsSync(pf), `owner: a watcher's lock from another host: refused, busy, the lock left (${o})`);
+    if (mb !== '-') {
+      writeFileSync(pf, `1 watch\n${mh} 00000000-0000-0000-0000-000000000000 ${mn}`);
+      const o1 = await owner(idf);
+      ok(readFileSync(pf, 'utf8') === `${process.pid}\n${machine()}`, 'owner: a watcher\'s lock from an earlier boot of this host, its pid alive now: taken over');
+      o1.release();
+    }
+    writeFileSync(pf, `${dead} watch\n${machine()}`);
+    const o2 = await owner(idf);
+    ok(readFileSync(pf, 'utf8') === `${process.pid}\n${machine()}`, 'owner: this host and boot, pid gone: taken over, written with where it lives');
+    o2.release();
+    ok(!existsSync(pf), 'owner: released');
+    // Taking over a stale lock (Opus L1, Fable C-1): a fresh lock another process made between the read and the removal stays.
+    writeFileSync(lk, `${process.pid + 1}\n${machine()}\n`);
+    ok(takeAway(lk, `${dead}\n${machine()}`) === false && readFileSync(lk, 'utf8') === `${process.pid + 1}\n${machine()}\n` && readdirSync(ld).every((x) => !x.endsWith('.stale')),
+      'takeAway: the lock read as stale was replaced by a fresh one meanwhile: the fresh one put back, nothing left aside');
+    ok(takeAway(lk, `${process.pid + 1}\n${machine()}`) === true && !existsSync(lk), 'takeAway: the lock still the one read: removed');
+    placeLock(lk, 'x\n');
+    const pe = (() => { try { placeLock(lk, 'y\n'); return 'placed'; } catch (e) { return e.code; } })();
+    ok(readFileSync(lk, 'utf8') === 'x\n' && pe === 'EEXIST' && readdirSync(ld).every((x) => !x.endsWith('.tmp')), 'placeLock: written whole, linked into place; a second refused EEXIST, no temporary left');
+    rmSync(lk);
+    writeFileSync(pf, '');
+    const oe = await owner(idf).then(() => 'taken', (e) => e.check);
+    ok(oe === 'busy' && existsSync(pf), 'owner: an empty lock just made (another process between creating and writing it): held, busy');
+    utimesSync(pf, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    const o3 = await owner(idf);
+    ok(readFileSync(pf, 'utf8') === `${process.pid}\n${machine()}`, 'owner: an empty lock a minute old (a writer that died): taken over');
+    o3.release();
+  } finally { rmSync(ld, { recursive: true, force: true }); }
+}
 
 // ================================================================ the Node platform's files
 {
@@ -46,7 +112,86 @@ const checkOf = (f) => { try { f(); return 'accepted'; } catch (e) { return e.co
     ok(files.list(sub).sort().join() === 'f,f-2' && files.read(at[0])[0] === 1, `add: no temporary left, nothing overwritten (${files.list(sub)})`);
     files.remove(join(dir, 'in'));
     ok(!existsSync(join(dir, 'in')) && files.list(join(dir, 'in')).length === 0, 'remove: a folder and what it holds; list of none: []');
+    // M-4: a state write is synced before its rename and the folder after it (fsync on the temporary, then on the folder).
+    const realSync = fsModule.fsyncSync, realRename = fsModule.renameSync, order = [];
+    fsModule.fsyncSync = (fd) => { order.push(`fsync:${fstatSync(fd).isDirectory() ? 'dir' : 'file'}`); return realSync(fd); };
+    fsModule.renameSync = (a, b) => { order.push('rename'); return realRename(a, b); };
+    syncBuiltinESMExports();
+    try { files.write(f, new TextEncoder().encode('{"a":2}')); } finally { fsModule.fsyncSync = realSync; fsModule.renameSync = realRename; syncBuiltinESMExports(); }
+    ok(order.join() === 'fsync:file,rename,fsync:dir' && new TextDecoder().decode(files.read(f)) === '{"a":2}', `write: the temporary synced, renamed, the folder synced (${order.join()})`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// ================================================================ what a CLI or an MCP server may send (sendable, P-1)
+// Every identity and keeper file, key-agent store, wallet token, credentials folder and spool is refused by kind wherever it
+// is (not only this identity's), by the file opened (a link to one is refused too); the rest only under the work folder.
+{
+  const home = mkdtempSync(join(tmpdir(), 'sigelo-send-')), work = join(home, 'work'), saved = {};
+  for (const k of ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'SIGELO_SEND_ROOT']) { saved[k] = process.env[k]; delete process.env[k]; }
+  process.env.HOME = home;
+  const cwd = process.cwd();
+  const put = (rel, text = 'x') => { const f = join(home, rel); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); return f; };
+  const own = { base: join(home, 'work', 'agent.local'), files: join(home, 'work', 'agent.local.files'), log: join(home, 'work', 'agent.local.inbox.log') };
+  const why = (f, o) => { try { sendable(f, own, 1 << 20, o); return 'sent'; } catch (e) { return e.message; } };
+  try {
+    mkdirSync(work, { recursive: true });
+    process.chdir(work);
+    const ID = JSON.stringify({ v: 'sigelo/0', secret: 'ab'.repeat(32), genesis: { key: 'k' }, rotations: [] }, null, 2);
+    const secrets = {
+      'an identity file': [put('.config/sigelo/me.local.json', ID), put('work/other.local.json', ID), put('elsewhere/plain.json', ID), put('work/copied-id.json', ID)],
+      'a keeper file': [put('.config/sigelo/me.local.keeper.json', '{"v":"k","keeper":0,"root_hex":"00"}'), put('work/keeper/policy.json', '{}')],
+      'a keeper root': [put('work/keeper/spend.key', '00'), put('work/package.json.bak', '{"j":1,"keeper_root_hex":"00"}')],
+      'a key-agent store': [put('.local/share/sigelo-key-agent/did.json', '{"v":"sigelo-key-agent/0","secret":"00"}')],
+      'a token file': [put('.config/sigelo-wallet/spend-agent.token', 't'), put('work/api.token', 't')],
+      "an identity's state file": [put('work/b.local.carrier.json', '{}'), put('work/b.local.files/x/1-a.txt', 'a'), put('work/x.carrier.json', '{}')],
+      'a host spool or queue file': [put('work/h.spool/session.json', '{}'), put('work/h.queue/0123456789abcdef.json', '{}')],
+      'an identity file (moadim)': [put('.config/moadim/notes.txt')],
+      'a cloud credentials file': [put('.aws/credentials'), put('.azure/x'), put('.config/gcloud/creds.db')],
+      'a credentials file': [put('.docker/config.json'), put('.netrc'), put('.npmrc'), put('.pypirc'), put('.git-credentials')],
+      'a cluster credentials file': [put('.kube/config')],
+      'a Claude Code credentials or settings file': [put('.claude/.credentials.json')],
+      'a GitHub CLI credentials file': [put('.config/gh/hosts.yml')],
+      'an ssh file': [put('.ssh/known_hosts')],
+      'a GnuPG file': [put('.gnupg/pubring.kbx')],
+      'a private key': [put('work/id_ed25519'), put('work/deploy.txt', '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n')],
+      'a key or certificate file': [put('work/tls.pem'), put('work/tls.key'), put('work/me.p12')],
+      'an environment file (.env)': [put('work/.env'), put('work/.env.local')],
+      'a password file': [put('work/mail.password')],
+      'a gate file': [put('.config/sigelo-gate/gate.json', '{}')],
+      'a sigelo file (identities, keys, state)': [put('.local/share/sigelo-other/x.json', '{}')],
+    };
+    const wrong = [];
+    for (const [kind, list] of Object.entries(secrets)) for (const f of list) { const w = why(f); if (!w.includes(` is ${kind}: not sent`)) wrong.push([f.slice(home.length), w]); }
+    ok(wrong.length === 0, `every identity, keeper, key-agent, token, credentials and spool file refused by its kind, wherever it is: ${JSON.stringify(wrong)}`);
+    ok(!why(secrets['an identity file'][2]).includes('ab'.repeat(8)), 'the refusal names the kind, never the content');
+    // A link in the work folder to a secret: refused as what it points to; a link swapped in at the last step: never followed.
+    symlinkSync(secrets['a cloud credentials file'][0], join(work, 'innocent.txt'));
+    ok(why(join(work, 'innocent.txt')).includes('is a cloud credentials file: not sent'), 'a symbolic link to ~/.aws/credentials: refused as a cloud credentials file');
+    // Plain files: under the work folder they go; outside it refused with the one line that allows a folder.
+    const plain = put('work/sub/report.txt', 'hello'), outside = put('Documents/report.txt', 'hello');
+    ok(why(plain) === 'sent', 'a plain file under the work folder: sent');
+    ok(why(outside) === `file: ${outside} is outside the work folder (${realpathSync(work)}): not sent; to allow a folder: SIGELO_SEND_ROOT=<dir>`, `outside the work folder: refused with the way to allow (${why(outside)})`);
+    process.env.SIGELO_SEND_ROOT = join(home, 'Documents');
+    ok(why(outside) === 'sent' && why(plain).includes('is not under SIGELO_SEND_ROOT'), 'SIGELO_SEND_ROOT=<dir>: that folder instead');
+    ok(why(put('Documents/.env')).includes('an environment file (.env)'), 'SIGELO_SEND_ROOT never lets a secret go');
+    delete process.env.SIGELO_SEND_ROOT;
+    // The hosted queue's copy of a work-folder file (<x>.queue-files/q-XXXXXX/f-XXXXXX/<name>): sent as before; a secret copied there is not.
+    const copy = put('.config/moadim/sigelo.local.queue-files/q-AbC123/f-xYz789/report.txt', 'hello');
+    ok(why(copy) === 'sent', `the hosted queue's copy: sent (${why(copy)})`);
+    ok(why(put('.config/moadim/sigelo.local.queue-files/q-AbC123/f-xYz789/creds.json', ID)).includes('is an identity file'), 'an identity file copied by the queue: refused by its content');
+    // A retry (again) and the operator's app (scope 'any') take a plain file from anywhere; never a secret.
+    ok(why(outside, { again: true }) === 'sent', 'a retry of a file sent before: the work-folder rule not asked again');
+    const was = sendScope('any');
+    ok(why(outside) === 'sent' && why(secrets['a token file'][0]).includes('a token file'), "the app's scope: a plain file anywhere, never a secret");
+    ok(why(put('.config/sigelo/me.local.voice/voice-1.webm', 'webm')) === 'sent', "the app's recordings beside the operator identity (<identity>.voice/): sent");
+    sendScope(was);
+    // The read is the descriptor checked: openPath returns its bytes.
+    ok(Buffer.from(openPath(plain, own).bytes).toString() === 'hello', 'openPath: the bytes of the file checked');
+  } finally {
+    process.chdir(cwd);
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(home, { recursive: true, force: true });
+  }
 }
 
 // ================================================================ an in-memory platform

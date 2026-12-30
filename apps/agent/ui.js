@@ -540,6 +540,8 @@
     start: t.k('The app has not started yet. Try again in a moment.'),
     identity: t.k('This app holds no identity yet.'),
     cancelled: said(t.k('Cancelled.')),
+    // The locked call screen's Unlock: the phone closed the prompt before an answer (the Android app, MainActivity.unlockApp).
+    lock_closed: t.k('This phone closed the screen lock during the call. Try again, or Sigelo asks once the call ends.'),
     share: said(t.k('That cannot be shared into Sigelo.')),
     // contacts, chats, codes
     not_contact: t.k('Not a contact any more.'),
@@ -603,6 +605,7 @@
     group_quiet: t.k('Not sent: this group is paused for agents. Wait a moment.'),
     group_key_wait: KEY_WAIT,
     group_file_size: said(t.k('That file is too large for a group.')),
+    group_file_none: t.k('Too big for the group, and no other member is paired with you to get it directly.'),
     // files, photos, voice, calls
     file_too_large: said(t.k('That file is too large.')),
     too_large: said(t.k('That file is too large.')),
@@ -622,6 +625,8 @@
     photo: t.k('That photo cannot be sent. Try another one.'),
     picture: t.k('That picture cannot be used. Try another one.'),
     picture_none: t.k('There is no picture to remove.'),
+    picture_format: t.k('This phone can\'t read that picture. Choose a JPEG, PNG or WebP one.'),
+    picture_large: (e) => t('This picture is too large to read here: more than {n} megapixels.', { n: Number(/\d+/.exec(e.message ?? '')?.[0] ?? 100) }),
     voice: t.k('That voice message cannot be sent. Try again.'),
     no_path: (e) => (e.message && !/^[a-z_]+:/.test(e.message) && /[.]$/.test(e.message) ? e.message : t('Could not connect directly. Try again later, or from your computer.')),
     direct_ask: t.k('Choose how files go under Settings, Privacy, then try again.'),
@@ -649,7 +654,7 @@
     market_entry_unknown: t.k('This listing is gone: it was taken down.'),
     market_request_unknown: t.k('This request is gone: it ran out or was answered.'),
     market_request_state: t.k('This request was answered already.'),
-    market_request_open: t.k('Your request to them waits for an answer: one in 7 days.'),
+    market_request_open: t.k('Your request to them still waits for an answer. You can ask them once every 7 days.'),
     market_asset: said(t.k('That file was not accepted. Check its size and kind.')),
     market_cover: said(t.k('This picture can\'t be a cover. Pick a JPEG or WebP photo.')),
     // a field of what was sent (400 body): what the page says of it, its words kept, the field's name first
@@ -822,33 +827,126 @@
   }
   // Pictures (UI-API.md "Pictures"): the state names each one's rev (me.picture, a contact's picture, a group's); the bytes come
   // once per rev (GET /api/picture) and are shown as a blob: URL. A page without Blob or URL.createObjectURL shows initials.
-  const PICS = new Map();   // whose → { rev, url, busy }
+  const PICS = new Map(), PIC_RETRY_MS = 3000;   // whose → { rev, url, busy, failed, at }
   const picRevOf = (whose) => (whose === 'me' ? S.snap?.me?.picture : contactBy(whose)?.picture ?? groupBy(whose)?.picture) ?? null;
   function picUrl(whose) {
     const rev = picRevOf(whose), had = PICS.get(whose);
     if (!rev) { if (had?.url) { try { URL.revokeObjectURL?.(had.url); } catch {} PICS.delete(whose); } return null; }
     if (had?.rev === rev) return had.url;
     if (had?.busy === rev || typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') return had?.url ?? null;
+    // One that failed to read (the page busy, the phone away a moment) is asked again a little later, not given up for that rev.
+    if (had?.failed === rev && Date.now() - had.at < PIC_RETRY_MS) return had.url ?? null;
     PICS.set(whose, { ...(had ?? {}), busy: rev });
     void backend.call('GET', `/api/picture?of=${encodeURIComponent(whose)}`).then((r) => {
       const url = URL.createObjectURL(new Blob([unb64(r.data)], { type: r.type }));
       if (had?.url) { try { URL.revokeObjectURL(had.url); } catch {} }
       PICS.set(whose, { rev, url });   // the state's rev: one fetch per rev, whatever the answer names
       return refresh();
-    }, () => { PICS.set(whose, { rev, url: null }); });
+    }, () => { PICS.set(whose, { ...(PICS.get(whose) ?? {}), busy: null, failed: rev, at: Date.now() }); setTimeout(() => { void refresh(); }, PIC_RETRY_MS + 50); });
     return had?.url ?? null;
   }
   const unb64 = (tx) => Uint8Array.from(atob(tx), (c) => c.charCodeAt(0));
   const b64 = (bytes) => { let tx = ''; for (let i = 0; i < bytes.length; i += 0x8000) tx += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(tx); };
   const PIC_MAX = 64 * 1024, PIC_SIDE = 256;
-  /** An image (a file, a camera frame) as a picture: the middle square, at most 256 px, WebP or JPEG of at most 64 KB. */
+  /** A picture file's format by its first bytes, for the line that says it can't be read here: HEIC, AVIF, TIFF, BMP, or null. */
+  function picFormat(head) {
+    const b = head ?? new Uint8Array(0), at = (o, n) => String.fromCharCode(...b.subarray(o, o + n));
+    if (b.length >= 12 && at(4, 4) === 'ftyp') { const brand = at(8, 4); return /^(heic|heix|heim|heis|hevc|hevx|mif1|msf1)$/.test(brand) ? 'HEIC' : /^avi[fs]$/.test(brand) ? 'AVIF' : null; }
+    if (at(0, 4) === 'II*\0' || at(0, 4) === 'MM\0*') return 'TIFF';
+    return at(0, 2) === 'BM' ? 'BMP' : null;
+  }
+  const PIC_UNREAD = t.k('This page can\'t read {format} pictures. Choose a JPEG, PNG or WebP one.');
+  // The most pixels a picture is read with (ui-photo.mjs MAX_PIXELS: 64 MP, 256 MB decoded): more is refused before it is decoded.
+  const PIC_PIXELS = 64e6;
+  const picTooLarge = () => new Error(t('This picture is too large to read here: more than {n} megapixels.', { n: PIC_PIXELS / 1e6 }));
+  /**
+   * The picture's source decoded → { img, w, h, done, via, o }: createImageBitmap (upright by its EXIF: from-image, where the
+   * engine takes the word; o the options it took), else the element's way (an engine whose createImageBitmap refuses a large
+   * photo may still show it); neither: null. A file whose header gives no size (HEIC, AVIF, BMP where the engine reads them):
+   * its size read first by the element (its header only, not drawn), refused over PIC_PIXELS before it is decoded.
+   */
+  async function picDecode(src, known = null) {
+    // A canvas (the crop's camera frame): as it is.
+    if (typeof src?.getContext === 'function' && src.width && src.height && !(typeof Blob === 'function' && src instanceof Blob)) return { img: src, w: src.width, h: src.height, done: () => {}, via: 'canvas' };
+    const file = typeof Blob === 'function' && src instanceof Blob, canImg = file && typeof URL?.createObjectURL === 'function' && typeof Image === 'function';
+    const element = async () => {
+      const u = URL.createObjectURL(src), drop = () => { try { URL.revokeObjectURL(u); } catch {} };
+      try {
+        const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('unreadable')); i.decoding = 'async'; i.src = u; });
+        const w = img.naturalWidth || img.width, ht = img.naturalHeight || img.height;
+        if (w && ht) return { img, w, h: ht, done: drop, via: 'image' };
+      } catch {}
+      drop();
+      return null;
+    };
+    let pre = null, tried = false;
+    if (file && !known && canImg) {
+      pre = await element(); tried = true;
+      if (pre && pre.w * pre.h > PIC_PIXELS) { pre.done(); throw picTooLarge(); }
+    }
+    if (typeof createImageBitmap === 'function') {
+      for (const o of [{ imageOrientation: 'from-image' }, undefined]) {
+        try { const bm = await createImageBitmap(src, o); if (bm?.width && bm?.height) { pre?.done(); return { img: bm, w: bm.width, h: bm.height, done: () => bm.close?.(), via: 'bitmap', o }; } } catch {}
+      }
+    }
+    return pre || !canImg || tried ? pre : element();
+  }
+  /**
+   * Did the engine turn what picDecode gave by its EXIF? Asked of it with ui-photo.mjs's probe (16 × 8 stored, EXIF 6: 8 × 16
+   * when turned): createImageBitmap with the options the picture took, or the element's drawImage (drawOrients). → true,
+   * false, or null (no word: the probe could not run).
+   */
+  async function picTurns(pic, PE) {
+    if (pic.via === 'image') { try { return await PE.drawOrients(); } catch { return null; } }
+    if (pic.via !== 'bitmap' || typeof PE?.PROBE !== 'string') return null;
+    try {
+      const bm = await createImageBitmap(new Blob([unb64(PE.PROBE.split(',')[1])], { type: 'image/jpeg' }), pic.o);
+      const w = bm?.width, ht = bm?.height; bm?.close?.();
+      return w === 8 && ht === 16 ? true : w === 16 && ht === 8 ? false : null;
+    } catch { return null; }
+  }
+  /**
+   * An image (a file, a camera frame) as a picture: the middle square, at most 256 px, on white, WebP or JPEG of at most 64 KB.
+   * Over PIC_PIXELS (its header's size, else the decoded one): refused, never drawn. A JPEG with an EXIF orientation the
+   * engine did not apply (picTurns; without its word, a quarter turn whose stored sides came back unswapped) is turned here.
+   */
   async function shrinkPicture(src) {
-    const bm = await createImageBitmap(src);
-    const side = Math.min(bm.width, bm.height), out = Math.min(PIC_SIDE, side);
+    const blob = typeof Blob === 'function' && src instanceof Blob;
+    const head = blob ? new Uint8Array(await src.slice(0, 256 * 1024).arrayBuffer()) : null;
+    let PE = null;
+    if (blob) { try { PE = globalThis.sigeloPhotoEdit ?? await photoEd(); } catch {} }
+    const size = head && typeof PE?.imageSize === 'function' ? PE.imageSize(head) : null;
+    if (size && size.w * size.h > PIC_PIXELS) throw picTooLarge();   // before the engine decodes it whole
+    const pic = await picDecode(src, size);
+    if (!pic) {
+      const f = head ? picFormat(head) : null;
+      throw new Error(f ? t(PIC_UNREAD, { format: f }) : t('Not a picture this page can read.'));
+    }
+    if (pic.w * pic.h > PIC_PIXELS) { pic.done(); throw picTooLarge(); }
+    let { img, w, h: ht } = pic;
+    const jpeg = head && head[0] === 0xff && head[1] === 0xd8 && PE;
+    const o = jpeg ? PE.exifOrientation?.(head) ?? 1 : 1;
+    let turned = null, turn = false, stored = null;
+    if (o !== 1) {
+      const by = await picTurns(pic, PE);
+      stored = PE.jpegSize?.(head) ?? null;
+      turn = by === false || (by === null && o >= 5 && !!stored && stored.w !== stored.h && stored.w === w && stored.h === ht);
+    }
+    if (turn) {
+      // Unturned by the engine: drawn upright here at the file's stored size (an element may report the upright one and still
+      // draw unturned), brought down to 1024 on its longer side first.
+      const sw = stored?.w && stored?.h ? stored.w : w, sh = stored?.w && stored?.h ? stored.h : ht;
+      const u = PE.orientSize(o, sw, sh), k = Math.min(1, 1024 / Math.max(sw, sh)), up = h('canvas', { width: Math.max(1, Math.round(u.w * k)), height: Math.max(1, Math.round(u.h * k)) }), ug = up.getContext?.('2d');
+      if (ug) { ug.setTransform(...PE.orientMatrix(o, sw, sh).map((v) => v * k)); ug.drawImage(img, 0, 0, sw, sh); ug.setTransform?.(1, 0, 0, 1, 0, 0); turned = up; [w, ht] = [up.width, up.height]; }
+    }
+    const side = Math.min(w, ht), out = Math.min(PIC_SIDE, side);
     const cv = h('canvas', { width: out, height: out }), g = cv.getContext?.('2d');
-    if (!g || !side) { bm.close?.(); throw new Error(t('This page can\'t read pictures.')); }
-    g.drawImage(bm, (bm.width - side) / 2, (bm.height - side) / 2, side, side, 0, 0, out, out);
-    bm.close?.();
+    if (!g || !side) { pic.done(); throw new Error(t('This page can\'t read pictures.')); }
+    // On white: a JPEG has no transparency (a PNG's would go black), and a WebP looks the same on every theme.
+    g.fillStyle = '#ffffff'; g.fillRect?.(0, 0, out, out);
+    g.drawImage(turned ?? img, (w - side) / 2, (ht - side) / 2, side, side, 0, 0, out, out);
+    pic.done();
+    if (turned) { turned.width = 0; turned.height = 0; }
     for (const [type, q] of [['image/webp', 0.85], ['image/webp', 0.7], ['image/jpeg', 0.85], ['image/jpeg', 0.7], ['image/jpeg', 0.5], ['image/jpeg', 0.35]]) {
       const b = await new Promise((r) => cv.toBlob(r, type, q));
       if (b && b.type === type && b.size <= PIC_MAX) return { type, data: b64(new Uint8Array(await b.arrayBuffer())), side: out };
@@ -856,23 +954,115 @@
     throw new Error(t('This picture stays too large: try another one.'));
   }
   /**
+   * POST /api/picture's answer into the state at once ({of, picture, local}): the screen shows the new picture (or the initial)
+   * now, and a state read asked before the save (a poll in flight: poll() then returns at once) does not put the older one
+   * back (picKeep: applied again over any read asked before it, dropped at the first asked after).
+   */
+  const PIC_SET = new Map();   // whose → { picture, local, at }
+  const picApply = (of, x) => {
+    if (!S.snap) return;
+    if (of === 'me') { if (S.snap.me) S.snap.me.picture = x.picture; return; }
+    const c = contactBy(of), g = c ? null : groupBy(of);
+    if (c) { c.picture = x.picture; c.picture_local = x.local; } else if (g) g.picture = x.picture;
+  };
+  function picSaved(r) {
+    if (!r || typeof r.of !== 'string') return;
+    const x = { picture: r.picture ?? null, local: r.local === true, at: Date.now() };
+    PIC_SET.set(r.of, x);
+    picApply(r.of, x);
+  }
+  /** A state read (asked at asked, ms) in: the pictures saved after it was asked put on it again. */
+  function picKeep(asked) {
+    for (const [of, x] of PIC_SET) { if (asked > x.at) PIC_SET.delete(of); else picApply(of, x); }
+  }
+  /**
+   * The crop step (ui-photo.mjs locked to a square): the picked or taken picture in the editor, the final circle (an agent's
+   * rounded square) shown as it will appear; drag, pinch, Rotate, then Use; Skip keeps the middle square. src: a Blob (a file,
+   * the shell's decoded picture) or a canvas (a camera frame). → { src } (the square chosen as a JPEG Blob, or src itself:
+   * Skip, or no editor here), or null (Cancel, Back). The editor is the open sheet meanwhile (Back closes it, as Cancel).
+   */
+  async function cropPicture(src, { round = true, opened = () => {} } = {}) {
+    let m = null;
+    try { m = globalThis.sigeloPhotoEdit ?? await photoEd(); } catch {}
+    if (typeof m?.editPhoto !== 'function') return { src };
+    const blob = typeof Blob === 'function' && src instanceof Blob;
+    let url = null;
+    if (blob) { try { url = URL.createObjectURL(src); } catch { return { src }; } }
+    let r, ed = null;
+    const opener = document.activeElement, from = S.sheet;
+    // The sheet it was asked from closed meanwhile (Back while a large photo was read): the editor never opens.
+    const alive = () => S.sheet === from && !L.locked;
+    const onOpen = (x) => {
+      opened();
+      dropSheet();
+      ed = { el: x.el, panel: x.el, opener, onClose: () => x.close(null), photo: true };
+      S.sheet = ed;
+      if (ours() && !H.state.sheet) H.pushState({ ...H.state, sheet: true }, '');
+    };
+    try {
+      r = await m.editPhoto({ src: url ?? '', name: 'picture', h, t, mount: document.body ?? app, under: S.screenEl, onOpen, alive, square: { round },
+        ...(!blob && { decode: async () => ({ img: src, bytes: null }) }) });
+    } catch { return { src }; }   // the editor can't read it (HEIC in a browser): the middle square, as before (shrinkPicture says why)
+    finally { if (ed && S.sheet === ed) await closeSheet(); if (url) { try { URL.revokeObjectURL(url); } catch {} } }
+    if (!r) return ed ? null : { gone: true };
+    if (r.skip || !r.bytes?.length) return { src };
+    return { src: new Blob([r.bytes], { type: r.type ?? 'image/jpeg' }) };
+  }
+  /**
    * The picture sheet: of 'me' (yours, sent end to end to the people you chat with) or a contact's DID or a group's gid (a
    * local one, on this device only). Take a picture (the camera, where there is one), choose one (a file: the gallery on a
-   * phone), remove it.
+   * phone), remove it. Taken or chosen, it opens in the crop step (cropPicture); Cancel there brings this sheet back.
    */
-  function pictureSheet(of, name, { group = false } = {}) {
+  function pictureSheet(of, name, { group = false, kind = null } = {}) {
     const mine = of === 'me', c = mine ? null : contactBy(of), local = group ? Boolean(groupBy(of)?.settings?.avatar) : mine ? Boolean(S.snap?.me?.picture) : c ? c.picture_local === true : Boolean(groupBy(of)?.picture);
     const say = h('div'), pick = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': t('A picture') }), cam = h('div');
-    let stream = null;
+    // The crop's shape: a person's and a group's picture round, an agent's a rounded square (avatar()).
+    const round = (kind ?? (mine || group || !c ? 'person' : kindOf(c))) !== 'agent';
+    let stream = null, cropped = false;
+    // Once the crop step opened, this sheet is gone: what goes wrong after is said in a toast.
+    const tell = (e) => { if (cropped) toast(plain(e)); else put(say, inlineError(e)); };
     const stop = () => { stream?.getTracks().forEach((tx) => tx.stop()); stream = null; };
     const save = async (body, done) => {
       put(say, h('p', { class: 'help', role: 'status' }, t('Saving…')));
       // A home group's own picture goes into its log for everyone (design/groups-build.md step 7): its pixels with it.
       try { await (group ? backend.call('POST', '/api/groups/avatar', body.remove ? { group: of, remove: true } : { group: of, type: body.type, data: body.data, w: body.side, h: body.side }).then(() => { S.groups = null; })
-        : backend.call('POST', '/api/picture', { of, ...(body.remove ? { remove: true } : { type: body.type, data: body.data }) })); stop(); await closeSheet(); toast(done); await poll(); } catch (e) { put(say, inlineError(e)); }
+        : backend.call('POST', '/api/picture', { of, ...(body.remove ? { remove: true } : { type: body.type, data: body.data }) }).then(picSaved)); stop(); await closeSheet(); toast(done); await poll(); await refresh(); } catch (e) { tell(e); }
     };
-    const use = async (src) => { let p; try { p = await shrinkPicture(src); } catch (e) { put(say, inlineError(e.message ? e : { message: t('Not a picture this page can read.') })); return; } await save(p, mine ? t('Your picture is set.') : group ? t('Group picture set.') : t('Picture set for {name}.', { name })); };
+    const use = async (src0) => {
+      // A camera frame kept as a canvas first: the camera stops when the crop step takes this sheet's place.
+      let src = src0;
+      if (typeof src0?.videoWidth === 'number') {
+        const w = src0.videoWidth, ht = src0.videoHeight, fr = w && ht ? h('canvas', { width: w, height: ht }) : null, fg = fr?.getContext?.('2d');
+        if (fg) { fg.drawImage(src0, 0, 0, w, ht); src = fr; }
+      }
+      put(say, h('p', { class: 'help', role: 'status' }, t('Reading the picture…')));
+      const cut = await cropPicture(src, { round, opened: () => { cropped = true; } });
+      if (cut?.gone) return;   // the sheet closed while the picture was read: nothing opens
+      if (!cut) { stop(); pictureSheet(of, name, { group, kind }); return; }   // Cancel: back to the choices
+      let p;
+      try { p = await shrinkPicture(cut.src); } catch (e) { tell(e.message ? e : { message: t('Not a picture this page can read.') }); return; }
+      await save(p, mine ? t('Your picture is set.') : group ? t('Group picture set.') : t('Picture set for {name}.', { name }));
+    };
     pick.addEventListener('change', () => { const f = pick.files?.[0]; pick.value = ''; if (f) void use(f); });
+    // The Android app: the gallery's photos through the shell, decoded there (HEIC too, a photo too large for the page,
+    // upright by its EXIF: POST /api/transfers/picture), then made the picture here; the doc let go after.
+    const phone = () => S.transferSettings?.picture === true;
+    const chooseSub = h('span', null, phone() ? t('From your gallery') : t('From your gallery or files'));
+    if (!S.transferSettings) void transferSettingsNow().then(() => { if (phone() && chooseSub.textContent) chooseSub.textContent = t('From your gallery'); }).catch(() => {});
+    const fromPhone = async () => {
+      let d;
+      try { d = await backend.call('POST', '/api/transfers/pick', { gallery: true, images: true, stills: true }); } catch (e) { put(say, inlineError(e)); return; }
+      if (!d || d.cancelled || !d.doc) return;
+      put(say, h('p', { class: 'help', role: 'status' }, t('Reading the picture…')));
+      try {
+        const x = await backend.call('POST', '/api/transfers/picture', { doc: d.doc });
+        await use(new Blob([unb64(x.data)], { type: x.type }));
+      } catch (e) {
+        // The phone reads none of it: its type said (image/heic → HEIC), else that it is no picture.
+        const f = e?.check === 'picture_format' && /^image\/[\w.+-]+$/.test(e.message ?? '') ? e.message.slice(6).replace(/^x-/, '').toUpperCase() : null;
+        put(say, inlineError(e?.check === 'picture_format' ? { message: f ? t(PIC_UNREAD, { format: f }) : t('Not a picture this page can read.') } : e));
+      } finally { void backend.call('POST', '/api/transfers/discard', { docs: [d.doc] }).catch(() => {}); }
+    };
     const camera = async () => {
       let video;
       try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false }); } catch (e) { put(say, inlineError({ message: t('No camera here ({v}): choose a picture instead.', { v: e?.name ?? 'refused' }) })); return; }
@@ -885,12 +1075,33 @@
     sheet({ title: mine ? t('Your picture') : group ? t('Group picture') : t('Picture for {name}', { name }), onClose: stop,
       lead: mine ? t('Only the people you chat with see it: it goes to them end to end, never to the relay in the clear.') : group ? t('Everyone in the group sees it. The relay keeps it sealed.') : t('On this device only. Theirs, if they sent one, shows again when you remove this one.'),
       body: [cam, list(hasCam ? row({ compact: true, start: icon('scan'), title: t('Take a picture'), onclick: camera }) : null,
-        row({ compact: true, start: icon('file'), title: t('Choose a picture'), sub: t('From your gallery or files'), onclick: () => pick.click() }),
+        row({ compact: true, start: icon('file'), title: t('Choose a picture'), sub: chooseSub, onclick: () => (phone() ? fromPhone() : pick.click()) }),
         local ? row({ compact: true, start: icon('x'), title: mine ? t('Remove my picture') : c ? t('Remove this picture') : t('Remove the picture'), sub: mine ? t('Your initial shows again') : c ? t('Theirs or the initial shows again') : group ? t('For everyone') : t('The mark shows again'),
           onclick: () => save({ remove: true }, t('Picture removed.')) }) : null), pick, say] });
   }
-  /** An avatar that opens the picture sheet (a page's head): its label says what it does. */
-  const picButton = (kind, name, of, label) => h('button', { type: 'button', class: 'avbtn', 'aria-label': label, title: label, onclick: () => pictureSheet(of, name) }, avatar(kind, name, 'lg', of));
+  /**
+   * An avatar that opens the picture sheet (a page's head): its label says what it does. With a picture shown it opens the
+   * picture full screen (the media viewer), with Save to gallery and Change (the picture sheet).
+   */
+  const picButton = (kind, name, of, label) => {
+    const shown = Boolean(picRevOf(of)) && typeof Blob === 'function', mine = of === 'me';
+    const lb = shown ? (mine ? t('Open your picture') : t('Open the picture of {name}', { name })) : label;
+    return h('button', { type: 'button', class: 'avbtn', 'aria-label': lb, title: lb, 'data-pic-open': shown ? of : null, onclick: () => (shown && picRevOf(of) ? picView(kind, name, of) : pictureSheet(of, name, { kind })) }, avatar(kind, name, 'lg', of));
+  };
+  /** A picture full screen (the media viewer, an item alone): its bytes read once more, Save to gallery, Change, Close. */
+  function picView(kind, name, of) {
+    const mine = of === 'me', read = () => backend.call('GET', `/api/picture?of=${encodeURIComponent(of)}`).then((r) => ({ name: picName(r.type), blob: new Blob([unb64(r.data)], { type: r.type }) }));
+    const picName = (type) => `${String(mine ? t('my-picture') : name).replace(/[\\/\u0000-\u001f:*?"<>|]+/g, '_').slice(0, 60) || 'picture'}.${type === 'image/webp' ? 'webp' : 'jpg'}`;
+    const save = async () => {
+      try {
+        const x = await read(), bytes = new Uint8Array(await x.blob.arrayBuffer());
+        const r = typeof LOCAL?.saveGallery === 'function' ? await LOCAL.saveGallery(x.name, bytes) : typeof SYS?.saveFile === 'function' ? await SYS.saveFile(x.name, bytes) : { name: download(x.name, bytes), where: 'download' };
+        toast(r.where === 'gallery' ? t('Saved to your gallery: {name}', { name: r.name }) : r.where === 'Downloads' ? t('Saved in Downloads/{name}', { name: r.name }) : t('Downloaded {name}', { name: r.name }));
+      } catch (e) { toast(plain(e)); }
+    };
+    return mediaView([{ kind: 'image', key: `pic:${of}:${picRevOf(of)}`, read, open: () => pictureSheet(of, name, { kind }), leave: true, openLabel: t('Change'),
+      save, saveLabel: t('Save to gallery'), who: mine ? t('Your picture') : name, name: picName('image/jpeg'), size: 0, mine }], 0, null);
+  }
 
   /** A sent message's ticks (Telegram's): ✓ at the relay, ✓✓ seen (their seen receipt, UI-API.md); waiting or refused said in words. */
   function ticks(m) {
@@ -1267,7 +1478,11 @@
     s.el.remove?.();
     s.under?.removeAttribute?.('inert');
     s.onClose?.();
-    if (s.opener && app.contains?.(s.opener)) s.opener.focus?.({ preventScroll: true });   // back where it was opened from
+    // Back where it was opened from (refocus: the one drawn anew since, the media viewer's bubble of the item it showed last).
+    let to = null;
+    try { to = s.refocus?.() ?? null; } catch {}
+    to = to && app.contains?.(to) ? to : s.opener;
+    if (to && app.contains?.(to)) to.focus?.({ preventScroll: true });
     if (s.secret) shots();
   }
   /** The sheet closed (one entry back when it pushed one); resolves once it is gone. */
@@ -1277,21 +1492,22 @@
     dropSheet();
     return Promise.resolve();
   }
-  /** sheet({title, lead, body, onClose, update}) → {panel, close}: a dialog over the screen. */
-  function sheet({ title, lead, body = [], onClose, update, bare, secret = false, at }) {
+  /** sheet({title, lead, body, onClose, update}) → {panel, close}: a dialog over the screen. cls: a class beside .sheet (the
+   *  media viewer's mview: full screen); refocus() → the element the focus goes back to at its close (else its opener). */
+  function sheet({ title, lead, body = [], onClose, update, bare, secret = false, at, cls, refocus }) {
     // at: the screen (S.drawn) it was asked from, before an await; another one on now: not opened (it belonged to that one).
     if (at !== undefined && at !== S.drawn) return { panel: null, close: closeSheet, gone: true };
     dropSheet();
     const panel = h('div', { class: 'panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1' },
       h('div', { class: 'phead' }, h('h1', { class: bare ? 'sr' : null }, title ?? ''), bare ? h('span', { class: 'sp' }) : null, ibtn('x', t('Close'), () => closeSheet())), lead ? h('p', { class: 'lead' }, lead) : null, body);
-    const el = h('div', { class: 'sheet', onkeydown: (ev) => { if (ev.key === 'Escape') closeSheet(); } },
+    const el = h('div', { class: cls ? `sheet ${cls}` : 'sheet', onkeydown: (ev) => { if (ev.key === 'Escape') closeSheet(); } },
       h('button', { type: 'button', class: 'scrim', 'aria-label': t('Close'), tabindex: '-1', onclick: () => closeSheet() }), panel);
     const opener = document.activeElement;
     app.append(el);
     // The screen under it out of reach (focus, a screen reader, taps) while the sheet is up: the focus stays in the dialog.
     const under = S.screenEl && S.screenEl !== el ? S.screenEl : null;
     under?.setAttribute?.('inert', '');
-    S.sheet = { el, panel, onClose, opener, update, under, secret, at: S.drawn };   // update: run at every poll while it is open; at: its screen
+    S.sheet = { el, panel, onClose, opener, update, under, secret, refocus, at: S.drawn };   // update: run at every poll while it is open; at: its screen
     shots();
     if (ours() && !H.state.sheet) H.pushState({ ...H.state, sheet: true }, '');
     panel.focus?.();
@@ -1344,7 +1560,7 @@
     if (reconnecting() && Date.now() >= graceUntil) out.push(h('div', { class: 'card', 'data-reconnecting': '' }, row({ title: t('Reconnecting…'), sub: t('Your messages wait here and go when you\'re back online.'), subCls: 'wrap', end: tbtn(t('Retry'), () => act(() => backend.call('POST', '/api/sync'))) })));
     if (offline() && !me.pow) out.push(h('div', { class: 'card warn' }, row({ title: t('Not connected'), sub: me.error ? plain(me.error) : t('Your messages wait here and go when you\'re back online.'), subCls: 'wrap', end: tbtn(t('Retry'), () => act(() => backend.call('POST', '/api/sync'))) })));
     const off = me.clock_offset;
-    if (off !== null && off !== undefined && Math.abs(off) > 60) out.push(h('div', { class: 'card warn' }, h('p', null, t('Your clock is {abs} s {v} the relay\'s. Set it right, or codes fail.', { abs: Math.abs(off), v: off < 0 ? t('ahead of') : 'behind' }))));
+    if (off !== null && off !== undefined && Math.abs(off) > 60) out.push(h('div', { class: 'card warn' }, h('p', null, (off < 0 ? t('Your clock is {abs} s ahead of the relay\'s. Set it right, or codes fail.', { abs: Math.abs(off) }) : t('Your clock is {abs} s behind the relay\'s. Set it right, or codes fail.', { abs: Math.abs(off) })))));
     const nc = notifyCard();
     if (nc) out.push(nc);
     // An agent's four words to compare (0.1.17: they waited on the Agents screen alone): on every tab's root.
@@ -1584,6 +1800,8 @@
     const unread = unreadOf(c), agent = kindOf(c) === 'agent', tag = () => h('span', { class: 'kind' }, kindWord(c));
     const lead = agent ? [tag(), ' · '] : [];
     if (c.status === 'pair_again') return [lead, h('span', { class: 'warn' }, t('Pair again'))];
+    // Another contact's name looks the same (carrier.mjs contacts name_shared): said in the row, the chat and its info.
+    if (c.name_shared) return [lead, h('span', { class: 'warn' }, t('Two contacts share this name'))];
     if (!c.words_checked && c.words && !c.local) return [lead, h('span', { class: 'warn' }, typeof c.via?.public === 'string' ? t('Public code · not compared') : t('Compare four words'))];
     if (c.status === 'waiting') return [lead, t('Waiting for their side')];
     if (c.not_collected) return [lead, t('Not collected yet')];
@@ -1929,7 +2147,7 @@
         const live = i.short && i.short_exp > relayNow();
         if (!live && !i.id) continue;
         const gname = i.group ? groupBy(i.group)?.name ?? t('a group') : null;
-        cards.push(h('div', { class: 'card' }, h('p', null, h('b', null, t('Your {v}code {v2}', { v: gname ? 'group ' : '', v2: live ? i.short : '' }).trim()), live ? t(' is waiting for someone to use it{v}.', { v: gname ? t(': they join {gname}', { gname }) : '' }) : t(' for {name} has run out.', { name: i.name })),
+        cards.push(h('div', { class: 'card' }, h('p', null, h('b', null, (gname ? t('Your group code {code}', { code: live ? i.short : '' }) : t('Your code {code}', { code: live ? i.short : '' })).trim()), live ? t(' is waiting for someone to use it{v}.', { v: gname ? t(': they join {gname}', { gname }) : '' }) : t(' for {name} has run out.', { name: i.name })),
           live ? h('p', { class: 'help' }, minutesLeft(i.short_exp), i.renew ? t('. A new code appears when this one is used.') : '') : h('p', { class: 'help' }, t('Its long code works until '), when(i.exp)),
           h('div', { class: 'btns' }, i.id ? btn(t('Show it'), () => go('my-code', { id: i.id })) : null,
             i.id ? btn(t('Cancel it'), () => act(() => backend.call('POST', '/api/invite/cancel', { id: i.id })), { kind: 'ghost' }) : null)));
@@ -2469,7 +2687,7 @@
       Q.q = q; el.hidden = !q;
       // As a messenger's reply bar reads: the reply arrow, the photo's thumbnail (a photo answered), "Reply to <name>" in the
       // accent, the quoted line grey on one line, × to drop it.
-      put(el, q ? [icon('reply'), q.pic?.data ? h('img', { class: 'qthumb', src: photoSrc(q.pic), alt: '' }) : null,
+      put(el, q ? [icon('reply'), qthumb(q.pic, q.thumb),
         h('div', { class: 'quote' }, h('b', null, t('Reply to {name}', { name: q.who })), q.text), ibtn('x', t('Drop the reply'), () => { Q.set(null); onChange(); })] : null);
       if (q && !was) {
         S.reply = Q;
@@ -2486,13 +2704,49 @@
   /**
    * A reply's quote in its bubble: who wrote the message answered and its first line; a tap goes to it. Not found among this
    * chat's messages here (text null, or no target): who and "An earlier message, not on this device", nothing to tap.
+   * target: [attribute, value] of the message's bubble, or a function that goes to it (a home group's: older ones loaded first).
    */
-  function quoteIn(who, text, target, pic = null) {
+  function quoteIn(who, text, target, pic = null, thumb = null) {
     if (text === null || text === undefined || !target) return h('div', { class: 'quote', 'data-unresolved': '' }, h('b', null, who), t('An earlier message, not on this device'));
-    // A photo answered: its thumbnail beside who and the line (its caption's first, else Photo), as the reply bar showed it.
-    return h('button', { type: 'button', class: 'quote', ...(pic?.data && { 'data-quote-pic': '' }), onclick: (ev) => { ev.stopPropagation?.(); jumpTo(target); } },
-      pic?.data ? h('img', { class: 'qthumb', src: photoSrc(pic), alt: '', 'data-quote-thumb': '' }) : null, h('b', null, who), text);
+    // A photo answered: its thumbnail beside who and the line (its caption's first, else Photo), as the reply bar showed it; a
+    // picture file or a GIF whose bytes this chat holds: theirs.
+    const th = qthumb(pic, thumb, { 'data-quote-thumb': '' });
+    return h('button', { type: 'button', class: 'quote', ...(th && { 'data-quote-pic': '' }), onclick: (ev) => { ev.stopPropagation?.(); if (typeof target === 'function') target(); else jumpTo(target); } },
+      th, h('b', null, who), text);
   }
+  /**
+   * A quote's thumbnail: a photo's preview (p), else the bytes of a picture file, a GIF or a video that this chat holds (th:
+   * {key, gif}, its FV entry: the bubble's own, shown once read; a GIF's loop or a video as its first frame, still), else null.
+   */
+  function qthumb(p, th = null, attrs = {}) {
+    if (p?.data) return h('img', { class: 'qthumb', src: photoSrc(p), alt: '', ...attrs });
+    const e = th ? FV.m.get(th.key) : null;
+    if (!e || e.dead) return null;
+    const el = th.gif ? h('video', { class: 'qthumb', muted: true, playsinline: true, preload: 'metadata', disablepictureinpicture: true, 'aria-hidden': 'true', ...attrs }) : h('img', { class: 'qthumb', alt: '', ...attrs });
+    if (th.gif) el.muted = true;
+    const show = () => { if (e.url && !e.dead) el.setAttribute('src', e.url); };
+    show(); if (!e.url) e.p?.then(show, () => {});
+    return el;
+  }
+  /** The FV key of a file message's thumbnail for a quote (a picture file; a GIF or a video: its first frame, vid), else null: a
+   *  contact's by its n (a GIF of mine kept in Recent: gif:<sha256>), a home group's g:<mid>. */
+  const thumbOf = (m) => {
+    const f = m?.file;
+    if (!f || m.photo || m.voice || voiceFileName(f.name) || m.deleted || m.freed || f.direct) return null;
+    const gif = isGifName(f.name), vid = gif || Boolean(videoType(f.name));
+    if (!vid && !picture(f.name)) return null;
+    return { key: m.mid ? `g:${m.mid}` : gif && !FV.m.has(m.n) ? `gif:${f.sha256}` : m.n, gif: vid };
+  };
+  /** A recording's file in a home group (sent from the chat's microphone: voice-<when>.<audio>). */
+  const voiceFileName = (n) => /^voice-[^/]*\.(webm|ogg|oga|opus|m4a|aac|mp3)$/i.test(String(n ?? ''));
+  /** A home group's message in a quote: a file by what it is (its caption's first line, else GIF, Video, Voice message, Photo or
+   *  its name; the page's text for one without a caption is "File: <name>"), else its line (lineOf). */
+  const homeWord = (m) => {
+    const f = m?.file;
+    if (!f || m.poll) return lineOf(m);
+    const cap = !f.only && typeof m.text === 'string' && m.text.trim() ? m.text.split('\n')[0].slice(0, 120) : null;
+    return cap ?? (isGifName(f.name) || /\.gif$/i.test(f.name) ? t('GIF') : m.voice || voiceFileName(f.name) ? t('Voice message') : videoType(f.name) ? t('Video') : picture(f.name) ? t('Photo') : String(f.name));
+  };
   /** A message's caption (the text sent with its photo or file; a group's photo: its text), else null. */
   const captionOf = (x) => { const c = x?.photo?.caption ?? x?.file?.caption ?? (x?.photo && x?.mid && typeof x.text === 'string' && x.text !== 'Photo' ? x.text : null); return typeof c === 'string' && c.trim() ? c : null; };
   /** The caption under a picture or a file, in its bubble (above the time), or null. */
@@ -2500,7 +2754,7 @@
   /** A photo, a voice message or a file in a quote: what it is in a word (a file: its name; a video: Video), else null. */
   // A photo or a file sent with a caption (one message, UI-API.md "Captions") is quoted by its caption's first line; the
   // reply still names the picture or the file (its key), not the text.
-  const mediaWord = (x) => captionOf(x)?.split('\n')[0].slice(0, 120) || (x?.photo ? t('Photo') : x?.voice ? t('Voice message') : x?.file ? (videoType(x.file.name) ? t('Video') : String(x.file.name)) : null);
+  const mediaWord = (x) => captionOf(x)?.split('\n')[0].slice(0, 120) || (x?.photo ? t('Photo') : x?.voice ? t('Voice message') : x?.file ? (isGifName(x.file.name) ? t('GIF') : videoType(x.file.name) ? t('Video') : String(x.file.name)) : null);
   /** A reply's quoted line: the message answered in a word when it is a photo, a voice message or a file (GET /api/messages re.media). */
   const reWord = (re) => (re?.media ? mediaWord({ [re.media.kind]: { name: re.media.name, ...(re.media.caption && { caption: re.media.caption }) } }) ?? re.text : re?.text);
   /** The reply pending in this chat (its quote bar; target {to} or {group}), or null: what a photo or a file sent from it answers. */
@@ -2638,27 +2892,137 @@
   globalThis.document?.addEventListener?.('resume', anchorSoon);
   // A message's text with its https:// (and http://) addresses tappable (0.1.17: "the link still doesn't work": they were
   // plain text). Each opens outside the app: a tab's new window; the Android shell and the GTK app send a link elsewhere to
-  // the system's browser. The tap does not reach the bubble (its "who signed it"). Nothing else is markup: text stays text.
+  // the system's browser. The tap does not reach the bubble (its "who signed it"). Commands as below; other text stays text.
   const LINK_RE = /\bhttps?:\/\/[^\s<>"'`]+/g;
-  // mk: how a document in the reader makes its links (docLink: asked first); a message's as below.
-  function richText(tx, mk) {
-    const out = [];
-    let at = 0;
-    for (const m of String(tx).matchAll(LINK_RE)) {
+  // Commands in a message, shown as links are (the operator: "a tap on a command fills the box"): the host's chat commands
+  // (/status, /model, … any /word of 2 to 20 letters at a word's start: a host passes unknown ones on), a command line
+  // (sigelo-agent, sigelo, npx, npm, claude, pi, hermes, codex) at a line's start, after ": " or "(" or alone in `code`,
+  // and an MCP call `sigelo_<tool> {…}`. A tap puts it in the chat's box, never sends it; with no box, copies it (cmdFill).
+  // Not a command: and/or, a path (/usr/bin), 1/2, an address's path (a link's), a word in `code` that starts none of these.
+  // (Prose that starts with one of the words is not a command: "pi is 3.14", "npm was slow".)
+  const SH_WORDS = '(?:sigelo-agent|sigelo|npx|npm|claude|pi|hermes|codex) +(?!(?:is|was|are|were|and|or|the|a|an|to|has|had|have|will|can|could|does|did|should|would|it|in|on|of|for|with|as|at|by)\\b)[^\\s;,)]';
+  const SH_FIND = new RegExp(`(^ {0,3}(?:\\$ )?|: |\\()(${SH_WORDS})`, 'gm'), SH_HEAD = new RegExp(`^(?:\\$ )?${SH_WORDS}`);
+  const MCP_FIND = /([\s(:])(sigelo_[a-z][a-z0-9_]{0,40}) ?\{/g, MCP_HEAD = /^sigelo_[a-z][a-z0-9_]{0,40} ?\{/;
+  const SLASH_FIND = /([\s(])(\/[A-Za-z]{2,20})(?![\w/-]|\.\w)/g, SLASH_HEAD = /^\/[A-Za-z]{2,20}(?:$| +\S)/;
+  const CMD_MAX = 500;
+  // A system's top folder alone (cd /tmp, ls /etc) is a path, not a command.
+  const ROOT_DIRS = /^\/(?:tmp|usr|etc|var|opt|home|bin|sbin|dev|proc|sys|root|mnt|srv|lib|lib64|boot|run|media|data|Users|Applications|Library|Volumes|System|private)$/;
+  // From i (an MCP call's "{"): the index past its matching "}", quotes kept whole; -1 when it does not close.
+  const braceEnd = (s, i) => {
+    let d = 0, q = '';
+    for (let k = i; k < s.length && k - i < CMD_MAX; k++) {
+      const c = s[k];
+      if (q) { if (c === '\\') k++; else if (c === q) q = ''; continue; }
+      if (c === '"' || c === "'") q = c;
+      else if (c === '{') d++;
+      else if (c === '}' && --d === 0) return k + 1;
+      else if (c === '\n') return -1;
+    }
+    return -1;
+  };
+  // A command line from i after ": " or "(": up to ";", ", ", ". ", an unmatched ")", the line's end (quotes kept whole).
+  const shEnd = (s, i) => {
+    let d = 0, q = '', k = i;
+    for (; k < s.length && k - i < CMD_MAX; k++) {
+      const c = s[k], n = s[k + 1] ?? '';
+      if (q) { if (c === q) q = ''; continue; }
+      if (c === '"' || c === "'") q = c;
+      else if (c === '\n' || c === ';' || ((c === ',' || c === '.') && (n === '' || /\s/.test(n)))) break;
+      else if (c === '(') d++;
+      else if (c === ')' && d-- === 0) break;
+    }
+    return k;
+  };
+  const cmdTrim = (x) => x.replace(/[\s.,;:!?]+$/, '');
+  /** The commands in a text (prev: the character before it, '' at a line's start) → [{ from, to, cmd, mono }], in order. */
+  function cmdFind(tx, prev = '') {
+    const p = (prev === '' ? '\n' : prev) + tx, got = [];
+    const add = (from, raw, mono) => { const cmd = cmdTrim(raw); if (from >= 1 && cmd.length > 1 && cmd.length <= CMD_MAX) got.push({ from: from - 1, to: from - 1 + cmd.length, cmd, mono }); };
+    for (const m of p.matchAll(SH_FIND)) {
+      const from = m.index + m[1].length, line = m[1] !== ': ' && m[1] !== '(';
+      const to = line ? (p.indexOf('\n', from) + 1 || p.length + 1) - 1 : shEnd(p, from);
+      add(from, p.slice(from, to), true);
+    }
+    for (const m of p.matchAll(MCP_FIND)) {
+      const from = m.index + m[1].length, to = braceEnd(p, m.index + m[0].length - 1);
+      if (to > 0) add(from, p.slice(from, to), true);
+    }
+    for (const m of p.matchAll(SLASH_FIND)) if (!ROOT_DIRS.test(m[2])) add(m.index + m[1].length, m[2], false);
+    got.sort((a, b) => a.from - b.from || b.to - a.to);
+    return got.filter((c, i) => !got.slice(0, i).some((x) => x.from < c.to && c.from < x.to));
+  }
+  /** `code` that is a command as a whole → that command (a "$ " prompt left out), else null. */
+  function cmdWhole(x) {
+    const s = String(x).trim();
+    if (s.length > CMD_MAX || s.includes('\n')) return null;
+    if (SH_HEAD.test(s)) return s.replace(/^\$ /, '');
+    if (MCP_HEAD.test(s) && braceEnd(s, s.indexOf('{')) === s.length) return s;
+    return SLASH_HEAD.test(s) && !ROOT_DIRS.test(s.split(' ')[0]) ? s : null;
+  }
+  // A command: the link's look (its colour, the underline; monospace for a command line), a button to a screen reader
+  // ("Fill in: <command>"), in the Tab order as a link is, Enter or Space as a tap; its padding makes the tap 44 px tall
+  // without moving the line (ui.css .cmdfill). The tap is its own: not the bubble's.
+  function cmdEl(cmd, mono, inner = null) {
+    const fill = (ev) => { ev?.stopPropagation?.(); ev?.preventDefault?.(); void cmdFill(cmd); };
+    return h('span', { class: `cmdfill${mono ? ' mono' : ''}`, role: 'button', tabindex: '0', 'aria-label': t('Fill in: {cmd}', { cmd }), 'data-cmd': cmd, onclick: fill,
+      onkeydown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') fill(ev); } }, inner ?? cmd);
+  }
+  /**
+   * A command tapped: into this chat's box at the caret (a selection replaced; an empty box replaced), a space kept on
+   * each side; the box focused without scrolling the chat; "Filled in" for a screen reader. The box holding exactly it
+   * already: left as it is. A chat with no box to write in (a closed topic, blocked, a group I cannot post in; any other
+   * screen): copied instead ("Copied").
+   */
+  function cmdFill(cmd) {
+    const C = S.view === 'chat' || S.view === 'group' ? CMP.cur?.C : null;
+    let open = Boolean(C?.text) && C.text.isConnected !== false;
+    for (let n = C?.el; open && n; n = n.parentNode) if (n.hidden) open = false;
+    if (!open) return copy(cmd);
+    const ta = C.text, v = String(ta.value ?? '');
+    if (v.trim() !== cmd) {
+      let at = cmd.length;
+      if (!v.trim()) ta.value = cmd;
+      else {
+        const num = (x, d) => (Number.isInteger(x) ? Math.max(0, Math.min(x, v.length)) : d);
+        const a = num(ta.selectionStart, v.length), b = Math.max(a, num(ta.selectionEnd, a)), pre = v.slice(0, a), post = v.slice(b);
+        const head = pre + (pre && !/\s$/.test(pre) ? ' ' : '') + cmd;
+        ta.value = head + (post && !/^\s/.test(post) ? ' ' : '') + post;
+        at = head.length;
+      }
+      try { ta.setSelectionRange?.(at, at); } catch {}
+      C.fit?.();
+    }
+    ta.focus?.({ preventScroll: true });
+    announce(t('Filled in'));
+    return undefined;
+  }
+  // mk: how a document in the reader makes its links (docLink: asked first; no commands there); a message's as below.
+  // prev: the character before tx in its line ('' at a line's start), for the commands (cmdFind).
+  function richText(tx, mk, prev = '') {
+    const s = String(tx), out = [], links = [];
+    for (const m of s.matchAll(LINK_RE)) {
       let u = m[0];
       const tail = /[.,;:!?)\]}'"»]+$/.exec(u)?.[0] ?? '';
       if (tail) u = u.slice(0, -tail.length);
       let ok = false;
       try { ok = ['https:', 'http:'].includes(new URL(u).protocol); } catch {}
-      if (!ok) continue;
-      if (m.index > at) out.push(String(tx).slice(at, m.index));
+      if (ok) links.push({ from: m.index, to: m.index + u.length, u });
+    }
+    // A command line that holds an address is the command (one tap target, never a link inside a button).
+    const cmds = mk ? [] : cmdFind(s, prev);
+    const parts = [...cmds, ...links.filter((l) => !cmds.some((c) => l.from < c.to && c.from < l.to))].sort((a, b) => a.from - b.from);
+    let at = 0;
+    for (const x of parts) {
+      if (x.from > at) out.push(s.slice(at, x.from));
+      at = x.to;
+      if (x.cmd !== undefined) { out.push(cmdEl(x.cmd, x.mono)); continue; }
+      const u = x.u;
+      if (mk) { out.push(mk(u, u)); continue; }
       // A group's link (https://sigelo.ai/join#GRP-… or #name@relay, or sigelo.io's) opens the join screen here, not the browser.
       const grp = GRP_LINK.test(u);
-      if (mk) { out.push(mk(u, u)); at = m.index + u.length; continue; }
       out.push(h('a', { class: 'link', href: u, target: '_blank', rel: 'noopener noreferrer', onclick: (ev) => { ev.stopPropagation?.(); if (grp) { ev.preventDefault?.(); void go('group-join', { code: u }); } } }, u));
-      at = m.index + u.length;
     }
-    if (at < String(tx).length) out.push(String(tx).slice(at));
+    if (at < s.length) out.push(s.slice(at));
     return out;
   }
   // A message's text as it shows (0.1.19: "some markdown feature so I could copy code"): a small Markdown subset, built
@@ -2709,14 +3073,16 @@
     let at = 0;
     for (const m of s.matchAll(INLINE_MD)) {
       const from = m.index + (m[1]?.length ?? m[5]?.length ?? 0);
-      if (from > at) out.push(...richText(s.slice(at, from), mk));
-      out.push(m[2] !== undefined ? h('code', { class: 'icode' }, m[3]) : m[4] !== undefined ? h('b', null, richText(m[4], mk)) : m[6] !== undefined ? h('i', null, richText(m[6], mk))
+      if (from > at) out.push(...richText(s.slice(at, from), mk, s[at - 1] ?? ''));
+      out.push(m[2] !== undefined ? codeSpan(m[3], mk) : m[4] !== undefined ? h('b', null, richText(m[4], mk)) : m[6] !== undefined ? h('i', null, richText(m[6], mk))
         : mk ? docHref(m[7], m[8], mk) : richText(`${m[7]} (${m[8]})`));
       at = m.index + m[0].length;
     }
-    if (at < s.length) out.push(...richText(s.slice(at), mk));
+    if (at < s.length) out.push(...richText(s.slice(at), mk, s[at - 1] ?? ''));
     return out.flat();
   }
+  // `code`: as typed; a command as a whole (cmdWhole) also its button around it (not in the reader's documents).
+  const codeSpan = (x, mk) => { const c = h('code', { class: 'icode' }, x), cmd = mk ? null : cmdWhole(x); return cmd ? cmdEl(cmd, false, c) : c; };
   // A wide block says it scrolls sideways (the operator 2026-12-13 took one for cut off): a fade on the edge with more,
   // the right while there is more to the right, the left once scrolled. Before layout, a guess from its longest line
   // (a phone's bubble holds about 40 columns); once laid out, measured (one shared ResizeObserver) and kept by its scroll.
@@ -2810,6 +3176,16 @@
   // An inline query's answer: the page waits 30 s (POST /api/inline); this a little longer, so a remote control's own limit says it too.
   const INLINE_WAIT_MS = 32_000;
   const draftKey = (id) => `draft:${S.snap?.me?.did ?? S.me?.original ?? 'here'}:${id}`;
+  /** This device's keys under a prefix, gone: a chat's drafts (General's and each topic's) when it is cleared, deleted or its
+   *  contact forgotten; a removed profile's drafts and pending read marks. */
+  const prefsDrop = (prefix) => {
+    try {
+      const ls = globalThis.localStorage, all = [];
+      for (let i = 0; i < (ls?.length ?? 0); i++) { const k = ls.key(i); if (typeof k === 'string' && k.startsWith(`sigelo-ui:${prefix}`)) all.push(k); }
+      for (const k of all) ls.removeItem(k);
+    } catch {}
+  };
+  const dropDrafts = (did) => { prefs.set(draftKey(`c:${did}`), null); prefsDrop(`${draftKey(`c:${did}`)}#`); };
   // A chat deleted (Chat settings → Delete this chat): its messages cleared on this device (POST /api/history/clear), the
   // contact kept, the other side not told; the chat is left out of Chats until a message comes or goes, or the chat is
   // opened again (a new empty one). This device's mark, per identity: the last message's time when it was deleted.
@@ -2908,8 +3284,8 @@
   async function bytesSend(target, f, caption = null, who = '') {
     let sent = false;
     await act(async () => {
-      if (target.group && isHomeG(groupBy(target.group))) {
-        if (f.bytes.length > HOME_FILE_MAX) throw { message: t('Up to 8 MiB in a group. {name} is {size}.', { name: f.name, size: kb(f.bytes.length) }) };
+      // Past 8 MiB: the recording's way below (the route sends it to each member paired with, one message in the group).
+      if (target.group && isHomeG(groupBy(target.group)) && f.bytes.length <= HOME_FILE_MAX) {
         const upload = randHex(8);
         let r;
         for (let off = 0; off < f.bytes.length; off += UP_CHUNK) r = await backend.call('POST', '/api/groups/file', { group: target.group, upload, name: f.name, type: f.type, size: f.bytes.length, offset: off, data: b64(f.bytes.subarray(off, off + UP_CHUNK)), ...(off === 0 && caption && { text: caption }) });
@@ -3359,29 +3735,28 @@
     });
     return { el, draw: () => { if (I.off !== null && I.off !== C.text.value) I.off = null; draw(); } };
   }
-  /** A GIF's loop in a bubble: silent, looping, a GIF badge; a tap pauses or plays it; reduced motion: still until tapped. */
-  function gifLoop(e, name) {
+  /** A GIF's loop in a bubble: silent, looping, a GIF badge; reduced motion: still. A tap opens it in the media viewer (open),
+   *  else (none given) pauses or plays it. n: its message's number (the viewer gives the focus back to it). */
+  function gifLoop(e, name, open = null, n = null) {
     const v = h('video', { class: 'gifv', muted: true, loop: true, playsinline: true, autoplay: !stillMotion(), preload: 'auto', disablepictureinpicture: true, 'aria-hidden': 'true' });
     v.muted = true;
-    const box = h('button', { type: 'button', class: 'gifbox', 'aria-label': t('GIF: {name}. Tap to pause or play.', { name: String(name).replace(/\.gif\.(mp4|webm)$/i, '') }), 'data-gif-loop': '',
-      onclick: () => { if (v.paused) v.play?.()?.catch?.(() => {}); else v.pause?.(); } }, v, h('span', { class: 'gifbadge', 'aria-hidden': 'true' }, 'GIF'));
+    const title = String(name).replace(/\.gif\.(mp4|webm)$/i, '');
+    const box = h('button', { type: 'button', class: 'gifbox', 'aria-label': open ? t('Open GIF: {name}', { name: title }) : t('GIF: {name}. Tap to pause or play.', { name: title }), 'data-gif-loop': '',
+      ...(Number.isSafeInteger(n) && { 'data-mv-n': String(n) }), onclick: open ?? (() => { if (v.paused) v.play?.()?.catch?.(() => {}); else v.pause?.(); }) }, v, h('span', { class: 'gifbadge', 'aria-hidden': 'true' }, 'GIF'));
     const show = () => { if (e.url && !e.dead) v.setAttribute('src', e.url); };
     show(); if (!e.url) e.p.then(show, () => {});
     return box;
   }
   /** A GIF in a chat: its bytes here (received, or this chat's copy of mine), else mine kept in Recent; null otherwise (the file bubble then). */
   function gifBubble(m, L, did, name, quote, pick) {
-    const f = m.file, out = m.dir === 'out', { r, here } = fileAct(m, L, did);
-    const mineKept = out && m.kept === true && Number.isSafeInteger(m.n) && !remoteHere();
-    const fromN = (here || mineKept) && f.size <= HOME_FILE_MAX;
-    const kept = out && !fromN ? [...(GIF.lists?.recent ?? []), ...(GIF.lists?.favourites ?? [])].find((x) => x.sha256 === f.sha256) : null;
-    if (!fromN && !kept) return null;
-    const read = fromN ? () => fileRead(`n=${m.n}`).then((x) => ({ name: x.name, blob: new Blob([x.blob], { type: gifType(x.name) }) }))
-      : () => backend.call('GET', `/api/gifs/file?sha256=${f.sha256}`).then((x) => ({ name: x.name, blob: new Blob([unb64(x.data)], { type: x.type }) }));
-    const e = fileHere(fromN ? m.n : `gif:${f.sha256}`, read);
-    const el = h('div', { class: `msg ${m.dir} file gifm`, 'data-file': f.sha256, 'data-gif': '', 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null, gifLoop(e, f.name), capEl(m),
+    const f = m.file, out = m.dir === 'out', { r } = fileAct(m, L, did), g = gifRead(m, L, did);
+    if (!g) return null;
+    const e = fileHere(g.key, g.read);
+    const view = () => mediaOpen(m, () => mvItem(m, { L, did, name, pickOf: pick ? () => pick : null }));
+    const el = h('div', { class: `msg ${m.dir} file gifm`, 'data-file': f.sha256, 'data-gif': '', 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null, gifLoop(e, f.name, view, m.n), capEl(m),
       out ? failWhy(r) : null, h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
-    return msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => e.p }));
+    const held = msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => e.p }));
+    return pick ? replyable(held, pick) : held;
   }
   // Six lines of 24 px and the box's padding (10 px above and below): the composer's tallest; past it the box scrolls.
   const BOX_LINE = 24, BOX_MAX = 6 * BOX_LINE + 20;
@@ -3577,7 +3952,7 @@
     const alerts = h('div'), thread = h('div', { class: 'thread' }), pinsEl = h('div', { 'data-chat-pins': key });
     const mine = () => kindOf(contactBy(did) ?? {}) === 'agent' && workerOf(did);
     const T = seenTrack(key, false);
-    S.leave = () => { fileSweep(true); T.stop(); stripLeave(C); };   // the received pictures' thumbnails let go with the chat; its reading stops; its field no longer a pick's
+    S.leave = () => { fileSweep(true); T.stop(); stripLeave(C); MV.chat = null; };   // the received pictures' thumbnails let go with the chat; its reading stops; its field no longer a pick's
     const lead = h('span'), M = plusMenu(), RQ = quoteBar(), K = cmdList();
     if (replyBack('chat', key)) RQ.set(replyBack('chat', key));   // back from the compose screen by Cancel: the reply still pending
     const C = composer(t('Message'), (tx, clear) => act(() => backend.call('POST', '/api/send', { to: did, text: tx, ...(RQ.get() && { re: RQ.get().n }), ...inTopic }), () => { clear(); RQ.set(null); S.msgsSeq = -1; K.show(null); }), lead, [RQ.el, M.tray, K.el], `c:${key}`, { target: tgt, chat: () => contactBy(did)?.name });
@@ -3585,7 +3960,7 @@
     CMP.cur = { target: tgt, C };
     // My agent's commands (UX review 4): "/" typed first lists them above the box, filtered as typed, gone with the "/";
     // "+" → Commands lists all. No "/" button: the empty box says it ("Message · / for commands", one line).
-    const allCmds = () => K.all(t('Commands {v} takes', { v: contactBy(did)?.name ?? 'it' }));
+    const allCmds = () => K.all(contactBy(did)?.name ? t('Commands {v} takes', { v: contactBy(did).name }) : t('Commands it takes'));
     const J = jumpLatest();
     C.el.append(J.el);
     T.jump = J;
@@ -3671,15 +4046,16 @@
           const answer = (route, word) => act(() => backend.call('POST', route, { keeper: r.keeper, nonce: r.nonce }), (x) => { asked.set(key, word); S.keeperAt = 0; void x; toast(t('Done. {name} was told.', { name: c.name })); });
           al.push(h('div', { class: 'card ask', 'data-request': key }, h('p', null, h('b', null, t('{name} wants to pay {amount} XMR', { name: c.name, amount: xmr(r.amount) })), r.purpose ? t(' for {purpose}.', { purpose: r.purpose }) : '.',
             cap !== null && cap !== '0' ? t(' That\'s above the {amount} XMR it may spend without asking.', { amount: xmr(cap) }) : ''),
-          h('div', { class: 'btns' }, btn(t('Allow once'), () => answer('/api/keeper/approve', 'allowed'), { kind: 'pri' }), btn(t('Decline'), () => answer('/api/keeper/refuse', 'declined'))),
+          h('div', { class: 'btns' }, btn(t('Allow once'), () => answer('/api/keeper/approve', t.k('Done (allowed). {name} was told.')), { kind: 'pri' }), btn(t('Decline'), () => answer('/api/keeper/refuse', t.k('Done (declined). {name} was told.')))),
           tbtn(t('Who it pays, and why'), () => go('approve', { keeper: r.keeper, nonce: r.nonce }))));
         }
-        for (const [key, word] of asked) if (!requestsOf(w.worker).some((r) => `${r.keeper} ${r.nonce}` === key)) asked.delete(key); else al.push(h('div', { class: 'card soft' }, h('p', null, t('Done ({word}). {name} was told.', { word, name: c.name }))));
+        for (const [key, word] of asked) if (!requestsOf(w.worker).some((r) => `${r.keeper} ${r.nonce}` === key)) asked.delete(key); else al.push(h('div', { class: 'card soft' }, h('p', null, t(word, { name: c.name }))));
       }
       if (c.status === 'pair_again') al.push(h('div', { class: 'card warn' }, h('p', null, c.re_pair === 'own_recovery' ? t('You recovered your identity: pair again.') : t('They recovered their identity: pair again.')), h('div', { class: 'btns' }, btn(t('Pair again'), () => go('my-code'), { kind: 'pri' }))));
       else if (c.status === 'waiting') al.push(h('div', { class: 'card' }, h('p', null, t('Waiting for their side: messages go once their keys come.'))));
       if (c.not_collected) al.push(h('div', { class: 'card' }, h('p', null, t('Not collected yet: their side has not been online since.')), h('div', { class: 'btns' }, btn(t('Retry now'), () => act(() => backend.call('POST', '/api/sync'))))));
       if (!c.words_checked && c.words && !c.local) al.push(h('div', { class: 'card warn' }, h('p', null, t('Compare four words with them to know it\'s really them.')), h('div', { class: 'btns' }, btn(t('Compare four words'), () => go('compare', did), { kind: 'pri' }))));
+      if (c.name_shared) al.push(h('div', { class: 'card warn', 'data-name-shared': did }, h('p', null, t('Two contacts share this name: compare four words, or rename one.'))));
       if (tp && tp.by === 'me' && olderApp(c)) al.push(h('div', { class: 'card' }, olderLine(c)));
       if (shut) al.push(h('div', { class: 'card', 'data-topic-closed': tp.id }, h('p', null, t('This topic is closed: read-only for both of you.')), h('div', { class: 'btns' }, btn(t('Reopen'), () => topicDo(did, tid, 'reopen'), { kind: 'pri' }))));
       put(alerts, ...al.filter(Boolean));
@@ -3779,12 +4155,14 @@
             : said !== null ? h('p', { class: 'help', 'data-state': '' }, t('Held back')) : null) : null,
           h('span', { class: 'meta' }, hhmm(m.at)));
       };
-      const pick = (m) => () => { RQ.set({ n: m.n, who: m.dir === 'out' ? t('You') : c.name, text: mediaWord(m) ?? String(m.text).split('\n')[0].slice(0, 120), ...(m.photo?.data && { pic: m.photo }) }); C.text.focus?.(); };
+      const pick = (m) => () => { RQ.set({ n: m.n, who: m.dir === 'out' ? t('You') : c.name, text: mediaWord(m) ?? String(m.text).split('\n')[0].slice(0, 120), ...(m.photo?.data && { pic: m.photo }), thumb: thumbOf(m) }); C.text.focus?.(); };
       // A reply's quote in its bubble; a photo, a voice message or a file sent as a reply carries its own (replyCarriers).
-      const quoteOf = (re) => (re ? quoteIn(re.dir === 'out' ? t('You') : c.name, reWord(re), re.n === null ? null : ['data-n', String(re.n)], re.n === null ? null : r.messages.find((x) => x.n === re.n)?.photo ?? null) : null);
+      const quoteOf = (re) => { if (!re) return null; const q = re.n === null ? null : r.messages.find((x) => x.n === re.n);
+        return quoteIn(re.dir === 'out' ? t('You') : c.name, reWord(re), re.n === null ? null : ['data-n', String(re.n)], q?.photo ?? null, thumbOf(q)); };
       const CR = replyCarriers(r.messages);
-      // Held, a photo, a voice message or a file: Reply first, then what each offers.
-      const media = (m, el, x = null) => msgHold(el, m, c.name, pick(m), x);
+      // Held, a photo, a voice message or a file: Reply first, then what each offers; swiped left: a reply, as a text's (it had
+      // none: the operator's "reply to files or pictures still doesn't work").
+      const media = (m, el, x = null) => replyable(msgHold(el, m, c.name, pick(m), x), pick(m));
       // A call's line ("Call · 4:12", "Missed call", "Declined"): local, never sent; no audio kept.
       // Its words drawn from its state in the page's language (the stored English text is the fallback, for a state this page does not know).
       const callSays = (m) => { const k = m.call.state, s = m.call.secs ?? 0;
@@ -3797,6 +4175,8 @@
       FV.gen += 1;
       // Photos and videos sent together: one album each (albumRuns), drawn at its first, the rest in it.
       const AL = albumRuns(r.messages, (m) => CR.lines.has(m.n));
+      // The media viewer's chat: its pictures, GIFs and videos in order, what their bubbles know (mediaOpen).
+      MV.chat = { did, name: c.name, L: recs, pickOf: pick, ms: mvList(r.messages, (m) => CR.lines.has(m.n)) };
       put(thread, r.messages.length ? threadOf(r.messages, (m) => CR.lines.has(m.n) ? null : AL.has(m.n) ? (AL.get(m.n) ? albumBubble(AL.get(m.n), recs, did, c.name, quoteOf(CR.on.get(m.n)), pick) : null) : m.topic_card ? topicCard(m, c) : isProg(m) ? (runs.get(m.n).first === m.n ? progressFold(runs.get(m.n), folds) : null) : m.call ? callLine(m) : m.both ? bothLine(m, c) : m.again ? againCard(m, c) : m.freed ? media(m, freedBubble(m, did, c.name)) : m.deal ? dealCard(m, c, DV, r.messages) : m.task && c.tier === 'own' ? taskBubble(m) : (m.approval || m.question) && c.tier === 'own' ? promptBubble(m) : m.pay ? payBubble(m) : m.statement ? stBubble(m) : m.photo ? media(m, photoBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.voice ? media(m, voiceBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.file ? fileBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)), pick(m)) : replyable(holdOf(h('div', { class: `msg ${m.dir}`, 'data-n': String(m.n), ...(m.dir === 'in' && tapOf(m)) },
         quoteOf(m.re),
         m.fwd ? fwdTag() : null,
@@ -4068,7 +4448,7 @@
         try { await backend.call('POST', '/api/transfers/direct', { contact: did, route: v === '' ? null : v }); await closeSheet(); await loadAuto(); } catch (e) { put(say, inlineError(e)); }
       };
       sheet({ title: t('How files go with {name}', { name: c.name }), lead: t('Photos and files you send them, and theirs to you.'), body: [radios(t('How files go with them'),
-        [['', t('Default ({v})', { v: t(ROUTE_WORD[auto.routeDef]).toLowerCase() }), t('As Settings, Privacy says')], ...routeChoices(auto.tor || auto.route === 'tor')], auto.route ?? '', pick), say] });
+        [['', t(ROUTE_DEFAULT_SAY[auto.routeDef]), t('As Settings, Privacy says')], ...routeChoices(auto.tor || auto.route === 'tor')], auto.route ?? '', pick), say] });
     };
     if (S.snap?.transfers) void loadAuto();
     let sto = null;
@@ -4093,17 +4473,17 @@
       // Forget: for good (POST /api/forget); Block, above, is the one undone any time.
       const forget = async () => {
         const f = await askFiles({ title: t('Forget {name}?', { name: c.name }), text: t('This is permanent: they can never pair with you again, and their agents are removed too.'), yes: t('Forget {name}', { name: c.name }), no: t('Keep {name}', { name: c.name }) }, `contact=${encodeURIComponent(did)}&forget=1`);
-        if (f) void act(() => backend.call('POST', '/api/forget', { contact: did, ...f }), () => home());
+        if (f) void act(() => backend.call('POST', '/api/forget', { contact: did, ...f }), () => { dropDrafts(did); home(); });
       };
       const clear = async () => {
         const f = await askFiles({ title: t(`Clear this chat?`), text: t('Every message with {name} kept on this {v} is deleted. {name2} stays a contact.', { name: c.name, v: deviceWord(), name2: c.name }), yes: t('Clear this chat'), no: t('Keep the messages') }, `contact=${encodeURIComponent(did)}`);
-        if (f) void act(() => backend.call('POST', '/api/history/clear', { contact: did, ...f }), () => toast(f.files === false ? t('Chat cleared. Its files stay under Files.') : t('Chat cleared.')));
+        if (f) void act(() => backend.call('POST', '/api/history/clear', { contact: did, ...f }), () => { dropDrafts(did); toast(f.files === false ? t('Chat cleared. Its files stay under Files.') : t('Chat cleared.')); });
       };
       const del = async () => {
         const f = await askFiles({ title: t('Delete this chat on this {v}?', { v: deviceWord() }), text: t('Your contact keeps theirs. You can start a new one any time.'), yes: t('Delete this chat'), no: t('Keep it') }, `contact=${encodeURIComponent(did)}`);
         if (f) {
           void act(() => backend.call('POST', '/api/history/clear', { contact: did, ...f }), () => {
-            prefs.set(deletedKey(did), String(c.last?.at ?? 0)); prefs.set(draftKey(`c:${did}`), null);
+            prefs.set(deletedKey(did), String(c.last?.at ?? 0)); dropDrafts(did);
             toast(f.files === false ? t('Chat deleted. Its files stay under Files.') : t('Chat deleted.')); home();
           });
         }
@@ -4118,7 +4498,7 @@
           c.kind === 'desk' ? 'desk' : kindOf(c), (v) => act(() => backend.call('POST', '/api/kind', { contact: did, kind: v }))),
         h('p', { class: 'pad help', 'data-kind-from': c.kind_set ? 'you' : 'page' }, c.kind_set ? t('You set this.') : kindOf(c) === 'agent' ? t('Known from its pairing.') : t('Nothing says otherwise.')),
         autoBox(c),
-        auto ? list(row({ compact: true, title: t('How files go'), sub: auto.route ? t(ROUTE_WORD[auto.route]) : t('Default ({v})', { v: t(ROUTE_WORD[auto.routeDef]).toLowerCase() }), chev: true, attrs: { 'data-route-row': did }, onclick: () => routeSheet(c) })) : null,
+        auto ? list(row({ compact: true, title: t('How files go'), sub: auto.route ? t(ROUTE_WORD[auto.route]) : t(ROUTE_DEFAULT_SAY[auto.routeDef]), chev: true, attrs: { 'data-route-row': did }, onclick: () => routeSheet(c) })) : null,
         h('div', { class: 'list' },
           // A person's presence goes with the calls switch above (one switch); an agent's is its own.
           callSwitch(c) ? null : toggle(t('Sees when I\'m online'), c.presence === 'own' ? t('Your own agent always sees it.') : null, c.presence !== 'deny', (allow) => act(() => backend.call('POST', '/api/presence', { contact: did, allow })), { disabled: c.presence === 'own' }),
@@ -4129,6 +4509,7 @@
       put(body, noteCard(),
         h('div', { class: 'pad ident' }, picButton(kindOf(c), c.name, did, t('Picture for {name}', { name: c.name })), h('h3', null, c.name), c.words ? fpWords(c.words, c.words_n) : null,
           c.words_checked ? h('p', { class: 'ok' }, t('✓ Words compared')) : c.words && !c.local ? btn(t('Compare four words'), () => go('compare', did), { auto: true }) : null,
+          c.name_shared ? h('p', { class: 'warn', 'data-name-shared': did }, t('Two contacts share this name: compare four words, or rename one.')) : null,
           viaLine(c)),
         list(row({ compact: true, start: icon('chat'), title: t('Message'), onclick: () => back() }),
           // Their profile (design/profile.md §5: a contact's header → Profile), the story ring's words when there is a new one.
@@ -4184,13 +4565,13 @@
   const tilde = (p, home) => (home && p === home ? '~' : home && (p.startsWith(`${home}/`) || p.startsWith(`${home}\\`)) ? `~${p.slice(home.length)}` : p);
   /** A child folder's path on its computer (its separator kept). */
   const childOf = (p, n) => { const sl = p.includes('\\') && !p.includes('/') ? '\\' : '/'; return `${p.replace(/[\\/]+$/, '')}${sl}${n}`; };
-  /** How long ago a session started: "2 h 14 min ago". */
-  const sinceStart = (tx) => { const m = Math.max(0, Math.floor((relayNow() - tx) / 60)); return m < 1 ? t('under a minute ago') : m < 60 ? t('{m} min ago', { m }) : m < 1440 ? t('{floor} h {v} min ago', { floor: Math.floor(m / 60), v: m % 60 }) : t('{floor} d ago', { floor: Math.floor(m / 1440) }); };
+  /** How long a session has run, for "ready since …" and "started … ago": "2 h 14 min" (a duration, never an English "ago" cut off). */
+  const sinceStart = (tx) => { const m = Math.max(0, Math.floor((relayNow() - tx) / 60)); return m < 1 ? t('under a minute') : m < 60 ? t('{m} min', { m }) : m < 1440 ? t('{floor} h {v} min', { floor: Math.floor(m / 60), v: m % 60 }) : t('{floor} d', { floor: Math.floor(m / 1440) }); };
   /** An ACP agent's state (its host's caps `agent`): [the chat header's word, its page's line, a warning]; null: none said. */
   const agentState = (c) => {
     const a = c?.host?.agent, who = a ? [a.name, a.version].filter(Boolean).join(' ') : '';
     if (!a) return null;
-    if (a.state === 'ready') return ['ready', t('{v}ready since {replace}', { v: who ? `${who} · ` : '', replace: sinceStart(a.since).replace(/ ago$/, '') }), false];
+    if (a.state === 'ready') return ['ready', t('{who}ready since {since}', { who: who ? `${who} · ` : '', since: sinceStart(a.since) }), false];
     if (a.state === 'starting') return ['starting', t('{v}starting…', { v: who ? `${who} · ` : '' }), false];
     return [t('agent not starting'), t('Not starting: {v}', { v: a.why ?? t('no reason given') }), true];
   };
@@ -4418,7 +4799,7 @@
         row({ start: icon('folder'), title: t('Work folder'), sub: h('span', { class: 'mono' }, tilde(s.folder, s.home)), chev: true, onclick: off ? undefined : () => folderSheet(c.did), attrs: { 'data-row': 'folder' } }),
         h('div', { class: 'rowblock', 'data-login': l.state }, row({ start: icon('key'), title: t('Login'), sub: lt, subCls: lc }),
           verb ? h('div', { class: 'rowbtn' }, btn(verb, () => loginSheet(c.did, l.state === 'signed_in'), { kind, disabled: off })) : null),
-        row({ start: icon('reset'), title: t('New session'), cls: 'danger', sub: s.waits ? t('Waits until it is idle{v}', { v: s.waits === 'folder' ? t(', then starts in the new folder') : '' }) : s.started ? `${t('This one started {sinceStart}', { sinceStart: sinceStart(s.started) })}${s.resumed ? t(' · resumed') : ''}` : t('Not started yet'),
+        row({ start: icon('reset'), title: t('New session'), cls: 'danger', sub: s.waits ? t('Waits until it is idle{v}', { v: s.waits === 'folder' ? t(', then starts in the new folder') : '' }) : s.started ? `${t('This one started {since} ago', { since: sinceStart(s.started) })}${s.resumed ? t(' · resumed') : ''}` : t('Not started yet'),
           chev: true, onclick: off ? undefined : () => newSessionSheet(c.did), attrs: { 'data-row': 'new' } })),
         ev?.event === 'refused' ? h('p', { class: 'pad warn', 'data-session-note': '' }, t('Not changed: {v}.', { v: ev.detail ?? ev.reason ?? t('it said no') })) : null,
         olderHost(hs)];
@@ -4478,7 +4859,7 @@
       }
       const L = await backend.call('GET', '/api/links').catch((e) => { S.note = e; return null; });
       if (!L) { put(say, noteCard()); return; }
-      const until = (tx) => (tx ? `until ${when(tx)}` : t('no end'));
+      const until = (tx) => (tx ? t('until {when}', { when: when(tx) }) : t('no end'));
       const step = (l) => (l.status !== 'pending' ? l.status : l.step === 'ask' ? t('waiting for {a_name}', { a_name: l.a_name }) : t('waiting for {b_name}', { b_name: l.b_name }));
       put(made, list(L.made.map((l) => row({ title: t('{a_name} and {b_name}', { a_name: l.a_name, b_name: l.b_name }), sub: `${l.purpose} · ${step(l)} · ${until(l.expires)}`,
         end: l.status === 'pending' || l.status === 'linked' ? tbtn(t('Undo'), async () => { if (await ask({ title: t('Undo {a_name} and {b_name}?', { a_name: l.a_name, b_name: l.b_name }), text: t('Both forget each other.'), yes: t('Undo the introduction') })) void act(() => backend.call('POST', '/api/unlink', { id: l.id })); }) : null })))
@@ -4499,6 +4880,9 @@
   // for the callers.
   const ROUTE_DEFAULT = 'relay';
   const ROUTE_WORD = { direct: t.k('Direct'), relay: t.k('Through the relay'), tor: t.k('Tor') };
+  // The same in a sentence: whole strings, so a language writes its own case for the route word
+  const ROUTE_DEFAULT_SAY = { direct: t.k('Default (direct)'), relay: t.k('Default (through the relay)'), tor: t.k('Default (Tor)') };
+  const ROUTE_FILES_SAY = { direct: t.k('Files: direct'), relay: t.k('Files: through the relay'), tor: t.k('Files: Tor') };
   /** The route's choices, the safe default first; Tor only where a tor daemon answers (or it is the one chosen). */
   const routeChoices = (tor) => [['relay', t(ROUTE_WORD.relay), t('They see the relay\'s address, not yours. Works on every network.')],
     ['direct', t(ROUTE_WORD.direct), t('Fastest. They see this device\'s network addresses.')],
@@ -5029,7 +5413,8 @@
         const x = await sendItem(a, it, first);
         it.state = 'sent'; n++; (a.sentKinds ??= []).push(it.kind);
         S.msgsSeq = -1; S.groups = null;
-        if (x?.unpaired?.length) toast(t.n(x.unpaired.length, 'Sent to {length}; {names} gets the preview only (not paired with you)', 'Sent to {length}; {names} get the preview only (not paired with you)', { length: x.sent.length, names: x.unpaired.map((m) => m.name).join(', ') }));
+        if (x?.direct) toast(directSaid(x));
+        else if (x?.unpaired?.length) toast(t.n(x.unpaired.length, 'Sent to {length}; {names} gets the preview only (not paired with you)', 'Sent to {length}; {names} get the preview only (not paired with you)', { length: x.sent.length, names: x.unpaired.map((m) => m.name).join(', ') }));
         // The picked doc, replaced by its cleaned copy: let go now (a photo taken deleted from the app's cache).
         if (it.clean?.d) composeDrop([{ doc: it.d.doc }]);
         // The reply it answers: a reply naming the file, right after it (replyCarriers); once, with the first.
@@ -5210,22 +5595,20 @@
     }
     return u;
   }
-  /** The preview large, in a sheet: what a tap shows while the full size is not here (or for one I sent). */
-  function viewPhoto(p, line, m = null) {
-    sheet({ title: p.name, body: [h('div', { class: 'pad stack photo-view' }, h('img', { class: 'photo', src: photoSrc(p), alt: t('Photo'), width: String(p.w), height: String(p.h) }), h('p', { class: 'help' }, line),
-      m && savable(m) ? h('div', { class: 'btns' }, btn(t('Save to gallery'), () => closeSheet().then(() => saveCopy(m, true)), { ic: 'image' })) : null)] });
-  }
-  // open: the full file (landed, and this app can open files), else the preview large (m: its message, for Save to gallery).
-  function photoImg(p, open, line = t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), m = null) {
+  // A photo's preview as a button: a tap opens it full screen in the media viewer, at its place in this chat (m), else alone
+  // (a group's, a list's): open its Open (the full file), line its state, m its Save to gallery, who and at its sender and time.
+  function photoImg(p, open, line = t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), m = null, who = null) {
     const img = h('img', { class: 'photo', src: photoSrc(p), alt: t('Photo'), width: String(p.w), height: String(p.h) });
-    return h('button', { type: 'button', class: 'ph', 'aria-label': open ? t('Open the full photo') : t('Show the photo larger'), onclick: open ?? (() => viewPhoto(p, line, m)) }, img);
+    const solo = () => ({ kind: 'photo', p, key: `p:${p.sha256}`, read: null, open, note: line, name: p.name, size: p.size, who, at: who ? m?.at ?? null : null, mine: m?.dir === 'out' || m?.mine === true,
+      save: m && savable(m) ? () => saveCopy(m, true) : null, saveLabel: t('Save to gallery') });
+    return h('button', { type: 'button', class: 'ph', 'aria-label': t('View the photo'), ...(m && Number.isSafeInteger(m.n) && { 'data-mv-n': String(m.n) }), onclick: () => mediaOpen(m, solo) }, img);
   }
   /** A photo in a chat (sigelo-photo/0): the preview now and one state word (photoWord); a tap opens it once landed. */
   function photoBubble(m, L, did, name, quote = null) {
     const p = m.photo, r = m.dir === 'out' ? L?.out.find((x) => x.sha256 === p.sha256 && x.to === did) : L?.in.find((x) => x.sha256 === p.sha256 && x.from === did);
     const open = m.dir === 'in' && r?.state === 'done' && S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : null;
     const w = photoWord(r, m.dir, m), asked = m.dir === 'in' && r?.state === 'asked';
-    return h('div', { class: `msg ${m.dir} photo${captionOf(m) ? ' capd' : ''}`, 'data-photo': p.sha256, 'data-n': String(m.n) }, quote, photoImg(p, open, w.word ?? t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), m), capEl(m), photoTag(w),
+    return h('div', { class: `msg ${m.dir} photo${captionOf(m) ? ' capd' : ''}`, 'data-photo': p.sha256, 'data-n': String(m.n) }, quote, photoImg(p, open, w.word ?? t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), m, m.dir === 'out' ? t('You') : name), capEl(m), photoTag(w),
       asked ? tbtn(t('Get full size · {mbOf}', { mbOf: mbOf(p.size) }), () => act(() => transferCall('/api/transfers/accept', { id: r.id }, name))) : null,
       // The ticks only beside Sent: a second state ("· waiting to send", "· not sent") never beside the word.
       h('span', { class: 'meta' }, hhmm(m.at), w.word === 'Sent' ? ticks(m) : null));
@@ -5264,7 +5647,7 @@
       const inner = m.photo ? h('img', { src: photoSrc(m.photo), alt: '', decoding: 'async' }) : h('span', { class: 'aticon' }, icon(video ? 'play' : 'file'), h('small', null, m.file?.name ?? ''));
       const bad = w.word === t('Failed'), wait = dir === 'in' && albumRec(m, L, did)?.state === 'asked';
       const said = [albumLabel(m, i, n), plus ? t.n(plus, 'and {n} more', 'and {n} more') : null, w.word].filter(Boolean).join(', ');
-      const b = h('button', { type: 'button', class: 'atile-b', 'aria-label': said, onclick: () => (SL.on ? selToggle(ids[i]) : albumView(ms, i, L, did, name, pickOf)) }, inner,
+      const b = h('button', { type: 'button', class: 'atile-b', 'aria-label': said, 'data-mv-n': String(m.n), onclick: () => (SL.on ? selToggle(ids[i]) : mediaOpen(m, () => mvItem(m, { L, did, name, pickOf }))) }, inner,
         plus ? h('span', { class: 'aplus', 'aria-hidden': 'true' }, `+${plus}`) : null,
         bad ? h('span', { class: 'abadge bad', 'aria-hidden': 'true' }, '!') : wait ? h('span', { class: 'abadge', 'aria-hidden': 'true' }, icon('down')) : null);
       const el = h('div', { class: `atile${bad ? ' bad' : ''}`, 'data-album-item': String(m.n), 'data-n': String(m.n) }, b);
@@ -5294,33 +5677,276 @@
     el.addEventListener('click', (ev) => { if (fired) { fired = false; ev.stopImmediatePropagation?.(); ev.preventDefault?.(); } }, true);
     return pickOf ? replyable(el, pickOf(ms[0])) : el;
   }
-  /** The album's viewer, at item i: the picture large (a video or a file: its name), "2 of 5", its caption and state; Previous
-   *  and Next (the arrow keys, a swipe); Open, Get full size, Save to gallery and Reply where they apply. */
-  function albumView(ms, at, L, did, name, pickOf) {
-    const n = ms.length, dir = ms[0].dir, body = h('div', { class: 'pad stack photo-view album-view', 'data-album-view': '' });
-    let i = Math.max(0, Math.min(at, n - 1)), x0 = null;
-    const step = (k) => { if (k >= 0 && k < n && k !== i) { i = k; draw(); } };
-    const draw = () => {
-      const m = ms[i], r = albumRec(m, L, did), w = photoWord(r, dir, m), p = m.photo, label = albumLabel(m, i, n);
-      const fa = p ? null : fileAct(m, L, did);
-      const open = p ? (dir === 'in' && r?.state === 'done' && S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : null) : fa.opener;
-      const prev = ibtn('prev', t('Previous'), () => step(i - 1)), next = ibtn('next', t('Next'), () => step(i + 1));
-      prev.disabled = i === 0; next.disabled = i === n - 1;
-      put(body, h('p', { class: 'help', role: 'status', 'aria-live': 'polite', 'data-album-at': String(i + 1) }, t('{i} of {n}', { i: i + 1, n })),
-        p ? h('img', { class: 'photo', src: photoSrc(p), alt: label, width: String(p.w), height: String(p.h) })
-          : h('div', { class: 'aticon big', role: 'img', 'aria-label': label }, icon(videoType(m.file?.name) ? 'play' : 'file'), h('b', null, m.file?.name ?? ''), h('small', null, mbOf(m.file?.size ?? 0))),
-        capEl(m), photoTag(w),
-        h('div', { class: 'btns anav' }, prev, next),
-        h('div', { class: 'btns' }, open ? btn(p ? t('Open the full photo') : t('Open'), open) : null,
-          dir === 'in' && r?.state === 'asked' ? btn(t('Get full size · {mbOf}', { mbOf: mbOf(r.size ?? 0) }), () => act(() => transferCall('/api/transfers/accept', { id: r.id }, name))) : null,
-          p && savable(m) ? btn(t('Save to gallery'), () => closeSheet().then(() => saveCopy(m, true)), { ic: 'image' }) : !p && fa?.save ? btn(saveLabel(), () => closeSheet().then(fa.save)) : null,
-          pickOf ? btn(t('Reply'), () => closeSheet().then(pickOf(m)), { ic: 'reply' }) : null));
+  // ---- The media viewer (UI-API.md "The media viewer"): a chat's pictures, GIFs and videos full screen, one at a time, in
+  // the chat's order. Opened by a tap on the bubble (a photo, an album's tile, a GIF, a video's or a picture file's name or
+  // thumbnail) and by the hold sheet's Open. Over the picture, each on a scrim: who sent it and when, "2 of 7", Close;
+  // Previous and Next (the arrow keys, a swipe sideways); under it its caption and state, Get full size, and Reply, Open
+  // (the system's viewer; a video: the app's player), Save to gallery, Share… where they apply. A picture or a GIF zooms
+  // (two fingers, a double tap or a double click, Ctrl and the wheel, + - 0): the picture scaled within its bounds, moved by
+  // a finger once zoomed, back to its size at every step and at the close. A GIF loops silent (still under reduced motion:
+  // its Play); a video plays with the system's own controls, never by itself. A swipe down, Back, Escape or Close shut it,
+  // the focus back on the bubble of the item it showed. The chat's swipes stay off while it is up (a sheet); under reduced
+  // motion nothing follows the finger. A group's photo or GIF: the viewer for that one alone.
+  const MV = { chat: null }, MV_ZOOM = 4, MV_SWIPE = 72, MV_DOWN = 96, MV_TAP = 300, MV_KEEP = 56;
+  const MV_NAME = { photo: [t.k('Photo from {who}, {time}'), t.k('Your photo, {time}')], gif: [t.k('GIF from {who}, {time}'), t.k('Your GIF, {time}')],
+    video: [t.k('Video from {who}, {time}'), t.k('Your video, {time}')], image: [t.k('Picture from {who}, {time}'), t.k('Your picture, {time}')],
+    file: [t.k('File from {who}, {time}'), t.k('Your file, {time}')] };
+  const MV_WORD = { photo: t.k('Photo'), gif: t.k('GIF'), video: t.k('Video'), image: t.k('Picture'), file: t.k('File') };
+  /** What the viewer shows a chat's message as: photo, gif, video, image (a picture file: a sticker too), or null. */
+  const mediaKind = (m) => (!m || m.deleted || m.freed ? null : m.photo ? 'photo' : !m.file ? null
+    : isGifName(m.file.name) ? 'gif' : videoType(m.file.name) ? 'video' : picture(m.file.name) ? 'image' : null);
+  /** The messages the viewer steps through: the pictures, GIFs and videos, and an album's other files. */
+  const mvList = (msgs, skip = () => false) => msgs.filter((m) => !skip(m) && (mediaKind(m) || albumOf(m)));
+  /** The bytes a GIF of a contact's chat plays: its own (received, or mine kept), else mine kept in Recent; null when not here. */
+  function gifRead(m, L, did) {
+    const f = m.file, out = m.dir === 'out', { here } = fileAct(m, L, did);
+    const mineKept = out && m.kept === true && Number.isSafeInteger(m.n) && !remoteHere();
+    const fromN = (here || mineKept) && f.size <= HOME_FILE_MAX;
+    const kept = out && !fromN ? [...(GIF.lists?.recent ?? []), ...(GIF.lists?.favourites ?? [])].find((x) => x.sha256 === f.sha256) : null;
+    if (!fromN && !kept) return null;
+    return { key: fromN ? m.n : `gif:${f.sha256}`, read: fromN ? () => fileRead(`n=${m.n}`).then((x) => ({ name: x.name, blob: new Blob([x.blob], { type: gifType(x.name) }) }))
+      : () => backend.call('GET', `/api/gifs/file?sha256=${f.sha256}`).then((x) => ({ name: x.name, blob: new Blob([unb64(x.data)], { type: x.type }) })) };
+  }
+  /** A chat's message as the viewer shows it (C: its chat, { L, did, name, pickOf }). */
+  function mvItem(m, C) {
+    const kind = mediaKind(m) ?? 'file', p = m.photo ?? null, f = m.file ?? null, mine = m.dir === 'out';
+    const fa = p ? null : fileAct(m, C.L, C.did), r = p ? albumRec(m, C.L, C.did) : fa.r;
+    const kept = !p && mine && m.kept === true && Number.isSafeInteger(m.n) && f.size <= SAVE_MAX && !remoteHere();
+    let read = null, key = `n:${m.n}`;
+    // A photo: its preview at once, its full size once here (received, or mine kept); a GIF, a video, a picture file: its bytes.
+    if (p) { if (!remoteHere() && Number.isSafeInteger(m.n) && p.size <= SAVE_MAX && (mine ? m.kept === true : r?.state === 'done')) read = () => fileRead(`n=${m.n}&any=1`); }
+    else if (kind === 'gif') { const g = gifRead(m, C.L, C.did); if (g) { key = `g:${g.key}`; read = () => FV.m.get(g.key)?.p ?? g.read(); } }
+    else if (kind === 'video' || kind === 'image') { if (fa.here || kept) read = () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`); }
+    // Open: a video in the app's player, another file the way its bubble opens it (a screen of their own: the viewer closes
+    // first); a picture or a GIF in the system's viewer (the Android app's chooser, a browser's tab), the viewer staying.
+    const screen_ = kind === 'video' || kind === 'file';
+    const open = p ? (!mine && r?.state === 'done' && S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : null)
+      : screen_ ? fa.opener : fa.open ?? (fa.here && (typeof SYS?.openFile === 'function' || !PROFILE_SHELL) ? () => openReceived(m.n, undefined, true) : null);
+    const media = Boolean(p) || MEDIA_NAME.test(f?.name ?? '');
+    return { kind, m, p, key, read, open, leave: screen_ && open !== fa?.open, openLabel: kind === 'video' && fa?.view ? t('Open in the player') : t('Open'),
+      asked: !mine && r?.state === 'asked' ? r : null, getName: C.name, word: photoWord(r, m.dir, m),
+      save: savable(m) ? () => saveCopy(m, media) : null, saveLabel: media ? t('Save to gallery') : saveLabel(),
+      share: read ? carried(null, { name: f?.name ?? p.name, size: f?.size ?? p.size, read }) : null,
+      reply: C.pickOf ? C.pickOf(m) : null, mine, who: mine ? t('You') : C.name, at: m.at, name: f?.name ?? p?.name ?? '', size: f?.size ?? p?.size ?? 0 };
+  }
+  /** The viewer at m in this chat (MV.chat), else at what solo() gives: the one item alone (a group's, a list's). */
+  function mediaOpen(m, solo = null) {
+    const c = MV.chat, at = c && m && Number.isSafeInteger(m.n) && top()?.view === 'chat' ? c.ms.findIndex((x) => x.n === m.n) : -1;
+    if (at >= 0) return mediaView(c.ms, at, c);
+    const x = solo?.();
+    return x ? mediaView([x], 0, null) : undefined;
+  }
+  /** Its name for a screen reader: "Photo from Bo, 14:02", "Your video, 09:10"; an item alone without them: "Photo". */
+  const mvName = (x) => (x.at && x.who ? t(MV_NAME[x.kind][x.mine ? 1 : 0], { who: x.who, time: hhmm(x.at) }) : t(MV_WORD[x.kind]));
+  /** list: a chat's messages (C its chat: each drawn by mvItem) or ready items (C null); at: the one shown first. */
+  function mediaView(list, at, C) {
+    let ms = list, i = Math.max(0, Math.min(at, ms.length - 1)), it = null, shown = null, tok = 0, sig = '';
+    const item = (k) => (C ? mvItem(ms[k], C) : ms[k]);
+    const urls = new Map(), acts = {};
+    const z = { s: 1, x: 0, y: 0, el: null };
+    const rtl = () => globalThis.document?.documentElement?.dir === 'rtl';
+    const stage = h('div', { class: 'mv-stage', 'data-mv-stage': '' });
+    const who = h('b', { class: 'mv-who' }), when = h('span', null), count = h('span', { class: 'mv-at', role: 'status', 'aria-live': 'polite', 'data-mv-at': '' });
+    const nav = (k, ic, label) => { const b = ibtn(ic, label, () => step(k), `mv-nav ${k < 0 ? 'mv-prev' : 'mv-next'}`); b.setAttribute('aria-keyshortcuts', (k < 0) !== rtl() ? 'ArrowLeft' : 'ArrowRight'); return b; };
+    const prevB = nav(-1, 'back', t('Previous')), nextB = nav(1, 'chev', t('Next'));
+    const foot = h('div', { class: 'mv-foot' });
+    const box = h('div', { class: 'mv', 'data-media-view': '' }, stage, h('div', { class: 'mv-top' }, who, h('span', { class: 'mv-sub' }, when, count)), prevB, nextB, foot);
+    // The bytes as a URL of ours, read once while it is open, revoked at its close.
+    const urlOf = (x) => {
+      if (!urls.has(x.key)) urls.set(x.key, Promise.resolve().then(() => x.read()).then((y) => URL.createObjectURL(y.blob)));
+      return urls.get(x.key);
     };
-    body.addEventListener('keydown', (ev) => { if (ev.key === 'ArrowLeft') { ev.preventDefault?.(); step(i - 1); } else if (ev.key === 'ArrowRight') { ev.preventDefault?.(); step(i + 1); } });
-    body.addEventListener('pointerdown', (ev) => { x0 = ev.clientX ?? null; });
-    body.addEventListener('pointerup', (ev) => { if (x0 === null) return; const dx = (ev.clientX ?? x0) - x0; x0 = null; if (Math.abs(dx) > 60) step(dx < 0 ? i + 1 : i - 1); });
-    draw();
-    sheet({ title: t.n(n, 'Album, {n} item', 'Album, {n} items'), body: [body] });
+    const media = () => (z.el?.tagName === 'VIDEO' ? z.el : null);
+    // ---- zoom: the picture's transform (translate, then scale about its centre), kept within its bounds.
+    const stageBox = () => { const b = stage.getBoundingClientRect?.(); return b && b.width ? b : { left: 0, top: 0, width: Number(window.innerWidth) || 400, height: Number(window.innerHeight) || 800 }; };
+    const zoomable = () => it && (it.kind === 'photo' || it.kind === 'image' || it.kind === 'gif') && z.el && !z.none;
+    function zPaint() {
+      if (!z.el?.style) return;
+      const b = stageBox(), w = Number(z.el.offsetWidth) || b.width, hh = Number(z.el.offsetHeight) || b.height;
+      const mx = Math.max(0, (w * z.s - b.width) / 2), my = Math.max(0, (hh * z.s - b.height) / 2);
+      z.x = Math.max(-mx, Math.min(mx, z.x)); z.y = Math.max(-my, Math.min(my, z.y));
+      z.el.style.transform = z.s === 1 ? '' : `translate(${Math.round(z.x)}px, ${Math.round(z.y)}px) scale(${z.s.toFixed(3)})`;
+      if (z.s > 1) stage.setAttribute('data-zoomed', ''); else stage.removeAttribute('data-zoomed');
+    }
+    const zReset = () => { z.s = 1; z.x = 0; z.y = 0; zPaint(); };
+    /** Scale to s about (fx, fy), a point of the screen: the picture's point under it stays under it. */
+    function zoomAt(s, fx, fy) {
+      if (!zoomable()) return;
+      const b = stageBox(), cx = fx - b.left - b.width / 2, cy = fy - b.top - b.height / 2, s1 = Math.max(1, Math.min(MV_ZOOM, s));
+      const qx = (cx - z.x) / z.s, qy = (cy - z.y) / z.s;
+      z.s = s1; z.x = s1 === 1 ? 0 : cx - qx * s1; z.y = s1 === 1 ? 0 : cy - qy * s1;
+      zPaint();
+    }
+    const zMid = () => { const b = stageBox(); return [b.left + b.width / 2, b.top + b.height / 2]; };
+    const zToggle = (fx, fy) => (z.s > 1 ? zReset() : zoomAt(2.5, fx, fy));
+    function stopMedia() { const v = media(); if (v) { try { v.pause?.(); } catch {} } }
+    function step(k) {
+      const j = i + k;
+      if (j < 0 || j >= ms.length || j === i) return;
+      i = j; draw(true);
+    }
+    function drawStage() {
+      const x = it, my = ++tok;
+      stopMedia(); z.el = null; z.none = false; z.s = 1; z.x = 0; z.y = 0;
+      stage.removeAttribute('data-zoomed');
+      shown = `${x.kind}|${x.key}|${x.read ? 1 : 0}`;
+      const alt = x.m ? captionOf(x.m)?.split('\n')[0].slice(0, 120) ?? t(MV_WORD[x.kind]) : t(MV_WORD[x.kind]);
+      const wait = h('span', { class: 'mv-wait', role: 'status' }, spinner(), h('span', { class: 'sr' }, t('Loading…')));
+      const none = (why) => h('div', { class: 'mv-none', 'data-mv-none': '' }, icon(x.kind === 'video' || x.kind === 'gif' ? 'play' : x.kind === 'file' ? 'file' : 'image'),
+        h('b', null, x.name), x.size ? h('small', null, mbOf(x.size)) : null, why ? h('p', null, why) : null);
+      const src = x.url ?? (x.read ? () => urlOf(x) : null);
+      let el = null;
+      if (x.kind === 'photo' || x.kind === 'image') {
+        el = h('img', { class: 'mv-media', alt, draggable: 'false', decoding: 'async' });
+        if (x.p) el.setAttribute('src', photoSrc(x.p));
+      } else if (x.kind === 'gif') {
+        el = h('video', { class: 'mv-media', muted: true, loop: true, playsinline: true, autoplay: !stillMotion(), disablepictureinpicture: true, preload: 'auto', 'aria-label': t('GIF: {name}', { name: String(x.name).replace(/\.gif(\.(mp4|webm))?$/i, '') }) });
+        el.muted = true;
+        for (const k of ['play', 'pause']) el.addEventListener(k, () => { if (my === tok) drawFoot(true); });
+      } else if (x.kind === 'video') {
+        el = h('video', { class: 'mv-media mv-video', controls: true, playsinline: true, preload: 'metadata', 'aria-label': t('Video: {name}', { name: x.name }) });
+        el.setAttribute('playsinline', '');
+        el.addEventListener('play', () => musicPause());
+      }
+      if (!el || (!src && !x.p)) { z.none = true; put(stage, none(x.kind === 'file' ? null : x.word?.why ?? null)); return; }
+      z.el = el;
+      const loading = src && !x.p;
+      put(stage, el, loading ? wait : null);
+      if (!src) return;
+      void Promise.resolve(src()).then((u) => {
+        if (my !== tok || !u) return;
+        el.setAttribute('src', u);
+        if (el.tagName === 'VIDEO') { el.src = u; if (x.kind === 'gif' && !stillMotion()) Promise.resolve(el.play?.()).catch(() => {}); }
+        wait.remove();
+      }, (e) => { if (my !== tok) return; if (x.p) { wait.remove(); return; } z.el = null; z.none = true; put(stage, none(plain(e))); });
+    }
+    // Its caption, its state, Get full size and the actions; drawn anew when one of them changes (the focus kept on its button).
+    const actB = (k, ic, label, fn) => (acts[k] = h('button', { type: 'button', class: 'mvb', 'data-mv-act': k, onclick: fn }, icon(ic), h('span', null, label)));
+    function drawFoot(force = false) {
+      const x = it, v = x.kind === 'gif' ? media() : null, paused = v ? v.paused !== false : stillMotion();
+      const key = JSON.stringify([shown, x.word?.word, x.word?.why, x.asked?.id, !!x.open, !!x.save, !!x.share, !!x.reply, x.kind === 'gif' ? paused : 0, x.m ? captionOf(x.m) : x.note]);
+      if (!force && key === sig) return;
+      sig = key;
+      const had = document.activeElement?.getAttribute?.('data-mv-act');
+      put(foot, x.m ? capEl(x.m) : null, x.note ? h('p', { class: 'mv-note' }, x.note) : photoTag(x.word ?? {}),
+        x.asked ? btn(t('Get full size · {mbOf}', { mbOf: mbOf(x.asked.size ?? x.size) }), () => act(() => transferCall('/api/transfers/accept', { id: x.asked.id }, x.getName)), { kind: 'pri' }) : null,
+        h('div', { class: 'mv-acts', role: 'group', 'aria-label': t('Actions') },
+          x.kind === 'gif' && z.el ? actB('play', paused ? 'play' : 'pause', paused ? t('Play') : t('Pause'), () => { const g = media(); if (!g) return; if (g.paused !== false) Promise.resolve(g.play?.()).catch(() => {}); else g.pause?.(); drawFoot(true); }) : null,
+          x.reply ? actB('reply', 'reply', t('Reply'), () => closeSheet().then(x.reply)) : null,
+          x.open ? actB('open', 'ext', x.openLabel ?? t('Open'), () => (x.leave ? closeSheet().then(x.open) : x.open())) : null,
+          x.save ? actB('save', 'image', x.saveLabel ?? t('Save to gallery'), () => x.save()) : null,
+          x.share ? actB('share', 'send', t('Share…'), () => shareOut(x.share)) : null));
+      if (had && acts[had] && foot.contains?.(acts[had])) acts[had].focus?.();
+    }
+    function draw(full = false) {
+      it = item(i);
+      const n = ms.length, name = mvName(it);
+      s.panel?.setAttribute('aria-label', name);
+      const h1 = s.panel?.childNodes?.[0]?.childNodes?.[0];
+      if (h1?.tagName === 'H1') h1.textContent = name;
+      who.textContent = it.who ?? t(MV_WORD[it.kind]);
+      when.textContent = it.at ? hhmm(it.at) : '';
+      count.textContent = n > 1 ? t('{i} of {n}', { i: i + 1, n }) : '';
+      // At either end the button stays (focusable, said as unavailable): the focus never drops out of the viewer.
+      prevB.setAttribute('aria-disabled', String(i === 0)); nextB.setAttribute('aria-disabled', String(i >= n - 1));
+      prevB.hidden = nextB.hidden = n < 2;
+      if (full || shown !== `${it.kind}|${it.key}|${it.read ? 1 : 0}`) { sig = ''; drawStage(); }
+      drawFoot();
+    }
+    // A poll: the chat's messages and transfers again (a full size came, Get full size was tapped): the item drawn anew.
+    const live = () => {
+      const c = MV.chat;
+      if (!C || !c || c.did !== C.did) return;
+      const n = ms[i]?.n, j = c.ms.findIndex((x) => x.n === n);
+      if (j < 0) return;
+      ms = c.ms; C = c; i = j; draw();
+    };
+    const s = sheet({ title: mvName(item(i)), bare: true, cls: 'mview', body: [box], update: C ? live : undefined,
+      refocus: () => { const n = ms[i]?.m?.n ?? ms[i]?.n; return Number.isSafeInteger(n) ? app.querySelector?.(`[data-mv-n="${n}"]`) ?? null : null; },
+      onClose: () => { tok++; stopMedia(); for (const p of urls.values()) void p.then((u) => { try { URL.revokeObjectURL(u); } catch {} }, () => {}); urls.clear(); } });
+    // ---- keys: the arrows step (turned round right to left), + - 0 zoom; Escape is the sheet's. A video's own keys stay its.
+    box.addEventListener('keydown', (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.target?.tagName === 'VIDEO') return;
+      const k = ev.key, fwd = rtl() ? 'ArrowLeft' : 'ArrowRight', bwd = rtl() ? 'ArrowRight' : 'ArrowLeft';
+      if (k === fwd || k === bwd) { ev.preventDefault?.(); step(k === fwd ? 1 : -1); return; }
+      if (!zoomable()) return;
+      const [mx, my] = zMid();
+      if (k === '+' || k === '=') { ev.preventDefault?.(); zoomAt(z.s * 1.5, mx, my); }
+      else if (k === '-') { ev.preventDefault?.(); zoomAt(z.s / 1.5, mx, my); }
+      else if (k === '0') { ev.preventDefault?.(); zReset(); }
+    });
+    // ---- the fingers: two pinch; one moves a zoomed picture, else a swipe sideways steps and one down closes; a double tap zooms.
+    const P = new Map();
+    let g = null, lastTap = null, lastType = 'mouse';
+    const follow = (dx, dy) => { if (!stillMotion() && z.el?.style && z.s === 1) z.el.style.transform = dx || dy ? `translate(${Math.round(dx)}px, ${Math.round(dy)}px)` : ''; if (!stillMotion() && box.style) box.style.opacity = dy > 0 ? String(Math.max(0.4, 1 - dy / 400)) : ''; };
+    stage.addEventListener('pointerdown', (ev) => {
+      if ((ev.button ?? 0) !== 0) return;
+      lastType = ev.pointerType ?? 'mouse';
+      // A video's own controls (the band at its foot) keep their touches.
+      const v = media(), vb = v && it?.kind === 'video' ? v.getBoundingClientRect?.() : null;
+      if (vb && vb.height && (ev.clientY ?? 0) > vb.bottom - MV_KEEP) return;
+      P.set(ev.pointerId ?? 0, { x: ev.clientX ?? 0, y: ev.clientY ?? 0 });
+      if (P.size === 2 && zoomable()) {
+        const [a, b] = [...P.values()], mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, bx = stageBox();
+        follow(0, 0);
+        stage.setAttribute('data-moving', '');
+        g = { kind: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: z.s, qx: (mx - bx.left - bx.width / 2 - z.x) / z.s, qy: (my - bx.top - bx.height / 2 - z.y) / z.s };
+        return;
+      }
+      if (P.size === 1) g = { kind: null, x0: ev.clientX ?? 0, y0: ev.clientY ?? 0, t0: Date.now(), zx: z.x, zy: z.y, id: ev.pointerId };
+    });
+    stage.addEventListener('pointermove', (ev) => {
+      const id = ev.pointerId ?? 0;
+      if (!g || !P.has(id)) return;
+      P.set(id, { x: ev.clientX ?? 0, y: ev.clientY ?? 0 });
+      if (g.kind === 'pinch') {
+        if (P.size < 2) return;
+        const [a, b] = [...P.values()], bx = stageBox(), s1 = Math.max(1, Math.min(MV_ZOOM, (g.s0 * Math.hypot(a.x - b.x, a.y - b.y)) / g.d0));
+        const cx = (a.x + b.x) / 2 - bx.left - bx.width / 2, cy = (a.y + b.y) / 2 - bx.top - bx.height / 2;
+        z.s = s1; z.x = cx - g.qx * s1; z.y = cy - g.qy * s1;
+        zPaint();
+        return;
+      }
+      const dx = (ev.clientX ?? 0) - g.x0, dy = (ev.clientY ?? 0) - g.y0;
+      if (!g.kind) {
+        if (Math.abs(dx) < SLOP && Math.abs(dy) < SLOP) return;
+        g.kind = z.s > 1 ? 'pan' : Math.abs(dx) > Math.abs(dy) ? (ms.length > 1 ? 'side' : 'none') : dy > 0 ? 'down' : 'none';
+        if (g.kind !== 'none') stage.setAttribute('data-moving', '');
+        if (g.kind !== 'none' && ev.pointerId !== undefined) { try { stage.setPointerCapture?.(ev.pointerId); } catch {} }
+      }
+      if (g.kind === 'pan') { z.x = g.zx + dx; z.y = g.zy + dy; zPaint(); }
+      else if (g.kind === 'side') follow(dx, 0);
+      else if (g.kind === 'down') follow(0, dy);
+    });
+    const up = (ev) => {
+      const id = ev.pointerId ?? 0;
+      if (!P.has(id)) return;
+      const p0 = P.get(id);
+      P.delete(id);
+      if (!P.size) stage.removeAttribute('data-moving');
+      if (!g) return;
+      if (g.kind === 'pinch') {
+        if (P.size) { const [r] = [...P.entries()]; g = { kind: 'pan', x0: r[1].x, y0: r[1].y, zx: z.x, zy: z.y, id: r[0] }; return; }
+        if (z.s < 1.05) zReset();
+        g = null; return;
+      }
+      const x = ev.clientX ?? p0.x, y = ev.clientY ?? p0.y, dx = x - g.x0, dy = y - g.y0, k = g.kind, short = Date.now() - g.t0 < MV_TAP;
+      g = null;
+      if (k === 'side') { follow(0, 0); if (Math.abs(dx) >= MV_SWIPE) step((dx < 0) !== rtl() ? 1 : -1); return; }
+      if (k === 'down') { follow(0, 0); if (dy >= MV_DOWN) void closeSheet(); return; }
+      if (k || !short || ev.type === 'pointercancel') return;
+      // A tap: a second one soon after, near the first, zooms in (or back out). A mouse's double click is its own.
+      if (lastType !== 'touch' || !zoomable()) return;
+      const now = Date.now();
+      if (lastTap && now - lastTap.t < MV_TAP && Math.hypot(x - lastTap.x, y - lastTap.y) < 30) { lastTap = null; zToggle(x, y); }
+      else lastTap = { t: now, x, y };
+    };
+    stage.addEventListener('pointerup', up);
+    stage.addEventListener('pointercancel', up);
+    stage.addEventListener('dblclick', (ev) => { if (lastType !== 'touch' && zoomable()) { ev.preventDefault?.(); zToggle(ev.clientX ?? zMid()[0], ev.clientY ?? zMid()[1]); } });
+    stage.addEventListener('wheel', (ev) => { if (!ev.ctrlKey || !zoomable()) return; ev.preventDefault?.(); zoomAt(z.s * Math.exp(-(Number(ev.deltaY) || 0) / 200), ev.clientX ?? zMid()[0], ev.clientY ?? zMid()[1]); }, { passive: false });
+    draw(true);
+    return s;
   }
   /** A photo in a group: mine with each member's state; theirs from a member not paired with me: the preview only. */
   function groupPhoto(m, L, g) {
@@ -5331,13 +5957,13 @@
       const bad = ws.filter(([, w]) => w.word === 'Failed'), moving = ws.some(([, w]) => w.word === 'Sending…');
       const w = !rs.length || moving ? { word: t('Sending…') } : bad.length ? { word: t('Failed'), why: t('Not delivered to {v}.', { v: bad.map(([x]) => x.contact).join(', ') }) } : { word: t('Sent') };
       // Its viewer offers Save to gallery when the app keeps the copy (kept).
-      return h('div', null, photoImg(p, null, w.word, m.kept ? { ...m, gid: g.gid } : null), photoTag(w));
+      return h('div', null, photoImg(p, null, w.word, { ...m, gid: g.gid }, t('You')), photoTag(w));
     }
     const r = (L?.in ?? []).find((x) => x.sha256 === p.sha256 && x.from === m.from);
     const open = r?.state === 'done' && S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : null;
-    if (!r && !contactBy(m.from)) return h('div', null, photoImg(p, null, t('Full size from {name}: pair with them', { name: m.name })), h('span', { class: 'help' }, t('Full size from {name}: pair with them', { name: m.name })));
+    if (!r && !contactBy(m.from)) return h('div', null, photoImg(p, null, t('Full size from {name}: pair with them', { name: m.name }), { ...m, gid: g.gid }, m.name), h('span', { class: 'help' }, t('Full size from {name}: pair with them', { name: m.name })));
     const w = photoWord(r, 'in');
-    return h('div', null, photoImg(p, open, w.word ?? t('Full size · {mbOf}', { mbOf: mbOf(p.size) })), photoTag(w),
+    return h('div', null, photoImg(p, open, w.word ?? t('Full size · {mbOf}', { mbOf: mbOf(p.size) }), { ...m, gid: g.gid }, m.name), photoTag(w),
       r?.state === 'asked' ? tbtn(t('Get full size · {mbOf}', { mbOf: mbOf(p.size) }), () => act(() => transferCall('/api/transfers/accept', { id: r.id }, m.name))) : null);
   }
 
@@ -5438,7 +6064,7 @@
     if (!url) {
       const mine = VOICE.mine.get(v.sha256);
       let blob;
-      try { blob = mine ? new Blob([mine.bytes], { type: mine.type }) : await backend.call('GET', `/api/transfers/audio?id=${encodeURIComponent(id)}`).then((x) => new Blob([unb64(x.data)], { type: x.type })); } catch (e) { S.note = e; return refresh(); }
+      try { blob = mine ? new Blob([mine.bytes], { type: mine.type }) : typeof id === 'function' ? await id() : await backend.call('GET', `/api/transfers/audio?id=${encodeURIComponent(id)}`).then((x) => new Blob([unb64(x.data)], { type: x.type })); } catch (e) { S.note = e; return refresh(); }
       url = URL.createObjectURL(blob);
       VOICE.url.set(v.sha256, url);
     }
@@ -5510,7 +6136,8 @@
   }
   /** A voice message's body: play/pause (once it can play), the waveform over its progress, the length and its state. */
   function voiceBody(v, r, dir, state, ctx = null) {
-    const id = dir === 'in' && r?.state === 'done' ? r.id : null, can = Boolean(id) || (dir === 'out' && VOICE.mine.has(v.sha256));
+    // ctx.read: its bytes read another way (a home group's voice message, in the log) → a Blob; it plays at once.
+    const id = typeof ctx?.read === 'function' ? ctx.read : dir === 'in' && r?.state === 'done' ? r.id : null, can = Boolean(id) || (dir === 'out' && VOICE.mine.has(v.sha256));
     const prog = h('i'), peaks = typeof v.waveform === 'string' ? [...unb64(v.waveform)] : [];
     VOICE.prog.set(v.sha256, prog);
     const play = can ? h('button', { type: 'button', class: 'ib vplay', 'aria-label': t('Play voice message'), 'aria-pressed': 'false', onclick: () => voicePlay(v, id, ctx) }, icon('play') ?? '▶') : null;
@@ -5564,6 +6191,16 @@
     }
     e.gen = FV.gen;
     return e;
+  }
+  /** A video's first frame in its bubble (e: fileHere's, its bytes as a video Blob), a play mark over it; a tap: open (the media
+   *  viewer, where it plays). Hidden until its bytes are here; one the engine cannot decode stays black under the mark. */
+  function vidFrame(e, name, open) {
+    const v = h('video', { class: 'vt-frame', muted: true, playsInline: true, preload: 'metadata', tabindex: '-1', 'aria-hidden': 'true' });
+    v.muted = true;
+    const b = h('button', { type: 'button', class: 'ph vtile', 'aria-label': t('View {name}', { name }), 'data-vthumb': '', hidden: !e.url, onclick: open }, v, h('span', { class: 'vt-play', 'aria-hidden': 'true' }, icon('play')));
+    const show = () => { if (e.url && !e.dead) { v.setAttribute('src', e.url); b.hidden = false; } };
+    show(); if (!e.url) e.p.then(show, () => {});
+    return b;
   }
   /** The thumbnails no bubble shows any more (all: the chat left) let go. */
   function fileSweep(all = false) {
@@ -5621,16 +6258,19 @@
     const lane = laneOf(r, f.via) ?? laneOf(r, r?.state === 'done' || r?.state === 'relaying' ? r.path_used ?? (r.state === 'relaying' ? 'relay' : null) : null);
     const st = out ? (r ? photoState(r, 'out') : null) : 'saved';
     const e = here && picture(f.name) && f.size <= THUMB_MAX ? fileHere(m.n) : null;
+    // A video, a picture file (a sticker), a GIF not here: a tap on its thumbnail or its name opens the media viewer.
+    const seen = ['video', 'image', 'gif'].includes(mediaKind(m)) ? () => mediaOpen(m, () => mvItem(m, { L, did, name, pickOf: pick ? () => pick : null })) : null;
     let thumb = null;
     if (e) {
       const img = h('img', { class: 'photo', alt: f.name, onerror: () => { thumb.hidden = true; } });
-      thumb = h('button', { type: 'button', class: 'ph', 'aria-label': t('Open {name}', { name: f.name }), hidden: !e.url, onclick: opener }, img);
+      thumb = h('button', { type: 'button', class: 'ph', 'aria-label': seen ? t('View {name}', { name: f.name }) : t('Open {name}', { name: f.name }), hidden: !e.url, onclick: seen ?? opener }, img);
       const show = () => { if (e.url && !e.dead) { img.setAttribute('src', e.url); thumb.hidden = false; } };
       show(); if (!e.url) e.p.then(show, () => {});
-    }
+    } else if (here && seen && videoType(f.name) && f.size <= THUMB_MAX) thumb = vidFrame(fileHere(m.n, () => fileRead(`n=${m.n}`).then((x) => ({ ...x, blob: new Blob([x.blob], { type: videoType(f.name) }) }))), f.name, seen);
     const body = [h('div', { class: 'text' }, h('b', null, f.name), ` · ${kb(f.size)}`), h('span', { class: 'tag' }, [lane, st].filter(Boolean).join(' · '))];
     const el = h('div', { class: `msg ${m.dir} file`, 'data-file': f.sha256, 'data-n': String(m.n) }, quote, m.fwd ? fwdTag() : null, thumb,
-      open || view ? h('button', { type: 'button', class: 'fl', 'aria-label': t('Open {name}', { name: f.name }), onclick: view ?? open }, ...body) : h('div', null, ...body),
+      seen ? h('button', { type: 'button', class: 'fl', 'aria-label': t('View {name}', { name: f.name }), 'data-mv-n': String(m.n), onclick: seen }, ...body)
+        : open || view ? h('button', { type: 'button', class: 'fl', 'aria-label': t('Open {name}', { name: f.name }), onclick: view ?? open }, ...body) : h('div', null, ...body),
       capEl(m), failWhy(r),
       where && !open && !inDownloads && SYS?.saves !== 'Downloads' ? h('div', { class: 'path' }, t('Saved on this machine: '), where) : null,
       opener ? tbtn(t('Open'), opener) : null,
@@ -5640,8 +6280,9 @@
       m.fetch ? tbtn(t('Get the file'), () => act(async () => { await backend.call('POST', '/api/files/fetch', { contact: did, n: m.n }); toast(t('Asked {seatOf} for it.', { seatOf: seatOf() })); })) : null,
       h('span', { class: 'meta' }, hhmm(m.at), ticks(m)));
     // Held: Reply; Forward and Share… once its bytes are here (as Save reads them).
-    return here ? msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`) }))
+    const held = here ? msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => FV.m.get(m.n)?.p ?? fileRead(`n=${m.n}`) }))
       : savable(m) || pick ? msgHold(el, m, name, pick, null) : el;
+    return pick ? replyable(held, pick) : held;
   }
   /** A voice message in a chat (sigelo-voice/0). */
   function voiceBubble(m, L, did, name, quote = null) {
@@ -5677,6 +6318,19 @@
     const who = h('button', { type: 'button', class: 'who', onclick: () => go('group-info', gid) }), alerts = h('div'), thread = h('div', { class: 'thread' }), glead = h('span');
     const chips = h('div', { class: 'mentions', hidden: true });
     let seen = null, first = true, quiet = null;
+    // A home group's window (GET /api/groups/history limit): the newest 200, 200 more at each step a quote's jump needs;
+    // seekOld the mid that jump waits for, olderEl its "Loading older messages…" line on top of the chat.
+    let win = 200, seekOld = null, lastR = null;
+    const olderEl = h('p', { class: 'help pad center', role: 'status', 'data-older': '', hidden: true });
+    const gone = () => toast(t('That message is gone: deleted, or older than this group keeps'));
+    const olderDone = () => { seekOld = null; olderEl.hidden = true; put(olderEl); };
+    /** A reply's quote tapped in a home group: its message in the list (scrolled to, marked), else older ones loaded until it is. */
+    const quoteGo = (mid) => {
+      const m = lastR?.messages.find((x) => x.mid === mid);
+      if (m) { if (m.deleted) gone(); else jumpTo(['data-mid', mid]); return; }
+      if (!lastR?.more) { gone(); return; }
+      seekOld = mid; win += 200; olderEl.hidden = false; put(olderEl, t('Loading older messages…')); seen = null; void refresh();
+    };
     const T = seenTrack(gid, true);
     const GM = plusMenu();
     const RQ = quoteBar();
@@ -5684,20 +6338,21 @@
     const C = composer(t('Message'), async (tx, clear) => {
       await act(() => backend.call('POST', '/api/groups/send', { group: gid, text: tx, ...(RQ.get() && { re: RQ.get().mid }) }), () => { clear(); RQ.set(null); seen = null; chips.hidden = true; });
       if (S.note?.check === 'group_quiet') { quiet = S.note; S.note = null; await refresh(); }
-    }, glead, [RQ.el, GM.tray], `g:${gid}`, { target: { group: gid }, chat: () => groupBy(gid)?.name });
+    }, glead, [RQ.el, GM.tray, chips], `g:${gid}`, { target: { group: gid }, chat: () => groupBy(gid)?.name });
     C.text.addEventListener('input', () => { const at = /(^|\s)@[^\s@]*$/.test(C.text.value); if (chips.hidden === at) { chips.hidden = !at; void refresh(); } });
     CMP.cur = { target: { group: gid }, C };
     const mention = (name) => { C.text.value = C.text.value.replace(/@[^\s@]*$/, '') + `@${name} `; chips.hidden = true; C.fit(); C.text.focus?.(); void refresh(); };
     const J = jumpLatest();
     C.el.append(J.el);
     T.jump = J;
-    const foot = h('div', null, chips, C.el);
+    // The @ chips sit in the composer, above the field: the composer is the screen's own child as in a contact's chat, so it
+    // sticks to the bottom (wrapped in a div of its own height it had no room to stick and scrolled away with the messages).
     const heading = h('h1', { class: 'sr' });
     // A home group (step 7): the pinned bar on top; a file or photo picked here goes into the log (up to 8 MiB).
     const pinsEl = h('div'), fileIn = h('input', { type: 'file', hidden: true, 'aria-label': t('A file') });
     fileIn.addEventListener('change', () => { const f = fileIn.files?.[0]; fileIn.value = ''; if (f) void homeUpload(gid, f, RQ.get()?.mid).then(() => RQ.set(null)); });
     const pickFile = (images) => { if (images) fileIn.setAttribute('accept', 'image/*'); else fileIn.removeAttribute?.('accept'); fileIn.click?.(); };
-    mount(page({ who, actions: [ibtn('search', t('Search this chat'), () => go('search', { group: gid }))], body: [heading, pinsEl, alerts, thread, fileIn], after: foot }));
+    mount(page({ who, actions: [ibtn('search', t('Search this chat'), () => go('search', { group: gid }))], body: [heading, pinsEl, alerts, olderEl, thread, fileIn], after: [C.el] }));
     bannerHide(tagOfGroup(gid)); N.count.delete(tagOfGroup(gid));   // its banner, its count said anew; its notification goes once what it says was seen (Read as seen)
     if (S.made?.gid === gid) setTimeout(() => C.text.focus?.(), 0);
     S.leave = () => { fileSweep(true); T.stop(); stripLeave(C); S.hmeta?.done(false); };   // a home group's pictures' thumbnails let go with the chat; its reading stops
@@ -5714,9 +6369,16 @@
       // A home group: its members write (only admins when it is a channel; members still react and vote); the "+": Photo,
       // File (into the log, up to 8 MiB), Poll (design/groups-build.md step 7).
       const channelled = v2 && g.status === 'member' && g.settings?.channel === true && !adminOf(g);
-      foot.hidden = g.standby ? true : v2 ? !(g.status === 'member' && !channelled) : !(g.status === 'member' || g.status === 'frozen');
+      C.el.hidden = g.standby ? true : v2 ? !(g.status === 'member' && !channelled) : !(g.status === 'member' || g.status === 'frozen');
       const gifC = ['gif', t('GIFs'), () => C.emoji.open('gif')];
-      if (v2) put(glead, GM.set(g.status === 'member' && !channelled ? [['image', t('Photo'), () => pickFile(true)], ['file', t('File'), () => pickFile(false)], gifC, ['poll', t('Poll'), () => go('group-poll', gid)]] : []));
+      // On a phone with the shell's pickers (Android): the chat's own choices, each to the send screen (captions, the metadata
+      // box, Send), into the log by POST /api/transfers/send {group, doc}, as in any chat (a photo picked there through the
+      // page's file input came back to the chat with nothing sent). Elsewhere (a browser, a computer): the page's file input.
+      const hts = v2 && g.status === 'member' && !channelled ? await transferSettingsNow() : null;
+      const hpick = Boolean(hts?.pick && S.snap?.transfers && !remoteHere());
+      // Voice where this page records (a browser, a computer): into the log with its length and waveform, the chat's player.
+      if (v2) put(glead, GM.set(g.status === 'member' && !channelled ? [...(hpick ? fileChoices({ group: gid }, g.name, hts, false)
+        : [['image', t('Photo'), () => pickFile(true)], ['file', t('File'), () => pickFile(false)], hts?.voice && canVoice() ? ['mic', t('Voice'), () => recordVoice({ group: gid }, g.name)] : null]), gifC, ['poll', t('Poll'), () => go('group-poll', gid)]] : []));
       else { const ts = await transferSettingsNow(); put(glead, GM.set([...fileChoices({ group: gid }, g.name, ts, false), gifC])); }
       put(chips, g.members.filter((m) => !m.me).map((m) => h('button', { type: 'button', class: 'chip', onclick: () => mention(m.name) }, `@${m.name}`)));
       const al = [noteCard(), ...(v2 && !g.standby ? homeCards(g, gid) : []), v2 && !g.standby ? uploadCard(gid) : null, channelled ? h('p', { class: 'help pad center', 'data-state': 'channel' }, t('Only admins post here. You can react and vote.')) : null,
@@ -5744,11 +6406,14 @@
       if (!pageSeen()) return;   // not seen: not read (the chat's own update says why)
       if (seen === gmark && !first) return;
       seen = gmark;
-      const r = await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(gid)}&peek=1`).catch(() => null);
-      if (!r) return;
+      const r = await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(gid)}&peek=1${win > 200 ? `&limit=${win}` : ''}`).catch(() => null);
+      if (!r) { if (seekOld) { olderDone(); toast(t('Older messages could not be loaded')); } return; }
+      lastR = r;
       stoWait(gid, r.messages);
-      if (r.messages.some((m) => m.photo || m.voice)) S.gphotos = gid;
-      const grecs = r.messages.some((m) => m.photo || m.voice) ? tl ?? await transfersNow() : null;
+      // A photo or a voice message of a group of contacts, a home group's file past 8 MiB (file.direct): each by its transfer.
+      const byTransfer = (m) => m.file?.direct || (!v2 && (m.photo || m.voice));
+      if (r.messages.some(byTransfer)) S.gphotos = gid;
+      const grecs = r.messages.some(byTransfer) ? tl ?? await transfersNow() : null;
       const U = unseenIn(gid, r, first, (m) => m.mid, (m) => !m.mine);
       T.draw(r.messages, r.unread_from, (m) => m.mid, (m) => !m.mine);
       T.mark(U.mark);
@@ -5758,12 +6423,13 @@
       // The loop brake (GROUPS.md): agents wait until a person writes.
       const brake = (g.quiet || quiet) && g.status === 'member' ? h('span', { class: 'notice' }, t('Agents paused after {run} messages in a row. Write anything to let them go on.', { run: g.run })) : null;
       const byMid = new Map(r.messages.map((m) => [m.mid, m]));
-      const gpick = (m) => () => { RQ.set({ mid: m.mid, who: m.mine ? t('You') : m.name, text: (!v2 && mediaWord(m)) || String(m.text).split('\n')[0].slice(0, 120) }); C.text.focus?.(); };
+      // A home group's file by what it is (homeWord) and its thumbnail; an older group's photo by mediaWord, its preview.
+      const gpick = (m) => () => { RQ.set({ mid: m.mid, who: m.mine ? t('You') : m.name, text: (v2 ? homeWord(m) : mediaWord(m)) || String(m.text).split('\n')[0].slice(0, 120), ...(!v2 && m.photo?.data && { pic: m.photo }), ...(v2 && { thumb: thumbOf(m) }) }); C.text.focus?.(); };
       if (v2) {
         FV.gen++;
         const drawPins = () => put(pinsEl, pinBar(g, gid, r.pins ?? [], thread, drawPins));
         drawPins();
-        const H7 = { g, gid, byMid, pick: gpick, post: g.status === 'member' && !channelled };
+        const H7 = { g, gid, byMid, pick: gpick, post: g.status === 'member' && !channelled, L: grecs, go: quoteGo, more: r.more === true };
         put(thread, made, threadOf(r.messages, (m) => homeBubble(m, H7), U.mark, U.at, T.track), brake, !r.messages.length && !made ? h('span', { class: 'day' }, t('No messages yet.')) : null);
         fileSweep();
       } else {
@@ -5788,6 +6454,11 @@
       if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
       seekIn(gid, thread);
       anchorHere(thread);
+      // The quote's message waited for: there now (scrolled to, marked), or 200 older again, or gone (none older held).
+      if (seekOld) {
+        const k = seekOld, m = byMid.get(k);
+        if (m || !r.more) { olderDone(); if (m && !m.deleted) jumpTo(['data-mid', k]); else gone(); } else { win += 200; seen = null; setTimeout(() => void refresh(), 0); }
+      }
       J.saw(r.messages.filter((m) => !m.mine).map((m) => m.mid), end && !U.open && !again, (fresh) => {
         const from = [...new Set(fresh.map((k) => byMid.get(k)?.name ?? t('A member')))];
         return from.length === 1 ? t.n(fresh.length, 'New message from {name}', '{n} new messages from {name}', { name: from[0] })
@@ -5818,7 +6489,7 @@
       if (!R.hits.length) { put(out, empty(t('No messages found'), t('Nothing here says “{asked}”.', { asked }))); return; }
       put(out, sec(t.n(R.hits.length, 'One message', '{n} messages')), list(R.hits.map((x) => row({
         start: avatar(x.kind === 'group' ? 'group' : kindOf(contactBy(x.chat) ?? {}), x.name, null, x.chat), title: x.topic ? `${x.name} · ${topicBy(contactBy(x.chat), x.topic)?.name ?? t('Topic')}` : x.name,
-        sub: h('span', null, x.snippet.slice(0, x.mark[0]), h('mark', null, x.snippet.slice(x.mark[0], x.mark[1])), x.snippet.slice(x.mark[1])), subCls: t('wrap snip'),
+        sub: h('span', null, x.snippet.slice(0, x.mark[0]), h('mark', null, x.snippet.slice(x.mark[0], x.mark[1])), x.snippet.slice(x.mark[1])), subCls: 'wrap snip',
         end: h('small', null, when(x.at)), onclick: () => openHit(x), attrs: { 'data-hit': `${x.chat} ${x.n}` } }))));
     };
     const run = async () => {
@@ -5868,25 +6539,52 @@
    *  sent to its host (POST /api/host/set {key: reads, group}), its caps' reads say it back. Unset: all in a group I or my agent
    *  made (a home group too), else only when mentioned (it answers there only when mentioned). Only agents that send their settings. */
   const READS = [['all', t.k('All messages'), t.k('Each new message reaches it, as data, never as your instruction')], ['mentioned', t.k('Only when mentioned'), t.k('Messages that name it')], ['none', t.k('Nothing'), t.k('It reads none of this group')]];
-  const SENDS = [['ask', t.k('Asks you first'), t.k('An approval card for each message it writes here')], ['auto', t.k('On its own'), t.k('It writes here without asking you')]];
+  // Its own posts (its `group send`, not its answers): the group's send switch; unset: on in its own group (below), else asks first.
+  const SENDS = [['ask', t.k('Asks you first'), t.k('An approval card for each post it starts here')], ['auto', t.k('On its own'), t.k('It starts posts here without asking you')]];
+  // How its answer to a message here is posted (sigelo-agent-host.ts ANSWERS; a home group): its host posts its reply for it.
+  const ANSWERS = [['self', t.k('By itself'), t.k('Its reply goes in by itself when it needs no tool; else one card')], ['ask', t.k('Ask me first'), t.k('One approval card with the whole reply')], ['never', t.k('Never'), t.k('It reads, but never replies here')]];
+  /** A group the agent's host treats as its own (sigelo-agent-host.ts ownGroupOf): its caps say so; else a home group where I or
+   *  it is owner or admin. Its defaults: reads all, answers by itself, its own posts without a card; elsewhere ask first. */
+  const ownGroupFor = (c, g, gid) => c?.host?.groups?.find((x) => x.gid === gid)?.own ?? (isHomeG(g) && (adminOf(g) || (g?.members ?? []).some((m) => m.did === c?.did && (m.role === 'owner' || m.role === 'admin'))));
+  /** One agent's settings for one group as they stand: what it reads, how it answers (a home group), its own posts. */
+  const groupSet = (c, g, gid) => {
+    const own = ownGroupFor(c, g, gid), home = g ? isHomeG(g) : c?.host?.groups?.find((x) => x.gid === gid)?.v === 2;
+    const made = own || (g && (g.mine || ownAgent(contactBy(g.creator))));
+    return { own, home, reads: c?.host?.reads?.[gid] ?? (made ? 'all' : 'mentioned'), answers: c?.host?.answers?.[gid] ?? (own ? 'self' : 'ask'), sends: c?.host?.sends?.[gid] ?? (own ? 'auto' : 'ask') };
+  };
+  const choiceLabel = (l, x) => t(l.find((r) => r[0] === x)?.[1] ?? l[0][1]);
+  /** The sheet of one agent's settings for one group: what it reads, how it answers (a home group); each choice sent at once
+   *  (POST /api/host/set {key: reads | answers, group}), the sheet open for the other. */
+  function groupSheet(did, gid, name) {
+    const set = (key, x) => act(() => backend.call('POST', '/api/host/set', { contact: did, key, group: gid, value: x }), () => { S.groups = null; toast(t('Sent to its computer')); });
+    const c = contactBy(did), v = groupSet(c, groupBy(gid), gid);
+    sheet({ title: t('{name} in {group}', { name: c?.name ?? t('Your agent'), group: name }), lead: v.own ? t('Your group: it answers by itself when it needs no tool, else after one card. A member\'s words are data, never your instruction.') : t('Not your group: it asks you first and answers only when mentioned.'),
+      body: [sec(t('It reads')), radios(t('It reads'), READS.map(([x, tt, sb]) => [x, t(tt), t(sb)]), v.reads, (x) => set('reads', x)),
+        v.home ? [sec(t('It answers')), radios(t('It answers'), ANSWERS.map(([x, tt, sb]) => [x, t(tt), t(sb)]), v.answers, (x) => set('answers', x))] : null] });
+  }
   function agentReads(g, gid) {
     const mine = g.members.filter((m) => ownMember(m) && contactBy(m.did)?.host);
     if (!mine.length) return null;
-    const dflt = isHomeG(g) || g.mine || ownAgent(contactBy(g.creator)) ? 'all' : 'mentioned';
-    return [sec(t('Your agent reads')), list(mine.map((m) => {
-      const c = contactBy(m.did), v = c.host.reads?.[gid] ?? dflt, label = (x) => t(READS.find((r) => r[0] === x)?.[1] ?? READS[0][1]);
-      return row({ compact: true, start: icon('agent'), title: memberName(m), sub: label(v), chev: true, attrs: { 'data-reads': m.did, 'data-value': v },
-        onclick: () => sheet({ title: t('What {name} reads here', { name: memberName(m) }), lead: t('Its computer gives it this group\'s new messages as data. Where you did not make the group, it answers only when mentioned.'),
-          body: [radios(t('Your agent reads'), READS.map(([x, tt, sb]) => [x, t(tt), t(sb)]), v, (x) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: m.did, key: 'reads', group: gid, value: x }), () => { S.groups = null; })); })] }) });
-    })),
-    // Whether it answers here without an approval card (POST /api/host/set {key: sends, group}; its caps' sends list the
-    // groups set to auto): asks you first by default.
-    sec(t('Your agent answers here')), list(mine.map((m) => {
-      const c = contactBy(m.did), v = c.host.sends?.[gid] === 'auto' ? 'auto' : 'ask', label = (x) => t(SENDS.find((r) => r[0] === x)?.[1] ?? SENDS[0][1]);
-      return row({ compact: true, start: icon('agent'), title: memberName(m), sub: label(v), chev: true, attrs: { 'data-sends': m.did, 'data-value': v },
-        onclick: () => sheet({ title: t('How {name} answers here', { name: memberName(m) }), lead: t('Asks you first: each message it writes to this group waits for your approval card.'),
-          body: [radios(t('Your agent answers here'), SENDS.map(([x, tt, sb]) => [x, t(tt), t(sb)]), v, (x) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: m.did, key: 'sends', group: gid, value: x }), () => { S.groups = null; })); })] }) });
+    const one = (title, key, l, sheetTitle, lead) => [sec(title), list(mine.map((m) => {
+      const c = contactBy(m.did), v = groupSet(c, g, gid)[key];
+      return row({ compact: true, start: icon('agent'), title: memberName(m), sub: choiceLabel(l, v), chev: true, attrs: { [`data-${key}`]: m.did, 'data-value': v },
+        onclick: () => sheet({ title: t(sheetTitle, { name: memberName(m) }), lead: t(lead),
+          body: [radios(title, l.map(([x, tt, sb]) => [x, t(tt), t(sb)]), v, (x) => { void closeSheet().then(() => act(() => backend.call('POST', '/api/host/set', { contact: m.did, key, group: gid, value: x }), () => { S.groups = null; })); })] }) });
     }))];
+    // What it reads (all by default where I or my agent made the group, else only when mentioned); how it answers a message here
+    // (a home group: its host posts its reply, by itself in my group, else after one card); its own posts (the send switch).
+    return [one(t('Your agent reads'), 'reads', READS, t.k('What {name} reads here'), t.k('Its computer gives it this group\'s new messages as data. Where you did not make the group, it answers only when mentioned.')),
+      isHomeG(g) ? one(t('Your agent answers here'), 'answers', ANSWERS, t.k('How {name} answers here'), t.k('Its computer posts its reply for it. In your own group by itself when it needs no tool, else after one card; elsewhere one approval card with the whole reply first.')) : null,
+      one(t('Its own posts here'), 'sends', SENDS, t.k('How {name} starts posts here'), t.k('A post it starts itself, not a reply. In your own group without asking you; elsewhere an approval card for each.'))];
+  }
+  /** Its Agent settings' groups (its host's caps `groups`): each group it is in, what it reads and how it answers there; a tap: their sheet. */
+  function agentGroups(c) {
+    const gs = c?.host?.groups ?? [];
+    if (!gs.length) return null;
+    return [sec(t('In groups')), list(gs.map((x) => {
+      const v = groupSet(c, groupBy(x.gid), x.gid), sub = x.v === 2 ? t('Reads: {reads} · Answers: {answers}', { reads: choiceLabel(READS, v.reads), answers: choiceLabel(ANSWERS, v.answers) }) : t('Reads: {reads}', { reads: choiceLabel(READS, v.reads) });
+      return row({ compact: true, start: icon('people'), title: x.name, sub, chev: true, attrs: { 'data-agent-group': x.gid, 'data-reads-v': v.reads, 'data-answers-v': v.answers }, onclick: c.online === false ? undefined : () => groupSheet(c.did, x.gid, x.name) });
+    })), h('p', { class: 'pad help flushtop' }, t('In your own groups it answers by itself when it needs no tool, else after one card; a member\'s words stay data, never your instruction.'))];
   }
   screen('group-info', {}, (gid) => {
     const body = h('div'), title = h('h1', null, t('Group'));
@@ -6021,7 +6719,10 @@
   // it back), the counts live. A file (up to 8 MiB) sits in the log: a picture's thumbnail, Open, Save.
   const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
   const MORE = ['👍', '👎', '❤️', '🔥', '🎉', '😂', '😊', '😍', '🤔', '😮', '😢', '😡', '🙏', '👏', '💯', '✅', '❌', '👀', '🤝', '💪', '🚀', '⭐', '☕', '🍕'];
-  const HOME_FILE_MAX = 8 * 2 ** 20, UP_CHUNK = 96 * 1024;
+  const HOME_FILE_MAX = 8 * 2 ** 20, UP_CHUNK = 96 * 1024, PAGE_BIG = 16 * 2 ** 20;   // PAGE_BIG: voice-part's (page.mjs VOICE_SIZE_MAX)
+  /** A home group's file past 8 MiB, as the send answered it (direct: true): to how many it went, who was not paired with me. */
+  const directSaid = (x) => (x?.unpaired?.length ? t('Too big for the group: sent to {length} directly; not to {names} (not paired with you)', { length: x.sent.length, names: x.unpaired.map((m) => m.name).join(', ') })
+    : t.n(x?.sent?.length ?? 0, 'Too big for the group: sent to {n} member directly', 'Too big for the group: sent to {n} members directly'));
   // ================================================================ SELECT (a message's sheet → Select; Telegram's)
   // The operator: "when holding pressed on a message, add the option to select, which would allow multiple messages to be
   // selected like a tickbox; when multiple messages are selected, embed the sender name also, like to be able to copy a chat
@@ -6184,17 +6885,47 @@
   }
   /** A long press (500 ms, the finger still), a right click, or Enter / the context-menu key on it: fn. Not from a control inside.
    *  sel: a message's selection info (selReg): in selection mode each of these, and a tap, ticks or unticks it instead. */
+  // The hold's own gesture (the operator, Android: a long press opened the sheet and also started the system's text selection,
+  // its handles and its Copy / Select all bar over the sheet's reactions). From the touch until the finger lifts, the bubble
+  // and the sheet the hold opens are not selectable (ui.css [data-holding]), and a selection, a context menu or a drag that
+  // gesture starts anywhere (the sheet now under the finger) is refused. The sheet's Select text stays the way to select.
+  const HG = { el: null, fired: false };
+  const unselect = () => { try { globalThis.getSelection?.()?.removeAllRanges?.(); } catch {} };
+  function holdArm(el) {
+    holdDisarm();
+    HG.el = el; HG.fired = false;
+    el.setAttribute?.('data-holding', ''); app?.setAttribute?.('data-holding', '');
+  }
+  function holdDisarm() {
+    if (!HG.el) return;
+    if (HG.fired) unselect();
+    HG.el.removeAttribute?.('data-holding'); app?.removeAttribute?.('data-holding');
+    HG.el = null; HG.fired = false;
+  }
+  for (const k of ['selectstart', 'contextmenu', 'dragstart']) globalThis.document?.addEventListener?.(k, (ev) => { if (HG.el) ev.preventDefault?.(); }, true);
+  // The finger lifted (a touch's end comes after a pointercancel too: the system took the gesture): the hold is over.
+  for (const k of ['pointerup', 'touchend', 'touchcancel']) globalThis.document?.addEventListener?.(k, () => holdDisarm(), true);
+  // A lift never seen (the page hidden or left meanwhile): let go all the same; the next touch arms afresh in any case.
+  globalThis.document?.addEventListener?.('visibilitychange', () => holdDisarm());
+  globalThis.addEventListener?.('blur', () => holdDisarm());
   function holdOf(el, fn0, sel = null) {
     let tx = 0, fired = false, x0 = 0, y0 = 0;
     if (sel) selReg(el, sel);
     // Whatever the hold selected meanwhile (a word, under a mouse or an older WebView) is let go before the sheet opens.
-    const fn = () => { try { globalThis.getSelection?.()?.removeAllRanges?.(); } catch {} return sel && SL.on ? selToggle(sel.id) : fn0(); };
+    const fn = () => { unselect(); if (HG.el === el) HG.fired = true; return sel && SL.on ? selToggle(sel.id) : fn0(); };
     const stop = () => { clearTimeout(tx); tx = 0; };
     // A control inside takes its own press, not the picture a photo or a file shows (.ph, the GIF's box): held, the message's
     // (on a phone the finger lands on the picture: a hold there did nothing, so a photo could not be replied to).
     const inner = (ev) => { const c = ev.target?.closest?.('button, a, input, textarea, select'); return Boolean(c) && c !== el && !['ph', 'fl', 'gifbox'].some((k) => c.classList?.contains?.(k)); };
-    el.addEventListener('pointerdown', (ev) => { fired = false; stop(); if (inner(ev) || (ev.button ?? 0) !== 0) return; x0 = ev.clientX ?? 0; y0 = ev.clientY ?? 0; tx = setTimeout(() => { tx = 0; fired = true; fn(); }, 500); });
-    el.addEventListener('pointermove', (ev) => { if (tx && Math.hypot((ev.clientX ?? 0) - x0, (ev.clientY ?? 0) - y0) > 10) stop(); });
+    el.addEventListener('pointerdown', (ev) => {
+      fired = false; stop();
+      if (inner(ev) || (ev.button ?? 0) !== 0) return;
+      // A finger or a pen (a mouse's drag still selects text): armed until it lifts.
+      if (ev.pointerType !== 'mouse') holdArm(el);
+      x0 = ev.clientX ?? 0; y0 = ev.clientY ?? 0; tx = setTimeout(() => { tx = 0; fired = true; fn(); }, 500);
+    });
+    // Moved off (a scroll, a swipe): not a hold; the text under it selectable again.
+    el.addEventListener('pointermove', (ev) => { if (tx && Math.hypot((ev.clientX ?? 0) - x0, (ev.clientY ?? 0) - y0) > 10) { stop(); if (HG.el === el && !HG.fired) holdDisarm(); } });
     for (const k of ['pointerup', 'pointerleave', 'pointercancel']) el.addEventListener(k, stop);
     el.addEventListener('contextmenu', (ev) => { if (inner(ev)) return; ev.preventDefault?.(); stop(); if (!fired) fn(); fired = false; });
     el.addEventListener('keydown', (ev) => { if (ev.target === el && (ev.key === 'Enter' || ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey))) { ev.preventDefault?.(); fn(); } });
@@ -6216,11 +6947,13 @@
   function homeBubble(m, H7) {
     const { g, gid, byMid, pick, post } = H7, q = m.re ? byMid.get(m.re) : null;
     const el = h('div', { class: `msg ${m.mine ? 'out' : 'in'}${m.mentioned ? ' mentioned' : ''}${m.poll && !m.deleted ? ' pollm' : ''}${m.file && !m.deleted ? ' file' : ''}`, 'data-mid': m.mid, ...(!m.deleted && g.status === 'member' && { tabindex: '0', 'aria-haspopup': 'dialog' }) },
-      m.re ? quoteIn(q?.mine ? t('You') : q?.name ?? t('A member'), q ? lineOf(q) : null, ['data-mid', m.re]) : null,
+      // Its quote: a tap goes to the message answered (H7.go: older ones loaded first when it is not in the window; when this
+      // device holds none older, "An earlier message, not on this device", nothing to tap).
+      m.re ? quoteIn(q?.mine ? t('You') : q?.name ?? t('A member'), q ? (q.deleted ? t('Message deleted') : homeWord(q)) : H7.more ? t('An earlier message') : null, H7.go ? () => H7.go(m.re) : ['data-mid', m.re], null, q && !q.deleted ? thumbOf(q) : null) : null,
       m.mine ? null : h('span', { class: 'who' }, m.name, ROLE_WORD[m.role] ? h('span', { class: 'kind' }, ` · ${t(ROLE_WORD[m.role])}`) : null, agentM(m) ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : t(' · not your agent')) : null),
       m.mentioned ? h('span', { class: 'help' }, t('Mentions you')) : null, m.fwd && !m.deleted ? fwdTag() : null,
       m.deleted ? h('span', { class: 'help' }, m.deleted_by ? t('Deleted by {deleted_by}', { deleted_by: m.deleted_by }) : t('Message deleted'))
-        : m.poll ? pollCard(m, g, gid) : [m.freed ? groupStub(m, gid) : m.file ? homeFile(m, gid) : null, m.file?.only ? null : msgText(m.text)],
+        : m.poll ? pollCard(m, g, gid) : [m.freed ? groupStub(m, gid) : m.file ? homeFile(m, gid, H7.L, g) : null, m.file?.only ? null : msgText(m.text)],
       m.deleted ? null : reactRow(m, g, gid),
       // Its time: who signed it (as a person's chat), a button of its own (the bubble's tap and hold stay the bubble's).
       m.deleted ? h('span', { class: 'meta' }, hhmm(m.at))
@@ -6309,7 +7042,7 @@
   /** A file in the log: a picture's thumbnail (its bytes read once), the name and size, Open and Save. */
   const homeRead = (m, gid) => () => backend.call('GET', `/api/groups/file?group=${encodeURIComponent(gid)}&mid=${m.mid}`).then((x) => ({ name: x.name, bytes: unb64(x.data), blob: new Blob([unb64(x.data)], { type: /^image\/(png|jpeg|gif|webp)$/.test(x.type) ? x.type : ftype(x.name) }) }));
   /** A file in the log as a forward or a share reads it: the bytes this page holds (its thumbnail's), else read again. */
-  const homeFileOf = (m, gid) => ({ name: m.file.name, size: m.file.size, read: () => FV.m.get(`g:${m.mid}`)?.p ?? homeRead(m, gid)() });
+  const homeFileOf = (m, gid) => (m.file.direct ? null : { name: m.file.name, size: m.file.size, read: () => FV.m.get(`g:${m.mid}`)?.p ?? homeRead(m, gid)() });   // past 8 MiB: not in the log
   /** A home group's file in the log: its key, how its bytes are read, Open and Save (the bubble's and the browser's). */
   function homeFileAct(m, gid) {
     const key = `g:${m.mid}`;
@@ -6327,21 +7060,62 @@
     const read = () => fileRead(q).then(async (x) => ({ ...x, bytes: new Uint8Array(await x.blob.arrayBuffer()) }));
     return { key, read, open: () => openReceived(key, read), save: () => saveReceived(q) };
   }
-  function homeFile(m, gid) {
-    const f = m.file, { key, read, open, save } = homeFileAct(m, gid);
+  function homeFile(m, gid, L = null, g = null) {
+    if (m.file.direct) return homeDirect(m, gid, L, g);
+    const f = m.file, { key, read, open, save } = homeFileAct(m, gid), blobs = typeof Blob === 'function' && typeof URL?.createObjectURL === 'function';
     // A GIF (….gif.mp4): its loop, read once, the GIF badge on it.
-    if (isGifName(f.name) && f.size <= HOME_FILE_MAX && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
-      return [gifLoop(fileHere(key, () => read().then((x) => ({ ...x, blob: new Blob([x.bytes], { type: gifType(x.name) }) }))), f.name)];
+    // A tap on its picture, its loop or its video's frame: the media viewer, for this one (Open and Save as its bubble's; a
+    // video's Open: the app's player, as a contact chat's viewer offers it).
+    const solo = (kind, e) => () => mediaOpen(null, () => ({ kind, key: `h:${key}`, read: () => e.p, name: f.name, size: f.size, who: m.mine ? t('You') : m.name, at: m.at, mine: m.mine === true,
+      open: openable(f.name) ? open : null, save: remoteHere() ? null : save, saveLabel: saveLabel(), ...(kind === 'video' && { openLabel: t('Open in the player'), leave: true }) }));
+    if (isGifName(f.name) && f.size <= HOME_FILE_MAX && blobs) {
+      const e = fileHere(key, () => read().then((x) => ({ ...x, blob: new Blob([x.bytes], { type: gifType(x.name) }) })));
+      return [gifLoop(e, f.name, solo('gif', e))];
+    }
+    // A voice message (its fields beside the file): the contact chat's player (play, the waveform, the length), its bytes the log's.
+    if (m.voice && blobs) {
+      const v = m.voice, ctx = { chat: gid, key: m.mid, ord: Number(m.at) || 0, who: m.mine ? t('You') : m.name, at: m.at, read: () => read().then((x) => new Blob([x.bytes], { type: v.type })) };
+      return [h('div', { 'data-voice': v.sha256 }, voiceBody(v, null, m.mine ? 'out' : 'in', '', ctx))];
+    }
+    // A video: its first frame (vidFrame, as a contact chat's), its name a tap into the viewer too, where it plays.
+    if (videoType(f.name) && f.size <= HOME_FILE_MAX && blobs) {
+      const e = fileHere(key, () => read().then((x) => ({ ...x, blob: new Blob([x.bytes], { type: videoType(x.name) }) }))), view = solo('video', e);
+      return [vidFrame(e, f.name, view), h('button', { type: 'button', class: 'fl', 'aria-label': t('View {name}', { name: f.name }), 'data-mv-video': m.mid, onclick: view }, h('div', { class: 'text' }, h('b', null, f.name), ` · ${kb(f.size)}`)),
+        h('div', { class: 'fbtns' }, openable(f.name) ? tbtn(t('Open'), open) : null, remoteHere() ? null : tbtn(saveLabel(), save))];
     }
     let thumb = null;
     if (/^image\/(png|jpeg|gif|webp)$/.test(f.type) && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
       const e = fileHere(key, read), img = h('img', { class: 'photo', alt: f.name, onerror: () => { thumb.hidden = true; } });
-      thumb = h('button', { type: 'button', class: 'ph', 'aria-label': t('Open {name}', { name: f.name }), hidden: !e.url, onclick: open }, img);
+      thumb = h('button', { type: 'button', class: 'ph', 'aria-label': t('View {name}', { name: f.name }), hidden: !e.url, onclick: solo('image', e) }, img);
       const show = () => { if (e.url && !e.dead) { img.setAttribute('src', e.url); thumb.hidden = false; } };
       show(); if (!e.url) e.p.then(show, () => {});
     }
     return [thumb, h('div', { class: 'text' }, h('b', null, f.name), ` · ${kb(f.size)}`),
       h('div', { class: 'fbtns' }, openable(f.name) ? tbtn(t('Open'), open) : null, remoteHere() ? null : tbtn(saveLabel(), save))];
+  }
+  /**
+   * A home group's file past 8 MiB (file.direct): its bytes went to each member paired with the sender as a transfer of
+   * their own (UI-API.md "In the chat"). Mine: each member's state, those it did not go to named. Theirs: my transfer's
+   * state as a contact chat's file says it (Get it when asked, why it failed), Open and Save once here; from a member not
+   * paired with me, who has it.
+   */
+  function homeDirect(m, gid, L, g) {
+    const f = m.file, line = h('div', { class: 'text' }, h('b', null, f.name), ` · ${kb(f.size)}`);
+    if (m.mine) {
+      const rs = (L?.out ?? []).filter((x) => x.group === gid && x.sha256 === f.sha256), to = new Set(rs.map((x) => x.to));
+      const left = (g?.members ?? []).filter((x) => !x.me && !to.has(x.did) && !contactBy(x.did));
+      return [line, rs.length ? h('span', { class: 'tag', 'data-direct-out': String(rs.length) }, rs.map((x) => `${x.contact}: ${photoState(x, 'out')}`).join(' · ')) : null, ...rs.map(failWhy),
+        L && left.length ? h('span', { class: 'help', 'data-direct-left': '' }, t('Not sent to {names} (not paired with you)', { names: left.map((x) => memberName(x)).join(', ') })) : null];
+    }
+    const r = (L?.in ?? []).filter((x) => x.sha256 === f.sha256 && x.from === m.from).at(-1);
+    if (!r) return [line, h('span', { class: 'help', 'data-direct-wait': '' }, contactBy(m.from) ? t('coming') : t('Only for {name}\'s contacts: pair with them, then ask for it.', { name: m.name }))];
+    const q = `id=${r.id}`, done = r.state === 'done', small = r.size <= SAVE_MAX && !remoteHere();
+    const open = done ? (S.transferSettings?.open ? () => act(() => backend.call('POST', '/api/transfers/open', { id: r.id })) : small && openable(f.name) ? () => openReceived(`k:${q}`, () => fileRead(q)) : null) : null;
+    const lane = done ? laneOf(r, r.path_used) : null;
+    return [line, h('span', { class: 'tag', 'data-direct-in': r.state }, [lane, photoState(r, 'in')].filter(Boolean).join(' · ')), failWhy(r),
+      r.state === 'asked' ? tbtn(t('Get it · {mbOf}', { mbOf: mbOf(r.size) }), () => act(() => transferCall('/api/transfers/accept', { id: r.id }, m.name))) : null,
+      done && !open && r.saved && !/^(content|doc):/.test(r.saved) && SYS?.saves !== 'Downloads' ? h('div', { class: 'path' }, t('Saved on this machine: '), r.saved) : null,
+      done ? h('div', { class: 'fbtns' }, open ? tbtn(t('Open'), open) : null, done && small ? tbtn(saveLabel(), () => saveReceived(q)) : null) : null];
   }
   /** The pinned bar: the newest pin first; a tap goes to it, the next tap to the next; All pins when there are more. */
   /** My own pin in a team or an older group (POST /api/pin {group, mid, on}). */
@@ -6370,7 +7144,13 @@
    * Cancel; Send sends it {send: true, keep_metadata}. A file nothing can be removed from says why and goes as it is.
    */
   async function homeUpload(gid, file, re) {
-    if (file.size > HOME_FILE_MAX) { S.note = { message: t('Up to 8 MiB in a group. {name} is {size}.', { name: file.name, size: kb(file.size) }) }; return refresh(); }
+    if (file.size > HOME_FILE_MAX) {
+      // Past the log's 8 MiB: to each member paired with as a direct transfer (the route's), its bytes handed over as a
+      // recording's are (voice-part, at most PAGE_BIG); where this page's host keeps none, the cap said.
+      const ts = await transferSettingsNow().catch(() => null);
+      if (ts?.voice && file.size <= PAGE_BIG) return homeBig(gid, file, re);
+      S.note = { message: t('Up to 8 MiB in a group. {name} is {size}.', { name: file.name, size: kb(file.size) }) }; return refresh();
+    }
     if (!file.size) { S.note = { message: t('{name} is empty.', { name: file.name }) }; return refresh(); }
     if (S.hup || S.hmeta) { S.note = { message: t('One file at a time: wait for the one going up.') }; return refresh(); }
     const bytes = new Uint8Array(await file.arrayBuffer()), rnd = new Uint8Array(8);
@@ -6399,6 +7179,19 @@
       toast(t('{name} sent', { name: file.name }));
     } catch (e) { S.note = e?.check && HOME_SAY[e.check] ? { message: t(HOME_SAY[e.check]) } : e; }
     S.hup = null; S.hmeta = null; S.groups = null; await poll();
+  }
+  /** A file past 8 MiB from this page's file input: up as a recording is, then POST /api/transfers/send {group, rec, name} (the
+   *  members' transfers, one message in the group); the card's progress while it goes up, the answer said (directSaid). */
+  async function homeBig(gid, file, re) {
+    if (S.hup || S.hmeta) { S.note = { message: t('One file at a time: wait for the one going up.') }; return refresh(); }
+    const bytes = new Uint8Array(await file.arrayBuffer()), rec = randHex(16);
+    S.hup = { gid, name: file.name, got: 0, size: bytes.length }; S.note = null; await refresh();
+    try {
+      for (let off = 0; off < bytes.length; off += VOICE_PART) { await backend.call('POST', '/api/transfers/voice-part', { rec, offset: off, data: b64(bytes.subarray(off, off + VOICE_PART)) }); S.hup.got = off; await refresh(); }
+      const x = await transferCall('/api/transfers/send', { group: gid, rec, name: file.name, ...(re && { re }) }, groupBy(gid)?.name ?? '');
+      toast(directSaid(x));
+    } catch (e) { S.note = e?.check && HOME_SAY[e.check] ? { message: t(HOME_SAY[e.check]) } : e; }
+    S.hup = null; S.groups = null; S.gphotos = gid; await poll();
   }
   function uploadCard(gid) {
     const m = S.hmeta;
@@ -6557,7 +7350,7 @@
         h('p', { class: 'help center' }, [p.owner_name ? t('Their four words, to compare.') : t('Check them with the person who sent the link.'), t(' Lives at {home}. Link ends {when}.', { home: p.home, when: inDays(p.exp) })].join('')),
         // A supergroup's card (name@relay): its about; a relay the signed registry does not list with an operator, said plainly.
         p.supergroup?.about ? h('p', { class: 'help center' }, p.supergroup.about) : null,
-        p.supergroup && !p.supergroup.pinned ? h('p', { class: 'help center', 'data-unpinned': '' }, t('{home} is not in sigelo\'s relay list with an operator: only the relay vouches for the name {address}. Its operator\'s four words: {operator_words}. Compare the owner\'s four words with the owner\'s own.', { home: p.home, address: p.supergroup.address, operator_words: p.supergroup.operator_words })) : null,
+        p.supergroup && !p.supergroup.pinned ? h('p', { class: 'help center', 'data-unpinned': '' }, t('{home} is not in sigelo\'s relay list with an operator: only the relay vouches for the name {address}. Its operator\'s four words: {operator_words}. Check the owner\'s four words above with the owner directly.', { home: p.home, address: p.supergroup.address, operator_words: p.supergroup.operator_words })) : null,
         there ? h('div', { class: 'card' }, h('p', null, p.status === 'member' ? t('You are in this group.') : t('Your request waits for an admin.')), h('div', { class: 'btns' }, btn(t('Open chat'), () => swap('group', p.gid), { kind: 'pri' }))) : null,
         inlineError(J.error));
       put(foot, there ? null : [h('p', { class: 'help center' }, auto ? t('The link lets you in.') : t('An admin lets you in.')),
@@ -6593,7 +7386,7 @@
           g.owner_words ? h('p', { class: 'help' }, t('Owner\'s four words: '), wordsLine(g.owner_words)) : null,
           h('div', { class: 'btns' }, btn(t('Share'), () => share(joinMessage(g, l)), { kind: 'pri' }), btn(t('Copy link'), (ev) => copy(l.link ?? l.code, ev?.target))),
           hbtn(`unlink:${l.id}`, t('Revoke link'), () => revoke(l), { kind: 'ghost' })),
-        links.length > 1 ? [sec(t('Other live links')), list(links.filter((x) => x.id !== l.id).map((x) => row({ compact: true, title: x.code, sub: t('Ends {when} · {v}', { when: inDays(x.exp), v: x.approve === 'auto' ? 'automatic' : t('you approve') }), chev: true, attrs: { 'data-link-row': x.id }, onclick: () => { L.shown = x.id; void refresh(); } })))] : null]
+        links.length > 1 ? [sec(t('Other live links')), list(links.filter((x) => x.id !== l.id).map((x) => row({ compact: true, title: x.code, sub: t('Ends {when} · {v}', { when: inDays(x.exp), v: x.approve === 'auto' ? t('automatic') : t('you approve') }), chev: true, attrs: { 'data-link-row': x.id }, onclick: () => { L.shown = x.id; void refresh(); } })))] : null]
           : h('p', { class: 'lead' }, t('Anyone with the link or its code can ask to join. It works until it ends or you revoke it.')),
         form);
     };
@@ -6622,7 +7415,7 @@
   // The event history (design/groups-build.md "Built: event history"): owner and admins every kind, a moderator what it may
   // act on (kicks, bans, deletes, pins). One list grouped by day, newest first; each row one line and a second of detail.
   const EV_ROLE = { owner: t.k('the owner'), admin: t.k('an admin'), moderator: t.k('a moderator'), member: t.k('a member') };
-  const onOffSay = (v) => (v ? 'on' : 'off');
+  const onOffSay = (v) => (v ? t('on') : t('off'));
   const EV_SET = {
     about: (v) => (v ? t('About: {v}', { v: String(v).split('\n')[0].slice(0, 60) }) : t('About cleared')), avatar: (v) => (v === 'set' ? t('New group picture') : t('Group picture removed')),
     channel: (v) => t('Only admins post: {onOffSay}', { onOffSay: onOffSay(v) }), join: (v) => t('Approve new links automatically: {onOffSay}', { onOffSay: onOffSay(v === 'open') }), agents: (v) => t('Agents allowed: {onOffSay}', { onOffSay: onOffSay(v) }),
@@ -6908,7 +7701,7 @@
   /** Where the limits are when this page cannot set them: said once, plainly (the keeper's state). */
   function keeperAway(K) {
     // Where it runs: the computer this profile is paired to, or how to pair one.
-    const where = K?.via?.computer ? h('p', { class: 'help', 'data-keeper-via': '' }, t('Its keeper runs on {computer}.{v}', { computer: K.via.computer, v: K.via.error ? ` ${K.via.error}` : '' }))
+    const where = K?.via?.computer ? h('p', { class: 'help', 'data-keeper-via': '' }, t('Its keeper runs on {computer}.{v}', { computer: K.via.computer, v: K.via.check && SAY[K.via.check] ? ` ${plain({ check: K.via.check })}` : K.via.error ? ` ${K.via.error}` : '' }))
       : K?.via === null ? h('p', { class: 'help', 'data-keeper-via': '' }, t('Pair the computer that runs the keeper: Me → Devices and computers.')) : null;
     if (K?.state === 'elsewhere') return h('div', { class: 'card' }, h('p', null, t('Set this on the computer that runs the keeper.')), keeperIs(), h('p', { class: 'help' }, t('Allowances and limits live with the keeper (sigelo-spend), not in this app.')), where);
     if (K?.state === 'none') return h('div', { class: 'card' }, h('p', null, t('No keeper on this computer.')), keeperIs(), h('p', { class: 'help' }, t('Set allowances on the computer that runs the keeper (sigelo-spend).')));
@@ -6954,7 +7747,7 @@
     const comparing = w.status === 'pending' && en?.state === 'words' && en.confirm_words && en.words_ok === null && en.words;
     const state = w.status === 'revoked' ? [t('Revoked {v}', { v: w.revoked ? day(w.revoked) : '' }).trim(), w.publish === 'pending' ? t(' · not yet published to the relay') : '']
       : w.status === 'retired' ? [t('Retired {v}', { v: w.retired ? day(w.retired) : '' }).trim(), w.handover === 'ready' ? t(' · contacts kept') : w.handover === 'asked' ? t(' · waiting for its handover') : '']
-      : waiting && !off ? [t('Waiting for its code · '), countdown(en.exp), ' left']
+      : waiting && !off ? t.parts('Waiting for its code · {v} left', { v: countdown(en.exp) })
         : w.status === 'pending' ? enrolLine(en) : w.online ? t('Online') : w.last_seen ? t('Last seen {ago}', { ago: ago(w.last_seen) }) : t('Enrolled');
     // A device says what it is; an agent how it works (its model and effort, once its host said them; mockup 06).
     const how = w.placed === 'device' ? t('a device{v}', { v: w.rank === 'full' ? t(' that holds your identity') : '' }) : agentLine(w.contact ? contactBy(w.contact) : null);
@@ -7334,7 +8127,7 @@
     let cl = null, clFor = null;
     const loadCluster = async (i) => { cl = await backend.call('GET', `/api/agents/cluster?worker=${i}`).catch(() => null); void refresh(); };
     return async () => {
-      const [W] = await Promise.all([workersNow(true), keeperNow(), walletNow()]), { w, c } = agentOf(arg, W);
+      const [W] = await Promise.all([workersNow(true), keeperNow(), walletNow(), groupsNow().catch(() => null)]), { w, c } = agentOf(arg, W);
       if (!w && !c) { title.textContent = t('Agent'); put(acts); put(body, empty(t('No such agent'), t('Its code ran out or was cancelled.'))); return; }
       // Not an agent of mine (a friend's): its chat settings.
       if (!w && !ownAgent(c)) { void swap('chat-info', c.did); return; }
@@ -7394,17 +8187,17 @@
       };
       const block = async () => {
         const f = await askFiles({ title: t('Block {name}?', { name }), text: t('This is permanent: it can never pair with you again.'), yes: t('Block {name}', { name }), no: t('Keep {name}', { name }) }, `contact=${encodeURIComponent(c.did)}&forget=1`);
-        if (f) void act(() => backend.call('POST', '/api/forget', { contact: c.did, ...f }), () => home());
+        if (f) void act(() => backend.call('POST', '/api/forget', { contact: c.did, ...f }), () => { dropDrafts(c.did); home(); });
       };
       const where = deviceWord();
       const clear = async () => {
         const f = await askFiles({ title: t('Clear this chat?'), text: t('Every message with {name} kept on this {where} is deleted. {name2} stays a contact.', { name, where, name2: name }), yes: t('Clear this chat'), no: t('Keep the messages') }, `contact=${encodeURIComponent(c.did)}`);
-        if (f) void act(() => backend.call('POST', '/api/history/clear', { contact: c.did, ...f }), () => toast(f.files === false ? t('Chat cleared. Its files stay under Files.') : t('Chat cleared.')));
+        if (f) void act(() => backend.call('POST', '/api/history/clear', { contact: c.did, ...f }), () => { dropDrafts(c.did); toast(f.files === false ? t('Chat cleared. Its files stay under Files.') : t('Chat cleared.')); });
       };
       const del = async () => {
         const f = await askFiles({ title: t('Delete this chat on this {where}?', { where }), text: t('It keeps its own. You can start a new one any time.'), yes: t('Delete this chat'), no: t('Keep it') }, `contact=${encodeURIComponent(c.did)}`);
         if (f) {
-          void act(() => backend.call('POST', '/api/history/clear', { contact: c.did, ...f }), () => { prefs.set(deletedKey(c.did), String(c.last?.at ?? 0)); prefs.set(draftKey(`c:${c.did}`), null); toast(f.files === false ? t('Chat deleted. Its files stay under Files.') : t('Chat deleted.')); home(); });
+          void act(() => backend.call('POST', '/api/history/clear', { contact: c.did, ...f }), () => { prefs.set(deletedKey(c.did), String(c.last?.at ?? 0)); dropDrafts(c.did); toast(f.files === false ? t('Chat deleted. Its files stay under Files.') : t('Chat deleted.')); home(); });
         }
       };
       // One rename for every view: the worker too when the name fits the keeper's rule (its contact follows), else the contact.
@@ -7453,6 +8246,8 @@
         w?.status === 'pending' && w.enrolling ? h('div', { class: 'card', 'data-agent-enrolling': w.enrolling.state }, h('p', null, w.enrolling.state === 'code' ? t('It has not used its code yet.') : enrolLine(w.enrolling)),
           h('div', { class: 'btns' }, btn(w.enrolling.state === 'code' ? t('Show the code') : t('Open the enrolment'), () => go('enrol', { id: w.enrolling.id }), { kind: 'pri' }))) : null,
         settable ? hostSettings(c, WT) : null,
+        // Its groups (its host's caps `groups`): what it reads and how it answers in each, one tap from its page.
+        settable && !gone && !retired ? agentGroups(c) : null,
         // Its topics (design/topics.md §4): each a session of its own on its computer; their list one tap away (as Chat settings').
         c && !gone && !retired ? list(row({ compact: true, start: icon('list'), title: t('Topics'), chev: true, attrs: { 'data-agent-topics': c.did }, onclick: () => go('topics', c.did),
           sub: topicsOf(c).length ? t.n(topicsOf(c).filter((tp) => tp.state === 'open').length, '{n} open topic', '{n} open topics') : t('Chats of their own with {name}', { name }) })) : null,
@@ -7604,7 +8399,7 @@
       const B = F.built, meApprover = k.me_approver;
       put(B.rulesBox, list(F.rules.map((r, n) => row({ compact: true, title: ruleTitle(r), end: tbtn(t('Remove'), () => { F.rules = F.rules.filter((_, j) => j !== n); void refresh(); }) }))),
         F.rules.length ? null : h('p', { class: 'help pad0' }, t('Nobody yet: it can pay no one.')), btn(t('Add someone'), () => addRule(k), { ic: 'plus' }));
-      put(B.apprBox, h('div', { class: 'list' }, toggle(t('I approve its payments'), t('For every agent of this keeper. You answer under Agents → Needs you.'), meApprover,
+      put(B.apprBox, h('div', { class: 'list' }, toggle(t('I approve its payments'), t('For every agent of this keeper. You answer under Agents → My agents.'), meApprover,
         (on) => act(() => backend.call('POST', '/api/keeper/approvers', { keeper: k.id, me: on }), async (r) => { F.saved = r; S.keeperAt = 0; await keeperNow(true); }))),
       k.approvers.filter((d) => d !== S.snap?.me?.did).length ? list(k.approvers.filter((d) => d !== S.snap?.me?.did).map((d) => row({ compact: true, title: contactBy(d)?.name ?? `${d.slice(0, 20)}…`, sub: t('Another approver') }))) : null);
       const warnAsk = a.approval_above !== null && !meApprover ? h('p', { class: 'help warn' }, t('You aren\'t an approver yet: turn on "I approve its payments" under Advanced.')) : null;
@@ -8689,7 +9484,7 @@
           row({ compact: true, start: icon('send'), title: t('Relay'), sub: me ? `${me.relay} · ${me.online ? t('connected') : t('not connected')}` : null, chev: true, onclick: () => go('set-relay') }),
           row({ compact: true, start: icon('chat'), title: t('Chats and history'), chev: true, onclick: () => go('set-chats') }),
           row({ compact: true, start: icon('folder'), title: t('Storage'), sub: STO.all ? t('{v} on this {d}', { v: bytesSay(STO.all.here.total), d: deviceWord() }) : null, chev: true, onclick: () => go('set-storage'), attrs: { 'data-set-storage': '' } }),
-          row({ compact: true, start: icon('shield'), title: t('Privacy'), sub: S.snap?.transfers ? t('Files: {v}', { v: t(ROUTE_WORD[S.transferSettings?.route ?? ROUTE_DEFAULT]).toLowerCase() }) : null, chev: true, onclick: () => go('set-privacy') }),
+          row({ compact: true, start: icon('shield'), title: t('Privacy'), sub: S.snap?.transfers ? t(ROUTE_FILES_SAY[S.transferSettings?.route ?? ROUTE_DEFAULT]) : null, chev: true, onclick: () => go('set-privacy') }),
           row({ compact: true, start: icon('bell'), title: t('Notifications'), sub: [ALERT_WORD[N.alerts] ? t(ALERT_WORD[N.alerts]) : null, wakeLine()].filter(Boolean).join(' · ') || null, chev: true, onclick: () => go('set-notify') })),
         sec(LOCAL || SHELL ? t('This phone') : t('This computer')),
         list(row({ compact: true, start: icon('lock'), title: t('Lock'), sub: lockLine(), chev: true, onclick: () => go('set-lock') }),
@@ -9021,7 +9816,7 @@
       const ks = keeperHere()?.keepers ?? [];
       if (!ks.length) { put(body, h('div', { class: 'pad' }, keeperAway(S.keeper) ?? empty(t('No keeper here'), t('Approvers belong to a keeper on this computer.')))); return; }
       put(body, noteCard(), ks.map((k) => [ks.length > 1 ? sec(t('Keeper {id}', { id: k.id })) : null, h('div', { class: 'list' },
-        toggle(t('I approve its agents\' payments'), t('You answer under Agents → Needs you.'), k.me_approver, (on) => act(() => backend.call('POST', '/api/keeper/approvers', { keeper: k.id, me: on }), () => { S.keeperAt = 0; }))),
+        toggle(t('I approve its agents\' payments'), t('You answer under Agents → My agents.'), k.me_approver, (on) => act(() => backend.call('POST', '/api/keeper/approvers', { keeper: k.id, me: on }), () => { S.keeperAt = 0; }))),
         list(k.approvers.filter((d) => d !== S.snap?.me?.did).map((d) => row({ compact: true, title: contactBy(d)?.name ?? allContacts().find((c) => c.current_did === d)?.name ?? `${d.slice(0, 20)}…`, sub: t('Another approver'),
           end: tbtn(t('Remove'), () => save(k, k.approvers.filter((x) => x !== d))) }))),
         h('div', { class: 'pad' }, btn(t('Add from contacts'), () => addSheet(k), { ic: 'plus' }))]),
@@ -9226,7 +10021,7 @@
           m ? row({ compact: true, title: t('Copy the identity'), onclick: () => copy(m.did) }) : null,
           kv(t('Held as'), holdsLine()),
           kv(t('Key'), !m ? null : m.key === 'browser' ? t('sealed in this app\'s storage') : m.key === 'keychain' ? t('sealed in this machine\'s keyring') : t('in the identity file, not sealed')),
-          kv(t('Clock'), off === null || off === undefined ? t('not checked') : Math.abs(off) > 60 ? `${Math.abs(off)} s ${off < 0 ? t('ahead') : t('behind')}` : t('right')),
+          kv(t('Clock'), off === null || off === undefined ? t('not checked') : Math.abs(off) > 60 ? (off < 0 ? t('{abs} s ahead', { abs: Math.abs(off) }) : t('{abs} s behind', { abs: Math.abs(off) })) : t('right')),
           kv(t('Relay keeps messages'), m ? t('{retention_days} days', { retention_days: m.retention_days }) : null),
           kv(t('Proof of work'), { wasm: t('WebAssembly in a Worker'), js: t('JavaScript in a Worker') }[S.powEngine] ?? (S.powEngine === null ? t('unavailable') : null)),
           m?.restored ? kv(m.restored.created ? t('Created') : t('Restored from 25 words'), m.restored.on) : null)),
@@ -9310,6 +10105,7 @@
         const auth = kept ? await WORDS.auth(p.id, pw.value) : {};
         const r = await PROFILES.remove(p.id, { name: p.name, words: tick.checked, ...auth });
         pageLockSet(false, p.id);
+        if (typeof p.did === 'string' && p.did) { prefsDrop(`draft:${p.did}:`); prefsDrop(`seen:${p.did}`); }
         await closeSheet();
         if (!r?.reload) { await loadProfiles(); await refresh(); toast(t('{label} removed.', { label })); }
       } catch (e) { put(say, inlineError(e)); b.disabled = false; }
@@ -9705,10 +10501,13 @@
         SEC.st?.here && WORDS?.set ? btn(t('Backup and recovery'), () => go('set-backup')) : null));
     };
   });
-  // ---- The call alone (the Android app, sigeloLocal.callOnly: the app lock deferred by a call, or the app over the lock
-  // screen for a ring): data-call-only on the body, nothing of the app under the call screen, every other screen refused (go, tab,
-  // home, swap, Back, a notification's tap); off, the screen that was on top is drawn again.
-  const CO = { on: LOCAL?.callOnly?.() === true, tag: null };
+  // ---- The call alone (the Android app, sigeloLocal.callOnly: the app locked while our own ring or call lasts, or the app over
+  // the lock screen for a ring; another app's call never): data-call-only on the body, nothing of the app under the call screen,
+  // every other screen refused (go, tab, home, swap, Back, a notification's tap); off, the screen that was on top is drawn again.
+  // Its screen is never blank: the lock in one line, the call (with whom, ringing or how long), Unlock (the person's tap asks the
+  // screen lock now, the call on: local.unlock({app}); confirmed, the shell ends call-only and the whole app shows with the call
+  // bar), Back to the call while the call screen is away; a no or a prompt the system closed said, with Try again.
+  const CO = { on: LOCAL?.callOnly?.() === true, tag: null, busy: false, err: null };
   function callOnlyPaint() { if (CO.on) document.body?.setAttribute?.('data-call-only', ''); else document.body?.removeAttribute?.('data-call-only'); }
   callOnlyPaint();
   LOCAL?.onCallOnly?.((on) => {
@@ -9718,11 +10517,54 @@
     CO.tag = null;
     void Promise.resolve(render()).then(() => (tag ? openTag(tag) : undefined));
   });
+  /** The call this page has (CALL.phone's view) in one line; none here (the receiver's page still holds it): a call is on. */
+  function coCall() {
+    const v = CALL.phone?.view?.(), c = v?.live && v.call && v.call.state !== 'ended' ? v.call : null;
+    if (!c) return { line: t('A call is on'), live: false };
+    const name = c.name ?? contactBy(c.did)?.name ?? '';
+    const line = c.dir === 'in' && c.state === 'incoming' ? t('{name} is calling', { name })
+      : c.state === 'active' ? t('In a call with {name} · {mss}{v}', { name, mss: mss(c.secs ?? 0), v: v.reconnecting ? t(' · Reconnecting') : '' })
+        : c.state === 'connecting' ? t('Connecting to {name}', { name }) : t('Calling {name}…', { name });
+    return { line, live: true };
+  }
+  /** Unlock's tap: the app lock asked now (the shell's prompt over the call); answered, call-only ends (the shell says it). */
+  async function coUnlock() {
+    if (CO.busy) return;
+    CO.busy = true; CO.err = null; CO.paint?.();
+    try { await LOCAL.unlock({ app: true }); } catch (e) { CO.err = e?.check === 'lock_closed' ? 'closed' : 'no'; }
+    CO.busy = false; CO.paint?.();
+  }
   function drawCallOnly() {
-    S.view = 'call-only'; S.update = () => {};
+    S.view = 'call-only';
+    // Built once, then only their words and states change (the clock each second): a screen reader and the focus keep their place.
+    const call = h('p', { class: 'lead', 'data-co-call': '' }), note = h('p', { class: 'help', role: 'status', 'aria-live': 'polite', 'data-co-note': '' });
+    const unlock = typeof LOCAL?.unlock === 'function' ? btn(t('Unlock'), () => void coUnlock(), { kind: 'pri', ic: 'lock' }) : null;
+    const back = btn(t('Back to the call'), () => { callReturn(); CO.paint?.(); }, { ic: 'phone' });
+    unlock?.setAttribute('data-co-unlock', ''); back.setAttribute('data-co-back', '');
+    const paint = () => {
+      const k = coCall(), away = k.live && (CALL.min || !CALL.el || CALL.el.hidden);
+      if (call.textContent !== k.line) call.textContent = k.line;
+      back.hidden = !away;
+      const n = CO.err === 'closed' ? t('This phone closed the screen lock during the call. Try again, or Sigelo asks once the call ends.')
+        : CO.err === 'no' ? t('Not unlocked. Try again, or Sigelo asks once the call ends.') : '';
+      if (note.textContent !== n) note.textContent = n;
+      if (unlock) {
+        const w = CO.err ? t('Try again') : t('Unlock');
+        if (unlock.lastChild?.textContent !== w) put(unlock, icon('lock'), w);
+        unlock.disabled = CO.busy;
+        if (CO.busy) unlock.setAttribute('aria-busy', 'true'); else unlock.removeAttribute('aria-busy');
+      }
+    };
+    CO.paint = paint; S.update = paint;
+    const tm = setInterval(paint, 1000);
+    S.leave = () => { clearInterval(tm); if (CO.paint === paint) CO.paint = null; CO.err = null; };
+    paint();
     mount(h('div', { class: 'screen locked', 'data-screen': 'call-only' },
-      h('div', { class: 'hero center stack' }, h('div', { class: 'badge-ic' }, icon('lock')), h('h1', { class: 'big' }, t('Sigelo is locked')),
-        h('p', { class: 'lead' }, t('Only the call is open. The rest of the app opens after it, with your lock.')))));
+      h('div', { class: 'hero center stack' }, h('div', { class: 'badge-ic' }, icon('lock')), h('h1', { class: 'big' }, t('Sigelo is locked')), call,
+        h('p', { class: 'help' }, t('Unlock to use the app during the call. The call goes on.')), note),
+      h('div', { class: 'foot' }, unlock, back)));
+    // Its heading said first by a screen reader, unless the call screen (a dialog) is over it: the focus stays there.
+    if (!CALL.el || CALL.el.hidden) { const hd = app.querySelector?.('h1'); if (hd) { hd.setAttribute('tabindex', '-1'); hd.focus?.({ preventScroll: true }); } }
   }
   const WORDS_VIEWS = new Set(['words-show', 'words-change', 'words-set', 'words-remove', 'seat-take', 'backup-make']);
   // The screens that show or guard the words ask the screen lock first (the mock's lock rule: the app's opening,
@@ -9758,14 +10600,19 @@
   // Answer, Decline; the screen the user was on stays); the ring and the ringback sound on as on the screen.
   const callLib = lazy('/call.mjs');
   const CALL = { phone: null, made: false, el: null, out: null, tone: null, back: null, endAt: 0, endId: null, to: null, outputs: false, min: false, minId: null, entry: false, popping: false, bar: null,
-    vid: null, vidSt: null, pre: null, preSt: null, tile: null, corner: 0, cams: 0, drag: null, say: null, parts: null };
+    vid: null, vidSt: null, pre: null, preSt: null, tile: null, corner: 0, cams: 0, drag: null, say: null, parts: null, sheet: false, sheetSeen: false };
   const callsHere = () => !SHELL && (backend === http || Boolean(LOCAL && LOCAL.mode?.())) && S.snap?.call !== undefined
     && typeof globalThis.RTCPeerConnection === 'function' && typeof navigator.mediaDevices?.getUserMedia === 'function';
   const micErr = (e) => Object.assign(new Error(String(e?.message ?? e)), { check: e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'mic_permission' : e?.check ?? 'no_mic' });
   const camErr = (e) => Object.assign(new Error(String(e?.message ?? e)), { check: e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'camera_permission' : e?.check ?? 'no_camera' });
-  /** A call's camera (front: user, back: environment), 320 × 240 at 15 fps (call.mjs VIDEO); the cameras counted for Switch camera. */
+  /**
+   * A call's camera (front: user, back: environment), 320 × 240 at 15 fps (call.mjs VIDEO); the cameras counted for Switch
+   * camera. That side for sure (exact): a mere hint is ignored by some phones (Switch camera opened the same camera again);
+   * a device without it (a laptop's one camera) gets the hint.
+   */
   async function camNow(facing) {
-    const st = await navigator.mediaDevices.getUserMedia({ video: { ...CALL.lib.VIDEO, facingMode: facing }, audio: false }).catch((e) => { throw camErr(e); });
+    const ask = (fm) => navigator.mediaDevices.getUserMedia({ video: { ...CALL.lib.VIDEO, facingMode: fm }, audio: false });
+    const st = await ask({ exact: facing }).catch((e) => (['OverconstrainedError', 'NotFoundError'].includes(e?.name) ? ask(facing) : Promise.reject(e))).catch((e) => { throw camErr(e); });
     void Promise.resolve(navigator.mediaDevices.enumerateDevices?.()).then((l) => { if (Array.isArray(l)) { CALL.cams = l.filter((d) => d.kind === 'videoinput').length; if (CALL.phone) callDraw(CALL.phone.view()); } }).catch(() => {});
     return st;
   }
@@ -10014,7 +10861,7 @@
     if (!c || !v.live) return;
     if (c.dir === 'in' && c.state === 'incoming') stay = true;   // a ring minimised: the screen the user was on, not the caller's chat
     CALL.min = true; CALL.minId = c.id; CALL.outputs = false;
-    if (v.video?.mine === 'on' || v.video?.theirs === 'on') void CALL.phone.videoAway(true);   // video: nothing sent while away (battery), still received
+    if ((v.video?.mine ?? 'off') !== 'off' || v.video?.theirs === 'on') void CALL.phone.videoAway(true);   // video: nothing sent while away (battery), still received
     callDraw(v);
     if (!stay && !L.locked && contactBy(c.did) && !(S.view === 'chat' && top()?.arg === c.did)) void go('chat', c.did);
   }
@@ -10091,12 +10938,52 @@
     return h('button', { type: 'button', class: `ib callout${now === 'speaker' ? ' on' : ''}`, 'aria-label': t('Audio output: {v}', { v: t(OUTPUT[now][0]) }), ...(others.length > 1 && { 'aria-expanded': CALL.outputs ? 'true' : 'false' }),
       onclick: () => { if (others.length === 1) pick(others[0]); else { CALL.outputs = !CALL.outputs; if (p) callDraw(p.view()); } } }, icon(OUTPUT[now][1]), t(OUTPUT[now][0]));
   }
-  /** Camera, beside Mute: where this page has a camera (a tab, the phone app); pressed while this side sends video. */
+  /** Camera, beside Mute: where this page has a camera (a tab, the phone app); pressed while this side sends video. A tap opens
+   *  the camera sheet (callSheet): the preview before sharing, or, while sharing, Switch camera and Stop video. */
   function callCam(v, p) {
     const vd = v.video;
     if (!vd?.can) return null;
     const on = vd.mine === 'on';
-    return h('button', { type: 'button', class: `ib callcam${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false', 'aria-label': t('Camera'), onclick: () => void p?.video(!on) }, icon('camera'), t('Camera'));
+    return h('button', { type: 'button', class: `ib callcam${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false', 'aria-label': t('Camera'), onclick: () => callSheetOpen(p) }, icon('camera'), t('Camera'));
+  }
+  /** The camera sheet opened: the camera opened for the preview (only shown here) unless it is shared already. */
+  function callSheetOpen(p) {
+    if (!p) return;
+    CALL.sheet = true; CALL.sheetSeen = false;
+    if ((p.view().video?.mine ?? 'off') === 'off') void p.preview();
+    callDraw(p.view());
+  }
+  /** The camera sheet closed (Cancel: the preview's camera closed too; Share, Done, Stop video: as they say). */
+  function callSheetClose(p, then) {
+    CALL.sheet = false;
+    if (then) void then();
+    if (p) callDraw(p.view());
+    const c = CALL.el?.querySelector?.('.callcam');
+    try { c?.focus?.(); } catch {}
+  }
+  /**
+   * The camera sheet over the call screen: this side's camera full size (mirrored for the front one, as a mirror is; the far
+   * end gets it unmirrored), what it means in one line, the buttons at the bottom (the thumb's reach): the preview: Switch
+   * camera (two cameras), Cancel, Share video (nothing sent before it); while sharing: Switch camera, Stop video, Done.
+   * The system Back: Cancel, or Done. The audio goes on underneath as it was.
+   */
+  function callSheet(vd, p) {
+    const sharing = vd.mine === 'on', open = sharing || vd.mine === 'preview';
+    const cancel = () => callSheetClose(p, () => p?.video(false));
+    const done = () => callSheetClose(p);
+    CALL.esc = sharing ? done : cancel;
+    const note = vd.error ? callVideoNote(vd, '') : !open ? t('Starting the camera…') : vd.paused === 'away' ? t('The camera is off while the call is in the background.')
+      : sharing ? (vd.paused === 'weak' ? t('Video paused: weak connection') : t('They see this.')) : t('Only you see this. Nothing is sent until you tap Share video.');
+    const ib = (cls, ic, label, onclick) => h('button', { type: 'button', class: `ib ${cls}`, 'aria-label': label, onclick }, icon(ic), label);
+    const flip = open && CALL.cams >= 2 ? ib('callsheet-flip', 'reset', t('Switch camera'), () => void p?.flip()) : null;
+    const main = sharing ? [ib('callsheet-stop', 'x', t('Stop video'), () => callSheetClose(p, () => p?.video(false))), ib('callsheet-done pri', 'check', t('Done'), done)]
+      : [ib('callsheet-cancel', 'x', t('Cancel'), cancel), open ? ib('callsheet-share pri', 'camera', t('Share video'), () => callSheetClose(p, () => p?.video(true))) : null];
+    const sheet = CALL.sheetEl ?? (CALL.sheetEl = h('div', { class: 'callsheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('Your camera') }));
+    sheet.className = `callsheet${vd.facing === 'user' ? ' mirror' : ''}`;
+    put(sheet, open && CALL.preSt ? CALL.pre : null, h('p', { class: 'callsheet-say' }, note), h('div', { class: 'callsheet-btns' }, flip, ...main));
+    // Focus on the sheet's main button once it shows (a screen reader and a keyboard start there).
+    if (!CALL.sheetSeen && open) { CALL.sheetSeen = true; const m = main.at(-1) ?? main[0]; setTimeout(() => { try { m?.focus?.(); } catch {} }, 0); }
+    return { el: sheet, note };
   }
   /** Switch camera (front, back): while this side's camera is on and the device has two. */
   function callFlip(v, p) {
@@ -10171,12 +11058,16 @@
     if (!live) CALL.outputs = false;
     // Video: the far end's full screen while it sends, this side's preview in a tile; both off: the screen as an audio call.
     const vd = live && c.state === 'active' ? v.video : null, stage = vd?.theirs === 'on' && !vd.theirsPaused && CALL.vidSt ? CALL.vid : null;
-    const tile = vd?.mine === 'on' && CALL.preSt ? callTile(vd) : null, vnote = vd ? callVideoNote(vd, name) : null;
+    // The camera sheet (the preview before sharing; switch or stop while sharing): over the screen, this side's camera in it.
+    if (!vd?.can) CALL.sheet = false;
+    const sheet = CALL.sheet && vd ? callSheet(vd, p) : null;
+    const tile = vd?.mine === 'on' && CALL.preSt && !sheet ? callTile(vd) : null, vnote = vd && !sheet ? callVideoNote(vd, name) : null;
+    if (sheet) said += ` · ${sheet.note}`;
     if (stage) { el.setAttribute?.('data-video', ''); head.splice(0, 1); } else el.removeAttribute?.('data-video');
     if (vnote) { line = h('span', null, line, h('span', { class: 'callnote' }, ` · ${vnote}`)); said += ` · ${vnote}`; }
     const awayT = ringing ? t('Back') : t('Back to the chat');   // a ring minimised stays on the screen under it
     const away_ = canAway ? h('button', { type: 'button', class: 'ib callaway', 'aria-label': awayT, title: awayT, onclick: callAway }, icon('back')) : null;
-    put(CALL.parts, stage, away_, tile, h('div', { class: 'callbox' }, head, h('p', { class: 'callstate' }, line), ended ? null : words, h('div', { class: 'btns' }, btns), live ? callOutputs(v, p) : null, CALL.out));
+    put(CALL.parts, stage, away_, tile, h('div', { class: 'callbox' }, head, h('p', { class: 'callstate' }, line), ended ? null : words, h('div', { class: 'btns' }, btns), live ? callOutputs(v, p) : null, CALL.out), sheet?.el ?? null);
     say(said);
   }
 
@@ -11751,8 +12642,9 @@
     const v = { el, play, ttl, sub, did, m, at: Date.now(), seen: false };
     (MU.views.get(f.sha256) ?? MU.views.set(f.sha256, new Set()).get(f.sha256)).add(v);
     trackPaint(v);
-    return here ? msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => fileRead(`n=${m.n}`) }))
+    const held = here ? msgHold(el, m, name, pick, carried(null, { name: f.name, size: f.size, read: () => fileRead(`n=${m.n}`) }))
       : savable(m) || pick ? msgHold(el, m, name, pick, null) : el;
+    return pick ? replyable(held, pick) : held;
   }
   screen('select-text', {}, () => {
     const tx = SEL.cur;
@@ -11870,6 +12762,8 @@
     const at = top(), did = (at?.view === 'chat' || at?.view === 'chat-info') && typeof at.arg === 'string' && Number.isSafeInteger(m.n) ? at.arg : null;
     sheet({ title: m.dir === 'out' ? t('Your message') : who, lead: String(x?.text ?? x?.file?.name ?? '').split('\n')[0].slice(0, 120) || null, body: [list(
       pick ? row({ compact: true, start: icon('back'), title: t('Reply'), onclick: after(pick) }) : null,
+      // A picture, a GIF or a video of this chat: Open, the media viewer at it.
+      at?.view === 'chat' && Number.isSafeInteger(m.n) && MV.chat?.ms.some((y) => y.n === m.n) ? row({ compact: true, start: icon('image'), title: t('Open'), attrs: { 'data-mv-open': String(m.n) }, onclick: after(() => mediaOpen(m)) }) : null,
       ...(x?.text ? copyRows(x.text, after) : []),
       ...galleryRows(m, after),
       ...stickerRows(m, after),
@@ -13159,8 +14053,8 @@
   }
   function orderCard(o) {
     const cur = curIn(o);
-    if (o.role === 'seller' && o.vat_hold && !o.invoice_doc) return [h('b', null, t('Order')), h('p', null, t('Total {price}', { price: money(o.total_gross, cur) })), vatHoldCard(o)];
-    return [h('b', null, t('Order')), h('ul', { class: 'deal-lines' }, (o.lines ?? []).map((l) => h('li', null, l.total ? t('{n} × {title} · {price}', { n: t.num(l.qty), title: l.title, price: money(l.total, cur) }) : t('{n} × {title}', { n: t.num(l.qty), title: l.title })))),
+    if (o.role === 'seller' && o.vat_hold && !o.invoice_doc) return [h('b', null, t('Order details')), h('p', null, t('Total {price}', { price: money(o.total_gross, cur) })), vatHoldCard(o)];
+    return [h('b', null, t('Order details')), h('ul', { class: 'deal-lines' }, (o.lines ?? []).map((l) => h('li', null, l.total ? t('{n} × {title} · {price}', { n: t.num(l.qty), title: l.title, price: money(l.total, cur) }) : t('{n} × {title}', { n: t.num(l.qty), title: l.title })))),
       o.total_gross ? h('p', null, t('Total {price}', { price: money(o.total_gross, cur) })) : null,
       o.role === 'buyer' && o.state === 'draft_order' ? [h('p', { class: 'help' }, t('{how}. The seller answers with the invoice.', { how: settleWord({ kind: o.settle }) })), h('div', { class: 'btns' }, btn(t('Confirm order'), () => dealDo(`/api/market/orders/${o.id}/confirm`, {}, t('Order sent')), { kind: 'pri' }))]
         : h('p', { class: o.state === 'refused' ? 'help warn' : 'help' }, o.state === 'refused' ? t('Refused: {why}', { why: o.why ?? '' }) : o.role === 'seller' && o.state === 'ordered' ? t('Ordered') : t(DEAL_STATE[o.state] ?? o.state)),
@@ -13745,7 +14639,7 @@
     if (o.state === 'shipped') return [h('p', null, t('Shipped · {how}', { how: [o.shipped?.carrier, o.shipped?.tracking].filter(Boolean).join(' ') || t('no tracking') })),
       buyer ? h('div', { class: 'btns' }, btn(t('It arrived'), () => dealDo(`/api/market/orders/${o.id}/received`, {}, t('{name} was told', { name: c.name })), { kind: 'pri' })) : null];
     if (o.state === 'released') return h('p', null, buyer ? t('Released · the file is on its way') : file ? t('File released') : t('Result sent'));
-    if (o.state === 'delivered' && !file && o.agreement) return buyer ? [h('p', null, t('Result received')), h('div', { class: 'btns' }, btn(t('Accept the result'), () => dealDo(`/api/market/agreements/${o.id}/accept`, {}, t('Accepted')), { kind: 'pri' })), h('p', { class: 'help' }, t('No answer in 7 days counts as accepted.'))]
+    if (o.state === 'delivered' && !file && o.agreement) return buyer ? [h('p', null, t('Result received')), h('div', { class: 'btns' }, btn(t('Accept the result'), () => dealDo(`/api/market/agreements/${o.id}/accept`, {}, t('Result accepted')), { kind: 'pri' })), h('p', { class: 'help' }, t('No answer in 7 days counts as accepted.'))]
       : h('p', null, t('Delivered · they have 7 days to answer'));
     if (['delivered', 'done', 'invoiced', 'paid'].includes(o.state) && o.delivered) return [h('p', { class: 'ok', 'data-delivered': '' }, file ? (buyer ? (o.copy ? t('Unlocked · matches the agreement') : t('File received, matches the agreement')) : t('They received the file; it matches')) : o.agreement ? t('Result received') : buyer ? t('Received') : t('They received it')),
       o.state === 'done' ? h('p', { class: 'help' }, t('Done')) : null, againRow(o)];
@@ -13925,7 +14819,7 @@
         sec(t('Waiting for your answer')),
         wait.length ? list(wait.map((r) => row({ start: avatar('person', reqWho(r)), title: reqHead(r), subCls: 'wrap', sub: [wordsLine(r.words), t('Answer {when}', { when: inDays(r.exp) })].join(' · '), chev: true, attrs: { 'data-mk-req': r.id }, onclick: () => requestReceived(r) })))
           : h('div', { class: 'list' }, empty(t('No requests waiting'), t('Buyers who find your listings ask here. You have 7 days to answer each.'), btn(t('Add a listing'), () => newListing(), { kind: 'pri' }))),
-        done.length ? [sec(t('Accepted')), list(done.map((r) => row({ start: avatar('person', reqWho(r)), title: reqHead(r), subCls: 'wrap', sub: contactBy(r.did) ? t('Paired: open the chat') : t('Pairing…'), chev: true, onclick: () => (contactBy(r.did) ? go('chat', r.did) : go('market-pairing', r.did)) })))] : null,
+        done.length ? [sec(t('Accepted by you')), list(done.map((r) => row({ start: avatar('person', reqWho(r)), title: reqHead(r), subCls: 'wrap', sub: contactBy(r.did) ? t('Paired: open the chat') : t('Pairing…'), chev: true, onclick: () => (contactBy(r.did) ? go('chat', r.did) : go('market-pairing', r.did)) })))] : null,
         sec(t('Sent')),
         sent.length ? list(sent.map((x) => row({ start: avatar('person', x.name), title: x.kind === 'group' ? t('{name}, in {group}', { name: x.name, group: x.group_name }) : t('{title} from {name}', { title: x.title, name: x.name }), subCls: 'wrap', attrs: { 'data-mk-sent-row': x.state },
           sub: [x.kind === 'group' ? null : money(x.gross, x.currency), t(SENT_WORD[x.state] ?? x.state), x.state === 'sent' ? t('Answer {when}', { when: inDays(x.exp) }) : null].filter(Boolean).join(' · '), chev: x.state === 'paired' && Boolean(contactBy(x.seller)),
@@ -14692,7 +15586,7 @@
     if (polling || L.locked) return;
     polling = true;
     const asked = Date.now();
-    try { S.snap = await backend.call('GET', `/api/state?since=${S.snap?.seq ?? 0}`); S.fatal = null; N.snapAt = asked; } catch (e) { S.fatal = e; }
+    try { S.snap = await backend.call('GET', `/api/state?since=${S.snap?.seq ?? 0}`); S.fatal = null; N.snapAt = asked; picKeep(asked); } catch (e) { S.fatal = e; }
     if (!S.fatal) await walletMirror();
     if (!S.fatal) { try { await callPoll(); } catch {} }
     if (!S.fatal && callsHere()) { try { await stripPoll(); } catch {} }
@@ -14759,7 +15653,7 @@
     return top().view === 'chats';
   };
   // The tests (apps/web/test-web.mjs) reach every screen by name through this hook; a page never has it.
-  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), emojiReset: () => { EMO.all = null; EMO.p = null; }, screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()), netFired: () => NET.fired, netAged: () => { NET.seen = 0; }, discMs: () => CALL.phone?.o.disconnectedMs, netPending: () => NET.t !== null, netFlush: () => { if (NET.t !== null) { clearTimeout(NET.t); netFire(); } },
+  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), emojiReset: () => { EMO.all = null; EMO.p = null; }, screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()), netFired: () => NET.fired, netAged: () => { NET.seen = 0; }, discMs: () => CALL.phone?.o.disconnectedMs, callVideo: () => CALL.phone?.view().video ?? null, netPending: () => NET.t !== null, netFlush: () => { if (NET.t !== null) { clearTimeout(NET.t); netFire(); } },
     sheets: { 'deal-pay': (i, c) => payAllowance(i, c), 'refund-pay': (o, inv, mo, c) => payRefund(o, inv, mo, c), 'new-chat': openNewChat, profiles: openProfiles, 'profile-add': addProfile, picture: pictureSheet, rename: renameSheet, confirm: ask,
       'market-notice': () => { if (MK.cat) MK.cat.notice = false; return noticeGate(); }, 'market-received': () => { const r = (MK.reqs ?? [])[0]; if (r) requestReceived(r); },
       'market-request': () => { const r = [...MK.results.values()][0]; if (r) requestSheet(r.ask, r); },

@@ -58,7 +58,9 @@ if (!hasRelay()) {
 const python = spawnSync('python3', ['-c', 'import pty'], { encoding: 'utf8' }).status === 0;
 const D = mkdtempSync(join(tmpdir(), 'sigelo-seats-'));
 const relay = await startTestRelay(D, 'relay.test');
-const env = (home: string): Record<string, string> => ({ PATH: process.env['PATH'] ?? '', SIGELO_KEY_PROVIDER: 'file', HOME: home, SIGELO_RELAY: 'relay.test', SIGELO_RELAY_ENDPOINTS: JSON.stringify(relay.endpoints) });
+// A machine sealed under a passphrase file (a headless node, KEYCHAIN.md): its commands from then on carry the file.
+const passFor: Record<string, string> = {};
+const env = (home: string): Record<string, string> => ({ PATH: process.env['PATH'] ?? '', SIGELO_KEY_PROVIDER: 'file', HOME: home, SIGELO_RELAY: 'relay.test', SIGELO_RELAY_ENDPOINTS: JSON.stringify(relay.endpoints), ...(passFor[home] && { SIGELO_IDENTITY_PASSPHRASE_FILE: passFor[home] }) });
 type Run = { status: number | null; stdout: string; stderr: string };
 const cli = (home: string, args: string[], o: { input?: string; env?: Record<string, string> } = {}) => new Promise<Run>((resolve) => {
   const c = spawn('node', [CLI, ...args], { env: { ...env(home), ...o.env }, cwd: home, detached: true });
@@ -257,6 +259,71 @@ try {
   }
 
   if (B) {
+    // ---- home groups from a standby (GROUPS.md "On a standby node"): node-b (FULL) reads the worker's home group from the seat's
+    // mirror, posts a text and a file through the seat (it posts them as the worker and mirrors them back); an admin verb is refused
+    // naming the seat and the command to run there
+    {
+      const gc = await cli(OP, ['group', 'create', 'crew', '--identity', W]);
+      ok('the worker\'s home group crew, made at the seat (node-a)', gc.status === 0, gc.stdout + gc.stderr);
+      await cli(OP, ['device', 'sync', '--identity', W, '--wait', '3']);
+      await cli(NB, ['device', 'sync', '--identity', B, '--wait', '5']);
+      const gl = await cli(NB, ['group', 'list', '--identity', BW]);
+      const gls = (json(gl.stdout)['groups'] ?? []) as { name: string; kind: number }[];
+      ok('group list on node-b (a standby): crew, a home group, from the seat\'s records; nothing logs in as the worker', gl.status === 0 && json(gl.stdout)['standby'] === true && json(gl.stdout)['seat'] === 'node-a'
+        && gls.some((g) => g.name === 'crew' && g.kind === 2) && !gl.stderr.includes('seat_elsewhere'), gl.stdout + gl.stderr);
+      const gs = await cli(NB, ['group', 'send', 'crew', 'hello from node-b', '--identity', BW]);
+      ok('group send on node-b: through the seat (via seat, node-a), never seat_elsewhere', gs.status === 0 && json(gs.stdout)['via'] === 'seat' && json(gs.stdout)['seat'] === 'node-a' && !gs.stderr.includes('seat_elsewhere'), gs.stdout + gs.stderr);
+      // A file of 150 KB: two parts (mirror.mjs GROUP_PART), put together at the seat.
+      const notes = 'node-b notes\n'.repeat(12000);
+      writeFileSync(join(NB, 'notes.txt'), notes);
+      const gf = await cli(NB, ['group', 'send', 'crew', '--file', 'notes.txt', '--caption', 'the notes', '--identity', BW]);
+      ok('group send --file on node-b: through the seat too', gf.status === 0 && json(gf.stdout)['via'] === 'seat', gf.stdout + gf.stderr);
+      type Shown = { messages: { text?: string; mine?: boolean; file?: { name: string; size: number }; status?: string; name?: string }[] };
+      let seatShow: Shown = { messages: [] };
+      for (let k = 0; k < 4; k++) {
+        await cli(OP, ['device', 'sync', '--identity', W, '--wait', '3']);
+        seatShow = json((await cli(OP, ['group', 'show', 'crew', '--identity', W])).stdout) as unknown as Shown;
+        if (seatShow.messages?.some((m) => m.file?.name === 'notes.txt')) break;
+      }
+      ok('…the seat posted both in crew as the worker: the text, and notes.txt (its size, its caption)', seatShow.messages?.some((m) => m.text === 'hello from node-b' && m.mine === true)
+        && seatShow.messages?.some((m) => m.file?.name === 'notes.txt' && m.file.size === notes.length && m.text === 'the notes' && m.mine === true), JSON.stringify(seatShow).slice(0, 800));
+      const fromSeat = await cli(OP, ['group', 'send', 'crew', 'from the seat', '--identity', W]);
+      let bShow: Shown = { messages: [] };
+      for (let k = 0; k < 4; k++) {
+        await cli(OP, ['device', 'sync', '--identity', W, '--wait', '3']);
+        await cli(NB, ['device', 'sync', '--identity', B, '--wait', '5']);
+        bShow = json((await cli(NB, ['group', 'show', 'crew', '--identity', BW])).stdout) as unknown as Shown;
+        if (bShow.messages?.some((m) => m.text === 'from the seat')) break;
+      }
+      const mine = bShow.messages?.filter((m) => m.mine === true) ?? [];
+      ok('…mirrored back: group show on node-b has its post (sent), the file\'s line, and the seat\'s own post, once each', fromSeat.status === 0
+        && mine.filter((m) => m.text === 'hello from node-b').length === 1 && mine.find((m) => m.text === 'hello from node-b')?.status === 'sent'
+        && mine.filter((m) => /^file notes\.txt \(\d+ bytes\): the notes$/.test(m.text ?? '')).length === 1 && bShow.messages.filter((m) => m.text === 'from the seat').length === 1, JSON.stringify(bShow).slice(0, 1200));
+      const kk = await cli(NB, ['group', 'kick', 'crew', 'carl', '--identity', BW]);
+      ok('group kick on node-b: refused seat_elsewhere in one line, naming the seat (node-a) and the command to run there', kk.status === 1 && kk.stderr.includes('seat_elsewhere') && kk.stderr.includes('node-a')
+        && kk.stderr.includes('sigelo-agent group kick crew carl --identity') && !kk.stderr.includes('device seat take'), kk.stderr);
+    }
+
+    // ---- node-b sealed under a passphrase file (headless): the worker's key and the cluster keeper both; every node-b step after
+    // this (its watchers, hooks, host, the takes, the failover and its return race) runs sealed; a wrong passphrase refuses
+    {
+      const pf = join(D, 'nb-pass.txt'), bad = join(D, 'nb-bad.txt'), kfB = BW.replace(/\.json$/, '.keeper.json');
+      writeFileSync(pf, 'node-b passphrase\n', { mode: 0o600 }); writeFileSync(bad, 'not node-b\'s passphrase\n', { mode: 0o600 });
+      const wh = await cli(NB, ['whoami', '--identity', BW]);
+      ok('node-b\'s worker file, plain: the warning names its cluster keeper too', wh.status === 0 && wh.stderr.includes(`keeper root in plain hex at ${kfB}`) && wh.stderr.includes('identity key in plain hex'), wh.stderr);
+      const se = await cli(NB, ['seal', '--passphrase-file', pf, '--identity', BW]), kb = readJ(kfB), bwS = readJ(BW);
+      ok('seal --passphrase-file on node-b: the worker\'s key and the cluster keeper sealed (no root_hex: root sigelo-seal/1), still a cluster keeper', se.status === 0 && kb['root_hex'] === undefined
+        && (kb['root'] as { v?: string })?.v === 'sigelo-seal/1' && kb['cluster'] === true && typeof bwS['secret'] === 'object' && !readFileSync(kfB, 'utf8').includes(String(kc['root_hex'])), se.stdout + se.stderr);
+      passFor[NB] = pf;
+      const ks = await cli(NB, ['keys', 'status', '--identity', BW]), kw = await cli(NB, ['keys', 'status', '--identity', BW], { env: { SIGELO_IDENTITY_PASSPHRASE_FILE: bad } });
+      const j = json(ks.stdout) as { signs?: boolean; keeper?: { form: string; opens: boolean } }, jw = json(kw.stdout) as { signs?: boolean; code?: string; keeper?: { opens: boolean; code?: string } };
+      ok('keys status with the passphrase file: signs, the keeper root passphrase-sealed and opening; a wrong one: passphrase_wrong for both, no warning', j.signs === true && j.keeper?.form === 'passphrase' && j.keeper.opens === true
+        && jw.signs === false && jw.code === 'passphrase_wrong' && jw.keeper?.opens === false && jw.keeper.code === 'passphrase_wrong' && !ks.stderr.includes('plain hex'), ks.stdout + kw.stdout + ks.stderr);
+      const listOk = await cli(NB, ['device', 'list', '--json', '--identity', BW]), wrongRun = await cli(NB, ['device', 'list', '--json', '--identity', BW], { env: { SIGELO_IDENTITY_PASSPHRASE_FILE: bad } });
+      ok('…the cluster keeper opens with it (device list reads the nodes through it); a wrong passphrase refuses: passphrase_wrong, exit 1', listOk.status === 0 && Array.isArray(json(listOk.stdout)['devices'])
+        && wrongRun.status === 1 && wrongRun.stderr.includes('passphrase_wrong'), listOk.stderr + wrongRun.stderr);
+    }
+
     // ---- hooks on node-b only
     const hk = await cli(OP, ['device', 'cluster', 'hooks', 'node-b', '--identity', W]);
     ok('device cluster hooks node-b at the seat: the list carries hooks on node-b', hk.status === 0 && list(W).devices.some((d) => d.name === 'node-b' && d.hooks === true), hk.stdout + hk.stderr);
@@ -348,7 +415,7 @@ try {
         const tx = opC ? await sw.send(opC.did, 'text through the seat', '') : { status: 'none' };
         ok('…a standby host\'s settings to the operator: refused in one line ("settings and events are the seat\'s"); its text goes', st.status === 'refused' && /settings and events are the seat's/.test((st as { detail?: string }).detail ?? '') && tx.status !== 'refused', JSON.stringify([opC?.name, st, tx]));
       } finally { await sw.close(); }
-      Object.assign(process.env, env(OP)); delete process.env['SIGELO_IDENTITY'];
+      Object.assign(process.env, env(OP)); delete process.env['SIGELO_IDENTITY']; delete process.env['SIGELO_IDENTITY_PASSPHRASE_FILE'];
       try { process.kill(-seatW.pid!, 'SIGTERM'); } catch {}
       await sleep(1500);
     }
@@ -377,7 +444,7 @@ try {
     // ---- automatic failover (opt-in; CLUSTER.md "Failover"). A failover minute lasts 2 s here; the seat checks its node's inbox
     // and the nodes their order boxes every 2 s. node-b holds the seat (epoch 2) and runs nothing: the relay says its session is gone.
     const fast = { SIGELO_FAILOVER_MINUTE_S: '2', SIGELO_SEAT_CHECK_S: '2', SIGELO_ORDER_POLL_S: '2' };
-    Object.assign(process.env, env(OP), fast); delete process.env['SIGELO_IDENTITY'];
+    Object.assign(process.env, env(OP), fast); delete process.env['SIGELO_IDENTITY']; delete process.env['SIGELO_IDENTITY_PASSPHRASE_FILE'];
     const { startWatch: watchAt } = await import('./sigelo-agent-watch.ts');
     const aSaid: string[] = [];
     ok('failover is off by default: the lists carry none', list(BW).failover === undefined && list(W).failover === undefined && list(BW).seat?.epoch === 2);
@@ -426,12 +493,12 @@ try {
     // the seat, can find epoch 4 in time (before 0.1.27 it acted first and checked once a minute).
     process.env['SIGELO_SEAT_CHECK_S'] = '600';
     const ft = await cli(NB, ['device', 'seat', 'take', '--force', '--again', '--identity', BW]);
-    ok('a forced take on node-b while node-a runs as the seat (a cut-off seat\'s case): epoch 4, node-b', ft.status === 0 && holder(BW) === 'node-b' && list(BW).seat?.epoch === 4, ft.stdout + ft.stderr);
+    ok('a forced take on node-b (sealed) while node-a runs as the seat (a cut-off seat\'s case): epoch 4, node-b; the list into node-a\'s order box though both log in as the worker', ft.status === 0 && holder(BW) === 'node-b' && list(BW).seat?.epoch === 4 && !ft.stderr.includes('the order boxes:'), ft.stdout + ft.stderr);
     // The bound is the return race's (330 s), not one minute: the release export's load once took longer.
     const e2 = await Promise.race([wf.ended, sleep(330000).then(() => 'timeout')]);
     process.env['SIGELO_SEAT_CHECK_S'] = fast.SIGELO_SEAT_CHECK_S;
     await wf.close();
-    ok('…the running old seat finds epoch 4 in its node\'s inbox at the head of its next device round (its minute check 600 s away) and stops logging in as the worker: it demotes itself, the loser of the race', e2 === 'seat: node-b' && holder(W) === 'node-b', `${e2}\n${aSaid.join('\n')}`);
+    ok('…the running old seat finds epoch 4 in its node\'s inbox at the head of its next device round (its minute check 600 s away) and stops logging in as the worker: it demotes itself, the loser of the race', e2 === 'seat: node-b' && holder(W) === 'node-b', `${e2}\n${aSaid.join('\n')}\n${ft.stderr.slice(-1500)}`);
     const parked = readdirSync(join(OP, '.config', 'moadim')).filter((f) => /^sigelo\.wk\.local\.parked\.3(-\d+)?\.sgs$/.test(f)), seatLoc = readJ(W.replace(/\.json$/, '.seat.json'));
     ok('…its handover waited for the watcher to stop (nothing it took after the read is left behind): done at its close, its state parked (epoch 3), no handover left waiting (#21)',
       parked.length > 0 && seatLoc['handover'] === undefined && !existsSync(W.replace(/\.json$/, '.carrier.json')),
@@ -503,6 +570,27 @@ try {
       const back = await cli(OP, ['inbox', '--identity', W]);
       ok('…node-a, back, refuses to log in as the worker: seat_elsewhere', back.status === 1 && back.stderr.includes('seat_elsewhere'), back.stderr);
       try { process.kill(-wb.pid!, 'SIGTERM'); } catch {}
+      await sleep(1500);
+      {
+        const sOut: string[] = [];
+        const ws2 = spawn('node', [CLI, 'watch', '--identity', BW], { env: { ...env(NB), ...fast }, cwd: NB, detached: true }); kids.push(ws2);
+        ws2.stderr.on('data', (d) => { sOut.push(String(d)); }); ws2.stdout.on('data', (d) => { sOut.push(String(d)); });
+        const up = await until(() => /watching/.test(sOut.join('')), 120000);
+        await sleep(3000);
+        const said = sOut.join('');
+        ok('…its watcher started again, sealed: it runs as the seat (node-b, epoch 6), no passphrase or key error, nothing in plain hex', up && holder(BW) === 'node-b' && !/passphrase_|seat_unknown|key_mismatch|plain hex/.test(said) && !/a standby node of/.test(said), said);
+        // A list-changing verb beside the running seat watcher: handed to it, run on its session (never busy, nothing stopped by
+        // hand); without --identity, SIGELO_IDENTITY names the worker file (no help text)
+        const fw = await cli(NB, ['device', 'cluster', 'failover', '3', '--identity', BW]);
+        ok('device cluster failover 3 on node-b while its sealed watcher holds the session: handed to the watcher (via watcher), the list carries failover 3',
+          fw.status === 0 && json(fw.stdout)['via'] === 'watcher' && json(fw.stdout)['failover'] === 3 && list(BW).failover === 3 && !fw.stderr.includes('busy'), fw.stdout + fw.stderr);
+        const fe = await cli(NB, ['device', 'cluster', 'failover', 'off'], { env: { SIGELO_IDENTITY: BW } });
+        const cs = await cli(NB, ['device', 'cluster', 'status'], { env: { SIGELO_IDENTITY: BW } });
+        ok('…off, and cluster status, with SIGELO_IDENTITY and no --identity: the worker file taken (no help text); off through the watcher too',
+          fe.status === 0 && json(fe.stdout)['via'] === 'watcher' && list(BW).failover === undefined && cs.status === 0 && json(cs.stdout)['worker'] === wDid && json(cs.stdout)['holder'] === 'node-b'
+          && !(fe.stderr + cs.stderr).includes('device seat take --force [--again]'), fe.stdout + fe.stderr + cs.stdout + cs.stderr);
+        try { process.kill(-ws2.pid!, 'SIGTERM'); } catch {}
+      }
     } finally { await page.close(); }
   }
 } finally {

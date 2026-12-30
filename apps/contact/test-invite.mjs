@@ -195,6 +195,10 @@ ok(gen.status === 0, `gen-invite.mjs --check: ${(gen.stderr || gen.stdout).trim(
   const { theirName, THEIR_NAME_MAX } = await import('./carrier.mjs');
   ok(theirName('  Ana  ') === 'Ana' && theirName('A\u202eB\u0007C\n') === 'ABC' && theirName('') === null && theirName('\u200f') === null && theirName(5) === null
     && [...theirName('x'.repeat(100))].length === THEIR_NAME_MAX && THEIR_NAME_MAX === 40, 'theirName: trimmed, control and bidi characters dropped, at most 40, else null');
+  ok(theirName('Alice\u200b') === 'Alice' && theirName('Bo\u200c\u200d\u2060\u00adb\u180e') === 'Bob' && theirName('\u200b\u3164') === null, 'theirName: zero-width and other invisible characters dropped');
+  const { nameKey } = await import('./store.mjs');
+  ok(['Bob', 'bob', 'b0b', 'B\u043eb', 'Bo\u200bb', 'BOB '].every((n) => nameKey(n) === 'bob') && nameKey('Bob') !== nameKey('Rob') && nameKey('rn') === nameKey('m') && nameKey('Jos\u00e9') === nameKey('Jose'),
+    'nameKey: case, lookalike letters (Cyrillic, digits), invisible characters and accents compare alike; other names do not');
   // Replies (carrier.mjs "Replies"): the label names the quoted text's hash and whose it is, read back from the other side.
   const { reLabel, reOf, quoteHash } = await import('./carrier.mjs');
   const l1 = reLabel('Dinner on Friday?', false), l2 = reLabel('Dinner on Friday?', true);

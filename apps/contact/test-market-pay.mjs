@@ -415,7 +415,9 @@ if (process.env.SIGELO_PEPPOL_DIR) {
   {
     const MONc = fixture('monero'), cs = agent('claim-seller'), cb = agent('claim-buyer');
     let sub = 0;
-    const cInvoice = async ({ amount, memo, ttl }) => { const addr = MONc.subaddress.slice(0, 91) + String(++sub).padStart(4, '1').replaceAll('0', 'z'); const body = { v: 'sigelo/0', typ: 'invoice', did: cs.did, method: 'monero', addr, iat: wnow, exp: wnow + ttl, nonce: 'z' + 'Q'.repeat(21), amount, memo }; return { addr, invoice: { body, sig: signAs(cs, body) } }; };
+    // Signed by the seller it is for (the buyer checks the signed invoice against the seller's chain).
+    const invoiceBy = (who) => async ({ amount, memo, ttl }) => { const addr = MONc.subaddress.slice(0, 91) + String(++sub).padStart(4, '1').replaceAll('0', 'z'); const body = { v: 'sigelo/0', typ: 'invoice', did: who.did, method: 'monero', addr, iat: wnow, exp: wnow + ttl, nonce: 'z' + 'Q'.repeat(21), amount, memo }; return { addr, invoice: { body, sig: signAs(who, body) } }; };
+    const cInvoice = invoiceBy(cs);
     const seen = new Map(), proofs = {};
     const monero = { ...S_.stubMonero({ ...MONc, check_tx_proof: proofs }, cInvoice), seen: async ({ addr }) => seen.get(addr) ?? { good: false } };
     const CS = W.add(cs, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Shop', country: 'DE', currency: 'EUR', monero: 'keeper', bank: { iban: 'DE89370400440532013000' } }, providers: { monero }, settings: { xmr_rate: '15000' } });
@@ -469,7 +471,7 @@ if (process.env.SIGELO_PEPPOL_DIR) {
     await CB.D.claim(h_.i.nonce, { method: 'monero', ref: MADE_UP, proof: 'OutProofV2' + 'x'.repeat(30) }); await W.pump();
     ok(CS.D.view(h_.id).claim.check.state === 'failed' && /does not check/.test(CS.D.view(h_.id).claim.check.detail) && recC(h_.id).status === 'issued', 'a proof that does not check: failed, said; not paid', JSON.stringify(CS.D.view(h_.id).claim));
     const ns = agent('claim-seller-bare'), nb = agent('claim-buyer-bare');
-    const NS = W.add(ns, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Shop', country: 'DE', currency: 'EUR', monero: 'keeper' }, providers: { monero: { invoice: cInvoice } }, settings: { xmr_rate: '15000' } });
+    const NS = W.add(ns, { entries: [{ id: 'beans', kind: 'offer', cat: 'unspsc:50201706', title: 'Coffee', gross: '6000', vat_rate: 7, unit: 'piece', settle: ['prepay'] }], setup: { name: 'Shop', country: 'DE', currency: 'EUR', monero: 'keeper' }, providers: { monero: { invoice: invoiceBy(ns) } }, settings: { xmr_rate: '15000' } });
     const NB = W.add(nb), xo = await NB.D.order({ to: ns.did, lines: [{ entry: 'beans', qty: 1 }], settle: 'prepay', draft: false }); await W.pump();
     await NB.D.claim(NB.D.view(xo.id).invoice_doc.nonce, { method: 'monero', ref: REAL, proof: MONc.tx_proof }); await W.pump();
     ok(NS.D.view(xo.id).claim.check.state === 'none' && NS.D.view(xo.id).state === 'invoiced', 'a Monero claim where no wallet connection can check it: none (the card says so), not paid', JSON.stringify(NS.D.view(xo.id).claim));
@@ -693,6 +695,9 @@ try {
   now += 61; await S.D.tick(); await flow(S, B); await flow(S, B);
   ok(['delivered', 'done'].includes(stateOf(B, o7.id)) && stateOf(S, o7.id) === 'delivered' && S.D.view(o7.id).history.map((h) => h.state).join() === 'draft,signed,funded,released,delivered', 'the 60 s poll: funded → released → delivered', JSON.stringify(S.D.view(o7.id).history));
   const evd = JSON.stringify(fill(ESC.events.disbursed, 'tx', '33171'));
+  const early = await S.D.escrowHook(evd); await flow(S, B);
+  ok(early.handled === false && stateOf(S, o7.id) === 'delivered', 'the webhook says disbursed, the provider not yet: nothing moves (the hook is unsigned, the provider is asked)', JSON.stringify(early));
+  esc.set('33171', 'payment_disbursed');
   const hd = await S.D.escrowHook(evd); await flow(S, B);
   ok(hd.handled && stateOf(S, o7.id) === 'done' && stateOf(B, o7.id) === 'done', 'the provider\'s webhook payment_disbursed: done at both');
 

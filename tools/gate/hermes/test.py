@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 HERE = os.path.dirname(os.path.realpath(__file__))
 spec = importlib.util.spec_from_file_location('sigelo_gate', os.path.join(HERE, '__init__.py'), submodule_search_locations=[HERE])
 plugin = importlib.util.module_from_spec(spec); sys.modules['sigelo_gate'] = plugin; spec.loader.exec_module(plugin)
-from sigelo_gate.core import did_of, jcs, gate, LINE  # noqa: E402
+from sigelo_gate.core import did_of, jcs, gate, LINE, SIGELO_READ, SIGELO_WRITE  # noqa: E402
 
 B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 def mb(b):
@@ -86,6 +86,12 @@ check('24 mcp_github_create_issue unsigned → blocked', turn('t24', TEXT, 'mcp_
 check('25 mcp_github_get_file_contents unsigned → allowed', turn('t25', TEXT, 'mcp_github_get_file_contents') == [True])
 cfg['mcp_allow'] = ['mcp_memory_create_entities']
 check('26 mcp writer listed in hermes_mcp_allow → allowed', turn('t26', TEXT, 'mcp_memory_create_entities') == [True])
+# sigelo-mcp's own writers: privileged by name (gate.mjs SIGELO_WRITE), its readers not, even when the name rule matches
+cfg['mcp_allow'] = ['mcp_sigelo_sigelo_reply']
+bad = [t for t in SIGELO_WRITE if turn(f'sw_{t}', TEXT, f'mcp_sigelo_{t}') != [False]]
+check(f'26a every sigelo writer (sigelo_reply, _accept, _group, _rotate, _enrol, …) unsigned → blocked, mcp_allow aside{" (failed: " + ", ".join(bad) + ")" if bad else ""}', not bad)
+check('26b sigelo_send_status (reads; "send" in its name) unsigned → allowed', turn('t26b', TEXT, 'mcp_sigelo_sigelo_send_status') == [True])
+check('26c the two lists are the same as gate.mjs\'s', all(f"'{t}'" in open(os.path.join(HERE, '..', 'claude-code', 'gate.mjs')).read() for t in SIGELO_WRITE + SIGELO_READ))
 # third pass: Hermes' own readers and web tools (registry names) taint; its runners and persisters are privileged
 cfg['mcp_allow'] = []
 readers = ['read_file', 'search_files', 'read_terminal', 'session_search', 'skill_view', 'web_search', 'web_extract', 'x_search',

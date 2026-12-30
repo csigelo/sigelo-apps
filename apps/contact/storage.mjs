@@ -18,7 +18,7 @@
 import { quoteHash, quoteHashes, quoteKey } from './carrier.mjs';
 
 export const BOTH_LABEL = 'sigelo-both/0', AGAIN_LABEL = 'sigelo-again/0';
-export const DEL_MAX = 40, MATCH_S = 30 * 86400;
+export const DEL_MAX = 40, MATCH_S = 30 * 86400, CLEAR_SKEW = 600;
 export const KEEP_DAYS = Object.freeze([0, 7, 30, 90, 365]), CAP_GB = Object.freeze([0, 2, 5, 10, 20]), GB = 1e9;
 export const MEDIA = Object.freeze(['photos', 'videos', 'voice', 'music', 'gifs', 'files', 'camera', 'other']);
 export const BOTH_STATES = Object.freeze(['off', 'mine', 'theirs', 'on']);
@@ -83,9 +83,11 @@ export function lastIn(recs, did) {
  * time they tapped); mine up to the newest of mine they had (v.last: matched, else by its time, mine too), none without it,
  * so nothing they never saw goes. → (record) → boolean.
  */
+// Unmatched (the one they named is gone here), by time: never past the time they tapped (upto, their clock, CLEAR_SKEW s
+// of skew), and never one still queued here: they cannot have had it (a made-up `last` far ahead took them all).
 export function clearPick(recs, did, v) {
-  const m = v.last ? findMsg(recs, did, v.last, { flip: true }) : null;
-  return (r) => r.did === did && (r.kind === 'in' ? timeOf(r) <= v.upto : r.kind === 'out' && (m ? r.n <= m.n : v.last ? (r.at ?? 0) <= v.last.at : false));
+  const m = v.last ? findMsg(recs, did, v.last, { flip: true }) : null, until = v.last ? Math.min(v.last.at, v.upto + CLEAR_SKEW) : -Infinity;
+  return (r) => r.did === did && (r.kind === 'in' ? timeOf(r) <= v.upto : r.kind === 'out' && (m ? r.n <= m.n : v.last ? r.status !== 'queued' && (r.at ?? 0) <= until : false));
 }
 
 /**

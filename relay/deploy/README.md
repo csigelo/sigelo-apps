@@ -52,7 +52,9 @@ carrying an operator attestation from one of them for this relay, and nobody els
   carrier sends it at every login there.
 - **Its `iss`** must be the operator's current key as this relay knows it: from the operator's own
   logins, else its original DID. After rotating its key, the operator logs in here once; from then
-  attestations by the old key admit nobody, and before it those by the new key are refused.
+  attestations by the old key admit nobody, and before it those by the new key are refused. That
+  login also ends the sessions the old key admitted, and their logins without a bundle are refused:
+  each identity needs an attestation by the new key to come back.
 - **Everyone else** is refused `closed` at login, after the signature check: no account, no proof of
   work, no mailbox, invite topic or short code (POST /park). Admitted identities prove no work, and
   GET /challenge states `pow_bits` 0. Licences and gift codes work as on an open relay.
@@ -217,13 +219,20 @@ it sees the public address of each side at call or transfer start (THREAT-MODEL 
 (DTLS-SRTP, DTLS), the end-to-end keys never here. Only identities logged in to this relay get
 credentials (`turn.mjs`, over their session, `$sigelo/turn`): username `<expiry>:<tag>`, password
 base64(HMAC-SHA1(secret, username)), coturn's `use-auth-secret`; good 1 to 2 hours; at most 60 an
-hour per identity. GET /challenge says `turn: "sigelo-turn/0"` while the relay has the secret.
+hour per identity. The tag is the same for one identity every hour, and coturn counts `user-quota`
+by the tag (the part after `<expiry>:`), so one identity holds 8 allocations at once however many
+hours it keeps them refreshed. GET /challenge says `turn: "sigelo-turn/0"` while the relay has the secret.
+
+Upgrading from a relay that changed the tag every hour: nothing to change in coturn's configuration.
+Allocations made under the old hourly tags count apart until they end; `systemctl restart coturn` at
+a quiet time after the deploy ends them at once, and with them any call or transfer relayed at that
+moment.
 
 | Setting | Value | Why |
 |---|---|---|
 | listeners | 3478 udp and tcp; TLS 5349, reached through nginx on 443 | TCP for networks with no UDP out; TLS for those with only web ports out (below); no DTLS |
 | relayed ports | udp 49160-49400 | 241 allocations at most; the firewall opens the same range |
-| `user-quota` | 8 | allocations at once per identity per hour |
+| `user-quota` | 8 | allocations at once per identity (the tag of its usernames, stable across hours) |
 | `total-quota` | 200 | allocations at once on the host |
 | `max-bps` | 500000 (4 Mbit/s) | per allocation, each direction; a voice call uses about 7 kB/s |
 | `bps-capacity` | 25000000 (200 Mbit/s) | all allocations, each direction |
@@ -232,7 +241,8 @@ hour per identity. GET /challenge says `turn: "sigelo-turn/0"` while the relay h
 | logs | none | |
 
 Cost: a relayed voice hour is about 100 MB through the host; a relayed transfer its size twice (in and
-out). Not metered yet.
+out). Not metered yet, and no share of `total-quota` is reserved: about 25 identities (200 / 8) can
+hold every allocation (THREAT-MODEL §3.17).
 
 ## TURN over TLS on 443
 
@@ -282,7 +292,7 @@ The host steps, once, as root on the relay host, in this order (relay/ is the re
    then `ls -l /etc/turnserver/` (fullchain.pem and privkey.pem, 0640 root:turnserver).
 9. coturn's config, rebuilt as in "STUN and TURN" (the repository's `turnserver.conf` plus the secret
    line), then `systemctl restart coturn` (once, to open 5349; later certificates come by SIGUSR2) and
-   `ss -ltn 'sport = :5349'`. 5349 stays closed in nftables.
+   `ss -ltn 'sport = :5349'`. 5349 and 5351 (coturn's alternative TLS port, moved off nginx's 5350) stay closed in nftables.
 10. The relay names it: `echo RELAY_TURN_TLS_HOST=turn.sigelo.ai >> /etc/sigelo-relay.env && systemctl restart sigelo-relay`,
     then, from the deploy machine, `node relay/deploy/check.mjs`: ALL PASS.
 
@@ -310,6 +320,12 @@ counts and logs it cut to /24 or /48, never in full. Without the header every cl
 and the relay soon refuses everyone. It is set at server level, and no location sets any
 `proxy_set_header`: one that did would drop it there, and nginx would pass the client's own
 `X-Real-IP`, a new network for every request. nginx's own limit, per /24 or /48, is a first brake.
+The relay cannot tell nginx from another process on the host: anything that reaches 127.0.0.1:8791
+names any `X-Real-IP`, and without one gets the operator's `/stats`. So nothing else runs there but
+nginx, coturn and the optional admin agent, each as its own user; both units carry systemd's
+hardening (no capability, no namespaces, `SystemCallFilter=@system-service` failing with EPERM).
+After installing a changed unit: `systemd-analyze verify`, `systemctl daemon-reload`, restart, and
+look for `EPERM` in the service's journal.
 sigelo.ai and relay.sigelo.ai over TLS keep an access log for visit counts, in sigelo.io's format
 `sigelo_anon`: the address cut to /24 or /48, the path without its query (`GET /challenge?did=<DID>`
 is logged as `/challenge`), the referrer's host only, the user agent and Accept (privacy.md). The
@@ -488,7 +504,9 @@ the operator's: nginx answers 404 for `https://relay.sigelo.ai/stats`.
    network not seen that hour one try, so a crowd of networks cannot lock out a new one. Short-code
    lookups (`GET /park/<hash>`) brake the same way: 20 per 10 minutes per network, 600 in all
    (share 75; 525 + a reserve of 75). A short code is kept as long as its inviter asks, 60 s to an
-   hour (`PARK_TTL` 3600; default 10 minutes); the odds that guesses find one: `park.mjs`.
+   hour (`PARK_TTL` 3600; default 10 minutes); the odds that guesses find one: `park.mjs`. Both
+   answers carry `answer_by`, the long code's expiry: a publish to its answer topic after it is refused
+   `code_expired`, so an answer held came in time and its inviter completes the pairing up to a day later.
 
 8. **Home-relay groups** (`home.mjs`, `sigelo-home/0`; the wire: sigelo's `apps/contact/GROUPS.md`).
    GET /challenge says `home: "sigelo-home/0"`. A member whose own relay is elsewhere logs in here as

@@ -134,6 +134,11 @@ export function clientAddress(req) {
   const loopback = /^(127\.|::1$|::ffff:127\.)/.test(peer);
   return loopback && typeof real === 'string' ? real : peer;
 }
+// A path with a backslash, raw or as %5c: nginx (on Linux) reads `\` as an ordinary character, so
+// `/park/..\stats` matches its /park/ location, while Node's URL turns it into `/stats`. Refused
+// with 400 before any parsing, so the path the relay routes is the path nginx allowed. The query is
+// not looked at: a GIF search may hold a backslash (%5C) and never changes the route.
+export const badPath = (u) => { const p = String(u ?? '').split('?')[0]; return p.includes('\\') || /%5c/i.test(p); };
 // GET /stats's operator view (stats.mjs): a request from loopback that did not come through nginx,
 // which sets X-Real-IP on everything it forwards (deploy/nginx.conf, server level).
 export const operatorView = (req) => /^(127\.|::1$|::ffff:127\.)/.test(req.socket?.remoteAddress ?? '') && req.headers['x-real-ip'] === undefined;
@@ -445,22 +450,23 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
     if (clientId !== want) fail('client_id', `want ${want} ("s" + 24 hex of SHA-256 of your original DID)`);
     if (clean !== false) fail('client_id', 'connect with clean session off: the relay keeps one persistent session per identity');
     // closed: admitted by its operator's attestation (closed.mjs), read again at every login with
-    // a bundle; without one, as admitted at the last, while that holds. → when the admission ends.
-    let admitted;
+    // a bundle; without one, as admitted at the last, while that holds: its time, and one of the
+    // operator keys that signed it still current. → when the admission ends, and by which keys.
+    let admitted, by = null;
     if (closed) {
-      const held = p.bundle === undefined ? byAccount.get(account)?.admitted : undefined;
-      const a = held > now ? held : closed.admit(original, result);
-      if (typeof a !== 'number') fail('closed', a.why);
-      admitted = a;
+      const held = p.bundle === undefined ? byAccount.get(account) : undefined;
+      const a = held?.admitted > now && closed.holds(held.by ?? null) ? { exp: held.admitted, by: held.by ?? null } : closed.admit(original, result);
+      if (a.why !== undefined) fail('closed', a.why);
+      admitted = a.exp; by = a.by;
     }
     const pending = checkPow(p.pow, { host, account, original, nonce: p.nonce, isNew: db.account(account) === undefined, now, bits: issued.bits, network: issued.network, admitted: admitted !== undefined }, policy);
-    const rest = () => finishLogin({ now, username, prefix, original, key, chain, result, taken, account, want, admitted });
+    const rest = () => finishLogin({ now, username, prefix, original, key, chain, result, taken, account, want, admitted, by });
     if (!pending) return rest();
     return { wait: pending.wait, finish: (why) => { const r = pending.done(why); if (r) fail(powCheckName(r), r); return rest(); } };
   }
   // The rest of a login, after the proof of work (login): from here on in one go, whatever waited
   // before (isNew read again: another login of this identity may have stored it meanwhile).
-  function finishLogin({ now, username, prefix, original, key, chain, result, taken, account, want, admitted }) {
+  function finishLogin({ now, username, prefix, original, key, chain, result, taken, account, want, admitted, by }) {
     const isNew = db.account(account) === undefined;
     if (isNew && diskFull()) fail('relay_full', 'this relay takes no new identities until disk use falls below 70 %');
     // Nothing durable for a new identity until policy.keep says so (M4: once it has proven work):
@@ -477,9 +483,12 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
       // A known account's day of login is kept in memory (db.mjs); a chain is written only when it
       // changed. Most logins write nothing.
       db.tx(() => { db.touchAccount(account, now); if (chain) db.setChain(account, original, chain, result.chain); closed?.record(account, admitted); });
+      // A closed relay's operator whose chain this login stored may have moved its head: the
+      // sessions admitted by its old key alone end now (closed.mjs), after this login is done.
+      if (chain && closed?.isOperator(account)) setImmediate(endStaleAdmissions);
     }
-    remember(account, { current: username, original, key, admitted });
-    return { account, original, current: username, clientId: want, durable, evict, admitted };
+    remember(account, { current: username, original, key, admitted, by });
+    return { account, original, current: username, clientId: want, durable, evict, admitted, by };
   }
 
   // The oldest session of an identity with no proof of work, from `prefix` (null: anywhere), or undefined.
@@ -558,6 +567,13 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
   // closed relay's admission run out): a notice {code, detail} first, so the client can say why and
   // wait instead of logging in again at once (0.1.17: a temporary identity cut after 60 s logged in
   // 30 times a minute); the close follows the notice's write, or a second at most.
+  // closed: every live session whose admission no current operator key holds any more.
+  function endStaleAdmissions() {
+    for (const client of [...liveIds.values()]) {
+      const s = sessions.get(client);
+      if (s && s.by !== undefined && !closed.holds(s.by)) endWith(client, 'session_closed', 'the operator key that admitted this identity to this closed relay was rotated away from: log in again with an attestation by the operator\'s current key');
+    }
+  }
   function endWith(client, code, detail) {
     const close = () => { clearTimeout(t); try { client.close(); } catch {} };
     const t = setTimeout(close, 1000);
@@ -590,7 +606,7 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
     if (o.session.evict) { const victim = o.session.evict; detach(victim); setImmediate(() => endWith(victim, 'session_seat', 'this relay is full and an identity that has proven work took this session\'s seat: prove work (a new identity\'s first login does) or try again later')); }
     // A will is published after the session ends, outside any login: the relay keeps none.
     client._will = null;
-    sessions.set(client, { account: o.session.account, clientId: o.session.clientId, did: o.session.current, prefix });
+    sessions.set(client, { account: o.session.account, clientId: o.session.clientId, did: o.session.current, prefix, ...(closed && { by: o.session.by ?? null }) });
     counted.set(client, prefix); live.set(prefix, (live.get(prefix) ?? 0) + 1); total++; liveIds.set(client.id, client);
     if (!o.session.durable) {
       const timer = setTimeout(() => endWith(client, 'session_unproven', `an identity that has proven no work stays ${unprovenSeconds} s: log in with a proof of work to stay`), unprovenSeconds * 1000);
@@ -665,6 +681,7 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
       res.end(JSON.stringify(v) + '\n');
     };
     try {
+      if (badPath(req.url)) throw httpFail(400, 'a backslash in the path: not a path this relay serves');
       const url = new URL(req.url, 'http://relay');
       const route = `${req.method} ${url.pathname}`;
       if (route === 'GET /challenge') return send(200, challenge(url, httpPrefix(req)));
@@ -741,9 +758,10 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
           return send(200, { ok: true, invite: pub.invite, public: true, exp: pub.exp });
         }
         try { park.charge('lookup', httpPrefix(req), clock()); } catch (e) { return send(429, { ok: false, check: e.check, detail: e.detail }, e.retryAfter); }
-        const asked = url.pathname.slice('/park/'.length), enrol = park.isEnrol(asked, clock()), invite = park.fetch(asked, clock());
+        const asked = url.pathname.slice('/park/'.length), enrol = park.isEnrol(asked, clock()), by = park.answerBy?.(asked, clock()) ?? null, invite = park.fetch(asked, clock());
         if (invite === null) return send(404, { ok: false, check: 'park_unknown', detail: 'no code parked under this hash: mistyped, used, or expired (10 minutes unless its inviter chose up to an hour; an enrolment code up to a day)' });
-        return send(200, { ok: true, invite, ...(enrol && { enrol: true }), ...(park.isGroup?.(asked, clock()) && { group: true }) });
+        // answer_by: an answer to it after that time is refused (park.mjs, late answers), one taken before completes later.
+        return send(200, { ok: true, invite, ...(enrol && { enrol: true }), ...(by !== null && { answer_by: by }), ...(park.isGroup?.(asked, clock()) && { group: true }) });
       }
       // Cancel a parked code (park.mjs): reaching the hash is a lookup, charged before the body or the
       // login; then the parker's login; a miss and another's entry answer the same 404.

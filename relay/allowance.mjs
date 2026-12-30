@@ -758,7 +758,7 @@ export function relayPolicy({ db, host, clock, log = () => {} }, config = {}) {
 // called on a bad value.
 //   RELAY_VENDOR_DID      the vendor's genesis DID licences must chain to (default: licence.ts's
 //                         vendorDid(), i.e. SIGELO_VENDOR_DID or the D1 placeholder)
-//   RELAY_PRO_STORAGE_MB  the most storage any pool gets (default 1024: a placeholder)
+//   RELAY_PRO_STORAGE_MB  the most storage any pool gets (default 5120, TIERS.pro.storage: a placeholder)
 //   RELAY_POW_BITS        proof of work for a new identity, in Argon2id evaluations (2^bits on
 //                         average; default 6; + 2 and + 4 from a network at 8 and 64 new identities
 //                         in a day, challenges it holds unredeemed counted: pow.mjs NETWORK_STEPS;

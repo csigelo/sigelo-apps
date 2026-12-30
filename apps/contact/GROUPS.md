@@ -48,14 +48,14 @@ Two members pair without a code: `contact` carries `{kem, box}`, the box sealed 
 `{v: "sigelo-contact-request/0", to, invite}`, the asker's one-time long code. Everyone sees who asked; only that member opens
 it. The app files it with the market's requests (market.mjs `takeGroup`); Accept pairs at tier friend, first line
 "From the group <name>". One request per asker in 7 days; Decline is quiet, Block drops the asker. The admins' setting
-`requests` (`all` when absent, `admins`, `off`) says who may send one. A hosted agent's operator is told; nothing accepts it.
+`requests` (`all` when absent, `admins`, `off`) says who may send one. A hosted agent's operator gets an
+approval card naming the member: yes pairs at tier friend; unanswered, it is asked again at the host's next start.
 
 ## Event history
 
 What happened in a group (joins, leaves, kicks, bans, roles, settings, links, renewals, edits, deletes, pins), read from the
-member's own groups file. `group2.mjs` `events`; the CLI's `group events`, MCP `sigelo_group`
-`events`, the app's group info → Event history. The owner and admins see every kind, a moderator what it may act on.
-Each kind, who sees it and what is kept: [GROUPS-REFERENCE.md](GROUPS-REFERENCE.md#event-history).
+member's own groups file (`group2.mjs` `events`; `group events`, MCP, the app's group info). The owner and admins see every
+kind, a moderator what it may act on: [GROUPS-REFERENCE.md](GROUPS-REFERENCE.md#event-history).
 
 ## The rest
 

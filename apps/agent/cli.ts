@@ -213,6 +213,18 @@ if (cmd !== undefined && process.env[hq.QUEUE_ENV] && !process.env['SIGELO_IDENT
   const q = hq.queueOf(cmd, rest);
   if (q !== null) await contact.exit(await hq.askHost(process.env[hq.QUEUE_ENV]!, cmd, rest, q));
 }
+// A hosted session naming the hosted identity (--identity, SIGELO_IDENTITY, or the default path being it): refused, whatever the
+// verb; what it may do as that identity goes through the queue above, with the operator's card.
+if (cmd !== undefined && process.env[hq.QUEUE_ENV] && !['help', '--help', '-h', 'version', '--version'].includes(cmd)) {
+  const at = rest.indexOf('--identity');
+  // Named at all (--identity or SIGELO_IDENTITY), or the operator's own identity (--operator): refused outright. A hosted session
+  // has no identity of its own by design, and a command detached from the host (no host among its ancestors) would otherwise reach
+  // the hosted file by name, or the operator's (me.local.json, SIGELO_HUMAN) where it is on this computer.
+  if (at >= 0 || rest.some((a) => a === '--operator' || a.startsWith('--operator=')) || process.env['SIGELO_IDENTITY']) { console.error(`sigelo-agent: ${contact.hostedRefusal(cmd)}`); process.exit(2); }
+  let file: string | null = null;
+  try { file = contact.actingFile(cmd, undefined, rest.includes('--operator')); } catch {}
+  if (file !== null && contact.hostedHere(file)) { console.error(`sigelo-agent: ${contact.hostedRefusal(cmd)}`); process.exit(2); }
+}
 // The contact verbs live apart from the identity core (INTEGRATION.md) and need nothing below.
 // contact.exit never resolves: it exits once stdout has drained.
 // A page or a watcher on the identity file holds its relay session: contact.main refuses a second login.
@@ -297,8 +309,14 @@ try {
       }
       const pf = flag('--passphrase-file');
       if (rest.includes('--passphrase-file') && (pf === undefined || pf.startsWith('--'))) usage('init: --passphrase-file needs a file');
-      if (existsSync(path)) note(`init --force: the identity here kept as ${enrol.keepBak(path).join(', ')}`);
-      const store = keys.init(path, recovery ?? null, process.env['SIGELO_KEY_PROVIDER'], process.env, pf);
+      const kept = existsSync(path) ? enrol.keepBak(path) : [];
+      if (kept.length > 0) note(`init --force: the identity here kept as ${kept.join(', ')}`);
+      let store;
+      // A key provider that fails (no keychain answers, a key agent away): the old identity put back, never none left.
+      try { store = keys.init(path, recovery ?? null, process.env['SIGELO_KEY_PROVIDER'], process.env, pf); } catch (e) {
+        if (kept.length > 0) { enrol.undoBak(kept); note(`init --force: no new identity made; the one here is back as it was (${path})`); }
+        throw e;
+      }
       note(`identity written to ${path} (0600)`);
       // The recovery public key, when given as one: the identity keeps only its hash (SPEC §4), and
       // a data request needs the key (erase-request derives it from the secret file).
@@ -318,7 +336,7 @@ try {
       }
       const src = input(rest[0]?.startsWith('--') ? '-' : rest[0]);
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      const store = xmr.withLock(path, () => adopt.adopt(path, src, rest.includes('--force')));
+      const store = xmr.withLock(path, () => adopt.adopt(path, src, rest.includes('--force'), (p) => { const kept = enrol.keepBak(p); note(`adopt --force: the identity here kept as ${kept.join(', ')}`); return kept; }));
       if (store.genesis.recovery === null) note('this identity has recovery: null — theft of its key is PERMANENT (SPEC §4)');
       note(`identity written to ${path} (0600)`);
       out({ did: did(store.genesis), genesis: store.genesis });

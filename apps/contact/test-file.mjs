@@ -105,6 +105,7 @@ setTimeout(() => { console.log(`FAIL the run did not finish in 300 s (${count} c
 
 const HOST = 'relay.test', CREATED = '2026-10-01T00:00:00Z';
 const dir = mkdtempSync(join(tmpdir(), 'sigelo-file-'));
+process.chdir(dir);   // the work folder (platform-node.mjs sendable): the files sent are made in it
 let now = Date.parse('2026-10-14T12:00:00Z') / 1000;
 const relay = await startRelay({ host: HOST, db: join(dir, 'relay.db'), tcpPort: 0, httpPort: 0, loginRate: 100000, verifyBudget: 1e9, clock: () => now, diskUsed: () => 0.1,
   log: () => {}, policy: (ctx) => relayPolicy(ctx, { pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } } }) });

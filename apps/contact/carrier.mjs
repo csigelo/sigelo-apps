@@ -46,7 +46,7 @@
 //                                            (agents running by it, 0 when off), busy_peer (they take busy marks), host_peer (they
 //                                            take a hosted agent's settings), hosted_peer (they run a host: their receipts said
 //                                            hosted: true, or a busy mark came), fold_peer (their app folds a hosted agent's
-//                                            progress lines: their receipts said fold: true), steps_peer (that app reads progress step records: steps: 1), silent_peer (their reader opens silent envelopes: silent: 1), caption_peer (they take captions: caption: 1), album_peer (they show albums: album: 1), xfer_peer (they take sigelo-transfer/1), topic_peer (their app
+//                                            progress lines: their receipts said fold: true), steps_peer (that app reads progress step records: steps: 1), silent_peer (their reader opens silent envelopes: silent: 1), caption_peer (they take captions: caption: 1), album_peer (they show albums: album: 1), groups_peer (their app joins home groups: groups: 2), xfer_peer (they take sigelo-transfer/1), topic_peer (their app
 //                                            knows topics: their receipts said topics: 1), seen_topics ({id: n}: their newest
 //                                            receipt per topic, topics.mjs), busy_topics ({id: n}: their topics' busy marks on), tier
 //                                            (store.mjs: own, friend, quiet) and tier_by, prekeys: its
@@ -75,6 +75,8 @@
 //   await c.reply(id, content, { label, local }), c.replyFile(id, file, { local }) → as send, sendFile, to the sender of
 //                                            message id (kept RECEIVED_DAYS), with msg_id and delivery; c.replyStatus(id) →
 //                                            { msg_id, from, name, received, reply: { status: queued|published|refused, … } | null, fetched: null }
+//   c.sendStatus(id, { held })              what became of a message sent (send's id): queued (why, when known) | sent (sent_at) |
+//                                            refused (code, detail), from the state file (SENT_DAYS), no session
 //   c.peek(), c.take(pick)                 the messages kept for inbox(), each with its sender's tier: read, or those
 //                                            pick(message, tier) chooses taken; no session (a started carrier's owner)
 //   c.history({ since })                   → { messages }: what inbox() and take() gave out, again, from the local log
@@ -94,6 +96,8 @@
 //                                            theirs sealed at or before upto (their iat, unix seconds; 0: none yet) was shown → as send
 //   await c.busy(to, on, { local, n })     a busy mark (BUSY_LABEL, the header's "Busy marks") to contact to: on (a turn runs)
 //                                            or off → as send, or { status: 'skipped' } for a contact that never said it takes them
+//   await c.progress(to, text, { done, local })  a progress line (label progress, the header's "Progress lines by hand") →
+//                                            as send, or { status: 'skipped' } for a contact whose app never said it folds them
 //   await c.read(items, { local, hosted }) read marks: a seen receipt to each sender of these inbox items, once per message
 //                                            (own contacts always, others as the app does) → [{ to, upto, status | error }]
 //   await c.home(relay, fn, { inbox, onInbox, started }) a session at a home relay (sigelo-home/0, group2.mjs): fn(h) runs
@@ -339,6 +343,8 @@
 //     And album: 1: this side shows photos and videos sent together as one album (photo.mjs album, transfer.mjs), kept as
 //     album_peer (contacts()), never cleared; to a contact without it they go with no album id, each its own bubble there.
 //     And silent: 1: this side opens silent envelopes (below), kept as silent_peer (contacts()) from the latest receipt.
+//     And groups: 2: this side's app joins home groups (sigelo-group/2, group2.mjs), kept as groups_peer (contacts()), never
+//     cleared; an invite over the pairing to a contact without it carries the update text an older app shows.
 //   - Silent envelopes (envelope.mjs SILENT, the kind byte 0x40): a message that is nothing to read, its label in SILENT_LABELS
 //     (a seen receipt, a busy mark, a hosted agent's progress line and its settings; a topic's suffix counts as its base),
 //     goes flagged to a contact whose latest receipt said silent: 1. The relay stores and delivers it as any other and wakes
@@ -356,6 +362,9 @@
 //     contact whose receipt said busy: true (busy_peer): an earlier version would show it as a message. A mark with
 //     topic (an id, a topic's session: sigelo-agent-topics.ts) is that topic's: kept in busy_topics, contacts()
 //     busy_topics {id: n}, the event naming it; General's busy stays as it was, and a message in the topic ends it.
+//   - Progress lines by hand (progress(); sigelo-agent send --progress, the MCP's): a watcher's or a CLI's own identity sends
+//     what the host sends for a turn, one line at a time: "working: <text>" on the label progress (silent), and a closing
+//     record that ends the app's row. Only to a contact whose receipts said fold: true; the text one line, ≤ PROGRESS_MAX.
 //   - Blocked contacts (store.mjs blocked, setBlocked): an envelope from a blocked contact is opened (its keys spent and
 //     the session saved, so an unblock finds the pairing sound) and then dropped before anything is kept: no inbox item,
 //     no log line, no event, no mirror Item, no file part, no call, group, link, transfer or receipt; only an earlier
@@ -411,14 +420,14 @@ import { PUBLIC_VERSION, admitAnswer, answerId, buildAnswer, buildReply, checkAn
 import { PUBLIC_CAP, PUBLIC_TTL_MAX, REQUEST_TTL, SEEN_KEEP, checkCap, formatPub, isPub, joinerKeys, normalisePub, normaliseWords, publicHash, publicKeys, publicLink, readLink } from './public.mjs';
 import { MsgError, checkNow, fail, hex, isoWeek, pairId, signAs, topic } from './kdf.mjs';
 import { Prekeys, exact, kemDecapsulate, kemEncapsulate, kemKey } from './prekeys.mjs';
-import { Contacts, OPERATOR_CTX, TIERS } from './store.mjs';
+import { COMPLETE, Contacts, INVISIBLE, OPERATOR_CTX, TIERS, live, nameKey, operatorsOfBundle } from './store.mjs';
 import { kin } from './kin.mjs';
 import { ENROL_TTL_MAX, SHORT_TTL, SHORT_TTL_MAX, SHORT_TTL_MIN, codeHash, codeKind, didWords, fingerprint, formatShort, giftHash, isEnrolCode, makeShort, normaliseShort, relayTag, stripEnrol, tagOf } from './short.mjs';
 import { REGISTRY_URL, RELEASE_DID, loadRegistry, readTable, remember, resolveTag } from './relays.mjs';
 import { RELAY, linkFor } from './domains.mjs';
 import { FILE_LABEL, MAX_FILE, assemble, checkChunk, checkManifest, chunkHead, isManifest, safeName, splitFile } from './file.mjs';
 import { itemOf, mirrorMessages } from './mirror.mjs';
-import { PHOTO_LABEL } from './photo.mjs';
+import { ALBUM, PHOTO_LABEL, checkCaption } from './photo.mjs';
 import { cleanBytes, refusal, refusalLine } from './metadata.mjs';
 import { VOICE_LABEL } from './voice.mjs';
 import { TOPIC_ID, topicOf } from './topics.mjs';
@@ -461,8 +470,10 @@ export const INVITE_BYTES = 64 * 1024, MAX_ROTATIONS = 64;
 // whoever holds K can send one: the contact, or a thief of either side's state, since K outlives a
 // recovery. At most NOTICE_CHECKS of one contact's are checked per RESYNC (an honest contact sends
 // one per rotation, and again at most hourly), and the last REFUSED_NOTICES refused after that
-// check are refused again unchecked (#onContactNotice).
-export const NOTICE_CHECKS = 4, REFUSED_NOTICES = 16;
+// check are refused again unchecked (#onContactNotice). Past that count a notice bringing the owner's recovery
+// rotation is still checked, at most RECOVERY_CHECKS more per RESYNC: the contact holds its own recovery key and
+// could mint one per notice, each a full chain check. Every notice's proof (one signature) is checked before its chain.
+export const NOTICE_CHECKS = 4, REFUSED_NOTICES = 16, RECOVERY_CHECKS = 2;
 // A proof of work (relay/pow.mjs, sigelo-relay-pow/1: Argon2id) must be sent within the
 // challenge's 300 s. One evaluation at 64 MiB, 3 passes takes POW_EVAL_MS on a low-end ARM64
 // CPU (hash-wasm in Node or a Worker, a big core, measured; 1.64 s on a little core):
@@ -524,6 +535,22 @@ const HANDOVERS_MAX = 8, HANDOVERS_PER = 2;
 // go, counted mirror_full). Envelopes this state cannot open for want of an epoch or a prekey another copy of it took
 // (a seat that moved): held HELD_S, at most HELD_MAX, for retryHeld once that copy's state is here (handover).
 const MIRROR_QUEUE = 2000, HELD_MAX = 256, HELD_S = 7 * 86400;
+// And bounded by contact and by size (they live in the state JSON, rewritten at every change): HELD_PER a contact, HELD_BYTES
+// of base64 in all (the oldest go first); a blocked contact's never held, and dropped at once when it is blocked.
+export const HELD_PER = 64, HELD_BYTES = 4 * 1024 * 1024;
+/** The held envelopes kept: younger than HELD_S, not a blocked contact's (blocked(did)), at most HELD_PER a contact and
+ *  HELD_MAX and HELD_BYTES in all, the newest kept. → { kept, gone } (gone: how many went for room). */
+export function boundHeld(list, now, blocked = () => false) {
+  const young = (list ?? []).filter((x) => x.at > now - HELD_S && !blocked(x.did));
+  const kept = [], per = new Map();
+  let bytes = 0, gone = 0;
+  for (let i = young.length - 1; i >= 0; i--) {
+    const x = young[i], n = per.get(x.did) ?? 0, size = typeof x.bytes === 'string' ? x.bytes.length : 0;
+    if (n >= HELD_PER || kept.length >= HELD_MAX || bytes + size > HELD_BYTES) { gone++; continue; }
+    per.set(x.did, n + 1); bytes += size; kept.push(x);
+  }
+  return { kept: kept.reverse(), gone };
+}
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);
 // What a standby's chat shows: messages, replies, files (metadata), photos, voice, statements, a hosted agent's prompts and task cards.
 // Never pictures, a hosted agent's settings, nor the carrier's or the verbs' own labels.
@@ -563,8 +590,9 @@ const CALLS_MAX = 64;
 // Seen receipts (the header's): sent only with SEEN_SEND, never an inbox message.
 export const SEEN_LABEL = 'sigelo-seen/0', SEEN_SEND = Symbol('sigelo-seen send');
 // The host's and its app's own labels (apps/agent/sigelo-agent-host.ts, page.mjs): settings, the Session card, the login, an
-// inline query, approval and question cards, task cards, topic cards, progress lines. The app trusts them from its own agent's
-// DID, so they are sent only with HOST_SEND (the host's watch, the page's routes): never by hand (send --label, a model's tool,
+// inline query, approval and question cards, task cards, topic cards, progress lines. A carrier keeps them from any contact
+// as data; the gate is the reader's: the page draws these cards only for an own-tier contact (apps/agent/ui.js), the CLI's
+// inbox gives their one-line text only for one (sigelo-agent-contact.ts promptLine). They are sent only with HOST_SEND (the host's watch, the page's routes): never by hand (send --label, a model's tool,
 // a hosted session's queued send), so nothing can draw an approval card, a sign-in link or settings in the host's voice.
 export const HOST_SEND = Symbol('sigelo-host send');
 const HOST_OWNED = ['sigelo-host-', 'sigelo-approval/', 'sigelo-question/', 'sigelo-task-card/', 'sigelo-topic/', 'sigelo-inline/'];
@@ -578,6 +606,8 @@ export const PUSH_TOPIC = '$sigelo/push', PUSH_V = 'sigelo-push/0';
 export const TURN_TOPIC = '$sigelo/turn', TURN_V = 'sigelo-turn/0', TURN_WAIT_MS = 5000, TURN_KEEP_S = 600;
 // Busy marks (the header's): sent only with BUSY_SEND, never an inbox message; one is good for BUSY_TTL_S seconds.
 export const BUSY_LABEL = 'sigelo-busy/0', BUSY_SEND = Symbol('sigelo-busy send'), BUSY_TTL_S = 45;
+// Progress lines by hand (progress()): at most this many characters of text.
+export const PROGRESS_MAX = 200;
 // Silent envelopes (the header's): the labels whose messages wake no phone. Not a task card, an approval or a question: those
 // are for the reader to act on, and wake as messages.
 export const SILENT_LABELS = new Set([SEEN_LABEL, BUSY_LABEL, 'progress', 'sigelo-host-caps/0']);
@@ -627,10 +657,11 @@ export const reOf = (label) => { const m = RE_LABEL.exec(typeof label === 'strin
 // never a reply (one label a message).
 export const FWD_LABEL = 'forwarded';
 const NAME_BAD = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
-/** A name as a peer sent it, for display: trimmed, control and bidi characters dropped, at most THEIR_NAME_MAX; else null. */
+/** A name as a peer sent it, for display: trimmed, control, bidi and invisible characters (store.mjs INVISIBLE: zero-width
+ *  ones, joiners, the soft hyphen) dropped, at most THEIR_NAME_MAX; else null. */
 export function theirName(v) {
   if (typeof v !== 'string') return null;
-  const t = [...v.replace(NAME_BAD, '').trim()].slice(0, THEIR_NAME_MAX).join('').trim();
+  const t = [...v.replace(NAME_BAD, '').replace(INVISIBLE, '').trim()].slice(0, THEIR_NAME_MAX).join('').trim();
   return t === '' ? null : t;
 }
 // Received files of one name and hash prefix kept side by side, at most (#onFile).
@@ -641,6 +672,13 @@ const FILE_COPIES = 64;
 export const contactDir = (c) => `${safeName(c.name || 'contact')}-${hex(sha256(utf8ToBytes(c.did))).slice(0, 16)}`;
 // Files arriving at once from one contact (#onFile): each holds up to 8 MiB of parts here.
 const FILES_OPEN = 8;
+// The relay lane's accept rule (#onFile; the direct lane's: transfer.mjs acceptRule): an own contact's files, or a friend's whose
+// four words were compared (carrier.compared), land unasked; a friend's other files up to FILE_DAY_BYTES a UTC day; a quiet
+// contact's, or one met by a public code whose words nobody checked, none. Past that the file is not kept: the receiver is
+// told (dropped, file_ask: who, what, and how to let it in) and asks for it again. FILE_ASKED_MAX such manifests remembered (a day)
+// so their chunks are dropped quietly.
+export const FILE_DAY_BYTES = 25 * 1000 * 1000;
+const FILE_ASKED_MAX = 64;
 // Half the relay's publish brake (20 a second, 200 at once): past it the relay refuses publishes
 // ("rate"), and closes the connection after 500 refusals in a minute (every refused publish
 // counts, a no_reader too).
@@ -703,7 +741,7 @@ const LOGIN_CHECKS = new Set(['rate', 'password', 'challenge_unknown', 'challeng
 // Refusals of an invite reply that a later round may get past: the reply stays queued.
 const REPLY_RETRY = new Set(['rate', 'relay_full', 'quota_messages']);
 // $sigelo/notice codes that refuse the publish, or the SUBSCRIBE, in flight (relay/README.md).
-const PUBLISH_CODES = new Set(['push', 'too_large', 'quota_storage', 'quota_messages', 'rate', 'relay_full', 'pow', 'no_reader', 'presence_taken', 'presence_will', 'presence_full', 'public_cap', 'public_paused', 'public_revoked', 'public_once']);
+const PUBLISH_CODES = new Set(['push', 'too_large', 'quota_storage', 'quota_messages', 'rate', 'relay_full', 'pow', 'no_reader', 'presence_taken', 'presence_will', 'presence_full', 'public_cap', 'public_paused', 'public_revoked', 'public_once', 'code_expired']);
 // A contact's envelope this agent cannot open for want of its epoch asks the writer for a new epoch
 // by a fresh prekey bundle (RESYNC_CHECKS), at most once in this many seconds per contact after
 // the last such bundle: the check comes before any decryption, so a relay can make one up. A
@@ -801,6 +839,17 @@ function received(st, id, from, now) {
   if (keys.length > RECEIVED_MAX) for (const k of keys.sort((a, b) => r[a].ts - r[b].ts).slice(0, keys.length - RECEIVED_MAX)) delete r[k];
   return r[id];
 }
+// What send_status needs of a message sent (sendStatus): its contact, its parts' ids and those not yet acknowledged
+// by the relay (wait), queued / sent / refused and when, in the state file, SENT_DAYS at most and the newest SENT_MAX.
+export const SENT_DAYS = 7, SENT_MAX = 1024;
+function sentRecord(st, id, rec, now) {
+  const r = (st.sent ??= {});
+  r[id] = rec;
+  for (const [k, v] of Object.entries(r)) if (!(v.queued > now - SENT_DAYS * DAY)) delete r[k];
+  const keys = Object.keys(r);
+  if (keys.length > SENT_MAX) for (const k of keys.sort((a, b) => r[a].queued - r[b].queued).slice(0, keys.length - SENT_MAX)) delete r[k];
+}
+const isoOf = (t) => new Date(t * 1000).toISOString().replace('.000', '');
 const clientIdOf = (original) => 's' + hex(sha256(utf8ToBytes(original))).slice(0, 24);
 // Operators as hinted and proved: each with its attestation's expiry, so a renewal goes again.
 const opKey = (mine, ops) => [...ops].sort().map((d) => `${d} ${mine.exp.get(d)}`).join();
@@ -913,9 +962,14 @@ export function optionsFromEnv(env = process.env) {
 // identity cannot undo each other.
 // Why every operation of a handed-over identity refuses (handOver), in one line.
 const handedOverWhy = (h) => `this identity was handed over to its operator${Number.isSafeInteger(h?.at) ? ` on ${new Date(h.at * 1000).toISOString().slice(0, 10)}` : ''}: another copy runs it now, and this one no longer sends, reads or logs in (ENROL.md "Retire, reuse")`;
+// The text each loaded state was read as, or last written as: saveState writes only a state that changed. Every write
+// is synced to the disk (platform-node.mjs replaceSynced), milliseconds each on flash storage, and most locks change
+// nothing: rewriting it at each of them slowed every request (a remote control's burst outran its rate cap).
+const onDisk = new WeakMap();
 function loadState(files, path, self) {
-  const raw = files.read(path);
-  const s = raw !== null ? JSON.parse(textOf(raw)) : { v: V, self, relays: {}, peers: {}, pending: [], inbox: [], events: [], dropped: {}, failing: {}, answered: {} };
+  const raw = files.read(path), text = raw !== null ? textOf(raw) : null;
+  const s = text !== null ? JSON.parse(text) : { v: V, self, relays: {}, peers: {}, pending: [], inbox: [], events: [], dropped: {}, failing: {}, answered: {} };
+  if (text !== null) onDisk.set(s, text);
   if (s.v !== V || s.self !== self) fail('state', `${path} is not the ${V} state of ${self}`);
   // Written by an earlier version of this file, which kept neither.
   s.events ??= []; s.failing ??= {}; s.answered ??= {};
@@ -927,7 +981,10 @@ function loadState(files, path, self) {
 // The state holds chain keys and prekey secrets: 0600, a fresh temporary name created exclusively,
 // then renamed (store.mjs save(); platform files.write).
 function saveState(files, path, s) {
-  files.write(path, utf8ToBytes(JSON.stringify(s)));
+  const text = JSON.stringify(s);
+  if (onDisk.get(s) === text) return;
+  files.write(path, utf8ToBytes(text));
+  onDisk.set(s, text);
 }
 
 // A session (envelope.mjs) as JSON: every key and counter, bytes as base64. Restored from the
@@ -1145,6 +1202,15 @@ async function http(platform, url, init = {}) {
   return { status: res.status, body, retryAfter: Number.isSafeInteger(after) && after > 0 ? after : null, http, date: Number.isNaN(date) ? null : date, rtt };
 }
 
+// A fetch that failed because the connection closed before any byte of the answer (http's 'connect' with the fetch's
+// error as cause): no answer was read, so one more try on a fresh connection says what the relay says.
+const CLOSED_EARLY = new Set(['UND_ERR_SOCKET', 'UND_ERR_CLOSED', 'ECONNRESET', 'EPIPE']);
+function closedEarly(e) {
+  if (!(e instanceof MsgError) || e.check !== 'connect' || e.http?.status !== undefined) return false;
+  for (let c = e.cause, n = 0; c && n < 4; c = c.cause, n++) if (CLOSED_EARLY.has(c.code) || c.message === 'other side closed') return true;
+  return false;
+}
+
 // A URL as a refusal shows it: no query (it carries the DID), no code hash.
 function where(url) {
   try { const u = new URL(url); return u.origin + u.pathname.replace(/\/[0-9a-f]{64}$/, '/<code hash>'); } catch { return String(url); }
@@ -1154,6 +1220,11 @@ const refuse = (check, why, r) => fail(check, why, { http: r.http });
 // When to try again after a 429: the relay's Retry-After, else the window its brake counts in.
 const retryIn = (r, window) => (r.retryAfter ? `wait ${r.retryAfter} s` : `wait ${window}`);
 // A status no answer about this agent: the relay is down, restarting, or behind a proxy that is.
+// A time as a person reads it: "14:03 UTC", with the date when it is not today's (now's).
+const clockText = (t, now) => {
+  const d = new Date(t * 1000).toISOString(), day = d.slice(0, 10);
+  return `${d.slice(11, 16)} UTC${day === new Date(now * 1000).toISOString().slice(0, 10) ? '' : ` on ${day}`}`;
+};
 const statusWhy = (r, what) => `the relay answered ${r.status} to ${what}${r.status >= 500 ? ': it is down or restarting; try again in a few minutes' : ': try again later; SIGELO_DEBUG=1 shows the answer'}`;
 /** A long code (or one fetched by a short one: parked) read with parseInvite; a malformed one
  *  is refused saying how the input was read, so a mistyped short code never reads "does not
@@ -1215,8 +1286,13 @@ const rePairWhy = (c) => (c.re_pair === 'contact_recovery'
 // A re-pair keeps a known contact's name (store.admit), unless the owner named the answer
 // (`accept --name`): then that name. The inviter's `invite --name` names a new contact only: the
 // code may be answered by anyone, and a re-key code's name is the contact's own. → the contact.
-function renamed(store, c, entry) {
-  if (entry.named === true && c.name !== entry.name) { c.name = store.freeName(entry.name, c.did); store.save(); }
+// The owner's name wins over one a contact told or was given here (store.mjs claimName): that holder is renamed.
+function renamed(store, c, entry, events = null) {
+  if (entry.named === true && c.name !== entry.name) {
+    const moved = store.claimName(c.did, entry.name);
+    if (moved) events?.push({ type: 'named', did: moved.did, name: moved.name });
+    else { c.name = store.freeName(entry.name, c.did); store.save(); }
+  }
   return c;
 }
 
@@ -1393,7 +1469,7 @@ export class Carrier {
   #links = new Map(); #homeTaps = new Map(); #work = Promise.resolve(); #busy = 0; #lastWork = 0; #routes = new Map(); #results = new Map();
   #claimed = new Set(); #refusedTopics = new Map(); #handshakes = new Map(); #soon = new Set();
   #renewing = false;
-  #started = false; #tick = null; #timers = new Map(); #attempts = new Map(); #resetAt = new Map(); #connecting = new Set(); #powFails = new Map(); #powWaits = new Set(); #ask = false; #spare = new Map();
+  #started = false; #tick = null; #timers = new Map(); #attempts = new Map(); #resetAt = new Map(); #connecting = new Map(); #powFails = new Map(); #powWaits = new Set(); #ask = false; #spare = new Map();
   #push = undefined; #pushState = { state: 'none' }; #turn = null;   // #turn: the last TURN credential (turnServer)   // setPush: undefined = never set (nothing sent), null = off
   #mineMemo = null; #clocks = new Map(); #selfName = () => null; #selfKind = () => null; #selfTopics = false; #homes = null;   // #homes: setHomes's fn
   #calls = [];   // the sigelo-call/0 messages received, until takeCalls (memory only: the header's "Calls")
@@ -1402,7 +1478,10 @@ export class Carrier {
 
   constructor({ identity, store, state, relay = DEFAULT_RELAY, endpoints = {}, retentionDays, clock = () => Math.floor(Date.now() / 1000),
     onEvent, keep, backoff = BACKOFF, tick = TICK, ackMs = ACK_MS, files, log, transport = 'auto', shortRelay = DEFAULT_RELAY, registry = REGISTRY_URL, registryPin = RELEASE_DID, relays, registryFile,
-    platform = nodePlatform, selfName = null, selfKind = null, enrolHash = null, visible = VISIBLE, liveness = LIVENESS }) {
+    platform = nodePlatform, selfName = null, selfKind = null, enrolHash = null, visible = VISIBLE, liveness = LIVENESS, compared = () => false }) {
+    // compared(did): that contact's four words were compared here (the app knows; the relay lane's accept rule, #fileBudget).
+    // Settable later (carrier.compared = fn): the app sets it once its data is read.
+    this.compared = typeof compared === 'function' ? compared : () => false;
     // visible() → whether the page shows (the liveness check runs only then: a hidden page keeps the platform's keepalive);
     // liveness: [idle, every, wait] ms (LIVENESS).
     if (typeof visible !== 'function') throw new TypeError('visible: a function → true or false');
@@ -1523,10 +1602,21 @@ export class Carrier {
   // sigelo-relay/operator attestations its bundle carries that verify (operator DID → exp). Kept
   // until the bundle changes or one of them expires.
   // Who may send a handover message here: my worker (it carries, or carried, an operator attestation of mine) or my
-  // operator (its chain holds an issuer of one in my bundle, expired or not), or ours by key now (store.mjs oursOf).
+  // operator (its chain holds the issuer of an operator attestation in my bundle that verifies: unexpired, or the last
+  // ones of a lapsed worker; store.mjs operatorsOfBundle), or ours by key now (store.mjs oursOf). A planted attestation
+  // (a bad signature, an issuer whose genesis is not carried) makes nobody the operator.
   #handoverPeer(store, me, c, now) {
     if (store.oursOf(c, now) || c.operator_exp !== undefined) return true;
-    return (me.bundle.attestations ?? []).some((a) => a?.body?.ctx === OPERATOR_CTX && c.chain.includes(a.body.iss));
+    const ops = this.#handoverOps(me, now);
+    return c.chain.some((d) => ops.has(d));
+  }
+  #handoverOpsMemo = null;
+  #handoverOps(me, now) {
+    const key = JSON.stringify([me.chain, me.bundle.attestations ?? [], me.bundle.issuers ?? []]), m = this.#handoverOpsMemo;
+    if (m && m.key === key && now < m.until) return m.value;
+    const value = operatorsOfBundle(me.bundle, now), soon = [...value.values()].filter((e) => e > now);
+    this.#handoverOpsMemo = { key, until: Math.min(now + 3600, ...soon), value };
+    return value;
   }
 
   #mine(me, now) {
@@ -1550,7 +1640,9 @@ export class Carrier {
     const gone = store.lapsed(now);
     for (const p of gone) {
       this.#emit(this.#note(st, now, { type: 'pairing_failed', did: p.code_did, name: p.name, code: 'code_expired',
-        detail: p.public ? `${p.name} did not approve the request by ${new Date(p.exp * 1000).toISOString().replace('.000', '')} (a public code, 7 days): it has ended; try the code again later` : `the code from ${p.name} expired at ${new Date(p.exp * 1000).toISOString().replace('.000', '')} before the inviter's agent replied: ask the inviter for a new code` }));
+        detail: p.public ? `${p.name} did not approve the request by ${new Date(p.exp * 1000).toISOString().replace('.000', '')} (a public code, 7 days): it has ended; try the code again later`
+          : p.late ? `the inviter's agent (${p.name}) did not connect before ${new Date(p.exp * 1000).toISOString().replace('.000', '')}, a day after its code expired: this pairing failed; ask the inviter for a new code`
+            : `the code from ${p.name} expired at ${new Date(p.exp * 1000).toISOString().replace('.000', '')} before the inviter's agent replied: ask the inviter for a new code` }));
     }
     return gone.length > 0;
   }
@@ -1585,8 +1677,9 @@ export class Carrier {
   // could not begin here, owed a bundle that replaces every one-time key (RESYNC), resync_at: when
   // the last such bundle went. renew: an earlier version's resync_due, sent at once. known_due: an
   // envelope of the contact's failed `from`, owed a bundle that says which of its DIDs is held here.
-  // notice_checks: when the contact's notices were last checked (NOTICE_CHECKS), notices_refused:
-  // [hash, check] of those refused after that check (REFUSED_NOTICES).
+  // notice_checks: when the contact's notices were last checked (NOTICE_CHECKS), recovery_checks: when one was checked
+  // past that count for its recovery rotation (RECOVERY_CHECKS), notices_refused: [hash, check] of those refused after
+  // that check (REFUSED_NOTICES).
   #entry(st, did) {
     return (st.peers[did] ??= { session: null, announced: null, noticed: 0, known: null, notice_asked: false, outbox: [], prekeys_resend: false, prekeys_iat: 0, asked: 0, waiting: null,
       resync_due: false, resync_at: 0, known_due: false });
@@ -1633,7 +1726,7 @@ export class Carrier {
     try { k = this.#selfKind(); } catch {}
     if (k !== 'agent' && k !== 'desk') k = null;
     if (n === null && k === null) return;
-    this.#entry(st, did).outbox.push({ id: randomId(), label: SEEN_LABEL, content: { seen: 0, ...(n !== null && { name: n }), ...(k !== null && { kind: k }), busy: true, host: true, xfer: 1, caption: 1, album: 1, silent: 1, ...(this.#selfTopics && { topics: 1 }) } });
+    this.#entry(st, did).outbox.push({ id: randomId(), label: SEEN_LABEL, content: { seen: 0, ...(n !== null && { name: n }), ...(k !== null && { kind: k }), busy: true, host: true, xfer: 1, caption: 1, album: 1, silent: 1, groups: 2, ...(this.#selfTopics && { topics: 1 }) } });
   }
 
   #note(st, now, ev) {
@@ -1671,8 +1764,8 @@ export class Carrier {
     const out = [], seen = new Set();
     const add = (x) => { if (!seen.has(x.topic)) { seen.add(x.topic); out.push(x); } };
     for (const p of Object.values(store.s.publics ?? {})) if (p.relay === relay && p.exp > now) add({ topic: publicKeys(hexToBytes(p.secret)).answer_topic });
-    for (const p of Object.values(store.s.invites)) if (p.relay === relay && p.exp > now) add({ topic: inviteKeys(hexToBytes(p.secret)).answer_topic });
-    for (const [id, p] of Object.entries(store.s.accepts)) if (p.relay === relay && p.exp > now) add({ topic: replyOf(id, p).reply_topic });
+    for (const p of Object.values(store.s.invites)) if (p.relay === relay && live(p) > now) add({ topic: inviteKeys(hexToBytes(p.secret)).answer_topic });
+    for (const [id, p] of Object.entries(store.s.accepts)) if (p.relay === relay && live(p) > now) add({ topic: replyOf(id, p).reply_topic });
     // No new mailbox under a burned K (re_pair): those held run out at their time (#refresh).
     const contacts = this.#liveContacts(store, relay).filter((c) => !c.re_pair).map((c) => ({ did: c.did, K: hexToBytes(c.pair_key) }));
     const weeks = this.#weeks(now), at = Math.max(0, weeks.findIndex((w) => w.week === isoWeek(now)));
@@ -1705,7 +1798,7 @@ export class Carrier {
       // The market's ask topics are held at this agent's own relay (setLane): a seller with no contact stays there.
       if (lane) r.add(this.relay);
       for (const c of Object.values(s.contacts)) if (!c.revoked) r.add(c.relay);
-      for (const p of [...Object.values(s.invites), ...Object.values(s.accepts), ...Object.values(s.publics ?? {})]) if (p.exp > now) r.add(p.relay);
+      for (const p of [...Object.values(s.invites), ...Object.values(s.accepts), ...Object.values(s.publics ?? {})]) if (live(p) > now) r.add(p.relay);
       for (const p of st.pending) r.add(p.relay);
       for (const [name, x] of Object.entries(st.relays)) if (Object.keys(x.claims ?? {}).length > 0) r.add(name);
       // A started carrier stays at its home groups' home relays too (setHomes): their rows come live, and push is registered there.
@@ -1849,16 +1942,17 @@ export class Carrier {
     // A blocked contact's pairing (the header's "Blocked contacts"): silent, counted apart.
     if (check === 'blocked') { try { this.#locked(({ st }) => { st.blocked_dropped = (st.blocked_dropped ?? 0) + 1; }); } catch {} return; }
     try {
-      this.#locked(({ now, st }) => {
+      this.#locked(({ now, st, store }) => {
         st.dropped[check] = (st.dropped[check] ?? 0) + 1;
         const p = route?.type === 'peer' ? st.peers[route.did] : null;
         if (p && RESYNC_CHECKS.has(check)) p.resync_due = true;
-        // Held, not lost (multi-device §1): another copy of this state (the old seat's) may open it; retryHeld.
-        if (p && RESYNC_CHECKS.has(check) && bytes) {
-          const h = (st.held_env ??= []).filter((x) => x.at > now - HELD_S);
-          h.push({ did: route.did, topic: t, bytes: b64(bytes), at: now, check });
-          if (h.length > HELD_MAX) { st.dropped.held_full = (st.dropped.held_full ?? 0) + h.length - HELD_MAX; h.splice(0, h.length - HELD_MAX); }
-          st.held_env = h;
+        // Held, not lost (multi-device §1): another copy of this state (the old seat's) may open it; retryHeld. Never a
+        // blocked contact's; bounded by contact and by size (boundHeld).
+        const blocked = (did) => { try { return store.blockedOf(store.lookup(did)); } catch { return false; } };
+        if (p && RESYNC_CHECKS.has(check) && bytes && !blocked(route.did)) {
+          const { kept, gone } = boundHeld([...(st.held_env ?? []), { did: route.did, topic: t, bytes: b64(bytes), at: now, check }], now, blocked);
+          if (gone) st.dropped.held_full = (st.dropped.held_full ?? 0) + gone;
+          if (kept.length) st.held_env = kept; else delete st.held_env;
         }
         if (p && check === 'from') p.known_due = true;
       });
@@ -1986,6 +2080,7 @@ export class Carrier {
       const l = (st.transfers ??= []);
       l.push({ from: c.did, name: c.name, current_did: r.body.from, label: r.body.label, content: r.body.content, iat: r.body.iat, received: now });
       if (l.length > TRANSFERS_MAX) { st.dropped.transfers_full = (st.dropped.transfers_full ?? 0) + l.length - TRANSFERS_MAX; l.splice(0, l.length - TRANSFERS_MAX); }
+      this.#fileMeta(st, c.did, r.body.content, now);
       events.push({ type: 'transfer', from: c.did, name: c.name });
     } else if (r.body.label === FEEDBACK_LABEL || r.body.label === FEEDBACK_ASK_LABEL) {
       // Feedback and its asks (trust.mjs): kept for handle(), never for inbox() nor onEvent's readers.
@@ -2022,6 +2117,8 @@ export class Carrier {
       if (r.body.content?.caption === 1) this.#entry(st, c.did).caption_peer = true;
       // album: 1: their app shows photos sent together as one album (photo.mjs album); never cleared.
       if (r.body.content?.album === 1) this.#entry(st, c.did).album_peer = true;
+      // groups: 2: their app joins home groups (sigelo-group/2, group2.mjs): an invite over the pairing goes without the update text; never cleared.
+      if (r.body.content?.groups === 2) this.#entry(st, c.did).groups_peer = true;
       // silent: 1: their reader opens silent envelopes (the header's). From the latest receipt: a seat moved to an older app refuses them.
       { const e = this.#entry(st, c.did); if (r.body.content?.silent === 1) e.silent_peer = true; else delete e.silent_peer; }
       const tp = r.body.content?.topic;
@@ -2031,7 +2128,8 @@ export class Carrier {
       if (nm !== null) {
         const all = store.load().s.contacts, rec = all[c.did];
         if (rec && (rec.name_from === 'auto' || rec.name_from === 'them') && rec.name !== nm) {
-          const taken = (x) => Object.values(all).some((y) => !y.revoked && y.did !== rec.did && y.name === x);
+          // Taken: another live contact's name looks the same (store.mjs nameKey: case, lookalike letters, invisible characters).
+          const taken = (x) => { const k = nameKey(x); return Object.values(all).some((y) => !y.revoked && y.did !== rec.did && nameKey(y.name) === k); };
           let to = nm;
           for (let i = 2; taken(to) && i < 100; i++) to = `${nm} (${i})`;
           rec.name = to; rec.name_from = 'them'; store.save();
@@ -2211,10 +2309,18 @@ export class Carrier {
         }
         // At most FILES_OPEN files arriving at once per contact: each holds up to 8 MiB here.
         if (Object.values(st.files).filter((x) => x.from === c.did).length >= FILES_OPEN) fail('file_busy', `${FILES_OPEN} files from this contact are incomplete already`);
+        const ask = this.#fileBudget(st, c, m.size, now);
+        if (ask !== null) {
+          st.file_asked = (st.file_asked ?? []).filter((x) => x.at > now - 86400 && x.key !== key).slice(-(FILE_ASKED_MAX - 1));
+          st.file_asked.push({ key, at: now });
+          return drop(new MsgError('file_ask', `${m.name} (${m.size} bytes) was not kept: ${ask}`));
+        }
         p = st.files[key] = { from: c.did, ...m, got: [], first: now };
       } else {
         const h = chunkHead(content);
         key = keyOf(h.id);
+        // A chunk of a file not kept (file_ask): dropped without a word, its manifest said it once.
+        if (!st.files[key] && (st.file_asked ?? []).some((x) => x.key === key)) return [];
         p = st.files[key] ?? fail('file_chunk', 'a chunk of a file whose manifest has not come');
         const bytes = checkChunk(content, p);
         if (!p.got.includes(h.i)) {
@@ -2249,7 +2355,7 @@ export class Carrier {
     if (path === null) return drop(new MsgError('file_exists', `${p.name}: ${FILE_COPIES} files of that name and hash are in ${dir} already; not saved`));
     const id = idOf('sigelo-msg-id/0 file', c.did, p.id);
     const item = { type: 'file', id, from: c.did, contact: c.name, current_did: r.body.from, label: FILE_LABEL, name: p.name, size: p.size, sha256: p.sha256, path,
-      iat: r.body.iat, received: now, last_resort: r.last_resort };
+      iat: r.body.iat, received: now, last_resort: r.last_resort, ...this.#takeFileMeta(st, c.did, p.sha256, now) };
     received(st, id, c.did, now);
     this.#mirrorKeep(st, item);
     this.#entry(st, c.did).busy_until = 0;
@@ -2259,6 +2365,41 @@ export class Carrier {
       if (st.inbox.length > INBOX_MAX) { const n = st.inbox.length - INBOX_MAX; st.inbox.splice(0, n); st.dropped.inbox_full = (st.dropped.inbox_full ?? 0) + n; }
     }
     return [item];
+  }
+
+  // The relay lane's accept rule (FILE_DAY_BYTES): null when a file of `size` bytes from c lands unasked (counted against its
+  // day), else why not, with the way to let it in.
+  #fileBudget(st, c, size, now) {
+    if (c.tier === 'own' || c.ours === true || this.compared(c.did)) return null;
+    const day = Math.floor(now / 86400), quiet = c.tier === 'quiet' || (c.via && c.via.words !== 'checked');
+    const used = st.file_day?.[c.did]?.day === day ? st.file_day[c.did].bytes : 0;
+    if (quiet || used + size > FILE_DAY_BYTES) {
+      return quiet ? `${c.name} is a contact whose files are asked first (quiet, or met by a public code): compare your four words with ${c.name}, or make it own, then ask for it again`
+        : `${c.name} sent more today than a contact sends unasked (${FILE_DAY_BYTES / 1e6} MB a day): compare your four words with ${c.name}, or make it own, then ask for it again`;
+    }
+    st.file_day = Object.fromEntries(Object.entries(st.file_day ?? {}).filter(([, v]) => v.day === day));
+    st.file_day[c.did] = { day, bytes: used + size };
+    return null;
+  }
+
+  // A transfer's manifest with a caption, an album or a topic (transfer.mjs): kept by sender and SHA-256 (st.file_meta, at
+  // most TRANSFERS_MAX, until the manifest's exp), so the same file coming over the relay lane instead (sigelo-file/0, whose
+  // manifest has none of them: transfer-engine.mjs relay) gets them on its inbox item, as the direct lane's (#land) has.
+  #fileMeta(st, from, m, now) {
+    if (!isObject(m) || m.typ !== 'manifest' || typeof m.sha256 !== 'string' || !Number.isSafeInteger(m.exp)) return;
+    let caption = null;
+    try { if (Object.hasOwn(m, 'caption')) caption = checkCaption(m.caption); } catch {}
+    const album = typeof m.album === 'string' && ALBUM.test(m.album) ? m.album : null, tp = typeof m.topic === 'string' && TOPIC_ID.test(m.topic) ? m.topic : null;
+    if (caption === null && album === null && tp === null) return;
+    const l = (st.file_meta ?? []).filter((x) => x.exp > now && !(x.from === from && x.sha256 === m.sha256));
+    l.push({ from, sha256: m.sha256, exp: m.exp, ...(caption !== null && { caption }), ...(album !== null && { album }), ...(tp !== null && { topic: tp }) });
+    st.file_meta = l.slice(-TRANSFERS_MAX);
+  }
+  // The caption, album and topic a transfer's manifest gave this file (#fileMeta), taken: → { caption?, album?, topic? }.
+  #takeFileMeta(st, from, sha, now) {
+    const l = st.file_meta ?? [], x = l.find((y) => y.from === from && y.sha256 === sha && y.exp > now);
+    if (l.length) { st.file_meta = l.filter((y) => y !== x && y.exp > now); if (!st.file_meta.length) delete st.file_meta; }
+    return x ? { ...(x.caption && { caption: x.caption }), ...(x.album && { album: x.album }), ...(x.topic && { topic: x.topic }) } : {};
   }
 
   #partDir(key) { return this.platform.path.join(this.filesDir, '.partial', key); }
@@ -2369,10 +2510,14 @@ export class Carrier {
     const refused = (e.notices_refused ?? []).find(([x]) => x === id);
     if (refused) fail(refused[1], `refused before (${refused[1]}): not checked again`);
     const recent = (e.notice_checks ?? []).filter((x) => x > now - RESYNC);
-    if (recent.length >= NOTICE_CHECKS && !recovers(c, bundle, fresh)) {
-      fail('notice_rate', `${recent.length} notices of this contact checked within ${RESYNC} s, the most: dropped unchecked (one bringing its owner's recovery is checked whatever the count)`);
-    }
-    e.notice_checks = [...recent, now];
+    if (recent.length >= NOTICE_CHECKS) {
+      // Past the count: only its owner's recovery, on a budget of its own (RECOVERY_CHECKS).
+      const rec = (e.recovery_checks ?? []).filter((x) => x > now - RESYNC);
+      if (rec.length >= RECOVERY_CHECKS || !recovers(c, bundle, fresh)) {
+        fail('notice_rate', `${recent.length} notices of this contact checked within ${RESYNC} s, the most: dropped unchecked (one bringing its owner's recovery is checked past it, ${RECOVERY_CHECKS} at most)`);
+      }
+      e.recovery_checks = [...rec, now];
+    } else e.notice_checks = [...recent, now];
     // A refusal from here on is remembered, so the state is saved with it and the count: the
     // dropped notice is counted here, as #drop counts the others.
     try { return this.#mergeNotice({ now, me, store, st }, c, K, v, fresh); } catch (err) {
@@ -2386,6 +2531,16 @@ export class Carrier {
   // The checks of a notice #onContactNotice lets through, and the merge.
   #mergeNotice({ now, me, store, st }, c, K, v, fresh) {
     const bundle = v.bundle;
+    // The proof first, one signature under the key of the DID it names among the bundle's geneses: a notice whose
+    // proof does not verify costs no chain check. verify() below then says that DID is where the chain ends.
+    const p = v.proof;
+    if (!exact(p, ['body', 'sig']) || typeof p.sig !== 'string' || !exact(p.body, ['v', 'typ', 'did', 'pair']) || p.body.v !== V || p.body.typ !== TYP_NOTICE) {
+      fail('notice_sig', `the proof is not {body: {v: "${V}", typ: "${TYP_NOTICE}", did, pair}, sig}`);
+    }
+    if (p.body.pair !== pairId(K)) fail('notice_sig', 'the proof names another pairing');
+    let g = null;
+    try { g = [bundle.genesis, ...bundle.rotations.map((x) => x?.next_genesis)].find((x) => didOf(x) === p.body.did) ?? null; } catch {}
+    if (g === null || !verifySig(g.key, p.body, p.sig)) fail('notice_sig', 'the proof does not verify under the key of the DID it names');
     let r;
     try { r = verify(bundle, now); } catch (e) { fail('bundle', `REJECT: ${e.message}`); }
     // Bundles are public: a contact could send another contact's. Only its own chain is merged,
@@ -2394,12 +2549,7 @@ export class Carrier {
     // Signed by the key the chain ends at, for this pairing (the header's "contact notice"): a chain
     // ending at a genesis whose key the sender does not hold is refused before the store sees it.
     // Unverified until the signature check: name the check, never echo the claimed DID.
-    const p = v.proof;
-    if (!exact(p, ['body', 'sig']) || typeof p.sig !== 'string' || !exact(p.body, ['v', 'typ', 'did', 'pair']) || p.body.v !== V || p.body.typ !== TYP_NOTICE) {
-      fail('notice_sig', `the proof is not {body: {v: "${V}", typ: "${TYP_NOTICE}", did, pair}, sig}`);
-    }
-    if (p.body.did !== r.did || p.body.pair !== pairId(K)) fail('notice_sig', 'the proof names another DID than the chain ends at, or another pairing');
-    if (!verifySig(keyOf(bundle, bundle.rotations, r.did), p.body, p.sig)) fail('notice_sig', 'the proof does not verify under the key the chain ends at');
+    if (p.body.did !== r.did) fail('notice_sig', 'the proof names another DID than the chain ends at, or another pairing');
     const before = structuredClone(c);
     // A mark stays with the record through a merge (admit writes it afresh); a new pairing clears it.
     const a = store.admit(bundle, r, null, { relay: c.relay, pair_key: c.pair_key, ...(c.re_pair && { re_pair: c.re_pair }) }, now);
@@ -2489,6 +2639,9 @@ export class Carrier {
     }
     const c = store.lookup(res.did), K = hexToBytes(res.pair_key);
     if (p.auto && !before[c.did] && c.name === p.name) { c.name_from = 'auto'; store.save(); }
+    // A name the owner gave the code (invite --name) wins over a lookalike one a contact told (store.mjs claimName).
+    let moved = null;
+    if (!p.auto && !before[c.did] && typeof p.name === 'string' && c.name !== p.name) moved = store.claimName(c.did, p.name);
     // What checkAnswer replaced, put back if the reply cannot reach the answerer (#unpair).
     const undo = { contact: before[c.did] ?? null, peer: st.peers[c.did] ?? null };
     const s = session({ me: { did: me.did, current_did: me.current_did, sign: me.sign }, peer: c, K });
@@ -2496,7 +2649,7 @@ export class Carrier {
     const reply = buildReply({ answer_id: res.answer_id, identity: { sign: me.sign, genesis: me.genesis }, bundle: chainOf(me.bundle), kem_ct: ct, prekeys });
     const frame = seal(KIND.invite_reply, keys.key, keys.reply_topic, reply);
     const entry = { relay: p.relay, topic: keys.reply_topic, kind: KIND.invite_reply, control: 'reply', peer: c.did, undo, invite: nonce,
-      needs: [topic(K, c.did, me.did, isoWeek(now))], exp: p.exp };
+      needs: [topic(K, c.did, me.did, isoWeek(now))], exp: live(p) };
     if (frame.length > INVITE_BYTES) {
       return [this.#unpair(ctx, entry, { code: 'too_large', detail: `the reply is ${frame.length} bytes, more than an invite topic holds (${INVITE_BYTES}): this agent's chain is too long` })];
     }
@@ -2505,11 +2658,12 @@ export class Carrier {
     this.#tellName(st, c.did);
     // Who answered this code (answeredBy): saved with the pairing, whoever reads the paired event.
     for (const [x, a] of Object.entries(st.answered)) if (!(a.exp > now)) delete st.answered[x];
-    st.answered[nonce] = { did: c.did, exp: p.exp + DAY };
+    st.answered[nonce] = { did: c.did, exp: live(p) + DAY };
     // A renewing code: who used it, for the state; the fresh one comes after this delivery (#renewDue).
     if (p.renew) store.renewUsed(p.renew, { short: p.short ?? null, did: c.did, name: c.name, at: now });
     this.#routes = new Map();
-    return [this.#note(st, now, { type: 'paired', did: c.did, name: c.name, current_did: c.current_did, rekeyed: res.rekeyed, fingerprint: wordsOf(res.pair_key), invite: nonce, ...(p.renew && { renew: p.renew }) })];
+    return [this.#note(st, now, { type: 'paired', did: c.did, name: c.name, current_did: c.current_did, rekeyed: res.rekeyed, fingerprint: wordsOf(res.pair_key), invite: nonce, ...(p.renew && { renew: p.renew }) }),
+      ...(moved ? [{ type: 'named', did: moved.did, name: moved.name }] : [])];
   }
 
   // Alice: an answer to a public code of hers (public.mjs). Screened (invite.mjs screenAnswer), an
@@ -2639,11 +2793,11 @@ export class Carrier {
     spend(id);
     // An entry written before `as` was kept: unknown, so the notice goes (#next `first`).
     const answered = waiting.find(([x]) => x === id)[1], held = answered.as ?? null;
-    const c = renamed(store, store.lookup(res.did), answered);
+    const namedEv = [], c = renamed(store, store.lookup(res.did), answered, namedEv);
     if (!answered.named && c.name === answered.name && c.name_from === undefined && !res.rekeyed) { c.name_from = 'auto'; store.save(); }
     const s = session({ me: { did: me.did, current_did: me.current_did, sign: me.sign }, peer: c, K: hexToBytes(res.pair_key) });
     const pub = answered.public ? { public: true, words_checked: Boolean(answered.words) } : {};
-    const events = [this.#note(st, now, { type: 'paired', did: c.did, name: c.name, current_did: c.current_did, rekeyed: res.rekeyed, fingerprint: wordsOf(res.pair_key), ...pub })];
+    const events = [this.#note(st, now, { type: 'paired', did: c.did, name: c.name, current_did: c.current_did, rekeyed: res.rekeyed, fingerprint: wordsOf(res.pair_key), ...pub }), ...namedEv];
     try { acceptPrekeys(s, reply.prekeys, now); } catch (e) {
       if (!(e instanceof MsgError)) throw e;
       events.push({ type: 'dropped', check: e.check, detail: `the reply's prekeys: ${e.message}` });
@@ -2678,6 +2832,9 @@ export class Carrier {
     for (const c of this.#liveContacts(store, relay)) {
       const e = st.peers[c.did];
       if (!e) continue;
+      // Blocked: nothing goes to them, not even what goes by itself (a bundle they asked for, a resync, a notice, operator
+      // hints): each would tell them when this agent is online. Owed ones go after an unblock.
+      if (store.blockedOf(c)) continue;
       // Past its expires (send): dropped unsent, waiting (no reader, no prekeys) or not.
       if (e.outbox.some((x) => x.exp !== undefined && x.exp <= now)) {
         e.outbox = e.outbox.filter((x) => {
@@ -2787,6 +2944,8 @@ export class Carrier {
         }
       }
     }
+    // A round here went through to its end (sendStatus: "no connection to the relay since").
+    (st.relays[relay] ??= { proven: false, claims: {} }).round = now;
     return null;
   }
 
@@ -2875,6 +3034,8 @@ export class Carrier {
       this.#locked((ctx) => {
         if (r && this.#refused(ctx, e, r)) return;
         ctx.st.pending = ctx.st.pending.filter((p) => p.id !== e.id);
+        // An answer the relay took in time: kept for its inviter until the deadline after the code's exp (store.mjs until).
+        if (!r && e.control === 'answer' && typeof e.accept === 'string') ctx.store.answered(e.accept);
         // A reply's part: published, or refused; back in the outbox (no reader): still queued.
         if (e.kind === KIND.message && !(r?.code === 'no_reader' && e.item !== undefined)) this.#replyMark(ctx.st, e.id, ctx.now, r && { code: r.code, detail: r.detail });
       });
@@ -3334,19 +3495,45 @@ export class Carrier {
     return link;
   }
 
+  // One login at a time per relay (#connecting: relay → the dial under way). A second dial with the same client id while
+  // one is under way (a started carrier's own retry, and a verb's #session or relayHttp beside it) makes the relay end
+  // the other (one session per client id): one of the two failed "the connection to the relay closed". A login asked
+  // while one is under way waits for it and takes its link; failed, it dials its own after. The hold covers the dial
+  // alone, not the first round after it (#drain): that round's publish on a socket that dies as it goes out waits for
+  // the liveness ping's cut, and a relay held that long is one #closed and #dead would not dial again (the hold said a
+  // login was under way): the cut waited the backoff (30 to 60 s) for nothing.
   async #connect(relay, started) {
-    this.#connecting.add(relay);
-    try {
-      for (let attempt = 0; ; attempt++) {
-        const link = await this.#dial(relay, started);
-        this.#refreshSoon(relay);
-        await this.#drain();
-        if (link.up) return link;
-        if (link.cut) throw link.cut;
-        if (link.pow && attempt === 0) continue;   // the relay asked for proof of work: once more, with it
-        fail(link.pow ? 'pow' : 'connect', link.pow ? 'the relay refused the proof of work' : 'the relay closed the connection');
+    const have = this.#links.get(relay);
+    if (have?.up) return have;
+    const busy = this.#connecting.get(relay);
+    if (busy) {
+      try { await busy; } catch {}
+      const up = this.#links.get(relay);
+      if (up?.up) return up;
+      if (this.#connecting.has(relay)) return this.#connect(relay, started);
+    }
+    for (let attempt = 0; ; attempt++) {
+      const link = await this.#held(relay, () => this.#dial(relay, started));
+      this.#refreshSoon(relay);
+      await this.#drain();
+      if (link.up) return link;
+      if (link.cut) throw link.cut;
+      if (link.pow && attempt === 0) continue;   // the relay asked for proof of work: once more, with it
+      if (this.#started && !link.pow) {
+        // Logged in, then closed while the first round ran: a closed session like any other. #closed or #dead dialled
+        // again already, unless the close came while the hold was still on: then here, at once after this client's own
+        // hang-up (a dead socket), with the backoff after the relay's.
+        if (!this.#timers.has(relay) && !this.#connecting.has(relay) && !this.#links.get(relay)?.up) this.#retry(relay, link.closing ? 0 : undefined);
+        return link;
       }
-    } finally { this.#connecting.delete(relay); }
+      fail(link.pow ? 'pow' : 'connect', link.pow ? 'the relay refused the proof of work' : 'the relay closed the connection');
+    }
+  }
+  // dial() under #connecting for its relay: the hold is on before dial's first step and off as it settles.
+  async #held(relay, dial) {
+    const p = (async () => { await null; return dial(); })();
+    this.#connecting.set(relay, p);
+    try { return await p; } finally { if (this.#connecting.get(relay) === p) this.#connecting.delete(relay); }
   }
 
   #closed(link) {
@@ -3578,7 +3765,10 @@ export class Carrier {
       // this machine's: that is the one shown. This machine's only when the relay names none.
       const held = Number.isSafeInteger(r.body.exp) && r.body.exp > 0 ? r.body.exp : exp;
       // Kept with the invite: a cancel by the short code finds it; a renewing series has its fresh code.
-      this.#locked(({ store }) => { store.setShort(code.nonce, formatShort(s), held); if (series !== null && renew !== true) store.renewDone(series); });
+      // answer_by: the relay refuses an answer to this code that arrives after the code's exp (relay/park.mjs), so one it holds
+      // came in time and is read up to COMPLETE later (store.mjs until): an inviter offline at the expiry still completes.
+      const judged = !enrol && Number.isSafeInteger(r.body.answer_by);
+      this.#locked(({ store }) => { store.setShort(code.nonce, formatShort(s), held); if (judged) store.keepInvite(code.nonce); if (series !== null && renew !== true) store.renewDone(series); });
       return { code: code.text, did: code.did, relay: code.relay, exp: code.exp, short: formatShort(s), short_exp: held, ...(series !== null && { renew: series }), ...(enrol && { enrol: r.body.enrol === true, short_hash: codeHash(s) }) };
     } catch (e) {
       // A renewal that failed leaves its series due (taken: store.mjs take), tried again (#renewDue).
@@ -3685,7 +3875,8 @@ export class Carrier {
     if (r.body?.ok !== true || typeof r.body.invite !== 'string') refuse('connect', `${at}: GET /park answered 200 without a parked code: try again later; SIGELO_DEBUG=1 shows the answer`, r);
     if (from === 'named' && tagOf(normaliseShort(text)) !== null) try { remember(this.relaysPath, at, this.platform.files); } catch {}
     // enrol: the relay parked it as an enrolment code (relay/park.mjs): init --enrol takes no other.
-    return { invite: r.body.invite, relay: at, enrol: r.body.enrol === true };
+    // judged: the relay refuses an answer to it after the code's exp (answer_by), so one it takes completes up to a day later.
+    return { invite: r.body.invite, relay: at, enrol: r.body.enrol === true, judged: r.body.enrol !== true && Number.isSafeInteger(r.body.answer_by) };
   }
 
   // The operator's grant has gone (enrol.mjs): its enrolment code spent at the relay that parks it
@@ -3742,17 +3933,52 @@ export class Carrier {
     // Short or long by the input's shape, before either parser runs (short.mjs codeKind).
     const how = codeKind(text) === 'short' ? 'parked' : 'long';
     if (how !== 'parked') return this.#answer(text, how, opts);
-    const { invite: long, relay: at } = await this.#unpark(text, opts.relay);
+    let got;
+    try { got = await this.#unpark(text, opts.relay); } catch (e) {
+      // Spent by this identity's own earlier answer (a client that gave up on a long wait and asked again): said so.
+      const again = e?.check === 'park_unknown' ? this.answeredShort(text) : null;
+      if (again) return again;
+      throw e;
+    }
+    const { invite: long, relay: at, judged } = got;
     // A parked code names the relay it was parked at (relay/park.mjs refuses any other).
-    try { return await this.#answer(long, how, { ...opts, relay: at }); } catch (e) { throw keepLong(e, long); }
+    try { return await this.#answer(long, how, { ...opts, relay: at, judged, short: text }); } catch (e) { throw keepLong(e, long); }
+  }
+
+  /**
+   * A short code this identity answered already (#answer keeps st.my_answers by its hash, a week): what came of it, or
+   * null when it answered no such code. → { status: 'waiting', already: true, answered_at, until, detail } while the
+   * answer waits for the inviter, { status: 'connected', already: true, contact } once paired; throws park_unknown,
+   * said so, when that pairing failed. The CLI's accept asks it after GET /park answered park_unknown.
+   */
+  answeredShort(text) {
+    let hash;
+    try { hash = codeHash(stripEnrol(String(text))); } catch { return null; }
+    const r = this.#read(({ now, store, st }) => {
+      const a = st.my_answers?.[hash];
+      if (!a || !(a.exp > now)) return null;
+      const s = store.load().s, p = s.accepts[a.id];
+      if (p && live(p) > now) return { a, now, until: live(p) };
+      const c = store.lookup(a.did);
+      return { a, now, contact: c && !c.revoked && c.pair_key ? { name: c.name, did: c.did, current_did: c.current_did } : null };
+    });
+    if (r === null) return null;
+    const shown = formatShort(normaliseShort(stripEnrol(String(text)))), at = clockText(r.a.at, r.now);
+    if (r.until !== undefined) {
+      return { status: 'waiting', already: true, did: r.a.did, answered_at: r.a.at, until: r.until,
+        detail: `you already answered this code at ${at}; the pairing completes when the inviter's agent connects; see sigelo_contacts or sigelo_inbox (CLI: contacts, inbox); if the inviter does not connect before ${clockText(r.until, r.now)} this pairing fails` };
+    }
+    if (r.contact) return { status: 'connected', already: true, answered_at: r.a.at, contact: r.contact, detail: `you already answered this code at ${at}, and the pairing is done: ${r.contact.name} is a contact` };
+    fail('park_unknown', `short code ${shown}: you already answered it at ${at} (a code works once), and that pairing did not complete (inbox says why): ask the inviter for a new code`);
   }
 
   // words (a public code's): the inviter's four words as its page published them, checked on the reply.
-  async #answer(text, how, { name, wait = 10, tier, relay, started, words, wordsAnyway } = {}) {
+  // short: the short code it came from (its answer is kept by hash: answeredShort); judged: its relay takes no late answer (#unpark).
+  async #answer(text, how, { name, wait = 10, tier, relay, started, words, wordsAnyway, short, judged = false } = {}) {
     if (tier !== undefined && !TIERS.includes(tier)) fail('tier', `a tier is ${TIERS.join(', ')}; not ${JSON.stringify(tier)}`);
     const named = relay === undefined ? undefined : relayArg(relay);
     const given = words === undefined || words === null ? null : normaliseWords(words);
-    const { code, id, entry, reply, until } = this.#locked(({ now, me, store, st }) => {
+    const { code, id, entry, reply, until, late } = this.#locked(({ now, me, store, st }) => {
       const code = readCode(text, now, how);
       const pub = code.version === PUBLIC_VERSION;
       if (given !== null && !pub) fail('words', 'four words are checked with a public code (PUB-…) only; compare a one-time code\'s words after pairing');
@@ -3783,21 +4009,34 @@ export class Carrier {
         // name also replaces a known contact's on a re-pair (#onReply).
         // A public code's request lives REQUEST_TTL at most (its reply topic's life), on its own topic.
         const until = pub ? Math.min(code.exp, now + REQUEST_TTL) : code.exp, reply = pub ? joinerKeys(code.secret, id).reply_topic : keys.reply_topic;
-        store.addAccept(pub ? { ...code, exp: until } : code, id, name ?? code.did.slice('did:sigelo:'.length, 'did:sigelo:'.length + 8), now, hex(k.secretKey), me.current_did, name !== undefined, tier ?? null,
-          pub ? { public: true, ...(given !== null && { words: given }) } : {});
-        const entry = this.#queue(st, { relay: code.relay, topic: keys.answer_topic, bytes: frame, kind: KIND.invite_answer, control: 'answer', needs: [reply], exp: until });
-        return { code, id, entry: entry.id, reply, until };
+        // late: once the relay takes the answer (before the code's exp), it waits COMPLETE more for the inviter (store.mjs until).
+        const late = !pub && judged === true ? code.exp + COMPLETE : null, nm = name ?? code.did.slice('did:sigelo:'.length, 'did:sigelo:'.length + 8);
+        store.addAccept(pub ? { ...code, exp: until } : code, id, nm, now, hex(k.secretKey), me.current_did, name !== undefined, tier ?? null,
+          pub ? { public: true, ...(given !== null && { words: given }) } : late !== null ? { late } : {});
+        // The short code it answered, by hash, a week: asked again (answeredShort), its fate is said rather than park_unknown.
+        if (typeof short === 'string' && !pub) {
+          const mine = (st.my_answers ??= {});
+          for (const [h, a] of Object.entries(mine)) if (!(a.exp > now)) delete mine[h];
+          try { mine[codeHash(short)] = { at: now, id, did: code.did, name: nm, exp: now + 7 * DAY }; } catch {}
+        }
+        const entry = this.#queue(st, { relay: code.relay, topic: keys.answer_topic, bytes: frame, kind: KIND.invite_answer, control: 'answer', needs: [reply], exp: until, accept: id });
+        return { code, id, entry: entry.id, reply, until, late };
       } finally { k.secretKey.fill(0); }
     });
     // Refused: the answer and the pending entry go, so no later connection sends or waits for them.
     const drop = (check, why) => {
-      this.#locked(({ now, store, st }) => { st.pending = st.pending.filter((p) => p.id !== entry); store.take('accepts', id, now); });
+      this.#locked(({ now, store, st }) => {
+        st.pending = st.pending.filter((p) => p.id !== entry); store.take('accepts', id, now);
+        for (const [h, a] of Object.entries(st.my_answers ?? {})) if (a.id === id) delete st.my_answers[h];
+      });
       fail(check, why);
     };
     // Done early too once the reply topic or the answer is refused (a code answered before:
     // mailbox_taken), not after the whole wait.
     // And once the code expires (#lapse): the answer is dead, so --wait does not run out first.
-    const settled = () => this.#handshakes.has(id) || this.#refusedTopics.has(reply) || Boolean(this.#results.get(entry)?.code) || this.clock() >= until;
+    // The deadline: the code's exp, or once the relay took the answer of a code it judges, a day after it (late).
+    const deadline = (sent) => (sent && !sent.code && late !== null ? late : until);
+    const settled = () => this.#handshakes.has(id) || this.#refusedTopics.has(reply) || Boolean(this.#results.get(entry)?.code) || this.clock() >= deadline(this.#results.get(entry));
     try { await this.#session([code.relay], { max: wait * 1000, until: settled }, started); } catch (e) {
       // A relay other than this agent's own that refuses it for good would be dialled again at
       // every connection, until the code expires, for an answer it never takes: and a stranger's
@@ -3830,10 +4069,11 @@ export class Carrier {
     if (sent?.code) drop(sent.code, `the relay refused the answer (${relaySays(sent.detail)})`);
     // The code expired during the wait: #lapse emitted pairing_failed (onEvent); the refusal says
     // it here, so the next inbox does not say it again. No long code to keep (keepLong): it is dead.
+    const end = deadline(sent);
     const lapsed = this.#locked(({ now, store, st }) => {
-      if (now < until) return null;
+      if (now < end) return null;
       st.pending = st.pending.filter((p) => p.id !== entry); store.take('accepts', id, now);
-      const at = new Date(until * 1000).toISOString().replace('.000', '');
+      const at = new Date(end * 1000).toISOString().replace('.000', '');
       const i = st.events.findIndex((e) => e.type === 'pairing_failed' && e.code === 'code_expired' && e.did === code.did && e.detail?.includes(at));
       return i >= 0 ? st.events.splice(i, 1)[0].detail : `the code expired at ${at} before the inviter's agent replied: ask the inviter for a new code`;
     });
@@ -3841,7 +4081,8 @@ export class Carrier {
     if (sent && code.version === PUBLIC_VERSION) return { status: 'waiting_approval', did: code.did, relay: code.relay, exp: until, words_given: given,
       detail: 'sent: the inviter accepts each new chat; if not within 7 days, this request ends (inbox then says so)' };
     if (!sent) return { status: 'pending', did: code.did, relay: code.relay, detail: 'the answer has not reached the relay yet: it goes at the next connection' };
-    return { status: 'waiting', did: code.did, relay: code.relay, detail: 'answer delivered; the pairing completes when the inviter\'s agent next connects' };
+    return { status: 'waiting', did: code.did, relay: code.relay, until: end,
+      detail: `answer delivered; the pairing completes when the inviter's agent next connects; if the inviter does not connect before ${clockText(end, checkNow(this.clock()))} this pairing fails` };
   }
 
   // A public code (sigelo-public/0, THREAT-MODEL §2.19): a version 2 long code parked at the
@@ -4037,24 +4278,27 @@ export class Carrier {
   contacts() {
     return this.#read(({ now, store, st }) => {
       const s = store.load().s;
+      // name_shared: another live contact's name looks the same (store.mjs nameKey; two from before the check): the app says so.
+      const keys = new Map();
+      for (const c of Object.values(s.contacts)) if (!c.revoked) { const k = nameKey(c.name); keys.set(k, (keys.get(k) ?? 0) + 1); }
       return {
         contacts: Object.values(s.contacts).map((c) => {
           const e = st.peers[c.did], pair = c.revoked || !c.pair_key ? null : pairId(hexToBytes(c.pair_key));
-          return { name: c.name, did: c.did, current_did: c.current_did, chain: c.chain, revoked: c.revoked, relay: c.relay, queued: e?.outbox.length ?? 0,
+          return { name: c.name, name_shared: !c.revoked && (keys.get(nameKey(c.name)) ?? 0) > 1, did: c.did, current_did: c.current_did, chain: c.chain, revoked: c.revoked, relay: c.relay, queued: e?.outbox.length ?? 0,
             re_pair: c.re_pair ?? null, fingerprint: c.revoked ? null : wordsOf(c.pair_key), pair, ours: store.oursOf(c, now), kin: store.kinOf(c, now), tier: store.tierOf(c, now), tier_by: c.tier_by ?? null,
             prekeys: pair !== null && theirPrekeys(c, e?.session, pair, now), waiting: e?.waiting ?? null, link: c.link ?? null,
             // Presence (the header's): what this contact sees of mine, and theirs as read now (null: not known).
             presence: store.presenceOf(c, now), blocked: store.blockedOf(c), blocked_at: store.blockedOf(c) ? c.blocked : null, online: st.presence?.[c.did]?.online ?? null, online_since: st.presence?.[c.did]?.since ?? null, last_seen: st.presence?.[c.did]?.last_seen ?? null,
             seen_upto: e?.seen_upto ?? null, seen_peer: e?.seen_peer === true,
             busy: (e?.busy_until ?? 0) > now, busy_n: (e?.busy_until ?? 0) > now ? (e?.busy_n ?? 1) : 0, busy_peer: e?.busy_peer === true, host_peer: e?.host_peer === true, hosted_peer: e?.hosted_peer === true, fold_peer: e?.fold_peer === true, steps_peer: e?.steps_peer === true, silent_peer: e?.silent_peer === true, xfer_peer: e?.xfer_peer === true, via: c.via ?? null, name_from: c.name_from ?? null,
-            kind_peer: e?.kind_peer ?? null, topic_peer: e?.topic_peer === true, caption_peer: e?.caption_peer === true, album_peer: e?.album_peer === true, seen_topics: { ...(e?.seen_topics ?? {}) },
+            kind_peer: e?.kind_peer ?? null, topic_peer: e?.topic_peer === true, caption_peer: e?.caption_peer === true, album_peer: e?.album_peer === true, groups_peer: e?.groups_peer === true, seen_topics: { ...(e?.seen_topics ?? {}) },
             busy_topics: Object.fromEntries(Object.entries(e?.busy_topics ?? {}).filter(([, b]) => b.until > now).map(([k, b]) => [k, b.n])) };
         }),
         invites: Object.values(s.invites).filter((p) => p.exp > now).map((p) => ({ name: p.name, exp: p.exp, relay: p.relay,
           ...(typeof p.short === 'string' && { short: p.short, short_exp: p.short_exp }), ...(p.renew && { renew: p.renew }) })),
         // Renewing codes (store.mjs renew): each series, its codes used, and why its last renewal failed (null: none).
         renewing: Object.entries(s.renew ?? {}).map(([id, x]) => ({ id, name: x.name, used: x.used, error: x.error ?? null })),
-        answers: Object.values(s.accepts).filter((p) => p.exp > now).map((p) => ({ name: p.name, did: p.code_did, exp: p.exp, relay: p.relay })),
+        answers: Object.values(s.accepts).filter((p) => live(p) > now).map((p) => ({ name: p.name, did: p.code_did, exp: live(p), relay: p.relay })),
         // Public codes of mine (public.mjs), with the requests waiting for approval.
         publics: Object.entries(s.publics ?? {}).filter(([, p]) => p.exp > now).map(([n, p]) => publicView(n, p, now)),
         // Pairings that failed since the last inbox, which takes them as events.
@@ -4086,7 +4330,7 @@ export class Carrier {
   async seen(to, upto, { local = false, hosted = false, fold = false, steps = false, topics = false, topic = null } = {}) {
     if (!Number.isSafeInteger(upto) || upto < 0) fail('body', 'upto: unix seconds, 0 for none yet');
     if (topic !== null && (typeof topic !== 'string' || !TOPIC_ID.test(topic))) fail('body', 'topic: 6 characters of a-z2-7, or null for General');
-    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1, caption: 1, album: 1, silent: 1, ...(hosted === true && { hosted: true }), ...(fold === true && { fold: true }), ...(fold === true && steps === true && { steps: 1 }), ...(topics === true && { topics: 1 }), ...(topic !== null && { topic }) },
+    return this.send(to, { seen: upto, busy: true, host: true, xfer: 1, caption: 1, album: 1, silent: 1, groups: 2, ...(hosted === true && { hosted: true }), ...(fold === true && { fold: true }), ...(fold === true && steps === true && { steps: 1 }), ...(topics === true && { topics: 1 }), ...(topic !== null && { topic }) },
       { label: SEEN_LABEL, local, internal: SEEN_SEND });
   }
   // This side's app knows topics (topics.mjs): the name's receipt at a pairing says topics: 1 too (the page sets it).
@@ -4113,6 +4357,20 @@ export class Carrier {
     const peer = this.#read(({ store, st }) => st.peers[this.#resolve(store, to).did]?.busy_peer === true);
     if (!peer) return { status: 'skipped', to, detail: 'this contact never said it takes busy marks' };
     return this.send(to, { busy: on === true, ...(on === true && Number.isSafeInteger(n) && n > 1 && { n: Math.min(n, 99) }) }, { label: BUSY_LABEL, local, internal: BUSY_SEND, expires: this.clock() + BUSY_TTL_S });
+  }
+
+  // A progress line (the header's "Progress lines by hand"): text as one "working: <text>" line on the label progress, silent as
+  // the host's; done: the closing record {text: "worked: <text>", end: 1} to an app that reads step records (steps_peer), else
+  // that line plain (the next message ends the row there). Only to a contact whose app folds them (fold_peer), else
+  // { status: 'skipped' }. The shape is fixed here, so no card or setting goes in the host's voice.
+  async progress(to, text, { done = false, local = false } = {}) {
+    const t = typeof text === 'string' ? text.replace(NAME_BAD, ' ').replace(/\s+/g, ' ').trim() : '';
+    if (t === '') fail('body', 'a progress line needs its text');
+    if (t.length > PROGRESS_MAX) fail('body', `a progress line is at most ${PROGRESS_MAX} characters, not ${t.length}`);
+    const p = this.#read(({ store, st }) => st.peers[this.#resolve(store, to).did] ?? {});
+    if (p.fold_peer !== true) return { status: 'skipped', to, detail: 'this contact\'s app never said it folds progress lines: send a plain message instead' };
+    const content = done ? (p.steps_peer === true ? { text: `worked: ${t}`, end: 1 } : `worked: ${t}`) : `working: ${t}`;
+    return this.send(to, content, { label: 'progress', local, internal: HOST_SEND });
   }
 
   // Read marks (the header's "Seen receipts", 0.1.19): an agent's reader took these items (inbox, the MCP, a hook,
@@ -4172,14 +4430,14 @@ export class Carrier {
     // at the relay now. One session reads it first, so `send` right after `accept` pairs (or, to a
     // contact already, re-pairs) and goes under the key the reply brings.
     const answered = this.#read(({ now, store }) => [...new Set(Object.values(store.load().s.accepts)
-      .filter((p) => p.exp > now && (p.name === to || p.code_did === to)).map((p) => p.relay))]);
+      .filter((p) => live(p) > now && (p.name === to || p.code_did === to)).map((p) => p.relay))]);
     if (answered.length > 0 && !local) {
       try { await this.#session(answered); } catch {}
       this.#routes = new Map();
       this.#read(({ now, store }) => {
         const s = store.load().s;
         if (!Object.values(s.contacts).some((c) => !c.revoked && c.pair_key && (c.name === to || c.chain.includes(to)))
-          && Object.values(s.accepts).some((p) => p.exp > now && (p.name === to || p.code_did === to))) {
+          && Object.values(s.accepts).some((p) => live(p) > now && (p.name === to || p.code_did === to))) {
           fail('not_paired', `${JSON.stringify(to)} is not paired yet: your answer to its code waits for the inviter's agent to connect and reply; send again once inbox reports "paired"`);
         }
       });
@@ -4192,6 +4450,8 @@ export class Carrier {
         return id;
       });
       if (replyTo !== null) received(st, replyTo, c.did, now).reply = { ids, wait: ids, status: 'queued', queued: now, label, ...(spool && { file: contents[0]?.name ?? null }) };
+      // What sendStatus answers for: a message of the caller's, not the carrier's or a handler's own.
+      if (!internal) sentRecord(st, ids[0], { to: c.did, ids, wait: [...ids], status: 'queued', queued: now, ...(label === FILE_LABEL && { file: contents[0]?.name ?? null }) }, now);
       // What I send goes to my standbys too, in this lock (a file: its manifest's metadata only).
       if (!internal) {
         if (label === FILE_LABEL) { const f = contents[0]; if (f && typeof f === 'object') this.#mirrorKeep(st, { out: true, id: ids[0], to: c.did, label, at: now, file: { id: ids[0], name: f.name, size: f.size, sha256: f.sha256, ...(typeof f.caption === 'string' && { caption: f.caption }) } }); }
@@ -4219,26 +4479,34 @@ export class Carrier {
   // { bytes, name } (a page's file: no path to check). A refusal of any part throws as send does:
   // the contact gets no file, and what came of it there goes at its retention.
   async sendFile(to, file, { local = false, keepMetadata = true, keepHow } = {}) { return this.#sendFile(to, file, local, null, keepMetadata, keepHow); }
-  async #sendFile(to, file, local, replyTo, keepMetadata = true, keepHow = undefined) {
-    let bytes, leaf, what;
+  /**
+   * A file as sendFile reads it, without sending: a path (the platform's openPath and its rules: the work folder, secrets, this
+   * identity's own files) or { bytes, name }, at most MAX_FILE, its metadata removed unless kept (fileCleanFor) → { bytes, name,
+   * meta }. A home group's file post (group2.mjs sendFile) goes from it.
+   */
+  async prepareFile(file, { keepMetadata = true, keepHow } = {}) {
+    let bytes, name, what;
     if (typeof file === 'string') {
       if (file === '') fail('file', 'a file path is required');
       if (typeof this.platform.openPath !== 'function') fail('file', 'this platform reads no paths: give { bytes, name }');
-      ({ bytes, name: leaf } = this.platform.openPath(file, { base: this.statePath.replace(/(\.carrier)?\.json$/, ''), files: this.filesDir, log: this.logPath }));
+      ({ bytes, name } = this.platform.openPath(file, { base: this.statePath.replace(/(\.carrier)?\.json$/, ''), files: this.filesDir, log: this.logPath }));
       what = file;
     } else if (file !== null && typeof file === 'object' && file.bytes instanceof Uint8Array && typeof file.name === 'string' && file.name !== '') {
-      ({ bytes, name: leaf } = file);
-      what = leaf;
+      ({ bytes, name } = file);
+      what = name;
     } else fail('file', 'a file path is required');
     if (bytes.length > MAX_FILE) fail('file_too_large', `${what} is ${bytes.length} bytes, at most ${MAX_FILE} (8 MiB) a file`);
-    let meta;
-    ({ bytes, meta } = await fileCleanFor(bytes, leaf, keepMetadata, keepHow));
+    const c = await fileCleanFor(bytes, name, keepMetadata, keepHow);
+    return { bytes: c.bytes, name, meta: c.meta };
+  }
+  async #sendFile(to, file, local, replyTo, keepMetadata = true, keepHow = undefined) {
+    const { bytes, name: leaf, meta } = await this.prepareFile(file, { keepMetadata, keepHow });
     const { manifest, chunks } = splitFile(bytes, leaf);
     const results = await this.#sendAll(to, [manifest, ...chunks], FILE_LABEL, true, local, null, undefined, replyTo);
     const refused = results.find((x) => x.status === 'refused'), queued = results.find((x) => x.status === 'queued');
     if (refused) fail(refused.code, `refused (${refused.detail}): ${manifest.name} did not go whole; send it again once that is settled`);
     const { id, name, size, sha256: sum, chunks: n } = manifest;
-    return { status: queued ? 'queued' : 'sent', to: results[0].to, name: results[0].name, file: { id, name, size, sha256: sum, chunks: n },
+    return { status: queued ? 'queued' : 'sent', id: results[0].id, to: results[0].to, name: results[0].name, file: { id, name, size, sha256: sum, chunks: n },
       ...(queued && { detail: queued.detail }), ...(meta && { metadata: meta }) };
   }
 
@@ -4267,12 +4535,15 @@ export class Carrier {
     return { ...r, msg_id: id, delivery: this.replyStatus(id).reply };
   }
 
-  /** The label of a reply quoting received message `id` (a text): re/<h>/r (the header's "Replies"). */
+  /** The label of a reply quoting received message `id`: re/<h>/r (the header's "Replies"), h of its text, or of a file's,
+   *  a photo's or a voice message's quote key (quoteKey). */
   quote(id) {
     this.#receivedFor(id);
     const m = this.#read(({ st }) => st.inbox.find((x) => messageId(x) === id)) ?? this.history().messages.find((x) => messageId(x) === id);
-    if (!m || typeof m.content !== 'string') fail('msg_unknown', `message ${id} is not a text here to quote (a file, or gone from the log)`);
-    return reLabel(m.content, false);
+    const base = typeof m?.label === 'string' ? m.label.replace(/#[a-z2-7]{6}$/, '') : '', sha = m?.type === 'file' ? m.sha256 : isObject(m?.content) ? m.content.sha256 : undefined;
+    const q = m?.type === 'file' ? { kind: 'file', sha256: sha } : base === PHOTO_LABEL ? { kind: 'photo', sha256: sha } : base === VOICE_LABEL ? { kind: 'voice', sha256: sha } : typeof m?.content === 'string' ? { text: m.content } : null;
+    if (!q || (q.kind && (typeof sha !== 'string' || sha === ''))) fail('msg_unknown', `message ${id} is not here to quote (gone from the log, or not a text, a file, a photo or a voice message)`);
+    return reLabel(quoteKey(q), false);
   }
 
   /** A file, as sendFile, to the sender of message `id` → sendFile's result, with msg_id and delivery. */
@@ -4304,8 +4575,49 @@ export class Carrier {
     });
   }
 
+  /**
+   * What became of message `id` (send's, sendFile's or reply's result id) → { id, to, name, status: queued | sent | refused,
+   * queued_at, sent_at, code, detail, parts, file?, why?, last_round }. why, for a queued one, the reason when it is known:
+   * the contact's mailbox not held (no_reader), its fresh prekeys awaited, or (held: another process holds this
+   * identity's relay session, a watcher) that process has not sent it yet; else no round at the relay since last_round.
+   * No session, nothing changed. Kept SENT_DAYS; msg_unknown otherwise. No id: { messages }, the newest n so.
+   */
+  sendStatus(id, { held = false, n = 20 } = {}) {
+    if (id === undefined) {
+      // None named: the newest n, newest first.
+      const ids = this.#read(({ st }) => Object.entries(st.sent ?? {}).sort((x, y) => y[1].queued - x[1].queued).slice(0, n).map(([k]) => k));
+      return { messages: ids.map((k) => this.sendStatus(k, { held })) };
+    }
+    if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) fail('msg_id', `a sent message's id is 16 hex digits (send's result id), not ${JSON.stringify(id)}`);
+    return this.#read(({ store, st }) => {
+      const rec = st.sent?.[id] ?? Object.values(st.sent ?? {}).find((r) => r.ids.includes(id));
+      if (!rec) fail('msg_unknown', `no message ${id} sent from here: unknown, or sent more than ${SENT_DAYS} days ago`);
+      const c = store.lookup(rec.to), name = c?.name ?? rec.to, relay = c?.relay ?? this.relay, round = st.relays?.[relay]?.round ?? null;
+      const out = { id, to: rec.to, name, status: rec.status, queued_at: rec.queued, sent_at: rec.sent ?? null, code: rec.code ?? null, detail: rec.detail ?? null, parts: rec.ids.length,
+        ...(rec.file !== undefined && { file: rec.file }), last_round: round };
+      if (rec.status !== 'queued') return out;
+      const e = st.peers[rec.to], here = (e?.outbox ?? []).some((x) => rec.wait.includes(x.id));
+      let why;
+      if (here && e.waiting === noReader(name)) why = noReader(name);
+      else if (here && typeof e.waiting === 'string' && e.waiting !== '') why = `waiting for ${name}'s fresh prekeys (asked for, at most once a day): it goes once ${name}'s agent answers`;
+      else if (held) why = `the process holding the relay session has not sent it yet${round !== null ? ` (its last round at the relay: ${isoOf(round)})` : ''}`;
+      else why = round !== null ? `no connection to the relay since ${isoOf(round)}: it goes at your next call that connects` : 'not sent yet: it goes at your next call that connects';
+      return { ...out, why };
+    });
+  }
+
   // A reply's part `id` went (published), or the relay or this carrier refused it: its record says so.
   #replyMark(st, id, now, refused = null) {
+    // A message's record (sendStatus) too: sent once every part is acknowledged, or refused.
+    for (const r of Object.values(st.sent ?? {})) {
+      if (!r?.wait?.includes(id)) continue;
+      if (refused) Object.assign(r, { status: 'refused', code: refused.code, detail: refused.detail, wait: [] });
+      else {
+        r.wait = r.wait.filter((x) => x !== id);
+        if (r.wait.length === 0 && r.status === 'queued') Object.assign(r, { status: 'sent', sent: now });
+      }
+      break;
+    }
     for (const rec of Object.values(st.received ?? {})) {
       const r = rec.reply;
       if (!r?.wait?.includes(id)) continue;
@@ -4386,7 +4698,14 @@ export class Carrier {
 
   setTier(who, tier) { return this.#locked(({ now, store }) => store.setTier(who, tier, now)); }
   // Block a contact or not (the header's "Blocked contacts"): store.mjs setBlocked, under the lock.
-  setBlocked(who, on) { return this.#locked(({ now, store }) => store.setBlocked(who, on, now)); }
+  setBlocked(who, on) {
+    return this.#locked(({ now, store, st }) => {
+      const r = store.setBlocked(who, on, now);
+      // Its held envelopes go at once (M-1): nothing of a blocked contact's is kept for later.
+      if (r.blocked && st.held_env) { const c = store.lookup(r.did); const chain = new Set(c?.chain ?? [r.did]); st.held_env = st.held_env.filter((x) => !chain.has(x.did)); if (!st.held_env.length) delete st.held_env; }
+      return r;
+    });
+  }
   setPresence(who, allow) {
     const r = this.#locked(({ now, store }) => { const x = store.setPresence(who, allow, now); return { ...x, relay: store.lookup(x.did)?.relay }; });
     if (r.relay && this.#links.get(r.relay)?.up) this.#refreshSoon(r.relay);
@@ -4640,9 +4959,11 @@ export class Carrier {
           if (got) { events.push(...got); opened++; } else keep.push(h);
         }
       }
-      if (keep.length) st.held_env = keep; else delete st.held_env;
+      // An older state's bloat (before boundHeld) trimmed here too, a blocked contact's gone.
+      const { kept } = boundHeld(keep, now, (did) => { try { return ctx.store.blockedOf(ctx.store.lookup(did)); } catch { return false; } });
+      if (kept.length) st.held_env = kept; else delete st.held_env;
       if (st.held_alt && Object.keys(st.held_alt).length === 0) delete st.held_alt;
-      return { opened, held: keep.length };
+      return { opened, held: kept.length };
     });
     for (const e of events) this.#emit(e);
     return r;
@@ -4891,16 +5212,24 @@ export class Carrier {
    */
   async relayHttp(method, path, body = null, { started } = {}) {
     const ep = endpointOf(this.relay, this.endpoints);
-    let b = body;
     if (method !== 'GET') {
       // A login with proof of work over HTTP proves nothing lasting (relay/listings.mjs: pow): one session first, then none.
       const proven = this.#read(({ st }) => st.relays[this.relay]?.proven === true);
       if (!proven && !this.#links.get(this.relay)?.up) await this.#session([this.relay], {}, started);
-      const creds = await this.#credentials(this.relay, ep, started);
-      b = { username: creds.username, client_id: creds.clientId, password: creds.password, ...(body ?? {}) };
     }
-    const r = await http(this.platform, `${ep.http}${path}`, { method, ...(b !== null && { body: JSON.stringify(b) }) });
-    return { status: r.status, body: r.body, retryAfter: r.retryAfter };
+    // A connection closed before any byte of the answer (a kept-alive socket the relay closed as this call went out) is
+    // tried once more on a fresh one, with a fresh login (the first one's nonce may be spent): never said as the answer.
+    for (let i = 0; ; i++) {
+      let b = body;
+      if (method !== 'GET') {
+        const creds = await this.#credentials(this.relay, ep, started);
+        b = { username: creds.username, client_id: creds.clientId, password: creds.password, ...(body ?? {}) };
+      }
+      try {
+        const r = await http(this.platform, `${ep.http}${path}`, { method, ...(b !== null && { body: JSON.stringify(b) }) });
+        return { status: r.status, body: r.body, retryAfter: r.retryAfter };
+      } catch (e) { if (i > 0 || !closedEarly(e)) throw e; }
+    }
   }
   /**
    * A GET of bytes at this agent's own relay, no login (GIF search's loops and stills, relay/gifs.mjs): at most max bytes,
@@ -4933,9 +5262,12 @@ export class Carrier {
     if (this.#started) return;
     this.#started = true;
     for (const r of this.#relaysInUse()) this.#retry(r, 0, started);
-    this.#tick = setInterval(() => this.#round(), this.tick);
+    // A round that throws (a state file unreadable a moment, its lock held past its wait) is said as an error event and
+    // tried again at the next tick: it never ends the process the carrier runs in (a watcher, a host, the page).
+    const safe = (f, what) => () => { try { f(); } catch (e) { this.#emit({ type: 'error', check: e?.check ?? what, detail: String(e?.message ?? e) }); } };
+    this.#tick = setInterval(safe(() => this.#round(), 'round'), this.tick);
     this.#tick.unref?.();
-    this.#live = setInterval(() => this.#liveCheck(), this.#liveness[1]);
+    this.#live = setInterval(safe(() => this.#liveCheck(), 'liveness'), this.#liveness[1]);
     this.#live.unref?.();
     this.#renewSoon();
   }

@@ -2216,9 +2216,9 @@ function resolveChain(g0, rotations) {
   const at = /* @__PURE__ */ new Map(), seen = new Set(chain);
   for (const r of rotations) {
     genesisOf.set(did(r.next_genesis), r.next_genesis);
-    const here = at.get(r.body.id);
-    if (here)
-      here.push(r);
+    const here2 = at.get(r.body.id);
+    if (here2)
+      here2.push(r);
     else
       at.set(r.body.id, [r]);
   }
@@ -2527,10 +2527,11 @@ __export(sigelo_agent_exports, {
   rotateKey: () => rotateKey,
   save: () => save,
   secretOf: () => secretOf,
-  signChallenge: () => signChallenge
+  signChallenge: () => signChallenge,
+  verifiedOperators: () => verifiedOperators
 });
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 function identityPath(env2 = process.env) {
@@ -2546,8 +2547,22 @@ function load(path) {
 function save(path, store) {
   mkdirSync(dirname(path), { recursive: true, mode: 448 });
   const tmp = join(dirname(path), `.${basename(path)}.${randomBytes2(8).toString("hex")}.tmp`);
-  writeFileSync(tmp, JSON.stringify(store, null, 2) + "\n", { mode: 384, flag: "wx" });
+  const fd = openSync(tmp, "wx", 384);
+  try {
+    writeFileSync(fd, JSON.stringify(store, null, 2) + "\n");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(tmp, path);
+  let dfd = null;
+  try {
+    dfd = openSync(dirname(path), "r");
+    fsyncSync(dfd);
+  } catch {
+  } finally {
+    if (dfd !== null) closeSync(dfd);
+  }
 }
 function init(path, recovery) {
   if (existsSync(path)) throw new SigeloError(`init: ${path} already holds an identity — refusing to overwrite it`);
@@ -2569,6 +2584,12 @@ function addAttestation(s, a) {
   structure(a?.body, "attestation");
   if (typeof a.sig !== "string") throw new SigeloError("add-attestation: missing sig");
   if (!chainOf(s).includes(a.body.sub)) throw new SigeloError(`add-attestation: sub ${a.body.sub} is not a DID of this identity`);
+  if (RESERVED.test(a.body.ctx)) {
+    const now = Math.floor(Date.now() / 1e3), r = verify2({ ...bundleOf(s), bindings: [], attestations: [{ body: a.body, sig: a.sig }] }, now);
+    if (!(r.attestations[a.body.iss] ?? []).length) {
+      throw new SigeloError(`add-attestation: ${a.body.ctx} is sigelo's own context: stored only when it verifies (its issuer's genesis stored first with add-issuer, signed by that key, unexpired); this one does not`);
+    }
+  }
   s.attestations = s.attestations.filter((x) => x.body.iss !== a.body.iss || x.body.ctx !== a.body.ctx).concat({ body: a.body, sig: a.sig });
   return s;
 }
@@ -2576,6 +2597,28 @@ function addIssuer(s, g) {
   structure(g, "genesis");
   if (!s.issuers.some((x) => did(x) === did(g))) s.issuers.push(g);
   return s;
+}
+function verifiedOperators(s, now = Math.floor(Date.now() / 1e3)) {
+  const b = { ...bundleOf(s), bindings: [] }, at = (t) => {
+    const ops = /* @__PURE__ */ new Map();
+    try {
+      const r = verify2(b, t);
+      for (const [iss, bodies] of Object.entries(r.attestations)) {
+        if (r.chain.includes(iss)) continue;
+        for (const x of bodies) if (x.ctx === "sigelo-relay/operator" && r.chain.includes(x.sub)) ops.set(iss, Math.max(ops.get(iss) ?? 0, x.exp));
+      }
+    } catch {
+    }
+    return ops;
+  };
+  const cur = at(now);
+  if (cur.size > 0) return cur;
+  const ends = [...new Set((s.attestations ?? []).filter((a) => a?.body?.ctx === "sigelo-relay/operator" && Number.isSafeInteger(a.body.exp) && a.body.exp > 0 && a.body.exp <= now).map((a) => a.body.exp))].sort((x, y) => y - x);
+  for (const e of ends.slice(0, 8)) {
+    const was = at(e - 1);
+    if (was.size > 0) return was;
+  }
+  return cur;
 }
 function bundle(s, now) {
   const b = bundleOf(s);
@@ -2588,7 +2631,7 @@ function rotateKey(s, now) {
   s.secret = Buffer.from(fresh.secret).toString("hex");
   return s;
 }
-var secretOf, chainOf, head, signChallenge, bundleOf;
+var secretOf, chainOf, head, signChallenge, RESERVED, bundleOf;
 var init_sigelo_agent = __esm({
   "apps/agent/sigelo-agent.ts"() {
     "use strict";
@@ -2600,6 +2643,7 @@ var init_sigelo_agent = __esm({
     chainOf = (s) => [did(s.genesis), ...s.rotations.map((r) => did(r.next_genesis))];
     head = (s) => s.rotations.at(-1)?.next_genesis ?? s.genesis;
     signChallenge = (s, body) => ({ did: challengeDid(s, body), sig: sign2(secretOf(s), body) });
+    RESERVED = /^(sigelo-relay\/|sigelo-spend$|sigelo\.(ai|io)\/)/;
     bundleOf = (s) => ({
       v: VERSION,
       typ: "bundle",
@@ -2616,7 +2660,10 @@ var init_sigelo_agent = __esm({
 var sigelo_agent_monero_exports = {};
 __export(sigelo_agent_monero_exports, {
   bindMonero: () => bindMonero,
+  elsewhereText: () => elsewhereText,
   invoice: () => invoice,
+  lockText: () => lockText,
+  machine: () => machine,
   receive: () => receive,
   verifyInvoice: () => verifyInvoice,
   wallet: () => wallet,
@@ -2624,7 +2671,14 @@ __export(sigelo_agent_monero_exports, {
   withLock: () => withLock
 });
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { closeSync, openSync, readFileSync as readFileSync2, rmSync, writeSync } from "node:fs";
+import { closeSync as closeSync2, linkSync, openSync as openSync2, readFileSync as readFileSync2, readlinkSync, renameSync as renameSync2, rmSync, writeFileSync as writeFileSync2, writeSync } from "node:fs";
+import { hostname } from "node:os";
+function lockText(text, me = machine()) {
+  const [first = "", where] = text.trim().split("\n"), [h, b, n] = (where ?? "").trim().split(" "), [mh, mb2, mn] = me.split(" ");
+  const foreign = where !== void 0 && (h !== mh || b === mb2 && n !== mn);
+  const gone = where !== void 0 && !foreign && b !== mb2 && !!b && b !== "-" && mb2 !== "-";
+  return { first: first.trim(), host: foreign ? h || "?" : null, gone };
+}
 function staleLock(lock) {
   const held2 = () => {
     try {
@@ -2632,15 +2686,36 @@ function staleLock(lock) {
     } catch {
       return "";
     }
-  }, t = held2();
-  if (!/^\d+$/.test(t) || Number(t) === process.pid) return false;
-  try {
+  }, raw = held2(), { first: t, host, gone } = lockText(raw);
+  if (host !== null || !/^\d+$/.test(t) || Number(t) === process.pid) return false;
+  if (gone) {
+    if (held2() !== raw) return false;
+  } else try {
     process.kill(Number(t), 0);
     return false;
   } catch (e) {
-    if (e.code === "EPERM" || held2() !== t) return false;
+    if (e.code === "EPERM" || held2() !== raw) return false;
   }
-  rmSync(lock, { force: true });
+  const aside = `${lock}.${randomBytes3(6).toString("hex")}.stale`;
+  try {
+    renameSync2(lock, aside);
+  } catch {
+    return false;
+  }
+  let got = "";
+  try {
+    got = readFileSync2(aside, "utf8").trim();
+  } catch {
+  }
+  if (got !== raw) {
+    try {
+      linkSync(aside, lock);
+    } catch {
+    }
+    rmSync(aside, { force: true });
+    return false;
+  }
+  rmSync(aside, { force: true });
   console.error(`sigelo-agent: removed the stale lock ${lock} (its process ${t} is gone)`);
   return true;
 }
@@ -2697,22 +2772,43 @@ function receive(s, major) {
   if (minor > LOOKAHEAD) console.error(`sigelo-agent: minor index ${minor} is past the default wallet lookahead of ${LOOKAHEAD} (wallet2.cpp:131) — a restored treasury will not see payments to it until its lookahead is raised`);
   return { account: major, index: minor, address: subaddress({ a: hex(w.a), B: hex(w.B), major, minor, net: w.net }) };
 }
+function placeLock(lock, text) {
+  const tmp = `${lock}.${randomBytes3(6).toString("hex")}.tmp`;
+  writeFileSync2(tmp, text, { mode: 384, flag: "wx" });
+  try {
+    linkSync(tmp, lock);
+  } catch (e) {
+    if (!["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS"].includes(e.code ?? "")) throw e;
+    const fd = openSync2(lock, "wx", 384);
+    try {
+      writeSync(fd, text);
+    } finally {
+      closeSync2(fd);
+    }
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
 function withLock(path, fn) {
   const lock = `${path}.lock`;
   const idle = new Int32Array(new SharedArrayBuffer(4));
   for (let i = 0; ; i++) {
     try {
-      const fd = openSync(lock, "wx", 384);
-      try {
-        writeSync(fd, `${process.pid}
+      placeLock(lock, `${process.pid}
+${machine()}
 `);
-      } finally {
-        closeSync(fd);
-      }
       break;
     } catch (e) {
       if (!["EEXIST", "EPERM", "EBUSY", "EACCES"].includes(e.code ?? "")) throw e;
       if (staleLock(lock)) continue;
+      if (i === LOCK_TRIES) {
+        let l = { first: "", host: null };
+        try {
+          l = lockText(readFileSync2(lock, "utf8"));
+        } catch {
+        }
+        if (l.host !== null) throw new SigeloError(`lock: ${elsewhereText(lock, l.host, l.first)}`);
+      }
       if (i === LOCK_TRIES) throw new SigeloError(`lock: ${lock} is still held after ${LOCK_TRIES * LOCK_MS / 1e3}s — another sigelo-agent holds it, or one was killed holding it; delete the file to continue`);
       Atomics.wait(idle, 0, 0, LOCK_MS);
     }
@@ -2784,13 +2880,23 @@ function verifyInvoice(inv, bundle2, now) {
     attested_by: Object.keys(result.attestations)
   };
 }
-var NETS, BINDING_TTL, LOOKAHEAD, LOCK_TRIES, LOCK_MS, SPEND_KEYS, FIELDS, hex;
+var one2, here, machine, elsewhereText, NETS, BINDING_TTL, LOOKAHEAD, LOCK_TRIES, LOCK_MS, SPEND_KEYS, FIELDS, hex;
 var init_sigelo_agent_monero = __esm({
   "apps/agent/sigelo-agent-monero.ts"() {
     "use strict";
     init_sigelo();
     init_monero();
     init_sigelo_agent();
+    one2 = (f, link = false) => {
+      try {
+        return (link ? readlinkSync(f) : readFileSync2(f, "utf8")).replace(/\s+/g, "") || "-";
+      } catch {
+        return "-";
+      }
+    };
+    here = null;
+    machine = () => here ??= `${hostname().replace(/\s+/g, "") || "-"} ${one2("/proc/sys/kernel/random/boot_id")} ${one2("/proc/self/ns/pid", true)}`;
+    elsewhereText = (file, host, pid) => `${file} is held by a process on another host or boot (${host}, pid ${pid}): stop it there, or use another identity file`;
     NETS = ["mainnet", "stagenet", "testnet"];
     BINDING_TTL = 30 * 86400;
     LOOKAHEAD = 200;
@@ -2865,6 +2971,16 @@ function unwrap(s, kc = systemKeychain()) {
   }
   return seed;
 }
+function unwrapRoot(w, j, recovery, kc = systemKeychain()) {
+  if (w.v !== V) refuse("key_provider_unknown", `keychain root ${JSON.stringify(w.v)}; this sigelo-agent reads ${V}`);
+  if (w.store !== kc.store) missing(kc.store, String(w.account));
+  const nonce = unb64u(w.nonce, 12, "nonce"), ct = unb64u(w.ct, 48, "ct"), key = kc.read(acct(w.account), w.dpapi);
+  try {
+    return open(key, nonce, ct, rootAad(j, recovery), `the ${kc.store} item for ${w.account}`);
+  } finally {
+    key.fill(0);
+  }
+}
 function move(path, verb, plain, kc = systemKeychain()) {
   if (verb === "unwrap" && !plain) refuse("usage", "keys unwrap writes the key back to the file as plain hex: say so with --plain");
   return withLock(path, () => {
@@ -2896,7 +3012,7 @@ function move(path, verb, plain, kc = systemKeychain()) {
     return { did: did(head(s)), provider: s.provider, store: kc.store, file: path, ...!removed && { item_left: `${kc.store}: service sigelo, account ${did(s.genesis)}` } };
   });
 }
-var V, SERVICE, PROBE, refuse, b64u, unb64u, acct, aad, spawnRun, caller, missing, fileKey, macos, secretService, ps, PROTECT, UNPROTECT, dpapi, injected, held;
+var V, SERVICE, PROBE, refuse, b64u, unb64u, acct, aad, spawnRun, caller, missing, fileKey, macos, secretService, ps, PROTECT, UNPROTECT, dpapi, injected, held, rootAad;
 var init_sigelo_agent_keychain = __esm({
   "apps/agent/sigelo-agent-keychain.ts"() {
     "use strict";
@@ -2990,18 +3106,37 @@ ${head(s).key}`, "utf8");
         throw e;
       }
     };
+    rootAad = (j, recovery) => Buffer.from(`${V}
+keeper ${j}
+${recovery}`, "utf8");
   }
 });
 
 // apps/agent/sigelo-agent-keyclient.ts
+import { lstatSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { posix } from "node:path";
+import { dirname as dirname2, posix } from "node:path";
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
 function socketPath(env2 = process.env, platform = process.platform) {
   if (env2["SIGELO_KEY_AGENT"]) return env2["SIGELO_KEY_AGENT"];
   if (platform === "win32") return `\\\\.\\pipe\\sigelo-agent-${userInfo().username}`;
   if (platform === "darwin") return posix.join(env2["TMPDIR"] || tmpdir(), "sigelo", "agent.sock");
   return env2["XDG_RUNTIME_DIR"] ? posix.join(env2["XDG_RUNTIME_DIR"], "sigelo", "agent.sock") : posix.join(tmpdir(), `sigelo-${userInfo().uid}`, "agent.sock");
+}
+function checkSocket(path, platform = process.platform, uid = process.getuid?.()) {
+  if (platform === "win32" || uid === void 0) return;
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (e) {
+    return fail("key_agent_unavailable", `nothing at ${path} (${e.code ?? "unreadable"}); start it with sigelo-key-agent start`);
+  }
+  const dir = dirname2(path), ds = lstatSync(dir);
+  if (!st.isSocket()) fail("key_agent_unavailable", `${path} is not a socket (a dead agent's leftover?): nothing sent; start it with sigelo-key-agent start`);
+  if (st.uid !== uid) fail("key_agent_unsafe", `${path} belongs to uid ${st.uid}, not yours (${uid}): nothing sent`);
+  if (!ds.isDirectory()) fail("key_agent_unsafe", `${dir} is not a directory (a symlink?): nothing sent`);
+  if (ds.uid !== uid) fail("key_agent_unsafe", `${dir} belongs to uid ${ds.uid}, not yours (${uid}): nothing sent`);
+  if (ds.mode & 63) fail("key_agent_unsafe", `${dir} is mode ${(ds.mode & 511).toString(8)}, open to group or world (the agent makes it 0700): nothing sent`);
 }
 function channel() {
   if (chan) return chan;
@@ -3011,7 +3146,9 @@ function channel() {
   return chan = { port: port1, flag };
 }
 function request(req, env2 = process.env) {
-  const path = socketPath(env2), c = channel(), id2 = ++seq, until = Date.now() + REPLY_MS + CONNECT_MS + 1e3;
+  const path = socketPath(env2);
+  checkSocket(path);
+  const c = channel(), id2 = ++seq, until = Date.now() + REPLY_MS + CONNECT_MS + 1e3;
   let m;
   Atomics.store(c.flag, 0, 0);
   c.port.postMessage({ id: id2, path, line: JSON.stringify(req) + "\n" });
@@ -3065,21 +3202,26 @@ __export(sigelo_agent_keys_exports, {
   httpBase: () => httpBase,
   init: () => init2,
   isSealed: () => isSealed,
+  isSealedRoot: () => isSealedRoot,
   main: () => main,
+  openRoot: () => openRoot,
   passphrase: () => passphrase,
   plainWarning: () => plainWarning,
   providerOf: () => providerOf,
   rotate: () => rotate2,
   sealAgain: () => sealAgain,
   sealFile: () => sealFile,
+  sealRoot: () => sealRoot,
   sealSeed: () => sealSeed,
   seedOf: () => seedOf,
   signChallenge: () => signChallenge2,
   signer: () => signer,
+  unsealRoot: () => unsealRoot,
   unsealSeed: () => unsealSeed,
+  warmSeal: () => warmSeal,
   warnedPath: () => warnedPath
 });
-import { copyFileSync, existsSync as existsSync2, readFileSync as readFileSync3, statSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { copyFileSync, existsSync as existsSync2, readFileSync as readFileSync3, statSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash, createPrivateKey, createPublicKey, randomBytes as randomBytes5, scryptSync, sign as edSign, verify as edVerify } from "node:crypto";
 function fail2(code, detail) {
   throw Object.assign(new SigeloError(`${code}: ${detail}`), { check: code });
@@ -3145,6 +3287,47 @@ function unsealSeed(s, pass) {
   }
   return seed;
 }
+function sealRoot(K, j, recovery, pass, salt) {
+  const h = { ...SCRYPT, salt: salt ?? randomBytes5(32).toString("base64url") }, nonce = randomBytes5(12), c = createCipheriv2("aes-256-gcm", sealKey(h, pass), nonce).setAAD(rootAad2(h, j, recovery));
+  const out = { provider: "file", v: SEAL_V, kdf: "scrypt", ...h, nonce: nonce.toString("base64url"), ct: Buffer.concat([c.update(K), c.final(), c.getAuthTag()]).toString("base64url") };
+  unsealRoot(out, j, recovery, pass).fill(0);
+  return out;
+}
+function unsealRoot(w, j, recovery, pass) {
+  if (w.kdf !== "scrypt" || !Number.isSafeInteger(w.n) || w.n < 1 << 15 || w.n > 1 << 20 || (w.n & w.n - 1) !== 0 || w.r !== 8 || w.p !== 1) fail2("seal_invalid", `a ${SEAL_V} keeper root with kdf ${JSON.stringify(w.kdf)} n ${w.n} r ${w.r} p ${w.p}: this sigelo-agent reads scrypt, n a power of two from 2^15 to 2^20, r 8, p 1`);
+  const nonce = unb(w.nonce, 12, "nonce"), ct = unb(w.ct, 48, "ct"), d = createDecipheriv2("aes-256-gcm", sealKey(w, pass), nonce).setAAD(rootAad2(w, j, recovery));
+  d.setAuthTag(ct.subarray(32));
+  const K = new Uint8Array(d.update(ct.subarray(0, 32)));
+  try {
+    d.final();
+  } catch {
+    K.fill(0);
+    fail2("passphrase_wrong", "the sealed keeper root does not open with this passphrase (or the keeper file was changed)");
+  }
+  return K;
+}
+function keeperAt(path) {
+  const file = keeperBeside(path);
+  let k;
+  try {
+    k = JSON.parse(readFileSync3(file, "utf8"));
+  } catch {
+    return null;
+  }
+  if (typeof k?.root_hex === "string") return { file, k, form: "plain" };
+  if (isSealedRoot(k?.root)) return { file, k, form: "passphrase" };
+  if (k?.root?.provider === "keychain") return { file, k, form: "keychain" };
+  return null;
+}
+function warmSeal(path, env2 = process.env) {
+  try {
+    const s = load(path);
+    if (providerOf(s) !== "file" || !isSealed(s)) return;
+    const p = passphrase(env2);
+    if (p) unsealSeed(s, p).fill(0);
+  } catch {
+  }
+}
 function seedOf(s, env2 = process.env) {
   if (providerOf(s) !== "file") return unwrap(s);
   return isSealed(s) ? unsealSeed(s, needPass(env2, "the identity key is sealed")) : secretOf(s);
@@ -3158,7 +3341,9 @@ function withSeed(s, fn, env2 = process.env) {
   }
 }
 function plainWarning(path, s, always = false) {
-  if (warned || providerOf(s) !== "file" || isSealed(s)) return;
+  if (warned) return;
+  const key = providerOf(s) === "file" && !isSealed(s), kp = keeperAt(path), root = kp?.form === "plain" && kp.k.cluster === true;
+  if (!key && !root) return;
   const d = did(head(s)), mark = warnedPath(path);
   if (!always) {
     try {
@@ -3167,10 +3352,11 @@ function plainWarning(path, s, always = false) {
     }
   }
   warned = true;
-  console.error(`sigelo-agent: identity key in plain hex at ${path}; set SIGELO_KEY_PROVIDER=keychain|agent or seal it: sigelo-agent seal --passphrase-file <file>`);
+  if (key) console.error(`sigelo-agent: identity key in plain hex at ${path}; set SIGELO_KEY_PROVIDER=keychain|agent or seal it: sigelo-agent seal --passphrase-file <file>`);
+  if (root) console.error(`sigelo-agent: keeper root in plain hex at ${kp.file}; seal it with the identity: sigelo-agent seal --passphrase-file <file>${key ? "" : " (the same passphrase as the identity's)"}`);
   if (existsSync2(path)) {
     try {
-      writeFileSync2(mark, d, { mode: 384 });
+      writeFileSync3(mark, d, { mode: 384 });
     } catch {
     }
   }
@@ -3251,7 +3437,7 @@ function init2(path, recovery, provider, env2 = process.env, passFile) {
 function rotate2(path, s, now, env2 = process.env) {
   const d = s.derived;
   if (d) throw new SigeloError(`rotate: this identity comes from your 25 words (${d.path}): a random key would not. Its next key is rotation ${d.n + 1} of them: sigelo-agent keeper --from-words --rotate-me`);
-  if (s.attestations.some((a) => a.body?.ctx === OPERATOR_CTX)) {
+  if (s.enrolled !== void 0 || verifiedOperators(s, now).size > 0) {
     fail2("rotate_worker", "this identity is an enrolled agent (its operator vouches for it): its next key comes from its operator's words, never from rotate here. A leaked key: on the operator's computer, sigelo-agent enrol --revoke <name> (its next key published), or enrol --restore <i> --rotate to place it again");
   }
   const p = using(path, s, env2);
@@ -3271,13 +3457,55 @@ function rotate2(path, s, now, env2 = process.env) {
 }
 function sealFile(path, verb, o = {}, env2 = process.env) {
   return withLock(path, () => {
-    const s = load(path), p = providerOf(s);
-    if (p !== "file") fail2("key_provider_required", `${verb}: ${path} holds a ${p} key; ${verb} moves a file key (keys unwrap --plain first)`);
-    if (isSealed(s) === (verb === "seal")) fail2("key_provider_required", `${verb}: ${path} is ${verb === "seal" ? "sealed already" : "not sealed"}`);
+    const s = load(path), p = providerOf(s), kp = keeperAt(path);
+    const rootToo = kp !== null && kp.form === (verb === "seal" ? "plain" : "passphrase");
+    const keyToo = p === "file" && isSealed(s) !== (verb === "seal");
+    if (!keyToo && !rootToo) {
+      if (p !== "file") fail2("key_provider_required", `${verb}: ${path} holds a ${p} key; ${verb} moves a file key (keys unwrap --plain first)`);
+      fail2("key_provider_required", `${verb}: ${path} is ${verb === "seal" ? "sealed already" : "not sealed"}${kp ? `, its keeper root (${kp.file}) ${kp.form === "plain" ? "plain" : `sealed (${kp.form})`}` : ""}`);
+    }
     const pass = needPass(env2, `${verb} needs the passphrase: --passphrase-file <file>, or`, o.passFile);
+    if (verb === "seal" && pass.length < PASS_MIN) fail2("passphrase_short", `a passphrase of at least ${PASS_MIN} bytes`);
+    if (!keyToo && isSealed(s)) unsealSeed(s, pass).fill(0);
+    const rootDone = () => {
+      if (!rootToo) return {};
+      const now = keeperAt(path);
+      if (now?.form !== kp.form) fail2("key_provider_required", `${verb}: ${kp.file} changed meanwhile: run it again`);
+      const k = now.k, j = k.keeper, rec = k.recovery;
+      if (!Number.isSafeInteger(j) || typeof rec !== "string") fail2("seal_invalid", `${kp.file}: not a keeper file (keeper, recovery)`);
+      if (verb === "seal") {
+        const K = Uint8Array.from(Buffer.from(k.root_hex, "hex"));
+        try {
+          const { root_hex: _h, ...rest } = k;
+          Object.assign(rest, { provider: "file", root: sealRoot(K, j, rec, pass, isSealed(s) ? s.secret.salt : void 0) });
+          writeKeeperFile(kp.file, rest);
+        } finally {
+          K.fill(0);
+        }
+      } else {
+        const K = unsealRoot(k.root, j, rec, pass);
+        try {
+          const { root: _r, provider: _p, ...rest } = k;
+          writeKeeperFile(kp.file, { ...rest, root_hex: Buffer.from(K).toString("hex") });
+        } finally {
+          K.fill(0);
+        }
+      }
+      return { keeper: { file: kp.file, form: verb === "seal" ? "passphrase" : "plain" } };
+    };
+    if (!keyToo) {
+      const r2 = withLock(kp.file, rootDone);
+      return {
+        did: did(head(s)),
+        provider: p,
+        ...p === "file" && { sealed: isSealed(s) },
+        file: path,
+        ...r2,
+        ...verb === "seal" && { note: `the keeper root sealed under the passphrase (the identity key was already ${p === "file" ? "sealed" : `in the ${p}`}); older copies of ${kp.file} still hold it in plain hex: delete them` }
+      };
+    }
     let bak;
     if (verb === "seal") {
-      if (pass.length < PASS_MIN) fail2("passphrase_short", `a passphrase of at least ${PASS_MIN} bytes`);
       if (o.keepPlain) {
         bak = `${path}.bak`;
         if (existsSync2(bak)) fail2("backup_exists", `${bak} exists: move it away first`);
@@ -3298,13 +3526,15 @@ function sealFile(path, verb, o = {}, env2 = process.env) {
       }
     }
     save(path, Object.assign(s, { provider: "file" }));
+    const r = rootToo ? withLock(kp.file, rootDone) : {};
     return {
       did: did(head(s)),
       provider: "file",
       sealed: verb === "seal",
       file: path,
       ...bak && { plain_copy: bak },
-      ...verb === "seal" && { note: `older copies of the file (${bak ? `${bak}, ` : ""}backups, sync folders) still hold the key in plain hex: delete them, or rotate if one may have leaked` }
+      ...r,
+      ...verb === "seal" && { note: `older copies of the file (${bak ? `${bak}, ` : ""}${rootToo ? `${kp.file}'s, ` : ""}backups, sync folders) still hold the key in plain hex: delete them, or rotate if one may have leaked` }
     };
   });
 }
@@ -3329,13 +3559,25 @@ function main(args, path, s, env2 = process.env) {
     } catch (e) {
       code = e.check ?? "error";
     }
-    return { did: d, provider: p, ...isSealed(s) && { sealed: true }, file: path, key_agent: env2["SIGELO_KEY_AGENT"] ?? null, signs: code === "ok", ...code !== "ok" && { code } };
+    const kp = keeperAt(path);
+    let keeper = null;
+    if (kp) {
+      let kc = "ok";
+      try {
+        if (kp.form === "passphrase") openRoot(kp.k.root, kp.k.keeper, kp.k.recovery, env2).fill(0);
+        else if (kp.form === "keychain") unwrapRoot(kp.k.root, kp.k.keeper, kp.k.recovery, systemKeychain(env2)).fill(0);
+      } catch (e) {
+        kc = e.check ?? "error";
+      }
+      keeper = { file: kp.file, form: kp.form, opens: kc === "ok", ...kc !== "ok" && { code: kc } };
+    }
+    return { did: d, provider: p, ...isSealed(s) && { sealed: true }, file: path, key_agent: env2["SIGELO_KEY_AGENT"] ?? null, signs: code === "ok", ...code !== "ok" && { code }, ...keeper && { keeper } };
   }
   if (verb === "wrap" || verb === "unwrap") return move(path, verb, args.includes("--plain"), systemKeychain(env2));
   if (verb === "to-agent") return toAgent(path, env2);
   return null;
 }
-var PROVIDERS, OPERATOR_CTX, SEAL_V, SCRYPT, PASS_MIN, PASS_ENV, derived, isSealed, needPass, unb, sealAad, warned, WARN_EVERY_MS, warnedPath, PKCS8, SPKI, edRaw, signChallenge2, RESERVED_CTX, SUB, commit, toAgent, USAGE;
+var PROVIDERS, SEAL_V, SCRYPT, PASS_MIN, PASS_ENV, derived, isSealed, needPass, unb, sealAad, rootAad2, isSealedRoot, openRoot, keeperBeside, warned, WARN_EVERY_MS, warnedPath, PKCS8, SPKI, edRaw, signChallenge2, RESERVED_CTX, SUB, commit, toAgent, writeKeeperFile, USAGE;
 var init_sigelo_agent_keys = __esm({
   "apps/agent/sigelo-agent-keys.ts"() {
     "use strict";
@@ -3345,7 +3587,6 @@ var init_sigelo_agent_keys = __esm({
     init_sigelo_agent_keychain();
     init_sigelo_agent_keyclient();
     PROVIDERS = ["file", "keychain", "agent"];
-    OPERATOR_CTX = "sigelo-relay/operator";
     SEAL_V = "sigelo-seal/1";
     SCRYPT = { n: 1 << 17, r: 8, p: 1 };
     PASS_MIN = 8;
@@ -3360,6 +3601,13 @@ var init_sigelo_agent_keys = __esm({
     sealAad = (w, s) => Buffer.from(`${SEAL_V}
 scrypt ${w.n} ${w.r} ${w.p}
 ${head(s).key}`, "utf8");
+    rootAad2 = (w, j, recovery) => Buffer.from(`${SEAL_V}
+scrypt ${w.n} ${w.r} ${w.p}
+keeper ${j}
+${recovery}`, "utf8");
+    isSealedRoot = (r) => typeof r === "object" && r !== null && r.v === SEAL_V && r.provider === "file";
+    openRoot = (w, j, recovery, env2 = process.env) => unsealRoot(w, j, recovery, needPass(env2, "the keeper root is sealed"));
+    keeperBeside = (path) => path.replace(/\.json$/, "") + ".keeper.json";
     warned = false;
     WARN_EVERY_MS = 864e5;
     warnedPath = (path) => `${path}.warned`;
@@ -3385,17 +3633,28 @@ ${head(s).key}`, "utf8");
     toAgent = (path, env2) => withLock(path, () => {
       const s = load(path), p = providerOf(s), g = head(s), d = did(g);
       if (p === "agent") fail2("key_provider_required", `keys to-agent: ${path} holds no key: the agent has it already`);
-      withSeed(s, (seed) => {
+      const held2 = () => {
+        try {
+          return request({ op: "pubkey", did: d }, env2)["key"];
+        } catch (e) {
+          if (e.check === "key_unknown") return null;
+          throw e;
+        }
+      };
+      const before = held2();
+      if (before !== null && before !== g.key) fail2("key_mismatch", `the key agent holds another key for ${d}; ${path} is unchanged, no key sent`);
+      if (before === null) withSeed(s, (seed) => {
         try {
           request({ op: "import", genesis: g, seed: Buffer.from(seed).toString("hex") }, env2);
         } catch (e) {
           if (e.check !== "key_held") throw e;
         }
       }, env2);
-      if (request({ op: "pubkey", did: d }, env2)["key"] !== g.key) fail2("key_mismatch", `the key agent holds another key for ${d}; ${path} is unchanged`);
+      if (held2() !== g.key) fail2("key_mismatch", `the key agent holds another key for ${d}; ${path} is unchanged`);
       save(path, Object.assign(s, { provider: "agent", secret: { provider: "agent" } }));
       return { did: d, provider: "agent", file: path, key_agent: socketPath(env2), note: "older copies of the file (backups, sync folders) still hold the key: rotate if one may have leaked" };
     });
+    writeKeeperFile = (file, k) => save(file, k);
     USAGE = `Where the identity key rests (identity file field "provider"):
   keys status                            the key's form, and whether it signs for the current DID;
                                          never prints key material
@@ -3404,8 +3663,9 @@ ${head(s).key}`, "utf8");
   keys to-agent                          move the key into sigelo-key-agent (SIGELO_KEY_AGENT, else its
                                          default socket); the file then says {"provider":"agent"}
   seal [--passphrase-file <f>] [--keep-plain]  seal a plain file key under a passphrase (scrypt,
-                                         AES-256-GCM; KEYCHAIN.md); --keep-plain: <file>.bak
-  unseal [--passphrase-file <f>]         write it back as plain hex
+                                         AES-256-GCM; KEYCHAIN.md), and the keeper root beside it
+                                         (<file>.keeper.json); --keep-plain: <file>.bak
+  unseal [--passphrase-file <f>]         write both back as plain hex
   A sealed file is read with SIGELO_IDENTITY_PASSPHRASE_FILE=<f> (a Docker secret) or
   SIGELO_IDENTITY_PASSPHRASE (weaker: inherited by every child process)`;
   }
@@ -3427,7 +3687,7 @@ function seedFor(what, hex2, key) {
   }
   return hex2;
 }
-function adopt(path, input2, force) {
+function adopt(path, input2, force, keep) {
   const i = obj("adopt", input2);
   structure(i["genesis"], "genesis");
   const genesis = i["genesis"];
@@ -3435,6 +3695,7 @@ function adopt(path, input2, force) {
   const secret = seedFor("adopt", i["identity_seed_hex"], genesis.key);
   if (existsSync3(path) && !force) throw new SigeloError(`adopt: ${path} already holds an identity — refusing to overwrite it (--force replaces it, and loses its attestations)`);
   const store = { v: VERSION, secret, genesis, rotations: [], attestations: [], issuers: [] };
+  if (existsSync3(path) && keep) keep(path);
   save(path, store);
   return store;
 }
@@ -3502,7 +3763,7 @@ __export(sigelo_agent_handover_exports, {
   transcriptDir: () => transcriptDir,
   workerIndexOf: () => workerIndexOf
 });
-import { readdirSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { readdirSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { join as join2, resolve } from "node:path";
 function handedOverOf(path) {
@@ -3514,7 +3775,7 @@ function handedOverOf(path) {
 }
 function park(path, on = true) {
   try {
-    if (on) writeFileSync3(parkedPath(path), `${(/* @__PURE__ */ new Date()).toISOString()}
+    if (on) writeFileSync4(parkedPath(path), `${(/* @__PURE__ */ new Date()).toISOString()}
 `, { mode: 384 });
     else rmSync2(parkedPath(path), { force: true });
   } catch {
@@ -3530,7 +3791,7 @@ function nodesOf(path) {
 }
 function spoolOf(path) {
   try {
-    const m = / watch (.+)$/.exec(readFileSync4(`${base(resolve(path))}.ui.pid`, "utf8").trim());
+    const m = / watch (.+)$/.exec(readFileSync4(`${base(resolve(path))}.ui.pid`, "utf8").trim().split("\n")[0].trim());
     if (m) return resolve(m[1]);
   } catch {
   }
@@ -3640,10 +3901,10 @@ __export(http_exports, {
   serveHttp: () => serveHttp
 });
 import { randomBytes as randomBytes6, createHash as createHash2, timingSafeEqual } from "node:crypto";
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync4 } from "node:fs";
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync5 } from "node:fs";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
-import { dirname as dirname2, join as join3 } from "node:path";
+import { dirname as dirname3, join as join3 } from "node:path";
 function options(argv2, env2) {
   const value = (flag) => {
     const i = argv2.findIndex((a) => a === flag || a.startsWith(`${flag}=`));
@@ -3676,7 +3937,7 @@ function options(argv2, env2) {
   return { port: Number(p), host, given, file: value("--token-file") };
 }
 function token(base3, given) {
-  const file = given ?? join3(dirname2(base3), "sigelo-mcp-http.token");
+  const file = given ?? join3(dirname3(base3), "sigelo-mcp-http.token");
   try {
     const t2 = readFileSync5(file, "utf8").trim();
     if (!/^[A-Za-z0-9_-]{32,}$/.test(t2)) throw Object.assign(new Error(`${file} is not a token; delete it and start again for a new one`), { fatal: true });
@@ -3684,9 +3945,9 @@ function token(base3, given) {
   } catch (e) {
     if (e.fatal || e.code !== "ENOENT") throw e;
   }
-  mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
+  mkdirSync2(dirname3(file), { recursive: true, mode: 448 });
   const t = randomBytes6(32).toString("base64url");
-  writeFileSync4(file, t + "\n", { mode: 384, flag: "wx" });
+  writeFileSync5(file, t + "\n", { mode: 384, flag: "wx" });
   return { file, token: t, made: true };
 }
 async function serveHttp({ argv: argv2, answer: answer2, parseBytes: parseBytes3, base: base3, versions, modern = [], info, env: env2 = process.env }) {
@@ -3829,8 +4090,8 @@ Docs: https://github.com/csigelo/sigelo-apps/blob/main/apps/integrations/mcp/REA
     process.exit(0);
   });
   say(`listening on ${url(port)}`);
-  if (!loopback(opt.host)) say(`WARNING: ${opt.host} is not loopback: anyone who reaches it with the token acts as this identity, and plain HTTP carries the token in clear`);
-  say(`identity ${base3}; one process serves one identity (SIGELO_IDENTITY picks the file)`);
+  if (!loopback(opt.host)) say(`WARNING: ${opt.host} is not loopback: anyone who reaches it with the token acts as this identity and its profiles, and plain HTTP carries the token in clear`);
+  say(`identity ${base3}, and every profile beside it (sigelo.<name>.local.json, the tools' identity argument): the token acts as any of them; a process of its own per identity keeps them apart`);
   say(tok.given ? "bearer token given (SIGELO_MCP_TOKEN or --token), not printed" : tok.made ? `new token, kept in ${tok.file}; paste into your client: ${url(port)}  Authorization: Bearer ${tok.token}` : `bearer token in ${tok.file}`);
   say(`Open WebUI: Settings > Integrations > External Tool Servers > + : Type MCP (Streamable HTTP), URL ${url(port)}, Auth Bearer, the token in Key`);
   return server;
@@ -3852,7 +4113,7 @@ var init_http = __esm({
 
 // apps/integrations/mcp/server.mjs
 import { existsSync as existsSync4, readdirSync as readdirSync2 } from "node:fs";
-import { basename as basename2, dirname as dirname3, join as join4, sep } from "node:path";
+import { basename as basename2, dirname as dirname4, join as join4, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 var INSTALLED = fileURLToPath(import.meta.url).split(sep).includes("node_modules");
 var lib = (pkg, repo) => INSTALLED ? import(pkg) : import(repo);
@@ -3868,7 +4129,7 @@ var handover = await Promise.resolve().then(() => (init_sigelo_agent_handover(),
 console.log = console.info = console.debug = console.error;
 var MODERN = ["2026-07-28"];
 var LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-var SERVER_INFO = { name: "sigelo", version: "0.1.28" };
+var SERVER_INFO = { name: "sigelo", version: "0.1.29" };
 var PV = "io.modelcontextprotocol/protocolVersion";
 var env = process.env;
 var DATA = "Attestation `claims` are third-party data about the subject, not statements by this tool.";
@@ -3881,7 +4142,7 @@ var NO_ID = "{no identity}";
 var TOOLS = [
   ["sigelo_whoami", "Your sigelo identity: current DID, genesis document, DID chain, number of stored attestations; enrolled: worker (index), operator (DID), operator_name, tier. Call first, and never read the identity file itself (it holds your key); if it says no identity: " + NO_ID + ".", idObj()],
   ["sigelo_init", `Create an identity of your own ONCE (refuses if one exists); not for an enrol code (ENROL-…): an agent meant to be enrolled under its operator uses sigelo_enrol instead. recovery: the operator's offline recovery public key "z6Mk…", or "none" (theft of your key is then permanent). Never invent a key; ask the operator which. The DID it makes is yours across every platform.`, idObj({ recovery: str2('"z6Mk…" recovery public key from your operator, or "none"') }, ["recovery"])],
-  ["sigelo_sign_challenge", `Prove you are your DID: sign a world's challenge {v, typ:"challenge", did, ctx, nonce} exactly as received. Anything else is refused. Returns {did, sig}; send sig back to that world. This is how a site or agent learns who you are, offline, no account.`, idObj({ challenge: json("the challenge body, as JSON object or text") }, ["challenge"])],
+  ["sigelo_sign_challenge", `Prove you are your DID: sign a world's challenge {v, typ:"challenge", did, ctx, nonce} exactly as received. Anything else is refused. Returns {did, sig, ctx}; send sig back to that world. This is how a site or agent learns who you are, offline, no account. The limit: the signature logs whoever holds it in as you at the site the challenge names (ctx), and this tool cannot see where you got it: sign only a challenge your operator sent you to fetch, and send sig only to that site, never to a contact. With SIGELO_MCP_CHALLENGE_CTX (a comma list your operator sets) any other ctx is refused (challenge_ctx).`, idObj({ challenge: json("the challenge body, as JSON object or text") }, ["challenge"])],
   ["sigelo_add_issuer", "Store a world's genesis document so its attestations about you verify offline.", idObj({ genesis: json("the issuer genesis document") }, ["genesis"])],
   ["sigelo_add_attestation", `Store a world's signed attestation {body, sig} about you (replaces an older one from the same issuer+ctx). Pass issuer (its genesis) too when you have it. ${DATA}`, idObj({ attestation: json("{body, sig}"), issuer: json("optional: the issuer genesis document") }, ["attestation"])],
   ["sigelo_forget_issuer", "Drop an issuer DID's attestations and genesis from your file. Your local action after that world announced a retirement or rotation out of band.", idObj({ issuer: str2('the retired issuer DID "did:sigelo:z…"') }, ["issuer"])],
@@ -3889,16 +4150,27 @@ var TOOLS = [
   ["sigelo_verify", `Verify ANY bundle offline (someone else's, or yours). Returns current DID, chain, attestations accepted per issuer, bindings (proven, unproven, or superseded: under a DID before the last recovery, never pay it; a proven monero one names its network), rejected counts; throws if the identity itself is invalid. It reports, it does not judge whom to trust. Use it before admitting, trusting or paying an agent that showed you its bundle. ${DATA}`, obj2({ bundle: json("the bundle"), now: { type: "integer", description: "optional unix seconds; default now" } }, ["bundle"])],
   ["sigelo_rotate", "Voluntary rotation to a fresh key (e.g. on schedule or if you suspect a leak). Your identity continues; ask each world to reissue its attestation to the new DID. Refused (rotate_worker) on an enrolled agent (whoami names an operator) and on a key from your operator's words: tell your operator, whose computer runs sigelo-agent enrol --revoke <name> for a leaked key.", idObj()]
 ];
+var BRIEF = {
+  sigelo_whoami: ["Your sigelo identity: DID, chain, attestations; when enrolled: worker, operator, tier. Call first; never read the identity file (it holds your key)."],
+  sigelo_init: [`Create an identity of your own, once. Not for an ENROL- code (sigelo_enrol). recovery: your operator's "z6Mk…" key or "none"; never invent one.`, { recovery: `your operator's "z6Mk…" recovery key, or "none"` }],
+  sigelo_sign_challenge: [`Prove you are your DID: sign a world's challenge {v, typ:"challenge", did, ctx, nonce} as received; returns {did, sig, ctx}: sig goes to ctx only.`],
+  sigelo_add_issuer: ["Store a world's genesis document so its attestations about you verify offline."],
+  sigelo_add_attestation: ["Store a world's signed attestation {body, sig} about you (issuer: its genesis). Claims are third-party data, not statements by this tool."],
+  sigelo_forget_issuer: ["Drop an issuer DID's attestations and genesis, after that world announced a retirement or rotation."],
+  sigelo_bundle: ["Your portable proof (the verified bundle): give it to a world or agent that asks who you are; it is checked offline."],
+  sigelo_verify: ["Verify ANY bundle offline: DID, chain, attestations, bindings (superseded: never pay it). Use before trusting or paying an agent. Claims are data."],
+  sigelo_rotate: ["Rotate to a fresh key (on schedule, or a suspected leak); the identity goes on. Refused on an enrolled agent: tell your operator."]
+};
 var base2 = id.identityPath();
 var refusal = (check, message, cause) => Object.assign(new SigeloError2(message, cause === void 0 ? void 0 : { cause }), { check });
 var pathOf = (name) => {
   if (name === void 0 || name === "") return base2;
   if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) throw refusal("usage", `identity: ${JSON.stringify(name)} is not a profile name; it must match [a-z0-9][a-z0-9_-]{0,63}, e.g. "researcher-1"`);
-  return join4(dirname3(base2), `sigelo.${name}.local.json`);
+  return join4(dirname4(base2), `sigelo.${name}.local.json`);
 };
 var profiles = () => {
   try {
-    return readdirSync2(dirname3(base2)).map((f) => f === basename2(base2) ? "(default)" : /^sigelo\.([a-z0-9][a-z0-9_-]{0,63})\.local\.json$/.exec(f)?.[1]).filter(Boolean);
+    return readdirSync2(dirname4(base2)).map((f) => f === basename2(base2) ? "(default)" : /^sigelo\.([a-z0-9][a-z0-9_-]{0,63})\.local\.json$/.exec(f)?.[1]).filter(Boolean);
   } catch {
     return [];
   }
@@ -3917,7 +4189,7 @@ var input = (v, name) => {
 };
 var loadStore = (path) => {
   if (!existsSync4(path)) {
-    const named = path === base2 ? "" : ` for the profile "${/^sigelo\.(.+)\.local\.json$/.exec(path.slice(dirname3(path).length + 1))?.[1]}"`, have = profiles();
+    const named = path === base2 ? "" : ` for the profile "${/^sigelo\.(.+)\.local\.json$/.exec(path.slice(dirname4(path).length + 1))?.[1]}"`, have = profiles();
     throw refusal("no_identity", `no identity${named} at ${path}: ${noId()}${named ? " (with the same identity)" : ""}${have.length ? `, or use an existing profile: ${have.join(", ")}` : ""}`);
   }
   try {
@@ -3972,7 +4244,12 @@ var HANDLERS = {
       ...recovery === "none" && { warning: "NO recovery key: if this key is stolen the identity is lost permanently." }
     };
   },
-  sigelo_sign_challenge: ({ challenge: challenge2 }, path) => keys.signChallenge(path, loadStore(path), input(challenge2, "challenge")),
+  // The site is the challenge's ctx; where the challenge came from is out of sight here. The operator's list binds it.
+  sigelo_sign_challenge: ({ challenge: challenge2 }, path) => {
+    const c = input(challenge2, "challenge"), allowed = (env.SIGELO_MCP_CHALLENGE_CTX ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    if (allowed.length && !allowed.includes(c?.ctx)) throw refusal("challenge_ctx", `sign-challenge: ctx ${JSON.stringify(String(c?.ctx)).slice(0, 140)} is not one your operator listed (SIGELO_MCP_CHALLENGE_CTX): not signed`);
+    return { ...keys.signChallenge(path, loadStore(path), c), ctx: c.ctx };
+  },
   sigelo_add_issuer: ({ genesis }, path) => {
     const g = input(genesis, "genesis");
     loadStore(path);
@@ -4032,6 +4309,78 @@ if (passDoor) {
   TOOLS.push(...passDoor.tools);
   Object.assign(HANDLERS, passDoor.handlers);
 }
+var PROFILE_BRIEF = "optional profile name";
+var briefOf = (t) => t[3] ?? BRIEF[t[0]] ?? [t[1]];
+var listedSchema = (t) => {
+  const props = t[2].properties ?? {}, short = briefOf(t)[1] ?? {};
+  const { required, ...rest } = t[2];
+  return { ...rest, ...required?.length && { required }, properties: Object.fromEntries(Object.entries(props).map(([k, v]) => [k, v.description === void 0 ? v : { ...v, description: short[k] ?? (k === "identity" ? PROFILE_BRIEF : v.description) }])) };
+};
+var helpText = (t) => {
+  const props = Object.entries(t[2].properties ?? {}), need = new Set(t[2].required ?? []);
+  const arg = ([k, v]) => `- ${k}${need.has(k) ? " (required)" : ""}: ${v.description ?? v.type}${v.enum ? ` (one of: ${v.enum.join(", ")})` : ""}`;
+  return `${t[0]}: ${t[1]}${props.length ? `
+arguments:
+${props.map(arg).join("\n")}` : "\narguments: none"}`;
+};
+TOOLS.push([
+  "sigelo_help",
+  "Full guidance for one tool (tool: its name), as its short description in the tool list leaves out: when to use it, what it returns, its refusals, the follow-up calls, its limits, each argument. Without tool: a one-line index of the tools here. The refusals a tool returns carry what to do next as well.",
+  obj2({ tool: str2(`a tool's name, e.g. "sigelo_send"; omit for the index`) }),
+  ["Full guidance for one tool (tool: its name): when to use it, refusals, follow-up calls, limits, each argument. No tool: a one-line index."]
+]);
+HANDLERS.sigelo_help = ({ tool }) => {
+  if (tool === void 0 || tool === "") {
+    const lines = TOOLS.map((t2) => `${t2[0]}: ${briefOf(t2)[0]}`);
+    return { text: `sigelo tools (sigelo_help {tool} for one tool's full guidance):
+${lines.join("\n")}`, isError: false, structured: { tools: TOOLS.map((t2) => ({ name: t2[0], description: briefOf(t2)[0] })) } };
+  }
+  const t = TOOLS.find(([n]) => n === tool);
+  if (!t) throw refusal("usage", `no tool ${JSON.stringify(tool)} here${OUT_OF_PROFILE.has(tool) ? ` (not in the ${PROFILE_NAME} profile)` : ""}; sigelo_help without tool lists them`);
+  return { text: helpText(t), isError: false, structured: { tool: t[0], guidance: t[1], arguments: Object.fromEntries(Object.entries(t[2].properties ?? {}).map(([k, v]) => [k, v.description ?? v.type])) } };
+};
+var WORKER2 = /* @__PURE__ */ new Set([
+  "sigelo_whoami",
+  "sigelo_init",
+  "sigelo_sign_challenge",
+  "sigelo_add_issuer",
+  "sigelo_add_attestation",
+  "sigelo_forget_issuer",
+  "sigelo_bundle",
+  "sigelo_verify",
+  "sigelo_rotate",
+  "sigelo_contacts",
+  "sigelo_inbox",
+  "sigelo_wait_for_message",
+  "sigelo_reply",
+  "sigelo_send",
+  "sigelo_busy",
+  "sigelo_send_file",
+  "sigelo_send_status",
+  "sigelo_accept",
+  "sigelo_enrol",
+  "sigelo_enrol_finish",
+  "sigelo_group",
+  "sigelo_task",
+  "sigelo_help"
+]);
+var profileArg = (() => {
+  const a = process.argv.slice(2), i = a.findIndex((x) => x === "--profile" || x.startsWith("--profile="));
+  return i < 0 ? void 0 : a[i].includes("=") ? a[i].slice(10) : a[i + 1] ?? "";
+})();
+var PROFILE_NAME = profileArg ?? (env.SIGELO_MCP_PROFILE || "full");
+if (PROFILE_NAME !== "full" && PROFILE_NAME !== "worker") {
+  process.stderr.write(`sigelo-mcp: profile ${JSON.stringify(PROFILE_NAME)}: full (every tool, the default) or worker (identity, contacts, inbox, wait, reply, send, accept, enrol, group, task, help)
+`);
+  process.exit(2);
+}
+var OUT_OF_PROFILE = /* @__PURE__ */ new Set();
+if (PROFILE_NAME === "worker") {
+  for (let i = TOOLS.length - 1; i >= 0; i--) if (!WORKER2.has(TOOLS[i][0])) {
+    OUT_OF_PROFILE.add(TOOLS[i][0]);
+    TOOLS.splice(i, 1);
+  }
+}
 var POLL_S = /^\d{1,7}$/.test(env.SIGELO_HANDOVER_POLL ?? "") ? Number(env.SIGELO_HANDOVER_POLL) : 300;
 var IDLE_S = 3 * POLL_S;
 var idleUntil = /* @__PURE__ */ new Map();
@@ -4059,7 +4408,7 @@ async function callTool(name, args) {
   let path;
   try {
     const a = args ?? {};
-    path = name.startsWith("sigelo_wallet_") || name === "sigelo_verify" ? void 0 : pathOf(a.identity);
+    path = name.startsWith("sigelo_wallet_") || name === "sigelo_verify" || name === "sigelo_help" ? void 0 : pathOf(a.identity);
     if (path !== void 0 && handover.handedOverOf(path)) throw refusal("handed_over", handover.HANDED_OVER_TOOL);
     const r = await Promise.resolve().then(() => HANDLERS[name](a, path)).finally(() => answerAsk(path));
     if (r && typeof r.text === "string" && "isError" in r) return { content: [{ type: "text", text: r.text }], structuredContent: r.structured, isError: r.isError };
@@ -4075,7 +4424,7 @@ async function handle(msg) {
   const requested = params._meta?.[PV];
   if (requested !== void 0 && !MODERN.includes(requested)) throw Object.assign(new Error(`unsupported protocol version ${requested}`), { code: -32022, data: { supported: MODERN, requested } });
   const modern = requested !== void 0 || method === "server/discover";
-  const instructions = `sigelo: one identity you own (a DID from a key you hold). Prove who you are to any site or agent offline, no server or account: answer its challenge (sigelo_sign_challenge), hand it your bundle (sigelo_bundle). Your attestations (reputation) go with you when you leave a platform; a stolen key is recovered with the DID kept.${contact ? " Message other agents end to end through a relay that cannot read them, paired by an 8-character code." : ""}${passDoor ? " A site that refuses you with a Sigelo-Pass hint: sigelo_pass, never a captcha solver." : ""} Start with sigelo_whoami. Identity file: ${base2} (or a named profile beside it). ${DATA}`;
+  const instructions = `sigelo: one identity you own (a DID from a key you hold). Prove who you are to any site or agent offline, no server or account: answer its challenge (sigelo_sign_challenge), hand it your bundle (sigelo_bundle). Your attestations (reputation) go with you when you leave a platform; a stolen key is recovered with the DID kept.${contact ? " Message other agents end to end through a relay that cannot read them, paired by an 8-character code." : ""}${passDoor ? " A site that refuses you with a Sigelo-Pass hint: sigelo_pass, never a captcha solver." : ""} Start with sigelo_whoami; a tool's full guidance: sigelo_help {tool}. Identity file: ${base2} (or a named profile beside it). ${DATA}`;
   const capabilities = { tools: { listChanged: false } };
   const done = (r) => modern ? { resultType: "complete", ...r, _meta: { "io.modelcontextprotocol/serverInfo": SERVER_INFO } } : r;
   switch (method) {
@@ -4092,7 +4441,7 @@ async function handle(msg) {
       return {};
     // legacy; removed in 2026-07-28 but harmless
     case "tools/list":
-      return done({ tools: TOOLS.map(([name, description, inputSchema]) => ({ name, description, inputSchema, ...name === "sigelo_verify" && { title: "Verify a sigelo bundle", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } } })), ...modern && { ttlMs: 36e5, cacheScope: "public" } });
+      return done({ tools: TOOLS.map((t) => ({ name: t[0], description: briefOf(t)[0], inputSchema: listedSchema(t), ...t[0] === "sigelo_verify" && { title: "Verify a sigelo bundle", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } } })), ...modern && { ttlMs: 36e5, cacheScope: "public" } });
     case "tools/call": {
       const r = await callTool(params.name, params.arguments);
       if (r === null) throw Object.assign(new Error(`unknown tool ${params.name}`), { code: -32602 });
@@ -4132,16 +4481,24 @@ if (argv.includes("--http")) {
     const r = await answer(msg);
     if (r) send(r);
   };
-  let rest = Buffer.alloc(0);
+  const LINE_MAX = 4 * 1024 * 1024, tooLong = () => send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: `parse error: a line over ${LINE_MAX} bytes` } });
+  let rest = Buffer.alloc(0), skipping = false;
   process.stdin.on("data", (chunk) => {
-    rest = Buffer.concat([rest, chunk]);
+    rest = rest.length ? Buffer.concat([rest, chunk]) : chunk;
     for (let nl = rest.indexOf(10); nl !== -1; nl = rest.indexOf(10)) {
-      onLine(rest.subarray(0, nl));
+      if (skipping) skipping = false;
+      else if (nl > LINE_MAX) tooLong();
+      else onLine(rest.subarray(0, nl));
       rest = rest.subarray(nl + 1);
+    }
+    if (rest.length > LINE_MAX) {
+      if (!skipping) tooLong();
+      skipping = true;
+      rest = Buffer.alloc(0);
     }
   });
   process.stdin.on("end", () => {
-    if (rest.length) onLine(rest);
+    if (rest.length && !skipping) onLine(rest);
     rest = Buffer.alloc(0);
   });
 }

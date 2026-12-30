@@ -72,7 +72,10 @@
 //   → {op:"unlock", id, force?}                    ← {id}         the screen lock confirmed, before a screen that shows or
 //                                                                 spends the identity (not asked again within a minute of
 //                                                                 the last unless force: a payment above the pay limit; no
-//                                                                 screen lock set: at once), else cancelled
+//                                                                 screen lock set: at once), else cancelled. app: the locked
+//                                                                 call screen's Unlock (the person's tap): the app lock asked now,
+//                                                                 during our call too; confirmed, call-only ends; else cancelled,
+//                                                                 or lock_closed (the system closed the prompt: Try again)
 //   → {op:"lock", id, on?, after?}                 ← {id, on, after, secure}  the app lock's settings, kept by the shell: on (default
 //                                                                 true) the screen lock at a start and at a return after `after`
 //                                                                 minutes away (1, 5, 15 or 60; default 1); secure: the phone has a
@@ -93,12 +96,15 @@
 //                                                                 unread) posted before `before` (ms since the epoch: when the page read the
 //                                                                 state it judged by); pay:… never. activity and keep empty: "New activity" too
 //   → {op:"open-settings", id}                     ← {id}         this app's page in the system settings
-//   → {op:"big-pick", id, profile, images?, gallery?, gif?, multiple?} | {op:"big-photo", id, profile, keepLocation}  ← {id, doc, name, size, mtime, url} | {id, cancelled:true}
+//   → {op:"big-pick", id, profile, images?, gallery?, stills?, gif?, multiple?} | {op:"big-photo", id, profile, keepLocation}  ← {id, doc, name, size, mtime, url} | {id, cancelled:true}
 //                                                 (multiple: ← {id, docs: [{doc, name, size, mtime, url}, …]}, several chosen at once)
 //                                                 the system's picker (the read grant kept) or camera (the location tags removed unless kept;
 //                                                 CAMERA asked at the first); doc: 32 hex, this profile's; refused no_camera (no app
 //                                                 answers the camera intent: the page offers the picker), camera_permission
 //   → {op:"big-hash"|"big-stat", id, profile, doc} ← {id, name, size, mtime, sha256, hashes (base64)} | {id, size, mtime}
+//   → {op:"big-picture", id, profile, doc, side?}  ← {id, type, data, w, h, format}  a picture decoded by the shell (HEIC too,
+//                                                 upright by its EXIF, on white), a JPEG at most side (1024) px long; refused picture_format,
+//                                                 picture_large (over 100 megapixels by its header, or out of memory)
 //   GET ORIGIN/.big/<doc>?size=&mtime=&profile=&from=a&to=b (≤ 1 MiB; no Range header) ← 200 those bytes, 409 when size or mtime moved (fetch, no base64)
 //   → {op:"big-write", id, profile, part, offset, data} | big-flush | big-digest | big-drop {part} | big-free ← {id} | {id, sha256} | {id, free}
 //   → {op:"big-land", id, profile, part, name, gallery?} ← {id, uri, name}  the partial moved into Downloads (Save to Downloads, a
@@ -188,7 +194,7 @@
 // (MainActivity, CallService during a call): ui.js's network signal (the relay session pinged, a call's ICE restarted, a
 // paused transfer offered again); never kept for a later listener; ← {ev:"foreground", on} the activity resumed (on) or
 // paused (MainActivity onResume/onPause, and at once to each new port): on false nothing on the page's screen is seen (ui.js);
-// ← {ev:"call-only", on} only the call screen reachable (the app lock deferred by a call, or the app over the lock
+// ← {ev:"call-only", on} only the call screen reachable (the app locked during our own ring or call, never another app's, or the app over the lock
 // screen for a ring; MainActivity callOnlySync, and to each new port while on): ui.js refuses every other screen;
 // ← {ev:"wake"} a push wake (mail waits at the relay): the session checked, else a login at once; ← {ev:"push", …as the op answers} the
 // distributor's answer (a new endpoint, a failure, unregistered);
@@ -220,7 +226,7 @@ export const SHARE_OUT_MAX = 100_000;
 export const MAKERS = Object.freeze(['samsung', 'xiaomi', 'huawei', 'honor', 'oppo', 'oneplus', 'realme', 'vivo']);
 export const OPS = Object.freeze(['https', 'tls', 'write', 'close', 'seal', 'open', 'mode', 'wiped', 'secure', 'bars', 'reload', 'open-settings', 'clip-clear', 'clip-copy', 'copy', 'share', 'unlock', 'forget-profile', 'lock', 'notify', 'stay', 'push',
   'big-pick', 'big-photo', 'big-hash', 'big-stat', 'big-write', 'big-flush', 'big-digest', 'big-drop', 'big-free', 'big-land', 'big-open', 'big-awake',
-  'big-keep', 'big-url', 'big-forget', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect', 'media', 'page', 'notify-check', 'receiver', 'keyboard-private']);
+  'big-keep', 'big-url', 'big-forget', 'big-picture', 'mic', 'app-settings', 'share-take', 'share-drop', 'share-out', 'call', 'call-speaker', 'call-route', 'call-ring', 'call-ringback', 'back', 'pip', 'pip-rect', 'media', 'page', 'notify-check', 'receiver', 'keyboard-private']);
 const PUSH_STATES = new Set(['off', 'none', 'pick', 'registering', 'ok', 'failed', 'unregistered', 'unavailable']);
 export const PUSH_MODES = Object.freeze(['builtin', 'app', 'off']);
 const WAKE_TO = new Set(['page', 'receiver', 'unanswered', 'frozen', 'none']);
@@ -432,7 +438,7 @@ function makeBridge(info, port) {
       await request('share-out', { text: t });
     },
     /** The screen lock (MainActivity.unlock): resolves once confirmed; refused `cancelled`. force: asked even if confirmed a moment ago. */
-    async unlock({ force = false } = {}) { await request('unlock', force === true ? { force: true } : {}); },
+    async unlock({ force = false, app = false } = {}) { await request('unlock', app === true ? { app: true } : force === true ? { force: true } : {}); },
     /** The app lock's settings → { on, after (minutes), secure (the phone has a screen lock) }. */
     async lockGet() { const r = await request('lock'); return { on: r.on === true, after: Number(r.after), secure: r.secure === true }; },
     /** Change them (on: boolean, after: 1, 5, 15 or 60) → as lockGet. Anything else refused (check "lock"), here and in the shell. */
@@ -610,10 +616,10 @@ export function bigFiles(bridge, { profile = bridge.profile ?? 'p1', fetch: get 
   return Object.freeze({
     profile,
     /** The system's document picker (the file manager) → { doc, name, size, mtime, url } | null (cancelled); images: pictures
-     *  only; gallery: the gallery for photos and videos instead (an older shell: pictures in the file manager).
-     *  multiple: several may be chosen → [{ doc, … }, …] | null (an older shell answers one: a list of one). */
-    async pick({ images = false, gif = false, multiple = false, gallery = false } = {}) {
-      const x = await req('big-pick', { ...(images === true && { images: true }), ...(gallery === true && { gallery: true }), ...(gif === true && { gif: true }), ...(multiple === true && { multiple: true }) });
+     *  only; gallery: the gallery for photos and videos instead (an older shell: pictures in the file manager); with stills
+     *  photos alone (a profile picture). multiple: several may be chosen → [{ doc, … }, …] | null (an older shell answers one: a list of one). */
+    async pick({ images = false, gif = false, multiple = false, gallery = false, stills = false } = {}) {
+      const x = await req('big-pick', { ...(images === true && { images: true }), ...(gallery === true && { gallery: true }), ...(gallery === true && stills === true && { stills: true }), ...(gif === true && { gif: true }), ...(multiple === true && { multiple: true }) });
       if (multiple !== true) return desc(x);
       if (x.cancelled) return null;
       return Array.isArray(x.docs) ? x.docs.map(desc).filter(Boolean) : [desc(x)];
@@ -622,6 +628,12 @@ export function bigFiles(bridge, { profile = bridge.profile ?? 'p1', fetch: get 
     async photo({ keepLocation = false } = {}) { return desc(await req('big-photo', { keepLocation: keepLocation === true })); },
     async hash(doc) { const x = await req('big-hash', { doc: id(doc, 'doc') }); return { name: String(x.name), size: Number(x.size), mtime: Number(x.mtime), sha256: String(x.sha256), hashes: unb64(x.hashes) }; },
     async stat(doc) { const x = await req('big-stat', { doc: id(doc, 'doc') }); return { size: Number(x.size), mtime: Number(x.mtime) }; },
+    /** A picked or taken picture decoded by the shell (HEIC too, upright, on white), at most side px long → { type, data, w, h, format };
+     *  refused picture_format (format: the file's type) when the phone reads none, picture_large over 100 megapixels. */
+    async picture(doc, { side } = {}) {
+      const x = await req('big-picture', { doc: id(doc, 'doc'), ...(Number.isSafeInteger(side) && { side }) });
+      return { type: String(x.type), data: String(x.data), w: Number(x.w), h: Number(x.h), format: typeof x.format === 'string' ? x.format : null };
+    },
     /** length bytes at offset, read by the shell from the file itself; file_changed when its size or time moved. */
     async read(doc, offset, length, { size, mtime }) {
       if (length === 0) return new Uint8Array(0);

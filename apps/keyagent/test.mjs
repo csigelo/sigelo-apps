@@ -16,7 +16,7 @@
 // Windows: the named pipe runs here as a socket would; its ACL is checked by hand (README.md).
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -374,8 +374,26 @@ const challengeFor = (d, nonce = 'zK3aCTZHfuBYaDyoFv5VS') => JSON.stringify({ v:
   const again = cli(p, A.env, 'keys', 'to-agent');
   ok(again.status === 1 && again.stderr.includes('key_provider_required') && readFileSync(p, 'utf8') === after, 'keys to-agent again: refused, the file unchanged', again.stderr);
   writeFileSync(join(HOME, 'retry.json'), `${JSON.stringify({ v: 'sigelo/0', secret: V.seeds.agent, genesis: G, rotations: [], attestations: [], issuers: [] }, null, 2)}\n`, { mode: 0o600 });
+  const imports = () => readFileSync(A.log, 'utf8').split('\n').filter((l) => l.includes(': import ')).length, i0 = imports();
   const retry = cli(join(HOME, 'retry.json'), A.env, 'keys', 'to-agent');
-  ok(retry.status === 0 && !readFileSync(join(HOME, 'retry.json'), 'utf8').includes(V.seeds.agent), 'keys to-agent of a key the agent holds already (a retry): the file still moves', retry.stderr);
+  ok(retry.status === 0 && !readFileSync(join(HOME, 'retry.json'), 'utf8').includes(V.seeds.agent) && imports() === i0, 'keys to-agent of a key the agent holds already (a retry): the agent proves it by its public key, no seed sent (no import), the file still moves', retry.stderr);
+  if (!WIN) {
+    // A squatter (another user made the directory first, no XDG_RUNTIME_DIR): a socket in a directory open to others, or
+    // owned by another uid: key_agent_unsafe before anything is written to it, the file unchanged.
+    const sq = join(TMP, 'squat'), got = join(TMP, 'squat.got');
+    mkdirSync(sq, { mode: 0o700 });
+    const srv = spawn(process.execPath, ['-e', `const fs=require('node:fs');require('node:net').createServer((c)=>c.on('data',(d)=>{fs.appendFileSync(${JSON.stringify(got)},d);c.write('{"ok":true,"key":"x"}\\n');})).listen(${JSON.stringify(join(sq, 'agent.sock'))},()=>fs.chmodSync(${JSON.stringify(sq)},0o755));`], { stdio: 'ignore' });
+    try {
+      for (let i = 0; i < 100 && !(existsSync(join(sq, 'agent.sock')) && (statSync(sq).mode & 0o777) === 0o755); i++) sleep(50);
+      const sp = join(HOME, 'squat.json');
+      writeFileSync(sp, `${JSON.stringify({ v: 'sigelo/0', secret: V.seeds.agent, genesis: G, rotations: [], attestations: [], issuers: [] }, null, 2)}\n`, { mode: 0o600 });
+      const was = readFileSync(sp, 'utf8'), r = cli(sp, { SIGELO_KEY_AGENT: join(sq, 'agent.sock') }, 'keys', 'to-agent');
+      sleep(200);
+      ok(r.status === 1 && r.stderr.includes('key_agent_unsafe') && !existsSync(got) && readFileSync(sp, 'utf8') === was, 'keys to-agent to a socket in a directory open to others: key_agent_unsafe, nothing sent, the file unchanged', r.stderr);
+      ok(code(() => keyclient.checkSocket(A.sock, 'linux', process.getuid() + 1)) === 'key_agent_unsafe', 'a socket of another uid: key_agent_unsafe');
+      ok(code(() => keyclient.checkSocket(A.sock)) === null, 'the agent\'s own socket (this uid, its directory 0700): accepted');
+    } finally { srv.kill(); }
+  }
   const none = cli(p, { SIGELO_KEY_AGENT: join(TMP, 'none', 'agent.sock') }, 'sign-challenge', JSON.stringify(V.vectors.challenge.body));
   ok(none.status === 1 && none.stderr.includes('key_agent_unavailable'), 'the agent absent: sign-challenge exits 1, key_agent_unavailable', none.stderr);
 

@@ -13,7 +13,10 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { keygen } from 'sigelo';
+import { signAs } from './kdf.mjs';
 import * as G2 from './group2.mjs';
 import * as W from './home-wire.mjs';
 
@@ -163,6 +166,121 @@ try {
   const a3 = pick(A), dd = pick(D);
   ok(a3.V !== d1.V && dd.V !== a3.V && dd.roster[D.did].role === 'member' && dd.epoch === a3.epoch, 'dora made member: a full renewal, a new V she does not hold', JSON.stringify([a3.epoch, dd.epoch]));
   ok(d3.items.some((i) => i.content === 'dora is a member') && c3.items.some((i) => i.content === 'dora is a member'), 'dora and carl read on', JSON.stringify([d3.items.map((i) => i.content), c3.items.map((i) => i.content)]));
+
+  // ================================================================ the 2026-12-25 audits, on relay2 (default numbers)
+  const P = agent('p'), Q = agent('q'), R = agent('r'), U = agent('u'), V = agent('v'), X = agent('x');
+  const db2 = relay2.db.raw, today = Math.floor(now / 86400) * 86400;
+  const gOf = (x, gid) => fileOf(x).groups[gid];
+  const edit = (x, gid, f) => { const file = fileOf(x); f(file.groups[gid], file); writeFileSync(x.o.file, JSON.stringify(file)); };
+  const lastSeq = (topic) => db2.prepare('SELECT seq FROM homes WHERE topic = ?').get(topic).seq;
+
+  // G-1: the create, profile and kind rows expire at the owner's retention: a joiner learns the roster from pat's state.
+  const go = (await G2.create({ ...P.o, name: 'old', home: HOST2, kind: 'human', selfName: 'pat' })).group;
+  const lo = await G2.link({ ...P.o, group: go.gid, approve: 'auto' });
+  await G2.join({ ...Q.o, code: lo.invite, name: 'quinn', kind: 'human' });
+  await G2.sync(P.o); await G2.sync(Q.o);
+  ok(gOf(Q, go.gid).status === 'member' && gOf(P, go.gid).state?.keys.length === 1, 'quinn joins; pat posted the roster as a kept state before letting quinn in', JSON.stringify(gOf(P, go.gid).state));
+  const to = gOf(P, go.gid).topic;
+  db2.prepare('UPDATE home_rows SET expires = ? WHERE topic = ? AND seq <= 3').run(today, to);
+  await G2.join({ ...R.o, code: lo.invite, name: 'rita', kind: 'human' });
+  await G2.sync(P.o);
+  for (let i = 0; i < 3; i++) await G2.sync(R.o);
+  await G2.send({ ...Q.o, group: go.gid, text: 'hello rita' });
+  const r1 = await G2.sync(R.o), gr = gOf(R, go.gid);
+  ok(gr.status === 'member' && Object.keys(gr.roster).length === 3 && gr.roster[P.did]?.role === 'owner' && !gr.dropped.group_member && r1.items.some((i) => i.content === 'hello rita'),
+    'G-1: a join after the create row expired: the roster from the state, the rows after it read, a member', JSON.stringify([gr.status, Object.keys(gr.roster).length, gr.dropped]));
+  // Past 2,000 roster rows the welcome's roster keys no longer reach the create (here: pat's kept keys cut to the rows after it).
+  const gm = (await G2.create({ ...P.o, name: 'many', home: HOST2, kind: 'human', selfName: 'pat' })).group;
+  const lm = await G2.link({ ...P.o, group: gm.gid, approve: 'auto' });
+  edit(P, gm.gid, (G) => { G.roster_keys = G.roster_keys.filter((k) => k.seq > 3); });
+  await G2.join({ ...U.o, code: lm.invite, name: 'uma', kind: 'human' });
+  await G2.sync(P.o);
+  for (let i = 0; i < 3; i++) await G2.sync(U.o);
+  ok(gOf(U, gm.gid).status === 'member' && Object.keys(gOf(U, gm.gid).roster).length === 2, 'G-1: roster keys that no longer reach the create: the joiner takes the state, a member', JSON.stringify([gOf(U, gm.gid).status, gOf(U, gm.gid).dropped]));
+  // G-8: a contact pat blocked asks through the auto link: its request waits, marked, not let in.
+  P.c.contacts = () => ({ contacts: [{ did: V.did, blocked: true }] });
+  await G2.join({ ...V.o, code: lo.invite, name: 'vic', kind: 'human' });
+  await G2.sync(P.o);
+  delete P.c.contacts;
+  const rq8 = await G2.requests({ ...P.o, group: go.gid });
+  ok(!gOf(P, go.gid).roster[V.did] && rq8.some((x) => x.did === V.did && x.blocked === true), 'G-8: a blocked contact through an auto link: not let in, its request marked blocked', JSON.stringify(rq8));
+  await G2.refuse({ ...P.o, group: go.gid, id: rq8.find((x) => x.did === V.did).id });
+  // G-7 (and the second audit's 3): an invite for a group rita left keeps its record; an invitation waiting is replaced
+  // only by its sender's or the owner's.
+  await G2.leave({ ...R.o, group: go.gid });
+  const inv = W.parseInviteLong(lo.invite, now);
+  const forged = (() => { const body = { ...inv.body, home: 'evil.test', door: `d/${randomBytes(16).toString('hex')}`, by: V.did }; return { body, sig: signAs({ secret: V.secret }, body), genesis: V.bundle.genesis }; })();
+  const kept = gOf(R, go.gid).history.length;
+  const f7 = G2.invited({ ...R.o, invite: forged, from: { did: V.did, name: 'vic' } });
+  ok(f7.filed === false && gOf(R, go.gid).status === 'left' && gOf(R, go.gid).history.length === kept && gOf(R, go.gid).home === HOST2, 'G-7: another contact\'s invite for a group rita left: not filed, her record and history kept', JSON.stringify(f7));
+  G2.invited({ ...X.o, invite: inv, from: { did: P.did, name: 'pat' } });
+  const x2 = G2.invited({ ...X.o, invite: forged, from: { did: V.did, name: 'vic' } });
+  ok(x2.filed === false && gOf(X, go.gid).home === HOST2 && gOf(X, go.gid).invited.by === P.did, 'an invitation waiting: another contact\'s invite for its gid does not replace it (another home, another door)', JSON.stringify(gOf(X, go.gid).invited));
+
+  // A group of five with a second admin: renewals in parts, a member stalled, an admin out, two kicks at once, caps.
+  const gk = (await G2.create({ ...P.o, name: 'renew', home: HOST2, kind: 'human', selfName: 'pat' })).group;
+  const lk = await G2.link({ ...P.o, group: gk.gid, approve: 'auto' });
+  for (const [x, n] of [[Q, 'quinn'], [R, 'rita'], [U, 'uma'], [V, 'vic']]) await G2.join({ ...x.o, code: lk.invite, name: n, kind: 'human' });
+  await G2.sync(P.o);
+  for (const x of [Q, R, U, V]) await G2.sync(x.o);
+  await G2.role({ ...P.o, group: gk.gid, member: 'quinn', role: 'admin' });
+  await G2.role({ ...P.o, group: gk.gid, member: 'vic', role: 'admin' });
+  await G2.role({ ...P.o, group: gk.gid, member: 'uma', role: 'moderator' });
+  for (const x of [Q, R, U, V]) await G2.sync(x.o);
+  const tk = gOf(P, gk.gid).topic;
+  ok(gOf(V, gk.gid).V === gOf(P, gk.gid).V && gOf(Q, gk.gid).V === gOf(P, gk.gid).V, 'quinn and vic are admins (the second renewal waited out the 10 s gap by itself)');
+  // G-3: the letters in parts (a part holds two letters here): a member whose letter is in a later part is not removed.
+  G2.LIMITS.letterPartBytes = 300;
+  const rp = await G2.renew({ ...P.o, group: gk.gid });
+  G2.LIMITS.letterPartBytes = 400 * 1024;
+  await G2.send({ ...P.o, group: gk.gid, text: 'after the parts' });
+  const reads = [];
+  for (const x of [Q, R, U, V]) reads.push(await G2.sync(x.o));
+  ok(rp.renewed === true && rp.parts === 3 && [Q, R, U, V].every((x) => gOf(x, gk.gid).status === 'member' && gOf(x, gk.gid).epoch === rp.epoch) && reads.every((r) => r.items.some((i) => i.content === 'after the parts')),
+    'G-3: a renewal in 3 parts: every member, whichever part its letter is in, reads on', JSON.stringify([rp, [Q, R, U, V].map((x) => [gOf(x, gk.gid).status, gOf(x, gk.gid).epoch])]));
+  // G-1 (the epoch notice alone): rita away while a renewal's row expires unread: kept as a member, stalled, and told why.
+  const rpe = await G2.renew({ ...P.o, group: gk.gid });
+  for (const x of [Q, U, V]) await G2.sync(x.o);
+  db2.prepare('UPDATE home_rows SET expires = ? WHERE topic = ? AND seq = ?').run(today, tk, lastSeq(tk) - (rpe.parts ?? 1) + 1);
+  await G2.sync(R.o);
+  const gr2 = gOf(R, gk.gid);
+  ok(gr2.status === 'member' && gr2.stalled === rpe.epoch && gr2.suspect?.epoch === 1 && await failure(() => G2.send({ ...R.o, group: gk.gid, text: 'x' })) === 'group_key',
+    'a renewal whose row expired unread: the relay\'s epoch word alone removes nobody (stalled, suspect.epoch, group_key on a post)', JSON.stringify([gr2.status, gr2.stalled, gr2.suspect]));
+  // G-6: uma, a moderator, reached her kicks on a later day; her clock set back finds the same count.
+  edit(U, gk.gid, (G, f) => { const later = Math.floor(now / 86400) + 3; G.mod_day = { day: later, kick: 20, delete: 0 }; f.mod = { day: later, kick: 20, delete: 0 }; });
+  ok(await failure(() => G2.kick({ ...U.o, group: gk.gid, member: 'rita' })) === 'group_limit', 'G-6: a moderator\'s count of a later UTC day: a clock set back gives no fresh count');
+  // G-2: quinn, an admin, holds a pending renewal of its own while pat kicks it: pat's renewal replaces it and goes.
+  await wait();
+  let release, qPending = null;
+  const held = new Promise((r) => { release = r; });
+  const qHold = Q.c.home(HOST2, async (h) => {
+    const G = gOf(Q, gk.gid), req = { typ: 'epoch', topic: G.topic, epoch: G.epoch + 1, write: W.b64u(ed25519.getPublicKey(randomBytes(32))), admin: W.b64u(ed25519.getPublicKey(randomBytes(32))), parts: 1, members: 5, channel: false };
+    qPending = await h.control({ ...req, sig: W.b64u(ed25519.sign(G2.controlInput(req), W.adminKey(W.unb64u(G.V), G.gid, G.epoch).seed)) }).catch((e) => e.check);
+    await held;
+  });
+  for (let i = 0; i < 200 && qPending === null; i++) await new Promise((r) => setTimeout(r, 50));
+  const kq = await G2.kick({ ...P.o, group: gk.gid, member: 'quinn' });
+  release(); await qHold;
+  ok(qPending?.typ === 'pending' && kq.renewal === 'done' && kq.epoch === gOf(P, gk.gid).epoch, 'G-2: an admin holding a pending renewal is kicked by the owner: the owner\'s renewal replaces it and goes', JSON.stringify([qPending, kq]));
+  // G-4: the vault to vic is lost (pat stopped before it went): vic cannot renew; pat's next sync sends it again.
+  db2.prepare('DELETE FROM home_rows WHERE topic = ? AND seq = ?').run(tk, lastSeq(tk));
+  edit(P, gk.gid, (G) => { G.vault_due = [V.did]; });
+  await G2.sync(Q.o).catch(() => {});
+  await G2.sync(V.o);
+  const vr1 = await G2.renew({ ...V.o, group: gk.gid });
+  ok(gOf(Q, gk.gid).status === 'removed' && vr1.renewed === false && G2.show({ ...P.o, group: gk.gid }).group.vault_due === 1, 'quinn removed; vic, without the vault, cannot renew; pat\'s file says the vault is due', JSON.stringify(vr1));
+  await G2.sync(P.o);
+  await G2.sync(V.o);
+  const vr2 = await G2.renew({ ...V.o, group: gk.gid });
+  ok(vr2.renewed === true && !gOf(P, gk.gid).vault_due, 'G-4: pat\'s next sync sends the vault again; vic renews', JSON.stringify(vr2));
+  await G2.sync(P.o);
+  // G-5: two kicks one after the other: the second waits out the 10 s gap, both renewals go.
+  const e0 = gOf(P, gk.gid).epoch;
+  const k1 = await G2.kick({ ...P.o, group: gk.gid, member: 'rita' });
+  const k2 = await G2.kick({ ...P.o, group: gk.gid, member: 'uma' });
+  await G2.sync(V.o);
+  ok(k1.renewal === 'done' && k2.renewal === 'done' && gOf(P, gk.gid).epoch === e0 + 2 && gOf(V, gk.gid).epoch === e0 + 2 && Object.keys(gOf(V, gk.gid).roster).length === 2,
+    'G-5: two kicks at once: each reports its renewal done (the second waited out the gap)', JSON.stringify([k1.renewal, k2.renewal, e0, gOf(P, gk.gid).epoch]));
 } finally {
   await relay.close?.();
   await relay2.close?.();

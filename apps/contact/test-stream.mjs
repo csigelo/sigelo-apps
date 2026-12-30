@@ -63,6 +63,27 @@ for (const [x, why] of [[{ ...off, extra: 1 }, 'an extra member'], [{ typ: 'offe
   ok(checkOf(() => ST.checkStream(x)) !== 'accepted', `refused: ${why}`, checkOf(() => ST.checkStream(x)));
 }
 
+// ---- a viewer's tracks that arrive with no stream (the sender named none, "a=msid:-", as browsers give it): shown in a stream of their own
+{
+  const MS0 = globalThis.MediaStream;
+  globalThis.MediaStream = class { constructor(ts = []) { this.tracks = [...ts]; } getVideoTracks() { return this.tracks.filter((x) => x.kind === 'video'); } getAudioTracks() { return this.tracks.filter((x) => x.kind === 'audio'); } getTracks() { return [...this.tracks]; } };
+  class PC { constructor() { this.l = {}; this.iceGatheringState = 'complete'; } addEventListener(t, f) { (this.l[t] ??= []).push(f); } emit(t, ev) { for (const f of this.l[t] ?? []) f(ev); }
+    async setRemoteDescription() {} async createAnswer() { return { type: 'answer', sdp: 'v=0\r\n' }; } async setLocalDescription(d) { this.localDescription = d; } close() { this.closed = true; } }
+  let pc = null; const RTC = class extends PC { constructor(c) { super(c); pc = this; } };
+  const api = async (m, path) => path.startsWith('/api/streams/ice') ? { ice: [], policy: 'all' } : m === 'GET' ? { watching: [{ stream: SID, state: 'live', offer: OFFER, offer_n: 1, signals: [] }] } : {};
+  const shown = [], Wn = new ST.Watch({ api, RTC, onStream: (x) => shown.push(x), o: { gatherMs: 10 } });
+  await Wn.join(SID);
+  const a = { kind: 'audio' }, v = { kind: 'video' };
+  pc.emit('track', { track: a, streams: [] }); pc.emit('track', { track: v, streams: [] });
+  const last = shown.at(-1);
+  ok(Wn.view().phase === 'live' && last?.getVideoTracks().length === 1 && last.getVideoTracks()[0] === v && last.getAudioTracks()[0] === a, 'the viewer: tracks with no stream shown in one stream of their own (the video and the sound)', shown.length);
+  const named = { id: 'm1', getVideoTracks: () => [v], getTracks: () => [v] };
+  pc.emit('track', { track: v, streams: [named] });
+  ok(shown.at(-1) === named, 'the viewer: a track with its stream shown as that stream');
+  await Wn.leave().catch(() => {});
+  if (MS0 === undefined) delete globalThis.MediaStream; else globalThis.MediaStream = MS0;
+}
+
 // ---- seven buyers, six seats
 const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'sigelo-stream-'));
 try {
@@ -134,7 +155,7 @@ try {
     'a send-only connection for each viewer who tapped Watch (5), the same two tracks (one capture) on each', mine.length);
   ok(sent.filter((x) => x.typ === 'offer').length === 5 && BWs[5].T.view().watching[0]?.offer === null, 'offers only to the five who tapped Watch; the seat that did not got none (no candidates of the seller\'s)');
   const theirs = [...net.pcs].filter((p) => !mine.includes(p));
-  ok(theirs.length === 5 && theirs.every((p) => p.transceivers.every((t) => t.direction === 'recvonly') && p.senders.length === 0) && [...streams.values()].every((s) => s?.video), 'each viewer receive-only, nothing sent back; the video shown');
+  ok(theirs.length === 5 && theirs.every((p) => p.transceivers.every((t) => t.direction === 'recvonly') && p.senders.length === 0) && streams.size === 5 && [...streams.values()].every((s) => s?.getVideoTracks?.().length === 1), 'each viewer receive-only, nothing sent back; the video shown');
   ok(sent.filter((x) => x.typ === 'answer').every((x) => /a=recvonly/.test(x.sdp) && !/a=send/.test(x.sdp)), 'the answers say recvonly');
   ok(SW.T.active() && BWs[0].T.active() && !BWs[5].T.active(), 'live: the seller, and a viewer watching (a ring there is answered busy); a seat not watching is not');
   // ---- the chat line: an ordinary message to the seller

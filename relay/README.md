@@ -34,7 +34,7 @@ connect on 8883 (MQTT over TLS), nginx on 443 serves `/challenge`, `/check`, `/l
 | `RELAY_POW_NETWORK_DAY` | 64 | new identities a day per /24 or /48 |
 | `RELAY_POW_CHECKS` | 4 | proofs checked at once |
 | `RELAY_VENDOR_DID` | `SIGELO_VENDOR_DID`, else a placeholder | vendor genesis licences chain to |
-| `RELAY_PRO_STORAGE_MB` | 1024 | the most a Pro pool queues |
+| `RELAY_PRO_STORAGE_MB` | 5120 | the most a Pro pool queues |
 | `RELAY_FREE_QUEUE_MB` | half the disk's room below 70 % | free tier's ceiling: messages, identity rows |
 | `RELAY_HOME`, `RELAY_OPERATOR_DID` | on, unset | home groups; supergroup slots' seller |
 | `RELAY_TENOR_KEY` | unset | the apps' GIF search (`gifs.mjs`); unset: `/gifs` answers 503 `gifs_off` |
@@ -57,7 +57,7 @@ clients set `SIGELO_RELAY_RETENTION_DAYS`. Groups: 3×8 free, 50×64 Pro; homed 
 
 Short codes: 40 bits, 60 s to an hour (default 10 minutes), fetched once or cancelled; guessing
 odds: `park.mjs`. Enrolment codes: up to a day, fetched until the grant (8 at most), base proof of
-work, uncounted. GRP codes: until the link ends, many fetches.
+work, uncounted; at most 16 waiting per account and a 24th of all short codes. GRP codes: until the link ends, many fetches.
 
 Proof of work: 2^`pow_bits` Argon2id tries of 64 MiB (0.5 s each on a phone). Per
 /24 or /48: 8 from 8 new identities a day, unredeemed challenges counted, 10 from 64. The 64th
@@ -77,7 +77,7 @@ asked (256 KB frames, 16 MB per ask). Asks: counted, never logged.
 
 `/gifs?q=`: `gifs.mjs`, opt-in GIF search, after a login (`POST /gifs/session` → a ticket).
 The relay asks Tenor with the operator's key as itself (no client header), caches 10 minutes,
-brakes 30 searches a minute per /24 or /48, and passes on loops up to 8 MiB (`/gifs/<id>`) and stills
+brakes 30 searches a minute per /24 or /48 and 600 relay-wide (no network more than 75 of them), and passes on loops up to 8 MiB (`/gifs/<id>`) and stills
 for ids a search answered only. Searches counted in `/stats`, words never logged. `GET /gifs/status` →
 `{configured}`: a key or not; the app shows its switch only then.
 

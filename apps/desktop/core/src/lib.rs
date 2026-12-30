@@ -158,6 +158,8 @@ pub const RUNS: &[&str] = &[
     "gadget", "diagcab", "xll", "website", "command", "tool", "terminal", "app", "pkg", "mpkg", "workflow", "scpt",
     "scptd", "applescript", "fileloc", "webloc", "inetloc", "desktop", "sh", "bash", "zsh", "csh", "ksh", "fish",
     "run", "bin", "appimage", "py", "pyw", "pl", "rb", "php", "deb", "rpm", "flatpakref", "snap",
+    // Opened by a program that runs what they hold: a disk image, a remote desktop, a macro document, a page or SVG from a path.
+    "rdp", "iso", "img", "vhd", "vhdx", "docm", "xlsm", "pptm", "html", "htm", "xhtml", "svg", "mht", "mhtml", "dmg", "jnlp", "one", "appinstaller", "search-ms",
 ];
 
 /// A name the system's opener would run (its last extension in RUNS, any case; trailing dots and spaces dropped first, as
@@ -373,13 +375,16 @@ mod tests {
 
     #[test]
     fn programs_and_scripts() {
+        for n in ["a.rdp", "b.ISO", "c.docm", "d.xlsm", "e.pptm", "f.html", "g.svg", "h.mht", "i.dmg", "j.jnlp", "k.one", "l.appinstaller", "m.search-ms"] {
+            assert!(runs(n), "{n}");
+        }
         for n in ["invoice.pdf.bat", "x.EXE", "run.command", "a.lnk", "b.hta", "c.js", "d.vbs", "e.ps1", "f.desktop", "g.sh", "h.jar", "i.msi", "j.scr", "k.cmd. ", "l.url", "m.fileloc", "n.appimage", "o.reg"] {
             assert!(runs(n), "{n}");
         }
         for n in ["notes.txt", "photo.jpg", "a.exe.txt", "exe", "report.pdf", "", "..."] {
             assert!(!runs(n), "{n}");
         }
-        assert_eq!(RUNS.len(), 73);
+        assert_eq!(RUNS.len(), 92);
     }
 
     #[test]

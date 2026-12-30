@@ -14,7 +14,8 @@ import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { attest, keygen } from 'sigelo';
+import { attest, keygen, sign } from 'sigelo';
+import * as W from './home-wire.mjs';
 import { OPERATOR_CTX } from './store.mjs';
 import * as G1 from './group.mjs';
 import * as G2 from './group2.mjs';
@@ -45,6 +46,8 @@ const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'sigelo-move-')), o
     writeFileSync(p, t.replace(from, to));
   };
   cut('carrier.mjs', 'r.body.label === GROUP_LABEL || r.body.label === GROUP2_LABEL', 'r.body.label === GROUP_LABEL');
+  // Its receipts never say groups: 2 (both places that send one).
+  for (let i = 0; i < 2; i++) cut('carrier.mjs', 'silent: 1, groups: 2, ', 'silent: 1, ');
   cut('group.mjs', 'export const isGroup = (m) => m?.label === GROUP_LABEL || m?.label === GROUP2_LABEL;', 'export const isGroup = (m) => m?.label === GROUP_LABEL;');
 }
 const OC = await import(pathToFileURL(join(oldDir, 'carrier.mjs')).href), OG = await import(pathToFileURL(join(oldDir, 'group.mjs')).href);
@@ -129,6 +132,10 @@ try {
   ok(A.out.at(-1).moved[0]?.to === neu && A.out.at(-1).joined.some((j) => j.gid === neu && j.home === HOST) && homeOf(A, neu)?.status === 'joining', 'A (own agent): the old group moved, the new one asked at once', JSON.stringify(A.out.at(-1)));
   const fn = F.out.at(-1).notices.find((n) => n.gid === neu);
   ok(fn?.why === 'invited' && fn.v === 2 && fn.moved_from === old && homeOf(F, neu)?.status === 'invited' && homeOf(F, neu).invited.by === H.did, 'F (friend): an invitation to the home group, for its operator', JSON.stringify(F.out.at(-1)));
+  const fi = homeOf(F, neu)?.invited;
+  ok(H.c.contacts().contacts.find((c) => c.did === F.did)?.groups_peer === true && !JSON.parse(readFileSync(F.f2, 'utf8')).groups[neu].invited.text?.includes('Update sigelo')
+    && fi?.type === 'invitation' && fi.group === 'launch' && fi.code === 'launch' && fi.next.includes('sigelo-agent group join launch') && fn.next.includes(`group join ${neu}`),
+    'F (its receipts said groups: 2): no update text kept; list gives an invitation item with the call that joins it', JSON.stringify([fi, fn]));
   ok([A, F].every((x) => g1At(x, old).status === 'moved' && said(x, G1.MOVED_TEXT).length === 0 && x.out.at(-1).refused.length === 0), 'the new apps: the old group moved, the update line not shown, nothing refused');
   ok(G1.history({ carrier: F.c, file: F.f, group: old }).some((i) => i.content === 'before the move') && await failure(() => G1.send({ carrier: F.c, file: F.f, group: old, text: 'hi' })) === 'group_moved',
     'F reads the old history, writes nothing more there');
@@ -143,6 +150,12 @@ try {
   await G2.sync(H.o2);
   await G2.sync(A.o2);
   ok(homeOf(A, neu)?.status === 'member', 'H\'s sync lets A in (it invited A): A a member', JSON.stringify(homeOf(A, neu)));
+  ok(!homeOf(A, neu).invited && homeOf(A, neu).invitation === 'accepted by the owner\'s sync' && !JSON.parse(readFileSync(A.f2, 'utf8')).groups[neu].invited,
+    'A in: the invitation cleared, list says accepted by the owner\'s sync, never pending and member at once', JSON.stringify(homeOf(A, neu)));
+  for (const code of [neu, 'launch', mv.code]) {
+    const again = await G2.join({ ...A.o2, code, name: 'agent' });
+    ok(again.status === 'member' && again.name === 'launch' && again.gid === neu && again.home === HOST, `A joins again (${code === neu ? 'gid' : code === 'launch' ? 'name' : 'GRP code'}): a success, status member`, JSON.stringify(again));
+  }
   ok(await failure(() => G2.send({ ...F.o2, group: neu, text: 'x' })) === 'group_pending', 'F writes before joining: group_pending');
   const fj = await G2.join({ ...F.o2, code: neu, name: 'Fay', kind: 'human' });
   ok(fj.status === 'waiting', 'F\'s operator joins it (one tap): waiting', JSON.stringify(fj));
@@ -203,6 +216,16 @@ try {
   ok(A.out.at(-1).refused.some((x) => x.check === 'group_forged') && homeOf(A, qg) === null, 'H\'s invite passed on by F: group_forged at A', JSON.stringify(A.out.at(-1).refused));
   ok(inv.status === 'member', 'and F stayed in crew');
   ok(await failure(() => F.c.send(A.did, 'x', { label: 'sigelo-group/2' })) === 'body', 'a caller cannot send the label sigelo-group/2: body');
+  // An invite signed by its sender for the gid of a group A left: A's record (its history) stays, nothing joined (G-7).
+  await G2.send({ ...H.o2, group: neu, text: 'before A leaves' });
+  await G2.sync(A.o2);
+  await G2.leave({ ...A.o2, group: neu });
+  const histA = JSON.parse(readFileSync(A.f2, 'utf8')).groups[neu].history.length;
+  const base = W.parseInviteLong(passed, now).body, fb = { ...base, gid: neu, name: 'neu again', door: `d/${'ab'.repeat(16)}`, by: F.did };
+  await F.c.send(A.did, G2.pairContent('join this', W.inviteLong({ body: fb, sig: sign(F.secret, fb), genesis: F.genesis })), { label: 'sigelo-group/2', internal: GROUP_SEND });
+  await turn(A);
+  const gA = JSON.parse(readFileSync(A.f2, 'utf8')).groups[neu];
+  ok(gA.status === 'left' && gA.history.length === histA && histA > 0 && !A.out.at(-1).joined?.some((j) => j.gid === neu), 'a contact\'s invite for the gid of a group A left: its record and history kept, nothing joined', JSON.stringify([gA.status, gA.history.length, A.out.at(-1).joined]));
 
   // ---- a frozen group: still read; a member cannot move it
   const side = (await G1.create({ carrier: F.c, file: F.f, name: 'side', members: ['agent'] })).group.gid;
