@@ -308,18 +308,23 @@ try {
   //     part) applied by it with its file and part (0.1.28's page and chat draw a file bubble for any message with a file);
   //     the tiny file on this build's phones: one part, the 61 bytes, a file of no bytes refused before anything goes.
   {
-    const OLD = '4452fa14', oldDir = join(REPO, 'apps', 'contact', `.compat-${OLD}`);
-    let O = null;
-    try {
-      mkdirSync(oldDir, { recursive: true });
-      for (const f of ['group2.mjs', 'home-wire.mjs']) {
-        const src = execFileSync('git', ['-C', REPO, 'show', `${OLD}:apps/contact/${f}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-        writeFileSync(join(oldDir, f), src.replace(/from '\.\/(?!home-wire\.mjs')/g, "from '../"));
-      }
-      O = await import(pathToFileURL(join(oldDir, 'group2.mjs')).href);
-    } catch { O = null; }
+    // The release itself (its tag; in a history without the tag, its commit): a commit after it is not what members run.
+    let OLD = null, O = null;
+    for (const ref of ['v0.1.28', 'cd7cf107']) {
+      const oldDir = join(REPO, 'apps', 'contact', `.compat-${ref}`);
+      try {
+        mkdirSync(oldDir, { recursive: true });
+        for (const f of ['group2.mjs', 'home-wire.mjs']) {
+          const src = execFileSync('git', ['-C', REPO, 'show', `${ref}:apps/contact/${f}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+          writeFileSync(join(oldDir, f), src.replace(/from '\.\/(?!home-wire\.mjs')/g, "from '../"));
+        }
+        O = await import(pathToFileURL(join(oldDir, 'group2.mjs')).href);
+        OLD = ref; break;
+      } catch { O = null; rmSync(oldDir, { recursive: true, force: true }); }
+    }
+    const oldDir = join(REPO, 'apps', 'contact', `.compat-${OLD}`);
     const TINY = Buffer.from('sigelo test file: sixty-one bytes of plain text, nothing else\n').subarray(0, 61);
-    if (!O) results.push(['a 0.1.28 member reads this build\'s file post', 'SKIP', `no ${OLD} in this checkout's history`]);
+    if (!O) results.push(['a 0.1.28 member reads this build\'s file post', 'SKIP', 'no v0.1.28 in this checkout\'s history']);
     else {
       const EVE = agent('eve'), eveFile = join(dir, 'eve.local.json'), en = { file: O.groups2Path(eveFile) };
       const eve = new nodeLib.Carrier({ identity: () => ({ secret: EVE.secret, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: EVE.store.genesis, rotations: [], bindings: [], attestations: [], issuers: [] } }), ...nodeLib.pathsFor(eveFile), ...relayOpts, keep: true });

@@ -23,8 +23,7 @@ node apps/contact/gen-group2.mjs --check    # the fixture rebuilt from its seeds
    body, parses it strictly (duplicate keys refused, the bytes must be the JCS of what they parse
    to), checks its table, then the signature under the sender's chain. All offline.
 
-A member whose app is not reading is woken by the home relay (relay/push.mjs; carrier.mjs `setHomes`
-registers push at every home relay). A kicked member's account is forgotten at the relay: woken no more.
+An away or frozen member's app is woken by the home relay (relay/home.mjs; `setHomes` registers push there). A kicked member's account is forgotten at the relay: woken no more.
 
 Only an admin renews the key; an admin's kick renews it at once. After a moderator's kick the next
 admin's app to sync renews it; until then the kicked member still reads, so the moderator's app

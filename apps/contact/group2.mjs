@@ -672,7 +672,9 @@ class Session {
     const proof = b64(ed25519.sign(openInput(G.topic, G.epoch, h.account, day), k.seed));
     for (let i = h.notes.length - 1; i >= 0; i--) if (h.notes[i].topic === G.topic) h.notes.splice(i, 1);
     const t0 = Date.now();
-    const a = await h.control({ typ: 'open', topic: G.topic, epoch: G.epoch, since: G.seq, as: admin ? 'admin' : 'member', proof });
+    // seen: a home relay that times what it sends (GET /challenge home_seen): the carrier acknowledges the rows, and a row left
+    // unacknowledged (a page frozen with its session up) wakes this phone (relay/home.mjs "Acknowledged rows").
+    const a = await h.control({ typ: 'open', topic: G.topic, epoch: G.epoch, since: G.seq, as: admin ? 'admin' : 'member', proof, ...(h.seen && { seen: true }) });
     this.opened = G.epoch; this.last = a.last;
     // The members the home holds now (the owner's tier, or the slot's): approve lets nobody in past it (relay/home.mjs open).
     if (Number.isSafeInteger(a.cap)) G.cap = a.cap;
@@ -947,7 +949,18 @@ class Session {
     if (G.status !== 'member') return;
     if (G.handover_due) { await this.h.control({ typ: 'handover', topic: G.topic, ...G.handover_due }); G.handover_due = null; this.save(); }
     if (!this.admin) return;
-    for (const id of this.ctx.auto.splice(0)) if (G.requests[id]) { try { await this.approve(id); } catch (e) { if (!(e instanceof MsgError)) throw e; count(G, e.check); } }
+    // Requests through an auto link (or of a contact this admin invited): those read in this sync, those that came in while
+    // the first were let in (their rows arrive during the approvals), and any an earlier sync could not let in (a dropped
+    // connection, the cap): before, one read while another was being approved waited for good, though its link said auto.
+    const now = this.ctx.now, autoOf = (r) => !r.blocked && ((G.links[r.link]?.approve === 'auto' && G.links[r.link].exp > now) || (G.expect?.[r.original]?.link === r.link && G.expect[r.original].until > now));
+    // A refusal is counted once, when its row was read; one tried again at a later sync (the cap: until a member leaves) is not.
+    const tried = new Set();
+    for (;;) {
+      const fresh = new Set(this.ctx.auto.splice(0));
+      const ids = [...new Set([...fresh, ...Object.keys(G.requests).filter((id) => autoOf(G.requests[id]))])].filter((id) => G.requests[id] && !tried.has(id));
+      if (!ids.length) break;
+      for (const id of ids) { tried.add(id); if (!G.requests[id]) continue; try { await this.approve(id); } catch (e) { if (!(e instanceof MsgError)) throw e; if (fresh.has(id)) count(G, e.check); } }
+    }
     // A renewal or a vault refused here (the relay's numbers, a part too large) is counted and tried again at the next
     // sync: never the end of this sync for every other group.
     try {
@@ -1309,9 +1322,18 @@ export async function join({ carrier, file, code, with: given, home, name, kind 
   return { group: summary(G, me), status: 'waiting', approve: b.approve, owner: b.owner, words: didWords(b.owner), ...(card && { supergroup: `${card.name}@${card.relay}` }) };
 }
 /** Every live group (or one) at its home: the answer, the log, the duties. → { items (new messages, taken now), groups }. */
-export async function sync({ carrier, file, group, take = true }) {
+// selfName: the name this member goes by now (an app's profile): a group whose roster still holds another for it gets a
+// profile body with it (once; a name the wire refuses is left as it was), so a later rename, or a name the app had no word
+// for when it joined ("member"), reaches the others.
+export async function sync({ carrier, file, group, take = true, selfName }) {
   const o = { carrier, file };
-  const res = await run(o, (s) => (group ? [pick(s, group).gid] : Object.values(s.groups).filter((G) => ['member', 'joining'].includes(G.status)).map((G) => G.gid)), async (S) => summary(S.G, S.ctx.me, S.s));
+  const res = await run(o, (s) => (group ? [pick(s, group).gid] : Object.values(s.groups).filter((G) => ['member', 'joining'].includes(G.status)).map((G) => G.gid)), async (S) => {
+    const G = S.G, mine = G.status === 'member' ? G.roster[S.ctx.me?.original] : null;
+    if (mine && typeof selfName === 'string' && selfName !== '' && mine.name !== selfName) {
+      try { await S.post('profile', { name: selfName }); } catch (e) { if (!(e instanceof MsgError) || e.check === 'connect') throw e; count(G, e.check); }
+    }
+    return summary(G, S.ctx.me, S.s);
+  });
   const { s, save } = open(o);
   const items = take ? s.unread.splice(0) : [...s.unread];
   if (take) save();

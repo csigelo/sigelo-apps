@@ -7,7 +7,7 @@
 //                 spends it, policy.powSpent; 0 without it), pow: {v: 1, alg: "argon2id", m, t,
 //                 p}, the function it is proved with (policy.powParams; absent without it),
 //                 push: "sigelo-push/0" and push_wake: 1 (push.mjs: kinds, POST /push/ack), turn: "sigelo-turn/0" (turn.mjs), home: "sigelo-home/0"
-//                 (home.mjs: groups may live here), each only where taken }
+//                 (home.mjs: groups may live here) and, with push, home_seen: 1 (home.mjs "Acknowledged rows"), each only where taken }
 //                 &enrol=<code hash>: a live enrolment code under it states the base (park.mjs
 //                 enrolGrace; charged as a lookup). A proof of the dropped SHA-256 kind: client_old.
 //   MQTT CONNECT  username = current DID, client id = "s" + 24 hex of SHA-256(original DID),
@@ -651,7 +651,7 @@ export function auth({ db, host, clock, diskFull, loginRate, verifyBudget = VERI
     if (!Number.isInteger(bits) || bits < 0 || bits > 64) throw new Error('policy.powBits: not a whole number of bits, 0 to 64');
     // pow: the function the proof is computed with and its cost (pow.mjs), so a client refuses one it
     // does not know rather than search in vain.
-    return { challenge: loginBody(d, host, newNonce(d, exp, bits, network)), pow_bits: bits, ...(!closed && policy.powParams && { pow: policy.powParams }), ...(push && { push: PUSH_V, push_wake: 1 }), ...(turn && { turn: TURN_V }), ...(home && { home: HOME_V }) };
+    return { challenge: loginBody(d, host, newNonce(d, exp, bits, network)), pow_bits: bits, ...(!closed && policy.powParams && { pow: policy.powParams }), ...(push && { push: PUSH_V, push_wake: 1 }), ...(turn && { turn: TURN_V }), ...(home && { home: HOME_V, ...(push && { home_seen: 1 }) }) };
   }
   // prefix: the login rate is already charged to it (before the body was read).
   async function check(body, prefix) {

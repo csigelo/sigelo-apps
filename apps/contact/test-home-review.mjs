@@ -74,14 +74,15 @@ try {
     'a full group (2 here): an auto link\'s request waits, approve refuses home_cap (the relay\'s cap from the open)', JSON.stringify(s1));
   const rq = await G2.requests({ ...A.o, group: 'full' });
   ok(await failure(() => G2.approve({ ...A.o, group: 'full', id: rq[0].id })) === 'home_cap', 'approving it by hand: home_cap too');
-  // A kick still renews (members 1); then C is let in.
+  // A kick still renews (members 1); then C's request, through the auto link, is let in at A's next sync by itself (it waited
+  // for room, as the refusal said), its home_cap counted once.
   await new Promise((r) => setTimeout(r, 10500));
   await G2.kick({ ...A.o, group: 'full', member: 'bob' });
   const s2 = (await G2.sync(A.o)).groups[0];
-  ok(s2.epoch === 2 && s2.members.length === 1, 'A kicks bob: the renewal goes (epoch 2)', JSON.stringify(s2));
-  const ap = await G2.approve({ ...A.o, group: 'full', id: rq[0].id });
   await G2.sync(C.o);
-  ok(ap.added === true && G2.list(C.o)[0].status === 'member', 'then carl\'s request is approved: a member', JSON.stringify(ap));
+  ok(s2.epoch === 2 && s2.members.map((m) => m.name).sort().join() === 'alice,carl' && s2.requests === 0 && s2.dropped.home_cap === s1.dropped.home_cap,
+    'A kicks bob: the renewal goes (epoch 2), and carl\'s waiting request through the auto link is let in by A\'s sync', JSON.stringify(s2));
+  ok(G2.list(C.o)[0].status === 'member', 'carl a member', JSON.stringify(G2.list(C.o)[0]));
 
   // C leaves; the relay stores C's old door request again as a new row: A's auto link does not let C in again.
   const door = db.prepare('SELECT payload FROM home_rows WHERE topic = ? AND lane = 1 ORDER BY seq DESC LIMIT 1').get(g.topic).payload;

@@ -2,7 +2,7 @@
  "lang": "es",
  "name": "Español",
  "dir": "ltr",
- "source": "4e5af41a59d10d5563a3736afa366ce5e24025ceeeb6e3e9d764725c62955894",
+ "source": "4913ae5712d48b9939018da3f5f6c6b1094921a217993410d4185374d2126890",
  "reviewed": false,
  "note": "A machine draft, not reviewed: in no Settings list until a person who reads it has checked every string (README.md, review/es.json).",
  "strings": {
@@ -4530,6 +4530,13 @@
   "That message is gone: deleted, or older than this group keeps": "Ese mensaje ya no está: se eliminó o es más antiguo de lo que guarda este grupo",
   "Loading older messages…": "Cargando mensajes anteriores…",
   "Older messages could not be loaded": "No se pudieron cargar los mensajes anteriores",
-  "An earlier message": "Un mensaje anterior"
+  "An earlier message": "Un mensaje anterior",
+  "They are not in this group any more.": "Ya no están en este grupo.",
+  "That member cannot be added or reached in this group.": "Ese miembro no se puede añadir ni contactar en este grupo.",
+  "A name is 1 to 40 characters on one line.": "Un nombre tiene de 1 a 40 caracteres en una línea.",
+  "A poll needs 2 to 10 different answers of at most 100 characters each.": "Una encuesta necesita de 2 a 10 respuestas distintas de 100 caracteres como máximo cada una.",
+  "A poll's question is one line of at most 300 characters.": "La pregunta de una encuesta es una línea de 300 caracteres como máximo.",
+  "A group's description is at most 500 characters.": "La descripción de un grupo tiene 500 caracteres como máximo.",
+  "That text is too long for a group, or has characters it cannot take.": "Ese texto es demasiado largo para un grupo o tiene caracteres que no admite."
  }
 }

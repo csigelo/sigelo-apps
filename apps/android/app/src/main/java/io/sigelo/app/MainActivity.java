@@ -820,7 +820,8 @@ public final class MainActivity extends Activity {
             Uri u = r.getUrl();
             if (ours(u)) return false;
             String scheme = u.getScheme();
-            // A link elsewhere: to the browser, when the user tapped it; never in this WebView.
+            // A link elsewhere: to the browser, when the user tapped it; never in this WebView. The page asks first (ui.js
+            // linkAsk, "Open this link?"): only that sheet's Open link (and About's own two addresses) navigates here.
             if (r.isForMainFrame() && r.hasGesture() && ("https".equals(scheme) || "http".equals(scheme))) {
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE));

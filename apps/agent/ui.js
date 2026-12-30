@@ -606,6 +606,15 @@
     group_key_wait: KEY_WAIT,
     group_file_size: said(t.k('That file is too large for a group.')),
     group_file_none: t.k('Too big for the group, and no other member is paired with you to get it directly.'),
+    // A home group's refusals (group2.mjs, home-wire.mjs) in words, not the wire's ("not a sigelo-group/2 settings: …").
+    group_role: t.k('Your role in this group cannot do that.'),
+    group_member: (e) => (/is not a member of/.test(String(e?.message)) ? t('They are not in this group any more.') : said(t.k('That member cannot be added or reached in this group.'))(e)),
+    group_text: (e) => {
+      const m = String(e?.message);
+      return /\bsettings\.name\b|\bname must\b/.test(m) ? t('A name is 1 to 40 characters on one line.') : /\boptions\b/.test(m) ? t('A poll needs 2 to 10 different answers of at most 100 characters each.')
+        : /\bquestion\b/.test(m) ? t('A poll\'s question is one line of at most 300 characters.') : /\babout\b/.test(m) ? t('A group\'s description is at most 500 characters.')
+          : t('That text is too long for a group, or has characters it cannot take.');
+    },
     // files, photos, voice, calls
     file_too_large: said(t.k('That file is too large.')),
     too_large: said(t.k('That file is too large.')),
@@ -1629,9 +1638,18 @@
     return S.groups;
   }
   // The groups again only when the state says something changed (chats.rev), or when asked.
+  // A read already under way for this rev is waited for, not taken as done (the poll's and a screen's at once: the screen
+  // drew the list from before).
+  let groupsLoading = null;
   async function groupsNow(force = false) {
     const rev = S.snap?.chats?.rev ?? null;
-    if (force || !S.groups || S.groupsRev !== rev) { S.groupsRev = rev; await loadGroups(); }
+    if (!force && groupsLoading?.rev === rev) { await groupsLoading.p; return S.groups; }
+    if (force || !S.groups || S.groupsRev !== rev) {
+      const l = { rev, p: loadGroups() };
+      groupsLoading = l;
+      try { await l.p; } finally { if (groupsLoading === l) groupsLoading = null; }
+      S.groupsRev = rev;
+    }
     return S.groups;
   }
   const groupBy = (gid) => S.groups?.groups.find((g) => g.gid === gid) ?? null;
@@ -3020,7 +3038,8 @@
       if (mk) { out.push(mk(u, u)); continue; }
       // A group's link (https://sigelo.ai/join#GRP-… or #name@relay, or sigelo.io's) opens the join screen here, not the browser.
       const grp = GRP_LINK.test(u);
-      out.push(h('a', { class: 'link', href: u, target: '_blank', rel: 'noopener noreferrer', onclick: (ev) => { ev.stopPropagation?.(); if (grp) { ev.preventDefault?.(); void go('group-join', { code: u }); } } }, u));
+      // Any other asks first (linkAsk), whoever sent it: a blocked or unknown sender's the same.
+      out.push(grp ? h('a', { class: 'link', href: u, rel: 'noopener noreferrer', onclick: (ev) => { ev.stopPropagation?.(); ev.preventDefault?.(); void go('group-join', { code: u }); } }, u) : extLink(u, { class: 'link' }, u));
     }
     if (at < s.length) out.push(s.slice(at));
     return out;
@@ -4406,10 +4425,12 @@
       const state = m.dir === 'out' ? (r ? photoState(r, 'out') : 'sent') : !r && !o.did && !contactBy(m.from) ? t('from {name}: pair with them to hear it', { name: m.name }) : voiceState(r, 'in');
       return h('div', { class: 'row bvoice', 'data-bvoice': m.voice.sha256 }, h('span', { class: 'mid' }, voiceBody(m.voice, r, m.dir, state, { chat: o.did ?? o.gid, key: o.did ? String(m.n) : m.mid, ord: o.did ? m.n : Number(m.at) || 0, who: by(m) || null, at: m.at }), h('small', null, [by(m), when(m.at)].filter(Boolean).join(' · '))));
     }
-    const linkRow = (m) => h('a', { class: 'row compact blink', href: m.url, target: '_blank', rel: 'noopener noreferrer', 'data-blink': m.url,
-      // A group's link opens the join screen here, as in the chat; any other the browser outside the app.
-      onclick: (ev) => { if (JOIN_RE.test(m.url)) { ev.preventDefault?.(); void go('group-join', { code: m.url }); } } },
-    h('span', { class: 'av ft', 'aria-hidden': 'true' }, icon('link')), h('span', { class: 'mid' }, h('b', null, m.host), h('small', null, h('span', { class: 'line' }, m.url))), h('span', { class: 'end' }, when(m.at)));
+    // A group's link opens the join screen here, as in the chat; any other asks first (linkAsk), then the browser.
+    const linkRow = (m) => {
+      const kids = [h('span', { class: 'av ft', 'aria-hidden': 'true' }, icon('link')), h('span', { class: 'mid' }, h('b', null, m.host), h('small', null, h('span', { class: 'line' }, m.url))), h('span', { class: 'end' }, when(m.at))];
+      return JOIN_RE.test(m.url) ? h('a', { class: 'row compact blink', href: m.url, rel: 'noopener noreferrer', 'data-blink': m.url, onclick: (ev) => { ev.preventDefault?.(); void go('group-join', { code: m.url }); } }, kids)
+        : extLink(m.url, { class: 'row compact blink', 'data-blink': m.url }, kids);
+    };
     const pinRow = (m) => row({ compact: true, start: icon('pin'), title: by(m) || t('A member'), sub: m.text, end: when(m.at), attrs: { 'data-bpin': m.mid }, onclick: () => openHit({ kind: 'group', chat: o.gid, n: m.mid }) });
     function drawPanel() {
       const k = st.tab;
@@ -4659,7 +4680,9 @@
       if (ev?.state === 'failed') { put(box, inlineError({ message: t('The sign-in did not work: {v}.', { v: ev.reason ?? t('no reason given') }) }), btn(t('Try again'), start, { kind: 'pri' }), btn(t('Close'), () => closeSheet())); return; }
       if (ev?.state === 'cancelled') { put(box, h('p', null, t('Sign-in cancelled.')), btn(t('Close'), () => closeSheet())); return; }
       if (st.url === null) { put(box, asking(st.asked, start), end); return; }
-      put(box, step(1, true, t('Open the sign-in page'), h('p', { class: 'mono small cut', 'data-url': '' }, st.url),
+      // This sheet is the ask for the sign-in page (its address whole, host first, Open again or Copy link): no second sheet,
+      // which would close this one and its code step.
+      put(box, step(1, true, t('Open the sign-in page'), linkAddr(st.url, { 'data-url': '' }),
         h('div', { class: 'btns row-btns' }, h('a', { class: 'btn auto', href: st.url, target: '_blank', rel: 'noopener noreferrer' }, icon('ext'), t('Open again')), tbtn(t('Copy link'), () => copy(st.url)))),
       step2(ev), end);
     }
@@ -10029,6 +10052,7 @@
         typeof LOCAL?.reload === 'function' ? h('div', { class: 'list' }, row({ compact: true, title: t('Reload the app'), sub: t('If a screen looks stuck'), onclick: () => { Promise.resolve().then(() => LOCAL.reload()).catch(() => toast(t('Could not reload.'))); } })) : null,
         sec(t('Licence and links')),
         h('div', { class: 'list' }, kv(t('Licence'), t('AGPL-3.0: free to use, change and share; changes you share stay open')),
+          // The app's own two links (sigelo.io, its source): fixed addresses written here, not content, so they open directly.
           h('a', { class: 'row compact', href: 'https://sigelo.io/', target: '_blank', rel: 'noopener noreferrer' }, h('span', { class: 'mid' }, h('b', null, t('sigelo.io')), h('small', null, t('How it works')))),
           h('a', { class: 'row compact', href: 'https://github.com/csigelo/sigelo-apps', target: '_blank', rel: 'noopener noreferrer' }, h('span', { class: 'mid' }, h('b', null, t('Source code')), h('small', null, t('github.com/csigelo/sigelo-apps'))))));
     };
@@ -11578,7 +11602,22 @@
   }
   /** A document's link: its label shown, the address asked about before it opens in the system's browser. */
   function docLink(u, label) {
-    return h('a', { class: 'link', href: u, rel: 'noopener noreferrer', onclick: (ev) => { ev.preventDefault?.(); ev.stopPropagation?.(); linkAsk(u); } }, label);
+    return extLink(u, { class: 'link' }, label);
+  }
+  /**
+   * A link that came with content (a message, a quote, a link row, a profile, a document): a tap asks first (linkAsk, the
+   * one link sheet); it never opens outside the app at once, whoever sent it. No target: nothing navigates but the sheet's
+   * Open link. A middle click is kept too (no second window behind the ask).
+   */
+  function extLink(u, attrs, ...kids) {
+    return h('a', { rel: 'noopener noreferrer', ...attrs, href: u, onclick: (ev) => { ev.preventDefault?.(); ev.stopPropagation?.(); linkAsk(u); }, onauxclick: (ev) => { ev.preventDefault?.(); ev.stopPropagation?.(); } }, ...kids);
+  }
+  /** The address as the link sheets show it: the host first, bold (a look-alike name shows as its xn-- form), then the whole
+   *  address, wrapped, never cut, left to right. */
+  function linkAddr(u, attrs) {
+    let host = '';
+    try { host = new URL(u).hostname; } catch {}
+    return [host ? h('p', { class: 'mono', dir: 'ltr' }, h('b', { 'data-link-host': '' }, host)) : null, h('p', { class: 'mono', dir: 'ltr', ...attrs }, u)];
   }
   /** [label](url): a link when url is http(s), else the label alone (a page's own anchor, a relative path). */
   function docHref(label, u, mk) {
@@ -11586,10 +11625,12 @@
     try { ok = ['https:', 'http:'].includes(new URL(u).protocol); } catch {}
     return ok ? mk(u, label) : label;
   }
-  /** Open this link?: the whole address, Open link (a real link: a tap is what sends it to the browser) or Cancel. */
+  /** Open this link?: the host, the whole address, Open link (a real link: a tap is what sends it to the browser), Copy link
+   *  or Cancel. The one way out of the app for a link from content (extLink); the sign-in sheet (loginSheet) and About's
+   *  own two links are the only other anchors to a new window. */
   function linkAsk(u) {
     sheet({ title: t('Open this link?'), lead: t('It opens in your browser, outside Sigelo.'), body: [h('div', { class: 'pad stack' },
-      h('p', { class: 'mono', 'data-link-ask': '' }, u),
+      linkAddr(u, { 'data-link-ask': '' }),
       h('a', { class: 'btn pri', href: u, target: '_blank', rel: 'noopener noreferrer', onclick: () => { void closeSheet(); } }, icon('ext'), t('Open link')),
       btn(t('Copy link'), () => { const p = toClipboard(u); return closeSheet().then(async () => { if (await p) toast(t('Copied')); else await selectText(u); }); }), btn(t('Cancel'), () => closeSheet()))] });
   }
@@ -15551,7 +15592,7 @@
           h('div', { class: 'pad ident' }, pfAvatar(p.avatar, p.name || name, 'lg'), h('h2', { class: 'pf-name' }, p.name || name), h('p', { class: 'wline' }, wordsLine(pr.words)),
             h('div', { class: 'pf-badges' }, badge, pr.mine ? null : trustBtn(did, p.name || name), c ? h('span', { class: 'tag' }, t('Contact')) : null, pr.kept ? h('span', { class: 'tag' }, t('Kept')) : null))),
         p.about ? h('div', { class: 'pad mk-text' }, msgText(p.about)) : null,
-        p.links.length ? list(p.links.map((l) => h('a', { class: 'row compact', href: l.url, target: '_blank', rel: 'noopener noreferrer nofollow', 'data-pf-url': l.url }, h('span', { class: 'mid' }, h('b', null, l.label), h('small', null, hostOf(l.url))), icon('ext')))) : null,
+        p.links.length ? list(p.links.map((l) => extLink(l.url, { class: 'row compact', rel: 'noopener noreferrer nofollow', 'data-pf-url': l.url }, h('span', { class: 'mid' }, h('b', null, l.label), h('small', null, hostOf(l.url))), icon('ext')))) : null,
         h('div', { class: 'btabs pf-tabs', role: 'tablist', 'aria-label': t('Profile parts') }, [['story', t('Story')], ['haves', t('Haves')], ['wants', t('Wants')]].map(([k, l]) =>
           h('button', { type: 'button', role: 'tab', 'aria-selected': String(V.tab === k), 'data-pf-tab': k, onclick: () => pick(k) }, l, k === 'story' && p.story.count ? [' ', h('span', { class: 'bn' }, String(p.story.count))] : null))),
         h('div', { role: 'tabpanel', 'aria-label': t('Profile parts') }, tabPanel(name, name)));
@@ -15609,6 +15650,9 @@
     await refresh(true);
     // A start by a notification's tap: its chat, now that the state is here.
     if (S.snap && N.openAfter) { const tx = N.openAfter; N.openAfter = null; await openTag(tx); }
+    // The group list again when the state says it changed (chats.rev): a home group's rows synced while another screen
+    // shows (a chat, the app in the background on it) are notified now and counted on their row, not once Chats is shown.
+    if (!S.fatal && S.snap) { try { await groupsNow(); } catch {} }
     // Notifications are asked at need, never at a start (0.1.17): the card a first message brings (notifyCard), or the switch.
     if (!S.fatal) { try { await notifyNew(); } catch {} }
     if (!S.fatal) tabTitle();

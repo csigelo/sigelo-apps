@@ -111,7 +111,7 @@ async function makeGroup(c, { members = 8, channel = false } = {}) {
   const a = await ctl(c, { typ: 'create', topic, write: W.b64, admin: AW.b64, members, channel });
   return { gid, topic, W, AW, epoch: 1, a };
 }
-const open = (c, g, { since = 0, as = 'member', epoch = g.epoch, key } = {}) => ctl(c, { typ: 'open', topic: g.topic, epoch, since, as, proof: proofOf(g.topic, epoch, c.account, key ?? (as === 'admin' ? g.AW : g.W), now) });
+const open = (c, g, { since = 0, as = 'member', epoch = g.epoch, key, seen } = {}) => ctl(c, { typ: 'open', topic: g.topic, epoch, since, as, proof: proofOf(g.topic, epoch, c.account, key ?? (as === 'admin' ? g.AW : g.W), now), ...(seen !== undefined && { seen }) });
 
 // ================================================================ the entry head, by itself
 {
@@ -658,7 +658,7 @@ ok(over.a?.code === 'home_cap', 'and 1,001 is home_cap');
   const posts = [];
   let pms = 1e9;
   const R3 = await startRelay({ ...base, db: join(dir, 'r3.db'), log: () => {}, policy: (ctx) => relayPolicy(ctx, policyConfig()), homeLimits: { entryRate: { free: BIG, paid: BIG } },
-    push: { now: () => pms, send: async (url) => { posts.push(new URL(url).pathname.slice(1)); return 201; } } });
+    push: { now: () => pms, unackedMs: 400, send: async (url) => { posts.push(new URL(url).pathname.slice(1)); return 201; } } });
   const ua = createECDH('prime256v1');
   ua.generateKeys();
   const register = (c, name) => send(c, '$sigelo/push', Buffer.from(JSON.stringify({ v: 'sigelo-push/0', endpoint: `https://push.example/${name}`, p256dh: ua.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') })));
@@ -709,8 +709,43 @@ ok(over.a?.code === 'home_cap', 'and 1,001 is home_cap');
   await cycle(['M', 'A']);
   posts.length = 0;
   ok(await send(c.O, g.topic, entry(g.topic, 2, W2)) === null && await until(() => posts.length === 2) && (await sleep(200), woken() === 'A,M'), `a row under epoch 2: M and A woken, the kicked K not (${woken()})`);
+  // Acknowledged rows (home.mjs): a phone's page frozen in the background keeps its session, the relay took it for here and
+  // woke nobody. F opens with seen and never answers (frozen); S opens with seen and answers each row; X (an open without it,
+  // an app before this) keeps the old rule. GET /challenge says home_seen where push is on.
+  {
+    const ch3 = await (await fetch(`${http(R3)}/challenge?did=${encodeURIComponent(ids.O.did)}`)).json(), ch1 = await (await fetch(`${http(relay)}/challenge?did=${encodeURIComponent(ids.O.did)}`)).json();
+    const g2s = { ...g, W: W2, AW: AW2, epoch: 2 };
+    const F = await login(identity('wake frozen'), R3), S = await login(identity('wake seen'), R3);
+    const acks = [];
+    S.on('message', (t, p) => { if (t === g.topic) { const seq = Number(p.readBigUInt64BE(1)); acks.push(ctl(S, { typ: 'seen', topic: t, seq })); } });
+    const bad = await open(F, g2s, { seen: false });
+    const fo = [await register(F, 'F'), await open(F, g2s, { seen: true }), await register(S, 'S'), await open(S, g2s, { seen: true })];
+    await sleep(50);
+    posts.length = 0; pms += 10000;
+    ok(await send(c.O, g.topic, entry(g.topic, 2, W2)) === null && await until(() => posts.includes('F')), `seen: a row F's session never acknowledged wakes F (${woken()})`);
+    await sleep(600);
+    const after = woken(), answered = await Promise.all(acks);
+    await send(c.O, g.topic, entry(g.topic, 2, W2));
+    await sleep(700);
+    ok(after === 'F' && woken() === 'F' && acks.length >= 2 && answered.every((x) => x === null) && rowsOf(F, g.topic).length >= 1,
+      `seen: S, acknowledging, and X, whose open did not ask, are not woken; a second row does not wake F again (one wake until it logs in); a seen is never answered (${woken()}, ${acks.length})`);
+    ok(ch3.home_seen === 1 && ch1.home_seen === undefined && bad?.code === 'home_request' && fo.every((x) => x === null || x?.typ === 'opened'),
+      `seen: GET /challenge says home_seen: 1 where push is on (not where it is off); an open's seen is true or absent (${JSON.stringify([ch3.home_seen, ch1.home_seen, bad?.code])})`);
+    // F thaws, answers; the next row is timed again from its next login (push.mjs's one wake), and an answer in time wakes nothing.
+    await end(F);
+    const F2 = await login(identity('wake frozen'), R3);
+    F2.on('message', (t, p) => { if (t === g.topic) void ctl(F2, { typ: 'seen', topic: t, seq: Number(p.readBigUInt64BE(1)) }); });
+    await open(F2, g2s, { seen: true, since: 1e6 });
+    await sleep(50);
+    posts.length = 0; pms += 10000;
+    await send(c.O, g.topic, entry(g.topic, 2, W2));
+    await sleep(700);
+    ok(!posts.includes('F') && !posts.includes('S'), `seen: logged in again and answering, F is not woken (${woken()})`);
+    for (const x of [F2, S]) await end(x);
+    await sleep(50);
+  }
   R3.sweep(now);
-  ok(R3.db.raw.prepare('SELECT count(*) AS n FROM push').get().n === 4 && R3.db.raw.prepare('SELECT wake FROM homes').all().every((r) => r.wake !== null && !Buffer.from(r.wake).toString('latin1').includes(c.M.account)), 'four registrations here; the wake list stays sealed at rest');
+  ok(R3.db.raw.prepare('SELECT count(*) AS n FROM push').get().n === 6 && R3.db.raw.prepare('SELECT wake FROM homes').all().every((r) => r.wake !== null && !Buffer.from(r.wake).toString('latin1').includes(c.M.account)), 'six registrations here; the wake list stays sealed at rest');
   for (const k of ['O', 'X']) await end(c[k]);
   await R3.close();
 }

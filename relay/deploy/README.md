@@ -32,7 +32,7 @@ mailboxes and get store-and-forward while offline. One SQLite file.
 | `RELAY_FREE_QUEUE_MB` | half the room below 70 % on the database's disk at start | the free tier's ceiling: every queued message and every identity row (accounts with their chains, claims, chain DIDs) counted; past it free readers take nothing more, free identities no new mailbox, and no new free identity, nor a longer chain of one, is stored (one recovery edge still is, so an owner takes a stolen key back). Set it on a disk whose other files keep growing |
 | `RELAY_PUSH` | on | `off`: no UnifiedPush wakes, and GET /challenge does not offer them (`push.mjs`) |
 | `RELAY_PUSH_KEY` | `push.key` beside `RELAY_DB` | the wakes' key file: the seal of the registrations at rest and the VAPID key; made at the first start, 0600; lost or replaced, the registrations kept no longer open and each phone registers again at its next login. `backup.sh` archives it as `push.key`, 0600; to restore, with the relay stopped and before `--restore`: `install -m 0600 -o sigelo-relay -g sigelo-relay push.key /var/lib/sigelo-relay/push.key` (over the one the first start made) |
-| `RELAY_PUSH_UNACKED_MS` | 20000 | a delivery to a connected session that no PUBACK follows in this many ms wakes its phone as if it were away (a ping does not count); `0`: off |
+| `RELAY_PUSH_UNACKED_MS` | 20000 | a delivery to a connected session that no PUBACK follows in this many ms wakes its phone as if it were away (a ping does not count); the same for a home group's live row to a session that asked to be timed and sent no `seen`; `0`: off |
 | `RELAY_TURN_SECRET_FILE` | the systemd credential `turn-secret`, if any | coturn's `static-auth-secret`, one line: logged-in identities get TURN credentials (`turn.mjs`) and GET /challenge says `turn`; none = no TURN ("STUN and TURN" below) |
 | `RELAY_TURN_TLS_HOST` | unset | the name nginx routes to coturn's TLS listener, e.g. `turn.sigelo.ai`: the TURN credential's `urls` end with `turns:<it>:443?transport=tcp` ("TURN over TLS on 443" below); unset: UDP and TCP on 3478 only |
 | `RELAY_HOME` | on | `off`: no home-relay groups (`home.mjs`), and GET /challenge does not say `home` |
@@ -509,14 +509,14 @@ the operator's: nginx answers 404 for `https://relay.sigelo.ai/stats`.
    `code_expired`, so an answer held came in time and its inviter completes the pairing up to a day later.
 
 8. **Home-relay groups** (`home.mjs`, `sigelo-home/0`; the wire: sigelo's `apps/contact/GROUPS.md`).
-   GET /challenge says `home: "sigelo-home/0"`. A member whose own relay is elsewhere logs in here as
+   GET /challenge says `home: "sigelo-home/0"` (and `home_seen: 1` with push on). A member whose own relay is elsewhere logs in here as
    a client (proof of work once) and pays nothing; relays never talk to each other.
    - Control requests: JSON published (QoS 1) to `$sigelo/home`, at most 16 KiB, every one
      `{v: "sigelo-home/0", typ, topic: "g/<32 hex>", …}` with exactly its keys: `create {write, admin,
      members, channel}` (the session's account becomes the owner, who pays); `epoch {epoch, write,
-     admin, parts, members, channel, sig?}`; `open {epoch, since, as, proof}`; `close {forget}`;
+     admin, parts, members, channel, sig?}`; `open {epoch, since, as, proof, seen?}`; `close {forget}`;
      `forget {account, sig}`; `door {door, exp, cap, sig}`; `undoor {door, sig}`; `handover {op,
-     chain}`; `name {card, chain, listed}`; `moved {seq}`, `end {seq}`; `drop {}`. `write` and `admin`
+     chain}`; `name {card, chain, listed}`; `moved {seq}`, `end {seq}`; `drop {}`; `seen {seq}` (never answered). `write` and `admin`
      are the epoch's Ed25519 public keys (32 bytes, base64url). `sig` (64 bytes, base64url) is by the
      epoch's admin key over `"sigelo-home/0 control\n"` ‖ JCS(the request without `sig`); an `epoch`
      from the owner's own session needs none. `proof` is by the epoch's write key (`as: "member"`) or
@@ -524,7 +524,8 @@ the operator's: nginx answers 404 for `https://relay.sigelo.ai/stats`.
      account (64 hex) ‖ the UTC day number (4 bytes; yesterday's and tomorrow's pass). The answer
      comes on `$sigelo/notice` before the PUBACK: `{code: "home", typ, topic, id, …}` (`created`,
      `opened {epoch, first, last, current}`, `pending`, `door {exp}`, …), or a refusal `{code, detail,
-     id}`. Control requests draw on the subscribe brake too.
+     id}`. Control requests draw on the subscribe brake too. An open with `seen: true` is timed: its session answers
+     the rows it gets with `seen {seq}` (the newest), and a live row left unanswered `RELAY_PUSH_UNACKED_MS` wakes it.
    - An entry: one PUBLISH (QoS 1) to `g/<32 hex>`. The relay reads bytes 0-71 only: version 2, kind 3,
      flags (admin credential, keep, letters part), keep slot (1-8 state, 9 avatar), epoch, and the
      credential: Ed25519 by the epoch's write key, or its admin key with the admin flag, over
@@ -710,8 +711,8 @@ still fits; the unit caps the relay at 3 GB.
 - A home group's members are the accounts that opened its current epoch in 30 days (its wake list);
   who has its write key is not known to the relay. A kicked member reads until the renewal's letters;
   the relay forgets its account only when an admin sends `forget`. A row wakes (push.mjs) each account
-  on the list with no session that opened the group here (a door row: admins only), one wake until it
-  logs in again, so each member's app registers push at every home relay it uses. The wake lists and days of use are written each minute: a crash
+  on the list with no session that opened the group here (a door row: admins only), and each whose open
+  asked to be timed (`seen`) and left a live row unanswered 20 s, one wake until it logs in again, so each member's app registers push at every home relay it uses. The wake lists and days of use are written each minute: a crash
   loses at most a minute of them.
 - MQTT over WebSocket comes through nginx from 127.0.0.1: the relay counts its `X-Real-IP`, so a
   relay reached by WebSocket without nginx in front (or with a proxy of its own on the host that

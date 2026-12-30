@@ -6,6 +6,14 @@ history, which is not public. This public history starts at the import of 2026-1
 Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go module, csigelo/sigelo) or `apps` (csigelo/sigelo-apps), each on its own version; a bare `vX.Y.Z` (up to 0.1.24) released both.
 
 ## apps v0.1.29 — 2026-12-29
+- **App:** tapping a link in a chat, a profile or the Links tab asks first: the address in full with its site in bold, then Open, Copy or Cancel; before, the browser opened at once.
+- **Groups:** Group info, Contact requests (Any member, Admins only, Nobody) is saved; before, the app refused it.
+- **Groups:** a refused rename, poll or message in a group says the rule in words (a name is 1 to 40 characters on one line), never "not a sigelo-group/2 settings".
+- **Groups:** when several people join by an auto link at once, everyone gets in, and one that waited because the group was full gets in once there is room; before, they waited as requests for good.
+- **Groups:** in your home groups, members who are not your contacts see your profile's name, also after you change it; before, they saw "owner" or "member", and an @mention of you by name missed you.
+- **Groups:** on Android a new message in a home group shows a notification with the group's name while the app is closed or in the background; before, nothing showed until the group was opened.
+- **Groups:** a home group's unread count on its row comes back as soon as the app is opened again, without opening the group; a message that came while a chat was open is notified at once.
+- **Relay:** a phone whose app sits frozen in the background with its connection still up is woken for a home group message it did not confirm within 20 s; apps before this one are treated as before.
 - **Groups:** tapping a reply's quote in a home group goes to the message it answers and marks it, loading older messages first when needed; one no longer kept says so.
 - **Carrier:** a session cut by the liveness ping while its first round after the login ran is dialled again at once, not after the 30 to 60 s backoff (the one-login hold now covers the dial alone).
 - **GIFs:** a GIF search while the app is still connecting no longer fails with "the relay closed the connection"; it waits for that login, and a refused login says why.
@@ -37,7 +45,7 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 - **Groups:** the message box stays at the bottom of a group's chat when you scroll up, as in a contact's chat; before, it scrolled away with the messages.
 - **Hosted agents:** in your own group your message is your request: your agent answers in the group without a command, and you get cards only as in its chat.
 - **Hosted agents:** in your own group a member's message is answered by itself only when the agent used no tool; every tool or command it asks for is a card, and then so is its reply.
-- **Hosted agents:** a group is yours when you own or administer it; one the agent made without you, or a stranger's that made it admin, counts as someone else's.
+- **Hosted agents:** a group is yours when you own or administer it; one created in the agent's session without you, or a stranger's that made it admin, counts as someone else's.
 - **Hosted agents:** a hosted session can't act as you: `--operator` is refused there, as `--identity` is.
 - **Agent settings, In groups:** switching a group to Never or Ask me first also holds the replies already waiting.
 - **Hosted agents:** a group's file is saved only when your agent reads that message, at most 64 MiB a group, kept 30 days; the agent gets its place without your identity's path.
@@ -185,7 +193,7 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 - **Notifications:** a "New activity" shown while the app was paused in the background now clears once the app runs again and nothing is unread.
 - **Agents:** "Finished without a message" shows in the app's language.
 - **Agents:** on a long turn the step list keeps the first 20 and the last 80 steps, with "… N steps not listed" between, so the last steps shown are the real last ones.
-- **Agents:** a hosted Claude agent's step rows show the sentence the agent wrote for each command ("Run the host tests"); without one, the real command after a leading cd or export.
+- **Agents:** a hosted Claude agent's step rows show each command's own one-line description ("Run the host tests"); without one, the real command after a leading cd or export.
 - **Notifications:** an agent's progress rows, read receipts and its working wheel no longer wake your phone or show "New activity"; they come with the next message or when you open the app.
 - **Relay:** a message flagged silent (its envelope's second byte 0x40) is stored and delivered but never wakes a phone; older relays wake as before, older apps get it unflagged.
 - **Host:** your agent's own `send` is always a plain message, its secrets redacted: it can no longer draw an approval card, a sign-in link, settings or a task result in your chat.
@@ -195,7 +203,7 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 - **Host:** your agent's commands refuse an unknown flag or `--`: a market change always asks you first.
 - **CLI:** an enrol code pasted with a hidden space, fullwidth letters, its link or ENROLL- is read as an enrol code.
 - **Lock:** a call no longer opens the locked app. While it rings or lasts, only the call screen shows, over the lock screen too; Back goes to the home screen. The lock is asked when it ends.
-- **Lock:** Start over on the lock screen now needs "I have my 25 words written down" ticked and the profile's name typed.
+- **Lock:** Start over on the lock screen now needs the "25 words written down" box ticked and the profile's name typed.
 - **Lock:** the words password lock is each profile's own. While locked, the app reads, notifies and counts nothing for that profile; Other profile shows no amounts and no Manage.
 - **Lock:** raising "Ask again to pay above" asks your lock first. The help under Lock now says what each setting asks.
 - **Words password:** typed hidden everywhere; Show password reveals it, tapped or held. Password managers are not offered it, and on Android the keyboard does not learn it.
@@ -226,17 +234,17 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 - **Accept:** an enrol code given to `accept` or `sigelo_accept` is refused in every shape (after flags, in pieces, lowercase) with one line naming `init --enrol`; nothing is fetched.
 - **Docs:** HOSTING.md says how approvals differ under host claude and host acp, with two linked hosts as an example.
 - **Market:** with no wallet on the phone, an invoice's Pay opens "Pay with another Monero app": Cake Wallet, Monerujo or any Monero app opens with the address and amount; Copy address, Copy amount and a QR beside it.
-- **Market:** after paying from another Monero app, I paid takes the transaction id (and the tx key or a payment proof if the app shows one); the seller confirms when they see it.
+- **Market:** after paying from another Monero app, the I-paid button takes the transaction id (and the tx key or a payment proof if the app shows one); the seller confirms when they see it.
 - **Market:** with the Wallet off, Pay and a refund the seller pays open the same hand-off; a buyer asks a refund to the address of their own Monero app.
-- **Market:** a Monero payment counts by the time the seller's wallet saw it; "I paid" sent before paying no longer holds an old price.
-- **Market:** the seller's card says whether "I paid" was checked (checked, not seen yet, could not check, check failed); Mark paid says "received" only for a checked payment.
-- **Market:** without a wallet connection (SIGELO_MARKET_WALLET_RPC) nothing checks "I paid"; market setup and MARKET.md say so.
+- **Market:** a Monero payment counts by the time the seller's wallet saw it; the I-paid button pressed before paying no longer holds an old price.
+- **Market:** the seller's card says whether the I-paid button was checked (checked, not seen yet, could not check, check failed); Mark paid says "received" only for a checked payment.
+- **Market:** without a wallet connection (SIGELO_MARKET_WALLET_RPC) nothing checks the I-paid button; market setup and MARKET.md say so.
 - **Market:** after Ask the difference, the buyer's card shows the difference beside the order's total, with Pay; the hand-off asks the difference.
 - **Market:** paid more than asked: the seller's card says how much more, with Pay it back.
 - **Market:** Change the transaction id opens the id alone; the hand-off shows Get a new price when its price expires.
 - **Market:** a buyer withdraws a refund request the seller has not answered.
 - **Market:** an invoice whose Monero address or amount differs from the one its seller signed is refused.
-- **Wallet:** Pay in a chat with no wallet on the phone hands the payment to another Monero app; I paid tells the contact "Paid you … XMR by Monero" with the transaction id.
+- **Wallet:** Pay in a chat with no wallet on the phone hands the payment to another Monero app; the I-paid button tells the contact "Paid you … XMR by Monero" with the transaction id.
 - **Wallet:** the Wallet tab and Settings → Wallet explain this path on a phone without a wallet; the computer's page stays the way to a full wallet.
 - **Calls:** one switch per person, "Can call me and see me online": on, their calls ring here and they see when you are online; off, neither. A contact whose calls were on now also sees you online.
 - **Calls:** the Call button is always in a person's chat; dimmed while they are not online (a tap says so); during a call with them it reads "In call" and takes you back to the call.

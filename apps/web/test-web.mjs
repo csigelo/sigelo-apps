@@ -292,7 +292,8 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const idB64 = Buffer.from(JSON.stringify({ v: 'sigelo/0', secret: Buffer.from(k.secret).toString('hex'), genesis: k.genesis, rotations: [], attestations: [], issuers: [] })).toString('base64');
     const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
     class FakeCarrier {
-      constructor(o) { Object.assign(this, { o, statePath: o.state, inbox: [], calls: [], sent: [], wakes: [], started: 0 }); }
+      constructor(o) { Object.assign(this, { o, statePath: o.state, inbox: [], calls: [], sent: [], wakes: [], started: 0, homes: null }); }
+      setHomes(fn) { this.homes = fn; }
       contacts() { return { contacts: RV.contacts }; }
       peek() { return this.inbox; }
       takeCalls() { const c = this.calls; this.calls = []; return c; }
@@ -317,7 +318,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       };
       const platform = { files, flush: async () => {}, owner: async () => ({ release() {} }), env: {} };
       let c = null;
-      const r = await RM.runReceiver({ raw, hello: { profile: 'p1', identity: idB64 }, platform, makeCarrier: (x) => { c = new FakeCarrier(x); c.inbox.push(...(o.inbox ?? [])); return c; } });
+      const r = await RM.runReceiver({ raw, hello: { profile: 'p1', identity: idB64 }, platform, makeCarrier: (x) => { c = new FakeCarrier(x); c.inbox.push(...(o.inbox ?? [])); return c; }, ...(o.groups && { groups: o.groups }) });
       return { ...L, r, c, files, raw };
     };
     RV.tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
@@ -354,6 +355,47 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     // Nothing came at all (a home group's row at its home relay, where the receiver keeps no session): "New activity", then answered.
     ok(down.notes.length === 1 && down.notes[0].wake === true && JSON.stringify(down.notes) === '[{"wake":true}]',
       `receiver: a wake that brings nothing at all posts "New activity" (notify {wake}) before its answer, as for a group (${JSON.stringify(down.notes)})`);
+  }
+  // A home group's row while the activity's page is away: the receiver kept no session at the home relay (carrier.setHomes
+  // was the page's), so the relay woke the phone and the receiver could only say "New activity", and nothing when it woke it
+  // while connected elsewhere. It keeps the page's home relays now (setHomes over the groups2 file), syncs at each `home`
+  // (take: false: the page takes the items), and notifies per group: its name, who wrote, the count; the group's level,
+  // "Alert me about", a quiet contact, the text only with "Show message text in notifications" on; each item once.
+  {
+    RV.contacts = [ana, { did: 'did:sigelo:zQuiet', name: 'Q', tier: 'quiet', revoked: false }];
+    const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+    const G = 'c'.repeat(32), H = 'd'.repeat(32);
+    const item = (gid, mid, o = {}) => ({ group: { gid, name: gid === G ? 'Porto' : 'Faro' }, mid, typ: 'msg', from: 'did:sigelo:zRui', current_did: 'did:sigelo:zRui', name: 'Rui', kind: 'human', role: 'member', content: 'boat at noon', ...o });
+    const fakeG = (waiting) => ({ calls: [], homes: () => ['home.example.org'], async sync(o) { this.calls.push(o); return { items: waiting.slice(), groups: [] }; } });
+    const files = (() => { const f = new Map(); return { read: (n) => f.get(n) ?? null, write: (n, b) => f.set(n, b), remove: (n) => f.delete(n), f }; })();
+    files.write(RM.GROUPS2, enc({ v: 2, groups: {} }));
+    const waiting = [item(G, 'm1')], g1 = fakeG(waiting);
+    const h1 = await RV.run({ settings: {} }, { groups: g1, files });
+    const homes = h1.c.homes?.();
+    h1.c.emit({ type: 'connected', relay: 'r' });
+    h1.ev.wake(); h1.c.emit({ type: 'home', relay: 'home.example.org', topic: 'g/' + 'e'.repeat(32) }); await RV.tick(60);
+    waiting.push(item(G, 'm2', { content: 'second' }), item(H, 'm3', { name: 'Q', from: 'did:sigelo:zQuiet', current_did: 'did:sigelo:zQuiet' }), item(G, 'm4', { typ: 'reactions' }));
+    h1.c.emit({ type: 'home', relay: 'home.example.org' }); await RV.tick(60);
+    h1.c.emit({ type: 'home', relay: 'home.example.org' }); await RV.tick(RM.SETTLE_MS + 200);
+    await h1.r.stop();
+    ok(JSON.stringify(homes) === '["home.example.org"]' && g1.calls.length === 3 && g1.calls.every((x) => x.take === false && x.file === RM.GROUPS2)
+      && JSON.stringify(h1.notes) === JSON.stringify([{ tag: `group:${G}`, title: 'Porto', text: 'New message from Rui' }, { tag: `group:${G}`, title: 'Porto', text: '2 new messages' }])
+      && JSON.stringify(h1.pages) === '[{"woke":true}]',
+      `receiver: home groups: setHomes from the groups2 file, a sync (take: false) at each home; "Porto" · "New message from Rui", then "2 new messages" in place; a quiet contact's and a reaction nothing; each once; the wake answered by it (${JSON.stringify([homes, g1.calls.length, h1.notes, h1.pages])})`);
+    // A second start: what the first notified is not notified again (SHOWN_FILE's homes).
+    const h2 = await RV.run({ settings: { notify_text: true } }, { groups: fakeG([...waiting, item(G, 'm5', { content: 'fish too' })]), files });
+    h2.c.emit({ type: 'home', relay: 'home.example.org' }); await RV.tick(60); await h2.r.stop();
+    // Muted (the group's level quiet), "Alert me about: nobody", an agent under "people only": nothing; no groups file: no homes.
+    const withFile = () => { const f = new Map(); f.set(RM.GROUPS2, enc({ v: 2, groups: {} })); return { read: (n) => f.get(n) ?? null, write: (n, b) => f.set(n, b), remove: (n) => f.delete(n), f }; };
+    const gm = fakeG([item(G, 'x1')]), gn = fakeG([item(G, 'x1')]), gp = fakeG([item(G, 'x1', { kind: 'agent' })]), g0 = fakeG([item(G, 'x1')]);
+    const muted = await RV.run({ settings: {}, notify: { [G]: false } }, { groups: gm, files: withFile() });
+    const none = await RV.run({ settings: { alerts: 'none' } }, { groups: gn, files: withFile() });
+    const people = await RV.run({ settings: { alerts: 'people' } }, { groups: gp, files: withFile() });
+    const nofile = await RV.run({ settings: {} }, { groups: g0 });
+    for (const x of [muted, none, people, nofile]) { x.c.emit({ type: 'home', relay: 'home.example.org' }); await RV.tick(60); await x.r.stop(); }
+    ok(JSON.stringify(h2.notes) === JSON.stringify([{ tag: `group:${G}`, title: 'Porto', text: 'Rui: fish too' }]) && [muted, none, people, nofile].every((x) => x.notes.length === 0)
+      && [gm, gn, gp].every((x) => x.calls.length === 1) && g0.calls.length === 0 && JSON.stringify(nofile.c.homes?.()) === '[]',
+      `receiver: home groups: a new start notifies only what is new, with the text when "Show message text" is on; a group at quiet, "Alert me about: nobody", an agent under "people only": nothing; no groups file, no home relay (${JSON.stringify([h2.notes, muted.notes, none.notes, people.notes])})`);
   }
   // A blocked contact's message woke the phone (the relay cannot see the block): the carrier drops it unsaid, counted in its
   // state's blocked_dropped; the receiver sees the count rise and answers page {woke, blocked} with no notification, so the
@@ -1783,6 +1825,21 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   seesMe.checked = true; fire(seesMe, 'change'); await settle();
   ok(calls.some(([m, p, b]) => p === '/api/presence' && b.contact === G_.contacts[0].did && b.allow === true), 'Sees when I\'m online on → POST /api/presence {contact, allow: true}');
   {
+    // Links ask first (a tap in a message opened the browser at once): no anchor to a new window in ui.js but the link sheet's
+    // Open link (linkAsk), the sign-in sheet's Open again (loginSheet, the sheet that shows its address) and About's two fixed
+    // addresses; window.open only for a received file's blob: URL. A link from content is extLink, whose tap opens linkAsk.
+    const src = readFileSync(join(HERE, '..', 'agent', 'ui.js'), 'utf8'), lines = src.split('\n');
+    const span = (head) => { const i = lines.findIndex((l) => l.startsWith(head)); let j = i + 1; while (j < lines.length && !lines[j].startsWith('  }')) j++; return [i, j]; };
+    const allowed = [span('  function linkAsk('), span('  function loginSheet(')];
+    const blank = lines.map((l, i) => [l, i]).filter(([l]) => /target: '_blank'/.test(l));
+    const stray = blank.filter(([l, i]) => !allowed.some(([a, b]) => a >= 0 && i > a && i < b) && !/href: 'https:\/\/sigelo\.io\/'|href: 'https:\/\/github\.com\/csigelo\/sigelo-apps'/.test(l)).map(([, i]) => i + 1);
+    const opens = lines.map((l, i) => [l, i]).filter(([l]) => /window\.open\b/.test(l) && !/^\s*\/\//.test(l)), [ra, rb] = span('  function openReceived(');
+    const strayOpen = opens.filter(([, i]) => !(i > ra && i < rb)).map(([, i]) => i + 1);
+    const ext = span('  function extLink(');
+    ok(blank.length === 4 && stray.length === 0 && strayOpen.length === 0 && /linkAsk\(u\)/.test(lines.slice(...ext).join('\n')) && !/target/.test(lines.slice(...ext).join('\n')),
+      `links: no anchor to a new window outside the link sheet, the sign-in sheet and About; window.open only for a received file; extLink asks (${blank.length} anchors; stray at lines ${stray}; window.open at ${strayOpen})`);
+  }
+  {
     // UX review 9: every refusal in plain words. Each code ui.js tests and apps/contact/page.mjs refuses with has a sentence in
     // ui.js's SAY table; a refusal shown never carries its code or an identity string; "Copy details" copies the technical text.
     const src = readFileSync(join(HERE, '..', 'agent', 'ui.js'), 'utf8'), pg = readFileSync(join(HERE, '..', 'contact', 'page.mjs'), 'utf8');
@@ -2074,16 +2131,29 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       delete routes['GET /api/search'];
       await chatRow('bo').click(); await settle(); await poll();
     }
-    // A link in a message (0.1.17: "the link still doesn't work": it was plain text): an anchor to a new window (the shells
-    // send it to the system's browser), the trailing full stop left out; its tap does not open "who signed it".
+    // A link in a message (0.1.17: "the link still doesn't work": it was plain text), the trailing full stop left out; its tap
+    // does not open "who signed it". It asks first (a tap opened the browser at once): the link sheet, the host bold, the
+    // whole address, Open link, Copy link, Cancel; nothing navigated before Open link (the tap's default kept, no target).
     MSGS[bo.did].push(m(5, 'in', 'Menu: https://example.org/menu?day=fri. Or ftp://x.example, javascript:alert(1)', null));
     sandbox.seq = (sandbox.seq ?? 1) + 1; await poll(); await poll();
     const anchors = root.all().filter((e) => e.tagName === 'A' && e.className === 'link');
     const views0 = calls.length;
-    for (const f of anchors[0]?.on?.click ?? []) f({ stopPropagation() { sandbox.stopped = true; } });
-    ok(anchors.length === 1 && anchors[0].attrs.href === 'https://example.org/menu?day=fri' && anchors[0].attrs.target === '_blank' && anchors[0].attrs.rel === 'noopener noreferrer' && sandbox.stopped === true
+    let prevented0 = false;
+    for (const f of anchors[0]?.on?.click ?? []) f({ preventDefault() { prevented0 = true; }, stopPropagation() { sandbox.stopped = true; } });
+    await settle();
+    const lsAll = () => sheet()?.all() ?? [], lsBtn = (t) => lsAll().find((e) => (e.tagName === 'BUTTON' || e.tagName === 'A') && e.textContent === t);
+    const goL = lsBtn('Open link');
+    ok(anchors.length === 1 && anchors[0].attrs.href === 'https://example.org/menu?day=fri' && anchors[0].attrs.target === undefined && anchors[0].attrs.rel === 'noopener noreferrer' && sandbox.stopped === true && prevented0
+      && sh1() === 'Open this link?' && lsAll().find((e) => e.attrs['data-link-host'] !== undefined)?.textContent === 'example.org' && lsAll().find((e) => e.attrs['data-link-ask'] !== undefined)?.textContent === 'https://example.org/menu?day=fri'
+      && goL?.tagName === 'A' && goL.attrs.href === 'https://example.org/menu?day=fri' && goL.attrs.target === '_blank' && lsBtn('Copy link')?.tagName === 'BUTTON' && lsBtn('Cancel')?.tagName === 'BUTTON'
       && h1() !== 'Signed message' && calls.length === views0 && root.all().some((e) => e.className === 'text' && e.textContent === 'Menu: https://example.org/menu?day=fri. Or ftp://x.example, javascript:alert(1)'),
-      `a message's https:// link: tappable, to a new window, its tap kept from the bubble; ftp: and javascript: stay text (${anchors.map((a) => a.attrs.href)})`);
+      `a message's https:// link: a tap asks first (the sheet: host, whole address, Open link, Copy link, Cancel), nothing navigated, its tap kept from the bubble; ftp: and javascript: stay text (${anchors.map((a) => a.attrs.href)}, ${sh1()})`);
+    sandbox.copied = null;
+    await lsBtn('Copy link').click(); await settle(); await settle();
+    ok(sandbox.copied === 'https://example.org/menu?day=fri' && !sheet(), `the link sheet: Copy link copies the whole address and closes (${sandbox.copied})`);
+    for (const f of anchors[0]?.on?.click ?? []) f({ preventDefault() {}, stopPropagation() {} });
+    await settle(); await lsBtn('Cancel').click(); await settle();
+    ok(!sheet() && h1() !== 'Signed message', 'the link sheet: Cancel closes it, nothing opened');
     MSGS[bo.did].pop(); sandbox.seq += 1; await poll(); await poll();
     // Commands in a message (the operator: "highlighted like links; a tap fills the box, never sends"): the host's /commands
     // at a word's start, a command line (at a line's start, after ": " or "(", or alone in `code`), an MCP call sigelo_<tool> {…}.
@@ -2941,6 +3011,17 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     const rn = kit(root).field('Name');
     rn.value = 'ship'; await btn('Save').click(); await settle(); await poll();
     ok(calls.some(([, p, b]) => p === '/api/groups/rename' && b.name === 'ship') && h1() === 'ship', 'group info: Rename (a sheet) → POST /api/groups/rename');
+    // A refusal in the wire's words (home-wire.mjs) reads as a sentence: the name's rule, never "not a sigelo-group/2 settings".
+    {
+      const was = routes['POST /api/groups/rename'];
+      routes['POST /api/groups/rename'] = () => ({ __error: { check: 'group_text', message: 'group_text: not a sigelo-group/2 settings: settings.name must be 1 to 40 characters, trimmed, no control or bidi characters' } });
+      await root.all().find((e) => e.tagName === 'BUTTON' && e.textContent.startsWith('Rename')).click(); await settle();
+      kit(root).field('Name').value = 'x'.repeat(41); await btn('Save').click(); await settle(); await poll();
+      const said = root.all().find((e) => e.attrs.role === 'alert')?.textContent ?? '';
+      ok(said === 'A name is 1 to 40 characters on one line.', `a rename refused group_text: the name's rule in words (${said})`);
+      routes['POST /api/groups/rename'] = was;
+      kit(root).field('Name').value = 'ship'; await btn('Save').click(); await settle(); await poll();
+    }
     // Leave group (a group of contacts): "Also delete its files" with their count and size, ticked; unticked → files: false.
     sandbox.kept = { count: 3, bytes: 5 * 1048576 + 300000 };
     void btn('Leave group').click(); await settle(); await settle();
@@ -7408,14 +7489,18 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     await tabOf('links').click(); await settle();
     const ls = () => root.all().filter((e) => e.attrs['data-blink']);
     ok(ls().map((e) => e.attrs.href).join(' ') === 'https://sigelo.io/join#GRP-7Q4K-M2XD https://example.org/a http://x.test/b?c=1' && ls()[1].all().find((e) => e.tagName === 'B')?.textContent === 'example.org'
-      && ls().every((e) => e.tagName === 'A' && e.attrs.target === '_blank' && e.attrs.rel === 'noopener noreferrer') && btn('Load older'),
-      `Links: newest first, host in bold, ftp left out, an <a> that opens outside the app; Load older past the page (${ls().map((e) => e.attrs.href)})`);
+      && ls().every((e) => e.tagName === 'A' && e.attrs.target === undefined && e.attrs.rel === 'noopener noreferrer') && btn('Load older'),
+      `Links: newest first, host in bold, ftp left out, an <a> to no new window (a tap asks first); Load older past the page (${ls().map((e) => e.attrs.href)})`);
     await btn('Load older').click(); await settle();
     ok(BRW.asked.at(-1) === 'bo:links<1' && ls().length === 4 && ls()[3].attrs.href === 'https://example.org/a' && !btn('Load older'), `Load older: the next page (before) after the first (${BRW.asked.at(-1)})`);
     const nf = (sandbox.fetched ?? []).length;
     let prevented = false;
     for (const f of ls()[1].on.click ?? []) f({ preventDefault() { prevented = true; }, stopPropagation() {} });
-    ok(!prevented && (sandbox.fetched ?? []).length === nf, 'Links: a tap is the link\'s own (the browser outside the app); nothing fetched for a preview');
+    await settle();
+    ok(prevented && sh1() === 'Open this link?' && sheet()?.all().find((e) => e.attrs['data-link-ask'] !== undefined)?.textContent === 'https://example.org/a' && (sandbox.fetched ?? []).length === nf,
+      `Links: a tap asks first (the link sheet, the whole address), nothing navigated; nothing fetched for a preview (${sh1()})`);
+    await sheet().all().find((e) => e.tagName === 'BUTTON' && e.textContent === 'Cancel').click(); await settle();
+    prevented = false;
     for (const f of ls()[0].on.click ?? []) f({ preventDefault() { prevented = true; }, stopPropagation() {} });
     await settle();
     ok(prevented && scrNow() === 'group-join', `Links: a group's link opens the join screen here, as in the chat (${scrNow()})`);
@@ -9597,7 +9682,7 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(has('Asking kay\'s phone…') && root.all().some((e) => e.attrs['aria-busy'] === 'true' && /pf-head/.test(e.className ?? '')), 'loading: grey frames in the profile\'s shape, "Asking kay\'s phone…"');
     await sleep(400); await settle(); await poll();
     sandbox.sigeloLocal.call = callWas;
-    reached('Profile viewer (the ring in Chats)', 'the ring', h1() === 'Kay Roastwell' && has('Roaster in Leipzig.') && root.all().some((e) => e.attrs['data-pf-badge'] === 'age') && root.all().some((e) => e.attrs['data-pf-url'] === 'https://shop.example/kay' && e.attrs.target === '_blank')
+    reached('Profile viewer (the ring in Chats)', 'the ring', h1() === 'Kay Roastwell' && has('Roaster in Leipzig.') && root.all().some((e) => e.attrs['data-pf-badge'] === 'age') && root.all().some((e) => e.attrs['data-pf-url'] === 'https://shop.example/kay' && e.attrs.target === undefined && /nofollow/.test(e.attrs.rel ?? ''))
       && root.all().filter((e) => e.attrs['data-pf-tab']).map((e) => e.attrs['data-pf-tab']).join() === 'story,haves,wants' && has('New beans in:') && has('Roasting day.') && btn('Message')?.className === 'btn pri' && btn('Play clip'));
     await root.all().find((e) => e.attrs['data-pf-badge'] === 'age').click(); await settle();
     ok(/^On sigelo since/.test(sh1() ?? '') && has('Checked here from its signed chain, offline.'), 'the age badge: tap → the facts, checked offline, never asserted');
@@ -10823,6 +10908,22 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
     ok(hn?.tag === `group:${'e'.repeat(32)}` && hn.title === 'Lisbon' && hn.text === 'New message from Rui' && !JSON.stringify(hn).includes('boat') && hrq?.tag === hn.tag && hrq.text === '2 requests to join',
       `a home group's message: its name and who wrote, never the text; its admin: "2 requests to join" (${JSON.stringify([hn, hrq])})`);
     GR.groups.pop(); bump();
+    // A home group's row synced while another screen shows (a chat; the app in the background on it): before, the group list
+    // was read again only by the screens that show it, so the poll after the sync raised nothing and the row's count waited
+    // for Chats. Now each poll reads the list again when the state's chats.rev moved: the notification comes from any screen.
+    {
+      await N6.sb.ui.go('chat', cy.did); await settle(); await N6.poll();
+      const n0 = NOTES.length;
+      GR.groups.push({ gid: 'f'.repeat(32), name: 'Faro', v: 2, home: 'relay.example.org', home_own: false, status: 'member', role: 'member', mine: false, settings: { channel: false }, requests: 0, links: [], barred: [], unread: 1, notify: true,
+        last: { mine: false, name: 'Inês', role: 'member', kind: 'human', text: 'tide at six', at: now() + 11 }, members: [{ did: ME, name: 'me', kind: 'human', role: 'member', me: true, contact: false }] });
+      bump(); await N6.poll(); await settle();
+      const fn = NOTES.slice(n0).filter((x) => !x.ask && !x.cancel).find((x) => x.tag === `group:${'f'.repeat(32)}`);
+      const onChat = N6.r.all().find((e) => e.attrs['data-screen'])?.attrs['data-screen'] === 'chat';
+      N6.sb.ui.home('chats'); await settle(); await N6.poll();
+      const badge = N6.r.all().some((e) => e.attrs?.['data-group-row'] === 'f'.repeat(32)) || N6.r.all().some((e) => e.className?.startsWith?.('count') && e.attrs?.['aria-label'] === '1 unread');
+      ok(onChat && fn?.title === 'Faro' && fn.text === 'New message from Inês' && badge, `a home group's row synced while a chat shows: its notification at the next poll, not only once Chats is shown; then its row's count (${JSON.stringify([onChat, fn, badge])})`);
+      GR.groups.pop(); bump();
+    }
     // One notification per chat with a count, its tag the same (updated in place): no unread from the page → counted here,
     // "New message", then "2 new messages"; the chat opened → the count starts again.
     {

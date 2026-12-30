@@ -32,12 +32,21 @@
 // account on the list: a kicked member, forgotten by an admin, does not come back by opening an old one.
 // An open takes the identity's proof of work (policy.sender); the list's cap counts the accounts that
 // opened the current epoch, and a new one takes the stalest place of an older epoch once it is full.
+//
+// Acknowledged rows (GET /challenge home_seen: 1, with push on): a session "here" was trusted to read what it was sent, QoS 0,
+// and a phone whose app was frozen in the background with its socket up (the WebView no longer run, its keepalive minutes
+// long) was neither woken nor told. An open that adds `seen: true` asks for the other rule: its session answers the rows it
+// receives with {typ: "seen", topic, seq} (the newest seq, at most one a second; no answer, never refused), and a live row it
+// leaves unacknowledged for push.mjs's unackedMs (20 s; RELAY_PUSH_UNACKED_MS, 0 = off) wakes its account as if it were
+// away (push.mjs wake: its kind, its one wake until the next login). The writer's own session is never timed. An open
+// without it (an app before this) keeps the old rule: here, never woken while connected.
 import { createCipheriv, createDecipheriv, createHash, createPublicKey, hkdfSync, randomBytes, verify as edVerify } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { attest, canonicalize, did as didOf, parseBytes, verify, verifySig } from 'sigelo';
 import { DAY, accountOf, dayOf } from './db.mjs';
+import { UNACKED_MS } from './push.mjs';
 // allowance.mjs is read inside functions only (TIERS, chargeOf): it imports auth.mjs, which imports
 // mailbox.mjs, which imports this module, so nothing of it is read while the modules load.
 import { TIERS, chargeOf } from './allowance.mjs';
@@ -83,7 +92,7 @@ export const IDLE = 30 * DAY, WAKE_KEEP = 30 * DAY, NAME_GRACE = 90 * DAY;
 export const SLOT_CTX = 'sigelo-relay/group-name', SLOT_DAYS = 366, SLOT_MEMBERS_MAX = 10000, NAME = /^[a-z0-9-]{3,32}$/, LISTED_PAGE = 100;
 // Rows the sweep deletes at once (db.mjs DELETE_BATCH).
 const BATCH = 512;
-const TYPS = ['create', 'epoch', 'open', 'close', 'forget', 'door', 'undoor', 'handover', 'name', 'moved', 'end', 'drop'];
+const TYPS = ['create', 'epoch', 'open', 'close', 'forget', 'door', 'undoor', 'handover', 'name', 'moved', 'end', 'drop', 'seen'];
 const CLOSED = { moved: 1, end: 2 }, CLOSED_NAME = ['', 'moved', 'end'];
 
 const SCHEMA = `
@@ -314,17 +323,21 @@ const SHAPES = {
   moved: ['seq'],
   end: ['seq'],
   drop: [],
+  seen: ['seq'],
 };
+// The keys a request may add: an epoch's sig (an admin's), an open's seen (Acknowledged rows).
+const OPTIONAL = { epoch: 'sig', open: 'seen' };
 function shapeRefusal(r) {
-  const want = ['v', 'typ', 'topic', ...SHAPES[r.typ]], have = Object.keys(r).filter((k) => !(r.typ === 'epoch' && k === 'sig'));
-  if (have.length !== want.length || !want.every((k) => Object.hasOwn(r, k))) return `${r.typ}: exactly {${want.join(', ')}${r.typ === 'epoch' ? ', sig?' : ''}}`;
+  const want = ['v', 'typ', 'topic', ...SHAPES[r.typ]], have = Object.keys(r).filter((k) => k !== OPTIONAL[r.typ]);
+  if (have.length !== want.length || !want.every((k) => Object.hasOwn(r, k))) return `${r.typ}: exactly {${want.join(', ')}${OPTIONAL[r.typ] ? `, ${OPTIONAL[r.typ]}?` : ''}}`;
   const whole = (v, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v) && v >= min && v <= max;
   const key32 = (k) => b64(r[k], 32) !== null;
   switch (r.typ) {
     case 'create': return key32('write') && key32('admin') && whole(r.members, 1) && typeof r.channel === 'boolean' ? null : 'create: write and admin (32-byte public keys, base64url), members (≥ 1), channel (true or false)';
     case 'epoch': return whole(r.epoch, 2, 0xffffffff) && key32('write') && key32('admin') && whole(r.parts, 1, 64) && whole(r.members, 1) && typeof r.channel === 'boolean' && (r.sig === undefined || b64(r.sig, 64) !== null)
       ? null : 'epoch: epoch (the current + 1), write, admin, parts (1-64), members, channel, sig? (64 bytes, base64url)';
-    case 'open': return whole(r.epoch, 1, 0xffffffff) && whole(r.since, 0) && (r.as === 'member' || r.as === 'admin') && b64(r.proof, 64) !== null ? null : 'open: epoch, since (a seq), as (member or admin), proof (64 bytes, base64url)';
+    case 'open': return whole(r.epoch, 1, 0xffffffff) && whole(r.since, 0) && (r.as === 'member' || r.as === 'admin') && b64(r.proof, 64) !== null && (r.seen === undefined || r.seen === true) ? null : 'open: epoch, since (a seq), as (member or admin), proof (64 bytes, base64url), seen? (true)';
+    case 'seen': return whole(r.seq, 1) ? null : 'seen: seq (the newest row received)';
     case 'close': return typeof r.forget === 'boolean' ? null : 'close: forget (true or false)';
     case 'forget': return typeof r.account === 'string' && /^[0-9a-f]{64}$/.test(r.account) && b64(r.sig, 64) !== null ? null : 'forget: account (64 hex), sig';
     case 'door': return typeof r.door === 'string' && DOOR.test(r.door) && whole(r.exp, 0) && whole(r.cap, 1, LINK_CAP_MAX) && b64(r.sig, 64) !== null ? null : `door: door (d/ and 32 hex), exp, cap (1-${LINK_CAP_MAX}), sig`;
@@ -408,7 +421,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
   if (hasQueue) { s.queued = q('SELECT bytes FROM queue_totals WHERE account = ?'); s.poolQueued = q('SELECT bytes FROM pool_queue WHERE pool = ?'); }
 
   // ---- memory: sessions, brakes, wake lists, days of use (the header) ----
-  const opened = new Map();   // client → Map(topic → state {epoch, admin, sent, live, busy})
+  const opened = new Map();   // client → Map(topic → state {epoch, admin, sent, live, busy, account, seen, due})
   const readers = new Map();  // topic → Set(client)
   const buckets = new Map();  // topic ‖ lane ('', ' admin', ' door') → {tokens, at}: entries a second
   const switches = new Map(); // topic → {at, day, n}: renewals switched
@@ -456,8 +469,12 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
 
   // ---- delivery ----
   const frame = (lane, seq, payload) => { const h = Buffer.alloc(9); h[0] = lane; h.writeBigUInt64BE(BigInt(seq), 1); return Buffer.concat([h, payload]); };
+  // Acknowledged rows (the header): push.mjs's unackedMs, 0 = off.
+  const unackedMs = push ? push.unackedMs ?? UNACKED_MS : 0;
   const answer = (client, n, done = () => {}) => client.publish({ topic: '$sigelo/notice', payload: Buffer.from(JSON.stringify({ code: 'home', ...n })), qos: 0, retain: false }, () => done());
   function endOpen(client, topic) {
+    const st = opened.get(client)?.get(topic);
+    if (st?.due) { clearTimeout(st.due.timer); st.due = null; }
     opened.get(client)?.delete(topic);
     const r = readers.get(topic);
     if (r) { r.delete(client); if (r.size === 0) readers.delete(topic); }
@@ -502,8 +519,9 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     };
     more();
   }
-  // A row just stored: to every live session of the group (a door row to admins only).
-  function broadcast(topic, lane, seq, payload) {
+  // A row just stored: to every live session of the group (a door row to admins only). A session that asked for
+  // acknowledgements (seen) and is not the writer's: timed (Acknowledged rows).
+  function broadcast(topic, lane, seq, payload, writer) {
     const r = readers.get(topic);
     if (!r) return;
     const bytes = frame(lane, seq, payload);
@@ -512,7 +530,32 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
       if (!st?.live || (lane === 1 && !st.admin)) continue;
       st.sent = seq;
       client.publish({ topic, payload: bytes, qos: 0, retain: false }, () => {});
+      if (st.seen && st.account !== writer) due(client, topic, st, lane === 0 ? 'message' : 'other');
     }
+  }
+  // A row sent to a session that acknowledges (seen): unacknowledged in unackedMs, its account is woken. One timer per open,
+  // started by a row when none runs; its kind the highest of the rows waiting (a message over a door row).
+  function due(client, topic, st, kind) {
+    if (unackedMs === 0) return;
+    if (st.due) { if (kind === 'message') st.due.kind = kind; return; }
+    const d = { seq: st.sent, kind, timer: null };
+    d.timer = setTimeout(() => {
+      if (st.due !== d) return;
+      st.due = null;
+      if (opened.get(client)?.get(topic) !== st) return;
+      if (push.wake(st.account, d.kind)) { stats?.count('unacked'); log('home wake unacked'); }
+    }, unackedMs);
+    d.timer.unref?.();
+    st.due = d;
+  }
+  // The session's {typ: "seen", topic, seq}: the rows up to seq came. Rows sent after it start the wait again.
+  function seen(client, r) {
+    const st = opened.get(client)?.get(r.topic);
+    if (!st?.due || r.seq < st.due.seq) return;
+    const kind = st.due.kind;
+    clearTimeout(st.due.timer);
+    st.due = null;
+    if (st.sent > r.seq) due(client, r.topic, st, kind);
   }
   // The phones to wake for a row just stored: the wake list's accounts with no session that opened the
   // group here (a door row: admins only), never the writer's. push.mjs keeps it to one wake until the
@@ -631,7 +674,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
       const sw = switches.get(topic), d = today(now);
       switches.set(topic, { at: now, day: d, n: sw && sw.day === d ? sw.n + 1 : 1 });
     }
-    broadcast(topic, lane, seq, b);
+    broadcast(topic, lane, seq, b, session.account);
     wakeAll(topic, lane, session.account);
     if (switched) wakeReaders(topic);
     return null;
@@ -669,6 +712,8 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     if (!r || r.v !== HOME_V || !TYPS.includes(r.typ) || typeof r.topic !== 'string' || !GROUP.test(r.topic)) return no('home_request', `not a ${HOME_V} request: JSON {v: "${HOME_V}", typ: ${TYPS.join(' | ')}, topic: g/<32 hex>, …}`);
     const bad = shapeRefusal(r);
     if (bad) return no('home_request', bad);
+    // An acknowledgement: never answered, never refused (a session that is not timed, a group gone: nothing to do).
+    if (r.typ === 'seen') { seen(client, r); return { none: true }; }
     const now = now0(), h = s.home.get(r.topic);
     if (r.typ === 'create') return create(session, r, h, now);
     if (!h) return no('home_unknown', 'no group lives at this topic here');
@@ -776,7 +821,9 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     // From `since`, earlier epochs' rows included (a joiner's welcome gives it keys for the newest
     // state parts and the roster rows after them, which may lie there), to the epoch's end: never
     // past it, so a member without the next epoch's key reads nothing after the renewal.
-    const st = { epoch: r.epoch, admin, sent: r.since, live: false, busy: false, account: session.account };
+    // An open again on this session replaces the last (its timer with it).
+    if (mine.has(r.topic)) endOpen(client, r.topic);
+    const st = { epoch: r.epoch, admin, sent: r.since, live: false, busy: false, account: session.account, seen: r.seen === true && unackedMs > 0, due: null };
     mine.set(r.topic, st);
     let set = readers.get(r.topic);
     if (!set) { set = new Set(); readers.set(r.topic, set); }
@@ -873,6 +920,7 @@ export function homes({ db, host, clock, policy = {}, stats = null, sealKey, ope
     try {
       if (t === HOME_TOPIC) {
         const r = control(client, session, b);
+        if (r.none) return null;
         if (r.refusal) return r.refusal;
         return { answer: r.answer, then: r.then };
       }

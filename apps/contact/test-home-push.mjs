@@ -24,7 +24,8 @@ if (!existsSync(join(RELAY_DIR, 'server.mjs')) || !existsSync(join(RELAY_DIR, 'n
 setTimeout(() => { console.log(`FAIL the run did not finish in 300 s (${count} checks so far)`); process.exit(1); }, 300000).unref();
 const { startRelay } = await import(pathToFileURL(join(RELAY_DIR, 'server.mjs')).href);
 const { relayPolicy } = await import(pathToFileURL(join(RELAY_DIR, 'allowance.mjs')).href);
-const { GAP_MS } = await import(pathToFileURL(join(RELAY_DIR, 'push.mjs')).href);
+const { GAP_MS, REWAKE_MS } = await import(pathToFileURL(join(RELAY_DIR, 'push.mjs')).href);
+const { platform: nodePlatform } = await import('./platform-node.mjs');
 const { Carrier, pathsFor } = await import('./carrier.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (cond()) return true; await sleep(20); } return cond(); };
@@ -34,13 +35,15 @@ let now = Math.floor(Date.now() / 1000), pms = 1e9;
 setInterval(() => { now = Math.floor(Date.now() / 1000); }, 200).unref();
 const seed = (l) => new Uint8Array(createHash('sha256').update(`sigelo-home-push-test/0 ${l}`).digest());
 const dir = mkdtempSync(join(tmpdir(), 'sigelo-home-push-'));
+// A home row a connected session never acknowledges wakes it this long after (relay/push.mjs unackedMs; 20 s by default).
+const UNACKED = 1500;
 const policy = (ctx) => relayPolicy(ctx, { pow: { bits: 4, loadBits: 8, loadPerHour: 1000, cost: { m: 8, t: 1, p: 1 } } });
 // Every wake POST, by relay and endpoint path (push.mjs's send: no network).
 const posts = [];
 const R = {};
 for (const host of ['relay.test', 'relay2.test']) {
   R[host] = await startRelay({ host, db: join(dir, `${host}.db`), tcpPort: 0, httpPort: 0, loginRate: 100000, verifyBudget: 1e9, clock: () => now, diskUsed: () => 0.1, log: () => {}, policy,
-    push: { now: () => pms, send: async (url) => { posts.push({ relay: host, to: new URL(url).pathname.slice(1) }); return 201; } },
+    push: { now: () => pms, unackedMs: UNACKED, send: async (url) => { posts.push({ relay: host, to: new URL(url).pathname.slice(1) }); return 201; } },
     park: { lookups: { n: 1000, window: 600 }, parks: { n: 1000, window: 3600 }, lookupsAll: { n: 8000, window: 600 }, publicFetches: { n: 1000, window: 600 }, pro: () => true } });
 }
 const endpoints = Object.fromEntries(Object.entries(R).map(([h, r]) => [h, { mqtt: `mqtt://127.0.0.1:${r.ports.tcp}`, http: `http://127.0.0.1:${r.ports.http}` }]));
@@ -62,7 +65,11 @@ function agent(label, relay) {
       busy = null;
     })();
   };
-  a.c = new Carrier({ identity: () => ({ secret: k.secret, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: k.genesis, rotations: [], bindings: [], attestations: [], issuers: [] } }), ...pathsFor(join(dir, `${label}.local.json`)),
+  // The MQTT clients this carrier dials (a frozen page is one whose socket is read no more: freeze).
+  a.clients = [];
+  const platform = { ...nodePlatform, mqtt: (url, o) => { const c = nodePlatform.mqtt(url, o); a.clients.push({ url, c }); return c; } };
+  a.freeze = (on) => { for (const { url, c } of a.clients) if (url.endsWith(`:${R['relay.test'].ports.tcp}`) && c.connected) { if (on) c.stream.pause(); else c.stream.resume(); } };
+  a.c = new Carrier({ platform, identity: () => ({ secret: k.secret, bundle: { v: 'sigelo/0', typ: 'bundle', genesis: k.genesis, rotations: [], bindings: [], attestations: [], issuers: [] } }), ...pathsFor(join(dir, `${label}.local.json`)),
     relay, endpoints, shortRelay: 'relay.test', clock: () => now, keep: true, backoff: [100, 400], onEvent });
   a.o = { carrier: a.c, file: G2.groups2Path(join(dir, `${label}.local.json`)) };
   a.idle = async () => { for (let i = 0; i < 400 && busy; i++) await sleep(25); };
@@ -101,6 +108,24 @@ try {
   ok(B.events.some((e) => e.type === 'home' && e.relay === 'relay.test' && /^g\/[0-9a-f]{32}$/.test(e.topic ?? '')), 'the live row: home {relay, topic} (no home() open)');
   await sleep(300);
   ok(posts.length === 0, 'connected, the group open: no wake');
+
+  // Frozen (the Android page in the background, its WebView no longer run, its socket still up at the relay): the relay
+  // took it for here and sent the row into it, QoS 0, and woke nobody; nothing told the member until the app was opened.
+  // Now the open asked for acknowledgements (GET /challenge home_seen): no `seen` for the row in UNACKED ms wakes it,
+  // once (push.mjs's dedupe); K, connected and reading, acknowledges and is not woken.
+  await B.idle(); await K.idle();
+  posts.length = 0; pms += GAP_MS * 2;
+  B.freeze(true);
+  await G2.send({ ...A.o, group: 'crew', text: 'while frozen' });
+  ok(await until(() => woken('b') === 1, UNACKED + 6000), `B's page frozen with its session up: the row it never acknowledged wakes its phone (${JSON.stringify(posts)})`);
+  await G2.send({ ...A.o, group: 'crew', text: 'frozen, second' });
+  await sleep(UNACKED + 800);
+  ok(woken('b') === 1 && woken('k') === 0, `a second row: no second wake for B (one until it logs in again); K reads them live and is never woken (${JSON.stringify(posts)})`);
+  const s2 = B.synced;
+  B.freeze(false);
+  ok(await until(() => B.synced > s2 && texts(B).includes('while frozen') && texts(B).includes('frozen, second')), 'thawed: the rows held in the socket come, the app syncs and reads both', JSON.stringify(texts(B)));
+  await B.idle(); await K.idle();
+  posts.length = 0; pms += REWAKE_MS + GAP_MS;
 
   // Stopped (the phone asleep, its connection gone): A writes; R1 wakes both, a relay neither sits at otherwise.
   await B.idle(); await K.idle();

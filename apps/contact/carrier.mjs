@@ -601,6 +601,8 @@ export const hostOwned = (label) => { const l = String(label).replace(/#.*$/s, '
 // UnifiedPush (apps/agent/UI-API.md "Push", relay/push.mjs): a phone app's endpoint and keys, registered with this agent's own
 // relay over its session (setPush), where GET /challenge says the relay takes them.
 export const HOME_TOPIC = '$sigelo/home', HOME_V = 'sigelo-home/0', HOME_ROW = /^g\/[0-9a-f]{32}$/;
+/** How long a home row's acknowledgement waits for more rows to name (#seenLater): one a group per this, well inside the relay's 20 s. */
+export const SEEN_MS = 1000;
 export const PUSH_TOPIC = '$sigelo/push', PUSH_V = 'sigelo-push/0';
 // TURN (relay/turn.mjs): a credential for coturn on this agent's own relay host, asked over the session.
 export const TURN_TOPIC = '$sigelo/turn', TURN_V = 'sigelo-turn/0', TURN_WAIT_MS = 5000, TURN_KEEP_S = 600;
@@ -1864,6 +1866,7 @@ export class Carrier {
     // acknowledgement (onInbox throws: not acknowledged, delivered again; returns false: left at the
     // relay unacknowledged, 'keep', the packets after it handled: vault.mjs readVault).
     const tap = this.#homeTaps.get(link.relay);
+    if (HOME_ROW.test(t) && bytes.length >= 9) this.#seenLater(link, t, Number(new DataView(bytes.buffer, bytes.byteOffset + 1, 8).getBigUint64(0)));
     if (tap && (HOME_ROW.test(t) || tap.inbox.has(t))) {
       try {
         if (HOME_ROW.test(t)) { if (bytes.length >= 9) tap.rows.push({ topic: t, lane: bytes[0], seq: Number(new DataView(bytes.buffer, bytes.byteOffset + 1, 8).getBigUint64(0)), bytes: bytes.subarray(9) }); } else if (tap.onInbox(t, bytes) === false) return 'keep';
@@ -3139,6 +3142,24 @@ export class Carrier {
     await this.#flush(link);
   }
 
+  // A home group's row received: acknowledged at a home relay that asks for it (GET /challenge home_seen: 1; the open said
+  // seen: true, group2.mjs), the newest seq of each group, one request a group per SEEN_MS at most, never answered. A row
+  // left unacknowledged there wakes this phone (relay/home.mjs "Acknowledged rows"): a page frozen with its socket up.
+  #seenLater(link, topic, seq) {
+    if (!link.homeSeen) return;
+    const due = (link.seenDue ??= new Map());
+    if ((due.get(topic) ?? 0) < seq) due.set(topic, seq);
+    if (link.seenTimer) return;
+    link.seenTimer = setTimeout(() => {
+      link.seenTimer = null;
+      const l = [...due];
+      due.clear();
+      if (!link.up) return;
+      for (const [g, n] of l) { try { link.client.publish(HOME_TOPIC, utf8ToBytes(JSON.stringify({ v: HOME_V, typ: 'seen', topic: g, seq: n })), { qos: 1 }, () => {}); } catch { /* the session closing */ } }
+    }, SEEN_MS);
+    link.seenTimer.unref?.();
+  }
+
   // The push registration (setPush) at this agent's own relay, once per connection and again when it
   // changes: the JSON {v, endpoint, p256dh, auth}, or an empty payload (off). A relay that does not
   // say it takes them is sent nothing (state unsupported); a refusal is kept, not retried this connection.
@@ -3392,7 +3413,7 @@ export class Carrier {
     }
     const password = canonicalize({ v: LOGIN_V, nonce: ch.nonce, sig, bundle: loginBundle(me.bundle, relay), ...(pow !== undefined && { pow }) });
     // until: this login's nonce is good till about then (#dial keeps it for a retry after "rate").
-    return { username: me.current_did, clientId: clientIdOf(me.did), password, pow, until: issued + POW_MS, push: r.body?.push === PUSH_V, pushWake: r.body?.push_wake === 1, turn: r.body?.turn === TURN_V };
+    return { username: me.current_did, clientId: clientIdOf(me.did), password, pow, until: issued + POW_MS, push: r.body?.push === PUSH_V, pushWake: r.body?.push_wake === 1, turn: r.body?.turn === TURN_V, homeSeen: r.body?.home_seen === 1 };
   }
 
   // How long this agent's own relay keeps a message on the free tier (relay.json), when
@@ -3473,7 +3494,7 @@ export class Carrier {
     if (!link.client.connected) throw link.cut ?? new MsgError('connect', 'the relay closed the connection');
     // Deliveries are counted from here (quiet), not from before the login: a proof-of-work search
     // of seconds would read as a drained queue, and give up stale claims before what they hold came.
-    link.since = Date.now(); link.onlineAt = this.clock(); link.push = creds.push === true; link.pushWake = creds.pushWake === true; link.turn = creds.turn === true;
+    link.since = Date.now(); link.onlineAt = this.clock(); link.push = creds.push === true; link.pushWake = creds.pushWake === true; link.turn = creds.turn === true; link.homeSeen = creds.homeSeen === true;
     if (creds.pow !== undefined) this.#locked(({ st }) => { (st.relays[relay] ??= { proven: false, claims: {} }).proven = true; });
     link.client.on('error', () => {});   // a close follows
     link.client.on('close', () => this.#closed(link));
@@ -4808,6 +4829,8 @@ export class Carrier {
       const ep = endpointOf(relay, this.endpoints);
       const h = {
         relay, account: hex(sha256(utf8ToBytes(original))), rows: tap.rows, notes: tap.notes, get at() { return tap.at; }, get up() { return link.up; },
+        // The relay times this session's rows (home_seen): an open says seen, the carrier acknowledges what comes (#seenLater).
+        get seen() { return link.homeSeen === true; },
         listen: (t) => tap.inbox.add(t),
         async control(req) {
           const r = await pub(HOME_TOPIC, utf8ToBytes(JSON.stringify({ v: HOME_V, ...req })));

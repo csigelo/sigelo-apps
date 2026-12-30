@@ -1114,7 +1114,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     if (homing) { homeAgain = true; return; }
     homing = (async () => {
       // The items are taken (the page reads the chat from the groups file's history, step 6): nothing piles up in the file.
-      do { homeAgain = false; try { await serial(async () => { await G2.sync({ carrier, file: groups2File, take: true }); groupAsks(); }); } catch (err) { live.error = `home groups: ${err.message}`; } } while (homeAgain);
+      do { homeAgain = false; try { await serial(async () => { await G2.sync({ carrier, file: groups2File, take: true, selfName: homeSelfName(null) }); groupAsks(); }); } catch (err) { live.error = `home groups: ${err.message}`; } } while (homeAgain);
       homing = null;
       changed();
     })();
@@ -2316,7 +2316,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   // the chat read the file only, never the relay; every action is a session at the group's home relay, one at a time
   // (serial). The page's own marks in data: gread as for groups; gjoin (gid → {approve, at}: a join of mine waiting);
   // gnames (DID → the name a member had when removed here: the Banned list names it).
-  const HOME_KEYS = ['name', 'about', 'channel', 'join', 'history', 'agents', 'brake'];
+  const HOME_KEYS = ['name', 'about', 'channel', 'join', 'history', 'agents', 'brake', 'requests'];
   let homeMemo = null;
   // The groups file's view (G2.list, local, show), kept while the file is the same and for 30 s at most (links run out).
   function homeBase() {
@@ -2358,6 +2358,14 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     });
   }
   const homeOne = (gid) => homeList().find((g) => g.gid === gid) ?? null;
+  // The name I go by in a home group I make or join: the app's (a named profile), else my profile's name, else the role's
+  // word. Members who are not my contacts see only this one: without it everyone they do not know was "member".
+  function homeSelfName(word) {
+    const n = carrier.selfName();
+    if (n) return n;
+    try { const p = PF?.profile().name?.trim(); if (p) return p; } catch {}
+    return word;
+  }
   const isHome = (x) => typeof x === 'string' && /^[0-9a-f]{32}$/.test(x) && homeOne(x) !== null;
   // group2.mjs refusals by check: unknown → 404; a code, a link's terms, a setting or a text that is wrong → 400; the rest (a role
   // missing, a member, the relay's home_*) → 409.
@@ -2381,7 +2389,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       checkRelay(home);
       // Contacts picked (New group): invited over the pairings once it is made.
       const members = dids(b['members'], 'members', false);
-      const r = await G2.create({ ...hfile(), name, home, kind: 'human', selfName: carrier.selfName() ?? 'owner', ...(members.length && { members }) });
+      const r = await G2.create({ ...hfile(), name, home, kind: 'human', selfName: homeSelfName('owner'), ...(members.length && { members }) });
       carrier.wake?.({ now: true });
       return { group: homeOne(r.group.gid) ?? r.group, copies: r.invited?.copies ?? [] };
     })),
@@ -2399,7 +2407,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     }),
     'POST /api/groups/join': (b) => serial(() => homeCall(async () => {
       // An invitation over a pairing joins by its group's gid (one tap); else a code, a link or a name.
-      const r = await G2.join({ ...hfile(), code: b['code'] ?? hgid(b), ...(typeof b['with'] === 'string' && b['with'].trim() !== '' && { with: b['with'] }), name: carrier.selfName() ?? 'member', kind: 'human' });
+      const r = await G2.join({ ...hfile(), code: b['code'] ?? hgid(b), ...(typeof b['with'] === 'string' && b['with'].trim() !== '' && { with: b['with'] }), name: homeSelfName('member'), kind: 'human' });
       (data.gjoin ??= {})[r.group.gid] = { approve: r.approve, at: nowS() };
       saveData();
       carrier.wake?.({ now: true });
@@ -2412,7 +2420,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       return r;
     })),
     'POST /api/groups/sync': (b) => serial(() => homeCall(async () => {
-      const r = await G2.sync({ ...hfile(), ...(b['group'] !== undefined && { group: hgid(b) }), take: true });
+      const r = await G2.sync({ ...hfile(), ...(b['group'] !== undefined && { group: hgid(b) }), take: true, selfName: homeSelfName(null) });
       groupAsks();
       return { groups: r.groups.map((g) => homeOne(g.gid) ?? g) };
     })),
@@ -3230,8 +3238,9 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
         ...(r.freed && { freed: r.freed, ...againView(r) }), ...(r.both && { both: r.both }), ...(r.again && { again: { ...r.again, have: r.again.state === 'asked' ? holds(d, r.again.sha256) : false } }) })) };
     },
     // Retry (the "Not connected" card): a relay down is dialled at once, past a backoff's wait; a session believed up checked.
-    // {resume: true} (ui.js, back in front): carrier.resume only, no round (a dead socket cut and dialled at once; its login's
-    // round fetches what waits), not queued behind the page's work.
+    // {resume: true} (ui.js, back in front): carrier.resume and the home groups synced (homeRound: their rows the relay sent
+    // while the page was frozen, their counts on the list; nothing marked read), no round (a dead socket cut and dialled at
+    // once; its login's round fetches what waits), not queued behind the page's work.
     // network (ui.js's network-changed signal: the browser's online and connection change, the Android shell's default
     // network): the session pinged at once whatever it heard last (carrier.resume network), each transfer paused by a drop
     // tried again now and a channel gone quiet since dropped (transfer-engine.mjs network). A live call is the page's own
@@ -3239,7 +3248,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     // {network: true, throttled: true} and does nothing (a control looping it neither logs in nor offers transfers again).
     'POST /api/sync': (b) => (b?.network === true ? (Date.now() - netAt < NET_SIGNAL_MS ? { network: true, throttled: true }
       : (netAt = Date.now(), carrier.resume?.({ network: true }), transfers?.engine.network?.(), { network: true }))
-      : b?.resume === true ? (carrier.resume?.(), { resumed: true })
+      : b?.resume === true ? (carrier.resume?.(), homeRound(), { resumed: true })
       : serial(async () => { carrier.wake?.({ now: true, probe: true }); await carrier.sync(); return { synced: true }; })),
     'POST /api/history/clear': (b) => serial(async () => {
       // One chat (contact: its messages go, the rest stays, written again), or all of it. files false: the files stay, under Files.

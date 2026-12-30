@@ -507,7 +507,7 @@ export function pushWakes({ db, host, clock, log = () => {}, keyFile, anyAddress
   }
 
   return {
-    register, wake, connected, delivered, acked, ended, tidy, ack,
+    register, wake, connected, delivered, acked, ended, tidy, ack, unackedMs,
     has: (account) => s.get.get(account) !== undefined,
     pending: () => ({ inFlight, queued: queue.length, waiting: timers.size, woken: woken.size, unacked: unacked.size, held: holding.size, failing: fails.size }),
     vapidPublic: () => { const j = keys.vapid.export({ format: 'jwk' }); return b64u(Buffer.concat([Buffer.from([4]), Buffer.from(j.x, 'base64url'), Buffer.from(j.y, 'base64url')])); },

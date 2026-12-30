@@ -19,7 +19,13 @@
 //   a message                its notification (noteOf: the contact's name, the topic's, the text when "Show message text in
 //                              notifications" is on (else "New message"), "Photo", "Voice message", "File"; the chat's and the topic's level, the contact's quiet tier, "Alert me about"), one per
 //                              chat, tag chat:<did> or chat:<did>#<topic> as ui.js tags them; then { took: true }
-//   a group's                "New activity" (notify wake): its rows are the activity's page's to open
+//   a home group's row       its notification (homeNote: the group's name; "New message from <name>", the count when several,
+//                              or with "Show message text in notifications" on "<name>: <text>"; the group's level, a quiet
+//                              contact, "Alert me about"), one per group, tag group:<gid> as ui.js tags it. The receiver keeps a
+//                              session at the home relays of the page's home groups (carrier.setHomes, group2.mjs homes over
+//                              GROUPS2), opens them and syncs at each `home` the carrier says (group2.mjs sync, take: false:
+//                              the items stay for the activity's page, which takes them at its next sync)
+//   a pairwise group's       "New activity" (notify wake): its messages are the activity's page's to open
 //   a call                   ring (ringOf): the shell's ring (call-ring, the caller's name; CallService), "Ringing…" to a
 //                              contact shown presence, and the ring kept in RING_FILE; its end stops it ("Missed call" in
 //                              the chat's notification, as for a ring answered busy here). The activity's page
@@ -29,8 +35,8 @@
 //   {ev:"call-action"}       the ring's Decline: `end declined` to the caller, kept with the ring
 //   {ev:"wake"}              the session probed (carrier.resume: pinged, cut and dialled at once with no answer in 3 s); answered page {woke} with the next notification or ring, else
 //                              once the fetch for it is done (connected, nothing more delivered for SETTLE_MS, the look done)
-//                              whatever it notified (a muted chat, "Alert me about: nobody"); nothing came at all (a home
-//                              group's row, at a relay it keeps no session with): "New activity" first, as for a group;
+//                              whatever it notified (a muted chat, "Alert me about: nobody"); nothing came at all (a relay
+//                              it keeps no session with, a home relay a group joined since names): "New activity" first;
 //                              nothing but a blocked contact's envelope (dropped): no notification, page {woke, blocked}
 //   {ev:"nudge", probe?}     the end of Doze, a new network, Stay connected's alarm: the carrier dials at once (probe: a session
 //                              believed up checked too), as boot.mjs does for the activity's page
@@ -40,6 +46,7 @@
 // One timer of its own, a wake's settling (SETTLE_MS); else the carrier's keepalive and backoff.
 import { did as didOf, parseBytes } from 'sigelo';
 import { CALL_LABEL, CALL_SEND, Carrier, DEFAULT_RELAY, FWD_LABEL, QUOTE_LABELS, RE_LABEL, messageId, pathsFor } from './vendor/contact/carrier.mjs';
+import * as G2 from './vendor/contact/group2.mjs';
 import { androidPlatform, connectBridge, profileBridge, unb64 } from './platform-android.mjs';
 import { loadIdentity } from './platform-web.mjs';
 
@@ -51,6 +58,8 @@ export const RING_FILE = 'app/me.local.ring.json';
 /** The inbox ids a receiver notified (or left out), kept across its starts, so a new start notifies only what is new: { v: 1,
  *  ids }, pruned to what the inbox still holds (the activity's page takes the inbox at its login). */
 export const SHOWN_FILE = 'app/me.local.receiver.json';
+/** The page's home groups file (router.mjs groups2File, group2.mjs groups2Path of IDENTITY). */
+export const GROUPS2 = 'app/me.local.groups2.json';
 /** The longest line a notification takes (platform-android.mjs NOTE_MAX). */
 const NOTE = 100;
 /** A wake's fetch counts as done once connected and nothing more came for this long (above carrier.mjs QUIET, 400 ms). */
@@ -107,6 +116,25 @@ export function noteOf(m, { contact, data }) {
   return { tag: `chat:${did}${topic ? `#${topic}` : ''}`, title: clip(tname ? `${name} · ${tname}` : name), text: body };
 }
 
+/** What a home group's item is to a notification: a message or a poll (an edit, a reaction, a vote, a task: nothing). */
+const NOTED = new Set(['msg', 'poll']);
+/**
+ * A home group's notification for its new items (group2.mjs sync's, one group's, oldest first), or null: none. n: how many
+ * this group's notification counts now (this one's items included). As ui.js notifyNew says a group: the group's name;
+ * "<name>: <text>" with "Show message text in notifications" on, else "New message from <name>" for one, the count for
+ * several. None for a group at quiet or off, "Alert me about" nobody, an agent's under "people only", a quiet contact's.
+ */
+export function homeNote(items, { contacts = [], data, n = items.length }) {
+  const alerts = alertsOf(data), gid = String(items[0]?.group?.gid ?? '');
+  if (!/^[0-9a-f]{32}$/.test(gid) || alerts === 'none' || levelOf(data, gid) !== 'on') return null;
+  const quiet = (i) => contacts.some((c) => !c.revoked && c.tier === 'quiet' && (c.did === i.from || c.did === i.current_did || (c.chain ?? []).includes(i.from)));
+  const ok = items.filter((i) => NOTED.has(i.typ) && !i.edited && !(alerts === 'people' && (i.kind === 'agent' || i.role === 'agent')) && !quiet(i));
+  if (ok.length === 0) return null;
+  const last = ok.at(-1), who = String(last.name ?? ''), text = data?.settings?.notify_text === true ? clip(last.content) : '';
+  const line = text && who ? clip(`${who}: ${text}`) : n === 1 && who ? clip(t('New message from {name}', { name: who })) : n > 1 ? t('{n} new messages', { n }) : t('New message');
+  return { tag: `group:${gid}`, title: clip(last.group?.name || 'Sigelo'), text: line, count: ok.length };
+}
+
 /** The ring kept (RING_FILE): [{ from, content }], in the order the Line should take them: an end before its ring (a missed call). */
 export function keptRing(files) {
   const k = readJson(files, RING_FILE);
@@ -155,7 +183,7 @@ const op = (raw, o) => (typeof raw.receiver === 'function' ? raw.receiver(o) : r
  * The receiver's work over a connected bridge and its profile's platform: → { carrier, stop() }. raw: the bridge (the
  * page's own, not the profile's); hello: the shell's answer; platform: androidPlatform's for hello.profile.
  */
-export async function runReceiver({ raw, hello, platform, now = () => Date.now(), makeCarrier = (o) => new Carrier(o) }) {
+export async function runReceiver({ raw, hello, platform, now = () => Date.now(), makeCarrier = (o) => new Carrier(o), groups = G2 }) {
   const { files } = platform;
   if (files.read(FRESH) !== null) { await op(raw, { up: false, why: 'restore' }); return null; }
   let bytes = hello.identity ? unb64(hello.identity) : null;
@@ -175,7 +203,9 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
   // The inbox ids notified (or left out) already, by this receiver or an earlier one (SHOWN_FILE): a restart (the process
   // ended, the handoff again before the activity's page took the inbox) notified everything still kept once more.
   const shown = new Set((readJson(files, SHOWN_FILE)?.ids ?? []).filter((x) => typeof x === 'string' && x.length <= 128));
-  let woke = false, upSaid = false, looking = false, again = false, stopped = false, settle = null, wakeGot = 0, wakeBlocked = 0;
+  let woke = false, upSaid = false, looking = false, again = false, stopped = false, settle = null, wakeGot = 0, wakeBlocked = 0, homing = false, homeAgain = false;
+  // The home groups' items notified already (gid.mid), across starts as the inbox's ids are (SHOWN_FILE's homes).
+  const homeShown = new Set((readJson(files, SHOWN_FILE)?.homes ?? []).filter((x) => typeof x === 'string' && x.length <= 80));
   const counts = new Map(), online = new Set();   // online: the relays connected now
   // visible: never (a WebView with no window reads as visible): no liveness pings here, the keepalive alone (240 s).
   const carrier = makeCarrier({ identity: () => ({ secret: unhex(s.secret), bundle }), ...pathsFor(IDENTITY), ...env, ...(relay && !env.relay && { relay }), keep: true, platform, visible: () => false,
@@ -189,7 +219,12 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
       if (e.type === 'message' || e.type === 'file') void look();
       else if (e.type === 'call') void calls();
       else if (e.type === 'group') void groupNote();
+      else if (e.type === 'home') void homeLook();
     } });
+  // The home groups' relays too (the activity's page's setHomes): a session there, the groups opened, their rows live; the
+  // relay counts this phone here and needs no wake for them.
+  const homeFile = { carrier, file: GROUPS2 };
+  if (groups && typeof carrier.setHomes === 'function') carrier.setHomes(() => (files.read(GROUPS2) === null ? [] : groups.homes(homeFile)));
   const contactOf = (did) => carrier.contacts().contacts.find((c) => c.did === did) ?? null;
   const wokeSaid = (blocked = false) => { if (!woke) return; woke = false; clearTimeout(settle); settle = null; void raw.page({ woke: true, ...(blocked && { blocked: true }) }).catch(() => {}); };
   // What the carrier dropped from blocked contacts so far (its state's blocked_dropped, carrier.mjs "Blocked contacts"): the
@@ -202,10 +237,10 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
   function settled() {
     if (!woke || stopped) return;
     clearTimeout(settle);
-    settle = setTimeout(() => { settle = null; if (woke && !stopped && !looking && online.size > 0) void wokeDone(); }, SETTLE_MS);
+    settle = setTimeout(() => { settle = null; if (woke && !stopped && !looking && !homing && online.size > 0) void wokeDone(); }, SETTLE_MS);
   }
-  // Nothing came for the wake at all: what woke the phone is not here to read (a home group's row at its home relay, which
-  // only the activity's page keeps a session with): "New activity", as for a group, unless "Alert me about" is nobody.
+  // Nothing came for the wake at all: what woke the phone is not here to read (a relay this receiver keeps no session with):
+  // "New activity", as for a group, unless "Alert me about" is nobody.
   // Nothing came but a blocked contact's envelope, dropped by the carrier (THREAT-MODEL §2.27): no notification at all, and
   // the shell told so (page {woke, blocked}), which swallows its own "New message" fallback.
   async function wokeDone() {
@@ -234,10 +269,44 @@ export async function runReceiver({ raw, hello, platform, now = () => Date.now()
       if (added && !stopped) {
         const here = new Set(carrier.peek().map(messageId));
         for (const id of shown) if (!here.has(id)) shown.delete(id);
-        files.write(SHOWN_FILE, utf8(JSON.stringify({ v: 1, ids: [...shown] })));
+        files.write(SHOWN_FILE, utf8(JSON.stringify({ v: 1, ids: [...shown], homes: [...homeShown] })));
         await platform.flush();
       }
     } catch { /* kept at the next look */ } finally { looking = false; settled(); }
+  }
+  // A home group's `home` (connected there, a row came): its groups synced (take: false: the items stay for the activity's
+  // page), then one notification per group for what is new, written to SHOWN_FILE beside the inbox's ids.
+  async function homeLook() {
+    if (!groups) return;
+    if (homing) { homeAgain = true; return; }
+    homing = true;
+    try {
+      do {
+        homeAgain = false;
+        if (files.read(GROUPS2) === null) break;
+        const { items } = await groups.sync({ ...homeFile, take: false });
+        if (stopped) break;
+        const fresh = items.filter((i) => !homeShown.has(`${i.group?.gid}.${i.mid}`));
+        if (fresh.length === 0) continue;
+        wakeGot++;
+        for (const i of fresh) homeShown.add(`${i.group?.gid}.${i.mid}`);
+        const here = new Set(items.map((i) => `${i.group?.gid}.${i.mid}`));
+        for (const k of homeShown) if (!here.has(k)) homeShown.delete(k);
+        files.write(SHOWN_FILE, utf8(JSON.stringify({ v: 1, ids: [...shown], homes: [...homeShown] })));
+        await platform.flush();
+        const d = data(), cs = carrier.contacts().contacts, by = new Map();
+        for (const i of fresh) { const g = String(i.group?.gid ?? ''); by.set(g, [...(by.get(g) ?? []), i]); }
+        for (const [gid, l] of by) {
+          const tag = `group:${gid}`, probe = homeNote(l, { contacts: cs, data: d });
+          if (!probe) continue;
+          const n = (counts.get(tag) ?? 0) + probe.count;
+          counts.set(tag, n);
+          const note = homeNote(l, { contacts: cs, data: d, n });
+          delete note.count;
+          try { await raw.notify(note); tookOne(); } catch { /* notifications off: the activity's page says so */ }
+        }
+      } while (homeAgain && !stopped);
+    } catch { /* read again at the next `home` */ } finally { homing = false; settled(); }
   }
   async function groupNote() {
     if (alertsOf(data()) === 'none') return;

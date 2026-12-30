@@ -85,7 +85,7 @@ for ids a search answered only. Searches counted in `/stats`, words never logged
 
 UnifiedPush wakes (`push.mjs`): one per 15 minutes per away reader at most; silent envelopes
 (0x40) never. A connected reader leaving deliveries unacknowledged `RELAY_PUSH_UNACKED_MS` (20000;
-0 off) is away: a frozen phone still answers pings.
+0 off) is away: a frozen phone still answers pings. So is a timed home reader.
 
 ## What it logs and keeps
 
