@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keygen } from 'sigelo';
 import { Carrier, pathsFor } from './carrier.mjs';
-import { bootTime, holderText, lockText, machine, openPath, owner, pidStart, placeLock, platform as node, sendable, sendScope, staleLock, staleWhy, takeAway, transact } from './platform-node.mjs';
+import { bootTime, holderText, lockText, machine, openPath, owner, pidStart, placeLock, platform as node, sendable, sendScope, staleLock, staleWhy, takeAway, takeStale, transact } from './platform-node.mjs';
 import { spawn } from 'node:child_process';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -132,6 +132,37 @@ const checkOf = (f) => { try { f(); return 'accepted'; } catch (e) { return e.co
     const o3 = await owner(idf);
     ok(readFileSync(pf, 'utf8') === `${process.pid}\n${machine()}`, 'owner: an empty lock a minute old (a writer that died): taken over');
     o3.release();
+    // The take-over interleaved by hand (takeStale's at hook): another process acting while this one is inside it. Once two
+    // processes that had both read one stale lock ended up both holding the lock (the slower moved the faster's fresh lock aside).
+    {
+      const stale = `${dead}\n${machine()}\n`, other = `${process.pid + 1}\n${machine()}\n`, beside = () => readdirSync(ld).filter((x) => /\.(stale|takeover|tmp)$/.test(x));
+      writeFileSync(lk, stale);
+      let mid = null;
+      const r1 = staleLock(lk, () => {}, (at) => {
+        if (at !== 'examined') return;
+        // Another process that read the same stale lock: refused the take-over (busy), it cannot place its lock; nothing moved.
+        mid = { again: takeStale(lk, () => 'stale'), viaStale: staleLock(lk, () => {}), place: (() => { try { placeLock(lk, other); return 'placed'; } catch (e) { return e.code; } })(), still: readFileSync(lk, 'utf8') };
+      });
+      ok(r1 === true && mid?.again === 'busy' && mid.viaStale === false && mid.place === 'EEXIST' && mid.still === stale && !existsSync(lk) && beside().length === 0,
+        `takeStale: held after judging (examined): another's take-over is busy, its lock cannot be placed, the stale lock stays until this one removes it (${JSON.stringify([r1, mid])})`);
+      writeFileSync(lk, stale);
+      const r2 = staleLock(lk, () => {}, (at) => { if (at === 'moved') placeLock(lk, other); });
+      ok(r2 === true && readFileSync(lk, 'utf8') === other && beside().length === 0, 'takeStale: another takes the lock once the stale one is moved aside (moved): its lock stays, only the stale one removed');
+      rmSync(lk);
+      // A guard left by a process killed inside its take-over: taken away (busy once), then the stale lock is; one from another host stays.
+      writeFileSync(lk, stale); writeFileSync(`${lk}.takeover`, stale);
+      const g1 = takeStale(lk, () => 'stale'), g2 = staleLock(lk, () => {});
+      ok(g1 === 'busy' && g2 === true && !existsSync(lk) && beside().length === 0, `takeStale: a guard whose process is gone: removed, then the stale lock (${JSON.stringify([g1, g2])})`);
+      writeFileSync(lk, stale); writeFileSync(`${lk}.takeover`, `${dead}\nbox2 ${mb} ${mn}\n`);
+      const g3 = staleLock(lk, () => {});
+      ok(g3 === false && readFileSync(lk, 'utf8') === stale && existsSync(`${lk}.takeover`), 'takeStale: a guard from another host: never removed here, the lock left');
+      writeFileSync(`${lk}.takeover`, '');
+      ok(staleLock(lk, () => {}) === false && existsSync(`${lk}.takeover`), 'takeStale: an empty guard just made: held');
+      utimesSync(`${lk}.takeover`, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+      ok(staleLock(lk, () => {}) === false && staleLock(lk, () => {}) === true && beside().length === 0, 'takeStale: an empty guard a minute old: removed, then the stale lock');
+      writeFileSync(lk, stale); writeFileSync(`${lk}.takeover`, stale);
+      ok(transact(join(ld, 'x'), () => readFileSync(lk, 'utf8')) === `${process.pid}\n${machine()}\n` && !existsSync(lk) && beside().length === 0, 'transact: a stale lock and a stale guard: both cleared, the lock taken and released');
+    }
   } finally { rmSync(ld, { recursive: true, force: true }); }
 }
 

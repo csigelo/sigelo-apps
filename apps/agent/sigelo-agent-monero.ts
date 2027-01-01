@@ -75,22 +75,72 @@ export function holderText(raw: string): string | null {
   return `pid ${pid}${Number.isFinite(t) ? `, running since ${new Date(t).toISOString().slice(0, 19).replace('T', ' ')} UTC` : ''}`;
 }
 
-/** A stale lock (staleWhy): removed, one line (read twice: one taken over meanwhile stays). Held elsewhere: never. */
-function staleLock(lock: string): boolean {
-  const held = (): string | null => { try { return readFileSync(lock, 'utf8').trim(); } catch { return null; } }, raw = held();
-  let mt = Date.now();
-  try { mt = statSync(lock).mtimeMs; } catch {}
-  const why = raw === null ? null : staleWhy(raw, mt);
-  if (why === null || held() !== raw) return false;
-  // Renamed aside, then read: a fresh lock another process made meanwhile is put back, never removed (platform-node.mjs takeAway).
-  const aside = `${lock}.${randomBytes(6).toString('hex')}.stale`;
-  try { renameSync(lock, aside); } catch { return false; }
-  let got = '';
+// Taking a stale lock away. Two processes that both read the same stale lock must never both act on it: the slower one would
+// move aside the fresh lock the faster one made meanwhile (a rename acts on whatever is at the name now), and while it put it
+// back a third could take the empty name: two holders. So the take-over runs under `<lock>.takeover` (created exclusively, held
+// for a few system calls): inside it the lock is read, judged stale by its text, moved aside, read again and removed. A lock
+// judged stale has no live holder to release it, and no one else removes it while the guard is held, so what moves is what was
+// judged. A guard whose process is gone (killed inside those calls) is itself taken away, as before (moved aside, read again).
+const LOCK_GUARD_YOUNG_MS = 10_000;
+/** The test hook (SIGELO_TEST_LOCK_PAUSE="<point>=<file>", point examined | moved): at that point of takeStale this process writes
+ *  <file>.at and waits until <file> exists (at most 20 s), so a test can interleave another process there. */
+function pauseAt(point: 'examined' | 'moved'): void {
+  const v = process.env['SIGELO_TEST_LOCK_PAUSE'];
+  if (!v || !v.startsWith(`${point}=`)) return;
+  const f = v.slice(point.length + 1), idle = new Int32Array(new SharedArrayBuffer(4)), end = Date.now() + 20_000;
+  try { writeFileSync(`${f}.at`, String(process.pid)); } catch {}
+  while (Date.now() < end) { try { statSync(f); return; } catch {} Atomics.wait(idle, 0, 0, 10); }
+}
+/** The guard of a lock's take-over left by a process that is gone: moved aside, read again, removed (only that one). */
+function clearGuard(g: string): void {
+  let raw: string, mt: number;
+  try { raw = readFileSync(g, 'utf8').trim(); mt = statSync(g).mtimeMs; } catch { return; }
+  if (raw === '' ? Date.now() - mt < LOCK_GUARD_YOUNG_MS : staleWhy(raw, mt) === null) return;
+  const aside = `${g}.${randomBytes(6).toString('hex')}.stale`;
+  try { renameSync(g, aside); } catch { return; }
+  let got: string | null = null;
   try { got = readFileSync(aside, 'utf8').trim(); } catch {}
-  if (got !== raw) { try { linkSync(aside, lock); } catch {} rmSync(aside, { force: true }); return false; }
+  if (got !== raw) { try { linkSync(aside, g); } catch {} }
   rmSync(aside, { force: true });
-  const t = /^\d+/.exec(raw!)?.[0];
-  console.error(`sigelo-agent: removed the stale lock ${lock} (${t ? `pid ${t}: ` : 'no pid in it: '}${why})`);
+}
+/**
+ * The lock file `lock` taken away when `stale(text, mtimeMs)` judges its text stale (→ a reason, or null while held), under the
+ * take-over guard. → { raw, why } of the lock removed; 'busy' when another process is taking it over right now (wait a moment
+ * and look again); null when there was nothing stale to take.
+ */
+export function takeStale(lock: string, stale: (raw: string, mtimeMs: number) => string | null): { raw: string; why: string } | 'busy' | null {
+  const g = `${lock}.takeover`, mine = `${process.pid}\n${machine()}\n`;
+  try { placeLock(g, mine); } catch (e) {
+    const c = (e as { code?: string }).code;
+    if (c === 'ENOENT') return null;
+    if (c !== 'EEXIST') throw e;
+    clearGuard(g);
+    return 'busy';
+  }
+  try {
+    let raw: string, mt: number;
+    try { raw = readFileSync(lock, 'utf8'); mt = statSync(lock).mtimeMs; } catch { return null; }
+    const why = stale(raw, mt);
+    if (why === null) return null;
+    pauseAt('examined');
+    const aside = `${lock}.${randomBytes(6).toString('hex')}.stale`;
+    try { renameSync(lock, aside); } catch { return null; }
+    pauseAt('moved');
+    let got: string | null = null;
+    try { got = readFileSync(aside, 'utf8'); } catch {}
+    // Never so under the guard (the lock judged stale has no one to replace it); if it were, the lock goes back where it was.
+    if (got !== raw) { try { linkSync(aside, lock); } catch {} rmSync(aside, { force: true }); return null; }
+    rmSync(aside, { force: true });
+    return { raw, why };
+  } finally { rmSync(g, { force: true }); }
+}
+
+/** A stale lock (staleWhy): removed under the take-over guard, one line. Held elsewhere: never. → whether it was removed. */
+function staleLock(lock: string): boolean {
+  const t = takeStale(lock, (raw, mt) => staleWhy(raw.trim(), mt));
+  if (t === null || t === 'busy') return false;
+  const pid = /^\d+/.exec(t.raw.trim())?.[0];
+  console.error(`sigelo-agent: removed the stale lock ${lock} (${pid ? `pid ${pid}: ` : 'no pid in it: '}${t.why})`);
   return true;
 }
 

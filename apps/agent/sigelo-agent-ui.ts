@@ -45,13 +45,13 @@ import { fileURLToPath } from 'node:url';
 import { did, verify, VERSION, type Attestation, type Genesis } from 'sigelo';
 import * as id from './sigelo-agent.ts';
 import { signer } from './sigelo-agent-keys.ts';
-import { machine, withLock } from './sigelo-agent-monero.ts';
+import { machine, takeStale, withLock } from './sigelo-agent-monero.ts';
 import { enrolInto, keeperPath, readKeeper, rootOf, workersOf, writeKeeper, type Keeper } from './sigelo-agent-enrol.ts';
 import { clusterOfWorker, clusterSummary, deviceRound, renewWorkers, hasTty, hereOf, listOf, recordsPath, seatGate, seatInfo, seatOfList, terminalQr, ttyLine, ttyWrite, type DevMsg } from './sigelo-agent-device.ts';
 import { CONTROL_NAME, controlLine, defaultAddress, isRelay, isScope, lanControls, loadAead, newControl, openRequest, R_BODY_MAX, remoteCall, sealAnswer, type AnyControl, type Control, type Scope } from './sigelo-agent-remote.ts';
 import { relayControls, type RelayCarrier, type Relays } from './sigelo-agent-control.ts';
 import { devicePage, type DevicePage } from './sigelo-agent-device.ts';
-import { agentsDirFor, busyText, contactDir, contactLib, contactModule, heldLocks, humanPath, insideAgents, operatorFile, lockHolder, lockPath, pidAlive, safeJson, safeText, unreadable, type LinkLib } from './sigelo-agent-contact.ts';
+import { agentsDirFor, busyText, contactDir, contactLib, contactModule, heldLocks, holderOf, humanPath, insideAgents, operatorFile, lockHolder, lockPath, pidAlive, safeJson, safeText, unreadable, type LinkLib } from './sigelo-agent-contact.ts';
 import type { GroupLib } from './sigelo-agent-group.ts';
 import * as spend from './sigelo-agent-spend.ts';
 import { makeWallet, rpc as walletRpc, CURRENCIES, type WalletData } from './sigelo-agent-wallet.ts';
@@ -213,15 +213,23 @@ export function takeLock(identity: string, kind: 'ui' | 'watch' = 'ui', spool: s
     return true;
   };
   writeFileSync(tmp, mine, { mode: 0o600, flag: 'wx' });
+  const idle = new Int32Array(new SharedArrayBuffer(4));
+  // A stale lock: this one's holder gone, or its pid now runs something else (holderOf: this process, pid 1, not sigelo); an
+  // empty one only once it is old. Judged by the text read, under the take-over guard (sigelo-agent-monero.ts takeStale).
+  const stale = (raw: string, mt: number): string | null => holderOf(f, raw) !== null || (raw.trim() === '' && Date.now() - mt < LOCK_YOUNG_MS) ? null : 'stale';
   try {
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 200; i++) {
       if (create()) {
+        // Read back: the lock at the name is this one (never so otherwise; if it were, it is not ours to remove).
+        let back: string | null = null;
+        try { back = readFileSync(f, 'utf8'); } catch {}
+        if (back !== mine) continue;
         heldLocks.add(f);
         return () => { heldLocks.delete(f); try { if (readFileSync(f, 'utf8').trim() === mine) rmSync(f, { force: true }); } catch {} };
       }
       let seen: string;
       try { seen = readFileSync(f, 'utf8'); } catch { continue; }   // gone meanwhile: tried again
-      const h = lockHolder(identity);
+      const h = holderOf(f, seen);
       if (h !== null) {
         const what = kind === 'ui' ? (h.kind === 'ui' ? 'a second page' : 'a page') : (h.kind === 'watch' ? 'a second watcher' : 'a watcher');
         throw Object.assign(new Error(busyText(identity, h, what)), { check: 'busy' });
@@ -232,20 +240,12 @@ export function takeLock(identity: string, kind: 'ui' | 'watch' = 'ui', spool: s
         try { age = Date.now() - statSync(f).mtimeMs; } catch {}
         if (age < LOCK_YOUNG_MS) throw Object.assign(new Error(`${identity} is being taken by another sigelo process right now: try again in a moment`), { check: 'busy' });
       }
-      // Left by a process that is gone; or its pid now runs something else (lockHolder: this process, pid 1, not sigelo). Taken
-      // over by moving it aside (one rename: what moves is exactly what was there) and reading it again: the text judged stale →
-      // deleted; another (a fresh lock another process took meanwhile) → put back, and asked again. Never a delete by name.
-      const aside = `${f}.${tag}.stale`;
-      try { renameSync(f, aside); } catch { continue; }
-      let moved: string | null = null;
-      try { moved = readFileSync(aside, 'utf8'); } catch {}
-      if (moved === seen) {
-        const was = Number(/^(\d+)/.exec(seen.trim())?.[1]);
+      const t = takeStale(f, stale);
+      if (t === 'busy') { Atomics.wait(idle, 0, 0, 10); continue; }
+      if (t !== null) {
+        const was = Number(/^(\d+)/.exec(t.raw.trim())?.[1]);
         if (Number.isSafeInteger(was) && was > 0 && pidAlive(was)) process.stderr.write(`sigelo-agent: stale lock from pid ${was} taken over (${f})\n`);
-      } else {
-        try { linkSync(aside, f); } catch {}
       }
-      rmSync(aside, { force: true });
     }
   } finally { rmSync(tmp, { force: true }); }
   throw new Error(`cannot take ${f}`);

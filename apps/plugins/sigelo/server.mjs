@@ -2669,6 +2669,7 @@ __export(sigelo_agent_monero_exports, {
   pidStart: () => pidStart,
   receive: () => receive,
   staleWhy: () => staleWhy,
+  takeStale: () => takeStale,
   verifyInvoice: () => verifyInvoice,
   wallet: () => wallet,
   walletSet: () => walletSet,
@@ -2705,43 +2706,106 @@ function holderText(raw) {
   const t = start !== null ? bootTime() + Number(start) / 100 * 1e3 : NaN;
   return `pid ${pid}${Number.isFinite(t) ? `, running since ${new Date(t).toISOString().slice(0, 19).replace("T", " ")} UTC` : ""}`;
 }
-function staleLock(lock) {
-  const held2 = () => {
+function pauseAt(point) {
+  const v = process.env["SIGELO_TEST_LOCK_PAUSE"];
+  if (!v || !v.startsWith(`${point}=`)) return;
+  const f = v.slice(point.length + 1), idle = new Int32Array(new SharedArrayBuffer(4)), end = Date.now() + 2e4;
+  try {
+    writeFileSync2(`${f}.at`, String(process.pid));
+  } catch {
+  }
+  while (Date.now() < end) {
     try {
-      return readFileSync2(lock, "utf8").trim();
+      statSync(f);
+      return;
     } catch {
-      return null;
     }
-  }, raw = held2();
-  let mt = Date.now();
-  try {
-    mt = statSync(lock).mtimeMs;
-  } catch {
+    Atomics.wait(idle, 0, 0, 10);
   }
-  const why = raw === null ? null : staleWhy(raw, mt);
-  if (why === null || held2() !== raw) return false;
-  const aside = `${lock}.${randomBytes3(6).toString("hex")}.stale`;
+}
+function clearGuard(g) {
+  let raw, mt;
   try {
-    renameSync2(lock, aside);
+    raw = readFileSync2(g, "utf8").trim();
+    mt = statSync(g).mtimeMs;
   } catch {
-    return false;
+    return;
   }
-  let got = "";
+  if (raw === "" ? Date.now() - mt < LOCK_GUARD_YOUNG_MS : staleWhy(raw, mt) === null) return;
+  const aside = `${g}.${randomBytes3(6).toString("hex")}.stale`;
+  try {
+    renameSync2(g, aside);
+  } catch {
+    return;
+  }
+  let got = null;
   try {
     got = readFileSync2(aside, "utf8").trim();
   } catch {
   }
   if (got !== raw) {
     try {
-      linkSync(aside, lock);
+      linkSync(aside, g);
     } catch {
     }
-    rmSync(aside, { force: true });
-    return false;
   }
   rmSync(aside, { force: true });
-  const t = /^\d+/.exec(raw)?.[0];
-  console.error(`sigelo-agent: removed the stale lock ${lock} (${t ? `pid ${t}: ` : "no pid in it: "}${why})`);
+}
+function takeStale(lock, stale) {
+  const g = `${lock}.takeover`, mine = `${process.pid}
+${machine()}
+`;
+  try {
+    placeLock(g, mine);
+  } catch (e) {
+    const c = e.code;
+    if (c === "ENOENT") return null;
+    if (c !== "EEXIST") throw e;
+    clearGuard(g);
+    return "busy";
+  }
+  try {
+    let raw, mt;
+    try {
+      raw = readFileSync2(lock, "utf8");
+      mt = statSync(lock).mtimeMs;
+    } catch {
+      return null;
+    }
+    const why = stale(raw, mt);
+    if (why === null) return null;
+    pauseAt("examined");
+    const aside = `${lock}.${randomBytes3(6).toString("hex")}.stale`;
+    try {
+      renameSync2(lock, aside);
+    } catch {
+      return null;
+    }
+    pauseAt("moved");
+    let got = null;
+    try {
+      got = readFileSync2(aside, "utf8");
+    } catch {
+    }
+    if (got !== raw) {
+      try {
+        linkSync(aside, lock);
+      } catch {
+      }
+      rmSync(aside, { force: true });
+      return null;
+    }
+    rmSync(aside, { force: true });
+    return { raw, why };
+  } finally {
+    rmSync(g, { force: true });
+  }
+}
+function staleLock(lock) {
+  const t = takeStale(lock, (raw, mt) => staleWhy(raw.trim(), mt));
+  if (t === null || t === "busy") return false;
+  const pid = /^\d+/.exec(t.raw.trim())?.[0];
+  console.error(`sigelo-agent: removed the stale lock ${lock} (${pid ? `pid ${pid}: ` : "no pid in it: "}${t.why})`);
   return true;
 }
 function nonce16() {
@@ -2907,7 +2971,7 @@ function verifyInvoice(inv, bundle2, now) {
     attested_by: Object.keys(result.attestations)
   };
 }
-var one2, pidStart, bootTime, here, machine, elsewhereText, pidAlive, NETS, BINDING_TTL, LOOKAHEAD, LOCK_TRIES, LOCK_MS, SPEND_KEYS, FIELDS, hex;
+var one2, pidStart, bootTime, here, machine, elsewhereText, pidAlive, LOCK_GUARD_YOUNG_MS, NETS, BINDING_TTL, LOOKAHEAD, LOCK_TRIES, LOCK_MS, SPEND_KEYS, FIELDS, hex;
 var init_sigelo_agent_monero = __esm({
   "apps/agent/sigelo-agent-monero.ts"() {
     "use strict";
@@ -2948,6 +3012,7 @@ var init_sigelo_agent_monero = __esm({
         return e.code === "EPERM";
       }
     };
+    LOCK_GUARD_YOUNG_MS = 1e4;
     NETS = ["mainnet", "stagenet", "testnet"];
     BINDING_TTL = 30 * 86400;
     LOOKAHEAD = 200;

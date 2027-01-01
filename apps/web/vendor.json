@@ -275,7 +275,7 @@
   },
   "vendor/contact/page.mjs": {
    "from": "apps/contact/page.mjs",
-   "sha256": "973ae63a7a1ea89edf58b0d02b1bae75dba96bc1d0a65d6ef11f0bd8972db1e0"
+   "sha256": "42fa9a82a82015bd610bbd9c245b18de36cec49c96d7fed275daf264d63d5c6b"
   },
   "vendor/contact/photo.mjs": {
    "from": "apps/contact/photo.mjs",

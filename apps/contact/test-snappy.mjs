@@ -26,6 +26,7 @@ function world(n, msgs = 0) {
     sendAll: async (to, texts) => { if (R.hold) await R.hold.p; R.sent.push([to, texts[0]]); return [{ status: 'sent', id: `m${R.sent.length}`, to }]; },
     seen: async (to, upto) => { if (R.hold) await R.hold.p; R.seen.push([to, upto]); return { status: 'sent' }; },
     clockOffset: () => 0,
+    mirrorTo: () => [],
   };
   const carrier = new Proxy(real, { get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : () => undefined) });
   const ds = Object.keys(persons), at = Math.floor(Date.now() / 1000) - msgs;
@@ -72,7 +73,28 @@ const timed = async (f) => { const t0 = performance.now(); const r = await f(); 
   await call('POST', '/api/read', { contact: A });
   const t2 = {}, tag2 = await timed(() => call('POST', '/api/tag', { contact: A, tags: ['x'] }, t2));
   ok(tag2.ms < 200 && t2.wait < 50, `a write while a seen receipt waits for the relay: at once (${Math.round(tag2.ms)} ms, ${Math.round(t2.wait)} ms queued)`);
+  try { await page.halt?.(); } catch {}
+}
+
+// Seen receipts off, set while receipts wait in their lane: it governs the reads after it, never one made before it. Bo's read
+// (receipts on) queued behind A's receipt the relay holds, then receipts turned off: Bo's receipt still names what he read; a
+// read after the switch sends none. (On a fast machine the setting overtook the lane and a read made while on went out as 0.)
+{
+  const { page, call, R, ds } = world(3, 30);
+  try { await page.start(); } catch {}
+  await sleep(50);
+  const [, Bo, A] = ds, bos = page.recs.filter((r) => r.kind === 'in' && r.did === Bo);
+  let release; R.hold = { p: new Promise((r) => { release = r; }) };
+  const before = R.seen.length;
+  await call('POST', '/api/read', { contact: A });
+  await call('POST', '/api/read', { contact: Bo, upto: bos[0].n });
+  const off = await call('POST', '/api/settings', { seen_receipts: false });
+  const rest = await call('POST', '/api/read', { contact: Bo });
   release(); R.hold = null;
+  await sleep(50);
+  const bo = R.seen.slice(before).filter(([to]) => to === Bo), a = R.seen.slice(before).filter(([to]) => to === A);
+  ok(off.status === 200 && off.body.seen_receipts === false && rest.body.moved === true && a.length === 1 && a[0][1] > 0 && bo.length === 1 && bo[0][1] === bos[0].iat,
+    `a read, then seen receipts off while receipts wait: that read's receipt goes as read (${bos[0].iat}); the read after the switch sends none (${JSON.stringify([R.seen.slice(before), off.status])})`);
   try { await page.halt?.(); } catch {}
 }
 

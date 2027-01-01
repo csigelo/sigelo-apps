@@ -1357,16 +1357,20 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
         seenOut(() => carrier.seen(d, upto, { fold: true, steps: true, topics: true, topic: t }));
         return;
       }
-      const s = (data.seen[d] ??= { sent: 0, told: false }), upto = receiptsOn() ? shownUpto(d) : 0;
+      const on = receiptsOn(), s = (data.seen[d] ??= { sent: 0, told: false }), upto = on ? shownUpto(d) : 0;
       // topics: 1 goes to every contact once, receipts on or off (seen 0 when off: it says nothing read), so two apps paired
       // before topics, receipts off on both, still learn each other's (topic_peer).
       // caption: 1 and album: 1 (every receipt says them, carrier.mjs) the same way: once more to a contact told before them.
-      const due = receiptsOn() && upto > s.sent && (x.seen_peer || !s.told), topicsDue = s.topics !== true || s.caption !== true || s.album !== true;
+      const due = on && upto > s.sent && (x.seen_peer || !s.told), topicsDue = s.topics !== true || s.caption !== true || s.album !== true;
       if (!due && !topicsDue && !(answer && !s.told)) return;
-      if (receiptsOn()) s.sent = Math.max(s.sent, upto);
+      if (on) s.sent = Math.max(s.sent, upto);
       s.told = true; s.topics = true; s.caption = true; s.album = true; saveData();
+      // What it says is fixed here, at the read, with the setting as it is now: the receipt waits in its lane, and a setting
+      // changed meanwhile (a route of the writes' lane, never behind it) governs the reads after it, not this one. Read then
+      // turned off: this read's receipt still goes (its mark says sent); turned off then read: none (seen 0, above).
+      const says = on ? s.sent : 0;
       // fold: true: this app folds a hosted agent's progress lines (ui.js progressRuns): its host sends them live.
-      seenOut(() => carrier.seen(d, receiptsOn() ? s.sent : 0, { fold: true, steps: true, topics: true }));
+      seenOut(() => carrier.seen(d, says, { fold: true, steps: true, topics: true }));
     } catch {}
   }
   // A chat's read mark to n (never back): its messages up to n read; the seen receipt when one is due. A standby's read

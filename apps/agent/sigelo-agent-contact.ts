@@ -663,8 +663,15 @@ export function sigeloProcess(pid: number, platform: string = process.platform):
  * pid namespace, a container) names a pid this process cannot see: always the holder, with its host (never stale here).
  */
 export function lockHolder(identity: string): { pid: number; kind: 'ui' | 'watch'; spool?: string; host?: string } | null {
+  const f = lockPath(identity);
+  let text: string;
+  try { text = readFileSync(f, 'utf8'); } catch { return null; }
+  return holderOf(f, text);
+}
+/** lockHolder for the text of the lock file f as read (the take-over judges the text it read, not the file as it is later). */
+export function holderOf(f: string, text: string): { pid: number; kind: 'ui' | 'watch'; spool?: string; host?: string } | null {
   try {
-    const f = lockPath(identity), l = lockText(readFileSync(f, 'utf8')), m = /^(\d+)( watch(?: (.+))?)?$/.exec(l.first);
+    const l = lockText(text), m = /^(\d+)( watch(?: (.+))?)?$/.exec(l.first);
     const pid = Number(m?.[1]);
     if (!m || !Number.isSafeInteger(pid) || pid <= 0) return null;
     if (l.host !== null) return { pid, kind: m[2] ? 'watch' : 'ui', ...(m[3] && { spool: m[3] }), host: l.host };

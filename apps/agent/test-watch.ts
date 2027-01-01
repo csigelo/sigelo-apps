@@ -511,8 +511,48 @@ await new Promise((r) => setTimeout(r, 1200)); process.exit(0);`;
       if (n > 1) twice++; if (n === 0) none++;
       rmSync(lk, { force: true });
     }
-    const left = readdirSync(H).filter((x) => /\.(stale|new)$/.test(x));
+    const left = readdirSync(H).filter((x) => /\.(stale|new|takeover)$/.test(x));
     ok(`lock: three children over one stale lock, ${rounds} rounds: one holder each round, never two; no file left beside it`, twice === 0 && none === 0 && left.length === 0, JSON.stringify({ twice, none, left }));
+  }
+  // The same race, interleaved by hand (SIGELO_TEST_LOCK_PAUSE): a child held inside its take-over, right after judging the stale
+  // lock (examined) or right after moving it aside (moved), while another child takes the lock. Once a fast runner let a child
+  // that had judged the stale lock move aside the fresh lock another had just made: two holders.
+  {
+    const child = `import { takeLock } from ${JSON.stringify(join(import.meta.dirname, 'sigelo-agent-ui.ts'))};
+import { existsSync } from 'node:fs';
+const [idf, quit] = process.argv.slice(-2);
+try { takeLock(idf, 'watch'); console.log('GOT'); } catch (e) { console.log('busy'); }
+while (!existsSync(quit)) await new Promise((r) => setTimeout(r, 20));
+process.exit(0);`;
+    const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+    const until = async (f: () => boolean, ms = 30000): Promise<boolean> => { for (const end = Date.now() + ms; !f() && Date.now() < end;) await sleep(20); return f(); };
+    // A child: its first line (GOT or busy) as it comes; it stays (a live holder) until quit exists.
+    const run = (quit: string, env: Record<string, string> = {}): { said: () => string; closed: Promise<void> } => {
+      const c = spawn(process.execPath, ['--input-type=module', '-e', child, idf, quit], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...env } });
+      let o = ''; c.stdout.on('data', (d: Buffer) => { o += String(d); });
+      return { said: () => o.trim(), closed: new Promise<void>((r) => c.on('close', () => r())) };
+    };
+    for (const point of ['examined', 'moved'] as const) {
+      const go = join(H, `go-${point}`), quit = join(H, `quit-${point}`), stale = `${2 ** 22 + 777} watch`;
+      writeFileSync(lk, stale);
+      const a = run(quit, { SIGELO_TEST_LOCK_PAUSE: `${point}=${go}` });
+      const paused = await until(() => existsSync(`${go}.at`));
+      // b runs to its answer while a is held there: examined → a holds the take-over, b waits for it and gives up (busy), the
+      // stale lock untouched; moved → the stale lock is gone from its name, b takes the lock.
+      const b = run(quit);
+      await until(() => b.said() !== '');
+      const during = existsSync(lk) ? readFileSync(lk, 'utf8') : null, aBefore = a.said();
+      writeFileSync(go, '');
+      await until(() => a.said() !== '');
+      const holder = C.lockHolder(idf), aSaid = a.said(), bSaid = b.said();
+      writeFileSync(quit, '');
+      await Promise.all([a.closed, b.closed]);
+      const left = readdirSync(H).filter((x) => /\.(stale|new|takeover)$/.test(x));
+      const want = point === 'examined' ? bSaid === 'busy' && during === stale && aSaid === 'GOT' : bSaid === 'GOT' && aSaid === 'busy';
+      ok(`lock: a child held inside its take-over (${point}) while another takes the lock: ${point === 'examined' ? 'the other waits, then the first holds it' : 'the other holds it, the first is refused'}; one holder, nothing left beside it`,
+        paused && aBefore === '' && want && holder !== null && left.length === 0, JSON.stringify({ paused, aBefore, aSaid, bSaid, during, holder, left }));
+      rmSync(lk, { force: true });
+    }
   }
   ok('lock: sigeloProcess off Linux: not knowable (null)', C.sigeloProcess(process.pid, 'darwin') === null && C.sigeloProcess(process.pid, 'win32') === null);
   rmSync(H, { recursive: true, force: true });

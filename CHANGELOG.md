@@ -8,11 +8,13 @@ Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go m
 ## apps unreleased
 - **App:** Send shows your message at once with a clock and empties the box; a slow relay no longer holds the button, and a refused message comes back in the box.
 - **App:** a read mark, a pin or a setting no longer waits behind a message still waiting for the relay.
+- **App:** a chat you read just before turning seen receipts off still tells the sender you read it; before, that receipt could go out empty, so their message kept one tick.
 - **App:** a message in another chat no longer redraws the open chat; the chat list keeps the rows that did not change, so a tap during a refresh is not lost.
 - **App:** a chat opens its header and box first, its messages the frame after; what a tap changed shows at once, not at the next refresh.
 - **App:** typing no longer writes the draft at every key, and adding a message no longer copies the whole history.
 - **App:** Settings → Diagnostics → Performance trace: timings of your taps and screens, no messages or names, to copy or send to your agent.
 - **Always on:** a lock left by an unclean shutdown no longer stops `host` and `watch` at the next boot: one left by a process that is gone, by an earlier boot or by a reused pid is removed with one line.
+- **Always on:** two programs starting at once over a lock left by an unclean shutdown can no longer both take it; only one holds it, the other waits or is refused.
 - **Always on:** a lock still held after 5 s names the running process holding it (its pid, since when) instead of asking you to delete the file.
 - **Always on:** the Linux unit waits up to 5 min for a home on its own volume, says so in its log, and no longer names network-online.target, which a user unit cannot use.
 - **Always on:** `service install --system` prints a system unit that runs as you after your home volume and the network; `--apply` installs it with sudo; `service remove --system` undoes it.
