@@ -1828,9 +1828,11 @@ function walStates(r, name, tag = name) {
   const cutAt = now;
   A1.client.stream.destroy();
   ok(await until(() => offlineAt(C.client, t) === cutAt && offlineAt(C.client, t2) === cutAt), `presence: a cut session that set the will: the relay sends {"presence":"offline","at"} on each of its topics, at the relay's time (${messages(C.client, t).at(-1)?.p})`);
+  now += 3600;
   const D = await login(hana, {}, pr);
   await subscribe(D.client, t, 1); await sleep(100);
   ok(messages(D.client, t).length === 1 && JSON.parse(messages(D.client, t)[0].p).presence === 'offline' && messages(D.client, t)[0].packet.retain === true, 'presence: the offline marker is the one held: a later subscriber gets it');
+  ok(offlineAt(D.client, t) === cutAt, `presence: a subscriber an hour later reads the time the session ended, not its own (${offlineAt(D.client, t)} = ${cutAt})`);
   // Reconnect: online again; a takeover by a later login of the same identity sends no offline.
   const A2 = await login(alice, { will: WILL }, pr), m3 = payload(318);
   await publish(A2.client, t, m3);

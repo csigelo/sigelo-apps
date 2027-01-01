@@ -275,7 +275,7 @@
   },
   "vendor/contact/page.mjs": {
    "from": "apps/contact/page.mjs",
-   "sha256": "28fcf65c24f25052c29df2c7f64f5802a8c4ecf821768b3e326ba1b5310c89a5"
+   "sha256": "973ae63a7a1ea89edf58b0d02b1bae75dba96bc1d0a65d6ef11f0bd8972db1e0"
   },
   "vendor/contact/photo.mjs": {
    "from": "apps/contact/photo.mjs",
@@ -471,11 +471,11 @@
   },
   "vendor/ui.css": {
    "from": "apps/agent/ui.css",
-   "sha256": "a0595aa4c24f52460691621748610e4466ea3581de4aa7400634d6d78fe770e6"
+   "sha256": "cc39a1246549a9ec84a3f57d15d941094ae95a9f4d49e21d315abe2ac7e46a56"
   },
   "vendor/ui.js": {
    "from": "apps/agent/ui.js",
-   "sha256": "af61bf6ba1cfd4922e23c6603b4302deb84bd361701bb482e8f66f1a8884b3ab"
+   "sha256": "20173c97e574c74bb98742c364d35098611afe6dbe093117bdebd760f3ccaab3"
   }
  }
 }

@@ -376,6 +376,20 @@ fixes sigelo.io's web root, certificate and upstream (the world on 8790) and all
 `proxy_set_header` nor `error_page`. With those three swapped for sigelo.ai's, only the two
 directives remain.
 
+## Releases (`/releases/`)
+
+sigelo.ai mirrors the apps' releases (csigelo/sigelo-apps); sigelo.io keeps the protocol's.
+`relay/deploy/mirror-apps.sh <tag> --clone <apps clone>` downloads the GitHub release, checks every
+file against its `SHA256SUMS` and `release/verify-release.sh`, uploads it as the deploy user to
+`/var/www/sigelo.ai/releases/<tag>/` (made by `server-setup.sh --relay`, R5, owned by `sigelo`),
+writes each release's `index.md` (date, files, sizes, sha256s, the verify command), `index.json` and
+the `/releases/` listing, points `latest` at the highest tag, then downloads every file back over
+HTTPS and runs `verify-release.sh <tag> https://sigelo.ai/releases/<tag>/`. A mirrored tag never
+changes. It writes `relay/site/releases/<tag>.SHA256SUMS`: commit it (sigelo.io's build reads the
+apps' version from it). nginx serves the folder outside `dist` (`location ^~ /releases/`), so no
+deploy touches it; `deploy/check.mjs` asks for `/releases/latest/SHA256SUMS` once one exists.
+`relay/deploy/migrate-releases.sh` moved the mirrors sigelo.io held in `<tag>/apps/`.
+
 ## Statistics
 
 Counts only, server-side: no cookie or tracker on the public pages, and one script, /join.mjs on /join, which counts nothing. Usage counts are

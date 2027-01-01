@@ -36,7 +36,7 @@ const SUITES = [
   ['recovery kit', 'apps/kit', 'sh test/run.sh', (o) => !/^FAIL/m.test(o)],
   ...['a2a', 'pap', 'web-bot-auth', 'chatwoot'].map((d) => [`integrations: ${d}`, `apps/integrations/${d}`, `${ci} && node test.mjs`, (o) => /^ALL PASS/m.test(o)]),
   ['plugins: the bundles are what the sources build', 'apps/plugins', `${ci} && node build.mjs --check`, () => true],
-  ['web app: vendored files, page, shell', '.', 'node apps/web/copy.mjs && node apps/web/copy.mjs --check && node apps/web/test-web.mjs && node apps/web/test-group-files.mjs && node apps/web/test-shell.mjs', (o) => !/^FAIL/m.test(o)],
+  ['web app: vendored files, page, shell', '.', 'node apps/web/copy.mjs && node apps/web/copy.mjs --check && node apps/web/test-web.mjs && node apps/web/test-perf.mjs && node apps/web/test-group-files.mjs && node apps/web/test-shell.mjs', (o) => !/^FAIL/m.test(o)],
   ['desktop: the Tauri project checked (its build is desktop.yml\'s)', '.', 'node apps/desktop/test-desktop.mjs', last(/^ALL PASS/)],
   ['android: the page into the assets, the project checked', '.', 'node apps/android/assets.mjs && node apps/android/check.mjs', (o) => !/^FAIL/m.test(o)],
   ['relay: tests', 'relay', 'npm test && node test/allowance.mjs', last(/^ALL PASS/)],

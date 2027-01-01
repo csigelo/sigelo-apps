@@ -40,7 +40,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { bundleOf, chainOf, identityPath, load } from './sigelo-agent.ts';
 import { signer, warmSeal } from './sigelo-agent-keys.ts';
-import { elsewhereText, lockText, withLock } from './sigelo-agent-monero.ts';
+import { elsewhereText, lockText, pidStart, withLock } from './sigelo-agent-monero.ts';
 import { eraseRequest, pubPath, recoverWith, recoveryKey } from './sigelo-agent-recovery.ts';
 
 // What each verb takes: its flags (true: with a value) and how many arguments. Anything else is
@@ -669,6 +669,8 @@ export function lockHolder(identity: string): { pid: number; kind: 'ui' | 'watch
     if (!m || !Number.isSafeInteger(pid) || pid <= 0) return null;
     if (l.host !== null) return { pid, kind: m[2] ? 'watch' : 'ui', ...(m[3] && { spool: m[3] }), host: l.host };
     if (l.gone || !pidAlive(pid)) return null;
+    // Alive, but started later than the process that wrote the lock (its pid reused within this boot): stale.
+    if (l.start !== null) { const now = pidStart(pid); if (now !== '-' && now !== l.start) return null; }
     if (pid === process.pid ? !heldLocks.has(f) : pid === 1 ? sigeloProcess(1) !== true : sigeloProcess(pid) === false) return null;
     return { pid, kind: m[2] ? 'watch' : 'ui', ...(m[3] && { spool: m[3] }) };
   } catch { return null; }

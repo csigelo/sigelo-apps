@@ -32,15 +32,15 @@ signed statement (UI-API.md). An agent under another user, the boundary against 
 
 ## Choosing
 
-- **Laptop or desktop with a keychain:** the default `keychain`; add the agent when a model has a
-  shell.
-- **Server, daemon, hosted agent:** the agent as a unit (`sigelo-key-agent install-unit --store-plain`),
-  `SIGELO_KEY_AGENT` in its clients' env; a `host claude` unit's drop-in: `Wants=` and
-  `After=sigelo-key-agent.service`, `Environment=SIGELO_KEY_AGENT=%t/sigelo/agent.sock`. Same uid: it reads the store.
+- **Laptop or desktop with a keychain:** the default `keychain`; the agent too when a model has a shell.
+- **Server, daemon, hosted agent:** the agent as a unit (`sigelo-key-agent install-unit --store-plain`;
+  a home mounted late: `--system`, `--apply` installs it), `SIGELO_KEY_AGENT` set at `service install`.
 - **Plain file** (`"provider": "file"`, 0600 hex): what `init` writes where no keychain answers, with a
   warning. Fine for tests; wrap or move it later.
 
 `keys wrap` and `to-agent` do not unleak older copies: rotate after moving a copied key.
+
+After a reboot: `service doctor` ([WATCH.md](WATCH.md#after-a-reboot)).
 
 ## Per OS
 

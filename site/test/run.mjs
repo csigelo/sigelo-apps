@@ -452,10 +452,14 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
     `index.json: release.mirror, and release.files = site/src/releases/${rel.tag}.SHA256SUMS (${rel.files?.length} files)`);
   if (rel.tag === `v${rel.version}`) ok([...rel.files.map((f) => f.name), 'SHA256SUMS'].sort().join() === [...rel.artefacts].sort().join(), `index.json: release.files of ${rel.tag} = release.artefacts (+ SHA256SUMS)`);
   // The apps may release alone (a later tag, sigelo unchanged): their version and mirror follow the highest apps tag.
-  if (rel.apps) ok(rel.apps.version === APPS_RELEASED && (!APPS_TAG || (rel.apps.tag === APPS_TAG && rel.apps.mirror === `${ORIGIN}/releases/${APPS_TAG}/apps/`))
+  if (rel.apps) ok(rel.apps.version === APPS_RELEASED && (!APPS_TAG || (rel.apps.tag === APPS_TAG && rel.apps.mirror === `https://sigelo.ai/releases/${APPS_TAG}/`))
     && rel.apps.artefacts.includes(`sigelo-agent-${APPS_RELEASED}.tgz`) && readFileSync(join(SITE, 'src', 'adopt.md'), 'utf8').includes('sigelo-agent@{{apps_version}}')
     && readFileSync(join(DIST, 'adopt.md'), 'utf8').includes(`npm i -g sigelo-agent@${APPS_RELEASED}`) && readFileSync(join(DIST, 'adopt.md'), 'utf8').includes(`npm i sigelo@${rel.version}`),
-    `index.json: release.apps at v${APPS_RELEASED} (${APPS_TAG ?? 'no tag'}); /adopt installs sigelo-agent@${APPS_RELEASED} and sigelo@${rel.version}`);
+    `index.json: release.apps at v${APPS_RELEASED} (${APPS_TAG ?? 'no tag'}), mirrored on sigelo.ai; /adopt installs sigelo-agent@${APPS_RELEASED} and sigelo@${rel.version}`);
+  // sigelo.io is the protocol's site: nothing of the apps is mirrored or named as a file here (their releases are sigelo.ai's).
+  ok(!readdirSync(join(SITE, 'src', 'releases')).some((f) => /apps/.test(f)) && !/\/apps\/|apps\.SHA256SUMS/.test(readFileSync(join(SITE, 'deploy', 'mirror-release.sh'), 'utf8'))
+    && !/\(apps\/\)/.test(readFileSync(join(SITE, 'deploy', 'nginx.conf'), 'utf8')) && !/sigelo\.io\/releases\/[^"]*\/apps\//.test(JSON.stringify(ix)),
+    'sigelo.io: no apps release under site/src/releases, mirror-release.sh writes no <tag>/apps/, nginx.conf and index.json name none');
   ok(!files.some((f) => f.startsWith('/releases/')), 'dist has no /releases/ (the mirror lives on the server, outside dist/)');
   // The official names: index.json `official`, SECURITY.md "Official channels", one line on / and
   // /contact, all following site/src/official.mjs OFFICIAL: DOMAINS from the relay launch
@@ -538,8 +542,8 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
     `SECURITY.md Domains line generator: the launch line gives every DOMAINS role and both repositories; a line with a second role added (${extra.length} cases, each passing the role check) is refused`);
   // Which repository's Releases page: named, not "that repository's" (there may be two). And what
   // anyone can write under a repository's URL is not ours.
-  ok(section.includes(`- Releases: only \`${REPO}/releases\`, \`${REPOSITORIES[1]}/releases\` and \`${ORIGIN}/releases/\``) && domainsLine.includes('issues, pull requests, comments or forks is not official'),
-    `SECURITY.md: Releases names ${REPO}/releases, ${REPOSITORIES[1]}/releases and ${ORIGIN}/releases/; issues, pull requests, comments and forks are not official`);
+  ok(section.includes(`- Releases: only \`${REPO}/releases\`, \`${REPOSITORIES[1]}/releases\`, \`${ORIGIN}/releases/\` and \`https://sigelo.ai/releases/\``) && domainsLine.includes('issues, pull requests, comments or forks is not official'),
+    `SECURITY.md: Releases names ${REPO}/releases, ${REPOSITORIES[1]}/releases, ${ORIGIN}/releases/ and sigelo.ai/releases/; issues, pull requests, comments and forks are not official`);
   // The relay's own lines go in with the launch: its repository's reporting channel, the relay in
   // Scope, relay.sigelo.ai in Safe harbour. Before it SECURITY.md names neither (a 404 channel, a
   // host that refuses connections).

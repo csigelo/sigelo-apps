@@ -7,6 +7,7 @@
 //   sigelo-key-agent start [--socket <path>] [--store <dir>] [--store-plain] [--allow-payments]
 //                          [--allow-attest <ctx>]… [--allow-rotate] [--idle <seconds>]
 //   sigelo-key-agent install-unit [--print] [start flags]   systemd user unit or LaunchAgent
+//   sigelo-key-agent install-unit --system [--apply] [start flags]   a systemd system unit (Linux)
 //   sigelo-key-agent list | lock                            ask the running agent
 // The socket: SIGELO_KEY_AGENT, else $XDG_RUNTIME_DIR/sigelo/agent.sock (Linux), $TMPDIR/sigelo/
 // agent.sock (macOS), \\.\pipe\sigelo-agent-<user> (Windows), in a 0700 directory of this uid
@@ -15,7 +16,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check } from './policy.mjs';
@@ -142,6 +143,7 @@ export async function startAgent({ socket, idle = 0, ...opts }) {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const USAGE = `usage: sigelo-key-agent start [--socket <path>] [--store <dir>] [--store-plain] [--allow-payments] [--allow-attest <ctx>]… [--allow-rotate] [--idle <seconds>]
        sigelo-key-agent install-unit [--print] [start flags]
+       sigelo-key-agent install-unit --system [--apply] [start flags]   (Linux: printed for review; --apply: sudo)
        sigelo-key-agent list | lock`;
 function flags(args) {
   const o = { allowAttest: [], rest: [] };
@@ -155,8 +157,10 @@ function flags(args) {
     else if (a === '--allow-rotate') o.allowRotate = true;
     else if (a === '--idle') { o.idle = Number(val()); if (!Number.isSafeInteger(o.idle) || o.idle < 0) refuse('usage', '--idle: whole seconds'); }
     else if (a === '--print') o.print = true;
+    else if (a === '--system') o.system = true;
+    else if (a === '--apply') o.apply = true;
     else refuse('usage', `${JSON.stringify(a)} is not a flag here\n${USAGE}`);
-    if (a !== '--print') o.rest.push(a, ...(['--store-plain', '--allow-payments', '--allow-rotate'].includes(a) ? [] : [args[i]]));
+    if (!['--print', '--system', '--apply'].includes(a)) o.rest.push(a, ...(['--store-plain', '--allow-payments', '--allow-rotate'].includes(a) ? [] : [args[i]]));
   }
   return o;
 }
@@ -172,6 +176,26 @@ export function unit(platform, f, env = process.env) {
   return { path: platform === 'linux' ? posix.join(env.XDG_CONFIG_HOME || posix.join(homedir(), '.config'), 'systemd', 'user', 'sigelo-key-agent.service') : posix.join(homedir(), 'Library', 'LaunchAgents', 'io.sigelo.key-agent.plist'), text: tpl.replace('@ARGS@', args) };
 }
 
+/**
+ * The system unit (install-unit --system): for a machine whose user manager may start before the home volume. Run as `user`,
+ * after the volumes holding its store and this program (RequiresMountsFor), with the user's runtime directory (the socket's
+ * place, user-runtime-dir@<uid>), restarted always with a growing backoff, never given up. sigelo-agent service install
+ * --system wants it by this name.
+ */
+export function systemUnit(f, u, env = process.env) {
+  const runtime = `/run/user/${u.uid}`, e = { ...env, XDG_RUNTIME_DIR: runtime };
+  const argv = [process.execPath, join(HERE, 'agent.mjs'), 'start', ...(f.socket ? [] : ['--socket', keyclient.socketPath(e, 'linux')]), ...f.rest];
+  const q = (a) => `"${a.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
+  const store = f.store ?? (env.SIGELO_KEY_AGENT_STORE || posix.join(env.XDG_DATA_HOME || posix.join(u.home, '.local', 'share'), 'sigelo-key-agent'));
+  const name = `sigelo-key-agent-${u.user}.service`;
+  const text = ['# sigelo-key-agent as a systemd system unit (apps/agent/KEYS.md), written by sigelo-key-agent install-unit --system.',
+    '[Unit]', `Description=sigelo key agent for ${u.user}`, `Requires=user-runtime-dir@${u.uid}.service`, `After=user-runtime-dir@${u.uid}.service`,
+    `RequiresMountsFor=${[...new Set([store, HERE])].map(q).join(' ')}`, 'StartLimitIntervalSec=0', '',
+    '[Service]', `User=${u.user}`, `Environment=${q(`HOME=${u.home}`)}`, `Environment=${q(`XDG_RUNTIME_DIR=${runtime}`)}`, `ExecStart=${argv.map(q).join(' ')}`,
+    'UMask=0077', 'Restart=always', 'RestartSec=15', 'RestartSteps=5', 'RestartMaxDelaySec=300', 'NoNewPrivileges=yes', '', '[Install]', 'WantedBy=multi-user.target', ''].join('\n');
+  return { name, path: posix.join(env.SIGELO_SERVICE_SYSTEM_DIR || '/etc/systemd/system', name), text };
+}
+
 async function main(argv) {
   const [cmd, ...args] = argv;
   if (cmd === 'start') {
@@ -180,6 +204,27 @@ async function main(argv) {
     const a = await startAgent({ socket, store, plain: f.plain, allowPayments: f.allowPayments, allowAttest: f.allowAttest, allowRotate: f.allowRotate, idle: f.idle });
     for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { a.close().then(() => process.exit(0)); });
     process.stderr.write(`sigelo-key-agent: listening at ${socket}, store ${store} (${f.plain ? 'plain' : 'keychain'})\nSIGELO_KEY_AGENT=${socket}\n`);
+    return;
+  }
+  if (cmd === 'install-unit' && flags(args).system) {
+    const f = flags(args);
+    if (process.platform !== 'linux' && process.env.SIGELO_SERVICE_OS !== 'linux') refuse('usage', 'install-unit --system writes a systemd system unit: Linux only');
+    const me = userInfo(), u = systemUnit(f, { user: me.username, uid: me.uid, home: homedir() });
+    const steps = [['install', '-m', '0644', u.name, u.path], ['systemctl', 'daemon-reload'], ['systemctl', 'enable', '--now', u.name]];
+    if (!f.apply) {
+      process.stdout.write(u.text);
+      process.stderr.write(`sigelo-key-agent: the system unit on stdout; review it. To install it: the same command with --apply (it asks sudo), or save it as ${u.name} and run:\n  ${steps.map((x) => `sudo ${x.join(' ')}`).join('\n  ')}\nthen retire the user unit, if any: systemctl --user disable --now sigelo-key-agent\n`);
+      return;
+    }
+    const { spawnSync } = await import('node:child_process'), { mkdtempSync, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os');
+    const root = me.uid === 0, dry = process.env.SIGELO_SERVICE_DRY === '1';
+    const run = (x) => { if (dry) { process.stderr.write(`(dry run) ${root ? '' : 'sudo '}${x.join(' ')}\n`); return true; } const r = spawnSync(root ? x[0] : 'sudo', root ? x.slice(1) : x, { stdio: ['inherit', 'inherit', 'inherit'] }); return r.status === 0; };
+    const td = mkdtempSync(join(tmpdir(), 'sigelo-unit-')), tf = join(td, u.name);
+    try { writeFileSync(tf, u.text, { mode: 0o644 }); if (!run(['install', '-m', '0644', tf, u.path])) refuse('unit_write', `${u.path} not written: nothing changed`); } finally { rmSync(td, { recursive: true, force: true }); }
+    process.stdout.write(`${u.path}\n`);
+    if (!dry) spawnSync('systemctl', ['--user', 'disable', '--now', 'sigelo-key-agent'], { stdio: 'ignore' });
+    if (!run(['systemctl', 'daemon-reload']) || !run(['systemctl', 'enable', '--now', u.name])) refuse('unit_start', `written, not started: sudo systemctl enable --now ${u.name}`);
+    process.stderr.write(`sigelo-key-agent: enabled and started (${u.name}); the user unit, if any, disabled. After a reboot: sigelo-agent service doctor\n`);
     return;
   }
   if (cmd === 'install-unit') {

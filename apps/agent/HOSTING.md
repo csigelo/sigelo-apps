@@ -137,8 +137,7 @@ each tool Hermes asks for a card in local's chat; desk reads the result before i
 
 ## Survives a reboot
 
-`service install --host …` starts the host at boot, nobody logged in; it waits for the network, resumes, and
-says so.
+`service install --host …` starts the host at boot, nobody logged in; it waits for the network and resumes.
 
 ```sh
 sigelo-agent service install --host claude --cwd ~/work
@@ -146,13 +145,18 @@ sigelo-agent service doctor      # one line a check, each with its fix
 ```
 
 - **Linux:** a systemd user unit, restarted always (15 s up to 5 min), lingering (`loginctl enable-linger`, tried at
-  install; refused: the `sudo` line printed).
+  install, else the `sudo` line); a late home: `--system` ([WATCH.md](WATCH.md#after-a-reboot)).
 - **macOS:** a LaunchAgent at login; at boot: `--print-daemon > <label>.plist`, a LaunchDaemon (no keychain, no GUI).
 - **Windows:** the printed `schtasks /SC ONSTART /RU <you> /RP`, as administrator; no restart after a crash until
   the next boot. Untested.
 - **The key** opens with nobody there: a 0600 file, sealed with `SIGELO_IDENTITY_PASSPHRASE_FILE` set at install, or the
   key agent as a unit ([KEYS.md](KEYS.md)); the OS keychain is refused (DPAPI aside); `--no-boot`: at login only.
-- **Still a human's:** a disk unlocked by a passphrase at boot (LUKS, FileVault, BitLocker with a PIN).
+- **Still a human's:** a disk unlocked by a passphrase at boot (LUKS, FileVault, BitLocker PIN).
+
+**Down, seen from the app.** When the host's connection ends (a reboot, a crash, a service that did not come back), the
+relay marks it offline with the time. The agent's row in Chats then says "Offline for 3 h", its chat's header "offline
+since 14:05"; a message to it that has waited at the relay over 5 minutes gets a notice in that chat. It goes to the agent
+when the host is back. "Status unknown": the relay holds no mark (it restarted since), or the app is not connected.
 
 ### Qubes OS
 

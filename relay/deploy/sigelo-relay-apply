@@ -45,7 +45,7 @@
 # the deploy user's upload, so without a filter the deploy key could point error_log at
 # /etc/cron.d, `include` any file or load a module: root. Every statement must be on its own line,
 # start with an allowlisted directive, and use the fixed values below: the web roots (the site, the
-# ACME webroot, the statistics), the error log, the access logs in the one format sigelo_anon whose
+# ACME webroot, the statistics, /var/www/sigelo.ai for its releases/ and test/ folders), the error log, the access logs in the one format sigelo_anon whose
 # string is fixed here too (LOGFMT: no full address, no query string; the maps it reads are the
 # deploy gate's, relay/site/build.mjs), the stats password file, the sigelo.ai certificate, the
 # relay's loopback upstream (http://127.0.0.1:8791), the one proxy header X-Real-IP $remote_addr,
@@ -175,7 +175,7 @@ check_conf() { # $1 = file; prints every offending line, returns 1 if any
         next
       }
       v = (ntok == 2) ? tok[2] : ""
-      if (d == "root" && v != "/var/www/sigelo.ai/dist" && v != "/var/www/sigelo.ai/stats" && v != "/var/www/acme") bad("root must be /var/www/sigelo.ai/dist, /var/www/sigelo.ai/stats or /var/www/acme")
+      if (d == "root" && v != "/var/www/sigelo.ai/dist" && v != "/var/www/sigelo.ai/stats" && v != "/var/www/sigelo.ai" && v != "/var/www/acme") bad("root must be /var/www/sigelo.ai/dist, /var/www/sigelo.ai/stats, /var/www/sigelo.ai (the /releases/ and /test/ folders) or /var/www/acme")
       if (d == "access_log" && !(ntok == 2 && v == "off") && !((ntok == 3 || ntok == 4) && tok[2] ~ /^\/var\/log\/nginx\/sigelo\/(access|relay-access|access-self)\.log$/ && tok[3] == "sigelo_anon" && (ntok == 3 || tok[4] ~ /^if=\$sigelo_(self|outside)$/))) bad("access_log must be off or /var/log/nginx/sigelo/access.log|relay-access.log|access-self.log sigelo_anon [if=$sigelo_self|$sigelo_outside] (relay/site/privacy.md)")
       if (d == "log_format" && !(ntok == 3 && tok[2] == "sigelo_anon" && tok[3] == logfmt)) bad("only log_format sigelo_anon, with the format string LOGFMT (no full address, no query string)")
       if (d == "auth_basic" && ntok != 2) bad("auth_basic takes one realm")
@@ -308,6 +308,7 @@ log_format sigelo_anon '$remote_addr $request';
 log_format combined '$sigelo_net';
 log_format sigelo_anon '$sigelo_net - - [$time_local] "$request_method $request_uri $server_protocol" $status $body_bytes_sent "$sigelo_ref" "$http_user_agent" "$http_accept" $request_time';
 root /var/www/sigelo.ai/stats/../../../../etc;
+root /var/www/sigelo.ai/../../etc;
 auth_basic_user_file /var/lib/sigelo/htpasswd;
 ssl_certificate /etc/shadow;
 ssl_certificate_key /etc/ssh/ssh_host_ed25519_key;

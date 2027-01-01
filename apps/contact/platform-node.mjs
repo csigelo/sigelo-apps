@@ -32,7 +32,7 @@ import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { connect as tlsConnect } from 'node:tls';
 import { chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
-import { homedir, hostname } from 'node:os';
+import { homedir, hostname, uptime } from 'node:os';
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { connect } from 'mqtt';
@@ -104,28 +104,54 @@ export const path = { join, dirname, resolve };
 // The lock holds its process's pid: a lock whose process is gone (a CLI killed holding it:
 // every verb then waited and failed until a human deleted the file) is removed, with one line.
 // Read twice before removal, so a lock taken over in between is never removed; an empty one (being
-// written, or an older client's) waits as before.
+// written, or an older client's) waits as before, unless it was written before this machine started.
 // Its second line says where that pid lives (machine()): a lock from another host or container
 // names a pid this process cannot see, so it is never stale here (a CLI in a container once took a
 // live watcher's lock and its relay session); the same host after a reboot: its process is gone.
+// Its fourth word: the pid's start time (Linux, /proc/<pid>/stat field 22): the same pid started
+// later is another process (a pid reused within one boot), so that lock is stale too.
 const LOCK_TRIES = 200, LOCK_MS = 25, LOCK_YOUNG = 5;
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const one = (f, link = false) => { try { return (link ? readlinkSync(f) : readFileSync(f, 'utf8')).replace(/\s+/g, '') || '-'; } catch { return '-'; } };
+/** A pid's start time (clock ticks since boot, /proc/<pid>/stat field 22), or '-' where it cannot be read (not Linux, gone). */
+export const pidStart = (pid) => { try { const t = readFileSync(`/proc/${pid}/stat`, 'utf8'); return t.slice(t.lastIndexOf(')') + 2).split(' ')[19] || '-'; } catch { return '-'; } };
+/** When this machine started (ms since the epoch): Linux /proc/stat btime, elsewhere now minus the uptime. */
+export const bootTime = () => { try { const b = /^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1]; if (b) return Number(b) * 1000; } catch {} return Date.now() - uptime() * 1000; };
 let here = null;
-/** Where this process's pids mean something: "<host> <boot id> <pid namespace>" (Linux: /proc/sys/kernel/random/boot_id,
- *  /proc/self/ns/pid; elsewhere "-"). As apps/agent/sigelo-agent-monero.ts machine. */
-export const machine = () => (here ??= `${hostname().replace(/\s+/g, '') || '-'} ${one('/proc/sys/kernel/random/boot_id')} ${one('/proc/self/ns/pid', true)}`);
+/** Where this process's pids mean something, and when it started: "<host> <boot id> <pid namespace> <start>" (Linux:
+ *  /proc/sys/kernel/random/boot_id, /proc/self/ns/pid, pidStart; elsewhere "-"). As apps/agent/sigelo-agent-monero.ts machine. */
+export const machine = () => (here ??= `${hostname().replace(/\s+/g, '') || '-'} ${one('/proc/sys/kernel/random/boot_id')} ${one('/proc/self/ns/pid', true)} ${pidStart(process.pid)}`);
 /** A lock's text → { first: its first line, host: the holder's host when it is on another host or in another pid namespace
  *  (never stale), else null; gone: true when it was written on this host in an earlier boot (stale whatever its pid: that
- *  pid now names some other process) }. No second line (an older client's): judged by its pid, as before. */
+ *  pid now names some other process); start: the holder's start time, or null }. No second line (an older client's): judged by its pid, as before. */
 export function lockText(text, me = machine()) {
-  const [first = '', where] = String(text).trim().split('\n'), [h, b, n] = (where ?? '').trim().split(' '), [mh, mb, mn] = me.split(' ');
+  const [first = '', where] = String(text).trim().split('\n'), [h, b, n, st] = (where ?? '').trim().split(' '), [mh, mb, mn] = me.split(' ');
   const foreign = where !== undefined && (h !== mh || (b === mb && n !== mn));
   const gone = where !== undefined && !foreign && b !== mb && !!b && b !== '-' && mb !== '-';
-  return { first: first.trim(), host: foreign ? h || '?' : null, gone };
+  return { first: first.trim(), host: foreign ? h || '?' : null, gone, start: st && st !== '-' ? st : null };
 }
 /** The refusal for a lock held from elsewhere. */
 export const elsewhereText = (file, host, pid) => `${file} is held by a process on another host or boot (${host}, pid ${pid}): stop it there, or use another identity file`;
+/**
+ * Why the lock text `raw` (its file's mtime: mtimeMs) is stale, or null while its holder may live: its pid gone; written in an
+ * earlier boot of this host (its boot id, or for a lock without one, its file older than this boot); its pid now a process
+ * started later than the one that wrote it. Another host's or container's: never. No pid inside (an older client's, or a
+ * lock emptied by a power cut): stale only when older than this boot.
+ */
+export function staleWhy(raw, mtimeMs = Date.now()) {
+  const { first: t, host, gone, start } = lockText(raw ?? '');
+  if (host !== null) return null;
+  const before = mtimeMs < bootTime() - 2000;
+  if (!/^\d+/.test(t)) return before ? 'written before this machine restarted' : null;
+  const pid = Number(/^\d+/.exec(t)[0]);
+  if (pid === process.pid) return null;
+  // No boot id to compare (an older client's lock, or not Linux): its file older than this boot says the same.
+  const b = (String(raw).trim().split('\n')[1] ?? '').trim().split(' ')[1], known = !!b && b !== '-' && machine().split(' ')[1] !== '-';
+  if (gone || (!known && before)) return 'written before this machine restarted';
+  if (!pidAlive(pid)) return 'its process is gone';
+  if (start !== null) { const now = pidStart(pid); if (now !== '-' && now !== start) return 'its pid is another process now'; }
+  return null;
+}
 /**
  * A lock whose text is `raw` taken away: renamed to a name of its own first, then read: still `raw`, removed (true);
  * another's lock taken over between the read and the rename (fresh), put back when its place is free (false). Two
@@ -154,11 +180,23 @@ export function placeLock(lock, text) {
 }
 export function staleLock(lock, say = (l) => console.error(l)) {
   const held = () => { try { return readFileSync(lock, 'utf8').trim(); } catch { return null; } };
-  const raw = held(), { first: t, host, gone } = lockText(raw ?? '');
-  if (!raw || host !== null || !/^\d+$/.test(t) || Number(t) === process.pid || (!gone && pidAlive(Number(t))) || held() !== raw) return false;
+  let mt = Date.now();
+  const raw = held();
+  try { mt = statSync(lock).mtimeMs; } catch {}
+  const why = raw === null ? null : staleWhy(raw, mt);
+  if (why === null || held() !== raw) return false;
   if (!takeAway(lock, raw)) return false;
-  say(`sigelo: removed the stale lock ${lock} (its process ${t} is gone${gone ? ': written before this machine restarted' : ''})`);
+  const t = /^\d+/.exec(raw)?.[0];
+  say(`sigelo: removed the stale lock ${lock} (${t ? `pid ${t}: ` : 'no pid in it: '}${why})`);
   return true;
+}
+/** The holder of a lock still held, for the refusal: "pid N, running since …" or what is known of it. */
+export function holderText(raw) {
+  const { first, start } = lockText(raw ?? ''), pid = /^\d+/.exec(first)?.[0];
+  if (!pid) return null;
+  let since = '';
+  if (start !== null) { const hz = 100, t = bootTime() + (Number(start) / hz) * 1000; if (Number.isFinite(t)) since = `, running since ${new Date(t).toISOString().slice(0, 19).replace('T', ' ')} UTC`; }
+  return `pid ${pid}${since}`;
 }
 export function takeLockFile(lock) {
   placeLock(lock, `${process.pid}\n${machine()}\n`);
@@ -173,9 +211,13 @@ export function transact(name, fn, who = 'sigelo-contact') {
       if (staleLock(lock)) continue;
       if (i === LOCK_TRIES) {
         let l = { first: '', host: null };
-        try { l = lockText(readFileSync(lock, 'utf8')); } catch {}
+        let raw = '';
+        try { raw = readFileSync(lock, 'utf8'); l = lockText(raw); } catch {}
         if (l.host !== null) fail('lock', elsewhereText(lock, l.host, l.first));
-        fail('lock', `${lock} is still held after ${(LOCK_TRIES * LOCK_MS) / 1000} s: another ${who} process holds it, or one was killed holding it; delete the file to continue`);
+        const h = holderText(raw);
+        // A live holder (its pid runs): named, never "delete the file"; no pid in it (an older client's): as before.
+        fail('lock', h !== null ? `${lock} is still held after ${(LOCK_TRIES * LOCK_MS) / 1000} s by ${h}, a running ${who} process on this identity: wait for it, or stop it (kill ${/\d+/.exec(h)[0]})`
+          : `${lock} is still held after ${(LOCK_TRIES * LOCK_MS) / 1000} s and names no process (an older release's): if no other ${who} process runs on this identity, delete the file`);
       }
       Atomics.wait(idle, 0, 0, LOCK_MS);
     }
@@ -195,6 +237,8 @@ function holder(f) {
     if (!m || !Number.isSafeInteger(pid) || pid <= 0) return null;
     if (l.host !== null) return { pid, kind: m[2] ? 'watch' : 'ui', host: l.host };
     if (l.gone) return null;
+    // Alive, but started later than the process that wrote the lock: its pid reused, stale.
+    if (l.start !== null) { const now = pidStart(pid); if (now !== '-' && now !== l.start) return null; }
     return alive(pid) ? { pid, kind: m[2] ? 'watch' : 'ui' } : null;
   } catch { return null; }
 }

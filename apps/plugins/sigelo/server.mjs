@@ -2660,42 +2660,66 @@ var init_sigelo_agent = __esm({
 var sigelo_agent_monero_exports = {};
 __export(sigelo_agent_monero_exports, {
   bindMonero: () => bindMonero,
+  bootTime: () => bootTime,
   elsewhereText: () => elsewhereText,
+  holderText: () => holderText,
   invoice: () => invoice,
   lockText: () => lockText,
   machine: () => machine,
+  pidStart: () => pidStart,
   receive: () => receive,
+  staleWhy: () => staleWhy,
   verifyInvoice: () => verifyInvoice,
   wallet: () => wallet,
   walletSet: () => walletSet,
   withLock: () => withLock
 });
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { closeSync as closeSync2, linkSync, openSync as openSync2, readFileSync as readFileSync2, readlinkSync, renameSync as renameSync2, rmSync, writeFileSync as writeFileSync2, writeSync } from "node:fs";
-import { hostname } from "node:os";
+import { closeSync as closeSync2, linkSync, openSync as openSync2, readFileSync as readFileSync2, readlinkSync, renameSync as renameSync2, rmSync, statSync, writeFileSync as writeFileSync2, writeSync } from "node:fs";
+import { hostname, uptime } from "node:os";
 function lockText(text, me = machine()) {
-  const [first = "", where] = text.trim().split("\n"), [h, b, n] = (where ?? "").trim().split(" "), [mh, mb2, mn] = me.split(" ");
+  const [first = "", where] = text.trim().split("\n"), [h, b, n, st] = (where ?? "").trim().split(" "), [mh, mb2, mn] = me.split(" ");
   const foreign = where !== void 0 && (h !== mh || b === mb2 && n !== mn);
   const gone = where !== void 0 && !foreign && b !== mb2 && !!b && b !== "-" && mb2 !== "-";
-  return { first: first.trim(), host: foreign ? h || "?" : null, gone };
+  return { first: first.trim(), host: foreign ? h || "?" : null, gone, start: st && st !== "-" ? st : null };
+}
+function staleWhy(raw, mtimeMs = Date.now()) {
+  const { first: t, host, gone, start } = lockText(raw);
+  if (host !== null) return null;
+  const before = mtimeMs < bootTime() - 2e3;
+  if (!/^\d+/.test(t)) return before ? "written before this machine restarted" : null;
+  const pid = Number(/^\d+/.exec(t)[0]);
+  if (pid === process.pid) return null;
+  const b = (raw.trim().split("\n")[1] ?? "").trim().split(" ")[1], known = !!b && b !== "-" && machine().split(" ")[1] !== "-";
+  if (gone || !known && before) return "written before this machine restarted";
+  if (!pidAlive(pid)) return "its process is gone";
+  if (start !== null) {
+    const now = pidStart(pid);
+    if (now !== "-" && now !== start) return "its pid is another process now";
+  }
+  return null;
+}
+function holderText(raw) {
+  const { first, start } = lockText(raw), pid = /^\d+/.exec(first)?.[0];
+  if (!pid) return null;
+  const t = start !== null ? bootTime() + Number(start) / 100 * 1e3 : NaN;
+  return `pid ${pid}${Number.isFinite(t) ? `, running since ${new Date(t).toISOString().slice(0, 19).replace("T", " ")} UTC` : ""}`;
 }
 function staleLock(lock) {
   const held2 = () => {
     try {
       return readFileSync2(lock, "utf8").trim();
     } catch {
-      return "";
+      return null;
     }
-  }, raw = held2(), { first: t, host, gone } = lockText(raw);
-  if (host !== null || !/^\d+$/.test(t) || Number(t) === process.pid) return false;
-  if (gone) {
-    if (held2() !== raw) return false;
-  } else try {
-    process.kill(Number(t), 0);
-    return false;
-  } catch (e) {
-    if (e.code === "EPERM" || held2() !== raw) return false;
+  }, raw = held2();
+  let mt = Date.now();
+  try {
+    mt = statSync(lock).mtimeMs;
+  } catch {
   }
+  const why = raw === null ? null : staleWhy(raw, mt);
+  if (why === null || held2() !== raw) return false;
   const aside = `${lock}.${randomBytes3(6).toString("hex")}.stale`;
   try {
     renameSync2(lock, aside);
@@ -2716,7 +2740,8 @@ function staleLock(lock) {
     return false;
   }
   rmSync(aside, { force: true });
-  console.error(`sigelo-agent: removed the stale lock ${lock} (its process ${t} is gone)`);
+  const t = /^\d+/.exec(raw)?.[0];
+  console.error(`sigelo-agent: removed the stale lock ${lock} (${t ? `pid ${t}: ` : "no pid in it: "}${why})`);
   return true;
 }
 function nonce16() {
@@ -2802,14 +2827,16 @@ ${machine()}
       if (!["EEXIST", "EPERM", "EBUSY", "EACCES"].includes(e.code ?? "")) throw e;
       if (staleLock(lock)) continue;
       if (i === LOCK_TRIES) {
-        let l = { first: "", host: null };
+        let raw = "", l = { first: "", host: null };
         try {
-          l = lockText(readFileSync2(lock, "utf8"));
+          raw = readFileSync2(lock, "utf8");
+          l = lockText(raw);
         } catch {
         }
         if (l.host !== null) throw new SigeloError(`lock: ${elsewhereText(lock, l.host, l.first)}`);
+        const h = holderText(raw);
+        throw new SigeloError(h !== null ? `lock: ${lock} is still held after ${LOCK_TRIES * LOCK_MS / 1e3}s by ${h}, a running sigelo-agent on this identity: wait for it, or stop it (kill ${/\d+/.exec(h)[0]})` : `lock: ${lock} is still held after ${LOCK_TRIES * LOCK_MS / 1e3}s and names no process (an older release's): if no other sigelo-agent runs on this identity, delete the file`);
       }
-      if (i === LOCK_TRIES) throw new SigeloError(`lock: ${lock} is still held after ${LOCK_TRIES * LOCK_MS / 1e3}s — another sigelo-agent holds it, or one was killed holding it; delete the file to continue`);
       Atomics.wait(idle, 0, 0, LOCK_MS);
     }
   }
@@ -2880,7 +2907,7 @@ function verifyInvoice(inv, bundle2, now) {
     attested_by: Object.keys(result.attestations)
   };
 }
-var one2, here, machine, elsewhereText, NETS, BINDING_TTL, LOOKAHEAD, LOCK_TRIES, LOCK_MS, SPEND_KEYS, FIELDS, hex;
+var one2, pidStart, bootTime, here, machine, elsewhereText, pidAlive, NETS, BINDING_TTL, LOOKAHEAD, LOCK_TRIES, LOCK_MS, SPEND_KEYS, FIELDS, hex;
 var init_sigelo_agent_monero = __esm({
   "apps/agent/sigelo-agent-monero.ts"() {
     "use strict";
@@ -2894,9 +2921,33 @@ var init_sigelo_agent_monero = __esm({
         return "-";
       }
     };
+    pidStart = (pid) => {
+      try {
+        const t = readFileSync2(`/proc/${pid}/stat`, "utf8");
+        return t.slice(t.lastIndexOf(")") + 2).split(" ")[19] || "-";
+      } catch {
+        return "-";
+      }
+    };
+    bootTime = () => {
+      try {
+        const b = /^btime (\d+)$/m.exec(readFileSync2("/proc/stat", "utf8"))?.[1];
+        if (b) return Number(b) * 1e3;
+      } catch {
+      }
+      return Date.now() - uptime() * 1e3;
+    };
     here = null;
-    machine = () => here ??= `${hostname().replace(/\s+/g, "") || "-"} ${one2("/proc/sys/kernel/random/boot_id")} ${one2("/proc/self/ns/pid", true)}`;
+    machine = () => here ??= `${hostname().replace(/\s+/g, "") || "-"} ${one2("/proc/sys/kernel/random/boot_id")} ${one2("/proc/self/ns/pid", true)} ${pidStart(process.pid)}`;
     elsewhereText = (file, host, pid) => `${file} is held by a process on another host or boot (${host}, pid ${pid}): stop it there, or use another identity file`;
+    pidAlive = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (e) {
+        return e.code === "EPERM";
+      }
+    };
     NETS = ["mainnet", "stagenet", "testnet"];
     BINDING_TTL = 30 * 86400;
     LOOKAHEAD = 200;
@@ -3221,7 +3272,7 @@ __export(sigelo_agent_keys_exports, {
   warmSeal: () => warmSeal,
   warnedPath: () => warnedPath
 });
-import { copyFileSync, existsSync as existsSync2, readFileSync as readFileSync3, statSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { copyFileSync, existsSync as existsSync2, readFileSync as readFileSync3, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash, createPrivateKey, createPublicKey, randomBytes as randomBytes5, scryptSync, sign as edSign, verify as edVerify } from "node:crypto";
 function fail2(code, detail) {
   throw Object.assign(new SigeloError(`${code}: ${detail}`), { check: code });
@@ -3347,7 +3398,7 @@ function plainWarning(path, s, always = false) {
   const d = did(head(s)), mark = warnedPath(path);
   if (!always) {
     try {
-      if (Date.now() - statSync(mark).mtimeMs < WARN_EVERY_MS && readFileSync3(mark, "utf8") === d) return;
+      if (Date.now() - statSync2(mark).mtimeMs < WARN_EVERY_MS && readFileSync3(mark, "utf8") === d) return;
     } catch {
     }
   }
@@ -3763,7 +3814,7 @@ __export(sigelo_agent_handover_exports, {
   transcriptDir: () => transcriptDir,
   workerIndexOf: () => workerIndexOf
 });
-import { readdirSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { readdirSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { join as join2, resolve } from "node:path";
 function handedOverOf(path) {
@@ -3797,7 +3848,7 @@ function spoolOf(path) {
   }
   const d = `${base(resolve(path))}.spool`;
   try {
-    return statSync2(d).isDirectory() ? d : null;
+    return statSync3(d).isDirectory() ? d : null;
   } catch {
     return null;
   }
@@ -3863,7 +3914,7 @@ var init_sigelo_agent_handover = __esm({
     SPOOL_NAME = /^[0-9A-Za-z][0-9A-Za-z._-]{0,127}\.json$/;
     small = (f, max) => {
       try {
-        return statSync2(f).isFile() && statSync2(f).size <= max ? readFileSync4(f, "utf8") : null;
+        return statSync3(f).isFile() && statSync3(f).size <= max ? readFileSync4(f, "utf8") : null;
       } catch {
         return null;
       }

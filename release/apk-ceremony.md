@@ -37,6 +37,10 @@ gh run download <id> -R csigelo/sigelo-apps -n sigelo-android -D $S/apk
 (cd $S/apk && sha256sum -c SHA256SUMS)                          # and equal to the log's lines
 ```
 
+Offline step as one script: `release/apk-sign.sh <v> <commit12> <sha256 of the unsigned APK>` finds java, apksigner and the
+keystore, refuses another sha256, signs, verifies, prints both digests, qvm-copy on Qubes. Java for an offline qube: the
+template's package, or a portable JRE carried in as one archive (a copied folder once arrived unreadable).
+
 Carry `sigelo-<commit>-release-unsigned.apk` to the offline computer (`<commit>`: the tag's first
 12 hex digits):
 

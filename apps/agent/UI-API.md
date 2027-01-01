@@ -272,7 +272,7 @@ keeps its own copy (the in-app viewfinder keeps none).
 `contact` is the contact's original DID. A contact in `groups`: `{did, name, current_did, relay, re_pair,
 words, words_n, pair, words_checked, tags, local, mine, unread, last, waiting, not_collected, queued, status,
 ours, kin, tier, link, online, online_since, last_seen, presence, can_call, can_call_set, blocked, both, notify, seen_upto, busy, busy_n, host, kind, kind_set, picture, picture_local, via, name_from, story_new, unread_general, topics, archived, pinned, topic_peer, name_shared}` (`pinned`: when General was pinned to the top of Chats, else null: "Pins"; `unread_general`, `topics`, `archived`, `topic_peer`: "Topics"; `unread` sums General's and the topics' but an Off one's, `last` is General's); `words_n`: the four words' numbers, `"1718 0615 1074 0455"` (each word's place 1 to 2048 in BIP-39, the same in every language: apps/contact/short.mjs `numbersOf`), or null; the page shows the words in its language where BIP-39 has a list (es, fr, it, pt; `/four-words.mjs`) and the numbers under them; `story_new`: a new post of theirs not opened yet ("Profile": the ring in Chats); `name_from`: `"them"` when the name is the one the contact told once paired (at most 40 characters, sanitised; it replaces only a made-up one), `"auto"` while still made up here, null once the human named it; `via`: a public code it came by ("Public code"), or null; `picture`: the rev of the picture shown (a local one, else theirs) or null; `picture_local`: a local one is set ("Pictures"). `kind` ("Kinds"): `person`, `agent` or `desk`; `kind_set`: the human chose it. `last`: `{dir, text, at, status, call?, media?}` (`call`: a call line's state, "Calls"; only a missed one counts in `unread`; `media`: photo, voice or file, what a notification names it), `status`
-as in `GET /api/messages`; `notify`, `notifications`: `POST /api/notify`; `seen_upto`: the contact's newest seen receipt (their time), or null; `busy`: their busy mark is on ("Busy marks"). `online`: `true`, `false` (then `last_seen`, the relay's time) or `null` (not known: not allowed, or this page offline); `presence`: what they see of mine. `link`: `{id, purpose, linked_by, expires}` or null. `kin`: `{operator, exp}`, another agent of my operator proven ([ENROL.md](ENROL.md#your-agents-recognise-each-other); `words_checked` true), or null. `status`: `ok`, `waiting` (their keys have not come, or the carrier says why messages wait:
+as in `GET /api/messages`; `notify`, `notifications`: `POST /api/notify`; `seen_upto`: the contact's newest seen receipt (their time), or null; `busy`: their busy mark is on ("Busy marks"). `online`: `true`, `false` (then `last_seen`, the relay's time: when it saw that contact's session end, kept with its offline marker, relay/presence.mjs) or `null` (not known: not allowed, this page offline, or the relay holds no marker: restarted since, or one without presence); my own agent's Chats row and chat header say it as Online, Offline for 3 h / offline since 14:05, Status unknown, and its chat a notice when my newest message there waits at the relay (✓, no seen receipt) over 5 min while it is offline (the direct chat only); `presence`: what they see of mine. `link`: `{id, purpose, linked_by, expires}` or null. `kin`: `{operator, exp}`, another agent of my operator proven ([ENROL.md](ENROL.md#your-agents-recognise-each-other); `words_checked` true), or null. `status`: `ok`, `waiting` (their keys have not come, or the carrier says why messages wait:
 `waiting`), `not_collected` (a message queued, no reader yet), `pair_again` (`re_pair` after a recovery). `tier` (apps/contact/store.mjs): `own` (my agents:
 an unexpired `sigelo-relay/operator` attestation from my DID, seen in a local agent's file or proved
 by the agent), `friend` (the default; the page shows "new message" and a count), `quiet` (nothing
@@ -861,6 +861,20 @@ bar), armed at 56 px, the reply arrow beside it filling then; let go short of it
 header's, armed at 72 px (a round arrow comes in). Swipe on a tab root: the next tab (left) or the one before (right), armed at
 72 px, the tab lighting up in the tab bar meanwhile. Right to left the directions turn round. Under reduced motion nothing
 slides; the hints only fade in. Each one keeps its button: a message's hold sheet has Reply, the header Back, the tab bar its tabs.
+
+## Performance trace
+
+No route: Settings → Diagnostics → Performance trace, a switch kept on this device (`perf-trace`), off. On, the page keeps
+its last 200 entries in memory only (gone when the app closes): for each tap, swipe, Back or burst of typing the screen and
+the one it led to, the control's kind (its tag and class, never its words), the time from the input to the next frame and to
+the last redraw it caused, its redraws and DOM nodes, and each call it made (the route without its query, its time; in the
+apps also how long the page queued it behind other writes and how long it waited on the relay: `page.dispatch(method, url,
+body, tm)` fills `tm` `{ wait, run, net }` in ms); polls that took over 100 ms or drew much; long tasks (PerformanceObserver
+`longtask`, else a 50 ms timer's lag); the time from the start to the first chat list. The screen lists them worst first;
+Copy puts a compact text (one line each) on the clipboard, Send to <my agent> sends it to my own agent's chat. Timings, counts,
+screen and route names only: no message, name or DID. The page's lanes behind it: writes go one at a time; a seen receipt
+and a send's wait for the relay's acknowledgement go in lanes of their own, so a read mark, a pin or a setting answers while a
+send waits (the send's answer still comes once the relay took it).
 
 ## Stickers
 

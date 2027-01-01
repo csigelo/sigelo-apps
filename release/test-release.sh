@@ -37,7 +37,7 @@ R=$T/repo
 mirror=0; [ ! -f "$src/site/deploy/mirror-release.sh" ] || mirror=1
 mkdir -p "$R/release" "$T/bin"
 cp "$src/release/sign-release.sh" "$src/release/verify-release.sh" "$src/release/apk-check.sh" "$R/release/"
-[ $mirror = 0 ] || { mkdir -p "$R/site/deploy" && cp "$src/site/deploy/mirror-release.sh" "$R/site/deploy/"; }
+[ $mirror = 0 ] || { mkdir -p "$R/site/deploy" "$R/relay/deploy" && cp "$src/site/deploy/mirror-release.sh" "$R/site/deploy/" && cp "$src/relay/deploy/mirror-apps.sh" "$R/relay/deploy/"; }
 if [ "$REPO" = csigelo/sigelo ]; then ln -s "$src/ts" "$R/ts"; else ln -s "$src/node_modules" "$R/node_modules"; fi
 ssh-keygen -q -t ed25519 -N '' -C test -f "$T/tagkey"
 echo "test@example.invalid namespaces=\"git\" $(cat "$T/tagkey.pub")" >"$T/allowed_signers"
@@ -83,7 +83,7 @@ chmod +x "$T/bin/apksigner"
 export FAKE_CERT=$CERT
 
 # gh: `release download <tag> (--repo|-R) <r> [-p <name>] -D <dir>` copies $FAKE_RELEASE (all, or
-# <name>); `attestation verify <file> ... --bundle <b>` passes when sha256(<file>) is a subject of
+# <name>); `release view <tag> ... --jq .publishedAt` prints a fixed date; `attestation verify <file> ... --bundle <b>` passes when sha256(<file>) is a subject of
 # a line of <b> made for that --source-ref, and -R, --signer-workflow are the release's.
 # cosign: `verify-blob <file> --bundle <b> --certificate-identity <i> --certificate-oidc-issuer <o>`
 # passes when <b> names sha256(<file>) and <i>. Both log their arguments to $FAKE_LOG.
@@ -96,6 +96,8 @@ const die = (m) => { console.error(m); process.exit(1); };
 if (a[0] === 'release' && a[1] === 'download') {
   const src = process.env.FAKE_RELEASE, d = opt('-D'), p = opt('-p');
   for (const f of p ? [p] : fs.readdirSync(src)) { if (!fs.existsSync(`${src}/${f}`)) die(`no asset ${f}`); fs.copyFileSync(`${src}/${f}`, `${d}/${f}`); }
+} else if (a[0] === 'release' && a[1] === 'view' && opt('--jq') === '.publishedAt') {
+  console.log('2026-01-02T03:04:05Z');
 } else if (a[0] === 'attestation' && a[1] === 'verify') {
   const f = a[2], b = opt('--bundle'), root = opt('--custom-trusted-root');
   if (opt('-R') !== process.env.FAKE_REPO || opt('--signer-workflow') !== `${process.env.FAKE_REPO}/.github/workflows/${process.env.FAKE_WF}` || !a.includes('--deny-self-hosted-runners')) die('fake gh: wrong repository or workflow');
@@ -290,14 +292,77 @@ cp -r "$T/a" "$T/a3"; printf 'x' >>"$T/a3/sigelo-9.9.9.apk"
 refuse 'mirror: a changed APK' 'does not match' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a3" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run
 cp "$T/a/sigelo-9.9.9.apk" "$T/a3/sigelo-9.9.9.apk"; cp "$T/app.apk" "$T/a3/stray.apk"
 refuse 'mirror: an APK release.json does not name' 'differ' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a3" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run
-# --apps: a second release (the same files here, the apps repository faked as this one) in <tag>/apps/
-pass 'mirror: --apps, the apps release beside (dry run)' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps "$R"
-[ "$(grep -c "^$REPO: 3 files + SHA256SUMS: all OK" "$T/out")" = 2 ] && ok 'mirror: --apps checks both releases' || no 'mirror: --apps checks both releases'
-# --apps-only: the apps release alone at a tag the protocol never had; nothing of csigelo/sigelo fetched.
+# --apps: a second release (the same files here, the apps repository faked as this one), mirrored on
+# sigelo.ai by relay/deploy/mirror-apps.sh after the protocol's on sigelo.io
+pass 'mirror: --apps, the apps release to sigelo.ai after (dry run)' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps "$R"
+[ "$(grep -c "^$REPO: 3 files + SHA256SUMS: all OK" "$T/out")" = 2 ] && grep -q 'relay/deploy/mirror-apps.sh v9.9.9 (sigelo.ai)' "$T/out" && grep -q 'sigelo-relay-deploy' "$T/out" \
+  && ok 'mirror: --apps checks both releases, the apps for the relay host' || no 'mirror: --apps checks both releases, the apps for the relay host'
+# --apps-only: the apps release alone at a tag the protocol never had; nothing of csigelo/sigelo fetched, sigelo.io untouched.
 : >"$T/log"
-pass 'mirror: --apps-only, the apps release alone (dry run)' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" SIGELO_REPO=csigelo/none sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps "$R" --apps-only
-[ "$(grep -c "^$REPO: 3 files + SHA256SUMS: all OK" "$T/out")" = 1 ] && ! grep -q 'csigelo/none' "$T/log" && grep -q 'would write .*v9.9.9.apps.SHA256SUMS' "$T/out" && ! grep -q 'would write .*v9.9.9.SHA256SUMS' "$T/out" \
-  && ok 'mirror: --apps-only checks the apps release only, keeps <tag>.apps.SHA256SUMS' || no 'mirror: --apps-only checks the apps release only, keeps <tag>.apps.SHA256SUMS'
+pass 'mirror: --apps-only, the apps release alone (dry run)' env -u SIGELO_SITE_HOST PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" SIGELO_REPO=csigelo/none sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps "$R" --apps-only
+[ "$(grep -c "^$REPO: 3 files + SHA256SUMS: all OK" "$T/out")" = 1 ] && ! grep -q 'csigelo/none' "$T/log" && grep -q 'would write .*relay/site/releases/v9.9.9.SHA256SUMS' "$T/out" && ! grep -q 'site/src/releases' "$T/out" \
+  && ok 'mirror: --apps-only checks the apps release only, keeps relay/site/releases/<tag>.SHA256SUMS' || no 'mirror: --apps-only checks the apps release only, keeps relay/site/releases/<tag>.SHA256SUMS'
+# mirror-apps.sh for real, over an ssh stand-in that runs the host's commands here ($T/ai is the relay host's /var/www/sigelo.ai)
+printf '#!/bin/sh\nshift\nexec sh -c "$1"\n' >"$T/bin/fakessh"; chmod +x "$T/bin/fakessh"
+refuse 'mirror-apps: no releases directory on the host' 'missing or not writable' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" SIGELO_SSH="$T/bin/fakessh" SIGELO_RELAY_WEBROOT="$T/ai" sh "$R/relay/deploy/mirror-apps.sh" v9.9.9 --no-verify
+mkdir -p "$T/ai/releases"
+pass 'mirror-apps: uploads to the relay host' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" SIGELO_SSH="$T/bin/fakessh" SIGELO_RELAY_WEBROOT="$T/ai" sh "$R/relay/deploy/mirror-apps.sh" v9.9.9 --no-verify
+ai=$T/ai/releases
+[ -f "$ai/v9.9.9/SHA256SUMS" ] && [ -f "$ai/v9.9.9/sigelo-9.9.9.apk" ] && [ "$(readlink "$ai/latest")" = v9.9.9 ] && (cd "$ai/v9.9.9" && sha256sum -c SHA256SUMS >/dev/null) \
+  && grep -q '^# sigelo apps 9.9.9$' "$ai/v9.9.9/index.md" && grep -q 'Released 2026-01-02' "$ai/v9.9.9/index.md" && grep -q 'sh release/verify-release.sh v9.9.9 https://sigelo.ai/releases/v9.9.9/' "$ai/v9.9.9/index.md" \
+  && grep -q "| \[sigelo-9.9.9.apk\](sigelo-9.9.9.apk) | $(wc -c <"$T/a/sigelo-9.9.9.apk") | \`$(sha256sum "$T/a/sigelo-9.9.9.apk" | cut -d' ' -f1)\` |" "$ai/v9.9.9/index.md" \
+  && grep -q '^- \[v9.9.9\](v9.9.9/) 2026-01-02: 3 files + SHA256SUMS + sigelo-9.9.9.apk$' "$ai/index.md" \
+  && node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));process.exit(j.latest==="v9.9.9"&&j.mirror==="https://sigelo.ai/releases/"&&j.releases[0].apk.name==="sigelo-9.9.9.apk"&&j.releases[0].files.length===3&&j.releases[0].date==="2026-01-02"?0:1)' "$ai/index.json" \
+  && [ ! -e "$ai/.incoming" ] && [ ! -e "$ai/v9.9.9/apps" ] \
+  && ok 'mirror-apps: <tag>/ with its files and index.md (date, sizes, sha256s, the verify command), index.json, index.md, latest' || no 'mirror-apps: <tag>/ with its files and index.md (date, sizes, sha256s, the verify command), index.json, index.md, latest'
+pass 'mirror-apps: a second run changes nothing' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" SIGELO_APPS_REPO="$REPO" SIGELO_SSH="$T/bin/fakessh" SIGELO_RELAY_WEBROOT="$T/ai" sh "$R/relay/deploy/mirror-apps.sh" v9.9.9 --no-verify
+has 'mirror-apps: ... says unchanged' 'v9.9.9 already mirrored, identical: unchanged'
+mkdir "$T/from"; cp "$T/a"/* "$T/from/"
+pass 'mirror-apps: --from a copy of the release' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/none" SIGELO_APPS_REPO="$REPO" SIGELO_SSH="$T/bin/fakessh" SIGELO_RELAY_WEBROOT="$T/ai" sh "$R/relay/deploy/mirror-apps.sh" v9.9.9 --no-verify --from "$T/from"
+printf 'x' >"$T/from/index.md"
+refuse 'mirror-apps: --from with a file SHA256SUMS does not list' 'differ' env PATH="$T/bin:$PATH" SIGELO_APPS_REPO="$REPO" SIGELO_SSH="$T/bin/fakessh" SIGELO_RELAY_WEBROOT="$T/ai" sh "$R/relay/deploy/mirror-apps.sh" v9.9.9 --no-verify --from "$T/from"
+rm "$T/from/index.md"; cp "$T/from/sigelo-9.9.9.apk" "$T/apk.keep"; printf 'x' >>"$T/from/sigelo-9.9.9.apk"
+refuse 'mirror-apps: --from with a changed APK' 'does not match' env PATH="$T/bin:$PATH" SIGELO_APPS_REPO="$REPO" SIGELO_SSH="$T/bin/fakessh" SIGELO_RELAY_WEBROOT="$T/ai" sh "$R/relay/deploy/mirror-apps.sh" v9.9.9 --no-verify --from "$T/from"
+cp "$T/apk.keep" "$T/from/sigelo-9.9.9.apk"; chmod u+w "$ai/v9.9.9/index.md"; printf 'x' >>"$ai/v9.9.9/index.md"
+refuse 'mirror-apps: a mirrored tag never changes' 'never changes' env PATH="$T/bin:$PATH" SIGELO_APPS_REPO="$REPO" SIGELO_SSH="$T/bin/fakessh" SIGELO_RELAY_WEBROOT="$T/ai" sh "$R/relay/deploy/mirror-apps.sh" v9.9.9 --no-verify --from "$T/from"
+refuse 'mirror-apps: a target a shell could read as an option' 'ssh alias' env PATH="$T/bin:$PATH" sh "$R/relay/deploy/mirror-apps.sh" v9.9.9 --target '-oProxyCommand=x' --dry-run
+# --reindex: sigelo.io's index.json without what older runs listed of the apps
+mkdir -p "$T/io/releases/v9.9.8" && cp "$T/b/SHA256SUMS" "$T/io/releases/v9.9.8/"
+node -e 'const u="https://sigelo.io/releases/";require("fs").writeFileSync(process.argv[1],JSON.stringify({releases:[
+  {tag:"v9.9.9",url:u+"v9.9.9/",apps_only:true,files:[],apps:{files:[]}},
+  {tag:"v9.9.8",url:u+"v9.9.8/",github:"https://github.com/csigelo/sigelo/releases/tag/v9.9.8",files:[{name:"one.tgz"}],apk:{name:"sigelo-9.9.8.apk",url:u+"v9.9.8/apps/sigelo-9.9.8.apk"},apps:{files:[]}},
+  {tag:"v9.9.1",url:u+"v9.9.1/",github:"https://github.com/csigelo/sigelo/releases/tag/v9.9.1",files:[{name:"one.tgz"}],apk:{name:"sigelo-9.9.1.apk",url:u+"v9.9.1/sigelo-9.9.1.apk"}}]}))' "$T/io/releases/index.json"
+pass 'mirror: --reindex' env PATH="$T/bin:$PATH" SIGELO_SSH="$T/bin/fakessh" SIGELO_WEBROOT="$T/io" sh "$R/site/deploy/mirror-release.sh" --reindex deploy@example.org
+node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));const t=j.releases.map((r)=>r.tag).join();
+  process.exit(t==="v9.9.8,v9.9.1"&&j.latest==="v9.9.8"&&!JSON.stringify(j).includes("apps")&&j.releases[1].apk.name==="sigelo-9.9.1.apk"?0:1)' "$T/io/releases/index.json" \
+  && [ "$(readlink "$T/io/releases/latest")" = v9.9.8 ] && ! grep -q 'apps/' "$T/io/releases/index.md" && grep -q 'https://sigelo.ai/releases/' "$T/io/releases/index.md" \
+  && ok 'mirror: --reindex drops the apps (an apps release alone, apps/, its APK), keeps the protocol releases and older APKs' || no 'mirror: --reindex drops the apps (an apps release alone, apps/, its APK), keeps the protocol releases and older APKs'
+# migrate-releases.sh: sigelo.io's <tag>/apps/ to sigelo.ai, checked back over HTTP (a local server stands in for
+# https://sigelo.ai), then removed from sigelo.io and its index rewritten. Both hosts here, through the ssh stand-in.
+cp "$src/relay/deploy/migrate-releases.sh" "$R/relay/deploy/"
+io=$T/io2/releases; mkdir -p "$io/v9.9.8" "$io/v9.9.9/apps" "$T/ai2/releases"
+cp "$T/b/SHA256SUMS" "$io/v9.9.8/"; cp "$T/a"/* "$io/v9.9.9/apps/"; printf '# old listing\n' >"$io/v9.9.9/apps/index.md"; ln -s v9.9.8 "$io/latest"
+node -e 'const u="https://sigelo.io/releases/";require("fs").writeFileSync(process.argv[1],JSON.stringify({releases:[{tag:"v9.9.9",url:u+"v9.9.9/",apps_only:true,files:[],apps:{files:[]}},
+  {tag:"v9.9.8",url:u+"v9.9.8/",github:"https://github.com/csigelo/sigelo/releases/tag/v9.9.8",files:[{name:"one.tgz"}]}]}))' "$io/index.json"
+port=$(node -e 's=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+node -e 'const [d, p] = process.argv.slice(1), fs = require("fs");
+  require("http").createServer((q, r) => { const f = d + decodeURIComponent(q.url.split("?")[0]).replace(/\/\.+/g, "/");
+    if (fs.existsSync(f) && fs.statSync(f).isFile()) { r.end(fs.readFileSync(f)); } else { r.statusCode = 404; r.end(); } }).listen(+p, "127.0.0.1")' "$T/ai2" "$port" &
+srv=$!
+i=0; until node -e 'fetch(process.argv[1]).then(()=>process.exit(0),()=>process.exit(1))' "http://127.0.0.1:$port/" 2>/dev/null; do i=$((i + 1)); [ $i -lt 50 ] || break; node -e 'setTimeout(()=>{},100)'; done
+mig() { env PATH="$T/bin:$PATH" SIGELO_APPS_REPO="$REPO" SIGELO_SSH="$T/bin/fakessh" SIGELO_WEBROOT="$T/io2" SIGELO_RELAY_WEBROOT="$T/ai2" sh "$R/relay/deploy/migrate-releases.sh" --io deploy@example.org --clone "$R" --origin "http://127.0.0.1:$port" "$@"; }
+pass 'migrate: a dry run' mig --dry-run
+[ -d "$io/v9.9.9/apps" ] && [ ! -e "$T/ai2/releases/v9.9.9" ] && grep -q 'would remove: v9.9.9/apps' "$T/out" && ok 'migrate: ... changes nothing' || no 'migrate: ... changes nothing'
+pass 'migrate: sigelo.io apps/ to sigelo.ai' mig
+a2=$T/ai2/releases
+[ -f "$a2/v9.9.9/sigelo-9.9.9.apk" ] && [ ! -e "$a2/v9.9.9/apps" ] && [ "$(readlink "$a2/latest")" = v9.9.9 ] && ! grep -q 'old listing' "$a2/v9.9.9/index.md" \
+  && [ ! -e "$io/v9.9.9" ] && [ -f "$io/v9.9.8/SHA256SUMS" ] && [ "$(readlink "$io/latest")" = v9.9.8 ] && ! grep -q apps "$io/index.json" \
+  && grep -q 'ALL PASS (' "$T/out" && grep -q 'OK v9.9.9' "$T/out" && grep -q 'v9.9.9 removed (an apps release alone)' "$T/out" \
+  && ok 'migrate: copied, checked back over HTTP and by verify-release.sh, then removed from sigelo.io, its index without the apps' \
+  || no 'migrate: copied, checked back over HTTP and by verify-release.sh, then removed from sigelo.io, its index without the apps'
+pass 'migrate: a second run' mig
+has 'migrate: ... finds nothing left' 'found: none' 'none left'
+kill "$srv" 2>/dev/null || true; srv=
 refuse 'mirror: --apps-only without --apps' 'needs --apps' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps-only
 refuse 'mirror: --apps, not a clone' 'not a clone' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/a" sh "$R/site/deploy/mirror-release.sh" v9.9.9 --dry-run --apps "$T/b"
 pass 'mirror: a release without an APK (dry run)' env PATH="$T/bin:$PATH" FAKE_RELEASE="$T/b" sh "$R/site/deploy/mirror-release.sh" v9.9.8 --dry-run

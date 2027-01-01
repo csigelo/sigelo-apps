@@ -111,6 +111,16 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
   ok(files.list('a').sort().join() === 'in,x.json' && files.list('a/in').sort().join() === 'f,f-2', `web: list gives a folder's names (${files.list('a')})`);
   const got = files.read('a/x.json'); got[0] = 0;
   ok(dec(files.read('a/x.json')) === '{"a":1}', 'web: read gives a copy');
+  // append (the page's history): grown in place, read back whole, committed as its own bytes; a write after it replaces it.
+  files.append('h.jsonl', enc('one\n')); files.append('h.jsonl', enc('two\n'));
+  for (let i = 0; i < 2000; i++) files.append('h.jsonl', enc(`line ${i}\n`));
+  await p.flush();
+  const hs = idb.dbs.get('t1').stores.get('files').get('h.jsonl'), hl = dec(files.read('h.jsonl')).split('\n');
+  ok(hl[0] === 'one' && hl[1] === 'two' && hl[2001] === 'line 1999' && hl.length === 2003 && hs.byteLength === hs.buffer.byteLength && dec(hs) === dec(files.read('h.jsonl')),
+    `web: append grows a file in place; IndexedDB holds its bytes only (${hs.byteLength} of a ${hs.buffer.byteLength}-byte buffer)`);
+  files.write('h.jsonl', enc('w\n')); files.append('h.jsonl', enc('x\n')); files.remove('h.jsonl'); files.append('h.jsonl', enc('y\n'));
+  ok(dec(files.read('h.jsonl')) === 'y\n', 'web: append after a write and a remove starts from what is there');
+  files.remove('h.jsonl');
   files.remove('a/in'); await p.flush();
   ok(files.list('a').join() === 'x.json' && ![...idb.dbs.get('t1').stores.get('files').keys()].some((k) => k.startsWith('a/in')), 'web: remove takes a folder and what it holds, in IndexedDB too');
   // Write-behind on its own: committed without a flush, soon.
@@ -1489,6 +1499,57 @@ const nodePow = (await import(pathToFileURL(join(REPO, 'apps', 'contact', 'platf
       ok(s1?.endsWith(' · online · agent not starting') && sub()?.endsWith(' · online · ready'), `agent state: the chat header "online · ready", "online · agent not starting" (${JSON.stringify([s1, sub()])})`);
       await back();
       delete ana.host.agent; delete ana.host.now; ana.host.fields = was; await poll();
+    }
+    {
+      // My own agent's presence (ui.js agentSeen): its Chats row and its chat header say Online, Offline for / since (the relay's
+      // time, last_seen) or Status unknown; a message of mine waiting at the relay (✓) over 5 min while it is offline: a notice in
+      // its chat, gone once it is back or has read it.
+      const was = { last: ana.last, online: ana.online, online_since: ana.online_since, last_seen: ana.last_seen };
+      const rowSeen = () => chatRow('ana')?.all().find((e) => e.attrs['data-agent-seen'] !== undefined);
+      const headSeen = () => root.all().find((e) => e.tagName === 'SMALL' && e.attrs['data-agent-seen'] !== undefined);
+      const waits = () => root.all().find((e) => e.attrs['data-agent-waits'] === ana.did);
+      ana.last = { dir: 'out', text: 'are you there?', at: now() - 60, status: 'sent' };
+      Object.assign(ana, { online: true, online_since: now() - 600, last_seen: null });
+      await sandbox.ui.go('chats'); await settle(); await poll();
+      const r1 = [rowSeen()?.attrs['data-agent-seen'], rowSeen()?.textContent, rowSeen()?.className, chatRow('ana')?.textContent.includes('Online · You: are you there?')];
+      Object.assign(ana, { online: false, online_since: null, last_seen: now() - 3 * 3600 - 30 }); await poll();
+      const r2 = [rowSeen()?.attrs['data-agent-seen'], rowSeen()?.textContent, rowSeen()?.className];
+      Object.assign(ana, { online: null, last_seen: null }); await poll();
+      const r3 = [rowSeen()?.attrs['data-agent-seen'], rowSeen()?.textContent];
+      ok(JSON.stringify(r1) === JSON.stringify(['online', 'Online', 'ok', true]) && JSON.stringify(r2) === JSON.stringify(['offline', 'Offline for 3 h', 'warn']) && JSON.stringify(r3) === JSON.stringify(['unknown', 'Status unknown']),
+        `own agent, Chats row: "Online · You: …", "Offline for 3 h" (warning colour), "Status unknown" (${JSON.stringify([r1, r2, r3])})`);
+      const bo = chatRow('bo');
+      ok(bo && !bo.all().some((e) => e.attrs['data-agent-seen'] !== undefined), 'another person\'s contact: no presence word in its row (presence is theirs to share)');
+      await sandbox.ui.go('chat', ana.did); await settle(); await poll();
+      const h3 = [headSeen()?.attrs['data-agent-seen'], headSeen()?.textContent];
+      Object.assign(ana, { online: true, online_since: now() - 600 }); await poll();
+      const h1x = [headSeen()?.attrs['data-agent-seen'], headSeen()?.textContent];
+      const seenAt = now() - 3 * 3600 - 30;
+      Object.assign(ana, { online: false, online_since: null, last_seen: seenAt }); await poll();
+      const at = vm.runInContext(`new Date(${seenAt * 1000}).toDateString() === new Date().toDateString() ? new Date(${seenAt * 1000}).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : null`, sandbox);
+      const h2 = [headSeen()?.attrs['data-agent-seen'], headSeen()?.textContent, headSeen()?.className];
+      ok(h3[0] === 'unknown' && h3[1].endsWith('status unknown') && h1x[0] === 'online' && h1x[1].endsWith(' · online') && h2[0] === 'offline' && / · offline since \S/.test(h2[1]) && (at === null || h2[1].endsWith(`offline since ${at}`)) && h2[2] === 'warn',
+        `own agent, chat header: "status unknown", "online", "offline since <the relay's time>" in the warning colour (${JSON.stringify([h3, h1x, h2])})`);
+      ok(!waits(), 'my message 1 min old, the agent offline: no notice yet');
+      vm.runInContext('globalThis.__nowW = Date.now; Date.now = () => globalThis.__nowW() + 300000;', sandbox); await poll();
+      const n1 = waits();
+      ok(n1?.textContent === 'ana has been offline for 3 h. Your message waits at the relay and goes to it when it is back.' && n1.className === 'card warn' && n1.attrs.role === 'status',
+        `5 min later, still offline: the notice in its chat (${n1?.textContent})`);
+      ana.last.status = 'seen'; await poll();
+      const n2 = waits();
+      ana.last.status = 'sent'; await poll();
+      const n3 = waits();
+      Object.assign(ana, { online: true, online_since: now(), last_seen: null }); await poll();
+      const n4 = waits();
+      Object.assign(ana, { online: false, last_seen: null }); await poll();
+      const n5 = waits()?.textContent;
+      Object.assign(ana, { online: null }); await poll();
+      const n6 = waits();
+      ok(!n2 && n3 && !n4 && n5 === 'ana is offline. Your message waits at the relay and goes to it when it is back.' && !n6,
+        `the notice goes once it read it (seen) or is back online; offline without a time: said without one; presence unknown: none (${JSON.stringify([!!n2, !!n3, !!n4, n5, !!n6])})`);
+      vm.runInContext('Date.now = globalThis.__nowW;', sandbox);
+      Object.assign(ana, was); await back(); await poll();
+      await sandbox.ui.go('host-settings', ana.did); await settle(); await poll();
     }
     // The four login states and an ACP agent's.
     const loginAs = async (l) => { ana.host.session.login = l; await poll(); return [loginOf()?.textContent, loginOf()?.all().find((e) => e.tagName === 'BUTTON')?.className ?? null]; };

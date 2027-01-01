@@ -15,8 +15,9 @@
  * sigelo unit here with its identity and any two that claim one.
  *
  *   Linux    a systemd user unit, ~/.config/systemd/user/sigelo-watch-<tag>.service (Restart=always, RestartSec=15,
- *            after network-online.target, WantedBy=default.target), enabled and started with
- *            `systemctl --user enable --now`; `loginctl enable-linger` keeps it running after you log out
+ *            an ExecStartPre waiting HOME_WAIT_S for its files, WantedBy=default.target), enabled and started with
+ *            `systemctl --user enable --now`; `loginctl enable-linger` keeps it running after you log out. --system: a
+ *            system unit instead (systemUnitOf: User=, RequiresMountsFor=, after network-online.target), printed; --apply: sudo
  *   macOS    a LaunchAgent, ~/Library/LaunchAgents/io.sigelo.watch.<tag>.plist (RunAtLoad, KeepAlive), loaded
  *            with `launchctl bootstrap gui/<uid>`
  *   Windows  not automated: the schtasks command to run once (ONLOGON), printed
@@ -52,17 +53,18 @@
  *
  * SIGELO_SERVICE_DIR: where the unit, plist or Startup file is written (tests); SIGELO_SERVICE_DRY=1: nothing is run
  * (no systemctl, launchctl): what would run is printed; SIGELO_SERVICE_OS: linux, darwin or win32 instead of
- * this machine's (tests). Nothing here needs root.
+ * this machine's (tests); SIGELO_SERVICE_SYSTEM_DIR: where --system units go (tests). Only --system --apply needs root (sudo).
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, userInfo } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { contactLib, duration, lockHolder } from './sigelo-agent-contact.ts';
 import { notFound, spawnArgs, which } from './sigelo-agent-exec.ts';
 import { identityPath } from './sigelo-agent.ts';
 import { HANDED_OVER_EXIT, handedOverOf, parkedPath } from './sigelo-agent-handover.ts';
+import { bootTime, holderText, lockText, staleWhy } from './sigelo-agent-monero.ts';
 
 /** The legacy fixed names (one identity per machine, in earlier releases; TIMER: an early install restarted the
  *  service with it); RESTART_S. */
@@ -117,14 +119,42 @@ const sdExec = (w: string): string => sdWord(w, true);
 /** The restart backoff of a unit: RESTART_S, growing in RESTART_STEPS to RESTART_MAX_S (systemd 254 and later; an older one
  *  ignores the two keys with a warning and keeps RESTART_S). */
 export const RESTART_STEPS = 5, RESTART_MAX_S = 300;
-/** The systemd user unit. network-online.target is the system's: a user manager may not order against it, so the program waits
- *  for the network itself (the carrier retries with its backoff); the lines stay for a manager that does. StartLimitIntervalSec=0:
- *  never given up on. With the key agent: it wants and follows sigelo-key-agent.service (KEYS.md). */
+/** How long a unit waits at its start for its program and the identity file (a home on its own volume, mounted late), s. */
+export const HOME_WAIT_S = 300;
+/** ExecStartPre: wait up to HOME_WAIT_S for the CLI and the identity file, one line when it waits and one when they came
+ *  (or did not: exit 1, restarted with the backoff). A POSIX shell, so a CLI on that same late volume is waited for too. */
+export function waitOf(p: Plan): string {
+  const sh = `i=0; while [ ! -e "$1" ] || [ ! -e "$2" ]; do if [ $i -ge ${HOME_WAIT_S} ]; then echo "sigelo: $1 or $2 still missing after ${HOME_WAIT_S} s: is its volume mounted? retried with the restart backoff" >&2; exit 1; fi; [ $i -eq 0 ] && echo "sigelo: waiting up to ${HOME_WAIT_S} s for $1 and $2 (a home volume not mounted yet?)" >&2; i=$((i+1)); sleep 1; done; [ $i -gt 0 ] && echo "sigelo: $2 there after $i s" >&2; exit 0`;
+  return `ExecStartPre=${['/bin/sh', '-c', sh, 'sigelo-wait', p.cli, p.identity].map(sdExec).join(' ')}`;
+}
+/** The [Service] lines both units share: the environment, the wait, the program, the restart backoff, the parked exit. */
+const serviceLines = (p: Plan): string[] => [...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), waitOf(p), `ExecStart=${argsOf(p).map(sdExec).join(' ')}`,
+  `TimeoutStartSec=${HOME_WAIT_S + 60}`, 'Restart=always', `RestartSec=${RESTART_S}`, `RestartSteps=${RESTART_STEPS}`, `RestartMaxDelaySec=${RESTART_MAX_S}`, `RestartPreventExitStatus=${HANDED_OVER_EXIT}`, `SuccessExitStatus=${HANDED_OVER_EXIT}`];
+/** The systemd user unit. No network-online.target: a user manager has none to order against, so the program waits for the
+ *  network itself (the carrier retries with its backoff, WATCH_BACKOFF) and for its files (waitOf). StartLimitIntervalSec=0:
+ *  never given up on, the backoff growing to RESTART_MAX_S. With the key agent: it wants and follows sigelo-key-agent.service (KEYS.md). */
 export function unitOf(p: Plan): string {
   const ka = p.keyAgent ? ['Wants=sigelo-key-agent.service', 'After=sigelo-key-agent.service'] : [];
-  return ['[Unit]', `Description=sigelo: receive your owner's messages (${what(p)})`, 'Wants=network-online.target', 'After=network-online.target', ...ka, 'StartLimitIntervalSec=0', '',
-    '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${argsOf(p).map(sdExec).join(' ')}`,
-    'Restart=always', `RestartSec=${RESTART_S}`, `RestartSteps=${RESTART_STEPS}`, `RestartMaxDelaySec=${RESTART_MAX_S}`, `RestartPreventExitStatus=${HANDED_OVER_EXIT}`, `SuccessExitStatus=${HANDED_OVER_EXIT}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
+  return ['[Unit]', `Description=sigelo: receive your owner's messages (${what(p)})`, ...ka, 'StartLimitIntervalSec=0', '',
+    '[Service]', ...serviceLines(p), '', '[Install]', 'WantedBy=default.target', ''].join('\n');
+}
+/** The system key agent's unit name for a user (sigelo-key-agent install-unit --system). */
+export const systemKeyAgentOf = (user: string): string => `sigelo-key-agent-${user}.service`;
+/** Where system units go (SIGELO_SERVICE_SYSTEM_DIR: tests). */
+export const systemDir = (): string => process.env['SIGELO_SERVICE_SYSTEM_DIR'] || '/etc/systemd/system';
+/**
+ * `service install --system`: the same program as a SYSTEM unit, for a machine whose user manager may start before the home
+ * volume (the user unit then is never seen at boot): run as `user`, after the volumes holding the identity, the CLI and the
+ * work folder (RequiresMountsFor), after network-online.target (a system manager has it), at multi-user.target. With the key
+ * agent: it wants its system unit (systemKeyAgentOf) and the user's runtime directory, where the socket is.
+ */
+export function systemUnitOf(p: Plan, u: { user: string; uid: number; home: string }): string {
+  const mounts = [...new Set([dirname(p.identity), dirname(p.cli), ...(p.cwd ? [p.cwd] : [])])];
+  const ka = p.keyAgent ? [`Wants=${systemKeyAgentOf(u.user)}`, `After=${systemKeyAgentOf(u.user)}`, `Requires=user-runtime-dir@${u.uid}.service`, `After=user-runtime-dir@${u.uid}.service`] : [];
+  const env = { HOME: u.home, USER: u.user, ...(p.keyAgent && { XDG_RUNTIME_DIR: `/run/user/${u.uid}` }) };
+  return ['[Unit]', `Description=sigelo: receive your owner's messages (${what(p)}, as ${u.user})`, 'Wants=network-online.target', 'After=network-online.target',
+    `RequiresMountsFor=${mounts.map((m) => sdWord(m)).join(' ')}`, ...ka, 'StartLimitIntervalSec=0', '',
+    '[Service]', `User=${sdWord(u.user)}`, ...Object.entries(env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), ...serviceLines(p), '', '[Install]', 'WantedBy=multi-user.target', ''].join('\n');
 }
 /** A unit read back: its ExecStart words and its Environment, as systemd splits them (the subset unitOf writes). */
 export function parseUnit(text: string): { exec: string[]; env: Record<string, string>; restart: string | null; wanted: string | null; prevent: string | null } {
@@ -320,7 +350,7 @@ export function uiPlanFor(identity: string, env: NodeJS.ProcessEnv = process.env
 }
 export const uiArgsOf = (p: UiPlan): string[] => [p.node, p.cli, 'ui', '--no-open', '--identity', p.identity];
 /** The page's systemd user unit. */
-export const uiUnitOf = (p: UiPlan): string => ['[Unit]', 'Description=sigelo: your page at login (sigelo-agent ui)', 'Wants=network-online.target', 'After=network-online.target', '',
+export const uiUnitOf = (p: UiPlan): string => ['[Unit]', 'Description=sigelo: your page at login (sigelo-agent ui)', '',
   '[Service]', ...Object.entries(p.env).map(([k, v]) => `Environment=${sdWord(`${k}=${v}`)}`), `ExecStart=${uiArgsOf(p).map(sdExec).join(' ')}`,
   // stdout carries the page's link with its key: never into the journal.
   'StandardOutput=null', 'Restart=always', `RestartSec=${RESTART_S}`, '', '[Install]', 'WantedBy=default.target', ''].join('\n');
@@ -408,6 +438,64 @@ function uiMain(sub: string, path: string, os: 'linux' | 'darwin' | 'win32' | 'o
   return 0;
 }
 
+/** A unit as systemd tells it: enabled?, its state, when it last started (s after boot), restarts, the result; null: not told. */
+export interface UnitState { enabled: string; active: string; sub: string; startedS: number | null; restarts: number; result: string }
+export function unitState(name: string, system = false): UnitState | null {
+  const sc = system ? [] : ['--user'];
+  const out = askAny('systemctl', [...sc, 'show', '-p', 'UnitFileState,ActiveState,SubState,ActiveEnterTimestampMonotonic,NRestarts,Result', name]);
+  const v: Record<string, string> = {};
+  for (const l of out.split('\n')) { const i = l.indexOf('='); if (i > 0) v[l.slice(0, i)] = l.slice(i + 1).trim(); }
+  if (v['ActiveState'] === undefined) return null;
+  const mono = Number(v['ActiveEnterTimestampMonotonic'] ?? 0);
+  return { enabled: v['UnitFileState'] ?? '', active: v['ActiveState'], sub: v['SubState'] ?? '', startedS: mono > 0 ? Math.round(mono / 1e6) : null, restarts: Number(v['NRestarts'] ?? 0) || 0, result: v['Result'] ?? '' };
+}
+/** A started unit counts as started at boot within this many seconds of it. */
+export const BOOT_START_S = 60;
+/** The unit's last failure, as its log says it: the last sigelo line before systemd's last "exited" or "Failed" line. */
+export function lastFailure(log: string): string | null {
+  const ls = log.split('\n').map((l) => l.trim()).filter(Boolean);
+  let end = ls.length;
+  for (let i = ls.length - 1; i >= 0; i--) if (/Main process exited|Failed with result|Control process exited/.test(ls[i]!)) { end = i; break; }
+  for (let i = end - 1; i >= 0; i--) if (/^sigelo(-agent|-key-agent)?:/.test(ls[i]!)) return ls[i]!;
+  return null;
+}
+/** One unit's doctor lines: running since boot (or why not), its restarts and last failure. file: its unit file (written
+ *  after this boot: just installed, a late start is no fault). */
+function stateLines(line: (state: 'ok' | 'FIX' | '--', what: string, s: string) => void, what: string, name: string, system: boolean, file: string | null, fixHint: string): void {
+  const st = unitState(name, system);
+  if (st === null) { line('--', what, `${name}: systemctl did not say whether it runs`); return; }
+  let fresh = false;
+  try { fresh = file !== null && statSync(file).mtimeMs > bootTime(); } catch {}
+  const at = st.startedS === null ? '' : st.startedS < 120 ? `${st.startedS} s after boot` : `${Math.round(st.startedS / 60)} min after boot`;
+  if (st.active === 'active') {
+    if (st.startedS === null || st.startedS <= BOOT_START_S) line('ok', what, `${name} active, started ${at || 'at boot'}`);
+    else if (fresh) line('ok', what, `${name} active, started ${at} (installed after this boot: reboot, then service doctor again)`);
+    else line('FIX', what, `${name} active, but started ${at}: it did not start at boot (${fixHint})`);
+  } else if (st.enabled === 'enabled') line('FIX', what, `${name} enabled but not running since boot (${st.active}${st.sub ? `/${st.sub}` : ''}${st.result && st.result !== 'success' ? `, ${st.result}` : ''}): ${system ? 'journalctl' : 'journalctl --user'} -u ${name}`);
+  else line('--', what, `${name} ${st.active}`);
+  if (st.restarts > 0) {
+    const f = lastFailure(askAny('journalctl', [...(system ? [] : ['--user']), '-u', name, '-n', '200', '-o', 'cat', '--no-pager']));
+    line('--', what, `${name} restarted ${st.restarts} time${st.restarts === 1 ? '' : 's'} since it was started${f ? `; last failure: ${f}` : ''}`);
+  }
+}
+/** The lock files beside an identity (<base>.*.lock, <base>.ui.pid), each with its holder: stale (broken at the next start, one
+ *  line), held by a running process (normal for the .ui.pid of a running watcher or host; a .lock held a minute: a hang). */
+export function locksOf(identity: string): { file: string; state: 'stale' | 'held' | 'elsewhere'; text: string; hung: boolean }[] {
+  const d = dirname(identity), base = identity.replace(/\.json$/, '').slice(d.length + 1), out: { file: string; state: 'stale' | 'held' | 'elsewhere'; text: string; hung: boolean }[] = [];
+  let names: string[] = [];
+  try { names = readdirSync(d).filter((f) => f.startsWith(`${base}.`) && (f.endsWith('.lock') || f === `${base}.ui.pid`)).sort(); } catch { return out; }
+  for (const n of names) {
+    const f = join(d, n);
+    let raw = '', mt = Date.now();
+    try { raw = readFileSync(f, 'utf8'); mt = statSync(f).mtimeMs; } catch { continue; }
+    const l = lockText(raw), pid = /^\d+/.exec(l.first)?.[0], why = staleWhy(raw, mt);
+    if (l.host !== null) out.push({ file: f, state: 'elsewhere', text: `held on ${l.host} (pid ${pid ?? '?'})`, hung: false });
+    else if (why !== null) out.push({ file: f, state: 'stale', text: `${pid ? `pid ${pid}` : 'no pid in it'}, stale (${why}): broken at the next start, one line`, hung: false });
+    else out.push({ file: f, state: 'held', text: pid ? `held by ${holderText(raw)} (alive)` : 'held, no pid in it (an older release\'s)', hung: n.endsWith('.lock') && Date.now() - mt > 60_000 });
+  }
+  return out;
+}
+
 /**
  * `service doctor`: what a reboot needs, one line a check, "ok", "FIX" (with the fix) or "--" (said, not wrong): this identity's
  * unit installed and enabled; lingering (Linux; an app qube: the rc.local line too); the key readable at boot (by the unit's own
@@ -420,14 +508,22 @@ async function doctor(p0: Plan, os: string, u: { name: string; file: string }, n
   // The unit as written: what it runs and its environment (the key is read with that, not this shell's).
   let runs = '', env: Record<string, string | undefined> = { ...process.env };
   if (os === 'linux' || os === 'darwin') {
-    const r = readOf(u.file);
-    if (r === null) line('FIX', 'unit', `none for ${p0.identity} (${u.file}): sigelo-agent service install --host claude --cwd <dir>`);
+    const r = readOf(u.file), sf = join(systemDir(), u.name), sys = os === 'linux' ? readOf(sf) : null;
+    // The system unit (service install --system): checked as the user unit is; both on one identity: one crash-loops on its lock.
+    if (sys !== null) {
+      runs = runsOf(sys.exec); env = { ...process.env, ...sys.env };
+      const en = askAny('systemctl', ['is-enabled', u.name]).split('\n')[0]!.trim();
+      if (en === 'enabled') { line('ok', 'system', `${sf} enabled (${runs})`); stateLines(line, 'system', u.name, true, sf, 'journalctl -b -u ' + u.name); }
+      else line('FIX', 'system', `${sf} is ${en || 'not enabled'}: sudo systemctl enable --now ${u.name}`);
+      if (r !== null) line('FIX', 'unit', `${u.file} too: two units on one identity, one crash-loops on its lock: sigelo-agent service remove (the user unit)`);
+    } else if (r === null) line('FIX', 'unit', `none for ${p0.identity} (${u.file}): sigelo-agent service install --host claude --cwd <dir>`);
     else {
       runs = runsOf(r.exec); env = { ...process.env, ...r.env };
       if (os === 'linux') {
         const en = askAny('systemctl', ['--user', 'is-enabled', u.name]).split('\n')[0]!.trim();
         if (en === 'enabled') line('ok', 'unit', `${u.name} enabled (${runs})`);
         else line('FIX', 'unit', `${u.name} is ${en || 'not enabled'}: systemctl --user enable --now ${u.name}`);
+        if (en === 'enabled') stateLines(line, 'unit', u.name, false, u.file, 'the user manager may have started before your home was there: sigelo-agent service install --system');
       } else {
         const ld = run('launchctl', ['print', `gui/${uid}/${u.name}`]).ok;
         line(ld ? 'ok' : 'FIX', 'unit', ld ? `${u.name} loaded (${runs}); a LaunchAgent starts at login (at boot: --print-daemon)` : `${u.name} not loaded: launchctl bootstrap gui/${uid} ${u.file}`);
@@ -443,7 +539,8 @@ async function doctor(p0: Plan, os: string, u: { name: string; file: string }, n
       line(boot ? 'ok' : 'FIX', 'unit', boot ? `task ${n.task} at startup (${runs})` : `task ${n.task} starts at logon only: install again (it prints the startup task)`);
     }
   } else line('--', 'unit', 'no service manager known here: start sigelo-agent yourself');
-  if (os === 'linux') {
+  const sysOnly = os === 'linux' && existsSync(join(systemDir(), u.name)) && !existsSync(u.file);
+  if (os === 'linux' && !sysOnly) {
     const me = userOf(), lg = lingerOf(me);
     if (lg === 'yes') line('ok', 'linger', `on for ${me}: the unit starts at boot, before anyone logs in`);
     else line('FIX', 'linger', `${lg === 'no' ? 'off' : 'not known'} for ${me}: sudo loginctl enable-linger ${me}`);
@@ -460,8 +557,11 @@ async function doctor(p0: Plan, os: string, u: { name: string; file: string }, n
     const sock = env['SIGELO_KEY_AGENT'];
     const en = os === 'linux' ? askAny('systemctl', ['--user', 'is-enabled', 'sigelo-key-agent.service']).split('\n')[0]!.trim() : '';
     if (!sock) line('FIX', 'key', `${k.line}, and the unit has no SIGELO_KEY_AGENT: install again with it set`);
-    else if (os === 'linux' && en !== 'enabled') line('FIX', 'key', `${k.line}: sigelo-key-agent install-unit --store-plain && systemctl --user enable --now sigelo-key-agent`);
-    else line('ok', 'key', `${k.line} (${sock})`);
+    else if (os === 'linux' && en !== 'enabled' && !existsSync(join(systemDir(), systemKeyAgentOf(userOf())))) line('FIX', 'key', `${k.line}: sigelo-key-agent install-unit --store-plain && systemctl --user enable --now sigelo-key-agent`);
+    else {
+      line('ok', 'key', `${k.line} (${sock})`);
+      if (os === 'linux') { const ks = existsSync(join(systemDir(), systemKeyAgentOf(userOf()))), kn = ks ? systemKeyAgentOf(userOf()) : 'sigelo-key-agent.service'; stateLines(line, 'key agent', kn, ks, null, ks ? `journalctl -b -u ${kn}` : 'sigelo-key-agent install-unit --system'); }
+    }
   } else line('ok', 'key', k.line);
   if (runs === 'host claude') {
     const H = await import('./sigelo-agent-host.ts');
@@ -479,14 +579,17 @@ async function doctor(p0: Plan, os: string, u: { name: string; file: string }, n
   if (url !== '') try { await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(DOCTOR_NET_MS) }); } catch (e) { why = String((e as { cause?: { code?: string } }).cause?.code ?? (e as Error).message); }
   else why = 'no address';
   line(why === '' ? 'ok' : 'FIX', 'network', why === '' ? `the relay ${relay} answers (${url})` : `the relay ${relay} does not answer (${why}): check the network here; the host waits for it and retries by itself`);
+  // The locks beside the identity, each with its holder (a stale one is broken at the next start; a .lock held a minute: a hang).
+  for (const k of locksOf(p0.identity)) line(k.hung ? 'FIX' : '--', 'lock', `${k.file}: ${k.text}${k.hung ? ', for over a minute: that process hangs' : ''}`);
   for (const l of out) say(l);
   if (bad > 0) note(`service doctor: ${bad} to fix before a reboot`);
+  else if (os === 'linux') note(`service doctor: after a reboot, every unit above should say active, started within ${BOOT_START_S} s of boot`);
   return bad === 0 ? 0 : 1;
 }
 /** How long `service doctor` waits for the relay's answer (ms). */
 export const DOCTOR_NET_MS = 5000;
 
-export const USAGE = `service install [--spool <dir>] [--boot | --no-boot] [--host claude|acp [--cwd <dir>] [--folders <dir>] [--dangerously-skip-permissions] [--quiet-progress] [--others data] [--approve-timeout <s|10m>] [--start-timeout <s|5m>] [--print-daemon]] [-- <agent command…>] | service status | service doctor | service remove
+export const USAGE = `service install [--spool <dir>] [--boot | --no-boot] [--host claude|acp [--cwd <dir>] [--folders <dir>] [--dangerously-skip-permissions] [--quiet-progress] [--others data] [--approve-timeout <s|10m>] [--start-timeout <s|5m>] [--print-daemon]] [--system [--apply]] [-- <agent command…>] | service status | service doctor | service remove [--system [--apply]]
       the listener as a service of this machine, one per identity (systemd user unit sigelo-watch-<tag>; macOS LaunchAgent;
       Windows: the step printed): sigelo-agent watch --spool <dir> --quiet for this identity, restarted always; inbox and
       the MCP read its spool; --host claude: it runs host claude instead (a Claude session in <dir>, default here, fed the
@@ -495,7 +598,9 @@ export const USAGE = `service install [--spool <dir>] [--boot | --no-boot] [--ho
       sigelo unit here and any two that claim one identity. --boot (the default with --host; --no-boot: at login only): it starts
       at boot with nobody logged in (Linux: loginctl enable-linger; Windows: a task at startup; macOS: a LaunchAgent at login,
       --print-daemon prints the LaunchDaemon for boot); a key only a login can open (the OS keychain) is refused, the way out said.
-      doctor: one line per check (unit enabled, linger, key readable at boot, SDK, Claude's login, the relay reached), each with its fix
+      --system (Linux): a system unit instead (run as you, after the home volume and the network), printed for review; --apply
+      installs it with sudo and retires the user unit. doctor: one line per check (each unit enabled, running since boot, its
+      restarts and last failure; linger, key readable at boot, SDK, Claude's login, the relay reached, stale locks), each with its fix
 service install --ui | service status --ui | service remove --ui
       your page (sigelo-agent ui) at login, kept served on this machine: systemd user unit, macOS LaunchAgent, Windows
       Startup folder; then sigelo-agent ui opens it in the browser`;
@@ -511,13 +616,15 @@ export async function main(path: string, rest: string[]): Promise<number> {
   // --host acp: the agent's command is everything after the first --.
   const dd = args.indexOf('--'), more = dd >= 0 ? args.slice(0, dd) : args, agent = dd >= 0 ? args.slice(dd + 1) : undefined;
   const f: Record<string, string> = {};
-  let skip = false, quietProgress = false, bootFlag: boolean | null = null, printDaemon = false;
+  let skip = false, quietProgress = false, bootFlag: boolean | null = null, printDaemon = false, system = false, apply = false;
   for (let i = 0; i < more.length; i += 2) {
     const k = more[i]!, v = more[i + 1];
     if (k === '--dangerously-skip-permissions' && sub === 'install' && !skip) { skip = true; i--; continue; }
     if (k === '--quiet-progress' && sub === 'install' && !quietProgress) { quietProgress = true; i--; continue; }
     if ((k === '--boot' || k === '--no-boot') && sub === 'install' && bootFlag === null) { bootFlag = k === '--boot'; i--; continue; }
     if (k === '--print-daemon' && sub === 'install' && !printDaemon) { printDaemon = true; i--; continue; }
+    if (k === '--system' && (sub === 'install' || sub === 'remove') && !system) { system = true; i--; continue; }
+    if (k === '--apply' && (sub === 'install' || sub === 'remove') && !apply) { apply = true; i--; continue; }
     if (!['--spool', '--host', '--cwd', '--folders', '--others', '--start-timeout', '--approve-timeout'].includes(k) || v === undefined || f[k] !== undefined || sub !== 'install') { note(`usage: ${USAGE}`); return 2; }
     f[k] = v;
   }
@@ -525,12 +632,14 @@ export async function main(path: string, rest: string[]): Promise<number> {
   if (!['install', 'status', 'remove', 'doctor'].includes(sub ?? '') || (sub === 'doctor' && more.length > 0) || (printDaemon && bootFlag === false) || (f['--host'] !== undefined && f['--host'] !== 'claude' && f['--host'] !== 'acp') || (agent !== undefined && f['--host'] !== 'acp') || (f['--others'] !== undefined && !['spool', 'data'].includes(f['--others']))
     || ((f['--cwd'] !== undefined || f['--folders'] !== undefined || f['--others'] !== undefined || f['--approve-timeout'] !== undefined || skip || quietProgress) && f['--host'] === undefined)
     || (f['--start-timeout'] !== undefined && f['--host'] !== 'acp')) { note(`usage: ${USAGE}`); return 2; }
+  if ((apply && !system) || (system && (printDaemon || bootFlag === false))) { note(`service: --apply goes with --system; --system is at boot always (no --no-boot, no --print-daemon)\n${USAGE}`); return 2; }
+  if (system && os !== 'linux') { note(`service --system: a systemd system unit, Linux only${os === 'darwin' ? ' (macOS at boot: --print-daemon)' : ''}`); return 2; }
   if (f['--start-timeout'] !== undefined) try { duration(f['--start-timeout'], '--start-timeout'); } catch (e) { note(`service: ${(e as Error).message}`); return 2; }
   if (f['--approve-timeout'] !== undefined) try { duration(f['--approve-timeout'], '--approve-timeout'); } catch (e) { note(`service: ${(e as Error).message}`); return 2; }
   const p = planFor(path, f['--spool'], process.env, process.argv[1] ?? '', f['--host'] ? { host: f['--host'] as 'claude' | 'acp', ...(agent && { acp: agent }), cwd: f['--cwd'], folders: f['--folders'], skipPermissions: skip, quietProgress, ...(f['--others'] === 'data' && { others: 'data' as const }), ...(f['--start-timeout'] !== undefined && { startTimeout: f['--start-timeout'] }), ...(f['--approve-timeout'] !== undefined && { approveTimeout: f['--approve-timeout'] }) } : {}), dir = dirFor(os);
   // At boot: the default for a host (the operator logs in from the app after a restart), --boot for a watcher; --print-daemon is one.
   p.boot = bootFlag ?? (p.host !== undefined || printDaemon);
-  if (printDaemon) p.boot = true;
+  if (printDaemon || system) p.boot = true;
   const key = existsSync(p.identity) ? keyAtBoot(p.identity, p.env) : null;
   if (key?.agent) p.keyAgent = true;
   const u = unitFor(dir, os, p.identity), n = namesOf(p.identity), uid = process.getuid?.() ?? 0;
@@ -562,6 +671,35 @@ export async function main(path: string, rest: string[]): Promise<number> {
       say('The key agent must start at boot too: sigelo-key-agent install-unit --store-plain && systemctl --user enable --now sigelo-key-agent');
     if (appQube()) say(`Qubes app qube: its root is reset at each start, lingering with it. Add this line to ${RC_LOCAL()} (as root): ${rcLocalLine(me)}`);
   };
+  // --system (Linux): a system unit, run as this user, after the volumes it needs (RequiresMountsFor) and the network; printed for
+  // review, installed with sudo only with --apply (the user unit of this identity retired first: never two on one identity).
+  const asRoot = (x: string[]): { ok: boolean; out: string } => (uid === 0 ? run(x[0]!, x.slice(1)) : run('sudo', x));
+  const installSystem = (): number => {
+    const me = userOf(), text = systemUnitOf(p, { user: me, uid, home: homedir() }), sf = join(systemDir(), u.name), userUnit = existsSync(u.file), again = existsSync(sf);
+    const ka = p.keyAgent && !existsSync(join(systemDir(), systemKeyAgentOf(me))) ? `The key agent must start at boot as a system unit too: sigelo-key-agent install-unit --system --store-plain --apply` : '';
+    const after = `After a reboot: sigelo-agent service doctor; every unit should say active, started within ${BOOT_START_S} s of boot.`;
+    if (!apply) {
+      process.stdout.write(text);
+      note(`service --system: the system unit on stdout; review it. To install it: the same command with --apply (it asks sudo), or save it as ${u.name} and run:\n  sudo install -m 0644 ${u.name} ${sf}\n  sudo systemctl daemon-reload && sudo systemctl enable --now ${u.name}${userUnit ? `\nthen retire the user unit: systemctl --user disable --now ${u.name}; rm ${u.file}` : ''}${ka ? `\n${ka}` : ''}\n${after}`);
+      return 0;
+    }
+    mkdirSync(p.spool, { recursive: true, mode: 0o700 });
+    const td = mkdtempSync(join(tmpdir(), 'sigelo-unit-')), tf = join(td, u.name);
+    try {
+      writeFileSync(tf, text, { mode: 0o644 });
+      const w = asRoot(['install', '-m', '0644', tf, sf]);
+      if (!w.ok) { note(`service: ${sf} not written (${w.out}): nothing changed`); return 1; }
+    } finally { rmSync(td, { recursive: true, force: true }); }
+    say(`wrote ${sf}: ${what(p)} for ${p.identity} as ${me}, after the volumes of ${dirname(p.identity)} and the network`);
+    if (userUnit) { run('systemctl', ['--user', 'disable', '--now', u.name]); rmSync(u.file, { force: true }); run('systemctl', ['--user', 'daemon-reload']); say(`retired the user unit ${u.file}: the system unit runs this identity now`); }
+    const a = asRoot(['systemctl', 'daemon-reload']), b = a.ok ? asRoot(['systemctl', 'enable', '--now', u.name]) : a;
+    if (!b.ok) { note(`service: systemctl did not take it (${b.out}): the unit is written; start it with sudo systemctl enable --now ${u.name}`); return 1; }
+    if (again) asRoot(['systemctl', 'restart', u.name]);
+    say(`enabled and started (sudo systemctl enable --now ${u.name}). Check: systemctl status ${short}; its log: journalctl -u ${short}`);
+    if (ka) say(ka);
+    say(after);
+    return 0;
+  };
   if (sub === 'doctor') return doctor(p, os, u, n, uid);
   if (sub === 'install') {
     if (!existsSync(p.identity)) { note(`service: no identity at ${p.identity}: enrol or init first`); return 2; }
@@ -576,6 +714,7 @@ export async function main(path: string, rest: string[]): Promise<number> {
       note(`service: the LaunchDaemon on stdout: save it as ${n.label}.plist, then, the LaunchAgent removed first:\n  ${daemonSteps(n.label, uid).join('\n  ')}\nIt runs at boot as ${userOf()} with nobody logged in: no login keychain (the key: a plain file, a sealed one with SIGELO_IDENTITY_PASSPHRASE_FILE, or the key agent), no GUI session.`);
       return 0;
     }
+    if (system) return installSystem();
     // --host claude: without the SDK the unit still runs (host keeps the listener, the operator told why); said here.
     if (p.host === 'claude') try { await (await import('./sigelo-agent-host.ts')).loadSdk(); } catch (e) { note(`service: ${(e as Error).message}; the unit runs all the same: until the SDK is there, host claude keeps the listener and tells the operator why`); }
     // The login, as the host reads it (claudeAuthStatus): not signed in is said, never refused.
@@ -611,6 +750,7 @@ export async function main(path: string, rest: string[]): Promise<number> {
       if (again) run('systemctl', ['--user', 'restart', u.name]);
       say(`enabled and started (systemctl --user enable --now ${u.name}).`);
       say(`Check: systemctl --user status ${short}; its log: journalctl --user -u ${short}`);
+      say(`After a reboot: sigelo-agent service doctor; every unit should say active, started within ${BOOT_START_S} s of boot (not: see service install --system).`);
       if (!p.boot) { say(`To keep it running after you log out (a server): loginctl enable-linger ${process.env['USER'] ?? '$USER'}`); return done(); }
       bootLinux();
       return done();
@@ -651,6 +791,14 @@ export async function main(path: string, rest: string[]): Promise<number> {
     for (const c of conflicts) note(`service: conflict: ${c.units.join(' and ')} all run ${c.identity}; one holds it, the others crash-loop on its lock. sigelo-agent service install for it keeps one (its own unit) and retires the rest`);
     if (!listening) note(`service: no watcher holds ${p.identity} now: your owner's messages wait at the relay until one runs (sigelo-agent service install)`);
     return listening ? 0 : 3;
+  }
+  if (system) {
+    const sf = join(systemDir(), u.name), steps = [['systemctl', 'disable', '--now', u.name], ['rm', '-f', sf], ['systemctl', 'daemon-reload']];
+    if (!apply) { say(`To remove the system unit ${sf}, as root:\n  ${steps.map((x) => `sudo ${x.join(' ')}`).join('\n  ')}\nor the same command with --apply (it asks sudo).`); return 0; }
+    const had = existsSync(sf);
+    for (const x of steps) { const r = asRoot(x); if (!r.ok) { note(`service: ${x.join(' ')} failed (${r.out})`); return 1; } }
+    say(had ? `removed ${sf}; the listener stopped.` : `no system unit for ${p.identity} here (${sf}); nothing removed.`);
+    return 0;
   }
   // remove: this identity's unit, the legacy one (and its timer) when it runs this identity, any other unit naming it.
   if (os === 'linux' || os === 'darwin') {

@@ -6,7 +6,8 @@
 #
 # Default source: https://sigelo.io/releases/<tag>/, else
 # https://github.com/csigelo/sigelo/releases/download/<tag>/; in a clone of the apps repository (no ts/),
-# https://github.com/csigelo/sigelo-apps/releases/download/<tag>/ and release-apps.yml in 6-8 below
+# https://sigelo.ai/releases/<tag>/ (the apps' mirror), else
+# https://github.com/csigelo/sigelo-apps/releases/download/<tag>/, and release-apps.yml in 6-8 below
 # ($SIGELO_REPO overrides the repository). Checks, and prints OK or FAIL:
 #   1. every file SHA256SUMS lists, against SHA256SUMS (and the SBOM sigelo-<v>.cdx.json among them);
 #   2. release.json as a sigelo bundle (SPEC §9) at now = the attestation's iat — with
@@ -63,10 +64,12 @@ printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || fa
 [ "$offline" = 0 ] || [ -f "$trusted" ] || fail "--offline: no $trusted (gh attestation trusted-root > release/trusted-root.jsonl)"
 proofs="sigelo-${tag#v}.intoto.jsonl SHA256SUMS.sigstore.json"
 # The repository the release is in: csigelo/sigelo (release.yml) in a clone of the protocol, the apps
-# repository (release-apps.yml) in a clone of that; SIGELO_REPO says which. sigelo.io mirrors the protocol's.
+# repository (release-apps.yml) in a clone of that; SIGELO_REPO says which. sigelo.io mirrors the
+# protocol's releases, sigelo.ai the apps'.
 if [ -f "$root/ts/package.json" ]; then repo=${SIGELO_REPO:-csigelo/sigelo}; else repo=${SIGELO_REPO:-csigelo/sigelo-apps}; fi
 bases="https://github.com/$repo/releases/download/$tag"
 [ "$repo" != csigelo/sigelo ] || bases="https://sigelo.io/releases/$tag $bases"
+[ "$repo" != csigelo/sigelo-apps ] || bases="https://sigelo.ai/releases/$tag $bases"
 
 fetch() { # url file
 	if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$1"; else wget -q -O "$2" "$1"; fi
@@ -82,7 +85,7 @@ case $src in
 		rm -f "$dir/release.json"
 		[ "$mode" = final ] || { got=$base; break; }
 	done
-	[ -n "$got" ] || fail "no SHA256SUMS and release.json for $tag at ${src:-sigelo.io or GitHub}"
+	[ -n "$got" ] || fail "no SHA256SUMS and release.json for $tag at ${src:-$bases}"
 	for f in $(awk '{ sub(/^\*/, "", $2); print $2 }' "$dir/SHA256SUMS"); do
 		case $f in */* | .*) fail "SHA256SUMS: bad name $f" ;; esac
 		fetch "$got/$f" "$dir/$f" || fail "download $got/$f"

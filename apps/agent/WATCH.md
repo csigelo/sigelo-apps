@@ -145,6 +145,27 @@ A worker handed over to its operator ([ENROL.md](ENROL.md#retire-reuse)) parks i
 one line, and the unit stays stopped (systemd `RestartPreventExitStatus=20`, `SuccessExitStatus=20`; a LaunchAgent's
 `KeepAlive` holds only while `<identity>.handed-over` is absent); `service install` refuses such a file.
 
+## After a reboot
+
+`sigelo-agent service doctor` checks what a reboot needs, one line each, `ok`, `FIX` (with its fix, exit 1) or `--`:
+each unit (this identity's, the key agent's) enabled and `active, started N s after boot`, or `enabled but not running
+since boot`; its restarts with the last failure line of its log; lingering; the key; the relay; each lock file beside the
+identity with its holder. After a reboot every unit should be active, started within 60 s of boot.
+
+- **A home on its own volume** (a Qubes app qube, an encrypted home): the unit waits up to 5 min for the program and the
+  identity file (`sigelo: waiting up to 300 s for …`, then `… there after N s`); still missing: exit 1, restarted with
+  the backoff (15 s growing to 5 min, never given up).
+- **A user manager that starts before that volume** never sees the unit: doctor says `active, but started 10 min after
+  boot`. Use a system unit: `sigelo-agent service install --system` prints one (`User=` you, `RequiresMountsFor=` the
+  identity's folder, the program's and the work folder, after `network-online.target`) for review; `--apply` installs it
+  with sudo and retires the user unit; `service remove --system --apply` undoes it. The key agent's:
+  `sigelo-key-agent install-unit --system --store-plain --apply`.
+- **The network:** a user unit cannot wait for it; the listener retries the relay by itself, backing off up to 2 min.
+- **Locks:** each lock records its pid, the boot id and the pid's start time. One whose process is gone, from an earlier
+  boot, or whose pid now runs another process is removed at the next start with one line (`sigelo: removed the stale lock
+  … (pid N: written before this machine restarted)`). A live holder is waited for 5 s, then named: `still held after 5 s
+  by pid N, running since …`; nothing asks you to delete a file, except a lock of this boot from an older release.
+
 ## One process per identity file
 
 While `watch` or `ui` (the page) runs on a file (`<identity>.ui.pid`), it is the only process logged

@@ -13,6 +13,96 @@
 // and JSON, its changes pushed (onChange).
 'use strict';
 (() => {
+  // ================================================================ PERFORMANCE TRACE (Settings → Diagnostics → Performance trace, UI-API.md)
+  // Off by default (this device's prefs perf-trace). On, it keeps the last 200 entries in this page's memory only: for each
+  // tap, swipe, Back or typing burst, the screen (and the one it led to), the control's kind (its tag and class, never its
+  // words), the time from the input to the next frame (frame) and to the last redraw it caused (settled), its redraws and the
+  // DOM nodes made, and its calls (the route without its query, the time, what the page queued it behind and how long it
+  // waited on the relay: page.mjs dispatch's timing); polls that took long or drew much; long tasks (PerformanceObserver
+  // longtask, else a 50 ms timer's lag); the start to the first chat list. Timings and counts only: no text, no name, no DID.
+  const PERF = (() => {
+    const now = () => globalThis.performance?.now?.() ?? Date.now(), ms = (x) => (x === null || x === undefined ? null : Math.round(x));
+    const P = { on: false, list: [], cur: null, renders: 0, nodes: 0, start: null, polls: [], stopLong: null, view: () => '' };
+    try { P.on = globalThis.localStorage?.getItem('sigelo-ui:perf-trace') === 'on'; } catch {}
+    const frame = (f) => { const raf = globalThis.requestAnimationFrame; if (typeof raf === 'function') raf(() => setTimeout(f, 0)); else setTimeout(f, 16); };
+    const push = (e) => { P.list.push(e); if (P.list.length > 200) P.list.splice(0, P.list.length - 200); };
+    const close = (c) => {
+      if (P.cur === c) P.cur = null;
+      if (c.done) return;
+      c.done = true;
+      push({ k: c.k, s: c.s, to: P.view(), ctl: c.ctl, f: ms(c.f), st: ms(Math.max(c.st, c.f ?? 0)), r: c.r, n: P.nodes - c.n0, calls: c.calls, ...(c.open > 0 && { late: c.open }) });
+    };
+    const watch = (c) => { if (c.done) return; const t = now(); if ((c.f !== null && c.open === 0 && t - c.last > 800) || t - c.t0 > 20000) close(c); else setTimeout(() => watch(c), 200); };
+    /** The control a tap landed on, as code names it: tag, two classes, a tab's name. */
+    const ctlOf = (el) => {
+      const x = el?.closest?.('button, a, label, input, textarea, select, summary, [role=button]') ?? el;
+      if (!x?.tagName) return '';
+      const cls = String(x.className ?? '').split(/\s+/).filter((c) => /^[a-z][\w-]*$/i.test(c)).slice(0, 2), tab = x.getAttribute?.('data-tab');
+      return `${x.tagName.toLowerCase()}${cls.length ? `.${cls.join('.')}` : ''}${tab && /^[a-z-]+$/.test(tab) ? `[${tab}]` : ''}`;
+    };
+    /** An input (tap, swipe-reply, swipe-back, back, type): an entry opens, closed once it settled. */
+    P.input = (k, ev) => {
+      if (!P.on) return;
+      const t = now(), c0 = P.cur;
+      if (c0 && !c0.done) {
+        if (k === 'tap' && c0.k.startsWith('swipe') && t - c0.t0 < 700) return;   // the click a swipe's release makes
+        if (k === 'type' && c0.k === 'type') { c0.last = t; return; }   // a burst of keys: one entry
+        close(c0);
+      }
+      const ts = Number(ev?.timeStamp), t0 = ts > 0 && ts <= t && t - ts < 10000 ? ts : t;
+      const c = { k, s: P.view(), ctl: ev ? ctlOf(ev.target) : '', t0, f: null, st: 0, r: 0, n0: P.nodes, calls: [], open: 0, last: t, done: false };
+      P.cur = c;
+      frame(() => { c.f = now() - c.t0; c.last = now(); });
+      setTimeout(() => watch(c), 200);
+    };
+    /** The screen drawn again (refresh). */
+    P.rendered = () => { P.renders++; const c = P.cur; if (P.on && c && !c.done) { c.r++; c.st = now() - c.t0; c.last = now(); } };
+    /** A backend call, timed; raw(method, path, body, tm) fills tm (the page's queue and relay times) where it can. */
+    P.call = async (raw, method, path, body) => {
+      const c = P.cur && !P.cur.done ? P.cur : null, tm = {}, t0 = now(), k = `${method} ${String(path).split('?')[0]}`;
+      if (c) c.open++;
+      try { return await raw(method, path, body, tm); } finally {
+        const d = now() - t0, x = { r: k, ms: ms(d), ...(Number.isFinite(tm.wait) && { q: ms(tm.wait), net: ms(tm.net) }) };
+        if (c) { c.open--; c.last = now(); if (c.calls.length < 12) c.calls.push(x); } else if (d > 1000) push({ k: 'call', s: P.view(), ctl: '', f: null, st: ms(d), r: 0, n: 0, calls: [x] });
+      }
+    };
+    P.pollStart = () => (P.on ? { t0: now(), r: P.renders, n: P.nodes } : null);
+    P.pollEnd = (p) => {
+      if (!p || !P.on) return;
+      const e = { ms: now() - p.t0, r: P.renders - p.r, n: P.nodes - p.n };
+      P.polls.push(e); if (P.polls.length > 100) P.polls.shift();
+      if (e.ms > 100 || e.r > 1 || e.n > 300) push({ k: 'poll', s: P.view(), ctl: '', f: null, st: ms(e.ms), r: e.r, n: e.n, calls: [] });
+    };
+    /** Long tasks: the browser's (longtask), else a 50 ms timer's lag past 50 ms. */
+    const watchLong = () => {
+      if (P.stopLong || !P.on) return;
+      const PO = globalThis.PerformanceObserver;
+      if (typeof PO === 'function' && (PO.supportedEntryTypes ?? []).includes('longtask')) {
+        try { const o = new PO((l) => { for (const e of l.getEntries()) push({ k: 'long', s: P.view(), ctl: '', f: null, st: ms(e.duration), r: 0, n: 0, calls: [] }); }); o.observe({ type: 'longtask' }); P.stopLong = () => o.disconnect(); return; } catch {}
+      }
+      let last = now();
+      const iv = setInterval(() => { const t = now(), lag = t - last - 50; last = t; if (lag > 50) push({ k: 'lag', s: P.view(), ctl: '', f: null, st: ms(lag), r: 0, n: 0, calls: [] }); }, 50);
+      P.stopLong = () => clearInterval(iv);
+    };
+    P.set = (on) => {
+      P.on = on === true;
+      try { if (P.on) globalThis.localStorage?.setItem('sigelo-ui:perf-trace', 'on'); else globalThis.localStorage?.removeItem('sigelo-ui:perf-trace'); } catch {}
+      if (P.on) watchLong(); else { P.stopLong?.(); P.stopLong = null; P.cur = null; }
+    };
+    P.started = () => { if (P.start !== null) return; P.start = ms(now()); if (P.on) push({ k: 'start', s: P.view(), ctl: '', f: null, st: P.start, r: 0, n: 0, calls: [] }); };
+    P.clear = () => { P.list.length = 0; P.polls.length = 0; };
+    /** Worst first: the longest of frame and settled. */
+    P.worst = () => [...P.list].sort((a, b) => Math.max(b.f ?? 0, b.st ?? 0) - Math.max(a.f ?? 0, a.st ?? 0));
+    P.pollSum = () => { const n = P.polls.length; if (!n) return null; const avg = (k) => Math.round((P.polls.reduce((a, e) => a + e[k], 0) / n) * 10) / 10; return { n, ms: avg('ms'), r: avg('r'), n_: avg('n') }; };
+    /** The trace as compact text (English, for whoever reads the numbers): one line per entry, worst first. */
+    P.text = (version, where) => {
+      const ps = P.pollSum(), call = (x) => `${x.r} ${x.ms}${x.q !== undefined ? `/q${x.q}/net${x.net}` : ''}`;
+      return [`sigelo perf ${version || '?'} ${where} start=${P.start ?? '?'}ms entries=${P.list.length}${ps ? ` polls=${ps.n} avg=${ps.ms}ms redraws=${ps.r} nodes=${ps.n_}` : ''}`,
+        ...P.worst().map((e) => `${e.k} ${e.s}${e.to && e.to !== e.s ? `>${e.to}` : ''}${e.ctl ? ` ${e.ctl}` : ''} f=${e.f ?? '-'} s=${e.st ?? '-'} r=${e.r} n=${e.n}${e.late ? ` late=${e.late}` : ''}${e.calls.length ? ` | ${e.calls.map(call).join(' | ')}` : ''}`)].join('\n');
+    };
+    if (P.on) setTimeout(watchLong, 0);
+    return P;
+  })();
   // The version: apps/agent/package.json, the one source a release bumps, beside this script wherever it is served (the
   // `ui` server's /package.json, apps/web/vendor/package.json in the phone apps, the GTK app's web/package.json). No hand edit.
   const ME_URL = (() => { try { return document.currentScript?.src || location.href; } catch { return ''; } })();
@@ -158,6 +248,7 @@
   /** h('tag', {class, onclick, disabled, …}, ...children): strings become escaped text nodes. */
   function h(tag, props, ...kids) {
     const el = document.createElement(tag);
+    PERF.nodes++;
     for (const [k, v] of Object.entries(props ?? {})) {
       if (v === undefined || v === null || v === false) continue;
       if (k === 'class') el.className = v;
@@ -204,6 +295,43 @@
     keep.after(...nodes.slice(i + 1));
     return el;
   };
+  /**
+   * put(el, …kids) that keeps in place each child equal to its new one (isEqualNode: the same tag, attributes and text all the
+   * way down) and holding nothing live (a player, a field, a picture filled later): what did not change is not taken out and
+   * put back, so a poll that changed one row lays out one row, and a finger on a row drawn again keeps its tap. A list
+   * (div.list…) that changed is kept the same way, row by row. A page without isEqualNode: put(). → Map new → old kept.
+   */
+  const LIVE_TAGS = new Set(['VIDEO', 'AUDIO', 'CANVAS', 'IFRAME', 'INPUT', 'TEXTAREA', 'SELECT', 'DETAILS']);
+  const stillNode = (n) => !n.tagName || (!LIVE_TAGS.has(n.tagName) && !(n.tagName === 'IMG' && !/^(data:|https?:|\/)/.test(n.getAttribute?.('src') ?? '')) && Array.from(n.childNodes ?? []).every(stillNode));
+  const sameKey = (n) => `${n.nodeName}|${n.className ?? ''}|${n.getAttribute?.('data-n') ?? n.getAttribute?.('data-mid') ?? ''}`;
+  function putSame(el, ...kids) {
+    const nodes = kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false && k !== '')
+      .map((k) => (k instanceof Node ? k : document.createTextNode(safeText(k))));
+    const kept = new Map();
+    if (typeof el.isEqualNode !== 'function' || typeof el.insertBefore !== 'function') { put(el, ...nodes); return kept; }
+    const pool = new Map();
+    for (const o of Array.from(el.childNodes)) { const k = sameKey(o), l = pool.get(k); if (l) l.push(o); else pool.set(k, [o]); }
+    const out = nodes.map((n) => {
+      const l = pool.get(sameKey(n));
+      if (!l) return n;
+      const i = l.findIndex((o) => o.isEqualNode(n) && stillNode(o));
+      if (i >= 0) { const o = l.splice(i, 1)[0]; kept.set(n, o); return o; }
+      // A list that changed: the list kept, its attributes made the new one's, its rows the same way.
+      if (n.tagName === 'DIV' && /^list\b/.test(n.className ?? '') && typeof n.getAttributeNames === 'function') {
+        const o = l.shift();
+        for (const a of o.getAttributeNames()) if (!n.hasAttribute(a)) o.removeAttribute(a);
+        for (const a of n.getAttributeNames()) if (o.getAttribute(a) !== n.getAttribute(a)) o.setAttribute(a, n.getAttribute(a));
+        for (const [x, y] of putSame(o, Array.from(n.childNodes))) kept.set(x, y);
+        kept.set(n, o);
+        return o;
+      }
+      return n;
+    });
+    const want = new Set(out);
+    for (const c of Array.from(el.childNodes)) if (!want.has(c)) c.remove();
+    out.forEach((n, i) => { const at = el.childNodes[i] ?? null; if (at !== n) el.insertBefore(n, at); });
+    return kept;
+  }
   // The mock's icons (24 × 24, stroked): a path's d, or [tag, attributes].
   const ICONS = {
     eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z', ['circle', { cx: 12, cy: 12, r: 3 }]], eyeoff: ['M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.2M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2'],
@@ -287,8 +415,8 @@
   const DESK = !SHELL && globalThis.sigeloDesktop?.kind === 'tauri' ? globalThis.sigeloDesktop : undefined;
   const SYS = LOCAL ?? DESK;
   const local = {
-    async call(method, path, body) {
-      const r = await LOCAL.call(method, path, body);
+    async call(method, path, body, tm) {
+      const r = await LOCAL.call(method, path, body, tm);
       if (r.status >= 200 && r.status < 300) return r.body;
       const e = r.body?.error;
       throw Object.assign(new Error(e?.message ?? t('HTTP {status}', { status: r.status })), { check: e?.check, long: e?.long, status: r.status });
@@ -296,6 +424,8 @@
     mode: () => LOCAL.mode(),
   };
   const backend = SHELL ? shell : LOCAL ? local : http;
+  // Every call through the performance trace while it is on (PERF.call: its time, the page's queue and relay times).
+  { const raw = backend.call; backend.call = (method, path, body) => (PERF.on ? PERF.call((m, p, b, tm) => raw.call(backend, m, p, b, tm), method, path, body) : raw.call(backend, method, path, body)); }
   const lazy = (path) => { let m; return async () => { if (m === undefined) { try { m = await import(path); } catch { m = null; } } return m; }; };
   const qrLib = lazy('/qr.mjs'), qrDec = lazy('/qr-decode.mjs');
   const qrCache = new Map();
@@ -324,6 +454,10 @@
   // ================================================================ STATE and small helpers
   const S = { snap: null, me: null, prof: null, profiles: null, stack: [{ view: 'chats' }], view: null, update: () => {}, note: null, fatal: null,
     sheet: null, workers: null, groups: null, groupsRev: null, made: null, controls: null, msgsSeq: -1 };
+  PERF.view = () => S.view ?? '';
+  // The performance trace's inputs (PERF): a tap (a click, its control's kind), a burst of typing; the swipes and Back say theirs.
+  globalThis.document?.addEventListener?.('click', (ev) => PERF.input('tap', ev), true);
+  globalThis.document?.addEventListener?.('input', (ev) => PERF.input('type', ev), true);
   /** This device's settings (look; a mirror of each profile's Wallet switch): localStorage when the page has it, else nothing kept. */
   const prefs = {
     get(k) { try { return globalThis.localStorage?.getItem(`sigelo-ui:${k}`) ?? null; } catch { return null; } },
@@ -370,6 +504,22 @@
   };
   // Presence (UI-API.md): online, or "last seen 5 min ago" once the relay said offline; nothing when not known.
   const presenceText = (x) => (x.online === true ? t('online') : x.online === false && x.last_seen ? t('last seen {ago}', { ago: ago(x.last_seen) }) : '');
+  // My own agent's presence (contacts `online`, `last_seen`: the time the relay saw its session end, UI-API.md GET /api/state): the
+  // chat header and its Chats row say online, offline since when, or not known (the relay keeps none: it restarted, or an
+  // older relay; or this page is offline). A contact of another person keeps presenceText.
+  const agentWatched = (c) => Boolean(c && !c.saved && !c.local && ownAgent(c));
+  const lasted = (tx) => {
+    const s = Math.max(60, Math.round(relayNow() - tx));
+    return s < 3600 ? t('{n} min', { n: Math.floor(s / 60) }) : s < 86400 ? t('{n} h', { n: Math.floor(s / 3600) }) : t('{n} d', { n: Math.floor(s / 86400) });
+  };
+  /** → [state online|offline|unknown, the header's words, the row's words]. */
+  const agentSeen = (c) => (c.online === true ? ['online', t('online'), t('Online')]
+    : c.online === false ? (c.last_seen ? ['offline', t('offline since {time}', { time: when(c.last_seen) }), t('Offline for {dur}', { dur: lasted(c.last_seen) })] : ['offline', t('offline'), t('Offline')])
+      : ['unknown', t('status unknown'), t('Status unknown')]);
+  // A message of mine to my own agent waits at the relay (✓, no seen receipt) longer than WAIT_S while the agent is offline: the
+  // chat says so (Not connected's card), until the agent is back or reads it. The direct chat only (a group's agent: not yet).
+  const WAIT_S = 300;
+  const waitsFor = (c, last) => agentWatched(c) && c.online === false && last?.dir === 'out' && last.status === 'sent' && Number.isFinite(last.at) && relayNow() - last.at >= WAIT_S;
   const allContacts = () => (S.snap ? [...S.snap.groups.mine, ...S.snap.groups.contacts] : []);
   // Saved messages (UI-API.md "Saved messages"): the chat with yourself, its own row in Chats; contactBy finds it, shaped as a
   // contact (saved: true) so a chat screen draws it, without what only another side has (calls, pay, words, presence, block).
@@ -1181,7 +1331,7 @@
       prefs.set(`wallet-moved:${keys[0]}`, '1');   // once per identity on this device, whatever it finds
       if (!w.on && keys.some((k) => prefs.get(k) === 'on')) { try { await backend.call('POST', '/api/settings', { wallet: true }); S.snap.me.wallet = { ...w, on: true }; } catch {} }
     }
-    for (const k of keys) prefs.set(k, S.snap.me.wallet.on ? 'on' : 'off');
+    for (const k of keys) { const v = S.snap.me.wallet.on ? 'on' : 'off'; if (prefs.get(k) !== v) prefs.set(k, v); }   // written only when it changes (it was at every poll)
   }
   /** Turn this profile's Wallet on or off (Settings → Wallet). */
   async function setWallet(on) {
@@ -1234,6 +1384,7 @@
     return () => { if (y > 0 && Number(window.scrollY ?? 0) < y) window.scrollTo?.(0, y); };
   }
   function render() {
+    draftsFlush();   // the drafts of the screen being left, written now
     musicPaint(); voiceBarPaint();   // the playing bar (MUSIC), the voice bar: hidden over the lock, back after it
     if (L.locked || CO.on) { S.leave?.(); S.leave = null; dropSheet(); bannerHide(); unSheet(); if (L.locked) { webNotesClose(); tabTitle(); drawLocked(); } else drawCallOnly(); shots(); return refresh(); }
     const e = top(), def = SCREENS.get(e.view) ?? SCREENS.get('chats');
@@ -1261,8 +1412,12 @@
     // A new screen: the focus on its heading (said first by a screen reader), unless its update puts it in a field.
     const head = app.querySelector?.('h1');
     if (head) { head.setAttribute('tabindex', '-1'); head.focus?.({ preventScroll: true }); }
+    // A chat opened: its frame (the name, the box) on the screen first, its messages drawn the frame after: the tap shows at once.
+    if (!same && (e.view === 'chat' || e.view === 'group')) { const u = S.update; return nextFrame().then(() => (S.update === u ? refresh() : undefined)); }
     return kept ? Promise.resolve(refresh()).then(kept) : refresh();
   }
+  /** After the next frame is drawn (requestAnimationFrame, then a task); a page without one: a timer. */
+  const nextFrame = () => new Promise((res) => { const raf = globalThis.requestAnimationFrame; if (typeof raf === 'function') raf(() => setTimeout(res, 0)); else setTimeout(res, 0); });
   /**
    * The screen drawn again now (its update), a failure of it kept from the page. A control that had the focus and was
    * drawn anew (a row, a radio, a switch) gets it back on its new self, found by what it says: a keyboard or a screen
@@ -1283,6 +1438,7 @@
     const text = k && typeof was.value === 'string' ? { value: was.value, start: was.selectionStart ?? null, end: was.selectionEnd ?? null } : null;
     const upd = S.update, kept = keepScroll();
     try { await S.update(); } catch (e) { S.note = e; }
+    PERF.rendered();
     if (S.update === upd) kept();   // the same screen redrawn: where it was; a screen changed meanwhile has its own
     // A sheet of another screen (opened after its screen was left, by a timer or an answer that came late): closed.
     if (S.sheet && S.sheet.at !== S.drawn) void closeSheet();
@@ -1829,6 +1985,11 @@
     if (c.busy) return [lead, busyLine(c)];
     // Mine waiting (offline, or no reader yet): said after it, as the mock's offline list does.
     const wait = c.last?.dir === 'out' && c.last.status === 'queued' ? t(' · waiting to send') : c.last?.dir === 'out' && c.last.status === 'waiting' ? t(' · Waiting for {seatOf}', { seatOf: seatOf() }) : '';
+    // My own agent: its presence first (agentSeen), offline in the warning colour, then the last message.
+    if (agentWatched(c)) {
+      const [st, , words] = agentSeen(c), mark = h('span', { class: st === 'offline' ? 'warn' : st === 'online' ? 'ok' : null, 'data-agent-seen': st }, words);
+      return [lead, mark, c.last ? ` · ${c.last.dir === 'out' ? t('You: ') : ''}${c.last.text}${wait}` : ''];
+    }
     return c.last ? [lead, `${c.last.dir === 'out' ? t('You: ') : ''}${c.last.text}${wait}`] : agent ? tag() : '';
   }
   // A new story (profile marks, UI-API.md "Profile"): a ring on the picture, its own button to the profile, and "New story".
@@ -1957,7 +2118,8 @@
     const head = h('div'), lst = h('div');
     mount(page({ title: t('Chats'), tab: 'chats', actions: [ibtn('search', t('Search messages'), () => go('search')), ibtn('scan', t('Scan a QR'), () => go('scan'))], body: [head, lst], fab: fabBtn(t('New'), openNewChat) }));
     return async () => {
-      put(head, statusCards(), noteCard());
+      // Drawn again at every poll: the rows that did not change stay as they are (putSame).
+      putSame(head, statusCards(), noteCard());
       if (!S.snap) { put(lst, S.fatal ? null : h('p', { class: 'pad muted' }, t('Loading…'))); return; }
       await Promise.all([groupsNow(), workersNow(), groupAsksNow()]);
       const rq = requestCount(), CR = chatRows(), rows = CR.rows, first = (S.snap.introductions ?? [])[0], A = archived();
@@ -1972,7 +2134,7 @@
         h('p', null, t.n(pn.length, 'Now sees when you are online, because their calls were on: {names}.', 'Now see when you are online, because their calls were on: {names}.', { names: pn.map((x) => x.name).join(', ') })),
         h('p', { class: 'help' }, t('To change it: a name here, or the chat\'s name at the top, then Can call me and see me online.')),
         h('div', { class: 'btns' }, pn.map((x) => btn(x.name, () => go('chat-info', x.did), { label: t('Chat settings for {name}', { name: x.name }) })), btn(t('OK'), () => act(async () => { await backend.call('POST', '/api/presence/note', {}); S.snap.presence_note = null; }), { kind: 'pri' }))) : null;
-      put(lst, hint, pnote,
+      putSame(lst, hint, pnote,
         rq.any ? h('div', { class: 'list' }, row({ compact: true, start: h('span', { class: 'av', 'aria-hidden': 'true' }, icon('people')), title: t('Requests'), cls: 'requests',
           sub: first ? t('{name} wants to introduce {v}', { name: first.name, v: first.purpose ? t('an agent: {purpose}', { purpose: first.purpose }) : t('an agent') }) : rq.answer ? t('Waiting for your answer') : t('Your codes and answers'),
           end: rq.answer ? h('span', { class: 'count' }, String(rq.answer)) : null, onclick: () => go('requests') })) : null,
@@ -2421,6 +2583,52 @@
    * Messages with a day line between days; mine on the right; `mark` (the "New messages" line) before msgs[at]. track(el, i):
    * the bubble that shows msgs[i] (one drawn inside another's, a reply's carrier line, a folded progress line: the one before).
    */
+  // ---- Sends shown at the tap (PEND): a chat's (a contact's, a group's) message is its bubble with a clock the moment Send is
+  // tapped, the box emptied and the reply bar dropped with it; the route goes after, its answer drawn when it comes (the poll).
+  // Refused (a blocked contact, a closed topic, a text too long): the bubble goes, the text and the reply come back in the box,
+  // the reason on the screen. Never kept: a reload shows what the page holds. Nothing to load, so no spinner (under 100 ms
+  // there is nothing to show; a relay that is slow keeps the clock, its words for a screen reader).
+  const PEND = new Map(), PEND_N = { n: 0 };
+  /** What a bubble's buttons depend on beyond its message (where the bytes are, what this app can save to, the switches): part
+   *  of what a thread was drawn from, so a change of it draws the thread again even with the same messages. */
+  const drawEnv = () => JSON.stringify([remoteHere(), backend.mode?.()?.kind ?? null, LOCAL?.saves ?? null, typeof LOCAL?.saveFile, typeof LOCAL?.saveGallery, walletOn(), marketOn(), Boolean(S.snap?.transfers), L10N.tag]);
+  const pendOf = (key) => PEND.get(key) ?? [];
+  function pendBubble(p) {
+    return h('div', { class: 'msg out pending', 'data-pending': String(p.id) },
+      p.re ? h('div', { class: 'quote' }, h('b', null, p.re.who), p.re.text) : null, msgText(p.text),
+      h('span', { class: 'meta' }, hhmm(p.at), h('span', { class: 'sending', role: 'img', 'aria-label': t('Sending'), title: t('Sending') }, ' ', icon('clock'))));
+  }
+  /** The sends waiting in this chat, after its messages (a thread drawn anew leaves them out). */
+  function pendDraw(key, thread) {
+    for (const p of pendOf(key)) { p.el ??= pendBubble(p); if (p.el.parentNode !== thread) thread.append(p.el); }
+  }
+  /**
+   * Send from a composer: the bubble and the cleared box now, then go(re) (the route) through act; done: the bubble left to the
+   * next draw (the message is in the history then), refused: taken out and the text given back. → at once (the composer's guard
+   * holds only this part: a second message can be written and sent while the first waits for the relay).
+   */
+  function pendSend(key, thread, text, RQ, clear, go_, C, done = null) {
+    const q = RQ.get(), p = { id: ++PEND_N.n, text, at: Math.floor(relayNow()), re: q ? { who: q.who, text: q.text } : null, el: null };
+    PEND.set(key, [...pendOf(key), p]);
+    clear(); RQ.set(null);
+    if (thread?.isConnected !== false) { pendDraw(key, thread); toEnd(); }
+    PERF.rendered();
+    let failed = false;
+    void act(async () => { try { return await go_(q); } catch (e) { failed = true; throw e; } finally { PEND.set(key, pendOf(key).filter((x) => x !== p)); if (!pendOf(key).length) PEND.delete(key); S.msgsSeq = -1; } },
+      () => {}).then(async () => {
+      if (done) await done();
+      if (!failed) return;
+      p.el?.remove?.();
+      if (C && !C.text.value.trim()) { C.text.value = text; C.fit(); }
+      if (q && RQ.get() === null && thread?.isConnected !== false) RQ.set(q);
+    });
+  }
+  /** What putSame kept in place of the elements just made: the reading (seenTrack) and selection (SL) follow the kept ones. */
+  function keptSwap(kept, T) {
+    if (!kept.size) return;
+    T?.swap?.(kept);
+    for (const it of SL.items.values()) { const o = kept.get(it.el); if (o) it.el = o; }
+  }
   function threadOf(msgs, bubble, mark = null, at = -1, track = null) {
     let last = '', prev = null;
     const out = [];
@@ -2519,6 +2727,13 @@
       if (io) io.observe(el); else T.vis.add(el);
     };
     T.mark = (el) => { if (!el) return; T.line = el; io?.observe(el); };
+    /** The elements kept in place of the ones just drawn (putSame: new → old): tracked in their stead. */
+    T.swap = (kept) => {
+      for (const [n, o] of kept) {
+        if (T.els.has(n)) { const i = T.els.get(n); T.els.delete(n); T.els.set(o, Math.max(i, T.els.get(o) ?? -1)); io?.unobserve?.(n); if (io) io.observe(o); else { T.vis.delete(n); T.vis.add(o); } }
+        if (T.line === n) { T.line = o; io?.unobserve?.(n); io?.observe(o); }
+      }
+    };
     /** How many of theirs are still unseen in what is drawn. */
     T.left = () => { if (T.at < 0) return 0; let n = 0; for (let i = Math.max(T.at, seenMax() + 1); i <= T.last; i++) if (T.theirs(T.msgs[i])) n++; return n; };
     T.flush = () => {
@@ -2615,7 +2830,7 @@
       // Past the threshold the bubble moves at a third of the finger's pace: it says "far enough" without a jump.
       if (!stillMotion()) el.style.transform = `translateX(${flip(-Math.round(armed ? PULL + (pull - PULL) / 3 : pull))}px)`;
     });
-    const end = () => { const go_ = g?.lock && g.armed; reset(); if (go_) pick(); };
+    const end = (ev) => { const go_ = g?.lock && g.armed; reset(); if (go_) { PERF.input('swipe-reply', ev); pick(); } };
     for (const tx of ['pointerup', 'pointercancel']) el.addEventListener(tx, end);
     // A sideways drag (armed or not) is not a tap: the click its release makes on the captured bubble is swallowed.
     el.addEventListener('click', (ev) => { if (dragged) { dragged = false; ev.stopImmediatePropagation?.(); ev.preventDefault?.(); } }, true);
@@ -2685,6 +2900,7 @@
     if (!g.lock) return;
     GX.swallowAt = Date.now();
     if (!g.armed) return;
+    PERF.input(g.kind === 'back' ? 'swipe-back' : 'swipe-tab');
     if (g.kind === 'back') void (S.onBack ? S.onBack() : back());
     else if (g.to) tab(g.to.getAttribute('data-tab'));
   };
@@ -3237,7 +3453,13 @@
   }
   const isGifName = (n) => /\.gif\.(mp4|webm)$/i.test(String(n ?? ''));
   const gifType = (n) => (/\.webm$/i.test(String(n ?? '')) ? 'video/webm' : 'video/mp4');
-  const stillMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+  // Asked at each move of a swipe: the query made once (again only if the page's matchMedia is another), its answer read live.
+  const RM = { f: undefined, q: null };
+  const stillMotion = () => {
+    const mm = globalThis.matchMedia;
+    if (mm !== RM.f) { RM.f = mm; try { RM.q = mm?.('(prefers-reduced-motion: reduce)') ?? null; } catch { RM.q = null; } }
+    return RM.q?.matches === true;
+  };
   /** Favourites, Recent and whether search is on (GET /api/gifs), read once and again after a change; the relay's status once. */
   async function gifLists(fresh = false) {
     if (!GIF.lists || fresh) { try { GIF.lists = await backend.call('GET', '/api/gifs'); } catch { GIF.lists ??= { search: false, recent: [], favourites: [] }; } }
@@ -3779,11 +4001,21 @@
   }
   // Six lines of 24 px and the box's padding (10 px above and below): the composer's tallest; past it the box scrolls.
   const BOX_LINE = 24, BOX_MAX = 6 * BOX_LINE + 20;
+  const DRAFT_PAUSE = 600, DRAFT_FLUSH = new Set();
+  const draftsFlush = () => { for (const f of DRAFT_FLUSH) { try { f(); } catch {} } DRAFT_FLUSH.clear(); };
+  globalThis.document?.addEventListener?.('visibilitychange', () => { if (document.hidden) for (const f of DRAFT_FLUSH) { try { f(); } catch {} } });
   function composer(placeholder, onSend, lead, top = null, draft = null, gif = null) {
     // Enter makes a new line (a phone's keyboard says so); Send sends, Ctrl/Cmd+Enter too on a computer.
     const text = h('textarea', { rows: 1, placeholder, 'aria-label': t('Message'), enterkeyhint: 'enter', 'data-keep': '' });
     if (draft) text.value = prefs.get(draftKey(draft)) ?? '';
-    const keep = () => { if (draft) prefs.set(draftKey(draft), text.value.trim() ? text.value.slice(0, DRAFT_MAX) : null); };
+    // The draft kept as it is typed, written once the typing pauses (DRAFT_PAUSE), at once when the box is emptied (Send), and
+    // before the screen goes or the app goes to the background (DRAFT_FLUSH): a key never waits for storage.
+    let dt = 0;
+    const save = () => { dt = 0; if (draft) prefs.set(draftKey(draft), text.value.trim() ? text.value.slice(0, DRAFT_MAX) : null); };
+    const flush = () => { if (dt) { clearTimeout(dt); save(); } };
+    // A box no longer on the screen (the send screen giving the text back to the chat it left): at once, the chat reads it next.
+    const keep = () => { if (!draft) return; if (dt) clearTimeout(dt); if (!text.value.trim() || !app.contains?.(text)) save(); else dt = setTimeout(save, DRAFT_PAUSE); };
+    if (draft) { DRAFT_FLUSH.add(flush); text.addEventListener('blur', flush); }
     // The box grows with what is typed, up to six lines (BOX_MAX, ui.css's line-height 24px), then scrolls inside; back
     // after Send; the draft kept as it goes. Measured on a hidden copy of the field (same width, font and padding), read
     // once per change: the field itself never collapses to measure, so it does not jump while typing (0.1.26 "raises
@@ -3974,7 +4206,8 @@
     S.leave = () => { fileSweep(true); T.stop(); stripLeave(C); MV.chat = null; };   // the received pictures' thumbnails let go with the chat; its reading stops; its field no longer a pick's
     const lead = h('span'), M = plusMenu(), RQ = quoteBar(), K = cmdList();
     if (replyBack('chat', key)) RQ.set(replyBack('chat', key));   // back from the compose screen by Cancel: the reply still pending
-    const C = composer(t('Message'), (tx, clear) => act(() => backend.call('POST', '/api/send', { to: did, text: tx, ...(RQ.get() && { re: RQ.get().n }), ...inTopic }), () => { clear(); RQ.set(null); S.msgsSeq = -1; K.show(null); }), lead, [RQ.el, M.tray, K.el], `c:${key}`, { target: tgt, chat: () => contactBy(did)?.name });
+    // Send: the bubble (with its clock) and the empty box at the tap, the route after (pendSend): nothing waits for the relay.
+    const C = composer(t('Message'), (tx, clear) => pendSend(key, thread, tx, RQ, () => { clear(); K.show(null); }, (re) => backend.call('POST', '/api/send', { to: did, text: tx, ...(re && { re: re.n }), ...inTopic }), C), lead, [RQ.el, M.tray, K.el], `c:${key}`, { target: tgt, chat: () => contactBy(did)?.name });
     K.bind(C, () => contactBy(did)?.host?.commands);
     CMP.cur = { target: tgt, C };
     // My agent's commands (UX review 4): "/" typed first lists them above the box, filtered as typed, gone with the "/";
@@ -4009,6 +4242,7 @@
     const closed = new Set();   // an approval or question drawn resolved (answered, expired): a stale button's tap sends nothing
     let expAt = null;   // the redraw when the next live approval runs out (its buttons go then, not at the next message)
     const folds = new Map();   // the progress rows opened here (progressFold's key → open)
+    let drawnSig = null;   // what the thread was last drawn from (the mark past the state's seq, and the messages)
     return async () => {
       const c = contactBy(did), tp = topicBy(c, tid);
       await workersNow();
@@ -4022,7 +4256,7 @@
       if (blocked && !blockBar.firstChild) put(blockBar, h('p', { role: 'status' }, t('You blocked {name}. Unblock to write.', { name: c.name })), btn(t('Unblock'), () => unblock(c), { kind: 'pri' }));
       else if (!blocked && blockBar.firstChild) put(blockBar);
       // My hosted ACP agent, online: whether the agent itself runs beside it ("online · ready").
-      const st = c.online === true && ownAgent(c) ? agentState(c) : null, seen = [presenceText(c), st?.[0]].filter(Boolean).join(' · ');
+      const st = c.online === true && ownAgent(c) ? agentState(c) : null, aw = agentWatched(c) ? agentSeen(c) : null, seen = [aw ? aw[1] : presenceText(c), st?.[0]].filter(Boolean).join(' · ');
       const w = mine(), k = kindOf(c);
       heading.textContent = safeText(c.name);
       if ((walletOn() && !c.saved) !== payAt.contains(payBtn)) put(payAt, walletOn() && !c.saved ? payBtn : null);
@@ -4034,10 +4268,10 @@
       if (!c.saved) { pic.addEventListener('click', toTopics); pic.setAttribute('data-topics-pic', did); }
       // In a topic: the contact's name, the topic's under it, a tap on it its settings.
       // Its host's busy mark for this topic (UI-API.md "Topics": the mark names it): the wheel beside its name, not General's.
-      put(who, pic, tp ? h('span', { class: 'mid' }, h('b', null, c.name, bellOff(asChat(c, tp))), h('small', { 'data-topic-name': tp.id }, topicMark(tp), ' ', tp.name, shut ? ` · ${t('closed')}` : ''),
+      putSame(who, pic, tp ? h('span', { class: 'mid' }, h('b', null, c.name, bellOff(asChat(c, tp))), h('small', { 'data-topic-name': tp.id }, topicMark(tp), ' ', tp.name, shut ? ` · ${t('closed')}` : ''),
         tp.busy ? h('small', { 'data-topic-busy': tp.id }, busyLine(asChat(c, tp))) : null)
         : c.saved ? h('span', { class: 'mid' }, h('b', null, c.name), h('small', { 'data-saved-head': '' }, t('Only on your devices')))
-          : h('span', { class: 'mid' }, h('b', null, c.name, bellOff(c)), h('small', { class: c.online ? 'ok' : null, 'data-kind': label || null }, [label, seen].filter(Boolean).join(' · '))));
+          : h('span', { class: 'mid' }, h('b', null, c.name, bellOff(c)), h('small', { class: c.online ? 'ok' : aw?.[0] === 'offline' ? 'warn' : null, 'data-kind': label || null, 'data-agent-seen': aw?.[0] ?? null }, [label, seen].filter(Boolean).join(' · '))));
       const ts = await transferSettingsNow();
       // My agent's chat: its settings first, then the "+" (photos and files only: its allowance is paid on its own screen).
       const cmds = ownAgent(c) ? c.host?.commands ?? [] : [];
@@ -4076,8 +4310,14 @@
       if (!c.words_checked && c.words && !c.local) al.push(h('div', { class: 'card warn' }, h('p', null, t('Compare four words with them to know it\'s really them.')), h('div', { class: 'btns' }, btn(t('Compare four words'), () => go('compare', did), { kind: 'pri' }))));
       if (c.name_shared) al.push(h('div', { class: 'card warn', 'data-name-shared': did }, h('p', null, t('Two contacts share this name: compare four words, or rename one.'))));
       if (tp && tp.by === 'me' && olderApp(c)) al.push(h('div', { class: 'card' }, olderLine(c)));
+      const wl = tid ? tp.last : c.last;
+      if (waitsFor(c, wl)) {
+        al.push(h('div', { class: 'card warn', role: 'status', 'data-agent-waits': did }, h('p', null, c.last_seen
+          ? t('{name} has been offline for {dur}. Your message waits at the relay and goes to it when it is back.', { name: c.name, dur: lasted(c.last_seen) })
+          : t('{name} is offline. Your message waits at the relay and goes to it when it is back.', { name: c.name }))));
+      }
       if (shut) al.push(h('div', { class: 'card', 'data-topic-closed': tp.id }, h('p', null, t('This topic is closed: read-only for both of you.')), h('div', { class: 'btns' }, btn(t('Reopen'), () => topicDo(did, tid, 'reopen'), { kind: 'pri' }))));
-      put(alerts, ...al.filter(Boolean));
+      putSame(alerts, ...al.filter(Boolean));
       // Again when the history moved, their seen receipt did (the ticks), or their busy mark or its count (the wheel).
       // A photo's full file moves on its own: its state in the mark too.
       // Its files' transfers: for the pictures' states, and the cards of what has no message here yet (chatXfers).
@@ -4089,9 +4329,15 @@
       T.flush();
       if (!pageSeen()) return;
       if (mark === S.msgsSeq) return;
+      const forced = S.msgsSeq === -1;
       S.msgsSeq = mark;
       const r = await backend.call('GET', `/api/messages?contact=${encodeURIComponent(did)}&peek=1${tid ? `&topic=${tid}` : ''}`).catch(() => null);
       if (!r) return;
+      // The state moved for another chat (its seq), not this one: the same messages, nothing drawn again (0.1.29 drew all of this
+      // chat's again at every message anywhere). Forced (a tap here, a new screen) or a deal here (its card's state is its own): drawn.
+      const sig = `${mark.slice(mark.indexOf(' '))} ${drawEnv()} ${JSON.stringify([r.unread_from, r.pins, r.saved, r.messages])}`;   // r.seq is the state's: left out
+      if (!forced && sig === drawnSig && !r.messages.some((m) => m.deal)) return;
+      drawnSig = sig;
       // The pinned bar (UI-API.md "Pins"): under the header; the hold sheet's Pin or Unpin reads S.chatPins.
       S.chatPins = { key, did, tid, ns: new Set((r.pins ?? []).map((p) => p.n)) };
       const drawPins = () => put(pinsEl, chatPinBar(key, { contact: did, ...inTopic }, r.pins ?? [], thread, drawPins));
@@ -4196,7 +4442,7 @@
       const AL = albumRuns(r.messages, (m) => CR.lines.has(m.n));
       // The media viewer's chat: its pictures, GIFs and videos in order, what their bubbles know (mediaOpen).
       MV.chat = { did, name: c.name, L: recs, pickOf: pick, ms: mvList(r.messages, (m) => CR.lines.has(m.n)) };
-      put(thread, r.messages.length ? threadOf(r.messages, (m) => CR.lines.has(m.n) ? null : AL.has(m.n) ? (AL.get(m.n) ? albumBubble(AL.get(m.n), recs, did, c.name, quoteOf(CR.on.get(m.n)), pick) : null) : m.topic_card ? topicCard(m, c) : isProg(m) ? (runs.get(m.n).first === m.n ? progressFold(runs.get(m.n), folds) : null) : m.call ? callLine(m) : m.both ? bothLine(m, c) : m.again ? againCard(m, c) : m.freed ? media(m, freedBubble(m, did, c.name)) : m.deal ? dealCard(m, c, DV, r.messages) : m.task && c.tier === 'own' ? taskBubble(m) : (m.approval || m.question) && c.tier === 'own' ? promptBubble(m) : m.pay ? payBubble(m) : m.statement ? stBubble(m) : m.photo ? media(m, photoBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.voice ? media(m, voiceBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.file ? fileBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)), pick(m)) : replyable(holdOf(h('div', { class: `msg ${m.dir}`, 'data-n': String(m.n), ...(m.dir === 'in' && tapOf(m)) },
+      const kept = putSame(thread, r.messages.length ? threadOf(r.messages, (m) => CR.lines.has(m.n) ? null : AL.has(m.n) ? (AL.get(m.n) ? albumBubble(AL.get(m.n), recs, did, c.name, quoteOf(CR.on.get(m.n)), pick) : null) : m.topic_card ? topicCard(m, c) : isProg(m) ? (runs.get(m.n).first === m.n ? progressFold(runs.get(m.n), folds) : null) : m.call ? callLine(m) : m.both ? bothLine(m, c) : m.again ? againCard(m, c) : m.freed ? media(m, freedBubble(m, did, c.name)) : m.deal ? dealCard(m, c, DV, r.messages) : m.task && c.tier === 'own' ? taskBubble(m) : (m.approval || m.question) && c.tier === 'own' ? promptBubble(m) : m.pay ? payBubble(m) : m.statement ? stBubble(m) : m.photo ? media(m, photoBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.voice ? media(m, voiceBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)))) : m.file ? fileBubble(m, recs, did, c.name, quoteOf(CR.on.get(m.n)), pick(m)) : replyable(holdOf(h('div', { class: `msg ${m.dir}`, 'data-n': String(m.n), ...(m.dir === 'in' && tapOf(m)) },
         quoteOf(m.re),
         m.fwd ? fwdTag() : null,
         m.label && m.label !== 'sigelo-file/0' && !m.re && !m.fwd ? h('span', { class: 'who' }, m.label) : null,
@@ -4204,10 +4450,12 @@
         m.link ? h('span', { class: 'help' }, t('Introduced: {purpose}', { purpose: m.link.purpose })) : null,
         m.dir === 'in' ? h('button', { type: 'button', class: 'meta', 'aria-label': t('{time}. Check who signed it', { time: hhmm(m.at) }), onclick: (ev) => { ev?.stopPropagation?.(); void go('signed', { did, n: m.n, ...inTopic }); } }, hhmm(m.at))
           : h('span', { class: 'meta' }, hhmm(m.at), ticks(m))), () => chatMsgSheet(m, c.name, pick(m), m.label === 'sigelo-file/0' ? null : carried(m.text, null)), selOfChat(m, c.name, m.label === 'sigelo-file/0' ? null : carried(m.text, null))), pick(m)), U.mark, U.at, T.track) : h('span', { class: 'day' }, tid ? t('No messages in this topic yet.') : c.saved ? t('Notes, photos and files only you see.') : t('No messages yet. Say hello.')), chatXfers(recs, did, tid, r.messages, c.name), busy ? busyBubble(bc) : null);
+      keptSwap(kept, T);
+      pendDraw(key, thread);
       fileSweep();
       clearTimeout(expAt); expAt = null;
       if (soonest !== Infinity) expAt = setTimeout(() => { expAt = null; if (top()?.view === 'chat' && top()?.arg === arg) { S.msgsSeq = -1; void refresh(); } }, Math.min(2 ** 31 - 1, Math.max(0, (soonest - relayNow()) * 1000) + 250));
-      if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
+      if (U.open) { (kept.get(U.mark) ?? U.mark).scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
       seekIn(key, thread);
       anchorHere(thread);
       J.saw(r.messages.filter((m) => m.dir === 'in' && !isProg(m)).map((m) => m.n), end && !U.open && !again,
@@ -6343,7 +6591,7 @@
     let seen = null, first = true, quiet = null;
     // A home group's window (GET /api/groups/history limit): the newest 200, 200 more at each step a quote's jump needs;
     // seekOld the mid that jump waits for, olderEl its "Loading older messages…" line on top of the chat.
-    let win = 200, seekOld = null, lastR = null;
+    let win = 200, seekOld = null, lastR = null, gDrawn = null;
     const olderEl = h('p', { class: 'help pad center', role: 'status', 'data-older': '', hidden: true });
     const gone = () => toast(t('That message is gone: deleted, or older than this group keeps'));
     const olderDone = () => { seekOld = null; olderEl.hidden = true; put(olderEl); };
@@ -6358,10 +6606,10 @@
     const GM = plusMenu();
     const RQ = quoteBar();
     if (replyBack('group', gid)) RQ.set(replyBack('group', gid));   // back from the compose screen by Cancel: the reply still pending
-    const C = composer(t('Message'), async (tx, clear) => {
-      await act(() => backend.call('POST', '/api/groups/send', { group: gid, text: tx, ...(RQ.get() && { re: RQ.get().mid }) }), () => { clear(); RQ.set(null); seen = null; chips.hidden = true; });
-      if (S.note?.check === 'group_quiet') { quiet = S.note; S.note = null; await refresh(); }
-    }, glead, [RQ.el, GM.tray, chips], `g:${gid}`, { target: { group: gid }, chat: () => groupBy(gid)?.name });
+    // Send: shown at the tap (pendSend), as in a contact's chat; the loop brake's refusal (group_quiet) said in the chat.
+    const C = composer(t('Message'), (tx, clear) => pendSend(gid, thread, tx, RQ, () => { clear(); chips.hidden = true; },
+      (re) => backend.call('POST', '/api/groups/send', { group: gid, text: tx, ...(re && { re: re.mid }) }).finally(() => { seen = null; }), C,
+      async () => { if (S.note?.check === 'group_quiet') { quiet = S.note; S.note = null; await refresh(); } }), glead, [RQ.el, GM.tray, chips], `g:${gid}`, { target: { group: gid }, chat: () => groupBy(gid)?.name });
     C.text.addEventListener('input', () => { const at = /(^|\s)@[^\s@]*$/.test(C.text.value); if (chips.hidden === at) { chips.hidden = !at; void refresh(); } });
     CMP.cur = { target: { group: gid }, C };
     const mention = (name) => { C.text.value = C.text.value.replace(/@[^\s@]*$/, '') + `@${name} `; chips.hidden = true; C.fit(); C.text.focus?.(); void refresh(); };
@@ -6428,9 +6676,14 @@
       T.flush();
       if (!pageSeen()) return;   // not seen: not read (the chat's own update says why)
       if (seen === gmark && !first) return;
+      const forcedG = seen === null || first;
       seen = gmark;
       const r = await backend.call('GET', `/api/groups/history?group=${encodeURIComponent(gid)}&peek=1${win > 200 ? `&limit=${win}` : ''}`).catch(() => null);
       if (!r) { if (seekOld) { olderDone(); toast(t('Older messages could not be loaded')); } return; }
+      // The groups' revision moved for another group: the same messages and the same group, nothing drawn again.
+      const gsig = `${gmark.slice(gmark.indexOf(' '))} ${drawEnv()} ${JSON.stringify(g)} ${JSON.stringify({ ...r, seq: undefined })}`;
+      if (!forcedG && !seekOld && gsig === gDrawn) return;
+      gDrawn = gsig;
       lastR = r;
       stoWait(gid, r.messages);
       // A photo or a voice message of a group of contacts, a home group's file past 8 MiB (file.direct): each by its transfer.
@@ -6453,7 +6706,8 @@
         const drawPins = () => put(pinsEl, pinBar(g, gid, r.pins ?? [], thread, drawPins));
         drawPins();
         const H7 = { g, gid, byMid, pick: gpick, post: g.status === 'member' && !channelled, L: grecs, go: quoteGo, more: r.more === true };
-        put(thread, made, threadOf(r.messages, (m) => homeBubble(m, H7), U.mark, U.at, T.track), brake, !r.messages.length && !made ? h('span', { class: 'day' }, t('No messages yet.')) : null);
+        keptSwap(putSame(thread, made, threadOf(r.messages, (m) => homeBubble(m, H7), U.mark, U.at, T.track), brake, !r.messages.length && !made ? h('span', { class: 'day' }, t('No messages yet.')) : null), T);
+        pendDraw(gid, thread);
         fileSweep();
       } else {
         // A team or an older group: my own pins (POST /api/pin {group, mid}), the bar the same; a message held: Reply, Copy, Pin.
@@ -6465,7 +6719,7 @@
           ...(typeof m.text === 'string' && m.text ? copyRows(m.text, (f) => () => closeSheet().then(f)) : []),
           row({ compact: true, start: icon('pin'), title: own.has(m.mid) ? t('Unpin') : t('Pin'), sub: own.has(m.mid) ? null : t('On top of this chat, for you only'), attrs: { [own.has(m.mid) ? 'data-unpin-msg' : 'data-pin-msg']: m.mid },
             onclick: () => void closeSheet().then(() => ownPin(gid, m.mid, !own.has(m.mid))) }))] })));
-        put(thread, made, threadOf(r.messages, (m) => gHold(m, replyable(h('div', { class: `msg ${m.mine ? 'out' : 'in'}${m.mentioned ? ' mentioned' : ''}`, 'data-mid': m.mid },
+        const kept0 = putSame(thread, made, threadOf(r.messages, (m) => gHold(m, replyable(h('div', { class: `msg ${m.mine ? 'out' : 'in'}${m.mentioned ? ' mentioned' : ''}`, 'data-mid': m.mid },
         m.re ? quoteIn(byMid.get(m.re)?.mine ? t('You') : byMid.get(m.re)?.name ?? t('A member'), byMid.get(m.re) ? mediaWord(byMid.get(m.re)) ?? String(byMid.get(m.re).text).split('\n')[0].slice(0, 120) : null, ['data-mid', m.re]) : null,
         m.mine ? null : v2 ? h('span', { class: 'who' }, m.name, ROLE_WORD[m.role] ? h('span', { class: 'kind' }, ` · ${t(ROLE_WORD[m.role])}`) : null, agentM(m) ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : t(' · not your agent')) : null)
           : h('span', { class: 'who' }, m.name, m.role === 'agent' ? (workerOf(m.from) || contactBy(m.from)?.ours ? t(' · your agent') : contactBy(m.from)?.link?.linked_by && contactBy(contactBy(m.from).link.linked_by) ? t(' · {name}\'s agent', { name: contactBy(contactBy(m.from).link.linked_by).name }) : t(' · not your agent')) : '', m.tier !== 'own' && m.note && m.note !== 'not your operator' ? [' · ', h('span', { class: 'warn' }, m.note)] : null, m.via ? t(' · via the creator') : null),
@@ -6473,6 +6727,8 @@
         m.back && !m.deleted ? backRow(m, g.gid) : null,
         h('span', { class: 'meta' }, m.edited ? t('edited · ') : '', hhmm(m.at))), gpick(m))), U.mark, U.at, T.track),
         brake, !r.messages.length && !made ? h('span', { class: 'day' }, t('No messages yet.')) : null);
+        keptSwap(kept0, T);
+        pendDraw(gid, thread);
       }
       if (U.open) { U.mark.scrollIntoView?.({ block: 'start' }); J.count = S.unseen.n; } else if (end && !again) toEnd();
       seekIn(gid, thread);
@@ -9515,6 +9771,9 @@
           row({ compact: true, start: icon('pen'), title: t('Appearance'), sub: t('Theme and colour'), chev: true, onclick: () => go('set-appearance') }),
           langsAll().length > 1 ? row({ compact: true, start: icon('globe'), title: t('Language'), sub: langNow(), chev: true, onclick: () => go('set-language'), attrs: { 'data-lang-row': '' } }) : null,
           row({ compact: true, start: icon('info'), title: t('About'), sub: versionLine(), chev: true, onclick: () => go('about') })),
+        // Diagnostics: what the operator sends back when the app feels slow (the performance trace, PERF).
+        sec(t('Diagnostics')),
+        list(row({ compact: true, start: icon('clock'), title: t('Performance trace'), sub: PERF.on ? t('On') : t('Off'), chev: true, onclick: () => go('perf-trace'), attrs: { 'data-perf-row': '' } })),
         S.transferSettings?.camera ? h('div', { class: 'list' }, toggle(t('Keep location in photos'), t('Off: where a photo was taken is removed before it goes'), S.transferSettings.keep_location === true,
           (x) => act(() => backend.call('POST', '/api/transfers/settings', { keep_location: x }), (y) => { S.transferSettings = { ...S.transferSettings, ...y }; }))) : null);
     };
@@ -10027,6 +10286,31 @@
     const body = h('div');
     mount(page({ title: t('Language'), body: [body] }));
     return () => { put(body, langList((v) => act(() => chooseLang(v))), h('p', { class: 'pad help' }, t('Dates, numbers and prices follow this language.'))); };
+  });
+
+  // Settings → Diagnostics → Performance trace (PERF, UI-API.md "Performance trace"): the switch, then the entries worst first,
+  // Copy (the compact text) and Send to my own agent (its chat, when there is one), Clear. Timings and counts only.
+  const traceWhere = () => (LOCAL ? 'app' : SHELL ? 'remote' : 'page');
+  const traceKind = { tap: t.k('Tap'), type: t.k('Typing'), back: t.k('Back'), 'swipe-reply': t.k('Swipe to reply'), 'swipe-back': t.k('Swipe back'), 'swipe-tab': t.k('Swipe to a tab'), poll: t.k('Poll'), long: t.k('Long task'), lag: t.k('Busy page'), call: t.k('Slow call'), start: t.k('Start') };
+  screen('perf-trace', {}, () => {
+    const body = h('div');
+    mount(page({ title: t('Performance trace'), body: [body] }));
+    return () => {
+      const own = allContacts().filter((c) => ownAgent(c) && !c.revoked).sort((a, b) => a.name.localeCompare(b.name))[0] ?? null, es = PERF.worst(), ps = PERF.pollSum();
+      const text = () => PERF.text(VERSION, traceWhere());
+      const callLine = (x) => (x.q !== undefined ? t('{route} {ms} ms (queued {q} ms, relay {net} ms)', { route: x.r, ms: x.ms, q: x.q, net: x.net }) : t('{route} {ms} ms', { route: x.r, ms: x.ms }));
+      put(body, noteCard(),
+        h('div', { class: 'list' }, toggle(t('Performance trace'), t('Records how long each tap takes to show. Timings and counts only: no messages, no names. Kept on this phone until the app closes.'), PERF.on, (v) => { PERF.set(v); void refresh(); })),
+        h('p', { class: 'pad help', 'data-perf-sum': '' }, [PERF.start !== null ? t('Start: {ms} ms.', { ms: PERF.start }) : null, ps ? t('Polls: {n}, {ms} ms and {r} redraws each on average.', { n: ps.n, ms: ps.ms, r: ps.r }) : null,
+          t.n(es.length, '{n} entry.', '{n} entries.')].filter(Boolean).join(' ')),
+        es.length ? h('div', { class: 'btns pad' }, btn(t('Copy'), () => copy(text()), { ic: 'copy', kind: 'pri' }),
+          own ? btn(t('Send to {name}', { name: own.name }), () => act(() => backend.call('POST', '/api/send', { to: own.did, text: text() }), () => toast(t('Sent to {name}', { name: own.name }))), { ic: 'send' }) : null,
+          btn(t('Clear'), () => { PERF.clear(); void refresh(); })) : null,
+        es.length ? h('div', { class: 'list', 'data-perf-list': '' }, es.map((e) => row({ compact: true,
+          title: `${t(traceKind[e.k] ?? e.k)} · ${e.s || '-'}${e.to && e.to !== e.s ? ` → ${e.to}` : ''}`,
+          sub: [e.f !== null ? t('frame {ms} ms', { ms: e.f }) : null, t('settled {ms} ms', { ms: e.st ?? 0 }), e.r ? t.n(e.r, '{n} redraw', '{n} redraws') : null, e.n ? t.n(e.n, '{n} node', '{n} nodes') : null, ...e.calls.map(callLine), e.late ? t('still waiting') : null].filter(Boolean).join(' · ') })))
+          : empty(PERF.on ? t('Nothing recorded yet') : t('Off'), PERF.on ? t('Use the app as usual; come back here and send the trace.') : t('Turn it on, use the app as usual, then come back here and send the trace.')));
+    };
   });
 
   screen('about', {}, () => {
@@ -15622,11 +15906,20 @@
 
   // ================================================================ POLLING and the start
   let polling = false;
-  async function poll() {
+  // One poll at a time. One asked while another runs (an action's, act) runs once more right after it: what the action changed is
+  // drawn then, not at the next tick two seconds later (the old poll returned at once, and the screen showed the state from before
+  // the tap until then). The interval's own tick asks none more (poll(false)).
+  let pollRun = null, pollAgain = false;
+  function poll(again = true) {
+    if (pollRun) { if (again) pollAgain = true; return Promise.resolve(); }   // not the running one: a caller inside it would wait on itself
+    pollRun = (async () => { try { let n = 0; do { pollAgain = false; await pollOnce(); } while (pollAgain && !L.locked && ++n < 3); } finally { pollRun = null; } })();
+    return pollRun;
+  }
+  async function pollOnce() {
     // Locked (the words password standing in): nothing of this profile read, notified or counted until it is unlocked.
     if (polling || L.locked) return;
     polling = true;
-    const asked = Date.now();
+    const asked = Date.now(), pt = PERF.pollStart();
     try { S.snap = await backend.call('GET', `/api/state?since=${S.snap?.seq ?? 0}`); S.fatal = null; N.snapAt = asked; picKeep(asked); } catch (e) { S.fatal = e; }
     if (!S.fatal) await walletMirror();
     if (!S.fatal) { try { await callPoll(); } catch {} }
@@ -15657,6 +15950,8 @@
     if (!S.fatal) { try { await notifyNew(); } catch {} }
     if (!S.fatal) tabTitle();
     if (!S.fatal && S.snap) void batteryFirstRun().catch(() => {});
+    if (S.snap && S.view === 'chats') PERF.started();
+    PERF.pollEnd(pt);
   }
   setInterval(() => { for (const el of document.querySelectorAll('.countdown')) el.textContent = left(Number(el.dataset.exp)); }, 1000);
   // Installable on this machine (manifest.webmanifest, sw.js: the three files, never /api/).
@@ -15679,8 +15974,8 @@
     if (L.locked && S.sheet) { void closeSheet(); return 'page'; }   // the lock screen's sheet (Start over?, Profiles) first
     if (L.locked || S.held || CO.on) return 'exit';   // the call alone: the call screen stays, the app leaves (the shell's Back does so first)
     if (CALL.el && !CALL.el.hidden) { if (CALL.esc) CALL.esc(); else if (CALL.entry || CALL.canAway) callAway(); return 'page'; }
-    if (S.sheet || S.reply) { void back(); return 'page'; }
-    if (S.stack.length > 1) { void (S.onBack ? S.onBack() : back()); return 'page'; }
+    if (S.sheet || S.reply) { PERF.input('back'); void back(); return 'page'; }
+    if (S.stack.length > 1) { PERF.input('back'); void (S.onBack ? S.onBack() : back()); return 'page'; }
     if (top().view !== 'chats') { home(); return 'page'; }
     return 'exit';
   };
@@ -15697,7 +15992,7 @@
     return top().view === 'chats';
   };
   // The tests (apps/web/test-web.mjs) reach every screen by name through this hook; a page never has it.
-  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), emojiReset: () => { EMO.all = null; EMO.p = null; }, screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()), netFired: () => NET.fired, netAged: () => { NET.seen = 0; }, discMs: () => CALL.phone?.o.disconnectedMs, callVideo: () => CALL.phone?.view().video ?? null, netPending: () => NET.t !== null, netFlush: () => { if (NET.t !== null) { clearTimeout(NET.t); netFire(); } },
+  globalThis.sigeloUiTest?.({ go, back, home, swap, tab, stack: () => S.stack.map((e) => ({ ...e })), perf: { renders: () => PERF.renders, trace: PERF }, emojiReset: () => { EMO.all = null; EMO.p = null; }, screens: [...SCREENS.keys()], graceOver: () => { graceUntil = 0; }, graceLeft: () => Math.max(0, graceUntil - Date.now()), netFired: () => NET.fired, netAged: () => { NET.seen = 0; }, discMs: () => CALL.phone?.o.disconnectedMs, callVideo: () => CALL.phone?.view().video ?? null, netPending: () => NET.t !== null, netFlush: () => { if (NET.t !== null) { clearTimeout(NET.t); netFire(); } },
     sheets: { 'deal-pay': (i, c) => payAllowance(i, c), 'refund-pay': (o, inv, mo, c) => payRefund(o, inv, mo, c), 'new-chat': openNewChat, profiles: openProfiles, 'profile-add': addProfile, picture: pictureSheet, rename: renameSheet, confirm: ask,
       'market-notice': () => { if (MK.cat) MK.cat.notice = false; return noticeGate(); }, 'market-received': () => { const r = (MK.reqs ?? [])[0]; if (r) requestReceived(r); },
       'market-request': () => { const r = [...MK.results.values()][0]; if (r) requestSheet(r.ask, r); },
@@ -15712,7 +16007,7 @@
     begun = true;
     void render();
     void poll();
-    setInterval(poll, 2000);
+    setInterval(() => poll(false), 2000);
     void loadProfiles().then(refresh);
     void loadMe().then(refresh);
     void versionNow().then((v) => (v ? refresh() : undefined));

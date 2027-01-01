@@ -5,6 +5,23 @@ history, which is not public. This public history starts at the import of 2026-1
 
 Each heading names what it releases: `sigelo library` (npm `sigelo` and the Go module, csigelo/sigelo) or `apps` (csigelo/sigelo-apps), each on its own version; a bare `vX.Y.Z` (up to 0.1.24) released both.
 
+## apps unreleased
+- **App:** Send shows your message at once with a clock and empties the box; a slow relay no longer holds the button, and a refused message comes back in the box.
+- **App:** a read mark, a pin or a setting no longer waits behind a message still waiting for the relay.
+- **App:** a message in another chat no longer redraws the open chat; the chat list keeps the rows that did not change, so a tap during a refresh is not lost.
+- **App:** a chat opens its header and box first, its messages the frame after; what a tap changed shows at once, not at the next refresh.
+- **App:** typing no longer writes the draft at every key, and adding a message no longer copies the whole history.
+- **App:** Settings → Diagnostics → Performance trace: timings of your taps and screens, no messages or names, to copy or send to your agent.
+- **Always on:** a lock left by an unclean shutdown no longer stops `host` and `watch` at the next boot: one left by a process that is gone, by an earlier boot or by a reused pid is removed with one line.
+- **Always on:** a lock still held after 5 s names the running process holding it (its pid, since when) instead of asking you to delete the file.
+- **Always on:** the Linux unit waits up to 5 min for a home on its own volume, says so in its log, and no longer names network-online.target, which a user unit cannot use.
+- **Always on:** `service install --system` prints a system unit that runs as you after your home volume and the network; `--apply` installs it with sudo; `service remove --system` undoes it.
+- **Always on:** `service doctor` also shows each unit running since boot (or why not), its restarts with the last failure line, and each lock file beside the identity with its holder.
+- **Key agent:** `sigelo-key-agent install-unit --system` writes a system unit for a home mounted late at boot; the user unit now restarts with a backoff and is never given up on.
+- **Hosted agents:** your agent's row in Chats and its chat header say Online, Offline for 3 h (offline since 14:05) or Status unknown, with the time the relay saw it go; before, a row said nothing.
+- **Hosted agents:** a message to your agent that has waited at the relay over 5 minutes while it is offline gets a notice in its chat, until the agent is back or has read it.
+- **Releases:** the apps' downloads and release files are mirrored at sigelo.ai/releases; sigelo.io keeps the protocol's.
+
 ## apps v0.1.29 — 2026-12-29
 - **App:** tapping a link in a chat, a profile or the Links tab asks first: the address in full with its site in bold, then Open, Copy or Cancel; before, the browser opened at once.
 - **Groups:** Group info, Contact requests (Any member, Admins only, Nobody) is saved; before, the app refused it.

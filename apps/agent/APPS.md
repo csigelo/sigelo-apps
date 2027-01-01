@@ -31,7 +31,7 @@ Devices are never remote. `ui --revoke-control <name>` ends a control.
 - **Computer:** `npm i -g sigelo-agent`, then `sigelo-agent ui`.
 - **GTK app:** from a checkout, `sh apps/gtk/install.sh`. See apps/gtk/README.md.
 - **Android app:** from a release that ships it, download `sigelo-<v>.apk` and `release.json`
-  (https://sigelo.io/releases/ or GitHub), check them (below), then open the APK on the phone and
+  (https://sigelo.ai/releases/ or GitHub), check them (below), then open the APK on the phone and
   allow installs from that app when asked.
 
 ## Check the APK

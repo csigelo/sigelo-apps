@@ -311,8 +311,9 @@ ok(graphs.index?.['@graph'].find((x) => x['@type'] === 'WebSite')?.description =
 // A link inside the site names a file of dist (/ the home page), and a #fragment an id of that page.
 const idsIn = (f) => new Set([...read(f).matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
 const ALLOWED = [/^https:\/\/sigelo\.io(?:\/[\w./#-]*)?$/, /^https:\/\/github\.com\/csigelo\/[\w./#-]*$/];
+// https://sigelo.ai/releases/ is the apps' mirror, a folder on the host beside dist (deploy/mirror-apps.sh, nginx.conf): never in dist.
 const badLinks = (h) => attrs(h, 'a', 'href').filter((href) => {
-  if (!href.startsWith('/')) return !(ALLOWED.some((re) => re.test(href)) || href === 'mailto:contact@sigelo.io');
+  if (!href.startsWith('/')) return !(ALLOWED.some((re) => re.test(href)) || href === 'mailto:contact@sigelo.io' || href === 'https://sigelo.ai/releases/');
   const [path, frag] = href.split('#'), f = path === '/' ? 'index.html' : path.slice(1);
   return !files.has(f) || (frag !== undefined && !(f.endsWith('.html') && idsIn(f).has(frag)));
 });
@@ -933,6 +934,20 @@ if (conf) {
   ok(!/set-cookie|\buserid\b|\bsub_filter\b|\badd_before_body\b|\badd_after_body\b/i.test(confText.replace(/^\s*#.*$/gm, '')),
     'nginx: no Set-Cookie header, no userid cookie, nothing injected into a page (sub_filter, addition): no cookie banner needed');
   ok(apex?.directives.includes('error_page 404 /404.html') && files.has('404.html'), 'nginx: a miss on sigelo.ai serves the not-found page');
+  // The apps' releases (deploy/mirror-apps.sh) and test builds: folders beside dist, served as files, never a page of dist.
+  const relLoc = apex?.blocks.find((x) => x.head === 'location ^~ /releases/'), tstLoc = apex?.blocks.find((x) => x.head === 'location ^~ /test/');
+  const sub = (b, h) => b?.blocks.find((x) => x.head === h);
+  ok(relLoc && relLoc.directives.join('|') === 'root /var/www/sigelo.ai|index index.md|default_type application/octet-stream'
+    && sub(relLoc, 'types')?.directives.join('|') === 'text/markdown md|application/json json' && sub(relLoc, 'location ~ /\\.')?.directives.join() === 'return 404'
+    && sub(relLoc, 'location ~ /SHA256SUMS$')?.directives.join() === 'default_type text/plain'
+    && sub(relLoc, 'location ~ ^/releases/(v[0-9][0-9A-Za-z.-]*|latest)$')?.directives.join() === 'return 301 https://sigelo.ai/releases/$1/'
+    && locs(apex)['location = /releases']?.join() === 'return 301 https://sigelo.ai/releases/' && !files.has('releases/index.md'),
+    'nginx: sigelo.ai/releases/ serves /var/www/sigelo.ai/releases (the apps\' mirror, outside dist): index.md listings, files as downloads, SHA256SUMS as text, no dotfile, a folder without its slash 301 to it (not to port 8443)');
+  ok(tstLoc && tstLoc.directives.join('|') === 'root /var/www/sigelo.ai|default_type application/octet-stream' && sub(tstLoc, 'types')?.directives.length === 0 && sub(tstLoc, 'location ~ /\\.')?.directives.join() === 'return 404',
+    'nginx: sigelo.ai/test/ serves /var/www/sigelo.ai/test as downloads (every type application/octet-stream), no dotfile, no listing');
+  const mirrorSh = readFileSync(join(RELAY, 'deploy', 'mirror-apps.sh'), 'utf8'), checkSrc = readFileSync(join(RELAY, 'deploy', 'check.mjs'), 'utf8');
+  ok(mirrorSh.includes('WEBROOT=${SIGELO_RELAY_WEBROOT:-/var/www/sigelo.ai}') && mirrorSh.includes("MIRROR = 'https://sigelo.ai/releases/'") && mirrorSh.includes('index.md') && checkSrc.includes('/releases/latest/SHA256SUMS'),
+    'deploy/mirror-apps.sh writes the folder nginx serves at /releases/ (with its index.md); deploy/check.mjs asks for /releases/latest/SHA256SUMS');
   const al = locs(apex);
   ok(al['location = /pay-monero.html']?.join() === 'return 301 https://sigelo.ai/pro.html' && al['location = /pay-monero']?.join() === 'return 301 https://sigelo.ai/pro.html'
     && al['location = /pay-monero.md']?.join() === 'return 301 https://sigelo.ai/pro.md' && !files.has('pay-monero.html')

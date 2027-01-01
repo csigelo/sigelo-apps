@@ -19,7 +19,8 @@ server's `env`. A file still holding a key with `SIGELO_KEY_AGENT` set is refuse
 | Command | |
 |---|---|
 | `start [--socket p] [--store dir] [--store-plain] [--allow-payments] [--allow-attest <ctx>]… [--allow-rotate] [--idle s]` | run in this terminal |
-| `install-unit [--print] [start flags]` | systemd user unit or LaunchAgent; nothing installs it by default |
+| `install-unit [--print] [start flags]` | systemd user unit or LaunchAgent |
+| `install-unit --system [--apply]` | Linux: a system unit, printed; `--apply`: sudo |
 | `list`, `lock` | keys held (DID, public key, form); forget unlocked seeds |
 
 **Socket:** `$XDG_RUNTIME_DIR/sigelo/agent.sock`, `$TMPDIR/sigelo/agent.sock` (macOS),
@@ -70,9 +71,8 @@ a container; the store is readable only from the sidecar's volume.
 [`fixtures/protocol-v0.json`](fixtures/protocol-v0.json). `node test.mjs`: fixture, socket checks,
 sidecar, and the contact and MCP suites through the agent.
 
-**Limits.** In your account the key stays out of the model's process, but a shell running as you
-can read the store or restart the agent with `--allow-rotate`. The boundary is another user (not
-supported yet) or hardware (K4, K5).
+**Limits.** The key stays out of the model's process, but a shell running as you can read the
+store or restart the agent with `--allow-rotate`. The boundary: another user (unsupported) or hardware.
 
 ## Windows: manual, on a Windows machine
 

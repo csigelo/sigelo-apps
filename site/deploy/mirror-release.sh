@@ -3,16 +3,17 @@
 # site/deploy/mirror-release.sh — mirrors a GitHub release of csigelo/sigelo to https://sigelo.io/releases/<tag>/.
 #
 #   site/deploy/mirror-release.sh <tag> [<user@host>] [--clone DIR] [--apps DIR [--apps-only]] [--origin URL] [--no-verify] [--dry-run]
+#   site/deploy/mirror-release.sh --reindex [<user@host>] [--dry-run]
 #
-# From v0.1.22 a version is two releases: the protocol's (csigelo/sigelo) and the apps' (csigelo/sigelo-apps,
-# $SIGELO_APPS_REPO). --apps DIR (a clone of the apps repository holding the tag) mirrors the apps release
-# beside it, unchanged, in <tag>/apps/: the two share file names (SHA256SUMS, release.json, the SBOM,
-# CI's proofs), so each keeps its own signed SHA256SUMS and release.json and stays checkable on its own
-# (`release/verify-release.sh <tag> https://sigelo.io/releases/<tag>/apps` in an apps clone). --clone DIR:
-# the protocol clone whose release/verify-release.sh and tag check the protocol release (default: this tree).
-# --apps-only: the tag is an apps release alone (the protocol stays at its own, earlier tag; VERSIONING.md):
-# nothing of csigelo/sigelo is fetched, <tag>/ holds the apps release in apps/ and an index.md, and `latest`
-# stays the highest tag with a protocol release (the verifier binaries live there).
+# From v0.1.22 a version is two releases: the protocol's (csigelo/sigelo), mirrored here, and the apps'
+# (csigelo/sigelo-apps), mirrored on sigelo.ai by relay/deploy/mirror-apps.sh (the apps' site; nothing
+# of the apps is on sigelo.io). --apps DIR (a clone of the apps repository holding the tag) runs that
+# script after this one's steps, with --clone DIR (and --dry-run, --no-verify); --apps-only: the tag is
+# an apps release alone (the protocol stays at its own, earlier tag; VERSIONING.md): only that script
+# runs, nothing of csigelo/sigelo is fetched and sigelo.io is not touched. --clone DIR: the protocol
+# clone whose release/verify-release.sh and tag check the protocol release (default: this tree).
+# --reindex: no tag; rewrites index.json and index.md from the host's index.json (steps 3 and 4's
+# second half), dropping what older runs listed of the apps (relay/deploy/migrate-releases.sh runs it).
 #
 #   1. `gh release download <tag>` into a scratch directory; every file must be named in the
 #      release's SHA256SUMS (or be release.json, the APK it names with its sha256, or one of CI's
@@ -20,16 +21,15 @@
 #      must have been downloaded, `sha256sum -c` must pass, and so must release/verify-release.sh
 #      on the download (--pre while there is no release.json): anything else and nothing is uploaded;
 #   2. writes site/src/releases/<tag>.SHA256SUMS in this tree (or checks it is the same): the
-#      site build reads the mirrored release from it (index.json release.files, /verify); with --apps
-#      also <tag>.apps.SHA256SUMS, the apps release's (the version the pages install the apps at);
+#      site build reads the mirrored release from it (index.json release.files, /verify);
 #   3. uploads the files with a generated index.md listing to <webroot>/releases.incoming/<tag> on
-#      the server (<user@host>, or $SIGELO_SITE_HOST: no default), checks them there again with sha256sum -c (apps/ too) and
+#      the server (<user@host>, or $SIGELO_SITE_HOST: no default), checks them there again with sha256sum -c and
 #      moves them to <webroot>/releases/<tag>/ (dirs 0755, files 0644, owned by the deploy user).
 #      A tag already mirrored is never changed: identical files are "unchanged", different ones
 #      are refused (nginx serves /releases/v*/ files as immutable for a year);
 #   4. merges the tag into <webroot>/releases/index.json (tags, files, sizes, sha256s; no
 #      timestamps, so a re-run writes the same bytes) and the /releases/ index.md, points
-#      <webroot>/releases/latest at the highest vX.Y.Z with a protocol release, and links dist/releases -> ../releases
+#      <webroot>/releases/latest at the highest vX.Y.Z, and links dist/releases -> ../releases
 #      if a deploy has not done so yet (deploy.sh does it on every upload);
 #   5. unless --no-verify, downloads every file from <origin>/releases/<tag>/ (default
 #      https://sigelo.io) and compares it with SHA256SUMS.
@@ -42,40 +42,49 @@ set -eu
 
 WEBROOT=${SIGELO_WEBROOT:-/var/www/sigelo.io}
 REPO=${SIGELO_REPO:-csigelo/sigelo}
-APPS_REPO=${SIGELO_APPS_REPO:-csigelo/sigelo-apps}
 SSH=${SIGELO_SSH:-ssh}
 die() { printf 'mirror-release.sh: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
-usage() { sed -n '5p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
-tag=""; target=""; origin=https://sigelo.io; verify=1; dry=0; clone=""; apps=""; apps_only=0
+tag=""; target=""; origin=https://sigelo.io; verify=1; dry=0; clone=""; apps=""; apps_only=0; reindex=0
 while [ $# -gt 0 ]; do
   case $1 in
     --clone) [ $# -ge 2 ] || usage; clone=$(cd "$2" && pwd) || die "--clone: no directory $2"; shift 2 ;;
     --apps) [ $# -ge 2 ] || usage; apps=$(cd "$2" && pwd) || die "--apps: no directory $2"; shift 2 ;;
     --apps-only) apps_only=1; shift ;;
+    --reindex) reindex=1; shift ;;
     --origin) [ $# -ge 2 ] || usage; origin=${2%/}; shift 2 ;;
     --no-verify) verify=0; shift ;;
     --dry-run) dry=1; shift ;;
     -h|--help) usage ;;
     -*) die "unknown option: $1" ;;
-    *) if [ -z "$tag" ]; then tag=$1; elif [ -z "$target" ]; then target=$1; else die "too many arguments: $1"; fi; shift ;;
+    *) if [ $reindex = 0 ] && [ -z "$tag" ]; then tag=$1; elif [ -z "$target" ]; then target=$1; else die "too many arguments: $1"; fi; shift ;;
   esac
 done
-[ -n "$tag" ] || usage
+[ $reindex = 1 ] || [ -n "$tag" ] || usage
 [ $apps_only = 0 ] || [ -n "$apps" ] || die "--apps-only needs --apps DIR (a clone of the apps repository holding the tag)"
+root=$(cd "$(dirname "$0")/../.." && pwd)
+# The apps' release goes to sigelo.ai, by the relay host's tool: relay/deploy/mirror-apps.sh.
+mirror_apps() {
+  [ -f "$root/relay/deploy/mirror-apps.sh" ] || die "no relay/deploy/mirror-apps.sh in $root: the apps are mirrored on sigelo.ai by it"
+  step "the apps: relay/deploy/mirror-apps.sh $tag (sigelo.ai)"
+  set -- "$tag" --clone "$apps"
+  [ "$dry" = 0 ] || set -- "$@" --dry-run
+  [ "$verify" = 1 ] || set -- "$@" --no-verify
+  sh "$root/relay/deploy/mirror-apps.sh" "$@"
+}
+if [ $apps_only = 1 ]; then mirror_apps; exit 0; fi
 target=${target:-${SIGELO_SITE_HOST:-}}
 [ -n "$target" ] || die "no target: give <user@host> or set SIGELO_SITE_HOST"
-printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || die "tag must look like v1.2.3: $tag"
+[ $reindex = 1 ] || printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || die "tag must look like v1.2.3: $tag"
 printf '%s' "$target" | grep -Eq '^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.:-]*$' || die "target must look like user@host: $target"
 case $origin in https://*|http://*) ;; *) die "--origin must be an http(s) URL" ;; esac
 printf '%s' "$WEBROOT" | grep -Eq '^/[A-Za-z0-9/._-]+$' || die "SIGELO_WEBROOT: an absolute path of letters, digits, / . _ - only"
 for c in gh node tar sha256sum "${SSH%% *}"; do command -v "$c" >/dev/null 2>&1 || die "$c is required"; done
 
-root=$(cd "$(dirname "$0")/../.." && pwd)
 clone=${clone:-$root}
-if [ $apps_only = 1 ]; then set -- "$apps"; else set -- "$clone" ${apps:+"$apps"}; fi
-for d in "$@"; do [ -f "$d/release/verify-release.sh" ] || die "$d: no release/verify-release.sh (not a clone of a sigelo repository)"; done
+for d in "$clone" ${apps:+"$apps"}; do [ -f "$d/release/verify-release.sh" ] || die "$d: no release/verify-release.sh (not a clone of a sigelo repository)"; done
 R=$WEBROOT/releases
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/sigelo-mirror.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -127,19 +136,13 @@ SIGELO_REPO=$repo sh "$3/release/verify-release.sh" $pre "$tag" "$PWD" || die "r
 echo "$repo: $(echo "$present" | wc -l) files + SHA256SUMS: all OK"
 echo "$apk" >&3
 )
-if [ $apps_only = 1 ]; then step "1/5 download $APPS_REPO $tag (the apps alone) and check it against its SHA256SUMS"
-else step "1/5 download $REPO $tag${apps:+ and $APPS_REPO $tag} and check each against its SHA256SUMS"; fi
+if [ $reindex = 0 ]; then
+step "1/5 download $REPO $tag and check it against its SHA256SUMS"
 exec 4>&1
-apk=
-if [ $apps_only = 1 ]; then mkdir "$tmp/$tag"; else apk=$(fetch_check "$REPO" "$tmp/$tag" "$clone" 3>&1 >&4); fi
-apps_apk=
-if [ -n "$apps" ]; then
-  apps_apk=$(fetch_check "$APPS_REPO" "$tmp/apps-$tag" "$apps" 3>&1 >&4)
-  mv "$tmp/apps-$tag" "$tmp/$tag/apps"
-fi
+apk=$(fetch_check "$REPO" "$tmp/$tag" "$clone" 3>&1 >&4)
 cd "$tmp/$tag"
 
-step "2/5 site/src/releases/$tag${apps:+[.apps]}.SHA256SUMS (the site build's copies)"
+step "2/5 site/src/releases/$tag.SHA256SUMS (the site build's copy)"
 # keep <release's SHA256SUMS> <file in site/src/releases>
 keep() {
   local_sums=$root/site/src/releases/$2
@@ -147,20 +150,21 @@ keep() {
   elif [ "$dry" = 1 ]; then echo "(dry run) would write $local_sums"
   else mkdir -p "$(dirname "$local_sums")"; cp "$1" "$local_sums"; echo "wrote $local_sums: commit it and redeploy"; fi
 }
-[ $apps_only = 1 ] || keep SHA256SUMS "$tag.SHA256SUMS"
-[ -z "$apps" ] || keep apps/SHA256SUMS "$tag.apps.SHA256SUMS"
+keep SHA256SUMS "$tag.SHA256SUMS"
+fi
 
-step "3/5 index.md for $tag; merge $target:$R/index.json"
+step "3/5 ${tag:+index.md for $tag; }merge $target:$R/index.json"
 old=$tmp/old-index.json
-if [ "$dry" = 1 ]; then echo '{}' >"$old"; else $SSH "$target" "cat $R/index.json 2>/dev/null || true" >"$old"; fi
+# --reindex reads the host's index.json in a dry run too (a read; it changes nothing there)
+if [ "$dry" = 1 ] && [ $reindex = 0 ]; then echo '{}' >"$old"; else $SSH "$target" "cat $R/index.json 2>/dev/null || true" >"$old"; fi
 mkdir "$tmp/top"
-latest=$(node - "$tmp" "$tag" "$REPO" "$APPS_REPO" <<'EOF'
+latest=$(node - "$tmp" "$tag" "$REPO" <<'EOF'
 const { readFileSync, writeFileSync, statSync, existsSync } = require('node:fs');
-const [tmp, tag, repo, appsRepo] = process.argv.slice(2);
+const [tmp, tag, repo] = process.argv.slice(2);
 const MIRROR = 'https://sigelo.io/releases/', GH = `https://github.com/${repo}`;
-// rel(<dir>, <path under the mirror>, <repository>): one release's index.json entry; writes <dir>/index.md.
-function rel(dir, path, repo, extra = '') {
-  const gh = `https://github.com/${repo}`, at = (name) => `${MIRROR}${path}/${name}`, size = (name) => statSync(`${dir}/${name}`).size;
+// rel(<dir>): the tag's index.json entry; writes <dir>/index.md.
+function rel(dir) {
+  const at = (name) => `${MIRROR}${tag}/${name}`, size = (name) => statSync(`${dir}/${name}`).size;
   const files = readFileSync(`${dir}/SHA256SUMS`, 'utf8').trim().split('\n').map((l) => {
     const [, sha256, name] = l.match(/^([0-9a-f]{64}) [ *](.+)$/);
     return { name, bytes: size(name), sha256, url: at(name) };
@@ -172,57 +176,47 @@ function rel(dir, path, repo, extra = '') {
   const claims = signed.length ? (JSON.parse(readFileSync(`${dir}/release.json`, 'utf8')).attestations || []).map((a) => a.body && a.body.claims).find((c) => c && c.tag === tag) : null;
   const apk = claims?.apk ? [{ name: claims.apk.file, bytes: size(claims.apk.file), sha256: claims.apk.sha256, url: at(claims.apk.file) }] : [];
   // The tag's listing: deterministic (no dates), so a re-run produces the same bytes.
-  writeFileSync(`${dir}/index.md`, `# sigelo ${tag}${path.endsWith('/apps') ? ': the apps' : ''}
+  writeFileSync(`${dir}/index.md`, `# sigelo ${tag}
 
-The files of ${gh}/releases/tag/${tag}, verified against its SHA256SUMS before upload. Check them again:
+The files of ${GH}/releases/tag/${tag}, verified against its SHA256SUMS before upload. Check them again:
 \`sha256sum -c SHA256SUMS\` in a directory holding them, or \`grep ' <file>$' SHA256SUMS | sha256sum -c -\` for one.
-All releases: [/releases/](/releases/) and [/releases/index.json](/releases/index.json).${extra}
+All releases: [/releases/](/releases/) and [/releases/index.json](/releases/index.json).
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
 ${[...files, ...apk, sums, ...signed, ...proofs].map((f) => `| [${f.name}](${f.name}) | ${f.bytes} | ${f.sha256 ? `\`${f.sha256}\`` : ''} |`).join('\n')}
 `);
-  return { tag, url: `${MIRROR}${path}/`, github: `${gh}/releases/tag/${tag}`, sha256sums: sums.url, ...(signed.length && { release_json: signed[0].url }), ...(apk.length && { apk: { ...apk[0], cert_sha256: claims.apk.cert_sha256 } }), ...(proofs.length && { proofs }), files };
+  return { tag, url: `${MIRROR}${tag}/`, github: `${GH}/releases/tag/${tag}`, sha256sums: sums.url, ...(signed.length && { release_json: signed[0].url }), ...(apk.length && { apk: { ...apk[0], cert_sha256: claims.apk.cert_sha256 } }), ...(proofs.length && { proofs }), files };
 }
-const dir = `${tmp}/${tag}`;
-const apps = existsSync(`${dir}/apps`) ? rel(`${dir}/apps`, `${tag}/apps`, appsRepo) : null;
-// An apps release alone (--apps-only): no protocol files at <tag>/, only apps/ and this listing.
-const alone = !existsSync(`${dir}/SHA256SUMS`);
-if (alone) writeFileSync(`${dir}/index.md`, `# sigelo ${tag}: the apps alone
-
-The apps released alone at ${tag} (${apps.github}${apps.apk ? `, the Android APK ${apps.apk.name}` : ''}): [apps/](apps/), with their own
-SHA256SUMS and release.json. The protocol stays at its last release: [/releases/latest/](/releases/latest/).
-All releases: [/releases/](/releases/) and [/releases/index.json](/releases/index.json).
-`);
-const entry = alone ? { tag, url: `${MIRROR}${tag}/`, apps_only: true, files: [], ...(apps.apk && { apk: apps.apk }), apps } : rel(dir, tag, repo, apps ? `
-The apps (${apps.github}${apps.apk ? `, the Android APK ${apps.apk.name}` : ''}): [apps/](apps/), with their own SHA256SUMS and release.json.` : '');
-// The release's APK at the entry's top as before v0.1.22, wherever it is.
-if (apps && !alone) Object.assign(entry, !entry.apk && apps.apk ? { apk: apps.apk } : {}, { apps });
 let old = {}; try { old = JSON.parse(readFileSync(`${tmp}/old-index.json`, 'utf8') || '{}'); } catch { old = {}; }
+// The apps' releases are on sigelo.ai (relay/deploy/mirror-apps.sh): what older runs listed of them
+// here (an apps release alone, a release's apps/ and the APK taken from it) is dropped.
+const protocol = (r) => { const { apps, ...p } = r; if (p.apk && /\/apps\//.test(p.apk.url ?? '')) delete p.apk; return p; };
 const v = (t) => t.slice(1).split(/[.-]/).slice(0, 3).map(Number);
 const cmp = (a, b) => { const x = v(a.tag), y = v(b.tag); return y[0] - x[0] || y[1] - x[1] || y[2] - x[2] || (a.tag < b.tag ? 1 : -1); };
-const releases = [...(old.releases ?? []).filter((r) => r.tag !== tag), entry].sort(cmp);
-// latest: the highest stable tag with a protocol release (an apps release alone has no verifier binaries).
-const stable = releases.find((r) => !r.tag.includes('-') && !r.apps_only) ?? releases.find((r) => !r.apps_only) ?? releases[0];
+const releases = [...(old.releases ?? []).filter((r) => r.tag !== tag && !r.apps_only).map(protocol), ...(tag ? [rel(`${tmp}/${tag}`)] : [])].sort(cmp);
+if (!releases.length) { console.error('mirror-release.sh: no release to index'); process.exit(1); }
+const stable = releases.find((r) => !r.tag.includes('-')) ?? releases[0];
 const index = { mirror: MIRROR, source: `${GH}/releases`, latest: stable.tag, latest_url: `${MIRROR}latest/`,
   verify: 'Check every file against its release\'s SHA256SUMS (sha256sum -c SHA256SUMS).', releases };
 writeFileSync(`${tmp}/top/index.json`, JSON.stringify(index, null, 2) + '\n');
 writeFileSync(`${tmp}/top/index.md`, `# sigelo releases
 
-Mirror of ${GH}/releases and, from v0.1.22, https://github.com/${appsRepo}/releases (in <tag>/apps/): the same files,
-each release with its SHA256SUMS. Check every file against it.
+Mirror of ${GH}/releases: the same files, each release with its SHA256SUMS. Check every file against it.
 Machine index: [index.json](index.json). Latest: [latest/](latest/) = ${stable.tag}.
+The apps' releases are at https://sigelo.ai/releases/.
 
-${releases.map((r) => r.apps_only ? `- [${r.tag}](${r.tag}/): the apps alone, [apps/](${r.tag}/apps/): ${r.apps.files.length} files + SHA256SUMS${r.apps.apk ? ` + ${r.apps.apk.name}` : ''} · ${r.apps.github}` : `- [${r.tag}](${r.tag}/): ${r.files.length} files + SHA256SUMS${r.apps ? `; [apps/](${r.tag}/apps/): ${r.apps.files.length} files + SHA256SUMS${r.apps.apk ? ` + ${r.apps.apk.name}` : ''}` : ''} · ${r.github}`).join('\n')}
+${releases.map((r) => `- [${r.tag}](${r.tag}/): ${r.files.length} files + SHA256SUMS · ${r.github}`).join('\n')}
 `);
 console.log(stable.tag);
 EOF
 )
 echo "latest: $latest"
+[ "$dry" = 0 ] || { echo "(dry run) the listing it would write:"; sed 's/^/  | /' "$tmp/top/index.md"; }
 
-step "4/5 upload to $target:$R/$tag (immutable once there), index.json, latest -> $latest"
+step "4/5 ${tag:+upload to $target:$R/$tag (immutable once there), }index.json, latest -> $latest"
 remote="set -e; umask 022; R=$R; I=$WEBROOT/releases.incoming; mkdir -p \$R \$I; chmod 755 \$R
-cd \$I; rm -rf $tag; tar -xf -; cd $tag; if [ -f SHA256SUMS ]; then sha256sum -c SHA256SUMS >/dev/null; fi; if [ -d apps ]; then ( cd apps; sha256sum -c SHA256SUMS >/dev/null ); fi
+cd \$I; rm -rf $tag; tar -xf -; cd $tag; sha256sum -c SHA256SUMS >/dev/null
 find . -type d -exec chmod 755 {} +; find . -type f -exec chmod 644 {} +
 if [ -d \$R/$tag ]; then
   if [ \"\$(find . | LC_ALL=C sort)\" = \"\$(cd \$R/$tag && find . | LC_ALL=C sort)\" ] && ( for f in \$(find . -type f); do cmp -s \"\$f\" \"\$R/$tag/\$f\" || exit 1; done ); then echo \"$tag already mirrored, identical: unchanged\"
@@ -232,7 +226,8 @@ else
   cd \$I; mv $tag \$R/$tag; echo \"mirrored \$R/$tag\"
 fi
 rmdir \$I 2>/dev/null || true"
-if [ "$dry" = 1 ]; then printf '+ tar -C %s -cf - %s | %s %s <remote script>\n' "$tmp" "$tag" "$SSH" "$target"
+if [ $reindex = 1 ]; then :
+elif [ "$dry" = 1 ]; then printf '+ tar -C %s -cf - %s | %s %s <remote script>\n' "$tmp" "$tag" "$SSH" "$target"
 else tar -C "$tmp" -cf - "$tag" | $SSH "$target" "$remote"; fi
 remote2="set -e; umask 022; cd $R; rm -rf .new; mkdir .new; tar -xf - -C .new; chmod 644 .new/index.json .new/index.md; mv .new/index.json index.json; mv .new/index.md index.md; rmdir .new
 ln -sfn $latest latest
@@ -241,24 +236,25 @@ echo \"index.json: \$(grep -c '\"tag\"' index.json) release(s); latest -> \$(rea
 if [ "$dry" = 1 ]; then printf '+ tar -C %s -cf - index.json index.md | %s %s <remote script>\n' "$tmp/top" "$SSH" "$target"
 else tar -C "$tmp/top" -cf - index.json index.md | $SSH "$target" "$remote2"; fi
 
+if [ $reindex = 1 ]; then exit 0; fi
 step "5/5 every file from $origin/releases/$tag/ against SHA256SUMS"
-if [ "$verify" = 0 ] || [ "$dry" = 1 ]; then echo "skipped"; exit 0; fi
-node - "$tmp/$tag" "$origin/releases/$tag/" "$apk" "$tag" "$apps_apk" <<'EOF'
+if [ "$verify" = 0 ] || [ "$dry" = 1 ]; then echo "skipped"; [ -z "$apps" ] || mirror_apps; exit 0; fi
+node - "$tmp/$tag" "$origin/releases/$tag/" "$apk" "$tag" <<'EOF'
 const { readFileSync, existsSync } = require('node:fs');
 const { createHash } = require('node:crypto');
-const [top, base, topApk, tag, appsApk] = process.argv.slice(2);
+const [top, base, topApk, tag] = process.argv.slice(2);
 const UA = 'sigelo-selfcheck/1 (+https://sigelo.io/privacy)';  // nginx.conf: logged to access-self.log
-// [sha256, name] of every file of the release in <dir>, names relative to <prefix>
-const list = (dir, prefix, apkName) => {
+// [sha256, name] of every file of the release in <dir>
+const list = (dir, apkName) => {
   const h = (f) => createHash('sha256').update(readFileSync(`${dir}/${f}`)).digest('hex');
   const lines = readFileSync(`${dir}/SHA256SUMS`, 'utf8').trim().split('\n').map((l) => l.match(/^([0-9a-f]{64}) [ *](.+)$/).slice(1));
   const apk = apkName ? [[h(apkName), apkName]] : [];
   const after = ['release.json', `sigelo-${tag.slice(1)}.intoto.jsonl`, 'SHA256SUMS.sigstore.json'].filter((f) => existsSync(`${dir}/${f}`)).map((f) => [h(f), f]);
-  return [...lines, ...apk, [h('SHA256SUMS'), 'SHA256SUMS'], ...after].map(([s, n]) => [s, prefix + n]);
+  return [...lines, ...apk, [h('SHA256SUMS'), 'SHA256SUMS'], ...after];
 };
 (async () => {
   let bad = 0;
-  const all = [...(existsSync(`${top}/SHA256SUMS`) ? list(top, '', topApk) : []), ...(existsSync(`${top}/apps`) ? list(`${top}/apps`, 'apps/', appsApk) : [])];
+  const all = list(top, topApk);
   for (const [sha, name] of all) {
     const r = await fetch(base + name, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(120000) });
     const b = Buffer.from(await r.arrayBuffer());
@@ -271,3 +267,4 @@ const list = (dir, prefix, apkName) => {
   process.exit(bad ? 1 : 0);
 })();
 EOF
+[ -z "$apps" ] || mirror_apps

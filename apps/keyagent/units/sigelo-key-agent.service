@@ -4,11 +4,15 @@
 # default. Then: systemctl --user enable --now sigelo-key-agent
 [Unit]
 Description=sigelo key agent: holds sigelo identity keys, signs known sigelo bodies over a 0700 socket
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=@ARGS@
 UMask=0077
 Restart=always
+RestartSec=15
+RestartSteps=5
+RestartMaxDelaySec=300
 NoNewPrivileges=yes
 
 [Install]

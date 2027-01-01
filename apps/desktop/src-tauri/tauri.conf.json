@@ -42,7 +42,7 @@
     "updater": {
       "comment": "Off: the plugin is not in Cargo.toml and createUpdaterArtifacts is false. It needs an updater key (minisign) the release holds offline; README.md, Updates.",
       "pubkey": "",
-      "endpoints": ["https://sigelo.io/releases/desktop/latest.json"]
+      "endpoints": ["https://sigelo.ai/releases/desktop/latest.json"]
     }
   }
 }

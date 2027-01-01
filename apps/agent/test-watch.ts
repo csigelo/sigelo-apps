@@ -534,7 +534,33 @@ await new Promise((r) => setTimeout(r, 1200)); process.exit(0);`;
   const dl = S.planFor(join(H, 'a$HOME b.local.json'), undefined, {} as NodeJS.ProcessEnv, CLI), du = S.unitOf(dl);
   ok('service: a line break in the identity path or an environment value: refused (service_value), no unit; a $ in a path doubled in ExecStart, read back as it was',
     thrown(() => S.unitOf(nl)) === 'service_value' && thrown(() => S.unitOf(envNl)) === 'service_value' && du.includes('a$$HOME b.local.json') && S.parseUnit(du).exec.includes(join(H, 'a$HOME b.local.json')), du);
-  ok('service: Restart=always, RestartSec=15, after network-online.target, WantedBy=default.target', back.restart === 'always' && u.includes('RestartSec=15') && u.includes('After=network-online.target') && back.wanted === 'default.target');
+  ok('service: Restart=always, RestartSec=15, WantedBy=default.target; no network-online.target (a user manager has none: the program waits for the network itself)', back.restart === 'always' && u.includes('RestartSec=15') && !u.includes('network-online') && back.wanted === 'default.target', u);
+  {
+    // The wait for a home on its own volume (ExecStartPre): read back as systemd splits it, run as sh runs it.
+    const pre = /^ExecStartPre=(.*)$/m.exec(u)?.[1] ?? '', w = S.parseUnit(`ExecStart=${pre}`).exec;
+    ok('service: ExecStartPre waits up to 300 s for the CLI and the identity file (/bin/sh, $ doubled for systemd), TimeoutStartSec above it',
+      w[0] === '/bin/sh' && w[1] === '-c' && w[3] === 'sigelo-wait' && w[4] === CLI && w[5] === id && pre.includes('$$((i+1))') && u.includes(`\nTimeoutStartSec=${S.HOME_WAIT_S + 60}\n`) && S.HOME_WAIT_S === 300, pre);
+    if (process.platform !== 'win32') {
+      const there = join(H, 'there.json'), later = join(H, 'later.json');
+      writeFileSync(there, '{}');
+      const r0 = spawnSync('/bin/sh', ['-c', w[2]!, 'sigelo-wait', CLI, there], { encoding: 'utf8' });
+      setTimeout(() => writeFileSync(later, '{}'), 1500);
+      const r1 = await new Promise<{ code: number | null; err: string }>((res) => { const c = spawn('/bin/sh', ['-c', w[2]!, 'sigelo-wait', CLI, later]); let e = ''; c.stderr.on('data', (d) => { e += d; }); c.on('close', (code) => res({ code, err: e })); });
+      ok('service: the wait, files there: exit 0 at once, silent; a file 1.5 s late: one line waiting, one when it came, exit 0',
+        r0.status === 0 && r0.stderr === '' && r1.code === 0 && /^sigelo: waiting up to 300 s for .* \(a home volume not mounted yet\?\)\nsigelo: .*later\.json there after [12] s\n$/.test(r1.err), JSON.stringify([r0.stderr, r1]));
+    }
+  }
+  {
+    // --system: a system unit run as the user, after the volumes it needs and the network.
+    const phs = S.planFor(id, undefined, { PATH: '/usr/bin:/x' } as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H }), bhs = S.parseUnit(S.unitOf(phs));
+    const sy = S.systemUnitOf({ ...phs, keyAgent: true }, { user: 'ana', uid: 1000, home: '/home/ana' }), sb = S.parseUnit(sy);
+    ok('service --system: User=, HOME, RequiresMountsFor= the identity\'s, the CLI\'s and the work folder, after network-online.target, the key agent\'s system unit and the runtime directory, multi-user.target, the same program and backoff',
+      sy.includes('\nUser=ana\n') && sb.env['HOME'] === '/home/ana' && sb.env['XDG_RUNTIME_DIR'] === '/run/user/1000' && JSON.stringify(S.parseUnit(`ExecStart=${/^RequiresMountsFor=(.*)$/m.exec(sy)?.[1] ?? ''}`).exec) === JSON.stringify([...new Set([H, dirname(CLI)])])
+        && sy.includes('\nWants=network-online.target\nAfter=network-online.target\n') && sy.includes('\nWants=sigelo-key-agent-ana.service\nAfter=sigelo-key-agent-ana.service\nRequires=user-runtime-dir@1000.service\n')
+        && sb.wanted === 'multi-user.target' && JSON.stringify(sb.exec) === JSON.stringify(bhs.exec) && sy.includes('\nStartLimitIntervalSec=0\n') && /^ExecStartPre=/m.test(sy), sy);
+    const s2 = S.systemUnitOf(phs, { user: 'ana', uid: 1000, home: '/home/ana' });
+    ok('service --system without the key agent: no runtime directory, no key agent unit', !s2.includes('user-runtime-dir') && !s2.includes('sigelo-key-agent') && !('XDG_RUNTIME_DIR' in S.parseUnit(s2).env), s2);
+  }
   // Parked (ENROL.md "Retire, reuse"): a handed-over worker's watch or host exits 20; the unit treats it as done, never restarts it.
   ok('service: exit 20 (handed over) stops the unit for good: RestartPreventExitStatus=20, SuccessExitStatus=20', back.prevent === '20' && u.includes('\nSuccessExitStatus=20\n'), u);
   const pl = S.plistOf(p), parked = join(H, 'my agent %1.local.handed-over');
@@ -573,8 +599,8 @@ await new Promise((r) => setTimeout(r, 1200)); process.exit(0);`;
       && !S.argsOf(S.planFor(id, undefined, {} as NodeJS.ProcessEnv, CLI, { approveTimeout: '240' })).includes('--approve-timeout') && S.USAGE.includes('[--approve-timeout <s|10m>]'), JSON.stringify(pa));
   }
   // At boot (HOSTING.md "Survives a reboot"): the backoff, never given up; the key agent's unit; Windows ONSTART as the user; the LaunchDaemon.
-  ok('service at boot: the unit restarts always, 15 s growing to 300 s (RestartSteps, RestartMaxDelaySec), never given up (StartLimitIntervalSec=0), after network-online.target; no key agent: no Wants of it',
-    u.includes('\nStartLimitIntervalSec=0\n') && u.includes('\nRestartSteps=5\nRestartMaxDelaySec=300\n') && u.includes('Wants=network-online.target\nAfter=network-online.target\n') && !u.includes('sigelo-key-agent'), u);
+  ok('service at boot: the unit restarts always, 15 s growing to 300 s (RestartSteps, RestartMaxDelaySec), never given up (StartLimitIntervalSec=0); no key agent: no Wants of it',
+    u.includes('\nStartLimitIntervalSec=0\n') && u.includes('\nRestartSteps=5\nRestartMaxDelaySec=300\n') && !u.includes('sigelo-key-agent'), u);
   const pk = S.planFor(id, undefined, { SIGELO_KEY_AGENT: '/run/user/1/sigelo/agent.sock', SIGELO_IDENTITY_PASSPHRASE: 'never', SIGELO_IDENTITY_PASSPHRASE_FILE: '/home/x/.pass' } as NodeJS.ProcessEnv, CLI, { host: 'claude', cwd: H });
   pk.keyAgent = true;
   const uk = S.unitOf(pk), bk = S.parseUnit(uk);
@@ -611,8 +637,11 @@ await new Promise((r) => setTimeout(r, 1200)); process.exit(0);`;
     mkdirSync(fb, { recursive: true });
     // loginctl: show-user answers $D/linger (yes, no); enable-linger works when $D/linger-ok is there, else "Access denied";
     // systemctl is-enabled: enabled for the units named in $D/enabled.
-    for (const t of ['systemctl', 'launchctl', 'schtasks', 'loginctl']) fakeExe(fb, t, `const fs = require('fs'), path = require('path'), d = __dirname, a = process.argv.slice(2);
+    // systemctl show -p UnitFileState,…: $D/show-<unit>; journalctl: $D/journal.
+    for (const t of ['systemctl', 'launchctl', 'schtasks', 'loginctl', 'journalctl']) fakeExe(fb, t, `const fs = require('fs'), path = require('path'), d = __dirname, a = process.argv.slice(2);
 fs.appendFileSync(path.join(d, 'calls'), ${JSON.stringify(t)} + ' ' + a.join(' ') + '\\n');
+if (${JSON.stringify(t)} === 'journalctl') { try { process.stdout.write(fs.readFileSync(path.join(d, 'journal'), 'utf8')); } catch {} process.exit(0); }
+if (a.includes('show') && String(a[a.indexOf('-p') + 1]).startsWith('UnitFileState')) { try { process.stdout.write(fs.readFileSync(path.join(d, 'show-' + a[a.length - 1]), 'utf8')); } catch {} process.exit(0); }
 if (a[0] === 'show-user') { let v = 'no'; try { v = fs.readFileSync(path.join(d, 'linger'), 'utf8').trim(); } catch {} console.log(v); process.exit(0); }
 if (a[0] === 'enable-linger') { if (fs.existsSync(path.join(d, 'linger-ok'))) { fs.writeFileSync(path.join(d, 'linger'), 'yes'); process.exit(0); } console.error('Could not enable linger: Access denied'); process.exit(1); }
 if (a.includes('is-enabled')) { let on = []; try { on = fs.readFileSync(path.join(d, 'enabled'), 'utf8').split('\\n'); } catch {} const n = a[a.length - 1]; console.log(on.includes(n) ? 'enabled' : 'disabled'); process.exit(on.includes(n) ? 0 : 1); }
@@ -725,10 +754,33 @@ if (a.includes('is-active') || a.includes('print')) {
       const b2 = await runBt('service', 'install', '--boot');
       ok('…loginctl allowing it (polkit lets a user set its own): turned on, said', b2.status === 0 && b2.stdout.includes(`linger turned on (loginctl enable-linger ${me}): it starts at boot, before anyone logs in.`), b2.stdout + b2.stderr);
       writeFileSync(join(fb, 'enabled'), `${nb}\n`);
+      const show = (v: string): void => writeFileSync(join(fb, `show-${nb}`), `UnitFileState=enabled\n${v}\n`);
+      show('ActiveState=active\nSubState=running\nActiveEnterTimestampMonotonic=5000000\nNRestarts=0\nResult=success');
       const d1 = await runBt('service', 'doctor'), d1l = d1.stdout.trim().split('\n');
-      ok('service doctor: one line a check, each ok: the unit enabled (what it runs), lingering, the key at boot, the relay answering; exit 0',
-        d1.status === 0 && d1l.length === 4 && d1l[0] === `ok   unit: ${nb} enabled (watch)` && d1l[1] === `ok   linger: on for ${me}: the unit starts at boot, before anyone logs in`
-          && d1l[2] === 'ok   key: a plain key file: read at boot' && d1l[3]!.startsWith('ok   network: the relay relay.example answers'), d1.stdout + d1.stderr);
+      ok('service doctor: one line a check, each ok: the unit enabled (what it runs), running since boot, lingering, the key at boot, the relay answering; exit 0, what to see after a reboot said',
+        d1.status === 0 && d1l.length === 5 && d1l[0] === `ok   unit: ${nb} enabled (watch)` && d1l[1] === `ok   unit: ${nb} active, started 5 s after boot` && d1l[2] === `ok   linger: on for ${me}: the unit starts at boot, before anyone logs in`
+          && d1l[3] === 'ok   key: a plain key file: read at boot' && d1l[4]!.startsWith('ok   network: the relay relay.example answers') && d1.stderr.includes('after a reboot, every unit above should say active, started within 60 s of boot'), d1.stdout + d1.stderr);
+      // Started by hand ten minutes after boot (the unit file older than the boot): it did not start at boot, FIX, the --system way out.
+      const longAgo = new Date(Date.now() - 400 * 86400_000);
+      utimesSync(join(U, nb), longAgo, longAgo);
+      show('ActiveState=active\nSubState=running\nActiveEnterTimestampMonotonic=600000000\nNRestarts=0\nResult=success');
+      const d3 = await runBt('service', 'doctor');
+      ok('service doctor: active, but started 10 min after boot (a start by hand): FIX, did not start at boot, the --system way out; exit 1',
+        d3.status === 1 && d3.stdout.includes(`FIX  unit: ${nb} active, but started 10 min after boot: it did not start at boot (the user manager may have started before your home was there: sigelo-agent service install --system)`), d3.stdout);
+      // Crash-looping: enabled, not running; its restarts and the last failure line from its log; a stale lock beside the identity.
+      show('ActiveState=activating\nSubState=auto-restart\nActiveEnterTimestampMonotonic=0\nNRestarts=7\nResult=exit-code');
+      writeFileSync(join(fb, 'journal'), `sigelo-agent: watching x\nsigelo-agent: lock: ${B}.lock is still held after 5 s by pid 12\n${nb}: Main process exited, code=exited, status=1/FAILURE\n${nb}: Failed with result 'exit-code'.\n`);
+      const lockB = B.replace(/\.json$/, '.carrier.json.lock'), deadPid = 2 ** 22 + 4321;
+      writeFileSync(lockB, `${deadPid}\n`);
+      const old = new Date(Date.now() - 400 * 86400_000);
+      utimesSync(lockB, old, old);
+      const d4 = await runBt('service', 'doctor');
+      rmSync(join(fb, 'journal')); rmSync(lockB, { force: true });
+      ok('service doctor: enabled but not running since boot (activating/auto-restart, exit-code): FIX; restarted 7 times with the last failure line; a stale lock named with its pid',
+        d4.status === 1 && d4.stdout.includes(`FIX  unit: ${nb} enabled but not running since boot (activating/auto-restart, exit-code): journalctl --user -u ${nb}`)
+          && d4.stdout.includes(`--   unit: ${nb} restarted 7 times since it was started; last failure: sigelo-agent: lock: ${B}.lock is still held after 5 s by pid 12`)
+          && d4.stdout.includes(`--   lock: ${lockB}: pid ${deadPid}, stale (written before this machine restarted): broken at the next start, one line`), d4.stdout);
+      show('ActiveState=active\nSubState=running\nActiveEnterTimestampMonotonic=5000000\nNRestarts=0\nResult=success');
       await new Promise<void>((r) => srv.close(() => r()));
       writeFileSync(join(fb, 'enabled'), '');
       lg('no');
@@ -753,6 +805,30 @@ if (a.includes('is-active') || a.includes('print')) {
       ok('service install --host (at boot by default), the key in the OS keychain: exit 2, nothing written, the way out said (key agent, plain file, --no-boot); --no-boot: installed; doctor: FIX key',
         k1.status === 2 && !k1f && k1.stderr.includes('at boot nobody can unlock this identity\'s key: it is in the OS keychain') && k1.stderr.includes('sigelo-agent keys to-agent') && k1.stderr.includes('--no-boot')
           && k2.status === 0 && k2f && !k2.stdout.includes('run once as root') && kd.status === 1 && kd.stdout.includes('FIX  key: in the OS keychain'), k1.stderr + k2.stdout + kd.stdout);
+      // --system (a home mounted after the user manager): printed for review; --apply through sudo (faked: it runs the rest), the
+      // user unit retired; doctor reads the system unit; remove --system the same way.
+      if (process.platform !== 'win32') {
+        fakeExe(fb, 'sudo', `const fs = require('fs'), path = require('path'), a = process.argv.slice(2); fs.appendFileSync(path.join(__dirname, 'calls'), 'sudo ' + a.join(' ') + '\\n');
+process.exit(require('child_process').spawnSync(a[0], a.slice(1), { stdio: 'inherit' }).status ?? 1);`);
+        const SYS = join(H, 'system'), sf = join(SYS, nb);
+        mkdirSync(SYS, { recursive: true });
+        const runS = cliIn({ ...env0, ...relayEnv, PATH: `${fb}${delimiter}${env0.PATH}`, SIGELO_IDENTITY: B, SIGELO_SERVICE_QUBE: '0', SIGELO_SERVICE_SYSTEM_DIR: SYS }, H);
+        const c0 = calls().length, s1 = await runS('service', 'install', '--system');
+        ok('service install --system: the system unit on stdout (User= you, after the identity\'s volume and the network), how to install it said; nothing run, nothing written',
+          s1.status === 0 && s1.stdout.includes(`\nUser=${me}\n`) && s1.stdout.includes('After=network-online.target') && s1.stdout.includes('RequiresMountsFor=') && s1.stderr.includes('the same command with --apply (it asks sudo)')
+            && !calls().slice(c0).includes('sudo ') && !existsSync(sf) && existsSync(join(U, nb)), s1.stdout + s1.stderr);
+        const s2 = await runS('service', 'install', '--system', '--apply'), c2 = calls().slice(c0);
+        ok('service install --system --apply: written with sudo, the user unit of this identity disabled and removed, enabled and started with sudo, what to check after a reboot said',
+          s2.status === 0 && existsSync(sf) && readFileSync(sf, 'utf8') === s1.stdout && !existsSync(join(U, nb)) && c2.includes(`sudo install -m 0644 `) && c2.includes(`systemctl --user disable --now ${nb}`)
+            && c2.includes('sudo systemctl daemon-reload') && c2.includes(`sudo systemctl enable --now ${nb}`) && s2.stdout.includes('After a reboot: sigelo-agent service doctor'), s2.stdout + s2.stderr + c2);
+        writeFileSync(join(fb, 'enabled'), `${nb}\n`);
+        const d5 = await runS('service', 'doctor');
+        ok('service doctor with the system unit: enabled, active since boot (systemctl without --user); lingering not asked',
+          d5.stdout.includes(`ok   system: ${sf} enabled (watch)`) && d5.stdout.includes(`ok   system: ${nb} active, started 5 s after boot`) && !d5.stdout.includes('linger'), d5.stdout + d5.stderr);
+        const bad = await runS('service', 'install', '--apply'), r1 = await runS('service', 'remove', '--system'), r2 = await runS('service', 'remove', '--system', '--apply');
+        ok('service: --apply alone is usage (2); remove --system prints the sudo steps; --apply runs them, the unit gone',
+          bad.status === 2 && r1.status === 0 && r1.stdout.includes(`sudo systemctl disable --now ${nb}`) && existsSync(sf) === false && r2.status === 0 && r2.stdout.includes(`removed ${sf}`) && calls().includes(`sudo rm -f ${sf}`), bad.stderr + r1.stdout + r2.stdout + r2.stderr);
+      }
       await runK('service', 'remove'); await runBt('service', 'remove');
     }
 

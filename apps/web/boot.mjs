@@ -566,7 +566,8 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
   });
 
   const local = Object.freeze({
-    async call(method, path, body) {
+    // tm: the performance trace's { wait, run, net } (router.mjs call), filled by the page.
+    async call(method, path, body, tm) {
       let r;
       const said = (e) => ({ status: e.status ?? 503, body: { error: { check: e.check ?? 'start', message: e.message } } });
       if (startErr) return said(startErr);
@@ -574,7 +575,7 @@ export function boot({ shell = null, target, box = null, main = null, mqtt, inde
       if (r === STUCK) return said(startErr ?? { check: 'cancelled', message: 'the screen lock was not confirmed' });
       // The receiver holds the session: answered once this page logged in again (nothing read from, or written to, storage meanwhile).
       while (away) await away.p;
-      return (router ?? r).call(method, path, body);
+      return (router ?? r).call(method, path, body, tm);
     },
     // The router now (a new one after the receiver's handoff takes every listener given so far: comeBack).
     onChange(fn) { if (typeof fn !== 'function') return; changes.add(fn); ready.then((r) => { if (!away) (router ?? r).onChange(fn); }, () => {}); },

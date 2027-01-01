@@ -15,7 +15,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keygen } from 'sigelo';
 import { Carrier, pathsFor } from './carrier.mjs';
-import { lockText, machine, openPath, owner, placeLock, platform as node, sendable, sendScope, staleLock, takeAway, transact } from './platform-node.mjs';
+import { bootTime, holderText, lockText, machine, openPath, owner, pidStart, placeLock, platform as node, sendable, sendScope, staleLock, staleWhy, takeAway, transact } from './platform-node.mjs';
+import { spawn } from 'node:child_process';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 let count = 0;
@@ -36,9 +37,9 @@ const checkOf = (f) => { try { f(); return 'accepted'; } catch (e) { return e.co
   const [mh, mb, mn] = machine().split(' '), dead = 2 ** 22 + 12345;   // above every pid_max: no such process
   try {
     transact(join(ld, 'x'), () => { const t = readFileSync(lk, 'utf8'); ok(t === `${process.pid}\n${machine()}\n`, `transact: the lock names this pid and where it lives (${JSON.stringify(t)})`); });
-    ok(machine().split(' ').length === 3 && !/\s/.test(mh) && (process.platform !== 'linux' || (/^[0-9a-f-]{36}$/.test(mb) && /^pid:\[\d+\]$/.test(mn))), `machine: host, boot id, pid namespace (${machine()})`);
+    ok(machine().split(' ').length === 4 && !/\s/.test(mh) && (process.platform !== 'linux' || (/^[0-9a-f-]{36}$/.test(mb) && /^pid:\[\d+\]$/.test(mn) && /^\d+$/.test(machine().split(' ')[3]))), `machine: host, boot id, pid namespace, this process's start time (${machine()})`);
     writeFileSync(lk, `${dead}\n`);
-    ok(staleLock(lk, (l) => said.push(l)) === true && !existsSync(lk) && said[0] === `sigelo: removed the stale lock ${lk} (its process ${dead} is gone)`, 'staleLock: an older client\'s lock (no second line), pid gone: stale, removed, said');
+    ok(staleLock(lk, (l) => said.push(l)) === true && !existsSync(lk) && said[0] === `sigelo: removed the stale lock ${lk} (pid ${dead}: its process is gone)`, 'staleLock: an older client\'s lock (no second line), pid gone: stale, removed, said');
     writeFileSync(lk, `${dead}\n${machine()}\n`);
     ok(staleLock(lk, () => {}) === true && !existsSync(lk), 'staleLock: this host and boot, pid gone: stale, removed');
     writeFileSync(lk, `${dead}\n${mh} 00000000-0000-0000-0000-000000000000 ${mn}\n`);
@@ -51,6 +52,45 @@ const checkOf = (f) => { try { f(); return 'accepted'; } catch (e) { return e.co
     writeFileSync(lk, `1\n${mh} 00000000-0000-0000-0000-000000000000 pid:[1]\n`);
     ok(staleLock(lk, () => {}) === true && !existsSync(lk), 'staleLock: this host, an earlier boot, another pid namespace: stale (every namespace went with that boot)');
     }
+    // Boot and pid reuse (a VM rebooted or its power cut mid-write; the next boot's units waited 5 s and crash-looped).
+    if (process.platform === 'linux') {
+      const ms = pidStart(process.pid), ps = pidStart(process.ppid);
+      ok(/^\d+$/.test(ms) && machine().endsWith(` ${ms}`), `pidStart: /proc/<pid>/stat field 22, this process's in machine() (${ms})`);
+      writeFileSync(lk, `${process.ppid}\n${mh} ${mb} ${mn} ${Number(ps) + 1}\n`);
+      ok(staleWhy(readFileSync(lk, 'utf8')) === 'its pid is another process now' && staleLock(lk, (l) => said.push(l)) === true && !existsSync(lk) && /pid \d+: its pid is another process now/.test(said.at(-1)),
+        'staleLock: this boot, its pid alive but started later than the lock\'s writer (a reused pid): stale, said');
+      writeFileSync(lk, `${process.ppid}\n${mh} ${mb} ${mn} ${ps}\n`);
+      ok(staleWhy(readFileSync(lk, 'utf8')) === null && staleLock(lk, () => {}) === false && existsSync(lk), 'staleLock: this boot, its pid alive with the start time it wrote: held');
+      rmSync(lk);
+    }
+    const old = new Date(bootTime() - 3600_000);
+    writeFileSync(lk, ''); utimesSync(lk, old, old);
+    ok(staleLock(lk, (l) => said.push(l)) === true && !existsSync(lk) && said.at(-1) === `sigelo: removed the stale lock ${lk} (no pid in it: written before this machine restarted)`,
+      'staleLock: an empty lock older than this boot (emptied by a power cut, or an older release\'s): stale, said');
+    writeFileSync(lk, '');
+    ok(staleLock(lk, () => {}) === false && existsSync(lk), 'staleLock: an empty lock of this boot: waited for, as before');
+    writeFileSync(lk, `${process.ppid}\n`); utimesSync(lk, old, old);
+    ok(staleLock(lk, () => {}) === true && !existsSync(lk), 'staleLock: an older release\'s pid-only lock older than this boot, its pid alive now (reused): stale');
+    writeFileSync(lk, `${process.ppid}\n`);
+    ok(staleLock(lk, () => {}) === false && existsSync(lk), 'staleLock: an older release\'s pid-only lock of this boot, its pid alive: held, as before');
+    rmSync(lk);
+    // A live holder: 5 s, then refused naming its pid, never "delete the file".
+    writeFileSync(lk, `${process.ppid}\n${machine().replace(/ \S+$/, ` ${pidStart(process.ppid)}`)}\n`);
+    const t0 = Date.now(), lr = (() => { try { transact(join(ld, 'x'), () => 'ran'); return 'ran'; } catch (e) { return `${e.check} | ${e.message}`; } })();
+    ok(lr.startsWith(`lock | lock: ${lk} is still held after 5 s by pid ${process.ppid}`) && lr.includes(`(kill ${process.ppid})`) && !/delete the file/.test(lr) && Date.now() - t0 >= 4500 && existsSync(lk),
+      `transact: a live holder blocks 5 s, then refused naming its pid, the lock left (${lr})`);
+    ok(holderText(`9\n${mh} ${mb} ${mn} -`) === 'pid 9' && (process.platform !== 'linux' || / running since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$/.test(holderText(readFileSync(lk, 'utf8')))), 'holderText: the pid, and since when where known');
+    writeFileSync(lk, '');
+    const er = (() => { try { transact(join(ld, 'x'), () => 'ran'); return 'ran'; } catch (e) { return e.message; } })();
+    ok(/names no process \(an older release's\): if no other sigelo-contact process runs on this identity, delete the file$/.test(er), `transact: a pidless lock of this boot: the old refusal (${er})`);
+    rmSync(lk);
+    // Two processes breaking one stale lock at once: each runs its change alone, never both at once (no double start).
+    writeFileSync(lk, `${dead}\n${machine()}\n`);
+    const kid = `import { transact } from ${JSON.stringify(new URL('./platform-node.mjs', import.meta.url).href)}; import { writeFileSync, rmSync } from 'node:fs';
+      const m = ${JSON.stringify(join(ld, 'inside'))}; let n = 0; for (let i = 0; i < 20; i++) transact(${JSON.stringify(join(ld, 'x'))}, () => { writeFileSync(m, '1', { flag: 'wx' }); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); rmSync(m); n++; }); console.log(n);`;
+    const outs = await Promise.all([0, 1, 2].map(() => new Promise((r) => { const c = spawn(process.execPath, ['--input-type=module', '-e', kid], { stdio: ['ignore', 'pipe', 'pipe'] }); let o = ''; c.stdout.on('data', (d) => { o += d; }); c.stderr.on('data', (d) => { o += d; }); c.on('close', (code) => r(`${code}:${o.trim()}`)); })));
+    ok(outs.every((o) => /^0:(sigelo: removed the stale lock .*\n)?20$/.test(o)) && outs.filter((o) => o.includes('removed the stale lock')).length === 1 && !existsSync(lk),
+      `transact: three processes on one stale lock: one breaks it (one line), each runs its 20 changes alone (${JSON.stringify(outs)})`);
     ok(lockText(`7\n${mh} - ${mn}`, `${mh} ${mb} ${mn}`).gone === false && lockText(`7\n${mh} ${mb} ${mn}`, `${mh} - ${mn}`).gone === false, 'lockText: an unknown boot id on either side is never "an earlier boot"');
     for (const [what, where] of [['another host', `box2 ${mb} ${mn}`], ['another pid namespace (a container on this host and boot)', `${mh} ${mb} pid:[1]`]]) {
       writeFileSync(lk, `${dead}\n${where}\n`);

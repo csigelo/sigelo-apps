@@ -65,7 +65,8 @@
 #                         sigelo-relay (runs the relay); Node.js 24 from NodeSource (the keyring
 #                         must hold the one pinned key; Debian's nodejs has
 #                         no node:sqlite); /var/lib/sigelo-relay (0700), /opt/sigelo-relay, the
-#                         site link /var/www/sigelo.ai/dist; the unit, /etc/sigelo-relay.env
+#                         site link /var/www/sigelo.ai/dist, /var/www/sigelo.ai/releases (the
+#                         deploy user's: the apps' releases, relay/deploy/mirror-apps.sh); the unit, /etc/sigelo-relay.env
 #                         (kept once written), the helper and its sudo rule; nginx (errors at crit,
 #                         its logs 7 days); the certificates (webroot): lineage sigelo.ai for each
 #                         of sigelo.ai, www.sigelo.ai, relay.sigelo.ai whose DNS points here
@@ -808,9 +809,11 @@ SSHD
   fi
   run passwd -l sigelo-relay >/dev/null
 
-  say "R5. directories: /var/lib/sigelo-relay (sigelo-relay 0700), /opt/sigelo-relay (root), the site link"
+  say "R5. directories: /var/lib/sigelo-relay (sigelo-relay 0700), /opt/sigelo-relay (root), the site link, the apps' releases"
   run install -d -m 0700 -o sigelo-relay -g sigelo-relay /var/lib/sigelo-relay
   run install -d -m 0755 -o root -g root /opt/sigelo-relay /var/www /var/www/sigelo.ai "$ACME"
+  # the apps' release mirror (relay/deploy/mirror-apps.sh, as the deploy user; nginx.conf /releases/)
+  run install -d -m 0755 -o sigelo -g sigelo /var/www/sigelo.ai/releases
   log_dir
   # nginx serves the site (relay/deploy/nginx.conf: root /var/www/sigelo.ai/dist) from the code the
   # helper installed, so the two swap together

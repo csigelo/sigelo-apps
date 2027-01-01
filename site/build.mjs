@@ -93,11 +93,13 @@ export const RELEASED = RELEASE ? RELEASE.tag.slice(1) : pkg('ts/package.json').
 const SPLIT_RELEASE = cmpTag(`v${RELEASED}`, 'v0.1.22') >= 0;
 const APPS_REPO = 'https://github.com/csigelo/sigelo-apps';
 // The apps may release alone (VERSIONING.md): their latest tag is the highest of the mirrored apps
-// releases (site/src/releases/<tag>.apps.SHA256SUMS, mirror-release.sh --apps) and the protocol's own
-// from v0.1.22 (both repositories released it). The version the pages install the apps at.
+// releases and the protocol's own from v0.1.22 (both repositories released it). The version the pages
+// install the apps at. The apps' releases are mirrored on sigelo.ai, not here (relay/deploy/mirror-apps.sh,
+// which writes relay/site/releases/<tag>.SHA256SUMS): the build reads only their tags from there.
+export const APPS_RELEASES = 'relay/site/releases';
 function latestAppsTag() {
-  const dir = join(SITE, 'src', 'releases');
-  const tags = (existsSync(dir) ? readdirSync(dir).map((f) => f.match(/^(v\d+\.\d+\.\d+)\.apps\.SHA256SUMS$/)?.[1]).filter(Boolean) : [])
+  const dir = join(ROOT, APPS_RELEASES);
+  const tags = (existsSync(dir) ? readdirSync(dir).map((f) => f.match(/^(v\d+\.\d+\.\d+)\.SHA256SUMS$/)?.[1]).filter(Boolean) : [])
     .concat(SPLIT_RELEASE ? [RELEASE.tag] : []).sort(cmpTag);
   return tags.length ? tags[tags.length - 1] : null;
 }
@@ -390,7 +392,7 @@ const VALUES = {
 // rendering code in this file is not counted, as the Markdown renderer is not.
 export const VALUE_SOURCES = {
   release_tag: ['site/src/releases'], release_url: ['site/src/releases'], issuer_did_short: ['world/genesis.json'],
-  spec_sha256: ['SPEC.md'], vectors_sha256: ['test-vectors.json'], version: ['site/src/releases', 'ts/package.json'], apps_version: ['site/src/releases', 'ts/package.json'],
+  spec_sha256: ['SPEC.md'], vectors_sha256: ['test-vectors.json'], version: ['site/src/releases', 'ts/package.json'], apps_version: ['site/src/releases', APPS_RELEASES, 'ts/package.json'],
   repo: [OFFICIAL_SRC], contact_email: [OFFICIAL_SRC], security_email: [OFFICIAL_SRC], simplex: [OFFICIAL_SRC],
   official_line: [OFFICIAL_SRC, 'world/genesis.json'], official_contact: [OFFICIAL_SRC, 'world/genesis.json'],
   relay_layer: [OFFICIAL_SRC], relay_try: [OFFICIAL_SRC], relay_link: [OFFICIAL_SRC], relay_contact: [OFFICIAL_SRC],
@@ -688,11 +690,11 @@ ${L('schema/', '/raw/schema/bundle.json', `${SCHEMAS.length} files, ${kb(SCHEMAS
       ...(RELEASE && { tag: RELEASE.tag, mirror: MIRROR, github: `${REPO}/releases/tag/${RELEASE.tag}`,
         sha256sums: `${MIRROR}${RELEASE.tag}/SHA256SUMS`,
         files: RELEASE.files.map((f) => ({ name: f.name, sha256: f.sha256, url: `${MIRROR}${RELEASE.tag}/${f.name}` })) }),
-      // From v0.1.22 the apps are a second release, csigelo/sigelo-apps, mirrored in <tag>/apps/.
-      // An apps release alone (a later tag, sigelo unchanged) is mirrored in its own <tag>/apps/.
+      // From v0.1.22 the apps are a second release, csigelo/sigelo-apps, mirrored on sigelo.ai (the apps'
+      // site): named here with its version, never a file of it on sigelo.io.
       ...(SPLIT_RELEASE && { apps: { repository: APPS_REPO, version: APPS_VERSION, artefacts: [...packagesAt(APPS_VERSION).filter((n) => n !== 'sigelo').map((n) => `${n}-${APPS_VERSION}.tgz`),
         `sigelo-${APPS_VERSION}.cdx.json`, 'SHA256SUMS'], apk: `sigelo-${APPS_VERSION}.apk`,
-        ...(APPS_TAG && { tag: APPS_TAG, github: `${APPS_REPO}/releases/tag/${APPS_TAG}`, mirror: `${MIRROR}${APPS_TAG}/apps/` }) } }) },
+        ...(APPS_TAG && { tag: APPS_TAG, github: `${APPS_REPO}/releases/tag/${APPS_TAG}`, mirror: `${RELAY_ORIGIN}/releases/${APPS_TAG}/` }) } }) },
     official: {
       statement: `${ORIGIN}/security.html#official-channels`,
       domains: OFFICIAL.domains.map((d) => d.name), content: CONTENT_HOSTS,

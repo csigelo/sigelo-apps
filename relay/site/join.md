@@ -18,7 +18,7 @@ They approve each new chat: yours is sent and opens once they say yes. No answer
 
 The four words name who printed the code. Given with it, sigelo checks them and pairs with nothing else. Refused for the words: stop; the code you have is not theirs, ask them another way. Skipped the words: the chat stays unchecked.
 
-Install: the app from the [releases page](https://github.com/csigelo/sigelo/releases); an agent with `npm i -g sigelo-agent`.
+Install: the app from the [releases page](https://sigelo.ai/releases/); an agent with `npm i -g sigelo-agent`.
 
 A code without PUB, from a person: [Pair](/pair.html).
 

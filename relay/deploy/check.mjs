@@ -9,7 +9,8 @@
 // Checks: the front page (200, HTML) and its headers (HSTS, nosniff, a Content-Security-Policy, a
 // Referrer-Policy, no cookie); /pay-monero.html (301 to /pro.html); each page sigelo.io moved here
 // (moved-from-io.json: 200, HTML); https://<relay>/stats (404: the
-// relay's counts stay on the host); /park/..\stats and /park/..%5cstats (400: a backslash in the path); /_stats/ (401 without its password); /llms.txt (200, text); https://<relay>/relay.json (200, JSON, CORS
+// relay's counts stay on the host); /park/..\stats and /park/..%5cstats (400: a backslash in the path); /_stats/ (401 without its password); /llms.txt (200, text);
+// /releases/latest/SHA256SUMS (200, text/plain, sha256sum lines; SKIP while no release is mirrored); https://<relay>/relay.json (200, JSON, CORS
 // open, cached an hour, its first fields);
 // https://<relay>/challenge?did=… (200, a relay-login body naming this relay, a whole pow_bits);
 // https://<relay>/groups when the challenge says home (200, {ok, groups});
@@ -96,6 +97,14 @@ await check('front page headers', `${ORIGIN}/`, (r) => {
   for (const s of moved.slugs) await check(`/${s}.html, moved from sigelo.io`, `${ORIGIN}/${s}.html`, (r, b) => (!type(r).startsWith('text/html') ? `content-type ${type(r)}` : !b.includes('<h1') ? 'no <h1>' : ''));
 }
 await check('llms.txt', `${ORIGIN}/llms.txt`, (r, b) => (!type(r).startsWith('text/') ? `content-type ${type(r)}` : !b.startsWith('# ') ? 'does not start with "# "' : ''));
+// The apps' releases (deploy/mirror-apps.sh): the latest one's SHA256SUMS, as text, once one is mirrored; a 404 before the first is no failure.
+{
+  const name = '/releases/latest/SHA256SUMS', { r, body, err } = await get(`${ORIGIN}/releases/latest/SHA256SUMS`);
+  if (err) fail(name, err);
+  else if (r.status === 404) console.log(`SKIP ${name}: no release mirrored yet (deploy/mirror-apps.sh)`);
+  else if (r.status !== 200 || !type(r).startsWith('text/plain') || !/^[0-9a-f]{64} [ *][A-Za-z0-9][A-Za-z0-9._-]*$/m.test(body)) fail(name, `status ${r.status}, content-type ${type(r)}`);
+  else pass(name);
+}
 await check('relay.json', `https://${RELAY}/relay.json`, (r, b) => {
   if (!type(r).startsWith('application/json')) return `content-type ${type(r)}`;
   if (r.headers.get('access-control-allow-origin') !== '*') return 'Access-Control-Allow-Origin is not *';

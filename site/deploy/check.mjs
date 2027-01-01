@@ -24,7 +24,8 @@
 // fixed-seed check agent (the ts library from ts/dist of SIGELO_PROTOCOL_DIR, else of this tree; one subject, idempotent for 24 h),
 // /world/stats with counts only, /world/conformance refusing an empty body, /world/pass/ walled with its hint and /mcp answering
 // initialize; the release mirror /releases/<tag>/ (SHA256SUMS, one binary
-// downloaded and hashed, every file's content type, /releases/index.json, latest); /security.md's
+// downloaded and hashed, every file's content type, /releases/index.json, latest, no apps release: those are
+// sigelo.ai's); /security.md's
 // "Official channels" and index.json official.issuer_did. Prints ok/FAIL/skip/note lines, then ALL PASS and exit 0, or exit 1.
 //
 // Flags:
@@ -271,6 +272,10 @@ else if (ix?.release?.tag) {
   ok(ll.status === 200 && ll.body.equals(lt.body) && ll.h.get('cache-control') === 'public, max-age=300', `/releases/latest/ = ${mj?.latest} (short cache; got ${show(ll)}, "${ll.h.get('cache-control')}")`);
   const ls = await get(at('/releases/'));
   ok(ls.status === 200 && ls.type === T.md && ls.body.toString().includes(rel.tag), `/releases/: the Markdown listing names ${rel.tag} (got ${show(ls)})`);
+  // The apps' releases are sigelo.ai's (relay/deploy/mirror-apps.sh): none listed or served here.
+  const ap = await get(at(`${base}apps/SHA256SUMS`));
+  ok(mj && !(mj.releases ?? []).some((r) => r.apps || r.apps_only) && !/\/apps\//.test(mi.body.toString()) && ap.status === 404,
+    `/releases/: no apps release (index.json lists none, ${base}apps/SHA256SUMS 404; they are at https://sigelo.ai/releases/) (got ${show(ap)})`);
 }
 {
   const sm = await get(at('/security.md'));

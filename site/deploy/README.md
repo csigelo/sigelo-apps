@@ -23,7 +23,7 @@ site/deploy/deploy.sh <user@host> --rollback       # serve the previous upload a
 | `stats-agents.sh` | the agent/human split of the visits as `agents.txt` (≤ 40 lines, small-screen sized); `server-setup.sh --stats` installs it with the 15-minute timer | server: `/usr/local/sbin/sigelo-stats-agents` |
 | `watch.sh` | the watchdog: reachability probes of sigelo.io (site, TLS, `/world/stats`, `/mcp`) and sigelo.ai (front page, `/challenge`, MQTT, TLS), notify when down, throttled | a monitoring machine the operator keeps: `sigelo-watch` + `sigelo-watch.timer` (user) |
 | `apache.conf` | the same behaviour for Apache 2.4; install by hand, deploy with `--no-config` | server |
-| `mirror-release.sh` | `<tag> [<user@host>]` (or `SIGELO_SITE_HOST`, no default): `gh release download` → every file against SHA256SUMS → upload to `releases/<tag>/` (never changed once there) → `releases/index.json`, `latest` → re-download over HTTPS and compare | your machine (gh, node, ssh) |
+| `mirror-release.sh` | `<tag> [<user@host>]` (or `SIGELO_SITE_HOST`, no default): `gh release download` → every file against SHA256SUMS → upload to `releases/<tag>/` (never changed once there) → `releases/index.json`, `latest` → re-download over HTTPS and compare; the protocol's releases only (`--apps`: then `relay/deploy/mirror-apps.sh` to sigelo.ai) | your machine (gh, node, ssh) |
 
 Flags of `deploy.sh`: `--os debian|alpine` (default: the helper detects it), `--dry-run`,
 `--no-config` (files only), `--origin URL` (check a staging origin instead of https://sigelo.io),
@@ -279,10 +279,12 @@ location; world/README.md is the whole story. Once, after a first deploy has shi
 `/var/www/sigelo.io/releases/v0.1.0/` after checking every file against the release's
 `SHA256SUMS`, writes `releases/index.json` (tags, files, sizes, sha256s) and the Markdown
 listings nginx serves at `/releases/` and `/releases/<tag>/`, points `latest` at the highest tag,
-and downloads every file back over HTTPS. From v0.1.22, `--clone <protocol clone> --apps <apps clone>`
-puts the apps release, unchanged, in `releases/<tag>/apps/`; an apps release alone (the protocol
-unchanged) adds `--apps-only` and fetches nothing from csigelo/sigelo, `latest` staying the highest
-protocol tag. The apps' sums go to `site/src/releases/<tag>.apps.SHA256SUMS`. A mirrored tag never changes (the script refuses
+and downloads every file back over HTTPS. sigelo.io mirrors the protocol's releases only: from
+v0.1.22, `--clone <protocol clone> --apps <apps clone>` then runs `relay/deploy/mirror-apps.sh`, which
+puts the apps release on sigelo.ai (`/var/www/sigelo.ai/releases/<tag>/` on the relay host, served at
+`https://sigelo.ai/releases/<tag>/`) and writes its sums to `relay/site/releases/<tag>.SHA256SUMS`; an
+apps release alone adds `--apps-only` and touches nothing here. `--reindex` rewrites `index.json` and
+the listing from the host's own. A mirrored tag never changes (the script refuses
 different files), so nginx serves `/releases/v*/` files immutable for a year and `index.json`,
 the listings and `latest/` for five minutes. The binaries are never in git or `dist/`; the site
 learns a release from `site/src/releases/<tag>.SHA256SUMS`, which the script writes: commit it
@@ -342,7 +344,7 @@ ssh -t root@HOST "sh /tmp/s/server-setup.sh --relay --key '<deploy key>' --admin
 |---|---|
 | R1–R3 | packages; UTC and NTP (systemd-timesyncd); journald persistent, 500 MB, 2 GB kept free, the relay's namespace 7 days (its files rotate daily, at the first line written after a day: no line outlives the 7 days by more than a day while the relay writes daily; one silent for longer keeps its last lines until its next) |
 | R4 | users `csigelo` (admin; sudo asks its password: `passwd csigelo`), `sigelo` (deploy, key only: its keys in `/etc/ssh/authorized_keys/sigelo`, a file only root writes, which `--key` replaces whole, so a rerun with the new key alone revokes every other; no cron or at jobs, which would outlive a revoked key), `sigelo-relay` (system, no shell, locked) |
-| R5 | `/var/lib/sigelo-relay` (sigelo-relay 0700), `/opt/sigelo-relay` (root), `/var/www/sigelo.ai/dist` → `/opt/sigelo-relay/app/site/dist`, `/var/log/nginx/sigelo` |
+| R5 | `/var/lib/sigelo-relay` (sigelo-relay 0700), `/opt/sigelo-relay` (root), `/var/www/sigelo.ai/dist` → `/opt/sigelo-relay/app/site/dist`, `/var/www/sigelo.ai/releases` (sigelo 0755: the apps' releases, `relay/deploy/mirror-apps.sh`), `/var/log/nginx/sigelo` |
 | R6 | Node.js 24 from NodeSource, pinned; the keyring installed must hold exactly the one key of the pinned fingerprint (Debian's nodejs has no `node:sqlite`) |
 | R7 | the unit (enabled; the first deploy starts it), `/etc/sigelo-relay.env` (written once, then kept: further `RELAY_*` settings go there), the helper `sigelo-relay-apply` and its sudo rule (no argument, or `--rollback`) |
 | R8–R9 | nginx (default site removed, errors at `crit`, its own error log in `/var/log/nginx/sigelo/` beside the sites', all 7 days); two certificates (webroot `/var/www/acme`; rerun after DNS changes; a `--test-cert` one is replaced by a run without the flag): lineage `sigelo.ai` for nginx, for each of the three names whose DNS points here, and lineage `relay.sigelo.ai` for the broker, for that name alone. A deploy hook copies only the `relay.sigelo.ai` lineage to `/etc/sigelo-relay/tls/` and reloads the relay and nginx: the broker parses untrusted packets, so a key taken from it must be valid for no other name, sigelo.ai's pay pages included (`check.mjs` fails a broker certificate naming more). The step runs the hook whenever that copy is missing or differs (after a restore, also with `--skip-cert`) |

@@ -8,7 +8,8 @@
 //   const p = makePage({ makeCarrier, link, codeKind, unlogged, store, hooks, relayFixed })
 //   p.carrier                        the carrier makeCarrier(onEvent, { relay? }) built (keep: true); relay: the setting, when one is kept
 //   p.routes                         { 'METHOD /api/…': (body, query: URLSearchParams) → value | Promise }, the host adds its own
-//   await p.dispatch(method, url, b) → [status, JSON value]: the route's answer, or { error: { check, message, long? } }
+//   await p.dispatch(method, url, b, tm?) → [status, JSON value]: the route's answer, or { error: { check, message, long? } };
+//                                         tm: { wait, run, net } ms filled (UI-API.md "Performance trace")
 //   await p.start(), await p.halt()  timers, the carrier's session, the first drain; halt: timers off, links done (then carrier.stop())
 //   p.serial(fn), p.refuse(status, check, message), p.contactOf(did), p.cleanName(v, what), p.record(r), p.seen(did),
 //   p.data, p.saveData(), p.live, p.recs, p.onChange(fn)       for the host's own routes and its banners
@@ -597,10 +598,26 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   };
   // A call the human made: past the day's searches it asks (pow_confirm) unless they said go on.
   const startedBy = (b) => (b?.['pow_confirmed'] === true ? 'confirmed' : 'user');
-  // Writes, one at a time. Once the seat went to another device, every write is refused.
-  let chain = Promise.resolve();
+  // Writes, one at a time. Once the seat went to another device, every write is refused. The relay's own waits go in lanes
+  // of their own, one at a time each (seen receipts; a send's wait for the relay's acknowledgement): a read mark, a pin or a
+  // setting never waits behind the network (UI-API.md "Performance trace"). timing: the call dispatch starts now (set while
+  // its route starts, synchronously), filled with what it waited in a lane behind others (wait), ran there (run) and waited
+  // on the relay (net), in ms.
+  let timing = null;
+  const msNow = () => globalThis.performance?.now?.() ?? Date.now();
+  const lane = (k) => {
+    let chain = Promise.resolve();
+    return (fn, tm = timing) => {
+      const q = msNow();
+      const run = async () => { const t0 = msNow(); if (tm) tm.wait += t0 - q; try { return await fn(); } finally { if (tm) tm[k] += msNow() - t0; } };
+      const p = chain.then(run, run); chain = p.catch(() => {}); return p;
+    };
+  };
+  const writes = lane('run'), seenLane = lane('net'), sendLane = lane('net');
   const gone = (fn) => () => (live.seatGone !== null ? refuse(409, 'seat_elsewhere', `the seat went to ${live.seatGone}: this page no longer logs in as you`) : fn());
-  const serial = (f0) => { const fn = gone(f0); const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
+  const serial = (f0, tm) => writes(gone(f0), tm);
+  /** A seen receipt to the relay, in its lane: nothing of the page's waits for it. */
+  const seenOut = (f) => { void seenLane(gone(f), null).catch(() => {}); };
   const invites = new Map();
   // Inline queries waiting for their answer: id → {did, done(content | null)} (the route's, POST /api/inline).
   const inlineWait = new Map();
@@ -1337,7 +1354,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
         const s = (data.seen[key] ??= { sent: 0 }), upto = shownUpto(key);
         if (upto <= s.sent) return;
         s.sent = upto; saveData();
-        void serial(() => carrier.seen(d, upto, { fold: true, steps: true, topics: true, topic: t })).catch(() => {});
+        seenOut(() => carrier.seen(d, upto, { fold: true, steps: true, topics: true, topic: t }));
         return;
       }
       const s = (data.seen[d] ??= { sent: 0, told: false }), upto = receiptsOn() ? shownUpto(d) : 0;
@@ -1349,7 +1366,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       if (receiptsOn()) s.sent = Math.max(s.sent, upto);
       s.told = true; s.topics = true; s.caption = true; s.album = true; saveData();
       // fold: true: this app folds a hosted agent's progress lines (ui.js progressRuns): its host sends them live.
-      void serial(() => carrier.seen(d, receiptsOn() ? s.sent : 0, { fold: true, steps: true, topics: true })).catch(() => {});
+      seenOut(() => carrier.seen(d, receiptsOn() ? s.sent : 0, { fold: true, steps: true, topics: true }));
     } catch {}
   }
   // A chat's read mark to n (never back): its messages up to n read; the seen receipt when one is due. A standby's read
@@ -1358,7 +1375,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     const read = data.read[key] ?? 0, general = keyOf(key).topic === null;
     // read_at: a topic's too (did#id), its read record's value on my other devices (design/topics.md §2).
     if (read < n) { data.read[key] = n; data.read_at[key] = Math.max(data.read_at[key] ?? 0, shownUpto(key)); saveData(); }
-    if (sb) { const up = shownUpto(key); if (up > 0) { if (general) void serial(() => carrier.seen(key, up, { fold: true, steps: true })).catch(() => {}); else topicReadOut(key, up); } } else receipt(key);
+    if (sb) { const up = shownUpto(key); if (up > 0) { if (general) seenOut(() => carrier.seen(key, up, { fold: true, steps: true })); else topicReadOut(key, up); } } else receipt(key);
     return read < n;
   }
   // Their newest receipt for a chat: General's seen_upto, a topic's its own (an app that knows topics; else General's).
@@ -2014,6 +2031,9 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
   function state(since) {
     const t = nowS(), c = carrier.contacts(), local = hooks.agents?.() ?? [], clock = carrier.clockOffset(), roles = rosterAgents();
     const rings = new Set((() => { try { return PF?.rings() ?? []; } catch { return []; } })());
+    // Each contact's messages, one pass over the history (a filter per contact went over all of it for each, at every poll).
+    const byDid = new Map();
+    for (const r of recs) if (r.kind === 'in' || r.kind === 'out') { const l = byDid.get(r.did); if (l) l.push(r); else byDid.set(r.did, [r]); }
     const live_ = c.contacts.filter((x) => !x.revoked && !hidden(x)).map((x) => {
       const pair = x.pair, agent = local.find((a) => a.did !== undefined && x.chain.includes(a.did));
       const mine = agent?.mine ?? null;
@@ -2022,7 +2042,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       if (mine && agent?.bundle && tier !== 'own' && x.tier_by !== 'owner') { try { tier = carrier.observe(agent.bundle)?.tier ?? tier; } catch {} }
       // Their keys not here yet (an invitee who has not read our reply, or a bundle run out), or why messages wait.
       const waiting = x.waiting ?? (x.prekeys ? null : 'their keys have not come: their side has not read the reply yet, or has been away');
-      const msgs = recs.filter((r) => (r.kind === 'in' || r.kind === 'out') && r.did === x.did);
+      const msgs = byDid.get(x.did) ?? [];
       // A hosted agent's progress lines (label progress): folded in the chat; never unread, never the preview, never the chat's time.
       // General's numbers (chatStats); its topics' each their own (UI-API.md "Topics"), their unread in the contact's but an Off one's.
       const gen = chatStats(x, msgs, null), topics = topicList(x, msgs);
@@ -3164,8 +3184,10 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       return { tags: clean };
     }),
     'POST /api/forget': (b) => serial(async () => forget(contactOf(b['contact']), filesOf(b))),
-    'POST /api/send': (b) => serial(async () => {
-      if (isSaved(b?.['to'])) return saveText(b);
+    // Checked and prepared one at a time with the other writes; its wait for the relay in the send lane, after them: a mark, a
+    // pin or another chat's settings do not wait for a slow relay (UI-API.md "Performance trace"). Recorded once it went, as before.
+    'POST /api/send': (b) => { const tm = timing; return serial(async () => {
+      if (isSaved(b?.['to'])) return { done: saveText(b) };
       const c = contactOf(b['to']), st = b['statement'];
       // A signed statement (the header's): its portable text, labelled, checked before it goes.
       if (st !== undefined && (typeof st !== 'string' || !checkStatement(st, nowS()).valid)) refuse(400, 'statement', 'statement: the portable text of a valid signed statement (POST /api/statement/check)');
@@ -3182,6 +3204,9 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       if (typeof text !== 'string' || text.trim() === '' || text.length > TEXT_MAX) refuse(400, 'body', `text: 1 to ${TEXT_MAX} characters`);
       // at: before it is sealed, so a receipt naming its iat covers it (statusOf).
       const tp = await topicSend(c.did, tid), at = nowS(), lab = label ? { label } : {};
+      return { go: { c, text, tp, at, lab, label } };
+    }, tm).then((x) => x.done ?? sendLane(async () => {
+      const { c, text, tp, at, lab, label } = x.go;
       let r;
       try { [r] = await carrier.sendAll(c.did, [text], { label: tp.label(label) }); } catch (e) {
         // The session failed: the message stays queued in the carrier and goes at a later connection.
@@ -3192,7 +3217,7 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
       // as a receipt of its own at an upgrade: no word to them that this side is up.
       featuresDue(c.did);
       return record({ kind: 'out', did: c.did, id: r.id, text, status: r.status, code: r.code, detail: r.detail, at, ...lab, ...tp.rec });
-    }),
+    }, tm)); },
     'GET /api/search': (_, q) => search(q),
     'GET /api/browse': (_, q) => browse(q),
     'GET /api/messages': (_, q) => {
@@ -5196,13 +5221,15 @@ export function makePage({ makeCarrier, link: L, linksFile, groups: G = null, gr
     }
   }
   // One handler for every listener: the route's answer as [status, JSON value].
-  async function dispatch(method, url, b) {
+  // tm (the performance trace's, optional): { wait, run, net } in ms, filled as the route's writes queue and run (lane).
+  async function dispatch(method, url, b, tm = null) {
     // A route with an id in its path (PUT and DELETE /api/market/entries/<id>): its pattern, the id as the query's `id`.
     const pat = routeKey(method, url.pathname);
     if (pat.id !== undefined) url.searchParams.set('id', pat.id);
     const route = routes[pat.key];
     if (!route) return [404, { error: { check: 'route', message: `no ${method} ${url.pathname}` } }];
-    try { return [200, await route(b, url.searchParams)]; } catch (e) {
+    if (tm) Object.assign(tm, { wait: 0, run: 0, net: 0 });
+    try { const p = (() => { timing = tm; try { return route(b, url.searchParams); } finally { timing = null; } })(); return [200, await p]; } catch (e) {
       return [e.status ?? (e.check ? 409 : 500), { error: { check: e.check ?? 'internal', message: e.message, ...(e.long !== undefined && { long: e.long }) } }];
     }
   }

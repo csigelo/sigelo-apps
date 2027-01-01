@@ -2,7 +2,7 @@
  "lang": "es",
  "name": "Español",
  "dir": "ltr",
- "source": "4913ae5712d48b9939018da3f5f6c6b1094921a217993410d4185374d2126890",
+ "source": "16722354025f1ff227fd76c0b467c9c72acce1f86bfd6e0c274bfac5f736cf61",
  "reviewed": false,
  "note": "A machine draft, not reviewed: in no Settings list until a person who reads it has checked every string (README.md, review/es.json).",
  "strings": {
@@ -4537,6 +4537,55 @@
   "A poll needs 2 to 10 different answers of at most 100 characters each.": "Una encuesta necesita de 2 a 10 respuestas distintas de 100 caracteres como máximo cada una.",
   "A poll's question is one line of at most 300 characters.": "La pregunta de una encuesta es una línea de 300 caracteres como máximo.",
   "A group's description is at most 500 characters.": "La descripción de un grupo tiene 500 caracteres como máximo.",
-  "That text is too long for a group, or has characters it cannot take.": "Ese texto es demasiado largo para un grupo o tiene caracteres que no admite."
+  "That text is too long for a group, or has characters it cannot take.": "Ese texto es demasiado largo para un grupo o tiene caracteres que no admite.",
+  "{n} min": "{n} min",
+  "{n} h": "{n} h",
+  "{n} d": "{n} d",
+  "offline since {time}": "sin conexión desde {time}",
+  "Offline for {dur}": "Sin conexión desde hace {dur}",
+  "offline": "sin conexión",
+  "Offline": "Sin conexión",
+  "status unknown": "estado desconocido",
+  "Status unknown": "Estado desconocido",
+  "{name} has been offline for {dur}. Your message waits at the relay and goes to it when it is back.": "{name} lleva {dur} sin conexión. Tu mensaje espera en el relay y le llega cuando vuelva.",
+  "{name} is offline. Your message waits at the relay and goes to it when it is back.": "{name} está sin conexión. Tu mensaje espera en el relay y le llega cuando vuelva.",
+  "Busy page": "Página ocupada",
+  "Clear": "Vaciar",
+  "Diagnostics": "Diagnóstico",
+  "Long task": "Tarea larga",
+  "Nothing recorded yet": "Aún no hay nada registrado",
+  "Performance trace": "Registro de rendimiento",
+  "Polls: {n}, {ms} ms and {r} redraws each on average.": "Consultas: {n}, de media {ms} ms y {r} redibujados cada una.",
+  "Records how long each tap takes to show. Timings and counts only: no messages, no names. Kept on this phone until the app closes.": "Registra cuánto tarda en verse cada toque. Solo tiempos y recuentos: ni mensajes ni nombres. Se guarda en este teléfono hasta que se cierra la app.",
+  "Sending": "Enviando",
+  "Slow call": "Llamada lenta",
+  "Start: {ms} ms.": "Inicio: {ms} ms.",
+  "Swipe back": "Deslizar para volver",
+  "Swipe to a tab": "Deslizar a una pestaña",
+  "Swipe to reply": "Deslizar para responder",
+  "Tap": "Toque",
+  "Turn it on, use the app as usual, then come back here and send the trace.": "Actívalo, usa la app como siempre y luego vuelve aquí y envía el registro.",
+  "Typing": "Escritura",
+  "Use the app as usual; come back here and send the trace.": "Usa la app como siempre; luego vuelve aquí y envía el registro.",
+  "frame {ms} ms": "fotograma {ms} ms",
+  "settled {ms} ms": "listo {ms} ms",
+  "still waiting": "aún esperando",
+  "{n} entries.": {
+   "one": "{n} entrada.",
+   "many": "{n} entradas.",
+   "other": "{n} entradas."
+  },
+  "{n} nodes": {
+   "one": "{n} nodo",
+   "many": "{n} nodos",
+   "other": "{n} nodos"
+  },
+  "{n} redraws": {
+   "one": "{n} redibujado",
+   "many": "{n} redibujados",
+   "other": "{n} redibujados"
+  },
+  "{route} {ms} ms": "{route} {ms} ms",
+  "{route} {ms} ms (queued {q} ms, relay {net} ms)": "{route} {ms} ms (en cola {q} ms, relay {net} ms)"
  }
 }

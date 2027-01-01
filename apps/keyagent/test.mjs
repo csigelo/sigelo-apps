@@ -21,7 +21,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createAgent, unit } from './agent.mjs';
+import { createAgent, systemUnit, unit } from './agent.mjs';
 import { GROUP2_TYPS } from './policy.mjs';
 import { encode, keychain, keyclient, MAX_LINE, PROTOCOL, S } from './protocol.mjs';
 import { current } from './store.mjs';
@@ -448,6 +448,16 @@ process.kill(process.pid, 'SIGKILL');   // between rotate and its write
   if (process.platform === 'win32') ok(ar.status !== 0 && /on Windows start the agent by hand/.test(ar.stdout + ar.stderr), 'install-unit on Windows (the real CLI): refused, by hand, --allow-rotate or not', ar.stdout + ar.stderr);
   else ok(ar.status === 0 && ar.stdout.includes('"start"') && ar.stdout.includes('"--allow-rotate" "--allow-attest" "x.test"'), 'install-unit passes --allow-rotate through as the other --allow-* flags', ar.stdout + ar.stderr);
   ok(/on Windows start the agent by hand/.test(code(() => unit('win32', f)) ?? ''), 'install-unit on Windows: refused, by hand');
+  ok(/^StartLimitIntervalSec=0$/m.test(lu.text) && /^RestartSec=15\nRestartSteps=5\nRestartMaxDelaySec=300$/m.test(lu.text), 'install-unit, Linux: restarted with a backoff (15 s growing to 5 min), never given up', lu.text);
+  const su = systemUnit({ rest: ['--store-plain'] }, { user: 'ana', uid: 1000, home: '/home/ana' }, {});
+  ok(su.path === '/etc/systemd/system/sigelo-key-agent-ana.service' && /^User=ana$/m.test(su.text) && su.text.includes('\nRequires=user-runtime-dir@1000.service\nAfter=user-runtime-dir@1000.service\n')
+    && su.text.includes('RequiresMountsFor="/home/ana/.local/share/sigelo-key-agent" ') && su.text.includes('"--socket" "/run/user/1000/sigelo/agent.sock" "--store-plain"') && /^WantedBy=multi-user\.target$/m.test(su.text) && /^StartLimitIntervalSec=0$/m.test(su.text),
+    'install-unit --system: a system unit as the user, after its runtime directory (the socket) and the volume of its store, at multi-user.target', su.text);
+  if (process.platform === 'linux') {
+    const sp = agentRun(['install-unit', '--system', '--store-plain'], { SIGELO_SERVICE_DRY: '1' }), sa = agentRun(['install-unit', '--system', '--apply', '--store-plain'], { SIGELO_SERVICE_DRY: '1' });
+    ok(sp.status === 0 && sp.stdout.includes('[Service]') && sp.stderr.includes('the same command with --apply') && sa.status === 0 && /\(dry run\) (sudo )?systemctl enable --now sigelo-key-agent-/.test(sa.stderr),
+      'install-unit --system: printed for review, the steps said; --apply runs them (sudo; a dry run here)', sp.stderr + sa.stderr);
+  }
   if (process.platform === 'linux') {
     const cfg = join(TMP, 'cfg'), env = { XDG_CONFIG_HOME: cfg, XDG_RUNTIME_DIR: join(TMP, 'rt') };
     const w = agentRun(['install-unit'], env), again = agentRun(['install-unit'], env);

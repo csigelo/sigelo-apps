@@ -5,7 +5,7 @@
 #
 #   release/apk-check.sh <app.apk> <release.json>
 #
-# release.json is the release's (https://sigelo.io/releases/<tag>/release.json, or the GitHub
+# release.json is the apps release's (https://sigelo.ai/releases/<tag>/release.json, or the GitHub
 # release's). Checks, and prints OK or FAIL:
 #   1. release.json as a sigelo bundle (SPEC §9) at now = its attestation's iat, with sigelo-verify
 #      if it is on PATH ($SIGELO_VERIFY overrides), else the ts library; its chain starts at the

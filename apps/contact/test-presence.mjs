@@ -259,7 +259,15 @@ try {
   // The reader's own connection drops: what it read is forgotten (null), not left "online".
   await ca.stop();
   ok(of(ca, B.did).online === null, 'presence: once the reader is offline, it reports nothing it cannot know (null)');
+  now += 30;
+  const goneAt = now;
   await cb.stop();
+  // The reader comes back hours after its own agent went: the relay's held offline gives the time it went, not now.
+  now += 3 * 3600;
+  await ca.start();
+  ok(await until(() => of(ca, B.did).online === false) && of(ca, B.did).last_seen === goneAt && of(ca, B.did).online_since === null,
+    `presence: a reader started after its agent went offline reads offline with the time it went (${of(ca, B.did).last_seen} = ${goneAt}), not the time it looked`);
+  await ca.stop();
 } finally {
   await relay.close();
   rmSync(dir, { recursive: true, force: true });

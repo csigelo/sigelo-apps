@@ -133,6 +133,7 @@ import { ACP_START_MS, acpSdk, agentName, askFirst, stripIcons, UNASKED } from '
 import type { AcpConfig, AcpQuery } from './sigelo-agent-acp.ts';
 import { startWatch, WATCH_BACKOFF, type AskedRequest, type GroupInbound, type Routed, type Watch, type WatchContact } from './sigelo-agent-watch.ts';
 import { HANDED_OVER_EXIT, handedOverLine, handedOverOf, park } from './sigelo-agent-handover.ts';
+import { machine, staleWhy } from './sigelo-agent-monero.ts';
 import { CHANNEL_LABEL, channelDesk, cliSendFile, type ChannelReply, type ChannelView } from './sigelo-agent-channel.ts';
 import { CARD_LABEL as TASK_CARD, cardOf, holdCard, holdOf, TASK_SHOWN, taskLib, type TaskEvent, type TaskLib, type TaskRec } from './sigelo-agent-task.ts';
 import { labelIn, sessionsFile, sessionsPath, TOPIC_CARD, TOPIC_RX, topicHost, type Topics } from './sigelo-agent-topics.ts';
@@ -1027,11 +1028,12 @@ export async function sdkInstall(print: (l: string) => void = note, plan = sdkPl
   } catch (e) { print(`sdk install: ${side}: ${(e as Error).message}: the SDK is not installed`); return 1; }
   // One install at a time in the directory (a host healing itself, an `sdk install` by hand): a lock file, taken over once stale.
   const lock = join(side, '.sdk-install.lock');
-  const take = (): boolean => { try { writeFileSync(lock, `${process.pid}\n`, { flag: 'wx', mode: 0o600 }); return true; } catch { return false; } };
+  const take = (): boolean => { try { writeFileSync(lock, `${process.pid}\n${machine()}\n`, { flag: 'wx', mode: 0o600 }); return true; } catch { return false; } };
   if (!take()) {
-    let old = 0;
-    try { old = statSync(lock).mtimeMs; } catch {}
-    if (Date.now() - old < SDK_INSTALL_MS + 60_000) { print(`sdk install: another install runs in ${side} (${lock}): not started`); return 1; }
+    let old = 0, raw = '';
+    try { old = statSync(lock).mtimeMs; raw = readFileSync(lock, 'utf8'); } catch {}
+    // Young and its holder alive (not gone, not from before this boot: staleWhy): another install runs.
+    if (Date.now() - old < SDK_INSTALL_MS + 60_000 && staleWhy(raw, old) === null) { print(`sdk install: another install runs in ${side} (${lock}): not started`); return 1; }
     rmSync(lock, { force: true });
     if (!take()) { print(`sdk install: another install runs in ${side} (${lock}): not started`); return 1; }
   }

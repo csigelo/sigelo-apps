@@ -11,6 +11,7 @@
 //           if a commit failed. The carrier awaits flush() before every PUBLISH and every PUBACK, so
 //           nothing leaves and nothing is acknowledged before the state that sent or saved it is on
 //           disk (a lost ratchet step would be a replay at the reader).
+//           files.append(name, bytes): a line at the end, the file grown in place (the page's history).
 // transact: in-process: the carrier's functions are synchronous and one page owns the identity.
 // owner:    navigator.locks.request(<id>, { ifAvailable: true }), held for the app's life: a second
 //           tab or window of the same origin is refused (busy).
@@ -66,21 +67,35 @@ export async function memoryFiles(db) {
     pending = new Map();
     last = last.then(() => new Promise((ok, no) => {
       const tx = db.transaction(STORE, 'readwrite', { durability: 'strict' }), st = tx.objectStore(STORE);
-      for (const [k, v] of ops) { if (v === null) st.delete(k); else st.put(v, k); }
+      // A grown file (append) is a view of a larger buffer: its own bytes only go (a view would store the whole buffer).
+      for (const [k, v] of ops) { if (v === null) st.delete(k); else st.put(v.byteLength === v.buffer.byteLength ? v : v.slice(), k); }
       tx.oncomplete = () => { commits++; ok(); };
       tx.onerror = tx.onabort = () => no(tx.error ?? new Error('IndexedDB: a write was not committed'));
     }));
     return last;
   };
   const later = (n, v) => { pending.set(n, v); if (timer === null) timer = setTimeout(() => { timer = null; void commit().catch(() => {}); }, 0); };
+  // Files grown by append (the page's history, a line at a time): n → { buf, len, view }, the buffer with room to spare.
+  const grow = new Map();
   const files = {
     read: (n) => (m.has(n) ? m.get(n).slice() : null),
     write(n, b, { how = 'replace' } = {}) {
       if (how === 'new' && m.has(n)) throw eexist(n);
       const v = Uint8Array.from(b);
+      grow.delete(n);
       m.set(n, v); later(n, v);
     },
-    remove(n) { for (const k of [...m.keys()]) if (k === n || k.startsWith(`${n}/`)) { m.delete(k); later(k, null); } },
+    /** b added at the end of n (made when absent): grown in place, its room doubled when full, not read and written whole at
+     *  each line (the history's every message copied it three times); committed whole once per write-behind, as a write is. */
+    append(n, b) {
+      const add = Uint8Array.from(b), cur = m.get(n) ?? null;
+      let g = grow.get(n);
+      if (!g || g.view !== cur) { const base = cur ?? new Uint8Array(0); g = { buf: new Uint8Array(Math.max(4096, (base.length + add.length) * 2)), len: base.length, view: null }; g.buf.set(base); }
+      if (g.len + add.length > g.buf.length) { const nb = new Uint8Array((g.len + add.length) * 2); nb.set(g.buf.subarray(0, g.len)); g.buf = nb; }
+      g.buf.set(add, g.len); g.len += add.length; g.view = g.buf.subarray(0, g.len);
+      grow.set(n, g); m.set(n, g.view); later(n, g.view);
+    },
+    remove(n) { for (const k of [...m.keys()]) if (k === n || k.startsWith(`${n}/`)) { m.delete(k); grow.delete(k); later(k, null); } },
     list(dir) {
       const pre = `${dir.replace(/\/+$/, '')}/`;
       return [...new Set([...m.keys()].filter((k) => k.startsWith(pre)).map((k) => k.slice(pre.length).split('/')[0]))];

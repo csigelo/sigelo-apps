@@ -7,7 +7,7 @@
   "apps/agent/i18n/README.md": 300,
   "apps/agent/DESKTOP.md": 300,
   "apps/desktop/README.md": 500,
-  "apps/agent/HOSTING.md": 1500,
+  "apps/agent/HOSTING.md": 1600,
   "apps/agent/KEYS.md": 600,
   "apps/agent/LINKS.md": 341,
   "apps/agent/TASKS.md": 400,
@@ -54,5 +54,5 @@
   "apps/agent/DEVICES.md": 1320,
   "apps/agent/CLUSTER.md": 1200,
   "apps/agent/APPS.md": 400,
-  "release/apk-ceremony.md": 500
+  "release/apk-ceremony.md": 600
 }

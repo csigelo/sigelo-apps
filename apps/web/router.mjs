@@ -6,7 +6,8 @@
 //
 //   const r = makeRouter({ platform, identity, mode, options })
 //   await r.start()                    one owner per identity (navigator.locks), the session, the first drain
-//   await r.call(method, path, body)   → { status, body }: the route's JSON, as the HTTP backend answers it
+//   await r.call(method, path, body, tm?)   → { status, body }: the route's JSON, as the HTTP backend answers it (tm: the
+//                                      performance trace's { wait, run, net } ms, page.mjs dispatch)
 //   r.onChange(fn)                     fn() after anything that changes /api/state (events pushed; the same `since`)
 //   r.mode()                           { kind: 'safe' | 'full', worker?, standby? }: the page's banner
 //   await r.stop()
@@ -151,7 +152,8 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
     // The history and the page's data: files of the platform (IndexedDB behind them), written whole.
     store: {
       readHistory: () => text(files.read(historyFile)),
-      append: (line) => { const had = files.read(historyFile); files.write(historyFile, had === null ? utf8(line) : concat(had, utf8(line))); },
+      // A line at the end (platform-web.mjs append: grown in place); a platform without it: read, joined, written whole.
+      append: (line) => { if (typeof files.append === 'function') { files.append(historyFile, utf8(line)); return; } const had = files.read(historyFile); files.write(historyFile, had === null ? utf8(line) : concat(had, utf8(line))); },
       clearHistory: () => files.write(historyFile, new Uint8Array(0)),
       readData: () => text(files.read(dataFile)),
       writeData: (t) => files.write(dataFile, utf8(t)),
@@ -357,8 +359,9 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
       await page.halt();
       try { await page.carrier.stop(); } finally { owned?.release(); owned = null; }
     },
-    /** A call as ui.js makes it: → { status, body }, body the JSON value the HTTP backend would send. */
-    async call(method, path, body) {
+    /** A call as ui.js makes it: → { status, body }, body the JSON value the HTTP backend would send. tm (the performance
+     *  trace's, optional): { wait, run, net } in ms, filled as page.mjs dispatch fills it. */
+    async call(method, path, body, tm = null) {
       let url;
       try { url = new URL(path, 'http://app'); } catch { return { status: 404, body: { error: { check: 'route', message: 'not a route' } } }; }
       if (url.origin !== 'http://app' || !url.pathname.startsWith('/api/')) return { status: 404, body: { error: { check: 'route', message: `no ${method} ${url.pathname}` } } };
@@ -366,7 +369,7 @@ export function makeRouter({ platform, identity, mode: mode0 = { kind: 'safe' },
       const b = body === undefined || body === null ? {} : body;
       const withBody = method === 'POST' || method === 'PUT';
       if (withBody && (typeof b !== 'object' || Array.isArray(b))) return { status: 400, body: { error: { check: 'body', message: 'a JSON object' } } };
-      const [status, value] = await page.dispatch(method, url, withBody ? JSON.parse(JSON.stringify(b)) : {});
+      const [status, value] = await page.dispatch(method, url, withBody ? JSON.parse(JSON.stringify(b)) : {}, tm && typeof tm === 'object' ? tm : null);
       // As it would arrive over HTTP: JSON, nothing shared with the router's own objects.
       return { status, body: JSON.parse(JSON.stringify(value)) };
     },
