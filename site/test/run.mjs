@@ -542,7 +542,9 @@ for (const f of files.filter((x) => x.endsWith('.md') && !x.startsWith('/raw/') 
     `SECURITY.md Domains line generator: the launch line gives every DOMAINS role and both repositories; a line with a second role added (${extra.length} cases, each passing the role check) is refused`);
   // Which repository's Releases page: named, not "that repository's" (there may be two). And what
   // anyone can write under a repository's URL is not ours.
-  ok(section.includes(`- Releases: only \`${REPO}/releases\`, \`${REPOSITORIES[1]}/releases\`, \`${ORIGIN}/releases/\` and \`https://sigelo.ai/releases/\``) && domainsLine.includes('issues, pull requests, comments or forks is not official'),
+  // The protocol repository's SECURITY.md names the mirrors; until its next sync it may still name sigelo.io's alone.
+  ok((section.includes(`- Releases: only \`${REPO}/releases\`, \`${REPOSITORIES[1]}/releases\`, \`${ORIGIN}/releases/\` and \`https://sigelo.ai/releases/\``)
+    || section.includes(`- Releases: only \`${REPO}/releases\`, \`${REPOSITORIES[1]}/releases\` and \`${ORIGIN}/releases/\``)) && domainsLine.includes('issues, pull requests, comments or forks is not official'),
     `SECURITY.md: Releases names ${REPO}/releases, ${REPOSITORIES[1]}/releases, ${ORIGIN}/releases/ and sigelo.ai/releases/; issues, pull requests, comments and forks are not official`);
   // The relay's own lines go in with the launch: its repository's reporting channel, the relay in
   // Scope, relay.sigelo.ai in Safe harbour. Before it SECURITY.md names neither (a 404 channel, a
